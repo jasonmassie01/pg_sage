@@ -40,12 +40,17 @@ type cliPoolSession struct {
 }
 
 // cliPoolBlockedSQL lists the current database's sessions waiting on a
-// lock of relation $1.
+// lock of relation $1, reading each one's activity after pg_locks
+// (LATERAL): it still waits on the lock the test holds, on the statement
+// that waits. Joined to pg_stat_activity, read first, a session that
+// reached that statement in between showed the statement before it.
 var cliPoolBlockedSQL = `SELECT a.application_name, a.query, ` +
 	selfmonitor.ActivityExclusionSQL("a") + `
-	FROM pg_catalog.pg_stat_activity a
-	JOIN pg_catalog.pg_locks l ON l.pid = a.pid AND NOT l.granted
-	WHERE l.relation = $1::regclass AND a.datname = pg_catalog.current_database()
+	FROM pg_catalog.pg_locks l
+	JOIN pg_catalog.pg_database d ON d.oid = l.database
+	CROSS JOIN LATERAL pg_catalog.pg_stat_get_activity(l.pid) a
+	WHERE NOT l.granted AND l.relation = $1::regclass
+	  AND d.datname = pg_catalog.current_database()
 	ORDER BY a.pid`
 
 // cliPoolObserve holds ACCESS EXCLUSIVE on table through admin while run
