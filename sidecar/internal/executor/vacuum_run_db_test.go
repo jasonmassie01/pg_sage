@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pg-sage/sidecar/internal/config"
+	"github.com/pg-sage/sidecar/internal/testdb"
 )
 
 // vacuum-05: an executor VACUUM runs on a dedicated session with
@@ -40,14 +41,63 @@ func newVacuumFixture(t *testing.T, rows int, costDelay string) *vacuumFixture {
 	return vacuumFixtureOn(t, pool, ctx, rows, costDelay)
 }
 
+// freezeFixtureAge is how many XIDs old a freeze fixture's table is when
+// its test starts, as a table a freeze is proposed for is old. A table a
+// few XIDs old proves nothing: its age is below the 1000 the tests bound
+// it by after the freeze whether or not the VACUUM froze it, and the
+// custodian post-check (the age after no larger than before) failed on
+// CI PG18 when an autovacuum ANALYZE of the fresh database's catalogs
+// took one XID per table while the action ran: age 4 before, over 4 after
+// a VACUUM that froze the table up to its cutoff.
+const freezeFixtureAge = 10_000
+
 // newFreezeFixture is newVacuumFixture on the exclusive server, for tests
 // that assert relfrozenxid advanced: a freeze stops at the cluster's
 // oldest xmin, which other packages' sessions on the shared server hold
-// back (CI saw age 1531 after a completed VACUUM FREEZE).
+// back (CI saw age 1531 after a completed VACUUM FREEZE). Its table is
+// freezeFixtureAge XIDs old.
 func newFreezeFixture(t *testing.T, rows int, costDelay string) *vacuumFixture {
 	t.Helper()
 	pool, ctx := exclusiveDB(t, "relfrozenxid advances only past the cluster's oldest xmin")
-	return vacuumFixtureOn(t, pool, ctx, rows, costDelay)
+	f := vacuumFixtureOn(t, pool, ctx, rows, costDelay)
+	testdb.BurnXIDs(t, ctx, pool, freezeFixtureAge)
+	awaitBurnSettled(t, ctx, pool)
+	return f
+}
+
+// burnHoldersSQL lists the other sessions of the current database whose
+// snapshot or XID is older than XID $1 (an xid8).
+const burnHoldersSQL = `SELECT COALESCE(string_agg(pid || ' (' || backend_type || ')', ', '), '')
+	FROM pg_catalog.pg_stat_activity
+	WHERE datname = pg_catalog.current_database() AND pid <> pg_catalog.pg_backend_pid()
+	  AND (pg_catalog.age(backend_xmin) > pg_catalog.age(xid($1::xid8))
+	       OR pg_catalog.age(backend_xid) > pg_catalog.age(xid($1::xid8)))`
+
+// awaitBurnSettled waits until no other session of pool's database holds
+// a snapshot or an XID from before the burn ended. An autovacuum ANALYZE
+// that took its snapshot during the burn pins the next VACUUM's cutoff
+// there (PG17: age 2777 after a completed freeze, its cutoff mid-burn).
+func awaitBurnSettled(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+	var horizon string
+	if err := pool.QueryRow(ctx, "SELECT pg_snapshot_xmax(pg_current_snapshot())::text").
+		Scan(&horizon); err != nil {
+		t.Fatalf("read the XID horizon after the burn: %v", err)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var holders string
+		if err := pool.QueryRow(ctx, burnHoldersSQL, horizon).Scan(&holders); err != nil {
+			t.Fatalf("read the sessions older than the burn: %v", err)
+		}
+		if holders == "" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("sessions %s still hold a snapshot from before XID %s", holders, horizon)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func vacuumFixtureOn(t *testing.T, pool *pgxpool.Pool, ctx context.Context, rows int,

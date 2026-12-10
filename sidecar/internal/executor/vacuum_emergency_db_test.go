@@ -93,9 +93,14 @@ func TestCapFailuresPrefixStoredByACappedCustodianVacuum(t *testing.T) {
 
 // Happy path: the emergency profile runs with vacuum_cost_delay 0 (the
 // session's raised 20ms would hold it for many seconds), completes,
-// advances relfrozenxid and records the replaced value.
+// advances relfrozenxid of a table freezeFixtureAge XIDs old and records
+// the replaced value.
 func TestCustodianEmergencyVacuumDropsCostDelayAndRecordsIt(t *testing.T) {
 	f := newFreezeFixture(t, 40000, "20ms")
+	if age := relfrozenxidAge(t, f); age < freezeFixtureAge {
+		t.Fatalf("relfrozenxid age before the freeze = %d, want at least %d", age,
+			freezeFixtureAge)
+	}
 	custodianFixtureGate(t, f)
 	sql := emergencySQLFor(f)
 	start := time.Now()
@@ -110,14 +115,19 @@ func TestCustodianEmergencyVacuumDropsCostDelayAndRecordsIt(t *testing.T) {
 	if a.outcome == "failed" || a.costDelay != "20ms" {
 		t.Fatalf("stored row = %+v, want a completed run with vacuum_cost_delay_before 20ms", a)
 	}
+	if age := relfrozenxidAge(t, f); age > 1000 {
+		t.Fatalf("relfrozenxid age after the emergency freeze = %d, want it advanced", age)
+	}
+}
+
+func relfrozenxidAge(t *testing.T, f *vacuumFixture) int64 {
+	t.Helper()
 	var age int64
 	if err := f.pool.QueryRow(f.ctx, `SELECT age(relfrozenxid)::bigint FROM pg_class
 		WHERE oid = to_regclass($1)`, f.table).Scan(&age); err != nil {
-		t.Fatalf("read age: %v", err)
+		t.Fatalf("read the relfrozenxid age of %s: %v", f.table, err)
 	}
-	if age > 1000 {
-		t.Fatalf("relfrozenxid age after the emergency freeze = %d, want it advanced", age)
-	}
+	return age
 }
 
 // Nil/empty and boundary: a normal VACUUM leaves vacuum_cost_delay alone
