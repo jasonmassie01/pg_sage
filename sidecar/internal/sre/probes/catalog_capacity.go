@@ -6,7 +6,12 @@ import "fmt"
 // cluster-wide where the limit is (max_connections, WAL, slots) and are
 // labeled with whether they belong to the current database.
 
-const connectionSaturationSQL = `/* pg_sage sre:connection_saturation v3 */
+// connectionSaturationSQL's reserved_connections is every slot a normal
+// role cannot use: the superuser slots plus, from PostgreSQL 16, the
+// reserved_connections ones (the setting is absent, so 0, before). One
+// variant serves every version, so the case diagnostic's display SQL
+// (the lowest variant) counts them too.
+const connectionSaturationSQL = `/* pg_sage sre:connection_saturation v4 */
 WITH c AS (
     SELECT a.datname = pg_catalog.current_database() AS in_current_database,
            pg_catalog.left(COALESCE(a.application_name, ''), 64) AS application_name,
@@ -21,6 +26,7 @@ SELECT c.in_current_database, c.application_name, c.client_addr, c.state,
        count(*) FILTER (WHERE c.waiting)::int8 AS waiting_on_lock,
        pg_catalog.current_setting('max_connections')::int8 AS max_connections,
        pg_catalog.current_setting('superuser_reserved_connections')::int8
+           + COALESCE(pg_catalog.current_setting('reserved_connections', true)::int8, 0)
            AS reserved_connections,
        t.total AS total_client_backends,
        ` + serverIdentityColumns + `
@@ -57,15 +63,22 @@ LEFT JOIN pg_catalog.pg_replication_slots sl ON sl.active_pid = r.pid
 ORDER BY replay_lag_bytes DESC NULLS LAST, application_name
 LIMIT $1`
 
-const replicationSlotsSQL = `/* pg_sage sre:replication_slots v2 */
+// replicationSlotsSQL is v3: every row also reports the WAL position its
+// retained bytes are read at (wal_position_bytes; the replayed position
+// on a standby), one position per sample, so two samples measure the WAL
+// written between the instants the slots were read. The cumulative WAL
+// statistics cannot: backends report them late, and a PostgreSQL 14
+// reader accepts a statistics file up to 500 ms old.
+const replicationSlotsSQL = `/* pg_sage sre:replication_slots v3 */
+WITH w AS (SELECT ` + currentLSN + ` AS lsn)
 SELECT s.slot_name::text AS slot_name, s.slot_type, s.active, s.wal_status,
-       pg_catalog.pg_wal_lsn_diff(` + currentLSN + `, s.restart_lsn)::int8
-           AS retained_bytes,
+       pg_catalog.pg_wal_lsn_diff(w.lsn, s.restart_lsn)::int8 AS retained_bytes,
+       pg_catalog.pg_wal_lsn_diff(w.lsn, '0/0')::float8 AS wal_position_bytes,
        s.safe_wal_size::int8 AS safe_wal_size,
        s.database::text AS database,
        %s AS inactive_since,
        ` + serverIdentityColumns + `
-FROM pg_catalog.pg_replication_slots s
+FROM pg_catalog.pg_replication_slots s CROSS JOIN w
 ORDER BY retained_bytes DESC NULLS LAST, slot_name
 LIMIT $1`
 
@@ -105,13 +118,14 @@ SELECT c.num_timed::int8 AS timed_checkpoints,
 FROM pg_catalog.pg_stat_checkpointer c CROSS JOIN pg_catalog.pg_stat_wal w
 LIMIT $1`
 
-// connectionSaturationSpec is v3: M2 added the server start time and the
-// follow-ups the full server identity, so a restart or a failover between
-// two samples invalidates their comparison (CHECK-07).
+// connectionSaturationSpec is v4: v3 carried the full server identity, so
+// a restart or a failover between two samples invalidates their
+// comparison (CHECK-07); v4 counts reserved_connections from PG16
+// (playbooks-04).
 func connectionSaturationSpec() Spec {
 	s := needsStats(spec(ConnectionSaturation, FamilyConnections, ArgsNone,
 		Variant{MinVersion: 140000, SQL: connectionSaturationSQL}))
-	s.Version = "v3"
+	s.Version = "v4"
 	return s
 }
 
@@ -122,15 +136,15 @@ func replicationLagSpec() Spec {
 	return s
 }
 
-// replicationSlotsSpec and walCheckpointSpec are v2: they carry the
-// server identity (CHECK-07).
+// replicationSlotsSpec is v3 (v2 carries the server identity, CHECK-07;
+// v3 the WAL position) and walCheckpointSpec v2 (the server identity).
 func replicationSlotsSpec() Spec {
 	s := spec(ReplicationSlots, FamilyReplication, ArgsNone,
 		Variant{MinVersion: 140000,
 			SQL: fmt.Sprintf(replicationSlotsSQL, "NULL::timestamptz")},
 		Variant{MinVersion: 170000,
 			SQL: fmt.Sprintf(replicationSlotsSQL, "s.inactive_since")})
-	s.Version = "v2"
+	s.Version = "v3"
 	return s
 }
 

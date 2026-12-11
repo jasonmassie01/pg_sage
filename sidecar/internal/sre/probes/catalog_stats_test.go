@@ -102,8 +102,12 @@ func TestCatalog_StatTablesListsAUserTable(t *testing.T) {
 	if _, err := pool.Exec(ctx, "DELETE FROM "+ident+" WHERE id <= 60"); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	// Cumulative statistics reach the views at transaction end; wait for
-	// this table's counters before reading.
+	// The writing session reports its counts first: PostgreSQL 14 sends a
+	// session's counts only as a statement ends 500 ms or more after its
+	// last report, never while it idles in the pool.
+	if err := testdb.FlushIdleSessions(ctx, pool); err != nil {
+		t.Fatalf("report the writes' statistics: %v", err)
+	}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		res := NewRunner(pool, Catalog(), NewLimiter(1)).Run(ctx, StatTables, Args{})

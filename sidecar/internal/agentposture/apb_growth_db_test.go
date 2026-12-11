@@ -3,6 +3,8 @@ package agentposture
 import (
 	"testing"
 	"time"
+
+	"github.com/pg-sage/sidecar/internal/testdb"
 )
 
 // seedCheckpoints creates LangGraph's checkpoint tables in the fixture schema.
@@ -60,10 +62,15 @@ func TestAP12_TwoTimedObservations(t *testing.T) {
 	requireNoFinding(t, f.run("AP-12", env), f.schema)
 }
 
-// waitForDeleteStats waits until the cumulative statistics show the delete
-// (PG15+ flushes them at most once a second; PG14 through the collector).
+// waitForDeleteStats waits until the cumulative statistics show the delete,
+// once the pool's sessions reported their counts (testdb.FlushIdleSessions):
+// PostgreSQL 14 sends a session's counts only as a statement ends 500 ms
+// or more after its last report, never while it idles in the pool.
 func waitForDeleteStats(t *testing.T, f *fixture, table string) {
 	t.Helper()
+	if err := testdb.FlushIdleSessions(f.ctx, f.pool); err != nil {
+		t.Fatalf("report the delete's statistics: %v", err)
+	}
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		var n int64

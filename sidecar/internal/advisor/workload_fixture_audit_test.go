@@ -3,16 +3,21 @@
 package advisor
 
 import (
-	"time"
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pg-sage/sidecar/internal/testdb"
 )
 
 // waitForFixtureDeadTuples waits until pg_stat_user_tables shows the
-// seeded dead tuples. PG14's statistics collector publishes them
-// asynchronously; scenarios that read dead-tuple counts must not race it.
+// seeded dead tuples, once the seeding session has reported them
+// (testdb.FlushIdleSessions): PostgreSQL 14 sends a session's counts only
+// as a statement ends 500 ms or more after its last report, never while
+// it idles, and its collector applies them asynchronously. Scenarios that
+// read dead-tuple counts must not race it.
 func waitForFixtureDeadTuples(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
@@ -46,15 +51,12 @@ func seedAuditWorkload(t *testing.T, pool *pgxpool.Pool) {
   INSERT INTO public.advisor_fixture SELECT i, repeat('fixture',30)
    FROM generate_series(1,500) i;
   DELETE FROM public.advisor_fixture WHERE id <= 200;
-  ANALYZE public.advisor_fixture;
-  DO $$ BEGIN
-   -- PG15+ flushes pending stats on demand; PG14's collector is async.
-   IF to_regproc('pg_catalog.pg_stat_force_next_flush') IS NOT NULL THEN
-    PERFORM pg_catalog.pg_stat_force_next_flush();
-   END IF;
-  END $$`)
+  ANALYZE public.advisor_fixture`)
 	if err != nil {
 		t.Fatalf("seed advisor workload: %v", err)
+	}
+	if err := testdb.FlushIdleSessions(ctx, pool); err != nil {
+		t.Fatalf("report the seeded statistics: %v", err)
 	}
 	waitForFixtureDeadTuples(t, pool)
 	t.Cleanup(func() {

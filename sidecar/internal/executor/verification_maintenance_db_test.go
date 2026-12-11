@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pg-sage/sidecar/internal/config"
+	"github.com/pg-sage/sidecar/internal/testdb"
 	"github.com/pg-sage/sidecar/internal/verify"
 )
 
@@ -17,9 +18,15 @@ import (
 // FREEZE are judged by the table metric they were predicted to move.
 
 // VACUUM is verified by the dead tuples it was predicted to remove, not
-// marked successful the moment it returns.
+// marked successful the moment it returns. VACUUM removes them only past
+// the cluster's horizon, so the test holds the exclusive server: on the
+// shared one, PostgreSQL 14 counts a backend still logging in to any
+// database in this database's horizon, with a snapshot reaching back to
+// the oldest transaction running there, and no wait can stop a login that
+// starts just before the VACUUM (CI, PG14: 3000 dead tuples 30 s after it).
 func TestOutcome_VacuumVerifiedByDeadTuples(t *testing.T) {
-	pool, ctx := requireDB(t)
+	pool, ctx := exclusiveDB(t, "a VACUUM removes deleted rows only past the cluster's "+
+		"horizon, which a PostgreSQL 14 login to any database holds back")
 	table := fmt.Sprintf("vo_vac_%d", time.Now().UnixNano())
 	if _, err := pool.Exec(ctx, "CREATE TABLE public."+table+
 		" AS SELECT g AS a FROM generate_series(1, 4000) g"); err != nil {
@@ -28,12 +35,10 @@ func TestOutcome_VacuumVerifiedByDeadTuples(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = pool.Exec(context.Background(), "DROP TABLE IF EXISTS public."+table)
 	})
-	deleteAndFlush(t, ctx, pool, "DELETE FROM public."+table+" WHERE a > 1000")
-	waitForDeadTuples(t, ctx, pool, table)
+	deleteAndFlush(t, ctx, pool, "public."+table, "a > 1000")
 	// VACUUM removes the deleted rows only once no snapshot predates the
-	// DELETE; on the shared CI server another package's open transaction,
-	// prepared transaction or slot can hold the horizon back (CI, PG14:
-	// 3000 -> 3000, neutral).
+	// DELETE; even on the exclusive server, autovacuum or one of this
+	// test's own sessions can still hold one.
 	waitHorizonPastNow(t, ctx, pool)
 	exec := New(pool, config.DefaultConfig(), time.Time{}, nopLog)
 	sql := "VACUUM public." + table
@@ -66,41 +71,59 @@ func TestOutcome_VacuumVerifiedByDeadTuples(t *testing.T) {
 	}
 }
 
-func deleteAndFlush(t *testing.T, ctx context.Context, pool *pgxpool.Pool, sql string) {
+// deleteAndFlush deletes the rows of table (schema-qualified) that match
+// where, in one session, and returns once the statistics show at least
+// 1000 dead tuples on table: the precondition of a VACUUM judged by its
+// dead tuples. The deleting session reports them itself
+// (testdb.ReportStats). PostgreSQL 14 sends a session's counts only as a
+// statement ends at least 500 ms after its last report, never while the
+// session idles, so polling through the pool's other sessions could wait
+// forever (CI, PG14: "dead tuples on vp_unreported_t never reached the
+// statistics"). If PG14's collector dropped the report, the deleted rows
+// are never counted: ANALYZE then counts the table's dead row versions
+// afresh (every page of these small tables) and reports the count. Only
+// the precondition is rebuilt; nothing under test runs twice.
+func deleteAndFlush(t *testing.T, ctx context.Context, pool *pgxpool.Pool, table,
+	where string) {
 	t.Helper()
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire: %v", err)
 	}
 	defer conn.Release()
+	sql := "DELETE FROM " + table + " WHERE " + where
 	if _, err := conn.Exec(ctx, sql); err != nil {
 		t.Fatalf("%s: %v", sql, err)
 	}
-	// PG15+ flushes pending stats on demand; older servers flush within
-	// a second of the transaction ending.
-	_, _ = conn.Exec(ctx, "SELECT pg_stat_force_next_flush()")
-	_, _ = conn.Exec(ctx, "SELECT 1")
-}
-
-func waitForDeadTuples(t *testing.T, ctx context.Context, pool *pgxpool.Pool, table string) {
-	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		var dead int64
-		if err := pool.QueryRow(ctx, `SELECT COALESCE(n_dead_tup, 0) FROM
-			pg_stat_user_tables WHERE relid = to_regclass($1)`, "public."+table).
-			Scan(&dead); err == nil && dead >= 1000 {
-			return
-		}
-		time.Sleep(200 * time.Millisecond)
+	if err := testdb.ReportStats(ctx, conn.Conn(), `SELECT COALESCE(n_dead_tup, 0) >= 1000
+		FROM pg_stat_user_tables WHERE relid = to_regclass($1)`, "ANALYZE "+table,
+		table); err != nil {
+		t.Fatalf("dead tuples on %s never reached the statistics: %v", table, err)
 	}
-	t.Fatalf("dead tuples on %s never reached the statistics", table)
 }
 
-// waitHorizonPastNow waits until no snapshot or running transaction VACUUM
-// must respect (this database's backends, replication slots, prepared
-// transactions) is older than a transaction started now, so rows deleted
-// before it are removable.
+// horizonPastNowSQL is true when nothing VACUUM must respect reaches back
+// to the transaction id $1: this database's snapshots, replication slots,
+// prepared transactions, every session's XID (a writer idle in its
+// transaction holds no snapshot, only its XID), and any backend still
+// starting, which holds its virtualxid lock before pg_stat_activity lists
+// it (PostgreSQL 14 counts it in every database's horizon).
+const horizonPastNowSQL = `WITH n AS (SELECT age(($1::bigint % 4294967296)::text::xid) AS a)
+	SELECT NOT EXISTS (SELECT 1 FROM pg_stat_activity x, n
+		WHERE x.pid <> pg_backend_pid()
+		  AND (age(x.backend_xid) >= n.a
+		    OR (age(x.backend_xmin) >= n.a
+		      AND (x.datname = current_database() OR x.datname IS NULL))))
+	AND NOT EXISTS (SELECT 1 FROM pg_locks l
+		WHERE l.locktype = 'virtualxid' AND l.pid <> pg_backend_pid()
+		  AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.pid = l.pid))
+	AND NOT EXISTS (SELECT 1 FROM pg_replication_slots s, n
+		WHERE s.xmin IS NOT NULL AND age(s.xmin) >= n.a)
+	AND NOT EXISTS (SELECT 1 FROM pg_prepared_xacts p, n
+		WHERE age(p.transaction) >= n.a)`
+
+// waitHorizonPastNow waits until horizonPastNowSQL holds for a transaction
+// started now, so rows deleted before it are removable.
 func waitHorizonPastNow(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	t.Helper()
 	var now string
@@ -109,16 +132,7 @@ func waitHorizonPastNow(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	}
 	for i := 0; i < 240; i++ {
 		var clear bool
-		if err := pool.QueryRow(ctx, `WITH n AS (SELECT age(($1::bigint % 4294967296)
-			::text::xid) AS a)
-		SELECT NOT EXISTS (SELECT 1 FROM pg_stat_activity x, n
-			WHERE x.pid <> pg_backend_pid()
-			  AND (x.datname = current_database() OR x.datname IS NULL)
-			  AND (age(x.backend_xmin) >= n.a OR age(x.backend_xid) >= n.a))
-		AND NOT EXISTS (SELECT 1 FROM pg_replication_slots s, n
-			WHERE s.xmin IS NOT NULL AND age(s.xmin) >= n.a)
-		AND NOT EXISTS (SELECT 1 FROM pg_prepared_xacts p, n
-			WHERE age(p.transaction) >= n.a)`, now).Scan(&clear); err != nil {
+		if err := pool.QueryRow(ctx, horizonPastNowSQL, now).Scan(&clear); err != nil {
 			t.Fatalf("read the xmin horizon: %v", err)
 		}
 		if clear {
@@ -131,9 +145,15 @@ func waitHorizonPastNow(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 }
 
 // VACUUM (FREEZE) is judged by the relfrozenxid age it was run to
-// advance, not by dead tuples (a freshly loaded table has none).
+// advance, not by dead tuples (a freshly loaded table has none). The age
+// counts the whole cluster's XIDs and the freeze stops at the cluster's
+// horizon, so the test runs on the exclusive server: on the shared one
+// other packages burn XIDs by the ten thousand, and on PostgreSQL 14
+// their open transactions reach this database's horizon through every
+// backend still authenticating (CI, PG14: 231 -> 196, neutral).
 func TestOutcome_VacuumFreezeVerifiedByXIDAge(t *testing.T) {
-	pool, ctx := requireDB(t)
+	pool, ctx := exclusiveDB(t, "a freeze's relfrozenxid age counts the cluster's XIDs "+
+		"and stops at the cluster's horizon")
 	table := fmt.Sprintf("vo_frz_%d", time.Now().UnixNano())
 	for _, sql := range []string{"CREATE TABLE public." + table + " (a int)",
 		"INSERT INTO public." + table + " SELECT generate_series(1, 100)"} {
@@ -171,13 +191,36 @@ func TestOutcome_VacuumFreezeVerifiedByXIDAge(t *testing.T) {
 
 	got := storedOutcome(t, pool, id)
 	if got.Verdict != verify.OutcomeImproved || got.Observed.Metric != verify.MetricFrozenXIDAge {
-		t.Fatalf("freeze outcome = %+v, want improved on relfrozenxid age", got)
+		t.Fatalf("freeze outcome = %+v, want improved on relfrozenxid age; holders:\n%s", got,
+			horizonHolders(ctx, pool))
 	}
 }
 
-// waitXminHorizonPast waits until no snapshot that VACUUM (FREEZE) on table
-// must respect (this database's backends, replication slots, prepared
-// transactions) is older than a third of the table's relfrozenxid age, so
+// xminHorizonClearSQL is true when nothing VACUUM (FREEZE) on table ($1)
+// must respect is older than a third of the table's relfrozenxid age:
+// this database's snapshots, replication slots, prepared transactions,
+// and every session's XID (a writer idle in its transaction holds no
+// snapshot, only its XID). A backend that pg_stat_activity does not list
+// yet but whose transaction holds its virtualxid lock is still starting:
+// PostgreSQL 14 counts it in every database's horizon while it
+// authenticates, with a snapshot that reaches back to the oldest XID
+// running in any database.
+const xminHorizonClearSQL = `WITH c AS (SELECT age(relfrozenxid) / 3 AS limit_age
+		FROM pg_class WHERE oid = to_regclass($1))
+	SELECT NOT EXISTS (SELECT 1 FROM pg_stat_activity a, c
+		WHERE a.pid <> pg_backend_pid()
+		  AND (age(a.backend_xid) >= c.limit_age
+		    OR (age(a.backend_xmin) >= c.limit_age
+		      AND (a.datname = current_database() OR a.datname IS NULL))))
+	AND NOT EXISTS (SELECT 1 FROM pg_locks l
+		WHERE l.locktype = 'virtualxid' AND l.pid <> pg_backend_pid()
+		  AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.pid = l.pid))
+	AND NOT EXISTS (SELECT 1 FROM pg_replication_slots s, c
+		WHERE s.xmin IS NOT NULL AND age(s.xmin) >= c.limit_age)
+	AND NOT EXISTS (SELECT 1 FROM pg_prepared_xacts p, c
+		WHERE age(p.transaction) >= c.limit_age)`
+
+// waitXminHorizonPast waits until xminHorizonClearSQL holds for table, so
 // the freeze can move the age by more than the half the verdict needs. A
 // snapshot taken just after the table was created pins relfrozenxid (CI on
 // PR #126, PG14: 224 -> 225, neutral).
@@ -186,16 +229,7 @@ func waitXminHorizonPast(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 	t.Helper()
 	for i := 0; i < 240; i++ {
 		var clear bool
-		if err := pool.QueryRow(ctx, `WITH c AS (SELECT age(relfrozenxid) / 3 AS limit_age
-			FROM pg_class WHERE oid = to_regclass($1))
-		SELECT NOT EXISTS (SELECT 1 FROM pg_stat_activity a, c
-			WHERE a.pid <> pg_backend_pid() AND a.backend_xmin IS NOT NULL
-			  AND (a.datname = current_database() OR a.datname IS NULL)
-			  AND age(a.backend_xmin) >= c.limit_age)
-		AND NOT EXISTS (SELECT 1 FROM pg_replication_slots s, c
-			WHERE s.xmin IS NOT NULL AND age(s.xmin) >= c.limit_age)
-		AND NOT EXISTS (SELECT 1 FROM pg_prepared_xacts p, c
-			WHERE age(p.transaction) >= c.limit_age)`, table).Scan(&clear); err != nil {
+		if err := pool.QueryRow(ctx, xminHorizonClearSQL, table).Scan(&clear); err != nil {
 			t.Fatalf("read the xmin horizon: %v", err)
 		}
 		if clear {
@@ -203,5 +237,6 @@ func waitXminHorizonPast(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	t.Fatalf("another backend held the xmin horizon behind %s for 60 s", table)
+	t.Fatalf("the horizon of %s stayed held for 60 s; holders:\n%s", table,
+		horizonHolders(ctx, pool))
 }
