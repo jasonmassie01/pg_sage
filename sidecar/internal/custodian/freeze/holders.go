@@ -36,13 +36,15 @@ const ResponseEscalateHolder ResponseKind = "escalate_xmin_holder"
 // XminBlocker is one holder of the xmin horizon: a session (by PID and
 // backend start), a standby (its walsender PID), a prepared transaction
 // (Name is the md5 of its gid) or a replication slot (Name is the slot).
-// XminAge is the older of its snapshot and XID ages. Protected sessions
-// are never signalled. The backend ages are the session's own, when read.
+// XminAge is the older of its snapshot and XID ages; a session's HoldXID
+// is that XID, read with it (0 when unread). Protected sessions are never
+// signalled. The backend ages are the session's own, when read.
 type XminBlocker struct {
 	Kind           string
 	PID            int
 	Name           string
 	XminAge        int64
+	HoldXID        uint32
 	User           string
 	State          string
 	Query          string
@@ -104,6 +106,9 @@ func validateHolder(h XminBlocker) error {
 // HolderResponse answers a holder that pins targets: an unprotected
 // session is canceled (terminated when idle in a transaction, where a
 // cancel ends nothing); every other holder is a parked escalation plan.
+// A session's State and Protected pick its signal, so they must be read
+// with the session's evidence (the custodian's session detail), not
+// before it.
 func HolderResponse(h XminBlocker, targets []string) (Response, error) {
 	if len(targets) == 0 {
 		return Response{}, fmt.Errorf("xmin holder %s pins no table", h.Kind)
