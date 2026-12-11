@@ -32,6 +32,9 @@ type Slot struct {
 	Active        bool
 	WALStatus     string
 	RetainedBytes float64
+	// WALPosition is the WAL position RetainedBytes was read at, in bytes
+	// (replication_slots v3); NaN when unknown (v2 evidence).
+	WALPosition   float64
 	SafeWALSize   float64
 	Database      string
 	InactiveSince time.Time
@@ -102,6 +105,7 @@ func Slots(res Result) ([]Slot, error) {
 			Type: strField(r, "slot_type"), Active: boolField(r, "active"),
 			WALStatus:     strField(r, "wal_status"),
 			RetainedBytes: floatField(r, "retained_bytes"),
+			WALPosition:   floatField(r, "wal_position_bytes"),
 			SafeWALSize:   floatField(r, "safe_wal_size"),
 			Database:      strField(r, "database"),
 			InactiveSince: timeField(r, "inactive_since"), Identity: IdentityOf(r)})

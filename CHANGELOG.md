@@ -833,6 +833,10 @@ defaults change, dashboard pages are renamed, and some configs that loaded befor
 - Repeated log lines are counted, so periodic deadlocks no longer page all day (rca-07), and
   executed plans are read from the server log (rca-04).
 - A lock investigation names the recorded root blocker after the chain clears (sre-05).
+- A WAL investigation weighs a slow replication consumer against the WAL written between its own
+  slot samples (`replication_slots` probe v3 reads the WAL position), not the cumulative WAL
+  statistics, which PostgreSQL 14 can report a window late; a consumer that confirms nothing is no
+  longer blamed on a write surge.
 - The health banner no longer reports health while warnings, incidents or stale collection are
   open (cases-11), case timelines read every queue column (config-32), and a cited investigation
   opens its case (cases-12).

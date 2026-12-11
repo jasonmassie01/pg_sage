@@ -67,7 +67,8 @@ func TestDisplaySQL_TakesTheLowestVariant(t *testing.T) {
 		strings.Contains(got, "s.inactive_since") {
 		t.Fatalf("replication_slots display SQL is not the PG14 variant: %s", got)
 	}
-	for _, want := range []string{"retained_bytes", "wal_status", "safe_wal_size"} {
+	for _, want := range []string{"retained_bytes", "wal_position_bytes", "wal_status",
+		"safe_wal_size"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("replication_slots display SQL lacks %s", want)
 		}

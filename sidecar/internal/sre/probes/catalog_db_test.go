@@ -314,10 +314,35 @@ func TestCatalog_ReplicationProbesOnAPrimaryWithoutReplicas(t *testing.T) {
 			if b, ok := row["retained_bytes"].(int64); !ok || b < 0 {
 				t.Fatalf("retained_bytes = %#v", row["retained_bytes"])
 			}
+			requireSlotPosition(t, ctx, pool, slot, row)
 			return
 		}
 	}
 	t.Fatalf("slot %s missing from %v", slot, res.Rows)
+}
+
+// requireSlotPosition: replication_slots v3 reads every row's retained
+// bytes at the WAL position the row reports, so the position less the
+// retained bytes is the slot's restart_lsn to the byte (an inactive
+// physical slot's restart_lsn does not move).
+func requireSlotPosition(t *testing.T, ctx context.Context, pool *pgxpool.Pool, slot string,
+	row Row) {
+	t.Helper()
+	pos, ok := row["wal_position_bytes"].(float64)
+	if !ok || pos <= 0 {
+		t.Fatalf("wal_position_bytes = %#v, want a positive position",
+			row["wal_position_bytes"])
+	}
+	var restart float64
+	if err := pool.QueryRow(ctx, `SELECT pg_wal_lsn_diff(restart_lsn, '0/0')::float8
+		FROM pg_replication_slots WHERE slot_name = $1`, slot).Scan(&restart); err != nil {
+		t.Fatalf("read restart_lsn of %s: %v", slot, err)
+	}
+	retained, _ := row["retained_bytes"].(int64)
+	if got := pos - float64(retained); got != restart {
+		t.Fatalf("wal_position_bytes %.0f - retained_bytes %d = %.0f, want restart_lsn %.0f",
+			pos, retained, got, restart)
+	}
 }
 
 func TestCatalog_WALCheckpointAndVacuumViews(t *testing.T) {

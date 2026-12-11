@@ -60,11 +60,7 @@ func scoreSlowConsumer(w walEvidence, r walRate) Hypothesis {
 			"from %s to %s", s.Name, bytesText(from), bytesText(s.RetainedBytes)))
 		return h
 	}
-	threshold := float64(slowConsumerMinBytes)
-	if r.known && r.delta/2 > threshold {
-		threshold = r.delta / 2
-	}
-	if growth >= threshold {
+	if growth >= math.Max(slowConsumerMinBytes, writtenBetween(w, r)/2) {
 		h.add(0.45, ev, fmt.Sprintf("slot %q is active but its retained WAL grew from "+
 			"%s to %s", s.Name, bytesText(from), bytesText(s.RetainedBytes)))
 		if s.RetainedBytes >= slotRetainedMin {
@@ -72,6 +68,42 @@ func scoreSlowConsumer(w walEvidence, r walRate) Hypothesis {
 		}
 	}
 	return h
+}
+
+// writtenBetween is the WAL written between the first and last slot
+// samples, half of which a slow consumer's growth must reach: the
+// difference of the WAL positions the samples' retained bytes were read
+// at (replication_slots v3), so the growth and the WAL it is weighed
+// against cover the same interval. The WAL statistics delta covers the
+// WAL samples' interval as the statistics saw it, and on PostgreSQL 14
+// they can see a write one window late (a backend holds its counts until
+// a transaction ends 500 ms after its last report; a reader accepts a
+// statistics file up to 500 ms old): a consumer that confirmed nothing
+// then grew by only half of a doubled delta. Samples without comparable
+// positions (v2 evidence, a standby that has not replayed) fall back to
+// that delta.
+func writtenBetween(w walEvidence, r walRate) float64 {
+	a, okA := slotPosition(w.first)
+	b, okB := slotPosition(w.last)
+	switch {
+	case okA && okB && b >= a:
+		return b - a
+	case r.known:
+		return r.delta
+	}
+	return 0
+}
+
+// slotPosition is the WAL position a slot sample was read at (the same on
+// every row).
+func slotPosition(o Observation) (float64, bool) {
+	ss, _ := slotsOf(o)
+	for _, s := range ss {
+		if probes.Known(s.WALPosition) {
+			return s.WALPosition, true
+		}
+	}
+	return 0, false
 }
 
 // fastestGrowingActive is the active slot whose retained WAL grew most
