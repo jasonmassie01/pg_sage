@@ -81,7 +81,7 @@ defaults change, dashboard pages are renamed, and some configs that loaded befor
   (config-04c).
 - The container HEALTHCHECK reads `SAGE_CONFIG_PATH`: name your config file there instead of
   `--config` in the container args, or override the check with `--addr` (ci-06).
-- Release builds move to Go 1.27.4, Alpine 3.24 and Node.js 22; building from source needs Go
+- Release builds move to Go 1.27.5, Alpine 3.24 and Node.js 22; building from source needs Go
   1.26+ and Node.js 22+ (ci-01).
 
 #### search_path
@@ -298,8 +298,10 @@ defaults change, dashboard pages are renamed, and some configs that loaded befor
 
 #### Dependencies
 
-- Release binaries and images are built with Go 1.27.4 and OpenTelemetry 1.47.0, which fix
-  GO-2026-6859 (net/http) and GO-2026-6974 (OpenTelemetry trace); govulncheck reported both as
+- Release binaries and images are built with Go 1.27.5, golang.org/x/net 0.64.0 and
+  OpenTelemetry 1.47.0, which fix GO-2026-6859 (net/http), GO-2026-6974 (OpenTelemetry trace)
+  and GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052
+  (net/http, HTTP/2, IDNA, mime/multipart, encoding/json); govulncheck reported all of them as
   reachable from pg_sage's code.
 
 ### Added
@@ -659,7 +661,7 @@ defaults change, dashboard pages are renamed, and some configs that loaded befor
 - Startup records each schema step in `sage.schema_migrations` (config-04b), and builds large
   decision-ledger indexes in the background (config-04c).
 - The container HEALTHCHECK runs `sage-sidecar healthcheck` (ci-06).
-- Release builds use Go 1.27.4, Alpine 3.24 and Node.js 22, and a CI security job must pass
+- Release builds use Go 1.27.5, Alpine 3.24 and Node.js 22, and a CI security job must pass
   before publishing (ci-01).
 
 #### Fleet and managed clouds
