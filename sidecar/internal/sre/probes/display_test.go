@@ -134,6 +134,45 @@ func TestDisplaySQL_EveryRenderableProbe(t *testing.T) {
 	}
 }
 
+// Race (activity snapshot): an operator may run display SQL in a
+// transaction that already read the sessions, a snapshot PostgreSQL keeps
+// until the transaction ends. Every display statement discards it once,
+// ahead of the whole probe it renders, which reads after it (LATERAL).
+func TestDisplaySQL_DiscardsTheTransactionsSnapshotFirst(t *testing.T) {
+	const discard = "pg_catalog.pg_stat_clear_snapshot()"
+	for _, id := range Catalog().IDs() {
+		spec, _ := Catalog().Spec(id)
+		if spec.Args != ArgsNone || spec.Extension != "" || spec.History || spec.QueryScoped {
+			continue
+		}
+		got, err := DisplaySQL(id)
+		if err != nil {
+			t.Fatalf("DisplaySQL(%s): %v", id, err)
+		}
+		_, body, _ := strings.Cut(spec.Variants[0].SQL, "\n")
+		body = strings.ReplaceAll(body, "LIMIT $1", fmt.Sprintf("LIMIT %d", spec.MaxRows))
+		at := strings.Index(got, body)
+		if strings.Count(got, discard) != 1 || at < 0 ||
+			strings.Index(got, discard) > at || !strings.Contains(got[:at], "LATERAL") {
+			t.Errorf("%s display SQL does not run %s once, then its probe through "+
+				"LATERAL:\n%s", id, discard, got)
+		}
+	}
+}
+
+// Invalid input: SQL without its identity comment line is refused, never
+// rendered under a name it does not carry.
+func TestDisplaySQL_FreshSnapshotRefusesSQLWithoutItsIdentityLine(t *testing.T) {
+	for _, sql := range []string{"", "SELECT 1 LIMIT 5", "SELECT 1\nLIMIT 5",
+		"/* other */\nSELECT 1 LIMIT 5"} {
+		got, err := freshSnapshot("no_identity", sql, 5)
+		if err == nil || got != "" || !strings.Contains(err.Error(), "no_identity") {
+			t.Errorf("freshSnapshot(%q) = %q, %v; want an error naming the probe", sql, got,
+				err)
+		}
+	}
+}
+
 // Concurrent access: DisplaySQL reads the immutable catalog only, so
 // parallel callers get identical text.
 func TestDisplaySQL_ConcurrentCallersAgree(t *testing.T) {
