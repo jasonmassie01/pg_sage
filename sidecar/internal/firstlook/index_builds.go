@@ -53,13 +53,17 @@ func inSavepoint(ctx context.Context, tx pgx.Tx, fn func(pgx.Tx) error) error {
 }
 
 // readIndexBuilds reads the builds in progress. It never fails the step:
-// a failed read, or builds hidden from the role, becomes Unseen.
+// a failed read, or builds hidden from the role, becomes Unseen. As the
+// first statement of a repeatable-read transaction it takes the snapshot
+// the transaction's catalog reads see (at Parse) and PostgreSQL's one
+// snapshot of the sessions' activity for the transaction (at Execute);
+// QueryExecModeExec sends both in one round trip, so they are one moment.
 func readIndexBuilds(ctx context.Context, tx pgx.Tx) IndexBuilds {
 	var b IndexBuilds
 	hidden := 0
 	err := inSavepoint(ctx, tx, func(sp pgx.Tx) error {
 		b, hidden = IndexBuilds{}, 0
-		rows, err := sp.Query(ctx, indexBuildsSQL, maxIndexBuilds)
+		rows, err := sp.Query(ctx, indexBuildsSQL, pgx.QueryExecModeExec, maxIndexBuilds)
 		if err != nil {
 			return err
 		}
