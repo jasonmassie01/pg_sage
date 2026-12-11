@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## v2.6.0 (2026-11-27) -- Safety fixes, plans, Sage Review and the Inbox
+## v2.6.0 (2026-12-11) -- Safety fixes, plans, Sage Review and the Inbox
 
 pg_sage is an agentic DBA for PostgreSQL. This release closes safety gaps (a pinned search_path,
 partitioned-table vacuums, index verification, emergency stop, sign-in sessions and cross-origin
@@ -937,7 +937,7 @@ https://github.com/jasonmassie01/pg_sage/blob/v2.6.0/CHANGELOG.md#tranche-notes-
 
 ## Tranche notes for v2.6.0 (T0a-T7)
 
-These tranches, T0a to T7, shipped together as v2.6.0 (2026-11-27); the v2.6.0 section above lists
+These tranches, T0a to T7, shipped together as v2.6.0 (2026-12-11); the v2.6.0 section above lists
 their net effect for users upgrading from v2.5.0.
 
 ### Tranche T0a: safety
