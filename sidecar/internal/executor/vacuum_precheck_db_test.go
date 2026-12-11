@@ -353,8 +353,7 @@ func vpVerifyAction(t *testing.T, ctx context.Context, e *Executor, admin *pgxpo
 func TestVerifyImmediateFailsSkippedVacuum(t *testing.T) {
 	admin, ctx := requireDB(t)
 	table := vpTable(t, ctx, admin, "vp_skip_t")
-	deleteAndFlush(t, ctx, admin, "DELETE FROM "+table+" WHERE a > 500")
-	waitForDeadTuples(t, ctx, admin, "vp_skip_t")
+	deleteAndFlush(t, ctx, admin, table, "a > 500")
 	pool, role := grantsRoleNamed(t, testdb.SkipUnlessLive(t), vpRoleName("skip"))
 	vpGrantSage(t, ctx, admin, role)
 	e := New(pool, config.DefaultConfig(), time.Time{}, nopLog)
@@ -386,8 +385,7 @@ func TestVerifyImmediateFailsSkippedVacuum(t *testing.T) {
 func TestVerifyImmediatePrivilegedUnreportedVacuumNotFailed(t *testing.T) {
 	admin, ctx := requireDB(t)
 	table := vpTable(t, ctx, admin, "vp_unreported_t")
-	deleteAndFlush(t, ctx, admin, "DELETE FROM "+table+" WHERE a > 500")
-	waitForDeadTuples(t, ctx, admin, "vp_unreported_t")
+	deleteAndFlush(t, ctx, admin, table, "a > 500")
 	e := New(admin, config.DefaultConfig(), time.Time{}, nopLog)
 	id := vpVerifyAction(t, ctx, e, admin, "VACUUM "+table, table)
 

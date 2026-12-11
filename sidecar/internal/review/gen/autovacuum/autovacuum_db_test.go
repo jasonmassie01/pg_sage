@@ -54,9 +54,15 @@ func bulkTable(t *testing.T) (*pgxpool.Pool, context.Context, workpack.Autovacuu
 
 // tableStats waits for the bulk update's dead tuples to show in the
 // statistics and returns the live and dead rows and the table options.
+// The pool's sessions report their counts first (testdb.FlushIdleSessions):
+// PostgreSQL 14 sends a session's counts only as a statement ends 500 ms
+// or more after its last report, never while it idles in the pool.
 func tableStats(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 ) (int64, int64, map[string]string) {
 	t.Helper()
+	if err := testdb.FlushIdleSessions(ctx, pool); err != nil {
+		t.Fatalf("report the bulk update's statistics: %v", err)
+	}
 	var live, dead int64
 	var opts []string
 	deadline := time.Now().Add(30 * time.Second)

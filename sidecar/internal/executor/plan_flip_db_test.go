@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pg-sage/sidecar/internal/policy"
+	"github.com/pg-sage/sidecar/internal/testdb"
 	"github.com/pg-sage/sidecar/internal/verify"
 )
 
@@ -34,7 +35,12 @@ func planFlipFixture(t *testing.T) (*pgxpool.Pool, string, int) {
 	t.Helper()
 	pool, ctx := requireDB(t)
 	table := fmt.Sprintf("public.flip_exec_%d", time.Now().UnixNano())
-	if _, err := pool.Exec(ctx, "CREATE TABLE "+table+
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, "CREATE TABLE "+table+
 		" AS SELECT g AS id, NULL::int AS v FROM generate_series(1, 5000) g"); err != nil {
 		t.Fatalf("create table: %v", err)
 	}
@@ -54,28 +60,16 @@ func planFlipFixture(t *testing.T) (*pgxpool.Pool, string, int) {
 		_, _ = pool.Exec(c, "DELETE FROM sage.findings WHERE id = $1", id)
 		_, _ = pool.Exec(c, "DROP TABLE IF EXISTS "+table)
 	})
-	waitModsSinceAnalyze(t, pool, table)
-	return pool, table, id
-}
-
-// waitModsSinceAnalyze waits until the statistics show the table's rows
-// as modified since analyze (PostgreSQL 14 reports through the collector).
-func waitModsSinceAnalyze(t *testing.T, pool *pgxpool.Pool, table string) {
-	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for {
-		var mods int64
-		err := pool.QueryRow(context.Background(), `SELECT pg_stat_clear_snapshot(),
-			COALESCE(n_mod_since_analyze, 0) FROM pg_stat_user_tables
-			WHERE relid = to_regclass($1)`, table).Scan(nil, &mods)
-		if err == nil && mods >= 5000 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("n_mod_since_analyze of %s = %d (%v), want 5000", table, mods, err)
-		}
-		time.Sleep(100 * time.Millisecond)
+	// The creating session reports its 5000 inserts itself, as in
+	// deleteAndFlush; if the report was lost, rewriting every row
+	// modifies them all again.
+	if err := testdb.ReportStats(ctx, conn.Conn(), `SELECT
+		COALESCE(n_mod_since_analyze, 0) >= 5000 FROM pg_stat_user_tables
+		WHERE relid = to_regclass($1)`, "UPDATE "+table+" SET v = v", table); err != nil {
+		t.Fatalf("rows modified since analyze on %s never reached the statistics: %v",
+			table, err)
 	}
+	return pool, table, id
 }
 
 func TestPlanFlip_ExecutorReanalyzesAndRecordsTheVerdict(t *testing.T) {

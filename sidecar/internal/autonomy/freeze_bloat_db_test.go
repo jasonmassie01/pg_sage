@@ -108,11 +108,23 @@ func TestFreezeBloatNeverAnalyzedTableHasNoProposal(t *testing.T) {
 	pool := requireAutonomyDB(t)
 	ctx := context.Background()
 	bloatSchema(t, pool)
-	bloatTestExec(t, pool, `CREATE TABLE bloatfx.fresh (id bigint, payload text)
-		WITH (autovacuum_enabled = false);
-		INSERT INTO bloatfx.fresh SELECT g, md5(g::text) FROM generate_series(1, 20000) g;
-		DELETE FROM bloatfx.fresh WHERE id % 10 < 8`)
-	if err := testdb.FlushStats(ctx, pool); err != nil {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	const rows = `INSERT INTO bloatfx.fresh SELECT g, md5(g::text)
+		FROM generate_series(1, 20000) g;
+		DELETE FROM bloatfx.fresh WHERE id % 10 < 8`
+	if _, err := conn.Exec(ctx, `CREATE TABLE bloatfx.fresh (id bigint, payload text)
+		WITH (autovacuum_enabled = false); `+rows); err != nil {
+		t.Fatalf("fixture: %v", err)
+	}
+	// The writing session reports the dead rows itself (a flush of the
+	// pool reached whichever session it got). A lost report is rebuilt by
+	// writing and deleting rows again, never by ANALYZE.
+	if err := testdb.ReportStats(ctx, conn, `SELECT pg_stat_get_dead_tuples(
+		'bloatfx.fresh'::regclass) >= 16000`, rows); err != nil {
 		t.Fatal(err)
 	}
 	var reltuples float64

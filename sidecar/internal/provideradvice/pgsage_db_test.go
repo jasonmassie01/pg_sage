@@ -3,7 +3,8 @@ package provideradvice
 import (
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/pg-sage/sidecar/internal/testdb"
 )
 
 func insertFinding(t *testing.T, category, object, sql, status string, detail string) int64 {
@@ -85,23 +86,22 @@ func TestDBEvaluator_IndexFactCountsScans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, sql := range []string{"SET enable_seqscan = off",
-		"SELECT count(*) FROM pa_test.t WHERE a = 7"} {
+	const scan = "SELECT count(*) FROM pa_test.t WHERE a = 7"
+	for _, sql := range []string{"SET enable_seqscan = off", scan} {
 		if _, err := conn.Exec(ctx, sql); err != nil {
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
-	_, _ = conn.Exec(ctx, `DO $f$ BEGIN PERFORM pg_stat_force_next_flush();
-		EXCEPTION WHEN undefined_function THEN NULL; END $f$`) // PG15+; PG14 sends at commit
+	// The scanning session reports the scan itself: PostgreSQL 14 sends a
+	// session's counts only as a statement ends 500 ms or more after its
+	// last report, never while it idles in the pool.
+	err = testdb.ReportStats(ctx, conn, `SELECT COALESCE(idx_scan, 0) > 0
+		FROM pg_stat_user_indexes WHERE indexrelid = 'pa_test.t_a_idx'::regclass`, scan)
 	conn.Release()
-	ev := NewDBEvaluator(pool, nil)
-	var f IndexFact
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
-		if f, err = ev.IndexFact(ctx, "pa_test.t_a_idx"); err != nil || f.Scans > 0 {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
+	if err != nil {
+		t.Fatalf("the index scan never reached the statistics: %v", err)
 	}
+	f, err := NewDBEvaluator(pool, nil).IndexFact(ctx, "pa_test.t_a_idx")
 	if err != nil || f.Scans < 1 {
 		t.Fatalf("fact = %+v, %v; the index was scanned", f, err)
 	}

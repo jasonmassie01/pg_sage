@@ -2,6 +2,7 @@ package shadow
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -28,30 +29,38 @@ func mntTable(t *testing.T, pool *pgxpool.Pool, name string, rows int) {
 	mustExec(t, pool, `DROP TABLE IF EXISTS public.`+name)
 	mustExec(t, pool, `CREATE TABLE public.`+name+` (a int, b int)
 		WITH (autovacuum_enabled = false)`)
-	mustExec(t, pool, `INSERT INTO public.`+name+` SELECT g, g % 7
-		FROM generate_series(1, $1) g`, rows)
 	t.Cleanup(func() { mustExec(t, pool, `DROP TABLE IF EXISTS public.`+name) })
-	waitCounter(t, pool, "public."+name, "n_tup_ins", rows)
+	insert := func(from, to int) string {
+		return fmt.Sprintf("INSERT INTO public.%s SELECT g, g %% 7 FROM generate_series(%d, %d) g",
+			name, from, to)
+	}
+	execReported(t, pool, insert(1, rows), "public."+name, "n_tup_ins", rows,
+		insert(rows+1, 2*rows))
 }
 
-// waitCounter waits until counter of table reached n: PG14's collector
-// may otherwise count the writes after a VACUUM or ANALYZE that follows.
-func waitCounter(t *testing.T, pool *pgxpool.Pool, table, counter string, n int) {
+// execReported runs sql in one session of pool and returns once counter
+// of table reached n, so PG14's collector cannot count the writes after a
+// VACUUM or ANALYZE that follows. The session reports its counts itself
+// (testdb.ReportStats): PostgreSQL 14 sends them only as a statement ends
+// at least 500 ms after its last report, never while the session idles in
+// the pool. If the collector dropped the report, rebuild writes the
+// counts again.
+func execReported(t *testing.T, pool *pgxpool.Pool, sql, table, counter string, n int,
+	rebuild string) {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for {
-		var got int
-		if err := pool.QueryRow(context.Background(), `SELECT COALESCE(`+counter+`, 0)
-			FROM pg_stat_user_tables WHERE relid = to_regclass($1)`, table).Scan(&got); err != nil {
-			t.Fatalf("read %s of %s: %v", counter, table, err)
-		}
-		if got >= n {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s of %s is %d, never reached %d", counter, table, got, n)
-		}
-		time.Sleep(100 * time.Millisecond)
+	ctx := context.Background()
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, sql); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+	if err := testdb.ReportStats(ctx, conn, `SELECT COALESCE(`+counter+`, 0) >= $2
+		FROM pg_stat_user_tables WHERE relid = to_regclass($1)`, rebuild, table,
+		n); err != nil {
+		t.Fatalf("%s of %s never reached %d: %v", counter, table, n, err)
 	}
 }
 
@@ -137,8 +146,10 @@ func TestDetectAnalyzeOutsideIsCountedExternal(t *testing.T) {
 func TestDetectVacuumOutsideIsCountedExternal(t *testing.T) {
 	pool, _ := testPool(t)
 	mntTable(t, pool, "shadow_mnt_vac", 2000)
-	mustExec(t, pool, `DELETE FROM public.shadow_mnt_vac WHERE a <= 1500`)
-	waitCounter(t, pool, "public.shadow_mnt_vac", "n_tup_del", 1500)
+	const del = `DELETE FROM public.shadow_mnt_vac WHERE a <= 1500`
+	execReported(t, pool, del, "public.shadow_mnt_vac", "n_tup_del", 1500,
+		`INSERT INTO public.shadow_mnt_vac SELECT g, g % 7 FROM generate_series(1, 1500) g; `+
+			del)
 	s := NewStore(pool)
 	d := mntShadow(t, s, pool, "vacuum", "public.shadow_mnt_vac", ptr(1500), justNow)
 	mustExec(t, pool, `VACUUM public.shadow_mnt_vac`)
@@ -393,9 +404,10 @@ func TestDetectVacuumOfAQuotedNameIsCountedExternal(t *testing.T) {
 	mustExec(t, pool, `CREATE TABLE public."shadow mnt sp" (a int)
 		WITH (autovacuum_enabled = false)`)
 	t.Cleanup(func() { mustExec(t, pool, `DROP TABLE IF EXISTS public."shadow mnt sp"`) })
-	mustExec(t, pool, `INSERT INTO public."shadow mnt sp" SELECT generate_series(1, 300)`)
-	mustExec(t, pool, `DELETE FROM public."shadow mnt sp" WHERE a <= 200`)
-	waitCounter(t, pool, `public."shadow mnt sp"`, "n_tup_del", 200)
+	const del = `DELETE FROM public."shadow mnt sp" WHERE a <= 200`
+	execReported(t, pool, `INSERT INTO public."shadow mnt sp" SELECT generate_series(1, 300); `+
+		del, `public."shadow mnt sp"`, "n_tup_del", 200,
+		`INSERT INTO public."shadow mnt sp" SELECT generate_series(1, 200); `+del)
 	s := NewStore(pool)
 	d := mntShadow(t, s, pool, "vacuum", "public.shadow mnt sp", ptr(200), justNow)
 	mustExec(t, pool, `UPDATE sage.shadow_decision SET sql = $2 WHERE id = $1`, d.ID,

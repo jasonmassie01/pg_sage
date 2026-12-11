@@ -11,6 +11,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/policy"
 	"github.com/pg-sage/sidecar/internal/schema"
 	"github.com/pg-sage/sidecar/internal/sre/changefeed"
+	"github.com/pg-sage/sidecar/internal/testdb"
 	"github.com/pg-sage/sidecar/internal/verify"
 )
 
@@ -199,7 +200,7 @@ func TestPostUpgradeDB_AnalyzeWithResetCountersIsKeptAndThePlanMovesOn(t *testin
 }
 
 // waitModified waits (up to 30 s) until table's rows modified since its
-// last ANALYZE reach want: a backend reports its counts when it idles.
+// last ANALYZE reach want.
 func waitModified(t *testing.T, d liveDB, table string, want int64) {
 	t.Helper()
 	waitMods(t, d, table, want, func(n int64) bool { return n >= want })
@@ -212,8 +213,16 @@ func waitModifiedAtMost(t *testing.T, d liveDB, table string, want int64) {
 	waitMods(t, d, table, want, func(n int64) bool { return n <= want })
 }
 
+// waitMods waits until done holds for table's rows modified since its
+// last ANALYZE, once the pool's sessions reported their counts
+// (testdb.FlushIdleSessions): PostgreSQL 14 sends a session's counts only
+// as a statement ends 500 ms or more after its last report, never while
+// it idles in the pool.
 func waitMods(t *testing.T, d liveDB, table string, want int64, done func(int64) bool) {
 	t.Helper()
+	if err := testdb.FlushIdleSessions(d.ctx, d.pool); err != nil {
+		t.Fatalf("report the fixture's statistics: %v", err)
+	}
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		var n int64

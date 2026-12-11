@@ -108,17 +108,17 @@ func runScript(t *testing.T, ctx context.Context, script string, setup ...string
 }
 
 // stableActivity reads the schemas' baselines once every count the pool's
-// sessions hold has been applied or lost for good (flushSetupStats), so
-// setup traffic reported late is not mistaken for activity. Two equal
-// reads prove nothing on PostgreSQL 14: the setup session keeps its last
-// 500 ms of counts until its next statement (the second read's ping
-// reports them), and that read may use a stats file up to 500 ms old,
-// written for another backend before the collector applied the report, so
-// both reads miss the same counts.
+// sessions hold has been applied or lost for good
+// (testdb.FlushIdleSessions), so setup traffic reported late is not
+// mistaken for activity. Two equal reads prove nothing on PostgreSQL 14:
+// the setup session keeps its last 500 ms of counts until its next
+// statement (the second read's ping reports them), and that read may use
+// a stats file up to 500 ms old, written for another backend before the
+// collector applied the report, so both reads miss the same counts.
 func stableActivity(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 	schemas []string) map[string]int64 {
 	t.Helper()
-	if err := flushSetupStats(ctx, pool); err != nil {
+	if err := testdb.FlushIdleSessions(ctx, pool); err != nil {
 		t.Fatalf("flush the setup's statistics: %v", err)
 	}
 	base, err := NewActivityReader(pool).SchemaActivity(ctx, schemas)

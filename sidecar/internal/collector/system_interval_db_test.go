@@ -36,13 +36,18 @@ func sysIntervalCollectorOn(t *testing.T, pool *pgxpool.Pool) (*pgxpool.Pool, *C
 }
 
 // waitDatabaseStatsPublished waits until pg_stat_database shows the
-// fixture's own work in the freshly created database: PG14's statistics
-// collector publishes a backend's counters up to 500 ms late, so a first
-// snapshot taken at once could read zeros for a database nobody has
-// reported on yet (round 3: "counters not read: hit=0 commit=0").
+// fixture's own work in the freshly created database, once the pool's
+// sessions reported it (testdb.FlushIdleSessions): PostgreSQL 14 sends a
+// session's counters only as a statement ends 500 ms or more after its
+// last report, never while it idles, so a first snapshot taken at once
+// could read zeros for a database nobody has reported on yet (round 3:
+// "counters not read: hit=0 commit=0").
 func waitDatabaseStatsPublished(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
+	if err := testdb.FlushIdleSessions(ctx, pool); err != nil {
+		t.Fatalf("report the fixture's statistics: %v", err)
+	}
 	for range 40 {
 		var ready bool
 		if err := pool.QueryRow(ctx, `SELECT blks_hit > 0 AND xact_commit + xact_rollback > 0
@@ -80,9 +85,11 @@ func ivWorkload(t *testing.T, pool *pgxpool.Pool) {
 			t.Fatalf("workload: %v", err)
 		}
 	}
-	// Backends flush pending statistics at most once a second (PG15+; PG14's
-	// collector every 500 ms), so the counters show the workload after that.
-	time.Sleep(1500 * time.Millisecond)
+	// The sessions report the workload themselves: an idle session never
+	// sends its counts on PostgreSQL 14, and on 15+ only up to 10 s later.
+	if err := testdb.FlushIdleSessions(context.Background(), pool); err != nil {
+		t.Fatalf("report the workload's statistics: %v", err)
+	}
 }
 
 // assertNonNegative fails on any negative interval value (CHECK-28).

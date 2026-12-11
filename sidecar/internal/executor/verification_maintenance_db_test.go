@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pg-sage/sidecar/internal/config"
+	"github.com/pg-sage/sidecar/internal/testdb"
 	"github.com/pg-sage/sidecar/internal/verify"
 )
 
@@ -34,8 +35,7 @@ func TestOutcome_VacuumVerifiedByDeadTuples(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = pool.Exec(context.Background(), "DROP TABLE IF EXISTS public."+table)
 	})
-	deleteAndFlush(t, ctx, pool, "DELETE FROM public."+table+" WHERE a > 1000")
-	waitForDeadTuples(t, ctx, pool, table)
+	deleteAndFlush(t, ctx, pool, "public."+table, "a > 1000")
 	// VACUUM removes the deleted rows only once no snapshot predates the
 	// DELETE; even on the exclusive server, autovacuum or one of this
 	// test's own sessions can still hold one.
@@ -71,35 +71,35 @@ func TestOutcome_VacuumVerifiedByDeadTuples(t *testing.T) {
 	}
 }
 
-func deleteAndFlush(t *testing.T, ctx context.Context, pool *pgxpool.Pool, sql string) {
+// deleteAndFlush deletes the rows of table (schema-qualified) that match
+// where, in one session, and returns once the statistics show at least
+// 1000 dead tuples on table: the precondition of a VACUUM judged by its
+// dead tuples. The deleting session reports them itself
+// (testdb.ReportStats). PostgreSQL 14 sends a session's counts only as a
+// statement ends at least 500 ms after its last report, never while the
+// session idles, so polling through the pool's other sessions could wait
+// forever (CI, PG14: "dead tuples on vp_unreported_t never reached the
+// statistics"). If PG14's collector dropped the report, the deleted rows
+// are never counted: ANALYZE then counts the table's dead row versions
+// afresh (every page of these small tables) and reports the count. Only
+// the precondition is rebuilt; nothing under test runs twice.
+func deleteAndFlush(t *testing.T, ctx context.Context, pool *pgxpool.Pool, table,
+	where string) {
 	t.Helper()
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire: %v", err)
 	}
 	defer conn.Release()
+	sql := "DELETE FROM " + table + " WHERE " + where
 	if _, err := conn.Exec(ctx, sql); err != nil {
 		t.Fatalf("%s: %v", sql, err)
 	}
-	// PG15+ flushes pending stats on demand; older servers flush within
-	// a second of the transaction ending.
-	_, _ = conn.Exec(ctx, "SELECT pg_stat_force_next_flush()")
-	_, _ = conn.Exec(ctx, "SELECT 1")
-}
-
-func waitForDeadTuples(t *testing.T, ctx context.Context, pool *pgxpool.Pool, table string) {
-	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		var dead int64
-		if err := pool.QueryRow(ctx, `SELECT COALESCE(n_dead_tup, 0) FROM
-			pg_stat_user_tables WHERE relid = to_regclass($1)`, "public."+table).
-			Scan(&dead); err == nil && dead >= 1000 {
-			return
-		}
-		time.Sleep(200 * time.Millisecond)
+	if err := testdb.ReportStats(ctx, conn.Conn(), `SELECT COALESCE(n_dead_tup, 0) >= 1000
+		FROM pg_stat_user_tables WHERE relid = to_regclass($1)`, "ANALYZE "+table,
+		table); err != nil {
+		t.Fatalf("dead tuples on %s never reached the statistics: %v", table, err)
 	}
-	t.Fatalf("dead tuples on %s never reached the statistics", table)
 }
 
 // horizonPastNowSQL is true when nothing VACUUM must respect reaches back

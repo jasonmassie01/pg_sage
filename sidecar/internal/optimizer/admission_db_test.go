@@ -34,11 +34,16 @@ func admitDBPool(t *testing.T) *pgxpool.Pool {
 }
 
 // tableCounters waits until admit_gate.<table>'s pg_stat_user_tables row
-// satisfies ready (statistics are flushed asynchronously, PG14 by the
-// stats collector) and returns it as the collector reads it.
+// satisfies ready and returns it as the collector reads it. The pool's
+// sessions report their counts first (testdb.FlushIdleSessions):
+// PostgreSQL 14 sends a session's counts only as a statement ends 500 ms
+// or more after its last report, never while it idles in the pool.
 func tableCounters(t *testing.T, pool *pgxpool.Pool, table string,
 	ready func(collector.TableStats) bool) collector.TableStats {
 	t.Helper()
+	if err := testdb.FlushIdleSessions(context.Background(), pool); err != nil {
+		t.Fatalf("report the workload's statistics: %v", err)
+	}
 	ts := collector.TableStats{SchemaName: "admit_gate", RelName: table}
 	deadline := time.Now().Add(15 * time.Second)
 	for {
