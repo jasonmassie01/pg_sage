@@ -1,6 +1,6 @@
 # Build from the repository root. This image is a build tool only; Apps runs
 # the exported native binary, not this container.
-FROM node:22-alpine AS frontend
+FROM node:25-alpine AS frontend
 WORKDIR /src/sidecar
 COPY sidecar/web/package.json sidecar/web/package-lock.json ./web/
 RUN cd web && npm ci
