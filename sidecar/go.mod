@@ -10,7 +10,7 @@ require (
 	github.com/aws/aws-sdk-go-v2 v1.41.7
 	github.com/aws/aws-sdk-go-v2/config v1.32.17
 	github.com/aws/aws-sdk-go-v2/service/rds v1.118.2
-	github.com/aws/smithy-go v1.25.1
+	github.com/aws/smithy-go v1.28.13
 	github.com/coreos/go-oidc/v3 v3.17.0
 	github.com/databricks/databricks-sdk-go v0.191.1
 	github.com/fsnotify/fsnotify v1.9.0
