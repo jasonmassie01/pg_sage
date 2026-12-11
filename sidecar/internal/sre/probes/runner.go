@@ -226,7 +226,7 @@ func (r *Runner) runSpec(ctx context.Context, conn *pgxpool.Conn, spec Spec, arg
 	}
 	if idScope := effectiveDatabasePolicy(ctx, r.policy); idScope && spec.ID == LockGraph {
 		variant.SQL = databaseLockGraphSQL
-		res.Version = "v3_database"
+		res.Version = databaseLockGraphVersion
 	}
 	res, err = r.execute(ctx, conn, spec, variant, args, res, store)
 	if err != nil {
