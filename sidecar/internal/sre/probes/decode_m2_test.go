@@ -1,6 +1,7 @@
 package probes
 
 import (
+	"encoding/json"
 	"errors"
 	"math"
 	"testing"
@@ -52,6 +53,35 @@ func TestSlots_DecodesUnknownRetentionAsNaN(t *testing.T) {
 	}
 	if !math.IsNaN(slots[1].RetainedBytes) {
 		t.Fatalf("unknown retention decoded as %v, want NaN", slots[1].RetainedBytes)
+	}
+}
+
+// replication_slots v3: every row carries the WAL position its retained
+// bytes were read at. A v2 row (stored evidence, the replay corpus) has
+// none and a standby that has not replayed yet reads NULL: both decode as
+// unknown, never as position 0.
+func TestSlots_DecodesTheWALPosition(t *testing.T) {
+	res := okResult(ReplicationSlots, nil,
+		Row{"slot_name": "sub", "active": true, "retained_bytes": json.Number("52404104"),
+			"wal_position_bytes": json.Number("1279012345678")},
+		Row{"slot_name": "cdc", "active": false, "retained_bytes": int64(3880),
+			"wal_position_bytes": 1279012345678.0},
+		Row{"slot_name": "standby", "active": true, "retained_bytes": int64(0),
+			"wal_position_bytes": nil},
+		Row{"slot_name": "v2", "active": true, "retained_bytes": int64(1)})
+	slots, err := Slots(res)
+	if err != nil || len(slots) != 4 {
+		t.Fatalf("slots = %+v (%v)", slots, err)
+	}
+	for i, want := range []float64{1279012345678, 1279012345678} {
+		if slots[i].WALPosition != want || slots[i].RetainedBytes > slots[i].WALPosition {
+			t.Fatalf("slot %d = %+v, want position %v", i, slots[i], want)
+		}
+	}
+	for _, s := range slots[2:] {
+		if !math.IsNaN(s.WALPosition) {
+			t.Fatalf("slot %q position %v, want unknown (NaN)", s.Name, s.WALPosition)
+		}
 	}
 }
 

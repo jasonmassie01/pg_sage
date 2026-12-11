@@ -27,21 +27,27 @@ func r1IDs() []ID {
 }
 
 // specVersion is each probe's expected version: connection_saturation
-// is v3 (M2 added the server start time, the follow-ups the full server
+// is v4 (M2 added the server start time, the follow-ups the full server
 // identity: a restart or failover between two samples invalidates the
-// comparison, CHECK-07), replication_slots and wal_checkpoint are v2
-// (the same identity); replication_lag is v2 since M6 split the lag into
-// send, flush and replay backlogs; wal_runway is v2 since the fleet dedupe
-// moved the databases' size to cluster_database_size; sequence_runway is v2
-// since dogfood lifeos-1 bounded it and added its coverage counts.
+// comparison, CHECK-07; v4 counts PG16 reserved_connections),
+// wal_checkpoint is v2 (the same identity), replication_slots is v3 (v2
+// the same identity; v3 the WAL position its retained bytes are read at,
+// so two samples measure the WAL written between them); replication_lag
+// is v2 since M6 split the lag into send, flush and replay backlogs;
+// wal_runway is v2 since the fleet dedupe moved the databases' size to
+// cluster_database_size; sequence_runway is v2 since dogfood lifeos-1
+// bounded it and added its coverage counts.
 func specVersion(id ID) string {
 	switch id {
 	case ConnectionSaturation:
-		return "v3"
+		return "v4"
 	case SequenceRunwayProbe:
-		return "v3" // v3: per-statement cap, catalog slices
-	case ReplicationLag, ReplicationSlots, WALCheckpoint, WALRunwayProbe,
-		WraparoundTablesProbe, RunwayTrendsProbe:
+		return "v4" // v3: per-statement cap, slices; v4: descending, keep-list
+	case RunwayTrendsProbe:
+		return "v3" // v3: value_rate_per_s, the net age slope (forecast-01)
+	case ReplicationSlots:
+		return "v3" // v3: wal_position_bytes, the position retained_bytes is read at
+	case ReplicationLag, WALCheckpoint, WALRunwayProbe, WraparoundTablesProbe:
 		return "v2"
 	case LockChains, LockGraph, LongTransactions, LWLockWaits:
 		return "v2" // v2: pg_sage's own sessions and statements left out
@@ -49,6 +55,8 @@ func specVersion(id ID) string {
 		return "v3" // v3: no query text; own_role marks pg_sage's role
 	case StatTables:
 		return "v3" // physical database/table identities bind maintenance evidence
+	case PlanRegressions:
+		return "v2" // v2: plan fingerprints compared only within one planhash version
 	}
 	return "v1"
 }

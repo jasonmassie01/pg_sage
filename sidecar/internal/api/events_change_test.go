@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pg-sage/sidecar/internal/testdb"
 )
 
 // planNode is the part of an EXPLAIN (FORMAT JSON) node the tests read.
@@ -163,23 +165,27 @@ func TestApplyChangeSignature(t *testing.T) {
 	}
 }
 
-// forceStatsFlush makes the connection's pending table statistics visible
-// (PostgreSQL 15+; on 14 the statistics collector publishes within ~0.5 s).
+// forceStatsFlush runs stmt, an update of sage.findings, in one session
+// and returns once the statistics show the update. That session reports
+// its counts itself (testdb.ReportStats): PostgreSQL 14 sends them only
+// as a statement ends 500 ms or more after its last report, never while
+// the session idles in the pool. If PG14's collector dropped the report,
+// stmt runs again.
 func forceStatsFlush(ctx context.Context, pool *pgxpool.Pool, stmt string) error {
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		return err
 	}
 	defer conn.Release()
+	const updates = `SELECT pg_stat_get_tuples_updated('sage.findings'::regclass)`
+	var before int64
+	if err := conn.QueryRow(ctx, updates).Scan(&before); err != nil {
+		return err
+	}
 	if _, err := conn.Exec(ctx, stmt); err != nil {
 		return err
 	}
-	var v int
-	if err := conn.QueryRow(ctx, "SHOW server_version_num").Scan(&v); err == nil && v >= 150000 {
-		_, err = conn.Exec(ctx, "SELECT pg_stat_force_next_flush()")
-		return err
-	}
-	return nil
+	return testdb.ReportStats(ctx, conn, updates+" > $1", stmt, before)
 }
 
 // Against PostgreSQL: with a subscriber, an update of sage.findings (no new
