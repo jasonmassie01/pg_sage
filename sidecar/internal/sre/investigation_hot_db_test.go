@@ -47,10 +47,18 @@ func TestInvestigationProgressUpdateIsHeapOnly(t *testing.T) {
 // Without the updated_at index, the retention read is an index range on
 // created_at (updated_at >= created_at, so an investigation unchanged
 // since the cutoff was also created before it), in the generic plan too.
+// Only sre_investigations is held to that: the keepHeldBudget anti-join's
+// sre_budget_reservations is near-empty here, and once autovacuum or
+// another test has analyzed it (reltuples 0, not -1) a hash anti-join over
+// a sequential scan of it is the planner's correct, cheapest choice.
 func TestInvestigationRetentionReadIsAnIndexRange(t *testing.T) {
 	st, pool, ctx := liveStore(t, DefaultLimits())
 	scope := testScope(t, ctx, st)
 	seedListHistory(t, pool, scope)
+	// Pin the state that flaked on CI (PG18): an analyzed, empty table.
+	if _, err := pool.Exec(ctx, "ANALYZE sage.sre_budget_reservations"); err != nil {
+		t.Fatal(err)
+	}
 	plans, err := perfgate.ExplainStatements(ctx, pool, []perfgate.Statement{
 		{Query: agedIDsSQL("")}, {Query: agedIDsSQL(keepHeldBudget)}})
 	if errors.Is(err, perfgate.ErrGenericPlanUnsupported) {
@@ -59,9 +67,18 @@ func TestInvestigationRetentionReadIsAnIndexRange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(plans) != 2 {
+		t.Fatalf("retention read: %d plans, want 2", len(plans))
+	}
 	for _, p := range plans {
-		if p.Err != "" || len(p.SeqScans) != 0 {
-			t.Errorf("retention read: seq scans %v, err %q", p.SeqScans, p.Err)
+		if p.Err != "" {
+			t.Errorf("retention read: explain error %q", p.Err)
+		}
+		for _, s := range p.SeqScans {
+			if s.Relation == "sre_investigations" {
+				t.Errorf("retention read scans sage.%s sequentially: %v", s.Relation,
+					p.SeqScans)
+			}
 		}
 	}
 	tx, err := pool.Begin(ctx)
