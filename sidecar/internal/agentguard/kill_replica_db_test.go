@@ -102,6 +102,10 @@ func TestKill_G1_05_PrimaryAndReplicas(t *testing.T) {
 	p, password := f.ensured(t)
 	replayed(t, top.replicaDSN, p.BrokerRole(), password)
 	replayed(t, top.standbyDSN, p.BrokerRole(), password)
+	// replayed's login probe may still be exiting on the replica: the kill
+	// would end and count it too. Once it is gone, onReplica is the only one.
+	require.NoError(t, waitGone(context.Background(), top.replica, "usename = $1",
+		p.BrokerRole()))
 	f.targets[0].Replicas = []Replica{{Name: top.replicaName, DSN: top.replicaDSN}}
 	f.rebuild(t)
 	pending := f.pendingApproval(t, p, "pending")
@@ -156,7 +160,7 @@ func checkG105Report(t *testing.T, top topology, rep KillReport, version int) {
 	require.NotNil(t, configured, "report: %+v", db.Replicas)
 	require.True(t, configured.Verified)
 	require.True(t, configured.LoginsBlocked)
-	require.GreaterOrEqual(t, configured.BackendsTerminated, 1)
+	require.Equal(t, 1, configured.BackendsTerminated, "onReplica, counted once")
 	require.Empty(t, configured.Error)
 	require.NotNil(t, unconfigured, "the unconfigured standby is named: %+v", db.Replicas)
 	require.NotNil(t, unconfigured.Bound)
