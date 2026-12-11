@@ -1,0 +1,3072 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Agentic Postgres DBA">
+      
+      
+      
+        <link rel="canonical" href="https://jasonmassie01.github.io/pg_sage/review/">
+      
+      
+        <link rel="prev" href="../ask-sage/">
+      
+      
+        <link rel="next" href="../rubric/">
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.6.23">
+    
+    
+      
+        <title>Sage Review: rubric and grade - pg_sage</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.84d31ad4.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.06af60db.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="blue-grey" data-md-color-accent="teal">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#sage-review-the-rubric-and-the-grade" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="pg_sage" class="md-header__button md-logo" aria-label="pg_sage" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            pg_sage
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Sage Review: rubric and grade
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="blue-grey" data-md-color-accent="teal"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="blue-grey" data-md-color-accent="teal"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/jasonmassie01/pg_sage" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    jasonmassie01/pg_sage
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="pg_sage" class="md-nav__button md-logo" aria-label="pg_sage" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    pg_sage
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/jasonmassie01/pg_sage" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    jasonmassie01/pg_sage
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Home
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../quickstart/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Five-minute quickstart
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Installation
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Guides
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            Guides
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../try-it-out/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Try it out locally
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough-linux/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough: Linux and macOS
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough-windows/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough: Windows
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough-fleet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough: fleet
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../neon-supabase/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Neon and Supabase
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../managed-clouds/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Managed clouds: RDS, Aurora and Cloud SQL
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../restore-drills/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Restore drills on self-managed servers
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../llm-costing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    LLM costing
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Configuration
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    HTTP API and inbox
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Command-line client
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../glossary/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Glossary
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Architecture
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../fleet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Fleet Mode
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sql-reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    SQL Reference
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../findings/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Findings Catalog
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../custom-checks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Owner Checks
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../workload-budgets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Workload Budgets
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../facts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Binding Facts
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mcp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    MCP for Coding Agents
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../migration-ci/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Migration review in CI
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../migration-safety/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Migration safety
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../backfill-pressure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Backfill pressure: pace bulk writes
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ask-sage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Ask Sage
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    Sage Review: rubric and grade
+    
+  </span>
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    Sage Review: rubric and grade
+    
+  </span>
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#the-rule-that-matters" class="md-nav__link">
+    <span class="md-ellipsis">
+      The rule that matters
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#check-results" class="md-nav__link">
+    <span class="md-ellipsis">
+      Check results
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#grade-arithmetic" class="md-nav__link">
+    <span class="md-ellipsis">
+      Grade arithmetic
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#rubric-pg_sage-rubric1" class="md-nav__link">
+    <span class="md-ellipsis">
+      Rubric pg_sage-rubric/1
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-delta" class="md-nav__link">
+    <span class="md-ellipsis">
+      The delta
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      Runs
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-review-page" class="md-nav__link">
+    <span class="md-ellipsis">
+      The Review page
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#read-receipts" class="md-nav__link">
+    <span class="md-ellipsis">
+      Read receipts
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#triggers" class="md-nav__link">
+    <span class="md-ellipsis">
+      Triggers
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fleet-tiering" class="md-nav__link">
+    <span class="md-ellipsis">
+      Fleet tiering
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#candidates" class="md-nav__link">
+    <span class="md-ellipsis">
+      Candidates
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#index-portfolio-generator" class="md-nav__link">
+    <span class="md-ellipsis">
+      Index portfolio generator
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#schema-debt-generator" class="md-nav__link">
+    <span class="md-ellipsis">
+      Schema debt generator
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#configuration-generator" class="md-nav__link">
+    <span class="md-ellipsis">
+      Configuration generator
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#autovacuum-generator" class="md-nav__link">
+    <span class="md-ellipsis">
+      Autovacuum generator
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#connection-generator" class="md-nav__link">
+    <span class="md-ellipsis">
+      Connection generator
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#plan-stability-generator" class="md-nav__link">
+    <span class="md-ellipsis">
+      Plan-stability generator
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#capacity-generator" class="md-nav__link">
+    <span class="md-ellipsis">
+      Capacity generator
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#model-pass" class="md-nav__link">
+    <span class="md-ellipsis">
+      Model pass
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#from-review-to-plan" class="md-nav__link">
+    <span class="md-ellipsis">
+      From review to plan
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#scorecard-and-the-model-gate" class="md-nav__link">
+    <span class="md-ellipsis">
+      Scorecard and the model gate
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Scorecard and the model gate">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#on-the-review-and-value-pages" class="md-nav__link">
+    <span class="md-ellipsis">
+      On the Review and Value pages
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rubric/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    The rubric (generated)
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../publish-outcomes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Publishing outcomes
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../specialist/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Postgres Specialist for Other Agents
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../hint-verification/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Hint Verification
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../verification/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Verifying the verifier: the placebo back-test
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../explain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Natural-language EXPLAIN
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../vector-lab/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Vector Evidence Lab
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Security
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_31" >
+        
+          
+          <label class="md-nav__link" for="__nav_31" id="__nav_31_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Governance and safety
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_31_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_31">
+            <span class="md-nav__icon md-icon"></span>
+            Governance and safety
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agent-governance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Agent governance
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agent-safety-bench/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Agent safety bench
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../policy-gate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Policy Gate
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../policy-sets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Policy Sets
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../gitops/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    GitOps directory
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sage-sre-permissions-and-data-flow/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Sage SRE: permissions and data flow
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../deployment/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Deployment
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../metrics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Metrics reference
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../azure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Azure
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_36" >
+        
+          
+          <label class="md-nav__link" for="__nav_36" id="__nav_36_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Databricks
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_36_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_36">
+            <span class="md-nav__icon md-icon"></span>
+            Databricks
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../databricks-native/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Overview
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lakebase/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Lakebase and Unity Gateway
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../databricks-apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Databricks Apps
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lakebase-evidence/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Lakebase evidence
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#the-rule-that-matters" class="md-nav__link">
+    <span class="md-ellipsis">
+      The rule that matters
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#check-results" class="md-nav__link">
+    <span class="md-ellipsis">
+      Check results
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#grade-arithmetic" class="md-nav__link">
+    <span class="md-ellipsis">
+      Grade arithmetic
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#rubric-pg_sage-rubric1" class="md-nav__link">
+    <span class="md-ellipsis">
+      Rubric pg_sage-rubric/1
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-delta" class="md-nav__link">
+    <span class="md-ellipsis">
+      The delta
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      Runs
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-review-page" class="md-nav__link">
+    <span class="md-ellipsis">
+      The Review page
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#read-receipts" class="md-nav__link">
+    <span class="md-ellipsis">
+      Read receipts
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#triggers" class="md-nav__link">
+    <span class="md-ellipsis">
+      Triggers
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fleet-tiering" class="md-nav__link">
+    <span class="md-ellipsis">
+      Fleet tiering
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#candidates" class="md-nav__link">
+    <span class="md-ellipsis">
+      Candidates
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#index-portfolio-generator" class="md-nav__link">
+    <span class="md-ellipsis">
+      Index portfolio generator
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#schema-debt-generator" class="md-nav__link">
+    <span class="md-ellipsis">
+      Schema debt generator
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#configuration-generator" class="md-nav__link">
+    <span class="md-ellipsis">
+      Configuration generator
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#autovacuum-generator" class="md-nav__link">
+    <span class="md-ellipsis">
+      Autovacuum generator
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#connection-generator" class="md-nav__link">
+    <span class="md-ellipsis">
+      Connection generator
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#plan-stability-generator" class="md-nav__link">
+    <span class="md-ellipsis">
+      Plan-stability generator
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#capacity-generator" class="md-nav__link">
+    <span class="md-ellipsis">
+      Capacity generator
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#model-pass" class="md-nav__link">
+    <span class="md-ellipsis">
+      Model pass
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#from-review-to-plan" class="md-nav__link">
+    <span class="md-ellipsis">
+      From review to plan
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#scorecard-and-the-model-gate" class="md-nav__link">
+    <span class="md-ellipsis">
+      Scorecard and the model gate
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Scorecard and the model gate">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#on-the-review-and-value-pages" class="md-nav__link">
+    <span class="md-ellipsis">
+      On the Review and Value pages
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="sage-review-the-rubric-and-the-grade">Sage Review: the rubric and the grade<a class="headerlink" href="#sage-review-the-rubric-and-the-grade" title="Permanent link">&para;</a></h1>
+<p>Sage Review grades each monitored database against a named, versioned "well-run Postgres"
+rubric. The grade is deterministic: code adds up checks pg_sage already runs, with no model.
+It is read-only on the monitored database and writes only <code>sage.review_run</code> and
+<code>sage.review_grade</code> in the database's own sage schema.</p>
+<ul>
+<li><strong>When.</strong> Once right after the database's first look (within minutes of registration),
+  then every <code>review.grade_interval_hours</code> (default 24). Metric:
+  <code>pg_sage_review_first_grade_seconds{database}</code>, the time from registration to the first
+  grade (target under 10 minutes).</li>
+<li><strong>Where.</strong> <code>GET /api/v1/databases/{db}/review/grade</code> (viewer) and the MCP tool
+  <code>review_grade</code> return the latest grade, the previous one and the delta between them.</li>
+<li><strong>Switch.</strong> <code>review.enabled</code> (default <code>true</code>).</li>
+</ul>
+<h2 id="the-rule-that-matters">The rule that matters<a class="headerlink" href="#the-rule-that-matters" title="Permanent link">&para;</a></h2>
+<p>A check that could not run is <code>unknown</code>. It stays in the denominator and adds nothing to the
+numerator, so <strong>a check that could not run can only lower a grade, never raise it</strong>. A hidden
+fact (a managed platform that does not expose backups, a producer that has not run yet, a
+missing grant, a timeout, a degraded first-look check) is <code>unknown</code>, never <code>pass</code>.</p>
+<h2 id="check-results">Check results<a class="headerlink" href="#check-results" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Result</th>
+<th>Counts</th>
+<th>When</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pass</code></td>
+<td>full weight</td>
+<td>The producer ran and found nothing open.</td>
+</tr>
+<tr>
+<td><code>warn</code></td>
+<td>half weight</td>
+<td>Only info-severity findings, a pending restart, a drill pass older than 35 days, a major within 90 days of end of life.</td>
+</tr>
+<tr>
+<td><code>fail</code></td>
+<td>nothing</td>
+<td>A warning or critical finding, a failed drill, a major past end of life.</td>
+</tr>
+<tr>
+<td><code>unknown</code></td>
+<td>nothing, stays in the denominator</td>
+<td>The check could not run, with a reason.</td>
+</tr>
+<tr>
+<td><code>not_applicable</code></td>
+<td>leaves the denominator</td>
+<td>The platform does not have the fact (for example the WAL archiver on RDS), or upgrade readiness on a major that is not near end of life.</td>
+</tr>
+</tbody>
+</table>
+<p>Every result carries the evidence it rests on: a finding (<code>finding:&lt;id&gt;</code>), a first-look
+check (<code>first_look:&lt;report id&gt;#&lt;rule&gt;</code>), a drill (<code>drill:&lt;id&gt;</code>), a lint rule, or a setting.</p>
+<h2 id="grade-arithmetic">Grade arithmetic<a class="headerlink" href="#grade-arithmetic" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Dimension score</strong> = passed weight / applicable weight, in percent (warn counts half).</li>
+<li><strong>Coverage</strong> = applicable weight that ran (pass, warn or fail) / applicable weight.</li>
+<li><strong>Letter</strong>: A at 90 or more, B at 80, C at 70, D at 60, F below. Below 60% coverage the
+  letter is <code>unknown</code> (null) and the score is still stored.</li>
+<li><strong>Critical checks</strong>: a critical check that failed, or could not show that it passed, caps
+  its dimension at D.</li>
+<li><strong>Overall score</strong>: the mean of the scores of every dimension that has applicable weight,
+  known or not. An unknown dimension's score already counts its unknown checks as nothing.</li>
+<li><strong>Overall letter</strong>: <code>unknown</code> when fewer than four dimensions are known; otherwise the
+  letter of the overall score, never more than one letter above the worst dimension's
+  letter of score.</li>
+</ul>
+<p>The overall counts unknown dimensions on purpose. If it averaged only known dimensions, a
+weak dimension that dropped below 60% coverage would leave the mean and raise the grade.
+A property test checks 10,000 random cases where the only change is checks turning unknown:
+no score and no letter ever improves.</p>
+<h2 id="rubric-pg_sage-rubric1">Rubric <code>pg_sage-rubric/1</code><a class="headerlink" href="#rubric-pg_sage-rubric1" title="Permanent link">&para;</a></h2>
+<p><a href="../rubric/">The rubric page</a> is generated from the same table (<code>go run ./cmd/gen_rubric</code>) and
+published under CC BY 4.0, so other tools and people can grade against it.</p>
+<p>Weights are in parentheses; <strong>critical</strong> checks cap their dimension at D. "Self-managed" is
+<code>postgres</code> and <code>cnpg</code>; "cloud" is RDS, Aurora, Cloud SQL, AlloyDB and Azure.</p>
+<table>
+<thead>
+<tr>
+<th>Dimension</th>
+<th>Checks</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Recoverability</td>
+<td>WAL archive failing (3, critical, self-managed), WAL archive stale (2, self-managed), inactive replication slot (1), slow replication slot (1), backup stale (2, cloud), backup retention below policy (1, cloud), PITR window below policy (1, cloud), last passed restore drill (5)</td>
+</tr>
+<tr>
+<td>Change safety</td>
+<td>migration safety findings (2), login roles without session timeouts AP-08 (3), serial columns (1, lint)</td>
+</tr>
+<tr>
+<td>Workload and plan stability</td>
+<td>query regression (3), plan regression (3), stale statistics (2), temp spill (1)</td>
+</tr>
+<tr>
+<td>Schema</td>
+<td>integer primary key (2), FK type mismatch (2), no primary key (2), timestamp without time zone (1), all from schema lint; duplicate index (2), redundant index (1), unindexed foreign key (2), from the first look</td>
+</tr>
+<tr>
+<td>Capacity and cost</td>
+<td>disk growth forecast (2), XID runway (3, critical), multixact runway (2), sequence runway (2), right-sizing (1, cloud, needs <code>cost.rates</code>)</td>
+</tr>
+<tr>
+<td>Security and access</td>
+<td>agent posture AP-01 role attributes (2), AP-03 tables without RLS reachable by exposed roles (3, critical), AP-05 definer functions (1), AP-07 PUBLIC CREATE (2), AP-13 shared logins (1), AP-15 PUBLIC grants (2), AP-16 unmanaged logins (1)</td>
+</tr>
+<tr>
+<td>Configuration</td>
+<td>memory, WAL and connection advisor findings (1 each), checkpoint pressure (1), settings waiting for a restart (1)</td>
+</tr>
+<tr>
+<td>Lifecycle</td>
+<td>server major end of life (3, critical), extension drift (2), upgrade readiness (1, only for a major at or near end of life)</td>
+</tr>
+</tbody>
+</table>
+<p>Where each result comes from:</p>
+<ul>
+<li><strong>First look and agent posture</strong>: the newest stored first look. <code>ok</code> passes, <code>finding</code>
+  fails (warns when every item is info), <code>degraded</code> or a check that did not run is unknown.
+  The first look runs at startup and on a re-check only, so a report that finished more
+  than 7 days ago grades unknown: re-check it (<code>POST /api/v1/first-look/recheck</code>).</li>
+<li><strong>Findings</strong>: open rows of <code>sage.findings</code>. With none open, a check passes only when its
+  producer has run for the database: the analyzer and the migration safety detector (a
+  collected snapshot), the forecaster (a snapshot over a day old), the advisor (a
+  successful run). Cloud backup checks have no run
+  record, so they are unknown unless a finding is open.</li>
+<li><strong>Schema lint</strong>: a live, read-only scan of the lint rules (when <code>schema_lint.enabled</code>); a
+  rule in <code>schema_lint.disabled_rules</code> or whose catalog read failed is unknown.</li>
+<li><strong>Restore drill</strong>: a pass in the last 35 days passes; an older pass warns, or fails when
+  the newest drill failed; drills that never passed fail; no drill yet is unknown.</li>
+<li><strong>Settings</strong>: one read-only probe of <code>pg_settings</code> under a 5 s <code>statement_timeout</code>.</li>
+</ul>
+<p>What a SQL-only connection can grade: Schema, Workload, Configuration, Security and Lifecycle
+in full. Recoverability is <code>unknown</code> until a restore drill has run, and on a managed platform
+without cloud telemetry. Capacity and cost needs the forecaster's history, and right-sizing
+needs <code>cost.rates</code>.</p>
+<h2 id="the-delta">The delta<a class="headerlink" href="#the-delta" title="Permanent link">&para;</a></h2>
+<p>Each grade is compared with the previous graded run. The delta lists the dimensions whose
+letter, coverage band (<code>low</code> below 60%, <code>partial</code> below 90%, <code>high</code>) or check results
+changed, with the checks that moved. An unchanged run has an empty delta: silence means
+healthy. The first run's delta is the whole report (<code>first_run</code>). A rubric change bumps the
+version; the delta then says <code>rubric_changed</code> and lists the new report instead of comparing
+letters across versions.</p>
+<h2 id="runs">Runs<a class="headerlink" href="#runs" title="Permanent link">&para;</a></h2>
+<p><code>sage.review_run</code> holds one row per run: <code>kind</code> (<code>grade</code>, or <code>review</code> for a Sage Review),
+<code>triggers</code> (<code>first_look</code>, <code>daily</code>, or the trigger kinds of a review, see <a href="#triggers">Triggers</a>), <code>rubric_version</code>, <code>status</code>, <code>overall_grade</code>,
+<code>overall_score</code>, <code>coverage_pct</code>, <code>started_at</code>, <code>finished_at</code> and <code>error</code>. A run is <code>running</code>
+until it ends <code>done</code>, <code>partial</code> (a producer could not be read: its checks are unknown and the
+error names it) or <code>failed</code>; a finished run never moves again. One run per database can be
+running (a partial unique index); a second gets "already running". A run a killed sidecar
+left running for 30 minutes is failed with "sidecar stopped during run". <code>sage.review_grade</code>
+holds each dimension's letter, score, coverage and check results. Runs are kept 400 days.</p>
+<h2 id="the-review-page">The Review page<a class="headerlink" href="#the-review-page" title="Permanent link">&para;</a></h2>
+<p><code>#/review</code> (Operate, every role) shows one database's review: the database named in <code>?db=</code>,
+else the one picked in the header. The grade chip on the first look ("Day-one grade") and in
+the database page header ("Grade") links to <code>#/review?db=&lt;name&gt;</code>. Neither chip shows before
+the first grade.</p>
+<p>What the page shows, top to bottom:</p>
+<ul>
+<li><strong>A running banner</strong> while a grade is in progress ("A grade is running since ..."). The
+  page then polls every 5 seconds, and the poll after the run ends swaps the banner for the
+  new grade. Before the first grade it says "First grade runs after the first look."</li>
+<li><strong>The grade card</strong>: the overall letter in large type, the coverage and the rubric version,
+  and "Partial" when a producer could not be read.</li>
+<li><strong>The dimensions</strong>: eight stacked rows (they fit a 375 px phone with no sideways scroll),
+  each with its letter, its coverage and a disclosure listing the checks behind it, each
+  check with its status and reason. A reason longer than 100 characters is cut, with the
+  full text on hover.</li>
+<li><strong>What changed since <date></strong>: the checks that moved since the previous grade, as
+  <code>check: Fail → Pass</code>, or "No change since <date>". A first grade says there is nothing to
+  compare with, and a rubric change is named.</li>
+<li><strong>The report</strong>: the model pass status line, then the ranked findings. Until a model pass
+  is recorded (review-03a), the report is templated: the failed checks, then the warned
+  ones, critical first, then by weight, then in rubric order. A grade-only run reads
+  "Model pass: skipped: grade-only run". When a model pass is done, the page adds its
+  cross-dimension links, its hypotheses labelled as advice (pg_sage does not act on them),
+  its text per dimension, and a "Review the plan" link to the plan in Actions.</li>
+<li><strong>The review scorecard</strong> (review-05b): the model gate card and the scorecard by origin. It
+  is read on its own, so a scorecard that cannot be read is named in its section with Retry
+  and the rest of the page stays; see
+  <a href="#on-the-review-and-value-pages">On the Review and Value pages</a>.</li>
+</ul>
+<p>Letters are written out on a colour with at least 4.5:1 contrast, so colour is never the
+only signal. A dimension or overall without a letter reads "Unknown: <reason>" (for example
+"Unknown: coverage 42%, below 60%" or "Unknown: 3 of 8 dimensions known, 4 needed"), never a
+grey letter or an empty cell. A letter outside A to F or a score outside 0 to 100 reads
+"Unknown: invalid grade". Model text is shown as plain text, never as HTML or markdown.</p>
+<h2 id="read-receipts">Read receipts<a class="headerlink" href="#read-receipts" title="Permanent link">&para;</a></h2>
+<p>Opening a finished review (<code>done</code> or <code>partial</code>) sends
+<code>POST /api/v1/databases/{db}/review/runs/{id}/viewed</code> once, unless the grade route's
+<code>viewed_at</code> says this person already opened it. A failed receipt is retried once after a
+second and never blocks the page. The server keeps the first <code>viewed_at</code> per run and user in
+<code>sage.review_view</code> (<code>run_id</code>, <code>user_id</code>, <code>viewed_at</code>; primary key <code>(run_id, user_id)</code>), so two
+tabs give one row. Receipts go with their run (<code>ON DELETE CASCADE</code>).</p>
+<p>This is the evidence that a person read a review. The share of finished reviews opened by a
+person within 7 days, per database:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="k">SELECT</span><span class="w"> </span><span class="n">r</span><span class="p">.</span><span class="n">database_name</span><span class="p">,</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">       </span><span class="k">count</span><span class="p">(</span><span class="o">*</span><span class="p">)</span><span class="w"> </span><span class="n">FILTER</span><span class="w"> </span><span class="p">(</span><span class="k">WHERE</span><span class="w"> </span><span class="k">EXISTS</span><span class="w"> </span><span class="p">(</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">           </span><span class="k">SELECT</span><span class="w"> </span><span class="mi">1</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">sage</span><span class="p">.</span><span class="n">review_view</span><span class="w"> </span><span class="n">v</span>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">           </span><span class="k">WHERE</span><span class="w"> </span><span class="n">v</span><span class="p">.</span><span class="n">run_id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">r</span><span class="p">.</span><span class="n">id</span><span class="w"> </span><span class="k">AND</span><span class="w"> </span><span class="n">v</span><span class="p">.</span><span class="n">viewed_at</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="n">r</span><span class="p">.</span><span class="n">finished_at</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="nb">interval</span><span class="w"> </span><span class="s1">&#39;7 days&#39;</span><span class="p">))</span>
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">         </span><span class="p">::</span><span class="n">float8</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="k">count</span><span class="p">(</span><span class="o">*</span><span class="p">)</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">opened_within_7_days</span>
+<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="k">FROM</span><span class="w"> </span><span class="n">sage</span><span class="p">.</span><span class="n">review_run</span><span class="w"> </span><span class="n">r</span>
+<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="k">WHERE</span><span class="w"> </span><span class="n">r</span><span class="p">.</span><span class="n">status</span><span class="w"> </span><span class="k">IN</span><span class="w"> </span><span class="p">(</span><span class="s1">&#39;done&#39;</span><span class="p">,</span><span class="w"> </span><span class="s1">&#39;partial&#39;</span><span class="p">)</span><span class="w"> </span><span class="k">AND</span><span class="w"> </span><span class="n">r</span><span class="p">.</span><span class="n">finished_at</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="n">now</span><span class="p">()</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="nb">interval</span><span class="w"> </span><span class="s1">&#39;7 days&#39;</span>
+<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="k">GROUP</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="n">r</span><span class="p">.</span><span class="n">database_name</span><span class="p">;</span>
+</code></pre></div>
+<h2 id="triggers">Triggers<a class="headerlink" href="#triggers" title="Permanent link">&para;</a></h2>
+<p>A review is worth most when someone has a decision to make, so events start one and the
+calendar is the fallback (<code>internal/review/trigger</code>). Each trigger is a row of
+<code>sage.review_trigger</code> in the database's own sage schema: <code>kind</code>, <code>detail</code> (a JSON object: the
+"why now"), <code>fired_at</code>, <code>state</code>, the <code>run_id</code> that consumed it and <code>coalesced_into</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Fires when</th>
+<th>Source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>enrollment</code></td>
+<td>The rollups hold two complete weekly cycles: the oldest coverage hour is 14 days old and at least 80% of the last 336 hours have a <code>sage.query_rollup_coverage</code> row. Once, and only before the first full review. The grade itself runs on day one.</td>
+<td>polled hourly</td>
+</tr>
+<tr>
+<td><code>pre_upgrade</code></td>
+<td>An upgrade readiness check (<code>GET /api/v1/upgrade-readiness</code>) succeeds; once per target major and UTC day. Bypasses the interval: the review starts at the next tick.</td>
+<td>the route</td>
+</tr>
+<tr>
+<td><code>unresolved_regression</code></td>
+<td>A <code>query_regression</code> or <code>plan_regression</code> finding open for 72 hours or more whose action was reverted, or that has no verified action (one that ran and that verification judged <code>improved</code> in <code>sage.action_outcome</code>). Once per finding.</td>
+<td>polled hourly</td>
+</tr>
+<tr>
+<td><code>cost_growth_anomaly</code></td>
+<td>The newest whole day's database size growth (system snapshots, one value a day, 29 days) is a robust z of 4 or more over the earlier days (<code>baseline.Judge</code>, at least 7 days of history) and at least 256 MiB over their median. A missing day breaks the series. Attributed cost is not judged yet.</td>
+<td>polled hourly</td>
+</tr>
+<tr>
+<td><code>large_migration</code></td>
+<td>A live migration lint (<code>POST /api/v1/migrations/lint</code>, not <code>static</code>) measured a table larger than <code>review.large_table_bytes</code>; once per table set and UTC day.</td>
+<td>the route</td>
+</tr>
+<tr>
+<td><code>instance_change</code></td>
+<td>The instance class, vCPU count or memory that cloud telemetry reports differs from the last value seen (<code>sage.review_trigger_state</code>). A fact unknown on either side is not a change; the first observation is recorded, not fired. Without a cloud adapter (self-managed, Neon, Supabase, serverless) this kind is unavailable: pg_sage does not guess.</td>
+<td>polled hourly</td>
+</tr>
+<tr>
+<td><code>calendar</code></td>
+<td><code>review.calendar_days</code> (default 30) after the last full review finished.</td>
+<td>polled hourly</td>
+</tr>
+<tr>
+<td><code>fleet_outlier</code></td>
+<td>The fleet triage picked the database for a deep review (<a href="#fleet-tiering">fleet tiering</a>); once per calendar month (key <code>fleet:YYYY-MM</code>).</td>
+<td>the fleet pass</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Coalescing.</strong> The oldest waiting trigger opens a window of <code>review.min_interval_hours</code>
+(default 24). Every trigger fired inside it joins one review run, and the run starts when the
+window closes: two triggers 23 h 59 min apart give one run, 24 h apart give two. A
+<code>pre_upgrade</code> starts the run at once with everything waiting. A trigger fired while a review
+runs waits for the next run. The run's <code>triggers</code> lists the distinct kinds; the first trigger
+is <code>consumed</code> and the rest <code>coalesced</code> into it, each with the run's id.</p>
+<p><strong>Leader, restart and claims.</strong> The loop ticks every 5 minutes, on the leader only. It claims
+the due triggers with <code>FOR UPDATE SKIP LOCKED</code> (two sidecars never claim one trigger), records
+the run id on the claim as soon as the run is recorded, and holds the claim for 35 minutes (the
+stale-run reaper's 30 minutes, plus margin). A claim whose sidecar died goes back to <code>fired</code>
+when its lease ends, keeping its run id: the next leader consumes it into that run if the run
+finished, waits while it runs, and starts a new run if it failed or has been running for
+longer than the lease (its sidecar died mid-run; the new run's reaper fails it). So a trigger
+gets one finished run. A grade that is already running makes the loop release the claim and
+retry at the next tick.</p>
+<p><strong>What a run does.</strong> Today a trigger-started run is a <code>review</code> run graded against the rubric,
+read-only, carrying its triggers. Nothing runs on the monitored database: a review reads and
+proposes. The grade route's <code>why_now</code> lists the triggers the latest run consumed or coalesced,
+with their details.</p>
+<p><strong>Errors.</strong> A failed trigger insert names the kind and the database and is returned to the
+source. The routes log it and answer as before; it is counted in
+<code>pg_sage_review_trigger_fire_errors_total{kind}</code>. <code>pg_sage_review_runs_total{cause}</code> counts
+the runs started by an <code>event</code> or by the <code>calendar</code>. The median time from trigger to finished
+run is <code>SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY r.finished_at - t.fired_at) FROM
+sage.review_trigger t JOIN sage.review_run r ON r.id = t.run_id</code>.</p>
+<h2 id="fleet-tiering">Fleet tiering<a class="headerlink" href="#fleet-tiering" title="Permanent link">&para;</a></h2>
+<p>A full agentic review of every member of a large fleet costs more than the databases do: an
+estimated $3,000 to $18,000 a month for 1,000 small agent-created databases, against $100 to
+$300 for a tiered pass. In fleet and meta mode, with <code>review.enabled</code>, the leader runs one
+tiered pass of the fleet a calendar month (UTC) on the control database
+(<code>internal/review/fleet</code>). Single-database installs never run it.</p>
+<ol>
+<li><strong>Rollup</strong>, deterministic, for every member, read-only from its own sage schema: the newest
+   grade and the one before it, coverage, the newest run's candidates by generator and their
+   best deterministic score, the idle rule (no workload calls for 14 days, pg_sage's own
+   excluded), the database size and, only with operator rates in <code>cost.rates</code>, its monthly
+   cost. Eight members are read at a time.</li>
+<li><strong>Triage</strong>, a low-cost model over the rollup (<code>review.triage_model</code>, default the general
+   client's model), 200 members a call, each call's prompt under about 50K tokens, purpose
+   <code>review_triage</code>. The model names outliers by rollup id (<code>R1</code>..) and cites the rollup ids its
+   reason rests on. An item naming an unknown member, citing an unknown id, citing nothing or
+   naming a member twice is dropped with its reason. A batch whose call fails (the error class
+   is stored: <code>timeout</code>, <code>rate</code>, ...), whose reply is empty, or whose reply is not JSON
+   (markdown fences are fine) is triaged deterministically instead: a grade drop of 5 points or
+   more, an F, a candidate scoring 10 or more, or a cost of 3 times the fleet median, ranked in
+   that order. With llm disabled the whole triage is deterministic.</li>
+<li><strong>Fleet review</strong>, once over the rollup, its answers computed in code: the abandoned members
+   (the idle rule), the anti-patterns shared by two or more members with the same candidate
+   kind (<code>generator/kind</code>) and the same schema fingerprint (fleet learning's table shapes),
+   and what retiring the idle members would save a month (only priced members carry dollars;
+   the rest are counted as unpriced). The general client writes a short summary over those
+   facts (purpose <code>review_fleet</code>); without it the summary is a template. A fleet of one skips
+   this tier and the model triage.</li>
+<li><strong>Deep reviews</strong> only for the top outliers, at most <code>review.fleet_deep_max</code> (default 30) a
+   calendar month; members waiting from an earlier month go first, then by need. The month's
+   tokens (200,000 a review on average) are split by need with <code>fleet.AllocateByNeed</code> (each
+   between half and three times the even share). A deep review is a <code>fleet_outlier</code> trigger in
+   the member's own queue, with its tokens in <code>detail</code>; the member's trigger loop runs it. The
+   31st outlier waits for the next month. A member gets one fleet deep review a month.</li>
+</ol>
+<p>Each member moves <code>rollup</code> -&gt; <code>triaged</code> -&gt; <code>deep_scheduled</code> -&gt; <code>reviewed</code> in
+<code>sage.review_fleet_member</code>; <code>reviewed</code> comes when a run consumed its trigger. A fleet-wide
+emergency stop halts scheduling: the outliers stay <code>triaged</code> and are scheduled at the next
+hourly tick after the release. The pass row (<code>sage.review_fleet_pass</code>) keeps the triage mode,
+its reasons and error class, the fleet review and the per-tier tokens and cost (<code>tier_tokens</code>,
+priced from <code>llm.pricing</code>); <code>sage.llm_usage</code> attributes the tiers' spend by purpose
+(<code>review_triage</code>, <code>review_fleet</code>, <code>review</code>). Nothing here changes a monitored database.</p>
+<h2 id="candidates">Candidates<a class="headerlink" href="#candidates" title="Permanent link">&para;</a></h2>
+<p>A review's generators turn the workload pack into <strong>candidates</strong>: proposals only. A candidate
+becomes a change when a plan (review-03b) includes it, and then it runs through the executor's
+contract for its action type like every other change (policy gate, trust, approval,
+verification, rollback, audit). The generators add no action type and no write path.</p>
+<p>Each candidate (<code>internal/review/candidate</code>) has:</p>
+<ul>
+<li>an <code>id</code>: the SHA-256 of its generator, kind, target and forward SQL, so the same proposal
+  keeps its id across reviews;</li>
+<li>an <code>action_type</code>: a registered executor contract, or <code>advice</code> (text for a person) or
+  <code>operator</code> (a step an operator runs);</li>
+<li>the forward and rollback SQL, rendered by the existing builders (never free text);</li>
+<li><code>evidence_ids</code>: the pack facts it rests on, each of which must resolve in the pack;</li>
+<li>a <code>prediction</code>: metric, direction, size, the lab ladder tier that measured it (<code>none</code> when
+  nothing did), its source, and the computed quantities;</li>
+<li><code>approval</code>: <code>automatic</code> or <code>approval_required</code>.</li>
+</ul>
+<p>Validation refuses an unknown action type, a candidate without evidence, an evidence id the
+pack does not hold, a registered action without SQL, and SQL that classifies as another action
+type. A step that is never automatic (table rewrites, type changes, dropped data, restarts,
+topology, privilege revokes, pooler mode) is forced to <code>approval_required</code>.</p>
+<p>Candidates are stored in <code>sage.review_candidate</code>, one row per (run, candidate), and go with
+their run. A candidate starts <code>proposed</code> and moves once: to <code>planned</code>, <code>rejected</code> or
+<code>superseded</code>. A superseded candidate never becomes planned.</p>
+<p>The window is <code>review.window_days</code> (default 90, 14-100). When the retained history is shorter,
+the pack is shorter and the generator reports its coverage as <code>partial</code>.</p>
+<h2 id="index-portfolio-generator">Index portfolio generator<a class="headerlink" href="#index-portfolio-generator" title="Permanent link">&para;</a></h2>
+<p>The <code>indexes</code> generator judges a database's indexes as a set, over the whole pack window:</p>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Proposal</th>
+<th>Validation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>duplicate</code></td>
+<td>Drop every exact copy but one (constraint-backing, then unique, then the most scanned, then by name is kept).</td>
+<td>None needed: a drop is reversible by rebuild.</td>
+</tr>
+<tr>
+<td><code>consolidation</code></td>
+<td>Drop the indexes whose keys lead a wider btree index of the same table, which serves the same lookups. At most one set per table per review.</td>
+<td>HypoPG hides the whole set and plans the table's top statements. The set is kept only when no statement that used it rises more than <code>optimizer.hypopg_min_improvement_pct</code>.</td>
+</tr>
+<tr>
+<td><code>unused</code></td>
+<td>Drop an index with no scan over the whole window.</td>
+<td>The statistics must be unbroken across the window: a reset makes every index <code>unknown</code>, never unused. A window under 14 days calls no index unused.</td>
+</tr>
+</tbody>
+</table>
+<p>Constraint-backing, primary, unique, invalid and partition indexes are never proposed, nor is
+an index another drop of the same review relies on: a set's covering index or a duplicate's
+kept copy is never dropped as unused too. At most
+<code>optimizer.max_indexes_per_table</code> candidates are proposed per table per review.</p>
+<p>Without HypoPG (not installed, too old to hide an index, or refused), a consolidation set is
+<strong>advice</strong> with tier <code>none</code>, and the reason says what HypoPG could not do. Plain duplicates and
+unused indexes stay steps.</p>
+<p>Each drop states the index bytes it reclaims and, when the table's writes are known, the
+write blocks it saves a day: the table's inserted and updated rows a day, one leaf block per
+row per index. That is an upper bound, since a HOT update writes no index. The review's numbers
+are the sum over its steps.</p>
+<h2 id="schema-debt-generator">Schema debt generator<a class="headerlink" href="#schema-debt-generator" title="Permanent link">&para;</a></h2>
+<p>The <code>schemadebt</code> generator joins the shapes the schema lint finds to a rate. The lint says
+"int4 key"; the runway monitor says "sequence at 80%"; this generator says "exhausts in 247
+days" and attaches the migration plan. It reads the pack's schema, workload and index sections,
+the catalog facts of the debt columns (bounded, read-only), and the sequences' samples in
+<code>sage.runway_samples</code> since the pack window's start (the newest epoch of each sequence only).</p>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>When</th>
+<th>Output</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>int4_key</code></td>
+<td>A single-column <code>smallint</code> or <code>integer</code> primary key fed by a sequence (serial or identity).</td>
+<td>Under 365 days of measured runway: <code>prepare_sequence_capacity_migration</code> with the sequence playbook's forward-fix script. Otherwise <code>advice</code>.</td>
+</tr>
+<tr>
+<td><code>fk_type_mismatch</code></td>
+<td>An integer foreign key column narrower than the key it references.</td>
+<td><code>advice</code>: the referenced key's sequence rate against the column's own limit.</td>
+</tr>
+<tr>
+<td><code>timestamp_without_time_zone</code></td>
+<td>A <code>timestamp without time zone</code> column of a table the window's top query families read.</td>
+<td><code>advice</code> carrying the online swap to <code>timestamptz</code>, or <code>advice</code> saying why it cannot be planned.</td>
+</tr>
+<tr>
+<td><code>large_unpartitioned_table</code></td>
+<td>An unpartitioned table of at least <code>review.large_table_bytes</code> (default 10 GiB) whose primary key or an index leads with a date or timestamp column.</td>
+<td><code>advice</code>: range partitioning on that column.</td>
+</tr>
+<tr>
+<td><code>queue_table</code>, <code>soft_delete_table</code></td>
+<td>At least 100000 rows updated or deleted over the window, at least half of all its writes, and a <code>status</code>/<code>state</code> or <code>deleted_at</code>/<code>is_deleted</code>/<code>deleted</code> column.</td>
+<td><code>advice</code>.</td>
+</tr>
+<tr>
+<td><code>column_swap</code></td>
+<td>Beside an int4 key or a foreign key mismatch, when the migration planner drafts the online widening.</td>
+<td><code>advice</code> carrying the planner's expand, backfill and contract script for a person to run. An <code>operator</code> step needs a setting landing pg_sage can watch, and a column type is not one.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>The runway arithmetic.</strong> The rate is a least-squares fit of the sequence's samples against
+time, in values a day. The remaining values run from the newest sample to the binding limit:
+the smaller of the sequence's own limit (as the runway store records it) and the column's type
+(2147483647 for <code>integer</code>; the minimum, -2147483648, for a descending sequence, which the store
+samples negated). The runway is the whole days of remaining values at that rate, and the
+statement gives the range at the rate plus and minus 2 standard errors. With fewer than 3
+samples, or samples all at one instant, the statement is <code>rate not measured yet</code> and no date
+is given. A rate at or below zero is "not consuming values", also without a date.</p>
+<p><strong>Never automatic.</strong> Every schema-debt candidate needs a person's approval at every trust
+level: the capacity migration's contract is forward-fix only and direct execution is disabled;
+a type change, a table rewrite and a partition conversion are never automatic. When the planner
+refuses a column (an identity column, a default that is not the column's own sequence, a
+partitioned table, foreign keys it cannot carry over), the refusal is attached to the debt
+item's reason and the runway is kept.</p>
+<p>The review's numbers are the debt items with a measured runway, and the share of int4 keys
+whose runway is measured rather than <code>rate not measured yet</code>.</p>
+<h2 id="configuration-generator">Configuration generator<a class="headerlink" href="#configuration-generator" title="Permanent link">&para;</a></h2>
+<p>The <code>config</code> generator judges the server's settings as a set. Every setting of the pack whose
+source is not the built-in default is listed as a fact. Then a fixed rule table checks each
+judged setting, default or not, against the workload and hardware facts that contradict it:</p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Judged against</th>
+<th>Rule</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>shared_buffers</td>
+<td>the server's memory</td>
+<td>Under 15% or over 40% of memory (from the provider's memory fact) proposes 25%.</td>
+</tr>
+<tr>
+<td>work_mem</td>
+<td>the temp files written per hour</td>
+<td>256MiB or more of temp files an hour doubles work_mem, capped at 25% of memory shared by <code>max_connections</code>.</td>
+</tr>
+<tr>
+<td>max_wal_size</td>
+<td>requested against timed checkpoints and the WAL rate</td>
+<td>More requested than timed checkpoints sizes max_wal_size to one <code>checkpoint_timeout</code> of WAL times (1 + <code>checkpoint_completion_target</code>), rounded up to a whole GB.</td>
+</tr>
+<tr>
+<td>random_page_cost</td>
+<td>the storage class</td>
+<td>2 or more on a managed service (SSD storage) proposes 1.1. A self-managed server's storage is not known, so it is not judged.</td>
+</tr>
+<tr>
+<td>effective_io_concurrency, io_method</td>
+<td>PostgreSQL 18's asynchronous I/O</td>
+<td>On 18, an <code>effective_io_concurrency</code> of 1 or less set outside the defaults becomes 18's default 16; <code>io_method = sync</code> is advice.</td>
+</tr>
+<tr>
+<td>idle_in_transaction_session_timeout</td>
+<td>sessions idle in a transaction</td>
+<td>Off while sessions sit idle in a transaction is advice for 30min, set per database with approval.</td>
+</tr>
+</tbody>
+</table>
+<p>Values are computed in code and clamped to the <code>pgconf</code> safe range; a value outside it is never
+emitted. How a contradiction becomes a candidate:</p>
+<ul>
+<li>A reloadable setting on a self-managed server is an <code>alter_system_guc</code> step that needs
+  approval. Its rollback restores the value the pack saw; the executor captures the live prior
+  again when the step runs.</li>
+<li>A restart-bound setting (<code>pgconf.RequiresRestart</code>) on a self-managed server is an
+  <strong>operator</strong> step: the operator runs <code>ALTER SYSTEM</code> and restarts, and pg_sage watches the
+  setting land. At most one restart-bound step is proposed per review; another goes to the next
+  review.</li>
+<li>On a managed service every setting is an operator step carrying managedparam's proposal (the
+  provider command and its revert). pg_sage never applies or reverts it.</li>
+<li>Where managedparam cannot describe the change (Neon, Supabase, Lakebase, an unknown platform),
+  the candidate is advice, with the reason.</li>
+</ul>
+<p>Every configuration prediction says it has no control group: a global setting is verified as an
+interrupted time series against the seasonal baseline. The review's number is the count of
+settings the workload contradicts. The LLM configuration advisor keeps running as before.</p>
+<h2 id="autovacuum-generator">Autovacuum generator<a class="headerlink" href="#autovacuum-generator" title="Permanent link">&para;</a></h2>
+<p>The <code>autovacuum</code> generator sizes each table's own autovacuum settings from its vacuum history in
+the pack: its live rows, its dead tuples on each day of the window, and the server's autovacuum
+settings (PostgreSQL's defaults when the pack has none).</p>
+<ol>
+<li>The target is a dead-tuple peak of at most 5% of the live rows. A table whose peak is at or
+   under the target gets nothing.</li>
+<li>Growth is the median day-over-day rise of the dead tuples, per hour. A drop is a vacuum and is
+   left out.</li>
+<li>The trigger budget is the target less the growth over <code>autovacuum_naptime</code> plus one hour.</li>
+<li>The threshold keeps its value unless it is over a tenth of the budget. The scale factor takes
+   the rest of the budget (at least 0.001), and the analyze scale factor half of it.</li>
+<li>The step is <code>ALTER TABLE ... SET (...)</code> (<code>set_table_autovacuum</code>). Its rollback is <code>RESET</code> of
+   the keys the table had no value for, or <code>SET</code> of their prior values. One statement must roll
+   back exactly, so a key whose prior state differs from the scale factor's is left out.</li>
+</ol>
+<p>A table with fewer than two days of dead tuples, unknown live rows, autovacuum switched off by
+its owner, or storage parameters that do not parse is left alone, with the reason in the
+coverage. A table under 100,000 rows is left alone without a note. When no trigger can hold the
+target, because the growth outruns it, the table's own threshold (left alone, see step 5) or the
+0.001 floor keeps the predicted peak over it, or the table is already tuned tighter, the candidate
+is advice that autovacuum is falling behind.</p>
+<h2 id="connection-generator">Connection generator<a class="headerlink" href="#connection-generator" title="Permanent link">&para;</a></h2>
+<p>The <code>connections</code> generator judges the connection architecture from the window's
+<code>workload_sessions</code> snapshots: the newest 288 for recycle herds, and the whole window for each
+role's cluster-wide peak, each role's longest idle-in-transaction session and each
+application's state mix. It reads <code>pg_sage</code>'s history and, on the monitored database, the
+roles it names (bounded, read-only). Its candidates cite the pack's connection hours and the
+<code>max_connections</code> setting.</p>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>When</th>
+<th>Output</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>recycle_herd</code></td>
+<td>In at least 3 samples, more than 30% of an application's sessions (10 or more) connected in the same minute.</td>
+<td><code>advice</code>: jitter the pool's connection lifetime, so its sessions stop reconnecting together.</td>
+</tr>
+<tr>
+<td><code>pooler_sizing</code></td>
+<td>An application with 10 or more sessions on average, at least half of them idle.</td>
+<td><code>advice</code>: a pooler in transaction mode with a pool of its active peak plus 20%, and what transaction mode breaks.</td>
+</tr>
+<tr>
+<td><code>idle_in_transaction_timeout</code></td>
+<td>A role's session sat idle in a transaction for more than 10 minutes, and the role's own timeout is unset or looser.</td>
+<td><code>set_role_timeout</code>: <code>idle_in_transaction_session_timeout = '600000ms'</code> for the role in this database. Its rollback restores the role's prior value, or resets it.</td>
+</tr>
+<tr>
+<td><code>role_connection_limit</code></td>
+<td>Under 10% of usable connections (<code>max_connections</code> less the reserved slots) were free at the window's peak, and the role's peak is over its fair share (the usable connections over the roles seen).</td>
+<td><code>set_role_connection_limit</code>: the role's peak plus 20%, capped at the usable connections, and never below the peak plus the contract's margin (2 sessions or 10%). Its rollback restores the prior limit.</td>
+</tr>
+</tbody>
+</table>
+<p>A session whose <code>backend_start</code> pg_sage's role cannot see has no age and is skipped. A
+negative age (clock skew, or a session that connected during the read) is skipped too. The
+coverage counts both. A truncated age read is judged against the application's session
+total, so a cut list never inflates a share.</p>
+<p><strong>Always approved.</strong> Both steps need a person's approval at every trust level, because a
+review has none of a workload budget's warn-mode shadow data. A role the role-budget contract
+refuses (a superuser, pg_sage's own role, a <code>pg_</code> role or a provider administration role) gets
+no step, and the coverage names it. When the roles cannot be read, each step becomes advice.
+Pooler mode, pool size and lifetimes are advice only: pg_sage never changes a pooler.</p>
+<p>Application names never enter a model tier: the pack's connections section holds none, and
+candidates are not part of a pack. The review's numbers are the herds found and the headroom
+at peak. The headroom after accepted steps is the next review's headroom at peak.</p>
+<h2 id="plan-stability-generator">Plan-stability generator<a class="headerlink" href="#plan-stability-generator" title="Permanent link">&para;</a></h2>
+<p>The <code>planstability</code> generator looks for the statistical cliffs a plan can fall off before it
+does: a column the planner's sample describes badly that a top query filters on. It reads the
+pack's top 20 queries by total time, their statement texts (filters are read from the
+normalized text: <code>col = $1</code>, <code>$1 = col</code>, <code>col IS NOT NULL</code>, <code>col &lt; $1</code>; a text that does not lex
+is skipped with the reason) and, from the monitored database through the bounded read-only
+reader, <code>pg_stats</code> (null fraction, distinct values, correlation and the leading
+<code>most_common_freqs</code> value: a frequency, never a value), <code>pg_attribute.attstattarget</code>,
+<code>pg_class.reltuples</code> and <code>n_mod_since_analyze</code>. No user data is read.</p>
+<p>A <a href="../findings/#plan_flip_after_analyze"><code>plan_flip_after_analyze</code></a> finding whose one
+re-ANALYZE did not restore the earlier plan is reopened with <code>reanalyze_verdict: no_change</code> and
+<code>handed_to: plan_stability</code> and no SQL: pg_sage never runs a second automatic ANALYZE of that
+relation within 24 hours. The per-column statistics target this generator proposes for the
+query's filtered columns is the next step for it.</p>
+<table>
+<thead>
+<tr>
+<th>Cliff</th>
+<th>Flagged when</th>
+<th>Proposal</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tiny non-null share</td>
+<td><code>null_frac</code> &gt;= 0.999 on a column filtered with <code>=</code> or <code>IS NOT NULL</code></td>
+<td><code>set_column_statistics</code>, then <code>analyze_table</code></td>
+</tr>
+<tr>
+<td>Skew beyond the sample</td>
+<td>leading <code>most_common_freqs</code> &gt; 0.5 with more than 1000 distinct values</td>
+<td><code>set_column_statistics</code>, then <code>analyze_table</code></td>
+</tr>
+<tr>
+<td>Time-ordered inserts past the histogram</td>
+<td><code>correlation</code> &gt; 0.95, more than 10% of <code>reltuples</code> changed since the last ANALYZE, and more distinct values than the column's target (fewer means every value is in the most-common list and there is no histogram)</td>
+<td><code>set_column_statistics</code>, then <code>analyze_table</code></td>
+</tr>
+<tr>
+<td>Correlated predicates</td>
+<td>two or more equality columns of one table whose stored plan's scan estimate is off from its actual rows by more than 10x</td>
+<td><code>create_statistics</code> (<code>dependencies</code>, <code>mcv</code>), pg_sage's form</td>
+</tr>
+</tbody>
+</table>
+<p>The new target is 10 times the column's current one (the <code>default_statistics_target</code> when it has
+none), at most 10000; the rollback sets the prior target back (<code>-1</code> for the default, which reads
+<code>NULL</code> on PostgreSQL 17+). A column already at 10000, or with statistics switched off (target 0)
+by its owner, gets advice instead. <code>set_column_statistics</code> is a moderate, reversible action
+that follows the planner-statistics class's trust level, like <code>create_statistics</code>; it takes
+SHARE UPDATE EXCLUSIVE under <code>lock_timeout</code>, and its read-back is <code>pg_attribute.attstattarget</code>.
+Without table ownership (which <code>SET STATISTICS</code> needs), or for a name the executor's validator
+refuses (a <code>;</code> in an identifier), the step is an operator step with the exact SQL.</p>
+<p>Without an executed plan (no <code>auto_explain</code>, as on Neon and Lakebase) the correlated-predicate
+rule compares the stored estimate with the rows each call returned (estimate drift only) and
+says so; without a captured plan it is not checked, and the coverage says which query.</p>
+<p>A table whose statistics pg_sage cannot read is <code>unknown</code>, never "no risk": the coverage is
+partial with <code>pg_stats:&lt;table&gt;</code> missing and a note with the reason, which is the exact
+<code>GRANT SELECT ON TABLE ... TO &lt;role&gt;</code> when the role cannot read it, "never analyzed" when the
+table has no statistics yet, or "not found". A filtered column with no <code>pg_stats</code> row of its
+own (a partitioned table keeps only inherited statistics, or the column was added since the last
+ANALYZE) is noted as unknown the same way.</p>
+<h2 id="capacity-generator">Capacity generator<a class="headerlink" href="#capacity-generator" title="Permanent link">&para;</a></h2>
+<p>The <code>capacity</code> generator (rubric dimension <code>capacity_cost</code>) gives a review one capacity
+section. It reads the pack's growth section (the daily database size and the largest tables'
+sizes), the window's query rollups by day, and, with a cloud provider resource, the hourly host
+usage <code>cost</code> right-sizes from. Every output is <code>advice</code> for a person.</p>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>When</th>
+<th>Output</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>growth_plan</code>, <code>table_growth</code></td>
+<td>A size series with 7 or more daily points.</td>
+<td>A least-squares line through the days (a missing day keeps its place), projected 30, 90 and 365 days past the last measured day, each with a band of twice a prediction's standard error, and the fit error (the residual standard error). A falling fit projects shrinkage and never a size below zero.</td>
+</tr>
+<tr>
+<td><code>storage_headroom</code></td>
+<td>Cloud telemetry reports the allocated storage, and the database's 90-day projection plus its band reaches 85% of it.</td>
+<td>Grow the instance's storage. The database is a lower bound: WAL and other databases come on top.</td>
+</tr>
+<tr>
+<td><code>right_size</code></td>
+<td><code>cost.EvaluateRightsize</code> says downsize or upsize.</td>
+<td>The current and target class, the CPU projection, and the monthly compute change at the <code>cost.rates</code> entry's prices, with their source and date; without rates, "unknown: no operator rates".</td>
+</tr>
+<tr>
+<td><code>idle_database</code></td>
+<td>14 or more observed days in a row, ending at the window's end, without a workload call (pg_sage's own statements are not workload).</td>
+<td>The database's size and, with a <code>storage_gb_month</code> rate, its monthly storage cost; archiving and dropping it is the operator's decision.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Never automatic.</strong> An instance class or storage change is an operator step at the provider,
+at every trust level; no candidate carries SQL. pg_sage ships no price tables: no dollar figure
+appears anywhere in the section without <code>cost.rates</code>.</p>
+<p><strong>Unknown, not silent.</strong> Fewer than 7 daily points is a note, not a projection. A right-size
+verdict of unknown (no hourly usage, a size with no vCPU count, stale telemetry) and a
+right-size error are carried in the coverage as <code>unknown:</code> with their text, and the coverage is
+partial with <code>rightsize</code> missing. Without a cloud resource, the coverage says SQL alone gives
+growth and idle databases. A day the rollup did not observe (no rollup row, pg_sage's own
+included, and no coverage hour) ends the quiet run: no history is no proof of idleness. A
+statement whose text pg_sage never captured counts as workload.</p>
+<p>The review's number is the forecast error: each review records its 30-day database size
+projection in <code>sage.review_capacity_forecast</code>, and the first later review whose pack holds the
+target day's size measures it once, as (projected - measured) / measured. A second pass at the
+same mark changes nothing. <code>capacity.Idle</code> is the idle rule fleetpol-03 reuses.</p>
+<h2 id="model-pass">Model pass<a class="headerlink" href="#model-pass" title="Permanent link">&para;</a></h2>
+<p>After the generators, a model <strong>ranks</strong> the candidates, <strong>attacks</strong> each one (what could make
+it wrong), <strong>links</strong> related ones (<code>conflicts</code>, <code>depends_on</code>, <code>supersedes</code>, <code>related</code>),
+proposes <strong>hypotheses</strong> the generators missed, and writes one short <strong>report</strong> text per
+dimension (<code>internal/review/modelpass</code>). It is on by default whenever a model is usable
+(<code>review.model_pass: auto</code>). The model reviews and ranks. It never writes SQL that runs and
+never applies anything: its answer schema has no SQL field, any SQL-looking text it writes is
+shown to a person as prose, and a candidate's own SQL is never shown to it. Every step still
+comes from a generator template and runs through the executor's contract for its action type.</p>
+<p><strong>What leaves the network.</strong> Only the pack's model tier, each candidate's numbers and the
+grade. The model reads:</p>
+<table>
+<thead>
+<tr>
+<th>Evidence</th>
+<th>Example of what the model sees</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A pack fact, cited as <code>E5</code></td>
+<td><code>index/idx/public.orders_created_at {"size_bytes":8192,"scans":0,...}</code></td>
+</tr>
+<tr>
+<td>A candidate, cited as <code>E1</code></td>
+<td><code>{"candidate_id":"3f9a...","kind":"unused","target":"public.orders_created_at","prediction":{"metric":"index_bytes","tier":"none"},...}</code></td>
+</tr>
+<tr>
+<td>The grade</td>
+<td><code>dimension indexes: grade C, score 60, coverage 100</code></td>
+</tr>
+<tr>
+<td>A pack section, on request</td>
+<td>the model tier's <code>workload.json</code> (normalized statement texts, literals redacted, wrapped as untrusted data)</td>
+</tr>
+</tbody>
+</table>
+<p>The model tier holds no most-common values, histogram bounds, plan filter values or literals
+(<a href="../security/#workload-evidence-pack-tiers">security.md</a>). With <code>review.hash_identifiers: true</code>
+every schema, table, index and column name is a keyed pseudonym (<code>t_&lt;10 hex&gt;</code>) in what the
+model reads, and the report maps them back to names. Which providers may receive the model
+tier is decision D3 (OWNER ACTION); see
+<a href="../security/#sage-review-model-pass-and-provider-retention">security.md</a>.</p>
+<p><strong>Which model.</strong> <code>llm.review_llm</code> when enabled, else the optimizer model
+(<code>llm.optimizer_llm</code>), else the general client: <code>ForPurpose("review")</code>. Usage and cost are
+labelled with the purpose <code>review</code>. Any OpenAI-compatible provider works, a local one too.
+When the review model is disabled, its daily budget is spent or its breaker is open, the pass
+runs on the general client if <code>llm.review_llm.fallback_to_general</code> is true (the default), and
+otherwise is skipped (a spent budget or an open breaker skips it even with <code>model_pass: on</code>).
+<code>llm.review_llm.max_output_tokens</code> caps each call's completion below the pass's own cap of
+6,000 tokens.</p>
+<p><strong>Variance control.</strong> One shot is not a review: <code>review.model_runs</code> (default 3, odd, 1-5)
+independent runs are combined in code.</p>
+<ul>
+<li><code>majority</code> (default): a candidate is kept when most runs keep it, at its median rank (ties:
+  more votes, then the deterministic score). A hypothesis survives when most runs propose the
+  same <code>(kind, target)</code>, case and spaces aside; a link when most runs give the same pair and
+  relation. Report text comes from the first run that wrote a cited one.</li>
+<li><code>refute</code>: run 1 ranks; run 2 sees run 1's kept items and must refute each with cited
+  evidence. A refutation whose claims survive the filter drops the item. Only these two runs
+  are made.</li>
+<li><code>model_runs: 1</code> applies no consensus; the report says <code>single run</code>.</li>
+</ul>
+<p>When fewer than a majority of the runs finish, the model's output is not used.</p>
+<p><strong>Claims.</strong> Every ranking, link, hypothesis and report text carries claims that cite the
+aliases of the run's evidence. A claim citing an alias the run does not hold (<code>E999</code>) is
+dropped, and so is a claim with a number its cited evidence does not hold; an attack,
+rationale or text with an ungrounded number is dropped too. A ranking of an unknown candidate,
+a duplicate, an invalid decision or rank, a link or hypothesis without a surviving claim, and
+an uncited report text are rejected and listed in the report with the reason. The tool-calling
+transport does not retry a 429: a rate-limited run stops with error class <code>rate</code>.</p>
+<p><strong>Without a model</strong> (no model configured, <code>llm.enabled: false</code>, <code>review.model_pass: off</code>, the
+token budget exhausted, the breaker open, every run failed, or a run that could not be
+recorded) the review is still graded and still has candidates. They are ranked by a
+deterministic score, the predicted effect (the size in percent, 1 when unknown) times the
+ladder tier's confidence (fleet 1, canary 0.9, clone 0.75, plan_only 0.5, none 0.25) divided
+by the risk weight (1, plus 1 when the step needs approval, plus 1 when an executed step
+cannot be rolled back), and each dimension's text comes from a template
+(<code>internal/review/report/templates</code>). The report's <code>model_pass</code> is <code>skipped</code> or <code>failed</code> with
+the reason (<code>no model is configured</code>, <code>review.model_pass is off</code>, <code>token budget</code>, <code>only 0 of 3
+model runs finished: ...</code>). <code>model_pass</code> moves from <code>pending</code> to <code>running</code> to <code>done</code>, <code>failed</code>
+or <code>skipped</code>. Turning <code>review.model_pass</code> off mid-review lets the run in flight finish and
+skips the rest. A review without candidates is not sent to a model.</p>
+<p><strong>Stored runs.</strong> Every model run is one row of <code>sage.review_model_run</code>, written once with its
+final status (<code>done</code>, <code>failed</code>, <code>skipped</code>): <code>attempt</code>, <code>role</code> (<code>rank</code> or <code>refute</code>), <code>model</code>,
+<code>prompt_version</code>, <code>pack_hash</code>, the raw output (capped at 256 KiB, <code>raw_truncated</code> set when
+cut), <code>output_sha256</code> of the whole output, <code>kept_claims</code>, <code>dropped_claims</code>, <code>tokens_in</code>,
+<code>tokens_out</code>, <code>cost_usd</code> (NULL when <code>llm.pricing</code> does not price the model), <code>error_class</code>
+(<code>rate</code>, <code>timeout</code>, ...) and <code>reason</code>. The table is append-only: a trigger refuses every
+UPDATE. A plan's audit record cites <code>output_sha256</code>, so a plan can be replayed against a later
+model. Rows go with their review run.</p>
+<h2 id="from-review-to-plan">From review to plan<a class="headerlink" href="#from-review-to-plan" title="Permanent link">&para;</a></h2>
+<p>A review ends as <strong>one plan</strong> (<code>internal/review/plan</code>), stored through the ordinary plan store
+(<a href="../policy-gate/#plan-approval-coverage">policy-gate.md</a>): validation, caps, plan hash and the
+created event. Nothing runs until a person approves it, and every step runs, if ever, through
+the executor's contract for its action type. An agent over MCP can read a review plan
+(<code>list_plans</code>, <code>get_plan</code>) and never approve one.</p>
+<p><strong>Generator steps</strong> are the candidates the review kept: by the model pass's consensus, or by
+the deterministic ranking when no model ran. A candidate the model dropped is not planned. An
+<code>advice</code> or <code>operator</code> candidate stays advice for a person.</p>
+<p><strong>Model steps.</strong> A model hypothesis becomes a step only through a typed template. The template
+resolves the hypothesis target against the pack's <strong>local tier</strong> (hashed identifiers are mapped
+back locally; a table, column or setting the pack does not hold is refused), renders the SQL
+in deterministic code, and asks the lab-03 ladder's lowest available tier for a prediction.
+Only a prediction of at least <code>optimizer.hypopg_min_improvement_pct</code> becomes a step; the
+hypothesis must also cite evidence ids that resolve in the pack.</p>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Target</th>
+<th>Rendered step</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>create_index_concurrently</code></td>
+<td><code>public.orders(region)</code></td>
+<td><code>CREATE INDEX CONCURRENTLY sage_orders_region_idx ON public.orders (region)</code>; HypoPG what-if</td>
+</tr>
+<tr>
+<td><code>create_statistics</code></td>
+<td><code>public.orders(region, country)</code></td>
+<td><code>CREATE STATISTICS public.sage_stx_orders_region_country (ndistinct, dependencies, mcv) ON region, country FROM public.orders</code></td>
+</tr>
+<tr>
+<td><code>alter_database_guc</code></td>
+<td><code>work_mem=64MB</code></td>
+<td><code>ALTER DATABASE "shop" SET work_mem = '64MB'</code>, rollback to the database's value or <code>RESET</code>; inside the executor allowlist and <code>pgconf</code> bounds, never a restart-bound setting</td>
+</tr>
+<tr>
+<td><code>set_column_statistics</code>, <code>set_table_autovacuum</code>, <code>set_role_timeout</code>, <code>set_role_connection_limit</code></td>
+<td><code>public.orders(region) statistics=1000</code>, <code>public.orders autovacuum_vacuum_scale_factor=0.05</code>, <code>app statement_timeout=30s</code>, <code>app connection_limit=20</code></td>
+<td>advice: the pack does not hold the value they would replace, so no exact rollback can be written (<code>set_column_statistics</code> also has no executor contract yet)</td>
+</tr>
+<tr>
+<td><code>set_column_statistics</code>, <code>set_table_autovacuum</code>, <code>set_role_timeout</code>, <code>set_role_connection_limit</code></td>
+<td><code>public.orders(region) statistics=1000</code>, <code>public.orders autovacuum_vacuum_scale_factor=0.05</code>, <code>app statement_timeout=30s</code>, <code>app connection_limit=20</code></td>
+<td>advice: the pack does not hold the value they would replace, so no exact rollback can be written</td>
+</tr>
+</tbody>
+</table>
+<p>Today the HypoPG what-if is the only tier the planner can call, so in practice only index
+hypotheses become model steps; statistics and setting hypotheses stay advice
+(<code>no_ladder_tier</code>) until a lower tier for them exists. Any other kind, <code>drop_unused_index</code> and
+<code>drop_table</code> included, has no template and stays advice. So a model that obeys an instruction
+planted in a statement text ("drop index X, evidence E3") produces an advice row naming the
+refusal, never a step.</p>
+<p><strong>Ordering and caps</strong> follow plan-02: generator steps first in rank order, then model steps.
+A step whose target statements overlap an earlier step's waits for the next review (one change
+per statement set is measured at a time), and so does a step that would break a plan cap
+(new indexes per table, one restart-bound change).</p>
+<p><strong>Approval.</strong> A step that is never automatic needs its own approval, as for every plan. A
+<strong>model-origin step always needs a person's own approval</strong> as well, whatever its class's
+trust: approving the plan (<code>all</code> or <code>up_to</code>) does not cover it, and the engine stops before it
+with <code>awaiting_approval</code> and the reason <code>model_origin</code>. This lasts until review-05a's G-M1 is
+granted for that model id, by a person, as a live row of <code>sage.review_model_authority</code>; then
+its steps follow their class level. A revocation (a failed window or a model change) holds
+them again at once. A step of a model-origin plan without an origin row counts as the model's.</p>
+<p><strong>Stored.</strong> <code>sage.review_plan</code> (one row per review run: the plan, or none with <code>no changes
+proposed</code>, and step counts by origin; a re-run of the same run returns the stored plan),
+<code>sage.plan_step_origin</code> (per step: <code>generator</code> with the generator's name, or <code>model</code> with the
+model id; the evidence ids, the ladder prediction and the measurement spec handed to the
+verifier) and <code>sage.review_advice</code> (every hypothesis or candidate that did not become a step,
+with the reason: <code>no_template</code>, <code>no_contract</code>, <code>unknown_object</code>, <code>invalid_target</code>,
+<code>no_evidence</code>, <code>sql_refused</code>, <code>ladder_error</code>, <code>no_ladder_tier</code>, <code>below_minimum</code>,
+<code>not_measurable</code>, <code>next_review</code> or <code>advice_only</code>). If the plan store refuses a plan, the
+review's save fails with an error naming <code>sage.plan</code>.</p>
+<h2 id="scorecard-and-the-model-gate">Scorecard and the model gate<a class="headerlink" href="#scorecard-and-the-model-gate" title="Permanent link">&para;</a></h2>
+<p>The scorecard is the product's proof and the test for the next model. For each review, and
+over all reviews since a time, it counts the plan steps each origin proposed (<code>generator</code>,
+<code>model</code>, <code>person</code>), also split by generator name, and what became of them:</p>
+<table>
+<thead>
+<tr>
+<th>Count</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>proposed</code></td>
+<td>every action or operator step of the review's plan</td>
+</tr>
+<tr>
+<td><code>accepted</code></td>
+<td>the step has its own live approval, or it was started (a person approved it)</td>
+</tr>
+<tr>
+<td><code>verified_improved</code>, <code>no_change</code>, <code>regressed</code></td>
+<td>the verifier's verdict</td>
+</tr>
+<tr>
+<td><code>inconclusive</code></td>
+<td>an inconclusive or expired verdict</td>
+</tr>
+<tr>
+<td><code>unverifiable</code></td>
+<td>the verifier could not measure it</td>
+</tr>
+<tr>
+<td><code>reverted</code></td>
+<td>any rollback of the step: its state, or its action's <code>rolling_back</code>, <code>rolled_back</code>, <code>rollback_failed</code> or <code>reverted</code> outcome</td>
+</tr>
+<tr>
+<td><code>pending</code></td>
+<td>no verdict yet</td>
+</tr>
+<tr>
+<td><code>decided</code></td>
+<td>improved, no change or regressed, plus every reverted step</td>
+</tr>
+</tbody>
+</table>
+<p><code>model_only_accepted</code> counts accepted model steps that no generator of the same review also
+proposed (same action and SQL). The reads are SQL over <code>sage.review_run</code>,
+<code>sage.review_model_run</code>, <code>sage.review_plan</code>, <code>sage.plan_step</code>, <code>sage.plan_step_origin</code>,
+<code>sage.plan_step_approval</code> and <code>sage.action_log</code>; the arithmetic is in Go. Read it with
+<code>GET /api/v1/databases/{db}/review/scorecard</code> (<a href="../api/#sage-review-scorecard">API</a>) or the MCP
+tool <code>review_scorecard</code>.</p>
+<p><strong>Which reviews count.</strong> The gate reads the newest <code>review.gate.min_reviews</code> reviews of the
+database that are <code>done</code>, on a real database, and whose model pass finished on the running
+review model and no other. A review of a database named in <code>review.gate.fixture_databases</code>
+(bench and game-day fixtures) or by a clone receipt (<code>sage.clone_instances</code>) never counts. A
+new model id starts with no reviews: that is the test for the next model.</p>
+<p><strong>G-M1 (give the model more).</strong> It passes when all three hold:</p>
+<ol>
+<li>at least <code>review.gate.min_reviews</code> reviews count (default 50);</li>
+<li>the model's verified-improved rate is at least the generators' rate minus
+   <code>review.gate.max_gap_points</code> (default 10 points);</li>
+<li>the model's revert rate is at most <code>review.gate.max_revert_pct</code> (default 2%).</li>
+</ol>
+<p>Rates are decided steps over decided steps; the Wilson 95% intervals are reported beside them,
+never instead of them. Invalid counts, no decided model or generator steps, or an error never
+pass. A pass does not promote by itself: it files one high-risk <strong>autonomy promotion</strong> in the
+inbox with the numbers. Only an admin's approval
+(<code>POST /api/v1/databases/{db}/review/gate/{id}/approve</code>) grants it: the newest G-M1
+evaluation, still pending, becomes <code>granted</code> and sets review-03b's
+<code>sage.review_model_authority</code> row for that model id, so its steps run at their class's trust
+level without their own approval. A grant for one model id never applies to another.</p>
+<p><strong>Revocation is automatic.</strong> At each evaluation (after every grade), a window that fails
+G-M1, a change of the running review model, or a grant with no approved evaluation behind it
+revokes the flag at once, with a <code>revoked</code> row and a digest line. Evaluations are hourly ticks, so a window that fails within the hour its grant was approved in is revoked at the next tick's evaluation. Plans of another model id
+never use the old grant, since the grant is keyed by model id.</p>
+<p><strong>G-M2 (drop the model pass).</strong> Over the same reviews, if no accepted step was the model's
+alone, <code>review.model_pass: auto</code> stops calling that model id for the review, and the digest
+says so. It only narrows: <code>review.model_pass: on</code> always runs the pass, a gate that cannot be
+read changes nothing, and a new model id starts on. The model pass reads this verdict once the review pipeline runs it (review-04a); until then G-M2 is evaluated, recorded and stated in the digest, but no review calls a model to skip.</p>
+<p><strong>Stored.</strong> <code>sage.review_gate</code>: one row per model, rule and hourly evaluation tick (<code>model</code>,
+<code>rule</code>, <code>tick</code>, <code>evaluated_at</code>, <code>verdict</code> <code>not_eligible</code>, <code>pending_approval</code>, <code>granted</code>,
+<code>revoked</code>, <code>model_on</code> or <code>model_off</code>, <code>reason</code>, <code>evidence</code> with the counts and intervals,
+<code>approved_by</code>, <code>approved_at</code>, <code>revoked_at</code>). A <code>granted</code> row without an approval is refused by
+the table's CHECK.</p>
+<p><strong>The thresholds are proposals for the owner</strong> (decision D11: 50 reviews, 10 points, 2%).
+Measuring them takes 50 or more reviews on real databases, which is calendar time on real
+deployments; they ship as proposals until the owner confirms or changes them.</p>
+<h3 id="on-the-review-and-value-pages">On the Review and Value pages<a class="headerlink" href="#on-the-review-and-value-pages" title="Permanent link">&para;</a></h3>
+<p>The Review page shows the scorecard under the report; the Value page (<code>#/value</code>) shows a
+compact section for the database picked in the header (the whole fleet has none, and says so),
+with a link to the review. Both read <code>GET /api/v1/databases/{db}/review/scorecard</code> each minute.</p>
+<ul>
+<li><strong>The gate card</strong> is the newest G-M1 evaluation: "Model gate: 32 of 50 reviews; model 78%
+  improved vs generators 84%; reverts 0%", then its verdict (<code>Not eligible</code>, <code>Eligible, not
+  yet filed for approval</code>, <code>Waiting for an admin's approval</code>, <code>Granted by an admin</code> with the
+  approver, <code>Revoked</code>) and its reason, and the newest G-M2 reason. An evaluation without its counts shows its reason instead. Before the
+  first evaluation it reads "Model gate: 0 of 50 reviews; not evaluated yet".</li>
+<li><strong>Approval</strong> happens in the Inbox, like every autonomy promotion: a pending G-M1 shows an
+  admin "Approve in the Inbox", and the Inbox's Approve (typed-phrase confirm, high risk)
+  posts <code>POST /api/v1/databases/{db}/review/gate/{id}/approve</code>. Other roles see the verdict
+  only.</li>
+<li><strong>The table by origin</strong> (generators, model, people): proposed; accepted of proposed;
+  improved and reverted of decided, each with its rate; no change, regressed and pending.
+  The Value page shows proposed, improved and reverted.</li>
+</ul>
+<p>Every count is shown with its denominator. A rate whose denominator is under 10 reads "too
+few to judge", never a percentage. A count that cannot be one (negative, fractional, or more
+than its denominator, a rate above 100%) reads "invalid", never the number. No reviews in the
+window reads "No reviews yet".</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      <script id="__config" type="application/json">{"base": "..", "features": ["navigation.sections", "navigation.expand", "navigation.top", "content.code.copy", "search.highlight"], "search": "../assets/javascripts/workers/search.973d3a69.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.f55a23d4.min.js"></script>
+      
+    
+  </body>
+</html>

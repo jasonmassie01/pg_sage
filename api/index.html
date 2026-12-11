@@ -1,0 +1,2645 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Agentic Postgres DBA">
+      
+      
+      
+        <link rel="canonical" href="https://jasonmassie01.github.io/pg_sage/api/">
+      
+      
+        <link rel="prev" href="../configuration/">
+      
+      
+        <link rel="next" href="../cli/">
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.6.23">
+    
+    
+      
+        <title>HTTP API and inbox - pg_sage</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.84d31ad4.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.06af60db.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="blue-grey" data-md-color-accent="teal">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#http-api" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="pg_sage" class="md-header__button md-logo" aria-label="pg_sage" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            pg_sage
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              HTTP API and inbox
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="blue-grey" data-md-color-accent="teal"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="blue-grey" data-md-color-accent="teal"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/jasonmassie01/pg_sage" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    jasonmassie01/pg_sage
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="pg_sage" class="md-nav__button md-logo" aria-label="pg_sage" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    pg_sage
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/jasonmassie01/pg_sage" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    jasonmassie01/pg_sage
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Home
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../quickstart/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Five-minute quickstart
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Installation
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Guides
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            Guides
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../try-it-out/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Try it out locally
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough-linux/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough: Linux and macOS
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough-windows/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough: Windows
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough-fleet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough: fleet
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../neon-supabase/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Neon and Supabase
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../managed-clouds/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Managed clouds: RDS, Aurora and Cloud SQL
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../restore-drills/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Restore drills on self-managed servers
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../llm-costing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    LLM costing
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Configuration
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    HTTP API and inbox
+    
+  </span>
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    HTTP API and inbox
+    
+  </span>
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#inbox" class="md-nav__link">
+    <span class="md-ellipsis">
+      Inbox
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Inbox">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#get-apiv1inbox" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET /api/v1/inbox
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#get-apiv1inboxcount" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET /api/v1/inbox/count
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#get-and-post-apiv1inboxseen" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET and POST /api/v1/inbox/seen
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-inbox-page" class="md-nav__link">
+    <span class="md-ellipsis">
+      The Inbox page
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#post-apiv1approvalsbulk-approve" class="md-nav__link">
+    <span class="md-ellipsis">
+      POST /api/v1/approvals/bulk-approve
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#post-apiv1approvalsidapprove-and-allow" class="md-nav__link">
+    <span class="md-ellipsis">
+      POST /api/v1/approvals/{id}/approve-and-allow
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#approval-list-keys" class="md-nav__link">
+    <span class="md-ellipsis">
+      Approval list keys
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#over-mcp" class="md-nav__link">
+    <span class="md-ellipsis">
+      Over MCP
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#decision-latency" class="md-nav__link">
+    <span class="md-ellipsis">
+      Decision latency
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#outcome-ledger" class="md-nav__link">
+    <span class="md-ellipsis">
+      Outcome ledger
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Outcome ledger">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#get-apiv1outcomes" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET /api/v1/outcomes
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#over-mcp-and-the-cli" class="md-nav__link">
+    <span class="md-ellipsis">
+      Over MCP and the CLI
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#backfill-pressure" class="md-nav__link">
+    <span class="md-ellipsis">
+      Backfill pressure
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Backfill pressure">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#get-apiv1databasesdbpressure" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET /api/v1/databases/{db}/pressure
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#backfill-jobs" class="md-nav__link">
+    <span class="md-ellipsis">
+      Backfill jobs
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Backfill jobs">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#post-apiv1databasesdbpressure-jobs" class="md-nav__link">
+    <span class="md-ellipsis">
+      POST /api/v1/databases/{db}/pressure-jobs
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#get-apiv1databasesdbpressure-jobs" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET /api/v1/databases/{db}/pressure-jobs
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#post-apiv1databasesdbpressure-jobsidend" class="md-nav__link">
+    <span class="md-ellipsis">
+      POST /api/v1/databases/{db}/pressure-jobs/{id}/end
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sage-review-grade" class="md-nav__link">
+    <span class="md-ellipsis">
+      Sage Review grade
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Sage Review grade">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#get-apiv1databasesdbreviewgrade" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET /api/v1/databases/{db}/review/grade
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#post-apiv1databasesdbreviewrunsidviewed" class="md-nav__link">
+    <span class="md-ellipsis">
+      POST /api/v1/databases/{db}/review/runs/{id}/viewed
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sage-review-scorecard" class="md-nav__link">
+    <span class="md-ellipsis">
+      Sage Review scorecard
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Sage Review scorecard">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#get-apiv1databasesdbreviewscorecard" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET /api/v1/databases/{db}/review/scorecard
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#post-apiv1databasesdbreviewgateidapprove" class="md-nav__link">
+    <span class="md-ellipsis">
+      POST /api/v1/databases/{db}/review/gate/{id}/approve
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Command-line client
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../glossary/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Glossary
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Architecture
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../fleet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Fleet Mode
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sql-reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    SQL Reference
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../findings/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Findings Catalog
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../custom-checks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Owner Checks
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../workload-budgets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Workload Budgets
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../facts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Binding Facts
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mcp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    MCP for Coding Agents
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../migration-ci/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Migration review in CI
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../migration-safety/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Migration safety
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../backfill-pressure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Backfill pressure: pace bulk writes
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ask-sage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Ask Sage
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../review/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Sage Review: rubric and grade
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rubric/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    The rubric (generated)
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../publish-outcomes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Publishing outcomes
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../specialist/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Postgres Specialist for Other Agents
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../hint-verification/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Hint Verification
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../verification/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Verifying the verifier: the placebo back-test
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../explain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Natural-language EXPLAIN
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../vector-lab/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Vector Evidence Lab
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Security
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_31" >
+        
+          
+          <label class="md-nav__link" for="__nav_31" id="__nav_31_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Governance and safety
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_31_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_31">
+            <span class="md-nav__icon md-icon"></span>
+            Governance and safety
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agent-governance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Agent governance
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agent-safety-bench/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Agent safety bench
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../policy-gate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Policy Gate
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../policy-sets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Policy Sets
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../gitops/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    GitOps directory
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sage-sre-permissions-and-data-flow/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Sage SRE: permissions and data flow
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../deployment/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Deployment
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../metrics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Metrics reference
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../azure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Azure
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_36" >
+        
+          
+          <label class="md-nav__link" for="__nav_36" id="__nav_36_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Databricks
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_36_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_36">
+            <span class="md-nav__icon md-icon"></span>
+            Databricks
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../databricks-native/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Overview
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lakebase/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Lakebase and Unity Gateway
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../databricks-apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Databricks Apps
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lakebase-evidence/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Lakebase evidence
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#inbox" class="md-nav__link">
+    <span class="md-ellipsis">
+      Inbox
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Inbox">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#get-apiv1inbox" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET /api/v1/inbox
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#get-apiv1inboxcount" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET /api/v1/inbox/count
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#get-and-post-apiv1inboxseen" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET and POST /api/v1/inbox/seen
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-inbox-page" class="md-nav__link">
+    <span class="md-ellipsis">
+      The Inbox page
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#post-apiv1approvalsbulk-approve" class="md-nav__link">
+    <span class="md-ellipsis">
+      POST /api/v1/approvals/bulk-approve
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#post-apiv1approvalsidapprove-and-allow" class="md-nav__link">
+    <span class="md-ellipsis">
+      POST /api/v1/approvals/{id}/approve-and-allow
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#approval-list-keys" class="md-nav__link">
+    <span class="md-ellipsis">
+      Approval list keys
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#over-mcp" class="md-nav__link">
+    <span class="md-ellipsis">
+      Over MCP
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#decision-latency" class="md-nav__link">
+    <span class="md-ellipsis">
+      Decision latency
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#outcome-ledger" class="md-nav__link">
+    <span class="md-ellipsis">
+      Outcome ledger
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Outcome ledger">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#get-apiv1outcomes" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET /api/v1/outcomes
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#over-mcp-and-the-cli" class="md-nav__link">
+    <span class="md-ellipsis">
+      Over MCP and the CLI
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#backfill-pressure" class="md-nav__link">
+    <span class="md-ellipsis">
+      Backfill pressure
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Backfill pressure">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#get-apiv1databasesdbpressure" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET /api/v1/databases/{db}/pressure
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#backfill-jobs" class="md-nav__link">
+    <span class="md-ellipsis">
+      Backfill jobs
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Backfill jobs">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#post-apiv1databasesdbpressure-jobs" class="md-nav__link">
+    <span class="md-ellipsis">
+      POST /api/v1/databases/{db}/pressure-jobs
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#get-apiv1databasesdbpressure-jobs" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET /api/v1/databases/{db}/pressure-jobs
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#post-apiv1databasesdbpressure-jobsidend" class="md-nav__link">
+    <span class="md-ellipsis">
+      POST /api/v1/databases/{db}/pressure-jobs/{id}/end
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sage-review-grade" class="md-nav__link">
+    <span class="md-ellipsis">
+      Sage Review grade
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Sage Review grade">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#get-apiv1databasesdbreviewgrade" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET /api/v1/databases/{db}/review/grade
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#post-apiv1databasesdbreviewrunsidviewed" class="md-nav__link">
+    <span class="md-ellipsis">
+      POST /api/v1/databases/{db}/review/runs/{id}/viewed
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sage-review-scorecard" class="md-nav__link">
+    <span class="md-ellipsis">
+      Sage Review scorecard
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Sage Review scorecard">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#get-apiv1databasesdbreviewscorecard" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET /api/v1/databases/{db}/review/scorecard
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#post-apiv1databasesdbreviewgateidapprove" class="md-nav__link">
+    <span class="md-ellipsis">
+      POST /api/v1/databases/{db}/review/gate/{id}/approve
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="http-api">HTTP API<a class="headerlink" href="#http-api" title="Permanent link">&para;</a></h1>
+<p>The dashboard and the CLI use the JSON API under <code>/api/v1</code>. Every route needs a
+signed-in user (or, in a Databricks App, the platform identity); the role gates
+are viewer, operator and admin. This page documents the routes that span
+pg_sage's features. Each feature's own page documents its routes.</p>
+<h2 id="inbox">Inbox<a class="headerlink" href="#inbox" title="Permanent link">&para;</a></h2>
+<p>A person who must decide something finds every waiting decision in one list:
+the inbox. It reads eight sources across every database the caller may read:</p>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>What waits</th>
+<th>Decided on (Href)</th>
+<th>Who decides</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>change_approval</code></td>
+<td>A pending, unexpired action in the approval queue</td>
+<td><code>#/actions?tab=pending&amp;queue=&lt;id&gt;&amp;database=&lt;db&gt;</code></td>
+<td>operator</td>
+</tr>
+<tr>
+<td><code>plan_approval</code></td>
+<td>A plan proposed or halted, or a step waiting on its operator or its own approval</td>
+<td><code>#/actions?tab=plans&amp;plan=&lt;id&gt;&amp;database=&lt;db&gt;</code></td>
+<td>operator</td>
+</tr>
+<tr>
+<td><code>autonomy_promotion</code></td>
+<td>An earned-autonomy promotion the trust ledger proposed</td>
+<td><code>#/trust?database=&lt;db&gt;&amp;proposal=&lt;id&gt;</code></td>
+<td>admin</td>
+</tr>
+<tr>
+<td><code>fact</code></td>
+<td>A proposed fact</td>
+<td><code>#/facts?database=&lt;db&gt;&amp;fact=&lt;id&gt;</code></td>
+<td>operator</td>
+</tr>
+<tr>
+<td><code>runbook_signature</code></td>
+<td>A runbook whose latest version is an unsigned draft</td>
+<td><code>#/advanced/runbooks?database=&lt;db&gt;&amp;runbook=&lt;id&gt;</code></td>
+<td>admin</td>
+</tr>
+<tr>
+<td><code>agent_request</code></td>
+<td>An agent's unexpired pending capability request</td>
+<td><code>#/agents?agent=&lt;id&gt;&amp;request=&lt;id&gt;&amp;database=&lt;db&gt;</code></td>
+<td>operator</td>
+</tr>
+<tr>
+<td><code>policy_exception</code></td>
+<td>A policy proposal waiting for ratification, an agent's <code>propose_policy_change</code> among them</td>
+<td><code>#/agents?tab=policy&amp;proposal=&lt;id&gt;&amp;database=&lt;db&gt;</code></td>
+<td>admin</td>
+</tr>
+<tr>
+<td><code>policy_exception</code></td>
+<td>A policy-set exception in force on the database (id <code>exception-&lt;database_id&gt;</code>): moderate without an expiry, safe and due at its expiry otherwise</td>
+<td><code>#/settings?tab=policy-sets&amp;database=&lt;db&gt;</code></td>
+<td>admin</td>
+</tr>
+<tr>
+<td><code>advice</code></td>
+<td>A sprawl census TTL proposal for an unadopted discovered member with no real activity in 30 days (fleetpol-03); read once for the whole fleet, observe-only members included, and kept to the databases the caller may read</td>
+<td><code>#/manage-databases?database=&lt;db&gt;</code></td>
+<td>operator</td>
+</tr>
+</tbody>
+</table>
+<p>The inbox only reads. Every decision still goes through the item's own route
+and the executor, ledger or store behind it, with the same approvals,
+verification and audit as before.</p>
+<h3 id="get-apiv1inbox"><code>GET /api/v1/inbox</code><a class="headerlink" href="#get-apiv1inbox" title="Permanent link">&para;</a></h3>
+<p>Viewer and up. Query parameters, all optional:</p>
+<ul>
+<li><code>database</code>: one monitored database. An unknown database, or one your grants
+  do not cover, is <code>404 database not found</code>; a malformed name is <code>400</code>.</li>
+<li><code>kinds</code>: a comma-separated list of the kinds above. An unknown kind is <code>400</code>
+  and the message lists the known kinds.</li>
+<li><code>limit</code>: the items returned, from 1 to 10000 (default 500). Anything else is
+  <code>400</code> with the bound in the message. The counts always cover every item.</li>
+</ul>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="p">{</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span><span class="nt">&quot;items&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">    </span><span class="p">{</span><span class="nt">&quot;kind&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;change_approval&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;42&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;database&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;orders&quot;</span><span class="p">,</span>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">     </span><span class="nt">&quot;title&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Approve create_index&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;why&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;seq scans on orders&quot;</span><span class="p">,</span>
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">     </span><span class="nt">&quot;risk&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;high&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;created_at&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;2026-11-16T09:12:00Z&quot;</span><span class="p">,</span>
+<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">     </span><span class="nt">&quot;due_at&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;2026-11-17T09:12:00Z&quot;</span><span class="p">,</span>
+<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">     </span><span class="nt">&quot;href&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;#/actions?tab=pending&amp;queue=42&amp;database=orders&quot;</span><span class="p">,</span>
+<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">     </span><span class="nt">&quot;source&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;sage.action_queue&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;class&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;create_index&quot;</span><span class="p">,</span>
+<a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="w">     </span><span class="nt">&quot;actionable&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">}</span>
+<a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="w">  </span><span class="p">],</span>
+<a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a><span class="w">  </span><span class="nt">&quot;counts_by_kind&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;change_approval&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;plan_approval&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;...&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">},</span>
+<a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="w">  </span><span class="nt">&quot;total&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
+<a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="w">  </span><span class="nt">&quot;lower_bound&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="w">  </span><span class="nt">&quot;truncated&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a><span class="w">  </span><span class="nt">&quot;errors&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[]</span>
+<a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="p">}</span>
+</code></pre></div>
+<p>Items are sorted by risk (<code>high</code>, then <code>moderate</code>, then <code>safe</code>; an unknown
+risk counts as <code>moderate</code>), then oldest first. <code>actionable</code> says whether your
+role on the item's database decides that kind: always <code>false</code> for a viewer,
+and <code>false</code> on a database where a grant makes you a viewer. A change approval
+names its action <code>class</code> (its action type); other kinds leave it out.</p>
+<p>Each source is read per database with a 2 second timeout. A source that could
+not be read is named in <code>errors</code> (<code>{source, database, error}</code>, for example
+<code>timed out after 2s</code> or <code>not connected</code>) and the other sources still list;
+<code>lower_bound</code> is then <code>true</code> and <code>total</code> counts what was read, so a badge shows
+<code>N+</code>. The inbox never answers an empty list for a read that failed.</p>
+<p>With <code>api.database_grants</code> on, a user scoped by grants sees and counts only the
+databases they are granted.</p>
+<h3 id="get-apiv1inboxcount"><code>GET /api/v1/inbox/count</code><a class="headerlink" href="#get-apiv1inboxcount" title="Permanent link">&para;</a></h3>
+<p>The same read and parameters, without the items:
+<code>{"total", "counts_by_kind", "lower_bound", "errors"}</code>.</p>
+<h3 id="get-and-post-apiv1inboxseen"><code>GET</code> and <code>POST /api/v1/inbox/seen</code><a class="headerlink" href="#get-and-post-apiv1inboxseen" title="Permanent link">&para;</a></h3>
+<p>The time the signed-in person last saw the Inbox, kept on their user row
+(<code>sage.users.inbox_seen_at</code>), so it follows them across devices. <code>GET</code> answers
+<code>{"seen_at": "&lt;RFC 3339&gt;"}</code>, or <code>{"seen_at": null}</code> on a first visit. <code>POST</code>
+takes an optional <code>{"seen_at": "&lt;RFC 3339&gt;"}</code> (the time the page showed; absent
+means now) and answers the stored time. The time only moves forward: an
+earlier time, or two tabs marking at once, leaves the later one, and a time
+after the server's clock is stored as now. Every role may read and mark its
+own time and no one else's; it changes no monitored database. Without a
+control database the routes are absent (404). Errors: 400 for a body that is
+not that object, 401 without a signed-in user, 404 when the user row is gone.</p>
+<h3 id="the-inbox-page">The Inbox page<a class="headerlink" href="#the-inbox-page" title="Permanent link">&para;</a></h3>
+<p>The dashboard's home page (<code>#/</code>) is the Inbox. <strong>Needs you</strong> lists the inbox
+items; a change approval opens its approval card in place, a proposed fact is
+confirmed or rejected in place and an autonomy promotion is approved in place
+after a confirm (a HIGH one needs the typed phrase). Every other kind links to
+its own page. Each decision goes to the item's own route with
+<code>X-Sage-Surface: inbox</code>. <strong>Since you were last here</strong> lists the outcome ledger
+rows executed since <code>inbox_seen_at</code> (the last 24 hours on a first visit, said
+so on the page), each once; a row whose rollback is <code>available</code> offers
+<strong>Undo</strong>, which loads the action, shows its stored rollback SQL and asks for a
+reason. When nothing waits and every source answered, the page says so from
+counts, for example "Nothing needs you. 6 changes since Tuesday, all
+verified." When a source could not be read the page names it ("Could not
+read: autonomy promotions") and never claims that nothing waits. The page
+marks itself seen after 5 seconds visible. Value is the outcome ledger's
+summary (<code>#/ledger?section=value</code>; <code>#/value</code> redirects there); the Inbox
+shows one Value line linking to it, and, for operators and admins, the
+external agent requests whose approval it still lists. The one nav badge is on Inbox:
+<code>/api/v1/inbox/count</code> <code>total</code>, <code>N+</code> for a lower bound and <code>99+</code> above 99.</p>
+<p>Rollbacks from the Inbox and from Actions require a reason (3 to 500
+characters), sent as <code>reason</code> in <code>POST /api/v1/actions/{id}/rollback</code> with
+<code>record_kind</code>; the ledger and the action history keep it.</p>
+<p>Actions takes exact links: <code>#/actions?tab=&lt;key&gt;</code> opens a tab
+(<code>recommendations</code>, <code>pending</code>, <code>progress</code>, <code>executed</code> or <code>decisions</code>) and
+<code>queue=&lt;id&gt;</code> outlines a queued proposal's approval card on the review tab;
+<code>action=&lt;id&gt;</code> still focuses an executed change. An unknown tab or a malformed
+id is ignored.</p>
+<h3 id="post-apiv1approvalsbulk-approve"><code>POST /api/v1/approvals/bulk-approve</code><a class="headerlink" href="#post-apiv1approvalsbulk-approve" title="Permanent link">&para;</a></h3>
+<p>Operator and admin. Approves several safe-tier approval cards in one request:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="p">{</span><span class="nt">&quot;items&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">41</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;database&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;orders&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;card_hash&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;9f2c...&quot;</span><span class="p">},</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">           </span><span class="p">{</span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">42</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;database&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;orders&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;card_hash&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;1b7e...&quot;</span><span class="p">}]}</span>
+</code></pre></div>
+<p>The request takes 1 to 50 items. <code>id</code> is the queue item id, <code>database</code> may be
+left out when pg_sage monitors one database, and <code>card_hash</code> is the hash of the
+card the person was shown (<code>GET /api/v1/approvals/{id}</code>). An empty list, more
+than 50 items, the same id twice on one database, an id that is not a positive
+number or a missing <code>card_hash</code> or <code>database</code> is <code>400</code> and nothing is decided.</p>
+<p>It is not all-or-nothing. Each item is decided in turn exactly as
+<code>POST /api/v1/approvals/{id}/approve</code> decides it: the card must still be
+pending and show the same hash, and the approval runs through the same policy
+gate, change lease, verification and audit. Only a card whose risk tier is
+<code>safe</code> is taken; any other is refused with "bulk approve is safe tier only" and
+is approved on its own card. The answer has one result per item, in order:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="p">{</span><span class="nt">&quot;results&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">   </span><span class="p">{</span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">41</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;database&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;orders&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;approved&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;executed&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">    </span><span class="nt">&quot;action_log_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">311</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;verification_status&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;verified&quot;</span><span class="p">},</span>
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">   </span><span class="p">{</span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">42</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;database&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;orders&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;refused&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;executed&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="w">    </span><span class="nt">&quot;code&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;not_eligible&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;reason&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;action is not eligible: ...&quot;</span><span class="p">}],</span>
+<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="w"> </span><span class="nt">&quot;approved&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;scheduled&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;refused&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;failed&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">}</span>
+</code></pre></div>
+<p><code>status</code> is <code>approved</code> (it ran), <code>scheduled</code> (for the next maintenance window,
+with <code>run_after</code>), <code>failed</code> (approved, but its SQL failed; <code>reason</code> has the
+error) or <code>refused</code> (not approved). A refusal's <code>code</code> is <code>not_found</code>,
+<code>not_pending</code> (decided meanwhile, for example by another person),
+<code>content_changed</code> (the card changed after it was shown), <code>not_safe_tier</code>,
+<code>not_eligible</code> (the gate's reason), <code>plan_step</code>, <code>cancelled</code> or <code>time_budget</code>.
+Items run one after another; once 40 seconds have passed, the items not yet
+started are refused with <code>time_budget</code> and still wait, so the answer arrives
+before the server's 60 second write timeout. Approve those again. The route can
+name several databases, so with <code>api.database_grants</code> on it needs an operator
+with no database grants (or an admin); a database-scoped operator approves each
+card on its own database.</p>
+<p>On the dashboard, the Waiting on you cards and the Inbox give each safe-tier
+change approval a checkbox, plus "Select all <class> on <db>" when two or more
+safe items share a class on one database. <strong>Approve selected</strong> opens a confirm
+that lists every statement with its database (the Inbox reads each card first
+and leaves out one that is no longer safe tier). After the request, the items
+that ran leave the selection; a refused item stays selected with its reason.</p>
+<h3 id="post-apiv1approvalsidapprove-and-allow"><code>POST /api/v1/approvals/{id}/approve-and-allow</code><a class="headerlink" href="#post-apiv1approvalsidapprove-and-allow" title="Permanent link">&para;</a></h3>
+<p>Admin only, and only a person: a token caller (MCP or CLI) is refused with
+<code>403 human_approval_required</code> and nothing runs. Approve once, allow always
+(ux-07a): it approves the card's action, then approves its class's L3
+promotion on that database. The body names the hash of the card the person
+was shown, and may name the card's own class and a note:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="p">{</span><span class="nt">&quot;card_hash&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;9f2c...&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;family&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;hygiene&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;class&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;analyze&quot;</span><span class="p">,</span>
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w"> </span><span class="nt">&quot;note&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nightly ANALYZE has never needed me&quot;</span><span class="p">}</span>
+</code></pre></div>
+<p>The card must still be pending, show the same hash and still offer
+<code>trust.allow_always</code> (see <a href="../configuration/#approve-once-allow-always">Approve once, allow always</a>);
+otherwise the answer is <code>409</code> (<code>content_changed</code>, <code>not_pending</code>,
+<code>not_allowed_always</code> with the reason, or <code>no_ledger</code> when the database has
+no trust ledger) and neither step runs. A body naming another class, or a
+note over 2000 characters, is <code>400</code>. Then the action runs exactly as
+<code>POST /api/v1/approvals/{id}/approve</code> runs it, and the promotion is
+approved with the note "allow always from card <code>&lt;id&gt;</code>" (and yours), creating
+the L2 to L3 proposal from the approval history when none waits:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="p">{</span><span class="nt">&quot;ok&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;queue_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">41</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;database&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;orders&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;executed&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w"> </span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;approved&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;allow_always&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;autonomy_level&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;L3&quot;</span><span class="p">}</span>
+</code></pre></div>
+<p>If the action does not run, no promotion is made. If the promotion is
+refused after the approval (another person granted it a moment earlier, the
+evidence no longer holds, the ledger failed), the approval stands and the
+answer says why: <code>"allow_always": false</code>, <code>"autonomy_error": "approved;
+autonomy unchanged: &lt;reason&gt;"</code> and <code>autonomy_code</code> (<code>conflict</code>,
+<code>evidence_not_met</code> or <code>ledger_error</code>).</p>
+<h3 id="approval-list-keys">Approval list keys<a class="headerlink" href="#approval-list-keys" title="Permanent link">&para;</a></h3>
+<p>On the Waiting on you cards and the Inbox, while no field has focus and no
+dialog is open: <code>j</code> and <code>k</code> move the selection, <code>a</code> asks to approve the
+selected card (or, with cards marked, opens the bulk confirm), <code>r</code> opens its
+reject reason, <code>s</code> its snooze options, <code>x</code> marks or unmarks it for bulk approve
+(safe tier only) and <code>Enter</code> opens it (on the Inbox, its review in place).
+<code>Enter</code> on a focused button or link does what the control does. Nothing is
+decided by a key alone; the shortcuts sheet (<code>?</code>) lists the same keys.</p>
+<h3 id="over-mcp">Over MCP<a class="headerlink" href="#over-mcp" title="Permanent link">&para;</a></h3>
+<p><code>get_inbox</code> answers the same payload to an agent supervisor
+(<a href="../mcp/#get_inbox">MCP</a>). It is read-only, takes only <code>database</code>, <code>kinds</code> and
+<code>limit</code>, and every item it returns is <code>actionable: false</code>: an agent decides
+nothing from the inbox.</p>
+<h3 id="decision-latency">Decision latency<a class="headerlink" href="#decision-latency" title="Permanent link">&para;</a></h3>
+<p>Decision requests may send <code>X-Sage-Surface: inbox|page|chat|api|cli</code> (absent or
+unknown counts as <code>api</code>). The API access log records it as <code>decided_from</code>, and
+<code>pg_sage_inbox_decision_seconds</code> records how long the item had waited, by kind
+and surface. Today the action approve and reject, fact confirm and reject,
+runbook sign, agent request deny and autonomy approve and reject routes feed
+it, and each item a bulk approve approves or schedules.
+<code>pg_sage_inbox_items</code> is the waiting count by kind at the last complete
+fleet-wide inbox read (<a href="../metrics/">Metrics</a>).</p>
+<h2 id="outcome-ledger">Outcome ledger<a class="headerlink" href="#outcome-ledger" title="Permanent link">&para;</a></h2>
+<p>The outcome ledger answers "what did pg_sage change, and what did it do": one
+row per change pg_sage executed, with what it was, why, how it came to run,
+the effect it expected, the effect the verifier measured, the verdict and
+whether the change can still be rolled back. It reads <code>sage.action_log</code>,
+lab-01's verdict record (<code>sage.action_outcome</code>), the decision, the approval
+card and the plan step, and writes nothing. A failed action changed nothing
+and is not a row. The dashboard shows it at <code>#/ledger</code>.</p>
+<h3 id="get-apiv1outcomes"><code>GET /api/v1/outcomes</code><a class="headerlink" href="#get-apiv1outcomes" title="Permanent link">&para;</a></h3>
+<p>Viewer and up. Query parameters, all optional:</p>
+<ul>
+<li><code>since</code>: the window, a duration from <code>1s</code> to <code>9600h</code> (the 400-day history
+  retention), such as <code>24h</code> (the default) or <code>168h</code>. Anything else is <code>400</code>
+  with the range in the message. A change executed exactly <code>since</code> ago is in
+  the window.</li>
+<li><code>database</code>: one monitored database. An unknown database, or one your grants
+  do not cover, is <code>404 database not found</code>; a malformed name is <code>400</code>.</li>
+<li><code>verdict</code>: one of <code>pending</code>, <code>improved</code>, <code>no_change</code>, <code>regressed</code>,
+  <code>inconclusive</code>, <code>unverifiable</code>, <code>expired</code>; anything else is <code>400</code>.</li>
+<li><code>evidence</code>: only the changes a decision's or a credited incident's evidence
+  id cites (at most 200 characters).</li>
+<li><code>limit</code>: the rows returned, from 1 to 10000 (default 500). The summary
+  covers every change in the window.</li>
+</ul>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="p">{</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span><span class="nt">&quot;since&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;24h&quot;</span><span class="p">,</span>
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span><span class="nt">&quot;rows&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">    </span><span class="p">{</span><span class="nt">&quot;action_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">12</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;database&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;orders&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;action_type&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;create_index&quot;</span><span class="p">,</span>
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">     </span><span class="nt">&quot;what&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Add an index&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;why&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;orders lookups read 1.2 GB per call&quot;</span><span class="p">,</span>
+<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">     </span><span class="nt">&quot;origin&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;approved&quot;</span><span class="p">,</span>
+<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="w">     </span><span class="nt">&quot;expected&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;metric&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;blocks_per_call&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;change_pct&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">-40</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;source&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;hypopg&quot;</span><span class="p">},</span>
+<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="w">     </span><span class="nt">&quot;measured&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;metric&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;blocks_per_call&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;change_pct&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">-42</span><span class="p">},</span>
+<a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="w">     </span><span class="nt">&quot;verdict&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;improved&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;rollback_state&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;available&quot;</span><span class="p">,</span>
+<a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a><span class="w">     </span><span class="nt">&quot;evidence_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;ev-orders-1&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;finding_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">9</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;saved_hours&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.75</span><span class="p">,</span>
+<a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a><span class="w">     </span><span class="nt">&quot;executed_at&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;2026-11-16T03:00:00Z&quot;</span><span class="p">}</span>
+<a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a><span class="w">  </span><span class="p">],</span>
+<a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a><span class="w">  </span><span class="nt">&quot;summary&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;changes&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;verified&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;reverted&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;inconclusive&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
+<a id="__codelineno-5-14" name="__codelineno-5-14" href="#__codelineno-5-14"></a><span class="w">              </span><span class="nt">&quot;pending&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;measured&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;measured_share&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">},</span>
+<a id="__codelineno-5-15" name="__codelineno-5-15" href="#__codelineno-5-15"></a><span class="w">  </span><span class="nt">&quot;truncated&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<a id="__codelineno-5-16" name="__codelineno-5-16" href="#__codelineno-5-16"></a><span class="w">  </span><span class="nt">&quot;errors&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[]</span>
+<a id="__codelineno-5-17" name="__codelineno-5-17" href="#__codelineno-5-17"></a><span class="p">}</span>
+</code></pre></div>
+<ul>
+<li><code>origin</code> is <code>plan</code> (a step of an approved change plan), <code>approved</code> (a person
+  approved it), <code>agent</code> (an agent ran it under its grant) or <code>autonomous</code>
+  (pg_sage ran it under policy and trust).</li>
+<li><code>expected</code> is the prediction stored before the change ran, else the plan
+  step's expectation; <code>null</code> when there was none.</li>
+<li><code>measured</code> is the verifier's measured change in percent, to one decimal
+  place. It is <code>null</code> with <code>measured_reason</code> while the change is not judged
+  yet, or where the verifier declares the target unverifiable (for example a
+  scale-to-zero suspend broke the counters' epoch).</li>
+<li><code>verdict</code> is <code>pending</code> until the verifier decides, then one of the verdicts
+  above (lab-01's verdicts in the plan engine's words: <code>neutral</code> is
+  <code>no_change</code>, <code>insufficient_evidence</code> is <code>inconclusive</code>).</li>
+<li><code>rollback_state</code> is <code>available</code>, <code>rolled_back</code>, <code>rollback_failed</code>,
+  <code>rolling_back</code> (a rollback still running) or <code>not_reversible</code> (no rollback
+  statement).</li>
+<li><code>summary.verified</code> counts changes judged on a measurement (improved, no
+  change, regressed); <code>inconclusive</code> counts inconclusive, unverifiable and
+  expired ones; <code>measured_share</code> is <code>measured / changes</code> to three places and
+  <code>null</code> (not 0) for a window with no changes.</li>
+<li><code>truncated</code> is <code>true</code> when the window held more than 10000 changes on a
+  database: the summary then covers the newest 10000.</li>
+<li>A database that could not be read is named in <code>errors</code>
+  (<code>{database, error}</code>, for example <code>read outcomes: orders: not connected</code>);
+  its changes are missing, never shown as none. The details are in the
+  sidecar's log.</li>
+</ul>
+<p>With <code>api.database_grants</code> on, a user scoped by grants sees only the databases
+they are granted.</p>
+<h3 id="over-mcp-and-the-cli">Over MCP and the CLI<a class="headerlink" href="#over-mcp-and-the-cli" title="Permanent link">&para;</a></h3>
+<p><code>get_outcomes</code> answers the same payload to an agent (<a href="../mcp/#get_outcomes">MCP</a>);
+<code>get_ledger</code> still reads policy decisions. <code>pg_sage ledger</code> prints one
+database's ledger, one line per change, or this payload with <code>--json</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>pg_sage<span class="w"> </span>ledger<span class="w"> </span>--since<span class="w"> </span>24h<span class="w"> </span><span class="o">[</span>--database<span class="w"> </span>NAME<span class="o">]</span><span class="w"> </span><span class="o">[</span>--verdict<span class="w"> </span>V<span class="o">]</span><span class="w"> </span><span class="o">[</span>--limit<span class="w"> </span>N<span class="o">]</span><span class="w"> </span><span class="o">[</span>--json<span class="o">]</span><span class="w"> </span><span class="o">[</span>--dsn<span class="w"> </span>DSN<span class="o">]</span>
+</code></pre></div>
+<p>It reads the pg_sage tables of the database named by <code>--dsn</code>, else
+<code>SAGE_HISTORY_MONITORED_DSN</code>, else <code>SAGE_META_DB</code> (like <code>pg_sage history</code>);
+<code>--database</code> names it in the output (default: the DSN's database name). It
+only reads, exits 0 for a read and 2 for a usage error or a database it could
+not read (the error goes to stderr and nothing to stdout).</p>
+<p><code>pg_sage_outcomes_measured_ratio{database}</code> is the share of the last 24 hours'
+changes with a measured effect at the last complete ledger read of that window
+(<a href="../metrics/">Metrics</a>).</p>
+<h2 id="backfill-pressure">Backfill pressure<a class="headerlink" href="#backfill-pressure" title="Permanent link">&para;</a></h2>
+<h3 id="get-apiv1databasesdbpressure"><code>GET /api/v1/databases/{db}/pressure</code><a class="headerlink" href="#get-apiv1databasesdbpressure" title="Permanent link">&para;</a></h3>
+<p>Viewer, or a read-scope API token sent as <code>Authorization: Bearer</code> (operator or agent
+token, as for <a href="../migration-ci/">migration lint</a>); read scope on <code>{db}</code>, and a
+token limited to other databases gets 404. Query parameters: <code>table</code> (the target table,
+schema-qualified when it is not on the search path; resolved with <code>to_regclass</code>, never
+interpolated), <code>job</code> (echoed back) and <code>batch</code> (the current batch size). A backfill calls
+it between batches: <code>verdict</code> is <code>proceed</code>, <code>slow</code> or <code>stop</code>. <code>batch_factor</code> halves for
+each input in its slow band and is 0 to stop; <code>suggested_batch</code> is <code>batch</code> times it;
+<code>sleep_seconds</code> is the time for replica lag to fall under its slow limit at the measured
+catch-up rate (at least the 2 s cache period). Each input carries its value, unit, limits,
+band, freshness and, when it is unknown or not applicable, the reason. The limits are the
+policy's <a href="../policy-gate/#backfill-pressure"><code>pressure</code> block</a>. Answers are cached for 2 s
+per table, so a tight loop cannot load the server, and the check never acts. The MCP tool
+<code>check_pressure</code> is the same check.</p>
+<p>Errors: an unknown table (or a name that is not a valid one) is 404 <code>table_not_found</code>; a
+bad <code>batch</code>, a control character or an over-long <code>table</code> or <code>job</code> is 400
+<code>invalid_request</code>; a database that is not connected is 503 <code>pressure_unavailable</code>; inputs
+that could not be read at all are 503 <code>pressure_unreadable</code> with <code>Retry-After: 2</code>. Treat
+no answer as <code>stop</code>.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="p">{</span><span class="nt">&quot;database&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;orders&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;table&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;public.events&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;job&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;backfill-42&quot;</span><span class="p">,</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w"> </span><span class="nt">&quot;verdict&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;slow&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;batch_factor&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.5</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;suggested_batch&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">500</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;sleep_seconds&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">3.1</span><span class="p">,</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w"> </span><span class="nt">&quot;reasons&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;replica_lag_seconds 9.2 s is at or past its slow limit 7.5&quot;</span><span class="p">],</span>
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w"> </span><span class="nt">&quot;inputs&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">&quot;name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;replica_lag_seconds&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;state&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;known&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">9.2</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;unit&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;s&quot;</span><span class="p">,</span>
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="w">   </span><span class="nt">&quot;slow_limit&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">7.5</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;stop_limit&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">15</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;band&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;slow&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;required&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a><span class="w">   </span><span class="nt">&quot;observed_at&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;2026-11-17T12:00:00Z&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;age_seconds&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.1</span><span class="p">},</span>
+<a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a><span class="w">  </span><span class="p">{</span><span class="nt">&quot;name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;free_storage_pct&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;state&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;unknown&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;unit&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;%&quot;</span><span class="p">,</span>
+<a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a><span class="w">   </span><span class="nt">&quot;slow_limit&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">30</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;stop_limit&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">20</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;required&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<a id="__codelineno-7-9" name="__codelineno-7-9" href="#__codelineno-7-9"></a><span class="w">   </span><span class="nt">&quot;reason&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;no cloud storage adapter for this database (free storage is read from the provider&#39;s API)&quot;</span><span class="p">}],</span>
+<a id="__codelineno-7-10" name="__codelineno-7-10" href="#__codelineno-7-10"></a><span class="w"> </span><span class="nt">&quot;checked_at&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;2026-11-17T12:00:00Z&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;cached_until&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;2026-11-17T12:00:02Z&quot;</span><span class="p">}</span>
+</code></pre></div>
+<h2 id="backfill-jobs">Backfill jobs<a class="headerlink" href="#backfill-jobs" title="Permanent link">&para;</a></h2>
+<p>A backfill registers the <code>application_name</code> its sessions run under, so pg_sage can tie a
+backend to the job; the CLI, a psql loop and a GitHub Actions step are in
+<a href="../backfill-pressure/">Backfill pressure</a>.</p>
+<h3 id="post-apiv1databasesdbpressure-jobs"><code>POST /api/v1/databases/{db}/pressure-jobs</code><a class="headerlink" href="#post-apiv1databasesdbpressure-jobs" title="Permanent link">&para;</a></h3>
+<p>Operator on <code>{db}</code>, or an operator's API token with the <code>propose</code> scope (an agent token is
+refused). Body: <code>application_name</code> (required, 1-63 printable ASCII characters, not
+containing <code>pg_sage</code>), <code>table</code> (optional, the table the job writes), <code>enforce</code> (default
+false) and <code>ttl_seconds</code> (default 86400, at most 604800). Registering a name that already
+has an active job in <code>{db}</code> refreshes that job. 201 with the job:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="p">{</span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">7</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;database&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;orders&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;application_name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;backfill_orders&quot;</span><span class="p">,</span>
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="w"> </span><span class="nt">&quot;table_name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;public.orders&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;registered_by&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;token:3f2a&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;enforce&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="w"> </span><span class="nt">&quot;created_at&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;2026-11-17T12:00:00Z&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;expires_at&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;2026-11-17T18:00:00Z&quot;</span><span class="p">}</span>
+</code></pre></div>
+<p>With <code>enforce</code>, after two consecutive <code>stop</code> verdicts on the job's table while one of its
+sessions is still writing, pg_sage queues <code>cancel_backend</code> for that session in the approval
+queue (finding category <code>pressure_job</code>); it runs only when a person approves it, and only
+if the job, the stop and the session are all still there. Errors: a bad body is 400
+<code>invalid_request</code>; an unknown database (or one the token may not use) is 404; a database
+that is not connected or a job store that cannot be written is 503.</p>
+<h3 id="get-apiv1databasesdbpressure-jobs"><code>GET /api/v1/databases/{db}/pressure-jobs</code><a class="headerlink" href="#get-apiv1databasesdbpressure-jobs" title="Permanent link">&para;</a></h3>
+<p>Viewer, or a read-scope API token. <code>{"jobs": [...]}</code>, the active jobs of <code>{db}</code>.</p>
+<h3 id="post-apiv1databasesdbpressure-jobsidend"><code>POST /api/v1/databases/{db}/pressure-jobs/{id}/end</code><a class="headerlink" href="#post-apiv1databasesdbpressure-jobsidend" title="Permanent link">&para;</a></h3>
+<p>Operator, or an operator token with the <code>propose</code> scope. Ends an active job now and
+returns it; an unknown or already ended job is 404 <code>job_not_found</code>.</p>
+<h2 id="sage-review-grade">Sage Review grade<a class="headerlink" href="#sage-review-grade" title="Permanent link">&para;</a></h2>
+<h3 id="get-apiv1databasesdbreviewgrade"><code>GET /api/v1/databases/{db}/review/grade</code><a class="headerlink" href="#get-apiv1databasesdbreviewgrade" title="Permanent link">&para;</a></h3>
+<p>Viewer; read scope on <code>{db}</code>. The latest graded run of the database (<code>done</code> or <code>partial</code>),
+the one before it and the delta between them (see <a href="../review/">Sage Review</a>). Before the
+first grade, <code>latest</code>, <code>previous</code> and <code>delta</code> are null; the first grade's delta is the
+whole report (<code>first_run: true</code>). It never starts a grade. The MCP tool <code>review_grade</code> is
+the same read. <code>why_now</code> is the triggers the latest run consumed or coalesced, oldest first,
+each with its <code>kind</code>, <code>detail</code>, <code>fired_at</code>, <code>state</code>, <code>run_id</code> and <code>coalesced_into</code> (empty
+for a grade and before the first run). A database that is not connected is 503
+<code>database_unavailable</code>; one that is not monitored is 404.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="p">{</span><span class="nt">&quot;latest&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">12</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;database&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;orders&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;kind&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;grade&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;triggers&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;daily&quot;</span><span class="p">],</span>
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="w">  </span><span class="nt">&quot;rubric_version&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;pg_sage-rubric/1&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;done&quot;</span><span class="p">,</span>
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="w">  </span><span class="nt">&quot;grade&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;overall&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;B&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;overall_score&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">84.5</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;coverage_pct&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">77.1</span><span class="p">,</span>
+<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="w">    </span><span class="nt">&quot;known_dimensions&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">6</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;dimensions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">&quot;dimension&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;schema&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;letter&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;A&quot;</span><span class="p">,</span>
+<a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="w">      </span><span class="nt">&quot;score&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">92.31</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;coverage&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">100</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;checks&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">&quot;check&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;schema.duplicate_index&quot;</span><span class="p">,</span>
+<a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a><span class="w">        </span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;pass&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;weight&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;evidence&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;first_look:40#duplicate_index&quot;</span><span class="p">]}]}]}},</span>
+<a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a><span class="w"> </span><span class="nt">&quot;previous&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">11</span><span class="p">},</span>
+<a id="__codelineno-9-8" name="__codelineno-9-8" href="#__codelineno-9-8"></a><span class="w"> </span><span class="nt">&quot;delta&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;first_run&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;rubric_changed&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;from_overall&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;B&quot;</span><span class="p">,</span>
+<a id="__codelineno-9-9" name="__codelineno-9-9" href="#__codelineno-9-9"></a><span class="w">  </span><span class="nt">&quot;to_overall&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;B&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;dimensions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[]},</span>
+<a id="__codelineno-9-10" name="__codelineno-9-10" href="#__codelineno-9-10"></a><span class="w"> </span><span class="nt">&quot;why_now&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[]}</span>
+</code></pre></div>
+<p>The Review page reads three more fields. <code>running</code> is the run in progress (<code>id</code>, <code>kind</code>,
+<code>started_at</code>) or null. <code>report</code> is the latest grade's report: <code>run_id</code>, <code>model_pass</code>
+(<code>status</code> with <code>model</code> or <code>reason</code>; a grade-only run is <code>skipped</code>) and <code>findings</code>, the failed
+then warned checks ranked (critical first, then by weight, then rubric order), each with
+<code>rank</code>, <code>dimension</code>, <code>dimension_title</code>, <code>check</code>, <code>status</code>, <code>weight</code>, <code>reason</code> and <code>evidence</code>.
+<code>viewed_at</code> is when the signed-in caller first opened the latest grade, or null.</p>
+<h3 id="post-apiv1databasesdbreviewrunsidviewed"><code>POST /api/v1/databases/{db}/review/runs/{id}/viewed</code><a class="headerlink" href="#post-apiv1databasesdbreviewrunsidviewed" title="Permanent link">&para;</a></h3>
+<p>Any signed-in role, scoped like a read of <code>{db}</code>; no body. Records the caller's first opening
+of a finished review (<code>done</code> or <code>partial</code>) in <code>sage.review_view</code>, once per run and user, and
+answers <code>{"run_id": 12, "viewed_at": "2026-11-16T10:00:00Z", "first": true}</code>; a repeat
+answers the same time with <code>first: false</code>. It decides nothing and changes no monitored data.
+An id that is not a positive integer is 400, a request without a user id 401, an unknown
+database or run 404, a running or failed run 409, a disconnected database 503.</p>
+<h2 id="sage-review-scorecard">Sage Review scorecard<a class="headerlink" href="#sage-review-scorecard" title="Permanent link">&para;</a></h2>
+<h3 id="get-apiv1databasesdbreviewscorecard"><code>GET /api/v1/databases/{db}/review/scorecard</code><a class="headerlink" href="#get-apiv1databasesdbreviewscorecard" title="Permanent link">&para;</a></h3>
+<p>Viewer; read scope on <code>{db}</code>. The database's review scorecard since <code>since</code> (RFC 3339; default
+the last 90 days), the newest G-M1 and G-M2 evaluations of the model gate (<code>gate</code>, empty
+before the first) and the thresholds (see
+<a href="../review/#scorecard-and-the-model-gate">the model gate</a>). <code>by_origin</code> and <code>by_generator</code> hold
+the counts; <code>per_review</code> is each review, newest first. A bad <code>since</code> is 400. The MCP tool
+<code>review_scorecard</code> is the same read.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="p">{</span><span class="nt">&quot;scorecard&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;database&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;orders&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;reviews&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">50</span><span class="p">,</span>
+<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="w">  </span><span class="nt">&quot;by_origin&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;model&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;proposed&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">50</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;accepted&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">50</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;verified_improved&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">45</span><span class="p">,</span>
+<a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="w">    </span><span class="nt">&quot;no_change&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">5</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;inconclusive&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;regressed&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;reverted&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;unverifiable&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
+<a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a><span class="w">    </span><span class="nt">&quot;pending&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;decided&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">50</span><span class="p">}},</span>
+<a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a><span class="w">  </span><span class="nt">&quot;by_generator&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;indexes&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;proposed&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">50</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;verified_improved&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">50</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;decided&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">50</span><span class="p">}},</span>
+<a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a><span class="w">  </span><span class="nt">&quot;model_only_accepted&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">50</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;per_review&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[]},</span>
+<a id="__codelineno-10-7" name="__codelineno-10-7" href="#__codelineno-10-7"></a><span class="w"> </span><span class="nt">&quot;gate&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">7</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;model&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;m1&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;rule&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;G-M1&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;verdict&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;pending_approval&quot;</span><span class="p">,</span>
+<a id="__codelineno-10-8" name="__codelineno-10-8" href="#__codelineno-10-8"></a><span class="w">   </span><span class="nt">&quot;reason&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;G-M1: 50 of 50 reviews; model 45/50 improved (90.0%) vs generators ...&quot;</span><span class="p">,</span>
+<a id="__codelineno-10-9" name="__codelineno-10-9" href="#__codelineno-10-9"></a><span class="w">   </span><span class="nt">&quot;evidence&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;reviews&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;k&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">50</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;n&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">50</span><span class="p">},</span><span class="w"> </span><span class="nt">&quot;model_improved&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;k&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">45</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;n&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">50</span><span class="p">}}}],</span>
+<a id="__codelineno-10-10" name="__codelineno-10-10" href="#__codelineno-10-10"></a><span class="w"> </span><span class="nt">&quot;thresholds&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;min_reviews&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">50</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;max_gap_points&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">10</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;max_revert_pct&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span><span class="p">}}</span>
+</code></pre></div>
+<h3 id="post-apiv1databasesdbreviewgateidapprove"><code>POST /api/v1/databases/{db}/review/gate/{id}/approve</code><a class="headerlink" href="#post-apiv1databasesdbreviewgateidapprove" title="Permanent link">&para;</a></h3>
+<p>Admin. Approves the live G-M1 promotion <code>{id}</code> (the inbox's <code>autonomy_promotion</code> item from
+<code>sage.review_gate</code>): the row becomes <code>granted</code> with the approver, and the model's review steps
+run at their class's trust level. Only the newest G-M1 evaluation, still pending, can be
+approved: an older or already decided one is 409, an unknown id 404, a malformed id 400.
+Nothing else grants model authority; a failed window or a model change revokes it at the next
+evaluation.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      <script id="__config" type="application/json">{"base": "..", "features": ["navigation.sections", "navigation.expand", "navigation.top", "content.code.copy", "search.highlight"], "search": "../assets/javascripts/workers/search.973d3a69.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.f55a23d4.min.js"></script>
+      
+    
+  </body>
+</html>

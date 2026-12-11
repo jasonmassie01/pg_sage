@@ -13,17 +13,14 @@
         <link rel="canonical" href="https://jasonmassie01.github.io/pg_sage/facts/">
       
       
-        <link rel="prev" href="../findings/">
+        <link rel="prev" href="../workload-budgets/">
       
       
         <link rel="next" href="../mcp/">
       
       
-        
-      
-      
       <link rel="icon" href="../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.0">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.6.23">
     
     
       
@@ -31,10 +28,10 @@
       
     
     
-      <link rel="stylesheet" href="../assets/stylesheets/main.57a0d79d.min.css">
+      <link rel="stylesheet" href="../assets/stylesheets/main.84d31ad4.min.css">
       
         
-        <link rel="stylesheet" href="../assets/stylesheets/palette.fb2fffe2.min.css">
+        <link rel="stylesheet" href="../assets/stylesheets/palette.06af60db.min.css">
       
       
 
@@ -57,6 +54,7 @@
     
       
 
+    
     
     
   </head>
@@ -265,14 +263,9 @@
   
   
   <span class="md-ellipsis">
-    
-  
     Home
-  
-
     
   </span>
-  
   
 
       </a>
@@ -292,14 +285,9 @@
   
   
   <span class="md-ellipsis">
-    
-  
     Five-minute quickstart
-  
-
     
   </span>
-  
   
 
       </a>
@@ -319,14 +307,9 @@
   
   
   <span class="md-ellipsis">
-    
-  
     Walkthrough
-  
-
     
   </span>
-  
   
 
       </a>
@@ -346,478 +329,9 @@
   
   
   <span class="md-ellipsis">
-    
-  
     Installation
-  
-
     
   </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-    
-      
-      
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../configuration/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Configuration
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-    
-      
-      
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../architecture/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Architecture
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-    
-      
-      
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../sql-reference/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    SQL Reference
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-    
-      
-      
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../findings/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Findings Catalog
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-    
-      
-      
-  
-  
-    
-  
-  
-  
-    <li class="md-nav__item md-nav__item--active">
-      
-      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
-      
-      
-        
-      
-      
-        <label class="md-nav__link md-nav__link--active" for="__toc">
-          
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Binding Facts
-  
-
-    
-  </span>
-  
-  
-
-          <span class="md-nav__icon md-icon"></span>
-        </label>
-      
-      <a href="./" class="md-nav__link md-nav__link--active">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Binding Facts
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-      
-        
-
-<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
-  
-  
-  
-    
-  
-  
-    <label class="md-nav__title" for="__toc">
-      <span class="md-nav__icon md-icon"></span>
-      Table of contents
-    </label>
-    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
-      
-        <li class="md-nav__item">
-  <a href="#fact-types" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Fact types
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#subjects" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Subjects
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#where-facts-come-from" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Where facts come from
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#confirming-and-rejecting" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Confirming and rejecting
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#how-a-fact-binds" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        How a fact binds
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#expiry-and-re-verification" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Expiry and re-verification
-      
-    </span>
-  </a>
-  
-</li>
-      
-    </ul>
-  
-</nav>
-      
-    </li>
-  
-
-    
-      
-      
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../mcp/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    MCP for Coding Agents
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-    
-      
-      
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../ask-sage/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Ask Sage
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-    
-      
-      
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../specialist/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Postgres Specialist for Other Agents
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-    
-      
-      
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../hint-verification/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Hint Verification
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-    
-      
-      
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../security/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Security
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-    
-      
-      
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../sage-sre-permissions-and-data-flow/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Sage SRE: permissions and data flow
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-    
-      
-      
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../deployment/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Deployment
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-    
-      
-      
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../azure/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Azure
-  
-
-    
-  </span>
-  
   
 
       </a>
@@ -847,35 +361,1238 @@
         
           
         
-        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_18" >
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
         
           
-          <label class="md-nav__link" for="__nav_18" id="__nav_18_label" tabindex="">
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
             
   
   
   <span class="md-ellipsis">
-    
-  
-    Databricks
-  
-
+    Guides
     
   </span>
-  
   
 
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_18_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_18">
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
             <span class="md-nav__icon md-icon"></span>
+            Guides
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
             
+              
+                
   
-    Databricks
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../try-it-out/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Try it out locally
+    
+  </span>
   
 
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough-linux/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough: Linux and macOS
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough-windows/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough: Windows
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough-fleet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough: fleet
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../neon-supabase/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Neon and Supabase
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../managed-clouds/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Managed clouds: RDS, Aurora and Cloud SQL
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../restore-drills/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Restore drills on self-managed servers
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../llm-costing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    LLM costing
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Configuration
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    HTTP API and inbox
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Command-line client
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../glossary/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Glossary
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Architecture
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../fleet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Fleet Mode
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sql-reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    SQL Reference
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../findings/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Findings Catalog
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../custom-checks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Owner Checks
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../workload-budgets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Workload Budgets
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    Binding Facts
+    
+  </span>
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    Binding Facts
+    
+  </span>
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#fact-types" class="md-nav__link">
+    <span class="md-ellipsis">
+      Fact types
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#subjects" class="md-nav__link">
+    <span class="md-ellipsis">
+      Subjects
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-owner-brief" class="md-nav__link">
+    <span class="md-ellipsis">
+      The owner brief
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The owner brief">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#measured-peak-windows" class="md-nav__link">
+    <span class="md-ellipsis">
+      Measured peak windows
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#where-facts-come-from" class="md-nav__link">
+    <span class="md-ellipsis">
+      Where facts come from
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#confirming-and-rejecting" class="md-nav__link">
+    <span class="md-ellipsis">
+      Confirming and rejecting
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#history" class="md-nav__link">
+    <span class="md-ellipsis">
+      History
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tables-that-must-not-be-touched" class="md-nav__link">
+    <span class="md-ellipsis">
+      Tables that must not be touched
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#how-a-fact-binds" class="md-nav__link">
+    <span class="md-ellipsis">
+      How a fact binds
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="How a fact binds">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#partitioned-tables" class="md-nav__link">
+    <span class="md-ellipsis">
+      Partitioned tables
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#slot-facts-are-cluster-facts" class="md-nav__link">
+    <span class="md-ellipsis">
+      Slot facts are cluster facts
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-cleanup-batch" class="md-nav__link">
+    <span class="md-ellipsis">
+      The cleanup batch
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#expiry-and-re-verification" class="md-nav__link">
+    <span class="md-ellipsis">
+      Expiry and re-verification
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mcp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    MCP for Coding Agents
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../migration-ci/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Migration review in CI
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../migration-safety/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Migration safety
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../backfill-pressure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Backfill pressure: pace bulk writes
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ask-sage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Ask Sage
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../review/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Sage Review: rubric and grade
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rubric/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    The rubric (generated)
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../publish-outcomes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Publishing outcomes
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../specialist/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Postgres Specialist for Other Agents
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../hint-verification/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Hint Verification
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../verification/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Verifying the verifier: the placebo back-test
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../explain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Natural-language EXPLAIN
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../vector-lab/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Vector Evidence Lab
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Security
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_31" >
+        
+          
+          <label class="md-nav__link" for="__nav_31" id="__nav_31_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Governance and safety
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_31_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_31">
+            <span class="md-nav__icon md-icon"></span>
+            Governance and safety
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agent-governance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Agent governance
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agent-safety-bench/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Agent safety bench
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../policy-gate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Policy Gate
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../policy-sets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Policy Sets
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../gitops/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    GitOps directory
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sage-sre-permissions-and-data-flow/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Sage SRE: permissions and data flow
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../deployment/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Deployment
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../metrics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Metrics reference
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../azure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Azure
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_36" >
+        
+          
+          <label class="md-nav__link" for="__nav_36" id="__nav_36_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Databricks
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_36_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_36">
+            <span class="md-nav__icon md-icon"></span>
+            Databricks
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
             
@@ -891,14 +1608,9 @@
   
   
   <span class="md-ellipsis">
-    
-  
     Overview
-  
-
     
   </span>
-  
   
 
       </a>
@@ -919,14 +1631,9 @@
   
   
   <span class="md-ellipsis">
-    
-  
     Lakebase and Unity Gateway
-  
-
     
   </span>
-  
   
 
       </a>
@@ -947,14 +1654,32 @@
   
   
   <span class="md-ellipsis">
-    
-  
     Databricks Apps
-  
-
     
   </span>
   
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lakebase-evidence/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Lakebase evidence
+    
+  </span>
   
 
       </a>
@@ -999,9 +1724,7 @@
         <li class="md-nav__item">
   <a href="#fact-types" class="md-nav__link">
     <span class="md-ellipsis">
-      
-        Fact types
-      
+      Fact types
     </span>
   </a>
   
@@ -1010,20 +1733,40 @@
         <li class="md-nav__item">
   <a href="#subjects" class="md-nav__link">
     <span class="md-ellipsis">
-      
-        Subjects
-      
+      Subjects
     </span>
   </a>
   
 </li>
       
         <li class="md-nav__item">
+  <a href="#the-owner-brief" class="md-nav__link">
+    <span class="md-ellipsis">
+      The owner brief
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The owner brief">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#measured-peak-windows" class="md-nav__link">
+    <span class="md-ellipsis">
+      Measured peak windows
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#where-facts-come-from" class="md-nav__link">
     <span class="md-ellipsis">
-      
-        Where facts come from
-      
+      Where facts come from
     </span>
   </a>
   
@@ -1032,9 +1775,25 @@
         <li class="md-nav__item">
   <a href="#confirming-and-rejecting" class="md-nav__link">
     <span class="md-ellipsis">
+      Confirming and rejecting
+    </span>
+  </a>
+  
+</li>
       
-        Confirming and rejecting
+        <li class="md-nav__item">
+  <a href="#history" class="md-nav__link">
+    <span class="md-ellipsis">
+      History
+    </span>
+  </a>
+  
+</li>
       
+        <li class="md-nav__item">
+  <a href="#tables-that-must-not-be-touched" class="md-nav__link">
+    <span class="md-ellipsis">
+      Tables that must not be touched
     </span>
   </a>
   
@@ -1043,9 +1802,40 @@
         <li class="md-nav__item">
   <a href="#how-a-fact-binds" class="md-nav__link">
     <span class="md-ellipsis">
+      How a fact binds
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="How a fact binds">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#partitioned-tables" class="md-nav__link">
+    <span class="md-ellipsis">
+      Partitioned tables
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#slot-facts-are-cluster-facts" class="md-nav__link">
+    <span class="md-ellipsis">
+      Slot facts are cluster facts
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
       
-        How a fact binds
-      
+        <li class="md-nav__item">
+  <a href="#the-cleanup-batch" class="md-nav__link">
+    <span class="md-ellipsis">
+      The cleanup batch
     </span>
   </a>
   
@@ -1054,9 +1844,7 @@
         <li class="md-nav__item">
   <a href="#expiry-and-re-verification" class="md-nav__link">
     <span class="md-ellipsis">
-      
-        Expiry and re-verification
-      
+      Expiry and re-verification
     </span>
   </a>
   
@@ -1072,7 +1860,6 @@
           
           
             <div class="md-content" data-md-component="content">
-              
               <article class="md-content__inner md-typeset">
                 
                   
@@ -1111,13 +1898,13 @@ would not have done anyway.</p>
 <td><code>test_fixture</code></td>
 <td>schema pattern</td>
 <td>Schemas left by test runs, not workload</td>
-<td>Removes them from findings and from the budgets, takes no action on them by itself, and offers one <strong>cleanup batch</strong> (a reviewed script you run once). pg_sage never drops schemas itself.</td>
+<td>Removes them from findings and from the budgets, takes no action on them by itself, and offers one <strong>cleanup batch</strong> (a reviewed script you run; see <a href="#the-cleanup-batch">The cleanup batch</a>). pg_sage never drops schemas itself. A family pattern such as <code>test_*</code> also covers schemas created after you confirm it; the batch re-checks each schema's activity and locks before dropping it.</td>
 </tr>
 <tr>
 <td><code>slot_consumer</code></td>
 <td>replication slot</td>
 <td>The slot feeds a named consumer (Debezium, Fivetran, Airbyte...)</td>
-<td>Never drops or advances the slot and never bounds WAL in a way that could invalidate it; it alerts instead. A confirmed slot is also registered in <code>sage.slot_consumer_registry</code>, so the WAL custodian escalates instead of acting.</td>
+<td>Never drops or advances the slot and never bounds WAL in a way that could invalidate it; it alerts instead. <code>max_slot_wal_keep_size</code> is cluster-wide, so any finite bound (and <code>RESET</code>) is blocked whichever slot it names; only <code>-1</code> (unbounded) is allowed. A confirmed slot is also registered in <code>sage.slot_consumer_registry</code>, so the WAL custodian escalates instead of acting; rejecting or expiring the fact yourself unregisters the slot again (owner and last confirmation are kept); an automatic expiry does not (see <a href="#expiry-and-re-verification">Expiry and re-verification</a>).</td>
 </tr>
 <tr>
 <td><code>append_only</code></td>
@@ -1131,41 +1918,183 @@ would not have done anyway.</p>
 <td><code>maintenance</code> window (act only inside) or <code>batch</code> window (never act during)</td>
 <td>Holds pg_sage's own work on the table until the window allows it. Your own approvals are not held.</td>
 </tr>
+<tr>
+<td><code>do_not_touch</code></td>
+<td>index, table or schema</td>
+<td>The owner said it must not be touched</td>
+<td>Never changes it: every action on it is held (route <code>hold</code>), whoever approved it, until a person expires the fact. Findings about it stay visible as advice, without the SQL. Only pg_sage undoing its own change on it still runs. See <a href="#tables-that-must-not-be-touched">Tables that must not be touched</a>.</td>
+</tr>
+<tr>
+<td><code>owner_brief</code></td>
+<td>the database (<code>*</code>)</td>
+<td>What you know and telemetry does not: who owns the database, its peak windows, expected growth, retention rules</td>
+<td>Nothing on its own: it never binds, narrows or widens what the gate allows. Prompts carry it first, as context. See <a href="#the-owner-brief">The owner brief</a>.</td>
+</tr>
 </tbody>
 </table>
 <h2 id="subjects">Subjects<a class="headerlink" href="#subjects" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Index and table subjects are schema-qualified: <code>public.idx_orders_status</code>, <code>app.orders</code>.</li>
+<li>An <code>owner_brief</code> has subject kind <code>database</code> and subject <code>*</code>: the database whose facts
+  hold it. Any other subject is refused.</li>
 <li>Identifiers fold like PostgreSQL's: unquoted names are lower-cased, quoted names are exact
   (<code>"Billing"."Invoices"</code> is not <code>billing.invoices</code>).</li>
 <li><code>*</code> matches any run of characters (<code>test_memory_*</code>, <code>public.idx_thesis_*</code>); nothing else
   is a wildcard.</li>
 <li>A subject that could match pg_sage's own <code>sage</code> schema or a system schema (<code>*</code>, <code>s*</code>,
   <code>pg_*</code>, <code>*.orders</code>) is refused.</li>
+<li>To see what a subject matches today, use <strong>Check what it matches</strong> on a proposed fact or
+  in the declare form, or <code>GET /api/v1/facts/coverage?database=...&amp;kind=...&amp;subject=...</code>
+  (any signed-in role). It lists at most 50 matching objects in name order and says
+  <code>truncated</code> when there are more; the form shows the first 10 and "50+" for a cut list.
+  It uses the same patterns re-verification checks, as a read-only catalog query under a
+  2 s statement timeout. An invalid subject gives <code>400 invalid_fact</code>, one that could match a
+  protected schema <code>400 protected_subject</code>, and no match an empty list.</li>
+<li>Values: <code>slot_consumer</code> names its <code>consumer</code>, <code>table_window</code> its <code>kind</code> and <code>window</code>;
+  <code>owner_brief</code> takes the keys listed under <a href="#the-owner-brief">The owner brief</a>; the other
+  types take an optional <code>note</code>. <code>owned_by_app_migrations</code> no longer takes <code>repo</code>
+  or <code>path</code> (nothing read them): a new proposal with either is refused, while facts stored
+  with them keep loading and binding. MCP <code>mark_object</code> still accepts <code>repo</code> and <code>path</code> and
+  records them in the mark's evidence, where the person deciding sees them.</li>
 </ul>
+<h2 id="the-owner-brief">The owner brief<a class="headerlink" href="#the-owner-brief" title="Permanent link">&para;</a></h2>
+<p>The owner brief is the note a senior DBA keeps in their head: who owns the database, when
+it is busy, how fast it grows and what must be kept. There is one per database; declaring
+it again replaces it in place (the same fact, <code>proposals</code> counts the declarations, and
+<code>decided_by</code> and <code>decided_at</code> move to the latest declaration).</p>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>What it says</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>owner</code></td>
+<td>The team or person who owns the database</td>
+</tr>
+<tr>
+<td><code>contact</code></td>
+<td>How to reach them (a channel, a rota, an address)</td>
+</tr>
+<tr>
+<td><code>peak_windows</code></td>
+<td>When it is busiest: one or more windows in the <a href="../configuration/#maintenance-windows">maintenance window grammar</a>, separated by <code>;</code> (<code>weekdays 09:00-17:00 America/Chicago; sat 10:00-14:00</code>)</td>
+</tr>
+<tr>
+<td><code>growth</code></td>
+<td>Expected growth in words (<code>about 20 GB a month</code>)</td>
+</tr>
+<tr>
+<td><code>growth_pct_month</code></td>
+<td>Expected growth in percent per month, a number from 0 to 1000</td>
+</tr>
+<tr>
+<td><code>retention</code></td>
+<td>Retention rules (<code>orders kept 7 years</code>)</td>
+</tr>
+<tr>
+<td><code>note</code></td>
+<td>Anything else</td>
+</tr>
+</tbody>
+</table>
+<p>At least one key is required; each value is at most 300 characters, and blank keys are
+dropped. Declare it with <code>POST /api/v1/facts?database=...</code> and
+<code>{"type": "owner_brief", "subject_kind": "database", "subject": "*", "value": {...}}</code>, or
+propose it over MCP (<code>propose_fact</code>), or use the <strong>Owner brief</strong> form at the top of the
+Facts page (operators and admins; viewers see the brief read-only). The form shows the
+current brief and sends every key it read back, so keys it does not edit
+(<code>growth_pct_month</code>) are kept.</p>
+<p>The brief never binds: the gate allows exactly what it allowed without it. Re-verification
+never expires it for absence (its subject is the database itself, so there is no catalog
+lookup); it expires only on its expiry date or when you expire it. Prompts carry it as one
+line of at most 300 characters, first; a longer brief is cut and the line ends with
+<code>(rest of the brief omitted)</code>.</p>
+<h3 id="measured-peak-windows">Measured peak windows<a class="headerlink" href="#measured-peak-windows" title="Permanent link">&para;</a></h3>
+<p>A peak window is something pg_sage can measure. <code>GET
+/api/v1/databases/{db}/facts/peak-suggestion</code> (any signed-in role that can read the
+database) reads the 28 days before the current hour of the hourly query rollup
+(<code>sage.query_rollup_hourly</code>) and suggests, as a <code>peak_windows</code> value in UTC, the hours of the
+week whose execution time is in that week's top decile (the 17 busiest of its 168 hours;
+hours tied at the boundary are left out) in at least 3 of the 4 weeks. Days with the same
+hours share a window: <code>mon,tue,wed 09:00-12:00 UTC; fri 14:00-16:00 UTC</code>. The answer lists
+the rollup hours the suggestion rests on.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="p">{</span><span class="nt">&quot;database&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;orders&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;suggestion&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;peak_windows&quot;</span><span class="p">,</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w"> </span><span class="nt">&quot;peak_windows&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;mon 09:00-12:00 UTC&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;coverage_status&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;ok&quot;</span><span class="p">,</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w"> </span><span class="nt">&quot;from&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;2026-10-19T00:00:00Z&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;to&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;2026-11-16T00:00:00Z&quot;</span><span class="p">,</span>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w"> </span><span class="nt">&quot;hours&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">&quot;hour&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;2026-10-19T09:00:00Z&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;exec_ms&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">10009</span><span class="p">}]}</span>
+</code></pre></div>
+<p>It suggests nothing (<code>"suggestion": "none"</code> with a <code>reason</code>) with less than 28 days of
+hourly rollup (the coverage rows and the hourly rows themselves must both reach back 28
+days: keep <code>retention.query_rollup_hourly_days</code>, which is at most <code>snapshots_days</code>, at 29 or
+more; the default is 35), when the rollup coverage status (<code>GET /api/v1/queries/coverage</code>, see
+<a href="../architecture/#collector">architecture</a>) is anything but <code>ok</code>
+(<code>learning</code>, <code>mostly_breaks</code>, <code>unknown</code>), when no hour peaks in 3 of 4 weeks, or when the
+windows would not fit a brief field (300 characters). The suggestion is computed on request
+and never stored or proposed as a fact; the Owner brief form shows it beside the brief
+while it differs from the brief's <code>peak_windows</code> (<strong>Use as peak windows</strong> fills the field,
+<strong>Save owner brief</strong> declares the brief). Its reads are bounded by a 10 s statement timeout
+and a 1 s lock timeout.</p>
+<p>To see whether it helps, <code>/metrics</code> exports <code>pg_sage_owner_brief_present{database}</code> and
+<code>pg_sage_owner_brief_steps{database,period,outcome}</code>: approved or executed (<code>accepted</code>)
+and <code>rejected</code> queued actions since the brief was confirmed (<code>after</code>) and in as long before
+it (<code>before</code>). Without a brief the two periods split 30 days ago.</p>
 <h2 id="where-facts-come-from">Where facts come from<a class="headerlink" href="#where-facts-come-from" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Detectors</strong> propose facts from deterministic evidence:</li>
 <li>an index pg_sage dropped that came back with the same definition (the application's
-    migrations recreated it);</li>
+    migrations recreated it). The subject spells the index as the catalog does, so an
+    EF Core-style <code>"IX_Orders_CustomerId"</code> is proposed as <code>public."IX_Orders_CustomerId"</code>;
+    a drop that named no schema, and an index whose name holds <code>*</code>, are not proposed;</li>
 <li>test-named schemas (<code>test_*</code>, <code>tmp_*</code>, <code>*_test</code>, ...) with no scans or writes for six
-    hours, as one pattern per family of copies;</li>
+    hours: a family of copies with generated suffixes (<code>test_memory_a1b2</code>,
+    <code>test_memory_c3d4</code>) as one pattern (<code>test_memory_*</code>), any other one by name. A family
+    is proposed only once every test-named schema its pattern would match is idle, members
+    or not, so a live <code>test_memory_live</code> holds <code>test_memory_*</code> back (confirming it would
+    hide live traffic). The first look on a new database proposes the same subjects by the
+    same rule from the statistics window, when that window covers at least six hours (it reads
+    at most 500 test-named schemas in name order; when it hits that cap, the last one read
+    counts as live, so its family waits for the detector, which reads them all);</li>
 <li>logical replication slots and their consumer;</li>
 <li>tables with a million inserts and no update or delete.</li>
 <li><strong>The model</strong> (when an LLM is configured) proposes facts from a bounded summary of the
-  catalog, at most once a day. Every model proposal must cite the evidence it was shown and
-  passes the same validation as any other; it is only ever a proposal.</li>
+  catalog, at most once a day: schema summaries, logical slots, and indexes pg_sage dropped
+  that came back. Every model proposal must cite the evidence it was shown and passes the
+  same validation as any other; it is only ever a proposal. The cited evidence must also be
+  about the proposal's own subject: a schema fact cites that schema's summary, a slot fact
+  its slot, an index fact its drop history, and a subject with <code>*</code> cites at least two
+  distinct objects it matches. The model is shown no table evidence, so it proposes no
+  table facts (<code>append_only</code>, <code>table_window</code>, or ownership of a table); the detectors and
+  you still can. A proposal that fails this is dropped and logged
+  (<code>facts: model proposal dropped: ... the cited evidence is not about the subject</code>).</li>
+<li><strong>Ask Sage</strong> (<code>propose_fact</code>) can propose one fact per question, citing evidence it read
+  in that run. It has no confirm path; it can list facts (<code>list_facts</code>) but not decide them.</li>
+<li><strong>MCP clients</strong> can propose with <code>propose_fact</code>; the fact stays proposed.</li>
 <li><strong>You</strong> can declare a fact directly; your declaration confirms it.</li>
 <li>What you already declared with the MCP tools <code>register_consumer</code> and
-  <code>declare_table_contract</code> (append-only) is imported as confirmed facts.</li>
+  <code>declare_table_contract</code> (append-only) is imported as confirmed facts, once: a fact about
+  the same subject, whatever its status, is kept, so a rejected fact is never re-confirmed
+  by an import. <code>register_consumer</code> can still register a slot after you reject its fact
+  (the WAL custodian then escalates again); the fact stays rejected.</li>
 </ul>
-<p>Nothing proposed binds anything until a person confirms it. A rejected fact stays rejected
-when it is proposed again (the proposal count grows); new evidence reopens only an expired
-fact.</p>
+<p>Nothing proposed binds anything until a person confirms it, whichever of these proposed it.
+Every new proposal, from any of these paths (the detectors and the model, the first look,
+Ask Sage, MCP <code>propose_fact</code> and <code>mark_object</code>), sends one fact card to the channels that
+receive approval requests (see <a href="#confirming-and-rejecting">Confirming and rejecting</a>).
+Proposing the same fact again sends no second card; an expired fact that a proposal reopens
+sends a new one. A card that cannot be sent is logged (<code>db "...": fact card N not sent</code>) and
+the proposal stands; it can still be decided on the Facts page. In a fleet each database's
+runtime sends the cards of its own database.
+A rejected fact stays rejected when it is proposed again (the proposal count grows); new
+evidence reopens only an expired fact. Rejected facts are kept as tombstones: retention never
+purges them, so the rejection is remembered for as long as the database is monitored.</p>
 <h2 id="confirming-and-rejecting">Confirming and rejecting<a class="headerlink" href="#confirming-and-rejecting" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Facts page</strong> in the UI: proposed facts with their evidence, Confirm / Reject, and
-  Reject or Expire for confirmed facts. A form declares a new fact.</li>
+<li><strong>Facts page</strong> in the UI: proposed facts with their evidence, what their subject matches
+  today, Confirm / Reject, and Reject or Expire for confirmed facts. A form declares a new
+  fact and previews what its subject matches before you declare it.</li>
 <li><strong>Inline</strong> on findings and approval cards: the facts that bind the object, and proposed
   facts about it with Confirm / Reject. A finding redirected by a fact shows its source-fix
   packet; a cleanup finding shows its batch.</li>
@@ -1174,28 +2103,237 @@ fact.</p>
   single-use token bound to the channel, signed callbacks, a mapped operator or admin, and
   the fact unchanged since the card was sent.</li>
 <li><strong>API</strong>: <code>GET /api/v1/facts</code>, <code>POST /api/v1/facts</code> (declare),
-  <code>POST /api/v1/facts/{id}/confirm|reject|expire</code>, <code>GET /api/v1/facts/match?object=...</code>.
+  <code>POST /api/v1/facts/{id}/confirm|reject|expire</code>, <code>GET /api/v1/facts/match?object=...</code>,
+  <code>GET /api/v1/facts/coverage?kind=...&amp;subject=...</code>.
   Viewers read; operators and admins decide.</li>
 <li><strong>MCP</strong>: <code>list_facts</code>, <code>propose_fact</code> (stays proposed), <code>decide_fact</code> (operator or admin).</li>
 </ul>
+<p>Revoking (Reject) or expiring a confirmed fact lifts a guard, so the Facts page asks first:
+it names the fact and says that pg_sage and operator approvals may then act on its subject
+again. Cancel sends nothing. Confirming or rejecting a proposal is one click.</p>
+<h2 id="history">History<a class="headerlink" href="#history" title="Permanent link">&para;</a></h2>
+<p>Every change of a fact's status or decision appends one row to <code>sage.fact_events</code>: when, who
+(<code>actor</code>), what (<code>verb</code>: <code>proposed</code>, <code>declared</code>, <code>confirmed</code>, <code>rejected</code>, <code>expired</code>,
+<code>reopened</code>, <code>restored</code> or <code>baseline</code>), the status before and after, the fact's hash after the change (the
+one a chat card binds to) and the note or expiry reason. A trigger on <code>sage.facts</code> writes it
+in the same transaction as the change, so every path is recorded (the UI and API, chat cards,
+MCP <code>decide_fact</code>, re-verification, and agent column classes), and a change whose event cannot
+be written fails. Re-proposing a fact (its proposal count and evidence) and re-verification
+marks (<code>last_verified_at</code>, <code>missing_since</code>) are not decisions and add no event.</p>
+<ul>
+<li>The row in <code>sage.facts</code> keeps only the latest decision; the history keeps every one, so the
+  person who first confirmed a fact can still be read after someone revokes it.</li>
+<li>Facts that existed before the upgrade get one <code>baseline</code> event when the history is first
+  installed: their current status, by their latest decider (or proposer), at the decision
+  time. Who expired an older fact was never recorded, so its actor is <code>unknown</code> and the note
+  keeps the decider and the expiry reason.</li>
+<li><code>expired_by</code> names who expired a fact: the signed-in user for an expiry through the UI or
+  API, <code>pg_sage:verifier</code> for re-verification. A restored confirmation is recorded as
+  <code>pg_sage</code>'s.</li>
+<li>The history is append-only (an update is refused) and is an audit chain (<code>fact_events</code>):
+  <code>GET /api/v1/audit/verify</code> checks it and SIEM export ships it, like <code>config_audit</code>.</li>
+<li>It outlives its fact: retention purges expired facts after <code>retention.actions_days</code>, and
+  keeps their events. Events have no age retention.</li>
+</ul>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="k">SELECT</span><span class="w"> </span><span class="k">at</span><span class="p">,</span><span class="w"> </span><span class="n">actor</span><span class="p">,</span><span class="w"> </span><span class="n">verb</span><span class="p">,</span><span class="w"> </span><span class="n">from_status</span><span class="p">,</span><span class="w"> </span><span class="n">to_status</span><span class="p">,</span><span class="w"> </span><span class="n">note</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="k">FROM</span><span class="w"> </span><span class="n">sage</span><span class="p">.</span><span class="n">fact_events</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">fact_id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">12</span><span class="w"> </span><span class="k">ORDER</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="n">id</span><span class="p">;</span>
+</code></pre></div>
+<h2 id="tables-that-must-not-be-touched">Tables that must not be touched<a class="headerlink" href="#tables-that-must-not-be-touched" title="Permanent link">&para;</a></h2>
+<p>A <code>do_not_touch</code> fact is the owner's "never touch this": an index, a table (with its
+indexes and partitions) or a schema pattern. It takes an optional <code>note</code>. Declare it in the
+<strong>Declare a fact</strong> form (type <strong>Do not touch</strong>), with <code>POST /api/v1/facts?database=...</code> and
+<code>{"type": "do_not_touch", "subject_kind": "table", "subject": "public.orders"}</code>, or propose
+it over MCP (a proposal binds nothing until a person confirms it). Slots and the database
+itself are refused (<code>invalid_fact</code>), and so is any subject that could match pg_sage's or a
+system schema (<code>protected_subject</code>).</p>
+<p>Once confirmed it blocks every action on its subject, autonomous or operator-approved,
+index builds, vacuums, analyzes and reindexes included, with <code>bound_by_fact</code> and the route
+<code>hold</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>fact #41: table public.orders must not be touched (confirmed by alice@example.com on
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>2026-10-03); route: hold
+</code></pre></div>
+<p>A fact on one index also holds a <code>REINDEX TABLE</code>, <code>VACUUM FULL</code> or <code>CLUSTER</code> of its table,
+which rebuild every index of the table (pg_sage lists the table's indexes from the catalog;
+if it cannot, the gate fails closed); a plain <code>VACUUM</code> or <code>ANALYZE</code> of the table is not held.</p>
+<p>Rollbacks of pg_sage's own changes on it (dropping an index pg_sage built, restoring one it
+dropped) still run: they restore what the owner had. Findings about the object stay listed,
+as advice: their SQL is withdrawn and the hold packet says why. Prompts carry the fact right
+after the owner brief, with "Never propose any change to it." To act on the object, expire
+the fact (recorded with who and why in <code>expired_by</code> and <code>expired_reason</code>); declaring it
+again binds again. To count it, look for <code>bound_by_fact</code> decisions whose detail ends in
+<code>route: hold</code> in the decision ledger.</p>
 <h2 id="how-a-fact-binds">How a fact binds<a class="headerlink" href="#how-a-fact-binds" title="Permanent link">&para;</a></h2>
 <p>The policy gate checks every action against the confirmed facts by typed matching (the
 action's objects and SQL against the fact subjects, never model text). A bound action is
 blocked with the reason <code>bound_by_fact</code> and a detail that names the fact, for example:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>fact #12: index public.idx_thesis_allocation_run is owned by the application's
-<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>migrations (confirmed by alice@example.com on 2026-10-04); route: source_fix
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>fact #12: index public.idx_thesis_allocation_run is owned by the application&#39;s
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>migrations (confirmed by alice@example.com on 2026-10-04); route: source_fix
 </code></pre></div>
-<p>Facts bind your own approvals too, except test-fixture and window facts: to let pg_sage act
+<p>Facts bind your own approvals too (a <code>do_not_touch</code> fact always does), except
+test-fixture and window facts: to let pg_sage act
 on an object again, reject or expire the fact first (one click; it is recorded). Read-only
 diagnostics and pg_sage undoing its own change are never bound. If the facts cannot be read,
 the gate fails closed (<code>facts_unavailable</code>).</p>
-<p>The optimizer, advisor and investigator prompts carry the confirmed facts as bounded context.
-Proposed facts are never presented to the model as true.</p>
+<p>Targets that name no relation never bind. The target of a configuration, setting, database,
+instance or query finding (<code>instance</code>, a database name, a query id) is not matched against
+facts (only its SQL and any <code>slot:</code> target are), so a confirmed <code>test_*</code> fixture fact does
+not hold back an <code>ALTER SYSTEM</code> recommendation. The target still counts for change leases,
+budgets and the one-object rule of earned autonomy. An unqualified target relation (<code>orders</code>) is looked up in
+the catalog of the database the action runs on, whatever the <code>search_path</code>: it binds through
+every user schema that has a relation of that name (<code>test_a.orders</code> is a test fixture,
+<code>public.orders</code> is not), and a name no user schema has binds nothing. Relations the action's
+SQL names stay conservative: an unqualified one that cannot be resolved still matches every
+schema subject. If the catalog cannot be read, the gate fails closed (<code>facts_unavailable</code>).</p>
+<p>Confirmed facts also reach the model, as bounded context fenced as data (the gate, not the
+model, is what enforces them):</p>
+<ul>
+<li>The <strong>advisor</strong>'s review prompts and the <strong>investigator</strong>'s review turns carry the
+  database's confirmed facts: at most 12 facts and 1,500 characters. When there are more,
+  the owner brief goes first (it is about the whole database and reaches every prompt,
+  whatever objects it is about), then <code>do_not_touch</code>, then the facts behind WAL and vacuum
+  advice: <code>slot_consumer</code>, then <code>table_window</code>,
+  <code>append_only</code>, <code>owned_by_app_migrations</code> and <code>test_fixture</code>, by fact id within a type.
+  The last line then says how many were left out (<code>- 19 more confirmed facts omitted.</code>);
+  the budget still holds with that line.</li>
+<li>The <strong>tuning agent</strong>'s case packet carries the confirmed facts about the case's tables
+  (an index fact counts for every table in its schema), one line each of at most 300
+  characters, citable as <code>F&lt;id&gt;</code>, within the packet's 12,000-byte budget.</li>
+<li><strong>Ask Sage</strong>'s prompt does not carry them; it reads them with its <code>list_facts</code> tool.</li>
+</ul>
+<p>Proposed, rejected and expired facts are never presented to the model as true. A fact past
+its expiry date stops binding and leaves these prompts at that moment, before
+re-verification marks it expired.</p>
+<p>The gate reads the confirmed facts through a cache of at most 10 seconds per database. A
+confirm, reject or expire in the same pg_sage process (UI, API, MCP or a chat card) clears it
+at once, including a read already in flight, so the next action sees the decision. A change
+written by another process is seen within 10 seconds. The advisor's and the investigator's
+prompt context reads through the same cache; the tuning agent reads the facts afresh for each
+run. If the facts cannot be read, a prompt goes without them (logged), while the gate still
+fails closed.</p>
+<h3 id="partitioned-tables">Partitioned tables<a class="headerlink" href="#partitioned-tables" title="Permanent link">&para;</a></h3>
+<p>A table fact on a partitioned table covers all its partitions (declarative partitioning;
+legacy inheritance children are not covered). A fact on <code>public.events</code> binds work on
+<code>public.events_2026_11</code>, on a sub-partition of it, and on a partition's index, as it binds
+work on <code>public.events</code> itself: <code>ALTER TABLE public.events_2026_11 SET (...)</code>, a
+<code>VACUUM (FULL)</code> of a partition, a <code>VACUUM</code> of a partition inside the table's batch window, or
+<code>DROP INDEX</code> of a partition's index. A schema fact also covers a partition that lives in
+another schema than its partitioned table. The binding names the partition as its object and
+the partitioned table's fact as its subject.</p>
+<p>The partition tree is read from the catalog of the database the action runs on
+(<code>pg_partition_root</code>, PostgreSQL 12 and later), in one bounded, read-only query per gate
+check, so a partition attached after the fact was confirmed is covered at once. If the
+catalog cannot be read, the gate fails closed (<code>facts_unavailable</code>). The analyzer reads it
+once per cycle to turn findings on partitions into source-fix packets; if that read fails,
+the findings keep their SQL for that cycle (logged) and the gate still binds them. A
+partition the action names without a schema is matched by its own name only.</p>
+<p>A fact on a partitioned table does not expire while the table exists, even with no
+partitions. A fact on a partition covers that partition alone, not its siblings or its
+partitioned table.</p>
+<h3 id="slot-facts-are-cluster-facts">Slot facts are cluster facts<a class="headerlink" href="#slot-facts-are-cluster-facts" title="Permanent link">&para;</a></h3>
+<p>Replication slots and <code>max_slot_wal_keep_size</code> belong to the whole cluster, not to one
+database, and PostgreSQL invalidates any slot that falls further behind than the bound.
+So a confirmed <code>slot_consumer</code> fact binds:</p>
+<ul>
+<li>every <code>ALTER SYSTEM SET max_slot_wal_keep_size</code> with a finite value, <code>... TO DEFAULT</code>,
+  <code>ALTER SYSTEM RESET max_slot_wal_keep_size</code> and <code>ALTER SYSTEM RESET ALL</code>, whichever slot
+  (or <code>instance</code>) the proposal names. Only <code>-1</code> (unbounded) is exempt from this rule. This is
+  deliberately strict: a bound that is safe today invalidates the slot the next time its
+  consumer falls behind, and a managed provider's default may be finite. The WAL
+  custodian's bound is then blocked (<code>bound_by_fact</code>, route <code>alert</code>) instead of applied;</li>
+<li>dropping or advancing that slot (by name, as before).</li>
+</ul>
+<p>In fleet and meta-db mode, the databases one pg_sage process monitors are grouped by
+cluster (<code>pg_control_system().system_identifier</code>). A database whose identifier cannot be read
+is grouped with every database at the same host and port, so a failed read never splits one
+cluster in two. A slot fact confirmed on one database binds the slot work and WAL bounds proposed
+for every database on the same cluster, and the detail names the database that holds
+the fact (<code>fact #7 of database "orders": ...</code>). If a sibling's facts cannot be read, a
+slot-touching action fails closed (<code>facts_unavailable</code>). Other fact types stay with their
+own database. Databases monitored by separate sidecar processes do not see each other's
+facts: confirm the slot fact on each of them, or monitor the cluster's databases from one
+process.</p>
+<h2 id="the-cleanup-batch">The cleanup batch<a class="headerlink" href="#the-cleanup-batch" title="Permanent link">&para;</a></h2>
+<p>Each confirmed <code>test_fixture</code> fact with matching schemas gets one <code>test_fixture_cleanup</code>
+finding whose <code>cleanup_sql</code> drops at most 500 schemas (a comment says how many more follow
+in the next batch). Run it with <code>psql</code> in autocommit mode, as the owner of the schemas (on
+managed providers too), against the database the finding names:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>psql &quot;$DATABASE_URL&quot; -f cleanup.sql
+</code></pre></div>
+<p>Never wrap it in <code>BEGIN</code> or run it with <code>psql -1</code>, and do not paste it into a tool that
+sends the whole script as one query (that runs as one implicit transaction): each schema is
+dropped by its own <code>DO</code> block in its own transaction, so a few hundred schemas never exhaust
+the shared lock table (<code>max_locks_per_transaction</code>). The script sets <code>lock_timeout = '5s'</code>,
+and each block first re-reads the schema's activity (scans and row writes over its tables,
+the same counters the fixture detector reads) and checks <code>pg_locks</code>. A schema is skipped
+with a <code>NOTICE</code> when its activity differs from the baseline taken when the batch was built
+(it was used, or the statistics were reset), when another session holds a lock on one of
+its relations, or when the drop waits past the lock timeout. A failing block does not stop
+the next one (psql's default <code>ON_ERROR_STOP</code> is off).</p>
+<p>The baselines are re-read every analyzer cycle, so the guard covers activity since the
+batch's <code>generated_at</code>, not before it: a schema that is used now and then but was idle in
+that window is dropped. Review the <code>schemas</code> list before you run the batch, run it soon
+after it was generated, and narrow the fact's pattern if it names a schema you keep.
+Statistics reach <code>pg_stat_all_tables</code> a few seconds after a transaction ends, so a write
+that commits just before the run can be missed; an open transaction is caught by the lock
+check. Skipped schemas come back in the next batch with fresh baselines.</p>
+<p>Building a batch costs one bounded, read-only catalog aggregate per analyzer cycle while a
+fixture fact has matching schemas; nothing is stored. If that read fails, the batch is
+withheld for the cycle (logged) and the earlier batch stays open.</p>
 <h2 id="expiry-and-re-verification">Expiry and re-verification<a class="headerlink" href="#expiry-and-re-verification" title="Permanent link">&para;</a></h2>
-<p>Every 15 minutes pg_sage re-checks proposed and confirmed facts. A fact whose subject no
-longer names anything (the schema was dropped, the slot removed) expires after an hour of
-absence; a fact with an expiry date expires on that date. Expired and rejected facts are
-purged after <code>retention.actions_days</code>; proposed and confirmed facts are kept.</p>
+<p>Every 15 minutes pg_sage re-checks proposed and confirmed facts. A fact that a detector or the
+model proposes again in the same pass counts as present. When a fact's subject no longer names
+anything (the schema was dropped, the slot removed), pg_sage records when it was first seen
+absent (<code>missing_since</code>, kept in <code>sage.facts</code>, so a restart does not reset it) and clears it
+when the subject is back. The fact expires once the absence has lasted its grace:</p>
+<table>
+<thead>
+<tr>
+<th>Fact</th>
+<th>Absence grace</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Confirmed, proposed by an operator or the model</td>
+<td><code>facts.confirmed_absence_days</code> (default 7, 1-90)</td>
+</tr>
+<tr>
+<td>Proposed (not yet decided), or proposed by a detector</td>
+<td>1 hour</td>
+</tr>
+</tbody>
+</table>
+<p>A confirmed fact keeps binding while its subject is absent (it matches nothing until the
+subject is back), so a table rebuilt and swapped in, a blue/green schema swap or a Debezium
+slot recreated after a connector reset keeps its confirmation. The Facts page and the API show
+<code>missing_since</code> ("absent since"). When a confirmed fact expires this way, pg_sage logs a
+warning and sends a <code>fact_expired</code> notification (warning severity) naming the fact and who
+confirmed it. If the same subject then comes back and a detector or the model proposes the
+same value within <code>facts.confirmed_absence_days</code> of the expiry, the confirmation is restored:
+the fact is confirmed again with its original <code>decided_by</code> and <code>decided_at</code>, the decision note
+gains "subject reappeared; confirmation by ... kept", and no card is sent. A different value,
+a proposal after that window, a fact you expired yourself and a fact whose expiry date passed
+reopen as a proposal for you to decide; a rejected fact never reopens. A confirmed fact whose
+subject no longer parses (after an upgrade changed the subject rules) is reported and kept
+confirmed; one fact that cannot be checked never stops the others being checked. Declaring,
+confirming or rejecting a fact starts any absence of its subject afresh, so a fact you declare
+again while its subject is still absent gets its full grace. A fact with an expiry date
+expires on that date, and stops binding from that moment. Expired facts are purged after
+<code>retention.actions_days</code>; proposed, confirmed and rejected facts are kept (a rejected fact is
+the record that you said no). Expiring a slot consumer fact yourself unregisters its slot, and
+so does the expiry date of a fact you confirmed. A slot that is gone keeps its registration
+when its fact expires, so a consumer that recreates it under the same name is still escalated
+until you decide; the same holds for a proposed fact's expiry date.</p>
+<p>Slots whose fact was rejected before this release are still registered: pg_sage does not
+unregister them on its own, because that would widen what the WAL custodian may do without a
+fresh decision. Find them, then confirm and reject a rejected fact again (the reject
+unregisters the slot), or unregister the slot yourself with
+<code>UPDATE sage.slot_consumer_registry SET registered = false WHERE slot_name = '...'</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="k">SELECT</span><span class="w"> </span><span class="n">f</span><span class="p">.</span><span class="n">id</span><span class="p">,</span><span class="w"> </span><span class="n">r</span><span class="p">.</span><span class="n">slot_name</span><span class="p">,</span><span class="w"> </span><span class="n">r</span><span class="p">.</span><span class="n">owner_tag</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="k">FROM</span><span class="w"> </span><span class="n">sage</span><span class="p">.</span><span class="n">facts</span><span class="w"> </span><span class="n">f</span>
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="k">JOIN</span><span class="w"> </span><span class="n">sage</span><span class="p">.</span><span class="n">slot_consumer_registry</span><span class="w"> </span><span class="n">r</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="n">r</span><span class="p">.</span><span class="n">slot_name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">f</span><span class="p">.</span><span class="n">subject</span>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="k">WHERE</span><span class="w"> </span><span class="n">f</span><span class="p">.</span><span class="n">fact_type</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">&#39;slot_consumer&#39;</span><span class="w"> </span><span class="k">AND</span><span class="w"> </span><span class="n">f</span><span class="p">.</span><span class="n">status</span><span class="w"> </span><span class="k">IN</span><span class="w"> </span><span class="p">(</span><span class="s1">&#39;rejected&#39;</span><span class="p">,</span><span class="w"> </span><span class="s1">&#39;expired&#39;</span><span class="p">)</span><span class="w"> </span><span class="k">AND</span><span class="w"> </span><span class="n">r</span><span class="p">.</span><span class="n">registered</span><span class="p">;</span>
+</code></pre></div>
 
 
 
@@ -1250,11 +2388,10 @@ purged after <code>retention.actions_days</code>; proposed and confirmed facts a
     
     
       
-      
-      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.sections", "navigation.expand", "navigation.top", "content.code.copy", "search.highlight"], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"base": "..", "features": ["navigation.sections", "navigation.expand", "navigation.top", "content.code.copy", "search.highlight"], "search": "../assets/javascripts/workers/search.973d3a69.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="../assets/javascripts/bundle.c21346df.min.js"></script>
+      <script src="../assets/javascripts/bundle.f55a23d4.min.js"></script>
       
     
   </body>

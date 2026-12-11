@@ -1,0 +1,2707 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Agentic Postgres DBA">
+      
+      
+      
+        <link rel="canonical" href="https://jasonmassie01.github.io/pg_sage/fleet/">
+      
+      
+        <link rel="prev" href="../architecture/">
+      
+      
+        <link rel="next" href="../sql-reference/">
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.6.23">
+    
+    
+      
+        <title>Fleet Mode - pg_sage</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.84d31ad4.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.06af60db.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="blue-grey" data-md-color-accent="teal">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#fleet-mode" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="pg_sage" class="md-header__button md-logo" aria-label="pg_sage" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            pg_sage
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Fleet Mode
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="blue-grey" data-md-color-accent="teal"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="blue-grey" data-md-color-accent="teal"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/jasonmassie01/pg_sage" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    jasonmassie01/pg_sage
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="pg_sage" class="md-nav__button md-logo" aria-label="pg_sage" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    pg_sage
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/jasonmassie01/pg_sage" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    jasonmassie01/pg_sage
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Home
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../quickstart/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Five-minute quickstart
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Installation
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Guides
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            Guides
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../try-it-out/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Try it out locally
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough-linux/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough: Linux and macOS
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough-windows/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough: Windows
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough-fleet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough: fleet
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../neon-supabase/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Neon and Supabase
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../managed-clouds/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Managed clouds: RDS, Aurora and Cloud SQL
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../restore-drills/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Restore drills on self-managed servers
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../llm-costing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    LLM costing
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Configuration
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    HTTP API and inbox
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Command-line client
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../glossary/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Glossary
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Architecture
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    Fleet Mode
+    
+  </span>
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    Fleet Mode
+    
+  </span>
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#modes-and-the-control-database" class="md-nav__link">
+    <span class="md-ellipsis">
+      Modes and the control database
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Modes and the control database">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#sharing-the-control-database-with-a-monitored-database" class="md-nav__link">
+    <span class="md-ellipsis">
+      Sharing the control database with a monitored database
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tenant-boundaries-tenant-tags" class="md-nav__link">
+    <span class="md-ellipsis">
+      Tenant boundaries (tenant: tags)
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fleet-learning" class="md-nav__link">
+    <span class="md-ellipsis">
+      Fleet learning
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Fleet learning">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#look-alikes" class="md-nav__link">
+    <span class="md-ellipsis">
+      Look-alikes
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#what-look-alike-priors-may-and-may-not-do" class="md-nav__link">
+    <span class="md-ellipsis">
+      What look-alike priors may and may not do
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#when-fleet-learning-idles" class="md-nav__link">
+    <span class="md-ellipsis">
+      When fleet learning idles
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#settings" class="md-nav__link">
+    <span class="md-ellipsis">
+      Settings
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#leader-election" class="md-nav__link">
+    <span class="md-ellipsis">
+      Leader election
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#llm-budget-split" class="md-nav__link">
+    <span class="md-ellipsis">
+      LLM budget split
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#health-score" class="md-nav__link">
+    <span class="md-ellipsis">
+      Health score
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Health score">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#overview-summary" class="md-nav__link">
+    <span class="md-ellipsis">
+      Overview summary
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#ha-role" class="md-nav__link">
+    <span class="md-ellipsis">
+      HA role
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#recurring-across-the-fleet" class="md-nav__link">
+    <span class="md-ellipsis">
+      Recurring across the fleet
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#staged-rollouts-fleet-canary" class="md-nav__link">
+    <span class="md-ellipsis">
+      Staged rollouts (fleet canary)
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#finding-a-database" class="md-nav__link">
+    <span class="md-ellipsis">
+      Finding a database
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#api-routes" class="md-nav__link">
+    <span class="md-ellipsis">
+      API routes
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="API routes">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#get-apiv1databases-list-parameters" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET /api/v1/databases list parameters
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#get-apiv1fleetfindings" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET /api/v1/fleet/findings
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#get-apiv1fleetlookalikes" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET /api/v1/fleet/lookalikes
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#get-apiv1fleetleader" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET /api/v1/fleet/leader
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sql-reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    SQL Reference
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../findings/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Findings Catalog
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../custom-checks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Owner Checks
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../workload-budgets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Workload Budgets
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../facts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Binding Facts
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mcp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    MCP for Coding Agents
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../migration-ci/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Migration review in CI
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../migration-safety/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Migration safety
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../backfill-pressure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Backfill pressure: pace bulk writes
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ask-sage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Ask Sage
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../review/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Sage Review: rubric and grade
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rubric/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    The rubric (generated)
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../publish-outcomes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Publishing outcomes
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../specialist/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Postgres Specialist for Other Agents
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../hint-verification/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Hint Verification
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../verification/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Verifying the verifier: the placebo back-test
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../explain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Natural-language EXPLAIN
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../vector-lab/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Vector Evidence Lab
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Security
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_31" >
+        
+          
+          <label class="md-nav__link" for="__nav_31" id="__nav_31_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Governance and safety
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_31_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_31">
+            <span class="md-nav__icon md-icon"></span>
+            Governance and safety
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agent-governance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Agent governance
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agent-safety-bench/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Agent safety bench
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../policy-gate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Policy Gate
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../policy-sets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Policy Sets
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../gitops/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    GitOps directory
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sage-sre-permissions-and-data-flow/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Sage SRE: permissions and data flow
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../deployment/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Deployment
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../metrics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Metrics reference
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../azure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Azure
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_36" >
+        
+          
+          <label class="md-nav__link" for="__nav_36" id="__nav_36_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Databricks
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_36_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_36">
+            <span class="md-nav__icon md-icon"></span>
+            Databricks
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../databricks-native/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Overview
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lakebase/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Lakebase and Unity Gateway
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../databricks-apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Databricks Apps
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lakebase-evidence/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Lakebase evidence
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#modes-and-the-control-database" class="md-nav__link">
+    <span class="md-ellipsis">
+      Modes and the control database
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Modes and the control database">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#sharing-the-control-database-with-a-monitored-database" class="md-nav__link">
+    <span class="md-ellipsis">
+      Sharing the control database with a monitored database
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tenant-boundaries-tenant-tags" class="md-nav__link">
+    <span class="md-ellipsis">
+      Tenant boundaries (tenant: tags)
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fleet-learning" class="md-nav__link">
+    <span class="md-ellipsis">
+      Fleet learning
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Fleet learning">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#look-alikes" class="md-nav__link">
+    <span class="md-ellipsis">
+      Look-alikes
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#what-look-alike-priors-may-and-may-not-do" class="md-nav__link">
+    <span class="md-ellipsis">
+      What look-alike priors may and may not do
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#when-fleet-learning-idles" class="md-nav__link">
+    <span class="md-ellipsis">
+      When fleet learning idles
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#settings" class="md-nav__link">
+    <span class="md-ellipsis">
+      Settings
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#leader-election" class="md-nav__link">
+    <span class="md-ellipsis">
+      Leader election
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#llm-budget-split" class="md-nav__link">
+    <span class="md-ellipsis">
+      LLM budget split
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#health-score" class="md-nav__link">
+    <span class="md-ellipsis">
+      Health score
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Health score">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#overview-summary" class="md-nav__link">
+    <span class="md-ellipsis">
+      Overview summary
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#ha-role" class="md-nav__link">
+    <span class="md-ellipsis">
+      HA role
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#recurring-across-the-fleet" class="md-nav__link">
+    <span class="md-ellipsis">
+      Recurring across the fleet
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#staged-rollouts-fleet-canary" class="md-nav__link">
+    <span class="md-ellipsis">
+      Staged rollouts (fleet canary)
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#finding-a-database" class="md-nav__link">
+    <span class="md-ellipsis">
+      Finding a database
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#api-routes" class="md-nav__link">
+    <span class="md-ellipsis">
+      API routes
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="API routes">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#get-apiv1databases-list-parameters" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET /api/v1/databases list parameters
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#get-apiv1fleetfindings" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET /api/v1/fleet/findings
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#get-apiv1fleetlookalikes" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET /api/v1/fleet/lookalikes
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#get-apiv1fleetleader" class="md-nav__link">
+    <span class="md-ellipsis">
+      GET /api/v1/fleet/leader
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="fleet-mode">Fleet Mode<a class="headerlink" href="#fleet-mode" title="Permanent link">&para;</a></h1>
+<p>One pg_sage sidecar can watch many PostgreSQL databases. This page explains
+how a fleet is put together: the control database, tenant boundaries, fleet
+learning and its look-alike priors, leader election between sidecars, the
+fleet LLM budget split, the health score, and the three fleet routes. For a
+hands-on run, start with the <a href="../walkthrough-fleet/">fleet walkthrough</a>.</p>
+<p>PostgreSQL 14 to 18 are supported, for monitored databases and for the
+control database alike.</p>
+<h2 id="modes-and-the-control-database">Modes and the control database<a class="headerlink" href="#modes-and-the-control-database" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>How you select it</th>
+<th>Where the databases come from</th>
+<th>Control database</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>standalone</td>
+<td>the default; <code>--pg-url</code> or <code>postgres:</code></td>
+<td>the one monitored database</td>
+<td>the monitored database</td>
+</tr>
+<tr>
+<td>YAML fleet</td>
+<td><code>mode: fleet</code> with <code>databases:</code></td>
+<td><code>databases:</code> in the YAML file</td>
+<td>the first fleet database that started</td>
+</tr>
+<tr>
+<td>meta-db fleet</td>
+<td><code>meta_db:</code> or <code>--meta-db</code></td>
+<td>rows in <code>sage.databases</code>, from the <strong>Fleet</strong> page or the API</td>
+<td>the meta database</td>
+</tr>
+</tbody>
+</table>
+<p>With <code>meta_db</code> set, the mode is inferred; <code>mode: fleet</code> with <code>meta_db</code> also
+runs a meta-db fleet, as in the walkthrough.</p>
+<p>The control database holds what belongs to the fleet rather than to one
+database: logins and sessions, MCP tokens, notification channels, standing
+policy, the earned-trust ledger, fleet learning fingerprints and outcome
+digests, and the leader lease. Each monitored database keeps its own
+findings, actions and history (see
+<a href="../configuration/#where-pg_sage-keeps-its-data">Where pg_sage keeps its data</a>).</p>
+<p>In meta-db mode, set <code>encryption_key</code> (or <code>SAGE_ENCRYPTION_KEY</code> /
+<code>SAGE_ENCRYPTION_KEY_FILE</code>) before adding databases: database passwords are
+stored encrypted in the meta database, and pg_sage refuses to store one
+without a key. Keep the same key across restarts and across sidecars.</p>
+<p>The meta database can be a managed service such as Amazon RDS or Cloud SQL.
+It needs no extension: <code>pg_stat_statements</code> is only required on the
+databases pg_sage monitors.</p>
+<h3 id="sharing-the-control-database-with-a-monitored-database">Sharing the control database with a monitored database<a class="headerlink" href="#sharing-the-control-database-with-a-monitored-database" title="Permanent link">&para;</a></h3>
+<p>Use a dedicated control database (the walkthrough creates <code>sage_meta</code>). A
+meta database that is also monitored is supported, but it means:</p>
+<ul>
+<li>its <code>sage</code> schema holds the fleet's control data next to that database's
+  own monitoring data;</li>
+<li>pg_sage writes to it continuously: a leader lease renewal every third of
+  <code>fleet_learning.leader_lease_seconds</code> (every 10 s by default) and a
+  fingerprint write every <code>fleet_learning.interval_minutes</code>, as well as
+  logins, sessions and audit rows;</li>
+<li>its backups and restores carry the control data: a point-in-time restore
+  of the application database also rolls back logins, the database registry
+  and the trust ledger;</li>
+<li>when it is down, the whole fleet loses its dashboard logins and its
+  database registry, not just that one database.</li>
+</ul>
+<h2 id="tenant-boundaries-tenant-tags">Tenant boundaries (<code>tenant:</code> tags)<a class="headerlink" href="#tenant-boundaries-tenant-tags" title="Permanent link">&para;</a></h2>
+<p>Fleet learning only compares databases inside one sharing boundary. A
+database tagged <code>tenant=&lt;name&gt;</code> belongs to that tenant's boundary (the name
+is case-insensitive); untagged databases share one boundary. Fingerprints,
+look-alikes and priors never cross a boundary or a control database. Tags
+are <code>databases[].tags</code> in YAML, or the tags of a database added on the
+<strong>Fleet</strong> page.</p>
+<p>A tag edit on a running database needs no restart: an edit saved on the
+<strong>Fleet</strong> page applies at once, a change written to <code>sage.databases</code> by other
+means applies at the next reconcile pass, and the next fingerprint cycle
+regroups the database. At startup pg_sage logs the count of databases per
+boundary, for example <code>fleet-learning boundaries: shared=1 tenant:acme=2</code>.</p>
+<h2 id="fleet-learning">Fleet learning<a class="headerlink" href="#fleet-learning" title="Permanent link">&para;</a></h2>
+<p>Fleet learning is on by default (<code>fleet_learning.enabled</code>). Every
+<code>fleet_learning.interval_minutes</code> the leader sidecar fingerprints each
+connected database and digests its verified action outcomes.</p>
+<ul>
+<li><strong>Fingerprints</strong> hold hashes of shapes only: a table's column types in
+  order, an index's method, uniqueness and key positions, and normalized
+  query text with every literal and identifier replaced. No data, literals
+  or names are stored unless you set <code>fleet_learning.include_names</code>.</li>
+<li><strong>Outcome digests</strong> count each database's verified outcomes (improved,
+  neutral, regressed) of the last 90 days by action class and table shape.</li>
+</ul>
+<h3 id="look-alikes">Look-alikes<a class="headerlink" href="#look-alikes" title="Permanent link">&para;</a></h3>
+<p>Two databases of the same boundary are look-alikes when their similarity
+reaches <code>fleet_learning.lookalike_min_similarity</code> (default 0.6). Similarity
+is the weighted overlap of table shapes (weight 0.5), query shapes (0.3)
+and index shapes (0.2); a dimension empty on both sides, such as queries
+without <code>pg_stat_statements</code>, is left out and its weight shared by the
+others. A database is never its own look-alike.</p>
+<h3 id="what-look-alike-priors-may-and-may-not-do">What look-alike priors may and may not do<a class="headerlink" href="#what-look-alike-priors-may-and-may-not-do" title="Permanent link">&para;</a></h3>
+<p>When look-alikes hold at least <code>fleet_learning.min_prior_outcomes</code> verified
+outcomes (default 3) for the same action class, first on the same table
+shape and otherwise over every table, the proposal carries their evidence
+as <code>lookalike_prior</code>, labelled "from look-alike databases".</p>
+<p>A prior is evidence, never a grant. It may:</p>
+<ul>
+<li>be shown on the proposal, with the number of look-alike databases, the
+  lowest similarity among them and their outcome counts;</li>
+<li>add caution: when look-alikes regressed, and at least as often as they
+  improved, the proposal requires approval;</li>
+<li>order proposals that have no local calibration yet.</li>
+</ul>
+<p>It may not raise confidence, lower the trust level a proposal needs, remove
+an approval requirement, or let pg_sage act on a database it could not act
+on alone. HIGH-risk actions always need approval, whatever the look-alikes
+did.</p>
+<h3 id="when-fleet-learning-idles">When fleet learning idles<a class="headerlink" href="#when-fleet-learning-idles" title="Permanent link">&para;</a></h3>
+<p>Fleet learning idles until two connected databases share a boundary: a
+standalone sidecar, a one-database fleet, or a fleet whose every database is
+in a different tenant has nothing to compare. While it idles, the cycle
+reads no catalog and no <code>pg_stat_statements</code> and writes nothing, and
+pg_sage logs <code>fleet learning: skipped, no peer in boundary</code> once each time
+it starts idling. The first cycle runs 2 minutes after startup, so the
+fleet's databases can connect first. Within a minute of a second database
+joining a boundary, the next cycle runs at once instead of waiting for
+<code>fleet_learning.interval_minutes</code>. Fingerprints left from a fleet that
+shrank stay readable until the next cycle that runs.</p>
+<h3 id="settings">Settings<a class="headerlink" href="#settings" title="Permanent link">&para;</a></h3>
+<p>Every <code>fleet_learning</code> key is an operator preference read at startup; none
+widens what pg_sage may do or spend.</p>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>fleet_learning.enabled</code></td>
+<td><code>true</code></td>
+<td>Fingerprint the fleet, show look-alike evidence and fleet findings</td>
+</tr>
+<tr>
+<td><code>fleet_learning.include_names</code></td>
+<td><code>false</code></td>
+<td>Also store table names with fingerprints, for drill-down</td>
+</tr>
+<tr>
+<td><code>fleet_learning.interval_minutes</code></td>
+<td><code>60</code></td>
+<td>Minutes between cycles, 5-1440</td>
+</tr>
+<tr>
+<td><code>fleet_learning.lookalike_min_similarity</code></td>
+<td><code>0.6</code></td>
+<td>Similarity at which a peer is a look-alike, above 0 up to 1</td>
+</tr>
+<tr>
+<td><code>fleet_learning.min_prior_outcomes</code></td>
+<td><code>3</code></td>
+<td>Look-alike outcomes needed before a prior is shown, 1-1000</td>
+</tr>
+<tr>
+<td><code>fleet_learning.fleet_finding_min_databases</code></td>
+<td><code>3</code></td>
+<td>Databases a problem must be open on to be a fleet finding, 2-10000</td>
+</tr>
+<tr>
+<td><code>fleet_learning.budget_split</code></td>
+<td><code>need</code></td>
+<td><code>need</code> or <code>even</code> (see <a href="#llm-budget-split">LLM budget split</a>)</td>
+</tr>
+<tr>
+<td><code>fleet_learning.budget_floor_pct</code></td>
+<td><code>50</code></td>
+<td>Smallest share under the need split, as % of the even share, 0-100</td>
+</tr>
+<tr>
+<td><code>fleet_learning.budget_ceiling_pct</code></td>
+<td><code>300</code></td>
+<td>Largest share under the need split, as % of the even share, 100-1000</td>
+</tr>
+<tr>
+<td><code>fleet_learning.leader_lease_seconds</code></td>
+<td><code>30</code></td>
+<td>Leader lease, 10-600; <code>0</code> turns election off</td>
+</tr>
+<tr>
+<td><code>fleet_learning.control_database</code></td>
+<td>empty</td>
+<td>YAML fleet database that holds the leader lease; must name an entry under <code>databases:</code>; not used with <code>meta_db</code> (see <a href="#leader-election">Leader election</a>)</td>
+</tr>
+<tr>
+<td><code>fleet_learning.orphan_scope_days</code></td>
+<td><code>14</code></td>
+<td>Days after its lease expired that another scope's fingerprints, digests and lease row are deleted (a fleet whose database names changed, or that was retired), 1-3650; a scope without a lease row is kept</td>
+</tr>
+</tbody>
+</table>
+<h2 id="leader-election">Leader election<a class="headerlink" href="#leader-election" title="Permanent link">&para;</a></h2>
+<p>Fleet-wide jobs run on one sidecar at a time: the fleet learning cycle,
+audit chain verification, SIEM export, approval card follow-ups and the
+agent governance reconcilers. The sidecars of a fleet elect that leader
+through a lease row in the control database (<code>sage.fleet_leader_lease</code>),
+one per fleet scope: <code>meta</code> for a meta-db fleet, <code>fleet:&lt;hash of the
+database names&gt;</code> for a YAML fleet, <code>standalone:&lt;database&gt;</code> otherwise.
+When <code>agents.control_database</code> puts agent governance state in another
+database, the governance reconcilers elect their own leader there, under
+the scope <code>agents:&lt;fleet scope&gt;</code>, so leadership and that state never sit
+in different databases.</p>
+<ul>
+<li>The leader renews its lease every third of the lease (10 s by default).
+  Each renewal is bounded to that third, so a stalled connection costs one
+  renewal, not the TCP timeout.</li>
+<li>A leader that cannot renew stops acting as leader at its local deadline,
+  four fifths of the lease (24 s by default), before the lease expires.</li>
+<li>Another sidecar takes over once the lease has expired, at its next
+  renewal. The epoch then goes up by one, and a fleet learning write still
+  in flight under the old epoch is refused (<code>fleet learning stopped: the
+  leader lease moved to another sidecar mid-cycle</code>).</li>
+<li>A sidecar that shuts down releases its lease, so a follower takes over at
+  its next renewal.</li>
+<li>Each approval card follow-up is claimed under the leader's lease epoch
+  right before it is posted (<code>sage.approval_card_deliveries.followup_claim_epoch</code>).
+  A claim only moves to the same or a newer epoch, or once it is 5 minutes
+  old, and only while that lease is current, so a handover in the middle of
+  a cycle does not post the same follow-up twice.</li>
+<li>A follower logs once per job that the job <code>runs on the leader sidecar of
+  this fleet, not here (see /api/v1/fleet/leader)</code>.</li>
+</ul>
+<p>Multi-sidecar HA needs a pinned control database. Without one, a YAML
+fleet's control database is the first of its databases to connect, so a
+sidecar that starts while that database is down takes its lease in another
+database, where no other sidecar sees it, and two sidecars lead at once.
+Pin it in one of two ways:</p>
+<ul>
+<li>point every sidecar at the same meta database (<code>--meta-db</code>) with the same
+  <code>encryption_key</code>; or</li>
+<li>set <code>fleet_learning.control_database</code> to the same entry of <code>databases:</code> on
+  every sidecar. The lease (and fleet learning state) then lives only in
+  that database. While it is down every sidecar follows: none leads from
+  another database, and fleet-wide jobs wait. A sidecar that started while
+  it was down follows for its whole run (<code>/api/v1/fleet/leader</code> shows
+  <code>leadership_refused</code> and why); restart it once the database is back.
+  Logins still fall back to the first database that connects.</li>
+</ul>
+<p>Give every sidecar network access to every monitored database. A YAML fleet
+with election on and neither pin logs a WARN at startup (<code>multi-sidecar HA
+needs a pinned control database</code>). If such a sidecar then sees another live
+sidecar take or renew the lease, it refuses leadership for the rest of its
+run and logs an ERROR naming the other holder; a lease left by a sidecar
+that crashed is not live, and is taken over once it expires.
+<code>/api/v1/fleet/leader</code> reports the control database the lease lives in
+(<code>control_datname</code>, and <code>control_system_identifier</code> where the provider
+allows <code>pg_control_system()</code>). <code>fleet_learning.leader_lease_seconds: 0</code>
+turns election off, and every sidecar then runs every fleet-wide job: only
+do that with a single sidecar.</p>
+<p>The metrics <code>pg_sage_leader</code>, <code>pg_sage_leader_transitions_total</code> and
+<code>pg_sage_leader_last_renew_age_seconds</code> show the election per scope; see
+the <a href="../metrics/#process-and-scrape">metrics reference</a>.</p>
+<h2 id="llm-budget-split">LLM budget split<a class="headerlink" href="#llm-budget-split" title="Permanent link">&para;</a></h2>
+<p>With <code>llm.fleet_token_budget_daily</code> above 0, the fleet's daily token cap is
+split between its databases, so one noisy database cannot drain it. Every 5
+minutes pg_sage weighs each database by need:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>weight = 1 + min(open findings, 100) / 10
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>           + 2 * min(critical findings, 20)
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>           + 4 * min(unresolved incidents, 10)
+</code></pre></div>
+<p>Under <code>fleet_learning.budget_split: need</code>, each database gets a share in
+proportion to its weight, but never less than
+<code>fleet_learning.budget_floor_pct</code> or more than
+<code>fleet_learning.budget_ceiling_pct</code> of the even share (cap divided by the
+number of databases). Capacity freed by a ceiling goes to the others, and
+the shares never add up to more than the cap. A database whose incidents
+cannot be read is weighed by its findings alone. Under <code>even</code>, every
+database gets the even share. <code>pg_sage_llm_fleet_budget_allocation_tokens</code>
+and <code>pg_sage_llm_fleet_budget_used_tokens</code> show each database's share and
+use.</p>
+<h2 id="health-score">Health score<a class="headerlink" href="#health-score" title="Permanent link">&para;</a></h2>
+<p>Each database tile shows a health score from 0 to 100 and the reasons
+behind it (hover the score, or read the list under it). The same score and
+reasons are in <code>status.health_score</code> and <code>status.health_reasons</code> of
+<code>GET /api/v1/databases</code> and <code>GET /api/v1/metrics?database=&lt;name&gt;</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Condition</th>
+<th>Effect on the score</th>
+<th>Reason shown</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Not connected</td>
+<td>0</td>
+<td><code>disconnected: &lt;error&gt;</code></td>
+</tr>
+<tr>
+<td>Connected with an error</td>
+<td>0</td>
+<td><code>error: &lt;error&gt;</code></td>
+</tr>
+<tr>
+<td>Each critical finding</td>
+<td>minus 25</td>
+<td><code>2 critical findings</code></td>
+</tr>
+<tr>
+<td>Each warning</td>
+<td>minus 5</td>
+<td><code>5 warnings</code></td>
+</tr>
+<tr>
+<td>No collector sample for more than 3 collector intervals</td>
+<td>capped at 25</td>
+<td><code>collector stale 42m</code></td>
+</tr>
+<tr>
+<td>Emergency stop active</td>
+<td>none</td>
+<td><code>emergency stopped by alice</code></td>
+</tr>
+</tbody>
+</table>
+<p>The interval is the one the database's collector runs at: its
+<code>collector.interval_seconds</code> after any reload or self-config promotion, or
+the circuit breaker's dormant interval while it is dormant. Before the
+collector starts, the database's <code>collector_interval_seconds</code> is used, else
+the global <code>collector.interval_seconds</code>. A database that has never been
+sampled counts as stale only once it has been registered for more than 3
+intervals, so a new database is not penalised while its first sample runs.
+The score never goes below 0.</p>
+<p>A database counts as <strong>healthy</strong> (<code>summary.healthy</code> and the
+<code>pg_sage_fleet_healthy</code> gauge) when it is connected, has no error and
+scores at least 50; every other database counts as degraded. Databases are
+listed worst first, and by name among equal scores, so the tiles keep a
+stable order; the <code>pg_sage_database_health_score</code> series are listed by
+database name. The rule is the
+same in every mode and on every provider.</p>
+<h3 id="overview-summary">Overview summary<a class="headerlink" href="#overview-summary" title="Permanent link">&para;</a></h3>
+<p>The Overview's top banner says "No open critical or warning cases" only
+when every count below is 0 and no database is degraded. Otherwise it lists
+the open work, critical first, with a link to <strong>Cases</strong>, or says that health
+is not established and why. The counts are in <code>summary</code> of
+<code>GET /api/v1/databases</code>, summed over every database in every mode:</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Counts</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>total_critical</code>, <code>total_warning</code></td>
+<td>open critical and warning findings</td>
+</tr>
+<tr>
+<td><code>incidents_critical</code>, <code>incidents_warning</code></td>
+<td>unresolved critical and warning incidents</td>
+</tr>
+<tr>
+<td><code>incidents_unknown</code></td>
+<td>databases whose incidents could not be read</td>
+</tr>
+<tr>
+<td><code>stale_collection</code></td>
+<td>databases with no collector sample for more than 3 intervals</td>
+</tr>
+<tr>
+<td><code>freshness_unknown</code></td>
+<td>databases not yet sampled in their first 3 intervals, or with no interval</td>
+</tr>
+</tbody>
+</table>
+<p>Each database row carries its own <code>status.incidents_critical</code>,
+<code>status.incidents_warning</code> (<code>-1</code> while unknown: before the first read or
+after a failed one) and <code>status.collection_freshness</code> (<code>fresh</code>, <code>stale</code> or
+<code>unknown</code>). Incidents are read with the findings after each analyzer cycle,
+under a 5 second timeout.</p>
+<p>The <strong>Top Cases</strong> tab lists the five highest-ranked open cases of the
+selected scope, each linking to its case, with the basis of its rank. It
+names every database whose cases could not be read or were cut at the
+read cap (the count then reads "at least"), and says "No open cases"
+only when every database answered with none. See
+<a href="../walkthrough-fleet/#the-cases-response-in-a-fleet">the cases response in a fleet</a>.</p>
+<h2 id="ha-role">HA role<a class="headerlink" href="#ha-role" title="Permanent link">&para;</a></h2>
+<p>Each tile also shows the database's HA role: <code>primary</code>, <code>replica</code>, or
+<code>unknown</code> when the last check failed or is stale. It shows an <code>HA safe mode</code>
+badge while role flapping holds autonomous actions; hover the badge to see the
+last role change. <code>GET /api/v1/databases</code> reports the same values as
+<code>status.ha_role</code>, <code>status.ha_safe_mode</code> and <code>status.ha_last_change</code> (the last
+one is absent until a change is seen). Each database has one HA monitor, and
+every part of pg_sage reads it. See
+<a href="../configuration/#ha-role-checks">HA role checks</a> for the checks and
+<code>ha.check_interval_seconds</code>.</p>
+<h2 id="recurring-across-the-fleet">Recurring across the fleet<a class="headerlink" href="#recurring-across-the-fleet" title="Permanent link">&para;</a></h2>
+<p>The <strong>Fleet</strong> page lists the problems open on several databases at once,
+from <code>GET /api/v1/fleet/findings</code> (the MCP <code>fleet_findings</code> tool reads the
+same data). A problem is one category on one object, for example a
+duplicate index on <code>public.orders</code>, open on at least
+<code>fleet_learning.fleet_finding_min_databases</code> databases (3 by default).</p>
+<p>pg_sage reads each database's open findings at most once a minute and
+serves every viewer, page load and MCP call from that read, so the list can
+be up to 60 seconds old. A database that could not be read is retried after
+15 seconds and is listed under <code>errors</code> ("Not read" on the page) without
+hiding the others. Up to 8 databases are read at a time, and a request
+waits at most 15 seconds: a database still being read then is listed in
+<code>errors</code> as <code>timed out</code>, and its read finishes in the background for the
+next request.</p>
+<p>Each database contributes at most its 500 newest open findings. A database
+with more is named in <code>truncated</code> and on the page as "counts may be low
+for", because a problem it shares may be among the findings not read.</p>
+<h2 id="staged-rollouts-fleet-canary">Staged rollouts (fleet canary)<a class="headerlink" href="#staged-rollouts-fleet-canary" title="Permanent link">&para;</a></h2>
+<p>A fix verified on one database can be rolled out to the others one database at a time
+through the fleet canary (<code>POST /api/v1/sre/autonomy/rollouts</code>, started by an admin). Each
+database is changed only where its own analyzer recommends the same statement, through its
+own approval path, and judged by a number: its effect on the target queries' blocks per call,
+net of the median change of the same queries on the databases not changed yet (the untreated
+controls, matched by normalized statement text), or its own verification v2 effect when fewer
+than two controls can be measured. The rollout halts and rolls back newest first when that
+effect is above <code>sre.autonomy.canary.regression_limit_pct</code> (default 10), and waits
+<code>sre.autonomy.canary.stage_wait_hours</code> (default 24) after each database's verdict before the
+next. A database with no v2 number is judged by its verdict flag only, said so in its record.
+The full behaviour and the stored records are in
+<a href="../configuration/#sage-sre-earned-autonomy">configuration.md</a>.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nt">sre</span><span class="p">:</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span><span class="nt">autonomy</span><span class="p">:</span>
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">    </span><span class="nt">canary</span><span class="p">:</span>
+<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">      </span><span class="nt">canary_instances</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">      </span><span class="nt">regression_limit_pct</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">10</span>
+<a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="w">      </span><span class="nt">stage_wait_hours</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">24</span><span class="w">   </span><span class="c1"># 168 covers a full weekly cycle</span>
+</code></pre></div>
+<h2 id="finding-a-database">Finding a database<a class="headerlink" href="#finding-a-database" title="Permanent link">&para;</a></h2>
+<p>The Databases table is searched, filtered, sorted and paged by the sidecar,
+so a fleet of 500 loads 50 rows at a time (<strong>Load more</strong> fetches the next 50).
+The search box matches a name or a host, ignoring case and treating every
+character literally. A tag chip (type <code>tier=prod</code>, or a bare tag such as
+<code>critical</code>, and press Enter) keeps only databases that carry it; several
+chips must all match. The Name, Execution Mode, Findings and Health headers
+sort the table (click again to reverse). Tick rows, or the header box for
+every shown row, to test their connections in one go (each row shows its
+own result) or to set one <code>key=value</code> tag on all of them (<strong>Set tag</strong>: each
+registration is read and written back with the tag added, through its own
+<code>PUT /api/v1/databases/managed/{id}</code>, leaving its other fields and password
+as they were). Changing the search, the tags or the sort clears the
+selection. Registrations the sidecar is not running (disabled ones, for
+example) are listed below the table. In YAML fleet mode the table is
+searched, tag-filtered, sorted and paged the same way but is read-only:
+it has no row selection, and you edit the YAML file to change a database.</p>
+<p>From six databases the header scope picker is a search box. Type part of a
+name or host and it asks the sidecar (<code>GET /api/v1/databases?q=...</code>, 50
+names at a time, <strong>Load more</strong> for the next 50); arrow keys and Enter, or a
+click, select one, and Enter alone selects an exact name or a single match.
+With nothing typed it lists your five most recent databases first. <strong>All
+databases</strong> is always offered. A smaller fleet keeps the plain list.</p>
+<p>Type <code>tag:key=value</code> (or <code>tag:name</code> for a bare tag) to choose a <strong>tag
+scope</strong>: every database with that tag. The URL then carries <code>?tag=</code>. The
+Fleet page opens filtered by the tag; pages that cannot yet filter by tag
+say "This page needs one database" and offer the whole fleet instead of
+showing every database as if it were the tag. A link whose <code>?database=</code>
+names a database you cannot see opens all databases and says so.</p>
+<p>In the all-databases scope of a fleet of six or more, the home page and
+Trust show the fleet as a summary instead of one block per database: the
+first look as counts by grade with the worst ten listed, setup as "N of M
+databases set up" with the incomplete ones ten at a time, Trust as level
+counts per action class with the databases off the usual level listed, and
+the scope strip as counts ("analyze on 41 databases"). Select a database to
+see its detail.</p>
+<h2 id="api-routes">API routes<a class="headerlink" href="#api-routes" title="Permanent link">&para;</a></h2>
+<p>All these routes need a session with the viewer, operator or admin role.</p>
+<h3 id="get-apiv1databases-list-parameters"><code>GET /api/v1/databases</code> list parameters<a class="headerlink" href="#get-apiv1databases-list-parameters" title="Permanent link">&para;</a></h3>
+<p>Without parameters the route returns the whole fleet status, as it always
+has. Any of these parameters turns the answer into one page of it,
+computed in the sidecar over the databases the caller may see:</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>q</code></td>
+<td>Name or host contains this text (case-insensitive, literal).</td>
+</tr>
+<tr>
+<td><code>tag</code></td>
+<td>Repeatable. <code>key=value</code> matches that tag; a bare <code>name</code> matches a bare tag or any tag with that key. All must match.</td>
+</tr>
+<tr>
+<td><code>sort</code></td>
+<td><code>name</code> (default), <code>health</code>, <code>open_issues</code>, <code>last_snapshot</code> or <code>mode</code> (execution mode).</td>
+</tr>
+<tr>
+<td><code>order</code></td>
+<td><code>asc</code> or <code>desc</code>. Defaults: <code>asc</code>, except <code>open_issues</code> (<code>desc</code>). <code>health</code> and <code>last_snapshot</code> ascending put the worst first.</td>
+</tr>
+<tr>
+<td><code>limit</code></td>
+<td>1-500, default 50.</td>
+</tr>
+<tr>
+<td><code>cursor</code></td>
+<td>The <code>next_cursor</code> of the previous page, with the same <code>sort</code> and <code>order</code>.</td>
+</tr>
+</tbody>
+</table>
+<p>The answer keeps <code>mode</code>, <code>summary</code> (still the whole visible fleet) and
+<code>databases</code> (this page), and adds <code>total</code> (the matches), <code>total_capped</code>
+(always <code>false</code>) and <code>next_cursor</code> (empty on the last page). A bad
+parameter is a 400 that names it. The cursor is a position (the sort value
+and the name), so a database removed between two pages is skipped and none
+is repeated; one whose health changes between pages can move past the
+cursor. The host is searched but not returned.
+The samples below come from the walkthrough's two databases; your values
+will differ.</p>
+<h3 id="get-apiv1fleetfindings"><code>GET /api/v1/fleet/findings</code><a class="headerlink" href="#get-apiv1fleetfindings" title="Permanent link">&para;</a></h3>
+<p><code>?min_databases=&lt;n&gt;</code> (2-10000) overrides
+<code>fleet_learning.fleet_finding_min_databases</code> for one request; anything else
+is a <code>400</code>. Findings are sorted by worst severity, then by how many
+databases share them.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>curl<span class="w"> </span>-b<span class="w"> </span>cookies.txt<span class="w"> </span><span class="s1">&#39;http://localhost:8080/api/v1/fleet/findings?min_databases=2&#39;</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="p">{</span>
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span><span class="nt">&quot;findings&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">    </span><span class="p">{</span>
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="w">      </span><span class="nt">&quot;key&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;duplicate_index|public.idx_orders_status_b&quot;</span><span class="p">,</span>
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="w">      </span><span class="nt">&quot;category&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;duplicate_index&quot;</span><span class="p">,</span>
+<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="w">      </span><span class="nt">&quot;object_identifier&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;public.idx_orders_status_b&quot;</span><span class="p">,</span>
+<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="w">      </span><span class="nt">&quot;title&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Duplicate index public.idx_orders_status_b&quot;</span><span class="p">,</span>
+<a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="w">      </span><span class="nt">&quot;severity&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;warning&quot;</span><span class="p">,</span>
+<a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a><span class="w">      </span><span class="nt">&quot;databases&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span><span class="p">,</span>
+<a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a><span class="w">      </span><span class="nt">&quot;last_seen&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;2026-11-09T15:04:05Z&quot;</span><span class="p">,</span>
+<a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a><span class="w">      </span><span class="nt">&quot;occurrences&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a><span class="w">        </span><span class="p">{</span>
+<a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a><span class="w">          </span><span class="nt">&quot;database&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;production&quot;</span><span class="p">,</span>
+<a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a><span class="w">          </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">41</span><span class="p">,</span>
+<a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a><span class="w">          </span><span class="nt">&quot;category&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;duplicate_index&quot;</span><span class="p">,</span>
+<a id="__codelineno-3-16" name="__codelineno-3-16" href="#__codelineno-3-16"></a><span class="w">          </span><span class="nt">&quot;severity&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;warning&quot;</span><span class="p">,</span>
+<a id="__codelineno-3-17" name="__codelineno-3-17" href="#__codelineno-3-17"></a><span class="w">          </span><span class="nt">&quot;object_identifier&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;public.idx_orders_status_b&quot;</span><span class="p">,</span>
+<a id="__codelineno-3-18" name="__codelineno-3-18" href="#__codelineno-3-18"></a><span class="w">          </span><span class="nt">&quot;title&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Duplicate index public.idx_orders_status_b&quot;</span><span class="p">,</span>
+<a id="__codelineno-3-19" name="__codelineno-3-19" href="#__codelineno-3-19"></a><span class="w">          </span><span class="nt">&quot;recommendation&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Drop the duplicate index&quot;</span><span class="p">,</span>
+<a id="__codelineno-3-20" name="__codelineno-3-20" href="#__codelineno-3-20"></a><span class="w">          </span><span class="nt">&quot;last_seen&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;2026-11-09T15:04:05Z&quot;</span>
+<a id="__codelineno-3-21" name="__codelineno-3-21" href="#__codelineno-3-21"></a><span class="w">        </span><span class="p">},</span>
+<a id="__codelineno-3-22" name="__codelineno-3-22" href="#__codelineno-3-22"></a><span class="w">        </span><span class="p">{</span>
+<a id="__codelineno-3-23" name="__codelineno-3-23" href="#__codelineno-3-23"></a><span class="w">          </span><span class="nt">&quot;database&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;staging&quot;</span><span class="p">,</span>
+<a id="__codelineno-3-24" name="__codelineno-3-24" href="#__codelineno-3-24"></a><span class="w">          </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">17</span><span class="p">,</span>
+<a id="__codelineno-3-25" name="__codelineno-3-25" href="#__codelineno-3-25"></a><span class="w">          </span><span class="nt">&quot;category&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;duplicate_index&quot;</span><span class="p">,</span>
+<a id="__codelineno-3-26" name="__codelineno-3-26" href="#__codelineno-3-26"></a><span class="w">          </span><span class="nt">&quot;severity&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;warning&quot;</span><span class="p">,</span>
+<a id="__codelineno-3-27" name="__codelineno-3-27" href="#__codelineno-3-27"></a><span class="w">          </span><span class="nt">&quot;object_identifier&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;public.idx_orders_status_b&quot;</span><span class="p">,</span>
+<a id="__codelineno-3-28" name="__codelineno-3-28" href="#__codelineno-3-28"></a><span class="w">          </span><span class="nt">&quot;title&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Duplicate index public.idx_orders_status_b&quot;</span><span class="p">,</span>
+<a id="__codelineno-3-29" name="__codelineno-3-29" href="#__codelineno-3-29"></a><span class="w">          </span><span class="nt">&quot;last_seen&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;2026-11-09T15:03:58Z&quot;</span>
+<a id="__codelineno-3-30" name="__codelineno-3-30" href="#__codelineno-3-30"></a><span class="w">        </span><span class="p">}</span>
+<a id="__codelineno-3-31" name="__codelineno-3-31" href="#__codelineno-3-31"></a><span class="w">      </span><span class="p">]</span>
+<a id="__codelineno-3-32" name="__codelineno-3-32" href="#__codelineno-3-32"></a><span class="w">    </span><span class="p">}</span>
+<a id="__codelineno-3-33" name="__codelineno-3-33" href="#__codelineno-3-33"></a><span class="w">  </span><span class="p">],</span>
+<a id="__codelineno-3-34" name="__codelineno-3-34" href="#__codelineno-3-34"></a><span class="w">  </span><span class="nt">&quot;min_databases&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span><span class="p">,</span>
+<a id="__codelineno-3-35" name="__codelineno-3-35" href="#__codelineno-3-35"></a><span class="w">  </span><span class="nt">&quot;databases_scanned&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span><span class="p">,</span>
+<a id="__codelineno-3-36" name="__codelineno-3-36" href="#__codelineno-3-36"></a><span class="w">  </span><span class="nt">&quot;errors&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[],</span>
+<a id="__codelineno-3-37" name="__codelineno-3-37" href="#__codelineno-3-37"></a><span class="w">  </span><span class="nt">&quot;truncated&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[]</span>
+<a id="__codelineno-3-38" name="__codelineno-3-38" href="#__codelineno-3-38"></a><span class="p">}</span>
+</code></pre></div>
+<p>A database that could not be read appears in <code>errors</code>, for example
+<code>{"database": "staging", "error": "timed out"}</code>.</p>
+<h3 id="get-apiv1fleetlookalikes"><code>GET /api/v1/fleet/lookalikes</code><a class="headerlink" href="#get-apiv1fleetlookalikes" title="Permanent link">&para;</a></h3>
+<p><code>?database=&lt;name&gt;</code> is required (<code>400</code> without it, <code>404</code> for a database the
+fleet does not have). The list is most similar first. It is empty before
+the database's first fingerprint (so also while fleet learning has idled
+since startup) and when <code>fleet_learning.enabled</code> is false.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>curl<span class="w"> </span>-b<span class="w"> </span>cookies.txt<span class="w"> </span><span class="s1">&#39;http://localhost:8080/api/v1/fleet/lookalikes?database=production&#39;</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="p">{</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span><span class="nt">&quot;database&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;production&quot;</span><span class="p">,</span>
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span><span class="nt">&quot;lookalikes&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">    </span><span class="p">{</span><span class="nt">&quot;database&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;staging&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;similarity&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.83</span><span class="p">}</span>
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">  </span><span class="p">]</span>
+<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="p">}</span>
+</code></pre></div>
+<h3 id="get-apiv1fleetleader"><code>GET /api/v1/fleet/leader</code><a class="headerlink" href="#get-apiv1fleetleader" title="Permanent link">&para;</a></h3>
+<p>The election status as this sidecar sees it. <code>epoch</code> and <code>deadline</code> belong
+to this sidecar's own lease: a follower omits <code>epoch</code> and shows <code>deadline</code>
+as <code>0001-01-01T00:00:00Z</code>. <code>last_error</code> is the last failed lease round
+trip.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>curl<span class="w"> </span>-b<span class="w"> </span>cookies.txt<span class="w"> </span>http://localhost:8080/api/v1/fleet/leader
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="p">{</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">  </span><span class="nt">&quot;enabled&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">  </span><span class="nt">&quot;scope&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;meta&quot;</span><span class="p">,</span>
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w">  </span><span class="nt">&quot;self&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;sage-host-4242-9f1c2a7b&quot;</span><span class="p">,</span>
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="w">  </span><span class="nt">&quot;holder&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;sage-host-4242-9f1c2a7b&quot;</span><span class="p">,</span>
+<a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a><span class="w">  </span><span class="nt">&quot;leader&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a><span class="w">  </span><span class="nt">&quot;epoch&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">3</span><span class="p">,</span>
+<a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a><span class="w">  </span><span class="nt">&quot;deadline&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;2026-11-09T15:04:29Z&quot;</span><span class="p">,</span>
+<a id="__codelineno-7-9" name="__codelineno-7-9" href="#__codelineno-7-9"></a><span class="w">  </span><span class="nt">&quot;lease_ttl&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;30s&quot;</span><span class="p">,</span>
+<a id="__codelineno-7-10" name="__codelineno-7-10" href="#__codelineno-7-10"></a><span class="w">  </span><span class="nt">&quot;transitions&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
+<a id="__codelineno-7-11" name="__codelineno-7-11" href="#__codelineno-7-11"></a><span class="w">  </span><span class="nt">&quot;last_renew&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;2026-11-09T15:04:05Z&quot;</span>
+<a id="__codelineno-7-12" name="__codelineno-7-12" href="#__codelineno-7-12"></a><span class="p">}</span>
+</code></pre></div>
+<p>With <code>fleet_learning.leader_lease_seconds: 0</code>, <code>enabled</code> is false and
+<code>leader</code> is true: every sidecar runs the fleet-wide jobs.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      <script id="__config" type="application/json">{"base": "..", "features": ["navigation.sections", "navigation.expand", "navigation.top", "content.code.copy", "search.highlight"], "search": "../assets/javascripts/workers/search.973d3a69.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.f55a23d4.min.js"></script>
+      
+    
+  </body>
+</html>

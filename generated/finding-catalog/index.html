@@ -1,0 +1,2898 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Agentic Postgres DBA">
+      
+      
+      
+        <link rel="canonical" href="https://jasonmassie01.github.io/pg_sage/generated/finding-catalog/">
+      
+      
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.6.23">
+    
+    
+      
+        <title>Finding category catalog - pg_sage</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.84d31ad4.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.06af60db.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="blue-grey" data-md-color-accent="teal">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#finding-category-catalog" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="pg_sage" class="md-header__button md-logo" aria-label="pg_sage" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            pg_sage
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Finding category catalog
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="blue-grey" data-md-color-accent="teal"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="blue-grey" data-md-color-accent="teal"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/jasonmassie01/pg_sage" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    jasonmassie01/pg_sage
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="pg_sage" class="md-nav__button md-logo" aria-label="pg_sage" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    pg_sage
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/jasonmassie01/pg_sage" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    jasonmassie01/pg_sage
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Home
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../quickstart/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Five-minute quickstart
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../walkthrough/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Installation
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Guides
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            Guides
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../try-it-out/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Try it out locally
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../walkthrough-linux/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough: Linux and macOS
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../walkthrough-windows/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough: Windows
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../walkthrough-fleet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough: fleet
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../neon-supabase/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Neon and Supabase
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../managed-clouds/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Managed clouds: RDS, Aurora and Cloud SQL
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../restore-drills/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Restore drills on self-managed servers
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../llm-costing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    LLM costing
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Configuration
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    HTTP API and inbox
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Command-line client
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../glossary/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Glossary
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Architecture
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../fleet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Fleet Mode
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sql-reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    SQL Reference
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../findings/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Findings Catalog
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../custom-checks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Owner Checks
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../workload-budgets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Workload Budgets
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../facts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Binding Facts
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../mcp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    MCP for Coding Agents
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../migration-ci/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Migration review in CI
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../migration-safety/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Migration safety
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../backfill-pressure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Backfill pressure: pace bulk writes
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ask-sage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Ask Sage
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../review/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Sage Review: rubric and grade
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../rubric/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    The rubric (generated)
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../publish-outcomes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Publishing outcomes
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../specialist/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Postgres Specialist for Other Agents
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../hint-verification/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Hint Verification
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../verification/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Verifying the verifier: the placebo back-test
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Natural-language EXPLAIN
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../vector-lab/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Vector Evidence Lab
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Security
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_31" >
+        
+          
+          <label class="md-nav__link" for="__nav_31" id="__nav_31_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Governance and safety
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_31_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_31">
+            <span class="md-nav__icon md-icon"></span>
+            Governance and safety
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../agent-governance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Agent governance
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../agent-safety-bench/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Agent safety bench
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../policy-gate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Policy Gate
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../policy-sets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Policy Sets
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../gitops/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    GitOps directory
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sage-sre-permissions-and-data-flow/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Sage SRE: permissions and data flow
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deployment/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Deployment
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../metrics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Metrics reference
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../azure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Azure
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_36" >
+        
+          
+          <label class="md-nav__link" for="__nav_36" id="__nav_36_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Databricks
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_36_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_36">
+            <span class="md-nav__icon md-icon"></span>
+            Databricks
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../databricks-native/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Overview
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../lakebase/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Lakebase and Unity Gateway
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../databricks-apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Databricks Apps
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../lakebase-evidence/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Lakebase evidence
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#advisor" class="md-nav__link">
+    <span class="md-ellipsis">
+      advisor
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#cloud" class="md-nav__link">
+    <span class="md-ellipsis">
+      cloud
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#custom" class="md-nav__link">
+    <span class="md-ellipsis">
+      custom
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#facts" class="md-nav__link">
+    <span class="md-ellipsis">
+      facts
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#forecaster" class="md-nav__link">
+    <span class="md-ellipsis">
+      forecaster
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#governance" class="md-nav__link">
+    <span class="md-ellipsis">
+      governance
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#incident" class="md-nav__link">
+    <span class="md-ellipsis">
+      incident
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#migration" class="md-nav__link">
+    <span class="md-ellipsis">
+      migration
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#optimizer" class="md-nav__link">
+    <span class="md-ellipsis">
+      optimizer
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#query_tuning" class="md-nav__link">
+    <span class="md-ellipsis">
+      query_tuning
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#rules" class="md-nav__link">
+    <span class="md-ellipsis">
+      rules
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#schema_lint" class="md-nav__link">
+    <span class="md-ellipsis">
+      schema_lint
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sre" class="md-nav__link">
+    <span class="md-ellipsis">
+      sre
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tuning" class="md-nav__link">
+    <span class="md-ellipsis">
+      tuning
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="finding-category-catalog">Finding category catalog<a class="headerlink" href="#finding-category-catalog" title="Permanent link">&para;</a></h1>
+<!-- Generated by `go run ./cmd/gen_finding_catalog` from sidecar/internal/findingcat. Do not edit by hand. -->
+
+<p>116 categories and prefix families in 14 subsystems. The subsystem is the <code>source</code> value of <code>GET /api/v1/findings</code> that shows the category, and <code>GET /api/v1/findings/categories</code> serves this registry. Descriptions are in <a href="../../findings/">the findings catalog</a>.</p>
+<p>Actions are the executor action types the category's SQL can run as, with the base risk tier of their contract; a category without one is advisory.</p>
+<h2 id="advisor">advisor<a class="headerlink" href="#advisor" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Producer</th>
+<th>Severities</th>
+<th>Config keys</th>
+<th>Actions</th>
+<th>Summary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../findings/#advisor_degraded"><code>advisor_degraded</code></a></td>
+<td>advisor</td>
+<td>warning</td>
+<td><code>advisor.enabled</code></td>
+<td>-</td>
+<td>The advisor is enabled but has no usable LLM, so it proposes nothing.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#bloat_remediation"><code>bloat_remediation</code></a></td>
+<td>advisor</td>
+<td>info, warning</td>
+<td><code>advisor.bloat_enabled</code></td>
+<td>-</td>
+<td>Options for removing table and index bloat. Advisory.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#connection_tuning"><code>connection_tuning</code></a></td>
+<td>advisor</td>
+<td>info, warning</td>
+<td><code>advisor.connection_enabled</code></td>
+<td><code>alter_system_guc</code> (moderate), <code>alter_database_guc</code> (moderate)</td>
+<td>Connection capacity and churn, such as max_connections or pooling advice.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#io_settings"><code>io_settings</code></a></td>
+<td>advisor</td>
+<td>info</td>
+<td><code>advisor.enabled</code></td>
+<td>-</td>
+<td>PostgreSQL 18 I/O settings carried over from an older server. Advisory.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#memory_tuning"><code>memory_tuning</code></a></td>
+<td>advisor</td>
+<td>info, warning</td>
+<td><code>advisor.memory_enabled</code></td>
+<td><code>alter_system_guc</code> (moderate)</td>
+<td>Memory configuration changes (the advisor, and the tuning agent).</td>
+</tr>
+<tr>
+<td><a href="../../findings/#query_rewrite"><code>query_rewrite</code></a></td>
+<td>advisor</td>
+<td>info, warning</td>
+<td><code>advisor.rewrite_enabled</code></td>
+<td>-</td>
+<td>A rewrite for one of the slowest queries. Text only, always advisory.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#vacuum_tuning"><code>vacuum_tuning</code></a></td>
+<td>advisor</td>
+<td>info, warning</td>
+<td><code>advisor.vacuum_enabled</code></td>
+<td><code>alter_system_guc</code> (moderate), <code>set_table_autovacuum</code> (moderate)</td>
+<td>Autovacuum configuration changes (the advisor, and the tuning agent).</td>
+</tr>
+<tr>
+<td><a href="../../findings/#wal_tuning"><code>wal_tuning</code></a></td>
+<td>advisor</td>
+<td>info, warning</td>
+<td><code>advisor.wal_enabled</code></td>
+<td><code>alter_system_guc</code> (moderate), <code>alter_database_guc</code> (moderate)</td>
+<td>WAL and checkpoint settings, such as max_wal_size when checkpoints are forced.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="cloud">cloud<a class="headerlink" href="#cloud" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Producer</th>
+<th>Severities</th>
+<th>Config keys</th>
+<th>Actions</th>
+<th>Summary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../findings/#backup_retention_below_policy"><code>backup_retention_below_policy</code></a></td>
+<td>cloud_telemetry</td>
+<td>warning</td>
+<td><code>backup.min_retention_days</code></td>
+<td>-</td>
+<td>A managed instance keeping backups for fewer days than the retention policy.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#backup_shares_delete_path"><code>backup_shares_delete_path</code></a></td>
+<td>cloud_telemetry</td>
+<td>warning, critical</td>
+<td><code>backup.external_source</code></td>
+<td>-</td>
+<td>Every backup the provider shows is deleted with the instance; critical on production with the agent gate on (drill-01b).</td>
+</tr>
+<tr>
+<td><a href="../../findings/#backup_stale"><code>backup_stale</code></a></td>
+<td>cloud_telemetry</td>
+<td>warning, critical</td>
+<td><code>backup.max_age_hours</code></td>
+<td>-</td>
+<td>A managed instance whose last good backup is older than the backup age limit.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#cnpg_target_unconfigured"><code>cnpg_target_unconfigured</code></a></td>
+<td>cnpg</td>
+<td>warning</td>
+<td>-</td>
+<td>-</td>
+<td>A database that looks like a CloudNativePG Cluster but no cnpg block names it.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#deletion_protection_off"><code>deletion_protection_off</code></a></td>
+<td>cloud_telemetry</td>
+<td>warning</td>
+<td>-</td>
+<td>-</td>
+<td>A production managed instance without deletion protection (drill-01b).</td>
+</tr>
+<tr>
+<td><a href="../../findings/#instance_rightsize"><code>instance_rightsize</code></a></td>
+<td>cost</td>
+<td>info</td>
+<td><code>cost.rates</code></td>
+<td>-</td>
+<td>An instance that is over or under its size on 14 days of host usage (advisory).</td>
+</tr>
+<tr>
+<td><a href="../../findings/#managed_parameter_drift"><code>managed_parameter_drift</code></a></td>
+<td>cloud_telemetry</td>
+<td>info, warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>A managed provider parameter that drifts from its resolved target.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#managed_storage_runway"><code>managed_storage_runway</code></a></td>
+<td>cloud_telemetry</td>
+<td>info, warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>Time left before a managed instance's provisioned storage fills.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#pitr_window_below_policy"><code>pitr_window_below_policy</code></a></td>
+<td>cloud_telemetry</td>
+<td>warning</td>
+<td><code>backup.min_pitr_hours</code></td>
+<td>-</td>
+<td>A managed instance whose point-in-time recovery window is shorter than the policy (drill-01b).</td>
+</tr>
+<tr>
+<td><a href="../../findings/#recoverability_unknown"><code>recoverability_unknown</code></a></td>
+<td>drill</td>
+<td>info</td>
+<td><code>clone.provider</code></td>
+<td>-</td>
+<td>No clone provider can restore the database, so no drill proves its backups restore; says what to configure.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#restore_drill_failed"><code>restore_drill_failed</code></a></td>
+<td>drill</td>
+<td>critical</td>
+<td><code>drill.max_concurrent_per_fleet</code></td>
+<td>-</td>
+<td>A restore drill of the database's latest backup failed its checks or could not run; resolved by the next passed drill (drill-01a).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="custom">custom<a class="headerlink" href="#custom" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Producer</th>
+<th>Severities</th>
+<th>Config keys</th>
+<th>Actions</th>
+<th>Summary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../findings/#custom"><code>custom:*</code></a></td>
+<td>custom_checks</td>
+<td>info, warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>An owner-defined read-only check's finding: custom:<check id>. Never carries SQL.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="facts">facts<a class="headerlink" href="#facts" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Producer</th>
+<th>Severities</th>
+<th>Config keys</th>
+<th>Actions</th>
+<th>Summary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../findings/#test_fixture_cleanup"><code>test_fixture_cleanup</code></a></td>
+<td>facts</td>
+<td>info</td>
+<td>-</td>
+<td>-</td>
+<td>A confirmed test-fixture fact's cleanup batch for an operator to review.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="forecaster">forecaster<a class="headerlink" href="#forecaster" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Producer</th>
+<th>Severities</th>
+<th>Config keys</th>
+<th>Actions</th>
+<th>Summary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../findings/#forecast"><code>forecast*</code></a></td>
+<td>forecaster</td>
+<td>info, warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>Any category starting with forecast: a trend projected past a limit.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#forecast_cache_pressure"><code>forecast_cache_pressure</code></a></td>
+<td>forecaster</td>
+<td>warning</td>
+<td><code>forecaster.cache_warn_threshold</code>, <code>forecaster.cache_min_blocks_per_day</code></td>
+<td>-</td>
+<td>The cache hit ratio trending below the warning threshold.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#forecast_checkpoint_pressure"><code>forecast_checkpoint_pressure</code></a></td>
+<td>forecaster</td>
+<td>warning</td>
+<td><code>forecaster.checkpoint_requested_per_hour</code></td>
+<td>-</td>
+<td>Requested checkpoints trending above the hourly limit.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#forecast_connection_saturation"><code>forecast_connection_saturation</code></a></td>
+<td>forecaster</td>
+<td>warning, critical</td>
+<td><code>forecaster.connection_warn_pct</code></td>
+<td>-</td>
+<td>Connections trending toward max_connections.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#forecast_disk_growth"><code>forecast_disk_growth</code></a></td>
+<td>forecaster</td>
+<td>warning, critical</td>
+<td><code>forecaster.disk_warn_growth_gb_day</code>, <code>forecaster.lookback_days</code></td>
+<td>-</td>
+<td>Database size growing faster than the daily warning rate.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#forecast_multixact_member_runway"><code>forecast_multixact_member_runway</code></a></td>
+<td>runway</td>
+<td>warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>Time left before multixact member space reaches the aggressive-vacuum threshold.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#forecast_query_volume"><code>forecast_query_volume</code></a></td>
+<td>forecaster</td>
+<td>warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>Query volume growing sharply over the lookback.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#forecast_sequence_runway"><code>forecast_sequence_runway</code></a></td>
+<td>runway</td>
+<td>warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>Time left before a sequence runs out of values at its current rate.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#forecast_wal_runway"><code>forecast_wal_runway</code></a></td>
+<td>runway</td>
+<td>warning, critical</td>
+<td><code>forecaster.disk_capacity_bytes</code></td>
+<td>-</td>
+<td>Time left before retained WAL fills the disk or a slot's limit.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#forecast_wraparound_runway"><code>forecast_wraparound_runway</code></a></td>
+<td>runway</td>
+<td>warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>Time left before a table or the database reaches transaction ID wraparound.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="governance">governance<a class="headerlink" href="#governance" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Producer</th>
+<th>Severities</th>
+<th>Config keys</th>
+<th>Actions</th>
+<th>Summary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../findings/#agent_backend_violation"><code>agent_backend_violation</code></a></td>
+<td>agentguard</td>
+<td>critical</td>
+<td>-</td>
+<td>-</td>
+<td>A connected agent role that breaks the agent role rules.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#agent_environment_binding"><code>agent_environment_binding</code></a></td>
+<td>agentguard</td>
+<td>critical</td>
+<td>-</td>
+<td>-</td>
+<td>An agent connected to a database outside its bound environment.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#agent_posture"><code>agent_posture:*</code></a></td>
+<td>agentposture</td>
+<td>info, warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>An agent posture detector's finding: agent_posture:<detector>.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#agent_role_drift"><code>agent_role_drift</code></a></td>
+<td>agentguard</td>
+<td>warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>An agent role whose access differs from what governance recorded.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#agent_role_upkeep"><code>agent_role_upkeep</code></a></td>
+<td>agentguard</td>
+<td>warning</td>
+<td>-</td>
+<td>-</td>
+<td>A scheduled agent role job that cannot run.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#audit_chain_broken"><code>audit_chain_broken</code></a></td>
+<td>auditjob</td>
+<td>critical</td>
+<td>-</td>
+<td>-</td>
+<td>The audit log's hash chain does not verify.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#audit_chain_regressed"><code>audit_chain_regressed</code></a></td>
+<td>auditjob</td>
+<td>critical</td>
+<td>-</td>
+<td>-</td>
+<td>An audit trail that went back behind its SIEM export.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#audit_chain_verification_failed"><code>audit_chain_verification_failed</code></a></td>
+<td>auditjob</td>
+<td>warning</td>
+<td>-</td>
+<td>-</td>
+<td>The audit chain verification job could not run.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#auth_email_case_duplicates"><code>auth_email_case_duplicates</code></a></td>
+<td>schema</td>
+<td>critical</td>
+<td>-</td>
+<td>-</td>
+<td>User accounts whose emails differ only in case, blocking case-insensitive sign-in.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#autonomy_handoff"><code>autonomy_handoff</code></a></td>
+<td>executor</td>
+<td>warning</td>
+<td>-</td>
+<td>-</td>
+<td>A remediation pg_sage earned but holds for an operator's approval.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#siem_event_undeliverable"><code>siem_event_undeliverable</code></a></td>
+<td>auditjob</td>
+<td>warning</td>
+<td>-</td>
+<td>-</td>
+<td>An audit event a SIEM sink refused.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="incident">incident<a class="headerlink" href="#incident" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Producer</th>
+<th>Severities</th>
+<th>Config keys</th>
+<th>Actions</th>
+<th>Summary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../findings/#incident"><code>incident</code></a></td>
+<td>rca</td>
+<td>info, warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>An incident-class row.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#incident_open"><code>incident_open</code></a></td>
+<td>rca</td>
+<td>info, warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>An open incident.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#incident_resolved"><code>incident_resolved</code></a></td>
+<td>rca</td>
+<td>info, warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>A resolved incident.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="migration">migration<a class="headerlink" href="#migration" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Producer</th>
+<th>Severities</th>
+<th>Config keys</th>
+<th>Actions</th>
+<th>Summary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../findings/#migration_safety"><code>migration_safety</code></a></td>
+<td>migration</td>
+<td>warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>A migration safety rule's finding on a DDL statement.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#post_upgrade"><code>post_upgrade</code></a></td>
+<td>upgradecheck</td>
+<td>warning</td>
+<td>-</td>
+<td><code>analyze_table</code> (safe), <code>reindex_concurrently</code> (moderate)</td>
+<td>A post-upgrade plan step: ANALYZE, or a collation-affected index rebuild.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#upgrade_readiness"><code>upgrade_readiness</code></a></td>
+<td>upgradecheck</td>
+<td>info, warning</td>
+<td>-</td>
+<td>-</td>
+<td>A major-version upgrade readiness check that does not pass (U1-U7).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="optimizer">optimizer<a class="headerlink" href="#optimizer" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Producer</th>
+<th>Severities</th>
+<th>Config keys</th>
+<th>Actions</th>
+<th>Summary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../findings/#composite_index"><code>composite_index</code></a></td>
+<td>optimizer</td>
+<td>info, warning</td>
+<td>-</td>
+<td>-</td>
+<td>Composite-index advice as releases before v1.8.0 stored it (now missing_index).</td>
+</tr>
+<tr>
+<td><a href="../../findings/#covering_index"><code>covering_index</code></a></td>
+<td>optimizer</td>
+<td>info, warning</td>
+<td>-</td>
+<td>-</td>
+<td>Covering-index advice as releases before v1.8.0 stored it (now missing_index).</td>
+</tr>
+<tr>
+<td><a href="../../findings/#missing_index"><code>missing_index</code></a></td>
+<td>optimizer</td>
+<td>info, warning</td>
+<td><code>llm.optimizer.enabled</code>, <code>llm.optimizer.min_query_calls</code>, <code>llm.optimizer.confidence_threshold</code></td>
+<td><code>create_index_concurrently</code> (moderate)</td>
+<td>An index recommendation that passed the validators; the kind is in index_category.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#partial_index"><code>partial_index</code></a></td>
+<td>optimizer</td>
+<td>info, warning</td>
+<td>-</td>
+<td>-</td>
+<td>Partial-index advice as releases before v1.8.0 stored it (now missing_index).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="query_tuning">query_tuning<a class="headerlink" href="#query_tuning" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Producer</th>
+<th>Severities</th>
+<th>Config keys</th>
+<th>Actions</th>
+<th>Summary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../findings/#query_parameterization"><code>query_parameterization</code></a></td>
+<td>tuner</td>
+<td>warning</td>
+<td><code>tuner.param_shape_min_variants</code>, <code>tuner.plan_time_ratio</code></td>
+<td>-</td>
+<td>A statement shape with many IN-list lengths or dominant planning: advice only.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#query_tuning"><code>query_tuning</code></a></td>
+<td>tuner</td>
+<td>info, warning</td>
+<td><code>tuner.enabled</code>, <code>tuner.min_query_calls</code>, <code>tuner.work_mem_max_mb</code></td>
+<td><code>apply_query_hint</code> (moderate)</td>
+<td>A per-query plan hint stored in sage.query_hints.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#runaway_query"><code>runaway_query</code></a></td>
+<td>executor</td>
+<td>warning, critical</td>
+<td><code>runaway.policies</code></td>
+<td><code>cancel_backend</code> (moderate), <code>terminate_backend</code> (high)</td>
+<td>A running query past the limits of a runaway policy.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#workload_budget_enforce"><code>workload_budget_enforce</code></a></td>
+<td>budget</td>
+<td>info</td>
+<td><code>budgets</code></td>
+<td><code>set_role_timeout</code> (moderate), <code>set_role_connection_limit</code> (high)</td>
+<td>An enforce-mode role budget past its 7-day warn window: its role setting.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#workload_budget_proposal"><code>workload_budget_proposal</code></a></td>
+<td>budget</td>
+<td>info</td>
+<td><code>advisor.budget_proposals</code></td>
+<td>-</td>
+<td>A statement_timeout budget proposed for a role: 3x its 14-day p99. Text only.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#workload_budget_violation"><code>workload_budget_violation</code></a></td>
+<td>budget</td>
+<td>info</td>
+<td><code>budgets</code></td>
+<td>-</td>
+<td>A workload budget would have cancelled statements or rejected connections today.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="rules">rules<a class="headerlink" href="#rules" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Producer</th>
+<th>Severities</th>
+<th>Config keys</th>
+<th>Actions</th>
+<th>Summary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../findings/#app_managed_index"><code>app_managed_index</code></a></td>
+<td>analyzer</td>
+<td>info</td>
+<td>-</td>
+<td>-</td>
+<td>An index an application or migration tool manages: pg_sage will not drop it.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#autovacuum_tuning"><code>autovacuum_tuning</code></a></td>
+<td>analyzer</td>
+<td>warning</td>
+<td><code>analyzer.autovacuum_tune_min_rows</code></td>
+<td><code>set_table_autovacuum</code> (moderate)</td>
+<td>A large table whose autovacuum settings let dead tuples pile up.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#cache_hit_ratio"><code>cache_hit_ratio</code></a></td>
+<td>analyzer</td>
+<td>warning, critical</td>
+<td><code>analyzer.cache_hit_ratio_warning</code></td>
+<td>-</td>
+<td>The database's buffer cache hit ratio below the warning level.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#cdc_consumer_stalled"><code>cdc_consumer_stalled</code></a></td>
+<td>analyzer</td>
+<td>warning</td>
+<td><code>analyzer.cdc_stall_minutes</code></td>
+<td>-</td>
+<td>An active logical slot whose confirmed_flush_lsn stood still while WAL advanced.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#cdc_heartbeat_stale"><code>cdc_heartbeat_stale</code></a></td>
+<td>analyzer</td>
+<td>warning</td>
+<td><code>replication.cdc_heartbeats</code></td>
+<td>-</td>
+<td>A configured CDC heartbeat table not written within its max age.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#checkpoint_pressure"><code>checkpoint_pressure</code></a></td>
+<td>analyzer</td>
+<td>warning, critical</td>
+<td><code>analyzer.checkpoint_frequency_warning_per_hour</code></td>
+<td>-</td>
+<td>Requested checkpoints more often than the hourly warning level.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#clone_schemas"><code>clone_schemas</code></a></td>
+<td>analyzer</td>
+<td>info</td>
+<td>-</td>
+<td>-</td>
+<td>A family of schemas cloned from one template, reported once instead of per schema.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#connection_leak"><code>connection_leak</code></a></td>
+<td>analyzer</td>
+<td>warning, critical</td>
+<td><code>analyzer.idle_in_transaction_timeout_minutes</code></td>
+<td><code>terminate_backend</code> (high)</td>
+<td>A session idle in transaction past the leak timeout.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#duplicate_index"><code>duplicate_index</code></a></td>
+<td>analyzer</td>
+<td>info, warning, critical</td>
+<td>-</td>
+<td><code>drop_unused_index</code> (moderate)</td>
+<td>An index whose columns duplicate or are a prefix of another index.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#extension_drift"><code>extension_drift</code></a></td>
+<td>analyzer</td>
+<td>warning</td>
+<td>-</td>
+<td>-</td>
+<td>An installed extension whose version lags its default version.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#high_plan_time"><code>high_plan_time</code></a></td>
+<td>analyzer</td>
+<td>warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>A statement that spends more time planning than executing.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#high_total_time"><code>high_total_time</code></a></td>
+<td>analyzer</td>
+<td>info, warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>A statement whose total time exceeds 10% of the interval, even when each call is fast.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#inactive_slot"><code>inactive_slot</code></a></td>
+<td>analyzer</td>
+<td>warning, critical</td>
+<td><code>analyzer.inactive_slot_min_minutes</code></td>
+<td>-</td>
+<td>A replication slot inactive past the threshold, retaining WAL.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#index_bloat"><code>index_bloat</code></a></td>
+<td>analyzer</td>
+<td>info, warning</td>
+<td><code>analyzer.index_bloat_threshold_pct</code>, <code>analyzer.index_bloat_min_bytes</code></td>
+<td><code>reindex_concurrently</code> (moderate)</td>
+<td>A btree index whose catalog-statistics bloat estimate reaches the threshold.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#index_health"><code>index_health</code></a></td>
+<td>analyzer</td>
+<td>info, warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>Index health roll-up kept for rows older releases wrote; nothing emits it today.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#invalid_index"><code>invalid_index</code></a></td>
+<td>analyzer</td>
+<td>info, warning, critical</td>
+<td>-</td>
+<td><code>drop_unused_index</code> (moderate), <code>reindex_concurrently</code> (moderate)</td>
+<td>An index left invalid by a failed concurrent build.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#lock_chain"><code>lock_chain</code></a></td>
+<td>analyzer</td>
+<td>info, warning, critical</td>
+<td><code>analyzer.lock_chain.min_blocked_threshold</code>, <code>analyzer.lock_chain.idle_in_tx_terminate_minutes</code>, <code>analyzer.lock_chain.active_query_cancel_minutes</code></td>
+<td><code>cancel_backend</code> (moderate), <code>terminate_backend</code> (high)</td>
+<td>A root blocker and the sessions waiting on it.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#missing_fk_index"><code>missing_fk_index</code></a></td>
+<td>analyzer</td>
+<td>info, warning</td>
+<td>-</td>
+<td><code>create_index_concurrently</code> (moderate)</td>
+<td>A foreign key whose referencing columns have no supporting index.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#partman_default_rows"><code>partman_default_rows</code></a></td>
+<td>analyzer</td>
+<td>warning</td>
+<td>-</td>
+<td>-</td>
+<td>Rows in the default partition of a pg_partman parent.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#partman_premake_gap"><code>partman_premake_gap</code></a></td>
+<td>analyzer</td>
+<td>warning</td>
+<td>-</td>
+<td>-</td>
+<td>A pg_partman parent with fewer future child partitions than its premake.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#pg_cron_history_unbounded"><code>pg_cron_history_unbounded</code></a></td>
+<td>analyzer</td>
+<td>info</td>
+<td>-</td>
+<td>-</td>
+<td>pg_cron's cron.job_run_details past an estimated 1,000,000 rows; pg_cron never purges it.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#pg_cron_job_failed"><code>pg_cron_job_failed</code></a></td>
+<td>analyzer</td>
+<td>info, warning</td>
+<td>-</td>
+<td>-</td>
+<td>A pg_cron job whose latest run in the last 24 hours failed (info: the monitoring role sees only its own jobs).</td>
+</tr>
+<tr>
+<td><a href="../../findings/#plan_flip_after_analyze"><code>plan_flip_after_analyze</code></a></td>
+<td>analyzer</td>
+<td>warning, critical</td>
+<td>-</td>
+<td><code>analyze_table</code> (safe)</td>
+<td>A plan regression that followed an ANALYZE of a relation the new plan reads.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#plan_regression"><code>plan_regression</code></a></td>
+<td>analyzer</td>
+<td>info, warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>A statement whose plan changed and whose estimated cost rose.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#query_regression"><code>query_regression</code></a></td>
+<td>analyzer</td>
+<td>warning, critical</td>
+<td><code>analyzer.regression_threshold_pct</code>, <code>analyzer.regression_lookback_days</code></td>
+<td>-</td>
+<td>A statement whose mean time rose past the regression threshold against its baseline.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#replication_lag"><code>replication_lag</code></a></td>
+<td>analyzer</td>
+<td>warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>A standby replaying WAL behind the primary.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#sage_footprint"><code>sage_footprint</code></a></td>
+<td>analyzer</td>
+<td>warning</td>
+<td>-</td>
+<td>-</td>
+<td>pg_sage's own statements using a large share of the database's time.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#sage_self_budget"><code>sage_self_budget</code></a></td>
+<td>analyzer</td>
+<td>warning</td>
+<td>-</td>
+<td>-</td>
+<td>A pg_sage self-budget (probe time, model tokens) exhausted for the period.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#sage_self_cost"><code>sage_self_cost</code></a></td>
+<td>analyzer</td>
+<td>warning</td>
+<td><code>analyzer.self_cost_budget_ms</code></td>
+<td>-</td>
+<td>pg_sage's own collection cost above its per-cycle budget.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#seq_scan_heavy"><code>seq_scan_heavy</code></a></td>
+<td>analyzer</td>
+<td>warning, critical</td>
+<td><code>analyzer.seq_scan_min_rows</code></td>
+<td>-</td>
+<td>A large table read mostly by sequential scans over the interval.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#sequence_exhaustion"><code>sequence_exhaustion</code></a></td>
+<td>analyzer</td>
+<td>warning, critical</td>
+<td>-</td>
+<td><code>prepare_sequence_capacity_migration</code> (high)</td>
+<td>A sequence that has used most of its range.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#slow_query"><code>slow_query</code></a></td>
+<td>analyzer</td>
+<td>warning, critical</td>
+<td><code>analyzer.slow_query_threshold_ms</code>, <code>analyzer.slow_query_min_calls</code></td>
+<td>-</td>
+<td>A statement whose mean time over the interval exceeds the slow-query threshold.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#slow_replication_slot"><code>slow_replication_slot</code></a></td>
+<td>analyzer</td>
+<td>warning, critical</td>
+<td><code>analyzer.slow_slot_retained_bytes</code></td>
+<td>-</td>
+<td>An active replication slot retaining at least 1 GB of WAL: a slow consumer.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#sort_without_index"><code>sort_without_index</code></a></td>
+<td>analyzer</td>
+<td>warning</td>
+<td>-</td>
+<td>-</td>
+<td>A Sort feeding a Limit that sorts at least 10x the rows returned.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#stale_statistics"><code>stale_statistics</code></a></td>
+<td>analyzer</td>
+<td>info, warning</td>
+<td><code>analyzer.analyze_stale_min_rows</code>, <code>analyzer.analyze_stale_days</code></td>
+<td><code>analyze_table</code> (safe)</td>
+<td>A table changed past its autoanalyze threshold since its last analyze; also shown under <code>query_tuning</code>.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#stat_statements_pressure"><code>stat_statements_pressure</code></a></td>
+<td>analyzer</td>
+<td>warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>pg_stat_statements above 80% of pg_stat_statements.max, where entries are evicted.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#subscription_errors"><code>subscription_errors</code></a></td>
+<td>analyzer</td>
+<td>warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>A subscription whose apply or sync workers keep failing, or that is disabled after errors.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#subscription_lag"><code>subscription_lag</code></a></td>
+<td>analyzer</td>
+<td>warning</td>
+<td><code>analyzer.subscription_lag_minutes</code></td>
+<td>-</td>
+<td>An enabled subscription that has not reported to its publisher recently, or has no apply worker.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#table_bloat"><code>table_bloat</code></a></td>
+<td>analyzer</td>
+<td>info, warning, critical</td>
+<td><code>analyzer.table_bloat_dead_tuple_pct</code>, <code>analyzer.table_bloat_min_rows</code>, <code>analyzer.table_bloat_min_bytes</code></td>
+<td><code>vacuum_table</code> (safe)</td>
+<td>A table whose dead tuples exceed the bloat threshold.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#temp_spill"><code>temp_spill</code></a></td>
+<td>analyzer</td>
+<td>warning</td>
+<td>-</td>
+<td>-</td>
+<td>A statement writing temporary files over the interval: work_mem is too small for it.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#timescale_cagg_stale"><code>timescale_cagg_stale</code></a></td>
+<td>analyzer</td>
+<td>warning</td>
+<td>-</td>
+<td>-</td>
+<td>A TimescaleDB continuous aggregate whose watermark lags more than 3 x its refresh policy's schedule_interval plus end_offset, while the policy has not succeeded within that time.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#timescale_job_failed"><code>timescale_job_failed</code></a></td>
+<td>analyzer</td>
+<td>warning</td>
+<td>-</td>
+<td>-</td>
+<td>A scheduled TimescaleDB job (compression, retention, refresh or a user action) whose last run failed.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#unused_index"><code>unused_index</code></a></td>
+<td>analyzer</td>
+<td>info, warning</td>
+<td><code>analyzer.unused_index_window_days</code></td>
+<td><code>drop_unused_index</code> (moderate)</td>
+<td>An index with no scans over the unused-index window.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#wal_archive_failing"><code>wal_archive_failing</code></a></td>
+<td>analyzer</td>
+<td>warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>The WAL archiver failing since its last successful archive (critical after 30 min).</td>
+</tr>
+<tr>
+<td><a href="../../findings/#wal_archive_stale"><code>wal_archive_stale</code></a></td>
+<td>analyzer</td>
+<td>warning, critical</td>
+<td><code>backup.max_archive_gap_minutes</code></td>
+<td>-</td>
+<td>Completed WAL waiting longer than the archive gap since the last archive.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#work_mem_promotion"><code>work_mem_promotion</code></a></td>
+<td>analyzer</td>
+<td>info</td>
+<td><code>analyzer.work_mem_promotion_threshold</code></td>
+<td><code>promote_role_work_mem</code> (moderate)</td>
+<td>A role with work_mem hints on five or more queries.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#workload_anomaly"><code>workload_anomaly</code></a></td>
+<td>analyzer</td>
+<td>warning, critical</td>
+<td><code>baseline.enabled</code>, <code>baseline.weeks</code>, <code>baseline.timezone</code>, <code>baseline.z_warning</code>, <code>baseline.z_critical</code>, <code>baseline.max_query_keys</code>, <code>baseline.min_delta_ms</code></td>
+<td>-</td>
+<td>A workload metric far above its usual value for this hour of the week.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#wraparound_freeze"><code>wraparound_freeze</code></a></td>
+<td>analyzer</td>
+<td>warning, critical</td>
+<td><code>analyzer.wraparound_freeze_share</code></td>
+<td><code>vacuum_table</code> (safe)</td>
+<td>A leaf table whose freeze age is near autovacuum_freeze_max_age.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#xid_wraparound"><code>xid_wraparound</code></a></td>
+<td>analyzer</td>
+<td>info, warning, critical</td>
+<td><code>analyzer.xid_wraparound_warning</code>, <code>analyzer.xid_wraparound_critical</code></td>
+<td>-</td>
+<td>The database's transaction ID age approaching wraparound.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="schema_lint">schema_lint<a class="headerlink" href="#schema_lint" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Producer</th>
+<th>Severities</th>
+<th>Config keys</th>
+<th>Actions</th>
+<th>Summary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../findings/#schema_lint"><code>schema_lint:*</code></a></td>
+<td>schema_lint</td>
+<td>info, warning, critical</td>
+<td>-</td>
+<td>-</td>
+<td>A schema lint rule's finding: schema_lint:<rule id>.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="sre">sre<a class="headerlink" href="#sre" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Producer</th>
+<th>Severities</th>
+<th>Config keys</th>
+<th>Actions</th>
+<th>Summary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../findings/#pressure_job"><code>pressure_job</code></a></td>
+<td>pressure</td>
+<td>warning</td>
+<td>-</td>
+<td><code>cancel_backend</code> (moderate)</td>
+<td>A backfill job writing through two stop verdicts: a cancel held for approval.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#sre_action"><code>sre_action</code></a></td>
+<td>sre</td>
+<td>critical</td>
+<td>-</td>
+<td><code>cancel_backend</code> (moderate)</td>
+<td>A backend cancel the SRE agent proposes, held for an operator's approval.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#sre_maintenance"><code>sre_maintenance</code></a></td>
+<td>sre</td>
+<td>warning</td>
+<td>-</td>
+<td><code>create_statistics</code> (moderate)</td>
+<td>Operator-requested extended statistics queued for approval.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="tuning">tuning<a class="headerlink" href="#tuning" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Producer</th>
+<th>Severities</th>
+<th>Config keys</th>
+<th>Actions</th>
+<th>Summary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../findings/#query_create_statistics"><code>query_create_statistics</code></a></td>
+<td>tuning_agent</td>
+<td>info</td>
+<td>-</td>
+<td><code>create_statistics</code> (moderate)</td>
+<td>Extended statistics the tuning agent proposes.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#query_hint_retirement"><code>query_hint_retirement</code></a></td>
+<td>tuner</td>
+<td>info</td>
+<td><code>tuner.hint_retirement_days</code></td>
+<td><code>retire_query_hint</code> (safe)</td>
+<td>A plan hint that no longer helps, proposed for removal.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#table_tuning"><code>table_tuning</code></a></td>
+<td>tuning_agent</td>
+<td>info</td>
+<td>-</td>
+<td><code>set_table_autovacuum</code> (moderate), <code>alter_table</code> (high)</td>
+<td>A per-table storage parameter the tuning agent proposes.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#tuning_index_drop"><code>tuning_index_drop</code></a></td>
+<td>tuning_agent</td>
+<td>info</td>
+<td>-</td>
+<td><code>drop_unused_index</code> (moderate)</td>
+<td>An index the tuning agent proposes to drop.</td>
+</tr>
+<tr>
+<td><a href="../../findings/#tuning_index_replace"><code>tuning_index_replace</code></a></td>
+<td>tuning_agent</td>
+<td>info</td>
+<td>-</td>
+<td><code>replace_index</code> (moderate)</td>
+<td>An index the tuning agent proposes to replace with a better one.</td>
+</tr>
+</tbody>
+</table>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      <script id="__config" type="application/json">{"base": "../..", "features": ["navigation.sections", "navigation.expand", "navigation.top", "content.code.copy", "search.highlight"], "search": "../../assets/javascripts/workers/search.973d3a69.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.f55a23d4.min.js"></script>
+      
+    
+  </body>
+</html>

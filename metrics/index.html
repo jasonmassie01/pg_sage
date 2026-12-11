@@ -1,0 +1,3676 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Agentic Postgres DBA">
+      
+      
+      
+        <link rel="canonical" href="https://jasonmassie01.github.io/pg_sage/metrics/">
+      
+      
+        <link rel="prev" href="../deployment/">
+      
+      
+        <link rel="next" href="../azure/">
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.6.23">
+    
+    
+      
+        <title>Metrics reference - pg_sage</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.84d31ad4.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.06af60db.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="blue-grey" data-md-color-accent="teal">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#metrics-reference" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="pg_sage" class="md-header__button md-logo" aria-label="pg_sage" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            pg_sage
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Metrics reference
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="blue-grey" data-md-color-accent="teal"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="blue-grey" data-md-color-accent="teal"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/jasonmassie01/pg_sage" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    jasonmassie01/pg_sage
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="pg_sage" class="md-nav__button md-logo" aria-label="pg_sage" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    pg_sage
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/jasonmassie01/pg_sage" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    jasonmassie01/pg_sage
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Home
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../quickstart/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Five-minute quickstart
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Installation
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Guides
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            Guides
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../try-it-out/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Try it out locally
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough-linux/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough: Linux and macOS
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough-windows/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough: Windows
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough-fleet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough: fleet
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../neon-supabase/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Neon and Supabase
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../managed-clouds/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Managed clouds: RDS, Aurora and Cloud SQL
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../restore-drills/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Restore drills on self-managed servers
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../llm-costing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    LLM costing
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Configuration
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    HTTP API and inbox
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Command-line client
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../glossary/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Glossary
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Architecture
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../fleet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Fleet Mode
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sql-reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    SQL Reference
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../findings/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Findings Catalog
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../custom-checks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Owner Checks
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../workload-budgets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Workload Budgets
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../facts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Binding Facts
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mcp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    MCP for Coding Agents
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../migration-ci/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Migration review in CI
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../migration-safety/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Migration safety
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../backfill-pressure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Backfill pressure: pace bulk writes
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ask-sage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Ask Sage
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../review/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Sage Review: rubric and grade
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rubric/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    The rubric (generated)
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../publish-outcomes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Publishing outcomes
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../specialist/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Postgres Specialist for Other Agents
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../hint-verification/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Hint Verification
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../verification/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Verifying the verifier: the placebo back-test
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../explain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Natural-language EXPLAIN
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../vector-lab/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Vector Evidence Lab
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Security
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_31" >
+        
+          
+          <label class="md-nav__link" for="__nav_31" id="__nav_31_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Governance and safety
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_31_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_31">
+            <span class="md-nav__icon md-icon"></span>
+            Governance and safety
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agent-governance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Agent governance
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agent-safety-bench/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Agent safety bench
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../policy-gate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Policy Gate
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../policy-sets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Policy Sets
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../gitops/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    GitOps directory
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sage-sre-permissions-and-data-flow/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Sage SRE: permissions and data flow
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../deployment/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Deployment
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    Metrics reference
+    
+  </span>
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    Metrics reference
+    
+  </span>
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#process-and-scrape" class="md-nav__link">
+    <span class="md-ellipsis">
+      Process and scrape
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#api-and-sign-in" class="md-nav__link">
+    <span class="md-ellipsis">
+      API and sign-in
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#database-health" class="md-nav__link">
+    <span class="md-ellipsis">
+      Database health
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#collector" class="md-nav__link">
+    <span class="md-ellipsis">
+      Collector
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fleet" class="md-nav__link">
+    <span class="md-ellipsis">
+      Fleet
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#llm" class="md-nav__link">
+    <span class="md-ellipsis">
+      LLM
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#optimizer-and-tuning-agent" class="md-nav__link">
+    <span class="md-ellipsis">
+      Optimizer and tuning agent
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#actions-verification-and-policy" class="md-nav__link">
+    <span class="md-ellipsis">
+      Actions, verification and policy
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#value" class="md-nav__link">
+    <span class="md-ellipsis">
+      Value
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#slos" class="md-nav__link">
+    <span class="md-ellipsis">
+      SLOs
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sage-sre" class="md-nav__link">
+    <span class="md-ellipsis">
+      Sage SRE
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#self-cost-and-budget" class="md-nav__link">
+    <span class="md-ellipsis">
+      Self cost and budget
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#integrations" class="md-nav__link">
+    <span class="md-ellipsis">
+      Integrations
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#removed-and-renamed-families" class="md-nav__link">
+    <span class="md-ellipsis">
+      Removed and renamed families
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#alert-runbooks" class="md-nav__link">
+    <span class="md-ellipsis">
+      Alert runbooks
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Alert runbooks">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#pgsagedown" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageDown
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsagedatabasedown" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageDatabaseDown
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsagecollectorstale" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageCollectorStale
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsagellmcircuitopen" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageLLMCircuitOpen
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsageactionfailed" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageActionFailed
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsageactionrolledback" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageActionRolledBack
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsageselfbudgetexceeded" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageSelfBudgetExceeded
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsageslopage" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageSLOPage
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsageinvestigationbacklogold" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageInvestigationBacklogOld
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsagetlscertexpiring" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageTLSCertExpiring
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsageleaderleasestale" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageLeaderLeaseStale
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsagessodiscoverydown" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageSSODiscoveryDown
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsageapprovalswaiting" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageApprovalsWaiting
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../azure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Azure
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_36" >
+        
+          
+          <label class="md-nav__link" for="__nav_36" id="__nav_36_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Databricks
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_36_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_36">
+            <span class="md-nav__icon md-icon"></span>
+            Databricks
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../databricks-native/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Overview
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lakebase/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Lakebase and Unity Gateway
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../databricks-apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Databricks Apps
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lakebase-evidence/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Lakebase evidence
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#process-and-scrape" class="md-nav__link">
+    <span class="md-ellipsis">
+      Process and scrape
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#api-and-sign-in" class="md-nav__link">
+    <span class="md-ellipsis">
+      API and sign-in
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#database-health" class="md-nav__link">
+    <span class="md-ellipsis">
+      Database health
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#collector" class="md-nav__link">
+    <span class="md-ellipsis">
+      Collector
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fleet" class="md-nav__link">
+    <span class="md-ellipsis">
+      Fleet
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#llm" class="md-nav__link">
+    <span class="md-ellipsis">
+      LLM
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#optimizer-and-tuning-agent" class="md-nav__link">
+    <span class="md-ellipsis">
+      Optimizer and tuning agent
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#actions-verification-and-policy" class="md-nav__link">
+    <span class="md-ellipsis">
+      Actions, verification and policy
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#value" class="md-nav__link">
+    <span class="md-ellipsis">
+      Value
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#slos" class="md-nav__link">
+    <span class="md-ellipsis">
+      SLOs
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sage-sre" class="md-nav__link">
+    <span class="md-ellipsis">
+      Sage SRE
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#self-cost-and-budget" class="md-nav__link">
+    <span class="md-ellipsis">
+      Self cost and budget
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#integrations" class="md-nav__link">
+    <span class="md-ellipsis">
+      Integrations
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#removed-and-renamed-families" class="md-nav__link">
+    <span class="md-ellipsis">
+      Removed and renamed families
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#alert-runbooks" class="md-nav__link">
+    <span class="md-ellipsis">
+      Alert runbooks
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Alert runbooks">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#pgsagedown" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageDown
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsagedatabasedown" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageDatabaseDown
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsagecollectorstale" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageCollectorStale
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsagellmcircuitopen" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageLLMCircuitOpen
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsageactionfailed" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageActionFailed
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsageactionrolledback" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageActionRolledBack
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsageselfbudgetexceeded" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageSelfBudgetExceeded
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsageslopage" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageSLOPage
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsageinvestigationbacklogold" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageInvestigationBacklogOld
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsagetlscertexpiring" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageTLSCertExpiring
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsageleaderleasestale" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageLeaderLeaseStale
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsagessodiscoverydown" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageSSODiscoveryDown
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pgsageapprovalswaiting" class="md-nav__link">
+    <span class="md-ellipsis">
+      PgSageApprovalsWaiting
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="metrics-reference">Metrics reference<a class="headerlink" href="#metrics-reference" title="Permanent link">&para;</a></h1>
+<!-- Generated by sidecar/cmd/gen_metrics_doc from sidecar/internal/metricsreg;
+do not edit. Regenerate with: cd sidecar && go generate ./internal/metricsreg/ -->
+
+<p>pg_sage serves the Prometheus text format on <code>/metrics</code>: on the separate
+listener (<code>prometheus.listen_addr</code>) and, with <code>prometheus.serve_on_api</code>,
+on the API port behind a token; <a href="../deployment/">Deployment</a> shows the scrape
+configuration.</p>
+<p>Every family pg_sage exports is listed here. <strong>Modes</strong> names the operating
+modes that render the family ("all" is standalone, fleet and meta). <strong>Since</strong>
+is the first release that exported it under this name. A family whose data
+does not exist yet (no TLS, no SLOs, no failure so far) has no samples.</p>
+<p>Alert rules ship in <a href="https://github.com/jasonmassie01/pg_sage/blob/master/deploy/prometheus/pg_sage.rules.yml"><code>deploy/prometheus/pg_sage.rules.yml</code></a>,
+tested by <a href="https://github.com/jasonmassie01/pg_sage/blob/master/deploy/prometheus/pg_sage.rules_test.yml"><code>pg_sage.rules_test.yml</code></a>
+with <code>promtool test rules</code>; each alert links its runbook below.</p>
+<h2 id="process-and-scrape">Process and scrape<a class="headerlink" href="#process-and-scrape" title="Permanent link">&para;</a></h2>
+<p>The build, the mode, the control database connection, leases and how fresh each database's metrics refresh is.</p>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Type</th>
+<th>Labels</th>
+<th>Unit</th>
+<th>Modes</th>
+<th>Since</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pg_sage_build_info</code></td>
+<td>gauge</td>
+<td><code>version</code>, <code>commit</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>pg_sage build: version and commit</td>
+</tr>
+<tr>
+<td><code>pg_sage_connection_up</code></td>
+<td>gauge</td>
+<td>-</td>
+<td>-</td>
+<td>all</td>
+<td>v0.7.0</td>
+<td>1 if the sidecar reaches its control database (YAML fleet: any database); per database see pg_sage_database_up</td>
+</tr>
+<tr>
+<td><code>pg_sage_info</code></td>
+<td>gauge</td>
+<td><code>version</code>, <code>mode</code></td>
+<td>-</td>
+<td>all</td>
+<td>v0.1.0</td>
+<td>pg_sage version</td>
+</tr>
+<tr>
+<td><code>pg_sage_leader</code></td>
+<td>gauge</td>
+<td><code>scope</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Whether this sidecar holds the scope's lease and may run leader-only jobs (1) or follows (0)</td>
+</tr>
+<tr>
+<td><code>pg_sage_leader_last_renew_age_seconds</code></td>
+<td>gauge</td>
+<td><code>scope</code></td>
+<td>seconds</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Seconds since the last successful lease store round trip (since start when none yet)</td>
+</tr>
+<tr>
+<td><code>pg_sage_leader_transitions_total</code></td>
+<td>counter</td>
+<td><code>scope</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Leader/follower changes of this sidecar, lapses included</td>
+</tr>
+<tr>
+<td><code>pg_sage_metrics_listener_up</code></td>
+<td>gauge</td>
+<td>-</td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>1 when the separate /metrics listener (prometheus.listen_addr) is serving, 0 when it failed to bind</td>
+</tr>
+<tr>
+<td><code>pg_sage_metrics_refresh_success</code></td>
+<td>gauge</td>
+<td><code>database</code>, <code>source</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>1 if the database's last metrics refresh of the source succeeded</td>
+</tr>
+<tr>
+<td><code>pg_sage_metrics_refresh_timestamp_seconds</code></td>
+<td>gauge</td>
+<td><code>database</code>, <code>source</code></td>
+<td>seconds</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Unix time of the source's last successful metrics refresh</td>
+</tr>
+<tr>
+<td><code>pg_sage_mode</code></td>
+<td>gauge</td>
+<td>-</td>
+<td>-</td>
+<td>all</td>
+<td>v0.7.0</td>
+<td>Operating mode (0=meta, 1=standalone, 2=fleet)</td>
+</tr>
+<tr>
+<td><code>process_start_time_seconds</code></td>
+<td>gauge</td>
+<td>-</td>
+<td>seconds</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Start time of the process since the Unix epoch in seconds</td>
+</tr>
+</tbody>
+</table>
+<h2 id="api-and-sign-in">API and sign-in<a class="headerlink" href="#api-and-sign-in" title="Permanent link">&para;</a></h2>
+<p>Login limiter, API TLS certificate and SSO discovery.</p>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Type</th>
+<th>Labels</th>
+<th>Unit</th>
+<th>Modes</th>
+<th>Since</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pg_sage_api_tls_cert_not_after_seconds</code></td>
+<td>gauge</td>
+<td>-</td>
+<td>seconds</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Expiry of the API TLS certificate being served, as a Unix time</td>
+</tr>
+<tr>
+<td><code>pg_sage_api_tls_reload_failures_total</code></td>
+<td>counter</td>
+<td>-</td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>API TLS reloads that failed and kept the current certificate</td>
+</tr>
+<tr>
+<td><code>pg_sage_login_limiter_saturated_total</code></td>
+<td>counter</td>
+<td>-</td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Login attempts refused because the login limiter was full of locked keys</td>
+</tr>
+<tr>
+<td><code>pg_sage_sso_discovery_failures_total</code></td>
+<td>counter</td>
+<td>-</td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>OIDC discovery attempts that failed since start</td>
+</tr>
+<tr>
+<td><code>pg_sage_sso_discovery_ready</code></td>
+<td>gauge</td>
+<td>-</td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>1 when OIDC discovery has succeeded and SSO sign-in can start</td>
+</tr>
+</tbody>
+</table>
+<h2 id="database-health">Database health<a class="headerlink" href="#database-health" title="Permanent link">&para;</a></h2>
+<p>One series per monitored database, from the fleet manager's in-memory status: reachability, health, trust, findings, first look.</p>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Type</th>
+<th>Labels</th>
+<th>Unit</th>
+<th>Modes</th>
+<th>Since</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pg_sage_analyzer_last_success_timestamp_seconds</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>seconds</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Unix time of the database's last successful findings refresh after analysis</td>
+</tr>
+<tr>
+<td><code>pg_sage_database_health_score</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Database health score, 0-100 (0 while disconnected or in error)</td>
+</tr>
+<tr>
+<td><code>pg_sage_database_size_bytes</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>bytes</td>
+<td>all</td>
+<td>v0.1.0</td>
+<td>Database size from the collector's last snapshot</td>
+</tr>
+<tr>
+<td><code>pg_sage_database_up</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>1 if the monitored database is connected and its last status refresh succeeded</td>
+</tr>
+<tr>
+<td><code>pg_sage_emergency_stopped</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>1 while the database's emergency stop holds (its own or the fleet-wide stop)</td>
+</tr>
+<tr>
+<td><code>pg_sage_findings_open</code></td>
+<td>gauge</td>
+<td><code>database</code>, <code>severity</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Open findings by database and severity</td>
+</tr>
+<tr>
+<td><code>pg_sage_first_look_duration_seconds</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>seconds</td>
+<td>all</td>
+<td>v2.1.0</td>
+<td>Duration of the first look</td>
+</tr>
+<tr>
+<td><code>pg_sage_first_look_findings</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Findings in the catalog-only first look: warning or critical catalog items, without setup or posture notes</td>
+</tr>
+<tr>
+<td><code>pg_sage_first_look_items</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.1.0</td>
+<td>Items in the catalog-only first look (findings, setup and posture notes)</td>
+</tr>
+<tr>
+<td><code>pg_sage_time_to_first_finding_seconds</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>seconds</td>
+<td>all</td>
+<td>v2.1.0</td>
+<td>Seconds from start to the first finding (first look or analyzer)</td>
+</tr>
+<tr>
+<td><code>pg_sage_setup_within_hour_ratio</code></td>
+<td>gauge</td>
+<td><code>part</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Share of new installs this process monitors whose model (part=model) or notification channel (part=channel) was set within one hour of install</td>
+</tr>
+<tr>
+<td><code>pg_sage_review_first_grade_seconds</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>seconds</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Seconds from the database's registration to its first Sage Review grade</td>
+</tr>
+<tr>
+<td><code>pg_sage_review_trigger_fire_errors_total</code></td>
+<td>counter</td>
+<td><code>kind</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Sage Review trigger inserts that failed, by trigger kind</td>
+</tr>
+<tr>
+<td><code>pg_sage_review_runs_total</code></td>
+<td>counter</td>
+<td><code>cause</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Sage Review runs the trigger queue started, by cause (event or calendar)</td>
+</tr>
+<tr>
+<td><code>pg_sage_trust_level</code></td>
+<td>gauge</td>
+<td><code>database</code>, <code>level</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Effective trust level of the database (one-hot)</td>
+</tr>
+<tr>
+<td><code>pg_sage_schema_deferred_indexes</code></td>
+<td>gauge</td>
+<td><code>database</code>, <code>state</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Large sage indexes the background builder has still to build, by state (missing, building, invalid); 0 once all are built</td>
+</tr>
+</tbody>
+</table>
+<h2 id="collector">Collector<a class="headerlink" href="#collector" title="Permanent link">&para;</a></h2>
+<p>The collector's breaker, freshness and failures per database.</p>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Type</th>
+<th>Labels</th>
+<th>Unit</th>
+<th>Modes</th>
+<th>Since</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pg_sage_collector_breaker_skips_total</code></td>
+<td>counter</td>
+<td><code>database</code>, <code>reason</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Collector cycles skipped by the breaker, by reason (load, load_query_error)</td>
+</tr>
+<tr>
+<td><code>pg_sage_collector_breaker_state</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Collector circuit breaker (0=closed, 1=skipping, 2=dormant)</td>
+</tr>
+<tr>
+<td><code>pg_sage_query_rollup_hours_total</code></td>
+<td>counter</td>
+<td><code>database</code>, <code>result</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Hours the hourly per-query rollup rolled, by result (ok, empty: no queries snapshot in the hour, failed)</td>
+</tr>
+<tr>
+<td><code>pg_sage_query_rollup_lag_hours</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>hours</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Closed hours the hourly per-query rollup has not rolled yet (0: caught up)</td>
+</tr>
+<tr>
+<td><code>pg_sage_workload_pack_builds_total</code></td>
+<td>counter</td>
+<td><code>database</code>, <code>result</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Workload evidence pack builds, by result (built, reused: the window's data was already stored, too_large, failed)</td>
+</tr>
+<tr>
+<td><code>pg_sage_workload_pack_bytes</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>bytes</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Stored bytes of the last workload evidence pack built or reused</td>
+</tr>
+<tr>
+<td><code>pg_sage_collector_category_unavailable</code></td>
+<td>gauge</td>
+<td><code>database</code>, <code>category</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Category the latest snapshot could not read</td>
+</tr>
+<tr>
+<td><code>pg_sage_collector_last_success_timestamp</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>seconds</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Last collected snapshot (unix seconds)</td>
+</tr>
+<tr>
+<td><code>pg_sage_collector_last_success_timestamp_seconds</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>seconds</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Unix time of the database's last completed collector snapshot</td>
+</tr>
+<tr>
+<td><code>pg_sage_collector_persist_failures_total</code></td>
+<td>counter</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Snapshots that could not be stored in sage.snapshots</td>
+</tr>
+<tr>
+<td><code>pg_sage_collector_query_store_failures_total</code></td>
+<td>counter</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Failed sage.query_store writes</td>
+</tr>
+</tbody>
+</table>
+<h2 id="fleet">Fleet<a class="headerlink" href="#fleet" title="Permanent link">&para;</a></h2>
+<p>Fleet totals and the fleet LLM token budget per database.</p>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Type</th>
+<th>Labels</th>
+<th>Unit</th>
+<th>Modes</th>
+<th>Since</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pg_sage_fleet_enroll_seconds</code></td>
+<td>gauge</td>
+<td><code>set</code>, <code>quantile</code></td>
+<td>seconds</td>
+<td>meta only</td>
+<td>v2.6.0</td>
+<td>Seconds from a discovered database's creation (the provider's time, else first seen) to its enrollment, by policy set, at the 0.5 and 0.95 quantiles over the last 30 days</td>
+</tr>
+<tr>
+<td><code>pg_sage_fleet_baseline_24h_ratio</code></td>
+<td>gauge</td>
+<td><code>set</code></td>
+<td>ratio</td>
+<td>meta only</td>
+<td>v2.6.0</td>
+<td>Share of a policy set's enrolled members, past their first 24 hours, that reached the set's grade baseline within 24 hours of enrollment</td>
+</tr>
+<tr>
+<td><code>pg_sage_fleet_databases</code></td>
+<td>gauge</td>
+<td>-</td>
+<td>-</td>
+<td>all</td>
+<td>v0.8.3</td>
+<td>Total fleet databases</td>
+</tr>
+<tr>
+<td><code>pg_sage_fleet_findings_critical</code></td>
+<td>gauge</td>
+<td>-</td>
+<td>-</td>
+<td>all</td>
+<td>v0.8.3</td>
+<td>Total critical findings</td>
+</tr>
+<tr>
+<td><code>pg_sage_fleet_findings_open</code></td>
+<td>gauge</td>
+<td>-</td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Open findings across every database</td>
+</tr>
+<tr>
+<td><code>pg_sage_fleet_healthy</code></td>
+<td>gauge</td>
+<td>-</td>
+<td>-</td>
+<td>all</td>
+<td>v0.8.3</td>
+<td>Healthy databases</td>
+</tr>
+<tr>
+<td><code>pg_sage_llm_fleet_budget_allocation_tokens</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>tokens</td>
+<td>all</td>
+<td>v1.6.0</td>
+<td>Fleet LLM daily token allocation per database</td>
+</tr>
+<tr>
+<td><code>pg_sage_llm_fleet_budget_used_tokens</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>tokens</td>
+<td>all</td>
+<td>v1.6.0</td>
+<td>Fleet LLM tokens used today per database</td>
+</tr>
+</tbody>
+</table>
+<h2 id="llm">LLM<a class="headerlink" href="#llm" title="Permanent link">&para;</a></h2>
+<p>Every LLM client's calls, latency, tokens, state and daily token use, by client and database.</p>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Type</th>
+<th>Labels</th>
+<th>Unit</th>
+<th>Modes</th>
+<th>Since</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pg_sage_llm_circuit_open</code></td>
+<td>gauge</td>
+<td><code>client</code>, <code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v0.7.0</td>
+<td>LLM circuit breaker refusing requests (1) or not (0)</td>
+</tr>
+<tr>
+<td><code>pg_sage_llm_enabled</code></td>
+<td>gauge</td>
+<td><code>client</code>, <code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v0.7.0</td>
+<td>LLM client enabled (1) or not (0)</td>
+</tr>
+<tr>
+<td><code>pg_sage_llm_request_duration_seconds</code></td>
+<td>histogram</td>
+<td><code>client</code>, <code>database</code></td>
+<td>seconds</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>LLM call duration for results ok, error, timeout, rate_limited and empty (budget and breaker refusals and cancellations are not timed)</td>
+</tr>
+<tr>
+<td><code>pg_sage_llm_requests_total</code></td>
+<td>counter</td>
+<td><code>client</code>, <code>database</code>, <code>result</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>LLM calls since start by client, database and result (ok, error, timeout, rate_limited, budget_refused, circuit_open, empty, cancelled)</td>
+</tr>
+<tr>
+<td><code>pg_sage_llm_tokens_budget_daily</code></td>
+<td>gauge</td>
+<td><code>client</code>, <code>database</code></td>
+<td>tokens</td>
+<td>all</td>
+<td>v0.7.0</td>
+<td>Configured daily LLM token budget (0 is unlimited)</td>
+</tr>
+<tr>
+<td><code>pg_sage_llm_tokens_total</code></td>
+<td>counter</td>
+<td><code>client</code>, <code>database</code>, <code>purpose</code>, <code>kind</code></td>
+<td>tokens</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>LLM tokens charged since start by purpose and kind (prompt, completion, unattributed: estimated or not split by the provider); the spend signal</td>
+</tr>
+<tr>
+<td><code>pg_sage_llm_tokens_used_today</code></td>
+<td>gauge</td>
+<td><code>client</code>, <code>database</code></td>
+<td>tokens</td>
+<td>all</td>
+<td>v0.7.0</td>
+<td>LLM tokens charged today (UTC day)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="optimizer-and-tuning-agent">Optimizer and tuning agent<a class="headerlink" href="#optimizer-and-tuning-agent" title="Permanent link">&para;</a></h2>
+<p>Index recommendations, rejection memory and the tuning agent's per-cycle budget.</p>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Type</th>
+<th>Labels</th>
+<th>Unit</th>
+<th>Modes</th>
+<th>Since</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pg_sage_optimizer_enabled</code></td>
+<td>gauge</td>
+<td>-</td>
+<td>-</td>
+<td>all</td>
+<td>v0.7.0</td>
+<td>Optimizer v2 enabled with a configured LLM</td>
+</tr>
+<tr>
+<td><code>pg_sage_optimizer_llm_calls_skipped_total</code></td>
+<td>counter</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v1.9.0</td>
+<td>Tuning agent model calls skipped because the case's recent answers were all wasted and it has not changed</td>
+</tr>
+<tr>
+<td><code>pg_sage_optimizer_recommendations</code></td>
+<td>gauge</td>
+<td><code>category</code></td>
+<td>-</td>
+<td>standalone only</td>
+<td>v2.6.0</td>
+<td>Open index recommendations by category (standalone)</td>
+</tr>
+<tr>
+<td><code>pg_sage_optimizer_whatif_skipped_total</code></td>
+<td>counter</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v1.9.0</td>
+<td>HypoPG what-if evaluations index admission skipped because the same idea was already measured and rejected</td>
+</tr>
+<tr>
+<td><code>pg_sage_tuning_budget_day_tokens_limit</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>tokens</td>
+<td>all</td>
+<td>v2.1.0</td>
+<td>The tuning agent's daily token cap (0 = none)</td>
+</tr>
+<tr>
+<td><code>pg_sage_tuning_budget_day_tokens_used</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>tokens</td>
+<td>all</td>
+<td>v2.1.0</td>
+<td>Model tokens the tuning agent charged today (UTC), kept across restarts</td>
+</tr>
+<tr>
+<td><code>pg_sage_tuning_budget_requests_limit</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.1.0</td>
+<td>Model requests allowed per tuning cycle (tuning.max_requests_per_cycle)</td>
+</tr>
+<tr>
+<td><code>pg_sage_tuning_budget_requests_used</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.1.0</td>
+<td>Model requests the tuning agent made in its last cycle</td>
+</tr>
+<tr>
+<td><code>pg_sage_tuning_budget_tokens_limit</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>tokens</td>
+<td>all</td>
+<td>v2.1.0</td>
+<td>Model tokens allowed per tuning cycle (tuning.max_tokens_per_cycle)</td>
+</tr>
+<tr>
+<td><code>pg_sage_tuning_budget_tokens_used</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>tokens</td>
+<td>all</td>
+<td>v2.1.0</td>
+<td>Model tokens the tuning agent used in its last cycle</td>
+</tr>
+<tr>
+<td><code>pg_sage_tuning_cases_asked</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.1.0</td>
+<td>Workload cases the model examined in the last cycle</td>
+</tr>
+<tr>
+<td><code>pg_sage_tuning_cases_deferred</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.1.0</td>
+<td>Workload cases the last cycle left for a later cycle (case cap, budget, model error); their open findings stay open</td>
+</tr>
+<tr>
+<td><code>pg_sage_tuning_proposals_capped_total</code></td>
+<td>counter</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.1.0</td>
+<td>Admitted tuning agent proposals the per-cycle caps cut before anything was recorded; they wait for a later cycle</td>
+</tr>
+</tbody>
+</table>
+<h2 id="actions-verification-and-policy">Actions, verification and policy<a class="headerlink" href="#actions-verification-and-policy" title="Permanent link">&para;</a></h2>
+<p>Action outcomes, pending approvals, verification verdicts, policy parks and shadow decisions.</p>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Type</th>
+<th>Labels</th>
+<th>Unit</th>
+<th>Modes</th>
+<th>Since</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pg_sage_action_last_failure_timestamp_seconds</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>seconds</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>When the latest failed action was recorded (no sample: none has failed)</td>
+</tr>
+<tr>
+<td><code>pg_sage_inbox_items</code></td>
+<td>gauge</td>
+<td><code>kind</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Decisions waiting on a person by kind at the last complete fleet-wide inbox read (no sample before one; a read that missed a source is not recorded)</td>
+</tr>
+<tr>
+<td><code>pg_sage_outcomes_measured_ratio</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Share of the last 24 hours' changes with a measured effect, per database, at the last complete outcome ledger read of that window (no sample before one, or when the window has no changes)</td>
+</tr>
+<tr>
+<td><code>pg_sage_inbox_decision_seconds</code></td>
+<td>histogram</td>
+<td><code>kind</code>, <code>decided_from</code></td>
+<td>seconds</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Time from approval needed to decision, by inbox kind and the surface the decision came from (X-Sage-Surface: inbox, page, chat, api, cli)</td>
+</tr>
+<tr>
+<td><code>pg_sage_plan_approvals_total</code></td>
+<td>counter</td>
+<td><code>mode</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>New plan approvals by the mode stored (all, up_to, step) since the process started; all and up_to approve multi-step work once</td>
+</tr>
+<tr>
+<td><code>pg_sage_actions_pending_approval</code></td>
+<td>gauge</td>
+<td><code>database</code>, <code>risk</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Pending approvals a person can act on now (past cooldown, not expired), by risk</td>
+</tr>
+<tr>
+<td><code>pg_sage_actions_total</code></td>
+<td>counter</td>
+<td><code>database</code>, <code>class</code>, <code>outcome</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Actions that ended, by change class and outcome (success, failed, rolled_back, cancelled, unverifiable, other)</td>
+</tr>
+<tr>
+<td><code>pg_sage_owner_brief_present</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>1 when the database has a confirmed owner brief (owner, peak windows, growth), else 0</td>
+</tr>
+<tr>
+<td><code>pg_sage_owner_brief_steps</code></td>
+<td>gauge</td>
+<td><code>database</code>, <code>period</code>, <code>outcome</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Accepted (approved or executed) and rejected queued actions since the owner brief was confirmed (after) and in as long before it (before); without a brief the split is 30 days ago</td>
+</tr>
+<tr>
+<td><code>pg_sage_policy_parks_total</code></td>
+<td>counter</td>
+<td><code>database</code>, <code>reason</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.2.0</td>
+<td>Self-initiated changes the policy gate parked, by reason (one per evaluation)</td>
+</tr>
+<tr>
+<td><code>pg_sage_policy_record_failures_total</code></td>
+<td>counter</td>
+<td><code>database</code>, <code>reason</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Policy gate decisions that could not be recorded in the decision ledger, by decision reason</td>
+</tr>
+<tr>
+<td><code>pg_sage_shadow_decisions_total</code></td>
+<td>counter</td>
+<td><code>database</code>, <code>class</code>, <code>verdict</code></td>
+<td>-</td>
+<td>all</td>
+<td>v1.9.0</td>
+<td>Shadow decisions recorded below an action class's earned trust level, by the gate's verdict had it been trusted</td>
+</tr>
+<tr>
+<td><code>pg_sage_shadow_scores_total</code></td>
+<td>counter</td>
+<td><code>database</code>, <code>class</code>, <code>score</code>, <code>source</code></td>
+<td>-</td>
+<td>all</td>
+<td>v1.9.0</td>
+<td>Shadow decisions scored, by score and evidence source</td>
+</tr>
+<tr>
+<td><code>pg_sage_verification_verdicts_total</code></td>
+<td>counter</td>
+<td><code>database</code>, <code>class</code>, <code>verdict</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Verifications finalized, by change class and verdict (success, revert, unverifiable, failed, other)</td>
+</tr>
+<tr>
+<td><code>pg_sage_verification_wait_releases_total</code></td>
+<td>counter</td>
+<td><code>database</code>, <code>cause</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.2.0</td>
+<td>Verification waits that ended without a verdict, by cause (operator_override, hard_deadline)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="value">Value<a class="headerlink" href="#value" title="Permanent link">&para;</a></h2>
+<p>Verified toil saved and incidents avoided, from each database's value ledger.</p>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Type</th>
+<th>Labels</th>
+<th>Unit</th>
+<th>Modes</th>
+<th>Since</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pg_sage_incidents_avoided_total</code></td>
+<td>gauge</td>
+<td><code>database</code>, <code>kind</code></td>
+<td>-</td>
+<td>all</td>
+<td>v1.4.0</td>
+<td>Incidents avoided by kind (decreases on rollback)</td>
+</tr>
+<tr>
+<td><code>pg_sage_toil_minutes_saved</code></td>
+<td>gauge</td>
+<td><code>database</code>, <code>feature</code></td>
+<td>minutes</td>
+<td>all</td>
+<td>v1.4.0</td>
+<td>Net verified DBA toil minutes saved (decreases on rollback)</td>
+</tr>
+<tr>
+<td><code>pg_sage_value_metrics_up</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v1.6.0</td>
+<td>1 if the last metrics refresh read the database's value ledger</td>
+</tr>
+</tbody>
+</table>
+<h2 id="slos">SLOs<a class="headerlink" href="#slos" title="Permanent link">&para;</a></h2>
+<p>Error-budget state and burn rate of each configured SLO.</p>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Type</th>
+<th>Labels</th>
+<th>Unit</th>
+<th>Modes</th>
+<th>Since</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pg_sage_slo_burn_rate</code></td>
+<td>gauge</td>
+<td><code>database</code>, <code>slo</code>, <code>kind</code>, <code>window</code></td>
+<td>-</td>
+<td>all</td>
+<td>v1.8.0</td>
+<td>SLO burn rate per window (1 spends the budget exactly)</td>
+</tr>
+<tr>
+<td><code>pg_sage_slo_error_budget_remaining</code></td>
+<td>gauge</td>
+<td><code>database</code>, <code>slo</code>, <code>kind</code></td>
+<td>-</td>
+<td>all</td>
+<td>v1.8.0</td>
+<td>Share of the SLO window's error budget left</td>
+</tr>
+<tr>
+<td><code>pg_sage_slo_state</code></td>
+<td>gauge</td>
+<td><code>database</code>, <code>slo</code>, <code>kind</code>, <code>state</code></td>
+<td>-</td>
+<td>all</td>
+<td>v1.8.0</td>
+<td>SLO error-budget state (1 = current)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="sage-sre">Sage SRE<a class="headerlink" href="#sage-sre" title="Permanent link">&para;</a></h2>
+<p>Probe slot queueing and the investigation backlog.</p>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Type</th>
+<th>Labels</th>
+<th>Unit</th>
+<th>Modes</th>
+<th>Since</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pg_sage_sre_investigation_oldest_open_age_seconds</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>seconds</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Age of the oldest live Sage SRE investigation (0 when none is live)</td>
+</tr>
+<tr>
+<td><code>pg_sage_sre_investigations</code></td>
+<td>gauge</td>
+<td><code>database</code>, <code>state</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Sage SRE investigations by state: every live one, and terminal ones updated in the past 24 hours</td>
+</tr>
+<tr>
+<td><code>pg_sage_sre_probe_queue_wait_seconds</code></td>
+<td>summary</td>
+<td><code>database</code>, <code>caller</code>, <code>limiter</code></td>
+<td>seconds</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Time Sage SRE probes waited for a probe slot, by caller class and limiter</td>
+</tr>
+<tr>
+<td><code>pg_sage_sre_probe_refusals_total</code></td>
+<td>counter</td>
+<td><code>database</code>, <code>caller</code>, <code>limiter</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Sage SRE probes refused a probe slot within the queue wait (never run), by caller class and limiter</td>
+</tr>
+</tbody>
+</table>
+<h2 id="self-cost-and-budget">Self cost and budget<a class="headerlink" href="#self-cost-and-budget" title="Permanent link">&para;</a></h2>
+<p>What pg_sage itself costs each database and the process, against its declared budget; periodic loop health.</p>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Type</th>
+<th>Labels</th>
+<th>Unit</th>
+<th>Modes</th>
+<th>Since</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pg_sage_self_blocks_per_cycle</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v1.8.3</td>
+<td>Shared blocks hit or read by pg_sage's own statements per collector cycle</td>
+</tr>
+<tr>
+<td><code>pg_sage_self_blocks_per_hour</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.2.0</td>
+<td>Shared blocks hit or read by pg_sage's own statements per hour</td>
+</tr>
+<tr>
+<td><code>pg_sage_self_budget</code></td>
+<td>gauge</td>
+<td><code>resource</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.2.0</td>
+<td>pg_sage's declared budget for itself (self_budget)</td>
+</tr>
+<tr>
+<td><code>pg_sage_self_budget_database</code></td>
+<td>gauge</td>
+<td><code>database</code>, <code>resource</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Budget a database inherits from analyzer.self_cost_budget_ms at its own collector period</td>
+</tr>
+<tr>
+<td><code>pg_sage_self_budget_exceeded</code></td>
+<td>gauge</td>
+<td><code>database</code>, <code>resource</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.2.0</td>
+<td>1 when pg_sage used more than its budget of the resource</td>
+</tr>
+<tr>
+<td><code>pg_sage_self_component_db_time_ms_per_hour</code></td>
+<td>gauge</td>
+<td><code>database</code>, <code>component</code></td>
+<td>milliseconds</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Database time of pg_sage's own statements per hour by the component their tag names (ms)</td>
+</tr>
+<tr>
+<td><code>pg_sage_self_cpu_ms_per_cycle</code></td>
+<td>gauge</td>
+<td>-</td>
+<td>milliseconds</td>
+<td>all</td>
+<td>v2.2.0</td>
+<td>CPU time of the pg_sage process per collector cycle (ms)</td>
+</tr>
+<tr>
+<td><code>pg_sage_self_db_time_budget_ms</code></td>
+<td>gauge</td>
+<td>-</td>
+<td>milliseconds</td>
+<td>all</td>
+<td>v1.8.3</td>
+<td>analyzer.self_cost_budget_ms</td>
+</tr>
+<tr>
+<td><code>pg_sage_self_db_time_ms_per_cycle</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>milliseconds</td>
+<td>all</td>
+<td>v1.8.3</td>
+<td>Database time of pg_sage's own statements per collector cycle (ms, from pg_stat_statements)</td>
+</tr>
+<tr>
+<td><code>pg_sage_self_db_time_ms_per_hour</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>milliseconds</td>
+<td>all</td>
+<td>v2.2.0</td>
+<td>Database time of pg_sage's own statements per hour (ms)</td>
+</tr>
+<tr>
+<td><code>pg_sage_self_loop_busy_seconds_total</code></td>
+<td>counter</td>
+<td><code>loop</code>, <code>database</code></td>
+<td>seconds</td>
+<td>all</td>
+<td>v2.2.0</td>
+<td>Wall time pg_sage's periodic loops spent working, LLM waits excluded (loop="llm_wait" is the wait)</td>
+</tr>
+<tr>
+<td><code>pg_sage_self_loop_errors_total</code></td>
+<td>counter</td>
+<td><code>loop</code>, <code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Runs of pg_sage's periodic loops that failed or produced nothing</td>
+</tr>
+<tr>
+<td><code>pg_sage_self_loop_last_success_timestamp_seconds</code></td>
+<td>gauge</td>
+<td><code>loop</code>, <code>database</code></td>
+<td>seconds</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Unix time the loop's last successful run ended</td>
+</tr>
+<tr>
+<td><code>pg_sage_self_loop_runs_total</code></td>
+<td>counter</td>
+<td><code>loop</code>, <code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.2.0</td>
+<td>Runs of pg_sage's periodic loops</td>
+</tr>
+<tr>
+<td><code>pg_sage_self_rows_read_per_cycle</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v1.8.3</td>
+<td>Rows pg_sage read from its sage tables per collector cycle</td>
+</tr>
+<tr>
+<td><code>pg_sage_self_rows_written_per_cycle</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v1.8.3</td>
+<td>Rows pg_sage inserted, updated or deleted in its sage tables per collector cycle</td>
+</tr>
+<tr>
+<td><code>pg_sage_self_schema_bytes</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>bytes</td>
+<td>all</td>
+<td>v1.8.3</td>
+<td>Size of the sage schema (tables, TOAST, indexes)</td>
+</tr>
+<tr>
+<td><code>pg_sage_self_statements_per_cycle</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v1.8.3</td>
+<td>pg_sage statement executions per collector cycle</td>
+</tr>
+</tbody>
+</table>
+<h2 id="integrations">Integrations<a class="headerlink" href="#integrations" title="Permanent link">&para;</a></h2>
+<p>Log watcher, pgaudit, audit chain verification and SIEM export (fleet leader only), migration review and Ask Sage.</p>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Type</th>
+<th>Labels</th>
+<th>Unit</th>
+<th>Modes</th>
+<th>Since</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pg_sage_audit_chain_ok</code></td>
+<td>gauge</td>
+<td><code>database</code>, <code>chain</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>1 if the audit chain's last scheduled verification found no problem, 0 if it fails verification</td>
+</tr>
+<tr>
+<td><code>pg_sage_audit_chain_problems</code></td>
+<td>gauge</td>
+<td><code>database</code>, <code>chain</code>, <code>kind</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Problems the audit chain's last verification reported, by kind (a failing chain only)</td>
+</tr>
+<tr>
+<td><code>pg_sage_audit_chain_verified_timestamp_seconds</code></td>
+<td>gauge</td>
+<td><code>database</code>, <code>chain</code></td>
+<td>seconds</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Unix time of the audit chain's last finished verification</td>
+</tr>
+<tr>
+<td><code>pg_sage_audit_chain_verify_errors_total</code></td>
+<td>counter</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Scheduled audit chain verifications that failed before they finished (the chains keep their previous result)</td>
+</tr>
+<tr>
+<td><code>pg_sage_siem_consecutive_failures</code></td>
+<td>gauge</td>
+<td><code>sink</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Failed export passes of the SIEM sink in a row (0 after a clean pass)</td>
+</tr>
+<tr>
+<td><code>pg_sage_siem_delivered_total</code></td>
+<td>counter</td>
+<td><code>sink</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Audit events the SIEM sink confirmed since the exporter started</td>
+</tr>
+<tr>
+<td><code>pg_sage_siem_lag_links</code></td>
+<td>gauge</td>
+<td><code>sink</code>, <code>source</code>, <code>chain</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Audit chain links not yet exported to the SIEM sink: chain head minus the sink's cursor</td>
+</tr>
+<tr>
+<td><code>pg_sage_ask_answers_total</code></td>
+<td>counter</td>
+<td><code>database</code>, <code>status</code>, <code>stop</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Ask Sage answers by status and the reason the run stopped</td>
+</tr>
+<tr>
+<td><code>pg_sage_ask_runs_active</code></td>
+<td>gauge</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Asynchronous Ask Sage runs in progress on this sidecar</td>
+</tr>
+<tr>
+<td><code>pg_sage_ask_runs_total</code></td>
+<td>counter</td>
+<td><code>database</code>, <code>state</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Asynchronous Ask Sage runs that ended, by terminal state</td>
+</tr>
+<tr>
+<td><code>pg_sage_logwatch_dropped_lines_total</code></td>
+<td>counter</td>
+<td><code>cluster</code>, <code>reason</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>PostgreSQL log lines the log watcher dropped before classification, by cluster and reason (queue_overflow, classifier_cap, oversized_record)</td>
+</tr>
+<tr>
+<td><code>pg_sage_migration_enrich_dropped_total</code></td>
+<td>counter</td>
+<td><code>database</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>Migration model requests dropped because the database's enrichment queue was full</td>
+</tr>
+<tr>
+<td><code>pg_sage_pgaudit_records_total</code></td>
+<td>counter</td>
+<td><code>database</code>, <code>outcome</code></td>
+<td>-</td>
+<td>all</td>
+<td>v2.6.0</td>
+<td>pgaudit records pg_sage read, by outcome (stored, dropped, evicted, requeued, unmatched)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="removed-and-renamed-families">Removed and renamed families<a class="headerlink" href="#removed-and-renamed-families" title="Permanent link">&para;</a></h2>
+<p>These names are no longer exported. Update dashboards and alerts to the replacement.</p>
+<!-- metrics-renames:start -->
+
+<table>
+<thead>
+<tr>
+<th>Old name</th>
+<th>Use instead</th>
+<th>Note</th>
+<th>Release</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pg_sage_findings_total</code></td>
+<td><code>pg_sage_findings_open</code></td>
+<td>per database and severity</td>
+<td>v2.6.0</td>
+</tr>
+<tr>
+<td><code>pg_sage_collector_last_run_timestamp</code></td>
+<td><code>pg_sage_collector_last_success_timestamp_seconds</code></td>
+<td>per database</td>
+<td>v2.6.0</td>
+</tr>
+<tr>
+<td><code>pg_sage_fleet_instance_findings</code></td>
+<td><code>pg_sage_findings_open</code></td>
+<td>sum by database</td>
+<td>v2.6.0</td>
+</tr>
+<tr>
+<td><code>pg_sage_fleet_instance_health</code></td>
+<td><code>pg_sage_database_health_score</code></td>
+<td>-</td>
+<td>v2.6.0</td>
+</tr>
+<tr>
+<td><code>pg_sage_connections_total</code></td>
+<td>-</td>
+<td>use postgres_exporter's pg_stat_activity_count</td>
+<td>v2.6.0</td>
+</tr>
+<tr>
+<td><code>pg_sage_cache_hit_ratio</code></td>
+<td>-</td>
+<td>use postgres_exporter's pg_stat_database_blks_hit and pg_stat_database_blks_read</td>
+<td>v2.6.0</td>
+</tr>
+<tr>
+<td><code>pg_sage_optimizer_recommendations_total</code></td>
+<td><code>pg_sage_optimizer_recommendations</code></td>
+<td>renamed: a gauge, not a counter</td>
+<td>v2.6.0</td>
+</tr>
+<tr>
+<td><code>pg_sage_fleet_findings_total</code></td>
+<td><code>pg_sage_fleet_findings_open</code></td>
+<td>renamed: a gauge, not a counter</td>
+<td>v2.6.0</td>
+</tr>
+</tbody>
+</table>
+<!-- metrics-renames:end -->
+
+<h2 id="alert-runbooks">Alert runbooks<a class="headerlink" href="#alert-runbooks" title="Permanent link">&para;</a></h2>
+<h3 id="pgsagedown">PgSageDown<a class="headerlink" href="#pgsagedown" title="Permanent link">&para;</a></h3>
+<p><strong>Severity:</strong> page. <strong>Fires when:</strong> Prometheus has not scraped a pg_sage target (<code>up == 0</code>) for 5 minutes.</p>
+<p><strong>What to do:</strong> Check that the sidecar process or pod runs and that the scrape reaches <code>/metrics</code> (the listener's <code>pg_sage_metrics_listener_up</code> is 0 when it could not bind). The rule matches <code>job="pg_sage"</code>; edit it if your scrape job has another name.</p>
+<h3 id="pgsagedatabasedown">PgSageDatabaseDown<a class="headerlink" href="#pgsagedatabasedown" title="Permanent link">&para;</a></h3>
+<p><strong>Severity:</strong> page. <strong>Fires when:</strong> <code>pg_sage_database_up</code> has been 0 for 5 minutes: the database is unreachable or its status refresh fails.</p>
+<p><strong>What to do:</strong> Open the database's page in the dashboard for the last error, check the database and the network path, and the sidecar log for <code>[fleet]</code> warnings. Nothing is collected or acted on while it is down.</p>
+<h3 id="pgsagecollectorstale">PgSageCollectorStale<a class="headerlink" href="#pgsagecollectorstale" title="Permanent link">&para;</a></h3>
+<p><strong>Severity:</strong> ticket. <strong>Fires when:</strong> The collector's last snapshot is older than 3 intervals (180 s at the default <code>collector.interval_seconds</code> of 60).</p>
+<p><strong>What to do:</strong> Check <code>pg_sage_collector_breaker_state</code> (1 skipping, 2 dormant under load) and <code>pg_sage_collector_persist_failures_total</code>. Raise the 180 in the rule if you set a longer collector interval.</p>
+<h3 id="pgsagellmcircuitopen">PgSageLLMCircuitOpen<a class="headerlink" href="#pgsagellmcircuitopen" title="Permanent link">&para;</a></h3>
+<p><strong>Severity:</strong> ticket. <strong>Fires when:</strong> The LLM circuit breaker has been open for 15 minutes; model-backed features fall back to rules.</p>
+<p><strong>What to do:</strong> Check the provider's status, the API key and <code>pg_sage_llm_tokens_used_today</code> against <code>pg_sage_llm_tokens_budget_daily</code>; see the LLM setup guide.</p>
+<h3 id="pgsageactionfailed">PgSageActionFailed<a class="headerlink" href="#pgsageactionfailed" title="Permanent link">&para;</a></h3>
+<p><strong>Severity:</strong> page. <strong>Fires when:</strong> An action failed in the last 15 minutes: its outcome counter rose, or the database's first failure was recorded.</p>
+<p><strong>What to do:</strong> Read the action log in the dashboard (Actions) for the error and what was rolled back. pg_sage tries the change again on later cycles until it has failed three times for that object, so fix the cause or hold it with the emergency stop.</p>
+<h3 id="pgsageactionrolledback">PgSageActionRolledBack<a class="headerlink" href="#pgsageactionrolledback" title="Permanent link">&para;</a></h3>
+<p><strong>Severity:</strong> ticket. <strong>Fires when:</strong> An action was rolled back in the last hour, by verification (a regression) or by hand. A Prometheus with no history of the last hour also reports earlier rollbacks once.</p>
+<p><strong>What to do:</strong> Read the verification verdict in the action log. A rolled-back finding is not applied again for <code>trust.rollback_cooldown_days</code> (7 by default).</p>
+<h3 id="pgsageselfbudgetexceeded">PgSageSelfBudgetExceeded<a class="headerlink" href="#pgsageselfbudgetexceeded" title="Permanent link">&para;</a></h3>
+<p><strong>Severity:</strong> ticket. <strong>Fires when:</strong> pg_sage has used more than its declared budget of a resource for 15 minutes (<code>self_budget</code>).</p>
+<p><strong>What to do:</strong> Compare <code>pg_sage_self_*</code> with <code>pg_sage_self_budget</code>; lengthen collector or analyzer intervals, or raise the budget if the load is expected.</p>
+<h3 id="pgsageslopage">PgSageSLOPage<a class="headerlink" href="#pgsageslopage" title="Permanent link">&para;</a></h3>
+<p><strong>Severity:</strong> page. <strong>Fires when:</strong> An SLO's error budget is burning at page rate (<code>pg_sage_slo_state{state="page"}</code>).</p>
+<p><strong>What to do:</strong> Open the SLO in the dashboard for the burning window and the incidents Sage SRE linked to it.</p>
+<h3 id="pgsageinvestigationbacklogold">PgSageInvestigationBacklogOld<a class="headerlink" href="#pgsageinvestigationbacklogold" title="Permanent link">&para;</a></h3>
+<p><strong>Severity:</strong> ticket. <strong>Fires when:</strong> A Sage SRE investigation has been open for over an hour.</p>
+<p><strong>What to do:</strong> Check <code>pg_sage_sre_investigations</code> by state: runs in <code>needs_evidence</code> wait for a probe or a person, and <code>pg_sage_sre_probe_refusals_total</code> shows probe slots running out.</p>
+<h3 id="pgsagetlscertexpiring">PgSageTLSCertExpiring<a class="headerlink" href="#pgsagetlscertexpiring" title="Permanent link">&para;</a></h3>
+<p><strong>Severity:</strong> ticket. <strong>Fires when:</strong> The certificate the API serves expires within 14 days (<code>pg_sage_api_tls_cert_not_after_seconds</code>), for an hour. Only a sidecar serving the API over TLS exports it; <code>/ready</code> reports <code>tls_expiring</code> from the same 14 days.</p>
+<p><strong>What to do:</strong> Renew the certificate and replace the files <code>SAGE_TLS_CERT</code> and <code>SAGE_TLS_KEY</code> name; the next new TLS connection to the API loads the pair (files checked at most every 5 s), without a restart. A kept-alive scrape connection does not, so on an idle API open the dashboard once and the gauge follows. If the alert stays, check <code>pg_sage_api_tls_reload_failures_total</code> and the log for the reload error: a failed reload keeps the old certificate.</p>
+<h3 id="pgsageleaderleasestale">PgSageLeaderLeaseStale<a class="headerlink" href="#pgsageleaderleasestale" title="Permanent link">&para;</a></h3>
+<p><strong>Severity:</strong> page. <strong>Fires when:</strong> A sidecar has not reached its lease store for a scope in over 90 s (three lease TTLs), for 2 minutes (<code>pg_sage_leader_last_renew_age_seconds</code>).</p>
+<p><strong>What to do:</strong> A leader that cannot renew loses the lease and stops its jobs; a follower that cannot read it cannot take over. Check the sidecar's connection to the database that holds <code>sage.fleet_leader_lease</code> and the log for <code>leader:</code> warnings, then <code>pg_sage_leader</code> to see which replica leads now.</p>
+<h3 id="pgsagessodiscoverydown">PgSageSSODiscoveryDown<a class="headerlink" href="#pgsagessodiscoverydown" title="Permanent link">&para;</a></h3>
+<p><strong>Severity:</strong> ticket. <strong>Fires when:</strong> OAuth is enabled but OIDC discovery has not succeeded for 15 minutes (<code>pg_sage_sso_discovery_ready</code> 0), so SSO sign-in cannot start.</p>
+<p><strong>What to do:</strong> Check that the sidecar reaches the issuer's <code>/.well-known/openid-configuration</code> and that <code>oauth.issuer_url</code> is right; <code>pg_sage_sso_discovery_failures_total</code> counts the failed attempts.</p>
+<h3 id="pgsageapprovalswaiting">PgSageApprovalsWaiting<a class="headerlink" href="#pgsageapprovalswaiting" title="Permanent link">&para;</a></h3>
+<p><strong>Severity:</strong> ticket. <strong>Fires when:</strong> A database has had actions of one risk waiting for approval for a day (<code>pg_sage_actions_pending_approval</code> above 0 throughout).</p>
+<p><strong>What to do:</strong> Open the approval queue in the dashboard (Actions) and approve or reject them. Pending approvals do not run on their own; a queue nobody reads means the changes Sage proposed are not being made.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      <script id="__config" type="application/json">{"base": "..", "features": ["navigation.sections", "navigation.expand", "navigation.top", "content.code.copy", "search.highlight"], "search": "../assets/javascripts/workers/search.973d3a69.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.f55a23d4.min.js"></script>
+      
+    
+  </body>
+</html>
