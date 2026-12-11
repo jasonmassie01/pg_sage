@@ -13,6 +13,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/schema"
 	"github.com/pg-sage/sidecar/internal/snapstore"
 	"github.com/pg-sage/sidecar/internal/testdb"
+	"github.com/pg-sage/sidecar/internal/testsupport/selfload"
 )
 
 // bootstrappedPool opens dsn and bootstraps the sage schema there.
@@ -219,12 +220,26 @@ func relationSize(t *testing.T, ctx context.Context, pool *pgxpool.Pool) int64 {
 // One hour of real collection (60 cycles) on a database with 5,000 real
 // indexes: the delta store writes at least 10x fewer bytes into
 // sage.snapshots than the legacy format, and every document reads back as
-// collected.
+// collected. pg_sage bootstraps and collects on a pool configured like
+// every production pool (selfload.SagePool) and the application's fixture
+// and workload run on a pool of their own, so the queries category holds
+// the application's statements: PostgreSQL 18 drops a comment before a
+// statement's first token, and on an untagged pool the collector's own
+// reads would be stored as application queries. The io and queries
+// documents read cluster-wide state other packages move on the shared
+// server (pg_stat_io, shared buffers, the pg_stat_statements hash), so the
+// test holds the exclusive one (ci-23), from an empty statements hash.
 func TestPersist_BytesPerHourReal5000Indexes(t *testing.T) {
 	ctx := context.Background()
-	pool := bootstrappedPool(t, ctx, testdb.CreateDatabase(t, "collector_5000ix"))
-	legacy := bootstrappedPool(t, ctx, testdb.CreateDatabase(t, "collector_5000ix_old"))
-	if _, err := pool.Exec(ctx, fixture5000); err != nil {
+	dsn := testdb.Exclusive(t, "measures pg_stat_io and pg_stat_statements readings")
+	pool := selfload.SagePool(t, dsn)
+	mustExec(t, pool, "SELECT public.pg_stat_statements_reset()")
+	if err := schema.Bootstrap(ctx, pool); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	app := connectPool(t, dsn)
+	legacy := bootstrappedPool(t, ctx, testdb.ExclusiveDatabase(t, "collector_5000ix_old"))
+	if _, err := app.Exec(ctx, fixture5000); err != nil {
 		t.Fatalf("fixture: %v", err)
 	}
 	cfg := testConfig()
@@ -233,7 +248,7 @@ func TestPersist_BytesPerHourReal5000Indexes(t *testing.T) {
 	start := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Minute)
 	var snaps []*Snapshot
 	for i := 0; i < 60; i++ {
-		workload(t, ctx, pool, i)
+		workload(t, ctx, app, i)
 		snap, err := c.collect(ctx)
 		if err != nil {
 			t.Fatalf("collect %d: %v", i, err)

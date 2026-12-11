@@ -25,7 +25,8 @@ type exclusiveMeasurer struct {
 
 // exclusiveMeasurers are the measuring tests moved to the exclusive server
 // (ci-13, ci-23, and the XID ages, freezes, reindexes, walsenders, WAL,
-// settings and session counts other packages move on the shared one).
+// I/O statistics, settings and session counts other packages move on the
+// shared one).
 var exclusiveMeasurers = []exclusiveMeasurer{
 	{"cmd/pg_sage_sidecar", "TestFreezeRouteRedTableExecutesVerifiesAndCredits",
 		[]string{"autonomyPool"}},
@@ -73,6 +74,8 @@ var exclusiveMeasurers = []exclusiveMeasurer{
 	{"internal/collector", "TestCollectQueries_MatchesLegacySingleRead",
 		[]string{"textTestDB", "testPool"}},
 	{"internal/collector", "TestPreflightEvidenceResetAfterRegrowth",
+		[]string{"testPool"}},
+	{"internal/collector", "TestPersist_BytesPerHourReal5000Indexes",
 		[]string{"testPool"}},
 	{"internal/executor", "TestOutcome_VacuumFreezeVerifiedByXIDAge",
 		[]string{"requireDB"}},
