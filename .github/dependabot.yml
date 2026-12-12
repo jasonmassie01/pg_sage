@@ -2,24 +2,46 @@
 # ships. A Go toolchain bump must move sidecar/go.mod's toolchain line,
 # both Dockerfiles' golang stages and the goreleaser-cross tag in ci.yml
 # together; TestToolchainPinsAgree fails a PR that moves only one of them.
+#
+# Each PR starts a full CI run (about 50 jobs). The first run of this file
+# on master opened 28 PRs in one minute and kept CI queued for 13 hours,
+# the v2.6.0 tag run included (2026-12-11). So: minor and patch updates
+# come as one PR per ecosystem, majors come one by one (each can break on
+# its own) under a small open-PR limit, and the ecosystems run on
+# different days.
 version: 2
 updates:
   - package-ecosystem: gomod
     directory: /sidecar
     schedule:
       interval: weekly
-    open-pull-requests-limit: 10
+      day: monday
+    open-pull-requests-limit: 3
+    groups:
+      go-minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
 
   - package-ecosystem: npm
     directory: /sidecar/web
     schedule:
       interval: weekly
-    open-pull-requests-limit: 10
+      day: tuesday
+    open-pull-requests-limit: 3
+    groups:
+      npm-minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+      day: wednesday
+    open-pull-requests-limit: 3
+    groups:
+      actions:
+        patterns: ["*"]
 
   - package-ecosystem: docker
     directories:
@@ -27,3 +49,9 @@ updates:
       - /deploy/databricks-apps
     schedule:
       interval: weekly
+      day: thursday
+    open-pull-requests-limit: 3
+    groups:
+      docker-minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
