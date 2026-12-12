@@ -151,9 +151,11 @@ func sizeSurge(ctx context.Context, e *Env, minMiB int, window time.Duration) (i
 }
 
 // rebaseWAL resets the cluster's WAL statistics, the investigator's
-// long-run baseline, and requires the window after it to be quiet. The
-// reset is cluster-wide: the caller holds the cluster lock, which every
-// WAL and checkpoint program takes.
+// long-run baseline, and requires the window after it to be quiet, both
+// in WAL written (LSN) and in WAL counted: a session flushes its counters
+// after its transaction, so WAL written before the reset can be counted
+// after it. The reset is cluster-wide: the caller holds the cluster lock,
+// which every WAL and checkpoint program takes.
 func rebaseWAL(ctx context.Context, e *Env, window time.Duration) error {
 	if _, err := e.Pool.Exec(ctx, "SELECT pg_stat_reset_shared('wal')"); err != nil {
 		return fmt.Errorf("reset the cluster's WAL statistics: %w", err)
@@ -162,7 +164,18 @@ func rebaseWAL(ctx context.Context, e *Env, window time.Duration) error {
 	if err != nil {
 		return err
 	}
-	return quietWindow(bytes, elapsed)
+	if err := quietWindow(bytes, elapsed); err != nil {
+		return err
+	}
+	avg, err := walAverage(ctx, e)
+	if err != nil {
+		return err
+	}
+	if avg >= quietWALRate {
+		return &Contaminated{Reason: fmt.Sprintf("the WAL statistics counted %.0f "+
+			"bytes/s since the reset", avg)}
+	}
+	return nil
 }
 
 // walAverage is the cluster's WAL rate since the statistics reset, the

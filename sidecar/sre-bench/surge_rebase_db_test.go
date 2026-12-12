@@ -39,24 +39,76 @@ func walStatsReset(t *testing.T, ctx context.Context, e *Env) time.Time {
 	return at
 }
 
-// inflateWALAverage resets the WAL statistics and writes WAL at once, so
-// the average since the reset needs a surge over maxSurgeMiB: the state a
-// young CI cluster reaches after the bench's own surges.
+// inflateWALAverage makes the average since the WAL statistics reset need
+// a surge over maxSurgeMiB: the state a young CI cluster reaches after the
+// bench's own surges. The WAL is written in a transaction before the reset
+// and committed after it, so its counters land at once after the reset
+// however slowly the disk wrote it.
 func inflateWALAverage(t *testing.T, ctx context.Context, e *Env) {
 	t.Helper()
-	if _, err := e.Pool.Exec(ctx, "SELECT pg_stat_reset_shared('wal')"); err != nil {
-		t.Fatalf("reset WAL statistics: %v", err)
+	if _, err := e.Pool.Exec(ctx, createWALTableSQL); err != nil {
+		t.Fatal(err)
 	}
-	if err := writeWAL(160)(ctx, e); err != nil {
-		t.Fatalf("write WAL: %v", err)
-	}
-	avg, err := walAverage(ctx, e)
+	tx, err := e.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := surgeMiB(64, avg); err == nil {
-		t.Fatalf("WAL average %.0f bytes/s after 160 MiB: still under the cap, the "+
-			"precondition failed", avg)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `INSERT INTO bench_wal
+		SELECT g, repeat(md5(g::text), 32) FROM generate_series(1, 160000) g`); err != nil {
+		t.Fatalf("write WAL in a transaction: %v", err)
+	}
+	if _, err := e.Pool.Exec(ctx, "SELECT pg_stat_reset_shared('wal')"); err != nil {
+		t.Fatalf("reset WAL statistics: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	// A backend flushes its WAL counters about a second after going idle.
+	var avg float64
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		var err error
+		if avg, err = walAverage(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := surgeMiB(64, avg); err != nil {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("WAL average %.0f bytes/s after 160 MiB: still under the cap, the "+
+		"precondition failed", avg)
+}
+
+// WAL a session wrote before the reset but whose counters it flushes after
+// it is counted in the fresh baseline though the window's LSN range is
+// quiet; the rebase must not size a surge from that baseline.
+func TestRebaseWAL_LateCountersAreContaminated(t *testing.T) {
+	ctx, e, _ := exclusiveEnv(t)
+	if _, err := e.Pool.Exec(ctx, createWALTableSQL); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := e.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `INSERT INTO bench_wal
+		SELECT g, repeat(md5(g::text), 32) FROM generate_series(1, 96000) g`); err != nil {
+		t.Fatalf("write WAL in a transaction: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		done <- tx.Commit(ctx)
+	}()
+	err = rebaseWAL(ctx, e, 3*time.Second)
+	if cerr := <-done; cerr != nil {
+		t.Fatalf("commit: %v", cerr)
+	}
+	var c *Contaminated
+	if !errors.As(err, &c) || !strings.Contains(c.Reason, "WAL statistics counted") {
+		t.Fatalf("rebaseWAL with late counters = %v, want Contaminated", err)
 	}
 }
 
@@ -92,13 +144,17 @@ func TestSizeSurge_RebasesAnInflatedBaseline(t *testing.T) {
 
 func TestSizeSurge_KeepsAQuietBaseline(t *testing.T) {
 	ctx, e, _ := exclusiveEnv(t)
-	if err := rebaseWAL(ctx, e, time.Second); err != nil {
-		t.Fatalf("rebaseWAL: %v", err)
+	// A plain reset, not rebaseWAL: the env's bootstrap counters may land
+	// after it, which a short rebase window rightly calls contaminated, but
+	// a few MiB keep the average far under the cap.
+	if _, err := e.Pool.Exec(ctx, "SELECT pg_stat_reset_shared('wal')"); err != nil {
+		t.Fatalf("reset WAL statistics: %v", err)
 	}
+	time.Sleep(1500 * time.Millisecond)
 	before := walStatsReset(t, ctx, e)
 	mb, err := sizeSurge(ctx, e, 64, 2*time.Second)
-	if err != nil || mb != 64 {
-		t.Fatalf("sizeSurge = %d MiB, %v; want 64", mb, err)
+	if err != nil || mb < 64 || mb > maxSurgeMiB {
+		t.Fatalf("sizeSurge = %d MiB, %v; want 64 to %d", mb, err, maxSurgeMiB)
 	}
 	if after := walStatsReset(t, ctx, e); !after.Equal(before) {
 		t.Fatalf("stats_reset moved from %s to %s: a quiet baseline was reset", before,
