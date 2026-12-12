@@ -24,13 +24,16 @@ func TestDisplaySQL_LockGraphIsBoundedAndIdentified(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DisplaySQL(lock_graph): %v", err)
 	}
-	if !strings.HasPrefix(got, "/* pg_sage sre:lock_graph v2 */") {
+	if !strings.HasPrefix(got, "/* pg_sage sre:lock_graph v3 */") {
 		t.Fatalf("lock_graph display SQL lacks its identity comment: %.80s", got)
 	}
 	if !strings.HasSuffix(got, fmt.Sprintf("LIMIT %d", MaxRows)) {
 		t.Fatalf("lock_graph display SQL does not end in LIMIT %d: %s", MaxRows, got)
 	}
-	for _, want := range []string{"pg_blocking_pids", "current_database()"} {
+	// The operator is told that the statement discards the transaction's
+	// statistics snapshot (activity-lock races).
+	for _, want := range []string{"pg_blocking_pids", "current_database()",
+		"-- pg_stat_clear_snapshot() discards this transaction's statistics snapshot"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("lock_graph display SQL lacks %q", want)
 		}
