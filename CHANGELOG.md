@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## v2.6.0 (2026-12-11) -- Safety fixes, plans, Sage Review and the Inbox
+## v2.6.0 (2026-12-12) -- Safety fixes, plans, Sage Review and the Inbox
 
 pg_sage is an agentic DBA for PostgreSQL. This release closes safety gaps (a pinned search_path,
 partitioned-table vacuums, index verification, emergency stop, sign-in sessions and cross-origin
