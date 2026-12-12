@@ -582,12 +582,14 @@ jobs:
           # (benches-06). The other majors run one pass. 17 is a number, not
           # '17': the shard budget contract reads quoted literals as counts.
           # A release rehearsal (a manual run, see workflow_dispatch) meets
-          # the same bar, so a short family shows before the tag exists.
-          SAGE_BENCH_MIN_RUNS_PER_FAMILY: ${{ matrix.pg == 17 && (startsWith(github.ref, 'refs/tags/v') || inputs.release_rehearsal) && '10' || '' }}
+          # the same bar, so a short family shows before the tag exists. The
+          # tag's value stays written as "startsWith(...) && '<value>'": the
+          # promotion-bar contract (sre-bench/expected_test.go) reads it so.
+          SAGE_BENCH_MIN_RUNS_PER_FAMILY: ${{ matrix.pg == 17 && (startsWith(github.ref, 'refs/tags/v') && '10' || inputs.release_rehearsal && '10') || '' }}
           # On tags and rehearsals a scenario skip the manifest does not
           # allow fails the shard (benches-06), so every family is measured
           # on every major.
-          SAGE_BENCH_EXPECTED: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.release_rehearsal) && 'testdata/ci-expected.json' || '' }}
+          SAGE_BENCH_EXPECTED: ${{ startsWith(github.ref, 'refs/tags/v') && 'testdata/ci-expected.json' || inputs.release_rehearsal && 'testdata/ci-expected.json' || '' }}
         shell: bash
         run: |
           status=0
