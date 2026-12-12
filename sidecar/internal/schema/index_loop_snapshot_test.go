@@ -133,7 +133,13 @@ func TestStaleBuildChecks_FindsAnUnclearedCheck(t *testing.T) {
 	}
 }
 
-const clearLine = "\n        PERFORM pg_catalog.pg_stat_clear_snapshot();"
+// clearLine is the guarded clear: a server that revoked EXECUTE on
+// pg_stat_clear_snapshot() from PUBLIC must not fail the step.
+const clearLine = `
+        BEGIN
+            PERFORM pg_catalog.pg_stat_clear_snapshot();
+        EXCEPTION WHEN insufficient_privilege THEN NULL;
+        END;`
 
 // The released SQL is kept (race-3): the loop template holds the check the
 // runner looks for once, a step without the loop runs as released, and a

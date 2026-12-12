@@ -295,3 +295,42 @@ func TestLedgerIndexLoop_SnapshotClearIsGrantedToPublic(t *testing.T) {
 			"without superuser could not run the checked index loop")
 	}
 }
+
+// A hardened server (race-3 review): an operator may REVOKE EXECUTE on
+// pg_stat_clear_snapshot() FROM PUBLIC. The guarded clear must then let
+// the step run as released instead of failing every boot. Everything runs
+// in one transaction that is rolled back, so the shared server keeps its
+// grant and no role is left behind.
+func TestLedgerIndexLoop_RevokedSnapshotClearDoesNotFailTheStep(t *testing.T) {
+	ctx := context.Background()
+	tx, err := testdb.Pool(t).Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, sql := range []string{
+		`REVOKE EXECUTE ON FUNCTION pg_catalog.pg_stat_clear_snapshot() FROM PUBLIC`,
+		`CREATE ROLE race3_hardened NOLOGIN`,
+		`SET LOCAL ROLE race3_hardened`,
+	} {
+		if _, err := tx.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `SAVEPOINT bare`); err != nil {
+		t.Fatalf("savepoint: %v", err)
+	}
+	_, err = tx.Exec(ctx, `SELECT pg_catalog.pg_stat_clear_snapshot()`)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+		t.Fatalf("an unguarded clear by the role gave %v, want 42501: "+
+			"the revoke did not hold", err)
+	}
+	if _, err := tx.Exec(ctx, `ROLLBACK TO SAVEPOINT bare`); err != nil {
+		t.Fatalf("rollback to savepoint: %v", err)
+	}
+	block := "DO $$ BEGIN" + freshBuildCheck + "\nEND $$"
+	if _, err := tx.Exec(ctx, block); err != nil {
+		t.Fatalf("the guarded clear failed for a role without EXECUTE: %v", err)
+	}
+}

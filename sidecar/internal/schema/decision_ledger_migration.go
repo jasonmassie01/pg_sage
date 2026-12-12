@@ -98,10 +98,20 @@ const loopBuildCheck = `
 // activity before each check, which then reads the activity after the
 // catalog (its statement snapshot): an INVALID index whose build still
 // runs is seen building. The released SQL, which the ledger pins, is kept.
+// A hardened server may revoke that EXECUTE: the clear then raises
+// insufficient_privilege, which freshBuildCheck swallows so the step runs
+// as it did before the fix instead of failing every boot.
 func withFreshBuildChecks(sql string) string {
-	return strings.ReplaceAll(sql, loopBuildCheck,
-		"\n        PERFORM pg_catalog.pg_stat_clear_snapshot();"+loopBuildCheck)
+	return strings.ReplaceAll(sql, loopBuildCheck, freshBuildCheck+loopBuildCheck)
 }
+
+// freshBuildCheck clears the activity snapshot before a build check, and
+// tolerates a server where the migration's role may not.
+const freshBuildCheck = `
+        BEGIN
+            PERFORM pg_catalog.pg_stat_clear_snapshot();
+        EXCEPTION WHEN insufficient_privilege THEN NULL;
+        END;`
 
 // ddlDecisionLedger is the ledger migration: columns, then indexes.
 func ddlDecisionLedger() string {
