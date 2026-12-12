@@ -175,6 +175,11 @@ jobs:
       # verbose log; the step fails with the suite's own exit status. One run
       # covers the untagged and the integration-tagged tests, both under the
       # race detector (ci-03: a second, untagged run only repeated them).
+      # A failed run is not the last word: go-test-retry.mjs reruns the failed
+      # tests once, alone. One that passes is reported as flaky (a warning
+      # and the job summary) and does not fail the step; one that fails
+      # again does, as do a panic, a timeout, a data race, a build failure
+      # and more than five failed tests, none of which is rerun.
       - name: Unit and integration tests (race detector)
         working-directory: sidecar
         run: |
@@ -182,6 +187,11 @@ jobs:
           go test ./... -race -cover -tags=integration -count=1 -timeout 2400s -json \
             > ../unit.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../unit.json
+          if [ "$status" -ne 0 ]; then
+            status=0
+            node ../scripts/ci/go-test-retry.mjs ../unit.json --label 'unit and integration' \
+              --quarantine .flaky-quarantine -- -race -tags=integration -timeout 1200s || status=$?
+          fi
           exit $status
 
       - name: Sidecar end-to-end tests
@@ -190,6 +200,11 @@ jobs:
           status=0
           go test ./e2e -cover -tags=e2e -count=1 -timeout 900s -json > ../e2e.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../e2e.json
+          if [ "$status" -ne 0 ]; then
+            status=0
+            node ../scripts/ci/go-test-retry.mjs ../e2e.json --label 'sidecar e2e' \
+              --quarantine .flaky-quarantine -- -tags=e2e -timeout 900s || status=$?
+          fi
           exit $status
 
       # Fails on any skipped test not justified in sidecar/.skip-allowlist for
@@ -277,6 +292,7 @@ jobs:
       # 2400 s: cmd/pg_sage_sidecar alone took 1250-1500 s under the race
       # detector (a five-minute real-time collector test among them), and the
       # 1500 s budget timed it out on a loaded runner (PG15, 2026-11-25).
+      # A failed run's failed tests are rerun once, as in the test job.
       - name: Integration tests (race detector)
         working-directory: sidecar
         run: |
@@ -284,6 +300,12 @@ jobs:
           go test ./... -race -tags=integration -count=1 -timeout 2400s -json \
             > ../integration.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../integration.json
+          if [ "$status" -ne 0 ]; then
+            status=0
+            node ../scripts/ci/go-test-retry.mjs ../integration.json \
+              --label 'integration PG${{ matrix.pg }}' --quarantine .flaky-quarantine \
+              -- -race -tags=integration -timeout 1200s || status=$?
+          fi
           exit $status
 
       - name: Skip budget

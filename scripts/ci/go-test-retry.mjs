@@ -1,0 +1,362 @@
+#!/usr/bin/env node
+// Reruns the tests a failed `go test -json` run names, once, and tells a
+// flaky test from a broken one. The suites measure a live PostgreSQL server
+// (plans, statistics, timing), so a correct commit fails a full run about
+// one time in three, on one test or another (the nightly runs of one
+// unchanged commit, 2026-11-04 to 2026-12-10: 11 of 36 failed). A test that
+// fails and then passes alone on the same servers is reported as flaky and
+// does not fail the step; a test that fails twice does.
+//
+// The step stays red unless every failure is proven harmless. Nothing is
+// rerun, and the exit status is 1, when:
+//   - a failed package did not finish in order: a build failure, a panic, a
+//     timeout, a fatal error or a test left running (the tests after it
+//     never ran, so rerunning the named one would hide them);
+//   - a failed test reported a data race (the race is the finding);
+//   - more than --max-tests tests failed (that is a broken change, not a
+//     flake);
+//   - the report is not a clean go test -json stream, or names no failed
+//     test.
+// On the rerun a test must PASS: a skip or a missing result fails the step.
+//
+// A test listed in the quarantine file may fail without failing the step,
+// under the same in-order rules. It is still reported on every run.
+//
+// Usage (from the module directory, after the first run wrote the report):
+//   node ../scripts/ci/go-test-retry.mjs <report.json> [--label NAME]
+//       [--quarantine FILE] [--max-tests N] -- <go test flags for the rerun>
+// Exit status: 0 every failure was flaky or quarantined, 1 a real failure,
+// 2 bad usage or an unreadable input.
+import { appendFileSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+export const defaultMaxTests = 5;
+const excerptLines = 60;
+const keptLines = 200; // of each test's output; the excerpt needs the tail
+
+// disorder matches output that shows the test binary did not run to its
+// own orderly end, or that the failure is a data race.
+const disorder = [
+  [/test timed out after /, 'a timeout'],
+  [/^\s*panic: /, 'a panic'],
+  [/^fatal error: /, 'a fatal error'],
+  [/WARNING: DATA RACE|race detected during execution of test/, 'a data race'],
+];
+
+function newPackage() {
+  return { failed: false, failedBuild: false, binaryFailLine: false, disorder: '',
+    tests: new Map() };
+}
+
+function testOf(pkg, name) {
+  let t = pkg.tests.get(name);
+  if (!t) {
+    t = { started: false, action: '', output: [] };
+    pkg.tests.set(name, t);
+  }
+  return t;
+}
+
+function observeOutput(pkg, ev) {
+  const line = ev.Output ?? '';
+  if (line.trim() === 'FAIL') pkg.binaryFailLine = true;
+  if (line.includes('[build failed]') || line.includes('[setup failed]')) pkg.failedBuild = true;
+  for (const [pattern, what] of disorder) {
+    if (!pkg.disorder && pattern.test(line)) pkg.disorder = what;
+  }
+  if (!ev.Test) return;
+  const { output } = testOf(pkg, ev.Test);
+  output.push(line);
+  if (output.length > keptLines) output.shift();
+}
+
+// lines yields the lines of a string or a Buffer. A full suite's report is
+// tens of megabytes, so a Buffer is read line by line and never becomes
+// one string (V8 caps a string near 512 MB).
+function* lines(input) {
+  if (typeof input === 'string') {
+    yield* input.split('\n');
+    return;
+  }
+  let start = 0;
+  while (start < input.length) {
+    let end = input.indexOf(10, start);
+    if (end < 0) end = input.length;
+    yield input.toString('utf8', start, end);
+    start = end + 1;
+  }
+}
+
+// parseStream reads a go test -json stream. A line that is not an event is
+// counted as malformed, never skipped silently.
+export function parseStream(input) {
+  const packages = new Map();
+  let malformed = 0;
+  for (const raw of lines(input)) {
+    if (raw.trim() === '') continue;
+    let ev;
+    try {
+      ev = JSON.parse(raw);
+    } catch {
+      malformed += 1;
+      continue;
+    }
+    if (ev === null || typeof ev !== 'object' || typeof ev.Action !== 'string') {
+      malformed += 1;
+      continue;
+    }
+    if (!ev.Package) continue; // build-output and build-fail carry an ImportPath
+    if (!packages.has(ev.Package)) packages.set(ev.Package, newPackage());
+    const pkg = packages.get(ev.Package);
+    if (ev.Action === 'output') {
+      observeOutput(pkg, ev);
+    } else if (ev.Test) {
+      const t = testOf(pkg, ev.Test);
+      if (ev.Action === 'run') t.started = true;
+      if (['pass', 'fail', 'skip'].includes(ev.Action)) t.action = ev.Action;
+    } else if (ev.Action === 'fail') {
+      pkg.failed = true;
+      if (ev.FailedBuild) pkg.failedBuild = true;
+    }
+  }
+  return { packages, malformed };
+}
+
+const topLevel = (name) => name.split('/')[0];
+
+// whyNotInOrder says why a failed package's named failures cannot be
+// trusted to be its only ones, or '' when the test binary finished in order.
+function whyNotInOrder(pkg) {
+  if (pkg.failedBuild) return 'the build failed';
+  if (pkg.disorder) return `the output shows ${pkg.disorder}`;
+  for (const [name, t] of pkg.tests) {
+    if (t.action === '') return `${name} never finished`;
+  }
+  if (!pkg.binaryFailLine) return 'the test binary did not print its own FAIL line';
+  return '';
+}
+
+function failedTopLevel(pkg) {
+  const names = [];
+  for (const [name, t] of pkg.tests) {
+    if (t.action === 'fail' && !name.includes('/')) names.push(name);
+  }
+  return names.sort();
+}
+
+// excerpt is the tail of a top-level test's output, subtests included.
+function excerpt(pkg, test) {
+  const lines = [];
+  for (const [name, t] of pkg.tests) {
+    if (topLevel(name) === test) lines.push(...t.output);
+  }
+  return lines.join('').split('\n').filter((l) => l !== '').slice(-excerptLines).join('\n');
+}
+
+function isQuarantined(quarantine, pkgPath, test) {
+  return quarantine.some((q) => q.test === test &&
+    (pkgPath === q.pkg || pkgPath.endsWith(`/${q.pkg}`)));
+}
+
+// triage sorts the first run's failures into tests to rerun, quarantined
+// failures and reasons the step must fail without a rerun.
+export function triage(stream, { maxTests = defaultMaxTests, quarantine = [] } = {}) {
+  const out = { rerun: [], quarantined: [], blocked: [] };
+  if (stream.malformed > 0) {
+    out.blocked.push(`${stream.malformed} lines of the report are not go test events`);
+  }
+  let count = 0;
+  for (const [path, pkg] of [...stream.packages].sort(([a], [b]) => a.localeCompare(b))) {
+    if (!pkg.failed) continue;
+    const why = whyNotInOrder(pkg);
+    if (why) {
+      out.blocked.push(`${path}: ${why}`);
+      continue;
+    }
+    const failed = failedTopLevel(pkg);
+    if (failed.length === 0) {
+      out.blocked.push(`${path}: the package failed without naming a failed test`);
+      continue;
+    }
+    const tests = [];
+    for (const test of failed) {
+      const entry = { pkg: path, test, excerpt: excerpt(pkg, test) };
+      if (isQuarantined(quarantine, path, test)) out.quarantined.push(entry);
+      else tests.push(entry);
+    }
+    count += tests.length;
+    if (tests.length > 0) out.rerun.push({ pkg: path, tests });
+  }
+  if (count > maxTests) {
+    out.blocked.push(`${count} tests failed, more than the ${maxTests} a rerun covers`);
+  }
+  if (out.blocked.length === 0 && count === 0 && out.quarantined.length === 0) {
+    out.blocked.push('the report names no failed test');
+  }
+  return out;
+}
+
+// judgeRerun reads one package's rerun: the package must not have failed
+// and each wanted test must have passed (a skip is not a pass).
+export function judgeRerun(stream, pkgPath, wanted) {
+  const pkg = stream.packages.get(pkgPath);
+  const broken = stream.malformed > 0 || !pkg || pkg.failed;
+  const passed = [];
+  const failed = [];
+  for (const test of wanted) {
+    const action = pkg?.tests.get(test)?.action ?? '';
+    if (action === 'pass' && !broken) passed.push(test);
+    else failed.push({ test, action: action === 'pass' ? 'package failed' : action || 'no result' });
+  }
+  return { passed, failed };
+}
+
+// parseQuarantine reads "<package> <Test>" lines; # starts a comment.
+export function parseQuarantine(text) {
+  const entries = [];
+  text.split('\n').forEach((raw, i) => {
+    const fields = raw.replace(/#.*/, '').trim().split(/\s+/).filter((f) => f !== '');
+    if (fields.length === 0) return;
+    if (fields.length !== 2 || !/^(Test|Example|Fuzz)\w*$/.test(fields[1])) {
+      throw new Error(`quarantine line ${i + 1}: want "<package> <TestName>", got ${raw.trim()}`);
+    }
+    entries.push({ pkg: fields[0].replace(/^\.\//, ''), test: fields[1] });
+  });
+  return entries;
+}
+
+export function parseArgs(argv) {
+  const split = argv.indexOf('--');
+  const own = split < 0 ? argv : argv.slice(0, split);
+  const opts = { report: '', label: 'go test', quarantine: '', maxTests: defaultMaxTests,
+    goFlags: split < 0 ? [] : argv.slice(split + 1) };
+  for (let i = 0; i < own.length; i += 1) {
+    const arg = own[i];
+    if (arg === '--label' || arg === '--quarantine' || arg === '--max-tests') {
+      const value = own[i + 1];
+      if (value === undefined) throw new Error(`${arg} needs a value`);
+      i += 1;
+      if (arg === '--label') opts.label = value;
+      if (arg === '--quarantine') opts.quarantine = value;
+      if (arg === '--max-tests') {
+        if (!/^[1-9]\d*$/.test(value)) throw new Error(`--max-tests ${value}: want a positive integer`);
+        opts.maxTests = Number(value);
+      }
+    } else if (arg.startsWith('-') || opts.report) {
+      throw new Error(`unexpected argument ${arg}`);
+    } else {
+      opts.report = arg;
+    }
+  }
+  if (!opts.report) throw new Error('no report file named');
+  return opts;
+}
+
+function goTestRerun(pkgPath, tests, goFlags) {
+  const args = ['test', pkgPath, '-run', `^(${tests.join('|')})$`, '-count=1', '-json', ...goFlags];
+  console.log(`rerun: go ${args.join(' ')}`);
+  const res = spawnSync('go', args, { maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'inherit'] });
+  if (res.error) throw new Error(`cannot run go test: ${res.error.message}`);
+  return res.stdout ?? Buffer.alloc(0);
+}
+
+// printOutput writes a stream's test output in the order go test gave it.
+function printOutput(text) {
+  for (const raw of lines(text)) {
+    try {
+      const ev = JSON.parse(raw);
+      if (ev?.Action === 'output' && typeof ev.Output === 'string') process.stdout.write(ev.Output);
+    } catch {
+      // parseStream counts the malformed line; nothing to print.
+    }
+  }
+}
+
+// retryFailures runs the triage and the reruns; rerun is injected by tests.
+export function retryFailures(reportText, opts, rerun = goTestRerun) {
+  const plan = triage(parseStream(reportText), opts);
+  const result = { flaky: [], quarantined: plan.quarantined, failed: [], blocked: plan.blocked };
+  if (plan.blocked.length > 0) return result;
+  for (const { pkg, tests } of plan.rerun) {
+    const names = tests.map((t) => t.test);
+    const text = rerun(pkg, names, opts.goFlags ?? []);
+    printOutput(text);
+    const stream = parseStream(text);
+    const verdict = judgeRerun(stream, pkg, names);
+    for (const t of tests) {
+      const again = verdict.failed.find((f) => f.test === t.test);
+      if (again) result.failed.push({ ...t, rerun: again.action });
+      else result.flaky.push(t);
+    }
+  }
+  return result;
+}
+
+function summaryMarkdown(label, result) {
+  const rows = [
+    ...result.failed.map((t) => ['failed twice', t]),
+    ...result.flaky.map((t) => ['flaky (passed on the rerun)', t]),
+    ...result.quarantined.map((t) => ['quarantined (not rerun)', t]),
+  ];
+  const lines = [`### ${label}: failed tests`, ''];
+  for (const reason of result.blocked) lines.push(`- not rerun: ${reason}`);
+  if (rows.length > 0) {
+    lines.push('', '| Result | Package | Test |', '| --- | --- | --- |');
+    for (const [what, t] of rows) lines.push(`| ${what} | \`${t.pkg}\` | \`${t.test}\` |`);
+    for (const [, t] of rows) {
+      lines.push('', `<details><summary>${t.test}: first failure, last lines</summary>`, '',
+        '```', t.excerpt.replaceAll('```', "'''"), '```', '', '</details>');
+    }
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+function report(label, result) {
+  for (const reason of result.blocked) console.log(`::error title=${label}::not rerun: ${reason}`);
+  for (const t of result.failed) {
+    console.log(`::error title=${label}: failed twice::${t.pkg} ${t.test} (rerun: ${t.rerun})`);
+  }
+  for (const t of result.flaky) {
+    console.log(`::warning title=${label}: flaky test::${t.pkg} ${t.test} ` +
+      'failed once and passed on the rerun');
+  }
+  for (const t of result.quarantined) {
+    console.log(`::warning title=${label}: quarantined test failed::${t.pkg} ${t.test}`);
+  }
+  const file = process.env.GITHUB_STEP_SUMMARY;
+  if (file) appendFileSync(file, summaryMarkdown(label, result));
+}
+
+function main(argv) {
+  let opts;
+  let reportText;
+  try {
+    opts = parseArgs(argv);
+    reportText = readFileSync(opts.report);
+    opts.quarantine = opts.quarantine
+      ? parseQuarantine(readFileSync(opts.quarantine, 'utf8')) : [];
+  } catch (error) {
+    console.error(`go-test-retry: ${error.message}`);
+    console.error('usage: go-test-retry.mjs <report.json> [--label NAME] ' +
+      '[--quarantine FILE] [--max-tests N] -- <go test flags>');
+    return 2;
+  }
+  let result;
+  try {
+    result = retryFailures(reportText, opts);
+  } catch (error) {
+    console.error(`go-test-retry: ${error.message}`);
+    return 1;
+  }
+  report(opts.label, result);
+  const ok = result.blocked.length === 0 && result.failed.length === 0;
+  console.log(`go-test-retry: ${result.flaky.length} flaky, ${result.quarantined.length} ` +
+    `quarantined, ${result.failed.length} failed twice, ${result.blocked.length} not rerun: ` +
+    `${ok ? 'the step passes' : 'the step fails'}`);
+  return ok ? 0 : 1;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  process.exitCode = main(process.argv.slice(2));
+}
