@@ -20,8 +20,8 @@ test('incident cases preserve observed evidence and policy blocking reason', asy
     .toHaveAttribute('aria-pressed', 'true');
   const card = page.locator('main article');
   await expect(card).toContainText('Dead tuples exceed the observed threshold');
-  await expect(card.getByLabel('Case evidence')).toContainText('confidence: 0.87');
-  await expect(card.getByLabel('Case evidence')).toContainText('public.orders');
+  await expect(card.getByLabel('Issue evidence')).toContainText('confidence: 0.87');
+  await expect(card.getByLabel('Issue evidence')).toContainText('public.orders');
   await expect(card).toContainText('vacuum: Load telemetry unavailable');
   await expect(card).toContainText('Policy: deny');
   expect(errors).toEqual([]);

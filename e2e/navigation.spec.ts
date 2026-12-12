@@ -22,11 +22,12 @@ test.describe('Navigation', () => {
   test('all nav links work (overview, cases, actions, settings)', async ({
     page,
   }) => {
-    // Labels must match Layout.jsx NAV_GROUPS — see sidecar/web/src/components/Layout.jsx
+    // Test ids and page titles come from sidecar/web/src/routes.js; the nav
+    // label of nav-databases is Fleet, its page title is Databases.
     const links = [
-      { tid: 'nav-value', label: 'Value' },
-      { tid: 'nav-cases', label: 'Cases' },
-      { tid: 'nav-actions', label: 'Actions' },
+      { tid: 'nav-inbox', label: 'Inbox' },
+      { tid: 'nav-cases', label: 'Issues' },
+      { tid: 'nav-actions', label: 'Changes' },
       { tid: 'nav-databases', label: 'Databases' },
       { tid: 'nav-settings', label: 'Settings' },
     ];
@@ -76,7 +77,7 @@ test.describe('Navigation', () => {
   // Verifies the database picker header area renders without crashing
   test('database picker is present', async ({ page }) => {
     await page.goto('/');
-    await page.waitForSelector('[data-testid="nav-value"]');
+    await page.waitForSelector('[data-testid="nav-inbox"]');
 
     // The header with h1 always exists inside main.
     // The database picker select only appears when there are

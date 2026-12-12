@@ -71,6 +71,6 @@ test.describe('Dashboard', () => {
 
     await page.getByTestId('overview-tab-top-cases').click();
     await expect(page.getByTestId('top-cases')).toBeVisible();
-    await expect(page.getByTestId('top-cases')).toContainText('Top Cases');
+    await expect(page.getByTestId('top-cases')).toContainText('Top issues');
   });
 });

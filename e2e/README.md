@@ -20,6 +20,7 @@ clean machine with Docker, Go, Node, curl and openssl:
 | Metadata database | `e2e_meta` |
 | Targets (fleet name / database) | `testdb` / `e2e_target1`, `testdb2` / `e2e_target2`, `health_test` / `e2e_target3`, each with `pg_stat_statements` |
 | pg_sage | built from this checkout (dashboard included), metadata fleet mode, API 127.0.0.1:8086, metrics 127.0.0.1:9189 |
+| Test-only settings | collector and analyzer every 5 s, so specs see fresh snapshots and analyzer runs in seconds; `SAGE_RATE_LIMIT=100000`, because one browser signing in for every test exhausts the default 60 API requests a minute per address (the login limiters stay on); `notification_policy.allow_private_targets`, for the walkthrough's local http receiver. |
 | Encryption key | random per run, test-only |
 | Admin | `e2e-admin@pg-sage.local`, created by `cmd/create_admin` with a random password |
 

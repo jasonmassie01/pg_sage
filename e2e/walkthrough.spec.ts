@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { getConsoleErrors } from './helpers';
 import { fixtureTargets } from './fixture-targets';
 import {
@@ -12,6 +12,11 @@ import {
 // mutable suites. Independent tests restore their own changes in finally blocks.
 // Browser/API suites exercise real services; no mocked API responses or outbound providers.
 test.setTimeout(60_000);
+
+async function reloadCases(page: Page) {
+  await page.reload();
+  await expect(page.getByTestId('cases-page')).toBeVisible();
+}
 test.beforeEach(async ({ request }, info) => {
   expect(adminPassword, 'Missing explicit admin setup').not.toBe('');
   if (!info.title.startsWith('AUTH:')) await apiLogin(request);
@@ -36,7 +41,7 @@ test('AUTH: CHECK-02/04/34/86/87 login and logout revoke session', async ({ page
   await post(request, '/auth/logout');
   expect((await request.get(path('/auth/me'))).status()).toBe(401);
   await login(page);
-  await expect(page.getByTestId('value-page')).toBeVisible();
+  await expect(page.getByTestId('inbox-page')).toBeVisible();
   await page.getByTestId('sign-out-button').click();
   await expect(page.getByTestId('login-submit')).toBeVisible();
   await login(page);
@@ -73,7 +78,8 @@ test('CHECK-09/47/48/49/50/51 Value and advanced metrics render without JS error
   async ({ page }) => {
     const errors = getConsoleErrors(page);
     await login(page);
-    await expect(page.getByTestId('value-page')).toBeVisible();
+    // Value is the outcome ledger's summary now; #/value opens the ledger.
+    await open(page, 'value', 'value-page');
     await open(page, 'advanced', 'health-hero');
     await expect(page.getByTestId('stat-databases')).toContainText(String(fixtureTargets.length));
     await expect(page.getByTestId('db-list')).toContainText(target);
@@ -89,15 +95,25 @@ for (const [route, label, source] of [
 ]) {
   test(`CHECK-11/15/41/42/77/78 Cases route ${route} selects ${source}`,
   async ({ page, request }) => {
-    const all = rows((await get(request, '/cases')).cases);
-    const expected = source === 'all' ? all : all.filter(c => c.source_type === source);
     await login(page);
     await open(page, route, 'cases-page');
     await expect(page.getByRole('button', { name: label, exact: true }))
       .toHaveAttribute('aria-pressed', 'true');
-    await expect(page.getByTestId('cases-page').locator('article')).toHaveCount(expected.length);
-    await expect(page.getByTestId('cases-page-description'))
-      .toContainText(`${expected.length} of ${all.length} cases are visible`);
+    // The fixture's analyzer runs every few seconds and can open or close an
+    // issue between two reads, so each try reloads the page next to a fresh
+    // API read until the two agree.
+    let first = true;
+    await expect(async () => {
+      if (!first) await reloadCases(page);
+      first = false;
+      const all = rows((await get(request, '/cases')).cases);
+      const expected = source === 'all' ? all : all.filter(c => c.source_type === source);
+      await expect(page.getByTestId('cases-page').locator('article'))
+        .toHaveCount(expected.length, { timeout: 1000 });
+      await expect(page.getByTestId('cases-page-description'))
+        .toContainText(`${expected.length} of ${all.length} issues are visible`,
+          { timeout: 1000 });
+    }).toPass({ timeout: 30000 });
   });
 }
 
@@ -123,10 +139,17 @@ test('CHECK-12/13/14/65/66/67 case evidence, SQL and finding identity agree',
   await login(page);
   await page.getByTestId('database-picker').selectOption(target);
   await open(page, 'cases', 'cases-page');
-  await page.getByRole('button', { name: 'Findings', exact: true }).click();
-  await expect(page.getByLabel('Case evidence').first()).toBeVisible();
-  await expect(page.getByTestId('cases-page')).toContainText('Migration script');
-  await expect(page.getByTestId('cases-page')).toContainText(String(detail.recommended_sql));
+  await page.getByRole('button', { name: 'Rule checks', exact: true }).click();
+  // The evidence and proposed SQL sit in the card's collapsed technical
+  // details, which name the issue id (casePresentation.js caseID).
+  const issueID = String(findingCase!.case_id ?? findingCase!.id);
+  const card = page.getByTestId('cases-page').locator('article')
+    .filter({ hasText: `Issue ID: ${issueID}` });
+  await expect(card).toHaveCount(1);
+  await card.getByText('Technical evidence and proposed changes', { exact: true }).click();
+  await expect(card.getByLabel('Issue evidence')).toBeVisible();
+  await expect(card).toContainText('Migration script');
+  await expect(card).toContainText(String(detail.recommended_sql));
 });
 
 test('CHECK-16/17/18 suppression changes persisted state and restores it', async ({ request }) => {
@@ -277,7 +300,9 @@ test('CHECK-40/54/55/56/57/92/117 actions tabs and pagination match API',
   await page.getByTestId('actions-tab-pending').click();
   await expect(page.getByTestId('actions-tab-pending')).toBeVisible();
   await page.getByTestId('actions-tab-executed').click();
-  await expect(page.getByTestId('actions-page-description')).toContainText('Actions');
+  await expect(page.getByTestId('actions-tab-executed')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('actions-page-description'))
+    .toContainText('Approval, execution, and a verified improvement are separate steps');
 });
 
 // alerting-06c: the Alert log is folded into the notification log; the old
@@ -350,9 +375,17 @@ test('CHECK-68/69 database picker scopes Cases exactly', async ({ page, request 
   for (const name of [target, secondTarget]) {
     await picker.selectOption(name);
     await open(page, 'cases', 'cases-page');
-    const expected = rows((await get(request, `/cases?database=${name}`)).cases);
-    expect(expected.every(c => c.database_name === name)).toBe(true);
-    await expect(page.getByTestId('cases-page').locator('article')).toHaveCount(expected.length);
+    // A fresh page and API read each try: the fixture's analyzer can change
+    // the count between two reads.
+    let first = true;
+    await expect(async () => {
+      if (!first) await reloadCases(page);
+      first = false;
+      const expected = rows((await get(request, `/cases?database=${name}`)).cases);
+      expect(expected.every(c => c.database_name === name)).toBe(true);
+      await expect(page.getByTestId('cases-page').locator('article'))
+        .toHaveCount(expected.length, { timeout: 1000 });
+    }).toPass({ timeout: 30000 });
   }
 });
 

@@ -40,6 +40,8 @@ keyless_metrics_port=${PG_SAGE_E2E_KEYLESS_METRICS_PORT:-9190}
 workdir=${PG_SAGE_E2E_WORKDIR:-${RUNNER_TEMP:-/tmp}/pg_sage_e2e}
 admin_email=${PG_SAGE_ADMIN_EMAIL:-e2e-admin@pg-sage.local}
 targets=(testdb:e2e_target1 testdb2:e2e_target2 health_test:e2e_target3)
+# API requests per minute per client address for the fixture server.
+suite_rate_limit=100000
 
 die() {
   echo "full-surface-fixture: $*" >&2
@@ -141,6 +143,17 @@ prometheus:
   listen_addr: "127.0.0.1:$metrics"
 llm:
   enabled: false
+# The suite waits seconds, not the default minutes, for collected evidence:
+# a new analyzer run after an emergency stop is resumed, a seeded query or
+# sequence in the latest snapshot, and findings on the fresh targets.
+collector:
+  interval_seconds: 5
+analyzer:
+  interval_seconds: 5
+# The notification walkthrough delivers to a local http receiver on
+# 127.0.0.1, which the default target policy refuses.
+notification_policy:
+  allow_private_targets: true
 YAML
   env SAGE_META_DB= SAGE_ENCRYPTION_KEY= SAGE_DATABASE_URL= "$@" \
     nohup "$workdir/pg_sage_sidecar$(cd "$root/sidecar" && go env GOEXE)" \
@@ -247,8 +260,14 @@ start_fixture() {
   [[ ${GITHUB_ACTIONS:-} == true ]] && echo "::add-mask::$admin_pass"
   start_postgres "$major"
   build_binaries
+  # The suite is one browser on 127.0.0.1 signing in and loading data-heavy
+  # pages for every test; at the default 60 requests a minute per address it
+  # exhausts the API limiter within the first few tests and every later
+  # request is a 429. Raise that one limit, as docker-compose.test.yml does.
+  # The login limiters (per email, and failed logins per address) stay on.
   start_sidecar fixture meta "$api_port" "$metrics_port" \
-    "SAGE_META_DB=$(pg_dsn e2e_meta)" "SAGE_ENCRYPTION_KEY=$(openssl rand -hex 32)"
+    "SAGE_META_DB=$(pg_dsn e2e_meta)" "SAGE_ENCRYPTION_KEY=$(openssl rand -hex 32)" \
+    "SAGE_RATE_LIMIT=$suite_rate_limit"
   create_admin "$(pg_dsn e2e_meta)"
   login
   add_targets

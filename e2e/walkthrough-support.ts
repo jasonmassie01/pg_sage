@@ -50,7 +50,7 @@ export async function apiLogin(r: APIRequestContext, email = adminEmail, passwor
 
 export async function login(page: Page, email = adminEmail, password = adminPassword) {
   await loginForm(page, email, password);
-  await expect(page.getByTestId('nav-value')).toBeVisible();
+  await expect(page.getByTestId('nav-inbox')).toBeVisible();
 }
 
 export async function open(page: Page, route: string, testId: string) {
@@ -189,10 +189,11 @@ export async function notificationLifecycle(page: Page, r: APIRequestContext) {
   }
 }
 
+// Watch only (observation, manual): the add-database form's default autonomy.
 export const databaseInput = () => ({
   name: unique(), host: '127.0.0.1', port: fixturePgPort,
   database_name: fixtureTargets[0].db, username: 'postgres', password: 'postgres',
-  sslmode: 'disable', trust_level: 'observation', execution_mode: 'approval',
+  sslmode: 'disable', trust_level: 'observation', execution_mode: 'manual',
 });
 
 export async function fillDatabase(page: Page, input: ReturnType<typeof databaseInput>) {
@@ -217,6 +218,8 @@ export async function databaseLifecycle(page: Page, r: APIRequestContext) {
     await expect(row).toBeVisible();
     const created = await managed(r, input.name);
     id = created.id;
+    expect(created.trust_level).toBe(input.trust_level);
+    expect(created.execution_mode).toBe(input.execution_mode);
     const connection = await body(await r.post(path(`/databases/managed/${id}/test`), {
       headers: { 'Content-Type': 'application/json' },
     }));
@@ -244,11 +247,15 @@ export async function databaseLifecycle(page: Page, r: APIRequestContext) {
 export function seedQueryWorkload() {
   const fixture = fixtureTargets.find(db => db.name === target);
   if (!fixture) throw new Error('Query workload requires an explicit disposable fixture');
+  // Twice: the collector admits the top statements by total time, pg_sage's
+  // own included (they fill that arm on an idle target), and application
+  // statements with two or more calls by mean time (collection-07). A
+  // single cheap call is ranked out of both.
+  const probe = 'SELECT count(*) FROM generate_series(1,300) AS walkthrough_query_probe(id)';
   const result = execFileSync('docker', ['exec', fixture.container, 'psql', '-U', 'postgres',
-    '-d', fixture.db, '-At', '-c',
-    'SELECT count(*) FROM generate_series(1,300) AS walkthrough_query_probe(id)'],
+    '-d', fixture.db, '-At', '-c', probe, '-c', probe],
   { encoding: 'utf8' });
-  expect(result.trim()).toBe('300');
+  expect(result.trim().split('\n').map(line => line.trim())).toEqual(['300', '300']);
 }
 
 export function seedSequenceWorkload() {
