@@ -105,23 +105,7 @@ func containsAll(have, want []string) bool {
 // updated table: it holds backend_xid, and no snapshot (backend_xmin).
 func idleWriter(t *testing.T, pool *pgxpool.Pool, table string) int {
 	t.Helper()
-	ctx := context.Background()
-	conn, err := pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire: %v", err)
-	}
-	for _, sql := range []string{"BEGIN ISOLATION LEVEL READ COMMITTED",
-		"UPDATE " + table + " SET id = id + 1"} {
-		if _, err := conn.Exec(ctx, sql); err != nil {
-			conn.Release()
-			t.Fatalf("%s: %v", sql, err)
-		}
-	}
-	t.Cleanup(func() {
-		_, _ = conn.Exec(context.Background(), "ROLLBACK")
-		conn.Release()
-	})
-	return int(conn.Conn().PgConn().PID())
+	return startWriter(t, pool, table).pid
 }
 
 // The test holds the exclusive server: on the shared one PostgreSQL 14
@@ -423,15 +407,23 @@ func TestXminHoldersSkipALazyVacuum(t *testing.T) {
 // with a backend_xmin; cleanup cancels it.
 func slowVacuum(t *testing.T, pool *pgxpool.Pool, table string) int {
 	t.Helper()
-	ctx := context.Background()
-	conn, err := pool.Acquire(ctx)
+	conn, err := pool.Acquire(context.Background())
 	if err != nil {
 		t.Fatalf("acquire: %v", err)
 	}
+	t.Cleanup(conn.Release)
+	return vacuumSlowly(t, pool, conn, table)
+}
+
+// vacuumSlowly runs a cost-throttled VACUUM of table on conn and returns
+// its PID once pg_stat_progress_vacuum lists it with a backend_xmin;
+// cleanup cancels the VACUUM and waits for it to end.
+func vacuumSlowly(t *testing.T, pool *pgxpool.Pool, conn *pgxpool.Conn, table string) int {
+	t.Helper()
+	ctx := context.Background()
 	pid := int(conn.Conn().PgConn().PID())
 	for _, sql := range []string{"SET vacuum_cost_delay = '100ms'", "SET vacuum_cost_limit = 1"} {
 		if _, err := conn.Exec(ctx, sql); err != nil {
-			conn.Release()
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
@@ -440,7 +432,6 @@ func slowVacuum(t *testing.T, pool *pgxpool.Pool, table string) int {
 	t.Cleanup(func() {
 		_, _ = pool.Exec(context.Background(), "SELECT pg_cancel_backend($1)", pid)
 		<-done
-		conn.Release()
 	})
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
 		var withXmin bool
