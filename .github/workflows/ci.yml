@@ -9,8 +9,19 @@ on:
   # Nightly: the performance gate at the large scale (5,000 tables).
   schedule:
     - cron: "17 6 * * *"
-  # Manual runs, e.g. the first live-model arm after its secret is set.
+  # Manual runs. By default a manual run is a release rehearsal: besides the
+  # jobs a pull request skips (web-e2e-full, bench-live) it applies what
+  # otherwise first runs on a v* tag, the bench's tag bar and expected
+  # manifest and the image scan, so a branch is proven before it is tagged:
+  #   gh workflow run ci.yml --ref <branch>
+  # Turn release_rehearsal off for a plain manual run, e.g. the first
+  # live-model arm after its secret is set.
   workflow_dispatch:
+    inputs:
+      release_rehearsal:
+        description: Apply the tag-only release gates (bench tag bar, image scan)
+        type: boolean
+        default: true
 
 # ci-01: the token is read-only unless a job asks for more. Jobs that pull
 # the CI images from ghcr.io add packages: read; jobs that publish keep
@@ -570,10 +581,13 @@ jobs:
           # families that skips left short and fails on one still short
           # (benches-06). The other majors run one pass. 17 is a number, not
           # '17': the shard budget contract reads quoted literals as counts.
-          SAGE_BENCH_MIN_RUNS_PER_FAMILY: ${{ matrix.pg == 17 && startsWith(github.ref, 'refs/tags/v') && '10' || '' }}
-          # On tags a scenario skip the manifest does not allow fails the
-          # shard (benches-06), so every family is measured on every major.
-          SAGE_BENCH_EXPECTED: ${{ startsWith(github.ref, 'refs/tags/v') && 'testdata/ci-expected.json' || '' }}
+          # A release rehearsal (a manual run, see workflow_dispatch) meets
+          # the same bar, so a short family shows before the tag exists.
+          SAGE_BENCH_MIN_RUNS_PER_FAMILY: ${{ matrix.pg == 17 && (startsWith(github.ref, 'refs/tags/v') || inputs.release_rehearsal) && '10' || '' }}
+          # On tags and rehearsals a scenario skip the manifest does not
+          # allow fails the shard (benches-06), so every family is measured
+          # on every major.
+          SAGE_BENCH_EXPECTED: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.release_rehearsal) && 'testdata/ci-expected.json' || '' }}
         shell: bash
         run: |
           status=0
@@ -1027,16 +1041,21 @@ jobs:
 
       - name: Build the image to scan
         if: >-
-          github.event_name == 'push' &&
-          (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
+          (github.event_name == 'push' &&
+          (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))) ||
+          github.event_name == 'schedule' || inputs.release_rehearsal
         run: docker build -t pg_sage:scan sidecar/
 
       # Pinned to the v0.36.0 commit, not a tag: Trivy's release tags were
       # moved in the March 2026 compromise (GHSA-69fq-xp46-6x23).
+      # Nightly and on a release rehearsal too: a CVE published against the
+      # base image since the last master push then shows before the tag
+      # (v2.6.0 met seven of them on release day).
       - name: Trivy (fixable HIGH/CRITICAL in the image)
         if: >-
-          github.event_name == 'push' &&
-          (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
+          (github.event_name == 'push' &&
+          (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))) ||
+          github.event_name == 'schedule' || inputs.release_rehearsal
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: pg_sage:scan
