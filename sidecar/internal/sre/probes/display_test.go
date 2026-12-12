@@ -155,7 +155,9 @@ func TestDisplaySQL_DiscardsTheTransactionsSnapshotFirst(t *testing.T) {
 		_, body, _ := strings.Cut(spec.Variants[0].SQL, "\n")
 		body = strings.ReplaceAll(body, "LIMIT $1", fmt.Sprintf("LIMIT %d", spec.MaxRows))
 		at := strings.Index(got, body)
-		if strings.Count(got, discard) != 1 || at < 0 ||
+		// A probe may clear the snapshot inside its own SQL (the lock probes
+		// do, between their lock and activity reads): the wrapper adds one.
+		if strings.Count(got, discard) != 1+strings.Count(body, discard) || at < 0 ||
 			strings.Index(got, discard) > at || !strings.Contains(got[:at], "LATERAL") {
 			t.Errorf("%s display SQL does not run %s once, then its probe through "+
 				"LATERAL:\n%s", id, discard, got)
