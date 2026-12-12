@@ -58,6 +58,10 @@ const ddlDecisionLedgerColumns = `
             ADD COLUMN IF NOT EXISTS last_seen_at timestamptz;
     END IF;`
 
+// ddlDecisionLedgerIndexLoop builds each index, first dropping an INVALID
+// one no build is working on. Released steps embed it and the migration
+// ledger pins their checksums, so it never changes: the runner adds what
+// its build check needs (withFreshBuildChecks).
 const ddlDecisionLedgerIndexLoop = `
     FOR spec IN SELECT * FROM (VALUES %s) AS v(name, tbl, definition) LOOP
         CONTINUE WHEN to_regclass('sage.' || spec.tbl) IS NULL;
@@ -72,6 +76,32 @@ const ddlDecisionLedgerIndexLoop = `
             EXECUTE format('CREATE ' || spec.definition, spec.name);
         END IF;
     END LOOP;`
+
+// loopBuildCheck opens the loop's check for a build in progress, as every
+// released step built with the loop has it.
+const loopBuildCheck = `
+        IF EXISTS (SELECT 1 FROM pg_index i
+                    WHERE i.indexrelid = to_regclass('sage.' || spec.name)
+                      AND NOT i.indisvalid
+                      AND NOT EXISTS (SELECT 1 FROM pg_stat_progress_create_index p`
+
+// withFreshBuildChecks is sql as runCheckedStep runs it (race-3): each
+// build check of the loop reads the builds running at that check. A step
+// runs in one transaction, and PostgreSQL reads every session's activity,
+// pg_stat_progress_create_index included, at the transaction's first such
+// read and keeps it until the transaction ends, so every check after the
+// step's first INVALID index saw the builds of that first check: a build
+// started since was missed and its index dropped under it (the drop and
+// the build deadlock: the boot fails or the build is killed), and a build
+// ended since was still seen and its INVALID index kept.
+// pg_stat_clear_snapshot() (EXECUTE granted to PUBLIC) discards that
+// activity before each check, which then reads the activity after the
+// catalog (its statement snapshot): an INVALID index whose build still
+// runs is seen building. The released SQL, which the ledger pins, is kept.
+func withFreshBuildChecks(sql string) string {
+	return strings.ReplaceAll(sql, loopBuildCheck,
+		"\n        PERFORM pg_catalog.pg_stat_clear_snapshot();"+loopBuildCheck)
+}
 
 // ddlDecisionLedger is the ledger migration: columns, then indexes.
 func ddlDecisionLedger() string {
