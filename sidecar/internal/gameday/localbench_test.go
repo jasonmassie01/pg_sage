@@ -264,7 +264,14 @@ func TestBenchRegistry(t *testing.T) {
 			t.Errorf("%q registered", db)
 		}
 	}
-	reg.Remove("orders")
+	// A replaced database's old bench stops after the new one registered.
+	replacement := newLocalBench(t, &fakeProvider{}, &fakeFaults{}, &fakeBenchLedger{})
+	reg.Register("orders", replacement)
+	reg.Remove("orders", b)
+	if got, ok := reg.Lookup("orders"); !ok || got != replacement {
+		t.Fatal("removing the replaced bench unbound its replacement")
+	}
+	reg.Remove("orders", replacement)
 	if _, ok := reg.Lookup("orders"); ok {
 		t.Fatal("orders still registered after Remove")
 	}
