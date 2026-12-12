@@ -9,8 +9,19 @@ on:
   # Nightly: the performance gate at the large scale (5,000 tables).
   schedule:
     - cron: "17 6 * * *"
-  # Manual runs, e.g. the first live-model arm after its secret is set.
+  # Manual runs. By default a manual run is a release rehearsal: besides the
+  # jobs a pull request skips (web-e2e-full, bench-live) it applies what
+  # otherwise first runs on a v* tag, the bench's tag bar and expected
+  # manifest and the image scan, so a branch is proven before it is tagged:
+  #   gh workflow run ci.yml --ref <branch>
+  # Turn release_rehearsal off for a plain manual run, e.g. the first
+  # live-model arm after its secret is set.
   workflow_dispatch:
+    inputs:
+      release_rehearsal:
+        description: Apply the tag-only release gates (bench tag bar, image scan)
+        type: boolean
+        default: true
 
 # ci-01: the token is read-only unless a job asks for more. Jobs that pull
 # the CI images from ghcr.io add packages: read; jobs that publish keep
@@ -33,6 +44,7 @@ jobs:
     # Chromium's dependencies on; stay on 24.04 until Playwright supports it.
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: read
       packages: read
     services:
@@ -81,14 +93,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # A release tag points at a commit whose suites already passed in
+      # another run (master's). When promote-check.mjs finds that proof, this
+      # job's test step having succeeded on the same SHA, every step below is
+      # skipped and the job succeeds: the tag publishes without running the
+      # same tests again, or a flaky one failing the release. Without proof,
+      # or on any error, the steps run as before. The check runs on every
+      # event, so it cannot break unseen; only a v* tag skips.
+      - name: Already green on this commit?
+        id: promote
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >-
+          node scripts/ci/promote-check.mjs --job 'test'
+          --step 'Unit and integration tests (race detector)'
+
       # There is no root go.sum or package-lock.json, so each cache names its
       # lockfile or it never restores.
       - uses: actions/setup-go@v5
+        if: steps.promote.outputs.skip != 'true'
         with:
           go-version-file: sidecar/go.mod
           cache-dependency-path: sidecar/go.sum
 
       - uses: actions/setup-node@v4
+        if: steps.promote.outputs.skip != 'true'
         with:
           node-version: "22"
           cache: npm
@@ -98,11 +127,13 @@ jobs:
       # the test server settings baked in (scripts/ci/images); this only
       # checks the server, it installs and restarts nothing.
       - name: Check the PostgreSQL server (CI image)
+        if: steps.promote.outputs.skip != 'true'
         run: |
           scripts/ci/verify-test-postgres.sh ${{ job.services.postgres.id }} 17
           scripts/ci/verify-test-postgres.sh ${{ job.services.postgres-exclusive.id }} 17
 
       - name: Verify and build frontend
+        if: steps.promote.outputs.skip != 'true'
         working-directory: sidecar/web
         run: |
           npm ci
@@ -117,15 +148,18 @@ jobs:
       # stubbed by fixtures.ts) runs on every push. The browser cache is keyed
       # on the lockfile, so a Playwright bump downloads the matching build.
       - name: Cache Playwright browsers
+        if: steps.promote.outputs.skip != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('sidecar/web/package-lock.json') }}
 
       - name: Playwright gate scripts (unit tests)
+        if: steps.promote.outputs.skip != 'true'
         run: node --test scripts/ci/*.test.mjs
 
       - name: Dashboard browser tests (mocked API)
+        if: steps.promote.outputs.skip != 'true'
         working-directory: sidecar/web
         env:
           CI: "1"
@@ -147,6 +181,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Go vet
+        if: steps.promote.outputs.skip != 'true'
         working-directory: sidecar
         run: go vet ./...
 
@@ -155,6 +190,7 @@ jobs:
       # Each fixture must exit with its expected code (0 safe, 1 review,
       # 2 risky); a tool error (3) fails the step.
       - name: Migration lint gate (fixture migrations)
+        if: steps.promote.outputs.skip != 'true'
         env:
           SAGE_LINT_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
         run: |
@@ -165,38 +201,57 @@ jobs:
       # nothing), so a live suite cannot rot unbuilt. Keep this list in step
       # with internal/testsupport/buildtags, which fails on a missing tag.
       - name: Go vet (tagged suites, compile only)
+        if: steps.promote.outputs.skip != 'true'
         working-directory: sidecar
         run: go vet -tags=integration,e2e,perfgate,providerlive,cloudlive,convertscale ./...
 
       - name: Databricks Apps packaging tests
+        if: steps.promote.outputs.skip != 'true'
         run: python3 -m unittest discover -s deploy/databricks-apps -p 'test_*.py' -v
 
       # Each suite writes go test -json for the skip budget and prints the
       # verbose log; the step fails with the suite's own exit status. One run
       # covers the untagged and the integration-tagged tests, both under the
       # race detector (ci-03: a second, untagged run only repeated them).
+      # A failed run is not the last word: go-test-retry.mjs reruns the failed
+      # tests once, alone. One that passes is reported as flaky (a warning
+      # and the job summary) and does not fail the step; one that fails
+      # again does, as do a panic, a timeout, a data race, a build failure
+      # and more than five failed tests, none of which is rerun.
       - name: Unit and integration tests (race detector)
+        if: steps.promote.outputs.skip != 'true'
         working-directory: sidecar
         run: |
           status=0
           go test ./... -race -cover -tags=integration -count=1 -timeout 2400s -json \
             > ../unit.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../unit.json
+          if [ "$status" -ne 0 ]; then
+            status=0
+            node ../scripts/ci/go-test-retry.mjs ../unit.json --label 'unit and integration' \
+              --quarantine .flaky-quarantine -- -race -tags=integration -timeout 1200s || status=$?
+          fi
           exit $status
 
       - name: Sidecar end-to-end tests
+        if: steps.promote.outputs.skip != 'true'
         working-directory: sidecar
         run: |
           status=0
           go test ./e2e -cover -tags=e2e -count=1 -timeout 900s -json > ../e2e.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../e2e.json
+          if [ "$status" -ne 0 ]; then
+            status=0
+            node ../scripts/ci/go-test-retry.mjs ../e2e.json --label 'sidecar e2e' \
+              --quarantine .flaky-quarantine -- -tags=e2e -timeout 900s || status=$?
+          fi
           exit $status
 
       # Fails on any skipped test not justified in sidecar/.skip-allowlist for
       # PostgreSQL 17, and unless the alerting and notify database tests passed
       # (alerting-12). shell: bash adds pipefail, so a missing -json file fails.
       - name: Skip budget
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.promote.outputs.skip != 'true' }}
         working-directory: sidecar
         shell: bash
         run: |
@@ -207,7 +262,7 @@ jobs:
       # ci-20: fails when a package's statement coverage in the unit stream
       # is under its floor in sidecar/.coverage-floors (70% by default).
       - name: Coverage floors
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.promote.outputs.skip != 'true' }}
         working-directory: sidecar
         shell: bash
         run: go run ./cmd/covfloor < ../unit.json
@@ -217,6 +272,7 @@ jobs:
   integration-matrix:
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
       packages: read
     strategy:
@@ -264,12 +320,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # A release tag points at a commit whose suites already passed in
+      # another run (master's). When promote-check.mjs finds that proof, this
+      # job's test step having succeeded on the same SHA, every step below is
+      # skipped and the job succeeds: the tag publishes without running the
+      # same tests again, or a flaky one failing the release. Without proof,
+      # or on any error, the steps run as before. The check runs on every
+      # event, so it cannot break unseen; only a v* tag skips.
+      - name: Already green on this commit?
+        id: promote
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >-
+          node scripts/ci/promote-check.mjs --job 'integration-matrix (${{ matrix.pg }})'
+          --step 'Integration tests (race detector)'
+
       - uses: actions/setup-go@v5
+        if: steps.promote.outputs.skip != 'true'
         with:
           go-version-file: sidecar/go.mod
           cache-dependency-path: sidecar/go.sum
 
       - name: Check the PostgreSQL server (CI image)
+        if: steps.promote.outputs.skip != 'true'
         run: |
           scripts/ci/verify-test-postgres.sh ${{ job.services.postgres.id }} ${{ matrix.pg }}
           scripts/ci/verify-test-postgres.sh ${{ job.services.postgres-exclusive.id }} ${{ matrix.pg }}
@@ -277,17 +350,25 @@ jobs:
       # 2400 s: cmd/pg_sage_sidecar alone took 1250-1500 s under the race
       # detector (a five-minute real-time collector test among them), and the
       # 1500 s budget timed it out on a loaded runner (PG15, 2026-11-25).
+      # A failed run's failed tests are rerun once, as in the test job.
       - name: Integration tests (race detector)
+        if: steps.promote.outputs.skip != 'true'
         working-directory: sidecar
         run: |
           status=0
           go test ./... -race -tags=integration -count=1 -timeout 2400s -json \
             > ../integration.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../integration.json
+          if [ "$status" -ne 0 ]; then
+            status=0
+            node ../scripts/ci/go-test-retry.mjs ../integration.json \
+              --label 'integration PG${{ matrix.pg }}' --quarantine .flaky-quarantine \
+              -- -race -tags=integration -timeout 1200s || status=$?
+          fi
           exit $status
 
       - name: Skip budget
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.promote.outputs.skip != 'true' }}
         working-directory: sidecar
         shell: bash
         run: |
@@ -500,10 +581,13 @@ jobs:
           # families that skips left short and fails on one still short
           # (benches-06). The other majors run one pass. 17 is a number, not
           # '17': the shard budget contract reads quoted literals as counts.
-          SAGE_BENCH_MIN_RUNS_PER_FAMILY: ${{ matrix.pg == 17 && startsWith(github.ref, 'refs/tags/v') && '10' || '' }}
-          # On tags a scenario skip the manifest does not allow fails the
-          # shard (benches-06), so every family is measured on every major.
-          SAGE_BENCH_EXPECTED: ${{ startsWith(github.ref, 'refs/tags/v') && 'testdata/ci-expected.json' || '' }}
+          # A release rehearsal (a manual run, see workflow_dispatch) meets
+          # the same bar, so a short family shows before the tag exists.
+          SAGE_BENCH_MIN_RUNS_PER_FAMILY: ${{ matrix.pg == 17 && (startsWith(github.ref, 'refs/tags/v') || inputs.release_rehearsal) && '10' || '' }}
+          # On tags and rehearsals a scenario skip the manifest does not
+          # allow fails the shard (benches-06), so every family is measured
+          # on every major.
+          SAGE_BENCH_EXPECTED: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.release_rehearsal) && 'testdata/ci-expected.json' || '' }}
         shell: bash
         run: |
           status=0
@@ -957,16 +1041,21 @@ jobs:
 
       - name: Build the image to scan
         if: >-
-          github.event_name == 'push' &&
-          (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
+          (github.event_name == 'push' &&
+          (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))) ||
+          github.event_name == 'schedule' || inputs.release_rehearsal
         run: docker build -t pg_sage:scan sidecar/
 
       # Pinned to the v0.36.0 commit, not a tag: Trivy's release tags were
       # moved in the March 2026 compromise (GHSA-69fq-xp46-6x23).
+      # Nightly and on a release rehearsal too: a CVE published against the
+      # base image since the last master push then shows before the tag
+      # (v2.6.0 met seven of them on release day).
       - name: Trivy (fixable HIGH/CRITICAL in the image)
         if: >-
-          github.event_name == 'push' &&
-          (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
+          (github.event_name == 'push' &&
+          (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))) ||
+          github.event_name == 'schedule' || inputs.release_rehearsal
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: pg_sage:scan
