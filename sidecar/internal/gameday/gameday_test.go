@@ -437,7 +437,15 @@ func TestRegistryResolvesRunnersByDatabase(t *testing.T) {
 	if _, ok := reg.Lookup("nil-runner"); ok {
 		t.Fatal("a nil runner was registered")
 	}
-	reg.Remove(f.database)
+	// A replaced database's old runner stops after the new one registered:
+	// removing the old one leaves the new one bound.
+	replacement := f.runner()
+	reg.Register(f.database, replacement)
+	reg.Remove(f.database, r)
+	if got, ok := reg.Lookup(f.database); !ok || got != replacement {
+		t.Fatalf("after removing the replaced runner: lookup = %v %v", got, ok)
+	}
+	reg.Remove(f.database, replacement)
 	if _, ok := reg.Lookup(f.database); ok {
 		t.Fatal("removed runner still resolves")
 	}

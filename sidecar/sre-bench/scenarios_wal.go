@@ -2,6 +2,7 @@ package srebench
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -113,6 +114,70 @@ func surgeMiB(minMiB int, avg float64) (int, error) {
 	return mb, nil
 }
 
+// walBaselineWindow is how long a rebased cluster's WAL statistics run
+// before a surge. The surge counts in the fresh average it is compared
+// with; after 45 s of background at up to quietWALRate a minimum surge is
+// still over 3 times that average (surge_rebase_test.go), after 10 s it
+// is not.
+const walBaselineWindow = 45 * time.Second
+
+// sizeSurge sizes a surge from the cluster's WAL average. On a young
+// cluster (a CI service started for the bench) the bench's own earlier
+// surges dominate that average, and each surge, sized at surgeMargin times
+// it, raises it further, until a surge needs more than maxSurgeMiB. Then
+// the WAL statistics are rebased and the surge is sized from a quiet
+// window. Without the privilege to reset them the surge stays unsupported.
+func sizeSurge(ctx context.Context, e *Env, minMiB int, window time.Duration) (int, error) {
+	avg, err := walAverage(ctx, e)
+	if err != nil {
+		return 0, err
+	}
+	mb, err := surgeMiB(minMiB, avg)
+	var over *Unsupported
+	if !errors.As(err, &over) {
+		return mb, err
+	}
+	if err := rebaseWAL(ctx, e, window); err != nil {
+		var contaminated *Contaminated
+		if errors.As(err, &contaminated) || ctx.Err() != nil {
+			return 0, err
+		}
+		return 0, &Unsupported{Reason: over.Reason + "; " + err.Error()}
+	}
+	if avg, err = walAverage(ctx, e); err != nil {
+		return 0, err
+	}
+	return surgeMiB(minMiB, avg)
+}
+
+// rebaseWAL resets the cluster's WAL statistics, the investigator's
+// long-run baseline, and requires the window after it to be quiet, both
+// in WAL written (LSN) and in WAL counted: a session flushes its counters
+// after its transaction, so WAL written before the reset can be counted
+// after it. The reset is cluster-wide: the caller holds the cluster lock,
+// which every WAL and checkpoint program takes.
+func rebaseWAL(ctx context.Context, e *Env, window time.Duration) error {
+	if _, err := e.Pool.Exec(ctx, "SELECT pg_stat_reset_shared('wal')"); err != nil {
+		return fmt.Errorf("reset the cluster's WAL statistics: %w", err)
+	}
+	bytes, elapsed, err := measureWAL(ctx, e, window)
+	if err != nil {
+		return err
+	}
+	if err := quietWindow(bytes, elapsed); err != nil {
+		return err
+	}
+	avg, err := walAverage(ctx, e)
+	if err != nil {
+		return err
+	}
+	if avg >= quietWALRate {
+		return &Contaminated{Reason: fmt.Sprintf("the WAL statistics counted %.0f "+
+			"bytes/s since the reset", avg)}
+	}
+	return nil
+}
+
 // walAverage is the cluster's WAL rate since the statistics reset, the
 // average the investigator compares a surge with.
 func walAverage(ctx context.Context, e *Env) (float64, error) {
@@ -133,11 +198,8 @@ func surgeProgram(minMiB int) program {
 	var start string
 	mb := minMiB
 	p := walProgram(func(ctx context.Context, e *Env) error {
-		avg, err := walAverage(ctx, e)
-		if err != nil {
-			return err
-		}
-		mb, err = surgeMiB(minMiB, avg)
+		var err error
+		mb, err = sizeSurge(ctx, e, minMiB, walBaselineWindow)
 		return err
 	}, func(ctx context.Context, e *Env) error {
 		if err := e.Pool.QueryRow(ctx, "SELECT pg_current_wal_lsn()::text").

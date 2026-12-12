@@ -104,18 +104,35 @@ func TestSweepInterval_FallsBackToTheDefault(t *testing.T) {
 
 // fakeClock hands out one channel per wait and records the waits.
 type fakeClock struct {
-	mu    sync.Mutex
-	waits []time.Duration
-	ticks chan time.Time
+	mu     sync.Mutex
+	waits  []time.Duration
+	ticks  chan time.Time
+	called chan struct{} // one signal per wait, once it is recorded
 }
 
-func newFakeClock() *fakeClock { return &fakeClock{ticks: make(chan time.Time)} }
+func newFakeClock() *fakeClock {
+	return &fakeClock{ticks: make(chan time.Time), called: make(chan struct{}, 64)}
+}
 
 func (c *fakeClock) after(d time.Duration) <-chan time.Time {
 	c.mu.Lock()
 	c.waits = append(c.waits, d)
 	c.mu.Unlock()
+	select {
+	case c.called <- struct{}{}:
+	default:
+	}
 	return c.ticks
+}
+
+// awaitWait blocks until the loop has started its next wait.
+func (c *fakeClock) awaitWait(t *testing.T) {
+	t.Helper()
+	select {
+	case <-c.called:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sweep loop did not start a wait")
+	}
 }
 
 func (c *fakeClock) waited() []time.Duration {
@@ -211,6 +228,9 @@ func TestRunSweeps_SweepsAtOnceThenEveryInterval(t *testing.T) {
 	if _, ran := pub.last(); ran {
 		t.Fatal("a sweep without a pool reported a run")
 	}
+	// The loop reads the interval for its first wait after publishing; a
+	// change made before that wait started would be read by it.
+	clock.awaitWait(t)
 	mu.Lock()
 	interval = 45 * time.Second
 	mu.Unlock()

@@ -6,11 +6,19 @@ import { Page } from '@playwright/test';
  */
 export function isExpectedError(message: string, url = ''): boolean {
   if (!URL.canParse(url)) return false;
-  const path = new URL(url).pathname;
+  const { pathname: path, search } = new URL(url);
   const status = message.match(
     /^Failed to load resource: (?:the server responded with a status of )?(\d{3})(?:\s|\(|$)/,
   )?.[1];
   if (path === '/favicon.ico' && status === '404') return true;
+  // The home digest card reads the latest briefing; until one is written
+  // (never, with the fixture's LLM off) the API answers 404 "no briefing
+  // yet" with its reason, and the card shows that reason (DigestCard.jsx).
+  if (path === '/api/v1/briefings/latest' && status === '404') return true;
+  // Settings > Trust & Safety reads the global-scope standing policy. A
+  // metadata fleet keeps one per database only, so the unscoped read is 404
+  // and the page says so (StandingPolicy.jsx); a scoped 404 stays a failure.
+  if (path === '/api/v1/policy' && search === '' && status === '404') return true;
   return /^\/api\/v1\/auth\/(me|login)$/.test(path) && status === '401';
 }
 

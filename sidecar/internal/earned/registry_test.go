@@ -24,7 +24,7 @@ func TestRegistryRegistersLooksUpAndRemoves(t *testing.T) {
 	if !ok || e.Service != svc {
 		t.Fatalf("lookup = %+v %v", e, ok)
 	}
-	r.Remove("orders")
+	r.Remove("orders", RegistryEntry{Service: svc})
 	if _, ok := r.Lookup("orders"); ok {
 		t.Fatal("removed database still resolves")
 	}
@@ -33,6 +33,28 @@ func TestRegistryRegistersLooksUpAndRemoves(t *testing.T) {
 	}
 	if NewRegistry(false).Enforced() {
 		t.Fatal("enforcement flag lost")
+	}
+}
+
+// v2.6.0 web-e2e-full: editing a managed database's connection replaces
+// its runtime. The new runtime registers before the old one stops, under
+// the same name and often the same shared ledger; the old runtime's Remove
+// unbound the new entry, so GET /api/v1/trust?database= answered 404.
+func TestRegistryRemoveKeepsAReplacement(t *testing.T) {
+	r := NewRegistry(true)
+	svc := &Service{}
+	old := RegistryEntry{Service: svc, Limiter: &Limiter{}}
+	replacement := RegistryEntry{Service: svc, Limiter: &Limiter{}}
+	r.Register("orders", old)
+	r.Register("orders", replacement)
+	r.Remove("orders", old)
+	if e, ok := r.Lookup("orders"); !ok || e != replacement {
+		t.Fatalf("after the old runtime stopped: lookup = %+v %v, want the replacement", e, ok)
+	}
+	r.Remove("missing", old)
+	r.Remove("orders", replacement)
+	if _, ok := r.Lookup("orders"); ok {
+		t.Fatal("the replacement still resolves after its own Remove")
 	}
 }
 

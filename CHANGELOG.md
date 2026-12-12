@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## v2.6.0 (2026-12-11) -- Safety fixes, plans, Sage Review and the Inbox
+## v2.6.0 (2026-12-12) -- Safety fixes, plans, Sage Review and the Inbox
 
 pg_sage is an agentic DBA for PostgreSQL. This release closes safety gaps (a pinned search_path,
 partitioned-table vacuums, index verification, emergency stop, sign-in sessions and cross-origin
@@ -303,6 +303,9 @@ defaults change, dashboard pages are renamed, and some configs that loaded befor
   and GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052
   (net/http, HTTP/2, IDNA, mime/multipart, encoding/json); govulncheck reported all of them as
   reachable from pg_sage's code.
+- The container image installs Alpine 3.24's security updates when it is built: busybox
+  1.37.0-r32 (CVE-2026-140044) and OpenSSL 3.5.10 (CVE-2026-107494, CVE-2026-124709), which
+  the newest 3.24 base image did not yet include.
 
 ### Added
 
@@ -917,6 +920,12 @@ defaults change, dashboard pages are renamed, and some configs that loaded befor
   only linked verifications (earned-09).
 - Bench runs on one target run one at a time (benches-01), and abandoned runs are reaped
   (benches-03).
+- PGIncidentBench no longer skips its write-surge scenarios on a young cluster. When the bench's
+  own earlier surges raise the cluster's WAL average so far that a surge would need more than
+  512 MiB, it resets the WAL statistics and sizes the surge after a 45 s quiet baseline.
+- Editing a managed database's connection no longer drops its trust ledger and game-day runner
+  until a restart: the old runtime, stopping after its replacement registered, unregistered the
+  replacement. `/api/v1/trust?database=` answered 404 and model roots fell back to advisory.
 
 #### Tests
 

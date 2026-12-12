@@ -284,11 +284,14 @@ func (r *BenchRegistry) Register(database string, b *LocalBench) {
 	r.benches[database] = b
 }
 
-// Remove unbinds a database.
-func (r *BenchRegistry) Remove(database string) {
+// Remove unbinds a database while b is still its bench: a replaced
+// database's old runtime must not unbind its replacement's.
+func (r *BenchRegistry) Remove(database string, b *LocalBench) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.benches, database)
+	if r.benches[database] == b {
+		delete(r.benches, database)
+	}
 }
 
 // Lookup resolves a database's local bench.

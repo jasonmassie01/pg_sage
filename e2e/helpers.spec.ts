@@ -11,6 +11,17 @@ test('error filtering keeps API failures and narrowly permits expected responses
   expect(isExpectedError('favicon.ico parser crashed', base + '/assets/main.js')).toBe(false);
   expect(isExpectedError('Failed to load resource: 500', base + '/favicon.ico')).toBe(false);
   expect(isExpectedError('401')).toBe(false);
+  // Only the latest briefing's "no briefing yet" 404 is expected.
+  expect(isExpectedError('Failed to load resource: 404',
+    base + '/api/v1/briefings/latest?database=all')).toBe(true);
+  // Only the unscoped (global) standing policy read may be 404.
+  expect(isExpectedError('Failed to load resource: 404', base + '/api/v1/policy')).toBe(true);
+  for (const [status, route] of [['500', '/api/v1/briefings/latest'],
+    ['404', '/api/v1/briefings'], ['404', '/api/v1/briefings/latest/x'],
+    ['404', '/api/v1/policy?database_id=1'], ['500', '/api/v1/policy'],
+    ['404', '/api/v1/policy/history']]) {
+    expect(isExpectedError(`Failed to load resource: ${status}`, base + route)).toBe(false);
+  }
 });
 
 test('error filtering preserves malformed locations and unrelated status digits', () => {

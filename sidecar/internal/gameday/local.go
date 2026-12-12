@@ -164,11 +164,14 @@ func (r *Registry) Register(database string, runner *Runner) {
 	r.runners[database] = runner
 }
 
-// Remove unbinds a database.
-func (r *Registry) Remove(database string) {
+// Remove unbinds a database while runner is still its runner: a replaced
+// database's old runtime must not unbind its replacement's.
+func (r *Registry) Remove(database string, runner *Runner) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.runners, database)
+	if r.runners[database] == runner {
+		delete(r.runners, database)
+	}
 }
 
 // Lookup resolves a database's runner.

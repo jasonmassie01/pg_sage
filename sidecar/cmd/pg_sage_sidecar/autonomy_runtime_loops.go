@@ -73,8 +73,7 @@ func (rt *databaseRuntime) startAutonomyLoops() {
 	rt.startGameDays(entry.Service, settings)
 	rt.start(func() {
 		<-rt.ctx.Done()
-		ledgers.registry.Remove(name)
-		ledgers.gameDays.Remove(name)
+		ledgers.registry.Remove(name, entry)
 	})
 	rt.note("earned_autonomy")
 }
@@ -141,10 +140,12 @@ func (rt *databaseRuntime) startGameDays(svc *earned.Service, s config.SREAutono
 			Snapshots: rt.tableSnapshots()},
 			provider, srebench.GameDayFaults{}, svc, store)
 		if err == nil {
-			processAutonomy().gameDays.Register(rt.spec.Name, runner)
+			games := processAutonomy().gameDays
+			games.Register(rt.spec.Name, runner)
 			delay := gameDayStartDelay(rt.spec.Name, gameDayCheckInterval)
 			rt.start(func() {
 				everyAfter(rt.ctx, delay, gameDayCheckInterval, gameDayTick(runner))
+				games.Remove(rt.spec.Name, runner)
 			})
 		}
 	}

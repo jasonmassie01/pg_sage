@@ -18,9 +18,13 @@ test('admin reset forces the viewer to the change form', async ({ page, browser 
   expect(created.status()).toBe(201);
 
   await page.goto('/#/users');
-  page.once('dialog', dialog => dialog.accept());
   const row = page.locator('tr', { hasText: email });
   await row.getByTestId('user-reset-password-button').click();
+  // The reset asks first in the page's own confirm dialog (dashboard-10b);
+  // the page keeps its other, closed confirm dialogs mounted.
+  const confirm = page.getByRole('dialog', { name: `Reset password of ${email}` });
+  await expect(confirm).toBeVisible();
+  await confirm.getByTestId('confirm-dialog-confirm').click();
   const temp = (await page.getByTestId('temp-password-value').innerText()).trim();
   expect(temp).toHaveLength(32);
 

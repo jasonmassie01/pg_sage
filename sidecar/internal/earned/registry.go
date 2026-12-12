@@ -41,11 +41,16 @@ func (r *Registry) Register(database string, e RegistryEntry) {
 	r.entries[database] = e
 }
 
-// Remove unbinds a database (it left the fleet).
-func (r *Registry) Remove(database string) {
+// Remove unbinds a database that left the fleet, while e is still its
+// entry. A replaced database (an edited connection) registers its new
+// runtime before the old one stops, under the same name; the old one's
+// Remove must not unbind the new entry.
+func (r *Registry) Remove(database string, e RegistryEntry) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.entries, database)
+	if cur, ok := r.entries[database]; ok && cur == e {
+		delete(r.entries, database)
+	}
 }
 
 // Lookup resolves a database.

@@ -23,11 +23,15 @@ test.describe.serial('Live events', () => {
     const queueID = seedAction('events');
     await page.goto('/#/');
 
+    // The one nav badge is the Inbox's (ux-01b): everything waiting on a
+    // person, a pending change approval among it, refreshed on action events.
     const setup = await page.evaluate(async (queueID) => {
-      const countRes = await fetch('/api/v1/actions/pending/count', {
+      const countRes = await fetch('/api/v1/inbox/count', {
         credentials: 'include',
       });
-      const beforeCount = (await countRes.json()).count || 0;
+      const inbox = await countRes.json();
+      const beforeCount = inbox.lower_bound ? -1 : inbox.total || 0;
+      const approvals = inbox.counts_by_kind?.change_approval || 0;
       const pendingRes = await fetch('/api/v1/actions/pending', {
         credentials: 'include',
       });
@@ -35,14 +39,14 @@ test.describe.serial('Live events', () => {
       const target = pending.find((a) =>
         a.database_name === 'testdb' && a.id === queueID
       );
-      return { beforeCount, target };
+      return { beforeCount, approvals, target };
     }, queueID);
 
     expect(setup.target, 'seeded event action must be returned').toBeTruthy();
+    expect(setup.approvals, 'the seeded action waits in the Inbox').toBeGreaterThan(0);
     expect(setup.beforeCount).toBeGreaterThan(0);
 
-    const actionsNav = page.getByTestId('nav-actions');
-    const initialBadge = actionsNav.locator('span');
+    const initialBadge = page.getByTestId('nav-inbox').getByTestId('nav-badge');
     await expect(initialBadge).toHaveText(String(setup.beforeCount));
 
     await page.evaluate(async (target) => {
