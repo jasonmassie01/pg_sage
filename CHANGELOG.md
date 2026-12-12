@@ -923,6 +923,9 @@ defaults change, dashboard pages are renamed, and some configs that loaded befor
 - PGIncidentBench no longer skips its write-surge scenarios on a young cluster. When the bench's
   own earlier surges raise the cluster's WAL average so far that a surge would need more than
   512 MiB, it resets the WAL statistics and sizes the surge after a 45 s quiet baseline.
+- Editing a managed database's connection no longer drops its trust ledger and game-day runner
+  until a restart: the old runtime, stopping after its replacement registered, unregistered the
+  replacement. `/api/v1/trust?database=` answered 404 and model roots fell back to advisory.
 
 #### Tests
 
