@@ -161,6 +161,13 @@ func (w *Workload) awaitStates(t testing.TB, g *Group) {
 	for _, pid := range g.Extra {
 		want[pid] = "PgSleep"
 	}
+	w.await(t, want)
+}
+
+// await waits until every session of want is in its state (a state, a
+// wait event type or a wait event).
+func (w *Workload) await(t testing.TB, want map[int]string) {
+	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		missing := w.missingStates(t, want)

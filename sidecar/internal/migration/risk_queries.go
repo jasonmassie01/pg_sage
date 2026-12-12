@@ -77,13 +77,17 @@ func quoteARE(s string) string {
 // pendingLocksSQL counts ungranted locks on the table in THIS database;
 // pg_locks is cluster-wide and relation OIDs collide across databases
 // (G7-B17). A pg_sage session waiting (under lock_timeout) is not an
-// application waiter.
+// application waiter. Each waiter's activity is read after pg_locks
+// (LATERAL), so a waiter with no activity row has exited and is not
+// counted. Joined to pg_stat_activity instead, a plan that read the
+// activity first gave a pg_sage session that connected and queued in
+// between no row, and its NULL application_name passed the exclusion.
 var pendingLocksSQL = `
 SELECT COUNT(*)::int
 FROM   pg_locks l
 JOIN   pg_class c ON c.oid = l.relation
 JOIN   pg_namespace n ON n.oid = c.relnamespace
-LEFT JOIN pg_stat_activity a ON a.pid = l.pid
+CROSS JOIN LATERAL pg_stat_get_activity(l.pid) a
 WHERE  NOT l.granted
   AND  ` + selfmonitor.ActivityExclusionSQL("a") + `
   AND  l.database = (SELECT oid FROM pg_database
