@@ -101,6 +101,8 @@ func testJob(t *testing.T) string {
 
 // The test job gates on the floors after the skip budget, on the unit
 // stream, even when the suite failed (the step reads what the suite wrote).
+// The one run without the gate is a release tag whose commit already passed
+// this job (the promote step): no suite ran, so there is no stream to read.
 func TestWorkflowTestJobRunsCovfloor(t *testing.T) {
 	job := testJob(t)
 	budget := strings.Index(job, "go run ./cmd/skipbudget")
@@ -112,8 +114,8 @@ func TestWorkflowTestJobRunsCovfloor(t *testing.T) {
 		t.Error("the covfloor step runs before the skip budget")
 	}
 	step := job[strings.LastIndex(job[:gate], "- name:"):gate]
-	for _, want := range []string{"working-directory: sidecar", "if: ${{ !cancelled() }}",
-		"shell: bash"} {
+	for _, want := range []string{"working-directory: sidecar",
+		"if: ${{ !cancelled() && steps.promote.outputs.skip != 'true' }}", "shell: bash"} {
 		if !strings.Contains(step, want) {
 			t.Errorf("covfloor step lacks %q:\n%s", want, step)
 		}
