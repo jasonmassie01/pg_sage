@@ -181,17 +181,26 @@ func fanOutIssue(key string, group []Finding) Finding {
 // cloneSessionsSQL lists the schemas other backends of this database hold
 // relation locks in, and the statement text of its client sessions.
 // pg_sage's own sessions are left out (its collector locks every sequence
-// it reads, clone schemas' included).
+// it reads, clone schemas' included). The lock rows are read first, then
+// each holder's activity by its pid, once per holder (HAVING), so a holder
+// with no activity row has exited, its locks released, and is not counted;
+// the statements (UNION ALL's second branch) are read after both. Joined
+// to pg_stat_activity instead, a plan that read the activity first gave a
+// pg_sage backend that connected and locked in between no row, and its
+// NULL application_name passed the exclusion.
 var cloneSessionsSQL = `/* pg_sage analyzer */
 SELECT DISTINCT n.nspname, NULL::text
-  FROM pg_catalog.pg_locks l
-  JOIN pg_catalog.pg_class c ON c.oid = l.relation
-  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-  LEFT JOIN pg_catalog.pg_stat_activity la ON la.pid = l.pid
- WHERE l.database = (SELECT oid FROM pg_catalog.pg_database
-                      WHERE datname = current_database())
-   AND l.pid <> pg_backend_pid()
-   AND ` + selfmonitor.ActivityExclusionSQL("la") + `
+  FROM (SELECT array_agg(DISTINCT c.relnamespace) AS nsps
+          FROM pg_catalog.pg_locks l
+          JOIN pg_catalog.pg_class c ON c.oid = l.relation
+         WHERE l.database = (SELECT oid FROM pg_catalog.pg_database
+                              WHERE datname = current_database())
+           AND l.pid <> pg_backend_pid()
+         GROUP BY l.pid
+        HAVING EXISTS (SELECT 1 FROM pg_catalog.pg_stat_get_activity(l.pid) la
+                        WHERE ` + selfmonitor.ActivityExclusionSQL("la") + `)) held
+  CROSS JOIN LATERAL pg_catalog.unnest(held.nsps) AS h(nsp)
+  JOIN pg_catalog.pg_namespace n ON n.oid = h.nsp
 UNION ALL
 SELECT NULL, left(lower(a.query), 4096)
   FROM pg_catalog.pg_stat_activity a

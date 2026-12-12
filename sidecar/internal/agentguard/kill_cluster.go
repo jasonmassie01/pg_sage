@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -115,17 +116,23 @@ func retryableRoleError(err error) bool {
 // not an agent role name) and reports them; it never alters their roles.
 const agentPrefix = `^sage_agentb?_`
 
-// terminateSQL ends every agent backend in scope but pg_sage's own; an
-// empty datname covers the cluster. It returns the ended sessions' roles;
-// the scope is materialized first so the signal never reaches a row the
-// filters would drop.
+// terminateSQL ends every agent backend in scope but pg_sage's own and
+// those this kill already signalled ($4 and $5: pid and backend_start
+// pairs); an empty datname covers the cluster. It returns the ended
+// sessions' pid, backend_start and role; the scope is materialized first
+// so the signal never reaches a row the filters would drop.
 const terminateSQL = `/* pg_sage guard_kill v1 */
 WITH scope AS MATERIALIZED (
-  SELECT a.pid, a.usename::text AS usename FROM pg_catalog.pg_stat_activity a
+  SELECT a.pid, a.backend_start, a.usename::text AS usename
+  FROM pg_catalog.pg_stat_activity a
   WHERE a.pid <> pg_catalog.pg_backend_pid()
     AND (a.usename = ANY($1) OR ($2 AND a.usename ~ '` + agentPrefix + `'))
-    AND ($3 = '' OR a.datname = $3))
-SELECT usename FROM scope WHERE pg_catalog.pg_terminate_backend(pid)`
+    AND ($3 = '' OR a.datname = $3)
+    AND NOT EXISTS (SELECT 1 FROM ROWS FROM (pg_catalog.unnest($4::int[]),
+        pg_catalog.unnest($5::timestamptz[])) AS s(pid, started)
+      WHERE s.pid = a.pid AND s.started = a.backend_start))
+SELECT pid, backend_start, usename FROM scope
+WHERE pg_catalog.pg_terminate_backend(pid)`
 
 // countAgentSQL counts the backends terminateSQL would end.
 const countAgentSQL = `/* pg_sage guard_kill v1 */
@@ -141,24 +148,93 @@ type rowQuery interface {
 
 // ended is what one termination pass did.
 type ended struct {
-	n          int
+	n          int      // backends this pass ended that no earlier pass had
 	lookalikes []string // roles not IsAgentRoleName whose sessions ended
 }
 
-// terminate ends the agent backends visible on q's server.
-func terminate(ctx context.Context, q rowQuery, k killScope, datname string) (ended, error) {
-	rows, err := q.Query(ctx, terminateSQL, k.roles(), k.anyRole(), datname)
+// backendKey is one backend. A pid is reused once its process exits, so
+// backend_start tells two apart; start is zero when the signalling role
+// may not read it (no pg_read_all_stats).
+type backendKey struct {
+	pid   int
+	start time.Time
+}
+
+// backendSet is what one kill has signalled on one server.
+// pg_terminate_backend only sends the signal: pg_stat_activity lists the
+// backend, and the function reaches it again, until its process exits. A
+// verification pass that finds such a backend waits for it instead of
+// counting it again; it signals it again only when its start is hidden
+// (see known).
+type backendSet map[backendKey]bool
+
+// add records b and reports whether it is new.
+func (s backendSet) add(b backendKey) bool {
+	if s[b] {
+		return false
+	}
+	s[b] = true
+	return true
+}
+
+// known is the recorded backends whose start was read, as the parallel
+// arrays terminateSQL skips. One whose start is hidden is not skipped:
+// matched by pid alone, a reused pid would leave a new backend running. It
+// is signalled again (harmless while it exits) and add counts it once; a
+// new backend on its pid is ended as well, but nothing tells the two apart,
+// so it is not counted again.
+func (s backendSet) known() ([]int, []time.Time) {
+	pids, starts := []int{}, []time.Time{}
+	for b := range s {
+		if !b.start.IsZero() {
+			pids, starts = append(pids, b.pid), append(starts, b.start)
+		}
+	}
+	return pids, starts
+}
+
+// endedRow is one backend terminateSQL signalled.
+type endedRow struct {
+	key     backendKey
+	usename string
+}
+
+func scanEnded(row pgx.CollectableRow) (endedRow, error) {
+	var x endedRow
+	var start *time.Time
+	if err := row.Scan(&x.key.pid, &start, &x.usename); err != nil {
+		return endedRow{}, err
+	}
+	if start != nil {
+		x.key.start = start.UTC()
+	}
+	return x, nil
+}
+
+// terminate ends the agent backends visible on q's server that this kill
+// has not ended yet (signalled holds those, see known) and records them.
+// It counts a backend once and names the role of every lookalike session
+// it ended, counted or not.
+func terminate(ctx context.Context, q rowQuery, k killScope, datname string,
+	signalled backendSet) (ended, error) {
+	pids, starts := signalled.known()
+	rows, err := q.Query(ctx, terminateSQL, k.roles(), k.anyRole(), datname, pids, starts)
 	if err != nil {
 		return ended{}, signalError("terminating agent backends", err)
 	}
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	got, err := pgx.CollectRows(rows, scanEnded)
 	if err != nil {
 		return ended{}, signalError("terminating agent backends", err)
 	}
-	out := ended{n: len(names)}
-	for _, n := range names {
-		if !IsAgentRoleName(n) {
-			out.lookalikes = appendOnce(out.lookalikes, n)
+	var out ended
+	for _, b := range got {
+		if signalled.add(b.key) {
+			out.n++
+		}
+		// Not counted is not unseen: with its start hidden, a backend on a
+		// recorded pid may be another role's. The report keeps names once.
+		if !IsAgentRoleName(b.usename) {
+			out.lookalikes = appendOnce(out.lookalikes, b.usename)
 		}
 	}
 	return out, nil

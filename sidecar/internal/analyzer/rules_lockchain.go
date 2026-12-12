@@ -61,6 +61,11 @@ func isSafeProcess(appName string, pid int, ownPID int, patterns []string) bool 
 	return false
 }
 
+// currentDatabaseOID is the monitored database's oid, for sources that
+// carry a database oid rather than its name.
+const currentDatabaseOID = `(SELECT d.oid FROM pg_database d
+        WHERE d.datname = current_database())`
+
 // lockChainQuery is the recursive CTE that walks pg_blocking_pids() to
 // find every root blocker and the tree of sessions it blocks. Only
 // sessions waiting in the monitored database start a chain:
@@ -69,41 +74,72 @@ func isSafeProcess(appName string, pid int, ownPID int, patterns []string) bool 
 // pg_sage session waiting for a lock is not a blocked application session
 // (it waits under lock_timeout) and starts no chain; pg_sage as a blocker
 // stays visible (isSafeProcess keeps it from kill SQL).
+//
+// Read order (activity-lock races): a backend reads every session's
+// activity once per transaction, while pg_locks and pg_blocking_pids()
+// are read live. The waiters therefore come from pg_locks, the chains
+// from pg_blocking_pids(), and only once the live aggregate has read them
+// all is the activity read that describes the sessions, after
+// pg_stat_clear_snapshot() drops the snapshot the waiters' database
+// filter took: a session's database never changes, so a waiter of
+// another database is left out before its chain is walked. A waiter
+// starts a chain only if its activity still shows the lock wait, in this
+// database, and is not pg_sage's own; a chain with a hop to a client
+// backend idle in no transaction (which waits for no lock and holds none
+// but a session advisory lock, so that hop ended after it was read) is
+// dropped, but for an advisory root; a root with no activity row (a
+// prepared transaction, or a session gone since) is dropped.
 var lockChainQuery = `/* pg_sage analyzer */
 WITH RECURSIVE lock_chain AS (
-    SELECT
-        sa.pid              AS blocked_pid,
-        sa.query            AS blocked_query,
-        sa.state            AS blocked_state,
-        sa.query_start      AS blocked_since,
-        sa.application_name AS blocked_app,
-        blocker_pid,
-        1                   AS depth,
-        ARRAY[sa.pid, blocker_pid] AS chain
-    FROM pg_stat_activity sa,
-         LATERAL unnest(pg_blocking_pids(sa.pid)) AS blocker_pid
-    WHERE sa.wait_event_type = 'Lock'
-      AND sa.datname = current_database()
-      AND ` + selfmonitor.ActivityExclusionSQL("sa") + `
+    SELECT w.pid AS blocked_pid, b.pid AS blocker_pid, 1 AS depth,
+           ARRAY[w.pid, b.pid] AS chain
+    FROM (SELECT DISTINCT l.pid FROM pg_locks l
+          LEFT JOIN LATERAL pg_stat_get_activity(l.pid) AS s ON true
+          WHERE NOT l.granted
+            AND COALESCE(l.database, 0) IN (0, ` + currentDatabaseOID + `)
+            AND COALESCE(s.datid, 0) IN (0, ` + currentDatabaseOID + `)) w
+    CROSS JOIN LATERAL unnest(pg_blocking_pids(w.pid)) AS b(pid)
     UNION ALL
-    SELECT
-        lc.blocked_pid,
-        lc.blocked_query,
-        lc.blocked_state,
-        lc.blocked_since,
-        lc.blocked_app,
-        upper_blocker,
-        lc.depth + 1,
-        lc.chain || upper_blocker
-    FROM lock_chain lc,
-         LATERAL unnest(pg_blocking_pids(lc.blocker_pid)) AS upper_blocker
-    WHERE upper_blocker != ALL(lc.chain)
-      AND lc.depth < 10
+    SELECT lc.blocked_pid, u.pid, lc.depth + 1, lc.chain || u.pid
+    FROM lock_chain lc
+    CROSS JOIN LATERAL unnest(pg_blocking_pids(lc.blocker_pid)) AS u(pid)
+    WHERE u.pid <> ALL (lc.chain) AND lc.depth < 10
+),
+live AS (
+    SELECT array_agg(DISTINCT p.pid) AS pids, pg_stat_clear_snapshot() AS fresh
+    FROM lock_chain lc CROSS JOIN LATERAL unnest(lc.chain) AS p(pid)
+    WHERE p.pid <> 0
+),
+activity AS (
+    SELECT a.pid, a.datid, a.application_name, a.backend_type, a.state, a.query,
+           a.wait_event_type, a.wait_event, a.query_start, a.backend_start, a.query_id
+    FROM live
+    CROSS JOIN LATERAL unnest(live.pids) AS p(pid)
+    CROSS JOIN LATERAL pg_stat_get_activity(p.pid) AS a
+),
+idle AS (
+    SELECT COALESCE(array_agg(a.pid) FILTER (WHERE a.state = 'idle'
+               AND a.backend_type = 'client backend'), '{}') AS pids,
+           COALESCE(array_agg(a.pid) FILTER (WHERE a.wait_event = 'advisory'), '{}')
+               AS on_advisory
+    FROM activity a
+),
+waiting AS (
+    SELECT lc.*, sa.query_start AS blocked_since
+    FROM lock_chain lc
+    JOIN activity sa ON sa.pid = lc.blocked_pid
+    CROSS JOIN idle
+    WHERE sa.wait_event_type = 'Lock'
+      AND sa.datid = ` + currentDatabaseOID + `
+      AND ` + selfmonitor.ActivityExclusionSQL("sa") + `
+      AND NOT EXISTS (SELECT 1 FROM generate_subscripts(lc.chain, 1) AS i
+          WHERE i > 1 AND lc.chain[i] = ANY (idle.pids)
+            AND (i < cardinality(lc.chain) OR lc.chain[i - 1] <> ALL (idle.on_advisory)))
 ),
 root_blockers AS (
     SELECT DISTINCT blocker_pid AS root_pid
-    FROM lock_chain
-    WHERE blocker_pid NOT IN (SELECT blocked_pid FROM lock_chain)
+    FROM waiting
+    WHERE blocker_pid NOT IN (SELECT blocked_pid FROM waiting)
 )
 SELECT
     rb.root_pid                        AS root_blocker_pid,
@@ -121,9 +157,9 @@ SELECT
     array_agg(DISTINCT ARRAY[lc.chain[1], lc.chain[2]]) AS direct_edges,
     min(lc.blocked_since)              AS oldest_wait_since
 FROM root_blockers rb
-JOIN lock_chain lc ON lc.blocker_pid = rb.root_pid
+JOIN waiting lc ON lc.blocker_pid = rb.root_pid
     OR (rb.root_pid = ANY(lc.chain) AND lc.blocked_pid != rb.root_pid)
-JOIN pg_stat_activity sa ON sa.pid = rb.root_pid
+JOIN activity sa ON sa.pid = rb.root_pid
 GROUP BY rb.root_pid, sa.query, sa.state, sa.query_start,
          sa.application_name, sa.wait_event_type,
          sa.backend_start, sa.query_id

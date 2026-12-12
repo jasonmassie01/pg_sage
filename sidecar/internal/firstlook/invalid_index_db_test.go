@@ -21,6 +21,7 @@ func TestInvalidIndexReadUniqueGetsDuplicateQuery(t *testing.T) {
 	s := variedIndexes(t, ctx, pool)
 	p := capPass(50)
 	tx := snapshotTx(t, ctx, pool)
+	p.builds = readIndexBuilds(ctx, tx) // as open does, in the first statement
 	if _, err := p.indexChecks(ctx, tx); err != nil {
 		t.Fatalf("index checks: %v", err)
 	}

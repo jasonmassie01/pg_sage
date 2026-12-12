@@ -64,6 +64,15 @@ func diagPID(t *testing.T, conn *pgx.Conn) int64 {
 // The result is keyed by probe; a statement above its cap fails.
 func runDiagnostic(t *testing.T, conn *pgx.Conn, action string) map[probes.ID][]diagRow {
 	t.Helper()
+	return runDiagnosticSteps(t, conn, action, nil)
+}
+
+// runDiagnosticSteps is runDiagnostic calling before, when set, ahead of
+// each statement with that statement's probe: the server changing while
+// the operator steps through the script in its one transaction.
+func runDiagnosticSteps(t *testing.T, conn *pgx.Conn, action string,
+	before func(next probes.ID)) map[probes.ID][]diagRow {
+	t.Helper()
 	ctx := context.Background()
 	ids := diagnosticProbes[action]
 	stmts := diagnosticStatements(diagnosticSQL(action))
@@ -80,6 +89,9 @@ func runDiagnostic(t *testing.T, conn *pgx.Conn, action string) map[probes.ID][]
 	}
 	out := make(map[probes.ID][]diagRow, len(ids))
 	for n, id := range ids {
+		if before != nil {
+			before(id)
+		}
 		rows, err := queryRows(ctx, tx, stmts[n])
 		if err != nil {
 			t.Fatalf("%s: %s statement failed: %v", action, id, err)
