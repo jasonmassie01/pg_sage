@@ -16,7 +16,7 @@ import (
 // These tests reset the cluster's WAL statistics, so they hold the
 // exclusive test server (ci-13).
 
-const rebaseReason = "resets the cluster's WAL statistics (pg_stat_reset_shared('wal'))"
+const rebaseReason = "resets the cluster's WAL statistics"
 
 func exclusiveEnv(t *testing.T) (context.Context, *Env, string) {
 	t.Helper()
