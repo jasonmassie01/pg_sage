@@ -78,6 +78,38 @@ async function fetchFindings(
   }, { database, status });
 }
 
+type DatabaseConfig = {
+  desired_generation: number;
+  config: Record<string, { value: unknown; source: string }>;
+};
+
+async function databaseConfig(page: Page, id: number): Promise<DatabaseConfig> {
+  const res = await page.request.get(`/api/v1/config/databases/${id}`);
+  expect(res.status(), await res.text()).toBe(200);
+  return res.json();
+}
+
+// setTrustLevel sets one database's trust level and returns the level it
+// replaced. A database's trust level is a durable policy: it is set back,
+// never deleted to inherit the global one.
+async function setTrustLevel(page: Page, name: string, level: string): Promise<{
+  id: number; previous: string;
+}> {
+  const managed = await page.request.get('/api/v1/databases/managed');
+  expect(managed.status()).toBe(200);
+  const db = ((await managed.json()).databases || [])
+    .find((d: { name: string }) => d.name === name);
+  expect(db, `managed database ${name}`).toBeTruthy();
+  const before = await databaseConfig(page, db.id);
+  const res = await page.request.put(`/api/v1/config/databases/${db.id}`, {
+    data: { 'trust.level': level, expected_generation: before.desired_generation },
+  });
+  expect(res.status(), await res.text()).toBe(200);
+  const after = await databaseConfig(page, db.id);
+  expect(after.config['trust.level'].value).toBe(level);
+  return { id: db.id, previous: String(before.config['trust.level'].value) };
+}
+
 test.describe.serial('Actions workflow', () => {
   let consoleErrors: string[];
 
@@ -107,7 +139,7 @@ test.describe.serial('Actions workflow', () => {
     const row = await rowForAction(page, target!);
     await row.getByTestId('reject-button').click();
 
-    const reason = page.getByPlaceholder('Reason for rejection...');
+    const reason = page.getByPlaceholder('Reason for rejection');
     await expect(reason).toBeVisible();
     await reason.fill('e2e reject workflow');
 
@@ -134,124 +166,135 @@ test.describe.serial('Actions workflow', () => {
   test('approves a pending create-index action and keeps it resolved after refresh', async ({
     page,
   }) => {
-    const queueID = seedAction('approve');
-    const pending = await fetchPending(page);
-    const target = pending.find((a) =>
-      Number(a.id) === queueID && a.database_name === 'testdb' &&
-      a.proposed_sql.includes(
-        'CREATE INDEX CONCURRENTLY e2e_workflow_idx ON public.e2e_workflow_orders',
-      ),
-    );
-    expect(target, 'seeded approval action must be returned').toBeTruthy();
-
-    await page.goto('/#/actions');
-    await page.getByTestId('actions-tab-pending').click();
-
-    const row = await rowForAction(page, target!);
-    const approveResponse = page.waitForResponse((res) =>
-      res.url().includes(`/api/v1/actions/${target!.id}/approve`) &&
-      res.status() === 200,
-    );
-    await row.getByTestId('approve-button').click();
-    const approveJson = await (await approveResponse).json();
-
-    expect(approveJson.ok, JSON.stringify(approveJson)).toBe(true);
-    expect(approveJson.executed).toBe(true);
-    expect(approveJson.database).toBe(target!.database_name);
-    expect(approveJson.action_log_id).toBeGreaterThan(0);
-    expect(fixtureSQL('testdb', `SELECT indisvalid AND indisready FROM pg_index
-      WHERE indexrelid = 'public.e2e_workflow_idx'::regclass`)).toBe('t');
-
-    await expect(page.locator('main').getByText(
-      `Action ${target!.id} approved and executed`,
-    )).toBeVisible();
-
-    const after = await fetchPending(page);
-    expect(after.some((a) => a.id === target!.id &&
-      a.database_name === target!.database_name)).toBe(false);
-
-    const actionLog = await page.evaluate(async ({ database, actionLogID }) => {
-      const res = await fetch(
-        `/api/v1/actions?database=${encodeURIComponent(database)}&limit=100`,
-        { credentials: 'include' },
+    // Approve and run needs a database that may change: Ask first
+    // (advisory trust, approval mode). The fixture's targets only watch, so
+    // testdb is raised for this test and set back after it.
+    const trust = await setTrustLevel(page, 'testdb', 'advisory');
+    try {
+      const queueID = seedAction('approve');
+      const pending = await fetchPending(page);
+      const target = pending.find((a) =>
+        Number(a.id) === queueID && a.database_name === 'testdb' &&
+        a.proposed_sql.includes(
+          'CREATE INDEX CONCURRENTLY e2e_workflow_idx ON public.e2e_workflow_orders',
+        ),
       );
-      if (!res.ok) {
-        throw new Error(`actions log failed: ${res.status}`);
-      }
-      const json = await res.json();
-      return (json.actions || []).find((a) =>
-        Number(a.id) === Number(actionLogID)
-      ) || null;
-    }, {
-      database: target!.database_name,
-      actionLogID: approveJson.action_log_id,
-    }) as ActionLogEntry | null;
+      expect(target, 'seeded approval action must be returned').toBeTruthy();
 
-    expect(actionLog, 'approved action should be visible in executed log')
-      .toBeTruthy();
-    expect(Number(actionLog!.finding_id)).toBe(Number(target!.finding_id));
-    // The fixture has no predicted gain or measured workload. Executing
-    // its DDL must not manufacture verified performance credit.
-    expect(actionLog!.outcome).toBe('unverifiable');
-    expect(actionLog!.verification_verdict).toBe('unverifiable');
-    expect(actionLog!.sql_executed).toContain(
-      'CREATE INDEX CONCURRENTLY e2e_workflow_idx ON public.e2e_workflow_orders',
-    );
+      // Reload: the shell read each database's trust level at sign-in.
+      await page.goto('/#/actions');
+      await page.reload();
+      await page.getByTestId('actions-tab-pending').click();
 
-    const findingState = await page.evaluate(async (target) => {
-      const [openRes, resolvedRes] = await Promise.all([
-        fetch(
-          `/api/v1/findings?status=open&database=${
-            encodeURIComponent(target.database_name)
-          }&limit=100`,
+      const row = await rowForAction(page, target!);
+      const approveResponse = page.waitForResponse((res) =>
+        res.url().includes(`/api/v1/actions/${target!.id}/approve`) &&
+        res.status() === 200,
+      );
+      await row.getByTestId('approve-button').click();
+      const approveJson = await (await approveResponse).json();
+
+      expect(approveJson.ok, JSON.stringify(approveJson)).toBe(true);
+      expect(approveJson.executed).toBe(true);
+      expect(approveJson.database).toBe(target!.database_name);
+      expect(approveJson.action_log_id).toBeGreaterThan(0);
+      expect(fixtureSQL('testdb', `SELECT indisvalid AND indisready FROM pg_index
+        WHERE indexrelid = 'public.e2e_workflow_idx'::regclass`)).toBe('t');
+
+      // approvalOutcome.js: an executed approval names its verification.
+      await expect(page.locator('main').getByText(
+        /^Approved and executed; verification: /,
+      )).toBeVisible();
+
+      const after = await fetchPending(page);
+      expect(after.some((a) => a.id === target!.id &&
+        a.database_name === target!.database_name)).toBe(false);
+
+      const actionLog = await page.evaluate(async ({ database, actionLogID }) => {
+        const res = await fetch(
+          `/api/v1/actions?database=${encodeURIComponent(database)}&limit=100`,
           { credentials: 'include' },
-        ),
-        fetch(
-          `/api/v1/findings?status=resolved&database=${
-            encodeURIComponent(target.database_name)
-          }&limit=100`,
-          { credentials: 'include' },
-        ),
-      ]);
-      const [openJson, resolvedJson] = await Promise.all([
-        openRes.json(),
-        resolvedRes.json(),
-      ]);
-      return {
-        open: (openJson.findings || [])
-          .find((f) => Number(f.id) === Number(target.finding_id)) || null,
-        resolved: (resolvedJson.findings || [])
-          .find((f) => Number(f.id) === Number(target.finding_id)) || null,
-      };
-    }, target);
+        );
+        if (!res.ok) {
+          throw new Error(`actions log failed: ${res.status}`);
+        }
+        const json = await res.json();
+        return (json.actions || []).find((a) =>
+          Number(a.id) === Number(actionLogID)
+        ) || null;
+      }, {
+        database: target!.database_name,
+        actionLogID: approveJson.action_log_id,
+      }) as ActionLogEntry | null;
 
-    expect(findingState.open).toBeNull();
-    expect(findingState.resolved).toBeTruthy();
-    expect(Number(findingState.resolved.action_log_id))
-      .toBe(approveJson.action_log_id);
+      expect(actionLog, 'approved action should be visible in executed log')
+        .toBeTruthy();
+      expect(Number(actionLog!.finding_id)).toBe(Number(target!.finding_id));
+      // The fixture has no predicted gain or measured workload. Executing
+      // its DDL must not manufacture verified performance credit.
+      expect(actionLog!.outcome).toBe('unverifiable');
+      expect(actionLog!.verification_verdict).toBe('unverifiable');
+      expect(actionLog!.sql_executed).toContain(
+        'CREATE INDEX CONCURRENTLY e2e_workflow_idx ON public.e2e_workflow_orders',
+      );
 
-    await page.waitForTimeout(12_000);
+      const findingState = await page.evaluate(async (target) => {
+        const [openRes, resolvedRes] = await Promise.all([
+          fetch(
+            `/api/v1/findings?status=open&database=${
+              encodeURIComponent(target.database_name)
+            }&limit=100`,
+            { credentials: 'include' },
+          ),
+          fetch(
+            `/api/v1/findings?status=resolved&database=${
+              encodeURIComponent(target.database_name)
+            }&limit=100`,
+            { credentials: 'include' },
+          ),
+        ]);
+        const [openJson, resolvedJson] = await Promise.all([
+          openRes.json(),
+          resolvedRes.json(),
+        ]);
+        return {
+          open: (openJson.findings || [])
+            .find((f) => Number(f.id) === Number(target.finding_id)) || null,
+          resolved: (resolvedJson.findings || [])
+            .find((f) => Number(f.id) === Number(target.finding_id)) || null,
+        };
+      }, target);
 
-    const refreshedOpen = await fetchFindings(
-      page,
-      target!.database_name,
-      'open',
-    );
-    expect(
-      refreshedOpen.some((f) => Number(f.id) === Number(target!.finding_id)),
-      'approved action finding must not reopen after refresh',
-    ).toBe(false);
+      expect(findingState.open).toBeNull();
+      expect(findingState.resolved).toBeTruthy();
+      expect(Number(findingState.resolved.action_log_id))
+        .toBe(approveJson.action_log_id);
 
-    const refreshedResolved = await fetchFindings(
-      page,
-      target!.database_name,
-      'resolved',
-    );
-    const resolvedFinding = refreshedResolved.find((f) =>
-      Number(f.id) === Number(target!.finding_id)
-    );
-    expect(resolvedFinding).toBeTruthy();
-    expect(Number(resolvedFinding!.action_log_id))
-      .toBe(approveJson.action_log_id);
+      await page.waitForTimeout(12_000);
+
+      const refreshedOpen = await fetchFindings(
+        page,
+        target!.database_name,
+        'open',
+      );
+      expect(
+        refreshedOpen.some((f) => Number(f.id) === Number(target!.finding_id)),
+        'approved action finding must not reopen after refresh',
+      ).toBe(false);
+
+      const refreshedResolved = await fetchFindings(
+        page,
+        target!.database_name,
+        'resolved',
+      );
+      const resolvedFinding = refreshedResolved.find((f) =>
+        Number(f.id) === Number(target!.finding_id)
+      );
+      expect(resolvedFinding).toBeTruthy();
+      expect(Number(resolvedFinding!.action_log_id))
+        .toBe(approveJson.action_log_id);
+    } finally {
+      await setTrustLevel(page, 'testdb', trust.previous);
+    }
   });
 });

@@ -23,7 +23,7 @@ test('schema cases display evidence, migration, rollback, and verification SQL',
     .toHaveAttribute('aria-pressed', 'true');
   const card = page.locator('main article');
   await expect(card).toContainText('Writes need stable row identity');
-  await expect(card.getByLabel('Case evidence')).toContainText('orders has no primary key');
+  await expect(card.getByLabel('Issue evidence')).toContainText('orders has no primary key');
   for (const sql of [
     'SELECT id FROM public.orders;',
     'ALTER TABLE public.orders ADD PRIMARY KEY (id);',

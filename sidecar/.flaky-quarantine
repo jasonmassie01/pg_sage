@@ -1,0 +1,12 @@
+# Tests that may fail without failing CI (scripts/ci/go-test-retry.mjs).
+# Format: <package> <TestName>  # reason, and the issue that tracks the fix
+# The package is its path under sidecar/ (internal/sre); the test is a
+# top-level test name. A listed test is not rerun when it fails: it is
+# reported as quarantined in the job summary and the step passes, unless the
+# package panicked, timed out, raced or failed to build, which always fails.
+#
+# This file is for release day: a test that fails often even on its rerun
+# can be parked here in one line instead of blocking a release, and fixed
+# afterwards. Keep it short and empty it again; a listed test protects
+# nothing while it is here. An ordinary flaky test needs no entry: a test
+# that fails once and passes on its rerun already passes the step.

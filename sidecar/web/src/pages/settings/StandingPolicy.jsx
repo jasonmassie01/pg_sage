@@ -27,9 +27,18 @@ function when(value) {
   return Number.isNaN(date.getTime()) ? 'unknown' : formatTime(date)
 }
 
+const noPolicy = <p style={muted}>No standing policy has been ratified yet.</p>
+const noGlobalPolicy = <p data-testid="standing-policy-none" style={muted}>
+  No standing policy at the global scope: each database decides under its own policy.
+  Select a database to see it.</p>
+
 export function StandingPolicy({ databaseId }) {
   const current = useAPI(scoped('/api/v1/policy', databaseId))
   const history = useAPI(scoped('/api/v1/policy/history', databaseId, { limit: '20' }))
+  // GET /api/v1/policy answers 404 when the scope has no active policy. A
+  // metadata fleet keeps one per database, never one at the global scope.
+  const missing = current.errorStatus !== 404 ? undefined
+    : databaseId ? noPolicy : noGlobalPolicy
   return (
     <section className="space-y-3 text-sm" data-testid="standing-policy">
       <h3 className="font-medium" style={strong}>Standing policy</h3>
@@ -39,13 +48,13 @@ export function StandingPolicy({ databaseId }) {
           style={{ color: 'var(--accent)' }}>policy check reference</a>.
       </p>
       <div data-testid="standing-policy-current">
-        <QueryState query={current}>
+        <QueryState query={current} failure={missing}>
           {data => data?.version
             ? <>
               {databaseId ? <GovernedByLine databaseId={databaseId} policy={data} /> : null}
               <CurrentPolicy policy={data} />
             </>
-            : <p style={muted}>No standing policy has been ratified yet.</p>}
+            : noPolicy}
         </QueryState>
       </div>
       <QueryState query={history}>

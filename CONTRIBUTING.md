@@ -368,6 +368,32 @@ python3 -m unittest discover -s deploy/databricks-apps -p 'test_*.py' -v
 6. Run the relevant verification commands and include results in the PR.
 7. Submit a PR with a clear description of what changed and why.
 
+## Releasing
+
+A release is a `v*` tag on a master commit. The tag run publishes; it should
+not be the first run to find a problem.
+
+1. **Rehearse before you tag.** `gh workflow run ci.yml --ref <branch>` runs
+   the whole pipeline with the gates a pull request leaves out: the full
+   browser suite (`web-e2e-full`), the live bench arm, the image scan, and
+   the bench at the tag's bar (ten scored runs per family on PostgreSQL 17
+   and the expected-scenario manifest). Fix what it finds on the branch.
+   The nightly run does the browser suite and the image scan on master.
+2. **Merge, let master's run finish, then tag.** On a tag, `test` and
+   `integration-matrix` skip their steps when the same job, and its test
+   step, already succeeded on the tagged commit in another run
+   (`scripts/ci/promote-check.mjs`; the step "Already green on this commit?"
+   links the proof). A tag pushed before master's run is green runs every
+   suite again. The benches always run on the tag, because their signed
+   reports carry the release version.
+3. **A flaky test does not block a release.** When a suite fails,
+   `scripts/ci/go-test-retry.mjs` reruns the failed tests once. A test that
+   passes on the rerun is listed in the job summary and as a warning, and the
+   step passes; fix it, but not on release day. A test that fails twice, a
+   panic, a timeout, a data race, a build failure or more than five failed
+   tests fails the step. A test that fails often even on its rerun can be
+   parked for a release with one line in `sidecar/.flaky-quarantine`.
+
 ## Code of Conduct
 
 Be respectful, be constructive, and optimize for making Postgres operations

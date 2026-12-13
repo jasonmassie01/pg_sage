@@ -18,34 +18,37 @@ test.describe('Actions', () => {
     expect(consoleErrors).toEqual([]);
   });
 
-  // Verifies the actions page loads with tab buttons
+  // Verifies the actions page loads with tab buttons. The page is titled
+  // Changes; its executed tab reads History and its pending tab Waiting on
+  // you (ux-06a), with the test ids unchanged.
   test('actions page loads with tabs', async ({ page }) => {
     // Wait for the tab buttons to appear (proves API data loaded)
-    const executedTab = page.locator('button:has-text("Executed")');
+    const executedTab = page.getByTestId('actions-tab-executed');
     await expect(executedTab).toBeVisible();
+    await expect(executedTab).toContainText('History');
 
-    const pendingTab = page.locator('button:has-text("Pending Approval")');
+    const pendingTab = page.getByTestId('actions-tab-pending');
     await expect(pendingTab).toBeVisible();
+    await expect(pendingTab).toContainText('Waiting on you');
   });
 
   // Verifies switching between executed and pending tabs works
   test('can switch between executed and pending tabs', async ({ page }) => {
     // Wait for the tab buttons to appear (proves initial data loaded)
-    const pendingTab = page.locator('button:has-text("Pending Approval")');
+    const pendingTab = page.getByTestId('actions-tab-pending');
     await expect(pendingTab).toBeVisible();
 
-    // Click the pending tab
+    // Click the pending tab: it is selected and shows its cards or the
+    // empty state.
     await pendingTab.click();
-
-    // The pending tab should now be styled as active (has accent background)
-    // and the page should show either a table or an empty state
-    const mainContent = page.locator('main');
-    await expect(mainContent).toBeVisible();
+    await expect(pendingTab).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('approval-cards')).toBeVisible();
 
     // Switch back to executed
-    const executedTab = page.locator('button:has-text("Executed")');
+    const executedTab = page.getByTestId('actions-tab-executed');
     await executedTab.click();
-    await expect(mainContent).toBeVisible();
+    await expect(executedTab).toHaveAttribute('aria-selected', 'true');
+    await expect(pendingTab).toHaveAttribute('aria-selected', 'false');
   });
 
   // Verifies pending tab shows approve/reject buttons when pending actions exist
@@ -53,25 +56,26 @@ test.describe('Actions', () => {
     page,
   }) => {
     // Wait for the tab buttons to appear (proves initial data loaded)
-    const pendingTab = page.locator('button:has-text("Pending Approval")');
+    const pendingTab = page.getByTestId('actions-tab-pending');
     await expect(pendingTab).toBeVisible();
 
     // Click the pending tab
     await pendingTab.click();
+    await expect(page.getByTestId('approval-cards')).toBeVisible();
 
-    // Wait a moment for the tab content to render
-    await page.waitForTimeout(1000);
-
-    // If there are pending actions, Approve buttons appear (testid from
-    // Actions.jsx:345). If there are none, Actions.jsx:370 renders an
-    // EmptyState with "No actions waiting for approval...".
-    const approveButtons = page.getByRole('button', { name: 'Approve', exact: true });
+    // Each approval card has Approve and Reject (ApprovalActions.jsx); with
+    // nothing waiting, ApprovalCards.jsx renders approval-cards-empty.
+    const approveButtons = page.getByTestId('approval-approve');
+    const rejectButtons = page.getByTestId('approval-reject');
     const emptyState = page.getByTestId('approval-cards-empty');
+    await expect(approveButtons.or(emptyState).first()).toBeVisible();
 
     const approveCount = await approveButtons.count();
     const emptyCount = await emptyState.count();
 
-    // One of these must be true: either pending actions or empty state
-    expect(approveCount > 0 || emptyCount > 0).toBe(true);
+    // Exactly one of these holds: pending cards with both decisions, or
+    // the empty state.
+    expect(approveCount > 0 !== emptyCount > 0).toBe(true);
+    expect(await rejectButtons.count()).toBe(approveCount);
   });
 });

@@ -23,11 +23,11 @@ test.describe('Findings in Cases', () => {
   test.afterEach(() => expect(errors).toEqual([]));
 
   test('legacy findings route exposes current Cases filters and count', async ({ page }) => {
-    await expect(page.locator('main header h1')).toHaveText('Cases');
+    await expect(page.locator('main header h1')).toHaveText('Issues');
     await expect(page.getByTestId('cases-page-description')).toContainText('1 of 1');
     await page.getByRole('button', { name: 'Schema', exact: true }).click();
     await expect(page.locator('main article')).toHaveCount(0);
-    await page.getByRole('button', { name: 'Findings', exact: true }).click();
+    await page.getByRole('button', { name: 'Rule checks', exact: true }).click();
     await expect(page.locator('main article')).toHaveCount(1);
   });
 

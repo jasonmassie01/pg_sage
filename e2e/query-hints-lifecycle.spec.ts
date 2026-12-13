@@ -79,11 +79,11 @@ test.describe('Query Hints lifecycle', () => {
     await expect(page.getByTestId('cases-page')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Query Hints' }))
       .toHaveAttribute('aria-pressed', 'true');
-    await expect(page.getByText('Query hint active for query 910001'))
-      .toBeVisible();
-    await expect(page.getByText('Query hint broken for query 910003'))
-      .toBeVisible();
-    await expect(page.getByText('Query hint retired for query 910002'))
-      .not.toBeVisible();
+    // Each issue card titles its hint (and repeats it as the reported
+    // condition), so match the card headings.
+    const title = (name: string) => page.getByRole('heading', { name, exact: true });
+    await expect(title('Query hint active for query 910001')).toBeVisible();
+    await expect(title('Query hint broken for query 910003')).toBeVisible();
+    await expect(title('Query hint retired for query 910002')).not.toBeVisible();
   });
 });

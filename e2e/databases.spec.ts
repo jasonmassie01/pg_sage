@@ -84,14 +84,24 @@ test.describe('Databases (admin)', () => {
     const requiredLabels = [
       'Name', 'Host', 'Port', 'Database', 'Username',
       'Password', 'SSL Mode', 'Max Connections',
-      'Trust Level', 'Execution Mode',
     ];
-    for (const label of requiredLabels) {
+    const visibleLabel = async (label: string) => {
       const labelEl = page.locator('label').filter({
         hasText: new RegExp(`^${label}$`),
       });
       await expect(labelEl).toBeVisible();
-    }
+    };
+    for (const label of requiredLabels) await visibleLabel(label);
+
+    // Autonomy is one choice (ux-06b) that writes trust level and execution
+    // mode; both raw fields stay editable behind its disclosure.
+    const autonomy = page.getByTestId('db-autonomy');
+    await expect(autonomy).toBeVisible();
+    await expect(autonomy.locator('input[type="radio"]').first()).toBeVisible();
+    await autonomy.getByText('Edit raw values').click();
+    for (const label of ['Trust Level', 'Execution Mode']) await visibleLabel(label);
+    await expect(page.getByTestId('db-trust-level')).toBeVisible();
+    await expect(page.getByTestId('db-execution-mode')).toBeVisible();
 
     // Save and Cancel buttons should be present
     const saveBtn = page.locator(
@@ -148,12 +158,11 @@ test.describe('Databases (admin)', () => {
       await page.locator('[data-testid="db-password"]').fill('postgres');
       await page.locator('[data-testid="db-sslmode"]').selectOption('disable');
       await page.locator('[data-testid="db-max-connections"]').fill('2');
-      await page.locator('[data-testid="db-trust-level"]').selectOption(
-        'advisory',
-      );
-      await page.locator('[data-testid="db-execution-mode"]').selectOption(
-        'approval',
-      );
+      // Ask first writes advisory trust and approval mode (ux-06b); the raw
+      // selects stay behind the autonomy control's disclosure.
+      await page.getByTestId('db-autonomy-ask').check();
+      await expect(page.locator('[data-testid="db-trust-level"]')).toHaveValue('advisory');
+      await expect(page.locator('[data-testid="db-execution-mode"]')).toHaveValue('approval');
 
       await Promise.all([
         page.waitForResponse((res) =>
