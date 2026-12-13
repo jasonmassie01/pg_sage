@@ -63,11 +63,15 @@ func TestHeldBudgetReadsReservationsThroughTheInvestigationIndex(t *testing.T) {
 	case err != nil:
 		t.Fatal(err)
 	default:
-		for _, p := range plans {
-			for _, s := range p.SeqScans {
-				if s.Relation == "sre_budget_reservations" {
-					t.Errorf("held-budget read seq-scans the reservations: %v", p.SeqScans)
-				}
+		if len(plans) != 1 {
+			t.Fatalf("held-budget read: got %d plans, want 1", len(plans))
+		}
+		if plans[0].Err != "" {
+			t.Fatalf("held-budget read: EXPLAIN failed: %s", plans[0].Err)
+		}
+		for _, s := range plans[0].SeqScans {
+			if s.Relation == "sre_budget_reservations" {
+				t.Errorf("held-budget read seq-scans the reservations: %v", plans[0].SeqScans)
 			}
 		}
 	}
