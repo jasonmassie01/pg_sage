@@ -73,7 +73,13 @@ The logical-slot and replication lag scenarios need `wal_level = logical`. The
 checkpoint scenarios need permission for `CHECKPOINT` and `ALTER SYSTEM`; the
 undersized program sets `max_wal_size = '32MB'` and always resets it, and it
 refuses to run where `max_wal_size` is already set by `ALTER SYSTEM`. The
-burst decoy needs `max_wal_size` of at least 512 MiB. The temp-file
+burst decoy needs `max_wal_size` of at least 512 MiB. The write-surge
+scenarios size each surge at 4 times the cluster's WAL average since its
+statistics reset. On a young cluster the bench's own earlier surges can raise
+that average until a surge would need over 512 MiB. The scenario then resets
+the WAL statistics (`pg_stat_reset_shared('wal')`, superuser) and waits for a
+45 s quiet baseline before the surge. Without that privilege the scenario is
+skipped. The temp-file
 scenarios read live temp files with `pg_ls_tmpdir` (superuser or
 `pg_monitor`), and the repeated-spill and workload scenarios need
 `pg_stat_statements` preloaded. If the server lacks a fixture, that scenario

@@ -37,13 +37,14 @@ test.describe('Login', () => {
   test('valid login redirects to dashboard', async ({ page }) => {
     await login(page, ADMIN_EMAIL, ADMIN_PASS);
 
-    // The nav sidebar should be visible with the current overview link.
-    const overviewLink = page.locator('[data-testid="nav-value"]');
-    await expect(overviewLink).toBeVisible();
+    // The nav sidebar should be visible with the home (Inbox) link.
+    const homeLink = page.locator('[data-testid="nav-inbox"]');
+    await expect(homeLink).toBeVisible();
 
-    // The header should show the current landing page label.
+    // The header shows the landing page: the Inbox is home (ux-01b).
     const header = page.locator('main header h1');
-    await expect(header).toContainText('Value');
+    await expect(header).toContainText('Inbox');
+    await expect(page.getByTestId('inbox-page')).toBeVisible();
   });
 
   // Verifies wrong credentials show an error message

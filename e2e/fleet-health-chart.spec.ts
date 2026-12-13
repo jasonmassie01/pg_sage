@@ -64,11 +64,17 @@ test.describe('Fleet Health chart', () => {
     await page.evaluate(() => {
       window.localStorage.setItem('pg_sage_range', '24h');
     });
-    await page.goto('/#/advanced');
-    const chart = page.getByTestId('fleet-health-chart');
-    await expect(chart).toBeVisible();
+    // The chart moved to each database's page (ux-11), where it draws the
+    // selected database's history: every local database renders its own.
     for (const target of targets) {
-      await expect(chart.getByText(target.name).first()).toBeVisible();
+      await page.getByTestId('database-picker').selectOption(target.name);
+      await page.goto('/#/database');
+      const chart = page.getByTestId('fleet-health-chart');
+      await expect(chart).toBeVisible();
+      await expect(chart.getByText(target.name, { exact: true }).first()).toBeVisible();
+      for (const other of targets.filter((t) => t.name !== target.name)) {
+        await expect(chart.getByText(other.name, { exact: true })).toHaveCount(0);
+      }
     }
   });
 });
