@@ -92,7 +92,11 @@ test('a failed subtest reruns its top-level test once', () => {
     ev('run', pkgA, 'TestParent/child'), ev('output', pkgA, 'TestParent/child', '    boom\n'),
     ev('fail', pkgA, 'TestParent/child'), ev('fail', pkgA, 'TestParent')]));
   const calls = [];
-  const result = retryFailures(report, {}, rerunWith({ [`${pkgA} TestParent`]: 'pass' }, calls));
+  const result = retryFailures(report, {}, (pkg, tests) => {
+    calls.push({ pkg, tests });
+    return text(passedPackage(pkg, ev('run', pkg, 'TestParent'),
+      oneTest(pkg, 'TestParent/child', 'pass'), ev('pass', pkg, 'TestParent')));
+  });
   assert.deepEqual(calls.map((c) => c.tests), [['TestParent']]);
   assert.match(result.flaky[0].excerpt, /boom/);
 });
@@ -255,3 +259,33 @@ test('command line: a missing go fails the step', () => {
   assert.equal(res.status, 1, res.stdout + res.stderr);
   assert.match(res.stderr, /cannot run go test/);
 });
+
+for (const action of ['skip', 'missing']) {
+  test(`a passing parent cannot hide a ${action} result for a failed child`, () => {
+    const first = text(failedPackage(pkgA, ev('run', pkgA, 'TestA'),
+      oneTest(pkgA, 'TestA/b', 'fail'), ev('fail', pkgA, 'TestA')));
+    const child = action === 'missing' ? [] : oneTest(pkgA, 'TestA/b', action);
+    const again = text(passedPackage(pkgA, ev('run', pkgA, 'TestA'), child,
+      ev('pass', pkgA, 'TestA')));
+    const result = retryFailures(first, {}, () => again);
+    assert.deepEqual(result.flaky, []);
+    assert.match(result.failed[0].rerun, /TestA\/b/);
+  });
+}
+
+test('a truncated rerun needs a package pass', () => {
+  const result = retryFailures(flakyReport, {}, () => text(oneTest(pkgA, 'TestFlaky', 'pass')));
+  assert.deepEqual(result.failed.map((t) => t.test), ['TestFlaky']);
+});
+
+for (const command of ['exit 2', 'kill -TERM $$']) {
+  test(`a passing stream cannot hide process failure: ${command}`, () => {
+    const dir = mkdtempSync(join(tmpdir(), 'go-test-retry-'));
+    writeFileSync(join(dir, 'unit.json'), flakyReport);
+    fakeGo(dir, text(passedPackage(pkgA, oneTest(pkgA, 'TestFlaky', 'pass'))));
+    writeFileSync(join(dir, 'go'), command + '\n', { flag: 'a' });
+    const res = runScript(dir, [join(dir, 'unit.json')]);
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /go test rerun/);
+  });
+}

@@ -45,7 +45,7 @@ const disorder = [
 ];
 
 function newPackage() {
-  return { failed: false, failedBuild: false, binaryFailLine: false, disorder: '',
+  return { passed: false, failed: false, failedBuild: false, binaryFailLine: false, disorder: '',
     tests: new Map() };
 }
 
@@ -115,6 +115,8 @@ export function parseStream(input) {
       const t = testOf(pkg, ev.Test);
       if (ev.Action === 'run') t.started = true;
       if (['pass', 'fail', 'skip'].includes(ev.Action)) t.action = ev.Action;
+    } else if (ev.Action === 'pass') {
+      pkg.passed = true;
     } else if (ev.Action === 'fail') {
       pkg.failed = true;
       if (ev.FailedBuild) pkg.failedBuild = true;
@@ -201,7 +203,7 @@ export function triage(stream, { maxTests = defaultMaxTests, quarantine = [] } =
 // and each wanted test must have passed (a skip is not a pass).
 export function judgeRerun(stream, pkgPath, wanted) {
   const pkg = stream.packages.get(pkgPath);
-  const broken = stream.malformed > 0 || !pkg || pkg.failed;
+  const broken = stream.malformed > 0 || !pkg?.passed || pkg.failed || pkg.disorder;
   const passed = [];
   const failed = [];
   for (const test of wanted) {
@@ -258,7 +260,15 @@ function goTestRerun(pkgPath, tests, goFlags) {
   console.log(`rerun: go ${args.join(' ')}`);
   const res = spawnSync('go', args, { maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'inherit'] });
   if (res.error) throw new Error(`cannot run go test: ${res.error.message}`);
-  return res.stdout ?? Buffer.alloc(0);
+  if (res.status !== 0) {
+    const reason = res.signal ?? `exit ${res.status}`;
+    const stream = parseStream(res.stdout);
+    if (res.status !== 1 || !stream.packages.get(pkgPath)?.failed) {
+      printOutput(res.stdout);
+      throw new Error(`go test rerun for ${pkgPath} failed: ${reason}`);
+    }
+  }
+  return res.stdout;
 }
 
 // printOutput writes a stream's test output in the order go test gave it.
@@ -275,7 +285,8 @@ function printOutput(text) {
 
 // retryFailures runs the triage and the reruns; rerun is injected by tests.
 export function retryFailures(reportText, opts, rerun = goTestRerun) {
-  const plan = triage(parseStream(reportText), opts);
+  const first = parseStream(reportText);
+  const plan = triage(first, opts);
   const result = { flaky: [], quarantined: plan.quarantined, failed: [], blocked: plan.blocked };
   if (plan.blocked.length > 0) return result;
   for (const { pkg, tests } of plan.rerun) {
@@ -284,6 +295,13 @@ export function retryFailures(reportText, opts, rerun = goTestRerun) {
     printOutput(text);
     const stream = parseStream(text);
     const verdict = judgeRerun(stream, pkg, names);
+    for (const [name, original] of first.packages.get(pkg).tests) {
+      if (original.action !== 'fail' || !name.includes('/')) continue;
+      const action = stream.packages.get(pkg)?.tests.get(name)?.action;
+      if (action !== 'pass') {
+        verdict.failed.push({ test: topLevel(name), action: `${name}: ${action || 'no result'}` });
+      }
+    }
     for (const t of tests) {
       const again = verdict.failed.find((f) => f.test === t.test);
       if (again) result.failed.push({ ...t, rerun: again.action });
