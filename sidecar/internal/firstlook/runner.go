@@ -63,6 +63,9 @@ type pass struct {
 	report     *Report
 	window     StatsWindow
 	postureEnv postureEnv
+	// builds are the index builds in progress, read by tx's first statement
+	// (open): the moment of the snapshot tx reads pg_index at.
+	builds IndexBuilds
 }
 
 // Run takes the first look of the database behind pool. Every check that
@@ -149,6 +152,9 @@ func (p *pass) open(ctx context.Context) (err error) {
 			p.close()
 		}
 	}()
+	// The first statement takes the snapshot every catalog read of tx sees,
+	// pg_index's included: the builds read in it describe that moment.
+	p.builds = readIndexBuilds(ctx, tx)
 	// The catalog reads are planned at costs JIT compiles for: hundreds of
 	// ms of compilation for queries that run in tens.
 	if _, err := tx.Exec(ctx, "SELECT pg_catalog.set_config('jit', 'off', true)"); err != nil {

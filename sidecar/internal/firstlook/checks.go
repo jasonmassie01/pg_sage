@@ -14,7 +14,11 @@ import (
 )
 
 // indexChecks reads the indexes and foreign keys once and evaluates the
-// invalid, duplicate, never-scanned and unindexed-foreign-key rules.
+// invalid, duplicate, never-scanned and unindexed-foreign-key rules. The
+// builds in progress are p.builds, read by the statement that took the
+// snapshot tx reads pg_index at (open). Read here, seconds later, a build
+// that finished in between had no row, and its index, still invalid in
+// that snapshot, was reported as a failed build.
 func (p *pass) indexChecks(ctx context.Context, tx pgx.Tx) ([]outcome, error) {
 	idx, truncated, err := readIndexes(ctx, tx)
 	if err != nil {
@@ -26,7 +30,7 @@ func (p *pass) indexChecks(ctx context.Context, tx pgx.Tx) ([]outcome, error) {
 	}
 	keysErr := readUniqueKeys(ctx, tx, idx)
 	partsErr := readUnattached(ctx, tx, idx)
-	out := p.evalIndexes(idx, fks, readIndexBuilds(ctx, tx), truncated)
+	out := p.evalIndexes(idx, fks, p.builds, truncated)
 	if keysErr != nil { // out[0] is the invalid-index rule
 		out[0].note = strings.TrimSpace(out[0].note + " No duplicate-key query for " +
 			"invalid unique indexes: " + keysErr.Error())

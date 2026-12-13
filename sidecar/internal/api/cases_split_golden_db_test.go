@@ -17,6 +17,9 @@ import (
 // with a pending action, one incident and one query hint is byte-identical
 // to the response recorded on the unsplit cases_handlers.go
 // (SAGE_UPDATE_CASES_SPLIT_GOLDEN=1 regenerates it). Run on PG14 and PG17.
+// v2.6.1 regenerated it: the lock diagnostic's statement first discards
+// the transaction's read of the sessions (probes.DisplaySQL); only its
+// proposed_sql changed.
 // No concurrency or state tests here: TestCasesHandlerConcurrentRequests-
 // ShareNoState covers concurrent reads; this test pins the projection.
 

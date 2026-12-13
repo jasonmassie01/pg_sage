@@ -132,6 +132,14 @@ func systemStatsSQLFor(versionNum int) string {
 	}
 }
 
+// waiterInItsStatementSQL keeps a waiting lock (l) while its session's
+// activity (a), read after pg_locks, is the statement that waits: a
+// session that got the lock and moved on between the two reads shows a
+// statement that began after the wait began. An unknown start (a wait not
+// yet stamped, a process that reports no statement) keeps it.
+const waiterInItsStatementSQL = `(l.waitstart IS NULL OR a.query_start IS NULL
+          OR a.query_start <= l.waitstart)`
+
 // locksSQL is the lock wait graph of the current database (collection-01),
 // bounded: pg_locks holds every lock of every session (thousands of
 // AccessShareLocks on a busy OLTP server, most of all in a lock storm),
@@ -154,24 +162,42 @@ func systemStatsSQLFor(versionNum int) string {
 // sessions are left out (pid <> pg_backend_pid() and
 // ActivityExclusionSQL); a pid of theirs can still appear in blocked_by.
 // waitstart and query_id are PG 14+.
+//
+// The activity is read once, after pg_locks (race-1). A backend takes one
+// snapshot of every session's activity per transaction, at its first
+// activity read, and reads pg_locks live; read as two independent sources,
+// the plan (PG 14 and 18) read the activity first and paired a session
+// that started waiting in between with its previous statement and state.
+// after_locks reads pg_locks to its end, then drops any activity snapshot
+// the transaction already holds (pg_stat_clear_snapshot); act's
+// pg_stat_get_activity takes its argument (NULL: every session) from that
+// row, so no plan reads the activity first. A waiter that got its lock and
+// moved on between the reads is left out (waiterInItsStatementSQL).
 var locksSQL = sageTag + `
 WITH d AS (SELECT oid FROM pg_database WHERE datname = current_database()),
+lk AS MATERIALIZED (
+  SELECT l.locktype, l.mode, l.granted, l.relation, l.database, l.pid, l.waitstart
+    FROM pg_locks l
+   WHERE NOT l.granted OR (l.locktype = 'virtualxid' AND l.mode = 'ExclusiveLock')),
+after_locks AS MATERIALIZED (
+  SELECT count(*) AS lock_rows, pg_stat_clear_snapshot() AS cleared,
+         NULL::int AS every_session
+    FROM lk),
 act AS MATERIALIZED (
   SELECT a.pid, a.query, a.state, a.wait_event_type, a.wait_event,
          a.backend_start, a.query_start, a.xact_start, a.state_change, a.query_id,
          a.backend_type = 'client backend' AS client,
          GREATEST(age(a.backend_xmin), age(a.backend_xid))::bigint AS xmin_age
-    FROM pg_stat_activity a, d
-   WHERE a.datid = d.oid AND a.pid <> pg_backend_pid()
+    FROM after_locks s
+    CROSS JOIN LATERAL pg_stat_get_activity(s.every_session) a
+    JOIN d ON a.datid = d.oid
+   WHERE a.pid <> pg_backend_pid()
      AND ` + selfmonitor.ActivityExclusionSQL("a") + `),
-lk AS MATERIALIZED (
-  SELECT l.locktype, l.mode, l.granted, l.relation, l.database, l.pid, l.waitstart
-    FROM pg_locks l
-   WHERE NOT l.granted OR (l.locktype = 'virtualxid' AND l.mode = 'ExclusiveLock')),
 waiting AS MATERIALIZED (
   SELECT l.locktype, l.mode, l.relation, l.database, l.pid, l.waitstart
     FROM lk l JOIN act a ON a.pid = l.pid, d
    WHERE NOT l.granted AND (l.database = d.oid OR l.database IS NULL)
+     AND ` + waiterInItsStatementSQL + `
    ORDER BY l.waitstart NULLS LAST, l.pid
    LIMIT 200),
 waiters AS MATERIALIZED (

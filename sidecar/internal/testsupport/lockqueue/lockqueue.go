@@ -2,6 +2,9 @@
 // on a real server, for tests: a root session holds ACCESS SHARE on a
 // table (an active pg_sleep reading it), a DDL session waits for ACCESS
 // EXCLUSIVE behind it, and readers queue behind the DDL (migration-05).
+// For tests of the activity-lock races it also builds waits a test changes
+// while a reader of the lock state runs (Handoff, Readers, Advisory,
+// RowWait), and a Tracer that holds the reader at one of its reads.
 package lockqueue
 
 import (
@@ -98,6 +101,13 @@ func start(t testing.TB, dsn, sql string) int {
 		"SELECT pg_backend_pid()").Scan(&pid); err != nil {
 		t.Fatalf("lockqueue: backend pid: %v", err)
 	}
+	startOn(t, conn, sql)
+	return pid
+}
+
+// startOn runs sql on conn in the background; the statement is cancelled
+// and conn closed at cleanup.
+func startOn(t testing.TB, conn *pgx.Conn, sql string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &session{conn: conn, cancel: cancel, done: make(chan error, 1)}
 	go func() {
@@ -105,7 +115,6 @@ func start(t testing.TB, dsn, sql string) int {
 		s.done <- err
 	}()
 	t.Cleanup(func() { s.stop(t) })
-	return pid
 }
 
 func (s *session) stop(t testing.TB) {

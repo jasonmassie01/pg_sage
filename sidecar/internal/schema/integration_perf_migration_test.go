@@ -5,24 +5,21 @@ import (
 	"testing"
 )
 
-// The perf gate step is the last T7 step and lists the gauge index, the
-// day indexes and the retired updated_at indexes. No concurrent access
-// test: the step is a constant string (the bootstrap lock serializes it;
-// the DB test boots twice).
-func TestIntegrationPerfStep_IsLastAndNamesItsIndexes(t *testing.T) {
+// The perf gate step is the T7 step after ddlApprovalPRs, followed only by
+// v2.6.1's budget reservation index, and lists the gauge index, the day
+// indexes and the retired updated_at indexes. No concurrent access test:
+// the step is a constant string (the bootstrap lock serializes it; the DB
+// test boots twice).
+func TestIntegrationPerfStep_FollowsApprovalPRsAndNamesItsIndexes(t *testing.T) {
 	steps := trancheSevenMigrations()
-	last := steps[len(steps)-1]
-	if last[0] != "ddlIntegrationPerfIndexes" || last[1] != ddlIntegrationPerfIndexes() {
-		t.Fatalf("tranche seven ends %s, want ddlIntegrationPerfIndexes", last[0])
+	perf := steps[len(steps)-2]
+	if perf[0] != "ddlIntegrationPerfIndexes" || perf[1] != ddlIntegrationPerfIndexes() {
+		t.Fatalf("tranche seven's second-last step is %s, want ddlIntegrationPerfIndexes",
+			perf[0])
 	}
-	if steps[len(steps)-2][0] != "ddlApprovalPRs" {
+	if steps[len(steps)-3][0] != "ddlApprovalPRs" {
 		t.Fatalf("ddlIntegrationPerfIndexes follows %s, want ddlApprovalPRs",
-			steps[len(steps)-2][0])
-	}
-	all := migrationSteps()
-	if all[len(all)-1].name != "ddlIntegrationPerfIndexes" {
-		t.Fatalf("migrationSteps ends %s, want ddlIntegrationPerfIndexes",
-			all[len(all)-1].name)
+			steps[len(steps)-3][0])
 	}
 	sql := ddlIntegrationPerfIndexes()
 	for _, want := range []string{

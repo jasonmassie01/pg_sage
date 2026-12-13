@@ -48,11 +48,11 @@ func TestInvestigationProgressUpdateIsHeapOnly(t *testing.T) {
 // created_at (updated_at >= created_at, so an investigation unchanged
 // since the cutoff was also created before it), in the generic plan too.
 // Only sre_investigations is held to that. The keepHeldBudget anti-join's
-// read of sre_budget_reservations has no index on investigation_id at all
-// (sre_budget_request keys COALESCE(investigation_id, ...)), so once the
-// table is analyzed (reltuples 0, not -1) it is a sequential scan at any
-// size: 0 to 200,000 rows measured on PG18. That read predates this test
-// (v1.7.0); an investigation_id index is its own schema change.
+// read of sre_budget_reservations may still be a sequential scan here: on
+// an analyzed, near-empty table (reltuples 0, not -1) that is the cheapest
+// plan even with idx_sre_budget_investigation (v2.6.1). That read is held
+// to the index at 200,000 rows by
+// TestHeldBudgetReadsReservationsThroughTheInvestigationIndex.
 func TestInvestigationRetentionReadIsAnIndexRange(t *testing.T) {
 	st, pool, ctx := liveStore(t, DefaultLimits())
 	scope := testScope(t, ctx, st)

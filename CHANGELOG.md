@@ -4,6 +4,38 @@
 
 ### Fixed
 
+#### Session and lock reads
+
+PostgreSQL reads every session's activity once per transaction and keeps it, while `pg_locks`,
+`pg_blocking_pids()` and the catalog are read live, so pairing the two could describe a session
+as it was before it started waiting. Each read below now takes the live source first and the
+activity after it, or clears the activity snapshot before a read that must be fresh.
+
+- The collector's lock wait graph stores each waiter with the statement that waits, not the one
+  before it, so RCA no longer reads a holder that just started a statement as idle in transaction.
+- The first look no longer reports a just-built CREATE INDEX CONCURRENTLY index as a failed build:
+  it reads index builds at the same moment as the catalog.
+- The decision-ledger index migration sees builds that start or end during its step, so it no
+  longer drops an index a build is working on. A server that revoked `pg_stat_clear_snapshot()`
+  from PUBLIC still boots.
+- The `diagnose_runaway_query` and `diagnose_vacuum_pressure` scripts a case proposes read sessions
+  as they are when each probe runs, not as the script's first probe saw them.
+- A freeze-horizon holder is cancelled or terminated from the same reading its evidence shows, and
+  a session that has since committed, moved on or become a lazy VACUUM is not signalled.
+- An agent kill terminates and counts each backend once: a backend that is still exiting is not
+  signalled again, and `BackendsTerminated` no longer over-counts.
+- Lock chains (the analyzer's rule and the `lock_chains`, `lock_graph` and database lock graph
+  probes, now v3, v3 and v4_database) describe every waiter and blocker at one moment.
+- Clone activity, schema-family sessions and migration risk no longer count pg_sage's own session
+  as someone else's when it took its locks after the activity read.
+
+#### Performance
+
+- Budget reservations are indexed by investigation (`idx_sre_budget_investigation`), so the
+  retention purge and the purge of an investigation no longer read the whole table.
+
+#### Benches
+
 - **PGIncidentBench CHECK-42 no longer fails on one miss in two runs.** The noise and decoy
   gates compared point estimates, so on a family's two noise runs a single abstention was a
   50-point drop. That is how the v2.4.0 release CI failed on PG14 (`wal_retention` noise 1/2

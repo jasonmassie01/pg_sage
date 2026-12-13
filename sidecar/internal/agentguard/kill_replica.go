@@ -17,15 +17,16 @@ import (
 
 // replicaRun is one configured replica during a kill.
 type replicaRun struct {
-	target  string // the monitored database that configured it
-	replica Replica
-	conn    *pgx.Conn
-	cluster string // its cluster_name, which the walreceiver reports
-	report  ReplicaReport
+	target    string // the monitored database that configured it
+	replica   Replica
+	conn      *pgx.Conn
+	cluster   string     // its cluster_name, which the walreceiver reports
+	signalled backendSet // backends terminated on the replica
+	report    ReplicaReport
 }
 
 func (s *Switch) openReplica(ctx context.Context, target string, r Replica) *replicaRun {
-	run := &replicaRun{target: target, replica: r,
+	run := &replicaRun{target: target, replica: r, signalled: backendSet{},
 		report: ReplicaReport{Name: r.Name, Configured: true}}
 	if r.DSN == "" {
 		run.report.Error = "no DSN: the replica's dsn_env is not set"
@@ -72,12 +73,13 @@ func (r *replicaRun) close() {
 	}
 }
 
-// contain ends agent backends on the replica and checks logins fail.
+// contain ends the agent backends on the replica, counting each once; one
+// still exiting is waited for by check.
 func (r *replicaRun) contain(ctx context.Context, k killScope, datname string) {
 	if r.conn == nil {
 		return
 	}
-	e, err := terminate(ctx, r.conn, k, datname)
+	e, err := terminate(ctx, r.conn, k, datname, r.signalled)
 	r.report.BackendsTerminated += e.n
 	for _, l := range e.lookalikes {
 		r.report.Lookalikes = appendOnce(r.report.Lookalikes, l)

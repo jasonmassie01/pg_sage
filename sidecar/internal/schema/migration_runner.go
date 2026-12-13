@@ -181,13 +181,14 @@ func runDataStatements(
 }
 
 // runCheckedStep runs the statements of step the catalog does not show
-// done, in one transaction, retrying lock_timeout failures.
+// done, in one transaction, retrying lock_timeout failures. The checked
+// index loop's build checks read fresh activity (withFreshBuildChecks).
 func runCheckedStep(
 	ctx context.Context, db bootstrapDB, step migrationStep,
 ) (stepOutcome, error) {
 	sctx, cancel := context.WithTimeout(ctx, migrationStepTimeout)
 	defer cancel()
-	stmts := classifyStep(step.sql)
+	stmts := classifyStep(withFreshBuildChecks(step.sql))
 	if err := markDone(sctx, db, stmts); err != nil {
 		return stepSkipped, fmt.Errorf("migration step %s: precheck: %w", step.name, err)
 	}

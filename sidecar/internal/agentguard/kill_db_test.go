@@ -133,7 +133,7 @@ func (k *principalKill) checkReport(t *testing.T) {
 	db := rep.Databases[0]
 	require.Equal(t, k.f.db, db.Name)
 	require.Equal(t, 2, db.RolesDisabled)
-	require.GreaterOrEqual(t, db.BackendsTerminated, 1)
+	require.Equal(t, 1, db.BackendsTerminated, "p's one session, counted once")
 	require.True(t, db.Verified)
 	require.False(t, db.Direct)
 	require.Positive(t, db.ActionID)
