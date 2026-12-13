@@ -263,7 +263,7 @@ func (rt *databaseRuntime) startLocalBench(svc *earned.Service, s config.SREAuto
 			logInfo("autonomy", "db %q: abandoned %d stale local bench run(s)", name, n)
 		}
 		<-rt.ctx.Done()
-		benches.Remove(name)
+		benches.Remove(name, bench)
 	})
 }
 

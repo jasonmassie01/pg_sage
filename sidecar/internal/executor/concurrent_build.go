@@ -148,16 +148,19 @@ func (w *buildWatch) stop() int64 {
 // a third pool connection: on a two-connection pool (the default) the gate
 // and the build hold both, and a pool poll would wait until the build
 // timed out on the gate. The gate is released as soon as the OID is read,
-// or after hold, so it can never time the build out.
+// or after hold, so it can never time the build out. A build that has not
+// started within hold may be waiting for the gate's own connection (a
+// change lease holds another): the gate then lets go, ungated.
 func (w *buildWatch) run(ctx context.Context, r remnantRun, gate pgx.Tx, hold time.Duration) {
 	defer close(w.finished)
 	release := gateRelease(gate)
 	defer release()
-	var pid uint32
-	select {
-	case pid = <-w.pid:
-	case <-w.done:
+	pid, gated, started := w.awaitStart(gate != nil, hold, release)
+	if !started {
 		return
+	}
+	if !gated {
+		gate = nil
 	}
 	readPool := func(c context.Context) int64 { return buildIndexOID(c, r.pool, pid) }
 	read := readPool
@@ -176,6 +179,34 @@ func (w *buildWatch) run(ctx context.Context, r remnantRun, gate pgx.Tx, hold ti
 		if r.onCapture != nil {
 			r.onCapture(oid)
 		}
+	}
+}
+
+// awaitStart waits for the build's backend PID (started false: the build
+// returned first). A gated wait lasts at most hold: then the gate is
+// released (gated false) and the wait goes on, so the build can take the
+// gate's connection.
+func (w *buildWatch) awaitStart(gated bool, hold time.Duration,
+	release func()) (pid uint32, stillGated, started bool) {
+	var expired <-chan time.Time
+	if gated {
+		timer := time.NewTimer(hold)
+		defer timer.Stop()
+		expired = timer.C
+	}
+	select {
+	case pid = <-w.pid:
+		return pid, gated, true
+	case <-w.done:
+		return 0, false, false
+	case <-expired:
+		release()
+	}
+	select {
+	case pid = <-w.pid:
+		return pid, false, true
+	case <-w.done:
+		return 0, false, false
 	}
 }
 
@@ -227,8 +258,13 @@ func gateIndexOID(ctx context.Context, gate pgx.Tx, pid uint32) int64 {
 }
 
 // holdBuildGate opens the gate transaction; nil when the table lock is not
-// free at once (the build then waits on that holder anyway, and is polled).
+// free at once (the build then waits on that holder anyway, and is polled),
+// or when the pool cannot spare one connection for the gate and another for
+// the build: an approved change's lease holds one of the default two.
 func holdBuildGate(ctx context.Context, pool *pgxpool.Pool, table string) pgx.Tx {
+	if !poolSpares(pool, 2) {
+		return nil
+	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return nil
@@ -239,6 +275,13 @@ func holdBuildGate(ctx context.Context, pool *pgxpool.Pool, table string) pgx.Tx
 		return nil
 	}
 	return tx
+}
+
+// poolSpares reports whether n more connections can be acquired from pool
+// without waiting for one to be released.
+func poolSpares(pool *pgxpool.Pool, n int32) bool {
+	s := pool.Stat()
+	return s.MaxConns()-s.AcquiredConns()-s.ConstructingConns() >= n
 }
 
 // gateRelease ends the gate transaction once, however often it is called.

@@ -45,9 +45,12 @@ test.describe('Explain API', () => {
     expect(ddl.status).toBe(400);
     expect(ddl.json.error).toContain('DDL, DML and utility statements cannot be explained');
 
+    // query_id resolves through pg_stat_statements (explain: rules floor and
+    // query_id); an id with no entry in the database is a 400 naming it.
     const queryID = await postExplain(page, { query_id: 12345 });
     expect(queryID.status).toBe(400);
-    expect(queryID.json.error).toContain('not yet implemented');
+    expect(queryID.json.error).toContain('unknown query_id');
+    expect(queryID.json.error).toContain('12345');
   });
 
   test('rejects malformed database selectors at the boundary', async ({

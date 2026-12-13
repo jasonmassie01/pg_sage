@@ -64,9 +64,14 @@ test.describe('Notifications (admin)', () => {
     // Wait for tabs to render (proves API data loaded)
     await page.waitForSelector('button:has-text("Channels")');
 
-    // The channels tab (default) should have a form for adding channels
-    const form = page.locator('form');
+    // The channels tab (default) should have a form for adding channels;
+    // the chat-callback form beside it is a separate form.
+    const form = page.locator('form').filter({
+      has: page.getByTestId('add-channel-name'),
+    });
     await expect(form).toBeVisible();
+    await expect(form.getByTestId('add-channel-type')).toBeVisible();
+    await expect(form.getByTestId('add-channel-submit')).toBeVisible();
   });
 
   test('channels preserve masked secrets when toggled from UI',
@@ -120,11 +125,17 @@ test.describe('Notifications (admin)', () => {
     async ({ page }) => {
       const typeSelect = page.locator('[data-testid="add-channel-type"]');
 
+      // internal/store/notification_validation.go validChannelTypes.
+      const backendTypes = ['email', 'incidentio', 'jira', 'opsgenie', 'pagerduty',
+        'slack', 'teams', 'telegram', 'webhook'];
       await expect(typeSelect.locator('option')).toHaveText([
-        'Slack',
-        'Email',
-        'PagerDuty',
+        'Slack', 'Telegram', 'Email', 'PagerDuty', 'Webhook', 'Microsoft Teams',
+        'Opsgenie', 'incident.io', 'Jira (case tickets)',
       ]);
+      const values = await typeSelect.locator('option').evaluateAll(
+        (options) => options.map((o) => (o as HTMLOptionElement).value),
+      );
+      expect([...values].sort()).toEqual(backendTypes);
 
       await typeSelect.selectOption('pagerduty');
       await expect(page.locator('[data-testid="add-channel-routing-key"]'))
