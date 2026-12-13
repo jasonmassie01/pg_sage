@@ -24,13 +24,16 @@ func TestDisplaySQL_LockGraphIsBoundedAndIdentified(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DisplaySQL(lock_graph): %v", err)
 	}
-	if !strings.HasPrefix(got, "/* pg_sage sre:lock_graph v2 */") {
+	if !strings.HasPrefix(got, "/* pg_sage sre:lock_graph v3 */") {
 		t.Fatalf("lock_graph display SQL lacks its identity comment: %.80s", got)
 	}
 	if !strings.HasSuffix(got, fmt.Sprintf("LIMIT %d", MaxRows)) {
 		t.Fatalf("lock_graph display SQL does not end in LIMIT %d: %s", MaxRows, got)
 	}
-	for _, want := range []string{"pg_blocking_pids", "current_database()"} {
+	// The operator is told that the statement discards the transaction's
+	// statistics snapshot (activity-lock races).
+	for _, want := range []string{"pg_blocking_pids", "current_database()",
+		"-- pg_stat_clear_snapshot() discards this transaction's statistics snapshot"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("lock_graph display SQL lacks %q", want)
 		}
@@ -131,6 +134,47 @@ func TestDisplaySQL_EveryRenderableProbe(t *testing.T) {
 	}
 	if rendered < 10 {
 		t.Fatalf("only %d probes rendered; the catalog filter is wrong", rendered)
+	}
+}
+
+// Race (activity snapshot): an operator may run display SQL in a
+// transaction that already read the sessions, a snapshot PostgreSQL keeps
+// until the transaction ends. Every display statement discards it once,
+// ahead of the whole probe it renders, which reads after it (LATERAL).
+func TestDisplaySQL_DiscardsTheTransactionsSnapshotFirst(t *testing.T) {
+	const discard = "pg_catalog.pg_stat_clear_snapshot()"
+	for _, id := range Catalog().IDs() {
+		spec, _ := Catalog().Spec(id)
+		if spec.Args != ArgsNone || spec.Extension != "" || spec.History || spec.QueryScoped {
+			continue
+		}
+		got, err := DisplaySQL(id)
+		if err != nil {
+			t.Fatalf("DisplaySQL(%s): %v", id, err)
+		}
+		_, body, _ := strings.Cut(spec.Variants[0].SQL, "\n")
+		body = strings.ReplaceAll(body, "LIMIT $1", fmt.Sprintf("LIMIT %d", spec.MaxRows))
+		at := strings.Index(got, body)
+		// A probe may clear the snapshot inside its own SQL (the lock probes
+		// do, between their lock and activity reads): the wrapper adds one.
+		if strings.Count(got, discard) != 1+strings.Count(body, discard) || at < 0 ||
+			strings.Index(got, discard) > at || !strings.Contains(got[:at], "LATERAL") {
+			t.Errorf("%s display SQL does not run %s once, then its probe through "+
+				"LATERAL:\n%s", id, discard, got)
+		}
+	}
+}
+
+// Invalid input: SQL without its identity comment line is refused, never
+// rendered under a name it does not carry.
+func TestDisplaySQL_FreshSnapshotRefusesSQLWithoutItsIdentityLine(t *testing.T) {
+	for _, sql := range []string{"", "SELECT 1 LIMIT 5", "SELECT 1\nLIMIT 5",
+		"/* other */\nSELECT 1 LIMIT 5"} {
+		got, err := freshSnapshot("no_identity", sql, 5)
+		if err == nil || got != "" || !strings.Contains(err.Error(), "no_identity") {
+			t.Errorf("freshSnapshot(%q) = %q, %v; want an error naming the probe", sql, got,
+				err)
+		}
 	}
 }
 

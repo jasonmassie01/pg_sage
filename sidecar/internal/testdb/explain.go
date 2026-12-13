@@ -15,16 +15,21 @@ import (
 // so a test explains the statement as it is executed and asserts on the
 // plan instead of on timings.
 
-// PlanNode is one node of an EXPLAIN (FORMAT JSON) plan.
+// PlanNode is one node of an EXPLAIN (FORMAT JSON) plan. Function and
+// FunctionCall are a Function Scan's (FunctionCall needs VERBOSE).
 type PlanNode struct {
-	NodeType    string     `json:"Node Type"`
-	Relation    string     `json:"Relation Name"`
-	Index       string     `json:"Index Name"`
-	IndexCond   string     `json:"Index Cond"`
-	ActualRows  float64    `json:"Actual Rows"`
-	ActualLoops float64    `json:"Actual Loops"`
-	Output      []string   `json:"Output"`
-	Plans       []PlanNode `json:"Plans"`
+	NodeType     string     `json:"Node Type"`
+	Parent       string     `json:"Parent Relationship"`
+	Relation     string     `json:"Relation Name"`
+	Alias        string     `json:"Alias"`
+	Function     string     `json:"Function Name"`
+	FunctionCall string     `json:"Function Call"`
+	Index        string     `json:"Index Name"`
+	IndexCond    string     `json:"Index Cond"`
+	ActualRows   float64    `json:"Actual Rows"`
+	ActualLoops  float64    `json:"Actual Loops"`
+	Output       []string   `json:"Output"`
+	Plans        []PlanNode `json:"Plans"`
 }
 
 // Querier is what Explain needs (a pool, a connection or a transaction).
@@ -90,6 +95,9 @@ func (n PlanNode) String() string {
 		}
 		if p.Index != "" {
 			fmt.Fprintf(&b, " using %s", p.Index)
+		}
+		if p.FunctionCall != "" {
+			fmt.Fprintf(&b, " %s", p.FunctionCall)
 		}
 		if p.ActualLoops > 0 {
 			fmt.Fprintf(&b, " (rows=%g loops=%g)", p.ActualRows, p.ActualLoops)

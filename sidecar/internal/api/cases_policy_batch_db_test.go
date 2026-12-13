@@ -256,7 +256,9 @@ func seedGoldenFixture(t *testing.T, ctx context.Context) {
 // candidate's expires_at, so each candidate is blocked evidence_expired;
 // the policy's own reason stays in policy_decision. lab-03a regenerated it:
 // the unused-index drop has no clone rehearsal, so the policy queues it for
-// approval (the verification ladder's entry rule).
+// approval (the verification ladder's entry rule). v2.6.1 regenerated it:
+// each diagnostic statement first discards the transaction's read of the
+// sessions (probes.DisplaySQL); only those two proposed_sql values changed.
 func TestCasesHandlerGoldenResponse(t *testing.T) {
 	pool, ctx := phase2RequireDB(t)
 	resetCaseTables(t, ctx)

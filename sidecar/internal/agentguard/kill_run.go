@@ -27,6 +27,7 @@ type clusterRun struct {
 	dbs        []DatabaseReport
 	inflight   map[string][]int // database_id → backend pids
 	registered []ClusterRole    // the scope's principals' roles on this cluster
+	signalled  backendSet       // backends terminated on the primary
 	replicas   []*replicaRun
 	standbys   []ReplicaReport
 	statements []string
@@ -38,7 +39,7 @@ type clusterRun struct {
 func newClusterRun(s *Switch, k killScope, key string, targets []KillTarget) *clusterRun {
 	r := &clusterRun{s: s, k: k, key: key, targets: targets,
 		datnames: make([]string, len(targets)), dbs: make([]DatabaseReport, len(targets)),
-		prior: map[string]PriorAttrs{}}
+		signalled: backendSet{}, prior: map[string]PriorAttrs{}}
 	for i, t := range targets {
 		r.dbs[i] = DatabaseReport{Name: t.Name, Replicas: []ReplicaReport{}}
 	}
@@ -119,7 +120,7 @@ func (r *clusterRun) contain(ctx context.Context) {
 		r.dbs[i].StatementsCancelled = c
 		r.dbs[i].Error = joinErr(r.dbs[i].Error, err)
 	}
-	e, err := terminate(ctx, r.targets[0].signalPool(), r.k, r.scopeDatname())
+	e, err := terminate(ctx, r.targets[0].signalPool(), r.k, r.scopeDatname(), r.signalled)
 	r.noteEnded(e)
 	r.dbs[0].Error = joinErr(r.dbs[0].Error, err)
 	r.containReplicas(ctx)

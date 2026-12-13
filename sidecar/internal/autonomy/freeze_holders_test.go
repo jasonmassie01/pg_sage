@@ -14,8 +14,9 @@ import (
 
 // vacuum-02: the freeze custodian reads every xmin-horizon holder once per
 // scan, attaches a holder to a red table only when it pins it, and makes
-// one holder proposal per holder listing every pinned table. No
-// concurrency test: one custodian per database scans in a serial loop.
+// one holder proposal per holder listing every pinned table. Scans of one
+// custodian run at once (the worker, the runway advisor, the specialist):
+// TestFreezeHolderConcurrentScansReadTheirOwnDetail runs them live.
 
 // redRow is a horizon row at XID age age of a 200 maximum (red under the
 // 25% buffer from age 150).

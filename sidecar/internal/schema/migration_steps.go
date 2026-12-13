@@ -296,5 +296,6 @@ func trancheSevenMigrations() []namedStep {
 		{"ddlSourceFixPROrigin", ddlSourceFixPROrigin},                 // pr-01b
 		{"ddlApprovalPRs", ddlApprovalPRs},                             // cli-02b
 		{"ddlIntegrationPerfIndexes", ddlIntegrationPerfIndexes()},     // perf gate
+		{"ddlBudgetReservationIndexes", ddlBudgetReservationIndexes()}, // v2.6.1
 	}
 }

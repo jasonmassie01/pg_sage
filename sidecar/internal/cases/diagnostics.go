@@ -24,7 +24,11 @@ var diagnosticProbes = map[string][]probes.ID{
 
 // diagnosticScripts is every diagnostic's script, rendered once. A mapped
 // probe without display SQL is a catalog bug: the package refuses to
-// start rather than propose a diagnostic it cannot render.
+// start rather than propose a diagnostic it cannot render. An operator
+// may run a script in one transaction, where PostgreSQL keeps the first
+// read of the sessions: each statement reads them afresh
+// (probes.DisplaySQL), so a later probe never reports a temp file's
+// holder, or a running VACUUM, from that earlier read.
 var diagnosticScripts = mustDiagnosticScripts()
 
 func mustDiagnosticScripts() map[string]string {

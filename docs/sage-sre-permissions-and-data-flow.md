@@ -98,7 +98,7 @@ Every read an investigation can make, and what the role pg_sage connects as need
 
 | Read | Reads | Needs |
 |---|---|---|
-| `lock_graph`, `lock_chains` | `pg_stat_activity`, `pg_locks`, `pg_blocking_pids()`, `pg_class` | `pg_read_all_stats` (through `pg_monitor`) to see other roles' sessions |
+| `lock_graph`, `lock_chains` | `pg_locks` (with each waiting session's database from `pg_stat_get_activity()`), `pg_blocking_pids()`, then each session's `pg_stat_get_activity()` (the source of `pg_stat_activity`, read after the locks and fresh: `pg_stat_clear_snapshot()`; `lock_graph` reads `pg_locks` again with it), `pg_database`, `pg_class` | `pg_read_all_stats` (through `pg_monitor`) to see other roles' sessions |
 | `long_transactions`, `backend_identity` | `pg_stat_activity` | `pg_read_all_stats` |
 | `prepared_xacts` | `pg_prepared_xacts` | none beyond `CONNECT` |
 | `connection_saturation` | `pg_stat_activity`, `max_connections`, `superuser_reserved_connections` (plus `reserved_connections` on PG16+), `pg_postmaster_start_time()` | `pg_read_all_stats` for other roles' states |

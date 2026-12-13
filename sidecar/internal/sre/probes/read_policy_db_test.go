@@ -53,7 +53,7 @@ func TestReadPolicyTwoDatabasesNoForeignObservation(t *testing.T) {
 	// Native local blockers remain usable with the database-safe variant.
 	fixture := startChain(t, ctx, pool)
 	graph := r.Run(ctx, LockGraph, Args{})
-	if graph.Status != StatusOK || graph.Version != "v3_database" {
+	if graph.Status != StatusOK || graph.Version != "v4_database" {
 		t.Fatalf("local lock graph: %+v", graph)
 	}
 	var found bool

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/pg-sage/sidecar/internal/sre/probes"
 	"github.com/pg-sage/sidecar/internal/testdb"
 )
 
@@ -42,7 +41,7 @@ func pauseHolderRead(t *testing.T, pool *pgxpool.Pool) func() {
 		conn.Release()
 	}
 	saved := xminHoldersSQL
-	xminHoldersSQL = `WITH h AS MATERIALIZED (` + probes.XminHorizonSQL + `),
+	xminHoldersSQL = `WITH h AS MATERIALIZED (` + saved + `),
 	w AS MATERIALIZED (SELECT count(*) AS n FROM h
 		WHERE pg_catalog.pg_advisory_xact_lock_shared(` + strconv.Itoa(ageGateKey) + `)::text
 			IS NOT NULL)
