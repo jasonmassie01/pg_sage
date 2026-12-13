@@ -198,6 +198,14 @@ export function actionAvailability(row) {
   if (reason === 'evidence_expired') return 'Evidence expired; waiting for a fresh observation'
   const lifecycle = recommendationStep(row)
   if (lifecycle) return lifecycle
+  if (!candidate && row.actions_unavailable) {
+    return 'Check the change history before deciding. Some records are unavailable.'
+  }
+  if (!candidate && Array.isArray(row.actions) && row.actions.some(action =>
+    /^queue:[1-9][0-9]*$/.test(action?.id) && action.status === 'pending' &&
+    !['expired', 'blocked'].includes(action.lifecycle_state))) {
+    return 'Check recent activity and review the pending change before deciding.'
+  }
   if (!candidate) return 'No proposed change is attached. Review the evidence or ask Sage to explain what needs investigation.'
   if (/observation/i.test(reason)) return 'Database changes are disabled in Observation mode. You can review this proposal in Actions.'
   if (/provider_unsupported|provider unsupported/i.test(reason)) return 'pg_sage cannot run this proposed action for this connection. Review the proposal and available procedure in Actions.'

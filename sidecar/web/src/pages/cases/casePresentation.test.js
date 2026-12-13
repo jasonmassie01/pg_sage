@@ -248,3 +248,19 @@ describe('Case next step reflects the recommendation lifecycle (cases-10)', () =
       .toContain('A proposed change is attached')
   })
 })
+
+describe('handoff guidance', () => {
+  const pending = { id: 'queue:7', status: 'pending' }
+  it('acknowledges queued requests without needing a separate candidate', () => {
+    expect(actionAvailability({ actions: [pending] })).toContain('pending change')
+  })
+  it('keeps uncertain or expired requests out of the review prompt', () => {
+    for (const lifecycle_state of ['expired', 'blocked']) {
+      const actions = [{ ...pending, lifecycle_state }]
+      expect(actionAvailability({ actions })).not.toContain('pending change')
+    }
+    expect(actionAvailability({ actions_unavailable: true })).toContain('history')
+    expect(actionAvailability({ actions: [null, { id: 'log:7', status: 'pending' }] }))
+      .not.toContain('pending change')
+  })
+})

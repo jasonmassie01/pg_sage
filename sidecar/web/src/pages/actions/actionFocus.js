@@ -11,7 +11,7 @@ export const ACTION_TABS = Object.freeze(
   ['plans', 'recommendations', 'pending', 'progress', 'executed', 'decisions'])
 
 // A positive integer that fits a bigint: at most 19 digits, no leading 0.
-const QUEUE_ID = /^[1-9][0-9]{0,18}$/
+const LOCAL_ID = /^[1-9][0-9]{0,18}$/
 const BIGINT_MAX = '9223372036854775807'
 
 function hashParams(hash) {
@@ -20,7 +20,7 @@ function hashParams(hash) {
 
 // actionFocusID is the focused change record id from the hash, or ''.
 export function actionFocusID(hash = window.location.hash) {
-  return hashParams(hash).get('action') || ''
+  return localID(hashParams(hash).get('action'))
 }
 
 // actionTabParam is the tab= key when it names an Actions tab, or ''.
@@ -31,14 +31,41 @@ export function actionTabParam(hash = window.location.hash) {
 
 // queueFocusID is the queue= id of a queued proposal, or ''.
 export function queueFocusID(hash = window.location.hash) {
-  const id = hashParams(hash).get('queue') || ''
-  if (!QUEUE_ID.test(id)) return ''
+  return localID(hashParams(hash).get('queue'))
+}
+
+export function localID(value) {
+  if (typeof value !== 'string' && !Number.isSafeInteger(value)) return ''
+  const id = String(value)
+  if (!LOCAL_ID.test(id)) return ''
   return id.length === BIGINT_MAX.length && id > BIGINT_MAX ? '' : id
 }
 
 // isFocusedAction is true for the executed record with this id.
-export function isFocusedAction(row, id) {
-  return Boolean(id) && row?.record_kind !== 'queued' && String(row?.id) === id
+export function isFocusedAction(row, id, database) {
+  if (!id || row?.record_kind !== 'executed' || String(row.id) !== id) return false
+  const db = row.database_name || row.database
+  return !database || (database !== 'all' && (!db || db === database))
+}
+
+export function ledgerHref(database) {
+  const db = database && database !== 'all' ? { database } : {}
+  return databaseQuery('#/ledger', db)
+}
+
+function databaseQuery(path, params) {
+  const query = new URLSearchParams(params).toString()
+  return query ? `${path}?${query}` : path
+}
+
+export function outcomeLinks({ database, action_id, finding_id }) {
+  if (!database || database === 'all') return {}
+  return {
+    action: localID(action_id)
+      ? databaseQuery('#/actions', { action: action_id, database }) : null,
+    issue: localID(finding_id)
+      ? databaseQuery('#/cases', { finding: finding_id, database }) : null,
+  }
 }
 
 // isFocusedQueue is true for the approval card of the queued proposal id.

@@ -3,6 +3,7 @@ import { ErrorBanner } from '../../components/ErrorBanner'
 import { useToast } from '../../components/Toast'
 import { apiGet } from '../../lib/api'
 import { RollbackDialog } from '../actions/RollbackControl'
+import { ledgerHref, outcomeLinks } from '../actions/actionFocus'
 import { actionRisk } from '../actions/actionFormat'
 import { ROLLBACK_LABELS as ROLLBACK, VERDICT_LABELS as VERDICTS } from '../../lib/outcomes'
 import { formatTime } from '../../lib/time'
@@ -23,6 +24,7 @@ function RollbackState({ row, reason }) {
 }
 
 function ChangeRow({ row, canUndo, reason, onUndo }) {
+  const { action, issue } = outcomeLinks(row)
   return (
     <li data-testid={`inbox-change-${rowKey(row)}`} className="rounded border p-3 text-sm"
       style={{ borderColor: 'var(--border)', background: 'var(--bg-card)' }}>
@@ -35,8 +37,12 @@ function ChangeRow({ row, canUndo, reason, onUndo }) {
       <div className="mt-1 flex flex-wrap items-center gap-3 text-xs" style={muted}>
         <span>{VERDICTS[row.verdict] || row.verdict}</span>
         <RollbackState row={row} reason={reason} />
-        <a href={`#/actions?action=${encodeURIComponent(row.action_id)}`} className="underline"
-          style={{ color: 'var(--accent)' }}>Open action {row.action_id}</a>
+        {action && <a href={action} className="underline"
+          aria-label={`Open action ${row.action_id} on ${row.database}`}
+          style={{ color: 'var(--accent)' }}>Open action {row.action_id}</a>}
+        {issue && <a href={issue} className="underline"
+          aria-label={`Open issue for action ${row.action_id} on ${row.database}`}
+          style={{ color: 'var(--accent)' }}>Open issue</a>}
         {canUndo && row.rollback_state === 'available' && (
           <button type="button" onClick={() => onUndo(row)} className="px-2 py-1 rounded text-xs"
             style={{ background: 'var(--yellow)', color: '#111827' }}>Undo</button>
@@ -82,14 +88,14 @@ function LedgerGaps({ gaps, shown }) {
     style={{ color: 'var(--yellow)' }}>{parts.join(' ')}</p>
 }
 
-export function SinceLastVisit({ changes, label, query, canUndo, gaps }) {
+export function SinceLastVisit({ changes, label, query, canUndo, gaps, database }) {
   const undo = useUndo(() => query.refetch?.())
   return (
     <section className="space-y-2" aria-label="Since you were last here">
       <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
         Since you were last here</h2>
       <p className="text-xs" data-testid="inbox-since-label" style={muted}>{label}{' '}
-        <a href="#/ledger" className="underline" style={{ color: 'var(--accent)' }}>
+        <a href={ledgerHref(database)} className="underline" style={{ color: 'var(--accent)' }}>
           Open the outcome ledger</a></p>
       {query.error && <ErrorBanner message={`The outcome ledger could not be read: ${query.error}`}
         onRetry={query.refetch} />}

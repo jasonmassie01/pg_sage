@@ -7,6 +7,7 @@
 
 import { expect, test } from '@playwright/test'
 import { mockAllAPIs } from './fixtures'
+import { routeFleet } from './mocks/cases'
 import {
   budgetPark, decisionsBody, pendingQueued, queuedDecision, routeActions, routeApprovalCards,
   routeDecisions, scheduledRow, windowBlock,
@@ -42,6 +43,7 @@ test.describe('Decisions tab', () => {
     await routeActions(page, {
       ledger: () => [], pending: () => ({ pending: [pendingQueued()], scheduled: [] }),
     })
+    await routeFleet(page)
     await routeApprovalCards(page, [40, 41])
     await routeDecisions(page, () => ({
       status: 200, json: decisionsBody([queuedDecision, budgetPark]),
@@ -65,6 +67,7 @@ test.describe('Decisions tab', () => {
   test('ux-05b: a link to a request decided since says it no longer waits',
     async ({ page }) => {
       await routeActions(page, { ledger: () => [], pending: () => ({ pending: [] }) })
+      await routeFleet(page)
       await routeApprovalCards(page, [40])
       await routeDecisions(page, () => ({
         status: 200, json: decisionsBody([queuedDecision]),

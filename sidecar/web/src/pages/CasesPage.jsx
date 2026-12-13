@@ -27,6 +27,7 @@ import { CaseTicket } from './cases/CaseTicket'
 import { EvidenceList } from './cases/CaseEvidence'
 import { FindingSourceSelect } from './cases/FindingSourceSelect'
 import { useFindingSource } from './cases/findingSource'
+import { CaseActivity } from './cases/CaseActivity'
 import { CasePlans } from './cases/CasePlans'
 import { formatTime } from '../lib/time'
 
@@ -267,12 +268,12 @@ function CaseCard({
   const findingID = FINDING_SOURCES.has(caseRow.source_type) ? caseRow.source_ids?.[0] : null
 
   return (
-    <article className="rounded border p-3"
+    <article className="min-w-0 rounded border p-3 [overflow-wrap:anywhere]"
       style={{
         background: 'var(--bg-card)',
         borderColor: 'var(--border)',
       }}>
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <h3 className="font-medium"
             style={{ color: 'var(--text-primary)' }}>
@@ -283,7 +284,7 @@ function CaseCard({
             <strong>Observed: </strong>{summary.observed}
           </p>
         </div>
-        <span className="text-xs uppercase"
+        <span className="shrink-0 text-xs uppercase"
           style={{ color: 'var(--text-secondary)' }}>
           Reported severity: {caseRow.severity || 'unknown'}
         </span>
@@ -310,6 +311,7 @@ function CaseCard({
       <p className="mt-2 text-sm" style={{ color: 'var(--text-secondary)' }}>
         <strong>Next step: </strong>{actionAvailability(caseRow)}
       </p>
+      <CaseActivity caseRow={caseRow} focused={focused} canReview={canExplain(user)} />
       {summary.glossary && <details className="mt-2 text-xs" data-testid="case-glossary"
         style={{ color: 'var(--text-secondary)' }}>
         <summary className="cursor-pointer">What {summary.glossary.term === 'table statistics' ? 'are' : 'is'} {summary.glossary.term}?</summary>
@@ -321,7 +323,8 @@ function CaseCard({
         {!focused && <a href={caseLink('cases', caseRow)} onClick={onReview}
           className="rounded border px-3 py-1.5 font-medium"
           style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}>Review issue</a>}
-        {focused && candidate && <a href={caseLink('actions', caseRow)}
+        {focused && candidate && <a
+          href={caseLink('actions', caseRow) + '&tab=recommendations'}
           className="rounded border px-3 py-1.5 font-medium"
           style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}>Review proposed changes</a>}
         <a href={caseLink('ask', caseRow)} className="underline"
@@ -340,9 +343,6 @@ function CaseCard({
           <p>Source urgency note: {caseRow.why_now || 'not supplied'}</p>
           {factTarget?.object && <p className="font-mono break-all">Affected object: {factTarget.object}</p>}
           <p>Next: <span>{nextStep(caseRow)}</span></p>
-          {caseRow.actions_unavailable && <p data-testid="case-actions-unavailable">
-            The action history for this issue could not be read; it may have
-            actions that are not shown.</p>}
           {candidate && <p>Policy: {policyLabel(candidate)}</p>}
           <CaseWhyNot caseRow={caseRow} user={user} />
           {caseRow.why && <div><strong>Source advice (review applicability before use): </strong>{caseRow.why}</div>}
@@ -372,9 +372,9 @@ function CaseCard({
           candidate={actionCandidate}
         />
       ))}
-      {(caseRow.actions || []).length > 0 && (
+      {Array.isArray(caseRow.actions) && caseRow.actions.length > 0 && (
         <div className="mt-3 space-y-2" aria-label="Action timeline">
-          {caseRow.actions.map(action => (
+          {caseRow.actions.filter(Boolean).map(action => (
             <ActionTimelineItem key={action.id || action.type}
               action={action} />
           ))}

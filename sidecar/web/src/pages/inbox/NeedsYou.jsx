@@ -11,7 +11,9 @@ import {
 import { useApprovalKeys } from '../actions/useApprovalKeys'
 import { decideFact } from '../../lib/facts'
 import { kindLabel, withSurface } from '../../lib/inbox'
-import { riskLabel } from '../../lib/riskTier'
+import { formatTime } from '../../lib/time'
+import { Database } from 'lucide-react'
+import { isHighRisk, riskLabel } from '../../lib/riskTier'
 
 // NeedsYou is the Inbox's section (a): ux-01a's items, newest risk first as
 // the API sorts them. Each is decided in place through its own route with
@@ -21,7 +23,7 @@ import { riskLabel } from '../../lib/riskTier'
 
 const SURFACE = 'inbox'
 const muted = { color: 'var(--text-secondary)' }
-const button = 'px-3 py-1 rounded text-sm'
+const button = 'px-3 py-2 rounded-md text-sm'
 // The kinds only an admin decides (ux-01a inbox.DeciderRole).
 const ADMIN_KINDS = new Set(['autonomy_promotion', 'runbook_signature', 'policy_exception'])
 
@@ -180,7 +182,7 @@ function BulkBox({ item, checked, onToggle }) {
     <input type="checkbox" data-testid={`bulk-select-${item.database}-${item.id}`}
       checked={checked} disabled={!safe} onChange={onToggle}
       aria-label={`Select ${item.title} for bulk approve`} />
-    {safe ? 'Select for bulk approve' : 'Bulk approve is safe tier only'}
+    {safe ? 'Select for bulk approve' : 'Bulk approval requires low risk'}
   </label>
 }
 
@@ -216,27 +218,45 @@ function AskedBy({ item }) {
   )
 }
 
+function RequestMeta({ item }) {
+  const tone = isHighRisk(item.risk) ? 'var(--red)' : item.risk === 'moderate'
+    ? 'var(--yellow)' : 'var(--text-secondary)'
+  return <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs" style={muted}>
+    {item.database && <span className="flex min-w-0 items-center gap-1.5 font-medium"
+      style={{ color: 'var(--text-primary)' }}>
+      <Database size={14} aria-hidden="true" className="shrink-0" />
+      <span className="[overflow-wrap:anywhere]">{item.database}</span>
+    </span>}
+    <span>{kindLabel(item.kind)}</span>
+    <span className="rounded-md border px-2 py-0.5 font-medium"
+      style={{ color: tone, borderColor: 'var(--border)' }}>
+      Risk: {riskLabel(item.risk)}
+    </span>
+    {item.created_at && Number.isFinite(Date.parse(item.created_at)) &&
+      <time dateTime={item.created_at} className="sm:ml-auto">{formatTime(item.created_at)}</time>}
+  </div>
+}
+
 function InboxItem({ item, onDecided, verbsRef, selected, keyed, checked, onToggle }) {
   const [reviewing, setReviewing] = useState(false)
   const verbs = useItemVerbs(item, setReviewing)
   verbsRef(verbs.onVerb)
   const href = safeHref(item.href)
   return (
-    <li data-testid={`inbox-item-${item.kind}-${item.id}`} className="rounded border p-3 space-y-2"
+    <li data-testid={`inbox-item-${item.kind}-${item.id}`}
+      className="rounded-lg border p-3 sm:p-4 space-y-2"
       data-selected={selected ? 'true' : undefined} aria-current={selected || undefined}
       style={itemStyle(selected, keyed)}>
-      <BulkBox item={item} checked={checked} onToggle={onToggle} />
-      <div className="text-xs" style={muted}>
-        {kindLabel(item.kind)} · {item.database} · Risk: {riskLabel(item.risk) || item.risk}
-      </div>
-      <div className="font-medium" style={{ color: 'var(--text-primary)' }}>{item.title}</div>
-      {item.why && <p className="text-sm" style={muted}>{item.why}</p>}
+      <RequestMeta item={item} />
+      <h3 className="text-base font-semibold [overflow-wrap:anywhere]">{item.title}</h3>
+      {item.why && <p className="text-sm [overflow-wrap:anywhere]" style={muted}>{item.why}</p>}
       <AskedBy item={item} />
       <div data-testid="inbox-decision-bar" className={`${reviewing ? '' : BAR}${ROW}`}>
+        <BulkBox item={item} checked={checked} onToggle={onToggle} />
         <Decision item={item} onDecided={onDecided} reviewing={reviewing}
           onReview={() => setReviewing(open => !open)} />
-        {href && <a href={href} className="text-sm underline" style={{ color: 'var(--accent)' }}>
-          Open</a>}
+        {href && <a href={href} className="text-sm underline"
+          style={{ color: 'var(--accent)' }}>Open</a>}
       </div>
       {reviewing && <InlineApproval item={item} actionsRef={verbs.onCard} onDecided={() => {
         setReviewing(false)

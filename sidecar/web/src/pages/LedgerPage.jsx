@@ -6,6 +6,7 @@ import { ROLLBACK_LABELS as ROLLBACK, VERDICT_LABELS as VERDICTS } from '../lib/
 import { ledgerTierLabel } from './actions/LadderSection'
 import { ValuePage } from './ValuePage'
 import { ExternalAgentRequests } from './mcptokens/ExternalAgentRequests'
+import { ledgerHref, outcomeLinks } from './actions/actionFocus'
 import { routeParam } from '../routes'
 
 // LedgerPage (ux-02a): what pg_sage changed in a window, one row per
@@ -53,16 +54,13 @@ function Measured({ row }) {
 }
 
 function Links({ row }) {
-  const caseHref = row.finding_id
-    ? `#/cases?finding=${encodeURIComponent(row.finding_id)}` +
-      `&database=${encodeURIComponent(row.database)}`
-    : ''
+  const { action, issue } = outcomeLinks(row)
   return (
     <span className="flex flex-col gap-1">
-      <a className="underline" href={`#/actions?action=${encodeURIComponent(row.action_id)}`}
-        aria-label={`Open action ${row.action_id}`}>Action #{row.action_id}</a>
-      {caseHref && <a className="underline" href={caseHref}
-        aria-label={`Open issue for action ${row.action_id}`}>Issue</a>}
+      {action && <a className="underline" href={action}
+        aria-label={`Open action ${row.action_id} on ${row.database}`}>Action #{row.action_id}</a>}
+      {issue && <a className="underline" href={issue}
+        aria-label={`Open issue for action ${row.action_id} on ${row.database}`}>Issue</a>}
       {row.evidence_id && <span className="font-mono text-xs">{row.evidence_id}</span>}
     </span>
   )
@@ -177,7 +175,7 @@ export function LedgerPage({ database, user, route }) {
         {evidence ? (
           <p data-testid="ledger-evidence-filter" className="text-sm">
             Changes citing evidence <span className="font-mono">{evidence}</span>{' '}
-            <a className="underline" href="#/ledger">Show all</a>
+            <a className="underline" href={ledgerHref(database)}>Show all</a>
           </p>
         ) : (
           <label className="text-sm">
