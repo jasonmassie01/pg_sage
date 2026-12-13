@@ -29,7 +29,7 @@ RUN CGO_ENABLED=1 go build \
 # repository before a rebuilt base image does (busybox 1.37.0-r32 and
 # openssl 3.5.10 were fixed in 3.24 while the newest image still shipped
 # r31 and 3.5.9); release CI's Trivy scan fails on any fixable HIGH.
-FROM alpine:3.24@sha256:3f4d6b32e26703c6082839234f43769d5046b3ac7c910033911d1e71d8cd630a
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 RUN apk upgrade --no-cache \
     && apk add --no-cache ca-certificates tzdata \
     && addgroup -g 1000 sage \
