@@ -2,6 +2,34 @@
 
 ## [Unreleased]
 
+## v2.6.2 (2026-12-13) -- Inbox triage and issue handoffs
+
+The Inbox now puts decisions first. When you take over a PostgreSQL issue, you can see
+what was tried, what happened and which changes still need review.
+
+### Inbox
+
+- Filter requests by database and type without changing the rest of the dashboard.
+  The list shows the number of matching requests and keeps partial-data warnings visible.
+  Changing filters clears bulk selections.
+- Check the database, risk and request time together. Open **How to review** for help
+  with risk, approval and keyboard shortcuts.
+
+### Issues and changes
+
+- See the latest change in the issue list. Open **Review issue** for a timeline of
+  requests, attempts and verification results. A pending request cannot hide a previous
+  failed check. Missing history is flagged before you act.
+- Follow a change from the Inbox or outcome ledger to the correct database, even if
+  another database has a change with the same number. Older records can open directly
+  outside the current time window. Switching databases clears the previous record selection.
+
+### Upgrading from v2.6.0
+
+This release includes the session activity and lock diagnostic fixes described under
+v2.6.1 in the changelog. The schema migration indexes budget reservations by investigation
+to speed up cleanup.
+
 ## v2.6.1 (2026-12-13) -- Session activity, lock diagnostics and retention
 
 pg_sage now checks current session activity when diagnosing lock waits and deciding which

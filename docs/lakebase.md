@@ -1,6 +1,6 @@
 # Lakebase compatibility and operations
 
-This guide covers operating pg_sage 2.6.1 against Lakebase: connections, Unity
+This guide covers operating pg_sage 2.6.2 against Lakebase: connections, Unity
 Gateway, history telemetry, SRE and managed-service limits. Dated acceptance
 results, with the build each one tested, are in the
 [evidence appendix](lakebase-evidence.md#lakebase-guide). They are scoped
