@@ -8,7 +8,7 @@ import { apiGet } from '../lib/api'
 import {
   changesSince, goalSentence, ledgerGaps, sinceLabel, sinceWindow, sourceErrorText,
 } from '../lib/inbox'
-import { NeedsYou } from './inbox/NeedsYou'
+import { RequestList } from './inbox/RequestList'
 import { SinceLastVisit } from './inbox/SinceLastVisit'
 import { ExternalAgentRequests } from './mcptokens/ExternalAgentRequests'
 
@@ -111,11 +111,11 @@ function NeedsSection({ data, changes, when, partial, onDecided, database, user 
     {failed && <p role="status" data-testid="inbox-source-errors" className="text-sm"
       style={{ color: 'var(--yellow)' }}>{failed}</p>}
     {items.length > 0 && <>
-      <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+      <h2 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>
         Needs you ({total}{data?.lower_bound ? '+' : ''})</h2>
       {total > items.length && <p data-testid="inbox-truncated" className="text-xs" style={muted}>
         Showing the first {items.length} of {total}; open each page for the rest.</p>}
-      <NeedsYou items={items} onDecided={onDecided} />
+      <RequestList key={database} items={items} onDecided={onDecided} />
     </>}
     {items.length === 0 && (failed
       ? <p className="text-sm" style={muted}>Nothing waits in the sources that answered.</p>
@@ -139,7 +139,7 @@ function WaitingAgentRequests({ data, canReview }) {
   return <ExternalAgentRequests mode="waiting" waiting={waiting} />
 }
 
-export function InboxPage({ database, user }) {
+export function InboxPage({ database, user, children }) {
   const [openedAt] = useState(() => Date.now())
   const seen = useSeenTime()
   const markError = useMarkSeen(openedAt, seen.ready && seen.canMark)
@@ -163,7 +163,9 @@ export function InboxPage({ database, user }) {
         {data => <NeedsSection data={data} changes={changes} when={when}
           partial={gaps.partial} onDecided={onDecided} database={database} user={user} />}
       </QueryState>
-      {seen.ready && <SinceLastVisit changes={changes} query={outcomes} canUndo={canUndo}
+      {children}
+      {seen.ready && <SinceLastVisit database={database}
+        changes={changes} query={outcomes} canUndo={canUndo}
         gaps={gaps} label={windowLabel(seen, win, openedAt)} />}
       {markError && <p className="text-xs" style={muted}>{markError}</p>}
       <WaitingAgentRequests data={inbox.data} canReview={canUndo} />

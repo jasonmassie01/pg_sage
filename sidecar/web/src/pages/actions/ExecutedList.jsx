@@ -35,6 +35,7 @@ export function ExecutedList({ data, paging, refetch, user, view, cases, databas
     refetch()
   }
 
+  if (paging.focused && !actions.length) return null
   if (actions.length === 0) {
     return <div className="space-y-2">
       <EmptyState message={view === 'progress'
@@ -56,11 +57,11 @@ export function ExecutedList({ data, paging, refetch, user, view, cases, databas
         riskTier={rollbackRow ? actionRisk(rollbackRow) : undefined}
         onClose={() => setRollbackRow(null)} onDone={rolledBack} />
       <LoadMore paging={paging} testId="actions-load-more" />
-      <div className="text-xs" data-testid="executed-actions-count"
+      {!paging.focused && <div className="text-xs" data-testid="executed-actions-count"
         style={{ color: 'var(--text-secondary)' }}>
         {actions.length} loaded {view === 'progress' ? 'in-progress' : 'history'} records
         {' · '}{formatTotal(data)} total change records across all issues in the selected time range
-      </div>
+      </div>}
     </div>
   )
 }

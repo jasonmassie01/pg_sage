@@ -120,9 +120,10 @@ export const RENDERERS = Object.freeze({
       fleet={ctx.fleetQuery} onSelectDatabase={ctx.selectDatabase}>
       <FirstLookPanel database={ctx.database} user={ctx.user}
         onSelectDatabase={ctx.selectDatabase} />
-      <DigestCard database={ctx.database} />
       <TokenBudgetBanner canReset={ctx.user?.role === 'admin'} />
-      <InboxPage key={ctx.database} database={ctx.database} user={ctx.user} />
+      <InboxPage key={ctx.database} database={ctx.database} user={ctx.user}>
+        <DigestCard database={ctx.database} />
+      </InboxPage>
     </HomeSetup>
   ),
   cases: ctx => cases(ctx),

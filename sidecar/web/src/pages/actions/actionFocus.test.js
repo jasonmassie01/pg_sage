@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { actionFocusID, actionTabParam, isFocusedQueue, queueFocusID } from './actionFocus'
+import { actionFocusID, actionTabParam, isFocusedQueue, localID, outcomeLinks, queueFocusID }
+  from './actionFocus'
 
 // ux-01b: exact links into Actions. tab= opens a tab, queue= focuses a
 // queued proposal (distinct from action=, an executed action-log id).
@@ -54,5 +55,20 @@ describe('isFocusedQueue', () => {
     expect(isFocusedQueue({ queue_id: 420 }, '42')).toBe(false)
     expect(isFocusedQueue({ queue_id: 42 }, '')).toBe(false)
     expect(isFocusedQueue(null, '42')).toBe(false)
+  })
+})
+
+describe('localID', () => {
+  it('keeps safe integers and bigint strings exact without rounding or coercing arrays', () => {
+    expect(localID(1)).toBe('1')
+    expect(localID('9223372036854775807')).toBe('9223372036854775807')
+    for (const invalid of [null, undefined, [12], {}, 0, 0.2, -1, Number.MAX_SAFE_INTEGER + 1,
+      '9223372036854775808', '01', '12&database=other']) expect(localID(invalid)).toBe('')
+  })
+
+  it('does not link a record outside its scope', () => {
+    for (const database of ['', null, 'all']) {
+      expect(outcomeLinks({ database, action_id: 8, finding_id: 4 })).toEqual({})
+    }
   })
 })

@@ -7,7 +7,7 @@ import { IndexAdmissionPanel } from '../components/IndexAdmissionPanel'
 import { RecommendationsTab } from './actions/RecommendationsTab'
 import { DecisionsTab } from './actions/DecisionsTab'
 import { ManagedChanges } from './actions/ManagedChanges'
-import { actionFocusID, actionTabParam, queueFocusID } from './actions/actionFocus'
+import { actionFocusID, actionTabParam, ledgerHref, queueFocusID } from './actions/actionFocus'
 import { ActionFocusNotice } from './actions/ActionFocusNotice'
 import { caseHref, inProgress } from './actions/workflow'
 import { actionCaseScope } from './actions/actionFormat'
@@ -46,7 +46,8 @@ function useActionsNav() {
       setCaseScope(actionCaseScope())
       setActionFocus(actionFocusID())
       setQueueFocus(queueFocusID())
-      if (linkedTab()) setTab(linkedTab())
+      if (actionFocusID()) setTab(null)
+      else if (linkedTab()) setTab(linkedTab())
     }
     window.addEventListener('hashchange', changed)
     return () => window.removeEventListener('hashchange', changed)
@@ -63,7 +64,20 @@ function useLandingTab(nav, canReview, d) {
   return landing
 }
 
-export function Actions({ database, user, fleetData }) {
+export function Actions(props) {
+  const params = new URLSearchParams(window.location.hash.split('?')[1])
+  const linked = params.get('database')
+  const exact = actionFocusID() || queueFocusID()
+  if (linked && linked !== props.database && (exact || actionCaseScope())) {
+    return <p role="status">The linked database is unavailable or still loading.</p>
+  }
+  if (exact && (!props.database || props.database === 'all')) {
+    return <p role="status">Select a database and open the link for that database.</p>
+  }
+  return <ScopedActions {...props} />
+}
+
+function ScopedActions({ database, user, fleetData }) {
   const nav = useActionsNav()
   const canReview = user?.role === 'admin' || user?.role === 'operator'
   const d = useActionsData({ database, canReview, caseScope: nav.caseScope,
@@ -89,6 +103,7 @@ export function Actions({ database, user, fleetData }) {
         Approval, execution, and a verified improvement are separate steps.
       </p>
       {nav.actionFocus && <ActionFocusNotice id={nav.actionFocus} found={Boolean(focusRow)}
+        query={d.ledger.query}
         allHref={`#/actions${d.dbParam}`}
         onClear={() => { nav.setActionFocus(''); nav.setTab('executed') }} />}
       {nav.caseScope && <CaseContext d={d} database={database}
@@ -137,7 +152,7 @@ function ScopeNote({ d, database, canReview }) {
   return <p className="text-xs" data-testid="actions-scope"
     style={{ color: 'var(--text-secondary)' }}>
     {single ? database : 'All selected databases'} · Proposed changes and requests show current work.
-    {' '}In progress and History use {label} for change records.
+    {!d.ledger.paging.focused && <> In progress and History use {label} for change records.</>}
     {' '}Counts cover loaded items; + means more may be available.
     {!single && FLEET_NOTE}
     {!canReview && VIEWER_NOTE}
@@ -203,7 +218,7 @@ function LedgerTab({ tab, ctx }) {
   return <>
     {!progress && <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
       What each change measured, and the value delivered, is in the{' '}
-      <a href="#/ledger" data-testid="actions-ledger-link" className="underline"
+      <a href={ledgerHref(database)} data-testid="actions-ledger-link" className="underline"
         style={{ color: 'var(--accent)' }}>outcome ledger</a>.</p>}
     {recommendations.error && <ErrorBanner message={`Change ${progress
       ? 'progress' : 'outcomes'} could not be loaded: ${recommendations.error}`}

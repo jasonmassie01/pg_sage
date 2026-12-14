@@ -212,16 +212,17 @@ export default function App({ reloadPage = () => window.location.reload() }) {
     ? `${linkedDatabase} is not a database you can see. Showing all databases.` : ''
   function scopeHash(tag) {
     const params = new URLSearchParams(route.split('?')[1] || '')
-    params.delete('database')
-    params.delete('case')
-    params.delete('tag')
+    // A record number in the previous database cannot identify one in the next.
+    for (const key of ['database', 'tag', 'case', 'finding', 'investigation',
+      'action', 'queue', 'plan', 'evidence']) params.delete(key)
     if (tag) params.set('tag', tag)
     const query = params.toString()
     return `#${routePath}${query ? `?${query}` : ''}`
   }
   function selectDatabase(name) {
     setSelectedDB(name)
-    if (linkedDatabase || linkedCase || linkedTag) window.location.hash = scopeHash('')
+    const next = scopeHash('')
+    if (next !== window.location.hash) window.location.hash = next
   }
   function selectTag(tag) {
     setSelectedDB('all')

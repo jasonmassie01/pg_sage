@@ -12,10 +12,12 @@ import { useExecutedActions } from './useExecutedActions'
 const ACTIVE_STATES = ['approved', 'applying', 'applied', 'verifying']
 const CURRENT_STATES = ['proposed', ...ACTIVE_STATES]
 
-function useActionQueries(database, canReview, single, dbParam) {
+function useActionQueries(database, canReview, single, dbParam, caseScope) {
   const pending = useAPI(canReview ? `/api/v1/actions/pending${dbParam}` : null)
   const cards = useAPI(canReview ? `/api/v1/approvals${dbParam}` : null)
-  const caseData = useAPI(`/api/v1/cases${dbParam}`)
+  const params = new URLSearchParams(dbParam)
+  if (caseScope) params.set('case', caseScope)
+  const caseData = useAPI(`/api/v1/cases${params.size ? `?${params}` : ''}`)
   const recommendations = useAPI(single
     ? `/api/v1/recommendations?database=${encodeURIComponent(database)}` : null)
   const managed = useAPI(`/api/v1/managed-changes${dbParam}`)
@@ -87,10 +89,11 @@ export function useActionsData({ database, canReview, caseScope, actionFocus }) 
   const range = useTimeRange()
   const single = database && database !== 'all'
   const dbParam = single ? `?database=${encodeURIComponent(database)}` : ''
-  const q = useActionQueries(database, canReview, single, dbParam)
-  const cases = q.caseData.data?.cases || []
-  const scoped = row => !caseScope
-    || String(caseID(relatedCase(row, cases, database))) === caseScope
+  const q = useActionQueries(database, canReview, single, dbParam, caseScope)
+  const matchesDatabase = row => !single || rowDatabase(row, database) === database
+  const cases = (q.caseData.data?.cases || []).filter(matchesDatabase)
+  const scoped = row => matchesDatabase(row)
+    && (!caseScope || String(caseID(relatedCase(row, cases, database))) === caseScope)
   const executed = useExecutedActions({ database, range, dbParam, scoped, actionFocus })
   const recs = (q.recommendations.data?.recommendations || []).filter(scoped)
   const scopedCases = caseScope ? cases.filter(c => String(caseID(c)) === caseScope) : cases
