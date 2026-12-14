@@ -1917,6 +1917,8 @@ jobs:
       # syft is built in the container at an exact module version (checked
       # against the Go checksum database), so it links the container's libc.
       # cosign signs keyless with the runner's OIDC request token.
+      # Cosign writes the public bundle as root in the container. Make just
+      # that file readable by the runner before verifying the signature.
       - name: GoReleaser (cgo cross-compile, signed checksums, SBOMs)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1929,7 +1931,8 @@ jobs:
              go install github.com/anchore/syft/cmd/syft@v1.42.0 &&
              git config --global --add safe.directory /repo &&
              goreleaser release --clean --skip=before,validate \
-               --release-notes /opt/release/notes.md'
+               --release-notes /opt/release/notes.md &&
+             chmod 0644 dist/checksums.txt.sigstore.json'
 
       # ci-05: checksums.txt verifies with the bench reports' identity and
       # issuer, the archives match it, and each archive has its SBOM.
