@@ -124,3 +124,41 @@ describe('Cases first-time-user workflow', () => {
     expect(screen.getByText(/This alone does not confirm a healthy database/)).toBeVisible()
   })
 })
+
+describe('handoff in a fleet', () => {
+  it('opens only the selected issue and keeps missing history visible above evidence', () => {
+    const record = { id: 'log:7', type: 'analyze', status: 'failed',
+      verification_status: 'failed', proposed_at: '2026-12-12T12:00:00Z' }
+    cases = [{ ...spill, actions: [record], actions_unavailable: true },
+      { ...spill, database_name: 'other', id: 'finding:other:spill',
+        actions: [{ ...record, status: 'success', verification_status: 'verified' }] }]
+    render(<CasesPage database="all" user={{ role: 'viewer' }} />)
+    const card = within(screen.getAllByRole('article')[0])
+    expect(card.getByTestId('case-latest')).toHaveTextContent('Change failed')
+    expect(card.getByTestId('case-actions-unavailable')).toBeVisible()
+    fireEvent.click(card.getByRole('link', { name: 'Review issue' }))
+    expect(screen.getByTestId('case-actions-unavailable')).toBeVisible()
+    expect(screen.getByTestId('case-technical-details').open).toBe(false)
+    const history = screen.getByRole('region', { name: 'Recent activity' })
+    expect(history).toHaveTextContent('Change failed')
+    expect(within(history).getByRole('list')).not.toHaveTextContent('Verified')
+    expect(within(history).getByRole('link', { name: 'Open change 7' }))
+      .toHaveAttribute('href', '#/actions?action=7&database=prod')
+    expect(screen.getByRole('link', { name: 'Review proposed changes' }).getAttribute('href'))
+      .toContain('tab=recommendations')
+  })
+})
+
+it('shows the recurrence and clears an empty source filter without losing history', () => {
+  cases = [{ ...sequence, recurrence: { count: 3, previous_resolved_at: '2026-11-12T12:00:00Z' },
+    actions: [{ id: 'log:4', status: 'monitoring', type: null }] }]
+  render(<CasesPage database="prod" />)
+  fireEvent.click(screen.getByRole('button', { name: 'Schema' }))
+  expect(screen.queryByTestId('case-latest')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Show all issues' }))
+  expect(screen.getByTestId('case-recurrence')).toHaveTextContent('3rd occurrence')
+  const recent = screen.getByTestId('case-latest')
+  expect(recent).toHaveTextContent('Monitoring')
+  expect(recent).toHaveTextContent('Unknown action')
+  expect(recent).toHaveTextContent('Time unknown')
+})

@@ -74,6 +74,45 @@ describe('approval list keys: selection', () => {
     expect(selectedTitle()).toBe('Analyze table t42')
   })
 
+  it('follows the linked card across late data, reordering and removal', async () => {
+    const mock = stubFetch()
+    const view = cards => <PendingCardsView cards={cards} queueFocus="42" errors={[]}
+      onShowTable={vi.fn()} onDecided={vi.fn()} />
+    const { rerender } = render(view([]))
+    rerender(view(three))
+    expect(selectedTitle()).toBe('Analyze table t42')
+    rerender(view([...three.slice(1), three[0]]))
+    expect(selectedTitle()).toBe('Analyze table t42')
+    rerender(view([three[0], three[2]]))
+    expect(selectedTitle()).toBeNull()
+    await userEvent.setup().keyboard('a')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(mock).not.toHaveBeenCalled()
+  })
+
+  it('resets manual selection when a different request occupies the same link index', () => {
+    stubFetch()
+    const view = (cards, queueFocus) => <PendingCardsView cards={cards} queueFocus={queueFocus}
+      errors={[]} onShowTable={vi.fn()} onDecided={vi.fn()} />
+    const { rerender } = render(view(three, '41'))
+    fireEvent.keyDown(window, { key: 'j' })
+    expect(selectedTitle()).toBe('Analyze table t42')
+    rerender(view([three[2], three[1]], '43'))
+    expect(selectedTitle()).toBe('Analyze table t43')
+  })
+
+  it('treats identical local request numbers on different databases as separate links', () => {
+    stubFetch()
+    const view = database => <PendingCardsView queueFocus="41" database={database}
+      cards={three.map(item => ({ ...item, database }))} errors={[]}
+      onShowTable={vi.fn()} onDecided={vi.fn()} />
+    const { rerender } = render(view('orders'))
+    fireEvent.keyDown(window, { key: 'j' })
+    expect(selectedTitle()).toBe('Analyze table t42')
+    rerender(view('billing'))
+    expect(selectedTitle()).toBe('Analyze table t41')
+  })
+
   it('does nothing on an empty list', async () => {
     const mock = stubFetch()
     renderCards({ cards: [] })

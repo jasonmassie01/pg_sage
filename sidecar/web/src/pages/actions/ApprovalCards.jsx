@@ -63,11 +63,11 @@ function useRefMap() {
 // useCardKeys wires the approval keys to the cards' decision verbs: x marks
 // a safe card for bulk approve, Enter opens the card, and a with cards
 // marked opens the bulk confirm instead of the card's own (ux-07b).
-function useCardKeys(cards, queueFocus, selection, bulkRef) {
+function useCardKeys(cards, queueFocus, database, selection, bulkRef) {
   const handles = useRefMap()
   const wrappers = useRefMap()
   const toast = useToast()
-  const focusedAt = cards.findIndex(card => isFocusedQueue(card, queueFocus))
+  const focusedAt = queueFocus ? cards.findIndex(card => isFocusedQueue(card, queueFocus)) : 0
   const onVerb = useCallback((verb, index) => {
     const card = cards[index]
     const key = cardKey(card)
@@ -82,7 +82,8 @@ function useCardKeys(cards, queueFocus, selection, bulkRef) {
       handles.get(key)?.[verb]?.()
     }
   }, [cards, selection, toast, bulkRef, handles, wrappers])
-  const keys = useApprovalKeys(cards.length, onVerb, Math.max(focusedAt, 0))
+  const focus = queueFocus && bulkKey(database, queueFocus)
+  const keys = useApprovalKeys(cards.length, onVerb, focusedAt, focus)
   return { ...keys, refFor: handles.refFor, wrapperFor: wrappers.refFor }
 }
 
@@ -122,7 +123,7 @@ export function PendingCardsView({ cards, errors, onShowTable, onDecided, pendin
   cases = [], database, modeForDatabase, queueFocus = '' }) {
   const bulkRef = useRef(null)
   const bulk = useCardsBulk(cards, onDecided)
-  const keys = useCardKeys(cards, queueFocus, bulk.selection, bulkRef)
+  const keys = useCardKeys(cards, queueFocus, database, bulk.selection, bulkRef)
   return (
     <div className="space-y-3" data-testid="approval-cards">
       <div className="flex items-center justify-between gap-2">

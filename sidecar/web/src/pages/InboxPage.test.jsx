@@ -348,3 +348,62 @@ describe('InboxPage seen time and value', () => {
     expect(within(line).getByRole('link')).toHaveAttribute('href', '#/ledger?section=value')
   })
 })
+
+describe('fleet triage', () => {
+  const fleet = [
+    item('change_approval', 1, { risk: 'safe', title: 'Refresh estimates' }),
+    item('change_approval', 1, { database: 'east', risk: 'high_risk', title: 'Rebuild index' }),
+    item('fact', 3, { database: 'east', title: 'Confirm ownership' }),
+  ]
+  const filter = (name, value) => fireEvent.change(screen.getByRole('combobox', { name }),
+    { target: { value } })
+
+  it('keeps the source warning and full count when narrowing by kind and database', async () => {
+    setAPI({ items: fleet, errors: [{ source: 'fact', database: 'west' }] })
+    await renderInbox({ database: 'all' })
+    filter('Filter by database', 'orders')
+    filter('Filter by type', 'fact')
+    expect(screen.getByText(/No requests match/)).toBeVisible()
+    expect(screen.getByTestId('inbox-source-errors')).toHaveTextContent('west')
+    expect(screen.getByRole('heading', { name: 'Needs you (3+)' })).toBeVisible()
+    expect(screen.queryByTestId('inbox-goal')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    expect(screen.getAllByTestId(/^inbox-item-/)).toHaveLength(3)
+    expect(posts).toEqual([])
+  })
+
+  it('clears selection across filters even when IDs overlap', async () => {
+    setAPI({ items: fleet })
+    await renderInbox({ database: 'all' })
+    fireEvent.click(screen.getByTestId('bulk-select-orders-1'))
+    expect(screen.getByText('Approve selected (1)')).toBeEnabled()
+    filter('Filter by database', 'east')
+    expect(screen.queryByText('Refresh estimates')).toBeNull()
+    expect(screen.getByText('Rebuild index')).toBeVisible()
+    expect(screen.getByTestId('bulk-select-east-1')).toBeDisabled()
+    filter('Filter by database', '')
+    expect(screen.getByTestId('bulk-select-orders-1')).not.toBeChecked()
+    expect(screen.getByText('Approve selected (0)')).toBeDisabled()
+  })
+
+  it('keeps a disappearing filter honest on refresh and resets on global navigation', async () => {
+    setAPI({ items: fleet })
+    const view = await renderInbox({ database: 'all' })
+    filter('Filter by database', 'east')
+    setAPI({ items: [fleet[0]] })
+    view.rerender(<InboxPage database="all" user={operator} />)
+    expect(screen.getByText(/No requests match/)).toBeVisible()
+    view.rerender(<InboxPage database="orders" user={operator} />)
+    expect(screen.getByText('Refresh estimates')).toBeVisible()
+    expect(screen.queryByRole('combobox', { name: 'Filter by database' })).toBeNull()
+  })
+
+  it('renders unfamiliar kinds without implying a risk or inventing an event time', async () => {
+    setAPI({ items: [item('extension', 2, { risk: null, created_at: 'bad' })] })
+    await renderInbox()
+    const row = screen.getByTestId('inbox-item-extension-2')
+    expect(row).toHaveTextContent('Unknown')
+    expect(row).not.toHaveTextContent('Invalid Date')
+    expect(screen.queryByRole('combobox', { name: 'Filter by type' })).toBeNull()
+  })
+})

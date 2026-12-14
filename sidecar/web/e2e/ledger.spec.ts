@@ -24,9 +24,26 @@ test('renders a row with its verdict in words', async ({ page }) => {
 
 test('opens the row in Actions', async ({ page }) => {
   await routeOutcomes(page)
+  const requests: string[] = []
+  await page.route(url => url.pathname === '/api/v1/actions', route =>
+    route.fulfill({ json: { actions: [
+      { id: '12', database_name: 'replica', record_kind: 'executed', action_type: 'vacuum' },
+    ], total: 1 } }))
+  await page.route(url => url.pathname === '/api/v1/actions/12', route => {
+    const request = route.request()
+    requests.push(request.method() + new URL(request.url()).search)
+    return route.fulfill({ json: { id: '12', action_type: 'analyze', record_kind: 'executed',
+      executed_at: '2026-10-25T12:00:00Z', outcome: 'success' } })
+  })
   await page.goto('/#/ledger')
   await page.getByRole('link', { name: /open action 12/i }).click()
-  await expect(page).toHaveURL(/#\/changes\?action=12$/)
+  await expect(page).toHaveURL(/#\/changes\?action=12&database=primary$/)
+  const table = page.getByTestId('executed-actions-table')
+  await expect(table).toContainText('Updated statistics')
+  await expect(table).not.toContainText('Vacuum')
+  expect(requests).toEqual(['GET?database=primary'])
+  await page.getByTestId('actions-ledger-link').click()
+  await expect(page).toHaveURL(/#\/ledger\?database=primary$/)
 })
 
 test("Value's evidence id is a link to the ledger", async ({ page }) => {

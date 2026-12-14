@@ -434,6 +434,7 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
+      "action_risk": "safe",
       "action_type": "create_index",
       "after_state": null,
       "before_state": null,
@@ -448,7 +449,8 @@
       "rollback_reason": "",
       "rollback_sql": "DROP INDEX public.golden_i",
       "sql_executed": "CREATE INDEX golden_i ON public.orders (id)",
-      "verification_outcome": null
+      "verification_outcome": null,
+      "verification_status": "applied"
     }
   },
   {

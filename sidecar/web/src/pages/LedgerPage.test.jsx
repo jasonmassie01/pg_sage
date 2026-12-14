@@ -56,7 +56,7 @@ describe('LedgerPage', () => {
     expect(first).toHaveTextContent('expected -40%')
     expect(first).toHaveTextContent('Can roll back')
     expect(within(first).getByRole('link', { name: /open action 12/i }))
-      .toHaveAttribute('href', '#/actions?action=12')
+      .toHaveAttribute('href', '#/actions?action=12&database=orders')
     expect(within(first).getByRole('link', { name: /open issue/i }))
       .toHaveAttribute('href', '#/cases?finding=9&database=orders')
     const second = screen.getByTestId('ledger-row-orders-13')

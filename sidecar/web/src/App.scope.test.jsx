@@ -110,6 +110,19 @@ describe('App scope links', () => {
 })
 
 describe('App scope transitions', () => {
+  it.each(['database=orders&', ''])('drops record IDs on database switch (%s)', async prefix => {
+    localStorage.setItem('pg_sage_db', 'orders')
+    await open('#/issues?' + prefix
+      + 'finding=17&investigation=abc&action=1&queue=2&source=forecast')
+    fireEvent.focus(scope())
+    fireEvent.change(scope(), { target: { value: 'payroll' } })
+    await waitFor(() => expect(screen.getAllByRole('option').map(o => o.textContent))
+      .toContain('payroll'))
+    fireEvent.keyDown(scope(), { key: 'Enter' })
+    await waitFor(() => expect(screen.getByTestId('cases-page')).toHaveTextContent('cases:payroll'))
+    expect(window.location.hash).toBe('#/issues?source=forecast')
+  })
+
   it('goes all, tag, one database and back to all with no leftovers', async () => {
     await open('#/manage-databases')
     expect(screen.getByTestId('fleet-page')).toHaveTextContent('fleet:-')

@@ -276,3 +276,20 @@ func runChangesStep(t *testing.T, script string, files []string) string {
 	t.Fatalf("changes step wrote no changed= line: %q", raw)
 	return ""
 }
+
+// The signing container runs as root. Cosign can write the public bundle
+// owner-only, which prevents the unprivileged runner from verifying it.
+func TestReleaseExportsReadableChecksumBundle(t *testing.T) {
+	release := relJobNamed(t, loadRelWorkflow(t), "release")
+	build := stepIndex(release, "goreleaser release")
+	verify := stepIndex(release, "cosign verify-blob --bundle dist/checksums.txt.sigstore.json")
+	if build < 0 || verify <= build {
+		t.Fatalf("want build before verification, got %d then %d", build, verify)
+	}
+	script := release.Steps[build].Run
+	const export = "chmod 0644 dist/checksums.txt.sigstore.json"
+	if !strings.HasSuffix(strings.TrimSpace(script), export+"'") ||
+		!strings.Contains(script, "--release-notes /opt/release/notes.md &&") {
+		t.Fatal("make the public checksum bundle readable inside the signing container on success")
+	}
+}

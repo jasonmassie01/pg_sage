@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pg-sage/sidecar/internal/fleet"
@@ -105,13 +107,26 @@ func queryActionByID(
 		outcome        string
 		rollbackReason *string
 		measuredAt     *time.Time
+		verdict        *string
+		verifiedAt     *time.Time
 		outcomeJSON    []byte
 	)
-	err := pool.QueryRow(ctx, actionDetailSQL, id).Scan(
-		&aID, &executedAt, &actionType, &findingID,
-		&sqlExecuted, &rollbackSQL, &beforeState,
-		&afterState, &outcome, &rollbackReason, &measuredAt, &outcomeJSON,
-	)
+	read := func(query string) error {
+		return pool.QueryRow(ctx, query, id).Scan(
+			&aID, &executedAt, &actionType, &findingID,
+			&sqlExecuted, &rollbackSQL, &beforeState,
+			&afterState, &outcome, &rollbackReason, &measuredAt,
+			&verdict, &verifiedAt, &outcomeJSON,
+		)
+	}
+	err := read(actionDetailSQL)
+	// Older targets may have the action log but lack the verification
+	// table or one of its columns. Keep their original detail response.
+	var pgErr *pgconn.PgError
+	legacy := errors.As(err, &pgErr) && (pgErr.Code == "42P01" || pgErr.Code == "42703")
+	if legacy {
+		err = read(legacyActionDetailSQL)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -120,11 +135,20 @@ func queryActionByID(
 		sqlExecuted, rollbackSQL, beforeState, afterState,
 		outcome, rollbackReason, measuredAt,
 	)
+	a["action_risk"] = deriveDisplayActionRisk(sqlExecuted)
+	if !legacy {
+		annotateVerification(a, verdict, verifiedAt)
+	}
 	annotateOutcome(a, outcomeJSON)
 	return a, nil
 }
 
-const actionDetailSQL = `/* pg_sage */SELECT id, executed_at,
+const actionDetailFields = `/* pg_sage */SELECT id, executed_at,
  action_type, finding_id, sql_executed, rollback_sql,
  before_state, after_state, outcome, rollback_reason,
- measured_at,` + actionOutcomeColumnSQL + ` FROM sage.action_log WHERE id = $1`
+ measured_at,`
+
+const actionDetailFrom = ` FROM sage.action_log WHERE id = $1`
+const actionDetailSQL = actionDetailFields + actionsVerificationSQL + actionDetailFrom
+const legacyActionDetailSQL = actionDetailFields + ` NULL::text, NULL::timestamptz,` +
+	actionOutcomeColumnSQL + actionDetailFrom
