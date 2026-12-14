@@ -1,3 +1,4 @@
+import { pendingQueued, routeActions, routeApprovalCards } from './mocks/actions'
 import { incidentCase, routeCases, routeFleet } from './mocks/cases'
 import { test, expect } from '@playwright/test'
 import { mockAllAPIs } from './fixtures'
@@ -63,3 +64,28 @@ for (const width of [390, 1440]) {
     expect(await history.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
   })
 }
+
+test('approval shortcuts follow same-tab links and stop for missing requests', async ({ page }) => {
+  await mockAllAPIs(page)
+  const pending = [40, 41].map(id => ({ ...pendingQueued(), id }))
+  await routeActions(page, { ledger: () => [], pending: () => ({ pending, scheduled: [] }) })
+  await routeFleet(page)
+  await routeApprovalCards(page, [40, 41])
+  const link = (id: number) => '#/changes?tab=pending&queue=' + id + '&database=orders'
+  await page.goto('/' + link(40))
+  const focused = page.getByTestId('approval-card-focused')
+  await expect(focused).toContainText('Approval card 40')
+  await page.evaluate(hash => { window.location.hash = hash }, link(41))
+  await expect(focused).toContainText('Approval card 41')
+  await expect(focused).toHaveAttribute('data-selected', 'true')
+  await page.keyboard.press('a')
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('heading')).toContainText('Approve: Approval card 41')
+  await page.getByTestId('approval-key-confirm-cancel').click()
+  await expect(dialog).toHaveCount(0)
+  await page.evaluate(hash => { window.location.hash = hash }, link(42))
+  await expect(page.getByTestId('approval-queue-missing')).toContainText('Request #42')
+  await page.keyboard.press('a')
+  await expect(dialog).toHaveCount(0)
+  await expect(focused).toHaveCount(0)
+})

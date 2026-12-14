@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Actions } from './Actions'
 
@@ -57,6 +57,36 @@ afterEach(() => {
 })
 
 describe('Actions exact links', () => {
+  it('moves the keyboard target with a second link on the same pending tab', () => {
+    renderAt('#/changes?tab=pending&queue=41&database=orders')
+    act(() => {
+      window.history.replaceState(null, '', '#/changes?tab=pending&queue=42&database=orders')
+      window.dispatchEvent(new HashChangeEvent('hashchange'))
+    })
+    const focused = screen.getByTestId('approval-card-focused')
+    expect(focused).toHaveTextContent('Card 42')
+    expect(focused).toHaveAttribute('data-selected', 'true')
+    fireEvent.keyDown(window, { key: 'x' })
+    expect(screen.getByTestId('bulk-select-orders-42')).toBeChecked()
+    expect(screen.getByTestId('bulk-select-orders-41')).not.toBeChecked()
+  })
+
+  it('needs an explicit selection before acting when a linked request is missing', () => {
+    renderAt('#/changes?tab=pending&queue=99&database=orders')
+    const selected = () => document.querySelector('[data-selected="true"]')
+    expect(selected()).toBeNull()
+    for (const key of ['x', 's', 'r', 'a', 'Enter']) fireEvent.keyDown(window, { key })
+    expect(screen.getByTestId('bulk-select-orders-41')).not.toBeChecked()
+    expect(screen.queryByTestId('approval-reject-reason')).toBeNull()
+    expect(screen.queryByTestId('approval-snooze-hours')).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(selected()).toBeNull()
+    fireEvent.keyDown(window, { key: 'j' })
+    expect(selected()).toHaveTextContent('Card 41')
+    fireEvent.keyDown(window, { key: 'x' })
+    expect(screen.getByTestId('bulk-select-orders-41')).toBeChecked()
+  })
+
   it('opens tab= and outlines the queue= card', () => {
     renderAt('#/actions?tab=pending&queue=42&database=orders')
     expect(screen.getByTestId('actions-tab-pending')).toHaveAttribute('aria-selected', 'true')
