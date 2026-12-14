@@ -234,26 +234,28 @@ expect 1 'has no "## v2\.6\.0" section' "an empty CHANGELOG fails a stable tag" 
 expect 1 'no release notes for v2\.6\.0-rc\.1' "an empty CHANGELOG fails a release candidate" \
   -- bash "$script" v2.6.0-rc.1 "$file"
 
-# The repository's CHANGELOG: v2.6.0 has its stable section, so the tag and
+# Check the version being shipped. The stable tag and
 # its candidates get the same notes, which hold no other "## " section and
 # fit GitHub's release body limit of 125,000 characters.
+version=$(tr -d '\r\n' < "$here/../../VERSION") || exit 1
+tag="v$version"
 stable_out="$scratch/stable-out"
 rc_out="$scratch/rc-out"
-if bash "$script" v2.6.0 "$repo_changelog" >"$stable_out" 2>&1 \
-  && bash "$script" v2.6.0-rc.1 "$repo_changelog" >"$rc_out" 2>&1 \
+if bash "$script" "$tag" "$repo_changelog" >"$stable_out" 2>&1 \
+  && bash "$script" "$tag-rc.1" "$repo_changelog" >"$rc_out" 2>&1 \
   && [[ -s $stable_out ]] && cmp -s "$stable_out" "$rc_out" \
   && ! grep -q '^## ' "$stable_out"; then
-  echo "ok   the repository CHANGELOG gives v2.6.0 and v2.6.0-rc.1 the v2.6.0 notes"
+  echo "ok   the repository CHANGELOG gives $tag and $tag-rc.1 the $tag notes"
   chars=$(LC_ALL=C.UTF-8 wc -m <"$stable_out")
   if [[ $chars -le 125000 ]]; then
-    echo "ok   the repository CHANGELOG v2.6.0 notes fit a release body ($chars characters)"
+    echo "ok   the repository CHANGELOG $tag notes fit a release body ($chars characters)"
   else
-    echo "FAIL the repository CHANGELOG v2.6.0 notes are $chars characters," \
+    echo "FAIL the repository CHANGELOG $tag notes are $chars characters," \
       "over GitHub's 125,000" >&2
     failures=$((failures + 1))
   fi
 else
-  echo "FAIL the repository CHANGELOG v2.6.0 notes: $(head -5 "$stable_out")" >&2
+  echo "FAIL the repository CHANGELOG $tag notes: $(head -5 "$stable_out")" >&2
   failures=$((failures + 1))
 fi
 

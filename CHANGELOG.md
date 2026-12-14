@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## v2.6.1 (2026-12-13) -- Session activity, lock diagnostics and retention
+
+pg_sage now checks current session activity when diagnosing lock waits and deciding which
+sessions to signal. The upgrade also adds an index to speed up investigation cleanup.
+
 ### Fixed
 
 #### Session and lock reads
