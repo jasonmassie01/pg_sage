@@ -2071,7 +2071,7 @@ itself: it runs once, after a human approval, through the executor's policy gate
 <tbody>
 <tr>
 <td><code>lock_graph</code>, <code>lock_chains</code></td>
-<td><code>pg_stat_activity</code>, <code>pg_locks</code>, <code>pg_blocking_pids()</code>, <code>pg_class</code></td>
+<td><code>pg_locks</code> (with each waiting session's database from <code>pg_stat_get_activity()</code>), <code>pg_blocking_pids()</code>, then each session's <code>pg_stat_get_activity()</code> (the source of <code>pg_stat_activity</code>, read after the locks and fresh: <code>pg_stat_clear_snapshot()</code>; <code>lock_graph</code> reads <code>pg_locks</code> again with it), <code>pg_database</code>, <code>pg_class</code></td>
 <td><code>pg_read_all_stats</code> (through <code>pg_monitor</code>) to see other roles' sessions</td>
 </tr>
 <tr>

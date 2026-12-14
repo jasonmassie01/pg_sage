@@ -1899,7 +1899,10 @@ idle-in-transaction session or one of the 5 sessions holding back the xmin horiz
 transaction). Elements carry <code>xact_start</code>, <code>backend_xmin_age</code> (age of the older of
 <code>backend_xmin</code> and <code>backend_xid</code>) and <code>query_id</code> (NULL with <code>compute_query_id = off</code>). The
 <code>query</code> text has its string and dollar-quoted literals replaced by <code>'?'</code> and <code>$?$</code> and is cut
-to 256 bytes; numeric literals are kept. pg_sage's own sessions are left out. Locks rows
+to 256 bytes; numeric literals are kept. pg_sage's own sessions are left out. The locks are
+read first and the sessions' activity after them, so a waiting lock carries the statement
+that waits; a waiter that got its lock and started another statement between the two reads
+is left out. Locks rows
 written by versions before 2.6.0 (every lock of every session, raw statement text) are
 deleted once at startup in batches of up to 10,000 (a batch cut by its <code>statement_timeout</code>
 is retried at a tenth of its size), under <code>lock_timeout</code>, within a 5 s budget that never runs
