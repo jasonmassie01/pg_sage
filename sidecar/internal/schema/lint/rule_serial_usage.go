@@ -15,25 +15,41 @@ func (r *ruleSerialUsage) Name() string     { return "Legacy Serial Column" }
 func (r *ruleSerialUsage) Severity() string { return "info" }
 func (r *ruleSerialUsage) Category() string { return "convention" }
 
-func (r *ruleSerialUsage) Check(
-	ctx context.Context, db catalogread.Querier, opts RuleOpts,
-) ([]Finding, error) {
-	excludeList := schemaExcludeSQL(opts.ExcludeSchemas)
-	query := fmt.Sprintf(`
-SELECT n.nspname, c.relname, a.attname
-  FROM pg_attribute a
-  JOIN pg_class c ON c.oid = a.attrelid
-  JOIN pg_namespace n ON n.oid = c.relnamespace
+// Match pg_get_serial_sequence's pg_depend lookup once for the whole catalog.
+// More than one sequence can be owned by a column. Keep the original name
+// lookup on inaccessible schemas so a denied scan still fails, even for an
+// ordinary column with no sequence. Failed rules keep their open findings.
+const serialUsageSQL = `
+SELECT /* pg_sage lint:serial_usage */ n.nspname, c.relname, a.attname
+  FROM pg_catalog.pg_attribute a
+  JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  LEFT JOIN (
+      SELECT DISTINCT d.refobjid, d.refobjsubid
+        FROM pg_catalog.pg_depend d
+        JOIN pg_catalog.pg_class s ON s.oid = d.objid AND s.relkind = 'S'
+       WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass
+         AND d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass
+         AND d.objsubid = 0
+         AND d.deptype IN ('a', 'i')
+  ) owned ON owned.refobjid = a.attrelid AND owned.refobjsubid = a.attnum
  WHERE a.attnum > 0
    AND NOT a.attisdropped
    AND c.relkind = 'r'
    AND n.nspname NOT IN (%s)
-   AND pg_get_serial_sequence(
-       quote_ident(n.nspname) || '.' || quote_ident(c.relname),
-       a.attname) IS NOT NULL
    AND a.attidentity = ''
- ORDER BY n.nspname, c.relname, a.attname`, excludeList)
+   AND CASE WHEN pg_catalog.has_schema_privilege(n.oid, 'USAGE')
+            THEN owned.refobjid IS NOT NULL
+            ELSE pg_catalog.pg_get_serial_sequence(
+                pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname),
+                a.attname) IS NOT NULL
+       END
+ ORDER BY n.nspname, c.relname, a.attname`
 
+func (r *ruleSerialUsage) Check(
+	ctx context.Context, db catalogread.Querier, opts RuleOpts,
+) ([]Finding, error) {
+	query := fmt.Sprintf(serialUsageSQL, schemaExcludeSQL(opts.ExcludeSchemas))
 	rows, err := db.Query(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("ruleSerialUsage query: %w", err)
