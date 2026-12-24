@@ -54,11 +54,18 @@ func checkLogin(ctx context.Context, pool *pgxpool.Pool,
 	if admit != nil && !admit(client) {
 		return nil, "", ErrLoginLimited
 	}
-	if missing {
-		// Keep unknown, disabled, ambiguous and passwordless accounts indistinguishable.
-		return nil, "", equalizeRefusalTiming(password)
+	// Initialize once after admission, regardless of account type. Even
+	// the first admitted login pays the same setup cost on either path.
+	fallback, err := timingEqualizerHash()
+	if err != nil {
+		return nil, "", err
 	}
-	if !CheckPassword(hash, password) {
+	if missing {
+		hash = string(fallback)
+	}
+	// Always run the comparison. A match with the fallback cannot sign in.
+	valid := CheckPassword(hash, password)
+	if missing || !valid {
 		return nil, "", ErrInvalidCredentials
 	}
 	return u, hash, nil
