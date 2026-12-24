@@ -63,14 +63,16 @@ jobs:
             test -s "$package.sbom.json"
             grep -Fx "$(sha256sum "$package")" checksums.txt
           done
-          localkey="$RUNNER_TEMP/rehearsal.key"
-          trap 'rm -f "$localkey"' EXIT
+          # The cross-build container owns dist. Keep all scratch files outside it.
           umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/rehearsal.XXXXXX")"
+          localkey="$work/rehearsal.key"
+          trap 'rm -f "$localkey" "$work/rehearsal.pub" "$work/rehearsal.sig"; rmdir "$work"' EXIT
           openssl genpkey -algorithm ED25519 -out "$localkey"
-          openssl pkey -in "$localkey" -pubout -out rehearsal.pub
-          openssl pkeyutl -rawin -sign -inkey "$localkey" -in checksums.txt -out rehearsal.sig
-          openssl pkeyutl -rawin -verify -pubin -inkey rehearsal.pub -in checksums.txt \
-            -sigfile rehearsal.sig
+          openssl pkey -in "$localkey" -pubout -out "$work/rehearsal.pub"
+          openssl pkeyutl -rawin -sign -inkey "$localkey" -in checksums.txt -out "$work/rehearsal.sig"
+          openssl pkeyutl -rawin -verify -pubin -inkey "$work/rehearsal.pub" -in checksums.txt \
+            -sigfile "$work/rehearsal.sig"
           echo "sums=$(sha256sum checksums.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "version=$(jq -er .version metadata.json)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4

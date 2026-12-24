@@ -108,3 +108,13 @@ test('a performance-only run must execute both gates on an isolated server', () 
   }
   assert.match(body, /if-no-files-found: error/);
 });
+
+test('the runner verifies a read-only container build using its own signing directory', () => {
+  const build = job(rehearsal, 'build');
+  assert.match(build, /work="\$\(mktemp -d "\$RUNNER_TEMP\/rehearsal\.XXXXXX"\)"/);
+  assert.match(build, /-pubout -out "\$work\/rehearsal\.pub"/);
+  assert.match(build, /-in checksums\.txt -out "\$work\/rehearsal\.sig"/);
+  assert.match(build, /-sigfile "\$work\/rehearsal\.sig"/);
+  assert.match(build, /-verify -pubin -inkey "\$work\/rehearsal\.pub"/);
+  assert.doesNotMatch(build, /-out rehearsal\.|chmod 777|sudo chown/);
+});
