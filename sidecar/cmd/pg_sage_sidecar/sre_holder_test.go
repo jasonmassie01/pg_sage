@@ -13,6 +13,7 @@ import (
 
 // The live lock chain must stay active until cancellation, even during slow token checks.
 func TestM5ActiveChainFollowsFixtureContext(t *testing.T) {
+	t.Parallel()
 	dsn := testdb.CreateDatabase(t, "mcp_holder")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

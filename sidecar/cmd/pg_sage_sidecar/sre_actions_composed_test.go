@@ -141,17 +141,14 @@ type m5Fixture struct {
 	chain    *m5Chain
 }
 
-func newM5Fixture(t *testing.T) *m5Fixture {
+// The MCP router receives its config and manager directly. The two live
+// request tests must not overwrite daemon state or share their queue.
+func newM5Fixture(t *testing.T, label string) *m5Fixture {
 	t.Helper()
-	return newM5FixtureOn(t, testdb.SkipUnlessLive(t))
-}
-
-func newM5FixtureOn(t *testing.T, dsn string) *m5Fixture {
-	t.Helper()
+	dsn := testdb.CreateDatabase(t, label)
 	ctx := t.Context()
 	c := composedConfig("standalone")
 	c.MCP.Enabled, c.MCP.Transport = true, "http"
-	installComposedGlobals(t, c)
 	pool := openComposedPool(t, ctx, dsn)
 	f := &m5Fixture{pool: pool, chain: startM5ActiveChain(t, ctx, dsn, pool)}
 	svc, err := newSREInvestigator(sreInvestigatorDeps{control: pool, monitored: pool,
@@ -294,7 +291,8 @@ func (f *m5Fixture) queueRows(t *testing.T) int {
 }
 
 func TestComposedSRE_M5_MCPRequestExecutionQueuesOnceAndNeverExecutes(t *testing.T) {
-	f := newM5Fixture(t)
+	t.Parallel()
+	f := newM5Fixture(t, "mcp_queue")
 	inv := map[string]any{"database": "m5_db", "investigation_id": string(f.inv.ID)}
 	if code, _, _ := f.mcpTool(t, "", "sre_propose_action", inv); code !=
 		http.StatusUnauthorized {
@@ -340,15 +338,23 @@ func TestComposedSRE_M5_MCPRequestExecutionQueuesOnceAndNeverExecutes(t *testing
 	if n := f.queueRows(t); n != 1 {
 		t.Fatalf("approval items = %d, want exactly 1", n)
 	}
+	f.assertNoExecution(t)
+}
+
+func (f *m5Fixture) assertNoExecution(t *testing.T) {
+	t.Helper()
 	select {
 	case err := <-f.chain.done:
 		t.Fatalf("request_execution executed: the blocker ended (%v)", err)
 	case <-time.After(300 * time.Millisecond):
 	}
 	var cancels int
-	_ = f.pool.QueryRow(context.Background(), `SELECT count(*) FROM sage.action_log
+	err := f.pool.QueryRow(t.Context(), `SELECT count(*) FROM sage.action_log
 		WHERE action_type = 'cancel_backend' AND sql_executed = $1`,
 		fmt.Sprintf("SELECT pg_cancel_backend(%d)", f.chain.holderPID)).Scan(&cancels)
+	if err != nil {
+		t.Fatalf("count cancel attempts: %v", err)
+	}
 	if cancels != 0 {
 		t.Fatalf("action_log records %d cancels after request_execution", cancels)
 	}

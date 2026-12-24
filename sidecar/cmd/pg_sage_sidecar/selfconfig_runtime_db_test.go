@@ -111,10 +111,11 @@ func startTestCollector(t *testing.T, r *selfConfigRunner, cfg *config.Config,
 }
 
 func TestSelfConfigPromotedIntervalReachesTheCollector(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("runs the collector for five minutes of real time")
 	}
-	pool := selfConfigPool(t)
+	pool := clusterPool(t, t.Context(), "promoted_interval")
 	cfg := config.DefaultConfig()
 	cfg.SelfConfig.SoakHours = 1
 	cfg.Safety.CPUCeilingPct = 100

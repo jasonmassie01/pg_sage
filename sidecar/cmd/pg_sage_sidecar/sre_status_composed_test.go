@@ -4,15 +4,14 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
-
-	"github.com/pg-sage/sidecar/internal/testdb"
 )
 
 // Use the mounted MCP HTTP handler for both tools. Every token has access
 // to the database, but only callers that requested the item may track it.
 // The queue tests exercise concurrent enqueue. The order here matters.
 func TestComposedSRETracksReturnedApprovalHandle(t *testing.T) {
-	f := newM5FixtureOn(t, testdb.CreateDatabase(t, "mcp_status"))
+	t.Parallel()
+	f := newM5Fixture(t, "mcp_status")
 	inv := map[string]any{"database": "m5_db", "investigation_id": string(f.inv.ID)}
 	code, p, problem := f.mcpTool(t, f.operator, "sre_propose_action", inv)
 	if problem != nil || code != http.StatusOK || p["state"] != "proposed" || p["id"] == nil {

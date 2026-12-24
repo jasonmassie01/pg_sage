@@ -42,6 +42,15 @@ func notificationControlPool(
 // sharedNotifyDispatcher returns the one dispatcher bound to a control pool;
 // every instance shares it and tags events with its own database name.
 func sharedNotifyDispatcher(controlPool *pgxpool.Pool) *notify.Dispatcher {
+	return sharedDispatcherFor(controlPool, func() (*config.Config, *notify.PoolStore) {
+		return cfg, notify.NewPoolStore(controlPool, notificationSecretKey(controlPool)).
+			WithPreviousKey(notificationPreviousSecretKey(controlPool))
+	})
+}
+
+// Resolve the store only on a cache miss, after acquiring the registry lock.
+func sharedDispatcherFor(controlPool *pgxpool.Pool,
+	setup func() (*config.Config, *notify.PoolStore)) *notify.Dispatcher {
 	if controlPool == nil {
 		return nil
 	}
@@ -50,14 +59,12 @@ func sharedNotifyDispatcher(controlPool *pgxpool.Pool) *notify.Dispatcher {
 	if dispatcher := notifyDispatchers[controlPool]; dispatcher != nil {
 		return dispatcher
 	}
-	store := notify.NewPoolStore(controlPool, notificationSecretKey(controlPool)).
-		WithPreviousKey(notificationPreviousSecretKey(controlPool))
-	dispatcher := notify.NewDefaultDispatcher(store, notificationTargetPolicy(),
-		logStructuredWrapper)
+	c, store := setup()
+	dispatcher := notify.NewDefaultDispatcher(store, configTargetPolicy(c), logStructuredWrapper)
 	notifyStores[controlPool] = store
-	dispatcher.SetAskBatch(askBatchWindow(cfg))
-	if cfg != nil {
-		dispatcher.SetPublicURL(cfg.API.PublicURL)
+	dispatcher.SetAskBatch(askBatchWindow(c))
+	if c != nil {
+		dispatcher.SetPublicURL(c.API.PublicURL)
 	}
 	withApprovalCardTokens(dispatcher, controlPool)
 	withFactCardTokens(dispatcher, controlPool)
