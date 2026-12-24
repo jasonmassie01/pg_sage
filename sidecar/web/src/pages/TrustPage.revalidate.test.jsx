@@ -38,7 +38,7 @@ describe('TrustPage re-approval after a major upgrade', () => {
     expect(url).toBe('/api/v1/sre/autonomy/revalidate?database=orders')
     expect(opts.method).toBe('POST')
     expect(JSON.parse(opts.body)).toEqual({ family: 'tuning', class: 'config_guc',
-      note: 're-approved on the Trust page' })
+      note: 're-approved on the Autonomy page' })
     await waitFor(() => expect(refetch).toHaveBeenCalled())
   })
 
@@ -52,8 +52,9 @@ describe('TrustPage re-approval after a major upgrade', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/not capped/)
   })
 
-  it('offers no re-approval to an operator', () => {
+  it('offers no re-approval to an operator', async () => {
     render(<TrustPage database="all" user={{ role: 'operator' }} />)
+    await screen.findByTestId('model-lift-empty')
     expect(screen.getByTestId('trust-major-cap').textContent).toContain('16→17')
     expect(screen.queryByRole('button', { name: 'Re-approve' })).toBeNull()
   })

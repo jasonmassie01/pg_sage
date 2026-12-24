@@ -9,6 +9,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/optimizer"
 	"github.com/pg-sage/sidecar/internal/recommendation"
 	"github.com/pg-sage/sidecar/internal/sanitize"
+	"github.com/pg-sage/sidecar/internal/words"
 )
 
 func enrichDDLSafetyCandidate(
@@ -64,6 +65,10 @@ func ddlPreflightSummary(lockLevel string, rewrite bool) string {
 }
 
 func ddlPreflightChecks(r *DDLPreflightReport) []PreflightCheck {
+	size := "unknown"
+	if r.TableSizeBytes > 0 {
+		size = words.SizeLabel(r.TableSizeBytes)
+	}
 	checks := []PreflightCheck{
 		{Name: "lock_level", Status: checkStatus(r.LockLevel != ""),
 			Detail: r.LockLevel},
@@ -76,7 +81,7 @@ func ddlPreflightChecks(r *DDLPreflightReport) []PreflightCheck {
 		{Name: "replica_lag", Status: lagStatus(r.ReplicationLag),
 			Detail: fmt.Sprintf("%.0fs", r.ReplicationLag)},
 		{Name: "table_size", Status: tableSizeStatus(r.TableSizeBytes),
-			Detail: formatBytes(r.TableSizeBytes)},
+			Detail: size},
 		{Name: "lock_timeout", Status: checkStatus(r.EstimatedLockMs > 0),
 			Detail: fmt.Sprintf("%dms", r.EstimatedLockMs)},
 	}
@@ -126,13 +131,6 @@ func tableSizeStatus(value int64) string {
 		return "warn"
 	}
 	return "pass"
-}
-
-func formatBytes(value int64) string {
-	if value <= 0 {
-		return "unknown"
-	}
-	return fmt.Sprintf("%d bytes", value)
 }
 
 func scriptOutputFromFinding(

@@ -44,10 +44,10 @@ func AnalyzeTableContract() ActionContract {
 		BaseRiskTier:    "safe",
 		ProviderSupport: lakebaseOwnedActionProviders(),
 		RequiredPermissions: []string{
-			"table ownership or ANALYZE privilege",
+			"table or database ownership, or MAINTAIN on PostgreSQL 17+",
 		},
 		Prechecks: []string{
-			"table exists",
+			"one schema-qualified table or leaf, within the live size limit",
 			"table is not excluded by policy",
 			"emergency stop is not active",
 			"stale-stat evidence exists",
@@ -62,11 +62,11 @@ func AnalyzeTableContract() ActionContract {
 		},
 		ExecutionPlan: []string{"ANALYZE qualified_table"},
 		SuccessCriteria: []string{
-			"last_analyze advances or analyze_count increases",
+			"one manual analyze_count increase and a fresh last_analyze on the same table",
 			"stale-stat case no longer fires",
 		},
 		PostChecks: []string{
-			"verify last_analyze or analyze_count changed",
+			"verify last_analyze and analyze_count changed together",
 			"rerun analyzer",
 			"compare planner row-estimate error where available",
 		},

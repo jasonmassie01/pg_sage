@@ -56,7 +56,7 @@ func settleCall(b Budgeter, held, actual int) {
 var ErrRequestCooldown = errors.New("LLM request cooldown active")
 
 func configEnabled(cfg config.LLMConfig) bool {
-	return cfg.ValidateDatabricksApp() == nil && cfg.Enabled && cfg.Endpoint != "" && (cfg.APIKey != "" || cfg.Auth == "databricks")
+	return cfg.Ready()
 }
 
 func normalizedMaxTokens(model string, requested int) int {

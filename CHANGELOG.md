@@ -2,6 +2,94 @@
 
 ## [Unreleased]
 
+- MCP clients should read `result.structuredContent` for typed tool output. The text block
+  now encloses successful results in a data boundary and can contain Markdown.
+  Observed SQL samples omit comments, mask values and hide utility statement bodies.
+  See [Read a tool result](docs/mcp.md#read-a-tool-result).
+
+## v2.7.0 — Review, investigation and operator handoff
+
+### Upgrading from 2.6.2
+
+Keep a restorable backup of the control database and any separate metadata store.
+Upgrade both stores before enabling investigations. Verify the latest grade and open
+plans after migration. Existing grades remain available without invented review history.
+Deep Review, proposal submission and clone comparisons are off by default.
+Database names must be at most 63 letters, digits, `_`, `-` or `.`; rename any other first.
+
+- To return to 2.6.2, stop every sidecar and restore the `sage` schema, never a whole
+  monitored database, from that backup in every database that has one. Never start 2.6.2
+  against a migrated store: it starts without a warning and ignores 2.7.0's execution
+  attempts and approval bindings.
+- 2.7.0 refuses to roll back a CREATE INDEX for a finding that an older version built
+  outside its verified autonomous path (`no proof of index ownership`). Drop such an
+  index by hand; see the upgrade notes in Deep Review.
+- Azure clone rehearsals under a custom role need `Microsoft.Resources/tags/write`, to merge
+  missing tags onto a verified new restore (docs/azure.md). Contributor already includes it.
+
+### For operators
+
+- Use **Review** to inspect evidence, uncertainty and the reasons behind a suggestion.
+  A bookmarked investigation stays tied to one database and run. Switching databases
+  clears links to the previous database's review, issue and approval.
+- Inspect coverage before acting. Missing telemetry can leave a category unknown.
+  An inconclusive investigation records failed and skipped steps and any further evidence
+  needed. A resumed investigation retains its budget and rechecks the evidence window.
+- Plan approval binds the decision to a specific revision. Check unresolved execution
+  attempts before retrying a change. A lost acknowledgement may hide a completed action.
+- Concurrent index work can wait up to 15 minutes for locks at the default setting.
+  Sign-in and emergency stop have their own pool. With the default read pool, allow
+  up to four connections between changes and eight while a change runs.
+- Each database admits one change at a time. An unreadable stop switch or fewer
+  than six free connections leaves the approval open with HTTP 503. A failed
+  stop read prevents new changes and leaves a running change alone.
+- The API allows 600 requests a minute per client address by default (was 60). One
+  dashboard page makes up to 15 requests, so the old default answered HTTP 429 to a
+  person clicking through a few pages. `SAGE_RATE_LIMIT` still overrides it.
+- With `review.hash_identifiers`, family ids and plan fingerprints are keyed pseudonyms too.
+- With `review.hash_identifiers`, user-defined column types and plan CTE and function names are hidden.
+- The review model names candidates only by alias, never by their ID, a hash of the target.
+- Refute consensus skips the refutation run when run 1 keeps nothing.
+- An approval scheduled for a window that opens after the proposal's one-day expiry now
+  runs at the window; it used to fail there as "backend signal requires approval".
+- A managed (Azure) WAL-slot cap the provider refused before writing is recorded as failed,
+  and one applied but not yet in effect as applied_pending_restart; neither is left indeterminate.
+- Chat, PR comments and the dashboard say an approval with an unknown outcome may have run
+  (not "did not run"); one refused by an earlier unresolved attempt is failed, not indeterminate.
+- A plan step's watch waits for its full window, then needs calls in half its minutes, not all.
+- A control or history store outage at dispatch no longer voids an approved review plan.
+- Review grades migration safety from the DDL activity poll and keeps upgrade readiness
+  covered between daily runs; producers that report no coverage are no longer called unavailable.
+- Clone comparisons tolerate ordinary writes to the source table and name an unreachable clone
+  or a probe that matched no rows instead of reporting isolation or no improvement.
+- Clone comparisons refuse the full-copy restore adapters, which cannot finish in a review,
+  before they spend a clone-create quota slot.
+- Right-sizing in Capacity and cost cannot pass, even with `cost.rates`: it warns on an
+  open right-sizing finding and is otherwise unknown, because no producer attests its coverage.
+
+### Senior DBA preview
+
+In a disposable environment, try deterministic investigation first. Optional model
+review can prioritize findings and suggest follow-up checks. Inspect its citations and
+consider alternative explanations. A provider failure leaves the deterministic report
+available. A model cannot approve changes. The optional index handoff requires an
+operator decision through the existing plan controls. Clone comparisons are advisory.
+
+See [Deep Review](https://github.com/jasonmassie01/pg_sage/blob/v2.7.0/docs/deep-review.md)
+for configuration, required permissions, limitations and recovery.
+
+### Also in 2.7.0
+
+- Azure HorizonDB is its own provider (`horizondb`). Setting changes are guidance only, and
+  the Flexible Server adapters are blocked for it. See docs/horizondb.md.
+- Azure clone rehearsals bind recovered restore tags to the exact restore operation and
+  recheck the server's creation time before recovering or deleting a tagged restore.
+- AlloyDB restore rehearsals read the source's recovery window before a point-in-time
+  restore, handle Private Service Connect sources and disable the Data API on the clone.
+- MCP `sre_request_execution` returns a handle its requester can track with
+  `get_request_status` (docs/mcp.md).
+- An agent kill whose freeze succeeds only on a retry now also revokes the agent's tokens.
+
 ## v2.6.2 (2026-12-13) -- Inbox triage and issue handoffs
 
 The Inbox now puts decisions first. When you take over a PostgreSQL issue, you can see

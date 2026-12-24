@@ -55,7 +55,7 @@ func TestTopQueriesCallsNoPlantedObject(t *testing.T) {
 	}
 	found := false
 	for _, q := range res.Queries {
-		found = found || strings.Contains(q.Query, "plant_orders")
+		found = found || strings.Contains(string(q.Query), "plant_orders")
 	}
 	if !found {
 		t.Fatalf("top_queries lacks the workload statement among %d", len(res.Queries))

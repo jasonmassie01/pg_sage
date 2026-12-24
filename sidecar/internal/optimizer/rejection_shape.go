@@ -279,3 +279,28 @@ func canonicalIncludeSet(list string) ([]string, error) {
 	sort.Strings(out)
 	return out, nil
 }
+
+// SameIndexIdea compares two builds by relation and normalized shape,
+// regardless of the names chosen by different producers.
+func SameIndexIdea(left, right string) (bool, error) {
+	a, err := ParseIndexDDL(left)
+	if err != nil {
+		return false, err
+	}
+	b, err := ParseIndexDDL(right)
+	if err != nil {
+		return false, err
+	}
+	if a.TableName != b.TableName || a.TableSchema != b.TableSchema || a.Unique != b.Unique {
+		return false, nil
+	}
+	x, err := shapeOfCandidate(left)
+	if err != nil {
+		return false, err
+	}
+	y, err := shapeOfCandidate(right)
+	if err != nil {
+		return false, err
+	}
+	return x.sameIdea(y), nil
+}

@@ -30,6 +30,13 @@ type Detector struct {
 	mu      sync.Mutex
 	tracked map[int]trackedDDL
 
+	// cov is the latest poll, for review receipts. pollGap and
+	// unanalysed are only touched by the poll: a risky finding this poll
+	// could not persist, and the in-flight DDL whose analysis failed.
+	cov        detectorCoverage
+	pollGap    bool
+	unanalysed map[int]bool
+
 	// Seams for tests; production reads pg_stat_activity and the advisor.
 	activity func(context.Context) ([]activeDDL, error)
 	analyze  func(context.Context, activeDDL) (*rca.Incident, *DDLRisk, error)
@@ -136,10 +143,13 @@ func (d *Detector) PollOnce(
 	if !d.activityPollingEnabled() {
 		return nil, nil
 	}
+	start := time.Now()
 	ddls, err := d.activity(ctx)
 	if err != nil {
+		d.recordPoll(start, false)
 		return nil, fmt.Errorf("read ddl activity: %w", err)
 	}
+	d.pollGap = false
 	currentPIDs := make(map[int]bool, len(ddls))
 	var incidents []*rca.Incident
 	for _, a := range ddls {
@@ -149,6 +159,7 @@ func (d *Detector) PollOnce(
 		}
 	}
 	d.pruneStale(currentPIDs)
+	d.recordPoll(start, !d.pollGap && len(d.unanalysed) == 0)
 	return incidents, nil
 }
 
@@ -199,9 +210,14 @@ func (d *Detector) incidentFor(
 	inc, risk, err := d.analyze(ctx, a)
 	if err != nil {
 		d.logFn("warn", "migration: analysis failed for pid %d: %v", a.PID, err)
+		if d.unanalysed == nil {
+			d.unanalysed = make(map[int]bool)
+		}
+		d.unanalysed[a.PID] = true
 		d.track(a, nil, nil)
 		return nil, nil, false
 	}
+	delete(d.unanalysed, a.PID)
 	d.track(a, inc, risk)
 	return inc, risk, true
 }
@@ -242,6 +258,7 @@ func (d *Detector) persist(
 	applyLockQueue(&finding, a, v)
 	if _, err := d.findingSink.UpsertMigrationSafetyFinding(
 		ctx, finding); err != nil {
+		d.pollGap = true
 		d.logFn("warn", "migration: persist finding failed: %v", err)
 	}
 }
@@ -251,6 +268,11 @@ func (d *Detector) pruneStale(currentPIDs map[int]bool) {
 	for pid := range d.knownQueries {
 		if !currentPIDs[pid] {
 			delete(d.knownQueries, pid)
+		}
+	}
+	for pid := range d.unanalysed {
+		if !currentPIDs[pid] {
+			delete(d.unanalysed, pid)
 		}
 	}
 	d.mu.Lock()
@@ -267,10 +289,7 @@ func (d *Detector) Run(ctx context.Context) {
 	if !d.activityPollingEnabled() {
 		return
 	}
-	interval := time.Duration(d.cfg.PollIntervalSeconds) * time.Second
-	if interval <= 0 {
-		interval = 5 * time.Second
-	}
+	interval := d.pollInterval()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 

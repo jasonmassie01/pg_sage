@@ -43,6 +43,19 @@ func (f *engineFixture) stepState(p Plan) StepState {
 	return f.get(p.ID).Steps[0].Runtime.State
 }
 
+// A successful runner fixture must carry the actual approval. This also
+// keeps every negative marker or state check independent of that gate.
+func (f *engineFixture) approvedRunnerStep(p Plan) (Step, store.QueuedAction) {
+	f.t.Helper()
+	s, q := f.queuedStep(p)
+	item, err := f.engine.actions.Approve(f.ctx, q.ID, 7)
+	if err != nil || item.Status != "approved" {
+		f.t.Fatalf("approve runner item %d: %v", q.ID, err)
+	}
+	f.exec1("UPDATE sage.plan SET status='running' WHERE id=$1 AND status='approved'", p.ID)
+	return s, *item
+}
+
 // The context marker: without it (an Actions approval, a card, the
 // scheduled runner), or naming another step or engine, nothing runs even
 // though the step is queued with this item and claimed.
@@ -64,7 +77,7 @@ func TestPlanRunner_MarkerLockRefusesOnItsOwn(t *testing.T) {
 		}},
 	} {
 		p := f.approved(chain(1, 101))
-		s, item := f.queuedStep(p)
+		s, item := f.approvedRunnerStep(p)
 		_, err := runner.RunApproved(c.ctx(p, s), item, 7)
 		if !errors.Is(err, ErrNotEngineRun) || f.manual.callCount() != 0 ||
 			f.stepState(p) != StateQueued {
@@ -104,7 +117,7 @@ func TestPlanRunner_StepLockRefusesOnItsOwn(t *testing.T) {
 		}},
 	} {
 		p := f.approved(chain(1, 101))
-		s, item := f.queuedStep(p)
+		s, item := f.approvedRunnerStep(p)
 		before := f.stepState(p)
 		c.alter(p, s, &item)
 		if before != StateQueued {
@@ -118,7 +131,7 @@ func TestPlanRunner_StepLockRefusesOnItsOwn(t *testing.T) {
 		}
 	}
 	p := f.approved(chain(1, 102))
-	s, item := f.queuedStep(p)
+	s, item := f.approvedRunnerStep(p)
 	run, err := runner.RunApproved(marked(p, s), item, 7)
 	if err != nil || run.ActionLogID <= 0 || f.manual.callCount() != 1 ||
 		f.stepState(p) != StateRunning {

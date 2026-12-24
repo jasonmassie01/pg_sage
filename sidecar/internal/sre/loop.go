@@ -139,7 +139,11 @@ func (c *Coordinator) drain(ctx context.Context) {
 
 func (c *Coordinator) investigateLogged(ctx context.Context, id UUID) {
 	err := c.Investigate(ctx, id)
-	if err != nil && !errors.Is(err, context.Canceled) &&
+	if err == nil {
+		c.WakeActions()
+		return
+	}
+	if !errors.Is(err, context.Canceled) &&
 		!errors.Is(err, context.DeadlineExceeded) {
 		c.logFn("WARN", "sre: investigation %s: %v", id, err)
 	}

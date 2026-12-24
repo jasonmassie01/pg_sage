@@ -14,8 +14,7 @@ import (
 
 // postgresSchemaDetector reads the catalog for schema invariants: three
 // catalog reads per cycle (the structural one a few statements in one
-// snapshot, often none), plus one pg_stat_statements read when foreign
-// keys need workload evidence, however many tables the database has. The
+// snapshot, often none), independent of FK count. The
 // structural scan is the costliest and changes only with DDL: it passes
 // over the tables the catalog changed, or hourly (structural); a detector
 // without a structural cache passes in full every cycle.
@@ -51,8 +50,7 @@ func (d postgresSchemaDetector) Detect(ctx context.Context) ([]schemaguard.Invar
 	return append(result, structuralItems...), nil
 }
 
-// detectMissingFKIndexes lists unindexed foreign keys and attaches the
-// statements that use each table, from one pg_stat_statements read.
+// The analyzer supplies beneficiary evidence for FK index builds.
 func (d postgresSchemaDetector) detectMissingFKIndexes(
 	ctx context.Context,
 ) ([]schemaguard.Invariant, error) {
@@ -71,17 +69,6 @@ func (d postgresSchemaDetector) detectMissingFKIndexes(
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate missing foreign-key indexes: %w", err)
-	}
-	rows.Close()
-	if len(result) == 0 {
-		return result, nil
-	}
-	statements, err := loadStatementIndex(ctx, d.pool)
-	if err != nil {
-		return nil, fmt.Errorf("read workload evidence for foreign-key indexes: %w", err)
-	}
-	for i := range result {
-		result[i].QueryIDs = statements.queryIDs(result[i].Target())
 	}
 	return result, nil
 }
@@ -125,8 +112,6 @@ func scanSchemaInvariant(row interface{ Scan(...any) error }) (schemaguard.Invar
 		ProposedSQL: "CREATE INDEX CONCURRENTLY " + quoteIdentifier(indexName) +
 			" ON " + quoteIdentifier(schemaName) + "." + quoteIdentifier(tableName) +
 			" (" + quoteIdentifiers(columns) + ")",
-		RollbackSQL: "DROP INDEX CONCURRENTLY " + quoteIdentifier(schemaName) + "." +
-			quoteIdentifier(indexName),
 	}, nil
 }
 

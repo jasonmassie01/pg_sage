@@ -29,13 +29,13 @@ func reviewViewedHandler(mgr *fleet.DatabaseManager) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user := UserFromContext(r.Context())
 		if user == nil || user.ID <= 0 {
-			jsonError(w, "a read receipt is kept for a signed-in user",
+			deny(w, "a read receipt is kept for a signed-in user",
 				http.StatusUnauthorized)
 			return
 		}
-		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-		if err != nil || id <= 0 {
-			jsonError(w, "run id must be a positive integer", http.StatusBadRequest)
+		id, valid := reviewPathID(r.PathValue("id"))
+		if !valid {
+			deny(w, "run id must be a positive integer", http.StatusBadRequest)
 			return
 		}
 		inst, ok := packInstance(w, r, mgr)
@@ -49,7 +49,14 @@ func reviewViewedHandler(mgr *fleet.DatabaseManager) http.Handler {
 			viewedFailed(w, inst.Name, id, user.ID, err)
 			return
 		}
-		jsonResponse(w, v)
+		out := struct {
+			rubric.View
+			RunIDText string `json:"run_id_text,omitempty"`
+		}{View: v}
+		if v.RunID > 1<<53-1 {
+			out.RunIDText = strconv.FormatInt(v.RunID, 10)
+		}
+		jsonResponse(w, out)
 	})
 }
 
@@ -57,13 +64,13 @@ func viewedFailed(w http.ResponseWriter, database string, id int64, userID int, 
 	run := "review run " + strconv.FormatInt(id, 10)
 	switch {
 	case errors.Is(err, rubric.ErrRunNotFound):
-		jsonError(w, run+" of "+database+" not found", http.StatusNotFound)
+		deny(w, run+" of "+database+" not found", http.StatusNotFound)
 	case errors.Is(err, rubric.ErrNotFinished):
-		jsonError(w, run+" of "+database+" is not a finished review", http.StatusConflict)
+		deny(w, run+" of "+database+" is not a finished review", http.StatusConflict)
 	default:
 		slog.Error("review read receipt failed", "database", database, "run_id", id,
 			"user_id", userID, "error", err)
-		jsonError(w, "the read receipt of "+run+" could not be recorded",
+		deny(w, "the read receipt of "+run+" could not be recorded",
 			http.StatusInternalServerError)
 	}
 }

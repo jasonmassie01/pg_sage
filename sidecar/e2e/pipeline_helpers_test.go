@@ -68,7 +68,7 @@ func rawPipelinePool(t *testing.T) *pgxpool.Pool {
 	defer cancel()
 	pool, err := pgxpool.New(ctx, pipelineURL(t))
 	if err != nil {
-		t.Fatalf("connect %s: %v", pipelineURL(t), err)
+		t.Fatal("cannot configure the disposable pipeline database connection")
 	}
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()

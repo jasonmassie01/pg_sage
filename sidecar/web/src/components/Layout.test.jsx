@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LiveEventsProvider } from '../hooks/useLiveEvents'
 import { useAPI } from '../hooks/useAPI'
@@ -41,12 +41,21 @@ afterEach(() => {
   window.location.hash = ''
 })
 
+it('makes page content the first keyboard destination without changing the route', () => {
+  const { container } = renderLayout()
+  const first = container.querySelector('a,button')
+  expect(first).toHaveTextContent('Skip to content')
+  fireEvent.click(first)
+  expect(document.activeElement).toContainElement(screen.getByText('page'))
+  expect(window.location.hash).toBe('#/')
+})
+
 describe('Layout fleet data', () => {
   it('makes no /api/v1/databases request when fleetData is given', () => {
     renderLayout()
     expect(screen.getByText('page')).toBeInTheDocument()
     // dashboard-02: the badge is scoped to the selected database.
-    expect(requestedURLs()).toContain('/api/v1/inbox/count?database=orders')
+    expect(requestedURLs()).toContain('/api/v1/inbox/count?attention=true&database=orders')
     expect(requestedURLs()).not.toContain('/api/v1/databases')
   })
 
@@ -63,13 +72,10 @@ describe('Layout fleet data', () => {
     const onFleetChanged = vi.fn()
     renderLayout({ onFleetChanged })
     fireEvent.click(screen.getByTestId('header-emergency-stop'))
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('header-emergency-stop-confirm'))
-    })
-    expect(fetchMock).toHaveBeenCalledWith(
-      '/api/v1/emergency-stop?database=orders',
+    fireEvent.click(screen.getByTestId('header-emergency-stop-confirm'))
+    await waitFor(() => expect(onFleetChanged).toHaveBeenCalledTimes(1))
+    expect(fetchMock).toHaveBeenCalledWith('/api/v1/emergency-stop?database=orders',
       expect.objectContaining({ method: 'POST' }))
-    expect(onFleetChanged).toHaveBeenCalledTimes(1)
   })
 
   it('still asks App to refetch when the stop request fails', async () => {
@@ -79,10 +85,8 @@ describe('Layout fleet data', () => {
     const onFleetChanged = vi.fn()
     renderLayout({ onFleetChanged })
     fireEvent.click(screen.getByTestId('header-emergency-stop'))
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('header-emergency-stop-confirm'))
-    })
-    expect(screen.getByText('network down')).toHaveAttribute('role', 'alert')
+    fireEvent.click(screen.getByTestId('header-emergency-stop-confirm'))
+    expect(await screen.findByText('Not confirmed.')).toHaveAttribute('role', 'alert')
     expect(onFleetChanged).toHaveBeenCalledTimes(1)
   })
 })

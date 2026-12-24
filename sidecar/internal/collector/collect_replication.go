@@ -27,9 +27,12 @@ func (c *Collector) collectReplication(
 		return nil, err
 	}
 
-	// Return nil if no replication data exists.
-	if len(rs.Replicas) == 0 && len(rs.Slots) == 0 {
-		return nil, nil
+	// Successful empty reads are evidence. A failed read returned nil above.
+	if rs.Replicas == nil {
+		rs.Replicas = []ReplicaInfo{}
+	}
+	if rs.Slots == nil {
+		rs.Slots = []SlotInfo{}
 	}
 	return rs, nil
 }

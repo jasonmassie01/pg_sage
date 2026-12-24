@@ -103,6 +103,8 @@ func TestGrafanaDashboardMetaDatabaseLabels(t *testing.T) {
 	// runtime is drained before cfg, pool and fleetMgr are restored.
 	preserveValueGlobals(t)
 	prepareMetaGlobals(t)
+	cfg.Mode = config.ModeMeta
+	pool = state.Pool
 	ctx := context.Background()
 	parsed, err := url.Parse(targetDSN)
 	if err != nil {
@@ -117,8 +119,6 @@ func TestGrafanaDashboardMetaDatabaseLabels(t *testing.T) {
 	if target == nil || target.Pool == nil {
 		t.Fatal("target runtime missing")
 	}
-	cfg.Mode = config.ModeMeta
-	pool = state.Pool
 	updateInstanceFindings(ctx, target)
 	e := lintScrape(t, scrapeMetrics(t))
 	if got := e.labelValues("pg_sage_database_up", "database"); len(got) != 1 ||

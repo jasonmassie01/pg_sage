@@ -38,6 +38,14 @@ func TestDoctorCmdBadURLExits2(t *testing.T) {
 
 // Invalid input: an unknown flag, a stray argument and no target exit 2.
 func TestDoctorCmdUsageErrorsExit2(t *testing.T) {
+	// testdb exports the runtime URL for legacy command tests. These cases
+	// exercise invalid usage with no implicit target at all.
+	for _, key := range []string{
+		"SAGE_DATABASE_URL", "SAGE_DATABASE_URL_FILE", "SAGE_PG_HOST",
+		"SAGE_META_DB", "SAGE_META_DB_FILE",
+	} {
+		t.Setenv(key, "")
+	}
 	for _, args := range [][]string{
 		{"--bogus"},
 		{"--pg-url", "postgres://u@127.0.0.1:1/x", "extra"},
@@ -192,11 +200,13 @@ func TestDoctorCmdSendTestWithoutConfig(t *testing.T) {
 // detection for every hosted endpoint shape the sidecar knows.
 func TestDoctorProviderAgreesWithHostedProvider(t *testing.T) {
 	want := map[string]string{"neon": "neon", "supabase": "supabase", "azure": "azure",
-		"azure-cosmos": "azure", "lakebase": "lakebase"}
+		"azure-cosmos": "azure", "lakebase": "lakebase", "horizondb": "horizondb"}
 	for _, host := range []string{
 		"ep-x-1.us-east-2.aws.neon.tech", "db.abc.supabase.co",
 		"aws-0-us-east-1.pooler.supabase.com", "a.postgres.database.azure.com",
 		"c-x.abc.postgres.cosmos.azure.com", "i-1.database.us-west-2.cloud.databricks.com",
+		"sample.rw.x.centralus.horizondb.azure.com",
+		"pool.ro.x.centralus.privatelink.horizondb.azure.com",
 		"i-1.database.eastus.azuredatabricks.net", "db.internal",
 	} {
 		sidecar := hostedProviderFromHost(host)

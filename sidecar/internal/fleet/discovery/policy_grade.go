@@ -82,11 +82,11 @@ func (r *Runner) gradeRow(ctx context.Context, row store.DiscoveredRow, set poli
 		rep.Errors = append(rep.Errors, fmt.Errorf("reading %s's grades: %w", member, err))
 		return
 	}
-	r.recordGrades(ctx, row, set, grades, rep)
+	r.recordGrades(ctx, row, set, grades, now, rep)
 }
 
 func (r *Runner) recordGrades(ctx context.Context, row store.DiscoveredRow,
-	set policy.PolicySet, grades []Grade, rep *Report) {
+	set policy.PolicySet, grades []Grade, now time.Time, rep *Report) {
 	if len(grades) == 0 {
 		return
 	}
@@ -98,8 +98,24 @@ func (r *Runner) recordGrades(ctx context.Context, row store.DiscoveredRow,
 		}
 		rep.Graded++
 	}
+	checked := false
+	if current, ok := r.grades.(areaReader); ok && (len(set.Requirements.Grades) > 0 ||
+		len(set.Requirements.Areas) > 0) {
+		states, err := current.CheckupAreas(ctx, MemberName(row))
+		if err != nil {
+			rep.Errors = append(rep.Errors, err)
+			return
+		}
+		if !set.Requirements.AreasMet(states) {
+			return
+		}
+		grades = []Grade{{At: now}}
+		checked = true
+	} else if len(set.Requirements.Areas) > 0 {
+		return
+	}
 	for _, g := range grades {
-		if !policy.GradesMet(set.Requirements.Grades, g.Letters) {
+		if !checked && !policy.GradesMet(set.Requirements.Grades, g.Letters) {
 			continue
 		}
 		if err := r.store.MarkMilestone(ctx, row.ID, store.MilestoneBaseline, g.At); err != nil {
@@ -117,6 +133,11 @@ func (r *Runner) recordGrades(ctx context.Context, row store.DiscoveredRow,
 func (r *Runner) checkDeadline(row store.DiscoveredRow, set policy.PolicySet,
 	now time.Time, rep *Report) {
 	hours := set.Requirements.EnrollmentDeadlineHours
+	for _, req := range set.Requirements.Areas {
+		if hours == 0 || req.WithinHours < hours {
+			hours = req.WithinHours
+		}
+	}
 	for _, g := range set.Requirements.Grades {
 		if hours == 0 || g.WithinHours < hours {
 			hours = g.WithinHours
@@ -191,3 +212,7 @@ func WriteEnrollMetrics(b *strings.Builder, stats []store.EnrollStat) {
 }
 
 func formatFloat(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+
+type areaReader interface {
+	CheckupAreas(context.Context, string) (map[string]string, error)
+}

@@ -119,7 +119,7 @@ func TestComposedSRE_MetaDBCollectorIncidentNotify(t *testing.T) {
 			"path; all: %v", len(det), sink.matching())
 	}
 	for _, want := range []string{"Summary (deterministic)",
-		"Likely (H1, confidence", "idle-in-transaction holder",
+		fmt.Sprintf("in-flight DDL pid %d", chain.ddlPID),
 		fmt.Sprintf("pid %d", chain.holderPID)} {
 		if !strings.Contains(det[0], want) {
 			t.Fatalf("delivery lacks %q: %s", want, det[0])

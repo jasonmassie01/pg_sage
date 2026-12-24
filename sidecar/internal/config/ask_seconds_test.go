@@ -6,7 +6,7 @@ import (
 )
 
 // ask.max_seconds_per_question (mcp-07): the wall clock of one question,
-// 15-300 s, default 60. The API gives the ask route this plus 5 s.
+// 15-300 s, default 90. The API gives the ask route this plus 5 s.
 // No concurrent access tests: validation is a pure function of the value.
 
 func TestAskMaxSeconds_DefaultWithoutAFile(t *testing.T) {
@@ -15,14 +15,14 @@ func TestAskMaxSeconds_DefaultWithoutAFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if DefaultAskMaxSecondsPerQuestion != 60 {
-		t.Fatalf("DefaultAskMaxSecondsPerQuestion = %d, want 60",
+	if DefaultAskMaxSecondsPerQuestion != 90 {
+		t.Fatalf("DefaultAskMaxSecondsPerQuestion = %d, want 90",
 			DefaultAskMaxSecondsPerQuestion)
 	}
 	for name, got := range map[string]int{"Load": cfg.Ask.MaxSecondsPerQuestion,
 		"DefaultConfig": DefaultConfig().Ask.MaxSecondsPerQuestion} {
-		if got != 60 {
-			t.Errorf("%s ask.max_seconds_per_question = %d, want 60", name, got)
+		if got != 90 {
+			t.Errorf("%s ask.max_seconds_per_question = %d, want 90", name, got)
 		}
 	}
 }
@@ -32,7 +32,7 @@ func TestAskMaxSeconds_PartialSectionKeepsTheDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if c.Ask.MaxSecondsPerQuestion != 60 || c.Ask.RetentionDays != 7 {
+	if c.Ask.MaxSecondsPerQuestion != 90 || c.Ask.RetentionDays != 7 {
 		t.Fatalf("ask = %+v", c.Ask)
 	}
 }
@@ -83,7 +83,7 @@ func TestAskMaxSeconds_ValidateRefusesOutOfRange(t *testing.T) {
 func TestAskMaxSeconds_DocTagLifecycleAndClass(t *testing.T) {
 	docs := collectDocTags(t, DefaultConfig())
 	doc := docs["ask.max_seconds_per_question"]
-	for _, fragment := range []string{"Default: 60", "15-300"} {
+	for _, fragment := range []string{"Default: 90", "15-300"} {
 		if !strings.Contains(doc, fragment) {
 			t.Errorf("ask.max_seconds_per_question doc %q lacks %q", doc, fragment)
 		}

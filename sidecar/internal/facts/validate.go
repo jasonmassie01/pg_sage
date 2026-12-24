@@ -123,11 +123,14 @@ func validateSource(p Proposal) error {
 	switch p.Source {
 	case SourceOperator:
 		return nil
-	case SourceModel, SourceDetector:
+	case SourceModel, SourceDetector, SourceAgent:
 	default:
 		return fmt.Errorf("%w: %q", ErrInvalidSource, p.Source)
 	}
 	for _, c := range p.Evidence {
+		if p.Source == SourceAgent && c.ObservedAt.IsZero() {
+			continue
+		}
 		if strings.TrimSpace(c.Kind) != "" && strings.TrimSpace(c.Ref) != "" {
 			return nil
 		}

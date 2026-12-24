@@ -3,6 +3,7 @@ package optimizer
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -37,14 +38,10 @@ func groupQueriesByTable(
 	return result
 }
 
-func filterByMinCalls(queries []QueryInfo, minCalls int64) []QueryInfo {
-	var filtered []QueryInfo
-	for _, q := range queries {
-		if q.Calls >= minCalls {
-			filtered = append(filtered, q)
-		}
-	}
-	return filtered
+// ChangedTableFraction isolates the affected table before pricing HOT writes.
+func ChangedTableFraction(s *collector.Snapshot, schema, rel string, columns []string) float64 {
+	key := workload.Relation{Schema: schema, Name: rel}
+	return ChangedFraction(groupQueriesByTable(s)[key], columns)
 }
 
 func skipSchema(schema string) bool {
@@ -175,6 +172,14 @@ func fetchColStats(
 	// Extract column names referenced in query texts to filter
 	// pg_stats to only the columns the optimizer needs.
 	cols := extractColumnsFromQueries(queries)
+	for _, q := range queries {
+		if filter, ok := parseFloorFilters(q.Text, table); ok {
+			cols = append(cols, filter.eq...)
+			cols = append(cols, filter.rng...)
+		}
+	}
+	slices.Sort(cols)
+	cols = slices.Compact(cols)
 	if len(cols) > 0 {
 		return fetchNamedColStats(ctx, pool, schema, table, cols)
 	}

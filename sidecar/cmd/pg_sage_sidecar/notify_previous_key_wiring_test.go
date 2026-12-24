@@ -11,7 +11,7 @@ import (
 // rotation left every sealed channel secret unreadable.
 
 func TestWireRouterPassesPreviousNotificationKey(t *testing.T) {
-	wire := productionFunction(t, "wireRouter")
+	wire := wiredRouterRuntime(t)
 	if !compositeFields(wire, "RuntimeDeps")["NotificationPreviousSecretKey"] {
 		t.Fatal("wireRouter RuntimeDeps omits NotificationPreviousSecretKey")
 	}

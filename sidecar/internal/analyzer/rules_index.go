@@ -2,9 +2,11 @@ package analyzer
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/pg-sage/sidecar/internal/catalogfacts"
 	"github.com/pg-sage/sidecar/internal/collector"
 	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/sanitize"
@@ -171,7 +173,7 @@ func ruleDuplicateIndexes(
 		if isSystemSchema(idx.SchemaName) || !idx.IsValid {
 			continue
 		}
-		p := ParseIndexDef(idx.IndexDef)
+		p := indexParts(idx)
 		if p.IndexType != "btree" {
 			continue
 		}
@@ -185,33 +187,47 @@ func ruleDuplicateIndexes(
 	var findings []Finding
 	for _, key := range order {
 		btrees := byTable[key]
+		if len(btrees) > 0 && btrees[0].info.Facts != nil {
+			findings = append(findings, catalogChoices(btrees)...)
+			continue
+		}
+		slices.SortStableFunc(btrees, compareKeepRank)
 		for i := 0; i < len(btrees); i++ {
 			for j := i + 1; j < len(btrees); j++ {
 				findings = appendPairFinding(findings, seen, btrees[i], btrees[j])
 			}
 		}
 	}
-	return findings
+	return append(findings, partitionCopies(current)...)
+}
+
+// compareKeepRank orders a table's indexes by which of two equal copies
+// stays: the primary key, one attached to a partitioned index, a unique one,
+// then the older one. First look ranks alike (firstlook keepRank), so both
+// name the same copy to drop. Scan counts have no say: they differ between
+// two looks, and equal copies serve the same queries.
+func compareKeepRank(a, b duplicateIndexCandidate) int {
+	return catalogfacts.Compare(keepRankOf(a.info), keepRankOf(b.info))
 }
 
 // appendPairFinding adds the duplicate or subset finding for one pair of
-// btree indexes, at most once per index to drop.
+// btree indexes, at most once per index to drop. a ranks before b.
 func appendPairFinding(
 	out []Finding, seen map[string]bool, a, b duplicateIndexCandidate,
 ) []Finding {
 	aIdent := a.info.SchemaName + "." + a.info.IndexRelName
 	bIdent := b.info.SchemaName + "." + b.info.IndexRelName
 	switch {
-	case IsDuplicate(a.parsed, b.parsed):
-		drop, keep, dropIdent, keepIdent, ok := chooseDuplicateDrop(a, b, aIdent, bIdent)
-		if !ok || seen[dropIdent] {
+	case exactCopy(a, b):
+		// Undroppable indexes rank first: with b, both have to stay.
+		if pinnedDuplicate(a, b) || seen[bIdent] {
 			return out
 		}
-		seen[dropIdent] = true
-		return append(out, duplicateFinding(drop, keep, dropIdent, keepIdent))
-	case IsSubset(a.parsed, b.parsed):
+		seen[bIdent] = true
+		return append(out, duplicateFinding(b, a, bIdent, aIdent))
+	case coveredCopy(a, b):
 		return appendSubset(out, seen, a, b, aIdent, bIdent)
-	case IsSubset(b.parsed, a.parsed):
+	case coveredCopy(b, a):
 		return appendSubset(out, seen, b, a, bIdent, aIdent)
 	}
 	return out
@@ -236,10 +252,12 @@ func duplicateFinding(drop, keep duplicateIndexCandidate, dropIdent, keepIdent s
 		ObjectIdentifier: dropIdent,
 		Title:            fmt.Sprintf("Duplicate index %s (same as %s)", dropIdent, keepIdent),
 		Detail: map[string]any{
-			"drop_index": dropIdent,
-			"keep_index": keepIdent,
-			"drop_def":   drop.info.IndexDef,
-			"keep_def":   keep.info.IndexDef,
+			"drop_index":     dropIdent,
+			"drop_index_oid": int64(drop.info.IndexRelID),
+			"keep_index":     keepIdent,
+			"keep_index_oid": int64(keep.info.IndexRelID),
+			"drop_def":       drop.info.IndexDef,
+			"keep_def":       keep.info.IndexDef,
 		},
 		Recommendation: "Drop the duplicate index.",
 		RecommendedSQL: dropIndexSQL(drop.info),
@@ -248,28 +266,8 @@ func duplicateFinding(drop, keep duplicateIndexCandidate, dropIdent, keepIdent s
 	}
 }
 
-func chooseDuplicateDrop(
-	a, b duplicateIndexCandidate, aIdent, bIdent string,
-) (duplicateIndexCandidate, duplicateIndexCandidate, string, string, bool) {
-	aProtected := isUndroppable(a.info)
-	bProtected := isUndroppable(b.info)
-	switch {
-	case aProtected && bProtected:
-		return duplicateIndexCandidate{}, duplicateIndexCandidate{},
-			"", "", false
-	case aProtected:
-		return b, a, bIdent, aIdent, true
-	case bProtected:
-		return a, b, aIdent, bIdent, true
-	case a.info.IdxScan > b.info.IdxScan:
-		return b, a, bIdent, aIdent, true
-	default:
-		return a, b, aIdent, bIdent, true
-	}
-}
-
 func isConstraintBacked(idx collector.IndexStats) bool {
-	return idx.IsPrimary || idx.IsUnique
+	return idx.IsPrimary || idx.IsUnique || idx.Facts != nil && idx.Facts.Pinned()
 }
 
 // isUndroppable reports whether the duplicate rule must keep idx: it backs
@@ -330,10 +328,13 @@ func subsetFinding(
 			"Subset index %s (covered by %s)", subIdent, supIdent,
 		),
 		Detail: map[string]any{
-			"subset_index": subIdent,
-			"superset":     supIdent,
-			"subset_def":   sub.IndexDef,
-			"superset_def": sup.IndexDef,
+			"subset_index":   subIdent,
+			"superset":       supIdent,
+			"drop_index_oid": int64(sub.IndexRelID),
+			"keep_index":     supIdent,
+			"keep_index_oid": int64(sup.IndexRelID),
+			"subset_def":     sub.IndexDef,
+			"superset_def":   sup.IndexDef,
 		},
 		Recommendation: "Subset index — likely covered by the larger index, " +
 			"but a dedicated narrow index can still be faster and may be " +

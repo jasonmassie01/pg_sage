@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/pg-sage/sidecar/internal/selfmonitor"
 )
 
 // StatStatementsUsage is how full pg_stat_statements is, and with what
@@ -14,6 +15,8 @@ import (
 type StatStatementsUsage struct {
 	// Entries is the number of entries, every database and user.
 	Entries int `json:"entries"`
+	// Own counts entries bearing the pg_sage tag during classification.
+	Own int `json:"own,omitempty"`
 	// Classified reports whether Utility and CopyOut were counted: only
 	// near capacity, since it reads every query text.
 	Classified bool `json:"classified"`
@@ -41,10 +44,10 @@ const classifyEvery = time.Hour
 // classCache is the last classification's counts, when it was read and
 // the entry and deallocation counts it saw.
 type classCache struct {
-	at               time.Time
-	utility, copyOut int
-	entries          int
-	dealloc          int64
+	at                    time.Time
+	utility, copyOut, own int
+	entries               int
+	dealloc               int64
 }
 
 // classificationCurrent reports whether cached still describes the
@@ -78,10 +81,11 @@ func statementsEntriesSQL(fn string) string {
 func classifySQL(source string) string {
 	return sageTag + `
 SELECT count(*)::int,
-       count(*) FILTER (WHERE kw NOT IN ('select', 'insert', 'update', 'delete', 'merge',
+       count(*) FILTER (WHERE NOT own AND kw NOT IN ('select', 'insert', 'update', 'delete', 'merge',
                                          'with', 'values', 'table'))::int,
-       count(*) FILTER (WHERE kw = 'copy' AND query ~* '\mto\s+stdout\M')::int
-FROM (SELECT query,
+       count(*) FILTER (WHERE NOT own AND kw = 'copy' AND query ~* '\mto\s+stdout\M')::int,
+       count(*) FILTER (WHERE own)::int
+FROM (SELECT query, query ~* '` + selfmonitor.StatementTagSQLRegex + `' AS own,
              lower(substring(query FROM '^(?:\s|/\*[^*]*\*/|\()*([A-Za-z]+)')) AS kw
       FROM ` + source + `) s`
 }
@@ -140,6 +144,7 @@ func (c *Collector) classifiedUsage(ctx context.Context,
 		return nil, err
 	}
 	if cached := c.pgssClass; classificationCurrent(cached, now, u) {
+		u.Own = min(cached.own, entries)
 		u.Utility, u.CopyOut = min(cached.utility, entries), min(cached.copyOut, entries)
 		return u, nil
 	}
@@ -147,7 +152,7 @@ func (c *Collector) classifiedUsage(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	c.pgssClass = classCache{at: now, utility: u.Utility, copyOut: u.CopyOut,
+	c.pgssClass = classCache{at: now, utility: u.Utility, copyOut: u.CopyOut, own: u.Own,
 		entries: u.Entries, dealloc: u.Dealloc}
 	return u, nil
 }
@@ -162,7 +167,7 @@ func (c *Collector) readStatStatementsUsage(ctx context.Context,
 	case err != nil:
 	case classify:
 		err = c.catalogQueryRow(ctx, classifySQL(names.view)).Scan(&u.Entries,
-			&u.Utility, &u.CopyOut)
+			&u.Utility, &u.CopyOut, &u.Own)
 	default:
 		err = c.catalogQueryRow(ctx, statementsEntriesSQL(names.fn)).Scan(&u.Entries)
 	}

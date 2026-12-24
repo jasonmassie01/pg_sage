@@ -1,6 +1,10 @@
 import { useState } from 'react'
+import { useAPI } from '../../hooks/useAPI'
+import { SharedSettings } from '../../pages/settings/Everyday'
 import { ChannelForm } from '../../pages/notifications/ChannelForm'
-import { CHANNELS_URL } from '../../pages/notifications/channelConfig'
+import { ErrorBanner } from '../ErrorBanner'
+import { QueryState } from '../QueryState'
+import { CHANNELS_URL, channelListReady } from '../../pages/notifications/channelConfig'
 import { channelTestMessage } from './wizardState'
 import { Notice, PrimaryButton, SkipButton, postJSON } from './parts'
 
@@ -48,6 +52,8 @@ function SendTest({ channel, test }) {
 export function ChannelStep({ configured, onDone, onSkip }) {
   const [channel, setChannel] = useState(null)
   const test = useChannelTest(onDone)
+  const query = useAPI(CHANNELS_URL, 0)
+  const databases = query.data?.available_databases
   return (
     <div className="space-y-3">
       <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
@@ -61,10 +67,18 @@ export function ChannelStep({ configured, onDone, onSkip }) {
           </PrimaryButton>
         </div>
       )}
-      {channel
-        ? <SendTest channel={channel} test={test} />
-        : <ChannelForm onSaved={setChannel} />}
-      <SkipButton step="channel" onSkip={onSkip} />
+      {channel ? <SendTest channel={channel} test={test} /> :
+        <QueryState query={query}>
+          {channelListReady(query) ? <>
+            {Array.isArray(databases) && <SharedSettings addressOnly />}
+            <ChannelForm databases={databases} onSaved={receipt => {
+              if (receipt.testSent) onDone('channel')
+              else setChannel(receipt)
+            }} />
+          </> : !query.error && <ErrorBanner message="The channel list is incomplete."
+            onRetry={query.refetch} />}
+        </QueryState>}
+      {onSkip && <SkipButton step="channel" onSkip={onSkip} />}
     </div>
   )
 }

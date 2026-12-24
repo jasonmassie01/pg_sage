@@ -161,4 +161,6 @@ func TestRequestCapability_MapsErrors(t *testing.T) {
 	plain := invoke(t, NewServer(&recordingBackend{}), grantAgentCtx(),
 		toolCall("agent_request_capability", capabilityArgs))
 	require.Equal(t, -32010, plain.Error.Code, "no grant backend: unavailable")
+	require.Contains(t, plain.Error.Message, "grant service")
+	require.NotContains(t, plain.Error.Message, "needs mode: meta")
 }

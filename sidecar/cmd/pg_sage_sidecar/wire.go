@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -12,7 +11,6 @@ import (
 	"github.com/pg-sage/sidecar/internal/ask"
 	"github.com/pg-sage/sidecar/internal/auth"
 	"github.com/pg-sage/sidecar/internal/config"
-	"github.com/pg-sage/sidecar/internal/databricksauth"
 	"github.com/pg-sage/sidecar/internal/evidence/workpack"
 	"github.com/pg-sage/sidecar/internal/executor"
 	"github.com/pg-sage/sidecar/internal/fleet"
@@ -78,96 +76,12 @@ func apiRateLimit(p WireParams) func(http.Handler) http.Handler {
 // wireRouter assembles the HTTP handler from the given params.
 // This is the testable core extracted from startAPIServer.
 func wireRouter(p WireParams) (WireResult, error) {
-	// Meta mode has an explicit canonical control pool. Monitored
-	// databases are replaceable and must never own auth or sessions.
-	var authPool *pgxpool.Pool
-	if p.MetaState != nil && p.MetaState.Pool != nil {
-		authPool = p.MetaState.Pool
-	} else if p.FleetMgr != nil {
-		authPool = p.FleetMgr.PoolForDatabase("all")
-	}
-	if authPool == nil {
-		authPool = p.Pool
-	}
+	authPool := p.routerAuthPool()
+	sessionPool := sessionControlPool(p.MetaState, p.FleetMgr, p.Pool)
 
-	// ActionDeps: standalone vs fleet.
-	var actionDeps *api.ActionDeps
-	if p.Actions.Store != nil && p.Actions.Executor != nil {
-		actionDeps = &api.ActionDeps{
-			Store:    p.Actions.Store,
-			Executor: p.Actions.Executor,
-		}
-	} else if p.FleetMgr != nil {
-		actionDeps = &api.ActionDeps{
-			Fleet: p.FleetMgr,
-		}
-	}
-
-	// DatabaseDeps use an explicit meta control store, a standalone
-	// store, or nil. YAML fleet mode has no stable control database.
-	var dbDeps *api.DatabaseDeps
-	if p.MetaState != nil && p.MetaState.Store != nil {
-		metaState := p.MetaState
-		dbDeps = &api.DatabaseDeps{
-			Store:     metaState.Store,
-			Fleet:     p.FleetMgr,
-			Discovery: store.NewDiscoveryStore(metaState.Pool),
-			ApplyCreate: func(
-				ctx context.Context, input store.DatabaseInput, createdBy int,
-			) (*store.DatabaseRecord, error) {
-				if p.FleetMgr == nil {
-					return nil, fmt.Errorf("fleet manager is unavailable")
-				}
-				return applyMetaDatabaseCreate(
-					ctx, p.FleetMgr, metaState, input, createdBy,
-				)
-			},
-			ApplyUpdate: func(
-				ctx context.Context,
-				id int,
-				oldRec store.DatabaseRecord,
-				input store.DatabaseInput,
-			) (*store.DatabaseRecord, error) {
-				if p.FleetMgr == nil {
-					return nil, fmt.Errorf("fleet manager is unavailable")
-				}
-				return applyMetaDatabaseUpdate(
-					ctx, p.FleetMgr, metaState, id, oldRec, input,
-				)
-			},
-			ApplyDelete: func(
-				ctx context.Context, id int, rec store.DatabaseRecord,
-			) error {
-				if p.FleetMgr == nil {
-					return fmt.Errorf("fleet manager is unavailable")
-				}
-				return applyMetaDatabaseDelete(
-					ctx, p.FleetMgr, metaState, id, rec,
-				)
-			},
-		}
-	} else if p.Pool != nil &&
-		(p.Cfg == nil || !p.Cfg.IsFleet()) {
-		dbDeps = &api.DatabaseDeps{
-			Store: store.NewDatabaseStore(p.Pool, nil),
-		}
-	} else if p.FleetMgr != nil {
-		// Keep lifecycle routes absent: every fleet pool is replaceable.
-		dbDeps = nil
-	}
-
-	// Build middlewares. NewRouterFullRuntime applies this slice in reverse,
-	// so the limiter must be first to run before auth performs a DB lookup.
-	middlewares := make([]func(http.Handler) http.Handler, 0, 2)
-	if p.RateLimiter != nil {
-		middlewares = append(middlewares, apiRateLimit(p))
-	}
-	if p.DatabricksAppAuth != nil {
-		middlewares = append(middlewares, api.DatabricksAppAuthMiddleware(authPool, *p.DatabricksAppAuth))
-	} else {
-		middlewares = append(middlewares, api.SessionAuthMiddleware(authPool))
-	}
-
+	actionDeps := p.routerActions()
+	dbDeps := p.routerDatabases()
+	middlewares := p.routerMiddleware(sessionPool)
 	specialistHandler, specialistAudit := specialistAPIDeps(p.Cfg, p.FleetMgr, authPool)
 	callSites, err := callSiteSource(p.Cfg) // pr-01a
 	if err != nil {
@@ -180,54 +94,8 @@ func wireRouter(p WireParams) (WireResult, error) {
 	api.SetForwardedProtoTrust(fromTrustedProxy)
 	router, err := api.NewRouterFullRuntime(
 		p.FleetMgr, p.Cfg, authPool, actionDeps, dbDeps,
-		p.LLMMgr, &api.RuntimeDeps{
-			DatabricksAppAuth: p.DatabricksAppAuth != nil,
-			ConfigController:  p.Config,
-			ConfigBase:        p.ConfigBase,
-			ConfigBaseLoader:  p.ConfigBaseLoader,
-			LLMBudgets:        p.LLMBudgets,
-			TelemetryStatus:   lakebaseTelemetryStatuses,
-			TelemetryHistory:  lakebaseTelemetryHistory,
-			LakebaseWaitLoad:  lakebaseWaitLoad, // market-01b
-			CallSites:         callSites,        // pr-01a
-			// Expiry times and failure classes only; never tokens (databricks-06).
-			LakebaseCredentials:  databricksauth.CredentialStatuses,
-			LakebaseEndpointInfo: databricksauth.EndpointInfoFor,
-			// Same key and policy as the runtime dispatchers (G7-B20/B21).
-			NotificationSecretKey:         notificationSecretKey(authPool),
-			NotificationPreviousSecretKey: notificationPreviousSecretKey(authPool),
-			NotificationTargetPolicy:      notificationTargetPolicy(),
-			CaseTicketSync:                true, // market-14
-			SecretsPosture:                secretsPostureSource(authPool),
-			DisableConfigWrites: p.Cfg != nil && p.Cfg.IsFleet() &&
-				!p.Cfg.HasMetaDB(),
-			MCPHandler: p.MCPHandler,
-			MCPOAuth:   mcpOAuthValidator(p.Cfg, p.FleetMgr, authPool),
-			Audit:      auditAPIDeps(p.Cfg, authPool),
-			// evid-02c: keys the workload pack model tier's identifier hashing.
-			WorkloadPseudonymKey: workloadPseudonymKey(authPool),
-			Autonomy:             autonomy,
-			Ask:                  askServices(),
-			Specialist:           specialistHandler,
-			// Look-alikes and leader status (fleet learning).
-			FleetLearning: fleetLearningAPI{},
-			// The request audit of the Postgres-specialist contract.
-			SpecialistAudit: specialistAudit,
-			// Agent environment labels (agent_envclass_wiring.go).
-			AgentEnvironments: agentEnvironmentService(p.Cfg, p.FleetMgr, p.MetaState),
-			// Kill switch, freeze and unfreeze (agent_kill_wiring.go).
-			AgentKill: lateKillSwitch{},
-			// An agent's activity (agent_broker_wiring.go).
-			AgentActivity: agentActivityAPI{},
-			// Agent grants and capability requests (agent_grants_wiring.go).
-			AgentGrants: agentGrantAPI(p.Cfg, p.FleetMgr, p.MetaState),
-			// tls_expiring in /ready details when the API serves TLS.
-			TLSExpiring: apiTLSExpiringFunc(apiTLS),
-			// GET /metrics on this listener (prometheus.serve_on_api).
-			Metrics: apiMetricsRoute(p, authPool),
-			// Where restore drill rows live (drill-01d).
-			RestoreDrillResults: restoreDrillResults(p.Cfg, p.FleetMgr, p.MetaState),
-		},
+		p.LLMMgr, p.routerRuntime(authPool, sessionPool, callSites,
+			autonomy, specialistHandler, specialistAudit),
 		middlewares...,
 	)
 	if err != nil {
@@ -249,6 +117,9 @@ func applyMetaDatabaseCreate(
 	input store.DatabaseInput,
 	createdBy int,
 ) (*store.DatabaseRecord, error) {
+	if state.preparation != nil {
+		return queueMetaCreate(ctx, mgr, state, input, createdBy)
+	}
 	return applyMetaDatabaseCreateWith(ctx, mgr, state, input.Name,
 		func(ctx context.Context) (int, error) {
 			return state.Store.Create(ctx, input, createdBy)
@@ -313,6 +184,9 @@ func applyMetaDatabaseUpdate(
 	oldRec store.DatabaseRecord,
 	input store.DatabaseInput,
 ) (*store.DatabaseRecord, error) {
+	if state.preparation != nil && oldRec.RunsRuntime() {
+		return queueMetaUpdate(ctx, mgr, state, oldRec, input)
+	}
 	prospective := updatedDatabaseRecord(oldRec, input)
 	prepare := func(ctx context.Context) (*fleet.DatabaseInstance, error) {
 		connStr, err := state.Store.GetUpdateConnectionString(ctx, id, input)
@@ -360,12 +234,18 @@ func applyMetaDatabaseDelete(
 	id int,
 	rec store.DatabaseRecord,
 ) error {
+	if rec.ID != id {
+		return store.ErrRemovalChanged
+	}
 	retired, err := deleteManagedDatabase(
 		ctx, mgr, id,
-		func(ctx context.Context) error { return state.Store.Delete(ctx, id) },
+		func(ctx context.Context) error { return state.Store.DeleteReviewed(ctx, rec) },
 	)
 	if err != nil {
 		return err
+	}
+	if state.preparation != nil {
+		state.preparation.Stop(id)
 	}
 	if err := fleet.ShutdownInstance(context.WithoutCancel(ctx), retired); err != nil {
 		logWarn("meta-db",

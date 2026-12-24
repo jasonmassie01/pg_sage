@@ -19,8 +19,10 @@ import (
 // row and recomputes the hash from the rows, so an approval is never
 // recorded on a hash the rows no longer have.
 type Store struct {
-	pool *pgxpool.Pool
-	caps CapsSource
+	reviewPilot bool
+	reviewScope string
+	pool        *pgxpool.Pool
+	caps        CapsSource
 }
 
 // NewStore returns a store on pool (the monitored database) that checks
@@ -33,7 +35,20 @@ func (s *Store) WithCaps(src CapsSource) *Store {
 	if src == nil {
 		src = noPolicyCaps
 	}
-	return &Store{pool: s.pool, caps: src}
+	copy := *s
+	copy.caps = src
+	return &copy
+}
+
+// WithReviewPilot enables validation of a scoped pilot receipt. It grants no approval.
+func (s *Store) WithReviewPilot(enabled bool, scope ...string) *Store {
+	copy := *s
+	copy.reviewPilot = enabled
+	if len(scope) > 0 {
+		copy.reviewScope = scope[0]
+		copy.reviewPilot = enabled && len(scope) == 1 && scope[0] != ""
+	}
+	return &copy
 }
 
 // Errors the store returns; each is wrapped with the plan it concerns.
@@ -80,6 +95,7 @@ type Approval struct {
 	ApproverUserID int        `json:"approver_user_id"`
 	Mode           Mode       `json:"mode"`
 	UpTo           *int       `json:"up_to,omitempty"`
+	ActionOrdinals []int      `json:"action_ordinals,omitempty"`
 	Via            Via        `json:"via,omitempty"`
 	DecidedAt      time.Time  `json:"decided_at"`
 	VoidedAt       *time.Time `json:"voided_at,omitempty"`
@@ -122,6 +138,9 @@ func (s *Store) Create(ctx context.Context, p Plan, r Resolver) (Plan, error) {
 // stored proposed plan is told to the pool's proposal notifier.
 func (s *Store) create(ctx context.Context, p Plan, r Resolver,
 	guard func(context.Context, pgx.Tx) error) (Plan, error) {
+	if p.reviewPilot() {
+		return Plan{}, fmt.Errorf("%w: reserved review attribution", ErrInvalid)
+	}
 	if p.Status == "" {
 		p.Status = StatusProposed
 	}
@@ -145,18 +164,8 @@ func (s *Store) create(ctx context.Context, p Plan, r Resolver,
 				return err
 			}
 		}
-		if p.Status == StatusProposed {
-			if err := checkCapsIn(ctx, tx, s.capsSource(), p); err != nil {
-				return err
-			}
-		}
 		var err error
-		if id, err = insertPlan(ctx, tx, p); err != nil {
-			return err
-		}
-		_, err = AppendEvent(ctx, tx, Event{PlanID: id, Kind: EventCreated,
-			PlanHash: p.PlanHash, Actor: p.CreatedBy,
-			Detail: map[string]any{"status": string(p.Status), "steps": len(p.Steps)}})
+		id, err = s.insertNew(ctx, tx, p)
 		return err
 	})
 	if err != nil {
@@ -167,6 +176,23 @@ func (s *Store) create(ctx context.Context, p Plan, r Resolver,
 		s.notifyProposed(ctx, stored)
 	}
 	return stored, err
+}
+
+func (s *Store) insertNew(ctx context.Context, tx pgx.Tx, p Plan) (int64, error) {
+	if p.Status == StatusProposed {
+		if err := checkCapsIn(ctx, tx, s.capsSource(), p); err != nil {
+			return 0, err
+		}
+	}
+	var id int64
+	var err error
+	if id, err = insertPlan(ctx, tx, p); err != nil {
+		return 0, err
+	}
+	_, err = AppendEvent(ctx, tx, Event{PlanID: id, Kind: EventCreated,
+		PlanHash: p.PlanHash, Actor: p.CreatedBy,
+		Detail: map[string]any{"status": string(p.Status), "steps": len(p.Steps)}})
+	return id, err
 }
 
 // Get returns plan id with its steps and edges (ErrNotFound when absent).
@@ -216,12 +242,12 @@ func (s *Store) Approvals(ctx context.Context, id int64) ([]Approval, error) {
 
 // approvalColumns are the columns scanApproval reads.
 const approvalColumns = `id, plan_id, plan_hash, approver_user_id, mode, up_to_ordinal,
-	COALESCE(via, ''), decided_at, voided_at, COALESCE(void_reason, '')`
+	COALESCE(via, ''), decided_at, voided_at, COALESCE(void_reason, ''), action_ordinals`
 
 func scanApproval(row pgx.Row) (Approval, error) {
 	var a Approval
 	err := row.Scan(&a.ID, &a.PlanID, &a.PlanHash, &a.ApproverUserID, &a.Mode, &a.UpTo,
-		&a.Via, &a.DecidedAt, &a.VoidedAt, &a.VoidReason)
+		&a.Via, &a.DecidedAt, &a.VoidedAt, &a.VoidReason, &a.ActionOrdinals)
 	return a, err
 }
 

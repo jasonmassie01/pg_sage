@@ -33,7 +33,8 @@ func (b plansMCPBackend) store(database string) (*changeplan.Store, *fleet.Datab
 		return nil, nil, fmt.Errorf("%w: database %q is not monitored",
 			changeplan.ErrNotFound, database)
 	}
-	return changeplan.NewStore(inst.Pool).WithCaps(changeplan.CapsSource(inst.PlanCaps)),
+	return changeplan.NewStore(inst.Pool).WithCaps(changeplan.CapsSource(inst.PlanCaps)).
+			WithReviewPilot(inst.ReviewPilotEnabled, inst.Name),
 		inst, nil
 }
 

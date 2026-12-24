@@ -188,6 +188,7 @@ func buildOnboardingRuntime(t *testing.T, dsn, trust string) string {
 	cfg.Mode = "fleet"
 	name := base.Postgres.Database
 	cfg.Databases = []config.DatabaseConfig{parityDatabaseConfig(base, name)}
+	prepareFleetLogin(t)
 	initFleetMultiDB()
 	inst := fleetMgr.GetInstance(name)
 	if inst == nil || inst.Executor == nil {

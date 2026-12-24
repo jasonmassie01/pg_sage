@@ -24,7 +24,7 @@ import (
 // and isolates the key globals for the test.
 func freshSecretsFixture(t *testing.T, dataDir string) *pgxpool.Pool {
 	t.Helper()
-	state, _, _ := metaLifecycleFixture(t)
+	state, _, _ := notificationFixture(t)
 	p := state.Pool
 	ctx := context.Background()
 	for _, q := range []string{

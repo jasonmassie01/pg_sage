@@ -32,7 +32,7 @@ func actionService(w http.ResponseWriter, mgr *fleet.DatabaseManager,
 	}
 	inst := mgr.GetInstance(name)
 	if inst == nil || inst.Actions == nil {
-		sreErrorCode(w, "actions unavailable for this database", "metadata_unavailable",
+		denyCode(w, "actions unavailable for this database", "metadata_unavailable",
 			http.StatusServiceUnavailable)
 		return nil, false
 	}
@@ -43,13 +43,13 @@ func actionService(w http.ResponseWriter, mgr *fleet.DatabaseManager,
 func sreActionError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, sreaction.ErrProposalNotFound):
-		sreErrorCode(w, "proposal not found", "not_found", http.StatusNotFound)
+		denyCode(w, "proposal not found", "not_found", http.StatusNotFound)
 	case errors.Is(err, sreaction.ErrPolicyBlocked):
-		sreErrorCode(w, err.Error(), "policy_blocked", http.StatusConflict)
+		denyCode(w, err.Error(), "policy_blocked", http.StatusConflict)
 	case errors.Is(err, sreaction.ErrProposalState):
-		sreErrorCode(w, err.Error(), "invalid_state", http.StatusConflict)
+		denyCode(w, err.Error(), "invalid_state", http.StatusConflict)
 	case errors.Is(err, sreaction.ErrHandoffBlocked):
-		sreErrorCode(w, err.Error(), "metadata_unavailable",
+		denyCode(w, err.Error(), "metadata_unavailable",
 			http.StatusServiceUnavailable)
 	default:
 		sreErrorResponse(w, r, err)

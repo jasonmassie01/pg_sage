@@ -46,6 +46,10 @@ func (s *Server) bindDatabase(ctx context.Context, tool string,
 	if failed != nil || ref.Name == "" {
 		return ctx, arguments, failed
 	}
+	if p, ok := PrincipalFromContext(ctx); ok && p.WritableDatabases != nil &&
+		scopeFor(ctx, tool, arguments) != ScopeRead && !p.WritableDatabases[ref.Name] {
+		return ctx, nil, s.deniedDatabase(ctx, ref.Name)
+	}
 	object["database"], _ = json.Marshal(ref.Name)
 	if legacyDatabaseIDTools[tool] && ref.ID != 0 {
 		object["database_id"], _ = json.Marshal(ref.ID)
@@ -53,6 +57,11 @@ func (s *Server) bindDatabase(ctx context.Context, tool string,
 	bound, err := json.Marshal(object)
 	if err != nil {
 		return ctx, nil, failure(codeInternal, "internal error")
+	}
+	// Status tools also retain the directory's numeric identity. A pool may
+	// contain records from an earlier registration of the same database name.
+	if requestStatusToolNames[tool] {
+		ctx = context.WithValue(ctx, statusRegistrationKey{}, ref.ID)
 	}
 	return WithDatabase(ctx, ref.Name), bound, nil
 }
@@ -86,7 +95,7 @@ func (s *Server) resolveDatabase(ctx context.Context, name *string,
 	p, bound := PrincipalFromContext(ctx)
 	restricted := bound && p.Databases != nil
 	if name != nil && restricted && !p.MayUseDatabase(*name) {
-		return DatabaseRef{}, notPermitted(*name)
+		return DatabaseRef{}, s.deniedDatabase(ctx, *name)
 	}
 	if s.directory == nil {
 		if name == nil && restricted {
@@ -199,6 +208,13 @@ func (s *Server) listDatabases(ctx context.Context, _ string,
 	if s.directory != nil {
 		refs := s.directory.Databases()
 		single = len(refs) == 1
+		p, _ := PrincipalFromContext(ctx)
+		rows := map[string]bool{}
+		if p.Toolsets != nil {
+			for _, name := range s.rowDatabases(ctx, p) {
+				rows[name] = true
+			}
+		}
 		permitted := map[string]bool{}
 		for _, name := range s.permittedDatabaseNames(ctx) {
 			permitted[name] = true
@@ -206,8 +222,12 @@ func (s *Server) listDatabases(ctx context.Context, _ string,
 		sort.Slice(refs, func(i, j int) bool { return refs[i].Name < refs[j].Name })
 		for _, ref := range refs {
 			if permitted[ref.Name] {
-				out = append(out, map[string]any{"name": ref.Name, "database_id": ref.ID,
-					"default": single})
+				if p.Toolsets != nil {
+					out = append(out, map[string]any{"name": ref.Name, "rows": rows[ref.Name]})
+				} else {
+					out = append(out, map[string]any{"name": ref.Name, "database_id": ref.ID,
+						"default": single})
+				}
 			}
 		}
 	}

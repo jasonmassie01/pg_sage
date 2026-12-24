@@ -36,7 +36,9 @@ func (rt *databaseRuntime) buildPlanEngine() planTicker {
 	v2, window := rt.executor.OperatorVerification()
 	owner, lease := planClaim(currentFleetLeader())
 	engine, err := changeplan.NewEngine(changeplan.EngineConfig{Pool: rt.spec.Pool,
-		Executor: rt.executor, Waits: rt.executor.VerificationWaits(),
+		ReviewPilotEnabled: rt.reviewDispatchEnabled(),
+		ReviewAuthority:    rt.reviewAuthority(),
+		Executor:           rt.executor, Waits: rt.executor.VerificationWaits(),
 		Verdicts: changeplan.NewDBVerdicts(rt.spec.Pool), Notify: dispatch,
 		Leader: func() bool { return currentFleetLeader().IsLeader() },
 		Owner:  owner, Lease: lease, Database: rt.spec.Name, LogFn: logStructuredWrapper,
@@ -50,6 +52,7 @@ func (rt *databaseRuntime) buildPlanEngine() planTicker {
 		logError(rt.spec.Scope, "db %q: plan engine unavailable: %v", rt.spec.Name, err)
 		return nil
 	}
+	engine.BindRecovery(rt.ctx, rt.spec.DatabaseID)
 	rt.note("plans")
 	return rt.withPostUpgrade(engine)
 }

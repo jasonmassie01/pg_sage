@@ -123,7 +123,7 @@ func (e *Executor) acquireTargetLease(
 	if len(targets) == 0 {
 		return func() {}, false, nil
 	}
-	manager := policy.NewPostgresLeaseManager(e.pool, nil, decision.DecisionID,
+	manager := policy.NewPostgresLeaseManager(e.leaseDB(), nil, decision.DecisionID,
 		e.maxDDLTimeout()+time.Minute)
 	var leaseID policy.LeaseID
 	if decision.SerializeMode == policy.SerializeQueue {

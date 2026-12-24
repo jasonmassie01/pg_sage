@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/pg-sage/sidecar/internal/llm"
+	"github.com/pg-sage/sidecar/internal/llm/prose"
 )
 
 // Summary bounds.
@@ -29,9 +30,9 @@ func NewSummarizer(client Chatter) *Summarizer { return &Summarizer{client: clie
 
 const summarySystemPrompt = `You are pg_sage, an AI DBA. You get the catalog-only ` +
 	`first look of a PostgreSQL database: deterministic findings, each with a severity, ` +
-	`and the checks that could not run, each with its reason. ` +
+	`and checks that failed or were truncated, each with its reason. ` +
 	`Write at most three short sentences for the operator: what matters most first, ` +
-	`then what can wait. When checks could not run, say so and never call the database ` +
+	`then what can wait. If checks failed or were truncated, say so and never call the database ` +
 	`healthy. Do not invent findings, numbers or object names. Respond with ` +
 	`only a JSON object: {"summary": "..."}
 ` + llm.UntrustedDataRule
@@ -59,13 +60,17 @@ func (s *Summarizer) Summarize(ctx context.Context, r Report) (string, error) {
 		return "", fmt.Errorf("%w: %v", ErrSummaryOutput, err)
 	}
 	summary := strings.Join(strings.Fields(out.Summary), " ")
+	summary, _ = prose.Check(summary, prose.Allowed{
+		OpenIssues: len(r.Items) + len(degradedChecks(r.Checks)),
+		Numbers:    prose.Numbers(summaryPrompt(r)),
+	})
 	if summary == "" {
 		return "", fmt.Errorf("%w: empty summary", ErrSummaryOutput)
 	}
 	return clipWords(summary, maxSummaryChars), nil
 }
 
-// summaryPrompt lists the findings, and the checks that could not run, as
+// summaryPrompt lists findings and incomplete checks as
 // untrusted data: object names and error text come from the database and
 // may carry text aimed at the model.
 func summaryPrompt(r Report) string {
@@ -79,6 +84,18 @@ func summaryPrompt(r Report) string {
 	}
 	out := fmt.Sprintf("First look of database %q: %d findings.\n%s", r.Database,
 		len(r.Items), llm.UntrustedData("first_look_findings", b.String()))
+	b.Reset()
+	limited := 0
+	for _, c := range r.Checks {
+		if c.IsTruncated() {
+			limited++
+			fmt.Fprintf(&b, "- %s: %s\n", c.Rule, c.Note)
+		}
+	}
+	if limited > 0 {
+		out += fmt.Sprintf("\n%d of %d checks were truncated. Coverage is incomplete.\n%s",
+			limited, len(r.Checks), llm.UntrustedData("first_look_truncated_checks", b.String()))
+	}
 	degraded := degradedChecks(r.Checks)
 	if len(degraded) == 0 {
 		return out

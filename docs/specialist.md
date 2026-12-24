@@ -345,9 +345,10 @@ adapter) calls `openInvestigation` with
 ### AWS DevOps Agent
 
 Where it accepts a custom MCP server, register `https://<sage>/api/v1/mcp`
-with the bearer token and let it use the `specialist_*`,
-`get_request_status` and `wait_for_decision` tools, with
-`pg_sage-skill.md` as its runbook. Where it accepts HTTP actions, import
+with a bearer token that includes the `incidents` toolset for `specialist_*`.
+Use `pg_sage-skill.md` as its runbook. To [follow a request](mcp.md#waiting-for-a-decision),
+use the core `get_request_status` tool with `wait_seconds`. The separate
+`wait_for_decision` call requires the `dba` toolset. Where it accepts HTTP actions, import
 `/api/v1/specialist/openapi.json`.
 
 ### Azure SRE Agent

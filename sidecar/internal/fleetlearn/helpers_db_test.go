@@ -20,7 +20,11 @@ func TestMain(m *testing.M) {
 // It skips only when no test server is configured.
 func freshDB(t *testing.T, label string) *pgxpool.Pool {
 	t.Helper()
-	dsn := testdb.CreateDatabase(t, label)
+	return bootstrapTestDB(t, label, testdb.CreateDatabase(t, label))
+}
+
+func bootstrapTestDB(t *testing.T, label, dsn string) *pgxpool.Pool {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	pool, err := pgxpool.New(ctx, dsn)

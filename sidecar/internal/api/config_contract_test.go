@@ -15,10 +15,7 @@ import (
 // config API handlers. These validate that the backend accepts
 // exactly what the Settings page sends.
 //
-// Background: the UI sends execution_mode alongside other config
-// fields. The backend must silently strip execution_mode (it lives
-// in sage.databases, not sage.config) instead of rejecting the
-// entire payload with "unknown config key".
+// Global saves reject the entire payload for database-only keys.
 // ================================================================
 
 // contractSetup returns a ConfigStore and a valid auth.User whose
@@ -40,11 +37,7 @@ func contractSetup(
 	return cs, user
 }
 
-// TestGlobalPut_MixedPayload_WithExecutionMode sends the exact
-// payload that the Simple Mode tabs send: valid config fields mixed
-// with execution_mode. The handler must strip execution_mode and
-// persist the remaining valid fields.
-func TestGlobalPut_MixedPayload_WithExecutionMode(
+func TestGlobalPut_ValidMonitoringPayload(
 	t *testing.T,
 ) {
 	cs, user := contractSetup(t)
@@ -57,7 +50,6 @@ func TestGlobalPut_MixedPayload_WithExecutionMode(
 	handler := configGlobalPutHandler(cs, controller)
 
 	body := `{"expected_generation": 1,
-		"execution_mode": "auto",
 		"trust.level": "autonomous",
 		"safety.cpu_ceiling_pct": "90"
 	}`
@@ -94,7 +86,7 @@ func TestGlobalPut_MixedPayload_WithExecutionMode(
 
 // TestGlobalPut_AllSimpleModeFields sends the full payload from
 // the Simple Mode "Monitoring" tab: collector, analyzer, trust,
-// safety, and execution_mode. All valid keys must be persisted.
+// and safety. All valid keys must be persisted.
 func TestGlobalPut_AllSimpleModeFields(t *testing.T) {
 	cs, user := contractSetup(t)
 	cfg := config.DefaultConfig()
@@ -106,7 +98,6 @@ func TestGlobalPut_AllSimpleModeFields(t *testing.T) {
 		"analyzer.slow_query_threshold_ms": "500",
 		"analyzer.unused_index_window_days": "14",
 		"trust.level": "autonomous",
-		"execution_mode": "auto",
 		"safety.cpu_ceiling_pct": "85"
 	}`
 
@@ -228,8 +219,7 @@ func TestGlobalPut_EmptyBody(t *testing.T) {
 }
 
 // TestGlobalPut_SingleInvalidField verifies that a completely
-// unknown config key returns 400. This differs from execution_mode
-// which is silently stripped before validation.
+// unknown config key returns 400 and leaves the generation unchanged.
 func TestGlobalPut_SingleInvalidField(t *testing.T) {
 	cs, user := contractSetup(t)
 	cfg := config.DefaultConfig()
@@ -335,44 +325,23 @@ func TestGlobalGet_ContainsAllExpectedKeys(t *testing.T) {
 	}
 }
 
-// TestGlobalPut_ExecutionModeOnly_StrippedSilently verifies that
-// a payload containing ONLY execution_mode results in 200 (no-op
-// after stripping), not 400.
-func TestGlobalPut_ExecutionModeOnly_StrippedSilently(
-	t *testing.T,
-) {
-	// After stripping execution_mode the save is empty; it still goes
-	// through the controller write path and its store (config-10).
+func TestGlobalPutRetiredSettingRejectsEveryField(t *testing.T) {
 	cs, user := contractSetup(t)
 	cfg := config.DefaultConfig()
 	controller := config.NewConfigController(cfg, nil)
 	handler := configGlobalPutHandler(cs, controller)
-
-	body := `{"expected_generation": 1, "execution_mode": "auto"}`
-
-	w := doRequestWithUser(
-		handler, "PUT", "/api/v1/config/global", body, user)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status: got %d, want 200; body: %s",
-			w.Code, w.Body.String())
-	}
-
-	var resp map[string]any
-	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	if resp["status"] != "updated" {
-		t.Errorf("status field: got %q, want 'updated'",
-			resp["status"])
+	for _, fields := range []string{"", `,"safety.cpu_ceiling_pct":"90"`, `,"trust.level":"autonomous"`} {
+		body := `{"expected_generation":1,"execution_mode":"auto"` + fields + "}"
+		w := doRequestWithUser(handler, "PUT", "/api/v1/config/global", body, user)
+		var resp map[string]any
+		err := json.NewDecoder(w.Body).Decode(&resp)
+		if w.Code != 400 || err != nil || resp["code"] != "setting_retired" || resp["applied"] != nil ||
+			controller.Desired().Generation != 1 || controller.Active().Generation != 1 {
+			t.Fatalf("retired key accepted: %d %v %v", w.Code, resp, err)
+		}
 	}
 }
 
-// TestGlobalPut_MixedValidAndInvalid verifies that if the payload
-// contains both valid config keys and one truly invalid key (not
-// execution_mode), the handler returns 400. This ensures we
-// distinguish between execution_mode (silently stripped) and
-// genuinely unknown keys (rejected).
 func TestGlobalPut_MixedValidAndInvalid(t *testing.T) {
 	cs, user := contractSetup(t)
 	cfg := config.DefaultConfig()
@@ -466,9 +435,8 @@ func TestP2_ConfigGlobalPut_CompleteFrontendPayload(
 	getHandler := configGlobalGetHandler(cs, controller)
 
 	// Send a realistic payload mixing ALL overridable sections
-	// plus execution_mode (which should be silently stripped).
+	// excluding the database-only execution mode.
 	body := `{"expected_generation": 1,
-		"execution_mode": "auto",
 		"collector.interval_seconds": "15",
 		"collector.batch_size": "500",
 		"collector.max_queries": "100",

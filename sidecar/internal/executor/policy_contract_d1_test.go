@@ -155,9 +155,10 @@ func TestRefusedDecisionIsQueuedWithToken(t *testing.T) {
 	}
 }
 
-// D1 T6: in-transaction DDL takes min(policy ceiling, safety); CONCURRENTLY
-// and top-level statements keep the safety value because CIC/RIC wait on
-// older transactions and a short cap would mostly leave INVALID indexes.
+// D1 T6: in-transaction DDL takes min(policy ceiling, safety). Index
+// statements with CONCURRENTLY wait on older transactions, so the default
+// safety value becomes 15 minutes for them (concurrentLockTimeout): 30 s
+// would mostly leave INVALID indexes. Other top-level statements keep it.
 func TestDDLLockTimeoutMS(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -173,9 +174,9 @@ func TestDDLLockTimeoutMS(t *testing.T) {
 			1000, 3000, 1000},
 		{"in-tx no ceiling", "ALTER TABLE public.t SET (fillfactor = 90)", 30000, 0, 30000},
 		{"create index concurrently", "CREATE INDEX CONCURRENTLY i ON public.t (a)",
-			30000, 3000, 30000},
-		{"drop index concurrently", "DROP INDEX CONCURRENTLY public.i", 30000, 3000, 30000},
-		{"reindex concurrently", "REINDEX INDEX CONCURRENTLY public.i", 30000, 3000, 30000},
+			30000, 3000, 900000},
+		{"drop index concurrently", "DROP INDEX CONCURRENTLY public.i", 30000, 3000, 900000},
+		{"reindex concurrently", "REINDEX INDEX CONCURRENTLY public.i", 30000, 3000, 900000},
 		{"vacuum top-level", "VACUUM public.t", 30000, 3000, 30000},
 		{"alter system top-level", "ALTER SYSTEM SET work_mem = '8MB'", 30000, 3000, 30000},
 	}

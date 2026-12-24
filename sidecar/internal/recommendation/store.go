@@ -80,8 +80,19 @@ func proposeTx(
 		return ProposeResult{}, err
 	}
 	hash := ContentHash(p)
+	// A terminal record remains immutable. On fresh analyzer evidence a
+	// timed-out failure may start a new, unapproved proposal. A rollback
+	// remains a human hold and an old approval is never replayed.
+	var retry bool
+	if found && latest.State == StateAbandoned && latest.ContentHash == hash {
+		err = tx.QueryRow(ctx, `SELECT $1::timestamptz <= now()-interval '7 days'`,
+			latest.UpdatedAt).Scan(&retry)
+		if err != nil {
+			return ProposeResult{}, fmt.Errorf("read recommendation pause: %w", err)
+		}
+	}
 	switch {
-	case !found || createAfter(latest, hash):
+	case !found || retry || createAfter(latest, hash):
 		return createHead(ctx, tx, p, source)
 	case latest.State.Terminal():
 		return ProposeResult{Recommendation: latest, Outcome: OutcomeHeld}, nil
@@ -95,8 +106,7 @@ func proposeTx(
 }
 
 // createAfter reports whether a terminal head lets the identity start a
-// new life with content hash. A reverted or abandoned recommendation is
-// not re-proposed with the same content: it hurt, or it cannot be done.
+// new life immediately. Abandoned content has a separate timed hold.
 func createAfter(latest Recommendation, hash string) bool {
 	if !latest.State.Terminal() {
 		return false

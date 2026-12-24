@@ -20,6 +20,9 @@ var legacyDatabaseIDTools = map[string]bool{"get_policy": true,
 
 func (s *Server) callIntentTool(ctx context.Context, name string,
 	arguments json.RawMessage) (any, *rpcError) {
+	if name == "request_change" && typedAsk(arguments) {
+		return s.submitAsk(ctx, arguments)
+	}
 	if failed := validateIntentArguments(name, arguments); failed != nil {
 		return nil, failed
 	}
@@ -45,15 +48,32 @@ func (s *Server) callIntentTool(ctx context.Context, name string,
 		}
 		result, err = s.backend.RequestChange(ctx, request)
 	case "get_ledger":
-		var request LedgerRequest
-		if !decodeArguments(arguments, &request) {
-			return nil, failure(codeInvalidParams, "invalid arguments")
-		}
-		result, err = s.backend.GetLedger(ctx, request)
+		return s.ledgerIntent(ctx, name, arguments)
 	default:
 		return s.callNamedIntent(ctx, name, arguments)
 	}
 	return intentResult(ctx, name, result, err)
+}
+
+func (s *Server) ledgerIntent(ctx context.Context, name string,
+	arguments json.RawMessage) (any, *rpcError) {
+	var request LedgerRequest
+	if !decodeArguments(arguments, &request) {
+		return nil, failure(codeInvalidParams, "invalid arguments")
+	}
+	filter, invalid := parseLedgerFilter(request.Filter)
+	if invalid != nil {
+		return intentResult(ctx, name, nil, invalid)
+	}
+	db, named := DatabaseFromContext(ctx)
+	if filter.DatabaseID != nil && (named || request.DatabaseID != nil) &&
+		(request.DatabaseID == nil || *request.DatabaseID != *filter.DatabaseID) {
+		return nil, failure(codeInvalidParams, "invalid arguments: ledger filter "+
+			"database_id must match the selected database")
+	}
+	ledger, readErr := s.backend.GetLedger(ctx, request)
+	ledger.Database = db
+	return intentResult(ctx, name, ledger, readErr)
 }
 
 func (s *Server) callNamedIntent(ctx context.Context, name string,
@@ -144,6 +164,10 @@ func moreIntentTools(object func(string, string) json.RawMessage, dbID string) [
 				`["scope","patch"]`)},
 		{Name: "get_guarantee_status", InputSchema: object(`{`+dbID+`}`, `[]`)},
 		{Name: "get_value", InputSchema: object(`{`+dbID+`}`, `[]`)},
-		{Name: "get_ledger", InputSchema: object(`{`+dbID+`,"filter":{"type":"object"}}`, `[]`)},
+		{Name: "get_ledger", InputSchema: object(`{`+dbID+`,"filter":{"type":"object",`+
+			`"properties":{"evidence_id":{"type":"string","minLength":1},`+
+			`"decision":{"type":"string"},"feature":{"type":"string"},`+
+			`"database_id":{"type":"integer"},"limit":{"type":"integer",`+
+			`"minimum":1,"maximum":1000}},"additionalProperties":false}}`, `[]`)},
 	}
 }

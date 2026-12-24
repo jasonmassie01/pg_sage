@@ -30,10 +30,11 @@ type rcaAdapter struct {
 	pool  *pgxpool.Pool
 	logFn func(string, string, ...any)
 
-	fastPath    *rca.LockChainTicker
-	logFastPath *rca.LogSignalTicker
-	probes      *probes.Runner
-	lockObs     *analyzer.LockChainObserver
+	fastPath      *rca.LockChainTicker
+	logFastPath   *rca.LogSignalTicker
+	probes        *probes.Runner
+	lockObs       *analyzer.LockChainObserver
+	lockPublisher *analyzer.Analyzer
 }
 
 var _ analyzer.RCAEngine = (*rcaAdapter)(nil)
@@ -59,7 +60,8 @@ type rcaAdapterDeps struct {
 	logSource rca.CriticalLogSource
 	// lockObs records each fast-path observation for the migration
 	// detector, which nudges the fast path through it; nil records none.
-	lockObs *analyzer.LockChainObserver
+	lockObs       *analyzer.LockChainObserver
+	lockPublisher *analyzer.Analyzer
 }
 
 // newRCAAdapter binds the engine to its database identity, store and
@@ -67,7 +69,7 @@ type rcaAdapterDeps struct {
 func newRCAAdapter(d rcaAdapterDeps) *rcaAdapter {
 	d.eng.WithDatabaseName(d.name)
 	a := &rcaAdapter{e: d.eng, ctx: d.ctx, pool: d.pool, logFn: d.logFn,
-		probes: d.probes, lockObs: d.lockObs}
+		probes: d.probes, lockObs: d.lockObs, lockPublisher: d.lockPublisher}
 	if a.probes != nil {
 		d.eng.WithProbes(a.probes)
 	}
@@ -115,10 +117,11 @@ func (a *rcaAdapter) startFastPath(cfg *config.Config, workers *sync.WaitGroup) 
 		return
 	}
 	probe := func(ctx context.Context) ([]analyzer.Finding, error) {
-		return analyzer.ProbeLockChains(ctx, a.pool, cfg, a.lockObs)
+		return a.probeSessionActions(ctx, cfg)
 	}
 	a.fastPath = rca.NewLockChainTicker(a.e, a.pool, probe, interval, a.logFn)
 	fast := a.fastPath
+	fast.WatchWaits(a.lockObs)
 	a.lockObs.SetNudger(func() { fast.Nudge() })
 	startInstanceWorker(workers, func() { a.fastPath.Run(a.ctx) })
 	a.logFn("INFO", "rca: lock-chain fast path every %s", interval)

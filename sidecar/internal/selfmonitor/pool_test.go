@@ -152,7 +152,7 @@ func TestConfigurePool_NilConnConfigIsNoop(t *testing.T) {
 
 func TestStatementExclusionSQL_Shape(t *testing.T) {
 	got := StatementExclusionSQL("s.query")
-	for _, want := range []string{"COALESCE(s.query, '') NOT ILIKE '%pg_sage%'",
+	for _, want := range []string{"COALESCE(s.query, '') !~* '" + StatementTagSQLRegex + "'",
 		"COALESCE(s.query, '') !~* '" + QueryTextSQLRegex + "'"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("StatementExclusionSQL = %s, missing %s", got, want)

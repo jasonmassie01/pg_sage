@@ -41,6 +41,8 @@ func (w *Worker) WithNotifier(n Notifier) *Worker {
 
 // digestSend is one digest message: a database's, or the fleet roll-up's.
 type digestSend struct {
+	parts      map[string]any
+	weekly     bool
 	scope      string // db:<name> or fleet
 	database   string // the event's database; "all" for the roll-up
 	hash       string
@@ -92,6 +94,22 @@ func (w *Worker) unclaimDigest(ctx context.Context, s digestSend) {
 // deliverDigest sends s unless "only when changed" holds it back, and
 // returns each channel's outcome.
 func (w *Worker) deliverDigest(ctx context.Context, s digestSend) map[string]Delivery {
+	if s.weekly {
+		s.hash = weeklyKey(s.scope, w.weeklyTime(time.Now()))
+		fresh, err := w.weeklyClaim(ctx, s)
+		if err != nil {
+			w.logFn("WARN", "briefing: could not reserve a weekly note for %s: %v", s.scope, err)
+			return map[string]Delivery{deliveryKeyDigest: delivered(DeliveryError,
+				"Could not confirm whether this note already went out.")}
+		}
+		if !fresh {
+			return map[string]Delivery{deliveryKeyDigest: delivered(DeliverySuppressed,
+				"This week already has a note.")}
+		}
+		out := w.Dispatch(ctx, s.text)
+		w.notifyDigest(ctx, s, out)
+		return out
+	}
 	only := w.settings().cfg.OnlyWhenChanged
 	if only && s.empty {
 		return map[string]Delivery{deliveryKeyDigest: delivered(DeliverySuppressed,
@@ -132,22 +150,28 @@ func (w *Worker) notifyDigest(
 			"no notification dispatcher is wired")
 		return false
 	}
-	if created, err := w.notifier.EnsureDefaultRule(ctx, notify.EventDigestReady); err != nil {
-		w.logFn("WARN", "briefing: default digest_ready rule: %v", err)
+	created, ruleErr := w.notifier.EnsureDefaultRule(ctx, notify.EventDigestReady)
+	if ruleErr != nil {
+		ruleErr = notify.RedactError(ruleErr)
+		w.logFn("WARN", "briefing: default digest_ready rule: %v", ruleErr)
 	} else if created {
 		w.logFn("INFO", "briefing: added a digest_ready rule on the first notification "+
 			"channel that suits a digest; disable it to stop digests there")
 	}
 	_, outs, err := w.notifier.SubmitWithOutcomes(ctx, w.digestEventFor(ctx, s))
 	if err != nil {
+		err = notify.RedactError(err)
 		w.logFn("WARN", "briefing: send digest through notifications: %v", err)
-		out[deliveryKeyNotifications] = delivered(DeliveryError,
-			"notifications: "+notify.RedactError(err).Error())
+		out[deliveryKeyNotifications] = delivered(DeliveryError, "notifications: "+err.Error())
 		return true
 	}
 	if len(outs) == 0 {
+		if ruleErr != nil {
+			out[deliveryKeyNotifications] = delivered(DeliveryError, "digest rules: "+ruleErr.Error())
+			return true
+		}
 		out[deliveryKeyNotifications] = delivered(DeliverySkipped,
-			"no enabled digest_ready notification rule")
+			"no enabled channel matched this digest at info severity")
 		return false
 	}
 	now, missed := time.Now().UTC(), true
@@ -156,10 +180,23 @@ func (w *Worker) notifyDigest(
 		if status == notify.OutcomeRefused {
 			status = DeliveryError
 		}
-		out[o.Channel] = Delivery{Status: status, Error: o.Error, At: now}
+		key := deliveryName(out, o)
+		out[key] = Delivery{Status: status, Error: notify.RedactURLs(o.Error), At: now}
 		missed = missed && !tookDigest(status)
 	}
 	return missed
+}
+
+// A notification channel can be called "stdout" too. Keep both receipts.
+func deliveryName(out map[string]Delivery, o notify.ChannelOutcome) string {
+	name := o.Channel
+	for range len(out) {
+		if _, used := out[name]; !used {
+			break
+		}
+		name = fmt.Sprintf("%s (channel %d)", name, o.ChannelID)
+	}
+	return name
 }
 
 // tookDigest reports whether a channel status means the digest got there.
@@ -200,6 +237,13 @@ func (w *Worker) WithWeeklyLine(fn WeeklyLineFunc) *Worker {
 // failed read is logged and the digest goes without it.
 func (w *Worker) digestEventFor(ctx context.Context, s digestSend) notify.Event {
 	evt := digestEvent(s)
+	if s.weekly {
+		evt.Subject = s.headline
+		evt.Data["weekly_note"] = true
+		if len(s.parts) > 0 {
+			evt.Data["weekly_parts"] = s.parts
+		}
+	}
 	if w.weeklyLine == nil {
 		return evt
 	}

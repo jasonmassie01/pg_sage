@@ -87,6 +87,22 @@ func offered(cfg Config, finalOnly bool) []llm.ToolSpec {
 	return append(out, final)
 }
 
+// OpeningTokens estimates the first request with all tools offered. This
+// lets a caller size optional evidence before allocating aliases. The loop
+// still enforces the budget on every call, including subsequent tool results.
+func (cfg Config) OpeningTokens() int {
+	proto := cfg.Protocol
+	if proto == ProtocolAuto {
+		proto = ProtocolNative
+	}
+	tools := offered(cfg, false)
+	if proto == ProtocolJSON {
+		tools = nil
+	}
+	return EstimateTokens(firstMessages(cfg, proto), tools, cfg.Budget.StepTokens) +
+		cfg.Budget.ReasoningPerCall
+}
+
 // EstimateTokens is what one call may cost before the provider says:
 // about four bytes a token of the request as sent (message and tool
 // framing, and an eighth more for JSON escaping of the text), plus the

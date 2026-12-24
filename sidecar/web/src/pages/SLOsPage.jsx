@@ -17,7 +17,7 @@ import { budgetText, humanize, since } from './slos/sloText'
 const STATE_STYLES = {
   ok: { label: 'OK', color: 'var(--green)' },
   ticket: { label: 'Ticket', color: 'var(--yellow)' },
-  page: { label: 'Page', color: 'var(--red)' },
+  page: { label: 'Burning fast', color: 'var(--red)' },
   unknown: { label: 'Unknown', color: 'var(--text-secondary)' },
 }
 
@@ -50,7 +50,7 @@ function RuleCell({ rule }) {
   return (
     <div className="text-xs" style={{ color }}>
       <span style={{ color: 'var(--text-secondary)' }}>
-        {rule.severity} ≥{rule.factor}x:{' '}
+        {rule.severity === 'page' ? 'burning fast' : rule.severity} ≥{rule.factor}x:{' '}
       </span>
       {formatBurn(rule.long)} · {formatBurn(rule.short)}
     </div>
@@ -72,7 +72,7 @@ function StateAge({ slo }) {
       {age && (
         <div data-testid="slo-state-age" className="text-xs mt-1"
           style={{ color: 'var(--text-secondary)' }}>
-          in {slo.state} for {age}
+          {slo.state === 'page' ? 'burning fast' : 'in ' + slo.state} for {age}
         </div>
       )}
       {slo.burn_started_at && (

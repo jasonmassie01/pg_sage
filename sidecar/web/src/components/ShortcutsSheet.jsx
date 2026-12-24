@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react'
+import { useRef } from 'react'
+import { useModal, wrapTab } from './modalFocus'
 import { APPROVAL_KEYMAP, KEYMAP } from './keymap'
 
 // ShortcutsRows renders one row per keymap entry: its keys, then what it does.
@@ -32,19 +33,19 @@ export const GLOSSARY_DOC =
 // verbs (ux-05a). `?` opens it; Escape, the Close button or a click outside
 // closes it.
 export function ShortcutsSheet({ onClose }) {
-  const closeRef = useRef(null)
-  useEffect(() => {
-    requestAnimationFrame(() => closeRef.current?.focus())
-  }, [])
+  const ref = useRef(null)
+  useModal(ref, true)
+  const onKey = event => {
+    if (event.key === 'Tab') wrapTab(ref.current, event)
+  }
 
   return (
-    <div data-testid="shortcuts-sheet" role="dialog" aria-modal="true"
-      aria-label="Keyboard shortcuts" onClick={onClose}
-      style={{
-        position: 'fixed', inset: 0, zIndex: 50, background: 'rgba(0,0,0,0.5)',
-        display: 'flex', justifyContent: 'center', paddingTop: '12vh',
-      }}>
-      <div onClick={e => e.stopPropagation()} className="rounded p-4"
+    <dialog ref={ref} data-testid="shortcuts-sheet" aria-modal="true"
+      aria-label="Keyboard shortcuts" onClick={onClose} onCancel={onClose} onKeyDown={onKey}
+      className="fixed inset-0 m-0 h-full w-full max-w-none max-h-none border-0 p-2
+        bg-black/50 open:flex justify-center overflow-y-auto"
+      style={{ paddingTop: 'min(12vh, 84px)' }}>
+      <div onClick={e => e.stopPropagation()} className="rounded p-4 min-w-0"
         style={{
           width: '100%', maxWidth: 420, alignSelf: 'flex-start',
           background: 'var(--bg-card)', border: '1px solid var(--border)',
@@ -52,8 +53,8 @@ export function ShortcutsSheet({ onClose }) {
         }}>
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-sm font-semibold">Keyboard shortcuts</h2>
-          <button ref={closeRef} type="button" onClick={onClose}
-            className="text-xs px-2 py-1 rounded"
+          <button data-autofocus type="button" onClick={onClose}
+            className="text-sm px-3 min-h-10 rounded"
             style={{ background: 'var(--bg-hover)', color: 'var(--text-secondary)' }}>
             Close
           </button>
@@ -64,6 +65,10 @@ export function ShortcutsSheet({ onClose }) {
           <h3 className="text-xs font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
             On the Waiting on you cards and the Inbox
           </h3>
+          <p className="mb-1 text-xs" style={{ color: 'var(--text-secondary)' }}>
+            Decisions require an operator or administrator. The keys are inactive while
+            typing or using a dialog.
+          </p>
           <ShortcutsRows entries={APPROVAL_KEYMAP} testId="approval-shortcut-row" />
         </div>
         <p className="mt-3 text-xs" style={{ color: 'var(--text-secondary)' }}>
@@ -72,6 +77,6 @@ export function ShortcutsSheet({ onClose }) {
             target="_blank" rel="noreferrer" style={{ color: 'var(--accent)' }}>glossary</a>.
         </p>
       </div>
-    </div>
+    </dialog>
   )
 }

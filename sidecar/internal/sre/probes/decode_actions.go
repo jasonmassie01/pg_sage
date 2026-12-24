@@ -8,6 +8,8 @@ import (
 // TargetRow is one signal_target row: the identity and state of one
 // session as it is now.
 type TargetRow struct {
+	StrongWait           bool
+	Superuser            bool
 	PID                  int32
 	BackendStart         time.Time
 	QueryStart           time.Time
@@ -45,6 +47,7 @@ func SignalTargets(res Result) ([]TargetRow, error) {
 		}
 		blocking, _ := intField(r, "blocking")
 		out = append(out, TargetRow{PID: int32(pid), BackendStart: start,
+			StrongWait: boolField(r, "strong_wait"), Superuser: boolField(r, "superuser"),
 			QueryStart: timeField(r, "query_start"), XactStart: timeField(r, "xact_start"),
 			Database: strField(r, "datname"), User: strField(r, "usename"),
 			State: strField(r, "state"), BackendType: strField(r, "backend_type"),
@@ -102,6 +105,7 @@ func RecoveryRows(res Result) ([]RecoveryRow, error) {
 // and the blocker's query id: what an action derives its target and its
 // recovery baseline from.
 type EdgeIdentity struct {
+	BlockerQueryStart time.Time
 	LockEdge
 	WaiterBackendStart time.Time
 	BlockerQueryID     int64
@@ -116,7 +120,7 @@ func LockEdgeIdentities(res Result) ([]EdgeIdentity, error) {
 	out := make([]EdgeIdentity, 0, len(edges))
 	for i, e := range edges {
 		r := res.Rows[i]
-		out = append(out, EdgeIdentity{LockEdge: e,
+		out = append(out, EdgeIdentity{LockEdge: e, BlockerQueryStart: timeField(r, "blocker_query_start"),
 			WaiterBackendStart: timeField(r, "waiter_backend_start"),
 			BlockerQueryID:     optionalInt(r, "blocker_query_id")})
 	}

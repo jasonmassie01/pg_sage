@@ -14,7 +14,8 @@ import (
 // items and must refute each with cited evidence; a refutation whose
 // claims survive the filter drops the item. Only these two runs are made
 // whatever review.model_runs says (above 1). A refutation run that does
-// not finish fails the pass: one unchecked run is not a review.
+// not finish fails the pass: one unchecked run is not a review. When run 1
+// keeps nothing there is nothing to refute, and run 1's answer stands.
 func (p *pass) runRefute(ctx context.Context) passResult {
 	res := passResult{}
 	if p.turnedOff() {
@@ -23,7 +24,7 @@ func (p *pass) runRefute(ctx context.Context) passResult {
 		res.status, res.reason = report.PassSkipped, reasonTurnedOff
 		return res
 	}
-	first := runOnce(ctx, p.d.Model, 1, RoleRank, p.rankConfig())
+	first := runOnce(ctx, p.d, 1, RoleRank, p.rankConfig())
 	res.runs = []runOutcome{first}
 	answers := p.check(res.runs)
 	if len(answers) == 0 {
@@ -31,6 +32,17 @@ func (p *pass) runRefute(ctx context.Context) passResult {
 		return res
 	}
 	m := majority(answers, 1)
+	// The refuter only sees ranked candidates. Never report an unchecked
+	// link as consensus or let it point at a candidate the refuter removed.
+	for _, link := range m.links {
+		m.rejected = append(m.rejected, report.Rejected{Attempt: 1, Item: link.A + " " + link.B,
+			Reason: "link unchecked by refuter"})
+	}
+	m.links = nil
+	if len(m.kept) == 0 {
+		res.status, res.done, res.merged = report.PassDone, 1, m
+		return res
+	}
 	second := p.refuteRun(ctx, m)
 	res.runs = append(res.runs, second)
 	if second.status != StatusDone {
@@ -57,19 +69,15 @@ func (p *pass) refuteRun(ctx context.Context, m merged) runOutcome {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Review of %q. Another review kept these candidates (candidate_id, "+
-		"its alias, rank). Refute each one you can with cited evidence; leave out the ones "+
-		"you cannot refute.", p.in.Database)
-	alias := map[string]int{}
-	for i, c := range p.in.Candidates {
-		alias[c.ID] = i + 1
-	}
+		"which is the candidate alias, and rank). Refute each one you can with cited "+
+		"evidence; leave out the ones you cannot refute.", p.in.Database)
 	for _, k := range m.kept {
-		fmt.Fprintf(&b, "\n- %s is E%d, rank %d", k.id, alias[k.id], k.median)
+		fmt.Fprintf(&b, "\n- %s, rank %d", p.tokens[k.id], k.median)
 	}
 	cfg := p.config(b.String(), agentloop.Final{Name: refuteName, Parameters: refuteSchema,
 		Description: "Submit one refutation per candidate you refute, each with claims " +
 			"citing evidence aliases."})
-	return runOnce(ctx, p.d.Model, 2, RoleRefute, cfg)
+	return runOnce(ctx, p.d, 2, RoleRefute, cfg)
 }
 
 // applyRefutations drops each kept item a refutation with a surviving
@@ -81,27 +89,28 @@ func (p *pass) applyRefutations(o *runOutcome, m *merged) error {
 		o.reason = fmt.Sprintf("the %s answer does not decode: %v", refuteName, err)
 		return fmt.Errorf("the refutation run's answer does not decode: %v", err)
 	}
-	c := &checker{attempt: o.attempt, evidence: o.res.Evidence, known: p.known()}
+	c := &checker{runID: p.in.RunID, attempt: o.attempt, evidence: o.res.Evidence,
+		known: p.known(), tokens: p.tokens}
 	kept := map[string]bool{}
 	for _, k := range m.kept {
 		kept[k.id] = true
 	}
 	for _, ref := range r.Refutations {
-		if !kept[ref.CandidateID] {
+		id := c.candidateIDFor(ref.CandidateID)
+		if !kept[id] {
 			c.reject(ref.CandidateID, "refutes no kept candidate")
 			continue
 		}
-		claims := c.claims(ref.Claims)
+		claims, why := c.forCandidate(id, ref.Claims, ref.Argument)
 		if len(claims) == 0 {
 			c.reject(ref.CandidateID, "uncited refutation")
 			continue
 		}
-		why := c.prose(ref.Argument, claims)
 		if why == "" {
 			why = "cited evidence"
 		}
-		m.refuted[ref.CandidateID] = p.ren.show(why)
-		delete(kept, ref.CandidateID)
+		m.refuted[id] = p.ren.show(why)
+		delete(kept, id)
 	}
 	var left []keptItem
 	for _, k := range m.kept {

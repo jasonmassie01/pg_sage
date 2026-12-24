@@ -36,10 +36,12 @@ const (
 // outcomeBaseline is the metric's counters at apply time, stored in
 // before_state so a resumed monitor judges the same baseline.
 type outcomeBaseline struct {
-	Metric   string             `json:"metric"`
-	Table    string             `json:"table,omitempty"`
-	At       time.Time          `json:"at"`
-	Counters map[string]float64 `json:"counters"`
+	RoleOID    int                `json:"role_oid,omitempty"`
+	Statements []int64            `json:"statements,omitempty"`
+	Metric     string             `json:"metric"`
+	Table      string             `json:"table,omitempty"`
+	At         time.Time          `json:"at"`
+	Counters   map[string]float64 `json:"counters"`
 }
 
 // outcomeMetricFor names the metric a change targets ("" = none).
@@ -150,6 +152,8 @@ func captureOutcomeBaseline(
 func judgeOutcome(b outcomeBaseline, now map[string]float64, at time.Time) metricJudgement {
 	var j metricJudgement
 	switch b.Metric {
+	case metricRoleSpills:
+		j = judgeRoleSpills(b, now, at.Sub(b.At))
 	case metricTempSpills:
 		j = judgeTempSpills(b.Counters, now, at.Sub(b.At))
 	case metricDeadTuples:
@@ -170,6 +174,8 @@ func judgeOutcome(b outcomeBaseline, now map[string]float64, at time.Time) metri
 // targeted metric (the bars its judge credits).
 func configPrediction(metric string) verify.Prediction {
 	switch metric {
+	case metricRoleSpills:
+		return ruleBasedPrediction("", metric, -50, "temporary bytes per call fall by half")
 	case metricTempSpills:
 		return ruleBasedPrediction("", metric, -50,
 			"temp files at most half of what the pre-change rate predicts")

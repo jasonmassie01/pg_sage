@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pg-sage/sidecar/internal/collector"
+	"github.com/pg-sage/sidecar/internal/schema"
+	"github.com/pg-sage/sidecar/internal/testdb"
 )
 
 // A logical slot created on a real server and left idle raises nothing
@@ -16,8 +18,18 @@ import (
 // with no executable SQL (PG 14 uses the in-memory clock, PG 17+ the
 // server's inactive_since).
 func TestInactiveSlotRule_RealSlotWaitsForThreshold(t *testing.T) {
-	pool := phase2Pool(t)
-	ctx := context.Background()
+	// An extended slot must alert immediately. Concurrent WAL generation
+	// can legitimately cross that independent threshold during setup.
+	ctx := t.Context()
+	dsn := testdb.Exclusive(t, "measure idle time without other packages generating WAL")
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if err := schema.Bootstrap(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
 	var version int
 	var walLevel string
 	if err := pool.QueryRow(ctx, `SELECT current_setting('server_version_num')::int,

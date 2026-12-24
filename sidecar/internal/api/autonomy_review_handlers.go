@@ -82,7 +82,7 @@ func outcomeWithReview(w http.ResponseWriter, r *http.Request, ledger *earned.Se
 	mapped := map[string]string{string(sre.OutcomeConfirmed): earned.VerdictAccepted,
 		string(sre.OutcomeRefuted): earned.VerdictRejected}[verdict]
 	if mapped == "" {
-		sreErrorCode(w, "verdict must be confirmed or refuted", "invalid_request",
+		denyCode(w, "verdict must be confirmed or refuted", "invalid_request",
 			http.StatusBadRequest)
 		return
 	}
@@ -100,9 +100,9 @@ func outcomeWithReview(w http.ResponseWriter, r *http.Request, ledger *earned.Se
 func reviewError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, packetreview.ErrNotFinished):
-		sreErrorCode(w, err.Error(), "not_concluded", http.StatusConflict)
+		denyCode(w, err.Error(), "not_concluded", http.StatusConflict)
 	case errors.Is(err, packetreview.ErrUnavailable):
-		sreErrorCode(w, "investigations unavailable for this database", "not_found",
+		denyCode(w, "investigations unavailable for this database", "not_found",
 			http.StatusNotFound)
 	case errors.Is(err, earned.ErrInvalidRequest), errors.Is(err, earned.ErrUnavailable):
 		autonomyError(w, r, err)

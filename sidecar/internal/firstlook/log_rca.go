@@ -124,6 +124,9 @@ func managedLogSteps(provider string) (steps []string, detail string, ok bool) {
 	case "cloud-sql", "alloydb":
 		return []string{"PostgreSQL logs go to Cloud Logging; pg_sage does not read " +
 			"Cloud Logging, so log-based RCA is unavailable here."}, noFiles, true
+	case "horizondb":
+		return []string{"Review HorizonDB logs in Azure. " +
+			"pg_sage cannot ingest them for log-based RCA."}, noFiles, true
 	case "azure", "azure-cosmos":
 		return []string{"PostgreSQL logs go to Azure Monitor (diagnostic settings); " +
 			"pg_sage does not read Azure Monitor, so log-based RCA is unavailable " +

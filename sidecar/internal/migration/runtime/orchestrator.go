@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/pg-sage/sidecar/internal/executor"
 	planpkg "github.com/pg-sage/sidecar/internal/migration/plan"
 	rehearsalpkg "github.com/pg-sage/sidecar/internal/migration/rehearsal"
 	"github.com/pg-sage/sidecar/internal/policy"
@@ -82,6 +83,8 @@ type Gate interface {
 	Authorize(context.Context, policy.ActionRequest) policy.Decision
 }
 
+type authorizedExpand struct{}
+
 type Applier interface {
 	Apply(context.Context, planpkg.Step) error
 }
@@ -154,7 +157,15 @@ func (o *Orchestrator) applyExpand(
 			result.Verdict, result.Reason = VerdictParked, string(decision.Reason)
 			return o.recordResult(ctx, request, result, &rehearsal, 0)
 		}
-		if err := o.applier.Apply(ctx, step); err != nil {
+		auth := executor.MigrationStep{DecisionID: decision.DecisionID, Evidence: decision.EvidenceID,
+			SourceHash: migrationHash(request.SQL), DatabaseID: request.DatabaseID}
+		actx := context.WithValue(ctx, authorizedExpand{}, auth)
+		if err := o.applier.Apply(actx, step); err != nil {
+			if status := executor.AmbiguousStatus(err); status != "" {
+				result.Verdict, result.Reason = VerdictParked, status
+				_, writeErr := o.recordResult(ctx, request, result, &rehearsal, 0)
+				return result, errors.Join(err, writeErr)
+			}
 			return o.fail(ctx, request, err)
 		}
 	}
@@ -236,6 +247,10 @@ func (o *Orchestrator) recordResult(
 	}
 	err := o.recorder.Record(ctx, record)
 	if err != nil {
+		if result.Verdict == VerdictExpanded {
+			result.Verdict, result.Reason = VerdictParked, "inspect applied steps, continuation missing"
+			err = errors.Join(executor.ErrExecutedButUnrecorded, err)
+		}
 		return result, fmt.Errorf("record migration runtime: %w", err)
 	}
 	return result, nil

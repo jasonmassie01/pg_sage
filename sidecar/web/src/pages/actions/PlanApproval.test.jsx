@@ -82,7 +82,9 @@ describe('PlanApproval', () => {
       coverage: coverageFor(steps, { 1: { needs_own_approval: true, reason: 'x' } }) })
     const { box } = mount(detail)
     expect(within(box).queryByLabelText('Approve up to stage')).toBeNull()
-    expect(within(box).getByRole('button', { name: 'Approve all 2 stages' })).toBeEnabled()
+    expect(within(box).getByRole('button', { name: 'Approve eligible stages' })).toBeEnabled()
+    expect(box).toHaveTextContent('Plan approval covers stage 2')
+    expect(box).not.toHaveTextContent(/Approve all 2 stages/)
   })
 
   it('shows no approve buttons for a plan with zero stages', () => {
@@ -176,4 +178,180 @@ describe('PlanApproval action bar', () => {
     expect(within(box).queryByTestId('plan-approval-actions')).toBeNull()
     expect(box.querySelector('.approval-action-bar')).toBeNull()
   })
+})
+
+it('posts only the eligible list when approval has a gap', async () => {
+  const steps = [1, 2, 3].map(n => planStep(n * 10, n, `i${n}`))
+  const detail = proposedPlan({ steps,
+    coverage: coverageFor(steps, { 2: { needs_own_approval: true, reason: 'separate' } }) })
+  const fetch = stubFetch(jsonResponse(approved))
+  const { box, onDecided } = mount(detail)
+  expect(box).toHaveTextContent('Plan approval covers stages 1, 3')
+  expect(box).toHaveTextContent('Stage 2 always needs its own approval')
+  const button = within(box).getByRole('button', { name: 'Approve eligible stages' })
+  expect(button).toHaveAccessibleDescription(/covers stages 1, 3/)
+  expect(fetch).not.toHaveBeenCalled()
+  fireEvent.click(button)
+  await waitFor(() => expect(onDecided).toHaveBeenCalledTimes(1))
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+    plan_hash: PLAN_HASH, mode: 'step', action_ordinals: [1, 3],
+  })
+})
+
+it('does not call plan approval a stage approval when all actions require their own', () => {
+  const steps = [planStep(1, 1, 'i')]
+  const detail = proposedPlan({ steps,
+    coverage: coverageFor(steps, { 1: { needs_own_approval: true, reason: 'irreversible' } }) })
+  const { box } = mount(detail)
+  const button = within(box).getByRole('button', { name: 'Approve plan only' })
+  expect(button).toHaveAccessibleDescription(/does not authorize any database action/i)
+  expect(box).not.toHaveTextContent('Approve the stage')
+  expect(box).toHaveTextContent('Stage 1 always needs its own approval')
+})
+
+it('names manual work independently and limits approval to automated stages', () => {
+  const steps = [planStep(1, 1, 'i'), planStep(2, 2, 'op', { kind: 'operator' }),
+    planStep(3, 3, 'check', { kind: 'check' })]
+  const { box } = mount(proposedPlan({ steps }))
+  expect(box).not.toHaveTextContent('Approve all 3 stages')
+  const button = within(box).getByRole('button', { name: 'Approve eligible stages' })
+  expect(button).toHaveAccessibleDescription(/covers stage 1.*operator.*stage 2/i)
+  expect(box).toHaveTextContent(/checks can proceed/i)
+})
+
+it('never sends an expanding grant for a plan-only decision', async () => {
+  const steps = [planStep(100, 1, 'held')]
+  const detail = proposedPlan({ steps,
+    coverage: coverageFor(steps, { 1: { needs_own_approval: true, reason: 'no model grant' } }) })
+  const fetch = stubFetch(jsonResponse(approved))
+  const { box, onDecided } = mount(detail)
+  const approve = within(box).getByRole('button', { name: 'Approve plan only' })
+  expect(within(box).getAllByRole('button')).toHaveLength(1)
+  fireEvent.click(approve)
+  await waitFor(() => expect(onDecided).toHaveBeenCalledTimes(1))
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ plan_hash: PLAN_HASH, mode: 'step' })
+})
+
+it('shows one real action, operator work and a distinct hold without duplicate choices', async () => {
+  const steps = [planStep(101, 1, 'x', { action_type: 'analyze_table' }),
+    planStep(102, 2, 'op', { kind: 'operator' }),
+    planStep(103, 3, 'high', { action_type: 'alter_table' })]
+  const detail = proposedPlan({ steps,
+    coverage: coverageFor(steps, { 3: { needs_own_approval: true, reason: 'forward fix' } }) })
+  const fetch = stubFetch(jsonResponse(approved))
+  const { box, onDecided } = mount(detail)
+  expect(box).toHaveTextContent('Stage 1 · Update query-planning statistics')
+  expect(within(box).queryByLabelText('Approve up to stage')).toBeNull()
+  const button = within(box).getByRole('button', { name: 'Approve eligible stages' })
+  expect(button).toHaveAccessibleDescription(/covers stage 1.*operator.*stage 2/i)
+  fireEvent.click(button)
+  await waitFor(() => expect(onDecided).toHaveBeenCalledTimes(1))
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+    plan_hash: PLAN_HASH, mode: 'up_to', up_to: 1,
+  })
+})
+
+it('offers shorter distinct action prefixes and skips intervening checks', async () => {
+  const steps = [planStep(1, 1, 'first'), planStep(2, 2, 'check', { kind: 'check' }),
+    planStep(3, 3, 'op', { kind: 'operator' }), planStep(4, 4, 'fourth'),
+    planStep(5, 5, 'last')]
+  const detail = proposedPlan({ steps,
+    coverage: coverageFor(steps, { 5: { needs_own_approval: true } }) })
+  const fetch = stubFetch(jsonResponse(approved))
+  const { box, onDecided } = mount(detail)
+  const select = within(box).getByLabelText('Approve up to stage')
+  expect([...select.options].map(o => o.value)).toEqual(['1'])
+  fireEvent.click(within(box).getByRole('button', { name: 'Approve eligible stages' }))
+  await waitFor(() => expect(onDecided).toHaveBeenCalledTimes(1))
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+    plan_hash: PLAN_HASH, mode: 'up_to', up_to: 4,
+  })
+})
+
+it('records a single action after an earlier hold without authorizing that hold', async () => {
+  const steps = [planStep(1, 1, 'first'), planStep(2, 2, 'second')]
+  const detail = proposedPlan({ steps,
+    coverage: coverageFor(steps, { 1: { needs_own_approval: true } }) })
+  const fetch = stubFetch(jsonResponse(approved))
+  const { box, onDecided } = mount(detail)
+  fireEvent.click(within(box).getByRole('button', { name: 'Approve eligible stages' }))
+  await waitFor(() => expect(onDecided).toHaveBeenCalledTimes(1))
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+    plan_hash: PLAN_HASH, mode: 'step', action_ordinals: [2],
+  })
+})
+
+function prior(ordinal, patch = {}) {
+  return { ordinal, step_id: 69 + ordinal, plan_id: 7, plan_hash: PLAN_HASH,
+    approver_user_id: 29, via: 'cli', ...patch }
+}
+
+it('names independent approvals before release and sends exactly the visible set', async () => {
+  const detail = proposedPlan({ step_approvals: [
+    prior(3), prior(2, { voided_at: '2026-10-10T10:00:00Z' }),
+    prior(2, { plan_hash: 'superseded' }), prior(1),
+  ] })
+  const fetch = stubFetch(jsonResponse(approved))
+  const { box, onDecided } = mount(detail)
+  const alert = within(box).getByRole('note')
+  expect(alert).toHaveTextContent(/stages 1, 3.*already.*approved/i)
+  expect(alert).toHaveTextContent(/can proceed.*even.*step by step/i)
+  expect(alert).not.toHaveTextContent(/stage 2/)
+  const button = within(box).getByRole('button', { name: 'Approve step by step' })
+  expect(button).toHaveAccessibleDescription(/already.*approved/i)
+  fireEvent.click(button)
+  await waitFor(() => expect(onDecided).toHaveBeenCalledTimes(1))
+  const init = fetch.mock.calls[0][1]
+  expect(init.headers['X-Pg-Sage-Reviewed-Steps']).toBe('1,3')
+  expect(JSON.parse(init.body)).toEqual({ plan_hash: PLAN_HASH, mode: 'step' })
+})
+
+it.each(['approvals_changed', 'not_pending', 'invalid_action_ordinals'])(
+  'reloads an out-of-date decision without claiming a prior approval was voided (%s)', async code => {
+    const fetch = stubFetch(jsonResponse({ code, error: 'Review the updated approvals.' }, 409))
+    const { box, onChanged, onDecided } = mount()
+    fireEvent.click(within(box).getByRole('button', { name: 'Approve all 3 stages' }))
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1))
+    expect(onDecided).not.toHaveBeenCalled()
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(fetch.mock.calls[0][1].headers['X-Pg-Sage-Reviewed-Steps']).toBe('none')
+    expect(within(box).getByRole('alert')).toHaveTextContent(/review.*approval/i)
+    expect(box).not.toHaveTextContent('approval voided')
+  })
+
+it('puts the exact destination next to the plan decision after a long scroll', () => {
+  const { box } = mount(proposedPlan({ database: 'Blue #2',
+    plan: { id: '9223372036854775400' } }))
+  expect(box).toHaveTextContent('Blue #2 · Plan #9223372036854775400')
+})
+
+it('shows already approved work even when everything else needs an independent decision', () => {
+  const steps = [planStep(70, 1, 'held')]
+  const detail = proposedPlan({ steps, step_approvals: [prior(1)],
+    coverage: coverageFor(steps, { 1: { needs_own_approval: true, reason: 'restart' } }) })
+  const { box } = mount(detail)
+  expect(box).toHaveTextContent(/stage 1.*already.*approved/i)
+  expect(box).not.toHaveTextContent('Stage 1 always needs its own approval')
+  expect(box).not.toHaveTextContent('Plan approval does not authorize any database action')
+  expect(within(box).getByRole('button', { name: 'Approve plan only' }))
+    .toHaveAccessibleDescription(/can proceed/i)
+})
+
+const unreadable = [false, [null], [prior(0)], [prior(4)], [prior(1), prior(1)], [prior('1')]]
+it.each(unreadable.map(value => [value]))(
+  'withholds approval if the independent decision list cannot be read (%j)', step_approvals => {
+    const { box } = mount(proposedPlan({ step_approvals }))
+    expect(within(box).getByRole('alert')).toHaveTextContent(/approval.*refresh/i)
+    expect(within(box).queryByRole('button')).toBeNull()
+  })
+
+it('keeps the covered statement and available reversal beside a mixed decision', () => {
+  const steps = [planStep(1, 1, 'idx_mixed'), planStep(2, 2, 'hold')]
+  const { box } = mount(proposedPlan({ steps,
+    coverage: coverageFor(steps, { 2: { needs_own_approval: true } }) }))
+  expect(box).toHaveTextContent('CREATE INDEX CONCURRENTLY idx_mixed ON public.orders')
+  expect(box).toHaveTextContent('DROP INDEX CONCURRENTLY public.idx_mixed')
+  expect(box).not.toHaveTextContent('CREATE INDEX CONCURRENTLY hold')
+  expect(box).not.toHaveTextContent(/guaranteed to (stop|undo)/i)
 })

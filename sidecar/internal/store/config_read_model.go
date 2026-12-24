@@ -16,6 +16,8 @@ const SourceFileDefault = "file/default"
 // indicators.
 func configToMap(cfg *config.Config) map[string]any {
 	m := make(map[string]any, 70)
+	addField(m, "api.public_url", cfg.API.PublicURL, SourceFileDefault)
+	addField(m, "briefing.schedule", cfg.Briefing.Schedule, SourceFileDefault)
 	addField(m, "collector.interval_seconds",
 		cfg.Collector.IntervalSeconds, SourceFileDefault)
 	addField(m, "collector.batch_size",
@@ -141,6 +143,7 @@ func addLLMFields(m map[string]any, l *config.LLMConfig) {
 		l.TokenBudgetDaily, SourceFileDefault)
 	addField(m, "llm.fleet_token_budget_daily",
 		l.FleetTokenBudgetDaily, SourceFileDefault)
+	addField(m, "llm.daily_tokens", l.DailyTokens, SourceFileDefault)
 	addField(m, "llm.global_token_budget_daily",
 		l.GlobalTokenBudgetDaily, SourceFileDefault)
 	addField(m, "llm.context_budget_tokens",
@@ -276,7 +279,6 @@ func addMigrationFields(
 
 func addAgentNativeFields(m map[string]any, cfg *config.Config) {
 	addField(m, "policy.profile", cfg.Policy.Profile, SourceFileDefault)
-	addField(m, "value.toil_model_version", cfg.Value.ToilModelVersion, SourceFileDefault)
 	addField(m, "verify.window_minutes", cfg.Verify.WindowMinutes, SourceFileDefault)
 	addField(m, "verify.window_max_minutes", cfg.Verify.WindowMaxMinutes, SourceFileDefault)
 	addField(m, "verify.min_gain_pct", cfg.Verify.MinGainPct, SourceFileDefault)

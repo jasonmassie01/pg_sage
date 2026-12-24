@@ -9,7 +9,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/pg-sage/sidecar/internal/ledger"
-	"github.com/pg-sage/sidecar/internal/policy"
 	"github.com/pg-sage/sidecar/internal/schemaguard"
 )
 
@@ -30,7 +29,7 @@ func (*recordingLedgerRepository) FindAuditViolations(
 	return nil, nil
 }
 
-func TestPostgresSchemaGuardDetectsRoutesAndRecordsFKIndex(t *testing.T) {
+func TestPostgresSchemaGuardRecordsFKAdvice(t *testing.T) {
 	pool := requireAutonomyDB(t)
 	ctx := context.Background()
 	const parent = "autonomy_schema_parent"
@@ -45,10 +44,10 @@ func TestPostgresSchemaGuardDetectsRoutesAndRecordsFKIndex(t *testing.T) {
 		_, _ = pool.Exec(context.Background(),
 			"DROP TABLE IF EXISTS "+child+", "+parent+" CASCADE")
 	})
-	router := &recordingRouter{}
+
 	repository := &recordingLedgerRepository{}
 	guard, err := NewPostgresSchemaGuard(
-		pool, "testdb", router, ledger.NewService(repository), allowRetention,
+		pool, ledger.NewService(repository), allowRetention,
 		SchemaGuardOptions{},
 	)
 	if err != nil {
@@ -58,11 +57,8 @@ func TestPostgresSchemaGuardDetectsRoutesAndRecordsFKIndex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
-	if result.Routed == 0 || result.Recorded == 0 {
+	if result.Routed != 0 || result.Recorded == 0 {
 		t.Fatalf("schema result = %#v", result)
-	}
-	if len(router.routed()) == 0 {
-		t.Fatal("FK index was not routed through the standing-policy adapter")
 	}
 	if len(repository.inputs) == 0 || repository.inputs[0].Feature != "schema_guard" {
 		t.Fatalf("schema decisions = %#v", repository.inputs)
@@ -141,22 +137,17 @@ func containsInvariant(items []schemaguard.Invariant, target schemaguard.Invaria
 	return false
 }
 
-func TestSchemaRemediationRouterBuildsTypedFKProposal(t *testing.T) {
-	router := &recordingRouter{}
-	adapter := schemaRemediationRouter{database: "orders", router: router}
+func TestSchemaRemediationRouterRefusesUntypedProposals(t *testing.T) {
+
+	adapter := schemaRemediationRouter{}
 	err := adapter.Route(context.Background(), schemaguard.Remediation{
 		Invariant: schemaguard.Invariant{
 			Schema: "public", Table: "orders",
 			ProposedSQL: "CREATE INDEX CONCURRENTLY idx ON public.orders(customer_id)",
 		},
 	})
-	if err != nil {
-		t.Fatalf("Route: %v", err)
-	}
-	got := router.routed()
-	if len(got) != 1 || got[0].Feature != string(policy.ChangeFKIndex) ||
-		got[0].Database != "orders" {
-		t.Fatalf("typed FK proposal = %#v", got)
+	if err == nil {
+		t.Fatal("untyped FK proposal reached generic DDL")
 	}
 	if err := adapter.Route(context.Background(), schemaguard.Remediation{}); err == nil {
 		t.Fatal("empty schema remediation was routed")
@@ -165,7 +156,7 @@ func TestSchemaRemediationRouterBuildsTypedFKProposal(t *testing.T) {
 
 func TestPostgresSchemaGuardRejectsIncompleteDependencies(t *testing.T) {
 	if _, err := NewPostgresSchemaGuard(
-		nil, "orders", nil, nil, nil, SchemaGuardOptions{},
+		nil, nil, nil, SchemaGuardOptions{},
 	); err == nil {
 		t.Fatal("incomplete schema guard dependencies were accepted")
 	}

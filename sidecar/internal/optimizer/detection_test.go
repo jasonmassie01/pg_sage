@@ -15,7 +15,7 @@ func TestDetectPartialCandidates_HighFrequencyFilter(t *testing.T) {
 		{QueryID: 5, Text: "SELECT * FROM t WHERE name = 'bob'"},
 	}
 	colStats := []ColStat{
-		{Column: "status", MostCommonFreqs: []float64{0.05}},
+		{Column: "status", MostCommonVals: []string{"active"}, MostCommonFreqs: []float64{0.05}},
 	}
 	got := DetectPartialCandidates(queries, colStats)
 	if len(got) != 1 {
@@ -44,7 +44,7 @@ func TestDetectPartialCandidates_LowFrequencyFilter(t *testing.T) {
 		{QueryID: 5, Text: "SELECT * FROM t WHERE id = '1'"},
 	}
 	colStats := []ColStat{
-		{Column: "status", MostCommonFreqs: []float64{0.05}},
+		{Column: "status", MostCommonVals: []string{"active"}, MostCommonFreqs: []float64{0.05}},
 	}
 	got := DetectPartialCandidates(queries, colStats)
 	if len(got) != 0 {
@@ -61,7 +61,7 @@ func TestDetectPartialCandidates_LowSelectivityConfirmed(t *testing.T) {
 		{QueryID: 5, Text: "SELECT * FROM t WHERE status = 'active'"},
 	}
 	colStats := []ColStat{
-		{Column: "status", MostCommonFreqs: []float64{0.05}},
+		{Column: "status", MostCommonVals: []string{"active"}, MostCommonFreqs: []float64{0.05}},
 	}
 	got := DetectPartialCandidates(queries, colStats)
 	if len(got) != 1 {
@@ -144,5 +144,15 @@ func TestDetectJoinPairs_NoJoins(t *testing.T) {
 	got := DetectJoinPairs(queries)
 	if len(got) != 0 {
 		t.Fatalf("expected 0 pairs for no-join query, got %d", len(got))
+	}
+}
+
+func TestPartialSelectivityNeedsTheSameValue(t *testing.T) {
+	q := []QueryInfo{{Text: "SELECT * FROM t WHERE status = 'active'"}}
+	for _, values := range [][]string{nil, {"closed"}, {"closed", "active"}} {
+		cols := []ColStat{{Column: "status", MostCommonVals: values, MostCommonFreqs: []float64{.05}}}
+		if got := DetectPartialCandidates(q, cols); len(got) != 0 {
+			t.Errorf("borrowed selectivity from another value in %v: %+v", values, got)
+		}
 	}
 }

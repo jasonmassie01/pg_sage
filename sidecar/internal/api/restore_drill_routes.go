@@ -45,6 +45,7 @@ const (
 type drillReads struct {
 	cfg     *config.Config
 	results func(database string) *pgxpool.Pool
+	start   RestoreTest
 	now     func() time.Time
 }
 
@@ -53,7 +54,12 @@ type drillReads struct {
 // fleet-mode "managed/{id}" routes on the API mux.
 func registerRestoreDrillRoutes(mux *http.ServeMux, mgr *fleet.DatabaseManager,
 	reads drillReads) {
+	route(mux, "POST /api/v1/databases/{db}/restore-tests", gateAdmin,
+		restoreTestHandler(mgr, reads))
 	route(mux, "GET "+restoreDrillsPath, gateViewer, restoreDrillsHandler(mgr, reads))
+	route(mux, "GET "+backupPath, gateViewer, backupHandler(mgr, reads))
+	route(mux, "PUT "+backupPath, gateAdmin, backupHandler(mgr, reads))
+	route(mux, "PUT "+diskSizePath, gateAdmin, backupHandler(mgr, reads))
 }
 
 func registerFleetRecoverabilityRoute(mux *http.ServeMux, mgr *fleet.DatabaseManager,
@@ -178,7 +184,7 @@ func parseDrillLimit(w http.ResponseWriter, r *http.Request) (int, bool) {
 		err = drill.ValidHistoryLimit(n)
 	}
 	if err != nil {
-		jsonError(w, drill.ValidHistoryLimit(0).Error(), http.StatusBadRequest)
+		deny(w, drill.ValidHistoryLimit(0).Error(), http.StatusBadRequest)
 		return 0, false
 	}
 	return n, true
@@ -200,7 +206,7 @@ func restoreDrillsHandler(mgr *fleet.DatabaseManager, reads drillReads) http.Han
 		if err != nil {
 			slog.Error("restore drill history read failed", "database", inst.Name,
 				"error", err)
-			jsonError(w, "the restore drills of "+inst.Name+" could not be read",
+			deny(w, "the restore drills of "+inst.Name+" could not be read",
 				http.StatusInternalServerError)
 			return
 		}

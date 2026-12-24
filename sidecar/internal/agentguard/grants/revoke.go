@@ -54,7 +54,8 @@ func (m *Manager) Revoke(ctx context.Context, req RevokeRequest) (RevokeResult, 
 	if err != nil {
 		return RevokeResult{}, err
 	}
-	run := &revokeRun{req: req, broker: agentguard.BrokerRoleName(g.PrincipalID)}
+	run := &revokeRun{req: req, principal: g.PrincipalID,
+		broker: agentguard.BrokerRoleName(g.PrincipalID)}
 	actionID, err := req.Target.Executor.Apply(ctx, executor.ActionIntent{Request: gateReq,
 		Authorize: authorizer(req.Target.Executor, gateReq), SlotHeld: true,
 		Execute: run.execute})
@@ -68,6 +69,7 @@ func (m *Manager) Revoke(ctx context.Context, req RevokeRequest) (RevokeResult, 
 // revokeRun is one guard_revoke moving through Apply.
 type revokeRun struct {
 	req        RevokeRequest
+	principal  string
 	broker     string
 	statements []string
 	schemaRows []int64
@@ -75,12 +77,17 @@ type revokeRun struct {
 }
 
 func (r *revokeRun) execute(ctx context.Context,
-	decision executor.ActionPolicyDecision) (int64, error) {
+	decision executor.ActionPolicyDecision) (id int64, result error) {
+	var attempt executor.AgentAttempt
+	defer attempt.Finish(ctx, &id, &result)
 	release, err := holdFence(ctx, r.req.Fence)
 	if err != nil {
 		return 0, err
 	}
 	defer release()
+	if err := SettleStaleRevokes(ctx, r.req.Target.Pool, r.principal); err != nil {
+		return 0, err
+	}
 	tx, err := r.req.Target.Pool.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("grants: beginning revoke transaction: %w", err)
@@ -88,6 +95,13 @@ func (r *revokeRun) execute(ctx context.Context,
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	g, err := r.lockRow(ctx, tx)
 	if err != nil {
+		return 0, err
+	}
+	op := executor.AgentOperation{Action: executor.ActionTypeGuardRevoke, PrincipalID: g.PrincipalID,
+		Roles: []string{r.broker}, Objects: []uint32{g.ObjectOID}, Arguments: map[string]any{
+			"grant": g.ID, "object": g.ObjectName, "columns": g.Columns, "role": r.broker,
+			"cause": r.req.Cause, "approved_by": r.req.ApprovedBy}}
+	if err := attempt.Start(ctx, r.req.Target.Pool, tx, decision.DecisionID, op); err != nil {
 		return 0, err
 	}
 	detail, err := r.revokeGrant(ctx, tx, g)
@@ -105,7 +119,7 @@ func (r *revokeRun) execute(ctx context.Context,
 	if err := r.markRevoked(ctx, tx, g, detail, actionID); err != nil {
 		return 0, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := attempt.Commit(ctx, tx, actionID); err != nil {
 		return 0, fmt.Errorf("grants: committing revoke of %d: %w", g.ID, err)
 	}
 	executor.RecordPoolOutcome(r.req.Target.Pool, executor.ActionTypeGuardRevoke, "success")

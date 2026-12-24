@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/pg-sage/sidecar/internal/extschema"
-	"github.com/pg-sage/sidecar/internal/sqlast"
 	"github.com/pg-sage/sidecar/internal/workload"
 )
 
@@ -37,7 +36,7 @@ type TopQueriesResult struct {
 // TopQuery is one statement with its totals and attribution tags.
 type TopQuery struct {
 	QueryID     QueryID           `json:"queryid"`
-	Query       string            `json:"query"`
+	Query       StatementText     `json:"query"`
 	Calls       int64             `json:"calls"`
 	TotalTimeMs float64           `json:"total_time_ms"`
 	MeanTimeMs  float64           `json:"mean_time_ms"`
@@ -199,7 +198,7 @@ func (t *Tools) present(s statement) (TopQuery, bool) {
 
 // Statement is one statement as present shows it.
 type Statement struct {
-	Query    string
+	Query    string `json:"-"` // The dashboard applies its own policy before display.
 	Tags     map[string]string
 	Excluded bool
 }
@@ -218,15 +217,15 @@ func (t *Tools) Statements(ctx context.Context, ids []int64) (map[int64]Statemen
 	out := make(map[int64]Statement, len(byID))
 	for id, s := range byID {
 		q, excluded := t.present(s)
-		out[id] = Statement{Query: q.Query, Tags: q.Tags, Excluded: excluded}
+		out[id] = Statement{Query: string(q.Query), Tags: q.Tags, Excluded: excluded}
 	}
 	return out, nil
 }
 
 func topQuery(s statement) TopQuery {
-	q := TopQuery{QueryID: QueryID(s.ID), Query: s.Text, Calls: s.Calls,
+	q := TopQuery{QueryID: QueryID(s.ID), Query: StatementText(s.Text), Calls: s.Calls,
 		TotalTimeMs: s.TotalTimeMs, MeanTimeMs: s.meanMs(), Rows: s.Rows}
-	if tags := sqlast.ParseSQLCommenter(s.Text); len(tags) > 0 {
+	if tags := statementTags(s.Text); len(tags) > 0 {
 		q.Tags = tags
 	}
 	return q

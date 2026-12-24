@@ -282,7 +282,7 @@ func TestPersistIncidents_Escalated(t *testing.T) {
 	cfg := integConfig()
 	eng := NewEngine(&cfg.RCA, noopLog)
 
-	snap := hotSnapshot()
+	snap := cacheWarning()
 
 	// Run enough hot Analyze cycles so OccurrenceCount >= EscalationCycles (5).
 	// First Analyze creates the incident (occurrence_count=1). Each

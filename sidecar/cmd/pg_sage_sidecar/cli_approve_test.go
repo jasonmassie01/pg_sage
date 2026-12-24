@@ -70,7 +70,7 @@ func TestCLIApprove_InteractiveConfirmationNeedsTheDatabaseName(t *testing.T) {
 	code, out, errOut := runCLIAt(t, url, "orders\n", "approve", "42", "--database", "orders")
 	posts := f.requests(http.MethodPost)
 	if code != planExitOK || len(posts) != 1 || !strings.Contains(out, "type the database") ||
-		posts[0].query != "database=orders" {
+		posts[0].query != "database=orders&wait=1" {
 		t.Fatalf("confirmed: exit %d, posts %+v, out %q, err %q", code, posts, out, errOut)
 	}
 }

@@ -23,24 +23,33 @@ var outcomeRecorders = map[string]bool{
 // outcomeSite is an exempt function: a read, a non-terminal write, or a
 // write inside a transaction that countedBy counts after the commit.
 type outcomeSite struct {
-	reason    string
-	countedBy string // function in the same directory that must count
+	reason          string
+	countedBy       string // function in the same directory that must count
+	rollingBackOnly bool
 }
 
 // outcomeSiteExemptions are keyed by directory (relative to internal) and
 // function name.
 var outcomeSiteExemptions = map[string]outcomeSite{
+	"executor.prepareRecovery":         {reason: "read: verify the source action and its inverse"},
+	"executor.resumeClaimedReplaces":   {reason: "read: find prior claims without an undo step"},
+	"executor.indexRecovery":           {reason: "read: capture the index action before rollback"},
+	"executor.lockRecovery":            {reason: "read: SELECT FOR SHARE pins the source outcome"},
 	"executor.exceedsOscillationLimit": {reason: "read: counts past outcomes"},
 	"executor.exceedsMaxRetries":       {reason: "read: counts past failures"},
 	"executor.readCustodianFailures":   {reason: "read: custodian backoff"},
 	"executor.loadDropRecord":          {reason: "read: the drop's row"},
 	"executor.loadRollbackSQL":         {reason: "read: rollback statement"},
-	"executor.claimRollback":           {reason: "non-terminal: sets rolling_back"},
+	"executor.claimRollback":           {reason: "non-terminal claim", rollingBackOnly: true},
+	"executor.claimOperatorRollback":   {reason: "reviewed claim", rollingBackOnly: true},
 	"executor.loadMonitorPlan":         {reason: "read: monitor state"},
 	"executor.recordStart":             {reason: "non-terminal: inserts pending"},
 	"executor.revertState":             {reason: "read: revert card state"},
 	"executor.finishRegressed":         {reason: "read: the rollback's outcome"},
 	"executor.CheckHysteresis":         {reason: "read: recent rollbacks"},
+	"executor.failedRemnantSQL":        {reason: "read: previous remnant cleanup failure"},
+	"executor.priorBuildSQL":           {reason: "read: previous completed index builds"},
+	"executor.keptElsewhereSQL":        {reason: "read: drops still being checked"},
 	"executor.resumeOrphanedMonitors":  {reason: "read: monitors to resume"},
 	"executor.parkedWithhold":          {reason: "read: withheld park"},
 	"executor.readLastFailure":         {reason: "read: the last-failure gauge"},
@@ -53,14 +62,19 @@ var outcomeSiteExemptions = map[string]outcomeSite{
 	"agentguard/upkeep.lastEnsureSQL": {reason: "read: the last role ensure"},
 	"executor.settleStuckRow": {reason: "commits inside a reconcile transaction",
 		countedBy: "reconcileStuckRollback"},
+	"executor.openRecoveryVerdict": {
+		reason: "non-terminal: the probe's reason on a row left rolling_back"},
 	"agentguard/grants.recordAction": {reason: "inside the contract's transaction",
 		countedBy: "execute"},
+	"agentguard/grants.settleStale": {reason: "inside the settling transaction",
+		countedBy: "SettleStaleRevokes"},
 }
 
 // outcomeWriteSite is one literal naming sage.action_log and outcome.
 type outcomeWriteSite struct {
-	key, pos string
-	counts   bool
+	key, pos    string
+	counts      bool
+	rollingBack bool
 }
 
 // scanOutcomeSites parses every non-test Go file under dir (relative to
@@ -118,7 +132,11 @@ func outcomeSitesIn(t *testing.T, name string, src []byte, pkg string) (
 			counting[key] = true
 		}
 		for _, lit := range outcomeLiterals(fd) {
-			sites = append(sites, outcomeWriteSite{key: key,
+			// Exempt just the claim, never an additional terminal write in this function.
+			sql := strings.Join(strings.Fields(strings.ToLower(lit.Value)), "")
+			claim := strings.Contains(sql, "updatesage.action_logsetoutcome='rolling_back',") &&
+				strings.Count(sql, "outcome=") == 1
+			sites = append(sites, outcomeWriteSite{key: key, rollingBack: claim,
 				pos: fs.Position(lit.Pos()).String(), counts: counts})
 		}
 	}
@@ -192,7 +210,7 @@ func uncountedOutcomeSites(sites []outcomeWriteSite, counting map[string]bool,
 		ex, listed := exempt[s.key]
 		switch {
 		case s.counts:
-		case !listed:
+		case !listed || (ex.rollingBackOnly && !s.rollingBack):
 			problems = append(problems, s.pos+": "+s.key+" writes an action_log outcome "+
 				"but does not call RecordOutcome; count it after the commit or list it")
 		case ex.countedBy != "":
@@ -269,5 +287,26 @@ func TestOutcomeSites_APackageLevelWriteFails(t *testing.T) {
 	problems := uncountedOutcomeSites(sites, counting, nil)
 	if len(problems) != 1 || !strings.Contains(problems[0], "executor.w ") {
 		t.Fatalf("problems = %v, want the package-level write", problems)
+	}
+}
+
+// The compare-and-set is silent only for the intermediate claim itself.
+// Adding an uncounted terminal write to the same function must still fail.
+func TestOutcomeSites_ClaimExemptionRejectsTerminalWrite(t *testing.T) {
+	for _, fn := range []string{"claimRollback", "claimOperatorRollback"} {
+		key := "executor." + fn
+		src := []byte(`package executor
+func ` + fn + `() {
+ _ = "UPDATE sage.action_log SET outcome = 'rolling_back', measured_at=now()"
+ _ = "UPDATE sage.action_log SET outcome = 'failed'"
+}
+`)
+		sites, counting := outcomeSitesIn(t, "dummy.go", src, "executor")
+		exempt := map[string]outcomeSite{key: outcomeSiteExemptions[key]}
+		problems := uncountedOutcomeSites(sites, counting, exempt)
+		if len(problems) != 1 || !strings.Contains(problems[0], "dummy.go:4:") ||
+			!strings.Contains(problems[0], key) {
+			t.Errorf("%s: problems %v, want only the uncounted terminal write", key, problems)
+		}
 	}
 }

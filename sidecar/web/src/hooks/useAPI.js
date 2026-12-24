@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef } from 'react'
 import { apiGet } from '../lib/api'
 import { resourceKey } from '../lib/resourceKey'
+import { connectionsHeld } from '../lib/connections'
 import { idlePoll, usePolling } from './usePolling'
 
 export { resourceKey }
@@ -17,15 +18,18 @@ export { resourceKey }
 //
 // Polling is bounded (dashboard-08): a poll that falls due while
 // document.hidden is skipped and the hook fetches once when the tab is
-// shown again; failures in a row back off (usePolling). refetch() always
-// fetches at once.
+// shown again; failures in a row back off (usePolling). refetch() fetches
+// at once; refetch({ since }) accepts a read that began after that time.
+// While connections are held for a stop (UI-08) any fetch waits.
 //
 // url may also be a function returning the url (or null), called when each
 // request starts and on render for the resource key (dashboard-07): a
 // windowed url is then computed at fetch time instead of moving, and
 // refetching, on a render. Pass a function whose identity changes only when
 // the resource or window length does.
-export function useAPI(url, interval = 30000) {
+// read is an optional stable client for endpoints with a deadline or
+// no-store requirement. Pass the abort signal through to fetch.
+export function useAPI(url, interval = 30000, read = apiGet) {
   const resolveURL = useCallback(() => (typeof url === 'function' ? url() : url), [url])
   const renderURL = resolveURL()
   const key = resourceKey(renderURL)
@@ -33,8 +37,9 @@ export function useAPI(url, interval = 30000) {
   const [inFlight, setInFlight] = useState(false)
   const abortRef = useRef(null)
   const poll = useRef(idlePoll())
+  const lastRead = useRef({ key: null, at: 0 })
 
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (options) => {
     const target = resolveURL()
     if (!target) {
       setState(EMPTY)
@@ -42,6 +47,13 @@ export function useAPI(url, interval = 30000) {
       return
     }
     const requestKey = resourceKey(target)
+    if (connectionsHeld()) {
+      poll.current.paused = true
+      return
+    }
+    const last = lastRead.current
+    if (last.key === requestKey && last.at >= options?.since) return
+    lastRead.current = { key: requestKey, at: Date.now() }
     if (abortRef.current) abortRef.current.abort()
     const ctrl = new AbortController()
     abortRef.current = ctrl
@@ -49,11 +61,14 @@ export function useAPI(url, interval = 30000) {
     try {
       // 401s are turned into sage:auth-expired by the global fetch
       // interceptor (lib/authExpiry.js).
-      const json = await apiGet(target, { signal: ctrl.signal })
+      const json = await read(target, { signal: ctrl.signal })
+      if (ctrl.signal.aborted) return
+      poll.current.retryAt = 0
       poll.current.failures = 0
       setState({ ...EMPTY, key: requestKey, data: json, updatedAt: Date.now() })
     } catch (err) {
-      if (err.name === 'AbortError') return
+      if (ctrl.signal.aborted || err.name === 'AbortError') return
+      poll.current.retryAt = err.retryAfterMs ? Date.now() + err.retryAfterMs : 0
       poll.current.failures += 1
       setState(prev => failedState(prev, requestKey, err))
     } finally {
@@ -64,13 +79,17 @@ export function useAPI(url, interval = 30000) {
     }
     // The next poll counts from this answer, with any backoff it earned.
     poll.current.schedule?.()
-  }, [resolveURL])
+  }, [resolveURL, read])
 
+  const visible = visibleState(state, key, renderURL, inFlight)
+  // A resource can need a shorter interval when an active operation starts.
+  // Only the current resource's visible data determines its polling cadence.
+  const delay = typeof interval === 'function' ? interval(visible.data) : interval
   usePolling(poll, fetchData, {
-    key, interval, active: interval > 0 && Boolean(renderURL), abortRef,
+    key, interval: delay, active: delay > 0 && Boolean(renderURL), abortRef,
   })
 
-  return { ...visibleState(state, key, renderURL, inFlight), refetch: fetchData }
+  return { ...visible, refetch: fetchData }
 }
 
 const EMPTY = {

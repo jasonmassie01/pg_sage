@@ -219,7 +219,7 @@ func floorRecommendation(tc TableContext, c floorCand) Recommendation {
 		strings.Join(quoted, ", "))
 	return Recommendation{Table: tc.Schema + "." + tc.Table, DDL: ddl, Severity: "info",
 		IndexType: "btree", Category: OptimizerCategory,
-		Rationale: fmt.Sprintf("Deterministic index floor (no tuning agent this cycle): "+
+		Rationale: fmt.Sprintf("Measured workload: "+
 			"statements making %d calls filter %s.%s on %s, and the table is read by "+
 			"sequential scans.", c.calls, tc.Schema, tc.Table, strings.Join(c.keys, ", "))}
 }

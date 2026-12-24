@@ -222,6 +222,7 @@
           "expires_at": "\u003ctime\u003e",
           "finding_id": 1,
           "id": 1,
+          "label": "Waiting for you",
           "lifecycle_detail": {
             "circuit_open": false,
             "expired": false,
@@ -249,8 +250,11 @@
           "proposed_at": "\u003ctime\u003e",
           "proposed_sql": "CREATE INDEX CONCURRENTLY golden_p ON public.orders (id)",
           "reason": "",
+          "result_state": "none",
+          "result_text": "Review this change before it can run.",
           "rollback_class": "reversible",
           "rollback_sql": "DROP INDEX CONCURRENTLY golden_p",
+          "run_state": "waiting",
           "script_output": {
             "filename": "1_ddl_action.sql",
             "format": "sql",
@@ -282,6 +286,7 @@
           "expires_at": "\u003ctime\u003e",
           "finding_id": 1,
           "id": 1,
+          "label": "Waiting for you",
           "lifecycle_detail": {
             "circuit_open": false,
             "expired": false,
@@ -309,8 +314,11 @@
           "proposed_at": "\u003ctime\u003e",
           "proposed_sql": "CREATE INDEX CONCURRENTLY golden_p ON public.orders (id)",
           "reason": "",
+          "result_state": "none",
+          "result_text": "Review this change before it can run.",
           "rollback_class": "reversible",
           "rollback_sql": "DROP INDEX CONCURRENTLY golden_p",
+          "run_state": "waiting",
           "script_output": {
             "filename": "1_ddl_action.sql",
             "format": "sql",

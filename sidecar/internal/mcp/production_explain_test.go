@@ -32,7 +32,7 @@ func (f *explainTools) ExplainQuery(_ context.Context, r agenttools.ExplainReque
 	defer f.mu.Unlock()
 	f.people++
 	f.req = r
-	return agenttools.ExplainResult{Query: r.Query, Analyzed: r.Analyze}, nil
+	return agenttools.ExplainResult{Query: agenttools.StatementText(r.Query), Analyzed: r.Analyze}, nil
 }
 
 func (f *explainTools) ExplainAsAgent(ctx context.Context, r agenttools.ExplainRequest,
@@ -45,7 +45,7 @@ func (f *explainTools) ExplainAsAgent(ctx context.Context, r agenttools.ExplainR
 	if err != nil {
 		return agenttools.ExplainResult{}, err
 	}
-	return agenttools.ExplainResult{Query: r.Query, PlanJSON: res.PlanJSON,
+	return agenttools.ExplainResult{Query: agenttools.StatementText(r.Query), PlanJSON: res.PlanJSON,
 		Verdict: res.Verdict, Status: res.Status}, nil
 }
 

@@ -12,8 +12,8 @@ import (
 	"github.com/pg-sage/sidecar/internal/fleet"
 )
 
-// Spec §6.5: governance needs mode: meta or a pinned
-// agents.control_database; otherwise it is posture-only.
+// AGT-09 defaults governance to the sign-in store. An unavailable
+// explicit pin must never fall back to another database.
 
 func lazyPool(t *testing.T, db string) *pgxpool.Pool {
 	t.Helper()
@@ -54,8 +54,8 @@ func TestGovernanceControlPool(t *testing.T) {
 		t.Fatal("a pinned name that is not connected: posture-only")
 	}
 	c.Agents.ControlDatabase = ""
-	if got := governanceControlPool(c, mgr, nil); got != nil {
-		t.Fatal("neither meta nor pinned: posture-only")
+	if got := governanceControlPool(c, mgr, nil); got != mgr.PoolForDatabase("all") {
+		t.Fatal("unconfigured governance must share the sign-in store")
 	}
 	if got := governanceControlPool(nil, nil, nil); got != nil {
 		t.Fatal("no config: posture-only")
@@ -82,7 +82,10 @@ func TestAgentEnvResolver(t *testing.T) {
 
 func TestAgentEnvironmentServiceWithoutControl(t *testing.T) {
 	mgr, _ := managerWith(t, "app")
-	svc := agentEnvironmentService(&config.Config{}, mgr, nil)
+	old := agentEnvSvc
+	t.Cleanup(func() { agentEnvSvc = old })
+	cfg := &config.Config{Agents: config.AgentsConfig{ControlDatabase: "unavailable"}}
+	svc := agentEnvironmentService(cfg, mgr, nil)
 	if svc == nil || agentEnvSvc != svc {
 		t.Fatal("the service is built and shared with the reconciler")
 	}
@@ -94,6 +97,26 @@ func TestAgentEnvironmentServiceWithoutControl(t *testing.T) {
 	if err != nil || v.Effective != envbind.EnvProd ||
 		len(v.Reasons) != 1 || v.Reasons[0] != envbind.ReasonNoControl {
 		t.Fatalf("posture-only view: %+v %v", v, err)
+	}
+}
+
+func TestAgentEnvironmentDefaultControlStillRequiresBinding(t *testing.T) {
+	old := agentEnvSvc
+	t.Cleanup(func() { agentEnvSvc = old })
+	mgr, pools := managerWith(t, "app")
+	cfg := &config.Config{Mode: "standalone"}
+	if controlPoolOf(cfg, mgr, nil) != pools["app"] {
+		t.Fatal("missing default sign-in store")
+	}
+	svc := agentEnvironmentService(cfg, mgr, nil)
+	_, _, err := svc.SetLabel(context.Background(), "app", envbind.EnvDev, "a@example.com")
+	if !errors.Is(err, envbind.ErrUnbound) {
+		t.Fatalf("unbound database label: %v", err)
+	}
+	v, err := svc.View(context.Background(), "app")
+	if err != nil || v.Effective != envbind.EnvProd || v.Verified ||
+		len(v.Reasons) != 1 || v.Reasons[0] != envbind.ReasonUnbound {
+		t.Fatalf("unbound view: %+v %v", v, err)
 	}
 }
 

@@ -21,7 +21,7 @@ import (
 // Agent governance (spec §6.5, §6.7): environment binding and column
 // classification wiring. Governance state lives in the control database:
 // the meta database in meta mode, else the monitored database pinned by
-// agents.control_database. Without either it is posture-only.
+// agents.control_database, else the primary sign-in store.
 
 const (
 	// agentEnvReconcileInterval matches agents.reconcile_interval_seconds'
@@ -59,8 +59,7 @@ func governanceControlPool(c *config.Config, mgr *fleet.DatabaseManager,
 		return nil
 	}
 	agentPostureOnce.Do(func() {
-		logInfo("agents", "agent governance runs posture checks only: set "+
-			"agents.control_database (or use mode: meta) to bind environments")
+		logInfo("agents", "Waiting for the sign-in database before starting agent controls.")
 	})
 	return nil
 }
@@ -74,8 +73,11 @@ func controlPoolOf(c *config.Config, mgr *fleet.DatabaseManager,
 	if meta != nil && meta.Pool != nil {
 		return meta.Pool
 	}
-	if c == nil || c.Agents.ControlDatabase == "" || mgr == nil {
+	if c == nil || mgr == nil {
 		return nil
+	}
+	if c.Agents.ControlDatabase == "" {
+		return mgr.PoolForDatabase("all")
 	}
 	if inst := mgr.GetInstance(c.Agents.ControlDatabase); inst != nil && inst.Pool != nil {
 		return inst.Pool

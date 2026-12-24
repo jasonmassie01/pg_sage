@@ -31,10 +31,6 @@ type ProposalRouter interface {
 	Route(context.Context, Proposal) error
 }
 
-type VerifiedIndexRouter interface {
-	RouteVerifiedIndex(context.Context, Proposal, string, []int64) error
-}
-
 type SelfAuditor interface {
 	SelfAudit(context.Context) (ledger.AuditResult, error)
 }

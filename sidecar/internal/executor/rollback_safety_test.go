@@ -352,24 +352,6 @@ func TestResumeOrphanedMonitorsFinishesInterruptedActions(t *testing.T) {
 	}
 }
 
-// alterDatabaseProbeSQL builds an ALTER DATABASE statement for the package
-// fixture database (an autonomous-eligible transactional statement) and
-// resets the setting after the test.
-func alterDatabaseProbeSQL(
-	t *testing.T, ctx context.Context, pool *pgxpool.Pool, clause string,
-) string {
-	t.Helper()
-	var database string
-	if err := pool.QueryRow(ctx, "SELECT current_database()").Scan(&database); err != nil {
-		t.Fatalf("current_database: %v", err)
-	}
-	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(),
-			"ALTER DATABASE "+database+" RESET work_mem")
-	})
-	return "ALTER DATABASE " + database + " " + clause
-}
-
 // publicStatements is the pg_stat_statements view the test database
 // installs in public; the statements became builders over the qualified
 // view in security-01c-q.

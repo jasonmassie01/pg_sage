@@ -38,6 +38,9 @@ func (rt *databaseRuntime) startMonitoring() {
 		rt.newAdvisor(), rt.newForecaster(), queryTuner,
 		logStructuredWrapper,
 	)
+	rt.analyzer.WithRoleMemory(func() int64 { return rt.hostMemory().TotalBytes }, rt.spec.ActionPool)
+	rt.analyzer.WithCycleInterval(rt.cfg.Analyzer.Interval())
+	rt.analyzer.WithMonitoring(configController.MonitorSource(rt.cfg, rt.spec.Config))
 	rt.attachAnalyzerInputs()
 	posture := rt.attachSupplementalDetectors()
 	rt.note("analyzer")
@@ -51,21 +54,12 @@ func (rt *databaseRuntime) startMonitoring() {
 	// Archiving is cluster-wide: the instance's owner reports it (market-07).
 	rt.analyzer.WithInstanceOwner(rt.instanceOwnerFunc())
 	rt.analyzer.WithPolicyVersion(rt.policyVersionReader())
-	if rt.llmOn {
+	if rt.generalLLM != nil {
 		rt.analyzer.WithPlanNarrator(
 			analyzer.NewLLMPlanNarrator(rt.generalLLM, logStructuredWrapper))
 	}
 	rt.startAnalyzer(posture)
-	if alerts := newInstanceAlertManager(rt.spec.Pool, rt.spec.Name); alerts != nil {
-		rt.start(func() { alerts.Run(rt.ctx) })
-		rt.note("alerting")
-	} else {
-		rt.startLegacyCutover()
-	}
-	rt.startSchemaLint()
-	rt.startMigrationAdvisor()
-	rt.startPGAuditCorrelation()
-	rt.startObservedPlans()
+	rt.startMonitorExtensions()
 }
 
 // startAnalyzer starts the Supabase Data API reader posture reads
@@ -126,16 +120,15 @@ func (rt *databaseRuntime) newCollector() *collector.Collector {
 	)
 	verifications := verify.NewPostgresStateStore(rt.spec.Pool, 1)
 	result.WithPinSource(collector.PinSourceFunc(verifications.OpenTargetIDs))
-	if !rt.advisorActive() && !rt.tuningActive() {
-		result.WithoutConfigSnapshots()
-	}
+	result.WithMonitoring(configController.MonitorSource(rt.cfg, rt.spec.Config))
+	result.WithModelReadiness(func() bool { return rt.modelReady() || rt.tuningActive() })
 	return result
 }
 
 // advisorActive reports whether this runtime builds the config advisor:
-// advisor.enabled and an LLM that was usable when the runtime started.
+// advisor.enabled and a usable model at the point of collection.
 func (rt *databaseRuntime) advisorActive() bool {
-	return cfg.Advisor.Enabled && rt.llmOn
+	return rt.cfg.Advisor.Enabled && rt.modelReady()
 }
 
 // startAutoExplain starts the plan collector when auto_explain is enabled.
@@ -173,19 +166,25 @@ func (rt *databaseRuntime) startAutoExplain() {
 // newAdvisor builds the config advisor. It targets the PostgreSQL database
 // name, not the instance name, when it rewrites settings for the provider.
 func (rt *databaseRuntime) newAdvisor() analyzer.ConfigAdvisor {
-	if !rt.advisorActive() {
+	source := configController.MonitorSource(rt.cfg, rt.spec.Config)
+	// Only live settings can turn an explicitly disabled advisor back on.
+	canEnable := rt.cfg.Advisor.Enabled || source != nil
+	if !rt.advisorActive() && !rt.allowLaterConnection(canEnable) {
 		return nil
 	}
 	result := advisor.New(
-		rt.spec.Pool, cfg, rt.collector, rt.llmManager, logStructuredWrapper,
+		rt.spec.Pool, rt.cfg, rt.collector, rt.llmManager, logStructuredWrapper,
 	)
+	result.WithMonitoring(source)
 	result.WithCloudEnv(rt.provider)
 	result.WithPGVersion(rt.pgVersion())
 	result.WithHostMemorySource(rt.hostMemory)
 	result.WithDatabaseName(rt.spec.Config.Database)
 	result.WithFacts(rt.facts)
 	result.WithInstanceOwner(rt.instanceOwnerFunc())
-	rt.note("advisor")
+	if rt.advisorActive() {
+		rt.note("advisor")
+	}
 	return result
 }
 
@@ -269,4 +268,17 @@ func tunerConfig(c *config.Config) tuner.TunerConfig {
 		AnalyzeTimeoutMs:          c.Tuner.AnalyzeTimeoutMs,
 		MaxConcurrentAnalyze:      c.Tuner.MaxConcurrentAnalyze,
 	}
+}
+
+func (rt *databaseRuntime) startMonitorExtensions() {
+	if alerts := newInstanceAlertManager(rt.spec.Pool, rt.spec.Name); alerts != nil {
+		rt.start(func() { alerts.Run(rt.ctx) })
+		rt.note("alerting")
+	} else {
+		rt.startLegacyCutover()
+	}
+	rt.startSchemaLint()
+	rt.startMigrationAdvisor()
+	rt.startPGAuditCorrelation()
+	rt.startObservedPlans()
 }

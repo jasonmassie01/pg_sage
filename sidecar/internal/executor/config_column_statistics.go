@@ -38,6 +38,7 @@ func (e *Executor) prepareColumnStatistics(
 
 // recordColumnStatistics is the change's before_state entry.
 func (c *configChange) recordColumnStatistics(change map[string]any) {
+	change["recovery_limit"] = "Target only. Planner statistics are not restored."
 	change["table"], change["column"] = c.colStats.Table, c.colStats.Column
 	change["requested"], change["prior"] = c.colStats.Target, statTargetText(c.priorStatTarget)
 }

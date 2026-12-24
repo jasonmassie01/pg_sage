@@ -44,14 +44,14 @@ func oauthAuthorizeRouter(
 			return
 		}
 		if provider == nil {
-			jsonError(w, "OAuth not configured", http.StatusNotFound)
+			deny(w, "OAuth not configured", http.StatusNotFound)
 			return
 		}
 		// The authorize route is public for login, so the link branch
 		// resolves the session itself, before saying anything about SSO.
 		user, err := sessionUser(r, pool)
 		if errors.Is(err, auth.ErrSessionInvalid) {
-			jsonError(w, "authentication required", http.StatusUnauthorized)
+			deny(w, "authentication required", http.StatusUnauthorized)
 			return
 		}
 		if err != nil {
@@ -60,7 +60,7 @@ func oauthAuthorizeRouter(
 		}
 		// The middleware gate does not see this public route (apiauth-03).
 		if user.MustChangePassword {
-			jsonError(w, passwordChangeRequiredCode, http.StatusForbidden)
+			deny(w, passwordChangeRequiredCode, http.StatusForbidden)
 			return
 		}
 		if ssoNotReady(w, provider) {
@@ -101,7 +101,7 @@ func oauthLinkGrantHandler(
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if provider == nil {
-			jsonError(w, "OAuth not configured", http.StatusNotFound)
+			deny(w, "OAuth not configured", http.StatusNotFound)
 			return
 		}
 		// Before redeeming: a single-use grant must not be spent on a
@@ -113,12 +113,12 @@ func oauthLinkGrantHandler(
 			Grant string `json:"grant"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			jsonError(w, "invalid request body", http.StatusBadRequest)
+			deny(w, "invalid request body", http.StatusBadRequest)
 			return
 		}
 		userID, err := auth.RedeemLinkGrant(r.Context(), pool, req.Grant)
 		if errors.Is(err, auth.ErrLinkGrantInvalid) {
-			jsonError(w, "invalid or expired link grant", http.StatusBadRequest)
+			deny(w, "invalid or expired link grant", http.StatusBadRequest)
 			return
 		}
 		if err != nil {
@@ -158,7 +158,7 @@ func ssoStatusHandler(
 	return func(w http.ResponseWriter, r *http.Request) {
 		user := UserFromContext(r.Context())
 		if user == nil {
-			jsonError(w, "authentication required", http.StatusUnauthorized)
+			deny(w, "authentication required", http.StatusUnauthorized)
 			return
 		}
 		st, err := auth.UserSSOStatus(r.Context(), pool, user.ID)
@@ -183,10 +183,10 @@ func unlinkUserSSOHandler(pool *pgxpool.Pool) http.HandlerFunc {
 		err := auth.UnlinkOAuthIdentity(r.Context(), pool, id)
 		switch {
 		case errors.Is(err, auth.ErrUserNotFound):
-			jsonError(w, "user not found", http.StatusNotFound)
+			deny(w, "user not found", http.StatusNotFound)
 			return
 		case errors.Is(err, auth.ErrOAuthNotLinked):
-			jsonError(w, "user has no linked SSO identity", http.StatusConflict)
+			deny(w, "user has no linked SSO identity", http.StatusConflict)
 			return
 		case err != nil:
 			internalError(w, r, "unlink sso", err)
@@ -208,10 +208,10 @@ func issueLinkGrantHandler(pool *pgxpool.Pool) http.HandlerFunc {
 		token, expires, err := auth.IssueLinkGrant(r.Context(), pool, id, actorID(r))
 		switch {
 		case errors.Is(err, auth.ErrUserNotFound):
-			jsonError(w, "user not found", http.StatusNotFound)
+			deny(w, "user not found", http.StatusNotFound)
 			return
 		case errors.Is(err, auth.ErrOAuthLinkConflict):
-			jsonError(w, "user is already linked to an SSO identity", http.StatusConflict)
+			deny(w, "user is already linked to an SSO identity", http.StatusConflict)
 			return
 		case err != nil:
 			internalError(w, r, "issue link grant", err)
@@ -229,7 +229,7 @@ func issueLinkGrantHandler(pool *pgxpool.Pool) http.HandlerFunc {
 func userPathID(w http.ResponseWriter, r *http.Request) (int, bool) {
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || id < 1 {
-		jsonError(w, "invalid user ID", http.StatusBadRequest)
+		deny(w, "invalid user ID", http.StatusBadRequest)
 		return 0, false
 	}
 	return id, true

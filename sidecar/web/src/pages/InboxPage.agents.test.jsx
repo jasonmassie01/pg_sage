@@ -31,9 +31,9 @@ function setItems(items) {
   })
 }
 
-async function renderInbox(user) {
+async function renderInbox(user, database = 'orders') {
   await act(async () => {
-    render(<InboxPage database="orders" user={user} />)
+    render(<InboxPage database={database} user={user} />)
   })
 }
 
@@ -51,9 +51,17 @@ describe('InboxPage agent requests', () => {
   it('passes the waiting change approvals to the agent-request list', async () => {
     setItems([item('change_approval', 91), item('fact', 7),
       { ...item('change_approval', 12), database: 'billing' }])
-    await renderInbox({ role: 'operator' })
+    await renderInbox({ role: 'operator' }, 'all')
     expect(screen.getByTestId('agent-requests-stub'))
       .toHaveTextContent('waiting:orders/91,billing/12')
+  })
+
+  it('filters agent requests outside the current database', async () => {
+    setItems([item('change_approval', 91),
+      { ...item('change_approval', 12), database: 'billing' }])
+    await renderInbox({ role: 'operator' })
+    expect(screen.getByTestId('agent-requests-stub')).toHaveTextContent(/^waiting:orders\/91$/)
+    expect(screen.getByTestId('inbox-page')).not.toHaveTextContent('billing')
   })
 
   it('shows no agent-request list when no change approval waits', async () => {
@@ -83,6 +91,6 @@ describe('InboxPage agent requests', () => {
       loading: false, error: null, refetch: vi.fn() }))
     await renderInbox({ role: 'operator' })
     expect(screen.getByRole('link', { name: 'Open Value' }))
-      .toHaveAttribute('href', '#/ledger?section=value')
+      .toHaveAttribute('href', '#/ledger?section=value&database=orders')
   })
 })

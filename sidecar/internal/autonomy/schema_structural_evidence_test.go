@@ -44,7 +44,7 @@ func (r *capturingRepository) FindAuditViolations(
 func plannedRecord(t *testing.T, invariant schemaguard.Invariant) schemaguard.DecisionRecord {
 	t.Helper()
 	policyConfig := schemaguard.DefaultPolicy()
-	policyConfig.AllowFKIndexApply, policyConfig.AllowRetentionApply = true, true
+	policyConfig.AllowRetentionApply = true
 	decision, err := schemaguard.Plan(context.Background(), schemaguard.Request{
 		Invariant: invariant, Policy: policyConfig})
 	if err != nil {
@@ -146,7 +146,7 @@ func TestSchemaDecisionReasonDefaultsOnlyForRoutedDispositions(t *testing.T) {
 		{"apply", schemaguard.Decision{Disposition: schemaguard.DispositionApply}, true},
 		{"dry run", schemaguard.Decision{Disposition: schemaguard.DispositionDryRun}, true},
 		{"recommend", schemaguard.Decision{Disposition: schemaguard.DispositionRecommend,
-			Route: schemaguard.RouteVerifyIndex}, false},
+			Route: schemaguard.RouteRecommendation}, false},
 		{"zero", schemaguard.Decision{}, false},
 	}
 	for _, test := range tests {
@@ -173,9 +173,7 @@ func TestSchemaRouterRefusesRecommendationRoutes(t *testing.T) {
 	for _, route := range []schemaguard.Route{schemaguard.RouteRecommendation,
 		schemaguard.Route("clone_rehearsal")} {
 		t.Run(string(route), func(t *testing.T) {
-			router := &recordingRouter{}
-			adapter := schemaRemediationRouter{database: "orders", router: router,
-				verifiedIndexes: router}
+			adapter := schemaRemediationRouter{}
 			err := adapter.Route(context.Background(), schemaguard.Remediation{
 				Invariant: schemaguard.Invariant{Kind: schemaguard.InvariantTypeTightening,
 					Schema: "app", Table: "orders", Subject: "order_number",
@@ -185,9 +183,6 @@ func TestSchemaRouterRefusesRecommendationRoutes(t *testing.T) {
 			})
 			if err == nil || !strings.Contains(err.Error(), string(route)) {
 				t.Fatalf("Route err = %v, want unsupported route %q", err, route)
-			}
-			if routed := router.routed(); len(routed) != 0 {
-				t.Fatalf("recommendation routed: %#v", routed)
 			}
 		})
 	}

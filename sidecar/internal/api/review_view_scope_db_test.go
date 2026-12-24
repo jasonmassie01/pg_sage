@@ -71,7 +71,7 @@ func TestReviewViewDB_ScopedViewerRecordsOnlyOnAGrantedDatabase(t *testing.T) {
 
 	hc, hb := postScoped(h, fmt.Sprintf(path, "search", search))
 	uc, ub := postScoped(h, fmt.Sprintf(path, "nosuch", search))
-	if hc != http.StatusNotFound || hc != uc || hb != ub {
+	if hc != http.StatusNotFound || hc != uc || readProblem(t, hb) != readProblem(t, ub) {
 		t.Fatalf("hidden search %d %s vs unknown %d %s, want identical 404s", hc, hb, uc, ub)
 	}
 	if n := countViews(t, mgr, "search"); n != 0 {

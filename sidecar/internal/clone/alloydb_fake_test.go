@@ -30,6 +30,8 @@ type alloyDBFake struct {
 	bodies    map[string]map[string]any
 	seq       int
 
+	sourceCluster   func(map[string]any)
+	sourcePrimary   func(map[string]any)
 	doneAfter       int
 	restoreNever    bool   // the restore operation never finishes
 	instanceNever   bool   // the instance operation never finishes
@@ -129,7 +131,7 @@ func (f *alloyDBFake) route(w http.ResponseWriter, r *http.Request, p []string,
 	case len(p) == 1 && p[0] == "clusters:restore" && r.Method == http.MethodPost:
 		f.restore(w, body)
 	case len(p) == 2 && p[0] == "clusters" && r.Method == http.MethodGet:
-		f.getCluster(w, p[1])
+		f.getCluster(w, p[1], q.Get("view"))
 	case len(p) == 2 && p[0] == "clusters" && r.Method == http.MethodDelete:
 		f.deleteCluster(w, p[1], q.Get("force"))
 	case len(p) == 3 && p[2] == "instances" && r.Method == http.MethodGet:
@@ -235,7 +237,7 @@ func (f *alloyDBFake) restore(w http.ResponseWriter, body map[string]any) {
 	writeSQLJSON(w, reply)
 }
 
-func (f *alloyDBFake) getCluster(w http.ResponseWriter, name string) {
+func (f *alloyDBFake) getCluster(w http.ResponseWriter, name, view string) {
 	f.calls = append(f.calls, "get cluster "+name)
 	switch {
 	case f.forbid["get"]:
@@ -250,7 +252,18 @@ func (f *alloyDBFake) getCluster(w http.ResponseWriter, name string) {
 		writeSQLError(w, http.StatusNotFound, "Resource not found")
 		return
 	}
-	writeSQLJSON(w, c.json())
+	out := c.json()
+	// The default AlloyDB v1 cluster view omits the recovery timestamp.
+	if view != "CLUSTER_VIEW_CONTINUOUS_BACKUP" {
+		out["continuousBackupInfo"] = map[string]any{}
+	} else if name != adbSource {
+		writeSQLError(w, http.StatusBadRequest, "unexpected backup lookup on a clone")
+		return
+	}
+	if name == adbSource && f.sourceCluster != nil {
+		f.sourceCluster(out)
+	}
+	writeSQLJSON(w, out)
 }
 
 func (c *fakeADBCluster) json() map[string]any {
@@ -277,7 +290,11 @@ func (f *alloyDBFake) listInstances(w http.ResponseWriter, cluster string) {
 	var list []map[string]any
 	for _, in := range f.instances {
 		if in.Cluster == cluster {
-			list = append(list, in.json())
+			out := in.json()
+			if cluster == adbSource && in.Type == "PRIMARY" && f.sourcePrimary != nil {
+				f.sourcePrimary(out)
+			}
+			list = append(list, out)
 		}
 	}
 	writeSQLJSON(w, map[string]any{"instances": list})

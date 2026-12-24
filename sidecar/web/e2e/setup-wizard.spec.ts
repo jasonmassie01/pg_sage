@@ -45,13 +45,35 @@ async function model(page: Page) {
   await page.getByTestId('setup-llm-test').click()
 }
 
-async function channel(page: Page) {
+async function fillChannel(page: Page) {
   await page.getByTestId('add-channel-name').fill('ops')
   await page.getByTestId('add-channel-webhook-url')
     .fill('https://hooks.slack.com/services/T/B/X')
+}
+
+async function channel(page: Page) {
+  await fillChannel(page)
   await page.getByTestId('add-channel-submit').click()
   await page.getByTestId('setup-channel-test').click()
 }
+
+test('a scoped notification test confirms delivery once before completing setup', async ({ page }) => {
+  state.scopedChannel = true
+  await page.goto('/#/')
+  await connect(page)
+  await page.getByTestId('setup-step-body').getByRole('button', { name: /skip/i }).click()
+  await fillChannel(page)
+  await page.getByRole('checkbox', { name: DB, exact: true }).check()
+  await expect(page.getByRole('checkbox', { name: 'All databases' })).not.toBeChecked()
+  await page.getByRole('button', { name: 'Send test and save' }).click()
+  await expect(stepNav(page, 'channel')).toHaveAttribute('data-status', 'done')
+  expect(state.channel).toBe(true)
+  const writes = state.writes.filter(w => w.path.startsWith('/api/v1/notifications/channels'))
+  expect(writes).toEqual([{
+    path: '/api/v1/notifications/channels', method: 'POST',
+    body: expect.objectContaining({ name: 'ops', databases: [DB], test_before_save: true }),
+  }])
+})
 
 test('zero databases: four steps, then the first look, and the checklist has Model done',
   async ({ page }) => {
@@ -118,4 +140,27 @@ test('two admins at step 4: the stale write is refused with 409 and nothing is r
       .toContainText('Another admin changed the configuration first')
     expect(state.setup.autonomy).toBeUndefined()
     await expect(stepNav(page, 'autonomy')).toHaveAttribute('data-status', 'todo')
+  })
+
+test('a failed model settings read supports keyboard retry without a save or probe',
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/#/')
+    let offline = true
+    await page.route(url => url.pathname === '/api/v1/config/global', route =>
+      offline ? route.fulfill({ status: 503, json: { error: 'offline' } }) : route.fallback())
+    await connect(page)
+    await expect(page.getByTestId('setup-llm-config-error')).toContainText(/model settings/i)
+    await expect(page.getByTestId('setup-llm-test')).toBeDisabled()
+    await expect(page.getByText(/LLM features.+on by default/i)).toHaveCount(0)
+    offline = false
+    await page.getByRole('button', { name: /retry.*settings/i }).press('Enter')
+    await expect(page.getByTestId('setup-llm-intro')).toContainText(/on by default/i)
+    expect(state.writes.filter(w => w.path === '/api/v1/config/global' ||
+      w.path === '/api/v1/llm/test')).toEqual([])
+    await model(page)
+    await expect(page.getByTestId('setup-llm-result')).toContainText(/answered/i)
+    const writes = state.writes.filter(w => w.path === '/api/v1/config/global')
+    expect(writes).toHaveLength(1)
+    expect(writes[0].body).toMatchObject({ expected_generation: 5 })
   })

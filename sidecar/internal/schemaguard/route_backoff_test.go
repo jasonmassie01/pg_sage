@@ -71,13 +71,32 @@ func (r *scriptRouter) total() int {
 	return total
 }
 
+// Only consented retention can be routed by the schema guard.
+func routeInvariant(schema, table string) Invariant {
+	i := retentionRequest().Invariant
+	i.Schema, i.Table = schema, table
+	return i
+}
+
+func routeContracts() *fakeContractSource {
+	return &fakeContractSource{contract: retentionRequest().Contract}
+}
+
+func routedFixture() *custodianFixture {
+	f := newCustodianFixture(routeInvariant("public", "orders"))
+	f.policy = testPolicy()
+	f.contract = retentionRequest().Contract
+	f.history.history.SuccessfulRetentionDryRuns = 1
+	return f
+}
+
 func newScriptCustodian(router *scriptRouter, tables ...string) (*Custodian, *fakeLedger) {
 	items := make([]Invariant, 0, len(tables))
 	for _, table := range tables {
-		items = append(items, fkInvariant("public", table, table+"_fk"))
+		items = append(items, routeInvariant("public", table))
 	}
-	ledger := &fakeLedger{}
-	return NewCustodian(&fakeDetector{items: items}, &targetContracts{}, ledger, router,
+	ledger := &fakeLedger{priorDryRun: true}
+	return NewCustodian(&fakeDetector{items: items}, routeContracts(), ledger, router,
 		ledger, testPolicy()), ledger
 }
 
@@ -251,14 +270,14 @@ func TestDisappearedInvariantForgetsItsPause(t *testing.T) {
 // family's partial outcome is not recorded, so no false change is written.
 func TestConnectionFailureSkipsAPartlyReachedFamily(t *testing.T) {
 	family := &Family{Key: "tenant", Members: []string{"tenant_a", "tenant_b"}}
-	first := fkInvariant("tenant_a", "orders", "orders_fk")
-	second := fkInvariant("tenant_b", "orders", "orders_fk")
+	first := routeInvariant("tenant_a", "orders")
+	second := routeInvariant("tenant_b", "orders")
 	first.Family, second.Family = family, family
 	router := &schemaFailRouter{fail: map[string]error{"tenant_a": &pgconn.PgError{
 		Code: "08006", Message: "connection failure"}}}
-	ledger := &fakeLedger{}
+	ledger := &fakeLedger{priorDryRun: true}
 	custodian := NewCustodian(&fakeDetector{items: []Invariant{first, second}},
-		&targetContracts{}, ledger, router, ledger, testPolicy())
+		routeContracts(), ledger, router, ledger, testPolicy())
 	result, err := custodian.Scan(context.Background())
 	if err == nil || result.Recorded != 0 || ledger.count() != 0 || router.calls != 1 {
 		t.Fatalf("result=%+v err=%v rows=%d calls=%d, want the family unrecorded",

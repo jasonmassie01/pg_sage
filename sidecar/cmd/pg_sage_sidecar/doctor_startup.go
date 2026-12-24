@@ -16,7 +16,7 @@ import (
 var startupDoctorChecks = map[string]bool{
 	doctor.IDConnection: true, doctor.IDVersion: true, doctor.IDRoleGrants: true,
 	doctor.IDExtensions: true, doctor.IDProvider: true, doctor.IDQueryText: true,
-	doctor.IDClockSkew: true,
+	doctor.IDClockSkew: true, doctor.IDTableRead: true, doctor.IDSQLParser: true,
 }
 
 // logDoctorCounts logs, once per database at startup, the doctor report's

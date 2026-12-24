@@ -154,7 +154,7 @@ func shown(s workpack.SettingFact) string {
 	case err != nil:
 		return s.Value
 	case d.Unit == "bytes":
-		return renderBytes(n)
+		return pgconf.SettingBytes(n)
 	case d.Unit == "ms":
 		return renderMillis(n)
 	}

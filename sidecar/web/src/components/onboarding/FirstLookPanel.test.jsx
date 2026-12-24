@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { formatTime } from '../../lib/time'
 import { FirstLookPanel } from './FirstLookPanel'
 
 const api = vi.hoisted(() => ({ useAPI: vi.fn() }))
@@ -36,6 +37,16 @@ function respond(entry) {
 
 describe('FirstLookPanel', () => {
   beforeEach(() => api.useAPI.mockReset())
+
+  it('shows the selected local date for the start of the statistics window', () => {
+    const stats_since = '2026-12-22T04:25:00Z'
+    respond({ database: 'app', report: { ...report, items: [
+      { ...report.items[1], stats_since }, { ...report.items[0], stats_since: 'bad date' },
+    ] } })
+    render(<FirstLookPanel database="app" />)
+    expect(screen.getByTitle(formatTime(stats_since))).toHaveAttribute('datetime', stats_since)
+    expect(screen.queryByTitle('unknown time')).toBeNull()
+  })
 
   it('lists findings by severity with their catalog evidence', () => {
     respond({ database: 'app', report })

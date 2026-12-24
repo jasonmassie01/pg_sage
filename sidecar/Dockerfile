@@ -35,7 +35,8 @@ RUN apk upgrade --no-cache \
     && addgroup -g 1000 sage \
     && adduser -u 1000 -G sage -s /sbin/nologin -D sage \
     && install -d -m 0700 -o sage -g sage /var/lib/pg_sage
-COPY --from=builder /build/sage-sidecar /usr/local/bin/sage-sidecar
+COPY --from=builder /build/sage-sidecar /usr/local/bin/pg_sage
+RUN ln -s /usr/local/bin/pg_sage /usr/local/bin/sage-sidecar
 # Roadmap 1.1: this commit's signed PGIncidentBench reports (CI puts them
 # in release-bench/; a local build ships only the README). The sidecar
 # verifies and ingests them at startup.
@@ -46,6 +47,7 @@ USER sage
 # it. Mount a persistent volume here and back the file up: losing it loses
 # the sealed secrets.
 ENV SAGE_DATA_DIR=/var/lib/pg_sage
+ENV SAGE_IN_CONTAINER=1
 VOLUME /var/lib/pg_sage
 EXPOSE 8080 8187
 # ci-06: the sidecar probes its own /health, following api.listen_addr

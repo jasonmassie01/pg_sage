@@ -161,17 +161,34 @@ func TestContractHostileDatabaseNamesParse(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			installContractFleet(t, mode, hostileNames...)
 			e := lintScrape(t, scrapeMetrics(t))
+			if fleetMgr.InstanceCount() != 0 ||
+				len(e.labelValues("pg_sage_database_up", "database")) > 0 {
+				t.Fatal("invalid database aliases reached the fleet")
+			}
+			// Health labels are still escaped if the renderer is handed legacy rows.
+			var rows []fleet.DatabaseStatus
+			for _, name := range hostileNames {
+				rows = append(rows, fleet.DatabaseStatus{Name: name,
+					Status: &fleet.InstanceStatus{Connected: true, HealthScore: 90}})
+			}
+			var rendered strings.Builder
+			writeDatabaseHealthRows(&rendered, rows)
+			health := lintScrape(t, rendered.String())
 			for _, family := range []string{"pg_sage_database_up",
 				"pg_sage_database_health_score", "pg_sage_llm_fleet_budget_used_tokens",
 				"pg_sage_first_look_items"} {
+				scrape := e
+				if strings.HasPrefix(family, "pg_sage_database_") {
+					scrape = health
+				}
 				got := map[string]bool{}
-				for _, v := range e.labelValues(family, "database") {
+				for _, v := range scrape.labelValues(family, "database") {
 					got[v] = true
 				}
 				for _, n := range hostileNames {
 					if want := strings.ToValidUTF8(n, "\uFFFD"); !got[want] {
 						t.Errorf("%s lacks database %q; has %q", family, want,
-							e.labelValues(family, "database"))
+							scrape.labelValues(family, "database"))
 					}
 				}
 			}

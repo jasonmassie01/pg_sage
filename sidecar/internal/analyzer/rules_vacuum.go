@@ -53,7 +53,7 @@ func ruleTableBloat(
 	saturated := ioSaturated(current)
 
 	for _, t := range current.Tables {
-		total := t.NLiveTup + t.NDeadTup
+		total := t.DeadShareBase()
 		if total < minRows {
 			continue
 		}
@@ -65,43 +65,9 @@ func ruleTableBloat(
 			continue
 		}
 
-		severity := "warning"
-		recommendation := "Run VACUUM to reclaim dead tuple space."
+		finding := tableBloatFinding(current, t, deadRatio, saturated)
 		if saturated {
-			severity = "info"
-			recommendation = "Table needs vacuum but system is " +
-				"I/O-saturated; deferring until I/O pressure drops."
-		}
-
-		ident := t.SchemaName + "." + t.RelName
-		detail := map[string]any{
-			"n_live_tup":     t.NLiveTup,
-			"n_dead_tup":     t.NDeadTup,
-			"dead_ratio":     deadRatio,
-			"last_vacuum":    t.LastVacuum,
-			"io_saturated":   saturated,
-			"io_wait_ratio":  ioWaitRatio(current),
-			"relpersistence": t.Relpersistence,
-		}
-		if t.IsUnlogged() {
-			detail["unlogged"] = true
-			recommendation += " Note: this is an UNLOGGED table " +
-				"(no WAL, not crash-safe)."
-		}
-		finding := Finding{
-			Category:         "table_bloat",
-			Severity:         severity,
-			ObjectType:       "table",
-			ObjectIdentifier: ident,
-			Title: fmt.Sprintf(
-				"Table %s has %.1f%% dead tuples",
-				ident, deadRatio*100,
-			),
-			Detail:         detail,
-			Recommendation: recommendation,
-		}
-		if saturated {
-			detail["deferred_reason"] = "io_saturated"
+			finding.Detail["deferred_reason"] = "io_saturated"
 		} else {
 			finding.RecommendedSQL = fmt.Sprintf("VACUUM %s;",
 				sanitize.QuoteQualifiedName(t.SchemaName, t.RelName))
@@ -162,3 +128,44 @@ const xidDiagnosticSQL = "SELECT pid, usename, state, " +
 	"FROM pg_stat_activity " +
 	"WHERE backend_xmin IS NOT NULL " +
 	"ORDER BY age(backend_xmin) DESC LIMIT 5;"
+
+func tableBloatFinding(
+	current *collector.Snapshot, t collector.TableStats, deadRatio float64, saturated bool,
+) Finding {
+	severity := "warning"
+	recommendation := "Run VACUUM to reclaim dead tuple space."
+	if saturated {
+		severity = "info"
+		recommendation = "Table needs vacuum but system is " +
+			"I/O-saturated; deferring until I/O pressure drops."
+	}
+
+	ident := t.SchemaName + "." + t.RelName
+	detail := map[string]any{
+		"n_live_tup":     t.NLiveTup,
+		"n_dead_tup":     t.NDeadTup,
+		"dead_ratio":     deadRatio,
+		"last_vacuum":    t.LastVacuum,
+		"io_saturated":   saturated,
+		"io_wait_ratio":  ioWaitRatio(current),
+		"relpersistence": t.Relpersistence,
+	}
+	if t.IsUnlogged() {
+		detail["unlogged"] = true
+		recommendation += " Note: this is an UNLOGGED table " +
+			"(no WAL, not crash-safe)."
+	}
+	finding := Finding{
+		Category:         "table_bloat",
+		Severity:         severity,
+		ObjectType:       "table",
+		ObjectIdentifier: ident,
+		Title: fmt.Sprintf(
+			"Table %s has %.1f%% dead tuples",
+			ident, deadRatio*100,
+		),
+		Detail:         detail,
+		Recommendation: recommendation,
+	}
+	return finding
+}

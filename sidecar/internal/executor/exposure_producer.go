@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/pg-sage/sidecar/internal/analyzer"
 	"github.com/pg-sage/sidecar/internal/policy"
@@ -155,7 +156,7 @@ func (e *Executor) applyExposure(
 	_, err := e.Apply(ctx, ActionIntent{
 		Request: request, Lease: &lease, FirstDecision: &decision,
 		Execute: func(ctx context.Context, d ActionPolicyDecision) (int64, error) {
-			return e.runAuthorizedExposure(ctx, f, stmt, findingID, d), nil
+			return e.runAuthorizedExposure(ctx, f, stmt, findingID, d)
 		},
 		Refused: func(ctx context.Context, decisionID int64, err error) {
 			e.logFn("executor", "exposure lease denied for %s: %v", stmt.qualified(), err)
@@ -171,23 +172,41 @@ func (e *Executor) applyExposure(
 func (e *Executor) runAuthorizedExposure(
 	ctx context.Context, f analyzer.Finding, stmt exposureStmt, findingID int64,
 	decision ActionPolicyDecision,
-) int64 {
-	beforeState := e.snapshotBeforeState(ctx, nil)
+) (int64, error) {
+	beforeState := e.approvalSnapshot(ctx, decision, nil)
+	beforeState["finding_id"] = findingID
+	if err := e.captureEffectTarget(ctx, f.RecommendedSQL, beforeState); err != nil {
+		return 0, err
+	}
+	t, err := readExposureCatalog(ctx, e.pool, stmt, false)
+	if err != nil {
+		return 0, err
+	}
+	if err := checkExposurePrior(beforeState, t); err != nil {
+		return 0, err
+	}
+	if exposureNoChange(stmt, t) {
+		return 0, nil
+	}
+	sql, inverse, _ := exposureStatements(stmt, t)
+	_, err = e.beginEffect(ctx, specialistEffect{kind: "exposure", decision: decision.DecisionID,
+		before: beforeState, operation: sql, inverse: inverse})
+	if err != nil {
+		return 0, err
+	}
 	var readers map[int64]int64
 	if stmt.kind == exposureRevoke {
 		readers = e.revokeReaderCalls(ctx, stmt)
 	}
-	err := e.execExposure(ctx, &f, stmt, beforeState, e.lockTimeoutMS(f.RecommendedSQL,
+	err = e.execExposure(ctx, &f, stmt, beforeState, e.lockTimeoutMS(f.RecommendedSQL,
 		decision))
-	if errors.Is(err, ErrExposureNoChange) {
-		e.releaseBudget(ctx, decision.DecisionID)
-		return 0
+	actionID, logErr := e.recordExposureResult(ctx, f, findingID, beforeState, decision, err)
+	if logErr != nil {
+		return 0, logErr
 	}
-	actionID := e.logActionWithDecision(ctx, f, findingID, beforeState, decision.DecisionID,
-		err)
 	if err != nil {
 		e.recordFindingFailure(ctx, f, actionID, err)
-		return actionID
+		return actionID, err
 	}
 	e.recordExposureRemediation(ctx, actionID, beforeState)
 	e.finishFinding(ctx, f, actionID)
@@ -196,7 +215,7 @@ func (e *Executor) runAuthorizedExposure(
 	} else {
 		e.monitorFinding(ctx, f, actionID)
 	}
-	return actionID
+	return actionID, nil
 }
 
 // exposureHeldBack reports a statement this finding must not run again:
@@ -241,4 +260,15 @@ func (e *Executor) withdrawExposureProposals(ctx context.Context) {
 	if n := tag.RowsAffected(); n > 0 {
 		e.logFn("executor", "withdrew %d exposure proposal(s): exposure.mode is shadow", n)
 	}
+}
+
+func (e *Executor) recordExposureResult(
+	ctx context.Context, f analyzer.Finding, findingID int64, beforeState map[string]any,
+	decision ActionPolicyDecision, execErr error,
+) (int64, error) {
+	// The statement may have taken effect even when the caller timed out.
+	clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	return e.recordClaimedAction(clean, f, findingID, beforeState,
+		decision.DecisionID, execErr, nil)
 }

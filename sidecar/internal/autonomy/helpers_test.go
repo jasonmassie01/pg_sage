@@ -52,12 +52,6 @@ func (r *recordingRouter) Route(_ context.Context, proposal Proposal) error {
 	return nil
 }
 
-func (r *recordingRouter) RouteVerifiedIndex(
-	ctx context.Context, proposal Proposal, _ string, _ []int64,
-) error {
-	return r.Route(ctx, proposal)
-}
-
 func (r *recordingRouter) routed() []Proposal {
 	r.mu.Lock()
 	defer r.mu.Unlock()

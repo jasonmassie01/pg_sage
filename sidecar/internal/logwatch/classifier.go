@@ -173,7 +173,7 @@ func (c *Classifier) Classify(entry LogEntry) *rca.Signal {
 	c.linesThisCycle++
 
 	selfInflicted := c.excludeApps[entry.Application] && entry.Application != ""
-	if selfInflicted && entry.SQLState != "40P01" {
+	if selfInflicted && entry.SQLState != "40P01" && entry.SQLState != "53100" {
 		return nil
 	}
 
@@ -188,6 +188,9 @@ func (c *Classifier) Classify(entry LogEntry) *rca.Signal {
 	}
 
 	key := pat.ID + "\x00" + entry.Database
+	if scope, ok := sig.Metrics["limit_scope"].(string); ok {
+		key += "\x00" + scope
+	}
 	if c.recordOccurrence(key, occurrencePIDs(pat.ID, entry), entry.Timestamp, sig) {
 		return nil
 	}
@@ -278,6 +281,16 @@ func (c *Classifier) buildSignal(
 	applyExtract(pat, entry.Message, metrics)
 	if !c.addSignalMetrics(pat.ID, entry, metrics) {
 		return nil
+	}
+	if pat.ID == signalid.LogConnectionRefused {
+		scope := refusedScope(entry.Message)
+		if scope == "" {
+			return nil
+		}
+		if scope == "role" {
+			pat.Severity = "warning"
+		}
+		metrics["limit_scope"] = scope
 	}
 	return &rca.Signal{
 		ID:       pat.ID,

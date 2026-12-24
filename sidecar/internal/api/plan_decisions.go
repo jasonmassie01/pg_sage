@@ -1,21 +1,22 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/pg-sage/sidecar/internal/changeplan"
 	"github.com/pg-sage/sidecar/internal/mcp"
 )
 
-// The plan decision handlers (plan-03a). Every decision names the plan
-// hash the person was shown (cancel aside: stopping is always allowed); a
-// changed plan is 409 content_changed, as for approval cards. Input
-// errors are 400 with the store's code; nothing internal reaches the body.
+// Plan decision handlers. Approvals and resume require the hash the
+// person saw. Reject, cancel and resume also accept a reviewed revision.
 
 const maxPlanBody = 16 << 10
 
@@ -28,7 +29,7 @@ func decodePlanBody(w http.ResponseWriter, r *http.Request, out any, optional bo
 	if err == nil || (optional && errors.Is(err, io.EOF)) {
 		return true
 	}
-	sreErrorCode(w, "invalid JSON body", "invalid_request", http.StatusBadRequest)
+	denyCode(w, "invalid JSON body", "invalid_request", http.StatusBadRequest)
 	return false
 }
 
@@ -51,7 +52,7 @@ func decisionVia(w http.ResponseWriter, r *http.Request, asked string) (changepl
 			return v, true
 		}
 	}
-	sreErrorCode(w, "via "+strconv.Quote(asked)+" is not allowed for this caller",
+	denyCode(w, "via "+strconv.Quote(asked)+" is not allowed for this caller",
 		changeplan.CodeInvalidVia, http.StatusBadRequest)
 	return "", false
 }
@@ -62,10 +63,11 @@ func (h *planHandlers) approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		PlanHash string `json:"plan_hash"`
-		Mode     string `json:"mode"`
-		UpTo     int    `json:"up_to"`
-		Via      string `json:"via"`
+		PlanHash       string `json:"plan_hash"`
+		Mode           string `json:"mode"`
+		UpTo           int    `json:"up_to"`
+		ActionOrdinals []int  `json:"action_ordinals"`
+		Via            string `json:"via"`
 	}
 	if !decodePlanBody(w, r, &req, false) {
 		return
@@ -75,7 +77,15 @@ func (h *planHandlers) approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := changeplan.Decision{PlanHash: strings.TrimSpace(req.PlanHash),
-		Mode: changeplan.Mode(req.Mode), UpTo: req.UpTo, Via: via}
+		Mode: changeplan.Mode(req.Mode), UpTo: req.UpTo, Via: via,
+		ActionOrdinals: req.ActionOrdinals}
+	if values := r.Header.Values("X-Pg-Sage-Reviewed-Steps"); len(values) != 0 {
+		if len(values) != 1 || values[0] == "" || len(values[0]) > 3*changeplan.MaxSteps {
+			denyCode(w, "invalid reviewed steps", "invalid_request", http.StatusBadRequest)
+			return
+		}
+		d.ProposedOnly, d.ReviewedSteps = true, values[0]
+	}
 	if err := d.Check(); err != nil {
 		writePlanError(w, r, "approve plan", err)
 		return
@@ -96,7 +106,7 @@ func (h *planHandlers) approveStep(w http.ResponseWriter, r *http.Request) {
 	}
 	stepID, err := strconv.ParseInt(r.PathValue("step"), 10, 64)
 	if err != nil || stepID <= 0 {
-		sreErrorCode(w, "invalid step id", "invalid_request", http.StatusBadRequest)
+		denyCode(w, "invalid step id", "invalid_request", http.StatusBadRequest)
 		return
 	}
 	var req struct {
@@ -111,7 +121,7 @@ func (h *planHandlers) approveStep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(req.PlanHash) == "" {
-		sreErrorCode(w, "plan_hash is required", changeplan.CodeHashRequired,
+		denyCode(w, "plan_hash is required", changeplan.CodeHashRequired,
 			http.StatusBadRequest)
 		return
 	}
@@ -125,8 +135,36 @@ func (h *planHandlers) approveStep(w http.ResponseWriter, r *http.Request) {
 		"step_approval": sa})
 }
 
+// time.Parse also accepts comma fractions, excess subsecond digits and
+// some invalid offsets. Only accept the timestamp syntax used in plan detail.
+var reviewedPlanPattern = regexp.MustCompile(
+	`^([0-9a-f]{64})@([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}` +
+		`(\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9]))$`)
+
+func reviewedPlanContext(w http.ResponseWriter, r *http.Request) (context.Context, bool) {
+	values := r.Header.Values("X-Pg-Sage-Reviewed-Plan")
+	if len(values) == 0 {
+		return r.Context(), true
+	}
+	if len(values) == 1 {
+		m := reviewedPlanPattern.FindStringSubmatch(values[0])
+		if m != nil && m[1] != strings.Repeat("0", 64) {
+			at, err := time.Parse(time.RFC3339Nano, m[2])
+			if err == nil && !at.IsZero() && at.Year() > 0 {
+				return changeplan.WithReviewedPlan(r.Context(), m[1], at), true
+			}
+		}
+	}
+	denyCode(w, "invalid reviewed plan", "invalid_request", http.StatusBadRequest)
+	return nil, false
+}
+
 func (h *planHandlers) reject(w http.ResponseWriter, r *http.Request) {
 	inst, id, ok := h.planTarget(w, r)
+	if !ok {
+		return
+	}
+	ctx, ok := reviewedPlanContext(w, r)
 	if !ok {
 		return
 	}
@@ -137,16 +175,20 @@ func (h *planHandlers) reject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(req.Reason) == "" {
-		sreErrorCode(w, "reason is required", changeplan.CodeReasonRequired,
+		denyCode(w, "reason is required", changeplan.CodeReasonRequired,
 			http.StatusBadRequest)
 		return
 	}
-	err := h.stores(inst).Reject(r.Context(), id, req.Reason, UserFromContext(r.Context()).ID)
+	err := h.stores(inst).Reject(ctx, id, req.Reason, UserFromContext(ctx).ID)
 	h.answerEnd(w, r, inst.Name, id, "reject plan", changeplan.StatusRejected, err)
 }
 
 func (h *planHandlers) resume(w http.ResponseWriter, r *http.Request) {
 	inst, id, ok := h.planTarget(w, r)
+	if !ok {
+		return
+	}
+	ctx, ok := reviewedPlanContext(w, r)
 	if !ok {
 		return
 	}
@@ -157,17 +199,20 @@ func (h *planHandlers) resume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(req.PlanHash) == "" {
-		sreErrorCode(w, "plan_hash is required", changeplan.CodeHashRequired,
+		denyCode(w, "plan_hash is required", changeplan.CodeHashRequired,
 			http.StatusBadRequest)
 		return
 	}
-	err := h.stores(inst).Resume(r.Context(), id, strings.TrimSpace(req.PlanHash),
-		UserFromContext(r.Context()).ID)
+	err := h.stores(inst).Resume(ctx, id, strings.TrimSpace(req.PlanHash), UserFromContext(ctx).ID)
 	h.answerEnd(w, r, inst.Name, id, "resume plan", changeplan.StatusRunning, err)
 }
 
 func (h *planHandlers) cancel(w http.ResponseWriter, r *http.Request) {
 	inst, id, ok := h.planTarget(w, r)
+	if !ok {
+		return
+	}
+	ctx, ok := reviewedPlanContext(w, r)
 	if !ok {
 		return
 	}
@@ -177,7 +222,7 @@ func (h *planHandlers) cancel(w http.ResponseWriter, r *http.Request) {
 	if !decodePlanBody(w, r, &req, true) {
 		return
 	}
-	err := h.stores(inst).Cancel(r.Context(), id, req.Reason, UserFromContext(r.Context()).ID)
+	err := h.stores(inst).Cancel(ctx, id, req.Reason, UserFromContext(ctx).ID)
 	h.answerEnd(w, r, inst.Name, id, "cancel plan", changeplan.StatusCancelled, err)
 }
 
@@ -206,6 +251,8 @@ var planRefusals = []struct {
 		"the plan changed after it was shown; review it again"},
 	{changeplan.ErrHashMismatch, http.StatusConflict, "content_changed",
 		"the plan's rows no longer match its approval; review it again"},
+	{changeplan.ErrPriorChanged, http.StatusConflict, "approvals_changed",
+		"separate approvals changed. Review the plan again"},
 	{changeplan.ErrNotApproved, http.StatusConflict, "not_approved",
 		"the plan has no live approval"},
 	{changeplan.ErrNotApprovable, http.StatusConflict, "not_pending",
@@ -230,18 +277,18 @@ func writePlanError(w http.ResponseWriter, r *http.Request, op string, err error
 	var ip *changeplan.InvalidPlanError
 	switch {
 	case errors.As(err, &de):
-		sreErrorCode(w, de.Detail, de.Code, http.StatusBadRequest)
+		denyCode(w, de.Detail, de.Code, http.StatusBadRequest)
 		return
 	case errors.As(err, &ce):
-		sreErrorCode(w, ce.Error(), "over_cap", http.StatusConflict)
+		denyCode(w, ce.Error(), "over_cap", http.StatusConflict)
 		return
 	case errors.As(err, &ip):
-		sreErrorCode(w, ip.Error(), "invalid_plan", http.StatusConflict)
+		denyCode(w, ip.Error(), "invalid_plan", http.StatusConflict)
 		return
 	}
 	for _, ref := range planRefusals {
 		if errors.Is(err, ref.err) {
-			sreErrorCode(w, ref.msg, ref.code, ref.status)
+			denyCode(w, ref.msg, ref.code, ref.status)
 			return
 		}
 	}

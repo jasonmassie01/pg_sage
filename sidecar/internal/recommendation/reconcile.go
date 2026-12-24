@@ -19,7 +19,10 @@ const interruptedReason = "interrupted: the apply outcome was not recorded befor
 // failed (or abandoned when the budget is spent), never re-proposed.
 func (s *Store) RecoverStaleApplying(ctx context.Context, database string) (int, error) {
 	claims, err := s.claimsWhere(ctx, database, `state = 'applying'
-		AND (lease_until IS NULL OR lease_until < now())`)
+		AND (lease_until IS NULL OR lease_until < now())
+        AND NOT EXISTS (SELECT 1 FROM sage.execution_attempt a
+            WHERE a.recommendation_id = recommendation.id
+              AND a.state IN ('indeterminate','executed_but_unrecorded'))`)
 	if err != nil {
 		return 0, err
 	}

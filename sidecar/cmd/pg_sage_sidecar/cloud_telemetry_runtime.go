@@ -14,6 +14,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/cloudtel"
 	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/managedparam"
+	prov "github.com/pg-sage/sidecar/internal/provider"
 )
 
 // Managed-cloud telemetry (roadmap phase 3): which provider resource a
@@ -99,6 +100,9 @@ func cloudSourceFor(ctx context.Context, c *config.Config, provider, host string
 		}
 		return s, s, nil
 	case "azure": // managed changes resolve through the ARM parameter adapter
+		if prov.IsHorizonDBHost(host) {
+			return nil, nil, nil
+		}
 		s, err := azureSourceFor(c, host, resource.Azure, deps)
 		if err != nil {
 			return nil, nil, err

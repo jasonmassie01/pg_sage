@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -130,7 +131,8 @@ func TestDatabaseRead_OtherDatabaseLooksUnknown(t *testing.T) {
 		if hidden.Code != http.StatusNotFound {
 			t.Fatalf("%s: %d %s, want 404", path("search"), hidden.Code, hidden.Body)
 		}
-		if hidden.Code != unknown.Code || hidden.Body.String() != unknown.Body.String() {
+		if hidden.Code != unknown.Code ||
+			readProblem(t, hidden.Body.String()) != readProblem(t, unknown.Body.String()) {
 			t.Fatalf("%s: hidden %d %q differs from unknown %d %q (existence oracle)",
 				p, hidden.Code, hidden.Body, unknown.Code, unknown.Body)
 		}
@@ -303,4 +305,14 @@ func TestDatabaseRead_WritesKeepPhaseOneRefusal(t *testing.T) {
 	code, body := dbAuthzDo(h, "POST", "/api/v1/actions/3/approve?database=search", "{}",
 		dbOperator(7))
 	requireForbidden(t, "write on a hidden database stays 403", code, body)
+}
+
+// Validate the per-request support reference before comparing the entire response.
+func readProblem(t *testing.T, body string) string {
+	t.Helper()
+	re := regexp.MustCompile(`"ref":"[a-f0-9]{6}"`)
+	if len(re.FindAllString(body, -1)) != 1 {
+		t.Fatalf("expected one support reference, got %q", body)
+	}
+	return re.ReplaceAllString(body, `"ref":"checked"`)
 }

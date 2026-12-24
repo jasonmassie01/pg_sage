@@ -58,7 +58,9 @@ func TestEveryRegistrySubsystemFiltersExactlyItsRows(t *testing.T) {
 		}
 		for _, c := range registrySeed() {
 			entry, _ := findingcat.Lookup(c)
-			want := entry.Subsystem == source || slices.Contains(entry.AlsoIn, source)
+			// Agent requests are private to their review route, even with a source filter.
+			want := c != "agent_ask" && (entry.Subsystem == source ||
+				slices.Contains(entry.AlsoIn, source))
 			if want != slices.Contains(got, c) {
 				t.Errorf("source=%s returned %v; seeded %q (subsystem %s) want listed=%v",
 					source, got, c, entry.Subsystem, want)

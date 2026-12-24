@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pg-sage/sidecar/internal/executor"
@@ -98,10 +99,15 @@ func readConfigFlag(
 	return flag, nil
 }
 
+// A reviewed release uses its existing transaction for both audited writes.
+type configFlagWriter interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
 // writeConfigFlag upserts one global sage.config row as actor and appends
 // the transition to sage.config_audit in the same statement.
 func writeConfigFlag(
-	ctx context.Context, pool *pgxpool.Pool, key, value, actor string,
+	ctx context.Context, pool configFlagWriter, key, value, actor string,
 ) error {
 	if actor == "" {
 		return fmt.Errorf("setting %s to %s: actor is required", key, value)
@@ -135,7 +141,7 @@ func readMemberScope(ctx context.Context, inst *DatabaseInstance) (bool, error) 
 	if inst.Pool == nil {
 		return false, nil
 	}
-	flag, err := readConfigFlag(ctx, inst.Pool, FleetScopeKey)
+	flag, err := readConfigFlag(ctx, inst.ControlPool(), FleetScopeKey)
 	return flag.value == fleetScopeFleet, err
 }
 
@@ -152,5 +158,5 @@ func persistMemberScope(
 	if fleet {
 		value = fleetScopeFleet
 	}
-	return writeConfigFlag(ctx, inst.Pool, FleetScopeKey, value, actor)
+	return writeConfigFlag(ctx, inst.ControlPool(), FleetScopeKey, value, actor)
 }

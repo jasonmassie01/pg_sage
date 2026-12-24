@@ -20,6 +20,7 @@ vi.mock('../components/Toast', () => ({
 }))
 
 const skippedRow = {
+  rollback_review: 'b'.repeat(64), database_name: 'orders', risk_tier: 'moderate',
   id: '9', ledger_key: 'log:9', record_kind: 'executed',
   action_type: 'create_index', outcome: 'rollback_skipped',
   sql_executed: 'CREATE INDEX CONCURRENTLY idx_s ON t(c)',
@@ -42,7 +43,8 @@ afterEach(() => vi.unstubAllGlobals())
 
 describe('Retry rollback', () => {
   it('offers a retry and shows the reason on a rollback_skipped row', async () => {
-    const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) })
+    const fetch = vi.fn().mockResolvedValue({ ok: true, status: 200,
+      json: async () => ({ ok: true, action_id: '9', database: 'orders', status: 'rolled_back' }) })
     vi.stubGlobal('fetch', fetch)
     render(<Actions database="all" user={{ role: 'admin' }} />)
     fireEvent.click(screen.getByTestId('actions-tab-executed'))
@@ -56,7 +58,8 @@ describe('Retry rollback', () => {
     expect(fetch).not.toHaveBeenCalled()
     fireEvent.click(screen.getByTestId('confirm-dialog-confirm'))
     await waitFor(() => expect(fetch).toHaveBeenCalled())
-    expect(fetch.mock.calls[0][0]).toBe('/api/v1/actions/9/rollback')
+    expect(fetch.mock.calls[0][0]).toBe('/api/v1/actions/9/rollback?database=orders')
+    expect(fetch.mock.calls[0][1].headers['If-Match']).toBe('"' + 'b'.repeat(64) + '"')
   })
 
   it('hides the retry from a viewer', () => {

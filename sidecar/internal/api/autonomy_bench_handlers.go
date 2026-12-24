@@ -51,7 +51,7 @@ func (h autonomyHandlers) startBenchRun(w http.ResponseWriter, r *http.Request) 
 	}
 	b, ok := h.localBench(name)
 	if !ok {
-		sreErrorCode(w, "local bench runs are off: "+localBenchHow, "not_configured",
+		denyCode(w, "local bench runs are off: "+localBenchHow, "not_configured",
 			http.StatusConflict)
 		return
 	}

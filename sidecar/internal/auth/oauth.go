@@ -98,7 +98,7 @@ func (p *OAuthProvider) discover(ctx context.Context) error {
 		return p.discoverGitHub()
 	case "google":
 		return p.discoverOIDC(ctx, "https://accounts.google.com")
-	case "oidc":
+	case "oidc", "okta", "entra":
 		if p.cfg.IssuerURL == "" {
 			return fmt.Errorf("%w: issuer_url required for oidc provider",
 				ErrDiscoveryMisconfigured)
@@ -177,7 +177,11 @@ func (p *OAuthProvider) authorizationURL(link LinkIntent) (string, string, error
 		params.Set("scope", "openid email profile")
 		params.Set("nonce", secrets.nonce)
 	} else {
-		params.Set("scope", "user:email")
+		scope := "user:email"
+		if len(p.cfg.AllowedOrgs) > 0 {
+			scope += " read:org"
+		}
+		params.Set("scope", scope)
 	}
 	return disc.AuthorizationEndpoint + "?" +
 		params.Encode(), state, nil

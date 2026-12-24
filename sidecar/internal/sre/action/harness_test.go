@@ -26,10 +26,10 @@ const (
 )
 
 // activeChainRunner scripts an active root blocker (pid 5151) with an
-// ALTER (pid 20) queued behind it and a reader (pid 30) behind the ALTER.
+// UPDATE (pid 20) queued behind it and a second UPDATE (pid 30) waiting.
 func activeChainRunner() *scriptedRunner {
 	return newScriptedRunner().
-		script(probes.LockGraph, activeDDLGraph()).
+		script(probes.LockGraph, activeRowGraph()).
 		script(probes.PreparedXacts, rows(probes.PreparedXacts))
 }
 

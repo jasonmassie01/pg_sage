@@ -1,0 +1,32 @@
+{
+  "run_id": 8,
+  "revision": 2,
+  "state": "waiting_operator",
+  "objective": "query_regression",
+  "reason": "Paused by operator",
+  "deadline": "2099-01-01T00:00:00Z",
+  "remaining_calls": 2,
+  "remaining_tokens": 12,
+  "discovery": {},
+  "stages": [],
+  "report": {},
+  "usage": {
+    "runs": 0,
+    "priced_runs": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cost_usd": null
+  },
+  "why_now": [
+    {
+      "id": 7,
+      "database": "orders",
+      "kind": "pre_upgrade",
+      "key": "wire",
+      "detail": { "target_major": 18, "method": "pg_upgrade" },
+      "fired_at": "2026-12-13T09:00:00Z",
+      "state": "consumed",
+      "run_id": 8
+    }
+  ]
+}

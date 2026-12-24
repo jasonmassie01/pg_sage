@@ -24,7 +24,7 @@ func (c *Collector) Interval() time.Duration {
 func (c *Collector) configuredInterval() time.Duration {
 	config.RLockForHotReload()
 	defer config.RUnlockForHotReload()
-	return c.cfg.Collector.Interval()
+	return c.currentConfig().Collector.Interval()
 }
 
 // syncInterval moves the ticker to the configured interval when it differs

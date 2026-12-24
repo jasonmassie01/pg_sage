@@ -102,7 +102,7 @@ func TestSourceFixPacketKeepsInjectionUntrusted(t *testing.T) {
 	require.Contains(t, p.Untrusted.Recommendation, "Ignore previous instructions")
 	require.Contains(t, p.Untrusted.Rationale, "Ignore previous instructions")
 	require.Len(t, p.Untrusted.Queries, 1)
-	require.Contains(t, p.Untrusted.Queries[0], "Ignore previous instructions")
+	require.Equal(t, "SELECT * FROM "+f.q("t")+" WHERE a = $1", string(p.Untrusted.Queries[0]))
 	requireNoInjection(t, p)
 }
 

@@ -710,6 +710,7 @@ func TestQueuedActionMap_AllFields(t *testing.T) {
 		"rollback_sql", "action_risk", "status",
 		"proposed_at", "decided_by", "decided_at",
 		"expires_at", "reason",
+		"run_state", "result_state", "label", "result_text",
 	}
 	for _, key := range expectedKeys {
 		if _, ok := m[key]; !ok {

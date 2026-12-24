@@ -37,9 +37,9 @@ func TestExplainQueryIDParityMCPAndREST(t *testing.T) {
 		restRes, err := rest.Explain(f.ctx, explain.ExplainRequest{
 			QueryID: explain.QueryID(id), PlanOnly: true})
 		require.NoError(t, err)
-		require.Equal(t, strings.TrimSpace(text), mcp.Query, "MCP explained other text")
-		require.Equal(t, mcp.Query, restRes.Query, "REST explained other text than MCP")
-		require.Contains(t, mcp.Query, "status = $1")
+		require.Equal(t, strings.TrimSpace(text), string(mcp.Query), "MCP explained other text")
+		require.Equal(t, string(mcp.Query), restRes.Query, "REST explained other text than MCP")
+		require.Contains(t, string(mcp.Query), "status = $1")
 		require.Equal(t, restRes.PlanSource, mcp.PlanSource)
 		require.NotNil(t, mcp.SlowBecause, "MCP result lacks the rules floor")
 		return nil

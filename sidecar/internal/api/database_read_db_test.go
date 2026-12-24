@@ -141,7 +141,7 @@ func TestDatabaseReadDB_HiddenDatabaseAnswersLikeUnknown(t *testing.T) {
 		"/api/v1/incidents"} {
 		hc, hb := readDBGet(t, h, base+"?database=search")
 		uc, ub := readDBGet(t, h, base+"?database=nosuch")
-		if hc != http.StatusNotFound || hc != uc || hb != ub {
+		if hc != http.StatusNotFound || hc != uc || readProblem(t, hb) != readProblem(t, ub) {
 			t.Fatalf("%s: search %d %q vs nosuch %d %q, want identical 404s",
 				base, hc, hb, uc, ub)
 		}

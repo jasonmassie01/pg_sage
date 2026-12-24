@@ -100,21 +100,26 @@ func serverLoop(ctx context.Context, e *Env, app, body string, n int,
 	return nil
 }
 
-// commitStorm: n sessions commit one-row inserts as fast as they can.
+// commitStorm uses independent heaps so only the WAL write path is shared.
 func commitStorm(n int) program {
 	const app = "bench_writer"
-	var table string
+	var storm WALStorm
 	return program{
 		inject: func(ctx context.Context, e *Env) error {
 			var err error
-			if table, err = commitTable(ctx, e); err != nil {
+			if storm, err = NewWALStorm(ctx, e.Pool, n); err != nil {
 				return err
 			}
-			return serverLoop(ctx, e, app, "INSERT INTO "+table+" (v) VALUES (1)", n, "")
+			for i := range n {
+				if _, err = e.background(ctx, app, storm.Worker(i)); err != nil {
+					return err
+				}
+			}
+			return nil
 		},
 		manifest: expectWaiters(8, "WALWrite", "WALInsert"),
 		valid:    func(ctx context.Context, e *Env) error { return expectActive(ctx, e, app, n) },
-		recover:  dropTable(&table),
+		recover:  func(ctx context.Context, e *Env) error { return storm.Drop(ctx, e.Pool) },
 	}
 }
 

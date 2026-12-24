@@ -1,165 +1,107 @@
-import { useCallback, useEffect, useState } from 'react'
-import { formatTime } from '../../lib/time'
+import { useState } from 'react'
+import { matches, registrationID as validID } from './observeInventory'
+import { useDiscovery } from './useDiscovery'
+import { Stamp, VisitDetails } from './VisitDetails'
 
-const LIST_URL = '/api/v1/databases/discovered'
-const EXTEND_HOURS = 24
+const muted = { color: 'var(--text-secondary)' }
+const warning = { color: 'var(--yellow)' }
+const field = {
+  background: 'var(--bg-card)', border: '1px solid var(--border)', color: 'var(--text-primary)',
+}
+const batch = 25
 
-// DiscoveredDatabases is the Discovered tab (market-06): what the fleet
-// discovery sources found, with adopt, ignore and extend-TTL.
-export function DiscoveredDatabases() {
-  const [data, setData] = useState(null)
-  const [unavailable, setUnavailable] = useState(false)
-  const [error, setError] = useState(null)
-  const [busy, setBusy] = useState(null)
+export function DiscoveredDatabases({ registrationID = '' }) {
+  const invalid = registrationID !== '' && !validID(registrationID)
+  return <section className="space-y-3 text-sm" data-testid="discovered-databases">
+    {registrationID !== '' && <a className="underline" href="#/manage-databases?tab=discovered">
+      All visits</a>}
+    {invalid
+      ? <p role="alert">Invalid database registration link. Open the visit from the fleet.</p>
+      : <Observation key={registrationID} id={registrationID} />}
+  </section>
+}
 
-  const load = useCallback(async () => {
-    try {
-      const res = await fetch(LIST_URL, { credentials: 'include' })
-      if (res.status === 404) {
-        setUnavailable(true)
-        return
-      }
-      if (!res.ok) throw new Error(`Failed to load discovered databases (HTTP ${res.status})`)
-      const body = await res.json()
-      setData({ discovered: body.discovered || [], sources: body.sources || [] })
-    } catch (err) {
-      setError(err.message)
-    }
-  }, [])
-
-  useEffect(() => { load() }, [load])
-
-  async function act(id, action, body) {
-    setBusy(`${action}-${id}`)
-    setError(null)
-    try {
-      const res = await fetch(`${LIST_URL}/${id}/${action}`, {
-        method: 'POST', credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: body ? JSON.stringify(body) : undefined,
-      })
-      if (!res.ok) {
-        const msg = await res.json().catch(() => ({}))
-        throw new Error(msg.error || `${action} failed (HTTP ${res.status})`)
-      }
-      await load()
-    } catch (err) {
-      setError(err.message)
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  if (unavailable) {
-    return (
-      <p data-testid="discovery-unavailable" className="text-sm"
-        style={{ color: 'var(--text-secondary)' }}>
-        Discovery needs a meta-db fleet with fleet.discovery enabled.
-      </p>
-    )
-  }
-  return (
-    <div className="space-y-3" data-testid="discovered-databases">
-      <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-        Discovered members run at trust observation with approval until an owner adopts
-        them. An unadopted member is disabled at its expiry; one its source no longer
-        reports is disabled and marked gone.
-      </p>
-      {error && <ErrorBox message={error} />}
-      {data && <SourceErrors sources={data.sources} />}
-      {data && data.discovered.length === 0 && (
-        <p data-testid="discovered-empty" className="text-sm"
-          style={{ color: 'var(--text-secondary)' }}>Nothing discovered yet.</p>
-      )}
-      {data && data.discovered.length > 0 && (
-        <DiscoveredTable rows={data.discovered} busy={busy} onAct={act} />
-      )}
+function Observation({ id }) {
+  const { snapshot, refresh, receipt, ...actions } = useDiscovery(id)
+  const [query, setQuery] = useState('')
+  const [limit, setLimit] = useState(batch)
+  if (snapshot?.unavailable) return <p data-testid="discovery-unavailable" style={muted}>
+    Discovery needs a fleet control database with fleet.discovery enabled.
+  </p>
+  return <>
+    <div className="flex items-center gap-3 flex-wrap">
+      <h2 className="text-base font-semibold">{id ? 'Registration ' + id : 'Discovery & visits'}</h2>
+      {snapshot?.feed && <p style={muted}>As of <Stamp value={snapshot.feed.as_of} /></p>}
+      <button className="ml-auto rounded px-3 py-2 disabled:opacity-60" style={field}
+        disabled={!snapshot || actions.pending} onClick={refresh}>Refresh</button>
     </div>
-  )
+    {receipt?.message && <p className="font-medium" role="status">
+      {receipt.name} · {receipt.message} {receipt.expires && <Stamp value={receipt.expires} />}
+    </p>}
+    {receipt?.error && <p role="alert" style={warning}>{receipt.error}</p>}
+    {!snapshot && <p role="status">Reading registration records…</p>}
+    {snapshot?.error && <p role="alert" style={warning}>{snapshot.error}</p>}
+    {snapshot?.incomplete && <p style={warning}>
+      Incomplete visit evidence. {snapshot.feed?.truncated && 'Some registrations are omitted.'}
+    </p>}
+    <SourceErrors sources={snapshot?.sources} />
+    {snapshot && <VisitList snapshot={snapshot} pinned={Boolean(id)}
+      locked={!!receipt?.error || snapshot.stale}
+      {...actions} query={query} setQuery={setQuery} limit={limit} setLimit={setLimit} />}
+    <Guide feed={snapshot?.feed} />
+  </>
 }
 
-function ErrorBox({ message }) {
-  return (
-    <div role="alert" className="text-sm p-3 rounded" style={{
-      background: 'rgba(239,68,68,0.1)', color: 'var(--red)',
-      border: '1px solid rgba(239,68,68,0.3)',
-    }}>{message}</div>
-  )
-}
-
-function SourceErrors({ sources }) {
+function SourceErrors({ sources = [] }) {
   const failing = sources.filter(s => s.last_error)
-  if (failing.length === 0) return null
-  return (
-    <div data-testid="discovery-source-errors" className="text-sm"
-      style={{ color: 'var(--yellow)' }}>
-      {failing.map(s => (
-        <p key={s.source}>
-          Source {s.source}: {s.last_error} (previously discovered databases kept)
-        </p>
-      ))}
-    </div>
-  )
+  if (!failing.length) return null
+  return <div data-testid="discovery-source-errors" style={warning}>
+    {failing.map(s => <p key={s.source}>
+      Discovery failed for {s.source}. Previously discovered records are retained.</p>)}
+  </div>
 }
 
-const HEADERS = ['Source', 'Database', 'Owner', 'Status', 'Expires', 'Last error', '']
-
-function DiscoveredTable({ rows, busy, onAct }) {
-  return (
-    <div className="rounded-lg overflow-x-auto" style={{
-      background: 'var(--bg-card)', border: '1px solid var(--border)',
-    }}>
-      <table className="w-full text-sm" data-testid="discovered-table">
-        <thead><tr style={{ borderBottom: '1px solid var(--border)' }}>
-          {HEADERS.map(h => (
-            <th scope="col" key={h} className="text-left px-4 py-3 text-xs whitespace-nowrap"
-              style={{ color: 'var(--text-secondary)' }}>
-              {h || <span className="sr-only">Actions</span>}
-            </th>
-          ))}
-        </tr></thead>
-        <tbody>{rows.map(row => (
-          <tr key={row.id} style={{ borderBottom: '1px solid var(--border)' }}>
-            <td className="px-4 py-3">{row.source}</td>
-            <td className="px-4 py-3 font-mono">
-              {row.dbname} <span style={{ color: 'var(--text-secondary)' }}>
-                {row.host}:{row.port}</span>
-            </td>
-            <td className="px-4 py-3">{row.owner}</td>
-            <td className="px-4 py-3">
-              {row.status}{row.already_managed ? ' (already managed)' : ''}
-            </td>
-            <td className="px-4 py-3">
-              {row.expires_at ? formatTime(row.expires_at) : ''}
-            </td>
-            <td className="px-4 py-3" style={{ color: 'var(--text-secondary)' }}>
-              {row.last_error}
-            </td>
-            <td className="px-4 py-3 whitespace-nowrap">
-              <RowActions row={row} busy={busy} onAct={onAct} />
-            </td>
-          </tr>
-        ))}</tbody>
-      </table>
-    </div>
-  )
+function VisitList({ snapshot, pinned, query, setQuery, limit, setLimit, ...props }) {
+  if (!snapshot.rows.length) {
+    if (snapshot.error || snapshot.incomplete) return null
+    return <p data-testid="discovered-empty" style={muted}>Nothing discovered yet.</p>
+  }
+  const needle = query.toLowerCase().trim()
+  const rows = snapshot.rows.filter(item => matches(item, needle))
+  const urgent = rows.filter(item => item.weight === 3).length
+  return <>
+    {!pinned && <div className="flex gap-3 items-center flex-wrap">
+      <input type="search" className="rounded-lg px-3 py-2 w-full sm:max-w-xs" style={field}
+        aria-label="Search visits and discoveries" placeholder="Database, ID, owner or source"
+        value={query} onChange={event => { setQuery(event.target.value); setLimit(batch) }} />
+      <span role="status">{rows.length} records · {urgent} high priority</span>
+    </div>}
+    {!rows.length && <p>No match in the loaded records.</p>}
+    <ol data-testid="discovered-table" className="space-y-3">
+      {rows.slice(0, limit).map((item, i) =>
+        <VisitDetails item={item} pinned={pinned} key={[item.id, item.reg, i].join('-')}
+          at={snapshot.feed?.as_of} {...props} />)}
+    </ol>
+    {rows.length > limit &&
+      <button className="px-3 py-2 rounded-lg" style={field} onClick={() => setLimit(limit + batch)}>
+        Show more ({rows.length - limit} remaining)</button>}
+  </>
 }
 
-function RowActions({ row, busy, onAct }) {
-  const button = (action, label, body) => (
-    <button key={action} data-testid={`${action}-${row.id}`}
-      disabled={busy !== null} onClick={() => onAct(row.id, action, body)}
-      className="ml-2 px-2 py-1 rounded text-xs" style={{
-        background: 'var(--bg-card)', color: 'var(--text-primary)',
-        border: '1px solid var(--border)',
-      }}>{label}</button>
-  )
-  if (row.status === 'enrolled') {
-    return [button('adopt', 'Adopt'),
-      button('extend', `Extend ${EXTEND_HOURS}h`, { hours: EXTEND_HOURS })]
-  }
-  if (row.status === 'candidate' && !row.already_managed) {
-    return button('ignore', 'Ignore')
-  }
-  return null
+function Guide({ feed }) {
+  return <details style={muted}>
+    <summary className="cursor-pointer">How visits, access checks and expiry work</summary>
+    <div className="space-y-1 mt-2">
+      <p>pg_sage makes periodic read-only visits to databases without a permanent connection.
+        Refresh reads stored evidence.
+        It never opens a connection to these databases.</p>
+      {feed?.interval_seconds > 0 && feed?.stale_after_seconds > 0 &&
+        <p>Rounds pause {feed.interval_seconds / 60} minutes between runs.
+          Readings become stale after {feed.stale_after_seconds / 60} minutes.</p>}
+      <p>Unknown means current exposure could not be confirmed. Earlier access issues stay visible
+        until a complete check clears them. Review permissions with the owner.</p>
+      <p>At expiry an unadopted registration is disabled. Adoption removes the expiry
+        and the discovery trust restriction. It does not raise trust.</p>
+    </div>
+  </details>
 }

@@ -59,13 +59,13 @@ func TestClassify_FailedLatestWithoutARecentPassIsFailed(t *testing.T) {
 	}
 }
 
-func TestClassify_FailedAfterARecentPassStillCountsThePass(t *testing.T) {
-	// D7 reads the same rule: a failed drill after a pass does not reset it.
+func TestClassify_FailedAfterARecentPassPreservesBothResults(t *testing.T) {
+	// Preserve the older success for history, but report the newer failure.
 	pass := passedAt(recNow.Add(-10*24*time.Hour), 600)
 	fail := failedAt(recNow.Add(-time.Hour), "marker: no committed marker")
 	got := Classify("orders", fail, pass, "", recNow)
-	if got.Status != RecoverPassed || got.Latest != fail || got.LastPass != pass {
-		t.Fatalf("fail after a recent pass = %+v, want passed, latest the failure", got)
+	if got.Status != RecoverFailed || got.Latest != fail || got.LastPass != pass {
+		t.Fatalf("fail after a recent pass = %+v, want failed, preserve the previous pass", got)
 	}
 }
 

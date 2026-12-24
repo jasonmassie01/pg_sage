@@ -7,9 +7,11 @@ import { PendingErrors } from './PendingErrors'
 import { ScheduledApprovals } from './ScheduledApprovals'
 import { PendingCardsView } from './ApprovalCards'
 import { rowDatabase } from './workflow'
-import { actionRowKey } from './actionFormat'
+import { actionRowKey, emptyApprovalMessage } from './actionFormat'
 import { usePendingActions } from './usePendingActions'
+import { pendingTargets } from './pendingDecision'
 import { PendingDetail, pendingColumns } from './PendingRow'
+import './pending-table.css'
 
 function PendingSkeleton() {
   return (
@@ -29,7 +31,7 @@ export function PendingTab({ query, ...props }) {
   return <QueryState query={query} skeleton={<PendingSkeleton />}>
     {() => <>
       <ScheduledApprovals rows={props.data?.scheduled} onChanged={query.refetch} />
-      <PendingList refetch={query.refetch} {...props} />
+      <PendingList refetch={query.refetch} stale={query.stale || query.error} {...props} />
     </>}
   </QueryState>
 }
@@ -37,18 +39,18 @@ export function PendingTab({ query, ...props }) {
 // cardsFor keeps the approval cards of the queued actions and says whether
 // every queued action has one; only then is the card view complete.
 function cardsFor(actions, rawCards, database) {
-  if (!Array.isArray(rawCards)) return { hasCards: false, cardList: [], complete: false }
-  const matches = (action, card) => rowDatabase(action, database) === card.database
+  if (!Array.isArray(rawCards)) return { cardList: [], complete: false }
+  const matches = (action, card) => card && rowDatabase(action, database) === card.database
     && String(action.id) === String(card.queue_id)
   const cardList = rawCards.filter(card => actions.some(action => matches(action, card)))
   const complete = actions.every(action => cardList.some(card => matches(action, card)))
-  return { hasCards: true, cardList, complete }
+  return { cardList, complete }
 }
 
 function ActionMessage({ msg }) {
   if (!msg) return null
   return (
-    <div className="p-2 rounded text-sm" style={{
+    <div role={msg.type === 'error' ? 'alert' : 'status'} className="p-2 rounded text-sm" style={{
       background: msg.type === 'success' ? 'var(--green-solid)' : 'var(--red-solid)',
       color: '#fff' }}>
       {msg.text}
@@ -76,55 +78,66 @@ function QueueFocusMissing({ id, actions, errors }) {
 
 // PendingList leads with the approval cards when every queued action has one
 // and otherwise shows the table, where each row is approved or rejected.
-export function PendingList({ data, refetch, cards, cases, database, modeForDatabase,
-  queueFocus = '' }) {
+export function PendingList(props) {
+  return <PendingScope key={JSON.stringify([props.database, props.queueFocus])} {...props} />
+}
+
+function PendingHelp() {
+  return <p data-testid="pending-help-text" className="text-sm"
+    style={{ color: 'var(--text-secondary)' }}>
+    Review the evidence, exact SQL and recovery plan before deciding.
+    Approve and run requests immediate execution after current safety checks.
+    Verify the outcome afterward.
+  </p>
+}
+
+function PendingScope({ data, refetch, cards, cases, database, modeForDatabase,
+  queueFocus = '', othersWaiting = false, stale = false }) {
   const [view, setView] = useState('cards')
   const refetchPendingCount = usePendingActionsRefetch()
-  const decision = usePendingActions(refetch)
   const actions = data?.pending || []
-  const { hasCards, cardList, complete } = cardsFor(actions, cards?.data?.cards, database)
+  const { cardList, complete } = cardsFor(actions, cards?.data?.cards, database)
   const refreshAll = () => {
     refetch()
-    cards?.refetch?.()
     refetchPendingCount()
   }
+  const targets = pendingTargets(actions, cardList, database, modeForDatabase)
+  const decision = usePendingActions(targets, refreshAll)
+  const ready = complete && !stale && !cards?.stale && !cards?.error &&
+    [...targets.values()].every(target => !target.problem)
   const missing = <QueueFocusMissing id={queueFocus} actions={actions}
     errors={data?.errors} />
-  if (complete && view === 'cards') {
+  if (ready && view === 'cards' && !decision.reviewing) {
     return <>
       {missing}
-      <PendingCardsView cards={cardList} errors={cards.data.errors}
+      <PendingCardsView decision={decision} cards={cardList} errors={cards.data.errors}
         onShowTable={() => setView('table')} onDecided={refreshAll}
         pending={actions} cases={cases} database={database} modeForDatabase={modeForDatabase}
-        queueFocus={queueFocus} />
+        queueFocus={queueFocus} othersWaiting={othersWaiting} />
     </>
   }
   return (
     <div className="space-y-3">
       {missing}
-      {hasCards && (
-        <button data-testid="pending-view-cards" onClick={() => setView('cards')}
+      {ready && (
+        <button data-testid="pending-view-cards" disabled={decision.busy}
+          onClick={() => setView('cards')}
           className="px-2 py-1 rounded text-xs"
           style={{ border: '1px solid var(--border)', color: 'var(--text-secondary)' }}>
           Card view
         </button>
       )}
-      <p data-testid="pending-help-text" className="text-sm"
-        style={{ color: 'var(--text-secondary)' }}>
-        Review the evidence, exact SQL and recovery plan before deciding.
-        Approve and run requests immediate execution after current safety checks;
-        it does not establish that the change helped.
-      </p>
+      <PendingHelp />
       <ActionMessage msg={decision.actionMsg} />
       <PendingErrors errors={data?.errors} />
       {actions.length === 0 ? (
-        <EmptyState message={'Nothing needs your approval in this view. '
-          + 'Review Proposed changes for opportunities and blocked work.'} />
-      ) : <DataTable data-testid="pending-actions-table"
+        <EmptyState message={emptyApprovalMessage(othersWaiting)} />
+      ) : <DataTable data-testid="pending-actions-table" className="pending-table rounded relative"
         columns={pendingColumns({ actions, database, modeForDatabase, decision })}
         rows={actions} expandable rowKey={actionRowKey}
         renderExpanded={row => <PendingDetail row={row} cases={cases} database={database}
-          modeForDatabase={modeForDatabase} onDecided={refreshAll} />} />}
+          modeForDatabase={modeForDatabase} onDecided={refreshAll}
+          decision={decision.forRow(row)} />} />}
     </div>
   )
 }

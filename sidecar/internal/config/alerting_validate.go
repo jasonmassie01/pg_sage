@@ -79,9 +79,9 @@ func QuietHourMinute(s string) int {
 // alerting block's structure. The Slack URL and PagerDuty key are not
 // required yet, because a persisted dashboard override can still supply
 // them; ValidateAlerting checks the effective config once overrides are
-// applied. API candidates skip the alerting check so that a persisted
-// alerting.enabled override never blocks an unrelated settings change
-// such as lowering trust; routing logs an unroutable channel.
+// applied. API candidates pass the same check (SetCandidateCheck); a stored
+// alerting group that fails it is left out at the start, so it never blocks
+// an unrelated settings change such as lowering trust (RUN-01).
 func (c *Config) validateFileConfig() error {
 	if err := c.validate(); err != nil {
 		return err
@@ -125,7 +125,7 @@ func (a *AlertingConfig) validateBlock(requireSecrets bool) error {
 	if err := a.validateRepeat(); err != nil {
 		return err
 	}
-	return a.validateSchedule()
+	return a.ValidateSchedule()
 }
 
 func (a *AlertingConfig) validateWebhooks() error {
@@ -148,8 +148,9 @@ func (a *AlertingConfig) validateWebhooks() error {
 
 func (a *AlertingConfig) validateRoutes(requireSecrets bool) error {
 	if len(a.Routes) == 0 {
-		return fmt.Errorf("alerting.enabled is true but alerting.routes is empty, so no " +
-			"alert would be sent; add a route such as {severity: critical, channels: [slack]}")
+		return plainly("Alerts: no channel is chosen, so nothing would be sent.",
+			"alerting.enabled is true but alerting.routes is empty, so no alert would be "+
+				"sent; add a route such as {severity: critical, channels: [slack]}")
 	}
 	for i, r := range a.Routes {
 		if !alertSeverities[r.Severity] {
@@ -164,11 +165,21 @@ func (a *AlertingConfig) validateRoutes(requireSecrets bool) error {
 			if a.channelAccepted(ch, requireSecrets) {
 				continue
 			}
-			return fmt.Errorf("alerting.routes[%d].channels[%d] %q %s",
+			refused := fmt.Errorf("alerting.routes[%d].channels[%d] %q %s",
 				i, j, ch, a.unresolvedReason(ch))
+			if plain := missingSecretPlain[ch]; plain != "" {
+				return &SettingError{Plain: plain, Err: refused}
+			}
+			return refused
 		}
 	}
 	return nil
+}
+
+// missingSecretPlain says in plain words what a built-in channel lacks.
+var missingSecretPlain = map[string]string{
+	"slack":     "Alerts: the Slack address is missing.",
+	"pagerduty": "Alerts: the PagerDuty key is missing.",
 }
 
 // channelAccepted reports whether a route channel passes: it resolves, or
@@ -203,18 +214,21 @@ func (a *AlertingConfig) unresolvedReason(name string) string {
 	return reason
 }
 
-func (a *AlertingConfig) validateSchedule() error {
+// ValidateSchedule checks the quiet hours and their zone, whether or not
+// alerting is enabled.
+func (a *AlertingConfig) ValidateSchedule() error {
 	for _, f := range []struct{ key, val string }{
 		{"quiet_hours_start", a.QuietHoursStart}, {"quiet_hours_end", a.QuietHoursEnd},
 	} {
 		if strings.TrimSpace(f.val) != "" && QuietHourMinute(f.val) < 0 {
-			return fmt.Errorf("alerting.%s %q is not HH:MM (00:00 to 23:59)", f.key, f.val)
+			return plainly("Quiet hours: write each time as hours and minutes, like 22:00.",
+				"alerting.%s %q is not HH:MM (00:00 to 23:59)", f.key, f.val)
 		}
 	}
 	start := strings.TrimSpace(a.QuietHoursStart) != ""
 	if start != (strings.TrimSpace(a.QuietHoursEnd) != "") {
-		return fmt.Errorf("alerting.quiet_hours_start and alerting.quiet_hours_end must " +
-			"both be set or both be empty")
+		return plainly("Enter both times, or clear both.", "alerting.quiet_hours_start and "+
+			"alerting.quiet_hours_end must both be set or both be empty")
 	}
 	if a.Timezone != "" {
 		if _, err := time.LoadLocation(a.Timezone); err != nil {

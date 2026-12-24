@@ -421,7 +421,7 @@ func TestExtraSteps_GatedByVersionAndConsumer(t *testing.T) {
 	for _, tc := range cases {
 		c := New(nil, cfg, tc.version, noopLog)
 		if tc.noConfig {
-			c.WithoutConfigSnapshots()
+			c.WithModelReadiness(func() bool { return false })
 		}
 		if got := stepNames(c.extraSteps()); got != tc.want {
 			t.Errorf("version %d, no config %v: steps %s, want %s", tc.version, tc.noConfig,

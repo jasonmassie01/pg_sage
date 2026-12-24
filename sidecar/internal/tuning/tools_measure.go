@@ -94,6 +94,7 @@ func (tb *toolbox) writeCost(ctx context.Context, args toolArgs) toolResult {
 	}
 	in := tb.writeRates(table)
 	in.EntryBytes = entryBytes(widths)
+	in.ChangedFraction = optimizer.ChangedTableFraction(tb.cur, schema, rel, args.Columns)
 	wc := EstimateWriteCost(in)
 	return toolResult{ref: table, text: fmt.Sprintf("%.1f index writes/s for the new "+
 		"index", wc.NewIndexWritesPerSec),
@@ -103,6 +104,8 @@ func (tb *toolbox) writeCost(ctx context.Context, args toolArgs) toolResult {
 			"new_index_writes_per_sec":   wc.NewIndexWritesPerSec,
 			"new_index_bytes_per_sec":    wc.NewIndexBytesPerSec,
 			"share_of_index_maintenance": wc.ShareOfIndexMaintenance,
+			"additional_writes_per_sec":  wc.AdditionalWritesPerSec,
+			"changed_fraction":           in.ChangedFraction,
 			"hot_ratio":                  wc.HOTRatio,
 			"estimated_index_bytes":      wc.EstimatedNewIndexBytes}}
 }
@@ -111,7 +114,8 @@ func (tb *toolbox) writeCost(ctx context.Context, args toolArgs) toolResult {
 // first cycle) and its index count.
 func (tb *toolbox) writeRates(table string) WriteCostInput {
 	ts, _ := findSnapshotTable(tb.cur, table)
-	in := WriteCostInput{LiveTuples: ts.NLiveTup}
+	rows, _ := ts.Rows()
+	in := WriteCostInput{LiveTuples: rows}
 	for _, ix := range tb.cur.Indexes {
 		if ix.SchemaName == ts.SchemaName && ix.RelName == ts.RelName {
 			in.Indexes++

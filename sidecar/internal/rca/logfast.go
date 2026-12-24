@@ -163,9 +163,6 @@ func NewLogSignalTicker(
 		interval: interval, logFn: logFn, newTicker: realTicker}
 	t.tick = t.Tick
 	t.hydrate = func(ctx context.Context) error { return eng.Hydrate(ctx, pool) }
-	t.persist = func(ctx context.Context) error {
-		return eng.PersistIncidents(ctx, pool)
-	}
 	return t
 }
 
@@ -196,17 +193,23 @@ func (t *LogSignalTicker) Run(ctx context.Context) {
 // record them and persist (which also notifies). Hydration comes first so
 // a store outage leaves the signals buffered for the next pass or the
 // analyzer cycle. A failed persist is retried on the next tick.
-func (t *LogSignalTicker) Tick(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, logFastPathTickTimeout)
+func (t *LogSignalTicker) Tick(run context.Context) error {
+	ctx, cancel := context.WithTimeout(run, logFastPathTickTimeout)
 	defer cancel()
 	if err := t.hydrate(ctx); err != nil {
 		return fmt.Errorf("hydrate incident state: %w", err)
 	}
 	touched := t.eng.ObserveLogSignals(ctx, t.source.DrainCritical())
-	if len(touched) == 0 && !t.retry {
+	if len(touched) == 0 && !t.retry && !t.eng.HasPending() {
 		return nil
 	}
-	if err := t.persist(ctx); err != nil {
+	persist := t.persist
+	if persist == nil {
+		persist = func(ctx context.Context) error {
+			return t.eng.persistIncidents(ctx, run, t.pool)
+		}
+	}
+	if err := persist(ctx); err != nil {
 		t.retry = true
 		return fmt.Errorf("persist incidents: %w", err)
 	}

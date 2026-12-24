@@ -39,8 +39,7 @@ type m5Chain struct {
 	done      chan error
 }
 
-// startM5ActiveChain runs a long statement holding ACCESS SHARE, with an
-// ALTER TABLE and a reader queued behind it.
+// startM5ActiveChain runs a long writer with two other writers queued behind it.
 func startM5ActiveChain(t *testing.T, ctx context.Context, dsn string,
 	pool *pgxpool.Pool) *m5Chain {
 	t.Helper()
@@ -60,40 +59,76 @@ func startM5ActiveChain(t *testing.T, ctx context.Context, dsn string,
 		return c
 	}
 	ch := &m5Chain{done: make(chan error, 1)}
-	holder := dial()
-	_ = holder.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&ch.holderPID)
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		_, err := holder.Exec(context.Background(), "SELECT pg_sleep(30) FROM "+ident)
+	ch.cleanupAtEnd(t, pool, &wg, &conns, ident)
+	ch.startHolder(t, ctx, dial(), pool, &wg, ident)
+	for i, sql := range []string{"UPDATE " + ident + " SET id=3",
+		"UPDATE " + ident + " SET id=4"} {
+		c := dial()
+		wg.Go(func() {
+			if _, err := c.Exec(context.Background(), sql); err != nil {
+				t.Errorf("queued operation: %v", err)
+			}
+		})
+		waitComposedWaiters(t, ctx, pool, i+1)
+	}
+	// The service requires a 60 s transaction age for a hot-row cancel.
+	time.Sleep(60 * time.Second)
+	return ch
+}
+
+func (ch *m5Chain) startHolder(t *testing.T, ctx context.Context, holder *pgx.Conn,
+	pool *pgxpool.Pool, wg *sync.WaitGroup, ident string) {
+	t.Helper()
+	ch.holderPID = int(holder.PgConn().PID())
+	// Keep the blocker alive for the fixture lifetime. A fixed sleep could expire
+	// naturally during authenticated status reads under the race detector.
+	lifetime := 24 * time.Hour
+	if deadline, ok := t.Deadline(); ok {
+		lifetime = time.Until(deadline)
+	}
+	wg.Go(func() {
+		_, err := holder.Exec(ctx, "UPDATE "+ident+" SET id=2 RETURNING pg_sleep($1)",
+			lifetime.Seconds())
 		ch.done <- err
-	}()
-	for deadline := time.Now().Add(5 * time.Second); ; {
-		var state string
-		_ = pool.QueryRow(ctx, "SELECT state FROM pg_stat_activity WHERE pid = $1",
-			ch.holderPID).Scan(&state)
-		if state == "active" || time.Now().After(deadline) {
-			break
+	})
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		var ready bool
+		err := pool.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM pg_stat_activity
+			WHERE pid = $1 AND state = 'active' AND wait_event = 'PgSleep'
+		)`, ch.holderPID).Scan(&ready)
+		if err != nil {
+			t.Fatalf("check live holder: %v", err)
+		}
+		if ready {
+			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	for i, sql := range []string{"ALTER TABLE " + ident + " ADD COLUMN v int",
-		"SELECT count(*) FROM " + ident} {
-		c := dial()
-		wg.Add(1)
-		go func() { defer wg.Done(); _, _ = c.Exec(context.Background(), sql) }()
-		waitComposedWaiters(t, ctx, pool, i+1)
-	}
+	t.Fatal("holder never entered pg_sleep")
+}
+
+func (ch *m5Chain) cleanupAtEnd(t *testing.T, pool *pgxpool.Pool, wg *sync.WaitGroup,
+	conns *[]*pgx.Conn, ident string) {
+	t.Helper()
 	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(), "SELECT pg_cancel_backend($1)", ch.holderPID)
-		wg.Wait()
-		for _, c := range conns {
-			_ = c.Close(context.Background())
+		bg := context.Background()
+		if ch.holderPID != 0 {
+			if _, err := pool.Exec(bg, "SELECT pg_cancel_backend($1)", ch.holderPID); err != nil {
+				t.Errorf("cancel test holder: %v", err)
+			}
 		}
-		_, _ = pool.Exec(context.Background(), "DROP TABLE IF EXISTS "+ident)
+		wg.Wait()
+		for _, c := range *conns {
+			if err := c.Close(bg); err != nil {
+				t.Errorf("close test session: %v", err)
+			}
+		}
+		if _, err := pool.Exec(bg, "DROP TABLE IF EXISTS "+ident); err != nil {
+			t.Errorf("drop chain table: %v", err)
+		}
 	})
-	return ch
 }
 
 type m5Fixture struct {
@@ -108,8 +143,12 @@ type m5Fixture struct {
 
 func newM5Fixture(t *testing.T) *m5Fixture {
 	t.Helper()
-	dsn := testdb.SkipUnlessLive(t)
-	ctx := context.Background()
+	return newM5FixtureOn(t, testdb.SkipUnlessLive(t))
+}
+
+func newM5FixtureOn(t *testing.T, dsn string) *m5Fixture {
+	t.Helper()
+	ctx := t.Context()
 	c := composedConfig("standalone")
 	c.MCP.Enabled, c.MCP.Transport = true, "http"
 	installComposedGlobals(t, c)
@@ -163,6 +202,7 @@ func m5Router(t *testing.T, c *config.Config, mgr *fleet.DatabaseManager,
 			migrationFactory: configuredMCPMigrationRuntime},
 		Policy: access, Ledger: access, Value: access, Guarantees: access,
 		Investigations: access, Actions: access,
+		RequestStatus: mcp.NewRequestStatusReader(fleetStatusPools(mgr)),
 	})
 	if err != nil {
 		t.Fatalf("backend: %v", err)
@@ -186,6 +226,11 @@ func m5Router(t *testing.T, c *config.Config, mgr *fleet.DatabaseManager,
 // only for a viewer.
 func m5Token(t *testing.T, pool *pgxpool.Pool, scopes []string) string {
 	t.Helper()
+	return m5ScopedToken(t, pool, scopes, []string{"core", "incidents"})
+}
+
+func m5ScopedToken(t *testing.T, pool *pgxpool.Pool, scopes, sets []string) string {
+	t.Helper()
 	ctx := context.Background()
 	id, err := auth.CreateUser(ctx, pool, fmt.Sprintf("m5-%d@test.local",
 		time.Now().UnixNano()), "correct horse battery", auth.RoleOperator)
@@ -194,7 +239,7 @@ func m5Token(t *testing.T, pool *pgxpool.Pool, scopes []string) string {
 	}
 	tok, err := mcptoken.NewStore(pool).Create(ctx, mcptoken.CreateRequest{
 		Name: fmt.Sprintf("m5-%d", time.Now().UnixNano()), Kind: mcptoken.KindOperator,
-		Scopes: scopes, Databases: []string{"*"}, ExpiresIn: time.Hour,
+		Scopes: scopes, Toolsets: sets, Databases: []string{"*"}, ExpiresIn: time.Hour,
 		OwnerUserID: id, CreatedBy: "m5@test.local"})
 	if err != nil {
 		t.Fatalf("token: %v", err)
@@ -254,6 +299,11 @@ func TestComposedSRE_M5_MCPRequestExecutionQueuesOnceAndNeverExecutes(t *testing
 	if code, _, _ := f.mcpTool(t, "", "sre_propose_action", inv); code !=
 		http.StatusUnauthorized {
 		t.Fatalf("no session = %d, want 401", code)
+	}
+	basic := m5ScopedToken(t, f.pool, mcpScopes(true), nil)
+	if _, _, denied := f.mcpTool(t, basic, "sre_propose_action", inv); denied == nil ||
+		denied["code"] != float64(-32014) || denied["reason"] != "not_in_toolset" {
+		t.Fatalf("missing incident tools = %v, want not_in_toolset", denied)
 	}
 	if _, _, rpcErr := f.mcpTool(t, f.viewer, "sre_propose_action", inv); rpcErr == nil ||
 		rpcErr["code"] != float64(-32001) {

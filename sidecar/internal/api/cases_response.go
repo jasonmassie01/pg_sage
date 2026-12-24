@@ -22,12 +22,12 @@ func casesHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 		}
 		focus := r.URL.Query().Get("case")
 		if focus != "" && !validCaseIdentity(focus) {
-			jsonError(w, "invalid case parameter", http.StatusBadRequest)
+			deny(w, "invalid case parameter", http.StatusBadRequest)
 			return
 		}
 		opts, err := parseCasesListOptions(r.URL.Query())
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		source, ok := casesFindingSource(w, r.URL.Query())
@@ -36,15 +36,16 @@ func casesHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 		}
 		report := emptyCasesReport()
 		if mgr != nil {
-			report = collectCases(withFindingSource(r.Context(), source), mgr, database)
+			report = collectCases(withFindingSource(withReaderZone(r, mgr), source), mgr, database)
 		}
 		if rejectSingleDatabaseFailure(w, database, report) {
 			return
 		}
 		body := casesResponseBody(database, report)
 		addFindingSourceFields(body, source)
+		body["source_states"] = SourceStates(mgr, database, source, report.Unavailable...)
 		if focus != "" {
-			body["focus"] = addFocusedCase(r.Context(), mgr, database, &report, focus)
+			body["focus"] = addFocusedCase(withReaderZone(r, mgr), mgr, database, &report, focus)
 			body["cases"], body["total"] = report.Cases, len(report.Cases)
 		}
 		applyCasesListOptions(body, report.Cases, opts)

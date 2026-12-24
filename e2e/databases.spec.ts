@@ -168,17 +168,17 @@ test.describe('Databases (admin)', () => {
         page.waitForResponse((res) =>
           res.url().includes('/api/v1/databases/managed') &&
           res.request().method() === 'POST' &&
-          res.status() === 400,
+          res.status() === 409,
         ),
         page.locator('[data-testid="db-save-button"]').click(),
       ]);
-      await expect(page.locator('main')).toContainText('encryption_key');
+      await expect(page.locator('main')).toContainText('SAGE_DATA_DIR');
       consoleErrors = consoleErrors.filter(
-        (msg) => !msg.includes('400 (Bad Request)'),
+        (msg) => !msg.includes('409 (Conflict)'),
       );
     });
 
-  test('edit form test connection uses unsaved fields and stored password',
+  test('test connection uses a fresh password for edits and a saved one after undo',
     async ({ page }, testInfo) => {
       if (await isYAMLFleetReadOnly(page)) {
         await expect(page.locator('[data-testid="db-edit-button"]'))
@@ -209,14 +209,25 @@ test.describe('Databases (admin)', () => {
       const missingDB =
         `codex_missing_${testInfo.workerIndex}_${Date.now()}`;
       await page.locator('[data-testid="db-database"]').fill(missingDB);
-      await page.locator('[data-testid="db-test-connection"]').click();
-      await expect(page.locator('[data-testid="db-form"]'))
-        .toContainText('Error:');
+      const testConnection = page.getByTestId('db-test-connection');
+      await expect(testConnection).toBeDisabled();
+      await expect(page.getByTestId('db-save-button')).toBeDisabled();
+      await expect(page.getByTestId('db-form')).toContainText('database changed');
+      await page.getByTestId('db-password').fill('postgres');
+      const [preview] = await Promise.all([
+        page.waitForResponse(r => new URL(r.url()).pathname ===
+          `/api/v1/databases/managed/${db.id}/test`),
+        testConnection.click(),
+      ]);
+      expect(preview.status()).toBe(200);
+      expect(await preview.json()).toMatchObject({ ok: false, status: 'error' });
+      await expect(page.getByTestId('db-form')).toContainText('Error:');
 
       await page.locator('[data-testid="db-database"]').fill(
         db.database_name,
       );
-      await page.locator('[data-testid="db-test-connection"]').click();
+      await expect(page.getByTestId('db-password')).toHaveValue('');
+      await testConnection.click();
       await expect(page.locator('[data-testid="db-form"]'))
         .toContainText('Connected -');
 
@@ -263,7 +274,7 @@ test.describe('Databases (admin)', () => {
           page.waitForResponse((res) =>
             res.url().includes(`/api/v1/databases/managed/${db.id}`) &&
             res.request().method() === 'PUT' &&
-            res.status() === 200,
+            res.status() === 202,
           ),
           page.locator('[data-testid="db-save-button"]').click(),
         ]);

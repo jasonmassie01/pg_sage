@@ -24,11 +24,11 @@ const (
 )
 
 // ProductionOwners returns every reconfiguration owner the sidecar registers
-// in some mode: trust_policy, llm, llm_redaction, briefing and alerting in
+// in some mode: trust_policy, monitoring, llm, llm_redaction, briefing and alerting in
 // every mode,
 // fleet_databases in YAML fleet mode. The result is a fresh copy.
 func ProductionOwners() []string {
-	return []string{TrustPolicyOwner, LLMOwner, LLMRedactionOwner, BriefingOwner,
+	return []string{TrustPolicyOwner, MonitoringOwner, LLMOwner, LLMRedactionOwner, BriefingOwner,
 		AlertingOwner, FleetDatabasesOwner}
 }
 
@@ -142,6 +142,9 @@ func isRestartField(path string) bool {
 // would be labelled reconfigure yet wait for a restart in every mode
 // (config-07), so it stays restart-bound until an owner exists.
 func reconfigurationOwner(path string) string {
+	if monitoringField(path) {
+		return MonitoringOwner
+	}
 	if path == "llm.redact_numeric_literals" {
 		return LLMRedactionOwner // llm-09: process-wide, registered in every mode
 	}
@@ -149,6 +152,8 @@ func reconfigurationOwner(path string) string {
 	case "briefing.schedule", "briefing.channels", "briefing.slack_webhook_url",
 		"briefing.only_when_changed", "briefing.dba_hour_rate_usd": // ux-02b
 		return BriefingOwner // llm-06: briefing.fleet_mode stays restart-bound
+	case "api.public_url":
+		return AlertingOwner
 	case "alerting.cooldown_minutes", "alerting.quiet_hours_start",
 		"alerting.quiet_hours_end", "alerting.timezone", "alerting.repeat_minutes":
 		return AlertingOwner // alerting-06
@@ -169,7 +174,7 @@ func isLLMResourceField(path string) bool {
 		"enabled", "endpoint", "api_key", "model", "auth",
 		"timeout_seconds", "cooldown_seconds",
 		"json_mode", "token_parameter", "tool_reasoning_effort",
-		"global_token_budget_daily",
+		"global_token_budget_daily", "daily_tokens",
 	} {
 		if path == "llm."+suffix {
 			return true

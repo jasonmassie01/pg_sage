@@ -36,7 +36,7 @@ func snapshotLatestHandler(
 				})
 				return
 			}
-			jsonError(w, "database is required", http.StatusBadRequest)
+			deny(w, "database is required", http.StatusBadRequest)
 			return
 		}
 		metric := r.URL.Query().Get("metric")
@@ -54,7 +54,7 @@ func writeLatestSnapshot(
 ) {
 	if selected.pool == nil {
 		if selected.name == "" {
-			jsonError(w, "database not found", http.StatusNotFound)
+			deny(w, "database not found", http.StatusNotFound)
 			return
 		}
 		jsonResponse(w, map[string]any{
@@ -88,7 +88,7 @@ func snapshotHistoryHandler(
 		q := r.URL.Query()
 		database := q.Get("database")
 		if err := validateDatabaseParam(database); err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		metric := q.Get("metric")
@@ -97,16 +97,16 @@ func snapshotHistoryHandler(
 		}
 		selected, ok := resolveSingleDatabaseRequestPool(mgr, database)
 		if !ok {
-			jsonError(w, "database is required", http.StatusBadRequest)
+			deny(w, "database is required", http.StatusBadRequest)
 			return
 		}
 		if msg := historyMetricProblem(metric); msg != "" {
-			jsonError(w, msg, http.StatusBadRequest)
+			deny(w, msg, http.StatusBadRequest)
 			return
 		}
 		if selected.pool == nil {
 			if selected.name == "" {
-				jsonError(w, "database not found", http.StatusNotFound)
+				deny(w, "database not found", http.StatusNotFound)
 				return
 			}
 			jsonResponse(w, map[string]any{
@@ -162,7 +162,7 @@ func fleetHealthHandler(
 		q := r.URL.Query()
 		database := q.Get("database")
 		if err := validateDatabaseParam(database); err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		from, to := fleetHealthWindow(q)

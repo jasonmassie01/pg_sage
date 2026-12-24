@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/pg-sage/sidecar/internal/collector"
+	"github.com/pg-sage/sidecar/internal/provider"
 )
 
 // promptEnv is what every sub-advisor prompt states about the database it
@@ -116,6 +117,11 @@ var platformSettingsSurface = map[string]string{
 // GateConfigFindingsHost still enforces all of this on the answer.
 func platformNote(platform string) string {
 	p := strings.ToLower(strings.TrimSpace(platform))
+	if p == provider.HorizonDB {
+		return "Platform: Azure HorizonDB (managed service). Settings are guidance-only. " +
+			"Review the compute pool's parameter group. Do not suggest running ALTER SYSTEM, " +
+			"ALTER DATABASE or Azure CLI commands. pg_sage withholds configuration SQL."
+	}
 	if p == "unknown" {
 		return "Platform: unknown (the provider probe has not identified the host). " +
 			"Do not assume ALTER SYSTEM can be used; say in the rationale that the " +

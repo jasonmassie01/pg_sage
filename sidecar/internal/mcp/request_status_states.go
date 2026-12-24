@@ -82,7 +82,8 @@ func planState(status string) RequestRecord {
 		return record("halted", byPerson, "halted mid-change; a person resumes, reverts "+
 			"or cancels it", false)
 	case "completed":
-		return record("completed", byPerson, "every step ran and was judged", true)
+		return record("completed", byPerson, "Plan completed. No stage evidence is available. "+
+			"Inspect get_plan before relying on the change.", true)
 	case "reverted":
 		return record("reverted", byPerson, "reverted", true)
 	case "rejected":

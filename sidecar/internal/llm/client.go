@@ -29,15 +29,16 @@ type Client struct {
 	// Circuit breaker state (breaker.go). failures counts consecutive
 	// counted failures; lastClass, lastErrorAt and lastSuccessAt feed the
 	// status. retryDelays is the ladder when no Retry-After is sent.
-	mu            sync.Mutex
-	state         breakerState
-	failures      int
-	openedAt      time.Time
-	cooldown      time.Duration
-	lastClass     errClass
-	lastErrorAt   time.Time
-	lastSuccessAt time.Time
-	retryDelays   []time.Duration
+	mu                sync.Mutex
+	state             breakerState
+	failures          int
+	openedAt          time.Time
+	lastQuestionProbe time.Time
+	cooldown          time.Duration
+	lastClass         errClass
+	lastErrorAt       time.Time
+	lastSuccessAt     time.Time
+	retryDelays       []time.Duration
 
 	// Token budget tracking. Both fields are atomic because Chat is
 	// called concurrently from per-database analyzers/optimizers/advisors
@@ -55,8 +56,9 @@ type Client struct {
 	// ceiling is an optional stricter daily cap (SetCeiling) and global
 	// the optional process-wide budget (SetGlobalBudget); both are atomic
 	// because wiring may set them while other runtimes already call Chat.
-	ceiling atomic.Pointer[ceilingFunc]
-	global  atomic.Pointer[Budget]
+	ceiling        atomic.Pointer[ceilingFunc]
+	global         atomic.Pointer[Budget]
+	budgetDatabase atomic.Pointer[string]
 
 	throttleMu sync.Mutex
 	activeKeys map[string]struct{}
@@ -163,6 +165,9 @@ func (c *Client) checkAvailable(
 ) (probe bool, err error) {
 	if !configEnabled(cfg) {
 		return false, ErrLLMDisabled
+	}
+	if question(ctx) != nil {
+		return c.admitQuestion()
 	}
 	return c.admit(forcedProbe(ctx))
 }
@@ -281,15 +286,14 @@ func shouldRecordProviderFailure(
 	return requestCtx.Err() == context.DeadlineExceeded
 }
 
-// doRequest keeps native workspace credentials on the request's validated
-// origin. net/http's default redirect policy can forward Authorization to
-// subdomains and other ports, so native requests must not follow redirects.
-func (c *Client) doRequest(req *http.Request, cfg config.LLMConfig) (*http.Response, error) {
+// Keep native workspace credentials and signed tool turns on their original endpoint.
+func (c *Client) doRequest(req *http.Request, cfg config.LLMConfig,
+	signed bool) (*http.Response, error) {
 	if err := cfg.ValidateDatabricksApp(); err != nil {
 		return nil, err
 	}
 	client := c.httpClient
-	if cfg.Auth == "databricks" {
+	if signed || cfg.Auth == "databricks" {
 		nativeClient := *client
 		nativeClient.CheckRedirect = func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse

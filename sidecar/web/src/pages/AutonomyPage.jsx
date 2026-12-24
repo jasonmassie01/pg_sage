@@ -1,3 +1,4 @@
+import { formatTime } from '../lib/time'
 import { useState } from 'react'
 import { useAPI } from '../hooks/useAPI'
 import { LoadingSpinner } from '../components/LoadingSpinner'
@@ -146,7 +147,7 @@ function Header({ data, embedded }) {
             Earned autonomy is not enforced (sre.autonomy.enforce: false)</span>}
         <span>Database: {data?.database}</span>
         <span data-testid="newest-bench">
-          Newest bench report: {bench ? `${bench.provenance}, ${bench.generated_at}`
+          Newest bench report: {bench ? `${bench.provenance}, ${formatTime(bench.generated_at)}`
             : 'none for this pg_sage build'}
         </span>
       </div>
@@ -194,7 +195,7 @@ function PendingProposals({ families, isAdmin, canAct, onDecide }) {
       {pending.map(p => (
         <div key={p.id} className="flex flex-wrap items-center gap-3 text-sm">
           <span style={strong}>{p.family} / {p.class}: {p.from} to {p.to}</span>
-          <span className="text-xs" style={muted}>expires {p.expires_at}</span>
+          <span className="text-xs" style={muted}>expires {formatTime(p.expires_at)}</span>
           {isAdmin && (
             <button className="rounded px-2 py-1 text-xs"
               style={{ border: '1px solid var(--green)' }}

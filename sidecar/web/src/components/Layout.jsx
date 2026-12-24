@@ -1,6 +1,7 @@
 /* eslint-disable react-refresh/only-export-components */
-import { createContext, useContext, useState, useEffect } from 'react'
-import { LogOut, Menu, X, ChevronDown } from 'lucide-react'
+import { createContext, useContext, useRef, useState, useEffect, useLayoutEffect } from 'react'
+import { LogOut, Menu, X } from 'lucide-react'
+import { NavigationDrawer, NavigationScope } from './NavigationDrawer'
 import { DatabasePicker } from './DatabasePicker'
 import { EmergencyStopControl } from './EmergencyStopControl'
 import { useAPI } from '../hooks/useAPI'
@@ -10,14 +11,17 @@ import { FreshnessIndicator } from './FreshnessIndicator'
 import { TimeRangePicker } from './TimeRangePicker'
 import { TimeZoneToggle } from './TimeZoneToggle'
 import { HeaderTrustBadge } from './HeaderTrustBadge'
+import { StatusStrip } from './StatusStrip'
 import { PageIntro } from './PageIntro'
+import { PageHelp } from './PageHelp'
 import { pageGuide } from './pageGuide'
 import { MonitoringContext } from './MonitoringContext'
+import { periodicScope } from '../pages/inbox/visitSummary'
 import { PageErrorBoundary } from './PageErrorBoundary'
 import { SecretsPostureBanner } from './SecretsPostureBanner'
-import { findRoute, navGroups, routeHref, routeLabel } from '../routes'
+import { findRoute } from '../routes'
 import { inboxBadge } from '../lib/inbox'
-import { readPref, writePref } from '../lib/storage'
+import { SideNav } from './frame/SideNav'
 
 const PendingActionsContext = createContext({ refetch: () => {} })
 
@@ -25,140 +29,21 @@ export function usePendingActionsRefetch() {
   return useContext(PendingActionsContext).refetch
 }
 
-function NavHeading({ children }) {
-  return (
-    <div
-      className="px-3 mt-4 mb-1"
-      style={{
-        fontSize: '10px',
-        textTransform: 'uppercase',
-        letterSpacing: '0.08em',
-        color: 'var(--text-secondary)',
-      }}>
-      {children}
-    </div>
-  )
-}
-
 // inboxCountURL is the inbox count of the selected database, or of the
 // fleet in the all-databases view (ux-01b: the one nav badge).
 function inboxCountURL(selectedDB) {
-  const base = '/api/v1/inbox/count'
+  const base = '/api/v1/inbox/count?attention=true'
   return selectedDB && selectedDB !== 'all'
-    ? `${base}?database=${encodeURIComponent(selectedDB)}` : base
-}
-
-function NavLink({ route, active, pending }) {
-  const Icon = route.icon
-  return (
-    <a
-      href={routeHref(route)}
-      aria-current={active ? 'page' : undefined}
-      data-testid={route.testId}
-      className={`sage-nav-link flex items-center gap-2 px-3 py-2 rounded text-sm${active ? ' sage-nav-link-active' : ''}`}
-      style={{
-        color: active
-          ? 'var(--accent)' : 'var(--text-secondary)',
-        background: active
-          ? 'var(--bg-hover)' : 'transparent',
-      }}>
-      <Icon size={16} />
-      {routeLabel(route)}
-      {route.id === 'inbox' && pending && (
-        <span data-testid="nav-badge"
-          title={pending.title}
-          className="ml-auto px-1.5 py-0.5 rounded-full text-xs"
-          style={{
-            background: 'var(--red-solid)',
-            color: '#fff',
-            fontSize: '0.65rem',
-            lineHeight: 1,
-          }}>
-          {pending.text}
-        </span>
-      )}
-    </a>
-  )
-}
-
-// CollapsibleNav is a nav group the viewer can fold (ux-11: Evidence).
-// Layout keeps the open state so the desktop sidebar and the mobile drawer
-// share it.
-function CollapsibleNav({ group, activeId, pending, open, onToggle }) {
-  const listId = `${group.id}-navigation`
-  return (
-    <div>
-      <button type="button" aria-expanded={open} aria-controls={listId}
-        onClick={onToggle}
-        className="mt-3 flex w-full items-center gap-2 rounded px-3 py-2 text-sm"
-        style={{ color: 'var(--text-secondary)' }}>
-        <ChevronDown size={16} aria-hidden="true"
-          style={{ transform: open ? 'rotate(180deg)' : 'none' }} />
-        {group.heading}
-      </button>
-      {open && (
-        <div id={listId} className="ml-3 border-l pl-2" style={{ borderColor: 'var(--border)' }}>
-          {group.routes.map(route => (
-            <NavLink key={route.id} route={route} active={route.id === activeId}
-              pending={pending} />
-          ))}
-        </div>
-      )}
-    </div>
-  )
-}
-
-// SidebarNav renders the nav groups this user can see, from the route
-// registry (dashboard-06).
-function SidebarNav({ user, platformManaged, activeId, pending, collapsed }) {
-  return navGroups(user, platformManaged).map(group => (group.collapsible
-    ? <CollapsibleNav key={group.id} group={group} activeId={activeId} pending={pending}
-      open={collapsed.isOpen(group)} onToggle={() => collapsed.toggle(group)} />
-    : (
-      <div key={group.id}>
-        <NavHeading>{group.heading}</NavHeading>
-        {group.routes.map(route => (
-          <NavLink key={route.id} route={route} active={route.id === activeId}
-            pending={pending} />
-        ))}
-      </div>
-    )))
-}
-
-const navPrefKey = group => `pg_sage_nav_${group.id}`
-
-// storedOpen is the viewer's last choice for a collapsible group: true,
-// false, or null when they made none (or storage is unavailable).
-function storedOpen(group) {
-  const value = readPref(navPrefKey(group), '')
-  if (value === 'open') return true
-  if (value === 'closed') return false
-  return null
-}
-
-// useCollapsedGroups: a collapsible group is open when the viewer last
-// opened it, or, before any choice, when the current page is in it. The
-// choice persists per browser (lib/storage.js); blocked storage keeps it
-// for this page view only.
-function useCollapsedGroups(activeRoute) {
-  const [choices, setChoices] = useState({})
-  const choice = group => (group.id in choices ? choices[group.id] : storedOpen(group))
-  const isOpen = group => choice(group) ?? activeRoute?.navGroup === group.id
-  const toggle = group => {
-    const next = !isOpen(group)
-    writePref(navPrefKey(group), next ? 'open' : 'closed')
-    setChoices(prev => ({ ...prev, [group.id]: next }))
-  }
-  return { isOpen, toggle }
+    ? `${base}&database=${encodeURIComponent(selectedDB)}` : base
 }
 
 // ScopeEmpty stands in for the scope picker before any database exists;
 // only an admin can open the Fleet page to add one.
-function ScopeEmpty({ isAdmin }) {
+function ScopeEmpty({ isAdmin, periodic }) {
   return (
     <span data-testid="scope-empty" className="text-sm"
       style={{ color: 'var(--text-secondary)' }}>
-      No databases yet.{' '}
+      {periodic ? 'No continuous monitoring yet.' : 'No databases yet.'}{' '}
       {isAdmin
         ? <a href="#/manage-databases" className="underline"
           style={{ color: 'var(--accent)' }}>Add a database</a>
@@ -176,6 +61,16 @@ export function Layout({
   ...rest
 }) {
   const hash = (window.location.hash || '#/').split('?')[0]
+  const heading = useRef(null)
+  const previous = useRef(hash)
+  useEffect(() => {
+    if (previous.current !== hash && !document.querySelector('dialog[open]')) {
+      heading.current?.focus()
+    }
+    previous.current = hash
+  }, [hash])
+  const incident = ['act_now', 'unreachable'].includes(fleetData?.home?.state) ||
+    new URLSearchParams(window.location.hash.split('?')[1]).get('source') === 'incident'
   const canReviewActions =
     user?.role === 'admin' || user?.role === 'operator'
   const { data: countData, refetch: refetchPending } = useAPI(
@@ -186,6 +81,9 @@ export function Layout({
   // It refetches on any database's action events and when a page decides
   // something; a hidden tab refreshes it when shown.
   useLiveRefetch(['actions'], refetchPending)
+  // No event type of its own: the stop state and the health of the header are
+  // read again when the tab has been without its stream (UI-08).
+  useLiveRefetch([], onFleetChanged)
   const pending = inboxBadge(countData)
   const liveStatus = useLiveStatus()
   const emergencyStopped =
@@ -195,52 +93,41 @@ export function Layout({
   const platformManaged = authMode === 'databricks_app'
   const activeRoute = findRoute(hash)
   const headerTitle = pageTitle || activeRoute?.title || 'pg_sage'
+  const guide = pageGuide(hash, { pageTitle, authMode })
+  const linkedPlan = activeRoute?.id === 'actions' &&
+    new URLSearchParams(window.location.hash.split('?')[1]).has('plan')
   // Each tab names its page for the tab list and screen readers (dashboard-10).
-  useEffect(() => {
+  // The tab and the page must announce the same destination on first paint.
+  useLayoutEffect(() => {
     document.title = headerTitle === 'pg_sage' ? 'pg_sage' : `${headerTitle} · pg_sage`
   }, [headerTitle])
   const [drawerOpen, setDrawerOpen] = useState(false)
-  const collapsed = useCollapsedGroups(activeRoute)
-
-  // Close the drawer on navigation. Listen for hashchange so that
-  // clicking a link inside the drawer (which is a plain anchor)
-  // doesn't leave the overlay stuck over the content.
-  useEffect(() => {
-    const close = () => setDrawerOpen(false)
-    window.addEventListener('hashchange', close)
-    return () => window.removeEventListener('hashchange', close)
-  }, [])
-
-  // Lock body scroll while the drawer is open on mobile.
-  useEffect(() => {
-    if (!drawerOpen) return
-    const prev = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => { document.body.style.overflow = prev }
-  }, [drawerOpen])
 
   const navContent = (
     <>
       <div className="sage-brand">
         <a href="#/" className="sage-brand-home" aria-label="pg_sage home">
           <span className="sage-brand-mark" aria-hidden="true">pg<span>_</span></span>
-          <span><span className="sage-brand-name">pg_sage</span><span className="sage-brand-caption">POSTGRES, WITH RECEIPTS.</span></span>
+          <span className="sage-brand-name">pg_sage</span>
         </a>
         <button
           type="button"
           aria-label="Close navigation"
+          data-autofocus
           data-testid="sidebar-close"
           onClick={() => setDrawerOpen(false)}
-          className="md:hidden p-1 rounded"
+          className="md:hidden p-3 rounded"
           style={{ color: 'var(--text-secondary)' }}>
           <X size={18} />
         </button>
       </div>
 
-      <div className="sage-sidebar-label"><span className="sage-terminal-prompt" aria-hidden="true">❯</span> database control room</div>
+      {drawerOpen && <NavigationScope selectedDB={selectedDB} selectedTag={selectedTag}
+        databases={databases} fleetData={fleetData} error={fleetError || scopeNotice}
+        role={user?.role} />}
 
-      <SidebarNav user={user} platformManaged={platformManaged}
-        activeId={activeRoute?.id} pending={pending} collapsed={collapsed} />
+      <SideNav user={user} platformManaged={platformManaged}
+        activeId={activeRoute?.id} pending={pending} />
 
       <div
         className="sage-account mt-auto pt-4"
@@ -274,73 +161,58 @@ export function Layout({
 
   return (
     <div className="sage-shell flex h-screen min-w-0 overflow-hidden" {...rest}>
-      {/* Desktop sidebar */}
-      <nav
-        data-testid="sidebar-desktop"
-        aria-label="Main navigation"
-        className="sage-sidebar hidden md:flex w-56 flex-shrink-0 border-r
-          flex-col p-4 gap-1"
-        style={{
-          background: 'var(--bg-card)',
-          borderColor: 'var(--border)',
-        }}>
-        {navContent}
-      </nav>
-
-      {/* Mobile drawer (shown only when open) */}
-      {drawerOpen && (
-        <>
-          <div
-            data-testid="sidebar-overlay"
-            className="md:hidden fixed inset-0 z-40"
-            style={{ background: 'rgba(0,0,0,0.5)' }}
-            onClick={() => setDrawerOpen(false)}
-          />
-          <nav
-            aria-label="Mobile navigation"
-            data-testid="sidebar-drawer"
-            className="sage-sidebar md:hidden fixed top-0 left-0 bottom-0 z-50
-              w-64 border-r flex flex-col p-4 gap-1 overflow-y-auto"
-            style={{
-              background: 'var(--bg-card)',
-              borderColor: 'var(--border)',
-            }}>
-            {navContent}
-          </nav>
-        </>
+      <button type="button" className="sage-skip"
+        onClick={() => document.getElementById('operator-content')?.focus()}>
+        Skip to content
+      </button>
+      {drawerOpen ? (
+        <NavigationDrawer setOpen={setDrawerOpen}>{navContent}</NavigationDrawer>
+      ) : (
+        <nav data-testid="sidebar-desktop" aria-label="Main navigation"
+          className="sage-sidebar hidden md:flex w-56 flex-shrink-0 border-r flex-col p-4 gap-1"
+          style={{ background: 'var(--bg-card)', borderColor: 'var(--border)' }}>
+          {navContent}
+        </nav>
       )}
 
       <main className="sage-main flex-1 overflow-auto min-w-0" id="main-content">
-        <header
+        <header data-scoped-plan={linkedPlan || undefined}
           className="sage-header flex items-center justify-between gap-2
             px-3 md:px-4 py-3 md:py-4 border-b"
           style={{ borderColor: 'var(--border)' }}>
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 w-full md:w-auto">
             <button
               type="button"
               aria-label="Open navigation"
+              aria-haspopup="dialog" aria-expanded={drawerOpen}
               data-testid="sidebar-open"
               onClick={() => setDrawerOpen(true)}
-              className="md:hidden p-1.5 rounded flex-shrink-0"
+              className="md:hidden p-2.5 rounded flex-shrink-0"
               style={{
                 color: 'var(--text-primary)',
                 border: '1px solid var(--border)',
               }}>
               <Menu size={18} />
             </button>
-            <div className="min-w-0">
-              <div className="sage-header-eyebrow">POSTGRES OPERATIONS <span aria-hidden="true">/</span> CONTROL ROOM</div>
-              <h1
+            <div className="min-w-0 flex-1">
+              <h1 ref={heading} tabIndex={-1}
               className="text-base md:text-lg font-semibold truncate"
               style={{ color: 'var(--text-primary)' }}>
               {headerTitle}
               </h1>
             </div>
+            <PageHelp key={hash} id={activeRoute?.id} title={headerTitle} guide={guide}
+              role={user?.role} />
           </div>
           <div className="flex items-center gap-1.5 md:gap-3
             flex-wrap justify-end min-w-0">
             <FreshnessIndicator status={liveStatus} updatedAt={fleetUpdatedAt} />
             <EmergencyStopControl
+              user={user}
+              inventoryError={fleetError}
+              scopeNotice={scopeNotice}
+              onSelectDB={onSelectDB}
+              selectedTag={selectedTag}
               databases={fleetData?.databases || []}
               selectedDB={selectedDB}
               canControl={canReviewActions}
@@ -349,12 +221,13 @@ export function Layout({
               onChanged={onFleetChanged}
             />
             <HeaderTrustBadge rows={fleetData?.databases} selectedDB={selectedDB} />
-            {activeRoute?.usesTimeRange && (
+            {activeRoute?.usesTimeRange && !linkedPlan && (
               <TimeRangePicker label={activeRoute.timeRangeLabel} />
             )}
             <TimeZoneToggle />
             <DatabasePicker
               data-testid="database-picker"
+              periodic={activeRoute?.id === 'inbox' && periodicScope(user, fleetData, 1)}
               databases={databases}
               selected={selectedDB}
               selectedTag={selectedTag}
@@ -362,21 +235,24 @@ export function Layout({
               onSelectTag={onSelectTag}
             />
             {fleetData && !fleetError && databases?.length === 0 && (
-              <ScopeEmpty isAdmin={isAdmin} />
+              <ScopeEmpty isAdmin={isAdmin} periodic={periodicScope(user, fleetData, 0)} />
             )}
           </div>
         </header>
-        <div className="sage-content p-3 md:p-6">
+        <div className="sage-content p-3 md:p-6" id="operator-content" tabIndex={-1}>
           {/* A page render error stays here; the header and nav survive. */}
           <PageErrorBoundary resetKey={window.location.hash || '#/'}>
+            <StatusStrip admin={isAdmin} data={fleetData} error={fleetError || scopeNotice}
+              database={selectedDB} tag={selectedTag} home={activeRoute?.id === 'inbox'} />
             <SecretsPostureBanner isAdmin={isAdmin} />
             {scopeNotice && (
               <p role="status" data-testid="scope-notice" className="mb-4 text-sm"
                 style={{ color: 'var(--amber, #f0a54a)' }}>{scopeNotice}</p>
             )}
             <MonitoringContext database={selectedDB} fleetData={fleetData}
-              error={fleetError} user={user} />
-            <PageIntro route={hash} guide={pageGuide(hash, { pageTitle, authMode })} />
+              error={fleetError} user={user} compact={linkedPlan}
+              inspect={activeRoute?.id === 'database'} />
+            {!incident && <PageIntro route={hash} guide={guide} role={user?.role} />}
             <PendingActionsContext.Provider
               value={{ refetch: refetchPending }}>
               {children}

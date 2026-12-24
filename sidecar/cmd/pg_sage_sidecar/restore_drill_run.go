@@ -37,7 +37,10 @@ func drillTarget(ctx context.Context, c *config.Config, cloneCfg config.ClonePro
 	run := drillRun{c: c, cloneCfg: cloneCfg, inst: inst, adapter: adapter,
 		adapterName: name, scope: scope, capability: capability, doc: resolved,
 		pager: pager}
+	budget := drill.Budget{MaxDuration: time.Duration(resolved.MaxDurationMinutes) * time.Minute}
+	estimate := capability.Estimate(drill.ReceiptTTL(budget), cloneRateFor(c.Cost, inst.name))
 	return drill.Target{Database: inst.name, Enabled: true, Kind: capability.Kind,
+		CostLabel:     estimate.Label,
 		AllowFullCopy: cloneCfg.AllowFullCopy, Kinds: kinds,
 		CadenceDays:      int(resolved.CadenceDays),
 		GateProduction:   agentGateNeedsDrill(ctx, inst.name),

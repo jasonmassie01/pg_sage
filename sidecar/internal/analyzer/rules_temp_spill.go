@@ -56,7 +56,7 @@ func (a *Analyzer) resolveClearedTempSpills(ctx context.Context, cur, prev *coll
 }
 
 func (a *Analyzer) finishTempSpillCycle(ctx context.Context, cur, prev *collector.Snapshot, active []Finding) {
-	a.eval.fail("temp_spill") // Never use category-wide absence as recovery.
+	a.eval.hold("temp_spill") // Never use category-wide absence as recovery.
 	a.resolveClearedTempSpills(ctx, cur, prev, active)
 }
 

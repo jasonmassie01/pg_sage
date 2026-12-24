@@ -17,7 +17,7 @@ type liveSettings struct {
 // ValidateSchedule checks a briefing.schedule cron expression. Empty is
 // valid and turns scheduled briefings off.
 func ValidateSchedule(expr string) error {
-	if strings.TrimSpace(expr) == "" {
+	if strings.TrimSpace(expr) == "" || expr == "off" {
 		return nil
 	}
 	_, err := parseCron(expr)
@@ -38,7 +38,7 @@ func (w *Worker) Reconfigure(bc config.BriefingConfig) error {
 func newLiveSettings(bc config.BriefingConfig) (*liveSettings, error) {
 	bc.Channels = append([]string(nil), bc.Channels...)
 	s := &liveSettings{cfg: bc}
-	if strings.TrimSpace(bc.Schedule) == "" {
+	if strings.TrimSpace(bc.Schedule) == "" || bc.Schedule == "off" {
 		return s, nil
 	}
 	sched, err := parseCron(bc.Schedule)

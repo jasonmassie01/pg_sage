@@ -8,24 +8,21 @@ func Clone(cfg *Config) *Config {
 		return nil
 	}
 	cp := *cfg
-	cp.Databases = append([]DatabaseConfig(nil), cfg.Databases...)
-	for i := range cp.Databases {
-		cp.Databases[i].Tags = append(
-			[]string(nil), cfg.Databases[i].Tags...)
-		cp.Databases[i].ExecutorEnabled = cloneBool(cfg.Databases[i].ExecutorEnabled)
-		cp.Databases[i].LLMEnabled = cloneBool(cfg.Databases[i].LLMEnabled)
-		cp.Databases[i].Verify.IOCapacity = cloneIOCapacity(
-			cfg.Databases[i].Verify.IOCapacity)
-		cp.Databases[i].Replicas = append([]DatabaseReplica(nil),
-			cfg.Databases[i].Replicas...)
-	}
+	cloneDatabases(&cp, cfg)
+	cp.Analyzer.DisabledRules = append([]string(nil), cfg.Analyzer.DisabledRules...)
+	cp.skippedGroups = copySkippedGroups(cfg.skippedGroups)
+	cp.oldSettings = append([]KeyNote(nil), cfg.oldSettings...)
 	cp.Verify.IOCapacity = cloneIOCapacity(cfg.Verify.IOCapacity)
 	cp.CloudTelemetry.Enabled = cloneBool(cfg.CloudTelemetry.Enabled)
 	cp.LakebaseObservability.Streams = append([]string(nil), cfg.LakebaseObservability.Streams...)
-	cp.LakebaseObservability.Bindings = append([]LakebaseObservabilityBinding(nil), cfg.LakebaseObservability.Bindings...)
+	cp.LakebaseObservability.Bindings = append([]LakebaseObservabilityBinding(nil),
+		cfg.LakebaseObservability.Bindings...)
 	cp.API.TrustedProxies = append([]string(nil), cfg.API.TrustedProxies...)
 	cp.API.TrustedOrigins = append([]string(nil), cfg.API.TrustedOrigins...)
 	cp.API.AccessLog = cloneBool(cfg.API.AccessLog)
+	cp.OAuth.AllowedEmails = append([]string(nil), cfg.OAuth.AllowedEmails...)
+	cp.OAuth.AllowedDomains = append([]string(nil), cfg.OAuth.AllowedDomains...)
+	cp.OAuth.AllowedOrgs = append([]string(nil), cfg.OAuth.AllowedOrgs...)
 	cp.OAuth.RoleMapping = append([]OAuthRoleMapping(nil), cfg.OAuth.RoleMapping...)
 	cp.OAuth.DatabaseGrantMapping = append([]OAuthDatabaseGrant(nil),
 		cfg.OAuth.DatabaseGrantMapping...)
@@ -78,4 +75,19 @@ func cloneBool(value *bool) *bool {
 	}
 	cloned := *value
 	return &cloned
+}
+
+func cloneDatabases(cp, cfg *Config) {
+	cp.Databases = append([]DatabaseConfig(nil), cfg.Databases...)
+	for i := range cp.Databases {
+		cp.Databases[i].Tags = append(
+			[]string(nil), cfg.Databases[i].Tags...)
+		cp.Databases[i].ExecutorEnabled = cloneBool(cfg.Databases[i].ExecutorEnabled)
+		cp.Databases[i].LLMEnabled = cloneBool(cfg.Databases[i].LLMEnabled)
+		cp.Databases[i].Verify.IOCapacity = cloneIOCapacity(
+			cfg.Databases[i].Verify.IOCapacity)
+		cp.Databases[i].Replicas = append([]DatabaseReplica(nil),
+			cfg.Databases[i].Replicas...)
+	}
+
 }

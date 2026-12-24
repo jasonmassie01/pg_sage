@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pg-sage/sidecar/internal/agentguard"
 	"github.com/pg-sage/sidecar/internal/mcp"
 	"github.com/pg-sage/sidecar/internal/specialist"
 )
@@ -195,7 +196,10 @@ func newConformance(t *testing.T) (*scriptedAgent, *specialist.ConformanceFixtur
 	events := &hub{subs: map[chan struct{}]bool{}}
 	server := mcp.NewServer(backend).WithDirectory(ordersOnly{}).WithDecisionEvents(events)
 	agent := &scriptedAgent{t: t, server: server,
-		ctx: mcp.WithPrincipal(context.Background(), agentPrincipal)}
+		ctx: mcp.WithPrincipal(agentguard.WithIdentity(context.Background(), agentguard.Identity{
+			TokenID: agentPrincipal.TokenID, Databases: agentPrincipal.Databases,
+			Principal: agentguard.Principal{ID: agentPrincipal.PrincipalID, Status: agentguard.StatusActive,
+				SponsorUserID: new(7), SponsorActive: true, EnvCeiling: agentguard.EnvProd}}), agentPrincipal)}
 	return agent, fx, backend, events
 }
 

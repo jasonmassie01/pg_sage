@@ -35,9 +35,10 @@ const (
 // reviewScorecardResponse is the scorecard, the newest row of each gate
 // rule (empty before the first evaluation) and the thresholds.
 type reviewScorecardResponse struct {
-	Scorecard  scorecard.Scorecard  `json:"scorecard"`
-	Gate       []modelgate.Row      `json:"gate"`
-	Thresholds modelgate.Thresholds `json:"thresholds"`
+	Scorecard          scorecard.Scorecard  `json:"scorecard"`
+	Gate               []modelgate.Row      `json:"gate"`
+	Thresholds         modelgate.Thresholds `json:"thresholds"`
+	PendingUnavailable bool                 `json:"pending_unavailable,omitempty"`
 }
 
 // gateSettings is review.gate, or its defaults without a config.
@@ -51,7 +52,7 @@ func gateSettings(cfg *config.Config) (modelgate.Thresholds, []string) {
 func registerReviewGateRoutes(mux *http.ServeMux, mgr *fleet.DatabaseManager,
 	cfg *config.Config) {
 	route(mux, "GET "+reviewScorecardPath, gateViewer, reviewScorecardHandler(mgr, cfg))
-	route(mux, "POST "+reviewGateApprovePath, gateAdmin, reviewGateApproveHandler(mgr))
+	route(mux, "POST "+reviewGateApprovePath, gateAdmin, reviewGateApproveHandler(mgr, cfg))
 }
 
 func reviewScorecardHandler(mgr *fleet.DatabaseManager, cfg *config.Config) http.HandlerFunc {
@@ -64,7 +65,7 @@ func reviewScorecardHandler(mgr *fleet.DatabaseManager, cfg *config.Config) http
 		if raw := r.URL.Query().Get("since"); raw != "" {
 			t, err := time.Parse(time.RFC3339, raw)
 			if err != nil {
-				jsonError(w, "since must be an RFC 3339 time, got "+strconv.Quote(raw),
+				deny(w, "since must be an RFC 3339 time, got "+strconv.Quote(raw),
 					http.StatusBadRequest)
 				return
 			}
@@ -75,7 +76,7 @@ func reviewScorecardHandler(mgr *fleet.DatabaseManager, cfg *config.Config) http
 		out, err := readScorecard(ctx, inst, cfg, since)
 		if err != nil {
 			slog.Error("review scorecard read failed", "database", inst.Name, "error", err)
-			jsonError(w, "the review scorecard of "+inst.Name+" could not be read",
+			deny(w, "the review scorecard of "+inst.Name+" could not be read",
 				http.StatusInternalServerError)
 			return
 		}
@@ -90,35 +91,52 @@ func readScorecard(ctx context.Context, inst *fleet.DatabaseInstance, cfg *confi
 	if err != nil {
 		return reviewScorecardResponse{}, err
 	}
-	rows, err := modelgate.New(inst.Pool, inst.Name, modelgate.Options{}).Latest(ctx)
+	gate := modelgate.New(inst.Pool, inst.Name, modelgate.Options{})
+	rows, err := gate.Latest(ctx)
 	if err != nil {
 		return reviewScorecardResponse{}, err
 	}
-	return reviewScorecardResponse{Scorecard: sc, Gate: rows, Thresholds: th}, nil
+	out := reviewScorecardResponse{Scorecard: sc, Gate: rows, Thresholds: th}
+	// Latest includes expired evaluations. Use the same database clock and
+	// pending window as the Inbox. Approval still rechecks the evidence in a transaction.
+	for _, row := range rows {
+		if row.Rule != modelgate.RuleM1 || row.Verdict != modelgate.StatePending {
+			continue
+		}
+		pending, err := gate.Pending(ctx)
+		if err != nil {
+			return reviewScorecardResponse{}, err
+		}
+		out.PendingUnavailable = len(pending) != 1 || pending[0].ID != row.ID ||
+			row.Thresholds != th || row.Scope.Database != inst.Name || len(row.Scope.Actions) == 0
+	}
+	return out, nil
 }
 
-func reviewGateApproveHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
+func reviewGateApproveHandler(mgr *fleet.DatabaseManager, cfg *config.Config) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		inst, ok := packInstance(w, r, mgr)
 		if !ok {
 			return
 		}
-		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-		if err != nil || id <= 0 {
-			jsonError(w, "the gate evaluation id must be a positive integer",
+		id, valid := reviewPathID(r.PathValue("id"))
+		if !valid {
+			deny(w, "the gate evaluation id must be a positive integer",
 				http.StatusBadRequest)
 			return
 		}
 		user := UserFromContext(r.Context())
 		if user == nil {
-			jsonError(w, "authentication required", http.StatusUnauthorized)
+			deny(w, "authentication required", http.StatusUnauthorized)
 			return
 		}
 		by := user.Email
 		if by == "" {
 			by = fmt.Sprintf("user:%d", user.ID)
 		}
-		row, err := modelgate.New(inst.Pool, inst.Name, modelgate.Options{}).
+		th, fixtures := gateSettings(cfg)
+		opts := modelgate.Options{Thresholds: th, Fixtures: fixtures}
+		row, err := modelgate.New(inst.Pool, inst.Name, opts).
 			Approve(r.Context(), id, by)
 		if err != nil {
 			writeGateError(w, inst.Name, id, err)
@@ -134,15 +152,15 @@ func reviewGateApproveHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 func writeGateError(w http.ResponseWriter, db string, id int64, err error) {
 	switch {
 	case errors.Is(err, modelgate.ErrNotFound):
-		jsonError(w, err.Error(), http.StatusNotFound)
+		deny(w, err.Error(), http.StatusNotFound)
 	case errors.Is(err, modelgate.ErrNotPending), errors.Is(err, modelgate.ErrStale):
-		jsonError(w, err.Error(), http.StatusConflict)
+		deny(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, modelgate.ErrInvalidInput):
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 	default:
 		slog.Error("review model gate approval failed", "database", db, "gate_id", id,
 			"error", err)
-		jsonError(w, "the approval of gate evaluation "+strconv.FormatInt(id, 10)+
+		deny(w, "the approval of gate evaluation "+strconv.FormatInt(id, 10)+
 			" could not be recorded", http.StatusInternalServerError)
 	}
 }

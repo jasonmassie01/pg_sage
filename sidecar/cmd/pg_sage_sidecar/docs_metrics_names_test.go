@@ -40,7 +40,9 @@ var docNonMetricTokens = map[string]bool{
 	"pg_sage_dashboard": true, "pg_sage_metrics_token": true,
 	"pg_sage_break_glass_hash": true, "pg_sage_app_sp_secret": true, "pg_sage_app": true,
 	"pg_sage_self": true, "pg_sage_version": true, "pg_sage_commit": true,
-	"pg_sage_guard": true,
+	"pg_sage_guard":         true,
+	"pg_sage_windows_amd64": true, // Windows release archive
+	"pg_sage_data":          true, // named Docker volume
 }
 
 // docTokenProblem says why token is not a registered metric name, or "".
@@ -139,6 +141,10 @@ func TestDocsMetricsTokenRules(t *testing.T) {
 		"family prefix":         {"pg_sage_self_", false, false},
 		"prefix of nothing":     {"pg_sage_nothing_", false, true},
 		"non-metric name":       {"pg_sage_sidecar", false, false},
+		"release archive":       {"pg_sage_windows_amd64", false, false},
+		"release near miss":     {"pg_sage_windows_amd64_total", false, true},
+		"docker volume":         {"pg_sage_data", false, false},
+		"volume near miss":      {"pg_sage_data_bytes", false, true},
 	}
 	for name, c := range cases {
 		if got := docTokenProblem(c.token, retired, c.inRenames); (got != "") != c.bad {

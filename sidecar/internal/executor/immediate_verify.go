@@ -33,7 +33,9 @@ func (e *Executor) verifyImmediate(ctx context.Context, actionID int64) {
 	}
 	table := state.Table
 	switch {
-	case o.Class != verify.ClassVacuum && o.Class != verify.ClassAnalyze:
+	case o.Class == verify.ClassAnalyze:
+		state.judgeAnalyze(&o)
+	case o.Class != verify.ClassVacuum:
 		o.Verdict = verify.OutcomeUnverifiable
 		o.Reason = "no post-action measurement for this kind of action: not credited"
 	case o.Predicted.Baseline == nil || table == "":
@@ -59,6 +61,26 @@ type immediateState struct {
 	Predicted   *verify.Prediction `json:"predicted_effect"`
 	Table       string             `json:"maintenance_table"`
 	VacuumCount *float64           `json:"vacuum_count_before"`
+	Analyze     *analyzeExecution  `json:"analyze_execution"`
+	Target      json.RawMessage    `json:"effect_target"`
+	Admission   *analyzeAdmission  `json:"analyze_admission"`
+}
+
+// Compare the receipt to the physical target pinned before starting SQL.
+// A valid counter pair for a different relation cannot settle this action.
+func (s immediateState) judgeAnalyze(o *verify.Outcome) {
+	if s.Analyze != nil && s.Analyze.Verified {
+		a := s.Analyze.Before.analyzeTarget
+		var t effectTarget
+		if s.Admission == nil || s.Admission.analyzeTarget != a ||
+			json.Unmarshal(s.Target, &t) != nil || t.Kind != "maintenance" || !t.Present ||
+			a.Database != t.DatabaseOID || a.Relation != t.TableOID {
+			o.Verdict = verify.OutcomeUnverifiable
+			o.Reason = "ANALYZE receipt does not match the approved table"
+			return
+		}
+	}
+	s.Analyze.judge(o)
 }
 
 func loadImmediate(

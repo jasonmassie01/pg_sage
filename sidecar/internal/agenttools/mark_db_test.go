@@ -73,7 +73,7 @@ func TestMarkObjectOwnedProposesFact(t *testing.T) {
 	require.NotEmpty(t, res.Summary)
 	row := readFact(t, f, res.FactID)
 	require.Equal(t, factRow{Type: "owned_by_app_migrations", Kind: "index",
-		Subject: f.q("accounts_email_idx"), Status: "proposed", Source: "operator",
+		Subject: f.q("accounts_email_idx"), Status: "proposed", Source: "agent",
 		ProposedBy: markActor, Proposals: 1, Value: map[string]string{}}, row)
 	require.False(t, row.Decided, "MarkObject never decides its own fact")
 	// facts-09: repo and path are not fact value keys any more; they are
@@ -155,7 +155,8 @@ func TestMarkObjectExemptNote(t *testing.T) {
 		markActor)
 	require.NoError(t, err)
 	row := readFact(t, f, res.FactID)
-	require.Equal(t, "owned_by_app_migrations", row.Type)
+	require.Equal(t, "do_not_touch", row.Type)
+	require.Equal(t, "agent", row.Source)
 	require.Equal(t, "table", row.Kind)
 	require.True(t, strings.HasPrefix(row.Value["note"], "exempt"), "note %q", row.Value["note"])
 	require.Contains(t, row.Value["note"], "managed by the billing team")

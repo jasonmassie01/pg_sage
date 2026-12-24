@@ -100,7 +100,6 @@ func legacyTables(t *testing.T, ctx context.Context, pool *pgxpool.Pool) map[str
 	out := map[string]TableStats{}
 	for rows.Next() {
 		var ts TableStats
-		var relid uint32
 		if err := rows.Scan(&ts.SchemaName, &ts.RelName, &ts.SeqScan, &ts.SeqTupRead,
 			&ts.IdxScan, &ts.IdxTupFetch, &ts.NTupIns, &ts.NTupUpd, &ts.NTupDel,
 			&ts.NTupHotUpd, &ts.NLiveTup, &ts.NDeadTup, &ts.LastVacuum,
@@ -108,8 +107,11 @@ func legacyTables(t *testing.T, ctx context.Context, pool *pgxpool.Pool) map[str
 			&ts.AutovacuumCount, &ts.AnalyzeCount, &ts.AutoanalyzeCount, &ts.TotalBytes,
 			&ts.TableBytes, &ts.IndexBytes, &ts.Relpersistence, &ts.XIDAge, &ts.HeapBlksRead,
 			&ts.ModSinceAnalyze, &ts.AnalyzeThreshold,
-			&ts.Reloptions, &relid); err != nil {
+			&ts.Reloptions, &ts.RelID); err != nil {
 			t.Fatalf("legacy tables scan: %v", err)
+		}
+		if ts.RelID == 0 {
+			t.Fatalf("missing catalog identity for %s.%s", ts.SchemaName, ts.RelName)
 		}
 		out[ts.SchemaName+"."+ts.RelName] = ts
 	}

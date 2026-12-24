@@ -110,8 +110,8 @@ func blastRadius(c Card) string {
 	default:
 		parts = append(parts, fmt.Sprintf("%d objects: %s", n, strings.Join(c.Targets, ", ")))
 	}
-	if size := c.Predicted.EstimatedSizeBytes; size != nil {
-		parts = append(parts, "about "+formatBytes(*size)+" to build")
+	if size := c.Predicted.EstimatedSizeBytes; size != nil && *size >= 0 {
+		parts = append(parts, sizeEstimate(*size)+" to build")
 	}
 	if n := len(c.Predicted.AffectedQueries); n > 0 {
 		parts = append(parts, fmt.Sprintf("%d affected quer%s", n, plural(n, "y", "ies")))
@@ -130,19 +130,6 @@ func appendUnique(list []string, items ...string) []string {
 		}
 	}
 	return list
-}
-
-func formatBytes(n int64) string {
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	value, exp := float64(n)/unit, 0
-	for value >= unit && exp < 4 {
-		value /= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %cB", value, "KMGTP"[exp])
 }
 
 func plural(n int, one, many string) string {

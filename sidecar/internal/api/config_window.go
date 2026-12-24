@@ -32,7 +32,7 @@ func validateWindowHandler(now func() time.Time) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		expression, err := decodeWindowRequest(w, r)
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if strings.TrimSpace(expression) == "" || config.MaintenanceWindowDisabled(expression) {
@@ -44,12 +44,12 @@ func validateWindowHandler(now func() time.Time) http.HandlerFunc {
 			return
 		}
 		if err := config.ValidateMaintenanceWindow(expression); err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		window, err := policy.ParseWindow(expression)
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		jsonResponse(w, windowPreviewResponse(window.Preview(now(), policy.PreviewHorizon)))

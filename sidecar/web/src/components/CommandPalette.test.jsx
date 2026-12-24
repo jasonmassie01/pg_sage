@@ -23,8 +23,10 @@ const palette = () => screen.queryByRole('dialog', { name: 'Command palette' })
 const sheet = () => screen.queryByRole('dialog', { name: 'Keyboard shortcuts' })
 const navCommandIds = () => [...palette().querySelectorAll('[data-testid^="command-nav-"]')]
   .map(button => button.getAttribute('data-testid'))
+// The palette offers the nav routes and the palette-only ones (the ledger,
+// web-product-13).
 const visibleNavIds = (user, platformManaged) => ROUTES
-  .filter(route => route.navGroup && canSee(route, user, platformManaged))
+  .filter(route => (route.navGroup || route.palette) && canSee(route, user, platformManaged))
   .map(route => `command-${route.testId}`)
 
 beforeEach(() => { window.location.hash = '#/' })
@@ -45,7 +47,8 @@ describe('CommandPalette routes', () => {
     renderPalette()
     openPalette()
     const expected = visibleNavIds(admin, false)
-    expect(expected).toHaveLength(14)
+    expect(expected).toHaveLength(18)
+    expect(screen.getByTestId('command-nav-breakroom')).toHaveTextContent('Go to Breakroom')
     expect(navCommandIds().sort()).toEqual([...expected].sort())
   })
 
@@ -64,6 +67,14 @@ describe('CommandPalette routes', () => {
     expect(screen.queryByTestId('command-nav-mcp-tokens')).toBeNull()
     expect(screen.queryByTestId('command-nav-agents')).toBeNull()
     expect(screen.getByTestId('command-nav-users')).toBeInTheDocument()
+  })
+
+  it('opens the Outcome ledger, which has no nav entry', () => {
+    renderPalette({ user: viewer })
+    openPalette()
+    fireEvent.click(screen.getByTestId('command-nav-ledger'))
+    expect(window.location.hash).toBe('#/ledger')
+    expect(palette()).toBeNull()
   })
 
   it('navigates to the chosen route and closes', () => {
@@ -161,3 +172,12 @@ describe('CommandPalette shortcuts sheet', () => {
     expect(sheet()).toBeNull()
   })
 })
+
+it.each([['inbox', '#/'], ['ledger', '#/ledger'], ['review', '#/advanced/checkup']])(
+  'retains the exact selected database in a reusable %s route', (id, href) => {
+    renderPalette({ selectedDB: 'Orders', databases: [{ name: 'orders' }, { name: 'Orders' }] })
+    openPalette()
+    fireEvent.click(screen.getByTestId('command-nav-' + id))
+    expect(window.location.hash).toBe(href + '?database=Orders')
+    expect(palette()).toBeNull()
+  })

@@ -50,8 +50,7 @@ func newPendingEntry(
 }
 
 // restartSupported reports whether POST /api/v1/restart can restart the
-// process: main wires the hook only under a declared supervisor
-// (SAGE_SUPERVISED=1); otherwise the route answers 501.
+// process. Embedded servers without the process hook return 501.
 func restartSupported() bool {
 	return restartFunc != nil
 }

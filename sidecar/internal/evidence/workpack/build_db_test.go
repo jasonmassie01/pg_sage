@@ -94,7 +94,8 @@ func clearPacks(t *testing.T, p *histfixture.Pair) {
 	t.Helper()
 	for _, pool := range []*pgxpool.Pool{p.Monitored, p.Meta} {
 		if _, err := pool.Exec(context.Background(), `TRUNCATE sage.query_rollup_hourly,
-			sage.query_rollup_daily, sage.query_rollup_coverage, sage.workload_packs`); err != nil {
+			sage.query_rollup_daily, sage.query_rollup_coverage,
+			sage.review_pack_hold, sage.workload_packs`); err != nil {
 			t.Fatalf("truncate: %v", err)
 		}
 	}

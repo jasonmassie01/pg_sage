@@ -82,6 +82,7 @@ func TestExpiredMonitorApprovedRevertRunsTheRollback(t *testing.T) {
 	if r := f.e.ApprovalReadiness(items[0], time.Now()); !r.Eligible {
 		t.Fatalf("the expired action's revert item is not approvable: %+v", r)
 	}
+	items[0] = approveEffectCard(t, f.e, items[0], 1)
 	run, err := f.e.RunApprovedAction(f.ctx, items[0], 1)
 	if err != nil || run.ActionLogID != id {
 		t.Fatalf("approved revert %+v, %v", run, err)

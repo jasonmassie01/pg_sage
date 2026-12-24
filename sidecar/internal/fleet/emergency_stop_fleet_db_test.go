@@ -30,7 +30,7 @@ func assertDurableStop(t *testing.T, pool *pgxpool.Pool, name, scope string) {
 	if value, _ := configValue(t, pool, FleetScopeKey); value != scope {
 		t.Fatalf("%s: %s = %q, want %q", name, FleetScopeKey, value, scope)
 	}
-	if !executor.CheckEmergencyStop(context.Background(), pool) {
+	if s, _ := executor.ReadStopState(context.Background(), pool); s != executor.StopSet {
 		t.Fatalf("%s: executors would not see the stop", name)
 	}
 }
@@ -158,7 +158,7 @@ func TestPGFleetStopStoreReadErrorOnClosedPool(t *testing.T) {
 func TestDocumentedUpdateStopsExecutorsOnPostgres(t *testing.T) {
 	pool := isolatedStopDB(t)
 	ctx := context.Background()
-	if executor.CheckEmergencyStop(ctx, pool) {
+	if s, _ := executor.ReadStopState(ctx, pool); s != executor.StopClear {
 		t.Fatal("the bootstrap seed must read as running")
 	}
 
@@ -168,7 +168,7 @@ func TestDocumentedUpdateStopsExecutorsOnPostgres(t *testing.T) {
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("documented UPDATE: %v rows=%d, want 1", err, tag.RowsAffected())
 	}
-	if !executor.CheckEmergencyStop(ctx, pool) {
+	if s, _ := executor.ReadStopState(ctx, pool); s != executor.StopSet {
 		t.Fatal("the documented UPDATE must stop every executor")
 	}
 }

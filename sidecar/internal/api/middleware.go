@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/config"
+	"github.com/pg-sage/sidecar/internal/llm"
 )
 
 // maxBodyMiddleware wraps r.Body with a size limit for
@@ -24,8 +25,7 @@ func maxBodyMiddleware(next http.Handler) http.Handler {
 }
 
 // securityHeadersMiddleware sets standard security headers
-// on every response. HSTS and CSP are excluded as they
-// require deployment-specific configuration. Cache-Control:
+// on every API response. CSP is applied to dashboard assets. Cache-Control:
 // no-store keeps tokens, grants and data out of browser and
 // proxy caches; the SSE stream alone replaces it with no-cache.
 func securityHeadersMiddleware(
@@ -34,16 +34,7 @@ func securityHeadersMiddleware(
 	return http.HandlerFunc(func(
 		w http.ResponseWriter, r *http.Request,
 	) {
-		w.Header().Set(
-			"X-Content-Type-Options", "nosniff")
-		w.Header().Set(
-			"X-Frame-Options", "DENY")
-		w.Header().Set(
-			"Referrer-Policy",
-			"strict-origin-when-cross-origin")
-		w.Header().Set(
-			"Permissions-Policy",
-			"camera=(), microphone=(), geolocation=()")
+		setBrowserHeaders(w.Header())
 		w.Header().Set("Cache-Control", "no-store")
 		next.ServeHTTP(w, r)
 	})
@@ -109,7 +100,7 @@ func askRequestTimeout(cfg *config.Config) time.Duration {
 	if cfg != nil && cfg.Ask.MaxSecondsPerQuestion > 0 {
 		seconds = cfg.Ask.MaxSecondsPerQuestion
 	}
-	return time.Duration(seconds)*time.Second + askRouteSlack
+	return time.Duration(llm.QuestionSeconds(cfg, seconds))*time.Second + askRouteSlack
 }
 
 // isAskQuestion is POST /api/v1/databases/{db}/ask with a non-empty {db}.
@@ -151,7 +142,7 @@ func requireJSONMiddleware(
 				break
 			}
 			if !strings.HasPrefix(ct, "application/json") {
-				jsonError(w,
+				deny(w,
 					"Content-Type must be application/json",
 					http.StatusUnsupportedMediaType)
 				return
@@ -159,4 +150,11 @@ func requireJSONMiddleware(
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func setBrowserHeaders(h http.Header) {
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+	h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -98,7 +99,7 @@ func (s *Store) edit(ctx context.Context, planID int64, r Resolver,
 		if err != nil {
 			return err
 		}
-		if !editable(p.Status) {
+		if !editable(p.Status) || p.reviewPilot() {
 			return fmt.Errorf("%w: plan %d is %s", ErrNotEditable, planID, p.Status)
 		}
 		e, err := change(&p)
@@ -169,9 +170,12 @@ func voidLive(ctx context.Context, tx pgx.Tx, planID int64, reason string) (bool
 	return tag.RowsAffected() > 0, nil
 }
 
+// now() is the transaction start. A writer can start before another one
+// yet take the lock second. Keep each reviewed revision strictly newer.
 func setPlan(ctx context.Context, tx pgx.Tx, planID int64, status Status, hash string) error {
 	_, err := tx.Exec(ctx, `/* pg_sage */ UPDATE sage.plan SET status = $2, plan_hash = $3,
-		updated_at = now() WHERE id = $1`, planID, string(status), hash)
+		updated_at = GREATEST(now(), updated_at + interval '1 microsecond')
+		WHERE id = $1`, planID, string(status), hash)
 	if err != nil {
 		return fmt.Errorf("store the plan status: %w", err)
 	}
@@ -196,7 +200,7 @@ func approveLocked(ctx context.Context, tx pgx.Tx, planID int64, d Decision,
 		return Approval{}, false, err
 	}
 	if live != nil && live.PlanHash == d.PlanHash && live.Mode == d.Mode &&
-		derefInt(live.UpTo) == d.UpTo {
+		derefInt(live.UpTo) == d.UpTo && slices.Equal(live.ActionOrdinals, d.ActionOrdinals) {
 		return *live, false, nil
 	}
 	if live != nil {
@@ -209,9 +213,9 @@ func approveLocked(ctx context.Context, tx pgx.Tx, planID int64, d Decision,
 		upTo = &d.UpTo
 	}
 	a, err = scanApproval(tx.QueryRow(ctx, `/* pg_sage */ INSERT INTO sage.plan_approval
-		(plan_id, plan_hash, approver_user_id, mode, up_to_ordinal, via)
-		VALUES ($1, $2, $3, $4, $5, $6) RETURNING `+approvalColumns,
-		planID, d.PlanHash, userID, string(d.Mode), upTo, string(d.Via)))
+		(plan_id, plan_hash, approver_user_id, mode, up_to_ordinal, via, action_ordinals)
+		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING `+approvalColumns,
+		planID, d.PlanHash, userID, string(d.Mode), upTo, string(d.Via), d.ActionOrdinals))
 	if err != nil {
 		return Approval{}, false, fmt.Errorf("store the approval: %w", err)
 	}
@@ -261,6 +265,10 @@ func (s *Store) Verify(ctx context.Context, planID int64) error {
 }
 
 func verifyOn(ctx context.Context, q querier, planID int64) error {
+	return verifyApproval(ctx, q, planID, 0)
+}
+
+func verifyApproval(ctx context.Context, q querier, planID, judging int64) error {
 	p, err := loadPlan(ctx, q, planID)
 	if err != nil {
 		return fmt.Errorf("changeplan: verify plan %d: %w", planID, err)
@@ -278,5 +286,5 @@ func verifyOn(ctx context.Context, q querier, planID int64) error {
 		return fmt.Errorf("%w: plan %d hashes to %s, approved %s", ErrHashMismatch, planID,
 			got, approved)
 	}
-	return nil
+	return verifyActionIdentity(p, judging, ErrNotApproved)
 }

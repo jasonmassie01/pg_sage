@@ -45,12 +45,12 @@ func doctorHandler(d doctorDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		name := r.URL.Query().Get("database")
 		if err := validateDatabaseParam(name); err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		inst, status, msg := doctorInstance(d.mgr, name)
 		if inst == nil {
-			jsonError(w, msg, status)
+			deny(w, msg, status)
 			return
 		}
 		in := doctor.Inputs{Target: inst.Pool, Meta: d.meta,

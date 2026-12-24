@@ -1,4 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
+import { formatTime } from '../../lib/time'
 import { useState } from 'react'
 import { useAPI } from '../../hooks/useAPI'
 import { QueryState } from '../../components/QueryState'
@@ -60,7 +61,8 @@ function ChainRow({ chain: c }) {
       {problems && <span style={{ color: 'var(--red)' }}>{problems}</span>}
       {c.problems_truncated && <span style={muted}>(more not listed)</span>}
       <span style={muted}>
-        {c.mode} · head {c.head_seq} · last verified {c.verified_at}
+        {c.mode} · head {c.head_seq} · last verified{' '}
+        <time dateTime={c.verified_at || undefined}>{formatTime(c.verified_at)}</time>
       </span>
     </div>
   )
@@ -90,7 +92,7 @@ function VerifyErrors({ errors }) {
       {errors.map(e => (
         <li key={e.database}>
           {e.database}: {e.count} verification run(s) failed before finishing; last at{' '}
-          {e.last_at}: {e.last_error}
+          {formatTime(e.last_at)}: {e.last_error}
         </li>
       ))}
     </ul>

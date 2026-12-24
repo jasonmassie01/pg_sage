@@ -91,13 +91,15 @@ func (s *ReceiptStore) Reapable(ctx context.Context, q ReapQuery) ([]Receipt, er
 }
 
 const claimForReapSQL = `/* pg_sage clone_receipt v2 */
-UPDATE sage.clone_instances SET status = 'destroying', updated_at = now()
-WHERE id = $8 AND status IN ('ready', 'destroying') AND ` + reapablePredicate + `
+UPDATE sage.clone_instances SET status = 'destroying', updated_at = clock_timestamp()
+WHERE id = (SELECT id FROM sage.clone_instances WHERE id=$8 FOR UPDATE SKIP LOCKED)
+  AND status IN ('ready', 'destroying') AND ` + reapablePredicate + `
 RETURNING ` + receiptColumns
 
 const resolveFoundSQL = `/* pg_sage clone_receipt v2 */
-UPDATE sage.clone_instances SET status = 'destroying', ref = $9, updated_at = now()
-WHERE id = $8 AND status IN ('creating', 'create_uncertain') AND ` + reapablePredicate + `
+UPDATE sage.clone_instances SET status = 'destroying', ref = $9, updated_at = clock_timestamp()
+WHERE id = (SELECT id FROM sage.clone_instances WHERE id=$8 FOR UPDATE SKIP LOCKED)
+  AND status IN ('creating', 'create_uncertain') AND ` + reapablePredicate + `
 RETURNING ` + receiptColumns
 
 const closeUnfoundSQL = `/* pg_sage clone_receipt v2 */

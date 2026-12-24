@@ -63,12 +63,12 @@ func metricsAuth(next http.Handler, tokens metricsTokens, appMode bool) http.Han
 		secret, ok := bearerCredential(r)
 		if !ok || secret == "" {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="pg_sage metrics"`)
-			jsonError(w, "a bearer token with the metrics scope is required",
+			deny(w, "a bearer token with the metrics scope is required",
 				http.StatusUnauthorized)
 			return
 		}
 		if tokens == nil {
-			jsonError(w, "metrics token validation unavailable: no control database",
+			deny(w, "metrics token validation unavailable: no control database",
 				http.StatusServiceUnavailable)
 			return
 		}
@@ -76,13 +76,13 @@ func metricsAuth(next http.Handler, tokens metricsTokens, appMode bool) http.Han
 		switch {
 		case errors.Is(err, mcptoken.ErrUnauthorized):
 			w.Header().Set("WWW-Authenticate", `Bearer realm="pg_sage metrics"`)
-			jsonError(w, "invalid, expired or revoked metrics token", http.StatusUnauthorized)
+			deny(w, "invalid, expired or revoked metrics token", http.StatusUnauthorized)
 		case errors.Is(err, mcptoken.ErrScopeMissing):
-			jsonError(w, "the token lacks the metrics scope", http.StatusForbidden)
+			deny(w, "the token lacks the metrics scope", http.StatusForbidden)
 		case err != nil:
 			// Not the scraper's fault; the secret is never logged.
 			slog.Error("metrics token validation failed", "err", err)
-			jsonError(w, "metrics token validation unavailable", http.StatusServiceUnavailable)
+			deny(w, "metrics token validation unavailable", http.StatusServiceUnavailable)
 		default:
 			next.ServeHTTP(w, r)
 		}
@@ -94,10 +94,10 @@ func serveMetricsForIdentity(w http.ResponseWriter, r *http.Request, next http.H
 	user := UserFromContext(r.Context())
 	switch {
 	case user == nil:
-		jsonError(w, "Databricks authentication required", http.StatusUnauthorized)
+		deny(w, "Databricks authentication required", http.StatusUnauthorized)
 	case user.Role != auth.RoleAdmin && user.Role != auth.RoleOperator &&
 		user.Role != auth.RoleViewer:
-		jsonError(w, "metrics require a pg_sage role", http.StatusForbidden)
+		deny(w, "metrics require a pg_sage role", http.StatusForbidden)
 	default:
 		next.ServeHTTP(w, r)
 	}

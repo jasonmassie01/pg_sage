@@ -32,7 +32,7 @@ const FACT_TEXT = {
 const TEXTS = { proposal: PROPOSAL_TEXT, fact: FACT_TEXT }
 
 const LINKS = {
-  proposal: ['#/actions', 'Review it on the Actions page (a person approves it there)'],
+  proposal: ['#/changes', 'Review it on the Changes page (a person approves it there)'],
   fact: ['#/facts', 'Review it on the Facts page (a person confirms it there)'],
 }
 

@@ -101,6 +101,14 @@ func (e *Engine) PersistIncidents(
 	ctx context.Context,
 	pool *pgxpool.Pool,
 ) error {
+	return e.persistIncidents(ctx, ctx, pool)
+}
+
+// The short tick context owns store calls. The engine's run context owns
+// optional model work, which must outlive that tick but stop on shutdown.
+func (e *Engine) persistIncidents(
+	ctx, run context.Context, pool *pgxpool.Pool,
+) error {
 	e.cycleMu.Lock()
 	defer e.cycleMu.Unlock()
 
@@ -131,7 +139,8 @@ func (e *Engine) PersistIncidents(
 	results = append(results, stored...)
 	pending, d := e.applyPersistResults(results)
 	if d != nil && len(pending) > 0 {
-		e.dispatchEvents(ctx, d, e.decorateEvents(ctx, pending))
+		sent := e.dispatchEvents(ctx, d, pending)
+		e.startNarration(run, pool, sent)
 	}
 	return errors.Join(errs...)
 }

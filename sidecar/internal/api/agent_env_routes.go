@@ -28,13 +28,13 @@ type agentEnvHandlers struct{ svc *envbind.Service }
 
 func (h agentEnvHandlers) database(w http.ResponseWriter, r *http.Request) (string, bool) {
 	if h.svc == nil {
-		sreErrorCode(w, "agent environments need mode: meta or agents.control_database",
+		denyCode(w, "Check the agent control database and retry.",
 			"unavailable", http.StatusServiceUnavailable)
 		return "", false
 	}
 	name := r.PathValue("database")
 	if name == "" || name == "all" || validateDatabaseParam(name) != nil {
-		sreErrorCode(w, "invalid database name", "invalid_arguments",
+		denyCode(w, "invalid database name", "invalid_arguments",
 			http.StatusUnprocessableEntity)
 		return "", false
 	}
@@ -74,7 +74,7 @@ func (h agentEnvHandlers) put(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAgentEnvBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil {
-		sreErrorCode(w, "body must be {\"label\": \"branch|dev|stage|prod\"}",
+		denyCode(w, "body must be {\"label\": \"branch|dev|stage|prod\"}",
 			"invalid_arguments", http.StatusUnprocessableEntity)
 		return
 	}
@@ -103,11 +103,11 @@ func writeAgentEnvError(w http.ResponseWriter, r *http.Request, err error) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"verdict": "blocked",
 			"reason_code": refused.Reason, "error": refused.Detail, "fix": refused.Fix})
 	case errors.Is(err, envbind.ErrUnknownDatabase):
-		sreErrorCode(w, "unknown database", "unknown_database", http.StatusNotFound)
+		denyCode(w, "unknown database", "unknown_database", http.StatusNotFound)
 	case errors.Is(err, envbind.ErrInvalidEnv), errors.Is(err, envbind.ErrInvalidActor):
-		sreErrorCode(w, err.Error(), "invalid_arguments", http.StatusUnprocessableEntity)
+		denyCode(w, err.Error(), "invalid_arguments", http.StatusUnprocessableEntity)
 	case errors.Is(err, envbind.ErrNoControl), errors.Is(err, envbind.ErrUnbound):
-		sreErrorCode(w, err.Error(), "unavailable", http.StatusServiceUnavailable)
+		denyCode(w, err.Error(), "unavailable", http.StatusServiceUnavailable)
 	default:
 		internalError(w, r, "agent environment", err)
 	}

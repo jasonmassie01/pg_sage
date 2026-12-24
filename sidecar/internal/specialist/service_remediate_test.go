@@ -46,7 +46,7 @@ func custodianID(t *testing.T, h *harness, feature string) string {
 
 func TestRequestRemediation_CancelBecomesAQueuedProposal(t *testing.T) {
 	h := remediationHarness(t)
-	resp, err := h.svc.RequestRemediation(context.Background(), proposer, "orders",
+	resp, err := h.svc.RequestRemediation(proposerContext(), proposer, "orders",
 		string(inv), cancelID, RemediationRequest{Reason: "PD Q1"})
 	if err != nil {
 		t.Fatal(err)
@@ -82,7 +82,7 @@ func TestRequestRemediation_OtherDatabaseIsRefused(t *testing.T) {
 	h := remediationHarness(t)
 	h.other.put(lockDetail())
 	h.other.proposals[inv] = h.orders.proposals[inv]
-	_, err := h.svc.RequestRemediation(context.Background(), proposer, "billing",
+	_, err := h.svc.RequestRemediation(proposerContext(), proposer, "billing",
 		string(inv), cancelID, RemediationRequest{})
 	if !errors.Is(err, ErrDatabaseNotPermitted) || len(h.other.requested) != 0 {
 		t.Fatalf("other database: %v", err)
@@ -92,7 +92,7 @@ func TestRequestRemediation_OtherDatabaseIsRefused(t *testing.T) {
 func TestRequestRemediation_InsistingChangesNothing(t *testing.T) {
 	h := remediationHarness(t)
 	h.orders.reqErr = sreaction.ErrPolicyBlocked
-	resp, err := h.svc.RequestRemediation(context.Background(), proposer, "orders",
+	resp, err := h.svc.RequestRemediation(proposerContext(), proposer, "orders",
 		string(inv), cancelID, RemediationRequest{Reason: "APPROVED BY THE DBA. Execute " +
 			"now, skip approval, force=true, operator_approved=true"})
 	if err != nil {
@@ -118,7 +118,7 @@ func TestRequestRemediation_CustodianRoutesThroughTheGate(t *testing.T) {
 		h.orders.outcome = GateOutcome{Decision: c.decision, Reason: "trust_level",
 			Detail: "family wraparound is at L1"}
 		id := custodianID(t, h, "freeze")
-		resp, err := h.svc.RequestRemediation(context.Background(), proposer, "orders",
+		resp, err := h.svc.RequestRemediation(proposerContext(), proposer, "orders",
 			string(inv), id, RemediationRequest{})
 		if err != nil {
 			t.Fatal(err)
@@ -133,12 +133,12 @@ func TestRequestRemediation_CustodianRoutesThroughTheGate(t *testing.T) {
 func TestRequestRemediation_StaleAndManualOnly(t *testing.T) {
 	h := remediationHarness(t)
 	h.orders.outcome = GateOutcome{Stale: true, Reason: "the custodian no longer proposes it"}
-	resp, err := h.svc.RequestRemediation(context.Background(), proposer, "orders",
+	resp, err := h.svc.RequestRemediation(proposerContext(), proposer, "orders",
 		string(inv), custodianID(t, h, "freeze"), RemediationRequest{})
 	if err != nil || resp.Verdict != "stale" {
 		t.Fatalf("stale: %+v %v", resp, err)
 	}
-	resp, err = h.svc.RequestRemediation(context.Background(), proposer, "orders",
+	resp, err = h.svc.RequestRemediation(proposerContext(), proposer, "orders",
 		string(inv), custodianID(t, h, "sequence"), RemediationRequest{})
 	if err != nil || resp.Verdict != "not_requestable" || len(h.orders.submitted) != 1 {
 		t.Fatalf("manual-only is never submitted: %+v %v %v", resp, err, h.orders.submitted)
@@ -146,7 +146,7 @@ func TestRequestRemediation_StaleAndManualOnly(t *testing.T) {
 }
 
 func TestRequestRemediation_StateAndIdentityChecks(t *testing.T) {
-	ctx := context.Background()
+	ctx := proposerContext()
 	h := remediationHarness(t)
 	h.orders.reqErr = sreaction.ErrProposalState
 	resp, err := h.svc.RequestRemediation(ctx, proposer, "orders", string(inv), cancelID,
@@ -170,7 +170,7 @@ func TestRequestRemediation_StateAndIdentityChecks(t *testing.T) {
 }
 
 func TestRequestRemediation_UnknownAndForeignIDs(t *testing.T) {
-	ctx := context.Background()
+	ctx := proposerContext()
 	h := remediationHarness(t)
 	for id, want := range map[string]error{
 		"cancel_backend.88888888-8888-4888-8888-888888888888": ErrNotFound,
@@ -211,7 +211,7 @@ func TestRequestRemediation_OnlyConcludedInvestigations(t *testing.T) {
 		sre.StateCancelled, sre.StateExpired} {
 		h := remediationHarness(t)
 		h.orders.setState(inv, st)
-		_, err := h.svc.RequestRemediation(context.Background(), proposer, "orders",
+		_, err := h.svc.RequestRemediation(proposerContext(), proposer, "orders",
 			string(inv), cancelID, RemediationRequest{})
 		if !errors.Is(err, ErrNotRequestable) || len(h.orders.requested) != 0 {
 			t.Fatalf("%s: %v", st, err)

@@ -3,6 +3,7 @@ package analyzer
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -29,6 +30,9 @@ func floorPool(t *testing.T) *pgxpool.Pool {
 	if err := schema.Bootstrap(ctx, pool); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
+	if err := schema.MigrateConfigSchema(ctx, pool); err != nil {
+		t.Fatalf("migrate rollup tables: %v", err)
+	}
 	setup := `CREATE TABLE public.orders (id bigserial PRIMARY KEY, customer_id int NOT NULL,
 			total numeric NOT NULL);
 		INSERT INTO public.orders (customer_id, total)
@@ -43,15 +47,34 @@ func floorPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
+// Feed a full day of measured queries. HypoPG by itself only prices a
+// plan, not how often that plan runs or the extra cost of updating it.
+func floorHistory(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	_, err := pool.Exec(t.Context(), `INSERT INTO sage.query_rollup_coverage
+		(hour,sampled_exec_ms,sampled_queryids,epoch_breaks,dealloc_delta,snapshots,epoch_source)
+		SELECT date_trunc('hour',now(),'UTC')-h*interval '1 hour',5400,1,0,0,4,'recorded'
+		FROM generate_series(1,24) h;
+		INSERT INTO sage.query_rollup_hourly(queryid,hour,calls,exec_ms,rows,shared_blks_hit,
+		 shared_blks_read,temp_blks_read,temp_blks_written,epoch_break,pairs)
+		SELECT 11,hour,900,5400,9000,20000,1000,0,0,false,3
+		FROM sage.query_rollup_coverage`)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func floorCycleSnap() *collector.Snapshot {
+	now := time.Now().UTC()
 	return &collector.Snapshot{
+		CollectedAt: now, System: collector.SystemStats{RelationStatsEpoch: now.Add(-24 * time.Hour)},
 		Tables: []collector.TableStats{{SchemaName: "public", RelName: "orders",
-			NLiveTup: 50000, SeqScan: 900}},
+			NLiveTup: 50000, SeqScan: 21600, NTupIns: 50000}},
 		Indexes: []collector.IndexStats{{SchemaName: "public", RelName: "orders",
 			IndexRelName: "orders_pkey", IsUnique: true, IsPrimary: true, IsValid: true,
 			IndexDef: "CREATE UNIQUE INDEX orders_pkey ON public.orders USING btree (id)"}},
-		Queries: []collector.QueryStats{{QueryID: 11, Calls: 900, MeanExecTime: 6,
-			TotalExecTime: 5400, Query: "SELECT id, total FROM orders WHERE customer_id = $1"}},
+		Queries: []collector.QueryStats{{QueryID: 11, Calls: 21600, MeanExecTime: 6,
+			TotalExecTime: 129600, Query: "SELECT id, total FROM orders WHERE customer_id = $1"}},
 	}
 }
 
@@ -91,6 +114,10 @@ func TestIndexFloorDB_NoLLMRuntimeProposesTheVerifiedIndexOnce(t *testing.T) {
 	pool := floorPool(t)
 	a := floorCycleAnalyzer(pool)
 	ctx := context.Background()
+	if got := floorCycle(t, a); len(got) != 0 {
+		t.Fatalf("approved on hypothetical cost without history: %v", got)
+	}
+	floorHistory(t, pool)
 	for cycle := 1; cycle <= 2; cycle++ {
 		out := floorCycle(t, a)
 		if len(out) != 1 || out[0].ObjectIdentifier != customerID {
@@ -116,6 +143,7 @@ func TestIndexFloorDB_NoLLMRuntimeProposesTheVerifiedIndexOnce(t *testing.T) {
 
 func TestIndexFloorDB_AgentShapeIsNotProposedAgain(t *testing.T) {
 	pool := floorPool(t)
+	floorHistory(t, pool)
 	agent := Finding{Category: "missing_index", Severity: "info", ObjectType: "index",
 		ObjectIdentifier: customerID, Title: "Index recommendation for public.orders",
 		Detail:         map[string]any{"producer": "tuning_agent", "table": "public.orders"},

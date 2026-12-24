@@ -160,14 +160,7 @@ func annotateForStaleStats(
 	if cache == nil || len(symptoms) == 0 || len(planJSON) == 0 {
 		return symptoms
 	}
-	hasBNL := false
-	for _, s := range symptoms {
-		if s.Kind == SymptomBadNestedLoop {
-			hasBNL = true
-			break
-		}
-	}
-	if !hasBNL {
+	if !hasBadNestedLoop(symptoms) {
 		return symptoms
 	}
 	rels, err := ExtractRelations(planJSON)
@@ -240,10 +233,7 @@ func (t *Tuner) extractStaleStats(
 			Severity:         "warning",
 			ObjectType:       "table",
 			ObjectIdentifier: canonical,
-			Title: fmt.Sprintf(
-				"Stale statistics on %s — ANALYZE recommended",
-				canonical,
-			),
+			Title:            fmt.Sprintf("Stale statistics on %s — ANALYZE recommended", canonical),
 			Detail: map[string]any{
 				"canonical":  canonical,
 				"trigger":    "nested_loop_misestimate",
@@ -255,11 +245,18 @@ func (t *Tuner) extractStaleStats(
 				"Run ANALYZE on %s to refresh optimizer statistics",
 				canonical,
 			),
-			ActionRisk: "safe",
-			RecommendedSQL: fmt.Sprintf(
-				"ANALYZE %s", QuoteQualified(schema, table),
-			),
+			ActionRisk:     "safe",
+			RecommendedSQL: fmt.Sprintf("ANALYZE %s", QuoteQualified(schema, table)),
 		})
 	}
 	return kept, findings
+}
+
+func hasBadNestedLoop(symptoms []PlanSymptom) bool {
+	for _, s := range symptoms {
+		if s.Kind == SymptomBadNestedLoop {
+			return true
+		}
+	}
+	return false
 }

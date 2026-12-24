@@ -40,7 +40,7 @@ export function QuietHoursForm({ channel, onSaved }) {
     <div className="mt-4 pt-4" data-testid="quiet-hours-form"
       style={{ borderTop: '1px solid var(--border)' }}>
       <h3 className="text-xs font-semibold mb-2" style={{ color: 'var(--text-primary)' }}>
-        Quiet hours
+        Hold messages at night (Quiet hours)
       </h3>
       <p className="text-xs mb-2" style={{ color: 'var(--text-secondary)' }}>
         Ask and Digest messages wait until the window ends. Pages, the emergency stop,

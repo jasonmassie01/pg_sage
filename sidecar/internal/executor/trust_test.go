@@ -8,11 +8,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// TestCheckEmergencyStop_FailsClosedOnError is the H7 regression: a
+// TestReadStopState_UnknownOnError is the H7 regression: a
 // transient DB error (here, an unreachable database) must NOT be read as
 // "not stopped". The kill-switch fails CLOSED — any error other than
-// ErrNoRows returns true so a database hiccup can't bypass an active stop.
-func TestCheckEmergencyStop_FailsClosedOnError(t *testing.T) {
+// ErrNoRows is StopUnknown, which starts nothing, so a database hiccup
+// can't bypass an active stop.
+func TestReadStopState_UnknownOnError(t *testing.T) {
 	// Port 1 is closed; the pool connects lazily and errors on QueryRow
 	// with a connection error (not ErrNoRows).
 	cfg, err := pgxpool.ParseConfig(
@@ -29,9 +30,8 @@ func TestCheckEmergencyStop_FailsClosedOnError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
-	if !CheckEmergencyStop(ctx, pool) {
-		t.Error("CheckEmergencyStop returned false (proceed) on a " +
-			"connection error; the kill-switch must fail closed (true)")
+	if s, err := ReadStopState(ctx, pool); s != StopUnknown || err == nil {
+		t.Errorf("a connection error read as %v, %v; want StopUnknown", s, err)
 	}
 }
 

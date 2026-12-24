@@ -252,8 +252,10 @@ func (c *countingDelegate) Validate(ctx context.Context, rec Recommendation, q [
 
 func claimsITSetup(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	hypopgSessionPool(t) // installs HypoPG, or skips when the server lacks it
-	pool := rejectionDB(t)
+	pool := floorDatabase(t, true)
+	if err := schema.Bootstrap(t.Context(), pool); err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 	for _, sql := range []string{
 		"CREATE SCHEMA IF NOT EXISTS rejmem_it",
@@ -300,7 +302,9 @@ func TestAdmit_RejectionMemoryWithRealHypoPG(t *testing.T) {
 	o.whatIf = w
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	tc, ok, err := o.TableContext(ctx, claimsSnapshot(), "rejmem_it.claims")
+	snap := claimsSnapshot()
+	dayOfQueries(t, pool, snap, 910001)
+	tc, ok, err := o.TableContext(ctx, snap, "rejmem_it.claims")
 	if err != nil || !ok || len(tc.Queries) != 1 {
 		t.Fatalf("context = %+v ok=%t err=%v", tc, ok, err)
 	}
@@ -319,7 +323,7 @@ func TestAdmit_RejectionMemoryWithRealHypoPG(t *testing.T) {
 	if improvement >= 10 || !strings.Contains(reason, "below the 10.0% minimum") {
 		t.Fatalf("persisted %.2f%% %q", improvement, reason)
 	}
-	tc, _, _ = o.TableContext(ctx, claimsSnapshot(), "rejmem_it.claims")
+	tc, _, _ = o.TableContext(ctx, snap, "rejmem_it.claims")
 	second := o.Admit(ctx, Recommendation{DDL: fmt.Sprintf(claimsITDDL,
 		"claims_evidence_prefix_idx", "status, id"), IndexType: "btree"}, tc)
 	if second.Outcome != AdmitMeasured || w.calls.Load() != 1 ||

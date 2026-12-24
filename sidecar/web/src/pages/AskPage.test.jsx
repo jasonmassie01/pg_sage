@@ -138,7 +138,8 @@ describe('AskPage composer', () => {
     fireEvent.keyDown(input(), { key: 'Enter', ctrlKey: true })
     type('  ')
     fireEvent.keyDown(input(), { key: 'Enter', ctrlKey: true })
-    await new Promise(r => setTimeout(r, 0))
+    await screen.findByTestId('ask-budget')
+    await screen.findByTestId('ask-conversations-empty')
     expect(posts(mock)).toHaveLength(0)
   })
 
@@ -173,10 +174,12 @@ describe('AskPage composer', () => {
     expect(postBodies(mock)[0].question).toHaveLength(2000)
   })
 
-  it('counts 1999 characters below the limit', () => {
+  it('counts 1999 characters below the limit', async () => {
     stubAsk()
     render(<AskPage database="orders" user={operator} />)
     type('y'.repeat(1999))
+    await screen.findByTestId('ask-budget')
+    await screen.findByTestId('ask-conversations-empty')
     expect(screen.getByTestId('ask-char-count')).toHaveTextContent('1999 / 2000')
   })
 })

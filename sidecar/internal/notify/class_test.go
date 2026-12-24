@@ -169,7 +169,7 @@ func TestClassRules_AskIsBatchedAndPageGoesAtOnce(t *testing.T) {
 		t.Fatalf("after the window sent %q, want one batched Ask message", got)
 	}
 	body := rig.lastBody(t)
-	for _, want := range []string{"Index 1", "Index 2", "#/inbox"} {
+	for _, want := range []string{"Index 1", "Index 2", "Open pg_sage, then Changes."} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("batch body %q lacks %q", body, want)
 		}

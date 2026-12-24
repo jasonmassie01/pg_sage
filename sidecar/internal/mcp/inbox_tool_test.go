@@ -11,7 +11,7 @@ import (
 )
 
 // get_inbox (ux-01a): a read-only, fleet-wide tool that takes only
-// database, kinds and limit. No DB here: the shared read is tested in
+// database, kinds, limit and attention. No DB here: the shared read is tested in
 // internal/inbox and, against the HTTP route, in internal/api.
 
 type inboxRecordingBackend struct {
@@ -50,8 +50,8 @@ func TestInboxToolIsListedReadOnlyAndNeverApproves(t *testing.T) {
 		Additional bool                       `json:"additionalProperties"`
 	}
 	require.NoError(t, json.Unmarshal(tool.InputSchema, &schema))
-	require.Equal(t, 3, len(schema.Properties), "database, kinds and limit only")
-	for _, name := range []string{"database", "kinds", "limit"} {
+	require.Equal(t, 4, len(schema.Properties), "database, kinds, limit and attention only")
+	for _, name := range []string{"database", "kinds", "limit", "attention"} {
 		_, ok := schema.Properties[name]
 		require.True(t, ok, name)
 	}

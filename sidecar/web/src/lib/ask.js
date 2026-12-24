@@ -99,6 +99,7 @@ export function statementRefs(s) {
 }
 
 const STATUS_LABELS = new Map([
+  ['answered_by_checks', 'Answered by checks'],
   ['answered', 'Answered'], ['not_observed', 'Not observed'],
   ['budget_exhausted', 'Budget exhausted'], ['llm_unavailable', 'LLM unavailable'],
   ['incomplete', 'Incomplete'],

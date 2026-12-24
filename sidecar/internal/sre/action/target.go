@@ -33,6 +33,7 @@ func (a *ActionService) sampleTarget(ctx context.Context, pid int32,
 	}
 	r := rows[0]
 	return BackendTarget{PID: r.PID, BackendStart: r.BackendStart,
+		StrongWait: r.StrongWait, Superuser: r.Superuser,
 		QueryStart: r.QueryStart, XactStart: r.XactStart, Database: r.Database,
 		User: r.User, State: r.State, BackendType: r.BackendType,
 		QueryHash: r.QueryHash, QueryID: r.QueryID, Blocking: r.Blocking,
@@ -105,6 +106,10 @@ func (a *ActionService) checkCandidate(ctx context.Context,
 	if why != nil {
 		return t, why
 	}
+	if c.Root != 0 && (!t.StrongWait || t.Superuser || !t.QueryStart.Equal(c.QueryStart)) {
+		return t, ineligible(ReasonWaitingChange, "Process %d waits for process %d. "+
+			"The change is protected or its wait changed. Recheck the lock queue.", c.PID, c.Root)
+	}
 	if c.QueryID != 0 && t.QueryID != c.QueryID {
 		return t, ineligible(ReasonTargetChanged, "pid %d now runs another query "+
 			"(query_id changed since the evidence)", c.PID)
@@ -131,6 +136,8 @@ func (a *ActionService) recheck(ctx context.Context, want BackendTarget) (Backen
 func identityDiff(want, got BackendTarget) []string {
 	var out []string
 	for name, same := range map[string]bool{
+		"strong_wait":   want.StrongWait == got.StrongWait,
+		"superuser":     want.Superuser == got.Superuser,
 		"backend_start": want.BackendStart.Equal(got.BackendStart),
 		"query_start":   want.QueryStart.Equal(got.QueryStart),
 		"database":      want.Database == got.Database, "user": want.User == got.User,

@@ -4,7 +4,8 @@ import { templates, memes } from './postgresMemes'
 import { memeRotation, MEME_ROTATION_MS } from './memeRotation'
 import { findRoute, routeMemeLabel } from '../routes'
 
-export function PostgresMeme({ route = window.location.hash, compact = false, rotation = memeRotation, guide }) {
+export function PostgresMeme({ route = window.location.hash, compact = false,
+  rotation = memeRotation }) {
   const path = String(route || '#/').split('?')[0]
   const match = findRoute(path, { includeSignedOut: true })
   const page = match ? routeMemeLabel(match) : 'Postgres operations'
@@ -24,7 +25,7 @@ export function PostgresMeme({ route = window.location.hash, compact = false, ro
   }, [rotation, paused, meme.id])
 
   return (
-    <figure ref={figure} className={`postgres-meme${compact ? ' postgres-meme-compact' : ''}${guide ? ' postgres-meme-with-guide' : ''}`}
+    <figure ref={figure} className={`postgres-meme${compact ? ' postgres-meme-compact' : ''}`}
       data-testid="postgres-meme" data-meme-id={meme.id}
       aria-label={`PostgreSQL meme for ${page}`}>
       <div className="postgres-meme-media">
@@ -39,14 +40,6 @@ export function PostgresMeme({ route = window.location.hash, compact = false, ro
           ))}
         </div>
       </div>
-      {guide && (
-        <aside className="postgres-tab-intro" data-testid="tab-introduction"
-          aria-label={`About ${guide.title}`}>
-          <div className="postgres-tab-intro-eyebrow">WHAT’S HERE</div>
-          <h2>About {guide.title}</h2>
-          <p>{guide.description}</p>
-        </aside>
-      )}
       <figcaption className="postgres-meme-copy">
         <div className="postgres-meme-eyebrow">THE DBA BREAKROOM</div>
         <div className="postgres-meme-template">{template.name} · {memes.length} in the mix</div>

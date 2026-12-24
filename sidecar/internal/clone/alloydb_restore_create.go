@@ -2,7 +2,6 @@ package clone
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -120,7 +119,7 @@ func (a *AlloyDBRestoreAPI) source(ctx context.Context, api *alloyDBHTTP) (alloy
 // primary cluster with a network and continuous backup.
 func (a *AlloyDBRestoreAPI) sourceCluster(ctx context.Context,
 	api *alloyDBHTTP) (alloyDBCluster, error) {
-	c, err := api.GetCluster(ctx, a.cfg.Cluster)
+	c, err := api.recoverySource(ctx, a.cfg.Cluster)
 	if errors.Is(err, ErrAlloyDBNotFound) {
 		return c, fmt.Errorf("%w: %s has no cluster %s: %w", ErrNotAlloyDBCluster,
 			api.parent, a.cfg.Cluster, err)
@@ -140,9 +139,8 @@ func (a *AlloyDBRestoreAPI) sourceCluster(ctx context.Context,
 			"clusters update %s --enable-continuous-backup) or choose another "+
 			"clone.provider", ErrAlloyDBContinuousBackupOff, a.cfg.Cluster, a.cfg.Cluster)
 	}
-	if rawEmpty(c.NetworkConfig) && blank(c.Network) {
-		return c, fmt.Errorf("%w: cluster %s names no network to restore into",
-			ErrNotAlloyDBCluster, a.cfg.Cluster)
+	if err := c.checkNetwork(); err != nil {
+		return c, err
 	}
 	return c, nil
 }
@@ -154,11 +152,6 @@ func (s alloyDBSource) ready() error {
 			ErrCloneUnavailable, s.cluster.Name, s.cluster.State, s.primary.State)
 	}
 	return nil
-}
-
-func rawEmpty(m json.RawMessage) bool {
-	s := strings.TrimSpace(string(m))
-	return s == "" || s == "null" || s == "{}"
 }
 
 // Restore restores the monitored cluster at snap's point in time as
@@ -231,13 +224,17 @@ func (r *adbRestore) labels(base map[string]string) map[string]string {
 func (r *adbRestore) clusterBody() map[string]any {
 	body := map[string]any{"labels": r.labels(r.src.cluster.Labels),
 		"automatedBackupPolicy": map[string]bool{"enabled": false}}
-	if rawEmpty(r.src.cluster.NetworkConfig) {
-		body["network"] = r.src.cluster.Network
-	} else {
-		body["networkConfig"] = r.src.cluster.NetworkConfig
+	src := r.src.cluster
+	switch {
+	case src.PSCConfig.Enabled:
+		body["pscConfig"] = src.PSCConfig
+	case !blank(src.NetworkConfig.Network):
+		body["networkConfig"] = src.NetworkConfig
+	default:
+		body["network"] = src.Network
 	}
-	if !rawEmpty(r.src.cluster.EncryptionConfig) {
-		body["encryptionConfig"] = r.src.cluster.EncryptionConfig
+	if !blank(src.EncryptionConfig.KMSKeyName) {
+		body["encryptionConfig"] = src.EncryptionConfig
 	}
 	return body
 }
@@ -284,12 +281,11 @@ func (r *adbRestore) restore(ctx context.Context) (Clone, error) {
 func (r *adbRestore) primary(ctx context.Context) (Clone, error) {
 	body := map[string]any{"instanceType": "PRIMARY", "availabilityType": "ZONAL",
 		"labels": r.labels(nil)}
-	if !rawEmpty(r.src.primary.MachineConfig) {
-		body["machineConfig"] = r.src.primary.MachineConfig
+	src := r.src.primary
+	if src.MachineConfig.CPUCount != 0 || src.MachineConfig.MachineType != "" {
+		body["machineConfig"] = src.MachineConfig
 	}
-	if !rawEmpty(r.src.primary.NetworkConfig) {
-		body["networkConfig"] = r.src.primary.NetworkConfig
-	}
+	src.setConnectionPolicy(body)
 	op, err := r.api.CreateInstance(ctx, r.name, r.name, body)
 	if err != nil {
 		if ctx.Err() != nil {

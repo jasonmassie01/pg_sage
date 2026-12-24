@@ -138,19 +138,23 @@ func upgradeReadinessHandler(d upgradeReadinessDeps) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		req, err := parseUpgradeReadiness(r)
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if visible, scoped := visibleDatabasesFrom(r.Context()); scoped &&
+			!allowNamedRead(w, req.targetDatabase, visible) {
 			return
 		}
 		pool, err := d.pool(req.database)
 		if err != nil {
-			jsonError(w, err.Error(), lintDatabaseStatus(err))
+			deny(w, err.Error(), lintDatabaseStatus(err))
 			return
 		}
 		req.target.Provider = d.provider(req.database)
 		opts := upgradecheck.Options{TargetDatabase: req.targetDatabase}
 		if req.targetDatabase != "" {
 			if opts.TargetDB, err = d.member(req.targetDatabase); err != nil {
-				jsonError(w, err.Error(), targetDatabaseStatus(err))
+				deny(w, err.Error(), targetDatabaseStatus(err))
 				return
 			}
 		}
@@ -158,7 +162,7 @@ func upgradeReadinessHandler(d upgradeReadinessDeps) http.Handler {
 		case d.slots <- struct{}{}:
 			defer func() { <-d.slots }()
 		case <-r.Context().Done():
-			jsonError(w, "upgrade readiness: request ended while waiting for a slot",
+			deny(w, "upgrade readiness: request ended while waiting for a slot",
 				http.StatusServiceUnavailable)
 			return
 		}
@@ -185,10 +189,10 @@ func targetDatabaseStatus(err error) int {
 func writeUpgradeReadiness(w http.ResponseWriter, rep upgradecheck.Report, err error) {
 	switch {
 	case errors.Is(err, upgradecheck.ErrInvalidTarget):
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 	case err != nil:
 		w.Header().Set("Retry-After", "5")
-		jsonError(w, "upgrade readiness not checked: "+err.Error(),
+		deny(w, "upgrade readiness not checked: "+err.Error(),
 			http.StatusServiceUnavailable)
 	default:
 		writeJSONStatus(w, http.StatusOK, rep)

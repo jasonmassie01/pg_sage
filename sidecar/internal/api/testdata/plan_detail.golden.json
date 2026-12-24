@@ -63,6 +63,7 @@
     "status": "approved",
     "steps": [
       {
+        "action_risk": "moderate",
         "action_type": "create_index_concurrently",
         "checkpoint": false,
         "deadline_minutes": 60,
@@ -89,6 +90,7 @@
         ]
       },
       {
+        "action_risk": "moderate",
         "action_type": "create_index_concurrently",
         "checkpoint": false,
         "deadline_minutes": 60,
@@ -115,6 +117,7 @@
         ]
       },
       {
+        "action_risk": "moderate",
         "action_type": "create_index_concurrently",
         "checkpoint": false,
         "deadline_minutes": 60,

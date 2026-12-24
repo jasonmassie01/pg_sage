@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pg-sage/sidecar/internal/config"
+	"github.com/pg-sage/sidecar/internal/reach"
 	"github.com/pg-sage/sidecar/internal/schema"
 )
 
@@ -42,6 +43,11 @@ func ControlPoolReadiness(cfg *config.Config, pool *pgxpool.Pool) ReadinessProbe
 		return probe
 	}
 	probe.ControlDB = func(ctx context.Context) error {
+		// A successful SQL ping alone can precede the recovery of sign-in.
+		// Use its live probe as well, without ever skipping the SQL check on success.
+		if reach.Snapshot(pool).Down {
+			return errors.New("sign-in unavailable while database contact is being checked")
+		}
 		var one int
 		return pool.QueryRow(ctx, "/* pg_sage readiness v1 */ SELECT 1").Scan(&one)
 	}
@@ -49,10 +55,19 @@ func ControlPoolReadiness(cfg *config.Config, pool *pgxpool.Pool) ReadinessProbe
 	return probe
 }
 
-// routerReadiness is the router's /ready probe: the control pool, plus the
+// sessions is the pool sign-in, sessions and /ready use: SessionPool, or
+// pool without one.
+func (rt RuntimeDeps) sessions(pool *pgxpool.Pool) *pgxpool.Pool {
+	if rt.SessionPool != nil {
+		return rt.SessionPool
+	}
+	return pool
+}
+
+// routerReadiness is the router's /ready probe: the session pool, plus the
 // TLS expiry detail when the API serves TLS.
 func routerReadiness(cfg *config.Config, pool *pgxpool.Pool, rt RuntimeDeps) ReadinessProbe {
-	probe := ControlPoolReadiness(cfg, pool)
+	probe := ControlPoolReadiness(cfg, rt.sessions(pool))
 	probe.TLSExpiring = rt.TLSExpiring
 	return probe
 }

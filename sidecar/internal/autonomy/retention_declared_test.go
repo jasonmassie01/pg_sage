@@ -136,7 +136,7 @@ func TestRetentionUsesDeclaredColumnNotCreatedAt(t *testing.T) {
 
 func scanRetentionGuard(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	guard, err := NewPostgresSchemaGuard(pool, "testdb", &recordingRouter{},
+	guard, err := NewPostgresSchemaGuard(pool,
 		ledger.NewService(ledger.NewPostgresRepository(pool)), allowRetention,
 		SchemaGuardOptions{})
 	if err != nil {

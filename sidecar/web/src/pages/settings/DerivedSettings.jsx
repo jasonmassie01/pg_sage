@@ -1,3 +1,4 @@
+import { formatTime } from '../../lib/time'
 import { useState } from 'react'
 import { useAPI } from '../../hooks/useAPI'
 import { ErrorBanner } from '../../components/ErrorBanner'
@@ -70,7 +71,7 @@ function History({ history, unit }) {
           <span style={{ color: 'var(--text-primary)' }}>{h.event}</span>{' '}
           {h.previous !== null && h.previous !== undefined
             ? `${h.previous} → ${h.value}` : fmt(h.value, unit)}{' '}
-          · {h.actor} · {h.at} · <span>{h.reason}</span>
+          · {h.actor} · {formatTime(h.at)} · <span>{h.reason}</span>
         </li>
       ))}
     </ul>
@@ -81,14 +82,14 @@ function stateLine(s) {
   const parts = []
   if (s.status === 'operator') parts.push('set in configuration; never derived')
   if (s.shadow) {
-    parts.push(`shadow ${fmt(s.shadow.value, s.unit)} since ${s.shadow.since}` +
+    parts.push(`shadow ${fmt(s.shadow.value, s.unit)} since ${formatTime(s.shadow.since)}` +
       ` (${s.shadow.samples} samples, soak ${s.shadow.soak_hours} h)` +
       (s.shadow.reason ? `: ${s.shadow.reason}` : ''))
   }
   if (s.pending_restart !== null && s.pending_restart !== undefined) {
     parts.push(`${fmt(s.pending_restart, s.unit)} pending restart`)
   }
-  if (s.pinned) parts.push(`pinned by ${s.pinned.by} at ${s.pinned.at}`)
+  if (s.pinned) parts.push(`pinned by ${s.pinned.by} at ${formatTime(s.pinned.at)}`)
   if (s.note) parts.push(s.note)
   return parts
 }

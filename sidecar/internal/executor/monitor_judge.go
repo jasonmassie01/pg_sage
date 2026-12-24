@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pg-sage/sidecar/internal/rolework"
 	"github.com/pg-sage/sidecar/internal/verify"
 )
 
@@ -53,6 +54,13 @@ func (p monitorPlan) judge(
 		o.Verdict, o.Reason = verify.OutcomeRegressed, softDropReason(miss, queries)
 		o.Evidence["soft_drop"] = map[string]any{"trigger": miss,
 			"definition": p.rollbackSQL, "first_miss_at": now.UTC()}
+	} else if metric == nil && queries != nil && p.reviewWithoutForecast() {
+		o.Verdict, o.Reason = queries.Verdict, queries.Reason
+		if queries.Verdict == verify.OutcomeImproved || queries.Verdict == verify.OutcomeNeutral {
+			o.Verdict = verify.OutcomeNeutral
+			o.Reason = "Review target measured without a numeric forecast, " +
+				"not credited: " + queries.Reason
+		}
 	} else {
 		o.Verdict, o.Reason = combineVerdict(p.class, p.prediction, queries, metric)
 	}
@@ -61,6 +69,19 @@ func (p monitorPlan) judge(
 	accruing := p.softDrop || queries != nil && queries.Verdict == verify.OutcomeInsufficient ||
 		metric != nil && metric.Verdict == verify.OutcomeInsufficient && !metric.Terminal
 	return judgement{outcome: o, accruing: accruing}
+}
+
+// Only an approved index pilot may use a measured safety check without
+// a forecast. The normal vetoes and the independent plan watch still apply.
+// No other unpredicted action changes status or earns verification credit.
+func (p monitorPlan) reviewWithoutForecast() bool {
+	q := p.prediction
+	_, frozen := p.baseline[p.reviewTarget]
+	return p.reviewTarget != 0 && frozen && p.class == verify.ClassIndexCreate &&
+		q.Method == verify.MethodNone && q.ExpectedChangePct == nil &&
+		q.Metric == verify.MetricMeanExecTime &&
+		len(q.TargetQueryIDs) == 1 && q.TargetQueryIDs[0] == p.reviewTarget &&
+		len(p.targets) == 1 && p.targets[0] == p.reviewTarget
 }
 
 // combineVerdict decides an action from its targeted queries and its
@@ -154,7 +175,13 @@ func (p monitorPlan) judgeMetric(
 	if p.config == nil {
 		return nil
 	}
-	current, err := readOutcomeCounters(ctx, pool, p.config.Metric, p.config.Table)
+	var current map[string]float64
+	var err error
+	if p.config.Metric == metricRoleSpills {
+		current, err = rolework.Observe(ctx, pool, p.config.RoleOID, p.config.Statements)
+	} else {
+		current, err = readOutcomeCounters(ctx, pool, p.config.Metric, p.config.Table)
+	}
 	if err != nil {
 		return &metricJudgement{Verdict: verify.OutcomeUnverifiable, Terminal: true,
 			Metric: p.config.Metric, Reason: "outcome metric unavailable: " + err.Error()}

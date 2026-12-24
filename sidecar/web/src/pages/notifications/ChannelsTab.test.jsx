@@ -51,6 +51,16 @@ describe('ChannelsTab', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
+  it('keeps creation unavailable while channel scope is unknown', async () => {
+    stubFetch(routes({ [`GET ${CHANNELS}`]: { json: { channels: [], available_databases: {} } } }))
+    render(<ChannelsTab />)
+    expect(screen.queryByTestId('add-channel-submit')).toBeNull()
+    const alert = await screen.findByRole('alert')
+    expect(alert).toBeVisible()
+    expect(alert).toHaveTextContent('The channel list is incomplete.')
+    expect(screen.queryByTestId('add-channel-submit')).toBeNull()
+  })
+
   it('treats a list without delivery fields as never delivered', async () => {
     const bare = { id: 2, name: 'pager', type: 'pagerduty', enabled: true, config: {} }
     stubFetch(routes({ [`GET ${CHANNELS}`]: { json: { channels: [bare] } } }))

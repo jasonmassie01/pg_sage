@@ -52,7 +52,10 @@ function initialMode() {
 
 // LINKED_TABS are the advanced tabs a link may open with ?tab= (the inbox
 // links a policy exception to Policy sets, fleetpol-01c).
-const LINKED_TABS = { 'policy-sets': 'Policy sets' }
+const LINKED_TABS = {
+  'policy-sets': 'Policy sets', collector: 'Collector', analyzer: 'Analyzer',
+  'trust-safety': 'Trust & Safety', llm: 'LLM', alerting: 'Alerting', retention: 'Retention',
+}
 
 // settingsTabFromRoute is the route's ?tab= value, '' when it has none.
 export function settingsTabFromRoute(route) {
@@ -66,6 +69,14 @@ export function useSettingsMode(linkedTab) {
   const linked = Object.hasOwn(LINKED_TABS, linkedTab || '') ? LINKED_TABS[linkedTab] : null
   const [mode, setMode] = useState(() => (linked ? 'advanced' : initialMode()))
   const [tab, setTab] = useState(linked || 'General')
+  const [lastLinked, setLastLinked] = useState(linked)
+  if (linked !== lastLinked) {
+    setLastLinked(linked)
+    if (linked) {
+      setMode('advanced')
+      setTab(linked)
+    }
+  }
   const tabs = mode === 'simple' ? SIMPLE_TABS : ADVANCED_TABS
   const toggleMode = () => {
     const next = mode === 'simple' ? 'advanced' : 'simple'
@@ -121,7 +132,7 @@ function useSetVal({ readOnly, isDatabaseScope, getVal, setEdits, setFeedback, g
       // A hint on each rejected keystroke: it clears itself rather than
       // stacking up like the error toasts that wait to be dismissed.
       toast.error(
-        'Per-database overrides currently support only trust and execution mode',
+        'Choose All databases to change this setting.',
         { duration: 4000 },
       )
       return
@@ -139,7 +150,7 @@ function useSetVal({ readOnly, isDatabaseScope, getVal, setEdits, setFeedback, g
 }
 
 // useSettingsConfig loads the scoped config and owns the edit state. The
-// edits and the save notice clear whenever the tab or the scope changes.
+// edits survive tab changes, but are never reused for another database.
 export function useSettingsConfig({ database, databaseId, tab }) {
   const scope = settingsScope(database, databaseId)
   const config = useAPI(scope.configUrl, 0)
@@ -154,9 +165,14 @@ export function useSettingsConfig({ database, databaseId, tab }) {
   const editState = useEdits(cfg)
   const { setEdits } = editState
   // Reset while rendering, not in an effect, so no frame shows the old
-  // tab's edits under the new one.
-  const view = `${tab}|${scope.configUrl}`
+  // database's edits under the new one, even when both read global config.
+  const view = JSON.stringify([database, scope.configUrl])
   const [shownView, setShownView] = useState(view)
+  const [shownTab, setShownTab] = useState(tab)
+  if (shownTab !== tab) {
+    setShownTab(tab)
+    setFeedback(null)
+  }
   if (shownView !== view) {
     setShownView(view)
     setEdits({})

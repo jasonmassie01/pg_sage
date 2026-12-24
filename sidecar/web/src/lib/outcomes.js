@@ -4,7 +4,7 @@
 export const VERDICT_LABELS = Object.freeze({
   pending: 'Not judged yet', improved: 'Improved', no_change: 'No change',
   regressed: 'Regressed', inconclusive: 'Inconclusive', unverifiable: 'Cannot be verified',
-  expired: 'Expired before a verdict',
+  expired: 'Expired before a decision',
 })
 
 export const ROLLBACK_LABELS = Object.freeze({

@@ -22,7 +22,7 @@ const (
 func userIDParam(w http.ResponseWriter, r *http.Request) (int, bool) {
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || id < 1 {
-		jsonError(w, "invalid user ID", http.StatusBadRequest)
+		deny(w, "invalid user ID", http.StatusBadRequest)
 		return 0, false
 	}
 	return id, true
@@ -39,19 +39,25 @@ func setUserStatusHandler(pool *pgxpool.Pool) http.HandlerFunc {
 			return
 		}
 		var req struct {
-			Disabled *bool `json:"disabled"`
+			Disabled *bool  `json:"disabled"`
+			Approve  bool   `json:"approve"`
+			Role     string `json:"role"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			jsonError(w, "invalid request body", http.StatusBadRequest)
+			deny(w, "invalid request body", http.StatusBadRequest)
 			return
 		}
-		if req.Disabled == nil {
-			jsonError(w, "disabled (true or false) is required", http.StatusBadRequest)
+		if req.Approve && req.Disabled == nil {
+			approveSignIn(w, r, pool, id, req.Role)
+			return
+		}
+		if req.Disabled == nil || req.Approve || req.Role != "" {
+			deny(w, "disabled (true or false) is required", http.StatusBadRequest)
 			return
 		}
 		if caller := UserFromContext(r.Context()); *req.Disabled && caller != nil &&
 			caller.ID == id {
-			jsonError(w, "cannot deactivate your own account", http.StatusForbidden)
+			deny(w, "cannot deactivate your own account", http.StatusForbidden)
 			return
 		}
 		res, err := auth.SetUserDisabled(r.Context(), pool, id, *req.Disabled)
@@ -76,10 +82,14 @@ func setUserStatusHandler(pool *pgxpool.Pool) http.HandlerFunc {
 
 func writeUserStatusError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, auth.ErrInvalidRole):
+		deny(w, "Choose admin, operator or viewer.", http.StatusBadRequest)
+	case errors.Is(err, auth.ErrOAuthWaiting), errors.Is(err, auth.ErrNoPending):
+		deny(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, auth.ErrUserNotFound):
-		jsonError(w, "user not found", http.StatusNotFound)
+		deny(w, "user not found", http.StatusNotFound)
 	case errors.Is(err, auth.ErrLastAdmin):
-		jsonError(w, "cannot deactivate the last enabled admin", http.StatusForbidden)
+		deny(w, "cannot deactivate the last enabled admin", http.StatusForbidden)
 	default:
 		internalError(w, r, "set user status", err)
 	}
@@ -92,9 +102,9 @@ func writeDeleteUserError(w http.ResponseWriter, r *http.Request, err error) {
 	var pgErr *pgconn.PgError
 	switch {
 	case errors.Is(err, auth.ErrLastAdmin):
-		jsonError(w, "cannot delete the last admin", http.StatusForbidden)
+		deny(w, "cannot delete the last admin", http.StatusForbidden)
 	case errors.Is(err, auth.ErrUserNotFound):
-		jsonError(w, "user not found", http.StatusNotFound)
+		deny(w, "user not found", http.StatusNotFound)
 	case errors.As(err, &pgErr) && pgErr.Code == pgForeignKeyViolation:
 		table := "another table"
 		if pgErr.TableName != "" {
@@ -103,10 +113,22 @@ func writeDeleteUserError(w http.ResponseWriter, r *http.Request, err error) {
 				table = pgErr.SchemaName + "." + table
 			}
 		}
-		jsonError(w, fmt.Sprintf(
+		deny(w, fmt.Sprintf(
 			"user is still referenced by %s; deactivate the user instead", table),
 			http.StatusConflict)
 	default:
 		internalError(w, r, "delete user", err)
 	}
+}
+
+func approveSignIn(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, id int, role string) {
+	if err := auth.ApproveOAuthUser(r.Context(), pool, id, role); err != nil {
+		writeUserStatusError(w, r, err)
+		return
+	}
+	recordAuthEvent(r, pool, auth.AuthAuditEvent{
+		Event: auth.AuditUserEnabled, ActorUserID: actorID(r), TargetUserID: id,
+		Detail: map[string]any{"approved": true, "role": role},
+	})
+	jsonResponse(w, map[string]any{"status": "enabled", "changed": true, "role": role})
 }

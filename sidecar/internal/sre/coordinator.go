@@ -197,6 +197,7 @@ type Coordinator struct {
 	loops      *selfbudget.Loops
 	worker     UUID
 	queue      chan UUID
+	actionWake chan struct{}
 	durability *Durability
 	sleep      func(ctx context.Context, d time.Duration) error
 	now        func() time.Time
@@ -256,7 +257,8 @@ func NewCoordinator(d CoordinatorDeps) (*Coordinator, error) {
 		triggers: d.Triggers, signals: signalIDs(d.Signals),
 		cfg: d.Config, logFn: logFn, worker: NewUUID(),
 		queue: make(chan UUID, d.Config.QueueSize), durability: NewDurability(),
-		sleep: wait, now: time.Now, model: d.Model, notices: notices, advisor: d.Advisor,
+		actionWake: make(chan struct{}, 1),
+		sleep:      wait, now: time.Now, model: d.Model, notices: notices, advisor: d.Advisor,
 		authority: d.RootAuthority, investigator: d.Investigator, invStore: invStore,
 		incidents: d.Incidents, followUps: d.FollowUps, trackedIncidents: d.TrackedIncidents,
 		conclusions: conclusions}, nil
@@ -380,3 +382,15 @@ func (c *Coordinator) enqueue(id UUID) {
 		c.logFn("WARN", "sre: investigation queue full; %s waits for the next scan", id)
 	}
 }
+
+// WakeActions schedules a pass for this database. New writes can safely
+// share a signal because each pass reads all eligible proposal states.
+func (c *Coordinator) WakeActions() {
+	select {
+	case c.actionWake <- struct{}{}:
+	default:
+	}
+}
+
+// ActionReady returns this database's buffered proposal wakeup channel.
+func (c *Coordinator) ActionReady() <-chan struct{} { return c.actionWake }

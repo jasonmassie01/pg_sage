@@ -23,8 +23,9 @@ type onboardingDatabase struct {
 
 // grantTarget tells the UI how trust.level is changed in this mode, and
 // whether that config URL also stores execution_mode (a database's row
-// does; the global config strips it).
+// does. The global settings route rejects this field).
 type grantTarget struct {
+	PermissionSupported   bool   `json:"-"`
 	Method                string `json:"method"` // "api" or "yaml"
 	ConfigURL             string `json:"config_url,omitempty"`
 	Key                   string `json:"key"`
@@ -92,7 +93,7 @@ type onboardingEntry struct {
 func resolveNames(w http.ResponseWriter, r *http.Request,
 	reader onboardingReader) ([]string, bool) {
 	if reader == nil {
-		jsonError(w, "onboarding unavailable", http.StatusServiceUnavailable)
+		deny(w, "onboarding unavailable", http.StatusServiceUnavailable)
 		return nil, false
 	}
 	database, ok := readDatabaseParam(w, r)
@@ -101,7 +102,7 @@ func resolveNames(w http.ResponseWriter, r *http.Request,
 	}
 	names, found := reader.Names(database)
 	if !found {
-		jsonError(w, "database not found", http.StatusNotFound)
+		deny(w, "database not found", http.StatusNotFound)
 		return nil, false
 	}
 	return names, true
@@ -126,7 +127,9 @@ func onboardingHandler(reader onboardingReader) http.Handler {
 			out[i] = entryFor(db, mcpOn, token, notifications, reader.Model(ctx, name))
 			out[i].Error = code
 		})
-		jsonResponse(w, map[string]any{"databases": out})
+		answer := map[string]any{"databases": out, "setup_supported": true}
+		addMessageHealth(r.Context(), reader, names, answer)
+		jsonResponse(w, answer)
 	})
 }
 
@@ -197,7 +200,7 @@ func trustGuideHandler(reader onboardingReader) http.Handler {
 			return
 		}
 		if len(names) != 1 {
-			jsonError(w, "choose one database (?database=)", http.StatusBadRequest)
+			deny(w, "choose one database (?database=)", http.StatusBadRequest)
 			return
 		}
 		in, target, err := reader.Guide(r.Context(), names[0])
@@ -208,6 +211,7 @@ func trustGuideHandler(reader onboardingReader) http.Handler {
 		jsonResponse(w, map[string]any{"database": names[0], "current": in.Current,
 			"execution_mode": in.ExecutionMode, "levels": onboarding.TrustGuide(in),
 			"grant": target, "grants": in.Grants, "action_grants": in.ActionGrants,
-			"scripts": onboarding.GrantScripts(in)})
+			"permission_supported": target.PermissionSupported,
+			"scripts":              onboarding.GrantScripts(in)})
 	})
 }

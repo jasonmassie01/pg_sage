@@ -15,7 +15,7 @@ func (r *ruleNoPrimaryKey) Name() string     { return "No Primary Key" }
 func (r *ruleNoPrimaryKey) Severity() string { return "warning" }
 func (r *ruleNoPrimaryKey) Category() string { return "schema_design" }
 
-// Check finds tables that lack a primary key constraint.
+// A usable row key can also be a plain, immediate, unique NOT NULL index.
 func (r *ruleNoPrimaryKey) Check(
 	ctx context.Context, db catalogread.Querier, opts RuleOpts,
 ) ([]Finding, error) {
@@ -24,12 +24,23 @@ func (r *ruleNoPrimaryKey) Check(
 		SELECT n.nspname, c.relname, c.reltuples::bigint AS est_rows
 		FROM pg_class c
 		JOIN pg_namespace n ON n.oid = c.relnamespace
-		LEFT JOIN pg_constraint pk ON pk.conrelid = c.oid AND pk.contype = 'p'
-		WHERE c.relkind = 'r'
-		  AND n.nspname NOT IN (%s)
-		  AND c.reltuples >= $1
-		  AND pk.oid IS NULL
-		ORDER BY c.reltuples DESC`, excludeList)
+		WHERE c.relkind IN ('r','p') AND NOT c.relispartition
+          AND c.relpersistence <> 't'
+          AND n.nspname NOT IN (%s)
+          AND c.reltuples >= $1
+          AND NOT EXISTS (
+            SELECT FROM pg_catalog.pg_index ix
+            WHERE ix.indrelid=c.oid AND ix.indisvalid AND ix.indisready
+              AND ix.indisunique AND ix.indimmediate
+              AND ix.indpred IS NULL AND ix.indexprs IS NULL
+              AND NOT EXISTS (
+                SELECT FROM generate_series(0,ix.indnkeyatts-1) k
+                LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid
+                 AND a.attnum=ix.indkey[k] AND NOT a.attisdropped
+                WHERE a.attnotnull IS NOT TRUE
+              )
+          )
+        ORDER BY c.reltuples DESC`, excludeList)
 
 	rows, err := db.Query(ctx, query, opts.MinTableRows)
 	if err != nil {
@@ -61,14 +72,12 @@ func (r *ruleNoPrimaryKey) collect(rows interface {
 			Severity: r.Severity(),
 			Category: r.Category(),
 			Description: fmt.Sprintf(
-				"Table %s.%s has no primary key (~%d rows)", schema, table, estRows),
-			Impact: "Tables without primary keys cannot use logical replication " +
-				"and make UPDATE/DELETE operations inefficient " +
-				"(sequential scan to identify rows)",
-			Suggestion: "Add a primary key column or promote an existing " +
-				"unique NOT NULL column",
-			FirstSeen: now,
-			LastSeen:  now,
+				"Table %s.%s has no reliable row key (~%d rows)", schema, table, estRows),
+			Impact: "Without a stable row key it is harder to update a single row " +
+				"or publish updates through logical replication.",
+			Suggestion: "Check for nulls and duplicates before choosing a primary key.",
+			FirstSeen:  now,
+			LastSeen:   now,
 		})
 	}
 	if err := rows.Err(); err != nil {

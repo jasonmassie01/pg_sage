@@ -120,7 +120,7 @@ func documentedSetupSQL(t *testing.T, role, password string) []string {
 		}
 	}
 	if len(statements) < 5 {
-		t.Fatalf("documented setup parsed into %d statements: %q", len(statements), statements)
+		t.Fatalf("documented setup parsed into %d statements", len(statements))
 	}
 	return statements
 }
@@ -139,7 +139,7 @@ func withDatabase(t *testing.T, dsn, database string, user *url.Userinfo) string
 	t.Helper()
 	u, err := url.Parse(dsn)
 	if err != nil {
-		t.Fatalf("parse DSN: %v", err)
+		t.Fatal("parse fixture DSN failed")
 	}
 	u.Path = "/" + database
 	if user != nil {

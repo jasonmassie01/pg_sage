@@ -50,3 +50,10 @@ describe('check-entry-chunk', () => {
     await expect(checkEntryChunk(d)).rejects.toThrow(/index-Ab12\.js/)
   })
 })
+
+it('allows the byte budget exactly, rejects one extra byte and counts UTF-8', async () => {
+  const d = await dist({ 'index.html': index, 'assets/index-Ab12.js': 'π'.repeat(250000) })
+  expect((await checkEntryChunk(d)).bytes).toBe(500000)
+  await writeFile(join(d, 'assets/index-Ab12.js'), 'π'.repeat(250000) + ' ')
+  await expect(checkEntryChunk(d)).rejects.toThrow(/index-Ab12.*500001.*500000/)
+})

@@ -332,7 +332,7 @@ func TestSuggestedSQLRunsForKeywordNames(t *testing.T) {
 	if fk == nil || dup == nil {
 		t.Fatalf("want an unindexed-FK and a duplicate-index item in %+v", r.Items)
 	}
-	want := "CREATE INDEX CONCURRENTLY ON " + s + `."window" ("to");`
+	want := "CREATE INDEX CONCURRENTLY window_to_fk_idx ON " + s + `."window" ("to");`
 	if fk.SuggestedSQL != want {
 		t.Fatalf("FK SQL = %q, want %q", fk.SuggestedSQL, want)
 	}

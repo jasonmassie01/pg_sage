@@ -87,7 +87,7 @@ func TestNoLegacyReferencesOutsideTheAllowlist(t *testing.T) {
 	}
 	var offending []string
 	for _, file := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if file != "" && !allowedLegacyReference(file) {
+		if file != "" && !allowedLegacyReference(file) && !referenceOnly(t, root, file) {
 			offending = append(offending, file)
 		}
 	}

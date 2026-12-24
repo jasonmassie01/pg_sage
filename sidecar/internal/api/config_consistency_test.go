@@ -23,6 +23,14 @@ type hotReloadTestValue struct {
 // field. The input must differ from the zero-value of the field
 // so we can verify hotReload actually wrote something.
 var hotReloadTestValues = map[string]hotReloadTestValue{
+	"api.public_url":    {"https://sage.example", func(c *config.Config) string { return c.API.PublicURL }},
+	"briefing.schedule": {"0 9 * * 1", func(c *config.Config) string { return c.Briefing.Schedule }},
+	"llm.daily_tokens": {"500000", func(c *config.Config) string {
+		if !c.LLM.UseDailyTokens {
+			return "disabled"
+		}
+		return itoa(c.LLM.DailyTokens)
+	}},
 	// --- collector ---
 	"collector.interval_seconds": {
 		input:  "42",
@@ -479,9 +487,6 @@ var hotReloadTestValues = map[string]hotReloadTestValue{
 	// --- v1.4: Agent-native autonomy ---
 	"policy.profile": {
 		input: "staffed", reader: func(c *config.Config) string { return c.Policy.Profile },
-	},
-	"value.toil_model_version": {
-		input: "2", reader: func(c *config.Config) string { return itoa(c.Value.ToilModelVersion) },
 	},
 	"verify.window_minutes": {
 		input: "10", reader: func(c *config.Config) string { return itoa(c.Verify.WindowMinutes) },

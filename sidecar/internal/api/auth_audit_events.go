@@ -70,6 +70,8 @@ func loginFailureReason(err error) string {
 		return "email_unverified"
 	case errors.Is(err, auth.ErrOAuthLinkRequired):
 		return "link_required"
+	case errors.Is(err, auth.ErrOAuthNotOnList):
+		return ssoErrNotOnList
 	case errors.Is(err, auth.ErrOAuthUnmapped):
 		return "not_authorized"
 	case errors.Is(err, auth.ErrUserDisabled):

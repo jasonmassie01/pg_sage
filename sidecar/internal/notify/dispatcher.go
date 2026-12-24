@@ -18,9 +18,12 @@ type Sender interface {
 
 // Dispatcher routes events to matching channels via registered senders.
 type Dispatcher struct {
-	store   RuleStore
-	senders map[string]Sender
-	logFn   func(string, string, ...any)
+	reserve   *Reserve
+	publicURL string
+	wake      chan struct{}
+	store     RuleStore
+	senders   map[string]Sender
+	logFn     func(string, string, ...any)
 	// cards mints approval-card tokens; nil sends cards without buttons.
 	cards CardTokenIssuer
 	// factCards mints fact-card tokens (roadmap 2.3); nil: no buttons.
@@ -38,6 +41,8 @@ type Dispatcher struct {
 	now       func() time.Time
 	// muteFailures counts failed mute reads (ux-09b; the message went).
 	muteFailures atomic.Int64
+	// recoverySources maps a database name to its current *recoverySource.
+	recoverySources sync.Map
 }
 
 // NewDispatcher creates a Dispatcher that reads rules and channels from
@@ -56,6 +61,7 @@ func NewDispatcherWithStore(
 	store RuleStore, logFn func(string, string, ...any),
 ) *Dispatcher {
 	return &Dispatcher{
+		wake:    make(chan struct{}, 1),
 		store:   store,
 		senders: make(map[string]Sender),
 		logFn:   logFn,
@@ -68,8 +74,7 @@ func (d *Dispatcher) RegisterSender(s Sender) {
 }
 
 // Dispatch sends a notification event to all matching channels/rules.
-// Only a failure to load the rules is returned; per-rule failures are
-// logged.
+// Incident submissions report partial delivery failures so the engine can retry.
 func (d *Dispatcher) Dispatch(
 	ctx context.Context, event Event,
 ) error {
@@ -91,14 +96,42 @@ func (d *Dispatcher) SubmitWithOutcomes(
 	ctx context.Context, event Event,
 ) (DispatchResult, []ChannelOutcome, error) {
 	var res DispatchResult
-	rules, err := d.matchingRules(ctx, event)
+	// A locally sent opening has no row in the control outbox. Route its
+	// recovery to the same local channels in addition to the live ones.
+	closing := event.Resolve && d.reserve.QueueNotice(event, nil)
+	rules, err := d.transitionRoutes(ctx, event)
 	if err != nil {
+		if closing || d.reserve.QueueNotice(event, nil) {
+			res.Enqueued++
+			return res, nil, nil
+		}
 		return res, nil, fmt.Errorf("loading rules: %w", err)
 	}
 	outs := make([]ChannelOutcome, 0, len(rules))
-	muted := len(rules) > 0 && d.muted(ctx, event)
+	muted := len(rules) > 0 && !event.Resolve && d.muted(ctx, event)
 	for _, rule := range rules {
-		d.submitRule(ctx, rule, event, muted, &res, &outs)
+		if d.reserve != nil && d.reserve.exists(event, rule.ChannelID) {
+			continue
+		}
+		if !event.SkipChannels[rule.ChannelID] {
+			d.submitRule(ctx, rule, event, muted, &res, &outs)
+		}
+	}
+	if d.reserve != nil && d.outbox != nil && !muted && res.Refused > 0 {
+		for i, out := range outs {
+			if out.Status == OutcomeRefused && d.reserve.QueueNotice(event, map[int]bool{out.ChannelID: true}) {
+				outs[i].Status, outs[i].Error = OutcomeQueued, ""
+				res.Refused--
+				res.Enqueued++
+			}
+		}
+	}
+	if res.Enqueued > 0 {
+		d.Wake()
+	}
+	if event.incident() && res.Refused+res.Failed > 0 {
+		return res, outs, fmt.Errorf("incident submission failed for %d channels "+
+			"(%d refused, %d delivery errors)", res.Refused+res.Failed, res.Refused, res.Failed)
 	}
 	return res, outs, nil
 }
@@ -123,7 +156,7 @@ func (d *Dispatcher) submitRule(
 		*outs = append(*outs, ChannelOutcome{ChannelID: ch.ID, Channel: ch.Name,
 			Status: OutcomeMuted})
 		return
-	case d.batchesAsk(rule, *ch):
+	case d.batchesAsk(rule, *ch, event):
 		before := *res
 		d.enqueueAsk(ctx, *ch, event, res)
 		*outs = append(*outs, ChannelOutcome{ChannelID: ch.ID,
@@ -174,6 +207,9 @@ func (d *Dispatcher) ruleTarget(
 		return nil, nil, fmt.Errorf("loading channel %d: %w",
 			rule.ChannelID, err)
 	}
+	if _, ok := channelEvent(*ch, event); !ok {
+		return nil, nil, nil
+	}
 	if !ch.Enabled {
 		return nil, nil, nil
 	}
@@ -189,6 +225,11 @@ func (d *Dispatcher) ruleTarget(
 func (d *Dispatcher) deliver(
 	ctx context.Context, sender Sender, ch Channel, event Event,
 ) error {
+	event, allowed := channelEvent(ch, event)
+	if !allowed {
+		return fmt.Errorf("channel %d no longer covers this database", ch.ID)
+	}
+	event = d.forDelivery(ch, event)
 	event, revoke := d.withCardToken(ctx, ch, event)
 	event, revokeFact := d.withFactToken(ctx, ch, event)
 	event, revokePlan := d.withPlanToken(ctx, ch, event)

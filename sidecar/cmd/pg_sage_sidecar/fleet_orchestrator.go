@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/briefing"
@@ -26,7 +27,8 @@ type retentionRunner interface {
 
 // fleetCycleDeps are the per-database workers one orchestrator cycle drives.
 type fleetCycleDeps struct {
-	name string
+	review <-chan struct{}
+	name   string
 	// ha is the database's one HA monitor (ha_loop.go).
 	ha      *ha.Monitor
 	exec    cycleExecutor
@@ -43,15 +45,79 @@ type fleetCycleDeps struct {
 // RemoveInstance can terminate this orchestrator without shutting down the
 // fleet. EmergencyStop only blocks action execution; monitoring continues.
 func fleetDBOrchestrator(ctx context.Context, deps fleetCycleDeps) {
+	ctx, cancel := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	defer cancel()
+	// A cycle is non-reentrant. One goroutine per independently scheduled
+	// task keeps long statements out of the heartbeat and review loops.
+	start := func(interval time.Duration, review <-chan struct{}, run func()) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			tick := time.NewTicker(interval)
+			defer tick.Stop()
+			for {
+				select {
+				case <-tick.C:
+				case <-review:
+				case <-ctx.Done():
+					return
+				}
+				if ctx.Err() != nil || (shutdownCtx != nil && shutdownCtx.Err() != nil) {
+					return
+				}
+				run()
+			}
+		}()
+	}
+	if deps.exec != nil && deps.ha != nil {
+		actions := deps
+		actions.plans = nil
+		start(deps.interval, deps.review, func() { runExecutorCycle(ctx, actions) })
+		if deps.plans != nil {
+			start(deps.interval, nil, func() {
+				if !checkHA(ctx, deps.ha) && !haNotWritable(deps.ha) {
+					runPlanCycle(ctx, deps)
+				}
+			})
+		}
+	}
+	startMaintenance(ctx, deps, start)
+	runStatusLoop(ctx, deps)
+}
+
+func startMaintenance(ctx context.Context, deps fleetCycleDeps,
+	start func(time.Duration, <-chan struct{}, func()),
+) {
+	if deps.cleaner != nil {
+		start(deps.interval, nil, func() { runRetention(ctx, deps.cleaner) })
+	}
+	if deps.brief != nil {
+		start(min(deps.interval, time.Minute), nil, func() {
+			if deps.brief.ShouldRun(time.Now()) {
+				runBriefing(ctx, deps.name, deps.brief)
+			}
+		})
+	}
+}
+
+func runStatusLoop(ctx context.Context, deps fleetCycleDeps) {
+	status := fleetCycleDeps{name: deps.name}
 	ticker := time.NewTicker(deps.interval)
 	defer ticker.Stop()
+	counts := time.NewTicker(min(findingCountsEvery, deps.interval))
+	defer counts.Stop()
+	countsErr := ""
 	for {
 		select {
 		case <-ticker.C:
 			if shutdownCtx != nil && shutdownCtx.Err() != nil {
 				return
 			}
-			runFleetDBCycle(ctx, deps)
+			runFleetDBCycle(ctx, status)
+		case <-counts.C:
+			countsErr = refreshFindingCounts(ctx, deps.name, countsErr)
 		case <-ctx.Done():
 			return
 		}
@@ -99,6 +165,10 @@ func runExecutorCycle(ctx context.Context, deps fleetCycleDeps) {
 	if deps.plans == nil || notWritable {
 		return
 	}
+	runPlanCycle(ctx, deps)
+}
+
+func runPlanCycle(ctx context.Context, deps fleetCycleDeps) {
 	if err := deps.plans.Tick(ctx); err != nil {
 		logWarn("plan", "[%s] plan engine: %v", deps.name, err)
 	}

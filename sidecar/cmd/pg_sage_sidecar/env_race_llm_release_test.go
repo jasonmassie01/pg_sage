@@ -92,9 +92,9 @@ func TestLLMClientsSharedRuntimeHasNoReleaseWorker(t *testing.T) {
 	rt.spec.Shared = true
 	llmClient, llmMgr = nil, nil
 	rt.resolveLLM()
-	if rt.llmManager != nil || rt.llmOn {
+	if rt.llmManager != nil || rt.modelReady() {
 		t.Fatalf("shared runtime without process clients: manager=%v llmOn=%t",
-			rt.llmManager, rt.llmOn)
+			rt.llmManager, rt.modelReady())
 	}
 	llmClients.mu.Lock()
 	rt.cancel()

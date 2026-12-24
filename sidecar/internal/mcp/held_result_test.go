@@ -24,7 +24,7 @@ func heldContent(t *testing.T, server *Server, ctx context.Context, tool,
 	content := structuredContent(t, response)
 	text := objectMap(t, response.Result)["content"].([]any)[0].(map[string]any)["text"]
 	var fromText map[string]any
-	require.NoError(t, json.Unmarshal([]byte(text.(string)), &fromText))
+	require.NoError(t, json.Unmarshal([]byte(fencedPayload(t, tool, text.(string))), &fromText))
 	require.Equal(t, content["handle"], fromText["handle"], "the text block says the same")
 	return content
 }
@@ -58,7 +58,8 @@ func TestHeldChangeCarriesApprovalURLStatusAndHandle(t *testing.T) {
 		require.Equal(t, "change:ev-9", content["handle"], tool)
 		status := objectMap(t, content["status"])
 		require.Equal(t, "get_ledger", status["tool"], tool)
-		require.Equal(t, map[string]any{"database": "orders"}, status["arguments"], tool)
+		require.Equal(t, map[string]any{"database": "orders",
+			"filter": map[string]any{"evidence_id": "ev-9"}}, status["arguments"], tool)
 		require.NotContains(t, content, "wait", "%s: a person's change is not trackable", tool)
 		polled := invoke(t, server, operatorContext(context.Background()),
 			toolCall("get_ledger", mustJSON(t, status["arguments"])))
@@ -86,7 +87,8 @@ func TestParkedChangePointsAtHeldBack(t *testing.T) {
 	require.Equal(t, "change:ev-3", content["handle"])
 	status := objectMap(t, content["status"])
 	require.Equal(t, "get_ledger", status["tool"])
-	require.Equal(t, map[string]any{"database": "orders"}, status["arguments"])
+	require.Equal(t, map[string]any{"database": "orders",
+		"filter": map[string]any{"evidence_id": "ev-3"}}, status["arguments"])
 }
 
 func TestChangeThatIsNotHeldCarriesNoHeldFields(t *testing.T) {

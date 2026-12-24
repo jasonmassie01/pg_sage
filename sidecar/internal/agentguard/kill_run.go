@@ -92,9 +92,25 @@ func (r *clusterRun) policyRequest() (policy.ActionRequest, error) {
 
 // execute is Apply's Execute: contain, then record the action.
 func (r *clusterRun) execute(ctx context.Context,
-	decision executor.ActionPolicyDecision) (int64, error) {
+	decision executor.ActionPolicyDecision) (id int64, result error) {
+	var roles []string
+	for role := range r.roleOwners() {
+		roles = append(roles, role)
+	}
+	// A kill is never blocked by an unavailable receipt store. Returning
+	// before r.executed routes containment to the direct local audit path.
+	op := executor.AgentOperation{Action: r.k.actionType, PrincipalID: r.key,
+		Roles: roles, Arguments: map[string]any{"kill_id": r.k.killID,
+			"scope": r.k.scope, "principals": r.k.ids, "cluster": r.key}}
+	var attempt executor.AgentAttempt
+	pool := r.targets[0].Pool
+	if err := attempt.Start(ctx, pool, pool, decision.DecisionID, op); err != nil {
+		return 0, err
+	}
+	defer attempt.Finish(ctx, &id, &result)
 	r.executed = true
 	r.contain(ctx)
+	attempt.Applied()
 	return r.record(ctx, decision.DecisionID)
 }
 

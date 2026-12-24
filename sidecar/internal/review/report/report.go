@@ -70,9 +70,14 @@ type Ranked struct {
 
 // Dropped is a candidate the model pass did not keep, and why.
 type Dropped struct {
-	CandidateID string `json:"candidate_id"`
-	Reason      string `json:"reason"`
-	Votes       int    `json:"votes"`
+	// The first cited request for more evidence. Never counted as a vote to proceed.
+	Claims      []agentloop.Claim `json:"claims,omitempty"`
+	Kind        string            `json:"kind,omitempty"`
+	Target      string            `json:"target,omitempty"`
+	EvidenceIDs []string          `json:"evidence_ids,omitempty"`
+	CandidateID string            `json:"candidate_id"`
+	Reason      string            `json:"reason"`
+	Votes       int               `json:"votes"`
 }
 
 // Rejected is one entry of a model run's answer that was refused before
@@ -120,6 +125,7 @@ type Report struct {
 	RubricVersion   string                   `json:"rubric_version,omitempty"`
 	Overall         string                   `json:"overall,omitempty"`
 	ModelPass       PassStatus               `json:"model_pass"`
+	ModelErrorClass string                   `json:"model_error_class,omitempty"`
 	ModelPassReason string                   `json:"model_pass_reason,omitempty"`
 	Consensus       string                   `json:"consensus"`
 	Runs            int                      `json:"runs"`

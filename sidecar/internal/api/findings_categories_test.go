@@ -15,7 +15,8 @@ import (
 // rules07Lists are the source filter lists rules-07 shipped, copied here so
 // the registry cannot change what an existing filter value returns.
 var rules07Lists = map[string][]string{
-	"rules": {"index_health", "unused_index", "invalid_index",
+	"rules": {"unsafe_writes", "torn_pages", "damaged_data", "cleanup_switched_off",
+		"deadlocks", "long_query", "copy_gone", "index_health", "unused_index", "invalid_index",
 		"duplicate_index", "missing_fk_index", "slow_query",
 		"high_plan_time", "query_regression", "seq_scan_heavy",
 		"high_total_time", "temp_spill", "lock_chain", "connection_leak",

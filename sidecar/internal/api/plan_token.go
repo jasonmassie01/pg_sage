@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/pg-sage/sidecar/internal/auth"
+	"github.com/pg-sage/sidecar/internal/changeplan"
 	"github.com/pg-sage/sidecar/internal/mcp"
 	"github.com/pg-sage/sidecar/internal/mcptoken"
 )
@@ -51,7 +52,18 @@ func newPlanTokenOrSession(gate routeGate, tokens lintTokenValidator, scope stri
 		roles = viewerRoles
 	}
 	return &planTokenOrSession{gate: gate, tokens: tokens, scope: scope, roles: roles,
-		next: next, session: RequireRole(roles...)(next)}
+		next: next, session: RequireRole(roles...)(planSessionUser(next))}
+}
+
+// The authenticated account belongs to the metadata store. An equal user ID
+// in the monitored database may refer to an entirely different operator.
+func planSessionUser(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if u := UserFromContext(r.Context()); u != nil {
+			r = r.WithContext(changeplan.WithReviewUser(r.Context(), u.ID, u.CreatedAt))
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (h *planTokenOrSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -66,6 +78,7 @@ func (h *planTokenOrSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Never both: the token's owner replaces any session user.
 	ctx := context.WithValue(r.Context(), userContextKey, user)
+	ctx = changeplan.WithReviewToken(ctx, p.TokenID, p.OwnerUserID)
 	h.next.ServeHTTP(w, r.WithContext(mcp.WithPrincipal(ctx, p)))
 }
 
@@ -75,7 +88,7 @@ func (h *planTokenOrSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *planTokenOrSession) authenticate(w http.ResponseWriter, r *http.Request,
 	secret string) (*auth.User, mcp.Principal, bool) {
 	if h.tokens == nil {
-		jsonError(w, "token validation unavailable: no control database; sign in instead",
+		deny(w, "token validation unavailable: no control database; sign in instead",
 			http.StatusServiceUnavailable)
 		return nil, mcp.Principal{}, false
 	}
@@ -91,18 +104,18 @@ func (h *planTokenOrSession) authenticate(w http.ResponseWriter, r *http.Request
 	case err != nil:
 		slog.Error("plan route token validation failed", "path", r.URL.Path, "err", err)
 		w.Header().Set("Retry-After", "5")
-		jsonError(w, "token validation unavailable", http.StatusServiceUnavailable)
+		deny(w, "token validation unavailable", http.StatusServiceUnavailable)
 		return nil, mcp.Principal{}, false
 	case grant.Kind != mcptoken.KindOperator:
-		sreErrorCode(w, "an agent token cannot read or decide plans; use an operator token",
+		denyCode(w, "an agent token cannot read or decide plans; use an operator token",
 			"agent_token", http.StatusForbidden)
 		return nil, mcp.Principal{}, false
 	case !slices.Contains(grant.Scopes, h.scope):
-		sreErrorCode(w, "the token lacks the "+h.scope+" scope this route needs",
+		denyCode(w, "the token lacks the "+h.scope+" scope this route needs",
 			"scope_missing", http.StatusForbidden)
 		return nil, mcp.Principal{}, false
 	case grant.OwnerUserID <= 0 || !slices.Contains(h.roles, grant.OwnerRole):
-		jsonError(w, "insufficient permissions", http.StatusForbidden)
+		deny(w, "insufficient permissions", http.StatusForbidden)
 		return nil, mcp.Principal{}, false
 	}
 	user := &auth.User{ID: grant.OwnerUserID, Role: grant.OwnerRole}

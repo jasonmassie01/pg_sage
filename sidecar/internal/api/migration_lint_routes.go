@@ -166,26 +166,27 @@ func resolveFleetDatabase(mgr *fleet.DatabaseManager, database string) (string, 
 
 func migrationLintHandler(d migrationLintDeps) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
 		if retry, ok := d.limiter.allow(lintLimiterKey(r), time.Now()); !ok {
 			w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
-			jsonError(w, "migration lint rate limit reached: retry later",
+			deny(w, "migration lint rate limit reached: retry later",
 				http.StatusTooManyRequests)
 			return
 		}
 		req, err := decodeMigrationLint(w, r)
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		database, err := d.reviewDatabase(r.Context(), req)
 		if err != nil {
-			jsonError(w, err.Error(), lintDatabaseStatus(err))
+			deny(w, err.Error(), lintDatabaseStatus(err))
 			return
 		}
 		var q catalogread.Querier
 		if !req.Static {
 			if q, err = d.querier(database); err != nil {
-				jsonError(w, err.Error(), lintDatabaseStatus(err))
+				deny(w, err.Error(), lintDatabaseStatus(err))
 				return
 			}
 		}
@@ -193,7 +194,7 @@ func migrationLintHandler(d migrationLintDeps) http.Handler {
 		case d.slots <- struct{}{}:
 			defer func() { <-d.slots }()
 		case <-r.Context().Done():
-			jsonError(w, "migration lint: request ended while waiting for a slot",
+			deny(w, "migration lint: request ended while waiting for a slot",
 				http.StatusServiceUnavailable)
 			return
 		}
@@ -210,7 +211,7 @@ func migrationLintHandler(d migrationLintDeps) http.Handler {
 			publishTrigger(r.Context(), migrationLintPath, database,
 				func(ctx context.Context) error { return d.trigger(ctx, database, tables) })
 		}
-		writeMigrationLint(w, rep, err)
+		writeMigrationLint(w, database, rep, err)
 	})
 }
 
@@ -224,15 +225,18 @@ func lintDatabaseStatus(err error) int {
 	return http.StatusServiceUnavailable
 }
 
-func writeMigrationLint(w http.ResponseWriter, rep migration.Report, err error) {
+func writeMigrationLint(w http.ResponseWriter, database string, rep migration.Report, err error) {
 	switch {
 	case errors.Is(err, migration.ErrInvalidMigration):
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 	case err != nil:
 		w.Header().Set("Retry-After", "5")
-		jsonError(w, "migration not reviewed: "+err.Error(), http.StatusServiceUnavailable)
+		deny(w, "migration not reviewed: "+err.Error(), http.StatusServiceUnavailable)
 	default:
-		writeJSONStatus(w, http.StatusOK, rep)
+		writeJSONStatus(w, http.StatusOK, struct {
+			migration.Report
+			RequestedDatabase string `json:"requested_database,omitempty"`
+		}{rep, database})
 	}
 }
 

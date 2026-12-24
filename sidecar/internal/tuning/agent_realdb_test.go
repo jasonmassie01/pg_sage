@@ -15,6 +15,8 @@ import (
 	"github.com/pg-sage/sidecar/internal/facts"
 	"github.com/pg-sage/sidecar/internal/llm"
 	"github.com/pg-sage/sidecar/internal/optimizer"
+	"github.com/pg-sage/sidecar/internal/schema"
+	"github.com/pg-sage/sidecar/internal/testdb"
 	"github.com/pg-sage/sidecar/internal/verify"
 )
 
@@ -75,6 +77,7 @@ func ordersWorkload(t *testing.T, pool *pgxpool.Pool) realWorkload {
 		TotalExecTime: 10}}, []collector.TableStats{tbl}, idx)
 	w.cur = snapAt(t0.Add(5*time.Minute), []collector.QueryStats{{QueryID: w.queryID,
 		Query: q, Calls: calls, TotalExecTime: 10 + 5000}}, []collector.TableStats{tbl}, idx)
+	seedOrdersHours(t, pool, w)
 	return w
 }
 
@@ -126,8 +129,7 @@ func realAgent(t *testing.T, pool *pgxpool.Pool, model Model,
 }
 
 func TestAgentRealDB_VerifiedIndexWithRealHypoPG(t *testing.T) {
-	pool := dbPool(t)
-	requireHypoPG(t, pool)
+	pool := tuningHistoryDB(t)
 	w := ordersWorkload(t, pool)
 	model := &scriptedModel{turns: []func([]llm.Message) (llm.ToolResult, error){
 		toolCall("explain", fmt.Sprintf(`{"queryid":%d}`, w.queryID)),
@@ -166,8 +168,7 @@ func TestAgentRealDB_VerifiedIndexWithRealHypoPG(t *testing.T) {
 }
 
 func TestAgentRealDB_RejectedIdeaIsRememberedAndNotRemeasured(t *testing.T) {
-	pool := dbPool(t)
-	requireHypoPG(t, pool)
+	pool := tuningHistoryDB(t)
 	w := ordersWorkload(t, pool)
 	useless := fmt.Sprintf(`{"proposals":[{"type":"index_create","ddl":"CREATE INDEX `+
 		`CONCURRENTLY orders_created_idx ON %s.orders (created_at)","evidence":["S1"],`+
@@ -204,8 +205,7 @@ func TestAgentRealDB_RejectedIdeaIsRememberedAndNotRemeasured(t *testing.T) {
 }
 
 func TestAgentRealDB_ConfirmedFactFromTheRealStore(t *testing.T) {
-	pool := dbPool(t)
-	requireHypoPG(t, pool)
+	pool := tuningHistoryDB(t)
 	w := ordersWorkload(t, pool)
 	store := facts.NewStore(pool)
 	_, err := store.Declare(context.Background(), facts.Proposal{
@@ -231,5 +231,39 @@ func TestAgentRealDB_ConfirmedFactFromTheRealStore(t *testing.T) {
 	}
 	if !strings.Contains(model.msgs[0][1].Content, "operator-confirmed") {
 		t.Fatal("the confirmed fact is in the packet")
+	}
+}
+
+func tuningHistoryDB(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	pool, err := pgxpool.New(t.Context(), testdb.CreateDatabase(t, "agent_history"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if err = schema.Bootstrap(t.Context(), pool); err != nil {
+		t.Fatal(err)
+	}
+	requireHypoPG(t, pool)
+	return pool
+}
+
+// Keep the real statement identifier and supply 24 complete buckets so
+// the agent can compare daily savings with the cost of maintaining an index.
+func seedOrdersHours(t *testing.T, pool *pgxpool.Pool, w realWorkload) {
+	t.Helper()
+	w.cur.System.RelationStatsEpoch = w.cur.CollectedAt.Add(-24 * time.Hour)
+	w.prev.System.RelationStatsEpoch = w.cur.System.RelationStatsEpoch
+	tag, err := pool.Exec(t.Context(), `WITH history AS (
+        INSERT INTO sage.query_rollup_coverage
+            (hour,sampled_exec_ms,sampled_queryids,epoch_breaks,dealloc_delta,snapshots,epoch_source)
+        SELECT date_trunc('hour',now(),'UTC')-h*interval '1 hour',60000,1,0,0,4,'recorded'
+        FROM generate_series(1,24) h RETURNING hour)
+        INSERT INTO sage.query_rollup_hourly
+        (queryid,hour,calls,exec_ms,rows,shared_blks_hit,shared_blks_read,
+         temp_blks_read,temp_blks_written,epoch_break,pairs)
+        SELECT $1,hour,480,60000,9600,20000,1000,0,0,false,3 FROM history`, w.queryID)
+	if err != nil || tag.RowsAffected() != 24 {
+		t.Fatalf("order history: %v %v", tag, err)
 	}
 }

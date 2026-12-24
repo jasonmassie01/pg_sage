@@ -4,7 +4,7 @@
     "default": true,
     "doc": "",
     "class": "operator_preference",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "advisor.budget_proposals": {
     "type": "bool",
@@ -18,21 +18,21 @@
     "default": true,
     "doc": "",
     "class": "operator_preference",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "advisor.enabled": {
     "type": "bool",
     "default": true,
     "doc": "Run the LLM configuration advisor. On by default; needs a usable LLM at startup. Its changes execute only through the policy gate and trust level. Default: true.",
     "class": "operator_preference",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "advisor.interval_seconds": {
     "type": "int",
     "default": 86400,
     "doc": "",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 5,
     "max": 1073741824
   },
@@ -48,7 +48,7 @@
     "default": true,
     "doc": "",
     "class": "operator_preference",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "advisor.vacuum_enabled": {
     "type": "bool",
@@ -62,7 +62,7 @@
     "default": true,
     "doc": "",
     "class": "operator_preference",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "agents.broker.max_total_connections": {
     "type": "int",
@@ -312,7 +312,7 @@
   "agents.single_operator_mode": {
     "type": "bool",
     "default": false,
-    "doc": "Lets one person approve a widening agent change (profile, ceiling, unfreeze after a kill) with a recorded reason; each such approval enters a review queue. Default: false.",
+    "doc": "Lets one person approve a widening agent change (profile, ceiling, unfreeze after a kill) with a reason recorded in approval history. Default: false.",
     "class": "safety_critical",
     "lifecycle": "restart"
   },
@@ -430,7 +430,7 @@
     "default": 7,
     "doc": "A table whose last (auto)analyze is older than this many days, with write activity, is flagged for ANALYZE. Default: 7.",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 1,
     "max": 1073741824
   },
@@ -439,7 +439,7 @@
     "default": 10000,
     "doc": "Minimum live rows before recommending ANALYZE on a stale/never-analyzed table. Default: 10000.",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 1,
     "max": 1073741824
   },
@@ -448,7 +448,7 @@
     "default": 1000000,
     "doc": "Minimum live-row count before the per-table autovacuum tuner recommends a lower scale factor. Tuning small tables is pointless. Default: 1000000.",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 1,
     "max": 1073741824
   },
@@ -457,7 +457,7 @@
     "default": 0.95,
     "doc": "Warn when the shared buffers cache hit ratio falls below this fraction (0.0-1.0). Low ratios suggest shared_buffers is under-sized or working set is too large.",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 0,
     "max": 1
   },
@@ -466,14 +466,14 @@
     "default": 10,
     "doc": "Raise cdc_consumer_stalled when WAL advanced but an active logical slot's confirmed_flush_lsn did not move for this many minutes. 0 uses the default. Range 0-10080. Default: 10.",
     "class": "derivable",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "analyzer.checkpoint_frequency_warning_per_hour": {
     "type": "int",
     "default": 12,
     "doc": "Warn when checkpoints occur more than this many times per hour. High frequency indicates max_wal_size is too small.",
     "class": "derivable",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "analyzer.disabled_rules": {
     "type": "[]string",
@@ -487,14 +487,14 @@
     "default": 30,
     "doc": "Report sessions sitting in 'idle in transaction' longer than this. Long idle-in-tx sessions block vacuum and hold locks.",
     "class": "derivable",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "analyzer.inactive_slot_min_minutes": {
     "type": "int",
     "default": 5,
     "doc": "Report a replication slot once it has been inactive this many minutes (wal_status extended, unreserved or lost reports it at once). 0 uses the default. Range 0-10080. Default: 5.",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 1,
     "max": 10080
   },
@@ -503,14 +503,14 @@
     "default": 104857600,
     "doc": "Smallest btree index (bytes, from pg_class.relpages) whose bloat the collector estimates from planner statistics each cycle, at most the 200 largest. 0 uses the default. Default: 104857600 (100 MiB).",
     "class": "derivable",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "analyzer.index_bloat_threshold_pct": {
     "type": "int",
     "default": 30,
     "doc": "Estimated btree bloat percentage (0-100) for an index_bloat finding recommending REINDEX INDEX CONCURRENTLY: info from it, warning from twice it. 0 uses the default. Default: 30.",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 0,
     "max": 100
   },
@@ -519,7 +519,7 @@
     "default": 600,
     "doc": "How often the analyzer runs its rule checks, in seconds. Lower values detect issues faster but add load.",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 5,
     "max": 1073741824
   },
@@ -578,14 +578,14 @@
     "default": 7,
     "doc": "How many days of pg_stat_statements history the regression detector compares against.",
     "class": "derivable",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "analyzer.regression_threshold_pct": {
     "type": "int",
     "default": 50,
     "doc": "Percent latency regression required before a query is flagged as a regressor. Set low for sensitive detection, higher to reduce noise.",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 0,
     "max": 100
   },
@@ -601,7 +601,7 @@
     "default": 3000,
     "doc": "Raise a sage_self_cost finding when pg_sage's own statements use more than this many ms of database time per collector cycle. 0 disables the finding. Range 0-3600000. Default: 3000.",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 0,
     "max": 3600000
   },
@@ -610,7 +610,7 @@
     "default": 100000,
     "doc": "Minimum table row count before a sequential scan is reported as a finding. Below this, a seq scan is usually cheaper than an index lookup.",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 1,
     "max": 1073741824
   },
@@ -619,14 +619,14 @@
     "default": 5,
     "doc": "Fewest calls a query must make in one collector interval before its interval mean is judged by slow_query and query_regression. 0 uses the default. Default: 5.",
     "class": "derivable",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "analyzer.slow_query_threshold_ms": {
     "type": "int",
     "default": 1000,
     "doc": "Queries whose mean execution time over the last collector interval is above this are considered slow and become candidates for optimization findings.",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 0,
     "max": 1073741824
   },
@@ -635,7 +635,7 @@
     "default": 0,
     "doc": "Active slots retaining more WAL than this (bytes) are flagged as slow consumers. Default 1 GB. Slow consumers hold xmin, blocking vacuum.",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 1,
     "max": 1099511627776
   },
@@ -644,14 +644,14 @@
     "default": 5,
     "doc": "Raise subscription_lag when a subscription's last report to its publisher (pg_stat_subscription.latest_end_time) is this many minutes old. 0 uses the default. Range 0-10080. Default: 5.",
     "class": "derivable",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "analyzer.table_bloat_dead_tuple_pct": {
     "type": "int",
     "default": 20,
     "doc": "Dead-tuple percentage threshold for reporting table bloat. Above this the analyzer emits a vacuum or repack finding.",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 0,
     "max": 100
   },
@@ -660,14 +660,14 @@
     "default": 1073741824,
     "doc": "Minimum heap size in bytes before the freeze custodian plans an online bloat rebuild from the catalog bloat estimate. 0 uses the default. Default: 1073741824 (1 GiB).",
     "class": "derivable",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "analyzer.table_bloat_min_rows": {
     "type": "int",
     "default": 1000,
     "doc": "Minimum row count before a table is considered for bloat analysis. Tiny tables are noisy and not worth reporting.",
     "class": "derivable",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "analyzer.unused_index_window_days": {
     "type": "int",
@@ -682,16 +682,16 @@
   "analyzer.work_mem_promotion_threshold": {
     "type": "int",
     "default": 5,
-    "doc": "How many active work_mem hints a single role must accumulate before the analyzer recommends promoting work_mem at the role level via ALTER ROLE. Set 0 to disable the advisor.",
+    "doc": "Set 0 to disable role memory advice. Positive values enable review of daily temporary writes with measured host memory. Otherwise this many active query hints trigger advisory review only.",
     "class": "derivable",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "analyzer.wraparound_freeze_share": {
     "type": "float64",
     "default": 0.75,
     "doc": "Share (0-1] of a table's effective freeze maximum (setting or lower reloption) at which the analyzer reports wraparound risk; the freeze custodian decides the VACUUM. Default: 0.75.",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 0.01,
     "max": 1
   },
@@ -701,14 +701,14 @@
     "doc": "Transaction age at which the analyzer escalates to critical severity. Normally ~1.5 billion — past this autovacuum will force emergency wraparound runs.",
     "warning": "If this is hit, autovacuum enters aggressive mode and the database may eventually refuse writes.",
     "class": "derivable",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "analyzer.xid_wraparound_warning": {
     "type": "int64",
     "default": 500000000,
     "doc": "Transaction age at which the analyzer emits a wraparound warning. Normally ~200 million.",
     "class": "derivable",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "api.database_grants": {
     "type": "bool",
@@ -731,6 +731,13 @@
     "doc": "Requests per minute each signed-in user may send to POST /api/v1/migrations/lint, which reads catalog statistics on the monitored database. Default 30.",
     "class": "safety_critical",
     "lifecycle": "restart"
+  },
+  "api.public_url": {
+    "type": "string",
+    "default": "",
+    "doc": "Address people use to open pg_sage from a message. Include https:// and any path prefix. Empty uses directions without links.",
+    "class": "safety_critical",
+    "lifecycle": "reconfigure"
   },
   "api.trusted_origins": {
     "type": "[]string",
@@ -778,8 +785,8 @@
   },
   "ask.max_seconds_per_question": {
     "type": "int",
-    "default": 60,
-    "doc": "Wall clock of one question (each model call is still bounded at 15 s). The ask API route gets this plus 5 s; MCP calls keep their own deadline. Range 15-300. Default: 60.",
+    "default": 90,
+    "doc": "Time for one question. Reasoning models default to 180 seconds unless this is set. Range 15-300. Default: 90.",
     "class": "operator_preference",
     "lifecycle": "restart"
   },
@@ -1100,8 +1107,8 @@
   },
   "briefing.schedule": {
     "type": "string",
-    "default": "0 6 * * *",
-    "doc": "",
+    "default": "0 9 * * 1",
+    "doc": "Send a weekly note Monday or Friday at 09:00 in the configured time zone. Use off to disable scheduled notes. Explicit custom cron schedules remain supported.",
     "class": "operator_preference",
     "lifecycle": "reconfigure"
   },
@@ -1573,7 +1580,7 @@
     "default": 1000,
     "doc": "",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 1,
     "max": 1073741824
   },
@@ -1582,7 +1589,7 @@
     "default": 60,
     "doc": "",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 5,
     "max": 1073741824
   },
@@ -1591,7 +1598,7 @@
     "default": 500,
     "doc": "",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 1,
     "max": 1073741824
   },
@@ -1838,7 +1845,7 @@
   "databases[].name": {
     "type": "string",
     "default": "",
-    "doc": "Logical name for this database in fleet mode. Must be unique across the fleet.",
+    "doc": "Unique alias. Exclude 'all', '.' and '..'.",
     "mode": "fleet-only",
     "class": "safety_critical",
     "lifecycle": "reconfigure"
@@ -1849,6 +1856,14 @@
     "doc": "Password for the login role. Encrypted at rest using encryption_key when persisted to the meta database.",
     "mode": "fleet-only",
     "secret": true,
+    "class": "safety_critical",
+    "lifecycle": "reconfigure"
+  },
+  "databases[].permission": {
+    "type": "string",
+    "default": "",
+    "doc": "Pin watch, ask or act at startup.",
+    "mode": "fleet-only",
     "class": "safety_critical",
     "lifecycle": "reconfigure"
   },
@@ -1950,6 +1965,13 @@
     "default": 0,
     "doc": "Default max_connections applied to fleet databases that don't set their own value.",
     "mode": "fleet-only",
+    "class": "safety_critical",
+    "lifecycle": "restart"
+  },
+  "defaults.permission": {
+    "type": "string",
+    "default": "",
+    "doc": "Pin watch, ask or act at startup. Empty uses Settings.",
     "class": "safety_critical",
     "lifecycle": "restart"
   },
@@ -2453,6 +2475,15 @@
     "class": "derivable",
     "lifecycle": "reconfigure"
   },
+  "llm.daily_tokens": {
+    "type": "int",
+    "default": 500000,
+    "doc": "Shared daily AI tokens including holds. Use 50000 to 50000000 or 0 for unlimited.",
+    "class": "safety_critical",
+    "lifecycle": "reconfigure",
+    "min": 0,
+    "max": 50000000
+  },
   "llm.enabled": {
     "type": "bool",
     "default": true,
@@ -2831,6 +2862,13 @@
     "class": "safety_critical",
     "lifecycle": "reconfigure"
   },
+  "log.format": {
+    "type": "string",
+    "default": "text",
+    "doc": "Daemon logs in UTC. Use text or json. Restart to apply.",
+    "class": "operator_preference",
+    "lifecycle": "restart"
+  },
   "logwatch.dedup_window_seconds": {
     "type": "int",
     "default": 60,
@@ -2987,7 +3025,7 @@
   },
   "migration.activity_polling": {
     "type": "bool",
-    "default": false,
+    "default": true,
     "doc": "Scan pg_stat_activity for active DDL.",
     "class": "operator_preference",
     "lifecycle": "restart"
@@ -3010,14 +3048,14 @@
   },
   "migration.enabled": {
     "type": "bool",
-    "default": false,
+    "default": true,
     "doc": "Enable DDL safety advisory.",
     "class": "safety_critical",
     "lifecycle": "restart"
   },
   "migration.log_detection": {
     "type": "bool",
-    "default": false,
+    "default": true,
     "doc": "Parse DDL from PG logs (requires log_statement=ddl).",
     "class": "operator_preference",
     "lifecycle": "restart"
@@ -3079,6 +3117,27 @@
     "type": "string",
     "default": "moderate",
     "doc": "Highest risk tier a chat card may approve: safe, moderate or none. High is always approved in pg_sage. Requires restart. Default moderate.",
+    "class": "safety_critical",
+    "lifecycle": "restart"
+  },
+  "oauth.allowed_domains": {
+    "type": "[]string",
+    "default": null,
+    "doc": "Google hosted domains or verified OIDC email domains admitted on first sign-in.",
+    "class": "safety_critical",
+    "lifecycle": "restart"
+  },
+  "oauth.allowed_emails": {
+    "type": "[]string",
+    "default": null,
+    "doc": "Exact verified email addresses admitted when no group mapping is configured.",
+    "class": "safety_critical",
+    "lifecycle": "restart"
+  },
+  "oauth.allowed_orgs": {
+    "type": "[]string",
+    "default": null,
+    "doc": "GitHub organizations whose active members can sign in. Requests read:org.",
     "class": "safety_critical",
     "lifecycle": "restart"
   },
@@ -3164,7 +3223,7 @@
   "oauth.provider": {
     "type": "string",
     "default": "",
-    "doc": "OAuth provider identifier. Supported values include google, github, okta, and generic OIDC.",
+    "doc": "OAuth provider identifier. Supported values include google, github, okta, entra, and generic OIDC.",
     "class": "safety_critical",
     "lifecycle": "restart"
   },
@@ -3186,6 +3245,13 @@
     "type": "string",
     "default": "",
     "doc": "pg_sage role for members of the group: admin, operator or viewer.",
+    "class": "safety_critical",
+    "lifecycle": "restart"
+  },
+  "oauth.trust_issuer_email": {
+    "type": "bool",
+    "default": false,
+    "doc": "Trust a missing email_verified claim from a private OIDC issuer. Explicit false is always refused.",
     "class": "safety_critical",
     "lifecycle": "restart"
   },
@@ -3494,8 +3560,8 @@
   },
   "rca.lock_chain_interval_seconds": {
     "type": "int",
-    "default": 60,
-    "doc": "Seconds between lock-chain fast-path checks, which open or update the lock_contention incident between analyzer cycles. 0 disables the fast path; otherwise 10-3600. Default: 60.",
+    "default": 15,
+    "doc": "Seconds between checks for blocked work. Checks also run when an observed wait reaches one minute and every 5s during an incident. 0 disables fast checks. Range 10-3600. Default 15.",
     "class": "derivable",
     "lifecycle": "restart"
   },
@@ -3629,7 +3695,7 @@
     "default": 365,
     "doc": "",
     "class": "operator_preference",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 1,
     "max": 1073741824
   },
@@ -3638,21 +3704,21 @@
     "default": 365,
     "doc": "Days to keep the sign-in audit trail (sage.auth_audit: SSO logins, links, grants and break-glass use). 0 keeps it forever. Range 0-3650. Default 365.",
     "class": "operator_preference",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "retention.decisions_days": {
     "type": "int",
     "default": 30,
     "doc": "Days to keep parked, queued, blocked and observe-only decisions after they were last seen; ones behind an action or verification are kept. 0 disables. Range 0-3650. Default 30.",
     "class": "operator_preference",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "retention.explains_days": {
     "type": "int",
     "default": 90,
     "doc": "",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 1,
     "max": 1073741824
   },
@@ -3661,7 +3727,7 @@
     "default": 180,
     "doc": "",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 1,
     "max": 1073741824
   },
@@ -3670,28 +3736,28 @@
     "default": 400,
     "doc": "Days to keep the daily per-query rollup and the hourly coverage rows. At least query_rollup_hourly_days. 0 disables. Range 0-3650. Default 400.",
     "class": "derivable",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "retention.query_rollup_hourly_days": {
     "type": "int",
     "default": 35,
     "doc": "Days to keep the hourly per-query rollup; an hour goes once its day is in the daily tier. At most snapshots_days (the default follows a smaller one). 0 disables. Range 0-3650. Default 35.",
     "class": "derivable",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "retention.query_store_days": {
     "type": "int",
     "default": 14,
     "doc": "Days to keep per-query samples in sage.query_store (its readers look back at most 7 days). 0 disables. Range 0-3650. Default 14.",
     "class": "derivable",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "retention.sage_size_warning_pct": {
     "type": "int",
     "default": 10,
-    "doc": "Raise a sage_footprint finding when pg_sage's own tables (the sage schema) exceed this percent of the database size; below 256 MB it is never a finding. 0 disables the check. Default 10.",
+    "doc": "Raise a sage_footprint finding when pg_sage's own tables (the sage schema) exceed this percent of the database size; below 100 MB it is never a finding. 0 disables the check. Default 10.",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 0,
     "max": 100
   },
@@ -3700,23 +3766,23 @@
     "default": 90,
     "doc": "",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 1,
     "max": 1073741824
   },
   "retention.snapshots_max_pct": {
     "type": "int",
     "default": 5,
-    "doc": "Cap sage.snapshots at this percent of the database size (never below 256 MB): the oldest days are removed first. 0 disables the cap. Range 0-100. Default 5.",
+    "doc": "Cap sage.snapshots at this percent of the database size (never below 100 MB): the oldest days are removed first. 0 disables the cap. Range 0-100. Default 5.",
     "class": "derivable",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "retention.workload_packs_days": {
     "type": "int",
     "default": 180,
     "doc": "Days to keep stored workload evidence packs (sage.workload_packs), from when each was built. 0 disables. Range 0-3650. Default 180.",
     "class": "derivable",
-    "lifecycle": "restart"
+    "lifecycle": "reconfigure"
   },
   "review.calendar_days": {
     "type": "int",
@@ -3732,6 +3798,97 @@
     "class": "operator_preference",
     "lifecycle": "restart"
   },
+  "review.deep_review.clone_experiments": {
+    "type": "bool",
+    "default": false,
+    "doc": "Test statistics on priced clones.",
+    "class": "safety_critical",
+    "lifecycle": "restart"
+  },
+  "review.deep_review.discovery_enabled": {
+    "type": "bool",
+    "default": true,
+    "doc": "Check rollups without candidates.",
+    "class": "safety_critical",
+    "lifecycle": "restart"
+  },
+  "review.deep_review.enabled": {
+    "type": "bool",
+    "default": false,
+    "doc": "Investigate after grading. Default off.",
+    "class": "safety_critical",
+    "lifecycle": "restart"
+  },
+  "review.deep_review.history_profile": {
+    "type": "string",
+    "default": "review_telemetry_v1",
+    "doc": "Approved historical telemetry reader.",
+    "class": "safety_critical",
+    "lifecycle": "restart"
+  },
+  "review.deep_review.live_profile": {
+    "type": "string",
+    "default": "review_catalog_v1",
+    "doc": "Bounded read-only catalog reader.",
+    "class": "safety_critical",
+    "lifecycle": "restart"
+  },
+  "review.deep_review.max_active_investigations_per_database": {
+    "type": "int",
+    "default": 1,
+    "doc": "One active review/DB.",
+    "class": "safety_critical",
+    "lifecycle": "restart"
+  },
+  "review.deep_review.max_episode_seconds": {
+    "type": "int",
+    "default": 300,
+    "doc": "Time limit in seconds.",
+    "class": "safety_critical",
+    "lifecycle": "restart"
+  },
+  "review.deep_review.max_investigation_age_days": {
+    "type": "int",
+    "default": 14,
+    "doc": "Expiry limit in days.",
+    "class": "safety_critical",
+    "lifecycle": "restart"
+  },
+  "review.deep_review.max_steps_per_episode": {
+    "type": "int",
+    "default": 12,
+    "doc": "Bound model turns per investigation.",
+    "class": "safety_critical",
+    "lifecycle": "restart"
+  },
+  "review.deep_review.max_tokens_per_episode": {
+    "type": "int",
+    "default": 100000,
+    "doc": "Maximum reserved model tokens.",
+    "class": "safety_critical",
+    "lifecycle": "restart"
+  },
+  "review.deep_review.max_tool_calls_per_episode": {
+    "type": "int",
+    "default": 20,
+    "doc": "Bound reads across resumptions.",
+    "class": "safety_critical",
+    "lifecycle": "restart"
+  },
+  "review.deep_review.proposals_enabled": {
+    "type": "bool",
+    "default": false,
+    "doc": "Queue index plans for human approval.",
+    "class": "safety_critical",
+    "lifecycle": "restart"
+  },
+  "review.deep_review.schedule_days": {
+    "type": "int",
+    "default": 7,
+    "doc": "Calendar interval in days for Deep Review.",
+    "class": "safety_critical",
+    "lifecycle": "restart"
+  },
   "review.enabled": {
     "type": "bool",
     "default": true,
@@ -3742,7 +3899,7 @@
   "review.fleet_deep_max": {
     "type": "int",
     "default": 30,
-    "doc": "Most deep reviews a fleet schedules for its triage outliers per calendar month (UTC); the rest wait for the next month. 0 schedules none. Range 0-1000. Default: 30.",
+    "doc": "Retired. Accepted for compatibility. No scheduled model calls.",
     "class": "operator_preference",
     "lifecycle": "restart"
   },
@@ -3819,7 +3976,7 @@
   "review.triage_model": {
     "type": "string",
     "default": "",
-    "doc": "Model id, served by the general llm endpoint, that triages a fleet's rollup (fleet and meta mode only). Empty uses the general client's model. Default: empty (the general client).",
+    "doc": "Retired. Accepted for compatibility. No scheduled model calls.",
     "class": "operator_preference",
     "lifecycle": "restart"
   },
@@ -3891,7 +4048,7 @@
     "default": 90,
     "doc": "Skip collector cycles when active client sessions / max_connections exceeds this percent (1-100), so pg_sage adds no load during incidents. Verify inherits it while host_cpu_ceiling_pct is unset.",
     "class": "safety_critical",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 1,
     "max": 100
   },
@@ -3958,7 +4115,7 @@
     "default": 500,
     "doc": "statement_timeout applied to every collector and analyzer query issued by the sidecar. Protects the target from runaway introspection.",
     "class": "derivable",
-    "lifecycle": "restart",
+    "lifecycle": "reconfigure",
     "min": 1,
     "max": 1073741824
   },
@@ -4005,7 +4162,7 @@
   },
   "schema_lint.enabled": {
     "type": "bool",
-    "default": false,
+    "default": true,
     "doc": "Enable periodic schema anti-pattern scanning.",
     "class": "operator_preference",
     "lifecycle": "restart"
@@ -4066,7 +4223,7 @@
   "self_budget.storage_mb": {
     "type": "int",
     "default": 10240,
-    "doc": "Size the sage schema (tables, TOAST and indexes) may reach on each database, in MB. 0 disables. Range 0-10485760. Default: 10240.",
+    "doc": "Maximum MB for the sage schema. The budget is 5% of the database with a 100 MB floor, capped here. 0 disables. Range 0-10485760. Default: 10240.",
     "class": "operator_preference",
     "lifecycle": "restart"
   },
@@ -5362,11 +5519,9 @@
   "value.toil_model_version": {
     "type": "int",
     "default": 1,
-    "doc": "Active calibrated toil-model version.",
+    "doc": "Retired. The database stores the active model for each action. Remove this setting.",
     "class": "operator_preference",
-    "lifecycle": "restart",
-    "min": 1,
-    "max": 1073741824
+    "lifecycle": "restart"
   },
   "verify.backtest_max_runtime_minutes": {
     "type": "int",
@@ -5415,8 +5570,8 @@
   "verify.method": {
     "type": "string",
     "default": "auto",
-    "doc": "Verifier: v1, shadow (v2 beside v1, act on v1), v2, or auto (v2 where the latest back-test passed within 35 days, else shadow). Default: auto.",
-    "warning": "v2 decides reverts from blocks per call against untouched control statements; auto switches to it only after a passing back-test.",
+    "doc": "Auto (default) and shadow compare v2 with v1. Only v1 decides. Choose v2 explicitly to let it decide.",
+    "warning": "A passing back-test does not switch verifiers. Choosing v2 lets it decide when to undo a change.",
     "class": "safety_critical",
     "lifecycle": "restart"
   },

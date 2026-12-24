@@ -156,7 +156,7 @@ func mergeTopTexts(db string, res querystore.TopResult, texts map[int64]agenttoo
 				excluded++
 				continue
 			case ok:
-				row.Query, row.Tags = st.Query, st.Tags
+				row.Query, row.Tags = agenttools.DashboardStatement(st.Query), st.Tags
 			default:
 				row.TextUnavailable = evictedText
 			}
@@ -218,7 +218,7 @@ func queriesTopHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 		}
 		p, err := parseTopParams(r.URL.Query(), time.Now().UTC())
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if database == "" {

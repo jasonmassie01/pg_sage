@@ -56,7 +56,7 @@ describe('Layout inbox badge', () => {
   it('counts the inbox total of the selected database on the Inbox link only', () => {
     countData({ total: 3, lower_bound: false, errors: [] })
     renderLayout()
-    expect(urls()).toContain('/api/v1/inbox/count?database=orders')
+    expect(urls()).toContain('/api/v1/inbox/count?attention=true&database=orders')
     expect(urls().some(u => u.includes('/actions/pending/count'))).toBe(false)
     expect(inboxBadge()).toHaveTextContent(/^3$/)
     expect(within(screen.getByTestId('nav-actions')).queryByTestId('nav-badge')).toBeNull()
@@ -65,7 +65,7 @@ describe('Layout inbox badge', () => {
   it('counts the fleet in the all-databases view', () => {
     countData({ total: 1, lower_bound: false, errors: [] })
     renderLayout({ selectedDB: 'all' })
-    expect(urls()).toContain('/api/v1/inbox/count')
+    expect(urls()).toContain('/api/v1/inbox/count?attention=true')
   })
 
   it('shows N+ for a lower bound and names what was not read', () => {

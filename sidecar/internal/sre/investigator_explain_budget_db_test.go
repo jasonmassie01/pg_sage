@@ -56,11 +56,11 @@ func TestStatementExplainer_NoConnectIsNotMissingSelect(t *testing.T) {
 		"FROM "+tbl+" WHERE id", 10)
 	db, role := tbl+"_noconn", tbl+"_noconn_r"
 	password := fmt.Sprintf("pw-%d", time.Now().UnixNano())
-	for _, sql := range []string{"CREATE DATABASE " + db,
+	for i, sql := range []string{"CREATE DATABASE " + db,
 		"REVOKE CONNECT ON DATABASE " + db + " FROM PUBLIC",
 		"CREATE ROLE " + role + " LOGIN PASSWORD '" + password + "' IN ROLE pg_monitor"} {
 		if _, err := pool.Exec(ctx, sql); err != nil {
-			t.Fatalf("%s: %v", sql, err)
+			t.Fatalf("set up denied connection, step %d: %v", i+1, err)
 		}
 	}
 	cfg := pool.Config().Copy()
@@ -76,7 +76,13 @@ func TestStatementExplainer_NoConnectIsNotMissingSelect(t *testing.T) {
 		_, _ = pool.Exec(bg, "DROP DATABASE "+db)
 		_, _ = pool.Exec(bg, "DROP ROLE "+role)
 	})
-	res := newExplainer(denied, cachedTexts(t, ctx, pool, id)).ExplainStatement(ctx, id)
+	// CONNECT is denied before any cache lookup. A delayed second read of
+	// pg_stat_statements can lose the entry to eviction during database setup.
+	unreachable := func(int64) (string, bool) {
+		t.Error("read statement text before acquiring a connection")
+		return "", false
+	}
+	res := newExplainer(denied, unreachable).ExplainStatement(ctx, id)
 	if res.Status != probes.StatusNoPrivilege || res.Reason != "insufficient_privilege" ||
 		res.Phase != probes.PhasePoolAcquire || len(res.Rows) != 0 {
 		t.Fatalf("explain without CONNECT = %+v, want no_privilege "+

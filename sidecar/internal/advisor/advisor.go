@@ -15,9 +15,10 @@ import (
 
 // Advisor orchestrates all configuration advisory features.
 type Advisor struct {
-	cfg    *config.Config
-	llmMgr *llm.Manager
-	logFn  func(string, string, ...any)
+	monitoring config.CycleSettings
+	cfg        *config.Config
+	llmMgr     *llm.Manager
+	logFn      func(string, string, ...any)
 
 	// Per-instance overrides for fleet mode. When empty, falls
 	// back to cfg.CloudEnvironment / cfg.Postgres.Database.
@@ -113,34 +114,42 @@ type subAdvisor struct {
 }
 
 func (a *Advisor) subAdvisors(snap *collector.Snapshot) []subAdvisor {
-	c := a.cfg.Advisor
+	c := a.currentConfig().Advisor
 	return []subAdvisor{
 		{"wal", "wal_tuning", c.WALEnabled, func(ctx context.Context) (
 			[]analyzer.Finding, error) {
-			return analyzeWAL(a.windowContext(ctx), a.llmMgr, snap, a.cfg, a.logFn)
+			return analyzeWAL(a.windowContext(ctx), a.llmMgr, snap, a.currentConfig(), a.logFn)
 		}},
 		{"connections", "connection_tuning", c.ConnectionEnabled, func(ctx context.Context) (
 			[]analyzer.Finding, error) {
-			return analyzeConnections(a.connectionContext(ctx), a.llmMgr, snap, a.cfg,
+			return analyzeConnections(a.connectionContext(ctx), a.llmMgr, snap, a.currentConfig(),
 				a.logFn)
 		}},
 		{"rewrites", "query_rewrite", c.RewriteEnabled, func(ctx context.Context) (
 			[]analyzer.Finding, error) {
-			return analyzeQueryRewrites(ctx, a.llmMgr, snap, a.cfg, a.logFn)
+			return analyzeQueryRewrites(ctx, a.llmMgr, snap, a.currentConfig(), a.logFn)
 		}},
 		{"bloat", "bloat_remediation", c.BloatEnabled, func(ctx context.Context) (
 			[]analyzer.Finding, error) {
-			return analyzeBloat(a.windowContext(ctx), a.llmMgr, snap, a.cfg, a.logFn)
+			return analyzeBloat(a.windowContext(ctx), a.llmMgr, snap, a.currentConfig(), a.logFn)
 		}},
 	}
 }
 
+func (a *Advisor) WithMonitoring(source func() *config.Config) { a.monitoring.Bind(source) }
+func (a *Advisor) currentConfig() *config.Config               { return a.monitoring.Current(a.cfg) }
+
 // Analyze re-checks the open advisor findings and runs the due
 // sub-advisors on the latest snapshot.
 func (a *Advisor) Analyze(ctx context.Context) ([]analyzer.Finding, error) {
-	if !a.cfg.Advisor.Enabled {
+	a.monitoring.Refresh()
+	if !a.currentConfig().Advisor.Enabled {
 		// Disabled on purpose: the degraded warning no longer applies.
 		a.setEvaluated([]string{"advisor_degraded"})
+		return nil, nil
+	}
+	if a.llmMgr != nil && a.llmMgr.General != nil && !a.llmMgr.General.IsEnabled() {
+		a.setEvaluated(nil)
 		return nil, nil
 	}
 	var snap *collector.Snapshot

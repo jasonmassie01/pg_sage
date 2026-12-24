@@ -9,7 +9,6 @@ import (
 
 	"github.com/pg-sage/sidecar/internal/agentguard"
 	"github.com/pg-sage/sidecar/internal/agentguard/readapi"
-	"github.com/pg-sage/sidecar/internal/llm"
 )
 
 // Agent governance read tools (spec §8.2): agent_query runs one
@@ -82,7 +81,7 @@ func (s *Server) callAgentBrokerTool(ctx context.Context, name string,
 	if result.ReasonCode == reasonAgentRate {
 		return nil, rateLimited(result)
 	}
-	return fencedResult(result), nil
+	return toolSuccess(result), nil
 }
 
 // reasonAgentRate is D9's rate refusal (decide.ReasonRate).
@@ -108,20 +107,6 @@ func scalarParam(raw json.RawMessage) (any, bool) {
 		return v, true
 	}
 	return nil, false
-}
-
-// fencedResult returns rows as untrusted data in the text content, and
-// typed in structuredContent.
-func fencedResult(result readapi.Result) map[string]any {
-	text, err := json.Marshal(result)
-	if err != nil {
-		text = []byte(`{"error":"result is not JSON-encodable"}`)
-	}
-	return map[string]any{
-		"content": []map[string]any{{"type": "text",
-			"text": llm.UntrustedData("agent_query_rows", string(text))}},
-		"structuredContent": result,
-	}
 }
 
 func agentWhoAmI(ctx context.Context, backend AgentBrokerBackend,

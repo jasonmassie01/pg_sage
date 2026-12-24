@@ -28,6 +28,48 @@ var dropIndexPattern = regexp.MustCompile(`(?is)^\s*DROP\s+INDEX\s+` +
 	`(?:CONCURRENTLY\s+)?(?:IF\s+EXISTS\s+)?(` + dropIdent + `(?:\s*\.\s*` + dropIdent +
 	`)?)\s*(?:RESTRICT\s*)?;?\s*$`)
 
+var indexDDLPrefix = regexp.MustCompile(
+	`(?is)^(\s*(?:CREATE\s+(?:UNIQUE\s+)?|DROP\s+)INDEX\s+)(.*)$`)
+
+var indexConcurrently = regexp.MustCompile(`(?i)^CONCURRENTLY(?:\s|$)`)
+var createIndexRestore = regexp.MustCompile(`(?i)^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+`)
+
+// ConcurrentIndexSQL rewrites a CREATE or DROP INDEX (e.g. a
+// pg_get_indexdef() rebuild) to its CONCURRENTLY form, so that an undo never
+// takes a write-blocking lock on the table.
+func ConcurrentIndexSQL(sql string) string {
+	match := indexDDLPrefix.FindStringSubmatch(sql)
+	if len(match) != 3 || indexConcurrently.MatchString(match[2]) {
+		return sql
+	}
+	return match[1] + "CONCURRENTLY " + match[2]
+}
+
+// CanonicalRestore is the one form the undo of an index drop takes: the
+// recorded definition without its final semicolon, CONCURRENTLY. It is
+// idempotent.
+func CanonicalRestore(inverse string) string {
+	sql := strings.TrimSpace(inverse)
+	return ConcurrentIndexSQL(strings.TrimSpace(strings.TrimSuffix(sql, ";")))
+}
+
+// CanonicalInverse is the normal form two spellings of forward's undo are
+// compared in, and the form that is queued and run (CHG-05). The rules ship
+// a dropped index's pg_get_indexdef() plus ";", the executor runs it
+// CONCURRENTLY; both have one canonical form. Every other undo keeps its
+// bytes.
+func CanonicalInverse(forward, inverse string) string {
+	if !dropIndexPattern.MatchString(forward) || !createIndexRestore.MatchString(inverse) {
+		return inverse
+	}
+	return CanonicalRestore(inverse)
+}
+
+// SameApprovedSQL binds an approval to its exact forward statement and restore.
+func SameApprovedSQL(forward, inverse, queued, undo string) bool {
+	return forward == queued && CanonicalInverse(forward, inverse) == CanonicalInverse(forward, undo)
+}
+
 // InverseDropsCreatedIndex reports whether inverse drops exactly the
 // index the CREATE INDEX forward creates (same name, and same schema when
 // both name one). An unnamed or unparseable create matches nothing.

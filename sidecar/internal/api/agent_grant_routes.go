@@ -21,8 +21,8 @@ import (
 //	     objects:[{object, columns?}], duration_minutes, reason} → 201
 //	POST /api/v1/agents/{id}/grants/{grant}/revoke      {database}
 //	GET  /api/v1/agents/{id}/grant-requests?database&status&limit&cursor
-//	POST /api/v1/agents/{id}/grant-requests/{request}/approve  {database}
-//	POST /api/v1/agents/{id}/grant-requests/{request}/deny     {database}
+//	POST /api/v1/agents/{id}/grant-requests/{request}/approve  {database, request_hash}
+//	POST /api/v1/agents/{id}/grant-requests/{request}/deny     {database, request_hash}
 //
 // All are operator or admin. A refusal is 409 {verdict: blocked,
 // reason_code, error, fix}; without a control database they answer 503.
@@ -37,9 +37,9 @@ type AgentGrantService interface {
 	Requests(ctx context.Context, database string,
 		f grants.RequestFilter) (grants.RequestPage, error)
 	Approve(ctx context.Context, database, principalID string, requestID int64,
-		userID int) (grants.GrantResult, error)
+		userID int, requestHash string) (grants.GrantResult, error)
 	Deny(ctx context.Context, database, principalID string, requestID int64,
-		userID int) (grants.Request, error)
+		userID int, requestHash string) (grants.Request, error)
 }
 
 const maxAgentGrantBody = 64 << 10
@@ -61,14 +61,14 @@ func registerAgentGrantRoutes(mux *http.ServeMux, svc AgentGrantService) {
 type agentGrantHandlers struct{ svc AgentGrantService }
 
 func unprocessable(w http.ResponseWriter, msg string) {
-	sreErrorCode(w, msg, "invalid_arguments", http.StatusUnprocessableEntity)
+	denyCode(w, msg, "invalid_arguments", http.StatusUnprocessableEntity)
 }
 
 // principal checks the service and the {id} path value.
 func (h agentGrantHandlers) principal(w http.ResponseWriter, r *http.Request) (string,
 	bool) {
 	if h.svc == nil {
-		sreErrorCode(w, "agent grants need mode: meta or agents.control_database",
+		denyCode(w, "Check the agent control database and retry.",
 			"unavailable", http.StatusServiceUnavailable)
 		return "", false
 	}
@@ -158,25 +158,38 @@ func (h agentGrantHandlers) grant(w http.ResponseWriter, r *http.Request) {
 	writeGrantResult(w, r, res, err, http.StatusCreated)
 }
 
-// idAndDatabase reads a positive path id and the {database} body.
-func idAndDatabase(w http.ResponseWriter, r *http.Request, key string) (int64, string,
+// An agent request ID is local to one database. A decision needs the
+// request_hash returned by that database's list, even for a denial.
+type grantDecision struct {
+	Database string `json:"database"`
+	Hash     string `json:"request_hash"`
+}
+
+// idAndDatabase reads the path id and the operation's review body.
+func idAndDatabase(w http.ResponseWriter, r *http.Request, key string) (int64, grantDecision,
 	bool) {
+	var body grantDecision
 	id, err := strconv.ParseInt(r.PathValue(key), 10, 64)
 	if err != nil || id <= 0 {
 		unprocessable(w, "invalid "+key+" id")
-		return 0, "", false
-	}
-	var body struct {
-		Database string `json:"database"`
+		return 0, body, false
 	}
 	if !decodeGrantBody(w, r, &body) {
-		return 0, "", false
+		return 0, body, false
 	}
 	if !validDatabase(body.Database) {
 		unprocessable(w, "database is required")
-		return 0, "", false
+		return 0, body, false
 	}
-	return id, body.Database, true
+	if key == "request" && body.Hash == "" {
+		unprocessable(w, "request_hash is required")
+		return 0, body, false
+	}
+	if key == "grant" && body.Hash != "" {
+		unprocessable(w, "request_hash only applies to requests")
+		return 0, body, false
+	}
+	return id, body, true
 }
 
 func (h agentGrantHandlers) revoke(w http.ResponseWriter, r *http.Request) {
@@ -184,11 +197,11 @@ func (h agentGrantHandlers) revoke(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id, db, ok := idAndDatabase(w, r, "grant")
+	id, body, ok := idAndDatabase(w, r, "grant")
 	if !ok {
 		return
 	}
-	res, err := h.svc.RevokeNow(r.Context(), db, pid, id, userID(r))
+	res, err := h.svc.RevokeNow(r.Context(), body.Database, pid, id, userID(r))
 	writeGrantResult(w, r, res, err, http.StatusOK)
 }
 
@@ -197,11 +210,11 @@ func (h agentGrantHandlers) approve(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id, db, ok := idAndDatabase(w, r, "request")
+	id, body, ok := idAndDatabase(w, r, "request")
 	if !ok {
 		return
 	}
-	res, err := h.svc.Approve(r.Context(), db, pid, id, userID(r))
+	res, err := h.svc.Approve(r.Context(), body.Database, pid, id, userID(r), body.Hash)
 	writeGrantResult(w, r, res, err, http.StatusOK)
 }
 
@@ -210,11 +223,11 @@ func (h agentGrantHandlers) deny(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id, db, ok := idAndDatabase(w, r, "request")
+	id, body, ok := idAndDatabase(w, r, "request")
 	if !ok {
 		return
 	}
-	res, err := h.svc.Deny(r.Context(), db, pid, id, userID(r))
+	res, err := h.svc.Deny(r.Context(), body.Database, pid, id, userID(r), body.Hash)
 	if err == nil {
 		recordDecision(r, inbox.KindAgentRequest, res.RequestedAt)
 	}
@@ -258,13 +271,15 @@ func writeGrantError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, agentguard.ErrInvalid):
 		unprocessable(w, err.Error())
 	case errors.Is(err, agentguard.ErrNotFound), errors.Is(err, envbind.ErrUnknownDatabase):
-		sreErrorCode(w, err.Error(), "not_found", http.StatusNotFound)
+		denyCode(w, err.Error(), "not_found", http.StatusNotFound)
 	case errors.Is(err, agentguard.ErrApprovalRequired):
-		sreErrorCode(w, err.Error(), "approval_required", http.StatusForbidden)
+		denyCode(w, err.Error(), "approval_required", http.StatusForbidden)
+	case errors.Is(err, grants.ErrRequestChanged):
+		problem(w, r, "request_changed", nil, err)
 	case errors.Is(err, grants.ErrRequestNotPending), errors.Is(err, grants.ErrNotActive):
-		sreErrorCode(w, err.Error(), "conflict", http.StatusConflict)
+		denyCode(w, err.Error(), "conflict", http.StatusConflict)
 	case errors.Is(err, agentguard.ErrUnavailable):
-		sreErrorCode(w, err.Error(), "unavailable", http.StatusServiceUnavailable)
+		denyCode(w, err.Error(), "unavailable", http.StatusServiceUnavailable)
 	default:
 		internalError(w, r, "agent grants", err)
 	}

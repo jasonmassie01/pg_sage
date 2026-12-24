@@ -34,9 +34,9 @@ func sqlStopAudits(t *testing.T, ctx context.Context, pool *pgxpool.Pool) []stri
 
 // CHECK-03: the documented SQL stop works on a database whose stop was never
 // toggled through the API (no emergency_stop row): sage.emergency_stop(true,
-// 'dba') makes CheckEmergencyStop true with one audit row, and
+// 'dba') makes the switch read StopSet with one audit row, and
 // sage.emergency_stop(false, 'dba') clears it with a second.
-func TestSQLEmergencyStopFunctionDrivesCheckEmergencyStop(t *testing.T) {
+func TestSQLEmergencyStopFunctionDrivesTheStopSwitch(t *testing.T) {
 	pool, ctx := requireDB(t)
 	reset := func() {
 		_, _ = pool.Exec(context.Background(), `DELETE FROM sage.config
@@ -46,8 +46,8 @@ func TestSQLEmergencyStopFunctionDrivesCheckEmergencyStop(t *testing.T) {
 	}
 	reset()
 	t.Cleanup(reset)
-	if CheckEmergencyStop(ctx, pool) {
-		t.Fatal("stopped before the SQL stop ran")
+	if s, err := ReadStopState(ctx, pool); s != StopClear || err != nil {
+		t.Fatalf("before the SQL stop: %v, %v", s, err)
 	}
 	var returned bool
 	if err := pool.QueryRow(ctx, `SELECT sage.emergency_stop(true, $1)`,
@@ -55,8 +55,9 @@ func TestSQLEmergencyStopFunctionDrivesCheckEmergencyStop(t *testing.T) {
 		t.Fatalf("sage.emergency_stop(true): %v", err)
 	}
 	state, err := ReadEmergencyStop(ctx, pool)
+	read, readErr := ReadStopState(ctx, pool)
 	if err != nil || !returned || !state.Stopped || state.UpdatedBy != sqlStopActor ||
-		!CheckEmergencyStop(ctx, pool) {
+		read != StopSet || readErr != nil {
 		t.Fatalf("after SQL stop: returned=%v state=%+v err=%v, want stopped by %s",
 			returned, state, err, sqlStopActor)
 	}
@@ -67,8 +68,8 @@ func TestSQLEmergencyStopFunctionDrivesCheckEmergencyStop(t *testing.T) {
 		sqlStopActor); err != nil {
 		t.Fatalf("sage.emergency_stop(false): %v", err)
 	}
-	if CheckEmergencyStop(ctx, pool) {
-		t.Fatal("still stopped after sage.emergency_stop(false)")
+	if s, err := ReadStopState(ctx, pool); s != StopClear || err != nil {
+		t.Fatalf("after sage.emergency_stop(false): %v, %v", s, err)
 	}
 	if got := sqlStopAudits(t, ctx, pool); len(got) != 2 || got[1] != "true->false" {
 		t.Fatalf("audit rows after resume = %v, want a second true->false", got)

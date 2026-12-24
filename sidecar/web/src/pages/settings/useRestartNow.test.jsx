@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useRestartNow } from './useRestartNow'
 import { ToastProvider } from '../../components/Toast'
@@ -29,7 +29,7 @@ const restartCalls = () => globalThis.fetch.mock.calls.filter(([u]) => u === '/a
 
 function start() {
   render(<ToastProvider><Harness /></ToastProvider>)
-  screen.getByTestId('go').click()
+  fireEvent.click(screen.getByTestId('go'))
 }
 
 beforeEach(() => {

@@ -41,7 +41,7 @@ In a fleet, `GET /api/v1/findings?database=<name>` also returns `cluster_refs`: 
 cluster-scope findings (`detail.scope = "cluster"`) that another database reports as the
 owner of `<name>`'s cluster, each marked `cluster_ref` and `read_only` and named by
 `database_name`. They are references, not part of the page or its `total`; see
-[Cluster runways and forecasts](walkthrough-fleet.md#cluster-runways-and-forecasts).
+[Cluster runways and forecasts](findings.md#cluster-runways-and-forecasts).
 
 Each finding row (list and detail) also carries display-only action fields:
 
@@ -222,7 +222,23 @@ Detects foreign key columns that lack a supporting index on the referencing tabl
 
 **Severity:** warning
 
-**What it detects:** Foreign keys where the referencing column(s) have no matching index. This causes sequential scans on JOINs and cascading DELETE operations.
+When a parent row changes, PostgreSQL may scan the entire child table to check the
+foreign key. A matching index also helps lookups on the child table.
+
+**Who handles it?** The analyzer proposes one named concurrent index and its undo
+statement. The schema guard records its observation and leaves the build to that finding.
+The usual permission, load and maintenance checks apply.
+
+**What happens after the build?** The check follows statements using the key on the
+child table and deletes on the parent. A working foreign key index remains in place even
+if those statements are rare or the check cannot measure a speedup. An unusable index
+can still be undone automatically. Only a measured improvement earns credit or allows
+a separate review of an index it replaces.
+
+**Why am I being asked again?** pg_sage checks the last 365 days of available action
+history. It asks before automatically repeating a build that was undone or removed
+outside pg_sage, even if the new proposal uses a different name. It also asks when it
+cannot read that history. Approving the proposal once is sufficient.
 
 The rule is schema-aware: each key is checked against the indexes of its own schema's table,
 so in a schema-per-tenant layout an unindexed `tenant_b.orders` is reported even when
@@ -679,7 +695,7 @@ Detects pg_sage itself taking too much of the database it guards.
 
 **What it detects:** The `sage` schema (every table with its TOAST data and indexes)
 is larger than `retention.sage_size_warning_pct` percent (default 10) of the database
-size collected this cycle, and at least 256 MB (the snapshot cap's minimum): on a small
+size collected this cycle, and at least 100 MiB (the snapshot cap's minimum). On a small
 database a fresh install's own tables are a large share without being a problem. The
 finding names the share, the limit and the five largest sage tables. `0` disables the
 check; while the database size is unknown the open
@@ -772,7 +788,8 @@ On a database (object type `database`): its own statements' database time per ho
 (`self_budget.db_time_ms_per_hour`, off by default because
 `analyzer.self_cost_budget_ms` already budgets it per cycle), the shared blocks they
 touch per hour (`self_budget.blocks_per_hour`, default 18,000,000) and the size of the
-`sage` schema (`self_budget.storage_mb`, default 10240). One finding lists every
+`sage` schema (5% of database size, with a 100 MiB minimum, capped by
+`self_budget.storage_mb`, default 10240). One finding lists every
 resource over budget with what it used, and names the top consumers: pg_sage's five
 costliest statements of the window (database time, calls, blocks, the component the tag
 names; text shown without the tag) and that database's busiest loops. For the process
@@ -1331,7 +1348,7 @@ These deterministic rules run alongside the categories above.
 | <a id="slow_replication_slot"></a>`slow_replication_slot` | An active replication slot retaining at least 1 GB of WAL (critical at 5 GB): a slow consumer. |
 | <a id="lock_chain"></a>`lock_chain` | A root blocker and the tree of sessions waiting on it in the monitored database. pg_sage's own sessions and configured safe processes get a finding but never cancel or terminate SQL. |
 | <a id="stat_statements_pressure"></a>`stat_statements_pressure` | `pg_stat_statements` above 80% of `pg_stat_statements.max` (critical above 95%), where entries start being evicted. |
-| <a id="work_mem_promotion"></a>`work_mem_promotion` | A role with `work_mem` hints on five or more queries (`analyzer.work_mem_promotion_threshold`). Recommends one `ALTER ROLE ... SET work_mem`; advisory only. |
+| <a id="work_mem_promotion"></a>`work_mem_promotion` | A role with `work_mem` hints on five or more queries (`analyzer.work_mem_promotion_threshold`). Shows the largest observed hint and manual steps for testing under load. No role change is queued. |
 | <a id="extension_drift"></a>`extension_drift` | An installed extension whose version lags its default version until `ALTER EXTENSION ... UPDATE` runs. Advisory only. |
 
 ---
@@ -1488,10 +1505,20 @@ and config keys are in the [generated catalog](generated/finding-catalog.md).
 | <a id="cnpg_target_unconfigured"></a>`cnpg_target_unconfigured` | CloudNativePG | A self-managed database that looks like a CloudNativePG Cluster (the instance manager's `archive_command`, or `allow_alter_system = off`) but no `cnpg` block names it; see [Managed clouds](managed-clouds.md). Warning, no SQL. |
 | <a id="incident"></a><a id="incident_open"></a><a id="incident_resolved"></a>`incident` | RCA | Incident-class rows; `incident_open` and `incident_resolved` mark an incident's state. |
 | <a id="migration_safety"></a>`migration_safety` | Migration advisor | A migration safety rule's finding on a DDL statement. |
+| <a id="plan_proposal"></a>`plan_proposal` | Change plan | An approved step cites a stored evidence pack. Only its plan can start the operation. |
 | <a id="upgrade_readiness"></a>`upgrade_readiness` | Upgrade readiness | A major-version upgrade check (U1-U7) that does not pass; see [Upgrade Readiness](#upgrade-readiness). |
 | <a id="post_upgrade"></a>`post_upgrade` | Upgrade readiness | A step of the plan pg_sage proposes after a major version upgrade: an `ANALYZE` of a table, or a `REINDEX INDEX CONCURRENTLY` of an index whose collation version changed; see [After the upgrade](#after-the-upgrade). |
+| <a id="post_upgrade_review"></a>`post_upgrade_review` | Upgrade readiness | Operator checks outside the [post-upgrade plan](#after-the-upgrade). No action is authorized. |
 | <a id="test_fixture_cleanup"></a>`test_fixture_cleanup` | Facts | A confirmed test-fixture fact's cleanup batch for an operator to review. pg_sage never drops a schema itself. |
 | <a id="schema_lint"></a>`schema_lint` | Schema lint | `schema_lint:<rule id>`: a schema lint rule's finding. |
+| <a id="agent_ask"></a>`agent_ask` | Coding agent | An agent requested an index. Review the target, evidence and undo in Changes. |
+| <a id="cleanup_switched_off"></a>`cleanup_switched_off` | Cleanup | Automatic cleanup is off. Check the server and table settings. |
+| <a id="copy_gone"></a>`copy_gone` | Replication | A known copy has been absent for five minutes. Check its connection before retiring it. |
+| <a id="damaged_data"></a>`damaged_data` | Storage | PostgreSQL recorded a checksum failure. Preserve the evidence and check backups. |
+| <a id="deadlocks"></a>`deadlocks` | Locks | At least five deadlocks occurred in a day. Review the order in which transactions take locks. |
+| <a id="long_query"></a>`long_query` | Queries | A query is running longer than usual. Check its work and blockers before intervening. |
+| <a id="torn_pages"></a>`torn_pages` | Storage | Full page writes are off. Review the server settings with its owner. |
+| <a id="unsafe_writes"></a>`unsafe_writes` | Storage | The server has fsync turned off. A crash could lose acknowledged writes. |
 | <a id="agent_posture"></a>`agent_posture` | Agent posture | `agent_posture:<detector>`: an agent posture detector's finding (AP-01 to AP-17; AP-17 is an agent-like session connected as an owner or service role). The exposure detectors also run in a sweep between cycles; see [Agent governance](agent-governance.md#where-you-see-it). |
 | <a id="agent_environment_binding"></a>`agent_environment_binding` | Agent guard | An agent connected to a database outside its bound environment. |
 | <a id="agent_role_drift"></a>`agent_role_drift` | Agent guard | An agent role whose access differs from what governance recorded. |
@@ -1640,30 +1667,174 @@ see [Plans](architecture.md)). It reads the change feed of the last 7 days on ea
 executor cycle, on the fleet leader of a writable primary. The plan is proposed,
 never approved: a person approves it, and every step runs through the executor.
 
-1. `analyze_table`: one `ANALYZE` of every table pg_sage's role may analyze
-   (from PG17 the `MAINTAIN` privilege; before it ownership, the database owner or
-   a superuser), ordered by the stored brief's `query_time_share` (the latest brief
-   of the database, its target first), then the tables not in it by size, largest
-   first. `pg_stat_statements` starts empty after `pg_upgrade`, so the live view
-   cannot order it. Tables above `tuner.analyze_max_table_mb` (a partitioned
-   table counts its partitions) are left out, as the executor leaves its own
-   ANALYZE findings, and the statement stops at 10,000 characters; the tables left
-   out are operator text. On PostgreSQL 18 and later there is no ANALYZE step, with the reason
-   "statistics carried over" (extended statistics are not: ANALYZE the tables
-   that have them).
-2. `reindex_concurrently`: one `REINDEX INDEX CONCURRENTLY` per index in the
-   stored brief's `collation_reindex` whose collation version still differs on
-   the upgraded server, each after step 1.
+1. Each refresh item covers one eligible relation. On PostgreSQL 18, parent
+   refreshes use `ONLY`. The Changes page groups large batches and lists unfinished tables.
+   The latest matching upgrade brief supplies workload priority. The remaining tables
+   follow by size, largest first. Each step uses the table's own query IDs or, when
+   unavailable, the live top statements. Without either, it goes to operator review.
+   The planner considers up to 10,000 catalog entries. The plan holds up to 50 steps
+   including index rebuilds. Several refresh items can share a single step.
+2. A `reindex_concurrently` step runs `REINDEX INDEX CONCURRENTLY` for one index
+   in the brief whose collation version still differs. Rebuilds wait for every planned
+   statistics step to be kept. Review any excluded work before approving the plan.
 
-Each step cites its own open `post_upgrade` finding, targets the brief's
-statements on its tables (else the live top statements), and measures time per
-call. The executor judges an ANALYZE by the rows modified since the last one,
-which `pg_upgrade` resets, so an inconclusive or unverifiable verdict keeps the
-ANALYZE step and the plan moves on; a regression halts the plan and asks.
-What pg_sage cannot run is logged as an operator step instead: `vacuumdb
---analyze-in-stages` when the role may not ANALYZE some tables or no target
-statement is known, `REINDEX INDEX CONCURRENTLY ...` for an index the role does
-not own or past the plan's 50 steps. If the plan cannot be stored, the failure is
-logged and the next cycle tries again. This needs the SRE change feed (the
+Each executable step cites an open `post_upgrade` finding. Approval binds the ordered
+steps, exact SQL, database registration when present and physical relation identities.
+The executor checks eligibility again at dispatch. If the table was replaced or
+rewritten, the original permission cannot authorize the new object. An older batch
+remains readable. Obtain fresh review before performing that work.
+
+**What counts as done.** A recorded attempt and a matching manual `ANALYZE` on
+the reviewed relation must agree. If modification counters started at zero or the
+workload has no baseline, the step can be kept as inconclusive. A confirmed refresh
+alone says nothing about query speed. Missing proof, a refusal or a regression stops
+dependent work. Inspect the step outcome and action history before resuming. Avoid
+overlapping schema changes during a concurrent index rebuild.
+
+**What needs an operator.** Check the size limit (`tuner.analyze_max_table_mb`),
+permissions, partition and inheritance hierarchies, unsupported objects, missing
+evidence and work beyond the bounds. See the
+[PostgreSQL 17 ANALYZE rules](https://www.postgresql.org/docs/17/sql-analyze.html).
+On PostgreSQL 18 and later pg_sage leaves the statistics phase to the operator.
+Confirm the upgrade method and whether `--no-statistics` was used. Follow the
+[PostgreSQL 18 upgrade guidance](https://www.postgresql.org/docs/18/pgupgrade.html)
+for any missing, extended or extension statistics and the regenerated counters.
+
+A separate `post_upgrade_review` finding lists operator work even if no executable
+step is possible. It includes counts and up to three example names per exclusion group.
+Inspect `detail.work` for the full set of reasons. The recommendation describes what
+was known at discovery. Check current permissions and the catalog before acting.
+Replaying that version event respects a previous resolution. No change is authorized
+by the manual finding. If new evidence makes all excluded work eligible, the notice
+is superseded only after a proposal is stored. Its recorded proposal ID identifies
+work that still requires approval.
+
+If storing the finding or plan fails, the next cycle tries again.
+This needs the SRE change feed (the
 provider-event sources run even with `sre.change_events.feed_enabled: false`, but
 only where the SRE read policy lets the feed read the database).
+
+## First look
+
+The first catalog scan runs without AI or query history. Open **First look** in the Inbox.
+The list includes the following findings.
+
+- invalid indexes left by a failed concurrent build. An index still being built (seen in
+  `pg_stat_progress_create_index`) is shown as information with no SQL. A `_ccnew` or
+  `_ccold` copy left by a failed `REINDEX CONCURRENTLY` gets `DROP INDEX CONCURRENTLY`.
+  A failed unique index gets a read-only query for its duplicate keys, to clean up
+  before any rebuild;
+- duplicate indexes, and redundant ones whose columns lead another index;
+- indexes never scanned. The caveat states the statistics window: since the last reset or
+  the server start. Scans on replicas are not counted;
+- foreign keys whose columns lead no index;
+- on partitioned tables, the index on the parent stands for its partitions. It is
+  "never scanned" only when its partitions' indexes have no scans in total; a parent
+  with no partitions is not reported. A duplicate or redundant parent is reported once,
+  not once per partition, and the indexes attached to it are never reported on their
+  own. PostgreSQL cannot drop a partitioned index concurrently, so the SQL is
+  `DROP INDEX` and the caveat states the lock it takes on every partition. A parent
+  index created `ON ONLY` stays invalid until every partition has an index attached; the
+  finding names those partitions and gives `CREATE INDEX CONCURRENTLY` plus
+  `ALTER INDEX ... ATTACH PARTITION` for each, not a `REINDEX`;
+- transaction ID and multixact runway, and sequence runway, including a bigint sequence
+  that feeds an integer column;
+- tables of at least 100 MB with a high share of dead tuples. This is an estimate from
+  the counters;
+- test-named schemas. Idle ones become fact proposals that you confirm or reject;
+  pg_sage never drops a schema;
+- pg_stat_statements, HypoPG and auto_explain, if missing, with the exact steps for your
+  provider (RDS, Aurora, Cloud SQL, AlloyDB, Azure or self-managed).
+
+The first look reads only the system catalog and the statistics views. It runs when the
+database's runtime starts and again when you re-check it, each time in one read-only
+transaction. It never touches table data, and gives every statement 5 s, or
+less if you set a lower `safety.query_timeout_ms` or a `statement_timeout` on pg_sage's
+role. A check it cannot run (a missing privilege, a timeout) is shown as degraded, with
+the reason and the grant that fixes it; one that timed out is retried once 30 s later
+(2 s later on a re-check).
+Those checks appear under **Catalog checks**, below the findings, with any grant SQL in a
+code block; a first look with degraded checks says how many could not run instead of "No
+problems found", and the checklist's "First look ready" step shows the same count.
+
+`POST /api/v1/first-look/recheck?database=<name>` (operator or admin) re-checks one
+database and returns its new `first_look` summary. It answers 400 for `all` or no database,
+404 for an unknown one, 503 while its runtime has no first look, 429 with `Retry-After`
+within a minute of the last re-check, and 502 with an error `class` (`unreachable`,
+`read_failed`) when the first look fails; the previous report then stays the latest.
+Prometheus has `pg_sage_time_to_first_finding_seconds`, `pg_sage_first_look_items`,
+`pg_sage_first_look_findings` and `pg_sage_first_look_duration_seconds` (one series per
+database).
+
+**Time to first finding** is the time from pg_sage's start (or a rebuilt runtime's start)
+to its first *finding* for that database: a warning or critical item of the catalog
+checks, such as a duplicate index or a sequence near its limit. Setup notes (an extension
+pg_sage would like, hidden query text, a server log it cannot read) and the agent posture
+notes are listed in the first look but are not findings, at any severity. When the first
+look has no findings, the time is set by the analyzer's first open warning or critical
+finding instead; an open info note does not set it. A time recorded before an upgrade is
+kept as it was measured and is not recomputed.
+`pg_sage_first_look_items` counts every item and `pg_sage_first_look_findings` only the
+findings. The checklist says the same, for example "3 findings (1 critical), 2 setup notes,
+1 posture note from the catalog.", and `/api/v1/onboarding` gives the counts in
+`first_look` (`items`, `findings`, `critical`, `setup`, `posture`, `notes`).
+
+In a fleet, a database pg_sage cannot read does not hide the others. Getting started and
+First look name it ("pg_sage cannot reach the database ...") and show every other database
+in full. Both endpoints mark it with an `error` field on its entry: `unreachable` (it
+refused the connection or gave no answer within 3 s), `no_runtime` (its connection failed
+at startup) or `read_failed` (it answered, but reading pg_sage's state failed). The cause
+is in the pg_sage log, with the database name. The checklist polls once a minute until
+setup is complete, then stops.
+
+### Minute 5: the analyzer
+
+The collector takes its first snapshot at startup, and then every
+`collector.interval_seconds` (60 by default). The analyzer runs as soon as that first
+snapshot exists, and then every `analyzer.interval_seconds` (600 by default). Its findings
+appear in Cases: table bloat, wraparound per table, configuration findings and, once
+pg_stat_statements has a few snapshots, slow and costly queries.
+
+## Cluster runways and forecasts
+
+Some runways and forecasts describe the whole cluster, not one database:
+the XID and multixact age (`forecast_wraparound_runway`, `xid` and `mxid`),
+multixact member space (`forecast_multixact_member_runway`), disk use and
+every replication slot (`forecast_wal_runway`), connection saturation
+(`forecast_connection_saturation`, which counts every backend) and
+checkpoint pressure (`forecast_checkpoint_pressure`). With several
+databases of one cluster in the fleet, one database reports them: the
+lowest fleet name among the databases whose runway monitor runs (for the
+forecasts, among those whose forecaster runs). Its findings carry
+`detail.scope = "cluster"`, `detail.owner_database` and
+`detail.cluster_databases`, and only it starts the pre-incident
+investigation, so one filling slot opens one finding, one case and one
+investigation instead of one per database. Overdue tables, sequences, disk
+growth, cache pressure and query volume stay per database.
+
+Every database still samples the cluster series, so a new owner has the
+history it needs. The owner re-claims each runway interval; when it stops,
+is removed or misses two intervals, the next database by name takes over
+on its next tick and reports the open runway in its own database. The
+other databases close their own copies (upgrading closes the duplicates
+left from earlier versions) with `detail.cluster_owner` naming the owner,
+but only after the owner has reported a complete evaluation within two
+intervals: an owner that fails to read its trends never makes the
+cluster's runway disappear. `GET /api/v1/findings?database=<name>` for a
+database that is not the owner adds the owner's open cluster findings under
+`cluster_refs`, each marked `cluster_ref` and `read_only` (open the case
+or act on it from the owner's database); they are not part of the page or
+its `total`.
+
+The runway monitor keys the cluster by `pg_control_system()`'s system
+identifier and the postmaster start time, which the WAL runway probe
+already reads (no new SQL; PostgreSQL 14-18 and managed providers alike).
+A restored clone shares the identifier but not the start, so it is its own
+cluster. Without the identifier (the grant above is missing) each database
+reports its cluster runways itself, logged once; the forecasts then also
+stay per database, since an address may front several clusters. The
+forecasts key the cluster by the system identifier and the address the
+database is reached at, so a restored clone or a promoted standby at
+another address raises its own (one cluster reached at two addresses
+raises them twice, never hides them). As for instance settings, separate
+pg_sage processes on one cluster are not coordinated.

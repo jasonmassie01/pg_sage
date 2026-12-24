@@ -94,7 +94,13 @@ func TestQuickstartEnvVarsMetricsPathsAndLabelsExist(t *testing.T) {
 		{"API path", apiPath, goSrc, func(s string) string { return s }},
 	}
 	for _, c := range checks {
-		found := c.re.FindAllString(doc, -1)
+		source := doc
+		if c.kind == "metric" {
+			for _, file := range []string{"pg_sage_data", "pg_sage_linux_amd64.tar.gz", "pg_sage_windows_amd64.zip"} {
+				source = strings.ReplaceAll(source, file, "")
+			}
+		}
+		found := c.re.FindAllString(source, -1)
 		if len(found) == 0 {
 			t.Errorf("the quickstart names no %s", c.kind)
 		}

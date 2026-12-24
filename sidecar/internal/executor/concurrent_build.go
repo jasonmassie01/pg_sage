@@ -46,8 +46,17 @@ func (r remnantRun) createIndex(ctx context.Context, sql string) (*remnantCleanu
 		r.log("remnant of a failed build not cleaned: %s", cleanup.summary())
 		return cleanup, withCleanup(buildErr, cleanup)
 	}
+	if !target.Absent && r.onStart != nil {
+		// A pre-existing name cannot belong to a new approved build.
+		r.onCapture = nil
+	}
 	watch := r.watchBuild(ctx, target)
-	opts := append(append([]DDLOption{}, r.opts...), withBackendPID(watch.started))
+	opts := append(append([]DDLOption{}, r.opts...), withBackendPID(func(pid uint32) {
+		if r.onStart != nil {
+			r.onStart(pid)
+		}
+		watch.started(pid)
+	}))
 	buildErr := ExecConcurrently(ctx, r.pool, sql, r.timeout, opts...)
 	oid := watch.stop()
 	if buildErr == nil {
@@ -87,8 +96,7 @@ func (r remnantRun) cleanBuild(
 // it will create in that schema, and whether that name is free.
 func resolveBuildTarget(ctx context.Context, pool *pgxpool.Pool, sql string) (
 	buildTarget, error) {
-	schemaName, tableName, _, _, ok := createIndexOn(sql)
-	name := createIndexIdentifier(sql)
+	schemaName, tableName, name, _, ok := parsedIndex(sql)
 	switch {
 	case !ok || schemaName == "":
 		return buildTarget{}, fmt.Errorf("the build's table is not schema-qualified")

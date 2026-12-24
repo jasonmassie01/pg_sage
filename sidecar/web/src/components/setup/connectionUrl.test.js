@@ -65,6 +65,15 @@ describe('maskConnectionURL', () => {
     expect(maskConnectionURL('postgres://u@h/app')).toBe('postgres://u@h/app')
   })
 
+  it.each([
+    'postgres://u@db/app?password=private',
+    'postgres://u:part@db/app?token=private#private',
+    'postgres://u:private/db',
+    'postgres://u:private#x@db/app',
+  ])('does not echo credential parameters, fragments or malformed input %#', text => {
+    expect(maskConnectionURL(text)).not.toContain('private')
+  })
+
   it('masks what it cannot parse entirely', () => {
     expect(maskConnectionURL('garbage hunter2')).toBe('')
   })

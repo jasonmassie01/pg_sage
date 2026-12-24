@@ -87,14 +87,14 @@ function ReasonInput({ label, value, onChange, testId }) {
 // for a reason and onConfirm receives it trimmed.
 function ConfirmBody({
   action, database, sql, riskTier, consequence, confirmPhrase, busy, error,
-  onConfirm, onCancel, testId, reasonLabel, details,
+  onConfirm, onCancel, testId, reasonLabel, details, blocked = false,
 }) {
   const [typed, setTyped] = useState('')
   const [reason, setReason] = useState('')
   const high = isHighRisk(riskTier)
   const phrase = confirmPhrase || database || FALLBACK_PHRASE
   const reasoned = !reasonLabel || reason.trim().length >= REASON_MIN
-  const canConfirm = (!high || typed === phrase) && reasoned
+  const canConfirm = !blocked && (!high || typed === phrase) && reasoned
   return (
     <>
       {consequence && <p className="text-sm">{consequence}</p>}

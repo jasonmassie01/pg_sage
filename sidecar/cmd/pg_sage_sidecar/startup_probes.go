@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pg-sage/sidecar/internal/auth"
+	"github.com/pg-sage/sidecar/internal/reach"
 )
 
 func detectCloudEnvironment() string {
@@ -52,43 +53,13 @@ func detectCloudEnvContext(ctx context.Context, p *pgxpool.Pool) (string, error)
 	return newProviderDetector(p).detect(ctx)
 }
 
-// poolHealthCheck pings the process pool at once and every 30 s; the last
-// result is what pg_sage_connection_up reports (observability-03).
+// The monitored databases have their own control probes. Only a separate
+// metadata store needs an additional probe for sessions and readiness.
 func poolHealthCheck() {
-	if pool == nil {
-		return // fleet mode: no global pool to health-check
+	if pool == nil || cfg == nil || !cfg.HasMetaDB() {
+		return
 	}
-	checkPoolHealth(shutdownCtx, pool)
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ticker.C:
-			checkPoolHealth(shutdownCtx, pool)
-		case <-shutdownCtx.Done():
-			return
-		}
-	}
-}
-
-// checkPoolHealth pings p under a 5 s bound, records the result in
-// poolHealth and warns on a failed ping or an exhausted pool.
-func checkPoolHealth(parent context.Context, p *pgxpool.Pool) {
-	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
-	err := p.Ping(ctx)
-	cancel()
-	if errors.Is(parent.Err(), context.Canceled) {
-		return // shutting down: not a health result
-	}
-	poolHealth.record(err == nil)
-	if err != nil {
-		logWarn("pool-health", "ping failed: %v", err)
-	}
-	stat := p.Stat()
-	if stat.TotalConns() == stat.MaxConns() && stat.IdleConns() == 0 {
-		logWarn("pool-health", "exhausted — total=%d max=%d",
-			stat.TotalConns(), stat.MaxConns())
-	}
+	observeControl(shutdownCtx, new(reach.Probe))
 }
 
 // healthState is the last pool health result: unknown until the first
@@ -160,9 +131,13 @@ func bootstrapAdminIfEmpty(
 	logInfo("startup",
 		"first admin created — email: %s  password: [redacted, see stderr]",
 		credentials.email)
-	fmt.Fprintf(os.Stderr, "\n*** INITIAL ADMIN PASSWORD: %s ***\n"+
-		"*** You must change this password at first sign-in. ***\n\n", credentials.password)
+	printInitialPassword(credentials.password)
 	return nil
+}
+
+func printInitialPassword(password string) {
+	fmt.Fprintf(os.Stderr, "\n*** INITIAL ADMIN PASSWORD: %s ***\n"+
+		"*** You must change this password at first sign-in. ***\n\n", password)
 }
 
 // parseConfigRampStart parses cfg.Trust.RampStart (accepted in

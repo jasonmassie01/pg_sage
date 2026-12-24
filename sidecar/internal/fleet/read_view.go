@@ -36,6 +36,7 @@ func (m *DatabaseManager) ReadView(visible map[string]bool) *DatabaseManager {
 			v.instances[name] = inst
 		}
 	}
+	v.partial = m.partial || len(v.instances) < len(m.instances)
 	if _, ok := v.instances[m.primaryName]; ok {
 		v.primaryName = m.primaryName
 	} else {

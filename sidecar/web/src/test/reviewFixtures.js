@@ -77,3 +77,18 @@ export function gradePayload(extra = {}) {
     report: templatedReport(), viewed_at: null, ...extra,
   }
 }
+
+export function reviewResponse(url, grade) {
+  if (url?.endsWith('/checkup')) return {
+    data: { sentence: 'No checks are pending.', areas: [], running: false },
+    loading: false, error: null, refetch: () => {},
+  }
+  if (url !== '/api/v1/databases/orders/review/scorecard') return grade
+  return {
+    data: {
+      scorecard: { database: 'orders', reviews: 0, per_review: [], by_origin: {} },
+      gate: [], thresholds: { min_reviews: 50 },
+    },
+    loading: false, error: null,
+  }
+}

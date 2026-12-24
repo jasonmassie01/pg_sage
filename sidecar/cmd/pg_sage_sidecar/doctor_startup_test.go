@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pg-sage/sidecar/internal/sqlast"
 	"github.com/pg-sage/sidecar/internal/testdb"
 )
 
@@ -37,7 +38,11 @@ func TestLogDoctorCountsUnreachableWarnsOnce(t *testing.T) {
 		t.Fatalf("info %q warn %q, want exactly one warning", info.lines, warn.lines)
 	}
 	line := warn.lines[0]
-	for _, want := range []string{`"app"`, "0 pass", "1 fail", "6 unknown",
+	parser := "1 pass, 0 warn"
+	if !sqlast.Available() {
+		parser = "0 pass, 1 warn"
+	}
+	for _, want := range []string{`"app"`, parser, "1 fail", "7 unknown",
 		"failed: connection", "pg_sage doctor"} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("warning %q lacks %q", line, want)

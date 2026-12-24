@@ -185,8 +185,16 @@ func TestFollowUpDB_UnsentPageGetsNoFollowUp(t *testing.T) {
 	f.slack.set(http.StatusInternalServerError, "down")
 	f.tg.set(http.StatusBadGateway, `{"ok":false}`)
 	inc := fmt.Sprintf("inc-%d", time.Now().UnixNano())
-	f.page(t, inc)
-	for _, p := range f.logOf(t, inc) {
+	err := f.d.Dispatch(context.Background(), IncidentDetectedEvent(IncidentInfo{
+		ID: inc, Database: "orders", Severity: "critical", RootCause: "lock contention"}))
+	if err == nil || !strings.Contains(err.Error(), "2 delivery errors") {
+		t.Fatalf("dispatch to unavailable channels: %v, want both failures", err)
+	}
+	pages := f.logOf(t, inc)
+	if len(pages) != 2 || pages[0].channel == pages[1].channel {
+		t.Fatalf("want separate failures for both channels, got %+v", pages)
+	}
+	for _, p := range pages {
 		if p.status != "error" {
 			t.Fatalf("page row = %+v, want error", p)
 		}

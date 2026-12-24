@@ -30,22 +30,22 @@ func fleetValueReader(mgr *fleet.DatabaseManager, cfg *config.Config) valueReade
 func valueHandler(reader valueReader) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if reader == nil {
-			jsonError(w, "value service unavailable", http.StatusServiceUnavailable)
+			deny(w, "value service unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		filter, err := valueFilterFromRequest(r)
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		report, err := reader.Get(r.Context(), filter)
 		if errors.Is(err, value.ErrUnknownDatabase) {
-			jsonError(w, "database not found", http.StatusNotFound)
+			deny(w, "database not found", http.StatusNotFound)
 			return
 		}
 		if err != nil {
 			slog.Error("read value report", "error", err)
-			jsonError(w, "unable to load value", http.StatusInternalServerError)
+			deny(w, "unable to load value", http.StatusInternalServerError)
 			return
 		}
 		resp := valueResponse{Report: report, Cost: costSection(r.Context(), reader, filter)}

@@ -103,9 +103,8 @@ func TestEnhanceWithLLM_EmptyTruncatedIsError(t *testing.T) {
 	}
 }
 
-// Error propagation, on real PostgreSQL: the truncated briefing is stored
-// with the note, and the dispatched text carries it too.
-func TestGenerateStoresTruncatedBriefingWithNote_LivePG(t *testing.T) {
+// AI-08: even a provider returning a truncated reply is never asked.
+func TestGenerateAvoidsTruncatedModelOutput_LivePG(t *testing.T) {
 	pool, ctx := requireDB(t)
 	id := seedGroundFinding(t, pool, ctx)
 	cut := fmt.Sprintf("Finding #%d needs an index. The table is grow", id)
@@ -113,12 +112,10 @@ func TestGenerateStoresTruncatedBriefingWithNote_LivePG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	if !strings.HasSuffix(out, cutNote) || !strings.Contains(out, "The table is grow") {
-		t.Fatalf("dispatched briefing lacks the note or the text:\n%s", out)
-	}
-	_, text := latestPayload(t, pool, ctx)
-	if !strings.HasSuffix(text, cutNote) || !strings.Contains(text, "The table is grow") {
-		t.Fatalf("stored briefing lacks the note or the text:\n%s", text)
+	p, text := latestPayload(t, pool, ctx)
+	if strings.Contains(out, cutNote) || strings.Contains(out, "The table is grow") ||
+		text != out || !containsID(payloadIDs(p), id) {
+		t.Fatal("partial model output escaped or evidence was lost")
 	}
 	var llmUsed bool
 	var tokens int
@@ -127,7 +124,7 @@ func TestGenerateStoresTruncatedBriefingWithNote_LivePG(t *testing.T) {
 		ORDER BY id DESC LIMIT 1`).Scan(&llmUsed, &tokens); err != nil {
 		t.Fatalf("read briefing row: %v", err)
 	}
-	if !llmUsed || tokens != 77 {
-		t.Fatalf("llm_used=%v token_count=%d, want true and 77", llmUsed, tokens)
+	if llmUsed || tokens != 0 {
+		t.Fatalf("llm_used=%v token_count=%d, want false and zero", llmUsed, tokens)
 	}
 }

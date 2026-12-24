@@ -9,7 +9,8 @@ import { ShadowDecisions } from './trust/ShadowDecisions'
 // taken, runs none of them, and scores each later from what happened. Per
 // class: the decisions, how they scored, how many count as shadow evidence,
 // and the toil minutes the counted correct ones would have saved
-// (potential, never credited; the Value page prices verified outcomes).
+// (potential, never credited; the ledger's Value section prices verified
+// outcomes).
 
 const muted = { color: 'var(--text-secondary)' }
 const strong = { color: 'var(--text-primary)' }
@@ -134,7 +135,8 @@ export function ShadowModePage({ database }) {
         <p className="text-sm" style={muted}>
           What pg_sage would have done below each class&apos;s earned autonomy, and how
           it scored. Nothing here ran. The potential column prices the counted correct
-          decisions with the toil model; only verified outcomes count on the Value page.
+          decisions with the toil model; only verified outcomes count in the Value section
+          of the Outcome ledger.
         </p>
       </div>
       {databases.length === 0

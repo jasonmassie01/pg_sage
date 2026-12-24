@@ -81,6 +81,11 @@ func (engine *Engine) Rollout(ctx context.Context, request Request) (Result, err
 // fail rolls back every changed instance after a rollout error; one whose
 // rollback fails too is left applied_unverified with the rollback error.
 func (engine *Engine) fail(ctx context.Context, run *rolloutRun, err error) (Result, error) {
+	if run.request.Policy.KeepUnmeasured {
+		run.result.Halted = true
+		run.result.HaltReason = "review_required"
+		return run.result, err
+	}
 	engine.rollbackAll(ctx, run, StatusAppliedUnverified)
 	return run.result, err
 }
@@ -108,7 +113,11 @@ func (engine *Engine) step(ctx context.Context, run *rolloutRun, instance Instan
 	outcome, err := engine.applier.Measure(ctx, instance, change)
 	if err != nil {
 		err = fmt.Errorf("measure %s: %w", instance.ID, err)
-		run.result.Instances[instance.ID] = InstanceResult{Status: StatusApplied,
+		status := StatusApplied
+		if run.request.Policy.KeepUnmeasured {
+			status = StatusAppliedUnverified
+		}
+		run.result.Instances[instance.ID] = InstanceResult{Status: status,
 			Detail: err.Error()}
 		return "", err
 	}

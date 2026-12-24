@@ -31,7 +31,7 @@ func configDBGetHandler(
 		idStr := r.PathValue("id")
 		dbID, err := strconv.Atoi(idStr)
 		if err != nil || dbID < 1 {
-			jsonError(w, "invalid database id",
+			deny(w, "invalid database id",
 				http.StatusBadRequest)
 			return
 		}
@@ -44,7 +44,7 @@ func configDBGetHandler(
 		if err != nil {
 			slog.Error("loading database config failed",
 				"database_id", dbID, "error", err)
-			jsonError(w, "failed to load configuration", 500)
+			deny(w, "failed to load configuration", 500)
 			return
 		}
 		merged["execution_mode"] = map[string]any{
@@ -66,6 +66,7 @@ func configDBGetHandler(
 			"desired_generation": generation,
 			"active_generation":  generation,
 			"restart_supported":  restartSupported(),
+			"restart_drain":      restartDrain.Status(),
 		})
 	}
 }
@@ -84,7 +85,7 @@ func loadDatabasePolicy(
 	).Scan(&execMode, &trustLevel)
 	if qErr != nil {
 		if errors.Is(qErr, pgx.ErrNoRows) {
-			jsonError(w, "database not found",
+			deny(w, "database not found",
 				http.StatusNotFound)
 			return "", "", false
 		}
@@ -142,14 +143,14 @@ func authorizeDBConfigPut(
 	idStr := r.PathValue("id")
 	dbID, err := strconv.Atoi(idStr)
 	if err != nil || dbID < 1 {
-		jsonError(w, "invalid database id",
+		deny(w, "invalid database id",
 			http.StatusBadRequest)
 		return 0, false
 	}
 	// Validate database exists.
 	if mgr != nil {
 		if mgr.GetInstanceByDatabaseID(dbID) == nil {
-			jsonError(w,
+			deny(w,
 				fmt.Sprintf("database %d not found", dbID),
 				http.StatusNotFound)
 			return 0, false
@@ -167,14 +168,14 @@ func decodeDBConfigPut(
 	var body map[string]any
 	if jsonErr := json.NewDecoder(
 		r.Body).Decode(&body); jsonErr != nil {
-		jsonError(w, "invalid JSON", http.StatusBadRequest)
+		deny(w, "invalid JSON", http.StatusBadRequest)
 		return put, false
 	}
 	// Handle execution_mode separately — it lives in
 	// sage.databases, not sage.config.
 	expected, ok := configExpectedGeneration(body)
 	if !ok {
-		jsonError(w, "expected_generation is required",
+		deny(w, "expected_generation is required",
 			http.StatusPreconditionRequired)
 		return put, false
 	}
@@ -183,7 +184,7 @@ func decodeDBConfigPut(
 	if raw, ok := body["execution_mode"]; ok {
 		mode := fmt.Sprintf("%v", raw)
 		if !validExecModes[mode] {
-			jsonError(w, fmt.Sprintf("%v: got %q",
+			deny(w, fmt.Sprintf("%v: got %q",
 				errInvalidExecMode, mode), http.StatusBadRequest)
 			return put, false
 		}
@@ -200,14 +201,17 @@ func decodeDBConfigPut(
 func perDatabaseConfigWrites(
 	w http.ResponseWriter, body map[string]any, cfg *config.Config,
 ) ([]store.ConfigOverrideWrite, bool) {
+	if retiredSetting(w, body) {
+		return nil, false
+	}
 	writes, validationErrs := validatedConfigWrites(body, configTargetPolicy(cfg))
 	if len(validationErrs) > 0 {
-		jsonError(w, validationErrs[0], http.StatusBadRequest)
+		deny(w, validationErrs[0], http.StatusBadRequest)
 		return nil, false
 	}
 	for _, write := range writes {
 		if !perDatabaseKeys[write.Key] {
-			jsonError(w, fmt.Sprintf(
+			deny(w, fmt.Sprintf(
 				"per-database override %q is not supported; only trust.level, "+
 					"analyzer.disabled_rules and execution_mode are active",
 				write.Key), http.StatusBadRequest)
@@ -263,12 +267,12 @@ func applyDBConfigPut(
 func writeDBConfigPutError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, store.ErrConfigGenerationConflict):
-		jsonError(w, err.Error(), http.StatusConflict)
+		deny(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, store.ErrConfigDatabaseNotFound):
-		jsonError(w, "database not found", http.StatusNotFound)
+		deny(w, "database not found", http.StatusNotFound)
 	case errors.Is(err, store.ErrDiscoveredTrust):
 		// market-06: adopt the discovered member first.
-		jsonError(w, err.Error(), http.StatusConflict)
+		deny(w, err.Error(), http.StatusConflict)
 	default:
 		internalError(w, r, "persist database config revision", err)
 	}
@@ -310,7 +314,7 @@ func configDBDeleteHandler(
 			r.Context(), key, dbID, userID, expected,
 		)
 		if errors.Is(err, store.ErrConfigGenerationConflict) {
-			jsonError(w, err.Error(), http.StatusConflict)
+			deny(w, err.Error(), http.StatusConflict)
 			return
 		}
 		if err != nil {
@@ -332,24 +336,24 @@ func decodeDBConfigDelete(
 ) (int, string, uint64, bool) {
 	dbID, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || dbID < 1 {
-		jsonError(w, "invalid database id",
+		deny(w, "invalid database id",
 			http.StatusBadRequest)
 		return 0, "", 0, false
 	}
 	key := r.PathValue("key")
 	if key == "" || key == "execution_mode" {
-		jsonError(w, "invalid config key",
+		deny(w, "invalid config key",
 			http.StatusBadRequest)
 		return 0, "", 0, false
 	}
 	if key == "trust.level" {
-		jsonError(w,
+		deny(w,
 			"database trust is a durable policy and cannot be reset to global inheritance",
 			http.StatusBadRequest)
 		return 0, "", 0, false
 	}
 	if _, ok := store.AllowedConfigKeysSnapshot()[key]; !ok {
-		jsonError(w, "invalid config key",
+		deny(w, "invalid config key",
 			http.StatusBadRequest)
 		return 0, "", 0, false
 	}
@@ -357,7 +361,7 @@ func decodeDBConfigDelete(
 		r.URL.Query().Get("expected_generation"), 10, 64,
 	)
 	if parseErr != nil || expected == 0 {
-		jsonError(w, "expected_generation is required",
+		deny(w, "expected_generation is required",
 			http.StatusPreconditionRequired)
 		return 0, "", 0, false
 	}
@@ -377,7 +381,7 @@ func configAuditHandler(
 		entries, err := cs.GetAuditLog(r.Context(), limit)
 		if err != nil {
 			slog.Error("loading audit log failed", "error", err)
-			jsonError(w, "failed to load audit log", 500)
+			deny(w, "failed to load audit log", 500)
 			return
 		}
 

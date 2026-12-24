@@ -132,10 +132,20 @@ func (e *Executor) actionRollbackConfig(actionID int64, sql string) RollbackMoni
 	return cfg
 }
 
-// operatorRollbackRefusal is the error of a person's revert the gate
-// refused.
+// RollbackRefusal identifies a standing policy decision before a claim.
+type RollbackRefusal struct{ decision ActionPolicyDecision }
+
+func (r *RollbackRefusal) Error() string {
+	return fmt.Sprintf("policy refused rollback: %s", humanPolicyReason(r.decision))
+}
+
+// OperatorMessage omits raw diagnostic details from the response.
+func (r *RollbackRefusal) OperatorMessage() string {
+	return "policy refused rollback: " + humanReason(r.decision.BlockedReason)
+}
+
 func operatorRollbackRefusal(decision ActionPolicyDecision) error {
-	return fmt.Errorf("policy refused rollback: %s", humanPolicyReason(decision))
+	return &RollbackRefusal{decision: decision}
 }
 
 // rollbackLockTimeoutMS bounds a revert's lock wait: the policy's lock

@@ -389,43 +389,30 @@ func pending(inc Incident, typ string) pendingEvent {
 	return pendingEvent{event: ev, incident: inc}
 }
 
-func TestDecorateEvents_AddsLabeledNarrative(t *testing.T) {
+func TestNarrationBatch_CitesEvidenceAndSkipsResolutions(t *testing.T) {
 	s := newNarrServer(t, twoTurn(groundedFinal))
 	eng := narrEngine(s.srv.URL, true)
 	inc := lockIncident(t)
-	out := eng.decorateEvents(context.Background(), []pendingEvent{
+	out := eng.narrationBatch(context.Background(), []pendingEvent{
 		pending(inc, "incident_detected"), pending(inc, "incident_resolved"),
 	})
-	if len(out) != 2 {
-		t.Fatalf("events = %d, want 2", len(out))
-	}
-	det := out[0]
-	if det.Data["narrative_source"] != NarrationLLM ||
-		!strings.Contains(det.Data["narrative"].(string), "4242") {
-		t.Fatalf("detected data = %v", det.Data)
-	}
-	if !strings.Contains(det.Body, "Summary (LLM, cites E2)") {
-		t.Fatalf("detected body lacks the labeled narrative: %q", det.Body)
-	}
-	if _, ok := out[1].Data["narrative"]; ok {
-		t.Fatal("resolved events must not be narrated")
+	if len(out) != 2 || out[0].Source != NarrationLLM || !strings.Contains(out[0].Text, "4242") ||
+		len(out[0].Citations) != 1 || out[0].Citations[0] != "E2" || out[1].Text != "" {
+		t.Fatalf("unexpected narrations: %+v", out)
 	}
 }
 
-func TestDecorateEvents_DeterministicWhenDisabled(t *testing.T) {
-	eng := testEngine()
+func TestFirstPageAlwaysDeterministic(t *testing.T) {
 	inc := lockIncident(t)
-	out := eng.decorateEvents(context.Background(),
-		[]pendingEvent{pending(inc, "incident_detected")})
-	if out[0].Data["narrative_source"] != NarrationDeterministic ||
-		!strings.Contains(out[0].Body, "Summary (deterministic)") {
-		t.Fatalf("event = %+v", out[0])
+	page := pending(inc, "incident_detected").page()
+	if page.Data["narrative_source"] != NarrationDeterministic ||
+		!strings.Contains(page.Body, "Summary (deterministic)") ||
+		!strings.Contains(page.Body, "4242") {
+		t.Fatalf("event = %+v", page)
 	}
 }
 
-// At most narrationBatchLimit LLM narrations run per persistence cycle;
-// the rest fall back so a burst of incidents cannot stall the cycle.
-func TestDecorateEvents_BatchLimit(t *testing.T) {
+func TestNarrationBatch_Limit(t *testing.T) {
 	s := newNarrServer(t, func(_ int, w http.ResponseWriter) {
 		writeCompletion(w, groundedFinal, nil)
 	})
@@ -437,10 +424,10 @@ func TestDecorateEvents_BatchLimit(t *testing.T) {
 		c.ID = inc.ID + string(rune('a'+i))
 		batch = append(batch, pending(c, "incident_detected"))
 	}
-	out := eng.decorateEvents(context.Background(), batch)
+	out := eng.narrationBatch(context.Background(), batch)
 	llmCount := 0
-	for _, ev := range out {
-		if ev.Data["narrative_source"] == NarrationLLM {
+	for _, n := range out {
+		if n.Source == NarrationLLM {
 			llmCount++
 		}
 	}
@@ -448,9 +435,7 @@ func TestDecorateEvents_BatchLimit(t *testing.T) {
 		t.Fatalf("llm narrations = %d, calls = %d, want %d", llmCount,
 			s.calls.Load(), narrationBatchLimit)
 	}
-	last := out[len(out)-1]
-	if last.Data["narrative_fallback_reason"] == nil ||
-		!strings.Contains(last.Data["narrative_fallback_reason"].(string), "limit") {
-		t.Fatalf("over-limit event = %v", last.Data)
+	if last := out[len(out)-1]; !strings.Contains(last.FallbackReason, "limit") {
+		t.Fatalf("over-limit narration = %+v", last)
 	}
 }

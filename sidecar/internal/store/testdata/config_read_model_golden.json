@@ -120,6 +120,14 @@
       "source": "file/default",
       "value": 0.75
     },
+    "api.public_url": {
+      "source": "file/default",
+      "value": ""
+    },
+    "briefing.schedule": {
+      "source": "file/default",
+      "value": "0 9 * * 1"
+    },
     "clone.dle_endpoint": {
       "source": "file/default",
       "value": ""
@@ -187,6 +195,10 @@
     "llm.context_budget_tokens": {
       "source": "file/default",
       "value": 8192
+    },
+    "llm.daily_tokens": {
+      "source": "file/default",
+      "value": 500000
     },
     "llm.enabled": {
       "source": "file/default",
@@ -282,7 +294,7 @@
     },
     "migration.activity_polling": {
       "source": "file/default",
-      "value": false
+      "value": true
     },
     "migration.ddl_row_threshold": {
       "source": "file/default",
@@ -290,11 +302,11 @@
     },
     "migration.enabled": {
       "source": "file/default",
-      "value": false
+      "value": true
     },
     "migration.log_detection": {
       "source": "file/default",
-      "value": false
+      "value": true
     },
     "migration.mode": {
       "source": "file/default",
@@ -410,7 +422,7 @@
     },
     "schema_lint.enabled": {
       "source": "file/default",
-      "value": false
+      "value": true
     },
     "schema_lint.min_table_rows": {
       "source": "file/default",
@@ -455,10 +467,6 @@
     "trust.tier3_safe": {
       "source": "file/default",
       "value": true
-    },
-    "value.toil_model_version": {
-      "source": "file/default",
-      "value": 1
     },
     "verify.min_gain_pct": {
       "source": "file/default",
@@ -606,6 +614,14 @@
       "source": "file/default",
       "value": 0.75
     },
+    "api.public_url": {
+      "source": "file/default",
+      "value": ""
+    },
+    "briefing.schedule": {
+      "source": "file/default",
+      "value": "0 9 * * 1"
+    },
     "clone.dle_endpoint": {
       "source": "file/default",
       "value": ""
@@ -673,6 +689,10 @@
     "llm.context_budget_tokens": {
       "source": "file/default",
       "value": 8192
+    },
+    "llm.daily_tokens": {
+      "source": "file/default",
+      "value": 500000
     },
     "llm.enabled": {
       "source": "file/default",
@@ -768,7 +788,7 @@
     },
     "migration.activity_polling": {
       "source": "file/default",
-      "value": false
+      "value": true
     },
     "migration.ddl_row_threshold": {
       "source": "file/default",
@@ -776,11 +796,11 @@
     },
     "migration.enabled": {
       "source": "file/default",
-      "value": false
+      "value": true
     },
     "migration.log_detection": {
       "source": "file/default",
-      "value": false
+      "value": true
     },
     "migration.mode": {
       "source": "file/default",
@@ -896,7 +916,7 @@
     },
     "schema_lint.enabled": {
       "source": "file/default",
-      "value": false
+      "value": true
     },
     "schema_lint.min_table_rows": {
       "source": "file/default",
@@ -941,10 +961,6 @@
     "trust.tier3_safe": {
       "source": "file/default",
       "value": true
-    },
-    "value.toil_model_version": {
-      "source": "file/default",
-      "value": 1
     },
     "verify.min_gain_pct": {
       "source": "file/default",

@@ -142,6 +142,9 @@ func (a *ActionService) Propose(ctx context.Context, invID sre.UUID,
 		return Proposal{}, err
 	}
 	out, _, err := a.ps.insert(ctx, p, actor, proposedEvent(p))
+	if err == nil {
+		a.svc.Coordinator().WakeActions()
+	}
 	return out, a.observe(err)
 }
 

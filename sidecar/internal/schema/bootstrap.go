@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -45,6 +46,10 @@ var expectedTables = []struct {
 	{"explain_cache", ddlExplainCache},
 	{"briefings", ddlBriefings},
 	{"config", ddlConfig},
+	{"permission", ddlPermission},
+	{"control_identity", ddlControlIdentity},
+	{"retired_key", ddlRetiredKey},
+	{"change_answer", ddlChangeAnswer},
 	{"alert_log", ddlAlertLog},
 	{"query_hints", ddlQueryHints},
 	{"users", ddlUsers},
@@ -92,6 +97,10 @@ func Bootstrap(ctx context.Context, pool *pgxpool.Pool) error {
 				return fmt.Errorf("checking sage schema: %w", err)
 			}
 
+			floor, err := readFloor(ctx, conn)
+			if err != nil {
+				return fmt.Errorf("check schema compatibility: %w", err)
+			}
 			if !exists {
 				if err := createFullSchema(ctx, conn); err != nil {
 					return err
@@ -121,7 +130,10 @@ func Bootstrap(ctx context.Context, pool *pgxpool.Pool) error {
 			if err := migrateLateSteps(ctx, conn); err != nil {
 				return err
 			}
-			return ledgerFrom(ctx).seal(ctx, conn)
+			if err := ledgerFrom(ctx).seal(ctx, conn); err != nil {
+				return err
+			}
+			return recordFloor(ctx, conn, floor)
 		},
 	)
 }
@@ -287,20 +299,26 @@ func ensureTablesExist(ctx context.Context, db bootstrapDB) error {
 	qctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
+	// Under the bootstrap advisory lock, check the whole base set in one
+	// snapshot. A failed catalog read provides no evidence of a missing table.
+	names := make([]string, len(expectedTables))
+	for i, tbl := range expectedTables {
+		names[i] = tbl.name
+	}
+	var present []string
+	err := db.QueryRow(qctx, `SELECT ARRAY(
+		SELECT table_name::text FROM information_schema.tables
+		WHERE table_schema = 'sage' AND table_name::text = ANY($1::text[])
+	)`, names).Scan(&present)
+	if err != nil {
+		return fmt.Errorf("checking sage tables: %w", err)
+	}
 	for _, tbl := range expectedTables {
-		var one int
-		err := db.QueryRow(
-			qctx,
-			"SELECT 1 FROM information_schema.tables "+
-				"WHERE table_schema = 'sage' AND table_name = $1",
-			tbl.name,
-		).Scan(&one)
-		if err != nil {
-			// Table missing — create it.
-			_, execErr := db.Exec(qctx, tbl.ddl)
-			if execErr != nil {
-				return fmt.Errorf("creating table sage.%s: %w", tbl.name, execErr)
-			}
+		if slices.Contains(present, tbl.name) {
+			continue
+		}
+		if _, err := db.Exec(qctx, tbl.ddl); err != nil {
+			return fmt.Errorf("creating table sage.%s: %w", tbl.name, err)
 		}
 	}
 

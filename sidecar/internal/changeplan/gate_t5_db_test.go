@@ -2,10 +2,12 @@ package changeplan
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/pg-sage/sidecar/internal/notify"
 	"github.com/pg-sage/sidecar/internal/verify"
 )
 
@@ -136,7 +138,7 @@ func (g *gateRun) checkGateEnd(id int64) {
 	g.t.Helper()
 	p := mustGet(g.t, g.store, id)
 	got := states(p)
-	if p.Status != StatusHalted || got[0] != StateKept || got[1] != StateKept ||
+	if p.Status != StatusHalted || len(got) != 3 || got[0] != StateKept || got[1] != StateKept ||
 		got[2] != StateReverted {
 		g.t.Fatalf("CHECK-20: plan %s with steps %v, want halted, kept kept reverted",
 			p.Status, got)
@@ -146,14 +148,41 @@ func (g *gateRun) checkGateEnd(id int64) {
 		WHERE indexrelid = to_regclass('public.gate_t3_payload'))`).Scan(&present); err != nil {
 		g.t.Fatalf("read pg_index: %v", err)
 	}
-	sent := g.notes.sent()
-	if present || len(sent) != 1 || !strings.Contains(sent[0].Subject, "halted") {
-		g.t.Fatalf("CHECK-20: step 3's index present %v, notifications %+v: want gone and "+
-			"one halt", present, sent)
+	if present {
+		g.t.Fatal("CHECK-20: step 3's index still present after reversal")
 	}
+	g.checkRecoveryNotice(id, p.Steps[2])
 	if rep := verifyPlanEvents(g.t, g.pool); !rep.OK() {
 		g.t.Fatalf("CHECK-20: plan_events does not verify: %+v", rep)
 	}
 	g.t.Logf("CHECK-20: steps 1 and 2 kept, 3 reverted_by_verifier, index gone, plan " +
 		"halted, one notification, plan_events verifies")
+}
+
+func (g *gateRun) checkRecoveryNotice(plan int64, s Step) {
+	g.t.Helper()
+	sent := g.notes.sent()
+	if len(sent) != 1 || s.Ordinal != 3 || s.Runtime.ActionLogID == nil {
+		g.t.Fatalf("CHECK-20: want one notice tied to step 3, got %d for %+v", len(sent), s.Runtime)
+	}
+	id := *s.Runtime.ActionLogID
+	var outcome string
+	err := g.pool.QueryRow(g.ctx, `SELECT outcome FROM sage.action_log WHERE id=$1`, id).Scan(&outcome)
+	if err != nil || outcome != "rolled_back" {
+		g.t.Fatalf("CHECK-20: action %d reversal outcome %q: %v", id, outcome, err)
+	}
+	evt := sent[0]
+	heading := fmt.Sprintf("Rollback confirmed on gate (plan %d)", plan)
+	halt := fmt.Sprintf("Plan %d halted at step 3 (action #%d).", plan, id)
+	key := fmt.Sprintf("plan_recovery:gate:%d:%d:reverted", plan, s.ID)
+	_, failed := evt.Data[notify.DataRollbackFailed]
+	const guidance = "Check the affected workload against its baseline before resuming."
+	if evt.Subject != heading || !strings.Contains(evt.Body, halt) ||
+		!strings.Contains(evt.Body, guidance) ||
+		evt.DedupKey != key || evt.Type != "approval_needed" || evt.Severity != "warning" ||
+		evt.Data["database"] != "gate" || evt.Data["plan_id"] != plan || evt.Data["step"] != 3 ||
+		evt.Data["action_id"] != fmt.Sprint(id) || evt.Data["verdict"] != "regressed" ||
+		evt.Data[notify.DataPlanRecovery] != "reverted" || failed {
+		g.t.Fatalf("CHECK-20: want %q with %q and recovery metadata, got %+v", heading, halt, evt)
+	}
 }

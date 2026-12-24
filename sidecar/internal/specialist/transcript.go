@@ -14,7 +14,7 @@ import (
 // not_found when the investigator never ran on the investigation.
 func (s *Service) Transcript(ctx context.Context, id Identity, database,
 	invID string) (TranscriptResponse, error) {
-	b, err := s.admit(id, ScopeRead, database, false)
+	b, err := s.admit(ctx, id, ScopeRead, database, false)
 	if err != nil {
 		return TranscriptResponse{}, err
 	}

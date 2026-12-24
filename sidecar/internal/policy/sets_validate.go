@@ -95,6 +95,9 @@ func validateSelector(s Selector) error {
 }
 
 func validateRequirements(req SetRequirements, dimensions []string) error {
+	if err := validateAreas(req.Areas); err != nil {
+		return err
+	}
 	for _, g := range req.Grades {
 		if !slices.Contains(dimensions, g.Dimension) {
 			return invalidSet("grade requirement on unknown dimension %q (known: %s)",

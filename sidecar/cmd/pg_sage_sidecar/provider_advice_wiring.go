@@ -50,6 +50,9 @@ func providerAdviceSources(c *config.Config, t adviceTarget, deps cloudDeps,
 		src, err := provideradvice.NewCloudSQLSource(name, t.pool)
 		return adviceSource(src, err)
 	case prov.Azure:
+		if prov.IsHorizonDBHost(t.host) {
+			return nil, ""
+		}
 		src, err := azureAdviceSource(c, t, deps)
 		return adviceSource(src, err)
 	case prov.Neon:

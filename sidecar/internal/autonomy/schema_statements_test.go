@@ -41,27 +41,23 @@ func TestQualifiedNamesFindsUnquotedAndQuotedReferences(t *testing.T) {
 	}
 }
 
-func TestIndexStatementsKeepsCallOrderAndCaps(t *testing.T) {
+func TestIndexStatementsTracksOnlySchemaActivity(t *testing.T) {
 	rows := make([]statementRow, 0, 30)
 	for i := 0; i < 30; i++ {
-		rows = append(rows, statementRow{QueryID: int64(100 + i),
+		rows = append(rows, statementRow{
 			Query: fmt.Sprintf("SELECT * FROM public.orders WHERE id = %d", i)})
 	}
-	rows = append(rows, statementRow{QueryID: 7,
+	rows = append(rows, statementRow{
 		Query: "SELECT * FROM public.orders o, public.orders p"})
 	index := indexStatements(rows)
-	ids := index.queryIDs("public.orders")
-	if len(ids) != maxQueryIDsPerTarget || ids[0] != 100 || ids[19] != 119 {
-		t.Fatalf("query ids = %v, want the first %d by call order", ids, maxQueryIDsPerTarget)
-	}
-	if index.queryIDs("PUBLIC.ORDERS") == nil {
-		t.Fatal("target lookup is case-sensitive; references are matched case-insensitively")
+	if len(index.targets) != 1 || !index.targets["public.orders"] {
+		t.Fatalf("repeated references: %+v", index.targets)
 	}
 	if !index.mentionsSchema("public") || index.mentionsSchema("tenant_000001") {
 		t.Fatal("schema mentions are wrong")
 	}
-	if got := indexStatements(nil).queryIDs("public.orders"); got != nil {
-		t.Fatalf("empty index query ids = %v", got)
+	if got := indexStatements(nil).targets; len(got) != 0 {
+		t.Fatalf("empty reference set = %v", got)
 	}
 }
 
@@ -97,7 +93,7 @@ func TestLoadStatementIndexToleratesMissingExtension(t *testing.T) {
 		if err != nil {
 			t.Fatalf("loadStatementIndex with extension: %v", err)
 		}
-		if len(index.queryIDs("public.stmt_probe")) == 0 || !index.mentionsSchema("public") {
+		if !index.targets["public.stmt_probe"] || !index.mentionsSchema("public") {
 			return []string{fmt.Sprintf("statement index misses public.stmt_probe: %d targets",
 				len(index.targets))}
 		}

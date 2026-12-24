@@ -129,9 +129,8 @@ func checklist(b Brief) []ChecklistStep {
 		{Step: "slot_plan", Title: "Plan each logical slot and subscription",
 			Owner: "operator", Detail: sectionDetail(b.SlotPlan.Section, slotNames(b),
 				"no logical slots or subscriptions")},
-		{Step: "rehearsal", Title: "Rehearse on a clone", Owner: "operator",
-			Detail: "upgrade a clone, ANALYZE it and compare the top queries' plans " +
-				"before and after (drill-02b)"},
+		{Step: "rehearsal", Title: "Try the upgrade on a copy first", Owner: "operator",
+			Detail: "Upgrade the copy, refresh its statistics, and compare your ten most used queries."},
 		{Step: "cutover", Title: "Cut over", Owner: "operator",
 			Detail: fmt.Sprintf("the upgrade itself stays with the operator: run %s to "+
 				"PostgreSQL %d in a window; pg_sage does not run it", b.Method,

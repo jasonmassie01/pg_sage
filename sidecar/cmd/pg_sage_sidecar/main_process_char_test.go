@@ -30,11 +30,23 @@ var mainChildDSNEnvs = []string{
 	"PIPELINE_PG_URL", "HINT_TEST_DSN",
 }
 
+// The test runner installs a disabled fixture URL even with no live fixture.
+// The next exec would mistake that nonempty sentinel for a configured server.
+func clearMainChildDSNs() error {
+	for _, name := range mainChildDSNEnvs {
+		if err := os.Unsetenv(name); err != nil {
+			return fmt.Errorf("clear fixture variable %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
 // runMainChild runs main() as the sidecar when a characterization test
 // re-executes the test binary with mainChildEnv set (see TestMain).
 func runMainChild(args string) int {
-	for _, name := range mainChildDSNEnvs[1:] {
-		_ = os.Unsetenv(name)
+	if err := clearMainChildDSNs(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
 	}
 	os.Args = append([]string{"pg_sage"}, strings.Split(args, "\x1f")...)
 	main()
@@ -60,9 +72,10 @@ func (b *syncBuffer) String() string {
 }
 
 type mainChild struct {
-	cmd  *osexec.Cmd
-	out  *syncBuffer
-	done chan error
+	cmd     *osexec.Cmd
+	out     *syncBuffer
+	done    chan struct{}
+	waitErr error
 }
 
 func startMainChild(t *testing.T, env []string, args ...string) *mainChild {
@@ -75,11 +88,19 @@ func startMainChild(t *testing.T, env []string, args ...string) *mainChild {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start sidecar child: %v", err)
 	}
-	child := &mainChild{cmd: cmd, out: out, done: make(chan error, 1)}
-	go func() { child.done <- cmd.Wait() }()
+	child := &mainChild{cmd: cmd, out: out, done: make(chan struct{})}
+	go func() {
+		child.waitErr = cmd.Wait()
+		close(child.done)
+	}()
 	t.Cleanup(func() {
-		if cmd.ProcessState == nil {
-			_ = cmd.Process.Kill()
+		select {
+		case <-child.done:
+			return
+		default:
+			if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+				t.Errorf("stopping sidecar child: %v", err)
+			}
 			<-child.done
 		}
 	})
@@ -111,9 +132,19 @@ func isMainChildDSNEnv(name string) bool {
 func (c *mainChild) wait(t *testing.T, timeout time.Duration) int {
 	t.Helper()
 	select {
-	case err := <-c.done:
+	case <-c.done:
+		err := c.waitErr
 		var exitErr *osexec.ExitError
 		if errors.As(err, &exitErr) {
+			if exitErr.ExitCode() == 66 {
+				// Child output can include first-run credentials. Only report Go
+				// source locations from a detector stack, never the surrounding log.
+				trace := regexp.MustCompile(
+					`(?m)^[\t ]+.+/sidecar/([a-zA-Z0-9_./-]+\.go:\d+) \+0x[0-9a-f]+`)
+				for _, loc := range trace.FindAllStringSubmatch(c.out.String(), 30) {
+					t.Logf("child race location %s", loc[1])
+				}
+			}
 			return exitErr.ExitCode()
 		}
 		if err != nil {

@@ -7,6 +7,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/collector"
 	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/sanitize"
+	"github.com/pg-sage/sidecar/internal/words"
 )
 
 // slotDropApproval is why the drop of a slot is never run unattended.
@@ -156,7 +157,7 @@ func inactiveSlotFinding(
 		ObjectType:       "replication_slot",
 		ObjectIdentifier: "slot:" + s.SlotName,
 		Title: fmt.Sprintf("Inactive replication slot %s (retaining %s)",
-			s.SlotName, humanBytes(s.RetainedBytes)),
+			s.SlotName, words.SizeLabel(s.RetainedBytes)),
 		Detail:         detail,
 		Recommendation: inactiveSlotAdvice(s.WALStatus),
 		// Advisory only: dropping a slot cannot be undone and forces its
@@ -220,7 +221,7 @@ func slowSlotFinding(s collector.SlotInfo, slowBytes int64) Finding {
 		ObjectIdentifier: "slot:" + s.SlotName,
 		Title: fmt.Sprintf(
 			"Active slot %s retaining %s -- slow consumer",
-			s.SlotName, humanBytes(s.RetainedBytes),
+			s.SlotName, words.SizeLabel(s.RetainedBytes),
 		),
 		Detail: map[string]any{
 			"slot_name":      s.SlotName,

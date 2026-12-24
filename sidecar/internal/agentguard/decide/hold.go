@@ -28,13 +28,20 @@ const releaseTimeout = 5 * time.Second
 // agent_retired for a retired or unknown one).
 func HoldActive(ctx context.Context, control *pgxpool.Pool, principalID string) (
 	func(), error) {
+	return HoldWatched(ctx, control, principalID, "", nil)
+}
+
+// HoldWatched uses the same read-committed transaction for the row hold and
+// stop observation. This never consumes another session from the control pool.
+func HoldWatched(ctx context.Context, control *pgxpool.Pool, principalID, database string,
+	stop func()) (func(), error) {
 	if principalID == "" {
 		return nil, fmt.Errorf("%w: a hold needs a principal id", agentguard.ErrInvalid)
 	}
 	if control == nil {
 		return nil, agentguard.ErrUnavailable
 	}
-	tx, err := control.Begin(ctx)
+	tx, err := control.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return nil, fmt.Errorf("agentguard: holding principal %s: %w", principalID, err)
 	}
@@ -44,7 +51,19 @@ func HoldActive(ctx context.Context, control *pgxpool.Pool, principalID string) 
 SELECT status FROM sage.guard_principals WHERE id = $1 FOR SHARE`, principalID).
 		Scan(&status)
 	if err == nil && status == string(agentguard.StatusActive) {
-		return release, nil
+		if stop == nil {
+			return release, nil
+		}
+		blocked, err := stopRequested(ctx, tx, principalID, database)
+		if err != nil || blocked {
+			release()
+			if err != nil {
+				return nil, err
+			}
+			return nil, &agentguard.DeniedError{Reason: agentguard.ReasonFrozen,
+				Detail: "An agent stop is in progress."}
+		}
+		return watchStop(ctx, tx, principalID, database, stop, release), nil
 	}
 	release()
 	switch {
@@ -70,4 +89,54 @@ func releaser(tx pgx.Tx) func() {
 			_ = tx.Rollback(ctx) // read-only lock holder: nothing to keep
 		})
 	}
+}
+
+func stopRequested(ctx context.Context, tx pgx.Tx, id, database string) (bool, error) {
+	var blocked bool
+	err := tx.QueryRow(ctx, `/* pg_sage guard_hold */
+		SELECT EXISTS (SELECT FROM sage.guard_kills WHERE finished_at IS NULL AND
+		    (scope='all' OR (scope='principal' AND target=$1)
+		    OR (scope='database' AND target=$2)))
+		OR EXISTS (SELECT FROM sage.guard_freezes WHERE cleared_at IS NULL AND
+		    (scope='fleet' OR (scope='principal' AND target=$1)
+		    OR (scope='database' AND target=$2)))`, id, database).Scan(&blocked)
+	if err != nil {
+		return false, fmt.Errorf("check agent stop before continuing: %w", err)
+	}
+	return blocked, nil
+}
+
+func watchStop(ctx context.Context, tx pgx.Tx, id, database string, stop, release func()) func() {
+	done := make(chan struct{})
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		stopping := false
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				stop()
+				return
+			case <-ticker.C:
+				if !stopping {
+					check, cancel := context.WithTimeout(ctx, time.Second)
+					blocked, err := stopRequested(check, tx, id, database)
+					cancel()
+					stopping = blocked || err != nil
+				}
+				if stopping {
+					stop()
+				}
+			}
+		}
+	}()
+	return sync.OnceFunc(func() {
+		close(done)
+		<-ended
+		release()
+	})
 }

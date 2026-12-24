@@ -72,16 +72,12 @@ func (e *Executor) pinDropRollback(ctx context.Context, sql, rollbackSQL string)
 	return def + ";", nil
 }
 
-// manualRollbackSQL checks an operator action's rollback and returns the
-// one to record: derived for extended statistics, re-rendered under the
-// pinned path for an index drop.
-func (e *Executor) manualRollbackSQL(ctx context.Context, sql, rollbackSQL string) (string, error) {
+// Validate the inverse before admission. A drop's live definition is
+// captured under the target lease and the final decision's preflight bound.
+func manualRollbackSQL(sql, rollbackSQL string) (string, error) {
 	if err := checkIndexRollback(sql, rollbackSQL); err != nil {
 		return "", err
 	}
-	rollbackSQL, err := statisticsRollback(sql, rollbackSQL)
-	if err != nil {
-		return "", err
-	}
-	return e.pinDropRollback(ctx, sql, rollbackSQL)
+	rollbackSQL = boundIndexInverse(sql, rollbackSQL)
+	return statisticsRollback(sql, rollbackSQL)
 }

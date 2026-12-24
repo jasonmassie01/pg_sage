@@ -118,7 +118,7 @@ describe('ApprovalCard', () => {
     expect(screen.getByTestId('approval-rollback')).toHaveTextContent('Nothing to undo')
   })
 
-  it('shows the class trust as one line with a link to the Trust page', () => {
+  it('links the class trust line to the exact database in Autonomy', () => {
     const line = 'Trust: tuning/index_create at L1 (cap L3); evidence 1 improved, ' +
       '0 neutral, 0 regressed, 0 rolled back, 0 rejected; next L2: 2 more successes'
     render(<ApprovalCard card={card({ trust: { family: 'tuning', class: 'index_create',
@@ -126,8 +126,17 @@ describe('ApprovalCard', () => {
       evidence: { improved: 1, neutral: 0, regressed: 0, rolled_back: 0, rejected: 0 } } })} />)
     const trust = screen.getByTestId('approval-trust')
     expect(trust).toHaveTextContent(line)
-    expect(within(trust).getByRole('link')).toHaveAttribute('href', '#/trust')
+    expect(within(trust).getByRole('link', { name: 'Autonomy for orders' }))
+      .toHaveAttribute('href', '#/autonomy?database=orders')
   })
+
+  it.each([undefined, '', 'all', '..', 'orders?database=billing'])(
+    'does not widen an invalid approval scope in Autonomy %#', database => {
+      render(<ApprovalCard card={card({ database, trust: { line: 'Limited evidence' } })} />)
+      const info = screen.getByTestId('approval-trust')
+      expect(info).toHaveTextContent('Limited evidence')
+      expect(within(info).queryByRole('link')).toBeNull()
+    })
 
   it('shows unavailable trust and nothing without a ledger', () => {
     const { unmount } = render(<ApprovalCard card={card({ trust: {
@@ -164,13 +173,14 @@ describe('ApprovalCard', () => {
     expect(toast.success).not.toHaveBeenCalled()
   })
 
-  it('refuses a stale card and asks to reload', async () => {
-    mockFetch(409, { error: 'changed', code: 'content_changed' })
+  it('shows the reason the server refused a stale card', async () => {
+    const error = 'The other index disappeared. This copy stays.'
+    mockFetch(409, { error, code: 'content_changed' })
     const onDecided = vi.fn()
     render(<ApprovalCard card={card()} onDecided={onDecided} />)
     fireEvent.click(screen.getByTestId('approval-approve'))
     await waitFor(() => expect(toast.error).toHaveBeenCalled())
-    expect(toast.error.mock.calls[0][0]).toContain('changed after this card was shown')
+    expect(toast.error.mock.calls[0][0]).toBe(error)
     expect(onDecided).toHaveBeenCalled()
   })
 

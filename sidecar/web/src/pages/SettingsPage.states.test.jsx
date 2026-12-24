@@ -196,11 +196,15 @@ describe('Settings mode and tab transitions', () => {
     expect(screen.getByTestId('settings-mode-toggle')).toHaveTextContent('Show Advanced')
   })
 
-  it('drops unsaved edits when the tab changes', () => {
+  it('retains unsaved edits across tabs until explicitly discarded', () => {
     renderPage()
     editRetention('21')
     fireEvent.click(screen.getByTestId('settings-tab-collector'))
     fireEvent.click(screen.getByTestId('settings-tab-retention'))
+    expect(screen.getByTestId('setting-retention.snapshots_days')).toHaveValue(21)
+    expect(screen.getByTestId('settings-save')).toBeVisible()
+    expect(globalThis.fetch).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId('settings-discard'))
     expect(screen.getByTestId('setting-retention.snapshots_days')).toHaveValue(14)
     expect(screen.queryByTestId('settings-save')).toBeNull()
   })

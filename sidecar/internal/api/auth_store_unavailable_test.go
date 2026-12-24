@@ -129,8 +129,8 @@ func assertUnauthorized(t *testing.T, w *httptest.ResponseRecorder, msg string) 
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decoding body %q: %v", w.Body.String(), err)
 	}
-	if body["error"] != msg || body["code"] != "" {
-		t.Fatalf("body = %v, want error %q and no code", body, msg)
+	if body["error"] != msg || body["code"] != "session_ended" || body["fix"] == "" || len(body["ref"]) != 6 {
+		t.Fatalf("body = %v, want error %q with session_ended", body, msg)
 	}
 	if w.Header().Get("Retry-After") != "" {
 		t.Fatal("a 401 must not invite a retry")

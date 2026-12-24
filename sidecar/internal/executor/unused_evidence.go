@@ -108,11 +108,19 @@ func (e *Executor) unusedEvidenceReason(ctx context.Context, ident string) strin
 	if e.pool == nil {
 		return "no database to check it against"
 	}
-	ev, err := readUnusedEvidence(ctx, e.pool, ident)
+	return e.checkUnusedOn(ctx, e.pool, ident)
+}
+
+func (e *Executor) checkUnusedOn(ctx context.Context, q rowQuerier, ident string) string {
+	ev, err := readUnusedEvidence(ctx, q, ident)
 	if err != nil {
 		return "it could not be checked: " + err.Error()
 	}
-	return ev.broken(time.Now(), unusedWindow(e.cfg))
+	now := time.Now
+	if e.unusedNow != nil {
+		now = e.unusedNow
+	}
+	return ev.broken(now(), unusedWindow(e.cfg))
 }
 
 // unusedDropRefused re-checks an unused-index finding's evidence live and

@@ -16,14 +16,16 @@ import (
 type DBVerdicts struct {
 	pool     *pgxpool.Pool
 	outcomes *verify.OutcomeStore
+	counters counterReader
 }
 
 // NewDBVerdicts reads verdicts from pool (the monitored database).
 func NewDBVerdicts(pool *pgxpool.Pool) *DBVerdicts {
-	return &DBVerdicts{pool: pool, outcomes: verify.NewOutcomeStore(pool)}
+	return &DBVerdicts{pool: pool, outcomes: verify.NewOutcomeStore(pool),
+		counters: verify.NewCounterSource(pool)}
 }
 
-// Verdict implements VerdictSource. An action without an outcome row yet
+// Verdict reads the general action verdict. An action without an outcome row yet
 // has a pending verdict.
 func (d *DBVerdicts) Verdict(ctx context.Context, actionLogID int64) (ActionVerdict, error) {
 	var v ActionVerdict

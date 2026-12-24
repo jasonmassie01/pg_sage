@@ -25,7 +25,7 @@ func TestActionProposeCreatesOneEvidenceMatchedProposal(t *testing.T) {
 		t.Fatalf("propose: %v", err)
 	}
 	if p.State != ProposalProposed || p.Class != ActionCancelBackend ||
-		p.InvestigationID != h.inv.ID || p.Node != "ddl_lock_queue" ||
+		p.InvestigationID != h.inv.ID || p.Node != "hot_row_contention" ||
 		p.Family != "lock_blocking" || p.SQL != "SELECT pg_cancel_backend(5151)" {
 		t.Fatalf("proposal = %+v", p)
 	}

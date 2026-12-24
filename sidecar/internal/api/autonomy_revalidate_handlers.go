@@ -21,7 +21,7 @@ func (h autonomyHandlers) revalidate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if e.Limiter == nil {
-		sreErrorCode(w, "the database has no autonomy limiter", "not_configured",
+		denyCode(w, "the database has no autonomy limiter", "not_configured",
 			http.StatusConflict)
 		return
 	}

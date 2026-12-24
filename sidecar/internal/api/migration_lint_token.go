@@ -89,7 +89,7 @@ func (h *tokenOrSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func authenticateReadToken(w http.ResponseWriter, r *http.Request,
 	tokens lintTokenValidator, secret string) (mcp.Principal, bool) {
 	if tokens == nil {
-		jsonError(w, "token validation unavailable: no control database; "+
+		deny(w, "token validation unavailable: no control database; "+
 			"sign in instead", http.StatusServiceUnavailable)
 		return mcp.Principal{}, false
 	}
@@ -107,10 +107,10 @@ func authenticateReadToken(w http.ResponseWriter, r *http.Request,
 		// valid token.
 		slog.Error("migration lint token validation failed", "path", r.URL.Path, "err", err)
 		w.Header().Set("Retry-After", "5")
-		jsonError(w, "token validation unavailable", http.StatusServiceUnavailable)
+		deny(w, "token validation unavailable", http.StatusServiceUnavailable)
 		return mcp.Principal{}, false
 	case !slices.Contains(grant.Scopes, mcptoken.ScopeRead):
-		sreErrorCode(w, "the token lacks the read scope this route needs",
+		denyCode(w, "the token lacks the read scope this route needs",
 			"scope_missing", http.StatusForbidden)
 		return mcp.Principal{}, false
 	}
@@ -119,7 +119,7 @@ func authenticateReadToken(w http.ResponseWriter, r *http.Request,
 
 func refuseLintToken(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", `Bearer realm="pg_sage"`)
-	jsonError(w, "invalid, expired or revoked API token", http.StatusUnauthorized)
+	deny(w, "invalid, expired or revoked API token", http.StatusUnauthorized)
 }
 
 // registerLintTokenRoute registers the lint handler for d behind
@@ -135,14 +135,33 @@ func registerLintTokenRoute(mux *http.ServeMux, d migrationLintDeps,
 // names none resolves to, so the catalog read is the database checked. A
 // token caller is refused a database outside its list as an unknown
 // database, so the list does not reveal which databases exist; a static
-// review that names none reads no catalog. Session callers keep the
-// request's database (any signed-in role may lint any of them).
+// review that names none reads no catalog. Session permissions are checked in the
+// same place, before a catalog, a review slot or a trigger is acquired.
 func (d migrationLintDeps) reviewDatabase(ctx context.Context,
 	req migrationLintRequest) (string, error) {
-	p, ok := mcp.PrincipalFromContext(ctx)
-	if !ok || p.Databases == nil {
+	if p, ok := mcp.PrincipalFromContext(ctx); ok {
+		if p.Databases == nil {
+			return req.Database, nil
+		}
+		return d.restrictLint(req, p.MayUseDatabase)
+	}
+	a, user := databaseAuthzFrom(ctx), UserFromContext(ctx)
+	if a == nil || user == nil || user.Role == auth.RoleAdmin {
 		return req.Database, nil
 	}
+	visible, scoped, err := a.visibleTo(ctx, user)
+	if err != nil {
+		slog.Error("migration lint grant check failed", "user_id", user.ID, "error", err)
+		return "", errors.New("database grants cannot be checked right now")
+	}
+	if !scoped {
+		return req.Database, nil
+	}
+	return d.restrictLint(req, func(name string) bool { return visible[name] })
+}
+
+func (d migrationLintDeps) restrictLint(req migrationLintRequest,
+	allowed func(string) bool) (string, error) {
 	name := req.Database
 	if name == "" {
 		if req.Static {
@@ -156,7 +175,7 @@ func (d migrationLintDeps) reviewDatabase(ctx context.Context,
 			return "", err
 		}
 	}
-	if !p.MayUseDatabase(name) {
+	if !allowed(name) {
 		return "", errLintUnknownDatabase
 	}
 	return name, nil

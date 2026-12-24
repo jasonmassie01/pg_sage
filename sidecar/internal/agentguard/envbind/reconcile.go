@@ -134,7 +134,7 @@ func fillSREBinding(ctx context.Context, q querier, id string, live Identity) er
 }
 
 // reconcileFinding evaluates one observed database and keeps its critical
-// finding in step: raised while critical, resolved otherwise.
+// finding open until the database's binding has been verified again.
 func (b *Binder) reconcileFinding(ctx context.Context, o observed, fence Fence) (bool,
 	error) {
 	bind, err := b.evaluateLive(ctx, b.control, o.db, o.live, o.receipt)
@@ -147,5 +147,5 @@ func (b *Binder) reconcileFinding(ctx context.Context, o observed, fence Fence) 
 	if bind.Evidence.Critical {
 		return true, raiseFinding(ctx, o.db, bind.Evidence)
 	}
-	return false, resolveFinding(ctx, o.db)
+	return false, resolveFinding(ctx, o.db, bind.Evidence)
 }

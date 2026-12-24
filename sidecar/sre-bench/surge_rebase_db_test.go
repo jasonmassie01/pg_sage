@@ -20,8 +20,13 @@ const rebaseReason = "resets the cluster's WAL statistics"
 
 func exclusiveEnv(t *testing.T) (context.Context, *Env, string) {
 	t.Helper()
+	return isolatedBenchEnv(t, rebaseReason)
+}
+
+func isolatedBenchEnv(t *testing.T, reason string) (context.Context, *Env, string) {
+	t.Helper()
 	testdb.SkipUnlessLive(t)
-	dsn := testdb.Exclusive(t, rebaseReason)
+	dsn := testdb.Exclusive(t, reason)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	t.Cleanup(cancel)
 	e := NewEnv(ctx, t, dsn)

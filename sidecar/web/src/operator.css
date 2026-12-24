@@ -1,0 +1,80 @@
+.sage-skip {
+  position: fixed;
+  z-index: 100;
+  top: 0.5rem;
+  left: 0.5rem;
+  padding: .75rem 1rem;
+  color: var(--text-primary);
+  background: var(--bg-card);
+  border: 2px solid var(--accent);
+  border-radius: .5rem;
+  transform: translateY(-150%);
+}
+.sage-skip:focus { transform: none; }
+.sage-shell .text-xs { font-size: .8125rem; line-height: 1.5; }
+.sage-shell :is(button, a, input, select, textarea, summary) { scroll-margin-block: 4rem; }
+.sage-shell :is(h1, .sage-content)[tabindex="-1"]:focus { outline-offset: -2px; }
+.sage-shell .sage-content :is(code, pre, .name, bdi, td, [role=alert]) { overflow-wrap: anywhere; }
+.sage-content :is(select, input, textarea, pre, fieldset) { min-width: 0; max-width: 100%; }
+.sage-content button:disabled { opacity: .72; }
+.sage-content [aria-current=step] { border-color: var(--accent); background: var(--bg-hover); }
+.sage-content summary { cursor: pointer; }
+.sage-shell .sage-nav-link { min-height: 44px; }
+@media (max-width: 767px) {
+  .sage-shell :is(button, summary, select) { min-height: 44px; }
+  .sage-shell :is(textarea, input:not([type=checkbox], [type=radio])) { font-size: 1rem; }
+  .sage-shell .sage-header select { min-height: 44px; max-width: min(100%, 18rem); }
+  .sage-shell .sage-content :is(.sage-responsive, [data-testid=users-table]) {
+    display: block;
+    width: 100%;
+  }
+  :is(.sage-responsive, [data-testid=users-table]) thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  :is(.sage-responsive, [data-testid=users-table]) :is(tbody, tr) { display: block; }
+  .sage-shell :is(.sage-responsive, [data-testid=users-table]) td {
+    display: block;
+    padding: .375rem .5rem;
+    text-align: left;
+    white-space: normal;
+  }
+  :is(.sage-responsive, [data-testid=users-table]) td[data-label]::before {
+    display: block;
+    content: attr(data-label);
+    color: var(--text-secondary);
+    font-size: .8125rem;
+    margin-bottom: .125rem;
+  }
+}
+
+@media (max-width: 480px) {
+  /* Keep the keyboard order and 44px controls. Share a row for zone and
+     scope. The selected database is repeated at full width below. */
+  .sage-shell .sage-header {
+    padding-block: 0.125rem;
+    row-gap: 0.25rem;
+  }
+
+  .sage-shell .sage-header > div:last-child {
+    row-gap: 0.25rem;
+  }
+
+  .sage-shell .sage-header > div > select {
+    flex: 1 1 6rem;
+    min-width: 0;
+    padding-inline: 0.375rem;
+  }
+
+  .sage-shell .sage-header [data-testid="time-zone-toggle"],
+  .sage-shell .sage-header [data-testid="time-range-picker"] {
+    padding: 0 0.375rem;
+  }
+
+  .sage-header[data-scoped-plan] [data-testid="time-zone-toggle"] svg {
+    display: none;
+  }
+}

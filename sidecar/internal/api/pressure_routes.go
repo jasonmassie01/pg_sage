@@ -88,7 +88,7 @@ func (h *readTokenOrSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !p.MayUseDatabase(r.PathValue("db")) {
-		jsonError(w, "database not found", http.StatusNotFound)
+		deny(w, "database not found", http.StatusNotFound)
 		return
 	}
 	// Never both: drop any session user, so only the token acts.
@@ -103,12 +103,12 @@ func pressureHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 			inst = mgr.GetInstance(r.PathValue("db"))
 		}
 		if inst == nil {
-			jsonError(w, "database not found", http.StatusNotFound)
+			deny(w, "database not found", http.StatusNotFound)
 			return
 		}
 		req, err := pressureRequest(r, inst.Name)
 		if err != nil {
-			sreErrorCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
+			denyCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), pressureCheckBudget)
@@ -138,18 +138,18 @@ func pressureRequest(r *http.Request, database string) (pressure.Request, error)
 func writePressureError(w http.ResponseWriter, database, table string, err error) {
 	switch {
 	case errors.Is(err, pressure.ErrUnknownTable):
-		sreErrorCode(w, "table "+strconv.Quote(table)+" not found in "+database+
+		denyCode(w, "table "+strconv.Quote(table)+" not found in "+database+
 			" (it must resolve with to_regclass, schema-qualified when not on the "+
 			"search path)", "table_not_found", http.StatusNotFound)
 	case errors.Is(err, pressure.ErrInvalidRequest):
-		sreErrorCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
+		denyCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
 	case errors.Is(err, pressure.ErrUnavailable):
-		sreErrorCode(w, "the pressure check of "+database+" is unavailable: the database "+
+		denyCode(w, "the pressure check of "+database+" is unavailable: the database "+
 			"is not connected", "pressure_unavailable", http.StatusServiceUnavailable)
 	default:
 		slog.Error("pressure check failed", "database", database, "error", err)
 		w.Header().Set("Retry-After", "2")
-		sreErrorCode(w, "the pressure inputs of "+database+" could not be read; retry, "+
+		denyCode(w, "the pressure inputs of "+database+" could not be read; retry, "+
 			"and treat no answer as stop", "pressure_unreadable",
 			http.StatusServiceUnavailable)
 	}

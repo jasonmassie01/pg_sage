@@ -1,7 +1,7 @@
 package rca
 
 import (
-	"context"
+	"slices"
 
 	"github.com/pg-sage/sidecar/internal/notify"
 )
@@ -39,7 +39,12 @@ func (e *Engine) applyPersistResults(
 		}
 	}
 	e.removeIncidents(remove)
-	return events, e.dispatcher
+	if e.dispatcher != nil {
+		for _, p := range events {
+			e.enqueuePage(p)
+		}
+	}
+	return slices.Clone(e.pending), e.dispatcher
 }
 
 func (e *Engine) applyOne(inc *Incident, r persistResult) []pendingEvent {
@@ -77,7 +82,7 @@ func (e *Engine) applyOne(inc *Incident, r persistResult) []pendingEvent {
 	}
 	pending := make([]pendingEvent, 0, len(events))
 	for _, ev := range events {
-		pending = append(pending, pendingEvent{event: ev, incident: *inc})
+		pending = append(pending, pendingEvent{event: ev, incident: eventSnapshot(*inc)})
 	}
 	return pending
 }
@@ -93,21 +98,5 @@ func incidentInfo(inc *Incident) notify.IncidentInfo {
 		PreviousIncidentID: inc.PreviousIncidentID,
 		ResolvedBy:         inc.ResolvedBy,
 		Reason:             inc.ResolutionReason,
-	}
-}
-
-// dispatchEvents sends notifications outside the engine lock. Delivery
-// failures are logged; the incident state change is already durable.
-func (e *Engine) dispatchEvents(
-	ctx context.Context, d EventDispatcher, events []notify.Event,
-) {
-	if d == nil {
-		return
-	}
-	for _, ev := range events {
-		if err := d.Dispatch(ctx, ev); err != nil {
-			e.logFn("warn", "rca: dispatch %s for incident %v: %v",
-				ev.Type, ev.Data["incident_id"], err)
-		}
 	}
 }

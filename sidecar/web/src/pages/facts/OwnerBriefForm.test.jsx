@@ -14,7 +14,8 @@ const BRIEF_URL = '/api/v1/facts?database=orders&status=confirmed&type=owner_bri
 const PEAK_URL = '/api/v1/databases/orders/facts/peak-suggestion'
 
 function response(status, body) {
-  return { ok: status >= 200 && status < 300, status, json: async () => body }
+  return { ok: status >= 200 && status < 300, status,
+    json: async () => body, text: async () => JSON.stringify(body) }
 }
 
 const brief = {

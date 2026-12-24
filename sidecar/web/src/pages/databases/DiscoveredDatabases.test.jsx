@@ -4,13 +4,15 @@ import { DiscoveredDatabases } from './DiscoveredDatabases'
 
 const listing = {
   discovered: [
-    { id: 1, source: 'cluster', external_id: 'h:5432/orders', host: 'h', port: 5432,
+    { id: 1, id_text: '1', database_id_text: '9',
+      source: 'cluster', external_id: 'h:5432/orders', host: 'h', port: 5432,
       dbname: 'orders', owner: 'team-db', status: 'enrolled', database_id: 9,
       last_error: '', expires_at: '2026-11-15T10:00:00Z', already_managed: false },
-    { id: 2, source: 'cluster', external_id: 'h:5432/scratch', host: 'h', port: 5432,
+    { id: 2, id_text: '2', source: 'cluster', external_id: 'h:5432/scratch', host: 'h', port: 5432,
       dbname: 'scratch', owner: 'team-db', status: 'candidate', database_id: null,
       last_error: 'connection refused', expires_at: null, already_managed: false },
-    { id: 3, source: 'rds', external_id: 'db-x', host: 'x.rds', port: 5432,
+    { id: 3, id_text: '3', database_id_text: '10', source: 'rds', external_id: 'db-x',
+      host: 'x.rds', port: 5432,
       dbname: 'app', owner: 'platform', status: 'adopted', database_id: 10,
       last_error: '', expires_at: null, already_managed: false },
   ],
@@ -22,14 +24,34 @@ const listing = {
 
 function mockFetch(list = listing, actionOk = true) {
   const calls = []
+  const rows = structuredClone(list)
+  const first = rows.discovered[0]
   globalThis.fetch = vi.fn(async (url, opts = {}) => {
     calls.push({ url, method: opts.method || 'GET', body: opts.body })
     if (url === '/api/v1/databases/discovered') {
-      return { ok: true, status: 200, json: async () => list }
+      return { ok: true, status: 200, json: async () => rows }
+    }
+    if (url === '/api/v1/databases/discovered?view=coverage') {
+      return { ok: true, status: 200, json: async () => ({
+        as_of: '2026-11-15T06:00:00Z', truncated: false, partial: false,
+        members: rows.discovered.length ? [{
+          registration_id: '9', name: 'cluster_orders', dbname: 'orders', source: 'cluster',
+          enabled: true, tier: 'observe_only', status: 'ok', discovery_id: '1',
+          discovery_status: first.status, limited: false, exposure_findings: 0,
+          swept_at: '2026-11-15T05:59:00Z', ttl_state: 'due', next_action: 'review_ttl',
+          expires_at: first.expires_at, urgency: 'review',
+        }] : [],
+      }) }
+    }
+    if (actionOk && url.includes('/extend?')) first.expires_at = '2026-11-16T10:00:00Z'
+    if (actionOk && url.includes('/adopt?')) {
+      first.status = 'adopted'
+      first.expires_at = null
     }
     return {
       ok: actionOk, status: actionOk ? 200 : 400,
-      json: async () => (actionOk ? { status: 'ok' } : { error: 'needs enrolled' }),
+      json: async () => (actionOk ? { status: first.status, expires_at: first.expires_at }
+        : { error: 'needs enrolled' }),
     }
   })
   return calls
@@ -45,9 +67,11 @@ describe('DiscoveredDatabases', () => {
     expect(table).toHaveTextContent('orders')
     expect(table).toHaveTextContent('team-db')
     expect(table).toHaveTextContent('enrolled')
-    expect(table).toHaveTextContent('connection refused')
+    expect(table).not.toHaveTextContent('connection refused')
+    expect(table).toHaveTextContent(/discovery failed/i)
     expect(screen.getByTestId('discovery-source-errors')).toHaveTextContent('rds')
-    expect(screen.getByTestId('discovery-source-errors')).toHaveTextContent('403')
+    expect(screen.getByTestId('discovery-source-errors')).not.toHaveTextContent('403')
+    expect(screen.getByTestId('discovery-source-errors')).toHaveTextContent(/failed/i)
   })
 
   it('offers adopt and extend for enrolled rows and ignore for candidates only', async () => {
@@ -57,6 +81,11 @@ describe('DiscoveredDatabases', () => {
     expect(screen.getByTestId('adopt-1')).toBeInTheDocument()
     expect(screen.getByTestId('extend-1')).toBeInTheDocument()
     expect(screen.getByTestId('ignore-2')).toBeInTheDocument()
+    const scratch = screen.getByTestId('discovery-row-2')
+    expect(scratch).toHaveTextContent('Discovered')
+    expect(scratch).not.toHaveTextContent(/candidate/i)
+    expect(scratch).toHaveTextContent(/confirm ownership before/i)
+    expect(scratch).toHaveTextContent(/ignore prevents enrollment/i)
     expect(screen.queryByTestId('adopt-2')).toBeNull()
     expect(screen.queryByTestId('ignore-1')).toBeNull()
     expect(screen.queryByTestId('adopt-3')).toBeNull()
@@ -69,12 +98,20 @@ describe('DiscoveredDatabases', () => {
     await screen.findByTestId('discovered-table')
     fireEvent.click(screen.getByTestId('extend-1'))
     await waitFor(() => expect(calls.some(c =>
-      c.url === '/api/v1/databases/discovered/1/extend' && c.method === 'POST')).toBe(true))
-    const extend = calls.find(c => c.url.endsWith('/1/extend'))
+      c.url === '/api/v1/databases/discovered/1/extend?registration_id=9' &&
+      c.method === 'POST')).toBe(true))
+    const extend = calls.find(c => c.url.endsWith('/1/extend?registration_id=9'))
     expect(JSON.parse(extend.body)).toEqual({ hours: 24 })
+    await waitFor(() => expect(screen.getByTestId('adopt-1')).toBeEnabled())
     fireEvent.click(screen.getByTestId('adopt-1'))
+    await waitFor(() => expect(calls.some(c =>
+      c.url === '/api/v1/databases/discovered/1/adopt?registration_id=9' &&
+      c.method === 'POST')).toBe(true))
     await waitFor(() => expect(calls.filter(c =>
       c.url === '/api/v1/databases/discovered').length).toBeGreaterThanOrEqual(3))
+    expect(await screen.findByText(/database adopted/i)).toBeVisible()
+    expect(screen.queryByTestId('adopt-1')).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('shows a failed action instead of swallowing it', async () => {

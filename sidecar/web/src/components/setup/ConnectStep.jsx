@@ -3,6 +3,7 @@ import { SQLBlock } from '../SQLBlock'
 import { DatabaseForm } from '../../pages/databases/DatabaseForm'
 import { maskConnectionURL, parseConnectionURL } from './connectionUrl'
 import { PROVIDERS, detectProvider, roleSQL, usesOAuth } from './providers'
+import { ComputeCost } from './ComputeCost'
 import { DoctorReport } from './DoctorReport'
 import { connectionFailed, useDoctor } from './doctor'
 import { Notice, PrimaryButton, SkipButton, YamlBlock, inputStyle, requestJSON } from './parts'
@@ -33,10 +34,18 @@ function fleetYAML(f) {
 
 function PasteURL({ onParsed }) {
   const [text, setText] = useState('')
+  const [parsed, markParsed] = useState(false)
+  function change(e) {
+    setText(e.target.value)
+    if (parsed) onParsed(null)
+    markParsed(false)
+    setError(null)
+  }
   const [error, setError] = useState(null)
   function parse() {
     const got = parseConnectionURL(text)
     setText(maskConnectionURL(text))
+    markParsed(Boolean(got.fields))
     setError(got.error ?? null)
     onParsed(got.fields ?? null)
   }
@@ -44,12 +53,14 @@ function PasteURL({ onParsed }) {
     <div className="space-y-2">
       <label className="block text-xs" style={{ color: 'var(--text-secondary)' }}>
         Connection URL
-        <input data-testid="setup-url" value={text} onChange={e => setText(e.target.value)}
+        <input type="password" data-testid="setup-url" value={text} onChange={change}
           placeholder="postgres://sage_agent:password@host:5432/database?sslmode=require"
           autoComplete="off" spellCheck={false}
           className="w-full px-3 py-1.5 rounded text-sm font-mono" style={inputStyle} />
       </label>
-      <PrimaryButton testId="setup-url-parse" onClick={parse}>Read URL</PrimaryButton>
+      <PrimaryButton testId="setup-url-parse" disabled={parsed} onClick={parse}>
+        Read URL
+      </PrimaryButton>
       {error && <Notice testId="setup-url-error">{error}</Notice>}
     </div>
   )
@@ -75,7 +86,7 @@ function ProviderPick({ provider, onChange, role }) {
   )
 }
 
-function SaveTarget({ fields, provider, readOnly, onSaved, onCancel }) {
+function SaveTarget({ fields, provider, readOnly, onSaved, onCancel, guided }) {
   const [error, setError] = useState(null)
   if (usesOAuth(provider)) {
     return (
@@ -93,7 +104,8 @@ function SaveTarget({ fields, provider, readOnly, onSaved, onCancel }) {
   return (
     <>
       {error && <Notice testId="setup-save-error">{error}</Notice>}
-      <DatabaseForm initial={fields} onSaved={onSaved} onClose={onCancel} onError={setError} />
+      <DatabaseForm guided={guided} provider={provider} initial={fields} onSaved={onSaved}
+        onClose={onCancel} onError={setError} />
     </>
   )
 }
@@ -103,7 +115,10 @@ function Connected({ database, onDone }) {
   const blocked = connectionFailed(doctor.report)
   return (
     <div className="space-y-3">
+      <ComputeCost provider={doctor.report?.provider} />
       <DoctorReport database={database} doctor={doctor} />
+      <button type="button" className="underline text-sm" disabled={doctor.loading}
+        onClick={doctor.retry}>Check again</button>
       {blocked && (
         <Notice testId="setup-connect-blocked">
           Fix the connection, then run the doctor again: pg_sage cannot reach {database}.
@@ -115,7 +130,7 @@ function Connected({ database, onDone }) {
   )
 }
 
-export function ConnectStep({ database, connected, onDone, onSkip }) {
+export function ConnectStep({ database, connected, onDone, onSkip, guided }) {
   const readOnly = useReadOnlyConfig()
   const [fields, setFields] = useState(null)
   const [provider, setProvider] = useState('unknown')
@@ -133,14 +148,20 @@ export function ConnectStep({ database, connected, onDone, onSkip }) {
   return (
     <div className="space-y-4">
       <PasteURL onParsed={parsed} />
+      {!fields && <button type="button" className="underline min-h-11"
+        onClick={() => parsed({ host: '', username: 'sage_agent', sslmode: 'require' })}>
+        Enter connection details instead</button>}
       {fields && (
         <>
           <ProviderPick provider={provider} onChange={setProvider} role={fields.username} />
-          <SaveTarget key={parseCount} fields={fields} provider={provider} readOnly={readOnly}
+          {(readOnly || usesOAuth(provider)) &&
+            <ComputeCost provider={provider} host={fields.host} />}
+          <SaveTarget guided={guided} key={parseCount} fields={fields}
+            provider={provider} readOnly={readOnly}
             onSaved={saved} onCancel={() => setFields(null)} />
         </>
       )}
-      <SkipButton step="connect" onSkip={onSkip} />
+      {onSkip && <SkipButton step="connect" onSkip={onSkip} />}
     </div>
   )
 }

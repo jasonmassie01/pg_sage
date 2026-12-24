@@ -39,6 +39,7 @@ func startRestoreDrills(ctx context.Context, c *config.Config, mgr *fleet.Databa
 	cloneCfg := c.Clone
 	sched := &drill.Scheduler{MaxConcurrent: c.Drill.MaxConcurrent(),
 		Logf: func(format string, args ...any) { logWarn("drill", format, args...) }}
+	liveDrills.Store(&manualDrills{ctx: ctx, c: c, clone: cloneCfg, mgr: mgr, meta: meta, s: sched})
 	go every(ctx, restoreDrillInterval, func(ctx context.Context) {
 		restoreDrillPass(ctx, c, cloneCfg, mgr, meta, sched)
 	})

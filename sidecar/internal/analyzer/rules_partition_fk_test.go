@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/pg-sage/sidecar/internal/collector"
+	"github.com/pg-sage/sidecar/internal/sqlident"
 )
 
 // rules-03: missing_fk_index on a partitioned table. PostgreSQL rejects
@@ -162,7 +163,8 @@ func TestPartitionFK_PartitionOwnKeyStillFlagged(t *testing.T) {
 	if len(got) != 1 || got[0].ObjectIdentifier != "public.orders_p1(region_id)" {
 		t.Fatalf("findings = %v, want the partition's own key", identsOf(got))
 	}
-	want := `CREATE INDEX CONCURRENTLY ON "public"."orders_p1" ("region_id");`
+	want := `CREATE INDEX CONCURRENTLY "orders_p1_region_id_fk_idx" ON ` +
+		`"public"."orders_p1" ("region_id");`
 	if got[0].RecommendedSQL != want {
 		t.Errorf("SQL = %q, want %q (a leaf takes CIC)", got[0].RecommendedSQL, want)
 	}
@@ -178,7 +180,8 @@ func TestPartitionFK_PlainTableUnchanged(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("findings = %v, want one", identsOf(got))
 	}
-	want := `CREATE INDEX CONCURRENTLY ON "public"."orders" ("customer_id");`
+	want := `CREATE INDEX CONCURRENTLY "orders_customer_id_fk_idx" ON ` +
+		`"public"."orders" ("customer_id");`
 	if got[0].RecommendedSQL != want {
 		t.Errorf("SQL = %q, want %q", got[0].RecommendedSQL, want)
 	}
@@ -188,19 +191,19 @@ func TestPartitionFK_PlainTableUnchanged(t *testing.T) {
 }
 
 func TestFKIndexName_FitsIdentifierLimit(t *testing.T) {
-	if got := fkIndexName("orders", []string{"customer_id"}); got !=
+	if got := sqlident.IndexName("orders", []string{"customer_id"}); got !=
 		"orders_customer_id_fk_idx" {
 		t.Errorf("name = %q", got)
 	}
-	long := fkIndexName(strings.Repeat("t", 60), []string{strings.Repeat("c", 40)})
+	long := sqlident.IndexName(strings.Repeat("t", 60), []string{strings.Repeat("c", 40)})
 	if len(long) > 63 {
 		t.Fatalf("name %q is %d bytes, over NAMEDATALEN-1", long, len(long))
 	}
-	other := fkIndexName(strings.Repeat("t", 60), []string{strings.Repeat("d", 40)})
+	other := sqlident.IndexName(strings.Repeat("t", 60), []string{strings.Repeat("d", 40)})
 	if long == other {
 		t.Errorf("truncated names collide: %q", long)
 	}
-	multi := fkIndexName(strings.Repeat("é", 40), []string{"x"})
+	multi := sqlident.IndexName(strings.Repeat("é", 40), []string{"x"})
 	if len(multi) > 63 || !utf8.ValidString(multi) || !strings.HasPrefix(multi, "é") {
 		t.Errorf("multi-byte name %q (%d bytes) split a character or overran", multi,
 			len(multi))

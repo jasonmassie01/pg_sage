@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pg-sage/sidecar/internal/pgversion"
 	"github.com/pg-sage/sidecar/internal/rolegrants"
 	"github.com/pg-sage/sidecar/internal/sqlident"
 )
@@ -166,7 +167,7 @@ func queryTextCheck(ctx context.Context, pool *pgxpool.Pool) Check {
 	var visible bool
 	var role string
 	err := pool.QueryRow(qctx, "/* pg_sage doctor */ SELECT "+
-		rolegrants.QueryTextVisibleSQL+", current_user::text").Scan(&visible, &role)
+		pgversion.QueryTextVisibleSQL+", current_user::text").Scan(&visible, &role)
 	if err != nil {
 		c.Status, c.Detail = StatusUnknown, "could not check pg_read_all_stats: "+err.Error()
 		return c

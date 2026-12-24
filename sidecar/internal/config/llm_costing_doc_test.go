@@ -149,8 +149,8 @@ func TestLLMCostingDefaultsParseKnownRows(t *testing.T) {
 	if got := rows["advisor.interval_seconds"]; got != "86400" {
 		t.Errorf("advisor.interval_seconds parsed as %q, want 86400", got)
 	}
-	if got := rows["briefing.schedule"]; got != "0 6 * * *" {
-		t.Errorf("briefing.schedule parsed as %q, want \"0 6 * * *\"", got)
+	if got := rows["briefing.schedule"]; got != "0 9 * * 1" {
+		t.Errorf("briefing.schedule parsed as %q, want \"0 9 * * 1\"", got)
 	}
 }
 

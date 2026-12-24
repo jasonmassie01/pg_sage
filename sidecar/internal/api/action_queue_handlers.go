@@ -24,7 +24,7 @@ func pendingActionsHandler(
 		actions, err := as.ListPending(r.Context(), dbID)
 		if err != nil {
 			slog.Error("list pending actions failed", "error", err)
-			jsonError(w, "failed to list pending actions", 500)
+			deny(w, "failed to list pending actions", 500)
 			return
 		}
 
@@ -32,10 +32,10 @@ func pendingActionsHandler(
 		for _, a := range actions {
 			result = append(result, queuedActionMapWithReadiness(a, exec))
 		}
-		scheduled, err := scheduledActionMaps(r.Context(), as, "")
+		scheduled, err := scheduledActionMaps(r.Context(), as, exec.RuntimeSettings().DatabaseName)
 		if err != nil {
 			slog.Error("list scheduled actions failed", "error", err)
-			jsonError(w, "failed to list scheduled actions", 500)
+			deny(w, "failed to list scheduled actions", 500)
 			return
 		}
 		jsonResponse(w, map[string]any{
@@ -54,7 +54,7 @@ func pendingCountHandler(
 		count, err := as.PendingCount(r.Context())
 		if err != nil {
 			slog.Error("pending count failed", "error", err)
-			jsonError(w, "failed to get pending count", 500)
+			deny(w, "failed to get pending count", 500)
 			return
 		}
 		jsonResponse(w, map[string]any{"count": count})
@@ -73,7 +73,7 @@ func fleetPendingActionsHandler(
 		failures := make([]map[string]string, 0)
 		dbFilter := r.URL.Query().Get("database")
 		if err := validateDatabaseParam(dbFilter); err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if rejectUnknownDatabase(w, mgr, dbFilter) {
@@ -115,7 +115,7 @@ func fleetPendingCountHandler(
 		failures := make([]map[string]string, 0)
 		dbFilter := r.URL.Query().Get("database")
 		if err := validateDatabaseParam(dbFilter); err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if rejectUnknownDatabase(w, mgr, dbFilter) {
@@ -155,7 +155,7 @@ func findingPendingActionsHandler(
 		idStr := r.PathValue("id")
 		findingID, err := strconv.Atoi(idStr)
 		if err != nil || findingID <= 0 {
-			jsonError(w,
+			deny(w,
 				"invalid finding id", http.StatusBadRequest)
 			return
 		}
@@ -184,7 +184,7 @@ func fleetFindingPendingActions(
 ) ([]map[string]any, bool) {
 	dbFilter := r.URL.Query().Get("database")
 	if err := validateDatabaseParam(dbFilter); err != nil {
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 		return nil, false
 	}
 	if rejectUnknownDatabase(w, mgr, dbFilter) {
@@ -223,7 +223,7 @@ func storeFindingPendingActions(
 		slog.Error(
 			"finding pending actions failed",
 			"finding_id", findingID, "error", qerr)
-		jsonError(w,
+		deny(w,
 			"failed to list pending actions", 500)
 		return nil, false
 	}

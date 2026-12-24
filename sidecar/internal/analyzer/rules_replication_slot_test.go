@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -202,7 +203,7 @@ func TestInactiveSlot_ReactivationResolvesAndRestartsClock(t *testing.T) {
 	step(12*time.Minute, idle, 0)
 	step(13*time.Minute, idle, 1)
 	spec := findRuleSpec(t, "inactive_slots")
-	if !containsString(spec.Categories, "inactive_slot") || !spec.Needs(active, nil) {
+	if !slices.Contains(spec.Categories, "inactive_slot") || !spec.Needs(active, nil) {
 		t.Fatalf("inactive_slots spec %+v must own inactive_slot on replication data", spec)
 	}
 }
@@ -330,7 +331,7 @@ func TestInactiveSlot_DetailCarriesSlotFacts(t *testing.T) {
 		d["inactive_since"] != slotT0.Add(-time.Hour).Format(time.RFC3339) {
 		t.Fatalf("detail = %v, missing slot facts", d)
 	}
-	if !strings.Contains(got[0].Title, "cdc") || !strings.Contains(got[0].Title, "64.0 MB") {
+	if !strings.Contains(got[0].Title, "cdc") || !strings.Contains(got[0].Title, "64 MB") {
 		t.Fatalf("title = %q, want slot name and retained size", got[0].Title)
 	}
 }

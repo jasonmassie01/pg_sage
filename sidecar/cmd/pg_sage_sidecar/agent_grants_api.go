@@ -47,19 +47,19 @@ func (l lateGrantAPI) Requests(ctx context.Context, db string,
 }
 
 func (l lateGrantAPI) Approve(ctx context.Context, db, pid string, id int64,
-	user int) (grants.GrantResult, error) {
+	user int, requestHash string) (grants.GrantResult, error) {
 	svc, err := l.late.svc()
 	if err != nil {
 		return grants.GrantResult{}, err
 	}
-	return svc.Approve(ctx, db, pid, id, user)
+	return svc.Approve(ctx, db, pid, id, user, requestHash)
 }
 
 func (l lateGrantAPI) Deny(ctx context.Context, db, pid string, id int64,
-	user int) (grants.Request, error) {
+	user int, requestHash string) (grants.Request, error) {
 	svc, err := l.late.svc()
 	if err != nil {
 		return grants.Request{}, err
 	}
-	return svc.Deny(ctx, db, pid, id, user)
+	return svc.Deny(ctx, db, pid, id, user, requestHash)
 }

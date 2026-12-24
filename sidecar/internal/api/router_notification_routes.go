@@ -38,7 +38,7 @@ func registerNotificationRoutes(
 		WithSecretKey(deps.secretKey).WithPreviousSecretKey(deps.previousKey).
 		WithTargetPolicy(deps.policy)
 
-	registerNotificationChannelRoutes(mux, ns)
+	registerNotificationChannelRoutes(mux, ns, deps.fleet)
 	registerNotificationRuleRoutes(mux, ns)
 	registerNotificationQuietMuteRoutes(mux, pool, ns)
 
@@ -52,18 +52,18 @@ func registerNotificationRoutes(
 }
 
 func registerNotificationChannelRoutes(
-	mux *http.ServeMux, ns *store.NotificationStore,
+	mux *http.ServeMux, ns *store.NotificationStore, managers ...*fleet.DatabaseManager,
 ) {
 	chList := http.HandlerFunc(
-		listChannelsHandler(ns))
+		listChannelsHandler(ns, managers...))
 	route(mux, "GET /api/v1/notifications/channels", gateAdmin, chList)
 
 	chCreate := http.HandlerFunc(
-		createChannelHandler(ns))
+		createChannelHandler(ns, managers...))
 	route(mux, "POST /api/v1/notifications/channels", gateAdmin, chCreate)
 
 	chUpdate := http.HandlerFunc(
-		updateChannelHandler(ns))
+		updateChannelHandler(ns, managers...))
 	route(mux, "PUT /api/v1/notifications/channels/{id}", gateAdmin, chUpdate)
 
 	chDelete := http.HandlerFunc(

@@ -194,34 +194,6 @@ export function peakSuggestionURL(database) {
   return `/api/v1/databases/${encodeURIComponent(database)}/facts/peak-suggestion`
 }
 
-async function getJSON(url) {
-  const res = await fetch(url, { credentials: 'include' })
-  let json = {}
-  try {
-    json = await res.json()
-  } catch (err) {
-    json = { error: `unreadable response (${res.status}: ${err.message})` }
-  }
-  if (!res.ok) throw new Error(factErrorMessage(res.status, json))
-  return json
-}
-
-// fetchOwnerBrief returns the database's confirmed brief, or null.
-export async function fetchOwnerBrief(database) {
-  const json = await getJSON(ownerBriefURL(database))
-  if (!Array.isArray(json.facts)) throw new Error('unreadable owner brief response')
-  return json.facts.find(f => f.type === 'owner_brief') || null
-}
-
-// fetchPeakSuggestion returns the suggestion; a reply that is neither a
-// suggestion nor "none" is an error, never "none".
-export async function fetchPeakSuggestion(database) {
-  const json = await getJSON(peakSuggestionURL(database))
-  if (json.suggestion === 'peak_windows' && typeof json.peak_windows === 'string') return json
-  if (json.suggestion === 'none') return json
-  throw new Error('unreadable peak-window suggestion')
-}
-
 // briefValue is the value to declare: the brief's other keys as read,
 // then the form's fields, blanks left out.
 export function briefValue(current, form) {

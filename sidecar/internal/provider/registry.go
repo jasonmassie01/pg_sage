@@ -39,6 +39,10 @@ var profiles = []Profile{
 			"azure.extensions and to shared_preload_libraries (az cosmosdb postgres " +
 			"configuration coordinator update).", "Restart the cluster " +
 			"(shared_preload_libraries applies at start)."}},
+	{Name: HorizonDB, Managed: true, ConfigMechanism: ConfigGuidanceOnly,
+		LogAccess: "unavailable",
+		PreloadSteps: []string{"Ask the Azure HorizonDB administrator to verify support " +
+			"for {lib} and check its preload requirements for this pool."}},
 	{Name: Neon, Managed: true, ConfigMechanism: ConfigTenant, LogAccess: "provider_console",
 		PreloadSteps: []string{"{lib} is preloaded on neon."}},
 	{Name: Supabase, Managed: true, ConfigMechanism: ConfigTenant,

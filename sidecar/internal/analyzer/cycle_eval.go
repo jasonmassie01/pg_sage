@@ -9,6 +9,8 @@ import "time"
 type cycleEval struct {
 	ok     map[string]bool
 	failed map[string]bool
+	// Human-facing coverage explains a known missing input without exposing raw errors.
+	reasons map[string]string
 	// keepOpen names, per category, identities whose open finding must
 	// not resolve this cycle although it was not emitted: its absence is
 	// not yet evidence (an unused_index clock that restarted without
@@ -27,6 +29,9 @@ type cycleEval struct {
 	disabledRules map[string]bool
 	disabledBy    string
 	packLoaded    bool
+	// held categories never resolve category-wide, though evaluated: a
+	// finding of theirs resolves only on its own evidence (temp_spill).
+	held map[string]bool
 }
 
 // evidenceAt returns when this cycle's evidence was collected, zero when
@@ -40,7 +45,7 @@ func (e *cycleEval) evidenceAt() time.Time {
 
 func newCycleEval() *cycleEval {
 	return &cycleEval{ok: map[string]bool{}, failed: map[string]bool{},
-		keepOpen: map[string]map[string]bool{}}
+		keepOpen: map[string]map[string]bool{}, held: map[string]bool{}}
 }
 
 // keep marks identities of category whose open findings stay open this
@@ -65,6 +70,12 @@ func (e *cycleEval) kept(category string) map[string]bool {
 	return e.keepOpen[category]
 }
 
+// touched reports whether this cycle marked category in any way.
+func (e *cycleEval) touched(category string) bool {
+	return e != nil && (e.ok[category] || e.failed[category] || e.disabled[category] ||
+		len(e.keepOpen[category]) != 0)
+}
+
 // evaluated marks categories as evaluated successfully this cycle.
 func (e *cycleEval) evaluated(categories ...string) {
 	if e == nil {
@@ -86,6 +97,31 @@ func (e *cycleEval) fail(categories ...string) {
 	}
 }
 
+// missing prevents clearance like fail and records why an evaluation could not run.
+func (e *cycleEval) missing(why string, categories ...string) {
+	if e == nil {
+		return
+	}
+	e.fail(categories...)
+	if e.reasons == nil {
+		e.reasons = make(map[string]string)
+	}
+	for _, category := range categories {
+		e.reasons[category] = why
+	}
+}
+
+// hold keeps categories out of category-wide resolution this cycle
+// without failing their evaluation (review receipts still count it).
+func (e *cycleEval) hold(categories ...string) {
+	if e == nil {
+		return
+	}
+	for _, c := range categories {
+		e.held[c] = true
+	}
+}
+
 // hasFailed reports whether category failed this cycle.
 func (e *cycleEval) hasFailed(category string) bool {
 	return e != nil && e.failed[category]
@@ -101,6 +137,9 @@ func (e *cycleEval) resolvable(findings []Finding) map[string]bool {
 	}
 	for _, f := range findings {
 		out[f.Category] = true
+	}
+	for c := range e.held {
+		delete(out, c)
 	}
 	for c := range e.failed {
 		delete(out, c)

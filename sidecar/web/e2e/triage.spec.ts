@@ -1,7 +1,9 @@
 import { pendingQueued, routeActions, routeApprovalCards } from './mocks/actions'
 import { incidentCase, routeCases, routeFleet } from './mocks/cases'
 import { test, expect } from '@playwright/test'
-import { mockAllAPIs } from './fixtures'
+import { mockAllAPIs, mockAuthMe } from './fixtures'
+import { routeTrust, selfRow, trustBody } from './mocks/trust'
+import { approvalCard } from './mocks/inbox'
 import { inboxItem, ledgerRow, routeInbox } from './mocks/inbox'
 
 // One browser session. Polling during selection is covered in InboxPage.test.jsx.
@@ -58,7 +60,9 @@ for (const width of [390, 1440]) {
     const history = page.getByRole('region', { name: 'Recent activity' })
     await expect(history.getByRole('listitem').first()).toContainText('Awaiting review')
     const link = history.getByRole('link', { name: 'Open change 7' })
-    await expect(link).toHaveAttribute('href', '#/actions?action=7&database=orders')
+    await expect(link).toHaveAttribute('href', '#/changes?action=7&database=orders')
+    await expect(history.getByRole('link', { name: 'Review request 7' }))
+      .toHaveAttribute('href', '#/changes?tab=pending&queue=7&database=orders')
     await history.getByText('What does verified mean?').click()
     await expect(history.getByText(/follow-up check passed/)).toBeVisible()
     expect(await history.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
@@ -67,7 +71,7 @@ for (const width of [390, 1440]) {
 
 test('approval shortcuts follow same-tab links and stop for missing requests', async ({ page }) => {
   await mockAllAPIs(page)
-  const pending = [40, 41].map(id => ({ ...pendingQueued(), id }))
+  const pending = [40, 41].map(id => ({ ...pendingQueued(), id, eligible: true }))
   await routeActions(page, { ledger: () => [], pending: () => ({ pending, scheduled: [] }) })
   await routeFleet(page)
   await routeApprovalCards(page, [40, 41])
@@ -89,3 +93,47 @@ test('approval shortcuts follow same-tab links and stop for missing requests', a
   await expect(dialog).toHaveCount(0)
   await expect(focused).toHaveCount(0)
 })
+
+test('a missing eligibility decision blocks approval by button and key', async ({ page }) => {
+  await mockAllAPIs(page)
+  const posts = await routeActions(page, {
+    ledger: () => [], pending: () => ({ pending: [pendingQueued()], scheduled: [] }),
+  })
+  await routeFleet(page)
+  await routeApprovalCards(page, [41])
+  await page.goto('/#/changes?tab=pending&queue=41&database=orders')
+  const card = page.getByTestId('approval-card-focused')
+  await expect(card).toHaveAttribute('data-selected', 'true')
+  await expect(card.getByTestId('approval-approve')).toBeDisabled()
+  await page.keyboard.press('a')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(card.getByTestId('approval-blocker')).toContainText(/eligibility/i)
+  expect(posts).toEqual([])
+})
+
+test('an operator opens the card database in Autonomy without granting any change',
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await mockAllAPIs(page)
+    await page.route('**/api/v1/auth/me', route =>
+      route.fulfill({ json: { ...mockAuthMe, role: 'operator' } }))
+    await routeFleet(page)
+    const posts = await routeActions(page, { ledger: () => [],
+      pending: () => ({ pending: [{ ...pendingQueued(), eligible: true }] }) })
+    const card = { ...approvalCard, queue_id: 41, database: 'orders',
+      trust: { line: 'Trust level L1' } }
+    await page.route(url => url.pathname === '/api/v1/approvals', route =>
+      route.fulfill({ json: { cards: [card], total: 1, errors: [] } }))
+    const decisions = await routeTrust(page, () => ({ json: trustBody([selfRow(true)]) }))
+    await page.goto('/#/changes?tab=pending&queue=41&database=orders')
+    const link = page.getByRole('link', { name: 'Autonomy for orders' })
+    await expect(link).toHaveAttribute('href', '#/autonomy?database=orders')
+    const request = page.waitForRequest(url => new URL(url.url()).pathname === '/api/v1/trust')
+    await link.press('Enter')
+    expect(new URL((await request).url()).search).toBe('?database=orders')
+    await expect(page).toHaveURL(/#\/autonomy\?database=orders$/)
+    await expect(page.getByTestId('trust-row-orders-hygiene-vacuum')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Re-approve' })).toHaveCount(0)
+    expect(posts).toEqual([])
+    expect(decisions).toEqual([])
+  })

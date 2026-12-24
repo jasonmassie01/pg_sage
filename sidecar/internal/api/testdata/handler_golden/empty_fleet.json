@@ -48,7 +48,7 @@
     "request": "GET /api/v1/actions",
     "status": 200,
     "content_type": "application/json",
-    "cache_control": "no-store",
+    "cache_control": "private, no-store",
     "body": {
       "actions": [],
       "database": "all",
@@ -104,7 +104,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "database is required"
+      "code": "invalid_request",
+      "error": "database is required",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   }
 ]

@@ -84,3 +84,13 @@ func TestToBaseUnits(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingBytesExact(t *testing.T) {
+	for bytes, want := range map[float64]string{
+		0: "0B", 1023: "1023B", 1024: "1kB", 1536: "1536B", 1572864: "1536kB", 1 << 20: "1MB", 1 << 30: "1GB", 1 << 40: "1TB",
+	} {
+		if got := SettingBytes(bytes); got != want {
+			t.Errorf("%.0f rendered as %q", bytes, got)
+		}
+	}
+}

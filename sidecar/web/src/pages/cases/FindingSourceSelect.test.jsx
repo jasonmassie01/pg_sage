@@ -1,7 +1,9 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FindingSourceSelect } from './FindingSourceSelect'
-import { findingSourceFromHash, hashWithFindingSource } from './findingSource'
+import {
+  findingSourceFromHash, findingSourceLabel, hashWithFindingSource,
+} from './findingSource'
 import { CasesPage } from '../CasesPage'
 
 // rules-12b: the Cases page asks the server for one finding source
@@ -10,6 +12,7 @@ import { CasesPage } from '../CasesPage'
 // server-side test runs parallel requests.
 
 const SOURCES = ['forecaster', 'optimizer', 'rules']
+const SOURCE_LABELS = ['Forecasts', 'Index optimizer', 'Rule checks']
 const optimizerCase = {
   id: 'finding:prod:missing_index:table:public.orders', source_type: 'finding',
   source_ids: ['1'], database_name: 'prod', title: 'Missing index on orders',
@@ -78,14 +81,36 @@ describe('hashWithFindingSource', () => {
   })
 })
 
+describe('findingSourceLabel', () => {
+  // W-20: the select showed the server's raw keys (query_tuning, sre).
+  it('names every subsystem the server registry lists', () => {
+    const named = {
+      advisor: 'Advisor', cloud: 'Cloud', custom: 'Custom checks', facts: 'Facts',
+      forecaster: 'Forecasts', governance: 'Governance', incident: 'Incidents',
+      migration: 'Migrations', optimizer: 'Index optimizer', query_tuning: 'Query tuning',
+      rules: 'Rule checks', schema_lint: 'Schema lint', sre: 'Sage SRE', tuning: 'Tuning',
+    }
+    for (const [key, label] of Object.entries(named)) {
+      expect(findingSourceLabel(key), key).toBe(label)
+    }
+  })
+
+  it('words a subsystem from a newer server without underscores', () => {
+    expect(findingSourceLabel('cloud_cost_audit')).toBe('Cloud cost audit')
+    expect(findingSourceLabel('')).toBe('')
+  })
+})
+
 describe('FindingSourceSelect', () => {
   it('is a labelled select defaulting to All with the server sources', () => {
     const onChange = vi.fn()
     render(<FindingSourceSelect value="" sources={SOURCES} onChange={onChange} />)
     const select = screen.getByLabelText('Issue source')
     expect(select.value).toBe('')
-    const options = [...select.querySelectorAll('option')].map(o => o.textContent)
-    expect(options).toEqual(['All', ...SOURCES])
+    const options = [...select.querySelectorAll('option')]
+    // W-20: options name the source; their values stay the server's keys.
+    expect(options.map(o => o.textContent)).toEqual(['All', ...SOURCE_LABELS])
+    expect(options.map(o => o.value)).toEqual(['', ...SOURCES])
     fireEvent.change(select, { target: { value: 'optimizer' } })
     expect(onChange).toHaveBeenCalledWith('optimizer')
   })
@@ -110,6 +135,8 @@ describe('FindingSourceSelect', () => {
       <FindingSourceSelect value="optimizer" sources={SOURCES} onChange={vi.fn()} />)
     expect(screen.getByTestId('finding-source-note'))
       .toHaveTextContent(/incidents and query hints are hidden/i)
+    expect(screen.getByTestId('finding-source-note'))
+      .toHaveTextContent('Showing Index optimizer issues only')
     rerender(<FindingSourceSelect value="" sources={SOURCES} onChange={vi.fn()} />)
     expect(screen.queryByTestId('finding-source-note')).toBeNull()
   })

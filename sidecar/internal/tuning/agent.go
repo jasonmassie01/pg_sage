@@ -154,6 +154,9 @@ func (a *Agent) Tune(ctx context.Context, cur, prev *collector.Snapshot) (
 	if cur == nil {
 		return analyzer.TuningOutput{}, errors.New("tuning: no snapshot")
 	}
+	if m, ok := a.deps.Model.(interface{ IsEnabled() bool }); ok && !m.IsEnabled() {
+		return analyzer.TuningOutput{ModelUnavailable: true}, nil
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	cats := analyzer.TuningCategories()

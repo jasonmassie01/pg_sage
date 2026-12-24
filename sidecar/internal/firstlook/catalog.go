@@ -8,7 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/pg-sage/sidecar/internal/rolegrants"
+	"github.com/pg-sage/sidecar/internal/catalogfacts"
+	"github.com/pg-sage/sidecar/internal/pgversion"
 )
 
 // Every first-look statement reads only the system catalog and the
@@ -132,35 +133,19 @@ func readXID(ctx context.Context, tx pgx.Tx) (XIDState, error) {
 // tableoid of pg_attrdef instead of a constant, so no constant-classid
 // prefix of pg_depend_depender_index can compete with the keyed index.
 // The last_value CASE matches pg_sequences on every major version.
-const sequencesSQL = tag + `SELECT n.nspname::text, sc.relname::text,
+const sequencesSQL = tag + catalogfacts.CounterColumns + `SELECT n.nspname::text, sc.relname::text,
   CASE WHEN pg_catalog.has_sequence_privilege(sc.oid, 'SELECT,USAGE')
     THEN pg_catalog.pg_sequence_last_value(sc.oid::regclass) END,
-  sq.seqmin, sq.seqmax, sq.seqincrement, sq.seqcycle,
+  sq.seqmin, sq.seqmax, sq.seqincrement, sq.seqcycle AND NOT COALESCE(col.keyed,false),
   pg_catalog.has_sequence_privilege(sc.oid, 'SELECT,USAGE'),
-  COALESCE(col.name, ''), COALESCE(col.type, '')
+  COALESCE(dn.nspname::text || '.' || dt.relname::text || '.' || col.attname::text, ''),
+  COALESCE(pg_catalog.format_type(col.atttypid,NULL),'')
 FROM pg_catalog.pg_sequence sq
 JOIN pg_catalog.pg_class sc ON sc.oid = sq.seqrelid
 JOIN pg_catalog.pg_namespace n ON n.oid = sc.relnamespace
-LEFT JOIN LATERAL (
-  SELECT dn.nspname::text || '.' || dt.relname::text || '.' || a.attname::text AS name,
-    pg_catalog.format_type(a.atttypid, a.atttypmod) AS type
-  FROM (SELECT d.refobjid AS relid, d.refobjsubid AS attnum FROM pg_catalog.pg_depend d
-        WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = sq.seqrelid
-          AND d.refclassid = 'pg_catalog.pg_class'::regclass
-          AND d.deptype IN ('a', 'i') AND d.refobjsubid > 0
-        UNION
-        SELECT ad.adrelid, ad.adnum FROM pg_catalog.pg_depend d
-        JOIN pg_catalog.pg_attrdef ad ON ad.tableoid = d.classid AND ad.oid = d.objid
-        WHERE d.refclassid = 'pg_catalog.pg_class'::regclass AND d.refobjid = sq.seqrelid
-          AND d.deptype = 'n') u
-  JOIN pg_catalog.pg_attribute a ON a.attrelid = u.relid AND a.attnum = u.attnum
-    AND NOT a.attisdropped
-  JOIN pg_catalog.pg_class dt ON dt.oid = u.relid
-  JOIN pg_catalog.pg_namespace dn ON dn.oid = dt.relnamespace
-  ORDER BY CASE a.atttypid WHEN 'pg_catalog.int2'::regtype THEN 1
-    WHEN 'pg_catalog.int4'::regtype THEN 2 WHEN 'pg_catalog.int8'::regtype THEN 3
-    ELSE 4 END, 1
-  LIMIT 1) col ON true
+LEFT JOIN narrow_counter col ON col.seqid=sq.seqrelid
+LEFT JOIN pg_catalog.pg_class dt ON dt.oid=col.refobjid
+LEFT JOIN pg_catalog.pg_namespace dn ON dn.oid=dt.relnamespace
 WHERE ` + userSchemas + `
 ORDER BY 1, 2
 LIMIT $1`
@@ -263,7 +248,7 @@ const extensionsSQL = tag + `SELECT current_user::text,
   EXISTS (SELECT 1 FROM pg_catalog.pg_settings WHERE name = 'pg_stat_statements.max'),
   (SELECT setting FROM pg_catalog.pg_settings WHERE name = 'shared_preload_libraries'),
   (SELECT setting FROM pg_catalog.pg_settings WHERE name = 'session_preload_libraries'),
-  ` + rolegrants.QueryTextVisibleSQL
+  ` + pgversion.QueryTextVisibleSQL
 
 func readExtensions(ctx context.Context, tx pgx.Tx) (Extensions, error) {
 	var e Extensions

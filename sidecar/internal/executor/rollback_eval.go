@@ -2,12 +2,12 @@ package executor
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pg-sage/sidecar/internal/analyzer"
 	"github.com/pg-sage/sidecar/internal/selfmonitor"
@@ -88,6 +88,10 @@ func targetQueryIDs(f analyzer.Finding) []int64 {
 
 func detailInt64(v any) int64 {
 	switch x := v.(type) {
+	case json.Number:
+		if id, err := x.Int64(); err == nil {
+			return id
+		}
 	case int64:
 		return x
 	case int:
@@ -115,12 +119,24 @@ func updateActionOutcome(
 			outcome, actionID)
 	}
 	var err error
-	var tag pgconn.CommandTag
+	var changed bool
 	wait := outcomeWriteBackoff
 	for attempt := 1; ; attempt++ {
-		tag, err = pool.Exec(ctx, `/* pg_sage executor */ UPDATE sage.action_log
-			 SET outcome = $1, rollback_reason = $2, measured_at = now()
-			 WHERE id = $3`, outcome, reason, actionID)
+		// Recovery settlement can commit before its caller adds a more specific
+		// reason. Lock the previous state so concurrent deliveries count one
+		// transition and preserve when that transition was first measured.
+		err = pool.QueryRow(ctx, `/* pg_sage executor */ WITH prior AS (
+			SELECT id, outcome FROM sage.action_log WHERE id=$3 FOR UPDATE
+		)
+		UPDATE sage.action_log AS a
+		SET outcome=$1,rollback_reason=$2,measured_at=CASE
+			WHEN prior.outcome IS DISTINCT FROM $1 THEN now() ELSE a.measured_at END
+		FROM prior WHERE a.id=prior.id AND
+			(prior.outcome IS DISTINCT FROM $1 OR a.rollback_reason IS DISTINCT FROM $2)
+		RETURNING prior.outcome IS DISTINCT FROM a.outcome`, outcome, reason, actionID).Scan(&changed)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil // no such action, or the exact receipt is already durable
+		}
 		if err == nil || attempt == outcomeWriteAttempts || ctx.Err() != nil {
 			break
 		}
@@ -133,7 +149,7 @@ func updateActionOutcome(
 	if err != nil {
 		return fmt.Errorf("record outcome %s for action %d: %w", outcome, actionID, err)
 	}
-	if tag.RowsAffected() > 0 {
+	if changed {
 		countActionOutcome(ctx, pool, actionID, outcome)
 	}
 	return nil
@@ -222,6 +238,14 @@ func finalizeActionVerification(
 		SELECT decision_id, $1, '{"kind":"executor_postcheck"}'::jsonb,
 			'{}'::jsonb, 1, now(), now(), $2, $3, now() FROM candidate
 		RETURNING id
+	), receipt AS (
+		UPDATE sage.action_queue q SET verification_status = CASE $2::text
+		  WHEN 'success' THEN 'verified' WHEN 'revert' THEN 'reverted'
+		  WHEN 'failed' THEN 'failed' ELSE 'inconclusive' END
+		WHERE q.action_log_id=$1 AND q.status='executed' AND EXISTS(SELECT 1 FROM inserted)
+		  -- An undo points to the same log row but carries its own recovery verdict.
+		  AND q.reverts_action_id IS NULL
+		  AND COALESCE(q.action_type,'') NOT IN ('restore_dropped_index','revert_action')
 	)
 	UPDATE sage.action_log al SET verification_id=inserted.id
 	FROM inserted WHERE al.id=$1 RETURNING inserted.id`,

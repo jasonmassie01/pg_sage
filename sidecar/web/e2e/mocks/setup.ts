@@ -14,6 +14,7 @@ export interface SetupState {
   connected: boolean
   model: boolean
   channel: boolean
+  scopedChannel?: boolean
   setup: Record<string, string>
   writes: { method: string, path: string, body: unknown }[]
   // configConflict makes the database config PUT answer 409 (a second
@@ -79,7 +80,7 @@ const doctorReport = {
 
 // llmConfig copies the global config GET (config_global_handlers.go).
 const llmConfig = {
-  mode: 'fleet', desired_generation: 5, config: {
+  mode: 'fleet', desired_generation: 5, active_generation: 5, config: {
     'llm.enabled': { value: 'true', source: 'default' },
     'llm.endpoint': { value: '', source: 'default' },
     'llm.model': { value: '', source: 'default' },
@@ -125,13 +126,20 @@ function answer(s: SetupState, method: string, path: string, route: Route): Repl
     s.connected = true
     return { status: 201, json: { id: 1, name: DB } }
   }
-  if (path === '/api/v1/config/global' && method === 'PUT') return { json: { ok: true } }
+  if (path === '/api/v1/config/global' && method === 'PUT') {
+    return { json: { status: 'updated', desired_generation: 6, active_generation: 6,
+      pending_restart: [] } }
+  }
   if (path === '/api/v1/llm/test') {
     if (s.llmClass === 'ok') s.model = true
     return { json: { class: s.llmClass, latency_ms: 310, model: 'model-a', tokens: 4,
       circuit_state: 'closed', ...(s.llmClass === 'ok' ? {} : { error: 'HTTP 401' }) } }
   }
   if (path === '/api/v1/notifications/channels' && method === 'POST') {
+    if (s.scopedChannel && body(route).test_before_save === true) {
+      s.channel = true
+      return { status: 201, json: { id: 9, test_sent: true } }
+    }
     return { status: 201, json: { id: 9 } }
   }
   if (path === '/api/v1/notifications/channels/9/test') {
@@ -154,6 +162,9 @@ function answer(s: SetupState, method: string, path: string, route: Route): Repl
 
 function answerGet(s: SetupState, path: string): Reply {
   switch (path) {
+    case '/api/v1/notifications/channels':
+      return { json: s.scopedChannel ? { channels: [], available_databases: [DB] }
+        : { channels: [] } }
     case '/api/v1/databases': return { json: fleet(s) }
     case '/api/v1/onboarding':
       return { json: { databases: s.connected ? [onboardingEntry(s)] : [] } }

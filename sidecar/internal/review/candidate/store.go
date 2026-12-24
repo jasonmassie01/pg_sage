@@ -13,13 +13,6 @@ import (
 // ErrNotFound is a (run, candidate) the store does not hold.
 var ErrNotFound = errors.New("review candidate not found")
 
-// Stored is a candidate as sage.review_candidate holds it.
-type Stored struct {
-	Candidate
-	RunID  int64
-	Status Status
-}
-
 // Store keeps a review run's candidates in sage.review_candidate.
 type Store struct{ pool *pgxpool.Pool }
 
@@ -61,7 +54,7 @@ func (s *Store) Save(ctx context.Context, runID int64, cands []Candidate) (int, 
 			return 0, fmt.Errorf("encode the operator fields of %s: %w", c.name(), err)
 		}
 		tag, err := tx.Exec(ctx, insertSQL, runID, c.ID, c.Generator, c.Dimension, c.Kind,
-			c.Target, c.ActionType, c.ForwardSQL, c.RollbackSQL, c.EvidenceIDs, pred,
+			c.Target, c.ActionType, c.ForwardSQL, c.RollbackSQL, c.EvidenceIDs, string(pred),
 			c.Reversible, c.Reason, c.Approval, c.ApprovalReason, op)
 		if err != nil {
 			return 0, fmt.Errorf("insert review candidate %s of run %d: %w", c.name(), runID,
@@ -106,9 +99,14 @@ func (s *Store) SetStatus(ctx context.Context, runID int64, id string, to Status
 }
 
 // operatorJSON is the operator column: NULL for a candidate without one.
-func operatorJSON(op *Operator) ([]byte, error) {
+func operatorJSON(op *Operator) (*string, error) {
 	if op == nil {
 		return nil, nil
 	}
-	return json.Marshal(op)
+	raw, err := json.Marshal(op)
+	if err != nil {
+		return nil, err
+	}
+	text := string(raw)
+	return &text, nil
 }

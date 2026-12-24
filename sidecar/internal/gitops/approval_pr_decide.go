@@ -57,7 +57,7 @@ func (p *ApprovalPRs) decideRow(ctx context.Context, rec ApprovalPRRecord) (bool
 	case codehost.PRMerged:
 		return p.decideMerged(ctx, rec, st, item)
 	case codehost.PRClosed:
-		return p.decideClosed(ctx, rec, pending)
+		return p.decideClosed(ctx, rec, item)
 	}
 	if !pending {
 		return p.finish(ctx, rec, PRStateSuperseded, fmt.Sprintf("already decided in "+
@@ -71,20 +71,44 @@ func (p *ApprovalPRs) decideRow(ctx context.Context, rec ApprovalPRRecord) (bool
 	return false, nil
 }
 
-// decideClosed rejects the change of a PR closed unmerged.
+type rejectionKey struct{}
+
+// ReviewedRejection returns the original item read before polling the host.
+// Preserve the queue API for callers that have no external review.
+func ReviewedRejection(ctx context.Context) (ApprovalItem, bool) {
+	item, ok := ctx.Value(rejectionKey{}).(ApprovalItem)
+	return item, ok
+}
+
+// A close without a merge only rejects the change shown on that exact PR.
 func (p *ApprovalPRs) decideClosed(ctx context.Context, rec ApprovalPRRecord,
-	pending bool) (bool, error) {
-	reason := fmt.Sprintf("closed in %s#%d", rec.Repo, rec.PRNumber)
-	if pending {
-		err := p.Queue.Reject(ctx, rec.Database, rec.QueueID, 0, reason)
-		if err == nil {
-			return p.finishQuiet(ctx, rec, PRStateRejected, reason, 0)
-		}
-		if !errors.Is(err, ErrAlreadyDecided) {
-			return false, err
-		}
+	item ApprovalItem) (bool, error) {
+	const changed = "the database or change was revised, review it in pg_sage"
+	const decided = "already decided or no longer pending in pg_sage"
+	c := item.Card
+	now := p.now()
+	switch {
+	case c.Status != "pending":
+		return p.finishQuiet(ctx, rec, PRStateSuperseded, decided, 0)
+	case !now.Before(rec.ExpiresAt) || (!c.ExpiresAt.IsZero() && !now.Before(c.ExpiresAt)):
+		return p.finishQuiet(ctx, rec, PRStateExpired, "expired before the close was observed", 0)
+	case rec.CardHash == "" || rec.CardHash != c.CardHash ||
+		rec.Database != c.Database || rec.QueueID != c.QueueID:
+		return p.finishQuiet(ctx, rec, PRStateSuperseded, changed, 0)
 	}
-	return p.finishQuiet(ctx, rec, PRStateSuperseded, "already decided in pg_sage", 0)
+	reason := fmt.Sprintf("closed in %s#%d", rec.Repo, rec.PRNumber)
+	bound := context.WithValue(ctx, rejectionKey{}, item)
+	err := p.Queue.Reject(bound, rec.Database, rec.QueueID, 0, reason)
+	switch {
+	case err == nil:
+		return p.finishQuiet(ctx, rec, PRStateRejected, reason, 0)
+	case errors.Is(err, ErrAlreadyDecided):
+		return p.finishQuiet(ctx, rec, PRStateSuperseded, decided, 0)
+	case errors.Is(err, ErrItemChanged):
+		return p.finishQuiet(ctx, rec, PRStateSuperseded, changed, 0)
+	default:
+		return false, err
+	}
 }
 
 // decideMerged approves the change as the merger, or refuses the merge.

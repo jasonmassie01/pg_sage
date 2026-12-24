@@ -32,18 +32,10 @@ func (a *PostgresApplier) Apply(ctx context.Context, step planpkg.Step) error {
 	if a == nil || a.pool == nil {
 		return fmt.Errorf("migration apply pool is unavailable")
 	}
-	lockTimeoutMS := int(a.lockTimeout / time.Millisecond)
-	option := executor.WithLockTimeout(lockTimeoutMS)
-	var err error
-	if step.RequiresTopLevel {
-		err = executor.ExecConcurrently(
-			ctx, a.pool, step.SQL, a.statementTimeout, option,
-		)
-	} else {
-		err = executor.ExecInTransaction(
-			ctx, a.pool, step.SQL, a.statementTimeout, option,
-		)
-	}
+	s, _ := ctx.Value(authorizedExpand{}).(executor.MigrationStep)
+	s.Kind, s.SQL, s.TopLevel = string(step.Kind), step.SQL, step.RequiresTopLevel
+	s.Statement, s.Lock = a.statementTimeout, a.lockTimeout
+	err := executor.ApplyMigration(ctx, a.pool, s)
 	if err != nil {
 		return fmt.Errorf("apply migration step %s: %w", step.Kind, err)
 	}

@@ -14,7 +14,7 @@ import (
 
 // Lock-chain fast path (Sage SRE M0). The analyzer cycle (default 600 s)
 // is too slow to page on a blocking chain, so a separate ticker probes
-// lock chains every rca.lock_chain_interval_seconds (default 60 s) and
+// lock chains every rca.lock_chain_interval_seconds (default 15 s) and
 // opens or updates the lock_contention incident at once. Escalation and
 // auto-resolution still count analyzer cycles, so their configured
 // meaning is unchanged; a fast-path sighting only defers auto-resolution
@@ -40,20 +40,16 @@ func (e *Engine) ObserveLockChains(
 	if sig == nil {
 		return nil
 	}
-	inc := lockContentionIncident(sig)
-	inc.DatabaseName = e.databaseName
-	e.observe(&inc)
-	if e.fastFired == nil {
-		e.fastFired = make(map[string]bool)
-	}
-	e.fastFired[sig.ID] = true
-	key := identityString(&inc)
-	for _, open := range e.activeIncidents() {
-		if identityString(&open) == key {
-			return []Incident{open}
+	var out []Incident
+	for _, inc := range lockGroups(sig) {
+		inc.DatabaseName = e.databaseName
+		e.observe(&inc)
+		e.markFired(sig.ID)
+		if open, ok := e.openByIdentity(identityString(&inc)); ok {
+			out = append(out, open)
 		}
 	}
-	return nil
+	return out
 }
 
 // LockChainProbe returns the current lock_chain findings for one
@@ -65,6 +61,7 @@ type LockChainTicker struct {
 	eng      *Engine
 	pool     *pgxpool.Pool
 	probe    LockChainProbe
+	waits    *analyzer.LockChainObserver
 	interval time.Duration
 	logFn    func(string, string, ...any)
 
@@ -113,16 +110,55 @@ func (t *LockChainTicker) Run(ctx context.Context) {
 	}
 	ticks, stop := t.newTicker(t.interval)
 	defer stop()
+	last := t.now()
+	var broughtForward time.Time
 	for {
+		due := t.extraCheck(last)
+		var follow <-chan time.Time
+		if !due.IsZero() {
+			follow = time.After(due.Sub(t.now()))
+		}
 		select {
 		case <-ctx.Done():
 			return
+		case <-t.waits.AlertChanged():
+			continue
 		case <-ticks:
-			t.runTick(ctx)
+			if !broughtForward.IsZero() && t.now().Sub(broughtForward) < 5*time.Second {
+				continue
+			}
+		case <-follow:
+			// A simultaneous observation may have removed the last waiter.
+			if at := t.extraCheck(last); at.IsZero() || at.After(t.now()) {
+				continue
+			}
+			broughtForward = t.now()
 		case <-t.nudges:
-			t.runTick(ctx)
+			broughtForward = t.now()
+		}
+		last = t.now()
+		t.runTick(ctx)
+	}
+}
+
+// WatchWaits attaches the shared observer before Run starts. The timer only
+// requests a live check. The finding still needs a full minute of real wait.
+func (t *LockChainTicker) WatchWaits(o *analyzer.LockChainObserver) {
+	t.waits = o
+}
+
+func (t *LockChainTicker) extraCheck(last time.Time) time.Time {
+	due := t.waits.AlertDeadline()
+	if !due.After(last) {
+		// A failed probe leaves its old evidence intact. Do not spin on it.
+		due = time.Time{}
+	}
+	if t.interval > 5*time.Second && t.eng != nil && t.eng.lockOpen() {
+		if fast := last.Add(5 * time.Second); due.IsZero() || fast.Before(due) {
+			return fast
 		}
 	}
+	return due
 }
 
 func (t *LockChainTicker) runTick(ctx context.Context) {
@@ -159,9 +195,9 @@ func (t *LockChainTicker) Nudge() bool {
 
 // Tick runs one fast-path pass: load incident state, probe lock chains,
 // record the observation and persist (which also notifies). Nothing is
-// written when no chain is found.
-func (t *LockChainTicker) Tick(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, fastPathTickTimeout)
+// written when no chain is found and no delivery is pending.
+func (t *LockChainTicker) Tick(run context.Context) error {
+	ctx, cancel := context.WithTimeout(run, fastPathTickTimeout)
 	defer cancel()
 	if err := t.hydrate(ctx); err != nil {
 		return fmt.Errorf("hydrate incident state: %w", err)
@@ -171,12 +207,17 @@ func (t *LockChainTicker) Tick(ctx context.Context) error {
 	}
 	findings, err := t.probe(ctx)
 	if err != nil {
+		if t.eng.observeLockSilence(nil, false) {
+			err = errors.Join(err, t.eng.persistIncidents(ctx, run, t.pool))
+		}
 		return fmt.Errorf("lock-chain probe: %w", err)
 	}
-	if len(t.eng.ObserveLockChains(ctx, findings)) == 0 {
+	seen := t.eng.ObserveLockChains(ctx, findings)
+	dirty := t.eng.observeLockSilence(seen, true)
+	if !dirty && len(seen) == 0 && !t.eng.HasPending() {
 		return nil
 	}
-	if err := t.eng.PersistIncidents(ctx, t.pool); err != nil {
+	if err := t.eng.persistIncidents(ctx, run, t.pool); err != nil {
 		return fmt.Errorf("persist incidents: %w", err)
 	}
 	return nil

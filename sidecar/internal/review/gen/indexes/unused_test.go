@@ -15,6 +15,9 @@ import (
 func unusedFact(name string) workpack.IndexFact {
 	f := fact("v", name, "z", 4096)
 	f.Scans = int64(0)
+	w := spec("db1", 90, "ok").Window
+	f.History = &workpack.IndexHistory{OID: 10, First: w.From, Last: w.To,
+		Epoch: "epoch", MaxGapSeconds: 60}
 	return f
 }
 
@@ -27,7 +30,7 @@ func TestGenerate_ZeroScansOverTheWholeWindowIsUnused(t *testing.T) {
 	c := cands[0]
 	if c.Kind != KindUnused || c.ActionType != "drop_unused_index" ||
 		c.Target != "public.v_z" || c.Prediction.Tier != candidate.TierNone ||
-		!strings.Contains(c.Reason, "90 days") {
+		!strings.Contains(c.Reason, "90 days") || !strings.Contains(c.Reason, "replica") {
 		t.Fatalf("unused step %+v", c)
 	}
 	if !slices.Equal(c.EvidenceIDs, []string{"index/idx/public.v_z"}) ||
@@ -122,8 +125,8 @@ func TestGenerate_AWindowADayShortIsPartial(t *testing.T) {
 	if err != nil || cov.Status != candidate.CoveragePartial || cov.WindowDays != 89 {
 		t.Fatalf("coverage %+v, err %v; want partial over 89 days", cov, err)
 	}
-	if len(cands) != 1 || !strings.Contains(cands[0].Reason, "89 days") {
-		t.Fatalf("candidates %+v, want the unused step over 89 days", cands)
+	if len(cands) != 0 {
+		t.Fatalf("89 days did not meet the requested 90-day minimum: %+v", cands)
 	}
 }
 
@@ -233,5 +236,28 @@ func TestGenerate_IDsAreStableAcrossRebuiltPacks(t *testing.T) {
 	if len(first) != 2 || len(second) != 2 || first[0].ID != second[0].ID ||
 		first[1].ID != second[1].ID {
 		t.Fatalf("ids changed between two runs: %v / %v", first, second)
+	}
+}
+
+func TestTwoMinutesNeverBecomeNinetyDays(t *testing.T) {
+	for _, mode := range []string{"brief", "legacy", "gap", "missing oid", "missing epoch"} {
+		f := unusedFact("v_z")
+		switch mode {
+		case "brief":
+			f.History.Last = f.History.First.Add(120000000000)
+		case "legacy":
+			f.History = nil
+		case "gap":
+			f.History.MaxGapSeconds = 86401
+		case "missing oid":
+			f.History.OID = 0
+		case "missing epoch":
+			f.History.Epoch = ""
+		}
+		pack := mustPack(t, spec("db1", 90, "ok", f))
+		cands, cov, err := New(nil).Generate(context.Background(), pack, env("db1"))
+		if err != nil || len(cands) != 0 || cov.Status != candidate.CoveragePartial {
+			t.Errorf("%s: %+v %+v %v", mode, cands, cov, err)
+		}
 	}
 }

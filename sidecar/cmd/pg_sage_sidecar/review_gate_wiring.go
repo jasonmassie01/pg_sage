@@ -14,9 +14,8 @@ import (
 // only an admin's approval (POST .../review/gate/{id}/approve) grants. A
 // failed window or a change of the review model revokes at once.
 
-// reviewGateTick is the evaluation's tick: one evaluation per hour per
-// model and rule, however many grades or sidecars run in it.
-const reviewGateTick = time.Hour
+// Leave a second evaluation opportunity before the one-hour grant expiry.
+const reviewGateTick = 30 * time.Minute
 
 // reviewModelName is the model the review pass would run on, as
 // llm.Manager.ForPurpose("review") picks its client: llm.review_llm when
@@ -54,7 +53,13 @@ func (rt *databaseRuntime) evaluateReviewGate(ctx context.Context) {
 	if rt.spec.Pool == nil {
 		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
 	model := reviewModelName(rt.cfg)
+	if rt.cfg != nil && (!rt.cfg.Review.Enabled ||
+		rt.cfg.Review.ModelPass == config.ReviewModelPassOff) {
+		model = ""
+	}
 	res, err := rt.reviewGate().Evaluate(ctx, model, time.Now().Truncate(reviewGateTick))
 	if err != nil {
 		logWarn(rt.spec.Scope, "db %q: review model gate not evaluated: %v", rt.spec.Name,

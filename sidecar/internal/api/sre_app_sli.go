@@ -26,22 +26,22 @@ func appSLISampleHandler(mgr *fleet.DatabaseManager, cfg *config.Config) http.Ha
 		user := UserFromContext(r.Context())
 		mode, _ := r.Context().Value(authModeContextKey).(string)
 		if user == nil || user.ID <= 0 || user.Role != auth.RoleAdmin || mode != auth.DatabricksAppMode {
-			sreErrorCode(w, "Databricks administrator identity required", "forbidden", http.StatusForbidden)
+			denyCode(w, "Databricks administrator identity required", "forbidden", http.StatusForbidden)
 			return
 		}
 		if cfg == nil || !cfg.SRE.SLO.Enabled {
-			sreErrorCode(w, "SLO ingestion is not enabled", "not_configured", http.StatusServiceUnavailable)
+			denyCode(w, "SLO ingestion is not enabled", "not_configured", http.StatusServiceUnavailable)
 			return
 		}
 		names, databases := r.URL.Query()["name"], r.URL.Query()["database"]
 		if len(names) != 0 || len(databases) != 1 || databases[0] == "" {
-			sreErrorCode(w, "one explicit database is required", "invalid_request", http.StatusBadRequest)
+			denyCode(w, "one explicit database is required", "invalid_request", http.StatusBadRequest)
 			return
 		}
 		name, database := r.PathValue("name"), databases[0]
 		inst := instanceNamed(mgr, database)
 		if inst == nil {
-			sreErrorCode(w, "database not found", "not_found", http.StatusNotFound)
+			denyCode(w, "database not found", "not_found", http.StatusNotFound)
 			return
 		}
 		configured := false
@@ -51,31 +51,31 @@ func appSLISampleHandler(mgr *fleet.DatabaseManager, cfg *config.Config) http.Ha
 			}
 		}
 		if !configured || inst.SLO == nil || !inst.SLO.DatabaseScopedPush() || !inst.SLO.HasPush(name) || inst.SLO.Database() != inst.Name {
-			sreErrorCode(w, "explicit database-bound push SLO not found", "not_found", http.StatusNotFound)
+			denyCode(w, "explicit database-bound push SLO not found", "not_found", http.StatusNotFound)
 			return
 		}
 		// The durable samples key predates database scopes. Fail closed if a
 		// registered second engine could consume the same deployment SLO name.
 		for _, other := range sortedInstances(mgr) {
 			if other.Name != inst.Name && other.SLO != nil && other.SLO.HasPush(name) {
-				sreErrorCode(w, "SLO name is ambiguous across databases", "scope_ambiguous", http.StatusConflict)
+				denyCode(w, "SLO name is ambiguous across databases", "scope_ambiguous", http.StatusConflict)
 				return
 			}
 		}
 		if inst.Investigations == nil || inst.Investigations.Coordinator() == nil {
-			sreErrorCode(w, "registered database identity unavailable", "metadata_unavailable", http.StatusServiceUnavailable)
+			denyCode(w, "registered database identity unavailable", "metadata_unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		body, err := io.ReadAll(io.LimitReader(r.Body, maxSignedBody+1))
 		if err != nil || len(body) > maxSignedBody {
-			sreErrorCode(w, "body too large or unreadable", "invalid_request", http.StatusRequestEntityTooLarge)
+			denyCode(w, "body too large or unreadable", "invalid_request", http.StatusRequestEntityTooLarge)
 			return
 		}
 		var p slo.PushSample
 		dec := json.NewDecoder(bytes.NewReader(body))
 		dec.DisallowUnknownFields()
 		if err = dec.Decode(&p); err != nil || dec.Decode(new(any)) != io.EOF {
-			sreErrorCode(w, "body must contain only a sample object", "invalid_request", http.StatusBadRequest)
+			denyCode(w, "body must contain only a sample object", "invalid_request", http.StatusBadRequest)
 			return
 		}
 		if p.Series == "" {

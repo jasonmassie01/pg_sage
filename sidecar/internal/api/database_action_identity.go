@@ -39,10 +39,13 @@ func actionIdentityView(rec store.DatabaseRecord) map[string]any {
 }
 
 // writeDatabaseInputError answers a refused create or update: 400 with
-// code invalid_action_identity for the action identity, plain 400 for
+// code invalid_action_identity for the action identity, invalid_request for
 // other validation. It reports whether it wrote a response. Store
 // validation messages never carry a password.
 func writeDatabaseInputError(w http.ResponseWriter, err error) bool {
+	if writePreparationError(w, err) {
+		return true
+	}
 	switch {
 	case errors.Is(err, store.ErrActionIdentity):
 		w.Header().Set("Content-Type", "application/json")
@@ -51,7 +54,7 @@ func writeDatabaseInputError(w http.ResponseWriter, err error) bool {
 			"code": "invalid_action_identity", "error": err.Error()})
 		return true
 	case errors.Is(err, store.ErrValidation):
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 		return true
 	}
 	return false
@@ -85,7 +88,7 @@ func testRequestedActionIdentity(
 	if err != nil {
 		return &ConnectionTestResult{Status: "error", Error: err.Error()}
 	}
-	return testFromConnStringAtIP(ctx, connStr, req.resolvedIP)
+	return testDatabaseRole(ctx, connStr, req.resolvedIP, false)
 }
 
 // testManagedActionIdentity tests a managed database's action role: the
@@ -106,7 +109,7 @@ func testManagedActionIdentity(
 	if connStr == "" {
 		return nil
 	}
-	return testFromConnStringAtIP(ctx, connStr, "")
+	return testDatabaseRole(ctx, connStr, "", false)
 }
 
 // csvHeaderProblem explains a CSV header the import refuses; "" accepts it.

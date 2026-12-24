@@ -65,6 +65,7 @@ type footprintComponent struct {
 }
 
 type footprintDatabaseView struct {
+	StatementEntries   *float64             `json:"statement_entries"`
 	Database           string               `json:"database"`
 	Known              footprintKnown       `json:"known"`
 	WindowSeconds      *float64             `json:"window_seconds"`
@@ -163,6 +164,7 @@ func footprintView(name string, fp analyzer.SelfFootprint,
 	}
 	storage := c.SchemaBytes > 0
 	v := footprintDatabaseView{Database: name,
+		StatementEntries:   known(float64(c.StatementEntries), c.EntriesKnown),
 		Known:              footprintKnown{Window: window, Statements: stmts, Storage: storage},
 		WindowSeconds:      known(c.WindowSeconds, window),
 		CycleSeconds:       known(c.CycleSeconds, cycle),
@@ -174,7 +176,7 @@ func footprintView(name string, fp analyzer.SelfFootprint,
 		SchemaBytes:        known(float64(c.SchemaBytes), storage),
 		BlocksBudget: known(float64(cfg.SelfBudget.BlocksPerHour),
 			cfg.SelfBudget.BlocksPerHour > 0),
-		StorageBudgetBytes: known(float64(int64(cfg.SelfBudget.StorageMB)<<20),
+		StorageBudgetBytes: known(float64(cfg.SelfBudget.StorageLimit(c.DatabaseBytes)),
 			cfg.SelfBudget.StorageMB > 0),
 		TopStatements: footprintStatements(fp.Top, stmts),
 	}

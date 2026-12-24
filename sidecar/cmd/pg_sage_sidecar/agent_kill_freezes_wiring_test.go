@@ -22,6 +22,10 @@ func TestLateKillSwitch_OpenFreezes(t *testing.T) {
 		t.Fatalf("before startup: %+v, %v; want ErrUnavailable", list, err)
 	}
 
+	_, err = lateKillSwitch{}.OpenFreeze(t.Context(), "database", "orders")
+	if !errors.Is(err, agentguard.ErrUnavailable) {
+		t.Fatalf("targeted read before startup: %v", err)
+	}
 	sw, err := agentguard.NewSwitch(agentguard.KillDeps{
 		Config: agentguard.DefaultKillConfig(),
 		Targets: func(context.Context) ([]agentguard.KillTarget, error) {
@@ -34,5 +38,9 @@ func TestLateKillSwitch_OpenFreezes(t *testing.T) {
 	_, err = lateKillSwitch{}.OpenFreezes(context.Background())
 	if !errors.Is(err, agentguard.ErrUnavailable) {
 		t.Fatalf("a switch without a control database: %v, want ErrUnavailable", err)
+	}
+	_, err = lateKillSwitch{}.OpenFreeze(t.Context(), "database", "orders")
+	if !errors.Is(err, agentguard.ErrUnavailable) {
+		t.Fatalf("targeted read without store: %v", err)
 	}
 }

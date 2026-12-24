@@ -36,6 +36,10 @@ func registerAPIRoutes(
 func registerFindingRoutes(mux *http.ServeMux, mgr *fleet.DatabaseManager) {
 	routeAggregate(mux, "GET /api/v1/databases", gateViewer, mgr,
 		aggregateHandler(databasesHandler))
+	routeAggregate(mux, "GET /api/v1/home", gateViewer, mgr, aggregateHandler(homeHandler))
+	routeAggregate(mux, "GET /api/v1/issues", gateViewer, mgr, aggregateHandler(issuesHandler))
+	routeRead(mux, "GET /api/v1/issue", gateViewer, readDatabase(queryDatabase),
+		issueHandler(mgr))
 	routeAggregate(mux, "GET /api/v1/findings", gateViewer, mgr,
 		aggregateHandler(findingsListHandler))
 	routeAggregate(mux, "GET /api/v1/findings/{id}", gateViewer, mgr,
@@ -62,8 +66,8 @@ func registerObservabilityRoutes(
 ) {
 	routeAggregate(mux, "GET /api/v1/actions", gateViewer, mgr,
 		aggregateHandler(actionsListHandler))
-	routeAggregate(mux, "GET /api/v1/actions/{id}", gateViewer, mgr,
-		aggregateHandler(actionDetailHandler))
+	routeRead(mux, "GET /api/v1/actions/{id}", gateViewer,
+		readScope{kind: readKindAggregate}, actionDetailHandler(mgr))
 	routeAggregate(mux, "GET /api/v1/action-outcomes", gateViewer, mgr,
 		aggregateHandler(actionOutcomesHandler))
 	routeAggregate(mux, "GET /api/v1/tuning/calibration", gateViewer, mgr,
@@ -119,11 +123,10 @@ func registerProcessControlRoutes(
 		resumeHandler(mgr))
 	routeDB(mux, "POST /api/v1/resume", gateOperator, queryDatabase, resumeH)
 
-	// Restart the sidecar process so startup-only settings (trust tiers,
-	// maintenance window, execution mode, intervals) take effect. Requires
-	// a supervisor (launcher loop / orchestrator) that relaunches on the
-	// restart exit code; returns 501 if no restart hook is wired.
+	// A process restart applies startup-only settings across all databases.
+	route(mux, "GET /api/v1/restart", gateAdmin, http.HandlerFunc(restartHandler))
 	route(mux, "POST /api/v1/restart", gateAdmin, http.HandlerFunc(restartHandler))
+	route(mux, "DELETE /api/v1/restart", gateAdmin, http.HandlerFunc(restartHandler))
 }
 
 // registerLLMModelRoutes covers model listing and admin model discovery.

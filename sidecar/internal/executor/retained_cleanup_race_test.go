@@ -36,7 +36,8 @@ func TestRetainedCleanupPreservesIndexReplacedAfterValidation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}})
-	err := (&executorIndexActions{exec: e}).Retain(t.Context(), id, verify.Verdict{Retain: true})
+	err := (&executorIndexActions{exec: e}).Retain(t.Context(), id,
+		verify.Verdict{Outcome: verify.OutcomeImproved, Retain: true})
 	var currentOID int64
 	lookupErr := e.pool.QueryRow(t.Context(),
 		`SELECT COALESCE(to_regclass('public.cleanup_old')::bigint,0)`).Scan(&currentOID)
@@ -75,7 +76,9 @@ func TestRetainedCleanupReviewWritePreservesCancellation(t *testing.T) {
 
 func TestRetainedCleanupReviewDoesNotRevertOrRescheduleSuccessfulWatch(t *testing.T) {
 	e, id, _ := retainedFixture(t, true, "")
-	verifier := &fakeIndexVerifier{watchVerdict: verify.Verdict{Retain: true, Status: "success"}}
+	verifier := &fakeIndexVerifier{watchVerdict: verify.Verdict{
+		Outcome: verify.OutcomeImproved, Retain: true, Status: "success",
+	}}
 	lifecycle := newVerifiedIndexLifecycle(verifier, &executorIndexActions{exec: e})
 	err := lifecycle.WatchApplied(t.Context(), verifiedIndexAction{
 		RollbackSQL: "DROP INDEX CONCURRENTLY public.cleanup_new", WatchID: "reviewed-cleanup",

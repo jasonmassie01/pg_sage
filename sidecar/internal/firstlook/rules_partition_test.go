@@ -59,8 +59,8 @@ func TestPartitionNeverScannedSumsChildren(t *testing.T) {
 	requireEvidence(t, it)
 	noConcurrently(t, it)
 	if !strings.Contains(it.Detail, "3 partition indexes") ||
-		!strings.Contains(it.Detail, "24 kB") {
-		t.Fatalf("detail %q does not count the 3 partition indexes and their 24 kB", it.Detail)
+		!strings.Contains(it.Detail, "24,576 bytes") {
+		t.Fatalf("detail %q does not count the 3 partition indexes and their 24,576 bytes", it.Detail)
 	}
 	if !strings.Contains(it.Caveat, "ACCESS EXCLUSIVE") ||
 		!strings.Contains(it.Caveat, "Counters cover") {
@@ -350,7 +350,7 @@ func TestPartitionUnindexedForeignKey(t *testing.T) {
 		Columns: []int16{1}, ColumnNames: []string{"a"}, RefTable: "public.parent",
 		TableRows: -1, Partitioned: true}
 	items := UnindexedForeignKeys([]ForeignKey{part}, nil, 0)
-	if len(items) != 1 || items[0].SuggestedSQL != "CREATE INDEX ON public.child (a);" {
+	if len(items) != 1 || items[0].SuggestedSQL != "CREATE INDEX child_a_fk_idx ON public.child (a);" {
 		t.Fatalf("partitioned foreign key: %+v", items)
 	}
 	noConcurrently(t, Item{Rule: items[0].Rule, SuggestedSQL: items[0].SuggestedSQL})
@@ -360,7 +360,7 @@ func TestPartitionUnindexedForeignKey(t *testing.T) {
 	}
 	part.Partitioned = false
 	plain := UnindexedForeignKeys([]ForeignKey{part}, nil, 0)
-	if plain[0].SuggestedSQL != "CREATE INDEX CONCURRENTLY ON public.child (a);" ||
+	if plain[0].SuggestedSQL != "CREATE INDEX CONCURRENTLY child_a_fk_idx ON public.child (a);" ||
 		plain[0].Caveat != "" {
 		t.Fatalf("ordinary foreign key changed: %+v", plain[0])
 	}

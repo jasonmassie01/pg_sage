@@ -73,7 +73,9 @@ in-place restart of the primary, a short write outage. See
 | `secrets.databaseURLKey` | `database-url` | Key of the database URL (`SAGE_DATABASE_URL_FILE`) |
 | `secrets.llmAPIKeyKey` | `""` | Key of the LLM API key (`SAGE_LLM_API_KEY_FILE`) |
 | `secrets.encryptionKeyKey` | `""` | Key of the encryption passphrase (`SAGE_ENCRYPTION_KEY_FILE`) |
-| `persistence.existingClaim` | `""` (an emptyDir) | Claim for `data_dir` (`/var/lib/pg_sage`) |
+| `persistence.enabled` | `true` | Create a retained 64 Mi claim for `/var/lib/pg_sage` |
+| `persistence.storageClass` | `""` | Use the cluster default storage class unless named |
+| `persistence.existingClaim` | `""` | Use this claim in place of the generated claim |
 | `tls.existingSecret` | `""` | `kubernetes.io/tls` Secret; the API and probes switch to HTTPS |
 | `cnpg.cluster` | `""` | CloudNativePG Cluster of the standalone database |
 | `cnpg.namespace` | `""` (the release namespace) | Namespace of the Clusters |
@@ -87,9 +89,15 @@ in-place restart of the primary, a short write outage. See
 | `networkPolicy.enabled`, `.from` | `false`, `[]` | Ingress policy for the API and metrics ports; empty `from` allows any peer |
 
 Without `secrets.encryptionKeyKey`, pg_sage generates
-`/var/lib/pg_sage/encryption.key` and seals stored secrets with it. On the
-default emptyDir a pod restart loses that key and the secrets sealed under it:
-set an encryption key or `persistence.existingClaim`.
+`/var/lib/pg_sage/encryption.key` and seals stored secrets with it. Back up
+that file alongside the database. Before upgrading a deployment using an
+emptyDir, copy its key to persistent storage and specify that claim in
+`persistence.existingClaim`. The chart keeps a generated claim on uninstall.
+To reuse it after reinstalling, supply its name in `persistence.existingClaim`.
+
+Use `persistence.enabled=false` only with a configured
+`secrets.encryptionKeyKey` or an existing claim. A temporary volume loses
+local delivery information when the pod is replaced.
 
 ## Tests
 

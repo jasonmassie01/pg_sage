@@ -24,13 +24,13 @@ func investigationTranscriptHandler(mgr *fleet.DatabaseManager) http.HandlerFunc
 	return func(w http.ResponseWriter, r *http.Request) {
 		keep, ok := keepIdentifiers(r.URL.Query().Get("keep_identifiers"))
 		if !ok {
-			sreErrorCode(w, "keep_identifiers must be true or false", "invalid_request",
+			denyCode(w, "keep_identifiers must be true or false", "invalid_request",
 				http.StatusBadRequest)
 			return
 		}
 		if u := UserFromContext(r.Context()); keep && (u == nil ||
 			u.Role != "admin" && u.Role != "operator") {
-			sreErrorCode(w, "keeping identifiers needs the operator or admin role",
+			denyCode(w, "keeping identifiers needs the operator or admin role",
 				"forbidden", http.StatusForbidden)
 			return
 		}
@@ -42,7 +42,7 @@ func investigationTranscriptHandler(mgr *fleet.DatabaseManager) http.HandlerFunc
 			sre.TranscriptOptions{KeepIdentifiers: keep})
 		switch {
 		case errors.Is(err, sre.ErrNoTranscript):
-			sreErrorCode(w, "this investigation did not run the investigator",
+			denyCode(w, "this investigation did not run the investigator",
 				"no_transcript", http.StatusNotFound)
 		case err != nil:
 			sreErrorResponse(w, r, err)

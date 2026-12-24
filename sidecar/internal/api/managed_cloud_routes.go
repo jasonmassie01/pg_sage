@@ -61,7 +61,7 @@ func managedChangesHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 		}
 		for _, st := range statuses {
 			if !validManagedStatus(st) {
-				jsonError(w, "unknown status "+strconv.Quote(st), http.StatusBadRequest)
+				deny(w, "unknown status "+strconv.Quote(st), http.StatusBadRequest)
 				return
 			}
 		}
@@ -95,12 +95,12 @@ func managedChangeDecisionHandler(mgr *fleet.DatabaseManager, approve bool) http
 	return func(w http.ResponseWriter, r *http.Request) {
 		user := UserFromContext(r.Context())
 		if user == nil {
-			jsonError(w, "sign in to decide a managed change", http.StatusUnauthorized)
+			deny(w, "sign in to decide a managed change", http.StatusUnauthorized)
 			return
 		}
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil || id <= 0 {
-			jsonError(w, "invalid managed change id", http.StatusBadRequest)
+			deny(w, "invalid managed change id", http.StatusBadRequest)
 			return
 		}
 		database, ok := readDatabaseParam(w, r)
@@ -108,7 +108,7 @@ func managedChangeDecisionHandler(mgr *fleet.DatabaseManager, approve bool) http
 			return
 		}
 		if database == "" || database == "all" {
-			jsonError(w, "database is required", http.StatusBadRequest)
+			deny(w, "database is required", http.StatusBadRequest)
 			return
 		}
 		if rejectUnknownDatabase(w, mgr, database) {
@@ -116,7 +116,7 @@ func managedChangeDecisionHandler(mgr *fleet.DatabaseManager, approve bool) http
 		}
 		pool := mgr.PoolForDatabase(database)
 		if pool == nil {
-			jsonError(w, "database not found", http.StatusNotFound)
+			deny(w, "database not found", http.StatusNotFound)
 			return
 		}
 		rec, err := managedparam.NewStore(pool).Decide(r.Context(), id, approve, user.ID,
@@ -143,9 +143,9 @@ func writeManagedDecision(w http.ResponseWriter, r *http.Request, rec managedpar
 	err error) {
 	switch {
 	case errors.Is(err, managedparam.ErrNotFound):
-		jsonError(w, "managed change not found", http.StatusNotFound)
+		deny(w, "managed change not found", http.StatusNotFound)
 	case errors.Is(err, managedparam.ErrNotPending):
-		jsonError(w, "managed change is no longer pending", http.StatusConflict)
+		deny(w, "managed change is no longer pending", http.StatusConflict)
 	case err != nil:
 		internalError(w, r, "decide managed change", err)
 	default:

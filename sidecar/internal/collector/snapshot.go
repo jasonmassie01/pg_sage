@@ -3,23 +3,27 @@ package collector
 import (
 	"time"
 
+	"github.com/pg-sage/sidecar/internal/catalogfacts"
+	"github.com/pg-sage/sidecar/internal/copies"
 	"github.com/pg-sage/sidecar/internal/sre/probes"
 )
 
 // Snapshot holds all stats collected in a single cycle.
 type Snapshot struct {
-	CollectedAt   time.Time
-	Queries       []QueryStats
-	Tables        []TableStats
-	Indexes       []IndexStats
-	ForeignKeys   []ForeignKey
-	System        SystemStats
-	Locks         []LockInfo
-	Sequences     []SequenceStats
-	Replication   *ReplicationStats
-	IO            []IOStats             `json:"io,omitempty"`
-	Partitions    []PartitionInfo       `json:"partitions,omitempty"`
-	PreparedXacts []PreparedTransaction `json:"prepared_xacts,omitempty"`
+	Copies            *copies.Status `json:"-"`
+	CopyHistoryFailed bool           `json:"-"`
+	CollectedAt       time.Time
+	Queries           []QueryStats
+	Tables            []TableStats
+	Indexes           []IndexStats
+	ForeignKeys       []ForeignKey
+	System            SystemStats
+	Locks             []LockInfo
+	Sequences         []SequenceStats
+	Replication       *ReplicationStats
+	IO                []IOStats             `json:"io,omitempty"`
+	Partitions        []PartitionInfo       `json:"partitions,omitempty"`
+	PreparedXacts     []PreparedTransaction `json:"prepared_xacts,omitempty"`
 	// XminHolders are the holders of this database's xmin horizon
 	// (probes.XminHorizonSQL: sessions, standbys' feedback, prepared
 	// transactions, slots), oldest first. Not persisted.
@@ -112,6 +116,12 @@ type QueryStats struct {
 
 // TableStats mirrors pg_stat_user_tables + size info.
 type TableStats struct {
+	RelTuples        float64    `json:"-"`
+	RelPages         int64      `json:"-"`
+	StatsState       string     `json:"-"`
+	Readable         bool       `json:"-"`
+	Restricted       bool       `json:"-"`
+	RelID            uint32     `json:"relid,omitempty"`
 	SchemaName       string     `json:"schemaname"`
 	RelName          string     `json:"relname"`
 	SeqScan          int64      `json:"seq_scan"`
@@ -173,18 +183,20 @@ func (ts TableStats) IsUnlogged() bool {
 
 // IndexStats mirrors pg_stat_user_indexes + pg_indexes metadata.
 type IndexStats struct {
-	SchemaName   string `json:"schemaname"`
-	RelName      string `json:"relname"`
-	IndexRelName string `json:"indexrelname"`
-	IdxScan      int64  `json:"idx_scan"`
-	IdxTupRead   int64  `json:"idx_tup_read"`
-	IdxTupFetch  int64  `json:"idx_tup_fetch"`
-	IndexBytes   int64  `json:"index_bytes"`
-	IsUnique     bool   `json:"indisunique"`
-	IsPrimary    bool   `json:"indisprimary"`
-	IsValid      bool   `json:"indisvalid"`
-	IndexDef     string `json:"indexdef"`
-	IndexType    string `json:"index_type"`
+	// Live comparison evidence is not exported with persisted counters.
+	Facts        *catalogfacts.Index `json:"-"`
+	SchemaName   string              `json:"schemaname"`
+	RelName      string              `json:"relname"`
+	IndexRelName string              `json:"indexrelname"`
+	IdxScan      int64               `json:"idx_scan"`
+	IdxTupRead   int64               `json:"idx_tup_read"`
+	IdxTupFetch  int64               `json:"idx_tup_fetch"`
+	IndexBytes   int64               `json:"index_bytes"`
+	IsUnique     bool                `json:"indisunique"`
+	IsPrimary    bool                `json:"indisprimary"`
+	IsValid      bool                `json:"indisvalid"`
+	IndexDef     string              `json:"indexdef"`
+	IndexType    string              `json:"index_type"`
 	// IndexRelID is the index's oid: a dropped and recreated index under
 	// the same name is a new object. Zero when unknown (legacy rows).
 	IndexRelID uint32 `json:"indexrelid"`
@@ -200,6 +212,7 @@ type IndexStats struct {
 // PartitionedIndex is a partitioned (relkind I) index: an index on a
 // partitioned table, with no storage of its own and no statistics row.
 type PartitionedIndex struct {
+	IndexDef     string `json:"indexdef,omitempty"`
 	SchemaName   string `json:"schemaname"`
 	RelName      string `json:"relname"`
 	IndexRelName string `json:"indexrelname"`
@@ -233,8 +246,17 @@ type ForeignKey struct {
 
 // SystemStats holds database-wide health metrics.
 type SystemStats struct {
-	ActiveBackends    int `json:"active_backends"`
-	IdleInTransaction int `json:"idle_in_transaction"`
+	LongWork          []LongWork `json:"-"`
+	LongWorkKnown     bool       `json:"-"`
+	DeadlocksDay      int64      `json:"deadlocks_day"`
+	DeadlocksKnown    bool       `json:"deadlocks_known"`
+	deadlockFrom      time.Time
+	deadlockHistory   []deadlockObservation
+	Pressure          *SessionPressure `json:"session_pressure,omitempty"`
+	MaxWALBytes       int64            `json:"-"`
+	Safety            *SafetySettings  `json:"-"`
+	ActiveBackends    int              `json:"active_backends"`
+	IdleInTransaction int              `json:"idle_in_transaction"`
 	// IdleInTxMaxSeconds is how long this database's longest
 	// idle-in-transaction client session has been idle (rca-03); 0 with
 	// none.
@@ -287,6 +309,8 @@ type SystemStats struct {
 	// could not be read this cycle.
 	WALLSN    int64     `json:"wal_lsn,omitempty"`
 	WALReadAt time.Time `json:"wal_read_at,omitzero"`
+	// walReadMark retains the monotonic midpoint for consecutive in-process reads.
+	walReadMark time.Time
 	// CheckpointStatsEpoch is the instant since which TotalCheckpoints
 	// accumulates: the later of the checkpoint view's stats_reset
 	// (pg_stat_bgwriter before 17, pg_stat_checkpointer from 17) and the
@@ -350,6 +374,10 @@ type LockInfo struct {
 
 // SequenceStats tracks sequence usage and exhaustion risk.
 type SequenceStats struct {
+	Bound        string  `json:"-"`
+	BoundType    string  `json:"-"`
+	Limit        int64   `json:"-"`
+	Keyed        bool    `json:"-"`
 	SchemaName   string  `json:"schemaname"`
 	SequenceName string  `json:"sequencename"`
 	DataType     string  `json:"data_type"`
@@ -412,45 +440,6 @@ type PartitionInfo struct {
 	ChildSchema  string `json:"child_schema"`
 	ParentTable  string `json:"parent_table"`
 	ParentSchema string `json:"parent_schema"`
-}
-
-// ConfigSnapshot holds PostgreSQL configuration and runtime state
-// collected for the advisor features.
-type ConfigSnapshot struct {
-	PGSettings          []PGSetting       `json:"pg_settings"`
-	TableReloptions     []TableReloption  `json:"table_reloptions"`
-	ConnectionStates    []ConnectionState `json:"connection_states"`
-	WALPosition         string            `json:"wal_position"`
-	ExtensionsAvailable []string          `json:"extensions_available"`
-	// OwnsDatabase: pg_sage's role has the database owner's privileges, so
-	// ALTER DATABASE ... SET can run (advisors-07). Unread (legacy rows),
-	// it is false: database-scope changes stay advisory.
-	OwnsDatabase bool `json:"owns_database,omitempty"`
-}
-
-// PGSetting holds a single row from pg_settings.
-type PGSetting struct {
-	Name           string `json:"name"`
-	Context        string `json:"context"`
-	Setting        string `json:"setting"`
-	Unit           string `json:"unit"`
-	Source         string `json:"source"`
-	PendingRestart bool   `json:"pending_restart"`
-	SetPrivilege   bool   `json:"set_privilege,omitempty"`
-}
-
-// TableReloption holds per-table reloptions (autovacuum overrides).
-type TableReloption struct {
-	SchemaName string `json:"schemaname"`
-	RelName    string `json:"relname"`
-	Reloptions string `json:"reloptions"`
-}
-
-// ConnectionState holds connection count and duration by state.
-type ConnectionState struct {
-	State              string  `json:"state"`
-	Count              int     `json:"count"`
-	AvgDurationSeconds float64 `json:"avg_duration_seconds"`
 }
 
 // SlotInfo describes a replication slot.

@@ -22,8 +22,15 @@ chmod +x pg_sage
 
 ### Windows
 
-Windows users should currently build from source with Go 1.26+ and Node.js
-22+. The release archives are published for Linux and macOS.
+For x64, choose a release with `pg_sage_windows_amd64.zip`. Verify the archive
+against that release's signed checksums, then extract it in PowerShell.
+
+```powershell
+Expand-Archive -LiteralPath .\pg_sage_windows_amd64.zip -DestinationPath .\pg_sage
+.\pg_sage\pg_sage.exe --version
+```
+
+For releases without a Windows archive, use Docker or build from source.
 
 ---
 
@@ -33,9 +40,13 @@ Windows users should currently build from source with Go 1.26+ and Node.js
 docker run --name pg_sage \
   -e SAGE_DATABASE_URL="postgres://sage_agent:YOUR_PASSWORD@host:5432/db" \
   -e SAGE_PROMETHEUS_ADDR=0.0.0.0:8187 \
-  -p 8080:8080 -p 8187:8187 \
+  -v pg_sage_data:/var/lib/pg_sage \
+  -p 127.0.0.1:8080:8080 -p 127.0.0.1:8187:8187 \
   ghcr.io/jasonmassie01/pg_sage:latest
 ```
+
+Back up the generated encryption key in `pg_sage_data` separately. Reuse the volume
+when replacing the container so saved credentials remain readable.
 
 The image is published for linux/amd64 and linux/arm64 (one manifest list;
 Docker pulls the image for your platform, including Graviton and Apple

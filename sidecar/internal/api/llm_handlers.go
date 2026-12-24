@@ -33,26 +33,24 @@ func listModelsWithDiscovery(
 	return func(w http.ResponseWriter, r *http.Request) {
 		cfg := activeLLMConfig(controller)
 		if err := cfg.ValidateDatabricksApp(); err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if cfg.Endpoint == "" || (cfg.APIKey == "" && cfg.Auth != "databricks") {
-			jsonError(w,
-				"LLM not configured (missing endpoint or API key)",
-				http.StatusServiceUnavailable)
+			jsonResponse(w, map[string]any{"models": []string{}, "configured": false})
 			return
 		}
 
 		models, err := modelsForConfig(r.Context(), cfg, llmModelsHTTPClient, discover)
 		if err != nil {
 			slog.Error("LLM list models failed", "error", err)
-			jsonError(w, "LLM request failed",
+			deny(w, "LLM request failed",
 				http.StatusBadGateway)
 			return
 		}
 
 		jsonResponse(w, map[string]any{
-			"models":  models,
+			"models": models, "configured": true,
 			"current": cfg.Model,
 		})
 	}
@@ -85,7 +83,7 @@ func discoverModelsWithDiscovery(
 		apiKeySupplied := false
 		var req modelDiscoveryRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			jsonError(w, "invalid JSON", http.StatusBadRequest)
+			deny(w, "invalid JSON", http.StatusBadRequest)
 			return
 		}
 		for key, raw := range req.Config {
@@ -96,7 +94,7 @@ func discoverModelsWithDiscovery(
 			switch key {
 			case "llm.auth":
 				if value != "" && value != "api_key" && value != "databricks" {
-					jsonError(w, "invalid LLM authentication mode", http.StatusBadRequest)
+					deny(w, "invalid LLM authentication mode", http.StatusBadRequest)
 					return
 				}
 				discoveryCfg.Auth = value
@@ -113,7 +111,7 @@ func discoverModelsWithDiscovery(
 			}
 		}
 		if err := discoveryCfg.ValidateDatabricksApp(); err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if endpointSupplied && discoveryCfg.Auth == "databricks" {
@@ -123,19 +121,19 @@ func discoverModelsWithDiscovery(
 			// native lister. Existing native config also pins its API origin.
 			if configuredAuth == "databricks" && configuredEndpoint != "" &&
 				!sameLLMOrigin(discoveryCfg.Endpoint, configuredEndpoint) {
-				jsonError(w, "Databricks endpoint override must use the configured HTTPS workspace origin", http.StatusBadRequest)
+				deny(w, "Databricks endpoint override must use the configured HTTPS workspace origin", http.StatusBadRequest)
 				return
 			}
 		} else if endpointSupplied {
 			if err := validateLLMDiscoveryEndpoint(
 				r.Context(), discoveryCfg.Endpoint,
 			); err != nil {
-				jsonError(w, "invalid LLM endpoint", http.StatusBadRequest)
+				deny(w, "invalid LLM endpoint", http.StatusBadRequest)
 				return
 			}
 			if !sameLLMEndpoint(discoveryCfg.Endpoint, configuredEndpoint) &&
 				!apiKeySupplied {
-				jsonError(w,
+				deny(w,
 					"API key required for endpoint override",
 					http.StatusBadRequest)
 				return
@@ -143,9 +141,7 @@ func discoverModelsWithDiscovery(
 		}
 
 		if discoveryCfg.Endpoint == "" || (discoveryCfg.APIKey == "" && discoveryCfg.Auth != "databricks") {
-			jsonError(w,
-				"LLM not configured (missing endpoint or API key)",
-				http.StatusServiceUnavailable)
+			deny(w, "LLM not configured (missing endpoint or API key)", http.StatusServiceUnavailable)
 			return
 		}
 
@@ -156,7 +152,7 @@ func discoverModelsWithDiscovery(
 		models, err := modelsForConfig(r.Context(), discoveryCfg, httpClient, discover)
 		if err != nil {
 			slog.Error("LLM list models failed", "error", err)
-			jsonError(w, "LLM request failed",
+			deny(w, "LLM request failed",
 				http.StatusBadGateway)
 			return
 		}
@@ -249,7 +245,7 @@ func llmTestHandler(budgets LLMBudgetRegistry) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		prober, ok := budgets.(LLMProber)
 		if !ok || prober == nil {
-			jsonError(w, "LLM not configured", http.StatusServiceUnavailable)
+			deny(w, "LLM not configured", http.StatusServiceUnavailable)
 			return
 		}
 		res := prober.ProbeLLM(r.Context())
@@ -266,7 +262,7 @@ func llmBudgetResetHandler(
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		if mgr == nil {
-			jsonError(w,
+			deny(w,
 				"LLM not configured",
 				http.StatusServiceUnavailable)
 			return

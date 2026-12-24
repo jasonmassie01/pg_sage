@@ -39,6 +39,10 @@ func ValidateConfigOverride(key, value string) error {
 // validateSpec applies the key's registry range or enum, then the named
 // special types' own grammars.
 func validateSpec(spec config.KeySpec, value string) error {
+	if spec.Key == "api.public_url" {
+		_, err := config.PublicURL(value)
+		return err
+	}
 	if spec.HasRange {
 		return validateNumber(spec, value)
 	}

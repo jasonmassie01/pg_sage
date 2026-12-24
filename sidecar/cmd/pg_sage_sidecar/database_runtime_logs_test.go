@@ -114,6 +114,22 @@ func TestPoolHostPort(t *testing.T) {
 	}
 }
 
+// PGPORT supplies a missing port. A configured port must still take precedence.
+// Keep this test serial because it temporarily sets a process environment variable.
+func TestPoolHostPortEnvironment(t *testing.T) {
+	t.Setenv("PGPORT", "6544")
+	for _, tc := range []struct{ name, url, want string }{
+		{"inherited", "postgres://u@pg1/app", "pg1:6544"},
+		{"explicit", "postgres://u@pg1:5432/app", "pg1:5432"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := poolHostPort(hostPool(t, tc.url)); got != tc.want {
+				t.Fatalf("poolHostPort = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func hostPool(t *testing.T, url string) *pgxpool.Pool {
 	t.Helper()
 	pcfg, err := pgxpool.ParseConfig(url)
@@ -139,6 +155,7 @@ func TestRuntimeEndReleasesClusterScope(t *testing.T) {
 	pool := hostPool(t, "postgres://u@pg1:5432/app")
 	fanout := logwatch.NewLogFanout(&logwatch.FileWatcher{})
 	a, aCancel, aDone := clusterRuntime(t, "a", pool, fanout)
+	t.Cleanup(func() { aCancel(); aDone.Wait() })
 	b, bCancel, bDone := clusterRuntime(t, "b", pool, fanout)
 	t.Cleanup(func() { bCancel(); bDone.Wait() })
 	if !a.rca.ClusterOwner() || b.rca.ClusterOwner() {
@@ -188,13 +205,18 @@ func TestRuntimeEndWithoutLogSubscription(t *testing.T) {
 	saved := runtimeClusterOwners
 	runtimeClusterOwners = newClusterOwnerSet()
 	t.Cleanup(func() { runtimeClusterOwners = saved })
+	pool := hostPool(t, "postgres://u@pg1:5432/app")
 	ctx, cancel := context.WithCancel(context.Background())
 	rt := &databaseRuntime{ctx: ctx, workers: &sync.WaitGroup{},
-		spec: databaseRuntimeSpec{Name: "a", Pool: hostPool(t, "postgres://u@pg1/app")},
+		spec: databaseRuntimeSpec{Name: "a", Pool: pool},
 		rca:  ownerEngine()}
+	t.Cleanup(func() { cancel(); rt.workers.Wait() })
 	rt.joinClusterScope(nil)
 	if len(runtimeClusterOwners.clusters["pg1:5432"]) != 1 {
 		t.Fatal("runtime without logwatch did not join its cluster")
+	}
+	if runtimeClusterOwners.clusters["pg1:5432"]["a"] != rt.rca || !rt.rca.ClusterOwner() {
+		t.Fatal("runtime without logwatch did not own the cluster as a")
 	}
 	cancel()
 	rt.workers.Wait()

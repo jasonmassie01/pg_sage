@@ -17,7 +17,7 @@ feature spends, pricing, and recommended budgets.
 | `llm.optimizer_llm.token_budget_daily` | 500,000 | Daily tokens of each optimizer client |
 | `llm.optimizer_llm.cooldown_seconds` | 300 | As `llm.cooldown_seconds`, for the optimizer client |
 | `llm.optimizer_llm.fallback_to_general` | true | Tuning retries on the general client when the optimizer fails |
-| `briefing.schedule` | `0 6 * * *` | One briefing a day |
+| `briefing.schedule` | `0 9 * * 1` | Monday at 09:00 in the message time zone |
 | `advisor.interval_seconds` | 86,400 (one day) | Seconds between configuration-advisor cycles |
 | `tuning.max_cases_per_cycle` | 3 | Tuning cases worked per analyzer cycle and database |
 | `tuning.max_requests_per_cycle` | 12 | Tuning model requests per analyzer cycle and database |
@@ -81,7 +81,6 @@ Ask Sage is also held to its own `ask.*` budgets.
 
 | Feature | Code | Calls the model | Cap per call |
 |---------|------|-----------------|--------------|
-| Briefing | `internal/briefing` | once per `briefing.schedule` run (default daily) | 4,096 |
 | Configuration advisor | `internal/advisor` | once per `advisor.interval_seconds` (default daily): up to 4 calls, one each for WAL, connections, rewrites and bloat (`advisor.*_enabled`) | 4,096 |
 | Tuning agent | `internal/tuning` | each analyzer cycle that has a case (`tuning.enabled`) | bounded per cycle by `tuning.max_requests_per_cycle` and `tuning.max_tokens_per_cycle` |
 | Plan-change narrator | `internal/analyzer` | each `plan_regression` finding of an analyzer cycle | 512 |
@@ -98,14 +97,16 @@ Ask Sage is also held to its own `ask.*` budgets.
 | First look | `internal/firstlook` | a database's first-look summary, when its items changed since the last first look (start or re-check) | 400 |
 | Agent column classifier | `internal/agentguard/classify` | the daily column classification pass of agent governance | 2,048 |
 | Sage Review model pass | `internal/review/modelpass`, `internal/agentloop` | each review with candidates (`review.model_pass`, default `auto`): `review.model_runs` (default 3) tool loops, or 2 with `review.consensus: refute`; the `review` client (`llm.review_llm`, else the optimizer, else the general client) | 6,000 per call, at most 150,000 tokens per run |
-| Sage Review fleet pass | `internal/review/fleet` | once a calendar month (UTC) in fleet and meta mode with `review.enabled`, on the leader: the triage (`review.triage_model`, default the general client's model) makes one call per 200 members, then the general client one summary call; a fleet of one makes none | 2,048 per triage call, 1,024 for the summary |
 | PR mode | `internal/cases`, `cmd/pg_sage_sidecar` | with `agents.pr_mode` on and a model configured, once per pull request pg_sage opens: the first paragraph of its description, from redacted facts (no SQL text); the template is used when the model is off or fails | 400 |
 
-The scheduled consumers make a handful of calls a day per database: one briefing, up to
+The weekly briefing uses measured work and open issues. It consumes zero model tokens.
+Older usage records may still show the briefing purpose.
+
+The scheduled consumers make a handful of calls a day per database: up to
 four advisor calls, one facts pass, the classifier's daily pass, and the first look once.
 The rest follow events: analyzer cases, incidents, operator questions and DDL. On a busy
-database the tuning agent dominates, and the binding cap is the client's
-`llm.token_budget_daily`.
+database the tuning agent can dominate. New installations share one daily limit,
+`llm.daily_tokens`. Upgraded installations can retain their older budgets.
 
 ## Estimates by Database Size
 
@@ -175,13 +176,13 @@ llm:
 
 1. **Keep the advisor daily** (`advisor.interval_seconds: 86400`, the default) — each cycle
    is up to 4 calls; an hourly advisor makes 24 times as many
-2. **Keep briefing daily** (default) vs hourly — saves ~23x briefing tokens
+2. **Use the weekly briefing** for a summary that needs no AI calls
 3. **Lower `tuning.max_requests_per_cycle` / `tuning.max_tokens_per_cycle`** — the tuning agent's per-database, per-cycle budget
 4. **Use Flash/Haiku for general**, Pro/Sonnet only for `optimizer_llm`
 5. **Disable unused proposal types** — e.g. `advisor.vacuum_enabled: false` stops storage-parameter proposals
 6. **Lower `context_budget_tokens`** (for example 2048) if your schema is simple. It is the
    trim target for attached context: lowering it shrinks advisor, tuning and explain prompts.
-   It does not cap answers (the briefing has its own 4096-token cap) or agent conversations
+   It does not cap answers or agent conversations
 7. **Increase analyzer interval** to 1,200s+ for stable workloads — fewer tuning cycles
 
 ## Circuit Breaker and Dedup
@@ -251,3 +252,22 @@ midnight UTC.
   client logs when its circuit breaker opens, with the last error class and the pause.
 - Restarts: today's usage is kept in `sage.llm_usage` in the control database and restored
   at startup; `GET /api/v1/llm/status` reports `usage_restored_at` and `ledger_last_flush_at`
+
+## Shared allowance
+
+Fresh installations use `llm.daily_tokens` for the whole installation. Its default is
+500,000 tokens per UTC day. Set zero for unlimited use. A positive value must be
+50,000 to 50,000,000. A request reserves its estimate before contacting a provider.
+Actual use can exceed the estimate and counts in full.
+
+| Work | Highest share of total used and reserved |
+| --- | --- |
+| Background, including index ideas and unattended reviews | 60% |
+| Questions, explanations and connection checks | 85% |
+| Incident investigations and explanations | 100% |
+
+On a fleet, a database can use up to 30% for background work. At restart, historical
+database totals conservatively count toward that database's background allowance.
+The process-wide total is counted once. Existing explicit per-client and global
+configurations keep their old limits until you select the new daily setting.
+The former monthly fleet model pass no longer runs.

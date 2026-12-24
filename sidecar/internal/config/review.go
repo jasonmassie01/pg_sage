@@ -69,6 +69,8 @@ const (
 // ReviewConfig configures Sage Review. Every field is read when a
 // database's runtime starts (restart lifecycle).
 type ReviewConfig struct {
+	DeepReview DeepReviewConfig `yaml:"deep_review"`
+
 	Enabled            bool   `yaml:"enabled" doc:"Grade each database against the rubric after its first look, then every grade_interval_hours. Deterministic and read-only; writes only sage.review_* rows. Default: true."`
 	GradeIntervalHours int    `yaml:"grade_interval_hours" doc:"Hours between two grades of one database. Range 1-720. Default: 24."`
 	WindowDays         int    `yaml:"window_days" doc:"Days of history the review generators judge (index portfolio, ...); a pack shorter than this, as retention allows, is partial coverage. Range 14-100. Default: 90."`
@@ -79,15 +81,16 @@ type ReviewConfig struct {
 	CalendarDays       int    `yaml:"calendar_days" doc:"Days after the last full review at which the calendar trigger starts the next one; event triggers start one sooner. Range 1-365. Default: 30."`
 	MinIntervalHours   int    `yaml:"min_interval_hours" doc:"Hours inside which review triggers join one review run, counted from the first trigger; pre_upgrade starts a run at once. Range 1-168. Default: 24."`
 	HashIdentifiers    bool   `yaml:"hash_identifiers" doc:"Replace schema, table, index and column names with keyed pseudonyms in what the review model reads (needs encryption_key). Default: false."`
-	TriageModel        string `yaml:"triage_model" doc:"Model id, served by the general llm endpoint, that triages a fleet's rollup (fleet and meta mode only). Empty uses the general client's model. Default: empty (the general client)."`
-	FleetDeepMax       int    `yaml:"fleet_deep_max" doc:"Most deep reviews a fleet schedules for its triage outliers per calendar month (UTC); the rest wait for the next month. 0 schedules none. Range 0-1000. Default: 30."`
+	TriageModel        string `yaml:"triage_model" doc:"Retired. Accepted for compatibility. No scheduled model calls."`
+	FleetDeepMax       int    `yaml:"fleet_deep_max" doc:"Retired. Accepted for compatibility. No scheduled model calls."`
 	// Gate is the model gate's thresholds (review-05a).
 	Gate ReviewGateConfig `yaml:"gate"`
 }
 
 func defaultReviewConfig() ReviewConfig {
-	return ReviewConfig{Enabled: true, GradeIntervalHours: DefaultReviewGradeIntervalHours,
-		WindowDays: DefaultReviewWindowDays, LargeTableBytes: DefaultReviewLargeTableBytes,
+	return ReviewConfig{DeepReview: defaultDeepReview(), Enabled: true,
+		GradeIntervalHours: DefaultReviewGradeIntervalHours,
+		WindowDays:         DefaultReviewWindowDays, LargeTableBytes: DefaultReviewLargeTableBytes,
 		ModelPass: ReviewModelPassAuto, ModelRuns: DefaultReviewModelRuns,
 		Consensus: ReviewConsensusMajority, CalendarDays: DefaultReviewCalendarDays,
 		MinIntervalHours: DefaultReviewMinIntervalHours, FleetDeepMax: DefaultReviewFleetDeepMax,
@@ -118,6 +121,9 @@ func (r ReviewConfig) validate() error {
 		return err
 	}
 	if err := r.validateModelPass(); err != nil {
+		return err
+	}
+	if err := r.DeepReview.validate(); err != nil {
 		return err
 	}
 	return r.Gate.validate()

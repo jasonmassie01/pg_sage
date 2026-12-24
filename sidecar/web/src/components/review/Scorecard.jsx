@@ -1,5 +1,5 @@
 import {
-  INBOX_HREF, NO_REVIEWS, countText, gateLine, gateRow, originRows, ratio, reviewsCount,
+  NO_REVIEWS, countText, gateLine, gateRow, inboxHref, originRows, ratio, reviewsCount,
   verdictLabel,
 } from '../../lib/scorecard'
 import { reviewHref } from '../../lib/review'
@@ -19,12 +19,13 @@ export function Scorecard({ data, user, compact = false, database }) {
   const rows = originRows(scorecard?.by_origin)
   return (
     <div className="space-y-3">
-      <GateCard gate={data?.gate} thresholds={data?.thresholds}
-        admin={user?.role === 'admin'} />
+      <GateCard gate={data?.gate} thresholds={data?.thresholds} database={database}
+        admin={user?.role === 'admin'} unavailable={data?.pending_unavailable} />
       {reviews === 0 ? <p className="text-sm">{NO_REVIEWS}</p> : (
         <>
           <p data-testid="scorecard-reviews" className="text-xs" style={muted}>
-            {reviews === null ? 'Reviews: invalid' : `${reviews} reviews`}
+            {reviews === null ? 'Reviews: invalid'
+              : `${reviews} ${reviews === 1 ? 'review' : 'reviews'}`}
             {scorecard?.since ? ` since ${formatTime(scorecard.since)}` : ''}
           </p>
           {rows.length > 0 && <OriginTable rows={rows} compact={compact} />}
@@ -41,7 +42,7 @@ export function Scorecard({ data, user, compact = false, database }) {
 // GateCard is the newest G-M1 evaluation: the line of counts, its verdict
 // and reason, and for an admin a pending promotion's way to the Inbox,
 // where every autonomy promotion is decided. G-M2 is one line below.
-function GateCard({ gate, thresholds, admin }) {
+function GateCard({ gate, thresholds, admin, unavailable, database }) {
   const m1 = gateRow(gate, 'G-M1')
   const m2 = gateRow(gate, 'G-M2')
   const pending = m1?.verdict === 'pending_approval'
@@ -51,7 +52,9 @@ function GateCard({ gate, thresholds, admin }) {
       <p data-testid="gate-line" className="text-sm font-medium">{gateLine(m1, thresholds)}</p>
       {m1 && (
         <p data-testid="gate-verdict" className="text-xs">
-          {verdictLabel(m1.verdict)}
+          {pending && unavailable
+            ? 'Approval unavailable. Wait for the next model evaluation.'
+            : verdictLabel(m1.verdict)}
           {m1.verdict === 'granted' && m1.approved_by ? ` (${m1.approved_by})` : ''}
         </p>
       )}
@@ -59,8 +62,9 @@ function GateCard({ gate, thresholds, admin }) {
         {m1.reason}</p>}
       {m2?.reason && <p data-testid="gate-m2" className="text-xs" style={muted}>
         {m2.reason}</p>}
-      {pending && admin && (
-        <a href={INBOX_HREF} className="inline-block text-sm underline"
+      {pending && !unavailable && admin && (
+        <a href={inboxHref(database)}
+          className="inline-flex min-h-11 items-center text-sm underline"
           style={{ color: 'var(--accent)' }}>Approve in the Inbox</a>
       )}
     </div>

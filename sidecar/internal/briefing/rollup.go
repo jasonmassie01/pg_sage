@@ -66,6 +66,14 @@ func RunRollup(ctx context.Context, workers []*Worker, now time.Time) RollupRepo
 // rollupSend is the roll-up message: one headline over the summed counts,
 // a hash over every part's, and each database's digest under its heading.
 func rollupSend(parts []rollupPart) digestSend {
+	if len(parts) > 0 && parts[0].digest.Weekly {
+		messages := map[string]any{}
+		for _, p := range parts {
+			messages[p.database] = p.digest.Text()
+		}
+		return digestSend{parts: messages, scope: rollupScope, database: "all", weekly: true,
+			headline: fmt.Sprintf("Last 7 days across %d databases", len(parts)), text: weeklyRollup(parts)}
+	}
 	var sum DigestCounts
 	keys := make([]string, 0, len(parts))
 	empty := true
@@ -76,6 +84,13 @@ func rollupSend(parts []rollupPart) digestSend {
 		sum.Reverted += c.Reverted
 		sum.NeedsYou += c.NeedsYou
 		sum.HeldBack += c.HeldBack
+		sum.Earlier += c.Earlier
+		sum.Regressed += c.Regressed
+		sum.RecoveryReview += c.RecoveryReview
+		sum.GateChanges += c.GateChanges
+		sum.Incomplete = sum.Incomplete || c.Incomplete
+		sum.NeedsYouLowerBound = sum.NeedsYouLowerBound || c.NeedsYouLowerBound
+		sum.HeldBackLowerBound = sum.HeldBackLowerBound || c.HeldBackLowerBound
 		keys = append(keys, p.database+"="+p.digest.Hash)
 		empty = empty && p.digest.Empty()
 	}

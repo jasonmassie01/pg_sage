@@ -2,6 +2,7 @@
 // live one revocable in a ConfirmDialog (agentgov-07, dashboard-10b), and a
 // new one (read, optionally propose; never approve), shown once.
 import { useCallback, useEffect, useState } from 'react'
+import { KeyTools, Toolsets } from './Toolsets'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { useConfirmTarget } from '../../hooks/useConfirmTarget'
 import { SecretNotice } from '../mcptokens/SecretNotice'
@@ -25,7 +26,7 @@ function useTokens(id) {
   return { ...state, reload: load }
 }
 
-function TokenList({ tokens, onRevoke, busy }) {
+function TokenList({ tokens, onRevoke, busy, reload }) {
   if (tokens.length === 0) {
     return <p className="text-sm mb-3" style={muted}>No tokens for this agent.</p>
   }
@@ -36,6 +37,8 @@ function TokenList({ tokens, onRevoke, busy }) {
           style={{ color: 'var(--text-primary)' }}>
           {t.name} ({t.scopes.join(', ')}) on {t.databases.join(', ')}, expires{' '}
           {when(t.expires_at)}{t.revoked_at ? ', revoked' : ''}
+          {revocable(tokenStatus(t)) && <KeyTools token={t} reload={reload}
+            key={JSON.stringify(t.toolsets)} />}
           {revocable(tokenStatus(t)) && (
             <span className="ml-2">
               <Button testId={`agent-token-revoke-${t.name}`} onClick={() => onRevoke(t)}
@@ -64,16 +67,19 @@ function RevokeDialog({ rv }) {
 
 function MintForm({ agent, onMinted }) {
   const [form, setForm] = useState(emptyForm)
+  const [toolsets, setTools] = useState(['core'])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const set = key => value => setForm(prev => ({ ...prev, [key]: value }))
   const body = tokenBody(form)
+  if (body && toolsets.length > 1) body.toolsets = toolsets
   async function submit() {
     setBusy(true)
     setError(null)
     try {
       const tok = await mintAgentToken(agent.id, body)
       setForm(emptyForm)
+      setTools(['core'])
       onMinted({ name: tok.name, token: tok.token })
     } catch (err) {
       setError(err)
@@ -94,6 +100,7 @@ function MintForm({ agent, onMinted }) {
         onChange={set('databases')} placeholder="databases (blank: all)" />
       <TextInput testId="agent-token-days" value={form.days} onChange={set('days')}
         placeholder="days (1-90)" />
+      <Toolsets value={toolsets} setValue={setTools} disabled={busy} />
       <Button testId="agent-token-submit" onClick={submit} disabled={busy || !body}>
         Issue token
       </Button>
@@ -121,10 +128,11 @@ function AdminTokens({ agent }) {
   const [created, setCreated] = useState(null)
   return (
     <Section title="Tokens" testId="agent-tokens-section">
-      <SecretNotice created={created} onDismiss={() => setCreated(null)} />
+      <SecretNotice forAgent created={created} onDismiss={() => setCreated(null)} />
       <ErrorBox testId="agent-tokens-error" error={list.error} />
       <RevokeDialog rv={rv} />
-      {list.loaded && !list.error && <TokenList tokens={list.tokens} onRevoke={rv.open}
+      {list.loaded && !list.error && <TokenList tokens={list.tokens} reload={list.reload}
+        onRevoke={rv.open}
         busy={rv.busy} />}
       {agent.status !== 'retired' && (
         <MintForm agent={agent} onMinted={tok => { setCreated(tok); list.reload() }} />

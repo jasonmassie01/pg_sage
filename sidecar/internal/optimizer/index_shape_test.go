@@ -136,7 +136,11 @@ var duplicateCases = []struct {
 	{"same predicate, catalog form", "CREATE INDEX CONCURRENTLY i ON public.orders " +
 		"(status) WHERE status = 'open'",
 		validIndex("CREATE INDEX existing ON public.orders USING btree (status) " +
-			"WHERE (status = 'open'::text)"), true},
+			"WHERE (status = 'open')"), true},
+	{"unknown literal type cannot prove a cast redundant",
+		"CREATE INDEX i ON public.orders (status) WHERE status = 'open'",
+		validIndex("CREATE INDEX existing ON public.orders (status) WHERE status = 'open'::text"),
+		false},
 	{"different predicate", "CREATE INDEX CONCURRENTLY i ON public.orders (status) " +
 		"WHERE status = 'closed'",
 		validIndex("CREATE INDEX existing ON public.orders USING btree (status) " +
@@ -149,7 +153,7 @@ var duplicateCases = []struct {
 		true},
 	{"expression, catalog form", "CREATE INDEX CONCURRENTLY i ON public.orders " +
 		"((lower(email)))", validIndex("CREATE INDEX existing ON public.orders USING btree " +
-		"(lower((email)::text))"), true},
+		"(lower(email))"), true},
 	{"expression vs column", "CREATE INDEX CONCURRENTLY i ON public.orders ((lower(email)))",
 		validIndex("CREATE INDEX existing ON public.orders USING btree (email)"), false},
 	{"invalid existing index ignored", "CREATE INDEX CONCURRENTLY i ON public.orders " +
@@ -282,5 +286,16 @@ func TestPartitionChildren(t *testing.T) {
 	}
 	if children, _ = partitionChildren(nil, "public.events"); children != nil {
 		t.Fatalf("nil snapshot = %v", children)
+	}
+}
+
+func TestIdentityPreservesQualifiedValues(t *testing.T) {
+	const prefix = "CREATE INDEX i ON public.events (status) WHERE status = "
+	for _, other := range []string{"'pg_catalog.lower(code)'", "'LOWER(code)'", "'lower(code)'::text"} {
+		a, ok := shapeOf(prefix+"'lower(code)'", nil)
+		b, parsed := shapeOf(prefix+other, nil)
+		if !ok || !parsed || a == b {
+			t.Errorf("unsafe comparison with %s: %+v vs %+v", other, a, b)
+		}
 	}
 }

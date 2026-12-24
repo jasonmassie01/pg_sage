@@ -90,10 +90,7 @@ func ruleHighPlanTime(
 		}
 		// A zero mean execution time gives no ratio to measure: dividing
 		// by it yields +Inf, which cannot be persisted as JSON detail.
-		if q.MeanExecTime <= 0 {
-			continue
-		}
-		if q.MeanPlanTime <= q.MeanExecTime {
+		if q.MeanExecTime <= 0 || q.MeanPlanTime <= q.MeanExecTime {
 			continue
 		}
 		ratio := q.MeanPlanTime / q.MeanExecTime
@@ -154,13 +151,15 @@ func ruleSeqScanWatchdog(
 	for _, t := range current.Tables {
 		ident := t.SchemaName + "." + t.RelName
 		p, seen := before[ident]
-		if skipTables[ident] || !seen || t.NLiveTup < minRows {
+		rows, known := t.Rows()
+		if skipTables[ident] || !seen || !known || rows < minRows {
 			continue
 		}
 		d, ok := scanDelta(p, t)
 		if !ok || d.seq <= 100 || d.seq <= d.idx*10 {
 			continue
 		}
+		t.NLiveTup = rows
 		findings = append(findings, seqScanFinding(t, d, seconds))
 	}
 	return findings

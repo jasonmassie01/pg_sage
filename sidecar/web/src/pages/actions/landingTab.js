@@ -11,16 +11,24 @@ export function landingTab({ canReview = false, pendingCount = 0, loading = fals
 }
 
 // pendingCountState reads the approval count landingTab needs from the
-// Actions queries: the queued rows and managed changes waiting in scope,
-// whether either list is still loading, and what failed to load.
+// Actions queries: the queued rows, managed changes and plans waiting in
+// scope, whether any list is still loading, and what failed to load. A
+// database whose queue or plans could not be read makes the count a lower
+// bound, so it is named as an error, as the tab's ? count does.
 export function pendingCountState(q, pendingTotal) {
-  const { pending, managed } = q
-  const partial = (pending.data?.errors || [])
-    .map(e => `${e.database} (${e.error})`).join(', ')
+  const { pending, managed, plans } = q
+  const partial = [
+    unread('queue', pending.data?.errors, e => e.database),
+    unread('plans', plans?.data?.errors, e => e.database || e.source),
+  ].filter(Boolean).join('; ')
   return {
     pendingCount: pendingTotal,
-    loading: Boolean(pending.loading || managed.loading),
-    error: pending.error || managed.error
-      || (partial ? `could not read the queue of ${partial}` : null),
+    loading: Boolean(pending.loading || managed.loading || plans?.loading),
+    error: pending.error || managed.error || plans?.error || partial || null,
   }
+}
+
+function unread(what, errors, name) {
+  const list = (errors || []).map(e => `${name(e)} (${e.error})`).join(', ')
+  return list ? `could not read the ${what} of ${list}` : ''
 }

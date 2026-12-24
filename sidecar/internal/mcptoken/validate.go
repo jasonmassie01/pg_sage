@@ -34,6 +34,14 @@ func normalize(req CreateRequest) (CreateRequest, error) {
 	if req.Kind != KindAgent && req.Kind != KindOperator {
 		return CreateRequest{}, invalid("kind %q must be agent or operator", req.Kind)
 	}
+	if req.Toolsets == nil {
+		req.Toolsets = []string{"core"}
+	}
+	sets, err := normalizeToolsets(req.Toolsets)
+	if err != nil {
+		return CreateRequest{}, err
+	}
+	req.Toolsets = sets
 	scopes, err := normalizeScopes(req.Scopes)
 	if err != nil {
 		return CreateRequest{}, err

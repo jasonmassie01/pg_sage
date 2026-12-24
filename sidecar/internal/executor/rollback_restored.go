@@ -3,8 +3,6 @@ package executor
 import (
 	"context"
 	"errors"
-	"regexp"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -24,24 +22,6 @@ const (
 	rollbackTargetInvalid
 )
 
-var indexDefNoise = regexp.MustCompile(`(?i)\b(CONCURRENTLY|IF\s+NOT\s+EXISTS)\b`)
-
-// sameIndexDefinition compares two CREATE INDEX statements ignoring
-// CONCURRENTLY, IF NOT EXISTS, case, a trailing semicolon and whitespace
-// (including inside the column list).
-func sameIndexDefinition(a, b string) bool {
-	na, nb := normalizeIndexDef(a), normalizeIndexDef(b)
-	return na != "" && na == nb
-}
-
-func normalizeIndexDef(sql string) string {
-	s := strings.TrimSuffix(strings.TrimSpace(sql), ";")
-	s = indexDefNoise.ReplaceAllString(s, " ")
-	s = strings.Join(strings.Fields(strings.ToLower(s)), " ")
-	s = strings.ReplaceAll(s, ", ", ",")
-	return strings.ReplaceAll(s, "( ", "(")
-}
-
 const existingIndexDefSQL = `/* pg_sage executor */
 SELECT pg_catalog.pg_get_indexdef(i.oid), COALESCE(x.indisvalid, true)
 FROM pg_catalog.pg_class i
@@ -54,8 +34,7 @@ WHERE i.relkind IN ('i', 'I') AND i.relnamespace = t.relnamespace AND i.relname 
 // Other rollbacks are absent (nothing to compare).
 func rollbackIndexTarget(ctx context.Context, pool *pgxpool.Pool,
 	rollbackSQL string) (int, string, error) {
-	name := createIndexIdentifier(rollbackSQL)
-	schema, table, _, ok := parseCreateIndexTarget(rollbackSQL)
+	schema, table, name, _, ok := parsedIndex(rollbackSQL)
 	if pool == nil || name == "" || !ok {
 		return rollbackTargetAbsent, "", nil
 	}

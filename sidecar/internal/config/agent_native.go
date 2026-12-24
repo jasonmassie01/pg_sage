@@ -45,7 +45,7 @@ func (c PolicyConfig) EffectiveDirectoryMode() string {
 }
 
 type ValueConfig struct {
-	ToilModelVersion int `yaml:"toil_model_version" doc:"Active calibrated toil-model version." api:"int_pos"`
+	ToilModelVersion int `yaml:"toil_model_version" doc:"Retired. The database stores the active model for each action. Remove this setting."`
 }
 
 type VerifyConfig struct {
@@ -56,7 +56,7 @@ type VerifyConfig struct {
 	WriteImpactPct   float64 `yaml:"write_impact_pct" doc:"Table WAL-per-tuple rise that reverts." api:"float_nonneg"`
 	MinSamples       int     `yaml:"min_samples" doc:"Minimum verification samples." api:"int_pos"`
 	// Method and OnExpired are verification v2's switches (lab-01c).
-	Method    string `yaml:"method" doc:"Verifier: v1, shadow (v2 beside v1, act on v1), v2, or auto (v2 where the latest back-test passed within 35 days, else shadow). Default: auto." warning:"v2 decides reverts from blocks per call against untouched control statements; auto switches to it only after a passing back-test."`
+	Method    string `yaml:"method" doc:"Auto (default) and shadow compare v2 with v1. Only v1 decides. Choose v2 explicitly to let it decide." warning:"A passing back-test does not switch verifiers. Choosing v2 lets it decide when to undo a change."`
 	OnExpired string `yaml:"on_expired" doc:"A monitor whose window ended unwatched: ask (queue a Revert action N item), keep (keep the change, recorded) or revert (operator rollback). Default: ask."`
 	// The verifier back-test (lab-02) that auto's switch reads.
 	BacktestMaxRuntimeMinutes int `yaml:"backtest_max_runtime_minutes" doc:"Longest one verifier back-test may run, 1-1440 minutes; a run past it stops and stores nothing. Default: 10."`
@@ -163,9 +163,6 @@ func (c *Config) validateAgentNative() error {
 	}
 	if err := c.Policy.validate(); err != nil {
 		return err
-	}
-	if c.Value.ToilModelVersion <= 0 {
-		return fmt.Errorf("value.toil_model_version must be positive")
 	}
 	if c.Verify.WindowMinutes <= 0 ||
 		c.Verify.WindowMaxMinutes < c.Verify.WindowMinutes {

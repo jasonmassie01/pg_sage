@@ -139,3 +139,20 @@ func unavailable(step, what string, err error) Verdict {
 	return deny(ReasonUnavailable, step, fmt.Sprintf("agent governance failed %s: %v",
 		what, err), "check the control database connection")
 }
+
+// Visibility applies freeze and environment restrictions to discovery without
+// consuming a tool invocation, concurrency slot or proposal allowance.
+func (d *Decider) Visibility(ctx context.Context, principal, database string) Verdict {
+	s, v, ok := d.load(ctx, Request{PrincipalID: principal, Database: database,
+		Kind: agentguard.ToolRead, Capability: CapRead})
+	if !ok {
+		return v
+	}
+	if v, stop := d.d1(ctx, s); stop {
+		return v
+	}
+	if v, stop := d.d3(ctx, s); stop {
+		return v
+	}
+	return Verdict{Allowed: true}
+}

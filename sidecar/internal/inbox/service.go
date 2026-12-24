@@ -23,6 +23,8 @@ const (
 var (
 	ErrNotConnected = errors.New("inbox: database not connected")
 	ErrUnavailable  = errors.New("inbox: source unavailable on this database")
+	// errSourceLimited accompanies valid items. The count is a lower bound.
+	errSourceLimited = errors.New("inbox: source reached its item limit")
 )
 
 // Source lists one kind's waiting items on one monitored database.
@@ -65,8 +67,11 @@ type Service struct {
 	// database ""; its items name their own database and are kept when
 	// the request may read it.
 	Sources map[Kind]Source
-	Timeout time.Duration // per source and database; 0 is DefaultTimeout
-	Workers int           // concurrent reads; 0 is 16
+	// Attention supplements advice when explicitly requested. Each source
+	// fails independently so an unread review never hides an execution fence.
+	Attention []Source
+	Timeout   time.Duration // per source and database; 0 is DefaultTimeout
+	Workers   int           // concurrent reads; 0 is 16
 }
 
 // Request selects what to list.
@@ -88,9 +93,9 @@ type SourceError struct {
 }
 
 // Result is a listing. Total and CountsByKind count every item found,
-// before Limit; with any error they are a lower bound (LowerBound), the
-// rule the pending badge uses. Items, CountsByKind and Errors are never
-// nil.
+// before Limit. A read error or a source's own item limit makes them a
+// lower bound (LowerBound), the rule the pending badge uses. Items,
+// CountsByKind and Errors are never nil.
 type Result struct {
 	Items        []Item        `json:"items"`
 	CountsByKind map[Kind]int  `json:"counts_by_kind"`
@@ -108,12 +113,26 @@ type job struct {
 }
 
 type outcome struct {
-	items []Item
-	fail  *SourceError
+	items   []Item
+	fail    *SourceError
+	limited bool
+}
+
+func sourceJobs(jobs []job, k Kind, src Source, names []string) []job {
+	if src == nil {
+		return jobs
+	}
+	if _, wide := src.(fleetWide); wide {
+		return append(jobs, job{kind: k, src: src, fleet: true})
+	}
+	for _, name := range names {
+		jobs = append(jobs, job{kind: k, database: name, src: src})
+	}
+	return jobs
 }
 
 // List reads every requested kind on every database in req, each read
-// bounded by the timeout, and sorts the items by risk, then age.
+// bounded by the timeout. Failed rollbacks lead, then risk and age.
 func (s *Service) List(ctx context.Context, req Request) Result {
 	kinds := req.Kinds
 	if len(kinds) == 0 {
@@ -124,15 +143,14 @@ func (s *Service) List(ctx context.Context, req Request) Result {
 	for _, k := range kinds {
 		res.CountsByKind[k] = 0
 		src := s.Sources[k]
-		switch _, wide := src.(fleetWide); {
-		case src == nil:
+		if src == nil {
 			res.Errors = append(res.Errors, SourceError{Source: string(k),
 				Error: "source not configured"})
-		case wide:
-			jobs = append(jobs, job{kind: k, src: src, fleet: true})
-		default:
-			for _, db := range req.Databases {
-				jobs = append(jobs, job{kind: k, database: db, src: src})
+		}
+		jobs = sourceJobs(jobs, k, src, req.Databases)
+		if k == KindAdvice {
+			for _, extra := range s.Attention {
+				jobs = sourceJobs(jobs, k, extra, req.Databases)
 			}
 		}
 	}
@@ -145,11 +163,15 @@ func (s *Service) List(ctx context.Context, req Request) Result {
 			res.Errors = append(res.Errors, *o.fail)
 			continue
 		}
+		res.Truncated = res.Truncated || o.limited
 		for _, it := range o.items {
 			if !jobs[i].fleet || req.AllDatabases || readable[it.Database] {
 				res.Items = append(res.Items, it)
 			}
 		}
+	}
+	if len(s.Attention) > 0 {
+		reconcileAdvice(&res)
 	}
 	finish(&res, req.Limit)
 	return res
@@ -193,11 +215,11 @@ func (s *Service) read(ctx context.Context, j job) outcome {
 	done := make(chan outcome, 1)
 	go func() {
 		items, err := j.src.List(tctx, j.database)
-		if err != nil {
+		if err != nil && !errors.Is(err, errSourceLimited) {
 			done <- outcome{fail: s.failure(j, err)}
 			return
 		}
-		done <- outcome{items: stamp(items, j)}
+		done <- outcome{items: stamp(items, j), limited: err != nil}
 	}()
 	select {
 	case o := <-done:
@@ -220,6 +242,8 @@ func (s *Service) failure(j job, err error) *SourceError {
 		f.Error = "not connected"
 	case errors.Is(err, ErrUnavailable):
 		f.Error = "unavailable on this database"
+	case err == errAttemptsUnread || err == errReviewsUnread:
+		f.Error = err.Error() // Only these fixed diagnostics are safe for viewers.
 	default:
 		slog.Error("inbox source read failed", "source", j.kind,
 			"database", j.database, "error", err)
@@ -238,6 +262,10 @@ func stamp(items []Item, j job) []Item {
 			items[i].Database = j.database
 		}
 		items[i].Risk = NormalizeRisk(items[i].Risk)
+		if items[i].Attention != nil {
+			items[i].Kind, items[i].Actionable = KindAdvice, false
+			items[i].Agent, items[i].Class, items[i].Handle = "", "", ""
+		}
 	}
 	return items
 }
@@ -253,6 +281,9 @@ func finish(res *Result, limit int) {
 	}
 	sort.SliceStable(res.Items, func(a, b int) bool {
 		x, y := res.Items[a], res.Items[b]
+		if px, py := x.priority(), y.priority(); px != py {
+			return px < py
+		}
 		if rx, ry := riskRank(x.Risk), riskRank(y.Risk); rx != ry {
 			return rx < ry
 		}
@@ -271,7 +302,9 @@ func finish(res *Result, limit int) {
 		res.CountsByKind[it.Kind]++
 	}
 	res.Total = len(res.Items)
-	res.LowerBound = len(res.Errors) > 0
+	// Only the source limit makes the count incomplete. A smaller client
+	// limit below hides items after the count is already known.
+	res.LowerBound = res.Truncated || len(res.Errors) > 0
 	if len(res.Items) > limit {
 		res.Items, res.Truncated = res.Items[:limit], true
 	}

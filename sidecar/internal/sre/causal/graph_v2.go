@@ -5,6 +5,7 @@ import "github.com/pg-sage/sidecar/internal/sre/probes"
 // Graph v2 nodes (Sage SRE M2): connection pressure, WAL/slot retention
 // and pg_sage's own changes (AI-SRE-SPEC §6 table).
 const (
+	LeftOpen        NodeID = "left_open"
 	PoolFanOut      NodeID = "pool_fan_out"
 	BlockedBacklog  NodeID = "blocked_backlog"
 	ConnectionLeak  NodeID = "connection_leak"
@@ -18,6 +19,11 @@ const (
 var v2Nodes = append(connectionNodes, append(walNodes, changeNodes...)...)
 
 var connectionNodes = []Node{
+	{ID: LeftOpen, Family: FamilyConnections, Label: "transactions left open",
+		Mechanism:  "An app holds connection slots while its transactions wait for client work.",
+		Predicted:  "Most client connections belong to transactions left open by one app.",
+		Refutation: string(probes.ConnectionSaturation), Confounders: "long interactive sessions",
+		OperatorStep: "Check that every return path commits or rolls back the transaction."},
 	{ID: PoolFanOut, Family: FamilyConnections, Label: "pool fan-out",
 		Mechanism: "Each application instance keeps its own pool open, so idle " +
 			"connections grow with the number of instances.",

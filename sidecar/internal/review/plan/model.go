@@ -43,6 +43,13 @@ func (b *builder) modelSteps(ctx context.Context) error {
 // resolve, SQL the executor refuses, nothing to measure, or a ladder that
 // cannot test it or predicts too little.
 func (b *builder) hypothesis(ctx context.Context, h report.Hypothesis) (proposal, error) {
+	// A refuter receives only the retained candidates. Hypotheses are single-run
+	// suggestions even when a second sample confirmed a candidate. This check
+	// also applies to reports stored before the visible provenance label.
+	if b.in.Report.Consensus == report.ConsensusRefute {
+		return proposal{}, refuse(ReasonAdviceOnly,
+			"The refuter reviews candidates only. This hypothesis has one source.")
+	}
 	kind := strings.ToLower(strings.TrimSpace(h.Kind))
 	tpl, ok := templates[kind]
 	if !ok {
@@ -105,8 +112,13 @@ func measurable(r rendered) error {
 		return nil
 	}
 	if len(r.targets) == 0 {
-		return refuse(ReasonNotMeasurable, "no statement of the window touches %s on these "+
-			"columns, so no verdict could measure the change", strings.Join(r.tables, ", "))
+		if len(r.tables) == 0 {
+			return refuse(ReasonNotMeasurable,
+				"The cited evidence does not link this change to a measurable workload.")
+		}
+		return refuse(ReasonNotMeasurable,
+			"No matching statement for %s was observed in this window.",
+			strings.Join(r.tables, ", "))
 	}
 	if n := calls(r.targets); n < changeplan.DefaultMinCalls {
 		return refuse(ReasonNotMeasurable, "its statements ran %d times in the window, "+

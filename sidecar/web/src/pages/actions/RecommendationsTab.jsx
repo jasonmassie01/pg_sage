@@ -46,6 +46,28 @@ function RecommendationList({ database, items, onReview, modeForDatabase, view }
   )
 }
 
+// A saved recommendation can be verified without a measured benefit.
+// A regression stays in verification until recovery is confirmed.
+function recommendationState({ state, verdict }) {
+  switch (state) {
+    case 'proposed': return 'Proposed'
+    case 'approved': return 'Starts soon'
+    case 'applying': return 'Working'
+    case 'applied':
+    case 'verifying':
+      if (!verdict || verdict === 'pending') return 'Done, checking that it helps'
+      return verdict === 'unverifiable' ? 'Done, cannot be measured' : 'Needs a look'
+    case 'verified': return verdict === 'success' ? 'Done' : 'Needs a look'
+    case 'reverted': return 'Undone'
+    case 'inconclusive':
+      return verdict === 'unverifiable' ? 'Done, cannot be measured' : 'Needs a look'
+    case 'superseded': return 'Replaced by a newer change'
+    case 'failed':
+    case 'abandoned': return 'Did not run'
+    default: return 'Needs a look'
+  }
+}
+
 function RecommendationCard({ row, database, mode, onReview }) {
   const linked = row.linkedCase
   const db = rowDatabase(row, database)
@@ -59,10 +81,7 @@ function RecommendationCard({ row, database, mode, onReview }) {
   const needsApproval = Boolean(row.approval_required || context.approval_required
     || context.requires_approval || context.policy_decision?.requires_approval)
   const title = row.title || actionLabel(row.action_type)
-  const state = ({ proposed: 'Proposed', approved: 'Approved; waiting to run',
-    applying: 'Applying change', applied: 'Applied; awaiting verification', verifying: 'Verifying result',
-    verified: 'Verification completed', reverted: 'Reverted', inconclusive: 'Outcome inconclusive',
-    superseded: 'Replaced by a newer change', failed: 'Failed', abandoned: 'Stopped after failed attempts' })[row.state] || row.state
+  const state = recommendationState(row)
   return (
     <article className="rounded border p-3 space-y-2" data-testid="proposed-change"
       style={{ borderColor: 'var(--border)', background: 'var(--bg-card)' }}>
@@ -70,6 +89,10 @@ function RecommendationCard({ row, database, mode, onReview }) {
         <h3 className="font-medium">{title}</h3>
         <span className="text-xs" style={muted}>{state}</span>
       </div>
+      {state === 'Needs a look' && row.verdict === 'regressed' &&
+        <p className="text-sm" style={{ color: 'var(--yellow)' }}>
+          The result got worse. Review the effect and undo history before retrying.
+        </p>}
       <p className="text-sm" style={muted} data-testid="proposal-risk">
         {db || 'Database unknown'}{row.target ? <> · <code>{row.target}</code></> : ''}
         {' · '}{row.storedRecommendation ? 'Saved change risk' : 'Risk'}: {riskLabel(row.risk_tier || row.action_risk)}

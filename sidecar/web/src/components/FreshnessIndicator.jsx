@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { clockTime as clock } from '../lib/clock'
+import { clock } from '../lib/words'
+import { formatTime } from '../lib/time'
 
 const TICK_MS = 5000
 const LABELS = { live: 'Live', reconnecting: 'Polling', offline: 'Offline' }
@@ -55,7 +56,7 @@ export function FreshnessIndicator({ status, updatedAt }) {
       style={{ color: 'var(--text-secondary)' }}>
       <span aria-hidden="true" className="inline-block rounded-full"
         style={{ width: 8, height: 8, background: COLORS[status] }} />
-      <span>{LABELS[status]}{detail(status, ms)}</span>
+      <span title={ms ? formatTime(ms) : undefined}>{LABELS[status]}{detail(status, ms)}</span>
       {status === 'reconnecting' && ms !== null && <PollingAge key={ms} ms={ms} />}
     </div>
   )

@@ -75,8 +75,10 @@ func TestFindingRequest_UnknownIndexCategoryFailsClosed(t *testing.T) {
 func TestFindingRequest_DeterministicFKIndexUnaffected(t *testing.T) {
 	f := analyzer.Finding{Category: "missing_fk_index", ObjectType: "table",
 		ObjectIdentifier: "public.orders(customer_id)",
-		RecommendedSQL:   `CREATE INDEX CONCURRENTLY ON "public"."orders" ("customer_id");`,
-		ActionRisk:       "safe", Detail: map[string]any{"constraint": "orders_cust_fk",
+		RecommendedSQL: "CREATE INDEX CONCURRENTLY orders_customer_id_fk_idx " +
+			"ON public.orders (customer_id);",
+		RollbackSQL: "DROP INDEX CONCURRENTLY IF EXISTS public.orders_customer_id_fk_idx;",
+		ActionRisk:  "safe", Detail: map[string]any{"constraint": "orders_cust_fk",
 			"fk_column": "customer_id", "referenced_table": "customers"}}
 	req := findingRequest(f, false)
 	if req.Contract == nil || req.Contract.ActionType != "create_index_concurrently" {
@@ -107,6 +109,9 @@ func newLegacyFixture(t *testing.T, category string, detail map[string]any,
 		RecommendedSQL: "CREATE INDEX CONCURRENTLY " + index + " ON public." + table +
 			" USING btree (status) INCLUDE (id)",
 		RollbackSQL: rollback(index), ActionRisk: "moderate", Detail: detail}
+	if category == "missing_fk_index" {
+		fx.f = realFKFinding(t, table)
+	}
 	fx.findingID = fx.insertFinding(t, fx.f)
 	t.Cleanup(func() { fx.cleanup(); fx.ageActions() })
 	fx.exec = fx.newExecutor(t)
@@ -165,9 +170,17 @@ func TestLegacyCoveringIndexWithVerifiedVerdictRuns(t *testing.T) {
 // The deterministic FK rule is still authorized by the gate without a
 // what-if verdict: no approval proposal, an execute decision, as before.
 func TestFKIndexFindingNotRoutedToApproval(t *testing.T) {
-	fx := newLegacyFixture(t, "missing_fk_index",
-		map[string]any{"queryids": []int64{7}, "constraint": "fk"}, ownRollback)
-	fx.exec.RunCycle(fx.ctx, false)
+	fx := newLegacyFixture(t, "missing_fk_index", nil, ownRollback)
+	action, err := verifiedActionForFinding(fx.f)
+	if err != nil || action.Criterion.Purpose != "foreign_key" || len(action.QueryIDs) != 0 {
+		t.Fatalf("real finding = %+v (%v)", action, err)
+	}
+	for range 20 {
+		fx.exec.RunCycle(fx.ctx, false)
+	}
+	if n := fx.actions(t, fx.f.RecommendedSQL); n != 1 || !fx.indexExists(t, action.IndexName) {
+		t.Fatalf("after 20 cycles: %d actions, want one live FK index", n)
+	}
 	if rows := fx.queueRows(t); len(rows) != 0 {
 		t.Fatalf("queue = %+v: the FK rule was routed to approval", rows)
 	}

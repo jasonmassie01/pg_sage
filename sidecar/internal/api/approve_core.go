@@ -2,12 +2,14 @@ package api
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/executor"
+	"github.com/pg-sage/sidecar/internal/policy"
 	"github.com/pg-sage/sidecar/internal/store"
 )
 
@@ -17,6 +19,44 @@ type approvalRefusal struct {
 	status     int
 	msg        string
 	approveErr error
+	// code distinguishes a temporary hold from a superseded question.
+	code string
+}
+
+// startHold turns a hold of executor.ReadyToStart into a refusal; nil for
+// any other error.
+func startHold(err error) *approvalRefusal {
+	code := executor.StartHoldCode(err)
+	if code == "" {
+		return nil
+	}
+	slog.Warn("change held back", "code", code, "error", err)
+	msg := executor.ErrStopUnknown.Error()
+	switch {
+	case errors.Is(err, executor.ErrDDLSlotUnavailable):
+		msg = "Another change is running. Try again when it finishes."
+	case errors.Is(err, executor.ErrOlderSnapshot):
+		msg = executor.ErrOlderSnapshot.Error()
+	case errors.Is(err, executor.ErrNoConnections):
+		msg = executor.ErrNoConnections.Error()
+	}
+	return &approvalRefusal{status: http.StatusServiceUnavailable, msg: msg, code: code}
+}
+
+func reserveApproval(ctx context.Context, e *executor.Executor, a store.QueuedAction) (
+	context.Context, func(), *approvalRefusal) {
+	if e == nil || a.Status != "pending" {
+		return ctx, func() {}, nil
+	}
+	reserved, release, err := e.ReserveStart(ctx, a.ProposedSQL)
+	if err == nil {
+		return reserved, release, nil
+	}
+	if held := startHold(err); held != nil {
+		return ctx, nil, held
+	}
+	return ctx, nil, &approvalRefusal{status: http.StatusRequestTimeout,
+		msg: "Approval cancelled before execution."}
 }
 
 func (r *approvalRefusal) write(w http.ResponseWriter, queueID int) {
@@ -24,7 +64,11 @@ func (r *approvalRefusal) write(w http.ResponseWriter, queueID int) {
 		approveFailure(w, queueID, r.approveErr)
 		return
 	}
-	jsonError(w, r.msg, r.status)
+	if r.code != "" {
+		denyCode(w, r.msg, r.code, r.status)
+		return
+	}
+	deny(w, r.msg, r.status)
 }
 
 // approveAndRun approves a ready queue item for a user (single use, the
@@ -50,47 +94,62 @@ func approveAndRunExpecting(ctx context.Context, as *store.ActionStore,
 		return nil, &approvalRefusal{status: http.StatusNotFound,
 			msg: "failed to approve action"}
 	}
-	if readiness, ok := approvalReadiness(ctx, as, exec, *action); !ok {
-		body, refused, handled := scheduleWindowOnly(ctx, as, exec, *action, readiness,
-			userID, expectSQL)
-		if handled {
-			return body, refused
-		}
+	if exec == nil {
 		return nil, &approvalRefusal{status: http.StatusConflict,
-			msg: "action is not eligible: " + markApprovalBlocked(ctx, as, *action, readiness)}
+			msg: "No executor is available. Check this database and review the change again."}
 	}
+	ctx = store.WithExpectedProposal(ctx, action.ProposalRef())
+	ctx, release, held := reserveApproval(ctx, exec, *action)
+	if held != nil {
+		return nil, held
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			release()
+		}
+	}()
+	if body, refusal, handled := checkChangeStart(ctx, as, exec, *action, userID, expectSQL); handled {
+		return body, refusal
+	}
+	ctx = store.WithChangeOwner(ctx)
 	if expectSQL != "" {
 		action, err = as.ApproveExpecting(ctx, queueID, userID, expectSQL)
 	} else {
 		action, err = as.Approve(ctx, queueID, userID)
 	}
+	if errors.Is(err, store.ErrOtherChange) {
+		return nil, startHold(executor.ErrDDLSlotUnavailable)
+	}
 	if err != nil {
 		return nil, &approvalRefusal{approveErr: err}
 	}
-	return runApproved(ctx, as, exec, *action, userID), nil
+	handedOff = true
+	return waitForApproved(ctx, as, exec, *action, userID, release), nil
 }
 
-// runApproved runs an approved item and records the outcome on it.
-func runApproved(ctx context.Context, as *store.ActionStore, exec *executor.Executor,
-	action store.QueuedAction, userID int) map[string]any {
-	queueID := action.ID
-	run, execErr := exec.RunApprovedAction(ctx, action, userID)
-	if execErr != nil {
-		recordApproveExecutionFailure(ctx, as, queueID, execErr.Error())
-		return map[string]any{"ok": false, "queue_id": queueID, "error": execErr.Error(),
-			"status": "failed", "executed": false}
+// Omit executed when the connection was lost before a definitive reply.
+func unresolvedActionBody(state string) map[string]any {
+	body := map[string]any{"ok": false, "status": state,
+		"error": "Reconcile the execution attempt before retrying."}
+	if state == "executed_but_unrecorded" {
+		body["executed"] = true
 	}
-	verification := run.VerificationStatus
-	if verification == "" {
-		verification = "verified"
-		if action.RollbackSQL != "" {
-			verification = "monitoring"
-		}
+	return body
+}
+
+// unresolvedOutcomeText says what an approval whose result is ambiguous
+// did, for the chat reply and the PR comment ("" for a definite result).
+func unresolvedOutcomeText(body map[string]any) string {
+	switch body["status"] {
+	case "indeterminate":
+		return "the outcome is unknown: the change may have run. Inspect the execution " +
+			"attempt before any retry."
+	case "executed_but_unrecorded":
+		return "the change ran, but its result was not recorded. Reconcile the execution " +
+			"attempt before any retry."
 	}
-	recordApproveExecutionSuccess(ctx, as, queueID, run.ActionLogID, verification)
-	return map[string]any{"ok": true, "queue_id": queueID,
-		"action_log_id": run.ActionLogID, "status": "approved", "executed": true,
-		"verification_status": verification}
+	return ""
 }
 
 // approvalReadiness evaluates whether an item may be approved now (its
@@ -107,7 +166,7 @@ func approvalReadiness(ctx context.Context, as *store.ActionStore, exec *executo
 			evidencePresent = present
 		}
 	}
-	readiness := exec.ApprovalReadinessWithEvidence(action, time.Now().UTC(),
+	readiness := exec.ReviewReadiness(ctx, action, time.Now().UTC(),
 		evidencePresent)
 	return readiness, readiness.Eligible
 }
@@ -130,4 +189,28 @@ func markApprovalBlocked(ctx context.Context, as *store.ActionStore,
 		_ = as.MarkReadinessOutcome(ctx, action.ID, status, reason)
 	}
 	return reason
+}
+
+func checkChangeStart(ctx context.Context, as *store.ActionStore, exec *executor.Executor,
+	action store.QueuedAction, userID int, expectSQL string) (map[string]any, *approvalRefusal, bool) {
+	if refusal := refusedIndexDrop(ctx, as, exec, action); refusal != nil {
+		return nil, refusal, true
+	}
+	if readiness, ok := approvalReadiness(ctx, as, exec, action); !ok {
+		if report := readiness.Access; report != nil {
+			return nil, &approvalRefusal{status: http.StatusConflict, code: report.Code,
+				msg: report.Reason + " " + report.Fix}, true
+		}
+		if readiness.Policy.BlockedReason == string(policy.ReasonStopUnknown) {
+			return nil, startHold(executor.ErrStopUnknown), true // unread since the start check
+		}
+		body, refused, handled := scheduleWindowOnly(ctx, as, exec, action, readiness,
+			userID, expectSQL)
+		if handled {
+			return body, refused, true
+		}
+		return nil, &approvalRefusal{status: http.StatusConflict,
+			msg: "action is not eligible: " + markApprovalBlocked(ctx, as, action, readiness)}, true
+	}
+	return nil, nil, false
 }

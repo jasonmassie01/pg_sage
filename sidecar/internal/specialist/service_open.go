@@ -31,7 +31,7 @@ func (s *Service) Open(ctx context.Context, id Identity, database string,
 	if err := req.Validate(s.now()); err != nil {
 		return OpenResponse{}, err
 	}
-	b, err := s.admit(id, ScopeRead, database, true)
+	b, err := s.admit(ctx, id, ScopeRead, database, true)
 	if err != nil {
 		return OpenResponse{}, err
 	}

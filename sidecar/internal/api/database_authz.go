@@ -72,7 +72,8 @@ func withDatabaseAuthz(a *databaseAuthz, next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), databaseAuthzKey, a)))
+		ctx := auth.WithTokenGrants(r.Context(), a.grants)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, databaseAuthzKey, a)))
 	})
 }
 
@@ -114,7 +115,7 @@ func (a *databaseAuthz) allow(w http.ResponseWriter, r *http.Request, user *auth
 }
 
 func writeGrantStoreUnavailable(w http.ResponseWriter) {
-	sreErrorCode(w, "database grants cannot be checked right now; try again",
+	denyCode(w, "database grants cannot be checked right now; try again",
 		"grant_store_unavailable", http.StatusServiceUnavailable)
 }
 
@@ -125,7 +126,7 @@ func writeDatabaseForbidden(w http.ResponseWriter, database, min string) {
 		msg = fmt.Sprintf("you are not an %s on database %q; ask an admin for a grant",
 			min, database)
 	}
-	sreErrorCode(w, msg, "database_forbidden", http.StatusForbidden)
+	denyCode(w, msg, "database_forbidden", http.StatusForbidden)
 }
 
 // databaseResolver names the one database a request acts on, read exactly

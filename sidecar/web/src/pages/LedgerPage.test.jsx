@@ -66,6 +66,37 @@ describe('LedgerPage', () => {
     expect(within(second).queryByRole('link', { name: /open issue/i })).toBeNull()
   })
 
+  it.each([
+    ['checking', 'Done, checking that it helps', 'pending', 'available'],
+    ['helped', 'Done, it helped', 'improved', 'available'],
+    ['no_clear_effect', 'Done, no clear effect', 'no_change', 'available'],
+    ['undone', 'Undone', 'improved', 'rolled_back'],
+    ['not_measurable', 'Done, cannot be measured', 'pending', 'not_reversible'],
+  ])('reports the same %s as Changes without conflicting legacy statuses',
+    (result_state, label, verdict, rollback_state) => {
+      const current = { ...row, result_state, label, verdict, rollback_state,
+        run_state: 'done', result_text: 'Read the measurement below.' }
+      api.useAPI.mockReturnValue(response({ data: { ...payload, rows: [current, unmeasured] } }))
+      render(<LedgerPage database="all" />)
+      const first = screen.getByTestId('ledger-row-orders-12')
+      expect(within(first).getByText(label)).toBeVisible()
+      expect(first).not.toHaveTextContent(/Not reversible|Inconclusive|Not judged yet|Improved/)
+      if (result_state === 'undone') expect(first).not.toHaveTextContent('42%')
+    })
+
+  it.each([
+    { measured: null }, { rollback_state: 'rollback_failed' }, { rollback_state: 'rolled_back' },
+    { verdict: 'regressed' },
+  ])('never credits contradictory evidence as a benefit %j', override => {
+    const current = { ...row, run_state: 'done', result_state: 'helped',
+      label: 'Done, it helped', result_text: 'Measured increase.', ...override }
+    api.useAPI.mockReturnValue(response({ data: { ...payload, rows: [current, unmeasured] } }))
+    render(<LedgerPage database="all" />)
+    const first = screen.getByTestId('ledger-row-orders-12')
+    expect(first).not.toHaveTextContent(/it helped|Measured increase/)
+    expect(first).toHaveTextContent(/Needs a look|Undone/)
+  })
+
   it('summarizes the window from the API counts', () => {
     render(<LedgerPage database="all" />)
     const summary = screen.getByTestId('ledger-summary')

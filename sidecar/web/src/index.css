@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./operator.css";
 
 :root {
   color-scheme: dark;
@@ -69,7 +70,7 @@ button[style*="background: var(--accent-solid)"]:hover:not(:disabled) {
 
 .sage-shell { isolation: isolate; }
 .sage-sidebar {
-  width: 244px;
+  width: 208px;
   background: linear-gradient(165deg, #142831 0%, #0e1d26 65%) !important;
   padding: 22px 16px;
   overflow-y: auto;
@@ -84,32 +85,33 @@ button[style*="background: var(--accent-solid)"]:hover:not(:disabled) {
 }
 .sage-brand-mark > span { font-weight: 400; color: #eac083; }
 .sage-brand-name { display: block; font: 700 23px var(--font-mono); letter-spacing: -1px; color: var(--text-primary); }
-.sage-brand-caption { display: block; color: #91b0ba; font: 500 7.5px var(--font-mono); letter-spacing: 1.1px; margin-top: 4px; white-space: nowrap; }
-.sage-sidebar-label { color: #8ba8b3; font: 10px var(--font-mono); padding: 8px 10px 14px; border-bottom: 1px solid #29424c; margin-bottom: 10px; }
-.sage-terminal-prompt { color: var(--accent); margin-right: 5px; }
-.sage-nav-link { min-height: 40px; margin: 3px 0; gap: 11px; border: 1px solid transparent; font-weight: 500; }
+.sage-nav-link { min-height: 44px; margin: 3px 0; gap: 11px; border: 1px solid transparent; font-weight: 500; }
 .sage-nav-link:hover { color: var(--text-primary) !important; background: #1a343e !important; }
 .sage-nav-link-active { border-color: #3c6d65; background: linear-gradient(90deg, #20453d, #18343a) !important; box-shadow: inset 3px 0 var(--accent); }
 .sage-nav-link-active svg { stroke-width: 2.25px; }
 .sage-account { margin-top: auto; padding-top: 18px; }
-.sage-account [data-testid="user-email"] { overflow-wrap: anywhere; font-family: var(--font-mono); line-height: 1.7; font-size: 10px; }
+.sage-account [data-testid="user-email"] { overflow-wrap: anywhere; font-family: var(--font-mono); line-height: 1.7; font-size: 13px; }
 .sage-main {
   background-image: radial-gradient(ellipse at 70% -20%, #1d544b36, transparent 55%),
     linear-gradient(#83b8c004 1px, transparent 1px), linear-gradient(90deg, #83b8c004 1px, transparent 1px);
   background-size: auto, 32px 32px, 32px 32px;
   scrollbar-color: #355563 #0b1820;
 }
-.sage-header { min-height: 108px; padding: 22px 28px; background: #0e1d25dd; gap: 16px; }
-.sage-header-eyebrow { margin-bottom: 6px; color: #91b0ba; font: 9px var(--font-mono); letter-spacing: 1.5px; }
-.sage-header-eyebrow span { color: #537581; margin: 0 5px; }
+.sage-header { min-height: 64px; padding: 10px 20px; background: #0e1d25dd; gap: 16px; }
 .sage-header h1 { font-size: 27px; line-height: 1.2; letter-spacing: -.9px; font-weight: 650; }
-.sage-header select { max-width: 220px; min-height: 34px; font: 11px var(--font-mono); }
-.sage-content { width: 100%; max-width: 1800px; margin: 0 auto; padding: 24px 28px 44px; }
+.sage-header select { max-width: 220px; min-height: 40px; font: 13px var(--font-mono); }
+.sage-content {
+  width: 100%;
+  max-width: 1800px;
+  margin: 0 auto;
+  padding: 24px 28px 44px;
+  overflow-wrap: break-word;
+}
 .sage-content :where(.rounded, .rounded-lg, .rounded-xl).border { border-radius: 12px; box-shadow: 0 4px 18px #0000000b; }
 .sage-content h2, .sage-content h3 { letter-spacing: -.25px; }
 .sage-content table { font-variant-numeric: tabular-nums; }
 .sage-content thead { background: #0d1b2380; }
-.sage-content thead th { font-family: var(--font-mono); font-size: 10px; font-weight: 500; letter-spacing: .55px; color: #a9c1c9; }
+.sage-content thead th { font-family: var(--font-mono); font-size: 13px; font-weight: 500; letter-spacing: .2px; color: #a9c1c9; }
 .sage-content th, .sage-content td { padding-left: 10px; padding-right: 10px; }
 .sage-content tbody tr:hover { background: #72e6c706; }
 .sage-content input, .sage-content select, .sage-content textarea { border-radius: 8px; }
@@ -125,12 +127,14 @@ button[style*="background: var(--accent-solid)"]:hover:not(:disabled) {
 }
 .postgres-meme-media { display: flex; justify-content: center; align-items: center; height: 190px; min-width: 0; }
 .postgres-meme-copy { min-width: 0; }
-.postgres-meme-with-guide { grid-template-columns: minmax(0, 220px) minmax(0, 1fr) minmax(0, 1.2fr); }
-.postgres-meme-with-guide > .postgres-meme-copy { grid-column: 2; grid-row: 1; }
-.postgres-tab-intro { grid-column: 3; grid-row: 1; min-width: 0; padding: 10px 0 10px 24px; border-left: 1px solid #36545b; }
-.postgres-tab-intro-eyebrow { color: #9dc8b8; font: 8px var(--font-mono); letter-spacing: 1.3px; }
-.postgres-tab-intro h2 { margin: 9px 0 10px; color: #eff8f5; font-size: 21px; font-weight: 650; line-height: 1.25; }
-.postgres-tab-intro p { max-width: 48ch; margin: 0; color: #bfd0d6; font-size: 13px; line-height: 1.75; overflow-wrap: anywhere; }
+.postgres-tab-intro {
+  min-width: 0; max-width: 82ch; padding: 12px 16px; margin: 8px 0 16px;
+  background: #10212acc; border-left: 2px solid var(--accent); border-radius: 0 8px 8px 0;
+}
+.postgres-tab-intro h2 { margin: 0 0 6px; color: #eff8f5; font-size: 16px; font-weight: 650; }
+.postgres-tab-intro p {
+  margin: 0; color: #bfd0d6; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere;
+}
 .postgres-meme-eyebrow { color: #9fc0ca; font: 8px var(--font-mono); letter-spacing: 1px; }
 .postgres-meme-template { margin-top: 6px; color: #9dc8b8; font: 10px var(--font-mono); }
 .postgres-meme-poster { position: relative; width: min(100%, calc(var(--meme-ratio) * 180px)); container-type: inline-size; overflow: hidden; border-radius: 5px; background: #fff; }
@@ -196,16 +200,12 @@ button[style*="background: var(--accent-solid)"]:hover:not(:disabled) {
 
 @media (max-width: 1100px) {
   .sage-header { flex-wrap: wrap; }
-  .postgres-meme-with-guide { grid-template-columns: minmax(0, 190px) minmax(0, 1fr); }
-  .postgres-tab-intro { grid-column: 1 / -1; grid-row: 2; padding: 14px 0 2px; border-left: 0; border-top: 1px solid #36545b; }
-  .postgres-tab-intro h2 { margin: 7px 0; font-size: 17px; }
-  .postgres-tab-intro p { max-width: 70ch; font-size: 12px; line-height: 1.6; }
 }
 @media (max-width: 767px) {
-  .sage-header { padding: 17px 16px; min-height: 100px; align-items: flex-start; }
+  .sage-header { padding: 10px 14px; min-height: 100px; align-items: flex-start; gap: 10px; }
   .sage-header > div:last-child { width: 100%; justify-content: flex-start; }
   .sage-header h1 { font-size: 24px; }
-  .sage-header-eyebrow { font-size: 7px; letter-spacing: 1px; }
+  .sage-header select { min-height: 40px; }
   .sage-content { padding: 16px 14px 32px; }
   .postgres-meme { grid-template-columns: minmax(0, 120px) minmax(0, 1fr); gap: 12px; padding: 12px; }
   .postgres-meme-media { height: 180px; }

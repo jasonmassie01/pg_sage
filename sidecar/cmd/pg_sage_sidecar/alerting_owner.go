@@ -61,9 +61,12 @@ func (o *alertingOwner) Prepare(
 		return nil, fmt.Errorf("alerting: desired config is nil")
 	}
 	next := desired.Config.Alerting
+	if err := next.ValidateSchedule(); err != nil {
+		return nil, fmt.Errorf("%w: %w", config.ErrInvalidCandidate, err)
+	}
 	if _, warns := alertPolicyOf(next); len(warns) > 0 {
-		return nil, fmt.Errorf("alerting.timezone / alerting.quiet_hours_*: %s",
-			strings.Join(warns, "; "))
+		return nil, fmt.Errorf("%w: alerting.timezone / alerting.quiet_hours_*: %s",
+			config.ErrInvalidCandidate, strings.Join(warns, "; "))
 	}
 	prevCfg := desired.Config
 	if active.Config != nil {
@@ -76,12 +79,15 @@ func (o *alertingOwner) Prepare(
 }
 
 // apply gives every tracked dispatcher and throttle a's settings.
-func (o *alertingOwner) apply(a config.AlertingConfig) {
+func (o *alertingOwner) apply(a config.AlertingConfig, bases ...string) {
 	policy, _ := alertPolicyOf(a)
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for d := range o.dispatchers {
 		d.SetAlertPolicy(policy)
+		if len(bases) > 0 {
+			d.SetPublicURL(bases[0])
+		}
 	}
 	for t := range o.throttles {
 		t.Reconfigure(a.CooldownMinutes, a.RepeatMinutes, a.QuietHoursStart,
@@ -100,13 +106,13 @@ type preparedAlerting struct {
 }
 
 func (p preparedAlerting) Commit(context.Context) error {
-	p.owner.apply(p.nextCfg.Alerting)
+	p.owner.apply(p.nextCfg.Alerting, p.nextCfg.API.PublicURL)
 	return nil
 }
 
 // Rollback restores the policy and reconciles the previous block back.
 func (p preparedAlerting) Rollback(ctx context.Context) error {
-	p.owner.apply(p.prevCfg.Alerting)
+	p.owner.apply(p.prevCfg.Alerting, p.prevCfg.API.PublicURL)
 	return p.owner.reconcileChange(ctx, p.nextCfg, p.prevCfg)
 }
 

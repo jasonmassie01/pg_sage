@@ -28,6 +28,8 @@ func azureManagedConfig(
 ) (executor.ManagedConfigAdapter, string) {
 	name := strings.ToLower(strings.TrimSpace(provider))
 	switch {
+	case prov.Canonical(name) == prov.HorizonDB || prov.IsHorizonDBHost(host):
+		return nil, "Azure HorizonDB settings are guidance-only"
 	case name == "azure-single":
 		return nil, "azure single server is retired; server parameters are guidance-only"
 	case prov.Canonical(name) == prov.AzureCosmos:

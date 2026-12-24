@@ -84,9 +84,12 @@ func fastestProbe(t *testing.T, ctx context.Context, pool *pgxpool.Pool) selfcon
 	var best selfconfig.Evidence
 	for i := 0; i < 3; i++ {
 		ev, err := selfconfig.Gather(ctx, pool)
-		if err != nil || !ev.CatalogScanMs.Known || !ev.CollectorCycleMs.Known {
+		if err != nil || !ev.CatalogScanMs.Known || !ev.StatementsScanMs.Known ||
+			!ev.CollectorCycleMs.Known {
 			t.Fatalf("probe: %+v (%v)", ev, err)
 		}
+		t.Logf("probe %d: catalog %.1f ms, statements %.1f ms, cycle %.1f ms",
+			i+1, ev.CatalogScanMs.Value, ev.StatementsScanMs.Value, ev.CollectorCycleMs.Value)
 		if i == 0 || ev.CatalogScanMs.Value < best.CatalogScanMs.Value {
 			best = ev
 		}
@@ -95,7 +98,13 @@ func fastestProbe(t *testing.T, ctx context.Context, pool *pgxpool.Pool) selfcon
 }
 
 func TestCostMeter_SlowestStatementExceedsTheProbe(t *testing.T) {
-	pool := testPool(t)
+	pool := freshStatementPool(t, "fix the pg_stat_statements workload for the cycle probe")
+	var foreign int
+	err := pool.QueryRow(t.Context(), `SELECT count(*) FROM pg_stat_statements
+		WHERE dbid <> (SELECT oid FROM pg_database WHERE datname=current_database())`).Scan(&foreign)
+	if err != nil || foreign != 0 {
+		t.Fatalf("unexpected history before metering: %d unrelated entries (%v)", foreign, err)
+	}
 	ctx := context.Background()
 	seedManyIndexes(t, ctx, pool)
 	c := meteredCollector(t, pool, 60000)

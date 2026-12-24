@@ -104,6 +104,12 @@ func (in EvalInput) holdCluster(rows map[string]map[string]bool, opts Options,
 		{probes.RunwayMXID, CategoryWraparound, "mxid"},
 		{probes.RunwayDiskUsed, CategoryWAL, "disk"}}
 	for _, c := range cluster {
+		if c.kind == probes.RunwayDiskUsed && in.disk != nil {
+			if !in.disk.known {
+				hold(CategoryWAL, "disk", HoldUnmeasured)
+			}
+			continue
+		}
 		r := in.reason(rows, c.kind, probes.SubjectCluster)
 		if _, gated := wraparoundGate(c.kind, in.XID, opts.WraparoundGateMargin); r == "" &&
 			c.cat == CategoryWraparound && rows[c.kind][probes.SubjectCluster] && !gated {

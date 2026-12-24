@@ -2,10 +2,12 @@ package analyzer
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/collector"
+	"github.com/pg-sage/sidecar/internal/findingcat"
 )
 
 // queryRuleNames are the snapshot rules that read pg_stat_statements and
@@ -20,21 +22,18 @@ func (a *Analyzer) cycle(ctx context.Context) error {
 	// An out-of-cycle run (RunOutOfCycle) never overlaps a cycle.
 	a.cycleMu.Lock()
 	defer a.cycleMu.Unlock()
-	latest := a.collector.LatestSnapshot()
+	a.monitoring.Refresh()
+	latest, adjacent := a.collector.SnapshotPair()
 	if latest == nil {
 		a.logFn("DEBUG", "analyzer: no snapshot yet, skipping")
 		return errNoSnapshot
 	}
-	if !a.claimFreshSnapshot(latest) {
+	current, previous := a.analysisWindow(latest)
+	if current == nil {
 		return errStaleSnapshot
 	}
-	current := snapshotForAnalysis(latest)
-	previous := snapshotForAnalysis(a.collector.PreviousSnapshot())
-	filterSchemaExclusions(current)
-	if previous != nil {
-		filterSchemaExclusions(previous)
-	}
-	excluded := a.excludeFactSchemas(ctx, current, previous)
+	near := a.rcaBaseline(adjacent)
+	excluded := a.excludeFactSchemas(ctx, current, previous, near)
 	a.eval = newCycleEval()
 	a.loadCycleInputs(ctx, current)
 	// Skip query-based rules when pg_stat_statements was reset.
@@ -48,20 +47,55 @@ func (a *Analyzer) cycle(ctx context.Context) error {
 	all = append(all, a.runSeqScanWatchdog(current, previous, all)...)
 	all = append(all, a.runProducers(ctx, current, previous)...)
 	all = append(all, a.runLateChecks(ctx)...)
-	all = append(append(all, a.checkSageFootprint(ctx, current)...), a.checkSelfCost(ctx)...)
+	all = append(append(all, a.checkSageFootprint(ctx, current)...), a.checkSelfCost(ctx, current.System.DBSizeBytes)...)
 	all = a.applyDisabledRules(append(all, a.runCustomChecks(ctx)...))
 	all = a.deriveFindings(ctx, current, all, excluded)
-	a.runRCA(ctx, current, previous, all)
+	// RCA keeps the shorter collector measurement for live events.
+	if a.rcaEngine != nil {
+		sample := *current
+		sample.System.Interval = latest.System.Interval
+		sample.StatsReset = latest.StatsReset
+		a.runRCA(ctx, &sample, near, all)
+	}
 
 	// Deduplicate conflicting findings across advisors.
 	all = DeduplicateFindings(all, computeIOUtilPct(current, previous), a.logFn)
-	all = annotateReloptionOverrides(all, current)
+	all = prioritize(annotateReloptionOverrides(all, current))
 	// A bounded query list cannot prove absent queries stopped spilling.
 	// Temp spills clear only on a new, observed, zero-spill execution.
 	a.finishTempSpillCycle(ctx, current, previous, all)
 	err := a.finalizeCycle(ctx, all, a.eval.resolvable(all))
 	a.saveUnusedClock(ctx)
-	return err
+	return errors.Join(err, a.recordReviewReceipts(ctx, err))
+}
+
+// Analyze changes since the last actual analysis, even if many shorter
+// collector cycles ran in between. Keep shared snapshots immutable.
+func (a *Analyzer) analysisWindow(latest *collector.Snapshot) (current, base *collector.Snapshot) {
+	previous := a.lastAnalyzed
+	if !a.claimFreshSnapshot(latest) {
+		return nil, nil
+	}
+	current, base = snapshotForAnalysis(latest), snapshotForAnalysis(previous)
+	current.System.Interval = collector.IntervalBetween(previous, latest)
+	filterSchemaExclusions(current)
+	if base != nil {
+		filterSchemaExclusions(base)
+		if !base.StatsEpoch.IsZero() && !current.StatsEpoch.IsZero() &&
+			!base.StatsEpoch.Equal(current.StatsEpoch) {
+			current.StatsReset = true
+		}
+	}
+	return current, base
+}
+
+func (a *Analyzer) rcaBaseline(adjacent *collector.Snapshot) *collector.Snapshot {
+	if a.rcaEngine == nil || adjacent == nil {
+		return nil
+	}
+	s := snapshotForAnalysis(adjacent)
+	filterSchemaExclusions(s)
+	return s
 }
 
 // deriveFindings applies the steps that turn findings into derived ones
@@ -122,6 +156,18 @@ func (a *Analyzer) runSnapshotRules(
 		if a.ruleDisabled(rule) {
 			continue // resolved as rule_disabled, not failed (market-11)
 		}
+		if rule.Name == "checkpoint_pressure" && a.extras != nil {
+			out = append(out, a.checkpointEvidence(current)...)
+			continue
+		}
+		if a.holdMissingEvidence(rule, current) {
+			continue
+		}
+		if rule.Name == "autovacuum_tuning" && current.System.Safety != nil &&
+			!hasRelationInterval(current, previous) {
+			a.eval.missing("learning", rule.Categories...)
+			continue
+		}
 		skip := skipQueryRules && queryRuleNames[rule.Name]
 		if skip || (rule.Needs != nil && !rule.Needs(current, previous)) {
 			a.eval.fail(rule.Categories...)
@@ -132,10 +178,10 @@ func (a *Analyzer) runSnapshotRules(
 		// The two-cycle invalid-index rule can withhold a finding during
 		// warmup/build uncertainty; that absence is not proof of clearance.
 		if rule.Name == "invalid_indexes" && !invalidIndexResolutionReady(current, a.extras) {
-			a.eval.fail("invalid_index")
+			a.eval.missing("learning", "invalid_index")
 		}
 		a.eval.evaluated(rule.Categories...)
-		got := rule.Fn(current, previous, a.cfg, a.extras)
+		got := rule.Fn(current, previous, a.currentConfig(), a.extras)
 		out = append(out, got...)
 		a.holdUndecided(rule, current, previous, got)
 	}
@@ -150,7 +196,7 @@ func (a *Analyzer) holdUndecided(
 	if rule.Name == "slow_queries" && hasQueryInterval(current, previous) {
 		// An idle or thin interval is no verdict (rules-05).
 		a.eval.keep("slow_query",
-			undecidedQueries(current, previous, slowQueryMinCalls(a.cfg))...)
+			undecidedQueries(current, previous, slowQueryMinCalls(a.currentConfig()))...)
 	}
 	if rule.Name == "unused_indexes" {
 		// The zero-scan clock's restart warmup and holds (rules-04).
@@ -217,9 +263,17 @@ func (a *Analyzer) runSeqScanWatchdog(
 	}
 	a.eval.evaluated("seq_scan_heavy")
 	a.eval.keep("seq_scan_heavy", seqScanUndecided(current, previous)...)
-	out := ruleSeqScanWatchdog(current, previous, a.cfg, missingFKTables(prior))
-	a.eval.seqHeavy = seqHeavyTables(current, out) // the index floor's tables
-	return out
+	out := ruleSeqScanWatchdog(current, previous, a.currentConfig(), nil)
+	a.eval.seqHeavy = seqHeavyTables(current, out)
+	// Keep other workload columns eligible for measurement even if an FK needs help.
+	covered := missingFKTables(prior)
+	visible := out[:0]
+	for _, f := range out {
+		if !covered[f.ObjectIdentifier] {
+			visible = append(visible, f)
+		}
+	}
+	return visible
 }
 
 // missingFKTables returns the identifiers already flagged by the missing
@@ -272,42 +326,58 @@ func (a *Analyzer) runAdvisorAndForecaster(ctx context.Context) []Finding {
 	var out []Finding
 	if a.advisor != nil {
 		advFindings, err := a.advisor.Analyze(ctx)
-		if err != nil {
-			a.logFn("WARN", "analyzer: advisor: %v", err)
-		} else {
+		if a.producerReport("advisor", a.advisor, err) {
 			out = append(out, advFindings...)
-			// The advisor re-checks its open findings deterministically
-			// (advisors-02): the categories it fully read may resolve.
-			if r, ok := a.advisor.(EvaluatedCategoryReporter); ok {
-				a.eval.evaluated(r.LastEvaluatedCategories()...)
-			}
 		}
 	}
 	if a.forecaster != nil {
 		fcFindings, err := a.forecaster.Forecast(ctx)
-		if err != nil {
-			a.logFn("WARN", "analyzer: forecaster: %v", err)
-		} else {
+		if a.producerReport("forecaster", a.forecaster, err) {
 			out = append(out, fcFindings...)
-			if r, ok := a.forecaster.(EvaluatedCategoryReporter); ok {
-				a.eval.evaluated(r.LastEvaluatedCategories()...)
-			}
 		}
 	}
 	return out
+}
+
+// A producer may only certify categories that it owns. Incomplete reads
+// veto both a successful receipt and resolution of existing findings.
+func (a *Analyzer) producerReport(name string, producer any, err error) bool {
+	if err != nil {
+		a.logFn("WARN", "analyzer: %s: %v", name, err)
+		for _, c := range findingcat.All() {
+			if !c.Prefix && c.Producer == name {
+				a.eval.fail(c.Name)
+			}
+		}
+		return false
+	}
+	record := func(categories []string, mark func(...string)) {
+		for _, category := range categories {
+			if c, ok := findingcat.Lookup(category); ok && c.Producer == name {
+				mark(category)
+			}
+		}
+	}
+	if r, ok := producer.(EvaluatedCategoryReporter); ok {
+		record(r.LastEvaluatedCategories(), a.eval.evaluated)
+	}
+	if r, ok := producer.(IncompleteCategoryReporter); ok {
+		record(r.LastIncompleteCategories(), a.eval.fail)
+	}
+	return true
 }
 
 // runLateChecks runs checks that must observe this cycle's tuner output
 // (work_mem promotion) plus extension drift, lock chains and detectors.
 func (a *Analyzer) runLateChecks(ctx context.Context) []Finding {
 	out := a.checkWorkMemPromotion(ctx)
-	if a.pool != nil && a.cfg.Analyzer.WorkMemPromotionThreshold > 0 {
+	if a.pool != nil && a.currentConfig().Analyzer.WorkMemPromotionThreshold > 0 {
 		a.eval.evaluated("work_mem_promotion")
 	}
 	out = append(out, a.checkExtensionDrift(ctx)...)
 	a.eval.evaluated("extension_drift")
-	if a.cfg.Analyzer.LockChain.Enabled {
-		chains, err := ProbeLockChains(ctx, a.pool, a.cfg, a.lockObs)
+	if a.currentConfig().Analyzer.LockChain.Enabled {
+		chains, err := ProbeLockChains(ctx, a.pool, a.currentConfig(), a.lockObs)
 		a.eval.evaluated("lock_chain")
 		if err != nil {
 			a.eval.fail("lock_chain")
@@ -358,7 +428,7 @@ func (a *Analyzer) runRCA(
 			lockChains = append(lockChains, f)
 		}
 	}
-	a.rcaEngine.Analyze(current, previous, a.cfg, lockChains)
+	a.rcaEngine.Analyze(current, previous, a.currentConfig(), lockChains)
 	if err := a.rcaEngine.PersistIncidents(ctx, a.pool); err != nil {
 		a.logFn("WARN", "analyzer: rca persist: %v", err)
 	}

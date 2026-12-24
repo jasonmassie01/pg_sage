@@ -33,9 +33,10 @@ function ReviewHelp() {
       How to review
     </summary>
     <div className="max-w-2xl space-y-1 py-2 leading-relaxed">
-      <p>Risk describes the potential harm if a change goes wrong. Choose Review to inspect
-        the SQL and rollback options before deciding. Only low-risk changes can be approved
-        together.</p>
+      <p>Risk describes the potential harm if a change goes wrong. A reviewer checks the
+        evidence, SQL and recovery options. Bulk approval requires low risk.</p>
+      <p>View-only requests name the role that decides. Prepare handoff creates a short
+        note for a colleague. It never grants approval or sends a message.</p>
       <p>Filters narrow the requests shown here and clear selections. They leave your
         database view and recent history unchanged.</p>
       <p>Use <kbd>J</kbd> and <kbd>K</kbd> to move between requests.
@@ -49,10 +50,12 @@ export function RequestList({ items, onDecided }) {
   const [kind, setKind] = useState('')
   const shown = items.filter(it => (!db || it.database === db) && (!kind || it.kind === kind))
   const filtered = Boolean(db || kind)
+  const count = shown.filter(item => item.actionable).length
   return <div className="space-y-3">
     <div className="flex flex-wrap items-baseline justify-between gap-x-4 text-sm">
-      <p style={{ color: 'var(--text-secondary)' }}>Check the database and{' '}
-        <Term id="risk-tier">risk tier</Term> before you decide.</p>
+      <p style={{ color: 'var(--text-secondary)' }}>
+        {count ? `You can review ${count} of ${shown.length} shown. ` : 'View only. '}
+        Check the database and <Term id="risk-tier">risk tier</Term>.</p>
       <ReviewHelp />
     </div>
     <div className="flex flex-wrap items-center gap-2 empty:hidden">

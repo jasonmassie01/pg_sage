@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pg-sage/sidecar/internal/selfmonitor"
+	"github.com/pg-sage/sidecar/internal/testdb"
 )
 
 // sagePool opens a pool on plain's database configured as the sidecar's
@@ -68,7 +69,10 @@ func fingerprintRows(t *testing.T, control *pgxpool.Pool) int {
 func TestService_StandaloneCycleReadsAndWritesNothing(t *testing.T) {
 	ctx := context.Background()
 	control := freshDB(t, "idle_control")
-	alone := freshDB(t, "idle_alone")
+	// pg_stat_statements evicts across databases. Keep the measured tenant
+	// on a quiet cluster for the negative and positive controls alike.
+	dsn := testdb.Exclusive(t, "measure fleet fingerprint reads without pgss eviction")
+	alone := bootstrapTestDB(t, "idle_alone", dsn)
 	tenantSchema(t, alone, "orders", "customers")
 	pgssReset(t, alone)
 	srcs := []DatabaseSource{{Name: "alone", Pool: sagePool(t, alone)}}

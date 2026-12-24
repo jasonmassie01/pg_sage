@@ -39,7 +39,7 @@ type catalogHook func(ctx context.Context, tx pgx.Tx, sql string, args []any)
 // configuration reload applies on the next one. Every statement's cost
 // goes to the cycle cost meter (cost_meter.go).
 func (c *Collector) reader(db catalogread.Beginner) catalogread.Reader {
-	r := catalogread.New(db, catalogread.FromSafety(c.cfg.Safety))
+	r := catalogread.New(db, catalogread.FromSafety(c.currentConfig().Safety))
 	r.After = c.onCatalogQuery
 	r.Done = c.meter.record
 	return r

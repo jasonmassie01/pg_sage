@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/fleet"
 	"github.com/pg-sage/sidecar/internal/mcp"
+	"github.com/pg-sage/sidecar/internal/review/coordinator"
 	"github.com/pg-sage/sidecar/internal/review/report"
 	"github.com/pg-sage/sidecar/internal/review/rubric"
 	"github.com/pg-sage/sidecar/internal/review/trigger"
@@ -37,12 +40,17 @@ const (
 )
 
 type reviewGradeResponse struct {
-	Latest   *rubric.Run       `json:"latest"`
-	Previous *rubric.Run       `json:"previous"`
-	Delta    *rubric.Changes   `json:"delta"`
-	Running  *reviewRunning    `json:"running"`
-	Report   *report.RunReport `json:"report"`
-	ViewedAt *time.Time        `json:"viewed_at"`
+	Activation         *reviewActivation `json:"activation,omitempty"`
+	Investigation      *reviewRecord     `json:"investigation,omitempty"`
+	InvestigationError string            `json:"investigation_error,omitempty"`
+	LatestIDText       string            `json:"latest_id_text,omitempty"`
+	PreviousIDText     string            `json:"previous_id_text,omitempty"`
+	Latest             *rubric.Run       `json:"latest"`
+	Previous           *rubric.Run       `json:"previous"`
+	Delta              *rubric.Changes   `json:"delta"`
+	Running            *reviewRunning    `json:"running"`
+	Report             *report.RunReport `json:"report"`
+	ViewedAt           *time.Time        `json:"viewed_at"`
 	// WhyNow is the triggers the latest run consumed or coalesced, oldest
 	// first: their kinds and details (review-04a).
 	WhyNow []trigger.Trigger `json:"why_now"`
@@ -58,15 +66,28 @@ type reviewRunning struct {
 // registerReviewRoutes registers the grade route and the read receipt on
 // the per-database mux (perDatabaseSREMux), beside the other "{db}/..."
 // routes. The receipt is scoped like a read of the database.
-func registerReviewRoutes(mux *http.ServeMux, mgr *fleet.DatabaseManager) {
-	route(mux, "GET "+reviewGradePath, gateViewer, reviewGradeHandler(mgr))
+func registerReviewRoutes(mux *http.ServeMux, mgr *fleet.DatabaseManager,
+	controllers ...*config.ConfigController) {
+	access := reviewAccess{mgr: mgr}
+	if len(controllers) > 0 {
+		access.controller = controllers[0]
+	}
+	route(mux, "GET "+reviewGradePath, gateViewer, access.grade())
+	route(mux, "GET /api/v1/databases/{db}/review/runs/{id}", gateViewer, reviewHistoryHandler(mgr))
 	route(mux, "POST "+reviewViewedPath, gateViewerWrite,
 		requireReadScope(readDatabase(pathDB))(reviewViewedHandler(mgr)))
+	route(mux, "POST "+reviewFirstPath, gateAdmin,
+		requireReadScope(readDatabase(pathDB))(http.HandlerFunc(access.requestFirst)))
+	const base = "POST /api/v1/databases/{db}/review/runs/{id}/"
+	for _, action := range []string{"cancel", "pause", "resume"} {
+		route(mux, base+action, gateAdmin, requireReadScope(readDatabase(pathDB))(
+			reviewInvestigationHandler(mgr, action)))
+	}
 }
 
-func reviewGradeHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
+func (a reviewAccess) grade() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		inst, ok := packInstance(w, r, mgr)
+		inst, ok := packInstance(w, r, a.mgr)
 		if !ok {
 			return
 		}
@@ -76,11 +97,13 @@ func reviewGradeHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 		out, err := readReviewGrade(ctx, inst.Pool, inst.Name)
 		if err != nil {
 			slog.Error("review grade read failed", "database", inst.Name, "error", err)
-			jsonError(w, "the review grade of "+inst.Name+" could not be read",
+			deny(w, "the review grade of "+inst.Name+" could not be read",
 				http.StatusInternalServerError)
 			return
 		}
 		out.ViewedAt = callerViewedAt(ctx, r, store, out.Latest)
+		activation := a.activation(ctx, inst, UserFromContext(ctx), &out)
+		out.Activation = &activation
 		jsonResponse(w, out)
 	}
 }
@@ -99,10 +122,23 @@ func readReviewGrade(ctx context.Context, pool *pgxpool.Pool, database string) (
 		return reviewGradeResponse{}, err
 	}
 	out := buildReviewGrade(runs, running)
+	v, err := coordinator.Latest(ctx, pool, database)
+	if err == nil && v != nil {
+		out.Investigation, err = investigationRecord(ctx, pool, database, v)
+	}
+	if err != nil {
+		slog.Error("review investigation read failed", "database", database, "error", err)
+		out.InvestigationError = "Investigation status unavailable"
+	}
+	out.projectModelPass()
 	if out.Latest == nil {
 		return out, nil
 	}
-	why, err := trigger.NewStore(pool).WhyNow(ctx, out.Latest.ID)
+	if out.Investigation != nil && out.Investigation.RunID == out.Latest.ID {
+		out.WhyNow = out.Investigation.WhyNow
+		return out, nil
+	}
+	why, err := reviewTriggers(ctx, pool, database, out.Latest.ID)
 	if err != nil {
 		return reviewGradeResponse{}, err
 	}
@@ -125,9 +161,15 @@ func buildReviewGrade(runs []rubric.Run, running *rubric.Run) reviewGradeRespons
 		return out
 	}
 	out.Latest = &runs[0]
+	if out.Latest.ID > 1<<53-1 {
+		out.LatestIDText = strconv.FormatInt(out.Latest.ID, 10)
+	}
 	var prev *rubric.Grade
 	if len(runs) > 1 {
 		out.Previous, prev = &runs[1], &runs[1].Grade
+		if out.Previous.ID > 1<<53-1 {
+			out.PreviousIDText = strconv.FormatInt(out.Previous.ID, 10)
+		}
 	}
 	delta := rubric.Delta(prev, runs[0].Grade)
 	out.Delta = &delta

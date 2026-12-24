@@ -48,7 +48,7 @@ func (cf *chatCardFixture) assertTierRefused(t *testing.T, token string, code in
 	}
 	reply := cf.replies.last()
 	if !strings.Contains(reply, "High-risk changes are approved in pg_sage") ||
-		!strings.Contains(reply, "#/inbox") {
+		!strings.Contains(reply, "Open pg_sage, then Changes.") {
 		t.Fatalf("%s: reply %q does not send the person to the app", label, reply)
 	}
 	var status string

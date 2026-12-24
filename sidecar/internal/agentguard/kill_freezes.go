@@ -18,6 +18,8 @@ const MaxListedFreezes = 200
 // ListedFreeze is one open sage.guard_freezes row. AfterKill marks a
 // kill's freeze, whose lifting needs two admins.
 type ListedFreeze struct {
+	ReviewKey      string `json:"review_key,omitempty"`
+	version        reviewSnapshot
 	ID             int64           `json:"id"`
 	Scope          string          `json:"scope"`
 	Target         string          `json:"target"`
@@ -48,27 +50,52 @@ type freezeQuerier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
-// OpenFreezes lists the open freezes. Without the control database it
-// fails closed with ErrUnavailable.
+// OpenFreezes lists the open freezes with keys for decisions that can be
+// reviewed on this publication. It only needs a snapshot of local registration
+// identities and a single bounded control read.
 func (s *Switch) OpenFreezes(ctx context.Context) (FreezeList, error) {
-	pool := s.store.Pool()
-	if pool == nil {
-		return FreezeList{Items: []ListedFreeze{}}, ErrUnavailable
-	}
-	return listFreezes(ctx, pool)
+	return s.openFreezes(ctx, "", "")
 }
 
-func listFreezes(ctx context.Context, q freezeQuerier) (FreezeList, error) {
-	rows, err := q.Query(ctx, `/* pg_sage guard_freezes_list v1 */
-		SELECT f.id, f.scope, f.target, f.reason, f.set_by, f.set_at,
-		       f.kill_id IS NOT NULL, r.id, r.requested_by, r.requested_at, r.expires_at
-		FROM sage.guard_freezes f
-		LEFT JOIN sage.guard_unfreeze_requests r
-		       ON r.freeze_id = f.id AND r.status = 'pending' AND r.expires_at > now()
-		WHERE f.cleared_at IS NULL
-		ORDER BY CASE f.scope WHEN 'fleet' THEN 0 WHEN 'database' THEN 1 ELSE 2 END,
-		         f.set_at, f.id
-		LIMIT $1`, MaxListedFreezes+1)
+// OpenFreeze reads one named decision, including one outside the list limit.
+func (s *Switch) OpenFreeze(ctx context.Context, scope, target string) (FreezeList, error) {
+	valid := scope == "principal" && ValidID(target) || scope == "fleet" && target == "" ||
+		scope == "database" && checkText("target", target, 1, 200) == nil
+	if !valid {
+		return FreezeList{}, invalid("invalid release target")
+	}
+	return s.openFreezes(ctx, scope, target)
+}
+
+func (s *Switch) openFreezes(ctx context.Context, scope, target string) (FreezeList, error) {
+	out := FreezeList{Items: []ListedFreeze{}}
+	err := s.withRoster(ctx, func(members []ReleaseRegistration) error {
+		var err error
+		out, err = queryFreezes(ctx, s.store.Pool(), scope, target)
+		if err != nil {
+			return err
+		}
+		for i := range out.Items {
+			f := &out.Items[i]
+			key, err := releaseIdentity(f.Scope, f.Target, members)
+			if err == nil {
+				single := s.cfg.SingleOperatorMode && (f.AfterKill || f.Scope != "principal")
+				f.bindReview(key, single)
+			}
+			// Preserve the freeze in the response when a member cannot be
+			// verified. A missing key disables any widening action.
+			f.version = reviewSnapshot{}
+		}
+		return nil
+	})
+	return out, err
+}
+
+func queryFreezes(ctx context.Context, q freezeQuerier, scope, target string) (FreezeList, error) {
+	rows, err := q.Query(ctx, freezeReviewSQL+`
+ AND ($2::text='' OR (f.scope=$2 AND f.target=$3))
+ ORDER BY CASE f.scope WHEN 'fleet' THEN 0 WHEN 'database' THEN 1 ELSE 2 END,
+ f.set_at,f.id LIMIT $1`, MaxListedFreezes+1, scope, target)
 	if err != nil {
 		return FreezeList{}, fmt.Errorf("agentguard: listing freezes: %w", err)
 	}
@@ -81,20 +108,4 @@ func listFreezes(ctx context.Context, q freezeQuerier) (FreezeList, error) {
 		list.Items, list.Truncated = items[:MaxListedFreezes], true
 	}
 	return list, nil
-}
-
-func scanListedFreeze(row pgx.CollectableRow) (ListedFreeze, error) {
-	var f ListedFreeze
-	var reqID *int64
-	var reqBy *string
-	var reqAt, expires *time.Time
-	if err := row.Scan(&f.ID, &f.Scope, &f.Target, &f.Reason, &f.SetBy, &f.SetAt,
-		&f.AfterKill, &reqID, &reqBy, &reqAt, &expires); err != nil {
-		return f, err
-	}
-	if reqID != nil && reqBy != nil && reqAt != nil && expires != nil {
-		f.PendingRelease = &PendingRelease{RequestID: *reqID, RequestedBy: *reqBy,
-			RequestedAt: *reqAt, ExpiresAt: *expires}
-	}
-	return f, nil
 }

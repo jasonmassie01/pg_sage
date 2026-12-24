@@ -34,6 +34,13 @@ type ObserveSweep struct {
 	Letter     string
 	Grade      json.RawMessage // the rubric grade; nil or empty is {}
 	DurationMS int64
+	// Target fences a delayed write against the endpoint the sweeper visited.
+	Target *ObserveTarget
+}
+
+type ObserveTarget struct {
+	Host, Database string
+	Port           int
 }
 
 // ObserveRound is one sweep round over every observe-only member.
@@ -77,17 +84,20 @@ func (s *DatabaseStore) RecordObserveSweep(ctx context.Context, sw ObserveSweep)
 	}
 	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	_, err := s.pool.Exec(qctx, `/* pg_sage */ INSERT INTO sage.observe_sweeps
-		(database_id, round_id, swept_at, status, error, letter, grade, duration_ms)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		ON CONFLICT (database_id) DO UPDATE SET round_id = EXCLUDED.round_id,
-		    swept_at = EXCLUDED.swept_at, status = EXCLUDED.status,
-		    error = EXCLUDED.error, letter = EXCLUDED.letter, grade = EXCLUDED.grade,
-		    duration_ms = EXCLUDED.duration_ms`,
+	var target ObserveTarget
+	if sw.Target != nil {
+		target = *sw.Target
+	}
+	var matched bool
+	err := s.pool.QueryRow(qctx, saveObserveSQL,
 		sw.DatabaseID, sw.RoundID, sw.SweptAt, sw.Status, sw.Error, sw.Letter,
-		[]byte(grade), max(sw.DurationMS, 0))
+		[]byte(grade), max(sw.DurationMS, 0), sw.Target != nil,
+		target.Host, target.Port, target.Database).Scan(&matched)
 	if err != nil {
 		return fmt.Errorf("recording the sweep of database %d: %w", sw.DatabaseID, err)
+	}
+	if !matched {
+		return fmt.Errorf("%w: registration %d changed during the visit", ErrNotFound, sw.DatabaseID)
 	}
 	return nil
 }

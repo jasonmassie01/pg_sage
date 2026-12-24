@@ -151,15 +151,26 @@ ladder:
 expires_at: 2026-11-21T09:00:00Z
 ```
 
-pg_sage polls the pull request every minute (no inbound webhook, so no new public route):
+The file's `card_hash` identifies the proposed content. For an HTTP decision use
+the current [API approval card](reviewed-approvals.md). Its fingerprint also
+identifies the database registration that served the review.
+
+pg_sage polls the pull request every minute. No inbound webhook is required.
 
 | On the code host | In pg_sage |
 |---|---|
 | Merged by a login mapped to an active user with the operator role (or admin) on the database | Approved and run as that user, through the same single-use approval as the inbox: the change runs only if its SQL is still the SQL in the file. A comment reports the outcome. |
 | Merged with the file edited, after the change was changed in pg_sage, or by an unmapped login or a viewer | Refused with a comment; the change stays waiting in pg_sage. |
-| Closed without merging | Rejected with the reason `closed in <repo>#<n>`. |
+| Closed without merging | See the checks for a closed request below. |
 | Still open when the change is decided in the inbox or chat | Closed with a comment ("already decided"). |
 | Still open at its expiry (`expiry_hours`, or sooner when the change expires) | Closed as expired; the change stays waiting in pg_sage and gets no second PR. |
+
+A close without a merge rejects only a pending, unexpired proposal with the
+recorded fingerprint. It records `closed in <repo>#<n>` without attributing
+the decision to a merger. For a still-pending proposal, reaching either the
+request or queue deadline marks the pull request expired. A revised proposal
+or missing fingerprint supersedes the request. If the database changes during
+the check, pg_sage withholds the rejection. Review the current change in pg_sage.
 
 High-risk changes, and any tier above `notification_policy.chat_approval_max_tier`, are never
 opened as pull requests: the inbox says so and they are approved in pg_sage. An approval in the

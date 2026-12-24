@@ -67,6 +67,10 @@ func (s *Server) callUpgradeTool(ctx context.Context, _ string,
 		return nil, failure(codeInvalidParams, "invalid arguments: target_database must "+
 			"be a monitored database name")
 	}
+	if p, bound := PrincipalFromContext(ctx); bound && req.TargetDatabase != "" &&
+		!p.MayUseDatabase(req.TargetDatabase) {
+		return nil, notPermitted(req.TargetDatabase)
+	}
 	backend, ok := s.backend.(UpgradeReadinessBackend)
 	if !ok {
 		return nil, failure(codeInternal, "upgrade readiness unavailable")

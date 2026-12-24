@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/pg-sage/sidecar/internal/fleet"
 	"github.com/pg-sage/sidecar/internal/store"
@@ -67,7 +68,15 @@ func TestMetaStartupRegistersOnlyEnabledDatabases(t *testing.T) {
 		t.Fatalf("metadata startup did not honor enabled filter/runtime owners: "+
 			"instances=%d registered=%v", fleetMgr.InstanceCount(), registeredDatabases(t, state))
 	}
+	// Startup publishes the registration before its background preparation is complete.
+	eventually(t, 30*time.Second, "managed-a to finish preparation", func() bool {
+		inst := fleetMgr.GetInstance("managed-a")
+		return inst != nil && inst.Pool != nil
+	})
 	assertManagedRuntime(t, fleetMgr.GetInstance("managed-a"), id, "managed-a")
+	if fleetMgr.InstanceCount() != 1 || fleetMgr.GetInstance("disabled-db") != nil {
+		t.Fatal("the startup poll admitted a disabled member")
+	}
 }
 
 func TestMetaRegistrationMissingStoreRecordPublishesOnlyFailure(t *testing.T) {

@@ -6,6 +6,9 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/pg-sage/sidecar/internal/sqlident"
+	"github.com/pg-sage/sidecar/internal/sqltoken"
 )
 
 // refuseUnboundRemnant refuses an approved CREATE INDEX whose name is
@@ -27,6 +30,9 @@ func (e *Executor) refuseUnboundRemnant(ctx context.Context, sql string) error {
 		return fmt.Errorf("check for an INVALID index named %s: %w", qualified, err)
 	}
 	if invalid {
+		if cleaned, err := e.retryOwnRemnant(ctx, sql, qualified); err != nil || cleaned {
+			return err
+		}
 		return fmt.Errorf("index %s already exists and is INVALID (a failed build's "+
 			"remnant, or a build still running); confirm no build is running, drop it with "+
 			"DROP INDEX CONCURRENTLY IF EXISTS %s, then approve again", qualified, qualified)
@@ -38,6 +44,9 @@ func (e *Executor) refuseUnboundRemnant(ctx context.Context, sql string) error {
 // index a CREATE INDEX statement creates, PostgreSQL's generated name for an
 // unnamed one; ok is false when the statement does not tell.
 func createIndexName(sql string) (string, string, bool) {
+	if schema, _, index, _, parsed := parsedIndex(sql); parsed && schema != "" && index != "" {
+		return schema, index, true
+	}
 	schemaName, tableName, cols, ok := parseCreateIndexTarget(sql)
 	name := createIndexIdentifier(sql)
 	if name == "" && ok {
@@ -67,24 +76,23 @@ func defaultIndexName(table string, cols []string) string {
 // as PostgreSQL stores it: quoted names keep their case, bare names fold to
 // lower case.
 func createIndexIdentifier(sql string) string {
-	fields := strings.Fields(normalizeSQLText(sql))
-	i := 0
-	for i < len(fields) && containsFold(
-		[]string{"CREATE", "UNIQUE", "INDEX", "CONCURRENTLY"}, fields[i]) {
-		i++
+	for _, t := range sqltoken.Tokenize(sql) {
+		if !t.Ident {
+			return ""
+		}
+		if t.Quoted {
+			return t.Text
+		}
+		switch t.Text {
+		case "create", "unique", "index", "concurrently", "if", "not", "exists":
+			continue
+		case "on":
+			return ""
+		default:
+			return t.Text
+		}
 	}
-	if i+2 < len(fields) && strings.EqualFold(fields[i], "IF") &&
-		strings.EqualFold(fields[i+1], "NOT") && strings.EqualFold(fields[i+2], "EXISTS") {
-		i += 3
-	}
-	if i >= len(fields) || strings.EqualFold(fields[i], "ON") {
-		return ""
-	}
-	token := strings.TrimSpace(fields[i])
-	if strings.HasPrefix(token, `"`) {
-		return unquoteIdentifier(token)
-	}
-	return strings.ToLower(token)
+	return ""
 }
 
 func parseCreateIndexTarget(sql string) (string, string, []string, bool) {
@@ -107,26 +115,41 @@ func parseCreateIndexTarget(sql string) (string, string, []string, bool) {
 // CREATE INDEX, with the text after ON and where its key list opens; it
 // reads expression indexes too.
 func createIndexOn(sql string) (string, string, string, int, bool) {
-	compact := strings.Join(strings.Fields(strings.TrimSuffix(
-		strings.TrimSpace(sql), ";")), " ")
-	upper := strings.ToUpper(compact)
-	onIdx := strings.Index(upper, " ON ")
-	if onIdx < 0 {
+	tokens := sqltoken.Tokenize(sql)
+	var start, end, open int
+	for _, t := range tokens {
+		if start == 0 {
+			if !t.Quoted && t.Text == "on" {
+				start = t.End
+			}
+			continue
+		}
+		if t.Quoted {
+			continue
+		}
+		if t.Text == "only" && strings.TrimSpace(sql[start:t.Start]) == "" {
+			start = t.End
+		}
+		if t.Text == "using" && end == 0 {
+			end = t.Start
+		}
+		if t.Text == "(" {
+			open = t.Start
+			break
+		}
+	}
+	if start == 0 || open <= start {
 		return "", "", "", 0, false
 	}
-	afterOn := strings.TrimSpace(compact[onIdx+4:])
-	if strings.HasPrefix(strings.ToUpper(afterOn), "ONLY ") {
-		afterOn = strings.TrimSpace(afterOn[5:])
+	if end == 0 {
+		end = open
 	}
-	openParen := strings.Index(afterOn, "(")
-	if openParen < 0 {
+	if end <= start {
 		return "", "", "", 0, false
 	}
-	tableSpec := strings.TrimSpace(afterOn[:openParen])
-	if usingIdx := strings.Index(strings.ToUpper(tableSpec), " USING "); usingIdx >= 0 {
-		tableSpec = strings.TrimSpace(tableSpec[:usingIdx])
-	}
-	parts := splitQualifiedIdentifier(strings.TrimSpace(tableSpec))
+	afterOn, openParen := sql[start:], open-start
+	tableSpec := strings.TrimSpace(sql[start:end])
+	parts := splitQualifiedIdentifier(tableSpec)
 	switch {
 	case tableSpec == "" || len(parts) > 2:
 		return "", "", "", 0, false
@@ -167,11 +190,11 @@ func normalizeIndexColumns(s string) []string {
 		if col == "" || strings.ContainsAny(col, "()") {
 			continue
 		}
-		fields := strings.Fields(col)
-		if len(fields) == 0 {
+		tokens := sqltoken.Tokenize(col)
+		if len(tokens) == 0 || !tokens[0].Ident {
 			continue
 		}
-		cols = append(cols, unquoteIdentifier(fields[0]))
+		cols = append(cols, tokens[0].Text)
 	}
 	return cols
 }
@@ -214,19 +237,11 @@ func splitQualifiedIdentifier(s string) []string {
 			inQuote = !inQuote
 		case '.':
 			if !inQuote {
-				parts = append(parts, unquoteIdentifier(s[start:i]))
+				parts = append(parts, sqlident.Unquote(strings.TrimSpace(s[start:i])))
 				start = i + 1
 			}
 		}
 	}
-	parts = append(parts, unquoteIdentifier(s[start:]))
+	parts = append(parts, sqlident.Unquote(strings.TrimSpace(s[start:])))
 	return parts
-}
-
-func unquoteIdentifier(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
-		return strings.ReplaceAll(s[1:len(s)-1], `""`, `"`)
-	}
-	return s
 }

@@ -137,20 +137,31 @@ export async function localSink() {
   };
 }
 
-async function createNotificationRule(page: Page, r: APIRequestContext, channelId: unknown) {
-    await page.getByTestId('notifications-tab-rules').click();
-    await page.getByTestId('add-rule-channel').selectOption(String(channelId));
-    await page.getByTestId('add-rule-event').selectOption('finding_critical');
-    await page.getByTestId('add-rule-severity').selectOption('critical');
-    await page.getByTestId('add-rule-submit').click();
-    await expect(page.getByTestId('rules-table')).toContainText('finding_critical');
-    const ruleId = rows((await get(r, '/notifications/rules')).rules)
-      .find(rule => rule.channel_id === channelId)?.id;
-    expect(ruleId).toBeDefined();
-    await put(r, `/notifications/rules/${ruleId}`, { enabled: false });
-    const rule = rows((await get(r, '/notifications/rules')).rules).find(v => v.id === ruleId);
-    expect(rule?.enabled).toBe(false);
-    return ruleId;
+async function createNotificationRule(
+  page: Page, r: APIRequestContext, channelId: unknown, name: string,
+) {
+  await page.getByTestId('notifications-tab-rules').click();
+  await page.getByTestId('add-rule-channel').selectOption(String(channelId));
+  await page.getByTestId('add-rule-event').selectOption('finding_critical');
+  await page.getByTestId('add-rule-severity').selectOption('critical');
+  const created = await registrationClick(page, 'POST', '/notifications/rules',
+    () => page.getByTestId('add-rule-submit').click());
+  expect(created.status()).toBe(201);
+  const rule = object(await created.json());
+  expect(rule).toMatchObject({
+    channel_id: channelId, event: 'finding_critical', min_severity: 'critical',
+  });
+  expect(rule.id).toBeGreaterThan(0);
+  const row = page.getByTestId('rule-row').filter({ hasText: name })
+    .filter({ hasText: 'An urgent issue' });
+  await expect(row).toHaveCount(1);
+  await expect(row.getByRole('cell', { name: 'Critical only', exact: true })).toBeVisible();
+  await expect(row.getByTestId('rule-toggle-button')).toHaveAttribute('aria-pressed', 'true');
+  // New channels also get automatic rules. Change only the rule just created.
+  await put(r, `/notifications/rules/${rule.id}`, { enabled: false });
+  const updated = rows((await get(r, '/notifications/rules')).rules).find(v => v.id === rule.id);
+  expect(updated).toMatchObject({ ...rule, enabled: false });
+  return rule.id;
 }
 
 export async function notificationLifecycle(page: Page, r: APIRequestContext) {
@@ -168,16 +179,20 @@ export async function notificationLifecycle(page: Page, r: APIRequestContext) {
     channelId = rows((await get(r, '/notifications/channels')).channels)
       .find(channel => channel.name === name)?.id;
     expect(channelId).toBeDefined();
-    ruleId = await createNotificationRule(page, r, channelId);
+    ruleId = await createNotificationRule(page, r, channelId, name);
     await put(r, `/notifications/channels/${channelId}`, { name: `${name}-edited`, enabled: true });
     const channel = rows((await get(r, '/notifications/channels')).channels)
       .find(v => v.id === channelId);
     expect(channel?.name).toBe(`${name}-edited`);
+    // The initial connection check may already have sent a test. Verify this delivery.
+    const before = sink.received.length;
     await post(r, `/notifications/channels/${channelId}/test`);
-    await expect.poll(() => sink.received.length).toBeGreaterThan(0);
-    const receipt = sink.received.find(v => v.url === '/slack');
-    expect(receipt?.method).toBe('POST');
-    expect(rows(object(JSON.parse(String(receipt?.payload))).blocks).length).toBeGreaterThan(0);
+    const receipt = () => sink.received.slice(before).find(v =>
+      v.url === '/slack' && v.method === 'POST' && String(v.payload).includes(`${name}-edited`));
+    await expect.poll(receipt).toBeDefined();
+    const sent = object(JSON.parse(String(receipt()?.payload)));
+    expect(sent.text).toContain('pg_sage test notification');
+    expect(rows(sent.blocks).length).toBeGreaterThan(0);
     await page.getByTestId('notifications-tab-log').click();
     await expect(page.getByTestId('notifications-tab-log')).toBeVisible();
   } finally {
@@ -204,43 +219,83 @@ export async function fillDatabase(page: Page, input: ReturnType<typeof database
   await page.getByTestId('db-sslmode').selectOption(input.sslmode);
 }
 
+// A single missing network event must leave enough time to remove the
+// disposable registration and keep the next fleet assertions independent.
+async function registrationClick(page: Page, method: string, route: string,
+  click: () => Promise<void>) {
+  const [response] = await Promise.all([
+    page.waitForResponse(res => res.request().method() === method
+      && new URL(res.url()).pathname === path(route), { timeout: 10_000 }),
+    click(),
+  ]);
+  return response;
+}
+
+async function checkAdminPreview(page: Page) {
+  const preview = await registrationClick(page, 'POST', '/databases/managed/test-connection',
+    () => page.getByTestId('db-test-connection').click());
+  expect(preview.status()).toBe(200);
+  expect(await preview.json()).toMatchObject({
+    ok: true, status: 'ok', pg_version: expect.stringContaining('PostgreSQL'),
+  });
+  await expect(page.getByTestId('db-form')).toContainText('Connected - PostgreSQL');
+}
+
+export async function checkSavedConnection(r: APIRequestContext, id: unknown) {
+  const connection = await body(await r.post(path(`/databases/managed/${id}/test`), {
+    headers: { 'Content-Type': 'application/json' },
+  }));
+  expect(connection.status, String(connection.reason)).toBe('ok');
+  expect(connection.ok).toBe(true);
+  expect(String(connection.pg_version)).toContain('PostgreSQL');
+  expect(Array.isArray(connection.extensions)).toBe(true);
+}
+
 export async function databaseLifecycle(page: Page, r: APIRequestContext) {
+  page.setDefaultTimeout(10_000);
   const input = databaseInput();
   let id: unknown;
   try {
     await open(page, 'manage-databases', 'add-database-button');
     await page.getByTestId('add-database-button').click();
     await fillDatabase(page, input);
-    await page.getByTestId('db-test-connection').click();
-    await expect(page.getByTestId('db-form')).toContainText('private/internal');
-    await page.getByTestId('db-save-button').click();
+    await checkAdminPreview(page);
+    // Record the new fixture before the first UI assertion so even a stale
+    // inventory page cannot leave a fourth active database in later checks.
+    const receipt = await registrationClick(page, 'POST', '/databases/managed',
+      () => page.getByTestId('db-save-button').click());
+    expect(receipt.status()).toBe(202);
+    const registration = object(await receipt.json());
+    expect(registration).toMatchObject({ name: input.name, phase: 'preparing' });
+    id = registration.id;
     const row = page.getByTestId('db-row').filter({ hasText: input.name });
     await expect(row).toBeVisible();
     const created = await managed(r, input.name);
-    id = created.id;
+    expect(created.id).toBe(id);
     expect(created.trust_level).toBe(input.trust_level);
     expect(created.execution_mode).toBe(input.execution_mode);
-    const connection = await body(await r.post(path(`/databases/managed/${id}/test`), {
-      headers: { 'Content-Type': 'application/json' },
-    }));
-    expect(connection.status).toBe('ok');
-    expect(String(connection.pg_version)).toContain('PostgreSQL');
-    expect(Array.isArray(connection.extensions)).toBe(true);
+    await checkSavedConnection(r, id);
+    await expect(row.getByTestId('db-edit-button')).toBeVisible();
     await row.getByTestId('db-edit-button').click();
     await expect(page.getByTestId('db-name')).toHaveValue(input.name);
     await expect(page.getByTestId('db-password')).toHaveValue('');
     await page.getByTestId('db-cancel-button').click();
-    await verifyDatabaseEdit(r, id, input);
-    await row.getByTestId('db-delete-button').click();
-    await page.getByTestId('delete-confirm-yes').click();
+    await verifyReviewedRemoval(page, r, input, created);
     await expect(row).toHaveCount(0);
     expect(rows((await get(r, '/databases/managed')).databases).some(v => v.id === id)).toBe(false);
     id = undefined;
-    const recreated = await post(r, '/databases/managed', input, 201);
+    const recreated = await post(r, '/databases/managed', input, 202);
+    expect(recreated.phase).toBe('preparing');
     id = recreated.id;
     expect((await managed(r, input.name)).name).toBe(input.name);
   } finally {
-    if (id !== undefined) await remove(r, `/databases/managed/${id}`);
+    // The registration can already exist even if its response was lost.
+    const inventory = rows((await get(r, '/databases/managed')).databases);
+    const owned = inventory.find(db => db.name === input.name);
+    if (owned) {
+      if (id !== undefined) expect(owned.id).toBe(id);
+      await remove(r, `/databases/managed/${owned.id}`);
+    }
   }
 }
 
@@ -278,6 +333,53 @@ async function verifyDatabaseEdit(
   });
   expect(rejected.status()).toBe(400);
   expect(String(object(await rejected.json()).error)).toContain('database Settings');
-  await put(r, `/databases/managed/${id}`, { ...input, max_connections: 3 });
+  const edit = await body(await r.put(path(`/databases/managed/${id}`), {
+    data: { ...input, max_connections: 3 },
+  }), 202);
+  expect(edit).toMatchObject({ id, phase: 'preparing', max_connections: 3 });
   expect((await get(r, `/databases/managed/${id}`)).max_connections).toBe(3);
+}
+
+async function verifyReviewedRemoval(
+  page: Page, r: APIRequestContext, input: ReturnType<typeof databaseInput>, created: Row,
+) {
+  const row = page.getByTestId('db-row').filter({ hasText: input.name });
+  const dialog = page.getByRole('dialog', { name: 'Remove from Fleet?' });
+  const route = `/databases/managed/${created.id}`;
+  const attempt = async (key: unknown, status: number) => {
+    expect(key).toMatch(/^[0-9a-f]{64}$/);
+    const receipt = await registrationClick(page, 'DELETE', route,
+      () => dialog.getByTestId('delete-confirm-yes').click());
+    expect(receipt.request().headers()['if-match']).toBe(`"${key}"`);
+    expect(receipt.status()).toBe(status);
+    if (status === 412) {
+      // The app handles a stale registration from its status. Chromium can discard
+      // that unread body. TestRemovalRequiresSameEndpointAndRevision checks its JSON.
+      expect(receipt.headers()['content-type']).toContain('application/json');
+      return;
+    }
+    return object(await receipt.json());
+  };
+  // Pin the reviewed target first so the other administrator's edit is always later.
+  await row.getByTestId('db-delete-button').click();
+  await expect(dialog).toContainText(input.name);
+  await expect(dialog).toContainText(`${input.host}:${input.port}/${input.database_name}`);
+  await verifyDatabaseEdit(r, created.id, input);
+  await attempt(created.removal_key, 412);
+  await expect(dialog.getByRole('alert')).toContainText('Registration changed');
+  await expect(dialog.getByTestId('delete-confirm-yes')).toHaveCount(0);
+  const current = await managed(r, input.name);
+  expect(current.id).toBe(created.id);
+  expect(current.max_connections).toBe(3);
+  expect(current.removal_key).not.toBe(created.removal_key);
+  const inventory = await registrationClick(page, 'GET', '/databases/managed',
+    () => dialog.getByRole('button', { name: 'Refresh Fleet' }).click());
+  expect(inventory.status()).toBe(200);
+  const listed = rows(object(await inventory.json()).databases).find(db => db.id === created.id);
+  expect(listed?.removal_key).toBe(current.removal_key);
+  await expect(dialog).toHaveCount(0);
+  await row.getByTestId('db-delete-button').click();
+  await expect(dialog).toContainText(input.name);
+  const receipt = await attempt(current.removal_key, 200);
+  expect(receipt).toEqual({ ok: true, id: current.id });
 }

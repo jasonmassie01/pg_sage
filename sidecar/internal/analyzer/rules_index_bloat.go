@@ -7,6 +7,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/collector"
 	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/sanitize"
+	"github.com/pg-sage/sidecar/internal/words"
 )
 
 // ruleIndexBloat flags btree indexes whose catalog-statistics bloat
@@ -56,7 +57,7 @@ func indexBloatFinding(ib collector.IndexBloat, threshold int) Finding {
 		ObjectType:       "index",
 		ObjectIdentifier: ident,
 		Title: fmt.Sprintf("Index %s is an estimated %.0f%% bloated (%s of %s)",
-			ident, pct, humanBytes(ib.BloatBytes), humanBytes(ib.IndexBytes)),
+			ident, pct, words.SizeLabel(ib.BloatBytes), words.SizeLabel(ib.IndexBytes)),
 		Detail: map[string]any{
 			"table":               ib.SchemaName + "." + ib.RelName,
 			"estimated_bloat_pct": ib.BloatPct,
@@ -74,7 +75,7 @@ func indexBloatFinding(ib collector.IndexBloat, threshold int) Finding {
 			"index while it runs and waits for transactions that use the table. The "+
 			"estimate comes from planner statistics (reltuples, pg_stats widths and the "+
 			"fillfactor against relpages), not a page scan; pgstattuple's pgstatindex "+
-			"confirms it where installed.", ident, humanBytes(ib.BloatBytes)),
+			"confirms it where installed.", ident, words.SizeLabel(ib.BloatBytes)),
 		RecommendedSQL: "REINDEX INDEX CONCURRENTLY " +
 			sanitize.QuoteQualifiedName(ib.SchemaName, ib.IndexRelName) + ";",
 		ActionRisk: "moderate",

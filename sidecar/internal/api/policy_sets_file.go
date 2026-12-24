@@ -69,12 +69,12 @@ func encodePolicySetFile(set policy.SetDocument) ([]byte, error) {
 func decodePolicySetFile(w http.ResponseWriter, r *http.Request) (policy.SetFile, bool) {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPolicySetBody))
 	if err != nil {
-		jsonError(w, "policy set file is unreadable or over 1 MiB", http.StatusBadRequest)
+		deny(w, "policy set file is unreadable or over 1 MiB", http.StatusBadRequest)
 		return policy.SetFile{}, false
 	}
 	file, err := policy.DecodeSetFile(raw, rubricDimensions())
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 		return policy.SetFile{}, false
 	}
 	return file, true

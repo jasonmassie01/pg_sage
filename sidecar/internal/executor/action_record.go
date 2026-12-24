@@ -52,6 +52,25 @@ func (e *Executor) snapshotBeforeState(
 	return state
 }
 
+// reportClaimed only announces a completed ANALYZE after observing the
+// refresh. A committed command without proof needs a durable unknown verdict.
+func (e *Executor) reportClaimed(ctx, clean context.Context, f analyzer.Finding,
+	id int64, execErr error, before map[string]any) bool {
+	if execErr != nil {
+		e.recordFindingFailure(ctx, f, id, execErr)
+		return false
+	}
+	if isAnalyzeStatement(f.RecommendedSQL) {
+		proof, ok := before["analyze_execution"].(analyzeExecution)
+		if !ok || !proof.Verified {
+			e.verifyImmediate(clean, id)
+			return false
+		}
+	}
+	e.finishFinding(ctx, f, id)
+	return true
+}
+
 // logAction records the executed action in sage.action_log.
 func (e *Executor) logAction(
 	ctx context.Context,
@@ -107,7 +126,9 @@ func categorizeAction(sql string) string {
 		return "create_statistics"
 	case extstats.IsDrop(sql):
 		return "drop_statistics"
-	case strings.Contains(upper, "CREATE INDEX"):
+	case isAnalyzeStatement(sql):
+		return "analyze"
+	case isIndexCreation(sql):
 		return "create_index"
 	case strings.Contains(upper, "DROP INDEX"):
 		return "drop_index"

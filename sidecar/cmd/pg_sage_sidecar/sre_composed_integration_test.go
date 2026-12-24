@@ -23,6 +23,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/schema"
 	"github.com/pg-sage/sidecar/internal/sre/probes"
 	"github.com/pg-sage/sidecar/internal/testdb"
+	"github.com/pg-sage/sidecar/internal/urgency"
 )
 
 // Sage SRE M0 exit criterion: collector -> incident -> notify composes
@@ -136,6 +137,7 @@ func routeIncidentEvents(
 
 type composedChain struct {
 	holderPID int
+	ddlPID    int
 	release   func()
 }
 
@@ -143,6 +145,22 @@ type composedChain struct {
 // ALTER TABLE behind it and a reader behind the ALTER (depth 2).
 func startComposedChain(
 	t *testing.T, ctx context.Context, dsn string, pool *pgxpool.Pool,
+) *composedChain {
+	t.Helper()
+	cc := openComposedChain(t, ctx, dsn, pool, "")
+	// Actual waitstart drives admission on supported PostgreSQL versions.
+	// The legacy count threshold alone cannot qualify a transient lock.
+	select {
+	case <-time.After(urgency.LockWaitThreshold):
+		waitComposedWaiters(t, ctx, pool, 2)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	return cc
+}
+
+func openComposedChain(
+	t *testing.T, ctx context.Context, dsn string, pool *pgxpool.Pool, app string,
 ) *composedChain {
 	t.Helper()
 	// Qualified: pool is pg_sage's own, whose sessions are pinned to
@@ -160,6 +178,12 @@ func startComposedChain(
 		return c
 	}
 	holder := dial()
+	if app != "" {
+		if _, err := holder.Exec(ctx, "SELECT set_config('application_name', $1, false)", app); err != nil {
+			_ = holder.Close(ctx)
+			t.Fatal(err)
+		}
+	}
 	cc := &composedChain{}
 	for _, sql := range []string{"BEGIN", "SELECT count(*) FROM " + ident} {
 		if _, err := holder.Exec(ctx, sql); err != nil {
@@ -172,6 +196,9 @@ func startComposedChain(
 	for i, sql := range []string{"ALTER TABLE " + ident + " ADD COLUMN v int",
 		"SELECT count(*) FROM " + ident} {
 		c := dial()
+		if i == 0 {
+			cc.ddlPID = int(c.PgConn().PID())
+		}
 		conns = append(conns, c)
 		wg.Add(1)
 		go func() { defer wg.Done(); _, _ = c.Exec(context.Background(), sql) }()
@@ -312,8 +339,15 @@ func narratorLLM(t *testing.T) *llm.Client {
 
 func resolveLockIncident(t *testing.T, ctx context.Context, rt *composedRuntime) {
 	t.Helper()
-	for i := 0; i < 8 && len(rt.openLockIncidents(t, ctx)) > 0; i++ {
-		rt.slowCycle(t, ctx)
+	rt.fastTick(t, ctx)
+	if n := len(rt.openLockIncidents(t, ctx)); n != 1 {
+		t.Fatalf("%s: one clear sample closed the lock incident early", rt.name)
+	}
+	select {
+	case <-time.After(time.Minute):
+		rt.fastTick(t, ctx)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
 	if n := len(rt.openLockIncidents(t, ctx)); n != 0 {
 		t.Fatalf("%s: lock incident still open after the chain cleared", rt.name)
@@ -322,7 +356,7 @@ func resolveLockIncident(t *testing.T, ctx context.Context, rt *composedRuntime)
 
 func TestComposedSRE_StandaloneCollectorIncidentNotify(t *testing.T) {
 	dsn := testdb.SkipUnlessLive(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), urgency.LockWaitThreshold+time.Minute+90*time.Second)
 	t.Cleanup(cancel)
 	c := composedConfig("standalone")
 	c.RCA.NarrationEnabled = true
@@ -348,12 +382,21 @@ func TestComposedSRE_StandaloneCollectorIncidentNotify(t *testing.T) {
 		t.Fatalf("incident chain lacks backend_start: %s", chains[0])
 	}
 	det := sink.matching("Incident detected", "Database: standalone_db",
-		"lock_contention", "Summary (LLM, cites E2)")
+		"lock_contention", "Summary (deterministic)")
 	if len(det) != 1 {
-		t.Fatalf("detected deliveries = %d, want 1 narrated delivery; all: %v",
+		t.Fatalf("detected deliveries = %d, want 1 deterministic delivery; all: %v",
 			len(det), sink.matching())
 	}
 
+	if n := len(sink.matching("Summary (LLM")); n != 0 {
+		t.Fatalf("sent %d model rewrites", n)
+	}
+	// Our hook can succeed even when a second route refuses the page. An
+	// incomplete dispatch must be retried before narration starts.
+	if rt.eng.HasPending() {
+		t.Fatal("incident delivery incomplete after the expected webhook succeeded")
+	}
+	awaitComposedNarration(t, ctx, pool)
 	chain.release()
 	resolveLockIncident(t, ctx, rt)
 	if n := len(sink.matching("Incident resolved", "Database: standalone_db",
@@ -396,7 +439,7 @@ func createFleetDatabase(
 
 func TestComposedSRE_FleetCollectorIncidentNotifyIsolated(t *testing.T) {
 	dsn := testdb.SkipUnlessLive(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), urgency.LockWaitThreshold+time.Minute+120*time.Second)
 	t.Cleanup(cancel)
 	installComposedGlobals(t, composedConfig("fleet"))
 	control := openComposedPool(t, ctx, dsn) // fleet primary = control pool
@@ -429,7 +472,8 @@ func TestComposedSRE_FleetCollectorIncidentNotifyIsolated(t *testing.T) {
 	}
 	detB := sink.matching("Incident detected", "Database: fleet_b",
 		"lock_contention", "Summary (deterministic)",
-		"Likely (H1, confidence", "idle-in-transaction holder")
+		fmt.Sprintf("in-flight DDL pid %d", chain.ddlPID),
+		fmt.Sprintf("Root blocker pid %d", chain.holderPID))
 	if len(detB) != 1 {
 		t.Fatalf("fleet_b detected deliveries = %d, want 1 deterministic; all: %v",
 			len(detB), sink.matching())
@@ -441,4 +485,23 @@ func TestComposedSRE_FleetCollectorIncidentNotifyIsolated(t *testing.T) {
 		"lock_contention")); n != 1 {
 		t.Fatalf("fleet_b resolved deliveries = %d, want 1", n)
 	}
+}
+
+func awaitComposedNarration(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		var ready bool
+		err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM sage.incidents
+			WHERE database_name = 'standalone_db' AND resolved_at IS NULL
+			AND narration->>'source'='llm' AND narration->'citations'->>0='E2'
+			AND narration->>'text' LIKE '%queued DDL%')`).Scan(&ready)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ready {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("validated narration missing after delivery")
 }

@@ -81,11 +81,11 @@ func selectBriefingSources(w http.ResponseWriter, r *http.Request,
 		sources, known = deps.sources(database)
 	}
 	if !known {
-		jsonError(w, "database not found", http.StatusNotFound)
+		deny(w, "database not found", http.StatusNotFound)
 		return "", nil, false
 	}
 	if len(sources) == 0 {
-		jsonError(w, "briefings unavailable: no connected database", http.StatusServiceUnavailable)
+		deny(w, "briefings unavailable: no connected database", http.StatusServiceUnavailable)
 		return "", nil, false
 	}
 	return database, sources, true
@@ -103,7 +103,7 @@ func briefingsListHandler(deps briefingDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		limit, err := briefing.ParseLimit(r.URL.Query().Get("limit"))
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		_, sources, ok := selectBriefingSources(w, r, deps)
@@ -147,7 +147,7 @@ func briefingsLatestHandler(deps briefingDeps) http.HandlerFunc {
 			return
 		}
 		if len(page.Briefings) == 0 && len(page.Unavailable) == 0 {
-			jsonError(w, noBriefingMessage(database), http.StatusNotFound)
+			deny(w, noBriefingMessage(database), http.StatusNotFound)
 			return
 		}
 		jsonResponse(w, page)

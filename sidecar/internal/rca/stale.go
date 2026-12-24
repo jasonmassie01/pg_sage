@@ -151,7 +151,7 @@ func (e *Engine) resolveStale(now time.Time) {
 			continue
 		}
 		last := lastSeen(inc)
-		if now.Sub(last) <= window {
+		if e.trackFor(inc.ID).fastWatch || now.Sub(last) <= window {
 			continue
 		}
 		e.resolveInMemory(inc, ResolvedByStale, fmt.Sprintf(

@@ -1,10 +1,13 @@
 import { useAPI } from '../../hooks/useAPI'
+import { day } from '../../lib/words'
+import { formatTime } from '../../lib/time'
 import { summarizes } from '../../lib/fleetScope'
 import { FirstLookSummary } from './FirstLookSummary'
 import { entryErrorText } from './entryError'
 import { LoadError } from './LoadError'
 import { RecheckButton } from './RecheckButton'
-import { useRecheckedRefetch } from './recheck'
+import { canRecheck, useRecheckedRefetch } from './recheck'
+import { POSTURE, postureChecks } from './postureChecks'
 import { GradeChip } from '../review/GradeChip'
 
 // FirstLookPanel shows the catalog-only first look: what a DBA would flag
@@ -55,6 +58,12 @@ function FindingCard({ item }) {
           {item.recommendation}
         </p>
       )}
+      {day(item.stats_since) && <p className="mt-1 text-xs">
+        Statistics since{' '}
+        <time dateTime={item.stats_since} title={formatTime(item.stats_since)}>
+          {day(item.stats_since)}
+        </time>
+      </p>}
       {item.caveat && (
         <p className="mt-1 text-xs italic" style={{ color: 'var(--text-secondary)' }}>
           {item.caveat}
@@ -74,25 +83,59 @@ function FindingCard({ item }) {
   )
 }
 
-const POSTURE = 'agent_posture'
+function postureNextStep(user, gaps) {
+  if (!canRecheck(user)) {
+    return 'Ask an operator or admin to review the gaps and re-check this database.'
+  }
+  const limited = gaps.some(gap => gap.label === 'partial')
+  const failed = gaps.some(gap => gap.check.status === 'degraded')
+  if (limited && !failed) return 'Review the omitted results with the database owner.'
+  if (!failed) return 'Use Re-check above to request a fresh report before relying on this result.'
+  return 'Check the errors with the database owner. Then use Re-check beside the database name.'
+}
+
+function PostureNotice({ database, user, gaps, completed, empty }) {
+  return (
+    <div className="space-y-2 text-sm">
+      <p className="font-semibold" style={{ color: 'var(--yellow)' }}>
+        Agent access checks incomplete for database <bdi>{database}</bdi>
+      </p>
+      {completed.length > 0 && <p>
+        {empty && 'No agent posture problems found in '}
+        {countOf(completed.length, 'completed check')} (
+        <span className="font-mono">{completed.join(', ')}</span>).
+      </p>}
+      {empty && !completed.length &&
+        <p>No checks completed in full. Agent access is unverified.</p>}
+      <ul className="space-y-1" aria-label="Incomplete agent access checks">
+        {gaps.map(({ check, label }, i) => (
+          <CheckRow key={i} check={check} label={label} />
+        ))}
+      </ul>
+      <p>{postureNextStep(user, gaps)}</p>
+    </div>
+  )
+}
 
 // PostureSection is the "Agent posture" section: how exposed the database
 // is to agents and untrusted clients. Every fix is a script to review.
-function PostureSection({ report }) {
-  const checks = (report.checks || []).filter(c => c.section === POSTURE)
+function PostureSection({ report, user, posture }) {
+  const { checks, items, gaps, completed } = posture
   if (checks.length === 0) return null
-  const items = (report.items || []).filter(i => i.section === POSTURE)
   const withFindings = checks.filter(c => c.status === 'finding').length
   const degraded = checks.filter(c => c.status === 'degraded').length
-  let summary = `${checks.length} checks, ${withFindings} with findings`
-  if (degraded > 0) summary += `, ${degraded} could not run`
+  let summary = `${countOf(checks.length, 'check')}, ${withFindings} with findings`
+  if (gaps.length) summary += `, ${gaps.length} incomplete`
+  if (degraded > 0) summary += ` (${degraded} could not run)`
   return (
     <section className="space-y-2" aria-labelledby={`posture-${report.database}`}>
       <h3 id={`posture-${report.database}`} className="text-sm font-semibold">
         Agent posture
       </h3>
       <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>{summary}.</p>
-      {items.length === 0 ? (
+      {gaps.length > 0 && <PostureNotice database={report.database} user={user} gaps={gaps}
+        completed={completed} empty={!items.length && !withFindings} />}
+      {items.length === 0 && !gaps.length ? (
         <p className="text-sm">No agent posture problems found.</p>
       ) : items.map((item, i) => (
         <FindingCard key={`${item.rule}-${item.object}-${i}`} item={item} />
@@ -115,18 +158,21 @@ function splitNote(note) {
   return { prose: text.slice(0, at).replace(/[\s;:,]+$/, ''), sql: text.slice(at).trim() }
 }
 
-function CheckRow({ check }) {
-  const { prose, sql } = splitNote(check.note)
+function CheckRow({ check, label }) {
+  const note = typeof check.note === 'string' ? check.note : ''
+  const { prose, sql } = label ? { prose: note } : splitNote(note)
   const degraded = check.status === 'degraded'
   return (
     <li className="rounded border p-2 text-sm"
       style={{ borderColor: 'var(--border)', background: 'var(--bg-card)' }}>
       <div className="flex items-start gap-2">
         <span className="text-xs font-semibold uppercase"
-          style={{ color: degraded ? 'var(--yellow)' : 'var(--text-secondary)' }}>
-          {degraded ? 'could not run' : 'partial'}
+          style={{ color: label || degraded ? 'var(--yellow)' : 'var(--text-secondary)' }}>
+          {label || (degraded ? 'could not run' : 'partial')}
         </span>
-        <span className="font-mono text-xs">{check.rule}</span>
+        <span className="font-mono text-xs">
+          {typeof check.rule === 'string' && check.rule}
+        </span>
       </div>
       {prose && <p className="mt-1">{prose}</p>}
       {sql && (
@@ -160,6 +206,7 @@ function ChecksStrip({ database, checks }) {
 // emptyText is what an empty catalog item list means: healthy only when
 // every catalog check ran.
 function emptyText(checks) {
+  if (checks.some(c => c.truncated)) return 'Catalog coverage is incomplete. See the checks below.'
   const degraded = checks.filter(c => c.status === 'degraded').length
   if (degraded === 0) return 'No problems found in the catalog.'
   const ran = checks.length - degraded
@@ -190,6 +237,9 @@ function Report({ entry, user }) {
   }
   const items = (report.items || []).filter(i => i.section !== POSTURE)
   const checks = (report.checks || []).filter(c => c.section !== POSTURE)
+  const posture = postureChecks(report)
+  // A cached headline can predate the latest coverage change.
+  const complete = !posture.gaps.length && !checks.some(c => c.truncated || c.status === 'degraded')
   return (
     <div className="space-y-2" data-db-block="">
       <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
@@ -198,14 +248,14 @@ function Report({ entry, user }) {
         <RecheckButton database={entry.database} user={user} />
       </p>
       <GradeChip database={entry.database} firstLook />
-      {report.summary && <p className="text-sm font-medium">{report.summary}</p>}
+      {complete && report.summary && <p className="text-sm font-medium">{report.summary}</p>}
       {items.length === 0 ? (
         <p className="text-sm">{emptyText(checks)}</p>
       ) : items.map((item, i) => (
         <FindingCard key={`${item.rule}-${item.object}-${i}`} item={item} />
       ))}
       <ChecksStrip database={report.database} checks={checks} />
-      <PostureSection report={report} />
+      <PostureSection report={report} user={user} posture={posture} />
     </div>
   )
 }

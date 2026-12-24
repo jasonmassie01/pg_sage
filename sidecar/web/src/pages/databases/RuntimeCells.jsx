@@ -3,10 +3,14 @@ import {
   healthReasons, stopLabel, trustState,
 } from './runtimeStatus'
 
-const CONNECTION_COLORS = {
-  connected: 'var(--green)',
-  disconnected: 'var(--red)',
-  'not running': 'var(--yellow)',
+import { aliasProblem } from './databaseAlias'
+import './fleet-table.css'
+import './fleet-grid.css'
+
+const CONNECTION_CLASS = {
+  connected: 'fleet-good',
+  disconnected: 'fleet-error',
+  'not running': 'fleet-warning',
 }
 
 // RuntimeCells renders one database's runtime state as table cells, the
@@ -14,56 +18,65 @@ const CONNECTION_COLORS = {
 // GET /api/v1/databases row, or undefined when there is none; runtimeKnown
 // says whether that inventory was read; registeredTrust, when given, is
 // the registered trust level an effective level can override.
-export function RuntimeCells({ runtime, runtimeKnown = true, registeredTrust, onSelectDatabase }) {
+export function RuntimeCells({
+  runtime, runtimeKnown = true, registeredTrust, onSelectDatabase, registration,
+}) {
   const status = runtime?.status || {}
-  const connection = connectionLabel(runtime, runtimeKnown)
+  const connection = connectionLabel(runtime, runtimeKnown, registration)
   const ha = runtime ? haLabel(status) : ''
   const reasons = healthReasons(status)
   const trust = trustState(status, registeredTrust)
   const budget = budgetState(runtime)
-  const muted = { color: 'var(--text-secondary)' }
+  const tone = CONNECTION_CLASS[connection] || 'fleet-secondary'
   return (
     <>
-      <td className="px-4 py-2"><span data-testid="runtime-connection"
-        className="inline-flex items-center gap-2 whitespace-nowrap"
-        style={{ color: CONNECTION_COLORS[connection] || 'var(--text-secondary)' }}>
-        <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full"
-          style={{ background: 'currentColor' }} />{connection}
-        {ha && <span className="text-xs" style={muted}>· {ha}</span>}
-      </span></td>
-      <td className="px-4 py-2 font-mono whitespace-nowrap" data-testid="runtime-findings"
-        style={{ color: status.findings_critical > 0 ? 'var(--red)' : 'var(--text-primary)' }}>
+      <td data-testid="runtime-connection" className={`fleet-status ${tone}`}>
+        {connection}
+        {ha && <span className="fleet-secondary text-xs">· {ha}</span>}
+      </td>
+      <td className={status.findings_critical > 0 ? 'fleet-issues fleet-error' : 'fleet-issues'}
+        data-testid="runtime-findings">
         {runtime ? findingsLabel(status) : DASH}
       </td>
-      <td className="px-4 py-2" data-testid="runtime-health">
-        <span className="font-mono" style={{ color: 'var(--text-primary)' }}>
-          {runtime ? healthLabel(status) : DASH}</span>
+      <td className="fleet-health" data-testid="runtime-health">
+        {runtime ? healthLabel(status) : DASH}
         {reasons.length > 0 && (
-          <span className="block text-xs" style={muted}>{reasons.join('; ')}</span>
+          <span className="fleet-secondary block font-sans text-xs">{reasons.join('; ')}</span>
         )}
       </td>
-      <td className="px-4 py-2 whitespace-nowrap" data-testid="runtime-trust" style={muted}>
+      <td className="fleet-effective fleet-secondary" data-testid="runtime-trust">
         {runtime ? trust.effective : DASH}
         {runtime && trust.override && (
-          <span data-testid="runtime-trust-override" className="ml-1 text-xs"
-            style={{ color: 'var(--yellow)' }}
+          <span data-testid="runtime-trust-override" className="fleet-warning ml-1 text-xs"
             title={`registered as ${registeredTrust}`}>override</span>
         )}
       </td>
-      <td className="px-4 py-2" data-testid="runtime-stop"
-        style={{ color: runtime?.emergency_stopped ? 'var(--red)' : 'var(--text-secondary)' }}>
+      <td data-testid="runtime-stop"
+        className={runtime?.emergency_stopped
+          ? 'fleet-stop fleet-error' : 'fleet-stop fleet-secondary'}>
         {stopLabel(runtime)}
       </td>
-      <td className="px-4 py-2 font-mono whitespace-nowrap" data-testid="runtime-budget"
-        style={{ color: budget.exhausted ? 'var(--red)' : 'var(--text-primary)' }}>
+      <td className={budget.exhausted ? 'fleet-budget fleet-error' : 'fleet-budget'}
+        data-testid="runtime-budget">
         {budget.label}{budget.exhausted ? ' · exhausted' : ''}
       </td>
-      <td className="px-4 py-2">{runtime ? (
-        <a href="#/database" data-testid="runtime-inspect"
-          onClick={() => onSelectDatabase?.(runtime.name)}
-          className="underline whitespace-nowrap" style={{ color: 'var(--accent)' }}>
-          Inspect database</a>
-      ) : DASH}</td>
+      <td className="fleet-explore">
+        {runtimeKnown && !aliasProblem(runtime?.name)
+          ? <InspectLink database={runtime.name} select={onSelectDatabase} /> : DASH}
+      </td>
     </>
   )
+}
+
+function InspectLink({ database, select }) {
+  function inspect(event) {
+    // Opening another tab or copying a link must leave this tab's selection intact.
+    if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey ||
+        event.shiftKey || event.altKey) return
+    select?.(database)
+  }
+  return <a href={'#/database?database=' + encodeURIComponent(database)}
+    data-testid="runtime-inspect" onClick={inspect}
+    className="fleet-link underline">
+    Inspect database</a>
 }

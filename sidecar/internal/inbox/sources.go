@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -67,7 +68,7 @@ func ChangeApprovals(in Instances) Source {
 func changeApprovalItem(db string, a store.QueuedAction) Item {
 	id, due := strconv.Itoa(a.ID), a.ExpiresAt
 	it := Item{Kind: KindChangeApproval, ID: id, Database: db,
-		Title: "Approve " + nonEmpty(a.ActionType, "a change"), Why: a.Reason,
+		Title: "Proposed " + nonEmpty(a.ActionType, "change"), Why: a.Reason,
 		Risk: a.ActionRisk, CreatedAt: a.ProposedAt, DueAt: &due,
 		Href:   href("actions", "tab", "pending", "queue", id, "database", db),
 		Source: "sage.action_queue", Class: a.ActionType}
@@ -90,14 +91,16 @@ func Plans(in Instances) Source {
 			return nil, err
 		}
 		rows, err := changeplan.NewStore(pool).ListNeedingPerson(ctx)
-		if err != nil {
+		if errors.Is(err, changeplan.ErrNeedingPersonLimit) {
+			err = errSourceLimited
+		} else if err != nil {
 			return nil, err
 		}
 		out := make([]Item, 0, len(rows))
 		for _, n := range rows {
 			out = append(out, planItem(db, n))
 		}
-		return out, nil
+		return out, err
 	})
 }
 
@@ -106,7 +109,13 @@ func planItem(db string, n changeplan.NeedingPerson) Item {
 	it := Item{Kind: KindPlanApproval, ID: plan, Database: db, Title: n.Goal,
 		Risk: RiskModerate, CreatedAt: n.Since, Source: "sage.plan",
 		Href: href("actions", "tab", "plans", "plan", plan, "database", db)}
+	if n.HighRisk {
+		it.Risk = RiskHigh
+	}
 	switch {
+	case n.Recovery != nil:
+		it.Title, it.Why = n.Recovery.Guidance(n.PlanID)
+		it.Recovery, it.Risk = n.Recovery, RiskHigh
 	case n.StepOrdinal > 0:
 		it.ID = fmt.Sprintf("%s/%d", plan, n.StepOrdinal)
 		it.Why = fmt.Sprintf("step %d is %s", n.StepOrdinal, n.StepState)
@@ -208,8 +217,8 @@ func policyItem(db string, p policy.Proposal) Item {
 		Risk:  RiskModerate, CreatedAt: p.CreatedAt, Source: "sage.policy",
 		Href: href("agents", "tab", "policy", "proposal", id, "database", db)}
 	if p.Widening {
-		it.Why, it.Risk = "it widens what pg_sage or an agent may do; ratify or reject it",
-			RiskHigh
+		it.Why = "This widens what pg_sage or an agent may do. An admin decides."
+		it.Risk = RiskHigh
 	}
 	return askedBy(it, p.PrincipalID)
 }

@@ -47,7 +47,9 @@ func validate(t Trigger) error {
 func (s *Store) Fire(ctx context.Context, t Trigger) (int64, bool, error) {
 	id, fired, err := s.fire(ctx, t)
 	if err != nil {
-		countFireError(t.Kind)
+		if !errors.Is(err, ErrFirstUnavailable) {
+			countFireError(t.Kind)
+		}
 		return 0, false, fmt.Errorf("review trigger %s for %s: %w", t.Kind, t.Database, err)
 	}
 	return id, fired, nil
@@ -60,6 +62,14 @@ func (s *Store) fire(ctx context.Context, t Trigger) (int64, bool, error) {
 	if err := s.usable(); err != nil {
 		return 0, false, err
 	}
+	if t.Kind == KindEnrollment &&
+		(t.Key == "requested" || t.Key == "discovered" || t.Key == "first") {
+		return s.enroll(ctx, t)
+	}
+	return insertTrigger(ctx, s.pool, t)
+}
+
+func insertTrigger(ctx context.Context, db rowReader, t Trigger) (int64, bool, error) {
 	detail := t.Detail
 	if detail == nil {
 		detail = map[string]any{}
@@ -73,7 +83,7 @@ func (s *Store) fire(ctx context.Context, t Trigger) (int64, bool, error) {
 		at = &t.FiredAt
 	}
 	var id int64
-	err = s.pool.QueryRow(ctx, `/* pg_sage review trigger */
+	err = db.QueryRow(ctx, `/* pg_sage review trigger */
 		INSERT INTO sage.review_trigger (database_name, kind, dedupe_key, detail, fired_at)
 		VALUES ($1, $2, $3, $4::jsonb, COALESCE($5::timestamptz, now()))
 		ON CONFLICT (database_name, kind, dedupe_key) DO NOTHING RETURNING id`,
@@ -188,7 +198,7 @@ func (s *Store) Consume(ctx context.Context, ids []int64, runID int64) error {
 	return s.exec(ctx, fmt.Sprintf("consume into review run %d", runID), len(ids),
 		`UPDATE sage.review_trigger SET
 		        state = CASE WHEN id = $2 THEN 'consumed' ELSE 'coalesced' END,
-		        coalesced_into = CASE WHEN id = $2 THEN NULL ELSE $2 END,
+		        coalesced_into = CASE WHEN id = $2 THEN NULL ELSE $2::bigint END,
 		        run_id = $3, done_at = now(), claimed_by = NULL, lease_until = NULL
 		  WHERE id = ANY($1) AND state IN ('claimed', 'fired')
 		    AND (run_id = $3 OR (state = 'claimed' AND run_id IS NULL))`,

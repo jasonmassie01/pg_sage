@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/pg-sage/sidecar/internal/budget"
+	"github.com/pg-sage/sidecar/internal/sqlident"
 )
 
 // Workload budget actions (market-08): an enforce-mode role budget's
@@ -32,6 +33,7 @@ var ErrRoleBudgetRefused = errors.New("role budget change refused")
 // roleBudgetStmt is one parsed role budget statement.
 type roleBudgetStmt struct {
 	Role, Database string
+	expectedOID    int
 	// Name and Value are the setting (Value "" for RESET).
 	Name, Value string
 	Reset       bool
@@ -56,8 +58,11 @@ var (
 // parseRoleBudgetSQL reads one of the two role budget statement forms.
 func parseRoleBudgetSQL(sql string) (roleBudgetStmt, bool) {
 	s := strings.TrimSpace(sql)
+	if m := roleMemoryPattern.FindStringSubmatch(s); m != nil {
+		return roleMemoryStmt(m)
+	}
 	if m := roleSettingPattern.FindStringSubmatch(s); m != nil {
-		stmt := roleBudgetStmt{Role: identName(m[1]), Database: identName(m[2]),
+		stmt := roleBudgetStmt{Role: sqlident.Unquote(m[1]), Database: sqlident.Unquote(m[2]),
 			Name: strings.ToLower(m[3]), Value: m[4]}
 		if m[5] != "" {
 			stmt.Name, stmt.Reset = strings.ToLower(m[5]), true
@@ -69,7 +74,7 @@ func parseRoleBudgetSQL(sql string) (roleBudgetStmt, bool) {
 		if err != nil || limit < -1 {
 			return roleBudgetStmt{}, false
 		}
-		stmt := roleBudgetStmt{Role: identName(m[1]), ConnLimit: true, Limit: limit}
+		stmt := roleBudgetStmt{Role: sqlident.Unquote(m[1]), ConnLimit: true, Limit: limit}
 		return stmt, stmt.Role != "" && !bareKeyword(m[1])
 	}
 	return roleBudgetStmt{}, false
@@ -85,15 +90,6 @@ func bareKeyword(ident string) bool {
 	return !strings.HasPrefix(ident, `"`) && roleKeywords[strings.ToLower(ident)]
 }
 
-// identName is the name an identifier denotes: a quoted one unquoted, a
-// bare one folded to lower case as PostgreSQL does.
-func identName(ident string) string {
-	if strings.HasPrefix(ident, `"`) {
-		return strings.ReplaceAll(ident[1:len(ident)-1], `""`, `"`)
-	}
-	return strings.ToLower(ident)
-}
-
 // roleBudgetActionType classifies a role budget statement ("" otherwise).
 func roleBudgetActionType(sql string) string {
 	stmt, ok := parseRoleBudgetSQL(sql)
@@ -102,20 +98,22 @@ func roleBudgetActionType(sql string) string {
 		return ""
 	case stmt.ConnLimit:
 		return ActionTypeSetRoleConnectionLimit
+	case stmt.Name == "work_mem":
+		return ActionTypeRoleMemory
 	}
 	return ActionTypeSetRoleTimeout
 }
 
 // isRoleBudgetSetting reports the settings a role budget may set.
 func isRoleBudgetSetting(name string) bool {
-	return name == budget.SettingStatementTimeout || name == budget.SettingIdleInTx
+	return name == "work_mem" || name == budget.SettingStatementTimeout || name == budget.SettingIdleInTx
 }
 
 // checkRoleBudgetSQL is the validator's secondary check of ALTER ROLE.
 func checkRoleBudgetSQL(sql string) error {
 	if _, ok := parseRoleBudgetSQL(sql); !ok {
 		return fmt.Errorf("%w: ALTER ROLE may only set or reset statement_timeout or "+
-			"idle_in_transaction_session_timeout IN DATABASE, or set CONNECTION LIMIT",
+			"idle_in_transaction_session_timeout or bounded work_mem IN DATABASE, or set CONNECTION LIMIT",
 			ErrDisallowedSQL)
 	}
 	return nil
@@ -126,7 +124,7 @@ func checkRoleBudgetSQL(sql string) error {
 func roleSettingRollback(stmt roleBudgetStmt, prior *string) (string, error) {
 	sql := budget.RoleSettingRollbackSQL(stmt.Role, stmt.Database, stmt.Name, prior)
 	if _, ok := parseRoleBudgetSQL(sql); !ok {
-		return "", fmt.Errorf("%w: role %s's prior %s %q is not a duration the executor "+
+		return "", fmt.Errorf("%w: role %s's prior %s %q is not a value the executor "+
 			"can set back", ErrNoFaithfulRollback, stmt.Role, stmt.Name, *prior)
 	}
 	return sql, nil

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/notify"
+	"github.com/pg-sage/sidecar/internal/permission"
 	"github.com/pg-sage/sidecar/internal/policy"
 	"github.com/pg-sage/sidecar/internal/recommendation"
 	"github.com/pg-sage/sidecar/internal/store"
@@ -59,17 +60,22 @@ type RejectedActionChecker interface {
 	) (bool, error)
 }
 
-// maxConcurrentDDL limits how many DDL operations can run
-// in parallel to avoid overwhelming the database.
-const maxConcurrentDDL = 3
+// maxConcurrentDDL is how many changes run at once on one database (own
+// setting). The change and lease pools are sized from it.
+const maxConcurrentDDL = 1
 
 // Executor runs the autonomous remediation loop after each
 // analyzer cycle.
 type Executor struct {
-	pool *pgxpool.Pool
+	roleMemory      func() int64
+	storage         StorageReader
+	permissions     *permission.Store
+	reviewRequested chan struct{}
+	pool            *pgxpool.Pool
 	// actionPool is the separate action identity (action_dsn); nil runs
 	// everything on pool (actionDB, security-09).
 	actionPool    *pgxpool.Pool
+	pools         Pools // control, lease and change connections
 	cfg           *config.Config
 	recs          *recommendation.Store // durable recommendations (C07)
 	rampStart     time.Time
@@ -88,13 +94,16 @@ type Executor struct {
 	settingWait        time.Duration // bounds reloaded-setting post-checks (0 = default)
 	trustLevelOverride string
 	trustCeiling       *TrustCeiling   // live operator ceiling (config-01)
+	snapshotAge        time.Duration   // zero uses the five-minute index-build threshold
 	ddlSem             chan struct{}   // limits concurrent DDL ops
 	quiesced           atomic.Int32    // DDL slots a drain holds (Quiesce)
 	analyzeSem         chan struct{}   // shared fleet-wide for ANALYZE
 	justifier          ActionJustifier // optional LLM action justification (C4)
 	policyMu           sync.RWMutex
 	executorDisabled   bool
-	emergencyStopFn    func(context.Context) bool
+	emergencyStopFn    func(context.Context) bool // replaces StopState's read
+	stopReader         func(context.Context) (EmergencyStopState, error)
+	freeConnFn         func(context.Context) (int, error)
 	policyGate         policy.Gate
 	autonomy           policy.AutonomyLimiter // earned-autonomy ledger (M7)
 	facts              policy.FactBinder      // confirmed facts (roadmap 2.3)
@@ -125,6 +134,9 @@ type Executor struct {
 	replaceHooks replaceHooks
 	// remnantHooks: the CONCURRENTLY remnant handler's test seams.
 	remnantHooks remnantHooks
+	// indexDropHooks: the index drop check's test seam.
+	indexDropHooks indexDropHooks
+	unusedNow      func() time.Time
 	// vacuumHooks: the watched VACUUM's test seams (vacuum-05).
 	vacuumHooks vacuumHooks
 	// clock reads the monitored database's clock for windows over the
@@ -197,18 +209,16 @@ func New(
 	logFn func(string, string, ...any),
 ) *Executor {
 	executor := &Executor{
-		pool:          pool,
-		cfg:           cfg,
-		recs:          newRecommendationStore(pool),
-		rampStart:     rampStart,
-		recentActions: make(map[string]time.Time),
-		logFn:         logFn,
-		execMode:      "auto",
-		ddlSem:        make(chan struct{}, maxConcurrentDDL),
-		shutdownCh:    make(chan struct{}),
-		emergencyStopFn: func(ctx context.Context) bool {
-			return CheckEmergencyStop(ctx, pool)
-		},
+		reviewRequested: make(chan struct{}, 1),
+		pool:            pool,
+		cfg:             cfg,
+		recs:            newRecommendationStore(pool),
+		rampStart:       rampStart,
+		recentActions:   make(map[string]time.Time),
+		logFn:           logFn,
+		execMode:        "auto",
+		ddlSem:          make(chan struct{}, maxConcurrentDDL),
+		shutdownCh:      make(chan struct{}),
 	}
 	executor.roleLock = executor.clusterRoleLock
 	executor.configureIndexVerification()

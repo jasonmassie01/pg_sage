@@ -1,4 +1,4 @@
-import { modelPassText, planHref, statusLabel } from '../../lib/review'
+import { modelPassText, planHref, reviewRunID, statusLabel } from '../../lib/review'
 
 const card = { background: 'var(--bg-card)', border: '1px solid var(--border)' }
 const muted = { color: 'var(--text-secondary)' }
@@ -10,8 +10,10 @@ const muted = { color: 'var(--text-secondary)' }
 export function ReviewReport({ report, database }) {
   if (!report) return null
   const model = report.model_pass?.status === 'done'
+  const plan = reviewRunID({ run_id: report.plan_id })
+  const link = plan && database && database !== 'all' ? planHref(plan, database) : null
   return (
-    <section data-testid="review-report" data-run={report.run_id}
+    <section data-testid="review-report" data-run={reviewRunID(report)}
       className="rounded p-4 space-y-3" style={card} aria-labelledby="report-heading">
       <h2 id="report-heading" className="text-sm font-medium" style={muted}>Report</h2>
       <p data-testid="model-pass" className="text-xs" style={muted}>
@@ -19,10 +21,12 @@ export function ReviewReport({ report, database }) {
       </p>
       <Findings findings={report.findings || []} />
       {model && <ModelSection report={report} />}
-      {report.plan_id && (
-        <a href={planHref(report.plan_id, database)} className="inline-block text-sm underline"
+      {link && (
+        <a href={link} className="inline-block text-sm underline"
           style={{ color: 'var(--accent)' }}>Review the plan</a>
       )}
+      {report.plan_id != null && !link &&
+        <p role="alert">Check the plan in Changes. Its identifier is invalid.</p>}
     </section>
   )
 }

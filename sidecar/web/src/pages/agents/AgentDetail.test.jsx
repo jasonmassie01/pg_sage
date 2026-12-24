@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AgentDetail } from './AgentDetail'
 import {
-  admin, bodiesOf, callsTo, coder, frozenBot, identity, iso, operator, response, stubAPI,
+  admin, bodiesOf, botFreeze, callsTo, coder, frozenBot, identity, iso, operator, response, stubAPI,
 } from './testStub'
 import { answerConfirm } from '../../test/confirmDialog'
 
@@ -70,12 +70,13 @@ describe('AgentDetail freeze and unfreeze', () => {
             quorum: 2 }),
       })
       expect(el('agent-unfreeze-note')).toHaveTextContent(/second admin/i)
+      await screen.findByTestId('agent-unfreeze-reason')
       type('agent-unfreeze-reason', 'incident closed')
       fireEvent.click(el('agent-unfreeze'))
       expect(await screen.findByTestId('agent-unfreeze-result'))
         .toHaveTextContent(/second admin/i)
       expect(bodiesOf(mock, 'POST', `/api/v1/agents/${frozenBot.id}/unfreeze`))
-        .toEqual([{ reason: 'incident closed' }])
+        .toEqual([{ reason: 'incident closed', review_key: botFreeze.review_key }])
     })
 
   it('shows the refusal when the sponsor tries to be the second admin', async () => {
@@ -84,6 +85,7 @@ describe('AgentDetail freeze and unfreeze', () => {
         { error: "the principal's sponsor cannot be the second approver",
           code: 'sponsor_cannot_approve' }),
     })
+    await screen.findByTestId('agent-unfreeze-reason')
     type('agent-unfreeze-reason', 'ok now')
     fireEvent.click(el('agent-unfreeze'))
     expect(await screen.findByTestId('agent-unfreeze-error'))
@@ -154,13 +156,18 @@ describe('AgentDetail grants', () => {
     })
     await screen.findByTestId('agent-request-12')
     fireEvent.click(el('agent-request-approve-12'))
+    expect(callsTo(mock, 'POST', `/api/v1/agents/${coder.id}/grant-requests/12/approve`))
+      .toHaveLength(0)
+    expect(await answerConfirm())
+      .toBe('Give agent coder read access to public.customers (email) on orders for 60 minutes?')
     await waitFor(() => expect(bodiesOf(mock, 'POST',
       `/api/v1/agents/${coder.id}/grant-requests/12/approve`)).toEqual([
-      { database: 'orders' }]))
+      { database: 'orders', request_hash: 'c'.repeat(64) }]))
     fireEvent.click(await screen.findByTestId('agent-request-deny-12'))
+    expect(await answerConfirm()).toMatch(/Deny.*coder.*public.customers.*orders.*60 minutes/)
     await waitFor(() => expect(bodiesOf(mock, 'POST',
       `/api/v1/agents/${coder.id}/grant-requests/12/deny`)).toEqual([
-      { database: 'orders' }]))
+      { database: 'orders', request_hash: 'c'.repeat(64) }]))
     fireEvent.click(await screen.findByTestId('agent-grant-revoke-31'))
     expect(screen.getByTestId('confirm-dialog-database')).toHaveTextContent('orders')
     expect(await answerConfirm()).toBe('Revoke grant #31 on public.orders')
@@ -176,6 +183,7 @@ describe('AgentDetail grants', () => {
         fix: 'GRANT SELECT ON public.customers TO sage WITH GRANT OPTION' }),
     })
     fireEvent.click(await screen.findByTestId('agent-request-approve-12'))
+    await answerConfirm()
     const err = await screen.findByTestId('agent-grants-error')
     expect(err).toHaveTextContent('grantor_lacks_privilege')
     expect(err).toHaveTextContent('WITH GRANT OPTION')

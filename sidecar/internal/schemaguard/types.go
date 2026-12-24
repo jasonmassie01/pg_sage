@@ -42,7 +42,6 @@ type Route string
 // RouteRecommendation is advisory only: the decision is recorded for the
 // operator and never sent to a router.
 const (
-	RouteVerifyIndex    Route = "verify_index"
 	RouteRetention      Route = "retention"
 	RouteRecommendation Route = "recommendation"
 )
@@ -60,13 +59,12 @@ const StructuralReason = "requires an online column migration; " +
 // column); empty when the table itself is the subject. Family is the
 // clone-schema family the table's schema belongs to, or nil.
 type Invariant struct {
-	Kind                         InvariantKind
-	Schema, Table, ProposedSQL   string
-	RollbackSQL, RetentionColumn string
-	RetentionSuggestion          string
-	Subject                      string
-	QueryIDs                     []int64
-	Family                       *Family
+	Kind                       InvariantKind
+	Schema, Table, ProposedSQL string
+	RetentionColumn            string
+	RetentionSuggestion        string
+	Subject                    string
+	Family                     *Family
 }
 
 // Target is the schema-qualified table, "schema.table".
@@ -93,11 +91,9 @@ type TableContract struct {
 	Exemptions         []InvariantKind
 }
 type Policy struct {
-	AllowFKIndexApply   bool
 	AllowRetentionApply bool
-	OscillationLimit    int
 }
-type History struct{ SuccessfulRetentionDryRuns, ExternalReversions int }
+type History struct{ SuccessfulRetentionDryRuns int }
 
 // HistoryKey is one invariant kind on one schema-qualified table.
 type HistoryKey struct {
@@ -135,4 +131,4 @@ type Decision struct {
 	MayDeleteData        bool
 }
 
-func DefaultPolicy() Policy { return Policy{OscillationLimit: 3} }
+func DefaultPolicy() Policy { return Policy{} }

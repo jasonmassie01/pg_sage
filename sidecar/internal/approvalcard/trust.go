@@ -7,6 +7,7 @@ import (
 
 	"github.com/pg-sage/sidecar/internal/earned"
 	"github.com/pg-sage/sidecar/internal/store"
+	"github.com/pg-sage/sidecar/internal/words"
 )
 
 // The trust of a card's action class on its database (roadmap 1.2): the
@@ -112,7 +113,7 @@ func trustOf(in Inputs) *Trust {
 	}
 	if row.Next != nil {
 		t.NextLevel = row.Next.Target.String()
-		t.Path = pathOf(*row.Next)
+		t.Path = pathOf(*row.Next, in.Now.Location().String())
 	}
 	t.ApprovalHistory = row.ApprovalHistory
 	allowAlwaysOf(t, *row, in)
@@ -135,7 +136,7 @@ func allowAlwaysOf(t *Trust, row earned.TrustRow, in Inputs) {
 }
 
 // pathOf lists what the next level still needs.
-func pathOf(a earned.Assessment) []string {
+func pathOf(a earned.Assessment, zone string) []string {
 	var out []string
 	for _, c := range a.Checks {
 		if c.Met {
@@ -146,7 +147,7 @@ func pathOf(a earned.Assessment) []string {
 			step = fmt.Sprintf("%s: %s of %s", c.Name, orUnknown(c.Observed), c.Required)
 		}
 		if c.ETA != nil {
-			step += " (ETA " + c.ETA.UTC().Format("2006-01-02 15:04 UTC") + ")"
+			step += " (ETA " + words.AlertTime(*c.ETA, zone) + ")"
 		}
 		out = append(out, step)
 	}

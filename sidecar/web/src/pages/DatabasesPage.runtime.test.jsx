@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DatabasesPage } from './DatabasesPage'
 
@@ -168,7 +168,11 @@ describe('DatabasesPage managed rows with runtime state', () => {
     render(<DatabasesPage onSelectDatabase={select} />)
     const row = await managedRow('orders')
     const link = within(row).getByTestId('runtime-inspect')
-    expect(link).toHaveAttribute('href', '#/database')
+    expect(link).toHaveAttribute('href', '#/database?database=orders')
+    for (const flag of ['ctrlKey', 'metaKey', 'altKey', 'shiftKey']) {
+      fireEvent.click(link, { [flag]: true })
+    }
+    expect(select).not.toHaveBeenCalled()
     link.click()
     expect(select).toHaveBeenCalledWith('orders')
   })

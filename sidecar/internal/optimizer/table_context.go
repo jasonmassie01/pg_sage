@@ -36,13 +36,13 @@ func (o *Optimizer) TableContext(
 			ErrPartitionsUnknown, snap.Unavailable["partitions"])
 	}
 	ts, ok := findTable(snap, table)
-	if !ok || skipSchema(ts.SchemaName) {
+	if !ok || skipSchema(ts.SchemaName) || ts.Restricted {
 		return TableContext{}, false, nil
 	}
 	key := ts.SchemaName + "." + ts.RelName
 	tableQueries := groupQueriesByTable(snap)
 	rel := workload.Relation{Schema: ts.SchemaName, Name: ts.RelName}
-	queries := filterByMinCalls(tableQueries[rel], int64(o.cfg.MinQueryCalls))
+	queries := tableQueries[rel]
 	isParent := buildPartitionParentSet(snap)[key]
 	if isParent {
 		queries = mergeChildQueries(queries, tableQueries,
@@ -58,10 +58,11 @@ func (o *Optimizer) TableContext(
 // baseContext is the part of a table's context the snapshot holds.
 func baseContext(snap *collector.Snapshot, ts collector.TableStats, queries []QueryInfo,
 	isParent bool) TableContext {
+	rows, _ := ts.Rows()
 	tc := TableContext{
 		Schema:         ts.SchemaName,
 		Table:          ts.RelName,
-		LiveTuples:     ts.NLiveTup,
+		LiveTuples:     rows,
 		DeadTuples:     ts.NDeadTup,
 		TableBytes:     ts.TableBytes,
 		IndexBytes:     ts.IndexBytes,
@@ -74,10 +75,19 @@ func baseContext(snap *collector.Snapshot, ts collector.TableStats, queries []Qu
 		tc.PartitionChildren, tc.NestedPartitions = partitionChildren(snap,
 			ts.SchemaName+"."+ts.RelName)
 	}
+	tc.RelPages = ts.RelPages
+	tc.inserts, tc.updates, tc.hot = ts.NTupIns, ts.NTupUpd, ts.NTupHotUpd
+	epoch := snap.System.RelationStatsEpoch
+	if !epoch.IsZero() && snap.CollectedAt.After(epoch) {
+		tc.writeDays = snap.CollectedAt.Sub(epoch).Hours() / 24
+	}
 	tc.WriteRate = computeWriteRate(ts)
 	tc.WriteRateKnown = writeRateKnown(ts)
 	tc.Workload = classifyWorkload(tc.WriteRate, tc.LiveTuples)
 	tc.Indexes = buildIndexInfo(snap.Indexes, ts.SchemaName, ts.RelName)
+	if isParent {
+		tc.addPartitions(snap)
+	}
 	return tc
 }
 

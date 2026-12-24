@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/catalogread"
+	"github.com/pg-sage/sidecar/internal/words"
 )
 
 type ruleToastHeavy struct{}
@@ -53,7 +54,7 @@ func (r *ruleToastHeavy) collect(rows interface {
 				"Table %s.%s TOAST storage is %.0f%% of total size "+
 					"(%s TOAST / %s total)",
 				schema, table, toastRatio*100,
-				humanSize(toastSize), humanSize(totalSize)),
+				words.SizeLabel(toastSize), words.SizeLabel(totalSize)),
 			Impact: "TOAST-heavy tables indicate large column values " +
 				"(text, jsonb, bytea). Reads detoast on access, " +
 				"slowing queries that select these columns",

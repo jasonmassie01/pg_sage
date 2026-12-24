@@ -100,7 +100,7 @@ func TestRegression_IndexDDLQuotesIdentifiers(t *testing.T) {
 		}},
 	}
 	assertSQL(t, ruleMissingFKIndexes(fkS, nil, nil, nil),
-		`CREATE INDEX CONCURRENTLY ON "Sales"."Orders" ("CustomerId");`)
+		`CREATE INDEX CONCURRENTLY "Orders_CustomerId_fk_idx" ON "Sales"."Orders" ("CustomerId");`)
 }
 
 func assertSQL(t *testing.T, ff []Finding, want string) {

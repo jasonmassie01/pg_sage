@@ -2,15 +2,16 @@ import { useCallback, useMemo, useRef, useState } from 'react'
 import { useAPI } from '../../hooks/useAPI'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { useToast } from '../../components/Toast'
-import { apiGet } from '../../lib/api'
 import { ApprovalCard } from '../actions/ApprovalCard'
+import { cardURL, detailProblem, reviewVersion, windowOnly } from '../actions/cardBinding'
 import { BulkApproveBar } from '../actions/BulkApproveBar'
 import {
-  SAFE_ONLY, bulkKey, classGroups, isSafeTier, useBulkSelection,
+  SAFE_ONLY, bulkKey, classGroups, isSafeTier, loadApprovalCards, useBulkSelection,
 } from '../actions/bulkApprove'
 import { useApprovalKeys } from '../actions/useApprovalKeys'
 import { decideFact } from '../../lib/facts'
-import { kindLabel, withSurface } from '../../lib/inbox'
+import { withSurface } from '../../lib/inbox'
+import { adminDecision, itemLabel, readOnly, trustedLink } from '../../lib/inboxTriage'
 import { formatTime } from '../../lib/time'
 import { Database } from 'lucide-react'
 import { isHighRisk, riskLabel } from '../../lib/riskTier'
@@ -24,23 +25,21 @@ import { isHighRisk, riskLabel } from '../../lib/riskTier'
 const SURFACE = 'inbox'
 const muted = { color: 'var(--text-secondary)' }
 const button = 'px-3 py-2 rounded-md text-sm'
-// The kinds only an admin decides (ux-01a inbox.DeciderRole).
-const ADMIN_KINDS = new Set(['autonomy_promotion', 'runbook_signature', 'policy_exception'])
-
-// safeHref keeps an in-app hash link; anything else is not a link.
-const safeHref = href => (typeof href === 'string' && href.startsWith('#/') ? href : null)
 const dbQuery = db => `?database=${encodeURIComponent(db)}`
 
 // InlineApproval loads the item's approval card and decides it in place;
 // actionsRef receives the card's key verbs.
 function InlineApproval({ item, onDecided, actionsRef }) {
-  const { data, error } = useAPI(`/api/v1/approvals/${encodeURIComponent(item.id)}`
-    + dbQuery(item.database), 0)
-  if (error) return <p className="text-sm" style={{ color: 'var(--red)' }}>{error}</p>
-  if (!data?.card) return <p className="text-sm" style={muted}>Loading the approval card…</p>
-  return <ApprovalCard card={data.card} onDecided={onDecided} surface={SURFACE}
-    eligible={data.eligible} blockedReason={data.defer_reason || data.blocked_reason}
-    windowOnly={data.policy_detail?.window_only === true} actionsRef={actionsRef} />
+  const query = useAPI(cardURL(item.database, item.id), 0)
+  const { data, loading } = query
+  if (loading) return <p className="text-sm" style={muted}>Loading the approval card…</p>
+  const problem = detailProblem(query, item.database, item.id)
+  if (problem) return <p role="alert" className="text-sm" style={{ color: 'var(--red)' }}>
+    {problem} Refresh the Inbox before deciding.</p>
+  return <ApprovalCard key={reviewVersion(data.card, data)} card={data.card}
+    onDecided={onDecided} surface={SURFACE} eligible={data.eligible}
+    blockedReason={data.defer_reason || data.blocked_reason}
+    windowOnly={windowOnly(data)} actionsRef={actionsRef} />
 }
 
 // A G-M1 model gate promotion (review-05a) is "review-gate-<id>" from
@@ -66,7 +65,11 @@ async function approvePromotion(item) {
   })
   if (!res.ok) {
     let message = `Approve failed (${res.status})`
-    try { message = (await res.json()).error || message } catch { /* keep the status */ }
+    try {
+      message = (await res.json())?.error || message
+    } catch (err) {
+      if (!(err instanceof SyntaxError)) throw err
+    }
     throw new Error(message)
   }
 }
@@ -127,9 +130,16 @@ function FactDecision({ item, onDecided }) {
 }
 
 function Decision({ item, onDecided, reviewing, onReview }) {
-  if (!item.actionable) {
-    return <p className="text-xs" style={muted}>Your role can view this;{' '}
-      {ADMIN_KINDS.has(item.kind) ? 'an admin' : 'an operator or admin'} decides this.</p>
+  if (readOnly(item)) {
+    return <p className="text-xs" style={muted}>Read-only follow-up</p>
+  }
+  if (item.blocked) {
+    return <p className="text-xs" style={muted}>
+      Decision unavailable. Refresh and check the original request.</p>
+  }
+  if (item.actionable !== true) {
+    return <p className="text-xs" style={muted}>Your role can view this and{' '}
+      {adminDecision(item.kind) ? 'an admin' : 'an operator or admin'} decides this.</p>
   }
   if (item.kind === 'change_approval') {
     return <button type="button" className={button} aria-expanded={reviewing}
@@ -143,9 +153,12 @@ function Decision({ item, onDecided, reviewing, onReview }) {
   return <p className="text-xs" style={muted}>Decide this on its page.</p>
 }
 
-const itemKey = item => `${item.kind}:${item.database}:${item.id}`
-const isChange = item => item.kind === 'change_approval' && item.actionable
-const bulkable = item => isChange(item) && isSafeTier(item.risk)
+const itemKey = i => JSON.stringify([i.kind, i.database, i.id, i.actionable, i.created_at,
+  i.risk, i.class, readOnly(i)])
+const isChange = item => item.kind === 'change_approval' && item.actionable === true
+  && !readOnly(item)
+const bulkable = item => isChange(item) && !!cardURL(item.database, item.id)
+  && isSafeTier(item.risk)
 const bulkKeyOf = item => bulkKey(item.database, item.id)
 
 // useItemVerbs answers the list's keys for one item: Enter opens its review
@@ -161,9 +174,13 @@ function useItemVerbs(item, setReviewing) {
       handle[verb]?.()
     }
   }, [])
+  const toggleReview = () => {
+    pending.current = null
+    setReviewing(open => !open)
+  }
   const onVerb = verb => {
-    const href = safeHref(item.href)
-    if (verb === 'open' && isChange(item)) setReviewing(open => !open)
+    const href = trustedLink(item)
+    if (verb === 'open' && isChange(item)) toggleReview()
     else if (verb === 'open' && href) window.location.hash = href
     else if (verb === 'open' || !isChange(item)) return
     else if (card.current) card.current[verb]?.()
@@ -172,7 +189,7 @@ function useItemVerbs(item, setReviewing) {
       setReviewing(true)
     }
   }
-  return { onCard, onVerb }
+  return { onCard, onVerb, toggleReview }
 }
 
 function BulkBox({ item, checked, onToggle }) {
@@ -227,7 +244,7 @@ function RequestMeta({ item }) {
       <Database size={14} aria-hidden="true" className="shrink-0" />
       <span className="[overflow-wrap:anywhere]">{item.database}</span>
     </span>}
-    <span>{kindLabel(item.kind)}</span>
+    <span>{itemLabel(item)}</span>
     <span className="rounded-md border px-2 py-0.5 font-medium"
       style={{ color: tone, borderColor: 'var(--border)' }}>
       Risk: {riskLabel(item.risk)}
@@ -237,11 +254,19 @@ function RequestMeta({ item }) {
   </div>
 }
 
+function explanation(item) {
+  if (item.kind === 'policy_exception' &&
+    item.why === 'it widens what pg_sage or an agent may do; ratify or reject it') {
+    return 'This widens what pg_sage or an agent may do. An administrator decides.'
+  }
+  return item.why
+}
+
 function InboxItem({ item, onDecided, verbsRef, selected, keyed, checked, onToggle }) {
   const [reviewing, setReviewing] = useState(false)
   const verbs = useItemVerbs(item, setReviewing)
   verbsRef(verbs.onVerb)
-  const href = safeHref(item.href)
+  const href = trustedLink(item)
   return (
     <li data-testid={`inbox-item-${item.kind}-${item.id}`}
       className="rounded-lg border p-3 sm:p-4 space-y-2"
@@ -249,55 +274,35 @@ function InboxItem({ item, onDecided, verbsRef, selected, keyed, checked, onTogg
       style={itemStyle(selected, keyed)}>
       <RequestMeta item={item} />
       <h3 className="text-base font-semibold [overflow-wrap:anywhere]">{item.title}</h3>
-      {item.why && <p className="text-sm [overflow-wrap:anywhere]" style={muted}>{item.why}</p>}
+      {item.why && <p className="text-sm [overflow-wrap:anywhere]" style={muted}>{explanation(item)}</p>}
       <AskedBy item={item} />
       <div data-testid="inbox-decision-bar" className={`${reviewing ? '' : BAR}${ROW}`}>
         <BulkBox item={item} checked={checked} onToggle={onToggle} />
         <Decision item={item} onDecided={onDecided} reviewing={reviewing}
-          onReview={() => setReviewing(open => !open)} />
+          onReview={verbs.toggleReview} />
         {href && <a href={href} className="text-sm underline"
           style={{ color: 'var(--accent)' }}>Open</a>}
       </div>
-      {reviewing && <InlineApproval item={item} actionsRef={verbs.onCard} onDecided={() => {
-        setReviewing(false)
-        onDecided()
-      }} />}
+      {reviewing && isChange(item) &&
+        <InlineApproval item={item} actionsRef={verbs.onCard} onDecided={() => {
+          setReviewing(false)
+          onDecided()
+        }} />}
     </li>
   )
-}
-
-// loadInboxCards reads each marked item's card, so the confirm shows (and
-// the request binds) the card as it is now; one no longer safe is left out.
-async function loadInboxCards(marked) {
-  const cards = []
-  const skipped = []
-  await Promise.all(marked.map(async (item, i) => {
-    const key = bulkKeyOf(item)
-    try {
-      const { card } = await apiGet(`/api/v1/approvals/${encodeURIComponent(item.id)}`
-        + dbQuery(item.database))
-      if (isSafeTier(card?.risk?.tier)) cards[i] = card
-      else {
-        skipped.push({ key, title: card?.title || item.title,
-          reason: `not safe tier on its card (${card?.risk?.tier || 'unknown'})` })
-      }
-    } catch (err) {
-      skipped.push({ key, title: item.title, reason: err.message })
-    }
-  }))
-  return { cards: cards.filter(Boolean), skipped }
 }
 
 // useInboxBulk is the list's bulk selection and the bar's inputs.
 function useInboxBulk(items, onDecided) {
   const changes = useMemo(() => items.filter(bulkable), [items])
-  const keys = useMemo(() => changes.map(bulkKeyOf), [changes])
-  const selection = useBulkSelection(keys)
+  const selection = useBulkSelection(new Map(changes.map(i => [bulkKeyOf(i), itemKey(i)])))
   const groups = useMemo(() => classGroups(changes.map(it => ({ key: bulkKeyOf(it),
     cls: it.class, database: it.database, safe: true }))), [changes])
   return {
     changes, selection, groups,
-    loadCards: () => loadInboxCards(changes.filter(it => selection.selected.has(bulkKeyOf(it)))),
+    loadCards: () => loadApprovalCards(changes
+      .filter(it => selection.selected.has(bulkKeyOf(it)))
+      .map(({ database, id, title }) => ({ database, id, title }))),
     labelFor: r => changes.find(it => bulkKeyOf(it) === bulkKey(r.database, r.id))?.title,
     onSettled: body => {
       selection.settle(body?.results)
@@ -335,7 +340,7 @@ export function NeedsYou({ items, onDecided }) {
     {bulk.changes.length > 0 && <BulkApproveBar count={bulk.selection.selected.size}
       groups={bulk.groups} onSelectGroup={bulk.selection.add} loadCards={bulk.loadCards}
       surface={SURFACE} onSettled={bulk.onSettled} labelFor={bulk.labelFor}
-      controlRef={bulkRef} />}
+      controlRef={bulkRef} signature={bulk.selection.signature} />}
     <ul className="space-y-3" data-testid="inbox-needs-you">
       {items.map((item, i) => <InboxItem key={itemKey(item)} item={item}
         onDecided={onDecided} verbsRef={keys.verbsRef(itemKey(item))}

@@ -27,19 +27,23 @@ func configGlobalGetHandler(
 			"pending_restart":    controller.PendingRestart(),
 			"pending":            pendingEntries(controller),
 			"restart_supported":  restartSupported(),
+			"restart_drain":      restartDrain.Status(),
 			"last_resync_at":     lastResyncValue(controller),
 		}
-		merged, err := cs.GetMergedConfig(r.Context(), responseCfg, 0)
+		merged, notes, err := cs.GlobalSettings(r.Context(), responseCfg)
 		if err != nil {
 			slog.Error("loading global config failed", "error", err)
-			jsonError(w, "failed to load configuration", 500)
+			deny(w, "failed to load configuration", 500)
 			return
 		}
 		markMaskedEntries(merged, responseCfg)
+		markSkippedEntries(merged, responseCfg)
 		response["mode"] = responseCfg.Mode
 		response["databases"] = len(responseCfg.Databases)
 		response["config"] = merged
+		response["old_settings"] = notes
 		response["masked_by_override"] = maskedResponse(responseCfg)
+		response["skipped"] = skippedResponse(responseCfg)
 		jsonResponse(w, response)
 	}
 }
@@ -55,14 +59,17 @@ func configReadOnlyGlobalGetHandler(
 			"mode":               responseCfg.Mode,
 			"databases":          len(responseCfg.Databases),
 			"config":             store.ConfigReadModel(responseCfg),
+			"old_settings":       responseCfg.OldSettings(),
 			"desired_generation": desired,
 			"active_generation":  active,
 			"pending_restart":    pending,
 			"pending":            pendingEntries(controller),
 			"restart_supported":  restartSupported(),
+			"restart_drain":      restartDrain.Status(),
 			"read_only":          true,
 			"write_guidance":     "edit the YAML file",
 			"masked_by_override": maskedResponse(responseCfg),
+			"skipped":            skippedResponse(responseCfg),
 		})
 	}
 }
@@ -73,17 +80,17 @@ func configReadOnlyDBGetHandler(
 	return func(w http.ResponseWriter, r *http.Request) {
 		dbID, err := strconv.Atoi(r.PathValue("id"))
 		if err != nil || dbID < 1 {
-			jsonError(w, "invalid database id", http.StatusBadRequest)
+			deny(w, "invalid database id", http.StatusBadRequest)
 			return
 		}
 		if mgr == nil {
-			jsonError(w, "fleet manager is unavailable",
+			deny(w, "fleet manager is unavailable",
 				http.StatusServiceUnavailable)
 			return
 		}
 		instance := mgr.GetInstanceByDatabaseID(dbID)
 		if instance == nil {
-			jsonError(w, "database not found", http.StatusNotFound)
+			deny(w, "database not found", http.StatusNotFound)
 			return
 		}
 
@@ -101,6 +108,7 @@ func configReadOnlyDBGetHandler(
 			"active_generation":  active,
 			"pending_restart":    pending,
 			"restart_supported":  restartSupported(),
+			"restart_drain":      restartDrain.Status(),
 			"read_only":          true,
 			"write_guidance":     "edit the YAML file",
 		})
@@ -142,14 +150,14 @@ func configGlobalPutHandler(
 
 		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			jsonError(w, "invalid JSON", http.StatusBadRequest)
+			deny(w, "invalid JSON", http.StatusBadRequest)
 			return
 		}
 
-		// execution_mode lives in sage.databases, not
-		// sage.config — strip it so it doesn't cause a
-		// validation error that blocks other fields.
-		delete(body, "execution_mode")
+		if _, retired := body["execution_mode"]; retired {
+			problem(w, r, "setting_retired", map[string]string{"instead": "Choose the database in Settings and set its permission"}, nil)
+			return
+		}
 		applyControlledGlobalConfig(w, r, cs, controller, body, userID)
 	}
 }
@@ -159,17 +167,42 @@ func applyControlledGlobalConfig(
 	cs *store.ConfigStore, controller *config.ConfigController,
 	body map[string]any, userID int,
 ) {
+	controlledGlobalConfig(w, r, cs, controller, body, userID, func(result config.ApplyResult) {
+		jsonResponse(w, map[string]any{
+			"status":             "updated",
+			"desired_generation": result.DesiredGeneration,
+			"active_generation":  result.ActiveGeneration,
+			"applied":            result.Applied,
+			"pending_restart":    result.PendingRestart,
+			"component_status":   result.ComponentStatus,
+			"warnings":           result.Warnings,
+		})
+	})
+}
+
+func controlledGlobalConfig(
+	w http.ResponseWriter, r *http.Request,
+	cs *store.ConfigStore, controller *config.ConfigController,
+	body map[string]any, userID int, success func(config.ApplyResult),
+) {
 	expected, ok := configExpectedGeneration(body)
 	if !ok {
-		jsonError(w, "expected_generation is required",
+		deny(w, "expected_generation is required",
 			http.StatusPreconditionRequired)
 		return
 	}
 	delete(body, "expected_generation")
 	candidate := controller.Desired().Config
+	if err := restoreWrittenGroups(r.Context(), cs, candidate, body); err != nil {
+		internalError(w, r, "restore ignored settings", err)
+		return
+	}
+	if retiredSetting(w, body) {
+		return
+	}
 	writes, validationErrs := boundConfigWrites(body, candidate)
 	if len(validationErrs) > 0 {
-		jsonError(w, validationErrs[0], http.StatusBadRequest)
+		deny(w, validationErrs[0], http.StatusBadRequest)
 		return
 	}
 	for _, write := range writes {
@@ -193,15 +226,7 @@ func applyControlledGlobalConfig(
 		writeControlledApplyError(w, r, controller, err)
 		return
 	}
-	jsonResponse(w, map[string]any{
-		"status":             "updated",
-		"desired_generation": result.DesiredGeneration,
-		"active_generation":  result.ActiveGeneration,
-		"applied":            result.Applied,
-		"pending_restart":    result.PendingRestart,
-		"component_status":   result.ComponentStatus,
-		"warnings":           result.Warnings,
-	})
+	success(result)
 }
 
 func writeConfigApplyError(
@@ -209,12 +234,12 @@ func writeConfigApplyError(
 ) {
 	if errors.Is(err, config.ErrGenerationConflict) ||
 		errors.Is(err, store.ErrConfigGenerationConflict) {
-		jsonError(w, err.Error(), http.StatusConflict)
+		deny(w, err.Error(), http.StatusConflict)
 		return
 	}
 	if errors.Is(err, config.ErrInvalidCandidate) {
-		// Validation text names the key and the operator's own value.
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		problem(w, r, "setting_invalid",
+			map[string]string{"why": config.PlainReason(err)}, err)
 		return
 	}
 	internalError(w, r, "apply config generation", err)
@@ -227,12 +252,12 @@ func configGlobalDeleteHandler(
 	return func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("key")
 		if key == "" || key == "execution_mode" {
-			jsonError(w, "invalid config key",
+			deny(w, "invalid config key",
 				http.StatusBadRequest)
 			return
 		}
 		if _, ok := store.AllowedConfigKeysSnapshot()[key]; !ok {
-			jsonError(w, "invalid config key",
+			deny(w, "invalid config key",
 				http.StatusBadRequest)
 			return
 		}
@@ -249,12 +274,11 @@ func applyControlledGlobalDelete(
 		r.URL.Query().Get("expected_generation"), 10, 64,
 	)
 	if err != nil || expected == 0 {
-		jsonError(w, "expected_generation is required",
+		deny(w, "expected_generation is required",
 			http.StatusPreconditionRequired)
 		return
 	}
-	candidate, ok := controlledDeleteCandidate(
-		w, r, cs, base, key, controller.Desired().Config)
+	candidate, ok := controlledDeleteCandidate(w, r, cs, base, key, controller)
 	if !ok {
 		return
 	}
@@ -289,10 +313,11 @@ func applyControlledGlobalDelete(
 }
 
 // globalCandidateWithoutOverride rebuilds the desired config from the
-// current file base plus every override except omittedKey (G5-B03).
+// current file base plus every override except omittedKey (G5-B03). Stored
+// groups that check refuses are left out, as at the start (RUN-01).
 func globalCandidateWithoutOverride(
 	ctx context.Context, cs *store.ConfigStore,
-	base configBaseSource, omittedKey string,
+	base configBaseSource, omittedKey string, check func(*config.Config) error,
 ) (*config.Config, error) {
 	candidate, err := base()
 	if err != nil {
@@ -308,8 +333,21 @@ func globalCandidateWithoutOverride(
 			kept = append(kept, override)
 		}
 	}
-	ReplayStoredOverrides(candidate, kept, warnStoredOverride)
+	if _, err := ReplayValidOverrides(candidate, kept, check, warnStoredOverride); err != nil {
+		return nil, fmt.Errorf("%w: %w", config.ErrInvalidCandidate, err)
+	}
 	return candidate, nil
 }
 
 func warnStoredOverride(msg string) { slog.Warn(msg) }
+
+func retiredSetting(w http.ResponseWriter, body map[string]any) bool {
+	for key := range body {
+		if config.SettingRetired(key) {
+			denyCode(w, key+" is no longer used. Remove the key from settings.",
+				"setting_retired", http.StatusBadRequest)
+			return true
+		}
+	}
+	return false
+}

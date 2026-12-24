@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pg-sage/sidecar/internal/analyzer"
 	"github.com/pg-sage/sidecar/internal/recommendation"
+	"github.com/pg-sage/sidecar/internal/store"
 )
 
 func newRecommendationStore(pool *pgxpool.Pool) *recommendation.Store {
@@ -80,7 +81,7 @@ func (e *Executor) processCandidate(
 	}
 	if operatorID, ok := operatorApprover(c.ApprovedBy); ok &&
 		c.State != recommendation.StateProposed {
-		e.runOperatorApproval(ctx, c, operatorID)
+		e.reconcileOperatorApproval(ctx, c, operatorID)
 		return
 	}
 	cand := c
@@ -101,19 +102,23 @@ func operatorApprover(actor string) (int, bool) {
 	return id, err == nil && strings.HasPrefix(actor, "user:")
 }
 
-// runOperatorApproval executes a durable operator approval (one whose
-// synchronous execution was interrupted, or a due retry) under the
-// operator authorization, exactly as the approval surface would.
-func (e *Executor) runOperatorApproval(
+// The approval owner alone may run the reviewed change. A new cycle can
+// release a consumed decision, but must never reconstruct authority from
+// the recommendation alone or race a worker already starting the change.
+func (e *Executor) reconcileOperatorApproval(
 	ctx context.Context, c recommendation.Candidate, approvedBy int,
 ) {
-	if c.FindingID == nil {
-		return
-	}
-	_, err := e.ExecuteManual(ctx, int(*c.FindingID), c.Current.ForwardSQL,
-		c.Current.InverseSQL, &approvedBy)
-	if err != nil && !errors.Is(err, recommendation.ErrConflict) {
-		e.logFn("executor", "operator-approved recommendation %d: %v", c.ID, err)
+	q, err := store.NewActionStore(e.pool).RecommendationDecision(ctx, c.ID, c.Revision)
+	switch {
+	case err != nil:
+		e.logFn("executor", "read operator decision %d: %v", c.ID, err)
+	case q == nil:
+		e.supersede(ctx, c, "Missing queue decision. Review and re-approve the fresh proposal.")
+	default:
+		if stale := decisionCurrent(*q, &approvedBy, time.Now()); stale != nil {
+			e.supersede(ctx, c, "operator decision consumed ("+stale.Error()+
+				"); re-approve the fresh proposal")
+		}
 	}
 }
 
@@ -153,12 +158,26 @@ func (e *Executor) claimCandidate(
 func (e *Executor) claimForOperator(
 	ctx context.Context, findingID int, sql string, approvedBy *int,
 ) (*recommendation.Claim, error) {
+	return e.claimOperator(ctx, findingID, sql, approvedBy, "")
+}
+
+func (e *Executor) claimOperator(ctx context.Context, findingID int, sql string,
+	approvedBy *int, generation string) (*recommendation.Claim, error) {
 	if e.recs == nil || findingID <= 0 {
 		return nil, nil
 	}
 	c, err := e.recs.FindForOperator(ctx, int64(findingID), sql)
-	if err != nil || c == nil {
+	if err != nil {
 		return nil, err
+	}
+	if err := verifyApprovedRevision(ctx, c); err != nil {
+		return nil, err
+	}
+	if generation != "" && c != nil && recommendedGeneration(c) != generation {
+		return nil, reviewSignalAgain()
+	}
+	if c == nil {
+		return nil, nil
 	}
 	actor := "operator"
 	if approvedBy != nil {
@@ -198,7 +217,7 @@ func (e *Executor) recordAction(
 		return e.insertReadCommitted(ctx, insert)
 	}
 	var actionID int64
-	err := pgx.BeginTxFunc(ctx, e.pool, readCommitted, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, e.controlDB(), readCommitted, func(tx pgx.Tx) error {
 		id, err := insert(tx)
 		if err != nil {
 			return err
@@ -229,7 +248,7 @@ func (e *Executor) insertReadCommitted(
 	ctx context.Context, insert func(actionLogWriter) (int64, error),
 ) (int64, error) {
 	var id int64
-	err := pgx.BeginTxFunc(ctx, e.pool, readCommitted, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, e.controlDB(), readCommitted, func(tx pgx.Tx) error {
 		var err error
 		id, err = insert(tx)
 		return err
@@ -247,7 +266,7 @@ func (e *Executor) insertReadCommitted(
 func (e *Executor) settleClaim(
 	ctx context.Context, claim *recommendation.Claim, actionID int64, err error,
 ) {
-	if claim == nil || e.recs == nil {
+	if claim == nil || e.recs == nil || needsReconciliation(err) {
 		return
 	}
 	var settleErr error
@@ -274,6 +293,15 @@ func (e *Executor) logClaimedAction(
 	beforeState map[string]any, decisionID int64, execErr error,
 	claim *recommendation.Claim,
 ) int64 {
+	id, _ := e.recordClaimedAction(ctx, f, findingID, beforeState, decisionID, execErr, claim)
+	return id
+}
+
+func (e *Executor) recordClaimedAction(
+	ctx context.Context, f analyzer.Finding, findingID int64,
+	beforeState map[string]any, decisionID int64, execErr error,
+	claim *recommendation.Claim,
+) (int64, error) {
 	beforeJSON, _ := json.Marshal(beforeState)
 	outcome := actionOutcome(execErr)
 	var errReason *string
@@ -281,7 +309,7 @@ func (e *Executor) logClaimedAction(
 		s := execErr.Error()
 		errReason = &s
 	}
-	actionID, err := e.recordAction(ctx, claim, execErr,
+	actionID, err := e.recordWithAttempt(ctx, beforeState, claim, execErr,
 		func(q actionLogWriter) (int64, error) {
 			var id int64
 			err := q.QueryRow(ctx,
@@ -298,17 +326,17 @@ func (e *Executor) logClaimedAction(
 		})
 	if err != nil {
 		e.logFn("executor", "failed to log action for %q: %v", f.Title, err)
-		return 0
+		return 0, err
 	}
 	RecordOutcome(e.databaseName, OutcomeClass(categorizeAction(f.RecommendedSQL),
 		f.RecommendedSQL), outcome)
 	// Only a successful action marks the finding acted on, so a failed
 	// finding stays retryable (lookupFindingID filters on acted_on_at IS NULL).
-	if outcome != "failed" && findingID > 0 {
+	if outcome != "failed" && findingID > 0 && beforeState[attemptKey] == nil {
 		e.markFindingActioned(ctx, findingID, actionID)
 	}
 	if outcome != "failed" {
 		e.recordPrediction(ctx, actionID, beforeState)
 	}
-	return actionID
+	return actionID, nil
 }

@@ -56,13 +56,13 @@ func isSignedIngestPath(path string) bool {
 func readSigned(w http.ResponseWriter, r *http.Request, secret string,
 	tolerance time.Duration) ([]byte, bool) {
 	if secret == "" {
-		sreErrorCode(w, "signed ingestion is not configured", "not_configured",
+		denyCode(w, "signed ingestion is not configured", "not_configured",
 			http.StatusServiceUnavailable)
 		return nil, false
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxSignedBody+1))
 	if err != nil || len(body) > maxSignedBody {
-		sreErrorCode(w, "body too large or unreadable", "invalid_request",
+		denyCode(w, "body too large or unreadable", "invalid_request",
 			http.StatusRequestEntityTooLarge)
 		return nil, false
 	}
@@ -73,12 +73,12 @@ func readSigned(w http.ResponseWriter, r *http.Request, secret string,
 	case err == nil:
 		return body, true
 	case errors.Is(err, signed.ErrMissing):
-		sreErrorCode(w, "signature required", "missing_signature", http.StatusUnauthorized)
+		denyCode(w, "signature required", "missing_signature", http.StatusUnauthorized)
 	case errors.Is(err, signed.ErrStale):
-		sreErrorCode(w, "timestamp outside the tolerance", "stale_timestamp",
+		denyCode(w, "timestamp outside the tolerance", "stale_timestamp",
 			http.StatusUnauthorized)
 	default:
-		sreErrorCode(w, "signature does not verify", "invalid_signature",
+		denyCode(w, "signature does not verify", "invalid_signature",
 			http.StatusUnauthorized)
 	}
 	return nil, false
@@ -93,12 +93,12 @@ func changeEventIngestHandler(mgr *fleet.DatabaseManager, cfg *config.Config) ht
 		}
 		var sub changefeed.Submission
 		if err := json.Unmarshal(body, &sub); err != nil {
-			sreErrorCode(w, "body must be a change event object", "invalid_request",
+			denyCode(w, "body must be a change event object", "invalid_request",
 				http.StatusBadRequest)
 			return
 		}
 		if len(ce.AllowedSources) > 0 && !slices.Contains(ce.AllowedSources, sub.Source) {
-			sreErrorCode(w, "source is not allowed", "source_not_allowed", http.StatusForbidden)
+			denyCode(w, "source is not allowed", "source_not_allowed", http.StatusForbidden)
 			return
 		}
 		feeds, ok := targetFeeds(w, mgr, sub.Database)
@@ -117,10 +117,10 @@ func targetFeeds(w http.ResponseWriter, mgr *fleet.DatabaseManager,
 		inst := instanceNamed(mgr, database)
 		switch {
 		case inst == nil:
-			sreErrorCode(w, "database not found", "not_found", http.StatusNotFound)
+			denyCode(w, "database not found", "not_found", http.StatusNotFound)
 			return nil, false
 		case inst.Changes == nil:
-			sreErrorCode(w, "change feed unavailable for this database",
+			denyCode(w, "change feed unavailable for this database",
 				"metadata_unavailable", http.StatusServiceUnavailable)
 			return nil, false
 		}
@@ -135,7 +135,7 @@ func targetFeeds(w http.ResponseWriter, mgr *fleet.DatabaseManager,
 		}
 	}
 	if len(feeds) == 0 {
-		sreErrorCode(w, "change feed unavailable", "metadata_unavailable",
+		denyCode(w, "change feed unavailable", "metadata_unavailable",
 			http.StatusServiceUnavailable)
 		return nil, false
 	}
@@ -169,18 +169,18 @@ func signalError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, changefeed.ErrInvalid), errors.Is(err, slo.ErrInvalidSample),
 		errors.Is(err, sre.ErrInvalidRequest):
-		sreErrorCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
+		denyCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
 	case errors.Is(err, changefeed.ErrConflict):
-		sreErrorCode(w, "event id already recorded with other content", "conflict",
+		denyCode(w, "event id already recorded with other content", "conflict",
 			http.StatusConflict)
 	case errors.Is(err, slo.ErrSampleConflict):
-		sreErrorCode(w, "sample identity already recorded with other counters", "conflict", http.StatusConflict)
+		denyCode(w, "sample identity already recorded with other counters", "conflict", http.StatusConflict)
 	case errors.Is(err, slo.ErrScopeMismatch):
-		sreErrorCode(w, "registered SLO database identity changed", "scope_mismatch", http.StatusConflict)
+		denyCode(w, "registered SLO database identity changed", "scope_mismatch", http.StatusConflict)
 	case errors.Is(err, slo.ErrUnknownSLO), errors.Is(err, slo.ErrNotPush):
-		sreErrorCode(w, "SLO not found", "not_found", http.StatusNotFound)
+		denyCode(w, "SLO not found", "not_found", http.StatusNotFound)
 	case errors.Is(err, sre.ErrMetadataUnavailable):
-		sreErrorCode(w, "SLO or change feed store unavailable", "metadata_unavailable",
+		denyCode(w, "SLO or change feed store unavailable", "metadata_unavailable",
 			http.StatusServiceUnavailable)
 	default:
 		internalError(w, r, "sre signals", err)
@@ -197,13 +197,13 @@ func sliPushHandler(mgr *fleet.DatabaseManager, cfg *config.Config) http.Handler
 		name := r.PathValue("name")
 		var p slo.PushSample
 		if err := json.Unmarshal(body, &p); err != nil {
-			sreErrorCode(w, "body must be a sample object", "invalid_request",
+			denyCode(w, "body must be a sample object", "invalid_request",
 				http.StatusBadRequest)
 			return
 		}
 		engines := pushEngines(mgr, name)
 		if len(engines) == 0 {
-			sreErrorCode(w, "SLO not found", "not_found", http.StatusNotFound)
+			denyCode(w, "SLO not found", "not_found", http.StatusNotFound)
 			return
 		}
 		accepted := 0

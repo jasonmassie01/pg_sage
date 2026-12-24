@@ -72,6 +72,13 @@ func runExplain(ctx context.Context, args []string, env cliEnv) int {
 	return planExitOK
 }
 
+func explainField(v any) string {
+	if v == nil {
+		return ""
+	}
+	return fmt.Sprint(v)
+}
+
 func printWhyNot(env cliEnv, body map[string]any) {
 	w := env.stdout
 	subject := "the whole database"
@@ -80,17 +87,19 @@ func printWhyNot(env cliEnv, body map[string]any) {
 	} else if body["object"] != nil {
 		subject = fmt.Sprint(body["object"])
 	}
-	_, _ = fmt.Fprintf(w, "why not, on %v for %s:\n", body["database"], subject)
+	_, _ = fmt.Fprintf(w, "why not, on %v for %s:\n", explainField(body["database"]), subject)
 	for i, l := range listOf(body["links"]) {
 		mark := " "
 		if l["first_fail"] == true {
 			mark = "*"
 		}
-		_, _ = fmt.Fprintf(w, "%2d. %-17v %-14v%s %v\n", i+1, l["name"], l["status"], mark,
-			l["sentence"])
+		_, _ = fmt.Fprintf(w, "%2d. %-17v %-14v%s %v\n", i+1, explainField(l["name"]),
+			explainField(l["status"]), mark,
+			explainField(l["sentence"]))
 		if fix, ok := l["fix"].(map[string]any); ok {
-			_, _ = fmt.Fprintf(w, "      fix (%v): %v %v\n", fix["kind"], fix["value"],
-				fix["note"])
+			_, _ = fmt.Fprintf(w, "      fix (%v): %v %v\n", explainField(fix["kind"]),
+				explainField(fix["value"]),
+				explainField(fix["note"]))
 		} else if l["no_fix"] != nil {
 			_, _ = fmt.Fprintf(w, "      no fix: %v\n", l["no_fix"])
 		}

@@ -17,6 +17,10 @@ const (
 // The query and application name are hashed (sha256 of the UTF-8 text).
 const signalTargetSQL = `/* pg_sage sre:signal_target v1 */
 SELECT a.pid, a.backend_start, a.query_start, a.xact_start,
+ EXISTS(SELECT FROM pg_catalog.pg_roles WHERE rolname=a.usename AND rolsuper) AS superuser,
+ EXISTS(SELECT FROM pg_catalog.pg_locks WHERE pid=a.pid AND NOT granted AND locktype='relation'
+ AND mode IN ('AccessExclusiveLock','ExclusiveLock','ShareRowExclusiveLock','ShareLock'))
+ AS strong_wait,
        a.datname, a.usename, a.state, a.backend_type,
        COALESCE(a.wait_event_type = 'Lock', false) AS waiting,
        a.query_id,

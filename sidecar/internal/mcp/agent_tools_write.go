@@ -121,12 +121,3 @@ func httpsURL(raw string) bool {
 	return err == nil && parsed.Scheme == "https" && parsed.Host != "" &&
 		parsed.User == nil
 }
-
-// packetResult renders a source-fix packet for the model (content) and
-// keeps the typed packet for clients (structuredContent).
-func packetResult(packet agenttools.Packet) map[string]any {
-	return map[string]any{
-		"content":           []map[string]any{{"type": "text", "text": RenderPacket(packet)}},
-		"structuredContent": packet,
-	}
-}

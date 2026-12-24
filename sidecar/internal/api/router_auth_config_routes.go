@@ -18,7 +18,7 @@ func registerAuthRoutes(
 	oauthProvider *auth.OAuthProvider,
 	cfg *config.Config,
 ) {
-	route(mux, "POST /api/v1/auth/login", gatePublic, http.HandlerFunc(loginHandler(pool)))
+	route(mux, "POST /api/v1/auth/login", gatePublic, whenReachable(pool, cfg.Alerting.Timezone, loginHandler(pool)))
 	route(mux, "POST /api/v1/auth/logout", gateViewerWrite, http.HandlerFunc(logoutHandler(pool)))
 	route(mux, "GET /api/v1/auth/me", gateViewer, http.HandlerFunc(meHandler()))
 	route(mux, "DELETE /api/v1/auth/sessions", gateViewerWrite,
@@ -28,11 +28,11 @@ func registerAuthRoutes(
 
 	// OAuth routes (always registered; return disabled if not configured).
 	route(mux, "GET /api/v1/auth/oauth/config", gatePublic,
-		http.HandlerFunc(oauthConfigHandler(oauthProvider, cfg.OAuth.Provider)))
+		http.HandlerFunc(oauthConfigHandler(oauthProvider, cfg.OAuth.Provider, cfg.OAuth.BreakGlass)))
 	route(mux, "GET /api/v1/auth/oauth/authorize", gatePublic,
-		http.HandlerFunc(oauthAuthorizeRouter(oauthProvider, pool)))
+		whenReachable(pool, cfg.Alerting.Timezone, oauthAuthorizeRouter(oauthProvider, pool)))
 	route(mux, "GET /api/v1/auth/oauth/callback", gatePublic,
-		http.HandlerFunc(oauthCallbackHandler(oauthProvider, pool, oauthSnapshot(cfg))))
+		whenReachable(pool, cfg.Alerting.Timezone, oauthCallbackHandler(oauthProvider, pool, oauthSnapshot(cfg))))
 	registerAccountLinkRoutes(mux, pool, oauthProvider, cfg.OAuth.Provider)
 }
 
@@ -40,6 +40,9 @@ func registerAuthRoutes(
 // restart-only, and the handlers must not read the hot-reloaded *cfg.
 func oauthSnapshot(cfg *config.Config) *config.OAuthConfig {
 	snap := cfg.OAuth
+	snap.AllowedEmails = append([]string(nil), cfg.OAuth.AllowedEmails...)
+	snap.AllowedDomains = append([]string(nil), cfg.OAuth.AllowedDomains...)
+	snap.AllowedOrgs = append([]string(nil), cfg.OAuth.AllowedOrgs...)
 	snap.RoleMapping = append([]config.OAuthRoleMapping(nil), cfg.OAuth.RoleMapping...)
 	snap.DatabaseGrantMapping = append([]config.OAuthDatabaseGrant(nil),
 		cfg.OAuth.DatabaseGrantMapping...)
@@ -47,10 +50,10 @@ func oauthSnapshot(cfg *config.Config) *config.OAuthConfig {
 }
 
 func registerUserRoutes(
-	mux *http.ServeMux, pool *pgxpool.Pool,
+	mux *http.ServeMux, pool *pgxpool.Pool, review ...bool,
 ) {
 	listH := http.HandlerFunc(
-		listUsersHandler(pool))
+		listUsersHandler(pool, review...))
 	route(mux, "GET /api/v1/users", gateAdmin, listH)
 
 	createH := http.HandlerFunc(
@@ -86,6 +89,11 @@ func registerConfigRoutesRuntime(
 	// it too (config-09).
 	route(mux, "POST /api/v1/config/validate-window", gateAdmin,
 		validateWindowHandler(time.Now))
+	var plain *store.ConfigStore
+	if !disableWrites && pool != nil {
+		plain = store.NewConfigStore(pool)
+	}
+	registerPlainAndAIRoutes(mux, fm, plain, controller, base)
 	if disableWrites {
 		registerReadOnlyConfigRoutes(mux, fm, controller)
 		return
@@ -164,9 +172,20 @@ func registerReadOnlyConfigRoutes(
 
 func configPersistenceUnavailableHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
-		jsonError(w,
+		deny(w,
 			"persistent config API is unavailable in YAML fleet mode; edit the YAML file",
 			http.StatusServiceUnavailable,
 		)
 	}
+}
+
+func registerPlainAndAIRoutes(mux *http.ServeMux, fm *fleet.DatabaseManager,
+	plain *store.ConfigStore, controller *config.ConfigController, base configBaseSource) {
+	registerAIRoutes(mux, plain, controller)
+	routeAggregate(mux, "GET /api/v1/settings/plain", gateViewer, fm,
+		func(view *fleet.DatabaseManager) http.Handler {
+			return plainSettingsHandler(plain, view, controller, base)
+		})
+	route(mux, "PUT /api/v1/settings/plain/{key}", gateAdmin,
+		plainSettingsUpdateHandler(plain, fm, controller, base))
 }

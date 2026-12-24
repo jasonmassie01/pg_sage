@@ -62,32 +62,26 @@ func TestBuildWorkMemPromotionFinding_ShapeAndFields(t *testing.T) {
 	if got := f.Detail["suggested_work_mem"]; got != "256MB" {
 		t.Errorf("Detail.suggested_work_mem = %v, want 256MB", got)
 	}
-	wantSQL := `ALTER ROLE "app_worker" SET work_mem = '256MB'`
-	if f.RecommendedSQL != wantSQL {
-		t.Errorf("RecommendedSQL = %q, want %q",
-			f.RecommendedSQL, wantSQL)
+	if f.RecommendedSQL != "" || f.RollbackSQL != "" ||
+		strings.Contains(f.Recommendation, "ALTER ROLE") {
+		t.Fatalf("role change must be guidance only: %+v", f)
 	}
-	wantRollback := `ALTER ROLE "app_worker" RESET work_mem`
-	if f.RollbackSQL != wantRollback {
-		t.Errorf("RollbackSQL = %q, want %q",
-			f.RollbackSQL, wantRollback)
-	}
-	if !strings.Contains(f.Recommendation, "ALTER ROLE") ||
-		!strings.Contains(f.Recommendation, "256MB") {
-		t.Errorf("Recommendation missing key tokens: %q",
-			f.Recommendation)
+	for _, word := range []string{"256MB", "concurrent", "previous"} {
+		if !strings.Contains(f.Recommendation, word) {
+			t.Errorf("missing %q in %q", word, f.Recommendation)
+		}
 	}
 }
 
 // TestBuildWorkMemPromotionFinding_MaxOfMixedSizes covers CHECK-W04:
 // five hints for same role with sizes (128, 256, 256, 256, 512),
 // the builder receives maxMB=512 and must emit that value in both
-// the recommended SQL and the detail payload.
+// the guidance and the detail payload.
 func TestBuildWorkMemPromotionFinding_MaxOfMixedSizes(t *testing.T) {
 	f := buildWorkMemPromotionFinding("app", 5, 512, 5)
-	if !strings.Contains(f.RecommendedSQL, "'512MB'") {
-		t.Errorf("RecommendedSQL = %q, want containing '512MB'",
-			f.RecommendedSQL)
+	if !strings.Contains(f.Recommendation, "512MB") {
+		t.Errorf("Recommendation = %q, want containing '512MB'",
+			f.Recommendation)
 	}
 	if got := f.Detail["max_mb"]; got != 512 {
 		t.Errorf("Detail.max_mb = %v, want 512", got)
@@ -96,12 +90,12 @@ func TestBuildWorkMemPromotionFinding_MaxOfMixedSizes(t *testing.T) {
 
 // TestBuildWorkMemPromotionFinding_ReservedWordRoleQuoted —
 // CHECK-W09 surface: a role literally named `user` must be wrapped
-// in double quotes in the emitted SQL so PostgreSQL parses it.
+// in double quotes in the advice for clarity.
 func TestBuildWorkMemPromotionFinding_ReservedWordRoleQuoted(t *testing.T) {
 	f := buildWorkMemPromotionFinding("user", 5, 128, 5)
-	if !strings.Contains(f.RecommendedSQL, `"user"`) {
-		t.Errorf("RecommendedSQL = %q, want to quote reserved word",
-			f.RecommendedSQL)
+	if !strings.Contains(f.Recommendation, `"user"`) {
+		t.Errorf("Recommendation = %q, want to quote reserved word",
+			f.Recommendation)
 	}
 }
 
@@ -110,9 +104,9 @@ func TestBuildWorkMemPromotionFinding_ReservedWordRoleQuoted(t *testing.T) {
 // quotes so `ALTER ROLE "Mixed Case" ...` parses correctly.
 func TestBuildWorkMemPromotionFinding_MixedCaseRoleQuoted(t *testing.T) {
 	f := buildWorkMemPromotionFinding("Mixed Case", 5, 256, 5)
-	if !strings.Contains(f.RecommendedSQL, `"Mixed Case"`) {
-		t.Errorf("RecommendedSQL = %q, want to quote spaced name",
-			f.RecommendedSQL)
+	if !strings.Contains(f.Recommendation, `"Mixed Case"`) {
+		t.Errorf("Recommendation = %q, want to quote spaced name",
+			f.Recommendation)
 	}
 }
 

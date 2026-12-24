@@ -23,11 +23,7 @@ func (e *Executor) RollbackIndexReplace(ctx context.Context, actionID int64,
 	if preview := e.explainReplaceUndo(ctx, rec); preview.Decision != PolicyDecisionExecute {
 		return operatorRollbackRefusal(preview)
 	}
-	if !e.claimRollback(ctx, actionID) {
-		return fmt.Errorf("action already rolled back or rollback in progress")
-	}
-	if err := e.moveReplace(ctx, &rec, replaceRollbackRecreating, "", replaceCompleted,
-		replaceDropFailed, replaceOldRestored); err != nil {
+	if err := e.startReplaceUndo(ctx, &rec, false, reason); err != nil {
 		return fmt.Errorf("replacement of action %d cannot be rolled back from %s: %w",
 			actionID, rec.State, err)
 	}
@@ -47,11 +43,11 @@ func (e *Executor) applyUndo(ctx context.Context, rec *indexReplaceRecord, keepN
 		TargetLease: operatorLease(rec.pairSQL(), rec.ApprovedBy),
 		WaitForSlot: true,
 		Execute: func(ctx context.Context, decision ActionPolicyDecision) (int64, error) {
-			return rec.ActionLogID, e.undoSteps(ctx, rec, keepNew, decision)
+			return rec.ActionLogID, e.undoReplaceRecorded(ctx, rec, keepNew, decision, reason)
 		},
 	})
 	var withheld *WithheldError
-	if errors.As(err, &withheld) {
+	if needsReconciliation(err) || errors.As(err, &withheld) {
 		return err // retried by the next resume; nothing ran
 	}
 	if err != nil {
@@ -105,16 +101,17 @@ func (e *Executor) undoSteps(ctx context.Context, rec *indexReplaceRecord, keepN
 		return err
 	}
 	if !c.OldValid {
-		if _, err := e.dropBoundRemnant(ctx, rec.Plan.OldIndex, rec.OldOID,
-			rec.Plan.Table); err != nil {
-			return fmt.Errorf("drop the invalid remnant of %s: %w", rec.Plan.OldIndex, err)
-		}
-		sql := rec.Plan.RecreateSQL
-		if err := e.execConcurrentDDL(ctx, sql, nil, e.lockOption(sql, decision)); err != nil {
-			return fmt.Errorf("re-create %s: %w", rec.Plan.OldIndex, err)
+		if err := e.recreateOld(ctx, rec, decision); err != nil {
+			return err
 		}
 	}
+	if err := e.requireOriginalDefinition(ctx, rec); err != nil {
+		return err
+	}
 	if keepNew {
+		if rec.ActionLogID > 0 {
+			return nil // recorded with the recovery attempt
+		}
 		return e.moveReplace(ctx, rec, replaceOldRestored, "", replaceOldRestoring)
 	}
 	if err := e.moveReplace(ctx, rec, replaceRollbackDropping, "", replaceRollbackRecreating,
@@ -124,7 +121,33 @@ func (e *Executor) undoSteps(ctx context.Context, rec *indexReplaceRecord, keepN
 	if err := e.dropNewIndex(ctx, *rec); err != nil {
 		return err
 	}
+	if rec.ActionLogID > 0 {
+		return nil // keep the last step resumable until recordRecovery commits
+	}
 	return e.moveReplace(ctx, rec, replaceRolledBack, "", replaceRollbackDropping)
+}
+
+// recreateOld drops the INVALID remnant under the old name when it is
+// provably this undo's own (its recorded OID), then re-creates the old
+// index, recording the build's OID so a resume after a crash can drop it.
+// While a build may still run on the remnant, the undo waits for a resume.
+func (e *Executor) recreateOld(ctx context.Context, rec *indexReplaceRecord,
+	decision ActionPolicyDecision) error {
+	cleanup, err := e.dropBoundRemnant(ctx, rec.Plan.OldIndex, rec.OldOID, rec.Plan.Table)
+	if err != nil {
+		return fmt.Errorf("drop the invalid remnant of %s: %w", rec.Plan.OldIndex, err)
+	}
+	if cleanup.Outcome == remnantInProgress {
+		return fmt.Errorf("%w: a build of %s may still be running; the undo resumes after it",
+			ErrIndeterminate, rec.Plan.OldIndex)
+	}
+	sql := rec.Plan.RecreateSQL
+	run := e.remnantRunFor(sql, e.lockOption(sql, decision))
+	run.onCapture = func(oid int64) { e.recordUndoBuildOID(ctx, rec.ID, oid) }
+	if _, err := run.exec(ctx, sql); err != nil {
+		return fmt.Errorf("re-create %s: %w", rec.Plan.OldIndex, err)
+	}
+	return nil
 }
 
 // dropNewIndex drops the new index when it is the one this replacement
@@ -134,7 +157,7 @@ func (e *Executor) dropNewIndex(ctx context.Context, rec indexReplaceRecord) err
 	if err != nil || oid == 0 {
 		return err
 	}
-	if rec.NewOID > 0 && oid != rec.NewOID {
+	if rec.NewOID <= 0 || oid != rec.NewOID {
 		return fmt.Errorf("%w: %s is OID %d, built as %d; it is kept",
 			ErrReplaceIdentityChanged, rec.Plan.NewIndex, oid, rec.NewOID)
 	}
@@ -144,11 +167,12 @@ func (e *Executor) dropNewIndex(ctx context.Context, rec indexReplaceRecord) err
 }
 
 func (e *Executor) failUndo(ctx context.Context, rec *indexReplaceRecord, cause error) error {
-	err := e.moveReplace(ctx, rec, replaceRollbackFailed, cause.Error(),
-		replaceRollbackRecreating, replaceRollbackDropping, replaceOldRestoring)
-	if rec.ActionLogID > 0 {
-		_ = recordActionOutcome(ctx, e.pool, e.logFn, rec.ActionLogID, "rollback_failed",
-			"index replace rollback failed: "+cause.Error())
+	var err error
+	if rec.ActionLogID <= 0 {
+		err = e.moveReplace(ctx, rec, replaceRollbackFailed, cause.Error(),
+			replaceRollbackRecreating, replaceRollbackDropping, replaceOldRestoring)
+	} else if rec.State != replaceRollbackFailed {
+		err = e.failUnstartedUndo(ctx, rec, cause)
 	}
 	return errors.Join(fmt.Errorf("undo the replacement: %w", cause), err)
 }
@@ -158,19 +182,16 @@ func (e *Executor) failUndo(ctx context.Context, rec *indexReplaceRecord, cause 
 func (e *Executor) finishUndo(ctx context.Context, rec *indexReplaceRecord, keepNew bool,
 	reason string) error {
 	rec.Phase = replacePhaseDone
-	err := e.setReplaceFields(ctx, *rec)
 	if rec.ActionLogID <= 0 {
-		return err
+		return e.setReplaceFields(ctx, *rec)
 	}
 	if keepNew {
+		rec.State = replaceOldRestored
 		e.notifyPostDDL(ctx, rec.Plan.RecreateSQL)
-		return err
+		return nil
 	}
-	_ = recordActionOutcome(ctx, e.pool, e.logFn, rec.ActionLogID, "rolled_back", reason)
-	if _, ferr := finalizeActionVerification(ctx, e.pool, rec.ActionLogID, "revert",
-		reason); ferr != nil {
-		err = errors.Join(err, ferr)
-	}
+	rec.State = replaceRolledBack
+	_, err := finalizeActionVerification(ctx, e.pool, rec.ActionLogID, "revert", reason)
 	if _, zerr := value.NewPostgresRepository(e.pool).ZeroCreditOnRevert(ctx,
 		rec.ActionLogID, "rolled_back"); zerr != nil {
 		e.logFn("executor", "zero credit of rolled back action %d: %v", rec.ActionLogID, zerr)

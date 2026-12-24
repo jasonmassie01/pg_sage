@@ -74,7 +74,8 @@ func TestDatabaseRead_CloudTelemetryScopedToVisibleDatabases(t *testing.T) {
 	}
 	hidden := readGet(h, "/api/v1/cloud-telemetry?database=rvt-search", dbViewer(7))
 	unknown := readGet(h, "/api/v1/cloud-telemetry?database=rvt-nosuch", dbViewer(7))
-	if hidden.Code != http.StatusNotFound || hidden.Body.String() != unknown.Body.String() {
+	if hidden.Code != http.StatusNotFound || unknown.Code != hidden.Code ||
+		readProblem(t, hidden.Body.String()) != readProblem(t, unknown.Body.String()) {
 		t.Fatalf("hidden %d %s vs unknown %d %s, want identical 404s", hidden.Code,
 			hidden.Body, unknown.Code, unknown.Body)
 	}

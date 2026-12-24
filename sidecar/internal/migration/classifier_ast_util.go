@@ -7,6 +7,8 @@ import (
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 	"google.golang.org/protobuf/reflect/protoreflect"
+
+	"github.com/pg-sage/sidecar/internal/sqlident"
 )
 
 // lockRank orders lock levels; an unknown level ranks lowest.
@@ -205,12 +207,12 @@ func notNullConstraintText(stmt string, major int) ([]DDLClassification, bool) {
 		return nil, false
 	}
 	am := astMapper{stmt: stmt, major: major}
-	found, ok := am.notNullConstraint(m[4] != "", []string{unquoteIdent(m[3])})
+	found, ok := am.notNullConstraint(m[4] != "", []string{sqlident.Unquote(m[3])})
 	for i := range found {
 		if m[1] != "" {
-			found[i].SchemaName = unquoteIdent(m[1])
+			found[i].SchemaName = sqlident.Unquote(m[1])
 		}
-		found[i].TableName = unquoteIdent(m[2])
+		found[i].TableName = sqlident.Unquote(m[2])
 	}
 	return found, ok
 }

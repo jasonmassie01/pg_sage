@@ -11,7 +11,8 @@ afterEach(() => vi.unstubAllGlobals())
 
 const CHANNELS = '/api/v1/notifications/channels'
 
-function addSlack() {
+async function addSlack() {
+  await screen.findByTestId('add-channel-name')
   fireEvent.change(screen.getByTestId('add-channel-name'), { target: { value: 'ops' } })
   fireEvent.change(screen.getByTestId('add-channel-webhook-url'),
     { target: { value: 'https://hooks.slack.com/services/T/B/X' } })
@@ -19,7 +20,7 @@ function addSlack() {
 }
 
 function renderStep(routes, props = {}) {
-  const fetchFn = stubFetch(routes)
+  const fetchFn = stubFetch({ [CHANNELS]: { json: { channels: [] } }, ...routes })
   const handlers = { onDone: vi.fn(), onSkip: vi.fn() }
   render(<ChannelStep database="app" configured={false} {...handlers} {...props} />)
   return { fetchFn, ...handlers }
@@ -31,14 +32,43 @@ describe('ChannelStep', () => {
       [`POST ${CHANNELS}`]: { status: 201, json: { id: 5 } },
       [`POST ${CHANNELS}/5/test`]: { json: { ok: true } },
     })
-    addSlack()
+    await addSlack()
     const send = await screen.findByTestId('setup-channel-test')
     fireEvent.click(send)
     await waitFor(() => expect(screen.getByTestId('setup-channel-result'))
       .toHaveTextContent('Test notification sent to ops'))
-    expect(fetchFn.mock.calls.map(([u, i]) => `${i?.method} ${u}`)).toEqual([
-      `POST ${CHANNELS}`, `POST ${CHANNELS}/5/test`])
+    expect(fetchFn.mock.calls.map(([u, i]) => `${i?.method || 'GET'} ${u}`)).toEqual([
+      `GET ${CHANNELS}`, `POST ${CHANNELS}`, `POST ${CHANNELS}/5/test`])
     expect(onDone).toHaveBeenCalledWith('channel')
+  })
+
+  it.each([null, 7, {}, ['']])('blocks malformed scope %j and retries the read', async value => {
+    const { fetchFn, onDone } = renderStep({
+      [CHANNELS]: [
+        { json: { channels: [], available_databases: value } },
+        { json: { channels: [], available_databases: ['app'] } },
+      ],
+    })
+    expect(screen.queryByTestId('add-channel-submit')).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: /retry/i }))
+    expect(await screen.findByLabelText('app')).not.toBeChecked()
+    expect(fetchFn.mock.calls.every(([, opts]) => !opts?.method)).toBe(true)
+    expect(onDone).not.toHaveBeenCalled()
+  })
+
+  it('finishes with one scoped and tested write when delivery is confirmed', async () => {
+    const { fetchFn, onDone } = renderStep({
+      [CHANNELS]: { json: { channels: [], available_databases: ['app', 'other'] } },
+      [`POST ${CHANNELS}`]: { status: 201, json: { id: 9, test_sent: true } },
+    })
+    fireEvent.click(await screen.findByLabelText('app'))
+    await addSlack()
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith('channel'))
+    const writes = fetchFn.mock.calls.filter(([, opts]) => opts?.method === 'POST')
+    expect(writes).toHaveLength(1)
+    expect(JSON.parse(writes[0][1].body)).toMatchObject({
+      databases: ['app'], test_before_save: true,
+    })
   })
 
   it('a failed test shows the HTTP status and does not finish', async () => {
@@ -46,7 +76,7 @@ describe('ChannelStep', () => {
       [`POST ${CHANNELS}`]: { status: 201, json: { id: 5 } },
       [`POST ${CHANNELS}/5/test`]: { status: 502, json: { error: 'webhook returned 500' } },
     })
-    addSlack()
+    await addSlack()
     fireEvent.click(await screen.findByTestId('setup-channel-test'))
     await waitFor(() => expect(screen.getByTestId('setup-channel-result'))
       .toHaveTextContent('Test failed (HTTP 502): webhook returned 500'))
@@ -59,7 +89,7 @@ describe('ChannelStep', () => {
       [`POST ${CHANNELS}`]: { status: 201, json: { id: 5 } },
       [`POST ${CHANNELS}/5/test`]: () => Promise.reject(new TypeError('Failed to fetch')),
     })
-    addSlack()
+    await addSlack()
     fireEvent.click(await screen.findByTestId('setup-channel-test'))
     await waitFor(() => expect(screen.getByTestId('setup-channel-result'))
       .toHaveTextContent(/could not reach pg_sage/i))

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -75,6 +74,10 @@ func TestFleetReloadConcurrentRetriesConverge(t *testing.T) {
 	assertFleetMatchesActive(t, env)
 }
 
+// controlSessions is the control pool's size: max_connections bounds only a
+// database's read pool (CHG-01).
+const controlSessions = 2
+
 // assertFleetMatchesActive checks there is exactly one live runtime per
 // active database, configured as the active config says, and no orphaned
 // pool still holds connections beyond it.
@@ -92,7 +95,7 @@ func assertFleetMatchesActive(t *testing.T, env *fleetReloadEnv) {
 			inst.Pool.Config().MaxConns != int32(db.MaxConnections) {
 			t.Fatalf("db %q runtime does not match the active config", db.Name)
 		}
-		limit := db.MaxConnections
+		limit := db.MaxConnections + controlSessions
 		eventually(t, 10*time.Second, "orphaned pools of "+db.Name+" to close", func() bool {
 			return pgSageConnections(t, env.admin, db.Database) <= limit
 		})
@@ -157,8 +160,8 @@ func TestFleetReloadThroughWatchedYAMLFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load initial YAML: %v", err)
 	}
-	if _, err := configController.Apply(context.Background(),
-		configController.Desired().Generation, initial); err != nil {
+	// Commit the initial generation to the same login database the watcher uses.
+	if err := applyWatchedConfig(initial); err != nil {
 		t.Fatalf("align controller with YAML: %v", err)
 	}
 	watcher := config.NewAcknowledgedWatcherWithLoader(path, initial, loader, applyWatchedConfig)

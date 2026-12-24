@@ -7,7 +7,7 @@ for feature-specific permissions, limitations and test evidence. This page
 covers packaging, installation, updates and recovery; it does not convert the
 application to AppKit or require a custom runtime container.
 
-This guide covers pg_sage **2.6.2**. The App runs in Observation mode with
+This guide covers pg_sage **2.7.0**. The App runs in Observation mode with
 metadata-only telemetry. Acceptance is scoped to each deployment; it does not
 certify every Lakebase extension, cloud, privilege or long-duration scenario.
 Dated acceptance reports are in the
@@ -71,9 +71,9 @@ In explicit Databricks Apps mode, the pre-authentication request limiter uses
 a validated platform email and workspace as its bucket identity. This prevents
 employees sharing a proxy address from using one shared allowance. Invalid or
 disallowed identities retain an IP bucket; native/session deployments retain
-their existing IP limiter. The default remains 60 requests per minute, and
-`SAGE_RATE_LIMIT` remains the explicit override. Rapid navigation across many
-data-heavy pages can still return HTTP 429; this is separate from account
+their existing IP limiter. The default is 600 requests per minute, enough for
+about 40 dashboard page loads, and `SAGE_RATE_LIMIT` remains the explicit
+override. A client over the limit gets HTTP 429; this is separate from account
 permission errors and database unavailability.
 
 Event streams close cleanly after 45 seconds and use EventSource's existing

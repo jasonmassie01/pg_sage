@@ -68,7 +68,7 @@ type table struct {
 	fact                workpack.AutovacuumFact
 	schema, name        string
 	live                float64
-	dead                []float64 // the days with a value, oldest first
+	dead                []float64 // latest consecutive daily estimates, oldest first
 	scale, thresh, anal float64   // effective: the table's own or the server's
 }
 
@@ -105,15 +105,29 @@ func readTable(f workpack.AutovacuumFact, g globals) (table, string) {
 	if t.live < MinLiveRows {
 		return t, ""
 	}
-	for _, d := range f.DeadTuples {
-		if d != nil {
-			t.dead = append(t.dead, float64(*d))
+	var why string
+	t.dead, why = recentDailyEstimates(f.DeadTuples)
+	return t, why
+}
+
+// Each slot represents a UTC date. Joining across an unobserved day
+// would treat a multi-day change as one day's growth.
+func recentDailyEstimates(days []*int64) ([]float64, string) {
+	var values []float64
+	for _, d := range days {
+		if d == nil {
+			values = values[:0]
+			continue
 		}
+		if *d < 0 {
+			return nil, "negative dead tuple estimate"
+		}
+		values = append(values, float64(*d))
 	}
-	if len(t.dead) < 2 {
-		return t, "no vacuum history: fewer than two days of dead tuples"
+	if len(values) < 2 {
+		return nil, "no vacuum history: need two consecutive recent days of dead tuples"
 	}
-	return t, "ok"
+	return values, "ok"
 }
 
 // count is a section value as a number of rows ("unknown" is not).

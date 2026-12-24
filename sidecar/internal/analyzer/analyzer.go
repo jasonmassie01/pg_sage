@@ -67,6 +67,11 @@ type SupplementalDetector interface {
 // Analyzer runs the rules engine on a recurring interval, producing
 // findings and persisting them to the sage.findings table.
 type Analyzer struct {
+	monitoring   config.CycleSettings
+	roleMemory   func() int64
+	roleAction   *pgxpool.Pool
+	checkAgain   chan chan error
+	reviewReady  chan struct{}
 	pool         *pgxpool.Pool
 	cfg          *config.Config
 	collector    *collector.Collector
@@ -79,12 +84,17 @@ type Analyzer struct {
 	lockObs      *LockChainObserver // nil records no lock-chain observation
 	detectors    []SupplementalDetector
 	planNarrator PlanNarrator
+	// attestors cover categories for review receipts (attestMu).
+	attestMu  sync.Mutex
+	attestors []CoverageAttestor
 	// flipDB reads the plan-flip rule's evidence; nil reads the pool.
-	flipDB       planFlipDB
-	logFn        func(string, string, ...any)
-	dispatcher   EventDispatcher
-	databaseName string
-	mu           sync.RWMutex
+	flipDB        planFlipDB
+	logFn         func(string, string, ...any)
+	dispatcher    EventDispatcher
+	databaseName  string
+	mu            sync.RWMutex
+	lastSuccess   time.Time
+	cycleInterval time.Duration
 	// cycleMu is held by every cycle and every out-of-cycle run.
 	cycleMu  cycleLock
 	findings []Finding
@@ -183,13 +193,15 @@ func New(
 	logFn func(string, string, ...any),
 ) *Analyzer {
 	return &Analyzer{
-		pool:       pool,
-		cfg:        cfg,
-		collector:  coll,
-		tuning:     tp,
-		advisor:    adv,
-		forecaster: fc,
-		tuner:      qt,
+		checkAgain:  make(chan chan error),
+		reviewReady: make(chan struct{}, 1),
+		pool:        pool,
+		cfg:         cfg,
+		collector:   coll,
+		tuning:      tp,
+		advisor:     adv,
+		forecaster:  fc,
+		tuner:       qt,
 		extras: &RuleExtras{
 			FirstSeen:         make(map[string]time.Time),
 			RecentlyCreated:   make(map[string]time.Time),
@@ -239,27 +251,37 @@ func (a *Analyzer) WithDatabaseName(name string) {
 	a.databaseName = name
 }
 
+func (a *Analyzer) WithMonitoring(source func() *config.Config) { a.monitoring.Bind(source) }
+func (a *Analyzer) currentConfig() *config.Config               { return a.monitoring.Current(a.cfg) }
+
 // Run starts the analyzer loop and blocks until ctx is cancelled.
 func (a *Analyzer) Run(ctx context.Context) {
-	ticker := time.NewTicker(a.cfg.Analyzer.Interval())
+	interval := a.interval()
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	a.logFn("INFO", "analyzer started, interval=%s", a.cfg.Analyzer.Interval())
+	a.logFn("INFO", "analyzer started, interval=%s", a.interval())
 
 	// Run as soon as the collector's first snapshot exists (it collects at
 	// startup), not one interval later.
 	a.waitFirstSnapshot(ctx)
-	if ctx.Err() == nil {
-		a.trackedCycle(ctx)
+	if ctx.Err() == nil && a.trackedCycle(ctx) == nil {
+		a.signalReview()
 	}
 
 	for {
+		if current := a.interval(); current > 0 && current != interval {
+			ticker.Reset(current)
+			interval = current
+		}
 		select {
 		case <-ctx.Done():
 			a.logFn("INFO", "analyzer stopped")
 			return
+		case request := <-a.checkAgain:
+			request <- a.recheck(ctx)
 		case <-ticker.C:
-			a.trackedCycle(ctx)
+			_ = a.trackedCycle(ctx) // the loop tracker records the outcome
 		}
 	}
 }
@@ -274,7 +296,7 @@ func (a *Analyzer) waitFirstSnapshot(ctx context.Context) {
 	if a.collector == nil {
 		return
 	}
-	deadline := time.Now().Add(a.cfg.Analyzer.Interval())
+	deadline := time.Now().Add(a.interval())
 	poll := time.NewTicker(firstSnapshotPoll)
 	defer poll.Stop()
 	for a.collector.LatestSnapshot() == nil && time.Now().Before(deadline) {

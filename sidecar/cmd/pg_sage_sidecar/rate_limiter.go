@@ -41,23 +41,33 @@ func (rl *RateLimiter) Stop() {
 	rl.stopOnce.Do(func() { close(rl.stop) })
 }
 
-func (rl *RateLimiter) Allow(ip string) bool {
+func (rl *RateLimiter) Allow(key string) bool {
+	return rl.admit(key) == 0
+}
+
+// admit records a request and returns zero, or returns a retry delay in whole
+// seconds. Read the oldest admitted time under the same lock as the decision
+// so competing requests cannot move it between the check and the estimate.
+func (rl *RateLimiter) admit(key string) int {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	now := time.Now()
 	cutoff := now.Add(-rl.interval)
-	ts := rl.windows[ip]
+	ts := rl.windows[key]
 	start := 0
 	for start < len(ts) && ts[start].Before(cutoff) {
 		start++
 	}
 	ts = ts[start:]
 	if len(ts) >= rl.limit {
-		rl.windows[ip] = ts
-		return false
+		rl.windows[key] = ts
+		// At the exact cutoff the oldest request still counts. Also
+		// bound a clock anomaly before rounding up to the next second.
+		wait := min(time.Minute, ts[0].Add(rl.interval).Sub(now))
+		return max(1, int((wait+time.Second-1)/time.Second))
 	}
-	rl.windows[ip] = append(ts, now)
-	return true
+	rl.windows[key] = append(ts, now)
+	return 0
 }
 
 func (rl *RateLimiter) cleanup() {
@@ -126,8 +136,8 @@ func rateLimitMiddlewareWithKey(rl *RateLimiter, key func(*http.Request) string,
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !rl.Allow(key(r)) {
-			http.Error(w, `{"error":"rate limit exceeded"}`, http.StatusTooManyRequests)
+		if delay := rl.admit(key(r)); delay > 0 {
+			api.WriteRateLimitProblem(w, r, delay)
 			return
 		}
 		next.ServeHTTP(w, r)

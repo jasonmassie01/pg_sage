@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -34,38 +33,12 @@ func scopeMCPPrincipal(ctx context.Context, a *databaseAuthz, p mcp.Principal) (
 	if a == nil || p.Kind == mcp.KindAgent || p.Role == auth.RoleAdmin {
 		return p, nil
 	}
-	if p.OwnerUserID <= 0 {
-		p.Databases = []string{}
-		return p, nil
-	}
-	grants, err := a.grants.UserDatabaseGrants(ctx, p.OwnerUserID)
-	if err != nil {
-		p.Databases, p.DatabasesUnavailable = []string{}, true
-		return p, err
-	}
-	if visible, scoped := auth.VisibleDatabases(p.Role, grants); scoped {
-		p.Databases = visibleTokenDatabases(p.Databases, visible)
-	}
-	return p, nil
-}
-
-// visibleTokenDatabases is the token's list (nil: every database) limited
-// to visible; never nil, so an empty result reads nothing.
-func visibleTokenDatabases(list []string, visible map[string]bool) []string {
-	out := []string{}
-	if list == nil {
-		for db := range visible {
-			out = append(out, db)
-		}
-		sort.Strings(out)
-		return out
-	}
-	for _, db := range list {
-		if visible[db] {
-			out = append(out, db)
-		}
-	}
-	return out
+	ctx = auth.WithTokenGrants(ctx, a.grants)
+	var err error
+	p.Databases, p.WritableDatabases, err = auth.OwnerTokenScope(ctx, p.OwnerUserID,
+		p.Role, p.Databases)
+	p.DatabasesUnavailable = err != nil
+	return p, err
 }
 
 // mintWithinOwnerGrants refuses a person's token that names a database
@@ -125,12 +98,12 @@ func ownerVisibleDatabases(ctx context.Context, a *databaseAuthz, pool *pgxpool.
 
 func writeMintDatabaseForbidden(w http.ResponseWriter, owner int, db string,
 	visible map[string]bool) {
-	names := visibleTokenDatabases(nil, visible)
+	names := auth.VisibleTokenDatabases(nil, visible)
 	what := fmt.Sprintf("database %q", db)
 	if db == "*" {
 		what = `"*" (every database)`
 	}
-	sreErrorCode(w, fmt.Sprintf("user %d is limited to databases [%s]; their token "+
+	denyCode(w, fmt.Sprintf("user %d is limited to databases [%s]; their token "+
 		"cannot name %s", owner, strings.Join(names, ", "), what),
 		"database_forbidden", http.StatusBadRequest)
 }

@@ -66,7 +66,7 @@ test('earned-07 CHECK-23: a major-version cap shows the reason and Re-approve li
     await expect(row.getByTestId('trust-effective')).toHaveText('L3')
     expect(revalidations).toEqual([{
       url: expect.stringContaining('/api/v1/sre/autonomy/revalidate?database=orders'),
-      body: { family: 'hygiene', class: 'vacuum', note: 're-approved on the Trust page' },
+      body: { family: 'hygiene', class: 'vacuum', note: 're-approved on the Autonomy page' },
     }])
   })
 

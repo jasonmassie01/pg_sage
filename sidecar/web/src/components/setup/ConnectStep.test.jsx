@@ -49,6 +49,24 @@ describe('ConnectStep: paste a URL', () => {
     expect(document.body.textContent).not.toContain('s3cret')
   })
 
+  it('keeps stars hidden, cannot reparse the mask and clears the old target on edit', async () => {
+    const { fetchFn } = renderStep()
+    const input = screen.getByTestId('setup-url')
+    const read = screen.getByTestId('setup-url-parse')
+    fireEvent.change(input, { target: { value: 'postgres://u:***part@db/app' } })
+    expect(input).toHaveAttribute('type', 'password')
+    fireEvent.click(read)
+    expect(await screen.findByTestId('db-password')).toHaveValue('***part')
+    expect(input).not.toHaveValue(expect.stringContaining('part'))
+    expect(read).toBeDisabled()
+    fireEvent.click(read)
+    expect(screen.getByTestId('db-password')).toHaveValue('***part')
+    fireEvent.change(input, { target: { value: 'postgres://other@new/app' } })
+    expect(screen.queryByTestId('db-form')).toBeNull()
+    expect(read).toBeEnabled()
+    expect(writes(fetchFn)).toHaveLength(0)
+  })
+
   it('a chosen provider preset changes the role SQL', async () => {
     renderStep()
     paste('postgres://sage_agent:pw@10.0.0.5/app')

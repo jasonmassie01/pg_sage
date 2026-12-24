@@ -60,7 +60,7 @@ export function PendingRestartPanel({ pending }) {
   )
 }
 
-export function RestartControl({ supported, restarting, onRestart }) {
+export function RestartControl({ supported, restarting, restartNow, waiting, cancel, lost }) {
   if (!supported) {
     return (
       <span data-testid="settings-restart-hint" className="max-w-xs">
@@ -69,16 +69,29 @@ export function RestartControl({ supported, restarting, onRestart }) {
       </span>
     )
   }
+  if (waiting) {
+    return <div className="space-y-2" role="status">
+      <p>pg_sage restarts when the running changes finish. New changes wait.</p>
+      <ul>{waiting.map((work, i) => <li key={i}>{work}</li>)}</ul>
+      {lost && <p role="alert">{lost} Retrying…</p>}
+      <div className="flex flex-wrap gap-3">
+        <button type="button" disabled={restarting} onClick={cancel}>Cancel restart</button>
+        <button type="button" disabled={restarting || !!lost} onClick={restartNow}>
+          Restart now
+        </button>
+      </div>
+    </div>
+  }
   return (
     <button
       data-testid="settings-restart-btn"
-      onClick={onRestart}
+      onClick={restartNow}
       disabled={restarting}
       className="text-xs px-3 py-1 rounded whitespace-nowrap inline-flex items-center gap-1"
       style={{ color: 'var(--text)', border: '1px solid var(--border)' }}
     >
       <RotateCcw size={13} />
-      {restarting ? 'Restarting…' : 'Restart now'}
+      {restarting ? 'Restarting…' : 'Restart pg_sage'}
     </button>
   )
 }

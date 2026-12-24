@@ -98,13 +98,33 @@ func (s *Server) availableIn(ctx context.Context, tool string, names []string) (
 func (s *Server) listedTools(ctx context.Context, names []string,
 	permitted func(tool string) bool) []Tool {
 	tools := make([]Tool, 0, len(s.tools))
-	for _, tool := range s.tools {
+	p, _ := PrincipalFromContext(ctx)
+	definitions := s.tools
+	if s.core != nil {
+		definitions = append([]Tool{}, s.tools...)
+		for _, tool := range coreReadTools() {
+			definitions = append(definitions, finishTool(tool))
+		}
+	}
+	for _, tool := range definitions {
+		if !hasToolset(p, tool.Name) {
+			continue
+		}
 		if permitted != nil && !permitted(tool.Name) {
 			continue
 		}
 		available, ok := s.availableIn(ctx, tool.Name, names)
 		if !ok {
 			continue
+		}
+		if p.Toolsets != nil && tool.Name == "agent_query" {
+			available = s.rowDatabases(ctx, p)
+			if len(available) == 0 {
+				continue
+			}
+		}
+		if p.Toolsets != nil {
+			tool = compactKeySchema(tool)
 		}
 		tools = append(tools, withDatabaseEnum(tool, available))
 	}

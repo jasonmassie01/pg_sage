@@ -9,6 +9,7 @@ import (
 
 	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/logwatch"
+	"github.com/pg-sage/sidecar/internal/rca"
 	"github.com/pg-sage/sidecar/internal/sre"
 	"github.com/pg-sage/sidecar/internal/sre/changefeed"
 	"github.com/pg-sage/sidecar/internal/sre/probes"
@@ -21,6 +22,7 @@ import (
 // (change_feed and slo_status evidence) and open an slo_burn
 // investigation on a page-level burn.
 type sreSignals struct {
+	goal     func(context.Context, rca.MeasuredProblem) error
 	name     string
 	settings config.SREConfig
 	feed     *changefeed.Feed
@@ -38,6 +40,7 @@ type sreSignals struct {
 }
 
 type sreSignalsDeps struct {
+	goal       func(context.Context, rca.MeasuredProblem) error
 	readPolicy *probes.ReadPolicy
 	control    *pgxpool.Pool
 	monitored  *pgxpool.Pool
@@ -59,7 +62,7 @@ type sreSignalsDeps struct {
 // provider-event sources alone when it is off) and the SLO engine
 // (sre.slo.enabled).
 func newSRESignals(d sreSignalsDeps) (*sreSignals, error) {
-	s := &sreSignals{name: d.name, settings: d.settings, logFn: d.logFn}
+	s := &sreSignals{name: d.name, settings: d.settings, logFn: d.logFn, goal: d.goal}
 	cs, err := changefeed.NewStore(d.control)
 	if err != nil {
 		return nil, err
@@ -149,7 +152,7 @@ func (s *sreSignals) newEngine(d sreSignalsDeps) (*slo.Engine, error) {
 	return slo.NewEngine(slo.EngineDeps{Database: d.name, Objectives: objs, Proxies: proxies,
 		DatabaseScopedPush: s.applicationOnly || config.DatabricksAppMode(),
 		Rules:              rules, Store: ss, Prometheus: prom, Scope: s.scope, OnPage: s.onPage,
-		Interval: cfg.EvaluationInterval(), Logf: d.logFn})
+		OnObservation: s.observeGoal, Interval: cfg.EvaluationInterval(), Logf: d.logFn})
 }
 
 // probes are the signal probes every investigation collects.

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RulesTab } from './RulesTab'
 import { EVENT_TYPES, defaultMinSeverity } from './shared'
@@ -35,8 +35,8 @@ describe('notification rule defaults', () => {
     expect(defaultMinSeverity('unknown_event')).toBe('info')
   })
 
-  it('updates the severity default when the event changes', () => {
-    render(<RulesTab />)
+  it('updates the severity default when the event changes', async () => {
+    await act(async () => { render(<RulesTab />) })
     const severity = screen.getByTestId('add-rule-severity')
     expect(severity).toHaveValue('info')
     fireEvent.change(screen.getByTestId('add-rule-event'),

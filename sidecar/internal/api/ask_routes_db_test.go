@@ -63,7 +63,7 @@ func TestAskRoute_DeadlineIsTheSettingPlusFiveSeconds(t *testing.T) {
 	}{
 		{askSecondsConfig(40), "POST", "/api/v1/databases/testdb/ask", 45 * time.Second},
 		{askSecondsConfig(300), "POST", "/api/v1/databases/prod_1/ask", 305 * time.Second},
-		{nil, "POST", "/api/v1/databases/testdb/ask", 65 * time.Second},
+		{nil, "POST", "/api/v1/databases/testdb/ask", 95 * time.Second},
 		{askSecondsConfig(40), "GET", "/api/v1/databases/testdb/ask", 30 * time.Second},
 		{askSecondsConfig(40), "POST", "/api/v1/databases/testdb/ask/conversations",
 			30 * time.Second},

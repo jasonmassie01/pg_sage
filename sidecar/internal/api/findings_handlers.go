@@ -16,7 +16,7 @@ func findingsListHandler(
 		q := r.URL.Query()
 		database := q.Get("database")
 		if err := validateDatabaseParam(database); err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if database == "" {
@@ -28,7 +28,7 @@ func findingsListHandler(
 		filters := parseFindingFilters(q)
 		page, err := parseListPage(q, filters.Sort, filters.Order)
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		filters.Limit, filters.Offset = page.Limit, page.Offset
@@ -63,7 +63,7 @@ func findingsStatsHandler(
 		q := r.URL.Query()
 		database := q.Get("database")
 		if err := validateDatabaseParam(database); err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if database == "" {
@@ -92,7 +92,7 @@ func writeFleetFindingsStats(
 	if err != nil {
 		slog.Error("query fleet findings stats failed",
 			"error", err)
-		jsonError(w, "failed to query findings stats", 500)
+		deny(w, "failed to query findings stats", 500)
 		return
 	}
 	jsonResponse(w, findingsStatsResponse("all", stats, total))
@@ -116,7 +116,7 @@ func writeDatabaseFindingsStats(
 	if err != nil {
 		slog.Error("query findings stats failed",
 			"error", err)
-		jsonError(w, "failed to query findings stats", 500)
+		deny(w, "failed to query findings stats", 500)
 		return
 	}
 	jsonResponse(w, findingsStatsResponse(displayName, stats, total))
@@ -136,7 +136,7 @@ func findingDetailHandler(
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if id == "" {
-			jsonError(w, "missing finding id", http.StatusBadRequest)
+			deny(w, "missing finding id", http.StatusBadRequest)
 			return
 		}
 		dbName, ok := readDatabaseParam(w, r)
@@ -145,12 +145,12 @@ func findingDetailHandler(
 		}
 		selected, ok := resolveSingleDatabaseRequestPool(mgr, dbName)
 		if !ok {
-			jsonError(w, "database is required",
+			deny(w, "database is required",
 				http.StatusBadRequest)
 			return
 		}
 		if selected.pool == nil {
-			jsonError(w, "finding not found", http.StatusNotFound)
+			deny(w, "finding not found", http.StatusNotFound)
 			return
 		}
 		finding, err := queryFindingByID(
@@ -160,7 +160,7 @@ func findingDetailHandler(
 			jsonResponse(w, finding)
 			return
 		}
-		jsonError(w, "finding not found", http.StatusNotFound)
+		deny(w, "finding not found", http.StatusNotFound)
 	}
 }
 
@@ -184,7 +184,7 @@ func findingStatusHandler(
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if id == "" {
-			jsonError(w, "missing finding id",
+			deny(w, "missing finding id",
 				http.StatusBadRequest)
 			return
 		}
@@ -205,7 +205,7 @@ func setNamedFindingStatus(
 	pool *pgxpool.Pool, id, from, to string,
 ) {
 	if pool == nil {
-		jsonError(w, "database not found",
+		deny(w, "database not found",
 			http.StatusNotFound)
 		return
 	}
@@ -213,7 +213,7 @@ func setNamedFindingStatus(
 		r.Context(), pool, id, from, to,
 	)
 	if err != nil {
-		jsonError(w, "finding not found",
+		deny(w, "finding not found",
 			http.StatusNotFound)
 		return
 	}
@@ -250,13 +250,13 @@ func setImplicitFindingStatus(
 		}
 	}
 	if connErrors > 0 {
-		jsonError(w,
+		deny(w,
 			"database connection error — "+
 				"some databases are unreachable",
 			http.StatusServiceUnavailable)
 		return
 	}
-	jsonError(w, "finding not found",
+	deny(w, "finding not found",
 		http.StatusNotFound)
 }
 
@@ -266,18 +266,18 @@ func allowImplicitSingleDatabaseMutation(
 ) bool {
 	instances := mgr.Instances()
 	if len(instances) != 1 {
-		jsonError(w, "database is required",
+		deny(w, "database is required",
 			http.StatusBadRequest)
 		return false
 	}
 	for _, inst := range instances {
 		if inst.Pool == nil {
-			jsonError(w, "database not found",
+			deny(w, "database not found",
 				http.StatusNotFound)
 			return false
 		}
 		return true
 	}
-	jsonError(w, "database is required", http.StatusBadRequest)
+	deny(w, "database is required", http.StatusBadRequest)
 	return false
 }

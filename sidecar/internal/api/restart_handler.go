@@ -1,35 +1,82 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"net/http"
 	"time"
+
+	"github.com/pg-sage/sidecar/internal/executor"
 )
 
-// restartFunc, when set by main via SetRestartFunc, triggers a graceful
-// process restart (the process exits with the restart code so a supervisor
-// — the launcher loop or an orchestrator restart policy — relaunches it).
-// nil means restart is not supported in this deployment.
-var restartFunc func()
+var (
+	restartFunc  func()
+	restartDrain = &executor.ProcessChanges
+)
 
-// SetRestartFunc wires the process-restart hook. Called once at startup
-// before the HTTP server begins serving.
+// SetRestartFunc is called before the HTTP server starts serving.
 func SetRestartFunc(fn func()) { restartFunc = fn }
 
-// restartHandler restarts the sidecar so that startup-only settings take
-// effect. Admin-only (gated by the router).
-func restartHandler(w http.ResponseWriter, _ *http.Request) {
+type restartRequest struct {
+	When     string `json:"when"`
+	Revision uint64 `json:"revision"`
+}
+
+func restartHandler(w http.ResponseWriter, r *http.Request) {
 	if restartFunc == nil {
-		jsonError(w, "restart not supported: no supervisor configured",
-			http.StatusNotImplemented)
+		deny(w, "This process cannot restart here. Restart pg_sage from its host.", 501)
 		return
 	}
-	jsonResponse(w, map[string]string{
-		"status": "restarting",
-		"detail": "the sidecar is restarting; reconnect in a few seconds",
+	w.Header().Set("Cache-Control", "no-store")
+	switch r.Method {
+	case http.MethodGet:
+		jsonResponse(w, restartDrain.Status())
+	case http.MethodDelete:
+		status, ok := restartDrain.Cancel()
+		if !ok {
+			deny(w, "No restart is waiting. Refresh the page.", 409)
+			return
+		}
+		jsonResponse(w, status)
+	case http.MethodPost:
+		requestRestart(w, r, restartFunc)
+	default:
+		deny(w, "Choose GET, POST or DELETE.", http.StatusMethodNotAllowed)
+	}
+}
+
+func requestRestart(w http.ResponseWriter, r *http.Request, start func()) {
+	var req restartRequest
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1024))
+	if err != nil || !decodeRestart(body, &req) {
+		deny(w, "Choose idle or now for the restart.", 400)
+		return
+	}
+	state, ok := restartDrain.Request(req.When == "now", req.Revision, func() {
+		// Leave time for the response before the server starts to drain.
+		time.AfterFunc(500*time.Millisecond, start)
 	})
-	// Respond first, then restart out-of-band so the client sees 200.
-	go func() {
-		time.Sleep(500 * time.Millisecond)
-		restartFunc()
-	}()
+	if !ok {
+		denyCode(w, "The running changes have changed or restart has begun. Refresh the list.",
+			"restart_changed", 409)
+		return
+	}
+	jsonResponse(w, state)
+}
+
+func decodeRestart(body []byte, req *restartRequest) bool {
+	body = bytes.TrimSpace(body)
+	if len(body) == 0 {
+		return true
+	} // older clients send an empty POST
+	if body[0] != '{' {
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if dec.Decode(req) != nil || dec.Decode(new(any)) != io.EOF {
+		return false
+	}
+	return req.When == "" || req.When == "idle" || req.When == "now"
 }

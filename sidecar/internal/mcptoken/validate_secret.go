@@ -56,7 +56,7 @@ func (s *Store) validate(ctx context.Context, secret string) (Grant, error) {
 	err := s.pool.QueryRow(ctx, `/* pg_sage */
 		WITH hit AS (
 			SELECT t.id, t.name, t.kind, t.scopes, t.databases, t.owner_user_id,
-				t.last_used_at, u.role, COALESCE(t.principal_id, '') AS principal_id
+				t.toolsets, t.last_used_at, u.role, COALESCE(t.principal_id, '') AS principal_id
 			FROM sage.mcp_tokens t
 			LEFT JOIN sage.users u ON u.id = t.owner_user_id AND u.disabled_at IS NULL
 			LEFT JOIN sage.guard_principals p ON p.id = t.principal_id
@@ -68,10 +68,10 @@ func (s *Store) validate(ctx context.Context, secret string) (Grant, error) {
 			WHERE t.id = hit.id AND (hit.last_used_at IS NULL
 				OR hit.last_used_at < now() - interval '1 minute')
 		)
-		SELECT id::text, name, kind, scopes, databases, owner_user_id, role, principal_id
+		SELECT id::text, name, kind, scopes, databases, owner_user_id, role, principal_id,toolsets
 		FROM hit`,
 		HashSecret(secret)).Scan(&g.TokenID, &g.Name, &kind, &g.Scopes, &g.Databases,
-		&owner, &role, &g.PrincipalID)
+		&owner, &role, &g.PrincipalID, &g.Toolsets)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Grant{}, ErrUnauthorized
 	}

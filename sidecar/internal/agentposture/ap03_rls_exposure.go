@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/pg-sage/sidecar/internal/sqlident"
@@ -103,7 +104,28 @@ func (ap03) Detect(ctx context.Context, in Input) ([]Finding, error) {
 // roles granted it directly and the inherited groups granted it; for a
 // group it also offers ending the exposed role's membership.
 func ap03Finding(env Env, r ap03Row, reach []Role) Finding {
-	return withDataAPI(env.Config.Platform, r.schema, ap03RelationFinding(env, r, reach))
+	f := ap03RelationFinding(env, r, reach)
+	f.anonymousRead = canReadAnonymously(env, reach, r.grants)
+	return withDataAPI(env.Config.Platform, r.schema, f)
+}
+
+// A Data API serving the schema alone does not prove that a stranger can
+// read a table. The anonymous role must have schema usage and SELECT.
+func canReadAnonymously(env Env, reach []Role, grants []string) bool {
+	var read []uint32
+	for _, text := range grants {
+		grant, privilege, _ := strings.Cut(text, ":")
+		id, err := strconv.ParseUint(grant, 10, 32)
+		if err == nil && privilege == "SELECT" {
+			read = append(read, uint32(id))
+		}
+	}
+	for _, role := range reach {
+		if role.Name == "anon" && env.holds(role, read) {
+			return true
+		}
+	}
+	return false
 }
 
 func ap03RelationFinding(env Env, r ap03Row, reach []Role) Finding {

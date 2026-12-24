@@ -13,6 +13,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/sre"
 	"github.com/pg-sage/sidecar/internal/sre/probes"
 	"github.com/pg-sage/sidecar/internal/testdb"
+	srebench "github.com/pg-sage/sidecar/sre-bench"
 )
 
 // Sage SRE M6 exit path for a family without an RCA signal: a commit
@@ -88,28 +89,15 @@ func TestSRETriggerSource_CombinesIncidentsAndDetector(t *testing.T) {
 	}
 }
 
-// stormSQL commits one-row inserts in a server-side loop for at most 120 s.
-// The loop stays on the server: with a client round trip per insert most
-// sessions sit idle between statements and the contention comes and goes
-// (on a 2-CPU CI runner it often never reaches the detector's threshold).
-const stormSQL = `DO $$ DECLARE
-	stop timestamptz := clock_timestamp() + interval '120 seconds';
-BEGIN
-	WHILE clock_timestamp() < stop LOOP
-		INSERT INTO %s (v) VALUES (1);
-		COMMIT;
-	END LOOP;
-END $$`
-
-// commitStorm runs n sessions committing one-row inserts as fast as the
-// server can: they queue on the WAL write lock. It returns once the
+// commitStorm runs n sessions committing single-row inserts to private heaps.
+// Writers queue on the WAL write lock. This returns once the
 // contention is sustained (the manifestation check) and a stop function.
 func commitStorm(t *testing.T, ctx context.Context, pool *pgxpool.Pool, dsn string,
 	n int) func() {
 	t.Helper()
-	table := pgx.Identifier{fmt.Sprintf("m6_storm_%d", time.Now().UnixNano())}.Sanitize()
-	if _, err := pool.Exec(ctx, "CREATE TABLE "+table+" (id bigserial, v int)"); err != nil {
-		t.Fatalf("storm table: %v", err)
+	storm, err := srebench.NewWALStorm(ctx, pool, n)
+	if err != nil {
+		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
 	var pids []int32
@@ -117,7 +105,9 @@ func commitStorm(t *testing.T, ctx context.Context, pool *pgxpool.Pool, dsn stri
 		_, _ = pool.Exec(context.Background(),
 			"SELECT pg_terminate_backend(pid) FROM unnest($1::int4[]) pid", pids)
 		wg.Wait()
-		_, _ = pool.Exec(context.Background(), "DROP TABLE IF EXISTS "+table)
+		if err := storm.Drop(context.Background(), pool); err != nil {
+			t.Errorf("drop storm heaps: %v", err)
+		}
 	}
 	for i := 0; i < n; i++ {
 		conn, err := pgx.Connect(ctx, dsn)
@@ -130,7 +120,7 @@ func commitStorm(t *testing.T, ctx context.Context, pool *pgxpool.Pool, dsn stri
 		go func() {
 			defer wg.Done()
 			defer conn.Close(context.Background())
-			_, _ = conn.Exec(context.Background(), fmt.Sprintf(stormSQL, table))
+			_, _ = conn.Exec(context.Background(), storm.Worker(i))
 		}()
 	}
 	if err := sustainedWALWriteWaits(ctx, pool, 8, 3); err != nil {

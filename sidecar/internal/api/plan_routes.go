@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/pg-sage/sidecar/internal/auth"
 	"github.com/pg-sage/sidecar/internal/changeplan"
@@ -42,7 +43,8 @@ type planHandlers struct {
 // databasePlanStore is the database's plan store checking the plan caps
 // its standing policy sets.
 func databasePlanStore(inst *fleet.DatabaseInstance) planService {
-	return changeplan.NewStore(inst.Pool).WithCaps(changeplan.CapsSource(inst.PlanCaps))
+	return changeplan.NewStore(inst.Pool).WithCaps(changeplan.CapsSource(inst.PlanCaps)).
+		WithReviewPilot(inst.ReviewPilotEnabled, inst.Name)
 }
 
 // registerPlanRoutes registers the plan routes. tokens validates the CLI's
@@ -99,6 +101,8 @@ func registerPlanRoute(mux *http.ServeMux, pattern string, gate routeGate, scope
 	h http.Handler, tokens lintTokenValidator, appMode bool, tokenScope string) {
 	if !appMode {
 		h = newPlanTokenOrSession(gate, tokens, tokenScope, h)
+	} else if tokenScope == mcptoken.ScopeApprove {
+		h = planSessionUser(h)
 	}
 	registerRoute(mux, pattern, gate, scope, h)
 }
@@ -117,7 +121,86 @@ var planStatuses = map[string]bool{"": true, "draft": true, "proposed": true,
 // planListItem is one plan of the list, with its database.
 type planListItem struct {
 	Database string `json:"database"`
+	planProjection
+}
+
+// Preserve numeric IDs for existing API consumers. When one ID is outside
+// JavaScript's safe integer range, also carry the full list as decimal text.
+type planProjection struct {
 	changeplan.Plan
+	IDText string     `json:"id_text,omitempty"`
+	Scope  planScope  `json:"scope"`
+	Steps  []planStep `json:"steps"`
+	// EvidenceExpiresAt (detail only): when a review plan's approval closes.
+	EvidenceExpiresAt *time.Time `json:"evidence_expires_at,omitempty"`
+}
+
+type planScope struct {
+	changeplan.Scope
+	IDs []string `json:"queryids_text,omitempty"`
+}
+
+type planStep struct {
+	changeplan.Step
+	ActionRisk  string   `json:"action_risk,omitempty"`
+	ActionIssue string   `json:"action_issue,omitempty"`
+	IDText      string   `json:"id_text,omitempty"`
+	ActionText  string   `json:"action_log_id_text,omitempty"`
+	IDs         []string `json:"target_queryids_text,omitempty"`
+}
+
+type projectedRule struct {
+	changeplan.StepCoverage
+	StepText string `json:"step_id_text,omitempty"`
+}
+
+func planRules(rules []changeplan.StepCoverage) []projectedRule {
+	out := make([]projectedRule, len(rules))
+	for i, r := range rules {
+		out[i] = projectedRule{r, planKeyText(r.StepID)}
+	}
+	return out
+}
+
+func planKeyText(n int64) string {
+	if n < 1<<53 {
+		return ""
+	}
+	return strconv.FormatInt(n, 10)
+}
+
+func projectPlan(p changeplan.Plan) planProjection {
+	out := planProjection{Plan: p, IDText: planKeyText(p.ID),
+		Scope: planScope{p.Scope, queryText(p.Scope.QueryIDs)}}
+	if p.Steps != nil {
+		out.Steps = make([]planStep, len(p.Steps))
+		for i, st := range p.Steps {
+			out.Steps[i] = planStep{Step: st, IDText: planKeyText(st.ID),
+				IDs: queryText(st.TargetQueryIDs)}
+			if st.Kind == changeplan.KindAction {
+				out.Steps[i].ActionRisk = string(changeplan.StepRiskTier(st))
+				out.Steps[i].ActionIssue = changeplan.ActionIssue(st)
+			}
+			if id := st.Runtime.ActionLogID; id != nil {
+				out.Steps[i].ActionText = planKeyText(*id)
+			}
+		}
+	}
+	return out
+}
+
+func queryText(ids []int64) []string {
+	const safe = 1<<53 - 1
+	for _, n := range ids {
+		if n < -safe || n > safe {
+			exact := make([]string, len(ids))
+			for i, q := range ids {
+				exact[i] = strconv.FormatInt(q, 10)
+			}
+			return exact
+		}
+	}
+	return nil
 }
 
 func (h *planHandlers) list(w http.ResponseWriter, r *http.Request) {
@@ -127,13 +210,13 @@ func (h *planHandlers) list(w http.ResponseWriter, r *http.Request) {
 	}
 	status := r.URL.Query().Get("status")
 	if !planStatuses[status] {
-		sreErrorCode(w, "unknown plan status "+strconv.Quote(status), "invalid_request",
+		denyCode(w, "unknown plan status "+strconv.Quote(status), "invalid_request",
 			http.StatusBadRequest)
 		return
 	}
 	limit := parseIntDefault(r.URL.Query().Get("limit"), 100)
 	if limit < 1 || limit > 500 {
-		sreErrorCode(w, "limit must be 1 to 500", "invalid_request", http.StatusBadRequest)
+		denyCode(w, "limit must be 1 to 500", "invalid_request", http.StatusBadRequest)
 		return
 	}
 	plans := make([]planListItem, 0)
@@ -150,7 +233,7 @@ func (h *planHandlers) list(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		for _, p := range got {
-			plans = append(plans, planListItem{Database: inst.Name, Plan: p})
+			plans = append(plans, planListItem{Database: inst.Name, planProjection: projectPlan(p)})
 		}
 	}
 	jsonResponse(w, map[string]any{"plans": plans, "total": len(plans), "errors": failures})
@@ -162,7 +245,7 @@ func (h *planHandlers) planTarget(w http.ResponseWriter, r *http.Request) (
 	*fleet.DatabaseInstance, int64, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
-		sreErrorCode(w, "invalid plan id", "invalid_request", http.StatusBadRequest)
+		denyCode(w, "invalid plan id", "invalid_request", http.StatusBadRequest)
 		return nil, 0, false
 	}
 	db, ok := readDatabaseParam(w, r)
@@ -172,14 +255,14 @@ func (h *planHandlers) planTarget(w http.ResponseWriter, r *http.Request) (
 	instances := sortedFleetInstances(h.mgr)
 	if db == "" || db == "all" {
 		if len(instances) != 1 {
-			sreErrorCode(w, "database is required", "invalid_request", http.StatusBadRequest)
+			denyCode(w, "database is required", "invalid_request", http.StatusBadRequest)
 			return nil, 0, false
 		}
 		db = instances[0].Name
 	}
 	inst := h.mgr.GetInstance(db)
 	if inst == nil || inst.Pool == nil || !tokenMayUse(r, db) {
-		sreErrorCode(w, "database not found", "not_found", http.StatusNotFound)
+		denyCode(w, "database not found", "not_found", http.StatusNotFound)
 		return nil, 0, false
 	}
 	return inst, id, true
@@ -206,9 +289,11 @@ func planDetailBody(database string, d changeplan.Detail) map[string]any {
 	if d.Plan.Edges == nil {
 		d.Plan.Edges = []changeplan.Edge{}
 	}
-	return map[string]any{"database": database, "plan": d.Plan,
+	plan := projectPlan(d.Plan)
+	plan.EvidenceExpiresAt = d.EvidenceExpiresAt
+	return map[string]any{"database": database, "plan": plan,
 		"plan_hash": d.Plan.PlanHash, "approvals": nonNilList(d.Approvals),
-		"step_approvals": nonNilList(d.StepApprovals), "coverage": nonNilList(d.Coverage)}
+		"step_approvals": nonNilList(d.StepApprovals), "coverage": planRules(d.Coverage)}
 }
 
 func nonNilList[T any](list []T) []T {

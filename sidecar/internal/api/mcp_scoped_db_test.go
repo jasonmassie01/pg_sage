@@ -62,8 +62,9 @@ func (f *mcpScopedFixture) personToken(t *testing.T, dbs ...string) (mcptoken.To
 	t.Helper()
 	owner := tokenRouteUser(t, f.pool, auth.RoleOperator)
 	tok, err := f.store.Create(context.Background(), mcptoken.CreateRequest{
-		Name: fmt.Sprintf("scoped-%d", time.Now().UnixNano()),
-		Kind: mcptoken.KindOperator, Scopes: []string{"read", "propose"},
+		Name:     fmt.Sprintf("scoped-%d", time.Now().UnixNano()),
+		Toolsets: []string{"core", "dba"},
+		Kind:     mcptoken.KindOperator, Scopes: []string{"read", "propose"},
 		Databases: dbs, ExpiresIn: time.Hour, OwnerUserID: owner.ID,
 		CreatedBy: "admin@example.com",
 	})

@@ -9,6 +9,23 @@ afterEach(() => vi.unstubAllGlobals())
 // current data visible (stale-while-revalidate) instead of flashing a
 // skeleton and collapsing expanded rows.
 describe('useAPI', () => {
+  it('aborts a custom read on database switch and rejects late or failed evidence', async () => {
+    const first = Promise.withResolvers()
+    const second = Promise.withResolvers()
+    const read = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const { result, rerender } = renderHook(url => useAPI(url, 0, read), { initialProps: '/a' })
+    const signal = read.mock.calls[0][1].signal
+    expect(signal.aborted).toBe(false)
+    rerender('/b')
+    expect(signal.aborted).toBe(true)
+    expect(read.mock.calls[1][0]).toBe('/b')
+    await act(async () => first.resolve({ database: 'a' }))
+    expect(result.current.data).toBeNull()
+    await act(async () => second.reject(new Error('Check the connection.')))
+    expect(result.current.error).toBe('Check the connection.')
+    expect(result.current.data).toBeNull()
+  })
+
   it('keeps data when only the time window changes', async () => {
     let resolveSecond
     const fetch = vi.fn()

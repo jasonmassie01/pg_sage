@@ -14,7 +14,7 @@ import (
 // ci-08: both Playwright suites run in CI. The mocked dashboard suite
 // (sidecar/web/e2e) runs on every push in the test job; the root suite
 // (e2e/) drives the real binary through a scripted full-surface fixture on
-// nightly, tag and manual runs, and a release waits for it. Both fail on a
+// every CI run, and a release waits for it. Both fail on a
 // skipped test.
 //
 // No concurrent-access or PostgreSQL surface: these tests read committed
@@ -92,6 +92,13 @@ func TestMockedPlaywrightSuiteRunsInTestJob(t *testing.T) {
 	if run < build {
 		t.Errorf("Playwright step %d runs before the frontend build %d", run, build)
 	}
+	for i, step := range steps {
+		if i != run && step.WorkingDirectory == "sidecar/web" &&
+			(strings.Contains(step.Run, "npm run test:e2e") ||
+				strings.Contains(step.Run, "playwright test")) {
+			t.Errorf("duplicate browser run in %s", step.Name)
+		}
+	}
 	st := steps[run]
 	if st.WorkingDirectory != "sidecar/web" || st.Env["CI"] == "" {
 		t.Errorf("Playwright step dir %q, CI %q; want sidecar/web and CI set",
@@ -118,20 +125,14 @@ func TestMockedPlaywrightSuiteRunsInTestJob(t *testing.T) {
 	}
 }
 
-func TestFullSurfaceSuiteRunsOnNightlyTagAndManualRuns(t *testing.T) {
+func TestFullSurfaceSuiteRunsOnEveryCIEvent(t *testing.T) {
 	jobs := loadPlaywrightJobs(t)
 	job, ok := jobs["web-e2e-full"]
 	if !ok {
 		t.Fatal("ci.yml has no web-e2e-full job")
 	}
-	for _, want := range []string{"'schedule'", "'workflow_dispatch'",
-		"startsWith(github.ref, 'refs/tags/v')"} {
-		if !strings.Contains(job.If, want) {
-			t.Errorf("web-e2e-full if %q does not name %s", job.If, want)
-		}
-	}
-	if strings.Contains(job.If, "pull_request") {
-		t.Errorf("web-e2e-full if %q runs on pull requests; it is nightly/tag/manual", job.If)
+	if strings.TrimSpace(job.If) != "" {
+		t.Errorf("full browser job excludes some CI events: %s", job.If)
 	}
 	fixture := pwStepIndex(job.Steps, "scripts/ci/full-surface-fixture.sh 17")
 	suite := pwStepIndex(job.Steps, "playwright test", "--workers=1",

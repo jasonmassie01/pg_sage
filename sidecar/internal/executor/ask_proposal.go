@@ -250,6 +250,9 @@ func (e *Executor) queueProposal(ctx context.Context, proposer ActionMetadataPro
 	if risk == "" {
 		risk = contract.BaseRiskTier
 	}
+	if err := e.pinConfiguration(ctx, p.SQL, &meta); err != nil {
+		return p, err
+	}
 	id, err := proposer.ProposeWithMetadata(ctx, e.databaseID, int(p.FindingID), p.SQL,
 		p.RollbackSQL, risk, withAgentProvenance(ctx, meta))
 	if err != nil {

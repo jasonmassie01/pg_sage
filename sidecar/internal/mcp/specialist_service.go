@@ -27,7 +27,9 @@ type specialistRef struct {
 func (b *SpecialistService) SpecialistCall(ctx context.Context, tool string,
 	caller SpecialistCaller, database string, args json.RawMessage) (any, error) {
 	id := specialist.Identity{TokenID: caller.TokenID, Name: caller.Name, Kind: caller.Kind,
-		Scopes: caller.Scopes, Databases: caller.Databases, Transport: "mcp"}
+		PrincipalID: caller.PrincipalID, OwnerUserID: caller.OwnerUserID, OwnerRole: caller.OwnerRole,
+		RequesterActor: ActorFromContext(ctx),
+		Scopes:         caller.Scopes, Databases: caller.Databases, Transport: "mcp"}
 	var ref specialistRef
 	if tool != "specialist_open_investigation" {
 		if err := json.Unmarshal(args, &ref); err != nil {

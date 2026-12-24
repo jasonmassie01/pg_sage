@@ -61,13 +61,13 @@ func writeSchedule(w http.ResponseWriter, r *http.Request, as *store.ActionStore
 	case err == nil:
 		jsonResponse(w, scheduledBody(scheduled))
 	case errors.Is(err, pgx.ErrNoRows):
-		jsonError(w, "action not found", http.StatusNotFound)
+		deny(w, "action not found", http.StatusNotFound)
 	case errors.Is(err, executor.ErrApprovalRunsNow), errors.Is(err, executor.ErrNotWindowOnly),
 		errors.Is(err, store.ErrNotSchedulable), errors.Is(err, policy.ErrNoWindowWithinScan):
-		jsonError(w, err.Error(), http.StatusConflict)
+		deny(w, err.Error(), http.StatusConflict)
 	default:
 		slog.Error("schedule action failed", "action_id", id, "error", err)
-		jsonError(w, "failed to schedule action", http.StatusInternalServerError)
+		deny(w, "failed to schedule action", http.StatusInternalServerError)
 	}
 }
 
@@ -79,10 +79,10 @@ func writeUnschedule(w http.ResponseWriter, r *http.Request, as *store.ActionSto
 	case err == nil:
 		jsonResponse(w, map[string]any{"ok": true, "queue_id": id, "status": action.Status})
 	case errors.Is(err, store.ErrNotScheduled):
-		jsonError(w, "action is not scheduled", http.StatusConflict)
+		deny(w, "action is not scheduled", http.StatusConflict)
 	default:
 		slog.Error("unschedule action failed", "action_id", id, "error", err)
-		jsonError(w, "failed to cancel the schedule", http.StatusInternalServerError)
+		deny(w, "failed to cancel the schedule", http.StatusInternalServerError)
 	}
 }
 
@@ -97,7 +97,7 @@ func scheduleRoute(as *store.ActionStore, exec *executor.Executor,
 		}
 		user := UserFromContext(r.Context())
 		if user == nil {
-			jsonError(w, "authentication required", http.StatusUnauthorized)
+			deny(w, "authentication required", http.StatusUnauthorized)
 			return
 		}
 		if unschedule {
@@ -117,7 +117,7 @@ func fleetScheduleRoute(mgr *fleet.DatabaseManager, unschedule bool) http.Handle
 		}
 		user := UserFromContext(r.Context())
 		if user == nil {
-			jsonError(w, "authentication required", http.StatusUnauthorized)
+			deny(w, "authentication required", http.StatusUnauthorized)
 			return
 		}
 		as := store.NewActionStore(inst.Pool)

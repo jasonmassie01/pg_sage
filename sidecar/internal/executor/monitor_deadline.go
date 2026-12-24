@@ -25,5 +25,8 @@ func (e *Executor) MonitorDeadline(ctx context.Context, actionID int64) (time.Ti
 	}
 	cfg := e.rollbackMonitorConfig(nil) // only the windows are read
 	_, capW, _ := monitorWindows(verificationClass(sql), cfg)
+	if roleBudgetActionType(sql) == ActionTypeRoleMemory {
+		capW = 48 * time.Hour
+	}
 	return executedAt.Add(capW), nil
 }

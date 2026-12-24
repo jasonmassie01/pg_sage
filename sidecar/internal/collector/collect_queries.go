@@ -106,7 +106,7 @@ func (c *Collector) queriesVia(ctx context.Context, db catalogQuerier,
 
 // maxQueries is collector.max_queries, 500 when unset or invalid.
 func (c *Collector) maxQueries() int {
-	if limit := c.cfg.Collector.MaxQueries; limit > 0 {
+	if limit := c.currentConfig().Collector.MaxQueries; limit > 0 {
 		return limit
 	}
 	return 500

@@ -26,8 +26,7 @@ func decisionMapping(r Record) mapping {
 }
 
 // approvalMapping: a person approved a policy version (I), or a
-// single-operator approval was reviewed (U). A single-operator approval
-// still awaiting its review is raised to medium.
+// a historical approval was reviewed (U). Flag every new solo approval.
 func approvalMapping(r Record) mapping {
 	single := r.Row != nil && r.Row["single_operator"] == true
 	kind := "approval"
@@ -44,7 +43,7 @@ func approvalMapping(r Record) mapping {
 			r.Link.RowID, str(r.Row, "policy_id"), str(r.Row, "review_status"))
 		return m
 	}
-	if single && str(r.Row, "review_status") == "pending" {
+	if single {
 		m.severity = SeverityMedium
 	}
 	return m

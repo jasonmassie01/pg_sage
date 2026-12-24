@@ -14,6 +14,8 @@ The product is the Go sidecar and embedded React UI:
 
 ## Development Setup
 
+Install Go 1.26+ and Node.js 22+ before building from source.
+
 A C compiler (gcc or clang) is also needed: with cgo the binary links
 libpg_query, which checks every executor statement against its PostgreSQL
 parse tree. Without a C compiler the build still succeeds, but that layer is
@@ -155,9 +157,11 @@ servers and fails the test, "same cluster", when the two URLs name one
 cluster, or when `SAGE_TEST_DATABASE_URL` is unset and it cannot tell. Without
 `SAGE_TEST_EXCLUSIVE_URL` those tests skip with an `exclusive-cluster:` reason
 that `.skip-allowlist` never lists, so the skip budget fails a CI job that
-lost the server. Every CI job with a test server runs a `postgres-exclusive`
-service on port 5433. A test that needs a second database there (the perf
-gate's meta store) adds it with `testdb.ExclusiveDatabase(t, label)`.
+lost the server. CI jobs that run exclusive tests provide a second
+`postgres-exclusive` service on port 5433. The previous-release startup
+check uses only its disposable upgrade target. A test that needs a second
+database on the exclusive server (such as the performance gate’s meta
+store) adds it with `testdb.ExclusiveDatabase(t, label)`.
 
 To clear your own statement statistics on the shared server, call
 `testdb.ResetStatements(ctx, pool)`: it resets only the current database's
@@ -370,29 +374,37 @@ python3 -m unittest discover -s deploy/databricks-apps -p 'test_*.py' -v
 
 ## Releasing
 
-A release is a `v*` tag on a master commit. The tag run publishes; it should
-not be the first run to find a problem.
+Publishing starts with a `v*` tag on a master commit. Keep the publishing
+workflow in `ci.yml` to preserve its signing identity.
 
-1. **Rehearse before you tag.** `gh workflow run ci.yml --ref <branch>` runs
-   the whole pipeline with the gates a pull request leaves out: the full
-   browser suite (`web-e2e-full`), the live bench arm, the image scan, and
-   the bench at the tag's bar (ten scored runs per family on PostgreSQL 17
-   and the expected-scenario manifest). Fix what it finds on the branch.
-   The nightly run does the browser suite and the image scan on master.
-2. **Merge, let master's run finish, then tag.** On a tag, `test` and
-   `integration-matrix` skip their steps when the same job, and its test
-   step, already succeeded on the tagged commit in another run
-   (`scripts/ci/promote-check.mjs`; the step "Already green on this commit?"
-   links the proof). A tag pushed before master's run is green runs every
-   suite again. The benches always run on the tag, because their signed
-   reports carry the release version.
-3. **A flaky test does not block a release.** When a suite fails,
-   `scripts/ci/go-test-retry.mjs` reruns the failed tests once. A test that
-   passes on the rerun is listed in the job summary and as a warning, and the
-   step passes; fix it, but not on release day. A test that fails twice, a
-   panic, a timeout, a data race, a build failure or more than five failed
-   tests fails the step. A test that fails often even on its rerun can be
-   parked for a release with one line in `sidecar/.flaky-quarantine`.
+1. **Prove the branch.** Ordinary pull requests use `pr.yml` and its required
+   gate. Add `ci:full` to run full CI on a pull request. Use
+   `gh workflow run ci.yml --ref <branch>` for the release rehearsal.
+   Its default settings include the live benchmark, the full browser suite,
+   the image scan and the release benchmark thresholds.
+2. **Check the packages.** Run
+   `gh workflow run release.yml --ref <branch> -f dry_run=true` on a branch.
+   This builds the archives, checks their digests and software bills of
+   materials, rehearses signing with a temporary key and tests native
+   startup. Linux also exercises the archive and a local image through
+   the wired checks and browser journeys. This workflow cannot publish.
+3. **Review the exact revision.** Let the master push finish before tagging.
+   For `v2.8.*` the owner review must exist at
+   `docs/research/comprehension-2.md`. From version 3 onward, the tagged
+   commit needs both a successful master push and a successful nightly or
+   manual `ci.yml` run with the required jobs and test steps. Dispatch
+   `ci.yml` on that master revision if needed. Resolve any open
+   `blocks-release` issues and clear `sidecar/.flaky-quarantine` first.
+4. **Check promotion evidence.** On a tag push, `test`, `integration-matrix`
+   and `app` can reuse the corresponding successful job and test step on
+   that exact commit. The step log links the proof. Missing proof
+   makes the job run again. Signed benchmarks always run for the tag.
+   The final release waits for archive smoke tests and the image manifest.
+5. **Investigate flakes.** The Go retry step reruns at most five eligible
+   failures once. Review the original output and every retry warning in the
+   job summary. A repeated failure, timeout, panic, race or build error
+   blocks the step. Quarantine entries are reported separately and prevent
+   release starting with version 3.
 
 ## Code of Conduct
 
@@ -403,3 +415,26 @@ safer.
 
 By contributing, you agree that your contributions will be licensed under
 AGPL-3.0.
+
+## Exercise the shipped program
+
+For a user-visible change, include **Wired by** and the binary test name or browser
+journey check in the pull request. The first-hour run needs Docker, the Node and Go
+versions used by CI, a C compiler and a Python virtual environment.
+
+```sh
+bash e2e/journey/run.sh
+```
+
+The script builds the web assets and cgo binary, then runs the tests on a private
+PostgreSQL 17 container. To try a single browser scenario, append its name, such as
+`door` or `build`. Set both `JOURNEY_BIN` and `WIRED_BIN` to absolute paths to test
+a packaged release instead of a local build.
+
+1. Put binary tests in `sidecar/wired` with the `wired` tag. Only `internal/testdb`
+   can be imported from the product. Test the page in `e2e/journey`.
+2. Name a test `TestWired_TICKET_Effect` and check the effect in PostgreSQL or HTTP.
+3. Set only ports and intervals in the fixture. Use public controls for feature choices.
+4. Check the starting state and a refusal as well as success.
+5. Poll a real effect with a deadline. Budget three minutes per case and ten for the package.
+6. Stub external services only. Keep the actual binary, browser and database in the path.

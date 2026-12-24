@@ -22,8 +22,10 @@ test('agentgov-01: the banner points agent tokens at the Agents page', async ({ 
   const banner = page.getByTestId('mcp-tokens-agents-banner')
   await expect(banner).toHaveText(
     'Tokens for coding agents are issued per agent on the Agents page. Open Agents')
-  await expect(page.getByTestId('mcp-tokens-explainer')).toContainText(
-    'The tokens created here are operator tokens')
+  const guidance = page.getByTestId('mcp-tokens-explainer')
+  await expect(guidance).toContainText('Personal access for operators')
+  await expect(guidance).toContainText('Give it only to that person.')
+  await expect(guidance).toContainText('Use a separate agent identity')
 
   await banner.getByTestId('mcp-tokens-agents-link').click()
   await expect(page).toHaveURL(/#\/agents$/)
@@ -81,7 +83,7 @@ test('no tokens shows the empty state with the banner', async ({ page }) => {
   await routeTokens(page, [])
   await page.goto('/#/mcp-tokens')
   await expect(page.getByTestId('mcp-tokens-empty')).toHaveText(
-    'No MCP tokens yet. Create one above to connect a coding agent.')
+    'No keys yet. Use the form above for personal access.')
   await expect(page.getByTestId('mcp-tokens-agents-banner')).toBeVisible()
   await expect(page.getByTestId('mcp-tokens-table')).toHaveCount(0)
 })

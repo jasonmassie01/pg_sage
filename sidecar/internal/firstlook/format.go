@@ -3,33 +3,7 @@ package firstlook
 import (
 	"fmt"
 	"math"
-	"time"
 )
-
-// sizeText is a byte count for people.
-func sizeText(b int64) string {
-	switch {
-	case b >= 1<<30:
-		return fmt.Sprintf("%.1f GB", float64(b)/(1<<30))
-	case b >= 1<<20:
-		return fmt.Sprintf("%.1f MB", float64(b)/(1<<20))
-	case b >= 1<<10:
-		return fmt.Sprintf("%d kB", b>>10)
-	}
-	return fmt.Sprintf("%d bytes", b)
-}
-
-// ageText is a duration in days (two days or more) or hours.
-func ageText(d time.Duration) string {
-	if d >= 48*time.Hour {
-		return fmt.Sprintf("%d days", int(d.Hours()/24))
-	}
-	h := int(d.Hours())
-	if h == 1 {
-		return "1 hour"
-	}
-	return fmt.Sprintf("%d hours", h)
-}
 
 // rowsText is an estimated row count; never-analyzed tables are unknown.
 func rowsText(rows float64) string {

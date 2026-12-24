@@ -44,6 +44,12 @@ func legacyHintDeleteQueryID(sql string) (int64, bool) {
 func scopeHintRollback(
 	ctx context.Context, pool *pgxpool.Pool, actionID int64, rollbackSQL string,
 ) (string, error) {
+	if ActionTypeForSQL(rollbackSQL) == "apply_query_hint" {
+		if _, err := scopedHintRestore(ctx, pool, actionID, rollbackSQL); err != nil {
+			return "", err
+		}
+		return rollbackSQL, nil
+	}
 	qid, ok := legacyHintDeleteQueryID(rollbackSQL)
 	if !ok {
 		return rollbackSQL, nil

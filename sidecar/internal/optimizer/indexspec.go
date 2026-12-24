@@ -224,6 +224,7 @@ func canonicalizeRecommendation(rec Recommendation, tc TableContext) (Recommenda
 	}
 	rec.Category = OptimizerCategory
 	rec.ActionRisk = ""
+	rec.Worth = nil
 	return rec, nil
 }
 

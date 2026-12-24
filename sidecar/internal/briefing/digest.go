@@ -54,6 +54,12 @@ type InboxCounts struct {
 // operator rate (briefing.dba_hour_rate_usd; decision D4).
 type DigestCounts struct {
 	Changes            int      `json:"changes"`
+	Earlier            int      `json:"earlier_updates,omitempty"`
+	Regressed          int      `json:"regressed,omitempty"`
+	RecoveryReview     int      `json:"recovery_review,omitempty"`
+	GateChanges        int      `json:"gate_changes,omitempty"`
+	Incomplete         bool     `json:"incomplete,omitempty"`
+	HeldBackLowerBound bool     `json:"held_back_lower_bound,omitempty"`
 	Verified           int      `json:"verified"`
 	Reverted           int      `json:"reverted"`
 	Inconclusive       int      `json:"inconclusive"`
@@ -84,6 +90,7 @@ type Section struct {
 // was made or how the headline is worded, so an unchanged digest is not
 // sent twice.
 type Digest struct {
+	Weekly           bool         `json:"weekly,omitempty"`
 	Database         string       `json:"database,omitempty"`
 	Window           Window       `json:"window"`
 	Headline         string       `json:"headline"`
@@ -100,38 +107,34 @@ type Digest struct {
 // DigestInput is what a digest is built from; an error field means that
 // source could not be read and becomes a gap.
 type DigestInput struct {
-	Database       string
-	Window         Window
-	Outcomes       outcomes.Result
-	OutcomesErr    error
-	Inbox          *InboxCounts
-	InboxErr       error
-	HeldBack       []ledger.WithheldEntry
-	HeldBackErr    error
-	GateNotes      []string
-	GateNotesErr   error
-	DBAHourRateUSD float64
+	Database           string
+	Window             Window
+	Outcomes           outcomes.Result
+	Earlier            []outcomes.Row
+	TimingUncertain    bool
+	HeldBackLowerBound bool
+	OutcomesErr        error
+	Inbox              *InboxCounts
+	InboxErr           error
+	HeldBack           []ledger.WithheldEntry
+	HeldBackErr        error
+	GateNotes          []string
+	GateNotesErr       error
+	DBAHourRateUSD     float64
 }
 
 // BuildDigest builds the digest of in with its deterministic headline.
 func BuildDigest(in DigestInput) Digest {
-	d := Digest{Database: in.Database, Window: in.Window, Gaps: []string{}}
+	d := Digest{Database: in.Database, Window: in.Window, Gaps: digestGaps(in)}
 	d.Counts = countsOf(in)
-	d.Sections = []Section{didSection(in), verifiedSection(d.Counts),
+	d.Counts.Incomplete = len(d.Gaps) > 0
+	d.Sections = []Section{didSection(in), verifiedSection(in, d.Counts),
 		savedSection(d.Counts), needsSection(in, d.Counts), couldNotSection(in, d.Counts)}
 	if s, ok := gateSection(in.GateNotes); ok {
 		d.Sections = append(d.Sections, s)
 	}
-	for _, gap := range []struct {
-		err  error
-		name string
-	}{{in.OutcomesErr, "the outcome ledger"}, {in.InboxErr, "the inbox"},
-		{in.HeldBackErr, "the held-back decisions"},
-		{in.GateNotesErr, "the review model gate"}} {
-		if gap.err != nil {
-			d.Gaps = append(d.Gaps, gap.name+" could not be read")
-		}
-	}
+
+	d.qualifySections(in)
 	d.names = digestNames(in)
 	d.Headline, d.HeadlineSource = DeterministicHeadline(d.Counts), HeadlineDeterministic
 	d.Hash = digestHash(d)
@@ -141,15 +144,21 @@ func BuildDigest(in DigestInput) Digest {
 func countsOf(in DigestInput) DigestCounts {
 	s := in.Outcomes.Summary
 	c := DigestCounts{Changes: s.Changes, Verified: s.Verified, Reverted: s.Reverted,
-		Inconclusive: s.Inconclusive, Pending: s.Pending, HeldBack: len(in.HeldBack)}
+		Inconclusive: s.Inconclusive, Pending: s.Pending, HeldBack: len(in.HeldBack),
+		HeldBackLowerBound: in.HeldBackLowerBound, Earlier: len(in.Earlier),
+		GateChanges: len(in.GateNotes)}
+	for _, r := range in.Earlier {
+		c.noteRisk(r)
+	}
 	var saved float64
 	for _, r := range in.Outcomes.Rows {
-		if r.SavedHours != nil {
+		c.noteRisk(r)
+		if creditable(r) {
 			saved += *r.SavedHours
 		}
 	}
 	c.SavedHours = math.Round(saved*10) / 10
-	if in.DBAHourRateUSD > 0 && !math.IsInf(in.DBAHourRateUSD, 0) {
+	if in.OutcomesErr == nil && in.DBAHourRateUSD > 0 && !math.IsInf(in.DBAHourRateUSD, 0) {
 		dollars := math.Round(c.SavedHours * in.DBAHourRateUSD)
 		c.SavedDollars = &dollars
 	}
@@ -162,17 +171,37 @@ func countsOf(in DigestInput) DigestCounts {
 // Empty reports a digest with nothing in it: no change, nothing waiting,
 // nothing held back and every source read.
 func (d Digest) Empty() bool {
+	if d.Weekly {
+		return false
+	}
 	c := d.Counts
-	return c.Changes == 0 && c.NeedsYou == 0 && c.HeldBack == 0 && len(d.Gaps) == 0
+	return c.Changes == 0 && c.NeedsYou == 0 && c.HeldBack == 0 && len(d.Gaps) == 0 &&
+		c.Earlier == 0 && c.GateChanges == 0 && !c.Incomplete && !c.NeedsYouLowerBound
 }
 
 // DeterministicHeadline is the headline without a model: "6 changes, 5
 // verified, 1 reverted, 2 need you", or "Nothing changed".
 func DeterministicHeadline(c DigestCounts) string {
-	if c.Changes == 0 && c.NeedsYou == 0 && c.HeldBack == 0 {
-		return "Nothing changed"
+	var parts []string
+	if c.Incomplete {
+		parts = append(parts, "Incomplete digest")
 	}
-	parts := []string{plural(c.Changes, "change", "changes")}
+	if c.Regressed > 0 {
+		parts = append(parts, fmt.Sprintf("%d regressed", c.Regressed))
+	}
+	if c.RecoveryReview > 0 {
+		parts = append(parts, plural(c.RecoveryReview, "recovery needs review",
+			"recoveries need review"))
+	}
+	if c.Earlier > 0 {
+		parts = append(parts, plural(c.Earlier, "update on earlier work", "updates on earlier work"))
+	}
+	if c.GateChanges > 0 {
+		parts = append(parts, plural(c.GateChanges, "model gate change", "model gate changes"))
+	}
+	if c.Changes > 0 || (len(parts) == 0 && (c.NeedsYou > 0 || c.HeldBack > 0)) {
+		parts = append(parts, plural(c.Changes, "change", "changes"))
+	}
 	if c.Changes > 0 {
 		parts = append(parts, fmt.Sprintf("%d verified", c.Verified))
 		if c.Reverted > 0 {
@@ -180,10 +209,21 @@ func DeterministicHeadline(c DigestCounts) string {
 		}
 	}
 	if c.NeedsYou > 0 {
-		parts = append(parts, plural(c.NeedsYou, "needs you", "need you"))
+		needs := plural(c.NeedsYou, "needs you", "need you")
+		if c.NeedsYouLowerBound {
+			needs = "at least " + needs
+		}
+		parts = append(parts, needs)
 	}
-	if c.Changes == 0 && c.NeedsYou == 0 {
-		parts = append(parts, fmt.Sprintf("%d held back", c.HeldBack))
+	if c.Changes == 0 && c.NeedsYou == 0 && c.HeldBack > 0 {
+		held := fmt.Sprintf("%d held back", c.HeldBack)
+		if c.HeldBackLowerBound {
+			held = "at least " + held
+		}
+		parts = append(parts, held)
+	}
+	if len(parts) == 0 {
+		return "Nothing changed"
 	}
 	return strings.Join(parts, ", ")
 }
@@ -209,26 +249,24 @@ func digestHash(d Digest) string {
 }
 
 func didSection(in DigestInput) Section {
-	s := Section{Key: SectionDid, Title: "Did",
+	return Section{Key: SectionDid, Title: "Did",
 		Summary: plural(in.Outcomes.Summary.Changes, "change", "changes"),
-		Items:   []SectionItem{}}
-	for _, r := range in.Outcomes.Rows {
-		if len(s.Items) == maxSectionItems {
-			break
-		}
-		detail := strings.ReplaceAll(r.Verdict, "_", " ")
-		if r.RollbackState == outcomes.RollbackRolledBack {
-			detail += ", rolled back"
-		}
-		s.Items = append(s.Items, SectionItem{Label: r.What, Detail: detail})
-	}
-	return s
+		Items:   digestItems(in.Outcomes.Rows, false)}
 }
 
-func verifiedSection(c DigestCounts) Section {
+func verifiedSection(in DigestInput, c DigestCounts) Section {
+	summary := fmt.Sprintf("%d verified, %d reverted, %d inconclusive, %d pending",
+		c.Verified, c.Reverted, c.Inconclusive, c.Pending)
+	if c.Earlier > 0 {
+		updates := plural(c.Earlier, "update on earlier changes", "updates on earlier changes")
+		if c.Changes == 0 {
+			summary = updates
+		} else {
+			summary = "New changes: " + summary + ". " + updates
+		}
+	}
 	return Section{Key: SectionVerified, Title: "Verified or reverted",
-		Summary: fmt.Sprintf("%d verified, %d reverted, %d inconclusive, %d pending",
-			c.Verified, c.Reverted, c.Inconclusive, c.Pending), Items: []SectionItem{}}
+		Summary: summary, Items: digestItems(in.Earlier, true)}
 }
 
 func savedSection(c DigestCounts) Section {
@@ -290,6 +328,9 @@ func couldNotSection(in DigestInput, c DigestCounts) Section {
 func (d Digest) Text() string {
 	var b strings.Builder
 	title := "pg_sage digest"
+	if d.Weekly {
+		title = "Last 7 days"
+	}
 	if d.Database != "" {
 		title += " · " + d.Database
 	}

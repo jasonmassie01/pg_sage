@@ -245,6 +245,29 @@ func TestReapUnresolvedReceiptIsReportedOnceNeverDestroyed(t *testing.T) {
 	}
 }
 
+// Reaping spans earlier per-member stores even if a default sign-in pool
+// now exists. Multiple aliases for a live pool must not cause a second pass.
+func TestCloneReceiptPoolsFallbackRespectsExplicitControl(t *testing.T) {
+	mgr, pools := managerWith(t, "b", "a")
+	mgr.RegisterInstance(&fleet.DatabaseInstance{Name: "alias", Pool: pools["a"],
+		Config: config.DatabaseConfig{Name: "alias"}, Status: &fleet.InstanceStatus{}})
+	mgr.RegisterInstance(&fleet.DatabaseInstance{Name: "offline",
+		Config: config.DatabaseConfig{Name: "offline"}, Status: &fleet.InstanceStatus{}})
+	cfg := &config.Config{}
+	for _, pin := range []string{"", "offline", "missing"} {
+		cfg.Agents.ControlDatabase = pin
+		got := cloneReceiptPools(cfg, mgr, nil)
+		if len(got) != 2 || got[0] != pools["a"] || got[1] != pools["b"] {
+			t.Fatalf("control %q: %v, want both connected pools once", pin, got)
+		}
+	}
+	cfg.Agents.ControlDatabase = "b"
+	meta := &metaDBState{Pool: lazyPool(t, "meta")}
+	if got := cloneReceiptPools(cfg, mgr, meta); len(got) != 1 || got[0] != meta.Pool {
+		t.Fatalf("meta store must take precedence over an explicit pin: %v", got)
+	}
+}
+
 // No DB: the receipt database choice and the receipt scope are pure.
 func TestCloneReceiptPoolsAndScope(t *testing.T) {
 	mgr, pools := managerWith(t, "b", "a")

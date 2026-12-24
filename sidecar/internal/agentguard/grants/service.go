@@ -2,7 +2,9 @@ package grants
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"github.com/pg-sage/sidecar/internal/agentguard/asklimit"
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/agentguard"
@@ -22,8 +24,8 @@ const (
 	VerdictPark          = "park"
 )
 
-// DefaultRequestTTL is agents.approvals.ttl_minutes' default (§9).
-const DefaultRequestTTL = 15 * time.Minute
+// DefaultRequestTTL is time to answer. It never extends granted access.
+const DefaultRequestTTL = 30 * 24 * time.Hour
 
 // ToolRequestCapability is the MCP tool an agent asks for a grant with.
 const ToolRequestCapability = "agent_request_capability"
@@ -146,7 +148,11 @@ func (s *Service) RequestCapability(ctx context.Context, principalID string,
 	if verdict == VerdictObserveOnly {
 		status, ttl = RequestRecorded, 0
 	}
-	r, err := insertRequest(ctx, t.Pool, t.ID, principalID, in, status, ttl)
+	r, err := recordRequest(ctx, t, principalID, in, status, ttl)
+	if errors.Is(err, asklimit.ErrFull) {
+		return CapabilityResult{Verdict: VerdictBlocked, ReasonCode: "too_many_requests",
+			Detail: "10 of your asks still wait for a person.", Fix: "Try again after an answer."}, nil
+	}
 	if err != nil {
 		return CapabilityResult{}, err
 	}
@@ -177,7 +183,7 @@ func (s *Service) target(ctx context.Context, database string) (Target, error) {
 // once: a second approval, an expired request or a recorded proposal is
 // ErrRequestNotPending.
 func (s *Service) Approve(ctx context.Context, database, principalID string,
-	requestID int64, userID int) (GrantResult, error) {
+	requestID int64, userID int, requestHash string) (GrantResult, error) {
 	if userID <= 0 {
 		return GrantResult{}, agentguard.ErrApprovalRequired
 	}
@@ -185,7 +191,7 @@ func (s *Service) Approve(ctx context.Context, database, principalID string,
 	if err != nil {
 		return GrantResult{}, err
 	}
-	r, err := claimRequest(ctx, t.Pool, principalID, requestID, RequestApproved, userID)
+	r, err := reviewedClaim(ctx, t, principalID, requestID, RequestApproved, userID, requestHash)
 	if err != nil {
 		return GrantResult{}, err
 	}
@@ -202,7 +208,7 @@ func (s *Service) Approve(ctx context.Context, database, principalID string,
 
 // Deny closes a pending request.
 func (s *Service) Deny(ctx context.Context, database, principalID string,
-	requestID int64, userID int) (Request, error) {
+	requestID int64, userID int, requestHash string) (Request, error) {
 	if userID <= 0 {
 		return Request{}, agentguard.ErrApprovalRequired
 	}
@@ -210,7 +216,7 @@ func (s *Service) Deny(ctx context.Context, database, principalID string,
 	if err != nil {
 		return Request{}, err
 	}
-	return claimRequest(ctx, t.Pool, principalID, requestID, RequestDenied, userID)
+	return reviewedClaim(ctx, t, principalID, requestID, RequestDenied, userID, requestHash)
 }
 
 // GrantNow runs guard_grant for an operator: the operator's request is the

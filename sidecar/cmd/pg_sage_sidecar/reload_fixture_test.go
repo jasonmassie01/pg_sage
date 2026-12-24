@@ -46,7 +46,9 @@ func newFleetReloadEnv(t *testing.T, names ...string) *fleetReloadEnv {
 	// As at startup (main.go), the controller exists before any runtime
 	// starts: runtime workers read it (env-race).
 	configController = config.NewConfigController(cfg, nil, newTrustPolicyOwner())
-	boot := &fleetBootstrap{}
+	t.Cleanup(saveLoginState())
+	prepareFleetLogin(t)
+	boot := &fleetBootstrap{controlName: loginDatabase.Load().name}
 	for _, db := range dbs {
 		boot.start(db)
 	}

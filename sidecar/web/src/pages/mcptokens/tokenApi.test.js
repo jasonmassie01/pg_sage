@@ -51,8 +51,7 @@ describe('requestBody', () => {
     expect(requestBody({ ...filled, ...patch })).toBeNull()
   })
 
-  it('keeps approve for an operator token, in canonical scope order', () => {
-    expect(requestBody({ ...filled, scopes: ['approve', 'read'] }).scopes)
-      .toEqual(['read', 'approve'])
+  it('refuses a personal token request containing approve', () => {
+    expect(requestBody({ ...filled, scopes: ['approve', 'read'] })).toBeNull()
   })
 })

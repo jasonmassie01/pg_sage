@@ -50,9 +50,8 @@ func validateInput(input DatabaseInput, requirePassword bool) error {
 	if input.Name == "" {
 		return fmt.Errorf("%w: name is required", ErrValidation)
 	}
-	if len(input.Name) > 63 {
-		return fmt.Errorf(
-			"%w: name exceeds 63 characters", ErrValidation)
+	if err := config.ValidateDatabaseName(input.Name); err != nil {
+		return fmt.Errorf("%w: %w", ErrValidation, err)
 	}
 	if input.Host == "" {
 		return fmt.Errorf("%w: host is required", ErrValidation)

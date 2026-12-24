@@ -17,8 +17,8 @@
 // mode, pool size and lifetimes are advice only; pg_sage never changes a
 // pooler (spec section 3). Nothing here executes or writes.
 //
-// Application names stay on the local side: the pack's connections
-// section holds none, and candidates are not part of any model tier.
+// Application and role names stay local. The model reader replaces candidate
+// targets with review-local aliases regardless of catalog hashing.
 package connections
 
 import (

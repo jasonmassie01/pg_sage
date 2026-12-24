@@ -19,10 +19,10 @@ func degradedOnlyReport() Report {
 
 func TestSummarizeNoItemsButDegradedAsksTheModel(t *testing.T) {
 	f := newFakeModel(t, http.StatusOK,
-		`{"summary":"Two checks could not run; grant sequence access."}`, 0)
+		`{"summary":"Two checks could not run."}`, 0)
 	got, err := NewSummarizer(f.client(t)).Summarize(context.Background(),
 		degradedOnlyReport())
-	if err != nil || got != "Two checks could not run; grant sequence access." {
+	if err != nil || got != "Two checks could not run." {
 		t.Fatalf("summary %q err %v", got, err)
 	}
 	if f.calls.Load() != 1 {
@@ -83,5 +83,14 @@ func TestSummaryPromptWithItemsAndNoDegradedIsOneBlock(t *testing.T) {
 	p := summaryPrompt(sampleReport())
 	if strings.Count(p, "<data") != 1 || strings.Contains(p, "could not run") {
 		t.Fatalf("prompt %q, want only the findings block", p)
+	}
+}
+
+func TestDegradedReportRefusesModelPermissionInstructions(t *testing.T) {
+	f := newFakeModel(t, http.StatusOK,
+		`{"summary":"Two checks could not run; grant sequence access."}`, 0)
+	got, err := NewSummarizer(f.client(t)).Summarize(context.Background(), degradedOnlyReport())
+	if !errors.Is(err, ErrSummaryOutput) || got != "" || f.calls.Load() != 1 {
+		t.Fatalf("permission instruction escaped: %q, %v, calls %d", got, err, f.calls.Load())
 	}
 }

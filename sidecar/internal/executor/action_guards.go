@@ -47,8 +47,7 @@ func (e *Executor) lookupFindingID(
 	return id
 }
 
-// maxActionRetries is the maximum number of times the executor
-// will retry a failed action before giving up permanently.
+// maxActionRetries controls the legacy exposure and non-SQL limits.
 const maxActionRetries = 3
 
 // oscillationLimit / oscillationWindowDays bound how many times pg_sage
@@ -63,80 +62,115 @@ const (
 	oscillationWindowDays = 7
 )
 
-// exceedsOscillationLimit reports whether pg_sage has already SUCCESSFULLY
-// executed this exact action enough times recently that repeating it is
-// harmful churn. When it does, the finding is marked acted_on so it stops
-// being re-proposed.
+// A configured database may do upkeep again after one hour. Repeated
+// structural churn backs off for a month after three repeats in a week.
+// Neither is evidence the current issue has been resolved.
 func (e *Executor) exceedsOscillationLimit(
 	ctx context.Context, f analyzer.Finding, findingID int64,
 ) bool {
 	if e.pool == nil || f.RecommendedSQL == "" {
 		return false
 	}
-	var n int
-	if err := e.pool.QueryRow(ctx,
-		`/* pg_sage executor */ SELECT count(*) FROM sage.action_log
-		 WHERE sql_executed = $1
-		   AND outcome IN ('success', 'rolled_back', 'rollback_failed',
-		                   'rollback_skipped', 'rollback_withheld')
-		   AND executed_at > now() - make_interval(days => $2)`,
-		f.RecommendedSQL, oscillationWindowDays,
-	).Scan(&n); err != nil {
-		return false
+	limit, window := oscillationLimit, oscillationWindowDays*24*time.Hour
+	pause := window
+	if e.permissions != nil {
+		pause = 30 * 24 * time.Hour
+		switch ActionTypeForSQL(f.RecommendedSQL) {
+		case "analyze_table", "vacuum_table":
+			limit, window, pause = 1, time.Hour, time.Hour
+		}
 	}
-	if n >= oscillationLimit {
-		e.logFn("executor",
-			"anti-oscillation: already applied %q %d times in %dd — "+
-				"backing off (object reverts externally)",
-			f.Title, n, oscillationWindowDays)
-		_, _ = e.pool.Exec(ctx,
-			`/* pg_sage executor */ UPDATE sage.findings SET acted_on_at = now()
-			 WHERE id = $1 AND acted_on_at IS NULL`, findingID)
+	var held bool
+	err := e.pool.QueryRow(ctx, `/* pg_sage executor */
+		WITH recent AS (
+			SELECT executed_at FROM sage.action_log
+			WHERE sql_executed=$1 AND executed_at > now()-make_interval(secs=>$2)
+			AND outcome IN ('success','rolled_back','rollback_failed',
+				'rollback_skipped','rollback_withheld')
+		)
+		SELECT EXISTS (SELECT 1 FROM recent r WHERE r.executed_at >
+			now()-make_interval(secs=>$3) AND (SELECT count(*) FROM recent p
+			WHERE p.executed_at BETWEEN r.executed_at-make_interval(secs=>$4)
+			AND r.executed_at) >= $5)`,
+		f.RecommendedSQL, (pause + window).Seconds(), pause.Seconds(),
+		window.Seconds(), limit).Scan(&held)
+	if err != nil {
+		e.logFn("executor", "cannot check repeats for finding %d: %v", findingID, err)
 		return true
 	}
-	return false
+	if held && e.permissions == nil {
+		e.retireLegacyFinding(ctx, findingID)
+	}
+	return held
 }
 
-// exceedsMaxRetries checks if a finding has already failed more
-// than maxActionRetries times, preventing infinite retry loops.
-func (e *Executor) exceedsMaxRetries(
-	ctx context.Context, findingID int64,
-) bool {
+// A success clears the failure history. A new recommendation on the same
+// object is not an attempt to retry different SQL. Never count refusals.
+func (e *Executor) exceedsMaxRetries(ctx context.Context, findingID int64) bool {
 	if e.pool == nil {
 		return false
 	}
-	var failCount int
-	err := e.pool.QueryRow(ctx,
-		`/* pg_sage executor */ SELECT count(*) FROM sage.action_log al
-		 LEFT JOIN sage.findings prev ON prev.id = al.finding_id
-		 WHERE al.outcome = 'failed'
-		   AND (al.finding_id = $1 OR EXISTS (
-		        SELECT 1 FROM sage.findings cur WHERE cur.id = $1
-		           AND cur.category = prev.category
-		           AND cur.object_identifier = prev.object_identifier))`,
-		findingID,
-	).Scan(&failCount)
+	var n int
+	var age float64
+	var legacy bool
+	err := e.pool.QueryRow(ctx, `/* pg_sage executor */
+		WITH cur AS (
+			SELECT category,object_identifier,NULLIF(recommended_sql,'') AS statement
+			FROM sage.findings WHERE id=$1
+		), recent AS (
+			SELECT al.id,al.executed_at,al.outcome FROM sage.action_log al
+			JOIN sage.findings prev ON prev.id=al.finding_id JOIN cur
+			ON prev.category=cur.category AND prev.object_identifier=cur.object_identifier
+			WHERE (cur.statement IS NULL OR al.sql_executed=cur.statement)
+			AND al.executed_at > now()-interval '7 days'
+			AND NOT EXISTS (SELECT FROM sage.verification v WHERE v.action_log_id=al.id
+				AND v.reason LIKE 'not executed: %')
+		)
+		SELECT count(*),COALESCE(extract(epoch FROM now()-max(executed_at)),0)::float8,
+			(SELECT statement IS NULL FROM cur)
+		FROM recent a WHERE outcome='failed' AND (
+			(SELECT statement IS NULL FROM cur) OR NOT EXISTS (
+				SELECT FROM recent b WHERE b.outcome='success' AND
+				(b.executed_at,b.id)>(a.executed_at,a.id)))`, findingID).Scan(&n, &age, &legacy)
 	if err != nil {
-		return false // on error, allow retry
-	}
-	if failCount >= maxActionRetries {
-		// Mark the finding as acted_on so it stops appearing.
-		// If the UPDATE fails silently we would retry forever, so
-		// log the failure to surface it to operators.
-		if _, err := e.pool.Exec(ctx,
-			`/* pg_sage executor */ UPDATE sage.findings
-			 SET acted_on_at = now()
-			 WHERE id = $1 AND acted_on_at IS NULL`,
-			findingID,
-		); err != nil {
-			e.logFn("executor",
-				"failed to mark finding %d acted_on after "+
-					"%d retries: %v — will retry this update next cycle",
-				findingID, failCount, err)
-		}
+		e.logFn("executor", "cannot check retries for finding %d: %v", findingID, err)
 		return true
 	}
-	return false
+	if legacy && e.permissions == nil {
+		if n >= maxActionRetries {
+			e.retireLegacyFinding(ctx, findingID)
+			return true
+		}
+		return false
+	}
+	return n > 0 && age < retryDelay(n).Seconds()
+}
+
+// Old unbound embedders with opaque findings have no recommendation to
+// re-open. The versioned runtime never uses this compatibility path.
+func (e *Executor) retireLegacyFinding(ctx context.Context, id int64) {
+	_, err := e.pool.Exec(ctx, `UPDATE sage.findings SET acted_on_at=now()
+		WHERE id=$1 AND acted_on_at IS NULL AND NULLIF(recommended_sql,'') IS NULL`, id)
+	if err != nil {
+		e.logFn("executor", "retire legacy finding %d: %v", id, err)
+	}
+}
+
+func retryDelay(failures int) time.Duration {
+	switch failures {
+	case 1:
+		return 15 * time.Minute
+	case 2:
+		return time.Hour
+	case 3:
+		return 3 * time.Hour
+	case 4:
+		return 24 * time.Hour
+	}
+	if failures > 4 {
+		return 7 * 24 * time.Hour
+	}
+	return 0
 }
 
 func (e *Executor) markFindingActioned(

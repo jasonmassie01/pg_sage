@@ -23,7 +23,7 @@ func configGetHandler(
 		if database != "" {
 			inst := mgr.GetInstance(database)
 			if inst == nil {
-				jsonError(w, "database not found",
+				deny(w, "database not found",
 					http.StatusNotFound)
 				return
 			}
@@ -45,6 +45,9 @@ func configGetHandler(
 			"last_resync_at":     lastResyncValue(controller),
 		}
 		response["mode"] = responseCfg.Mode
+		if user := UserFromContext(r.Context()); user != nil && user.Role == "admin" {
+			response["old_settings"] = responseCfg.OldSettings()
+		}
 		response["trust"] = responseCfg.Trust
 		response["collector"] = responseCfg.Collector
 		response["analyzer"] = responseCfg.Analyzer
@@ -62,12 +65,12 @@ func configUpdateHandlerWithStore(
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			jsonError(w, "invalid JSON", http.StatusBadRequest)
+			deny(w, "invalid JSON", http.StatusBadRequest)
 			return
 		}
 		expected, ok := configExpectedGeneration(body)
 		if !ok {
-			jsonError(w, "expected_generation is required",
+			deny(w, "expected_generation is required",
 				http.StatusPreconditionRequired)
 			return
 		}
@@ -125,7 +128,7 @@ func applyTrustConfigUpdate(
 		if trustMap, ok := trust.(map[string]any); ok {
 			if level, ok := trustMap["level"].(string); ok {
 				if !config.IsTrustLevel(level) {
-					jsonError(w, "invalid trust level",
+					deny(w, "invalid trust level",
 						http.StatusBadRequest)
 					return false
 				}

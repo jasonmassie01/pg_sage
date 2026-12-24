@@ -45,7 +45,7 @@ func TestMainChar_InvalidModeExitsOneBeforeConnecting(t *testing.T) {
 	}
 }
 
-func TestMainChar_UnreachableStandaloneDatabaseExitsOne(t *testing.T) {
+func TestMainChar_UnreachableStandaloneDatabaseRetries(t *testing.T) {
 	api, prom := listenAddrs(t)
 	path := writeChildConfig(t, fmt.Sprintf(`mode: standalone
 postgres:
@@ -56,12 +56,15 @@ prometheus:
   listen_addr: %q
 `, api, prom))
 	child := startMainChild(t, nil, "--config", path)
-	if code := child.wait(t, 60*time.Second); code != 1 {
-		t.Fatalf("unreachable database exit = %d, output %q", code, child.out.String())
+	child.waitForOutput(t, 30*time.Second, "cannot reach PostgreSQL. Retrying")
+	if code, body := httpGet(t, "http://"+api+"/ready"); code != 503 || !strings.Contains(body, "starting") {
+		t.Fatalf("transient outage readiness = %d %q", code, body)
 	}
-	out := child.out.String()
-	if !strings.Contains(out, "[ERROR] [startup]") || strings.Contains(out, "listening on") {
-		t.Fatalf("unreachable database output = %q", out)
+	if code, body := httpGet(t, "http://"+api+"/health"); code != 200 || !strings.Contains(body, "ok") {
+		t.Fatalf("transient outage liveness = %d %q", code, body)
+	}
+	if code := child.terminate(t); code != 0 {
+		t.Fatalf("waiting process exit=%d", code)
 	}
 }
 
@@ -136,7 +139,7 @@ llm:
 	waitForListeners(t, 10*time.Second, api, prom)
 	out := child.out.String()
 	for _, want := range []string{
-		"[fleet] 1 of 1 configured databases initialized", "restart endpoint disabled",
+		"[fleet] 1 of 1 configured databases initialized", "restart enabled",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("startup log lacks %q", want)
@@ -171,7 +174,7 @@ llm:
   enabled: false
 `, dsn, api, prom))
 	child := startMainChild(t, nil, "--config", path)
-	child.waitForOutput(t, childStartTimeout, "[api] listening on "+api)
+	child.waitForOutput(t, childStartTimeout, "[api] listening on "+api, "[api] ready")
 	waitForListeners(t, 10*time.Second, api)
 	out := child.out.String()
 	if !strings.Contains(out, "[startup] meta database initialized") ||

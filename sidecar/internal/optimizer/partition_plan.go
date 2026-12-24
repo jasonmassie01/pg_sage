@@ -32,7 +32,7 @@ func partitionPlan(spec IndexSpec, tc TableContext) []string {
 	parentIndex := sanitize.QuoteQualifiedName(tc.Schema, spec.Name)
 	for _, child := range tc.PartitionChildren {
 		schema, table, ok := strings.Cut(child, ".")
-		if !ok {
+		if !ok || schema == "" || table == "" || strings.Contains(table, ".") {
 			return nil
 		}
 		name := childIndexName(spec.Name, child)

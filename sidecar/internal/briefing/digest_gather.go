@@ -26,16 +26,10 @@ func (w *Worker) WithInboxCounter(f InboxCounter) *Worker {
 	return w
 }
 
-// buildDigest gathers and builds the digest of win; askModel lets the
-// configured model word its headline.
-func (w *Worker) buildDigest(ctx context.Context, win Window, askModel bool) *Digest {
-	in := w.gatherDigest(ctx, win)
-	d := BuildDigest(in)
-	if askModel {
-		w.digestHeadline(ctx, &d)
-	} else if w.llm != nil && w.llm.IsEnabled() {
-		d.HeadlineFallback = "the model failed on this run's briefing"
-	}
+// The digest is always derived from measured counts. The legacy mode
+// flag remains accepted by callers replaying stored windows.
+func (w *Worker) buildDigest(ctx context.Context, win Window, _ bool) *Digest {
+	d := BuildDigest(w.gatherDigest(ctx, win))
 	return &d
 }
 
@@ -46,47 +40,83 @@ func (w *Worker) gatherDigest(ctx context.Context, win Window) DigestInput {
 		err := errors.New("no database pool")
 		in.OutcomesErr, in.HeldBackErr = err, err
 	} else {
-		in.Outcomes, in.OutcomesErr = w.readOutcomes(ctx, win)
-		in.HeldBack, in.HeldBackErr = w.readHeldBack(ctx)
+		w.readDigestActivity(ctx, &in)
+		in.HeldBack, in.HeldBackLowerBound, in.HeldBackErr = w.readHeldBack(ctx)
 	}
 	in.Inbox, in.InboxErr = w.readInbox(ctx)
 	in.GateNotes, in.GateNotesErr = w.readGate(ctx, win)
 	return in
 }
 
-// ledgerSince is win's span as a ledger window, within its bounds.
-func ledgerSince(win Window) time.Duration {
-	since := win.End.Sub(win.Start)
-	switch {
-	case since < time.Second:
-		return time.Second
-	case since > outcomes.MaxSince:
-		return outcomes.MaxSince
-	}
-	return since
-}
-
-func (w *Worker) readOutcomes(ctx context.Context, win Window) (outcomes.Result, error) {
+// Use the same bounded decision stream as the Inbox instead of a second
+// execution scan. Execution accounting and updates to older actions are
+// disjoint. Both use the briefing's (previous, current] window.
+func (w *Worker) readDigestActivity(ctx context.Context, in *DigestInput) {
 	rctx, cancel := context.WithTimeout(ctx, digestSourceTimeout)
 	defer cancel()
-	res, err := outcomes.Read(rctx, w.pool, w.database, outcomes.Query{
-		Since: ledgerSince(win), Now: win.End, Limit: outcomes.MaxLimit})
+	win := in.Window
+	feed, err := outcomes.ReadActivity(rctx, w.pool, w.database, outcomes.ActivityQuery{
+		After: win.Start, Now: win.End, Limit: outcomes.MaxLimit})
 	if err != nil {
 		w.logFn("WARN", "briefing: digest: %v", err)
+		in.OutcomesErr = err
+		return
 	}
-	return res, err
+	in.Outcomes.Truncated = feed.Truncated
+	in.TimingUncertain = feed.Coverage.Missed
+	for _, update := range digestActivityRows(feed, win) {
+		if update.ExecutedAt.After(win.End) {
+			continue
+		}
+		if !update.ExecutedAt.After(win.Start) {
+			if !update.ActivityAt.After(win.End) {
+				in.Earlier = append(in.Earlier, update.Row)
+			}
+			continue
+		}
+		row := update.Row
+		if update.ActivityAt.After(win.End) {
+			// A new decision landed between window close and this read.
+			// Count the execution now. Describe the decision next time.
+			row.Verdict, row.RollbackState, row.SavedHours = outcomes.VerdictPending, "", nil
+		}
+		in.Outcomes.Rows = append(in.Outcomes.Rows, row)
+	}
+	in.Outcomes.Summary = outcomes.Summarize(in.Outcomes.Rows)
 }
 
-func (w *Worker) readHeldBack(ctx context.Context) ([]ledger.WithheldEntry, error) {
+// A busy database can displace a failed recovery from recent history.
+// The same snapshot carries a separate bounded page of unresolved harm.
+// Include only updates in this window and count each action once.
+func digestActivityRows(feed outcomes.ActivityResult, win Window) []outcomes.ActivityRow {
+	rows := feed.Rows
+	if !feed.Truncated || len(feed.Outstanding) == 0 {
+		return rows
+	}
+	seen := make(map[int64]bool, len(rows))
+	for _, r := range rows {
+		seen[r.ActionID] = true
+	}
+	for _, r := range feed.Outstanding {
+		if seen[r.ActionID] || !r.ActivityAt.After(win.Start) || r.ActivityAt.After(win.End) {
+			continue
+		}
+		seen[r.ActionID] = true
+		rows = append(rows, r)
+	}
+	return rows
+}
+
+func (w *Worker) readHeldBack(ctx context.Context) ([]ledger.WithheldEntry, bool, error) {
 	rctx, cancel := context.WithTimeout(ctx, digestSourceTimeout)
 	defer cancel()
-	entries, _, err := ledger.ListOpenWithheld(rctx, w.pool,
+	entries, truncated, err := ledger.ListOpenWithheld(rctx, w.pool,
 		ledger.WithheldFilter{Limit: ledger.MaxWithheldLimit})
 	if err != nil {
 		w.logFn("WARN", "briefing: [%s] digest: read held-back decisions: %v",
 			w.database, err)
 	}
-	return entries, err
+	return entries, truncated, err
 }
 
 func (w *Worker) readInbox(ctx context.Context) (*InboxCounts, error) {

@@ -2,8 +2,10 @@ package fleet
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -81,6 +83,36 @@ func TestReadView_FleetStatusCountsVisibleOnly(t *testing.T) {
 	}
 	if v.Mode != "fleet" {
 		t.Fatalf("mode = %q, want fleet", v.Mode)
+	}
+}
+
+// UI-08: the page must know that the list is not the whole fleet before it
+// offers to lift a stop of all databases.
+func TestReadView_PartialOnlyWhenDatabasesAreLeftOut(t *testing.T) {
+	mgr := viewFleet(t)
+	all := map[string]bool{"billing": true, "search": true, "zeta": true, "gone": true}
+	for name, tc := range map[string]struct {
+		view *DatabaseManager
+		want bool
+	}{
+		"the fleet itself":        {mgr, false},
+		"every database granted":  {mgr.ReadView(all), false},
+		"one of three":            {mgr.ReadView(map[string]bool{"zeta": true}), true},
+		"none":                    {mgr.ReadView(nil), true},
+		"a full view of a part":   {mgr.ReadView(map[string]bool{"zeta": true}).ReadView(all), true},
+		"a fleet without members": {NewManager(&config.Config{Mode: "fleet"}).ReadView(all), false},
+	} {
+		summary := tc.view.FleetStatus().Summary
+		if summary.Partial != tc.want {
+			t.Errorf("%s: partial = %v, want %v", name, summary.Partial, tc.want)
+		}
+		raw, err := json.Marshal(summary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(raw), `"partial":true`); got != tc.want {
+			t.Errorf("%s: %s", name, raw)
+		}
 	}
 }
 

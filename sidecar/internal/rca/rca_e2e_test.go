@@ -73,7 +73,7 @@ func TestAnalyzeE2E_AllLogSignals(t *testing.T) {
 	cases := []tc{
 		{"log_deadlock_detected", "critical", "Deadlock",
 			map[string]any{"database": "db1", "pids": "10,20"}},
-		{"log_connection_refused", "critical", "Connection refused",
+		{"log_connection_refused", "critical", "PostgreSQL refused new connections",
 			map[string]any{"message": "too many clients"}},
 		{"log_out_of_memory", "critical", "Out of memory",
 			map[string]any{"database": "proddb"}},

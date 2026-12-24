@@ -218,6 +218,7 @@ const rejectionFactsSQL = `/* pg_sage */ SELECT q.id, COALESCE(q.action_type, ''
 	q.proposed_sql, COALESCE(q.identity_key, ''), q.decided_at, q.decided_by
 	FROM sage.action_queue q
 	WHERE q.status = 'rejected' AND q.decided_by IS NOT NULL
+	  AND NOT EXISTS (SELECT FROM sage.change_answer a WHERE a.queue_id=q.id)
 	  AND q.decided_at >= COALESCE($1::timestamptz,
 	                               now() - make_interval(secs => $2::double precision))
 	ORDER BY q.decided_at, q.id LIMIT $3`

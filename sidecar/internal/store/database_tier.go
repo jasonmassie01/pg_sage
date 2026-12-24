@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/pg-sage/sidecar/internal/config"
 )
 
 // Member tiers (fleetpol-01d). A full member gets a runtime (collector,
@@ -112,9 +114,10 @@ func (s *DatabaseStore) SetTier(ctx context.Context, id int, tier string) error 
 		if err := lockCaps(qctx, tx); err != nil {
 			return err
 		}
-		var cur string
-		err := tx.QueryRow(qctx, `/* pg_sage */ SELECT tier FROM sage.databases
-			WHERE id = $1 FOR UPDATE`, id).Scan(&cur)
+		var cur, name string
+		var enabled bool
+		err := tx.QueryRow(qctx, `/* pg_sage */ SELECT tier, name, enabled FROM sage.databases
+			WHERE id = $1 FOR UPDATE`, id).Scan(&cur, &name, &enabled)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return fmt.Errorf("%w: database %d", ErrNotFound, id)
@@ -122,6 +125,9 @@ func (s *DatabaseStore) SetTier(ctx context.Context, id int, tier string) error 
 			return fmt.Errorf("reading database %d tier: %w", id, err)
 		case cur == tier:
 			return nil
+		case tier == TierFull && (!enabled || config.ValidateDatabaseName(name) != nil):
+			return fmt.Errorf("%w: registration %d offline. Review before promotion",
+				ErrValidation, id)
 		}
 		if err := tierRoom(qctx, tx, tier); err != nil {
 			return fmt.Errorf("%w: database %d stays %s", err, id, cur)

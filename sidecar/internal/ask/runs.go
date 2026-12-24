@@ -166,7 +166,7 @@ func (s *Service) StartRun(ctx context.Context, c Caller, r Request) (RunStart, 
 		return RunStart{}, ErrDisabled
 	}
 	c = c.For(r)
-	question, err := checkRequest(c, r)
+	question, err := s.question(c, r)
 	if err != nil {
 		return RunStart{}, err
 	}

@@ -57,26 +57,16 @@ func (s *Service) View(ctx context.Context, name string) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	v := viewOf(bind.Evidence)
-	if db.ID == "" || s.Binder.control == nil {
-		return v, nil
-	}
-	rec, ok, err := s.Binder.Record(ctx, db.ID)
-	if err != nil {
-		return View{}, err
-	}
-	if ok && rec.PendingLabel != "" {
-		v.Pending = &Pending{Label: rec.PendingLabel, RequestedBy: rec.PendingBy,
-			RequestedAt: rec.PendingAt}
-	}
-	return v, nil
+	// The current review and effective label come from the same observed
+	// row. A second read could show a newer or already expired request.
+	return viewOf(bind.Evidence), nil
 }
 
 func viewOf(ev Evidence) View {
 	v := View{Database: ev.Database, Label: ev.Label, Effective: ev.Effective,
 		Verified: ev.Verified, Identity: ev.Live, Live: ev.Live, SetBy: ev.SetBy,
 		SetAt: ev.SetAt, Reasons: ev.Reasons, Critical: ev.Critical, Changed: ev.Changed,
-		Conflicts: ev.Conflicts}
+		Conflicts: ev.Conflicts, Pending: ev.pending}
 	if ev.Snapshot != nil {
 		v.Identity = *ev.Snapshot
 	}

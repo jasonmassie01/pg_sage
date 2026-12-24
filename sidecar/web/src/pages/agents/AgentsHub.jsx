@@ -10,13 +10,13 @@ import { MCPTokensPage } from '../MCPTokensPage'
 
 const TABS = [
   { key: 'agents', label: 'Agents', testId: 'agents-tab-agents' },
-  { key: 'tokens', label: 'MCP tokens', testId: 'agents-tab-tokens' },
+  { key: 'tokens', label: 'Personal keys', testId: 'agents-tab-tokens' },
 ]
 
-export function AgentsHub({ user, databases, initialTab }) {
+export function AgentsHub({ user, databases, initialTab, link }) {
   const isAdmin = user?.role === 'admin'
   const [tab, setTab] = useState(isAdmin && initialTab === 'tokens' ? 'tokens' : 'agents')
-  if (!isAdmin) return <AgentsPage user={user} databases={databases} />
+  if (!isAdmin) return <AgentsPage user={user} databases={databases} link={link} />
   return (
     <div className="space-y-4">
       <TabList id="agents" label="Agents sections" tabs={TABS} active={tab} onSelect={setTab}
@@ -29,7 +29,7 @@ export function AgentsHub({ user, databases, initialTab }) {
       <TabPanel id="agents" active={tab}>
         {tab === 'tokens'
           ? <MCPTokensPage />
-          : <AgentsPage user={user} databases={databases} />}
+          : <AgentsPage user={user} databases={databases} link={link} />}
       </TabPanel>
     </div>
   )

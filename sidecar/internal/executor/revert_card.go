@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -119,8 +118,7 @@ func (e *Executor) revertReadiness(
 		return ApprovalReadiness{LifecycleNow: now,
 			DeferReason: "the action this revert item reverts is gone"}
 	}
-	outcome, _, err := e.revertState(ctx, actionID)
-	readiness := lifecycleReadiness(action, now, err == nil && revertWithheld(outcome))
+	readiness := e.recoveryReadiness(ctx, action, now, actionID)
 	if !readiness.Eligible {
 		return readiness
 	}
@@ -132,7 +130,7 @@ func (e *Executor) revertReadiness(
 // rollback through the operator rollback, which claims the action (so it
 // runs once) and records the operator-approved rollback decision.
 func (e *Executor) runApprovedRevert(
-	ctx context.Context, action store.QueuedAction,
+	ctx context.Context, action store.QueuedAction, approvedBy int,
 ) (ApprovedRun, error) {
 	actionID, ok := RevertsAction(action)
 	if !ok {
@@ -153,9 +151,13 @@ func (e *Executor) runApprovedRevert(
 	if err != nil {
 		return ApprovedRun{}, err
 	}
-	if strings.TrimSpace(stored) != strings.TrimSpace(action.ProposedSQL) {
-		return ApprovedRun{}, fmt.Errorf("%s: the revert item differs from the rollback "+
-			"recorded with action %d", rollbackSQLMismatch, actionID)
+	forward := e.forwardSQL(ctx, actionID)
+	if _, err := checkedRecoverySQL(action, actionID, forward, stored); err != nil {
+		return ApprovedRun{}, fmt.Errorf("%s: revert changed for action %d: %w",
+			rollbackSQLMismatch, actionID, err)
+	}
+	if err := e.verifyQueuedDecision(ctx, &approvedBy); err != nil {
+		return ApprovedRun{}, err
 	}
 	reason := fmt.Sprintf("revert approved (queue item %d)", action.ID)
 	if err := e.RollbackAction(ctx, actionID, reason); err != nil {

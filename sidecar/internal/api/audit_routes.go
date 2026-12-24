@@ -106,12 +106,12 @@ func fleetDatabaseID(mgr *fleet.DatabaseManager) func(string) (int, bool) {
 func (d AuditDeps) pool(w http.ResponseWriter, r *http.Request) (*pgxpool.Pool, string, bool) {
 	name := r.URL.Query().Get("database")
 	if validateDatabaseParam(name) != nil || d.Pool == nil {
-		jsonError(w, "unknown database", http.StatusNotFound)
+		deny(w, "unknown database", http.StatusNotFound)
 		return nil, "", false
 	}
 	p := d.Pool(name)
 	if p == nil {
-		jsonError(w, "unknown database", http.StatusNotFound)
+		deny(w, "unknown database", http.StatusNotFound)
 		return nil, "", false
 	}
 	return p, name, true
@@ -149,14 +149,14 @@ func auditVerifyHandler(d AuditDeps) http.HandlerFunc {
 		}
 		req, err := parseVerifyRequest(r)
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		req.window.Key = d.checkpointKey()
 		req.window.Pruning = d.PruneBelowSignedCheckpoint
 		specs, err := chainsToVerify(r, pool)
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		ctx, cancel := req.context(w, r)
@@ -166,7 +166,7 @@ func auditVerifyHandler(d AuditDeps) http.HandlerFunc {
 		for _, spec := range specs {
 			rep, err := req.verify(ctx, pool, spec)
 			if errors.Is(err, context.DeadlineExceeded) {
-				jsonError(w, fmt.Sprintf("verifying %s took longer than %s; verify it "+
+				deny(w, fmt.Sprintf("verifying %s took longer than %s; verify it "+
 					"in from_seq/to_seq windows", spec.Chain, auditVerifyTimeout),
 					http.StatusGatewayTimeout)
 				return
@@ -302,17 +302,17 @@ func auditEvidenceHandler(d AuditDeps) http.HandlerFunc {
 		}
 		scope, err := evidenceScope(r, name)
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		pack, err := evidence.Build(r.Context(), d.evidenceSources(pool, name), scope,
 			d.EvidenceKey, time.Now())
 		switch {
 		case errors.Is(err, evidence.ErrScope):
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		case errors.Is(err, evidence.ErrNotFound):
-			jsonError(w, "no such action", http.StatusNotFound)
+			deny(w, "no such action", http.StatusNotFound)
 			return
 		case err != nil:
 			internalError(w, r, "build evidence pack", err)

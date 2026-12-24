@@ -9,8 +9,12 @@ import (
 
 // DatabaseConfig describes a single database in fleet mode.
 type DatabaseConfig struct {
-	connectionOptions        string
-	Name                     string   `yaml:"name" doc:"Logical name for this database in fleet mode. Must be unique across the fleet." mode:"fleet-only"`
+	Permission        string `yaml:"permission" doc:"Pin watch, ask or act at startup." mode:"fleet-only"`
+	connectionOptions string
+
+	// The alias selects this member. Database is the physical PostgreSQL identifier.
+	Name string `yaml:"name" doc:"Unique alias. Exclude 'all', '.' and '..'." mode:"fleet-only"`
+
 	Host                     string   `yaml:"host" doc:"Hostname or IP of this fleet database." mode:"fleet-only"`
 	Port                     int      `yaml:"port" doc:"TCP port of this fleet database." mode:"fleet-only"`
 	User                     string   `yaml:"user" doc:"Login role the sidecar uses to connect to this fleet database." mode:"fleet-only"`
@@ -51,6 +55,12 @@ type DatabaseVerifyConfig struct {
 
 // ConnString builds a postgres:// URL from the config fields.
 func (d DatabaseConfig) ConnString() string {
+	return d.ConnURL().String()
+}
+
+// ConnURL also serves the connection preview, which adds a shorter timeout.
+// Always encode the database identifier exactly as it will be used at runtime.
+func (d DatabaseConfig) ConnURL() *url.URL {
 	sslMode := d.SSLMode
 	if sslMode == "" {
 		sslMode = "prefer"
@@ -63,12 +73,11 @@ func (d DatabaseConfig) ConnString() string {
 		query.Set("dbname", d.Database)
 		path = "/"
 	}
-	u := url.URL{
+	return &url.URL{
 		Scheme: "postgres", User: url.UserPassword(d.User, d.Password),
 		Host: net.JoinHostPort(d.Host, strconv.Itoa(d.Port)),
 		Path: path, RawQuery: query.Encode(),
 	}
-	return u.String()
 }
 
 // HasTag reports whether this database has the given tag.
@@ -102,6 +111,7 @@ func (d DatabaseConfig) IsLLMEnabled() bool {
 // DefaultsConfig holds default values applied to fleet databases
 // that don't override them.
 type DefaultsConfig struct {
+	Permission               string `yaml:"permission" doc:"Pin watch, ask or act at startup. Empty uses Settings."`
 	MaxConnections           int    `yaml:"max_connections" doc:"Default max_connections applied to fleet databases that don't set their own value." mode:"fleet-only"`
 	TrustLevel               string `yaml:"trust_level" doc:"Default trust level applied to fleet databases. Falls back to the global trust.level when unset." mode:"fleet-only"`
 	ExecutionMode            string `yaml:"execution_mode" doc:"Default action execution mode applied to fleet databases that don't set their own value. One of auto, approval, manual." mode:"fleet-only"`
@@ -111,6 +121,7 @@ type DefaultsConfig struct {
 
 // APIConfig configures the REST API + dashboard server.
 type APIConfig struct {
+	PublicURL  string `yaml:"public_url" doc:"Address people use to open pg_sage from a message. Include https:// and any path prefix. Empty uses directions without links." api:"string"`
 	ListenAddr string `yaml:"listen_addr" doc:"Address the REST API and dashboard HTTP server binds to (host:port). Use :8080 to listen on all interfaces."`
 
 	// TrustedProxies lists IP addresses (or CIDR blocks) whose
@@ -176,31 +187,7 @@ func (c *Config) normalize() {
 	if c.Mode == "fleet" {
 		for i := range c.Databases {
 			d := &c.Databases[i]
-			if d.TrustLevel != "" {
-				d.TrustLevelExplicit = true
-			}
-			if d.MaxConnections == 0 && c.Defaults.MaxConnections != 0 {
-				d.MaxConnections = c.Defaults.MaxConnections
-			}
-			if d.TrustLevel == "" && c.Defaults.TrustLevel != "" {
-				d.TrustLevel = c.Defaults.TrustLevel
-				d.TrustLevelExplicit = true
-			}
-			if d.TrustLevel == "" && c.Trust.Level != "" {
-				d.TrustLevel = c.Trust.Level
-			}
-			if d.ExecutionMode == "" && c.Defaults.ExecutionMode != "" {
-				d.ExecutionMode = c.Defaults.ExecutionMode
-			}
-			if d.ExecutionMode == "" {
-				d.ExecutionMode = "auto"
-			}
-			if d.CollectorIntervalSeconds == 0 && c.Defaults.CollectorIntervalSeconds != 0 {
-				d.CollectorIntervalSeconds = c.Defaults.CollectorIntervalSeconds
-			}
-			if d.AnalyzerIntervalSeconds == 0 && c.Defaults.AnalyzerIntervalSeconds != 0 {
-				d.AnalyzerIntervalSeconds = c.Defaults.AnalyzerIntervalSeconds
-			}
+			c.normalizeFleetDatabase(d)
 		}
 	}
 
@@ -226,10 +213,7 @@ func (c *Config) standaloneDatabase() DatabaseConfig {
 		CNPG:           c.Postgres.CNPG,
 	}
 	applyDatabaseURL(&db, c.Postgres.DatabaseURL)
-	db.Name = db.Database
-	if db.Name == "" {
-		db.Name = "default"
-	}
+	db.Name = StandaloneAlias(db.Database)
 	return db
 }
 
@@ -258,5 +242,36 @@ func applyDatabaseURL(db *DatabaseConfig, raw string) {
 	}
 	if mode := u.Query().Get("sslmode"); mode != "" {
 		db.SSLMode = mode
+	}
+}
+
+func (c *Config) normalizeFleetDatabase(d *DatabaseConfig) {
+	if d.TrustLevel != "" {
+		d.TrustLevelExplicit = true
+	}
+	if d.MaxConnections == 0 && c.Defaults.MaxConnections != 0 {
+		d.MaxConnections = c.Defaults.MaxConnections
+	}
+	if d.TrustLevel == "" && c.Defaults.TrustLevel != "" {
+		d.TrustLevel = c.Defaults.TrustLevel
+		d.TrustLevelExplicit = true
+	}
+	if d.TrustLevel == "" && c.Trust.Level != "" {
+		d.TrustLevel = c.Trust.Level
+	}
+	if d.Permission == "" {
+		d.Permission = c.Defaults.Permission
+	}
+	if d.ExecutionMode == "" && c.Defaults.ExecutionMode != "" {
+		d.ExecutionMode = c.Defaults.ExecutionMode
+	}
+	if d.ExecutionMode == "" {
+		d.ExecutionMode = "auto"
+	}
+	if d.CollectorIntervalSeconds == 0 && c.Defaults.CollectorIntervalSeconds != 0 {
+		d.CollectorIntervalSeconds = c.Defaults.CollectorIntervalSeconds
+	}
+	if d.AnalyzerIntervalSeconds == 0 && c.Defaults.AnalyzerIntervalSeconds != 0 {
+		d.AnalyzerIntervalSeconds = c.Defaults.AnalyzerIntervalSeconds
 	}
 }

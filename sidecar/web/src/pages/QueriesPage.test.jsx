@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { QueriesPage } from './QueriesPage'
 import { QueryDetailPage } from './QueryDetailPage'
 import { StackedAreaChart } from '../components/StackedAreaChart'
-import { queryDetailParams, stackSeries } from '../lib/workload'
+import { queryDetailParams, queryScopeHash, stackSeries } from '../lib/workload'
 import { stubFetch } from '../test/fetchStub'
 import { QueryPageLink } from './cases/QueryPageLink'
 
@@ -190,3 +190,89 @@ describe('QueryPageLink', () => {
     expect(screen.queryByTestId('case-query-link')).toBeNull()
   })
 })
+
+describe('query identity at the page boundary', () => {
+  it.each(['9223372036854775807', '-9223372036854775808', '0'])(
+    'recognizes %s and preserves the explicit target over the picker', id => {
+      const route = '#/query?queryid=' + id + '&database=orders+%2B+%26+pay%3F%25'
+      expect(queryDetailParams(route, 'main')).toEqual({
+        queryid: id, database: 'orders + & pay?%',
+      })
+    })
+
+  it.each([
+    'queryid=042', 'queryid=-0', 'queryid=-9223372036854775809',
+    'queryid=9223372036854775808', 'queryid=1&queryid=2', 'queryid=1&%71ueryid=1',
+    'queryid=1&database=', 'queryid=1&database=all', 'queryid=1&database=..',
+    'queryid=1&database=orders&database=shop', 'queryid=1&database=shop&db=shop',
+    'queryid=1&db=orders', 'queryid=1&database=%00', 'queryid=1&database=a%2',
+    'queryid=1&database=%ff', 'queryid=1&database=' + 'a'.repeat(64),
+  ])('does not request a detail or call site for %s', query => {
+    const fetch = stubFetch({})
+    render(<QueryDetailPage database="shop" route={'#/query?' + query} />)
+    expect(screen.getByText(/(select a database|no valid query ID|invalid query link)/i))
+      .toBeInTheDocument()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([null, undefined, '', 'all', '..', [['shop']]])(
+    'does not fill an omitted scope from an invalid picker %j', db => {
+      expect(queryDetailParams('/query?queryid=42', db).database).toBeNull()
+    })
+
+  it('allows a single-database row to inherit the matching response scope', async () => {
+    renderQueries({ database: 'shop', coverage: 'full',
+      queries: [topRow({ database: undefined })] })
+    const row = await screen.findByTestId('top-query-row')
+    expect(within(row).getByRole('link')).toHaveAttribute(
+      'href', '#/query?queryid=9007199254740993&database=shop')
+  })
+
+  it.each([
+    ['all', undefined, '42'], ['shop', 'other', '42'], ['shop', 'shop', 9007199254740992],
+    ['shop', 'shop', '9223372036854775808'],
+  ])('keeps an unverified %s row visible without a link', async (scope, db, id) => {
+    renderQueries({ database: scope, coverage: 'full',
+      queries: [topRow({ database: db, queryid: id })] }, waitBody(), scope)
+    const row = await screen.findByTestId('top-query-row')
+    expect(row).toHaveTextContent('SELECT * FROM orders')
+    expect(within(row).queryByRole('link')).toBeNull()
+  })
+
+  it.each([[9007199254740992, 'shop'], ['-9223372036854775809', 'shop'], ['42', 'all']])(
+    'does not offer case links for %j on %j', (id, db) => {
+      render(<QueryPageLink queryid={id} database={db} />)
+      expect(screen.queryByRole('link')).toBeNull()
+    })
+})
+
+it('distinguishes invalid query targets from a missing picker selection', () => {
+  const fetch = stubFetch({})
+  render(<QueryDetailPage database="shop" route="#/query?queryid=42&database=all" />)
+  expect(screen.getByRole('alert')).toHaveTextContent(/invalid query link.+one database/i)
+  expect(screen.queryByTestId('query-detail-pick')).toBeNull()
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+it.each([['other', '42'], ['shop', '43'], ['shop', undefined], ['shop', 9007199254740992]])(
+  'withholds history and call-site lookups for an unrelated response %j %j', async (db, id) => {
+    const fetch = stubFetch({ '/api/v1/queries/42': { json: {
+      database: db, queryid: id, query: 'SELECT unrelated',
+    } } })
+    render(<QueryDetailPage route="#/query?queryid=42&database=shop" database="shop" />)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not verify this query/i)
+    expect(screen.queryByText('SELECT unrelated')).toBeNull()
+    expect(screen.queryByTestId('query-history')).toBeNull()
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+it.each([
+  ['?queryid=42&database=orders', 'all', 'all', '', '#/queries'],
+  ['?queryid=42', 'orders', 'all', 'front end', '#/queries?tag=front+end'],
+  ['?queryid=42&database=', 'all', 'shop', '', '#/queries?database=shop'],
+  ['?queryid=42&database=retired', 'all', 'shop', '', '#/queries?database=shop'],
+  ['?queryid=42', 'all', 'all', '', '#/queries'],
+])('returns to Workload when leaving a bound or ambiguous scope %s',
+  (suffix, current, target, tag, expected) => {
+    expect(queryScopeHash('#/query' + suffix, current, target, tag)).toBe(expected)
+  })

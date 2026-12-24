@@ -101,7 +101,7 @@ func buildPagerDutyPayload(
 			Summary:       evt.Subject,
 			Source:        source,
 			Severity:      mapPDSeverity(evt.Severity),
-			Timestamp:     time.Now().UTC().Format(time.RFC3339),
+			Timestamp:     evt.deliveryTime().UTC().Format(time.RFC3339),
 			Component:     component,
 			Class:         evt.Type,
 			CustomDetails: evt.Data,

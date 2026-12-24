@@ -20,8 +20,9 @@ import (
 
 // Reading is one sample of cumulative counters.
 type Reading struct {
-	At       time.Time
-	Database string
+	DatabaseBytes int64
+	At            time.Time
+	Database      string
 	// StatementsKnown is false when pg_stat_statements is not installed,
 	// not preloaded, older than 1.8 or failed to read (StatementsErr):
 	// DBTimeMs, Calls and Blocks are then zero, not measured.
@@ -55,6 +56,9 @@ type StatementCounters struct {
 
 // Cost is pg_sage's cost per collector cycle between two readings.
 type Cost struct {
+	DatabaseBytes    int64
+	StatementEntries int
+	EntriesKnown     bool
 	// Known is false without a usable previous reading (first sample,
 	// statistics reset, no time elapsed): rates are then zero, not
 	// measured. SchemaBytes is always the latest reading's.
@@ -143,7 +147,7 @@ func statementsUnavailable(err error) bool {
 // Between is the cost per collector cycle (cycle) over the window between
 // two readings.
 func Between(prev, cur Reading, cycle time.Duration) Cost {
-	c := Cost{At: cur.At, Database: cur.Database, SchemaBytes: cur.SchemaBytes,
+	c := Cost{At: cur.At, DatabaseBytes: cur.DatabaseBytes, StatementEntries: len(cur.Statements), EntriesKnown: cur.StatementsKnown, Database: cur.Database, SchemaBytes: cur.SchemaBytes,
 		CycleSeconds: cycle.Seconds()}
 	window := cur.At.Sub(prev.At).Seconds()
 	if prev.At.IsZero() || window <= 0 || cycle <= 0 {

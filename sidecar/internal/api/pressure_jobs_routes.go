@@ -99,10 +99,10 @@ func (h pressureJobHandlers) registry(w http.ResponseWriter,
 	}
 	switch {
 	case inst == nil:
-		jsonError(w, "database not found", http.StatusNotFound)
+		deny(w, "database not found", http.StatusNotFound)
 		return "", nil, false
 	case inst.PressureJobs == nil:
-		sreErrorCode(w, "pressure jobs of "+name+" are unavailable: the database is not "+
+		denyCode(w, "pressure jobs of "+name+" are unavailable: the database is not "+
 			"connected", "pressure_jobs_unavailable", http.StatusServiceUnavailable)
 		return "", nil, false
 	}
@@ -124,11 +124,11 @@ func (h pressureJobHandlers) register(w http.ResponseWriter, r *http.Request) {
 	}
 	var body pressureJobRequest
 	if err := decodeOneJSON(r, &body); err != nil {
-		sreErrorCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
+		denyCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
 		return
 	}
 	if body.TTLSeconds < 0 || body.TTLSeconds > int64(pressure.MaxJobTTL/time.Second) {
-		sreErrorCode(w, fmt.Sprintf("ttl_seconds must be 0 (the default, %s) to %d",
+		denyCode(w, fmt.Sprintf("ttl_seconds must be 0 (the default, %s) to %d",
 			pressure.DefaultJobTTL, int64(pressure.MaxJobTTL/time.Second)),
 			"invalid_request", http.StatusBadRequest)
 		return
@@ -166,7 +166,7 @@ func (h pressureJobHandlers) list(w http.ResponseWriter, r *http.Request) {
 func (h pressureJobHandlers) end(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
-		sreErrorCode(w, "job id must be a positive integer", "invalid_request",
+		denyCode(w, "job id must be a positive integer", "invalid_request",
 			http.StatusBadRequest)
 		return
 	}
@@ -211,14 +211,14 @@ func decodeOneJSON(r *http.Request, dst any) error {
 func writePressureJobError(w http.ResponseWriter, database string, err error) {
 	switch {
 	case errors.Is(err, pressure.ErrInvalidRequest):
-		sreErrorCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
+		denyCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
 	case errors.Is(err, pressure.ErrJobNotFound):
-		sreErrorCode(w, "no active pressure job with that id in "+database, "job_not_found",
+		denyCode(w, "no active pressure job with that id in "+database, "job_not_found",
 			http.StatusNotFound)
 	default:
 		slog.Error("pressure job store failed", "database", database, "error", err)
 		w.Header().Set("Retry-After", "5")
-		sreErrorCode(w, "the pressure jobs of "+database+" could not be read or written; "+
+		denyCode(w, "the pressure jobs of "+database+" could not be read or written; "+
 			"retry", "pressure_jobs_unavailable", http.StatusServiceUnavailable)
 	}
 }

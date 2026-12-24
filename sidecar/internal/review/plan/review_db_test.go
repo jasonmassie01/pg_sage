@@ -34,6 +34,8 @@ func reviewPack(t *testing.T, db string) *workpack.Pack {
 	s.Indexes.Indexes = append(s.Indexes.Indexes, workpack.IndexFact{
 		ID: "index/idx/public.orders_status_old", Schema: "public", Table: "orders",
 		Index: "orders_status_old", Method: "btree", Valid: true, Scans: int64(0),
+		History: &workpack.IndexHistory{OID: 123, First: s.Window.From, Last: s.Window.To,
+			Epoch: "stable", MaxGapSeconds: 3600},
 		SizeBytes: 8 << 20, TableWrites: workpack.Writes{Inserts: 5000, Updates: 5000},
 		Definition:  "CREATE INDEX orders_status_old ON public.orders USING btree (status)",
 		DuplicateOf: []string{}, PrefixOf: []string{}})

@@ -47,6 +47,8 @@ describe('UsersPage SSO controls', () => {
     const role = within(rowFor('linked@x.test')).getByTestId('user-role-select')
     expect(role).not.toBeDisabled()
     fireEvent.change(role, { target: { value: 'viewer' } })
+    expect(globalThis.fetch).not.toHaveBeenCalledWith('/api/v1/users/5/role', expect.anything())
+    fireEvent.click(within(rowFor('linked@x.test')).getByRole('button', { name: /Save role/ }))
     await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith(
       '/api/v1/users/5/role', expect.objectContaining({ method: 'PUT', body: '{"role":"viewer"}' }),
     ))

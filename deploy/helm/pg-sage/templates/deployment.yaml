@@ -132,6 +132,9 @@ spec:
           {{- if .Values.persistence.existingClaim }}
           persistentVolumeClaim:
             claimName: {{ .Values.persistence.existingClaim }}
+          {{- else if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "pg-sage.fullname" . | trunc 58 | trimSuffix "-" }}-data
           {{- else }}
           emptyDir: {}
           {{- end }}

@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ReadOnlyFleet, ReadOnlyFleetTable } from './ReadOnlyFleet'
 
@@ -50,6 +51,21 @@ const names = () => {
 afterEach(() => { vi.restoreAllMocks() })
 
 describe('ReadOnlyFleetTable', () => {
+  it('uses the open issue count for the keyboard-accessible Issues column', async () => {
+    const user = userEvent.setup()
+    const calls = fakeServer(fleet)
+    render(<ReadOnlyFleetTable databases={fleet} />)
+    await waitFor(() => expect(names()).toHaveLength(3))
+    const button = screen.getByRole('button', { name: 'Issues' })
+    expect(button.closest('th')).toHaveAttribute('aria-sort', 'none')
+    button.focus()
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(calls.at(-1))
+      .toBe('/api/v1/databases?sort=open_issues&order=desc&limit=50'))
+    const column = screen.getByRole('columnheader', { name: /^Issues/ })
+    expect(column).toHaveAttribute('aria-sort', 'descending')
+  })
+
   it('asks the server for a sorted page and offers no selection', async () => {
     const calls = fakeServer(fleet)
     render(<ReadOnlyFleetTable databases={fleet} />)

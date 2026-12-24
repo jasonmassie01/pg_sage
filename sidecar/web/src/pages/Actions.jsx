@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { readPlanLink } from './actions/planSafety'
+import { normalizeTrustLevel } from '../lib/autonomy'
 import { ErrorBanner } from '../components/ErrorBanner'
 import { TabList, TabPanel } from '../components/Tabs'
 import { Term } from '../components/Term'
@@ -6,6 +8,7 @@ import { combineQueries } from '../lib/queryState'
 import { IndexAdmissionPanel } from '../components/IndexAdmissionPanel'
 import { RecommendationsTab } from './actions/RecommendationsTab'
 import { DecisionsTab } from './actions/DecisionsTab'
+import { SavedAnswers } from './actions/RememberDecision'
 import { ManagedChanges } from './actions/ManagedChanges'
 import { actionFocusID, actionTabParam, ledgerHref, queueFocusID } from './actions/actionFocus'
 import { ActionFocusNotice } from './actions/ActionFocusNotice'
@@ -15,6 +18,7 @@ import { useActionsData } from './actions/useActionsData'
 import { ExecutedTab } from './actions/ExecutedList'
 import { PendingTab } from './actions/PendingList'
 import { PlansTab } from './actions/PlansTab'
+import { PlansWaiting } from './actions/PlansWaiting'
 import { planParam } from './actions/plans'
 import { landingTab, pendingCountState } from './actions/landingTab'
 
@@ -64,8 +68,38 @@ function useLandingTab(nav, canReview, d) {
   return landing
 }
 
+function subscribeHash(notify) {
+  window.addEventListener('hashchange', notify)
+  return () => window.removeEventListener('hashchange', notify)
+}
+
+const currentHash = () => window.location.hash
+
+function usePlanNavigation(hash, database) {
+  const focus = useRef('')
+  useLayoutEffect(() => {
+    if (!focus.current) return
+    document.getElementById('actions-tab-' + focus.current)?.focus()
+    focus.current = ''
+  }, [hash])
+  return tab => {
+    const query = new URLSearchParams({ tab })
+    if (database && database !== 'all') query.set('database', database)
+    focus.current = tab
+    window.location.hash = '#/changes?' + query
+  }
+}
+
 export function Actions(props) {
-  const params = new URLSearchParams(window.location.hash.split('?')[1])
+  const hash = useSyncExternalStore(subscribeHash, currentHash)
+  const exit = usePlanNavigation(hash, props.database)
+  const params = new URLSearchParams(hash.split('?')[1])
+  const principal = JSON.stringify([props.user?.id, props.user?.role])
+  const plan = readPlanLink(hash)
+  if (plan.id || (params.has('plan') && actionTabParam(hash) === 'plans')) {
+    const key = JSON.stringify([principal, plan.database, plan.id])
+    return <LinkedPlan key={key} {...props} plan={plan} exit={exit} />
+  }
   const linked = params.get('database')
   const exact = actionFocusID() || queueFocusID()
   if (linked && linked !== props.database && (exact || actionCaseScope())) {
@@ -74,7 +108,43 @@ export function Actions(props) {
   if (exact && (!props.database || props.database === 'all')) {
     return <p role="status">Select a database and open the link for that database.</p>
   }
-  return <ScopedActions {...props} />
+  return <ScopedActions key={principal} {...props} />
+}
+
+// A link already names the work. Do not start every list or poll the previous
+// database while waiting for the inventory to authorize the requested one.
+function LinkedPlan({ plan, exit, database, user, fleetData, inventoryPending, inventoryError,
+  onRetryInventory }) {
+  if (plan.invalid) return <p role="alert">Invalid plan link. Open the current plan from
+    <a className="underline" href="#/changes?tab=plans"> the plan list</a>.</p>
+  if (inventoryError) {
+    const reason = inventoryError.message || String(inventoryError)
+    return <ErrorBanner message={`The database list is unavailable. ${reason}`}
+      onRetry={onRetryInventory} />
+  }
+  if (inventoryPending) return <p role="status">Loading the database list…</p>
+  const matches = fleetData?.databases?.filter(row => row.name === plan.database) || []
+  const known = Array.isArray(fleetData?.databases)
+  if ((known && (matches.length !== 1 || database !== plan.database)) ||
+      (database && database !== 'all' && database !== plan.database)) {
+    return <p role="alert">The linked database is unavailable.
+      <a className="underline" href="#/changes?tab=plans"> Open the plan list</a>.</p>
+  }
+  const canReview = user?.role === 'admin' || user?.role === 'operator'
+  const status = matches[0]?.status
+  const mode = normalizeTrustLevel(status?.trust_level)
+  const stopped = matches[0]?.emergency_stopped || fleetData?.summary?.fleet_stopped
+  const ready = mode && status.connected === true && !status.error && !stopped
+  return <div className="space-y-2" data-testid="actions-page">
+    <TabBar tab="plans" setTab={exit} counts={{}} canReview={canReview} compact />
+    <TabPanel id="actions" active="plans" className="space-y-2">
+      {canReview && !ready && <p role="status">Decisions are paused. {stopped
+        ? 'The emergency stop is active.'
+        : 'Check the database connection and execution policy in Fleet.'}</p>}
+      <PlansTab database={plan.database} canReview={canReview && !!ready}
+        paused={canReview && !ready} modeForDatabase={() => mode} />
+    </TabPanel>
+  </div>
 }
 
 function ScopedActions({ database, user, fleetData }) {
@@ -108,12 +178,8 @@ function ScopedActions({ database, user, fleetData }) {
         onClear={() => { nav.setActionFocus(''); nav.setTab('executed') }} />}
       {nav.caseScope && <CaseContext d={d} database={database}
         onClear={() => nav.setCaseScope('')} />}
+      {/* Observation mode is stated once, by the monitoring strip (W-19). */}
       <ScopeNote d={d} database={database} canReview={canReview} />
-      {d.single && modeForDatabase(database) === 'observation' && <p className="text-sm"
-        data-testid="actions-observation" style={{ color: 'var(--yellow)' }}>
-        Database changes are disabled in Observation mode.
-        Review issues and proposed changes; no database changes will run in this mode.
-      </p>}
       <TabBar tab={activeTab} setTab={nav.setTab} counts={d.counts} canReview={canReview} />
       <TabPanel id="actions" active={activeTab} className="space-y-4">
         {activeTab === 'recommendations' && landing.error && <div
@@ -123,6 +189,7 @@ function ScopedActions({ database, user, fleetData }) {
         {(activeTab === 'recommendations' || activeTab === 'pending') && <NotTimeScoped />}
         <TabBody tab={activeTab} ctx={ctx} />
       </TabPanel>
+      {canReview && <SavedAnswers key={database} database={database} />}
       <SafetyDetails database={database} />
     </div>
   )
@@ -166,7 +233,7 @@ function NotTimeScoped() {
     style={{ color: 'var(--text-secondary)' }}>Current state, not time-scoped.</p>
 }
 
-function TabBar({ tab, setTab, counts, canReview }) {
+function TabBar({ tab, setTab, counts, canReview, compact = false }) {
   const tabs = [{ key: 'plans', label: 'Plans' },
     { key: 'recommendations', label: 'Proposed changes' }]
   if (canReview) tabs.push({ key: 'pending', label: 'Waiting on you' })
@@ -176,6 +243,8 @@ function TabBar({ tab, setTab, counts, canReview }) {
     label: <>{t.label} {counts[t.key] !== undefined && <span className="ml-1.5"
       aria-label={`${counts[t.key]} loaded items`}>({counts[t.key]})</span>}</> }))
   return <TabList id="actions" label="Change tasks" tabs={labelled} active={tab}
+    className={compact ? 'grid grid-cols-3 lg:flex gap-1 lg:gap-2' : undefined}
+    tabClassName={compact ? 'px-1 lg:px-3 py-1 min-h-10 rounded text-[13px]' : undefined}
     onSelect={setTab} tabStyle={selected => ({
       background: selected ? 'var(--accent-solid)' : 'var(--bg-card)',
       color: selected ? '#fff' : 'var(--text-secondary)',
@@ -197,16 +266,21 @@ function TabBody({ tab, ctx }) {
   }
   if (tab === 'pending') {
     return <>
+      <PlansWaiting items={d.planItems} />
       <ManagedChanges database={database} canDecide={canReview} response={managedResponse(d)}
         statuses={['pending']} />
       <PendingTab data={d.pendingData} query={{ ...d.q.pending, refetch: d.refreshAll }}
         cards={d.cards} cases={d.cases} database={database} modeForDatabase={modeForDatabase}
-        queueFocus={queueFocus} />
+        queueFocus={queueFocus}
+        othersWaiting={d.pendingTotal > d.pendingData.pending.length} />
     </>
   }
   if (tab === 'progress' || tab === 'executed') return <LedgerTab key={tab} tab={tab} ctx={ctx} />
   if (tab === 'decisions') return <DecisionsTab database={database} />
-  if (tab === 'plans') return <PlansTab database={database} canReview={canReview} />
+  if (tab === 'plans') {
+    return <PlansTab database={database} canReview={canReview}
+      modeForDatabase={modeForDatabase} />
+  }
   return null
 }
 

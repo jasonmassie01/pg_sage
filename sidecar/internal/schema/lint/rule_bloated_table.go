@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/catalogread"
+	"github.com/pg-sage/sidecar/internal/words"
 )
 
 type ruleBloatedTable struct{}
@@ -87,7 +88,7 @@ func (r *ruleBloatedTable) collect(rows interface {
 			Category: r.Category(),
 			Description: fmt.Sprintf(
 				"Table %s.%s is ~%.0f%% bloated (%s total, ~%d rows)",
-				schema, table, bloatPct, humanSize(totalSize), reltuples),
+				schema, table, bloatPct, words.SizeLabel(totalSize), reltuples),
 			Impact: fmt.Sprintf(
 				"Last vacuum: %s. Bloated tables waste disk, pollute "+
 					"shared_buffers, and slow sequential scans", vacStr),

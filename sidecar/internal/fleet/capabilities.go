@@ -44,7 +44,8 @@ type ProviderCapabilities struct {
 // (system_identifier or address); empty with a Reason when it
 // could not be, and the database is then advised on its own.
 type InstanceOwnership struct {
-	Owner     string `json:"owner,omitempty"`
+	Owner     string `json:"owner"`
+	Hidden    bool   `json:"hidden,omitempty"`
 	IsOwner   bool   `json:"is_owner"`
 	KeySource string `json:"key_source,omitempty"`
 	Reason    string `json:"reason,omitempty"`

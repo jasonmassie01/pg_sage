@@ -69,7 +69,9 @@ func NewCircuitBreaker(cpuCeilingPct, maxSkips int) *CircuitBreaker {
 // ShouldSkip checks active_backends / max_connections against the ceiling
 // and says whether, and why, the current cycle should be skipped.
 func (cb *CircuitBreaker) ShouldSkip(ctx context.Context, pool catalogQuerier) Decision {
+	cb.mu.Lock()
 	d := Decision{Ceiling: float64(cb.cpuCeilingPct) / 100.0}
+	cb.mu.Unlock()
 	if err := pool.QueryRow(ctx, loadRatioSQL).Scan(&d.Ratio); err != nil {
 		// If we can't even query load, skip to be safe.
 		d.Ratio = 0

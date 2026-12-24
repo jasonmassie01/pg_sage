@@ -9,8 +9,7 @@ import {
 // bound to an operator or admin owner, that acts for that owner. Tokens for
 // coding agents are minted per agent on the Agents page
 // (POST /api/v1/agents/{id}/tokens); the server refuses kind "agent" here
-// (agentgov-01). The secret is shown once, with the one-line Claude Code
-// setup, and never again after it is dismissed.
+// (agentgov-01). The secret is shown once, and never again after it is dismissed.
 
 const SECRET = 'sage_mcp_NeW1-0123456789abcdefghijklmnopqrstuv'
 
@@ -69,8 +68,7 @@ describe('MCPTokensPage create form defaults', () => {
     expect(screen.queryByTestId('mcp-token-kind')).toBeNull()
     expect(el('mcp-token-scope-read')).toBeChecked()
     expect(el('mcp-token-scope-propose')).not.toBeChecked()
-    expect(el('mcp-token-scope-approve')).toBeEnabled()
-    expect(el('mcp-token-scope-approve')).not.toBeChecked()
+    expect(screen.queryByTestId('mcp-token-scope-approve')).toBeNull()
     expect(el('mcp-token-all-databases')).toBeChecked()
     expect(el('mcp-token-database-names')).toBeDisabled()
     expect(el('mcp-token-expires')).toHaveValue(30)
@@ -104,7 +102,7 @@ describe('MCPTokensPage create form defaults', () => {
 })
 
 describe('MCPTokensPage create operator token', () => {
-  it('posts the exact body and shows the secret once with the setup command', async () => {
+  it('posts the exact body and shows the secret once without an agent command', async () => {
     const clip = stubClipboard()
     const mock = await renderPage()
     await fillValid('  claude-code-laptop  ')
@@ -127,15 +125,13 @@ describe('MCPTokensPage create operator token', () => {
 
     expect(within(panel).getByTestId('mcp-token-secret-value')).toHaveTextContent(SECRET)
     expect(panel).toHaveTextContent(/not be shown again|shown only once|shown once/i)
-    const command = `claude mcp add --transport http pg_sage ${window.location.origin}`
-      + `/api/v1/mcp --header "Authorization: Bearer ${SECRET}"`
-    expect(within(panel).getByTestId('mcp-token-setup-command'))
-      .toHaveTextContent(command)
+    expect(panel).not.toHaveTextContent(/claude|Bearer/i)
+    expect(within(panel).queryByTestId('mcp-token-setup-command')).toBeNull()
+    expect(within(panel).queryByTestId('mcp-token-copy-setup')).toBeNull()
 
     fireEvent.click(within(panel).getByTestId('mcp-token-copy-secret'))
     await waitFor(() => expect(clip).toHaveBeenCalledWith(SECRET))
-    fireEvent.click(within(panel).getByTestId('mcp-token-copy-setup'))
-    await waitFor(() => expect(clip).toHaveBeenCalledWith(command))
+    expect(clip).toHaveBeenCalledTimes(1)
 
     // The new token is listed (by prefix, never by secret) and the form resets.
     const newRow = await screen.findByTestId('mcp-token-row-f0000000-0000-4000-8000-0000000000aa')
@@ -272,16 +268,15 @@ describe('MCPTokensPage owners and the approve scope', () => {
     expect(owner).toHaveValue('')
   })
 
-  it('creates an operator token with approve and a numeric owner', async () => {
+  it('creates an operator token without approve and with a numeric owner', async () => {
     const mock = await renderPage()
     await fillValid('oncall-cursor')
-    // Clicked out of order; the body lists scopes in canonical order.
-    fireEvent.click(el('mcp-token-scope-approve'))
+    expect(screen.queryByTestId('mcp-token-scope-approve')).toBeNull()
     fireEvent.click(el('mcp-token-scope-propose'))
     fireEvent.click(submit())
     await screen.findByTestId('mcp-token-secret')
     expect(postBodies(mock)).toEqual([{
-      name: 'oncall-cursor', kind: 'operator', scopes: ['read', 'propose', 'approve'],
+      name: 'oncall-cursor', kind: 'operator', scopes: ['read', 'propose'],
       databases: ['*'], expires_in_days: 30, owner_user_id: 5,
     }])
   })

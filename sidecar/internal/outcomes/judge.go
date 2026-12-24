@@ -2,6 +2,7 @@ package outcomes
 
 import (
 	"encoding/json"
+	"math"
 	"sort"
 	"strings"
 
@@ -65,7 +66,7 @@ func verdictOf(outcomeVerdict, stepVerdict, actionOutcome string) string {
 // rollbackStateOf is whether a change can still be rolled back.
 func rollbackStateOf(actionOutcome, rollbackSQL string) string {
 	switch actionOutcome {
-	case "rolled_back", "reverted":
+	case "rolled_back", "reverted", "already_restored":
 		return RollbackRolledBack
 	case "rollback_failed":
 		return RollbackFailed
@@ -83,24 +84,43 @@ func measuredVerdict(v string) bool {
 	return v == VerdictImproved || v == VerdictNoChange || v == VerdictRegressed
 }
 
-// measuredOf is the verifier's measured effect for verdict, or nil and
-// why there is none.
+// Nullable members prevent an absent baseline or result being interpreted
+// as a sampled zero. Some verifiers record only a relative percentage.
+type observation struct {
+	Metric    string   `json:"metric"`
+	Before    *float64 `json:"before"`
+	After     *float64 `json:"after"`
+	ChangePct *float64 `json:"change_pct"`
+}
+
+func (o observation) percent() (float64, bool) {
+	if o.Before == nil || o.After == nil || *o.Before <= 0 || *o.After < 0 {
+		return 0, false
+	}
+	v := (*o.After - *o.Before) / *o.Before * 100
+	return v, !math.IsInf(round(v, 1), 0) && !math.IsNaN(v)
+}
+
+// measuredOf is the verifier's measured effect or the reason it is unavailable.
 func measuredOf(verdict string, observed []byte, reason string) (*Effect, string) {
 	if !measuredVerdict(verdict) {
 		return nil, unmeasuredReason(verdict, reason)
 	}
-	var o verify.Observed
+	var o observation
 	if len(observed) == 0 || json.Unmarshal(observed, &o) != nil ||
-		(o.ChangePct == nil && o.Before == 0 && o.After == 0) {
+		strings.TrimSpace(o.Metric) == "" {
 		return nil, "no measurement was recorded"
 	}
-	if o.ChangePct != nil {
+	if o.ChangePct != nil && !math.IsInf(round(*o.ChangePct, 1), 0) {
 		return &Effect{Metric: o.Metric, ChangePct: round(*o.ChangePct, 1)}, ""
 	}
-	if o.Before == 0 {
+	if o.Before != nil && *o.Before == 0 {
 		return nil, "no baseline to compare with (the metric was 0 before the change)"
 	}
-	return &Effect{Metric: o.Metric, ChangePct: round((o.After-o.Before)/o.Before*100, 1)}, ""
+	if pct, ok := o.percent(); ok {
+		return &Effect{Metric: o.Metric, ChangePct: round(pct, 1)}, ""
+	}
+	return nil, "no measurement was recorded for both sides of the comparison"
 }
 
 func unmeasuredReason(verdict, reason string) string {

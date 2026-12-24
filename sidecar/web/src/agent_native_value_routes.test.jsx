@@ -3,6 +3,7 @@ import {
 } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
+import { settleView } from './test/settleView'
 
 const api = vi.hoisted(() => ({ useAPI: vi.fn() }))
 
@@ -91,6 +92,7 @@ describe('agent-native Value routing and navigation', () => {
     window.location.hash = '#/value'
     render(<App />)
     await screen.findByTestId('app-loaded')
+    await settleView()
     expect(window.location.hash).toBe('#/ledger?section=value')
     expect(screen.getAllByRole('heading', { level: 1, name: 'Outcome ledger' }).length)
       .toBeGreaterThan(0)
@@ -107,7 +109,7 @@ describe('agent-native Value routing and navigation', () => {
       expect(inboxLink).toHaveAttribute('href', '#/')
       expect(screen.queryByTestId('nav-value')).toBeNull()
 
-      const advanced = screen.getByRole('button', { name: 'Evidence' })
+      const advanced = screen.getByRole('button', { name: 'Advanced' })
       expect(advanced).toHaveAttribute('aria-expanded', 'false')
       expect(screen.queryByRole('link', { name: /findings explorer/i }))
         .not.toBeInTheDocument()

@@ -14,24 +14,32 @@ vi.mock('../hooks/useLiveEvents', () => ({ useLiveRefetch: () => {} }))
 vi.mock('./TimeRangePicker', () => ({ TimeRangePicker: () => null }))
 
 const STOPPED_AT = '2026-09-27T10:15:00Z'
-const running = name => ({ name, emergency_stopped: false, status: {} })
+const operator = { id: 2, role: 'operator' }
+const running = name => ({ name, database_id: 0, registration_key: 'live-' + name,
+  emergency_stopped: false, status: {} })
 const stopped = (name, by = 'op@example.com') => ({
-  name, emergency_stopped: true, emergency_stopped_by: by,
+  name, database_id: 0, registration_key: 'live-' + name, stop_key: 'stop-' + name,
+  emergency_stopped: true, emergency_stopped_by: by,
   emergency_stopped_at: STOPPED_AT, status: {},
 })
 
+// The second database keeps these per-database: one database alone counts as
+// the whole fleet (UI-08, EmergencyStopOutcome.test.jsx).
 let fetchMock
 beforeEach(() => {
-  fetchMock = vi.fn().mockResolvedValue({
-    ok: true, status: 200, json: async () => ({ status: 'ok' }),
-  })
+  fetchMock = vi.fn().mockImplementation(async url => ({
+    ok: true, status: 200, json: async () => (url === '/api/v1/databases'
+      ? { databases: [running('orders_db'), running('a&b#c')] }
+      : { status: 'stopped', stopped: 1, cancelled_actions: {}, cancel_failures: {} }),
+  }))
   globalThis.fetch = fetchMock
 })
 afterEach(() => { vi.restoreAllMocks() })
 
 function renderControl(props) {
   const onChanged = vi.fn()
-  render(<EmergencyStopControl databases={[running('orders_db')]}
+  render(<EmergencyStopControl user={operator}
+    databases={[running('orders_db'), running('other_db')]}
     selectedDB="orders_db" onChanged={onChanged} {...props} />)
   return onChanged
 }
@@ -73,13 +81,13 @@ describe('header emergency stop: scope and arm/confirm', () => {
     renderControl({ databases: [running('a'), running('b'), running('c')],
       selectedDB: 'all' })
     expect(screen.getByTestId('header-emergency-stop'))
-      .toHaveTextContent('Stop all 3 databases')
+      .toHaveTextContent('Stop changes on all 3 databases')
   })
 
   it('labels a single-database stop with its name', () => {
     renderControl()
     expect(screen.getByTestId('header-emergency-stop'))
-      .toHaveTextContent('Stop orders_db')
+      .toHaveTextContent('Stop changes on orders_db')
   })
 
   it('arms on the first click and sends nothing until confirmed', async () => {
@@ -88,8 +96,8 @@ describe('header emergency stop: scope and arm/confirm', () => {
     expect(fetchMock).not.toHaveBeenCalled()
     const dialog = screen.getByRole('alertdialog')
     expect(dialog).toHaveTextContent('orders_db')
-    expect(within(dialog).getByTestId('header-emergency-stop-confirm'))
-      .toHaveFocus()
+    expect(within(dialog).getByTestId('header-emergency-stop-cancel')).toHaveFocus()
+    expect(within(dialog).getByTestId('header-emergency-stop-confirm')).toBeEnabled()
     fireEvent.click(screen.getByTestId('header-emergency-stop-confirm'))
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1))
     expect(fetchMock).toHaveBeenCalledTimes(1)
@@ -131,7 +139,7 @@ describe('header emergency stop: scope and arm/confirm', () => {
   })
 
   it('URL-encodes the database name', async () => {
-    renderControl({ databases: [running('a&b#c')], selectedDB: 'a&b#c' })
+    renderControl({ databases: [running('a&b#c'), running('b')], selectedDB: 'a&b#c' })
     fireEvent.click(screen.getByTestId('header-emergency-stop'))
     fireEvent.click(screen.getByTestId('header-emergency-stop-confirm'))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
@@ -140,7 +148,7 @@ describe('header emergency stop: scope and arm/confirm', () => {
   })
 
   it('reports a failed stop instead of looking successful', async () => {
-    fetchMock.mockResolvedValue({
+    fetchMock.mockResolvedValueOnce({
       ok: false, status: 500,
       json: async () => ({ error: 'failed to persist emergency stop' }),
     })
@@ -155,13 +163,13 @@ describe('header emergency stop: scope and arm/confirm', () => {
   it('has accessible names for keyboard and screen-reader users', () => {
     renderControl()
     const button = screen.getByRole('button', {
-      name: /emergency stop orders_db/i })
+      name: /emergency stop changes on orders_db/i })
     expect(button).toHaveAttribute('aria-haspopup', 'dialog')
     expect(button).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(button)
     expect(button).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByRole('alertdialog'))
-      .toHaveAccessibleName(/stop autonomous actions/i)
+      .toHaveAccessibleName(/stop pg_sage changes on orders_db/i)
   })
 })
 
@@ -175,7 +183,7 @@ describe('header emergency stop: resume', () => {
 
   it('shows Resume with who stopped it and requires confirmation',
     async () => {
-      const onChanged = renderControl({ databases: [stopped('orders_db')] })
+      const onChanged = renderControl({ databases: [stopped('orders_db'), running('b')] })
       fireEvent.click(screen.getByTestId('header-emergency-resume'))
       expect(fetchMock).not.toHaveBeenCalled()
       const dialog = screen.getByRole('alertdialog')
@@ -193,7 +201,7 @@ describe('header emergency stop: resume', () => {
     renderControl({ databases: [running('a'), stopped('b')],
       selectedDB: 'all' })
     expect(screen.getByTestId('header-emergency-resume'))
-      .toHaveTextContent('Resume 1 stopped database')
+      .toHaveTextContent('Resume changes on 1 stopped database')
   })
 
   it('shows a stopped badge naming who stopped the database and when', () => {
@@ -238,7 +246,7 @@ describe('header emergency stop: fleet-wide stop (fleet-09)', () => {
     expect(badge).toHaveTextContent('orders_db STOPPED')
   })
 
-  it('reports the 409 when one database is resumed during a fleet stop',
+  it('reports the 409 when a fleet stop arrives after the individual review',
     async () => {
       fetchMock.mockResolvedValueOnce({
         ok: false, status: 409,
@@ -246,7 +254,8 @@ describe('header emergency stop: fleet-wide stop (fleet-09)', () => {
           error: 'fleet-wide stop is active: resume all first',
         }),
       })
-      renderControl({ databases: [stopped('orders_db')], fleetStop })
+      renderControl({ databases: [stopped('orders_db'), running('b')],
+        fleetStop: { fleet_stopped: false } })
       fireEvent.click(screen.getByTestId('header-emergency-resume'))
       fireEvent.click(screen.getByTestId('header-emergency-resume-confirm'))
       expect(await screen.findByRole('alert'))

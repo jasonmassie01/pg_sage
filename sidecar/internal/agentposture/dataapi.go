@@ -54,7 +54,7 @@ func withDataAPI(p Platform, schema string, f Finding) Finding {
 	switch state {
 	case DataAPIExposed:
 		f.Detail += " The project's Data API serves schema " + schema + ", so these " +
-			"grants are reachable over the internet with the project's anon key."
+			"roles can reach this schema through the API if they hold the required access."
 	case DataAPINotExposed:
 		if f.Severity == Critical {
 			f.Severity = Warning

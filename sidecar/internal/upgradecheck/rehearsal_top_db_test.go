@@ -3,6 +3,8 @@ package upgradecheck
 import (
 	"errors"
 	"testing"
+
+	"github.com/pg-sage/sidecar/internal/testdb"
 )
 
 // drill-02b: production's top statements come from pg_stat_statements,
@@ -37,7 +39,9 @@ func TestPostgresTopQueriesDB_WithoutTheExtensionIsUnavailable(t *testing.T) {
 }
 
 func TestPostgresTopQueriesDB_ReadsThisDatabasesQueries(t *testing.T) {
-	d := newDB(t, "")
+	// The statistics scan spans all databases before filtering by dbid.
+	base := testdb.Exclusive(t, "measure a known top-query sample without other packages")
+	d := newDBOn(t, base, "")
 	var preloaded bool
 	if err := d.pool.QueryRow(d.ctx, `SELECT 'pg_stat_statements' = ANY(
 		string_to_array(replace(current_setting('shared_preload_libraries'), ' ', ''), ','))`).

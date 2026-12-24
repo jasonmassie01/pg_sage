@@ -10,6 +10,7 @@ import (
 // secrets_at_rest is sealed, plaintext or key_missing; key_source is
 // configured, generated or none; plaintext_rows counts unsealed secrets.
 type SecretsPosture struct {
+	Temporary     bool   `json:"temporary_place,omitempty"`
 	SecretsAtRest string `json:"secrets_at_rest"`
 	KeySource     string `json:"key_source"`
 	PlaintextRows int    `json:"plaintext_rows"`
@@ -28,7 +29,7 @@ func registerSecurityPostureRoutes(
 			got, err := posture(r.Context())
 			if err != nil {
 				slog.Error("security posture unavailable", "error", err)
-				jsonError(w, "security posture is unavailable; see the sidecar log",
+				deny(w, "security posture is unavailable; see the sidecar log",
 					http.StatusInternalServerError)
 				return
 			}

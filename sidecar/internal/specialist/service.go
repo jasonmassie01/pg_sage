@@ -84,7 +84,8 @@ var databaseName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}$`)
 
 // admit checks scope, database permission and the rate limit, in that
 // order, and resolves the backend. Nothing reaches a backend before.
-func (s *Service) admit(id Identity, scope, database string, write bool) (Backend, error) {
+func (s *Service) admit(ctx context.Context, id Identity, scope, database string,
+	write bool) (Backend, error) {
 	if !id.Has(scope) {
 		return nil, fmt.Errorf("%w: %s", ErrScope, scope)
 	}
@@ -93,6 +94,9 @@ func (s *Service) admit(id Identity, scope, database string, write bool) (Backen
 	}
 	if !id.MayUse(database) {
 		return nil, ErrDatabaseNotPermitted
+	}
+	if scope == ScopePropose && !id.canPropose(ctx, database) {
+		return nil, fmt.Errorf("%w: authorized proposal identity required", ErrScope)
 	}
 	limiter := s.reads
 	if write {
@@ -144,7 +148,7 @@ func links(database, id string) Links {
 // Status is an investigation's progress.
 func (s *Service) Status(ctx context.Context, id Identity, database,
 	invID string) (StatusResponse, error) {
-	b, err := s.admit(id, ScopeRead, database, false)
+	b, err := s.admit(ctx, id, ScopeRead, database, false)
 	if err != nil {
 		return StatusResponse{}, err
 	}
@@ -189,7 +193,7 @@ func phaseOf(st sre.State) string {
 // Result is the investigation result (outcome in_progress while it runs).
 func (s *Service) Result(ctx context.Context, id Identity, database,
 	invID string) (Result, error) {
-	b, err := s.admit(id, ScopeRead, database, false)
+	b, err := s.admit(ctx, id, ScopeRead, database, false)
 	if err != nil {
 		return Result{}, err
 	}

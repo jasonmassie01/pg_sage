@@ -19,35 +19,34 @@ type changePasswordRequest struct {
 }
 
 // changePasswordHandler serves PUT /api/v1/auth/password. A wrong current
-// password counts against the per-email login limiter, so a stolen session
-// cannot guess the password faster than the login form allows.
+// password counts only against the session asking for the change.
 func changePasswordHandler(pool *pgxpool.Pool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		user := UserFromContext(r.Context())
 		if user == nil {
-			jsonError(w, "authentication required", http.StatusUnauthorized)
+			deny(w, "authentication required", http.StatusUnauthorized)
 			return
 		}
 		req, ok := decodeChangePassword(w, r, user)
 		if !ok {
 			return
 		}
-		if !reservePasswordCheck(user.Email) {
-			jsonError(w, "too many password attempts, try again later",
-				http.StatusTooManyRequests)
-			return
-		}
 		keep := ""
 		if cookie, err := r.Cookie("sage_session"); err == nil {
 			keep = auth.HashSessionToken(cookie.Value)
 		}
+		slot := loginSlot{limiter: loginLimiter, key: "password-change:" + keep}
+		if wait := slot.reserve(); wait > 0 {
+			loginLimited(w, r, wait)
+			return
+		}
 		ended, err := auth.ChangePassword(r.Context(), pool, user.ID,
 			req.Current, req.New, keep)
 		if err != nil {
-			writePasswordChangeError(w, r, user.Email, err)
+			writePasswordChangeError(w, r, slot, err)
 			return
 		}
-		passwordCheckSucceeded(user.Email)
+		slot.reset()
 		recordAuthEvent(r, pool, auth.AuthAuditEvent{
 			Event: auth.AuditPasswordChanged, ActorUserID: user.ID, TargetUserID: user.ID,
 			Detail: map[string]any{"sessions_ended": ended},
@@ -63,61 +62,44 @@ func decodeChangePassword(
 ) (changePasswordRequest, bool) {
 	var req changePasswordRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		jsonError(w, "invalid request body", http.StatusBadRequest)
+		deny(w, "invalid request body", http.StatusBadRequest)
 		return req, false
 	}
 	if !user.HasPassword {
-		jsonError(w, "no password to change: this account signs in with SSO",
+		deny(w, "no password to change: this account signs in with SSO",
 			http.StatusConflict)
 		return req, false
 	}
 	if req.Current == "" || req.New == "" {
-		jsonError(w, "current_password and new_password required", http.StatusBadRequest)
+		deny(w, "current_password and new_password required", http.StatusBadRequest)
 		return req, false
 	}
 	if err := auth.ValidatePassword(user.Email, req.New); err != nil {
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 		return req, false
 	}
 	return req, true
 }
 
-func writePasswordChangeError(w http.ResponseWriter, r *http.Request, email string,
+func writePasswordChangeError(w http.ResponseWriter, r *http.Request, slot loginSlot,
 	err error) {
 	switch {
 	case errors.Is(err, auth.ErrCurrentPasswordWrong):
 		// The reserved attempt stays counted.
-		jsonError(w, "current password is incorrect", http.StatusUnauthorized)
+		deny(w, "current password is incorrect", http.StatusUnauthorized)
 		return
 	case errors.Is(err, auth.ErrPasswordPolicy):
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, auth.ErrNoPassword):
-		jsonError(w, "no password to change: this account signs in with SSO",
+		deny(w, "no password to change: this account signs in with SSO",
 			http.StatusConflict)
 	case errors.Is(err, auth.ErrUserNotFound):
-		jsonError(w, "authentication required", http.StatusUnauthorized)
+		deny(w, "authentication required", http.StatusUnauthorized)
 	default:
 		internalError(w, r, "change password", err)
 	}
 	// No password was checked: give the attempt back.
-	refundPasswordCheck(email)
-}
-
-// reservePasswordCheck spends one of the email's login attempts.
-func reservePasswordCheck(email string) bool {
-	return loginRateLimitDisabled || loginLimiter.reserve(email)
-}
-
-func passwordCheckSucceeded(email string) {
-	if !loginRateLimitDisabled {
-		loginLimiter.reset(email)
-	}
-}
-
-func refundPasswordCheck(email string) {
-	if !loginRateLimitDisabled {
-		loginLimiter.refund(email)
-	}
+	slot.refund()
 }
 
 // resetPasswordHandler serves POST /api/v1/users/{id}/password-reset
@@ -131,7 +113,7 @@ func resetPasswordHandler(pool *pgxpool.Pool) http.HandlerFunc {
 			return
 		}
 		if caller := UserFromContext(r.Context()); caller != nil && caller.ID == id {
-			jsonError(w, "cannot reset your own password; change it from your account page",
+			deny(w, "cannot reset your own password; change it from your account page",
 				http.StatusForbidden)
 			return
 		}
@@ -153,9 +135,9 @@ func resetPasswordHandler(pool *pgxpool.Pool) http.HandlerFunc {
 func writePasswordResetError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, auth.ErrUserNotFound):
-		jsonError(w, "user not found", http.StatusNotFound)
+		deny(w, "user not found", http.StatusNotFound)
 	case errors.Is(err, auth.ErrNoPassword):
-		jsonError(w, "no password to reset: this account signs in with SSO",
+		deny(w, "no password to reset: this account signs in with SSO",
 			http.StatusConflict)
 	default:
 		internalError(w, r, "reset password", err)
@@ -172,7 +154,7 @@ func requirePasswordChanged(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user := UserFromContext(r.Context())
 		if user != nil && user.MustChangePassword && !allowedDuringPasswordChange(r) {
-			jsonError(w, passwordChangeRequiredCode, http.StatusForbidden)
+			deny(w, passwordChangeRequiredCode, http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, r)

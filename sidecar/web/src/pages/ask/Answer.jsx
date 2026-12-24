@@ -16,7 +16,7 @@ const STATUS_COLORS = {
   not_observed: 'var(--text-secondary)',
 }
 
-export function Answer({ answer }) {
+export function Answer({ answer, onRetry }) {
   const citations = list(answer.citations)
   const numbers = citationNumbers(citations)
   const byKey = new Map(citations.map(c => [citationKey(c), c]))
@@ -36,7 +36,6 @@ export function Answer({ answer }) {
         )}
         <StatusBadge status={answer.status} />
       </div>
-      <StatusMessage answer={answer} />
       {list(answer.statements).map((s, i) => (
         <p key={i} data-testid="ask-statement" className="text-sm" style={strong}>
           {s.text}
@@ -44,6 +43,7 @@ export function Answer({ answer }) {
             database={answer.database} />
         </p>
       ))}
+      <StatusMessage answer={answer} onRetry={onRetry} />
       <NotVerified items={list(answer.not_verified)} />
       <Dropped items={list(answer.dropped)} />
       <AnswerActions actions={list(answer.actions)} />
@@ -62,25 +62,37 @@ function StatusBadge({ status }) {
   )
 }
 
-function statusMessage(answer) {
-  switch (answer.status) {
-    case 'budget_exhausted':
-      return 'The daily Ask Sage token budget for you or this database is used up. '
-        + 'Try again tomorrow or ask an admin to raise the budget.'
-    case 'llm_unavailable':
-      return 'No LLM is available. An LLM must be configured for Ask Sage to answer.'
-    case 'incomplete':
-      return `The answer was cut short (stop: ${answer.stop || 'unknown'}). `
-        + 'Only the statements below were checked against evidence.'
-    default:
-      return ''
-  }
-}
+const stopReasons = new Map([
+  ['max_tokens', 'The reply reached the length limit.'],
+  ['token_budget', 'The reply reached the length limit.'],
+  ['timeout', 'The model took too long to reply.'],
+  ['wall_clock', 'The time limit ran out.'],
+  ['max_steps', 'The model reached the step limit.'],
+  ['rate_limited', 'The model is busy. Try again later.'],
+  ['cancelled', 'The request was cancelled.'],
+])
 
-function StatusMessage({ answer }) {
-  const text = statusMessage(answer)
+function StatusMessage({ answer, onRetry }) {
+  const reason = !answer.problem?.text && answer.status === 'incomplete'
+    ? stopReasons.get(answer.stop) : null
+  const fallback = {
+    budget_exhausted: "Today's AI budget is used up. Built-in questions still work.",
+    llm_unavailable: 'Connect a model in Settings or choose a built-in question.',
+    incomplete: 'The answer was cut short. Check the evidence below.',
+  }
+  const text = answer.problem?.text || fallback[answer.status]
   if (!text) return null
-  return <p data-testid="ask-status-message" className="text-sm" style={muted}>{text}</p>
+  const safeRetry = onRetry && answer.problem?.retry && !list(answer.actions).length
+  return <div role="status" data-testid="ask-status-message" className="space-y-2 text-sm">
+    {list(answer.statements).length > 0 && <p>This is only part of the answer.</p>}
+    <p style={muted}>{text}</p>
+    {reason && <>
+      <p>{reason}</p>
+      <details><summary>Details</summary><code>{answer.stop}</code></details>
+    </>}
+    {safeRetry && <button type="button" className="btn btn-secondary"
+      onClick={() => onRetry(answer.question)}>Try again</button>}
+  </div>
 }
 
 function NotVerified({ items }) {

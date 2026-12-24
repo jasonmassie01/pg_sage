@@ -17,6 +17,7 @@ import (
 type plan struct {
 	peak, target, growth, lag, budget float64
 	scale, thresh, analyze            float64
+	positive                          int
 	keys                              []string // the keys the step sets, in order
 }
 
@@ -31,9 +32,14 @@ func judge(f workpack.AutovacuumFact, g globals, cov *candidate.Coverage,
 		}
 		return candidate.Candidate{}, false
 	}
+	rise, positive := medianRise(t.dead)
 	p := plan{peak: maxOf(t.dead), target: math.Floor(TargetDeadShare * t.live),
-		growth: medianRise(t.dead) / 24, lag: g.naptimeHours + MarginHours}
+		growth: rise / 24, positive: positive, lag: g.naptimeHours + MarginHours}
 	if p.peak <= p.target {
+		return candidate.Candidate{}, false
+	}
+	if positive == 0 {
+		cov.Note("%s left alone: no measured daily rise for a trigger forecast", f.Table)
 		return candidate.Candidate{}, false
 	}
 	p.budget = p.target - p.growth*p.lag
@@ -102,10 +108,14 @@ func (p plan) render(c *candidate.Candidate, t table) string {
 	pct := (p.peak - predicted) / p.peak * 100
 	c.Prediction.SizePct = &pct
 	c.Prediction.Quantities["predicted_peak"] = predicted
-	c.Reason = fmt.Sprintf("Dead tuples on %s peaked at %.0f, %.1f%% of its %.0f live rows; "+
-		"at %.0f new dead tuples an hour, %s keeps the predicted peak at %.0f, under the "+
-		"%.0f%% target.", t.fact.Table, p.peak, p.peak/t.live*100, t.live, p.growth,
-		strings.Join(set, ", "), predicted, TargetDeadShare*100)
+	c.Reason = fmt.Sprintf("The highest estimated dead row count on %s was %.0f "+
+		"(%.1f%% of %.0f live rows). The median positive daily change across %d rises "+
+		"averages %.0f per hour. With %s and an assumed %.3f hour delay, "+
+		"the trigger plus estimated growth gives a peak near %.0f (target %.0f%%). "+
+		"Check vacuum duration, worker availability and write bursts before changing settings.",
+		t.fact.Table, p.peak, p.peak/t.live*100, t.live,
+		p.positive, p.growth, strings.Join(set, ", "),
+		p.lag, predicted, TargetDeadShare*100)
 	c.ID = candidate.NewID(c.Generator, c.Kind, c.Target, c.IDBody())
 	return ""
 }
@@ -124,7 +134,8 @@ func base(t table, g globals, p plan) candidate.Candidate {
 			Tier: candidate.TierNone, Source: "arithmetic: dead-tuple growth fitted over " +
 				"the window's daily snapshots",
 			Quantities: map[string]float64{"live_tuples": t.live, "dead_tuple_peak": p.peak,
-				"target_dead": p.target, "growth_per_hour": p.growth, "lag_hours": p.lag}}}
+				"target_dead": p.target, "growth_per_hour": p.growth, "lag_hours": p.lag,
+				"observed_days": float64(len(t.dead)), "positive_intervals": float64(p.positive)}}}
 }
 
 // fallingBehind is advice: no trigger holds the target, because the dead
@@ -132,18 +143,19 @@ func base(t table, g globals, p plan) candidate.Candidate {
 // tighter than the arithmetic asks.
 func fallingBehind(c candidate.Candidate, t table, p plan) candidate.Candidate {
 	c.Kind, c.ActionType = KindFallingBehind, candidate.ActionAdvice
-	c.Reason = fmt.Sprintf("Autovacuum is falling behind on %s: dead tuples peaked at %.0f "+
-		"(target %.0f) and grow %.0f an hour, and a tighter trigger (scale factor now %s, "+
-		"threshold now %s) cannot hold the target. Look at the table's own threshold, "+
-		"autovacuum_vacuum_cost_limit, the number of workers and long-running "+
-		"transactions that hold back cleanup.", t.fact.Table, p.peak, p.target, p.growth,
+	c.Reason = fmt.Sprintf("Autovacuum may be falling behind on %s. Estimated dead rows "+
+		"reached %.0f (target %.0f). The median positive daily change implies %.0f per hour. "+
+		"The estimate does not support a tighter trigger (scale factor now %s, "+
+		"threshold now %s). Check vacuum duration, worker availability, cost limits "+
+		"and long-running transactions.", t.fact.Table, p.peak, p.target, p.growth,
 		num(t.scale), num(t.thresh))
 	c.ID = candidate.NewID(c.Generator, c.Kind, c.Target, c.IDBody())
 	return c
 }
 
-// medianRise is the median of the day-over-day rises (a drop is a vacuum).
-func medianRise(dead []float64) float64 {
+// medianRise reports positive net changes only. A decline alone cannot
+// establish that vacuum ran or quantify the total number of dead tuples created.
+func medianRise(dead []float64) (float64, int) {
 	var rises []float64
 	for i := 1; i < len(dead); i++ {
 		if d := dead[i] - dead[i-1]; d > 0 {
@@ -151,14 +163,14 @@ func medianRise(dead []float64) float64 {
 		}
 	}
 	if len(rises) == 0 {
-		return 0
+		return 0, 0
 	}
 	sort.Float64s(rises)
 	m := len(rises) / 2
 	if len(rises)%2 == 0 {
-		return (rises[m-1] + rises[m]) / 2
+		return (rises[m-1] + rises[m]) / 2, len(rises)
 	}
-	return rises[m]
+	return rises[m], len(rises)
 }
 
 func maxOf(xs []float64) float64 {

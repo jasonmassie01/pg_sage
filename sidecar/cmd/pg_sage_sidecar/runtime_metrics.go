@@ -64,8 +64,7 @@ func writeFleetBudgetMetrics(b *strings.Builder, budget *fleet.FleetBudget) {
 }
 
 // supervisorDeclared reports whether SAGE_SUPERVISED declares a process
-// supervisor that relaunches on exit 42. Without one the UI restart would
-// simply kill the sidecar (G5-B09).
+// supervisor that relaunches on exit 42. Otherwise pg_sage replaces itself.
 func supervisorDeclared(getenv func(string) string) bool {
 	switch strings.ToLower(strings.TrimSpace(getenv("SAGE_SUPERVISED"))) {
 	case "1", "true":

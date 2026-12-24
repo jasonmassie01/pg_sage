@@ -104,13 +104,11 @@ export function LifecycleBanner({ supported, restart }) {
       style={{ ...CARD_STYLE, color: 'var(--text-secondary)' }}
     >
       <span data-testid="settings-lifecycle-banner">
-        Saved fields follow server lifecycle metadata. The LLM connection
-        and YAML fleet databases rebuild in place, trust.level and the trust
-        ceilings apply live; every other field is reported as pending
-        restart.
+        The LLM connection and YAML fleet databases can reload in place.
+        Changes to trust.level, trust ceilings and monitoring schedules take
+        effect while running. Review settings marked pending restart below.
       </span>
-      <RestartControl supported={supported}
-        restarting={restart.restarting} onRestart={restart.restartNow} />
+      <RestartControl supported={supported} {...restart} />
       {restart.dialog}
     </div>
   )

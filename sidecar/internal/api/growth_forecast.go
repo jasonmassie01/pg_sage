@@ -28,7 +28,7 @@ func growthForecastHandler(
 		q := r.URL.Query()
 		database := q.Get("database")
 		if err := validateDatabaseParam(database); err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if database == "" {
@@ -44,7 +44,7 @@ func growthForecastHandler(
 			if err != nil {
 				slog.Error("query growth forecasts failed",
 					"database", selected.name, "error", err)
-				jsonError(w, "failed to query growth forecasts", 500)
+				deny(w, "failed to query growth forecasts", 500)
 				return
 			}
 			if forecast == nil {

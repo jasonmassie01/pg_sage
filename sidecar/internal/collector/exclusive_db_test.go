@@ -28,10 +28,17 @@ func exclusivePool(t *testing.T, reason string) *pgxpool.Pool {
 // skipping: the exclusive server is configured like CI's.
 func exclusiveTextTestDB(t *testing.T, reason string) *pgxpool.Pool {
 	t.Helper()
+	return seedTextDB(t, freshStatementPool(t, reason))
+}
+
+// The view reads a cluster-wide statement file, even for a single database.
+// Clear other holders' entries only on the exclusively held test cluster.
+func freshStatementPool(t *testing.T, reason string) *pgxpool.Pool {
+	t.Helper()
 	pool := exclusivePool(t, reason)
 	mustExec(t, pool, "CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
 	mustExec(t, pool, "SELECT pg_stat_statements_reset()")
-	return seedTextDB(t, pool)
+	return pool
 }
 
 // connectPool opens a pool on dsn for the rest of the test.

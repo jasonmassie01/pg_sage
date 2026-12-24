@@ -46,9 +46,16 @@ func TestPressureJobProposer_SettlesFindingsOfEndedItems(t *testing.T) {
 			t.Fatalf("case %d: set status %s: %v", i, c.status, err)
 		}
 	}
+	// The change-origin trigger settles terminal transitions synchronously.
+	for i, c := range cases {
+		ended := c.status == "executed" || c.status == "rejected" || c.status == "expired"
+		if got := findingResolved(t, ctx, pool, findings[i]); got != ended {
+			t.Errorf("immediately after %s: resolved = %v, want %v", c.status, got, ended)
+		}
+	}
 	n, err := q.Settle(ctx)
-	if err != nil || n < 5 {
-		t.Fatalf("settle = %d, %v; want at least the 5 ended items", n, err)
+	if err != nil || n != 2 {
+		t.Fatalf("settle = %d, %v; want the failed and past-due pending items", n, err)
 	}
 	for i, c := range cases {
 		if got := findingResolved(t, ctx, pool, findings[i]); got != c.resolved {

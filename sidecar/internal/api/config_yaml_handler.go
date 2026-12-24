@@ -34,17 +34,17 @@ func configYAMLHandler(
 		var refused *configYAMLQueryError
 		switch {
 		case errors.As(err, &refused):
-			jsonError(w, refused.msg, http.StatusBadRequest)
+			deny(w, refused.msg, http.StatusBadRequest)
 			return
 		case err != nil:
 			slog.Error("config YAML: loading stored overrides failed", "error", err)
-			jsonError(w, "failed to load stored overrides", http.StatusInternalServerError)
+			deny(w, "failed to load stored overrides", http.StatusInternalServerError)
 			return
 		}
 		out, err := config.EffectiveYAML(cfg, keys, store.IsSecretConfigKey)
 		if err != nil {
 			slog.Error("config YAML: rendering failed", "error", err)
-			jsonError(w, "failed to render the configuration as YAML",
+			deny(w, "failed to render the configuration as YAML",
 				http.StatusInternalServerError)
 			return
 		}

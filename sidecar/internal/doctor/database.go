@@ -33,8 +33,8 @@ const (
 
 // databaseChecks are the checks that read the target database.
 type databaseChecks struct {
-	connection, version, role, extensions, provider, queryText, clock Check
-	platform                                                          Platform
+	connection, version, role, extensions, provider, queryText, clock, tableRead Check
+	platform                                                                     Platform
 }
 
 // runDatabaseChecks runs the target's checks in order. After a failed
@@ -48,6 +48,7 @@ func runDatabaseChecks(ctx context.Context, in Inputs) databaseChecks {
 		provider:   unknown(IDProvider, titleProvider),
 		queryText:  unknown(IDQueryText, titleQueryText),
 		clock:      unknown(IDClockSkew, titleClock),
+		tableRead:  unknown(IDTableRead, titleTableRead),
 		platform:   unknownPlatform,
 	}
 	var ok bool
@@ -67,6 +68,7 @@ func runDatabaseChecks(ctx context.Context, in Inputs) databaseChecks {
 	db.provider = providerCheck(db.platform)
 	db.queryText = queryTextCheck(ctx, pool)
 	db.clock = clockCheck(ctx, pool, in.Now)
+	db.tableRead = tableReadCheck(ctx, pool)
 	return db
 }
 

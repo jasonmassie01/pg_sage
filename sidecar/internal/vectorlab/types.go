@@ -18,6 +18,7 @@ type Manifest struct {
 	TotalTimeoutMS     int       `json:"total_timeout_ms"`
 	Variants           []Variant `json:"variants"`
 	Queries            []Query   `json:"queries"`
+	ComparePlanner     bool      `json:"compare_planner,omitempty"`
 }
 
 // Variant is one set of HNSW scan settings. The scan knobs are optional so a
@@ -69,19 +70,21 @@ type Report struct {
 	Variants        []VariantResult `json:"variants"`
 	// AmbiguousBoundaryTies counts queries whose exact top k ends in a
 	// distance tie; recall then accepts any of the tied rows.
-	AmbiguousBoundaryTies int    `json:"ambiguous_boundary_ties,omitempty"`
-	Recommendation        string `json:"recommendation,omitempty"`
-	AutoApply             bool   `json:"auto_apply"`
-	Scope                 string `json:"scope"`
+	AmbiguousBoundaryTies int                `json:"ambiguous_boundary_ties,omitempty"`
+	Recommendation        string             `json:"recommendation,omitempty"`
+	AutoApply             bool               `json:"auto_apply"`
+	Scope                 string             `json:"scope"`
+	Comparison            *PlannerComparison `json:"comparison,omitempty"`
 }
 
 type VariantResult struct {
-	Variant   Variant       `json:"settings"`
-	MinRecall float64       `json:"min_recall"`
-	P95MS     float64       `json:"p95_ms"`
-	Qualified bool          `json:"qualified"`
-	Reasons   []string      `json:"reasons"`
-	Queries   []QueryResult `json:"queries"`
+	Variant    Variant            `json:"settings"`
+	MinRecall  float64            `json:"min_recall"`
+	P95MS      float64            `json:"p95_ms"`
+	Qualified  bool               `json:"qualified"`
+	Reasons    []string           `json:"reasons"`
+	Queries    []QueryResult      `json:"queries"`
+	Comparison *VariantComparison `json:"comparison,omitempty"`
 }
 
 type QueryResult struct {
@@ -91,6 +94,30 @@ type QueryResult struct {
 	TruthCount  int      `json:"truth_count"`
 	Ambiguous   bool     `json:"ambiguous_boundary_tie"`
 	IndexNames  []string `json:"hnsw_indexes"`
+	PlanKinds   []string `json:"plan_kinds,omitempty"`
+}
+
+// PlannerComparison separates variant qualification from the decision to
+// change what the application uses. Current does not require an HNSW index.
+type PlannerComparison struct {
+	Current          VariantResult `json:"current"`
+	Trials           int           `json:"trials"`
+	DistinctQueries  int           `json:"distinct_queries"`
+	FastestQualified string        `json:"fastest_qualified,omitempty"`
+	Decision         string        `json:"decision"`
+	Reason           string        `json:"reason"`
+	NextStep         string        `json:"next_step"`
+}
+
+// VariantComparison counts paired trials. P95SavingsMS is positive for
+// a faster candidate, negative if quality recovery costs extra latency.
+type VariantComparison struct {
+	P95SavingsMS      float64 `json:"p95_savings_ms"`
+	WarmPairs         int     `json:"warm_pairs"`
+	WarmWins          int     `json:"warm_wins"`
+	RecoveredTrials   int     `json:"recovered_trials"`
+	RecallRegressions int     `json:"recall_regressions"`
+	Reason            string  `json:"reason"`
 }
 
 type row struct {
@@ -99,7 +126,8 @@ type row struct {
 }
 
 type observation struct {
-	rows    []row
-	elapsed time.Duration
-	indexes []string
+	rows     []row
+	elapsed  time.Duration
+	indexes  []string
+	planKind string
 }

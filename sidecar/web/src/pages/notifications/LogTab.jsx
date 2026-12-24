@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useAPI } from '../../hooks/useAPI'
 import { ErrorBanner } from '../../components/ErrorBanner'
 import { cardStyle, DELIVERY_STATUS_COLORS as STATUS_COLORS } from './shared'
 import { formatTime } from '../../lib/time'
@@ -11,41 +11,13 @@ function logURL(database) {
   return `/api/v1/notifications/log?${params.toString()}`
 }
 
-// readFailure names a failed log read with the server's own message and
-// the HTTP status, so an unreadable log is never mistaken for an empty one.
-async function readFailure(res) {
-  let detail = ''
-  try {
-    const body = await res.json()
-    if (body && typeof body.error === 'string') detail = `: ${body.error}`
-  } catch (err) {
-    if (!(err instanceof SyntaxError)) throw err
-  }
-  return new Error(`Failed to load log${detail} (${res.status})`)
-}
-
 export function LogTab({ database } = {}) {
-  const [entries, setEntries] = useState([])
-  const [error, setError] = useState(null)
-
-  const fetchLog = useCallback(async () => {
-    try {
-      const res = await fetch(logURL(database), { credentials: 'include' })
-      if (!res.ok) throw await readFailure(res)
-      const data = await res.json()
-      setEntries(data.log || [])
-      setError(null)
-    } catch (err) {
-      setError(err.message)
-    }
-  }, [database])
-
-  useEffect(() => {
-    fetchLog()
-    const id = setInterval(fetchLog, 30000)
-    return () => clearInterval(id)
-  }, [fetchLog])
-
+  const query = useAPI(logURL(database), 30000)
+  const entries = Array.isArray(query.data?.log) ? query.data.log : []
+  const error = query.error?.startsWith('Request failed (')
+    ? `Failed to load log (${query.errorStatus})`
+    : query.error && 'Failed to load log: ' + query.error
+  if (query.loading) return <p role="status">Loading notifications…</p>
   return (
     <div>
       {error && <div className="mb-4"><ErrorBanner message={error} /></div>}
@@ -57,7 +29,7 @@ export function LogTab({ database } = {}) {
       )) : (
         <div className="rounded-lg overflow-hidden"
           style={cardStyle}>
-          <table className="w-full text-sm">
+          <table className="sage-responsive w-full text-sm">
             <thead>
               <tr style={{
                 borderBottom: '1px solid var(--border)',
@@ -79,24 +51,24 @@ export function LogTab({ database } = {}) {
                 <tr key={e.id} style={{
                   borderBottom: '1px solid var(--border)',
                 }}>
-                  <td className="px-4 py-2"
+                  <td data-label="Event" className="px-4 py-2"
                     style={{
                       color: 'var(--text-primary)',
                     }}>
                     {e.event}
                   </td>
-                  <td className="px-4 py-2 text-xs"
+                  <td data-label="Database" className="px-4 py-2 text-xs"
                     data-testid={`notify-database-${e.id}`}
                     style={{ color: 'var(--text-secondary)' }}>
                     {e.database || 'unknown'}
                   </td>
-                  <td className="px-4 py-2"
+                  <td data-label="Subject" className="px-4 py-2"
                     style={{
                       color: 'var(--text-primary)',
                     }}>
                     {e.subject}
                   </td>
-                  <td className="px-4 py-2">
+                  <td data-label="Status" className="px-4 py-2">
                     <span data-testid={`notify-status-${e.id}`} style={{
                       color: STATUS_COLORS[e.status]
                         || 'var(--text-secondary)',
@@ -104,14 +76,14 @@ export function LogTab({ database } = {}) {
                       {e.status}
                     </span>
                   </td>
-                  <td className="px-4 py-2 text-xs"
+                  <td data-label="Error" className="px-4 py-2 text-xs"
                     data-testid={`notify-error-${e.id}`}
                     style={{
                       color: 'var(--text-secondary)',
                     }}>
                     {e.error || '-'}
                   </td>
-                  <td className="px-4 py-2 text-xs"
+                  <td data-label="Sent" className="px-4 py-2 text-xs"
                     style={{
                       color: 'var(--text-secondary)',
                     }}>

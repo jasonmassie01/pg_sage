@@ -78,7 +78,7 @@ func TestDoctorRouteModelProbeIsOptIn(t *testing.T) {
 	prober := &fakeDoctorProber{}
 	d := doctorDeps{mgr: doctorMgr("alpha"), model: prober}
 	w, r := serveDoctor(t, d, "")
-	if w.Code != http.StatusOK || len(r.Checks) != 10 {
+	if w.Code != http.StatusOK || len(r.Checks) != 12 {
 		t.Fatalf("status %d checks %d: %s", w.Code, len(r.Checks), w.Body.String())
 	}
 	if c, _ := r.Find(doctor.IDConnection); c.Status != doctor.StatusFail {

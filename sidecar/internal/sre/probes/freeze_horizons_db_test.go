@@ -91,6 +91,38 @@ func TestFreezeHorizons_StatisticsOnlyForReturnedRowsOn10kTables(t *testing.T) {
 // A table aged through its TOAST relation is returned as the table, once.
 func TestFreezeHorizons_TOASTHorizonIsItsOwner(t *testing.T) {
 	pool, ctx := freezeFixturePool(t, "freeze_toast")
+	ageDocsTOAST(t, ctx, pool)
+	assertDocsTOASTOwner(t, ctx, pool)
+}
+
+// Force the failure mode even on a fresh server. Older relations have the
+// same low maximum as the TOAST table, so they occupy the top 50 ahead of
+// it. A bounded ranking may omit docs without losing the owner mapping.
+func TestFreezeHorizons_TOASTOwnerBehindCrowdedRanking(t *testing.T) {
+	pool, ctx := freezeFixturePool(t, "freeze_toast_crowd")
+	fixtureExec(t, ctx, pool, `DO $$ BEGIN
+		FOR i IN 1..51 LOOP
+			EXECUTE format('CREATE TABLE public.older_%s (id int) WITH
+				(autovacuum_enabled = false, autovacuum_freeze_max_age = 100000)', i);
+		END LOOP;
+	END $$`)
+	ageDocsTOAST(t, ctx, pool)
+
+	const limit = 50
+	top, err := ReadFreezeHorizons(ctx, pool, limit, 0)
+	if err != nil || len(top) < limit/2 || len(top) > limit {
+		t.Fatalf("top %d returned %d owners: %v", limit, len(top), err)
+	}
+	for _, h := range top {
+		if h.Schema == "public" && h.Table == "docs" {
+			t.Fatalf("docs displaced older relations in the top %d: %+v", limit, h)
+		}
+	}
+	assertDocsTOASTOwner(t, ctx, pool)
+}
+
+func ageDocsTOAST(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
 	fixtureExec(t, ctx, pool, `CREATE TABLE public.docs (id int, body text)
 		WITH (autovacuum_enabled = false, toast.autovacuum_enabled = false,
 		      toast.autovacuum_freeze_max_age = 100000);
@@ -99,7 +131,21 @@ func TestFreezeHorizons_TOASTHorizonIsItsOwner(t *testing.T) {
 	fixtureExec(t, ctx, pool, "VACUUM (FREEZE) public.docs")
 	testdb.BurnXIDs(t, ctx, pool, 3000)
 	fixtureExec(t, ctx, pool, "VACUUM (FREEZE, PROCESS_TOAST false) public.docs")
-	horizons, err := ReadFreezeHorizons(ctx, pool, 50, 0)
+}
+
+// This private database inherits catalog ages from its template. Include
+// every candidate so both docs and its TOAST relation enter the ranking.
+// Mapping and deduplication must return the owner once at the older horizon.
+func assertDocsTOASTOwner(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+	var limit int
+	var owner int64
+	err := pool.QueryRow(ctx, `SELECT count(*), 'public.docs'::regclass::oid::bigint
+		FROM pg_catalog.pg_class`).Scan(&limit, &owner)
+	if err != nil {
+		t.Fatalf("read fixture size and docs OID: %v", err)
+	}
+	horizons, err := ReadFreezeHorizons(ctx, pool, limit, 0)
 	if err != nil {
 		t.Fatalf("ReadFreezeHorizons: %v", err)
 	}
@@ -116,6 +162,9 @@ func TestFreezeHorizons_TOASTHorizonIsItsOwner(t *testing.T) {
 		t.Fatalf("public.docs returned %d times in %+v, want once", len(found), horizons)
 	}
 	h := found[0]
+	if h.OID != owner {
+		t.Fatalf("docs returned as OID %d, want heap OID %d", h.OID, owner)
+	}
 	if !h.ViaTOAST || h.XIDAge < 3000 || h.XIDMaxAge != 100000 || h.Catalog {
 		t.Fatalf("docs horizon = %+v, want its TOAST's age (>= 3000) and maximum 100000", h)
 	}

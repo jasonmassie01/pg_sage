@@ -28,10 +28,29 @@ func (e *Engine) Resume(ctx context.Context) (ResumeReport, error) {
 func (e *Engine) resumeAll(ctx context.Context) (ResumeReport, map[int64]bool, error) {
 	var rep ResumeReport
 	unsettled := map[int64]bool{}
-	ids, err := inFlightPlans(ctx, e.cfg.Pool)
-	if err != nil {
-		return rep, unsettled, err
+	var errs []error
+	var after int64
+	for {
+		ids, err := inFlightPlans(ctx, e.cfg.Pool, after)
+		if err != nil {
+			return rep, unsettled, errors.Join(append(errs, err)...)
+		}
+		errs = append(errs, e.resumePage(ctx, ids, &rep, unsettled)...)
+		if len(ids) < maxActivePlans {
+			break
+		}
+		after = ids[len(ids)-1]
 	}
+	if rep != (ResumeReport{}) {
+		e.cfg.LogFn("plan", "resume %s: %d step(s) resumed, %d halted %s, %d held by "+
+			"another engine, %d unread", resumedNote, rep.Resumed, rep.Halted,
+			ReasonInterruptedUnknown, rep.Waiting, rep.Unreadable)
+	}
+	return rep, unsettled, errors.Join(errs...)
+}
+
+func (e *Engine) resumePage(ctx context.Context, ids []int64, rep *ResumeReport,
+	unsettled map[int64]bool) []error {
 	var errs []error
 	for _, id := range ids {
 		p, err := (&Store{pool: e.cfg.Pool}).Get(ctx, id)
@@ -41,7 +60,7 @@ func (e *Engine) resumeAll(ctx context.Context) (ResumeReport, map[int64]bool, e
 			continue
 		}
 		for _, s := range p.Steps {
-			settled, err := e.resumeStep(ctx, p, s, &rep)
+			settled, err := e.resumeStep(ctx, p, s, rep)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("plan %d step %d: resume: %w", p.ID,
 					s.Ordinal, err))
@@ -51,12 +70,7 @@ func (e *Engine) resumeAll(ctx context.Context) (ResumeReport, map[int64]bool, e
 			}
 		}
 	}
-	if rep != (ResumeReport{}) {
-		e.cfg.LogFn("plan", "resume %s: %d step(s) resumed, %d halted %s, %d held by "+
-			"another engine, %d unread", resumedNote, rep.Resumed, rep.Halted,
-			ReasonInterruptedUnknown, rep.Waiting, rep.Unreadable)
-	}
-	return rep, unsettled, errors.Join(errs...)
+	return errs
 }
 
 // resumeStep resumes step s of plan p. settled is false while another
@@ -133,7 +147,7 @@ func (e *Engine) applyResume(ctx context.Context, p Plan, s Step, d resumeDecisi
 		return e.revertStep(ctx, p, s, fmt.Sprintf("plan %d step %d: resume its revert %s",
 			p.ID, s.Ordinal, resumedNote))
 	case resumeUnknown:
-		return e.haltUnknown(ctx, p, s, d.reason)
+		return e.resumeInterruption(ctx, p, s, ev, d.reason)
 	}
 	return nil
 }
@@ -145,9 +159,17 @@ func (e *Engine) resumeRun(ctx context.Context, p Plan, s Step, kind resumeKind,
 	var approver int
 	if err := e.inTx(ctx, func(tx pgx.Tx) error {
 		var err error
-		approver, err = startApprover(ctx, tx, p, s)
+		approver, err = e.admitApprover(ctx, tx, p, s)
 		return err
 	}); err != nil {
+		if p.reviewPilot() && (errors.Is(err, pgx.ErrNoRows) || errors.Is(err, ErrNotApproved) ||
+			errors.Is(err, errReviewAuthority)) {
+			if kind == resumeRetryStart {
+				return e.voidReviewStart(ctx, p, s, ErrNotApproved)
+			}
+			return e.haltUnknown(ctx, p, s, fmt.Sprintf(
+				"review has no live approval, reconcile queue item %d", ev.queueID))
+		}
 		return err
 	}
 	switch kind {
@@ -195,22 +217,39 @@ func (e *Engine) resumeJudging(ctx context.Context, p Plan, s Step, ev resumeEvi
 // haltUnknown halts step s (where a legal move allows it) and plan p with
 // interrupted_unknown and why; the notification goes out after the commit.
 func (e *Engine) haltUnknown(ctx context.Context, p Plan, s Step, why string) error {
+	return e.haltInterrupted(ctx, p, s, why, nil)
+}
+
+func (e *Engine) haltInterrupted(ctx context.Context, p Plan, s Step,
+	why string, receipt map[string]any) error {
 	reason := ReasonInterruptedUnknown + ": " + why
+	detail := map[string]any{"interrupted": true}
+	w := stepWrite{reason: reason, claim: true, detail: receipt}
+	if receipt == nil {
+		w.detail = map[string]any{"resumed": resumedNote}
+	} else {
+		w.requireQueue, w.requireClaim, w.requireSQL = s.Runtime.QueueID, true, &s.ProposedSQL
+		for k, v := range receipt {
+			detail[k] = v
+		}
+	}
 	var next followUp
 	err := e.inTx(ctx, func(tx pgx.Tx) error {
 		cur, ok, err := lockForResume(ctx, tx, p.ID)
 		if err != nil || !ok {
 			return err
 		}
+		if receipt != nil && (p.PlanHash != cur.PlanHash || cur.Status != StatusRunning) {
+			return ErrStepMoved
+		}
 		if legal(s.Runtime.State, StateHalted) {
 			if err := e.transitionTx(ctx, tx, p.ID, cur.PlanHash, s.ID, s.Runtime.State,
-				StateHalted, stepWrite{reason: reason, claim: true,
-					detail: map[string]any{"resumed": resumedNote}}); err != nil {
+				StateHalted, w); err != nil {
 				return err
 			}
 			s.Runtime.State, s.Runtime.StateReason = StateHalted, reason
 		}
-		next, err = e.halt(ctx, tx, cur, s, reason, map[string]any{"interrupted": true})
+		next, err = e.halt(ctx, tx, cur, s, reason, detail)
 		return err
 	})
 	if err != nil || next == nil {

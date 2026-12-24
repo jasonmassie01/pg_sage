@@ -141,8 +141,22 @@ func TestReconcileStuck_CreateIndexRollback(t *testing.T) {
 	pool, ctx := requireDB(t)
 	exec := stuckExecutor(t, pool)
 	_, index, create := rbFixture(t, ctx, pool)
-	missing := insertStuckRollback(t, ctx, pool, "drop_index", create,
-		stuckGrace(exec)+time.Minute)
+	age := exec.ddlTimeoutFor(concurrentIndexRollbackSQL(create)) + stuckRollbackSlack
+	young := stuckGrace(exec) + time.Minute
+	if young >= age {
+		t.Fatal("fixture requires a longer index build timeout than ordinary DDL")
+	}
+	missing := insertStuckRollback(t, ctx, pool, "drop_index", create, young)
+	reconcileOnce(t, ctx, exec)
+	if outcome, _ := actionOutcomeFor(t, pool, missing); outcome != "rolling_back" {
+		t.Fatalf("index build within its deadline: outcome = %q, want rolling_back", outcome)
+	}
+	age += time.Minute
+	if _, err := pool.Exec(ctx, `UPDATE sage.action_log
+		SET measured_at = now() - make_interval(secs => $2) WHERE id = $1`,
+		missing, age.Seconds()); err != nil {
+		t.Fatal(err)
+	}
 	reconcileOnce(t, ctx, exec)
 	if outcome, _ := actionOutcomeFor(t, pool, missing); outcome != "rollback_failed" {
 		t.Fatalf("missing index: outcome = %q, want rollback_failed", outcome)
@@ -153,8 +167,7 @@ func TestReconcileStuck_CreateIndexRollback(t *testing.T) {
 	if _, err := pool.Exec(ctx, create); err != nil {
 		t.Fatalf("create index: %v", err)
 	}
-	back := insertStuckRollback(t, ctx, pool, "drop_index", create,
-		stuckGrace(exec)+time.Minute)
+	back := insertStuckRollback(t, ctx, pool, "drop_index", create, age)
 	reconcileOnce(t, ctx, exec)
 	if outcome, _ := actionOutcomeFor(t, pool, back); outcome != "rolled_back" {
 		t.Fatalf("restored index: outcome = %q, want rolled_back", outcome)

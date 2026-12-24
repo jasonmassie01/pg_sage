@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/pg-sage/sidecar/internal/agentguard"
+	"github.com/pg-sage/sidecar/internal/agentguard/grants"
 	"github.com/pg-sage/sidecar/internal/executor"
 	"github.com/pg-sage/sidecar/internal/policy"
 )
@@ -72,7 +72,7 @@ func applyCorrection(ctx context.Context, db agentguard.KillTarget,
 	if err != nil {
 		return 0, fmt.Errorf("upkeep: encoding action state: %w", err)
 	}
-	run := correction{db: db, cr: cr, stmts: stmts, before: before, after: after}
+	run := correction{db: db, cr: cr, role: role, stmts: stmts, before: before, after: after}
 	calls := 0
 	return db.Executor.Apply(ctx, executor.ActionIntent{Request: req,
 		Authorize: func(ctx context.Context) (executor.ActionPolicyDecision, error) {
@@ -83,6 +83,7 @@ func applyCorrection(ctx context.Context, db agentguard.KillTarget,
 }
 
 type correction struct {
+	role          string
 	db            agentguard.KillTarget
 	cr            agentguard.ClusterRole
 	stmts         []string
@@ -91,22 +92,38 @@ type correction struct {
 
 // execute runs the statements and records them in one transaction.
 func (c correction) execute(ctx context.Context,
-	decision executor.ActionPolicyDecision) (int64, error) {
-	var id int64
-	err := pgx.BeginFunc(ctx, c.db.Pool, func(tx pgx.Tx) error {
-		for _, s := range c.stmts {
-			if _, err := tx.Exec(ctx, "/* pg_sage agent_drift v1 */ "+s); err != nil {
-				return fmt.Errorf("upkeep: %s: %w", s, err)
-			}
+	decision executor.ActionPolicyDecision) (id int64, result error) {
+	var attempt executor.AgentAttempt
+	defer attempt.Finish(ctx, &id, &result)
+	if err := grants.SettleStaleRevokes(ctx, c.db.Pool, c.cr.PrincipalID); err != nil {
+		return 0, err
+	}
+	tx, err := c.db.Pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	op := executor.AgentOperation{Action: executor.ActionTypeGuardRevoke,
+		PrincipalID: c.cr.PrincipalID, Roles: []string{c.role},
+		Arguments: map[string]any{"role": c.role, "statements": c.stmts, "cluster": c.cr.ClusterKey}}
+	if err := attempt.Start(ctx, c.db.Pool, tx, decision.DecisionID, op); err != nil {
+		return 0, err
+	}
+	for _, s := range c.stmts {
+		if _, err := tx.Exec(ctx, "/* pg_sage agent_drift v1 */ "+s); err != nil {
+			return 0, fmt.Errorf("upkeep: %s: %w", s, err)
 		}
-		return tx.QueryRow(ctx, `/* pg_sage agent_drift_record v1 */
+	}
+	err = tx.QueryRow(ctx, `/* pg_sage agent_drift_record v1 */
 			INSERT INTO sage.action_log (action_type, sql_executed, before_state,
 				after_state, outcome, decision_id, principal_id, measured_at)
 			VALUES ($1, $2, $3, $4, 'success', NULLIF($5::bigint, 0), $6, now())
 			RETURNING id`, executor.ActionTypeGuardRevoke, strings.Join(c.stmts, ";\n"),
-			c.before, c.after, decision.DecisionID, c.cr.PrincipalID).Scan(&id)
-	})
+		c.before, c.after, decision.DecisionID, c.cr.PrincipalID).Scan(&id)
 	if err != nil {
+		return 0, err
+	}
+	if err := attempt.Commit(ctx, tx, id); err != nil {
 		return 0, err
 	}
 	executor.RecordPoolOutcome(c.db.Pool, executor.ActionTypeGuardRevoke, "success")

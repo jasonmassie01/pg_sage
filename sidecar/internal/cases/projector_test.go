@@ -399,7 +399,7 @@ func TestProjectBrokenQueryHintAddsRetireAction(t *testing.T) {
 	}
 }
 
-func TestProjectFindingRoleWorkMemPromotionAddsReviewedAction(t *testing.T) {
+func TestProjectFindingRoleWorkMemPromotionOffersOnlyHumanSteps(t *testing.T) {
 	f := SourceFinding{
 		ID:               "wm-role",
 		DatabaseName:     "prod",
@@ -424,9 +424,24 @@ func TestProjectFindingRoleWorkMemPromotionAddsReviewedAction(t *testing.T) {
 		t.Fatalf("ActionCandidates = %d, want 1", len(got.ActionCandidates))
 	}
 	action := got.ActionCandidates[0]
-	assertCandidate(t, action, "promote_role_work_mem", "moderate", f.RecommendedSQL)
+	if action.ActionType != "promote_role_work_mem" || action.RiskTier != "moderate" ||
+		action.ProposedSQL != "" || len(action.VerificationPlan) != 0 ||
+		len(action.OutputModes) != 1 || action.OutputModes[0] != "generate_pr_or_script" {
+		t.Fatalf("legacy role advice must not be executable: %+v", action)
+	}
 	if action.ScriptOutput == nil {
-		t.Fatal("expected role setting script output")
+		t.Fatal("missing manual review steps")
+	}
+	for _, line := range strings.Split(strings.TrimSpace(action.ScriptOutput.MigrationSQL), "\n") {
+		if !strings.HasPrefix(line, "--") || strings.Contains(line, "ALTER ROLE") {
+			t.Fatalf("executable line in human guidance: %q", line)
+		}
+	}
+	f.Category = "work_mem_promotion"
+	f.RecommendedSQL = ""
+	current := projectFinding(f)
+	if len(current.ActionCandidates) != 1 || current.ActionCandidates[0].ProposedSQL != "" {
+		t.Fatalf("current role advice: %+v", current)
 	}
 	if action.RequiresMaintenanceWindow {
 		t.Fatal("role work_mem promotion should not require maintenance window")

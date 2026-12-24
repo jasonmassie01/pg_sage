@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  budgetState, connectionLabel, findingsLabel, formatRun, haLabel, joinRuntime,
+  budgetState, connectionLabel, findingsLabel, formatRun, haLabel, healthLabel, joinRuntime,
   stopLabel, trustState,
 } from './runtimeStatus'
 
@@ -45,9 +45,38 @@ describe('runtime labels', () => {
     expect(haLabel(undefined)).toBe('')
   })
 
-  it('counts findings, defaulting a missing critical count to 0', () => {
-    expect(findingsLabel({ findings_open: 0 })).toBe('0 open · 0 critical')
+  it('distinguishes verified zero from a missing or inconsistent count', () => {
+    expect(findingsLabel({ findings_open: 0, findings_critical: 0 })).toBe('0 open · 0 critical')
+    expect(findingsLabel({ findings_open: 0 })).toBe('—')
+    expect(findingsLabel({ findings_open: 3 })).toBe('—')
+    expect(findingsLabel({ findings_open: 3, findings_critical: 1 })).toBe('3 open · 1 critical')
+    for (const bad of [null, 2.5, -1, '0', 4, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(findingsLabel({ findings_open: 3, findings_critical: bad })).toBe('—')
+    }
     expect(findingsLabel({})).toBe('—')
+  })
+
+  it('admits only bounded health and whole token counts', () => {
+    for (const bad of [-1, null, '7', 0.5, 101, Infinity]) {
+      expect(healthLabel({ health_score: bad })).toBe('—')
+    }
+    for (const n of [0, 1, 99, 100]) expect(healthLabel({ health_score: n })).toBe(String(n))
+    for (const n of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(budgetState({ llm_budget: { used: n, allocation: 1 } }).label).toBe('—')
+      expect(budgetState({ llm_budget: { used: 1, allocation: n } }).label).toBe('—')
+    }
+  })
+
+  it('withholds certainty for a missing, malformed or unknown control', () => {
+    for (const value of [undefined, null, 0, 1, 'false', {}, []]) {
+      expect(stopLabel({ emergency_stopped: value })).toBe('unknown')
+      expect(trustState({ trust_level: value }, 'observation'))
+        .toEqual({ effective: 'unknown', override: false })
+    }
+    expect(stopLabel({ emergency_stopped: true, emergency_stopped_by: {} }))
+      .toBe('stopped by an unknown actor')
+    expect(trustState({ trust_level: 'auto' }, 'advisory'))
+      .toEqual({ effective: 'unknown', override: false })
   })
 
   it('marks an override only against a registration', () => {

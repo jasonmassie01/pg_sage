@@ -125,8 +125,8 @@ func TestToolsListNarrowsTheDatabaseEnumToWhereTheToolWorks(t *testing.T) {
 	require.Equal(t, []string{"billing", "orders"}, databaseEnum(t, listed["explain_query"]))
 	require.Equal(t, []string{"billing", "orders"}, databaseEnum(t, listed["query_sources"]),
 		"query_sources samples pg_stat_activity and needs no extension")
-	require.Equal(t, []string{"orders"}, databaseEnum(t, listed["whatif_index"]),
-		"whatif_index measures pg_stat_statements query ids")
+	require.Equal(t, []string{"billing", "orders"}, databaseEnum(t, listed["whatif_index"]),
+		"whatif_index explains missing workload or extension support")
 	backend.set(ExtensionFamily("pg_stat_statements"), "orders", false)
 	require.NotContains(t, listedSchemas(t, server, adminCtx), "top_queries",
 		"no permitted database can serve it")
@@ -250,7 +250,7 @@ func TestOnlyGatedToolsAreChecked(t *testing.T) {
 			gated++
 		}
 	}
-	require.Equal(t, 8, gated, "ask_sage, five specialist tools, top_queries, whatif_index")
+	require.Equal(t, 7, gated, "ask_sage, five specialist tools, top_queries")
 	require.Equal(t, gated*2, backend.checkCount(), "one check per gated tool and database")
 }
 
@@ -258,7 +258,7 @@ func TestAvailabilityFamilies(t *testing.T) {
 	require.Equal(t, FamilyAsk, availabilityFamily("ask_sage"))
 	require.Equal(t, FamilySpecialist, availabilityFamily("specialist_investigation_status"))
 	require.Equal(t, ExtensionFamily("pg_stat_statements"), availabilityFamily("top_queries"))
-	require.Equal(t, ExtensionFamily("pg_stat_statements"), availabilityFamily("whatif_index"))
+	require.Equal(t, "", availabilityFamily("whatif_index"))
 	for _, name := range []string{"query_sources", "explain_query", "lint_migration",
 		"list_databases", "get_policy", "nope", ""} {
 		require.Equal(t, "", availabilityFamily(name), name)

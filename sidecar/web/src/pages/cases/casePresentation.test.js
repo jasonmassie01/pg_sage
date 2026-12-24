@@ -91,6 +91,38 @@ describe('Case presentation grounded in reported evidence', () => {
     expect(actionAvailability({ ...row, action_candidates: [] })).toContain('No proposed change is attached')
   })
 
+  // The gate's observation-mode code is observe_only (policy/gate.go); the
+  // walkthrough showed every Observation-mode issue as "blocked".
+  it('reads the gate observe_only code as Observation mode and names other blocks', () => {
+    const row = finding('missing_index', {}, { action_candidates: [{
+      action_type: 'create_index', policy_decision: {
+        decision: 'blocked', blocked_reason: 'observe_only' },
+    }] })
+    expect(actionAvailability(row)).toBe('Database changes are disabled in Observation mode. '
+      + 'You can review this proposal in Changes.')
+    const windowed = { ...row, action_candidates: [{ policy_decision: {
+      decision: 'blocked', blocked_reason: 'outside_maintenance_window' } }] }
+    expect(actionAvailability(windowed)).toBe('The proposed change is blocked: outside '
+      + 'maintenance window. Review it in Changes before choosing a next step.')
+    const unnamed = { ...row, action_candidates: [{ policy_decision: { decision: 'blocked' } }] }
+    expect(actionAvailability(unnamed)).toBe('The proposed change is blocked. Review it in '
+      + 'Changes before choosing a next step.')
+  })
+
+  it('points every next step at Changes and calls the record an issue', () => {
+    const rows = [
+      finding('duplicate_index', {}, { action_candidates: [{ action_type: 'drop_unused_index' }] }),
+      finding('duplicate_index', {}, { action_candidates: [{ blocked_reason: 'provider_unsupported' }] }),
+      finding('duplicate_index', {}, { action_candidates: [{ blocked_reason: 'permission denied' }] }),
+    ]
+    for (const row of rows) {
+      expect(actionAvailability(row)).toMatch(/ in Changes( before choosing a next step)?\.$/)
+      expect(actionAvailability(row)).not.toMatch(/Actions/)
+    }
+    expect(casePresentation(finding('unmapped_category')).observed)
+      .toBe('See the reported condition and supporting evidence in this issue.')
+  })
+
   it('keeps case and database identity across all scoped routes', () => {
     const row = { case_id: 'finding:db one:q/a?b', database_name: 'db one' }
     for (const page of ['cases', 'ask', 'actions']) {

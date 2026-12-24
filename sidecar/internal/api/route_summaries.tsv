@@ -1,0 +1,360 @@
+/	Open the application
+/api/v1/specialist/	Serve the Postgres specialist protocol
+/health	Check that the process responds
+/ready	Check whether startup and control storage are ready
+DELETE /api/v1/agents/{id}/identities	Unlink an external identity from an agent
+DELETE /api/v1/auth/sessions	Sign out this account's other sessions
+DELETE /api/v1/chatops/identities/{id}	Unlink a chat account
+DELETE /api/v1/config/databases/{id}/{key}	Remove one database override
+DELETE /api/v1/config/global/{key}	Restore a shared setting to its source value
+DELETE /api/v1/databases/{db}/answers/{id}	Allow pg_sage to ask a deferred question again
+DELETE /api/v1/databases/managed/{id}	Stop managing a registered database
+DELETE /api/v1/mcp/tokens/{id}	Revoke one MCP key
+DELETE /api/v1/notifications/channels/{id}	Remove a message destination
+DELETE /api/v1/notifications/mutes	Remove a notification mute
+DELETE /api/v1/notifications/rules/{id}	Remove a delivery rule
+DELETE /api/v1/restart	Cancel a restart waiting for changes to finish
+DELETE /api/v1/users/{id}	Delete a user
+DELETE /api/v1/users/{id}/database-grants/{database}	Remove access granted on one database
+DELETE /api/v1/users/{id}/oidc	Unlink the user's sign-in provider
+GET /api/v1/action-outcomes	List recorded action outcomes
+GET /api/v1/actions	List proposed and completed changes
+GET /api/v1/actions/{id}	Inspect one proposed or completed change
+GET /api/v1/actions/pending	List changes awaiting review
+GET /api/v1/actions/pending/count	Count changes awaiting review
+GET /api/v1/admission	List admission controls for database work
+GET /api/v1/admission/{name}	Inspect the named admission control
+GET /api/v1/agent-classifications/{database}	List column classifications for a database
+GET /api/v1/agent-classifications/{database}/column	Read an individual column classification
+GET /api/v1/agent-environments/{database}	Read the environment used for agent policy
+GET /api/v1/agentdb/decommission	Inspect retirement status for the legacy agent database feature
+GET /api/v1/agents	List registered agents
+GET /api/v1/agents/{id}	Read one agent and its current limits
+GET /api/v1/agents/{id}/activity	Inspect an agent's recent activity
+GET /api/v1/agents/{id}/changes	List changes attributed to an agent
+GET /api/v1/agents/{id}/connection	Check whether an agent key has been used
+GET /api/v1/agents/{id}/grant-requests	List access requests made by the agent
+GET /api/v1/agents/{id}/grants	Review access granted to the agent
+GET /api/v1/agents/{id}/identities	List identities bound to an agent
+GET /api/v1/agents/freezes	Review active agent freezes
+GET /api/v1/ai/example	Preview an example of information sent to AI
+GET /api/v1/ai/providers	List available AI service choices
+GET /api/v1/ai/sent	Review information sent to AI
+GET /api/v1/ai/status	Read the AI connection and budget status
+GET /api/v1/alert-log	List alert history
+GET /api/v1/approvals	List decisions awaiting approval
+GET /api/v1/approvals/{id}	Open a decision and its current review evidence
+GET /api/v1/audit/evidence	Download audit evidence
+GET /api/v1/audit/evidence/key	Read the public evidence verification key
+GET /api/v1/audit/siem	Inspect external audit delivery
+GET /api/v1/audit/status	Inspect audit collection and retention
+GET /api/v1/audit/verify	Verify the recorded chain for a database
+GET /api/v1/auth/me	Read the signed-in user's account
+GET /api/v1/auth/mode	Identify the active sign-in method
+GET /api/v1/auth/oauth/authorize	Begin sign-in through the configured provider
+GET /api/v1/auth/oauth/callback	Finish the provider sign-in flow
+GET /api/v1/auth/oauth/config	Read available sign-in provider options
+GET /api/v1/auth/sso	Check linked sign-in status
+GET /api/v1/briefings	List saved briefings
+GET /api/v1/briefings/latest	Open the latest briefing
+GET /api/v1/case-tickets	List handoff tickets
+GET /api/v1/cases	List issues with their investigation history
+GET /api/v1/changes/{id}	Read the execution and verification status of a reviewed change
+GET /api/v1/chatops/identities	List linked chat identities
+GET /api/v1/cloud-telemetry	Read cloud metrics used by pg_sage
+GET /api/v1/config	Inspect the effective configuration
+GET /api/v1/config/audit	See who changed settings and when
+GET /api/v1/config/databases/{id}	Read the database's effective settings
+GET /api/v1/config/global	Read shared settings and their generations
+GET /api/v1/config/yaml	Export settings with secret placeholders
+GET /api/v1/databases	List databases visible to this account
+GET /api/v1/databases/{db}/answers	List decisions deferred or declined for this database
+GET /api/v1/databases/{db}/ask/budget	Read the remaining budget for questions
+GET /api/v1/databases/{db}/ask/conversations	List conversations about this database
+GET /api/v1/databases/{db}/ask/conversations/{id}	Open a conversation
+GET /api/v1/databases/{db}/ask/questions	List suggested database questions
+GET /api/v1/databases/{db}/ask/runs/{id}	Read progress on a question
+GET /api/v1/databases/{db}/backup	Review backup responsibility and available evidence
+GET /api/v1/databases/{db}/checkup	Read the latest database checkup
+GET /api/v1/databases/{db}/facts/peak-suggestion	Inspect the suggested busy period
+GET /api/v1/databases/{db}/investigations	List investigations on this database
+GET /api/v1/databases/{db}/investigations/{id}	Read an investigation
+GET /api/v1/databases/{db}/investigations/{id}/events	Follow investigation events
+GET /api/v1/databases/{db}/investigations/{id}/evidence/{evidence}	Read one item of investigation evidence
+GET /api/v1/databases/{db}/investigations/{id}/export	Export an investigation
+GET /api/v1/databases/{db}/investigations/{id}/maintenance	Review investigation maintenance proposals
+GET /api/v1/databases/{db}/investigations/{id}/proposals	List actions proposed by an investigation
+GET /api/v1/databases/{db}/investigations/{id}/replay-case	Get the investigation as a replay case
+GET /api/v1/databases/{db}/investigations/{id}/similar	Find similar investigations
+GET /api/v1/databases/{db}/investigations/{id}/transcript	Read the investigation transcript
+GET /api/v1/databases/{db}/permission	Read what pg_sage may do on this database
+GET /api/v1/databases/{db}/pressure	Inspect load and whether more work can run
+GET /api/v1/databases/{db}/pressure-jobs	List jobs consuming the database's work budget
+GET /api/v1/databases/{db}/restore-drills	Review restore drill history
+GET /api/v1/databases/{db}/review/grade	Get the latest database review grade
+GET /api/v1/databases/{db}/review/runs/{id}	Read one review run
+GET /api/v1/databases/{db}/review/scorecard	Read the review scorecard
+GET /api/v1/databases/{db}/runbooks	List saved runbooks
+GET /api/v1/databases/{db}/runbooks/{id}	Read the selected runbook
+GET /api/v1/databases/{db}/runbooks/{id}/runs	List executions of a runbook
+GET /api/v1/databases/{db}/upgrade-brief	Plan an upgrade from recorded database evidence
+GET /api/v1/databases/{db}/workload-packs	List captured workload packs
+GET /api/v1/databases/{db}/workload-packs/{sha}	Open a specific workload pack
+GET /api/v1/databases/{db}/workload-packs/{sha}/evidence/{id...}	Read evidence attached to a workload pack
+GET /api/v1/databases/{db}/workload-packs/{sha}/export	Export a workload pack
+GET /api/v1/databases/managed	List saved database registrations
+GET /api/v1/databases/managed/{id}	Read one database registration
+GET /api/v1/debug/pprof/{$}	List available runtime profiles
+GET /api/v1/debug/pprof/{name}	Read a named runtime profile
+GET /api/v1/decisions	Review recorded decisions
+GET /api/v1/deployment/status	Inspect deployment and service status
+GET /api/v1/derived-settings	Inspect settings suggested from measurements
+GET /api/v1/doctor	Check a connection and explain missing access
+GET /api/v1/events	Subscribe to live application events
+GET /api/v1/facts	List database facts
+GET /api/v1/facts/coverage	Inspect which facts have evidence
+GET /api/v1/facts/match	Find matching facts
+GET /api/v1/findings	List detected database problems
+GET /api/v1/findings/{id}	Read one finding
+GET /api/v1/findings/{id}/pending-actions	List pending changes related to a finding
+GET /api/v1/findings/{id}/source-fix	Read a source-level correction for the finding
+GET /api/v1/findings/categories	List checks and whether each can report
+GET /api/v1/findings/stats	Count findings by category
+GET /api/v1/first-look	Read the first database catalog scan
+GET /api/v1/fleet/findings	List findings across visible databases
+GET /api/v1/fleet/health	Read fleet health
+GET /api/v1/fleet/leader	Identify the active fleet leader
+GET /api/v1/fleet/lookalikes	Find similar databases
+GET /api/v1/fleet/readiness	Inspect which databases are ready
+GET /api/v1/fleet/recoverability	Review recovery coverage across databases
+GET /api/v1/forecasts	Read capacity forecasts
+GET /api/v1/forecasts/growth	Inspect forecast growth
+GET /api/v1/gitops	Check configuration ownership and drift
+GET /api/v1/home	Rank visible databases by urgency
+GET /api/v1/inbox	List work waiting in the Inbox
+GET /api/v1/inbox/count	Count pending Inbox items
+GET /api/v1/inbox/seen	Read the user's last Inbox visit
+GET /api/v1/incidents	List recorded incidents
+GET /api/v1/incidents/{id}	Read one incident
+GET /api/v1/incidents/active	List incidents still open
+GET /api/v1/investigations	Search investigations across databases
+GET /api/v1/issue	Open one issue with its evidence
+GET /api/v1/issues	List urgent work with filters and paging
+GET /api/v1/lakebase-observability/history	Read Lakebase monitoring history
+GET /api/v1/lakebase-observability/status	Read Lakebase telemetry status
+GET /api/v1/llm/models	List available models or report no configured provider
+GET /api/v1/llm/status	Inspect model availability
+GET /api/v1/llm/usage	Review current and historical model usage
+GET /api/v1/managed-changes	List changes to managed services
+GET /api/v1/mcp/oauth/issuers	List supported MCP identity issuers
+GET /api/v1/mcp/tokens	List issued MCP keys without their secrets
+GET /api/v1/metrics	Read metrics in JSON
+GET /api/v1/model-lift	Compare model-assisted outcomes
+GET /api/v1/notifications/channels	List saved notification destinations
+GET /api/v1/notifications/log	Read recent delivery results
+GET /api/v1/notifications/mutes	List active notification mutes
+GET /api/v1/notifications/rules	List routing rules
+GET /api/v1/notifications/weekly-line	Preview the weekly message
+GET /api/v1/onboarding	Review connection and onboarding progress
+GET /api/v1/onboarding/trust	Inspect access required for each permission level
+GET /api/v1/outcomes	Compare completed work with measured results
+GET /api/v1/plans	List change plans
+GET /api/v1/plans/{id}	Open a plan and its ordered steps
+GET /api/v1/policy	Read the active execution policy
+GET /api/v1/policy-exceptions	List exceptions to policy
+GET /api/v1/policy-sets	List named policy sets
+GET /api/v1/policy-sets/{name}/export	Export one policy set
+GET /api/v1/policy-sets/{name}/members	List databases matched by a policy set
+GET /api/v1/policy/explain	Explain how policy applies to a proposed change
+GET /api/v1/policy/history	Inspect changes in policy over time
+GET /api/v1/provider-advice	Read provider-specific guidance
+GET /api/v1/queries/{queryid}	Read one query's observed performance
+GET /api/v1/queries/{queryid}/call-site	Find where a query originates
+GET /api/v1/queries/coverage	Inspect query collection coverage
+GET /api/v1/queries/top	Rank observed queries by cost
+GET /api/v1/query-hints	Read suggested query changes
+GET /api/v1/reachability	Check whether the control database is reachable
+GET /api/v1/recommendations	List database recommendations
+GET /api/v1/recommendations/{id}	Inspect a recommendation
+GET /api/v1/restart	Show changes delaying a restart
+GET /api/v1/self-cost	Measure the monitoring overhead of pg_sage
+GET /api/v1/settings/plain	Read everyday settings and their current values
+GET /api/v1/setup	Resume setup at the first unfinished decision
+GET /api/v1/shadow-decisions	Review what pg_sage would have done
+GET /api/v1/snapshots/history	Read historical database samples
+GET /api/v1/snapshots/latest	Read the latest database sample
+GET /api/v1/specialist-requests	List requests from external coding agents
+GET /api/v1/sre/autonomy	Read incident automation status
+GET /api/v1/sre/autonomy/bench-runs	List incident benchmark runs
+GET /api/v1/sre/autonomy/game-days	Inspect incident practice exercises
+GET /api/v1/sre/autonomy/history	Read incident automation history
+GET /api/v1/sre/autonomy/proposals	List proposals for incident automation
+GET /api/v1/sre/autonomy/rollouts	List changes rolling out to incident automation
+GET /api/v1/sre/autonomy/rollouts/{id}	Read one automation rollout
+GET /api/v1/sre/changes	Review recent system changes
+GET /api/v1/sre/slos	List service objectives
+GET /api/v1/sre/slos/{name}	Read one service objective
+GET /api/v1/trust	Review current trust and safety limits
+GET /api/v1/tuning/calibration	Read calibration data for tuning
+GET /api/v1/upgrade-readiness	Inspect risks before a PostgreSQL upgrade
+GET /api/v1/users	List application users
+GET /api/v1/users/{id}/database-grants	List a user's database grants
+GET /api/v1/value	Read evidence of work performed and its impact
+GET /api/v1/wait-load	Break down database load by wait type
+GET /api/v1/whynot	Explain why a change could not run
+PATCH /api/v1/agents/{id}	Change an agent registration
+POST /api/v1/actions/{id}/approve	Approve a reviewed change
+POST /api/v1/actions/{id}/reject	Decline a reviewed change
+POST /api/v1/actions/{id}/rollback	Request reversal after reviewing the current state
+POST /api/v1/actions/{id}/schedule	Schedule a change
+POST /api/v1/actions/{id}/unschedule	Remove a pending schedule
+POST /api/v1/actions/execute	Submit an approved change for execution
+POST /api/v1/agent-classifications/{database}/{id}/confirm	Confirm a suggested column classification
+POST /api/v1/agent-classifications/{database}/{id}/reject	Reject a suggested column classification
+POST /api/v1/agent-classifications/{database}/scan	Scan columns for classification
+POST /api/v1/agentdb/decommission/ack	Acknowledge legacy agent data retirement
+POST /api/v1/agentdb/decommission/drop-legacy-tables	Remove retired agent database tables
+POST /api/v1/agents	Register an agent
+POST /api/v1/agents/{id}/changes/{cid}/confirm	Confirm a change attributed to an agent
+POST /api/v1/agents/{id}/freeze	Pause an agent's access
+POST /api/v1/agents/{id}/grant-requests/{request}/approve	Approve the agent's requested access
+POST /api/v1/agents/{id}/grant-requests/{request}/deny	Deny the agent's requested access
+POST /api/v1/agents/{id}/grants	Grant an agent additional access
+POST /api/v1/agents/{id}/grants/{grant}/revoke	Revoke a specific grant
+POST /api/v1/agents/{id}/identities	Link an external identity to the agent
+POST /api/v1/agents/{id}/role	Prepare a database role for the agent
+POST /api/v1/agents/{id}/tokens	Issue an MCP key for the agent
+POST /api/v1/agents/{id}/unfreeze	Restore a frozen agent's access
+POST /api/v1/agents/connect	Create a scoped agent and its initial key
+POST /api/v1/agents/kill	Contain an agent and report any unconfirmed sessions
+POST /api/v1/agents/kill/release	Review or release an agent stop
+POST /api/v1/ai/connect	Save a tested AI connection
+POST /api/v1/ai/disconnect	Disconnect the AI service
+POST /api/v1/ai/models	Discover models at the proposed service
+POST /api/v1/ai/test	Test a proposed AI connection
+POST /api/v1/approvals/{id}/approve	Approve the reviewed decision
+POST /api/v1/approvals/{id}/approve-and-allow	Approve this decision and authorize matching work
+POST /api/v1/approvals/{id}/reject	Decline or defer the question
+POST /api/v1/approvals/{id}/snooze	Pause a decision for a limited time
+POST /api/v1/approvals/bulk-approve	Approve a reviewed group of decisions
+POST /api/v1/audit/siem/{sink}/reanchor	Reset a delivery anchor after checking the external sink
+POST /api/v1/auth/break-glass	Sign in through the emergency access procedure
+POST /api/v1/auth/login	Sign in and create a session
+POST /api/v1/auth/logout	End the current session
+POST /api/v1/auth/oauth/link-grant	Create a short-lived sign-in linking grant
+POST /api/v1/case-tickets	Create a handoff ticket
+POST /api/v1/chatops/identities	Link a chat identity to an account
+POST /api/v1/chatops/slack/{channel}	Receive a signed Slack interaction
+POST /api/v1/chatops/telegram/{channel}	Receive a Telegram interaction
+POST /api/v1/config/validate-window	Validate a proposed maintenance window
+POST /api/v1/databases/{db}/ask	Ask a database question
+POST /api/v1/databases/{db}/ask/runs	Start a question in the background
+POST /api/v1/databases/{db}/ask/runs/{id}/cancel	Stop the selected question
+POST /api/v1/databases/{db}/checkup/run	Start a database checkup
+POST /api/v1/databases/{db}/copies/retire	Record that a missing copy was deliberately retired
+POST /api/v1/databases/{db}/investigations	Start a database investigation
+POST /api/v1/databases/{db}/investigations/{id}/maintenance	Propose maintenance for the investigation
+POST /api/v1/databases/{db}/investigations/{id}/maintenance/{pid}/request	Request approval for investigation maintenance
+POST /api/v1/databases/{db}/investigations/{id}/maintenance/{pid}/rollback	Request reversal of investigation maintenance
+POST /api/v1/databases/{db}/investigations/{id}/outcome	Record the outcome of an investigation
+POST /api/v1/databases/{db}/investigations/{id}/pin	Pin an investigation
+POST /api/v1/databases/{db}/investigations/{id}/proposals	Add an investigation proposal
+POST /api/v1/databases/{db}/investigations/{id}/proposals/{pid}/request	Request review of a proposed response
+POST /api/v1/databases/{db}/investigations/{id}/resume	Resume a paused investigation
+POST /api/v1/databases/{db}/investigations/{id}/stop	Stop the investigation
+POST /api/v1/databases/{db}/investigations/{id}/unpin	Unpin an investigation
+POST /api/v1/databases/{db}/pressure-jobs	Register a job using the work budget
+POST /api/v1/databases/{db}/pressure-jobs/{id}/end	Mark the registered job finished
+POST /api/v1/databases/{db}/restore-tests	Request a restore test
+POST /api/v1/databases/{db}/review/first	Start a database review
+POST /api/v1/databases/{db}/review/gate/{id}/approve	Approve a review gate
+POST /api/v1/databases/{db}/review/runs/{id}/cancel	Cancel a review run
+POST /api/v1/databases/{db}/review/runs/{id}/pause	Pause a review run
+POST /api/v1/databases/{db}/review/runs/{id}/resume	Resume a paused review
+POST /api/v1/databases/{db}/review/runs/{id}/viewed	Mark a review result as seen
+POST /api/v1/databases/{db}/runbooks	Create a runbook
+POST /api/v1/databases/{db}/runbooks/{id}/retire	Retire a runbook
+POST /api/v1/databases/{db}/runbooks/{id}/sign	Sign a reviewed runbook
+POST /api/v1/databases/{db}/runbooks/{id}/versions	Save a new runbook version
+POST /api/v1/databases/{db}/runbooks/compile	Compile a runbook for review
+POST /api/v1/databases/{db}/workload-packs	Import a workload pack
+POST /api/v1/databases/managed	Register a database for monitoring
+POST /api/v1/databases/managed/{id}/test	Test a saved connection
+POST /api/v1/databases/managed/import	Import database registrations
+POST /api/v1/databases/managed/test-connection	Test a connection before saving
+POST /api/v1/derived-settings/{key}/pin	Keep the chosen value for a derived setting
+POST /api/v1/derived-settings/{key}/unpin	Allow a setting to be derived again
+POST /api/v1/emergency-stop	Stop changes on the selected scope
+POST /api/v1/explain	Inspect a query plan
+POST /api/v1/facts	Record a database fact
+POST /api/v1/facts/{id}/confirm	Confirm the recorded fact
+POST /api/v1/facts/{id}/expire	Expire an outdated fact
+POST /api/v1/facts/{id}/reject	Reject an incorrect fact
+POST /api/v1/findings/{id}/suppress	Hide a finding with a reason
+POST /api/v1/findings/{id}/unsuppress	Restore a hidden finding
+POST /api/v1/first-look/recheck	Repeat the catalog scan
+POST /api/v1/inbox/seen	Mark current Inbox work seen
+POST /api/v1/incidents/{id}/resolve	Record an incident resolution
+POST /api/v1/llm/budget/reset	Reset the model budget
+POST /api/v1/llm/models	Discover models using temporary connection details
+POST /api/v1/llm/test	Probe the current AI service
+POST /api/v1/managed-changes/{id}/approve	Approve a managed service change
+POST /api/v1/managed-changes/{id}/reject	Decline a managed service change
+POST /api/v1/mcp	Handle an authenticated MCP request
+POST /api/v1/mcp/databases/{database}	Handle an MCP request scoped to one database
+POST /api/v1/mcp/tokens	Issue a personal MCP key
+POST /api/v1/migrations/lint	Review proposed migration SQL without executing it
+POST /api/v1/notifications/channels	Test and save a notification destination
+POST /api/v1/notifications/channels/{id}/test	Send a test to the saved destination
+POST /api/v1/notifications/mutes	Mute selected notifications
+POST /api/v1/notifications/rules	Create a notification rule
+POST /api/v1/onboarding/setup	Record onboarding progress
+POST /api/v1/plans/{id}/approve	Approve the reviewed plan
+POST /api/v1/plans/{id}/cancel	Cancel an active plan
+POST /api/v1/plans/{id}/reject	Decline the plan
+POST /api/v1/plans/{id}/resume	Resume an interrupted plan
+POST /api/v1/plans/{id}/steps/{step}/approve	Approve the selected step of a plan
+POST /api/v1/policy-exceptions	Record a policy exception
+POST /api/v1/policy-sets/import	Import a policy set
+POST /api/v1/policy/proposals	Propose a policy change
+POST /api/v1/policy/proposals/{id}/ratify	Ratify a proposed policy
+POST /api/v1/restart	Request a sidecar restart
+POST /api/v1/resume	Resume changes after an emergency stop
+POST /api/v1/setup/skip	Skip the selected setup step without raising permissions
+POST /api/v1/sre/autonomy/bench-results	Upload signed benchmark results
+POST /api/v1/sre/autonomy/bench-runs	Start an incident automation benchmark
+POST /api/v1/sre/autonomy/downgrade	Reduce automation authority
+POST /api/v1/sre/autonomy/evaluate	Evaluate incident automation readiness
+POST /api/v1/sre/autonomy/game-days	Record an incident practice exercise
+POST /api/v1/sre/autonomy/outcomes	Record an automation outcome
+POST /api/v1/sre/autonomy/proposals/{id}/approve	Approve an incident automation proposal
+POST /api/v1/sre/autonomy/proposals/{id}/reject	Decline an incident automation proposal
+POST /api/v1/sre/autonomy/revalidate	Revalidate automation evidence
+POST /api/v1/sre/autonomy/reviews	Record an incident automation review
+POST /api/v1/sre/autonomy/rollouts	Start an automation rollout
+POST /api/v1/sre/change-events	Record a signed system change
+POST /api/v1/sre/sli/{name}	Report a service indicator
+POST /api/v1/sre/slos/{name}/samples	Record service objective samples
+POST /api/v1/users	Create an application user
+POST /api/v1/users/{id}/identity-pin/reset	Reset a user's pinned external identity
+POST /api/v1/users/{id}/oidc-link-grant	Issue a one-time identity linking grant
+POST /api/v1/users/{id}/password-reset	Reset a user's password
+PUT /api/v1/agent-classifications/{database}/columns	Classify columns for agent access
+PUT /api/v1/agent-environments/{database}	Change the database environment used for agent policy
+PUT /api/v1/auth/password	Change the signed-in user's password
+PUT /api/v1/config	Save configuration changes
+PUT /api/v1/config/databases/{id}	Set database overrides
+PUT /api/v1/config/global	Save shared settings with a generation check
+PUT /api/v1/databases/{db}/backup	Record who backs up the database
+PUT /api/v1/databases/{db}/disk-size	Record available disk capacity
+PUT /api/v1/databases/{db}/permission	Save the reviewed permission level
+PUT /api/v1/databases/managed/{id}	Update a managed database connection
+PUT /api/v1/mcp/tokens/{id}/toolsets	Choose tool groups for an MCP key
+PUT /api/v1/notifications/channels/{id}	Update a message destination and its database scope
+PUT /api/v1/notifications/channels/{id}/quiet-hours	Set a destination's quiet hours
+PUT /api/v1/notifications/rules/{id}	Update a delivery rule
+PUT /api/v1/policy-sets/{name}	Replace a named group of policies
+PUT /api/v1/settings/plain/{key}	Save one everyday setting after checking its previous value
+PUT /api/v1/users/{id}/database-grants/{database}	Grant one user access on a database
+PUT /api/v1/users/{id}/role	Change a user's account role
+PUT /api/v1/users/{id}/status	Enable or disable a user

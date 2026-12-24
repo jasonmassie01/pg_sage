@@ -54,7 +54,16 @@ func TestLockQueue_PileUpBehindWaitingDDL(t *testing.T) {
 		t.Fatalf("second poll: %v", err)
 	}
 	assertQueueFinding(t, sink.last(t), s)
-	assertNoRootCancel(t, chainFindings, s)
+	if len(chainFindings) != 0 {
+		t.Fatalf("new queue alerted before the one-minute hold: %v", chainFindings)
+	}
+	held, err := analyzer.ProbeLockChainsAt(ctx, pool, acfg, obs, func() time.Time {
+		return time.Now().Add(time.Minute)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertNoRootCancel(t, held, s)
 }
 
 func assertQueueFinding(t *testing.T, f MigrationSafetyFinding, s *lockqueue.Scenario) {

@@ -181,7 +181,11 @@ func TestOnboardingHandlerEmptyFleet(t *testing.T) {
 	for path, h := range map[string]http.Handler{
 		"/api/v1/onboarding": onboardingHandler(f), "/api/v1/first-look": firstLookHandler(f)} {
 		rec, _ := obGet(t, h, path)
-		if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"databases":[]}` {
+		want := `{"databases":[]}`
+		if path == "/api/v1/onboarding" {
+			want = `{"databases":[],"setup_supported":true}`
+		}
+		if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != want {
 			t.Fatalf("%s on an empty fleet = %d %q", path, rec.Code, rec.Body)
 		}
 	}

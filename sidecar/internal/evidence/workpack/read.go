@@ -61,14 +61,19 @@ func Build(ctx context.Context, db any, req Request) (*Pack, error) {
 		return nil, err
 	}
 	plan := planDays(req.Window, req.HourlyDays, req.Now)
-	h, err := readHistory(ctx, histstore.Resolve(db), req, plan)
+	st := histstore.Resolve(db)
+	h, err := readHistory(ctx, st, req, plan)
 	if err != nil {
 		return nil, err
 	}
 	if h.cat, err = readCatalog(ctx, db, req, catalogInputOf(req, plan, h)); err != nil {
 		return nil, err
 	}
-	return assemble(req, plan, h)
+	p, err := assemble(req, plan, h)
+	if err == nil && !h.maint.rel.epoch.IsZero() {
+		p.origin = relationSource(db, st, h.maint.rel.epoch)
+	}
+	return p, err
 }
 
 // readHistory reads the window in one read-only transaction.

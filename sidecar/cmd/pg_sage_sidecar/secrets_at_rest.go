@@ -42,7 +42,14 @@ var (
 // resolveEncryptionKeyOrExit applies resolveEncryptionKey to the startup
 // config; a refused key file stops the process.
 func resolveEncryptionKeyOrExit() {
+	selectDataDir(cfg)
 	res, err := resolveEncryptionKey(cfg, logWarn)
+	res.production = true
+	res.temporary = res.Source != keySourceConfigured && temporaryKeyLocation(cfg)
+	if res.temporary {
+		logWarn("security", "The generated key may be lost when this container is replaced. "+
+			"Back up encryption.key before moving to a named volume.")
+	}
 	if err != nil {
 		logError("startup", "encryption key: %v", err)
 		os.Exit(1)
@@ -61,6 +68,7 @@ func resetSecretsAtRest() {
 	secretsMu.Lock()
 	defer secretsMu.Unlock()
 	startupKeys, keyMissing = keyResolution{}, false
+	store.SetKeyFailure(nil, nil)
 	controlKeySets = map[controlKeyCacheKey]*controlKeySet{}
 }
 
@@ -69,6 +77,9 @@ func applyGeneratedKey(candidate *config.Config) {
 	secretsMu.Lock()
 	defer secretsMu.Unlock()
 	startupKeys.applyTo(candidate)
+	if startupKeys.production && candidate.DataDir == "" && cfg != nil {
+		candidate.DataDir = cfg.DataDir
+	}
 }
 
 // controlKeys returns the keys for secrets stored in pool under the
@@ -100,11 +111,15 @@ func controlKeysFor(
 	set, err := loadControlKeys(ctx, pool, passphrase, previous)
 	if errors.Is(err, errGeneratedKeyMissing) {
 		keyMissing = true
+		store.SetKeyFailure(pool, store.ErrKeyMissing)
 		logError("security", "%v", err)
 		set, err = nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if set == nil && startupKeys.production && !keyMissing {
+		store.SetKeyFailure(pool, store.ErrNoKeyLocation)
 	}
 	controlKeySets[controlKeyCacheKey{pool: pool, active: activePassphrase(passphrase),
 		previous: previous}] = set
@@ -128,6 +143,10 @@ func loadControlKeys(
 		return nil, err
 	}
 	if passphrase == "" && cfg != nil {
+		if recorded != "" && startupKeys.production && startupKeys.Source == keySourcePending &&
+			previous == "" && !startupKeys.temporary {
+			return renewEmptyInstall(ctx, pool, recorded)
+		}
 		if err := startupKeys.settle(recorded, cfg); err != nil {
 			return nil, err
 		}
@@ -184,9 +203,9 @@ func deriveControlKeys(active, previous string, salt []byte) (*controlKeySet, er
 // GET /api/v1/security/posture. It never reports key material.
 func secretsPosture(ctx context.Context, pool *pgxpool.Pool) api.SecretsPosture {
 	secretsMu.Lock()
-	source, missing := startupKeys.Source, keyMissing
+	source, missing, temporary := startupKeys.Source, keyMissing, startupKeys.temporary
 	secretsMu.Unlock()
-	posture := api.SecretsPosture{SecretsAtRest: "sealed", KeySource: string(source)}
+	posture := api.SecretsPosture{SecretsAtRest: "sealed", KeySource: string(source), Temporary: temporary}
 	if source == "" || source == keySourcePending {
 		posture.KeySource = string(keySourceNone)
 		if cfg != nil && cfg.EncryptionKey != "" {

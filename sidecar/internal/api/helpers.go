@@ -12,7 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/fleet"
+	"github.com/pg-sage/sidecar/internal/store"
 )
 
 // errInvalidDatabaseParam is returned when the ?database= query
@@ -25,15 +27,9 @@ func jsonResponse(w http.ResponseWriter, data any) {
 	json.NewEncoder(w).Encode(data)
 }
 
-func jsonError(w http.ResponseWriter, msg string, code int) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]string{"error": msg})
-}
-
 // internalError logs the underlying error server-side and replies
 // with a generic 500 response. Callers should use this instead of
-// passing raw err.Error() to jsonError for errors that may contain
+// passing raw err.Error() to deny for errors that may contain
 // database internals, file paths, or connection strings — those
 // details do not belong in a client-visible response.
 //
@@ -47,14 +43,21 @@ func jsonError(w http.ResponseWriter, msg string, code int) {
 func internalError(
 	w http.ResponseWriter, r *http.Request, op string, err error,
 ) {
+	if errors.Is(err, store.ErrKeyMissing) || errors.Is(err, store.ErrNoKeyLocation) {
+		if errors.Is(err, store.ErrKeyMissing) {
+			denyCode(w, "Restore the original pg_sage encryption key before saving secrets.",
+				"key_missing", http.StatusConflict)
+		} else {
+			denyCode(w, "Set SAGE_DATA_DIR to persistent storage or provide SAGE_ENCRYPTION_KEY.",
+				"no_key", http.StatusConflict)
+		}
+		return
+	}
 	if dbUnavailable(err) {
 		slog.Error("api database unavailable",
 			"op", op, "method", r.Method, "path", r.URL.Path, "err", err)
-		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Retry-After", dbUnavailableRetryAfter)
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"error": "database unavailable", "code": "db_unavailable"})
+		denyCode(w, "database unavailable", "db_unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	slog.Error("api internal error",
@@ -63,7 +66,7 @@ func internalError(
 		"path", r.URL.Path,
 		"err", err,
 	)
-	jsonError(w, "internal error", http.StatusInternalServerError)
+	deny(w, "internal error", http.StatusInternalServerError)
 }
 
 // dbUnavailableRetryAfter is the Retry-After, in seconds, of a 503
@@ -98,21 +101,8 @@ func dbUnavailable(err error) bool {
 // check may still be unknown to the manager; per-handler behavior
 // (404 vs. empty response) is unchanged.
 func validateDatabaseParam(s string) error {
-	if s == "" {
-		return nil
-	}
-	if len(s) > 63 {
+	if s != "" && s != "all" && config.ValidateDatabaseName(s) != nil {
 		return errInvalidDatabaseParam
-	}
-	for _, c := range s {
-		switch {
-		case c >= 'a' && c <= 'z':
-		case c >= 'A' && c <= 'Z':
-		case c >= '0' && c <= '9':
-		case c == '_' || c == '-' || c == '.':
-		default:
-			return errInvalidDatabaseParam
-		}
 	}
 	return nil
 }
@@ -125,7 +115,7 @@ func readDatabaseParam(
 ) (string, bool) {
 	v := r.URL.Query().Get("database")
 	if err := validateDatabaseParam(v); err != nil {
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 		return "", false
 	}
 	return v, true
@@ -148,7 +138,7 @@ func rejectUnknownDatabase(
 	if mgr.GetInstance(database) != nil {
 		return false
 	}
-	jsonError(w, "database not found", http.StatusNotFound)
+	deny(w, "database not found", http.StatusNotFound)
 	return true
 }
 

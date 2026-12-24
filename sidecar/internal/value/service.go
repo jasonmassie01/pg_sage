@@ -74,6 +74,7 @@ func reportFromSnapshot(snapshot Snapshot) Report {
 	}
 	incidents := append([]Incident(nil), snapshot.Incidents...)
 	return Report{
+		Changes: snapshot.Changes,
 		DBAHoursSaved: PeriodHours{
 			AllTime:   hours(snapshot.AllTimeMinutes),
 			ThisMonth: hours(snapshot.MonthMinutes),

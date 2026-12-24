@@ -20,12 +20,15 @@ var specialistToolNames = map[string]bool{"specialist_open_investigation": true,
 
 // SpecialistCaller is the bound principal as the contract sees it.
 type SpecialistCaller struct {
-	Actor     string
-	TokenID   string
-	Name      string
-	Kind      string
-	Scopes    []string
-	Databases []string
+	PrincipalID string
+	OwnerUserID int
+	OwnerRole   string
+	Actor       string
+	TokenID     string
+	Name        string
+	Kind        string
+	Scopes      []string
+	Databases   []string
 }
 
 // SpecialistBackend serves the specialist tools; args exclude `database`.
@@ -132,6 +135,7 @@ func specialistCaller(ctx context.Context) SpecialistCaller {
 			Kind: KindAgent, Scopes: []string{string(ScopeRead)}}
 	}
 	c := SpecialistCaller{Actor: p.Actor, TokenID: p.TokenID, Name: p.Name, Kind: p.Kind,
+		PrincipalID: p.PrincipalID, OwnerUserID: p.OwnerUserID, OwnerRole: p.Role,
 		Databases: p.Databases, Scopes: []string{}}
 	if c.TokenID == "" {
 		c.TokenID = p.Actor

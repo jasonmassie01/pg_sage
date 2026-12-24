@@ -186,3 +186,13 @@ func TestRollupHour_RejectsTheOpenHour(t *testing.T) {
 		t.Fatalf("closed hour: err = %v, want the read's error", err)
 	}
 }
+
+// A pass in the last tick before RollupSettled sees the hour due, so a
+// worker that keeps its tick has rolled the hour RollupSettled after it closed.
+func TestRollupSettled_CoversDueTimeAndOneTick(t *testing.T) {
+	h := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
+	settled := h.Add(time.Hour + RollupSettled)
+	if got := lastDueHour(settled.Add(-rollupTick)); got.Before(h) {
+		t.Fatalf("hour %v is not due one tick before it settles: last due %v", h, got)
+	}
+}

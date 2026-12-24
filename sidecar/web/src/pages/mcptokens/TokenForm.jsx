@@ -23,7 +23,9 @@ function ScopeFields({ form, onToggle }) {
   return (
     <fieldset className="flex items-center gap-3 text-xs"
       style={{ color: 'var(--text-secondary)' }}>
-      <legend className="mb-1">Scopes</legend>
+      <legend className="mb-1">
+        Read issues or propose a change for review. A token cannot approve changes.
+      </legend>
       {SCOPES.map(scope => (
         <label key={scope} className="flex items-center gap-1">
           <input type="checkbox" data-testid={`mcp-token-scope-${scope}`}
@@ -111,7 +113,7 @@ export function TokenForm({ onCreate, creating, error, owners }) {
       <div className="flex items-end gap-3 flex-wrap">
         <Field label="Name">
           <input type="text" data-testid="mcp-token-name" value={form.name}
-            placeholder="oncall-claude-code" maxLength={100}
+            placeholder="oncall-review" maxLength={100}
             onChange={e => set({ name: e.target.value })}
             className="px-3 py-1.5 rounded text-sm" style={inputStyle} />
         </Field>

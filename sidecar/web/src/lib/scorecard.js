@@ -35,7 +35,7 @@ export const scorecardDatabase = database =>
 
 export const scorecardURL = db => `/api/v1/databases/${enc(db)}/review/scorecard`
 // The G-M1 promotion is decided in the Inbox, like every autonomy promotion.
-export const INBOX_HREF = '#/'
+export const inboxHref = db => scorecardDatabase(db) ? `#/?database=${enc(db)}` : '#/'
 
 export const isCount = v => Number.isInteger(v) && v >= 0
 

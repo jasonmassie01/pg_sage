@@ -99,6 +99,9 @@ func runPipelineBinary(t *testing.T, opts pipelineRunOptions) *pipelineRun {
 	t.Cleanup(startPipelineBinary(t, binPath, cfgPath, dsn, run.out))
 	t.Cleanup(runSlowWorkload(t, pool))
 	waitForBinaryCycles(t, pool)
+	database := requirePipelinePermission(t, run)
+	checkLearningReceipts(t, run, database)
+	publishMatureEvidence(t, run, database, cfgPath, opts)
 	return run
 }
 
@@ -114,11 +117,13 @@ func buildPipelineBinary(t *testing.T, degraded bool) (string, string) {
 	binPath := filepath.Join(t.TempDir(), binName)
 	args := []string{"build", "-o", binPath}
 	env := os.Environ()
-	validation := validationNative
+	var validation string
 	switch {
 	case degraded:
 		env, validation = append(env, "CGO_ENABLED=0"), validationDegraded
-	case !hostBuildsWithCgo(t):
+	case hostBuildsWithCgo(t):
+		return buildBinary(t), validationNative
+	default:
 		args, validation = append(args, "-tags", assumeSQLASTTag), validationAssumed
 	}
 	cmd := exec.Command("go", append(args, "./cmd/pg_sage_sidecar/")...)

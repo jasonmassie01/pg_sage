@@ -18,7 +18,7 @@ const card = (actions, extra = {}, focused = true, canReview = false) =>
 
 function link(name) {
   const href = screen.getByRole('link', { name }).getAttribute('href')
-  expect(href.split('?')[0]).toBe('#/actions')
+  expect(href.split('?')[0]).toBe('#/changes')
   const params = new URLSearchParams(href.split('?')[1])
   expect(params.get('database')).toBe(issue.database_name)
   return params

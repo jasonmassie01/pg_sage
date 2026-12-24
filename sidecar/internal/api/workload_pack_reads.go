@@ -33,7 +33,7 @@ func loadPack(w http.ResponseWriter, r *http.Request,
 	mgr *fleet.DatabaseManager) (workpack.Stored, *workpack.Pack, bool) {
 	sha := r.PathValue("sha")
 	if !workpack.ValidSHA(sha) {
-		jsonError(w, "the pack hash must be 64 lower-case hex digits", http.StatusBadRequest)
+		deny(w, "the pack hash must be 64 lower-case hex digits", http.StatusBadRequest)
 		return workpack.Stored{}, nil, false
 	}
 	inst, ok := packInstance(w, r, mgr)
@@ -53,7 +53,7 @@ func workloadPackGetHandler(mgr *fleet.DatabaseManager,
 	return func(w http.ResponseWriter, r *http.Request) {
 		tier, err := parsePackTier(r)
 		if err != nil {
-			sreErrorCode(w, err.Error(), "invalid_tier", http.StatusBadRequest)
+			denyCode(w, err.Error(), "invalid_tier", http.StatusBadRequest)
 			return
 		}
 		row, pack, ok := loadPack(w, r, mgr)
@@ -82,7 +82,7 @@ func workloadPackEvidenceHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 		}
 		fact, err := workpack.Resolve(pack, r.PathValue("id"))
 		if err != nil {
-			sreErrorCode(w, err.Error(), "unknown_evidence", http.StatusNotFound)
+			denyCode(w, err.Error(), "unknown_evidence", http.StatusNotFound)
 			return
 		}
 		jsonResponse(w, fact)
@@ -92,7 +92,7 @@ func workloadPackEvidenceHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 func packReadError(w http.ResponseWriter, r *http.Request, db string, err error) {
 	switch {
 	case errors.Is(err, workpack.ErrNotFound):
-		sreErrorCode(w, "workload pack not found", "not_found", http.StatusNotFound)
+		denyCode(w, "workload pack not found", "not_found", http.StatusNotFound)
 	default:
 		packBuildError(w, r, db, err)
 	}

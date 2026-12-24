@@ -13,12 +13,12 @@ import (
 )
 
 func listChannelsHandler(
-	ns *store.NotificationStore,
+	ns *store.NotificationStore, managers ...*fleet.DatabaseManager,
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		channels, err := ns.ListChannels(r.Context())
 		if err != nil {
-			jsonError(w, "failed to list channels",
+			deny(w, "failed to list channels",
 				http.StatusInternalServerError)
 			return
 		}
@@ -29,56 +29,57 @@ func listChannelsHandler(
 			maskChannelSecrets(channels[i].Config)
 		}
 		jsonResponse(w, map[string]any{
-			"channels": channels,
+			"channels": channels, "available_databases": notificationDatabases(managers),
 		})
 	}
 }
 
 func createChannelHandler(
-	ns *store.NotificationStore,
+	ns *store.NotificationStore, managers ...*fleet.DatabaseManager,
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Name   string            `json:"name"`
-			Type   string            `json:"type"`
-			Config map[string]string `json:"config"`
+			Name           string            `json:"name"`
+			Type           string            `json:"type"`
+			Databases      []string          `json:"databases"`
+			TestBeforeSave bool              `json:"test_before_save"`
+			Config         map[string]string `json:"config"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			jsonError(w, "invalid request body",
+			deny(w, "invalid request body",
 				http.StatusBadRequest)
 			return
 		}
 		if req.Name == "" || req.Type == "" {
-			jsonError(w, "name and type required",
-				http.StatusBadRequest)
+			deny(w, "name and type required", http.StatusBadRequest)
 			return
 		}
 
-		user := UserFromContext(r.Context())
-		userID := 0
-		if user != nil {
-			userID = user.ID
+		if !validNotificationScope(w, req.Databases, managers) {
+			return
 		}
-
-		id, err := ns.CreateChannel(
+		if req.TestBeforeSave && !validChannelTest(w, r, ns, req.Type, req.Config) {
+			return
+		}
+		id, err := ns.CreateChannelFor(
 			r.Context(), req.Name, req.Type,
-			req.Config, userID)
+			req.Config, userID(r), req.Databases, req.TestBeforeSave)
 		if err != nil {
 			if errors.Is(err, store.ErrValidation) {
-				jsonError(w, err.Error(),
-					http.StatusBadRequest)
+				deny(w, err.Error(), http.StatusBadRequest)
 				return
 			}
 			internalError(w, r, "create channel", err)
 			return
 		}
 		seeded := seedClassRules(r, ns, id)
+		notify.RoutesChanged()
 		w.WriteHeader(http.StatusCreated)
 		jsonResponse(w, map[string]any{
 			"id":                 id,
 			"name":               req.Name,
 			"type":               req.Type,
-			"class_rules_seeded": seeded,
+			"class_rules_seeded": seeded, "test_sent": req.TestBeforeSave,
 		})
 	}
 }
@@ -96,23 +97,22 @@ func seedClassRules(r *http.Request, ns *store.NotificationStore, id int) int {
 }
 
 func updateChannelHandler(
-	ns *store.NotificationStore,
+	ns *store.NotificationStore, managers ...*fleet.DatabaseManager,
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, err := strconv.Atoi(r.PathValue("id"))
-		if err != nil {
-			jsonError(w, "invalid channel ID",
-				http.StatusBadRequest)
+		id, ok := channelPathID(w, r)
+		if !ok {
 			return
 		}
 
 		var req struct {
-			Name    string            `json:"name"`
-			Config  map[string]string `json:"config"`
-			Enabled *bool             `json:"enabled"`
+			Name      string            `json:"name"`
+			Config    map[string]string `json:"config"`
+			Enabled   *bool             `json:"enabled"`
+			Databases []string          `json:"databases"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			jsonError(w, "invalid request body",
+			deny(w, "invalid request body",
 				http.StatusBadRequest)
 			return
 		}
@@ -133,13 +133,15 @@ func updateChannelHandler(
 			enabled = *req.Enabled
 		}
 
-		if err := ns.UpdateChannel(
-			r.Context(), id, req.Name,
-			req.Config, enabled,
-		); err != nil {
+		if !validNotificationScope(w, req.Databases, managers) {
+			return
+		}
+		err = ns.UpdateChannelFor(r.Context(), id, req.Name, req.Config, enabled, req.Databases)
+		if err != nil {
 			notificationWriteError(w, r, "update channel", "channel not found", err)
 			return
 		}
+		notify.RoutesChanged()
 		jsonResponse(w, map[string]string{"status": "updated"})
 	}
 }
@@ -148,16 +150,15 @@ func deleteChannelHandler(
 	ns *store.NotificationStore,
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, err := strconv.Atoi(r.PathValue("id"))
-		if err != nil {
-			jsonError(w, "invalid channel ID",
-				http.StatusBadRequest)
+		id, ok := channelPathID(w, r)
+		if !ok {
 			return
 		}
 		if err := ns.DeleteChannel(r.Context(), id); err != nil {
 			notificationWriteError(w, r, "delete channel", "channel not found", err)
 			return
 		}
+		notify.RoutesChanged()
 		jsonResponse(w, map[string]string{"status": "deleted"})
 	}
 }
@@ -166,24 +167,22 @@ func testChannelHandler(
 	ns *store.NotificationStore,
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, err := strconv.Atoi(r.PathValue("id"))
-		if err != nil {
-			jsonError(w, "invalid channel ID",
-				http.StatusBadRequest)
+		id, ok := channelPathID(w, r)
+		if !ok {
 			return
 		}
 		if err := ns.TestChannel(r.Context(), id); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				jsonError(w, "channel not found", http.StatusNotFound)
+				deny(w, "channel not found", http.StatusNotFound)
 				return
 			}
 			if errors.Is(err, store.ErrValidation) {
-				jsonError(w, err.Error(), http.StatusBadRequest)
+				deny(w, err.Error(), http.StatusBadRequest)
 				return
 			}
 			// Never echo raw delivery errors: they can carry webhook
 			// secrets and act as an SSRF/port-scan oracle (G7-B10/B21).
-			jsonError(w, store.ErrTestDeliveryFailed.Error(),
+			deny(w, store.ErrTestDeliveryFailed.Error(),
 				http.StatusBadGateway)
 			return
 		}
@@ -199,7 +198,7 @@ func listRulesHandler(
 	return func(w http.ResponseWriter, r *http.Request) {
 		rules, err := ns.ListRules(r.Context())
 		if err != nil {
-			jsonError(w, "failed to list rules",
+			deny(w, "failed to list rules",
 				http.StatusInternalServerError)
 			return
 		}
@@ -220,7 +219,7 @@ func createRuleHandler(
 			MinSeverity string `json:"min_severity"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			jsonError(w, "invalid request body",
+			deny(w, "invalid request body",
 				http.StatusBadRequest)
 			return
 		}
@@ -233,6 +232,7 @@ func createRuleHandler(
 			notificationWriteError(w, r, "create rule", "channel not found", err)
 			return
 		}
+		notify.RoutesChanged()
 		w.WriteHeader(http.StatusCreated)
 		jsonResponse(w, map[string]any{
 			"id":           id,
@@ -249,7 +249,7 @@ func deleteRuleHandler(
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.Atoi(r.PathValue("id"))
 		if err != nil {
-			jsonError(w, "invalid rule ID",
+			deny(w, "invalid rule ID",
 				http.StatusBadRequest)
 			return
 		}
@@ -257,6 +257,7 @@ func deleteRuleHandler(
 			notificationWriteError(w, r, "delete rule", "rule not found", err)
 			return
 		}
+		notify.RoutesChanged()
 		jsonResponse(w, map[string]string{"status": "deleted"})
 	}
 }
@@ -267,7 +268,7 @@ func updateRuleHandler(
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.Atoi(r.PathValue("id"))
 		if err != nil {
-			jsonError(w, "invalid rule ID",
+			deny(w, "invalid rule ID",
 				http.StatusBadRequest)
 			return
 		}
@@ -275,14 +276,14 @@ func updateRuleHandler(
 			Enabled *bool `json:"enabled"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			jsonError(w, "invalid request body",
+			deny(w, "invalid request body",
 				http.StatusBadRequest)
 			return
 		}
 		// A missing field used to decode as false and silently disable
 		// the rule (G7-B29).
 		if req.Enabled == nil {
-			jsonError(w, "enabled (boolean) is required",
+			deny(w, "enabled (boolean) is required",
 				http.StatusBadRequest)
 			return
 		}
@@ -292,6 +293,7 @@ func updateRuleHandler(
 			notificationWriteError(w, r, "update rule", "rule not found", err)
 			return
 		}
+		notify.RoutesChanged()
 		jsonResponse(w, map[string]string{"status": "updated"})
 	}
 }
@@ -316,7 +318,7 @@ func listNotificationLogHandler(
 		entries, err := ns.ListLogFor(r.Context(), database, limit)
 		if err != nil {
 			slog.Error("list notification log failed", "database", database, "error", err)
-			jsonError(w, "failed to list log",
+			deny(w, "failed to list log",
 				http.StatusInternalServerError)
 			return
 		}
@@ -352,4 +354,28 @@ func maskChannelSecrets(config map[string]string) {
 			config[key] = "****"
 		}
 	}
+}
+
+func channelPathID(w http.ResponseWriter, r *http.Request) (int, bool) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil {
+		deny(w, "invalid channel ID", http.StatusBadRequest)
+		return 0, false
+	}
+	return id, true
+}
+
+func validChannelTest(w http.ResponseWriter, r *http.Request, ns *store.NotificationStore,
+	kind string, cfg map[string]string) bool {
+	err := ns.TestDestination(r.Context(), kind, cfg)
+	if err == nil {
+		return true
+	}
+	if errors.Is(err, store.ErrValidation) {
+		deny(w, err.Error(), http.StatusBadRequest)
+		return false
+	}
+	denyCode(w, "The test did not arrive. Check the destination or save anyway.",
+		"test_failed", http.StatusBadGateway)
+	return false
 }

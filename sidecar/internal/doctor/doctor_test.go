@@ -14,7 +14,8 @@ import (
 // one check at a time) and keeps no state between runs.
 
 var reportOrder = []string{IDConnection, IDVersion, IDRoleGrants, IDExtensions,
-	IDProvider, IDQueryText, IDModel, IDNotification, IDMetaDB, IDClockSkew}
+	IDProvider, IDQueryText, IDModel, IDNotification, IDMetaDB, IDClockSkew,
+	IDTableRead, IDSQLParser}
 
 func assertOrder(t *testing.T, r Report) {
 	t.Helper()
@@ -62,8 +63,13 @@ func TestRunNilInputsFailsOnlyTheConnection(t *testing.T) {
 	if c := mustCheck(t, r, IDConnection); c.Status != StatusFail || c.Fix == "" {
 		t.Fatalf("connection = %+v, want fail with a fix", c)
 	}
-	if r.Counts != (Counts{Fail: 1, Unknown: 9}) || r.ExitCode() != 1 {
-		t.Fatalf("counts = %+v exit %d, want 1 fail 9 unknown, exit 1", r.Counts, r.ExitCode())
+	p := mustCheck(t, r, IDSQLParser)
+	if p.Status != StatusPass && p.Status != StatusWarn {
+		t.Fatalf("parser: %+v", p)
+	}
+	if r.Counts.Unknown != 10 || r.Counts.Fail != 1 || r.Counts.Pass+r.Counts.Warn != 1 ||
+		r.ExitCode() != 1 {
+		t.Fatalf("counts = %+v exit %d, want 1 fail 10 unknown, exit 1", r.Counts, r.ExitCode())
 	}
 	if r.Provider != "unknown" {
 		t.Fatalf("provider = %q, want unknown", r.Provider)
@@ -93,7 +99,7 @@ func TestRunUnreachableHostIsOneFail(t *testing.T) {
 		t.Fatalf("connection = %+v, want fail \"cannot connect\"", conn)
 	}
 	for _, id := range []string{IDVersion, IDRoleGrants, IDExtensions, IDProvider,
-		IDQueryText, IDClockSkew} {
+		IDQueryText, IDClockSkew, IDTableRead} {
 		c := mustCheck(t, r, id)
 		if c.Status != StatusUnknown || !strings.Contains(c.Detail, "no connection") {
 			t.Fatalf("%s = %+v, want unknown \"no connection\"", id, c)

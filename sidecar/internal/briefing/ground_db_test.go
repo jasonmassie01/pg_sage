@@ -97,9 +97,8 @@ func TestGenerateStoresPayloadInContentJSON_LivePG(t *testing.T) {
 	}
 }
 
-// CHECK-08 (LLM on): content_json holds the same ids the model was sent, the
-// stored text is grounded and linked, and the dispatched text is plain.
-func TestGenerateGroundsLLMBriefing_LivePG(t *testing.T) {
+// AI-08: configured models receive no finding, and the database keeps the evidence.
+func TestGenerateKeepsEvidenceWithoutLLM_LivePG(t *testing.T) {
 	pool, ctx := requireDB(t)
 	id := seedGroundFinding(t, pool, ctx)
 	client, bodies := captureBriefingLLM(t, "Finding #"+jsonInt(id)+
@@ -112,25 +111,12 @@ func TestGenerateGroundsLLMBriefing_LivePG(t *testing.T) {
 		t.Fatalf("dispatched briefing not grounded or not plain:\n%s", out)
 	}
 	p, text := latestPayload(t, pool, ctx)
-	if strings.Contains(text, "VACUUM FULL") ||
-		!strings.Contains(text, "[#"+jsonInt(id)+"](#/cases?case=") {
-		t.Fatalf("stored briefing not grounded and linked:\n%s", text)
+	if len(*bodies) != 0 || text != out || !strings.Contains(text, "Missing index for llm-08") {
+		t.Fatal("a model was called or the structured evidence was lost")
 	}
-	user := (*bodies)[0]["messages"].([]any)[1].(map[string]any)["content"].(string)
-	body := user[strings.Index(user, "\n")+1 : strings.LastIndex(user, "\n</data>")]
-	var sent Payload
-	if err := json.Unmarshal([]byte(body), &sent); err != nil {
-		t.Fatalf("prompt data is not the payload: %v\n%s", err, body)
-	}
-	got, want := payloadIDs(p), payloadIDs(sent)
-	if len(got) == 0 || jsonInts(got) != jsonInts(want) {
-		t.Fatalf("content_json ids %v, prompt ids %v", got, want)
-	}
-	if !containsID(got, id) {
-		t.Fatalf("seeded finding %d missing from %v", id, got)
+	if !containsID(payloadIDs(p), id) {
+		t.Fatalf("seeded finding %d missing", id)
 	}
 }
 
 func jsonInt(v int64) string { b, _ := json.Marshal(v); return string(b) }
-
-func jsonInts(v []int64) string { b, _ := json.Marshal(v); return string(b) }

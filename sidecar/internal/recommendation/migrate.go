@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pg-sage/sidecar/internal/backendguard"
 )
 
 // legacyFindingSQL selects the columns legacyProposal maps, from the
@@ -18,12 +19,14 @@ const legacyFindingSQL = `f.category, f.object_identifier, COALESCE(f.object_typ
 
 // MigrateLegacy maps pre-state-machine data into recommendations for
 // database: every open finding with SQL becomes a proposed recommendation,
-// and every unexecuted pending or approved action_queue row is linked to
+// and unexecuted pending or approved action_queue rows are linked to
 // the revision holding its exact SQL. An approval keeps its approver and
 // is pinned to that revision (created, marked migrated, when the content
 // differs from the finding's). A CREATE INDEX rollback that drops another
 // index is repaired first in open findings and last in unapproved
-// revisions (index_inverse.go). Idempotent: linked rows are skipped.
+// revisions (index_inverse.go). A session command cannot inherit an old
+// decision from the current finding. Its original observation is unknown.
+// Idempotent: linked rows are skipped.
 func MigrateLegacy(
 	ctx context.Context, pool *pgxpool.Pool, database string,
 ) (MigrationReport, error) {
@@ -85,6 +88,9 @@ func (s *Store) migrateFindings(ctx context.Context, database string) (int, erro
 	}
 	created := 0
 	for _, p := range proposals {
+		if _, _, signal := backendguard.ParseSignal(p.ForwardSQL); signal {
+			continue // only a fresh analyzer observation can propose a signal
+		}
 		var res ProposeResult
 		err := s.withTx(ctx, func(tx pgx.Tx) error {
 			var err error
@@ -155,6 +161,10 @@ func (s *Store) migrateQueued(
 		report.Skipped++ // no open finding: it can never be approved or run
 		return nil
 	}
+	if _, _, signal := backendguard.ParseSignal(q.proposal.ForwardSQL); signal {
+		report.Skipped++
+		return s.retireUnboundSignal(ctx, q)
+	}
 	return s.withTx(ctx, func(tx pgx.Tx) error {
 		res, err := proposeTx(ctx, tx, q.proposal, SourceMigrated)
 		if err != nil {
@@ -185,4 +195,21 @@ func (s *Store) migrateQueued(
 		}
 		return err
 	})
+}
+
+// An ordinary unbound decision would suppress a fresh proposal for the
+// same SQL. Leave other owners' approvals (including Sage SRE) untouched.
+func (s *Store) retireUnboundSignal(ctx context.Context, q legacyQueued) error {
+	switch q.proposal.Category {
+	case "lock_chain", "runaway_query", "connection_leak":
+	default:
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `/* pg_sage */ UPDATE sage.action_queue
+		SET status='superseded', reason='Review the current session before acting'
+		WHERE id=$1 AND proposed_sql=$2 AND recommendation_id IS NULL
+		  AND action_log_id IS NULL AND status IN ('pending','approved')
+		  AND (COALESCE(identity_key,'')='' OR starts_with(identity_key,$3||':'))`,
+		q.id, q.proposal.ForwardSQL, q.proposal.Category)
+	return err
 }

@@ -50,11 +50,12 @@ func moderateStep(ordinal int, table string) changeplan.Step {
 		DeadlineMinutes: 60}
 }
 
-// highStep ends a backend (risk tier high): never approvable from chat.
+// highStep is an admissible high-tier table change, never approvable from chat.
 func highStep(ordinal int) changeplan.Step {
 	return changeplan.Step{Ordinal: ordinal, Kind: changeplan.KindAction,
-		ActionType: "terminate_backend", ProposedSQL: "SELECT pg_terminate_backend(4242)",
-		FindingID: ptrTo(int64(11)), TargetQueryIDs: []int64{101},
+		ActionType:  "alter_table",
+		ProposedSQL: "ALTER TABLE public.orders SET (fillfactor = 90)",
+		FindingID:   ptrTo(int64(11)), TargetQueryIDs: []int64{101},
 		Metric: changeplan.MetricTimePerCall, ExpectedDirection: changeplan.DirectionDown,
 		ExpectedSource: changeplan.SourceNone, DeadlineMinutes: 60,
 		OnUnverifiable: changeplan.ActionKeep}

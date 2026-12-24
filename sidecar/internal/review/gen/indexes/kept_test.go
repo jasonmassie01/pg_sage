@@ -59,8 +59,12 @@ func TestGenerate_AWindowUnderTheFloorCallsNoIndexUnused(t *testing.T) {
 	// review.window_days is at least 14: an index unscanned for a few days
 	// of history is not an unused index, so a younger pack proposes none.
 	for days, want := range map[int]int{1: 0, 13: 0, 14: 1, 15: 1} {
-		pack := mustPack(t, spec("db1", days, "ok", unusedFact("v_z")))
-		cands, cov, err := New(nil).Generate(context.Background(), pack, env("db1"))
+		fact := unusedFact("v_z")
+		fact.History.First = spec("db1", days, "ok").Window.From
+		pack := mustPack(t, spec("db1", days, "ok", fact))
+		e := env("db1")
+		e.WindowDays = 14
+		cands, cov, err := New(nil).Generate(context.Background(), pack, e)
 		if err != nil {
 			t.Fatalf("%d days: %v", days, err)
 		}

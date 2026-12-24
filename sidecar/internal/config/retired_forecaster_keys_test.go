@@ -55,7 +55,7 @@ func TestForecasterWithoutRetiredKeysGivesNoWarning(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
-			if strings.Contains(out, "sequence_") {
+			if strings.Contains(out, "forecaster.sequence_") {
 				t.Fatalf("warnings %q for a config without retired keys", out)
 			}
 		})

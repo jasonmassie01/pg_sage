@@ -16,6 +16,7 @@ type retentionRun struct {
 	executor *Executor
 	request  RetentionRequest
 	outcome  RetentionOutcome
+	attempt  int64
 }
 
 // admit refuses a request the pipeline cannot run or verify, before any
@@ -56,16 +57,34 @@ func (r *retentionRun) statement() string {
 // action is recorded as failed.
 func (r *retentionRun) execute(ctx context.Context, decision ActionPolicyDecision) (int64, error) {
 	e := r.executor
+	if err := r.refuseOpenAttempt(ctx); err != nil {
+		return 0, err
+	}
 	actionID, err := r.recordStart(ctx, decision.DecisionID)
 	if err != nil {
 		return 0, err
+	}
+	r.attempt, err = e.beginEffect(ctx, specialistEffect{kind: "retention", source: actionID,
+		operation: r.statement(), decision: decision.DecisionID, before: r.beforeState(),
+		key: r.attemptKey()})
+	if err != nil {
+		recordErr := recordActionOutcome(ctx, e.pool, e.logFn, actionID,
+			"failed", "batch not started: "+err.Error())
+		return 0, errors.Join(err, recordErr)
 	}
 	outcome, err := r.request.Delete(ctx, RetentionExecution{
 		ActionID:      actionID,
 		LockTimeoutMS: e.lockTimeoutMS(r.statement(), decision),
 		MaxRows:       r.maxRows(),
 	})
+	if ambiguousExecution(err) || needsReconciliation(err) {
+		return actionID, fmt.Errorf("%w: inspect retention attempt %d: %w",
+			ErrIndeterminate, r.attempt, err)
+	}
 	if err != nil {
+		if failed := r.settle(ctx, actionID, err); failed != nil {
+			return actionID, errors.Join(err, failed)
+		}
 		_ = recordActionOutcome(ctx, e.pool, e.logFn, actionID, "failed",
 			"retention batch rolled back: "+err.Error())
 		return actionID, fmt.Errorf("retention batch: %w", err)
@@ -74,14 +93,44 @@ func (r *retentionRun) execute(ctx context.Context, decision ActionPolicyDecisio
 	return actionID, nil
 }
 
-func (r *retentionRun) recordStart(ctx context.Context, decisionID int64) (int64, error) {
+// attemptKey is the batch's durable fence: one unresolved batch per column.
+func (r *retentionRun) attemptKey() string {
+	return fmt.Sprintf("retention:%s:%s", r.request.Target, r.request.Column)
+}
+
+// refuseOpenAttempt refuses a batch while an earlier one is unresolved,
+// before anything is recorded, so a retry each cycle does not append a
+// failed action; beginEffect's unique key still fences a race.
+func (r *retentionRun) refuseOpenAttempt(ctx context.Context) error {
 	e := r.executor
-	before, err := json.Marshal(map[string]any{
+	var open int64
+	err := e.pool.QueryRow(ctx, `/* pg_sage executor */ SELECT COALESCE(max(id), 0)
+  FROM sage.execution_attempt
+  WHERE database_name=COALESCE(NULLIF($1,''),current_database()) AND idempotency_key=$2
+   AND state IN ('indeterminate','executed_but_unrecorded')`,
+		e.databaseName, r.attemptKey()).Scan(&open)
+	if err != nil {
+		return fmt.Errorf("check unresolved retention batch (nothing deleted): %w", err)
+	}
+	if open > 0 {
+		return fmt.Errorf("%w: reconcile retention attempt %d before retry", ErrIndeterminate,
+			open)
+	}
+	return nil
+}
+
+func (r *retentionRun) beforeState() map[string]any {
+	return map[string]any{
 		"target": r.request.Target, "retention_column": r.request.Column,
 		"cutoff": r.request.Cutoff.UTC(), "candidate_rows": r.request.Candidates,
 		"reviewed_bound": r.request.Bound, "max_rows": r.maxRows(),
 		"dry_run_id": r.request.DryRunID, "predicted_effect": r.prediction(),
-	})
+	}
+}
+
+func (r *retentionRun) recordStart(ctx context.Context, decisionID int64) (int64, error) {
+	e := r.executor
+	before, err := json.Marshal(r.beforeState())
 	if err != nil {
 		return 0, fmt.Errorf("encode retention action: %w", err)
 	}
@@ -98,23 +147,41 @@ func (r *retentionRun) recordStart(ctx context.Context, decisionID int64) (int64
 	return actionID, nil
 }
 
+// errRetentionUnreadable: the batch's durable record could not be read
+// back. The committed batch stays recorded; its verification is
+// unverifiable, not a violation.
+var errRetentionUnreadable = errors.New("retention run could not be read back")
+
 // verify checks the committed batch against what it was authorized for
 // and records the verdict. The batch verified its rows before commit; this
-// independently re-checks its report and its durable record.
+// independently re-checks its report and its durable record. The batch
+// committed whatever this finds, so its attempt is always recorded; only
+// a violation fails the action.
 func (r *retentionRun) verify(ctx context.Context, actionID int64) error {
 	e := r.executor
-	if err := r.verifyOutcome(ctx, actionID); err != nil {
-		if _, finalizeErr := finalizeActionVerification(ctx, e.pool, actionID,
-			"unverifiable", err.Error()); finalizeErr != nil {
-			e.logFn("executor", "record retention verification for action %d: %v",
-				actionID, finalizeErr)
-		}
-		_ = recordActionOutcome(ctx, e.pool, e.logFn, actionID, "failed", err.Error())
-		r.recordOutcome(ctx, actionID, r.failedVerdict(err))
-		return err
+	err := r.verifyOutcome(ctx, actionID)
+	if err == nil {
+		return r.recordSuccess(ctx, actionID)
 	}
-	r.recordSuccess(ctx, actionID)
-	return nil
+	outcome := "failed"
+	if errors.Is(err, errRetentionUnreadable) {
+		outcome = "success"
+	}
+	if settleErr := r.settleCommitted(ctx, actionID, outcome, err.Error()); settleErr != nil {
+		return errors.Join(err, settleErr)
+	}
+	if _, finalizeErr := finalizeActionVerification(ctx, e.pool, actionID,
+		"unverifiable", err.Error()); finalizeErr != nil {
+		e.logFn("executor", "record retention verification for action %d: %v",
+			actionID, finalizeErr)
+	}
+	r.recordOutcome(ctx, actionID, r.failedVerdict(err))
+	if outcome == "success" {
+		e.logFn("executor", "retention action %d committed; verification unverifiable: %v",
+			actionID, err)
+		return nil
+	}
+	return err
 }
 
 func (r *retentionRun) verifyOutcome(ctx context.Context, actionID int64) error {
@@ -138,7 +205,7 @@ func (r *retentionRun) verifyOutcome(ctx context.Context, actionID int64) error 
 			o.RunID)
 	}
 	if err != nil {
-		return fmt.Errorf("%w: read retention run %d: %w", ErrRetentionUnverified, o.RunID, err)
+		return fmt.Errorf("%w: read retention run %d: %w", errRetentionUnreadable, o.RunID, err)
 	}
 	if disposition != "applied" || recorded != o.Deleted || recordedAction != actionID {
 		return fmt.Errorf("%w: retention run %d records %s of %d rows for action %d; the "+
@@ -148,16 +215,53 @@ func (r *retentionRun) verifyOutcome(ctx context.Context, actionID int64) error 
 	return nil
 }
 
-func (r *retentionRun) recordSuccess(ctx context.Context, actionID int64) {
+// settle records a batch that rolled back: its attempt failed, nothing
+// deleted. The caller records the action's failure.
+func (r *retentionRun) settle(ctx context.Context, id int64, failed error) error {
+	clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	err := pgx.BeginTxFunc(clean, r.executor.pool, readCommitted, func(tx pgx.Tx) error {
+		return settleAttempt(clean, tx, r.attempt, id, failed)
+	})
+	if err != nil {
+		return fmt.Errorf("%w: failed retention attempt %d: %w",
+			ErrIndeterminate, r.attempt, err)
+	}
+	return nil
+}
+
+// settleCommitted records a committed batch: the action's outcome, the
+// rows it deleted and its run, and its attempt as recorded, atomically.
+func (r *retentionRun) settleCommitted(ctx context.Context, id int64,
+	outcome, reason string) error {
+	clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	err := pgx.BeginTxFunc(clean, r.executor.pool, readCommitted, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(clean, `/* pg_sage executor */ UPDATE sage.action_log
+    SET outcome=$4, rollback_reason=NULLIF($5,''), measured_at=now(),
+        after_state=jsonb_build_object('deleted_rows', $2::bigint,
+                                       'retention_run_id', $3::bigint)
+    WHERE id=$1 AND outcome='pending'`, id, r.outcome.Deleted, r.outcome.RunID,
+			outcome, reason)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return errors.New("retention receipt changed")
+		}
+		return settleAttempt(clean, tx, r.attempt, id, nil)
+	})
+	if err != nil {
+		return r.executor.unrecorded(clean, r.attempt, err)
+	}
+	RecordOutcome(r.executor.databaseName, OutcomeClass("retention_delete", ""), outcome)
+	return nil
+}
+
+func (r *retentionRun) recordSuccess(ctx context.Context, actionID int64) error {
 	e, o := r.executor, r.outcome
-	if _, err := e.pool.Exec(ctx, `/* pg_sage executor */ UPDATE sage.action_log
-		SET outcome='success', measured_at=now(),
-		    after_state=jsonb_build_object('deleted_rows', $2::bigint,
-		                                   'retention_run_id', $3::bigint)
-		WHERE id=$1`, actionID, o.Deleted, o.RunID); err != nil {
-		e.logFn("executor", "record retention action %d success: %v", actionID, err)
-	} else {
-		RecordOutcome(e.databaseName, OutcomeClass("retention_delete", ""), "success")
+	if err := r.settleCommitted(ctx, actionID, "success", ""); err != nil {
+		return err
 	}
 	reason := fmt.Sprintf("retention batch verified: %d rows within the reviewed bound "+
 		"of %d, all inside the declared predicate", o.Deleted, r.maxRows())
@@ -167,4 +271,5 @@ func (r *retentionRun) recordSuccess(ctx context.Context, actionID int64) {
 		e.logFn("executor", "record retention verification for action %d: %v", actionID, err)
 	}
 	r.recordOutcome(ctx, actionID, j)
+	return nil
 }

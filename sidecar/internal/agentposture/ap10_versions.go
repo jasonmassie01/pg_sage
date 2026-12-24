@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/pg-sage/sidecar/internal/pgversion"
+	"github.com/pg-sage/sidecar/internal/urgency"
 )
 
 func init() { Register(ap10{}) }
@@ -25,9 +26,6 @@ func (ap10) Spec() Spec {
 	return Spec{ID: "AP-10", Title: "Vulnerable pgvector and end-of-life server versions",
 		Severity: Critical}
 }
-
-// eolWindow is how far ahead of end of life the server is reported.
-const eolWindow = pgversion.EOLWindow
 
 // pgvectorFix is a pgvector bug fixed in a release, for indexes of one
 // access method. The fixed releases are those of the spec's competitive
@@ -137,7 +135,7 @@ func listSome(items []string, n int) string {
 	return strings.Join(items[:n], ", ") + fmt.Sprintf(" and %d more", len(items)-n)
 }
 
-// eolFinding reports a server major at or within eolWindow of its end of
+// eolFinding reports a server major at or near its end of
 // life on now's date; majors older than the table are past it.
 func eolFinding(versionNum int, now time.Time) (Finding, bool) {
 	major := versionNum / 10000
@@ -150,9 +148,11 @@ func eolFinding(versionNum int, now time.Time) (Finding, bool) {
 	oldestEOL, _ := pgversion.EOLDate(oldest)
 	when := "is past end of life (before PostgreSQL " + strconv.Itoa(oldest) + "'s, " +
 		oldestEOL + ")"
+	var priority urgency.Signal
 	if known {
-		end, _ := time.Parse("2006-01-02", date)
-		if end.Sub(now) > eolWindow {
+		end, err := time.Parse(time.DateOnly, date)
+		priority = urgency.Signal{At: now, Fact: urgency.Support{Ends: end}}
+		if u, _, _, _ := urgency.Of(priority); err != nil || u == urgency.None {
 			return Finding{}, false
 		}
 		when = "reached end of life on " + date
@@ -160,7 +160,7 @@ func eolFinding(versionNum int, now time.Time) (Finding, bool) {
 			when = "reaches end of life on " + date
 		}
 	}
-	return Finding{Severity: Warning, ObjectType: "server", Object: object,
+	return Finding{Severity: Warning, ObjectType: "server", Object: object, priority: priority,
 		Title:  object + " is at or near end of life",
 		Detail: object + " " + when + "; after it, no security or bug fixes are released.",
 		Recommendation: "Plan the upgrade to a supported major (pg_upgrade or logical " +

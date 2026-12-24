@@ -18,11 +18,12 @@ import (
 // INVALID index is detected and rebuilt.
 
 // ledgerRows reads the steps of sage.schema_migrations as id -> checksum
-// (the catalog fingerprint row left out).
+// (the catalog fingerprint and release floor are metadata, checked separately).
 func ledgerRows(t *testing.T, pool *pgxpool.Pool) map[string]string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `SELECT id, checksum, pg_sage_version,
-		applied_at <= now() FROM sage.schema_migrations WHERE id <> $1`, ledgerCatalogID)
+		applied_at <= now() FROM sage.schema_migrations WHERE id NOT IN ($1,$2)`,
+		ledgerCatalogID, oldestID)
 	if err != nil {
 		t.Fatalf("read the ledger: %v", err)
 	}
@@ -114,6 +115,12 @@ func assertBootRunsNoDDL(t *testing.T, pool *pgxpool.Pool) {
 // the ledger equals the golden file (the steps outside migrationSteps too).
 func TestBootstrap_LedgerRecordsEveryStepOnAFreshInstall(t *testing.T) {
 	pool := freshSchemaPool(t, "schema_ledger_fresh")
+	var floor, sum string
+	err := pool.QueryRow(context.Background(), `SELECT pg_sage_version, checksum
+		FROM sage.schema_migrations WHERE id=$1`, oldestID).Scan(&floor, &sum)
+	if err != nil || floor != OldestCompatible || sum != "" {
+		t.Fatalf("release floor = %q, checksum = %q, error = %v", floor, sum, err)
+	}
 	got := ledgerRows(t, pool)
 	for _, s := range migrationSteps() {
 		if got[s.name] != stepChecksum(s.sql) {
@@ -255,7 +262,8 @@ func TestBootstrap_ParallelBootsRecordEachStepOnce(t *testing.T) {
 	}
 	var rows, ids int
 	if err := pool.QueryRow(ctx, `SELECT count(*), count(DISTINCT id)
-		FROM sage.schema_migrations WHERE id <> $1`, ledgerCatalogID).
+		FROM sage.schema_migrations WHERE id NOT IN ($1,$2)`,
+		ledgerCatalogID, oldestID).
 		Scan(&rows, &ids); err != nil {
 		t.Fatalf("count the ledger: %v", err)
 	}

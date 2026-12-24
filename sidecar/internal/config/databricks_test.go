@@ -6,6 +6,7 @@ func TestDatabricksLLMAuthenticationConfig(t *testing.T) {
 	t.Setenv("SAGE_LLM_AUTH", "databricks")
 	t.Setenv("SAGE_LLM_ENDPOINT", "https://example.cloud.databricks.com/ai-gateway/mlflow/v1")
 	t.Setenv("SAGE_LLM_API_KEY", "")
+	t.Setenv("SAGE_LLM_MODEL", "workspace-serving-endpoint")
 	cfg, err := Load([]string{"--pg-url", "postgres://test@localhost/test"})
 	if err != nil {
 		t.Fatal(err)

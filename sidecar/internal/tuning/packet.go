@@ -89,9 +89,10 @@ func packetLimit(budgetBytes int) int {
 func (a *Agent) packetFor(ctx context.Context, c Case, cur *collector.Snapshot, w Workload,
 	confirmed []facts.Fact, inflight map[string][]string) packet {
 	header := fmt.Sprintf("Case %s (%s): %s\n", c.ID, c.Kind, c.Reason)
-	instructions := answerInstructions(a.allowedTypes())
+	allowed := a.allowedTypes()
+	instructions := answerInstructions(allowed)
 	limit := packetLimit(a.settings.ContextBudgetBytes) - len(header) -
-		len(instructions) - 128
+		len(instructions) - len(singleCitation) - 128
 	p := &packetBuilder{evidence: evidenceSet{}, limit: max(limit, 0)}
 	p.line("Case %s, %s: %s", c.ID, c.Kind, c.Reason)
 	writeStatements(p, c)
@@ -99,6 +100,9 @@ func (a *Agent) packetFor(ctx context.Context, c Case, cur *collector.Snapshot, 
 	writeInFlight(p, c, inflight)
 	writeFacts(p, confirmed, a.now(), c.Tables)
 	writeSettings(p, cur)
+	if len(allowed) > 0 {
+		instructions += citationExample(p.evidence)
+	}
 	return packet{Text: header + llm.UntrustedData("tuning_case", p.text()) + "\n\n" +
 		instructions, Evidence: p.evidence}
 }

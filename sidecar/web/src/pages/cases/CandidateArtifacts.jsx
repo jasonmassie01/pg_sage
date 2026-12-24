@@ -1,3 +1,4 @@
+import { formatTime } from '../../lib/time'
 import { SQLBlock } from '../../components/SQLBlock'
 import { measuredAgeText } from './preflightAge'
 
@@ -46,10 +47,10 @@ function PreflightMeasurement({ preflight }) {
   const age = measuredAgeText(preflight.measured_at)
   if (age) {
     return (
-      <div data-testid="preflight-measured-at" className="mb-2" style={muted}
-        title={preflight.measured_at}>
+      <time data-testid="preflight-measured-at" className="block mb-2" style={muted}
+        dateTime={preflight.measured_at} title={formatTime(preflight.measured_at)}>
         Measured at detection, {age}
-      </div>
+      </time>
     )
   }
   const live = (preflight.checks || []).filter(c => LIVE_CHECKS.includes(c.name))

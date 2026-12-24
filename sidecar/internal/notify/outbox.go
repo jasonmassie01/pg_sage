@@ -38,6 +38,7 @@ type DispatchResult struct {
 // DrainResult counts one outbox pass.
 type DrainResult struct {
 	Sent, Retried, Failed, Reminders int
+	Cancelled                        int
 }
 
 // UseOutbox makes Submit queue deliveries in s and DrainOutbox deliver
@@ -86,7 +87,11 @@ func (d *Dispatcher) enqueue(ctx context.Context, ch Channel, evt Event, res *Di
 	entry := OutboxEntry{Database: key.Database, DedupKey: key.DedupKey, ChannelID: ch.ID,
 		Event: evt.Type, Payload: payload, NextAttemptAt: d.quietHold(ch, evt, now),
 		Status: "pending"}
-	if !Throttled(evt.Type) {
+	if recoveryPage(evt) {
+		d.scheduleRecovery(ctx, key, entry, now, res)
+		return
+	}
+	if !tracked(evt) {
 		if err := d.outbox.Enqueue(ctx, entry); err != nil {
 			d.logFn("ERROR", "channel %d: queue %s: %v", ch.ID, evt.Type, err)
 			res.Refused++
@@ -97,6 +102,10 @@ func (d *Dispatcher) enqueue(ctx context.Context, ch Channel, evt Event, res *Di
 	}
 	var dec Decision
 	policy := d.policyFor(ch)
+	if ClassOf(evt) == ClassPage || evt.incident() && evt.Resolve {
+		// Tracked pages use the same no-hold rule as immediate dispatch.
+		policy.quietStart = -1
+	}
 	queued, err := d.outbox.Schedule(ctx, key, func(cur *NotifyState) ScheduleStep {
 		dec = policy.Decide(cur, evt, now)
 		return scheduleStep(policy, cur, evt, dec, key, entry)
@@ -118,7 +127,7 @@ func (d *Dispatcher) enqueue(ctx context.Context, ch Channel, evt Event, res *Di
 func scheduleStep(
 	p AlertPolicy, cur *NotifyState, evt Event, dec Decision, key StateKey, entry OutboxEntry,
 ) ScheduleStep {
-	step := ScheduleStep{CancelPending: dec.CancelPending}
+	step := ScheduleStep{CancelPending: dec.CancelPending, Closing: evt.Resolve && cur != nil && cur.Open}
 	if next := p.Apply(cur, evt, dec); next != cur {
 		next.Key = key
 		if !evt.Resolve && !dec.Reminder {
@@ -133,14 +142,30 @@ func scheduleStep(
 	return step
 }
 
-// RunOutbox drains the outbox every interval until ctx ends, and purges
+// A healthy idle reader slows only after three empty rounds. A failed
+// read or delivery must not masquerade as an empty queue.
+func outboxCadence(empty *int, every time.Duration, r DrainResult, err error) time.Duration {
+	if err != nil || r != (DrainResult{}) {
+		*empty = 0
+		return every
+	}
+	*empty = min(3, *empty+1)
+	if *empty < 3 {
+		return every
+	}
+	return max(every, time.Minute)
+}
+
+// RunOutbox drains on local writes and at least once a minute, and purges
 // finished entries hourly.
 func (d *Dispatcher) RunOutbox(ctx context.Context, every time.Duration) {
-	tick := time.NewTicker(every)
+	tick := time.NewTimer(every)
+	var empty int
 	defer tick.Stop()
 	var purged time.Time
 	for {
-		if _, err := d.DrainOutbox(ctx); err != nil && ctx.Err() == nil {
+		result, err := d.DrainOutbox(ctx)
+		if err != nil && ctx.Err() == nil {
 			d.logFn("ERROR", "notification outbox: %v", err)
 		}
 		if now := d.clock(); now.Sub(purged) >= time.Hour && d.outbox != nil {
@@ -150,10 +175,13 @@ func (d *Dispatcher) RunOutbox(ctx context.Context, every time.Duration) {
 			}
 			purged = now
 		}
+		tick.Reset(outboxCadence(&empty, every, result, err))
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+		case <-d.wake:
+			empty = 0
 		}
 	}
 }
@@ -203,6 +231,8 @@ func (r *DrainResult) add(status string) {
 		r.Sent++
 	case "pending":
 		r.Retried++
+	case "cancelled":
+		r.Cancelled++
 	default:
 		r.Failed++
 	}

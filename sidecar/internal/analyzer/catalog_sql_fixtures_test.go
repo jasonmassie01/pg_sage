@@ -75,10 +75,8 @@ func tableCatalogFindings() map[string][]Finding {
 		"rules_autovacuum_tuning.go": ruleAutovacuumTuning(
 			autovacuumSnap("autovacuum_vacuum_scale_factor=0.2"), nil, phase2Config(), nil),
 		"rules_stale_statistics.go": ruleStaleStatisticsAt(stale, cfg, now),
-		"rules_stale_statistics_parent.go": staleParentFindings(staleParentFixture(),
-			newStaleWindow(cfg, now)),
-		"rules_vacuum.go":      ruleTableBloat(bloat, nil, cfg, nil),
-		"rules_index_bloat.go": ruleIndexBloat(indexBloat, nil, cfg, nil),
+		"rules_vacuum.go":           ruleTableBloat(bloat, nil, cfg, nil),
+		"rules_index_bloat.go":      ruleIndexBloat(indexBloat, nil, cfg, nil),
 	}
 }
 
@@ -96,23 +94,9 @@ func sessionCatalogFindings() map[string][]Finding {
 		"rules_lockchain.go": {buildActionableFinding(idle, lc),
 			buildActionableFinding(active, lc)},
 		"rules_replication.go":       ruleInactiveSlots(slots, nil, nil, nil),
-		"rules_system.go":            ruleConnectionLeaks([]LeakedConn{{PID: 42}}),
 		"rules_workmem_promotion.go": {buildWorkMemPromotionFinding("app_worker", 5, 256, 5)},
 		"rules_plan_flip.go": {buildPlanFlipFinding(Finding{Severity: "warning"},
 			planPair{QueryID: 42}, flipCauseT{Schema: "public", Name: "orders", At: since},
 			blocksPerCall{}, nil, time.Now())},
-	}
-}
-
-// staleParentFixture is a mixed-case partitioned parent whose partitions
-// changed past its threshold (rules-10).
-func staleParentFixture() *collector.Snapshot {
-	return &collector.Snapshot{
-		Tables: []collector.TableStats{
-			{SchemaName: "Sales", RelName: "Events", Relkind: "p", AnalyzeThreshold: 50},
-			{SchemaName: "Sales", RelName: "Events_1", Relkind: "r", NLiveTup: 20000,
-				ModSinceAnalyze: 900, AnalyzeThreshold: 2050}},
-		Partitions: []collector.PartitionInfo{{ChildSchema: "Sales", ChildTable: "Events_1",
-			ParentSchema: "Sales", ParentTable: "Events"}},
 	}
 }

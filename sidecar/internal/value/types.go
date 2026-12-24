@@ -40,6 +40,7 @@ type IncidentSummary struct {
 }
 
 type Report struct {
+	Changes               *ChangePeriods     `json:"change_counts,omitempty"`
 	DBAHoursSaved         PeriodHours        `json:"dba_hours_saved"`
 	ByFeature             map[string]float64 `json:"by_feature"`
 	ByDatabase            []DatabaseHours    `json:"by_database"`
@@ -61,6 +62,7 @@ type DayMinutes struct {
 }
 
 type Snapshot struct {
+	Changes           *ChangePeriods
 	AllTimeMinutes    float64
 	MonthMinutes      float64
 	WeekMinutes       float64

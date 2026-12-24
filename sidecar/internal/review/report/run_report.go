@@ -6,6 +6,7 @@ package report
 
 import (
 	"slices"
+	"strconv"
 
 	"github.com/pg-sage/sidecar/internal/review/rubric"
 )
@@ -40,6 +41,7 @@ type Finding struct {
 // RunReport is a graded run's report.
 type RunReport struct {
 	RunID     int64     `json:"run_id"`
+	RunIDText string    `json:"run_id_text,omitempty"`
 	ModelPass RunPass   `json:"model_pass"`
 	Findings  []Finding `json:"findings"`
 }
@@ -51,6 +53,11 @@ type RunReport struct {
 func FromRun(run rubric.Run) RunReport {
 	out := RunReport{RunID: run.ID, ModelPass: RunPass{Status: PassSkipped,
 		Reason: reasonNoRecord}, Findings: []Finding{}}
+	// Let browser clients compare this report to the exact grade, including
+	// adjacent identifiers that would round to the same JavaScript number.
+	if run.ID > 1<<53-1 {
+		out.RunIDText = strconv.FormatInt(run.ID, 10)
+	}
 	if run.Kind == rubric.KindGrade {
 		out.ModelPass.Reason = reasonGradeOnly
 	}

@@ -19,7 +19,14 @@ const maxGoalRunes = 500
 // A proposal that would break either waits for the next review.
 func (b *builder) assemble() {
 	var kept []proposal
-	for _, p := range b.props {
+	links := b.constraints()
+	ordinals := map[string]int{}
+	for _, p := range b.ordered(links) {
+		id := p.info.CandidateID
+		if !links.ready(id, ordinals) {
+			b.nextReview(p, "a prerequisite was deferred by a cap or an overlapping workload")
+			continue
+		}
 		if n := overlapping(kept, p); n > 0 {
 			b.nextReview(p, fmt.Sprintf("its statements (queryids %v) overlap step %d's; "+
 				"one change per statement set is measured at a time, so it waits for the "+
@@ -36,6 +43,9 @@ func (b *builder) assemble() {
 		}
 		b.label(&p)
 		kept = append(kept, p)
+		if id != "" {
+			ordinals[id] = p.step.Ordinal
+		}
 	}
 	if len(kept) == 0 {
 		b.res.Message = NoChangesProposed
@@ -45,6 +55,12 @@ func (b *builder) assemble() {
 		b.res.Steps = append(b.res.Steps, p.info)
 	}
 	b.res.Plan = b.plan(kept)
+	for _, p := range kept {
+		for _, prev := range links.needs[p.info.CandidateID] {
+			b.res.Plan.Edges = append(b.res.Plan.Edges, changeplan.Edge{
+				From: ordinals[prev], To: p.step.Ordinal})
+		}
+	}
 }
 
 // overlapping is the ordinal of the first kept step whose targets share a

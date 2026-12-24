@@ -66,6 +66,10 @@ func TestExpectedTables_AllPresent(t *testing.T) {
 		"explain_cache",
 		"briefings",
 		"config",
+		"permission",
+		"control_identity",
+		"retired_key",
+		"change_answer",
 		"alert_log",
 		"query_hints",
 		"users",
@@ -143,10 +147,24 @@ func TestFullSchemaDDL_ContainsCreateSchema(t *testing.T) {
 }
 
 func TestFullSchemaDDL_ContainsAllTables(t *testing.T) {
+	// createFullSchema installs the frozen base then runs the ordered
+	// migrations. Pin each post-base table to its exact migration and SQL.
+	added := map[string]migrationStep{
+		"permission":       pinnedMigration(t, 216, "ddlPermission"),
+		"change_answer":    pinnedMigration(t, 217, "ddlChangeAnswer"),
+		"control_identity": pinnedMigration(t, 221, "ddlControlIdentity"),
+		"retired_key":      pinnedMigration(t, 223, "ddlRetiredKey"),
+	}
 	for _, tbl := range expectedTables {
-		qualifiedName := "sage." + tbl.name
-		if !strings.Contains(fullSchemaDDL, qualifiedName) {
-			t.Errorf("fullSchemaDDL missing table %q", qualifiedName)
+		source := fullSchemaDDL
+		if step, ok := added[tbl.name]; ok {
+			if step.sql != tbl.ddl {
+				t.Errorf("repair DDL for %s differs from %s", tbl.name, step.name)
+			}
+			source = step.sql
+		}
+		if !strings.Contains(source, "CREATE TABLE IF NOT EXISTS sage."+tbl.name+" (") {
+			t.Errorf("fresh installation missing table sage.%s", tbl.name)
 		}
 	}
 }

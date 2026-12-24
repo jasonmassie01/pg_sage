@@ -27,7 +27,10 @@ const viewJoinIndexesSQL = tag + `SELECT i.indexrelid, i.indrelid, n.nspname::te
   COALESCE(pg_catalog.pg_get_expr(i.indpred, i.indrelid), ''),
   COALESCE(pg_catalog.pg_get_expr(i.indexprs, i.indrelid), ''),
   c.relpages::bigint * current_setting('block_size')::bigint,
-  COALESCE(s.idx_scan, 0)
+  COALESCE(s.idx_scan, 0),
+  i.indoption::int2[], c.reloptions, i.indisreplident, i.indisclustered,
+  NOT i.indimmediate, i.indisunique AND
+    COALESCE((row_to_json(i)->>'indnullsnotdistinct')::boolean,false)
 FROM pg_catalog.pg_index i
 JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
 JOIN pg_catalog.pg_class t ON t.oid = i.indrelid
@@ -53,7 +56,10 @@ const previousIndexesSQL = tag + `SELECT i.indexrelid, i.indrelid, n.nspname::te
   COALESCE(pg_catalog.pg_get_expr(i.indpred, i.indrelid), ''),
   COALESCE(pg_catalog.pg_get_expr(i.indexprs, i.indrelid), ''),
   c.relpages::bigint * current_setting('block_size')::bigint,
-  pg_catalog.pg_stat_get_numscans(i.indexrelid)
+  pg_catalog.pg_stat_get_numscans(i.indexrelid),
+  i.indoption::int2[], c.reloptions, i.indisreplident, i.indisclustered,
+  NOT i.indimmediate, i.indisunique AND
+    COALESCE((row_to_json(i)->>'indnullsnotdistinct')::boolean,false)
 FROM pg_catalog.pg_index i
 JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
 JOIN pg_catalog.pg_class t ON t.oid = i.indrelid
@@ -63,7 +69,7 @@ WHERE ` + userSchemas + `
 ORDER BY i.indexrelid
 LIMIT $1`
 
-// legacyIndexes runs a reference query (19 columns, arrays and flags as
+// legacyIndexes runs a reference query (arrays and flags as
 // separate columns) and scans it as the read did before the rework.
 func legacyIndexes(t *testing.T, ctx context.Context, tx pgx.Tx, sql string,
 	limit int) []Index {
@@ -79,7 +85,8 @@ func legacyIndexes(t *testing.T, ctx context.Context, tx pgx.Tx, sql string,
 		if err := rows.Scan(&x.OID, &x.TableOID, &x.Schema, &x.Table, &x.Name, &x.Columns,
 			&x.KeyColumns, &x.OpClasses, &x.Collations, &x.AccessMethod, &x.Unique, &x.Primary,
 			&x.ConstraintBacked, &x.Valid, &x.Ready, &x.Predicate, &x.Expressions,
-			&x.SizeBytes, &x.Scans); err != nil {
+			&x.SizeBytes, &x.Scans, &x.Options, &x.RelOptions, &x.ReplicaIdentity,
+			&x.Clustered, &x.Deferred, &x.NullsNotDistinct); err != nil {
 			t.Fatalf("reference scan: %v", err)
 		}
 		out = append(out, x)

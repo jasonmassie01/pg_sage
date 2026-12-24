@@ -14,12 +14,13 @@ import (
 // holds it in this database, whether the query tuner's admission
 // (candidateSQL: calls >= $2 and a mean above 100 ms, temp blocks written,
 // or planning above $3 times execution) would take it now, and the status
-// of its latest sage.query_hints row. pg_stat_statements is read once.
-func queryStatesSQL(rel string) string {
+// of its latest sage.query_hints row. We only need counters. Loading
+// text for all statements on the server can exhaust the catalog deadline.
+func queryStatesSQL(fn string) string {
 	return `/* pg_sage */
 WITH s AS MATERIALIZED (
     SELECT queryid, calls, mean_exec_time, mean_plan_time, temp_blks_written
-    FROM ` + rel + `
+    FROM ` + fn + `(false)
     WHERE queryid = ANY($1)
       AND dbid = (SELECT oid FROM pg_catalog.pg_database
                   WHERE datname = pg_catalog.current_database()))
@@ -41,10 +42,14 @@ func (s *postgresStore) QueryStates(ctx context.Context, ids []int64, adm HintAd
 		return out, nil
 	}
 	db := catalogread.New(s.pool, s.timeouts)
-	rel, err := extschema.StatementsRel(ctx, db, "pg_stat_statements")
+	schemas, err := extschema.Detect(ctx, db)
+	if err != nil {
+		return nil, fmt.Errorf("locate pg_stat_statements for query states: %w", err)
+	}
+	fn, err := extschema.Func(schemas.Statements, "pg_stat_statements")
 	var rows pgx.Rows
 	if err == nil {
-		rows, err = db.Query(ctx, queryStatesSQL(rel), ids, adm.MinCalls, adm.PlanTimeRatio)
+		rows, err = db.Query(ctx, queryStatesSQL(fn), ids, adm.MinCalls, adm.PlanTimeRatio)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read statement states from pg_stat_statements and "+

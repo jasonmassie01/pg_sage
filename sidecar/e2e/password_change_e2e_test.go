@@ -27,7 +27,7 @@ func clearForcedPasswordChange(t *testing.T, env *testEnv, password string, body
 	if !login.MustChange {
 		return
 	}
-	interim := "e2e-interim-" + strings.Repeat("x", 12)
+	interim := randomHex(t)
 	changeAdminPassword(t, env, password, interim)
 	changeAdminPassword(t, env, interim, password)
 	t.Log("replaced the generated admin password (must_change_password)")
@@ -44,8 +44,8 @@ func changeAdminPassword(t *testing.T, env *testEnv, current, next string) {
 		t.Fatalf("building the password change: %v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	status, resp := doRequest(t, env, req)
+	status, _ := doRequest(t, env, req)
 	if status != http.StatusOK {
-		t.Fatalf("forced password change = %d %.300s, want 200", status, resp)
+		t.Fatalf("forced password change = %d, want 200", status)
 	}
 }

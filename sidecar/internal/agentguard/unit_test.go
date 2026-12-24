@@ -37,7 +37,7 @@ func TestToolAccess_Matrix(t *testing.T) {
 		{"unsponsored propose queues", unsponsored, ToolPropose, Access{true, 2, ""}},
 		{"unsponsored agent", unsponsored, ToolAgent, Access{false, 0, ReasonUnsponsored}},
 		{"departed sponsor agent", departed, ToolAgent, Access{false, 0, ReasonUnsponsored}},
-		{"frozen read", frozen, ToolRead, Access{true, 3, ""}},
+		{"frozen read", frozen, ToolRead, Access{Reason: ReasonFrozen}},
 		{"frozen propose", frozen, ToolPropose, Access{false, 0, ReasonFrozen}},
 		{"frozen agent", frozen, ToolAgent, Access{false, 0, ReasonFrozen}},
 		{"tainted propose", tainted, ToolPropose, Access{true, 2, ""}},

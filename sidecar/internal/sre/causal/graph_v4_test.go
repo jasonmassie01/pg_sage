@@ -8,11 +8,11 @@ import "testing"
 // failover, other server or major-version change (CHECK-07). A
 // diagnosis records the graph that produced it, so the version moves.
 func TestGraphV4_Version(t *testing.T) {
-	if GraphVersion != "causal-v4" {
-		t.Fatalf("graph version = %q, want causal-v4 (pooler node, identity checks)",
+	if GraphVersion != "causal-v5" {
+		t.Fatalf("graph version = %q, want causal-v5 (pooler node, identity checks)",
 			GraphVersion)
 	}
 	if _, ok := NodeByID(PoolerSaturation); !ok {
-		t.Fatal("causal-v4 has no pooler node")
+		t.Fatal("causal-v5 has no pooler node")
 	}
 }

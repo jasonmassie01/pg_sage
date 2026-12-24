@@ -9,6 +9,7 @@ import (
 
 type planNode struct {
 	NodeType     string     `json:"Node Type"`
+	Relationship string     `json:"Parent Relationship"`
 	IndexName    string     `json:"Index Name"`
 	Schema       string     `json:"Schema"`
 	RelationName string     `json:"Relation Name"`
@@ -43,34 +44,58 @@ func (s *postgresSource) loadIndexes(ctx context.Context) (map[string]bool, erro
 
 func (s *postgresSource) planIndexes(
 	ctx context.Context, sql string, args []any,
-) ([]string, error) {
+) ([]string, string, error) {
 	var raw []byte
 	err := s.tx.QueryRow(ctx, "EXPLAIN (FORMAT JSON, VERBOSE) "+sql, args...).Scan(&raw)
 	if err != nil {
-		return nil, safeError("inspect vector query plan", err)
+		return nil, "", safeError("inspect vector query plan", err)
 	}
 	var plan []struct {
 		Plan planNode `json:"Plan"`
 	}
-	if err := json.Unmarshal(raw, &plan); err != nil || len(plan) != 1 {
-		return nil, errors.New("inspect vector query plan: malformed PostgreSQL plan")
+	if err := json.Unmarshal(raw, &plan); err != nil || len(plan) != 1 ||
+		plan[0].Plan.NodeType == "" {
+		return nil, "", errors.New("inspect vector query plan: malformed PostgreSQL plan")
 	}
 	indexes := make(map[string]bool)
-	s.collectIndexes(plan[0].Plan, indexes)
+	kind := s.collectIndexes(plan[0].Plan, indexes)
 	result := make([]string, 0, len(indexes))
 	for index := range indexes {
 		result = append(result, index)
 	}
 	sort.Strings(result)
-	return result, nil
+	return result, kind, nil
 }
 
-func (s *postgresSource) collectIndexes(node planNode, indexes map[string]bool) {
-	if node.NodeType == "Index Scan" && node.Schema == s.manifest.Schema &&
-		node.RelationName == s.manifest.Table && s.hnswIndexes[node.IndexName] {
-		indexes[node.IndexName] = true
+// An unrelated subplan, including an RLS policy's own query, cannot prove
+// which scan produced the requested neighbors.
+func (s *postgresSource) collectIndexes(node planNode, indexes map[string]bool) string {
+	if node.Relationship == "InitPlan" || node.Relationship == "SubPlan" {
+		return ""
 	}
+	if node.Schema == s.manifest.Schema && node.RelationName == s.manifest.Table {
+		switch node.NodeType {
+		case "Index Scan", "Index Only Scan":
+			if node.NodeType == "Index Scan" && s.hnswIndexes[node.IndexName] {
+				indexes[node.IndexName] = true
+				return "hnsw"
+			}
+			return "index"
+		case "Seq Scan":
+			return "seq_scan"
+		case "Bitmap Heap Scan":
+			return "bitmap"
+		}
+	}
+	kind := ""
 	for _, child := range node.Plans {
-		s.collectIndexes(child, indexes)
+		if scan := s.collectIndexes(child, indexes); scan != "" {
+			if kind != "" && kind != scan {
+				kind = "unknown"
+			} else {
+				kind = scan
+			}
+		}
 	}
+	return kind
 }

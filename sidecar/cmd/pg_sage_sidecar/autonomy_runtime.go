@@ -74,20 +74,6 @@ func observedPolicyError(
 		strings.Join(candidate.TargetObjects, ","), decision.Detail)
 }
 
-func (r executorProposalRouter) RouteVerifiedIndex(
-	ctx context.Context, proposal autonomy.Proposal,
-	rollbackSQL string, queryIDs []int64,
-) error {
-	return r.parked(proposal.TargetObjects, r.executor.SubmitVerifiedIndexProposal(ctx,
-		executor.CustodianProposal{
-			Feature: proposal.Feature, SQL: proposal.SQL,
-			TargetObjects: append([]string(nil), proposal.TargetObjects...),
-			Deadline:      proposal.Deadline,
-			IsReplica:     r.replica(ctx),
-			ObservedAt:    time.Now(),
-		}, rollbackSQL, queryIDs))
-}
-
 // executeRetention runs a retention batch through the executor's single
 // execution pipeline (Executor.Apply).
 func (r executorProposalRouter) executeRetention(
@@ -168,7 +154,7 @@ func databaseAutonomyWorkers(
 			logInfo("autonomy", "db %q: "+format, append([]any{database}, args...)...)
 		})}
 	schemaGuard, err := autonomy.NewPostgresSchemaGuard(
-		pool, database, router, auditor, router.executeRetention, schemaGuardOptions(cfg))
+		pool, auditor, router.executeRetention, schemaGuardOptions(cfg))
 	if err != nil {
 		return autonomy.DatabaseWorkersConfig{}, err
 	}

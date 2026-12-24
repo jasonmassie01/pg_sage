@@ -103,9 +103,6 @@ func buildActionFamilyReadiness(
 }
 
 func familyUnsupported(caps ProviderCapabilities, actionType string) string {
-	if !directExecutionImplemented(actionType) {
-		return "direct execution is not implemented"
-	}
 	if !AdapterForProvider(caps.Provider).SupportsAction(actionType) {
 		return "provider adapter does not support action"
 	}
@@ -123,15 +120,6 @@ func familyReadiness(
 		RequiresApproval:          decision.RequiresApproval,
 		RequiresMaintenanceWindow: decision.RequiresMaintenanceWindow,
 		Guardrails:                decision.Guardrails,
-	}
-}
-
-func directExecutionImplemented(actionType string) bool {
-	switch actionType {
-	case "promote_role_work_mem":
-		return false
-	default:
-		return true
 	}
 }
 

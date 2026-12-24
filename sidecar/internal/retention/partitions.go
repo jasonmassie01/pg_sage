@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/partition"
 )
 
@@ -31,7 +32,10 @@ func (c *Cleaner) purgePartitioned(ctx context.Context, rule purgeRule, stats *R
 	}
 	cutoff := time.Now().Add(-time.Duration(rule.days) * 24 * time.Hour)
 	c.dropExpiredDays(ctx, t, cutoff, stats)
-	if t.Name == partition.Snapshots.Name && !c.enforceSnapshotCap(ctx, t, stats, deadline) {
+	useSharedLimit := c.localBudget() && c.capBytes == 0 &&
+		c.cfg.Retention.SnapshotsMaxPct == config.DefaultRetentionSnapshotsMaxPct
+	if t.Name == partition.Snapshots.Name && !useSharedLimit &&
+		!c.enforceSnapshotCap(ctx, t, stats, deadline) {
 		return false
 	}
 	parts, err := partition.List(ctx, c.pool, t)

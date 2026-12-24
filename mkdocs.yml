@@ -26,9 +26,13 @@ theme:
     - content.code.copy
     - search.highlight
 
+exclude_docs: |
+  agent-safety-bench.md
+  research/
+
 nav:
   - Home: index.md
-  - Five-minute quickstart: quickstart.md
+  - Start with pg_sage: quickstart.md
   - Walkthrough: walkthrough.md
   - Installation: installation.md
   - Guides:
@@ -41,11 +45,18 @@ nav:
       - "Restore drills on self-managed servers": restore-drills.md
       - LLM costing: llm-costing.md
   - Configuration: configuration.md
+  - Database aliases: database-aliases.md
   - HTTP API and inbox: api.md
+  - Daily operations:
+      - Resume an Inbox visit: inbox-visits.md
+      - Review a database change: reviewed-approvals.md
+      - Changes since your last visit: outcome-activity.md
+      - Follow a decision to the digest: decision-delivery.md
   - Command-line client: cli.md
   - Glossary: glossary.md
   - Architecture: architecture.md
   - Fleet Mode: fleet.md
+  - Check monitoring coverage: observe-coverage.md
   - SQL Reference: sql-reference.md
   - Findings Catalog: findings.md
   - Owner Checks: custom-checks.md
@@ -57,6 +68,8 @@ nav:
   - "Backfill pressure: pace bulk writes": backfill-pressure.md
   - Ask Sage: ask-sage.md
   - "Sage Review: rubric and grade": review.md
+  - Deep Review preview: deep-review.md
+  - Replay synthetic review responses: review-replay.md
   - "The rubric (generated)": rubric.md
   - "Publishing outcomes": publish-outcomes.md
   - Postgres Specialist for Other Agents: specialist.md
@@ -65,16 +78,26 @@ nav:
   - Natural-language EXPLAIN: explain.md
   - Vector Evidence Lab: vector-lab.md
   - Security: security.md
+  - Recovery:
+      - Stop and resume pg_sage changes: emergency-resume.md
+      - Undo a change: reviewed-rollback.md
+      - Respond to a failed plan rollback: notifications.md
+      - Review a held ANALYZE: analyze-recovery.md
+      - Verify temporary clone cleanup: clone-cleanup-recovery.md
   - Governance and safety:
       - Agent governance: agent-governance.md
-      - Agent safety bench: agent-safety-bench.md
+      - Check an earlier operator decision: operator-history.md
+      - Resolve an agent environment block: agent-binding-recovery.md
       - Policy Gate: policy-gate.md
       - Policy Sets: policy-sets.md
       - GitOps directory: gitops.md
   - "Sage SRE: permissions and data flow": sage-sre-permissions-and-data-flow.md
   - Deployment: deployment.md
+  - Upgrade the action queue: queue-finding-upgrade.md
   - Metrics reference: metrics.md
-  - Azure: azure.md
+  - Azure:
+      - PostgreSQL Flexible Server: azure.md
+      - HorizonDB: horizondb.md
   - Databricks:
       - Overview: databricks-native.md
       - Lakebase and Unity Gateway: lakebase.md

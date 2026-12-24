@@ -72,6 +72,8 @@ func sessionTokenHash(token string) (string, bool) {
 // hash is exceptHash (empty ends them all) and returns how many it ended.
 // It is the one place that ends a user's sessions: unlinking SSO, the
 // Databricks admin bootstrap and "sign out everywhere else" use it.
+// Clear the remembered browser list in the same statement, even if
+// there are no sessions left to delete.
 func EndUserSessions(
 	ctx context.Context, q Execer, userID int, exceptHash string,
 ) (int, error) {
@@ -83,6 +85,7 @@ func EndUserSessions(
 	}
 	tag, err := q.Exec(ctx,
 		"/* pg_sage auth_end_sessions v1 */ "+
+			"WITH forgotten AS (UPDATE sage.users SET known_clients = '[]' WHERE id = $1) "+
 			"DELETE FROM sage.sessions WHERE user_id = $1 "+
 			"AND ($2::text = '' OR token_hash <> $2::text)",
 		userID, exceptHash)

@@ -41,8 +41,8 @@ func TestVerificationMethod_AutoReadsTheInstalledBacktest(t *testing.T) {
 	e = backtestExecutor(verify.MethodAuto)
 	e.WithBacktestReader(fakeBacktest{b: verify.Backtest{Passed: true,
 		RanAt: time.Now().Add(-time.Hour)}, found: true})
-	if got := e.verificationMethod(ctx); got != verify.MethodV2 {
-		t.Fatalf("passing back-test: %s, want v2", got)
+	if got := e.verificationMethod(ctx); got != verify.MethodShadow {
+		t.Fatalf("passing back-test: %s, want shadow", got)
 	}
 	e = backtestExecutor(verify.MethodAuto)
 	e.WithBacktestReader(fakeBacktest{b: verify.Backtest{Passed: false,

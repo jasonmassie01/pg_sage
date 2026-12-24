@@ -67,8 +67,11 @@ mcp:
 	if err := loadYAML(writeYAMLFile(t, yaml), cfg); err != nil {
 		t.Fatalf("loadYAML: %v", err)
 	}
-	if cfg.Policy.Profile != "staffed" || cfg.Value.ToilModelVersion != 2 {
+	if cfg.Policy.Profile != "staffed" || cfg.Value.ToilModelVersion != DefaultToilModelVersion {
 		t.Fatalf("policy/value = %#v %#v", cfg.Policy, cfg.Value)
+	}
+	if !retiredToilNotice(cfg, "value.toil_model_version") {
+		t.Fatal("the retired toil-setting was dropped without a user-facing notice")
 	}
 	if cfg.Verify.WindowMinutes != 30 || cfg.Verify.MinSamples != 40 {
 		t.Fatalf("verify = %#v", cfg.Verify)

@@ -34,7 +34,7 @@ func TestExplainQueryEstimatedPlan(t *testing.T) {
 	require.False(t, res.Analyzed)
 	require.Nil(t, res.ActualTimeMs, "an estimate has no actual time")
 	require.NotEmpty(t, res.NodeBreakdown)
-	require.Contains(t, res.Query, orders)
+	require.Contains(t, string(res.Query), orders)
 }
 
 func TestExplainQueryAnalyzeOnTableSelect(t *testing.T) {
@@ -151,7 +151,7 @@ func TestExplainQueryByQueryID(t *testing.T) {
 		require.NoError(t, err)
 		requirePlanJSON(t, res)
 		require.False(t, res.Analyzed, "a $n statement gets a generic plan, never ANALYZE")
-		require.Contains(t, res.Query, orders+" WHERE customer_id = $1")
+		require.Contains(t, string(res.Query), orders+" WHERE customer_id = $1")
 		require.Positive(t, res.EstimatedCost)
 		return nil
 	})

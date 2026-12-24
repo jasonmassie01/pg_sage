@@ -8,7 +8,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// detectStatsReset — edge cases not covered by collector_coverage_test.go
+// detectStatsReset — edge cases not covered by snapshot_roundtrip_and_resets_test.go
 // or collector_helpers_test.go
 // ---------------------------------------------------------------------------
 

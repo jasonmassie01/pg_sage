@@ -7,10 +7,11 @@
 import { expect, test, type Page } from '@playwright/test'
 import { mockAllAPIs, mockAuthMe } from './fixtures'
 
-// ux-11: 14 entries in Operate, Admin and the collapsible Evidence group.
-const OPERATE = ['Inbox', 'Changes', 'Issues', 'Ask Sage']
-const ADMIN = ['Fleet', 'Autonomy', 'Notifications', 'Agents', 'Users', 'Settings']
-const EVIDENCE = ['Workload', 'SLOs', 'Facts', 'Runbooks']
+const OPERATE = ['Inbox', 'Issues', 'Changes', 'Ask Sage', 'Databases']
+const ADMIN = ['Fleet', 'Autonomy', 'Notifications', 'Agents', 'Users']
+const EVIDENCE = ['Workload', 'SLOs', 'Facts', 'Runbooks', 'Breakroom']
+const advanced = (page: Page) => page.getByTestId('sidebar-desktop')
+  .getByRole('button', { name: 'Advanced' })
 const SHORTCUTS = [
   ['Ctrl+K', 'Open or close the command palette'],
   ['?', 'Show these keyboard shortcuts'],
@@ -37,25 +38,25 @@ test.beforeEach(async ({ page }) => {
 test('dashboard-06: an admin sees the Admin group, in registry order', async ({ page }) => {
   await signInAs(page, 'admin')
   await page.goto('/#/')
-  await expect(group(page, 'Operate')).toHaveText(OPERATE)
-  await expect(group(page, 'Admin')).toHaveText(ADMIN)
+  await expect(group(page, 'Operate')).toHaveText([...OPERATE, 'Settings'])
   // Evidence is collapsed until opened, then lists its pages.
-  const evidence = page.getByTestId('sidebar-desktop').getByRole('button', { name: 'Evidence' })
+  const evidence = page.getByTestId('sidebar-desktop').getByRole('button', { name: 'Advanced' })
   await expect(evidence).toHaveAttribute('aria-expanded', 'false')
   await expect(page.getByTestId('nav-runbooks')).toHaveCount(0)
+  await expect(page.getByTestId('nav-breakroom')).toHaveCount(0)
   await evidence.click()
-  await expect(page.getByTestId('sidebar-desktop').locator('#evidence-navigation a'))
-    .toHaveText(EVIDENCE)
+  await expect(page.getByTestId('sidebar-desktop').locator('#advanced-navigation a'))
+    .toHaveText(['Check-up', ...ADMIN, ...EVIDENCE])
 })
 
 test('ux-11: the opened Evidence group stays open after a reload', async ({ page }) => {
   await signInAs(page, 'admin')
   await page.goto('/#/')
-  const evidence = page.getByTestId('sidebar-desktop').getByRole('button', { name: 'Evidence' })
+  const evidence = page.getByTestId('sidebar-desktop').getByRole('button', { name: 'Advanced' })
   await evidence.click()
   await expect(evidence).toHaveAttribute('aria-expanded', 'true')
   await page.reload()
-  await expect(page.getByTestId('sidebar-desktop').getByRole('button', { name: 'Evidence' }))
+  await expect(page.getByTestId('sidebar-desktop').getByRole('button', { name: 'Advanced' }))
     .toHaveAttribute('aria-expanded', 'true')
   await expect(page.getByTestId('sidebar-desktop').getByTestId('nav-slos')).toBeVisible()
 })
@@ -64,21 +65,25 @@ test('an operator sees only the Admin pages a reviewer may open', async ({ page 
   await signInAs(page, 'operator')
   await page.goto('/#/')
   // alerting-06c opened Notifications (its Log tab) to operators.
-  await expect(group(page, 'Admin')).toHaveText(['Autonomy', 'Notifications', 'Agents'])
+  await expect(group(page, 'Operate')).toHaveText([...OPERATE, 'Autonomy'])
+  await advanced(page).click()
+  await expect(group(page, 'Advanced')).toHaveText(['Check-up', 'Notifications', 'Agents', ...EVIDENCE])
   await expect(page.getByTestId('nav-settings')).toHaveCount(0)
 })
 
 test('a viewer sees only Autonomy under Admin', async ({ page }) => {
   await signInAs(page, 'viewer')
   await page.goto('/#/')
-  await expect(group(page, 'Operate')).toHaveText(OPERATE)
-  await expect(group(page, 'Admin')).toHaveText(['Autonomy'])
+  await expect(group(page, 'Operate')).toHaveText([...OPERATE, 'Autonomy'])
+  await advanced(page).click()
+  await expect(group(page, 'Advanced')).toHaveText(['Check-up', ...EVIDENCE])
   await expect(page.getByTestId('nav-settings')).toHaveCount(0)
 })
 
 test('clicking an Admin link opens its page and marks it current', async ({ page }) => {
   await signInAs(page, 'admin')
   await page.goto('/#/')
+  await advanced(page).click()
   const link = page.getByTestId('sidebar-desktop').getByTestId('nav-users')
   await link.click()
   await expect(page).toHaveURL(/#\/users$/)

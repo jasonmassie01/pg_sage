@@ -54,6 +54,8 @@ const (
 // CheckResult is one check's outcome with the evidence it rests on and,
 // when unknown or not_applicable, why.
 type CheckResult struct {
+	Total    int64    `json:"finding_count,omitempty"`
+	Worst    string   `json:"worst_severity,omitempty"`
 	Check    string   `json:"check"`
 	Status   Status   `json:"status"`
 	Weight   int      `json:"weight"`

@@ -9,6 +9,9 @@ vi.mock('./hooks/useLiveEvents', () => ({
 }))
 vi.mock('./components/Toast', () => ({ ToastProvider: ({ children }) => children }))
 
+const localLogin = '/api/v1/auth/login?tz=' +
+  encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)
+
 const user = { id: 7, email: 'viewer@example.test', role: 'viewer', auth_mode: 'databricks_app' }
 const json = (body, status = 200) => ({ ok: status < 400, status, json: async () => body })
 
@@ -17,7 +20,7 @@ function responses({ mode = 'databricks_app', identity = user } = {}) {
     if (url === '/api/v1/auth/mode') return json({ mode })
     if (url === '/api/v1/auth/me') return identity ? json(identity) : json({}, 401)
     if (url === '/api/v1/auth/oauth/config') return json({ enabled: false })
-    if (url === '/api/v1/auth/login' && options?.method === 'POST') {
+    if (url === localLogin && options?.method === 'POST') {
       return json({ id: 9, email: 'local@example.test', role: 'operator' })
     }
     return json({})
@@ -144,7 +147,8 @@ describe('Databricks Apps sign-in', () => {
     await screen.findByTestId('app-loaded')
     expect(screen.getByTestId('sign-out-button')).toBeInTheDocument()
     await waitFor(() => {
-      const call = globalThis.fetch.mock.calls.find(([url]) => url === '/api/v1/auth/login')
+      const call = globalThis.fetch.mock.calls.find(([url]) => url === localLogin)
+      expect(call[1].method).toBe('POST')
       expect(call[1].credentials).toBe('include')
       expect(JSON.parse(call[1].body)).toEqual({ email: 'local@example.test', password: 'local-only-password' })
     })

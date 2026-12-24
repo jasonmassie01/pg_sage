@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pg-sage/sidecar/internal/change"
 	"github.com/pg-sage/sidecar/internal/executor"
 	"github.com/pg-sage/sidecar/internal/store"
 )
@@ -25,6 +26,7 @@ func queuedActionMap(a store.QueuedAction) map[string]any {
 		"expires_at":   a.ExpiresAt,
 		"reason":       a.Reason,
 	}
+	applyChangeState(m, change.FromQueue(a.Status, false))
 	addLifecycleFields(m, a)
 	addRecommendationFields(m, a)
 	addScheduleFields(m, a)
@@ -39,8 +41,14 @@ func queuedActionMapWithReadiness(
 	if exec == nil {
 		return m
 	}
+	if name := exec.RuntimeSettings().DatabaseName; name != "" {
+		m["database_name"] = name
+	}
 	readiness := exec.ApprovalReadiness(a, time.Now().UTC())
 	m["eligible"] = readiness.Eligible
+	if readiness.Access != nil {
+		m["access_guidance"] = readiness.Access
+	}
 	if readiness.DeferReason != "" {
 		m["defer_reason"] = readiness.DeferReason
 		m["blocked_reason"] = readiness.DeferReason

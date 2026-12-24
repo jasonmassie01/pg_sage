@@ -164,7 +164,7 @@ func growth(a, b *int64) (int64, bool) {
 }
 
 var deadTuplesSQL = `/* pg_sage */ SELECT s.id, e->>'schemaname', e->>'relname',
-       (e->>'n_dead_tup')::int8
+       (e->>'n_dead_tup')::int8, COALESCE((e->>'relid')::oid,0)
   FROM sage.snapshots s
  CROSS JOIN LATERAL jsonb_array_elements(` + snapstore.DataSQL("s") + `) e
  WHERE {db:s} AND s.id = ANY($1::int8[]) AND e->>'n_dead_tup' IS NOT NULL`
@@ -187,11 +187,15 @@ func (r reader) deadTuples(ctx context.Context, h *history) error {
 	for rows.Next() {
 		var id, n int64
 		var schema, name string
-		if err := rows.Scan(&id, &schema, &name, &n); err != nil {
+		var oid uint32
+		if err := rows.Scan(&id, &schema, &name, &n, &oid); err != nil {
 			rows.Close()
 			return r.fail("sage.snapshots (tables)", err)
 		}
 		key := schema + "." + name
+		if oid == 0 || oid != h.maint.rel.tabLast[key].oid {
+			continue
+		}
 		if h.maint.dead[key] == nil {
 			h.maint.dead[key] = map[string]int64{}
 		}

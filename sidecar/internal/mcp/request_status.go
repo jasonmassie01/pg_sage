@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/pg-sage/sidecar/internal/changeplan"
 )
 
 // get_request_status and wait_for_decision (mcp-01b) take the handle a
@@ -27,7 +29,7 @@ var requestStatusToolNames = map[string]bool{toolGetRequestStatus: true,
 // Handle kinds: the inbox kinds a held result names, plus a ledger
 // decision the policy check withheld ("change:<evidence_id>").
 var handleKinds = map[string]bool{"change_approval": true, "plan": true,
-	"agent_request": true, "policy_exception": true, "change": true}
+	"agent_request": true, "fact": true, "policy_exception": true, "change": true}
 
 // evidenceIDPattern bounds a ledger evidence id in a change handle.
 var evidenceIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
@@ -49,6 +51,11 @@ type RequestRecord struct {
 	Final            bool
 	OwnerPrincipalID string
 	OwnerActor       string
+	Recovery         *changeplan.Recovery
+	ActionID         string
+	ActionOutcome    string
+	MultipleActions  bool
+	stages           *completedStages
 }
 
 // RequestStatusBackend reads a held item's state.
@@ -79,6 +86,7 @@ type statusArgs struct {
 	Database string          `json:"database"`
 	Handle   json.RawMessage `json:"handle"`
 	Timeout  json.RawMessage `json:"timeout_seconds"`
+	Wait     json.RawMessage `json:"wait_seconds"`
 }
 
 // parseHandle reads "<kind>:<id>": a known kind, a positive int64 id, or
@@ -88,7 +96,7 @@ func parseHandle(raw json.RawMessage) (string, string, bool) {
 	if json.Unmarshal(raw, &handle) != nil {
 		return "", "", false
 	}
-	kind, id, ok := strings.Cut(handle, ":")
+	kind, id, ok := strings.Cut(shortHandle(handle), ":")
 	if !ok || !handleKinds[kind] {
 		return "", "", false
 	}
@@ -116,6 +124,18 @@ func (s *Server) callRequestStatusTool(ctx context.Context, name string,
 		return nil, invalidHandle(name)
 	}
 	query := RequestQuery{Database: args.Database, Kind: kind, ID: id}
+	if len(args.Wait) > 0 {
+		if name != toolGetRequestStatus || len(args.Timeout) > 0 {
+			return nil, invalid("Give only wait_seconds with get_request_status.")
+		}
+		if string(args.Wait) != "0" {
+			timeout, valid := waitTimeout(args.Wait)
+			if !valid {
+				return nil, invalid("Choose a wait of 0 to 60 whole seconds.")
+			}
+			return s.waitForDecision(ctx, query, timeout)
+		}
+	}
 	if name == toolWaitForDecision {
 		timeout, ok := waitTimeout(args.Timeout)
 		if !ok {
@@ -136,19 +156,35 @@ func (s *Server) ownedStatus(ctx context.Context, q RequestQuery) (RequestRecord
 	*rpcError) {
 	backend, ok := s.backend.(RequestStatusBackend)
 	if !ok {
-		return RequestRecord{}, failure(codeUnavailable, "request status unavailable")
+		return RequestRecord{}, failure(codeUnavailable,
+			recheckStatus(q, "Could not read request status"))
 	}
 	record, err := backend.RequestStatus(ctx, q)
 	switch {
 	case errors.Is(err, ErrRequestNotFound):
 		return RequestRecord{}, notFoundHandle(q)
 	case err != nil:
-		return RequestRecord{}, failure(codeUnavailable, "could not read the status of "+
-			handleOf(q)+" now")
+		return RequestRecord{}, failure(codeUnavailable,
+			recheckStatus(q, "Could not read request status"))
 	case !ownsRequest(ctx, record):
 		return RequestRecord{}, notFoundHandle(q)
 	}
 	return record, nil
+}
+
+// The retry is a read. A failed read is never permission to repeat a change.
+func recheckStatus(q RequestQuery, reason string) string {
+	target := handleOf(q)
+	if q.Database != "" {
+		target += " on " + printableName(q.Database)
+	}
+	msg := reason + ". Call get_request_status for " + target + "."
+	switch q.Kind {
+	case "change", "change_approval", "plan":
+		msg += " Ask an operator to check action history and live database state " +
+			"before retrying a change or resuming a plan."
+	}
+	return msg
 }
 
 func notFoundHandle(q RequestQuery) *rpcError {
@@ -164,8 +200,9 @@ func ownsRequest(ctx context.Context, record RequestRecord) bool {
 	if !bound {
 		return false
 	}
-	if id := strings.TrimSpace(p.PrincipalID); id != "" && record.OwnerPrincipalID == id {
-		return true
+	// A recorded principal takes precedence over an older, reusable actor label.
+	if record.OwnerPrincipalID != "" {
+		return record.OwnerPrincipalID == strings.TrimSpace(p.PrincipalID)
 	}
 	actor := strings.TrimSpace(p.Actor)
 	return actor != "" && record.OwnerActor != "" && record.OwnerActor == "mcp:"+actor
@@ -198,14 +235,35 @@ func statusResult(q RequestQuery, record RequestRecord) map[string]any {
 	if q.Database != "" {
 		args["database"] = q.Database
 	}
-	var next any
-	switch {
-	case record.State == stateUnknown:
-		next = map[string]any{"tool": toolGetRequestStatus, "arguments": args}
-	case !record.Final:
-		next = map[string]any{"tool": toolWaitForDecision, "arguments": args}
-	}
-	return toolSuccess(map[string]any{"handle": handleOf(q), "database": q.Database,
+	content := map[string]any{"handle": handleOf(q), "database": q.Database,
 		"state": record.State, "decided_by_kind": record.DecidedByKind,
-		"outcome": record.Outcome, "next": next})
+		"outcome": record.Outcome, "next": nil}
+	if record.ActionID != "" {
+		content["action_id"], content["action_outcome"] = record.ActionID, record.ActionOutcome
+		content["href"] = page("actions", "action", record.ActionID, "database", q.Database)
+	}
+	switch {
+	case record.MultipleActions:
+		content["next"] = map[string]any{"tool": toolGetOutcomes,
+			"arguments": map[string]any{"database": q.Database, "evidence": q.ID}}
+	case record.stages != nil && q.Kind == "plan":
+		content["stages"] = record.stages
+		if len(record.stages.skips) != 0 {
+			content["skipped_stages"] = record.stages.skips
+		}
+		inspect := databaseArgs(q.Database)
+		inspect["plan_id"] = json.Number(q.ID)
+		content["inspect"] = map[string]any{"tool": "get_plan", "arguments": inspect}
+		content["href"] = page("actions", "tab", "plans", "plan", q.ID, "database", q.Database)
+	case record.Recovery != nil:
+		content["recovery"] = record.Recovery
+		content["href"] = page("actions", "tab", "plans", "plan", q.ID, "database", q.Database)
+		content["next"] = map[string]any{"tool": toolGetInbox,
+			"arguments": inboxStatus(q.Database, "plan_approval")}
+	case record.State == stateUnknown:
+		content["next"] = map[string]any{"tool": toolGetRequestStatus, "arguments": args}
+	case !record.Final:
+		content["next"] = map[string]any{"tool": toolWaitForDecision, "arguments": args}
+	}
+	return toolSuccess(content)
 }

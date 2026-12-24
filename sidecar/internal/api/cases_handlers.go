@@ -73,6 +73,9 @@ func projectFindingRows(rows []map[string]any) ([]cases.Case, []int) {
 	out := make([]cases.Case, 0, len(rows))
 	findingIDs := make([]int, 0, len(rows))
 	for _, row := range rows {
+		if stringValue(row["category"]) == "agent_ask" {
+			continue
+		}
 		// Never surface pg_sage's own monitoring queries as cases —
 		// including historical findings captured before queries were
 		// tagged (recognized by their catalog-read signature).
@@ -225,6 +228,23 @@ func queuedActionType(action store.QueuedAction) string {
 	return action.ActionRisk
 }
 
+// Each requested finding owns a separate index range. Keep only its latest
+// twenty actions before looking up verification. Timelines have no use for
+// statement text, attempt counts, snapshots or prediction evidence.
+const caseActionHistorySQL = `/* pg_sage */ SELECT f.finding_id, a.id, a.executed_at,
+ a.action_type, a.outcome, v.verdict, v.completed_at
+ FROM (SELECT DISTINCT unnest($1::bigint[]) AS finding_id) f
+ CROSS JOIN LATERAL (
+   SELECT id, executed_at, action_type, outcome FROM sage.action_log
+   WHERE finding_id IS NOT NULL AND finding_id = f.finding_id
+   ORDER BY executed_at DESC, id DESC LIMIT 20
+ ) a
+ LEFT JOIN LATERAL (
+   SELECT verdict, completed_at FROM sage.verification
+   WHERE action_log_id = a.id ORDER BY id DESC LIMIT 1
+ ) v ON true
+ ORDER BY f.finding_id, a.executed_at DESC, a.id DESC`
+
 func queryActionLogsByFindingIDs(
 	ctx context.Context,
 	pool *pgxpool.Pool,
@@ -234,38 +254,31 @@ func queryActionLogsByFindingIDs(
 	if pool == nil || len(findingIDs) == 0 {
 		return out, nil
 	}
-	rows, err := pool.Query(ctx, actionsWithAttemptsSQL(`SELECT * FROM sage.action_log
- WHERE id IN (
-     SELECT id
-     FROM (
-         SELECT id, finding_id,
-                row_number() OVER (
-                    PARTITION BY finding_id
-                    ORDER BY executed_at DESC, id DESC
-                ) AS rn
-         FROM sage.action_log
-         WHERE finding_id = ANY($1)
-     ) ranked
-     WHERE rn <= 20
- )`, "", "\n ORDER BY finding_id, executed_at DESC, action_log.id DESC"), findingIDs)
+	rows, err := pool.Query(ctx, caseActionHistorySQL, findingIDs)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("query case action history: %w", err)
 	}
 	defer rows.Close()
-	actions, err := scanActionRows(rows)
-	if err != nil {
-		return nil, err
+	for rows.Next() {
+		var finding int
+		var id int64
+		var executed time.Time
+		var kind, outcome string
+		var verdict *string
+		var completed *time.Time
+		if err := rows.Scan(&finding, &id, &executed, &kind, &outcome,
+			&verdict, &completed); err != nil {
+			return nil, fmt.Errorf("scan case action history: %w", err)
+		}
+		row := map[string]any{
+			"id": strconv.FormatInt(id, 10), "executed_at": executed,
+			"action_type": kind, "outcome": outcome,
+		}
+		annotateVerification(row, verdict, completed)
+		out[finding] = append(out[finding], row)
 	}
-	for _, action := range actions {
-		rawID, ok := action["finding_id"].(*string)
-		if !ok || rawID == nil {
-			continue
-		}
-		findingID, err := strconv.Atoi(*rawID)
-		if err != nil {
-			continue
-		}
-		out[findingID] = append(out[findingID], action)
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read case action history: %w", err)
 	}
 	return out, nil
 }

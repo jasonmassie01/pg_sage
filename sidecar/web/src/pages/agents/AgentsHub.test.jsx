@@ -22,13 +22,13 @@ describe('AgentsHub', () => {
     render(<AgentsHub user={admin} databases={['orders', 'billing']} />)
     expect(screen.getByTestId('agents-page')).toHaveTextContent('orders,billing')
     expect(tab('Agents')).toHaveAttribute('aria-selected', 'true')
-    expect(tab('MCP tokens')).toHaveAttribute('aria-selected', 'false')
+    expect(tab('Personal keys')).toHaveAttribute('aria-selected', 'false')
     expect(screen.queryByTestId('mcp-tokens-page')).toBeNull()
   })
 
   it('switches to the tokens tab and back', () => {
     render(<AgentsHub user={admin} databases={[]} />)
-    fireEvent.click(tab('MCP tokens'))
+    fireEvent.click(tab('Personal keys'))
     expect(screen.getByTestId('mcp-tokens-page')).toBeInTheDocument()
     expect(screen.queryByTestId('agents-page')).toBeNull()
     fireEvent.click(tab('Agents'))
@@ -37,7 +37,7 @@ describe('AgentsHub', () => {
 
   it('opens the tokens tab from the route for an admin', () => {
     render(<AgentsHub user={admin} databases={[]} initialTab="tokens" />)
-    expect(tab('MCP tokens')).toHaveAttribute('aria-selected', 'true')
+    expect(tab('Personal keys')).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByTestId('mcp-tokens-page')).toBeInTheDocument()
   })
 

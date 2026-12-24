@@ -94,14 +94,14 @@ func (h autonomyHandlers) ledger(w http.ResponseWriter, name string) (earned.Reg
 	if name == "" {
 		dbs := h.deps.Ledgers.Databases()
 		if len(dbs) != 1 {
-			sreErrorCode(w, "database is required", "invalid_request", http.StatusBadRequest)
+			denyCode(w, "database is required", "invalid_request", http.StatusBadRequest)
 			return earned.RegistryEntry{}, "", false
 		}
 		name = dbs[0]
 	}
 	e, ok := h.deps.Ledgers.Lookup(name)
 	if !ok {
-		sreErrorCode(w, "database not found", "not_found", http.StatusNotFound)
+		denyCode(w, "database not found", "not_found", http.StatusNotFound)
 		return earned.RegistryEntry{}, "", false
 	}
 	return e, name, true
@@ -111,27 +111,27 @@ func (h autonomyHandlers) ledger(w http.ResponseWriter, name string) (earned.Reg
 func autonomyError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, earned.ErrEvidenceNotMet):
-		sreErrorCode(w, err.Error(), "evidence_not_met", http.StatusConflict)
+		denyCode(w, err.Error(), "evidence_not_met", http.StatusConflict)
 	case errors.Is(err, earned.ErrInvalidRequest), errors.Is(err, earned.ErrInvalidReport),
 		errors.Is(err, rollout.ErrInvalidCanary), errors.Is(err, gameday.ErrUnknownFamily):
-		sreErrorCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
+		denyCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
 	case errors.Is(err, earned.ErrNotFound):
-		sreErrorCode(w, err.Error(), "not_found", http.StatusNotFound)
+		denyCode(w, err.Error(), "not_found", http.StatusNotFound)
 	case errors.Is(err, earned.ErrHumanApprovalRequired):
-		sreErrorCode(w, err.Error(), "human_approval_required", http.StatusForbidden)
+		denyCode(w, err.Error(), "human_approval_required", http.StatusForbidden)
 	case errors.Is(err, earned.ErrNotADowngrade):
-		sreErrorCode(w, err.Error(), "not_a_downgrade", http.StatusConflict)
+		denyCode(w, err.Error(), "not_a_downgrade", http.StatusConflict)
 	case errors.Is(err, earned.ErrNotCapped):
-		sreErrorCode(w, err.Error(), "not_capped", http.StatusConflict)
+		denyCode(w, err.Error(), "not_capped", http.StatusConflict)
 	case errors.Is(err, earned.ErrNotPending), errors.Is(err, earned.ErrProposalExpired),
 		errors.Is(err, earned.ErrConflict):
-		sreErrorCode(w, err.Error(), "conflict", http.StatusConflict)
+		denyCode(w, err.Error(), "conflict", http.StatusConflict)
 	case errors.Is(err, rollout.ErrSourceNotVerified):
-		sreErrorCode(w, err.Error(), "source_not_verified", http.StatusConflict)
+		denyCode(w, err.Error(), "source_not_verified", http.StatusConflict)
 	case errors.Is(err, rollout.ErrCanaryRunning), errors.Is(err, gameday.ErrRunning):
-		sreErrorCode(w, err.Error(), "running", http.StatusConflict)
+		denyCode(w, err.Error(), "running", http.StatusConflict)
 	case errors.Is(err, earned.ErrUnavailable):
-		sreErrorCode(w, "autonomy ledger unavailable", "metadata_unavailable",
+		denyCode(w, "autonomy ledger unavailable", "metadata_unavailable",
 			http.StatusServiceUnavailable)
 	default:
 		internalError(w, r, "sre autonomy", err)
@@ -142,7 +142,7 @@ func autonomyError(w http.ResponseWriter, r *http.Request, err error) {
 func decodeAutonomyBody(w http.ResponseWriter, r *http.Request, target any) bool {
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
-		sreErrorCode(w, "request body unreadable", "invalid_request", http.StatusBadRequest)
+		denyCode(w, "request body unreadable", "invalid_request", http.StatusBadRequest)
 		return false
 	}
 	if len(strings.TrimSpace(string(raw))) == 0 {
@@ -151,7 +151,7 @@ func decodeAutonomyBody(w http.ResponseWriter, r *http.Request, target any) bool
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(target); err != nil {
-		sreErrorCode(w, "invalid JSON: "+err.Error(), "invalid_request", http.StatusBadRequest)
+		denyCode(w, "invalid JSON: "+err.Error(), "invalid_request", http.StatusBadRequest)
 		return false
 	}
 	return true
@@ -186,7 +186,7 @@ func (h autonomyHandlers) history(w http.ResponseWriter, r *http.Request) {
 	if raw := q.Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil {
-			sreErrorCode(w, "limit must be an integer", "invalid_request", http.StatusBadRequest)
+			denyCode(w, "limit must be an integer", "invalid_request", http.StatusBadRequest)
 			return
 		}
 		f.Limit = n

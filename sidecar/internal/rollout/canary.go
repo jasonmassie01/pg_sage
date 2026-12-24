@@ -51,6 +51,7 @@ type TargetResolver func(database string) (CanaryTarget, error)
 
 // CanaryOptions are the operator's canary settings.
 type CanaryOptions struct {
+	KeepUnmeasured     bool
 	CanaryInstances    int
 	RegressionLimitPct float64
 	// PollEvery is how often a measurement re-reads a target's verdict
@@ -216,7 +217,7 @@ func (s *CanaryService) prepare(ctx context.Context, req StartRequest) (prepared
 }
 
 func (s *CanaryService) policyFor(targets int) Policy {
-	return Policy{CanaryInstances: min(s.opts.CanaryInstances, targets),
+	return Policy{KeepUnmeasured: s.opts.KeepUnmeasured, CanaryInstances: min(s.opts.CanaryInstances, targets),
 		MaxAffectedInstances: targets, AggregateRegressionLimitPct: s.opts.RegressionLimitPct,
 		RequireLocalReverification: true}
 }

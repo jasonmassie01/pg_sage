@@ -124,3 +124,24 @@ func TestAnalyzeMaxTableBytes_IsTheTunerBoundInBytes(t *testing.T) {
 		t.Fatalf("0 MB = %d, want 0 (no bound, as the executor reads it)", got)
 	}
 }
+
+func TestWithPostUpgrade_PinsCurrentEnrollment(t *testing.T) {
+	pool, err := pgxpool.New(t.Context(), "postgres://u@127.0.0.1:1/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	rt := &databaseRuntime{changeFeed: changefeed.NewFeed(nil, "db", nil)}
+	rt.spec.Pool = pool
+	if rt.postUpgradeOptions().DatabaseID != nil {
+		t.Fatal("standalone database received a fleet approval ID")
+	}
+	rt.spec.DatabaseID = 37
+	options := rt.postUpgradeOptions()
+	rt.spec.DatabaseID = 38
+	current := rt.postUpgradeOptions()
+	if options.DatabaseID == nil || *options.DatabaseID != 37 || options.Pool != pool ||
+		current.DatabaseID == nil || *current.DatabaseID != 38 || options.Events != rt.changeFeed {
+		t.Fatalf("upgrade producer lost its registration on re-enrollment")
+	}
+}

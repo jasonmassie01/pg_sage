@@ -1,7 +1,7 @@
 // MCP v2: REST helpers and pure rules for the admin MCP tokens page.
 
 export const TOKENS_URL = '/api/v1/mcp/tokens'
-export const SCOPES = ['read', 'propose', 'approve']
+export const SCOPES = ['read', 'propose']
 export const MIN_DAYS = 1
 export const MAX_DAYS = 90
 
@@ -49,6 +49,7 @@ export async function createToken(body) {
 export async function revokeToken(id) {
   const res = await fetch(`${TOKENS_URL}/${encodeURIComponent(id)}`, {
     method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
   })
   if (!res.ok) throw await errorFrom(res, 'revoke the token')
@@ -89,11 +90,6 @@ export function validDays(text) {
   return text !== '' && Number.isInteger(n) && n >= MIN_DAYS && n <= MAX_DAYS
 }
 
-export function setupCommand(origin, secret) {
-  return `claude mcp add --transport http pg_sage ${origin}/api/v1/mcp`
-    + ` --header "Authorization: Bearer ${secret}"`
-}
-
 function ownerID(text) {
   const n = Number(text)
   return text !== '' && Number.isInteger(n) && n > 0 ? n : null
@@ -103,6 +99,7 @@ function ownerID(text) {
 // returns null when the form is not complete. The owner is required.
 export function requestBody(form) {
   const name = form.name.trim()
+  if (!Array.isArray(form.scopes) || form.scopes.some(s => !SCOPES.includes(s))) return null
   const scopes = SCOPES.filter(s => form.scopes.includes(s))
   const databases = form.allDatabases ? ['*'] : parseDatabaseNames(form.databaseNames)
   const owner = ownerID(form.owner)

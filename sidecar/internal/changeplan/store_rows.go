@@ -137,8 +137,14 @@ func loadEdges(ctx context.Context, q querier, id int64) ([]Edge, error) {
 	return out, rows.Err()
 }
 
+// JSON text also binds correctly when pgx has no server parameter descriptions.
+func planJSON(value any) (string, error) {
+	data, err := json.Marshal(value)
+	return string(data), err
+}
+
 func insertPlan(ctx context.Context, tx pgx.Tx, p Plan) (int64, error) {
-	scope, err := json.Marshal(p.Scope)
+	scope, err := planJSON(p.Scope)
 	if err != nil {
 		return 0, fmt.Errorf("encode the scope: %w", err)
 	}
@@ -187,19 +193,21 @@ func stepArgs(s Step) ([]any, error) {
 	if guards == nil {
 		guards = []Guardrail{}
 	}
-	g, err := json.Marshal(guards)
+	g, err := planJSON(guards)
 	if err != nil {
 		return nil, fmt.Errorf("encode the guardrails of step %d: %w", s.Ordinal, err)
 	}
-	m, err := json.Marshal(s.MinEvidence)
+	m, err := planJSON(s.MinEvidence)
 	if err != nil {
 		return nil, fmt.Errorf("encode the minimum evidence of step %d: %w", s.Ordinal, err)
 	}
-	var landing []byte
+	var landing *string
 	if s.Landing != nil {
-		if landing, err = json.Marshal(s.Landing); err != nil {
+		text, err := planJSON(s.Landing)
+		if err != nil {
 			return nil, fmt.Errorf("encode the landing of step %d: %w", s.Ordinal, err)
 		}
+		landing = &text
 	}
 	return []any{s.Ordinal, string(s.Kind), s.ActionType, s.Setting, s.ProposedSQL,
 		s.RollbackSQL, s.FindingID, nilIfEmpty(s.EvidenceIDs), nilIfEmpty(s.TargetQueryIDs),

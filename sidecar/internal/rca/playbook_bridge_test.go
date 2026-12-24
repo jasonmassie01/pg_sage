@@ -172,7 +172,7 @@ func TestEveryLogSignalBuildsAnIncidentWithItsID(t *testing.T) {
 			continue
 		}
 		inc := logIncident(t, firedSignal(info.ID, map[string]any{"database": "appdb"}))
-		if !reflect.DeepEqual(inc.SignalIDs, []string{info.ID}) {
+		if !reflect.DeepEqual(inc.SignalIDs, expectedLogSignals(info.ID)) {
 			t.Errorf("%s: incident signal ids = %v", info.ID, inc.SignalIDs)
 		}
 	}

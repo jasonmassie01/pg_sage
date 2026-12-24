@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pg-sage/sidecar/internal/api"
@@ -34,15 +34,13 @@ func initializeConfigController(controlPool *pgxpool.Pool) error {
 		}
 		warnInvalidStoredWindows(context.Background(), configStore, logWarn)
 		// Replicas sharing this database converge on its generation.
-		durable = api.GlobalDurableSource{Store: configStore, Base: loadFileConfigBase}
+		durable = api.GlobalDurableSource{Store: configStore, Base: loadFileConfigBase,
+			Check: checkEffectiveConfig}
 	}
 	// Load checked the file; a dashboard override may have supplied the
 	// Slack URL or PagerDuty key, so the full alerting check runs on the
 	// effective config (alerting-08).
-	if err := cfg.ValidateAlerting(); err != nil {
-		return fmt.Errorf("config validation: %w", err)
-	}
-	if err := validateAlertTargets(cfg); err != nil {
+	if err := checkAlertingConfig(cfg); err != nil {
 		return fmt.Errorf("config validation: %w", err)
 	}
 	// After persisted overrides: the notices describe the effective values.
@@ -50,13 +48,11 @@ func initializeConfigController(controlPool *pgxpool.Pool) error {
 	warnFastElevation(cfg, logWarn)
 	logTrustMeaning(cfg, logInfo, logWarn)
 	noticeLLMSetup(cfg, logInfo)
-	var owners []config.ReconfigurationOwner
-	if modeRegistersOwner(config.TrustPolicyOwner) {
-		owners = append(owners, newTrustPolicyOwner())
-	}
+	owners := settingsOwners()
 	configController = config.NewConfigControllerAtGeneration(
 		cfg, generation, nil, owners...,
 	)
+	configController.SetCandidateCheck(checkAlertingConfig)
 	// Logs the startup masks now, and each later mask once (config-03).
 	configController.SetMaskedOverrideLogger(func(msg string) {
 		logWarn("config", "%s", msg)
@@ -65,6 +61,23 @@ func initializeConfigController(controlPool *pgxpool.Pool) error {
 		configController.SetDurableSource(durable)
 	}
 	return nil
+}
+
+// checkAlertingConfig refuses an alerting block that would send nothing or to
+// a blocked address: at the start, on save and on reload (RUN-01).
+func checkAlertingConfig(c *config.Config) error {
+	if err := c.ValidateAlerting(); err != nil {
+		return err
+	}
+	return validateAlertTargets(c)
+}
+
+// checkEffectiveConfig is everything the start demands of a configuration.
+func checkEffectiveConfig(c *config.Config) error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	return checkAlertingConfig(c)
 }
 
 // ensureConfigController builds the controller for modes whose
@@ -79,10 +92,6 @@ func ensureConfigController() error {
 // applyWatchedConfig publishes a reloaded config.yaml candidate through the
 // controller, persisting the generation when a control database exists.
 func applyWatchedConfig(updated *config.Config) error {
-	// The reloaded file may aim a channel somewhere the policy refuses.
-	if err := validateAlertTargets(updated); err != nil {
-		return fmt.Errorf("config validation: %w", err)
-	}
 	desired := configController.Desired()
 	var result config.ApplyResult
 	var applyErr error
@@ -127,7 +136,7 @@ func applyWatchedConfig(updated *config.Config) error {
 }
 
 func loadConfigCandidate() (*config.Config, error) {
-	candidate, err := config.Load(os.Args[1:])
+	candidate, err := config.Load(startupArgs())
 	if err != nil {
 		return nil, err
 	}
@@ -143,8 +152,9 @@ func configControlPool() *pgxpool.Pool {
 	if globalMetaState != nil {
 		return globalMetaState.Pool
 	}
-	// Only standalone owns its monitored database's sage schema. YAML fleet
-	// has no stable control DB; meta mode persists through globalMetaState.
+	if c := loginDatabase.Load(); c != nil && c.db == pool && cfg != nil && cfg.IsFleet() {
+		return c.db
+	}
 	if cfg != nil && cfg.IsStandalone() {
 		return pool
 	}
@@ -153,7 +163,9 @@ func configControlPool() *pgxpool.Pool {
 
 // applyPersistedGlobalOverrides replays the stored global overrides onto
 // candidate (config-02): rows the store would refuse today are skipped with
-// a warning naming the key and updated_at, never the value.
+// a warning naming the key and updated_at, never the value, and a group that
+// breaks the whole is left out with an error (RUN-01). An error returned
+// means that the file, the environment or a flag is at fault.
 func applyPersistedGlobalOverrides(
 	candidate *config.Config, controlPool *pgxpool.Pool,
 ) error {
@@ -166,15 +178,29 @@ func applyPersistedGlobalOverrides(
 	if err != nil {
 		return fmt.Errorf("load persisted global overrides: %w", err)
 	}
-	api.ReplayStoredOverrides(candidate, overrides, func(msg string) {
-		logWarn("config", "%s", msg)
-	})
-	// Rows valid one by one can still leave an invalid whole. Startup exits
-	// and a reload keeps the previous config, rather than every PUT failing.
-	if err := candidate.Validate(); err != nil {
-		return fmt.Errorf("config with the stored global overrides is invalid: %w "+
-			"(fix the key in Settings, or DELETE /api/v1/config/global/<key> "+
-			"removes a stored override)", err)
+	skipped, err := api.ReplayValidOverrides(candidate, overrides, checkEffectiveConfig,
+		func(msg string) { logWarn("config", "%s", msg) })
+	if err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
+	logSkippedSettings(skipped)
 	return nil
+}
+
+// logSkippedSettings names each stored group that is not in force.
+func logSkippedSettings(skipped []config.SkippedGroup) {
+	for _, s := range skipped {
+		logError("config", "the stored %s settings (%s) are ignored: %s. Fix them in "+
+			"Settings, or DELETE /api/v1/config/global/<key> removes one",
+			s.Group, strings.Join(s.Keys, ", "), s.Detail)
+	}
+}
+
+func settingsOwners() []config.ReconfigurationOwner {
+	var owners []config.ReconfigurationOwner
+	if modeRegistersOwner(config.TrustPolicyOwner) {
+		owners = append(owners, newTrustPolicyOwner())
+	}
+	owners = append(owners, &config.MonitorSettings{})
+	return owners
 }

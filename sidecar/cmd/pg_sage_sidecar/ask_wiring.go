@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/agenttools"
+	"github.com/pg-sage/sidecar/internal/api"
 	"github.com/pg-sage/sidecar/internal/ask"
 	"github.com/pg-sage/sidecar/internal/earned"
 	"github.com/pg-sage/sidecar/internal/executor"
@@ -39,6 +40,12 @@ func (rt *databaseRuntime) startAsk() {
 	d := ask.Deps{Database: rt.spec.Name, Pool: rt.spec.Pool, Config: rt.cfg.Ask,
 		Settings: rt.cfg, Queries: agenttools.New(rt.spec.Pool, agentToolOptions(rt.cfg)),
 		Log: logStructuredWrapper, RunCtx: rt.ctx}
+	d.Checks = func(ctx context.Context, id string) string {
+		if rt.ctx.Err() != nil {
+			return "The database connection changed. Select it again."
+		}
+		return api.AskChecks(fleetMgr, rt.cfg, rt.spec.ControlPool, rt.spec.Name)(ctx, id)
+	}
 	if registry := processAutonomy().registry; registry != nil {
 		d.Trust = askTrust{viewer: registry, database: rt.spec.Name}
 	}

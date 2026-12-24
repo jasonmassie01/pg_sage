@@ -19,12 +19,14 @@ var (
 )
 
 type backendSignalEvidence struct {
-	PID          int       `json:"pid"`
-	QueryID      int64     `json:"query_id"`
-	QueryStart   time.Time `json:"query_start"`
-	BackendStart time.Time `json:"backend_start"`
-	Query        string    `json:"query"`
-	AppName      string    `json:"app_name"`
+	Witness      *backendguard.LockWitness `json:"lock_witness,omitempty"`
+	Idle         *backendguard.IdleBlock   `json:"idle_block,omitempty"`
+	PID          int                       `json:"pid"`
+	QueryID      int64                     `json:"query_id"`
+	QueryStart   time.Time                 `json:"query_start"`
+	BackendStart time.Time                 `json:"backend_start"`
+	Query        string                    `json:"query"`
+	AppName      string                    `json:"app_name"`
 }
 
 func (e *Executor) executeApprovedBackendSignal(
@@ -68,12 +70,24 @@ func (e *Executor) signalMatchingBackend(
 	operation string,
 	evidence backendSignalEvidence,
 ) error {
+	if evidence.Idle != nil {
+		if operation != "terminate" {
+			return ErrBackendEvidenceStale
+		}
+		return e.endIdleBlock(ctx, evidence)
+	}
+	if evidence.Witness != nil {
+		if operation != "cancel" {
+			return ErrBackendEvidenceStale
+		}
+		return e.cancelWaitingChange(ctx, evidence)
+	}
 	query := cancelMatchingBackendSQL
 	if operation == "terminate" {
 		query = terminateMatchingBackendSQL
 	}
 	var signaled bool
-	err := e.actionDB().QueryRow(
+	err := e.signalDB().QueryRow(
 		ctx,
 		query,
 		evidence.PID,

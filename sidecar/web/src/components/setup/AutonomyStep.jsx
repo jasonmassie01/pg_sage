@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { PermissionControl } from '../../pages/autonomy/PermissionControl'
 import { TrustLevelConfirm } from '../../pages/settings/TrustLevelConfirm'
 import { AUTONOMY_CHOICES } from './wizardState'
 import {
@@ -160,7 +161,7 @@ function Apply({ guide, choice, database, reload, onDone }) {
   )
 }
 
-export function AutonomyStep({ database, onDone, onSkip }) {
+export function AutonomyStep({ database, user, onDone, onSkip }) {
   const [state, reload] = useGuide(database)
   const [picked, setPicked] = useState(null)
   const choice = AUTONOMY_CHOICES.find(c => c.key === picked) ?? null
@@ -172,7 +173,11 @@ export function AutonomyStep({ database, onDone, onSkip }) {
           The trust settings could not be read: {state.error}
         </Notice>
       )}
-      {state.guide && (
+      {state.guide?.permission_supported === true && (
+        <PermissionControl database={database} user={user}
+          onSaved={() => onDone('autonomy')} />
+      )}
+      {state.guide && !state.guide.permission_supported && (
         <>
           <Choices database={database} picked={picked} onPick={setPicked} />
           <ModeNote guide={state.guide} choice={choice} database={database} />

@@ -112,6 +112,14 @@ func unsupportedVersion(requested string) *rpcError {
 func (s *Server) dispatch(ctx context.Context, method string, params json.RawMessage,
 	meta requestMeta) (map[string]any, *rpcError) {
 	switch method {
+	case "tools/list", "tools/call", "resources/list", "resources/read", "server/discover":
+		scoped, failed := s.accessContext(ctx)
+		if failed != nil {
+			return nil, failed
+		}
+		ctx = scoped
+	}
+	switch method {
 	case "ping":
 		return map[string]any{}, nil
 	case "initialize":

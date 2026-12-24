@@ -1,12 +1,9 @@
 package main
 
 import (
-	"context"
 	"go/ast"
 	"strings"
 	"testing"
-
-	"github.com/pg-sage/sidecar/internal/config"
 )
 
 func TestFleetRuntimeInitializesAnalyzeSemaphore(t *testing.T) {
@@ -22,21 +19,13 @@ func TestFleetRuntimeInitializesAnalyzeSemaphore(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			preserveFleetRuntimeGlobals(t)
-			// The fleet briefing roll-up runs until shutdownCtx ends: without
-			// one it outlived the subtest and raced the next one (env-race).
-			oldCtx := shutdownCtx
-			ctx, cancel := context.WithCancel(context.Background())
-			shutdownCtx = ctx
-			t.Cleanup(func() { cancel(); shutdownCtx = oldCtx })
-			cfg = config.DefaultConfig()
-			cfg.Mode = "fleet"
-			cfg.Databases = nil
+			newFleetFixture(t)
 			cfg.Tuner.MaxConcurrentAnalyze = tt.configured
 			analyzeSem = nil
 			fleetLLMBudget = nil
 			configController = nil
 
+			prepareFleetLogin(t)
 			initFleetMultiDB()
 
 			if analyzeSem == nil {
@@ -93,8 +82,8 @@ func TestFleetLLMBudgetScopesEveryConsumer(t *testing.T) {
 	// every consumer takes the runtime's resolved client and manager.
 	advisorFn := productionFunction(t, "databaseRuntime.newAdvisor")
 	assertCallOmitsGlobal(t, advisorFn, "advisor", "New", "llmMgr")
-	execution := productionFunction(t, "databaseRuntime.startExecution")
-	assertCallOmitsGlobal(t, execution, "briefing", "New", "llmClient")
+	brief := productionFunction(t, "databaseRuntime.newBriefingWorker")
+	assertCallOmitsGlobal(t, brief, "briefing", "New", "llmClient")
 	tuningFn := productionFunction(t, "databaseRuntime.newTuningAgent")
 	if expressionContainsIdentifier(tuningFn.Body, "llmMgr") {
 		t.Error("the tuning agent reads the shared global llmMgr")
@@ -236,7 +225,11 @@ func assertCallOmitsGlobal(
 	pkg, selector, forbidden string,
 ) {
 	t.Helper()
-	for _, call := range packageCalls(fn, pkg, selector) {
+	calls := packageCalls(fn, pkg, selector)
+	if len(calls) == 0 {
+		t.Fatalf("%s no longer calls %s.%s; inspect the current owner", fn.Name.Name, pkg, selector)
+	}
+	for _, call := range calls {
 		if expressionContainsIdentifier(call, forbidden) {
 			t.Errorf("%s.%s still receives shared global %s", pkg, selector, forbidden)
 		}

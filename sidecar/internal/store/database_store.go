@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/crypto"
 )
 
@@ -181,6 +181,9 @@ func (s *DatabaseStore) checkCreate(input DatabaseInput) error {
 	if err := validateActionInput(input, true); err != nil {
 		return err
 	}
+	if err := keyFailure(s.pool); err != nil {
+		return err
+	}
 	if s.keyring == nil {
 		return errNoPasswordKey
 	}
@@ -262,6 +265,18 @@ func scanDatabaseRecord(row pgx.Row) (DatabaseRecord, error) {
 func (s *DatabaseStore) Update(
 	ctx context.Context, id int, input DatabaseInput,
 ) error {
+	return s.updateWhen(ctx, id, input, nil)
+}
+
+// UpdateReviewed requires the same row version that supplied the credentials.
+func (s *DatabaseStore) UpdateReviewed(ctx context.Context, rec DatabaseRecord, input DatabaseInput) error {
+	if rec.ID <= 0 || rec.UpdatedAt.IsZero() {
+		return ErrRemovalChanged
+	}
+	return s.updateWhen(ctx, rec.ID, input, &rec.UpdatedAt)
+}
+
+func (s *DatabaseStore) updateWhen(ctx context.Context, id int, input DatabaseInput, at *time.Time) error {
 	if err := validateInput(input, false); err != nil {
 		return err
 	}
@@ -287,12 +302,15 @@ func (s *DatabaseStore) Update(
 	tag, err := s.pool.Exec(qctx, updateDatabaseSQL,
 		input.Name, input.Host, input.Port, input.DatabaseName,
 		input.Username, enc, input.SSLMode,
-		input.MaxConnections, tagsJSON, id, setAction, actUser, actEnc,
+		input.MaxConnections, tagsJSON, id, setAction, actUser, actEnc, at,
 	)
 	if err != nil {
 		return fmt.Errorf("updating database %d: %w", id, actionConstraintError(err))
 	}
 	if tag.RowsAffected() == 0 {
+		if at != nil {
+			return ErrRemovalChanged
+		}
 		return fmt.Errorf("%w: database %d", ErrNotFound, id)
 	}
 	return nil
@@ -311,7 +329,7 @@ const updateDatabaseSQL = `/* pg_sage */ UPDATE sage.databases SET
 	    action_password_enc = CASE WHEN NOT $11::boolean THEN action_password_enc
 	                               WHEN $12::text IS NULL THEN NULL
 	                               ELSE COALESCE($13::bytea, action_password_enc) END
-	 WHERE id=$10`
+	 WHERE id=$10 AND ($14::timestamptz IS NULL OR updated_at=$14)`
 
 // Delete removes a database record.
 func (s *DatabaseStore) Delete(ctx context.Context, id int) error {
@@ -391,14 +409,12 @@ func (s *DatabaseStore) GetUpdateConnectionString(
 func databaseConnectionString(
 	host string, port int, databaseName, username, password, sslMode string,
 ) string {
-	u := &url.URL{
-		Scheme:   "postgres",
-		User:     url.UserPassword(username, password),
-		Host:     fmt.Sprintf("%s:%d", host, port),
-		Path:     databaseName,
-		RawQuery: url.Values{"sslmode": {sslMode}}.Encode(),
+	// Share fleet's pgx encoding, including database names that start with a slash.
+	db := config.DatabaseConfig{
+		Host: host, Port: port, Database: databaseName, User: username,
+		Password: password, SSLMode: sslMode,
 	}
-	return u.String()
+	return db.ConnString()
 }
 
 // Count returns the number of full members, the ones the 50-member cap

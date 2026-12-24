@@ -83,17 +83,21 @@ func ForModel(p *Pack, opts ModelOptions) (*Pack, error) {
 		return nil, err
 	}
 	var ps *pseudonymizer
+	digests := map[string]bool{}
 	if opts.HashIdentifiers {
-		ps = newPseudonymizer(opts.PseudonymKey, names)
+		digests = digestNames(local)
+		ps = newPseudonymizer(opts.PseudonymKey, union(names, digests))
 	}
 	for _, name := range sortedNames(model) {
 		model[name] = modelRedact(name, model[name])
 		if ps != nil {
+			ps.section = name
 			model[name] = ps.walk(model[name], "")
 		}
 	}
-	if err := checkLeaks(model, leakGuard{needles: leakNeedles(local, names, model),
-		names: names}); err != nil {
+	needles := leakNeedles(local, names, model)
+	addDigestNeedles(needles, digests)
+	if err := checkLeaks(model, leakGuard{needles: needles, names: names}); err != nil {
 		return nil, err
 	}
 	model[fileTier] = ModelTier{Format: Format, Tier: TierModel,
@@ -128,7 +132,12 @@ func sealModel(p *Pack, model map[string]any, ps *pseudonymizer) (*Pack, error) 
 	if err != nil {
 		return nil, err
 	}
-	files = append(files, charts...)
+	for _, c := range charts {
+		if ps != nil {
+			c.Name = ps.chartName(c.Name)
+		}
+		files = append(files, c)
+	}
 	sealed := evidence.SealFiles(Format, files, nil, time.Time{})
 	sums := map[string]string{}
 	for _, e := range sealed.Manifest.Files {
@@ -143,6 +152,10 @@ func sealModel(p *Pack, model map[string]any, ps *pseudonymizer) (*Pack, error) 
 		Tier: TierModel}
 	out := &Pack{Format: Format, ContentSHA256: m.ContentSHA256, Window: p.Window,
 		Files: sealed.Files, Body: body, Manifest: m}
+	// Review consumes this pack directly. Index only the sealed, redacted files.
+	if err := out.index(); err != nil {
+		return nil, err
+	}
 	if ps != nil {
 		out.Pseudonyms = ps.out
 	}

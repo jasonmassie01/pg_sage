@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/pg-sage/sidecar/internal/config"
+	"github.com/pg-sage/sidecar/internal/ownerfile"
 )
 
 // security-08: without encryption_key, pg_sage generates a key into
@@ -34,9 +35,10 @@ var errGeneratedKeyMissing = errors.New("the generated encryption key is missing
 
 // keyResolution is the startup decision about encryption_key.
 type keyResolution struct {
-	Source keySource
-	Path   string // data_dir/encryption.key; "" without data_dir
-	key    string // the generated key, for reload candidates
+	production, temporary bool
+	Source                keySource
+	Path                  string // data_dir/encryption.key; "" without data_dir
+	key                   string // the generated key, for reload candidates
 }
 
 // resolveEncryptionKey runs after config load and before any database is
@@ -60,7 +62,7 @@ func resolveEncryptionKey(
 		return res, nil
 	}
 	if res.Path == "" {
-		warn("startup", "secrets set through the API are stored in plaintext: set "+
+		warn("startup", "to avoid plaintext, secret writes need a key. Set "+
 			"encryption_key (SAGE_ENCRYPTION_KEY or SAGE_ENCRYPTION_KEY_FILE) or "+
 			"data_dir (SAGE_DATA_DIR) to seal them at rest")
 		return res, nil
@@ -74,8 +76,7 @@ func resolveEncryptionKey(
 		return res, nil
 	}
 	if err := ensureWritableDir(c.DataDir); err != nil {
-		warn("startup", "data_dir %s is not writable (%v): secrets set through the "+
-			"API are stored in plaintext", c.DataDir, err)
+		warn("startup", "data_dir %s is not writable (%v). New secret writes require a key.", c.DataDir, err)
 		return res, nil
 	}
 	res.Source = keySourcePending
@@ -97,7 +98,7 @@ func (r *keyResolution) settle(recorded string, c *config.Config) error {
 		}
 		return fmt.Errorf("%w: secrets in this database were sealed with generated "+
 			"key id %s, but %s does not exist; restore it from backup (pg_sage "+
-			"generated nothing and leaves secrets unsealed)",
+			"generated nothing and refuses new secrets)",
 			errGeneratedKeyMissing, recorded, where)
 	}
 	if r.Source == keySourceNone {
@@ -140,7 +141,7 @@ func (r keyResolution) applyTo(candidate *config.Config) {
 // readEncryptionKeyFile reads a generated key: an owner-only file of at
 // most 4 KiB holding a base64 32-byte key.
 func readEncryptionKeyFile(path string) (string, error) {
-	text, err := readOwnerOnlyFile(path, "encryption key file "+path)
+	text, err := ownerfile.Read(path, "encryption key file "+path)
 	if err != nil {
 		return "", err
 	}
@@ -182,7 +183,7 @@ func writePrivateTemp(dir, content string) (string, error) {
 		return "", err
 	}
 	tmp := filepath.Join(dir, ".encryption.key."+base64.RawURLEncoding.EncodeToString(raw))
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := ownerfile.Create(tmp)
 	if err != nil {
 		return "", err
 	}

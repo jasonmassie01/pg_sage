@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/pg-sage/sidecar/internal/permission"
 )
 
 type Verdict string
@@ -33,15 +35,18 @@ const GuardrailApprovalRequired Guardrail = "approval_required"
 type Reason string
 
 const (
-	ReasonAuthorized               Reason = "authorized"
-	ReasonExecutorDisabled         Reason = "executor_disabled"
-	ReasonEmergencyStop            Reason = "emergency_stop"
+	ReasonAuthorized       Reason = "authorized"
+	ReasonExecutorDisabled Reason = "executor_disabled"
+	ReasonEmergencyStop    Reason = "emergency_stop"
+	// ReasonStopUnknown: the emergency-stop switch could not be read.
+	ReasonStopUnknown              Reason = "stop_unknown"
 	ReasonReplicaMutation          Reason = "replica_mutation"
 	ReasonNoTypedContract          Reason = "no_typed_contract"
 	ReasonObserveOnly              Reason = "observe_only"
 	ReasonPolicyUnavailable        Reason = "policy_unavailable"
 	ReasonApprovalRequired         Reason = "approval_required"
 	ReasonUnknownGuardrail         Reason = "unknown_guardrail"
+	ReasonNoSpace                  Reason = "not_enough_space"
 	ReasonBudgetExceeded           Reason = "budget_exceeded"
 	ReasonBlastRadiusExceeded      Reason = "blast_radius_exceeded"
 	ReasonRateLimitExceeded        Reason = "rate_limit_exceeded"
@@ -200,6 +205,7 @@ type ActionRequest struct {
 }
 
 type Decision struct {
+	IndexSpace  *IndexSpace
 	Verdict     Verdict
 	RiskTier    RiskTier
 	Reason      Reason
@@ -248,14 +254,21 @@ type Decision struct {
 // trust.maintenance_window). Their zero values fail closed: a caller that
 // does not supply them never gets autonomous safe/moderate execution.
 type RuntimeState struct {
+	IndexSpace *IndexSpace
+	// Nil belongs to legacy embedders. A failed production read yields an empty
+	// record, distinct from no store, and withholds all mutations.
+	Permission      *permission.Record
 	ExecutorEnabled bool
 	EmergencyStop   bool
-	IsReplica       bool
-	TrustLevel      string
-	ExecutionMode   string
-	Tier3Safe       bool
-	Tier3Moderate   bool
-	RampStart       time.Time
+	// StopUnknown: the switch could not be read. Nothing new starts, and
+	// the decision does not claim that somebody pressed stop.
+	StopUnknown   bool
+	IsReplica     bool
+	TrustLevel    string
+	ExecutionMode string
+	Tier3Safe     bool
+	Tier3Moderate bool
+	RampStart     time.Time
 	// SafeRampAge and ModerateRampAge are trust.ramp_safe_hours and
 	// trust.ramp_moderate_hours. Zero takes the spec ramp (8 / 31 days);
 	// see rampAge for the floors.

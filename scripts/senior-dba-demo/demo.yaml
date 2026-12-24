@@ -1,0 +1,28 @@
+mode: standalone
+postgres:
+  host: 127.0.0.1
+  port: 5432
+  database: orders
+  user: postgres
+  sslmode: disable
+  max_connections: 10
+api:
+  listen_addr: "0.0.0.0:8080"
+prometheus:
+  listen_addr: "127.0.0.1:8187"
+trust:
+  level: observation
+llm:
+  enabled: false
+collector:
+  interval_seconds: 30
+analyzer:
+  interval_seconds: 900
+review:
+  enabled: true
+  model_pass: "off"
+  deep_review:
+    enabled: true
+    discovery_enabled: true
+    proposals_enabled: true
+    clone_experiments: false

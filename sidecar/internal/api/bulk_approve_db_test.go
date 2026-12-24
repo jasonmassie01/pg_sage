@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/pg-sage/sidecar/internal/store"
 )
 
@@ -247,13 +248,20 @@ func TestBulkApprove_OverlapsASingleApproveExecutesOnce(t *testing.T) {
 				{"id": fx.queueID, "database": "orders", "card_hash": hash}})
 		}()
 		wg.Wait()
+		if singleCode == http.StatusAccepted {
+			if single["execution_started"] != true || single["status"] != "executing" ||
+				single["queue_id"] != float64(fx.queueID) || single["executed"] == true {
+				t.Fatalf("round %d: invalid accepted receipt %v", round, single)
+			}
+			awaitChange(t, fx)
+		}
 		if fx.executions(t) != 1 || bulkCode != http.StatusOK {
 			t.Fatalf("round %d: executions %d, single %d %v, bulk %d %v", round,
 				fx.executions(t), singleCode, single, bulkCode, bulk)
 		}
 		r := bulkResults(t, bulk)[0]
 		bulkWon := r["status"] == "approved"
-		singleWon := singleCode == http.StatusOK
+		singleWon := singleCode == http.StatusOK || singleCode == http.StatusAccepted
 		if bulkWon == singleWon {
 			t.Fatalf("round %d: want exactly one winner: single %d %v, bulk %v", round,
 				singleCode, single, r)
@@ -270,26 +278,97 @@ func TestBulkApprove_OverlapsASingleApproveExecutesOnce(t *testing.T) {
 	}
 }
 
-// An item whose SQL fails when it runs is reported failed with the error;
-// the items after it still run.
-func TestBulkApprove_ExecutionFailureIsReportedAndTheRestRun(t *testing.T) {
+// Removing the reviewed table must stop ANALYZE before the first execution attempt.
+func TestBulkApprove_MissingTargetIsWithheldAndTheRestRun(t *testing.T) {
 	fx := newCardFixture(t)
-	broken, after := fx.addItem(t, "safe"), fx.addItem(t, "safe")
-	items := fx.bulkBody(t, broken, after)
-	table := strings.TrimPrefix(broken.sql, "ANALYZE ")
-	if _, err := fx.pool.Exec(context.Background(), "DROP TABLE "+table); err != nil {
+	after := fx.addItem(t, "safe")
+	items := fx.bulkBody(t, bulkItem{fx.queueID, fx.sql}, after)
+	table := pgx.Identifier{"public", fx.table}.Sanitize()
+	if _, err := fx.pool.Exec(t.Context(), "DROP TABLE "+table); err != nil {
 		t.Fatal(err)
 	}
+	reason := fx.requireBulkContinuation(t, items, after)
+	if !strings.Contains(reason, "action withheld by policy") ||
+		!strings.Contains(reason, "target changed since approval") ||
+		!strings.Contains(reason, "obtain a fresh decision") {
+		t.Fatalf("want changed-target refusal, got %q", reason)
+	}
+	var attempts int
+	err := fx.pool.QueryRow(t.Context(), `SELECT count(*) FROM sage.execution_attempt
+		WHERE finding_id=$1`, fx.findingID).Scan(&attempts)
+	if err != nil || attempts != 0 || fx.executions(t) != 0 {
+		t.Fatalf("missing target reached dispatch: attempts=%d err=%v", attempts, err)
+	}
+}
+
+// Keep the approved table readable for admission. Only the ANALYZE statement needs
+// the conflicting lock, so its failure must leave a settled dispatch receipt.
+func TestBulkApprove_ExecutionFailureIsReportedAndTheRestRun(t *testing.T) {
+	fx := newCardFixture(t)
+	after := fx.addItem(t, "safe")
+	items := fx.bulkBody(t, bulkItem{fx.queueID, fx.sql}, after)
+	tx, err := fx.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := tx.Rollback(context.Background()); err != nil {
+			t.Errorf("release test lock: %v", err)
+		}
+	}()
+	table := pgx.Identifier{"public", fx.table}.Sanitize()
+	lock := "LOCK TABLE " + table + " IN SHARE UPDATE EXCLUSIVE MODE"
+	if _, err := tx.Exec(t.Context(), lock); err != nil {
+		t.Fatal(err)
+	}
+	reason := fx.requireBulkContinuation(t, items, after)
+	if !strings.Contains(reason, "SQLSTATE 55P03") || !strings.Contains(reason, "lock timeout") {
+		t.Fatalf("want PostgreSQL lock timeout, got %q", reason)
+	}
+	var attempts, failed int
+	err = fx.pool.QueryRow(t.Context(), `SELECT count(*), count(*) FILTER (
+			WHERE x.state='failed' AND x.settled_at IS NOT NULL
+			AND a.outcome='failed' AND a.sql_executed=$2)
+		FROM sage.execution_attempt x LEFT JOIN sage.action_log a
+			ON a.id=x.action_id AND a.finding_id=x.finding_id
+		WHERE x.finding_id=$1`, fx.findingID, fx.sql).Scan(&attempts, &failed)
+	if err != nil || attempts != 1 || failed != 1 || fx.executions(t) != 1 {
+		t.Fatalf("want one failed dispatch: attempts=%d failed=%d err=%v", attempts, failed, err)
+	}
+}
+
+func (fx *cardFixture) requireBulkContinuation(t *testing.T, items []map[string]any,
+	after bulkItem) string {
+	t.Helper()
 	code, body := bulkCall(t, fx.router(t, operatorUser()), items)
 	r := bulkResults(t, body)
-	if code != http.StatusOK || r[0]["status"] != "failed" || r[0]["executed"] != false ||
-		!strings.Contains(fmt.Sprint(r[0]["reason"]), "does not exist") {
-		t.Fatalf("broken item: %d %v", code, body)
+	if code != http.StatusOK || len(r) != 2 || body["failed"] != float64(1) ||
+		body["approved"] != float64(1) || body["refused"] != float64(0) ||
+		body["scheduled"] != float64(0) {
+		t.Fatalf("want one failure and one approval: %d %v", code, body)
 	}
-	if r[1]["status"] != "approved" || fx.runsOf(t, after.sql) != 1 ||
-		body["failed"] != float64(1) {
+	if r[0]["id"] != float64(fx.queueID) || r[0]["database"] != "orders" ||
+		r[0]["status"] != "failed" || r[0]["code"] != "execution_failed" ||
+		r[0]["executed"] != false {
+		t.Fatalf("failed item: %v", r[0])
+	}
+	status, reason := fx.status(t)
+	if status != "failed" || reason == "" || r[0]["reason"] != reason {
+		t.Fatalf("queue status=%q reason=%q, receipt=%v", status, reason, r[0])
+	}
+	var open bool
+	err := fx.pool.QueryRow(t.Context(), `SELECT status='open' AND acted_on_at IS NULL
+		FROM sage.findings WHERE id=$1`, fx.findingID).Scan(&open)
+	if err != nil || !open {
+		t.Fatalf("failed finding should remain open: open=%v err=%v", open, err)
+	}
+	if r[1]["id"] != float64(after.id) || r[1]["database"] != "orders" ||
+		r[1]["status"] != "approved" || r[1]["executed"] != true ||
+		r[1]["action_log_id"] == nil || fx.runsOf(t, after.sql) != 1 ||
+		fx.statusOf(t, after.id) != "executed" {
 		t.Fatalf("item after the failure: %v", body)
 	}
+	return reason
 }
 
 // The card's risk tier is the policy decision's when there is one, so a

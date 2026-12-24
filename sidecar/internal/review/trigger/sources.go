@@ -71,24 +71,18 @@ func EnrollmentSource(store *Store, hist histstore.Store, database string) Sourc
 		if _, done, err := store.LastFullReview(ctx, database); err != nil || done {
 			return nil, err
 		}
-		end := now.UTC().Truncate(time.Hour)
-		var hours int
-		var oldest *time.Time
-		err := readOnly(ctx, hist, func(st histstore.Store) error {
-			return st.QueryRow(ctx, coverageSQL, end.Add(-EnrollmentWindow), end).
-				Scan(&hours, &oldest)
-		})
+		coverage, err := ReadCoverage(ctx, hist, now)
 		if err != nil {
 			return nil, fmt.Errorf("read sage.query_rollup_coverage of %s: %w", database, err)
 		}
-		if oldest == nil || !EnrollmentReady(hours, *oldest, end) {
+		if !coverage.Ready {
 			return nil, nil
 		}
-		window := int(EnrollmentWindow / time.Hour)
+		hours, window := coverage.Hours, coverage.WindowHours
 		return []Trigger{{Database: database, Kind: KindEnrollment, Key: "first",
 			Detail: map[string]any{"hours_covered": hours, "window_hours": window,
 				"coverage_pct": float64(hours*100) / float64(window),
-				"oldest_hour":  oldest.UTC().Format(time.RFC3339)}}}, nil
+				"oldest_hour":  coverage.OldestHour.Format(time.RFC3339)}}}, nil
 	}}
 }
 

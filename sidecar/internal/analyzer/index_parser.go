@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/pg-sage/sidecar/internal/sqlident"
 )
 
 // ParsedIndex holds the decomposed parts of a pg_get_indexdef() string.
@@ -75,7 +77,7 @@ func parseIndexDef(indexdef string) ParsedIndex {
 		return ParsedIndex{}
 	}
 	m := func(i int) string { return def[loc[2*i]:loc[2*i+1]] }
-	p := ParsedIndex{Name: unquoteIdent(m(1)), IndexType: strings.ToLower(m(3))}
+	p := ParsedIndex{Name: sqlident.UnquoteCatalog(m(1)), IndexType: strings.ToLower(m(3))}
 	p.Schema, p.Table = splitQualified(m(2))
 
 	keys, rest, ok := parenGroup(def[loc[1]-1:])
@@ -190,19 +192,11 @@ func splitQualified(name string) (schema, table string) {
 			inQuote = !inQuote
 		case '.':
 			if !inQuote {
-				return unquoteIdent(name[:i]), unquoteIdent(name[i+1:])
+				return sqlident.UnquoteCatalog(name[:i]), sqlident.UnquoteCatalog(name[i+1:])
 			}
 		}
 	}
-	return "", unquoteIdent(name)
-}
-
-// unquoteIdent strips identifier quotes: "Foo""Bar" -> Foo"Bar.
-func unquoteIdent(s string) string {
-	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
-		return strings.ReplaceAll(s[1:len(s)-1], `""`, `"`)
-	}
-	return s
+	return "", sqlident.UnquoteCatalog(name)
 }
 
 // unquoteColumns unquotes columns that are a single quoted identifier,
@@ -214,7 +208,7 @@ func unquoteColumns(cols []string) []string {
 			inner = strings.ReplaceAll(c[1:len(c)-1], `""`, "")
 		}
 		if !strings.Contains(inner, `"`) {
-			cols[i] = unquoteIdent(c)
+			cols[i] = sqlident.UnquoteCatalog(c)
 		}
 	}
 	return cols

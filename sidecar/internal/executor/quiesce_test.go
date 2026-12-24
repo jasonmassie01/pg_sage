@@ -82,6 +82,7 @@ func TestQuiesceWaitsForInFlightActionToFinish(t *testing.T) {
 
 func TestQuiesceTimeoutReportsStillRunningActions(t *testing.T) {
 	e := quiesceExecutor()
+	e.ddlSem = make(chan struct{}, 2) // more than maxConcurrentDDL, to count
 	first, _ := e.tryDDLSlot()
 	second, _ := e.tryDDLSlot()
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)

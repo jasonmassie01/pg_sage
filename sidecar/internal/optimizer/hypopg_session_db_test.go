@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/pg-sage/sidecar/internal/catalogread"
+	"github.com/pg-sage/sidecar/internal/collector"
 	"github.com/pg-sage/sidecar/internal/config"
 )
 
@@ -168,9 +169,10 @@ func TestOptimizerWhatIfReportsLockTimeout(t *testing.T) {
 // Happy path: without a lock in the way the recommendation's what-if
 // still runs and verifies a useful index.
 func TestOptimizerWhatIfStillRuns(t *testing.T) {
-	pool := hypopgSessionPool(t)
+	pool := measuredSession(t)
 	o := New(pool, &config.OptimizerConfig{HypoPGMinImprovePct: 10}, noopLog2)
-	tc := TableContext{Schema: "hypopg_session_test", Table: "items",
+	dayOfQueries(t, pool, &collector.Snapshot{}, 1)
+	tc := TableContext{writeDays: 1, Schema: "hypopg_session_test", Table: "items",
 		Queries: []QueryInfo{{QueryID: 1, Calls: 10, TotalTimeMs: 100,
 			Text: "SELECT id FROM hypopg_session_test.items WHERE category=42"}}}
 	rec, rejected := o.enrichWithHypoPG(t.Context(), Recommendation{DDL: hypoCandidate}, tc)

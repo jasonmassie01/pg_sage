@@ -1,15 +1,19 @@
 /* eslint-disable react-refresh/only-export-components */
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { LiveEventsContext } from './liveEventsContext'
+import { connectionsHeld, joinConnections } from '../lib/connections'
 
-// One EventSource per tab is opened at app mount and multiplexed across
-// every consumer through subscribe(types, handler).
+// One EventSource per visible tab is multiplexed across every consumer
+// through subscribe(types, handler). A hidden tab holds none (UI-08).
 const EVENTS_URL = '/api/v1/events'
-const EVENT_NAMES = ['findings', 'actions', 'health', 'heartbeat']
+const EVENT_NAMES = ['findings', 'actions', 'health', 'review', 'heartbeat']
 const BASE_DELAY_MS = 3000
 const MAX_DELAY_MS = 60000
 const JITTER = 0.2
 const OFFLINE_AFTER = 3
+// RESYNC is a local event: the stream was closed for a while, so anything
+// may have changed.
+const RESYNC = 'resync'
 
 // reconnectDelay is 3 s for the first reconnect we open, doubling up to
 // 60 s, with +/-20% jitter so tabs do not all reconnect at once after a
@@ -32,7 +36,8 @@ function statusAfterError(failures, closed, prev) {
 // stream itself (readyState CONNECTING), but a reconnect answered with a
 // non-200, such as a proxy 502 during a restart, closes the source for
 // good. Then a new source is opened after reconnectDelay. Events update no
-// React state, so heartbeats re-render nothing.
+// React state, so heartbeats re-render nothing. The stream is closed while
+// the tab is hidden or connections are held for a stop.
 function useEventStream(listenersRef) {
   const [status, setStatus] = useState('reconnecting')
   useEffect(() => {
@@ -40,12 +45,15 @@ function useEventStream(listenersRef) {
     let timer = null
     let failures = 0 // errors since the last open, browser retries included
     let reconnects = 0 // sources we reopened since the last open
+    const tell = (event) => {
+      listenersRef.current.forEach(fn => {
+        try { fn(event) } catch { /* listener errors shouldn't kill the stream */ }
+      })
+    }
     const dispatch = (evt) => {
       let parsed
       try { parsed = JSON.parse(evt.data) } catch { return }
-      listenersRef.current.forEach(fn => {
-        try { fn(parsed) } catch { /* listener errors shouldn't kill the stream */ }
-      })
+      tell(parsed)
     }
     const onError = (source) => {
       if (source !== es || timer !== null) return
@@ -73,10 +81,27 @@ function useEventStream(listenersRef) {
       source.onmessage = dispatch
       EVENT_NAMES.forEach(name => source.addEventListener(name, dispatch))
     }
-    connect()
-    return () => {
+    const stop = () => {
       clearTimeout(timer)
-      es.close()
+      timer = null
+      es?.close()
+      es = null
+      setStatus(prev => (prev === 'offline' ? prev : 'reconnecting'))
+    }
+    const start = () => {
+      if (es || timer !== null || document.hidden || connectionsHeld()) return
+      connect()
+      tell({ type: RESYNC, at: Date.now() })
+    }
+    const onVisibility = () => (document.hidden ? stop() : start())
+    if (!document.hidden && !connectionsHeld()) connect()
+    document.addEventListener('visibilitychange', onVisibility)
+    const leave = joinConnections({ release: stop, resume: start })
+    return () => {
+      leave()
+      document.removeEventListener('visibilitychange', onVisibility)
+      clearTimeout(timer)
+      es?.close()
     }
   }, [listenersRef])
   return status
@@ -91,7 +116,7 @@ export function LiveEventsProvider({ children }) {
       ? new Set(types)
       : null
     const wrapped = (evt) => {
-      if (wanted && !wanted.has(evt.type)) return
+      if (wanted && evt.type !== RESYNC && !wanted.has(evt.type)) return
       handler(evt)
     }
     listenersRef.current.add(wrapped)
@@ -132,7 +157,8 @@ function inScope(evt, database) {
 // (dashboard-08): with `database` selected, other databases' events are
 // ignored; a burst refetches once, LIVE_DEBOUNCE_MS after its last event;
 // and a hidden tab only notes that the data is dirty and refetches once
-// when shown. Pass no database for fleet-wide data.
+// when shown. A resync asks for data read since then ({ since }), so a poll
+// that has just woken is not repeated. Pass no database for fleet-wide data.
 export function useLiveRefetch(types, refetch, { database } = {}) {
   const { subscribe } = useLiveEvents()
   const refetchRef = useRef(refetch)
@@ -147,10 +173,13 @@ export function useLiveRefetch(types, refetch, { database } = {}) {
     if (!enabled) return undefined
     let timer = null
     let dirty = false
+    let since = null
     const run = () => {
       timer = null
       if (document.hidden) dirty = true
-      else refetchRef.current?.()
+      else if (since === null) refetchRef.current?.()
+      else refetchRef.current?.({ since })
+      since = null
     }
     const later = () => {
       clearTimeout(timer)
@@ -159,10 +188,14 @@ export function useLiveRefetch(types, refetch, { database } = {}) {
     const onVisibility = () => {
       if (document.hidden || !dirty) return
       dirty = false
+      since = null
       later()
     }
     const unsubscribe = subscribe(typesRef.current, evt => {
       if (!inScope(evt, database)) return
+      // Only a resync with nothing else waiting accepts an earlier read.
+      if (evt.type !== RESYNC) since = null
+      else if (timer === null) since = evt.at
       if (document.hidden) dirty = true
       else later()
     })

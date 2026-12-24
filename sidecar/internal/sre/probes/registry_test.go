@@ -37,7 +37,8 @@ func r1IDs() []ID {
 // wal_runway is v2 since the fleet dedupe moved the databases' size to
 // cluster_database_size; sequence_runway is v2 since dogfood lifeos-1
 // bounded it and added its coverage counts; lock_chains and lock_graph
-// are v3 since they read the activity after the lock state.
+// have read activity after the lock state since v3. The graph now also
+// identifies the blocking query by its start time (v4).
 func specVersion(id ID) string {
 	switch id {
 	case ConnectionSaturation:
@@ -50,7 +51,9 @@ func specVersion(id ID) string {
 		return "v3" // v3: wal_position_bytes, the position retained_bytes is read at
 	case ReplicationLag, WALCheckpoint, WALRunwayProbe, WraparoundTablesProbe:
 		return "v2"
-	case LockChains, LockGraph:
+	case LockGraph:
+		return "v4"
+	case LockChains:
 		return "v3" // v3: the activity read after the lock state (activity-lock races)
 	case LongTransactions, LWLockWaits:
 		return "v2" // v2: pg_sage's own sessions and statements left out

@@ -3,6 +3,7 @@ package changeplan
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -14,7 +15,8 @@ import (
 //     (NeedsOwnApproval);
 //   - up_to N covers ordinals 1..N except those; N equal to the step count
 //     is stored as all;
-//   - step covers no step by itself.
+//   - step covers no action by default. An explicit list of eligible action
+//     ordinals can narrow a batch decision to just the actions shown.
 //
 // A step runs only when its plan's live approval covers it, or it has its
 // own live step approval at the current plan hash. Check and operator
@@ -82,11 +84,13 @@ func refuse(code, format string, args ...any) error {
 // ProposedOnly refuses a plan that is no longer proposed, so the decision
 // never supersedes another approval (a chat card, plan-03b).
 type Decision struct {
-	PlanHash     string
-	Mode         Mode
-	UpTo         int
-	Via          Via
-	ProposedOnly bool
+	PlanHash       string
+	Mode           Mode
+	UpTo           int
+	Via            Via
+	ProposedOnly   bool
+	ReviewedSteps  string
+	ActionOrdinals []int `json:"action_ordinals,omitempty"`
 }
 
 // Check refuses a decision that is malformed on its own (no plan needed).
@@ -106,6 +110,9 @@ func (d Decision) Check() error {
 	default:
 		return refuse(CodeInvalidMode, "mode %q is not all, up_to or step", d.Mode)
 	}
+	if err := d.checkActionOrdinals(MaxSteps); err != nil {
+		return err
+	}
 	return checkVia(d.Via)
 }
 
@@ -124,7 +131,7 @@ func (d Decision) forPlan(steps int) (Decision, error) {
 		return Decision{}, err
 	}
 	if d.Mode != ModeUpTo {
-		return d, nil
+		return d, d.checkActionOrdinals(steps)
 	}
 	if d.UpTo > steps {
 		return Decision{}, refuse(CodeInvalidUpTo, "up_to %d is past the plan's %d steps",
@@ -183,6 +190,8 @@ func stepCoverage(s Step, live *Approval, ownApproval bool,
 	}
 	c.NeedsOwnApproval = needs
 	switch {
+	case live == nil && needs:
+		c.Reason = why
 	case live == nil:
 		c.Reason = "the plan has no live approval at its current hash"
 	case ownApproval:
@@ -191,6 +200,10 @@ func stepCoverage(s Step, live *Approval, ownApproval bool,
 		c.Covered, c.By = true, CoveredByPlan
 	case needs:
 		c.Reason = why
+	case live.Mode == ModeStep && slices.Contains(live.ActionOrdinals, s.Ordinal):
+		c.Covered, c.By = true, CoveredByPlan
+	case live.Mode == ModeStep && len(live.ActionOrdinals) > 0:
+		c.Reason = "this action was outside the approved list and needs a separate approval"
 	case live.Mode == ModeStep:
 		c.Reason = "the plan is approved step by step: approve this step to run it"
 	case live.Mode == ModeUpTo && (live.UpTo == nil || s.Ordinal > *live.UpTo):

@@ -38,8 +38,8 @@ func TestRuleStaleStatistics_PartitionedParentNeverAnalyzed(t *testing.T) {
 	if !ok || len(got) != 1 {
 		t.Fatalf("findings = %v, want the parent public.events only", got)
 	}
-	if f.Severity != "info" || f.ObjectType != "table" || f.ActionRisk != "safe" {
-		t.Errorf("severity/type/risk = %s/%s/%s, want info/table/safe",
+	if f.Severity != "info" || f.ObjectType != "table" || f.ActionRisk != "" {
+		t.Errorf("severity/type/risk = %s/%s/%s, want info/table/manual",
 			f.Severity, f.ObjectType, f.ActionRisk)
 	}
 	if f.Detail["partitioned_parent"] != true || f.Detail["mod_since_analyze"] != int64(70) ||
@@ -47,7 +47,7 @@ func TestRuleStaleStatistics_PartitionedParentNeverAnalyzed(t *testing.T) {
 		f.Detail["partitions"] != 2 {
 		t.Errorf("detail = %v", f.Detail)
 	}
-	if f.RecommendedSQL != `ANALYZE "public"."events";` {
+	if f.RecommendedSQL != "" || f.Detail["manual_sql"] != `ANALYZE "public"."events";` {
 		t.Errorf("RecommendedSQL = %q", f.RecommendedSQL)
 	}
 	reason, _ := f.Detail[DetailApprovalRequired].(string)

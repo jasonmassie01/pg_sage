@@ -19,9 +19,9 @@ const executorImport = "github.com/pg-sage/sidecar/internal/executor"
 var sqlMethods = map[string]bool{"Exec": true, "Query": true, "QueryRow": true,
 	"CopyFrom": true, "SendBatch": true, "Queue": true}
 
-// executorSinks are the raw executor entry points Rule B reports.
+// executorSinks are the executor entry points Rule B reports.
 var executorSinks = map[string]bool{"ExecConcurrently": true,
-	"ExecInTransaction": true, "ExecStatistics": true}
+	"ExecInTransaction": true, "ExecStatistics": true, "ApplyMigration": true}
 
 // sink is one function that writes: key is path#Func, detail says why.
 type sink struct {

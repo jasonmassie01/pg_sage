@@ -311,3 +311,42 @@ func TestConvertToUnitAcceptsLiveAzureSpelling(t *testing.T) {
 		t.Errorf("memory value accepted for a time unit: %q", got)
 	}
 }
+
+// exec-binding-03: a refusal before the PUT proves the provider is
+// unchanged (ErrManagedNotSubmitted); a failed or unanswered write does not.
+func TestApplyParameterMarksPreWriteFailuresNotSubmitted(t *testing.T) {
+	arm := newFakeARM()
+	adapter := testAdapter(t, arm)
+	for name, c := range map[string]executor.ManagedConfigChange{
+		"read-only":       change("log_timezone", "5"),
+		"unknown":         change("no_such_param", "5"),
+		"bad value":       change("work_mem", "lots"),
+		"injection":       change("work_mem/../x", "5"),
+		"wrong mechanism": {Mechanism: executor.ManagedParameterGroup, Parameter: "work_mem"},
+	} {
+		if _, err := adapter.ApplyParameter(context.Background(), c); !errors.Is(err,
+			executor.ErrManagedNotSubmitted) {
+			t.Errorf("%s: err = %v, want ErrManagedNotSubmitted", name, err)
+		}
+	}
+	noToken, err := NewParameterAdapter(
+		Server{SubscriptionID: "sub-1", ResourceGroup: "rg-1", Name: "srv-1"},
+		func(context.Context) (string, error) { return "", fmt.Errorf("no credential") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := noToken.ApplyParameter(context.Background(),
+		change("work_mem", "8MB")); !errors.Is(err, executor.ErrManagedNotSubmitted) {
+		t.Errorf("token failure: err = %v, want ErrManagedNotSubmitted", err)
+	}
+	arm.putStatusCode = http.StatusServiceUnavailable
+	if _, err := adapter.ApplyParameter(context.Background(),
+		change("work_mem", "8MB")); err == nil || errors.Is(err, executor.ErrManagedNotSubmitted) {
+		t.Errorf("failed PUT: err = %v, want an unknown result", err)
+	}
+	arm.putStatusCode, arm.asyncFail = 0, true
+	if _, err := adapter.ApplyParameter(context.Background(),
+		change("work_mem", "8MB")); err == nil || errors.Is(err, executor.ErrManagedNotSubmitted) {
+		t.Errorf("failed async write: err = %v, want an unknown result", err)
+	}
+}

@@ -56,10 +56,21 @@ func sharedNotifyDispatcher(controlPool *pgxpool.Pool) *notify.Dispatcher {
 		logStructuredWrapper)
 	notifyStores[controlPool] = store
 	dispatcher.SetAskBatch(askBatchWindow(cfg))
-	startNotifyOutbox(dispatcher, store)
+	if cfg != nil {
+		dispatcher.SetPublicURL(cfg.API.PublicURL)
+	}
 	withApprovalCardTokens(dispatcher, controlPool)
 	withFactCardTokens(dispatcher, controlPool)
 	withPlanCardTokens(dispatcher, controlPool)
+	// The outbox can use the reserve and its first refresh reads the outbox.
+	// Install both stores before publishing the dispatcher or starting a refresh.
+	book := prepareReserve(controlPool, dispatcher)
+	startNotifyOutbox(dispatcher, store)
+	if book != nil {
+		processBook.Store(book)
+		processSender.Store(dispatcher)
+		go book.Run(shutdownCtx)
+	}
 	notifyDispatchers[controlPool] = dispatcher
 	return dispatcher
 }

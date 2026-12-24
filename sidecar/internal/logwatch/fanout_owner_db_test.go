@@ -28,11 +28,13 @@ type countingDispatcher struct {
 	events []notify.Event
 }
 
-func (d *countingDispatcher) Dispatch(_ context.Context, e notify.Event) error {
+func (d *countingDispatcher) SubmitWithOutcomes(_ context.Context, e notify.Event) (
+	notify.DispatchResult, []notify.ChannelOutcome, error,
+) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.events = append(d.events, e)
-	return nil
+	return notify.DispatchResult{Delivered: 1}, nil, nil
 }
 
 func (d *countingDispatcher) detected() int {

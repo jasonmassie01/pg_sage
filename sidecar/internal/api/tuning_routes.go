@@ -27,11 +27,11 @@ func tuningCalibrationHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 		}
 		selected, ok := resolveSingleDatabaseRequestPool(mgr, dbName)
 		if !ok || dbName == "" || dbName == "all" {
-			jsonError(w, "database is required", http.StatusBadRequest)
+			deny(w, "database is required", http.StatusBadRequest)
 			return
 		}
 		if selected.pool == nil {
-			jsonError(w, "database not found", http.StatusNotFound)
+			deny(w, "database not found", http.StatusNotFound)
 			return
 		}
 		t := calibrationSettings(mgr)

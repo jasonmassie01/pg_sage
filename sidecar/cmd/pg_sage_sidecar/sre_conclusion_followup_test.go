@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pg-sage/sidecar/internal/config"
@@ -16,6 +15,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/sre"
 	"github.com/pg-sage/sidecar/internal/sre/probes"
 	"github.com/pg-sage/sidecar/internal/testdb"
+	"github.com/pg-sage/sidecar/internal/words"
 )
 
 // sre-08 composed: an incident paged to Slack and Telegram, then
@@ -71,13 +71,19 @@ func TestConclusionSink_MapsTheSignal(t *testing.T) {
 		CaseID: "case-1", Database: "orders", Family: "lock_blocking",
 		State: sre.StateConcluded, RootLabel: "idle-in-transaction holder",
 		Reason: "pid 7 idle", Severity: "critical"}
+	start := time.Now()
 	if err := newConclusionSink(d).DeliverConclusion(context.Background(), sig); err != nil {
 		t.Fatalf("deliver: %v", err)
 	}
 	got := tg.sent()
 	want := "Diagnosis for incident inc-1 on orders: lock_blocking - " +
 		"idle-in-transaction holder: pid 7 idle. Case case-1."
-	if len(got) != 1 || got[0].Body != want || got[0].Severity != "critical" ||
+	end := time.Now()
+	withTime := func(at time.Time) string {
+		return want + "\n\nSent " + words.AlertTime(at, "UTC")
+	}
+	if len(got) != 1 || (got[0].Body != withTime(start) && got[0].Body != withTime(end)) ||
+		got[0].Severity != "critical" ||
 		got[0].Data[notify.DataReplyTo] != int64(42) || st.incident != "inc-1" {
 		t.Fatalf("delivered %+v (looked up %q)", got, st.incident)
 	}
@@ -132,27 +138,6 @@ func followUpChannel(t *testing.T, ctx context.Context, pool *pgxpool.Pool, name
 	return id
 }
 
-// plantIdleSession holds an idle transaction under a planted application
-// name, so the lock probes collect it as evidence.
-func plantIdleSession(t *testing.T, ctx context.Context, dsn string) {
-	t.Helper()
-	cc, err := pgx.ParseConfig(dsn)
-	if err != nil {
-		t.Fatalf("parse dsn: %v", err)
-	}
-	cc.RuntimeParams["application_name"] = plantedFollowUpApp
-	conn, err := pgx.ConnectConfig(ctx, cc)
-	if err != nil {
-		t.Fatalf("planted session: %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	for _, q := range []string{"BEGIN", "SELECT count(*) FROM pg_class"} {
-		if _, err := conn.Exec(ctx, q); err != nil {
-			t.Fatalf("planted %s: %v", q, err)
-		}
-	}
-}
-
 // insertComposedIncident records an open lock incident of fu_db.
 func insertComposedIncident(t *testing.T, ctx context.Context, pool *pgxpool.Pool) string {
 	t.Helper()
@@ -192,7 +177,7 @@ func TestSREConclusionFollowUp_Composed(t *testing.T) {
 		Database: "fu_db", Severity: "critical", RootCause: "lock contention"})); err != nil {
 		t.Fatalf("page: %v", err)
 	}
-	plantIdleSession(t, ctx, dsn)
+	chain := openComposedChain(t, ctx, dsn, pool, plantedFollowUpApp)
 	svc := followUpInvestigator(t, pool, d)
 	inv, _, err := svc.Coordinator().Start(ctx, sre.Trigger{CaseID: "case:" + tag,
 		IncidentID: inc, Kind: sre.TriggerLock, Subject: "incident " + plantedFollowUpApp,
@@ -202,6 +187,10 @@ func TestSREConclusionFollowUp_Composed(t *testing.T) {
 	}
 	if err := svc.Coordinator().Investigate(ctx, inv.ID); err != nil {
 		t.Fatalf("investigate: %v", err)
+	}
+	got := waitInvestigation(t, ctx, svc, inc)
+	if got.State != sre.StateConcluded || got.Summary.Subject != fmt.Sprintf("pid %d", chain.holderPID) {
+		t.Fatalf("expected diagnosis of blocker %d, got %+v", chain.holderPID, got.Summary)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE sage.sre_investigations
 		SET concluded_at = clock_timestamp() - interval '2 minutes' WHERE id = $1::uuid

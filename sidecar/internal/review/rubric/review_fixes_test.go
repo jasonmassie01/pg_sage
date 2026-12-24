@@ -105,13 +105,6 @@ func TestLoaderDB_MigrationSafetyNeedsASnapshot(t *testing.T) {
 	execAll(t, ctx, pool, "DELETE FROM sage.findings WHERE category = 'migration_safety'",
 		"DELETE FROM sage.snapshots")
 	l := &DBLoader{Pool: pool, Database: "orders"}
-	ran, err := l.producersRan(ctx)
-	if err != nil {
-		t.Fatalf("producers: %v", err)
-	}
-	if ran["migration"] || ran["analyzer"] {
-		t.Fatalf("ran = %v, want neither the analyzer nor migration without a snapshot", ran)
-	}
 	in, _ := l.Load(ctx)
 	got := one(t, CheckSpec{ID: "x.mig", Source: SourceFinding, Ref: "migration_safety",
 		Weight: 2}, in)

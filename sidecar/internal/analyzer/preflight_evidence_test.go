@@ -176,11 +176,8 @@ func TestPreflightEvidenceStaleSnapshotDoesNotRefreshFinding(t *testing.T) {
 	var ident string
 	for attempt := 0; ; attempt++ {
 		qid := preflightCapture(t, p, c, "SELECT pg_sleep(0.02)", "pg_sleep")
-		// rules-05: slow_query judges the interval between the two newest
-		// snapshots, so the workload must run in that interval.
-		preflightInterval(t, p, c, "SELECT pg_sleep(0.02)", qid, 5)
-		a.cycle(ctx)
 		ident = fmt.Sprintf("queryid:%d", qid)
+		preflightMeasureSlow(t, p, c, a, qid, ident)
 		err := p.QueryRow(ctx, sql, ident).Scan(&beforeCount, &beforeSeen)
 		if err == nil {
 			break
@@ -206,6 +203,39 @@ func TestPreflightEvidenceStaleSnapshotDoesNotRefreshFinding(t *testing.T) {
 	t.Logf("count=%d->%d last_seen=%v->%v", beforeCount, afterCount, beforeSeen, afterSeen)
 	if afterCount != beforeCount || !afterSeen.Equal(beforeSeen) {
 		t.Error("failed collection let stale evidence refresh finding occurrence and last_seen")
+	}
+}
+
+// Establish an actual measured interval. In a fresh cluster this is a
+// short PGSS epoch. Verify the warmup veto, then use the real interval
+// rule's output to seed the existing finding for the stale-read test.
+func preflightMeasureSlow(t *testing.T, p *pgxpool.Pool, c *collector.Collector,
+	a *Analyzer, qid int64, ident string) {
+	t.Helper()
+	ctx := t.Context()
+	if err := a.cycle(ctx); err != nil && !errors.Is(err, errStaleSnapshot) {
+		t.Fatal(err)
+	}
+	base := a.lastAnalyzed
+	preflightInterval(t, p, c, "SELECT pg_sleep(0.02)", qid, 5)
+	if err := a.cycle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cur := a.lastAnalyzed
+	if cur.StatsEpoch.IsZero() || cur.CollectedAt.Sub(cur.StatsEpoch) >= 10*time.Minute {
+		return
+	}
+	if a.eval.reasons["slow_query"] != "learning" || a.eval.resolvable(nil)["slow_query"] {
+		t.Fatal("slow query judged a short statistics epoch")
+	}
+	for _, f := range ruleSlowQueries(cur, base, a.currentConfig(), nil) {
+		if f.ObjectIdentifier != ident {
+			continue
+		}
+		if err := UpsertFindings(ctx, p, []Finding{f}); err != nil {
+			t.Fatal(err)
+		}
+		return
 	}
 }
 

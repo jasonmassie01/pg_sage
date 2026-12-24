@@ -93,8 +93,8 @@ func (s postgresSchemaHistorySource) History(
 	defer rows.Close()
 	for rows.Next() {
 		var kind, first, second, hash string
-		var dryRuns, reversions int
-		if err := rows.Scan(&kind, &first, &second, &dryRuns, &reversions,
+		var dryRuns int
+		if err := rows.Scan(&kind, &first, &second, &dryRuns,
 			&hash); err != nil {
 			return index, fmt.Errorf("scan schema remediation history: %w", err)
 		}
@@ -105,7 +105,7 @@ func (s postgresSchemaHistorySource) History(
 		index.ByTarget[schemaguard.HistoryKey{
 			Kind: schemaguard.InvariantKind(first), Target: second,
 		}] = schemaguard.History{
-			SuccessfulRetentionDryRuns: dryRuns, ExternalReversions: reversions,
+			SuccessfulRetentionDryRuns: dryRuns,
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -152,7 +152,7 @@ ORDER BY tc.schema_name, tc.table_name, tc.updated_at DESC, tc.id DESC`
 
 // schemaHistorySQL returns two kinds of rows for the scan:
 //
-//   - 'h' rows count retention dry runs and external reversions per intent
+//   - 'h' rows count retention dry runs per intent
 //     and target ($1). A family row counts for every member it lists. Only
 //     those rows are read (idx_decision_schema_guard_counted): the
 //     recommendations and parks that make up the ledger never count.
@@ -160,19 +160,16 @@ ORDER BY tc.schema_name, tc.table_name, tc.updated_at DESC, tc.id DESC`
 //     identity ($2): its newest row, whatever members it lists, one probe of
 //     idx_decision_schema_guard_key each.
 const schemaHistorySQL = `/* pg_sage */
-SELECT 'h', d.intent, t.target,
-       (count(*) FILTER (WHERE d.evidence->>'disposition' = 'dry_run'))::int,
-       (count(*) FILTER (WHERE d.evidence->>'external_reversion' = 'true'))::int,
-       ''
+SELECT 'h', d.intent, t.target, count(*)::int, ''
 FROM sage.decision d
 CROSS JOIN LATERAL jsonb_array_elements_text(d.target_objects) AS t(target)
 WHERE d.feature = 'schema_guard'
-  AND (d.evidence->>'disposition' = 'dry_run' OR d.evidence->>'external_reversion' = 'true')
+  AND d.evidence->>'disposition' = 'dry_run'
   AND d.target_objects ?| $1::text[]
   AND t.target = ANY($1::text[])
 GROUP BY d.intent, t.target
 UNION ALL
-SELECT 'k', wanted.key, '', 0, 0, latest.hash
+SELECT 'k', wanted.key, '', 0, latest.hash
 FROM unnest($2::text[]) AS wanted(key)
 CROSS JOIN LATERAL (
     SELECT COALESCE(d.evidence->>'decision_hash', '') AS hash

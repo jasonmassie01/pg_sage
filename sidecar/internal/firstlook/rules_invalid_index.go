@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/pg-sage/sidecar/internal/sqlident"
+	"github.com/pg-sage/sidecar/internal/words"
 )
 
 // leftoverSuffix matches the copies a failed or cancelled REINDEX
@@ -89,7 +90,7 @@ func buildingItem(x Index, bd IndexBuild) Item {
 		Title: "Index build in progress on " + x.object(),
 		Detail: fmt.Sprintf("Index %s on %s (%s) is invalid because %s is building it "+
 			"right now (phase: %s). It becomes valid when the build finishes.", x.object(),
-			qualified(x.Schema, x.Table), sizeText(x.SizeBytes), command, bd.Phase),
+			qualified(x.Schema, x.Table), words.SizeExact(x.SizeBytes), command, bd.Phase),
 		Recommendation: "Nothing to do while it builds. If the build fails or is " +
 			"cancelled, pg_sage's invalid-index rule reports what it left behind.",
 		Evidence: []Evidence{invalidEvidence(x), {Source: "pg_stat_progress_create_index",
@@ -106,7 +107,7 @@ func failedItem(x Index, idx []Index) Item {
 		Title: "Invalid index " + x.object(), Evidence: []Evidence{invalidEvidence(x)}}
 	// on reads "<index> on <table> is invalid (<size>)", today's wording.
 	on := fmt.Sprintf("%s on %s is invalid (%s)", x.object(), qualified(x.Schema, x.Table),
-		sizeText(x.SizeBytes))
+		words.SizeExact(x.SizeBytes))
 	switch {
 	case x.Partitioned:
 		partitionedInvalidText(&it, x, on)

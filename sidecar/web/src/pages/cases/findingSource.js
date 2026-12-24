@@ -5,6 +5,23 @@ import { useCallback, useEffect, useState } from 'react'
 
 const PARAM = 'finding_source'
 
+// SOURCE_LABELS names the subsystems of the server's finding registry
+// (internal/findingcat Subsystems), which lists the accepted keys (W-20).
+const SOURCE_LABELS = Object.freeze({
+  advisor: 'Advisor', cloud: 'Cloud', custom: 'Custom checks', facts: 'Facts',
+  forecaster: 'Forecasts', governance: 'Governance', incident: 'Incidents',
+  migration: 'Migrations', optimizer: 'Index optimizer', query_tuning: 'Query tuning',
+  rules: 'Rule checks', schema_lint: 'Schema lint', sre: 'Sage SRE', tuning: 'Tuning',
+})
+
+// findingSourceLabel names a finding source for people; a key this
+// dashboard does not know (a newer server) is worded from the key.
+export function findingSourceLabel(source) {
+  if (Object.hasOwn(SOURCE_LABELS, source)) return SOURCE_LABELS[source]
+  const words = String(source || '').replaceAll('_', ' ')
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
 function splitHash(hash) {
   const text = String(hash || '')
   const at = text.indexOf('?')

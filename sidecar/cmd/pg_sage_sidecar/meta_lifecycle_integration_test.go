@@ -23,7 +23,19 @@ func metaLifecycleFixture(t *testing.T) (*metaDBState, store.DatabaseInput, int)
 	t.Helper()
 	// SkipUnlessLive treats the disabled sentinel DSN installed by
 	// testdb.Run as "not configured" (G10-B06 / G5-B29).
-	p, err := connectMetaDB(testdb.SkipUnlessLive(t))
+	return openMetaFixture(t, testdb.SkipUnlessLive(t))
+}
+
+// New channels subscribe to all pages and digests. A later test must not
+// inherit a route sealed with a key that belongs to a finished test.
+func notificationFixture(t *testing.T) (*metaDBState, store.DatabaseInput, int) {
+	t.Helper()
+	return openMetaFixture(t, testdb.CreateDatabase(t, "notification"))
+}
+
+func openMetaFixture(t *testing.T, dsn string) (*metaDBState, store.DatabaseInput, int) {
+	t.Helper()
+	p, err := connectMetaDB(dsn)
 	if err != nil {
 		t.Fatalf("connect fixture: %v", err)
 	}
@@ -88,6 +100,7 @@ func prepareMetaGlobals(t *testing.T) {
 	fleetMgr = fleet.NewManager(cfg)
 	t.Cleanup(func() {
 		cancel()
+		preparingMembers.Wait()
 		for _, inst := range fleetMgr.Instances() {
 			if err := fleet.ShutdownInstance(context.Background(), inst); err != nil {
 				t.Errorf("drain runtime: %v", err)

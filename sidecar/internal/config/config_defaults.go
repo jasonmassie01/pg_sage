@@ -5,7 +5,7 @@ import "time"
 // newDefaults assembles the built-in defaults, one builder per section.
 // testdata/default_config.golden.json pins every field (config-30).
 func newDefaults() *Config {
-	return &Config{
+	cfg := &Config{
 		Mode:               DefaultMode,
 		Postgres:           defaultPostgresConfig(),
 		Collector:          defaultCollectorConfig(),
@@ -33,6 +33,7 @@ func newDefaults() *Config {
 		NotificationPolicy: defaultNotificationPolicyConfig(),
 		Prometheus:         defaultPrometheusConfig(),
 		API:                defaultAPIConfig(),
+		Log:                LogConfig{Format: "text"},
 		Policy:             defaultPolicyConfig(),
 		Value:              ValueConfig{ToilModelVersion: DefaultToilModelVersion},
 		Verify:             defaultVerifyConfig(),
@@ -41,18 +42,25 @@ func newDefaults() *Config {
 		MCP:                defaultMCPConfig(),
 		Ask:                defaultAskConfig(),
 		Facts:              defaultFactsConfig(),
-		SelfBudget:         DefaultSelfBudget(),
-		Baseline:           DefaultBaseline(),
-		History:            DefaultHistory(),
-		OAuth:              defaultOAuthConfig(),
-		SelfConfig:         defaultSelfConfigConfig(),
-		FleetLearning:      defaultFleetLearningConfig(),
-		Fleet:              defaultFleetConfig(),
-		HA:                 defaultHAConfig(),
-		Backup:             defaultBackupConfig(),
-		Agents:             defaultAgentsConfig(), Review: defaultReviewConfig(),
-		Audit: defaultAuditConfig(), Drill: defaultDrillConfig(),
 	}
+	cfg.applyServiceDefaults()
+	return cfg
+}
+
+func (cfg *Config) applyServiceDefaults() {
+	cfg.SelfBudget = DefaultSelfBudget()
+	cfg.Baseline = DefaultBaseline()
+	cfg.History = DefaultHistory()
+	cfg.OAuth = defaultOAuthConfig()
+	cfg.SelfConfig = defaultSelfConfigConfig()
+	cfg.FleetLearning = defaultFleetLearningConfig()
+	cfg.Fleet = defaultFleetConfig()
+	cfg.HA = defaultHAConfig()
+	cfg.Backup = defaultBackupConfig()
+	cfg.Agents = defaultAgentsConfig()
+	cfg.Review = defaultReviewConfig()
+	cfg.Audit = defaultAuditConfig()
+	cfg.Drill = defaultDrillConfig()
 }
 
 // DefaultConfig returns a Config populated with defaults.
@@ -166,6 +174,7 @@ func defaultLLMConfig() LLMConfig {
 		Enabled:               DefaultLLMEnabled,
 		TimeoutSeconds:        DefaultLLMTimeoutSeconds,
 		TokenBudgetDaily:      DefaultLLMTokenBudget,
+		DailyTokens:           DefaultLLMTokenBudget,
 		ContextBudgetTokens:   DefaultLLMContextBudget,
 		CooldownSeconds:       DefaultLLMCooldownSeconds,
 		TokenParameter:        DefaultLLMTokenParameter,
@@ -243,6 +252,7 @@ func defaultAlertingConfig() AlertingConfig {
 // defaultSchemaLintConfig returns the schema_lint defaults.
 func defaultSchemaLintConfig() SchemaLintConfig {
 	return SchemaLintConfig{
+		Enabled:             true,
 		ScanIntervalMinutes: DefaultSchemaLintScanIntervalMinutes,
 	}
 }
@@ -250,6 +260,7 @@ func defaultSchemaLintConfig() SchemaLintConfig {
 // defaultMigrationConfig returns the migration defaults.
 func defaultMigrationConfig() MigrationConfig {
 	return MigrationConfig{
+		Enabled: true, ActivityPolling: true, LogDetection: true,
 		PollIntervalSeconds:  DefaultMigrationPollIntervalSeconds,
 		ContractDelayMinutes: DefaultMigrationContractDelayMinutes,
 		MaxLockMS:            DefaultMigrationMaxLockMS,

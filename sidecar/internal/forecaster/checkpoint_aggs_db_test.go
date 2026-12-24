@@ -55,7 +55,8 @@ func TestCheckpointAggs_ClosedDaysCarryTheSplit(t *testing.T) {
 	}
 	legacy := map[string]any{"max_connections": 100, "total_checkpoints": 99999}
 	insertSnapshot(t, ctx, pool, dayStart(1).Add(22*time.Hour), "system", legacy)
-	insertSnapshot(t, ctx, pool, time.Now().Add(-time.Minute), "system", ckptRow(5000, 900))
+	// Keep the partial sample in today's UTC bucket even just after midnight.
+	insertSnapshot(t, ctx, pool, dayStart(0), "system", ckptRow(5000, 900))
 
 	aggs, err := QueryDailySystemAggs(ctx, pool, 30)
 	if err != nil {

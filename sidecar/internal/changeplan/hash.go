@@ -22,7 +22,7 @@ const HashPrefix = "plan-v1"
 // targets, guardrails, edges) are sorted: their order is not content.
 func PlanHash(p Plan) string {
 	h := &hasher{sum: sha256.New()}
-	h.str(HashPrefix)
+	h.domain(p)
 	h.str(p.Goal)
 	h.strs(p.Scope.Objects)
 	h.ints(p.Scope.QueryIDs)
@@ -47,6 +47,36 @@ func PlanHash(p Plan) string {
 		h.num(int64(e.To))
 	}
 	return hex.EncodeToString(h.sum.Sum(nil))
+}
+
+func (h *hasher) domain(p Plan) {
+	// Preserve the original encodings. Physical upgrade targets are ordered,
+	// unlike the display names, and also bind the database registration.
+	if p.reviewPilot() || len(p.Scope.UpgradeTargets) > 0 {
+		if len(p.Scope.UpgradeTargets) > 0 {
+			h.str("plan-upgrade-v1")
+			h.num(int64(len(p.Scope.UpgradeTargets)))
+			for _, u := range p.Scope.UpgradeTargets {
+				h.num(int64(u.Database))
+				h.num(int64(u.Relation))
+				h.num(int64(u.Node))
+				if u.Parent {
+					h.str("partitioned-parent")
+				}
+			}
+		} else {
+			h.str("plan-review-v1")
+		}
+		h.str(p.OriginRef)
+		h.str(p.CreatedBy)
+		if p.DatabaseID != nil {
+			h.str(strconv.Itoa(*p.DatabaseID))
+		} else {
+			h.str("")
+		}
+	} else {
+		h.str(HashPrefix)
+	}
 }
 
 func (h *hasher) step(s Step) {
@@ -81,6 +111,11 @@ func (h *hasher) step(s Step) {
 	for _, a := range []OutcomeAction{s.OnImproved, s.OnNoChange, s.OnRegressed,
 		s.OnInconclusive, s.OnUnverifiable, s.OnExpired} {
 		h.str(string(a))
+	}
+	if s.Kind == KindCheck && s.Landing != nil {
+		h.str("check_setting_equal")
+		h.str(s.Landing.Setting)
+		h.str(s.Landing.Value)
 	}
 	if s.Kind == KindOperator {
 		h.operator(s)

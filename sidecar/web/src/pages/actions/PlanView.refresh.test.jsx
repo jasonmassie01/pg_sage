@@ -1,0 +1,77 @@
+import { act, render, screen } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { PlanView } from './PlanView'
+import { jsonResponse, proposedPlan, withStates } from './planTestData'
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+const tick = ms => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+it('keeps the plan current across operators with half as many idle reads', async () => {
+  vi.useFakeTimers()
+  const plan = proposedPlan()
+  const fetch = vi.fn()
+    .mockImplementationOnce(async () => jsonResponse(plan))
+    .mockImplementation(async () => jsonResponse(withStates(plan, 'rejected', {})))
+  vi.stubGlobal('fetch', fetch)
+  const page = render(<PlanView id="7" database="orders" />)
+  await tick(0)
+  expect(screen.getByTestId('plan-header')).toHaveTextContent('Awaiting approval')
+  await tick(9999)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  await tick(1)
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(screen.getByTestId('plan-header')).toHaveTextContent('Rejected')
+  expect(fetch.mock.calls.map(([url]) => url))
+    .toEqual(Array(2).fill('/api/v1/plans/7?database=orders'))
+  page.unmount()
+  await tick(60000)
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
+it('still supports one-shot reads and recovery after a failed poll', async () => {
+  vi.useFakeTimers()
+  const fetch = vi.fn()
+    .mockImplementationOnce(async () => jsonResponse(proposedPlan()))
+    .mockImplementationOnce(async () => new Response('', { status: 503 }))
+    .mockImplementation(async () => jsonResponse(proposedPlan()))
+  vi.stubGlobal('fetch', fetch)
+  const page = render(<PlanView id="7" database="orders" />)
+  await tick(0)
+  await tick(10000)
+  expect(screen.getByText(/could not be refreshed/)).toBeVisible()
+  expect(screen.getByTestId('plan-header')).toHaveTextContent('Awaiting approval')
+  await tick(10000)
+  expect(screen.queryByText(/could not be refreshed/)).toBeNull()
+  page.unmount()
+  render(<PlanView id="7" database="orders" pollMs={0} />)
+  await tick(0)
+  await tick(60000)
+  expect(fetch).toHaveBeenCalledTimes(4)
+})
+
+it('resumes fast checks once another operator approves, through running and halt', async () => {
+  vi.useFakeTimers()
+  const plan = proposedPlan()
+  const fetch = vi.fn()
+    .mockImplementationOnce(async () => jsonResponse(plan))
+    .mockImplementationOnce(async () => jsonResponse(withStates(plan, 'approved', {})))
+    .mockImplementationOnce(async () =>
+      jsonResponse(withStates(plan, 'running', { 1: { state: 'running' } })))
+    .mockImplementation(async () => jsonResponse(withStates(plan, 'halted', {})))
+  vi.stubGlobal('fetch', fetch)
+  render(<PlanView id="7" database="orders" />)
+  await tick(0)
+  await tick(10000)
+  expect(screen.getByTestId('plan-header')).toHaveTextContent('Approved')
+  await tick(4999)
+  expect(fetch).toHaveBeenCalledTimes(2)
+  await tick(1)
+  expect(screen.getByTestId('plan-stage-status-1')).toHaveTextContent('Running')
+  await tick(5000)
+  expect(screen.getByTestId('plan-header')).toHaveTextContent('Halted')
+  expect(fetch).toHaveBeenCalledTimes(4)
+})

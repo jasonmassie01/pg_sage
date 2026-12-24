@@ -2,6 +2,8 @@ package executor
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,10 +37,6 @@ func TestExecuteManualAnalyzeUsesDedicatedAnalyzePath(t *testing.T) {
 		_, _ = pool.Exec(cctx,
 			`DROP TABLE IF EXISTS public.test_manual_analyze_path`)
 	})
-
-	recentAnalyzesMu.Lock()
-	delete(recentAnalyzes, tableName)
-	recentAnalyzesMu.Unlock()
 
 	var findingID int
 	err = pool.QueryRow(ctx,
@@ -82,7 +80,8 @@ func TestExecuteManualAnalyzeUsesDedicatedAnalyzePath(t *testing.T) {
 	if actionID <= 0 {
 		t.Fatalf("actionID=%d, want > 0", actionID)
 	}
-	if !checkAnalyzeCooldown(tableName, 30) {
-		t.Fatalf("manual analyze did not mark analyze cooldown")
+	_, err = e.analyzeAdmission(ctx, "ANALYZE "+tableName, tableName, nil)
+	if !errors.Is(err, errAnalyzeGuard) || !strings.Contains(err.Error(), "cooldown for 30 minutes") {
+		t.Fatalf("manual analyze repeat should be in cooldown: %v", err)
 	}
 }

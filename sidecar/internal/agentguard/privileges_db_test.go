@@ -198,3 +198,13 @@ func TestPreflight_DirectLaneBlockers(t *testing.T) {
 	require.Contains(t, res.PublicConnect, "postgres", "P2: PUBLIC CONNECT by default")
 	require.NoError(t, res.GrantsAllowed(), "P2 and P3 refuse only the direct lane")
 }
+
+func TestReadAllMembershipDisqualifiesAgent(t *testing.T) {
+	f := newPrivFixture(t)
+	ctx := context.Background()
+	f.exec(t, "GRANT pg_read_all_data TO "+f.role)
+	st, err := ReadRoleState(ctx, f.pool, f.role)
+	require.NoError(t, err)
+	require.Contains(t, st.Dangerous, "pg_read_all_data")
+	require.Contains(t, st.AgentViolations(), "is a member of pg_read_all_data")
+}

@@ -163,8 +163,19 @@ func TestOperatorActionRefusedWhileCustodianHoldsTarget(t *testing.T) {
 	}
 }
 
-// startBlockedOperator runs an operator action whose ALTER waits on an
-// ACCESS EXCLUSIVE lock, so it holds its typed lease until unblock.
+// secondSidecar is another pg_sage process on e's database, with e's gate
+// and queue. One executor runs one change at a time (CHG-01), so two
+// changes meet at the lease only when they come from two processes.
+func secondSidecar(e *Executor) *Executor {
+	other := New(e.pool, e.cfg, time.Time{}, e.logFn)
+	other.emergencyStopFn, other.policyGate = e.emergencyStopFn, e.policyGate
+	other.leaseQueueCfg = e.leaseQueueCfg
+	return other
+}
+
+// startBlockedOperator runs an operator action of another sidecar whose
+// ALTER waits on an ACCESS EXCLUSIVE lock, so it holds its typed lease
+// until unblock.
 func startBlockedOperator(t *testing.T, exec *Executor, pool *pgxpool.Pool, table string,
 	findingID int, sql string,
 ) (unblock func(), done <-chan error) {
@@ -182,8 +193,9 @@ func startBlockedOperator(t *testing.T, exec *Executor, pool *pgxpool.Pool, tabl
 		t.Fatalf("lock: %v", err)
 	}
 	result := make(chan error, 1)
+	holder := secondSidecar(exec)
 	go func() {
-		_, err := exec.ExecuteManual(ctx, findingID, sql, "", nil)
+		_, err := holder.ExecuteManual(ctx, findingID, sql, "", nil)
 		result <- err
 	}()
 	waitForOperatorLease(t, pool, "public."+table)

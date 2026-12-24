@@ -147,8 +147,10 @@ func TestMuteLink(t *testing.T) {
 		t.Fatalf("MuteLink every class = %q", got)
 	}
 	b := askBatch{Count: 2, Items: []storedEvent{{Subject: "a"}, {Subject: "b"}}}
-	if body := b.message("orders", "k").Body; !strings.Contains(body,
-		"Mute this class: #/notifications?class=ask&mute=orders") {
+	d := new(Dispatcher)
+	d.SetPublicURL("https://sage.test")
+	if body := d.forDelivery(Channel{}, b.message("orders", "k")).Body; !strings.Contains(body,
+		"Mute this class: https://sage.test/#/notifications?class=ask&mute=orders") {
 		t.Fatalf("batch footer %q lacks the mute link", body)
 	}
 }

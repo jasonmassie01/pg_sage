@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -150,7 +151,7 @@ func (rt *databaseRuntime) wireRCA() {
 		return
 	}
 	rt.rca = rca.NewEngine(&cfg.RCA, logStructuredWrapper)
-	if rt.llmOn {
+	if rt.generalLLM != nil {
 		rt.rca.WithLLM(rt.generalLLM)
 	}
 	var critical rca.CriticalLogSource
@@ -165,7 +166,7 @@ func (rt *databaseRuntime) wireRCA() {
 	rt.rcaAdapter = newRCAAdapter(rcaAdapterDeps{
 		ctx: rt.ctx, eng: rt.rca, pool: rt.spec.Pool, name: rt.spec.Name,
 		cfg: rt.cfg, logFn: logStructuredWrapper, workers: rt.workers,
-		probes: rt.probes, logSource: critical, lockObs: rt.lockObs,
+		probes: rt.probes, logSource: critical, lockObs: rt.lockObs, lockPublisher: rt.analyzer,
 	})
 	rt.analyzer.WithRCAEngine(rt.rcaAdapter)
 	rt.analyzer.WithLockChainObserver(rt.lockObs)
@@ -180,14 +181,25 @@ func (rt *databaseRuntime) wireRCA() {
 
 func (rt *databaseRuntime) startSchemaLint() {
 	if !cfg.SchemaLint.Enabled {
+		if rt.analyzer != nil {
+			rt.analyzer.WithCoverageAttestor(analyzer.DisabledCoverage("schema_lint"))
+		}
 		return
 	}
+	lintConfig := cfg.SchemaLint
+	if slices.Contains(cfg.Analyzer.DisabledRules, "no_row_key") ||
+		slices.Contains(rt.spec.Config.DisabledRules, "no_row_key") {
+		lintConfig.DisabledRules = append(slices.Clone(lintConfig.DisabledRules), "no_row_key")
+	}
 	runner := lint.NewRunner(
-		rt.spec.Pool, &cfg.SchemaLint, rt.pgVersion(), rt.spec.Name,
+		rt.spec.Pool, &lintConfig, rt.pgVersion(), rt.spec.Name,
 		logStructuredWrapper,
 	)
+	if rt.analyzer != nil {
+		rt.analyzer.WithCoverageAttestor(runner)
+	}
 	runner.SetCatalogReadTimeouts(catalogread.FromSafety(cfg.Safety))
-	if rt.llmOn {
+	if rt.generalLLM != nil {
 		runner.SetLLMClient(rt.generalLLM)
 	}
 	rt.start(func() { runner.Run(rt.ctx) })
@@ -198,6 +210,7 @@ func (rt *databaseRuntime) startSchemaLint() {
 // and, with a log watcher, from this database's own log entries.
 func (rt *databaseRuntime) startMigrationAdvisor() {
 	if !cfg.Migration.Enabled {
+		rt.attestMigration(nil)
 		return
 	}
 	var general *llm.Client
@@ -216,6 +229,7 @@ func (rt *databaseRuntime) startMigrationAdvisor() {
 	}
 	detector, logDetector := newMigrationDetectors(rt.spec.Pool, advisor,
 		store.NewMigrationSafetyFindingStore(rt.spec.Pool), &cfg.Migration, logs)
+	rt.attestMigration(detector)
 	// One model worker per database, off both detectors' paths
 	// (migration-10); it returns at once without a model.
 	rt.start(func() { advisor.RunEnrichment(rt.ctx) })
@@ -234,6 +248,24 @@ func (rt *databaseRuntime) startMigrationAdvisor() {
 		"migration:"+rt.spec.Name, rt.spec.Config.Database,
 	)
 	rt.start(func() { logDetector.Run(rt.ctx, entries, logwatchPollInterval()) })
+}
+
+// attestMigration gives the analyzer the review coverage of
+// migration_safety (review-rest-01).
+func (rt *databaseRuntime) attestMigration(detector *migration.Detector) {
+	if rt.analyzer != nil {
+		rt.analyzer.WithCoverageAttestor(migrationCoverage(detector))
+	}
+}
+
+// migrationCoverage is the activity poll, the only migration detector
+// that can show no risky DDL is in flight; without it (migration or its
+// activity polling off) the producer is disabled.
+func migrationCoverage(detector *migration.Detector) analyzer.CoverageAttestor {
+	if detector == nil {
+		return analyzer.DisabledCoverage("migration", migration.SafetyFindingCategory)
+	}
+	return detector
 }
 
 // newMigrationStaleResolver builds a database's resolver of stale

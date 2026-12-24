@@ -36,7 +36,7 @@ func signOutOtherSessionsHandler(pool *pgxpool.Pool) http.HandlerFunc {
 		user := UserFromContext(r.Context())
 		cookie, err := r.Cookie("sage_session")
 		if user == nil || err != nil || pool == nil {
-			jsonError(w, "authentication required", http.StatusUnauthorized)
+			deny(w, "authentication required", http.StatusUnauthorized)
 			return
 		}
 		ended, err := auth.EndUserSessions(r.Context(), pool, user.ID,

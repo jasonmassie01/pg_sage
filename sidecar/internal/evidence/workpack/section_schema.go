@@ -37,7 +37,7 @@ var schemaTablesSQL = `/* pg_sage */ SELECT c.oid, n.nspname, c.relname,
        count(*) OVER ()::int
   FROM pg_class c
   JOIN pg_namespace n ON n.oid = c.relnamespace
- WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND ` + userSchemas + `
+ WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND ` + reviewTables + `
  ORDER BY n.nspname, c.relname
  LIMIT ` + fmt.Sprint(MaxSchemaTables+1)
 

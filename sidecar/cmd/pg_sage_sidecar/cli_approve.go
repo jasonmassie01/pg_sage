@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -23,7 +24,8 @@ const approveUsage = `usage: pg_sage_sidecar approve <change-id> [--yes] [--data
   Prints the approval card (or the plan) with its hash, then approves that
   hash after --yes or the typed database name. High-risk changes, and any
   above notification_policy.chat_approval_max_tier, are approved in pg_sage.
-  Exit 0 approved, 1 refused, 2 usage, 3 auth.`
+  Long changes are followed with read-only status checks. No second approval is sent.
+  Exit 0 run or scheduled, 1 refused or unconfirmed, 2 usage, 3 auth.`
 
 // decisionArgs are approve's and apply's parsed arguments.
 type decisionArgs struct {
@@ -121,29 +123,21 @@ func (s *cliSession) approveChange(ctx context.Context, a decisionArgs) int {
 		return planExitRefused
 	}
 	// The approval names the database of the card printed, never a default.
-	ans, err = s.api.send(ctx, http.MethodPost, path+"/approve", dbQuery(database),
-		map[string]any{"card_hash": hash})
+	ans, err = s.submitApproval(ctx, path, database, hash)
 	if err != nil {
+		var transport *cliTransportError
+		if errors.As(err, &transport) || ans.status >= 500 || ans.status >= 300 && ans.status < 400 {
+			return s.unconfirmedApproval(a.id, database, err)
+		}
 		return s.fail(err, planExitAuth)
 	}
-	if a.json {
-		s.printJSON(ans.raw)
-		return planExitOK
+	if ans.status == http.StatusAccepted {
+		ans, err = s.followApproval(ctx, ans, a.id, database)
+		if err != nil {
+			return s.unconfirmedApproval(a.id, database, err)
+		}
 	}
-	b := ans.body
-	switch {
-	case b["status"] == "scheduled":
-		_, _ = fmt.Fprintf(s.env.stdout, "change %d on %s: approved for its window; it runs "+
-			"from %v\n", a.id, database, b["run_after_label"])
-	case b["executed"] == true:
-		_, _ = fmt.Fprintf(s.env.stdout, "change %d on %s: approved and run (verification "+
-			"%v, action log %v)\n", a.id, database, b["verification_status"], b["action_log_id"])
-	default:
-		_, _ = fmt.Fprintf(s.env.stdout, "change %d on %s: approved; the run failed: %v\n",
-			a.id, database, b["error"])
-		return planExitRefused
-	}
-	return planExitOK
+	return s.approvalResult(a, database, ans)
 }
 
 func printCard(w io.Writer, card map[string]any) {

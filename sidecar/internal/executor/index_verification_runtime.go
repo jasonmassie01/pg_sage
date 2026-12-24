@@ -88,6 +88,10 @@ func (a *executorIndexActions) Retain(
 		return errors.New("superseded cleanup requires an unambiguous retained verdict")
 	}
 	settleOutcome(ctx, a.exec.pool, a.exec.engineOutcome(ctx, actionID, verdict), a.exec.logFn)
+	// ADV-03 will separate physical retention from measured improvement.
+	if verdict.Outcome != verify.OutcomeImproved {
+		return nil
+	}
 	_, err := value.NewService(value.NewPostgresRepository(a.exec.pool)).
 		CreditVerifiedAction(ctx, actionID)
 	if err != nil && !errors.Is(err, value.ErrToilModelUnavailable) {
@@ -103,8 +107,15 @@ func (a *executorIndexActions) Revert(
 	ctx context.Context, actionID int64, _ string, verdict verify.Verdict,
 ) error {
 	exec := a.exec
+	if err := checkRecoveryAttempt(ctx, exec.pool, actionID); err != nil {
+		return err
+	}
 	recordVerdict(ctx, exec.pool, exec.engineOutcome(ctx, actionID, verdict), exec.logFn)
-	if exec.checkEmergencyStop(ctx) {
+	switch stop, readErr := exec.StopState(ctx); stop {
+	case StopUnknown:
+		// Nothing is recorded: the verification stays open and is retried.
+		return fmt.Errorf("undo of action %d waits: %w: %w", actionID, ErrStopUnknown, readErr)
+	case StopSet:
 		_ = recordActionOutcome(ctx, exec.pool, exec.logFn, actionID, "rollback_skipped",
 			"emergency stop active; automatic rollback withheld")
 		return errors.New("emergency stop withheld verified index rollback")
@@ -113,15 +124,15 @@ func (a *executorIndexActions) Revert(
 	if err != nil {
 		return exec.abandonRevert(ctx, actionID, err.Error())
 	}
-	current, err := exec.currentIndexOID(ctx, identity.Name)
+	current, err := exec.currentIndexIdentity(ctx, identity.Name)
 	if err != nil {
 		return fmt.Errorf("resolve created index %s: %w", identity.Name, err)
 	}
-	if current == 0 {
+	if current.OID == 0 {
 		exec.finishRevert(ctx, actionID, verdict.Reason+"; index already absent")
 		return nil
 	}
-	if current != identity.OID {
+	if current.OID != identity.OID || identity.Shape != "" && current.Shape != identity.Shape {
 		return exec.abandonRevert(ctx, actionID,
 			"index "+identity.Name+" is no longer the object pg_sage created")
 	}
@@ -132,7 +143,8 @@ func (e *Executor) dropCreatedIndex(
 	ctx context.Context, actionID int64, qualified string, verdict verify.Verdict,
 ) error {
 	dropSQL := "DROP INDEX CONCURRENTLY IF EXISTS " + qualified
-	if !e.authorizeCreatedIndexRevert(ctx, dropSQL, qualified) {
+	decision, allowed := e.createdIndexRevertDecision(ctx, dropSQL, qualified)
+	if !allowed {
 		_ = recordActionOutcome(ctx, e.pool, e.logFn, actionID, "rollback_skipped",
 			"standing policy withheld automatic rollback")
 		return errors.New("standing policy withheld verified index rollback")
@@ -148,11 +160,18 @@ func (e *Executor) dropCreatedIndex(
 	if cfg != nil {
 		lockOpt, timeout = WithLockTimeout(cfg.Safety.LockTimeout()), cfg.Safety.DDLTimeout()
 	}
-	if err := ExecConcurrently(ctx, e.actionDB(), dropSQL, timeout, lockOpt); err != nil {
-		_ = recordActionOutcome(ctx, e.pool, e.logFn, actionID, "rollback_failed", err.Error())
+	s, err := e.verifiedRecovery(ctx, actionID, decision, dropSQL)
+	if err != nil {
+		return err
+	}
+	err = e.recordedIndexRecovery(ctx, s, verdict.Reason, false, func() error {
+		return ExecConcurrently(ctx, e.actionDB(), dropSQL, timeout, lockOpt)
+	})
+	if err != nil {
 		return fmt.Errorf("revert verified index action %d: %w", actionID, err)
 	}
-	e.finishRevert(ctx, actionID, verdict.Reason)
+	e.completeVerificationRevert(ctx, actionID)
+	_, _ = value.NewPostgresRepository(e.pool).ZeroCreditOnRevert(ctx, actionID, "rolled_back")
 	return nil
 }
 

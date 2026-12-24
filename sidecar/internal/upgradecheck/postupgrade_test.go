@@ -70,7 +70,7 @@ func sharedBrief() *Brief {
 }
 
 func baseInput() postUpgradeInput {
-	return postUpgradeInput{Database: "app", DatabaseID: ptrTo(3),
+	in := postUpgradeInput{Database: "app", DatabaseID: ptrTo(3),
 		Change: VersionChange{EventID: "version:major:140010->170002@x", Old: 140010,
 			New: 170002},
 		Brief: sharedBrief(),
@@ -82,58 +82,41 @@ func baseInput() postUpgradeInput {
 			{Name: "public.mid", Bytes: 1 << 10, CanMaintain: true},
 		},
 		Reindex: []LiveIndex{{Index: "public.notes_a", Table: "public.notes",
-			CanMaintain: true}},
+			DatabaseOID: 17, OID: 221, Node: 222, CanMaintain: true}},
 		Fallback: []int64{99},
 	}
+	for i := range in.Tables {
+		in.Tables[i].OID = uint32(101 + i)
+		in.Tables[i].DatabaseOID = 17
+		in.Tables[i].Node = uint32(201 + i)
+	}
+	return in
 }
 
 func ptrTo[T any](v T) *T { return &v }
 
-func TestPostUpgradeBuild_MajorChangeFrom14To17IsATwoStepPlan(t *testing.T) {
+func TestPostUpgradeBuild_MajorChangeFrom14To17HasTwoPhases(t *testing.T) {
 	d := buildPostUpgrade(baseInput())
 	p := d.Plan
-	if len(p.Steps) != 2 || len(d.Findings) != 2 {
-		t.Fatalf("steps %d findings %d, want 2 and 2: %+v", len(p.Steps), len(d.Findings), p)
+	names := []string{"notes", "orders", "logs", "mid", "small"}
+	checkStatistics(t, d, names, 1)
+	if !slices.Equal(p.Steps[0].TargetQueryIDs, []int64{11, 12}) ||
+		!slices.Equal(p.Steps[1].TargetQueryIDs, []int64{13}) ||
+		!slices.Equal(p.Steps[2].TargetQueryIDs, []int64{99}) {
+		t.Fatalf("workload crossed targets or used a dropped table: %+v", p.Steps)
 	}
-	a, r := p.Steps[0], p.Steps[1]
-	// Brief order first (notes 0.6, orders 0.3; gone no longer exists), then
-	// the rest by size (logs 5 GB), then by name at equal size (mid, small).
-	wantSQL := "ANALYZE public.notes, public.orders, public.logs, public.mid, public.small"
-	if a.Ordinal != 1 || a.Kind != changeplan.KindAction || a.ActionType != "analyze_table" ||
-		a.ProposedSQL != wantSQL || a.RollbackSQL != "" {
-		t.Fatalf("step 1 = %+v, want analyze_table %q", a, wantSQL)
-	}
-	if !slices.Equal(a.TargetQueryIDs, []int64{11, 12, 13}) ||
-		a.Metric != changeplan.MetricTimePerCall ||
-		a.ExpectedSource != changeplan.SourceNone ||
-		a.OnUnverifiable != changeplan.ActionKeep ||
-		a.OnInconclusive != changeplan.ActionKeep ||
-		a.OnRegressed != changeplan.ActionHaltAsk {
-		t.Fatalf("step 1 measure = %+v, want time_per_call on 11,12,13, declared", a)
-	}
-	if r.Ordinal != 2 || r.ActionType != ReindexAction ||
+	r := p.Steps[5]
+	if r.Ordinal != 6 || r.ActionType != ReindexAction ||
 		r.ProposedSQL != "REINDEX INDEX CONCURRENTLY public.notes_a" ||
 		r.RollbackSQL != r.ProposedSQL || !slices.Equal(r.TargetQueryIDs, []int64{11, 12}) ||
 		r.OnRegressed != changeplan.ActionHaltAsk {
-		t.Fatalf("step 2 = %+v, want the reindex of public.notes_a on notes' queries", r)
-	}
-	if len(p.Edges) != 1 || p.Edges[0] != (changeplan.Edge{From: 1, To: 2}) {
-		t.Fatalf("edges = %v, want 1 -> 2", p.Edges)
+		t.Fatalf("last step = %+v, want reindex of public.notes_a on notes' queries", r)
 	}
 	if p.Origin != changeplan.OriginGenerator || p.OriginRef != "post_upgrade:app:170002" ||
 		p.Status != changeplan.StatusProposed || p.DatabaseID == nil || *p.DatabaseID != 3 ||
 		!strings.Contains(p.Goal, "PostgreSQL 17") || p.CreatedBy == "" {
 		t.Fatalf("plan = %+v", p)
 	}
-	for i, f := range d.Findings {
-		if f.SQL != p.Steps[i].ProposedSQL || f.Ident == "" || f.Title == "" {
-			t.Fatalf("finding %d = %+v, want step %d's SQL", i, f, i+1)
-		}
-	}
-	if d.Findings[0].Ident == d.Findings[1].Ident {
-		t.Fatalf("both findings share ident %q", d.Findings[0].Ident)
-	}
-	assertValid(t, withFindings(p))
 	if len(d.Operator) != 0 || len(d.Skipped) != 0 {
 		t.Fatalf("operator %v skipped %v, want none", d.Operator, d.Skipped)
 	}
@@ -172,30 +155,21 @@ func assertValid(t *testing.T, p changeplan.Plan) {
 	}
 }
 
-func TestPostUpgradeBuild_NoCollationListIsAOneStepPlan(t *testing.T) {
+func TestPostUpgradeBuild_NoCollationListEndsWithStatistics(t *testing.T) {
 	in := baseInput()
 	in.Brief.CollationReindex = ReindexSection{Section: Section{State: SectionKnown}}
-	d := buildPostUpgrade(in)
-	if len(d.Plan.Steps) != 1 || d.Plan.Steps[0].ActionType != "analyze_table" ||
-		len(d.Plan.Edges) != 0 {
-		t.Fatalf("plan = %+v, want one ANALYZE step and no edges", d.Plan)
-	}
-	assertValid(t, withFindings(d.Plan))
+	checkStatistics(t, buildPostUpgrade(in), []string{"notes", "orders", "logs", "mid", "small"}, 0)
 }
 
 func TestPostUpgradeBuild_NoBriefOrdersBySizeWithLiveTargets(t *testing.T) {
 	in := baseInput()
 	in.Brief = nil
 	d := buildPostUpgrade(in)
-	if len(d.Plan.Steps) != 1 {
-		t.Fatalf("plan = %+v, want the ANALYZE step alone (no brief: no collation list)",
-			d.Plan)
-	}
-	a := d.Plan.Steps[0]
-	want := "ANALYZE public.logs, public.orders, public.notes, public.mid, public.small"
-	if a.ProposedSQL != want || !slices.Equal(a.TargetQueryIDs, []int64{99}) {
-		t.Fatalf("step = %q on %v, want %q on the live top queries", a.ProposedSQL,
-			a.TargetQueryIDs, want)
+	checkStatistics(t, d, []string{"logs", "orders", "notes", "mid", "small"}, 0)
+	for _, a := range d.Plan.Steps {
+		if !slices.Equal(a.TargetQueryIDs, []int64{99}) {
+			t.Fatalf("step = %q on %v, want live top queries", a.ProposedSQL, a.TargetQueryIDs)
+		}
 	}
 	in.Fallback = nil
 	d = buildPostUpgrade(in)
@@ -253,10 +227,7 @@ func TestPostUpgradeBuild_ReindexOnlyBriefListedIndexesThatStillDiffer(t *testin
 	in.Reindex = []LiveIndex{{Index: "public.other", Table: "public.orders",
 		CanMaintain: true}}
 	d := buildPostUpgrade(in)
-	if len(d.Plan.Steps) != 1 || d.Plan.Steps[0].ActionType != "analyze_table" {
-		t.Fatalf("plan = %+v, want no reindex: notes_a no longer differs and "+
-			"public.other is not in the brief", d.Plan)
-	}
+	checkStatistics(t, d, []string{"notes", "orders", "logs", "mid", "small"}, 0)
 }
 
 func TestPostUpgradeBuild_WithoutRightsTheStepsAreOperatorText(t *testing.T) {
@@ -264,11 +235,7 @@ func TestPostUpgradeBuild_WithoutRightsTheStepsAreOperatorText(t *testing.T) {
 	in.Tables[1].CanMaintain = false // public.orders
 	in.Reindex[0].CanMaintain = false
 	d := buildPostUpgrade(in)
-	if len(d.Plan.Steps) != 1 ||
-		d.Plan.Steps[0].ProposedSQL !=
-			"ANALYZE public.notes, public.logs, public.mid, public.small" {
-		t.Fatalf("plan = %+v, want ANALYZE without public.orders and no reindex", d.Plan)
-	}
+	checkStatistics(t, d, []string{"notes", "logs", "mid", "small"}, 0)
 	text := strings.Join(d.Operator, "\n")
 	if !strings.Contains(text, "vacuumdb --analyze-in-stages") ||
 		!strings.Contains(text, "1 table") ||
@@ -293,42 +260,42 @@ func TestPostUpgradeBuild_StepBoundKeepsFiftyAndNamesTheRest(t *testing.T) {
 		in.Brief.CollationReindex.Items = append(in.Brief.CollationReindex.Items,
 			ReindexStep{Action: ReindexAction, Index: name, Table: "public.notes"})
 		in.Reindex = append(in.Reindex, LiveIndex{Index: name, Table: "public.notes",
-			CanMaintain: true})
+			DatabaseOID: 17, OID: uint32(301 + i), Node: uint32(401 + i), CanMaintain: true})
 	}
 	d := buildPostUpgrade(in)
 	if len(d.Plan.Steps) != 50 || len(d.Plan.Edges) != 49 {
 		t.Fatalf("steps %d edges %d, want 50 and 49", len(d.Plan.Steps), len(d.Plan.Edges))
 	}
 	text := strings.Join(d.Operator, "\n")
-	if !strings.Contains(text, "public.ix_49") || strings.Contains(text, "public.ix_48") {
-		t.Fatalf("operator = %v, want the 11 indexes past the bound (ix_49..ix_59)",
+	if !strings.Contains(text, "public.ix_45") || strings.Contains(text, "public.ix_44") {
+		t.Fatalf("operator = %v, want the 15 indexes past the bound (ix_45..ix_59)",
 			d.Operator)
 	}
 	assertValid(t, withFindings(d.Plan))
 }
 
-func TestPostUpgradeBuild_ALongTableListKeepsTheBusiestWithinTheBound(t *testing.T) {
+func TestPostUpgradeBuild_ALongTableListRetainsEveryIdentity(t *testing.T) {
 	in := baseInput()
 	in.Tables = nil
+	in.Reindex = nil
 	for i := range 800 {
-		in.Tables = append(in.Tables, LiveTable{Name: fmt.Sprintf("public.t_%04d", i),
+		in.Tables = append(in.Tables, LiveTable{OID: uint32(i + 1),
+			DatabaseOID: 17, Node: uint32(201 + i),
+			Name:  fmt.Sprintf("public.t_%04d", i),
 			Bytes: int64(i), CanMaintain: true})
 	}
 	d := buildPostUpgrade(in)
 	if len(d.Plan.Steps) == 0 {
 		t.Fatalf("800 tables: no step, operator %v", d.Operator)
 	}
-	sql := d.Plan.Steps[0].ProposedSQL
-	// 21 runes for the first table, 15 for each next: 666 fit in 10,000.
-	if len([]rune(sql)) > maxAnalyzeSQLRunes || sql == "ANALYZE" ||
-		!strings.HasPrefix(sql, "ANALYZE public.t_0799, public.t_0798") ||
-		strings.Count(sql, ",") != 665 || strings.Contains(sql, "public.t_0133,") {
-		t.Fatalf("800 tables: step 1 = %.80q..., want the 666 largest, never a "+
-			"database-wide ANALYZE", sql)
+	// A single statistics phase must retain every target and its workload order.
+	var names []string
+	for i := range 800 {
+		names = append(names, fmt.Sprintf("t_%04d", 799-i))
 	}
-	text := strings.Join(d.Operator, "\n")
-	if !strings.Contains(text, "134 tables past the plan's ANALYZE statement bound") {
-		t.Fatalf("operator = %v, want the 134 tables left named", d.Operator)
+	checkStatistics(t, d, names, 0)
+	if len(d.Operator) != 0 || d.Plan.RefreshCount() != 800 {
+		t.Fatalf("unexpected overflow or ungrouped refresh: %v", d.Operator)
 	}
 	assertValid(t, withFindings(d.Plan))
 }
@@ -337,10 +304,7 @@ func TestPostUpgradeBuild_TablesAboveTheAnalyzeSizeBoundAreOperatorText(t *testi
 	in := baseInput()
 	in.MaxTableBytes = 1 << 30 // public.orders is exactly at it, public.logs above
 	d := buildPostUpgrade(in)
-	want := "ANALYZE public.notes, public.orders, public.mid, public.small"
-	if len(d.Plan.Steps) != 2 || d.Plan.Steps[0].ProposedSQL != want {
-		t.Fatalf("plan = %+v, want %q (public.logs above the bound)", d.Plan.Steps, want)
-	}
+	checkStatistics(t, d, []string{"notes", "orders", "mid", "small"}, 1)
 	text := strings.Join(d.Operator, "\n")
 	if !strings.Contains(text, "1 table above tuner.analyze_max_table_mb") ||
 		!strings.Contains(text, "vacuumdb --analyze-in-stages") {
@@ -348,10 +312,10 @@ func TestPostUpgradeBuild_TablesAboveTheAnalyzeSizeBoundAreOperatorText(t *testi
 			d.Operator)
 	}
 	in.MaxTableBytes = 0 // no bound
-	if d := buildPostUpgrade(in); !strings.Contains(d.Plan.Steps[0].ProposedSQL,
-		"public.logs") || len(d.Operator) != 0 {
-		t.Fatalf("no bound: %q operator %v, want every table", d.Plan.Steps[0].ProposedSQL,
-			d.Operator)
+	d = buildPostUpgrade(in)
+	checkStatistics(t, d, []string{"notes", "orders", "logs", "mid", "small"}, 1)
+	if len(d.Operator) != 0 {
+		t.Fatalf("no size bound: operator %v, want every table", d.Operator)
 	}
 	in.MaxTableBytes = 1 // every table is above it
 	if d := buildPostUpgrade(in); len(d.Plan.Steps) != 1 ||

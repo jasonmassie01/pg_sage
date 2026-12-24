@@ -22,6 +22,11 @@ func initStandalone() {
 	logInfo("startup", "running prerequisite checks and schema bootstrap…")
 	checks, err := prepareMonitoredDatabase(ctx, pool, name, true)
 	if err != nil {
+		waitOnNewerSchema(err)
+		logError("startup", "%v", err)
+		os.Exit(1)
+	}
+	if err := markControl(ctx, pool, name, "standalone"); err != nil {
 		logError("startup", "%v", err)
 		os.Exit(1)
 	}
@@ -33,18 +38,8 @@ func initStandalone() {
 		logWarn("startup", "admin bootstrap: %v", err)
 	}
 	initializeAnalyzeSemaphore()
-	executor.VerifyGrants(ctx, pool, cfg.Postgres.User, cfg.Trust.Level,
-		logStructuredWrapper)
-	if cfg.Trust.Level == "autonomous" && cfg.Trust.Tier3Moderate &&
-		cfg.Trust.MaintenanceWindow == "" {
-		logWarn("startup", "tier3_moderate enabled without maintenance_window — "+
-			"moderate actions will NOT execute")
-	}
-	llmClient = llm.New(&cfg.LLM, logStructuredWrapper)
-	registerLLMConfigOwner()
-	learnLLMInputLimits()
-	llmMgr = newStandaloneLLMManager(llmClient)
-	startLLMUsageLedger(pool) // fleet-10: before the runtime's first call
+	verifyStandaloneGrants(ctx)
+	startStandaloneLLM()
 	dbCfg := buildDBConfig(name)
 	actionPool, err := openActionPool(cfg.Postgres.DSN(), dbCfg)
 	if err != nil {
@@ -68,9 +63,8 @@ func initStandalone() {
 }
 
 // initFleetMultiDB builds one runtime per YAML-configured database. The
-// first database that connects is the control database: it holds the
-// admin user, the standing policy and the notification rules. A pinned
-// fleet_learning.control_database is tried first.
+// chosen control database holds the admin user, standing policy and
+// notification rules. Other members can finish preparing in parallel.
 func initFleetMultiDB() {
 	fleetMgr = fleet.NewManager(cfg)
 	initializeAnalyzeSemaphore()
@@ -90,9 +84,20 @@ func initFleetMultiDB() {
 	}
 	initializeFleetBudget(names)
 
-	boot := &fleetBootstrap{}
-	for _, dbCfg := range fleetStartOrder(cfg.Databases, cfg.FleetLearning.ControlDatabase) {
-		boot.start(dbCfg)
+	control := loginDatabase.Load()
+	if control == nil || control.db != pool {
+		logError("fleet", "the login database must be selected before starting any database")
+		os.Exit(1)
+	}
+	boot := &fleetBootstrap{controlName: control.name}
+	ordered := fleetStartOrder(cfg.Databases, control.name)
+	boot.start(ordered[0])
+	if boot.controlPool == nil {
+		logError("fleet", "cannot prepare the designated login database %q", control.name)
+		os.Exit(1)
+	}
+	for _, dbCfg := range ordered[1:] {
+		registerFailedFleetDatabase(dbCfg, fmt.Errorf("preparing this database"))
 	}
 	registerFleetDatabasesOwner(boot)
 	// fleet-10: the control database is known only once one connected.
@@ -102,6 +107,7 @@ func initFleetMultiDB() {
 	if boot.controlPool != nil {
 		registerFleetDatabases(boot.controlPool)
 	}
+	startMemberPreparation(shutdownCtx, boot, ordered[1:])
 	logInfo("fleet", "%d of %d configured databases initialized",
 		boot.initialized, len(cfg.Databases))
 }
@@ -142,6 +148,9 @@ func upsertFleetDatabase(
 	ctx context.Context, pool *pgxpool.Pool,
 	dbCfg config.DatabaseConfig, trustLevel string,
 ) (int, error) {
+	if err := config.ValidateDatabaseName(dbCfg.Name); err != nil {
+		return 0, err
+	}
 	var id int
 	tags, err := json.Marshal(fleetTagMap(dbCfg.Tags))
 	if err != nil {
@@ -178,10 +187,10 @@ func resolveDBName() string {
 	if len(cfg.Databases) > 0 && cfg.Databases[0].Name != "" {
 		return cfg.Databases[0].Name
 	}
-	if cfg.Postgres.Database != "" {
-		return cfg.Postgres.Database
+	if pool != nil && !cfg.IsFleet() && !cfg.HasMetaDB() && cfg.Postgres.DatabaseURL != "" {
+		return config.StandaloneAlias(pool.Config().ConnConfig.Database)
 	}
-	return "default"
+	return config.StandaloneAlias(cfg.Postgres.Database)
 }
 
 func buildDBConfig(name string) config.DatabaseConfig {
@@ -223,4 +232,24 @@ func resolveStaticFleetExecMode(dbCfg config.DatabaseConfig) string {
 	default:
 		return "auto"
 	}
+}
+
+func startStandaloneLLM() {
+	llmClient = llm.New(&cfg.LLM, logStructuredWrapper)
+	registerLLMConfigOwner()
+	learnLLMInputLimits()
+	llmMgr = newStandaloneLLMManager(llmClient)
+	startLLMUsageLedger(pool) // fleet-10: before the runtime's first call
+
+}
+
+func verifyStandaloneGrants(ctx context.Context) {
+	executor.VerifyGrants(ctx, pool, cfg.Postgres.User, cfg.Trust.Level,
+		logStructuredWrapper)
+	if cfg.Trust.Level == "autonomous" && cfg.Trust.Tier3Moderate &&
+		cfg.Trust.MaintenanceWindow == "" {
+		logWarn("startup", "tier3_moderate enabled without maintenance_window — "+
+			"moderate actions will NOT execute")
+	}
+
 }

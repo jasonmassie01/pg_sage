@@ -299,9 +299,14 @@
             "action_type": "promote_role_work_mem",
             "supported": false,
             "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
+            "blocked_reason": "standing policy unavailable",
             "requires_approval": false,
-            "requires_maintenance_window": false
+            "requires_maintenance_window": false,
+            "guardrails": [
+              "approval required",
+              "bounded work_mem value",
+              "verification after one workload window"
+            ]
           },
           {
             "action_type": "create_statistics",
@@ -338,8 +343,8 @@
             "requires_approval": false,
             "requires_maintenance_window": false,
             "guardrails": [
-              "metadata-only update",
-              "query-scoped cooldown",
+              "scope removal to pg_sage hint text and the empty application name",
+              "never restore without review or restore a broken hint",
               "no user table writes"
             ]
           },
@@ -695,9 +700,14 @@
             "action_type": "promote_role_work_mem",
             "supported": false,
             "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
+            "blocked_reason": "standing policy unavailable",
             "requires_approval": false,
-            "requires_maintenance_window": false
+            "requires_maintenance_window": false,
+            "guardrails": [
+              "approval required",
+              "bounded work_mem value",
+              "verification after one workload window"
+            ]
           },
           {
             "action_type": "create_statistics",
@@ -734,8 +744,8 @@
             "requires_approval": false,
             "requires_maintenance_window": false,
             "guardrails": [
-              "metadata-only update",
-              "query-scoped cooldown",
+              "scope removal to pg_sage hint text and the empty application name",
+              "never restore without review or restore a broken hint",
               "no user table writes"
             ]
           },
@@ -1068,11 +1078,15 @@
           },
           {
             "action_type": "promote_role_work_mem",
-            "supported": false,
-            "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
-            "requires_approval": false,
-            "requires_maintenance_window": false
+            "supported": true,
+            "decision": "execute",
+            "requires_approval": true,
+            "requires_maintenance_window": false,
+            "guardrails": [
+              "approval required",
+              "bounded work_mem value",
+              "verification after one workload window"
+            ]
           },
           {
             "action_type": "create_statistics",
@@ -1106,8 +1120,8 @@
             "requires_approval": false,
             "requires_maintenance_window": false,
             "guardrails": [
-              "metadata-only update",
-              "query-scoped cooldown",
+              "scope removal to pg_sage hint text and the empty application name",
+              "never restore without review or restore a broken hint",
               "no user table writes"
             ]
           },
@@ -1438,11 +1452,15 @@
           },
           {
             "action_type": "promote_role_work_mem",
-            "supported": false,
-            "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
-            "requires_approval": false,
-            "requires_maintenance_window": false
+            "supported": true,
+            "decision": "execute",
+            "requires_approval": true,
+            "requires_maintenance_window": false,
+            "guardrails": [
+              "approval required",
+              "bounded work_mem value",
+              "verification after one workload window"
+            ]
           },
           {
             "action_type": "create_statistics",
@@ -1476,8 +1494,8 @@
             "requires_approval": false,
             "requires_maintenance_window": false,
             "guardrails": [
-              "metadata-only update",
-              "query-scoped cooldown",
+              "scope removal to pg_sage hint text and the empty application name",
+              "never restore without review or restore a broken hint",
               "no user table writes"
             ]
           },
@@ -1827,9 +1845,14 @@
             "action_type": "promote_role_work_mem",
             "supported": false,
             "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
+            "blocked_reason": "standing policy unavailable",
             "requires_approval": false,
-            "requires_maintenance_window": false
+            "requires_maintenance_window": false,
+            "guardrails": [
+              "approval required",
+              "bounded work_mem value",
+              "verification after one workload window"
+            ]
           },
           {
             "action_type": "create_statistics",
@@ -1866,8 +1889,8 @@
             "requires_approval": false,
             "requires_maintenance_window": false,
             "guardrails": [
-              "metadata-only update",
-              "query-scoped cooldown",
+              "scope removal to pg_sage hint text and the empty application name",
+              "never restore without review or restore a broken hint",
               "no user table writes"
             ]
           },
@@ -2227,9 +2250,14 @@
             "action_type": "promote_role_work_mem",
             "supported": false,
             "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
+            "blocked_reason": "standing policy unavailable",
             "requires_approval": false,
-            "requires_maintenance_window": false
+            "requires_maintenance_window": false,
+            "guardrails": [
+              "approval required",
+              "bounded work_mem value",
+              "verification after one workload window"
+            ]
           },
           {
             "action_type": "create_statistics",
@@ -2266,8 +2294,8 @@
             "requires_approval": false,
             "requires_maintenance_window": false,
             "guardrails": [
-              "metadata-only update",
-              "query-scoped cooldown",
+              "scope removal to pg_sage hint text and the empty application name",
+              "never restore without review or restore a broken hint",
               "no user table writes"
             ]
           },
@@ -2605,11 +2633,15 @@
           },
           {
             "action_type": "promote_role_work_mem",
-            "supported": false,
-            "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
-            "requires_approval": false,
-            "requires_maintenance_window": false
+            "supported": true,
+            "decision": "execute",
+            "requires_approval": true,
+            "requires_maintenance_window": false,
+            "guardrails": [
+              "approval required",
+              "bounded work_mem value",
+              "verification after one workload window"
+            ]
           },
           {
             "action_type": "create_statistics",
@@ -2643,8 +2675,8 @@
             "requires_approval": false,
             "requires_maintenance_window": false,
             "guardrails": [
-              "metadata-only update",
-              "query-scoped cooldown",
+              "scope removal to pg_sage hint text and the empty application name",
+              "never restore without review or restore a broken hint",
               "no user table writes"
             ]
           },
@@ -2980,11 +3012,15 @@
           },
           {
             "action_type": "promote_role_work_mem",
-            "supported": false,
-            "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
-            "requires_approval": false,
-            "requires_maintenance_window": false
+            "supported": true,
+            "decision": "execute",
+            "requires_approval": true,
+            "requires_maintenance_window": false,
+            "guardrails": [
+              "approval required",
+              "bounded work_mem value",
+              "verification after one workload window"
+            ]
           },
           {
             "action_type": "create_statistics",
@@ -3018,8 +3054,8 @@
             "requires_approval": false,
             "requires_maintenance_window": false,
             "guardrails": [
-              "metadata-only update",
-              "query-scoped cooldown",
+              "scope removal to pg_sage hint text and the empty application name",
+              "never restore without review or restore a broken hint",
               "no user table writes"
             ]
           },
@@ -3375,9 +3411,14 @@
             "action_type": "promote_role_work_mem",
             "supported": false,
             "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
+            "blocked_reason": "standing policy unavailable",
             "requires_approval": false,
-            "requires_maintenance_window": false
+            "requires_maintenance_window": false,
+            "guardrails": [
+              "approval required",
+              "bounded work_mem value",
+              "verification after one workload window"
+            ]
           },
           {
             "action_type": "create_statistics",
@@ -3414,8 +3455,8 @@
             "requires_approval": false,
             "requires_maintenance_window": false,
             "guardrails": [
-              "metadata-only update",
-              "query-scoped cooldown",
+              "scope removal to pg_sage hint text and the empty application name",
+              "never restore without review or restore a broken hint",
               "no user table writes"
             ]
           },
@@ -3775,9 +3816,14 @@
             "action_type": "promote_role_work_mem",
             "supported": false,
             "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
+            "blocked_reason": "standing policy unavailable",
             "requires_approval": false,
-            "requires_maintenance_window": false
+            "requires_maintenance_window": false,
+            "guardrails": [
+              "approval required",
+              "bounded work_mem value",
+              "verification after one workload window"
+            ]
           },
           {
             "action_type": "create_statistics",
@@ -3814,8 +3860,8 @@
             "requires_approval": false,
             "requires_maintenance_window": false,
             "guardrails": [
-              "metadata-only update",
-              "query-scoped cooldown",
+              "scope removal to pg_sage hint text and the empty application name",
+              "never restore without review or restore a broken hint",
               "no user table writes"
             ]
           },
@@ -4153,11 +4199,15 @@
           },
           {
             "action_type": "promote_role_work_mem",
-            "supported": false,
-            "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
-            "requires_approval": false,
-            "requires_maintenance_window": false
+            "supported": true,
+            "decision": "execute",
+            "requires_approval": true,
+            "requires_maintenance_window": false,
+            "guardrails": [
+              "approval required",
+              "bounded work_mem value",
+              "verification after one workload window"
+            ]
           },
           {
             "action_type": "create_statistics",
@@ -4191,8 +4241,8 @@
             "requires_approval": false,
             "requires_maintenance_window": false,
             "guardrails": [
-              "metadata-only update",
-              "query-scoped cooldown",
+              "scope removal to pg_sage hint text and the empty application name",
+              "never restore without review or restore a broken hint",
               "no user table writes"
             ]
           },
@@ -4528,11 +4578,15 @@
           },
           {
             "action_type": "promote_role_work_mem",
-            "supported": false,
-            "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
-            "requires_approval": false,
-            "requires_maintenance_window": false
+            "supported": true,
+            "decision": "execute",
+            "requires_approval": true,
+            "requires_maintenance_window": false,
+            "guardrails": [
+              "approval required",
+              "bounded work_mem value",
+              "verification after one workload window"
+            ]
           },
           {
             "action_type": "create_statistics",
@@ -4566,8 +4620,8 @@
             "requires_approval": false,
             "requires_maintenance_window": false,
             "guardrails": [
-              "metadata-only update",
-              "query-scoped cooldown",
+              "scope removal to pg_sage hint text and the empty application name",
+              "never restore without review or restore a broken hint",
               "no user table writes"
             ]
           },
@@ -4924,9 +4978,14 @@
             "action_type": "promote_role_work_mem",
             "supported": false,
             "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
+            "blocked_reason": "standing policy unavailable",
             "requires_approval": false,
-            "requires_maintenance_window": false
+            "requires_maintenance_window": false,
+            "guardrails": [
+              "approval required",
+              "bounded work_mem value",
+              "verification after one workload window"
+            ]
           },
           {
             "action_type": "create_statistics",
@@ -4963,8 +5022,8 @@
             "requires_approval": false,
             "requires_maintenance_window": false,
             "guardrails": [
-              "metadata-only update",
-              "query-scoped cooldown",
+              "scope removal to pg_sage hint text and the empty application name",
+              "never restore without review or restore a broken hint",
               "no user table writes"
             ]
           },
@@ -5325,9 +5384,14 @@
             "action_type": "promote_role_work_mem",
             "supported": false,
             "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
+            "blocked_reason": "standing policy unavailable",
             "requires_approval": false,
-            "requires_maintenance_window": false
+            "requires_maintenance_window": false,
+            "guardrails": [
+              "approval required",
+              "bounded work_mem value",
+              "verification after one workload window"
+            ]
           },
           {
             "action_type": "create_statistics",
@@ -5364,8 +5428,8 @@
             "requires_approval": false,
             "requires_maintenance_window": false,
             "guardrails": [
-              "metadata-only update",
-              "query-scoped cooldown",
+              "scope removal to pg_sage hint text and the empty application name",
+              "never restore without review or restore a broken hint",
               "no user table writes"
             ]
           },
@@ -5704,11 +5768,15 @@
           },
           {
             "action_type": "promote_role_work_mem",
-            "supported": false,
-            "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
-            "requires_approval": false,
-            "requires_maintenance_window": false
+            "supported": true,
+            "decision": "execute",
+            "requires_approval": true,
+            "requires_maintenance_window": false,
+            "guardrails": [
+              "approval required",
+              "bounded work_mem value",
+              "verification after one workload window"
+            ]
           },
           {
             "action_type": "create_statistics",
@@ -5742,8 +5810,8 @@
             "requires_approval": false,
             "requires_maintenance_window": false,
             "guardrails": [
-              "metadata-only update",
-              "query-scoped cooldown",
+              "scope removal to pg_sage hint text and the empty application name",
+              "never restore without review or restore a broken hint",
               "no user table writes"
             ]
           },
@@ -6080,11 +6148,15 @@
           },
           {
             "action_type": "promote_role_work_mem",
-            "supported": false,
-            "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
-            "requires_approval": false,
-            "requires_maintenance_window": false
+            "supported": true,
+            "decision": "execute",
+            "requires_approval": true,
+            "requires_maintenance_window": false,
+            "guardrails": [
+              "approval required",
+              "bounded work_mem value",
+              "verification after one workload window"
+            ]
           },
           {
             "action_type": "create_statistics",
@@ -6118,8 +6190,8 @@
             "requires_approval": false,
             "requires_maintenance_window": false,
             "guardrails": [
-              "metadata-only update",
-              "query-scoped cooldown",
+              "scope removal to pg_sage hint text and the empty application name",
+              "never restore without review or restore a broken hint",
               "no user table writes"
             ]
           },
@@ -6406,7 +6478,7 @@
             "action_type": "promote_role_work_mem",
             "supported": false,
             "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
+            "blocked_reason": "provider adapter does not support action",
             "requires_approval": false,
             "requires_maintenance_window": false
           },
@@ -6707,7 +6779,7 @@
             "action_type": "promote_role_work_mem",
             "supported": false,
             "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
+            "blocked_reason": "provider adapter does not support action",
             "requires_approval": false,
             "requires_maintenance_window": false
           },
@@ -7002,7 +7074,7 @@
             "action_type": "promote_role_work_mem",
             "supported": false,
             "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
+            "blocked_reason": "provider adapter does not support action",
             "requires_approval": false,
             "requires_maintenance_window": false
           },
@@ -7297,7 +7369,7 @@
             "action_type": "promote_role_work_mem",
             "supported": false,
             "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
+            "blocked_reason": "provider adapter does not support action",
             "requires_approval": false,
             "requires_maintenance_window": false
           },
@@ -7563,7 +7635,7 @@
             "action_type": "promote_role_work_mem",
             "supported": false,
             "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
+            "blocked_reason": "provider adapter does not support action",
             "requires_approval": false,
             "requires_maintenance_window": false
           },
@@ -7821,7 +7893,7 @@
             "action_type": "promote_role_work_mem",
             "supported": false,
             "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
+            "blocked_reason": "provider adapter does not support action",
             "requires_approval": false,
             "requires_maintenance_window": false
           },
@@ -8078,7 +8150,7 @@
             "action_type": "promote_role_work_mem",
             "supported": false,
             "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
+            "blocked_reason": "provider adapter does not support action",
             "requires_approval": false,
             "requires_maintenance_window": false
           },
@@ -8336,7 +8408,7 @@
             "action_type": "promote_role_work_mem",
             "supported": false,
             "decision": "blocked",
-            "blocked_reason": "direct execution is not implemented",
+            "blocked_reason": "provider adapter does not support action",
             "requires_approval": false,
             "requires_maintenance_window": false
           },

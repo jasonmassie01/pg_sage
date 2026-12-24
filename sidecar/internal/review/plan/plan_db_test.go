@@ -102,6 +102,20 @@ func TestSaveDB_StoresThePlanOriginsAndAdvice(t *testing.T) {
 	}
 }
 
+func grantStatisticsFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+	if err := GrantModelAuthority(ctx, pool, "M1 ", "admin:7", "G-M1 approved"); err != nil {
+		t.Fatalf("grant: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO sage.review_gate
+ (model,rule,tick,verdict,reason,evidence,approved_by,approved_at)
+ SELECT model,'G-M1',now(),'granted','fixture',
+ '{"scope":{"database":"shop","actions":["create_statistics"]}}',granted_by,granted_at
+ FROM sage.review_model_authority WHERE model='m1'`); err != nil {
+		t.Fatalf("approved gate: %v", err)
+	}
+}
+
 func TestSaveDB_ModelStepWaitsForItsOwnApprovalUntilGranted(t *testing.T) {
 	pool, ctx := livePool(t)
 	seedCalls(t, ctx, pool)
@@ -118,9 +132,7 @@ func TestSaveDB_ModelStepWaitsForItsOwnApprovalUntilGranted(t *testing.T) {
 		!strings.HasPrefix(cov[1].Reason, changeplan.ReasonModelOrigin) {
 		t.Fatalf("before G-M1: %+v, want the model step held", cov)
 	}
-	if err := GrantModelAuthority(ctx, pool, "M1 ", "admin:7", "G-M1 approved"); err != nil {
-		t.Fatalf("grant: %v", err)
-	}
+	grantStatisticsFixture(t, ctx, pool)
 	if ok, err := ModelAuthority(ctx, pool, testModel); err != nil || !ok {
 		t.Fatalf("authority after the grant: %v %v", ok, err)
 	}

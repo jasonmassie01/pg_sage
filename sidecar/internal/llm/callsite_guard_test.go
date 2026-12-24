@@ -39,8 +39,7 @@ func TestCallSiteGuard(t *testing.T) {
 	}
 }
 
-// knownCallSites are the 19 call sites outside package llm when llm-09
-// landed. The guard must keep finding them: a walk that silently saw
+// knownCallSites are the active model calls outside package llm. The guard must keep finding them: a walk that silently saw
 // nothing would pass vacuously.
 var knownCallSites = []string{
 	"internal/advisor/llmcall.go:chatAdvisor",
@@ -48,7 +47,6 @@ var knownCallSites = []string{
 	"internal/agentloop/loop.go:run.step",
 	"internal/analyzer/plan_narrative.go:LLMPlanNarrator.Narrate",
 	"internal/ask/run.go:budgetedModel.ChatWithTools",
-	"internal/briefing/briefing.go:Worker.enhanceWithLLM",
 	"internal/executor/justify.go:Executor.justifyAndStore",
 	"internal/explain/explain_llm.go:Explainer.enhanceWithLLM",
 	"internal/facts/model.go:ModelProposer.Propose",
@@ -68,6 +66,9 @@ func TestCallSiteGuardFindsEveryKnownSite(t *testing.T) {
 	seen := map[string]guardResult{}
 	outside := 0
 	for _, r := range guardSites(t, sidecarRoot) {
+		if strings.HasPrefix(r.site, "internal/briefing/") {
+			t.Errorf("deterministic briefing must not call a model: %s", r.site)
+		}
 		seen[r.site] = r
 		if !strings.HasPrefix(r.site, "internal/llm/") {
 			outside++

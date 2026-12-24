@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/pg-sage/sidecar/internal/analyzer"
 	"github.com/pg-sage/sidecar/internal/policy"
+	"github.com/pg-sage/sidecar/internal/recommendation"
 )
 
 // The soft-drop restore (executor-01). Every drop rule ships the dropped
@@ -28,23 +28,17 @@ const (
 	rollbackNoContract  = "no_rollback_contract"
 )
 
-// restoreSQLForDrop is the one form a soft-drop restore takes: the recorded
-// definition without its trailing ";", CONCURRENTLY. It is idempotent, so a
-// stored restore and a legacy raw definition normalize to the same SQL.
+// restoreSQLForDrop is the one form a soft-drop restore takes, so a stored
+// restore and a legacy raw definition normalize to the same SQL.
 func restoreSQLForDrop(rollbackSQL string) string {
-	sql := strings.TrimSpace(rollbackSQL)
-	sql = strings.TrimSpace(strings.TrimSuffix(sql, ";"))
-	return concurrentIndexRollbackSQL(sql)
+	return recommendation.CanonicalRestore(rollbackSQL)
 }
 
 // storedRollbackSQL is the rollback action_log records for sql: a drop's
 // CONCURRENTLY restore (CHECK-02: every drop, manual ones too), any other
 // rollback as given.
 func storedRollbackSQL(sql, rollbackSQL string) string {
-	if isDropActionSQL(sql) && strings.TrimSpace(rollbackSQL) != "" {
-		return restoreSQLForDrop(rollbackSQL)
-	}
-	return rollbackSQL
+	return recommendation.CanonicalInverse(sql, rollbackSQL)
 }
 
 // isDropActionSQL reports a forward index drop (drop_unused_index).

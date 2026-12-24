@@ -72,7 +72,7 @@ func resetNotifyDispatchers(t *testing.T) {
 // at rest with the meta encryption key, and the runtime dispatcher (same
 // key, same target policy) still decrypts and delivers it.
 func TestMetaNotificationSecretEncryptedAtRestAndDelivered(t *testing.T) {
-	state, _, userID := metaLifecycleFixture(t)
+	state, _, userID := notificationFixture(t)
 	prepareMetaGlobals(t)
 	resetNotifyDispatchers(t)
 	oldMeta := globalMetaState
@@ -160,7 +160,7 @@ func assertOutboxDelivered(t *testing.T, pool *pgxpool.Pool, channelID int,
 
 // G7-B21: without allow_private_targets the API refuses an internal target.
 func TestNotificationPrivateTargetRefusedByDefault(t *testing.T) {
-	state, _, userID := metaLifecycleFixture(t)
+	state, _, userID := notificationFixture(t)
 	prepareMetaGlobals(t)
 	resetNotifyDispatchers(t)
 	cfg.MetaDB = "postgres://fixture"
@@ -222,7 +222,7 @@ func TestNotificationSecretKeyDerivation(t *testing.T) {
 // min_severity gets the default floor (warning), and a fact card still
 // reaches it and is recorded as one sent notification_log row.
 func TestFactCardDeliveredUnderDefaultApprovalRule(t *testing.T) {
-	state, _, userID := metaLifecycleFixture(t)
+	state, _, userID := notificationFixture(t)
 	prepareMetaGlobals(t)
 	resetNotifyDispatchers(t)
 	oldMeta := globalMetaState

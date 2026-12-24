@@ -6,8 +6,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/pg-sage/sidecar/internal/sqlast"
 )
 
 // Sampling bounds of QuerySources.
@@ -113,7 +111,7 @@ func (t *Tools) addSamples(groups map[string]*QuerySource, seen []activity, want
 		if t.opts.Excluded(a.query) || (want != 0 && QueryID(a.queryID) != want) {
 			continue
 		}
-		tags := sqlast.ParseSQLCommenter(a.query)
+		tags := statementTags(a.query)
 		key := groupKey(a.queryID, tags)
 		g := groups[key]
 		if g == nil {
@@ -123,7 +121,7 @@ func (t *Tools) addSamples(groups map[string]*QuerySource, seen []activity, want
 			}
 			groups[key] = g
 		}
-		g.ApplicationNames[a.app]++
+		g.ApplicationNames[SafeApplicationName(a.app)]++
 		g.Samples++
 	}
 }

@@ -19,6 +19,18 @@ func (e *Executor) recordReplaceBuildOID(ctx context.Context, id, oid int64) {
 	}
 }
 
+// recordUndoBuildOID persists the OID the undo's re-create of the old
+// index registered, so a resume after a crash can drop that build's
+// INVALID remnant; outside an undo the approved OID is kept.
+func (e *Executor) recordUndoBuildOID(ctx context.Context, id, oid int64) {
+	if _, err := e.pool.Exec(ctx, `/* pg_sage executor */ UPDATE sage.index_replace
+		SET old_index_oid = $2, updated_at = now()
+		WHERE id = $1 AND state IN ('rollback_recreating', 'old_restoring')`,
+		id, oid); err != nil {
+		e.logFn("executor", "record the re-create OID %d of replacement %d: %v", oid, id, err)
+	}
+}
+
 // dropBoundRemnant drops index only while it is still OID oid on table
 // and INVALID; a VALID index, or one re-created under that name, is kept.
 func (e *Executor) dropBoundRemnant(

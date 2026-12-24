@@ -1,0 +1,111 @@
+package upgradecheck
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// A catalog may have thousands of excluded objects. Keep the count and
+// representative names in the handoff without turning any name into a command.
+func reviewNames(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	const examples = 3
+	parts := make([]string, 0, examples+1)
+	for _, name := range names[:min(len(names), examples)] {
+		parts = append(parts, strconv.Quote(name))
+	}
+	if len(names) > examples {
+		parts = append(parts, fmt.Sprintf("and %d more", len(names)-examples))
+	}
+	return " (" + strings.Join(parts, ", ") + ")"
+}
+
+const manualUpgradeCategory = "post_upgrade_review"
+
+func reviewIdentifier(ch VersionChange) string {
+	return fmt.Sprintf("manual upgrade review %d", ch.New)
+}
+
+// Use the plan's database/version identity even if event delivery is reordered.
+// Serialize under the producer's per-version lock. A replay never reopens a
+// person's prior decision. A changed exclusion list replaces the open advice
+// without escalating the same upgrade into another occurrence.
+const manualReviewSQL = `/* pg_sage upgrade_review */
+INSERT INTO sage.findings AS f(category, severity, object_type, object_identifier, title,
+    detail, recommendation, recommended_sql, rollback_sql, status, last_seen, occurrence_count)
+SELECT $1, 'warning', 'database', $2, $3, $4, $5, '', '', 'open', now(), 1
+WHERE NOT EXISTS (SELECT FROM sage.findings
+    WHERE category=$1 AND object_identifier=$2 AND status<>'open')
+ON CONFLICT (category, object_identifier) WHERE status='open' DO UPDATE
+    SET detail=EXCLUDED.detail, recommendation=EXCLUDED.recommendation, last_seen=now()
+WHERE (f.detail - 'change') IS DISTINCT FROM (EXCLUDED.detail - 'change')`
+
+func recordUpgradeReview(ctx context.Context, conn *pgxpool.Conn, in postUpgradeInput,
+	d postUpgradeDraft) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	id := reviewIdentifier(in.Change)
+	total := len(d.Skipped) + len(d.Operator)
+	if total == 0 {
+		if len(d.Plan.Steps) == 0 {
+			return nil
+		}
+		// Only a durable proposal can supersede the earlier manual handoff.
+		_, err := conn.Exec(ctx, Tag+`UPDATE sage.findings SET
+            detail=detail || '{"awaiting_proposal":true}'::jsonb
+            WHERE category=$1 AND object_identifier=$2 AND status='open'
+            AND detail->>'operator_only'='true'`,
+			manualUpgradeCategory, id)
+		if err != nil {
+			return fmt.Errorf("mark upgrade review for proposal: %w", err)
+		}
+		return nil
+	}
+	reasons := append([]string{}, d.Skipped...)
+	reasons = append(reasons, d.Operator...)
+	lines := reasons[:min(3, total)]
+	advice := strings.Join(lines, " ")
+	if total > len(lines) {
+		advice += fmt.Sprintf(" Check the review details for %d more items.", total-len(lines))
+	}
+	detail := map[string]any{"operator_only": true, "change": in.Change.EventID,
+		"database": in.Database, "database_id": in.DatabaseID, "work": reasons,
+		"planned_steps": len(d.Plan.Steps)}
+	title := fmt.Sprintf("Review remaining maintenance after upgrading to PostgreSQL %d",
+		in.Change.NewMajor())
+	_, err := conn.Exec(ctx, manualReviewSQL, manualUpgradeCategory, id, title, detail,
+		"At discovery, these checks needed an operator. "+advice)
+	if err != nil {
+		return fmt.Errorf("record manual upgrade review: %w", err)
+	}
+	return nil
+}
+
+// Called on creation and rediscovery so interruption after the plan commit
+// cannot strand obsolete guidance. No action or performance gain is inferred.
+func settleUpgradeReview(ctx context.Context, conn *pgxpool.Conn, database string,
+	ch VersionChange, id int64) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, err := conn.Exec(ctx, Tag+`UPDATE sage.findings SET status='resolved',resolved_at=now(),
+        detail=(detail - 'awaiting_proposal') || jsonb_build_object(
+          'resolved_reason','superseded_by_proposal','proposal_id',$3::bigint)
+        WHERE category=$1 AND object_identifier=$2 AND status='open'
+          AND detail->>'operator_only'='true'
+          AND detail->>'awaiting_proposal'='true' AND recommended_sql=''
+          AND action_log_id IS NULL AND EXISTS (SELECT FROM sage.plan
+          WHERE id=$3 AND origin='generator' AND origin_ref=$4)`,
+		manualUpgradeCategory, reviewIdentifier(ch), id,
+		originRef(database, ch.New))
+	if err != nil {
+		return fmt.Errorf("supersede manual upgrade review with plan %d: %w", id, err)
+	}
+	return nil
+}

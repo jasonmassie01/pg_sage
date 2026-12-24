@@ -78,7 +78,7 @@ func TestActionQueue_ApproveExecuteThenReadinessRefused(t *testing.T) {
 		t.Fatalf("GetByID: %v", err)
 	}
 	if got.Status != "executed" || got.ActionLogID == nil || *got.ActionLogID != logID ||
-		got.VerificationStatus != "verified" || got.CooldownUntil != nil ||
+		got.VerificationStatus != "pending" || got.CooldownUntil != nil ||
 		got.LastAttemptAt == nil {
 		t.Fatalf("executed row = %+v", got)
 	}

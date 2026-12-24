@@ -1,4 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
+import { formatTime } from '../../lib/time'
 import { createContext, useContext } from 'react'
 
 // config-03: where a setting's value comes from. The API says override,
@@ -41,7 +42,7 @@ export function MaskedBadge({ configKey }) {
   if (!entry) return null
   const title = `The config file, environment or a flag sets `
     + `${entry.file_value}; a UI override (user ${entry.updated_by}, `
-    + `${entry.updated_at}) sets ${entry.override_value}. Effective: `
+    + `${formatTime(entry.updated_at)}) sets ${entry.override_value}. Effective: `
     + `${entry.effective_value}.`
   return <SourceBadge source="masked" title={title} />
 }

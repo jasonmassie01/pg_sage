@@ -1,5 +1,9 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
+import { ComputeCost } from '../../components/setup/ComputeCost'
 import { AutonomyChoice } from './AutonomyChoice'
+import { AliasRepair } from './ReservedAlias'
+import { reviewedTarget } from './fleetList'
+import { aliasProblem } from './databaseAlias'
 
 const SSL_MODES = [
   'disable', 'allow', 'prefer', 'require',
@@ -24,9 +28,78 @@ function requestBody(form, storedActionUser) {
   return body
 }
 
+function changedDestination(db, form) {
+  if (form.host !== db.host || form.port !== (db.port || 5432)) return 'server'
+  if (form.database_name !== (db.database_name || '')) return 'database'
+  if (form.sslmode !== (db.sslmode || 'require')) return 'SSL mode'
+  return ''
+}
+
+function changedCredentials(db, form) {
+  if (!db) return ''
+  const moved = changedDestination(db, form)
+  const actionUser = db.action_identity?.username || ''
+  const user = db.username || ''
+  const reader = (moved || form.username !== user) && !form.password
+  const actor = form.action_username && !form.action_password &&
+    (moved || form.action_username !== actionUser)
+  if (!reader && !actor) return ''
+  const password = reader && actor ? 'both passwords' : actor ? 'the action password' : 'the password'
+  return 'The ' + (moved || 'user') + ' changed. Enter ' + password + ' again.'
+}
+
+function editField(form, field, value, editing) {
+  const next = { ...form, [field]: NUMERIC_FIELDS.has(field) ? Number(value) : value }
+  if (editing && ['host', 'port', 'database_name', 'sslmode'].includes(field)) {
+    next.password = ''
+    next.action_password = ''
+  }
+  if (editing && field === 'username') next.password = ''
+  if (editing && field === 'action_username') next.action_password = ''
+  return next
+}
+
+function failureMessage(data, fallback) {
+  return [data?.text || data?.error || fallback, data?.todo].filter(Boolean).join(' ')
+}
+
+// Consume the receipt before the form disappears. Never turn an unrelated
+// successful response into a completed setup or an edit of a different row.
+async function checkSaveReceipt(res, body, previous) {
+  const uncertain = 'Save unconfirmed. Check Fleet before trying again.'
+  let saved
+  try {
+    saved = await res.json()
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof TypeError ||
+      error.name === 'AbortError') throw new Error(uncertain)
+    throw error
+  }
+  if (!Number.isSafeInteger(saved?.id) || saved.id <= 0 ||
+    (previous && saved.id !== previous.id) || saved.name !== body.name) {
+    throw new Error(uncertain)
+  }
+  // Some older replies only have an ID and alias. When the target is
+  // returned, require the entire endpoint to match the submitted one.
+  const fields = ['host', 'port', 'database_name']
+  if (fields.some(field => field in saved) &&
+    !fields.every(field => saved[field] === body[field])) {
+    throw new Error(uncertain)
+  }
+}
+
 // initial prefills a new database's fields (the setup wizard's pasted
 // URL, ux-04b); onSaved, when given, runs after a save instead of onClose.
-export function DatabaseForm({ db, initial, onClose, onSaved, onError }) {
+export function DatabaseForm(props) {
+  if (props.db?.alias_error) {
+    return <AliasRepair key={props.db.id + ':' + props.db.updated_at} {...props} />
+  }
+  return <ConnectionForm key={props.db?.id ?? 'new'} {...props} />
+}
+
+function ConnectionForm({
+  db, initial, onClose, onSaved, onError, showHeading = true, guided, provider,
+}) {
   const isEdit = !!db
   const storedActionUser = db?.action_identity?.username || ''
   const [form, setForm] = useState({
@@ -52,65 +125,66 @@ export function DatabaseForm({ db, initial, onClose, onSaved, onError }) {
   const [testing, setTesting] = useState(false)
 
   function set(field) {
-    return e => setForm(f => ({
-      ...f,
-      [field]: NUMERIC_FIELDS.has(field)
-        ? parseInt(e.target.value, 10) || 0
-        : e.target.value,
-    }))
+    return e => {
+      const value = e.target.value
+      setForm(f => editField(f, field, value, isEdit || Boolean(initial?.host)))
+    }
   }
 
+  const credentials = changedCredentials(db, form)
   async function handleTest() {
+    if (credentials || saving || testing) return
     setTesting(true)
     setTestResult(null)
     try {
-      let res
-      if (db?.id) {
-        res = await fetch(
-          `/api/v1/databases/managed/${db.id}/test`,
-          {
-            method: 'POST',
-            credentials: 'include',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(requestBody(form, storedActionUser)),
-          })
-      } else {
-        res = await fetch(
-          '/api/v1/databases/managed/test-connection',
-          {
-            method: 'POST',
-            credentials: 'include',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(requestBody(form, storedActionUser)),
-          })
-      }
+      const target = db?.id ? `/api/v1/databases/managed/${db.id}/test`
+        : '/api/v1/databases/managed/test-connection'
+      const res = await fetch(target, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(requestBody(form, storedActionUser)),
+        signal: AbortSignal.timeout(10000),
+      })
       const data = await res.json()
-      setTestResult(data)
+      const passed = res.ok && data?.status === 'ok' &&
+        (!data.action_identity || data.action_identity.status === 'ok')
+      setTestResult({ form, data: passed ? data
+        : { status: 'error', error: failureMessage(data?.action_identity || data,
+          'Could not connect. Check the address.') } })
+      return passed
     } catch (err) {
-      setTestResult({ status: 'error', error: err.message })
+      setTestResult({ form, data: { status: 'error', error: err.name === 'TimeoutError'
+        ? 'The server took more than 10 seconds to answer.' : err.message } })
     } finally {
       setTesting(false)
     }
   }
 
+  const invalidAlias = form.name ? aliasProblem(form.name) : ''
   async function handleSubmit(e) {
     e.preventDefault()
+    if (invalidAlias || credentials || saving || testing) return
+    if (guided && !await handleTest()) return
     setSaving(true)
     try {
       const url = isEdit
         ? `/api/v1/databases/managed/${db.id}`
         : '/api/v1/databases/managed'
       const method = isEdit ? 'PUT' : 'POST'
+      const body = requestBody(form, storedActionUser)
+      if (isEdit) body.was = reviewedTarget(db)
       const res = await fetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify(requestBody(form, storedActionUser)),
+        body: JSON.stringify(body),
       })
       if (!res.ok) {
         const data = await res.json()
-        throw new Error(data.error || 'Failed to save')
+        throw new Error(failureMessage(data, 'Failed to save'))
       }
+      await checkSaveReceipt(res, body, db)
       if (onSaved) onSaved()
       else onClose()
     } catch (err) {
@@ -132,12 +206,14 @@ export function DatabaseForm({ db, initial, onClose, onSaved, onError }) {
         background: 'var(--bg-card)',
         border: '1px solid var(--border)',
       }}>
-      <h2 className="text-sm font-semibold mb-3"
+      {showHeading && <h2 className="text-sm font-semibold mb-3"
         style={{ color: 'var(--text-primary)' }}>
         {isEdit ? `Edit ${db.name}` : 'Add Database'}
-      </h2>
+      </h2>}
       <form onSubmit={handleSubmit} data-testid="db-form">
-        <div className="grid grid-cols-3 gap-3 mb-3">
+        <ComputeCost host={form.host} provider={provider} />
+        <fieldset disabled={testing || saving}>
+        <div className="grid sm:grid-cols-3 gap-3 mb-3">
           <Field label="Name" value={form.name}
             onChange={set('name')} style={inputStyle} required
             data-testid="db-name" />
@@ -165,7 +241,7 @@ export function DatabaseForm({ db, initial, onClose, onSaved, onError }) {
             value={form.max_connections}
             onChange={set('max_connections')} style={inputStyle}
             required data-testid="db-max-connections" />
-          <AutonomyChoice trustLevel={form.trust_level}
+          {!guided && <AutonomyChoice trustLevel={form.trust_level}
             executionMode={form.execution_mode} disabled={isEdit}
             onChoose={c => setForm(f => ({
               ...f, trust_level: c.trust_level, execution_mode: c.execution_mode,
@@ -179,7 +255,7 @@ export function DatabaseForm({ db, initial, onClose, onSaved, onError }) {
               onChange={set('execution_mode')} options={EXEC_MODES}
               style={inputStyle} data-testid="db-execution-mode"
               disabled={isEdit} />
-          </AutonomyChoice>
+          </AutonomyChoice>}
         </div>
 		{isEdit && (
 		  <p className="text-xs mb-3" style={{ color: 'var(--text-secondary)' }}>
@@ -187,22 +263,24 @@ export function DatabaseForm({ db, initial, onClose, onSaved, onError }) {
 		    autonomy and execution policy.
 		  </p>
 		)}
-        <ActionIdentityFields form={form} set={set} isEdit={isEdit}
-          configured={!!storedActionUser} style={inputStyle} />
+        {!guided && <ActionIdentityFields form={form} set={set} isEdit={isEdit}
+          configured={!!storedActionUser} style={inputStyle} />}
 
-        {testResult && (
-          <TestResultBanner result={testResult} />
+        {testResult?.form === form && (
+          <TestResultBanner result={testResult.data} />
         )}
 
-        <div className="flex gap-2 mt-3">
-          <button type="submit" disabled={saving}
+        {credentials && <p role="alert" className="text-sm fleet-error">{credentials}</p>}
+        {invalidAlias && <p role="alert" className="text-sm fleet-error">{invalidAlias}</p>}
+        <div className="flex flex-wrap gap-2 mt-3">
+          <button type="submit" disabled={saving || testing || Boolean(invalidAlias || credentials)}
             data-testid="db-save-button"
             className="px-4 py-1.5 rounded text-sm font-medium"
             style={{ background: 'var(--accent-solid)', color: '#fff' }}>
-            {saving ? 'Saving...' : 'Save'}
+            {saving ? 'Saving...' : guided ? (testing ? 'Connecting…' : 'Connect') : 'Save'}
           </button>
-          <button type="button" onClick={handleTest}
-            disabled={testing}
+          {!guided && <button type="button" onClick={handleTest}
+            disabled={testing || saving || Boolean(credentials)}
             data-testid="db-test-connection"
             className="px-4 py-1.5 rounded text-sm font-medium"
             style={{
@@ -211,7 +289,7 @@ export function DatabaseForm({ db, initial, onClose, onSaved, onError }) {
               border: '1px solid var(--border)',
             }}>
             {testing ? 'Testing...' : 'Test Connection'}
-          </button>
+          </button>}
           <button type="button" onClick={onClose}
             data-testid="db-cancel-button"
             className="px-4 py-1.5 rounded text-sm"
@@ -219,6 +297,7 @@ export function DatabaseForm({ db, initial, onClose, onSaved, onError }) {
             Cancel
           </button>
         </div>
+        </fieldset>
       </form>
     </div>
   )
@@ -236,7 +315,7 @@ function ActionIdentityFields({ form, set, isEdit, configured, style }) {
         backend cancel/terminate; the role above then only observes. Clear
         the role to remove it.
       </p>
-      <div className="grid grid-cols-3 gap-3">
+      <div className="grid sm:grid-cols-3 gap-3">
         <Field label="Action role" value={form.action_username}
           onChange={set('action_username')} style={style}
           data-testid="db-action-username" />
@@ -254,11 +333,12 @@ function Field({
   label, type = 'text', value, onChange, style,
   required, placeholder, 'data-testid': testId,
 }) {
+  const id = useId()
   return (
     <div>
-      <label className="block text-xs mb-1"
+      <label htmlFor={id} className="block text-xs mb-1"
         style={{ color: 'var(--text-secondary)' }}>{label}</label>
-      <input type={type} value={value} onChange={onChange}
+      <input id={id} type={type} value={value} onChange={onChange}
         required={required} placeholder={placeholder}
         data-testid={testId}
         className="w-full px-3 py-1.5 rounded text-sm"
@@ -271,11 +351,12 @@ function SelectField({
 	label, value, onChange, options, style, disabled,
 	'data-testid': testId,
 }) {
+  const id = useId()
   return (
     <div>
-      <label className="block text-xs mb-1"
+      <label htmlFor={id} className="block text-xs mb-1"
         style={{ color: 'var(--text-secondary)' }}>{label}</label>
-	  <select value={value} onChange={onChange} disabled={disabled}
+	  <select id={id} value={value} onChange={onChange} disabled={disabled}
         data-testid={testId}
         className="w-full px-3 py-1.5 rounded text-sm"
         style={style}>
@@ -290,7 +371,7 @@ function SelectField({
 function TestResultBanner({ result }) {
   const isOk = result.status === 'ok'
   return (
-    <div className="text-xs p-2 rounded"
+    <div role={isOk ? 'status' : 'alert'} className="text-xs p-2 rounded"
       style={{
         background: isOk
           ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.1)',

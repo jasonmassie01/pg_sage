@@ -38,7 +38,7 @@ type ChecklistInput struct {
 	FirstLookCounts firstlook.ItemCounts
 	// FirstLookChecks, FirstLookDegraded and FirstLookTruncated count the
 	// catalog checks: all of them, those that could not run, and those that
-	// found more than the report shows.
+	// reached a read or display limit.
 	FirstLookChecks    int
 	FirstLookDegraded  int
 	FirstLookTruncated int
@@ -109,6 +109,12 @@ func firstLookStep(in ChecklistInput) Step {
 	if !in.FirstLookReady {
 		return s
 	}
+	if in.FirstLookDegraded < 0 || in.FirstLookTruncated < 0 ||
+		in.FirstLookTruncated > in.FirstLookChecks {
+		s.Done = false
+		s.Detail = "The catalog check counts are inconsistent. Re-check the database in First look."
+		return s
+	}
 	s.Detail = firstLookDetail(in)
 	// A first look none of whose catalog checks ran has looked at nothing;
 	// more degraded than counted (an inconsistent report) fails closed too.
@@ -133,6 +139,10 @@ func firstLookDetail(in ChecklistInput) string {
 	case n.Findings > 0:
 		d = strings.Join(append([]string{findingsText(n)}, notes...), ", ") +
 			" from the catalog."
+	case in.FirstLookTruncated > 0:
+		cut := in.FirstLookTruncated
+		d = fmt.Sprintf("%d catalog %s returned partial results. Review the limits in First look.",
+			cut, plural(cut, "check", "checks")) + alsoLists(notes)
 	case in.FirstLookDegraded > 0:
 		d = fmt.Sprintf("No problems found in the %d %s that ran.", ran,
 			plural(ran, "check", "checks")) + alsoLists(notes)
@@ -144,9 +154,9 @@ func firstLookDetail(in ChecklistInput) string {
 		d = fmt.Sprintf("First look partial: %d of %d checks could not run. %s",
 			in.FirstLookDegraded, in.FirstLookChecks, d)
 	}
-	if n := in.FirstLookTruncated; n > 0 {
-		d += fmt.Sprintf(" %d %s only %s first findings.", n,
-			plural(n, "check shows", "checks show"), plural(n, "its", "their"))
+	if cut := in.FirstLookTruncated; cut > 0 && n.Findings > 0 {
+		d += fmt.Sprintf(" %d %s only %s first findings. Review the limits in First look.", cut,
+			plural(cut, "check shows", "checks show"), plural(cut, "its", "their"))
 	}
 	return d
 }

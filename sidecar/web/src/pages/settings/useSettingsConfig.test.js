@@ -155,7 +155,7 @@ describe('useSettingsConfig', () => {
     expect(result.current.edits).toEqual({})
   })
 
-  it('clears the edits and the notice when the tab changes', () => {
+  it('keeps a draft across tabs and clears it when changing database scope', () => {
     const { result, rerender } = render()
     act(() => {
       result.current.setVal('retention.snapshots_days', '21')
@@ -163,6 +163,12 @@ describe('useSettingsConfig', () => {
     })
     expect(result.current.hasEdits).toBe(true)
     rerender({ database: 'all', tab: 'Collector' })
+    expect(result.current.edits).toEqual({ 'retention.snapshots_days': '21' })
+    act(() => result.current.setVal('collector.interval_seconds', '45'))
+    expect(result.current.edits).toEqual({
+      'retention.snapshots_days': '21', 'collector.interval_seconds': '45',
+    })
+    rerender({ database: 'shop', databaseId: 6, tab: 'Collector' })
     expect(result.current.edits).toEqual({})
     expect(result.current.feedback).toBeNull()
   })

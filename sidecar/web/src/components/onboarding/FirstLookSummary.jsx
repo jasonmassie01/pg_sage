@@ -1,4 +1,5 @@
 import { SUMMARY_LIST } from '../../lib/fleetScope'
+import { postureChecks } from './postureChecks'
 
 // FirstLookSummary is the first look of a whole fleet (ux-10b): how many
 // databases are at each grade and the worst SUMMARY_LIST of those that
@@ -11,6 +12,7 @@ const GRADES = [
   { id: 'warning', label: 'Warning', attention: true },
   { id: 'unreadable', label: 'Could not read', attention: true },
   { id: 'incomplete', label: 'Checks could not run', attention: true },
+  { id: 'partial', label: 'Partial checks', attention: true },
   { id: 'running', label: 'Running', attention: true },
   { id: 'info', label: 'Info only', attention: false },
   { id: 'clean', label: 'Clean', attention: false },
@@ -32,6 +34,9 @@ function gradeOf(entry) {
   if (critical > 0) grade = 'critical'
   else if (warning > 0) grade = 'warning'
   else if ((report.checks || []).some(c => c?.status === 'degraded')) grade = 'incomplete'
+  else if (report.checks?.some(c => c?.truncated) || postureChecks(report).gaps.length > 0) {
+    grade = 'partial'
+  }
   else if (items.length > 0) grade = 'info'
   return { grade, critical, warning }
 }

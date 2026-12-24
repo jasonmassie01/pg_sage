@@ -95,7 +95,13 @@ func (l *verifiedIndexLifecycle) WatchApplied(
 	request := watchRequest(action, actionID, l.now())
 	verdict, err := l.verifier.Watch(ctx, request)
 	if errors.Is(err, verify.ErrStateNotPersisted) {
-		// No durable watch exists, so nothing would ever verify the index.
+		if action.Criterion.Purpose == verify.PurposeForeignKey {
+			// ADV-03: a failure to record a watch says nothing about FK support.
+			held := verify.Verdict{Retain: true, Status: "unverifiable",
+				Reason: "state_persist_failed", Outcome: verify.OutcomeUnverifiable}
+			return errors.Join(err, l.actions.Retain(ctx, actionID, held))
+		}
+		// Ordinary changes still require a durable watch.
 		return l.revertUnverifiable(ctx, action, actionID, err)
 	}
 	if err != nil {

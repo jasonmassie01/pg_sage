@@ -51,17 +51,19 @@ func scanLabel(row pgx.Row, extra ...any) (LabelRecord, error) {
 func readRow(ctx context.Context, q querier, id string, forUpdate bool) (*LabelRecord,
 	error) {
 	sql := `/* pg_sage agent_env_label v1 */ SELECT ` + labelColumns +
-		` FROM sage.guard_environment_labels WHERE database_id = $1`
+		`, now() FROM sage.guard_environment_labels WHERE database_id = $1`
 	if forUpdate {
 		sql += ` FOR UPDATE`
 	}
-	r, err := scanLabel(q.QueryRow(ctx, sql, id))
+	var readAt time.Time
+	r, err := scanLabel(q.QueryRow(ctx, sql, id), &readAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read environment label of %s: %w", id, err)
 	}
+	r.readAt = readAt
 	return &r, nil
 }
 

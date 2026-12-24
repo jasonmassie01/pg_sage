@@ -351,6 +351,11 @@ export async function mockAllAPIs(page: Page) {
     route.fulfill({ status: 200, json: {} }),
   )
 
+  // An empty list still carries the server's envelope. A malformed reply is an error.
+  await page.route('**/api/v1/notifications/mutes', route =>
+    route.fulfill({ json: { mutes: [] } }),
+  )
+
   // Auth
   await page.route('**/api/v1/auth/me', route =>
     route.fulfill({ json: mockAuthMe }),

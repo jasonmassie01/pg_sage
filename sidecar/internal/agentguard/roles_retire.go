@@ -47,6 +47,8 @@ func (m *RoleManager) Retire(ctx context.Context, req RoleRequest) (RoleResult, 
 }
 
 type retireRun struct {
+	attempt    executor.AgentAttempt
+	decision   int64
 	m          *RoleManager
 	req        RoleRequest
 	result     RoleResult
@@ -54,7 +56,9 @@ type retireRun struct {
 }
 
 func (r *retireRun) execute(ctx context.Context,
-	decision executor.ActionPolicyDecision) (int64, error) {
+	decision executor.ActionPolicyDecision) (id int64, result error) {
+	defer r.attempt.Finish(ctx, &id, &result)
+	r.decision = decision.DecisionID
 	roles := []string{r.result.BrokerRole, r.result.LoginRole}
 	if err := r.refuseResidue(ctx, roles); err != nil {
 		return 0, err
@@ -107,6 +111,14 @@ func (r *retireRun) refuseResidue(ctx context.Context, roles []string) error {
 	return fmt.Errorf("%w: %w", ErrPostCheck, denied)
 }
 
+func (r *retireRun) guardRetirement(ctx context.Context, tx pgx.Tx) error {
+	if r.attempt.Started() {
+		return r.attempt.CheckRoles(ctx, tx)
+	}
+	op := roleOperation(r.req, executor.ActionTypeGuardRoleRetire)
+	return r.attempt.Start(ctx, r.req.Cluster.Admin, tx, r.decision, op)
+}
+
 // adminTx runs step on the admin connection in one locked transaction,
 // only for the roles that still exist.
 func (r *retireRun) adminTx(ctx context.Context, roles []string,
@@ -117,6 +129,9 @@ func (r *retireRun) adminTx(ctx context.Context, roles []string,
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	if err := lockRoleTx(ctx, tx, r.m.cfg, r.req.PrincipalID); err != nil {
+		return err
+	}
+	if err := r.guardRetirement(ctx, tx); err != nil {
 		return err
 	}
 	have, err := existingRoles(ctx, tx, roles...)
@@ -132,7 +147,7 @@ func (r *retireRun) adminTx(ctx context.Context, roles []string,
 	if err := step(ctx, tx, present); err != nil {
 		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := r.attempt.Commit(ctx, tx, 0); err != nil {
 		return fmt.Errorf("agentguard: committing retire: %w", err)
 	}
 	return nil
@@ -169,6 +184,9 @@ func (r *retireRun) dropOwned(ctx context.Context, d ClusterDatabase, roles []st
 	if err := lockRoleTx(ctx, tx, r.m.cfg, r.req.PrincipalID); err != nil {
 		return err
 	}
+	if err := r.guardRetirement(ctx, tx); err != nil {
+		return err
+	}
 	have, err := existingRoles(ctx, tx, roles...)
 	if err != nil {
 		return err
@@ -183,7 +201,7 @@ func (r *retireRun) dropOwned(ctx context.Context, d ClusterDatabase, roles []st
 		}
 		r.statements = append(r.statements, "-- in "+d.Name+": "+stmt)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := r.attempt.Commit(ctx, tx, 0); err != nil {
 		return fmt.Errorf("agentguard: committing retire in %s: %w", d.Name, err)
 	}
 	return nil

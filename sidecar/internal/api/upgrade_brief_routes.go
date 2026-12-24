@@ -47,10 +47,12 @@ type upgradeBriefDeps struct {
 // why it could not be stored (the brief is still returned).
 type upgradeBriefView struct {
 	upgradecheck.Brief
-	BriefID    int64     `json:"brief_id"`
-	Stored     bool      `json:"stored"`
-	StoredAt   time.Time `json:"stored_at"`
-	StoreError string    `json:"store_error,omitempty"`
+	RequestedDatabase string    `json:"requested_database"`
+	NewestMajor       int       `json:"newest_major"`
+	BriefID           int64     `json:"brief_id"`
+	Stored            bool      `json:"stored"`
+	StoredAt          time.Time `json:"stored_at"`
+	StoreError        string    `json:"store_error,omitempty"`
 }
 
 func registerUpgradeBriefRoutes(mux *http.ServeMux, mgr *fleet.DatabaseManager,
@@ -122,6 +124,11 @@ func slotConsumers(ctx context.Context, pool *pgxpool.Pool) (map[string]string, 
 // parseUpgradeBrief reads the path and query; target_major is optional.
 func parseUpgradeBrief(r *http.Request) (upgradeReadinessQuery, error) {
 	q := r.URL.Query()
+	for _, key := range []string{"target_major", "target_database", "method"} {
+		if len(q[key]) > 1 {
+			return upgradeReadinessQuery{}, fmt.Errorf("specify %s only once", key)
+		}
+	}
 	out := upgradeReadinessQuery{database: r.PathValue("db"),
 		targetDatabase: q.Get("target_database")}
 	if out.database == "" || out.database == "all" ||
@@ -147,21 +154,26 @@ func parseUpgradeBrief(r *http.Request) (upgradeReadinessQuery, error) {
 
 func upgradeBriefHandler(d upgradeBriefDeps) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
 		req, err := parseUpgradeBrief(r)
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if visible, scoped := visibleDatabasesFrom(r.Context()); scoped &&
+			!allowNamedRead(w, req.targetDatabase, visible) {
 			return
 		}
 		pool, err := d.pool(req.database)
 		if err != nil {
-			jsonError(w, err.Error(), lintDatabaseStatus(err))
+			deny(w, err.Error(), lintDatabaseStatus(err))
 			return
 		}
 		req.target.Provider = d.provider(req.database)
 		var member *pgxpool.Pool
 		if req.targetDatabase != "" {
 			if member, err = d.member(req.targetDatabase); err != nil {
-				jsonError(w, err.Error(), targetDatabaseStatus(err))
+				deny(w, err.Error(), targetDatabaseStatus(err))
 				return
 			}
 		}
@@ -169,7 +181,7 @@ func upgradeBriefHandler(d upgradeBriefDeps) http.Handler {
 		case d.slots <- struct{}{}:
 			defer func() { <-d.slots }()
 		case <-r.Context().Done():
-			jsonError(w, "upgrade brief: request ended while waiting for a slot",
+			deny(w, "upgrade brief: request ended while waiting for a slot",
 				http.StatusServiceUnavailable)
 			return
 		}
@@ -183,7 +195,10 @@ func upgradeBriefHandler(d upgradeBriefDeps) http.Handler {
 			writeUpgradeReadiness(w, upgradecheck.Report{}, err)
 			return
 		}
-		writeJSONStatus(w, http.StatusOK, storeUpgradeBrief(ctx, d.store, pool, brief))
+		view := storeUpgradeBrief(ctx, d.store, pool, brief)
+		view.RequestedDatabase = req.database
+		view.NewestMajor = upgradecheck.DefaultTargetMajor(opts.NewestOfferedMajor)
+		writeJSONStatus(w, http.StatusOK, view)
 	})
 }
 

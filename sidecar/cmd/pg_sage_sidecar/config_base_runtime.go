@@ -1,8 +1,6 @@
 package main
 
 import (
-	"os"
-
 	"github.com/pg-sage/sidecar/internal/config"
 )
 
@@ -12,7 +10,7 @@ import (
 // since applied (e.g. a trust downgrade) is not reverted to the startup
 // clone (G5-B03).
 func loadFileConfigBase() (*config.Config, error) {
-	base, err := config.Load(os.Args[1:])
+	base, err := config.Load(startupArgs())
 	if err != nil {
 		return nil, err
 	}

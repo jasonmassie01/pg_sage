@@ -15,10 +15,14 @@ var statementTextCases = []struct {
 	{ptr("/* pg_sage */ SELECT 1"), true},
 	{ptr("SELECT /* pg_sage */ count(*) FROM pg_stat_activity"), true},
 	{ptr("/* pg_sage text */ SELECT queryid FROM t"), true},
-	{ptr("PG_SAGE"), true},
-	{ptr("select Pg_Sage_version()"), true},
-	{ptr("SELECT 'pg-sage' AS name"), true},    // ILIKE: _ is any one character
-	{ptr("SELECT 'pg\nsage' AS name"), true},   // ... including a newline
+	{ptr("PG_SAGE"), false},
+	{ptr("select Pg_Sage_version()"), false},
+	{ptr("SELECT 'pg-sage' AS name"), false},
+	{ptr("SELECT 'pg\nsage' AS name"), false},
+	{ptr("SELECT /* ticket 12: slow in pg_sage dashboard */ 1"), false},
+	{ptr("SELECT /* pg_sage_client */ 1"), false},
+	{ptr("SELECT /*pg_sage*/ 1"), true},
+	{ptr("SELECT /*\nPG_SAGE collector */ 1"), true},
 	{ptr("SELECT * FROM sage.findings"), true}, // the sage schema
 	{ptr(`SELECT * FROM "sage".findings`), true},
 	{ptr("SELECT * FROM SAGE . findings"), true},
@@ -43,6 +47,9 @@ func TestIsStatementText_Cases(t *testing.T) {
 		text := ""
 		if tc.text != nil {
 			text = *tc.text
+		}
+		if got := IsQueryText(text); got != tc.self {
+			t.Errorf("IsQueryText(%q) = %v, want %v", text, got, tc.self)
 		}
 		if got := IsStatementText(text); got != tc.self {
 			t.Errorf("IsStatementText(%q) = %v, want %v", text, got, tc.self)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"strings"
 	"time"
 
@@ -24,6 +23,9 @@ const StandingGateUnavailable = "standing policy gate is unavailable"
 type CustodianProposal struct {
 	Feature string
 	SQL     string
+	// Verified builds must retain the inverse and the workload to verify.
+	reviewInverse string
+	reviewQueries []int64
 	// ResponseKind is the custodian's response kind; it types plan-only
 	// proposals (contractForCustodianResponse).
 	ResponseKind  string
@@ -52,10 +54,17 @@ func (e *Executor) SubmitVerifiedIndexProposal(
 			return e.admitVerifiedIndex(ctx, finding, decisionID)
 		},
 		Execute: func(ctx context.Context, decision ActionPolicyDecision) (int64, error) {
-			return e.runAuthorizedFinding(ctx, finding, 0, decision, nil), nil
+			return e.runAuthorizedFinding(ctx, finding, 0, decision, nil)
 		},
 	})
 	e.shadowWithheldCustodian(ctx, proposal, err)
+	if e.permissions != nil && err != nil && rollbackSQL != "" && len(queryIDs) > 0 {
+		proposal.reviewInverse = rollbackSQL
+		proposal.reviewQueries = append([]int64(nil), queryIDs...)
+		if e.handOffForApproval(ctx, proposal, err) {
+			return nil
+		}
+	}
 	return custodianWithheld(err, "after admission")
 }
 
@@ -194,6 +203,8 @@ type custodianRun struct {
 	finding  analyzer.Finding
 	baseline custodianBaseline
 	managed  bool
+	// inEffect: the provider reports the managed change in effect.
+	inEffect bool
 	// decision is the gate's verdict the change ran under; executed
 	// reports that the change itself succeeded.
 	decision ActionPolicyDecision
@@ -212,36 +223,52 @@ func (r *custodianRun) execute(
 		return 0, fmt.Errorf("capture custodian verification baseline: %w", err)
 	}
 	r.baseline = baseline
-	managedResult, managed, execErr := e.applyManagedCustodianConfig(ctx, r.proposal)
-	r.managed = managed
-	session := map[string]any{}
-	if !managed {
-		execErr = e.executeCustodianSQL(ctx, r.proposal.SQL, decision, session)
+	ctx, before, err := r.beginCustodianEffect(ctx, decision)
+	if err != nil {
+		return 0, err
 	}
-	before := e.snapshotBeforeState(ctx, nil)
-	maps.Copy(before, session)
-	actionID := e.logActionWithDecision(ctx, r.finding, 0, before, decisionID, execErr)
+	managedResult, managed, execErr := e.applyManagedCustodianConfig(ctx, r.proposal)
+	r.managed, r.inEffect = managed, managedResult.InEffect
+	if !managed {
+		execErr = e.executeCustodianSQL(ctx, r.proposal.SQL, decision, before)
+	} else if settled, known := managedOutcome(execErr); known {
+		execErr = settled
+	} else {
+		return 0, fmt.Errorf("%w: reconcile provider attempt %v: %w", ErrIndeterminate,
+			before[attemptKey], execErr)
+	}
+	clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	actionID, err := e.recordClaimedAction(clean, r.finding, 0, before, decisionID, execErr, nil)
+	if err != nil {
+		return 0, err
+	}
 	if execErr != nil {
 		return actionID, fmt.Errorf("execute custodian proposal: %w", execErr)
 	}
-	r.executed = true
-	if managed {
-		_ = recordActionOutcome(ctx, e.pool, e.logFn, actionID,
-			outcomeStatus(managedResult.InEffect), managedResult.Note)
-	} else if isAlterSystem(r.proposal.SQL) {
-		outcome := applyConfigChange(
-			ctx, e.actionDB(), r.proposal.SQL, e.cfg.CloudEnvironment, e.logFn,
-		)
-		_ = recordActionOutcome(ctx, e.pool, e.logFn, actionID,
-			outcomeStatus(outcome.InEffect), outcome.Note)
+	if p, ok := before["analyze_execution"].(analyzeExecution); ok && !p.Verified {
+		e.verifyImmediate(clean, actionID)
+		return actionID, fmt.Errorf("ANALYZE completion unverified, review action %d", actionID)
 	}
+	if err := indexDropFrom(ctx).lostCopy(actionID, r.finding.RollbackSQL); err != nil {
+		return actionID, err
+	}
+	r.executed = true
+	r.recordCustodianOutcome(ctx, actionID, managedResult)
 	return actionID, nil
 }
 
 // verify post-checks the recorded change and finalizes its verification.
 func (r *custodianRun) verify(ctx context.Context, actionID int64) error {
 	e := r.executor
+	if isAnalyzeStatement(r.proposal.SQL) {
+		e.verifyImmediate(ctx, actionID)
+		return nil
+	}
 	criterion, verifyErr := "custodian_wal", error(nil)
+	if r.managed && !r.inEffect {
+		return r.awaitProviderEffect(ctx, actionID, criterion)
+	}
 	if !r.managed {
 		criterion, verifyErr = e.verifyCustodianAction(ctx, r.proposal, r.baseline)
 	}
@@ -259,6 +286,23 @@ func (r *custodianRun) verify(ctx context.Context, actionID int64) error {
 		r.creditFreezeIncident(ctx, actionID)
 		r.creditWALIncident(ctx, actionID)
 	}
+	return nil
+}
+
+// awaitProviderEffect closes the verification of a provider change that is
+// applied but not in effect yet (it waits for a restart): its outcome
+// stays applied_pending_restart, never success, and it earns no credit.
+func (r *custodianRun) awaitProviderEffect(ctx context.Context, actionID int64,
+	criterion string) error {
+	e := r.executor
+	verificationID, err := finalizeActionVerification(ctx, e.pool, actionID, "unverifiable",
+		"the provider change is applied but not in effect yet")
+	if err != nil {
+		e.logFn("executor", "custodian action %d: record pending provider effect: %v",
+			actionID, err)
+		return nil
+	}
+	setCustodianVerificationCriterion(ctx, e.pool, verificationID, criterion)
 	return nil
 }
 
@@ -376,11 +420,21 @@ func (e *Executor) executeCustodianSQL(
 	if err := e.checkGUCValueSafety(ctx, sql); err != nil {
 		return err
 	}
+	if isAnalyzeStatement(sql) {
+		return e.executeAnalyze(ctx, sql, state, decision)
+	}
 	timeout := e.ddlTimeoutFor(sql)
 	lockOpt := e.lockOption(sql, decision)
+	drop := indexDropFrom(ctx)
 	var err error
+	if drop == nil {
+		drop, err = e.planIndexDrop(ctx, sql, "", nil)
+		if err != nil {
+			return err
+		}
+	}
 	if statementRunsTopLevel(sql) {
-		err = e.execConcurrentDDL(ctx, sql, state, lockOpt)
+		err = e.execConcurrentDDL(drop.begin(ctx, state), sql, state, lockOpt)
 	} else {
 		err = ExecInTransaction(ctx, e.actionDB(), sql, timeout, lockOpt)
 	}
@@ -413,5 +467,21 @@ func custodianFinding(proposal CustodianProposal) analyzer.Finding {
 		Category: proposal.Feature, ObjectType: "custodian",
 		ObjectIdentifier: target, Title: proposal.Feature + " custodian action",
 		RecommendedSQL: proposal.SQL, ActionRisk: "safe",
+	}
+}
+
+func (r *custodianRun) recordCustodianOutcome(
+	ctx context.Context, actionID int64, managedResult ManagedConfigResult,
+) {
+	e, managed := r.executor, r.managed
+	if managed {
+		_ = recordActionOutcome(ctx, e.pool, e.logFn, actionID,
+			outcomeStatus(managedResult.InEffect), managedResult.Note)
+	} else if isAlterSystem(r.proposal.SQL) {
+		outcome := applyConfigChange(
+			ctx, e.actionDB(), r.proposal.SQL, e.cfg.CloudEnvironment, e.logFn,
+		)
+		_ = recordActionOutcome(ctx, e.pool, e.logFn, actionID,
+			outcomeStatus(outcome.InEffect), outcome.Note)
 	}
 }

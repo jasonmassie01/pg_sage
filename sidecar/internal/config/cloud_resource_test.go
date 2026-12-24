@@ -16,8 +16,8 @@ func TestCloudIdentityAcceptsEveryProviderOverride(t *testing.T) {
 			t.Errorf("provider %q rejected: %v", provider, err)
 		}
 	}
-	if len(ProviderOverrides) != 10 {
-		t.Fatalf("ProviderOverrides = %v, want the ten detectable names", ProviderOverrides)
+	if len(ProviderOverrides) != 11 {
+		t.Fatalf("ProviderOverrides = %v, want eleven detectable names", ProviderOverrides)
 	}
 }
 
@@ -192,5 +192,18 @@ func TestIdentityFieldsAreRestartAndRebuildBound(t *testing.T) {
 		DatabaseConfig{Name: "a", Provider: "rds"})
 	if !change.Rebuild || len(change.Fields) != 1 || change.Fields[0] != "provider" {
 		t.Fatalf("provider change = %+v, want a rebuild of provider", change)
+	}
+}
+
+func TestHorizonDBOverrideDoesNotSelectFlexibleResources(t *testing.T) {
+	if err := validateCloudIdentity("postgres", "horizondb", CloudResourceConfig{}); err != nil {
+		t.Fatalf("HorizonDB override refused: %v", err)
+	}
+	resource := CloudResourceConfig{Azure: CloudResourceAzure{
+		Subscription: subscriptionID, ResourceGroup: "test", Server: "flexible",
+	}}
+	err := validateCloudIdentity("postgres", "horizondb", resource)
+	if err == nil || !strings.Contains(err.Error(), "does not describe provider") {
+		t.Fatalf("expected provider mismatch, got %v", err)
 	}
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/pg-sage/sidecar/internal/sanitize"
 	"github.com/pg-sage/sidecar/internal/signalid"
+	"github.com/pg-sage/sidecar/internal/urgency"
 )
 
 type IncidentChainLink struct {
@@ -81,6 +82,7 @@ func incidentEvidence(i SourceIncident) []Evidence {
 			"recommended_sql":  i.RecommendedSQL,
 		},
 	}}
+	incidentPriority(i, time.Now(), evidence[0].Detail)
 	for _, link := range i.CausalChain {
 		evidence = append(evidence, Evidence{
 			Type:    "causal_chain",
@@ -93,6 +95,33 @@ func incidentEvidence(i SourceIncident) []Evidence {
 		})
 	}
 	return evidence
+}
+
+// A combined incident can have a more immediate cause. In that case
+// retain RCA's priority instead of substituting the age of a crash.
+func incidentPriority(i SourceIncident, at time.Time, detail map[string]any) {
+	if len(i.SignalIDs) != 1 || i.ResolvedAt != nil {
+		return
+	}
+	last := incidentObservedAt(i)
+	if last.IsZero() || last.After(at) {
+		return
+	}
+	var fact urgency.Fact
+	switch i.SignalIDs[0] {
+	case "goal_missed":
+		fact = urgency.GoalMissed{}
+	case signalid.LogPanicServerCrash:
+		fact = urgency.Crashed{Last: last}
+	default:
+		return
+	}
+	level, _, _, _ := urgency.Of(urgency.Signal{At: at, Fact: fact})
+	if level == urgency.None {
+		detail["urgency"] = "note"
+	} else {
+		detail["urgency"] = string(level)
+	}
 }
 
 // actionCandidatesForIncident selects the playbook from the incident's
@@ -163,9 +192,12 @@ func diagnosticIncidentCandidate(
 }
 
 func autovacuumIncidentCandidates(i SourceIncident) []ActionCandidate {
-	object := incidentPrimaryObject(i, "")
+	var object string
+	if len(i.AffectedObjects) == 1 {
+		object = i.AffectedObjects[0]
+	}
 	candidates := []ActionCandidate{vacuumPressureDiagnostic(i)}
-	if object != "" {
+	if vacuumTarget(object) {
 		expires := incidentExpiry(i, 24*time.Hour)
 		candidates = append(candidates, ActionCandidate{
 			ActionType:       "vacuum_table",
@@ -220,15 +252,6 @@ func idleTxnOrLockIncident(i SourceIncident) bool {
 		return true
 	}
 	return false
-}
-
-func incidentPrimaryObject(i SourceIncident, fallback string) string {
-	for _, object := range i.AffectedObjects {
-		if strings.TrimSpace(object) != "" {
-			return strings.TrimSpace(object)
-		}
-	}
-	return fallback
 }
 
 func sanitizeScriptPart(value string) string {

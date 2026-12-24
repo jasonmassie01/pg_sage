@@ -123,7 +123,12 @@ func TestPostgresRecorderPersistsMigrationContinuation(t *testing.T) {
 
 func migrationRuntimePool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool, err := pgxpool.New(context.Background(), testdb.SkipUnlessLive(t))
+	return migrationRuntimePoolAt(t, testdb.SkipUnlessLive(t))
+}
+
+func migrationRuntimePoolAt(t *testing.T, dsn string) *pgxpool.Pool {
+	t.Helper()
+	pool, err := pgxpool.New(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("connect test database: %v", err)
 	}

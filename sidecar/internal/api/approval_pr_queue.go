@@ -54,12 +54,17 @@ func (q *ApprovalPRQueue) Pending(ctx context.Context) ([]gitops.ApprovalItem, e
 		if inst == nil {
 			continue
 		}
+		reg := bindCardRegistration(inst)
 		list, err := store.NewActionStore(inst.Pool).ListPending(ctx, nil)
 		if err != nil {
 			return nil, fmt.Errorf("listing pending changes on %s: %w", name, err)
 		}
 		for _, a := range list {
-			item, err := q.item(ctx, inst, a)
+			item, err := q.item(ctx, reg, a)
+			if errors.Is(err, gitops.ErrItemChanged) {
+				// The next poll can review this item again. Keep the others.
+				continue
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -70,8 +75,9 @@ func (q *ApprovalPRQueue) Pending(ctx context.Context) ([]gitops.ApprovalItem, e
 }
 
 // item is a queue row as its approval card and capped tier.
-func (q *ApprovalPRQueue) item(ctx context.Context, inst *fleet.DatabaseInstance,
+func (q *ApprovalPRQueue) item(ctx context.Context, reg cardRegistration,
 	a store.QueuedAction) (gitops.ApprovalItem, error) {
+	inst := reg.inst
 	l := approvalcard.Loader{Pool: inst.Pool, Database: inst.Name}
 	if inst.Executor != nil {
 		l.TrustLevel = inst.Executor.TrustLevel()
@@ -85,7 +91,10 @@ func (q *ApprovalPRQueue) item(ctx context.Context, inst *fleet.DatabaseInstance
 		return gitops.ApprovalItem{}, fmt.Errorf("approval card %s/%d: %w", inst.Name, a.ID,
 			err)
 	}
-	return gitops.ApprovalItem{Card: c, Tier: cappedTier(a, c)}, nil
+	if !reg.current(q.Mgr) || c.Reference != a.ProposalRef() || c.Status != a.Status {
+		return gitops.ApprovalItem{}, gitops.ErrItemChanged
+	}
+	return gitops.ApprovalItem{Card: c, Tier: cappedTier(a, c), RegistrationKey: reg.key}, nil
 }
 
 // cappedTier is the higher of the executor contracts' tier and the
@@ -116,6 +125,7 @@ func (q *ApprovalPRQueue) Item(ctx context.Context, database string, queueID int
 		// must not close its PRs; the next poll asks again.
 		return gitops.ApprovalItem{}, fmt.Errorf("database %s is not monitored", database)
 	}
+	reg := bindCardRegistration(inst)
 	a, err := store.NewActionStore(inst.Pool).GetByID(ctx, queueID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return gitops.ApprovalItem{}, gitops.ErrItemNotFound
@@ -123,5 +133,5 @@ func (q *ApprovalPRQueue) Item(ctx context.Context, database string, queueID int
 	if err != nil {
 		return gitops.ApprovalItem{}, err
 	}
-	return q.item(ctx, inst, *a)
+	return q.item(ctx, reg, *a)
 }

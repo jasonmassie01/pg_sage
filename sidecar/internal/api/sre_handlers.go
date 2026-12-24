@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -32,12 +31,12 @@ const fleetInvestigationLimit = 100
 // where restore drill rows live (drill-01d).
 func registerSRERoutes(mux *http.ServeMux, mgr *fleet.DatabaseManager, cfg *config.Config,
 	pool *pgxpool.Pool, rt RuntimeDeps) {
-	drills := drillReads{cfg: cfg, results: rt.RestoreDrillResults}
+	drills := drillReads{cfg: cfg, results: rt.RestoreDrillResults, start: rt.RestoreTest}
 	routeAggregate(mux, "GET /api/v1/investigations", gateViewer, mgr,
 		aggregateHandler(fleetInvestigationsHandler))
 	registerFleetRecoverabilityRoute(mux, mgr, drills)
 	perDB := perDatabaseSREMux(mgr, autonomyRegistry(rt.Autonomy), cfg,
-		workloadPackKeys(rt, pool), drills)
+		workloadPackKeys(rt, pool), drills, rt.ConfigController)
 	// check_pressure (guard-01a) takes a read-scope API token from pool's
 	// store outside a Databricks App, as migration lint does.
 	registerPressureRoutes(perDB, mgr, lintTokenStore(mcpTokenStore(pool)),
@@ -53,14 +52,15 @@ func registerSRERoutes(mux *http.ServeMux, mgr *fleet.DatabaseManager, cfg *conf
 	// specific than the catch-all and keep their paths. The bare
 	// "{db}" patterns stop ServeMux redirecting "/databases/x" to the
 	// catch-all's "/databases/x/"; the inner mux answers them 404.
-	for _, method := range []string{"GET", "POST"} {
+	for _, method := range []string{"GET", "POST", "PUT", "DELETE"} {
 		mount(mux, method+" /api/v1/databases/{db}", perDB, perDB)
 		mount(mux, method+" /api/v1/databases/{db}/{rest...}", perDB, perDB)
 	}
 }
 
 func perDatabaseSREMux(mgr *fleet.DatabaseManager, ledgers *earned.Registry,
-	cfg *config.Config, packKeys WorkloadPackKeys, drills drillReads) *http.ServeMux {
+	cfg *config.Config, packKeys WorkloadPackKeys, drills drillReads,
+	controller *config.ConfigController) *http.ServeMux {
 	base := sreInvestigationsPath
 	mux := http.NewServeMux()
 	route(mux, "GET "+base, gateViewer, investigationListHandler(mgr))
@@ -84,10 +84,16 @@ func perDatabaseSREMux(mgr *fleet.DatabaseManager, ledgers *earned.Registry,
 	registerReplayCaseRoute(mux, mgr)
 	registerTranscriptRoute(mux, mgr)
 	registerWorkloadPackRoutes(mux, mgr, cfg, packKeys)
+	route(mux, "POST /api/v1/databases/{db}/copies/retire", gateAdmin, retireCopyHandler(mgr))
 	registerRestoreDrillRoutes(mux, mgr, drills) // drill-01d
-	registerReviewRoutes(mux, mgr)               // review-01a
-	registerReviewGateRoutes(mux, mgr, cfg)      // review-05a
-	registerUpgradeBriefRoutes(mux, mgr, cfg)    // drill-02a
+	route(mux, "GET "+permissionPath, gateViewer, permissionHandler(mgr))
+	route(mux, "PUT "+permissionPath, gateAdmin, permissionHandler(mgr))
+	route(mux, "GET "+answersPath, gateOperator, changeAnswers(mgr))
+	routeDB(mux, "DELETE "+answersPath+"/{id}", gateOperator, pathDB, changeAnswers(mgr))
+	registerCheckupRoutes(mux, mgr, drills)
+	registerReviewRoutes(mux, mgr, controller) // review-01a
+	registerReviewGateRoutes(mux, mgr, cfg)    // review-05a
+	registerUpgradeBriefRoutes(mux, mgr, cfg)  // drill-02a
 	return mux
 }
 
@@ -95,21 +101,15 @@ func perDatabaseSREMux(mgr *fleet.DatabaseManager, ledgers *earned.Registry,
 func sreErrorResponse(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, sre.ErrNotFound):
-		sreErrorCode(w, "investigation not found", "not_found", http.StatusNotFound)
+		denyCode(w, "investigation not found", "not_found", http.StatusNotFound)
 	case errors.Is(err, sre.ErrInvalidRequest):
-		sreErrorCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
+		denyCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
 	case errors.Is(err, sre.ErrMetadataUnavailable):
-		sreErrorCode(w, "investigation store unavailable", "metadata_unavailable",
+		denyCode(w, "investigation store unavailable", "metadata_unavailable",
 			http.StatusServiceUnavailable)
 	default:
 		internalError(w, r, "sre investigations", err)
 	}
-}
-
-func sreErrorCode(w http.ResponseWriter, msg, code string, status int) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg, "code": code})
 }
 
 // investigationService resolves {db} to its investigator.
@@ -117,7 +117,7 @@ func investigationService(
 	w http.ResponseWriter, mgr *fleet.DatabaseManager, name string,
 ) (*sre.Service, bool) {
 	if name == "" || name == "all" || validateDatabaseParam(name) != nil {
-		sreErrorCode(w, "invalid database name", "invalid_request", http.StatusBadRequest)
+		denyCode(w, "invalid database name", "invalid_request", http.StatusBadRequest)
 		return nil, false
 	}
 	var inst *fleet.DatabaseInstance
@@ -125,11 +125,11 @@ func investigationService(
 		inst = mgr.GetInstance(name)
 	}
 	if inst == nil {
-		sreErrorCode(w, "database not found", "not_found", http.StatusNotFound)
+		denyCode(w, "database not found", "not_found", http.StatusNotFound)
 		return nil, false
 	}
 	if inst.Investigations == nil {
-		sreErrorCode(w, "investigations unavailable for this database",
+		denyCode(w, "investigations unavailable for this database",
 			"metadata_unavailable", http.StatusServiceUnavailable)
 		return nil, false
 	}
@@ -254,7 +254,7 @@ func investigationExportHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 			w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 			_, _ = w.Write([]byte(md))
 		default:
-			sreErrorCode(w, "format must be json or markdown", "invalid_request",
+			denyCode(w, "format must be json or markdown", "invalid_request",
 				http.StatusBadRequest)
 		}
 	}

@@ -85,6 +85,8 @@ var storageSettings = []storageSetting{
 	{"incidents", append([]string{"fillfactor=80"}, smallHot...)},
 	{"sre_change_feed_state", append([]string{"fillfactor=50"}, smallHot...)},
 	{"sre_service_slos", append([]string{"fillfactor=50"}, smallHot...)},
+	// Every analyzer cycle replaces the current receipt for each rule.
+	{"review_producer_receipt", append([]string{"fillfactor=50"}, smallHot...)},
 	{"sre_investigations", append([]string{"fillfactor=70"}, smallHot...)},
 	// Dogfood round 2: small tables updated in place (cursors, leases,
 	// reservations, queue and verification states, hint revalidation, trust

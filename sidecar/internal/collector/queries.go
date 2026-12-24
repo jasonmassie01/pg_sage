@@ -167,7 +167,9 @@ SELECT n.nspname, c.relname,
        COALESCE(ao.threshold, current_setting('autovacuum_analyze_threshold')::float8)
          + COALESCE(ao.scale_factor, current_setting('autovacuum_analyze_scale_factor')::float8)
            * GREATEST(c.reltuples, 0)::float8 AS analyze_threshold,
-       c.reloptions, c.oid
+       c.reloptions, c.oid, c.reltuples::float8, c.relpages,
+       has_table_privilege(c.oid,'SELECT'),
+       CASE WHEN c.relkind IN ('r','p') THEN row_security_active(c.oid) ELSE false END
   FROM pg_class c
   JOIN pg_namespace n ON n.oid = c.relnamespace
   LEFT JOIN pg_class t ON t.oid = c.reltoastrelid
@@ -211,7 +213,21 @@ SELECT s.schemaname, s.relname, s.indexrelname,
          tc.xmin::text || ':' || n.xmin::text AS def_version,
        -- the partitioned index this one is attached to (rules-03)
        COALESCE((SELECT inh.inhparent FROM pg_inherits inh
-                  WHERE inh.inhrelid = s.indexrelid), 0::oid) AS parent_index_oid
+                  WHERE inh.inhrelid = s.indexrelid), 0::oid) AS parent_index_oid,
+       ARRAY(SELECT COALESCE(a.attname::text,'')
+               FROM unnest(ix.indkey) WITH ORDINALITY k(num,pos)
+               LEFT JOIN pg_attribute a ON a.attrelid=ix.indrelid AND a.attnum=k.num
+              ORDER BY k.pos),
+       ix.indnkeyatts, ix.indoption::int2[], ix.indclass::oid[], ix.indcollation::oid[],
+       COALESCE(pg_get_expr(ix.indpred,ix.indrelid),''),
+       COALESCE(pg_get_expr(ix.indexprs,ix.indrelid),''),
+       ix.indisreplident, ix.indisclustered, NOT ix.indisready OR NOT ix.indislive,
+       ic.reloptions,
+       NOT ix.indimmediate,
+       CASE WHEN ix.indisunique THEN
+         COALESCE((to_jsonb(ix)->>'indnullsnotdistinct')::boolean,false) ELSE false END,
+       ix.indisexclusion OR ix.indexrelid IN (
+           SELECT conindid FROM pg_constraint WHERE conindid <> 0)
   FROM pg_stat_user_indexes s
   JOIN pg_index ix ON ix.indexrelid = s.indexrelid
   JOIN pg_class ic ON ic.oid = s.indexrelid

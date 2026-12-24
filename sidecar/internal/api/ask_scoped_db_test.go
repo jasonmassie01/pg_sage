@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -84,7 +85,7 @@ func TestAskScoped_HiddenDatabaseIsNotFoundAndStoresNothing(t *testing.T) {
 		t.Fatalf("scoped ask on search: %d %s, want 404", code, hidden)
 	}
 	code, unknown := a.post(scoped, "nosuch")
-	if code != http.StatusNotFound || unknown != hidden {
+	if code != http.StatusNotFound || !sameDatabaseRefusal(unknown, hidden) {
 		t.Fatalf("unknown database: %d %q, want the same 404 as %q", code, unknown, hidden)
 	}
 	if n := a.conversations(t); n != 0 {
@@ -130,4 +131,13 @@ func TestAskScoped_GrantStoreFailureIsUnavailable(t *testing.T) {
 	if n := a.conversations(t); n != 0 {
 		t.Fatalf("%d conversations stored, want 0", n)
 	}
+}
+
+// Preserve byte-for-byte equality for every field except the request reference.
+func sameDatabaseRefusal(a, b string) bool {
+	ref := regexp.MustCompile(`"ref":"[0-9a-f]{6}"`)
+	if len(ref.FindAllString(a, -1)) != 1 || len(ref.FindAllString(b, -1)) != 1 {
+		return false
+	}
+	return ref.ReplaceAllString(a, "REF") == ref.ReplaceAllString(b, "REF")
 }

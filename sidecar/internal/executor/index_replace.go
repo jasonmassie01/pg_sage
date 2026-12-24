@@ -133,7 +133,7 @@ func (p *IndexReplace) parseDrop(drop string) error {
 	if err != nil {
 		return replaceInvalid("%v", err)
 	}
-	parts := identifierParts(target)
+	parts := splitQualifiedIdentifier(target)
 	if len(parts) != 2 {
 		return replaceInvalid("the old index must be schema-qualified")
 	}
@@ -166,7 +166,7 @@ func (p IndexReplace) checkUndo(recreate, dropNew string) error {
 	if err != nil {
 		return replaceInvalid("undo: %v", err)
 	}
-	if parts := identifierParts(target); len(parts) != 2 ||
+	if parts := splitQualifiedIdentifier(target); len(parts) != 2 ||
 		qualifiedName(parts[0], parts[1]) != p.NewIndex {
 		return replaceInvalid("the undo drops %s, not the new index %s", target, p.NewIndex)
 	}
@@ -219,37 +219,9 @@ func identifierSQL(name string) string {
 }
 
 func schemaOf(qualified string) string {
-	parts := identifierParts(qualified)
+	parts := splitQualifiedIdentifier(qualified)
 	if len(parts) != 2 {
 		return ""
 	}
 	return parts[0]
-}
-
-// identifierParts splits a possibly qualified name as PostgreSQL resolves
-// it: quoted parts keep their case, bare parts fold to lower case.
-func identifierParts(s string) []string {
-	var parts []string
-	inQuote, start := false, 0
-	add := func(part string) {
-		part = strings.TrimSpace(part)
-		if strings.HasPrefix(part, `"`) {
-			parts = append(parts, unquoteIdentifier(part))
-			return
-		}
-		parts = append(parts, strings.ToLower(part))
-	}
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '"':
-			inQuote = !inQuote
-		case '.':
-			if !inQuote {
-				add(s[start:i])
-				start = i + 1
-			}
-		}
-	}
-	add(s[start:])
-	return parts
 }

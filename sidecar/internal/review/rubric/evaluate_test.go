@@ -92,11 +92,12 @@ func TestEvaluate_FindingsNeedTheirProducerToHaveRun(t *testing.T) {
 	if got.Status != StatusUnknown || !strings.Contains(got.Reason, "analyzer") {
 		t.Fatalf("no producer run = %+v, want unknown naming the analyzer", got)
 	}
-	ran := FindingsInput{Ran: map[string]bool{"analyzer": true}}
-	if got = one(t, c, Inputs{Findings: ran}); got.Status != StatusPass {
+	ran := FindingsInput{Receipts: map[string]string{c.Ref: "success"}}
+	if got = one(t, c, Inputs{Findings: ran}); got.Status != StatusPass ||
+		strings.Join(got.Evidence, ",") != "producer:analyzer/temp_spill" {
 		t.Fatalf("analyzer ran, nothing open = %+v, want pass", got)
 	}
-	info := FindingsInput{Ran: ran.Ran, Open: open[1:]}
+	info := FindingsInput{Receipts: ran.Receipts, Open: open[1:]}
 	if got = one(t, c, Inputs{Findings: info}); got.Status != StatusWarn {
 		t.Fatalf("info only = %+v, want warn", got)
 	}
@@ -110,7 +111,7 @@ func TestEvaluate_FindingsNeedTheirProducerToHaveRun(t *testing.T) {
 func TestEvaluate_PlatformAloneDecidesNotApplicable(t *testing.T) {
 	c := CheckSpec{ID: "x.arch", Source: SourceFinding, Ref: "wal_archive_failing",
 		Weight: 3, Platforms: []string{"postgres", "cnpg"}}
-	f := FindingsInput{Ran: map[string]bool{"analyzer": true}}
+	f := FindingsInput{Receipts: map[string]string{c.Ref: "success"}}
 	if got := one(t, c, Inputs{Provider: "rds", Findings: f}); got.Status !=
 		StatusNotApplicable || !strings.Contains(got.Reason, "rds") {
 		t.Fatalf("on rds = %+v, want not_applicable naming the platform", got)
@@ -125,13 +126,21 @@ func TestEvaluate_PlatformAloneDecidesNotApplicable(t *testing.T) {
 func TestEvaluate_RightSizingIsUnknownWithoutCostRates(t *testing.T) {
 	c := CheckSpec{ID: "x.rs", Source: SourceFinding, Ref: "instance_rightsize", Weight: 1,
 		Requires: RequiresCostRates}
-	f := FindingsInput{Ran: map[string]bool{"cost": true, "analyzer": true}}
+	f := FindingsInput{Receipts: map[string]string{c.Ref: "success"}}
 	got := one(t, c, Inputs{Findings: f})
 	if got.Status != StatusUnknown || !strings.Contains(got.Reason, "cost.rates") {
 		t.Fatalf("no rates = %+v, want unknown naming cost.rates", got)
 	}
 	if got = one(t, c, Inputs{Findings: f, CostRates: true}); got.Status != StatusPass {
-		t.Fatalf("rates set = %+v, want pass", got)
+		t.Fatalf("rates and category success = %+v, want pass", got)
+	}
+	for _, state := range []map[string]string{nil, {}, {"temp_spill": "success"}} {
+		in := Inputs{Findings: FindingsInput{Receipts: state}, CostRates: true}
+		got = one(t, c, in)
+		if got.Status != StatusUnknown || len(got.Evidence) != 0 ||
+			!strings.Contains(got.Reason, "coverage of instance_rightsize") {
+			t.Fatalf("rates and unrelated or missing receipts = %+v, want unknown", got)
+		}
 	}
 }
 
@@ -188,7 +197,7 @@ func TestEvaluate_SettingsAndUpgrade(t *testing.T) {
 	eol := CheckSpec{ID: "x.eol", Source: SourceSetting, Ref: "server_version_eol", Weight: 3}
 	pr := CheckSpec{ID: "x.pr", Source: SourceSetting, Ref: "pending_restart", Weight: 1}
 	up := CheckSpec{ID: "x.up", Source: SourceUpgrade, Ref: "readiness", Weight: 1}
-	ran := FindingsInput{Ran: map[string]bool{"upgradecheck": true}}
+	ran := FindingsInput{Receipts: map[string]string{"upgrade_readiness": "success"}}
 	at := func(v int, pending ...string) Inputs {
 		return Inputs{Now: evalNow, Findings: ran,
 			Settings: SettingsInput{ServerVersionNum: v, PendingRestart: pending}}

@@ -10,7 +10,9 @@
     {"id": "model", "title": "Model key", "status": "unknown", "detail": "", "fix": ""},
     {"id": "notification", "title": "Test notification", "status": "unknown", "detail": "", "fix": ""},
     {"id": "meta_db", "title": "Meta database", "status": "unknown", "detail": "", "fix": ""},
-    {"id": "clock_skew", "title": "Clock skew", "status": "pass", "detail": "", "fix": ""}
+    {"id": "clock_skew", "title": "Clock skew", "status": "pass", "detail": "", "fix": ""},
+    {"id": "table_read", "title": "Table statistics and plans", "status": "pass", "detail": "", "fix": ""},
+    {"id": "sql_parser", "title": "SQL parser", "status": "pass", "detail": "", "fix": ""}
   ],
-  "counts": {"pass": 7, "warn": 0, "fail": 0, "unknown": 3}
+  "counts": {"pass": 9, "warn": 0, "fail": 0, "unknown": 3}
 }

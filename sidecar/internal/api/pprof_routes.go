@@ -53,7 +53,7 @@ func pprofNamed(w http.ResponseWriter, r *http.Request) {
 		withPprofSeconds(pprof.Trace)(w, r)
 	default:
 		if runtimepprof.Lookup(name) == nil {
-			jsonError(w, "unknown profile", http.StatusNotFound)
+			deny(w, "unknown profile", http.StatusNotFound)
 			return
 		}
 		pprof.Handler(name).ServeHTTP(w, r)
@@ -69,7 +69,7 @@ func withPprofSeconds(h http.HandlerFunc) http.HandlerFunc {
 			q.Set("seconds", strconv.Itoa(defaultPprofSeconds))
 			r.URL.RawQuery = q.Encode()
 		} else if n, err := strconv.Atoi(raw); err != nil || n < 1 || n > maxPprofSeconds {
-			jsonError(w, "seconds must be an integer 1-25", http.StatusBadRequest)
+			deny(w, "seconds must be an integer 1-25", http.StatusBadRequest)
 			return
 		}
 		h(w, r)

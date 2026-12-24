@@ -33,6 +33,7 @@ vi.mock('../hooks/useAPI', () => ({
 }))
 
 const baseRow = {
+  rollback_review: 'b'.repeat(64),
   id: '42', ledger_key: 'log:42', record_kind: 'executed',
   action_type: 'create_index', outcome: 'success', risk_tier: 'moderate',
   database_name: 'orders',
@@ -41,8 +42,10 @@ const baseRow = {
   executed_at: '2026-11-01T09:00:00Z', verification_status: 'verified',
 }
 
+const receipt = { ok: true, status: 'rolled_back', action_id: '42', database: 'orders' }
+
 function okFetch() {
-  return vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ ok: true }) })
+  return vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => receipt })
 }
 
 function openRow(user) {
@@ -100,7 +103,8 @@ describe('Rollback confirm dialog', () => {
     expect(url).toBe('/api/v1/actions/42/rollback?database=orders')
     expect(init.method).toBe('POST')
     expect(init.credentials).toBe('include')
-    expect(init.headers).toEqual({ 'Content-Type': 'application/json' })
+    expect(init.headers).toEqual({ 'Content-Type': 'application/json',
+      'If-Match': '"' + 'b'.repeat(64) + '"', 'X-Sage-Surface': 'history' })
     expect(JSON.parse(init.body)).toEqual({
       reason: 'operator rollback reason', record_kind: 'executed',
     })
@@ -159,7 +163,7 @@ describe('Rollback confirm dialog', () => {
     expect(screen.getByTestId('confirm-dialog-confirm')).toBeDisabled()
     fireEvent.click(screen.getByTestId('confirm-dialog-confirm'))
     expect(globalThis.fetch).toHaveBeenCalledTimes(1)
-    await act(async () => finish({ ok: true, status: 200, json: async () => ({ ok: true }) }))
+    await act(async () => finish({ ok: true, status: 200, json: async () => receipt }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 

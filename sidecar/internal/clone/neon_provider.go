@@ -221,6 +221,10 @@ func (p *NeonBranchProvider) deleteOwned(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("neon_branch: read branch %s before deleting it: %w", id, err)
 	}
+	if guard, ok := ctx.Value(cleanupConstraintKey{}).(cleanupConstraint); ok &&
+		(b.ID != id || b.Name != guard.name) {
+		return errCleanupIdentity
+	}
 	if !neonOwnedName.MatchString(b.Name) || b.Default || b.Protected {
 		return fmt.Errorf("%w: branch %s (%q, default %v, protected %v) is not a pg_sage "+
 			"clone branch; nothing deleted", ErrInvalidNeonConfig, id, b.Name, b.Default,

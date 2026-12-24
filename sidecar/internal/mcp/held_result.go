@@ -36,6 +36,7 @@ var heldShapers = map[string]func(content map[string]any, database string) (held
 	"ensure_fk_indexes": changeHeld, "propose_policy_change": policyHeld,
 	"set_maintenance_policy": policyHeld, "specialist_request_remediation": remediationHeld,
 	toolRequestCapability: capabilityHeld, "propose_plan": planHeld,
+	"sre_request_execution": sreExecutionHeld,
 }
 
 // withHeldFields adds a held result's fields to the tools/call result out.
@@ -60,7 +61,15 @@ func withHeldFields(ctx context.Context, tool string, arguments json.RawMessage,
 	if item.handle != "" {
 		content["handle"] = item.handle
 	}
-	if item.handle != "" && canTrack(ctx, item.handle) {
+	// Both SRE producers persist per-caller receipts on every enqueue.
+	track := canTrack(ctx, item.handle)
+	sre := tool == "specialist_request_remediation" || tool == "sre_request_execution"
+	if sre && text(content["requested_by"]) != "" {
+		p, bound := PrincipalFromContext(ctx)
+		track = bound && p.Has(ScopeRead) && (p.PrincipalID != "" ||
+			(p.Kind != KindAgent && strings.TrimSpace(p.Actor) != ""))
+	}
+	if item.handle != "" && track {
 		args := databaseArgs(boundDatabase(arguments))
 		args["handle"] = item.handle
 		status = map[string]any{"tool": toolGetRequestStatus, "arguments": args}
@@ -108,9 +117,14 @@ func changeHeld(content map[string]any, database string) (heldItem, bool) {
 	default:
 		return heldItem{}, false
 	}
-	return heldItem{handle: prefixed("change", text(content["evidence_id"])),
+	evidence := text(content["evidence_id"])
+	args := databaseArgs(database)
+	if evidence != "" {
+		args["filter"] = map[string]any{"evidence_id": evidence}
+	}
+	return heldItem{handle: prefixed("change", evidence),
 		approvalURL: page("actions", "tab", "decisions", "database", database),
-		statusTool:  "get_ledger", statusArgs: databaseArgs(database)}, true
+		statusTool:  "get_ledger", statusArgs: args}, true
 }
 
 // policyHeld: a policy proposal waits for an admin's ratification.
@@ -123,6 +137,24 @@ func policyHeld(content map[string]any, database string) (heldItem, bool) {
 		"database", database), statusTool: toolGetInbox,
 		statusArgs: inboxStatus(database, "policy_exception"),
 		handle:     "policy_exception:" + id}, true
+}
+
+// The direct SRE tool returns a redacted ProposalView. Only advertise the
+// exact approval named by both the proposal and its nested queue view.
+func sreExecutionHeld(content map[string]any, database string) (heldItem, bool) {
+	approval, ok := content["approval"].(map[string]any)
+	queue, numeric := content["queue_id"].(json.Number)
+	if !ok || !numeric || text(content["state"]) != "requested" ||
+		database == "" || text(content["database"]) != database || approval["queue_id"] != queue {
+		return heldItem{}, false
+	}
+	if id, err := queue.Int64(); err != nil || id < 1 {
+		return heldItem{}, false
+	}
+	return heldItem{handle: "change_approval:" + queue.String(), statusTool: toolGetInbox,
+		statusArgs: inboxStatus(database, "change_approval"),
+		approvalURL: page("actions", "tab", "pending", "queue", queue.String(),
+			"database", database)}, true
 }
 
 // remediationHeld: a requested remediation queued for a person's approval.

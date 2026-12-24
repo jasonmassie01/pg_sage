@@ -1,3 +1,4 @@
+import { SessionReview } from '../components/AccountReview'
 import { useEffect, useState } from 'react'
 import { fetchSSOStatus, hashParam, redirectTo, startSSOLink } from './users/ssoApi'
 import { hashPath, replaceHash, ssoErrorMessage } from './users/ssoErrors'
@@ -109,6 +110,7 @@ export function ProfilePage({ user, navigate = redirectTo, authMode = user?.auth
           {error}
         </div>
       )}
+      {!platformManaged && <SessionReview />}
       {!platformManaged && <SSOSection status={status} busy={busy} onLink={handleLink} />}
       {!platformManaged && user?.password_login !== false && (
         <ChangePasswordForm user={user} />

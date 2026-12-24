@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LogTab } from './LogTab'
 import { stubFetch } from '../../test/fetchStub'
@@ -13,8 +13,8 @@ const entry = (over = {}) => ({
 })
 
 beforeEach(() => {
-  // Only the poll interval is faked; fetch and body parsing stay real.
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  // usePolling schedules one timeout after each reply.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
 })
 
 afterEach(() => {
@@ -29,19 +29,21 @@ describe('LogTab polling', () => {
       { json: { log: [entry()] } },
     ] })
     render(<LogTab />)
-    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load log')
-    act(() => { vi.advanceTimersByTime(30000) })
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
-    expect(await screen.findByText('Slow query')).toBeInTheDocument()
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(screen.getByRole('alert')).toHaveTextContent('Failed to load log')
+    await act(async () => { await vi.advanceTimersByTimeAsync(30000) })
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(screen.getByText('Slow query')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('keeps the banner while polls keep failing', async () => {
     const fetch = stubFetch({ '/api/v1/notifications/log': { status: 500 } })
     render(<LogTab />)
-    await screen.findByRole('alert')
-    act(() => { vi.advanceTimersByTime(30000) })
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(screen.getByRole('alert')).toHaveTextContent('Failed to load log')
+    await act(async () => { await vi.advanceTimersByTimeAsync(30000) })
+    expect(fetch).toHaveBeenCalledTimes(2)
     expect(screen.getByRole('alert')).toHaveTextContent('Failed to load log')
   })
 })
@@ -54,7 +56,8 @@ describe('LogTab status colours', () => {
       entry({ id: 3, status: 'queued', subject: 's3' }),
     ] } } })
     render(<LogTab />)
-    await screen.findByText('s1')
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(screen.getByText('s1')).toBeVisible()
     expect(screen.getByTestId('notify-status-1').style.color).toBe('var(--green)')
     expect(screen.getByTestId('notify-status-2').style.color).toBe('var(--red)')
     expect(screen.getByTestId('notify-status-3').style.color)

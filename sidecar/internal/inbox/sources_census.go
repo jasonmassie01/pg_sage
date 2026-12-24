@@ -20,6 +20,16 @@ type CensusLister interface {
 // advice to list. Nothing here deletes or schedules anything: a person
 // sets a TTL on the member's page, or adopts it.
 func CensusAdvice(l CensusLister) Source {
+	return censusAdvice(l, nil)
+}
+
+// MonitoredCensus leaves observe-only proposals to the authorized fleet
+// source. The attention view never copies personal ownership metadata.
+func MonitoredCensus(in Instances) Source {
+	return censusAdvice(censusOf(in), in)
+}
+
+func censusAdvice(l CensusLister, in Instances) Source {
 	return FleetWide(func(ctx context.Context, _ string) ([]Item, error) {
 		if l == nil {
 			return nil, nil
@@ -30,6 +40,13 @@ func CensusAdvice(l CensusLister) Source {
 		}
 		out := make([]Item, 0, len(got))
 		for _, p := range got {
+			if in != nil {
+				inst := in.GetInstance(p.DatabaseKey)
+				if inst == nil || inst.Name != p.DatabaseKey || inst.Pool == nil {
+					continue
+				}
+				p.Owner, p.Creator = "", ""
+			}
 			out = append(out, censusItem(p))
 		}
 		return out, nil

@@ -64,28 +64,7 @@ func analyzeQueryRewrites(
 		return nil, nil
 	}
 
-	var queryLines []string
-	for _, c := range unique {
-		q := c.query
-		truncQuery := llm.SanitizeForLLM(q.Query)
-		if len(truncQuery) > 300 {
-			truncQuery = truncQuery[:300] + "..."
-		}
-		queryLines = append(queryLines, fmt.Sprintf(
-			"Query (queryid=%d, reason=%s):\n  %s\n"+
-				"  calls=%d mean_exec=%.1fms rows=%d "+
-				"shared_blks_read=%d temp_blks_written=%d",
-			q.QueryID, c.reason, truncQuery,
-			q.Calls, q.MeanExecTime, q.Rows,
-			q.SharedBlksRead, q.TempBlksWritten,
-		))
-	}
-
-	prompt := fmt.Sprintf(
-		"QUERY REWRITE CONTEXT:\n\n%s",
-		strings.Join(queryLines, "\n\n"),
-	)
-
+	prompt := rewritePrompt(unique)
 	resp, err := chatAdvisor(ctx, mgr, "rewrite", rewriteSystemPrompt, "", prompt)
 	if err != nil {
 		return nil, err
@@ -171,4 +150,29 @@ func isCreateIndexRewrite(f analyzer.Finding) bool {
 		}
 	}
 	return false
+}
+
+func rewritePrompt(unique []rewriteCandidate) string {
+	var queryLines []string
+	for _, c := range unique {
+		q := c.query
+		truncQuery := llm.SanitizeForLLM(q.Query)
+		if len(truncQuery) > 300 {
+			truncQuery = truncQuery[:300] + "..."
+		}
+		queryLines = append(queryLines, fmt.Sprintf(
+			"Query (queryid=%d, reason=%s):\n  %s\n"+
+				"  calls=%d mean_exec=%.1fms rows=%d "+
+				"shared_blks_read=%d temp_blks_written=%d",
+			q.QueryID, c.reason, truncQuery,
+			q.Calls, q.MeanExecTime, q.Rows,
+			q.SharedBlksRead, q.TempBlksWritten,
+		))
+	}
+
+	prompt := fmt.Sprintf(
+		"QUERY REWRITE CONTEXT:\n\n%s",
+		strings.Join(queryLines, "\n\n"),
+	)
+	return prompt
 }

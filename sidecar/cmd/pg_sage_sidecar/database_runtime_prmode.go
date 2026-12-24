@@ -30,7 +30,7 @@ func (rt *databaseRuntime) startPRMode() {
 	if rt.cfg == nil || !rt.cfg.Agents.PRMode.Enabled {
 		return
 	}
-	m, err := buildPRMode(rt.cfg, rt.spec.Pool, rt.llmManager, rt.llmOn)
+	m, err := buildPRMode(rt.cfg, rt.spec.Pool, rt.llmManager, rt.generalLLM != nil)
 	if err != nil || m == nil {
 		logWarn("pr_mode", "db %q: PR mode is off: %v", rt.spec.Name, err)
 		return

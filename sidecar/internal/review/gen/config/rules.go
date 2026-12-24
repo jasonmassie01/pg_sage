@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/pg-sage/sidecar/internal/provider"
+	"github.com/pg-sage/sidecar/internal/words"
 )
 
 // The rule table's thresholds.
@@ -81,7 +82,7 @@ func (b *builder) sharedBuffers() {
 		evidence: append(b.v.cite("shared_buffers"), memoryFactID),
 		reason: fmt.Sprintf("shared_buffers is %.1f%% of the server's %s of memory, "+
 			"outside 15-40%%; 25%% (%s) is the documented starting point.", share*100,
-			renderBytes(b.v.memory), value),
+			words.SizeLabel(b.v.memory), value),
 		metric: "shared_blks_read", direction: "down",
 		quantities: map[string]float64{"memory_bytes": b.v.memory, "current_bytes": sb,
 			"proposed_bytes": parsed("shared_buffers", value)}})
@@ -105,13 +106,13 @@ func (b *builder) workMem() {
 	proposed := parsed("work_mem", value)
 	if !(proposed > wm) || want <= wm {
 		b.cov.Note("work_mem not raised: at %s it is at its memory cap (%.0f%% of memory "+
-			"over max_connections) or its maximum", renderBytes(wm), workMemShare*100)
+			"over max_connections) or its maximum", words.SizeLabel(wm), workMemShare*100)
 		return
 	}
 	b.emit(finding{kind: KindWorkMem, setting: "work_mem", value: value, evidence: evidence,
 		reason: fmt.Sprintf("Sorts and hashes wrote %s of temp files an hour with work_mem "+
 			"at %s; doubling it (within the memory cap) keeps more of them in memory.",
-			renderBytes(math.Floor(temp)), renderBytes(wm)),
+			words.SizeLabel(math.Floor(temp)), words.SizeLabel(wm)),
 		metric: "temp_bytes_per_hour", direction: "down",
 		quantities: map[string]float64{"temp_bytes_per_hour": temp, "current_bytes": wm,
 			"proposed_bytes": proposed}})
@@ -144,7 +145,7 @@ func (b *builder) maxWALSize() {
 	value, _ := Clamp("max_wal_size", math.Ceil(need/gibibyte)*gibibyte)
 	if !(parsed("max_wal_size", value) > cur) {
 		b.cov.Note("max_wal_size not raised: %s already holds one checkpoint_timeout of "+
-			"WAL, or is at its maximum", renderBytes(cur))
+			"WAL, or is at its maximum", words.SizeLabel(cur))
 		return
 	}
 	b.emit(finding{kind: KindMaxWALSize, setting: "max_wal_size", value: value,
@@ -152,7 +153,7 @@ func (b *builder) maxWALSize() {
 			"checkpoint_completion_target"),
 		reason: fmt.Sprintf("%.0f checkpoints were requested (WAL reached max_wal_size) "+
 			"against %.0f timed; at %s of WAL an hour, %s holds one checkpoint_timeout.",
-			req, timed, renderBytes(math.Floor(wal)), value),
+			req, timed, words.SizeLabel(math.Floor(wal)), value),
 		metric: "checkpoints_requested", direction: "down",
 		quantities: map[string]float64{"checkpoints_requested": req,
 			"checkpoints_timed": timed, "wal_bytes_per_hour": wal, "current_bytes": cur,

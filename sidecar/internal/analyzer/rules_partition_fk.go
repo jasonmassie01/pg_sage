@@ -1,10 +1,7 @@
 package analyzer
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/pg-sage/sidecar/internal/collector"
 	"github.com/pg-sage/sidecar/internal/optimizer"
@@ -18,6 +15,8 @@ import (
 
 // partitionLayout is the declarative partitioning of one snapshot.
 type partitionLayout struct {
+	workload fkWorkload
+	names    fkNames
 	snap     *collector.Snapshot
 	relkind  map[tableKey]string
 	parentOf map[tableKey]tableKey
@@ -90,11 +89,11 @@ func (l *partitionLayout) partitionedFKFindings(fk collector.ForeignKey, key tab
 	if len(leaves) > 0 && len(missing) < len(leaves) {
 		out := make([]Finding, 0, len(missing))
 		for _, leaf := range missing {
-			out = append(out, missingFKFinding(fk, key, leaf, unlogged))
+			out = append(out, l.missingFKFinding(fk, key, leaf, unlogged))
 		}
 		return out
 	}
-	f := missingFKFinding(fk, key, key, unlogged)
+	f := l.missingFKFinding(fk, key, key, unlogged)
 	l.advisePartitionedFK(&f, key, fk)
 	return []Finding{f}
 }
@@ -112,7 +111,11 @@ func (l *partitionLayout) advisePartitionedFK(
 	for i, c := range fk.Columns {
 		quoted[i] = sanitize.QuoteIdentifier(c)
 	}
-	spec := optimizer.IndexSpec{Name: fkIndexName(fk.TableName, fk.Columns),
+	name, _ := f.Detail["index_name"].(string)
+	if name == "" {
+		return
+	}
+	spec := optimizer.IndexSpec{Name: name,
 		Method: "btree", Keys: strings.Join(quoted, ", ")}
 	note := " The table is partitioned, so the index cannot be built CONCURRENTLY " +
 		"on the parent."
@@ -129,23 +132,4 @@ func (l *partitionLayout) advisePartitionedFK(
 			"partition and attach each level."
 	}
 	f.Recommendation += note
-}
-
-// fkIndexName names a partitioned table's FK index, within PostgreSQL's
-// 63-byte identifier limit: a longer name is cut (never inside a
-// character) and keeps a hash of the whole name, so cut names stay
-// distinct.
-func fkIndexName(table string, cols []string) string {
-	const maxBytes = 63
-	name := table + "_" + strings.Join(cols, "_") + "_fk_idx"
-	if len(name) <= maxBytes {
-		return name
-	}
-	sum := sha256.Sum256([]byte(name))
-	suffix := "_" + hex.EncodeToString(sum[:4]) + "_fk_idx"
-	for len(name) > maxBytes-len(suffix) {
-		_, size := utf8.DecodeLastRuneInString(name)
-		name = name[:len(name)-size]
-	}
-	return name + suffix
 }

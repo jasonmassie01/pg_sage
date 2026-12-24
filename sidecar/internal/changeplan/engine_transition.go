@@ -18,7 +18,7 @@ import (
 // queued, running or executed halts when resume cannot tell what happened
 // (plan-02e). Anything else is ErrIllegalTransition and changes nothing.
 var legalTransitions = map[StepState][]StepState{
-	StatePending: {StateStarting, StateSkipped, StateKept, StateAwaitingOperator,
+	StatePending: {StateStarting, StateFailed, StateSkipped, StateKept, StateAwaitingOperator,
 		StateAwaitingApproval},
 	StateStarting: {StateQueued, StateFailed, StateHalted},
 	StateQueued:   {StateRunning, StateFailed, StateHalted},
@@ -26,10 +26,11 @@ var legalTransitions = map[StepState][]StepState{
 	StateExecuted: {StateJudging, StateHalted},
 	// An operator step lands (judging) or expires unlanded (skipped).
 	StateAwaitingOperator: {StateJudging, StateSkipped},
-	StateJudging:          {StateKept, StateReverting, StateReverted, StateHalted},
+	// The verifier can already have attempted rollback, successfully or not.
+	StateJudging:          {StateKept, StateReverting, StateReverted, StateFailed, StateHalted},
 	StateKept:             {StateReverting},
 	StateReverting:        {StateReverted, StateFailed},
-	StateAwaitingApproval: {StatePending},
+	StateAwaitingApproval: {StatePending, StateSkipped},
 	StateFailed:           {StateSkipped},
 	StateHalted:           {StateKept},
 }

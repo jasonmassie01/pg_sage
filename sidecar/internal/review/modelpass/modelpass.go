@@ -11,6 +11,7 @@ package modelpass
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -26,7 +27,8 @@ import (
 )
 
 // PromptVersion names the prompt and answer schema a stored run used.
-const PromptVersion = "review-03a/1"
+const PromptVersion = "review-03a/8"
+const DiscoveryVersion = "review-discovery/8"
 
 // ErrInvalidSettings is a Settings Review refuses.
 var ErrInvalidSettings = errors.New("invalid review model pass settings")
@@ -75,6 +77,11 @@ type Recorder interface {
 // OnState sees every state the pass enters; Dropped says whether G-M2
 // dropped a model. Budget's zero value is BudgetFor(0).
 type Deps struct {
+	ProviderHash string
+	RecordTrace  func(context.Context, Trace) error
+	// ReadHistory is the bounded internal telemetry profile, never an arbitrary query.
+	ReadProbe    func(context.Context, json.RawMessage) (agentloop.Output, error)
+	ReadHistory  func(context.Context, json.RawMessage) (agentloop.Output, error)
 	Model        agentloop.Model
 	ModelName    string
 	Fallback     agentloop.Model
@@ -87,6 +94,9 @@ type Deps struct {
 	Parallel     int
 	OnState      func(report.PassStatus)
 	Now          func() time.Time
+	// SampleDeadline ends model work early enough to persist the outcome
+	// under the original owner context. Zero leaves only the run limits.
+	SampleDeadline time.Time
 	// Dropped is review-05a's G-M2 for a model id (nil: never dropped).
 	Dropped func(ctx context.Context, model string) (bool, string, error)
 }
@@ -109,6 +119,7 @@ func BudgetFor(maxOutputTokens int) agentloop.Budget {
 // Input is one review: its run id, the pack's model tier, the generators'
 // candidates and the grade.
 type Input struct {
+	Discovery  bool
 	RunID      int64
 	Database   string
 	Pack       *workpack.Pack
@@ -146,6 +157,9 @@ func Review(ctx context.Context, s Settings, d Deps, in Input) (report.Report, e
 		return finishFallback(tr, base, report.PassFailed, err.Error()), nil
 	}
 	out := p.run(ctx)
+	if !consistentRevisions(out.runs) {
+		out.status, out.reason = report.PassFailed, errRevisionChanged.Error()
+	}
 	if err := p.record(ctx, out.runs); err != nil {
 		rep := finishFallback(tr, base, report.PassFailed, err.Error())
 		return rep, err
@@ -153,6 +167,7 @@ func Review(ctx context.Context, s Settings, d Deps, in Input) (report.Report, e
 	if out.status != report.PassDone {
 		rep := finishFallback(tr, base, out.status, out.reason)
 		rep.RunsDone = out.done
+		rep.ModelErrorClass = out.failureClass()
 		return rep, nil
 	}
 	rep, err := p.compose(base, out)
@@ -163,22 +178,34 @@ func Review(ctx context.Context, s Settings, d Deps, in Input) (report.Report, e
 	return rep, nil
 }
 
+// SelectModel resolves a permitted fallback before a coordinator creates a
+// model-tier pack, pins the provider and reserves its cumulative budget.
+func (d Deps) SelectModel() Deps {
+	if why, _ := unusable(d.Model); why != "" {
+		if fb, _ := unusable(d.Fallback); fb == "" {
+			d.Model, d.ModelName = d.Fallback, d.FallbackName
+			d.ProviderHash = ""
+		}
+	}
+	d.Fallback, d.FallbackName = nil, ""
+	client, ok := d.Model.(interface{ ToolProfile() (string, string) })
+	if ok && d.ProviderHash == "" {
+		d.ModelName, d.ProviderHash = client.ToolProfile()
+	}
+	return d
+}
+
 // gate says why the pass does not start, or "" when it does, with the
 // model it runs on (Fallback when Model is not usable).
 func gate(s Settings, d Deps, in Input) (Deps, report.PassStatus, string) {
 	switch {
 	case s.Mode == config.ReviewModelPassOff:
 		return d, report.PassSkipped, "review.model_pass is off"
-	case len(in.Candidates) == 0:
+	case len(in.Candidates) == 0 && !in.Discovery:
 		return d, report.PassSkipped, "no candidates to review"
 	}
+	d = d.SelectModel()
 	why, transient := unusable(d.Model)
-	if why != "" {
-		if fb, _ := unusable(d.Fallback); fb == "" {
-			d.Model, d.ModelName = d.Fallback, d.FallbackName
-			why = ""
-		}
-	}
 	switch {
 	case why != "" && s.Mode == config.ReviewModelPassOn && !transient:
 		return d, report.PassFailed, "review.model_pass is on but " + why
@@ -255,4 +282,13 @@ func finishFallback(tr *tracker, base report.Report, status report.PassStatus,
 	_ = tr.advance(status)
 	base.ModelPass, base.ModelPassReason = status, reason
 	return base
+}
+
+func (r passResult) failureClass() string {
+	for _, run := range r.runs {
+		if run.status == StatusFailed {
+			return run.errClass
+		}
+	}
+	return ""
 }

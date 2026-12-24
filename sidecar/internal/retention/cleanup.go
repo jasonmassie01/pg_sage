@@ -37,9 +37,10 @@ const defaultRunInterval = time.Hour
 // cmd/pg_sage_sidecar/fleet_orchestrator.go); RunEvery runs it on its own
 // ticker. It is safe to construct one per monitored database.
 type Cleaner struct {
-	pool  *pgxpool.Pool
-	cfg   *config.Config
-	logFn func(string, string, ...any)
+	monitoring func() *config.Config
+	pool       *pgxpool.Pool
+	cfg        *config.Config
+	logFn      func(string, string, ...any)
 	// control holds the sre_* coordination and ledger tables when they
 	// live in a meta database; nil means the monitored database.
 	control *pgxpool.Pool
@@ -74,6 +75,12 @@ func New(
 	return &Cleaner{pool: pool, cfg: cfg, logFn: logFn, pause: defaultPause,
 		budget: defaultRunBudget, trimBudget: defaultTrimBudget, conv: &conversions{},
 		notes: &capNotes{}, sweeps: &sweepBook{}}
+}
+
+// WithMonitoring gives the cleaner an immutable config for each pass.
+func (c *Cleaner) WithMonitoring(source func() *config.Config) *Cleaner {
+	c.monitoring = source
+	return c
 }
 
 // WithControlPool prunes the control-database tables (controlTables) in
@@ -135,6 +142,14 @@ func (c *Cleaner) Run(ctx context.Context) {
 // previous run stopped (deferFrom), until done or the run's budget is
 // spent. A failing table is logged at ERROR and does not stop the others.
 func (c *Cleaner) RunOnce(ctx context.Context) RunStats {
+	if c.monitoring != nil {
+		pass := *c
+		pass.cfg = c.monitoring()
+		pass.monitoring = nil
+		stats := pass.RunOnce(ctx)
+		c.next = pass.next
+		return stats
+	}
 	ctx, done := selfbudget.Process().TrackFor(ctx, "retention")
 	defer done()
 	start := time.Now()
@@ -162,6 +177,9 @@ func (c *Cleaner) RunOnce(ctx context.Context) RunStats {
 		c.next = 0
 		if ctx.Err() == nil && !c.storeMode {
 			c.pruneIncidents(ctx)
+			if err := c.enforceStorage(ctx, deadline, &stats); err != nil && ctx.Err() == nil {
+				c.logFn("WARN", "retention: storage trim deferred until next cycle: %v", err)
+			}
 		}
 	}
 	stats.Elapsed = time.Since(start)

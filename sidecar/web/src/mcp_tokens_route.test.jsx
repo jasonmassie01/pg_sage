@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
+import { settleView } from './test/settleView'
 
 // MCP v2: the MCP tokens page is admin only. Admins get "MCP tokens" in the
 // nav and the #/mcp-tokens route; operators and viewers get neither the link
@@ -69,11 +70,12 @@ describe('MCP tokens route', () => {
     signIn('admin')
     render(<App />)
     await screen.findByTestId('app-loaded')
+    await settleView()
     expect(window.location.hash).toBe('#/agents?tab=tokens')
     expect(screen.queryByTestId('nav-mcp-tokens')).toBeNull()
     expect(screen.getByTestId('nav-agents')).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('heading', { level: 1, name: 'Agents' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'MCP tokens' }))
+    expect(screen.getByRole('tab', { name: 'Personal keys' }))
       .toHaveAttribute('aria-selected', 'true')
     expect(await screen.findByTestId('mcp-tokens-page')).toBeInTheDocument()
     expect(screen.queryByTestId('access-denied')).toBeNull()
@@ -83,8 +85,9 @@ describe('MCP tokens route', () => {
     signIn('operator')
     render(<App />)
     await screen.findByTestId('app-loaded')
+    await settleView()
     expect(screen.queryByTestId('nav-mcp-tokens')).toBeNull()
-    expect(screen.queryByRole('tab', { name: 'MCP tokens' })).toBeNull()
+    expect(screen.queryByRole('tab', { name: 'Personal keys' })).toBeNull()
     expect(screen.queryByTestId('mcp-tokens-page')).toBeNull()
     expect(askedForTokens()).toBe(false)
   })
@@ -93,6 +96,7 @@ describe('MCP tokens route', () => {
     signIn('viewer')
     render(<App />)
     await screen.findByTestId('app-loaded')
+    await settleView()
     expect(screen.getByTestId('access-denied')).toBeInTheDocument()
     expect(screen.queryByTestId('mcp-tokens-page')).toBeNull()
     expect(askedForTokens()).toBe(false)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/pg-sage/sidecar/internal/card"
 	"time"
 )
 
@@ -34,6 +35,7 @@ type AttemptOutcome struct {
 // channel's next state (nil leaves it), the entry to queue (nil: none)
 // and whether the key's pending entries are cancelled first.
 type ScheduleStep struct {
+	Closing       bool
 	State         *NotifyState
 	Entry         *OutboxEntry
 	CancelPending bool
@@ -72,14 +74,17 @@ type Store interface {
 
 // storedEvent is an Event as it is kept in the outbox and in the state.
 type storedEvent struct {
-	Type     string         `json:"type"`
-	Severity string         `json:"severity"`
-	Subject  string         `json:"subject"`
-	Body     string         `json:"body,omitempty"`
-	Data     map[string]any `json:"data,omitempty"`
-	DedupKey string         `json:"dedup_key,omitempty"`
-	Resolve  bool           `json:"resolve,omitempty"`
-	RefID    string         `json:"ref_id,omitempty"`
+	sentAt       time.Time      // unexported and reset on every round trip
+	Card         *card.Card     `json:"card,omitempty"`
+	Type         string         `json:"type"`
+	Severity     string         `json:"severity"`
+	Subject      string         `json:"subject"`
+	Body         string         `json:"body,omitempty"`
+	Data         map[string]any `json:"data,omitempty"`
+	DedupKey     string         `json:"dedup_key,omitempty"`
+	Resolve      bool           `json:"resolve,omitempty"`
+	RefID        string         `json:"ref_id,omitempty"`
+	SkipChannels map[int]bool   `json:"-"`
 }
 
 func encodeEvent(e Event) ([]byte, error) {

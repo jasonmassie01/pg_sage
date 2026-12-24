@@ -134,8 +134,8 @@ func validateCheck(c CheckSpec) error {
 }
 
 var knownPlatforms = []string{provider.Postgres, provider.RDS, provider.Aurora,
-	provider.CloudSQL, provider.AlloyDB, provider.Azure, provider.AzureCosmos, provider.Neon,
-	provider.Supabase, provider.Lakebase, provider.CNPG}
+	provider.CloudSQL, provider.AlloyDB, provider.Azure, provider.AzureCosmos,
+	provider.HorizonDB, provider.Neon, provider.Supabase, provider.Lakebase, provider.CNPG}
 
 // firstLookRules are the catalog rules a first look reports a check for.
 var firstLookRules = []string{firstlook.RuleInvalidIndex, firstlook.RuleDuplicateIndex,

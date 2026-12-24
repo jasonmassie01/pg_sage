@@ -112,7 +112,7 @@ func TestSkipScanDB_FloorOutputIsUnchanged(t *testing.T) {
 		DDL: "CREATE INDEX CONCURRENTLY sage_events_created_at_idx ON public.events " +
 			"(created_at)",
 		Severity: "info", IndexType: "btree", Category: OptimizerCategory,
-		Rationale: "Deterministic index floor (no tuning agent this cycle): statements " +
+		Rationale: "Measured workload: statements " +
 			"making 800 calls filter public.events on created_at, and the table is read " +
 			"by sequential scans."}}
 	if got := floorCandidates(tc); !reflect.DeepEqual(got, golden) {

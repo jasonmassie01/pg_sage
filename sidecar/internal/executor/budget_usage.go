@@ -52,7 +52,7 @@ func (e *Executor) standingUsage(
 	err = e.usageRow(ctx, standingUsageSQL, operatorDecisionIntent, targets,
 		string(policy.BudgetKindFor(request)), e.budgetHoldHorizon().Seconds(), request.SQL,
 	).Scan(&usage.SelfInitiatedChangesInWindow, &usage.TablesInWindow, &usage.RowsRewritten,
-		&changesFree, &tablesFree, &rowsFree)
+		&changesFree, &tablesFree, &rowsFree, &usage.StorageBytes)
 	if err != nil {
 		return usage, fmt.Errorf("read policy usage: %w", err)
 	}
@@ -109,8 +109,14 @@ func stampBudgetEvidence(
 	evidence map[string]any, request policy.ActionRequest, decision policy.Decision,
 ) {
 	for _, key := range []string{budgetKindKey, rowsRewrittenKey, budgetDetailKey,
-		budgetReleasedKey, "gate_reason"} {
+		budgetReleasedKey, "gate_reason", "index_space", "storage_bytes"} {
 		delete(evidence, key)
+	}
+	if space := decision.IndexSpace; space != nil {
+		evidence["index_space"] = space
+		if space.Bytes >= 0 {
+			evidence["storage_bytes"] = space.Bytes
+		}
 	}
 	kind := policy.BudgetKindFor(request)
 	if decision.BudgetKind == policy.BudgetBypass {
@@ -174,7 +180,9 @@ WITH executed AS (
 	       CASE s.evidence->>'` + budgetKindKey + `' WHEN 'hygiene' THEN 'hygiene'
 	            WHEN 'bypass' THEN 'bypass'
 	            ELSE 'performance' END AS kind,
-	       COALESCE((s.evidence->>'` + rowsRewrittenKey + `')::bigint, 0) AS rows_rewritten
+	       COALESCE((s.evidence->>'` + rowsRewrittenKey + `')::bigint, 0) AS rows_rewritten,
+           CASE WHEN s.evidence ? 'index_space' AND jsonb_typeof(s.evidence->'storage_bytes')='number'
+                THEN greatest(0,(s.evidence->>'storage_bytes')::bigint) ELSE 0 END AS storage_bytes
 	  FROM (SELECT * FROM executed UNION ALL SELECT * FROM held) s
 ), mine AS (
 	SELECT * FROM spent WHERE kind = $3
@@ -192,7 +200,8 @@ SELECT (SELECT count(*) FROM mine),
        (SELECT COALESCE(sum(rows_rewritten), 0) FROM spent)::bigint,
        (SELECT min(spent_at) FROM mine) + interval '24 hours',
        (SELECT min(last_at) FROM touched WHERE tbl <> '') + interval '24 hours',
-       (SELECT min(spent_at) FROM spent WHERE rows_rewritten > 0) + interval '24 hours'`
+       (SELECT min(spent_at) FROM spent WHERE rows_rewritten > 0) + interval '24 hours',
+       (SELECT COALESCE(sum(storage_bytes),0) FROM spent)::bigint`
 
 // budgetBypassReason records an executed emergency mitigation under the
 // reason "budget bypass: <why>" (owner decision 2026-10-03), keeping the

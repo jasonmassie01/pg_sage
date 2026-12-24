@@ -57,6 +57,13 @@ func (b *builder) fromCandidate(c candidate.Candidate) (proposal, error) {
 		return proposal{}, err
 	}
 	b.measureCandidate(c, &r)
+	if c.ActionType == "set_table_autovacuum" && len(r.targets) == 0 &&
+		strings.TrimSpace(c.Target) != "" {
+		return proposal{}, refuse(ReasonNotMeasurable,
+			"Query timings cannot verify the predicted peak in dead tuples on %s. "+
+				"Compare successive peaks across vacuum cycles under similar write loads.",
+			c.Target)
+	}
 	if err := measurable(r); err != nil {
 		return proposal{}, err
 	}

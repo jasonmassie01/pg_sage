@@ -20,6 +20,9 @@ func StartSessionCleaner(
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if err := CleanPendingUsers(ctx, pool); err != nil {
+				slog.Warn("expire pending sign-ins", "error", err)
+			}
 			if err := CleanExpiredSessions(ctx, pool); err != nil {
 				slog.Warn("session cleaner failed",
 					"error", err)

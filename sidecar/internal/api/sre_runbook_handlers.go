@@ -57,17 +57,17 @@ func runbookError(w http.ResponseWriter, r *http.Request, err error) {
 			"error": "runbook draft rejected", "code": "compile_rejected",
 			"reason": rej.Reason, "detail": rej.Detail, "problems": rej.Problems})
 	case errors.Is(err, sre.ErrRunbookNotFound):
-		sreErrorCode(w, "runbook not found", "not_found", http.StatusNotFound)
+		denyCode(w, "runbook not found", "not_found", http.StatusNotFound)
 	case errors.Is(err, sre.ErrModelUnavailable):
-		sreErrorCode(w, err.Error(), "missing_capability", http.StatusServiceUnavailable)
+		denyCode(w, err.Error(), "missing_capability", http.StatusServiceUnavailable)
 	case errors.Is(err, sre.ErrVersionConflict):
-		sreErrorCode(w, err.Error(), "version_conflict", http.StatusConflict)
+		denyCode(w, err.Error(), "version_conflict", http.StatusConflict)
 	case errors.Is(err, sre.ErrHashMismatch):
-		sreErrorCode(w, err.Error(), "hash_mismatch", http.StatusConflict)
+		denyCode(w, err.Error(), "hash_mismatch", http.StatusConflict)
 	case errors.Is(err, sre.ErrAlreadySigned):
-		sreErrorCode(w, err.Error(), "already_signed", http.StatusConflict)
+		denyCode(w, err.Error(), "already_signed", http.StatusConflict)
 	case errors.Is(err, sre.ErrRetired):
-		sreErrorCode(w, err.Error(), "retired", http.StatusConflict)
+		denyCode(w, err.Error(), "retired", http.StatusConflict)
 	case errors.Is(err, sre.ErrInvalidRequest) && errors.As(err, &problems):
 		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": err.Error(),
 			"code": "invalid_request", "problems": problems})

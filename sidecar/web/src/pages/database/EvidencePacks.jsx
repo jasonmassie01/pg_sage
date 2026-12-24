@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { apiGet, apiSend } from '../../lib/api'
+import { formatTime } from '../../lib/time'
 import { ModelTierView } from './ModelTierView'
 
 // EvidencePacks is the database page's workload evidence pack card
@@ -29,6 +30,11 @@ function usePacks(database) {
     apiGet(packsURL(database))
       .then(body => {
         if (cancelled) return
+        if (body?.database != null && body.database !== database) {
+          setPacks(null)
+          setError('The response identifies a different database.')
+          return
+        }
         setPacks(Array.isArray(body?.packs) ? body.packs : [])
         setError(null)
       })
@@ -58,7 +64,7 @@ function BuildButton({ database, onBuilt }) {
     <span className="flex items-center gap-2">
       <button type="button" onClick={build} disabled={busy} data-testid="pack-build"
         className="px-3 py-1.5 rounded text-sm"
-        style={{ background: 'var(--accent-solid)', color: '#fff', opacity: busy ? 0.6 : 1 }}>
+        style={{ border: '1px solid var(--border)', opacity: busy ? 0.6 : 1 }}>
         {busy ? 'Building...' : 'Build pack (last 28 days)'}
       </button>
       {error && (
@@ -80,12 +86,13 @@ function PackRow({ database, pack, canExport, open, onToggle }) {
         </span>
         <span style={{ color: 'var(--text-secondary)' }}>{windowText(pack.window)}</span>
         <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-          built {String(pack.built_at || '').slice(0, 16).replace('T', ' ')} by{' '}
+          built {formatTime(pack.built_at)} by{' '}
           {pack.built_by || 'unknown'}
         </span>
-        <button type="button" onClick={onToggle} data-testid={`pack-preview-${sha.slice(0, 12)}`}
+        <button type="button" onClick={onToggle} aria-expanded={open}
+          data-testid={`pack-preview-${sha.slice(0, 12)}`}
           className="px-2 py-1 rounded text-xs"
-          style={{ border: '1px solid var(--border)', color: 'var(--text-primary)' }}>
+          style={{ border: '1px solid var(--accent)', color: 'var(--accent)' }}>
           {open ? 'Hide' : 'What would leave'}
         </button>
         {canExport && (
@@ -109,7 +116,19 @@ function ModelTier({ database, sha }) {
   useEffect(() => {
     let cancelled = false
     apiGet(`${packsURL(database)}/${sha}?tier=model`)
-      .then(body => { if (!cancelled) setView(body) })
+      .then(body => {
+        if (cancelled) return
+        if (body?.manifest?.database != null && body.manifest.database !== database) {
+          setError('The preview identifies a different database.')
+          return
+        }
+        if (body?.tier !== 'model' || (body.manifest?.tier && body.manifest.tier !== 'model') ||
+          (body.pack?.content_sha256 && body.pack.content_sha256 !== sha)) {
+          setError('The preview does not match the selected model tier or pack.')
+          return
+        }
+        setView(body)
+      })
       .catch(err => { if (!cancelled) setError(err.message) })
     return () => { cancelled = true }
   }, [database, sha])
@@ -141,8 +160,10 @@ export function EvidencePacks({ database, user }) {
         {canBuild && <BuildButton database={database} onBuilt={reload} />}
       </div>
       <p className="text-xs mb-2" style={{ color: 'var(--text-secondary)' }}>
-        A pack is this database&apos;s workload over a window, hashed and stored.
-        &quot;What would leave&quot; shows the redacted model tier before any model reads it.
+        &quot;What would leave&quot; previews redacted SQL, statistics and charts for this workload.
+        Names may be visible. Previewing sends nothing to a model.
+        {role === 'admin' && <strong> The signed export includes original SQL text.
+          Keep it private.</strong>}
       </p>
       {error && (
         <p className="text-sm" data-testid="packs-error" style={{ color: 'var(--red)' }}>
@@ -154,7 +175,7 @@ export function EvidencePacks({ database, user }) {
           No evidence pack yet.
         </p>
       )}
-      {packs && packs.length > 0 && (
+      {!error && packs && packs.length > 0 && (
         <ul className="divide-y" style={{ borderColor: 'var(--border)' }}>
           {packs.map(p => (
             <PackRow key={p.content_sha256} database={database} pack={p}

@@ -23,7 +23,7 @@ import (
 func targetMember(t *testing.T, src liveDB) (*pgxpool.Pool, string, int, bool) {
 	t.Helper()
 	if os.Getenv(testdb.SecondClusterEnvName) == "" {
-		other := newDB(t, "")
+		other := newDBOn(t, src.cfg.ConnString(), "")
 		return other.pool, other.name, 18, false
 	}
 	pool, err := pgxpool.New(src.ctx, testdb.CreateDatabaseOnSecondCluster(t, "upgbrief"))
@@ -47,15 +47,15 @@ func targetMember(t *testing.T, src liveDB) (*pgxpool.Pool, string, int, bool) {
 // collation's recorded version differs from the library's, and one
 // logical slot.
 func briefFixture(t *testing.T) (liveDB, string) {
-	d := newDB(t, "")
+	d := newDBOn(t, upgradeSlotServer(t), "")
 	requireBelow18(t, d)
 	slot := "brief_" + randomSuffix(t)
 	d.exec(t, "CREATE EXTENSION vector",
 		`CREATE TABLE public.docs (id int PRIMARY KEY, title text COLLATE "en-US-x-icu")`,
 		"CREATE INDEX docs_title ON public.docs (title)",
 		`UPDATE pg_catalog.pg_collation SET collversion = '0.0'
-		 WHERE collname = 'en-US-x-icu'`,
-		"SELECT pg_create_logical_replication_slot('"+slot+"', 'test_decoding')")
+		 WHERE collname = 'en-US-x-icu'`)
+	createUpgradeSlot(t, d, slot)
 	return d, slot
 }
 

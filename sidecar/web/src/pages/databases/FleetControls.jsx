@@ -40,7 +40,7 @@ export function FleetSearch({ query, onQuery, tags, onTags }) {
               style={chipStyle} data-testid="db-tag-chip">
               {tag}
               <button type="button" aria-label={`Remove tag filter ${tag}`}
-                onClick={() => onTags(tags.filter(t => t !== tag))}>Ãƒâ€”</button>
+                onClick={() => onTags(tags.filter(t => t !== tag))}>×</button>
             </li>
           ))}
         </ul>
@@ -137,7 +137,8 @@ export function SortHeader({ label, sort, onSort }) {
     <th scope="col" aria-sort={state} className={HEAD} style={muted}>
       <button type="button" data-testid={`db-sort-${label}`}
         onClick={() => onSort(nextSort(sort, label))}>
-        {label}{state === 'ascending' ? ' â–²' : state === 'descending' ? ' â–¼' : ''}
+        {label}
+        {state !== 'none' && <span aria-hidden="true">{state === 'ascending' ? ' ▲' : ' ▼'}</span>}
       </button>
     </th>
   )

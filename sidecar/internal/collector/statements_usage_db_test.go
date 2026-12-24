@@ -100,19 +100,20 @@ func TestStatementsClassification_FixedTexts(t *testing.T) {
 		('  copy (SELECT 1) to STDOUT'),
 		('COPY t FROM STDIN'),
 		('/* pg_sage */ SELECT 1'),
+ ('/* pg_sage schema step */ DO $$ BEGIN NULL; END $$'),
 		('(SELECT 1) UNION (SELECT 2)'),
 		('WITH x AS (SELECT 1) SELECT * FROM x'),
 		('SET work_mem = ''64MB'''),
 		('VACUUM t'),
 		('INSERT INTO t VALUES (1)'),
 		('<insufficient privilege>')) AS v(query)`
-	var entries, utility, copyOut int
+	var entries, utility, copyOut, own int
 	if err := pool.QueryRow(context.Background(), classifySQL(src)).
-		Scan(&entries, &utility, &copyOut); err != nil {
+		Scan(&entries, &utility, &copyOut, &own); err != nil {
 		t.Fatalf("classify: %v", err)
 	}
-	if entries != 10 || utility != 5 || copyOut != 2 {
-		t.Fatalf("entries %d utility %d copy_out %d, want 10, 5 (3 COPY, SET, VACUUM), 2",
-			entries, utility, copyOut)
+	if entries != 11 || utility != 5 || copyOut != 2 || own != 2 {
+		t.Fatalf("entries %d utility %d copy_out %d self %d, want 11, 5, 2, 2",
+			entries, utility, copyOut, own)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -85,9 +86,6 @@ func parseDoctorFlags(args []string, stderr io.Writer) (doctorOptions, error) {
 	if fs.NArg() > 0 {
 		return o, fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	if o.pgURL == "" && o.configPath == "" {
-		return o, errors.New("give --pg-url (or --config with a postgres: block)")
-	}
 	return o, nil
 }
 
@@ -97,7 +95,7 @@ func doctorInputs(ctx context.Context, o doctorOptions,
 	stderr io.Writer) (doctor.Inputs, func(), error) {
 	in := doctor.Inputs{ExpectedSteps: schema.MigrationStepNames()}
 	var cfg *config.Config
-	if o.configPath != "" {
+	if o.configPath != "" || o.pgURL == "" {
 		loaded, err := loadDoctorConfig(o)
 		if err != nil {
 			return in, nil, err
@@ -106,7 +104,14 @@ func doctorInputs(ctx context.Context, o doctorOptions,
 	}
 	dsn := o.pgURL
 	if dsn == "" {
-		dsn = cfg.Postgres.DSN()
+		switch {
+		case cfg.HasMetaDB():
+			dsn = cfg.MetaDB
+		case cfg.IsFleet() && len(cfg.Databases) > 0:
+			dsn = fleetStartOrder(cfg.Databases, cfg.FleetLearning.ControlDatabase)[0].ConnString()
+		default:
+			dsn = cfg.Postgres.DSN()
+		}
 	}
 	target, secret, err := openDoctorPool(ctx, dsn)
 	if err != nil {
@@ -127,13 +132,21 @@ func doctorInputs(ctx context.Context, o doctorOptions,
 }
 
 func loadDoctorConfig(o doctorOptions) (*config.Config, error) {
-	args := []string{"--config", o.configPath}
+	var args []string
+	if o.configPath != "" {
+		args = append(args, "--config", o.configPath)
+	}
 	if o.pgURL != "" {
 		args = append(args, "--pg-url", o.pgURL)
 	}
 	cfg, err := config.Load(args)
 	if err != nil {
 		return nil, fmt.Errorf("load --config %s: %w", o.configPath, err)
+	}
+	if cfg.ConfigPath == "" && !cfg.HasMetaDB() && !cfg.IsFleet() &&
+		cfg.Postgres.DatabaseURL == "" && os.Getenv("SAGE_PG_HOST") == "" &&
+		cfg.Postgres.Host == "localhost" && o.pgURL == "" {
+		return nil, errors.New("give --pg-url or configure SAGE_DATABASE_URL or a config file")
 	}
 	return cfg, nil
 }

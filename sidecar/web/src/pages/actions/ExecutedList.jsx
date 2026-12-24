@@ -6,8 +6,9 @@ import { QueryState } from '../../components/QueryState'
 import { SkeletonRow } from '../../components/Skeleton'
 import { useToast } from '../../components/Toast'
 import { formatTotal } from '../../lib/listPaging'
+import { rollbackSnapshot, rollbackTier } from './rollbackReview'
 import { RollbackDialog } from './RollbackControl'
-import { actionRisk, actionRowKey } from './actionFormat'
+import { actionRowKey } from './actionFormat'
 import { ExecutedDetail, executedColumns } from './ExecutedRow'
 
 // ExecutedTab shows the change records of query (the actions list) and
@@ -17,20 +18,26 @@ export function ExecutedTab({ query, ...props }) {
     data-testid="executed-actions-loading">
     {Array.from({ length: 6 }).map((_, i) => <SkeletonRow key={i} cols={4} />)}
   </div>}>
-    {() => <ExecutedList data={query.data} refetch={query.refetch} {...props} />}
+    {() => <ExecutedList data={query.data} refetch={query.refetch} {...props}
+      stale={Boolean(query.loading || query.error || query.stale)} />}
   </QueryState>
 }
 
 // ExecutedList is the In progress or History table (view) of paging.rows,
 // with the rollback dialog for operators and admins.
-export function ExecutedList({ data, paging, refetch, user, view, cases, database }) {
+export function ExecutedList({ data, paging, refetch, user, view, cases, database, stale }) {
   const toast = useToast()
-  const canRollback = user?.role === 'admin' || user?.role === 'operator'
-  const [rollbackRow, setRollbackRow] = useState(null)
+  const canRollback = !stale && (user?.role === 'admin' || user?.role === 'operator')
+  const [review, setReview] = useState(null)
   const actions = paging.rows
+  const valid = review && canRollback && actions.some(row =>
+    rollbackSnapshot(row, database, user) === review.snapshot)
+  if (review && !valid) setReview(null)
+  const rollbackRow = valid ? review.row : null
+  const open = row => setReview({ row, snapshot: rollbackSnapshot(row, database, user) })
 
   function rolledBack(row) {
-    setRollbackRow(null)
+    setReview(null)
     toast.success(`Action ${row.id} rolled back`)
     refetch()
   }
@@ -49,13 +56,14 @@ export function ExecutedList({ data, paging, refetch, user, view, cases, databas
   return (
     <div className="space-y-3">
       <DataTable data-testid="executed-actions-table"
-        columns={executedColumns(actions)} rows={actions} expandable rowKey={actionRowKey}
+        columns={executedColumns(actions, canRollback ? open : null, database)}
+        rows={actions} expandable rowKey={actionRowKey}
         renderExpanded={row => <ExecutedDetail row={row} cases={cases} database={database}
-          canRollback={canRollback} onRollback={setRollbackRow} />} />
+          canRollback={canRollback} onRollback={open} />} />
       <RollbackDialog key={rollbackRow ? actionRowKey(rollbackRow) : 'closed'}
         row={rollbackRow} database={database}
-        riskTier={rollbackRow ? actionRisk(rollbackRow) : undefined}
-        onClose={() => setRollbackRow(null)} onDone={rolledBack} />
+        riskTier={rollbackRow ? rollbackTier(rollbackRow) : undefined}
+        onClose={() => setReview(null)} onDone={rolledBack} />
       <LoadMore paging={paging} testId="actions-load-more" />
       {!paging.focused && <div className="text-xs" data-testid="executed-actions-count"
         style={{ color: 'var(--text-secondary)' }}>

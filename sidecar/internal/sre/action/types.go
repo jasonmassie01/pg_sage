@@ -71,6 +71,7 @@ const (
 	ReasonUnsupportedRoot      ActionReason = "unsupported_root"
 	ReasonIdleInTransaction    ActionReason = "idle_in_transaction"
 	ReasonRootNotBackend       ActionReason = "root_not_a_backend"
+	ReasonWaitingChange        ActionReason = "waiting_change"
 	ReasonShortContention      ActionReason = "short_transaction_contention"
 	ReasonTargetNotActive      ActionReason = "target_not_active"
 	ReasonNoWaiters            ActionReason = "no_waiters"
@@ -100,6 +101,8 @@ var (
 // BackendTarget is the identity and state of the proposal's target
 // session when it was sampled (never query text).
 type BackendTarget struct {
+	StrongWait   bool      `json:"strong_wait,omitempty"`
+	Superuser    bool      `json:"superuser,omitempty"`
 	PID          int32     `json:"pid"`
 	BackendStart time.Time `json:"backend_start"`
 	QueryStart   time.Time `json:"query_start"`

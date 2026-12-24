@@ -11,6 +11,18 @@ import (
 	"github.com/pg-sage/sidecar/internal/llm"
 )
 
+func assertNoModels(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	var body map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != 200 || body["configured"] != false {
+		t.Fatalf("empty model inventory: %d %v %s", w.Code, err, w.Body)
+	}
+	models, ok := body["models"].([]any)
+	if !ok || len(models) != 0 {
+		t.Fatalf("expected models:[], got %s", w.Body)
+	}
+}
+
 func TestListModelsHandler_NotConfigured(t *testing.T) {
 	cfg := &config.LLMConfig{}
 	handler := listModelsHandler(llmController(cfg))
@@ -19,15 +31,7 @@ func TestListModelsHandler_NotConfigured(t *testing.T) {
 
 	handler(w, req)
 
-	if w.Code != http.StatusServiceUnavailable {
-		t.Errorf("expected 503, got %d", w.Code)
-	}
-	var body map[string]string
-	json.NewDecoder(w.Body).Decode(&body)
-	if !strings.Contains(body["error"], "not configured") {
-		t.Errorf("error should mention not configured, got: %s",
-			body["error"])
-	}
+	assertNoModels(t, w)
 }
 
 func TestListModelsHandler_MissingAPIKey(t *testing.T) {
@@ -40,9 +44,7 @@ func TestListModelsHandler_MissingAPIKey(t *testing.T) {
 
 	handler(w, req)
 
-	if w.Code != http.StatusServiceUnavailable {
-		t.Errorf("expected 503, got %d", w.Code)
-	}
+	assertNoModels(t, w)
 }
 
 func TestListModelsHandler_MissingEndpoint(t *testing.T) {
@@ -55,9 +57,7 @@ func TestListModelsHandler_MissingEndpoint(t *testing.T) {
 
 	handler(w, req)
 
-	if w.Code != http.StatusServiceUnavailable {
-		t.Errorf("expected 503, got %d", w.Code)
-	}
+	assertNoModels(t, w)
 }
 
 func TestListModelsHandler_Success(t *testing.T) {

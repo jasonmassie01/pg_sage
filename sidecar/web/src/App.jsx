@@ -1,10 +1,14 @@
 import { useState, useEffect, useCallback } from 'react'
+import { ChangeProgress } from './pages/actions/ChangeProgress'
 import { Layout } from './components/Layout'
+import { withNavigation } from './lib/navigation'
 import { LoginPage } from './pages/LoginPage'
 import { LinkSSOPage } from './pages/LinkSSOPage'
 import { useAPI } from './hooks/useAPI'
 import { useTimeZoneMode } from './lib/time'
 import { resolveSelectedDB } from './lib/selectedDatabase'
+import { queryDetailParams, queryScopeHash } from './lib/workload'
+import { aliasProblem } from './pages/databases/databaseAlias'
 import { readPref, writePref } from './lib/storage'
 import { TimeRangeProvider } from './context/TimeRangeContext'
 import { CommandPalette } from './components/CommandPalette'
@@ -12,7 +16,7 @@ import { AuthStoreBanner, AuthStoreRetry } from './components/AuthStoreStatus'
 import { isAuthStoreUnavailable } from './lib/authExpiry'
 import { LiveEventsProvider } from './hooks/useLiveEvents'
 import { ToastProvider } from './components/Toast'
-import { PostgresMeme } from './components/PostgresMeme'
+import { signOut } from './pages/users/signOut'
 import { renderRoute } from './routeRender'
 import { canonicalRoute } from './routes'
 import { ForcedPasswordChange } from './pages/users/ForcedPasswordChange'
@@ -22,11 +26,75 @@ import { ForcedPasswordChange } from './pages/users/ForcedPasswordChange'
 // (ux-11).
 function getRoute() {
   const route = (window.location.hash || '#/').replace('#', '') || '/'
-  const canonical = canonicalRoute(route)
+  const normalized = canonicalRoute(route)
+  // Keep the legacy report open after reloading its canonical link.
+  const canonical = route.startsWith('/review?') ? legacyReportRoute(normalized) : normalized
   if (canonical !== route) {
     window.history.replaceState(window.history.state, '', `#${canonical}`)
   }
-  return canonical
+  return scopedReviewRoute(canonical)
+}
+
+// Grade chips use ?db=. Normalize internally so the page and the header always
+// follow the same inventory check, including a later change in the picker.
+const checkup = '/advanced/checkup'
+
+function legacyReportRoute(route) {
+  const params = new URLSearchParams(route.slice(checkup.length + 1))
+  if (params.has('run') || params.has('section') || !params.has('database')) return route
+  params.set('section', 'report')
+  return checkup + '?' + params.toString()
+}
+
+function scopedReviewRoute(route) {
+  if (!route.startsWith(checkup + '?')) return route
+  const params = new URLSearchParams(route.slice(checkup.length + 1))
+  const targets = params.getAll('database').length + params.getAll('db').length
+  if (params.has('run') && targets > 1) {
+    // Leave the pin unscoped so ReviewPage rejects it without changing the picker.
+    params.delete('database')
+  } else if (params.getAll('db').length > 1 && !params.has('database')) {
+    params.set('database', '')
+  } else if (params.has('db') && !params.get('database')) {
+    params.set('database', params.get('db'))
+  }
+  if (!params.has('run') && params.has('db') && !params.has('section')) {
+    params.set('section', 'report')
+  }
+  params.delete('db')
+  return checkup + '?' + params.toString()
+}
+
+// The normal picker intentionally chooses a sole database on first visit.
+// A named link must never borrow it for a read receipt or a decision.
+function databaseLinkIssue(route, fleet, selected) {
+  const [path] = route.split('?')
+  const params = new URLSearchParams(route.slice(path.length + 1))
+  const issueLink = path === '/issues' && params.has('id')
+  const changeLink = ['/changes', '/agents'].includes(path) &&
+    (params.has('database') || params.has('db'))
+  const scoped = ['/', checkup, '/ledger', '/database', '/autonomy'].includes(path)
+  if (!issueLink && !changeLink && !scoped) return null
+  if (params.has('db')) return 'invalid' // Only Review accepts and normalizes this shorthand.
+  const names = params.getAll('database')
+  const [db] = names
+  const review = path === checkup
+  // Inbox has its own startup delay and read-only fallback on an inventory outage.
+  if (!names.length && (path === '/' || !selected || selected === 'all')) return null
+  if (review && db && !fleet.data) return null // Review shows the initial inventory error.
+  if (fleet.error || fleet.stale) return 'offline'
+  if (fleet.loading || !fleet.data) return 'loading'
+  if (!names.length) return null
+  // Review rejects invalid record pins with its own explanation.
+  if (review && params.has('run') && !db) return null
+  if (names.length !== 1 || aliasProblem(db)) return 'invalid'
+  const rows = fleet.data.databases
+  if (rows === null) return 'missing'
+  if (!Array.isArray(rows) || rows.some(row => typeof row?.name !== 'string' || !row.name)) {
+    return 'offline'
+  }
+  if (rows.filter(row => row.name === db).length === 1) return null
+  return review && params.has('run') ? 'pin' : 'missing'
 }
 
 function PlatformSignInError({ mode, onReload }) {
@@ -44,7 +112,6 @@ function PlatformSignInError({ mode, onReload }) {
         style={{ background: 'var(--accent-solid)', color: '#fff' }}>
         Reload
       </button>
-      <PostgresMeme route="#/login" compact />
     </div>
   )
 }
@@ -56,6 +123,7 @@ export default function App({ reloadPage = () => window.location.reload() }) {
   // time printed through formatTime follows it.
   useTimeZoneMode()
   const [user, setUser] = useState(null)
+  const [logoutError, setLogoutError] = useState(false)
   const [authChecked, setAuthChecked] = useState(false)
   const [authMode, setAuthMode] = useState(null)
   const [authAttempt, setAuthAttempt] = useState(0)
@@ -108,19 +176,32 @@ export default function App({ reloadPage = () => window.location.reload() }) {
   const { data: fleetData, loading: fleetLoading, error: fleetError,
     refetch: refetchFleet, updatedAt: fleetUpdatedAt } = fleetQuery
 
+  const linkIssue = databaseLinkIssue(route, fleetQuery, selectedDB)
+  const routeParams = new URLSearchParams(route.split('?')[1] || '')
+  const queryTarget = route.startsWith('/query?') ? queryDetailParams(route, null) : null
+  // A rejected query must not change the database for the next task.
+  const linkedDatabase = queryTarget
+    ? queryTarget.queryid && queryTarget.database : routeParams.get('database')
   // A visible linked database becomes the scope; a link to one the user
   // cannot see falls back to all databases (ux-10b).
   useEffect(() => {
-    const linked = new URLSearchParams(route.split('?')[1] || '').get('database')
-    if (!linked || !Array.isArray(fleetData?.databases)) return
-    setSelectedDB(fleetData.databases.some(db => db.name === linked) ? linked : 'all')
-  }, [route, fleetData])
+    if (!linkedDatabase || linkIssue || !Array.isArray(fleetData?.databases)) return
+    const visible = fleetData.databases.some(db => db.name === linkedDatabase)
+    setSelectedDB(visible ? linkedDatabase : 'all')
+  }, [linkedDatabase, fleetData, linkIssue])
 
   useEffect(() => {
-    const handler = () => setRoute(getRoute())
+    const handler = () => {
+      const hash = window.location.hash || '#/'
+      if ('#' + route === hash) return
+      withNavigation(() => {
+        if (window.location.hash !== hash) window.history.replaceState(null, '', hash)
+        setRoute(getRoute())
+      }, () => window.history.replaceState(window.history.state, '', '#' + route))
+    }
     window.addEventListener('hashchange', handler)
     return () => window.removeEventListener('hashchange', handler)
-  }, [])
+  }, [route])
 
   // Return to the login screen when any polling request reports the
   // session has expired, instead of leaving stale pages showing 401s.
@@ -167,24 +248,23 @@ export default function App({ reloadPage = () => window.location.reload() }) {
     )
     // An admin-issued SSO link is used before the holder can sign in (D7).
     if (routePath === '/link-sso') return <LinkSSOPage />
-    return <LoginPage onLogin={setUser} />
+    return <LoginPage onLogin={u => { setLogoutError(false); setUser(u) }} />
   }
 
   async function handleLogout() {
-    // requireJSONMiddleware rejects POSTs without Content-Type:
-    // application/json with 415 (see internal/api/middleware.go:97).
-    // The body-less logout still needs the header.
-    await fetch('/api/v1/auth/logout', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-    })
-    setUser(null)
+    const signedOut = await signOut()
+    setLogoutError(!signedOut)
+    if (signedOut) setUser(null)
   }
+  const signOutFailure = logoutError && (
+    <div role="alert" className="p-3" style={{ background: 'var(--bg-card)' }}>
+      You are still signed in. Try again.
+    </div>
+  )
 
   if (user.must_change_password) {
-    return <ForcedPasswordChange user={user} onLogout={handleLogout}
-      onChanged={() => setUser({ ...user, must_change_password: false })} />
+    return <>{signOutFailure}<ForcedPasswordChange user={user} onLogout={handleLogout}
+      onChanged={() => setUser({ ...user, must_change_password: false })} /></>
   }
 
   // Go may encode an empty slice as null; keep that distinct from an inventory
@@ -196,8 +276,6 @@ export default function App({ reloadPage = () => window.location.reload() }) {
   const databases = databaseInventory || []
   const inventoryError = fleetError || (fleetData && databaseInventory === undefined
     ? new Error('Invalid database inventory response') : null)
-  const routeParams = new URLSearchParams(route.split('?')[1] || '')
-  const linkedDatabase = routeParams.get('database')
   const linkedCase = routeParams.get('case')
   const linkedTag = (routeParams.get('tag') || '').trim()
   // Only inventory-known links may change scope. Resolve it before mounting
@@ -207,26 +285,45 @@ export default function App({ reloadPage = () => window.location.reload() }) {
   // A tag scope (ux-10b) is the fleet narrowed by a tag; a database link wins.
   const scopeTag = linkedDatabase ? '' : linkedTag
   const effectiveDB = scopeTag ? 'all' : resolveSelectedDB(
-    linkKnown ? linkedDatabase : hiddenLink ? 'all' : selectedDB, databaseInventory)
+    linkKnown ? linkedDatabase : linkedDatabase ? 'all' : selectedDB, databaseInventory)
+  const fallback = linkIssue ? 'The link was not opened.' : 'Showing all databases.'
   const scopeNotice = hiddenLink
-    ? `${linkedDatabase} is not a database you can see. Showing all databases.` : ''
-  function scopeHash(tag) {
+    ? `${linkedDatabase} is not a database you can see. ${fallback}` : ''
+  function scopeHash(tag, name) {
+    if (routePath === '/query') return queryScopeHash(route, effectiveDB, name, tag)
     const params = new URLSearchParams(route.split('?')[1] || '')
     // A record number in the previous database cannot identify one in the next.
-    for (const key of ['database', 'tag', 'case', 'finding', 'investigation',
+    for (const key of ['database', 'db', 'tag', 'case', 'finding', 'investigation',
       'action', 'queue', 'plan', 'evidence']) params.delete(key)
+    if (routePath === checkup) {
+      params.delete('run')
+      if (params.get('section') === 'report') params.delete('section')
+    }
+    if (routePath === '/issues') params.delete('id')
+    params.delete('registration_id')
+    if (params.get('tab') === 'discovered') params.delete('tab')
     if (tag) params.set('tag', tag)
     const query = params.toString()
     return `#${routePath}${query ? `?${query}` : ''}`
   }
   function selectDatabase(name) {
+    if (name !== effectiveDB) withNavigation(() => changeDatabase(name))
+    else changeDatabase(name)
+  }
+  function changeDatabase(name) {
     setSelectedDB(name)
-    const next = scopeHash('')
+    const next = scopeHash('', name)
     if (next !== window.location.hash) window.location.hash = next
+    // Apply the new scope and route in the same render, before hashchange.
+    setRoute(getRoute())
   }
   function selectTag(tag) {
+    withNavigation(() => changeTag(tag))
+  }
+  function changeTag(tag) {
     setSelectedDB('all')
     window.location.hash = scopeHash(tag)
+    setRoute(getRoute())
   }
   const selectedDatabase = effectiveDB === 'all'
     ? null
@@ -234,14 +331,17 @@ export default function App({ reloadPage = () => window.location.reload() }) {
 
   const pageState = renderRoute(routePath, {
     route, database: effectiveDB, user, authMode, fleetQuery, fleetData, fleetLoading,
-    databases, databaseInventory, inventoryError, refetchFleet, selectDatabase,
+    databases, databaseInventory, inventoryError, refetchFleet, selectDatabase, linkIssue,
     setSelectedDB, selectedDatabase, linkedCase, scopeTag,
+    // Do not infer fleet intent from singleton resolution or an unrecognized link.
+    defaultInbox: route === '/' && selectedDB === 'all' && !authDegraded,
   })
 
   return (
     <LiveEventsProvider>
       <ToastProvider>
         <TimeRangeProvider>
+          {signOutFailure}
           {authDegraded && <AuthStoreBanner />}
           <Layout data-testid="app-loaded" databases={databases}
             selectedDB={effectiveDB} selectedTag={scopeTag} onSelectTag={selectTag}
@@ -251,13 +351,17 @@ export default function App({ reloadPage = () => window.location.reload() }) {
             fleetData={fleetData ? { ...fleetData, databases } : fleetData}
             fleetUpdatedAt={fleetUpdatedAt}
             onFleetChanged={refetchFleet}
-            onLogout={platformManaged ? undefined : handleLogout}
+            onLogout={platformManaged ? undefined : () => withNavigation(handleLogout)}
             pageTitle={pageState.title}>
+            {!inventoryError && !authDegraded && !hiddenLink && !scopeTag &&
+              <ChangeProgress route={route} user={user} database={effectiveDB}
+                databases={databases} />}
             {pageState.node}
           </Layout>
           <CommandPalette
             databases={databases}
             selectedDB={effectiveDB}
+            selectedTag={scopeTag}
             onSelectDB={selectDatabase}
             user={user}
             authMode={authMode}

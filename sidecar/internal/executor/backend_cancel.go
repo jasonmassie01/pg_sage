@@ -160,35 +160,50 @@ func (r *backendCancelRun) execute(ctx context.Context,
 		return 0, fmt.Errorf("%w: identity evidence is %s old (limit %s)",
 			ErrBackendEvidenceStale, age.Round(time.Millisecond), r.maxAge)
 	}
-	if err := e.signalIdentity(ctx, r.req); err != nil {
+	target := r.req.Target
+	approved := r.req.ApprovedBy
+	sql := cancelSQL(target.PID)
+	before := map[string]any{"pid": target.PID, "backend_start": target.BackendStart,
+		"query_start": target.QueryStart, "database": target.Database, "user": target.User,
+		"query_hash": target.QueryHash, "query_id": target.QueryID, "evidence": r.req.Evidence,
+		"finding_id": r.req.FindingID, "approved_by": approved}
+	key := fmt.Sprintf("cancel:%d:%d:%d", target.PID, target.BackendStart.UnixMicro(),
+		target.QueryStart.UnixMicro())
+	_, err := e.beginEffect(ctx, specialistEffect{kind: "backend_cancel",
+		findingID: r.req.FindingID,
+		decision:  decision.DecisionID,
+		key:       key, operation: sql, before: before})
+	if err != nil {
 		return 0, err
 	}
-	return r.record(ctx, decision)
+	execErr := e.signalIdentity(ctx, r.req)
+	clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	actionID, err := e.recordManualAction(clean, r.req.FindingID, sql, "", before, execErr,
+		&approved, decision.DecisionID, nil)
+	if err != nil {
+		return 0, err
+	}
+	if execErr != nil {
+		return 0, execErr
+	}
+	r.recordDelivery(clean, actionID)
+	return actionID, nil
 }
 
-// record logs the sent cancel. Its outcome says the signal was delivered;
-// recovery is verified separately and closes the verification.
-func (r *backendCancelRun) record(ctx context.Context,
-	decision ActionPolicyDecision) (int64, error) {
+// recordDelivery marks the recorded cancel's signal delivered. The signal
+// was sent and its action and attempt are recorded, so a failed mark is
+// logged, never reported as a failed cancel.
+func (r *backendCancelRun) recordDelivery(ctx context.Context, actionID int64) {
 	e, t := r.executor, r.req.Target
-	approvedBy := r.req.ApprovedBy
-	before := map[string]any{"pid": t.PID, "backend_start": t.BackendStart,
-		"query_start": t.QueryStart, "database": t.Database, "user": t.User,
-		"query_hash": t.QueryHash, "query_id": t.QueryID, "evidence": r.req.Evidence}
-	actionID := e.logManualActionWithDecision(ctx, r.req.FindingID, cancelSQL(t.PID), "",
-		before, nil, &approvedBy, decision.DecisionID, nil)
-	if actionID <= 0 {
-		return 0, fmt.Errorf("the cancel of pid %d was sent but could not be recorded", t.PID)
-	}
 	if _, err := e.pool.Exec(ctx, `/* pg_sage executor */ UPDATE sage.action_log
 		SET outcome = 'success', measured_at = now() WHERE id = $1`, actionID); err != nil {
-		e.logFn("executor", "cancel of pid %d (action %d) sent; marking it delivered "+
+		e.logFn("executor", "signal to pid %d delivered (action %d); marking it delivered "+
 			"failed: %v", t.PID, actionID, err)
-	} else {
-		sql := cancelSQL(t.PID)
-		RecordOutcome(e.databaseName, OutcomeClass(categorizeAction(sql), sql), "success")
+		return
 	}
-	return actionID, nil
+	sql := cancelSQL(t.PID)
+	RecordOutcome(e.databaseName, OutcomeClass(categorizeAction(sql), sql), "success")
 }
 
 // signalIdentity sends pg_cancel_backend only if the backend still matches
@@ -196,7 +211,7 @@ func (r *backendCancelRun) record(ctx context.Context,
 func (e *Executor) signalIdentity(ctx context.Context, req BackendCancel) error {
 	t := req.Target
 	var signalled bool
-	err := e.actionDB().QueryRow(ctx, cancelBackendIdentitySQL, t.PID, t.BackendStart,
+	err := e.signalDB().QueryRow(ctx, cancelBackendIdentitySQL, t.PID, t.BackendStart,
 		t.QueryStart, t.Database, t.User, t.QueryHash, t.QueryID,
 		nonNil(req.ProtectedRoles), nonNil(req.ProtectedApplications)).Scan(&signalled)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !signalled) {

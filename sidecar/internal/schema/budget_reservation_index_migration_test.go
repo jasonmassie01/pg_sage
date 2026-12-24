@@ -5,25 +5,27 @@ import (
 	"testing"
 )
 
-// v2.6.1's budget reservation index is the last step: after the T7 perf
-// gate step, and the last step every boot runs. Its SQL builds the partial
+// v2.6.1's budget reservation index follows the T7 perf gate. Its SQL builds the partial
 // investigation index through the checked index loop. No concurrent access
 // test: the step is a constant string (the bootstrap lock serializes it).
-func TestBudgetReservationStep_IsLastAndBuildsThePartialIndex(t *testing.T) {
+func TestBudgetReservationStep_FollowsPerfGateAndBuildsThePartialIndex(t *testing.T) {
 	steps := trancheSevenMigrations()
-	last := steps[len(steps)-1]
-	if last[0] != "ddlBudgetReservationIndexes" || last[1] != ddlBudgetReservationIndexes() {
-		t.Fatalf("tranche seven ends %s, want ddlBudgetReservationIndexes", last[0])
+	i := indexOfStep(steps, "ddlBudgetReservationIndexes")
+	if i < 1 {
+		t.Fatal("missing budget migration")
 	}
-	if steps[len(steps)-2][0] != "ddlIntegrationPerfIndexes" {
+	last := steps[i]
+	if last[0] != "ddlBudgetReservationIndexes" || last[1] != ddlBudgetReservationIndexes() {
+		t.Fatalf("tranche seven contains %s, want ddlBudgetReservationIndexes", last[0])
+	}
+	if steps[i-1][0] != "ddlIntegrationPerfIndexes" {
 		t.Fatalf("ddlBudgetReservationIndexes follows %s, want ddlIntegrationPerfIndexes",
-			steps[len(steps)-2][0])
+			steps[i-1][0])
 	}
 	all := migrationSteps()
-	if all[len(all)-1].name != "ddlBudgetReservationIndexes" {
-		t.Fatalf("migrationSteps ends %s, want ddlBudgetReservationIndexes",
-			all[len(all)-1].name)
-	}
+	want := []string{"ddlReviewPackHold", "ddlInboxDatabaseSeen", "ddlQueueFindingID",
+		"ddlPlanActionOrdinals", "ddlGuardReleaseScope"}
+	requireMigrationOrder(t, all, 207, want...)
 	sql := ddlBudgetReservationIndexes()
 	for _, want := range []string{"idx_sre_budget_investigation",
 		"sage.sre_budget_reservations", "(deployment_id, database_id, investigation_id)",

@@ -60,8 +60,6 @@ var poolCensusAllow = []censusAllow{
 		"copies base; every caller's tune calls ConfigurePool (self_visibility_test.go)"},
 	{"cmd/pg_sage_sidecar/lint_migration_cmd.go", "connectLintDatabase", censusUserDSN},
 	{"internal/vectorlab/command.go", "commandPool", censusUserDSN},
-	{"internal/api/database_helpers.go", "testFromConnStringAtIP",
-		"config from sageConnectionConfig, which calls selfmonitor.ConfigureConn"},
 	{"internal/agentguard/broker/pool.go", "pools.poolFor",
 		"config from poolConfig: pg_sage's pool Config() under the broker role"},
 	{"internal/clusterlock/clusterlock.go", "connect", "DSN-based cluster lock session"},

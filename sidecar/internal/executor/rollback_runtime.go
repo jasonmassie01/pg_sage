@@ -16,8 +16,10 @@ func (e *Executor) rollbackMonitorConfig(
 ) RollbackMonitorConfig {
 	cfg, _, _ := e.policySnapshot()
 	result := RollbackMonitorConfig{Authorize: authorize, Acquire: e.acquireDDLSlot,
-		Track: e.trackRun, QueueRevert: e.queueRevert, ActionPool: e.actionPool,
-		RoleLock: e.roleLock, clock: e.clock}
+		timeoutFor: e.ddlTimeoutFor,
+		Track:      e.trackRun, QueueRevert: e.queueRevert,
+		ActionPool: firstPool(e.actionPool, e.pools.Change), StopState: e.StopState,
+		RoleLock: e.roleLock, clock: e.clock, recoveryDatabase: e.databaseName}
 	if cfg != nil {
 		result.ThresholdPct = cfg.Trust.RollbackThresholdPct
 		result.WindowMinutes = cfg.Trust.RollbackWindowMinutes
@@ -34,6 +36,16 @@ func (e *Executor) rollbackMonitorConfig(
 		result.V2 = &v2
 	}
 	return result
+}
+
+func (c RollbackMonitorConfig) rollbackTimeout(sql string) time.Duration {
+	if c.timeoutFor != nil {
+		return c.timeoutFor(concurrentIndexRollbackSQL(sql))
+	}
+	if c.StatementTimeout > 0 {
+		return c.StatementTimeout
+	}
+	return time.Minute
 }
 
 // standingRollbackAuthorizer is the yes/no view of standingRollbackDecider.
@@ -82,7 +94,7 @@ func (e *Executor) findingRollbackDecider(
 // acquireDDLSlot takes one slot of the executor-wide DDL semaphore shared by
 // RunCycle, manual/approved execution, custodians and rollbacks.
 func (e *Executor) acquireDDLSlot(ctx context.Context) (func(), error) {
-	if e.ddlSem == nil {
+	if e.ddlSem == nil || e.borrowStart(ctx) {
 		return func() {}, nil
 	}
 	select {

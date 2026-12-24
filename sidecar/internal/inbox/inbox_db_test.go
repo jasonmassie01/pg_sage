@@ -13,6 +13,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/facts"
 	"github.com/pg-sage/sidecar/internal/fleet"
 	"github.com/pg-sage/sidecar/internal/review/modelgate"
+	"github.com/pg-sage/sidecar/internal/review/reviewtest"
 	"github.com/pg-sage/sidecar/internal/schema"
 	"github.com/pg-sage/sidecar/internal/testdb"
 )
@@ -79,6 +80,17 @@ func seedSix(t *testing.T, pool *pgxpool.Pool, db string) (int64, int64, int64) 
 		evidence_sha256, status, expires_at) VALUES ($1, $2, gen_random_uuid(),
 		'index', 'create_index', 2, 3, '{}', sha256('e'::bytea), 'pending',
 		clock_timestamp() + interval '1 hour')`, testDeployment, db)
+	// Warm one real session per source. The two-second read budget must
+	// exercise concurrent queries without first opening a pool of connections.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	for range min(6, pool.Config().MaxConns) {
+		conn, err := pool.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("prepare inbox sessions: %v", err)
+		}
+		defer conn.Release()
+	}
 	return action, fact, grant
 }
 
@@ -155,8 +167,9 @@ func TestInboxDB_DecidedItemsLeaveOnTheNextRead(t *testing.T) {
 	req := Request{Databases: []string{"orders"}}
 	mustExec(t, pool, `UPDATE sage.action_queue SET status = 'approved', decided_at = now()
 		WHERE id = $1`, action)
-	if res := svc.List(ctx, req); res.CountsByKind[KindChangeApproval] != 0 || res.Total != 5 {
-		t.Fatalf("after approve: %+v", res.CountsByKind)
+	if res := svc.List(ctx, req); res.LowerBound ||
+		res.CountsByKind[KindChangeApproval] != 0 || res.Total != 5 {
+		t.Fatalf("after approve: %+v, errors: %+v", res.CountsByKind, res.Errors)
 	}
 	if _, err := facts.NewStore(pool).Decide(ctx, fact,
 		facts.Decision{Confirm: true, Actor: "user:2"}); err != nil {
@@ -263,22 +276,40 @@ func TestInboxDB_ThousandItemsOverFiveHundredDatabases(t *testing.T) {
 // gate's own route) takes it out of the inbox.
 func TestInboxDB_ModelGatePromotionListsUntilApproved(t *testing.T) {
 	pool := inboxDB(t, "inbox_gate")
-	mustExec(t, pool, `INSERT INTO sage.review_gate (model, rule, tick, verdict, reason)
-		VALUES ('m1', 'G-M1', now(), 'pending_approval', 'G-M1: 50 of 50 reviews')`)
+	ctx := context.Background()
+	// Approval rechecks the database, thresholds and live outcomes under lock.
+	th := modelgate.DefaultThresholds()
+	for i := 0; i < th.MinReviews; i++ {
+		_, err := reviewtest.SeedReview(ctx, pool, reviewtest.Review{
+			Database: "shop", Models: []string{"m1"},
+			Steps: []reviewtest.Outcome{
+				{Origin: "generator", Ref: "indexes", Verdict: "improved", Accepted: true},
+				{Origin: "model", Ref: "m1", Verdict: "improved", Accepted: true},
+			},
+		})
+		if err != nil {
+			t.Fatalf("seed review %d: %v", i, err)
+		}
+	}
+	gate := modelgate.New(pool, "shop", modelgate.Options{Thresholds: th})
+	eval, err := gate.Evaluate(ctx, "m1", time.Now())
+	if err != nil || eval.M1State != modelgate.StatePending || eval.Evidence.Reviews.K != 50 {
+		t.Fatalf("want a pending promotion from 50 reviews, got %+v, %v", eval, err)
+	}
+	id := scalarInt(t, pool, `SELECT id FROM sage.review_gate WHERE rule = 'G-M1'`)
 	svc, _ := inboxFleet(t, pool, "shop")
-	res := svc.List(context.Background(), Request{Databases: []string{"shop"},
-		Kinds: []Kind{KindAutonomyPromotion}})
+	req := Request{Databases: []string{"shop"}, Kinds: []Kind{KindAutonomyPromotion}}
+	res := svc.List(ctx, req)
 	if res.Total != 1 || len(res.Errors) != 0 || res.Items[0].Source != "sage.review_gate" ||
-		res.Items[0].Risk != RiskHigh || res.Items[0].Why != "G-M1: 50 of 50 reviews" {
+		res.Items[0].Risk != RiskHigh || res.Items[0].Why != "G-M1: "+eval.M1.Reason ||
+		res.Items[0].ID != fmt.Sprintf("review-gate-%d", id) {
 		t.Fatalf("result %+v, want the gate's one promotion", res)
 	}
-	id := scalarInt(t, pool, `SELECT id FROM sage.review_gate`)
-	if _, err := modelgate.New(pool, "shop", modelgate.Options{}).Approve(
-		context.Background(), id, "admin"); err != nil {
-		t.Fatalf("approve: %v", err)
+	row, err := gate.Approve(ctx, id, "admin")
+	if err != nil || row.ID != id || row.Verdict != modelgate.StateGranted {
+		t.Fatalf("approve: %+v, %v", row, err)
 	}
-	res = svc.List(context.Background(), Request{Databases: []string{"shop"},
-		Kinds: []Kind{KindAutonomyPromotion}})
+	res = svc.List(ctx, req)
 	if res.Total != 0 || len(res.Errors) != 0 {
 		t.Fatalf("after the approval: %+v, want an empty inbox", res)
 	}

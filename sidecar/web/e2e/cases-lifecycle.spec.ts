@@ -92,7 +92,7 @@ test.describe('cases-10: the recommendation lifecycle on a case', () => {
       for (const id of ['41', '42']) {
         const card = page.getByRole('article').filter({ hasText: `public.t${id}` })
         await expect(nextStep(card)).toHaveText('Next step: A proposed change is attached. ' +
-          'Review its evidence, restrictions and decision requirements in Actions.')
+          'Review its evidence, restrictions and decision requirements in Changes.')
         const details = await openDetails(card)
         await expect(details.getByTestId('candidate-retry')).toHaveCount(0)
       }
@@ -111,10 +111,10 @@ test.describe('cases-10: the recommendation lifecycle on a case', () => {
       ])
       await expect(nextStep(page.getByRole('article').filter({ hasText: 'public.t41' })))
         .toHaveText('Next step: Recommendation state unknown. ' +
-          'Review it in Actions before acting.')
+          'Review it in Changes before acting.')
       await expect(nextStep(page.getByRole('article').filter({ hasText: 'public.t42' })))
         .toHaveText('Next step: Whether pg_sage already tried this change could not be ' +
-          'read. Review its history in Actions before acting.')
+          'read. Review its history in Changes before acting.')
     })
 })
 

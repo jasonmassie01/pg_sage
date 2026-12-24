@@ -380,7 +380,7 @@ func TestTextCarriesTheWhyAndFitsChat(t *testing.T) {
 	for _, want := range []string{"Why it needs you", "what-if", "Evidence",
 		"Model rationale", "seq scans by customer_id", "Predicted effect", "38.5%",
 		"CREATE INDEX CONCURRENTLY idx", "Rollback", "DROP INDEX CONCURRENTLY public.idx",
-		"Risk: moderate", "Expires in 23h", "queue item 80", "orders"} {
+		"Risk: moderate", "Expires in 23 hours", "queue item 80", "orders"} {
 		if !strings.Contains(txt, want) {
 			t.Fatalf("text lacks %q:\n%s", want, txt)
 		}

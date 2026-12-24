@@ -32,21 +32,14 @@ func forecastsHandler(
 		}
 		displayName := responseDatabaseName(database)
 		pools := poolsForDatabaseSelection(mgr, database)
-		if len(pools) == 0 {
-			jsonResponse(w, map[string]any{
-				"database":  displayName,
-				"forecasts": []any{},
-			})
-			return
-		}
-		var forecasts []map[string]any
+		forecasts := make([]map[string]any, 0)
 		for _, selected := range pools {
 			dbForecasts, err := queryForecasts(
 				r.Context(), selected.pool)
 			if err != nil {
 				slog.Error("query forecasts failed",
 					"database", selected.name, "error", err)
-				jsonError(w, "failed to query forecasts", 500)
+				deny(w, "failed to query forecasts", 500)
 				return
 			}
 			for _, forecast := range dbForecasts {
@@ -58,9 +51,6 @@ func forecastsHandler(
 			return timeFromMap(forecasts[i], "last_seen").After(
 				timeFromMap(forecasts[j], "last_seen"))
 		})
-		if forecasts == nil {
-			forecasts = []map[string]any{}
-		}
 		jsonResponse(w, map[string]any{
 			"database":  displayName,
 			"forecasts": forecasts,
@@ -85,7 +75,7 @@ func queryHintsHandler(
 		}
 		status := r.URL.Query().Get("status")
 		if status != "" && !queryHintStatuses[status] {
-			jsonError(w, "invalid status", http.StatusBadRequest)
+			deny(w, "invalid status", http.StatusBadRequest)
 			return
 		}
 		if database == "" {
@@ -96,29 +86,20 @@ func queryHintsHandler(
 		}
 		displayName := responseDatabaseName(database)
 		pools := poolsForDatabaseSelection(mgr, database)
-		if len(pools) == 0 {
-			jsonResponse(w, map[string]any{
-				"database": displayName,
-				"hints":    []any{},
-			})
-			return
-		}
-		var hints []map[string]any
+		hints := make([]map[string]any, 0)
 		for _, selected := range pools {
 			dbHints, err := queryQueryHints(
 				r.Context(), selected.pool, status)
 			if err != nil {
 				slog.Error("query hints failed",
 					"database", selected.name, "error", err)
-				jsonError(w, "failed to query hints", 500)
+				deny(w, "failed to query hints", 500)
 				return
 			}
 			for _, hint := range dbHints {
 				hint["database_name"] = selected.name
-				// queryid is a 64-bit hash; JSON numbers lose
-				// precision above 2^53 in browsers (SURF-09).
-				hint["queryid"] = strconv.FormatInt(
-					int64Value(hint["queryid"]), 10)
+				// Preserve 64-bit hashes in browser JSON (SURF-09).
+				hint["queryid"] = strconv.FormatInt(int64Value(hint["queryid"]), 10)
 				hints = append(hints, hint)
 			}
 		}
@@ -126,9 +107,6 @@ func queryHintsHandler(
 			return timeFromMap(hints[i], "created_at").After(
 				timeFromMap(hints[j], "created_at"))
 		})
-		if hints == nil {
-			hints = []map[string]any{}
-		}
 		jsonResponse(w, map[string]any{
 			"database": displayName,
 			"hints":    hints,

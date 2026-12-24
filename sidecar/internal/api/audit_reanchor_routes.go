@@ -23,12 +23,12 @@ const maxReanchorBody = 4 << 10
 func auditSIEMReanchorHandler(d AuditDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if d.SIEMReanchor == nil {
-			jsonError(w, "SIEM export is off", http.StatusNotFound)
+			deny(w, "SIEM export is off", http.StatusNotFound)
 			return
 		}
 		req, err := reanchorRequest(w, r)
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		res, err := d.SIEMReanchor(r.Context(), req)
@@ -81,11 +81,11 @@ func writeReanchorError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, siem.ErrUnknownSink), errors.Is(err, siem.ErrUnknownSource),
 		errors.Is(err, siem.ErrNoCursor):
-		jsonError(w, err.Error(), http.StatusNotFound)
+		deny(w, err.Error(), http.StatusNotFound)
 	case errors.Is(err, siem.ErrNotLeader), errors.Is(err, siem.ErrFenced):
-		jsonError(w, err.Error(), http.StatusConflict)
+		deny(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, siem.ErrInvalidReanchor):
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 	default:
 		internalError(w, r, "re-anchor SIEM cursor", err)
 	}

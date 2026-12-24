@@ -79,19 +79,16 @@ func (e *Executor) prepareConfigChange(ctx context.Context, sql string) (*config
 		if err := e.prepareRoleBudget(ctx, c, stmt); err != nil {
 			return nil, err
 		}
-		return c, nil // no outcome metric
+		if stmt.Name == "work_mem" {
+			if err := e.captureRoleMemory(ctx, c); err != nil {
+				return nil, err
+			}
+		}
+		return c, nil
 	} else {
 		return nil, nil
 	}
-	if metric, table := outcomeMetricFor(c); metric != "" {
-		at := e.databaseNow(ctx, "outcome baseline for "+metric)
-		baseline, err := captureOutcomeBaseline(ctx, e.pool, metric, table, at)
-		if err != nil {
-			e.logFn("executor", "outcome baseline for %q unavailable (change will "+
-				"be unverifiable): %v", sql, err)
-		}
-		c.outcome = baseline
-	}
+	e.recordOutcomeBaseline(ctx, c)
 	return c, nil
 }
 
@@ -193,10 +190,25 @@ func (r *manualRun) prepareConfig(ctx context.Context, beforeState map[string]an
 	if err != nil {
 		return fmt.Errorf("config change refused: %w", err)
 	}
+	if err := r.executor.checkApprovedState(ctx, config); err != nil {
+		return err
+	}
 	if config != nil {
 		r.rollbackSQL = config.rollbackSQL
 		config.record(beforeState)
 	}
 	r.config = config
 	return nil
+}
+
+func (e *Executor) recordOutcomeBaseline(ctx context.Context, c *configChange) {
+	if metric, table := outcomeMetricFor(c); metric != "" {
+		at := e.databaseNow(ctx, "outcome baseline for "+metric)
+		baseline, err := captureOutcomeBaseline(ctx, e.pool, metric, table, at)
+		if err != nil {
+			e.logFn("executor", "outcome baseline for %q unavailable (change will "+
+				"be unverifiable): %v", c.sql, err)
+		}
+		c.outcome = baseline
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/pg-sage/sidecar/internal/change"
 	"github.com/pg-sage/sidecar/internal/fleet"
 	"github.com/pg-sage/sidecar/internal/verify"
 )
@@ -30,11 +31,17 @@ func annotateOutcome(a map[string]any, raw []byte) {
 	if len(raw) > 0 && json.Unmarshal(raw, &outcome) != nil {
 		outcome = nil
 	}
+	applyChangeState(a, change.FromAction(stringValue(a["outcome"]), stringValue(outcome["verdict"])))
 	if outcome == nil {
 		a["verification_outcome"] = nil
 		return
 	}
 	a["verification_outcome"] = outcome
+}
+
+func applyChangeState(row map[string]any, info change.Info) {
+	row["run_state"], row["result_state"] = info.Run, info.Result
+	row["label"], row["result_text"] = info.Label, info.Text
 }
 
 // actionOutcomesHandler serves the outcome ledger the trust system reads:
@@ -48,21 +55,21 @@ func actionOutcomesHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 		}
 		filter, err := parseOutcomeFilter(r)
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		selected, ok := resolveSingleDatabaseRequestPool(mgr, dbName)
 		if !ok {
-			jsonError(w, "database is required", http.StatusBadRequest)
+			deny(w, "database is required", http.StatusBadRequest)
 			return
 		}
 		if selected.pool == nil {
-			jsonError(w, "database not found", http.StatusNotFound)
+			deny(w, "database not found", http.StatusNotFound)
 			return
 		}
 		outcomes, err := verify.NewOutcomeStore(selected.pool).List(r.Context(), filter)
 		if errors.Is(err, verify.ErrInvalidOutcome) {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if err != nil {

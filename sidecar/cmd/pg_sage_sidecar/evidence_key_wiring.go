@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/hex"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -83,6 +84,12 @@ func resolveEvidenceKey(ctx context.Context, c *config.Config, pool *pgxpool.Poo
 	if err != nil {
 		logError("audit", "evidence packs will not be signed: %v", err)
 		return evidenceKey{}
+	}
+	pub := stored.Key.Public().(ed25519.PublicKey)
+	if _, err := pool.Exec(ctx, `INSERT INTO sage.retired_key(key_id,purpose,public_key)
+ VALUES($1,'evidence',$2) ON CONFLICT(key_id) DO NOTHING`,
+		stored.KeyID, hex.EncodeToString(pub)); err != nil {
+		logWarn("audit", "cannot record the public evidence key: %v", err)
 	}
 	if stored.ResealErr != nil {
 		logWarn("audit", "evidence signing key %s: %v", stored.KeyID, stored.ResealErr)

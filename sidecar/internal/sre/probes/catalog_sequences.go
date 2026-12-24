@@ -3,6 +3,8 @@ package probes
 import (
 	"fmt"
 	"strconv"
+
+	"github.com/pg-sage/sidecar/internal/catalogfacts"
 )
 
 // SequenceScanCap bounds how many sequences one sequence_runway statement
@@ -65,9 +67,17 @@ func typeMin(col string) string {
 // Every row carries the slice's coverage: sequences in it, read, used
 // and unreadable; a slice without a used sequence answers one
 // coverage_only row. Owner names are rendered for the returned rows only.
+// Filter both the dependencies and the measurements to the same slice, before
+// ranking by capacity. Looking up unsliced dependencies repeats the whole
+// catalog walk on every pass through a large database.
 var sequenceRunwaySQL = `/* pg_sage sre:sequence_runway v4 */
-WITH k AS (
-    SELECT q.seqrelid, q.seqtypid, q.seqincrement, q.seqcycle, q.seqmin, q.seqmax,
+WITH RECURSIVE counter_input AS (
+  SELECT seqrelid
+    FROM pg_catalog.pg_sequence q
+   WHERE ` + sequenceSliceSQL + `
+)` + catalogfacts.CounterColumnsFromInput + `, k AS (
+    SELECT q.seqrelid, q.seqtypid, q.seqincrement,
+           q.seqcycle AND NOT COALESCE(o.keyed,false) AS seqcycle,q.seqmin, q.seqmax,
            o.refobjid AS owner_rel, o.attname AS owner_att, o.atttypid AS owner_typid,
            ` + typeMax("o.atttypid") + ` AS owner_type_max,
            ` + typeMin("o.atttypid") + ` AS owner_type_min,
@@ -76,18 +86,7 @@ WITH k AS (
     FROM pg_catalog.pg_sequence q
     JOIN pg_catalog.pg_class c ON c.oid = q.seqrelid
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    LEFT JOIN LATERAL (
-        SELECT d.refobjid, a.attname, a.atttypid
-        FROM pg_catalog.pg_depend d
-        JOIN pg_catalog.pg_attribute a
-            ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
-        WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass
-          AND d.objid = q.seqrelid AND d.objsubid = 0
-          AND d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass
-          AND d.refobjsubid > 0 AND d.deptype IN ('a', 'i')
-        ORDER BY d.refobjid, d.refobjsubid
-        LIMIT 1
-    ) o ON true
+    LEFT JOIN narrow_counter o ON o.seqid=q.seqrelid
     WHERE NOT pg_catalog.pg_is_other_temp_schema(c.relnamespace)
       AND ` + sequenceSliceSQL + `
 ), l AS (

@@ -14,18 +14,22 @@ import (
 	"time"
 )
 
-// alloyDBCluster is what the provider reads of an AlloyDB cluster. The
-// network and encryption settings are kept verbatim, so a restore lands in
-// the source's VPC under its key.
+// Restore only writable settings from the Admin API. In particular, a PSC
+// service project and attachment belong to the source, never the clone.
 type alloyDBCluster struct {
-	Name                   string            `json:"name"`
-	State                  string            `json:"state"`
-	ClusterType            string            `json:"clusterType"`
-	DatabaseVersion        string            `json:"databaseVersion"`
-	Labels                 map[string]string `json:"labels"`
-	Network                string            `json:"network"`
-	NetworkConfig          json.RawMessage   `json:"networkConfig"`
-	EncryptionConfig       json.RawMessage   `json:"encryptionConfig"`
+	Name            string                `json:"name"`
+	State           string                `json:"state"`
+	ClusterType     string                `json:"clusterType"`
+	DatabaseVersion string                `json:"databaseVersion"`
+	Labels          map[string]string     `json:"labels"`
+	Network         string                `json:"network"`
+	NetworkConfig   alloyDBClusterNetwork `json:"networkConfig"`
+	PSCConfig       struct {
+		Enabled bool `json:"pscEnabled"`
+	} `json:"pscConfig"`
+	EncryptionConfig struct {
+		KMSKeyName string `json:"kmsKeyName"`
+	} `json:"encryptionConfig"`
 	ContinuousBackupConfig struct {
 		Enabled bool `json:"enabled"`
 	} `json:"continuousBackupConfig"`
@@ -36,13 +40,17 @@ type alloyDBCluster struct {
 
 // alloyDBInstance is what the provider reads of an AlloyDB instance.
 type alloyDBInstance struct {
-	Name            string          `json:"name"`
-	State           string          `json:"state"`
-	InstanceType    string          `json:"instanceType"`
-	IPAddress       string          `json:"ipAddress"`
-	PublicIPAddress string          `json:"publicIpAddress"`
-	MachineConfig   json.RawMessage `json:"machineConfig"`
-	NetworkConfig   json.RawMessage `json:"networkConfig"`
+	Name            string `json:"name"`
+	State           string `json:"state"`
+	InstanceType    string `json:"instanceType"`
+	IPAddress       string `json:"ipAddress"`
+	PublicIPAddress string `json:"publicIpAddress"`
+	MachineConfig   struct {
+		CPUCount    int    `json:"cpuCount,omitempty"`
+		MachineType string `json:"machineType,omitempty"`
+	} `json:"machineConfig"`
+	NetworkConfig          alloyDBInstanceNetwork `json:"networkConfig"`
+	ClientConnectionConfig *alloyDBClientConfig   `json:"clientConnectionConfig"`
 }
 
 // ipKind is "private" or "public" when host is one of the instance's
@@ -98,8 +106,18 @@ var alloyDBOpID = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 func (a *alloyDBHTTP) clusterName(id string) string { return a.parent + "/clusters/" + id }
 
 func (a *alloyDBHTTP) GetCluster(ctx context.Context, id string) (alloyDBCluster, error) {
+	return a.getCluster(ctx, id, nil)
+}
+
+// Only the source needs the recovery window. The default view omits it.
+func (a *alloyDBHTTP) recoverySource(ctx context.Context, id string) (alloyDBCluster, error) {
+	return a.getCluster(ctx, id, url.Values{"view": {"CLUSTER_VIEW_CONTINUOUS_BACKUP"}})
+}
+
+func (a *alloyDBHTTP) getCluster(ctx context.Context, id string,
+	query url.Values) (alloyDBCluster, error) {
 	var out alloyDBCluster
-	err := a.do(ctx, "clusters.get", http.MethodGet, "clusters/"+url.PathEscape(id), nil,
+	err := a.do(ctx, "clusters.get", http.MethodGet, "clusters/"+url.PathEscape(id), query,
 		nil, &out)
 	if err == nil && out.Name != a.clusterName(id) {
 		err = fmt.Errorf("alloydb clusters.get %s: the reply names cluster %q", id, out.Name)

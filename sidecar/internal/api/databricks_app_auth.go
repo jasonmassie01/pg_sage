@@ -38,23 +38,23 @@ func databricksAppAuthMiddleware(resolve databricksAppResolver) func(http.Handle
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
-			if r.URL.Path == "/api/v1/auth/mode" {
+			if r.URL.Path == "/api/v1/auth/mode" || r.URL.Path == "/api/v1/reachability" {
 				next.ServeHTTP(w, r)
 				return
 			}
 			values := r.Header.Values("X-Forwarded-Email")
 			if len(values) != 1 {
-				jsonError(w, "Databricks authentication required", http.StatusUnauthorized)
+				deny(w, "Databricks authentication required", http.StatusUnauthorized)
 				return
 			}
 			email, err := auth.DatabricksAppEmail(values[0])
 			if err != nil {
-				jsonError(w, "invalid Databricks identity", http.StatusUnauthorized)
+				deny(w, "invalid Databricks identity", http.StatusUnauthorized)
 				return
 			}
 			forwardedUser, ok := databricksAppForwardedUser(r)
 			if !ok {
-				jsonError(w, "ambiguous Databricks identity", http.StatusUnauthorized)
+				deny(w, "ambiguous Databricks identity", http.StatusUnauthorized)
 				return
 			}
 			user, err := resolve(r.Context(), email, forwardedUser)
@@ -141,6 +141,7 @@ func unsupportedDatabricksAppProtocol(r *http.Request) bool {
 	p := r.URL.Path
 	return p == "/mcp" || strings.HasPrefix(p, "/mcp/") || p == mcpEndpointPath || strings.HasPrefix(p, mcpEndpointPath+"/") ||
 		strings.HasPrefix(p, specialistPrefix) || isSignedIngestPath(p) ||
+		p == "/api/v1/agents/connect" ||
 		(strings.HasPrefix(p, "/api/v1/agents/") && strings.HasSuffix(p, "/tokens"))
 }
 
@@ -175,13 +176,13 @@ func resetDatabricksAppPinHandler(pool *pgxpool.Pool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.Atoi(r.PathValue("id"))
 		if err != nil || id < 1 {
-			jsonError(w, "invalid user ID", http.StatusBadRequest)
+			deny(w, "invalid user ID", http.StatusBadRequest)
 			return
 		}
 		cleared, err := auth.ResetDatabricksAppUserPin(r.Context(), pool, actorID(r), id,
 			requestClientIP(r))
 		if errors.Is(err, auth.ErrUserNotFound) {
-			jsonError(w, "user not found", http.StatusNotFound)
+			deny(w, "user not found", http.StatusNotFound)
 			return
 		}
 		if err != nil {

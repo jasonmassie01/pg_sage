@@ -47,14 +47,15 @@ describe('investigation attempts', () => {
     fireEvent.click(screen.getByTestId('investigation-toggle'))
     const notice = screen.getByTestId('investigation-new-attempt')
     expect(notice).toHaveTextContent('A new attempt was started')
-    const link = within(notice).getByRole('link', { name: /open attempt 2/i })
-    expect(link).toHaveAttribute('href', `#investigation-${NEW}`)
+    // A button, not href="#investigation-<id>", which routes to Not found
+    // when opened in a new tab (web-product-01).
+    const link = within(notice).getByRole('button', { name: /open attempt 2/i })
     fireEvent.click(link)
     const shown = screen.getByTestId('investigation-attempt')
     expect(shown).toHaveTextContent('Attempt 2')
     expect(shown).toHaveTextContent('replaces an earlier run that expired')
     expect(screen.queryByTestId('investigation-new-attempt')).toBeNull()
-    fireEvent.click(within(shown).getByRole('link', { name: /open the earlier run/i }))
+    fireEvent.click(within(shown).getByRole('button', { name: /open the earlier run/i }))
     expect(screen.getByTestId('investigation-new-attempt')).toBeInTheDocument()
   })
 

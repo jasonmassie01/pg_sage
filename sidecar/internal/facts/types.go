@@ -75,6 +75,7 @@ type Source string
 // Fact sources.
 const (
 	SourceModel    Source = "model"
+	SourceAgent    Source = "agent"
 	SourceOperator Source = "operator"
 	SourceDetector Source = "detector"
 )

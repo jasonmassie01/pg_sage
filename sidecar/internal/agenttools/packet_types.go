@@ -34,10 +34,10 @@ type Packet struct {
 
 // UntrustedText is the finding's free text, as data.
 type UntrustedText struct {
-	Title          string   `json:"title"`
-	Recommendation string   `json:"recommendation"`
-	Rationale      string   `json:"rationale"`
-	Queries        []string `json:"queries"`
+	Title          string          `json:"title"`
+	Recommendation string          `json:"recommendation"`
+	Rationale      string          `json:"rationale"`
+	Queries        []StatementText `json:"queries"`
 }
 
 // Evidence is one measured value behind the finding and where it is from.

@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"time"
@@ -11,11 +12,14 @@ import (
 // detailMap decodes an approved action's finding detail; nil when absent
 // or unreadable (the action then has no producer prediction).
 func detailMap(raw json.RawMessage) map[string]any {
-	if len(raw) == 0 {
+	if !json.Valid(raw) {
 		return nil
 	}
 	var detail map[string]any
-	if json.Unmarshal(raw, &detail) != nil {
+	// A PostgreSQL query ID spans the entire signed bigint range.
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if dec.Decode(&detail) != nil {
 		return nil
 	}
 	return detail

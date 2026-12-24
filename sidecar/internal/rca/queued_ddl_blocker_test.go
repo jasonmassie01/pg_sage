@@ -13,7 +13,7 @@ import (
 func TestBlockersFromFindings_CarriesQueuedDDL(t *testing.T) {
 	findings := []analyzer.Finding{
 		{Category: "lock_chain", Detail: map[string]any{"pid": 100,
-			"total_blocked": 4, "queued_ddl_pid": 200}},
+			"total_blocked": 4, "queued_ddl_pid": 200, "queued_ddl_waiters": 3}},
 		{Category: "lock_chain", Detail: map[string]any{"pid": 300,
 			"total_blocked": 1}},
 		// A wrong-typed marker is ignored, never a panic.
@@ -31,7 +31,8 @@ func TestBlockersFromFindings_CarriesQueuedDDL(t *testing.T) {
 				want[b.PID])
 		}
 	}
-	if d := blockerDescription(bs[0]); !strings.Contains(d, "in-flight DDL pid 200") {
+	if d := blockerDescription(bs[0]); !strings.Contains(d, "in-flight DDL pid 200") ||
+		bs[0].QueuedDDLWaiters != 3 {
 		t.Fatalf("description %q does not name the DDL", d)
 	}
 	if d := blockerDescription(bs[1]); strings.Contains(d, "DDL") {

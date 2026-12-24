@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/pg-sage/sidecar/internal/pgconf"
+	"github.com/pg-sage/sidecar/internal/words"
 )
 
 // whyOf says why the action waits for a person, most specific first: the
@@ -30,7 +31,7 @@ func whyOf(in Inputs, actionType string) []Reason {
 	}
 	if r := in.Rejection; r != nil {
 		text := fmt.Sprintf("An operator rejected this exact change on %s (queue item %d)",
-			r.DecidedAt.UTC().Format("2006-01-02 15:04 UTC"), r.QueueID)
+			words.AlertTime(r.DecidedAt, in.Now.Location().String()), r.QueueID)
 		if strings.TrimSpace(r.Reason) != "" {
 			text += ": " + r.Reason
 		}

@@ -104,26 +104,37 @@ type configResource struct {
 	Properties configProps `json:"properties"`
 }
 
-// ApplyParameter sets (or resets) one server parameter and reports whether
-// it is in effect or waits for a server restart.
-func (a *ParameterAdapter) ApplyParameter(
-	ctx context.Context, change executor.ManagedConfigChange,
-) (executor.ManagedConfigResult, error) {
-	if change.Mechanism != executor.ManagedServerParameter {
-		return executor.ManagedConfigResult{}, fmt.Errorf(
-			"azure: mechanism %q is not server_parameter", change.Mechanism)
-	}
-	if !parameterPattern.MatchString(change.Parameter) {
-		return executor.ManagedConfigResult{}, fmt.Errorf(
-			"azure: invalid parameter name %q", change.Parameter)
+func parameterPrior(c configProps) executor.ManagedParameterPrior {
+	return executor.ManagedParameterPrior{Value: c.Value, Default: c.DefaultValue, Unit: c.Unit,
+		Source: c.Source, Dynamic: c.IsDynamicConfig, ReadOnly: c.IsReadOnly,
+		PendingRestart: c.IsConfigPendingRestart}
+}
+
+// ReadParameter captures the provider state before the executor persists
+// its intent. No administrative data or credentials enter the receipt.
+func (a *ParameterAdapter) ReadParameter(ctx context.Context, change executor.ManagedConfigChange) (
+	executor.ManagedParameterPrior, error) {
+	if change.Mechanism != executor.ManagedServerParameter ||
+		!parameterPattern.MatchString(change.Parameter) {
+		return executor.ManagedParameterPrior{}, executor.ErrManagedConfigUnsupported
 	}
 	current, err := a.getParameter(ctx, change.Parameter)
 	if err != nil {
-		return executor.ManagedConfigResult{}, err
+		return executor.ManagedParameterPrior{}, err
 	}
-	target, source, err := targetValue(change, current)
+	return parameterPrior(current), nil
+}
+
+// ApplyParameter sets (or resets) one server parameter and reports whether
+// it is in effect or waits for a server restart. A refusal before the PUT
+// wraps executor.ErrManagedNotSubmitted: the server is unchanged.
+func (a *ParameterAdapter) ApplyParameter(
+	ctx context.Context, change executor.ManagedConfigChange,
+) (executor.ManagedConfigResult, error) {
+	target, source, err := a.checkChange(ctx, change)
 	if err != nil {
-		return executor.ManagedConfigResult{}, err
+		return executor.ManagedConfigResult{}, fmt.Errorf("%w: %w",
+			executor.ErrManagedNotSubmitted, err)
 	}
 	if err := a.putParameter(ctx, change.Parameter, target, source); err != nil {
 		return executor.ManagedConfigResult{}, err
@@ -133,6 +144,27 @@ func (a *ParameterAdapter) ApplyParameter(
 		return executor.ManagedConfigResult{}, err
 	}
 	return appliedResult(change.Parameter, target, after), nil
+}
+
+// checkChange validates change against the live parameter, before any
+// write, and returns the value and source to set.
+func (a *ParameterAdapter) checkChange(ctx context.Context,
+	change executor.ManagedConfigChange) (string, string, error) {
+	if change.Mechanism != executor.ManagedServerParameter {
+		return "", "", fmt.Errorf("azure: mechanism %q is not server_parameter",
+			change.Mechanism)
+	}
+	if !parameterPattern.MatchString(change.Parameter) {
+		return "", "", fmt.Errorf("azure: invalid parameter name %q", change.Parameter)
+	}
+	current, err := a.getParameter(ctx, change.Parameter)
+	if err != nil {
+		return "", "", err
+	}
+	if change.Prior != nil && *change.Prior != parameterPrior(current) {
+		return "", "", executor.ErrManagedParameterChanged
+	}
+	return targetValue(change, current)
 }
 
 func targetValue(change executor.ManagedConfigChange, current configProps) (string, string, error) {

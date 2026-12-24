@@ -295,7 +295,7 @@ func (w *vacuumWatch) end(
 // signal its own sessions on every provider without a grant.
 func (e *Executor) cancelVacuumBackend(ctx context.Context, pid uint32) error {
 	var cancelled bool
-	if err := e.actionDB().QueryRow(ctx, "/* pg_sage executor */ SELECT pg_cancel_backend($1)",
+	if err := e.signalDB().QueryRow(ctx, "/* pg_sage executor */ SELECT pg_cancel_backend($1)",
 		int32(pid)).Scan(&cancelled); err != nil {
 		return fmt.Errorf("pg_cancel_backend(%d): %w", pid, err)
 	}
@@ -307,6 +307,6 @@ func (e *Executor) cancelVacuumBackend(ctx context.Context, pid uint32) error {
 }
 
 func (e *Executor) readEmergencyStopFlag(ctx context.Context) (bool, error) {
-	state, err := ReadEmergencyStop(ctx, e.pool)
-	return state.Stopped, err
+	state, err := e.StopState(ctx)
+	return state == StopSet, err
 }

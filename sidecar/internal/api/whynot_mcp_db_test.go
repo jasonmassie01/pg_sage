@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pg-sage/sidecar/internal/agenttools"
 	"github.com/pg-sage/sidecar/internal/mcp"
 )
 
@@ -67,7 +68,16 @@ func callWhyNotTool(t *testing.T, server *mcp.Server, ctx context.Context,
 		return nil, response.Error.Code
 	}
 	if response.Result.IsError {
-		return response.Result.StructuredContent, -1
+		content := response.Result.StructuredContent
+		var detail struct {
+			Error struct {
+				Code int `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(content, &detail); err != nil || detail.Error.Code == 0 {
+			t.Fatalf("missing why_not error code: %s (%v)", content, err)
+		}
+		return content, detail.Error.Code
 	}
 	return response.Result.StructuredContent, 0
 }
@@ -85,6 +95,26 @@ func canonicalJSON(t *testing.T, raw []byte) string {
 		t.Fatalf("encode: %v", err)
 	}
 	return string(out)
+}
+
+// Preserve all route fields, including 64-bit identifiers. The warning
+// is the only extra key the MCP envelope may add.
+func routeWithMCPNote(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	note, err := json.Marshal(agenttools.UntrustedNote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields["untrusted_note"] = note
+	out, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 func TestWhyNotMCPMatchesTheRoute(t *testing.T) {
@@ -110,7 +140,8 @@ func TestWhyNotMCPMatchesTheRoute(t *testing.T) {
 		if failed != 0 {
 			t.Fatalf("why_not %s failed (%d): %s", c.args, failed, content)
 		}
-		if got, want := canonicalJSON(t, content), canonicalJSON(t, []byte(raw)); got != want {
+		want := canonicalJSON(t, routeWithMCPNote(t, []byte(raw)))
+		if got := canonicalJSON(t, content); got != want {
 			t.Fatalf("why_not %s:\n%s\nroute %s:\n%s", c.args, got, c.query, want)
 		}
 	}

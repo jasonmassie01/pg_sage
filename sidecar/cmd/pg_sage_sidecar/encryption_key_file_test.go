@@ -34,16 +34,6 @@ func (w *warnLog) String() string {
 	return strings.Join(w.lines, "\n")
 }
 
-// requirePOSIXModes skips tests that read a key file back: Windows reports
-// mode 0666 for every writable file, so the owner-only check cannot pass.
-func requirePOSIXModes(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX file modes are not enforced on Windows (every writable " +
-			"file reads as 0666); the owner-only key file check runs on Linux CI")
-	}
-}
-
 func keyConfig(dataDir string) *config.Config {
 	c := config.DefaultConfig()
 	c.DataDir = dataDir
@@ -80,7 +70,6 @@ func TestResolveEncryptionKey_EmptyDataDirIsPendingThenGenerated(t *testing.T) {
 }
 
 func TestResolveEncryptionKey_FileIsOwnerOnlyAndReused(t *testing.T) {
-	requirePOSIXModes(t)
 	dir := t.TempDir()
 	first := keyConfig(dir)
 	res, err := resolveEncryptionKey(first, (&warnLog{}).logf)
@@ -91,8 +80,8 @@ func TestResolveEncryptionKey_FileIsOwnerOnlyAndReused(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(res.Path)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("key file mode = %v, %v; want 0600", info.Mode().Perm(), err)
+	if err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected a private key file: %v", err)
 	}
 	second := keyConfig(dir)
 	again, err := resolveEncryptionKey(second, (&warnLog{}).logf)
@@ -105,19 +94,16 @@ func TestResolveEncryptionKey_FileIsOwnerOnlyAndReused(t *testing.T) {
 }
 
 func TestResolveEncryptionKey_RefusesGroupReadableFile(t *testing.T) {
-	requirePOSIXModes(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "encryption.key")
 	if err := os.WriteFile(path, []byte(validKeyText()), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	shareTestFile(t, path)
 	c := keyConfig(dir)
 	_, err := resolveEncryptionKey(c, (&warnLog{}).logf)
 	if err == nil || !strings.Contains(err.Error(), path) ||
-		!strings.Contains(err.Error(), "mode 600") {
+		!strings.Contains(err.Error(), "accessible only to its owner") {
 		t.Fatalf("err = %v, want a named error about mode 600 on %s", err, path)
 	}
 	if c.EncryptionKey != "" {
@@ -126,10 +112,9 @@ func TestResolveEncryptionKey_RefusesGroupReadableFile(t *testing.T) {
 }
 
 func TestResolveEncryptionKey_RefusesOversizedFile(t *testing.T) {
-	requirePOSIXModes(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "encryption.key")
-	if err := os.WriteFile(path, []byte(strings.Repeat("A", 4097)), 0o600); err != nil {
+	if err := writeTestOwnerFile(path, []byte(strings.Repeat("A", 4097))); err != nil {
 		t.Fatal(err)
 	}
 	_, err := resolveEncryptionKey(keyConfig(dir), (&warnLog{}).logf)
@@ -140,12 +125,11 @@ func TestResolveEncryptionKey_RefusesOversizedFile(t *testing.T) {
 }
 
 func TestResolveEncryptionKey_RefusesMalformedKey(t *testing.T) {
-	requirePOSIXModes(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "encryption.key")
 	short := base64.StdEncoding.EncodeToString([]byte("sixteen-byte-key"))
 	for _, body := range []string{"", "not base64 !!", short} {
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		if err := writeTestOwnerFile(path, []byte(body)); err != nil {
 			t.Fatal(err)
 		}
 		_, err := resolveEncryptionKey(keyConfig(dir), (&warnLog{}).logf)
@@ -294,7 +278,6 @@ func TestCheckGeneratedKeyID(t *testing.T) {
 // Concurrency: two starts racing on an empty data_dir end with one file
 // and one key (O_EXCL; the loser reads the winner's file).
 func TestCreateEncryptionKeyFile_RaceYieldsOneKey(t *testing.T) {
-	requirePOSIXModes(t)
 	path := filepath.Join(t.TempDir(), "encryption.key")
 	keys := make([]string, 8)
 	errs := make([]error, 8)
@@ -309,7 +292,7 @@ func TestCreateEncryptionKeyFile_RaceYieldsOneKey(t *testing.T) {
 	wg.Wait()
 	for i := range keys {
 		if errs[i] != nil || keys[i] != keys[0] {
-			t.Fatalf("starter %d got %q, %v; want the one key %q", i, keys[i], errs[i], keys[0])
+			t.Fatalf("starter %d did not reuse the same key: %v", i, errs[i])
 		}
 	}
 }

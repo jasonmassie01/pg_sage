@@ -2,6 +2,7 @@ package agenttools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -25,15 +26,19 @@ type WhatIfRequest struct {
 
 // WhatIfResult is HypoPG's estimate, judged with the optimizer's bar.
 type WhatIfResult struct {
-	Available      bool      `json:"available"`
-	Verdict        string    `json:"verdict,omitempty"`
-	Reason         string    `json:"reason,omitempty"`
-	ImprovementPct float64   `json:"improvement_pct"`
-	SizeBytes      int64     `json:"size_bytes"`
-	Measured       int       `json:"measured"`
-	Failed         int       `json:"failed"`
-	QueryIDs       []QueryID `json:"query_ids"`
-	Note           string    `json:"note,omitempty"`
+	Tested           bool          `json:"tested"`
+	WhyNotTested     string        `json:"why_not_tested,omitempty"`
+	PerQuery         []WhatIfQuery `json:"per_query"`
+	AlreadyCoveredBy string        `json:"already_covered_by,omitempty"`
+	Available        bool          `json:"available"`
+	Verdict          string        `json:"verdict,omitempty"`
+	Reason           string        `json:"reason,omitempty"`
+	ImprovementPct   float64       `json:"improvement_pct"`
+	SizeBytes        int64         `json:"size_bytes"`
+	Measured         int           `json:"measured"`
+	Failed           int           `json:"failed"`
+	QueryIDs         []QueryID     `json:"query_ids"`
+	Note             string        `json:"note,omitempty"`
 }
 
 var createIndexPattern = regexp.MustCompile(`(?is)^CREATE\s+(UNIQUE\s+)?INDEX\b`)
@@ -49,41 +54,94 @@ func (t *Tools) WhatIfIndex(ctx context.Context, req WhatIfRequest) (WhatIfResul
 	if err != nil {
 		return WhatIfResult{}, err
 	}
-	if len(req.QueryIDs) == 0 || len(req.QueryIDs) > maxWhatIfQueries {
-		return WhatIfResult{}, invalid("name 1..%d query_ids", maxWhatIfQueries)
+	if (req.QueryIDs != nil && len(req.QueryIDs) == 0) || len(req.QueryIDs) > maxWhatIfQueries {
+		return WhatIfResult{}, invalid("omit query_ids or name 1..%d queries", maxWhatIfQueries)
 	}
-	res := WhatIfResult{QueryIDs: req.QueryIDs}
-	hypo := optimizer.NewHypoPG(t.pool, t.opts.Log)
-	available := hypo.IsAvailable(ctx)
-	if reason := optimizer.HypoPGCannotModel(ddl); reason != "" {
-		res.Available, res.Verdict, res.Reason = available, optimizer.WhatIfUnverified, reason
-		res.Note = "No hypothetical index was planned: HypoPG cannot model this access method."
-		return res, nil
-	}
-	if !available {
-		res.Note = "HypoPG is not installed in this database, so no hypothetical index " +
-			"was planned; install the hypopg extension to compare plans."
-		return res, nil
-	}
-	queries, err := t.whatIfQueries(ctx, req.QueryIDs)
+	target, err := t.whatIfTarget(ctx, ddl)
 	if err != nil {
 		return WhatIfResult{}, err
 	}
+	hypo := optimizer.NewHypoPG(t.pool, t.opts.Log)
+	res := WhatIfResult{Available: hypo.IsAvailable(ctx), QueryIDs: req.QueryIDs,
+		AlreadyCoveredBy: target.coveredBy, PerQuery: []WhatIfQuery{}}
+	if err := ctx.Err(); err != nil {
+		return WhatIfResult{}, fmt.Errorf("what-if index: %w", err)
+	}
+	if reason := optimizer.HypoPGCannotModel(ddl); reason != "" {
+		return res.untested(reason), nil
+	}
+	if !res.Available {
+		return res.untested("HypoPG is unavailable here. Check the extension."), nil
+	}
+	var queries []optimizer.QueryInfo
+	if req.QueryIDs != nil {
+		queries, err = t.whatIfQueries(ctx, req.QueryIDs)
+	} else if target.relation.Name == "" {
+		return res.untested("Cannot resolve this table. Give query_ids and qualify the table."), nil
+	} else {
+		queries, err = t.sampleWhatIf(ctx, target)
+		for _, q := range queries {
+			res.QueryIDs = append(res.QueryIDs, QueryID(q.QueryID))
+		}
+	}
+	if errors.Is(err, ErrUnavailable) {
+		return res.untested("Enable pg_stat_statements to supply workload queries."), nil
+	}
+	if err != nil {
+		return WhatIfResult{}, err
+	}
+	if len(queries) == 0 {
+		return res.untested("No plannable match. Supply query_ids from top_queries."), nil
+	}
+	return t.compareWhatIf(ctx, hypo, res, ddl, queries)
+}
+
+func (t *Tools) compareWhatIf(ctx context.Context, hypo *optimizer.HypoPG, res WhatIfResult,
+	ddl string, queries []optimizer.QueryInfo) (WhatIfResult, error) {
 	measured, err := hypo.Validate(ctx, optimizer.Recommendation{DDL: ddl}, queries)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return WhatIfResult{}, fmt.Errorf("what-if index: %w", ctxErr)
 	}
 	if err != nil {
-		t.opts.Log("WARN", "agenttools: what-if evaluation of %q failed: %v", ddl, err)
+		t.opts.Log("WARN", "agenttools: what-if evaluation failed (%T)", err)
+		return res.untested("HypoPG could not compare plans. Check planner access."), nil
 	}
-	res.Available = true
-	res.Verdict, res.Reason = optimizer.WhatIfVerdict(measured, err,
-		config.DefaultOptHypoPGMinImprovePct)
+	return res.withMeasurements(measured), nil
+}
+
+// WhatIfQuery is a cost comparison, never an execution-time promise.
+type WhatIfQuery struct {
+	QueryID        QueryID `json:"query_id"`
+	Tested         bool    `json:"tested"`
+	Before         float64 `json:"before_cost,omitempty"`
+	After          float64 `json:"after_cost,omitempty"`
+	ImprovementPct float64 `json:"improvement_pct"`
+}
+
+func (res WhatIfResult) untested(reason string) WhatIfResult {
+	res.WhyNotTested, res.Note, res.Reason = reason, reason, reason
+	res.Verdict = optimizer.WhatIfUnverified
+	return res
+}
+
+func (res WhatIfResult) withMeasurements(measured optimizer.WhatIfResult) WhatIfResult {
+	res.Verdict, res.Reason = optimizer.WhatIfVerdict(measured, nil, config.DefaultOptHypoPGMinImprovePct)
 	res.ImprovementPct, res.SizeBytes = measured.Improvement, measured.SizeBytes
 	res.Measured, res.Failed = measured.Measured, measured.Failed
-	res.Note = "Planner cost estimates with a session-local hypothetical index; " +
-		"no index was built."
-	return res, nil
+	for _, id := range res.QueryIDs {
+		before, after, ok := measured.QueryCosts(int64(id))
+		q := WhatIfQuery{QueryID: id, Tested: ok, Before: before, After: after}
+		if ok {
+			q.ImprovementPct = (before - after) / before * 100
+		}
+		res.PerQuery = append(res.PerQuery, q)
+	}
+	if measured.Measured == 0 {
+		return res.untested(res.Reason)
+	}
+	res.Tested = true
+	res.Note = "These are planner estimates. No index was built."
+	return res
 }
 
 // indexDDL accepts exactly one CREATE [UNIQUE] INDEX statement and returns

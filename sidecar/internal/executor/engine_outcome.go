@@ -17,11 +17,8 @@ func (e *Executor) engineOutcome(
 	ctx context.Context, actionID int64, v verify.Verdict,
 ) verify.Outcome {
 	verdict := v.Outcome
-	switch {
-	case verify.DecidedVerdict(verdict):
-	case v.Retain && !v.Revert:
-		verdict = verify.OutcomeImproved // the engine retains only an improvement
-	default:
+	// Retaining an index without a measured improvement earns no credit.
+	if !verify.DecidedVerdict(verdict) {
 		verdict = verify.OutcomeUnverifiable
 	}
 	comparison, _ := v.Evidence["comparison"].(map[string]any)

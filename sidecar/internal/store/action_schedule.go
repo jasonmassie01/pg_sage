@@ -31,25 +31,29 @@ var (
 	ErrScheduleRevised = errors.New("scheduled approval no longer matches its recommendation")
 )
 
-// scheduleQueuedSQL schedules one row approveQueuedSQL could approve.
+// scheduleQueuedSQL schedules one row approveQueuedSQL could approve. The
+// proposal's expiry admits the approval; the approval then holds until its
+// window closes (or, with no known close, until the stale sweep a day after
+// it opens), so a window that opens after the original expiry still runs.
 const scheduleQueuedSQL = `/* pg_sage */ UPDATE sage.action_queue q
 	 SET status = 'scheduled', scheduled_by = $1::int, scheduled_at = now(),
 	     run_after = $4, window_closes_at = $5,
+	     expires_at = GREATEST(q.expires_at,
+	         COALESCE($5::timestamptz, $4::timestamptz + interval '1 day')),
 	     reason = 'approved by user ' || $1::int::text || ' for the next maintenance window'
 	 WHERE q.id = $2
 	   AND q.status = 'pending'
 	   AND q.expires_at > now()
 	   AND (q.cooldown_until IS NULL OR q.cooldown_until <= now())
 	   AND ($3::text IS NULL OR q.proposed_sql = $3)
-	   AND EXISTS (
-	       SELECT 1 FROM sage.findings f
-	        WHERE f.id = q.finding_id AND f.status = 'open'
-	          AND f.acted_on_at IS NULL AND f.resolved_at IS NULL)
+	   AND ` + approvalEvidenceSQL + `
 	 RETURNING ` + queuedActionColumns
 
 // Schedule records userID's approval of a pending row for the window that
 // opens at runAfter and closes at closesAt (nil: not within the planning
-// scan). A non-empty expectSQL must still be the row's proposed SQL.
+// scan). A non-empty expectSQL must still be the row's proposed SQL. The
+// expected proposal is checked on the row as approved, before scheduling
+// extends its expiry.
 func (s *ActionStore) Schedule(ctx context.Context, queueID, userID int, expectSQL string,
 	runAfter time.Time, closesAt *time.Time) (*QueuedAction, error) {
 	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -58,8 +62,20 @@ func (s *ActionStore) Schedule(ctx context.Context, queueID, userID int, expectS
 	if expectSQL != "" {
 		expect = &expectSQL
 	}
-	a, err := scanQueuedAction(s.pool.QueryRow(qctx, scheduleQueuedSQL, userID, queueID,
-		expect, runAfter, closesAt))
+	var a QueuedAction
+	err := pgx.BeginFunc(qctx, s.pool, func(tx pgx.Tx) error {
+		current, err := scanQueuedAction(tx.QueryRow(qctx, queuedActionSelectSQL+
+			` WHERE q.id = $1 FOR UPDATE`, queueID))
+		if err != nil {
+			return err
+		}
+		if err := checkExpectedProposal(qctx, current); err != nil {
+			return err
+		}
+		a, err = scanQueuedAction(tx.QueryRow(qctx, scheduleQueuedSQL, userID, queueID,
+			expect, runAfter, closesAt))
+		return err
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("scheduling action %d: %w", queueID, ErrNotSchedulable)
 	}
@@ -196,12 +212,16 @@ func (s *ActionStore) ClaimDueSchedule(ctx context.Context, queueID int) (
 	err := pgx.BeginFunc(qctx, s.pool, func(tx pgx.Tx) error {
 		var err error
 		a, err = scanQueuedAction(tx.QueryRow(qctx, claimDueSQL, queueID))
+		if err == nil {
+			err = checkExpectedProposal(qctx, a)
+		}
+		if err == nil {
+			err = claimChange(qctx, tx, a)
+		}
 		if err != nil || a.RecommendationID == nil {
 			return err
 		}
-		_, err = recommendation.ApproveTx(qctx, tx, *a.RecommendationID, a.ContentHash,
-			"user:"+strconv.Itoa(derefInt(a.DecidedBy)))
-		return err
+		return approveRevision(qctx, tx, a, derefInt(a.DecidedBy))
 	})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

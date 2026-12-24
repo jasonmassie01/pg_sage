@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/pg-sage/sidecar/internal/evidence/workpack"
+	"github.com/pg-sage/sidecar/internal/sqlident"
 )
 
 // integerRank orders the integer types as format_type prints them.
@@ -117,7 +118,7 @@ func (d debts) columns() []ColumnRef {
 func primaryKey(t workpack.TableFact) (col, typ string, ok bool) {
 	for _, c := range t.Constraints {
 		if m := rePrimaryKey.FindStringSubmatch(c); m != nil {
-			col = unquoteIdent(m[1])
+			col = sqlident.UnquoteCatalog(strings.TrimSpace(m[1]))
 			typ, ok = columnType(t, col)
 			return col, typ, ok
 		}
@@ -138,7 +139,7 @@ func foreignKeys(t workpack.TableFact, byName map[string]workpack.TableFact) []f
 		if !ok {
 			continue
 		}
-		childCol, parentCol := unquoteIdent(m[2]), unquoteIdent(m[4])
+		childCol, parentCol := sqlident.UnquoteCatalog(strings.TrimSpace(m[2])), sqlident.UnquoteCatalog(strings.TrimSpace(m[4]))
 		ct, okC := columnType(t, childCol)
 		pt, okP := columnType(parent, parentCol)
 		if !okC || !okP || integerRank[ct] == 0 || integerRank[ct] >= integerRank[pt] {
@@ -158,7 +159,7 @@ func resolveTable(name, child string, byName map[string]workpack.TableFact,
 ) (workpack.TableFact, bool) {
 	parts := strings.Split(name, ".")
 	for i, p := range parts {
-		parts[i] = unquoteIdent(p)
+		parts[i] = sqlident.UnquoteCatalog(strings.TrimSpace(p))
 	}
 	if len(parts) == 2 {
 		t, ok := byName[parts[0]+"."+parts[1]]
@@ -181,7 +182,7 @@ func timeOrderedKey(t workpack.TableFact) string {
 	}
 	for _, def := range t.Indexes {
 		if m := reIndexLead.FindStringSubmatch(def); m != nil {
-			col := unquoteIdent(m[1])
+			col := sqlident.UnquoteCatalog(strings.TrimSpace(m[1]))
 			if typ, ok := columnType(t, col); ok && timeTypes[typ] {
 				return col
 			}
@@ -212,13 +213,4 @@ func hasColumn(t workpack.TableFact, names ...string) (string, bool) {
 func ref(table, column string) ColumnRef {
 	schema, name, _ := strings.Cut(table, ".")
 	return ColumnRef{Schema: schema, Table: name, Column: column}
-}
-
-// unquoteIdent undoes quote_ident: "Ab""c" is Ab"c; a bare name is as is.
-func unquoteIdent(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
-		return strings.ReplaceAll(s[1:len(s)-1], `""`, `"`)
-	}
-	return s
 }

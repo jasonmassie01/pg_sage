@@ -85,7 +85,7 @@ func (e *WithheldError) Error() string {
 
 func (e *WithheldError) Unwrap() error { return ErrActionWithheld }
 
-// Apply is the one execution pipeline: authorize → lease → DDL slot →
+// Apply is the one execution pipeline: authorize → DDL slot → lease →
 // re-authorize → execute and record under a mandatory deadline → verify.
 // The re-authorization follows every wait, so an emergency stop or policy
 // change made while the action waited stops it; from the re-authorization
@@ -113,7 +113,11 @@ func (e *Executor) Apply(ctx context.Context, intent ActionIntent) (actionID int
 	defer release()
 	runCtx, cancelRun := context.WithTimeout(ctx, stageTimeout)
 	defer cancelRun()
-	runCtx, run, err := e.inflight.begin(runCtx, intent.Request.SQL)
+	if ref := policy.RequestPrincipal(ctx, intent.Request); ref != nil && !policy.IsNarrowing(intent.Request) {
+		runCtx = policy.WithPrincipalRef(runCtx, *ref)
+	}
+	runCtx, run, err := e.inflight.begin(runCtx, intent.Request.SQL,
+		e.restartLabel(intent.Request))
 	if err != nil {
 		return 0, err
 	}
@@ -129,14 +133,7 @@ func (e *Executor) Apply(ctx context.Context, intent ActionIntent) (actionID int
 	if cause := run.stopCause(); cause != nil {
 		return 0, &StoppedError{Cause: cause}
 	}
-	if err := e.checkActionIdentity(runCtx); err != nil {
-		return 0, err
-	}
-	actionID, err = e.executeHeld(runCtx, intent, final)
-	if err != nil || intent.Verify == nil {
-		return actionID, err
-	}
-	return actionID, intent.Verify(runCtx, actionID)
+	return e.executeAuthorized(runCtx, intent, final)
 }
 
 // authorizeIntent asks the standing gate, the only authority. No gate
@@ -161,35 +158,49 @@ func (e *Executor) authorizeIntent(
 	if decision.Decision != PolicyDecisionExecute {
 		return decision, &WithheldError{Decision: decision, Reauthorized: reauthorize}
 	}
-	return decision, nil
+	return e.checkAnswer(ctx, intent, decision)
 }
 
 // prepareIntent runs the admission checks (the intent's own, then the
 // maintenance-privilege precheck of a VACUUM or autovacuum ALTER TABLE),
-// takes the typed-target lease (parking, refusing or queueing on a
-// conflict per serialize_mode) and a DDL slot, and returns their release
-// and whether a lease is held.
+// takes a DDL slot, checks the free connections and takes the typed-target
+// lease (parking, refusing or queueing on a conflict per serialize_mode),
+// and returns their release and whether a lease is held.
 func (e *Executor) prepareIntent(
 	ctx context.Context, intent ActionIntent, first ActionPolicyDecision,
 ) (func(), bool, error) {
+	admit, stop := e.approvalStage(ctx, first)
+	defer stop()
 	if intent.Admit != nil {
-		if err := intent.Admit(ctx, first.DecisionID); err != nil {
+		if err := intent.Admit(admit, first.DecisionID); err != nil {
 			return nil, false, err
 		}
 	}
-	if err := e.admitMaintenance(ctx, intentStatement(intent), first); err != nil {
+	if report := e.ReviewAccess(admit, intentStatement(intent)); report != nil {
+		return nil, false, e.withholdMaintenance(admit, first, report.Code, report.Reason, nil)
+	}
+	if err := e.admitMaintenance(admit, intentStatement(intent), first); err != nil {
+		return nil, false, err
+	}
+	if err := admit.Err(); err != nil {
+		return nil, false, fmt.Errorf("admission expired: %w", err)
+	}
+	// The slot comes first: waiting for it while holding the only lease
+	// connection would refuse the change that holds the slot.
+	releaseSlot, err := e.intentSlot(ctx, intent)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := e.checkIntentStart(ctx, intent); err != nil {
+		releaseSlot()
 		return nil, false, err
 	}
 	releaseLease, leased, err := e.intentLease(ctx, intent, first)
 	if err != nil {
+		releaseSlot()
 		return nil, false, err
 	}
-	releaseSlot, err := e.intentSlot(ctx, intent)
-	if err != nil {
-		releaseLease()
-		return nil, false, err
-	}
-	return func() { releaseSlot(); releaseLease() }, leased, nil
+	return func() { releaseLease(); releaseSlot() }, leased, nil
 }
 
 // intentStatement is the SQL an intent runs: the gate request's, or the
@@ -203,7 +214,7 @@ func intentStatement(intent ActionIntent) string {
 
 func (e *Executor) intentSlot(ctx context.Context, intent ActionIntent) (func(), error) {
 	switch {
-	case intent.SlotHeld:
+	case intent.SlotHeld || e.borrowStart(ctx):
 		return func() {}, nil
 	case intent.WaitForSlot:
 		return e.acquireDDLSlot(ctx)
@@ -258,4 +269,23 @@ func (e *Executor) lockTimeoutMS(sql string, decision ActionPolicyDecision) int 
 		safety = cfg.Safety.LockTimeout()
 	}
 	return ddlLockTimeoutMS(ActionTypeForSQL(sql), safety, decision.LockCeilingMS)
+}
+
+func (e *Executor) executeAuthorized(
+	runCtx context.Context, intent ActionIntent, final ActionPolicyDecision,
+) (int64, error) {
+	identity, cancelCheck := e.approvalStage(runCtx, final)
+	defer cancelCheck()
+	if err := e.checkActionIdentity(identity); err != nil {
+		return 0, err
+	}
+	final = e.rebuildDecision(runCtx, intent, final)
+	if rebuildApproval(final) {
+		return 0, &WithheldError{Decision: final, Reauthorized: true}
+	}
+	actionID, err := e.executeHeld(runCtx, intent, final)
+	if err != nil || intent.Verify == nil {
+		return actionID, err
+	}
+	return actionID, intent.Verify(runCtx, actionID)
 }

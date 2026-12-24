@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/pg-sage/sidecar/internal/rolegrants"
+	"github.com/pg-sage/sidecar/internal/pgversion"
 )
 
 // ErrStatementsUnavailable marks a missing or unreadable pg_stat_statements:
@@ -156,7 +156,7 @@ func checkQueryTextVisible(ctx context.Context, q querier) (bool, error) {
 	defer cancel()
 
 	var visible bool
-	err := q.QueryRow(qctx, "/* pg_sage */ SELECT "+rolegrants.QueryTextVisibleSQL).
+	err := q.QueryRow(qctx, "/* pg_sage */ SELECT "+pgversion.QueryTextVisibleSQL).
 		Scan(&visible)
 	if err != nil {
 		return false, fmt.Errorf("check pg_read_all_stats membership: %w", err)

@@ -139,7 +139,7 @@ func TestFetchKeyDefaults_CanceledIsAnError(t *testing.T) {
 // text_pattern_ops beside btree (email) and measures the LIKE prefix gain
 // a plain btree cannot give under a non-C collation.
 func TestAdmit_PatternOpsBesidePlainBtreeIsMeasured(t *testing.T) {
-	pool := hypopgSessionPool(t)
+	pool := measuredSession(t)
 	var collate string
 	if err := pool.QueryRow(context.Background(), `SELECT datcollate FROM pg_database
 		WHERE datname = current_database()`).Scan(&collate); err != nil {
@@ -149,6 +149,7 @@ func TestAdmit_PatternOpsBesidePlainBtreeIsMeasured(t *testing.T) {
 		t.Skipf("database collation %s: a plain btree already serves LIKE prefixes", collate)
 	}
 	snap := opclassFixture(t, pool)
+	dayOfQueries(t, pool, snap, 1)
 	o := New(pool, &config.OptimizerConfig{HypoPGMinImprovePct: 10, MaxIndexesPerTable: 10,
 		MaxNewPerTable: 3}, noopLog2)
 	tc := opclassDBContext(t, o, snap)

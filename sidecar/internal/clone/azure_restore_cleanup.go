@@ -10,11 +10,11 @@ import (
 // wait polls the restore's progress URL until it is done. A failed
 // operation or poll deletes the server; the deadline leaves it to the
 // reaper. An empty URL is a PUT ARM finished synchronously.
-func (r *azRestore) wait(ctx context.Context, poll string) error {
-	if poll == "" {
+func (r *azRestore) wait(ctx context.Context, op *azureCreateOperation) error {
+	if op.poll == "" {
 		return nil
 	}
-	err := r.api.waitDone(ctx, poll)
+	err := r.api.waitDone(ctx, op)
 	if err == nil {
 		return nil
 	}
@@ -76,9 +76,9 @@ func (a *azureHTTP) deleteOwned(ctx context.Context, name string) error {
 	if err != nil {
 		return fmt.Errorf("azure_restore: read server %s before deleting it: %w", name, err)
 	}
-	if tag := s.Tags[AzureReceiptTag]; tag != name {
-		return fmt.Errorf("%w: server %s (tag %s=%q) is not a pg_sage clone it may delete; "+
-			"nothing deleted", ErrInvalidAzureRestoreConfig, name, AzureReceiptTag, tag)
+	if !s.matchesReceipt(name) {
+		return fmt.Errorf("%w: server %s failed %s ownership checks. Nothing deleted",
+			ErrInvalidAzureRestoreConfig, name, AzureReceiptTag)
 	}
 	if s.Props.State == "Dropping" {
 		return nil
@@ -90,11 +90,11 @@ func (a *azureHTTP) deleteOwned(ctx context.Context, name string) error {
 	return nil
 }
 
-// waitDone polls rawURL until the operation is done: its failure, a poll
+// waitDone polls until the operation is done: its failure, a poll
 // error that is not throttling, or the end of ctx.
-func (a *azureHTTP) waitDone(ctx context.Context, rawURL string) error {
+func (a *azureHTTP) waitDone(ctx context.Context, op *azureCreateOperation) error {
 	for {
-		done, err := a.Operation(ctx, rawURL)
+		done, err := a.Operation(ctx, op)
 		if done {
 			return err
 		}

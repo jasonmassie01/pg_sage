@@ -281,9 +281,12 @@ func (fx *staleFixture) index() string { return "idx_" + fx.table + "_status" }
 // decisionVerdicts counts the standing gate's ledger rows on the target.
 func (fx *staleFixture) decisionVerdicts(t *testing.T) map[string]int {
 	t.Helper()
+	target := fx.f.ObjectIdentifier
+	if fx.f.Category == "missing_fk_index" {
+		target = `"public"."` + fx.table + `"`
+	}
 	rows, err := fx.pool.Query(fx.ctx, `SELECT verdict || '/' || reason, count(*)
-		FROM sage.decision WHERE target_objects = $1::jsonb GROUP BY 1`,
-		`["`+fx.f.ObjectIdentifier+`"]`)
+		FROM sage.decision WHERE target_objects = jsonb_build_array($1::text) GROUP BY 1`, target)
 	if err != nil {
 		t.Fatalf("read decisions: %v", err)
 	}

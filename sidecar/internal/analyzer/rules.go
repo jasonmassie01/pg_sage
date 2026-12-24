@@ -10,6 +10,7 @@ import (
 
 // RuleExtras carries cross-cycle state for rules that need historical context.
 type RuleExtras struct {
+	checkpoints     checkpointHistory
 	FirstSeen       map[string]time.Time
 	RecentlyCreated map[string]time.Time
 	// StatsEpoch is the latest of pg_stat_database.stats_reset and
@@ -105,6 +106,10 @@ var AllRules = []RuleSpec{
 	{"temp_spills", ruleTempSpills, cats("temp_spill"), hasTempSpillWindow},
 
 	// System rules
+	{"deadlocks", ruleDeadlocks, cats("deadlocks"), deadlocksKnown},
+	{"long_query", ruleLongWork, cats("long_query"), longWorkKnown},
+	{"safety", ruleSafety, cats("unsafe_writes", "torn_pages", "damaged_data",
+		"cleanup_switched_off"), safetyKnown},
 	{"cache_hit_ratio", ruleCacheHitRatio, cats("cache_hit_ratio"), hasCacheRatio},
 	{"checkpoint_pressure", ruleCheckpointPressure,
 		cats("checkpoint_pressure"), hasCheckpointWindow},
@@ -121,7 +126,7 @@ var AllRules = []RuleSpec{
 		cats("sequence_exhaustion"), hasSequences},
 
 	// Replication rules
-	{"replication_lag", ruleReplicationLag, cats("replication_lag"), hasReplication},
+	{"replication_lag", ruleReplicationLag, cats("replication_lag", "copy_gone"), hasReplication},
 	{"inactive_slots", ruleInactiveSlots,
 		cats("inactive_slot", "slow_replication_slot"), hasReplication},
 
@@ -186,9 +191,20 @@ func hasForeignKeys(cur, _ *collector.Snapshot) bool {
 func hasTables(cur, _ *collector.Snapshot) bool {
 	return len(cur.Tables) > 0 && cur.Available("tables")
 }
-func hasQueries(cur, _ *collector.Snapshot) bool     { return len(cur.Queries) > 0 }
-func hasSequences(cur, _ *collector.Snapshot) bool   { return len(cur.Sequences) > 0 }
-func hasReplication(cur, _ *collector.Snapshot) bool { return cur.Replication != nil }
+func hasQueries(cur, _ *collector.Snapshot) bool { return len(cur.Queries) > 0 }
+func hasSequences(cur, _ *collector.Snapshot) bool {
+	if !cur.Available("sequences") {
+		return false
+	}
+	c := cur.SequenceCoverage
+	if c != nil {
+		return c.Complete && c.Unreadable == 0 && c.Used == len(cur.Sequences)
+	}
+	return len(cur.Sequences) > 0
+}
+func hasReplication(cur, _ *collector.Snapshot) bool {
+	return cur.Replication != nil && cur.Available("replication")
+}
 
 // hasCacheRatio needs a measured interval with enough block accesses: the
 // first cycle after a start, a reset or a quiet interval proves nothing

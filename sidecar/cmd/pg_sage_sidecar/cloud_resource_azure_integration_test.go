@@ -15,7 +15,7 @@ import (
 // executor's ARM adapter when the process azure.* settings name nothing;
 // without it the same database stays guidance-only.
 func TestFleetAzureResourceInstallsTheManagedConfigAdapter(t *testing.T) {
-	dsn := testdb.SkipUnlessLive(t)
+	dsn := testdb.CreateDatabase(t, "azfleet")
 	markFixtureAsAzure(t, dsn)
 	stubAzureToken(t, nil)
 	resource := config.CloudResourceAzure{
@@ -57,6 +57,7 @@ func buildFleetAzureRuntime(t *testing.T, dsn string,
 	db := parityDatabaseConfig(base, name)
 	db.CloudResource.Azure = resource
 	cfg.Databases = []config.DatabaseConfig{db}
+	prepareFleetLogin(t)
 	initFleetMultiDB()
 	inst := fleetMgr.GetInstance(name)
 	if inst == nil || inst.Pool == nil {

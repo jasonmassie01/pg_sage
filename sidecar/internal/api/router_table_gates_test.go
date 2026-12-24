@@ -71,12 +71,28 @@ func isGated(g routeGate) bool {
 		g == gateOperator || g == gateAdmin
 }
 
+// When HEAD returns no error body, pair it with the same GET. A specialist's own
+// 401 and the platform's 501 have different meanings from the session gate.
+func serveGateProbe(t *testing.T, h http.Handler, p routeProbe, role string) (int, string) {
+	t.Helper()
+	code, body := serveProbe(h, p, role)
+	if p.method != http.MethodHead || code != 401 && code != 403 && code != 501 {
+		return code, body
+	}
+	getCode, getBody := serveProbe(h, routeProbe{http.MethodGet, p.path}, role)
+	if getCode != code || body != "" {
+		t.Errorf("HEAD %s as %q: status %d and %d bytes, want GET status %d and no body",
+			p.path, role, code, len(body), getCode)
+	}
+	return code, getBody
+}
+
 // checkProbeAgainstGate probes one request four ways and reports every
 // answer that contradicts gate.
 func checkProbeAgainstGate(t *testing.T, h http.Handler, label string, p routeProbe,
 	gate routeGate) {
 	t.Helper()
-	code, body := serveProbe(h, p, "")
+	code, body := serveGateProbe(t, h, p, "")
 	if refusedForEveryone(code, body) {
 		return
 	}
@@ -94,7 +110,7 @@ func checkProbeAgainstGate(t *testing.T, h http.Handler, label string, p routePr
 		"admin":    false,
 	}
 	for _, role := range []string{"viewer", "operator", "admin"} {
-		code, body := serveProbe(h, p, role)
+		code, body := serveGateProbe(t, h, p, role)
 		if refusedForEveryone(code, body) {
 			continue
 		}

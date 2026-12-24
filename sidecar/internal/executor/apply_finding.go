@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/pg-sage/sidecar/internal/analyzer"
-	"github.com/pg-sage/sidecar/internal/notify"
 	"github.com/pg-sage/sidecar/internal/recommendation"
 	"github.com/pg-sage/sidecar/internal/selfbudget"
+	"github.com/pg-sage/sidecar/internal/store"
 )
 
 // RunCycle is called after each analyzer cycle. It acts on the durable
@@ -27,6 +28,9 @@ func (e *Executor) RunCycle(ctx context.Context, isReplica bool) {
 		e.resumeIndexVerification(ctx)
 	}
 	if !isReplica {
+		if _, err := e.RecoverChanges(ctx); err != nil {
+			e.logFn("executor", "reconcile approved changes: %v", err)
+		}
 		if err := e.ResumeIndexReplaces(ctx); err != nil {
 			e.logFn("executor", "resume index replacements: %v", err)
 		}
@@ -70,7 +74,8 @@ func (e *Executor) processFinding(
 	ctx context.Context, f analyzer.Finding, isReplica bool,
 	cand *recommendation.Candidate,
 ) {
-	if f.RecommendedSQL == "" || e.unusedDropRefused(ctx, f) {
+	// The upgrade plan owns the dependencies. Its findings are never free-standing.
+	if f.Category == "post_upgrade" || f.RecommendedSQL == "" || e.unusedDropRefused(ctx, f) {
 		return
 	}
 	if err := prepareFindingRollback(&f); err != nil {
@@ -87,8 +92,16 @@ func (e *Executor) processFinding(
 		return
 	}
 	f, ok := e.gateFinding(ctx, f, findingID, cand)
+	if !ok || e.indexDropRefused(ctx, f) {
+		return
+	}
+	f, ok = e.answerFinding(ctx, f)
 	if !ok {
 		return
+	}
+	// Keep a blocked question visible with a remedy, never execute it.
+	if report := e.ReviewAccess(ctx, f.RecommendedSQL); report != nil {
+		f = withApprovalReason(f, report.Reason)
 	}
 	decision := e.evaluateFindingPolicy(ctx, f, isReplica)
 	e.recordShadow(ctx, findingRequest(f, isReplica), f, findingID, cand, decision)
@@ -103,16 +116,34 @@ func (e *Executor) processFinding(
 		// park fell through to Apply and was evaluated twice per cycle).
 		return
 	}
+	e.applyFinding(ctx, f, findingID, isReplica, cand, decision)
+}
+
+func (e *Executor) applyFinding(
+	ctx context.Context, f analyzer.Finding, findingID int64, isReplica bool,
+	cand *recommendation.Candidate, decision ActionPolicyDecision,
+) {
 	if e.recentlyRolledBack(ctx, findingID) {
-		e.releaseBudget(ctx, decision.DecisionID)
 		e.logFn("executor", "skipping %q — rolled back recently (cooldown)", f.Title)
+		e.releaseBudget(ctx, decision.DecisionID)
+		if ActionTypeForSQL(f.RecommendedSQL) == "create_index_concurrently" {
+			f = withApprovalReason(f, "A recent index build for this finding was undone.")
+			e.queueFinding(ctx, f, findingID, decision, cand)
+			return
+		}
 		return
 	}
 	intent := e.findingIntent(f, findingID, isReplica, cand)
 	intent.FirstDecision = &decision
 	_, err := e.Apply(ctx, intent)
-	if errors.Is(err, ErrDDLSlotUnavailable) {
-		e.logFn("executor", "DDL concurrency limit reached, skipping %s", f.RecommendedSQL)
+	var held *WithheldError
+	if errors.As(err, &held) && rebuildApproval(held.Decision) {
+		e.queueFinding(ctx, withApprovalReason(f, held.Decision.Detail), findingID, held.Decision, cand)
+		return
+	}
+	err = e.undoLostDrop(ctx, err, false) // it logs what it did
+	if errors.Is(err, ErrDDLSlotUnavailable) || StartHoldCode(err) != "" {
+		e.logFn("executor", "%v, skipping %s", err, f.RecommendedSQL)
 	}
 }
 
@@ -152,7 +183,7 @@ func (e *Executor) findingIntent(
 	return ActionIntent{
 		Request: findingRequest(f, isReplica), Lease: &lease,
 		Execute: func(ctx context.Context, decision ActionPolicyDecision) (int64, error) {
-			return e.runAuthorizedFinding(ctx, f, findingID, decision, cand), nil
+			return e.runAuthorizedFinding(ctx, f, findingID, decision, cand)
 		},
 		Refused: func(ctx context.Context, decisionID int64, err error) {
 			before := e.snapshotBeforeState(ctx, targetQueryIDs(f))
@@ -177,6 +208,9 @@ func (e *Executor) queueFinding(
 	}
 	proposal := f
 	proposal.ActionRisk = decision.RiskTier
+	if e.permissions != nil {
+		ctx = store.WithQueueDecision(ctx, decision.DecisionID)
+	}
 	queueID, err := e.proposeForApproval(ctx, int(findingID), proposal, cand)
 	if err != nil {
 		e.logFn("executor", "failed to queue %q for approval: %v", f.Title, err)
@@ -220,6 +254,16 @@ func (e *Executor) pendingApproval(
 func (e *Executor) recentlyRejected(
 	ctx context.Context, f analyzer.Finding, findingID int64,
 ) bool {
+	if e.permissions != nil {
+		state, err := e.priorAnswer(ctx, f.RecommendedSQL, f.Severity)
+		if err != nil {
+			e.logFn("executor", "read prior answer: %v", err)
+			return true
+		}
+		if state != "" {
+			return state == "not_now" || state == "never_here"
+		}
+	}
 	checker, ok := e.actionStore.(RejectedActionChecker)
 	if !ok {
 		return false
@@ -250,52 +294,113 @@ func (e *Executor) recentlyRejected(
 func (e *Executor) runAuthorizedFinding(
 	ctx context.Context, f analyzer.Finding, findingID int64,
 	decision ActionPolicyDecision, cand *recommendation.Candidate,
-) int64 {
+) (int64, error) {
 	decisionID := decision.DecisionID
-	beforeState := e.snapshotBeforeState(ctx, targetQueryIDs(f))
+	beforeState := e.approvalSnapshot(ctx, decision, targetQueryIDs(f))
 	if refusal := e.findingRefusal(f); refusal != nil {
-		return e.logRefusedAction(ctx, f, findingID, beforeState, decisionID, refusal)
+		return e.logRefusedAction(ctx, f, findingID, beforeState, decisionID, refusal), refusal
 	}
-	if !e.retireStaleApprovals(ctx, f, findingID, decisionID, cand) {
-		return 0
+	admit, cancel := e.approvalStage(ctx, decision)
+	defer cancel()
+	if err := e.retireStaleApprovals(admit, f, findingID, decisionID, cand); err != nil {
+		return 0, err
 	}
 	var verified verifiedIndexAction
 	verifiedCreate := categorizeAction(f.RecommendedSQL) == "create_index"
 	if verifiedCreate {
 		var err error
-		verified, err = e.admitVerifiedCreate(ctx, &f, beforeState, findingID, decisionID)
+		verified, err = e.admitVerifiedCreate(admit, &f, beforeState, findingID, decisionID)
 		if isAdmissionWithheld(err) {
-			return 0 // recorded once per finding and reason; stays retryable
+			return 0, err // recorded once per finding and reason; stays retryable
 		}
 		if err != nil {
 			e.logFn("executor", "withheld unverifiable CREATE INDEX %q: %v", f.Title, err)
 			markContentBoundWithhold(f, beforeState, err)
-			return e.logRefusedAction(ctx, f, findingID, beforeState, decisionID, err)
+			return e.logRefusedAction(ctx, f, findingID, beforeState, decisionID, err), err
 		}
 	}
-	claim, err := e.claimCandidate(ctx, cand, decisionID)
+	a, err := e.admitAnalyze(admit, f.RecommendedSQL, f.ObjectIdentifier, f.Detail, decision)
+	if err != nil {
+		return 0, err
+	}
+	if a != nil {
+		beforeState["analyze_admission"] = *a
+	}
+	claim, err := e.claimCandidate(admit, cand, decisionID)
 	if err != nil {
 		e.logFn("executor", "skipping %q: %v", f.Title, err)
-		return 0
+		return 0, err
 	}
-	config, execErr := e.prepareAndRunFinding(ctx, &f, beforeState, decision)
+	return e.applyClaimed(ctx, f, findingID, beforeState, decision, claim, verifiedCreate, verified)
+}
+
+// prepareClaimed captures what the finding's undo needs and checks an index
+// drop against the catalog, within the preflight bound of the decision.
+func (e *Executor) prepareClaimed(ctx context.Context, f *analyzer.Finding,
+	beforeState map[string]any, decision ActionPolicyDecision) (*configChange, *indexDrop,
+	error) {
+	prepare, done := e.approvalStage(ctx, decision)
+	defer done()
+	config, err := e.prepareFinding(prepare, f, beforeState)
+	var drop *indexDrop
+	if err == nil {
+		drop, err = e.planIndexDrop(prepare, f.RecommendedSQL, f.Category, f.Detail)
+	}
+	if err == nil {
+		f.RollbackSQL, err = drop.undoOr(prepare, f.RollbackSQL)
+	}
+	if err != nil && prepare.Err() != nil {
+		err = errors.Join(err, prepare.Err())
+	}
+	return config, drop, err
+}
+
+func (e *Executor) applyClaimed(ctx context.Context, f analyzer.Finding, findingID int64,
+	beforeState map[string]any, decision ActionPolicyDecision, claim *recommendation.Claim,
+	verifiedCreate bool, verified verifiedIndexAction) (int64, error) {
+	decisionID := decision.DecisionID
+	config, drop, execErr := e.prepareClaimed(ctx, &f, beforeState, decision)
+	runCtx := drop.begin(ctx, beforeState)
+	if execErr == nil {
+		execErr = e.startApprovedAttempt(ctx, findingID, f.RecommendedSQL, f.RollbackSQL,
+			beforeState, decision, claim)
+	}
+	if needsReconciliation(execErr) || errors.Is(execErr, ErrLockNotAvailable) ||
+		errors.Is(execErr, context.DeadlineExceeded) ||
+		errors.Is(execErr, context.Canceled) {
+		e.logFn("executor", "withheld finding %d: %v", findingID, execErr)
+		settle, stop := e.approvalStage(context.WithoutCancel(ctx), decision)
+		defer stop()
+		e.settleClaim(settle, claim, 0, execErr)
+		return 0, execErr
+	}
+	if execErr == nil {
+		execErr = e.runFindingSQLRecorded(runCtx, f, decision, beforeState)
+	}
+	clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
 	if verifiedCreate && execErr == nil {
-		e.recordCreatedIndexIdentity(ctx, verified.IndexName, beforeState)
+		e.recordCreatedIndexIdentity(clean, verified.IndexName, beforeState)
 	}
-	actionID := e.logClaimedAction(ctx, f, findingID, beforeState, decisionID, execErr, claim)
-	e.settleClaim(ctx, claim, actionID, execErr)
-	if execErr != nil {
-		e.recordFindingFailure(ctx, f, actionID, execErr)
-		return actionID
+	actionID, err := e.recordClaimedAction(clean, f, findingID, beforeState, decisionID,
+		execErr, claim)
+	if err != nil {
+		return 0, err
 	}
-	e.finishFinding(ctx, f, actionID)
+	e.settleClaim(clean, claim, actionID, execErr)
+	if !e.reportClaimed(ctx, clean, f, actionID, execErr, beforeState) {
+		return actionID, execErr
+	}
+	if err := drop.lostCopy(actionID, f.RollbackSQL); err != nil {
+		return actionID, err
+	}
 	switch {
 	case verifiedCreate:
 		e.watchVerifiedCreate(ctx, verified, actionID)
 	case e.settleConfigChange(ctx, actionID, config):
 		e.monitorFinding(ctx, f, actionID)
 	}
-	return actionID
+	return actionID, nil
 }
 
 // prepareAndRunFinding runs the finding's SQL. For a config change it
@@ -307,6 +412,18 @@ func (e *Executor) prepareAndRunFinding(
 	ctx context.Context, f *analyzer.Finding, beforeState map[string]any,
 	decision ActionPolicyDecision,
 ) (*configChange, error) {
+	config, err := e.prepareFinding(ctx, f, beforeState)
+	if err != nil {
+		return nil, err
+	}
+	return config, e.runFindingSQLRecorded(ctx, *f, decision, beforeState)
+}
+
+func (e *Executor) prepareFinding(ctx context.Context, f *analyzer.Finding,
+	beforeState map[string]any) (*configChange, error) {
+	if err := captureRetirement(f.RecommendedSQL, f.RollbackSQL, f.Detail, beforeState); err != nil {
+		return nil, err
+	}
 	config, err := e.prepareConfigChange(ctx, f.RecommendedSQL)
 	if err != nil {
 		e.logFn("executor", "refused config change %q: %v", f.Title, err)
@@ -320,7 +437,10 @@ func (e *Executor) prepareAndRunFinding(
 		config.record(beforeState)
 	}
 	e.predictAction(ctx, f.RecommendedSQL, f.Detail, beforeState)
-	return config, e.runFindingSQLRecorded(ctx, *f, decision, beforeState)
+	if ctx.Err() == context.DeadlineExceeded {
+		beforeState["prediction_timed_out"] = true
+	}
+	return config, nil
 }
 
 // findingRefusal is a reason never to run the finding unattended: backend
@@ -344,101 +464,4 @@ func (e *Executor) findingRefusal(f analyzer.Finding) error {
 		return fmt.Errorf("%s", guidance)
 	}
 	return nil
-}
-
-// runFindingSQL executes the finding's statement with its statement
-// timeout and the decision's lock timeout.
-func (e *Executor) runFindingSQL(
-	ctx context.Context, f analyzer.Finding, decision ActionPolicyDecision,
-) error {
-	return e.runFindingSQLRecorded(ctx, f, decision, nil)
-}
-
-// runFindingSQLRecorded is runFindingSQL that records a failed
-// CONCURRENTLY statement's remnant cleanup in beforeState.
-func (e *Executor) runFindingSQLRecorded(
-	ctx context.Context, f analyzer.Finding, decision ActionPolicyDecision,
-	beforeState map[string]any,
-) error {
-	sql := f.RecommendedSQL
-	if err := e.checkGUCValueSafety(ctx, sql); err != nil {
-		return err
-	}
-	lockOpt := e.lockOption(sql, decision)
-	switch {
-	case roleBudgetActionType(sql) != "":
-		return e.execRoleBudget(ctx, sql, beforeState, e.ddlTimeoutFor(sql),
-			e.lockTimeoutMS(sql, decision))
-	case categorizeAction(sql) == "create_statistics":
-		return ExecStatistics(ctx, e.actionDB(), sql, e.ddlTimeoutFor(sql), lockOpt)
-	case categorizeAction(sql) == "analyze":
-		return e.executeAnalyze(ctx, f, e.lockTimeoutMS(sql, decision))
-	case statementRunsTopLevel(sql):
-		return e.execConcurrentDDL(ctx, sql, beforeState, lockOpt)
-	default:
-		return ExecInTransaction(ctx, e.actionDB(), sql, e.ddlTimeoutFor(sql), lockOpt)
-	}
-}
-
-func (e *Executor) recordFindingFailure(
-	ctx context.Context, f analyzer.Finding, actionID int64, execErr error,
-) {
-	_, _ = finalizeActionVerification(ctx, e.pool, actionID, "failed", execErr.Error())
-	if errors.Is(execErr, ErrLockNotAvailable) {
-		e.logFn("executor", "lock timeout for %q on %s — circuit-breaking table",
-			f.Title, f.ObjectIdentifier)
-		e.noteRecentAction(f.ObjectIdentifier)
-	}
-	e.logFn("executor", "execution failed for %q: %v", f.Title, execErr)
-	e.dispatchEvent(ctx, notify.ActionFailedEvent(
-		f.Title, f.RecommendedSQL, e.databaseName, execErr.Error()))
-}
-
-// finishFinding notifies and writes the audit justification. A config
-// change is reloaded and read back by settleConfigChange.
-func (e *Executor) finishFinding(ctx context.Context, f analyzer.Finding, actionID int64) {
-	e.notifyPostDDL(ctx, f.RecommendedSQL)
-	e.logFn("executor", "executed %q (action %d)", f.Title, actionID)
-	e.dispatchEvent(ctx, notify.ActionExecutedEvent(
-		f.Title, f.RecommendedSQL, e.databaseName))
-	e.noteRecentAction(f.ObjectIdentifier)
-	// Async so LLM latency never blocks the cycle; WithoutCancel so it
-	// survives the execution deadline.
-	if e.justifier != nil {
-		go e.justifyAndStore(context.WithoutCancel(ctx), actionID, f)
-	}
-}
-
-// watchVerifiedCreate hands a created index to the durable verification
-// engine, which retains or reverts it.
-func (e *Executor) watchVerifiedCreate(
-	ctx context.Context, verified verifiedIndexAction, actionID int64,
-) {
-	verified.WatchID = fmt.Sprintf("index-action-%d", actionID)
-	if err := e.indexVerification.WatchApplied(
-		context.WithoutCancel(ctx), verified, actionID,
-	); err != nil {
-		e.logFn("executor", "index verification failed for action %d: %v", actionID, err)
-	}
-}
-
-// monitorFinding starts the verification monitor for a reversible action
-// (and for REINDEX / CREATE STATISTICS, watched without one), or verifies
-// VACUUM/ANALYZE by its metric at once. The monitor is detached from the
-// execution deadline; Shutdown aborts it.
-func (e *Executor) monitorFinding(ctx context.Context, f analyzer.Finding, actionID int64) {
-	if actionID <= 0 {
-		return
-	}
-	if f.RollbackSQL == "" && !monitoredWithoutRollback(f.RecommendedSQL) {
-		e.verifyImmediate(ctx, actionID)
-		return
-	}
-	monitorCfg := e.findingMonitorConfig(f, actionID)
-	e.startRollbackMonitor(func() {
-		MonitorAndRollback(
-			context.WithoutCancel(ctx), e.pool, actionID, f.RollbackSQL,
-			monitorCfg, e.logFn, e.shutdownCh,
-		)
-	})
 }

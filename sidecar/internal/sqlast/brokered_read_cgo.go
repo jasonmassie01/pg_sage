@@ -72,6 +72,7 @@ func describeBrokered(canonical string, q ReadQuery) (BrokeredRead, error) {
 		return BrokeredRead{}, reject("cannot fingerprint the statement: %v", err)
 	}
 	out := BrokeredRead{Canonical: canonical, Fingerprint: fp, Query: q}
+	out.describeColumns(root)
 	total := map[string]int{}
 	walk(root.ProtoReflect(), func(msg protoreflect.Message) bool {
 		switch n := msg.Interface().(type) {

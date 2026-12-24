@@ -28,9 +28,8 @@ func TestRegistryHasEveryOverridableKeyWithAKnownType(t *testing.T) {
 			t.Errorf("%s has no field index", s.Key)
 		}
 	}
-	if overridable != 121 {
-		t.Fatalf("overridable keys = %d, want the 121 the API stored before config-02b",
-			overridable)
+	if overridable != 123 {
+		t.Fatalf("overridable keys = %d, want 123 after retiring value.toil_model_version", overridable)
 	}
 }
 

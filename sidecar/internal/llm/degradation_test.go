@@ -336,7 +336,7 @@ func TestChat_MissingEndpoint_ReturnsError(t *testing.T) {
 func TestChat_MissingAPIKey_ReturnsError(t *testing.T) {
 	cfg := &config.LLMConfig{
 		Enabled:          true,
-		Endpoint:         "http://localhost:1/",
+		Endpoint:         "https://provider.example.invalid/",
 		APIKey:           "",
 		Model:            "test-model",
 		TimeoutSeconds:   1,

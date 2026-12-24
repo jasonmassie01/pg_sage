@@ -20,7 +20,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "finding not found"
+      "code": "not_found",
+      "error": "finding not found",
+      "fix": "Go back to the list.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -192,6 +195,14 @@
           "source": "file/default",
           "value": 0.75
         },
+        "api.public_url": {
+          "source": "file/default",
+          "value": ""
+        },
+        "briefing.schedule": {
+          "source": "file/default",
+          "value": "0 9 * * 1"
+        },
         "clone.dle_endpoint": {
           "source": "file/default",
           "value": ""
@@ -263,6 +274,10 @@
         "llm.context_budget_tokens": {
           "source": "file/default",
           "value": 8192
+        },
+        "llm.daily_tokens": {
+          "source": "file/default",
+          "value": 500000
         },
         "llm.enabled": {
           "source": "file/default",
@@ -358,7 +373,7 @@
         },
         "migration.activity_polling": {
           "source": "file/default",
-          "value": false
+          "value": true
         },
         "migration.ddl_row_threshold": {
           "source": "file/default",
@@ -366,11 +381,11 @@
         },
         "migration.enabled": {
           "source": "file/default",
-          "value": false
+          "value": true
         },
         "migration.log_detection": {
           "source": "file/default",
-          "value": false
+          "value": true
         },
         "migration.mode": {
           "source": "file/default",
@@ -486,7 +501,7 @@
         },
         "schema_lint.enabled": {
           "source": "file/default",
-          "value": false
+          "value": true
         },
         "schema_lint.min_table_rows": {
           "source": "file/default",
@@ -532,10 +547,6 @@
           "source": "file/default",
           "value": true
         },
-        "value.toil_model_version": {
-          "source": "file/default",
-          "value": 1
-        },
         "verify.min_gain_pct": {
           "source": "file/default",
           "value": 20
@@ -563,6 +574,12 @@
       },
       "database_id": 1,
       "desired_generation": 1,
+      "restart_drain": {
+        "for": [],
+        "instance": "\u003cprocess\u003e",
+        "revision": 0,
+        "status": "idle"
+      },
       "restart_supported": false
     }
   },
@@ -592,7 +609,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "config generation conflict: expected 1, durable 2"
+      "code": "content_changed",
+      "error": "config generation conflict: expected 1, durable 2",
+      "fix": "Look at it again, then choose.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -603,7 +623,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "analyzer.disabled_rules: validate: invalid value: analyzer.disabled_rules: \"[seq_scan_heavy]\": unknown rule or category (see docs/findings.md for the rule names)"
+      "code": "invalid_request",
+      "error": "analyzer.disabled_rules: validate: invalid value: analyzer.disabled_rules: \"[seq_scan_heavy]\": unknown rule or category (see docs/findings.md for the rule names)",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -736,6 +759,14 @@
           "source": "file/default",
           "value": 0.75
         },
+        "api.public_url": {
+          "source": "file/default",
+          "value": ""
+        },
+        "briefing.schedule": {
+          "source": "file/default",
+          "value": "0 9 * * 1"
+        },
         "clone.dle_endpoint": {
           "source": "file/default",
           "value": ""
@@ -807,6 +838,10 @@
         "llm.context_budget_tokens": {
           "source": "file/default",
           "value": 8192
+        },
+        "llm.daily_tokens": {
+          "source": "file/default",
+          "value": 500000
         },
         "llm.enabled": {
           "source": "file/default",
@@ -902,7 +937,7 @@
         },
         "migration.activity_polling": {
           "source": "file/default",
-          "value": false
+          "value": true
         },
         "migration.ddl_row_threshold": {
           "source": "file/default",
@@ -910,11 +945,11 @@
         },
         "migration.enabled": {
           "source": "file/default",
-          "value": false
+          "value": true
         },
         "migration.log_detection": {
           "source": "file/default",
-          "value": false
+          "value": true
         },
         "migration.mode": {
           "source": "file/default",
@@ -1030,7 +1065,7 @@
         },
         "schema_lint.enabled": {
           "source": "file/default",
-          "value": false
+          "value": true
         },
         "schema_lint.min_table_rows": {
           "source": "file/default",
@@ -1076,10 +1111,6 @@
           "source": "file/default",
           "value": true
         },
-        "value.toil_model_version": {
-          "source": "file/default",
-          "value": 1
-        },
         "verify.min_gain_pct": {
           "source": "file/default",
           "value": 20
@@ -1107,6 +1138,12 @@
       },
       "database_id": 1,
       "desired_generation": 2,
+      "restart_drain": {
+        "for": [],
+        "instance": "\u003cprocess\u003e",
+        "revision": 0,
+        "status": "idle"
+      },
       "restart_supported": false
     }
   },
@@ -1131,7 +1168,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "config generation conflict: expected 2, durable 3"
+      "code": "content_changed",
+      "error": "config generation conflict: expected 2, durable 3",
+      "fix": "Look at it again, then choose.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -1186,7 +1226,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "failed to reject action"
+      "code": "not_found",
+      "error": "failed to reject action",
+      "fix": "Go back to the list.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -1197,7 +1240,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "policy refused rollback: standing policy unavailable"
+      "code": "invalid_request",
+      "error": "rollback refused: rollback does not drop the index being created: no proof of index ownership",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -1222,7 +1268,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "incident already resolved"
+      "code": "content_changed",
+      "error": "incident already resolved",
+      "fix": "Look at it again, then choose.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -1290,12 +1339,15 @@
       "expires_at": null,
       "host": "127.0.0.1",
       "id": 2,
+      "id_text": "2",
       "max_connections": 2,
       "name": "golden2",
       "owner": "",
       "port": 1,
+      "removal_key": "\u003cregistration\u003e",
       "sslmode": "disable",
       "tags": null,
+      "tier": "full",
       "trust_level": "observation",
       "updated_at": "\u003ctime\u003e",
       "username": "sage"
@@ -1305,11 +1357,14 @@
     "name": "managed create duplicate",
     "role": "admin",
     "request": "POST /api/v1/databases/managed",
-    "status": 500,
+    "status": 409,
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "internal error"
+      "code": "database_exists",
+      "error": "A database with that name is already registered.",
+      "fix": "Look at it again, then choose.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -1333,12 +1388,15 @@
       "expires_at": null,
       "host": "127.0.0.1",
       "id": 1,
+      "id_text": "1",
       "max_connections": 3,
       "name": "primary",
       "owner": "",
       "port": 1,
+      "removal_key": "\u003cregistration\u003e",
       "sslmode": "disable",
       "tags": null,
+      "tier": "full",
       "trust_level": "advisory",
       "updated_at": "\u003ctime\u003e",
       "username": "sage"
@@ -1352,7 +1410,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "Content-Type must be application/json"
+      "code": "invalid_request",
+      "error": "Content-Type must be application/json",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -1363,19 +1424,24 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "could not resolve hostname"
+      "code": "invalid_request",
+      "error": "Enter the database host.",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
     "name": "managed test preview",
     "role": "admin",
     "request": "POST /api/v1/databases/managed/1/test",
-    "status": 200,
+    "status": 400,
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "connection failed",
-      "status": "error"
+      "code": "invalid_request",
+      "error": "Enter the password for the new database connection.",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   }
 ]

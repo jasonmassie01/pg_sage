@@ -44,6 +44,9 @@ type Monitor struct {
 	mu        sync.Mutex
 	lastRun   time.Time
 	evaluated []string
+	// attempted is when the latest run started; it equals lastRun when
+	// that run completed (ReviewCoverage).
+	attempted time.Time
 }
 
 var _ analyzer.EvaluatedCategoryReporter = (*Monitor)(nil)
@@ -79,6 +82,7 @@ func (m *Monitor) Detect(ctx context.Context) ([]analyzer.Finding, error) {
 	if !m.lastRun.IsZero() && now.Sub(m.lastRun) < monitorInterval {
 		return nil, nil
 	}
+	m.attempted = now
 	timeout := m.opts.StatementTimeout
 	if timeout <= 0 {
 		timeout = DefaultStatementTimeout

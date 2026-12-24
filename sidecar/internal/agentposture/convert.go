@@ -1,6 +1,10 @@
 package agentposture
 
-import "github.com/pg-sage/sidecar/internal/analyzer"
+import (
+	"github.com/pg-sage/sidecar/internal/analyzer"
+	"github.com/pg-sage/sidecar/internal/urgency"
+	"time"
+)
 
 // AnalyzerFinding is f as a sage.findings row. It never carries
 // RecommendedSQL or RollbackSQL: the analyzer turns only findings with
@@ -26,6 +30,7 @@ func (f Finding) AnalyzerFinding() analyzer.Finding {
 		detail["data_api_exposed"] = f.DataAPIExposed
 	}
 	exposureDetail(f.Detector, detail)
+	f.addPriority(detail)
 	return analyzer.Finding{
 		Category:         f.Category(),
 		Severity:         string(f.Severity),
@@ -35,5 +40,27 @@ func (f Finding) AnalyzerFinding() analyzer.Finding {
 		Detail:           detail,
 		Recommendation:   f.Recommendation,
 		RuleID:           f.Detector,
+	}
+}
+
+func (f Finding) addPriority(d map[string]any) {
+	s := f.priority
+	if f.Detector == "AP-03" && f.anonymousRead &&
+		(f.DataAPIExposed == DataAPIExposed || f.DataAPIExposed == DataAPINotExposed) {
+		s.Fact = urgency.Exposed{ToStrangers: f.DataAPIExposed == DataAPIExposed}
+	}
+	if s.Fact == nil {
+		return
+	}
+	level, by, horizon, why := urgency.Of(s)
+	if level == urgency.None {
+		return
+	}
+	d["urgency"], d["why"] = string(level), why
+	if by != nil {
+		d["due_at"] = by.UTC().Format(time.RFC3339)
+	}
+	if horizon != "" {
+		d["horizon"] = horizon
 	}
 }

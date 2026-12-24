@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { login, getConsoleErrors } from './helpers';
+import { fixtureTargets } from './fixture-targets';
 
 const ADMIN_EMAIL = process.env.PG_SAGE_ADMIN_EMAIL || 'admin@pg-sage.local';
 const ADMIN_PASS = process.env.PG_SAGE_ADMIN_PASS || 'admin';
@@ -18,29 +19,30 @@ test.describe('Navigation', () => {
     expect(consoleErrors).toEqual([]);
   });
 
-  // Verifies all standard nav links are clickable and update the header
-  test('all nav links work (overview, cases, actions, settings)', async ({
-    page,
-  }) => {
-    // Test ids and page titles come from sidecar/web/src/routes.js; the nav
-    // label of nav-databases is Fleet, its page title is Databases.
+  test('all nav links match their headings and keep the selected database', async ({ page }) => {
+    const selected = fixtureTargets[1].name;
+    const picker = page.getByTestId('database-picker');
+    await picker.selectOption(selected);
+    await page.getByTestId('sidebar-desktop').getByRole('button', { name: 'Advanced' }).click();
     const links = [
-      { tid: 'nav-inbox', label: 'Inbox' },
-      { tid: 'nav-cases', label: 'Issues' },
-      { tid: 'nav-actions', label: 'Changes' },
-      { tid: 'nav-databases', label: 'Databases' },
-      { tid: 'nav-settings', label: 'Settings' },
+      { tid: 'nav-inbox', label: 'Inbox', path: '#/' },
+      { tid: 'nav-cases', label: 'Issues', path: '#/issues' },
+      { tid: 'nav-actions', label: 'Changes', path: '#/changes' },
+      { tid: 'nav-databases', label: 'Fleet', path: '#/manage-databases' },
+      { tid: 'nav-settings', label: 'Settings', path: '#/settings' },
     ];
 
-    for (const link of links) {
-      const navLink = page.locator(
-        `[data-testid="${link.tid}"]`,
-      );
+    for (const { tid, label, path } of links) {
+      const navLink = page.getByTestId(tid);
       await expect(navLink).toBeVisible();
+      // Inbox may also show a live count.
+      await expect(navLink).toContainText(label);
+      await expect(navLink).toHaveAttribute('href', path);
       await navLink.click();
-      // Verify the header updates to show the page name
-      const header = page.locator('main header h1');
-      await expect(header).toContainText(link.label);
+      await expect(page).toHaveURL(url => url.hash.split('?')[0] === path);
+      await expect(navLink).toHaveAttribute('aria-current', 'page');
+      await expect(page.locator('main header h1')).toHaveText(label);
+      await expect(picker).toHaveValue(selected);
     }
   });
 
@@ -48,6 +50,7 @@ test.describe('Navigation', () => {
   test('admin-only links visible for admin (fleet, settings)', async ({
     page,
   }) => {
+    await page.getByTestId('sidebar-desktop').getByRole('button', { name: 'Advanced' }).click();
     const adminTids = [
       'nav-databases',
       'nav-settings',
@@ -79,10 +82,13 @@ test.describe('Navigation', () => {
     await page.goto('/');
     await page.waitForSelector('[data-testid="nav-inbox"]');
 
-    // The header with h1 always exists inside main.
-    // The database picker select only appears when there are
-    // multiple DBs — so we just verify the header area renders.
     const header = page.locator('main header');
     await expect(header).toBeVisible();
+    const picker = header.getByRole('combobox', { name: 'Database scope' });
+    await expect(picker).toBeVisible();
+    const targets = fixtureTargets.map(target => target.name);
+    await expect.poll(async () => picker.locator('option').evaluateAll(options =>
+      options.map(option => option.getAttribute('value')).sort(),
+    )).toEqual(['all', ...targets].sort());
   });
 });

@@ -300,6 +300,7 @@ func TestDropRestoreEmergencyStopQueuesOneCard(t *testing.T) {
 	if r := f.e.ApprovalReadinessWithEvidence(item, time.Now(), false); !r.Eligible {
 		t.Fatalf("card not approvable after the stop: %s", r.DeferReason)
 	}
+	item = approveEffectCard(t, f.e, item, 1)
 	run, err := f.e.RunApprovedAction(f.ctx, item, 1)
 	if err != nil || run.ActionLogID != f.action {
 		t.Fatalf("approved restore = %+v, %v", run, err)

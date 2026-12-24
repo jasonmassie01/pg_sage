@@ -22,7 +22,7 @@ const couldNotRecord = "pg_sage could not record the decision; the card stays us
 
 func writePlanCardError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, chatops.ErrChoiceNotOffered) {
-		sreErrorCode(w, "this card does not offer that decision", "not_offered",
+		denyCode(w, "this card does not offer that decision", "not_offered",
 			http.StatusConflict)
 		return
 	}

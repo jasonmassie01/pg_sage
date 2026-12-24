@@ -105,9 +105,9 @@ func autonomousTestConfig() *config.Config {
 func noopExecLog(string, string, ...any) {}
 
 // Without a pool the emergency-stop flag cannot be read; unknown fails
-// closed (stopped) instead of dereferencing nil.
-func TestCheckEmergencyStopFailsClosedWithoutPool(t *testing.T) {
-	if !CheckEmergencyStop(context.Background(), nil) {
-		t.Fatal("nil pool reported not stopped")
+// closed (StopUnknown) instead of dereferencing nil.
+func TestReadStopStateIsUnknownWithoutPool(t *testing.T) {
+	if s, err := ReadStopState(context.Background(), nil); s != StopUnknown || err == nil {
+		t.Fatalf("nil pool read as %v, %v", s, err)
 	}
 }

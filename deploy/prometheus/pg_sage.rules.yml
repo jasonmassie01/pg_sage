@@ -20,7 +20,7 @@ groups:
 
       - alert: PgSageDatabaseDown
         expr: pg_sage_database_up == 0
-        for: 5m
+        for: 1m
         labels:
           severity: page
         annotations:

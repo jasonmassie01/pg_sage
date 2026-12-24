@@ -11,10 +11,8 @@ import (
 	"github.com/pg-sage/sidecar/internal/testdb"
 )
 
-// T6 round 1 (review-01a): the grade reads whether the analyzer ran from
-// the database's history store. In meta mode the monitored database's own
-// sage.snapshots is not its history: the grade must read the meta store,
-// scoped to this database's id. No concurrency test: producersRan holds
+// T6 round 1 (review-01a): snapshots in either store cannot certify a producer run.
+// Receipt reads are scoped to this database. No concurrency test: the loader holds
 // no state between calls.
 func TestLoaderDB_ProducersReadTheMetaHistoryOfThisDatabaseOnly(t *testing.T) {
 	monitored, ctx := livePool(t)
@@ -43,44 +41,30 @@ func TestLoaderDB_ProducersReadTheMetaHistoryOfThisDatabaseOnly(t *testing.T) {
 	}
 	t.Cleanup(histstore.Register(monitored, "orders", store))
 	l := &DBLoader{Pool: monitored, Database: "orders"}
-	ran, err := l.producersRan(ctx)
-	if err != nil {
-		t.Fatalf("producers: %v", err)
-	}
-	if ran["analyzer"] || ran["migration"] || ran["forecaster"] {
-		t.Fatalf("ran = %v: read history that is not this database's", ran)
+	before := l.findings(ctx)
+	if before.Err != nil || findingResult(before, "query_regression").Status != StatusUnknown {
+		t.Fatalf("cross-scope snapshot became proof: %+v", before)
 	}
 	execAll(t, ctx, meta, `INSERT INTO sage.snapshots (collected_at, category, data,
-		database_id) VALUES (now(), 'system', '{}'::jsonb, 7)`)
-	ran, err = l.producersRan(ctx)
-	if err != nil {
-		t.Fatalf("producers after a meta snapshot: %v", err)
-	}
-	if !ran["analyzer"] || !ran["migration"] || !ran["upgradecheck"] || ran["forecaster"] {
-		t.Fatalf("ran = %v, want the analyzer seen from this database's meta snapshot "+
-			"and no day-old history yet", ran)
+  database_id) VALUES (now()-interval '2 days', 'system', '{}'::jsonb, 7)`)
+	after := l.findings(ctx)
+	for _, cat := range []string{"query_regression", "migration_safety", "forecast_disk_growth"} {
+		if got := findingResult(after, cat); after.Err != nil || got.Status != StatusUnknown {
+			t.Fatalf("snapshot incorrectly certified %s: %+v", cat, got)
+		}
 	}
 }
 
-// Error propagation: a meta store that cannot be read fails the read with
-// the database named, instead of reporting that nothing ran.
-func TestLoaderDB_UnreadableMetaHistoryIsAnError(t *testing.T) {
-	monitored, ctx := livePool(t)
-	meta, err := pgxpool.New(ctx, testdb.CreateDatabase(t, "rubricmetadown"))
+// A broken producer store is distinguishable from missing evidence.
+func TestLoaderDB_UnreadableProducerReceipts(t *testing.T) {
+	p, ctx := livePool(t)
+	closed, err := pgxpool.New(ctx, p.Config().ConnString())
 	if err != nil {
-		t.Fatalf("connect the meta database: %v", err)
+		t.Fatal(err)
 	}
-	store, err := histstore.NewMeta(meta, 7)
-	if err != nil {
-		t.Fatalf("meta store: %v", err)
-	}
-	t.Cleanup(histstore.Register(monitored, "orders", store))
-	meta.Close()
-	ran, err := (&DBLoader{Pool: monitored, Database: "orders"}).producersRan(ctx)
-	if err == nil || ran != nil {
-		t.Fatalf("producersRan = %v, %v; want an error", ran, err)
-	}
-	if got := err.Error(); !strings.Contains(got, "snapshot history of orders") {
-		t.Fatalf("error %q does not name the history read and the database", got)
+	closed.Close()
+	_, err = (&DBLoader{Pool: closed, Database: "orders"}).receipts(ctx)
+	if err == nil || !strings.Contains(err.Error(), "producer receipts of orders") {
+		t.Fatalf("receipt error missing scope: %v", err)
 	}
 }

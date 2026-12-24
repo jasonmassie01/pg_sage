@@ -83,6 +83,9 @@ func (d *Dispatcher) FollowUp(ctx context.Context, incidentID string, evt Event)
 	if strings.TrimSpace(incidentID) == "" {
 		return fmt.Errorf("follow-up needs an incident id")
 	}
+	if evt.Type == EventInvestigationConcluded && evt.Data["state"] == "inconclusive" {
+		return nil
+	}
 	pages, ok := d.store.(IncidentPageStore)
 	if !ok {
 		return ErrFollowUpUnsupported
@@ -106,7 +109,7 @@ func (d *Dispatcher) followUpPage(ctx context.Context, incidentID string, p Inci
 	if err != nil {
 		return fmt.Errorf("loading channel: %w", err)
 	}
-	if !ch.Enabled || ch.Type == "pagerduty" {
+	if !ch.Enabled || ch.Type == "pagerduty" || ch.Type == "opsgenie" || ch.Type == "incidentio" {
 		return nil
 	}
 	out := evt

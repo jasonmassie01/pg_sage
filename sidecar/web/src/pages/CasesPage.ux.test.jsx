@@ -44,7 +44,10 @@ describe('Cases first-time-user workflow', () => {
       ddl_preflight: { requires_rewrite: false, checks: [{ name: 'rewrite', status: 'unknown', detail: 'Table rewrite risk has not been assessed.' }] },
     }] }]
     render(<CasesPage database="prod" user={{ role: 'viewer' }} />)
-    fireEvent.click(screen.getByText('Technical evidence and proposed changes'))
+    const summary = screen.getByTestId('show-technical-evidence')
+    expect(summary.tagName).toBe('SUMMARY')
+    expect(summary).toHaveTextContent('Technical evidence and proposed changes')
+    fireEvent.click(summary)
     expect(screen.getByText('Rewrite: Table rewrite risk has not been assessed.')).toBeVisible()
     expect(screen.queryByText('Rewrite: no')).toBeNull()
   })
@@ -58,7 +61,7 @@ describe('Cases first-time-user workflow', () => {
     const details = within(card).getByTestId('case-technical-details')
     expect(details.open).toBe(false)
     expect(within(details).getByText(/current_value: 950/)).not.toBeVisible()
-    fireEvent.click(within(details).getByText('Technical evidence and proposed changes'))
+    fireEvent.click(within(details).getByTestId('show-technical-evidence'))
     expect(within(details).getByText(/current_value: 950/)).toBeVisible()
     const payload = within(details).getByText('Complete evidence payload').closest('details')
     fireEvent.click(within(payload).getByText('Complete evidence payload'))
@@ -70,7 +73,7 @@ describe('Cases first-time-user workflow', () => {
     const card = screen.getByRole('heading', { name: 'A query used temporary disk space' }).closest('article')
     fireEvent.click(within(card).getByRole('link', { name: 'Review issue' }))
     expect(screen.getAllByRole('article')).toHaveLength(1)
-    for (const [name, route] of [['Explain this', 'ask'], ['Review proposed changes', 'actions']]) {
+    for (const [name, route] of [['Explain this', 'ask'], ['Review proposed changes', 'changes']]) {
       const href = screen.getByRole('link', { name }).getAttribute('href')
       const [path, query] = href.split('?')
       expect(path).toBe(`#/${route}`)
@@ -143,7 +146,7 @@ describe('handoff in a fleet', () => {
     expect(history).toHaveTextContent('Change failed')
     expect(within(history).getByRole('list')).not.toHaveTextContent('Verified')
     expect(within(history).getByRole('link', { name: 'Open change 7' }))
-      .toHaveAttribute('href', '#/actions?action=7&database=prod')
+      .toHaveAttribute('href', '#/changes?action=7&database=prod')
     expect(screen.getByRole('link', { name: 'Review proposed changes' }).getAttribute('href'))
       .toContain('tab=recommendations')
   })

@@ -3,6 +3,7 @@
 // current role. The routes are admin-only; anyone else gets a 403 and the
 // panel is not shown at all.
 import { useCallback, useEffect, useState } from 'react'
+import { jsonWrite } from '../../lib/api'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { ErrorBanner } from '../../components/ErrorBanner'
 import { useConfirmTarget } from '../../hooks/useConfirmTarget'
@@ -47,10 +48,7 @@ function UserPicker({ users, value, onChange }) {
 // linkIdentity posts one mapping and returns why it failed, or null.
 async function linkIdentity(body) {
   try {
-    const res = await fetch(IDENTITIES_URL, {
-      method: 'POST', credentials: 'include',
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    })
+    const res = await jsonWrite('POST', IDENTITIES_URL, body)
     return res.ok ? null : await failureMessage(res, 'Failed to link chat user')
   } catch (err) {
     return `Failed to link chat user: ${err.message}`
@@ -61,7 +59,7 @@ async function linkIdentity(body) {
 async function deleteIdentity(id) {
   let res
   try {
-    res = await fetch(`${IDENTITIES_URL}/${id}`, { method: 'DELETE', credentials: 'include' })
+    res = await jsonWrite('DELETE', `${IDENTITIES_URL}/${id}`)
   } catch (err) {
     throw new Error(`Failed to unlink chat user: ${err.message}`)
   }
@@ -150,7 +148,7 @@ function IdentityTable({ items, onUnlink }) {
     )
   }
   return (
-    <table className="w-full text-sm" data-testid="chat-identities-table">
+    <table className="sage-responsive w-full text-sm" data-testid="chat-identities-table">
       <thead>
         <tr>
           {['Provider', 'Team', 'Chat user', 'pg_sage user', ''].map(h => (
@@ -163,11 +161,11 @@ function IdentityTable({ items, onUnlink }) {
         {items.map(it => (
           <tr key={it.id} data-testid="chat-identity-row"
             style={{ borderTop: '1px solid var(--border)', color: 'var(--text-primary)' }}>
-            <td className="px-2 py-1">{it.provider}</td>
-            <td className="px-2 py-1">{it.team_id || '-'}</td>
-            <td className="px-2 py-1">{it.external_user_id}</td>
-            <td className="px-2 py-1">{it.user_email || `user ${it.user_id}`}</td>
-            <td className="px-2 py-1 text-right">
+            <td data-label="Provider" className="px-2 py-1">{it.provider}</td>
+            <td data-label="Team" className="px-2 py-1">{it.team_id || '-'}</td>
+            <td data-label="Chat user" className="px-2 py-1">{it.external_user_id}</td>
+            <td data-label="pg_sage user" className="px-2 py-1">{it.user_email || `user ${it.user_id}`}</td>
+            <td data-label="Actions" className="px-2 py-1 text-right">
               <button type="button" onClick={() => onUnlink(it)}
                 data-testid="chat-identity-unlink" className="text-xs px-2 py-1 rounded"
                 style={{ color: 'var(--red)' }}>

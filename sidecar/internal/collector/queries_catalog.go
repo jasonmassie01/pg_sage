@@ -1,5 +1,7 @@
 package collector
 
+import "github.com/pg-sage/sidecar/internal/catalogfacts"
+
 // Catalog SQL for the bounded reads (perf fix phase): the per-relation
 // work is limited to the exact top-N, changed index definitions, and one
 // lock-budgeted page of sequences per transaction.
@@ -20,7 +22,7 @@ const sequenceLockBudgetSQL = `(current_setting('max_locks_per_transaction')::in
 // other sessions' temporary sequences and sage's own skipped, last values
 // read only where the role may (unreadable ones are counted). page_limit
 // is the page size after the lock-budget clamp.
-const sequencePageSQL = sageTag + `
+const sequencePageSQL = sageTag + catalogfacts.CounterColumns + `
 SELECT v.seqrelid, v.nspname, v.relname, v.data_type, v.readable,
        v.last_value, v.seqmin, v.seqmax, v.seqincrement, v.seqcycle,
        CASE WHEN v.last_value IS NULL THEN NULL
@@ -31,7 +33,10 @@ SELECT v.seqrelid, v.nspname, v.relname, v.data_type, v.readable,
             ELSE round((v.seqmax::numeric - v.last_value::numeric) /
                        (v.seqmax::numeric - v.seqmin::numeric) * 100, 2)
        END AS pct_used,
-       v.page_limit
+       v.page_limit, COALESCE(o.keyed,false),
+       COALESCE(quote_ident(ns.nspname)||'.'||quote_ident(tab.relname)||'.'||
+                quote_ident(o.attname),''),
+       COALESCE(pg_catalog.format_type(o.atttypid,NULL),'')
   FROM (
     SELECT p.*, CASE WHEN p.readable
                      THEN pg_sequence_last_value(p.seqrelid::regclass) END AS last_value
@@ -51,6 +56,9 @@ SELECT v.seqrelid, v.nspname, v.relname, v.data_type, v.readable,
          LIMIT LEAST($2::int8, ` + sequenceLockBudgetSQL + `)
       ) p
   ) v
+  LEFT JOIN narrow_counter o ON o.seqid=v.seqrelid
+  LEFT JOIN pg_catalog.pg_class tab ON tab.oid=o.refobjid
+  LEFT JOIN pg_catalog.pg_namespace ns ON ns.oid=tab.relnamespace
  ORDER BY v.seqrelid`
 
 // exactTableSizesSQL measures the top-N tables (pg_total_relation_size is

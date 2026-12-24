@@ -89,11 +89,11 @@ func writeModelTier(w http.ResponseWriter, row workpack.Stored, pack *workpack.P
 func modelTierError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, workpack.ErrNoPseudonymKey):
-		sreErrorCode(w, err.Error(), "no_pseudonym_key", http.StatusConflict)
+		denyCode(w, err.Error(), "no_pseudonym_key", http.StatusConflict)
 	case errors.Is(err, workpack.ErrModelLeak):
-		sreErrorCode(w, err.Error(), "model_leak", http.StatusUnprocessableEntity)
+		denyCode(w, err.Error(), "model_leak", http.StatusUnprocessableEntity)
 	default:
-		sreErrorCode(w, "derive the model tier: "+err.Error(), "model_tier_failed",
+		denyCode(w, "derive the model tier: "+err.Error(), "model_tier_failed",
 			http.StatusInternalServerError)
 	}
 }
@@ -108,7 +108,7 @@ func workloadPackExportHandler(mgr *fleet.DatabaseManager,
 		data, err := workpack.Export(pack, keys.Signing, time.Now())
 		switch {
 		case errors.Is(err, workpack.ErrNoSigningKey):
-			sreErrorCode(w, err.Error(), "no_signing_key", http.StatusConflict)
+			denyCode(w, err.Error(), "no_signing_key", http.StatusConflict)
 			return
 		case err != nil:
 			internalError(w, r, "export workload pack "+row.ContentSHA256, err)

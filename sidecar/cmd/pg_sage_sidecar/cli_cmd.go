@@ -43,11 +43,7 @@ type cliEnv struct {
 	stderr io.Writer
 }
 
-// cliCommands are the subcommands runCLI serves.
-var cliCommands = map[string]bool{planSubcommand: true, "approve": true, "apply": true,
-	"explain": true, configSubcommand: true}
-
-const cliUsage = `usage: pg_sage_sidecar <plan|approve|apply|explain|config> [flags]; ` +
+const cliUsage = `usage: pg_sage_sidecar <status|plan|approve|apply|explain|config> [flags]; ` +
 	`--help for each`
 
 // run is the process seam: the decision-loop subcommand in args[0] with
@@ -65,6 +61,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 // runCLI runs one decision-loop subcommand; args[0] names it.
 func runCLI(ctx context.Context, args []string, env cliEnv) int {
 	switch firstArg(args) {
+	case "status":
+		return runHomeStatus(ctx, args[1:], env)
 	case planSubcommand:
 		if len(args) > 1 && !strings.HasPrefix(args[1], "-") {
 			return runPlanCommand(ctx, args[1:], env.getenv, env.client, env.stdout, env.stderr)

@@ -14,7 +14,6 @@ var formerOrphanFields = []string{
 	// alerting.enabled, routes, webhooks and the targets left this list in
 	// alerting-06b: the alerting owner, registered in every mode, applies them.
 	"alerting.check_interval_seconds",
-	"collector.interval_seconds", "analyzer.interval_seconds",
 	"auto_explain.collect_interval_seconds",
 	"schema_lint.scan_interval_minutes", "tuner.revalidation_interval_hours",
 }
@@ -56,7 +55,7 @@ func TestReconfigureOwnersAreProductionOwners(t *testing.T) {
 // mode next to llm; llm-06 added the briefing owner after it.
 func TestProductionOwnersAreTheRegisteredOwners(t *testing.T) {
 	got := ProductionOwners()
-	want := []string{TrustPolicyOwner, LLMOwner, LLMRedactionOwner, BriefingOwner,
+	want := []string{TrustPolicyOwner, MonitoringOwner, LLMOwner, LLMRedactionOwner, BriefingOwner,
 		AlertingOwner, FleetDatabasesOwner}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("ProductionOwners() = %v, want %v", got, want)
@@ -88,11 +87,13 @@ func TestFormerOrphanFieldsAreRestartWithoutOwner(t *testing.T) {
 		}
 	}
 	kept := map[string]FieldLifecycle{
-		"llm.model":        {Lifecycle: LifecycleReconfigure, Owner: LLMOwner},
-		"llm.api_key":      {Lifecycle: LifecycleReconfigure, Owner: LLMOwner},
-		"trust.level":      {Lifecycle: LifecycleLivePolicy, Owner: TrustPolicyOwner},
-		"trust.tier3_safe": {Lifecycle: LifecycleLivePolicy, Owner: TrustPolicyOwner},
-		"databases":        {Lifecycle: LifecycleReconfigure, Owner: FleetDatabasesOwner},
+		"collector.interval_seconds": {Lifecycle: LifecycleReconfigure, Owner: MonitoringOwner},
+		"analyzer.interval_seconds":  {Lifecycle: LifecycleReconfigure, Owner: MonitoringOwner},
+		"llm.model":                  {Lifecycle: LifecycleReconfigure, Owner: LLMOwner},
+		"llm.api_key":                {Lifecycle: LifecycleReconfigure, Owner: LLMOwner},
+		"trust.level":                {Lifecycle: LifecycleLivePolicy, Owner: TrustPolicyOwner},
+		"trust.tier3_safe":           {Lifecycle: LifecycleLivePolicy, Owner: TrustPolicyOwner},
+		"databases":                  {Lifecycle: LifecycleReconfigure, Owner: FleetDatabasesOwner},
 		"llm.redact_numeric_literals": {
 			Lifecycle: LifecycleReconfigure, Owner: LLMRedactionOwner},
 		// An llm field that is not an LLM resource stays restart-bound.

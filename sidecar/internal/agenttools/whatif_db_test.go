@@ -54,11 +54,12 @@ func itemsWorkload(t *testing.T, f *fixture) (string, int64) {
 		"ANALYZE "+items)
 	var id int64
 	pgssepoch.Attempt(t, f.ctx, f.pool, 3, func() []string {
+		f.resetOwnStatements()
 		for i := 0; i < 3; i++ {
 			f.execArgs("SELECT id FROM "+items+" WHERE category = $1", 42)
 		}
 		var ok bool
-		if id, ok = f.statementID("WHERE category = $1"); !ok {
+		if id, ok = f.statementID("FROM " + items + " WHERE category = $1"); !ok {
 			return []string{"filter query missing from pg_stat_statements"}
 		}
 		return nil
@@ -188,4 +189,16 @@ func TestWhatIfIndexInvalidDDLCheckedBeforeAvailability(t *testing.T) {
 	mustExec(t, f, bare, "DROP EXTENSION IF EXISTS hypopg")
 	_, err := New(bare, Options{}).WhatIfIndex(f.ctx, WhatIfRequest{DDL: "DROP TABLE x"})
 	require.ErrorIs(t, err, ErrInvalid, "shape errors are reported even without HypoPG")
+}
+
+func TestWhatIfMissingHypoPGWithNoQueryIDs(t *testing.T) {
+	f := newFixture(t)
+	bare := extraDatabase(t, f.ctx, "nohypo_autopick")
+	mustExec(t, f, bare, "DROP EXTENSION IF EXISTS hypopg")
+	got, err := New(bare, Options{}).WhatIfIndex(f.ctx, WhatIfRequest{
+		DDL: "CREATE INDEX ON public.items (category)"})
+	require.NoError(t, err)
+	require.False(t, got.Tested)
+	require.NotEmpty(t, got.WhyNotTested)
+	require.Equal(t, 0, len(got.PerQuery))
 }

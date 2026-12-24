@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Layout } from './Layout'
 
@@ -33,8 +33,7 @@ describe('Layout secrets banner', () => {
 
   it('does not ask for the posture for a viewer', async () => {
     posture = { secrets_at_rest: 'plaintext', key_source: 'none', plaintext_rows: 1 }
-    renderLayout('viewer')
-    await new Promise(resolve => setTimeout(resolve, 30))
+    await act(async () => { renderLayout('viewer') })
     const urls = globalThis.fetch.mock.calls.map(([u]) => u)
     expect(urls).not.toContain('/api/v1/security/posture')
     expect(screen.queryByTestId('secrets-posture-banner')).toBeNull()

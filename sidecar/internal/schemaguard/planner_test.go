@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestPlanRoutesMissingFKIndexThroughVerifiedIndexLifecycle(t *testing.T) {
+func TestPlanAdvisesMissingFKIndex(t *testing.T) {
 	request := testRequest(InvariantMissingFKIndex)
 	request.Invariant.ProposedSQL =
 		"CREATE INDEX CONCURRENTLY ON public.orders (customer_id)"
@@ -15,18 +15,18 @@ func TestPlanRoutesMissingFKIndexThroughVerifiedIndexLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
 	}
-	requirePlan(t, decision, RemediationVerifiedIndex, DispositionApply)
+	requirePlan(t, decision, RemediationVerifiedIndex, DispositionRecommend)
 	if !decision.RequiresVerification || decision.RequiresRehearsal {
 		t.Fatalf("FK route lost verify-only contract: %#v", decision)
 	}
-	if decision.Route != RouteVerifyIndex {
-		t.Fatalf("FK route = %q, want %q", decision.Route, RouteVerifyIndex)
+	if decision.AutoApply || ShouldRoute(decision) || decision.Route != RouteRecommendation {
+		t.Fatalf("FK route = %q, want %q", decision.Route, RouteRecommendation)
 	}
 }
 
 func TestPlanMissingFKIndexWithoutPolicyGrantDoesNotApply(t *testing.T) {
 	request := testRequest(InvariantMissingFKIndex)
-	request.Policy.AllowFKIndexApply = false
+	request.Policy = DefaultPolicy()
 	decision, err := Plan(context.Background(), request)
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
@@ -107,7 +107,7 @@ func TestTableContractExpectedPKNeverAuthorizesRewrite(t *testing.T) {
 	request := testRequest(InvariantTypeTightening)
 	request.Contract.ExpectedPrimaryKey = "uuid_v7"
 	request.Policy = Policy{
-		AllowFKIndexApply: true, AllowRetentionApply: true, OscillationLimit: 3,
+		AllowRetentionApply: true,
 	}
 	decision, err := Plan(context.Background(), request)
 	if err != nil {
@@ -126,29 +126,6 @@ func TestTableContractExemptionConstrainsAutomaticRoute(t *testing.T) {
 		t.Fatalf("Plan: %v", err)
 	}
 	requirePlan(t, decision, RemediationVerifiedIndex, DispositionPark)
-}
-
-func TestPlanParksAfterOscillationLimit(t *testing.T) {
-	request := testRequest(InvariantMissingFKIndex)
-	request.History.ExternalReversions = request.Policy.OscillationLimit
-	decision, err := Plan(context.Background(), request)
-	if err != nil {
-		t.Fatalf("Plan: %v", err)
-	}
-	requirePlan(t, decision, RemediationVerifiedIndex, DispositionPark)
-	if !strings.Contains(decision.Reason, "oscillation") {
-		t.Fatalf("park reason = %q, want oscillation evidence", decision.Reason)
-	}
-}
-
-func TestPlanDoesNotParkBeforeOscillationLimit(t *testing.T) {
-	request := testRequest(InvariantMissingFKIndex)
-	request.History.ExternalReversions = request.Policy.OscillationLimit - 1
-	decision, err := Plan(context.Background(), request)
-	if err != nil {
-		t.Fatalf("Plan: %v", err)
-	}
-	requirePlan(t, decision, RemediationVerifiedIndex, DispositionApply)
 }
 
 func TestPlanCanceledContextFailsClosed(t *testing.T) {

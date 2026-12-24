@@ -56,35 +56,33 @@ function useConnectionTests(onError) {
 }
 
 export function DatabaseTable({
-  databases, onEdit, onDelete, onError,
+  databases, onEdit, onDelete, onError, initialTags,
   runtimeFor = () => undefined, runtimeKnown = true, onSelectDatabase, onChanged = () => {},
-  initialTags,
 }) {
   const view = useFleetView(initialTags)
-  const list = useAPI(databases.length ? view.url : null, 30000)
+  // Refresh the server page with the new registrations after a save or
+  // removal. Keep the current search, sort and tag scope across the refresh.
+  const pageURL = useCallback(() => databases.length ? view.url : null, [databases, view.url])
+  const list = useAPI(pageURL, 30000)
   const paging = useCursorPages(list.data, view.url, 'databases', { idOf: row => row?.name })
   const tests = useConnectionTests(onError)
   const bulkTag = useBulkTag(onError, onChanged)
   const rows = useMemo(() => fleetRows(databases, paging.rows), [databases, paging.rows])
 
-  if (databases.length === 0) {
-    return (
-      <div className="rounded-lg p-8 text-center text-sm" style={{ ...muted, ...cardStyle }}>
-        No databases configured yet. Click &quot;Add Database&quot; to get started.
-      </div>
-    )
-  }
+  if (databases.length === 0) return (
+    <div className="rounded-lg p-8 text-center text-sm" style={{ ...muted, ...cardStyle }}>
+      No databases configured yet. Click &quot;Add Database&quot; to get started.
+    </div>
+  )
   const listFailed = Boolean(list.error) && !list.data
-  const managedRows = listFailed
-    ? databases.map(reg => ({ key: reg.name, registration: reg, runtime: runtimeFor(reg) }))
-    : rows.filter(r => r.registration)
-  const notRunning = listFailed || view.filtered || !runtimeKnown ? []
-    : databases.filter(reg => !runtimeFor(reg))
+  const { managedRows, periodic, notRunning } = partitionRows({
+    databases, runtimeFor, runtimeKnown, rows, listFailed, view,
+  })
   const rowProps = {
     onEdit, onDelete, onSelectDatabase, runtimeKnown: listFailed ? runtimeKnown : true,
     tests, selected: view.selected, onToggle: view.toggle, columns: HEADERS.length + 2,
   }
-  const selectedRegs = databases.filter(reg => view.selected.has(reg.id))
+  const selectedRegs = databases.filter(reg => !reg.alias_error && view.selected.has(reg.id))
   return (
     <div>
       <FleetSearch query={view.query} onQuery={view.setQuery} tags={view.tags}
@@ -94,14 +92,18 @@ export function DatabaseTable({
         onClear={() => view.setSelected(new Set())}
         tag={{ ...bulkTag, onRun: raw => bulkTag.run(selectedRegs, raw) }} />
       <FleetStatusLine list={list} listFailed={listFailed} shown={managedRows.length}
-        configFile={rows.length - rows.filter(r => r.registration).length} />
-      <FleetBody list={list} listFailed={listFailed} filtered={view.filtered}
+        configFile={rows.filter(r => !r.registration).length} />
+      <FleetBody list={list} listFailed={listFailed}
+        filtered={view.filtered && periodic.length === 0}
         onClear={view.clear} rows={managedRows} sort={view.sort} onSort={view.setSort}
-        {...rowProps} />
-      {!listFailed && <div className="mt-2"><LoadMore paging={paging} testId="db-load-more" /></div>}
-      {notRunning.length > 0 && (
-        <NotRunning registrations={notRunning} {...rowProps} runtimeKnown />
+        setSelected={view.setSelected} {...rowProps} />
+      {!listFailed && (
+        <div className="mt-2"><LoadMore paging={paging} testId="db-load-more" /></div>
       )}
+      {periodic.length > 0 &&
+        <Periodic key={view.url} registrations={periodic} {...rowProps} />}
+      {notRunning.length > 0 &&
+        <NotRunning registrations={notRunning} {...rowProps} runtimeKnown />}
     </div>
   )
 }
@@ -123,52 +125,66 @@ function FleetStatusLine({ list, listFailed, shown, configFile }) {
 // list), the empty state of a filter with no match, or a loading line.
 function FleetBody({ list, listFailed, filtered, onClear, ...rest }) {
   if (!listFailed && !list.data) {
-    return <p data-testid="db-list-loading" className="text-sm" style={muted}>Loading databasesâ€¦</p>
+    return <p data-testid="db-list-loading" className="text-sm" style={muted}>Loading databases…</p>
   }
   if (!listFailed && list.data.total === 0 && filtered) return <NoMatch onClear={onClear} />
   return <FleetRows {...rest} />
 }
 
-function SelectAll({ rows, selected, onToggle }) {
-  const ids = rows.map(r => r.registration.id)
+function SelectAll({ rows, selected, setSelected }) {
+  const ids = rows.filter(r => !r.registration.alias_error).map(r => r.registration.id)
   const all = ids.length > 0 && ids.every(id => selected.has(id))
+  const mixed = !all && ids.some(id => selected.has(id))
+  // Copy once and preserve selections in the other sections of the fleet.
+  function toggleShown() {
+    setSelected(current => {
+      const next = new Set(current)
+      for (const id of ids) {
+        if (all) next.delete(id)
+        else next.add(id)
+      }
+      return next
+    })
+  }
   return (
     <input type="checkbox" aria-label="Select all shown databases" checked={all}
-      data-testid="db-select-all"
-      onChange={() => ids.filter(id => all || !selected.has(id)).forEach(onToggle)} />
+      data-testid="db-select-all" className="fleet-select" disabled={ids.length === 0}
+      ref={node => { if (node) node.indeterminate = mixed }} onChange={toggleShown} />
   )
 }
 
 const HEADERS = ['Name', 'Host', 'Trust Level', 'Execution Mode', 'Registration',
   ...RUNTIME_HEADERS]
 
-function FleetRows({ rows, sort, onSort, ...rest }) {
+function FleetRows({ rows, sort, onSort, setSelected, ...rest }) {
   return (
-    <div className="rounded-lg overflow-x-auto" style={cardStyle}>
-      <table className="w-full text-sm" data-testid="databases-table">
+    <div className="fleet-scroll fleet-managed rounded-lg overflow-x-auto" style={cardStyle}>
+      <table className="w-full text-sm" aria-label="Managed databases"
+        data-testid="databases-table">
         <thead>
           <tr style={{ borderBottom: '1px solid var(--border)' }}>
-            <th scope="col" className="px-2 py-2"><SelectAll rows={rows} selected={rest.selected}
-              onToggle={rest.onToggle} /></th>
+            <th scope="col" className="fleet-select-head">
+              <SelectAll rows={rows} selected={rest.selected} setSelected={setSelected} />
+              <span aria-hidden="true">Sort by</span>
+            </th>
             {HEADERS.map(h => <SortHeader key={h} label={h} sort={sort} onSort={onSort} />)}
             <th scope="col"><span className="sr-only">Actions</span></th>
           </tr>
         </thead>
         <tbody>
-          {rows.map(row => (
-            <FleetRow key={row.key} db={row.registration} runtime={row.runtime} {...rest} />
-          ))}
+          {rows.map(row => renderRow(row.registration, row.runtime, rest))}
         </tbody>
       </table>
     </div>
   )
 }
 
-// FleetRow hands a row only its own selection and test state, so the
-// memoized DatabaseRow re-renders only the rows that changed.
-function FleetRow({ db, tests, selected, ...rest }) {
-  return <DatabaseRow db={db} checked={selected.has(db.id)} testing={tests.testing === db.id}
-    result={tests.results[db.id]} onTest={tests.run} {...rest} />
+// Pass each memoized row its own state directly. A new registration can
+// reuse a name, but it must never inherit the previous Why not? answer.
+function renderRow(db, runtime, { tests, selected, ...rest }) {
+  const key = `${db.id}:${db.id_text ?? ''}:${db.name}`
+  return <DatabaseRow key={key} db={db} runtime={runtime} checked={selected.has(db.id)}
+    testing={tests.testing === db.id} result={tests.results[db.id]} onTest={tests.run} {...rest} />
 }
 
 // NotRunning lists the registrations the runtime does not report
@@ -177,15 +193,62 @@ function NotRunning({ registrations, ...rest }) {
   return (
     <div className="mt-4 space-y-2" data-testid="db-not-running">
       <p className="text-sm" style={muted}>Registered but not running:</p>
-      <div className="rounded-lg overflow-x-auto" style={cardStyle}>
-        <table className="w-full text-sm">
+      <div className="fleet-scroll fleet-managed rounded-lg overflow-x-auto" style={cardStyle}>
+        <table className="w-full text-sm" aria-label="Registered but not running">
           <tbody>
-            {registrations.map(reg => (
-              <FleetRow key={reg.id} db={reg} runtime={undefined} {...rest} />
-            ))}
+            {registrations.map(reg => renderRow(reg, undefined, rest))}
           </tbody>
         </table>
       </div>
     </div>
   )
+}
+
+function partitionRows({ databases, runtimeFor, runtimeKnown, rows, listFailed, view }) {
+  const missing = databases.filter(reg => !runtimeFor(reg))
+  const scheduled = new Set(missing.filter(reg =>
+    !reg.alias_error && reg.tier === 'observe_only' && reg.enabled))
+  const periodic = Array.from(scheduled).filter(reg => matchesRegistration(reg, view))
+  const managedRows = listFailed
+    ? databases.filter(reg => !scheduled.has(reg)).map(reg => ({
+      key: reg.name, registration: reg, runtime: runtimeFor(reg),
+    }))
+    : rows.filter(r => r.registration && !scheduled.has(r.registration))
+  const notRunning = listFailed || view.filtered || !runtimeKnown ? []
+    : missing.filter(reg => !scheduled.has(reg))
+  return { managedRows, notRunning, periodic }
+}
+
+function matchesRegistration(reg, { query, tags }) {
+  const q = query.toLowerCase().trim()
+  if (q && ![reg.name, reg.host].some(value => value?.toLowerCase().includes(q))) return false
+  if (!tags.length) return true
+  const labels = Object.entries(reg.tags || {}).map(([key, value]) =>
+    [key.toLowerCase(), (key + '=' + value).toLowerCase()])
+  return tags.every(tag => labels.some(values => values.includes(tag.toLowerCase())))
+}
+
+function Periodic({ registrations, ...rest }) {
+  const [limit, setLimit] = useState(50)
+  return <section className="mt-4 space-y-2" data-testid="db-observe-only">
+    <h3 className="font-semibold text-sm">Periodic visits · {registrations.length}</h3>
+    <p className="text-sm" style={muted}>
+      These databases use read-only visits without a permanent connection.
+      View visits to check access issues and expiry.</p>
+    <div className="fleet-scroll fleet-managed rounded-lg overflow-x-auto" style={cardStyle}>
+      <table aria-label="Periodic visits" className="w-full text-sm">
+        <thead><tr>
+          <th scope="col"><span className="sr-only">Select</span></th>
+          {HEADERS.map(name => <th className="text-left px-4 py-2" scope="col" key={name}>
+            {name}</th>)}
+          <th scope="col">Actions</th>
+        </tr></thead>
+        <tbody>
+          {registrations.slice(0, limit).map(reg => renderRow(reg, undefined, rest))}
+        </tbody>
+      </table>
+    </div>
+    {registrations.length > limit && <button className="text-sm underline p-2"
+      onClick={() => setLimit(limit + 50)}>Show more visits</button>}
+  </section>
 }

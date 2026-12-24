@@ -43,6 +43,9 @@ var routeProbes = []routeProbe{
 	{"GET", "/api/v1/databases/managed/7"},
 	{"GET", "/api/v1/decisions"},
 	{"GET", "/api/v1/events"},
+	{"GET", "/api/v1/home"},
+	{"GET", "/api/v1/issues"},
+	{"GET", "/api/v1/issue"},
 	{"GET", "/api/v1/findings"},
 	{"GET", "/api/v1/inbox"},
 	{"GET", "/api/v1/inbox/count"},
@@ -130,11 +133,14 @@ var routeProbes = []routeProbe{
 	{"POST", "/api/v1/notifications/mutes"},
 	{"POST", "/api/v1/notifications/rules"},
 	{"POST", "/api/v1/onboarding/setup"},
+	{"POST", "/api/v1/setup/skip"},
 	{"POST", "/api/v1/policy/proposals"},
 	{"POST", "/api/v1/policy/proposals/7/ratify"},
 	{"POST", "/api/v1/policy-exceptions"},  // fleetpol-01a
 	{"POST", "/api/v1/policy-sets/import"}, // fleetpol-01a
+	{"GET", "/api/v1/restart"},
 	{"POST", "/api/v1/restart"},
+	{"DELETE", "/api/v1/restart"},
 	{"POST", "/api/v1/resume"},
 	{"POST", "/api/v1/users"},
 	{"POST", "/api/v1/users/7/oidc-link-grant"},
@@ -169,6 +175,7 @@ var routeProbes = []routeProbe{
 	{"PUT", "/api/v1/auth/password"},           // apiauth-03
 	{"POST", "/api/v1/users/7/password-reset"}, // apiauth-03
 	{"DELETE", "/api/v1/mcp/tokens/7"},
+	{"PUT", "/api/v1/mcp/tokens/7/toolsets"},
 	{"DELETE", "/api/v1/agents/7/identities"},
 	{"GET", "/api/v1/action-outcomes"},
 	{"GET", "/api/v1/agent-classifications/7"},
@@ -177,6 +184,7 @@ var routeProbes = []routeProbe{
 	{"GET", "/api/v1/agentdb/decommission"},
 	{"GET", "/api/v1/agents"},
 	{"GET", "/api/v1/agents/7"},
+	{"GET", "/api/v1/agents/7/connection"},
 	{"GET", "/api/v1/agents/7/activity"},
 	{"GET", "/api/v1/agents/7/changes"},
 	{"GET", "/api/v1/agents/7/grant-requests"},
@@ -185,6 +193,11 @@ var routeProbes = []routeProbe{
 	{"GET", "/api/v1/agents/freezes"},
 	{"GET", "/api/v1/approvals"},
 	{"GET", "/api/v1/approvals/7"},
+	{"GET", "/api/v1/changes/7"},
+	{"GET", "/api/v1/databases/7/permission"},
+	{"PUT", "/api/v1/databases/7/permission"},
+	{"GET", "/api/v1/databases/7/answers"},
+	{"DELETE", "/api/v1/databases/7/answers/7"},
 	{"GET", "/api/v1/plans"},
 	{"GET", "/api/v1/plans/7"},
 	{"GET", "/api/v1/audit/evidence"},
@@ -193,8 +206,10 @@ var routeProbes = []routeProbe{
 	{"GET", "/api/v1/audit/status"},
 	{"GET", "/api/v1/audit/verify"},
 	{"GET", "/api/v1/auth/mode"},
+	{"GET", "/api/v1/reachability"},
 	{"GET", "/api/v1/cloud-telemetry"},
 	{"GET", "/api/v1/databases/7/ask/budget"},
+	{"GET", "/api/v1/databases/7/ask/questions"},
 	{"GET", "/api/v1/databases/7/ask/conversations"},
 	{"GET", "/api/v1/databases/7/ask/conversations/7"},
 	{"GET", "/api/v1/databases/7/ask/runs/7"},
@@ -214,16 +229,38 @@ var routeProbes = []routeProbe{
 	{"GET", "/api/v1/databases/7/runbooks/7/runs"},
 	{"GET", "/api/v1/databases/7/upgrade-brief"},
 	{"GET", "/api/v1/databases/7/workload-packs"},
-	{"GET", "/api/v1/databases/7/restore-drills"},         // drill-01d
+	{"GET", "/api/v1/databases/7/restore-drills"}, // drill-01d
+	{"GET", "/api/v1/databases/7/backup"},
+	{"PUT", "/api/v1/databases/7/backup"},
+	{"PUT", "/api/v1/databases/7/disk-size"},
+	{"POST", "/api/v1/databases/7/restore-tests"},
+	{"GET", "/api/v1/databases/7/checkup"},
+	{"POST", "/api/v1/databases/7/checkup/run"},
+	{"POST", "/api/v1/databases/7/copies/retire"},
+	{"GET", "/api/v1/settings/plain"},
+	{"PUT", "/api/v1/settings/plain/7"},
+	{"GET", "/api/v1/ai/providers"},
+	{"POST", "/api/v1/ai/models"},
+	{"POST", "/api/v1/ai/connect"},
+	{"POST", "/api/v1/ai/disconnect"},
+	{"POST", "/api/v1/ai/test"},
+	{"GET", "/api/v1/ai/status"},
+	{"GET", "/api/v1/ai/sent"},
+	{"GET", "/api/v1/ai/example"},
 	{"GET", "/api/v1/fleet/recoverability"},               // drill-01d
 	{"GET", "/api/v1/databases/7/review/grade"},           // review-01a
+	{"GET", "/api/v1/databases/7/review/runs/7"},          // Deep Review history
 	{"POST", "/api/v1/databases/7/review/runs/7/viewed"},  // review-01b
 	{"GET", "/api/v1/databases/7/review/scorecard"},       // review-05a
 	{"POST", "/api/v1/databases/7/review/gate/7/approve"}, // review-05a
-	{"GET", "/api/v1/databases/7/pressure"},               // guard-01a
-	{"GET", "/api/v1/databases/7/pressure-jobs"},          // guard-01b
-	{"POST", "/api/v1/databases/7/pressure-jobs"},         // guard-01b
-	{"POST", "/api/v1/databases/7/pressure-jobs/7/end"},   // guard-01b
+	{"POST", "/api/v1/databases/7/review/first"},
+	{"POST", "/api/v1/databases/7/review/runs/7/cancel"},
+	{"POST", "/api/v1/databases/7/review/runs/7/pause"},
+	{"POST", "/api/v1/databases/7/review/runs/7/resume"},
+	{"GET", "/api/v1/databases/7/pressure"},             // guard-01a
+	{"GET", "/api/v1/databases/7/pressure-jobs"},        // guard-01b
+	{"POST", "/api/v1/databases/7/pressure-jobs"},       // guard-01b
+	{"POST", "/api/v1/databases/7/pressure-jobs/7/end"}, // guard-01b
 	{"GET", "/api/v1/databases/7/workload-packs/7"},
 	{"GET", "/api/v1/databases/7/workload-packs/7/evidence/7"},
 	{"GET", "/api/v1/databases/7/workload-packs/7/export"},
@@ -243,6 +280,7 @@ var routeProbes = []routeProbe{
 	{"GET", "/api/v1/mcp/oauth/issuers"},
 	{"GET", "/api/v1/model-lift"},
 	{"GET", "/api/v1/onboarding"},
+	{"GET", "/api/v1/setup"},
 	{"GET", "/api/v1/onboarding/trust"},
 	{"GET", "/api/v1/shadow-decisions"},
 	{"GET", "/api/v1/specialist-requests"},
@@ -267,8 +305,10 @@ var routeProbes = []routeProbe{
 	{"POST", "/api/v1/agents/7/grant-requests/7/deny"},
 	{"POST", "/api/v1/agents/7/changes/7/confirm"},
 	{"POST", "/api/v1/agents/7/grants"},
+	{"POST", "/api/v1/agents/7/role"},
 	{"POST", "/api/v1/agents/7/grants/7/revoke"},
 	{"POST", "/api/v1/agents/7/tokens"},
+	{"POST", "/api/v1/agents/connect"},
 	{"POST", "/api/v1/agents/7/identities"},
 	{"POST", "/api/v1/agents/7/unfreeze"},
 	{"POST", "/api/v1/agents/kill"},

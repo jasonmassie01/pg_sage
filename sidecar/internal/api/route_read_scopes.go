@@ -10,6 +10,7 @@ package api
 // rather than shown other databases' data. Each change here is reviewed
 // with testdata/route_scopes.golden.
 var readRouteScopes = map[string]readScope{
+	"GET " + askBasePath + "/questions": readDatabase(pathDB),
 	// No database data: the caller's own identity and static lists.
 	"GET /api/v1/auth/me":             readGlobal,
 	"GET /api/v1/auth/sso":            readGlobal,
@@ -19,6 +20,9 @@ var readRouteScopes = map[string]readScope{
 	"GET " + inboxSeenPath: readGlobal,
 
 	// One database, named in the path.
+	"GET " + answersPath:                                readDatabase(pathDB),
+	"GET " + backupPath:                                 readDatabase(pathDB),
+	"GET " + permissionPath:                             readDatabase(pathDB),
 	"GET /api/v1/databases/{db}/ask/budget":             readDatabase(pathDB),
 	"GET /api/v1/databases/{db}/ask/conversations":      readDatabase(pathDB),
 	"GET /api/v1/databases/{db}/ask/conversations/{id}": readDatabase(pathDB),
@@ -51,9 +55,11 @@ var readRouteScopes = map[string]readScope{
 		pathDB),
 	"GET /api/v1/databases/{db}/runbooks": readDatabase(pathDB),
 	// drill-01d: a database's restore drill history.
+	"GET /api/v1/databases/{db}/checkup":        readDatabase(pathDB),
 	"GET /api/v1/databases/{db}/restore-drills": readDatabase(pathDB),
 	// review-01a: a database's latest grade, the previous one and the delta.
-	"GET /api/v1/databases/{db}/review/grade": readDatabase(pathDB),
+	"GET /api/v1/databases/{db}/review/grade":     readDatabase(pathDB),
+	"GET /api/v1/databases/{db}/review/runs/{id}": readDatabase(pathDB),
 	// review-05a: a database's review scorecard and its model gate rows.
 	"GET /api/v1/databases/{db}/review/scorecard":         readDatabase(pathDB),
 	"GET /api/v1/databases/{db}/runbooks/{id}":            readDatabase(pathDB),
@@ -63,10 +69,12 @@ var readRouteScopes = map[string]readScope{
 	"GET /api/v1/agent-environments/{database}":           readDatabase(classDB),
 
 	// Process-wide or not narrowable to a database set.
+	"GET /api/v1/ai/status":                     readFleetOnly,
 	"GET /api/v1/config":                        readFleetOnly,
 	"GET /api/v1/llm/status":                    readFleetOnly,
 	"GET /api/v1/llm/usage":                     readFleetOnly,
 	"GET /api/v1/lakebase-observability/status": readFleetOnly,
+	"GET /api/v1/setup":                         readFleetOnly,
 	"GET /api/v1/onboarding":                    readFleetOnly,
 	"GET /api/v1/onboarding/trust":              readFleetOnly,
 	"GET /api/v1/first-look":                    readFleetOnly,
@@ -94,6 +102,7 @@ var readRouteScopes = map[string]readScope{
 	"GET /api/v1/sre/autonomy/rollouts/{id}":    readFleetOnly,
 	"GET /api/v1/agents":                        readFleetOnly,
 	"GET /api/v1/agents/freezes":                readFleetOnly,
+	"GET /api/v1/agents/{id}/connection":        readFleetOnly,
 	"GET /api/v1/agents/{id}":                   readFleetOnly,
 	"GET /api/v1/agents/{id}/activity":          readFleetOnly,
 	"GET /api/v1/agents/{id}/changes":           readFleetOnly,

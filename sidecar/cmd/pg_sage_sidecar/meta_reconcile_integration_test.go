@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pg-sage/sidecar/internal/fleet"
 	"github.com/pg-sage/sidecar/internal/store"
 	"github.com/pg-sage/sidecar/internal/testdb"
 )
@@ -168,8 +169,15 @@ func TestMetaReconcileAppliesPolicyColumnsInPlace(t *testing.T) {
 	if inst.Executor.TrustLevel() != "advisory" || inst.Executor.ExecutionMode() != "manual" {
 		t.Fatalf("executor = %s/%s", inst.Executor.TrustLevel(), inst.Executor.ExecutionMode())
 	}
-	if inst.Config.TrustLevel != "advisory" || inst.SnapshotStatus().TrustLevel != "advisory" {
-		t.Fatal("instance metadata does not show the new trust level")
+	if got := inst.ConfigSnapshot(); got.TrustLevel != "advisory" || got.ExecutionMode != "manual" {
+		t.Fatal("registration did not adopt both policy columns")
+	}
+	// Changing legacy columns must not widen the original Watch permission.
+	if got := inst.SnapshotStatus().TrustLevel; got != "observation" {
+		t.Fatalf("displayed trust = %q, want the effective observation permission", got)
+	}
+	if got := inst.Executor.CurrentTrust(context.Background()); got != "observation" {
+		t.Fatalf("live trust = %q, want observation", got)
 	}
 }
 
@@ -229,6 +237,41 @@ func TestMetaReconcileListFailureChangesNothing(t *testing.T) {
 	}
 }
 
+// The managed API commits a row before publishing the prepared runtime.
+// Reconciliation seeing that row must wait for publication before it
+// starts workers, even though ordinary fleet reads remain unblocked.
+func TestMetaReconcileWaitsForMembershipPublication(t *testing.T) {
+	env := newMetaReconcileEnv(t)
+	rec := env.record(t, "creating")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	candidate := failedStoreInstance(rec, "fixture")
+	observed := make(chan metaPlan, 1)
+	errors := make(chan error, 1)
+	err := fleetMgr.WithLifecycle(ctx, func(op *fleet.LifecycleMutation) error {
+		go func() {
+			plan, err := planMetaDatabase(ctx, fleetMgr, env.state, rec.ID)
+			observed <- plan
+			errors <- err
+		}()
+		select {
+		case plan := <-observed:
+			t.Errorf("reconcile raced the creator, preparing %q before publication", plan.kind)
+			observed <- plan
+		case <-time.After(time.Second):
+		}
+		return op.PublishRegistration(candidate)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := <-observed
+	if err := <-errors; err != nil || plan.current != candidate || plan.kind == "added" {
+		t.Fatalf("expected the published generation, got kind=%s matched=%v err=%v",
+			plan.kind, plan.current == candidate, err)
+	}
+}
+
 func TestMetaReconcileConcurrentPassesPublishOneRuntime(t *testing.T) {
 	env := newMetaReconcileEnv(t)
 	rec := env.record(t, "race")
@@ -257,8 +300,13 @@ func TestMetaReconcileConcurrentPassesPublishOneRuntime(t *testing.T) {
 	}
 	assertManagedRuntime(t, fleetMgr.GetInstance("race"), rec.ID, "race")
 	eventually(t, 10*time.Second, "losing candidates to close", func() bool {
-		return pgSageConnections(t, env.admin, rec.DatabaseName) <= rec.MaxConnections
+		return pgSageConnections(t, env.admin, rec.DatabaseName) <=
+			rec.MaxConnections+controlSessions
 	})
+	entry, ok := processAutonomy().registry.Lookup("race")
+	if !ok || entry.Service == nil || entry.Limiter == nil {
+		t.Fatal("losing candidates unregistered the live database's trust ledger")
+	}
 }
 
 func TestMetaReconcileConcurrentWithAPIUpdateConverges(t *testing.T) {

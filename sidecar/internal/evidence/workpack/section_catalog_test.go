@@ -73,11 +73,13 @@ func TestIndexOverlaps_DuplicateAndLeftPrefix(t *testing.T) {
 func TestBuildIndexes_ScansKnownOnlyWithoutAReset(t *testing.T) {
 	rows := []indexRow{idx("public", "t", "t_a", "btree", "1"),
 		idx("public", "t", "t_new", "btree", "2")}
+	rows[0].oid = 7
 	win := relWindow{status: relStatusOK,
+		firstOID: map[string]uint32{"public.t_a": 7}, lastOID: map[string]uint32{"public.t_a": 7},
 		idxFirst: map[string]int64{"public.t_a": 7},
 		idxLast:  map[string]int64{"public.t_a": 7, "public.t_new": 3},
-		tabFirst: map[string]tableCounters{"public.t": {ins: 10, upd: 1, del: 0}},
-		tabLast:  map[string]tableCounters{"public.t": {ins: 25, upd: 4, del: 2}}}
+		tabFirst: map[string]tableCounters{"public.t": {oid: 123, ins: 10, upd: 1, del: 0}},
+		tabLast:  map[string]tableCounters{"public.t": {oid: 123, ins: 25, upd: 4, del: 2}}}
 	got := buildIndexes(rows, false, win)
 	if got.ScansStatus != relStatusOK || got.Total != 2 || got.Truncated {
 		t.Fatalf("indexes %+v", got)
@@ -259,8 +261,8 @@ func TestParseReloptions_KeepsTheUnparsableAsText(t *testing.T) {
 func TestBuildAutovacuum_CountsSeriesAndReset(t *testing.T) {
 	last := time.Date(2026, 10, 30, 3, 0, 0, 0, time.UTC)
 	win := relWindow{status: relStatusOK,
-		tabFirst: map[string]tableCounters{"public.t": {av: 3, aa: 1}},
-		tabLast: map[string]tableCounters{"public.t": {av: 5, aa: 4, lastAV: &last,
+		tabFirst: map[string]tableCounters{"public.t": {oid: 123, av: 3, aa: 1}},
+		tabLast: map[string]tableCounters{"public.t": {oid: 123, av: 5, aa: 4, lastAV: &last,
 			reloptions: []string{"fillfactor=70"}}}}
 	days := []string{"2026-10-29", "2026-10-30"}
 	dead := map[string]map[string]int64{"public.t": {"2026-10-30": 12}}
@@ -430,5 +432,23 @@ func TestDecode_APackWithoutTheNewSectionsStillOpens(t *testing.T) {
 	}
 	if _, err := Resolve(back, "provider/status"); !errors.Is(err, ErrUnknownEvidence) {
 		t.Fatalf("a pre-evid-02b pack resolves provider/status: %v", err)
+	}
+}
+
+func TestTableIncarnationGuards(t *testing.T) {
+	for _, oid := range []uint32{0, 42, 43} {
+		win := relWindow{status: relStatusOK,
+			tabFirst: map[string]tableCounters{"public.t": {oid: oid, av: 1, aa: 2}},
+			tabLast:  map[string]tableCounters{"public.t": {oid: 42, av: 2, aa: 5, upd: 3}}}
+		f := buildAutovacuum(win, nil, nil).Tables[0]
+		w := writesOf(win, "public.t")
+		if oid == 42 {
+			if f.Autovacuums != int64(1) || f.Autoanalyzes != int64(3) || w != (Writes{Updates: 3}) {
+				t.Fatalf("same incarnation: %+v %+v", f, w)
+			}
+		} else if f.Autovacuums != valueUnknown || f.Autoanalyzes != valueUnknown ||
+			w != valueUnknown || f.History != nil {
+			t.Fatalf("unknown/recreated: %+v %+v", f, w)
+		}
 	}
 }

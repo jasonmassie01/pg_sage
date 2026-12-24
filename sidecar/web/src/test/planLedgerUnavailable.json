@@ -1,0 +1,15 @@
+{
+  "since": "",
+  "rows": [],
+  "summary": {
+    "changes": 0,
+    "verified": 0,
+    "reverted": 0,
+    "inconclusive": 0,
+    "pending": 0,
+    "measured": 0,
+    "measured_share": null
+  },
+  "truncated": false,
+  "errors": [{ "database": "orders", "error": "read outcomes: orders: not connected" }]
+}

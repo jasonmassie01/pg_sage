@@ -110,7 +110,14 @@ func TestCollectStatStatementsUsage_ClassifiesOnSlowCadence(t *testing.T) {
 	c.now = func() time.Time { return clock }
 	rec := &sqlRecorder{}
 	c.onCatalogQuery = rec.hook
-	const classify = "FILTER (WHERE kw = 'copy'"
+	names, err := c.pgss()
+	if err != nil {
+		t.Fatal(err)
+	}
+	classify := classifySQL(names.view)
+	if !strings.Contains(classify, "NOT own AND kw = 'copy'") {
+		t.Fatal("COPY classification includes our own statements")
+	}
 	first := c.collectStatStatementsUsage(ctx, 1) // 1 entry max: near capacity
 	if first == nil || !first.Classified || rec.count(classify) != 1 {
 		t.Fatalf("first read = %+v after %d classifications, want one", first,
@@ -119,7 +126,7 @@ func TestCollectStatStatementsUsage_ClassifiesOnSlowCadence(t *testing.T) {
 	clock = clock.Add(classifyEvery - time.Second)
 	again := c.collectStatStatementsUsage(ctx, 1)
 	if again == nil || !again.Classified || rec.count(classify) != 1 ||
-		again.Utility != first.Utility || again.CopyOut != first.CopyOut {
+		again.Own != first.Own || again.Utility != first.Utility || again.CopyOut != first.CopyOut {
 		t.Fatalf("read inside the interval = %+v after %d classifications, want the "+
 			"cached counts", again, rec.count(classify))
 	}

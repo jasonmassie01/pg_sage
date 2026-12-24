@@ -18,7 +18,7 @@ const whyNotFindingsCap = 50
 var whyNotProbeTimeout = 3 * time.Second
 
 // whyNotFindingsSQL reads the open findings an object or category
-// question names (both optional), newest first, with findingDetailSQL's
+// question names (both optional), most urgent first, with findingDetailSQL's
 // columns so findingDetailRow scans them.
 const whyNotFindingsSQL = `/* pg_sage */SELECT id, created_at, last_seen,
  occurrence_count, category, severity, object_type,
@@ -28,9 +28,14 @@ const whyNotFindingsSQL = `/* pg_sage */SELECT id, created_at, last_seen,
  action_log_id
  FROM sage.findings
  WHERE status = 'open'
-   AND ($1 = '' OR object_identifier = $1)
+   AND ($1 = '' OR object_identifier = $1
+        OR (strpos($1, '(') = 0 AND (
+          starts_with(object_identifier, $1 || '(')
+          OR detail->>'table' = $1 OR detail->>'relation' = $1
+          OR detail->'object_ids' ? $1)))
    AND ($2 = '' OR category = $2)
- ORDER BY id DESC LIMIT $3`
+ ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END,
+          last_seen DESC,id DESC LIMIT $3`
 
 // readWhyNotFindings reads the finding asked about (pgx.ErrNoRows when it
 // is not in this database), or the open findings the question names.
@@ -90,7 +95,7 @@ func gatherWhyNot(ctx context.Context, mgr *fleet.DatabaseManager, sel namedPool
 	q whyNotQuery, rows []map[string]any, readErr error) whynot.Inputs {
 	inst := mgr.GetInstance(sel.name)
 	in := whynot.Inputs{Now: whyNotNow(), Database: sel.name,
-		Findings: whynot.Findings{Category: q.category, FindingID: q.findingID, Err: readErr}}
+		Findings: whynot.Findings{Object: q.object, Category: q.category, FindingID: q.findingID, Err: readErr}}
 	applyFleetFacts(&in, mgr, inst)
 	if readErr == nil {
 		applyFindingFacts(ctx, &in, rows, inst)
@@ -159,7 +164,7 @@ func applyFleetFacts(in *whynot.Inputs, mgr *fleet.DatabaseManager,
 		config.RUnlockForHotReload()
 	}
 	if inst != nil && inst.Executor != nil {
-		in.TrustLevel = inst.Executor.TrustLevel()
+		in.TrustLevel = inst.Executor.CurrentTrust(context.Background())
 	}
 }
 

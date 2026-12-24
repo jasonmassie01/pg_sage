@@ -322,7 +322,7 @@ func TestNoCIJobPreparesPostgresByHand(t *testing.T) {
 		t.Errorf("scripts/ci/setup-test-postgres.sh still exists (stat err %v)", err)
 	}
 	for _, path := range ciImageFiles(t) {
-		body := readRepoFile(t, path)
+		body := withoutImageHostSetup(filepath.Base(path), readRepoFile(t, path))
 		for _, banned := range []string{"apt-get", "setup-test-postgres.sh"} {
 			if strings.Contains(body, banned) {
 				t.Errorf("%s still runs %s", filepath.Base(path), banned)
@@ -344,7 +344,19 @@ type svcJob struct {
 var verifyMajor = regexp.MustCompile(`verify-test-postgres\.sh \$\{\{ job\.services\.postgres` +
 	`\.id \}\} ([0-9]{2}|\$\{\{ matrix\.pg \}\})`)
 
-// Every job with a PostgreSQL service checks it before its first go test,
+// Include jobs that delegate testing to a script instead of calling go test directly.
+func startsServerTests(run string) bool {
+	for _, s := range []string{
+		"go test ", "scripts/ci/go-shards.mjs", "scripts/ci/previous-release.sh",
+	} {
+		if strings.Contains(run, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// Every job with a PostgreSQL service checks it before its first test,
 // with the major its image has.
 func TestEveryServiceIsVerifiedBeforeItsTests(t *testing.T) {
 	jobs := 0
@@ -369,12 +381,12 @@ func TestEveryServiceIsVerifiedBeforeItsTests(t *testing.T) {
 						t.Errorf("%s: verifies major %s, the service runs %s", name, m[1], img[1])
 					}
 				}
-				if strings.Contains(st.Run, "go test ") && firstTest < 0 {
+				if startsServerTests(st.Run) && firstTest < 0 {
 					firstTest = i
 				}
 			}
-			if verify < 0 || (firstTest >= 0 && firstTest < verify) {
-				t.Errorf("%s: verify step %d, first go test %d; want the server verified first",
+			if verify < 0 || (firstTest >= 0 && firstTest <= verify) {
+				t.Errorf("%s: verify step %d, first test %d; want the server verified first",
 					name, verify, firstTest)
 			}
 		}

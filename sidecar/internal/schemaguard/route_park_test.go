@@ -18,7 +18,7 @@ var errStillReviewing = errors.New("retention dry run pending review")
 type reviewPendingRouter struct{ routed []Remediation }
 
 func (r *reviewPendingRouter) Route(_ context.Context, item Remediation) error {
-	if item.Decision.Route == RouteRetention {
+	if item.Invariant.Table == "events" {
 		return &ParkedRoute{Reason: reviewReason, Err: errStillReviewing}
 	}
 	r.routed = append(r.routed, item)
@@ -29,8 +29,7 @@ func TestScanParksPendingRouteAndContinues(t *testing.T) {
 	detector := &fakeDetector{items: []Invariant{
 		{Kind: InvariantUnboundedAppend, Schema: "public", Table: "events",
 			RetentionColumn: "created_at"},
-		{Kind: InvariantMissingFKIndex, Schema: "public", Table: "orders",
-			ProposedSQL: "CREATE INDEX CONCURRENTLY orders_customer_idx ON orders(customer_id)"},
+		routeInvariant("public", "orders"),
 	}}
 	contracts := &fakeContractSource{contract: TableContract{AppendOnly: true,
 		RetentionWindow: 30 * 24 * time.Hour, RetentionColumn: "created_at"}}
@@ -47,8 +46,8 @@ func TestScanParksPendingRouteAndContinues(t *testing.T) {
 	if result.Detected != 2 || result.Routed != 1 || result.Recorded != 2 {
 		t.Fatalf("result=%+v, want 2 detected, 1 routed, 2 recorded", result)
 	}
-	if len(router.routed) != 1 || router.routed[0].Invariant.Kind != InvariantMissingFKIndex {
-		t.Fatalf("routed=%+v, want the FK invariant after the parked retention", router.routed)
+	if len(router.routed) != 1 || router.routed[0].Invariant.Table != "orders" {
+		t.Fatalf("routed=%+v, want only the second retention invariant", router.routed)
 	}
 	park := records.items[0].Decision
 	if park.Disposition != DispositionPark || park.Reason != reviewReason ||
@@ -73,10 +72,7 @@ func TestParkedRouteUnwrapsCause(t *testing.T) {
 
 // A genuine route failure is still a failure: parking must not swallow it.
 func TestRouteFailureIsNotTreatedAsPark(t *testing.T) {
-	fixture := newCustodianFixture(Invariant{
-		Kind: InvariantMissingFKIndex, Schema: "public", Table: "orders",
-	})
-	fixture.policy.AllowFKIndexApply = true
+	fixture := routedFixture()
 	custodian := fixture.custodian()
 	custodian.router = failingRoute{errStillReviewing}
 

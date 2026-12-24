@@ -6,9 +6,11 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pg-sage/sidecar/internal/auth"
+	"github.com/pg-sage/sidecar/internal/reach"
 )
 
 type contextKey string
@@ -22,6 +24,7 @@ const userContextKey contextKey = "sage_user"
 func SessionAuthMiddleware(
 	pool *pgxpool.Pool,
 ) func(http.Handler) http.Handler {
+	memory := new(sessionMemory)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(
 			w http.ResponseWriter, r *http.Request,
@@ -33,28 +36,15 @@ func SessionAuthMiddleware(
 
 			cookie, err := r.Cookie("sage_session")
 			if err != nil {
-				jsonError(w, "authentication required",
+				deny(w, "authentication required",
 					http.StatusUnauthorized)
 				return
 			}
 
-			// A nil pool is handled by ValidateSession: a malformed
-			// cookie is still 401, a well-formed one cannot be checked.
-			user, err := auth.ValidateSession(
-				r.Context(), pool, cookie.Value,
-			)
-			if errors.Is(err, auth.ErrSessionInvalid) {
-				jsonError(w, "session invalid or expired",
-					http.StatusUnauthorized)
+			user := memory.validateRequestSession(w, r, pool, cookie.Value)
+			if user == nil {
 				return
 			}
-			if err != nil {
-				// Fail closed, but do not bounce a signed-in user to
-				// the login page because the session store blinked.
-				writeSessionStoreUnavailable(w, r, err)
-				return
-			}
-
 			ctx := context.WithValue(
 				r.Context(), userContextKey, user,
 			)
@@ -78,12 +68,12 @@ func RequireRole(
 		) {
 			user := UserFromContext(r.Context())
 			if user == nil {
-				jsonError(w, "authentication required",
+				deny(w, "authentication required",
 					http.StatusUnauthorized)
 				return
 			}
 			if !allowed[user.Role] {
-				jsonError(w, "insufficient permissions",
+				deny(w, "insufficient permissions",
 					http.StatusForbidden)
 				return
 			}
@@ -128,7 +118,7 @@ func UserFromContext(ctx context.Context) *auth.User {
 // shouldSkipAuth returns true for paths that don't require auth.
 func shouldSkipAuth(path string) bool {
 	switch {
-	case path == "/api/v1/auth/mode":
+	case path == "/api/v1/auth/mode" || path == "/api/v1/reachability":
 		return true
 	case path == "/api/v1/auth/login":
 		return true
@@ -154,4 +144,43 @@ func shouldSkipAuth(path string) bool {
 		return true
 	}
 	return false
+}
+
+func (memory *sessionMemory) validateRequestSession(w http.ResponseWriter, r *http.Request,
+	pool *pgxpool.Pool, token string) *auth.User {
+	// A nil pool is handled by ValidateSession: a malformed
+	// cookie is still 401, a well-formed one cannot be checked.
+	s := reach.Snapshot(pool)
+	lookup := r.Context()
+	if s.Down {
+		var cancel context.CancelFunc
+		lookup, cancel = context.WithTimeout(lookup, 2*time.Second)
+		defer cancel()
+	}
+	user, err := auth.ValidateSession(lookup, pool, token)
+	logout := r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/logout"
+	if logout || errors.Is(err, auth.ErrSessionInvalid) {
+		memory.forget(token)
+	}
+	if s.Down && errors.Is(err, auth.ErrSessionStoreUnavailable) {
+		memory.reply(w, r, token, s, time.Now().UTC())
+		return nil
+	}
+	if errors.Is(err, auth.ErrSessionInvalid) {
+		deny(w, "session invalid or expired",
+			http.StatusUnauthorized)
+		return nil
+	}
+	if err != nil {
+		// Fail closed, but do not bounce a signed-in user to
+		// the login page because the session store blinked.
+		writeSessionStoreUnavailable(w, r, err)
+		return nil
+	}
+
+	if !logout {
+		memory.remember(token, *user, time.Now().UTC())
+	}
+
+	return user
 }

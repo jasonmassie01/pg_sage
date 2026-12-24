@@ -29,7 +29,7 @@ const ProposeCap = 2
 
 // ToolAccess decides how far p may go with a tool kind:
 //   - retired: nothing (agent_retired);
-//   - frozen: reads only; proposals and agent_* are agent_frozen (D1, G1-12);
+//   - frozen: all agent calls are agent_frozen (D1, G1-12);
 //   - unsponsored: reads work, proposals queue at L2, agent_* are
 //     agent_unsponsored (D2, §6.4 migrated tokens, G1-11);
 //   - tainted: proposals and agent_* are capped at L2 (D8, G1-12);
@@ -38,12 +38,12 @@ func ToolAccess(p Principal, kind ToolKind) Access {
 	switch {
 	case p.Retired() || !p.Status.Valid():
 		return Access{Reason: ReasonRetired}
+	case p.Frozen():
+		return Access{Reason: ReasonFrozen}
 	case kind == ToolRead:
 		return Access{Allowed: true, MaxLevel: 3}
 	case kind != ToolPropose && kind != ToolAgent:
 		return Access{Reason: ReasonLevel0}
-	case p.Frozen():
-		return Access{Reason: ReasonFrozen}
 	case kind == ToolAgent && !p.Sponsored():
 		return Access{Reason: ReasonUnsponsored}
 	case kind == ToolPropose || p.Tainted:

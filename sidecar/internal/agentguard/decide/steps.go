@@ -2,6 +2,7 @@ package decide
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -10,9 +11,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/agentguard/envbind"
 )
 
-// D1: kill or freeze on the principal, the database or the fleet. Reads
-// through existing read tools stay open to a frozen principal
-// (agentguard.ToolAccess); the database and fleet flags stop changes.
+// D1 applies to every request, including reads on a frozen database.
 func (d *Decider) d1(ctx context.Context, s *state) (Verdict, bool) {
 	if !s.access.Allowed && s.access.Reason != agentguard.ReasonUnsponsored {
 		detail := fmt.Sprintf("principal %s is %s", s.p.Name, s.p.Status)
@@ -21,8 +20,7 @@ func (d *Decider) d1(ctx context.Context, s *state) (Verdict, bool) {
 		}
 		return deny(s.access.Reason, "D1", detail, ""), true
 	}
-	if d.cfg.Freezes == nil || s.req.Capability == CapRead ||
-		s.req.Kind == agentguard.ToolRead {
+	if d.cfg.Freezes == nil {
 		return Verdict{}, false
 	}
 	frozen, why, err := d.cfg.Freezes.Frozen(ctx, s.req.PrincipalID, s.req.Database)
@@ -30,7 +28,7 @@ func (d *Decider) d1(ctx context.Context, s *state) (Verdict, bool) {
 		return unavailable("D1", "reading the freeze flags", err), true
 	}
 	if frozen {
-		return deny(agentguard.ReasonFrozen, "D1", "agent changes are frozen: "+why,
+		return deny(agentguard.ReasonFrozen, "D1", "agent requests are frozen: "+why,
 			"an admin lifts the freeze in pg_sage"), true
 	}
 	return Verdict{}, false
@@ -54,33 +52,62 @@ func (d *Decider) d3(ctx context.Context, s *state) (Verdict, bool) {
 	if s.req.Database == "" {
 		return Verdict{}, false
 	}
-	s.env = d.environment(ctx, s.req.Database)
-	ceiling := ceilingOf(envbind.Env(s.p.EnvCeiling))
-	if s.profile != nil && s.profile.EnvCeiling != "" &&
-		ceilingOf(s.profile.EnvCeiling).Rank() < ceiling.Rank() {
-		ceiling = ceilingOf(s.profile.EnvCeiling)
-	}
+	binding := d.environment(ctx, s.req.Database)
+	s.env = binding.Env
+	ceiling, source := s.environmentLimit()
 	if s.env.Within(ceiling) {
 		return Verdict{}, false
 	}
-	return deny(ReasonEnvCeiling, "D3", fmt.Sprintf("database %s evaluates as %s, above "+
-		"the agent's effective ceiling %s", s.req.Database, s.env, ceiling),
-		"verify the database's environment label, or have two admins raise the "+
-			"agent's env_ceiling"), true
+	cause, action := binding.Denial(ceiling)
+	target := string(s.env)
+	if s.env == envbind.EnvProd {
+		target = "production"
+	}
+	detail := fmt.Sprintf("The %s limit is %s. This target follows %s rules",
+		source, ceiling, target)
+	if cause != "" {
+		detail = cause + ". " + detail
+	}
+	return deny(ReasonEnvCeiling, "D3", detail, action), true
 }
 
-func (d *Decider) environment(ctx context.Context, database string) envbind.Env {
+func (s *state) environmentLimit() (envbind.Env, string) {
+	principal := ceilingOf(envbind.Env(s.p.EnvCeiling))
+	if s.profile == nil || s.profile.EnvCeiling == "" {
+		return principal, "principal"
+	}
+	profile := ceilingOf(s.profile.EnvCeiling)
+	switch {
+	case profile.Rank() < principal.Rank():
+		return profile, "profile"
+	case profile == principal:
+		return profile, "profile and principal"
+	default:
+		return principal, "principal"
+	}
+}
+
+func (d *Decider) environment(ctx context.Context, database string) envbind.Binding {
+	fallback := func(reason string) envbind.Binding {
+		return envbind.Binding{Env: envbind.EnvProd, Evidence: envbind.Evidence{
+			Effective: envbind.EnvProd, Reasons: []string{reason}}}
+	}
 	if d.cfg.Environments == nil {
-		return envbind.EnvProd
+		return fallback(envbind.ReasonSourceUnavailable)
 	}
 	b, err := d.cfg.Environments.Environment(ctx, database)
-	if err != nil {
-		return envbind.EnvProd
+	_, invalid := envbind.ParseEnv(string(b.Env))
+	switch {
+	case errors.Is(err, envbind.ErrNoControl):
+		return fallback(envbind.ReasonNoControl)
+	case errors.Is(err, envbind.ErrUnbound), errors.Is(err, envbind.ErrUnknownDatabase):
+		return fallback(envbind.ReasonUnbound)
+	case err != nil:
+		return fallback(envbind.ReasonIdentityUnreadable)
+	case invalid != nil:
+		return fallback(envbind.ReasonInvalidEnvironment)
 	}
-	if env, perr := envbind.ParseEnv(string(b.Env)); perr == nil {
-		return env
-	}
-	return envbind.EnvProd
+	return b
 }
 
 // ceilingOf reads a ceiling; an unknown one is the narrowest, branch.
@@ -155,6 +182,10 @@ func (d *Decider) d6(ctx context.Context, s *state) (Verdict, bool) {
 // D7: writes and DDL in prod need PITR; a drill older than
 // require_restore_drill_days caps the level at L2.
 func (d *Decider) d7(ctx context.Context, s *state) (Verdict, bool) {
+	// A proposal cannot execute. Apply checks recovery again with operator approval.
+	if s.req.Kind == agentguard.ToolPropose && !s.req.OperatorApproved {
+		return Verdict{}, false
+	}
 	if s.env != envbind.EnvProd || (!s.req.Capability.Writes() && !s.req.Capability.DDL()) {
 		return Verdict{}, false
 	}

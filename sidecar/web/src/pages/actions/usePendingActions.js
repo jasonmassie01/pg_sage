@@ -1,91 +1,65 @@
-import { useRef, useState } from 'react'
-import { usePendingActionsRefetch } from '../../components/Layout'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useToast } from '../../components/Toast'
-import { approvalOutcomeMessage } from './approvalOutcome'
-import { actionRowKey } from './actionFormat'
+import { announceProgress } from './progressNotice'
+import { sendPendingDecision } from './pendingDecision'
 
-function decisionURL(action, verb) {
-  const dbParam = action?.database_name
-    ? `?database=${encodeURIComponent(action.database_name)}` : ''
-  return `/api/v1/actions/${action.id}/${verb}${dbParam}`
-}
-
-function postDecision(action, verb, body) {
-  return fetch(decisionURL(action, verb), {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-  })
-}
-
-// usePendingActions holds the table view's approve and reject decisions.
-// A decision already in flight for a row is not sent again, so a double
-// click posts one request (dashboard-31).
-export function usePendingActions(refetch) {
-  const [rejectId, setRejectId] = useState(null)
-  const [rejectReason, setRejectReason] = useState('')
-  const [actionMsg, setActionMsg] = useState(null)
-  const inFlight = useRef(new Set())
-  const refetchPendingCount = usePendingActionsRefetch()
-  const toast = useToast()
-  const report = (ok, text) => {
-    if (ok) toast.success(text)
-    else toast.error(text)
-    setActionMsg({ type: ok ? 'success' : 'error', text })
-  }
-  const once = async (action, verb, run) => {
-    const key = `${verb}:${actionRowKey(action)}`
-    if (inFlight.current.has(key)) return
-    inFlight.current.add(key)
+// Both the table and its expanded card share the same lock. A user may still
+// review a different row while a confirmed request is in flight.
+function useRowLock() {
+  const active = useRef(false)
+  const locks = useRef(new Set())
+  const [busy, setBusy] = useState(new Set())
+  useLayoutEffect(() => {
+    active.current = true
+    return () => { active.current = false }
+  }, [])
+  const run = async (key, task) => {
+    if (!active.current || locks.current.has(key)) return
+    locks.current.add(key)
+    setBusy(new Set(locks.current))
     try {
-      await run()
+      await task()
     } finally {
-      inFlight.current.delete(key)
+      locks.current.delete(key)
+      if (active.current) setBusy(new Set(locks.current))
     }
   }
-  const approve = action => once(action, 'approve',
-    () => approveAction(action, { setActionMsg, report, toast, refetch, refetchPendingCount }))
-  const reject = action => once(action, 'reject', () => rejectAction(action, rejectReason, {
-    setActionMsg, report, toast, refetch, refetchPendingCount, setRejectId, setRejectReason }))
-  const toggleReject = row =>
-    setRejectId(rejectId === actionRowKey(row) ? null : actionRowKey(row))
-  return { rejectId, toggleReject, rejectReason, setRejectReason, actionMsg, approve, reject }
+  return { busy, run, live: () => active.current }
 }
 
-async function approveAction(action, ctx) {
-  ctx.setActionMsg(null)
-  try {
-    const res = await postDecision(action, 'approve')
-    const json = await res.json()
-    const result = approvalOutcomeMessage(res.status, json)
-    ctx.report(result.ok, result.text)
-    ctx.refetch()
-    ctx.refetchPendingCount()
-  } catch (err) {
-    ctx.toast.error(`Approve failed: ${err.message}`)
-    ctx.setActionMsg({ type: 'error', text: err.message })
+export function usePendingActions(targets, onDecided) {
+  const [review, setReview] = useState(null)
+  const [actionMsg, setActionMsg] = useState(null)
+  const lock = useRowLock()
+  const toast = useToast()
+  if (review && ![...targets.values()].some(t => !t.problem && t.version === review.version)) {
+    setReview(null)
   }
-}
-
-async function rejectAction(action, rejectReason, ctx) {
-  ctx.setActionMsg(null)
-  const reason = rejectReason.trim()
-  if (!reason) {
-    ctx.setActionMsg({ type: 'error', text: 'A rejection reason is required' })
-    return
+  const forRow = row => {
+    const target = targets.get(row)
+    const current = review?.version === target.version ? review : null
+    const busy = lock.busy.has(target.key)
+    const open = (verb, expectedHash) => {
+      if (target.problem || busy) return
+      setActionMsg(null)
+      setReview(current?.verb === 'reject' && verb === 'reject'
+        ? null : { version: target.version, verb, expectedHash })
+    }
+    const guard = task => lock.run(target.key, task)
+    const send = (card, verb, reason) => guard(async () => {
+      setReview(null)
+      setActionMsg(null)
+      const body = verb === 'reject' ? { reason: reason.trim() } : {}
+      const msg = await sendPendingDecision(card, verb, body)
+      if (!lock.live()) return
+      announceProgress(msg.progress)
+      if (msg.ok) toast.success(msg.text)
+      else toast.error(msg.text)
+      setActionMsg({ type: msg.ok ? 'success' : 'error', text: msg.text })
+      onDecided()
+    })
+    return { target, current, busy, open, guard, send, live: lock.live,
+      cancel: () => setReview(null) }
   }
-  try {
-    const res = await postDecision(action, 'reject', { reason })
-    const json = await res.json()
-    if (json.ok) ctx.report(true, `Action ${action.id} rejected`)
-    else ctx.report(false, json.error || 'Reject failed')
-    ctx.setRejectId(null)
-    ctx.setRejectReason('')
-    ctx.refetch()
-    ctx.refetchPendingCount()
-  } catch (err) {
-    ctx.toast.error(`Reject failed: ${err.message}`)
-    ctx.setActionMsg({ type: 'error', text: err.message })
-  }
+  return { actionMsg, forRow, busy: lock.busy.size > 0 || !!review, reviewing: !!review }
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pg-sage/sidecar/internal/backendguard"
 	"github.com/pg-sage/sidecar/internal/notify"
 	"github.com/pg-sage/sidecar/internal/store"
 )
@@ -53,8 +54,10 @@ func CardRefOf(c Card) notify.CardRef {
 // signalTarget is the backend incarnation a finding names; empty fields
 // when it names none (the hash still covers that absence).
 type signalTarget struct {
-	pid   string
-	start string
+	pid        string
+	start      string
+	queryStart string
+	generation string
 }
 
 func signalTargetOf(f *FindingRow) (signalTarget, bool) {
@@ -70,11 +73,19 @@ func signalTargetOf(f *FindingRow) (signalTarget, bool) {
 		t.pid = strconv.FormatInt(int64(pid), 10)
 	}
 	t.start, _ = raw["backend_start"].(string)
+	t.generation, _ = f.Detail[backendguard.GenerationField].(string)
+	if t.generation != "" {
+		t.queryStart, _ = raw["query_start"].(string)
+	}
 	return t, t.pid != "" && t.start != ""
 }
 
 func (t signalTarget) String() string {
-	return fmt.Sprintf("backend pid %s started %s", t.pid, t.start)
+	label := fmt.Sprintf("backend pid %s started %s", t.pid, t.start)
+	if t.queryStart != "" {
+		label += ", statement started " + t.queryStart
+	}
+	return label
 }
 
 // cardHash binds a decision to the card's content: the queue row's
@@ -86,7 +97,11 @@ func cardHash(a store.QueuedAction, f *FindingRow) string {
 	}
 	t, _ := signalTargetOf(f)
 	sum := sha256.New()
-	for _, part := range []string{"approval-card-signal-v1", base, t.pid, t.start} {
+	parts := []string{"approval-card-signal-v1", base, t.pid, t.start}
+	if t.generation != "" {
+		parts = append(parts, t.queryStart, t.generation)
+	}
+	for _, part := range parts {
 		sum.Write([]byte(part))
 		sum.Write([]byte{0})
 	}

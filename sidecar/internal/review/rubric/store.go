@@ -117,6 +117,11 @@ func (s *Store) Start(ctx context.Context, spec RunSpec) (int64, error) {
 // run) in one transaction. A run that is not running is ErrNotRunning.
 func (s *Store) Finish(ctx context.Context, id int64, status RunStatus, g *Grade,
 	runErr string) error {
+	return s.finish(ctx, id, status, g, runErr, nil)
+}
+
+func (s *Store) finish(ctx context.Context, id int64, status RunStatus, g *Grade,
+	runErr string, record GradeRecorder) error {
 	if err := s.usable(); err != nil {
 		return err
 	}
@@ -130,7 +135,13 @@ func (s *Store) Finish(ctx context.Context, id int64, status RunStatus, g *Grade
 		if g == nil {
 			return nil
 		}
-		return insertDimensions(ctx, tx, id, g.Dimensions)
+		if err := insertDimensions(ctx, tx, id, g.Dimensions); err != nil {
+			return err
+		}
+		if record != nil {
+			return record(ctx, tx, id)
+		}
+		return nil
 	})
 }
 
@@ -167,10 +178,11 @@ func insertDimensions(ctx context.Context, tx pgx.Tx, id int64, dims []Dimension
 		if d.Letter != "" {
 			letter = string(d.Letter)
 		}
+		// Without parameter descriptions pgx encodes []byte as bytea, not JSON.
 		if _, err := tx.Exec(ctx, `/* pg_sage review v1 */
 			INSERT INTO sage.review_grade (run_id, ordinal, dimension, title, letter, score,
 			    coverage, checks) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, id, i, d.Dimension,
-			d.Title, letter, d.Score, d.Coverage, checks); err != nil {
+			d.Title, letter, d.Score, d.Coverage, string(checks)); err != nil {
 			return fmt.Errorf("insert into sage.review_grade for run %d: %w", id, err)
 		}
 	}

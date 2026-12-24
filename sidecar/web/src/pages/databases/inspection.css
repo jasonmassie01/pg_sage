@@ -1,0 +1,50 @@
+/* Leave room for the two scoped links on a small phone. All content wraps
+   and can still scroll at larger text sizes. Only the Database route opts in. */
+[data-inspection] .inspection-short {
+  display: none;
+}
+
+@media (max-width: 359px), (max-width: 480px) and (max-height: 730px) {
+  [data-inspection] .inspection-extra {
+    display: none;
+  }
+
+  [data-inspection] .inspection-short {
+    display: inline;
+  }
+
+  [data-inspection],
+  .db-inspection {
+    padding: 0.5rem 0.625rem;
+    margin-bottom: 0.5rem;
+  }
+
+  .sage-shell [data-inspection] > p,
+  .db-inspection .inspect-runtime,
+  .sage-shell .db-inspection .inspect-scores p {
+    font-size: 0.75rem;
+    line-height: 1rem;
+  }
+
+  .db-inspection > h2 {
+    font-size: 1rem;
+    line-height: 1.25rem;
+  }
+
+  .db-inspection > :not(:last-child) {
+    margin-bottom: 0.25rem;
+  }
+
+  .db-inspection .inspect-runtime,
+  .db-inspection .inspect-scores {
+    gap: 0.25rem 0.5rem;
+  }
+
+  .db-inspection .inspect-scores a {
+    min-height: 2rem;
+  }
+
+  .sage-shell [data-inspection] > :not(:last-child) {
+    margin-bottom: 0.125rem;
+  }
+}

@@ -105,17 +105,20 @@ func renderTargets(b *strings.Builder, p agenttools.Packet) {
 		if i == maxPacketQueries {
 			break
 		}
-		untrusted(b, fmt.Sprintf("query text %d", i+1), query, maxUntrustedQuery)
+		safe, _ := agenttools.SafeStatement(string(query))
+		untrusted(b, fmt.Sprintf("query text %d", i+1), safe, maxUntrustedQuery)
 	}
 }
 
 func describeSource(source agenttools.QuerySource) string {
 	var parts []string
 	for _, key := range sortedKeys(source.Tags) {
-		parts = append(parts, fmt.Sprintf("%s=`%s`", inline(key), inline(source.Tags[key])))
+		tag := agenttools.SafeTag(source.Tags[key])
+		parts = append(parts, fmt.Sprintf("%s=`%s`", inline(key), inline(tag)))
 	}
 	for _, name := range sortedKeys(source.ApplicationNames) {
-		parts = append(parts, fmt.Sprintf("application_name=`%s`", inline(name)))
+		app := agenttools.SafeApplicationName(name)
+		parts = append(parts, fmt.Sprintf("application_name=`%s`", inline(app)))
 	}
 	if len(parts) == 0 {
 		return "an unknown caller (no sqlcommenter tags or application_name seen)"

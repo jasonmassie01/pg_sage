@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/pg-sage/sidecar/internal/config"
+	"github.com/pg-sage/sidecar/internal/reach"
 	"github.com/pg-sage/sidecar/internal/store"
 )
 
@@ -19,7 +21,7 @@ func testManagedDBHandler(
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.Atoi(r.PathValue("id"))
 		if err != nil {
-			jsonError(w, "invalid database ID", http.StatusBadRequest)
+			deny(w, "invalid database ID", http.StatusBadRequest)
 			return
 		}
 		req, hasPreviewBody, ok := decodeManagedTestBody(w, r)
@@ -28,7 +30,11 @@ func testManagedDBHandler(
 		}
 		rec, err := deps.Store.Get(r.Context(), id)
 		if err != nil {
-			jsonError(w, "database not found", http.StatusNotFound)
+			deny(w, "database not found", http.StatusNotFound)
+			return
+		}
+		if config.ValidateDatabaseName(rec.Name) != nil {
+			deny(w, "repair the alias before testing this registration", http.StatusConflict)
 			return
 		}
 		connStr, ok := managedTestConnString(w, r, deps, id, rec, &req, hasPreviewBody)
@@ -52,7 +58,7 @@ func decodeManagedTestBody(
 	if r.Body != nil {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			if !errors.Is(err, io.EOF) {
-				jsonError(w, "invalid request body", http.StatusBadRequest)
+				deny(w, "invalid request body", http.StatusBadRequest)
 				return req, false, false
 			}
 		} else {
@@ -91,12 +97,20 @@ func previewTestConnString(
 	w http.ResponseWriter, r *http.Request, deps *DatabaseDeps, id int,
 	rec *store.DatabaseRecord, req *dbCreateRequest, fleetPassword string,
 ) (string, bool) {
-	if sameManagedHost(req.Host, rec.Host) {
+	if user := UserFromContext(r.Context()); user != nil && user.Role == "admin" && user.ID > 0 {
+		if !applyAdminPreviewHost(w, r, req) {
+			return "", false
+		}
+	} else if sameManagedHost(req.Host, rec.Host) {
 		applyManagedTestDefaults(req)
 	} else {
 		if !applySafePreviewHost(w, req) {
 			return "", false
 		}
+	}
+	if reason := credentialProblem(*req, *rec, false); reason != "" {
+		deny(w, reason, http.StatusBadRequest)
+		return "", false
 	}
 	fallbackPassword := fleetPassword
 	if req.Password == "" && fallbackPassword == "" {
@@ -110,6 +124,13 @@ func previewTestConnString(
 		if parsed, parseErr := url.Parse(
 			storedConnStr); parseErr == nil {
 			fallbackPassword, _ = parsed.User.Password()
+		}
+	}
+	if req.Password == "" && !rec.UpdatedAt.IsZero() {
+		fresh, err := deps.Store.Get(r.Context(), id)
+		if err != nil || !fresh.UpdatedAt.Equal(rec.UpdatedAt) {
+			deny(w, "The registration changed. Reload and try again.", http.StatusConflict)
+			return "", false
 		}
 	}
 	return buildManagedTestConnString(
@@ -126,7 +147,7 @@ func fleetManagedDBConnection(
 	if inst == nil && name != "" {
 		inst = deps.Fleet.GetInstance(name)
 	}
-	if inst == nil {
+	if inst == nil || (inst.DatabaseID > 0 && inst.DatabaseID != id) {
 		return "", "", false
 	}
 	if inst.Pool != nil {
@@ -134,6 +155,11 @@ func fleetManagedDBConnection(
 		return connection.ConnString(), connection.Password, true
 	}
 	cfg := inst.ConfigSnapshot()
+	// A preparing or failed store member has public metadata only. Use the
+	// saved registration instead of probing with a passwordless placeholder.
+	if inst.DatabaseID > 0 && cfg.Password == "" {
+		return "", "", false
+	}
 	return cfg.ConnString(), cfg.Password, true
 }
 
@@ -141,18 +167,17 @@ func testConnectionPreviewHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req dbCreateRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			jsonError(w, "invalid request body",
+			deny(w, "invalid request body",
 				http.StatusBadRequest)
 			return
 		}
 
-		// SSRF protection: reject private/internal IPs,
-		// cloud metadata endpoints, and unresolvable hosts.
+		// Refuse metadata endpoints, unsafe and unresolvable hosts.
 		// Resolve ONCE here and connect to the resolved IP to
 		// prevent DNS-rebinding TOCTOU (a hostname with a short
 		// TTL could resolve to a public IP during the check and
 		// a private IP during pgx.Connect otherwise).
-		if !applySafePreviewHost(w, &req) {
+		if !applyAdminPreviewHost(w, r, &req) {
 			return
 		}
 		u := buildManagedTestURL(req, req.Password)
@@ -162,19 +187,37 @@ func testConnectionPreviewHandler() http.HandlerFunc {
 	}
 }
 
+func applyAdminPreviewHost(w http.ResponseWriter, r *http.Request, req *dbCreateRequest) bool {
+	if strings.TrimSpace(req.Host) == "" {
+		denyCode(w, "Enter the database host.", "invalid_request", http.StatusBadRequest)
+		return false
+	}
+	if user := UserFromContext(r.Context()); user == nil || user.Role != "admin" || user.ID <= 0 {
+		return applySafePreviewHost(w, req)
+	}
+	ip, err := registrationAddress(r.Context(), req.Host)
+	if err != nil {
+		jsonResponse(w, connectionFailure(reach.Explain(err, reach.Endpoint{Host: req.Host})))
+		return false
+	}
+	req.resolvedIP = ip
+	applyManagedTestDefaults(req)
+	return true
+}
+
 func applySafePreviewHost(
 	w http.ResponseWriter, req *dbCreateRequest,
 ) bool {
 	safeIP, res := resolveSafeHost(req.Host)
 	switch res {
 	case hostBlocked:
-		jsonError(w,
+		deny(w,
 			"connections to private/internal addresses "+
 				"are not allowed",
 			http.StatusBadRequest)
 		return false
 	case hostDNSFailed:
-		jsonError(w,
+		deny(w,
 			"could not resolve hostname",
 			http.StatusBadRequest)
 		return false
@@ -216,24 +259,16 @@ func buildManagedTestConnString(
 func buildManagedTestURL(
 	req dbCreateRequest, password string,
 ) *url.URL {
-	ssl := req.SSLMode
-	if ssl == "" {
-		ssl = "require"
+	applyManagedTestDefaults(&req)
+	db := config.DatabaseConfig{
+		Host: req.Host, Port: req.Port, Database: req.DatabaseName,
+		User: req.Username, Password: password, SSLMode: req.SSLMode,
 	}
-	port := req.Port
-	if port == 0 {
-		port = 5432
-	}
-	return &url.URL{
-		Scheme: "postgres",
-		User:   url.UserPassword(req.Username, password),
-		Host:   net.JoinHostPort(req.Host, strconv.Itoa(port)),
-		Path:   req.DatabaseName,
-		RawQuery: url.Values{
-			"sslmode":         {ssl},
-			"connect_timeout": {"10"},
-		}.Encode(),
-	}
+	u := db.ConnURL()
+	query := u.Query()
+	query.Set("connect_timeout", "10")
+	u.RawQuery = query.Encode()
+	return u
 }
 
 // hostCheckResult describes why a host was blocked.

@@ -23,7 +23,7 @@ func (ap01) Spec() Spec {
 
 // dangerousGroups are the predefined roles an agent role must not reach.
 var dangerousGroups = []string{"pg_execute_server_program", "pg_write_server_files",
-	"pg_read_server_files", "pg_write_all_data"}
+	"pg_read_server_files", "pg_write_all_data", "pg_read_all_data"}
 
 var ap01SQL = Statement("AP-01", `SELECT r.oid, r.rolname::text, r.rolsuper,
   r.rolbypassrls, r.rolcreaterole, r.rolcreatedb, r.rolreplication,
@@ -54,6 +54,7 @@ func (ap01) Detect(ctx context.Context, in Input) ([]Finding, error) {
 		return nil, fmt.Errorf("read agent role attributes: %w", err)
 	}
 	defer rows.Close()
+	var broad []int
 	var out []Finding
 	for rows.Next() {
 		var a roleAttrs
@@ -63,10 +64,25 @@ func (ap01) Detect(ctx context.Context, in Input) ([]Finding, error) {
 		}
 		role, _ := in.Env.Agent(a.oid)
 		if f, ok := ap01Finding(role, a); ok {
+			if !a.super && containsString(a.groups, "pg_read_all_data") {
+				broad = append(broad, len(out))
+			}
 			out = append(out, f)
 		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read agent memberships: %w", err)
+	}
+	if len(broad) > 0 {
+		detail, err := readAllExposure(ctx, in)
+		if err != nil {
+			return nil, fmt.Errorf("count broad-read exposure: %w", err)
+		}
+		for _, i := range broad {
+			out[i].Detail += " " + detail
+		}
+	}
+	return out, nil
 }
 
 func ap01Finding(role Role, a roleAttrs) (Finding, bool) {
@@ -92,6 +108,13 @@ func ap01Finding(role Role, a roleAttrs) (Finding, bool) {
 		f.Detail = fmt.Sprintf("Role %s connects with %q, which looks like an agent "+
 			"client (a hint from agents.client_patterns, not a registered agent), and "+
 			"is %s.", a.name, role.Hint, joinAnd(what))
+	}
+	if len(what) == 1 && what[0] == "pg_read_all_data" {
+		f.Severity = Warning
+		if role.Registered() {
+			f.Detail = fmt.Sprintf("Registered agent role %s is a member of pg_read_all_data.", a.name)
+		}
+		f.Recommendation = "Grant only the tables and columns this task needs, then remove broad access."
 	}
 	f.FixScript = ap01Script(a, clear, groups)
 	if len(groups) > len(a.direct) {

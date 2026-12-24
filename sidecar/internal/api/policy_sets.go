@@ -85,7 +85,7 @@ func registerPolicySetRoutes(mux *http.ServeMux, service policySetService) {
 func adminPolicy(next policyHandler) http.HandlerFunc {
 	return authenticatedPolicy(func(w http.ResponseWriter, r *http.Request, user *auth.User) {
 		if user.Role != auth.RoleAdmin {
-			jsonError(w, "insufficient permissions", http.StatusForbidden)
+			deny(w, "insufficient permissions", http.StatusForbidden)
 			return
 		}
 		next(w, r, user)
@@ -97,7 +97,7 @@ func adminPolicy(next policyHandler) http.HandlerFunc {
 func decodePolicySetBody(w http.ResponseWriter, r *http.Request) (policy.PolicySet, bool) {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPolicySetBody))
 	if err != nil {
-		jsonError(w, "policy set body is unreadable or over 1 MiB", http.StatusBadRequest)
+		deny(w, "policy set body is unreadable or over 1 MiB", http.StatusBadRequest)
 		return policy.PolicySet{}, false
 	}
 	var wire struct {
@@ -106,13 +106,13 @@ func decodePolicySetBody(w http.ResponseWriter, r *http.Request) (policy.PolicyS
 		Requirements policy.SetRequirements `json:"requirements"`
 	}
 	if err := policy.DecodeStrictJSON(raw, &wire); err != nil {
-		jsonError(w, "invalid policy set: "+err.Error(), http.StatusBadRequest)
+		deny(w, "invalid policy set: "+err.Error(), http.StatusBadRequest)
 		return policy.PolicySet{}, false
 	}
 	set := policy.PolicySet{Name: r.PathValue("name"), Priority: wire.Priority,
 		Selectors: wire.Selectors, Requirements: wire.Requirements}
 	if err := policy.ValidateSet(set, rubricDimensions()); err != nil {
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 		return policy.PolicySet{}, false
 	}
 	return set, true
@@ -131,7 +131,7 @@ func decodeExceptionRequest(
 		return policy.ExceptionRequest{}, false
 	}
 	if wire.DatabaseID <= 0 || wire.Reason == "" {
-		jsonError(w, "an exception needs a positive database_id and a reason",
+		deny(w, "an exception needs a positive database_id and a reason",
 			http.StatusBadRequest)
 		return policy.ExceptionRequest{}, false
 	}
@@ -175,11 +175,11 @@ func writePolicySetResult(w http.ResponseWriter, result any, err error, status i
 	case err == nil:
 		writePolicyResult(w, result, nil, status)
 	case errors.Is(err, policy.ErrInvalidSet):
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, policy.ErrSetConflict), errors.Is(err, policy.ErrExceptionExists):
-		jsonError(w, err.Error(), http.StatusConflict)
+		deny(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, policy.ErrNotFound):
-		jsonError(w, err.Error(), http.StatusNotFound)
+		deny(w, err.Error(), http.StatusNotFound)
 	default:
 		writePolicyError(w, err)
 	}

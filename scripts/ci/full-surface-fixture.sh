@@ -9,7 +9,7 @@
 #
 # Usage:
 #   full-surface-fixture.sh <pg-major>   start the fixture (PostgreSQL 14-18)
-#   full-surface-fixture.sh keyless      start a second, standalone server with
+#   full-surface-fixture.sh keyless      start a second, metadata server with
 #                                        no encryption key (needs a running
 #                                        fixture and PG_SAGE_ADMIN_PASS)
 #   full-surface-fixture.sh down         stop both servers, remove the container
@@ -115,6 +115,21 @@ start_postgres() {
     psql_in -c "CREATE DATABASE ${entry#*:}"
     psql_in -d "${entry#*:}" -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements"
   done
+  # CHECK-12 inspects the analyzer's proposed migration. An empty database
+  # can have findings without a migration. The analyzer deliberately skips
+  # small tables. Give it a populated, analyzed child with an uncovered FK.
+  psql_in -d e2e_target1 <<'SQL'
+CREATE TABLE public.walkthrough_parent (id integer PRIMARY KEY);
+CREATE TABLE public.walkthrough_child (
+  id integer PRIMARY KEY,
+  parent_id integer NOT NULL REFERENCES public.walkthrough_parent(id)
+);
+INSERT INTO public.walkthrough_parent SELECT generate_series(1, 1000);
+INSERT INTO public.walkthrough_child
+SELECT i, 1 + (i % 1000) FROM generate_series(1, 12000) AS i;
+ANALYZE public.walkthrough_parent;
+ANALYZE public.walkthrough_child;
+SQL
 }
 
 build_binaries() {
@@ -233,6 +248,26 @@ smoke_check() {
   die "GET /api/v1/databases lists '$got', want exactly '$want'"
 }
 
+# The fleet can be visible before the first collector and analyzer cycle.
+# Check the real recommendation instead of assuming startup took long enough.
+wait_walkthrough_finding() {
+  local found
+  for _ in $(seq 1 30); do
+    found=$(api GET '/findings?database=testdb' | node -e '
+      const { findings } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+      console.log((findings || []).some(f =>
+        f.database_name === "testdb" && f.category === "missing_fk_index" &&
+        f.recommended_sql?.includes("walkthrough_child")));
+    ')
+    if [[ $found == true ]]; then
+      echo "smoke: testdb has the walkthrough foreign key recommendation"
+      return 0
+    fi
+    sleep 2
+  done
+  die "testdb did not report a missing_fk_index migration for walkthrough_child"
+}
+
 export_env() {
   local file=${GITHUB_ENV:-$workdir/e2e.env}
   umask 077
@@ -272,10 +307,11 @@ start_fixture() {
   login
   add_targets
   smoke_check
+  wait_walkthrough_finding
   export_env
 }
 
-# start_keyless: a standalone server with no encryption key, for the spec
+# start_keyless: a metadata server with no encryption key, for the spec
 # that checks the dashboard reports the missing key.
 start_keyless() {
   admin_pass=${PG_SAGE_ADMIN_PASS:-}
@@ -285,10 +321,13 @@ start_keyless() {
   docker container inspect "$container" >/dev/null 2>&1 ||
     die "container '$container' is not running; start the fixture first"
   admin_bin="$workdir/create_admin$(cd "$root/sidecar" && go env GOEXE)"
-  start_sidecar keyless standalone "$keyless_port" "$keyless_metrics_port" \
-    "SAGE_DATABASE_URL=$(pg_dsn e2e_standalone)"
+  # A regular file cannot hold a generated encryption.key, even when
+  # the runner has permission to write its default service directory.
+  : >"$workdir/no-key-dir"
+  start_sidecar keyless meta "$keyless_port" "$keyless_metrics_port" \
+    "SAGE_DATA_DIR=$workdir/no-key-dir" "SAGE_META_DB=$(pg_dsn e2e_standalone)"
   create_admin "$(pg_dsn e2e_standalone)"
-  echo "keyless standalone server ready at http://127.0.0.1:$keyless_port"
+  echo "keyless metadata server ready at http://127.0.0.1:$keyless_port"
 }
 
 stop_all() {

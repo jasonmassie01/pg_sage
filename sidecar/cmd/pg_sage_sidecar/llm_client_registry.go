@@ -16,10 +16,6 @@ const (
 	llmRoleOptimizer
 	// llmRoleReview is Sage Review's dedicated model (review-03a).
 	llmRoleReview
-	// llmRoleTriage is the fleet triage's model (review-04b): the general
-	// config with review.triage_model as its model. It is charged to the
-	// usage ledger as general; its purpose names the tier.
-	llmRoleTriage
 )
 
 // String is the role's client label on /metrics, the status key and the
@@ -111,6 +107,7 @@ func (r *llmClientRegistry) newClient(
 func (r *llmClientRegistry) trackLocked(entry llmRegistryEntry) {
 	r.entries = append(r.entries, entry)
 	entry.client.SetObserver(llmClientObserver(entry.database, entry.role.String()))
+	entry.client.SetBudgetDatabase(entry.database)
 	r.attachGlobalLocked(entry.client)
 	r.refreshGlobalLocked()
 	if r.restore != nil {
@@ -229,9 +226,10 @@ func derivedLLMConfig(
 		derived = optimizerLLMConfig(parent)
 	case llmRoleReview:
 		derived = reviewLLMConfig(parent)
-	case llmRoleTriage:
-		derived.Model = firstNonEmpty(reviewTriageModel(), parent.Model)
+
 	}
+	derived.UseDailyTokens = parent.UseDailyTokens
+	derived.DailyTokens = parent.DailyTokens
 	if !allowed {
 		derived.Enabled = false
 	}

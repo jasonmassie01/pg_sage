@@ -10,15 +10,21 @@ import (
 
 	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/selfmonitor"
+	"github.com/pg-sage/sidecar/internal/trouble"
 )
 
 // LockChain represents a single root-blocker and all sessions it blocks.
 type LockChain struct {
-	RootBlockerPID   int       `json:"root_blocker_pid"`
-	RootBlockerQuery string    `json:"root_blocker_query"`
-	RootBlockerState string    `json:"root_blocker_state"`
-	RootBlockerApp   string    `json:"root_blocker_app"`
-	RootBlockerSince time.Time `json:"root_blocker_since"`
+	StateChange, TransactionStart, WaiterStart time.Time
+	WaiterPID                                  int
+	MaySignal                                  bool
+	Protected                                  bool      `json:"protected,omitempty"`
+	OnlyAdvisory                               bool      `json:"only_advisory,omitempty"`
+	RootBlockerPID                             int       `json:"root_blocker_pid"`
+	RootBlockerQuery                           string    `json:"root_blocker_query"`
+	RootBlockerState                           string    `json:"root_blocker_state"`
+	RootBlockerApp                             string    `json:"root_blocker_app"`
+	RootBlockerSince                           time.Time `json:"root_blocker_since"`
 	// RootBlockerBackendStart and RootBlockerQueryID pin the exact session
 	// and statement so an approved cancel/terminate can be re-verified
 	// against pg_stat_activity (PIDs are reused).
@@ -34,7 +40,9 @@ type LockChain struct {
 	// DirectWaiters counts, per pid in the tree, the sessions waiting
 	// directly on it (depth-1 edges): the queue behind a waiting DDL.
 	DirectWaiters map[int]int `json:"direct_waiters,omitempty"`
-	// OldestWaitSince is the earliest query_start of a blocked session.
+	// StrongWaitPID names a strong relation waiter, even without migration tracking.
+	StrongWaitPID int `json:"strong_wait_pid,omitempty"`
+	// OldestWaitSince is the earliest actual lock wait of a blocked session.
 	OldestWaitSince time.Time `json:"oldest_wait_since,omitempty"`
 }
 
@@ -50,7 +58,8 @@ func isSafeProcess(appName string, pid int, ownPID int, patterns []string) bool 
 		return true
 	}
 	lower := strings.ToLower(appName)
-	if strings.Contains(lower, "pg_sage") {
+	if strings.Contains(lower, "pg_sage") || strings.Contains(lower, "pg_dump") ||
+		strings.Contains(lower, "pg_basebackup") || strings.Contains(lower, "pg_restore") {
 		return true
 	}
 	for _, p := range patterns {
@@ -92,15 +101,21 @@ const currentDatabaseOID = `(SELECT d.oid FROM pg_database d
 var lockChainQuery = `/* pg_sage analyzer */
 WITH RECURSIVE lock_chain AS (
     SELECT w.pid AS blocked_pid, b.pid AS blocker_pid, 1 AS depth,
-           ARRAY[w.pid, b.pid] AS chain
-    FROM (SELECT DISTINCT l.pid FROM pg_locks l
+           ARRAY[w.pid, b.pid] AS chain, w.strong,w.started,w.rel,w.mode,w.advisory
+    FROM (SELECT l.pid,min(l.waitstart) AS started,
+              min(l.relation::bigint)::oid AS rel,min(l.mode) AS mode,
+              bool_and(l.locktype='advisory') AS advisory, bool_or(l.locktype = 'relation' AND l.mode IN (
+              'ShareLock', 'ShareRowExclusiveLock', 'ExclusiveLock', 'AccessExclusiveLock'
+          )) AS strong FROM pg_locks l
           LEFT JOIN LATERAL pg_stat_get_activity(l.pid) AS s ON true
           WHERE NOT l.granted
             AND COALESCE(l.database, 0) IN (0, ` + currentDatabaseOID + `)
-            AND COALESCE(s.datid, 0) IN (0, ` + currentDatabaseOID + `)) w
+            AND COALESCE(s.datid, 0) IN (0, ` + currentDatabaseOID + `)
+          GROUP BY l.pid) w
     CROSS JOIN LATERAL unnest(pg_blocking_pids(w.pid)) AS b(pid)
     UNION ALL
-    SELECT lc.blocked_pid, u.pid, lc.depth + 1, lc.chain || u.pid
+    SELECT lc.blocked_pid, u.pid, lc.depth + 1, lc.chain || u.pid, lc.strong,
+           lc.started,lc.rel,lc.mode,lc.advisory
     FROM lock_chain lc
     CROSS JOIN LATERAL unnest(pg_blocking_pids(lc.blocker_pid)) AS u(pid)
     WHERE u.pid <> ALL (lc.chain) AND lc.depth < 10
@@ -112,7 +127,7 @@ live AS (
 ),
 activity AS (
     SELECT a.pid, a.datid, a.application_name, a.backend_type, a.state, a.query,
-           a.wait_event_type, a.wait_event, a.query_start, a.backend_start, a.query_id
+           a.wait_event_type, a.wait_event, a.query_start, a.backend_start, a.query_id,a.usesysid,a.xact_start,a.state_change
     FROM live
     CROSS JOIN LATERAL unnest(live.pids) AS p(pid)
     CROSS JOIN LATERAL pg_stat_get_activity(p.pid) AS a
@@ -125,7 +140,7 @@ idle AS (
     FROM activity a
 ),
 waiting AS (
-    SELECT lc.*, sa.query_start AS blocked_since
+    SELECT lc.*, COALESCE(lc.started,clock_timestamp()) AS blocked_since
     FROM lock_chain lc
     JOIN activity sa ON sa.pid = lc.blocked_pid
     CROSS JOIN idle
@@ -155,28 +170,36 @@ SELECT
     count(DISTINCT lc.blocked_pid)     AS total_blocked,
     -- chain[1] waits directly on chain[2]: every member's depth-1 edge.
     array_agg(DISTINCT ARRAY[lc.chain[1], lc.chain[2]]) AS direct_edges,
-    min(lc.blocked_since)              AS oldest_wait_since
+    min(lc.blocked_since)              AS oldest_wait_since,
+    COALESCE(min(lc.blocked_pid) FILTER (WHERE lc.strong), 0) AS strong_wait_pid,
+    CASE WHEN count(DISTINCT lc.rel)=1 THEN
+      COALESCE(pg_catalog.pg_partition_root(min(lc.rel::bigint)::oid::regclass),
+        min(lc.rel::bigint)::oid::regclass)::text
+    ELSE '' END AS waited_relation,
+    min(lc.mode), bool_and(lc.advisory),
+    bool_or(sa.backend_type IS DISTINCT FROM 'client backend' OR
+       COALESCE((SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.oid=sa.usesysid),true)),
+    min(sa.state_change),min(sa.xact_start),
+    COALESCE(min(lc.blocked_pid) FILTER (WHERE lc.depth=1),0),
+    (array_agg(wa.backend_start ORDER BY lc.blocked_pid) FILTER (WHERE lc.depth=1))[1],
+    bool_or(COALESCE(pg_has_role(sa.usesysid,'USAGE'),false)
+      OR pg_has_role('pg_signal_backend','USAGE'))
 FROM root_blockers rb
 JOIN waiting lc ON lc.blocker_pid = rb.root_pid
     OR (rb.root_pid = ANY(lc.chain) AND lc.blocked_pid != rb.root_pid)
 JOIN activity sa ON sa.pid = rb.root_pid
+JOIN activity wa ON wa.pid = lc.blocked_pid
 GROUP BY rb.root_pid, sa.query, sa.state, sa.query_start,
          sa.application_name, sa.wait_event_type,
          sa.backend_start, sa.query_id
 ORDER BY total_blocked DESC`
 
-// lockedRelationQuery finds relations a root blocker holds locks on,
-// limited to 5 to avoid noise when migrations lock hundreds of tables.
-// Also returns the total count so the UI can show "and N more".
-const lockedRelationQuery = `/* pg_sage analyzer */
-WITH rel_locks AS (
-    SELECT DISTINCT l.relation::regclass::text AS locked_relation, l.mode
-    FROM pg_locks l
-    WHERE l.pid = $1 AND l.granted AND l.relation IS NOT NULL
-)
-SELECT locked_relation, mode, (SELECT count(*) FROM rel_locks) AS total
-FROM rel_locks
-LIMIT 5`
+// Gate the recursive graph on a database-local waiter. The graph
+// resolves the waiter identity again after observing the live locks.
+var lockGateSQL = `/* pg_sage analyzer */ SELECT EXISTS (
+ SELECT FROM pg_catalog.pg_stat_activity a
+ WHERE a.datname=current_database() AND a.wait_event_type='Lock'
+ AND ` + selfmonitor.ActivityExclusionSQL("a") + `)`
 
 // DetectLockChains queries PostgreSQL for cascading lock waits and returns
 // a LockChain per root blocker. It is called directly from the analyzer
@@ -193,6 +216,13 @@ func DetectLockChains(
 	queryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
+	var waiting bool
+	if err := pool.QueryRow(queryCtx, lockGateSQL).Scan(&waiting); err != nil {
+		return nil, fmt.Errorf("check current lock waiters: %w", err)
+	}
+	if !waiting {
+		return nil, nil
+	}
 	rows, err := pool.Query(queryCtx, lockChainQuery)
 	if err != nil {
 		return nil, fmt.Errorf("lock chain query: %w", err)
@@ -205,8 +235,10 @@ func DetectLockChains(
 		if err != nil {
 			return nil, err
 		}
-		// Supplementary: find the locked relation.
-		enrichLockedRelation(queryCtx, pool, &c)
+		if c.LockedRelation != "" {
+			c.LockedRelations = []string{c.LockedRelation}
+			c.TotalRelations = 1
+		}
 		chains = append(chains, c)
 	}
 	if err := rows.Err(); err != nil {
@@ -217,17 +249,18 @@ func DetectLockChains(
 
 // lockChainRow is one lockChainQuery row before it becomes a LockChain.
 type lockChainRow struct {
-	c             LockChain
-	blockedPIDs32 []int32
-	edges         [][]int32
-	rootQuery     *string
-	rootState     *string
-	rootSince     *time.Time
-	rootApp       *string
-	waitType      *string
-	backendStart  *time.Time
-	queryID       *int64
-	oldestWait    *time.Time
+	stateChange, xactStart, waiterStart *time.Time
+	c                                   LockChain
+	blockedPIDs32                       []int32
+	edges                               [][]int32
+	rootQuery                           *string
+	rootState                           *string
+	rootSince                           *time.Time
+	rootApp                             *string
+	waitType                            *string
+	backendStart                        *time.Time
+	queryID                             *int64
+	oldestWait                          *time.Time
 }
 
 func scanLockChain(rows interface{ Scan(...any) error }) (LockChain, error) {
@@ -236,7 +269,9 @@ func scanLockChain(rows interface{ Scan(...any) error }) (LockChain, error) {
 		&r.c.RootBlockerPID, &r.rootQuery, &r.rootState, &r.rootSince, &r.rootApp,
 		&r.waitType, &r.backendStart, &r.queryID,
 		&r.c.ChainDepth, &r.blockedPIDs32, &r.c.TotalBlocked,
-		&r.edges, &r.oldestWait,
+		&r.edges, &r.oldestWait, &r.c.StrongWaitPID,
+		&r.c.LockedRelation, &r.c.BlockerMode, &r.c.OnlyAdvisory, &r.c.Protected,
+		&r.stateChange, &r.xactStart, &r.c.WaiterPID, &r.waiterStart, &r.c.MaySignal,
 	); err != nil {
 		return r.c, fmt.Errorf("scan lock chain row: %w", err)
 	}
@@ -246,6 +281,15 @@ func scanLockChain(rows interface{ Scan(...any) error }) (LockChain, error) {
 func (r lockChainRow) chain() LockChain {
 	c, rootQuery, rootState, rootSince := r.c, r.rootQuery, r.rootState, r.rootSince
 	rootApp, backendStart, queryID := r.rootApp, r.backendStart, r.queryID
+	if r.stateChange != nil {
+		c.StateChange = *r.stateChange
+	}
+	if r.xactStart != nil {
+		c.TransactionStart = *r.xactStart
+	}
+	if r.waiterStart != nil {
+		c.WaiterStart = *r.waiterStart
+	}
 	if rootQuery != nil {
 		c.RootBlockerQuery = *rootQuery
 	}
@@ -294,38 +338,6 @@ func directWaiters(edges [][]int32) map[int]int {
 	return out
 }
 
-// enrichLockedRelation fills LockedRelation(s) and BlockerMode from pg_locks.
-// The query returns up to 5 relations plus a total count.
-func enrichLockedRelation(
-	ctx context.Context,
-	pool *pgxpool.Pool,
-	c *LockChain,
-) {
-	rows, err := pool.Query(ctx, lockedRelationQuery, c.RootBlockerPID)
-	if err != nil {
-		return // best-effort; the main chain data is already captured
-	}
-	defer rows.Close()
-
-	var rels []string
-	for rows.Next() {
-		var rel, mode string
-		var total int
-		if err := rows.Scan(&rel, &mode, &total); err != nil {
-			return
-		}
-		rels = append(rels, rel)
-		if c.BlockerMode == "" {
-			c.BlockerMode = mode
-		}
-		c.TotalRelations = total
-	}
-	if len(rels) > 0 {
-		c.LockedRelation = rels[0]
-		c.LockedRelations = rels
-	}
-}
-
 // truncateQuery shortens a query string to maxLen, appending "..." if cut.
 func truncateQuery(q string, maxLen int) string {
 	if len(q) <= maxLen {
@@ -334,27 +346,31 @@ func truncateQuery(q string, maxLen int) string {
 	return q[:maxLen] + "..."
 }
 
-// lockChainFindings converts detected lock chains into Finding values
-// suitable for persistence and notification.
-func lockChainFindings(
-	chains []LockChain,
-	lcCfg config.LockChainConfig,
-	ownPID int,
+func lockChainFindingsAt(
+	chains []LockChain, lcCfg config.LockChainConfig, ownPID int, now time.Time,
 ) []Finding {
 	var findings []Finding
 	for _, c := range chains {
-		safe := isSafeProcess(
+		safe := c.Protected || isSafeProcess(
 			c.RootBlockerApp, c.RootBlockerPID,
 			ownPID, lcCfg.SafePatterns,
 		)
 
-		// Below threshold and not safe: skip entirely.
-		if c.TotalBlocked < lcCfg.MinBlockedThreshold && !safe {
+		// Only use legacy count thresholds on archived chains without waitstart.
+		if c.OnlyAdvisory {
+			continue
+		}
+		if !c.OldestWaitSince.IsZero() {
+			if !trouble.Alert(now.Sub(c.OldestWaitSince), c.TotalBlocked, c.StrongWaitPID) {
+				continue
+			}
+		} else if c.TotalBlocked < lcCfg.MinBlockedThreshold && !safe {
 			continue
 		}
 
 		// Safe processes always emit INFO with no remediation SQL.
 		if safe {
+			c.Protected = true
 			findings = append(findings, buildSafeFinding(c))
 			continue
 		}
@@ -385,7 +401,7 @@ func buildSafeFinding(c LockChain) Finding {
 // pg_terminate_backend or pg_cancel_backend SQL.
 func buildActionableFinding(c LockChain, lcCfg config.LockChainConfig) Finding {
 	severity := "warning"
-	if c.TotalBlocked >= lcCfg.CriticalBlockedThreshold {
+	if !c.OldestWaitSince.IsZero() || c.TotalBlocked >= lcCfg.CriticalBlockedThreshold {
 		severity = "critical"
 	}
 
@@ -394,10 +410,8 @@ func buildActionableFinding(c LockChain, lcCfg config.LockChainConfig) Finding {
 		Severity:         severity,
 		ObjectType:       "lock",
 		ObjectIdentifier: fmt.Sprintf("pid:%d", c.RootBlockerPID),
-		Title: fmt.Sprintf(
-			"Lock chain: PID %d blocking %d sessions (depth %d)",
-			c.RootBlockerPID, c.TotalBlocked, c.ChainDepth,
-		),
+		Title: fmt.Sprintf("Lock chain: PID %d blocking %d sessions (depth %d)",
+			c.RootBlockerPID, c.TotalBlocked, c.ChainDepth),
 		Detail: lockChainDetail(c),
 	}
 
@@ -410,9 +424,7 @@ func buildActionableFinding(c LockChain, lcCfg config.LockChainConfig) Finding {
 			"Root blocker is idle in transaction for %s; terminate.",
 			blockedDuration.Truncate(time.Second),
 		)
-		f.RecommendedSQL = fmt.Sprintf(
-			"SELECT pg_terminate_backend(%d);", c.RootBlockerPID,
-		)
+		f.RecommendedSQL = fmt.Sprintf("SELECT pg_terminate_backend(%d);", c.RootBlockerPID)
 		f.RollbackSQL = "" // termination is not rollback-able
 		f.ActionRisk = "moderate"
 
@@ -422,9 +434,7 @@ func buildActionableFinding(c LockChain, lcCfg config.LockChainConfig) Finding {
 			"Root blocker active query running for %s; cancel.",
 			blockedDuration.Truncate(time.Second),
 		)
-		f.RecommendedSQL = fmt.Sprintf(
-			"SELECT pg_cancel_backend(%d);", c.RootBlockerPID,
-		)
+		f.RecommendedSQL = fmt.Sprintf("SELECT pg_cancel_backend(%d);", c.RootBlockerPID)
 		f.RollbackSQL = "" // cancellation is not rollback-able
 		f.ActionRisk = "safe"
 
@@ -437,51 +447,4 @@ func buildActionableFinding(c LockChain, lcCfg config.LockChainConfig) Finding {
 	}
 
 	return f
-}
-
-// lockChainDetail builds the Detail map shared by all lock chain findings.
-func lockChainDetail(c LockChain) map[string]any {
-	detail := map[string]any{
-		"root_blocker_pid":   c.RootBlockerPID,
-		"root_blocker_query": truncateQuery(c.RootBlockerQuery, 200),
-		"root_blocker_state": c.RootBlockerState,
-		"root_blocker_app":   c.RootBlockerApp,
-		"root_blocker_since": c.RootBlockerSince,
-		"locked_relation":    c.LockedRelation,
-		"blocker_mode":       c.BlockerMode,
-		"chain_depth":        c.ChainDepth,
-		"blocked_pids":       c.BlockedPIDs,
-		"total_blocked":      c.TotalBlocked,
-	}
-	if len(c.LockedRelations) > 1 {
-		detail["locked_relations"] = c.LockedRelations
-		detail["total_relations"] = c.TotalRelations
-	}
-	addBackendEvidence(detail, c)
-	return detail
-}
-
-// addBackendEvidence records the identity the executor re-checks before
-// an approved pg_cancel_backend/pg_terminate_backend: pid, backend_start
-// (pins the session across PID reuse), query_start, query_id, the first
-// 200 characters of the query (compared with LEFT(query, 200)) and
-// application_name.
-func addBackendEvidence(detail map[string]any, c LockChain) {
-	detail["pid"] = c.RootBlockerPID
-	detail["query_start"] = c.RootBlockerSince
-	detail["query_id"] = c.RootBlockerQueryID
-	detail["query"] = leftChars(c.RootBlockerQuery, 200)
-	detail["app_name"] = c.RootBlockerApp
-	if !c.RootBlockerBackendStart.IsZero() {
-		detail["backend_start"] = c.RootBlockerBackendStart
-	}
-}
-
-// leftChars mirrors SQL LEFT(s, n): the first n characters (not bytes).
-func leftChars(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n])
 }

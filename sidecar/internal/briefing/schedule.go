@@ -43,11 +43,23 @@ func (s *cronSchedule) dayMatches(t time.Time) bool {
 // no history the worker's start time is the anchor. A worker built
 // without either (tests) falls back to exact-minute matching.
 func (w *Worker) ShouldRun(now time.Time) bool {
-	sched := w.settings().schedule
+	settings := w.settings()
+	sched := settings.schedule
 	if !sched.valid {
 		return false
 	}
 	w.loadLastRun()
+	if weeklySchedule(settings.cfg.Schedule) {
+		if w.cfg != nil && w.cfg.Alerting.Timezone != "" {
+			loc, err := time.LoadLocation(w.cfg.Alerting.Timezone)
+			if err != nil {
+				return false
+			}
+			now = now.In(loc)
+		}
+		_, due := weeklyDue(settings.cfg.Schedule, now, w.lastRun)
+		return due
+	}
 	anchor := w.lastRun
 	if anchor.IsZero() {
 		anchor = w.startedAt

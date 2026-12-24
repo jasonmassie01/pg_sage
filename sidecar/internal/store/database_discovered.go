@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/pg-sage/sidecar/internal/config"
 )
 
 // ErrDiscoveredTrust rejects a trust_level or execution_mode change on a
@@ -76,9 +77,16 @@ func (s *DatabaseStore) CreateDiscovered(
 	if err := m.validate(); err != nil {
 		return 0, err
 	}
+	if err := config.ValidateDatabaseName(m.Name); err != nil {
+		return 0, fmt.Errorf("%w: %w", ErrValidation, err)
+	}
 	from, err := s.Get(ctx, fromID)
 	if err != nil {
 		return 0, fmt.Errorf("reading credential member %d: %w", fromID, err)
+	}
+	if !from.Enabled || config.ValidateDatabaseName(from.Name) != nil {
+		return 0, fmt.Errorf("%w: credential member %d is disabled or needs a new alias",
+			ErrValidation, fromID)
 	}
 	password, err := s.memberPassword(ctx, fromID)
 	if err != nil {

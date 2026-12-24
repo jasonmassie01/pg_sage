@@ -16,13 +16,18 @@ const abandonedAfter = 5 * time.Minute
 
 // Run proposes, syncs approvals and verifies recovery until ctx ends.
 func (a *ActionService) Run(ctx context.Context) {
-	t := time.NewTicker(a.cfg.PollInterval)
+	var pace actionPace
+	t := time.NewTimer(a.cfg.PollInterval)
 	defer t.Stop()
 	for {
-		if err := a.Tick(ctx); err != nil && ctx.Err() == nil {
+		active, err := a.pass(ctx)
+		if err != nil && ctx.Err() == nil {
 			a.logFn("WARN", "sre: db %q: action pass: %v", a.svc.Name(), err)
 		}
+		t.Reset(pace.next(a.cfg.PollInterval, active, err))
 		select {
+		case <-a.svc.Coordinator().ActionReady():
+			pace.empty = 0
 		case <-ctx.Done():
 			return
 		case <-t.C:
@@ -30,30 +35,51 @@ func (a *ActionService) Run(ctx context.Context) {
 	}
 }
 
+type actionPace struct{ empty int }
+
+func (p *actionPace) next(fast time.Duration, active bool, err error) time.Duration {
+	if active || err != nil {
+		p.empty = 0
+		return fast
+	}
+	p.empty = min(p.empty+1, 3)
+	if p.empty == 3 {
+		return max(fast, time.Minute)
+	}
+	return fast
+}
+
 // Tick runs one pass: automatic proposals (and approval requests) for
 // newly concluded investigations, approval decisions made in the queue,
 // due recovery samples, abandoned executions and stranded maintenance runs.
 func (a *ActionService) Tick(ctx context.Context) error {
+	_, err := a.pass(ctx)
+	return err
+}
+
+// pass also reports pending work so an idle reader cannot delay recovery.
+func (a *ActionService) pass(ctx context.Context) (bool, error) {
+	var active bool
 	scope, err := a.scope(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var errs []error
 	if a.cfg.Proposals {
-		errs = append(errs, a.autoPropose(ctx, scope))
+		errs = append(errs, a.autoPropose(ctx, scope, &active))
 	}
-	errs = append(errs, a.syncRequested(ctx, scope), a.verifyDue(ctx, scope),
-		a.markAbandoned(ctx, scope))
+	errs = append(errs, a.syncRequested(ctx, scope, &active), a.verifyDue(ctx, scope, &active),
+		a.markAbandoned(ctx, scope, &active))
 	if a.maintenance != nil {
 		errs = append(errs, a.maintenance.Reconcile(ctx))
 	}
-	return errors.Join(errs...)
+	return active, errors.Join(errs...)
 }
 
 // autoPropose proposes for concluded lock and connection investigations
 // that have none yet, and requests approval when the policy would allow
 // the approved action.
-func (a *ActionService) autoPropose(ctx context.Context, scope sre.Scope) error {
+func (a *ActionService) autoPropose(ctx context.Context, scope sre.Scope, active *bool) error {
 	rows, err := a.st.Pool().Query(ctx, `SELECT i.id::text FROM sage.sre_investigations i
 		WHERE i.deployment_id = $1 AND i.database_id = $2 AND i.state = 'concluded'
 		  AND i.trigger_kind IN ('lock_blocking', 'connection_pressure')
@@ -72,6 +98,7 @@ func (a *ActionService) autoPropose(ctx context.Context, scope sre.Scope) error 
 	}
 	var errs []error
 	for _, id := range ids {
+		*active = true
 		p, err := a.Propose(ctx, sre.UUID(id), systemActor)
 		if err != nil {
 			errs = append(errs, err)
@@ -89,7 +116,7 @@ func (a *ActionService) autoPropose(ctx context.Context, scope sre.Scope) error 
 
 // syncRequested applies decisions made in the approval queue (a denial
 // in the UI or chat, an expiry) to requested proposals.
-func (a *ActionService) syncRequested(ctx context.Context, scope sre.Scope) error {
+func (a *ActionService) syncRequested(ctx context.Context, scope sre.Scope, active *bool) error {
 	ps, err := a.ps.list(ctx, scope, `state = 'requested' ORDER BY updated_at
 		LIMIT 50`)
 	if err != nil {
@@ -97,6 +124,7 @@ func (a *ActionService) syncRequested(ctx context.Context, scope sre.Scope) erro
 	}
 	var errs []error
 	for _, p := range ps {
+		*active = true
 		errs = append(errs, a.SyncProposal(ctx, p))
 	}
 	return errors.Join(errs...)
@@ -158,14 +186,18 @@ func applyQueueOutcome(q *Proposal, st QueueStatus) actionEvent {
 }
 
 // verifyDue takes due recovery samples.
-func (a *ActionService) verifyDue(ctx context.Context, scope sre.Scope) error {
+func (a *ActionService) verifyDue(ctx context.Context, scope sre.Scope, active *bool) error {
 	ps, err := a.ps.list(ctx, scope, `recovery_state = 'observing'
-		AND next_sample_at <= $3 ORDER BY next_sample_at LIMIT 20`, a.now())
+		AND next_sample_at IS NOT NULL ORDER BY next_sample_at LIMIT 20`)
 	if err != nil {
 		return a.observe(err)
 	}
 	var errs []error
 	for _, p := range ps {
+		*active = true
+		if p.Recovery.NextSampleAt.After(a.now()) {
+			continue
+		}
 		errs = append(errs, a.sampleRecovery(ctx, p))
 	}
 	return errors.Join(errs...)
@@ -237,7 +269,7 @@ func (a *ActionService) closeVerification(ctx context.Context, p Proposal) {
 
 // markAbandoned turns runs that died between claim and record into
 // uncertain outcomes and verifies recovery; it never retries the signal.
-func (a *ActionService) markAbandoned(ctx context.Context, scope sre.Scope) error {
+func (a *ActionService) markAbandoned(ctx context.Context, scope sre.Scope, active *bool) error {
 	ps, err := a.ps.list(ctx, scope, `state = 'executing'
 		AND updated_at < now() - make_interval(secs => $3) LIMIT 10`,
 		abandonedAfter.Seconds())
@@ -246,6 +278,7 @@ func (a *ActionService) markAbandoned(ctx context.Context, scope sre.Scope) erro
 	}
 	var errs []error
 	for _, p := range ps {
+		*active = true
 		_, err := a.ps.mutate(ctx, scope, p.ID,
 			[]ProposalState{ProposalExecuting}, systemActor,
 			func(q *Proposal) ([]actionEvent, error) {

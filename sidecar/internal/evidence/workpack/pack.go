@@ -30,6 +30,7 @@ type Pack struct {
 	// the tier: it stays local.
 	Pseudonyms map[string]string
 	facts      map[string]Fact
+	origin     relationOrigin // in-memory continuity check, never stored or sent to models
 }
 
 // Manifest is what sage.workload_packs.manifest holds: the pack's format,

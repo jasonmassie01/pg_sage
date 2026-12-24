@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -46,13 +47,13 @@ func newAPITLS(c *config.Config) (*servertls.Reloader, error) {
 }
 
 // listenAPI serves srv over TLS when a reloader is set, else plain HTTP.
-func listenAPI(srv *http.Server, reloader *servertls.Reloader) error {
+func listenAPI(srv *http.Server, reloader *servertls.Reloader, listener net.Listener) error {
 	if reloader == nil {
-		return srv.ListenAndServe()
+		return srv.Serve(listener)
 	}
 	srv.TLSConfig = reloader.Config()
 	// Empty file names: the certificate comes from TLSConfig.GetCertificate.
-	return srv.ListenAndServeTLS("", "")
+	return srv.ServeTLS(listener, "", "")
 }
 
 // apiListenLog is the "listening on" line, marking a TLS listener.

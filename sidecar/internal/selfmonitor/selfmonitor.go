@@ -47,12 +47,7 @@ type FindingFields struct {
 // pg_sage's signature (a Datadog, pganalyze or pgwatch agent reads the
 // same views), so an untagged catalog read is another client's.
 func IsQueryText(query string) bool {
-	query = strings.TrimSpace(query)
-	if query == "" {
-		return false
-	}
-	lower := strings.ToLower(query)
-	return strings.Contains(lower, ApplicationName) || sageSchemaRef.MatchString(query)
+	return IsStatementText(query)
 }
 
 // IsObjectIdentifier reports an object in the sage schema: a
@@ -115,12 +110,12 @@ func FindingsSQLExclusionClause() string {
 }
 
 func sqlTextExpr(column string) string {
-	return `(coalesce(` + column + `, '') ILIKE '%pg_sage%' OR ` +
+	return `(coalesce(` + column + `, '') ~* '` + StatementTagSQLRegex + `' OR ` +
 		`coalesce(` + column + `, '') ~* '` + QueryTextSQLRegex + `')`
 }
 
 func sqlJSONTextExpr(key string) string {
-	return `(coalesce(detail->>'` + key + `', '') ILIKE '%pg_sage%' OR ` +
+	return `(coalesce(detail->>'` + key + `', '') ~* '` + StatementTagSQLRegex + `' OR ` +
 		`coalesce(detail->>'` + key + `', '') ~* '` + QueryTextSQLRegex + `')`
 }
 

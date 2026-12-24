@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/pg-sage/sidecar/internal/executor"
 )
 
@@ -147,6 +149,8 @@ func (m *DatabaseManager) latchForFleetLocked(inst *DatabaseInstance) bool {
 func latchLocked(inst *DatabaseInstance, actor string, at time.Time) bool {
 	changed := !inst.Stopped
 	inst.Stopped = true
+	inst.stopKey = uuid.NewString()
+	inst.durableStop = executor.EmergencyStopState{}
 	inst.StoppedBy = actor
 	inst.StoppedAt = at
 	applyExecutorStopGate(inst, true)

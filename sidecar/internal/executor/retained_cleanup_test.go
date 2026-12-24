@@ -33,7 +33,7 @@ func TestRetainedIndexCleanupRequiresVerdictAndSeparatePolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 			err := (&executorIndexActions{exec: e}).Retain(t.Context(), id,
-				verify.Verdict{Retain: tc.retain, Status: "success"})
+				verify.Verdict{Outcome: verify.OutcomeImproved, Retain: tc.retain, Status: "success"})
 			if err == nil || errors.Is(err, ErrReviewedCleanupRequired) != tc.wantReview {
 				t.Fatalf("Retain error=%v", err)
 			}
@@ -69,7 +69,7 @@ func TestRetainedIndexCleanupRejectsSelfDropAndReplacedIndex(t *testing.T) {
 			e, id, gate := retainedFixture(t, true, drop)
 			mutateRetainedFixture(t, e, id, kind)
 			err := (&executorIndexActions{exec: e}).Retain(t.Context(), id,
-				verify.Verdict{Retain: true, Status: "success"})
+				verify.Verdict{Outcome: verify.OutcomeImproved, Retain: true, Status: "success"})
 			if kind != "self" && err == nil {
 				t.Fatal("unsafe cleanup unexpectedly accepted")
 			}
@@ -203,7 +203,7 @@ func TestRetainedCleanupPersistsIntentAndIsIdempotent(t *testing.T) {
 	}
 	for range 2 {
 		err := (&executorIndexActions{exec: e}).Retain(
-			t.Context(), id, verify.Verdict{Retain: true})
+			t.Context(), id, verify.Verdict{Outcome: verify.OutcomeImproved, Retain: true})
 		if !errors.Is(err, ErrReviewedCleanupRequired) {
 			t.Fatal(err)
 		}
@@ -242,7 +242,7 @@ func TestConcurrentRetainedCleanupRecordsReviewOnce(t *testing.T) {
 	for range 4 {
 		go func() {
 			results <- (&executorIndexActions{exec: e}).Retain(
-				t.Context(), id, verify.Verdict{Retain: true})
+				t.Context(), id, verify.Verdict{Outcome: verify.OutcomeImproved, Retain: true})
 		}()
 	}
 	for range 4 {

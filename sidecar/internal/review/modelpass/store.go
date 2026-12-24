@@ -52,7 +52,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
 func (s *Store) RecordRun(ctx context.Context, r RunRecord) error {
 	_, err := s.pool.Exec(ctx, insertRunSQL, r.RunID, r.Attempt, r.Role, r.Model,
 		r.PromptVersion, r.PackHash, r.RawOutput, r.Truncated, r.OutputSHA256, r.KeptClaims,
-		recordJSON(r.DroppedClaims), r.TokensIn, r.TokensOut, r.CostUSD, r.Status,
+		string(recordJSON(r.DroppedClaims)), r.TokensIn, r.TokensOut, r.CostUSD, r.Status,
 		r.ErrorClass, clip(r.Reason, 1000))
 	if err != nil {
 		return fmt.Errorf("insert model run %d of review run %d: %w", r.Attempt, r.RunID, err)

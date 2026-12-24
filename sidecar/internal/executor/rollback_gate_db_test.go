@@ -140,6 +140,11 @@ func TestApprovedActionRegressionIsRevertedWithOneDecision(t *testing.T) {
 // Boundary: the policy's lock ceiling caps an in-transaction revert.
 func TestRevertInTransactionTakesTheLockCeiling(t *testing.T) {
 	f := newRollbackGateFixture(t)
+	// The command recorder observes dispatch after the executor reads the real
+	// relation configuration and incarnation. Give that guard a real target.
+	if _, err := f.pool.Exec(f.ctx, "CREATE TABLE public.t(id int)"); err != nil {
+		t.Fatal(err)
+	}
 	const reset = "ALTER TABLE public.t SET (autovacuum_vacuum_scale_factor = 0.2)"
 	id := insertMonitoredAction(t, f.pool, "monitoring", reset, regressedBeforeState)
 
@@ -204,6 +209,7 @@ func TestApprovedRevertItemRunsTheOperatorRollback(t *testing.T) {
 	if r := f.e.ApprovalReadiness(item, time.Now()); !r.Eligible {
 		t.Fatalf("revert item not approvable once enabled: %+v", r)
 	}
+	item = approveEffectCard(t, f.e, item, 1)
 	run, err := f.e.RunApprovedAction(f.ctx, item, 1)
 	if err != nil || run.ActionLogID != id {
 		t.Fatalf("approved revert = %+v, %v", run, err)

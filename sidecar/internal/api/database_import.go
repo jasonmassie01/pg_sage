@@ -15,6 +15,7 @@ import (
 
 // csvImportResult is the response for CSV bulk import.
 type csvImportResult struct {
+	Phase    string           `json:"phase,omitempty"`
 	Imported int              `json:"imported"`
 	Skipped  int              `json:"skipped"`
 	Errors   []csvImportError `json:"errors"`
@@ -31,26 +32,17 @@ func processCSVImport(
 	ctx context.Context,
 	ds *store.DatabaseStore,
 	file io.Reader,
-	createdBy int,
+	createdBy int, deps ...*DatabaseDeps,
 ) csvImportResult {
 	result := csvImportResult{
 		Errors: []csvImportError{},
 	}
 	reader := csv.NewReader(file)
 
-	// Read and validate header row.
-	header, err := reader.Read()
-	if err != nil {
-		result.Errors = append(result.Errors, csvImportError{
-			Row: 1, Error: "failed to read CSV header",
-		})
-		return result
-	}
-	if msg := csvHeaderProblem(header); msg != "" {
+	if msg := readCSVHeader(reader); msg != "" {
 		result.Errors = append(result.Errors, csvImportError{Row: 1, Error: msg})
 		return result
 	}
-
 	count, _ := ds.Count(ctx)
 	row := 1
 	for {
@@ -68,7 +60,7 @@ func processCSVImport(
 			continue
 		}
 		importErr := importOneRow(
-			ctx, ds, record, row, createdBy, &count)
+			ctx, ds, record, row, createdBy, &count, deps...)
 		if importErr != nil {
 			result.Errors = append(result.Errors, *importErr)
 			continue
@@ -84,7 +76,7 @@ func importOneRow(
 	ds *store.DatabaseStore,
 	record []string,
 	row, createdBy int,
-	count *int,
+	count *int, deps ...*DatabaseDeps,
 ) *csvImportError {
 	if len(record) < 7 {
 		return &csvImportError{
@@ -116,22 +108,13 @@ func importOneRow(
 		TrustLevel:    "observation",
 		ExecutionMode: "approval",
 	}
-	_, err = ds.Create(ctx, input, createdBy)
+	if len(deps) > 0 && deps[0].PrepareInBackground && deps[0].ApplyCreate != nil {
+		_, err = deps[0].ApplyCreate(ctx, input, createdBy)
+	} else {
+		_, err = ds.Create(ctx, input, createdBy)
+	}
 	if err != nil {
-		msg := err.Error()
-		if !errors.Is(err, store.ErrValidation) {
-			// Internal failure (DB / encryption / marshal).
-			// Log the real error and return a generic row-level
-			// message so we don't leak PG or crypto internals via
-			// the import response.
-			slog.Error("csv import row create failed",
-				"row", row, "err", err)
-			msg = "internal error creating row"
-		}
-		return &csvImportError{
-			Row:   row,
-			Error: msg,
-		}
+		return csvCreateFailure(row, err)
 	}
 	*count++
 	return nil
@@ -160,13 +143,13 @@ func importCSVHandler(
 	return func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, maxUpload)
 		if err := r.ParseMultipartForm(1 << 20); err != nil {
-			jsonError(w, "invalid multipart form",
+			deny(w, "invalid multipart form",
 				http.StatusBadRequest)
 			return
 		}
 		file, _, err := r.FormFile("file")
 		if err != nil {
-			jsonError(w, "missing file field",
+			deny(w, "missing file field",
 				http.StatusBadRequest)
 			return
 		}
@@ -178,7 +161,39 @@ func importCSVHandler(
 			createdBy = user.ID
 		}
 		result := processCSVImport(
-			r.Context(), deps.Store, file, createdBy)
+			r.Context(), deps.Store, file, createdBy, deps)
+		if deps.PrepareInBackground && result.Imported > 0 {
+			result.Phase = "preparing"
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusAccepted)
+		}
 		jsonResponse(w, result)
+	}
+}
+
+func readCSVHeader(reader *csv.Reader) string {
+	header, err := reader.Read()
+	if err != nil {
+		return "failed to read CSV header"
+	}
+	return csvHeaderProblem(header)
+}
+
+func csvCreateFailure(row int, err error) *csvImportError {
+	msg := err.Error()
+	var failed previewError
+	if !errors.As(err, &failed) && !errors.Is(err, store.ErrValidation) &&
+		!errors.Is(err, ErrDatabaseConnection) && !errors.Is(err, ErrDatabasePassword) {
+		// Internal failure (DB / encryption / marshal).
+		// Log the real error and return a generic row-level
+		// message so we don't leak PG or crypto internals via
+		// the import response.
+		slog.Error("csv import row create failed",
+			"row", row, "err", err)
+		msg = "internal error creating row"
+	}
+	return &csvImportError{
+		Row:   row,
+		Error: msg,
 	}
 }

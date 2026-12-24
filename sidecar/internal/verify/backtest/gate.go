@@ -8,8 +8,8 @@ import (
 	"github.com/pg-sage/sidecar/internal/verify"
 )
 
-// The gate lab-01c's auto reads (spec 5.2, G-T5): v2 acts on a database
-// whose latest back-test is of v2, has at least GateMinPlacebos usable
+// The gate reports whether the latest back-test of v2 has at least
+// GateMinPlacebos usable
 // placebos, a false-positive rate at or below GateMaxFPRate and a
 // detection rate at or above GateMinDetection. The detection floor keeps
 // a verifier that never decides (rate 0) from passing vacuously. The

@@ -7,7 +7,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "internal error"
+      "code": "internal_error",
+      "error": "internal error",
+      "fix": "Try again. If it stays, send the code \u003cvolatile\u003e with your report.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -18,7 +21,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "failed to query findings stats"
+      "code": "internal_error",
+      "error": "failed to query findings stats",
+      "fix": "Try again. If it stays, send the code \u003cvolatile\u003e with your report.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -29,7 +35,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "finding not found"
+      "code": "not_found",
+      "error": "finding not found",
+      "fix": "Go back to the list.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -40,7 +49,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "finding not found"
+      "code": "not_found",
+      "error": "finding not found",
+      "fix": "Go back to the list.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -51,7 +63,11 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "database connection error — some databases are unreachable"
+      "code": "service_unavailable",
+      "error": "database connection error — some databases are unreachable",
+      "fix": "Try again in a moment.",
+      "ref": "\u003cvolatile\u003e",
+      "retry_after": 5
     }
   },
   {
@@ -62,7 +78,11 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "database connection error — some databases are unreachable"
+      "code": "service_unavailable",
+      "error": "database connection error — some databases are unreachable",
+      "fix": "Try again in a moment.",
+      "ref": "\u003cvolatile\u003e",
+      "retry_after": 5
     }
   },
   {
@@ -71,9 +91,12 @@
     "request": "GET /api/v1/actions?database=primary",
     "status": 500,
     "content_type": "application/json",
-    "cache_control": "no-store",
+    "cache_control": "private, no-store",
     "body": {
-      "error": "internal error"
+      "code": "internal_error",
+      "error": "internal error",
+      "fix": "Try again. If it stays, send the code \u003cvolatile\u003e with your report.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -82,9 +105,12 @@
     "request": "GET /api/v1/actions/1?database=primary",
     "status": 404,
     "content_type": "application/json",
-    "cache_control": "no-store",
+    "cache_control": "private, no-store",
     "body": {
-      "error": "action not found"
+      "code": "not_found",
+      "error": "action not found",
+      "fix": "Go back to the list.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -95,7 +121,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "internal error"
+      "code": "internal_error",
+      "error": "internal error",
+      "fix": "Try again. If it stays, send the code \u003cvolatile\u003e with your report.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -135,7 +164,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "failed to query incidents"
+      "code": "internal_error",
+      "error": "failed to query incidents",
+      "fix": "Try again. If it stays, send the code \u003cvolatile\u003e with your report.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -146,7 +178,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "internal error"
+      "code": "internal_error",
+      "error": "internal error",
+      "fix": "Try again. If it stays, send the code \u003cvolatile\u003e with your report.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -169,7 +204,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "failed to list databases"
+      "code": "internal_error",
+      "error": "failed to list databases",
+      "fix": "Try again. If it stays, send the code \u003cvolatile\u003e with your report.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -180,7 +218,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "Content-Type must be application/json"
+      "code": "invalid_request",
+      "error": "Content-Type must be application/json",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   }
 ]

@@ -99,6 +99,9 @@ func healthcheckListenAddr(addrFlag string) (addr, source string, err error) {
 	if addrFlag != "" {
 		return addrFlag, "--addr", nil
 	}
+	if addr := os.Getenv("SAGE_API_ADDR"); addr != "" {
+		return addr, "SAGE_API_ADDR", nil
+	}
 	path := os.Getenv("SAGE_CONFIG_PATH")
 	if path == "" {
 		if _, statErr := os.Stat("config.yaml"); statErr == nil {

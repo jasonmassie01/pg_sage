@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/pg-sage/sidecar/internal/metricsreg"
 )
@@ -25,6 +26,13 @@ func sourceView(views []metricsView, source string) (metricsView, bool) {
 // is sampled while neither has a result yet, so startup never reports a
 // false 0. Per-database reachability is pg_sage_database_up.
 func writeConnectionMetric(b *strings.Builder, views []metricsView) {
+	metricsreg.Header(b, "pg_sage_route_book_age_seconds")
+	if book := processBook.Load(); book != nil {
+		if age := book.Age(time.Now()); age >= 0 {
+			fmt.Fprintf(b, "pg_sage_route_book_age_seconds %d\n", int64(age.Seconds()))
+		}
+	}
+	b.WriteString("\n")
 	metricsreg.Header(b, "pg_sage_connection_up")
 	if up, known := connectionState(views); known {
 		fmt.Fprintf(b, "pg_sage_connection_up %d\n", up)

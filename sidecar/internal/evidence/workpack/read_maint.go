@@ -24,6 +24,7 @@ const (
 
 // tableCounters is one table's counters in one tables snapshot.
 type tableCounters struct {
+	oid                   uint32
 	ins, upd, del, av, aa int64
 	lastAV, lastAA        *time.Time
 	reloptions            []string
@@ -36,7 +37,11 @@ type tableCounters struct {
 // unknown (fewer than two snapshots, or an unrecorded epoch).
 type relWindow struct {
 	status            string
+	epoch             time.Time // only for comparing the fresh local pack to current stats
 	idxFirst, idxLast map[string]int64
+	firstOID, lastOID map[string]uint32
+	history           IndexHistory
+	tableHistory      TableHistory
 	tabFirst, tabLast map[string]tableCounters
 }
 
@@ -86,12 +91,13 @@ func (r reader) edges(ctx context.Context, category string) (first, last edge, o
 }
 
 var indexCountersSQL = `/* pg_sage */ SELECT e->>'schemaname', e->>'indexrelname',
-       (e->>'idx_scan')::int8
+       (e->>'idx_scan')::int8,COALESCE((e->>'indexrelid')::oid,0)
   FROM sage.snapshots s
  CROSS JOIN LATERAL jsonb_array_elements(` + snapstore.DataSQL("s") + `) e
  WHERE {db:s} AND s.id = $1 AND e->>'idx_scan' IS NOT NULL`
 
-func (r reader) indexCounters(ctx context.Context, id int64) (map[string]int64, error) {
+func (r reader) indexCounters(ctx context.Context, id int64,
+	oids map[string]uint32) (map[string]int64, error) {
 	rows, err := r.st.Query(ctx, indexCountersSQL, id)
 	if err != nil {
 		return nil, r.fail("sage.snapshots (indexes)", err)
@@ -100,10 +106,12 @@ func (r reader) indexCounters(ctx context.Context, id int64) (map[string]int64, 
 	for rows.Next() {
 		var schema, name string
 		var scans int64
-		if err := rows.Scan(&schema, &name, &scans); err != nil {
+		var oid uint32
+		if err := rows.Scan(&schema, &name, &scans, &oid); err != nil {
 			rows.Close()
 			return nil, r.fail("sage.snapshots (indexes)", err)
 		}
+		oids[schema+"."+name] = oid
 		out[schema+"."+name] = scans
 	}
 	if err := rows.Err(); err != nil {
@@ -119,7 +127,7 @@ var tableCountersSQL = `/* pg_sage */ SELECT e->>'schemaname', e->>'relname',
        (e->>'last_autovacuum')::timestamptz, (e->>'last_autoanalyze')::timestamptz,
        ARRAY(SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(e->'reloptions') = 'array'
              THEN e->'reloptions' ELSE '[]'::jsonb END)),
-       (e->>'n_live_tup')::int8
+       (e->>'n_live_tup')::int8, COALESCE((e->>'relid')::oid, 0)
   FROM sage.snapshots s
  CROSS JOIN LATERAL jsonb_array_elements(` + snapstore.DataSQL("s") + `) e
  WHERE {db:s} AND s.id = $1`
@@ -135,7 +143,7 @@ func (r reader) tableCounters(ctx context.Context, id int64) (map[string]tableCo
 		var schema, name string
 		var c tableCounters
 		if err := rows.Scan(&schema, &name, &c.ins, &c.upd, &c.del, &c.av, &c.aa, &c.lastAV,
-			&c.lastAA, &c.reloptions, &c.live); err != nil {
+			&c.lastAA, &c.reloptions, &c.live, &c.oid); err != nil {
 			rows.Close()
 			return nil, r.fail("sage.snapshots (tables)", err)
 		}
@@ -150,26 +158,34 @@ func (r reader) tableCounters(ctx context.Context, id int64) (map[string]tableCo
 // epochSQL counts the system snapshots in [$1, $2], their distinct
 // relation-statistics epochs and those without one.
 var epochSQL = `/* pg_sage */ SELECT count(*), count(DISTINCT x.d->>'relation_stats_epoch'),
-       count(*) FILTER (WHERE COALESCE(x.d->>'relation_stats_epoch', '') = '')
+       count(*) FILTER (WHERE COALESCE(x.d->>'relation_stats_epoch', '') = ''),
+       COALESCE(max(x.d->>'relation_stats_epoch'), '')
   FROM (SELECT ` + snapstore.DataSQL("s") + ` AS d FROM sage.snapshots s
          WHERE {db:s} AND s.category = 'system' AND s.collected_at >= $1
            AND s.collected_at <= $2) x`
 
 // epochStatus says whether the relation counters are comparable across
 // [from, to].
-func (r reader) epochStatus(ctx context.Context, from, to time.Time) (string, error) {
+func (r reader) epochStatus(ctx context.Context, from, to time.Time) (string, time.Time, error) {
 	var n, distinct, missing int64
+	var epoch string
 	if err := r.st.QueryRow(ctx, epochSQL, from, to).Scan(&n, &distinct,
-		&missing); err != nil {
-		return "", r.fail("sage.snapshots (system)", err)
+		&missing, &epoch); err != nil {
+		return "", time.Time{}, r.fail("sage.snapshots (system)", err)
 	}
 	switch {
 	case n == 0 || missing > 0:
-		return relStatusUnknown, nil
+		return relStatusUnknown, time.Time{}, nil
 	case distinct > 1:
-		return relStatusReset, nil
+		return relStatusReset, time.Time{}, nil
 	}
-	return relStatusOK, nil
+	// Preserve the original status and sealed bytes for legacy packs. The
+	// stronger, transient pairing requires a real epoch and multiple samples.
+	at, err := time.Parse(time.RFC3339Nano, epoch)
+	if err != nil || n < 2 || at.After(from) {
+		return relStatusOK, time.Time{}, nil
+	}
+	return relStatusOK, at.UTC(), nil
 }
 
 // relations reads the relation counters at the window's edges.
@@ -191,7 +207,7 @@ func (r reader) relations(ctx context.Context, h *history) error {
 	}
 	if iOK || tOK {
 		from, to := spanOf(iFirst, iLast, iOK, tFirst, tLast, tOK)
-		if win.status, err = r.epochStatus(ctx, from, to); err != nil {
+		if win.status, win.epoch, err = r.epochStatus(ctx, from, to); err != nil {
 			return err
 		}
 	}
@@ -203,14 +219,20 @@ func (r reader) relationCounters(ctx context.Context, win *relWindow, iFirst, iL
 	iOK bool, tFirst, tLast edge, tOK bool) error {
 	var err error
 	if iOK {
-		if win.idxFirst, err = r.indexCounters(ctx, iFirst.id); err != nil {
+		win.firstOID, win.lastOID = map[string]uint32{}, map[string]uint32{}
+		win.history.First, win.history.Last = iFirst.at.UTC(), iLast.at.UTC()
+		if err = r.indexCoverage(ctx, &win.history); err != nil {
 			return err
 		}
-		if win.idxLast, err = r.indexCounters(ctx, iLast.id); err != nil {
+		if win.idxFirst, err = r.indexCounters(ctx, iFirst.id, win.firstOID); err != nil {
+			return err
+		}
+		if win.idxLast, err = r.indexCounters(ctx, iLast.id, win.lastOID); err != nil {
 			return err
 		}
 	}
 	if tOK {
+		win.tableHistory.First, win.tableHistory.Last = tFirst.at.UTC(), tLast.at.UTC()
 		if win.tabFirst, err = r.tableCounters(ctx, tFirst.id); err != nil {
 			return err
 		}

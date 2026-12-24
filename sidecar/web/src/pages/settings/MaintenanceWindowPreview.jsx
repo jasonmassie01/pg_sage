@@ -1,3 +1,4 @@
+import { formatTime } from '../../lib/time'
 import { useState } from 'react'
 
 // config-09: the trust.maintenance_window grammar (policy.ParseWindow) and
@@ -14,11 +15,11 @@ function describe(result) {
   if (result.disabled) return 'The window is closed: MODERATE actions never run unattended.'
   const parts = []
   if (result.open_now) {
-    parts.push(result.closes_at ? `Open now, closes ${result.closes_at}.` : 'Open now.')
+    parts.push(result.closes_at ? `Open now, closes ${formatTime(result.closes_at)}.` : 'Open now.')
   }
   if (result.next_open) {
-    parts.push(`Next opening ${result.next_open}`
-      + (result.next_close ? ` until ${result.next_close}.` : '.'))
+    parts.push(`Next opening ${formatTime(result.next_open)}`
+      + (result.next_close ? ` until ${formatTime(result.next_close)}.` : '.'))
   } else if (!result.open_now || result.closes_at) {
     parts.push(`No opening in the next ${result.horizon_hours || 192} hours.`)
   }

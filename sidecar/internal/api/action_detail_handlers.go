@@ -16,10 +16,11 @@ func actionsListHandler(
 	mgr *fleet.DatabaseManager,
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
 		q := r.URL.Query()
 		database := q.Get("database")
 		if err := validateDatabaseParam(database); err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if database == "" {
@@ -30,7 +31,7 @@ func actionsListHandler(
 		}
 		page, err := parseListPage(q, actionsSort, "desc")
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		req := actionsRequest{page: page, from: parseTimeParam(q.Get("from")),
@@ -48,53 +49,70 @@ func actionsListHandler(
 			})
 			return
 		}
+		keys := ledgerRegistrations(mgr, sources)
 		resp, err := listActions(r.Context(), sources, req)
 		if err != nil {
 			writeListError(w, r, "actions", err)
 			return
 		}
+		attachLedgerReviews(r, resp, keys)
 		resp["database"] = displayName
 		jsonResponse(w, resp)
 	}
 }
 
-func actionDetailHandler(
-	mgr *fleet.DatabaseManager,
-) http.HandlerFunc {
+func actionDetailHandler(current *fleet.DatabaseManager) http.HandlerFunc {
+	// A scoped read view authorizes the selection. Keep the live manager
+	// only to reject a replacement during the read, never to find a target.
+	return aggregateRead(current, func(view *fleet.DatabaseManager) http.Handler {
+		return scopedActionDetail(view, current)
+	}).ServeHTTP
+}
+
+func scopedActionDetail(view, current *fleet.DatabaseManager) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
 		id := r.PathValue("id")
 		if id == "" {
-			jsonError(w, "missing action id", http.StatusBadRequest)
+			deny(w, "missing action id", http.StatusBadRequest)
+			return
+		}
+		if len(r.URL.Query()["database"]) > 1 {
+			deny(w, "specify database only once", http.StatusBadRequest)
 			return
 		}
 		dbName, ok := readDatabaseParam(w, r)
 		if !ok {
 			return
 		}
-		selected, ok := resolveSingleDatabaseRequestPool(mgr, dbName)
+		selected, ok := resolveSingleDatabaseRequestPool(view, dbName)
 		if !ok {
-			jsonError(w, "database is required",
+			deny(w, "database is required",
 				http.StatusBadRequest)
 			return
 		}
-		if selected.pool == nil {
-			jsonError(w, "action not found", http.StatusNotFound)
+		if selected.pool == nil || current == nil {
+			deny(w, "action not found", http.StatusNotFound)
 			return
 		}
-		action, err := queryActionByID(
-			r.Context(), selected.pool, id,
-		)
-		if err == nil {
-			jsonResponse(w, action)
+		inst := view.GetInstance(selected.name)
+		if inst == nil || inst.Pool != selected.pool || current.GetInstance(selected.name) != inst {
+			deny(w, "action not found", http.StatusNotFound)
 			return
 		}
-		jsonError(w, "action not found", http.StatusNotFound)
+		key := inst.RegistrationKey()
+		action, err := queryActionByID(r.Context(), selected.pool, id)
+		if err != nil || current.GetInstance(selected.name) != inst || key != inst.RegistrationKey() {
+			deny(w, "action not found", http.StatusNotFound)
+			return
+		}
+		action["database_name"] = selected.name
+		attachRollbackReview(r, action, key)
+		jsonResponse(w, action)
 	}
 }
 
-func queryActionByID(
-	ctx context.Context, pool *pgxpool.Pool, id string,
-) (map[string]any, error) {
+func queryActionByID(ctx context.Context, pool *pgxpool.Pool, id string) (map[string]any, error) {
 	var (
 		aID            int64
 		executedAt     time.Time
@@ -136,6 +154,8 @@ func queryActionByID(
 		outcome, rollbackReason, measuredAt,
 	)
 	a["action_risk"] = deriveDisplayActionRisk(sqlExecuted)
+	// Match the UTC activity ledger exactly while preserving the original timestamp.
+	a["executed_at_utc"] = executedAt.UTC()
 	if !legacy {
 		annotateVerification(a, verdict, verifiedAt)
 	}

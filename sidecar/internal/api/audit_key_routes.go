@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"net/http"
+	"time"
 
 	"github.com/pg-sage/sidecar/internal/evidence"
 )
@@ -16,7 +17,7 @@ import (
 func auditEvidenceKeyHandler(d AuditDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if d.EvidenceKey == nil {
-			jsonError(w, "evidence packs are not signed: set encryption_key (the "+
+			deny(w, "evidence packs are not signed: set encryption_key (the "+
 				"sidecar then generates a signing key) or audit.evidence.signing_key_env",
 				http.StatusNotFound)
 			return
@@ -31,7 +32,33 @@ func auditEvidenceKeyHandler(d AuditDeps) http.HandlerFunc {
 		if source == "" {
 			source = evidence.KeySourceEnv
 		}
+		var retired []map[string]any
+		if d.Control != nil {
+			rows, err := d.Control.Query(r.Context(), `SELECT key_id,public_key,retired_at
+ FROM sage.retired_key WHERE purpose='evidence' AND retired_at IS NOT NULL
+ ORDER BY retired_at DESC`)
+			if err != nil {
+				internalError(w, r, "read evidence key history", err)
+				return
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var id string
+				var key *string
+				var at time.Time
+				if err := rows.Scan(&id, &key, &at); err != nil {
+					internalError(w, r, "read evidence key history", err)
+					return
+				}
+				retired = append(retired, map[string]any{"key_id": id, "public_key": key, "retired_at": at})
+			}
+			if err := rows.Err(); err != nil {
+				internalError(w, r, "read evidence key history", err)
+				return
+			}
+		}
 		jsonResponse(w, map[string]any{"key_id": evidence.KeyID(pub), "alg": "Ed25519",
+			"retired":        retired,
 			"public_key_pem": pemText, "public_key": hex.EncodeToString(pub),
 			"source": source})
 	}

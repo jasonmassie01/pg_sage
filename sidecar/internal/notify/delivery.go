@@ -1,9 +1,13 @@
 package notify
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Delivery is one recorded delivery attempt (sage.notification_log).
 type Delivery struct {
+	SentAt    *time.Time
 	ChannelID int
 	Event     Event
 	Status    string // sent or error

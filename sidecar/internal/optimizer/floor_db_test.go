@@ -67,7 +67,9 @@ func floorOptimizer(pool *pgxpool.Pool) *Optimizer {
 func TestFloor_HypoPGAdmitsTheCustomerIndex(t *testing.T) {
 	pool := floorDatabase(t, true)
 	floor := NewFloor(floorOptimizer(pool), noopLog2)
-	res := floor.Run(context.Background(), floorSnapshot(), []string{"public.orders"}, nil)
+	snap := floorSnapshot()
+	dayOfQueries(t, pool, snap, 11)
+	res := floor.Run(context.Background(), snap, []string{"public.orders"}, nil)
 	if !res.Ran || len(res.Incomplete) != 0 {
 		t.Fatalf("result = %+v", res)
 	}

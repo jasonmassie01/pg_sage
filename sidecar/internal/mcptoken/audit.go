@@ -32,7 +32,8 @@ func recordToken(ctx context.Context, tx pgx.Tx, a Audit, event string, tok Toke
 		return err
 	}
 	detail := map[string]any{"token_id": tok.ID, "name": tok.Name, "kind": string(tok.Kind),
-		"scopes": tok.Scopes, "databases": tok.Databases, "expires_at": tok.ExpiresAt}
+		"toolsets": tok.Toolsets,
+		"scopes":   tok.Scopes, "databases": tok.Databases, "expires_at": tok.ExpiresAt}
 	if tok.PrincipalID != "" {
 		detail["principal_id"] = tok.PrincipalID
 	}

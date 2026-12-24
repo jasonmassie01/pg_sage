@@ -54,28 +54,28 @@ func policyExplainHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 		}
 		findingID, err := strconv.ParseInt(r.URL.Query().Get("finding_id"), 10, 64)
 		if err != nil || findingID <= 0 {
-			jsonError(w, "finding_id must be a positive integer", http.StatusBadRequest)
+			deny(w, "finding_id must be a positive integer", http.StatusBadRequest)
 			return
 		}
 		selected, ok := resolveSingleDatabaseRequestPool(mgr, dbName)
 		if !ok {
-			jsonError(w, "database is required", http.StatusBadRequest)
+			deny(w, "database is required", http.StatusBadRequest)
 			return
 		}
 		if selected.pool == nil {
-			jsonError(w, "database not found", http.StatusNotFound)
+			deny(w, "database not found", http.StatusNotFound)
 			return
 		}
 		id := strconv.FormatInt(findingID, 10)
 		row, err := queryFindingByID(r.Context(), selected.pool, id)
 		if errors.Is(err, pgx.ErrNoRows) {
-			jsonError(w, "finding not found", http.StatusNotFound)
+			deny(w, "finding not found", http.StatusNotFound)
 			return
 		}
 		if err != nil {
 			slog.Warn("policy explain: finding read failed", "database", selected.name,
 				"finding_id", id, "error", err)
-			jsonError(w, "finding could not be read", http.StatusServiceUnavailable)
+			deny(w, "finding could not be read", http.StatusServiceUnavailable)
 			return
 		}
 		row["database_name"] = selected.name

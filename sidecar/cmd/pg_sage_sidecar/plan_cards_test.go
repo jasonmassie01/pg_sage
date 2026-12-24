@@ -40,6 +40,13 @@ func terminatePlanStep(ordinal int, finding int64) changeplan.Step {
 		OnUnverifiable: changeplan.ActionKeep}
 }
 
+func tablePlanStep(ordinal int, finding int64) changeplan.Step {
+	s := indexPlanStep(ordinal, finding)
+	s.ActionType, s.RollbackSQL = "alter_table", ""
+	s.ProposedSQL = "ALTER TABLE public.orders SET (fillfactor = 90)"
+	return s
+}
+
 func detailOf(steps ...changeplan.Step) changeplan.Detail {
 	p := changeplan.Plan{ID: 7, Goal: "cut blocks per call", Origin: changeplan.OriginAgent,
 		CreatedBy: "mcp:token:t1", Status: changeplan.StatusProposed, Steps: steps}
@@ -62,7 +69,7 @@ func TestPlanCardRefOffersWhatChatMayApprove(t *testing.T) {
 		t.Fatalf("two moderate steps: %+v", all)
 	}
 	upTo := planCardRef("orders", detailOf(indexPlanStep(1, 11), indexPlanStep(2, 11),
-		terminatePlanStep(3, 11)), expires)
+		tablePlanStep(3, 11)), expires)
 	if !slices.Equal(upTo.Offered, []chatops.PlanChoice{chatops.PlanApproveUpTo,
 		chatops.PlanApproveNext, chatops.PlanReject}) || upTo.UpTo != 2 {
 		t.Fatalf("high tier at 3: %+v", upTo)
@@ -78,7 +85,7 @@ func TestPlanCardRefOffersWhatChatMayApprove(t *testing.T) {
 }
 
 func TestPlanCardBodySummarizesGoalStepsRiskAndLink(t *testing.T) {
-	body := planCardBody("orders", detailOf(indexPlanStep(1, 11), terminatePlanStep(2, 11)))
+	body := planCardBody("orders", detailOf(indexPlanStep(1, 11), tablePlanStep(2, 11)))
 	for _, want := range []string{"Plan #7 on orders", "2 steps", "Goal: cut blocks per call",
 		"Step 1 (action, risk moderate): blocks_per_call expected down",
 		"Step 2 (action, risk high)", "Risk: highest step tier high.",
@@ -174,5 +181,19 @@ func readAndRefuse(t *testing.T, r *cardRig, backend plansMCPBackend, p, stored 
 	if _, err := (plansMCPBackend{}).ListPlans(r.ctx, "orders",
 		changeplan.ListFilter{Limit: 1}); !errors.Is(err, changeplan.ErrNotFound) {
 		t.Fatalf("no fleet: %v", err)
+	}
+}
+
+func TestPlanCardRefusesUnboundSessionEvenAfterSafePrefix(t *testing.T) {
+	s := terminatePlanStep(3, 11)
+	d := detailOf(indexPlanStep(1, 11), indexPlanStep(2, 11), s)
+	ref := planCardRef("orders", d, time.Now().Add(time.Hour))
+	if !slices.Equal(ref.Offered, []chatops.PlanChoice{chatops.PlanReject}) || ref.UpTo != 0 {
+		t.Fatalf("plan card offers a decision the app must refuse: %+v", ref.Offered)
+	}
+	body := planCardBody("orders", d)
+	if !strings.Contains(body, "session") || !strings.Contains(body, "incident") ||
+		strings.Contains(body, "4242") || strings.Contains(body, "onward") {
+		t.Fatalf("unclear advice for the whole plan: %s", body)
 	}
 }

@@ -18,6 +18,7 @@ func TestShippedBuildsEnableCgoForSQLAST(t *testing.T) {
 		filepath.Join(sidecarRoot, "..", ".goreleaser.yml"): {
 			"CGO_ENABLED=1", "CC=o64-clang", "CC=oa64-clang",
 			"CC=x86_64-linux-gnu-gcc", "CC=aarch64-linux-gnu-gcc",
+			"CC=x86_64-w64-mingw32-gcc", "formats: [zip]",
 		},
 		filepath.Join(sidecarRoot, "..", ".github", "workflows", "ci.yml"): {
 			"ghcr.io/goreleaser/goreleaser-cross:",

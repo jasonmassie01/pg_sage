@@ -112,15 +112,14 @@ func seedBinaryHygiene(t *testing.T, pool *pgxpool.Pool) {
 		CREATE TABLE pipe_stale (id int) WITH (autovacuum_enabled = false);
 		INSERT INTO pipe_stale SELECT g FROM generate_series(1,20000) g;`)
 
-	// A5 autovacuum_tuning → executor sets per-table scale factor.
-	// Trigger: live >= autovacuum_tune_min_rows AND upd+del >= live.
-	// Autovacuum stays on: the rule leaves a table whose autovacuum is
-	// off alone, as the DBA's deliberate choice (rules-02).
+	// A5 autovacuum_tuning needs a real increase in dead rows over two
+	// samples. A separate table exercises the first-week approval gate.
 	mustExec(t, pool, `
 		CREATE TABLE pipe_av (id int, n int);
 		INSERT INTO pipe_av SELECT g, 0 FROM generate_series(1,6000) g;
-		UPDATE pipe_av SET n = 1;
-		UPDATE pipe_av SET n = 2;`)
+		CREATE TABLE pipe_week AS SELECT * FROM pipe_av;
+		ANALYZE pipe_av;
+		ANALYZE pipe_week;`)
 }
 
 // seedBinaryAdvisories seeds the advisory rules (A6, A7) and the invalid
@@ -130,7 +129,7 @@ func seedBinaryAdvisories(t *testing.T, pool *pgxpool.Pool, dsn string) {
 	// A6 sequence_exhaustion → advisory finding, NO action.
 	mustExec(t, pool, `
 		CREATE SEQUENCE pipe_seq AS smallint;
-		SELECT setval('pipe_seq', 26000);`)
+		SELECT setval('pipe_seq', 32000);`)
 
 	// A7 slow_query → advisory finding, NO action. Needs
 	// pg_stat_statements (preloaded by the runner's container).
@@ -187,11 +186,15 @@ func seedInvalidIndex(t *testing.T, dsn string) {
 // password, database, tier3_safe, Prometheus port, API port.
 const pipelineConfigTemplate = `mode: standalone
 
+# Legacy trust level alone now correctly maps to Ask on upgrade.
+defaults:
+  permission: act
+
 postgres:
   host: %s
   port: %s
   user: %s
-  password: %s
+  password: %q
   database: %s
   sslmode: disable
   max_connections: 4
@@ -240,7 +243,7 @@ func writePipelineConfig(t *testing.T, dsn string, tier3Safe bool) string {
 	t.Helper()
 	u, err := url.Parse(dsn)
 	if err != nil {
-		t.Fatalf("parse SAGE_TEST_DATABASE_URL: %v", err)
+		t.Fatal("parse SAGE_TEST_DATABASE_URL failed")
 	}
 	pass, _ := u.User.Password()
 	host, port := u.Hostname(), u.Port()
@@ -256,7 +259,7 @@ func writePipelineConfig(t *testing.T, dsn string, tier3Safe bool) string {
 		host, port, u.User.Username(), pass, db, tier3Safe, promPort, apiPort)
 
 	path := filepath.Join(t.TempDir(), "pipeline-config.yaml")
-	if err := os.WriteFile(path, []byte(yaml), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
 		t.Fatalf("write pipeline config: %v", err)
 	}
 	return path
@@ -269,7 +272,8 @@ func startPipelineBinary(
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, binPath, "--config", cfgPath)
-	cmd.Env = append(os.Environ(),
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(withoutSageVars(os.Environ()),
 		"SAGE_DATABASE_URL="+dsn,
 		"SAGE_MODE=standalone",
 		"SAGE_LLM_API_KEY=",
@@ -290,13 +294,7 @@ func startPipelineBinary(
 		stopped = true
 		cancel()
 		_ = cmd.Wait()
-		if t.Failed() {
-			tail := out.String()
-			if len(tail) > 8000 {
-				tail = tail[len(tail)-8000:]
-			}
-			t.Logf("--- binary output tail ---\n%s", tail)
-		}
+
 	}
 }
 
@@ -338,30 +336,13 @@ func assertBinaryExpectations(
 				n := quickScalar(p, `SELECT count(*)::text FROM pg_indexes
 					WHERE indexname IN ('pipe_dup_a','pipe_dup_b')`)
 				q := queuedDecisions(p, "pipe_dup_")
-				return n == "2" && q != "0", fmt.Sprintf("indexes_left=%s queued=%s", n, q)
+				return n == "2" && positiveCount(q), fmt.Sprintf("indexes_left=%s queued=%s", n, q)
 			},
 		},
 		{
-			id:   "CHECK-A02",
-			desc: "missing_fk_index: detected; unverifiable automatic CREATE withheld",
-			check: func(p *pgxpool.Pool) (bool, string) {
-				n := quickScalar(p, `SELECT count(*)::text FROM pg_indexes
-					WHERE tablename = 'pipe_child'
-					  AND indexdef LIKE '%(parent_id)%'`)
-				act := quickScalar(p, `SELECT count(*)::text FROM sage.action_log
-					WHERE action_type = 'create_index'
-					  AND sql_executed LIKE '%pipe_child%'
-					  AND outcome IN ('success','monitoring')`)
-				finding := quickScalar(p, `SELECT count(*)::text FROM sage.findings
-					WHERE category='missing_fk_index' AND object_identifier LIKE '%pipe_child%'`)
-				withheld := quickScalar(p, `SELECT count(*)::text FROM sage.decision
-					WHERE evidence->>'proposed_sql' LIKE '%pipe_child%'
-					AND verdict IN ('parked','blocked','queue_approval','observe_only')`)
-				return n == "0" && act == "0" && finding != "0" && withheld != "0" &&
-						!strings.HasPrefix(finding, "<err") && !strings.HasPrefix(withheld, "<err"),
-					fmt.Sprintf("fk_indexes=%s creates=%s findings=%s withheld=%s",
-						n, act, finding, withheld)
-			},
+			id:    "CHECK-A02",
+			desc:  "missing FK index stays unbuilt through the post-week load check",
+			check: checkForeignKeyAdmission,
 		},
 		{
 			id:   "CHECK-A03",
@@ -373,7 +354,7 @@ func assertBinaryExpectations(
 					WHERE action_type = 'vacuum'
 					  AND sql_executed LIKE '%pipe_bloat%'
 					  AND outcome IN ('success','monitoring')`)
-				return lv != "" && act != "0",
+				return lv != "" && !strings.HasPrefix(lv, "<err") && positiveCount(act),
 					fmt.Sprintf("last_vacuum=%q vacuum_actions=%s", lv, act)
 			},
 		},
@@ -387,7 +368,7 @@ func assertBinaryExpectations(
 					WHERE action_type = 'analyze'
 					  AND sql_executed LIKE '%pipe_stale%'
 					  AND outcome IN ('success','monitoring')`)
-				return la != "" && act != "0",
+				return la != "" && !strings.HasPrefix(la, "<err") && positiveCount(act),
 					fmt.Sprintf("last_analyze=%q analyze_actions=%s", la, act)
 			},
 		},
@@ -398,7 +379,7 @@ func assertBinaryExpectations(
 				opts := quickScalar(p, `SELECT
 					coalesce(array_to_string(reloptions, ','), '')
 					FROM pg_class WHERE relname = 'pipe_av'`)
-				return strings.Contains(opts, "autovacuum_vacuum_scale_factor"),
+				return strings.Contains(opts, "autovacuum_vacuum_scale_factor=0.05"),
 					fmt.Sprintf("reloptions=%q", opts)
 			},
 		},
@@ -411,7 +392,7 @@ func assertBinaryExpectations(
 					  AND object_identifier LIKE '%pipe_seq%'`)
 				a := quickScalar(p, `SELECT count(*)::text FROM sage.action_log
 					WHERE sql_executed LIKE '%pipe_seq%'`)
-				return f != "0" && a == "0",
+				return positiveCount(f) && a == "0",
 					fmt.Sprintf("findings=%s actions=%s", f, a)
 			},
 		},
@@ -420,10 +401,10 @@ func assertBinaryExpectations(
 			desc: "slow_query: advisory finding exists for pg_sleep, ZERO actions",
 			check: func(p *pgxpool.Pool) (bool, string) {
 				f := quickScalar(p, `SELECT count(*)::text FROM sage.findings
-					WHERE category = 'slow_query'`)
+					WHERE category = 'slow_query' AND detail->>'query' LIKE '%pg_sleep%'`)
 				a := quickScalar(p, `SELECT count(*)::text FROM sage.action_log
 					WHERE sql_executed LIKE '%pg_sleep%'`)
-				return f != "0" && a == "0",
+				return positiveCount(f) && a == "0",
 					fmt.Sprintf("findings=%s actions=%s", f, a)
 			},
 		},
@@ -434,7 +415,7 @@ func assertBinaryExpectations(
 				n := quickScalar(p, `SELECT count(*)::text FROM pg_indexes
 					WHERE indexname = 'pipe_invalid_idx'`)
 				q := queuedDecisions(p, "pipe_invalid_idx")
-				return n == "1" && q != "0", fmt.Sprintf("invalid_index_left=%s queued=%s", n, q)
+				return n == "1" && positiveCount(q), fmt.Sprintf("invalid_index_left=%s queued=%s", n, q)
 			},
 		},
 		{
@@ -481,10 +462,9 @@ func assertBinaryExpectations(
 	}
 
 	for _, e := range expectations {
-		detail, ok := passed[e.id]
-		if !ok {
-			_, detail = e.check(pool)
-		}
+		// An early successful poll cannot prove a change stayed withheld
+		// while the other scenarios completed. Read each final state again.
+		ok, detail := e.check(pool)
 		report.add(t, e.id, ok, e.desc+" — "+detail)
 	}
 }

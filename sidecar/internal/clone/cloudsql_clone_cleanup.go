@@ -58,6 +58,10 @@ func (a *cloudSQLHTTP) deleteOwned(ctx context.Context, name string) error {
 		return fmt.Errorf("cloudsql_clone: read instance %s before deleting it: %w", name, err)
 	}
 	label, labelled := in.Settings.UserLabels[CloudSQLReceiptLabel]
+	if guard, ok := ctx.Value(cleanupConstraintKey{}).(cleanupConstraint); ok &&
+		(guard.name != name || !labelled && (!guard.pending || in.State != "PENDING_CREATE")) {
+		return errCleanupIdentity
+	}
 	if (labelled && label != name) || (labelled && in.Settings.DeletionProtectionEnabled) {
 		return fmt.Errorf("%w: instance %s (label %s=%q, deletion protection %v) is not a "+
 			"pg_sage clone it may delete; nothing deleted", ErrInvalidCloudSQLConfig, name,

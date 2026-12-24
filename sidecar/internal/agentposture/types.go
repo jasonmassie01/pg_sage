@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/pg-sage/sidecar/internal/urgency"
 )
 
 // Severity of a posture finding.
@@ -99,6 +100,8 @@ type Finding struct {
 	// schema (AP-03, AP-04): DataAPIExposed, DataAPINotExposed or
 	// DataAPIUnknown; "" off Supabase (fleetpol-02c).
 	DataAPIExposed string
+	anonymousRead  bool
+	priority       urgency.Signal
 }
 
 // Category is the finding's category in sage.findings.

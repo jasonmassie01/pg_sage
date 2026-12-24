@@ -38,7 +38,8 @@ type ChangeResult struct {
 	Outcome    any    `json:"outcome,omitempty"`
 }
 type LedgerRequest struct {
-	Filter json.RawMessage `json:"filter"`
+	DatabaseID *int64          `json:"database_id,omitempty"`
+	Filter     json.RawMessage `json:"filter"`
 }
 type LedgerEntry struct {
 	EvidenceID string `json:"evidence_id"`
@@ -46,7 +47,9 @@ type LedgerEntry struct {
 	Feature    string `json:"feature"`
 }
 type LedgerResult struct {
-	Entries []LedgerEntry `json:"entries"`
+	Database  string        `json:"database,omitempty"`
+	Entries   []LedgerEntry `json:"entries"`
+	Truncated bool          `json:"truncated"`
 }
 
 type Backend interface {

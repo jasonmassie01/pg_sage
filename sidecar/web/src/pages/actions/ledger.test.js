@@ -11,6 +11,16 @@ describe('canRollBackRow', () => {
     expect(canRollBackRow(row(outcome))).toBe(true)
   })
 
+  it.each(['unverifiable', 'verification_expired', 'applied_pending_restart',
+    'interrupted', 'rollback_withheld'])('requires explicit server review for %s', outcome => {
+    const current = { undo_available: true, run_state: 'done' }
+    expect(canRollBackRow(row(outcome))).toBe(false)
+    expect(canRollBackRow(row(outcome, current))).toBe(true)
+    expect(canRollBackRow(row(outcome, { ...current, run_state: 'unknown' }))).toBe(false)
+    expect(canRollBackRow(row(outcome, { ...current, undo_available: false }))).toBe(false)
+    expect(canRollBackRow(row(outcome, { ...current, record_kind: 'queued' }))).toBe(false)
+  })
+
   // executor-07: the backend retries both; the button was missing exactly
   // when the operator needed it.
   it.each(['rollback_skipped', 'rollback_failed'])('allows a retry of %s', outcome => {

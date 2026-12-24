@@ -112,11 +112,13 @@ func scanSequenceRow(rows interface{ Scan(...any) error }) (sequenceRow, int, er
 	var limit int64
 	s := &r.stats
 	if err := rows.Scan(&r.oid, &s.SchemaName, &s.SequenceName, &s.DataType, &r.readable,
-		&last, &s.MinValue, &s.MaxValue, &s.IncrementBy, &s.Cycle, &pct, &limit); err != nil {
+		&last, &s.MinValue, &s.MaxValue, &s.IncrementBy, &s.Cycle, &pct, &limit,
+		&s.Keyed, &s.Bound, &s.BoundType); err != nil {
 		return r, 0, err
 	}
 	if last != nil && pct != nil {
 		r.used, s.LastValue, s.PctUsed = true, *last, *pct
+		clampSequence(s)
 	}
 	return r, int(limit), nil
 }
@@ -126,4 +128,27 @@ func positiveOr(v, fallback int) int {
 		return fallback
 	}
 	return v
+}
+
+func clampSequence(s *SequenceStats) {
+	maximum := int64(1<<63 - 1)
+	switch s.BoundType {
+	case "smallint":
+		maximum = 32767
+	case "integer":
+		maximum = 2147483647
+	}
+	s.Limit = min(s.MaxValue, maximum)
+	start := s.MinValue
+	if s.IncrementBy < 0 {
+		start = s.MaxValue
+		s.Limit = max(s.MinValue, -maximum-1)
+	}
+	if s.Limit == s.MaxValue || s.Limit == s.MinValue {
+		return
+	}
+	span := float64(s.Limit) - float64(start)
+	if span != 0 {
+		s.PctUsed = 100 * (float64(s.LastValue) - float64(start)) / span
+	}
 }

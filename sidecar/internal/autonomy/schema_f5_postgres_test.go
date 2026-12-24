@@ -3,7 +3,6 @@ package autonomy
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -49,7 +48,7 @@ func TestRetentionDryRunThenBoundedEnforcementIsDurable(t *testing.T) {
 	})
 
 	guard, err := NewPostgresSchemaGuard(
-		pool, "testdb", &recordingRouter{},
+		pool,
 		ledger.NewService(ledger.NewPostgresRepository(pool)), allowRetention,
 		SchemaGuardOptions{},
 	)
@@ -117,52 +116,18 @@ func TestPostgresDetectorFindsEverythingTextAndTypeTightening(t *testing.T) {
 	}
 }
 
-func TestFKRemediationRoutesToVerifiedLifecycleNotGenericDDL(t *testing.T) {
-	generic := &recordingRouter{}
-	verified := &recordingVerifiedIndexRouter{}
-	router := schemaRemediationRouter{
-		database: "orders", router: generic, verifiedIndexes: verified,
+func TestFKRemediationRefusesLegacyIndexRoute(t *testing.T) {
+	router := schemaRemediationRouter{}
+	for _, route := range []schemaguard.Route{"verify_index", schemaguard.RouteRetention} {
+		err := router.Route(context.Background(), schemaguard.Remediation{
+			Invariant: schemaguard.Invariant{Kind: schemaguard.InvariantMissingFKIndex,
+				Schema: "public", Table: "orders", ProposedSQL: "CREATE INDEX ON public.orders (parent_id)"},
+			Decision: schemaguard.Decision{Route: route, Disposition: schemaguard.DispositionApply},
+		})
+		if err == nil {
+			t.Fatalf("routed FK via %q", route)
+		}
 	}
-	item := schemaguard.Remediation{
-		Invariant: schemaguard.Invariant{
-			Kind:   schemaguard.InvariantMissingFKIndex,
-			Schema: "public", Table: "orders",
-			ProposedSQL: "CREATE INDEX CONCURRENTLY orders_customer_idx " +
-				"ON public.orders(customer_id)",
-			RollbackSQL: "DROP INDEX CONCURRENTLY public.orders_customer_idx",
-			QueryIDs:    []int64{71, 72},
-		},
-		Decision: schemaguard.Decision{
-			Route:                schemaguard.RouteVerifyIndex,
-			Disposition:          schemaguard.DispositionApply,
-			RequiresVerification: true,
-		},
-	}
-	if err := router.Route(context.Background(), item); err != nil {
-		t.Fatalf("Route: %v", err)
-	}
-	if len(generic.routed()) != 0 || verified.calls != 1 {
-		t.Fatalf("generic=%#v verified=%d", generic.routed(), verified.calls)
-	}
-	if !strings.Contains(verified.rollbackSQL, "DROP INDEX CONCURRENTLY") ||
-		len(verified.queryIDs) != 2 {
-		t.Fatalf("verified route = %#v", verified)
-	}
-}
-
-type recordingVerifiedIndexRouter struct {
-	calls       int
-	rollbackSQL string
-	queryIDs    []int64
-}
-
-func (r *recordingVerifiedIndexRouter) RouteVerifiedIndex(
-	_ context.Context, _ Proposal, rollbackSQL string, queryIDs []int64,
-) error {
-	r.calls++
-	r.rollbackSQL = rollbackSQL
-	r.queryIDs = append([]int64(nil), queryIDs...)
-	return nil
 }
 
 func countF5Rows(t *testing.T, pool *pgxpool.Pool, table string) int64 {

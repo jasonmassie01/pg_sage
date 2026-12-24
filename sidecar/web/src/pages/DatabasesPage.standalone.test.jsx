@@ -50,7 +50,8 @@ describe('DatabasesPage in standalone mode', () => {
     expect(screen.getByTestId('add-database-button')).toBeInTheDocument()
     expect(screen.queryByText(/No databases configured/)).toBeNull()
     expect(screen.getByTestId('fleet-inventory-summary')).toHaveTextContent('Known databases1')
-    expect(screen.getByRole('link', { name: 'Inspect database' })).toHaveAttribute('href', '#/database')
+    expect(screen.getByRole('link', { name: 'Inspect database' }))
+      .toHaveAttribute('href', '#/database?database=lifeos')
   })
 
   it('shows a UI-added database only once, as editable', async () => {

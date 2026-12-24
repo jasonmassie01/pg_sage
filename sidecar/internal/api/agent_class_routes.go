@@ -47,7 +47,7 @@ func (h classHandlers) store(w http.ResponseWriter, r *http.Request) (*classify.
 	bool) {
 	name := r.PathValue("database")
 	if name == "" || validateDatabaseParam(name) != nil {
-		sreErrorCode(w, "invalid database name", "invalid_arguments",
+		denyCode(w, "invalid database name", "invalid_arguments",
 			http.StatusUnprocessableEntity)
 		return nil, false
 	}
@@ -56,7 +56,7 @@ func (h classHandlers) store(w http.ResponseWriter, r *http.Request) (*classify.
 		inst = h.mgr.GetInstance(name)
 	}
 	if inst == nil || inst.Pool == nil {
-		sreErrorCode(w, "unknown database", "unknown_database", http.StatusNotFound)
+		denyCode(w, "unknown database", "unknown_database", http.StatusNotFound)
 		return nil, false
 	}
 	return classify.NewStore(inst.Pool), true
@@ -111,13 +111,13 @@ func (h classHandlers) list(w http.ResponseWriter, r *http.Request) {
 	}
 	var err error
 	if f.Limit, err = optionalInt(q.Get("limit")); err != nil || f.Limit < 0 {
-		sreErrorCode(w, "limit must be 1-200", "invalid_arguments",
+		denyCode(w, "limit must be 1-200", "invalid_arguments",
 			http.StatusUnprocessableEntity)
 		return
 	}
 	if v := q.Get("cursor"); v != "" {
 		if f.After, err = strconv.ParseInt(v, 10, 64); err != nil || f.After < 0 {
-			sreErrorCode(w, "invalid cursor", "invalid_arguments",
+			denyCode(w, "invalid cursor", "invalid_arguments",
 				http.StatusUnprocessableEntity)
 			return
 		}
@@ -153,7 +153,7 @@ func (h classHandlers) column(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	schema, table, column := q.Get("schema"), q.Get("table"), q.Get("column")
 	if schema == "" || table == "" || column == "" {
-		sreErrorCode(w, "schema, table and column are required", "invalid_arguments",
+		denyCode(w, "schema, table and column are required", "invalid_arguments",
 			http.StatusUnprocessableEntity)
 		return
 	}
@@ -178,7 +178,7 @@ func decodeOptional(w http.ResponseWriter, r *http.Request, out any) bool {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxClassBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(out); err != nil && !errors.Is(err, io.EOF) {
-		sreErrorCode(w, "invalid body", "invalid_arguments", http.StatusUnprocessableEntity)
+		denyCode(w, "invalid body", "invalid_arguments", http.StatusUnprocessableEntity)
 		return false
 	}
 	return true
@@ -201,7 +201,7 @@ func (h classHandlers) set(w http.ResponseWriter, r *http.Request) {
 	}
 	class, err := classify.ParseClass(body.Class)
 	if err != nil || body.Schema == "" || body.Table == "" {
-		sreErrorCode(w, "schema, table and a class (clean, pii, secret, untrusted_input) "+
+		denyCode(w, "schema, table and a class (clean, pii, secret, untrusted_input) "+
 			"are required", "invalid_arguments", http.StatusUnprocessableEntity)
 		return
 	}
@@ -231,7 +231,7 @@ func (h classHandlers) decide(confirm bool) http.HandlerFunc {
 		}
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil || id <= 0 {
-			sreErrorCode(w, "invalid id", "invalid_arguments", http.StatusUnprocessableEntity)
+			denyCode(w, "invalid id", "invalid_arguments", http.StatusUnprocessableEntity)
 			return
 		}
 		var body struct {
@@ -263,7 +263,7 @@ func (h classHandlers) scan(w http.ResponseWriter, r *http.Request) {
 	}
 	after, err := parseClassCursor(body.Cursor)
 	if err != nil {
-		sreErrorCode(w, "invalid cursor", "invalid_arguments", http.StatusUnprocessableEntity)
+		denyCode(w, "invalid cursor", "invalid_arguments", http.StatusUnprocessableEntity)
 		return
 	}
 	res, err := classify.Scan(r.Context(), s, classify.ScanOptions{After: after})
@@ -296,14 +296,14 @@ func parseClassCursor(s string) (classify.Cursor, error) {
 func writeClassError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, classify.ErrColumnNotFound), errors.Is(err, classify.ErrNotFound):
-		sreErrorCode(w, err.Error(), "not_found", http.StatusNotFound)
+		denyCode(w, err.Error(), "not_found", http.StatusNotFound)
 	case errors.Is(err, classify.ErrInvalidClass), errors.Is(err, classify.ErrInvalidActor),
 		errors.Is(err, classify.ErrInvalidStatus):
-		sreErrorCode(w, err.Error(), "invalid_arguments", http.StatusUnprocessableEntity)
+		denyCode(w, err.Error(), "invalid_arguments", http.StatusUnprocessableEntity)
 	case errors.Is(err, classify.ErrInvalidTransition):
-		sreErrorCode(w, err.Error(), "invalid_transition", http.StatusConflict)
+		denyCode(w, err.Error(), "invalid_transition", http.StatusConflict)
 	case errors.Is(err, classify.ErrChanged):
-		sreErrorCode(w, err.Error(), "content_changed", http.StatusConflict)
+		denyCode(w, err.Error(), "content_changed", http.StatusConflict)
 	default:
 		internalError(w, r, "agent classification", err)
 	}

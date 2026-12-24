@@ -84,7 +84,7 @@ func stepIndex(job relJob, needles ...string) int {
 // releaseGates are the jobs that verify a commit. A v* tag publishes
 // nothing that any of them failed on.
 var releaseGates = []string{"test", "test-arm64", "integration-matrix", "agent-servers",
-	"lint", "security", "container-health"}
+	"lint", "security", "container-health", "proof", "web-e2e-full"}
 
 func TestReleaseNeedsTheWholeMatrix(t *testing.T) {
 	wf := loadRelWorkflow(t)
@@ -318,19 +318,34 @@ func TestReleaseSmokeChecksArchivedBinary(t *testing.T) {
 	build := stepIndex(release, "goreleaser release")
 	smoke := stepIndex(release, "dist/pg_sage_linux_amd64.tar.gz",
 		"scripts/ci/smoke-version.sh \"${GITHUB_REF_NAME#v}\"")
-	publish := stepIndex(release, "gh release edit", "--draft=false")
-	if build < 0 || smoke < 0 || publish < 0 {
-		t.Fatalf("release steps: goreleaser %d, smoke %d, publish %d; want all three",
-			build, smoke, publish)
+	wf := loadRelWorkflow(t)
+	publish := relJobNamed(t, wf, "publish-release")
+	native := relJobNamed(t, wf, "archive-smoke")
+	if build < 0 || smoke <= build || release.Steps[smoke].If != "" {
+		t.Fatalf("release steps out of order: build %d smoke %d", build, smoke)
 	}
-	if !(build < smoke && smoke < publish) {
-		t.Fatalf("release step order goreleaser %d, smoke %d, publish %d; "+
-			"want goreleaser, then smoke, then publish", build, smoke, publish)
+	if !slices.Contains(native.needs(), "release") ||
+		!slices.Contains(publish.needs(), "release") ||
+		!slices.Contains(publish.needs(), "archive-smoke") ||
+		strings.Contains(publish.If, "always(") {
+		t.Fatal("release could publish before the archived binaries run")
 	}
-	for _, i := range []int{smoke, publish} {
-		if s := release.Steps[i]; s.If != "" {
-			t.Errorf("release step %q runs conditionally (%q)", s.Name, s.If)
+	publishStep := stepIndex(publish, "gh release edit", "--draft=false")
+	if publishStep < 0 || publish.Steps[publishStep].If != "" {
+		t.Fatal("missing unconditional publication after native smoke checks")
+	}
+	platforms := map[string]bool{}
+	for _, item := range native.Strategy.Matrix.Include {
+		platforms[item["archive"]] = true
+	}
+	for _, target := range []string{"linux_arm64.tar.gz", "darwin_amd64.tar.gz",
+		"darwin_arm64.tar.gz", "windows_amd64.zip"} {
+		if !platforms["pg_sage_"+target] {
+			t.Fatalf("untested archive %s", target)
 		}
+	}
+	if stepIndex(native, "scripts/ci/smoke-version.sh") < 0 {
+		t.Fatal("missing parser smoke test")
 	}
 	script := readRepoFile(t, filepath.Join(wave5SidecarRoot(t), "..", "scripts", "ci",
 		"smoke-version.sh"))

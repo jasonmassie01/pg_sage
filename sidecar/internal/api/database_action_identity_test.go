@@ -91,7 +91,7 @@ func TestWriteDatabaseInputError_Codes(t *testing.T) {
 		{"action identity", fmt.Errorf("%w: %w: role reused", store.ErrValidation,
 			store.ErrActionIdentity), true, 400, "invalid_action_identity"},
 		{"other validation", fmt.Errorf("%w: name is required", store.ErrValidation),
-			true, 400, ""},
+			true, 400, "invalid_request"},
 		{"internal", errors.New("connection refused"), false, 0, ""},
 		{"nil", nil, false, 0, ""},
 	}

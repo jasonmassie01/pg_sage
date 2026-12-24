@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -91,16 +90,8 @@ func ParseSetColumnStatistics(sql string) (ColumnStatisticsStmt, bool) {
 	if err != nil {
 		return ColumnStatisticsStmt{}, false
 	}
-	return ColumnStatisticsStmt{Table: m[2], Column: resolvedIdent(m[3]), Target: target,
+	return ColumnStatisticsStmt{Table: m[2], Column: sqlident.Unquote(m[3]), Target: target,
 		Only: m[1] != ""}, true
-}
-
-// resolvedIdent is an identifier as PostgreSQL resolves it.
-func resolvedIdent(raw string) string {
-	if strings.HasPrefix(raw, `"`) {
-		return strings.ReplaceAll(raw[1:len(raw)-1], `""`, `"`)
-	}
-	return strings.ToLower(raw)
 }
 
 // validColumnStatTarget is a target the contract sets.

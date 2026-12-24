@@ -14,7 +14,7 @@ import (
 )
 
 // fleetBootstrap tracks YAML fleet startup: the control database is the
-// first one whose runtime starts, and the admin user is created there.
+// member selected before startup. Never bootstrap an admin on fallback.
 type fleetBootstrap struct {
 	controlPool *pgxpool.Pool
 	// controlName is the control database's fleet name. Auth, sessions,
@@ -28,14 +28,18 @@ type fleetBootstrap struct {
 // cannot connect or be prepared is registered as failed so the dashboard
 // shows why.
 func (b *fleetBootstrap) start(dbCfg config.DatabaseConfig) {
-	rt, err := prepareFleetRuntimeFrom(dbCfg, b.controlPool, openFleetPoolAtStartup)
+	open := openFleetPoolAtStartup
+	if control := loginDatabase.Load(); control != nil && control.name == dbCfg.Name &&
+		control.db == pool && b.controlName == dbCfg.Name {
+		open = func(config.DatabaseConfig) (*pgxpool.Pool, error) { return control.db, nil }
+	}
+	rt, err := prepareFleetRuntimeFrom(dbCfg, b.controlPool, open)
 	if err != nil {
 		registerFailedFleetDatabase(dbCfg, err)
 		return
 	}
-	if b.controlPool == nil {
-		// The admin lands where logins are validated. Gating on config
-		// index 0 locked the dashboard when that database was down (LIVE-03).
+	if b.controlPool == nil && dbCfg.Name == b.controlName {
+		// The control identity was established before any member runtime.
 		if err := bootstrapAdminIfEmpty(context.Background(), rt.spec.Pool); err != nil {
 			logWarn("fleet", "admin bootstrap: %v", err)
 		}
@@ -60,6 +64,15 @@ func prepareFleetRuntimeFrom(
 	dbCfg config.DatabaseConfig, control *pgxpool.Pool,
 	open func(config.DatabaseConfig) (*pgxpool.Pool, error),
 ) (*databaseRuntime, error) {
+	return prepareFleetRuntimeContext(context.Background(), dbCfg, control, open)
+}
+
+func prepareFleetRuntimeContext(ctx context.Context, dbCfg config.DatabaseConfig,
+	control *pgxpool.Pool, open func(config.DatabaseConfig) (*pgxpool.Pool, error),
+) (*databaseRuntime, error) {
+	if err := config.ValidateDatabaseName(dbCfg.Name); err != nil {
+		return nil, err
+	}
 	logInfo("fleet", "connecting to database %q", dbCfg.Name)
 	dbPool, err := open(dbCfg)
 	if err != nil {
@@ -76,7 +89,7 @@ func prepareFleetRuntimeFrom(
 	if control == nil {
 		control = dbPool
 	}
-	rt, err := buildDatabaseRuntime(context.Background(), databaseRuntimeSpec{
+	rt, err := buildDatabaseRuntime(ctx, databaseRuntimeSpec{
 		Scope: "fleet", Name: dbCfg.Name, Config: dbCfg, Pool: dbPool,
 		ActionPool: actionPool, ControlPool: control,
 		ExecMode: resolveStaticFleetExecMode(dbCfg), Parent: shutdownCtx,

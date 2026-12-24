@@ -342,7 +342,8 @@ func createIncidentOnlySchema(
 			resolved_by text,
 			resolution_reason text,
 			identity_key text,
-			previous_incident_id uuid
+			previous_incident_id uuid,
+			narration jsonb
 		)`)
 	return err
 }

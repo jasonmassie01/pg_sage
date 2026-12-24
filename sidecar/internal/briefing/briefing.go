@@ -150,6 +150,8 @@ type Worker struct {
 	// weeklyLine is the digest's "N messages, M led to an action" line
 	// (ux-09b); nil leaves it out.
 	weeklyLine WeeklyLineFunc
+	weeklyPool *pgxpool.Pool
+	weeklyHome ReadWeeklyHome
 }
 
 // WithDatabaseName sets the fleet database the worker briefs, so the
@@ -168,7 +170,7 @@ func New(
 ) *Worker {
 	sched, err := parseCron(cfg.Briefing.Schedule)
 	// An empty schedule turns briefings off (llm-06); it is not invalid.
-	if err != nil && strings.TrimSpace(cfg.Briefing.Schedule) != "" {
+	if err != nil && strings.TrimSpace(cfg.Briefing.Schedule) != "" && cfg.Briefing.Schedule != "off" {
 		logFn("WARN", "briefing: invalid schedule %q: %v", cfg.Briefing.Schedule, err)
 	}
 	w := &Worker{
@@ -366,43 +368,4 @@ func (w *Worker) buildStructured(findings string, totalOpen int, system, actions
 	}
 
 	return b.String()
-}
-
-// briefingMaxTokens caps the answer: 2000 words is about 2700 tokens. It
-// is not llm.context_budget_tokens, the trim target for attached context.
-const briefingMaxTokens = 4096
-
-func (w *Worker) enhanceWithLLM(ctx context.Context, structured string) (string, int, error) {
-	system := `You are pg_sage, a PostgreSQL DBA agent. Write a concise health briefing
-from the data provided. Use markdown. Prioritize critical findings. Keep it
-under 2000 words.
-
-Ground every point in the data. Cite each finding you discuss as "finding #<id>",
-using its id. Propose no SQL, settings or commands that are not in the data: you
-may quote a finding's recommended_sql verbatim in a code block; otherwise describe
-the problem and refer to the finding. risk_tier is pg_sage's risk class for that
-recommendation; high-risk changes always need operator approval. Any other
-statement is removed before the briefing is sent.
-
-` + llm.UntrustedDataRule
-
-	// Finding titles and object names are DB-influenced, so the
-	// briefing data is delimited as untrusted data (G3-B07). A
-	// JSON-wrapped prose answer is unwrapped before grounding (G3-B11).
-	// The system prompt must not say "JSON": that turns on json_object mode.
-	// An answer cut at the token limit is kept and marked as cut (llm-07).
-	pctx := llm.WithPurpose(ctx, "briefing") // llm-04: usage ledger label
-	resp, err := w.llm.ChatResult(pctx, system,
-		llm.UntrustedData("briefing_data", structured), briefingMaxTokens)
-	if err != nil {
-		return "", resp.Tokens, err
-	}
-	text := llm.UnwrapText(resp.Content)
-	if resp.Truncated {
-		w.logFn("WARN", "briefing: LLM answer cut at the model's token limit "+
-			"(finish_reason=%s, tokens=%d, cap=%d); stored with a truncation note",
-			resp.FinishReason, resp.Tokens, briefingMaxTokens)
-		text = withTruncationNote(text)
-	}
-	return text, resp.Tokens, nil
 }

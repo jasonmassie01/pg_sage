@@ -207,9 +207,18 @@ func TestIndexReplaceSucceeds(t *testing.T) {
 
 func TestIndexReplaceRunsFromTheApprovalQueue(t *testing.T) {
 	f := newReplaceFixture(t, "b")
-	run, err := f.exec.RunApprovedAction(f.ctx, store.QueuedAction{ID: 1,
-		FindingID: f.findingID, ProposedSQL: f.sql, RollbackSQL: f.rollback,
-		ActionType: ActionTypeReplaceIndex, Status: "approved"}, f.userID)
+	q := store.NewActionStore(f.pool)
+	id, err := q.ProposeWithMetadata(f.ctx, nil, f.findingID, f.sql, f.rollback, "moderate",
+		store.ActionProposalMetadata{ActionType: ActionTypeReplaceIndex})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := q.GetByID(f.ctx, id)
+	if err != nil || pending == nil {
+		t.Fatalf("pending replacement = %+v, %v", pending, err)
+	}
+	approved := approveEffectCard(t, f.exec, *pending, f.userID)
+	run, err := f.exec.RunApprovedAction(f.ctx, approved, f.userID)
 	if err != nil || run.ActionLogID <= 0 {
 		t.Fatalf("approved replace = %+v, %v", run, err)
 	}

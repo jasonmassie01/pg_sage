@@ -17,10 +17,13 @@ type source interface {
 }
 
 type experiment struct {
-	report         Report
-	latencies      [][]float64
-	exactLatencies []float64
-	tiedQueries    map[int]bool
+	report           Report
+	latencies        [][]float64
+	exactLatencies   []float64
+	tiedQueries      map[int]bool
+	currentLatencies []float64
+	uncertain        string
+	referenceRows    []row
 }
 
 // truth is the exact answer for one query: the k+1 nearest rows and, when the
@@ -36,33 +39,62 @@ func runExperiment(ctx context.Context, s source, m Manifest) (Report, error) {
 		return Report{}, err
 	}
 	x := newExperiment(m)
-	for qi, q := range m.Queries {
+	for qi := range m.Queries {
 		for repeat := range m.Repeats {
-			if err := ctx.Err(); err != nil {
+			if err := x.trial(ctx, s, m, qi, repeat); err != nil {
 				return Report{}, err
-			}
-			exact, err := measureTruth(ctx, s, m, q)
-			if err != nil {
-				return Report{}, fmt.Errorf("exact query %d: %w", qi, err)
-			}
-			x.exactLatencies = append(x.exactLatencies, milliseconds(exact.observation))
-			if exact.tieSet != nil {
-				x.tiedQueries[qi] = true
-			}
-			for offset := range m.Variants {
-				vi := (qi + repeat + offset) % len(m.Variants)
-				if err := ctx.Err(); err != nil {
-					return Report{}, err
-				}
-				observed, err := measureCandidate(ctx, s, q, &m.Variants[vi])
-				if err != nil {
-					return Report{}, fmt.Errorf("candidate query %d: %w", qi, err)
-				}
-				x.record(m, qi, vi, exact, observed)
 			}
 		}
 	}
 	return x.finish(m), nil
+}
+
+func (x *experiment) trial(ctx context.Context, s source, m Manifest, qi, repeat int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	q := m.Queries[qi]
+	var current observation
+	var err error
+	if m.ComparePlanner {
+		current, err = x.measureCurrent(ctx, s, m, qi)
+		if err != nil {
+			return fmt.Errorf("ordinary query %d: %w", qi, err)
+		}
+	}
+	exact, err := measureTruth(ctx, s, m, q)
+	if err != nil {
+		return fmt.Errorf("exact query %d: %w", qi, err)
+	}
+	x.exactLatencies = append(x.exactLatencies, milliseconds(exact.observation))
+	if exact.tieSet != nil {
+		x.tiedQueries[qi] = true
+	}
+	var baseline float64
+	if m.ComparePlanner {
+		baseline = x.recordCurrent(m, qi, repeat, exact, current)
+	}
+	for offset := range m.Variants {
+		vi := (qi + repeat + offset) % len(m.Variants)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		observed, err := measureCandidate(ctx, s, q, &m.Variants[vi])
+		if err != nil {
+			return fmt.Errorf("candidate query %d: %w", qi, err)
+		}
+		v := &x.report.Variants[vi]
+		recall := recordResult(v, m, qi, exact, observed, true)
+		x.latencies[vi] = append(x.latencies[vi], milliseconds(observed))
+		if m.ComparePlanner {
+			if err := validTimedSearch(observed, m.K); err != nil {
+				return err
+			}
+			x.checkVisibility(exact, observed, m.K, recall)
+			v.Comparison.pair(current, observed, baseline, recall, m.MinRecall, repeat)
+		}
+	}
+	return ctx.Err()
 }
 
 func measureTruth(ctx context.Context, s source, m Manifest, q Query) (truth, error) {
@@ -97,7 +129,11 @@ func measureCandidate(
 	if err != nil {
 		return observation{}, err
 	}
-	if v.IterativeScan == "relaxed_order" {
+	return orderedObservation(observed, v.IterativeScan == "relaxed_order")
+}
+
+func orderedObservation(observed observation, relaxed bool) (observation, error) {
+	if relaxed {
 		observed.rows = append([]row(nil), observed.rows...)
 		sort.SliceStable(observed.rows, func(i, j int) bool {
 			return observed.rows[i].distance < observed.rows[j].distance
@@ -117,17 +153,31 @@ func newExperiment(m Manifest) *experiment {
 		tiedQueries: make(map[int]bool),
 	}
 	for _, v := range m.Variants {
-		result := VariantResult{Variant: v, MinRecall: 1, Reasons: []string{}}
-		for _, q := range m.Queries {
-			result.Queries = append(result.Queries, QueryResult{QueryID: q.ID, MinRecall: 1})
+		result := newResult(m, v)
+		if m.ComparePlanner {
+			result.Comparison = &VariantComparison{}
 		}
 		x.report.Variants = append(x.report.Variants, result)
+	}
+	if m.ComparePlanner {
+		x.report.FormatVersion = 3
+		x.report.Scope = "Paired searches in one read-only snapshot under common lab limits."
+		x.report.Comparison = &PlannerComparison{Current: newResult(m, Variant{}),
+			DistinctQueries: distinctInputs(m)}
 	}
 	return x
 }
 
-func (x *experiment) record(m Manifest, qi, vi int, exact truth, observed observation) {
-	result := &x.report.Variants[vi]
+func newResult(m Manifest, v Variant) VariantResult {
+	result := VariantResult{Variant: v, MinRecall: 1, Reasons: []string{}}
+	for _, q := range m.Queries {
+		result.Queries = append(result.Queries, QueryResult{QueryID: q.ID, MinRecall: 1})
+	}
+	return result
+}
+
+func recordResult(result *VariantResult, m Manifest, qi int, exact truth,
+	observed observation, requireHNSW bool) float64 {
 	q := &result.Queries[qi]
 	count := min(m.K, len(exact.rows))
 	q.TruthCount = count
@@ -148,7 +198,7 @@ func (x *experiment) record(m Manifest, qi, vi int, exact truth, observed observ
 	if recall < m.MinRecall {
 		addReason(result, "recall_below_target")
 	}
-	if len(observed.indexes) == 0 {
+	if requireHNSW && len(observed.indexes) == 0 {
 		addReason(result, "hnsw_not_used")
 	}
 	for _, index := range observed.indexes {
@@ -157,7 +207,7 @@ func (x *experiment) record(m Manifest, qi, vi int, exact truth, observed observ
 		}
 	}
 	sort.Strings(q.IndexNames)
-	x.latencies[vi] = append(x.latencies[vi], milliseconds(observed))
+	return recall
 }
 
 func (x *experiment) finish(m Manifest) Report {
@@ -166,22 +216,34 @@ func (x *experiment) finish(m Manifest) Report {
 	best := -1
 	for i := range x.report.Variants {
 		v := &x.report.Variants[i]
-		v.P95MS = percentile95(x.latencies[i])
-		if v.P95MS > m.MaxP95MS {
-			addReason(v, "latency_above_target")
-		}
-		v.Qualified = len(v.Reasons) == 0
-		sort.Strings(v.Reasons)
-		if v.Qualified && (best < 0 || v.P95MS < x.report.Variants[best].P95MS ||
-			(v.P95MS == x.report.Variants[best].P95MS &&
-				v.Variant.Name < x.report.Variants[best].Variant.Name)) {
+		qualify(v, x.latencies[i], m.MaxP95MS)
+		if v.Qualified && x.faster(i, best) {
 			best = i
 		}
 	}
-	if best >= 0 {
+	if m.ComparePlanner {
+		x.advise(m, best)
+	} else if best >= 0 {
 		x.report.Recommendation = x.report.Variants[best].Variant.Name
 	}
 	return x.report
+}
+
+func qualify(v *VariantResult, times []float64, limit float64) {
+	v.P95MS = percentile95(times)
+	if v.P95MS > limit {
+		addReason(v, "latency_above_target")
+	}
+	v.Qualified = len(v.Reasons) == 0
+	sort.Strings(v.Reasons)
+}
+
+func (x *experiment) faster(i, best int) bool {
+	if best < 0 {
+		return true
+	}
+	a, b := x.report.Variants[i], x.report.Variants[best]
+	return a.P95MS < b.P95MS || a.P95MS == b.P95MS && a.Variant.Name < b.Variant.Name
 }
 
 func checkRows(rows []row) error {

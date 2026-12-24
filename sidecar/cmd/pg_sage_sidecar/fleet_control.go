@@ -81,7 +81,12 @@ func startFleetElector(ctx context.Context, control *pgxpool.Pool,
 	if unpinnedYAMLFleet(cfg) {
 		opts = append(opts, leader.WithForeignHolderRefusal(unpinnedRefusal))
 	}
-	e := leader.NewElector(leader.NewPostgresStore(pool), scope, leader.HolderID(),
+	var store leader.Store = leader.NewPostgresStore(pool)
+	if c := loginDatabase.Load(); c != nil && c.db == pool && c.install != "" {
+		store = dualControlLease{store, scope}
+		scope = "install:" + c.install
+	}
+	e := leader.NewElector(store, scope, leader.HolderID(),
 		cfg.FleetLearning.LeaderLease(), opts...)
 	if refusal != "" {
 		e.Refuse(refusal)

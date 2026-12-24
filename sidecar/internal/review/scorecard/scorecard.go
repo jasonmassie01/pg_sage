@@ -11,8 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pg-sage/sidecar/internal/modellift"
 )
 
 // Origins of a plan step (sage.plan_step_origin).
@@ -46,6 +49,7 @@ var ErrInvalid = errors.New("scorecard: invalid row")
 // a clone, bench or game-day database, which the gate never counts.
 type Run struct {
 	ID         int64     `json:"id"`
+	IDText     string    `json:"id_text,omitempty"`
 	Database   string    `json:"database"`
 	Status     string    `json:"status"`
 	FinishedAt time.Time `json:"finished_at"`
@@ -120,14 +124,16 @@ func (c *Counts) add(s Step) error {
 // Review is one review's scorecard. ModelOnlyAccepted is its accepted
 // model steps that no generator of the review also proposed.
 type Review struct {
-	Run               Run               `json:"run"`
-	ByOrigin          map[string]Counts `json:"by_origin"`
-	ModelOnlyAccepted int               `json:"model_only_accepted"`
+	ByAction          map[string]map[string]Counts `json:"-"`
+	Run               Run                          `json:"run"`
+	ByOrigin          map[string]Counts            `json:"by_origin"`
+	ModelOnlyAccepted int                          `json:"model_only_accepted"`
 }
 
 // Scorecard is a database's reviews since Since, newest first, and their
 // sums.
 type Scorecard struct {
+	Truncated         bool              `json:"truncated,omitempty"`
 	Database          string            `json:"database"`
 	Since             time.Time         `json:"since"`
 	Reviews           int               `json:"reviews"`
@@ -152,9 +158,16 @@ func Build(database string, since time.Time, runs []Run, steps []Step) (Scorecar
 	sort.SliceStable(sorted, func(i, j int) bool { return newer(sorted[i], sorted[j]) })
 	for i, r := range sorted {
 		at[r.ID] = i
+		// Distinguish adjacent bigint run IDs after browser JSON decoding.
+		r.IDText = ""
+		if r.ID > 1<<53-1 {
+			r.IDText = strconv.FormatInt(r.ID, 10)
+		}
 		sc.PerReview = append(sc.PerReview, Review{Run: r, ByOrigin: map[string]Counts{}})
 	}
+	grouped := make(map[int64][]Step, len(runs))
 	for _, s := range steps {
+		grouped[s.RunID] = append(grouped[s.RunID], s)
 		i, ok := at[s.RunID]
 		if !ok {
 			return Scorecard{}, fmt.Errorf("%w: a step of review %d, which is not read",
@@ -165,7 +178,8 @@ func Build(database string, since time.Time, runs []Run, steps []Step) (Scorecar
 		}
 	}
 	for i := range sc.PerReview {
-		n := modelOnlyAccepted(sc.PerReview[i].Run.ID, steps)
+		id := sc.PerReview[i].Run.ID
+		n := modelOnlyAccepted(id, grouped[id])
 		sc.PerReview[i].ModelOnlyAccepted = n
 		sc.ModelOnlyAccepted += n
 	}
@@ -192,7 +206,20 @@ func (sc *Scorecard) count(r *Review, s Step) error {
 		return fmt.Errorf("%w: a %s step of review %d names no %s", ErrInvalid, s.Origin,
 			s.RunID, s.Origin)
 	}
-	for _, m := range []map[string]Counts{r.ByOrigin, sc.ByOrigin} {
+	groups := []map[string]Counts{r.ByOrigin, sc.ByOrigin}
+	// An unbound or differently attributed model step cannot support a grant.
+	if s.Accepted && s.ActionType != "" && (s.Origin == OriginGenerator ||
+		(s.Origin == OriginModel && len(r.Run.Models) == 1 &&
+			modellift.NormalizeModel(s.OriginRef) == r.Run.Models[0])) {
+		if r.ByAction == nil {
+			r.ByAction = map[string]map[string]Counts{}
+		}
+		if r.ByAction[s.ActionType] == nil {
+			r.ByAction[s.ActionType] = map[string]Counts{}
+		}
+		groups = append(groups, r.ByAction[s.ActionType])
+	}
+	for _, m := range groups {
 		c := m[s.Origin]
 		if err := c.add(s); err != nil {
 			return err

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/pg-sage/sidecar/internal/policy"
 )
 
 // ErrEmergencyStop marks work an emergency stop refused or cancelled.
@@ -23,9 +25,11 @@ type statementCanceler interface {
 
 // inflightRun is one Apply run or rollback while it may execute statements.
 type inflightRun struct {
-	label     string
-	startedAt time.Time
-	done      chan struct{}
+	leaveDrain func()
+	agent      string
+	label      string
+	startedAt  time.Time
+	done       chan struct{}
 
 	mu       sync.Mutex
 	cause    error // set once by the stop
@@ -50,17 +54,26 @@ type inflightKey struct{}
 // begin registers a run and returns a context that carries it. A latched
 // stop refuses new runs.
 func (r *inflightRegistry) begin(
-	ctx context.Context, label string,
+	ctx context.Context, label string, display ...string,
 ) (context.Context, *inflightRun, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.latch != nil {
 		return ctx, nil, &StoppedError{Cause: r.latch}
 	}
+	description := "Undo a change"
+	if len(display) > 0 {
+		description = display[0]
+	}
+	leave, err := ProcessChanges.Enter(description)
+	if err != nil {
+		return ctx, nil, err
+	}
 	if r.runs == nil {
 		r.runs = map[*inflightRun]struct{}{}
 	}
-	run := &inflightRun{label: label, startedAt: time.Now(), done: make(chan struct{}),
+	ref, _ := policy.PrincipalRefFromContext(ctx)
+	run := &inflightRun{leaveDrain: leave, agent: ref.ID, label: label, startedAt: time.Now(), done: make(chan struct{}),
 		stmts: map[statementCanceler]struct{}{}}
 	r.runs[run] = struct{}{}
 	return context.WithValue(ctx, inflightKey{}, run), run, nil
@@ -82,6 +95,9 @@ func (r *inflightRegistry) end(run *inflightRun, actionID int64) {
 	}
 	run.ended, run.actionID = true, actionID
 	close(run.done)
+	if run.leaveDrain != nil {
+		run.leaveDrain()
+	}
 }
 
 // release clears the stop latch (the executor was re-enabled).
@@ -97,7 +113,10 @@ func (r *inflightRegistry) stopAll(ctx context.Context, cause error) map[*inflig
 	r.mu.Lock()
 	r.latch = cause
 	r.mu.Unlock()
-	runs := r.snapshot()
+	return cancelRuns(ctx, cause, r.snapshot())
+}
+
+func cancelRuns(ctx context.Context, cause error, runs []*inflightRun) map[*inflightRun]error {
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	results := make(map[*inflightRun]error, len(runs))

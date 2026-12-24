@@ -10,6 +10,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/evidence/workpack"
 	"github.com/pg-sage/sidecar/internal/forecaster"
 	"github.com/pg-sage/sidecar/internal/review/candidate"
+	"github.com/pg-sage/sidecar/internal/words"
 )
 
 // MinPoints is the fewest daily sizes a projection is made from.
@@ -205,29 +206,17 @@ func direction(slope float64) string {
 }
 
 func growthReason(p Projection, subject string) string {
-	trend := fmt.Sprintf("grows %s a day", bytesText(p.SlopePerDay))
+	trend := fmt.Sprintf("grows %s a day", words.SizeLabel(p.SlopePerDay))
 	if p.Shrinking() {
 		trend = fmt.Sprintf("is shrinking %s a day (a projection never goes below zero)",
-			bytesText(-p.SlopePerDay))
+			words.SizeLabel(-p.SlopePerDay))
 	}
 	s := fmt.Sprintf("%s was %s on %s and %s (%d daily points, fit error %s).", subject,
-		bytesText(p.LastBytes), p.Origin.Format(time.DateOnly), trend, p.Points,
-		bytesText(p.RMSE))
+		words.SizeLabel(p.LastBytes), p.Origin.Format(time.DateOnly), trend, p.Points,
+		words.SizeLabel(p.RMSE))
 	for _, a := range p.Ahead {
-		s += fmt.Sprintf(" In %d days: %s ± %s.", a.Days, bytesText(a.Bytes),
-			bytesText(a.Band))
+		s += fmt.Sprintf(" In %d days: %s ± %s.", a.Days, words.SizeLabel(a.Bytes),
+			words.SizeLabel(a.Band))
 	}
 	return s
-}
-
-// bytesText is a size for a person: GiB, MiB or bytes.
-func bytesText(v float64) string {
-	const mib, gib = float64(1 << 20), float64(1 << 30)
-	switch a := math.Abs(v); {
-	case a >= gib:
-		return fmt.Sprintf("%.1f GiB", v/gib)
-	case a >= mib:
-		return fmt.Sprintf("%.1f MiB", v/mib)
-	}
-	return fmt.Sprintf("%.0f bytes", v)
 }

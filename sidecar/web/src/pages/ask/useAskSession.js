@@ -59,12 +59,13 @@ const postInit = body => ({
 function useAsk(database, conv, startRun, readOnly) {
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
-  const ask = useCallback(async question => {
+  const ask = useCallback(async (question, questionId) => {
     if (busyRef.current) return false
     busyRef.current = true
     setBusy(true)
     conv.clearErrors()
-    const body = conv.id ? { question, conversation_id: conv.id } : { question }
+    const body = questionId ? { question_id: questionId, read_only: true } : { question }
+    if (conv.id) body.conversation_id = conv.id
     if (readOnly) body.read_only = true
     try {
       const r = await requestJSON(runsURL(database), postInit(body))

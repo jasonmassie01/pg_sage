@@ -18,7 +18,7 @@ func metricsHandler(
 		if database != "" {
 			row, found := mgr.InstanceStatus(database)
 			if !found {
-				jsonError(w, "database not found",
+				deny(w, "database not found",
 					http.StatusNotFound)
 				return
 			}
@@ -47,11 +47,11 @@ func emergencyStopHandler(
 		result, err := mgr.EmergencyStopDetailed(database, authenticatedActor(r))
 		if err != nil {
 			if errors.Is(err, fleet.ErrDatabaseNotFound) {
-				jsonError(w, "database not found",
+				deny(w, "database not found",
 					http.StatusNotFound)
 				return
 			}
-			jsonError(w, "failed to persist emergency stop",
+			deny(w, "failed to persist emergency stop",
 				http.StatusInternalServerError)
 			return
 		}
@@ -71,18 +71,26 @@ func resumeHandler(
 		if !ok {
 			return
 		}
-		resumed, err := mgr.ResumeStrict(database, authenticatedActor(r))
+		resumed, err := resumeFromRequest(mgr, r, database)
 		if err != nil {
+			if errors.Is(err, fleet.ErrInvalidResumeReview) {
+				deny(w, fleet.ErrInvalidResumeReview.Error(), http.StatusBadRequest)
+				return
+			}
+			if errors.Is(err, fleet.ErrResumeChanged) {
+				deny(w, fleet.ErrResumeChanged.Error(), http.StatusConflict)
+				return
+			}
 			if errors.Is(err, fleet.ErrDatabaseNotFound) {
-				jsonError(w, "database not found",
+				deny(w, "database not found",
 					http.StatusNotFound)
 				return
 			}
 			if errors.Is(err, fleet.ErrFleetStopped) {
-				jsonError(w, fleet.ErrFleetStopped.Error(), http.StatusConflict)
+				deny(w, fleet.ErrFleetStopped.Error(), http.StatusConflict)
 				return
 			}
-			jsonError(w, "failed to persist emergency stop",
+			deny(w, "failed to persist emergency stop",
 				http.StatusInternalServerError)
 			return
 		}

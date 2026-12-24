@@ -73,13 +73,15 @@ func cloneReapPass(ctx context.Context, c *config.Config, cloneCfg config.CloneP
 	return len(pools)
 }
 
-// cloneReceiptPools are the databases rehearsal receipts are written to:
-// the governance control database, else every connected monitored
-// database (each keeps its own receipts).
+// Only an explicit control store replaces per-member receipt stores.
+// With automatic sign-in selection, the current primary accepts new
+// receipts but a previous primary or a legacy member can still hold one.
 func cloneReceiptPools(c *config.Config, mgr *fleet.DatabaseManager,
 	meta *metaDBState) []*pgxpool.Pool {
-	if control := governanceControlPool(c, mgr, meta); control != nil {
-		return []*pgxpool.Pool{control}
+	if (meta != nil && meta.Pool != nil) || (c != nil && c.Agents.ControlDatabase != "") {
+		if control := controlPoolOf(c, mgr, meta); control != nil {
+			return []*pgxpool.Pool{control}
+		}
 	}
 	if mgr == nil {
 		return nil
@@ -93,8 +95,13 @@ func cloneReceiptPools(c *config.Config, mgr *fleet.DatabaseManager,
 	}
 	sort.Strings(names)
 	pools := make([]*pgxpool.Pool, 0, len(names))
+	seen := make(map[*pgxpool.Pool]bool, len(names))
 	for _, name := range names {
-		pools = append(pools, instances[name].Pool)
+		pool := instances[name].Pool
+		if !seen[pool] {
+			pools = append(pools, pool)
+			seen[pool] = true
+		}
 	}
 	return pools
 }

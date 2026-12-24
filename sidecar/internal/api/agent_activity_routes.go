@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"time"
@@ -18,7 +19,7 @@ import (
 // audit rows, and whether attribution is complete; when it may have been
 // dropped the audit rows are the record. ?database narrows to one
 // database (and pages its audit rows with cursor); from and to default to
-// the last 24 hours. No reader answers 503.
+// the last 24 hours. ?partial=1 asks for fleet gaps. No reader answers 503.
 
 // AgentActivityReader reads a principal's activity.
 type AgentActivityReader interface {
@@ -38,37 +39,43 @@ func registerAgentActivityRoutes(mux *http.ServeMux, reader AgentActivityReader)
 type agentActivityHandler struct{ reader AgentActivityReader }
 
 func (h agentActivityHandler) get(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	if h.reader == nil {
-		sreErrorCode(w, "agent activity needs agent governance (mode: meta or "+
-			"agents.control_database)", "unavailable", http.StatusServiceUnavailable)
+		denyCode(w, "Agent activity is unavailable. "+agentControlHelp,
+			"unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	id := r.PathValue("id")
-	database, req, msg := parseActivityQuery(r, time.Now())
+	q, problem := activityParams(r.URL.RawQuery)
+	database, req, msg := parseActivityQuery(q, time.Now())
+	if problem != "" {
+		msg = problem
+	}
 	if !principalIDPattern.MatchString(id) {
 		msg = "invalid agent id"
 	}
 	if msg != "" {
-		sreErrorCode(w, msg, "invalid_arguments", http.StatusUnprocessableEntity)
+		denyCode(w, msg, "invalid_arguments", http.StatusUnprocessableEntity)
 		return
 	}
 	req.PrincipalID = id
-	items, err := h.reader.AgentActivity(r.Context(), id, database, req)
+	partial := q.Has("partial")
+	report, err := h.read(r.Context(), database, req, partial)
 	if err != nil {
 		writeAgentActivityError(w, err)
 		return
 	}
-	if items == nil {
-		items = []broker.Activity{}
+	if !report.valid(database) {
+		writeAgentActivityError(w, broker.ErrUnavailable)
+		return
 	}
-	jsonResponse(w, map[string]any{"principal_id": id, "items": items})
+	report.respond(w, req, partial)
 }
 
 // parseActivityQuery reads ?database&from&to&limit&cursor; msg is the
 // first problem, "" when valid.
-func parseActivityQuery(r *http.Request, now time.Time) (string, broker.ActivityRequest,
+func parseActivityQuery(q url.Values, now time.Time) (string, broker.ActivityRequest,
 	string) {
-	q := r.URL.Query()
 	req := broker.ActivityRequest{From: now.Add(-24 * time.Hour), To: now,
 		Limit: defaultActivityLimit, Cursor: q.Get("cursor")}
 	database := q.Get("database")
@@ -84,6 +91,9 @@ func parseActivityQuery(r *http.Request, now time.Time) (string, broker.Activity
 			*target = t
 		}
 	}
+	// Match the microsecond bounds pgx sends to PostgreSQL on every page.
+	req.From = req.From.Truncate(time.Microsecond)
+	req.To = req.To.Truncate(time.Microsecond)
 	if !req.From.Before(req.To) {
 		return "", req, "from must be before to"
 	}
@@ -100,15 +110,15 @@ func parseActivityQuery(r *http.Request, now time.Time) (string, broker.Activity
 func writeAgentActivityError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, agentguard.ErrNotFound):
-		sreErrorCode(w, "agent not found", "not_found", http.StatusNotFound)
+		denyCode(w, "agent not found", "not_found", http.StatusNotFound)
 	case errors.Is(err, broker.ErrUnknownDatabase):
-		sreErrorCode(w, "unknown database", "unknown_database", http.StatusNotFound)
+		denyCode(w, "unknown database", "unknown_database", http.StatusNotFound)
 	case errors.Is(err, broker.ErrInvalid):
-		sreErrorCode(w, err.Error(), "invalid_arguments", http.StatusUnprocessableEntity)
+		denyCode(w, err.Error(), "invalid_arguments", http.StatusUnprocessableEntity)
 	case errors.Is(err, broker.ErrUnavailable):
-		sreErrorCode(w, "agent governance is unavailable", "unavailable",
+		denyCode(w, "agent governance is unavailable", "unavailable",
 			http.StatusServiceUnavailable)
 	default:
-		sreErrorCode(w, "internal error", "internal_error", http.StatusInternalServerError)
+		denyCode(w, "internal error", "internal_error", http.StatusInternalServerError)
 	}
 }

@@ -38,7 +38,7 @@ func (h *approvalCardHandlers) remoteApprovalAllowed(w http.ResponseWriter, r *h
 	}
 	slog.Info("token approval above the remote approval cap refused", "queue_id", id,
 		"database", inst.Name, "reason", reason)
-	sreErrorCode(w, "approve this change in pg_sage: "+approvalcard.ApprovalLink(id)+
+	denyCode(w, "approve this change in pg_sage: "+approvalcard.ApprovalLink(id)+
 		" ("+reason+")", "remote_approval_capped", http.StatusForbidden)
 	return false
 }

@@ -139,8 +139,8 @@ func (s *Server) callGrantTool(ctx context.Context, _ string,
 	}
 	backend, ok := s.backend.(GrantToolBackend)
 	if !ok {
-		return nil, unconfigured("agent grants are unavailable: agent " +
-			"governance needs mode: meta or agents.control_database")
+		return nil, unconfigured("The agent grant service is unavailable. " +
+			"Ask an administrator to check agent governance on this server.")
 	}
 	res, err := backend.RequestCapability(ctx, p.PrincipalID, in)
 	if err != nil {

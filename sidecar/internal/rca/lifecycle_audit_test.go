@@ -185,9 +185,11 @@ func TestLifecycle_ExternallyDeletedIncidentIsDropped(t *testing.T) {
 
 type failingDispatcher struct{ calls int }
 
-func (f *failingDispatcher) Dispatch(context.Context, notify.Event) error {
+func (f *failingDispatcher) SubmitWithOutcomes(context.Context, notify.Event) (
+	notify.DispatchResult, []notify.ChannelOutcome, error,
+) {
 	f.calls++
-	return errors.New("smtp down")
+	return notify.DispatchResult{Failed: 1}, nil, errors.New("smtp down")
 }
 
 func TestLifecycle_DispatchFailureIsLoggedNotFatal(t *testing.T) {

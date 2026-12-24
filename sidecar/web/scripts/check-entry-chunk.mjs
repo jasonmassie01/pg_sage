@@ -28,7 +28,11 @@ export async function checkEntryChunk(distDir = DEFAULT_DIST) {
   const html = await readFile(join(distDir, 'index.html'), 'utf8')
   const entry = entryChunkFromIndex(html)
   const source = await readFile(join(distDir, entry), 'utf8')
-  return { entry, bytes: Buffer.byteLength(source), markers: rechartsMarkers(source) }
+  const bytes = Buffer.byteLength(source)
+  if (bytes > 500000) {
+    throw new Error(`${entry} uses ${bytes} bytes. Split secondary pages to stay within 500000.`)
+  }
+  return { entry, bytes, markers: rechartsMarkers(source) }
 }
 
 async function main() {

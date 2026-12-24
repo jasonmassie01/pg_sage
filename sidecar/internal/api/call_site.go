@@ -42,7 +42,7 @@ func callSiteHandler(mgr *fleet.DatabaseManager, src *CallSiteSource) http.Handl
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(r.PathValue("queryid"), 10, 64)
 		if err != nil {
-			jsonError(w, "queryid must be a 64-bit integer", http.StatusBadRequest)
+			deny(w, "queryid must be a 64-bit integer", http.StatusBadRequest)
 			return
 		}
 		database, ok := readDatabaseParam(w, r)
@@ -50,7 +50,7 @@ func callSiteHandler(mgr *fleet.DatabaseManager, src *CallSiteSource) http.Handl
 			return
 		}
 		if database == "" || database == "all" {
-			jsonError(w, "database is required: a queryid belongs to one database",
+			deny(w, "database is required: a queryid belongs to one database",
 				http.StatusBadRequest)
 			return
 		}
@@ -66,7 +66,7 @@ func callSiteHandler(mgr *fleet.DatabaseManager, src *CallSiteSource) http.Handl
 		}
 		sel, _ := resolveSingleDatabaseRequestPool(mgr, database)
 		if sel.pool == nil {
-			jsonError(w, "database "+database+" is not connected",
+			deny(w, "database "+database+" is not connected",
 				http.StatusServiceUnavailable)
 			return
 		}
@@ -92,15 +92,15 @@ func writeCallSiteError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.As(err, &rl):
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds(rl.RetryAfter)))
-		jsonError(w, err.Error(), http.StatusServiceUnavailable)
+		deny(w, err.Error(), http.StatusServiceUnavailable)
 	case errors.Is(err, agenttools.ErrNotFound):
-		jsonError(w, err.Error(), http.StatusNotFound)
+		deny(w, err.Error(), http.StatusNotFound)
 	case errors.Is(err, agenttools.ErrInvalid):
-		jsonError(w, err.Error(), http.StatusUnprocessableEntity)
+		deny(w, err.Error(), http.StatusUnprocessableEntity)
 	case errors.Is(err, agenttools.ErrUnavailable):
-		jsonError(w, err.Error(), http.StatusServiceUnavailable)
+		deny(w, err.Error(), http.StatusServiceUnavailable)
 	case codeHostError(err):
-		jsonError(w, err.Error(), http.StatusBadGateway)
+		deny(w, err.Error(), http.StatusBadGateway)
 	default:
 		internalError(w, r, "find the call site", err)
 	}

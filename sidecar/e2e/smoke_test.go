@@ -8,8 +8,7 @@
 // Run with: go test -tags=e2e -count=1 -timeout 180s ./e2e/
 //
 // Prerequisites:
-//   - PostgreSQL running on localhost:5432 (or SAGE_DATABASE_URL)
-//   - Role "postgres" with password "postgres" (or set SAGE_DATABASE_URL)
+//   - SAGE_TEST_DATABASE_URL targeting a disposable PostgreSQL server
 //   - Go toolchain available for building the binary
 package e2e
 
@@ -95,12 +94,6 @@ func freePort(t *testing.T) int {
 	return port
 }
 
-// databaseURL returns the PG connection string for the test.
-func databaseURL(t *testing.T) string {
-	t.Helper()
-	return testdb.SkipUnlessLive(t)
-}
-
 // pgAvailable checks whether PostgreSQL is reachable.
 func pgAvailable(t *testing.T, dsn string) bool {
 	t.Helper()
@@ -124,12 +117,23 @@ func pgAvailable(t *testing.T, dsn string) bool {
 // and returns its path. A build failure must fail the scenario.
 func buildBinary(t *testing.T) string {
 	t.Helper()
-	tmpDir := t.TempDir()
+	ordinaryBinary.Lock()
+	defer ordinaryBinary.Unlock()
+	if ordinaryBinary.path != "" {
+		return ordinaryBinary.path
+	}
+	if ordinaryBinary.dir == "" {
+		dir, err := os.MkdirTemp("", "pg-sage-e2e-build-*")
+		if err != nil {
+			t.Fatalf("create temporary build directory: %v", err)
+		}
+		ordinaryBinary.dir = dir
+	}
 	binName := "pg_sage_sidecar"
 	if runtime.GOOS == "windows" {
 		binName += ".exe"
 	}
-	binPath := filepath.Join(tmpDir, binName)
+	binPath := filepath.Join(ordinaryBinary.dir, binName)
 
 	// Build from the sidecar root so module resolution works.
 	sidecarDir := filepath.Join(
@@ -146,6 +150,7 @@ func buildBinary(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("cannot build binary: %v\n%s", err, out)
 	}
+	ordinaryBinary.path = binPath
 	return binPath
 }
 
@@ -203,7 +208,7 @@ api:
   listen_addr: "127.0.0.1:%d"
 `, dsn, promPort, apiPort)
 
-	if err := os.WriteFile(path, []byte(yamlContent), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(yamlContent), 0600); err != nil {
 		t.Fatalf("writeConfig: %v", err)
 	}
 	return path
@@ -221,7 +226,8 @@ func startBinary(
 		env.binaryPath,
 		"--config", env.configPath,
 	)
-	cmd.Env = append(os.Environ(),
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(withoutSageVars(os.Environ()),
 		"SAGE_DATABASE_URL="+dsn,
 		// Ensure no stale env vars interfere.
 		"SAGE_MODE=standalone",
@@ -241,127 +247,6 @@ func startBinary(
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("startBinary: %v", err)
 	}
-}
-
-// waitReady polls stderr for the "[api] listening" message, then
-// authenticates by parsing the bootstrapped admin password from
-// the startup logs.
-func waitReady(t *testing.T, env *testEnv) {
-	t.Helper()
-	deadline := time.Now().Add(startupTimeout)
-
-	// Phase 1: wait for the API to start listening.
-	for time.Now().Before(deadline) {
-		if env.cmd.ProcessState != nil &&
-			env.cmd.ProcessState.Exited() {
-			t.Fatalf(
-				"binary exited during startup\n"+
-					"stdout:\n%s\nstderr:\n%s",
-				env.stdout.String(), env.stderr.String(),
-			)
-		}
-		if strings.Contains(
-			env.stderr.String(), "[api] listening") {
-			break
-		}
-		time.Sleep(pollInterval)
-	}
-	if !strings.Contains(
-		env.stderr.String(), "[api] listening") {
-		t.Fatalf(
-			"API never started\nstderr:\n%s",
-			env.stderr.String(),
-		)
-	}
-
-	// Give the startup log a moment to flush fully.
-	time.Sleep(1 * time.Second)
-
-	// Phase 2: authenticate. Parse the admin password from
-	// stderr ("first admin created — email: X  password: Y")
-	// or use SAGE_E2E_ADMIN_PASSWORD if the admin already
-	// existed.
-	login(t, env)
-}
-
-// login authenticates with the bootstrapped admin credentials.
-func login(t *testing.T, env *testEnv) {
-	t.Helper()
-
-	password := os.Getenv("SAGE_E2E_ADMIN_PASSWORD")
-	if password == "" {
-		// Parse from stderr.
-		password = parseAdminPassword(env.stderr.String())
-	}
-	if password == "" {
-		t.Fatal(
-			"cannot login: no admin password found in " +
-				"stderr and SAGE_E2E_ADMIN_PASSWORD not set",
-		)
-	}
-
-	payload := fmt.Sprintf(
-		`{"email":"admin@pg-sage.local","password":"%s"}`,
-		password,
-	)
-	client := &http.Client{
-		Timeout: requestTimeout,
-		// Don't follow redirects — we need the Set-Cookie.
-		CheckRedirect: func(
-			_ *http.Request, _ []*http.Request,
-		) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	resp, err := client.Post(
-		env.apiBase+"/api/v1/auth/login",
-		"application/json",
-		strings.NewReader(payload),
-	)
-	if err != nil {
-		t.Fatalf("login POST: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf(
-			"login failed: status %d body: %s",
-			resp.StatusCode, body,
-		)
-	}
-
-	for _, c := range resp.Cookies() {
-		if c.Name == "sage_session" {
-			env.sessionCookie = c
-			clearForcedPasswordChange(t, env, password, resp.Body)
-			t.Log("authenticated as admin@pg-sage.local")
-			return
-		}
-	}
-	t.Fatal("login succeeded but no sage_session cookie set")
-}
-
-// parseAdminPassword extracts the generated password from stderr.
-// The binary prints:
-//
-//	*** INITIAL ADMIN PASSWORD: XXXX ***
-func parseAdminPassword(stderr string) string {
-	const marker = "INITIAL ADMIN PASSWORD: "
-	for _, line := range strings.Split(stderr, "\n") {
-		idx := strings.Index(line, marker)
-		if idx < 0 {
-			continue
-		}
-		rest := line[idx+len(marker):]
-		// Strip trailing " ***" and whitespace.
-		rest = strings.TrimSuffix(rest, " ***")
-		rest = strings.TrimSpace(rest)
-		if rest != "" {
-			return rest
-		}
-	}
-	return ""
 }
 
 // stopBinary sends SIGINT (or kills on Windows) and waits for
@@ -448,7 +333,7 @@ func doRequest(
 	if env.sessionCookie != nil {
 		req.AddCookie(env.sessionCookie)
 	}
-	client := &http.Client{Timeout: requestTimeout}
+	client := bootstrapClient()
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("%s %s: %v", req.Method, req.URL, err)
@@ -497,14 +382,7 @@ func assertStatusOK(t *testing.T, label string, code int) {
 // TestSmoke is the main E2E test. It builds the binary, starts
 // it, exercises endpoints, and verifies clean shutdown.
 func TestSmoke(t *testing.T) {
-	dsn := databaseURL(t)
-	if !pgAvailable(t, dsn) {
-		t.Skip("PostgreSQL not reachable, skipping E2E tests")
-	}
-
-	// Clear existing users so the binary bootstraps a fresh
-	// admin with a known password in its startup log.
-	clearUsers(t, dsn)
+	name, dsn := smokeDatabase(t)
 
 	binary := buildBinary(t)
 	apiPort := freePort(t)
@@ -536,10 +414,15 @@ func TestSmoke(t *testing.T) {
 		assertStatusOK(t, "databases", code)
 		assertJSON(t, "databases", body)
 
-		// The response may be an object with a "databases"
-		// array or a direct array. Verify it contains our
-		// database name somewhere.
-		assertContains(t, "databases", body, "postgres")
+		var overview struct {
+			Databases []struct {
+				Name string `json:"name"`
+			} `json:"databases"`
+		}
+		if err := json.Unmarshal([]byte(body), &overview); err != nil ||
+			len(overview.Databases) != 1 || overview.Databases[0].Name != name {
+			t.Fatalf("standalone must register only its fixture, rows=%d", len(overview.Databases))
+		}
 	})
 
 	t.Run("GET /api/v1/findings", func(t *testing.T) {
@@ -570,17 +453,8 @@ func TestSmoke(t *testing.T) {
 			}
 			time.Sleep(2 * time.Second)
 		}
-		// It's acceptable if the snapshot isn't ready yet
-		// (collector might not have completed), but the endpoint
-		// should at least return valid JSON.
-		if code == http.StatusOK {
-			assertJSON(t, "snapshots/latest", body)
-		} else {
-			t.Logf(
-				"snapshots/latest: status %d (collector may "+
-					"not have run yet)", code,
-			)
-		}
+		assertStatusOK(t, "snapshots/latest", code)
+		assertJSON(t, "snapshots/latest", body)
 	})
 
 	t.Run("GET /api/v1/config", func(t *testing.T) {
@@ -882,58 +756,38 @@ func TestSmoke(t *testing.T) {
 	t.Run("no panics in stderr", func(t *testing.T) {
 		stderr := env.stderr.String()
 		if strings.Contains(stderr, "panic:") {
-			t.Errorf("binary produced panic output:\n%s", stderr)
+			t.Error("binary produced panic output")
 		}
 		if strings.Contains(stderr, "fatal error:") {
-			t.Errorf(
-				"binary produced fatal error:\n%s", stderr,
-			)
+			t.Error("binary produced fatal error")
 		}
 	})
 
-	// Log combined output for debugging.
-	t.Logf("stdout (truncated):\n%.2000s", env.stdout.String())
-	t.Logf("stderr (truncated):\n%.2000s", env.stderr.String())
 }
 
-// clearUsers removes all sage users and dependent rows so the
-// binary bootstraps a fresh admin on startup.
-func clearUsers(t *testing.T, dsn string) {
+// An independent database avoids inheriting the previous pipeline's
+// users and policy, or deleting records to force a new bootstrap.
+func smokeDatabase(t *testing.T) (string, string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(
-		context.Background(), 10*time.Second,
-	)
-	defer cancel()
-
-	pool, err := pgxpool.New(ctx, dsn)
+	dsn := testdb.SkipUnlessLive(t)
+	pool, err := pgxpool.New(t.Context(), dsn)
 	if err != nil {
-		t.Logf("clearUsers: connect: %v (continuing)", err)
-		return
+		t.Fatal("cannot configure the smoke fixture connection")
 	}
-	defer pool.Close()
-
-	// Clear all tables that reference sage.users via FK.
-	for _, tbl := range []string{
-		"sage.sessions",
-		"sage.config_audit",
-		"sage.config",
-	} {
-		_, err := pool.Exec(ctx,
-			"DELETE FROM "+tbl)
-		if err != nil {
-			t.Logf("clearUsers: DELETE FROM %s: %v", tbl, err)
-		}
-	}
-	if _, err := pool.Exec(ctx,
-		"DELETE FROM sage.users"); err != nil {
-		t.Logf("clearUsers: DELETE FROM sage.users: %v", err)
-	}
+	t.Cleanup(pool.Close)
+	name := "sage_smoke_" + randomHex(t)
+	createTestDB(t, pool, name)
+	t.Cleanup(func() { dropTestDB(t, pool, name) })
+	return name, dbDSN(t, name)
 }
 
 // TestBinaryBuilds is a fast sanity check that the binary compiles.
 // It doesn't need PostgreSQL.
 func TestBinaryBuilds(t *testing.T) {
 	binary := buildBinary(t)
+	if next := buildBinary(t); binary != next {
+		t.Error("ordinary scenarios should exercise the same compiled command")
+	}
 	// Verify --version works without any config.
 	cmd := exec.Command(binary, "--version")
 	out, err := cmd.CombinedOutput()

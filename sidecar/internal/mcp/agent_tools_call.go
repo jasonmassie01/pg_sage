@@ -16,6 +16,13 @@ func (s *Server) callAgentTool(ctx context.Context, name string,
 	if !ok {
 		return nil, failure(codeInternal, "coding-agent tools unavailable")
 	}
+	if name == "report_source_fix" {
+		var failed *rpcError
+		arguments, failed = s.resolveReport(ctx, arguments)
+		if failed != nil {
+			return nil, failed
+		}
+	}
 	call, failed := agentCalls[name](arguments)
 	if failed != nil {
 		return nil, failed
@@ -23,9 +30,6 @@ func (s *Server) callAgentTool(ctx context.Context, name string,
 	result, err := call(ctx, backend)
 	if err != nil {
 		return nil, agentFailure(err)
-	}
-	if packet, ok := result.(agenttools.Packet); ok {
-		return packetResult(packet), nil
 	}
 	return toolSuccess(result), nil
 }
@@ -77,14 +81,16 @@ func topQueriesCall(raw json.RawMessage) (agentInvocation, *rpcError) {
 	}, nil
 }
 
+type explainArguments struct {
+	Database string              `json:"database"`
+	Query    *string             `json:"query"`
+	QueryID  *agenttools.QueryID `json:"query_id"`
+	Analyze  bool                `json:"analyze"`
+	Params   []string            `json:"params"`
+}
+
 func explainCall(raw json.RawMessage) (agentInvocation, *rpcError) {
-	var args struct {
-		Database string              `json:"database"`
-		Query    *string             `json:"query"`
-		QueryID  *agenttools.QueryID `json:"query_id"`
-		Analyze  bool                `json:"analyze"`
-		Params   []string            `json:"params"`
-	}
+	var args explainArguments
 	if !decodeStrict(raw, &args) {
 		return nil, invalid("explain_query takes query or query_id, analyze and params")
 	}

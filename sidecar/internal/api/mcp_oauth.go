@@ -96,7 +96,7 @@ func serveMCPOAuth(w http.ResponseWriter, r *http.Request, next http.Handler,
 	d oauthDeps, raw string) {
 	resource, _, ok := d.validator.ResourceForPath(r.URL.EscapedPath())
 	if !ok {
-		jsonError(w, "unknown MCP resource", http.StatusNotFound)
+		deny(w, "unknown MCP resource", http.StatusNotFound)
 		return
 	}
 	tok, err := d.validator.Validate(r.Context(), raw, resource)
@@ -157,7 +157,7 @@ func refuseOAuth(w http.ResponseWriter, oauth *mcpauth.Validator, resource strin
 	switch {
 	case errors.Is(err, mcpauth.ErrIssuerUnavailable), errors.Is(err, mcpauth.ErrResolver):
 		slog.Error("mcp oauth validation unavailable", "resource", resource, "err", err)
-		jsonError(w, "token validation unavailable", http.StatusServiceUnavailable)
+		deny(w, "token validation unavailable", http.StatusServiceUnavailable)
 	case errors.Is(err, errPrincipalRetired):
 		writeJSONCode(w, http.StatusForbidden, "agent_retired", err.Error())
 	case errors.Is(err, mcpauth.ErrNoBinding):

@@ -49,7 +49,8 @@ func TestMissingFKIndex_PartitionedKeyCheckedOnLeaves(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("findings = %+v, want one, for the unindexed leaf events_p1a", got)
 	}
-	want := `CREATE INDEX CONCURRENTLY ON "app"."events_p1a" ("customer_id");`
+	want := `CREATE INDEX CONCURRENTLY "events_p1a_customer_id_fk_idx" ON ` +
+		`"app"."events_p1a" ("customer_id");`
 	if got[0].RecommendedSQL != want || got[0].Detail["partition_of"] != "app.events" {
 		t.Fatalf("finding = %s %v, want %s on a partition of app.events",
 			got[0].RecommendedSQL, got[0].Detail["partition_of"], want)

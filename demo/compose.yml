@@ -1,0 +1,53 @@
+name: pg-sage-shop
+services:
+  shop:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: shop
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 077
+        key() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
+        if [ ! -s /login/monitor ]; then
+          key > /login/monitor
+          chown 1000:1000 /login/monitor
+        fi
+        export SAGE_DEMO_LOGIN="$$(cat /login/monitor)"
+        export POSTGRES_PASSWORD="$$(key)"
+        exec docker-entrypoint.sh postgres -c shared_preload_libraries=pg_stat_statements
+    volumes:
+      - shop-data:/var/lib/postgresql/data
+      - ./shop.sql:/docker-entrypoint-initdb.d/01-shop.sql:ro
+      - demo-login:/login
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "shop"]
+      interval: 2s
+      timeout: 3s
+      retries: 40
+  pg_sage:
+    image: ${DEMO_IMAGE:-ghcr.io/jasonmassie01/pg_sage:2.7.0}
+    depends_on:
+      shop:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - demo-login:/login:ro
+      - sage-data:/var/lib/pg_sage
+    environment:
+      SAGE_API_ADDR: "0.0.0.0:8080"
+      SAGE_PG_HOST: shop
+      SAGE_PG_USER: sage_agent
+      SAGE_PG_PASSWORD_FILE: /login/monitor
+      SAGE_PG_DATABASE: shop
+      SAGE_PG_SSLMODE: disable
+      SAGE_LLM_ENABLED: "false"
+    healthcheck:
+      interval: 3s
+      timeout: 4s
+      retries: 25
+volumes:
+  shop-data:
+  sage-data:
+  demo-login:

@@ -22,13 +22,17 @@ const (
 	ReasonNoControl          = "no_control_database"   // governance runs posture-only
 	ReasonUnbound            = "unbound"               // no database_id yet
 	ReasonIdentityUnreadable = "identity_unreadable"   // the live tuple could not be read
+	ReasonSourceUnavailable  = "source_unavailable"    // no source wired at the decision point
+	ReasonInvalidEnvironment = "invalid_environment"   // an unrecognized environment value
+	ReasonApprovalPending    = "approval_pending"      // a label request is still open
+	ReasonApprovalExpired    = "approval_expired"      // a label request timed out
 )
 
 // Errors. Each is distinguishable with errors.Is.
 var (
 	ErrLabelRefused = errors.New("envbind: environment label refused")
 	ErrNoControl    = errors.New(
-		"envbind: agent governance needs mode: meta or agents.control_database")
+		"envbind: check the connection to the agent control database")
 	ErrUnbound         = errors.New("envbind: the database has no database_id yet")
 	ErrInvalidActor    = errors.New("envbind: a label change names who made it")
 	ErrUnknownDatabase = errors.New("envbind: unknown database")
@@ -63,6 +67,7 @@ type LabelRecord struct {
 	PendingLabel Env        `json:"pending_label,omitempty"`
 	PendingBy    string     `json:"pending_by,omitempty"`
 	PendingAt    *time.Time `json:"pending_at,omitempty"`
+	readAt       time.Time  // control database clock, for reporting only
 }
 
 // Peer is another database's label and last observed identity.
@@ -89,6 +94,8 @@ type Evidence struct {
 	Receipt    *clone.Receipt `json:"receipt,omitempty"`
 	SetBy      string         `json:"set_by,omitempty"`
 	SetAt      *time.Time     `json:"set_at,omitempty"`
+	requested  Env            // never an environment decision input
+	pending    *Pending       // active review for the restricted operator view
 }
 
 // Binding is a database's environment and the evidence behind it.
@@ -114,6 +121,9 @@ func evaluate(in evalInput) Evidence {
 		ev.Reasons = []string{ReasonDefaultProd}
 		ev.Conflicts = conflicts(EnvProd, in.Live, in.Peers)
 		ev.Critical = len(ev.Conflicts) > 0
+		if ev.Critical {
+			ev.Reasons = append(ev.Reasons, ReasonTwoLabels)
+		}
 		return ev
 	}
 	snap := in.Row.Identity
@@ -125,7 +135,11 @@ func evaluate(in evalInput) Evidence {
 		ev.Reasons, ev.Critical = append(ev.Reasons, ReasonTwoLabels), true
 	}
 	if in.Row.Label == EnvProd {
-		ev.Reasons = append([]string{ReasonLabelProd}, ev.Reasons...)
+		reason := ReasonLabelProd
+		if in.Row.SetBy == DefaultSetBy {
+			reason = ReasonDefaultProd
+		}
+		ev.Reasons = append([]string{reason}, ev.Reasons...)
 		return ev
 	}
 	checkNonProd(&ev, in)
@@ -188,24 +202,15 @@ func checkLabel(label Env, live Identity, peers []Peer, r *clone.Receipt) error 
 		return nil
 	}
 	if live.Strength() == StrengthConfigured {
-		return &RefusedError{Reason: ReasonUnverifiable,
-			Detail: "only the connection target is known; a non-prod label needs the " +
-				"system identifier or a provider resource id",
-			Fix: "GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO <pg_sage role>"}
+		return refusal(ReasonUnverifiable)
 	}
 	if label == EnvBranch {
 		if reason := receiptReason(live, r); reason != "" {
-			return &RefusedError{Reason: reason,
-				Detail: "a branch label needs an active clone receipt naming this database",
-				Fix:    "create the branch through pg_sage so it has a receipt, or label it dev"}
+			return refusal(reason)
 		}
 	}
 	if c := conflicts(label, live, peers); len(c) > 0 {
-		return &RefusedError{Reason: ReasonTwoLabels,
-			Detail: fmt.Sprintf("database %s has the same physical identity (%s) as %s, "+
-				"labelled %s", live.Target, live.PhysicalKey(), c[0].DatabaseID, c[0].Label),
-			Fix: "this is a copy, standby or re-pointed DSN of that database; give it its " +
-				"own provider resource id or keep it prod"}
+		return refusal(ReasonTwoLabels)
 	}
 	return nil
 }

@@ -92,15 +92,25 @@ func (e *Executor) queueDropRestore(
 		PolicyDecision: PolicyDecisionQueueApproval, VerificationStatus: "not_started",
 		ShadowToilMinutes: estimatedToilForActionType(ActionTypeRestoreDroppedIndex),
 	}
-	return proposer.ProposeWithMetadata(ctx, nil, int(findingID), restoreSQL, "", "safe",
+	return proposer.ProposeWithMetadata(ctx, e.databaseID, int(findingID), restoreSQL, "", "safe",
 		meta)
 }
 
-// restoreWithheld reports whether action actionID's restore is still
-// withheld (the card's evidence: the drop's finding is gone by design).
-func (e *Executor) restoreWithheld(ctx context.Context, actionID int64) bool {
-	rec, err := e.loadDropRecord(ctx, actionID)
-	return err == nil && rec.outcome == outcomeRollbackWithheld
+// A direct card lookup must reject a changed operation or target even
+// when the original source action is still withheld.
+func (e *Executor) recoveryReadiness(ctx context.Context, action store.QueuedAction,
+	now time.Time, id int64) ApprovalReadiness {
+	if e.pool == nil || action.ProposalRef().ID != id {
+		return ApprovalReadiness{LifecycleNow: now, DeferReason: "missing recovery evidence"}
+	}
+	current, err := store.NewActionStore(e.pool).RecoveryCurrent(ctx, action)
+	if err != nil {
+		return ApprovalReadiness{LifecycleNow: now, DeferReason: "recovery evidence unavailable"}
+	}
+	if !current {
+		return ApprovalReadiness{LifecycleNow: now, DeferReason: "recovery evidence changed"}
+	}
+	return lifecycleReadiness(action, now, true)
 }
 
 // dropRestoreReadiness is a restore card's readiness: approvable while the
@@ -109,7 +119,7 @@ func (e *Executor) dropRestoreReadiness(
 	action store.QueuedAction, now time.Time, actionID int64,
 ) ApprovalReadiness {
 	ctx := context.Background()
-	readiness := lifecycleReadiness(action, now, e.restoreWithheld(ctx, actionID))
+	readiness := e.recoveryReadiness(ctx, action, now, actionID)
 	if !readiness.Eligible {
 		return readiness
 	}

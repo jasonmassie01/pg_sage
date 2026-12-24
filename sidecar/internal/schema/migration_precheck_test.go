@@ -96,6 +96,9 @@ var classifyCases = []struct {
 		[]catalogCheck{{"relation", "sage.s", ""}}},
 	{"table without if not exists", "CREATE TABLE sage.t (id int)", shapeUnknown, nil},
 	{"set local", "SET LOCAL lock_timeout = '5s'", shapeSetting, nil},
+	{"compact", "SET LOCAL lock_timeout='5s'", shapeSetting, nil},
+	{"incomplete", "SET LOCAL lock_timeout=", shapeUnknown, nil},
+	{"other", "SET LOCAL lock_timeoutTO 0", shapeUnknown, nil},
 	{"set to", "SET statement_timeout TO 0", shapeSetting, nil},
 	{"do block", "DO $$ BEGIN NULL; END $$", shapeEveryBoot, nil},
 	{"function", "CREATE OR REPLACE FUNCTION sage.f() RETURNS int", shapeEveryBoot, nil},
@@ -250,10 +253,9 @@ func TestMigrationStatements_AreTheStepsInOrder(t *testing.T) {
 			t.Fatalf("statement %d is not step %s", i, steps[i].name)
 		}
 	}
-	if steps[0].name != "ddlActionLogApprovalCols" ||
-		steps[len(steps)-1].name != "ddlBudgetReservationIndexes" {
-		t.Fatalf("order changed: first %s, last %s", steps[0].name, steps[len(steps)-1].name)
-	}
+	requireMigrationOrder(t, steps, 0, "ddlActionLogApprovalCols")
+	requireMigrationOrder(t, steps, 207, "ddlReviewPackHold", "ddlInboxDatabaseSeen",
+		"ddlQueueFindingID", "ddlPlanActionOrdinals", "ddlGuardReleaseScope")
 }
 
 // indexOfStep is the position of the step named name in steps, or -1.
@@ -264,4 +266,12 @@ func indexOfStep(steps []namedStep, name string) int {
 		}
 	}
 	return -1
+}
+
+func TestDeepReviewProposalOrder(t *testing.T) {
+	steps := migrationSteps()
+	want := []string{"ddlDeepReview", "ddlEffectAttempts", "ddlReviewProposal",
+		"ddlReviewObservationLease", "ddlReviewPackHold", "ddlInboxDatabaseSeen",
+		"ddlQueueFindingID", "ddlPlanActionOrdinals", "ddlGuardReleaseScope"}
+	requireMigrationOrder(t, steps, 203, want...)
 }

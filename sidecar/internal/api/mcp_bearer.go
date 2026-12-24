@@ -59,17 +59,12 @@ func tokenPrincipal(
 	if tokens == nil {
 		return mcp.Principal{}, nil, errTokenAuthUnavailable
 	}
-	grant, err := tokens.Validate(ctx, secret)
-	if err != nil {
-		return mcp.Principal{}, nil, err
-	}
-	id, isAgent, err := agentguard.IdentityForGrant(ctx,
-		agentguard.NewStore(tokens.Pool()), grant)
+	id, grant, err := agentguard.Authenticate(ctx, agentguard.NewStore(tokens.Pool()), tokens, secret)
 	if err != nil {
 		return mcp.Principal{}, nil, err
 	}
 	p := grantPrincipal(grant)
-	if !isAgent {
+	if grant.Kind != mcptoken.KindAgent {
 		return p, nil, nil
 	}
 	return p, &id, nil
@@ -88,7 +83,7 @@ func grantPrincipal(grant mcptoken.Grant) mcp.Principal {
 	}
 	return mcp.Principal{
 		Actor: "token:" + grant.TokenID, Role: grant.OwnerRole, Kind: kind, Name: grant.Name,
-		Scopes: scopes, Databases: grant.Databases, TokenID: grant.TokenID,
+		Toolsets: grant.Toolsets, Scopes: scopes, Databases: grant.Databases, TokenID: grant.TokenID,
 		PrincipalID: grant.PrincipalID, OwnerUserID: grant.OwnerUserID,
 	}
 }
@@ -101,13 +96,13 @@ func serveMCPToken(
 	p, identity, err := tokenPrincipal(r.Context(), tokens, secret)
 	switch {
 	case errors.Is(err, mcptoken.ErrUnauthorized), errors.Is(err, errTokenAuthUnavailable):
-		jsonError(w, "invalid, expired or revoked MCP token", http.StatusUnauthorized)
+		deny(w, "invalid, expired or revoked MCP token", http.StatusUnauthorized)
 		return
 	case err != nil:
 		// A storage failure is not the client's fault: 503, so a client
 		// does not discard a valid token. The secret is never logged.
 		slog.Error("mcp token validation failed", "path", r.URL.Path, "err", err)
-		jsonError(w, "token validation unavailable", http.StatusServiceUnavailable)
+		deny(w, "token validation unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	// A person's token reads only what its owner may read now
@@ -129,10 +124,5 @@ func serveMCPToken(
 // principalRef is the policy gate's view of an agent identity (spec
 // §6.2.1): the MCP server adds the tool to it on every call.
 func principalRef(id agentguard.Identity) policy.PrincipalRef {
-	ref := policy.PrincipalRef{ID: id.Principal.ID, TaskID: id.TaskID,
-		OnBehalfOf: id.OnBehalfOf}
-	if id.Principal.SponsorUserID != nil {
-		ref.SponsorID = *id.Principal.SponsorUserID
-	}
-	return ref
+	return id.PrincipalRef("")
 }

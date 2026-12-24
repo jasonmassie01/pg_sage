@@ -53,7 +53,7 @@ func findTop(qs []TopQuery, fragments ...string) *TopQuery {
 	for i := range qs {
 		ok := true
 		for _, frag := range fragments {
-			ok = ok && strings.Contains(qs[i].Query, frag)
+			ok = ok && strings.Contains(string(qs[i].Query), frag)
 		}
 		if ok {
 			return &qs[i]
@@ -93,7 +93,7 @@ func TestTopQueriesWorkloadTagsAndCustomExclusion(t *testing.T) {
 		require.Nil(t, findTop(res.Queries, "max(amount)"), "pg_sage statement listed")
 		require.Nil(t, findTop(res.Queries, "min(amount)"), "EXPLAIN statement listed")
 		for _, q := range res.Queries {
-			require.False(t, testExcluded(q.Query), "excluded statement listed: %s", q.Query)
+			require.False(t, testExcluded(string(q.Query)), "excluded statement listed: %s", q.Query)
 		}
 		require.GreaterOrEqual(t, res.ExcludedCount, 1, "excluded statements are counted")
 		require.NotEmpty(t, res.Source)

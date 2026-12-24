@@ -63,9 +63,9 @@ func TestReviewFleet_Boundaries(t *testing.T) {
 
 func TestReviewFleet_DocTagsLifecycleAndClass(t *testing.T) {
 	tags := collectDocTags(t, DefaultConfig())
-	for key, frag := range map[string]string{"review.fleet_deep_max": "Default: 30",
-		"review.triage_model": "general"} {
-		if !strings.Contains(tags[key], frag) {
+	for key, frag := range map[string]string{"review.fleet_deep_max": "Retired.",
+		"review.triage_model": "Retired."} {
+		if !strings.Contains(tags[key], frag) || !strings.Contains(tags[key], "No scheduled model calls.") {
 			t.Errorf("doc of %s = %q, lacks %q", key, tags[key], frag)
 		}
 		lc, ok := LookupFieldLifecycle(key)

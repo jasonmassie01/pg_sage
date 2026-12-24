@@ -75,7 +75,6 @@ func TestMetaRuntimeWiresRCANotifications(t *testing.T) {
 // Standalone used a private dispatcher without the channel key or target
 // policy; every mode must share the configured one.
 func TestStandaloneUsesSharedNotifyDispatcher(t *testing.T) {
-	fn := productionFunction(t, "initStandalone")
 	reached := loadPackageCallGraph(t).reachableCalls("initStandalone")
 	if reached["notify.NewDispatcher"] {
 		t.Fatal("standalone builds an unkeyed notify dispatcher")
@@ -83,14 +82,38 @@ func TestStandaloneUsesSharedNotifyDispatcher(t *testing.T) {
 	if !reached["sharedNotifyDispatcher"] {
 		t.Fatal("standalone does not use the shared keyed dispatcher")
 	}
-	if !callsIdentifier(fn, "newStandaloneLLMManager") {
+	if !reached["newStandaloneLLMManager"] {
 		t.Fatal("standalone does not build its manager with the optimizer client")
 	}
 }
 
+// Follow the runtime constructor passed to the real router. An unused builder
+// containing all the right fields must not satisfy these wiring checks.
+func wiredRouterRuntime(t *testing.T) *ast.FuncDecl {
+	t.Helper()
+	wire := productionFunction(t, "wireRouter")
+	found := false
+	ast.Inspect(wire.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || packageSelector(call.Fun) != "api.NewRouterFullRuntime" {
+			return true
+		}
+		for _, arg := range call.Args {
+			if build, ok := arg.(*ast.CallExpr); ok && selectorName(build.Fun) == "routerRuntime" {
+				found = true
+			}
+		}
+		return false
+	})
+	if !found {
+		t.Fatal("wireRouter does not pass its runtime dependencies to api.NewRouterFullRuntime")
+	}
+	return productionFunction(t, "WireParams.routerRuntime")
+}
+
 // The API process must receive every runtime registry the fixes rely on.
 func TestAPIServerWiresRuntimeRegistries(t *testing.T) {
-	wire := productionFunction(t, "wireRouter")
+	wire := wiredRouterRuntime(t)
 	fields := compositeFields(wire, "RuntimeDeps")
 	for _, field := range []string{
 		"ConfigBaseLoader", "LLMBudgets",
@@ -109,7 +132,7 @@ func TestAPIServerWiresRuntimeRegistries(t *testing.T) {
 	}
 }
 
-// compositeFields returns the keyed fields of every composite literal whose
+// compositeFields returns non-nil keyed fields of composite literals whose
 // type name (possibly package-qualified) is typeName.
 func compositeFields(fn *ast.FuncDecl, typeName string) map[string]bool {
 	fields := map[string]bool{}
@@ -120,6 +143,9 @@ func compositeFields(fn *ast.FuncDecl, typeName string) map[string]bool {
 		}
 		for _, elt := range lit.Elts {
 			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				if ident, ok := kv.Value.(*ast.Ident); ok && ident.Name == "nil" {
+					continue
+				}
 				if key, ok := kv.Key.(*ast.Ident); ok {
 					fields[key.Name] = true
 				}

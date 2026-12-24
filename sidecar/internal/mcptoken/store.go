@@ -29,7 +29,7 @@ func NewStore(pool *pgxpool.Pool) *Store {
 
 const tokenColumns = `id::text, name, kind, scopes, databases, owner_user_id, created_by,
 	created_at, expires_at, revoked_at, revoked_by, last_used_at, prefix,
-	COALESCE(principal_id, '')`
+	COALESCE(principal_id, ''), toolsets`
 
 // scanToken reads tokenColumns, then any extra columns into extra.
 func scanToken(row pgx.Row, extra ...any) (Token, error) {
@@ -38,7 +38,7 @@ func scanToken(row pgx.Row, extra ...any) (Token, error) {
 	var revokedBy *string
 	dest := append([]any{&tok.ID, &tok.Name, &kind, &tok.Scopes, &tok.Databases,
 		&tok.OwnerUserID, &tok.CreatedBy, &tok.CreatedAt, &tok.ExpiresAt,
-		&tok.RevokedAt, &revokedBy, &tok.LastUsedAt, &tok.Prefix, &tok.PrincipalID},
+		&tok.RevokedAt, &revokedBy, &tok.LastUsedAt, &tok.Prefix, &tok.PrincipalID, &tok.Toolsets},
 		extra...)
 	if err := row.Scan(dest...); err != nil {
 		return Token{}, err
@@ -75,6 +75,32 @@ func (s *Store) Create(ctx context.Context, req CreateRequest) (Token, error) {
 	if err := s.ready(); err != nil {
 		return Token{}, err
 	}
+	var tok Token
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var e error
+		tok, e = createValidated(ctx, tx, req)
+		return e
+	})
+	if err != nil {
+		return Token{}, err
+	}
+	return tok, nil
+}
+
+// CreateInTx issues and audits a key within the caller's transaction.
+// Do not release the returned secret until the enclosing commit succeeds.
+func CreateInTx(ctx context.Context, tx pgx.Tx, req CreateRequest) (Token, error) {
+	r, err := normalize(req)
+	if err != nil {
+		return Token{}, err
+	}
+	if tx == nil {
+		return Token{}, errNoPool
+	}
+	return createValidated(ctx, tx, r)
+}
+
+func createValidated(ctx context.Context, tx pgx.Tx, req CreateRequest) (Token, error) {
 	secret, err := newSecret()
 	if err != nil {
 		return Token{}, err
@@ -86,15 +112,11 @@ func (s *Store) Create(ctx context.Context, req CreateRequest) (Token, error) {
 	} else {
 		principal = &req.PrincipalID
 	}
-	var tok Token
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var txErr error
-		if tok, txErr = insertToken(ctx, tx, req, secret, owner, principal); txErr != nil {
-			return txErr
-		}
-		return recordCreated(ctx, tx, req.Audit, tok)
-	})
+	tok, err := insertToken(ctx, tx, req, secret, owner, principal)
 	if err != nil {
+		return Token{}, err
+	}
+	if err = recordCreated(ctx, tx, req.Audit, tok); err != nil {
 		return Token{}, err
 	}
 	tok.Secret = secret
@@ -110,9 +132,9 @@ func insertToken(ctx context.Context, tx pgx.Tx, req CreateRequest, secret strin
 	owner *int, principal *string) (Token, error) {
 	row := tx.QueryRow(ctx, `/* pg_sage mcp_token_create v1 */
 		INSERT INTO sage.mcp_tokens (name, kind, scopes, databases, token_hash, prefix,
-			owner_user_id, created_by, expires_at, principal_id)
+			owner_user_id, created_by, expires_at, principal_id, toolsets)
 		SELECT $1::text, $2::text, $3::text[], $4::text[], $5::text, $6::text, $7::integer,
-			$8::text, now() + make_interval(secs => $9::float8), $10::text
+			$8::text, now() + make_interval(secs => $9::float8), $10::text, $11::text[]
 		WHERE ($7::integer IS NULL OR EXISTS (SELECT 1 FROM sage.users u
 			WHERE u.id = $7::integer AND u.role IN ('operator', 'admin')
 			  AND u.disabled_at IS NULL))
@@ -120,7 +142,7 @@ func insertToken(ctx context.Context, tx pgx.Tx, req CreateRequest, secret strin
 			WHERE p.id = $10::text AND p.status <> 'retired'))
 		RETURNING `+tokenColumns,
 		req.Name, string(req.Kind), req.Scopes, req.Databases, HashSecret(secret),
-		secret[:prefixLen], owner, req.CreatedBy, req.ExpiresIn.Seconds(), principal)
+		secret[:prefixLen], owner, req.CreatedBy, req.ExpiresIn.Seconds(), principal, req.Toolsets)
 	tok, err := scanToken(row)
 	if errors.Is(err, pgx.ErrNoRows) && req.Kind == KindAgent {
 		return Token{}, ErrPrincipalRequired

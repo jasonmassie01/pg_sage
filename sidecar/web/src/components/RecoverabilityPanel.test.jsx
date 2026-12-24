@@ -107,6 +107,14 @@ describe('RecoverabilityPanel', () => {
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
   })
 
+  it('shows the newest failure even if an older server labels it passed', () => {
+    queries[historyURL] = ok(history({ latest: fail, last_pass: pass, drills: [fail, pass] }))
+    render(<RecoverabilityPanel database="orders" />)
+    expect(screen.getByTestId('recoverability-status')).toHaveTextContent('Failed')
+    expect(screen.getByTestId('recoverability-failure')).toHaveTextContent(fail.failure)
+    expect(screen.getByTestId('recoverability-last')).toHaveTextContent('Last pass')
+  })
+
   it('drops the failure banner when a failed database passes on rerender', () => {
     queries[historyURL] = ok(history({ status: 'failed', latest: fail, last_pass: undefined,
       drills: [fail], reason: fail.failure }))

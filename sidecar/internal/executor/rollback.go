@@ -3,13 +3,12 @@ package executor
 import (
 	"context"
 	"fmt"
-	"regexp"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pg-sage/sidecar/internal/extstats"
 	"github.com/pg-sage/sidecar/internal/pgconf"
+	"github.com/pg-sage/sidecar/internal/recommendation"
 	"github.com/pg-sage/sidecar/internal/value"
 	"github.com/pg-sage/sidecar/internal/verify"
 )
@@ -27,6 +26,7 @@ type RollbackMonitorConfig struct {
 	GainPct          float64
 	DropWindow       time.Duration // an index drop's business cycle
 	StatementTimeout time.Duration
+	timeoutFor       func(string) time.Duration
 	LockTimeoutMs    int
 	CloudEnvironment string
 	Authorize        func(context.Context, string) bool
@@ -45,16 +45,23 @@ type RollbackMonitorConfig struct {
 	// Track registers the rollback as in-flight work the emergency stop
 	// cancels; a latched stop refuses it.
 	Track func(ctx context.Context, label string) (context.Context, func(), error)
-	// ActionPool is the separate action identity the rollback statement
-	// runs as; nil runs it on the monitor's pool (security-09).
+	// ActionPool runs the rollback statement: the separate action identity
+	// (security-09) or the change pool; nil runs it on the monitor's pool.
 	ActionPool *pgxpool.Pool
+	// StopState reads the stop switch; nil reads the monitor's pool.
+	StopState func(context.Context) (StopRead, error)
 	// RoleLock, when set, takes the cluster-wide lock of a role a role
 	// budget rollback changes, as the forward change took it (market-08b).
 	RoleLock func(ctx context.Context, role string) (func(), error)
 
-	execRollback func(context.Context, string, time.Duration, ...DDLOption) error
-	applyConfig  func(context.Context, string) configApplyOutcome
-	observe      queryObserver
+	recoveryAction   int64
+	recoveryDecision int64
+	recoveryDatabase string
+	recoveryReason   string
+	ineffective      bool
+	execRollback     func(context.Context, string, time.Duration, ...DDLOption) error
+	applyConfig      func(context.Context, string) configApplyOutcome
+	observe          queryObserver
 	// clock reads the database clock the monitor judges by; nil reads the
 	// monitor's pool (executor-31).
 	clock dbClock
@@ -239,10 +246,23 @@ func waitRollbackWindow(
 	}
 }
 
+// rollbackCause is why the action is rolled back, as its row records it.
+func (c RollbackMonitorConfig) rollbackCause() string {
+	if c.recoveryReason != "" {
+		return c.recoveryReason
+	}
+	return "regression detected"
+}
+
 func rollbackRegressedAction(
 	ctx context.Context, pool *pgxpool.Pool, actionID int64, rollbackSQL string,
 	cfg RollbackMonitorConfig, logFn func(string, string, ...any),
 ) {
+	if err := RejectSignalRollback(rollbackSQL); err != nil {
+		logFn("rollback", "rollback refused for action %d: %v", actionID, err)
+		setMonitoredOutcome(ctx, pool, actionID, "rollback_skipped", err.Error())
+		return
+	}
 	// Scope a legacy hint DELETE first, so a rollback held for an
 	// emergency stop or checked by policy is the scoped one (tuning-02a).
 	rollbackSQL, err := scopeHintRollback(ctx, pool, actionID, rollbackSQL)
@@ -257,15 +277,21 @@ func rollbackRegressedAction(
 	}
 	cfg.LockTimeoutMs = rollbackLockTimeoutMS(rollbackSQL, cfg.LockTimeoutMs,
 		verdict.LockCeilingMS)
-	if !setMonitoredOutcome(ctx, pool, actionID, "rolling_back", "regression detected") {
+	cause := cfg.rollbackCause()
+	if !setMonitoredOutcome(ctx, pool, actionID, "rolling_back", cause) {
 		logFn("rollback", "action %d changed state; rollback not repeated", actionID)
 		return
 	}
-	logFn("rollback", "regression detected for action %d, executing rollback", actionID)
+	logFn("rollback", "%s for action %d, executing rollback", cause, actionID)
 	if restoredOutside(ctx, pool, actionID, rollbackSQL, logFn) {
 		return
 	}
+	cfg.recoveryAction, cfg.recoveryDecision = actionID, verdict.DecisionID
 	reason, err := executeRollbackSQL(ctx, pool, rollbackSQL, cfg)
+	if needsReconciliation(err) {
+		logFn("rollback", "inspect recovery of action %d before retry: %v", actionID, err)
+		return
+	}
 	if err != nil && restoredOutside(ctx, pool, actionID, rollbackSQL, logFn) {
 		return // recreated between the check and the DDL
 	}
@@ -275,7 +301,6 @@ func rollbackRegressedAction(
 			"rollback execution failed: "+err.Error())
 		return
 	}
-	_ = recordActionOutcome(ctx, pool, logFn, actionID, "rolled_back", reason)
 	_, _ = finalizeActionVerification(ctx, pool, actionID, "revert", reason)
 	_, _ = value.NewPostgresRepository(pool).ZeroCreditOnRevert(ctx, actionID, "rolled_back")
 }
@@ -288,15 +313,13 @@ func withheldRollback(
 	ctx context.Context, pool *pgxpool.Pool, actionID int64, rollbackSQL string,
 	cfg RollbackMonitorConfig, logFn func(string, string, ...any),
 ) (RollbackVerdict, bool) {
-	if CheckEmergencyStop(ctx, pool) {
+	if reason := cfg.stopWithholds(ctx, pool); reason != "" {
 		if cfg.HoldForStop != nil {
 			cfg.HoldForStop(ctx, actionID, rollbackSQL)
 			return RollbackVerdict{}, true
 		}
-		logFn("rollback", "emergency stop active — skipping auto-rollback for "+
-			"action %d (manual rollback required)", actionID)
-		skipRollback(ctx, pool, actionID, rollbackSQL,
-			RollbackVerdict{Reason: stopWithheldReason}, cfg)
+		logFn("rollback", "%s: action %d (manual rollback required)", reason, actionID)
+		skipRollback(ctx, pool, actionID, rollbackSQL, RollbackVerdict{Reason: reason}, cfg)
 		return RollbackVerdict{}, true
 	}
 	verdict := cfg.verdict(ctx, rollbackSQL)
@@ -311,6 +334,27 @@ func withheldRollback(
 // stopWithheldReason is the rollback_reason of a revert the emergency stop
 // withheld.
 const stopWithheldReason = "emergency stop active; automatic rollback withheld"
+
+// stopUnknownWithheldReason is the same for a switch that cannot be read:
+// a person decides, and nobody is said to have pressed stop.
+const stopUnknownWithheldReason = "the stop switch could not be read; " +
+	"automatic rollback withheld"
+
+// stopWithholds is why the stop switch withholds a rollback ("" when it
+// does not).
+func (c RollbackMonitorConfig) stopWithholds(ctx context.Context, pool *pgxpool.Pool) string {
+	read := c.StopState
+	if read == nil {
+		read = func(ctx context.Context) (StopRead, error) { return ReadStopState(ctx, pool) }
+	}
+	switch state, _ := read(ctx); state {
+	case StopClear:
+		return ""
+	case StopSet:
+		return stopWithheldReason
+	}
+	return stopUnknownWithheldReason
+}
 
 // skipRollback records the withheld rollback and, once it claimed the
 // action, queues its revert item.
@@ -330,25 +374,45 @@ func skipRollback(
 func executeRollbackSQL(
 	ctx context.Context, pool *pgxpool.Pool, rollbackSQL string, cfg RollbackMonitorConfig,
 ) (string, error) {
+	if err := RejectSignalRollback(rollbackSQL); err != nil {
+		return "", err
+	}
 	ctx, release, err := cfg.enterRollback(ctx, rollbackSQL)
 	if err != nil {
 		return "", err
 	}
 	defer release()
+	if cfg.recoveryAction > 0 {
+		return recoverWithAttempt(ctx, pool, rollbackSQL, cfg)
+	}
+	return runRollbackSQL(ctx, pool, rollbackSQL, cfg)
+}
+
+func runRollbackSQL(ctx context.Context, pool *pgxpool.Pool, rollbackSQL string,
+	cfg RollbackMonitorConfig) (string, error) {
+	if ActionTypeForSQL(rollbackSQL) == "apply_query_hint" {
+		r, err := scopedHintRestore(ctx, pool, cfg.recoveryAction, rollbackSQL)
+		if err != nil {
+			return "", err
+		}
+		if cfg.ActionPool != nil {
+			pool = cfg.ActionPool
+		}
+		err = ExecInTransaction(ctx, pool, rollbackSQL, cfg.rollbackTimeout(rollbackSQL),
+			WithLockTimeout(cfg.LockTimeoutMs), retirementGuard(r, true))
+		return "restored the reviewed query hint", err
+	}
 	if cfg.ActionPool != nil {
 		pool = cfg.ActionPool // the rollback is a change: the action identity runs it
 	}
 	sql := concurrentIndexRollbackSQL(rollbackSQL)
-	timeout := cfg.StatementTimeout
-	if timeout <= 0 {
-		timeout = time.Minute
-	}
+	timeout := cfg.rollbackTimeout(sql)
 	if r := statisticsRun(ctx); r != nil && r.Rollback {
 		c, err := extstats.ParseCreate(r.SQL)
 		if err != nil {
 			return "", err
 		}
-		if sql != c.Rollback() {
+		if !extstats.Undoes(c, sql) {
 			return "", fmt.Errorf("statistics rollback mismatch")
 		}
 		o := applyDDLOpts([]DDLOption{WithLockTimeout(cfg.LockTimeoutMs)})
@@ -426,16 +490,9 @@ func (c RollbackMonitorConfig) reload(
 	}
 }
 
-var indexDDLPrefix = regexp.MustCompile(
-	`(?is)^(\s*(?:CREATE\s+(?:UNIQUE\s+)?|DROP\s+)INDEX\s+)(.*)$`)
-
 // concurrentIndexRollbackSQL rewrites CREATE/DROP INDEX rollbacks (e.g. a
 // pg_get_indexdef() rebuild) to their CONCURRENTLY form so a rollback never
 // takes a write-blocking lock on the table.
 func concurrentIndexRollbackSQL(sql string) string {
-	match := indexDDLPrefix.FindStringSubmatch(sql)
-	if len(match) != 3 || strings.HasPrefix(strings.ToUpper(match[2]), "CONCURRENTLY") {
-		return sql
-	}
-	return match[1] + "CONCURRENTLY " + match[2]
+	return recommendation.ConcurrentIndexSQL(sql)
 }

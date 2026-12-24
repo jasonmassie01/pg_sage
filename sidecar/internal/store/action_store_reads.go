@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -146,7 +147,7 @@ const queuedActionColumns = `q.id, q.database_id, q.finding_id,
  q.recommendation_id, q.recommendation_revision, COALESCE(q.content_hash, ''),
  COALESCE(q.proposed_via, ''), COALESCE(q.proposed_by, ''),
  COALESCE(q.principal_id, ''), q.reverts_action_id,
- q.scheduled_by, q.scheduled_at, q.run_after, q.window_closes_at`
+ q.scheduled_by, q.scheduled_at, q.run_after, q.window_closes_at, q.precondition_hash`
 
 // listPendingBaseSQL lists pending items of open findings. A revert item
 // (reverts_action_id) is listed whatever its finding's state: the finding
@@ -157,8 +158,11 @@ const listPendingBaseSQL = `/* pg_sage */SELECT ` + queuedActionColumns + `
 WHERE q.status = 'pending'
    AND q.expires_at > now()
    AND (q.cooldown_until IS NULL OR q.cooldown_until <= now())
-   AND (q.reverts_action_id IS NOT NULL
-        OR (f.status = 'open' AND f.acted_on_at IS NULL AND f.resolved_at IS NULL))`
+   AND CASE WHEN q.action_type IN ('restore_dropped_index','revert_action') THEN
+       EXISTS(SELECT 1 FROM sage.action_log a WHERE ` + recoveryEvidenceSQL + `)
+       ELSE q.reverts_action_id IS NULL AND f.status='open'
+         AND f.acted_on_at IS NULL AND f.resolved_at IS NULL
+       END`
 
 const queuedActionSelectSQL = `/* pg_sage */SELECT ` + queuedActionColumns + `
  FROM sage.action_queue q`
@@ -189,6 +193,13 @@ func (s *ActionStore) FindingEvidencePresent(
 			"checking finding evidence %d: %w", findingID, err)
 	}
 	return true, nil
+}
+
+// LockQueuedActionTx reads the complete current proposal and decision, holding
+// the queue row until the caller commits or rolls back its transaction.
+func LockQueuedActionTx(ctx context.Context, tx pgx.Tx, id int) (QueuedAction, error) {
+	return scanQueuedAction(tx.QueryRow(ctx, queuedActionSelectSQL+
+		` WHERE q.id = $1 FOR UPDATE`, id))
 }
 
 // GetByID returns a single queued action.
@@ -352,4 +363,21 @@ func durationInterval(d time.Duration) string {
 		return "0 seconds"
 	}
 	return fmt.Sprintf("%f seconds", d.Seconds())
+}
+
+// RecommendationDecision looks up a durable operator decision when an HTTP
+// request ended after Approve. A direct operator approval has no queue row.
+func (s *ActionStore) RecommendationDecision(ctx context.Context, id int64, revision int) (
+	*QueuedAction, error) {
+	action, err := scanQueuedAction(s.pool.QueryRow(ctx, queuedActionSelectSQL+
+		` WHERE q.recommendation_id=$1 AND q.recommendation_revision=$2
+              AND q.decided_by IS NOT NULL
+          ORDER BY q.decided_at DESC, q.id DESC LIMIT 1`, id, revision))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load recommendation %d approval: %w", id, err)
+	}
+	return &action, nil
 }

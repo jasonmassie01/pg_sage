@@ -25,7 +25,7 @@ func (s *Service) Ask(ctx context.Context, c Caller, r Request) (Answer, error) 
 		return Answer{}, ErrDisabled
 	}
 	c = c.For(r)
-	question, err := checkRequest(c, r)
+	question, err := s.question(c, r)
 	if err != nil {
 		return Answer{}, err
 	}

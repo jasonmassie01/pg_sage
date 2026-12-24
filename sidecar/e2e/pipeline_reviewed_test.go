@@ -95,12 +95,10 @@ func pipelineFindingID(t *testing.T, pool *pgxpool.Pool, f analyzer.Finding) int
 	return id
 }
 
-func approvePipelineCancel(
-	t *testing.T, pool *pgxpool.Pool, ex *executor.Executor, f analyzer.Finding,
-) {
+func pipelineCancelOperator(t *testing.T, pool *pgxpool.Pool, findingID int) int {
 	t.Helper()
 	var operatorID int
-	email := fmt.Sprintf("pipeline-cancel-%d@pg-sage.test", pipelineFindingID(t, pool, f))
+	email := fmt.Sprintf("pipeline-cancel-%d@pg-sage.test", findingID)
 	err := pool.QueryRow(t.Context(), `INSERT INTO sage.users(email,password,role)
 		VALUES ($1,'test-only-unusable-hash','admin') RETURNING id`, email).Scan(&operatorID)
 	if err != nil {
@@ -112,9 +110,5 @@ func approvePipelineCancel(
 			t.Error(err)
 		}
 	})
-	id, err := ex.ExecuteManual(t.Context(), pipelineFindingID(t, pool, f),
-		f.RecommendedSQL, f.RollbackSQL, &operatorID)
-	if err != nil || id <= 0 {
-		t.Fatalf("approved action: action=%d err=%v", id, err)
-	}
+	return operatorID
 }

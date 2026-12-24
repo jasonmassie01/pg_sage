@@ -70,6 +70,7 @@ var (
 
 // CreateRequest describes a token to issue.
 type CreateRequest struct {
+	Toolsets    []string `json:"toolsets"`
 	Name        string
 	Kind        Kind
 	Scopes      []string
@@ -94,6 +95,7 @@ type Audit struct {
 
 // Token is a stored token. Secret is set only in Create's return value.
 type Token struct {
+	Toolsets    []string `json:"toolsets"`
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
 	Kind        Kind     `json:"kind"`
@@ -116,6 +118,7 @@ type Token struct {
 
 // Grant is what a validated token may do right now.
 type Grant struct {
+	Toolsets    []string `json:"toolsets"`
 	TokenID     string
 	Name        string
 	Kind        Kind

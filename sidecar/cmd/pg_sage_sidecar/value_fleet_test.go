@@ -29,6 +29,7 @@ func TestValueMetaModeReadsTargetLedger(t *testing.T) {
 	// runtime is drained before cfg, pool and fleetMgr are restored.
 	preserveValueGlobals(t)
 	prepareMetaGlobals(t)
+	pool = state.Pool
 	ctx := context.Background()
 	parsed, err := url.Parse(targetDSN)
 	if err != nil {
@@ -46,7 +47,6 @@ func TestValueMetaModeReadsTargetLedger(t *testing.T) {
 	metaID := int64(rec.ID)
 	seedFleetCredit(t, ctx, target.Pool, &metaID, "analyze_table", 15)
 	seedFleetCredit(t, ctx, state.Pool, nil, "meta_sentinel", 999)
-	pool = state.Pool
 
 	refreshRegisteredMetrics(t)
 	metrics := scrapeMetrics(t)

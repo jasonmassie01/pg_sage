@@ -7,7 +7,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "invalid JSON"
+      "code": "invalid_request",
+      "error": "invalid JSON",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -18,7 +21,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "expected_generation is required"
+      "code": "internal_error",
+      "error": "expected_generation is required",
+      "fix": "Try again. If it stays, send the code \u003cvolatile\u003e with your report.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -29,7 +35,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "no.such.key: validate: unknown config key \"no.such.key\""
+      "code": "invalid_request",
+      "error": "no.such.key: validate: unknown config key \"no.such.key\"",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -40,7 +49,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "per-database override \"collector.interval_seconds\" is not supported; only trust.level, analyzer.disabled_rules and execution_mode are active"
+      "code": "invalid_request",
+      "error": "per-database override \"collector.interval_seconds\" is not supported; only trust.level, analyzer.disabled_rules and execution_mode are active",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -51,7 +63,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "execution_mode must be auto, approval, or manual: got \"yolo\""
+      "code": "invalid_request",
+      "error": "execution_mode must be auto, approval, or manual: got \"yolo\"",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -62,7 +77,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "expected_generation is required"
+      "code": "internal_error",
+      "error": "expected_generation is required",
+      "fix": "Try again. If it stays, send the code \u003cvolatile\u003e with your report.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -73,7 +91,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "invalid database id"
+      "code": "invalid_request",
+      "error": "invalid database id",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -84,7 +105,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "invalid database id"
+      "code": "invalid_request",
+      "error": "invalid database id",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -95,7 +119,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "database 99 not found"
+      "code": "not_found",
+      "error": "database 99 not found",
+      "fix": "Go back to the list.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -119,7 +146,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "invalid config key"
+      "code": "invalid_request",
+      "error": "invalid config key",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -130,7 +160,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "database trust is a durable policy and cannot be reset to global inheritance"
+      "code": "invalid_request",
+      "error": "database trust is a durable policy and cannot be reset to global inheritance",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -141,7 +174,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "invalid config key"
+      "code": "invalid_request",
+      "error": "invalid config key",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -152,7 +188,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "expected_generation is required"
+      "code": "internal_error",
+      "error": "expected_generation is required",
+      "fix": "Try again. If it stays, send the code \u003cvolatile\u003e with your report.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -163,7 +202,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "invalid database id"
+      "code": "invalid_request",
+      "error": "invalid database id",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -174,7 +216,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "invalid JSON"
+      "code": "invalid_request",
+      "error": "invalid JSON",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -185,7 +230,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "expected_generation is required"
+      "code": "internal_error",
+      "error": "expected_generation is required",
+      "fix": "Try again. If it stays, send the code \u003cvolatile\u003e with your report.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -196,7 +244,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "invalid trust level"
+      "code": "invalid_request",
+      "error": "invalid trust level",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -207,7 +258,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "invalid finding id"
+      "code": "invalid_request",
+      "error": "invalid finding id",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -218,7 +272,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "invalid finding id"
+      "code": "invalid_request",
+      "error": "invalid finding id",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -229,7 +286,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "internal error"
+      "code": "internal_error",
+      "error": "internal error",
+      "fix": "Try again. If it stays, send the code \u003cvolatile\u003e with your report.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -240,7 +300,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "database not found"
+      "code": "unknown_database",
+      "error": "database not found",
+      "fix": "Choose one from the list.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -251,7 +314,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "invalid metric"
+      "code": "invalid_request",
+      "error": "invalid metric",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -262,7 +328,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "invalid JSON"
+      "code": "invalid_request",
+      "error": "invalid JSON",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -273,7 +342,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "finding_id and sql are required"
+      "code": "invalid_request",
+      "error": "finding_id and sql are required",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -284,7 +356,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "database is required"
+      "code": "invalid_request",
+      "error": "database is required",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -295,7 +370,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "database action executor not found"
+      "code": "not_found",
+      "error": "database action executor not found",
+      "fix": "Go back to the list.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -306,7 +384,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "invalid request body"
+      "code": "invalid_request",
+      "error": "invalid request body",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -317,7 +398,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "Content-Type must be application/json"
+      "code": "invalid_request",
+      "error": "Content-Type must be application/json",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -328,7 +412,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "invalid request body"
+      "code": "invalid_request",
+      "error": "invalid request body",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -339,7 +426,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "failed to resolve incident"
+      "code": "internal_error",
+      "error": "failed to resolve incident",
+      "fix": "Try again. If it stays, send the code \u003cvolatile\u003e with your report.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -350,7 +440,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "database not found"
+      "code": "unknown_database",
+      "error": "database not found",
+      "fix": "Choose one from the list.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -361,7 +454,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "database not found"
+      "code": "unknown_database",
+      "error": "database not found",
+      "fix": "Choose one from the list.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -372,7 +468,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "database not found"
+      "code": "unknown_database",
+      "error": "database not found",
+      "fix": "Choose one from the list.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -383,7 +482,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "database not found"
+      "code": "unknown_database",
+      "error": "database not found",
+      "fix": "Choose one from the list.",
+      "ref": "\u003cvolatile\u003e"
     }
   }
 ]

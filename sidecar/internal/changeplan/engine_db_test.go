@@ -63,7 +63,7 @@ func newRealPlanOn(t *testing.T, label string) *realPlan {
 		return now
 	}
 	engine, err := NewEngine(EngineConfig{Pool: pool, Executor: ex,
-		Waits: ex.VerificationWaits(), Verdicts: NewDBVerdicts(pool), Now: dbNow,
+		Waits: ex.VerificationWaits(), Verdicts: fixtureDBVerdicts(pool), Now: dbNow,
 		Owner: "sidecar-1", Database: "orders"})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)

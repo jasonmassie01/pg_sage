@@ -14,12 +14,17 @@ func databasesHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		if !isFleetListRequest(q) {
-			jsonResponse(w, mgr.FleetStatus())
+			status := mgr.FleetStatus()
+			w.Header().Set("Cache-Control", "private, no-store")
+			jsonResponse(w, struct {
+				fleet.FleetOverview
+				Home homeSnapshot `json:"home"`
+			}{status, homeForRequest(r, status.Databases, "all")})
 			return
 		}
 		lq, err := parseFleetListQuery(q)
 		if err != nil {
-			jsonError(w, "database list: "+err.Error(), http.StatusBadRequest)
+			deny(w, "database list: "+err.Error(), http.StatusBadRequest)
 			return
 		}
 		ov, facets := mgr.FleetListing()

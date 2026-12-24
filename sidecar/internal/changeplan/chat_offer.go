@@ -68,6 +68,7 @@ type ChatOffer struct {
 	UpTo      int
 	BlockedAt int
 	Blocked   string
+	Invalid   bool // even a prefix would fail the whole-plan admission check
 }
 
 // OfferForChat is the chat offer for plan detail d under the chat approval
@@ -77,6 +78,11 @@ func OfferForChat(d Detail, cap string) ChatOffer {
 	slices.SortFunc(steps, func(a, b Step) int { return a.Ordinal - b.Ordinal })
 	if len(steps) == 0 {
 		return ChatOffer{}
+	}
+	for _, s := range steps {
+		if issue := ActionIssue(s); issue != "" {
+			return ChatOffer{BlockedAt: s.Ordinal, Blocked: issue, Invalid: true}
+		}
 	}
 	needs := map[int64]StepCoverage{}
 	for _, c := range d.Coverage {

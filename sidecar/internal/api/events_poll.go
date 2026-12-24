@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -36,12 +37,28 @@ func maxIDSQL(table string) string {
 	return "COALESCE((SELECT id FROM sage." + table + " ORDER BY id DESC LIMIT 1), 0)"
 }
 
-// changeSignatureSQL reads the three resources' change marks in one round
+// Reviews change in place, including on older runs. Read only statistics,
+// treating absent modules as zero. Exclude per-user read receipts so one
+// person's visit never triggers a refresh in every open tab.
+func reviewWritesSQL() string {
+	var terms []string
+	for _, table := range []string{
+		"review_run", "review_trigger", "review_investigation", "review_stage_run",
+		"review_collection", "review_observation", "review_model_run", "review_proposal",
+		"review_plan", "plan", "plan_step", "plan_event",
+	} {
+		counter := tableWritesSQL("to_regclass('sage." + table + "')")
+		terms = append(terms, "COALESCE("+counter+", 0)")
+	}
+	return strings.Join(terms, " + ")
+}
+
+// changeSignatureSQL reads all resources' change marks in one round
 // trip. It replaced count(*)/max() aggregates over whole history tables
 // (perf gate: ~24M rows read per 90 s with a dashboard open). New rows
-// show at once through the primary keys; updates and deletes show when
+// with a maxID show at once. All other changes show when
 // the writer's backend flushes its statistics (about a second, at most
-// ~10 s on PostgreSQL 15+). The dashboard also refreshes every 30 s.
+// ~10 s on PostgreSQL 15+). Pages also poll independently.
 var changeSignatureSQL = `/* pg_sage */ WITH t AS (
   SELECT to_regclass('sage.findings') AS f, to_regclass('sage.action_log') AS l,
          to_regclass('sage.action_queue') AS q, to_regclass('sage.health_history') AS h)
@@ -49,21 +66,21 @@ SELECT COALESCE(` + tableWritesSQL("t.f") + `, -1)::int8, ` + maxIDSQL("findings
        COALESCE(` + tableWritesSQL("t.l") + ` + ` + tableWritesSQL("t.q") + `, -1)::int8,
        (` + maxIDSQL("action_log") + ` + ` + maxIDSQL("action_queue") + `)::int8,
        COALESCE(` + tableWritesSQL("t.h") + `, -1)::int8, ` + maxIDSQL("health_history") +
-	`::int8
+	`::int8, (` + reviewWritesSQL() + `)::int8
   FROM t`
 
 // eventResources is the publish order of the polled resources.
-var eventResources = []EventType{EventFindings, EventActions, EventHealth}
+var eventResources = []EventType{EventFindings, EventActions, EventHealth, EventReview}
 
 func readChangeSignature(ctx context.Context, pool *pgxpool.Pool) (changeSignature, error) {
 	qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	var f, a, h lastSeen
+	var f, a, h, r lastSeen
 	if err := pool.QueryRow(qctx, changeSignatureSQL).Scan(&f.writes, &f.maxID,
-		&a.writes, &a.maxID, &h.writes, &h.maxID); err != nil {
+		&a.writes, &a.maxID, &h.writes, &h.maxID, &r.writes); err != nil {
 		return nil, fmt.Errorf("read live-update change marks: %w", err)
 	}
-	return changeSignature{EventFindings: f, EventActions: a, EventHealth: h}, nil
+	return changeSignature{EventFindings: f, EventActions: a, EventHealth: h, EventReview: r}, nil
 }
 
 func (b *EventBroker) pollLoop(
@@ -151,10 +168,10 @@ func (b *EventBroker) applyChangeSignature(
 		if !seen || prev == mark {
 			continue
 		}
-		b.Publish(Event{
-			Type:     typ,
-			Database: database,
-			Payload:  map[string]any{"changes": mark.writes, "max_id": mark.maxID},
-		})
+		event := Event{Type: typ, Database: database}
+		if typ != EventReview {
+			event.Payload = map[string]any{"changes": mark.writes, "max_id": mark.maxID}
+		}
+		b.Publish(event)
 	}
 }

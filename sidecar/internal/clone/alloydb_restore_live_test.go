@@ -65,8 +65,29 @@ func TestAlloyDBLive_ContractOnARealCluster(t *testing.T) {
 		}
 		return contracttest.Subject{Adapter: clone.AlloyDBRestoreAdapter, Provider: p,
 			Production: identity, Exists: func(ctx context.Context, ref string) (bool, error) {
-				_, found, err := p.FindByName(ctx, ref)
-				return found, err
+				return restoreAfterDelete(ctx, ref, 10*time.Second, p.FindByName)
 			}}
 	}, contracttest.Options{Pool: pool, DeploymentID: adbDeployment})
+}
+
+// Azure and AlloyDB can accept deletion while the server or cluster is
+// still visible. Require confirmed absence through the ownership-aware lookup.
+func restoreAfterDelete(ctx context.Context, ref string, interval time.Duration,
+	find func(context.Context, string) (string, bool, error)) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
+	for {
+		if err := ctx.Err(); err != nil {
+			return true, err
+		}
+		_, found, err := find(ctx, ref)
+		if err != nil || !found {
+			return found, err
+		}
+		select {
+		case <-ctx.Done():
+			return true, ctx.Err()
+		case <-time.After(interval):
+		}
+	}
 }

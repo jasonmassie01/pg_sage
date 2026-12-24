@@ -31,7 +31,7 @@ func factPeakSuggestionHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("db")
 		if name == "" || name == "all" || validateDatabaseParam(name) != nil {
-			sreErrorCode(w, "invalid database name", "invalid_request", http.StatusBadRequest)
+			denyCode(w, "invalid database name", "invalid_request", http.StatusBadRequest)
 			return
 		}
 		var inst *fleet.DatabaseInstance
@@ -39,7 +39,7 @@ func factPeakSuggestionHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 			inst = mgr.GetInstance(name)
 		}
 		if inst == nil || inst.Pool == nil {
-			sreErrorCode(w, "database not found", "not_found", http.StatusNotFound)
+			denyCode(w, "database not found", "not_found", http.StatusNotFound)
 			return
 		}
 		got, err := facts.SuggestPeakWindows(r.Context(), inst.Pool, time.Now())

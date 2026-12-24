@@ -40,6 +40,7 @@ func registerAskRoutes(mux *http.ServeMux, reg *ask.Registry) {
 	route(mux, "GET "+askBasePath+"/conversations", gateViewer, http.HandlerFunc(h.list))
 	route(mux, "GET "+askBasePath+"/conversations/{id}", gateViewer, http.HandlerFunc(h.thread))
 	route(mux, "GET "+askBasePath+"/budget", gateViewer, http.HandlerFunc(h.budget))
+	route(mux, "GET "+askBasePath+"/questions", gateViewer, http.HandlerFunc(h.questions))
 	registerAskRunRoutes(mux, h)
 }
 
@@ -54,12 +55,12 @@ func askCaller(r *http.Request) ask.Caller {
 func (h askHandlers) service(w http.ResponseWriter, r *http.Request) (*ask.Service, bool) {
 	name := r.PathValue("db")
 	if name == "" || name == "all" || validateDatabaseParam(name) != nil {
-		sreErrorCode(w, "invalid database name", "invalid_request", http.StatusBadRequest)
+		denyCode(w, "invalid database name", "invalid_request", http.StatusBadRequest)
 		return nil, false
 	}
 	svc, ok := h.reg.Get(name)
 	if !ok {
-		sreErrorCode(w, "database not found or Ask Sage is not running for it", "not_found",
+		denyCode(w, "database not found or Ask Sage is not running for it", "not_found",
 			http.StatusNotFound)
 		return nil, false
 	}
@@ -75,7 +76,7 @@ func (h askHandlers) ask(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAskBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		sreErrorCode(w, "body must be {\"question\": string, \"conversation_id\"?: string, "+
+		denyCode(w, "body must be {\"question\": string, \"conversation_id\"?: string, "+
 			"\"read_only\"?: boolean}", "invalid_request", http.StatusBadRequest)
 		return
 	}
@@ -133,20 +134,20 @@ func (h askHandlers) budget(w http.ResponseWriter, r *http.Request) {
 func askError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ask.ErrInvalid):
-		sreErrorCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
+		denyCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
 	case errors.Is(err, ask.ErrNotFound):
-		sreErrorCode(w, notFoundMessage(err), "not_found", http.StatusNotFound)
+		denyCode(w, notFoundMessage(err), "not_found", http.StatusNotFound)
 	case errors.Is(err, ask.ErrConflict):
-		sreErrorCode(w, err.Error(), "ask_conflict", http.StatusConflict)
+		denyCode(w, err.Error(), "ask_conflict", http.StatusConflict)
 	case errors.Is(err, ask.ErrBusy):
 		w.Header().Set("Retry-After", askRunRetryAfter)
-		sreErrorCode(w, err.Error(), "ask_busy", http.StatusTooManyRequests)
+		denyCode(w, err.Error(), "ask_busy", http.StatusTooManyRequests)
 	case errors.Is(err, ask.ErrDisabled):
-		sreErrorCode(w, "Ask Sage is disabled (ask.enabled: false)", "ask_disabled",
+		denyCode(w, "Ask Sage is disabled (ask.enabled: false)", "ask_disabled",
 			http.StatusServiceUnavailable)
 	default:
 		slog.Error("ask sage request failed", "error", err)
-		sreErrorCode(w, "Ask Sage is unavailable; try again", "ask_unavailable",
+		denyCode(w, "Ask Sage is unavailable; try again", "ask_unavailable",
 			http.StatusServiceUnavailable)
 	}
 }
@@ -181,4 +182,17 @@ func extendConnDeadlines(w http.ResponseWriter, r *http.Request) {
 	if err := rc.SetWriteDeadline(until); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		slog.Warn("ask sage: extend the write deadline", "error", err)
 	}
+}
+
+func (h askHandlers) questions(w http.ResponseWriter, r *http.Request) {
+	svc, ok := h.service(w, r)
+	if !ok {
+		return
+	}
+	rows, err := svc.Questions()
+	if err != nil {
+		askError(w, err)
+		return
+	}
+	jsonResponse(w, rows)
 }

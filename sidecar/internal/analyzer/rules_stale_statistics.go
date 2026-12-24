@@ -7,6 +7,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/collector"
 	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/sanitize"
+	"github.com/pg-sage/sidecar/internal/urgency"
 )
 
 // ruleStaleStatistics recommends ANALYZE for large tables whose planner
@@ -61,11 +62,30 @@ func ruleStaleStatisticsAt(
 	w := newStaleWindow(cfg, now)
 	var findings []Finding
 	for _, t := range current.Tables {
-		if t.Relkind == "p" || t.NLiveTup < w.minRows || t.ModSinceAnalyze <= 0 {
+		rows, known := t.Rows()
+		if t.Relkind == "p" || known && rows < w.minRows {
+			continue
+		}
+		if t.StatsState == "absent" {
+			if !known {
+				continue
+			}
+			f := staleTableFinding(t, true, w.staleDays)
+			applyPriority(&f, now, urgency.MissingStatistics{Rows: rows})
+			f.Title = "No planner statistics for " + f.ObjectIdentifier
+			f.Detail["statistics"] = "absent"
+			delete(f.Detail, "never_analyzed")
+			findings = append(findings, f)
+			continue
+		}
+		if t.ModSinceAnalyze <= 0 {
 			continue
 		}
 		last := mostRecentAnalyze(t)
 		neverAnalyzed := last.IsZero()
+		if neverAnalyzed && (t.RelID != 0 || t.StatsState != "") {
+			continue
+		}
 		stale := !neverAnalyzed && last.Before(w.cutoff) &&
 			float64(t.ModSinceAnalyze) > t.AnalyzeThreshold
 		if !neverAnalyzed && !stale {
@@ -84,7 +104,7 @@ func staleTableFinding(t collector.TableStats, neverAnalyzed bool, staleDays int
 			"changed since, past its autoanalyze threshold of %.0f",
 			staleDays, t.ModSinceAnalyze, t.AnalyzeThreshold)
 	}
-	return Finding{
+	f := Finding{
 		Category:         "stale_statistics",
 		Severity:         "warning",
 		ObjectType:       "table",
@@ -107,6 +127,11 @@ func staleTableFinding(t collector.TableStats, neverAnalyzed bool, staleDays int
 			sanitize.QuoteQualifiedName(t.SchemaName, t.RelName)),
 		ActionRisk: "safe",
 	}
+	if t.RelID != 0 {
+		// A later table under the same name needs a fresh recommendation.
+		f.Detail["analyze_relid"] = t.RelID
+	}
+	return f
 }
 
 // mostRecentAnalyze returns the later of LastAnalyze and LastAutoanalyze,

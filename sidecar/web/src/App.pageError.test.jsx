@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
+import { settleView } from './test/settleView'
 
 // dashboard-03: a page whose payload has drifted throws during render. The
 // app shell, navigation and emergency stop survive, and navigating away
@@ -55,6 +56,7 @@ describe('App: a page render error', () => {
   it('keeps the emergency stop and navigation and shows the page fallback', async () => {
     render(<App />)
     await screen.findByTestId('app-loaded')
+    await settleView()
 
     expect(screen.getByTestId('page-error')).toHaveTextContent('This page failed to render')
     expect(screen.getByTestId('sidebar-desktop')).toBeInTheDocument()
@@ -65,6 +67,7 @@ describe('App: a page render error', () => {
   it('renders the next page after navigating away', async () => {
     render(<App />)
     await screen.findByTestId('app-loaded')
+    await settleView()
     expect(screen.getByTestId('page-error')).toBeInTheDocument()
 
     await act(async () => {
@@ -72,6 +75,9 @@ describe('App: a page render error', () => {
       window.dispatchEvent(new HashChangeEvent('hashchange'))
     })
 
+    // The heading belongs to the shell. Wait for the destination's actual module.
+    await act(async () => { await vi.dynamicImportSettled() })
+    await settleView()
     expect(screen.queryByTestId('page-error')).toBeNull()
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Notifications')
     expect(await screen.findByText(/no notifications sent yet/i)).toBeInTheDocument()

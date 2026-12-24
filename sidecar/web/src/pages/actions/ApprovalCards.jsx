@@ -1,15 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAPI } from '../../hooks/useAPI'
 import { useToast } from '../../components/Toast'
 import { isFocusedQueue } from './actionFocus'
+import {
+  cardProblem, cardURL, detailProblem, reviewVersion, validDatabase, windowOnly,
+} from './cardBinding'
 import { EmptyState } from '../../components/EmptyState'
+import { emptyApprovalMessage } from './actionFormat'
 import { FactBadges } from '../../components/FactBadges'
 import { ApprovalCard } from './ApprovalCard'
 import { PendingErrors } from './PendingErrors'
+import { pendingDenial, pendingProblem } from './pendingDecision'
 import { caseHref, relatedCase, rowDatabase } from './workflow'
 import { useApprovalKeys } from './useApprovalKeys'
 import { BulkApproveBar } from './BulkApproveBar'
-import { SAFE_ONLY, bulkKey, classGroups, isSafeTier, useBulkSelection } from './bulkApprove'
+import {
+  SAFE_ONLY, bulkKey, classGroups, isSafeTier, loadApprovalCards, useBulkSelection,
+} from './bulkApprove'
 
 // CardFacts shows the binding facts about a card's targets (roadmap 2.3).
 // Approval cards are only loaded for operators and admins (Actions gates
@@ -72,7 +79,7 @@ function useCardKeys(cards, queueFocus, database, selection, bulkRef) {
     const card = cards[index]
     const key = cardKey(card)
     if (verb === 'toggle') {
-      if (isSafeTier(card.risk?.tier)) selection.toggle(key)
+      if (card.bulk) selection.toggle(key)
       else toast.error(`${card.title}: ${SAFE_ONLY}`)
     } else if (verb === 'open') {
       wrappers.get(key)?.focus()
@@ -90,25 +97,28 @@ function useCardKeys(cards, queueFocus, database, selection, bulkRef) {
 // BulkCheckbox marks a safe card for bulk approve; any other is disabled
 // and says why.
 function BulkCheckbox({ card, checked, onToggle }) {
-  const safe = isSafeTier(card.risk?.tier)
+  const safe = card.bulk
+  const reason = isSafeTier(card.risk?.tier)
+    ? 'Approval unavailable' : 'Bulk approve is safe tier only'
   const hint = `bulk-hint-${card.database}-${card.queue_id}`
   return <label className="inline-flex items-center gap-2 text-xs" style={{
     color: 'var(--text-secondary)' }}>
     <input type="checkbox" data-testid={`bulk-select-${card.database}-${card.queue_id}`}
       checked={checked} disabled={!safe} onChange={onToggle}
       aria-label={`Select ${card.title} for bulk approve`} aria-describedby={hint} />
-    <span id={hint}>{safe ? 'Select for bulk approve' : 'Bulk approve is safe tier only'}</span>
+    <span id={hint}>{safe ? 'Select for bulk approve' : reason}</span>
   </label>
 }
 
 // useCardsBulk is the cards' bulk selection, groups and bar inputs.
 function useCardsBulk(cards, onDecided) {
-  const keys = useMemo(() => cards.map(cardKey), [cards])
-  const selection = useBulkSelection(keys)
-  const groups = useMemo(() => classGroups(cards.map(c => ({ key: cardKey(c),
-    cls: c.action_type, database: c.database, safe: isSafeTier(c.risk?.tier) }))), [cards])
-  const loadCards = async () => ({
-    cards: cards.filter(c => selection.selected.has(cardKey(c))), skipped: [] })
+  const available = cards.filter(c => c.bulk)
+  const selection = useBulkSelection(new Map(available.map(c => [cardKey(c), c.version])))
+  const groups = classGroups(available.map(c => ({ key: cardKey(c),
+    cls: c.action_type, database: c.database, safe: true })))
+  const loadCards = () => loadApprovalCards(available
+    .filter(c => selection.selected.has(cardKey(c)))
+    .map(c => ({ id: c.queue_id, database: c.database, title: c.title, previous: c })))
   const labelFor = r => cards.find(c => cardKey(c) === bulkKey(r.database, r.id))?.title
   const onSettled = body => {
     selection.settle(body?.results)
@@ -117,73 +127,114 @@ function useCardsBulk(cards, onDecided) {
   return { selection, groups, loadCards, labelFor, onSettled }
 }
 
-// PendingCardsView is the Pending Approval tab's default view: one
-// approval card per waiting action, with the compact table one click away.
-export function PendingCardsView({ cards, errors, onShowTable, onDecided, pending = [],
-  cases = [], database, modeForDatabase, queueFocus = '' }) {
+function bindCard(card, readiness, mode, lock) {
+  const problem = cardProblem(card, card.database, card.queue_id)
+  const window = windowOnly(readiness)
+  const needsCheck = !!readiness && readiness.eligible === undefined
+  const permitted = mode !== 'observation' &&
+    (!readiness || needsCheck || readiness.eligible === true || window)
+  return {
+    ...card, readiness, mode, problem, needsCheck, windowOnly: window, lock,
+    bulk: !lock?.busy && !problem && permitted && isSafeTier(card.risk?.tier),
+    version: reviewVersion(card, readiness, mode),
+  }
+}
+
+function ScopedCard({ card, onDecided, cases, database, actionsRef }) {
+  if (card.problem) return <p role="alert" className="text-sm" style={{ color: 'var(--red)' }}>
+    {card.problem} Refresh the requests before deciding.</p>
+  const linked = relatedCase(card, cases, database)
+  const { readiness } = card
+  const eligible = readiness ? readiness.eligible === true : undefined
+  return <>
+    <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+      {linked ? <a href={caseHref(linked, database)} className="underline"
+        style={{ color: 'var(--accent)' }}>Review issue: {linked.title}</a>
+        : <>Issue link unavailable. <a href={caseHref(null, card.database)}
+          className="underline" style={{ color: 'var(--accent)' }}>View issues for this database</a>
+        </>}
+    </p>
+    <ApprovalCard card={card} onDecided={onDecided} eligible={eligible}
+      access={readiness?.access_guidance}
+      blockedReason={readiness?.defer_reason || readiness?.blocked_reason}
+      windowOnly={card.windowOnly} mode={card.mode} actionsRef={actionsRef} lock={card.lock}
+      facts={<CardFacts card={card} onDecided={onDecided} />} />
+  </>
+}
+
+// Keep all selection state, keyboard confirmations and receipts local to one scope.
+export function PendingCardsView(props) {
+  return <PendingScope key={props.database} {...props} />
+}
+
+function PendingScope({ cards: source, errors, onShowTable, onDecided, pending = [], decision,
+  cases = [], database, modeForDatabase, queueFocus = '', othersWaiting = false }) {
   const bulkRef = useRef(null)
+  const cards = source.filter(c => validDatabase(c?.database) &&
+    (!database || database === 'all' || c.database === database)).map(card => {
+    const row = pending.find(r => rowDatabase(r, database) === card.database
+      && String(r.id) === String(card.queue_id))
+    const lock = row && decision?.forRow(row)
+    return bindCard(card, row, modeForDatabase?.(card.database), lock)
+  })
   const bulk = useCardsBulk(cards, onDecided)
   const keys = useCardKeys(cards, queueFocus, database, bulk.selection, bulkRef)
   return (
     <div className="space-y-3" data-testid="approval-cards">
       <div className="flex items-center justify-between gap-2">
         <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-          Review the evidence, exact SQL, risk and recovery plan. Approve and run
-          requests immediate execution after current safety checks. A completed change still needs outcome verification.
+          Review the evidence, exact SQL, risk and recovery plan. Approve and run requests
+          immediate execution after current safety checks. Verify the outcome after execution.
         </p>
-        <button data-testid="pending-view-table" onClick={onShowTable}
+        <button data-testid="pending-view-table" onClick={onShowTable} disabled={decision?.busy}
           className="px-2 py-1 rounded text-xs shrink-0"
           style={{ border: '1px solid var(--border)', color: 'var(--text-secondary)' }}>
           Table view
         </button>
       </div>
       <PendingErrors errors={errors} />
+      {cards.length !== source.length && <p role="alert" style={{ color: 'var(--red)' }}>
+        Could not confirm the selected database. Refresh before deciding.</p>}
       {cards.length > 0 && <BulkApproveBar count={bulk.selection.selected.size}
         groups={bulk.groups} onSelectGroup={bulk.selection.add} loadCards={bulk.loadCards}
         surface="page" onSettled={bulk.onSettled} labelFor={bulk.labelFor}
-        controlRef={bulkRef} />}
-      {cards.length === 0 ? (
-        <div data-testid="approval-cards-empty">
-          <EmptyState message="Nothing needs your approval in this view. Review Proposed changes for opportunities and blocked work." />
-        </div>
-      ) : cards.map((card, i) => {
-        const readiness = pending.find(r => rowDatabase(r, database) === card.database
-          && String(r.id) === String(card.queue_id))
-        const linked = relatedCase(card, cases, database)
-        return <FocusedCard key={cardKey(card)} focused={isFocusedQueue(card, queueFocus)}
+        controlRef={bulkRef} signature={bulk.selection.signature} />}
+      {source.length === 0 && <div data-testid="approval-cards-empty">
+        <EmptyState message={emptyApprovalMessage(othersWaiting)} />
+      </div>}
+      {cards.map((card, i) =>
+        <FocusedCard key={card.version} focused={isFocusedQueue(card, queueFocus)}
           selected={i === keys.selected} keyed={keys.used}
           wrapperRef={keys.wrapperFor(cardKey(card))}>
           <BulkCheckbox card={card} checked={bulk.selection.selected.has(cardKey(card))}
             onToggle={() => bulk.selection.toggle(cardKey(card))} />
-          <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-            {linked ? <a href={caseHref(linked, database)} className="underline"
-              style={{ color: 'var(--accent)' }}>Review issue: {linked.title}</a>
-              : <>Issue link unavailable. <a href={caseHref(null, card.database)} className="underline"
-                style={{ color: 'var(--accent)' }}>View issues for this database</a></>}
-          </p>
-          <ApprovalCard card={card} onDecided={onDecided} eligible={readiness?.eligible}
-            blockedReason={readiness?.defer_reason || readiness?.blocked_reason}
-            windowOnly={readiness?.policy_detail?.window_only === true}
-            mode={modeForDatabase?.(card.database)} actionsRef={keys.refFor(cardKey(card))}
-            facts={<CardFacts card={card} onDecided={onDecided} />} />
+          <ScopedCard card={card} cases={cases} database={database} onDecided={onDecided}
+            actionsRef={keys.refFor(cardKey(card))} />
         </FocusedCard>
-      })}
+      )}
     </div>
   )
 }
 
-// ApprovalCardDetail shows a queued action's card inside its detail row.
-export function ApprovalCardDetail({ action, onDecided, mode }) {
-  const db = action?.database_name
-    ? `?database=${encodeURIComponent(action.database_name)}` : ''
-  const { data } = useAPI(action?.id ? `/api/v1/approvals/${action.id}${db}` : null, 0)
-  if (!data?.card) return null
+export function ApprovalCardDetail({ action, onDecided, mode, table }) {
+  const db = action?.database_name || action?.database
+  const id = action?.id
+  const [check, setCheck] = useState(0)
+  const url = table?.target.problem ? null : cardURL(db, id)
+  const query = useAPI(url && check ? url + '&recheck=' + check : url, 0)
+  const { data, loading } = query
+  if (loading) return null
+  const problem = table ? pendingProblem(query, table.target) : detailProblem(query, db, id)
+  if (problem) return <p role="alert" className="text-sm" style={{ color: 'var(--red)' }}>
+    {problem} Refresh the request before deciding.</p>
+  const denied = table && pendingDenial(table.target, data)
   return (
     <div data-testid="approval-card-detail">
-      <ApprovalCard card={data.card} onDecided={onDecided} mode={mode}
-        eligible={data.eligible ?? action.eligible}
-        blockedReason={data.defer_reason || action.defer_reason || action.blocked_reason}
-        windowOnly={(data.policy_detail ?? action.policy_detail)?.window_only === true}
+      <ApprovalCard key={reviewVersion(data.card, data, mode)} card={data.card}
+        onDecided={onDecided} mode={mode} eligible={denied ? false : data.eligible}
+        access={data.access_guidance} onRecheck={() => setCheck(n => n + 1)}
+        blockedReason={denied || data.defer_reason || data.blocked_reason}
+        windowOnly={!denied && windowOnly(data)} table={table}
         facts={<CardFacts card={data.card} onDecided={onDecided} />} />
     </div>
   )

@@ -43,7 +43,7 @@ const expired = {
 
 function response(status, body) {
   return { ok: status >= 200 && status < 300, status, statusText: `status ${status}`,
-    json: async () => body }
+    json: async () => body, text: async () => JSON.stringify(body) }
 }
 
 // stubFetch answers GET /api/v1/facts with listBody(url) and any POST with
@@ -144,9 +144,11 @@ describe('FactsPage listing', () => {
   })
 
   it('shows the error when the list cannot be loaded', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => response(500, { error: 'boom' })))
+    vi.stubGlobal('fetch', vi.fn(async url => url.includes('status=proposed')
+      ? response(500, { error: 'boom' })
+      : response(200, { facts: [], suggestion: 'none' })))
     render(<FactsPage database="orders" user={operator} />)
-    expect(await screen.findByText(/500/)).toBeInTheDocument()
+    expect(await screen.findByText(/boom \(500\)/)).toBeInTheDocument()
     expect(screen.queryByTestId('fact-card-12')).toBeNull()
   })
 

@@ -273,6 +273,7 @@ func TestPhaseOneFailureHasNothingToDrop(t *testing.T) {
 // is left to the analyzer.
 func TestCleanupDropLockTimeoutIsRecorded(t *testing.T) {
 	f := newRemnantFixture(t, 400)
+	f.exec.remnantHooks.cleanupLockTimeout = 400 * time.Millisecond
 	release := holdLock(t, f.ctx, f.pool, f.table, "ROW EXCLUSIVE")
 	state := map[string]any{}
 	sql := "CREATE INDEX CONCURRENTLY " + f.bare + "_a ON " + f.table + " (a)"

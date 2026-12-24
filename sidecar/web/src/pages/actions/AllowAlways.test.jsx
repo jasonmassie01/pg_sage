@@ -75,7 +75,7 @@ describe('allowAlwaysOutcomeMessage', () => {
   })
 
   it('passes a refused request through', () => {
-    const msg = allowAlwaysOutcomeMessage(409, { code: 'content_changed', error: 'x' })
+    const msg = allowAlwaysOutcomeMessage(409, { code: 'content_changed' })
     expect(msg).toEqual({ ok: false, text: expect.stringContaining('changed') })
     expect(allowAlwaysOutcomeMessage(403, { error: 'a promotion needs a human approver' }))
       .toEqual({ ok: false, text: 'a promotion needs a human approver' })

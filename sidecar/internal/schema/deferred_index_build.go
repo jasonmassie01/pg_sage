@@ -116,8 +116,9 @@ func ReadDeferredIndexStates(ctx context.Context, pool *pgxpool.Pool) (
 // BuildDeferredIndexes builds every declared deferred index that is absent
 // or INVALID, CONCURRENTLY, one at a time. It returns ErrDeferredBuildBusy
 // when another session holds the builder's lock.
-func BuildDeferredIndexes(ctx context.Context, pool *pgxpool.Pool) (BuildReport, error) {
-	var report BuildReport
+func BuildDeferredIndexes(ctx context.Context, pool *pgxpool.Pool) (
+	report BuildReport, buildErr error,
+) {
 	if len(deferredIndexes) == 0 {
 		return report, nil
 	}
@@ -128,7 +129,11 @@ func BuildDeferredIndexes(ctx context.Context, pool *pgxpool.Pool) (BuildReport,
 	if err != nil {
 		return report, err
 	}
-	defer closeBuildSession(conn)
+	defer func() {
+		if err := closeBuildSession(conn); err != nil {
+			buildErr = errors.Join(buildErr, err)
+		}
+	}()
 	var errs []error
 	for _, idx := range deferredIndexes {
 		if err := ctx.Err(); err != nil {
@@ -154,24 +159,42 @@ func openBuildSession(ctx context.Context, pool *pgxpool.Pool) (*pgx.Conn, error
 	var locked bool
 	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock(hashtext($1))",
 		deferredBuildLockKey).Scan(&locked); err != nil {
-		closeBuildSession(conn)
+		discardBuildSession(conn)
 		return nil, fmt.Errorf("deferred index build: taking the builder lock: %w", err)
 	}
 	if !locked {
-		closeBuildSession(conn)
+		discardBuildSession(conn)
 		return nil, ErrDeferredBuildBusy
 	}
 	settings := fmt.Sprintf("SET lock_timeout = '%dms'; SET statement_timeout = 0",
 		migrationLockTimeout.Milliseconds())
 	if _, err := conn.Exec(ctx, settings); err != nil {
-		closeBuildSession(conn)
-		return nil, fmt.Errorf("deferred index build: setting lock_timeout: %w", err)
+		setupErr := fmt.Errorf("deferred index build: setting lock_timeout: %w", err)
+		return nil, errors.Join(setupErr, closeBuildSession(conn))
 	}
 	return conn, nil
 }
 
-// closeBuildSession ends the session, which releases the builder's lock.
-func closeBuildSession(conn *pgx.Conn) {
+// closeBuildSession runs only after acquiring the builder lock. Closing
+// the socket does not wait for PostgreSQL to release session locks. Confirm
+// the unlock before returning so an immediate retry can acquire the key.
+func closeBuildSession(conn *pgx.Conn) error {
+	defer discardBuildSession(conn)
+	ctx, cancel := context.WithTimeout(context.Background(), buildCloseTimeout)
+	defer cancel()
+	var unlocked bool
+	if err := conn.QueryRow(ctx, "SELECT pg_advisory_unlock(hashtext($1))",
+		deferredBuildLockKey).Scan(&unlocked); err != nil {
+		return fmt.Errorf("deferred index build: releasing the builder lock: %w", err)
+	}
+	if !unlocked {
+		return errors.New("deferred index build: builder lock not held by the build session")
+	}
+	return nil
+}
+
+// An unacquired or uncertain lock must be left to session cleanup.
+func discardBuildSession(conn *pgx.Conn) {
 	ctx, cancel := context.WithTimeout(context.Background(), buildCloseTimeout)
 	defer cancel()
 	if err := conn.Close(ctx); err != nil {

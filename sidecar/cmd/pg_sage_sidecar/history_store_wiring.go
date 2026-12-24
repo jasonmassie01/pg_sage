@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/histstore"
 	"github.com/pg-sage/sidecar/internal/retention"
 	"github.com/pg-sage/sidecar/internal/schema"
@@ -147,7 +148,8 @@ func startHistoryStoreCleanerFor(metaPool *pgxpool.Pool) func() {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	interval := cfg.Analyzer.Interval() + 5*time.Second
-	c := retention.New(metaPool, cfg, logStructuredWrapper).ForHistoryStore()
+	c := retention.New(metaPool, cfg, logStructuredWrapper).
+		WithMonitoring(configController.MonitorSource(cfg, config.DatabaseConfig{})).ForHistoryStore()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

@@ -79,16 +79,18 @@ func (r *ruleSequenceOverflow) exec(
 }
 
 func suggestSequenceFix(schema, seqName, dataType string) string {
+	name := fmt.Sprintf("%s.%s", schema, seqName)
+	const order = "Check referencing columns first, then the key, then the counter. "
 	switch dataType {
-	case "integer", "smallint":
-		return fmt.Sprintf(
-			"ALTER SEQUENCE %s.%s AS bigint; -- also ALTER the owning column to bigint",
-			schema, seqName,
-		)
+	case "smallint", "integer":
+		return name + " (" + dataType + "). " + order +
+			"Only after all columns are wide enough, review changing the counter AS bigint."
+	case "bigint":
+		return "Monitor the remaining values for " + name + ". " + order +
+			"It already uses bigint. Check the configured maximum and plan a replacement " +
+			"before values run out."
 	default:
-		return fmt.Sprintf(
-			"Monitor %s.%s closely; consider CYCLE or archiving old rows to free ID space",
-			schema, seqName,
-		)
+		return "Confirm the type and limits of " + name + ". " + order +
+			"Review with the database owner before changing any type."
 	}
 }

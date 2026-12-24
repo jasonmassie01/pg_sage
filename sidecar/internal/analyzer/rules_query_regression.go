@@ -192,7 +192,7 @@ func (a *Analyzer) runQueryRegression(ctx context.Context,
 		a.evalFail("query_regression")
 		return nil
 	}
-	cands := regressionCandidates(current, previous, a.cfg)
+	cands := regressionCandidates(current, previous, a.currentConfig())
 	baselines := map[int64]regressionBaseline{}
 	if len(cands) > 0 {
 		ids := make([]int64, len(cands))
@@ -209,9 +209,9 @@ func (a *Analyzer) runQueryRegression(ctx context.Context,
 		}
 	}
 	baselines = seasonalBaselines(baselines, a.seasonal)
-	a.eval.keep("query_regression", unjudgedRegressions(current, previous, a.cfg, cands,
+	a.eval.keep("query_regression", unjudgedRegressions(current, previous, a.currentConfig(), cands,
 		baselines)...)
-	return ruleQueryRegression(cands, baselines, a.cfg)
+	return ruleQueryRegression(cands, baselines, a.currentConfig())
 }
 
 // unjudgedRegressions are the identities of the current statements that
@@ -245,7 +245,7 @@ func unjudgedRegressions(current, previous *collector.Snapshot, cfg *config.Conf
 // the baseline of every query that has one.
 func (a *Analyzer) regressionBaselines(ctx context.Context, ids []int64,
 	now time.Time) (map[int64]regressionBaseline, error) {
-	days := a.cfg.Analyzer.RegressionLookbackDays
+	days := a.currentConfig().Analyzer.RegressionLookbackDays
 	if days <= 0 {
 		days = defaultRegressionLookbackDays
 	}
@@ -259,7 +259,7 @@ func (a *Analyzer) regressionBaselines(ctx context.Context, ids []int64,
 	if err != nil {
 		return nil, err
 	}
-	minCalls := slowQueryMinCalls(a.cfg)
+	minCalls := slowQueryMinCalls(a.currentConfig())
 	out := make(map[int64]regressionBaseline, len(ivs))
 	for qid, qivs := range ivs {
 		if b, ok := baselineFromIntervals(qivs, minCalls); ok {

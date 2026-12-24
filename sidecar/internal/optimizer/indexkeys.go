@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/pg-sage/sidecar/internal/sqlident"
 )
 
 // indexKey is one entry of an index key or INCLUDE list: a plain column,
@@ -116,19 +118,12 @@ var plainIdent = regexp.MustCompile(`^(?:[a-z_][a-z0-9_$]*|"(?:[^"]|"")+")$`)
 
 func keyOf(key string) indexKey {
 	if plainIdent.MatchString(key) {
-		return indexKey{column: unquoteIdent(key)}
+		return indexKey{column: sqlident.Unquote(key)}
 	}
 	if key == "" {
 		return indexKey{}
 	}
 	return indexKey{expr: key, refs: expressionRefs(key)}
-}
-
-func unquoteIdent(id string) string {
-	if strings.HasPrefix(id, `"`) && strings.HasSuffix(id, `"`) && len(id) >= 2 {
-		return strings.ReplaceAll(id[1:len(id)-1], `""`, `"`)
-	}
-	return id
 }
 
 // exprKeywords are SQL words that can appear bare inside an index
@@ -165,7 +160,7 @@ func expressionRefs(expr string) []string {
 			i = skipQuoted(expr, i, '\'')
 		case c == '"':
 			end := skipQuoted(expr, i, '"')
-			add(unquoteIdent(expr[i:end]))
+			add(sqlident.Unquote(expr[i:end]))
 			i = end
 		case isIdentStart(c):
 			end := i

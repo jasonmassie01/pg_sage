@@ -156,6 +156,12 @@ func targetsNameNoRelation(finding analyzer.Finding) bool {
 }
 
 func targetObjectsForFinding(finding analyzer.Finding) []string {
+	// FK findings identify a specific key as table(columns). That string
+	// is not a catalog relation. Lease exactly the table the DDL names.
+	if finding.Category == "missing_fk_index" &&
+		ActionTypeForSQL(finding.RecommendedSQL) == "create_index_concurrently" {
+		return operatorLeaseTargets(finding.RecommendedSQL)
+	}
 	target := strings.TrimSpace(finding.ObjectIdentifier)
 	if target == "" {
 		return nil
@@ -204,16 +210,6 @@ func standingPolicyDecision(decision policy.Decision) ActionPolicyDecision {
 		result.BlockedReason = ""
 	}
 	return result
-}
-
-func (e *Executor) checkEmergencyStop(ctx context.Context) bool {
-	e.policyMu.RLock()
-	check := e.emergencyStopFn
-	e.policyMu.RUnlock()
-	if check != nil {
-		return check(ctx)
-	}
-	return CheckEmergencyStop(ctx, e.pool)
 }
 
 func contractForFinding(f analyzer.Finding) (ActionContract, bool) {

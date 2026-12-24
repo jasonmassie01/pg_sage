@@ -133,10 +133,17 @@ func (e *Executor) RunScheduledApprovals(ctx context.Context) int {
 // this cycle's pass (a failed queue write, not a refusal or a lost race).
 func (e *Executor) runDueSchedule(ctx context.Context, as *store.ActionStore,
 	due store.QueuedAction) (bool, error) {
+	ctx, release, err := e.ReserveStart(ctx, due.ProposedSQL)
+	if err != nil {
+		return false, fmt.Errorf("held until the next cycle: %w", err) // still scheduled
+	}
+	defer release()
 	preview := e.explainOperatorAction(ctx, due.ProposedSQL)
 	if preview.Decision != PolicyDecisionExecute {
 		return false, e.withholdSchedule(ctx, as, due, preview)
 	}
+	ctx = store.WithExpectedProposal(ctx, due.ProposalRef())
+	ctx = store.WithChangeOwner(ctx)
 	action, err := as.ClaimDueSchedule(ctx, due.ID)
 	switch {
 	case errors.Is(err, store.ErrNoDueSchedule):
@@ -185,34 +192,23 @@ func (e *Executor) runClaimedSchedule(ctx context.Context, as *store.ActionStore
 	if action.DecidedBy != nil {
 		approver = *action.DecidedBy
 	}
+	stop := e.changeHeartbeat(ctx, action.ID)
+	defer stop()
 	run, err := e.RunApprovedAction(ctx, action, approver)
-	if err != nil {
-		e.recordScheduledFailure(ctx, as, action, err)
+	_, recordErr := e.CompleteApproved(ctx, action, run, err)
+	if recordErr != nil {
+		e.logFn("executor", "settle scheduled approval %d: %v", action.ID, recordErr)
 		return false
 	}
-	verification := run.VerificationStatus
-	if verification == "" {
-		verification = "verified"
-		if action.RollbackSQL != "" {
-			verification = "monitoring"
-		}
+	if err == nil {
+		return true
 	}
-	if err := as.MarkExecuted(ctx, action.ID, run.ActionLogID, verification); err != nil {
-		e.logFn("executor", "mark scheduled approval %d executed: %v", action.ID, err)
+	if RunUncertainty(err) == "" {
+		e.logFn("executor", "scheduled approval %d failed: %v", action.ID, err)
+		e.dispatchEvent(ctx, notify.ActionFailedEvent(scheduleTitle(action),
+			action.ProposedSQL, e.databaseName, err.Error()))
 	}
-	return true
-}
-
-// recordScheduledFailure records a failed run on the row (never
-// rescheduled) and tells the approver.
-func (e *Executor) recordScheduledFailure(ctx context.Context, as *store.ActionStore,
-	action store.QueuedAction, runErr error) {
-	if err := as.MarkAttemptFailed(ctx, action.ID, runErr.Error(), time.Hour); err != nil {
-		e.logFn("executor", "record scheduled approval %d failure: %v", action.ID, err)
-	}
-	e.logFn("executor", "scheduled approval %d failed: %v", action.ID, runErr)
-	e.dispatchEvent(ctx, notify.ActionFailedEvent(scheduleTitle(action),
-		action.ProposedSQL, e.databaseName, runErr.Error()))
+	return false
 }
 
 // notifyScheduleReturned asks for a new approval of a schedule that

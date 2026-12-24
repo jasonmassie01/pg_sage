@@ -1,5 +1,9 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useState } from 'react'
 import { withSurface } from '../../lib/inbox'
+import { apiGet } from '../../lib/api'
+import {
+  cardURL, detailProblem, queueID, validDatabase, validHash, windowOnly,
+} from './cardBinding'
 
 // Bulk approve (ux-07b): the helpers behind the Waiting on you and Inbox
 // selections. The server decides each item on its own (its card hash, the
@@ -30,17 +34,61 @@ export function classGroups(entries) {
     .sort((a, b) => a.database.localeCompare(b.database) || a.cls.localeCompare(b.cls))
 }
 
+// Inbox summaries and older pending rows have no verified readiness. Check the
+// exact detail before opening a bulk confirmation. A newer proposal requires
+// a fresh review, even if it reuses the same database and local queue ID.
+async function readForApproval({ database, id, title, previous }) {
+  if (previous && !previous.needsCheck) return { card: previous }
+  const skip = (reason, label = title) => ({
+    skipped: { key: bulkKey(database, id), title: label, reason },
+  })
+  try {
+    const data = await apiGet(cardURL(database, id))
+    const problem = detailProblem({ data }, database, id)
+    if (problem) return skip(problem + ' Refresh the request.')
+    const { card } = data
+    if (previous && (card.card_hash !== previous.card_hash || card.sql !== previous.sql)) {
+      return skip('The proposal changed. Refresh it and review the new statement.')
+    }
+    if (!isSafeTier(card.risk.tier)) {
+      return skip(`not safe tier on its card (${card.risk.tier})`, card.title)
+    }
+    if (!data.eligible && !windowOnly(data)) {
+      return skip(typeof data.defer_reason === 'string' && data.defer_reason ||
+        'Approval is on hold. Review this request separately.')
+    }
+    return { card: { ...card, windowOnly: windowOnly(data) } }
+  } catch (err) {
+    return skip(err.message || 'Could not read approval. Refresh the request.')
+  }
+}
+
+export async function loadApprovalCards(marked) {
+  const reviews = await Promise.all(marked.map(readForApproval))
+  return {
+    cards: reviews.map(row => row.card).filter(Boolean),
+    skipped: reviews.map(row => row.skipped).filter(Boolean),
+  }
+}
+
 // bulkItems is the request's items: each card's id, database and the hash
 // the person was shown.
-export const bulkItems = cards => cards.map(c => ({ id: Number(c.queue_id),
-  database: c.database, card_hash: c.card_hash }))
+export function bulkItems(cards) {
+  return cards.map(c => {
+    const id = queueID(c?.queue_id)
+    if (!id) throw new Error('Invalid queue ID. Refresh approvals before deciding.')
+    return { id, database: c.database, card_hash: c.card_hash }
+  })
+}
 
 // keepSelected drops the decided keys (approved, scheduled, failed) from
 // selected and keeps the refused ones, which still wait.
 export function keepSelected(selected, results) {
   const next = new Set(selected)
   for (const r of results || []) {
-    if (r.status !== 'refused') next.delete(bulkKey(r.database, r.id))
+    if (r.status !== 'refused' || r.code === 'not_pending') {
+      next.delete(bulkKey(r.database, r.id))
+    }
   }
   return next
 }
@@ -55,34 +103,60 @@ export function bulkSummary(body) {
 }
 
 export async function postBulkApprove(items, surface) {
-  if (!items?.length) throw new Error('Nothing selected to approve.')
+  if (!Array.isArray(items) || !items.length) throw new Error('Nothing selected to approve.')
   if (items.length > BULK_MAX) {
     throw new Error(`Bulk approve takes at most ${BULK_MAX} items; ${items.length} selected.`)
+  }
+  const unique = new Set()
+  for (const row of items) {
+    if (!row || !Number.isSafeInteger(row.id) || row.id < 1 ||
+      !validDatabase(row.database) || !validHash(row.card_hash)) {
+      throw new Error('Invalid request. Refresh approvals before deciding.')
+    }
+    const key = bulkKey(row.database, row.id)
+    if (unique.has(key)) throw new Error('Duplicate request. Refresh approvals before deciding.')
+    unique.add(key)
   }
   const res = await fetch(BULK_APPROVE_PATH, {
     method: 'POST', credentials: 'include',
     headers: withSurface({ 'Content-Type': 'application/json' }, surface),
     body: JSON.stringify({ items }),
   })
-  let body = null
-  try { body = await res.json() } catch { /* no JSON body: the status says it */ }
-  if (!res.ok) throw new Error(body?.error || `Bulk approve failed (${res.status})`)
-  return body
+  if (res.ok) return res.json()
+  let body
+  try {
+    body = await res.json()
+  } catch (err) {
+    if (!(err instanceof SyntaxError)) throw err
+  }
+  const failure = new Error(body?.error || `Bulk approve failed (${res.status})`)
+  failure.refused = res.status >= 400 && res.status < 500 && res.status !== 408
+  throw failure
 }
 
-// useBulkSelection keeps the marked keys that are still in the list.
-export function useBulkSelection(listKeys) {
-  const [marked, setMarked] = useState(() => new Set())
-  const present = useMemo(() => new Set(listKeys), [listKeys])
-  const selected = useMemo(() => new Set([...marked].filter(k => present.has(k))),
-    [marked, present])
-  const toggle = useCallback(key => setMarked(prev => {
-    const next = new Set(prev)
+// Mark only exact versions. A removed selection must not reappear if a row
+// returns later with the same local ID, on this database or another.
+export function useBulkSelection(versions) {
+  const [marks, setMarks] = useState(() => new Map())
+  const kept = new Map([...marks].filter(([k, v]) => versions.has(k) && versions.get(k) === v))
+  if (kept.size !== marks.size) setMarks(kept)
+  const selected = new Set(kept.keys())
+  const toggle = key => setMarks(prev => {
+    const next = new Map(prev)
     if (next.has(key)) next.delete(key)
-    else next.add(key)
+    else if (versions.has(key)) next.set(key, versions.get(key))
     return next
-  }), [])
-  const add = useCallback(keys => setMarked(prev => new Set([...prev, ...keys])), [])
-  const settle = useCallback(results => setMarked(prev => keepSelected(prev, results)), [])
-  return { selected, toggle, add, settle }
+  })
+  const add = keys => setMarks(prev => {
+    const next = new Map(prev)
+    for (const k of keys) {
+      if (versions.has(k)) next.set(k, versions.get(k))
+    }
+    return next
+  })
+  const settle = results => setMarks(prev => {
+    const retained = keepSelected(new Set(prev.keys()), results)
+    return new Map([...prev].filter(([k]) => retained.has(k)))
+  })
+  return { selected, toggle, add, settle, signature: JSON.stringify([...kept]) }
 }

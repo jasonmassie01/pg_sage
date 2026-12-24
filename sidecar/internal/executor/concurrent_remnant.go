@@ -46,10 +46,11 @@ type remnantCleanup struct {
 
 // remnantIndex is the outcome for one candidate remnant.
 type remnantIndex struct {
-	Name    string `json:"name"`
-	OID     int64  `json:"oid"`
-	Outcome string `json:"outcome"`
-	Error   string `json:"error,omitempty"`
+	TableOID int64  `json:"table_oid,omitempty"`
+	Name     string `json:"name"`
+	OID      int64  `json:"oid"`
+	Outcome  string `json:"outcome"`
+	Error    string `json:"error,omitempty"`
 }
 
 // remnantCandidate is an index the failed statement registered: its
@@ -62,14 +63,16 @@ type remnantCandidate struct {
 
 // remnantRun is what a CONCURRENTLY statement and its cleanup run with.
 type remnantRun struct {
-	pool        *pgxpool.Pool
-	logFn       func(string, string, ...any)
-	timeout     time.Duration
-	dropTimeout time.Duration
-	opts        []DDLOption
+	pool               *pgxpool.Pool
+	logFn              func(string, string, ...any)
+	timeout            time.Duration
+	dropTimeout        time.Duration
+	cleanupLockTimeout time.Duration
+	opts               []DDLOption
 	// onCapture persists the OID of a build as soon as it is known (the
 	// replacement records it, so a resume after a crash can bind to it).
 	onCapture func(oid int64)
+	onStart   func(pid uint32)
 	// beforeDrop is a test seam run before each identity re-check.
 	beforeDrop func(context.Context) error
 }
@@ -127,7 +130,7 @@ func (r remnantRun) dropRemnants(
 // dropRemnant re-checks the candidate's identity under an advisory lock
 // on its OID (so two executors never both drop it), then drops it.
 func (r remnantRun) dropRemnant(ctx context.Context, c remnantCandidate) remnantIndex {
-	out := remnantIndex{Name: c.Index, OID: c.OID}
+	out := remnantIndex{Name: c.Index, OID: c.OID, TableOID: c.TableOID}
 	if err := runHook(ctx, r.beforeDrop); err != nil {
 		out.Outcome, out.Error = remnantCleanupFailed, err.Error()
 		return out
@@ -149,7 +152,16 @@ func (r remnantRun) dropRemnant(ctx context.Context, c remnantCandidate) remnant
 		return out
 	}
 	drop := "DROP INDEX CONCURRENTLY IF EXISTS " + c.Index
-	if err := ExecConcurrently(ctx, r.pool, drop, r.dropTimeout, r.opts...); err != nil {
+	timeout := r.dropTimeout
+	if timeout <= 0 {
+		timeout = 10 * time.Minute
+	}
+	lock := r.cleanupLockTimeout
+	if lock <= 0 {
+		lock = timeout
+	}
+	opts := append(append([]DDLOption{}, r.opts...), WithLockTimeout(int(lock.Milliseconds())))
+	if err := ExecConcurrently(ctx, r.pool, drop, timeout, opts...); err != nil {
 		out.Outcome, out.Error = remnantCleanupFailed, err.Error()
 		return out
 	}

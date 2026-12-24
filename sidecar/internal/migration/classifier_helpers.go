@@ -3,6 +3,8 @@ package migration
 import (
 	"regexp"
 	"strings"
+
+	"github.com/pg-sage/sidecar/internal/sqlident"
 )
 
 // ruleByID returns the rule definition for a given rule ID.
@@ -36,9 +38,9 @@ func fillTarget(re *regexp.Regexp, sql string, c *DDLClassification) {
 		return
 	}
 	if schema := m[len(m)-2]; schema != "" {
-		c.SchemaName = unquoteIdent(schema)
+		c.SchemaName = sqlident.Unquote(schema)
 	}
-	c.TableName = unquoteIdent(m[len(m)-1])
+	c.TableName = sqlident.Unquote(m[len(m)-1])
 }
 
 // fillTableFromOnClause extracts schema.table from an "ON table" clause

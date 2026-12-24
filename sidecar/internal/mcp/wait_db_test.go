@@ -191,8 +191,9 @@ func dbKinds(t *testing.T, pool *pgxpool.Pool, agent Principal) []dbKind {
 		(database_id, principal_id, capability, objects, duration_minutes, reason,
 		 expires_at) VALUES (gen_random_uuid(), $1, 'read', '[]', 30, 'wait',
 		 now() + interval '1 hour') RETURNING id`, agent.PrincipalID).Scan(&grant))
+	// statusDB binds orders as database 1. Vary the version to keep the pair unique.
 	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO sage.policy (database_id, version,
-		doc, status, proposed_by, proposed_principal_id) VALUES ($1, 1, '{}', 'proposed', $2,
+		doc, status, proposed_by, proposed_principal_id) VALUES (1, $1, '{}', 'proposed', $2,
 		$3) RETURNING id`, time.Now().UnixNano()%1000000000+1000000, actor,
 		agent.PrincipalID).Scan(&proposal))
 	evidence := fmt.Sprintf("ev-wait-%d", time.Now().UnixNano())

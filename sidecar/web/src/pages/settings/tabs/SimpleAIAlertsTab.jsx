@@ -1,5 +1,5 @@
 import { TokenBudgetBanner } from '../../../components/TokenBudgetBanner'
-import { Field, ModelField, SectionHeading } from '../fields'
+import { Field, MessagesElsewhere, ModelField, SectionHeading } from '../fields'
 
 function AISection(props) {
   return (
@@ -34,18 +34,7 @@ export function SimpleAIAlertsTab(props) {
       <AISection {...props} />
       <div>
         <SectionHeading>Alerting</SectionHeading>
-        <Field label="Alerting Enabled" configKey="alerting.enabled" type="toggle"
-          help={'Turn on notifications so pg_sage can alert you when it finds'
-            + ' issues or takes actions.'}
-          {...props} />
-        <Field label="Slack Webhook URL" configKey="alerting.slack_webhook_url" type="text"
-          help={'Paste your Slack incoming webhook URL to receive alerts in a Slack'
-            + ' channel.'}
-          {...props} />
-        <Field label="Check Interval (seconds)" configKey="alerting.check_interval_seconds"
-          help={'How often pg_sage checks for new alerts to send. Lower values mean'
-            + ' faster notifications but more processing.'}
-          {...props} />
+        <MessagesElsewhere />
       </div>
     </div>
   )

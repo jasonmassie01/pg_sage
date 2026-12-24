@@ -23,6 +23,9 @@ func (c *Collector) collectSystem(ctx context.Context) (SystemStats, error) {
 		s.DBSizeBytes = c.databaseSize(ctx)
 		c.readWALPosition(ctx, &s)
 		c.readWALStats(ctx, &s)
+		c.readSafety(ctx, &s)
+		c.readPressure(ctx, &s)
+		c.readLongWork(ctx, &s)
 	}
 	return s, err
 }
@@ -38,7 +41,7 @@ const walInsertLSNSQL = sageTag + `SELECT CASE WHEN pg_is_in_recovery() THEN NUL
 // It never fails the system stats: an unreadable position stays zero, an
 // unknown WAL rate for this cycle.
 func (c *Collector) readWALPosition(ctx context.Context, s *SystemStats) {
-	start := time.Now().UTC()
+	start := time.Now()
 	var lsn *int64
 	if err := c.catalogQueryRow(ctx, walInsertLSNSQL).Scan(&lsn); err != nil {
 		c.logFn("WARN", "collector: WAL position unavailable this cycle "+
@@ -48,8 +51,9 @@ func (c *Collector) readWALPosition(ctx context.Context, s *SystemStats) {
 	if lsn == nil {
 		return
 	}
-	end := time.Now().UTC()
-	s.WALLSN, s.WALReadAt = *lsn, start.Add(end.Sub(start)/2)
+	// Converting to UTC drops the monotonic clock. Keep it for rate calculations.
+	s.walReadMark = start.Add(time.Since(start) / 2)
+	s.WALLSN, s.WALReadAt = *lsn, s.walReadMark.UTC()
 }
 
 // walStatsSQL is the cluster's WAL generated since the epoch of

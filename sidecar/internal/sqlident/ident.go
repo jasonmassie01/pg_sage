@@ -42,3 +42,33 @@ func bare(name string) bool {
 	_, keyword := keywords[name]
 	return !keyword
 }
+
+// Unquote resolves one SQL identifier token. SQL input is tokenized before
+// this call. PostgreSQL folds ASCII case in a UTF-8 database.
+func Unquote(s string) string {
+	if strings.HasPrefix(s, `"`) {
+		return UnquoteCatalog(s)
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 'A' || s[i] > 'Z' {
+			continue
+		}
+		text := []byte(s)
+		for j := i; j < len(text); j++ {
+			if text[j] >= 'A' && text[j] <= 'Z' {
+				text[j] += 'a' - 'A'
+			}
+		}
+		return string(text)
+	}
+	return s
+}
+
+// UnquoteCatalog decodes quote_ident output. Already-resolved names must
+// keep case. Do not trim whitespace inside quoted identifiers.
+func UnquoteCatalog(s string) string {
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		return strings.ReplaceAll(s[1:len(s)-1], `""`, `"`)
+	}
+	return s
+}

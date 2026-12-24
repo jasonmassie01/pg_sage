@@ -67,7 +67,7 @@ func (c *Client) chatResult(
 	throttleSuccess := false
 	defer func() { c.releaseThrottle(throttleKey, throttleSuccess) }()
 	reservation, err := c.reserveBudget(cfg, maxTokens,
-		externalReservation(system, user, maxTokens))
+		externalReservation(system, user, maxTokens), ctx)
 	if err != nil {
 		return Response{}, err
 	}

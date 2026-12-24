@@ -18,7 +18,8 @@ function Check({ check }) {
         <span style={{ color: 'var(--text-secondary)' }}>: {check.detail}</span>
       )}
       {check.fix && (
-        <code className="block text-xs font-mono mt-0.5" style={{ color: 'var(--text-primary)' }}>
+        <code className="block text-xs font-mono mt-0.5 whitespace-pre-wrap break-words"
+          style={{ color: 'var(--text-primary)' }}>
           {check.fix}
         </code>
       )}
@@ -33,7 +34,7 @@ export function DoctorReport({ database, doctor }) {
   if (error) {
     return (
       <p role="alert" className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-        The doctor report could not be read ({error}); pg_sage is connected, so you can go on.
+        Could not confirm access ({error}). Check the connection and run the checks again.
       </p>
     )
   }

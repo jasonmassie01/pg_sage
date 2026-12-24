@@ -33,12 +33,13 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks())
 
 describe('TrustPage fleet summary', () => {
-  it('counts levels per class over 500 databases and lists the exceptions', () => {
+  it('counts levels per class over 500 databases and lists the exceptions', async () => {
     trustData = { enforced: true, meaning: 'm', databases: fleetViews(500, i => [
       row('hygiene', 'index_drop', i === 3 || i === 9 ? 'L2' : i === 4 ? 'L3' : 'L1'),
       row('vacuum', 'vacuum', 'L1', i === 8 ? { pending: { id: 1, to: 'L2' } } : {}),
     ]) }
     render(<TrustPage database="all" user={{ role: 'admin' }} />)
+    await screen.findByTestId('model-lift-empty')
     const drop = within(summary()).getByTestId('trust-class-hygiene-index_drop')
     expect(drop).toHaveTextContent('hygiene / index_drop')
     expect(drop).toHaveTextContent('L1 497 · L2 2 · L3 1')
@@ -54,37 +55,41 @@ describe('TrustPage fleet summary', () => {
     expect(screen.queryByRole('button', { name: /Approve/ })).toBeNull()
   })
 
-  it('caps the exception list at 10 and counts the rest', () => {
+  it('caps the exception list at 10 and counts the rest', async () => {
     trustData = { enforced: true, meaning: 'm', databases: fleetViews(500, i => [
       row('hygiene', 'index_drop', i < 40 ? 'L2' : 'L1')]) }
     render(<TrustPage database="all" user={{ role: 'viewer' }} />)
+    await screen.findByTestId('model-lift-empty')
     const drop = within(summary()).getByTestId('trust-class-hygiene-index_drop')
     expect(within(drop).getAllByTestId('trust-exception')).toHaveLength(10)
     expect(drop).toHaveTextContent('30 more')
   })
 
-  it('opens an exception database through the scope', () => {
+  it('opens an exception database through the scope', async () => {
     const onSelectDatabase = vi.fn()
     trustData = { enforced: true, meaning: 'm', databases: fleetViews(8, i => [
       row('hygiene', 'index_drop', i === 2 ? 'L0' : 'L1')]) }
     render(<TrustPage database="all" user={{ role: 'viewer' }}
       onSelectDatabase={onSelectDatabase} />)
+    await screen.findByTestId('model-lift-empty')
     fireEvent.click(within(summary()).getByRole('button', { name: name(2) }))
     expect(onSelectDatabase).toHaveBeenCalledWith(name(2))
   })
 
-  it('keeps one block per database below the threshold', () => {
+  it('keeps one block per database below the threshold', async () => {
     trustData = { enforced: true, meaning: 'm', databases: fleetViews(FLEET_SUMMARY_FROM - 1,
       () => [row('hygiene', 'index_drop', 'L1')]) }
     render(<TrustPage database="all" user={{ role: 'viewer' }} />)
+    await screen.findByTestId('model-lift-empty')
     expect(screen.queryByTestId('trust-summary')).toBeNull()
     expect(screen.getAllByTestId(/^trust-db-/)).toHaveLength(FLEET_SUMMARY_FROM - 1)
   })
 
-  it('summarizes from exactly the threshold and a database with no rows', () => {
+  it('summarizes from exactly the threshold and a database with no rows', async () => {
     trustData = { enforced: true, meaning: 'm', databases: fleetViews(FLEET_SUMMARY_FROM,
       i => (i === 0 ? [] : [row('hygiene', 'index_drop', 'L1')])) }
     render(<TrustPage database="all" user={{ role: 'viewer' }} />)
+    await screen.findByTestId('model-lift-empty')
     expect(within(summary()).getByTestId('trust-class-hygiene-index_drop'))
       .toHaveTextContent(`L1 ${FLEET_SUMMARY_FROM - 1}`)
     expect(summary()).not.toHaveTextContent('waiting for an admin')

@@ -130,11 +130,11 @@ describe('status messages', () => {
     expect(within(node).getByTestId('ask-status-message')).toHaveTextContent(/budget/i)
   })
 
-  it('says an LLM must be configured when none is available', async () => {
+  it('offers Settings and built-in questions when no model is available', async () => {
     const { node } = await renderAnswer(makeAnswer({ status: 'llm_unavailable',
       statements: [], citations: [] }))
     expect(within(node).getByTestId('ask-status-message'))
-      .toHaveTextContent(/LLM must be configured/i)
+      .toHaveTextContent(/connect a model in settings or choose a built-in question/i)
   })
 
   it('says an incomplete answer was cut short and why', async () => {
@@ -143,11 +143,20 @@ describe('status messages', () => {
     const msg = within(node).getByTestId('ask-status-message')
     expect(msg).toHaveTextContent(/cut short/i)
     expect(msg).toHaveTextContent('max_tokens')
+    expect(msg).toHaveTextContent(/reached the length limit/i)
   })
+
+  it.each(['provider: private debug details', '__proto__', null])(
+    'does not expose unknown stop codes %j', async stop => {
+      const { node } = await renderAnswer(makeAnswer({ status: 'incomplete', stop }))
+      const msg = within(node).getByTestId('ask-status-message')
+      expect(msg).toHaveTextContent('Check the evidence below.')
+      expect(msg).not.toHaveTextContent(/private debug|__proto__|null/)
+    })
 })
 
 describe('actions', () => {
-  it('shows a queued proposal with its SQL and sends approval to Actions', async () => {
+  it('shows a queued proposal with its SQL and sends approval to Changes', async () => {
     const { node } = await renderAnswer(makeAnswer({ actions: [proposalAction()] }))
     const action = within(within(node).getByTestId('ask-actions'))
       .getByTestId('ask-action')
@@ -157,18 +166,18 @@ describe('actions', () => {
     expect(action).toHaveTextContent('DROP INDEX CONCURRENTLY idx_orders_customer')
     expect(action).toHaveTextContent('reversible')
     expect(action).toHaveTextContent('needs_approval')
-    const link = within(action).getByRole('link', { name: /actions page/i })
-    expect(link).toHaveAttribute('href', '#/actions')
+    const link = within(action).getByRole('link', { name: /changes page/i })
+    expect(link).toHaveAttribute('href', '#/changes')
     noApproveControls()
   })
 
-  it('shows an already pending proposal with a link to Actions', async () => {
+  it('shows an already pending proposal with a link to Changes', async () => {
     const { node } = await renderAnswer(makeAnswer({
       actions: [proposalAction({ status: 'already_pending' })] }))
     const action = within(node).getByTestId('ask-action')
     expect(action).toHaveTextContent(/already pending/i)
-    expect(within(action).getByRole('link', { name: /actions page/i }))
-      .toHaveAttribute('href', '#/actions')
+    expect(within(action).getByRole('link', { name: /changes page/i }))
+      .toHaveAttribute('href', '#/changes')
   })
 
   it.each(['blocked', 'refused', 'failed'])('shows the reason a proposal was %s',

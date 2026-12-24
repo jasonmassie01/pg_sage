@@ -17,7 +17,7 @@ func TestClassifyInvariantUsesPrescribedRemediationClasses(t *testing.T) {
 	}{
 		{
 			name: "missing FK index", kind: InvariantMissingFKIndex,
-			wantClass: RemediationVerifiedIndex, auto: true, verify: true,
+			wantClass: RemediationVerifiedIndex, auto: false, verify: true,
 		},
 		{
 			name: "unbounded append table", kind: InvariantUnboundedAppend,
@@ -75,10 +75,9 @@ func TestClassifyInvariantRejectsKindsWithoutADetector(t *testing.T) {
 	}
 }
 
-func TestDefaultPolicyUsesExistingOscillationLimit(t *testing.T) {
-	policy := DefaultPolicy()
-	if policy.OscillationLimit != 3 {
-		t.Fatalf("oscillation limit = %d, want 3", policy.OscillationLimit)
+func TestDefaultPolicyHasNoAutomaticAuthority(t *testing.T) {
+	if p := DefaultPolicy(); p.AllowRetentionApply {
+		t.Fatalf("default retention allowed: %+v", p)
 	}
 }
 

@@ -26,7 +26,7 @@ func sourceFixReportHandler(mgr *fleet.DatabaseManager, cfg *config.Config,
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil || id <= 0 {
-			jsonError(w, "finding id must be a positive integer", http.StatusBadRequest)
+			deny(w, "finding id must be a positive integer", http.StatusBadRequest)
 			return
 		}
 		dbName, ok := readDatabaseParam(w, r)
@@ -35,11 +35,11 @@ func sourceFixReportHandler(mgr *fleet.DatabaseManager, cfg *config.Config,
 		}
 		selected, ok := resolveSingleDatabaseRequestPool(mgr, dbName)
 		if !ok {
-			jsonError(w, "database is required", http.StatusBadRequest)
+			deny(w, "database is required", http.StatusBadRequest)
 			return
 		}
 		if selected.pool == nil {
-			jsonError(w, "database not found", http.StatusNotFound)
+			deny(w, "database not found", http.StatusNotFound)
 			return
 		}
 		tools := agenttools.New(selected.pool,

@@ -153,3 +153,33 @@ func cardCall(t *testing.T, h http.Handler, method, path string,
 func operatorUser() *auth.User { return &auth.User{ID: 2, Email: "op@x", Role: "operator"} }
 
 func viewerUser() *auth.User { return &auth.User{ID: 3, Email: "view@x", Role: "viewer"} }
+
+// A POST can finish before the statement does. Follow only an explicit
+// acceptance on this same database and queue row, never send the POST again.
+func approvalReceipt(t *testing.T, h http.Handler, fx *cardFixture, code int,
+	b map[string]any) (int, map[string]any) {
+	t.Helper()
+	if code != http.StatusAccepted {
+		return code, b
+	}
+	if b["execution_started"] != true || b["executed"] == true || b["status"] != "executing" ||
+		b["database"] != "orders" || b["queue_id"] != float64(fx.queueID) || b["finished_at"] != nil {
+		t.Fatalf("invalid in-flight receipt: %d %v", code, b)
+	}
+	for end := time.Now().Add(25 * time.Second); ; {
+		code, b = cardCall(t, h, http.MethodGet, changeURL(fx), nil)
+		if code != http.StatusOK || b["queue_id"] != float64(fx.queueID) || b["database"] != "orders" {
+			t.Fatalf("wrong receipt: %d %v", code, b)
+		}
+		if b["status"] != "executing" {
+			if b["finished_at"] == nil {
+				t.Fatalf("missing terminal time: %v", b)
+			}
+			return code, b
+		}
+		if time.Now().After(end) {
+			t.Fatalf("approval never settled: %v", b)
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+}

@@ -66,7 +66,7 @@ llm:
 		"SAGE_DATABASE_URL_FILE=" + dsnFile,
 		"SAGE_TLS_CERT=" + pair.CertPath, "SAGE_TLS_KEY=" + pair.KeyPath,
 	}, "--config", path)
-	child.waitForOutput(t, childStartTimeout, "[api] listening on "+api+" (TLS)")
+	child.waitForOutput(t, childStartTimeout, "[api] listening on "+api+" (TLS)", "[api] ready")
 	waitForListeners(t, 10*time.Second, api)
 
 	client := tlsClient(t, pair.CertPath)

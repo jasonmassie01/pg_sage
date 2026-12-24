@@ -37,6 +37,14 @@ describe('SecretsPostureBanner', () => {
     expect(banner).toHaveTextContent(/restore/i)
   })
 
+  it('explains how to preserve a generated key on ephemeral storage', async () => {
+    respond({ secrets_at_rest: 'sealed', key_source: 'generated', temporary_place: true })
+    render(<SecretsPostureBanner isAdmin />)
+    const warning = await screen.findByRole('alert')
+    expect(warning).toHaveTextContent(/back up.*encryption.key/i)
+    expect(warning).toHaveTextContent(/named volume/i)
+  })
+
   it('stays hidden when secrets are sealed', async () => {
     respond({ secrets_at_rest: 'sealed', key_source: 'generated', plaintext_rows: 0 })
     render(<SecretsPostureBanner isAdmin />)

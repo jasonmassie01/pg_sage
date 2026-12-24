@@ -193,12 +193,30 @@ func TestHelmChartDataVolume(t *testing.T) {
 		t.Fatal("no data volume")
 		return nil
 	}
-	if v := volume(mustRender(t, nil)); v["emptyDir"] == nil {
-		t.Fatalf("default data volume = %v", v)
+	defaults := mustRender(t, nil)
+	claim := onlyDoc(t, defaults, "data.yaml")
+	name := at(t, claim, "metadata", "name")
+	if at(t, volume(defaults), "persistentVolumeClaim", "claimName") != name ||
+		at(t, claim, "metadata", "annotations", "helm.sh/resource-policy") != "keep" ||
+		at(t, claim, "spec", "resources", "requests", "storage") != "64Mi" {
+		t.Fatalf("unsafe data volume: %v", claim)
+	}
+	if _, err := renderChart(t, map[string]any{"persistence": map[string]any{"enabled": false}}); err == nil || !strings.Contains(err.Error(), "encryptionKeyKey") {
+		t.Fatalf("no key: %v", err)
+	}
+	temporary := mustRender(t, map[string]any{
+		"persistence": map[string]any{"enabled": false},
+		"secrets":     map[string]any{"encryptionKeyKey": "key"},
+	})
+	if volume(temporary)["emptyDir"] == nil {
+		t.Fatal("explicit temporary volume ignored")
 	}
 	out := mustRender(t, map[string]any{
 		"persistence": map[string]any{"existingClaim": "pg-sage-data"},
 		"secrets":     map[string]any{"encryptionKeyKey": "encryption-key"}})
+	if len(renderedDocs(t, "data.yaml", out["data.yaml"])) != 0 {
+		t.Fatal("duplicate claim")
+	}
 	if v := volume(out); at(t, v, "persistentVolumeClaim", "claimName") != "pg-sage-data" {
 		t.Fatalf("claimed data volume = %v", v)
 	}

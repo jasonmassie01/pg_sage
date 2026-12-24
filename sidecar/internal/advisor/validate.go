@@ -43,7 +43,7 @@ func TransformForCloud(
 		return findings
 	}
 	if profile.ConfigMechanism == provider.ConfigGuidanceOnly {
-		return transformGuidanceOnly(findings)
+		return transformGuidanceOnly(findings, profile.Name)
 	}
 	known := settingsByName(settings)
 	out := make([]analyzer.Finding, 0, len(findings))

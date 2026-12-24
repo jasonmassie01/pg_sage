@@ -56,6 +56,7 @@ type GradeRequirement struct {
 // EnrollmentDeadlineHours for the first grade, Grades as the baseline and
 // Enrollment's cycle, batch and owner rule.
 type SetRequirements struct {
+	Areas                   []AreaRequirement      `json:"areas,omitempty" yaml:"areas,omitempty"`
 	Grades                  []GradeRequirement     `json:"grades,omitempty"`
 	OwnerRequired           bool                   `json:"owner_required,omitempty"`
 	TTLHours                int                    `json:"ttl_hours,omitempty"`

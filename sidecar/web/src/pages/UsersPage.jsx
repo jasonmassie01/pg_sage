@@ -1,3 +1,6 @@
+import { jsonWrite } from '../lib/api'
+import { SignInRequest } from './users/SignInRequests'
+import { RoleEditor } from './users/RoleEditor'
 import { Fragment, useState, useEffect, useCallback } from 'react'
 import { SSOGrantNotice, UserSSOCell } from './users/UserSSOControls'
 import { grantLinkURL, issueSSOLinkGrant, unlinkUserSSO } from './users/ssoApi'
@@ -14,6 +17,7 @@ import { formatTime } from '../lib/time'
 
 export function UsersPage({ currentUser, authMode = currentUser?.auth_mode }) {
   const platformManaged = authMode === 'databricks_app'
+  const [notice, setNotice] = useState('')
   const [users, setUsers] = useState([])
   const [error, setError] = useState(null)
   const [email, setEmail] = useState('')
@@ -54,14 +58,8 @@ export function UsersPage({ currentUser, authMode = currentUser?.auth_mode }) {
     setCreating(true)
     setError(null)
     try {
-      const res = await fetch('/api/v1/users', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(ssoOnly
-          ? { email, role, sso_only: true }
-          : { email, password, role }),
-      })
+      const res = await jsonWrite('POST', '/api/v1/users', ssoOnly
+        ? { email, role, sso_only: true } : { email, password, role })
       if (!res.ok) {
         const data = await res.json()
         throw new Error(data.error || 'Failed to create user')
@@ -109,19 +107,18 @@ export function UsersPage({ currentUser, authMode = currentUser?.auth_mode }) {
     }
   }
 
-  async function handleRoleChange(id, newRole) {
+  async function handleRoleChange(user, newRole) {
+    setError(null)
+    setNotice('')
     try {
-      const res = await fetch(`/api/v1/users/${id}/role`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ role: newRole }),
-      })
+      const res = await jsonWrite('PUT', `/api/v1/users/${user.id}/role`, { role: newRole })
       if (!res.ok) {
         const data = await res.json().catch(() => ({}))
         throw new Error(data.error || 'Failed to update role')
       }
-      fetchUsers()
+      setUsers(rows => rows.map(row => row.id === user.id ? { ...row, role: newRole } : row))
+      setNotice(`${user.email} now has the ${newRole} role.`)
+      await fetchUsers()
     } catch (err) {
       setError(err.message)
     }
@@ -166,8 +163,9 @@ export function UsersPage({ currentUser, authMode = currentUser?.auth_mode }) {
     <div>
       {dialog}
       <ResetPasswordDialog reset={resetConfirm} />
+      {notice && <p role="status">{notice}</p>}
       {error && (
-        <div className="text-sm p-3 rounded mb-4"
+        <div role="alert" className="text-sm p-3 rounded mb-4"
           style={{
             background: 'rgba(239,68,68,0.1)',
             color: 'var(--red)',
@@ -177,6 +175,9 @@ export function UsersPage({ currentUser, authMode = currentUser?.auth_mode }) {
         </div>
       )}
 
+      {!platformManaged && users.filter(u => u.pending_since).map(user => (
+        <SignInRequest key={user.id} user={user} reload={fetchUsers} />
+      ))}
       {!platformManaged && <SSOGrantNotice grant={grant} onDismiss={() => setGrant(null)} />}
       {!platformManaged && <TempPasswordNotice reset={reset} onDismiss={() => setReset(null)} />}
 
@@ -198,24 +199,24 @@ export function UsersPage({ currentUser, authMode = currentUser?.auth_mode }) {
         <form onSubmit={handleCreate}
           className="flex items-end gap-3 flex-wrap">
           <div>
-            <label className="block text-xs mb-1"
+            <label htmlFor="user-email" className="block text-xs mb-1"
               style={{ color: 'var(--text-secondary)' }}>
               Email
             </label>
             <input type="email" value={email} required
-              data-testid="add-user-email"
+              id="user-email" data-testid="add-user-email"
               onChange={e => setEmail(e.target.value)}
               className="px-3 py-1.5 rounded text-sm"
               style={inputStyle} />
           </div>
           <div>
-            <label className="block text-xs mb-1"
+            <label htmlFor="user-password" className="block text-xs mb-1"
               style={{ color: 'var(--text-secondary)' }}>
               Password
             </label>
             <input type="password" value={password} required={!ssoOnly}
               disabled={ssoOnly}
-              data-testid="add-user-password"
+              id="user-password" data-testid="add-user-password"
               onChange={e => setPassword(e.target.value)}
               className="px-3 py-1.5 rounded text-sm"
               style={{ ...inputStyle, opacity: ssoOnly ? 0.5 : 1 }} />
@@ -231,12 +232,12 @@ export function UsersPage({ currentUser, authMode = currentUser?.auth_mode }) {
             SSO only (no password)
           </label>
           <div>
-            <label className="block text-xs mb-1"
+            <label htmlFor="user-role" className="block text-xs mb-1"
               style={{ color: 'var(--text-secondary)' }}>
               Role
             </label>
             <select value={role}
-              data-testid="add-user-role"
+              id="user-role" data-testid="add-user-role"
               onChange={e => setRole(e.target.value)}
               className="px-3 py-1.5 rounded text-sm"
               style={inputStyle}>
@@ -277,7 +278,7 @@ export function UsersPage({ currentUser, authMode = currentUser?.auth_mode }) {
             </tr>
           </thead>
           <tbody>
-            {users.map(u => {
+            {users.filter(u => !u.pending_since).map(u => {
               const isCurrentUser = currentUser?.id === u.id
               const isLastAdmin =
                 u.role === 'admin' && !u.disabled && adminCount <= 1
@@ -293,44 +294,31 @@ export function UsersPage({ currentUser, authMode = currentUser?.auth_mode }) {
                 style={{
                   borderBottom: '1px solid var(--border)',
                 }}>
-                <td className="px-4 py-2"
+                <td data-label="Email" className="px-4 py-2"
                   style={{ color: 'var(--text-primary)' }}>
                   {u.email}
                   <DisabledBadge user={u} />
+                  {u.prior_sign_in && <small> Signed in before approval was available</small>}
                 </td>
-                <td className="px-4 py-2">
-                  <select value={u.role}
-                    onChange={e =>
-                      handleRoleChange(u.id, e.target.value)
-                    }
-                    disabled={roleLocked}
-                    title={lockTitle}
-                    data-testid="user-role-select"
-                    className="px-2 py-1 rounded text-xs"
-                    style={{
-                      ...inputStyle,
-                      opacity: roleLocked ? 0.6 : 1,
-                    }}>
-                    <option value="viewer">viewer</option>
-                    <option value="operator">operator</option>
-                    <option value="admin">admin</option>
-                  </select>
+                <td data-label="Role" className="px-4 py-2">
+                  <RoleEditor key={u.role} user={u} locked={roleLocked} lockTitle={lockTitle}
+                    askConfirm={askConfirm} onSave={handleRoleChange} />
                 </td>
-                <td className="px-4 py-2">
+                <td data-label="Sign-in" className="px-4 py-2">
                   {platformManaged ? 'Databricks' : <UserSSOCell user={u} onUnlink={handleUnlink}
                     onGrant={handleGrant} />}
                 </td>
-                <td className="px-4 py-2"
+                <td data-label="Created" className="px-4 py-2"
                   style={{ color: 'var(--text-secondary)' }}>
                   {formatTime(u.created_at)}
                 </td>
-                <td className="px-4 py-2"
+                <td data-label="Last login" className="px-4 py-2"
                   style={{ color: 'var(--text-secondary)' }}>
                   {u.last_login
                     ? formatTime(u.last_login)
                     : 'Never'}
                 </td>
-                {!platformManaged && <td className="px-4 py-2 text-right">
+                {!platformManaged && <td data-label="Actions" className="px-4 py-2 text-right">
                   <UserStatusButton user={u}
                     locked={!u.disabled && (isCurrentUser || isLastAdmin)}
                     lockTitle={isCurrentUser
@@ -360,7 +348,7 @@ export function UsersPage({ currentUser, authMode = currentUser?.auth_mode }) {
                 </td>}
               </tr>
               {grantsOpen === u.id && u.role !== 'admin' && <tr>
-                <td colSpan={6}><UserDatabaseGrants user={u} /></td>
+                <td data-label="Databases" colSpan={6}><UserDatabaseGrants user={u} /></td>
               </tr>}
               </Fragment>
               )

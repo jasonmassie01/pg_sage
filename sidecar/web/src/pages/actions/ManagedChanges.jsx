@@ -119,8 +119,13 @@ function Card({ database, record, canDecide, onDecided }) {
           {p.blockers.map(b => <li key={b}>{b}</li>)}
         </ul>
       )}
-      <Command testid="managed-change-cli" label="Command" text={p.cli} />
-      <Command testid="managed-change-rollback" label="Rollback" text={p.rollback?.cli} />
+      <p className="text-sm">You run this change with your provider.
+        pg_sage checks when the new value takes effect.</p>
+      <details>
+        <summary className="cursor-pointer">Show the steps</summary>
+        <Command testid="managed-change-cli" label="Command" text={p.cli} />
+        <Command testid="managed-change-rollback" label="Rollback" text={p.rollback?.cli} />
+      </details>
       {p.notes?.length > 0 && (
         <ul className="text-xs list-disc pl-4" style={muted}>
           {p.notes.map(n => <li key={n}>{n}</li>)}

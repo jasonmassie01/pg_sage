@@ -52,8 +52,8 @@ export function fleetAutonomy(rows) {
   return { levels, autoByFamily, unknown, reported, total: list.length }
 }
 
-const NOTHING_AUTO = 'Nothing auto-executes right now; actions queue for'
-  + ' approval or are observe-only'
+const NOTHING_AUTO = 'Nothing auto-executes right now. Changes wait for'
+  + ' approval or stay in observation mode.'
 
 // liveHint is the tooltip for one database's families.
 export function liveHint(families) {

@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
+import { settleView } from './test/settleView'
 
 // The Facts page is a top-level page: "Facts" in the nav, #/facts route,
 // and it reads the selected database's facts.
@@ -49,6 +50,7 @@ describe('Facts route', () => {
   it('links Facts in the nav and opens the Facts page', async () => {
     render(<App />)
     await screen.findByTestId('app-loaded')
+    await settleView()
     const link = screen.getByTestId('nav-facts')
     expect(link).toHaveAccessibleName('Facts')
     expect(link).toHaveAttribute('href', '#/facts')

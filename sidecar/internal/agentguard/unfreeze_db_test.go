@@ -43,7 +43,7 @@ func TestUnfreeze_AfterKillTwoPeopleRestoresAndRotates(t *testing.T) {
 	a, b := f.newAdmin(t), f.newAdmin(t)
 	sponsor := admin{id: *p.SponsorUserID, email: "sponsor@example.com"}
 
-	res, err := f.sw.Unfreeze(ctx, unfreezeBy(p, a, "incident closed"))
+	res, err := f.sw.reviewedUnfreeze(ctx, unfreezeBy(p, a, "incident closed"))
 	require.NoError(t, err)
 	require.True(t, res.Pending)
 	require.False(t, res.Applied)
@@ -53,16 +53,16 @@ func TestUnfreeze_AfterKillTwoPeopleRestoresAndRotates(t *testing.T) {
 	login, _ := f.attrs(t, p.BrokerRole())
 	require.False(t, login, "nothing changes before the second admin")
 
-	again, err := f.sw.Unfreeze(ctx, unfreezeBy(p, a, "incident closed"))
+	again, err := f.sw.reviewedUnfreeze(ctx, unfreezeBy(p, a, "incident closed"))
 	require.NoError(t, err)
 	require.True(t, again.Pending, "the requester cannot be the second person")
 	require.Equal(t, res.RequestID, again.RequestID)
 
-	_, err = f.sw.Unfreeze(ctx, unfreezeBy(p, sponsor, "ok"))
+	_, err = f.sw.reviewedUnfreeze(ctx, unfreezeBy(p, sponsor, "ok"))
 	require.ErrorIs(t, err, ErrSponsorCannotApprove)
 
 	since := time.Now().Add(-time.Second)
-	done, err := f.sw.Unfreeze(ctx, unfreezeBy(p, b, "agreed"))
+	done, err := f.sw.reviewedUnfreeze(ctx, unfreezeBy(p, b, "agreed"))
 	require.NoError(t, err)
 	require.True(t, done.Applied)
 	require.False(t, done.Pending)
@@ -119,9 +119,9 @@ func TestUnfreeze_SingleOperatorModeNeedsAReason(t *testing.T) {
 	_, err := f.sw.Kill(ctx, killPrincipal(p))
 	require.NoError(t, err)
 	a := f.newAdmin(t)
-	_, err = f.sw.Unfreeze(ctx, unfreezeBy(p, a, ""))
+	_, err = f.sw.reviewedUnfreeze(ctx, unfreezeBy(p, a, ""))
 	require.ErrorIs(t, err, ErrInvalid)
-	res, err := f.sw.Unfreeze(ctx, unfreezeBy(p, a, "on call alone tonight"))
+	res, err := f.sw.reviewedUnfreeze(ctx, unfreezeBy(p, a, "on call alone tonight"))
 	require.NoError(t, err)
 	require.True(t, res.Applied)
 	require.True(t, res.SingleOperator)
@@ -136,7 +136,7 @@ func TestUnfreeze_PlainFreezeOneAdminStillRotates(t *testing.T) {
 	_, err := f.sw.Freeze(ctx, FreezeRequest{PrincipalID: p.ID, Reason: "check",
 		Actor: "op@example.com"})
 	require.NoError(t, err)
-	res, err := f.sw.Unfreeze(ctx, unfreezeBy(p, f.newAdmin(t), ""))
+	res, err := f.sw.reviewedUnfreeze(ctx, unfreezeBy(p, f.newAdmin(t), ""))
 	require.NoError(t, err)
 	require.True(t, res.Applied)
 	require.Equal(t, 1, res.Quorum)
@@ -154,10 +154,10 @@ func TestUnfreeze_BlockedByEmergencyStopThenApplies(t *testing.T) {
 	_, err := f.sw.Kill(ctx, killPrincipal(p))
 	require.NoError(t, err)
 	a, b := f.newAdmin(t), f.newAdmin(t)
-	_, err = f.sw.Unfreeze(ctx, unfreezeBy(p, a, "done"))
+	_, err = f.sw.reviewedUnfreeze(ctx, unfreezeBy(p, a, "done"))
 	require.NoError(t, err)
 	f.setRuntime(func(r *policy.RuntimeState) { r.EmergencyStop = true })
-	_, err = f.sw.Unfreeze(ctx, unfreezeBy(p, b, "done"))
+	_, err = f.sw.reviewedUnfreeze(ctx, unfreezeBy(p, b, "done"))
 	var withheld *executor.WithheldError
 	require.True(t, errors.As(err, &withheld), "got %v", err)
 	require.Equal(t, string(policy.ReasonEmergencyStop), withheld.Decision.BlockedReason)
@@ -169,11 +169,11 @@ func TestUnfreeze_BlockedByEmergencyStopThenApplies(t *testing.T) {
 		r.EmergencyStop = false
 		r.TrustLevel = policy.TrustObservation
 	})
-	_, err = f.sw.Unfreeze(ctx, unfreezeBy(p, b, "done"))
+	_, err = f.sw.reviewedUnfreeze(ctx, unfreezeBy(p, b, "done"))
 	require.True(t, errors.As(err, &withheld), "observation trust withholds: %v", err)
 
 	f.setRuntime(func(r *policy.RuntimeState) { r.TrustLevel = policy.TrustAdvisory })
-	res, err := f.sw.Unfreeze(ctx, unfreezeBy(p, b, "done"))
+	res, err := f.sw.reviewedUnfreeze(ctx, unfreezeBy(p, b, "done"))
 	require.NoError(t, err)
 	require.True(t, res.Applied)
 }
@@ -183,13 +183,13 @@ func TestUnfreeze_Errors(t *testing.T) {
 	p, _ := f.ensured(t)
 	ctx := context.Background()
 	a := f.newAdmin(t)
-	_, err := f.sw.Unfreeze(ctx, unfreezeBy(p, a, "x"))
+	_, err := f.sw.reviewedUnfreeze(ctx, unfreezeBy(p, a, "x"))
 	require.ErrorIs(t, err, ErrNotFrozen)
 	ghost := p
 	ghost.ID = "agp_qqqqqqqqqqqqqqqqqqqq"
-	_, err = f.sw.Unfreeze(ctx, unfreezeBy(ghost, a, "x"))
+	_, err = f.sw.reviewedUnfreeze(ctx, unfreezeBy(ghost, a, "x"))
 	require.ErrorIs(t, err, ErrNotFound)
-	_, err = f.sw.Unfreeze(ctx, UnfreezeRequest{PrincipalID: p.ID, Actor: "a"})
+	_, err = f.sw.reviewedUnfreeze(ctx, UnfreezeRequest{PrincipalID: p.ID, Actor: "a"})
 	require.ErrorIs(t, err, ErrApprovalRequired)
 	down, err := NewSwitch(KillDeps{Store: NewStore(nil), Config: DefaultKillConfig(),
 		Targets: func(context.Context) ([]KillTarget, error) { return f.targets, nil }})
@@ -209,10 +209,10 @@ func TestUnfreeze_PendingExpires(t *testing.T) {
 	_, err := f.sw.Kill(ctx, killPrincipal(p))
 	require.NoError(t, err)
 	a, b := f.newAdmin(t), f.newAdmin(t)
-	first, err := f.sw.Unfreeze(ctx, unfreezeBy(p, a, "x"))
+	first, err := f.sw.reviewedUnfreeze(ctx, unfreezeBy(p, a, "x"))
 	require.NoError(t, err)
 	time.Sleep(400 * time.Millisecond)
-	res, err := f.sw.Unfreeze(ctx, unfreezeBy(p, b, "x"))
+	res, err := f.sw.reviewedUnfreeze(ctx, unfreezeBy(p, b, "x"))
 	require.NoError(t, err)
 	require.True(t, res.Pending)
 	require.Equal(t, b.email, res.RequestedBy)
@@ -229,7 +229,7 @@ func TestUnfreeze_KillSupersedesPending(t *testing.T) {
 	_, err := f.sw.Kill(ctx, killPrincipal(p))
 	require.NoError(t, err)
 	a, b := f.newAdmin(t), f.newAdmin(t)
-	first, err := f.sw.Unfreeze(ctx, unfreezeBy(p, a, "x"))
+	first, err := f.sw.reviewedUnfreeze(ctx, unfreezeBy(p, a, "x"))
 	require.NoError(t, err)
 	_, err = f.sw.Kill(ctx, killPrincipal(p))
 	require.NoError(t, err)
@@ -237,7 +237,7 @@ func TestUnfreeze_KillSupersedesPending(t *testing.T) {
 	require.NoError(t, f.super.QueryRow(ctx, `SELECT status FROM sage.guard_unfreeze_requests
 		WHERE id = $1`, first.RequestID).Scan(&status))
 	require.Equal(t, "superseded", status)
-	res, err := f.sw.Unfreeze(ctx, unfreezeBy(p, b, "x"))
+	res, err := f.sw.reviewedUnfreeze(ctx, unfreezeBy(p, b, "x"))
 	require.NoError(t, err)
 	require.True(t, res.Pending, "b starts a new request; a's was for the old kill")
 }
@@ -249,7 +249,7 @@ func TestUnfreeze_ConcurrentSecondApprovers(t *testing.T) {
 	ctx := context.Background()
 	_, err := f.sw.Kill(ctx, killPrincipal(p))
 	require.NoError(t, err)
-	_, err = f.sw.Unfreeze(ctx, unfreezeBy(p, f.newAdmin(t), "x"))
+	_, err = f.sw.reviewedUnfreeze(ctx, unfreezeBy(p, f.newAdmin(t), "x"))
 	require.NoError(t, err)
 	approvers := []admin{f.newAdmin(t), f.newAdmin(t), f.newAdmin(t)}
 	since := time.Now().Add(-time.Second)
@@ -260,7 +260,7 @@ func TestUnfreeze_ConcurrentSecondApprovers(t *testing.T) {
 		wg.Add(1)
 		go func(i int, a admin) {
 			defer wg.Done()
-			results[i], errs[i] = f.sw.Unfreeze(ctx, unfreezeBy(p, a, "x"))
+			results[i], errs[i] = f.sw.reviewedUnfreeze(ctx, unfreezeBy(p, a, "x"))
 		}(i, a)
 	}
 	wg.Wait()
@@ -289,20 +289,30 @@ func TestRelease_FleetFlagTwoPeople(t *testing.T) {
 	a, b := f.newAdmin(t), f.newAdmin(t)
 	rel := ReleaseRequest{Scope: KillScopeAll, Reason: "over", Actor: a.email,
 		ActorUserID: a.id}
-	res, err := f.sw.Release(ctx, rel)
+	res, err := f.sw.reviewedRelease(ctx, rel)
 	require.NoError(t, err)
-	require.True(t, res.Pending)
-	frozen, _, err := f.sw.Frozen(ctx, p.ID, f.db)
+	require.True(t, res.Pending && !res.Applied)
+	require.Positive(t, res.RequestID)
+	first := res.RequestID
+	// An empty principal isolates the fleet flag from p's individual hold.
+	frozen, reason, err := f.sw.Frozen(ctx, "", f.db)
 	require.NoError(t, err)
 	require.True(t, frozen)
+	require.Equal(t, "fleet frozen: kill: fleet", reason)
 	rel.Actor, rel.ActorUserID = b.email, b.id
-	res, err = f.sw.Release(ctx, rel)
+	res, err = f.sw.reviewedRelease(ctx, rel)
 	require.NoError(t, err)
-	require.True(t, res.Applied)
-	frozen, _, err = f.sw.Frozen(ctx, p.ID, f.db)
+	require.True(t, res.Applied && !res.Pending)
+	require.Equal(t, first, res.RequestID)
+	frozen, reason, err = f.sw.Frozen(ctx, "", f.db)
 	require.NoError(t, err)
 	require.False(t, frozen)
+	require.Empty(t, reason)
+	frozen, reason, err = f.sw.Frozen(ctx, p.ID, f.db)
+	require.NoError(t, err)
+	require.True(t, frozen)
+	require.Equal(t, "principal frozen: kill: fleet", reason)
 	require.Equal(t, StatusFrozen, mustGet(t, f.store, p.ID).Status)
-	_, err = f.sw.Release(ctx, rel)
+	_, err = f.sw.reviewedRelease(ctx, rel)
 	require.ErrorIs(t, err, ErrNotFrozen, "nothing left to release")
 }

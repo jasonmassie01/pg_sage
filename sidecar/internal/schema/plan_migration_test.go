@@ -34,9 +34,10 @@ func TestPlansStep_FollowsTheBacktestStep(t *testing.T) {
 	// review-03b's ddlReviewPlans adds sage.plan_step_origin, which
 	// references sage.plan_step and alters nothing of it. The T6 round-1
 	// ddlReviewForeignKeyIndexes indexes sage.plan_step_origin (run_id) and
-	// alters nothing of sage.plan_step.
+	// alters nothing of sage.plan_step. ddlPlanStepItem extends ordinal
+	// checks for upgrade tasks and exposes their existing step records.
 	want := "ddlPlans,ddlPlanStepRun,ddlPlanStepApproval,ddlPlanOperatorSteps," +
-		"ddlPlanApprovalModes,ddlReviewPlans,ddlReviewForeignKeyIndexes"
+		"ddlPlanApprovalModes,ddlReviewPlans,ddlReviewForeignKeyIndexes,ddlPlanStepItem"
 	if strings.Join(naming, ",") != want {
 		t.Fatalf("steps naming sage.plan_step = %v, want %s", naming, want)
 	}

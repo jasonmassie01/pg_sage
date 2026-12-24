@@ -10,7 +10,7 @@ import (
 // LedgerReasons. The list must be exactly the reasons a decision can be
 // recorded with: the gate's own (this package), the agent decider's and
 // the core agent reasons D1 and D2 record. The constants are read from
-// source (doc_coverage_test.go's collector), so a new reason cannot ship
+// source (documented_verdicts_test.go's collector), so a new reason cannot ship
 // without being filterable, and a removed one cannot linger.
 
 // executorLedgerReasons are the reasons the executor records itself,

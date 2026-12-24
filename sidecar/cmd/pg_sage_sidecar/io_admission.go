@@ -18,6 +18,12 @@ const ioSampleInterval = time.Minute
 // applies that database's own load-admission attestation.
 func databaseExecConfig(base *config.Config, db config.DatabaseConfig) *config.Config {
 	execCfg := config.Clone(base)
+	if db.CollectorIntervalSeconds > 0 {
+		execCfg.Collector.IntervalSeconds = db.CollectorIntervalSeconds
+	}
+	if db.AnalyzerIntervalSeconds > 0 {
+		execCfg.Analyzer.IntervalSeconds = db.AnalyzerIntervalSeconds
+	}
 	execCfg.Verify.IOCapacity = nil
 	if capacity := db.Verify.IOCapacity; capacity != nil {
 		declared := *capacity

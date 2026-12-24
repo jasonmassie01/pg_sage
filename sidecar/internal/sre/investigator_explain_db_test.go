@@ -67,7 +67,8 @@ func cachedTexts(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 	for _, id := range ids {
 		var q string
 		if err := pool.QueryRow(ctx, `SELECT query FROM pg_stat_statements
-			WHERE queryid = $1 LIMIT 1`, id).Scan(&q); err != nil {
+			WHERE queryid = $1 AND dbid = (SELECT oid FROM pg_database
+			WHERE datname = current_database()) LIMIT 1`, id).Scan(&q); err != nil {
 			t.Fatalf("text of %d: %v", id, err)
 		}
 		texts[id] = q

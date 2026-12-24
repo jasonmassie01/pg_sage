@@ -2,7 +2,6 @@ package api
 
 import (
 	"fmt"
-	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +20,15 @@ func validatedConfigWrites(
 	var errs []string
 	for key, raw := range body {
 		value := fmt.Sprintf("%v", raw)
+		if key == "api.public_url" {
+			current, ok := raw.(string)
+			normalized, err := config.PublicURL(current)
+			if !ok || err != nil {
+				errs = append(errs, "Enter the whole address, for example https://sage.example.com.")
+				continue
+			}
+			value = normalized
+		}
 		if isMaskedSecretUpdate(key, value) {
 			continue
 		}
@@ -98,6 +106,10 @@ func hotReload(cfg *config.Config, key, value string) {
 	config.LockForHotReload()
 	defer config.UnlockForHotReload()
 	switch {
+	case key == "api.public_url":
+		cfg.API.PublicURL = value
+	case key == "briefing.schedule":
+		cfg.Briefing.Schedule = value
 	case strings.HasPrefix(key, "collector."):
 		hotReloadCollector(cfg, key, value)
 	case strings.HasPrefix(key, "analyzer."):
@@ -273,6 +285,9 @@ func hotReloadLLM(cfg *config.Config, key, v string) {
 		cfg.LLM.TokenBudgetDaily = atoi(v)
 	case "llm.fleet_token_budget_daily":
 		cfg.LLM.FleetTokenBudgetDaily = atoi(v)
+	case "llm.daily_tokens":
+		cfg.LLM.DailyTokens = atoi(v)
+		cfg.LLM.UseDailyTokens = true
 	case "llm.global_token_budget_daily":
 		cfg.LLM.GlobalTokenBudgetDaily = atoi(v)
 	case "llm.context_budget_tokens":
@@ -431,8 +446,6 @@ func hotReloadAgentNative(cfg *config.Config, key, v string) {
 	switch key {
 	case "policy.profile":
 		cfg.Policy.Profile = v
-	case "value.toil_model_version":
-		cfg.Value.ToilModelVersion = atoi(v)
 	case "verify.window_minutes":
 		cfg.Verify.WindowMinutes = atoi(v)
 	case "verify.window_max_minutes":
@@ -464,34 +477,4 @@ func hotReloadAgentNative(cfg *config.Config, key, v string) {
 	case "mcp.transport":
 		cfg.MCP.Transport = v
 	}
-}
-
-func atoi(s string) int {
-	n, err := strconv.Atoi(s)
-	if err != nil {
-		slog.Warn("hotReload: invalid int",
-			"value", s, "error", err)
-		return 0
-	}
-	return n
-}
-
-func atoi64(s string) int64 {
-	n, err := strconv.ParseInt(s, 10, 64)
-	if err != nil {
-		slog.Warn("hotReload: invalid int64",
-			"value", s, "error", err)
-		return 0
-	}
-	return n
-}
-
-func atof(s string) float64 {
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil {
-		slog.Warn("hotReload: invalid float",
-			"value", s, "error", err)
-		return 0
-	}
-	return f
 }

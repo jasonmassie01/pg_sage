@@ -30,6 +30,7 @@ const (
 	connMarker  = "PostgreSQL connection management expert"
 	walMarker   = "PostgreSQL WAL and checkpoint tuning expert"
 	briefMarker = "Write a concise health briefing"
+	lookMarker  = "first look of a PostgreSQL database"
 )
 
 // Stub answers. Each rationale carries a marker, so a finding whose
@@ -41,7 +42,7 @@ const (
 	walBody = `[{"object_identifier":"instance","severity":"info",` +
 		`"rationale":"STUB-WAL: spread checkpoints further apart",` +
 		`"recommended_sql":"ALTER SYSTEM SET checkpoint_timeout = '15min'"}]`
-	stubBriefing = "STUB-BRIEFING: no urgent issues; review the open findings."
+	stubSummary = `{"summary":"Review the sequence before it reaches its limit."}`
 )
 
 func TestLLMDefaultPath(t *testing.T) {
@@ -68,28 +69,28 @@ func TestLLMDefaultPath(t *testing.T) {
 }
 
 // Happy path: within the first cycles the advisor turns valid and fenced
-// JSON into findings carrying the stub's text, a briefing is produced by
-// the LLM, the rules floor still fires, and spend is visible in the API
+// JSON into findings carrying the stub's text, first look uses the model,
+// the scheduled briefing stays local, and spend is visible in the API
 // and in Prometheus.
 func testLLMHappyPath(t *testing.T, admin *pgxpool.Pool, bin string) {
 	r := startLLMRun(t, admin, bin, "happy", llmstub.Options{Rules: []llmstub.Rule{
 		{Match: connMarker, Mode: llmstub.ModeValid, Body: connBody},
 		{Match: walMarker, Mode: llmstub.ModeFencedJSON, Body: walBody},
-		{Match: briefMarker, Mode: llmstub.ModeValid, Body: stubBriefing},
+		{Match: lookMarker, Mode: llmstub.ModeValid, Body: stubSummary},
 	}}, "")
-	r.waitFor("LLM advisor findings, an LLM briefing and the rules floor",
+	r.waitFor("advisor findings, first look, a measured briefing and the rules floor",
 		func() (bool, string) {
 			f := r.findings()
-			briefs := quickScalar(r.pool, `SELECT count(*)::text FROM sage.briefings
-				WHERE llm_used AND content_text LIKE '%STUB-BRIEFING%'`)
+			brief := measuredBriefing(r.pool, "llmseq_happy")
 			ok := hasRecommendation(f["connection_tuning"], "STUB-CONN") &&
 				hasRecommendation(f["wal_tuning"], "STUB-WAL") &&
-				len(f["sequence_exhaustion"]) > 0 && briefs != "0" &&
-				!strings.HasPrefix(briefs, "<err")
-			return ok, fmt.Sprintf("categories=%v llm_briefings=%s", categoryNames(f), briefs)
+				len(f["sequence_exhaustion"]) > 0 && brief &&
+				r.stub.CountMatching(lookMarker) > 0
+			return ok, fmt.Sprintf("categories=%v measured_briefing=%v", categoryNames(f), brief)
 		})
 	r.assertStubRequestsShaped()
-	for _, marker := range []string{connMarker, walMarker, briefMarker} {
+	r.assertLocalBriefing(r.pool)
+	for _, marker := range []string{connMarker, walMarker, lookMarker} {
 		if r.stub.CountMatching(marker) == 0 {
 			t.Errorf("no stub request carried %q", marker)
 		}
@@ -114,7 +115,7 @@ func testLLMParseTolerance(t *testing.T, admin *pgxpool.Pool, bin string) {
 	r := startLLMRun(t, admin, bin, "parse", llmstub.Options{Rules: []llmstub.Rule{
 		{Match: connMarker, Mode: llmstub.ModeProseJSON, Body: connBody},
 		{Match: walMarker, Mode: llmstub.ModeNonJSON, Body: walBody},
-		{Match: briefMarker, Mode: llmstub.ModeValid, Body: stubBriefing},
+		{Match: lookMarker, Mode: llmstub.ModeValid, Body: stubSummary},
 	}}, "")
 	r.waitFor("a finding from prose-wrapped JSON and a logged non-JSON rejection",
 		func() (bool, string) {
@@ -132,29 +133,23 @@ func testLLMParseTolerance(t *testing.T, admin *pgxpool.Pool, bin string) {
 }
 
 // Nil/empty: a blank completion is a failed call: no advisor finding, the
-// briefing falls back to the deterministic text, and the breaker stays
+// briefing keeps working from measured data, and the breaker stays
 // closed (a blank reply is not a provider outage).
 func testLLMEmptyCompletion(t *testing.T, admin *pgxpool.Pool, bin string) {
 	r := startLLMRun(t, admin, bin, "empty",
 		llmstub.Options{Default: llmstub.ModeEmpty}, "")
-	r.waitFor("empty replies to both sub-advisors and a fallback briefing",
+	r.waitFor("empty replies to both sub-advisors and a measured briefing",
 		func() (bool, string) {
 			f := r.findings()
-			fallback := quickScalar(r.pool,
-				`SELECT count(*)::text FROM sage.briefings WHERE NOT llm_used`)
+			brief := measuredBriefing(r.pool, "llmseq_empty")
 			ok := r.stub.CountMatching(connMarker) > 0 &&
 				r.stub.CountMatching(walMarker) > 0 &&
-				len(f["sequence_exhaustion"]) > 0 && fallback != "0" &&
-				!strings.HasPrefix(fallback, "<err")
-			return ok, fmt.Sprintf("categories=%v fallback_briefings=%s",
-				categoryNames(f), fallback)
+				len(f["sequence_exhaustion"]) > 0 && brief
+			return ok, fmt.Sprintf("categories=%v measured_briefing=%v", categoryNames(f), brief)
 		})
 	time.Sleep(llmAnalyzerCycle + 2*time.Second)
 	r.assertNoLLMFindings("empty completion")
-	if n := quickScalar(r.pool, `SELECT count(*)::text FROM sage.briefings
-		WHERE llm_used`); n != "0" {
-		t.Errorf("%s briefing(s) marked llm_used from an empty completion, want 0", n)
-	}
+	r.assertLocalBriefing(r.pool)
 	logs := r.logs()
 	if !strings.Contains(logs, "advisor: connections:") ||
 		!strings.Contains(logs, "empty response") {
@@ -165,15 +160,8 @@ func testLLMEmptyCompletion(t *testing.T, admin *pgxpool.Pool, bin string) {
 	}
 }
 
-// Error propagation: every request is answered 429. The stub also sends
-// Retry-After: 1, which the client does not honour yet (llm-02 owns that):
-// it retries 429 on a fixed 1/4/16 s ladder, so one failed call is four
-// requests and about 21 s, and the breaker opens after three failed calls.
-// The first-look summary, the advisor's sequential sub-advisors, the
-// briefing and the incident narrator all spend through the general client
-// at once, so three failures land well inside llmPathDeadline (about 25 s
-// locally; waitFor logs the time). The API and Prometheus both show the
-// open breaker, and the rules-only findings still appear.
+// Error propagation: a throttled provider triggers retries. The API and
+// Prometheus both show the open breaker, while the rules floor still runs.
 func testLLMRateLimited(t *testing.T, admin *pgxpool.Pool, bin string) {
 	r := startLLMRun(t, admin, bin, "ratelimit", llmstub.Options{
 		Default: llmstub.ModeRateLimited, RetryAfterSeconds: 1,
@@ -212,18 +200,9 @@ func assertProviderFailureSurfaces(t *testing.T, r *llmRun, cause string) {
 	}
 }
 
-// Boundary: with llm.token_budget_daily = N, no call starts once
-// tokens_used_today >= N. A call reserves its max_tokens before any I/O
-// (4096 for the advisor, llm.context_budget_tokens = 8192 for the
-// briefing) and the stub reports budgetAnswer tokens per answer. N = 9000
-// admits every caller's reservation at zero spend, so once the first
-// answer spends past N a refusal can only come from the tokens already
-// used. The per-minute briefing is the deterministic post-cap caller: its
-// logged refusal proves a caller ran after the cap and was refused (a
-// budget below 8192 refused it even at zero spend, so the freeze proved
-// nothing). optimizer_llm is off by default, so the general client is the
-// only budget every caller spends through. The exact-cap assertion
-// tightens when llm-03 lands.
+// The explicit legacy limit must still hold on upgrade. The first
+// answer consumes it. A new sequence forces an actual model request on
+// re-check, even if the prior first-look summary was cached.
 func testLLMTokenBudget(t *testing.T, admin *pgxpool.Pool, bin string) {
 	const budget, budgetAnswer = 9000, 10000
 	r := startLLMRun(t, admin, bin, "budget", llmstub.Options{
@@ -231,41 +210,23 @@ func testLLMTokenBudget(t *testing.T, admin *pgxpool.Pool, bin string) {
 		Rules: []llmstub.Rule{
 			{Match: connMarker, Mode: llmstub.ModeValid, Body: connBody},
 			{Match: walMarker, Mode: llmstub.ModeValid, Body: walBody},
-			{Match: briefMarker, Mode: llmstub.ModeValid, Body: stubBriefing},
+			{Match: lookMarker, Mode: llmstub.ModeValid, Body: stubSummary},
 		},
 	}, fmt.Sprintf("  token_budget_daily: %d\n", budget))
 	r.waitFor("tokens_used_today >= the daily budget", func() (bool, string) {
 		used, ok := r.metric(generalLLMSeries("pg_sage_llm_tokens_used_today"))
 		return ok && used >= budget, fmt.Sprintf("tokens_used_today=%v", used)
 	})
-	atCap, refusedAtCap := r.stub.Count(), r.briefingBudgetRefusals()
-	// Three analyzer cycles and the next scheduled briefing minute.
-	time.Sleep(3*llmAnalyzerCycle + 62*time.Second)
+	atCap := r.stub.Count()
+	if atCap == 0 {
+		t.Fatal("the cap never admitted a provider request")
+	}
+	r.assertRecheckRefused()
 	if after := r.stub.Count(); after != atCap {
 		t.Errorf("stub requests grew from %d to %d after the budget was spent: %s",
 			atCap, after, r.stubSummary())
 	}
-	if atCap < 1 {
-		t.Errorf("no call reached the stub before the cap (count %d)", atCap)
-	}
-	if refused := r.briefingBudgetRefusals(); refused <= refusedAtCap {
-		t.Errorf("no briefing was refused by the budget after the cap "+
-			"(%d refusals at the cap, %d after): the freeze proves nothing",
-			refusedAtCap, refused)
-	}
 	assertSingleGeneralBudget(t, r.llmStatus(), budget)
-}
-
-// briefingBudgetRefusals counts the briefing's logged budget refusals.
-func (r *llmRun) briefingBudgetRefusals() int {
-	n := 0
-	for _, line := range strings.Split(r.logs(), "\n") {
-		if strings.Contains(line, "briefing: LLM enhancement failed:") &&
-			strings.Contains(line, "budget exhausted") {
-			n++
-		}
-	}
-	return n
 }
 
 // assertSingleGeneralBudget checks the status lists only the general
@@ -286,11 +247,10 @@ func assertSingleGeneralBudget(t *testing.T, clients map[string]llm.ClientStatus
 
 // Concurrency (fleet, two databases): each database's prompts name only
 // that database's objects, and its findings only its own objects. The wait
-// covers each database's first-look summary and its briefing, which is
-// built from that database's findings (a fleet-context leak shows there).
+// covers both first-look prompts and each stored, model-free briefing.
 func testLLMFleetIsolation(t *testing.T, admin *pgxpool.Pool, bin string) {
 	stub := llmstub.New(t, llmstub.Options{Rules: []llmstub.Rule{
-		{Match: briefMarker, Mode: llmstub.ModeValid, Body: stubBriefing},
+		{Match: lookMarker, Mode: llmstub.ModeValid, Body: stubSummary},
 	}})
 	dbA, dbB := llmScenarioName("fleet_a"), llmScenarioName("fleet_b")
 	seqA, seqB := "llmseq_fleet_a", "llmseq_fleet_b"
@@ -301,21 +261,25 @@ func testLLMFleetIsolation(t *testing.T, admin *pgxpool.Pool, bin string) {
 	env := newLLMEnv(bin, cfgPath, apiPort, promPort)
 	launchLLMBinary(t, env, "fleet", "")
 	r := &llmRun{t: t, env: env, stub: stub, pool: poolA}
-	r.waitFor("LLM prompts and briefings about each fleet database",
+	r.waitFor("first-look prompts and measured briefings for each database",
 		func() (bool, string) {
-			a, b := stub.CountMatching(seqA), stub.CountMatching(seqB)
-			briefA := countMatchingAll(stub, briefMarker, seqA)
-			briefB := countMatchingAll(stub, briefMarker, seqB)
-			return a > 0 && b > 0 && briefA > 0 && briefB > 0,
-				fmt.Sprintf("prompts naming A=%d B=%d, briefings naming A=%d B=%d",
-					a, b, briefA, briefB)
+			a := countMatchingAll(stub, lookMarker, dbA, seqA)
+			b := countMatchingAll(stub, lookMarker, dbB, seqB)
+			briefA := measuredBriefing(poolA, seqA)
+			briefB := measuredBriefing(poolB, seqB)
+			return a > 0 && b > 0 && briefA && briefB,
+				fmt.Sprintf("first look A=%d B=%d, briefings A=%v B=%v", a, b, briefA, briefB)
 		})
+	r.assertLocalBriefing(poolA)
+	r.assertLocalBriefing(poolB)
+	assertNoForeignBriefing(t, poolA, seqB, dbB)
+	assertNoForeignBriefing(t, poolB, seqA, dbA)
 	for i, req := range stub.Requests() {
 		p := req.Prompt()
 		namesA := strings.Contains(p, seqA) || strings.Contains(p, dbA)
 		namesB := strings.Contains(p, seqB) || strings.Contains(p, dbB)
 		if namesA && namesB {
-			t.Errorf("stub request %d names both fleet databases: %.400s", i, p)
+			t.Errorf("stub request %d names both fleet databases", i)
 		}
 	}
 	assertFindingsOnlyName(t, poolA, dbA, seqB)

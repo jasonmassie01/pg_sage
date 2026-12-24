@@ -26,7 +26,10 @@ describe('nextSort and ariaSort', () => {
     const health = nextSort(DEFAULT_SORT, 'Health')
     expect(health).toEqual({ sort: 'health', order: 'asc' })
     expect(nextSort(health, 'Health')).toEqual({ sort: 'health', order: 'desc' })
-    expect(nextSort(DEFAULT_SORT, 'Findings')).toEqual({ sort: 'open_issues', order: 'desc' })
+    const issues = nextSort(DEFAULT_SORT, 'Issues')
+    expect(issues).toEqual({ sort: 'open_issues', order: 'desc' })
+    expect(ariaSort(issues, 'Issues')).toBe('descending')
+    expect(nextSort(issues, 'Issues')).toEqual({ sort: 'open_issues', order: 'asc' })
     expect(nextSort(DEFAULT_SORT, 'Name')).toEqual({ sort: 'name', order: 'desc' })
   })
 
@@ -105,6 +108,7 @@ describe('tagUpdateBody', () => {
   it('sends every stored field back with the tag set, and keeps the password', () => {
     expect(tagUpdateBody(rec, { key: 'tier', value: 'prod' })).toEqual({
       name: 'orders', host: 'h', port: 6432, database_name: 'app', username: 'sage',
+      was: { name: 'orders', host: 'h', port: 6432, database_name: 'app', username: 'sage' },
       password: '', sslmode: 'verify-full', max_connections: 5, trust_level: 'advisory',
       execution_mode: 'manual', tags: { tier: 'prod', team: 'core' },
     })

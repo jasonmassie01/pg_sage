@@ -149,13 +149,13 @@ func waitLoadHandler(mgr *fleet.DatabaseManager, seam LakebaseWaitLoadFunc) http
 			return
 		}
 		if database == "" || database == "all" {
-			jsonError(w, "database is required: wait load is per database",
+			deny(w, "database is required: wait load is per database",
 				http.StatusBadRequest)
 			return
 		}
 		from, to, err := parseWindow(r.URL.Query(), time.Now().UTC(), time.Hour)
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if rejectUnknownDatabase(w, mgr, database) {

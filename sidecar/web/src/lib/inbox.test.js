@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import { formatClock, setTimeZoneMode } from './time'
 import {
   changesSince, goalSentence, inboxBadge, kindLabel, ledgerGaps, sinceLabel, sinceWindow,
   sourceErrorText, withSurface,
@@ -68,23 +69,43 @@ describe('ledgerGaps', () => {
 describe('labels and sentences', () => {
   it('words the seen time by how long ago it was', () => {
     const now = local(2026, 11, 12, 18)
-    expect(sinceLabel(local(2026, 11, 12, 9), now)).toBe('since 09:00')
+    // web-product-11: a clock names its zone (it printed a bare "09:00").
+    const nine = local(2026, 11, 12, 9)
+    expect(sinceLabel(nine, now)).toBe(`since ${formatClock(nine, { zone: 'local' })}`)
+    expect(sinceLabel(nine, now)).toMatch(/^since 09:00 \S+$/)
     expect(sinceLabel(local(2026, 11, 10), now)).toBe('since Tuesday')
     expect(sinceLabel(local(2026, 11, 3), now)).toBe('since Nov 3')
   })
 
+  describe('with the header set to UTC', () => {
+    afterEach(() => setTimeZoneMode('local'))
+
+    it('words the seen time on the UTC calendar and clock', () => {
+      // web-product-11: the label followed the browser zone whatever the
+      // header said. These times fall on other days west of UTC.
+      setTimeZoneMode('utc')
+      const now = Date.UTC(2026, 10, 12, 23, 0)
+      expect(sinceLabel(Date.UTC(2026, 10, 12, 0, 30), now)).toBe('since 00:30 UTC')
+      expect(sinceLabel(Date.UTC(2026, 10, 11, 2, 0), now)).toBe('since Wednesday')
+      expect(sinceLabel(Date.UTC(2026, 10, 1, 2, 0), now)).toBe('since Nov 1')
+    })
+  })
+
   it('builds the goal state from counts', () => {
-    expect(goalSentence([], 'since Tuesday')).toBe('Nothing needs you.')
+    expect(goalSentence([], 'since Tuesday')).toBe(
+      'No requests here. No recorded changes since Tuesday.')
+    expect(goalSentence([{ verdict: 'improved' }], 'in the last 24 hours')).toBe(
+      'No requests here. 1 change in the last 24 hours marked improved.')
     expect(goalSentence([{ verdict: 'regressed' }], 'since Tuesday'))
-      .toBe('Nothing needs you. 1 change since Tuesday, all verified.')
+      .toBe('1 change since Tuesday, 1 regression.')
     expect(goalSentence([{ verdict: 'pending' }, { verdict: 'unverifiable' }], 'today'))
-      .toBe('Nothing needs you. 2 changes today, 0 verified.')
+      .toBe('2 changes today, 0 verified.')
   })
 
   it('never claims all verified for a partial count', () => {
     expect(goalSentence([{ verdict: 'improved' }], 'today', true))
-      .toBe('Nothing needs you. At least 1 change today, 1 verified.')
-    expect(goalSentence([], 'today', true)).toBe('Nothing needs you.')
+      .toBe('At least 1 change today, 1 verified. Coverage incomplete.')
+    expect(goalSentence([], 'today', true)).toBe('Coverage incomplete.')
   })
 
   it('names failed sources once each', () => {

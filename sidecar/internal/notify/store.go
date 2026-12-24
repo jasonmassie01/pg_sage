@@ -102,11 +102,11 @@ func (s *PoolStore) Channel(ctx context.Context, id int) (*Channel, error) {
 	var cfgJSON []byte
 	err := s.pool.QueryRow(qctx,
 		`/* pg_sage */ SELECT id, name, type, config, enabled, COALESCE(quiet_start, ''),
-		        COALESCE(quiet_end, ''), COALESCE(quiet_tz, '')
+		        COALESCE(quiet_end, ''), COALESCE(quiet_tz, ''),databases
 		 FROM sage.notification_channels
 		 WHERE id = $1`, id,
 	).Scan(&ch.ID, &ch.Name, &ch.Type, &cfgJSON, &ch.Enabled, &ch.QuietStart, &ch.QuietEnd,
-		&ch.QuietTZ)
+		&ch.QuietTZ, &ch.Databases)
 	if err != nil {
 		return nil, fmt.Errorf("get channel %d: %w", id, err)
 	}

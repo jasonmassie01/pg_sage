@@ -63,7 +63,7 @@ func callFunExpr(call *ast.CallExpr) ast.Expr {
 func TestEveryExecutionEntryPointCallsApply(t *testing.T) {
 	decls := executorDecls(t)
 	for _, entry := range []string{
-		"processFinding", "ExecuteManual", "SubmitCustodianProposalDecision",
+		"applyFinding", "ExecuteManual", "SubmitCustodianProposalDecision",
 		"SubmitVerifiedIndexProposal", "ExecuteRetention",
 	} {
 		fn := decls[entry]
@@ -75,13 +75,13 @@ func TestEveryExecutionEntryPointCallsApply(t *testing.T) {
 		}
 	}
 	// RunCycle acts on durable recommendations (C07): each candidate goes
-	// through processFinding (the gate) or, for an operator approval,
-	// ExecuteManual; both are Apply entry points above.
+	// through processFinding (the gate). Reviewed decisions belong to the
+	// queue worker and the cycle only reconciles them.
 	for _, edge := range [][2]string{
 		{"RunCycle", "processCandidate"},
 		{"processCandidate", "processFinding"},
-		{"processCandidate", "runOperatorApproval"},
-		{"runOperatorApproval", "ExecuteManual"},
+		{"processFinding", "applyFinding"},
+		{"processCandidate", "reconcileOperatorApproval"},
 		{"SubmitCustodianProposal", "SubmitCustodianProposalDecision"},
 	} {
 		if !callsMethod(decls[edge[0]], edge[1]) {

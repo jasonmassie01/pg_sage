@@ -50,7 +50,7 @@ func archiverDeferred(extras *RuleExtras) bool {
 }
 
 func hasArchiver(cur, _ *collector.Snapshot) bool {
-	return cur.Archiver != nil && cur.Available("archiver")
+	return archivingOn(cur.Archiver) && cur.Available("archiver")
 }
 
 // hasArchiverInterval needs both snapshots' archiver rows from one

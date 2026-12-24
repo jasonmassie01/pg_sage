@@ -29,14 +29,17 @@ const (
 // transport (the HTTP API binds the session user or the API token; stdio
 // binds the local client). Tool arguments can never set it.
 type Principal struct {
-	Actor string // stable identity, e.g. "user:42" or "token:<id>"
-	Role  string // "admin", "operator" or "viewer" (session users, token owners)
-	Kind  string // "" or KindHuman for people, KindAgent for agents
+	Toolsets []string `json:"toolsets"`
+	Actor    string   // stable identity, e.g. "user:42" or "token:<id>"
+	Role     string   // "admin", "operator" or "viewer" (session users, token owners)
+	Kind     string   // "" or KindHuman for people, KindAgent for agents
 	// Scopes are the granted scopes; nil derives them from Role.
 	Scopes []Scope
 	// Databases are the databases the principal may use; nil is all.
 	Databases []string
-	TokenID   string
+	// WritableDatabases is the operator subset when current grants are enforced.
+	WritableDatabases map[string]bool
+	TokenID           string
 	// OwnerUserID is the user an operator token belongs to (0: none).
 	OwnerUserID int
 	// Name is the token's name (the external system it belongs to).

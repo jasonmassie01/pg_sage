@@ -15,9 +15,8 @@ import (
 // could not be built; a running runtime keeps going.
 var errMetaRuntimeCandidate = errors.New("meta-db database runtime could not be prepared")
 
-// metaReconcileItemTimeout bounds one database's reconcile step, including
-// connecting a new runtime.
-const metaReconcileItemTimeout = 30 * time.Second
+// Each migration bounds its own steps. A failed connection has a separate deadline.
+const metaReconcileItemTimeout = 8 * time.Minute
 
 // metaReconcileReport lists what one reconcile pass changed, by name.
 type metaReconcileReport struct {
@@ -99,6 +98,13 @@ func reconcileMetaDatabase(
 	ctx context.Context, mgr *fleet.DatabaseManager, state *metaDBState,
 	id int, report *metaReconcileReport,
 ) {
+	// Unpublished candidates already have workers and a trust registry
+	// entry. A second build can replace that registration and remove it
+	// again on discard. Coalesce only overlapping passes for this member.
+	if _, busy := state.reconciling.LoadOrStore(id, struct{}{}); busy {
+		return
+	}
+	defer state.reconciling.Delete(id)
 	itemCtx, cancel := context.WithTimeout(ctx, metaReconcileItemTimeout)
 	defer cancel()
 	plan, err := planMetaDatabase(itemCtx, mgr, state, id)

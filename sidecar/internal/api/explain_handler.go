@@ -18,14 +18,14 @@ func explainHandler(
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !cfg.Explain.Enabled {
-			jsonError(w, "explain endpoint is disabled",
+			deny(w, "explain endpoint is disabled",
 				http.StatusServiceUnavailable)
 			return
 		}
 
 		var req explain.ExplainRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			jsonError(w, "invalid request body", http.StatusBadRequest)
+			deny(w, "invalid request body", http.StatusBadRequest)
 			return
 		}
 
@@ -40,7 +40,7 @@ func explainHandler(
 		}
 		pool := mgr.PoolForDatabase(dbName)
 		if pool == nil {
-			jsonError(w, "no database pool available",
+			deny(w, "no database pool available",
 				http.StatusServiceUnavailable)
 			return
 		}
@@ -53,7 +53,7 @@ func explainHandler(
 		result, err := ex.Explain(r.Context(), req)
 		if err != nil {
 			if errors.Is(err, explain.ErrExplainInvalidRequest) {
-				jsonError(w, err.Error(), http.StatusBadRequest)
+				deny(w, err.Error(), http.StatusBadRequest)
 				return
 			}
 			internalError(w, r, "explain query", err)

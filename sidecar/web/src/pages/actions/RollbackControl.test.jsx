@@ -7,12 +7,14 @@ import { RollbackDialog } from './RollbackControl'
 // Inbox the request also carries X-Sage-Surface: inbox.
 // No concurrent access tests: one dialog, one request at a time (busy).
 
-const row = { id: 42, database_name: 'orders', record_kind: 'executed',
+const row = { id: '42', ledger_key: 'log:42', rollback_review: 'b'.repeat(64),
+  database_name: 'orders', record_kind: 'executed',
   rollback_sql: 'DROP INDEX CONCURRENTLY IF EXISTS idx_c' }
 
 function okFetch() {
   return vi.fn().mockResolvedValue({ ok: true, status: 200,
-    json: async () => ({ ok: true, action_id: 42, status: 'rolled_back' }) })
+    json: async () => ({ ok: true, action_id: '42', database: 'orders',
+      status: 'rolled_back' }) })
 }
 
 function open(props = {}) {
@@ -45,7 +47,7 @@ describe('RollbackDialog reason', () => {
     expect(reason.value).toHaveLength(500)
   })
 
-  it('posts today\'s body with the trimmed reason and no extra header', async () => {
+  it('posts the trimmed reason and the exact reviewed execution', async () => {
     const fetch = okFetch()
     vi.stubGlobal('fetch', fetch)
     const { reason, confirm, onDone } = open()
@@ -55,7 +57,8 @@ describe('RollbackDialog reason', () => {
     const [url, init] = fetch.mock.calls[0]
     expect(url).toBe('/api/v1/actions/42/rollback?database=orders')
     expect(init.method).toBe('POST')
-    expect(init.headers).toEqual({ 'Content-Type': 'application/json' })
+    expect(init.headers).toEqual({ 'Content-Type': 'application/json',
+      'If-Match': '"' + 'b'.repeat(64) + '"', 'X-Sage-Surface': 'history' })
     expect(JSON.parse(init.body)).toEqual({
       reason: 'writes got slower after the index', record_kind: 'executed' })
     expect(onDone).toHaveBeenCalledWith(row, 'writes got slower after the index')
@@ -69,6 +72,7 @@ describe('RollbackDialog reason', () => {
     await act(async () => { fireEvent.click(confirm) })
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
     expect(fetch.mock.calls[0][1].headers).toEqual({
+      'If-Match': '"' + 'b'.repeat(64) + '"',
       'Content-Type': 'application/json', 'X-Sage-Surface': 'inbox' })
   })
 

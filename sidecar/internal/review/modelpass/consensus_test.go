@@ -127,7 +127,10 @@ func TestReview_LinksAndReportTextNeedCitations(t *testing.T) {
 		{A: dropOf("t_a").ID, B: dropOf("t_c").ID, Relation: "loves",
 			Claims: []agentloop.Claim{claim("public.t_a had 0 scans", fact)}}}
 	a.Report = []reportItem{{Dimension: "indexes", Text: "Two indexes had 0 scans.",
-		Claims: []agentloop.Claim{claim("public.t_a had 0 scans", fact)}},
+		Claims: []agentloop.Claim{
+			claim("public.t_a had 0 scans", fact),
+			claim("public.t_b had 0 scans", aliasOf(t, in, "index/idx/public.t_b")),
+		}},
 		{Dimension: "vacuum", Text: "All good."}}
 	rep, err := Review(context.Background(), settings(1, "majority"), deps(always(a), nil), in)
 	if err != nil || len(rep.Links) != 1 || rep.Links[0].Relation != "related" {
@@ -178,7 +181,8 @@ func TestReview_RefuteDropsWhatACitedRefutationAttacks(t *testing.T) {
 	if len(runs) != 2 || runs[1].Role != RoleRefute || runs[1].Attempt != 2 {
 		t.Fatalf("stored runs = %+v, want rank then refute", runs)
 	}
-	if !strings.Contains(m.calls[1].msgs[1].Content, dropOf("t_a").ID) {
+	kept := aliasOf(t, in, candidatePrefix+dropOf("t_a").ID) + ", rank"
+	if !strings.Contains(m.calls[1].msgs[1].Content, kept) {
 		t.Fatal("the refuter was not shown the kept items")
 	}
 }

@@ -17,8 +17,9 @@ func Assemble(in Inputs) Card {
 		now = time.Now()
 	}
 	a := in.Action
-	c := Card{QueueID: a.ID, Database: in.Database, ActionType: actionTypeOf(a),
-		Status: a.Status, SQL: a.ProposedSQL, ProposedAt: a.ProposedAt,
+	c := Card{Reference: a.ProposalRef(), QueueID: a.ID, Database: in.Database,
+		ActionType: actionTypeOf(a),
+		Status:     a.Status, SQL: a.ProposedSQL, ProposedAt: a.ProposedAt,
 		ExpiresAt: a.ExpiresAt, CardHash: cardHash(a, in.Finding)}
 	c.Title = cardTitle(in, c.ActionType)
 	c.Finding = findingRef(in.Finding)
@@ -35,6 +36,9 @@ func Assemble(in Inputs) Card {
 	c.Why = append(whyOf(in, c.ActionType), waitReason(c.VerificationWait)...)
 	c.Trust = trustOf(in)
 	c.Origin = originOf(a)
+	if c.Origin != nil {
+		c.Origin.Reason = agentExplanation(a.ProposedVia, in.Finding)
+	}
 	if s := in.Snooze; s != nil && s.Until.After(now) {
 		until := s.Until
 		c.SnoozedUntil, c.SnoozeReason = &until, s.Reason
@@ -240,4 +244,15 @@ func queryIDs(v any) []int64 {
 		out = append(out, list...)
 	}
 	return out
+}
+
+func agentExplanation(via string, f *FindingRow) string {
+	if via != "agent" || f == nil || f.Category != "agent_ask" {
+		return ""
+	}
+	s, _ := f.Detail["agent_reason"].(string)
+	if len([]rune(s)) > 2000 {
+		return ""
+	}
+	return strings.TrimSpace(s)
 }

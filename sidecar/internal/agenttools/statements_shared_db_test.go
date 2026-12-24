@@ -37,7 +37,7 @@ func TestStatementsMatchTopQueriesAndFlagPgSageStatements(t *testing.T) {
 			t.Fatalf("Statements: %v", err)
 		}
 		work, self := got[workID], got[selfID]
-		if work.Query != listed.Query || work.Excluded || work.Tags["route"] != "/cart" {
+		if work.Query != string(listed.Query) || work.Excluded || work.Tags["route"] != "/cart" {
 			t.Fatalf("workload statement %+v, want top_queries' text %q, kept, with tags",
 				work, listed.Query)
 		}
