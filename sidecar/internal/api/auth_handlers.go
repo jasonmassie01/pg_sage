@@ -30,13 +30,14 @@ func loginHandler(
 		if !ok {
 			return
 		}
-		attempt := newLoginAttempt(ClientLimiterKey(requestClientIP(r)), req.Email)
+		sourceIP := requestClientIP(r)
+		attempt := newLoginAttempt(ClientLimiterKey(sourceIP), req.Email)
 		var known string
 		if cookie, err := r.Cookie("sage_known_client"); err == nil {
 			known = cookie.Value
 		}
 		user, session, client, err := auth.LoginWithPassword(
-			r.Context(), pool, req.Email, req.Password, known, attempt.reserve)
+			r.Context(), pool, req.Email, req.Password, known, sourceIP, attempt.reserve)
 		if err != nil {
 			switch {
 			case errors.Is(err, auth.ErrLoginLimited):
@@ -52,11 +53,6 @@ func loginHandler(
 			return
 		}
 		attempt.succeeded()
-		recordAuthEvent(r, pool, auth.AuthAuditEvent{
-			Event: auth.AuditLoginSucceeded, ActorUserID: user.ID,
-			TargetUserID: user.ID, Detail: map[string]any{"method": "password"},
-		})
-
 		setSignInCookie(w, r, "sage_session", session, auth.SessionDuration)
 		setSignInCookie(w, r, "sage_known_client", client, 90*24*time.Hour)
 		jsonResponse(w, map[string]any{

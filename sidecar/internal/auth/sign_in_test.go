@@ -79,7 +79,7 @@ func TestSignInIdentityMapping(t *testing.T) {
 }
 
 func TestSignInRememberNewestClients(t *testing.T) {
-	pool := setupPhase2Pool(t)
+	pool := setupOIDCPool(t) // Include the production auth audit schema.
 	ctx := t.Context()
 	id, err := CreateUser(ctx, pool, "remember@fixture.invalid", "fixture-browser", RoleViewer)
 	if err != nil {
@@ -90,13 +90,34 @@ func TestSignInRememberNewestClients(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var since int64
+	err = pool.QueryRow(ctx, "SELECT COALESCE(max(id),0) FROM sage.auth_audit").Scan(&since)
+	if err != nil {
+		t.Fatal(err)
+	}
 	saveConcurrentBrowsers(t, pool, id, password)
+	assertNewestClients(t, pool, id, password)
+	// Eleven concurrent sessions plus two visits. Neither stale nor disabled
+	// accounts should generate a success event.
+	var n int
+	err = pool.QueryRow(ctx, `SELECT count(*) FROM sage.auth_audit
+ WHERE id > $1 AND actor_user_id=$2 AND target_user_id=$2 AND event=$3
+ AND source_ip='192.0.2.1' AND detail='{"method":"password"}'::jsonb`,
+		since, id, AuditLoginSucceeded).Scan(&n)
+	if err != nil || n != 13 {
+		t.Fatalf("audited sessions = %d, want 13, err=%v", n, err)
+	}
+}
+
+func assertNewestClients(t *testing.T, pool *pgxpool.Pool, id int, password string) {
+	t.Helper()
+	ctx := t.Context()
 	newest := HashSessionToken("last")
-	if _, err := passwordSession(ctx, pool, id, password, newest, ""); err != nil {
+	if _, err := passwordSession(ctx, pool, id, password, newest, "", "192.0.2.1"); err != nil {
 		t.Fatal(err)
 	}
 	var hashes []string
-	err = pool.QueryRow(ctx, "SELECT known_clients FROM sage.users WHERE id=$1", id).Scan(&hashes)
+	err := pool.QueryRow(ctx, "SELECT known_clients FROM sage.users WHERE id=$1", id).Scan(&hashes)
 	if err != nil || len(hashes) != 10 || hashes[0] != newest {
 		t.Fatal("newest ten browsers missing")
 	}
@@ -107,7 +128,7 @@ func TestSignInRememberNewestClients(t *testing.T) {
 		}
 		seen[hash] = true
 	}
-	if _, err := passwordSession(ctx, pool, id, password, newest, newest); err != nil {
+	if _, err := passwordSession(ctx, pool, id, password, newest, newest, "192.0.2.1"); err != nil {
 		t.Fatal(err)
 	}
 	var n int
@@ -116,7 +137,7 @@ func TestSignInRememberNewestClients(t *testing.T) {
 	if err != nil || n != 10 {
 		t.Fatal("return visit evicted another browser")
 	}
-	_, err = passwordSession(ctx, pool, id, "stale", newest, "")
+	_, err = passwordSession(ctx, pool, id, "stale", newest, "", "192.0.2.1")
 	if !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("password changed after check: %v", err)
 	}
@@ -124,7 +145,7 @@ func TestSignInRememberNewestClients(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = passwordSession(ctx, pool, id, password, newest, "")
+	_, err = passwordSession(ctx, pool, id, password, newest, "", "192.0.2.1")
 	if !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("disabled after password check: %v", err)
 	}
@@ -138,7 +159,8 @@ func saveConcurrentBrowsers(t *testing.T, pool *pgxpool.Pool, id int, password s
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			_, err := passwordSession(ctx, pool, id, password, HashSessionToken(fmt.Sprint(i)), "")
+			client := HashSessionToken(fmt.Sprint(i))
+			_, err := passwordSession(ctx, pool, id, password, client, "", "192.0.2.1")
 			if err != nil {
 				t.Errorf("save browser %d: %v", i, err)
 			}
