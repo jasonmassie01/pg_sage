@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pg-sage/sidecar/internal/executor"
+	"github.com/pg-sage/sidecar/internal/testdb"
 	"github.com/pg-sage/sidecar/internal/testsupport/require"
 )
 
@@ -32,9 +33,9 @@ func (a togetherApplier) Apply(ctx context.Context, in executor.ActionIntent) (i
 	return a.Applier.Apply(ctx, in)
 }
 
-func limitedRolePool(t *testing.T, f *roleFixture, size int32) *pgxpool.Pool {
+func limitedRolePool(t *testing.T, source *pgxpool.Pool, size int32) *pgxpool.Pool {
 	t.Helper()
-	cfg := f.admin.Config()
+	cfg := source.Config()
 	cfg.MaxConns = size
 	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
 	require.NoError(t, err)
@@ -52,7 +53,7 @@ func limitedRequest(f *roleFixture, p Principal, pool *pgxpool.Pool) RoleRequest
 func TestGuardRoleReceiptCapacity(t *testing.T) {
 	f := newRoleFixture(t)
 	a, b := f.principal(t), f.principal(t)
-	pool := limitedRolePool(t, f, 2)
+	pool := limitedRolePool(t, f.admin, 2)
 	req := limitedRequest(f, a, pool)
 	other := limitedRequest(f, b, pool)
 	runTogether(t, f, req, req, false)
@@ -110,7 +111,7 @@ func runTogether(t *testing.T, f *roleFixture, a, b RoleRequest, retire bool) {
 func TestGuardRoleSingleConnectionCannotPublishAttempt(t *testing.T) {
 	f := newRoleFixture(t)
 	p := f.principal(t)
-	req := limitedRequest(f, p, limitedRolePool(t, f, 1))
+	req := limitedRequest(f, p, limitedRolePool(t, f.admin, 1))
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	for _, run := range []func(context.Context, RoleRequest) (RoleResult, error){
@@ -125,10 +126,40 @@ func TestGuardRoleSingleConnectionCannotPublishAttempt(t *testing.T) {
 	require.False(t, f.roleExists(t, p.LoginRole()))
 }
 
+// Pool admission also applies to posture-only servers. No managed roles are needed.
+func TestGuardChangeCapacityBounds(t *testing.T) {
+	base := testdb.Pool(t)
+	one := limitedRolePool(t, base, 1)
+	two := limitedRolePool(t, base, 2)
+	three := limitedRolePool(t, base, 3)
+	for _, test := range []struct {
+		pool *pgxpool.Pool
+		hold bool
+	}{{nil, false}, {one, false}, {two, true}} {
+		_, release, err := ReserveChange(t.Context(), test.pool, test.hold)
+		require.ErrorIs(t, err, ErrUnavailable)
+		require.True(t, release == nil)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	_, release, err := ReserveChange(ctx, three, true)
+	require.NoError(t, err)
+	defer release()
+	_, blocked, err := reserveChange(ctx, three, true, true)
+	require.ErrorIs(t, err, ErrUnavailable)
+	require.True(t, blocked == nil)
+	require.NoError(t, ctx.Err())
+	release()
+	_, retry, err := reserveChange(ctx, three, true, true)
+	require.NoError(t, err)
+	retry()
+}
+
 func TestGuardChangeSlotsReleased(t *testing.T) {
-	f := newRoleFixture(t)
-	a := limitedRolePool(t, f, 2)
-	b := limitedRolePool(t, f, 3)
+	base := testdb.Pool(t)
+	a := limitedRolePool(t, base, 2)
+	b := limitedRolePool(t, base, 3)
 	_, release, err := ReserveChange(t.Context(), a, false)
 	require.NoError(t, err)
 	defer release()
@@ -164,7 +195,7 @@ func TestGuardChangeSlotsReleased(t *testing.T) {
 func TestGuardRoleRetireCleanup(t *testing.T) {
 	f := newRoleFixture(t)
 	p := f.principal(t)
-	pool := limitedRolePool(t, f, 2)
+	pool := limitedRolePool(t, f.admin, 2)
 	req := limitedRequest(f, p, pool)
 	_, err := f.manager.Ensure(t.Context(), req)
 	require.NoError(t, err)
