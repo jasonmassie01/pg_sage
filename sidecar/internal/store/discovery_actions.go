@@ -51,12 +51,6 @@ func (s *DiscoveryStore) Sources(ctx context.Context) ([]DiscoverySourceStatus, 
 	return out, rows.Err()
 }
 
-// Adopt hands an enrolled member to its owner: the TTL is cleared and the
-// trust guard lets the normal trust paths change it from now on.
-func (s *DiscoveryStore) Adopt(ctx context.Context, rowID int64, userID int) error {
-	return s.AdoptRegistration(ctx, rowID, userID, nil)
-}
-
 // AdoptRegistration requires the displayed registration, when supplied, to
 // still identify this discovery row in the transaction that clears its TTL.
 func (s *DiscoveryStore) AdoptRegistration(ctx context.Context, rowID int64, userID int,
@@ -74,13 +68,6 @@ func (s *DiscoveryStore) AdoptRegistration(ctx context.Context, rowID int64, use
 // Ignore stops a candidate from being enrolled or reported again.
 func (s *DiscoveryStore) Ignore(ctx context.Context, rowID int64, userID int) error {
 	return s.act(ctx, rowID, userID, DiscoveryCandidate, DiscoveryIgnored, nil, nil)
-}
-
-// ExtendTTL pushes an enrolled, unadopted member's expiry hours further
-// (from now when it is already due) and returns the new expiry.
-func (s *DiscoveryStore) ExtendTTL(ctx context.Context, rowID int64, hours, userID int) (
-	time.Time, error) {
-	return s.ExtendRegistrationTTL(ctx, rowID, hours, userID, nil)
 }
 
 // ExtendRegistrationTTL applies the same optional precondition as AdoptRegistration.

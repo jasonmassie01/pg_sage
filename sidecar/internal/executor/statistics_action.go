@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pg-sage/sidecar/internal/analyzer"
 	"github.com/pg-sage/sidecar/internal/extstats"
@@ -80,16 +79,6 @@ func prepareFindingRollback(f *analyzer.Finding) error {
 	}
 	f.RollbackSQL = rollback
 	return nil
-}
-
-// ExecStatistics runs a pg_sage CREATE STATISTICS and the ANALYZE that
-// builds it in one transaction under statement_timeout (per statement)
-// and lock_timeout: a failure of either leaves nothing behind.
-func ExecStatistics(
-	ctx context.Context, pool *pgxpool.Pool, sql string, timeout time.Duration,
-	opts ...DDLOption,
-) error {
-	return (&Executor{pool: pool}).execStatisticsRecorded(ctx, sql, timeout, nil, opts...)
 }
 
 func (e *Executor) execStatisticsRecorded(ctx context.Context, sql string,

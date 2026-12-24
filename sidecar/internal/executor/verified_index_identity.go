@@ -185,14 +185,6 @@ func (e *Executor) currentIndexIdentity(ctx context.Context, qualified string) (
 	return current, err
 }
 
-// authorizeCreatedIndexRevert asks the standing gate to authorize dropping
-// an index this executor created (identity already verified), using the
-// revert contract rather than the approval-gated unused-index drop.
-func (e *Executor) authorizeCreatedIndexRevert(ctx context.Context, dropSQL, target string) bool {
-	_, ok := e.createdIndexRevertDecision(ctx, dropSQL, target)
-	return ok
-}
-
 func (e *Executor) createdIndexRevertDecision(ctx context.Context, dropSQL, target string) (
 	int64, bool) {
 	contract := revertCreatedIndexContract()

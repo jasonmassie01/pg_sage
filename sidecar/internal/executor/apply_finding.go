@@ -403,22 +403,6 @@ func (e *Executor) applyClaimed(ctx context.Context, f analyzer.Finding, finding
 	return actionID, nil
 }
 
-// prepareAndRunFinding runs the finding's SQL. For a config change it
-// first captures the prior state and replaces the proposed rollback with
-// the one that restores it (G-P0-1); without a faithful rollback the
-// change does not run, and the attempt fails like any other. A DROP
-// INDEX's re-create rollback is re-rendered under the pinned search_path.
-func (e *Executor) prepareAndRunFinding(
-	ctx context.Context, f *analyzer.Finding, beforeState map[string]any,
-	decision ActionPolicyDecision,
-) (*configChange, error) {
-	config, err := e.prepareFinding(ctx, f, beforeState)
-	if err != nil {
-		return nil, err
-	}
-	return config, e.runFindingSQLRecorded(ctx, *f, decision, beforeState)
-}
-
 func (e *Executor) prepareFinding(ctx context.Context, f *analyzer.Finding,
 	beforeState map[string]any) (*configChange, error) {
 	if err := captureRetirement(f.RecommendedSQL, f.RollbackSQL, f.Detail, beforeState); err != nil {

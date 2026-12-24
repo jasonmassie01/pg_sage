@@ -9,35 +9,6 @@ import (
 	"github.com/pg-sage/sidecar/internal/store"
 )
 
-// logManualAction records a manually-triggered action.
-func (e *Executor) logManualAction(
-	ctx context.Context,
-	findingID int, sql, rollbackSQL string,
-	beforeState map[string]any,
-	execErr error, approvedBy *int,
-) int64 {
-	return e.logManualActionWithDecision(ctx, findingID, sql, rollbackSQL,
-		beforeState, execErr, approvedBy, 0, nil)
-}
-
-// logManualActionWithDecision records a manual action linked to its
-// operator decision and stamped with the executor's database identity,
-// together with the claimed recommendation's outcome when claim is set.
-func (e *Executor) logManualActionWithDecision(
-	ctx context.Context,
-	findingID int, sql, rollbackSQL string,
-	beforeState map[string]any,
-	execErr error, approvedBy *int, decisionID int64,
-	claim *recommendation.Claim,
-) int64 {
-	id, err := e.recordManualAction(ctx, findingID, sql, rollbackSQL, beforeState, execErr,
-		approvedBy, decisionID, claim)
-	if err != nil {
-		e.logFn("executor", "failed to log manual action: %v", err)
-	}
-	return id
-}
-
 func (e *Executor) recordManualAction(
 	ctx context.Context, findingID int, sql, rollbackSQL string, beforeState map[string]any,
 	execErr error, approvedBy *int, decisionID int64, claim *recommendation.Claim,

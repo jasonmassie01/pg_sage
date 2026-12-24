@@ -41,10 +41,6 @@ func (rl *RateLimiter) Stop() {
 	rl.stopOnce.Do(func() { close(rl.stop) })
 }
 
-func (rl *RateLimiter) Allow(key string) bool {
-	return rl.admit(key) == 0
-}
-
 // admit records a request and returns zero, or returns a retry delay in whole
 // seconds. Read the oldest admitted time under the same lock as the decision
 // so competing requests cannot move it between the check and the estimate.

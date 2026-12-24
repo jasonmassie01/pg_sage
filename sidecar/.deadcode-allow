@@ -25,3 +25,38 @@ func github.com/pg-sage/sidecar/internal/llm.SplitStatements	briefing fixtures p
 table sage.copy_retirements	append-only admin audit, read with docs/operator-history.md
 table sage.review_fleet_member	previous review details, see docs/operator-history.md
 table sage.review_fleet_pass	previous review periods, see docs/operator-history.md
+
+# Go invokes these through interfaces. The syntax pass sees no direct selector.
+func github.com/pg-sage/sidecar/cmd/pg_sage_sidecar.startingHandler.ServeHTTP	http.Handler during startup
+func github.com/pg-sage/sidecar/internal/agentguard.releaseRosterError.Error	error for roster failure
+func github.com/pg-sage/sidecar/internal/agentguard.releaseRosterError.Is	errors.Is roster status
+func github.com/pg-sage/sidecar/internal/agentguard.releaseRosterError.Unwrap	errors.As roster cause
+func github.com/pg-sage/sidecar/internal/agenttools.StatementText.MarshalJSON	encoding/json SQL redaction
+func github.com/pg-sage/sidecar/internal/clone.cleanupFailure.Error	error from guarded teardown
+func github.com/pg-sage/sidecar/internal/clone.cleanupFailure.Unwrap	errors.Is cleanup cause
+func github.com/pg-sage/sidecar/internal/config.SettingError.Error	error for invalid config
+func github.com/pg-sage/sidecar/internal/config.SettingError.Unwrap	errors.As setting cause
+func github.com/pg-sage/sidecar/internal/executor.DropUndoneError.Error	error for undone drop
+func github.com/pg-sage/sidecar/internal/executor.DropUndoneError.Is	errors.Is undone drop
+func github.com/pg-sage/sidecar/internal/executor.IndexDropRefusal.Is	errors.Is drop refusal
+func github.com/pg-sage/sidecar/internal/executor.RollbackRefusal.Error	error for blocked revert
+func github.com/pg-sage/sidecar/internal/executor.StopRead.String	fmt.Stringer for stop state
+func github.com/pg-sage/sidecar/internal/executor.analyzeHistoryError.Error	error for history reads
+func github.com/pg-sage/sidecar/internal/executor.analyzeHistoryError.Unwrap	errors.Is history cause
+func github.com/pg-sage/sidecar/internal/executor.lostCopyError.Error	error for missing copy
+func github.com/pg-sage/sidecar/internal/review/coordinator.Discovery.MarshalJSON	encoding/json review API
+func github.com/pg-sage/sidecar/internal/vectorlab.comparisonFlag.UnmarshalJSON	encoding/json manifest input
+
+# Cross-package fixtures and the verified index entry point checked by apply_structure_test.
+binary github.com/pg-sage/sidecar/internal/analyzer.ReceiptProducers	rubric receipt_paths_test
+binary github.com/pg-sage/sidecar/internal/auth.Authenticate	bootstrap_admin_test
+binary github.com/pg-sage/sidecar/internal/auth.CreateSession	API session fixtures
+binary github.com/pg-sage/sidecar/internal/executor.SetEmergencyStop	API recovery fixtures
+func github.com/pg-sage/sidecar/internal/analyzer.ReceiptProducers	rubric receipt_paths_test
+func github.com/pg-sage/sidecar/internal/auth.Authenticate	bootstrap_admin_test
+func github.com/pg-sage/sidecar/internal/executor.Executor.SubmitVerifiedIndexProposal	Apply intent contract
+func github.com/pg-sage/sidecar/internal/executor.Executor.WithFreeConnections	API admission fixtures
+func github.com/pg-sage/sidecar/internal/executor.Executor.WithStopReader	fleet stop read faults
+func github.com/pg-sage/sidecar/internal/executor.SetEmergencyStop	API recovery fixtures
+func github.com/pg-sage/sidecar/internal/fleet.DatabaseManager.ReconcileStops	resume_durable_test
+type github.com/pg-sage/sidecar/internal/review/coordinator.KeyAttribute	handoff watch_test
