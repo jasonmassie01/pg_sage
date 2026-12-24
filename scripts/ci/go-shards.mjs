@@ -7,6 +7,8 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
+// Keep the production-cost login timing check free of competing package builds and tests.
+const authPackage = 'github.com/pg-sage/sidecar/internal/auth';
 const seconds = n => Number.isFinite(n) && n > 0 ? n : 10;
 const key = x => x.pkg + (x.name || '');
 const byCost = (a, b) => b.seconds - a.seconds || key(a).localeCompare(key(b), 'en');
@@ -20,13 +22,13 @@ export function plan(packages, split, weights, count) {
   for (const pkg of new Set(packages)) {
     const weight = weights[pkg];
     const elapsed = seconds(weight?.seconds ?? weight);
-    if (!(pkg in split)) {
+    const skip = pkg in split ? [...new Set(split[pkg])].sort() : null;
+    if (skip && (!skip.length || skip.some(t => !/^Test[\p{L}\p{N}_]*$/u.test(t)))) {
+      throw Error('invalid test names in ' + pkg);
+    }
+    if (!skip || pkg === authPackage) {
       tasks.push({ pkg, seconds: elapsed });
       continue;
-    }
-    const skip = [...new Set(split[pkg])].sort();
-    if (!skip.length || skip.some(t => !/^Test[\p{L}\p{N}_]*$/u.test(t))) {
-      throw Error('invalid test names in ' + pkg);
     }
     let named = 0;
     for (const name of skip) {
@@ -47,11 +49,13 @@ export function plan(packages, split, weights, count) {
 export function commands(shard) {
   const common = ['test', '-count=1', '-cover', '-json', '-tags=integration', '-timeout=2400s'];
   const select = names => '^(' + names.join('|') + ')$';
+  const out = [];
   const plain = [];
   const split = new Map();
   for (const task of shard.tasks) {
     if (!task.skip && !task.name) {
-      plain.push(task.pkg);
+      if (task.pkg === authPackage) out.push([...common, task.pkg]);
+      else plain.push(task.pkg);
       continue;
     }
     if (!split.has(task.pkg)) split.set(task.pkg, { run: [] });
@@ -59,7 +63,7 @@ export function commands(shard) {
     if (task.name) group.run.push(task.name);
     if (task.skip) group.skip = task.skip;
   }
-  const out = plain.length ? [[...common, ...plain]] : [];
+  if (plain.length) out.push([...common, ...plain]);
   for (const [pkg, group] of split) {
     if (!group.skip) out.push([...common, '-run', select(group.run), pkg]);
     else {

@@ -45,3 +45,39 @@ test('summary excludes subtests and records top-level timing evidence', () => {
   ];
   assert.deepEqual(summarize(rows), { p: { seconds: 12, tests: { TestA: 10, TestB: 2 } } });
 });
+
+test('run the full auth timing package alone on its assigned shard', () => {
+  const auth = 'github.com/pg-sage/sidecar/internal/auth';
+  const packages = [auth, auth + '/oidc', 'pkg/b', 'pkg/c', 'pkg/d', 'pkg/e', 'pkg/f'];
+  const flags = ['test', '-count=1', '-cover', '-json', '-tags=integration', '-timeout=2400s'];
+  for (const count of [1, 6]) {
+    const shards = plan([...packages, auth], {}, {}, count);
+    const owner = shards.find(s => s.tasks.some(t => t.pkg === auth));
+    const own = commands(owner).filter(args => args.includes(auth));
+    assert.deepEqual(own, [[...flags, auth]]);
+    const all = shards.flatMap(commands);
+    const tested = all.flatMap(args => args.slice(flags.length));
+    assert.deepEqual(tested.sort(), [...packages].sort());
+    assert.ok(all.every(args => args.length > flags.length));
+    if (count === 1) assert.equal(all.length, 2);
+  }
+});
+
+test('keep auth separate without changing split invocations on the same shard', () => {
+  const auth = 'github.com/pg-sage/sidecar/internal/auth';
+  const packages = ['pkg/x', 'pkg/y', 'pkg/z'];
+  const split = { 'pkg/x': ['TestOne', 'TestTwo'] };
+  const planned = list => plan(list, split, {}, 1).flatMap(commands);
+  const mixed = planned([...packages, auth]);
+  assert.deepEqual(mixed.filter(args => !args.includes(auth)), planned(packages));
+  assert.deepEqual(commands(plan([auth], {}, {}, 1)[0]), mixed.filter(args => args.includes(auth)));
+});
+
+test('a longer auth runtime cannot divide its tests across shards', () => {
+  const auth = 'github.com/pg-sage/sidecar/internal/auth';
+  const split = { [auth]: ['TestOne', 'TestTwo'] };
+  const shards = plan([auth], split, { [auth]: { seconds: 140 } }, 6);
+  const all = shards.flatMap(commands);
+  assert.equal(all.length, 1);
+  assert.deepEqual(all, plan([auth], {}, {}, 1).flatMap(commands));
+});
