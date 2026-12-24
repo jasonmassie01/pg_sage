@@ -144,6 +144,18 @@ func (s TableStat) logical(name string) string {
 	return name
 }
 
+// A scan of an empty relation followed by its initial load reads none of
+// the rows visible at the end. Require a real empty baseline, zero tuples
+// read and enough writes to explain the growth. Otherwise charge the larger
+// observed size, including when a table shrinks after it was scanned.
+func scannedSize(before, after TableStat, observed bool) int64 {
+	if observed && before.LiveRows == 0 && before.Written == 0 &&
+		before.SeqTupRead == 0 && after.SeqTupRead == 0 && after.Written >= after.LiveRows {
+		return 0
+	}
+	return max(before.LiveRows, after.LiveRows)
+}
+
 // Delta is the change from before to these counters, one entry per
 // logical table sorted by name. Counters are differenced per relation and
 // summed per partitioned table: a relation created in between counts from
@@ -152,7 +164,7 @@ func (s TableStat) logical(name string) string {
 func (after TableStats) Delta(before TableStats) []TableDelta {
 	sums := map[string]*TableDelta{}
 	for name, a := range after {
-		b := before[name]
+		b, observed := before[name]
 		d := sums[a.logical(name)]
 		if d == nil {
 			d = &TableDelta{Name: a.logical(name)}
@@ -161,7 +173,8 @@ func (after TableStats) Delta(before TableStats) []TableDelta {
 		d.LiveRows += a.LiveRows
 		d.SeqScans += a.SeqScan - b.SeqScan
 		if a.SeqScan > b.SeqScan {
-			d.ScannedRelationRows = max(d.ScannedRelationRows, a.LiveRows)
+			size := scannedSize(b, a, observed)
+			d.ScannedRelationRows = max(d.ScannedRelationRows, size)
 		}
 		d.SeqTupRead += a.SeqTupRead - b.SeqTupRead
 		d.IdxScans += a.IdxScan - b.IdxScan
