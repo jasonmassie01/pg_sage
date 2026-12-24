@@ -13,10 +13,6 @@ import (
 // docsWorkflow is the part of .github/workflows/docs.yml these checks read.
 type docsWorkflow struct {
 	On struct {
-		Push struct {
-			Branches []string `yaml:"branches"`
-			Tags     []string `yaml:"tags"`
-		} `yaml:"push"`
 		PullRequest *struct {
 			Paths []string `yaml:"paths"`
 		} `yaml:"pull_request"`
@@ -37,7 +33,7 @@ type workflowJob struct {
 }
 
 // The job guards: the strict build runs on pull requests, the deploy on
-// everything else (release tags and manual dispatch).
+// published releases and manual dispatch.
 const (
 	prOnlyGuard = "github.event_name == 'pull_request'"
 	notPRGuard  = "github.event_name != 'pull_request'"
@@ -97,13 +93,11 @@ func TestDocsWorkflowBuildsStrictOnPullRequests(t *testing.T) {
 
 func TestDocsWorkflowDeploysOnlyReleases(t *testing.T) {
 	wf := loadDocsWorkflow(t)
-	if len(wf.On.Push.Branches) > 0 {
-		t.Errorf("docs deploy on branch push %v; the site must match the latest release",
-			wf.On.Push.Branches)
+	if _, ok := wf.Triggers["push"]; ok {
+		t.Error("docs cannot publish on a tag push before the release is available")
 	}
-	if strings.Join(wf.On.Push.Tags, ",") != "v*,!v*-*" {
-		t.Errorf("push tags = %v, want [v* !v*-*]: release tags, no pre-releases",
-			wf.On.Push.Tags)
+	if _, ok := wf.Triggers["workflow_call"]; !ok {
+		t.Error("the release job cannot publish its matching site")
 	}
 	if _, ok := wf.Triggers["workflow_dispatch"]; !ok {
 		t.Error("docs workflow lost workflow_dispatch")

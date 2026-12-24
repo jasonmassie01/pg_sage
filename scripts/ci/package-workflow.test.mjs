@@ -82,3 +82,13 @@ test('rehearsals retain the full untagged run and uninterrupted race suites', ()
     assert.doesNotMatch(run, /continue-on-error: true/);
   }
 });
+
+test('deploy the site only after publishing a stable release', () => {
+  const publish = job(live, 'publish-docs');
+  assert.match(publish, /needs: \[publish-release\]/);
+  assert.match(publish, /github\.event_name == 'push' && startsWith\(github\.ref, 'refs\/tags\/v'\)/);
+  assert.match(publish, /&&\s+!contains\(github\.ref_name, '-'\)/);
+  assert.doesNotMatch(publish, /always\(\)|continue-on-error/);
+  assert.match(publish, /uses: \.\/\.github\/workflows\/docs\.yml/);
+  assert.ok(job(live, 'publish-release').includes('--draft=false'));
+});

@@ -2266,3 +2266,12 @@ jobs:
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -p checksums.txt
           test "$(sha256sum checksums.txt | cut -d' ' -f1)" = "$EXPECTED"
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
+
+  publish-docs:
+    needs: [publish-release]
+    if: >-
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+      !contains(github.ref_name, '-')
+    permissions:
+      contents: write
+    uses: ./.github/workflows/docs.yml
