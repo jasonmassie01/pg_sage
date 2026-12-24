@@ -94,8 +94,9 @@ function PlanRisk({ steps }) {
 function PlanReferences({ detail, steps }) {
   const p = detail.plan
   const expected = steps.map(s => `stage ${s.ordinal} ${expectedText(s)}`).join('; ')
-  return <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs" style={muted}>
-    <details className="min-w-0">
+  return <div className="grid grid-cols-3 gap-1 sm:flex sm:flex-wrap sm:gap-x-3 text-xs"
+    style={muted}>
+    <details className="min-w-0 open:col-span-full">
       <summary className="cursor-pointer py-1">Scope &amp; impact</summary>
       <p>Scope: <Scope scope={p.scope} database={detail.database} /></p>
       <p>Expected: {expected || 'no stages'}</p>
@@ -104,11 +105,11 @@ function PlanReferences({ detail, steps }) {
         The highest reported SQL risk covers automated stages. Review operator tasks separately.
       </p>}
     </details>
-    {p.pack_hash && <details className="min-w-0">
+    {p.pack_hash && <details className="min-w-0 open:col-span-full">
       <summary className="cursor-pointer py-1">Evidence pack</summary>{' '}
       <code className="break-all">{p.pack_hash}</code>
     </details>}
-    {receiptDigest(p) && <details className="min-w-0">
+    {receiptDigest(p) && <details className="min-w-0 open:col-span-full">
       <summary className="cursor-pointer py-1">Receipt digest</summary>{' '}
       <code className="break-all">{receiptDigest(p)}</code>
     </details>}
@@ -127,7 +128,7 @@ function PlanHeader({ detail, steps, id, database, blocked, outcomes }) {
         style={{ background: 'var(--bg-hover)' }}>{PLAN_STATUS[p.status] || p.status}</span>
       <PlanRisk steps={steps} />
     </div>
-    <h3 className="text-lg font-semibold leading-tight">{p.goal}</h3>
+    <h3 className="text-base sm:text-lg font-semibold leading-tight">{p.goal}</h3>
     <PlanResults plan={p} steps={steps} results={outcomes.byAction} />
     <div className="flex flex-wrap gap-x-3 gap-y-1">
       {!blocked && p.status === 'proposed' && steps.length > 0 &&
@@ -349,7 +350,7 @@ function BoundPlan({ detail, plan, paused, canReview, pollMs, observation }) {
   const blocked = issue ||
     (!gates && 'Stage dependencies are inconsistent. Refresh or rebuild the plan.')
   const stale = Boolean(paused || plan.error || plan.stale)
-  return <div className="space-y-3" data-testid="plan-view">
+  return <div className="space-y-2 sm:space-y-3" data-testid="plan-view">
     {plan.error && <ErrorBanner message={`The plan could not be refreshed: ${plan.error}`}
       onRetry={plan.refetch} />}
     <PlanHeader detail={detail} steps={steps} id={detail.plan.id} database={detail.database}

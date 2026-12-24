@@ -140,7 +140,7 @@ export function ScopeCombobox({ databases, selected, selectedTag, onSelect, onSe
         placeholder="Database or tag:key=value" autoComplete="off" spellCheck={false}
         onFocus={onFocus} onBlur={onBlur} onClick={() => { if (!box.open) box.edit('') }}
         onChange={e => box.edit(e.target.value)} onKeyDown={e => onKey(e, box)}
-        {...rest} className="px-3 py-1.5 rounded text-sm w-full md:w-52" style={control} />
+        {...rest} className="px-3 py-1.5 rounded text-sm w-full md:w-64" style={control} />
       {box.open && <ScopeList id={`${base}-list`} box={box} optionID={optionID} />}
     </div>
   )

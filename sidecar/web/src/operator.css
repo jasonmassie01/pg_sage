@@ -77,4 +77,16 @@
   .sage-header[data-scoped-plan] [data-testid="time-zone-toggle"] svg {
     display: none;
   }
+
+  /* A live age can wrap beside Stop. Keep the scope and its time zone together. */
+  .sage-header[data-scoped-plan] [data-testid="freshness-indicator"] {
+    display: block;
+    flex: 1 1 8rem;
+    white-space: normal;
+    text-wrap: balance;
+  }
+
+  .sage-header[data-scoped-plan] [data-testid="freshness-indicator"] > span:first-child {
+    margin-inline-end: .375rem;
+  }
 }

@@ -200,7 +200,8 @@ export function PlanStageRow({ step, edges, next, outcome, ledgerError = '', onA
   const waiting = operator && step.runtime?.state === 'awaiting_operator'
   const status = waiting && !operatorReady ? 'Waiting for operator' : stageStatus(
     stageConflict(step, outcome) ? { state: step.runtime.state } : step.runtime)
-  return <li data-testid={`plan-stage-${n}`} className="rounded border p-3 space-y-2"
+  return <li data-testid={`plan-stage-${n}`}
+    className="rounded border px-3 py-2 sm:py-3 space-y-1 sm:space-y-2"
     style={{ borderColor: 'var(--border)', background: 'var(--bg-card)' }}>
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
       <StageTitle step={step} />

@@ -89,7 +89,7 @@ export function MonitoringContext({
   return (
     <aside data-testid="monitoring-context" aria-label="Monitoring scope and autonomy"
       data-inspection={detail || undefined}
-      className={compact ? 'rounded border p-2.5 mb-2 text-sm space-y-1'
+      className={compact ? 'rounded border px-2.5 py-1.5 mb-2 text-sm space-y-1'
         : 'rounded border p-3 mb-4 text-sm space-y-1'}
       style={{ borderColor: 'var(--border)', background: 'var(--bg-card)' }}>
       <p><strong>{database && database !== 'all' ? database : 'All databases'}</strong>
@@ -151,7 +151,7 @@ function PolicyText({ selected, rows, summary, compact, inspect }) {
       <span className="inspection-extra">
         {' '}Review issues and proposed changes. No database changes will run in this mode.
       </span>
-    </> : compact ? 'Database changes are disabled in Observation mode.'
+    </> : compact ? 'Database changes are disabled.'
       : 'Database changes are disabled in Observation mode. '
         + 'Review issues and proposed changes; no database changes will run in this mode.'
   } else if (mode) {

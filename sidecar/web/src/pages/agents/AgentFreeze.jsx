@@ -33,7 +33,8 @@ function Freeze({ agent, onChanged, uncertain }) {
     return { report, request: { scope: 'principal', id: agent.id, reason }, freeze: true }
   }, onChanged)
   return (
-    <div className="flex flex-wrap gap-2 items-center">
+    <div className="flex flex-wrap gap-2 items-center
+      max-sm:[&>input]:flex-1 max-sm:[&>input]:min-w-32 max-sm:[&>input]:min-h-11">
       <p className="w-full text-sm" style={muted}>
         Operators and admins can freeze {agent.name} across databases.
         This tries to end sessions, block new logins and cancel open approvals.

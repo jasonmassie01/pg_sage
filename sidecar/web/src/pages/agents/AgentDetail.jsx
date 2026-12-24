@@ -34,7 +34,7 @@ function useAgent(id) {
 
 function Fact({ label, children, testId }) {
   return (
-    <div className="mr-6 mb-2">
+    <div className="min-w-0 [overflow-wrap:anywhere]">
       <div className="text-xs" style={muted}>{label}</div>
       <div data-testid={testId} className="text-sm" style={{ color: 'var(--text-primary)' }}>
         {children}
@@ -45,7 +45,7 @@ function Fact({ label, children, testId }) {
 
 function Identity({ agent, users }) {
   return (
-    <div className="flex flex-wrap mb-2">
+    <div className="flex flex-wrap gap-x-4 gap-y-1 mb-3 sm:gap-x-6 sm:gap-y-2 sm:mb-4">
       <Fact label="Status" testId="agent-detail-status">{agent.status}</Fact>
       <Fact label="Sponsor">{sponsorLabel(agent, users)}</Fact>
       <Fact label="Environment ceiling">{agent.env_ceiling}</Fact>
@@ -77,7 +77,7 @@ export function AgentDetail({ agentId, link, user, databases = [], users = [], p
   }
   const editable = agent && user?.role === 'admin' && agent.status !== 'retired'
   return (
-    <div data-testid="agent-detail" className="rounded-lg p-4 mb-4"
+    <div data-testid="agent-detail" className="rounded-lg p-3 sm:p-4 mb-4"
       style={{ ...card, borderColor: 'var(--accent)', minHeight: 'calc(100svh - 1rem)' }}>
       <div className="flex justify-between items-center gap-3 mb-3">
         <h2 data-testid="agent-detail-name" className="text-lg font-semibold"
