@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pg-sage/sidecar/internal/approvalcard"
 	"github.com/pg-sage/sidecar/internal/executor"
 	"github.com/pg-sage/sidecar/internal/policy"
 	"github.com/pg-sage/sidecar/internal/store"
@@ -60,6 +61,10 @@ func reserveApproval(ctx context.Context, e *executor.Executor, a store.QueuedAc
 }
 
 func (r *approvalRefusal) write(w http.ResponseWriter, queueID int) {
+	if errors.Is(r.approveErr, store.ErrNotPending) {
+		r.writeCode(w, queueID)
+		return
+	}
 	if r.approveErr != nil {
 		approveFailure(w, queueID, r.approveErr)
 		return
@@ -172,9 +177,13 @@ func approvalReadiness(ctx context.Context, as *store.ActionStore, exec *executo
 }
 
 // markApprovalBlocked records why an item may not be approved now on the
-// item and returns the reason.
+// item. A concurrent approval can consume the evidence before this request
+// checks it, either before or after this request read the queue row.
 func markApprovalBlocked(ctx context.Context, as *store.ActionStore,
-	action store.QueuedAction, readiness executor.ApprovalReadiness) string {
+	action store.QueuedAction, readiness executor.ApprovalReadiness) *approvalRefusal {
+	if action.Status == "approved" && action.DecidedAt != nil {
+		return &approvalRefusal{approveErr: store.ErrNotPending}
+	}
 	reason := strings.TrimSpace(readiness.DeferReason)
 	if reason == "" {
 		reason = "action is not eligible for approval"
@@ -186,9 +195,19 @@ func markApprovalBlocked(ctx context.Context, as *store.ActionStore,
 	keep := status == "blocked" &&
 		(executor.IsDropRestoreCard(action) || executor.IsRevertCard(action))
 	if as != nil && action.Status == "pending" && !keep {
-		_ = as.MarkReadinessOutcome(ctx, action.ID, status, reason)
+		if err := as.MarkReadinessOutcome(ctx, action.ID, status, reason); err != nil {
+			// Only explain a failed guarded write. Never retry it or the approval.
+			before := approvalcard.Card{Status: action.Status, ProposedAt: action.ProposedAt,
+				ExpiresAt: action.ExpiresAt, Reference: action.ProposalRef()}
+			current, readErr := as.GetByID(ctx, action.ID)
+			if readErr == nil && decisionSinceCardRead(before, *current) {
+				return &approvalRefusal{approveErr: store.ErrNotPending}
+			}
+			slog.Warn("record blocked approval", "queue_id", action.ID,
+				"error", err, "read_error", readErr)
+		}
 	}
-	return reason
+	return &approvalRefusal{status: http.StatusConflict, msg: "action is not eligible: " + reason}
 }
 
 func checkChangeStart(ctx context.Context, as *store.ActionStore, exec *executor.Executor,
@@ -209,8 +228,7 @@ func checkChangeStart(ctx context.Context, as *store.ActionStore, exec *executor
 		if handled {
 			return body, refused, true
 		}
-		return nil, &approvalRefusal{status: http.StatusConflict,
-			msg: "action is not eligible: " + markApprovalBlocked(ctx, as, action, readiness)}, true
+		return nil, markApprovalBlocked(ctx, as, action, readiness), true
 	}
 	return nil, nil, false
 }
