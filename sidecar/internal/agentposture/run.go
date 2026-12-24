@@ -200,6 +200,9 @@ func RunAll(ctx context.Context, pool *pgxpool.Pool, opts RunOptions) (Result, e
 		if ctx.Err() != nil {
 			return Result{}, fmt.Errorf("agent posture: %w", ctx.Err())
 		}
+		if errors.Is(err, errSnapshotLost) {
+			return Result{}, err
+		}
 		if err != nil {
 			res.Failed[d.Spec().ID] = err
 			continue
@@ -209,21 +212,40 @@ func RunAll(ctx context.Context, pool *pgxpool.Pool, opts RunOptions) (Result, e
 	return res, nil
 }
 
-// runSaved runs one detector under a savepoint of tx.
+var errSnapshotLost = errors.New("agent posture snapshot unavailable")
+
+// A timeout can also interrupt ROLLBACK TO, leaving every later detector
+// in a failed transaction. Put a second savepoint immediately outside the
+// detector in the same round trip. Restoring it preserves all earlier locks
+// and the original snapshot. Never run a detector twice.
 func runSaved(ctx context.Context, tx pgx.Tx, d Detector, env Env) (Outcome, error) {
-	var out Outcome
-	var detErr error
-	err := catalogread.InSavepoint(ctx, tx, func(sp pgx.Tx) error {
-		out, detErr = RunDetector(ctx, d, sp, env)
-		return detErr
-	})
+	const save = Tag + "SAVEPOINT posture_recovery; SAVEPOINT posture_detector"
+	if _, err := tx.Exec(ctx, save); err != nil {
+		return Outcome{}, fmt.Errorf("%w: savepoint for %s: %w", errSnapshotLost, d.Spec().ID, err)
+	}
+	out, detErr := RunDetector(ctx, d, tx, env)
+	if ctx.Err() != nil {
+		return Outcome{}, ctx.Err()
+	}
+	const release = "RELEASE SAVEPOINT posture_recovery"
+	cleanup := Tag + release
 	if detErr != nil {
-		return Outcome{}, detErr
+		cleanup = Tag + "ROLLBACK TO SAVEPOINT posture_detector; " + release
 	}
-	if err != nil {
-		return Outcome{}, fmt.Errorf("agent posture %s: %w", d.Spec().ID, err)
+	if _, err := tx.Exec(ctx, cleanup); err != nil {
+		cause := errors.Join(detErr, fmt.Errorf("agent posture %s: finish savepoint: %w",
+			d.Spec().ID, err))
+		if ctx.Err() == nil && tx.Conn().PgConn().TxStatus() == 'E' {
+			const restore = Tag + "ROLLBACK TO SAVEPOINT posture_recovery; " + release
+			if _, err := tx.Exec(ctx, restore); err == nil {
+				return Outcome{}, cause
+			} else {
+				cause = errors.Join(cause, fmt.Errorf("restore snapshot: %w", err))
+			}
+		}
+		return Outcome{}, errors.Join(errSnapshotLost, cause)
 	}
-	return out, nil
+	return out, detErr
 }
 
 // beginRead opens a read-only repeatable-read transaction with JIT off
