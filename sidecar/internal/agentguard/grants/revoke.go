@@ -78,30 +78,31 @@ type revokeRun struct {
 
 func (r *revokeRun) execute(ctx context.Context,
 	decision executor.ActionPolicyDecision) (id int64, result error) {
+	lockCtx, done, err := r.reserve(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer done()
 	var attempt executor.AgentAttempt
 	defer attempt.Finish(ctx, &id, &result)
-	release, err := holdFence(ctx, r.req.Fence)
+	release, err := holdFence(lockCtx, r.req.Fence)
 	if err != nil {
 		return 0, err
 	}
 	defer release()
-	if err := SettleStaleRevokes(ctx, r.req.Target.Pool, r.principal); err != nil {
+	if err := SettleStaleRevokes(lockCtx, r.req.Target.Pool, r.principal); err != nil {
 		return 0, err
 	}
-	tx, err := r.req.Target.Pool.Begin(ctx)
+	tx, err := r.req.Target.Pool.Begin(lockCtx)
 	if err != nil {
 		return 0, fmt.Errorf("grants: beginning revoke transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	g, err := r.lockRow(ctx, tx)
+	g, err := r.lockRow(lockCtx, tx)
 	if err != nil {
 		return 0, err
 	}
-	op := executor.AgentOperation{Action: executor.ActionTypeGuardRevoke, PrincipalID: g.PrincipalID,
-		Roles: []string{r.broker}, Objects: []uint32{g.ObjectOID}, Arguments: map[string]any{
-			"grant": g.ID, "object": g.ObjectName, "columns": g.Columns, "role": r.broker,
-			"cause": r.req.Cause, "approved_by": r.req.ApprovedBy}}
-	if err := attempt.Start(ctx, r.req.Target.Pool, tx, decision.DecisionID, op); err != nil {
+	if err := r.start(ctx, tx, &attempt, decision.DecisionID, g); err != nil {
 		return 0, err
 	}
 	detail, err := r.revokeGrant(ctx, tx, g)
@@ -124,6 +125,20 @@ func (r *revokeRun) execute(ctx context.Context,
 	}
 	executor.RecordPoolOutcome(r.req.Target.Pool, executor.ActionTypeGuardRevoke, "success")
 	return actionID, nil
+}
+
+func (r *revokeRun) reserve(ctx context.Context) (context.Context, func(), error) {
+	shared := r.req.Fence.Holder != "" && r.req.Fence.Control == r.req.Target.Pool
+	return agentguard.ReserveChange(ctx, r.req.Target.Pool, shared)
+}
+
+func (r *revokeRun) start(ctx context.Context, tx pgx.Tx, attempt *executor.AgentAttempt,
+	decision int64, g Grant) error {
+	op := executor.AgentOperation{Action: executor.ActionTypeGuardRevoke, PrincipalID: g.PrincipalID,
+		Roles: []string{r.broker}, Objects: []uint32{g.ObjectOID}, Arguments: map[string]any{
+			"grant": g.ID, "object": g.ObjectName, "columns": g.Columns, "role": r.broker,
+			"cause": r.req.Cause, "approved_by": r.req.ApprovedBy}}
+	return attempt.Start(ctx, r.req.Target.Pool, tx, decision, op)
 }
 
 // lockRow takes the principal's grant lock and the row; a row revoked by a

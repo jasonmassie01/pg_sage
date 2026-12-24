@@ -57,26 +57,31 @@ type retireRun struct {
 
 func (r *retireRun) execute(ctx context.Context,
 	decision executor.ActionPolicyDecision) (id int64, result error) {
-	defer r.attempt.Finish(ctx, &id, &result)
 	r.decision = decision.DecisionID
 	roles := []string{r.result.BrokerRole, r.result.LoginRole}
 	if err := r.refuseResidue(ctx, roles); err != nil {
 		return 0, err
 	}
-	if err := r.adminTx(ctx, roles, r.inherit(true)); err != nil {
+	// Keep admission through restoration, without retaining a connection
+	// between transactions. Cleanup must never queue behind a new writer.
+	lockCtx, release, err := ReserveChange(ctx, r.req.Cluster.Admin, false)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	defer r.attempt.Finish(ctx, &id, &result)
+	if err := r.adminTx(ctx, lockCtx, roles, r.inherit(true)); err != nil {
 		return 0, err
 	}
 	for _, d := range r.req.Cluster.Databases {
 		if err := r.dropOwned(ctx, d, roles); err != nil {
-			r.restoreMembership(ctx, roles)
-			return 0, err
+			return 0, errors.Join(err, r.restoreMembership(ctx, roles))
 		}
 	}
-	if err := r.adminTx(ctx, roles, r.dropRoles); err != nil {
-		r.restoreMembership(ctx, roles)
-		return 0, err
+	if err := r.adminTx(ctx, ctx, roles, r.dropRoles); err != nil {
+		return 0, errors.Join(err, r.restoreMembership(ctx, roles))
 	}
-	err := r.m.store.SetClusterRoleStatus(ctx, r.req.PrincipalID, r.req.Cluster.Key,
+	err = r.m.store.SetClusterRoleStatus(ctx, r.req.PrincipalID, r.req.Cluster.Key,
 		RoleStatusRetired, nil)
 	if err != nil && !isNotFound(err) {
 		return 0, fmt.Errorf("roles of %s were dropped but the registry was not "+
@@ -121,14 +126,14 @@ func (r *retireRun) guardRetirement(ctx context.Context, tx pgx.Tx) error {
 
 // adminTx runs step on the admin connection in one locked transaction,
 // only for the roles that still exist.
-func (r *retireRun) adminTx(ctx context.Context, roles []string,
+func (r *retireRun) adminTx(ctx, lockCtx context.Context, roles []string,
 	step func(context.Context, pgx.Tx, []string) error) error {
-	tx, err := r.req.Cluster.Admin.Begin(ctx)
+	tx, err := r.req.Cluster.Admin.Begin(lockCtx)
 	if err != nil {
 		return fmt.Errorf("agentguard: beginning retire: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err := lockRoleTx(ctx, tx, r.m.cfg, r.req.PrincipalID); err != nil {
+	if err := lockRoleTx(lockCtx, tx, r.m.cfg, r.req.PrincipalID); err != nil {
 		return err
 	}
 	if err := r.guardRetirement(ctx, tx); err != nil {
@@ -167,10 +172,15 @@ func (r *retireRun) inherit(on bool) func(context.Context, pgx.Tx, []string) err
 	}
 }
 
-// restoreMembership drops the temporary INHERIT after a failed retire, so
-// pg_sage never keeps an agent role's privileges (AP-14).
-func (r *retireRun) restoreMembership(ctx context.Context, roles []string) {
-	_ = r.adminTx(context.WithoutCancel(ctx), roles, r.inherit(false))
+// Remove temporary INHERIT even if the caller cancelled retirement (AP-14).
+func (r *retireRun) restoreMembership(ctx context.Context, roles []string) error {
+	clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), roleLockWait)
+	defer cancel()
+	if err := r.adminTx(clean, clean, roles, r.inherit(false)); err != nil {
+		return fmt.Errorf("agentguard: could not restore membership for %s, "+
+			"check for temporary INHERIT on its roles: %w", r.req.PrincipalID, err)
+	}
+	return nil
 }
 
 // dropOwned runs DROP OWNED BY for the existing roles in one database:

@@ -79,8 +79,13 @@ type ensureRun struct {
 
 func (r *ensureRun) execute(ctx context.Context,
 	decision executor.ActionPolicyDecision) (id int64, result error) {
+	lockCtx, release, err := ReserveChange(ctx, r.req.Cluster.Admin, false)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
 	defer r.attempt.Finish(ctx, &id, &result)
-	secret, err := r.applyRoles(ctx, decision.DecisionID)
+	secret, err := r.applyRoles(ctx, lockCtx, decision.DecisionID)
 	if err != nil {
 		return 0, err
 	}
@@ -101,13 +106,13 @@ func (r *ensureRun) execute(ctx context.Context,
 
 // applyRoles runs the role transaction and returns the new broker secret
 // ("" when the stored one stays).
-func (r *ensureRun) applyRoles(ctx context.Context, decision int64) (string, error) {
-	tx, err := r.req.Cluster.Admin.Begin(ctx)
+func (r *ensureRun) applyRoles(ctx, lockCtx context.Context, decision int64) (string, error) {
+	tx, err := r.req.Cluster.Admin.Begin(lockCtx)
 	if err != nil {
 		return "", fmt.Errorf("agentguard: beginning role transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err := lockRoleTx(ctx, tx, r.m.cfg, r.req.PrincipalID); err != nil {
+	if err := lockRoleTx(lockCtx, tx, r.m.cfg, r.req.PrincipalID); err != nil {
 		return "", err
 	}
 	v, err := serverVersion(ctx, tx)

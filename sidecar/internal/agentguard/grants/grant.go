@@ -38,7 +38,16 @@ func (m *Manager) Grant(ctx context.Context, req GrantRequest) (GrantResult, err
 	if err != nil {
 		return GrantResult{}, err
 	}
-	run := &grantRun{req: req, broker: p.BrokerRole(), rels: rels}
+	// Acquire before Apply takes the principal hold. It can share the target pool.
+	store, _ := m.principals.(*agentguard.Store)
+	lockCtx, release, err := agentguard.ReserveChange(ctx, req.Target.Pool,
+		store.Pool() == req.Target.Pool)
+	if err != nil {
+		return GrantResult{}, err
+	}
+	defer release()
+	deadline, _ := lockCtx.Deadline()
+	run := &grantRun{req: req, broker: p.BrokerRole(), rels: rels, lockBy: deadline}
 	actionID, err := req.Target.Executor.Apply(ctx, executor.ActionIntent{Request: gateReq,
 		Authorize: authorizer(req.Target.Executor, gateReq), SlotHeld: true,
 		Execute: run.execute})
@@ -99,6 +108,7 @@ func authorizer(ex agentguard.Applier, req policy.ActionRequest) func(context.Co
 
 // grantRun is one guard_grant moving through Apply.
 type grantRun struct {
+	lockBy     time.Time
 	req        GrantRequest
 	broker     string
 	rels       []*relation
@@ -110,12 +120,14 @@ func (r *grantRun) execute(ctx context.Context,
 	decision executor.ActionPolicyDecision) (id int64, result error) {
 	var attempt executor.AgentAttempt
 	defer attempt.Finish(ctx, &id, &result)
-	tx, err := r.req.Target.Pool.Begin(ctx)
+	lockCtx, cancel := context.WithDeadline(ctx, r.lockBy)
+	defer cancel()
+	tx, err := r.req.Target.Pool.Begin(lockCtx)
 	if err != nil {
 		return 0, fmt.Errorf("grants: beginning grant transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err := lockPrincipal(ctx, tx, r.req.PrincipalID, r.broker); err != nil {
+	if err := lockPrincipal(lockCtx, tx, r.req.PrincipalID, r.broker); err != nil {
 		return 0, err
 	}
 	if err := attempt.Start(ctx, r.req.Target.Pool, tx,

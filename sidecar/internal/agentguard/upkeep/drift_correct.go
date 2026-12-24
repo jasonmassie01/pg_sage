@@ -93,12 +93,17 @@ type correction struct {
 // execute runs the statements and records them in one transaction.
 func (c correction) execute(ctx context.Context,
 	decision executor.ActionPolicyDecision) (id int64, result error) {
-	var attempt executor.AgentAttempt
-	defer attempt.Finish(ctx, &id, &result)
-	if err := grants.SettleStaleRevokes(ctx, c.db.Pool, c.cr.PrincipalID); err != nil {
+	lockCtx, release, err := agentguard.ReserveChange(ctx, c.db.Pool, false)
+	if err != nil {
 		return 0, err
 	}
-	tx, err := c.db.Pool.Begin(ctx)
+	defer release()
+	var attempt executor.AgentAttempt
+	defer attempt.Finish(ctx, &id, &result)
+	if err := grants.SettleStaleRevokes(lockCtx, c.db.Pool, c.cr.PrincipalID); err != nil {
+		return 0, err
+	}
+	tx, err := c.db.Pool.Begin(lockCtx)
 	if err != nil {
 		return 0, err
 	}

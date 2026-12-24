@@ -127,12 +127,19 @@ type unfreezeExec struct {
 
 func (e *unfreezeExec) execute(ctx context.Context,
 	decision executor.ActionPolicyDecision) (id int64, result error) {
+	shared := e.u.target.Pool == e.s.store.Pool() ||
+		(e.req.Session != nil && e.u.target.Pool == e.req.Session.Users)
+	lockCtx, release, err := reserveChange(ctx, e.u.target.Pool, shared, true)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
 	defer e.attempt.Finish(ctx, &id, &result)
 	secret, err := newBrokerSecret()
 	if err != nil {
 		return 0, err
 	}
-	if err := e.alterRoles(ctx, secret, decision.DecisionID); err != nil {
+	if err := e.alterRoles(ctx, lockCtx, secret, decision.DecisionID); err != nil {
 		return 0, err
 	}
 	e.rotated = true
@@ -188,18 +195,19 @@ func (e *unfreezeExec) recordCredential(ctx context.Context, secret string) erro
 
 // alterRoles restores both roles and sets the new password in one
 // transaction, post-checked before it commits.
-func (e *unfreezeExec) alterRoles(ctx context.Context, secret string, decision int64) error {
+func (e *unfreezeExec) alterRoles(ctx, lockCtx context.Context, secret string,
+	decision int64) error {
 	verifier, err := newScramVerifier(secret)
 	if err != nil {
 		return err
 	}
 	cr := e.u.role
-	tx, err := e.u.target.Pool.Begin(ctx)
+	tx, err := e.u.target.Pool.Begin(lockCtx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err := lockRoleTx(ctx, tx, e.s.cfg.Roles, cr.PrincipalID); err != nil {
+	if err := lockRoleTx(lockCtx, tx, e.s.cfg.Roles, cr.PrincipalID); err != nil {
 		return err
 	}
 	op := executor.AgentOperation{Action: executor.ActionTypeGuardUnfreeze,
