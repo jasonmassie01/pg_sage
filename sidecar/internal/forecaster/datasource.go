@@ -76,45 +76,46 @@ type DayQueryAgg struct {
 	Uncovered bool
 }
 
+// Project narrow scalars before grouping. The daily checkpoint pair is the
+// lexicographic maximum of (microseconds into day, row id, timed, requested).
+// That retains a single complete sample per day even across a reset, instead
+// of constructing and sorting two arrays of the whole day's counters.
 const systemAggsSQL = `/* pg_sage */
-SELECT date_trunc('day', collected_at) AS day,
-       -- db_size_bytes is null until pg_database_size succeeds; legacy
-       -- rows wrote 0. A day with no measured size stays NULL (forecast-07).
-       avg((data->>'db_size_bytes')::bigint)
-           FILTER (WHERE (data->>'db_size_bytes')::bigint > 0) AS avg_db_size,
-       max((data->>'db_size_bytes')::bigint)
-           FILTER (WHERE (data->>'db_size_bytes')::bigint > 0) AS max_db_size,
-       max((data->>'active_backends')::int)      AS max_active,
-       max((data->>'total_backends')::int)       AS max_total,
-       max((data->>'max_connections')::int)      AS max_conns,
-       -- Interval block counts of closed days (forecast-04). A reset
-       -- interval (null blocks) and a legacy row add nothing; a day with
-       -- none stays NULL, unknown.
-       sum(c.accessed) FILTER (WHERE c.closed) AS cache_accessed,
-       sum(c.accessed * COALESCE(c.ratio, 0)) FILTER (WHERE c.closed) AS cache_hits,
-       -- Split checkpoint counters of closed days only, read at the day's
-       -- last split sample so a mid-day stats reset shows as a drop
-       -- rather than as the pre-reset maximum (forecast-03).
-       (array_agg((data->>'checkpoints_timed')::bigint ORDER BY s.collected_at DESC)
-           FILTER (WHERE k.split))[1] AS chk_timed,
-       (array_agg((data->>'checkpoints_requested')::bigint ORDER BY s.collected_at DESC)
-           FILTER (WHERE k.split))[1] AS chk_req,
-       max(s.collected_at) FILTER (WHERE k.split) AS chk_last_at,
-       -- The day's coverage and the connection limit inputs (forecast-08).
-       count(*) AS samples, min(s.collected_at) AS first_at,
-       max(s.collected_at) AS last_at,
-       max((data->>'client_backends')::int)      AS max_client,
-       max((data->>'reserved_connections')::int) AS max_reserved
-FROM sage.snapshots s
-CROSS JOIN LATERAL (SELECT s.collected_at < date_trunc('day', now()) AS closed,
-       (s.data->'interval'->>'blks_accessed')::float8 AS accessed,
-       (s.data->'interval'->>'cache_hit_ratio')::float8 AS ratio) c
-CROSS JOIN LATERAL (SELECT c.closed
-       AND s.data->>'checkpoints_timed' IS NOT NULL
-       AND s.data->>'checkpoints_requested' IS NOT NULL AS split) k
-WHERE {db:s} AND s.category = 'system'
-  AND s.collected_at >= date_trunc('day', now()) - make_interval(days => $1)
-GROUP BY 1 ORDER BY 1`
+WITH samples AS MATERIALIZED (
+    SELECT date_trunc('day', s.collected_at) AS day, s.collected_at, s.id,
+           s.collected_at < date_trunc('day', now()) AS closed,
+           (s.data->>'db_size_bytes')::bigint AS bytes,
+           (s.data->>'active_backends')::int AS active,
+           (s.data->>'total_backends')::int AS total,
+           (s.data->>'max_connections')::int AS connections,
+           (s.data->>'client_backends')::int AS clients,
+           (s.data->>'reserved_connections')::int AS reserved,
+           s.data->'interval' AS counters,
+           s.data->>'checkpoints_timed' AS timed,
+           s.data->>'checkpoints_requested' AS requested
+      FROM sage.snapshots s
+     WHERE {db:s} AND s.category = 'system'
+       AND s.collected_at >= date_trunc('day', now()) - make_interval(days => $1)
+), daily AS (
+    SELECT day, avg(bytes) FILTER (WHERE bytes > 0) AS avg_size,
+           max(bytes) FILTER (WHERE bytes > 0) AS max_size,
+           max(active) AS max_active, max(total) AS max_total, max(connections) AS max_conns,
+           sum((counters->>'blks_accessed')::float8) FILTER (WHERE closed) AS accesses,
+           sum((counters->>'blks_accessed')::float8 *
+               COALESCE((counters->>'cache_hit_ratio')::float8, 0)) FILTER (WHERE closed) AS hits,
+           max(ARRAY[(extract(epoch FROM collected_at - day) * 1000000)::bigint,
+                     id, timed::bigint, requested::bigint])
+               FILTER (WHERE closed AND timed IS NOT NULL AND requested IS NOT NULL) AS pair,
+           max(collected_at)
+               FILTER (WHERE closed AND timed IS NOT NULL AND requested IS NOT NULL) AS split_at,
+           count(*) AS n, min(collected_at) AS first_at, max(collected_at) AS last_at,
+           max(clients) AS max_client, max(reserved) AS max_reserved
+      FROM samples
+     GROUP BY day
+)
+SELECT day, avg_size, max_size, max_active, max_total, max_conns, accesses, hits,
+       pair[3], pair[4], split_at, n, first_at, last_at, max_client, max_reserved
+  FROM daily ORDER BY day`
 
 // QueryDailySystemAggs returns daily system metric aggregates of the
 // lookbackDays calendar days before today and of today so far (session
