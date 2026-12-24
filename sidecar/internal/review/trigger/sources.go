@@ -174,13 +174,17 @@ func scanRegression(row pgx.CollectableRow, database string) (Trigger, error) {
 			"open_since": opened.UTC().Format(time.RFC3339)}}, nil
 }
 
+// A full row already holds its complete document. Only a delta needs
+// snapshot_data to resolve its base or report an expired chain.
 var sizesSQL = `/* pg_sage review trigger */
-SELECT (s.collected_at AT TIME ZONE 'UTC')::date,
-       max((` + snapstore.DataSQL("s") + `->>'db_size_bytes')::int8)
-  FROM sage.snapshots s
- WHERE {db:s} AND s.category = 'system' AND s.collected_at >= $1 AND s.collected_at < $2
- GROUP BY 1 HAVING max((` + snapstore.DataSQL("s") + `->>'db_size_bytes')::int8) IS NOT NULL
- ORDER BY 1`
+SELECT day, bytes FROM (
+    SELECT (s.collected_at AT TIME ZONE 'UTC')::date AS day,
+           max(((CASE WHEN s.base_id IS NULL THEN s.data
+                      ELSE ` + snapstore.DataSQL("s") + ` END)->>'db_size_bytes')::int8) AS bytes
+      FROM sage.snapshots s
+     WHERE {db:s} AND s.category = 'system' AND s.collected_at >= $1 AND s.collected_at < $2
+     GROUP BY 1
+) daily WHERE bytes IS NOT NULL ORDER BY day`
 
 // growthDays is how many days of sizes the growth source reads.
 const growthDays = 29
