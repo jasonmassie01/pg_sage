@@ -8,13 +8,13 @@
 queries, handles work allowed by your policy and brings exceptions to a person with the
 evidence, affected database and next step. The sidecar needs no pg_sage extension.
 
-## 2.7 development preview
+## Upgrading to 2.7
 
-This branch is for evaluation on disposable databases. The full Go and PostgreSQL
-test matrix is still open, including a command-package timeout. For production, use
-the [latest published release](https://github.com/jasonmassie01/pg_sage/releases/latest).
-Read the [upgrade and recovery notes](docs/deep-review.md#upgrading-from-262)
-before testing an upgrade.
+Use a [published release](https://github.com/jasonmassie01/pg_sage/releases/latest)
+for production. Read the [upgrade and recovery notes](docs/deep-review.md#upgrading-from-262)
+and [release notes](CHANGELOG.md) before upgrading. Rehearse on a disposable copy first.
+Senior DBA is an opt-in preview. The [walkthrough](scripts/senior-dba-demo/README.md)
+uses synthetic orders and leaves its proposed change pending.
 
 ## Covering a database today?
 

@@ -2,28 +2,36 @@
 
 ## [Unreleased]
 
-- MCP clients should read `result.structuredContent` for typed tool output. The text block
-  now encloses successful results in a data boundary and can contain Markdown.
-  Observed SQL samples omit comments, mask values and hide utility statement bodies.
-  See [Read a tool result](docs/mcp.md#read-a-tool-result).
-
 ## v2.7.0 — Review, investigation and operator handoff
+
+Start in **Inbox** to see what needs a decision, who owns the next check and whether
+pg_sage can still observe the database. Follow a request through **Changes** and
+**History** to see what ran. The **Ledger** shows whether the change helped and
+which outcomes still need investigation.
 
 ### Upgrading from 2.6.2
 
-Keep a restorable backup of the control database and any separate metadata store.
-Upgrade both stores before enabling investigations. Verify the latest grade and open
-plans after migration. Existing grades remain available without invented review history.
+Back up the control database and any separate metadata store together. Save the
+encryption key separately. Run the startup migrations on both stores and check the
+latest grade and open plans. Earlier grades have no investigation history.
 Deep Review, proposal submission and clone comparisons are off by default.
-Database names must be at most 63 letters, digits, `_`, `-` or `.`; rename any other first.
+Explicit database aliases must use 1–63 ASCII letters, digits, underscores, hyphens
+or periods. `all`, `.` and `..` are reserved. Standalone connections automatically
+get a stable alias if their physical database name cannot be used.
 
-- To return to 2.6.2, stop every sidecar and restore the `sage` schema, never a whole
-  monitored database, from that backup in every database that has one. Never start 2.6.2
-  against a migrated store: it starts without a warning and ignores 2.7.0's execution
-  attempts and approval bindings.
-- 2.7.0 refuses to roll back a CREATE INDEX for a finding that an older version built
-  outside its verified autonomous path (`no proof of index ownership`). Drop such an
-  index by hand; see the upgrade notes in Deep Review.
+- **MCP clients must change how they read results.** Check `result.isError` and read
+  `result.structuredContent`. Remove `JSON.parse(result.content[0].text)`. The text block
+  now wraps successful output in a data boundary and can contain Markdown.
+  SQL samples omit comments, mask values and hide utility statement bodies.
+  See [Read a tool result][tool-results].
+- Before returning to 2.6.2, record post-upgrade actions and unresolved attempts.
+  Changes to monitored databases survive a downgrade, but the earlier backup has no
+  record of them. Stop every sidecar. Restore **only** the `sage` schema from the backup
+  in each affected database, including the metadata database. Never start 2.6.2 against
+  a migrated store. It silently ignores 2.7.0's execution attempts and approval bindings.
+- Older index builds can lack proof of ownership. If rollback reports
+  `no proof of index ownership`, compare the index name and definition with the action
+  record before considering manual removal. See [upgrade and recovery][recovery].
 - Azure clone rehearsals under a custom role need `Microsoft.Resources/tags/write`, to merge
   missing tags onto a verified new restore (docs/azure.md). Contributor already includes it.
 
@@ -86,9 +94,14 @@ for configuration, required permissions, limitations and recovery.
   recheck the server's creation time before recovering or deleting a tagged restore.
 - AlloyDB restore rehearsals read the source's recovery window before a point-in-time
   restore, handle Private Service Connect sources and disable the Data API on the clone.
-- MCP `sre_request_execution` returns a handle its requester can track with
-  `get_request_status` (docs/mcp.md).
+- MCP `sre_request_execution` returns a handle. Keep it with the database name.
+  Follow the request with `get_request_status` or, if available, `wait_for_decision`.
+  Retry a failed read instead of submitting the change again.
 - An agent kill whose freeze succeeds only on a retry now also revokes the agent's tokens.
+
+[tool-results]: https://github.com/jasonmassie01/pg_sage/blob/v2.7.0/docs/mcp.md#read-a-tool-result
+[recovery]:
+  https://github.com/jasonmassie01/pg_sage/blob/v2.7.0/docs/deep-review.md#upgrading-from-262
 
 ## v2.6.2 (2026-12-13) -- Inbox triage and issue handoffs
 
