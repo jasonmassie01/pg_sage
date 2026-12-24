@@ -21,8 +21,11 @@ func Create(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Elevated tokens may default to a group owner. Assign the same user
+	// explicitly in both the owner field and the protected ACL.
+	sid := user.User.Sid.String()
 	desc, err := windows.SecurityDescriptorFromString(
-		"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;" + user.User.Sid.String() + ")")
+		"O:" + sid + "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;" + sid + ")")
 	if err != nil {
 		return nil, err
 	}
@@ -43,9 +46,20 @@ func check(f *os.File, _ os.FileInfo) error {
 	if err != nil {
 		return fmt.Errorf("read the Windows file permissions: %w", err)
 	}
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return fmt.Errorf("identify the Windows process user: %w", err)
+	}
+	return checkDescriptor(f.Name(), sd, user.User.Sid)
+}
+
+func checkDescriptor(path string, sd *windows.SECURITY_DESCRIPTOR, processUser *windows.SID) error {
 	owner, _, err := sd.Owner()
 	if err != nil || owner == nil {
 		return errors.New("cannot determine the Windows file owner")
+	}
+	if !owner.Equals(processUser) {
+		return errors.New("the Windows process user must own this file. Check ownership with icacls")
 	}
 	acl, _, err := sd.DACL()
 	if err != nil || acl == nil {
@@ -69,16 +83,12 @@ func check(f *os.File, _ os.FileInfo) error {
 			sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
 			continue
 		}
-		return denyExtraAccess(f.Name(), sid)
+		return denyExtraAccess(path, processUser, sid)
 	}
 	return nil
 }
 
-func denyExtraAccess(path string, extra *windows.SID) error {
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
-	if err != nil {
-		return fmt.Errorf("check the file permissions with icacls: %w", err)
-	}
+func denyExtraAccess(path string, user, extra *windows.SID) error {
 	return fmt.Errorf("review access, then run icacls \"%s\" /inheritance:r /grant:r "+
-		"\"*%s:R\" /remove:g \"*%s\"", path, user.User.Sid.String(), extra.String())
+		"\"*%s:R\" /remove:g \"*%s\"", path, user.String(), extra.String())
 }
