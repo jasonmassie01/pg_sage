@@ -16,12 +16,11 @@ const maxWriteCaseStatements = 5
 
 // writeTable is one workload table's write activity over the interval.
 type writeTable struct {
-	name         string
-	stats        collector.TableStats
-	indexes      []collector.IndexStats
-	indexWrites  float64 // index entries written per second
-	dUpdDel      int64
-	unusedOrDupe string
+	name        string
+	stats       collector.TableStats
+	indexes     []collector.IndexStats
+	indexWrites float64 // index entries written per second
+	dUpdDel     int64
 }
 
 // writeCases are the tables whose index maintenance or dead-tuple churn
@@ -83,8 +82,7 @@ func writeTables(cur, prev *collector.Snapshot, w Workload, secs float64) []writ
 		idx := byTable[name]
 		entries := float64(dIns+dUpd-min(dHot, dUpd)) * float64(len(idx))
 		out = append(out, writeTable{name: name, stats: t, indexes: idx,
-			indexWrites: entries / secs, dUpdDel: dUpd + dDel,
-			unusedOrDupe: wastedIndex(idx)})
+			indexWrites: entries / secs, dUpdDel: dUpd + dDel})
 	}
 	return out
 }
@@ -92,9 +90,12 @@ func writeTables(cur, prev *collector.Snapshot, w Workload, secs float64) []writ
 // writeReason says why a table is a write case, or "" when it is not.
 func writeReason(t writeTable, th Thresholds) string {
 	var parts []string
-	if t.indexWrites >= th.MinIndexWritesPerSec && t.unusedOrDupe != "" {
-		parts = append(parts, fmt.Sprintf("%.1f index entries written per second, %s",
-			t.indexWrites, t.unusedOrDupe))
+	// Compare index definitions only when the write rate can justify a case.
+	if t.indexWrites >= th.MinIndexWritesPerSec {
+		if wasted := wastedIndex(t.indexes); wasted != "" {
+			parts = append(parts, fmt.Sprintf("%.1f index entries written per second, %s",
+				t.indexWrites, wasted))
+		}
 	}
 	live, dead := t.stats.NLiveTup, t.stats.NDeadTup
 	if dead >= th.MinDeadTuples && live+dead > 0 &&
