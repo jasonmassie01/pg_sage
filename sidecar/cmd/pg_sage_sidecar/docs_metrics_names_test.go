@@ -42,6 +42,8 @@ var docNonMetricTokens = map[string]bool{
 	"pg_sage_self": true, "pg_sage_version": true, "pg_sage_commit": true,
 	"pg_sage_guard":         true,
 	"pg_sage_windows_amd64": true, // Windows release archive
+	"pg_sage_linux_arm64":   true,
+	"pg_sage_darwin_amd64":  true,
 	"pg_sage_data":          true, // named Docker volume
 }
 
@@ -142,6 +144,10 @@ func TestDocsMetricsTokenRules(t *testing.T) {
 		"prefix of nothing":     {"pg_sage_nothing_", false, true},
 		"non-metric name":       {"pg_sage_sidecar", false, false},
 		"release archive":       {"pg_sage_windows_amd64", false, false},
+		"Linux Arm archive":     {"pg_sage_linux_arm64", false, false},
+		"Mac Intel archive":     {"pg_sage_darwin_amd64", false, false},
+		"Linux Arm near miss":   {"pg_sage_linux_arm64_errors", false, true},
+		"Mac Intel near miss":   {"pg_sage_darwin_amd64_total", false, true},
 		"release near miss":     {"pg_sage_windows_amd64_total", false, true},
 		"docker volume":         {"pg_sage_data", false, false},
 		"volume near miss":      {"pg_sage_data_bytes", false, true},
