@@ -2,6 +2,11 @@ version: 2
 
 project_name: pg_sage
 
+# A rehearsal must restart after creating this version's schema. On a branch
+# the previous tag may be older than the schema's minimum compatible release.
+snapshot:
+  version_template: '{{ mustReadFile "VERSION" }}-SNAPSHOT-{{ .Commit }}'
+
 before:
   hooks:
     - bash -c "cd sidecar/web && npm ci && npm run build"

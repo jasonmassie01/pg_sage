@@ -131,3 +131,18 @@ test('tag publication waits for Windows key persistence and alert rule checks', 
   assert.match(job(live, 'docker-manifest'), /needs\.archive-smoke\.result == 'success'/);
   assert.match(job(live, 'publish-release'), /needs: \[release, archive-smoke, docker-manifest\]/);
 });
+
+test('both dry runs use the schema version in this tree and the exact commit', () => {
+  const config = read('.goreleaser.yml');
+  const template = '{{ mustReadFile "VERSION" }}-SNAPSHOT-{{ .Commit }}';
+  assert.ok(config.includes("snapshot:\n  version_template: '" + template + "'"));
+  const build = job(rehearsal, 'build');
+  const dry = job(live, 'release-dry-run');
+  for (const [owner, prefix] of [[build, '../'], [dry, '']]) {
+    const expected = 'test "$version" = "$(cat ' + prefix + 'VERSION)-SNAPSHOT-$GITHUB_SHA"';
+    const at = owner.indexOf(expected);
+    assert.ok(at > 0 && owner.slice(0, at).includes('version=$(jq -er .version'));
+    assert.match(owner.slice(at), /version=\$version|smoke-version\.sh "\$version"/);
+  }
+  assert.doesNotMatch(job(live, 'release'), /--snapshot/);
+});

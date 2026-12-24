@@ -2025,7 +2025,9 @@ jobs:
           set -euo pipefail
           smoke="$(mktemp -d)"
           tar -xzf dist/pg_sage_linux_amd64.tar.gz -C "$smoke"
-          bash scripts/ci/smoke-version.sh "$(jq -r .version dist/metadata.json)" "$smoke/pg_sage"
+          version=$(jq -er .version dist/metadata.json)
+          test "$version" = "$(cat VERSION)-SNAPSHOT-$GITHUB_SHA"
+          bash scripts/ci/smoke-version.sh "$version" "$smoke/pg_sage"
 
   release:
     runs-on: ubuntu-latest
