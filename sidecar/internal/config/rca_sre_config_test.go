@@ -1,8 +1,6 @@
 package config
 
 import (
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,12 +12,8 @@ import (
 func loadRCAYAML(t *testing.T, body string) (*Config, error) {
 	t.Helper()
 	chdirTemp(t)
-	path := filepath.Join(t.TempDir(), "config.yaml")
 	yaml := "mode: standalone\npostgres:\n  host: db.example\n" + body
-	if err := os.WriteFile(path, []byte(yaml), 0o150); err != nil {
-		t.Fatal(err)
-	}
-	return Load([]string{"--config", path})
+	return Load([]string{"--config", writeConfigFile(t, yaml)})
 }
 
 // Default-value masking guard: with no config file at all the fast path
