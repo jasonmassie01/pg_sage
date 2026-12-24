@@ -89,7 +89,7 @@ func blockedLogin(t *testing.T, f *linkFixture, email string, limit, ceiling tim
 	}
 	if rec.Code != 503 || !strings.Contains(rec.Body.String(), "own_store_away") ||
 		rec.Header().Get("Retry-After") != "5" || len(rec.Result().Cookies()) != 0 ||
-		took > ceiling {
+		took > ceiling || !strings.Contains(rec.Body.String(), "could not complete sign-in") {
 		t.Fatalf("blocked audit returned %d after %s, want retryable 503 by %s",
 			rec.Code, took, ceiling)
 	}

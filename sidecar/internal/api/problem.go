@@ -24,7 +24,7 @@ var problems = map[string]problemText{
 	"too_many_tries": {http.StatusTooManyRequests, "There were too many tries to sign in.",
 		"Wait {wait}, then try again."},
 	"own_store_away": {http.StatusServiceUnavailable,
-		"pg_sage cannot reach its database. Your password was not checked.",
+		"{reason}.",
 		"Wait {wait}, then try again."},
 	"request_changed": {http.StatusConflict,
 		"This changed while you were looking at it.", "Look at it again, then choose."},

@@ -13,6 +13,9 @@ import (
 // ErrLoginLimited indicates a refusal before password verification.
 var ErrLoginLimited = errors.New("password login limited")
 
+// ErrPasswordLookup identifies a store failure before password comparison.
+var ErrPasswordLookup = errors.New("password account unavailable")
+
 // LoginWithPassword validates browser recognition against this account,
 // then consults the caller's limit before doing any password comparison.
 // Only the stored digest of a known browser may select an independent limit.
@@ -43,7 +46,7 @@ func checkLogin(ctx context.Context, pool *pgxpool.Pool,
 	u, hash, known, err := passwordAccount(ctx, pool, email, client)
 	missing := errors.Is(err, errNoPasswordAccount)
 	if err != nil && !missing {
-		return nil, "", err
+		return nil, "", fmt.Errorf("%w: %w", ErrPasswordLookup, err)
 	}
 	if !known {
 		client = ""

@@ -48,7 +48,12 @@ func loginHandler(
 				problem(w, r, "wrong_password", nil, err)
 			default:
 				attempt.refund()
-				retryProblem(w, r, "own_store_away", 5, err)
+				reason := "pg_sage could not complete sign-in"
+				if errors.Is(err, auth.ErrPasswordLookup) {
+					reason = "pg_sage cannot reach its database. Your password was not checked"
+				}
+				info := map[string]string{"reason": reason, "wait": "5 seconds"}
+				writeProblem(w, r, "own_store_away", info, 5, err)
 			}
 			return
 		}

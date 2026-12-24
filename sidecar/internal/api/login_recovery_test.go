@@ -28,6 +28,7 @@ func TestSignInStoreRecovery(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		rec := submitFixtureLogin(outage, email, fixturePassword, nil)
 		if rec.Code != 503 || !strings.Contains(rec.Body.String(), "own_store_away") ||
+			!strings.Contains(rec.Body.String(), "could not complete sign-in") ||
 			rec.Header().Get("Retry-After") != "5" || len(rec.Result().Cookies()) != 0 {
 			t.Fatalf("read-only account store attempt %d = %d, want retryable 503", i+1, rec.Code)
 		}
