@@ -92,3 +92,19 @@ test('deploy the site only after publishing a stable release', () => {
   assert.match(publish, /uses: \.\/\.github\/workflows\/docs\.yml/);
   assert.ok(job(live, 'publish-release').includes('--draft=false'));
 });
+
+test('a performance-only run must execute both gates on an isolated server', () => {
+  const body = job(read('.github/workflows/perfgate.yml'), 'perfgate');
+  assert.match(body, /SAGE_TEST_DATABASE_URL: .*127\.0\.0\.1:5432\//);
+  assert.match(body, /SAGE_TEST_EXCLUSIVE_URL: .*127\.0\.0\.1:5433\//);
+  for (const name of ['postgres', 'postgres-exclusive']) {
+    assert.ok(body.includes('verify-test-postgres.sh ' + '$' + '{{ job.services.' + name + '.id }}'));
+  }
+  assert.match(body, /go test .* -tags=perfgate/);
+  assert.match(body, /-count=1 .* -json/);
+  assert.match(body, /go run \.\/cmd\/skipbudget -pg 17/);
+  for (const required of ['TestPerfGate', 'TestPerfGateFirstLook']) {
+    assert.ok(body.includes("-require 'cmd/pg_sage_sidecar " + required + "'"));
+  }
+  assert.match(body, /if-no-files-found: error/);
+});
