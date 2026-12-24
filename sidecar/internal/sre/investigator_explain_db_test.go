@@ -37,45 +37,46 @@ func explainTable(t *testing.T, ctx context.Context, pool *pgxpool.Pool) string 
 	return name
 }
 
-// statementID runs sql once and finds its queryid in pg_stat_statements.
-func statementID(t *testing.T, ctx context.Context, pool *pgxpool.Pool, sql, marker string,
-	args ...any) int64 {
+// statementSnapshot reads the ID and normalized text in one row, as a
+// collector snapshot does. A later lookup after role, lock or pool setup
+// could lose the row to eviction or a reset on the shared test server.
+func statementSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool, sql, marker string,
+	args ...any) (int64, StatementTexts) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, sql, args...); err != nil {
 		t.Fatalf("run %q: %v", sql, err)
 	}
 	var id int64
-	err := pool.QueryRow(ctx, `SELECT queryid FROM pg_stat_statements
+	var text string
+	err := pool.QueryRow(ctx, `SELECT queryid, query FROM pg_stat_statements
 		WHERE query LIKE $1 AND dbid = (SELECT oid FROM pg_database
 		WHERE datname = current_database()) ORDER BY calls DESC LIMIT 1`,
-		"%"+marker+"%").Scan(&id)
+		"%"+marker+"%").Scan(&id, &text)
 	if errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("pg_stat_statements does not hold %q (reset or not preloaded)", marker)
 	}
 	if err != nil {
 		t.Fatalf("queryid: %v", err)
 	}
-	return id
+	return id, func(want int64) (string, bool) {
+		if want != id {
+			return "", false
+		}
+		return text, true
+	}
 }
 
-// cachedTexts serves the statements' texts the way the collector's latest
-// snapshot does (the test reads them from the pg_stat_statements view).
-func cachedTexts(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
-	ids ...int64) StatementTexts {
+// A long wait can remove the original entry from pg_stat_statements.
+// Repeat the fixture's SELECT at handoff, without replacing the snapshot,
+// retrying the explainer or bypassing its live query-ID check.
+func refreshExplainRead(t *testing.T, ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, query string, key int) {
 	t.Helper()
-	texts := map[int64]string{}
-	for _, id := range ids {
-		var q string
-		if err := pool.QueryRow(ctx, `SELECT query FROM pg_stat_statements
-			WHERE queryid = $1 AND dbid = (SELECT oid FROM pg_database
-			WHERE datname = current_database()) LIMIT 1`, id).Scan(&q); err != nil {
-			t.Fatalf("text of %d: %v", id, err)
-		}
-		texts[id] = q
-	}
-	return func(id int64) (string, bool) {
-		q, ok := texts[id]
-		return q, ok
+	var value string
+	want := fmt.Sprintf("v%d", key)
+	if err := db.QueryRow(ctx, query, key).Scan(&value); err != nil || value != want {
+		t.Errorf("fixture read at handoff = %q, %v, want %q", value, err, want)
 	}
 }
 
@@ -87,9 +88,9 @@ func newExplainer(pool *pgxpool.Pool, texts StatementTexts) *StatementExplainer 
 func TestStatementExplainer_ExplainsAReadStatementPlanOnly(t *testing.T) {
 	_, pool, ctx := liveStore(t, DefaultLimits())
 	tbl := explainTable(t, ctx, pool)
-	id := statementID(t, ctx, pool, "SELECT v FROM "+tbl+" WHERE v LIKE 'v1%'",
+	id, texts := statementSnapshot(t, ctx, pool, "SELECT v FROM "+tbl+" WHERE v LIKE 'v1%'",
 		"FROM "+tbl+" WHERE v LIKE")
-	res := newExplainer(pool, cachedTexts(t, ctx, pool, id)).ExplainStatement(ctx, id)
+	res := newExplainer(pool, texts).ExplainStatement(ctx, id)
 	if res.Status != probes.StatusOK || res.ProbeID != ExplainProbeID || len(res.Rows) == 0 {
 		t.Fatalf("explain = %+v", res)
 	}
@@ -110,9 +111,9 @@ func TestStatementExplainer_ExplainsAReadStatementPlanOnly(t *testing.T) {
 func TestStatementExplainer_RefusesWritesAndNeverRunsThem(t *testing.T) {
 	_, pool, ctx := liveStore(t, DefaultLimits())
 	tbl := explainTable(t, ctx, pool)
-	id := statementID(t, ctx, pool, "DELETE FROM "+tbl+" WHERE id = 999999",
+	id, texts := statementSnapshot(t, ctx, pool, "DELETE FROM "+tbl+" WHERE id = 999999",
 		"DELETE FROM "+tbl)
-	res := newExplainer(pool, cachedTexts(t, ctx, pool, id)).ExplainStatement(ctx, id)
+	res := newExplainer(pool, texts).ExplainStatement(ctx, id)
 	if res.Status != probes.StatusUnsupported || res.Reason != ReasonNotReadStatement ||
 		len(res.Rows) != 0 {
 		t.Fatalf("explain of a DELETE = %+v, want unsupported %s", res,
@@ -141,6 +142,42 @@ func TestStatementExplainer_UnknownAndInvalidQueryIDs(t *testing.T) {
 	}
 }
 
+// The snapshot can outlive its live query ID. A missing statement remains
+// unknown until the application actually issues the same read again.
+func TestStatementExplainer_StaleSnapshotDoesNotAuthorizeAPlan(t *testing.T) {
+	_, pool, ctx := liveStore(t, DefaultLimits())
+	tbl := explainTable(t, ctx, pool)
+	query := "SELECT v FROM " + tbl + " WHERE id = $1"
+	id, texts := statementSnapshot(t, ctx, pool, query, "FROM "+tbl+" WHERE id", 11)
+	if text, ok := texts(id); id == 0 || !ok || !strings.Contains(text, tbl) {
+		t.Fatalf("missing fixture statement for %s", tbl)
+	}
+	if _, ok := texts(id ^ 1); ok {
+		t.Fatal("snapshot returned text for a different query ID")
+	}
+	// Remove only this fixture's entry for this role and database.
+	_, err := pool.Exec(ctx, `SELECT pg_stat_statements_reset(
+		(SELECT oid FROM pg_roles WHERE rolname = current_user),
+		(SELECT oid FROM pg_database WHERE datname = current_database()), $1::bigint)`, id)
+	if err != nil {
+		t.Fatalf("reset fixture statement: %v", err)
+	}
+	ex := newExplainer(pool, texts)
+	res := ex.ExplainStatement(ctx, id)
+	if res.Status != probes.StatusEmpty || res.Reason != ReasonUnknownStatement || len(res.Rows) != 0 {
+		t.Fatalf("stale snapshot = %+v, want unknown statement without a plan", res)
+	}
+	refreshExplainRead(t, ctx, pool, query, 11)
+	res = ex.ExplainStatement(ctx, id)
+	found := false
+	for _, row := range res.Rows {
+		found = found || row["relation"] == tbl
+	}
+	if res.Status != probes.StatusOK || !found {
+		t.Fatalf("fresh statement = %+v, want a plan for %s", res, tbl)
+	}
+}
+
 // The plan-only EXPLAIN runs under the probe statement timeout: an
 // IMMUTABLE function is folded while planning, so its pg_sleep runs at
 // plan time and the server cancels it. (This replaces a test that only
@@ -154,10 +191,10 @@ func TestStatementExplainer_IsBoundedByTheProbeTimeout(t *testing.T) {
 		t.Fatalf("create function: %v", err)
 	}
 	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), "DROP FUNCTION "+fn+"()") })
-	id := statementID(t, ctx, pool, "SELECT v FROM "+tbl+" WHERE id = "+fn+"()",
+	id, texts := statementSnapshot(t, ctx, pool, "SELECT v FROM "+tbl+" WHERE id = "+fn+"()",
 		"WHERE id = "+fn)
 	start := time.Now()
-	res := newExplainer(pool, cachedTexts(t, ctx, pool, id)).ExplainStatement(ctx, id)
+	res := newExplainer(pool, texts).ExplainStatement(ctx, id)
 	took := time.Since(start)
 	if res.Status != probes.StatusError || res.Reason != "statement_timeout" ||
 		len(res.Rows) != 0 {
@@ -171,14 +208,16 @@ func TestStatementExplainer_IsBoundedByTheProbeTimeout(t *testing.T) {
 func TestInvestigator_ExplainToolStoresPlanEvidence(t *testing.T) {
 	st, pool, ctx := liveStore(t, budgetLimits())
 	tbl := explainTable(t, ctx, pool)
-	id := statementID(t, ctx, pool, "SELECT v FROM "+tbl+" WHERE id = $1",
-		"FROM "+tbl+" WHERE id", 7)
+	query := "SELECT v FROM " + tbl + " WHERE id = $1"
+	id, texts := statementSnapshot(t, ctx, pool, query, "FROM "+tbl+" WHERE id", 7)
 	m := newFakeModel(t,
-		call(ToolExplain, fmt.Sprintf(`{"queryid":%d}`, id)),
+		callTool(ToolExplain, func(string) string {
+			refreshExplainRead(t, ctx, pool, query, 7)
+			return fmt.Sprintf(`{"queryid":%d}`, id)
+		}),
 		submitFixed(invFinal{Outcome: "inconclusive"}))
 	c, _ := investigatorCoordinator(t, ctx, st, idleChainRunner(), m.client(),
-		invOptions{config: InvestigatorConfig{Explainer: newExplainer(pool,
-			cachedTexts(t, ctx, pool, id))}})
+		invOptions{config: InvestigatorConfig{Explainer: newExplainer(pool, texts)}})
 	inv := startAndRun(t, ctx, c, Trigger{CaseID: "operator:explain", Kind: TriggerOperator,
 		Subject: "slow lookup"})
 	steps := stepsOf(transcriptOf(t, inv), ToolExplain)

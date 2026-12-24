@@ -18,8 +18,7 @@ func TestStatementExplainer_StatementBudgetStartsAfterThePoolWait(t *testing.T) 
 	_, pool, ctx := liveStore(t, DefaultLimits())
 	tbl := explainTable(t, ctx, pool)
 	query := "SELECT v FROM " + tbl + " WHERE id = $1"
-	id := statementID(t, ctx, pool, query, "FROM "+tbl+" WHERE id", 9)
-	texts := cachedTexts(t, ctx, pool, id)
+	id, texts := statementSnapshot(t, ctx, pool, query, "FROM "+tbl+" WHERE id", 9)
 	cfg := pool.Config().Copy()
 	cfg.MaxConns = 1
 	one, err := pgxpool.NewWithConfig(ctx, cfg)
@@ -40,13 +39,7 @@ func TestStatementExplainer_StatementBudgetStartsAfterThePoolWait(t *testing.T) 
 	go func() {
 		defer busy.Release()
 		time.Sleep(hold)
-		// Eviction or a cluster-wide reset can remove the one-call entry
-		// during the wait. Have the holder run the same read at handoff.
-		// The explainer still has to confirm the live ID before using texts.
-		var value string
-		if err := busy.QueryRow(ctx, query, 9).Scan(&value); err != nil || value != "v9" {
-			t.Errorf("holder read at handoff = %q, %v, want v9", value, err)
-		}
+		refreshExplainRead(t, ctx, busy, query, 9)
 	}()
 	res := ex.ExplainStatement(ctx, id)
 	waited := time.Since(start)
@@ -65,7 +58,7 @@ func TestStatementExplainer_StatementBudgetStartsAfterThePoolWait(t *testing.T) 
 func TestStatementExplainer_NoConnectIsNotMissingSelect(t *testing.T) {
 	_, pool, ctx := liveStore(t, DefaultLimits())
 	tbl := explainTable(t, ctx, pool)
-	id := statementID(t, ctx, pool, "SELECT v FROM "+tbl+" WHERE id = $1",
+	id, _ := statementSnapshot(t, ctx, pool, "SELECT v FROM "+tbl+" WHERE id = $1",
 		"FROM "+tbl+" WHERE id", 10)
 	db, role := tbl+"_noconn", tbl+"_noconn_r"
 	password := fmt.Sprintf("pw-%d", time.Now().UnixNano())
