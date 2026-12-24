@@ -29,6 +29,7 @@ type relStep struct {
 }
 
 type relJob struct {
+	Uses        string            `yaml:"uses"`
 	RunsOn      string            `yaml:"runs-on"`
 	Needs       any               `yaml:"needs"`
 	If          string            `yaml:"if"`
@@ -157,6 +158,7 @@ func assertRuns(t *testing.T, what, cond string, st ghState, want bool) {
 // writeMarkers are the commands that need a write scope of the token.
 var writeMarkers = []struct{ scope, needle string }{
 	{"contents", "gh release "},
+	{"contents", "mkdocs gh-deploy"},
 	{"packages", "imagetools create"},
 	{"packages", "cosign sign "},
 	{"id-token", "cosign sign"},
@@ -222,6 +224,30 @@ func permissionProblems(name string, job relJob, goreleaserSigns bool) []string 
 	return out
 }
 
+// A reusable workflow cannot elevate the caller's permissions. Check the
+// actual deploy steps against both jobs, including an unused caller grant.
+func verifyDocsWrites(t *testing.T, caller relJob) []relStep {
+	t.Helper()
+	path := filepath.Join(filepath.Dir(ciWorkflowPath(t)), "docs.yml")
+	var docs relWorkflow
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, path)), &docs); err != nil {
+		t.Fatal(err)
+	}
+	if len(docs.Permissions) != 1 || docs.Permissions["contents"] != "read" {
+		t.Fatalf("docs must default to read-only, got %v", docs.Permissions)
+	}
+	deploy := relJobNamed(t, docs, "deploy")
+	if stepIndex(deploy, "mkdocs gh-deploy") < 0 {
+		t.Fatal("missing site deployment")
+	}
+	for name, job := range docs.Jobs {
+		for _, problem := range permissionProblems("docs/"+name, job, false) {
+			t.Error(problem)
+		}
+	}
+	return append(caller.Steps, deploy.Steps...)
+}
+
 func TestWorkflowDefaultsToReadOnlyToken(t *testing.T) {
 	wf := loadRelWorkflow(t)
 	if len(wf.Permissions) != 1 || wf.Permissions["contents"] != "read" {
@@ -230,6 +256,9 @@ func TestWorkflowDefaultsToReadOnlyToken(t *testing.T) {
 	signs := len(loadGoreleaser(t).Signs) > 0
 	writers := 0
 	for name, job := range wf.Jobs {
+		if job.Uses == "./.github/workflows/docs.yml" {
+			job.Steps = verifyDocsWrites(t, job)
+		}
 		for _, p := range permissionProblems(name, job, signs) {
 			t.Error(p)
 		}
@@ -262,6 +291,10 @@ func TestPermissionProblemsFlagsMismatchedGrants(t *testing.T) {
 			[]string{"writes packages"}},
 		{"snapshot writes nothing",
 			relJob{Steps: []relStep{{Run: "goreleaser release --snapshot"}}}, nil},
+		{"docs deploy missing write", relJob{Steps: []relStep{{Run: "mkdocs gh-deploy"}}},
+			[]string{"writes contents"}},
+		{"docs build with write", relJob{Permissions: map[string]string{"contents": "write"},
+			Steps: []relStep{{Run: "mkdocs build --strict"}}}, []string{"granted contents"}},
 		{"zero job", relJob{}, nil},
 	}
 	for _, c := range cases {
