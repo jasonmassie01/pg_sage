@@ -47,6 +47,8 @@ type WireParams struct {
 	// LLMBudgets covers every LLM client and the fleet budget (G3-B14).
 	LLMBudgets api.LLMBudgetRegistry
 	MCPHandler http.Handler
+	// Only the running API server owns the process-wide ticket worker.
+	CaseTicketSync bool
 }
 
 // WireResult holds the assembled router and resolved deps for

@@ -47,6 +47,7 @@ func startAPIServer(rl *RateLimiter) {
 	configureAPIProcessHooks()
 	result, err := wireRouter(WireParams{
 		DatabricksAppAuth: databricksAppAuth,
+		CaseTicketSync:    true,
 		Cfg:               cfg,
 		Pool:              pool,
 		FleetMgr:          fleetMgr,

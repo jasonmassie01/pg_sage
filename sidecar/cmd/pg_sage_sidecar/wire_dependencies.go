@@ -134,7 +134,7 @@ func (p WireParams) routerRuntime(authPool, sessionPool *pgxpool.Pool, callSites
 		NotificationSecretKey:         notificationSecretKey(authPool),
 		NotificationPreviousSecretKey: notificationPreviousSecretKey(authPool),
 		NotificationTargetPolicy:      notificationTargetPolicy(),
-		CaseTicketSync:                true, // market-14
+		CaseTicketSync:                p.CaseTicketSync, // market-14
 		SecretsPosture:                secretsPostureSource(authPool),
 		DisableConfigWrites: p.Cfg != nil && p.Cfg.IsFleet() &&
 			!p.Cfg.HasMetaDB(),
