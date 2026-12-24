@@ -17,8 +17,9 @@ import (
 func TestStatementExplainer_StatementBudgetStartsAfterThePoolWait(t *testing.T) {
 	_, pool, ctx := liveStore(t, DefaultLimits())
 	tbl := explainTable(t, ctx, pool)
-	id := statementID(t, ctx, pool, "SELECT v FROM "+tbl+" WHERE id = $1",
-		"FROM "+tbl+" WHERE id", 9)
+	query := "SELECT v FROM " + tbl + " WHERE id = $1"
+	id := statementID(t, ctx, pool, query, "FROM "+tbl+" WHERE id", 9)
+	texts := cachedTexts(t, ctx, pool, id)
 	cfg := pool.Config().Copy()
 	cfg.MaxConns = 1
 	one, err := pgxpool.NewWithConfig(ctx, cfg)
@@ -33,12 +34,21 @@ func TestStatementExplainer_StatementBudgetStartsAfterThePoolWait(t *testing.T) 
 	// Held longer than the whole 1.5 s statement budget, well inside the
 	// acquire budget: a shared budget would expire before the statement.
 	hold := probes.MaxStatementTimeout + 1500*time.Millisecond
-	go func() {
-		time.Sleep(hold)
-		busy.Release()
-	}()
+	ex := newExplainer(one, texts)
+	before := one.Stat().EmptyAcquireCount()
 	start := time.Now()
-	res := newExplainer(one, cachedTexts(t, ctx, pool, id)).ExplainStatement(ctx, id)
+	go func() {
+		defer busy.Release()
+		time.Sleep(hold)
+		// Eviction or a cluster-wide reset can remove the one-call entry
+		// during the wait. Have the holder run the same read at handoff.
+		// The explainer still has to confirm the live ID before using texts.
+		var value string
+		if err := busy.QueryRow(ctx, query, 9).Scan(&value); err != nil || value != "v9" {
+			t.Errorf("holder read at handoff = %q, %v, want v9", value, err)
+		}
+	}()
+	res := ex.ExplainStatement(ctx, id)
 	waited := time.Since(start)
 	if res.Status != probes.StatusOK || len(res.Rows) == 0 {
 		t.Fatalf("explain after a %s pool wait = %+v, want ok with plan rows", hold, res)
@@ -46,6 +56,9 @@ func TestStatementExplainer_StatementBudgetStartsAfterThePoolWait(t *testing.T) 
 	if waited < hold {
 		t.Fatalf("explain returned after %s, before the connection was free (%s)",
 			waited, hold)
+	}
+	if one.Stat().EmptyAcquireCount() <= before {
+		t.Fatal("explainer never waited for the pool's only connection")
 	}
 }
 
