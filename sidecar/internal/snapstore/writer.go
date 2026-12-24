@@ -59,6 +59,8 @@ const (
 var ErrInvalidRow = errors.New("invalid snapshot row")
 
 // Row is one category document of a collection cycle, as JSON.
+// Do not modify or reuse the backing bytes of Data after passing it to
+// Persist. The writer may retain them in a keyframe or checkpoint.
 type Row struct {
 	Category string
 	Data     []byte
