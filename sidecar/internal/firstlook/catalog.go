@@ -132,20 +132,19 @@ func readXID(ctx context.Context, tx pgx.Tx) (XIDState, error) {
 // refobjid) for DEFAULTs. The attrdef side compares classid to the
 // tableoid of pg_attrdef instead of a constant, so no constant-classid
 // prefix of pg_depend_depender_index can compete with the keyed index.
+// Use narrow_counter's label directly to avoid joining the owner catalogs twice.
 // The last_value CASE matches pg_sequences on every major version.
 const sequencesSQL = tag + catalogfacts.CounterColumns + `SELECT n.nspname::text, sc.relname::text,
   CASE WHEN pg_catalog.has_sequence_privilege(sc.oid, 'SELECT,USAGE')
     THEN pg_catalog.pg_sequence_last_value(sc.oid::regclass) END,
   sq.seqmin, sq.seqmax, sq.seqincrement, sq.seqcycle AND NOT COALESCE(col.keyed,false),
   pg_catalog.has_sequence_privilege(sc.oid, 'SELECT,USAGE'),
-  COALESCE(dn.nspname::text || '.' || dt.relname::text || '.' || col.attname::text, ''),
+  COALESCE(col.label, ''),
   COALESCE(pg_catalog.format_type(col.atttypid,NULL),'')
 FROM pg_catalog.pg_sequence sq
 JOIN pg_catalog.pg_class sc ON sc.oid = sq.seqrelid
 JOIN pg_catalog.pg_namespace n ON n.oid = sc.relnamespace
 LEFT JOIN narrow_counter col ON col.seqid=sq.seqrelid
-LEFT JOIN pg_catalog.pg_class dt ON dt.oid=col.refobjid
-LEFT JOIN pg_catalog.pg_namespace dn ON dn.oid=dt.relnamespace
 WHERE ` + userSchemas + `
 ORDER BY 1, 2
 LIMIT $1`

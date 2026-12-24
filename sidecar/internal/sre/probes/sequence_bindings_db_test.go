@@ -102,3 +102,44 @@ func TestSequenceRunwayBatchesBothDependencyReads(t *testing.T) {
 		t.Fatalf("found %d dependency scans, want owner and default", seen)
 	}
 }
+
+func TestSequenceRunwaySkipsUnusedDependenciesInFullSlices(t *testing.T) {
+	pool, ctx := livePool(t)
+	sch := sliceFixture(t, ctx, pool, 1)
+	q := pgx.Identifier{sch}.Sanitize()
+	if _, err := pool.Exec(ctx, "CREATE TABLE "+q+".events (id bigserial)"); err != nil {
+		t.Fatal(err)
+	}
+	// Inspect the actual input to the shared dependency walker. A never-used
+	// sequence still counts towards coverage, but has no binding to report.
+	prefix, _, ok := strings.Cut(sequenceRunwaySQL, ", batches AS MATERIALIZED")
+	if !ok {
+		t.Fatal("missing counter batches")
+	}
+	const ids = `
+SELECT count(*) FROM counter_input
+WHERE seqrelid=$1::text::regclass AND $1::text=ANY($4::text[])`
+	name := sch + ".events_id_seq"
+	for _, want := range []int64{0, 1} {
+		if want == 1 {
+			if _, err := pool.Exec(ctx, "INSERT INTO "+q+".events DEFAULT VALUES"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var count int64
+		err := pool.QueryRow(ctx, prefix+ids, name, 0, 0, []string{name}).Scan(&count)
+		if err != nil || count != want {
+			t.Fatalf("dependency input for %s = %d (%v), want %d", name, count, err, want)
+		}
+		res := catalogRun(t, ctx, pool, SequenceRunwayProbe, Args{Keep: []string{name}})
+		c, err := SequenceCoverageOf(res)
+		if err != nil || c.ScanCapped() || c.Total != catalogSequences(t, ctx, pool) {
+			t.Fatalf("coverage = %+v (%v), want all sequences", c, err)
+		}
+		s, listed := sequencesIn(t, res, sch)["events_id_seq"]
+		if listed != (want == 1) || (listed && (s.LastValue != 1 ||
+			s.OwnerColumn != sch+".events.id")) {
+			t.Fatalf("after %d inserts, got %+v (listed=%v)", want, s, listed)
+		}
+	}
+}

@@ -272,3 +272,42 @@ func TestSequencesSQLKeysEveryDependLookup(t *testing.T) {
 		}
 	}
 }
+
+func TestSequencesSQLReusesOwnerLabel(t *testing.T) {
+	pool, ctx := livePool(t)
+	s := seedSchema(t, ctx, pool, "fl_label_",
+		`CREATE TABLE {s}."Order.History" ("Order ""ID""" bigserial)`)
+	rows := compareSequenceReads(t, ctx, pool, s)
+	if len(rows) != 1 {
+		t.Fatalf("got %d sequence rows for one unused serial", len(rows))
+	}
+	for name := range rows {
+		wantOwner(t, rows, name, s+`.Order.History.Order "ID"`, "bigint")
+	}
+
+	// One class and namespace lookup each for the sequence and its owner.
+	// A second lookup to rebuild the owner's label added work on large catalogs.
+	var raw string
+	if err := pool.QueryRow(ctx, "EXPLAIN (FORMAT JSON) "+sequencesSQL,
+		maxSequenceRows).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var plans []struct{ Plan planNode }
+	if err := json.Unmarshal([]byte(raw), &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("plan count %d, error %v", len(plans), err)
+	}
+	counts := map[string]int{}
+	var visit func(planNode)
+	visit = func(n planNode) {
+		counts[n.Relation]++
+		for _, child := range n.Plans {
+			visit(child)
+		}
+	}
+	visit(plans[0].Plan)
+	for _, rel := range []string{"pg_class", "pg_namespace"} {
+		if counts[rel] != 2 {
+			t.Errorf("%s accessed %d times, want sequence and owner only", rel, counts[rel])
+		}
+	}
+}
