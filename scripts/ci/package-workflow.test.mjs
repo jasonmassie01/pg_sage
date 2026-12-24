@@ -118,3 +118,16 @@ test('the runner verifies a read-only container build using its own signing dire
   assert.match(build, /-verify -pubin -inkey "\$work\/rehearsal\.pub"/);
   assert.doesNotMatch(build, /-out rehearsal\.|chmod 777|sudo chown/);
 });
+
+test('tag publication waits for Windows key persistence and alert rule checks', () => {
+  const needs = job(live, 'release').match(/needs: \[([^\]]+)\]/);
+  assert.ok(needs);
+  const jobs = needs[1].split(',').map(s => s.trim());
+  for (const name of ['windows-key-files', 'alert-rules']) {
+    assert.ok(jobs.includes(name), 'missing required release check ' + name);
+    assert.match(job(live, name), /needs: \[proof\]/);
+  }
+  assert.match(job(live, 'archive-smoke'), /needs: \[release\]/);
+  assert.match(job(live, 'docker-manifest'), /needs\.archive-smoke\.result == 'success'/);
+  assert.match(job(live, 'publish-release'), /needs: \[release, archive-smoke, docker-manifest\]/);
+});

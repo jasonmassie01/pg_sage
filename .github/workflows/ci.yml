@@ -2036,7 +2036,7 @@ jobs:
     # in the if, any need that failed or was skipped skips the release.
     needs: [test, test-arm64, integration-matrix, agent-servers, lint, security,
       container-health, bench, safety-bench, perfgate, bench-sign, safety-bench-sign,
-      web-e2e-full, helm-chart, proof, app]
+      web-e2e-full, helm-chart, proof, app, windows-key-files, alert-rules]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     # id-token: goreleaser signs checksums.txt keyless (ci-05).
     permissions:
