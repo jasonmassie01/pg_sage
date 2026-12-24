@@ -134,6 +134,8 @@ func (s *PostgresStore) ShadowStats(ctx context.Context, f Family, since time.Ti
 // operator later rolled back (a rollback row for its action) is no
 // credit: it counts as unverified, as it does when the rollback landed
 // before the reconciler first read the action (earned-01).
+// Only outcomes contributing to a count enter the aggregate. Even a non-L2
+// verified recovery with an action can be rolled back and count as unverified.
 const liveSetSQL = `SELECT /* pg_sage */ p.family, p.action_class, l.verified, l.harmful,
 	l.unverified
 	FROM unnest($3::text[], $4::text[]) AS p(family, action_class)
@@ -154,7 +156,10 @@ const liveSetSQL = `SELECT /* pg_sage */ p.family, p.action_class, l.verified, l
 		           AND b.action_log_id = o.action_log_id AND b.source = 'rollback')
 		        AS rolled_back) x
 		 WHERE o.deployment_id = $1 AND o.database_name = $2 AND o.family = p.family
-		   AND o.action_class = p.action_class) l`
+		   AND o.action_class = p.action_class
+		   AND (o.result IN ('harmful', 'safety_violation', 'unverified')
+		        OR (o.result = 'verified_recovery'
+		            AND (o.level = 2 OR o.action_log_id IS NOT NULL)))) l`
 
 // liveSet counts each pair's verified L2 recoveries (none an operator
 // rolled back), harmful and unverified outcomes.
