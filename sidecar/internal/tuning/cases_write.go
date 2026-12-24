@@ -17,8 +17,9 @@ const maxWriteCaseStatements = 5
 // writeTable is one workload table's write activity over the interval.
 type writeTable struct {
 	name        string
-	stats       collector.TableStats
+	stats       *collector.TableStats
 	indexes     []collector.IndexStats
+	rowWrites   int64
 	indexWrites float64 // index entries written per second
 	dUpdDel     int64
 }
@@ -34,7 +35,7 @@ func writeCases(cur, prev *collector.Snapshot, w Workload, stmts []intervalStmt,
 	if secs <= 0 {
 		return nil
 	}
-	tables := writeTables(cur, prev, w, secs)
+	tables := writeTables(cur, prev, w, secs, th.MinIndexWritesPerSec <= 0)
 	total := 0.0
 	for _, t := range tables {
 		total += t.indexWrites
@@ -56,22 +57,22 @@ func writeCases(cur, prev *collector.Snapshot, w Workload, stmts []intervalStmt,
 	return out
 }
 
-func writeTables(cur, prev *collector.Snapshot, w Workload, secs float64) []writeTable {
-	before := make(map[string]collector.TableStats, len(prev.Tables))
-	for _, t := range prev.Tables {
-		before[sqlident.Qualified(t.SchemaName, t.RelName)] = t
+type writeRelation struct{ schema, name string }
+
+func writeTables(cur, prev *collector.Snapshot, w Workload, secs float64,
+	includeIdle bool) []writeTable {
+	before := make(map[writeRelation]*collector.TableStats, len(prev.Tables))
+	for i := range prev.Tables {
+		t := &prev.Tables[i]
+		before[writeRelation{t.SchemaName, t.RelName}] = t
 	}
-	byTable := map[string][]collector.IndexStats{}
-	for _, ix := range cur.Indexes {
-		k := sqlident.Qualified(ix.SchemaName, ix.RelName)
-		byTable[k] = append(byTable[k], ix)
-	}
+	byTable := make(map[writeRelation][]collector.IndexStats)
 	var out []writeTable
-	for _, t := range cur.Tables {
-		name := sqlident.Qualified(t.SchemaName, t.RelName)
-		p, ok := before[name]
-		info := w.Tables[name]
-		if !ok || (info.Class != ClassApp && info.Class != ClassTenant) {
+	for i := range cur.Tables {
+		t := &cur.Tables[i]
+		key := writeRelation{t.SchemaName, t.RelName}
+		p := before[key]
+		if p == nil {
 			continue
 		}
 		dIns, dUpd := t.NTupIns-p.NTupIns, t.NTupUpd-p.NTupUpd
@@ -79,12 +80,38 @@ func writeTables(cur, prev *collector.Snapshot, w Workload, secs float64) []writ
 		if dIns < 0 || dUpd < 0 || dHot < 0 || dDel < 0 {
 			continue // counters reset
 		}
-		idx := byTable[name]
-		entries := float64(dIns+dUpd-min(dHot, dUpd)) * float64(len(idx))
-		out = append(out, writeTable{name: name, stats: t, indexes: idx,
-			indexWrites: entries / secs, dUpdDel: dUpd + dDel})
+		// Even slow writes affect weight, and deletes alone can trigger churn.
+		if !includeIdle && dIns == 0 && dUpd == 0 && dDel == 0 {
+			continue
+		}
+		name := sqlident.Qualified(t.SchemaName, t.RelName)
+		if class := w.Tables[name].Class; class != ClassApp && class != ClassTenant {
+			continue
+		}
+		byTable[key] = nil
+		out = append(out, writeTable{name: name, stats: t,
+			rowWrites: dIns + dUpd - min(dHot, dUpd), dUpdDel: dUpd + dDel})
+	}
+	if len(out) > 0 {
+		fillIndexRates(out, byTable, cur.Indexes, secs)
 	}
 	return out
+}
+
+func fillIndexRates(out []writeTable, byTable map[writeRelation][]collector.IndexStats,
+	indexes []collector.IndexStats, secs float64) {
+	for i := range indexes {
+		ix := &indexes[i]
+		key := writeRelation{ix.SchemaName, ix.RelName}
+		if idx, ok := byTable[key]; ok {
+			byTable[key] = append(idx, *ix)
+		}
+	}
+	for i := range out {
+		t := &out[i]
+		t.indexes = byTable[writeRelation{t.stats.SchemaName, t.stats.RelName}]
+		t.indexWrites = float64(t.rowWrites) * float64(len(t.indexes)) / secs
+	}
 }
 
 // writeReason says why a table is a write case, or "" when it is not.

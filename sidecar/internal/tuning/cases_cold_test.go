@@ -1,6 +1,7 @@
 package tuning
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -55,6 +56,58 @@ func BenchmarkColdIndexAnalysis(b *testing.B) {
 	for b.Loop() {
 		if cases := writeCases(cur, prev, w, nil, th); len(cases) != 0 {
 			b.Fatal(cases)
+		}
+	}
+}
+
+// Zero explicitly asks for all candidates, even tables without writes.
+func TestWriteRatesIdleAtZeroThreshold(t *testing.T) {
+	prev, cur := writeSnaps(0, 0, 0, 300, eventsIndexes(0), 100000, 0)
+	w := ClassifyWorkload(cur, nil, t0)
+	th := DefaultThresholds()
+	if cs := writeCases(cur, prev, w, nil, th); len(cs) != 0 {
+		t.Fatalf("idle at positive threshold: %+v", cs)
+	}
+	th.MinIndexWritesPerSec = 0
+	cs := writeCases(cur, prev, w, nil, th)
+	if len(cs) != 1 || cs[0].ID != "write_amplification:public.events" ||
+		cs[0].Weight != 0 || !strings.Contains(cs[0].Reason, "events_kind_idx") {
+		t.Fatalf("want idle unused index at zero threshold: %+v", cs)
+	}
+	prev.Tables[0].NTupIns = 1
+	if cs := writeCases(cur, prev, w, nil, th); len(cs) != 0 {
+		t.Fatalf("reset counters: %+v", cs)
+	}
+	prev.Tables = nil
+	if cs := writeCases(cur, prev, w, nil, th); len(cs) != 0 {
+		t.Fatalf("no history: %+v", cs)
+	}
+}
+
+func BenchmarkSparseWriteCases(b *testing.B) {
+	prev, cur := writeSnaps(0, 0, 0, 300, nil, 100000, 0)
+	for i := range 5000 {
+		name := fmt.Sprintf("logs_%d", i)
+		row := table("public", name, 100000, 0)
+		prev.Tables = append(prev.Tables, row)
+		if i < 10 {
+			row.NTupIns = 10000
+		}
+		cur.Tables = append(cur.Tables, row)
+		for _, suffix := range []string{"a", "b", "c"} {
+			cur.Indexes = append(cur.Indexes, collector.IndexStats{
+				SchemaName: "public", RelName: name, IndexRelName: name + suffix,
+				IsValid: true, IsPrimary: suffix == "a", IndexDef: "CREATE INDEX " +
+					name + suffix + " ON public." + name + " USING btree (" + suffix + ")",
+			})
+		}
+	}
+	w := ClassifyWorkload(cur, nil, t0)
+	th := DefaultThresholds()
+	b.ReportAllocs()
+	for b.Loop() {
+		if cs := writeCases(cur, prev, w, nil, th); len(cs) != 10 || cs[0].Weight != 0.1 {
+			b.Fatalf("expected 10 equal-weight cases, got %d", len(cs))
 		}
 	}
 }
