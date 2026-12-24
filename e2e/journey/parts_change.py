@@ -27,7 +27,7 @@ NO_ADMIN = """DO $$ BEGIN IF EXISTS (SELECT FROM pg_roles r WHERE r.rolsuper
 PROBE = 'SET LOCAL ROLE sage_agent; CREATE INDEX jr_probe ON public.order_items (order_id);'
 CODE = "[...document.querySelectorAll('pre, code, textarea')].map(e => e.innerText || e.value)"
 LOCK_SECONDS = 40
-BUILDING = r"""select pid || ' since ' || query_start::time(0) from pg_stat_activity
+BUILDING = r"""select pid, leader_pid, query_start from pg_stat_activity
   where datname = current_database() and usename = 'sage_agent' and state = 'active'
   and regexp_replace(query, '/\*.*?\*/', '', 'g') ~* '^\s*create\s+(unique\s+)?index'"""
 
@@ -236,6 +236,33 @@ def build(note, quick):
         leftovers(note, inst, p, label, good)
 
 
+def observed_builds(rows):
+    """Each parallel worker repeats the leader's SQL. Count only client statements.
+
+    Preserve the full start time to distinguish two attempts on one connection,
+    even if both started in the same second.
+    """
+    clients = set()
+    for row in rows:
+        pid, leader, started = row.split('|')
+        if not leader:
+            clients.add(f'{pid} since {started}')
+    return sorted(clients)
+
+
+def one_recorded_build(receipts):
+    # Successful changes enter monitoring until verification finishes.
+    return receipts in ('recorded|monitoring', 'recorded|success')
+
+
+def build_receipts(inst):
+    # Include failures. A fast retry could otherwise fall between activity samples.
+    return inst.sql("""select e.state, a.outcome from sage.execution_attempt e
+        left join sage.action_log a on a.id = e.action_id
+        where e.operation ilike '%create%index%' and e.operation ilike '%order_items%'
+        and e.operation ilike '%order_id%' order by e.id""")
+
+
 class Builds(threading.Thread):
     """Looks every 2 s which CREATE INDEX pg_sage runs. More than one means the first was
     cancelled or gave up and another try hid it."""
@@ -252,7 +279,7 @@ class Builds(threading.Thread):
     def stop(self):
         self.done.set()
         self.join(10)
-        return sorted(self.seen)
+        return observed_builds(self.seen)
 
 
 def after_first(note, inst, label, answer, times, good, builds):
@@ -260,13 +287,19 @@ def after_first(note, inst, label, answer, times, good, builds):
     stop = inst.log_lines('emergency stop', 2)
     state = steps.describe(steps.order_id_indexes(inst))
     waited_for_real = took >= LOCK_SECONDS - 5
-    ok = bool(good) and waited_for_real and len(builds) == 1 and not stop
+    if good:
+        wait_for(lambda: one_recorded_build(build_receipts(inst)), 10, 0.5)
+    receipts = build_receipts(inst)
+    ok = good and waited_for_real and len(builds) == 1 and not stop
+    ok = ok and one_recorded_build(receipts)
     seen = (f'finished after {took:.0f} s: {state}' if good else
             f'ended after {answered:.0f} s: {state}')
     if good and not waited_for_real:
         seen += ' (the other program never held it up, so this proves nothing)'
     if good and len(builds) != 1:
-        seen += f'; it took {len(builds)} builds, so the first did not survive'
+        seen += f'; observed {len(builds)} client statements: {builds}'
+    if not one_recorded_build(receipts):
+        seen += f'; build receipts: {receipts.splitlines() or "none"}'
     if stop:
         seen += '; the log calls it an emergency stop'
     note.record('J-10', PASS if ok else FAIL, seen, [f'answer: {str(answer)[:300]}', *stop,

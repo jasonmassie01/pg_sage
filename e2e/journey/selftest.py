@@ -53,6 +53,27 @@ COMMIT;"""
 
 
 class Judgements(unittest.TestCase):
+    def test_parallel_build_counts_client_statements(self):
+        from parts_change import observed_builds
+        first = '132||2026-12-24 19:26:56.719312+00'
+        worker = '133|132|2026-12-24 19:26:56.719318+00'
+        again = '132||2026-12-24 19:26:56.929410+00'
+        second = '207||2026-12-24 19:26:56.719312+00'
+        self.assertEqual(observed_builds([]), [])
+        self.assertEqual(observed_builds([worker]), [])
+        self.assertEqual(observed_builds([first, worker, first]),
+                         ['132 since 2026-12-24 19:26:56.719312+00'])
+        self.assertEqual(len(observed_builds([first, worker, again])), 2)
+        self.assertEqual(len(observed_builds([first, second, worker])), 2)
+
+    def test_build_receipt_exposes_fast_retries(self):
+        from parts_change import one_recorded_build
+        self.assertTrue(one_recorded_build('recorded|monitoring'))
+        self.assertTrue(one_recorded_build('recorded|success'))
+        for bad in ('', 'failed|failed', 'indeterminate|', 'executed_but_unrecorded|',
+                    'failed|failed\nrecorded|success', 'recorded|success\nrecorded|success'):
+            self.assertFalse(one_recorded_build(bad), bad)
+
     def test_home_agrees(self):
         self.assertTrue(judges.home_agrees(GOOD_HOME, GOOD_ISSUES)[0])
         for home, issues in ((OLD_HOME, OLD_ISSUES), ('', ''), ('', GOOD_ISSUES),
