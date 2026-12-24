@@ -63,10 +63,40 @@ export function command(doc, name, { id, port, gateway, token }) {
 }
 
 // Never forward child output or arguments. A failure could include credentials.
-function run(bin, args, extra = {}) {
+// The fixture sets C messages so a diagnosis can use a fixed, public vocabulary.
+export function startupIssue(text) {
+  if (/could not create lock file.*[.]s[.]PGSQL/.test(text)) return 'unusable socket directory'
+  if (/could not bind|Address already in use/.test(text)) return 'TCP address unavailable'
+  if (/could not (?:access|load) file .*pg_stat_statements/.test(text)) {
+    return 'pg_stat_statements unavailable'
+  }
+  if (/could not load (?:private key|server certificate)/.test(text)) return 'TLS files rejected'
+  if (/syntax error in file|configuration file .*contains errors/.test(text)) {
+    return 'invalid PostgreSQL configuration'
+  }
+  if (/Permission denied/.test(text)) return 'filesystem permission denied'
+  return 'unclassified PostgreSQL startup failure'
+}
+
+function startupDetail(log, child) {
+  let server = ''
+  try {
+    server = readFileSync(log, 'utf8')
+  } catch (err) {
+    if (err.code !== 'ENOENT') return 'startup log unreadable'
+  }
+  return startupIssue([server, child.stderr, child.stdout].join('\n'))
+}
+
+function run(bin, args, { startLog, ...extra } = {}) {
   const child = spawnSync(bin, args, { encoding: 'utf8', timeout: 90000, ...extra })
-  if (child.status !== 0) throw new Error(bin + ' exited with status ' + child.status)
-  return child.stdout.trim()
+  if (child.status !== 0) {
+    const why = child.error?.code === 'ETIMEDOUT' ? 'timed out' :
+      child.error?.code === 'ENOENT' ? 'not installed' : 'exited with status ' + child.status
+    const detail = startLog ? ' (' + startupDetail(startLog, child) + ')' : ''
+    throw new Error(bin + ' ' + why + detail)
+  }
+  return child.stdout?.trim() ?? ''
 }
 
 async function availablePort() {
@@ -87,28 +117,41 @@ function bridge() {
   return { gateway: subnet.Gateway, subnet: subnet.Subnet }
 }
 
+// All clients use TCP. A hosted user may have no write access to the
+// distribution's default PostgreSQL socket directory.
+export function serverConfig(port, gateway) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid TCP port')
+  if (gateway !== undefined && !isIPv4(gateway)) throw new Error('Expected an IPv4 gateway')
+  const hosts = gateway ? '127.0.0.1,' + gateway : '127.0.0.1'
+  return [
+    'port=' + port,
+    "listen_addresses='" + hosts + "'",
+    "unix_socket_directories=''",
+    "lc_messages='C'",
+    "shared_preload_libraries='pg_stat_statements'",
+    ...(gateway ? ['ssl=on'] : []),
+  ]
+}
+
 function cluster(dir, port, network) {
   const data = join(dir, 'data')
   const secret = join(dir, 'pw')
   const pass = password()
   writeFileSync(secret, pass + '\n', { mode: 0o600 })
   run('initdb', ['-D', data, '--username=postgres', '--auth=scram-sha-256', '--pwfile=' + secret])
-  const hosts = network ? '127.0.0.1,' + network.gateway : '127.0.0.1'
-  let config = [
-    'port=' + port,
-    "listen_addresses='" + hosts + "'",
-    "shared_preload_libraries='pg_stat_statements'",
-  ]
+  const config = serverConfig(port, network?.gateway)
   if (network) {
     run('openssl', ['req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
       '-subj', '/CN=local.test', '-keyout', 'server.key', '-out', 'server.crt'], { cwd: data })
     chmodSync(join(data, 'server.key'), 0o600)
     appendFileSync(join(data, 'pg_hba.conf'),
       '\nhostssl mydb sage_agent ' + network.subnet + ' scram-sha-256\n')
-    config.push('ssl=on')
   }
   appendFileSync(join(data, 'postgresql.conf'), '\n' + config.join('\n') + '\n')
-  run('pg_ctl', ['-w', '-D', data, '-l', join(dir, 'pg.log'), 'start'])
+  // On Windows the server can inherit pg_ctl's pipes, so spawnSync waits
+  // for the full timeout even after startup. pg_ctl -l keeps the server log.
+  const startLog = join(dir, 'pg.log')
+  run('pg_ctl', ['-w', '-D', data, '-l', startLog, 'start'], { startLog, stdio: 'ignore' })
   return {
     env: { ...process.env, PGHOST: '127.0.0.1', PGPORT: String(port), PGUSER: 'postgres',
       PGPASSWORD: pass, PGDATABASE: 'mydb' },

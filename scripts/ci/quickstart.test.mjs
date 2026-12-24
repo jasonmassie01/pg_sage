@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { command, role } from './quickstart.mjs'
+import { command, role, serverConfig, startupIssue } from './quickstart.mjs'
 
 const doc = readFileSync(new URL('../../docs/quickstart.md', import.meta.url), 'utf8')
 const local = { port: 55432, token: 'placeholder', id: 'one', gateway: '172.18.0.1' }
@@ -36,4 +36,39 @@ test('malformed, duplicated or unsafe docs never run', () => {
   assert.throws(() => command(doc, 'other', local))
   assert.throws(() => command(doc.replace('--pg-url', '--DSN'), 'binary-unix', local))
   assert.throws(() => role(doc.replace('CREATE ROLE', '\\!whoami\nCREATE ROLE'), local.token))
+})
+
+test('the fixture only needs TCP even with a system-wide socket directory', () => {
+  for (const gateway of [undefined, local.gateway]) {
+    const config = serverConfig(local.port, gateway)
+    assert.ok(config.includes("unix_socket_directories=''"))
+    assert.ok(config.includes("lc_messages='C'"))
+    assert.ok(config.includes('port=55432'))
+    const hosts = gateway ? '127.0.0.1,' + gateway : '127.0.0.1'
+    assert.ok(config.includes("listen_addresses='" + hosts + "'"))
+    assert.ok(config.includes("shared_preload_libraries='pg_stat_statements'"))
+    assert.equal(config.includes('ssl=on'), Boolean(gateway))
+  }
+  for (const invalid of [0, -1, 65536, undefined, '5432', 0.5]) {
+    assert.throws(() => serverConfig(invalid), /port/)
+  }
+  assert.throws(() => serverConfig(5432, '*'), /IPv4/)
+})
+
+test('startup problems reveal a fixed reason without printing process output', () => {
+  const privateText = ' fixture-secret hidden-path postgres://example.invalid/mydb'
+  for (const [message, reason] of [
+    ['could not create lock file "/run/postgresql/.s.PGSQL.3000.lock"', 'socket directory'],
+    ['could not bind IPv4 address', 'TCP address'],
+    ['could not access file "pg_stat_statements"', 'pg_stat_statements'],
+    ['could not load private key file', 'TLS'],
+    ['syntax error in file', 'configuration'],
+    ['Permission denied', 'permission'],
+    ['unknown reason', 'unclassified'],
+    ['', 'unclassified'],
+  ]) {
+    const notice = startupIssue(message + privateText)
+    assert.ok(notice.includes(reason))
+    for (const value of privateText.trim().split(' ')) assert.equal(notice.includes(value), false)
+  }
 })
