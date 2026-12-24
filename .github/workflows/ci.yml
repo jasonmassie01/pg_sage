@@ -58,6 +58,97 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ci/ci-gate.mjs proof
 
+  # Rehearse on the selected branch before its new workflows reach master.
+  # Explicit dry_run is required and no publication permissions are inherited.
+  archive-rehearsal:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.release_rehearsal &&
+      github.ref_type == 'branch'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release.yml
+    with:
+      dry_run: true
+
+  # Keep an independent untagged run, including timing-sensitive database
+  # fixtures, on the same SHA as the race matrix and the five native archives.
+  standard:
+    if: github.event_name == 'workflow_dispatch' && inputs.release_rehearsal
+    needs: [proof]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    services:
+      postgres:
+        image: ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg17-r2
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+      # ci-12: a second server, from the same image, that only the tests
+      # measuring cluster-wide state use, one at a time (testdb.Exclusive).
+      postgres-exclusive:
+        image: ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg17-r2
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5433:5432
+    env:
+      SAGE_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+      SAGE_TEST_EXCLUSIVE_URL: postgres://postgres:postgres@127.0.0.1:5433/postgres?sslmode=disable
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check both PostgreSQL servers
+        run: |
+          scripts/ci/verify-test-postgres.sh ${{ job.services.postgres.id }} 17
+          scripts/ci/verify-test-postgres.sh ${{ job.services.postgres-exclusive.id }} 17
+      - name: Untagged packages, coverage and skip reasons
+        working-directory: sidecar
+        shell: bash
+        run: |
+          status=0
+          go test -cover -count=1 -p 3 -json -timeout 5400s ./... > ../standard.json || status=$?
+          jq -rj 'select(.Action=="output") | .Output' ../standard.json
+          go run ./cmd/covfloor < ../standard.json || status=1
+          go run ./cmd/skipbudget -pg 17 \
+            -require 'internal/alerting TestEvaluate_.*' \
+            -require 'internal/notify TestPhase2_(ProcessRule|LoadChannel|LoadMatchingRules)_.*' \
+            < ../standard.json || status=1
+          exit "$status"
+
   windows-key-files:
     needs: [proof]
     runs-on: windows-latest
@@ -184,6 +275,8 @@ jobs:
           npm run test -- --coverage --maxWorkers=2
           npm run build
           npm run check:bundle
+          git diff --exit-code HEAD -- ../internal/api/dist
+          test -z "$(git ls-files --others -- ../internal/api/dist)"
 
       # ci-08: the mocked dashboard suite (sidecar/web/e2e, every /api route
       # stubbed by fixtures.ts) runs on every push. The browser cache is keyed
@@ -267,7 +360,8 @@ jobs:
         working-directory: sidecar
         run: |
           status=0
-          go test ./... -race -cover -tags=integration -count=1 -timeout 2400s -json \
+          go test ./... -race -cover -tags=integration -count=1 -timeout 2400s \
+            -p 3 -parallel 6 -json \
             > ../unit.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../unit.json
           if [ "$status" -ne 0 ]; then
@@ -401,7 +495,8 @@ jobs:
         working-directory: sidecar
         run: |
           status=0
-          go test ./... -race -tags=integration -count=1 -timeout 2400s -json \
+          go test ./... -race -cover -tags=integration -count=1 -timeout 2400s \
+            -p 3 -parallel 6 -json \
             > ../integration.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../integration.json
           if [ "$status" -ne 0 ]; then

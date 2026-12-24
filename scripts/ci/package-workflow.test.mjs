@@ -52,3 +52,33 @@ test('demo and compatibility proofs wait for application readiness after livenes
     assert.match(body, /--retry [1-9][0-9]* .*--retry-max-time [1-9][0-9]*/);
   }
 });
+
+test('manual branch rehearsals exercise the native targets without publish access', () => {
+  const entry = job(live, 'archive-rehearsal');
+  assert.match(entry, /github\.event_name == 'workflow_dispatch' && inputs\.release_rehearsal/);
+  assert.match(entry, /&&\s+github\.ref_type == 'branch'/);
+  assert.match(entry, /uses: \.\/\.github\/workflows\/release\.yml/);
+  assert.match(entry, /dry_run: true/);
+  assert.doesNotMatch(entry, /: write\b|secrets:/);
+  assert.match(rehearsal, /workflow_call:\n    inputs:\n      dry_run:\n        type: boolean/);
+  assert.match(rehearsal, /workflow_dispatch:/);
+  const native = job(rehearsal, 'native');
+  for (const os of ['linux_amd64', 'linux_arm64', 'darwin_amd64', 'darwin_arm64', 'windows_amd64']) {
+    assert.ok(native.includes('pg_sage_' + os + '.'), os);
+  }
+});
+
+test('rehearsals retain the full untagged run and uninterrupted race suites', () => {
+  const plain = job(live, 'standard');
+  assert.match(plain, /github\.event_name == 'workflow_dispatch' && inputs\.release_rehearsal/);
+  assert.match(plain, /go test -cover -count=1 -p 3 -json -timeout 5400s \.\/\.\.\./);
+  assert.doesNotMatch(plain, /-tags=|-skip\b|continue-on-error: true/);
+  assert.match(plain, /go run \.\/cmd\/covfloor < \.\.\/standard.json/);
+  assert.match(plain, /go run \.\/cmd\/skipbudget -pg 17/);
+  for (const name of ['test', 'integration-matrix']) {
+    const run = job(live, name);
+    assert.match(run, /go test \.\/\.\.\. -race -cover -tags=integration -count=1 -timeout 2400s/);
+    assert.match(run, /go run \.\/cmd\/skipbudget -pg/);
+    assert.doesNotMatch(run, /continue-on-error: true/);
+  }
+});

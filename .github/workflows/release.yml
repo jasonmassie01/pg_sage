@@ -2,6 +2,11 @@ name: Release rehearsal
 # The publishing path stays in ci.yml to preserve the Sigstore identity.
 # No repository, registry or OIDC write permission in a branch rehearsal.
 on:
+  workflow_call:
+    inputs:
+      dry_run:
+        type: boolean
+        required: true
   workflow_dispatch:
     inputs:
       dry_run:
