@@ -98,7 +98,7 @@ llm:
 		t.Error("supervised child disabled the restart endpoint")
 	}
 	assertServing(t, api, prom, "standalone")
-	cookie := adminSession(t, api, adminPasswordFrom(t, out))
+	cookie := adminSession(t, child, api, adminPasswordFrom(t, out))
 	if code := postRestart(t, api, cookie); code != http.StatusOK {
 		t.Fatalf("restart = %d, want 200", code)
 	}
@@ -231,12 +231,15 @@ func assertServing(t *testing.T, api, prom, mode string) {
 	}
 }
 
-func adminSession(t *testing.T, api, password string) []*http.Cookie {
+func adminSession(t *testing.T, child *mainChild, api, password string) []*http.Cookie {
 	t.Helper()
 	body := fmt.Sprintf(`{"email":%q,"password":%q}`, adminEmail, password)
+	start := time.Now()
 	resp, err := (&http.Client{Timeout: 10 * time.Second}).Post(
 		"http://"+api+"/api/v1/auth/login", "application/json",
 		bytes.NewBufferString(body))
+	elapsed := time.Since(start)
+	t.Cleanup(func() { logChildLoginTiming(t, child, elapsed) })
 	if err != nil {
 		t.Fatalf("login: %v", err)
 	}

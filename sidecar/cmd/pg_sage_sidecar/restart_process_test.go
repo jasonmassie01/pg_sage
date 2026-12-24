@@ -29,7 +29,7 @@ llm:
 	child := startMainChild(t, nil, "--config", path)
 	child.waitForOutput(t, childStartTimeout, "[prometheus] listening on "+prom)
 	waitForListeners(t, 10*time.Second, api, prom)
-	cookie := adminSession(t, api, adminPasswordFrom(t, child.out.String()))
+	cookie := adminSession(t, child, api, adminPasswordFrom(t, child.out.String()))
 	if code := postRestart(t, api, cookie); code != 200 {
 		t.Fatalf("restart = %d", code)
 	}
