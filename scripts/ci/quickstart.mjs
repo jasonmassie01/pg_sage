@@ -173,15 +173,22 @@ function install(env, sql, cloud) {
   psql(sql.slice(sql.indexOf(';') + 1))
 }
 
-async function ready() {
+export function requireUninterrupted(status) {
+  if (status !== 'true 0') throw new Error('Quickstart container exited or restarted')
+}
+
+export async function ready(request = fetch, pause = sleep) {
   for (let n = 0; n < 90; n++) {
     try {
-      const res = await fetch('http://127.0.0.1:8080/ready', { signal: AbortSignal.timeout(1500) })
+      const res = await request('http://127.0.0.1:8080/ready', { signal: AbortSignal.timeout(1500) })
       if (res.ok) return
     } catch (err) {
-      if (err.cause?.code !== 'ECONNREFUSED' && err.name !== 'TimeoutError') throw err
+      // Docker can accept on the published port before the application binds
+      // inside the container. A closed socket still consumes one attempt.
+      const transient = ['ECONNREFUSED', 'ECONNRESET', 'UND_ERR_SOCKET']
+      if (!transient.includes(err.cause?.code) && err.name !== 'TimeoutError') throw err
     }
-    await sleep(1000)
+    await pause(1000)
   }
   throw new Error('The documented launch never became ready on 127.0.0.1:8080')
 }
@@ -220,6 +227,10 @@ async function exercise(name, doc) {
     const stop = await launch(args, dir, container, id)
     try {
       await ready()
+      if (container) {
+        const format = '{{.State.Running}} {{.RestartCount}}'
+        requireUninterrupted(run('docker', ['inspect', '--format', format, id]))
+      }
       run('pg_dump', ['--schema-only', '--file', join(dir, 'public.sql')], { env: db.env })
       const n = run('psql', ['-XAtc', "SELECT count(*) FROM pg_tables WHERE schemaname='sage'"],
         { env: db.env })

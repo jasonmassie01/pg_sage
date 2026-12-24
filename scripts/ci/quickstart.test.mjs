@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { command, role, serverConfig, startupIssue } from './quickstart.mjs'
+import {
+  command, ready, requireUninterrupted, role, serverConfig, startupIssue,
+} from './quickstart.mjs'
 
 const doc = readFileSync(new URL('../../docs/quickstart.md', import.meta.url), 'utf8')
 const local = { port: 55432, token: 'placeholder', id: 'one', gateway: '172.18.0.1' }
@@ -71,4 +73,33 @@ test('startup problems reveal a fixed reason without printing process output', (
     assert.ok(notice.includes(reason))
     for (const value of privateText.trim().split(' ')) assert.equal(notice.includes(value), false)
   }
+})
+
+test('a forwarded port can close while the container starts', async () => {
+  const socket = code => new TypeError('fetch failed', { cause: { code } })
+  const replies = [socket('ECONNREFUSED'), socket('UND_ERR_SOCKET'), socket('ECONNRESET'),
+    new DOMException('timeout', 'TimeoutError'), { ok: false }, { ok: true }]
+  let checks = 0
+  await ready(async url => {
+    assert.equal(url, 'http://127.0.0.1:8080/ready')
+    const next = replies.shift()
+    if (next instanceof Error) throw next
+    return next
+  }, async () => { checks++ })
+  assert.equal(checks, 5)
+  assert.equal(replies.length, 0)
+  await assert.rejects(ready(async () => { throw socket('EPROTO') }), { cause: { code: 'EPROTO' } })
+})
+
+test('an unready or restarting server cannot pass', async () => {
+  let tries = 0
+  await assert.rejects(ready(async () => {
+    tries++
+    throw new TypeError('fetch failed', { cause: { code: 'UND_ERR_SOCKET' } })
+  }, async () => {}), /never became ready/)
+  assert.equal(tries, 90)
+  for (const status of ['true 1', 'false 0', 'false 1', '', 'true', 'true 00']) {
+    assert.throws(() => requireUninterrupted(status), /exited or restarted/)
+  }
+  assert.doesNotThrow(() => requireUninterrupted('true 0'))
 })
