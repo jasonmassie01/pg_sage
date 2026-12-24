@@ -141,6 +141,10 @@ func (s *Store) runs(ctx context.Context, database string, since time.Time,
 // Resolve the requested IDs once against the unique review links. A separate
 // set of IDs joined later can become the inner scan of a 10,000 by 10,000
 // nested loop after a partial ANALYZE. Repeated IDs still yield one link.
+// ANALYZE during an uncommitted import can estimate one row in each
+// populated table. Keep the lookups tied to their keys even in that case.
+// LIMIT 1 is on primary keys only. OFFSET 0 keeps the step lookup correlated
+// without dropping any steps or splitting the read across snapshots.
 const stepsSQL = `/* pg_sage */ WITH selected AS MATERIALIZED (
 	SELECT run_id, plan_id FROM sage.review_plan
 	WHERE run_id = ANY($1::bigint[]) AND plan_id IS NOT NULL
@@ -157,10 +161,19 @@ const stepsSQL = `/* pg_sage */ WITH selected AS MATERIALIZED (
 		WHERE al.id = s.action_log_id AND al.outcome IN ('rolling_back', 'rolled_back',
 			'rollback_failed', 'reverted')))
 	FROM selected rp
-	JOIN sage.plan p ON p.id = rp.plan_id
-	JOIN sage.plan_step s ON s.plan_id = rp.plan_id
-	LEFT JOIN sage.plan_step_origin o ON o.step_id = s.id
-	WHERE s.kind <> 'check'
+	CROSS JOIN LATERAL (
+		SELECT origin, model, origin_ref, created_by
+		FROM sage.plan WHERE id = rp.plan_id LIMIT 1
+	) p
+	CROSS JOIN LATERAL (
+		SELECT id, ordinal, action_type, proposed_sql, attempt, executed_at,
+			verdict, state, action_log_id
+		FROM sage.plan_step WHERE plan_id = rp.plan_id AND kind <> 'check'
+		OFFSET 0
+	) s
+	LEFT JOIN LATERAL (
+		SELECT origin, origin_ref FROM sage.plan_step_origin WHERE step_id = s.id LIMIT 1
+	) o ON true
 	ORDER BY rp.run_id, s.ordinal`
 
 func (s *Store) steps(ctx context.Context, runs []int64) ([]Step, error) {
