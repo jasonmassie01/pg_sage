@@ -51,6 +51,14 @@ get a stable alias if their physical database name cannot be used.
 - Each database admits one change at a time. An unreadable stop switch or fewer
   than six free connections leaves the approval open with HTTP 503. A failed
   stop read prevents new changes and leaves a running change alone.
+- Guard role and grant changes need a second connection to record the action before
+  changing the database. If a principal or lease transaction holds a connection in
+  the same pool, allow at least three. Check pool capacity if Guard reports that it
+  cannot reserve these connections. Check the recorded outcome before retrying.
+- In a [5,000-table rehearsal][large-catalog-run] with 15,000
+  indexes, the initial sequence inventory, database size check and sidecar CPU time
+  exceeded their performance budgets. For a deployment of similar size, measure
+  startup time and steady CPU use on a representative database before enabling automation.
 - The API allows 600 requests a minute per client address by default (was 60). One
   dashboard page makes up to 15 requests, so the old default answered HTTP 429 to a
   person clicking through a few pages. `SAGE_RATE_LIMIT` still overrides it.
@@ -74,6 +82,8 @@ get a stable alias if their physical database name cannot be used.
   before they spend a clone-create quota slot.
 - Right-sizing in Capacity and cost cannot pass, even with `cost.rates`: it warns on an
   open right-sizing finding and is otherwise unknown, because no producer attests its coverage.
+
+[large-catalog-run]: https://github.com/jasonmassie01/pg_sage/actions/runs/51640762356
 
 ### Senior DBA preview
 
