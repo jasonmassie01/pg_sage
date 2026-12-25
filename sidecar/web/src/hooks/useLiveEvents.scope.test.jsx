@@ -147,13 +147,14 @@ describe('useLiveRefetch database scope', () => {
   })
 })
 
+// UI-08: a hidden tab holds no stream, so it cannot know what it missed. When
+// shown it reconnects and every list reads once, whatever its database.
 describe('useLiveRefetch in a hidden tab', () => {
-  it('marks the data dirty while hidden and refetches once when shown', () => {
+  it('gives its stream back while hidden and refetches once when shown', () => {
     const refetch = vi.fn()
     const { source } = mount({ refetch })
     act(() => hideTab())
-    emit(source, { type: 'actions' })
-    emit(source, { type: 'actions' })
+    expect(source.readyState).toBe(FakeEventSource.CLOSED)
     advance(60000)
     expect(refetch).not.toHaveBeenCalled()
     act(() => showTab())
@@ -177,23 +178,14 @@ describe('useLiveRefetch in a hidden tab', () => {
     expect(refetch).toHaveBeenCalledTimes(1)
   })
 
-  it('refetches nothing on show when no event arrived', () => {
+  it('accepts a read that began after the return, for every type and database', () => {
     const refetch = vi.fn()
-    mount({ refetch })
+    mount({ refetch, types: ['findings'], database: 'a' })
     act(() => hideTab())
-    advance(60000)
+    advance(1000)
     act(() => showTab())
+    const shown = Date.now()
     advance(5000)
-    expect(refetch).not.toHaveBeenCalled()
-  })
-
-  it('does not mark dirty for another database while hidden', () => {
-    const refetch = vi.fn()
-    const { source } = mount({ refetch, database: 'a' })
-    act(() => hideTab())
-    emit(source, { type: 'actions', database: 'b' })
-    act(() => showTab())
-    advance(5000)
-    expect(refetch).not.toHaveBeenCalled()
+    expect(refetch.mock.calls).toEqual([[{ since: shown }]])
   })
 })

@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { hashParam, redeemSSOLinkGrant, redirectTo } from './users/ssoApi'
 import { hashPath, replaceHash } from './users/ssoErrors'
-import { PostgresMeme } from '../components/PostgresMeme'
 
 // D7: landing page for an admin-issued one-time SSO link. Continuing uses
 // the link once, then signs in at the identity provider; the provider's
@@ -57,7 +56,6 @@ export function LinkSSOPage({ navigate = redirectTo }) {
             opacity: !grant || busy ? 0.6 : 1 }}>
           {busy ? 'Redirecting...' : 'Continue with SSO'}
         </button>
-        <PostgresMeme route="#/link-sso" compact />
       </div>
     </div>
   )

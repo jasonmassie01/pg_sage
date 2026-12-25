@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/pg-sage/sidecar/internal/sqlast"
+	"github.com/pg-sage/sidecar/internal/sqlident"
 )
 
 // Bounds of untrusted text copied into a packet.
@@ -95,9 +96,9 @@ func createdIndex(sql string) *indexRef {
 	if m == nil {
 		return nil
 	}
-	ref := &indexRef{Name: unquoteIdent(m[1])}
+	ref := &indexRef{Name: sqlident.Unquote(m[1])}
 	if parts := splitQualified(m[2]); len(parts) == 2 {
-		ref.Schema = unquoteIdent(parts[0])
+		ref.Schema = sqlident.Unquote(parts[0])
 	}
 	return ref
 }
@@ -114,14 +115,6 @@ func splitQualified(s string) []string {
 		}
 	}
 	return []string{s}
-}
-
-// unquoteIdent folds an identifier as PostgreSQL does.
-func unquoteIdent(s string) string {
-	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
-		return strings.ReplaceAll(s[1:len(s)-1], `""`, `"`)
-	}
-	return strings.ToLower(s)
 }
 
 func targetObjects(f finding, index *indexRef) []string {
@@ -187,7 +180,7 @@ func detailString(detail map[string]any, key string) string {
 // untrustedText copies the finding's free text, bounded.
 func untrustedText(f finding) UntrustedText {
 	u := UntrustedText{Title: sqlast.ClipBytes(f.Title, maxUntrustedTitle),
-		Recommendation: sqlast.ClipBytes(f.Recommendation, maxUntrustedText), Queries: []string{}}
+		Recommendation: sqlast.ClipBytes(f.Recommendation, maxUntrustedText), Queries: []StatementText{}}
 	for _, key := range []string{"llm_rationale", "rationale"} {
 		if r := detailString(f.Detail, key); r != "" {
 			u.Rationale = sqlast.ClipBytes(r, maxUntrustedText)
@@ -198,7 +191,9 @@ func untrustedText(f finding) UntrustedText {
 		list, _ := f.Detail[key].([]any)
 		for _, q := range list {
 			if s, ok := q.(string); ok && len(u.Queries) < maxUntrustedCount {
-				u.Queries = append(u.Queries, sqlast.ClipBytes(s, maxUntrustedQuery))
+				safe, _ := SafeStatement(s)
+				clipped := sqlast.ClipBytes(safe, maxUntrustedQuery)
+				u.Queries = append(u.Queries, StatementText(clipped))
 			}
 		}
 	}

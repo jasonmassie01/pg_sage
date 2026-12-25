@@ -11,12 +11,12 @@ import "strings"
 // or dollar quote starting at s[i], or i when none starts there.
 func sqlSpan(s string, i int) int {
 	switch {
-	case strings.HasPrefix(s[i:], "--"):
+	case s[i] == '-' && strings.HasPrefix(s[i:], "--"):
 		if nl := strings.IndexByte(s[i:], '\n'); nl >= 0 {
 			return i + nl + 1
 		}
 		return len(s)
-	case strings.HasPrefix(s[i:], "/*"):
+	case s[i] == '/' && strings.HasPrefix(s[i:], "/*"):
 		return blockCommentEnd(s, i)
 	case s[i] == '\'' || s[i] == '"':
 		return quotedEnd(s, i, s[i])
@@ -126,6 +126,9 @@ func splitTopLevelOn(s string, sep byte, parens bool) []string {
 // stripSQLComments replaces every comment in s with one space, keeping
 // quoted text as it is.
 func stripSQLComments(s string) string {
+	if !strings.Contains(s, "--") && !strings.Contains(s, "/*") {
+		return s
+	}
 	var b strings.Builder
 	for i := 0; i < len(s); {
 		end := sqlSpan(s, i)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -113,6 +114,7 @@ func main() {
 	// sigCh is package-level so the /restart endpoint can trigger shutdown.
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	loadStartupConfigOrExit()
+	bindAPIOrExit()
 	setHistoryProcessMode() // history_store_wiring.go
 
 	// Meta-DB mode: connect to dedicated metadata database first.
@@ -123,6 +125,7 @@ func main() {
 	closeMonitoredPool := connectStandaloneDatabaseOrExit()
 	defer closeMonitoredPool()
 
+	startupPage.preparing.Store(true)
 	initProcessContext()
 	if metaState != nil {
 		startMetaDeferredIndexBuilder(shutdownCtx, pool) // config-04c
@@ -150,54 +153,6 @@ func main() {
 	shutdownProcess(sig, promServer)
 }
 
-// runSubcommandAndExit handles the vector-lab, bench, history, ledger,
-// publish, evidence, verifier-backtest, lint-migration, plan, approve,
-// apply, explain, config, pressure, doctor and healthcheck subcommands and
-// --version, which exit without starting the sidecar.
-func runSubcommandAndExit() {
-	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
-		os.Exit(runHealthcheck(os.Args[2:], os.Stdout, os.Stderr))
-	}
-	if len(os.Args) > 1 && os.Args[1] == "vector-lab" {
-		os.Exit(runVectorLab())
-	}
-	if len(os.Args) > 1 && os.Args[1] == "bench" {
-		os.Exit(runBenchCommand(os.Args[2:], os.Stdout, os.Stderr))
-	}
-	if len(os.Args) > 1 && telemetryDSNSubcommand(os.Args[1]) {
-		os.Exit(runTelemetryDSNSubcommand(os.Args[1], os.Args[2:]))
-	}
-	if len(os.Args) > 1 && os.Args[1] == lintMigrationSubcommand {
-		getenv, err := secretGetenv(lintDSNEnv)
-		if err != nil {
-			_, _ = fmt.Fprintf(os.Stderr, "lint-migration: %v\n", err)
-			os.Exit(lintExitToolError)
-		}
-		os.Exit(runLintMigration(context.Background(), os.Args[2:], getenv, os.Stdout,
-			os.Stderr))
-	}
-	if len(os.Args) > 1 && os.Args[1] == evidenceSubcommand {
-		os.Exit(runEvidenceCommand(os.Args[2:], os.Stdout, os.Stderr))
-	}
-	if len(os.Args) > 1 && os.Args[1] == verifierBacktestSubcommand {
-		os.Exit(runVerifierBacktestCommand(context.Background(), os.Args[2:], os.Stdout,
-			os.Stderr))
-	}
-	if len(os.Args) > 1 && cliCommands[os.Args[1]] {
-		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
-	}
-	if len(os.Args) > 1 && os.Args[1] == pressureSubcommand {
-		os.Exit(runPressureSubcommand(os.Args[2:]))
-	}
-	if len(os.Args) > 1 && os.Args[1] == doctorSubcommand {
-		os.Exit(runDoctorCommand(context.Background(), os.Args[2:], os.Stdout, os.Stderr))
-	}
-	if len(os.Args) > 1 && os.Args[1] == "--version" {
-		fmt.Println(versionLine())
-		os.Exit(0)
-	}
-}
-
 // runPressureSubcommand runs pressure, which talks to a running sidecar's
 // API with the token in SAGE_API_TOKEN (or SAGE_API_TOKEN_FILE). plan and
 // the other decision-loop commands go through run (cli_cmd.go).
@@ -208,12 +163,6 @@ func runPressureSubcommand(args []string) int {
 		return planExitUsage
 	}
 	return runPressureCommand(context.Background(), args, getenv, nil, os.Stdout, os.Stderr)
-}
-
-// telemetryDSNSubcommand reports the subcommands that read the monitored
-// and meta DSNs: history, ledger and publish.
-func telemetryDSNSubcommand(name string) bool {
-	return name == "history" || name == ledgerSubcommand || name == publishSubcommand
 }
 
 // runTelemetryDSNSubcommand runs history, ledger or publish, which read the
@@ -244,11 +193,16 @@ func loadStartupConfigOrExit() {
 		os.Exit(1)
 	}
 	var err error
-	cfg, err = config.Load(os.Args[1:])
+	cfg, err = config.Load(startupArgs())
 	if err != nil {
+		if errors.Is(err, config.ErrUsage) {
+			logError("startup", "%v", err)
+			os.Exit(64)
+		}
 		logError("startup", "config: %v", err)
 		os.Exit(1)
 	}
+	configureDaemonLogging(cfg.Log.Format)
 	// Before any database opens: a generated key must be in place first.
 	resolveEncryptionKeyOrExit()
 	configBase = config.Clone(cfg)
@@ -257,6 +211,10 @@ func loadStartupConfigOrExit() {
 	schema.SetBuildVersion(version) // recorded in sage.schema_migrations (config-04b)
 	logInfo("startup", "Prometheus=%s API=%s",
 		metricsWhere(cfg.Prometheus), cfg.API.ListenAddr)
+	if auth.PublicIssuerWithoutMapping(&cfg.OAuth) {
+		logWarn("startup", "Public SSO issuer has no role mapping. "+
+			"Review new sign-in requests under People.")
+	}
 	if sqlASTAssumed {
 		logWarn("startup", "e2e TEST BUILD (%s): parse-tree SQL validation is "+
 			"assumed, not present; never run this binary against a database "+
@@ -280,15 +238,30 @@ func connectMetaDatabaseOrExit() (*metaDBState, func()) {
 		return nil, func() {}
 	}
 	logInfo("startup", "connecting to meta database…")
-	metaPool, metaErr := connectMetaDB(cfg.MetaDB)
-	if metaErr != nil {
-		logError("startup", "meta-db: %v", metaErr)
-		os.Exit(1)
+	watch := startupWatch{since: time.Now().UTC()}
+	var metaPool *pgxpool.Pool
+	for {
+		p, err := connectMetaDB(cfg.MetaDB)
+		if err == nil {
+			metaPool = p
+			break
+		}
+		if !retryableStartup(err) {
+			logError("startup", "cannot connect to the control database. Check its settings.")
+			os.Exit(1)
+		}
+		watch.wait(cfg.MetaDB, controlAlias, err)
+		logWarn("startup", "cannot reach the control database. Retrying in ten seconds.")
+		waitDuringStartup()
 	}
+	watch.stop()
+	startupPage.waiting.Store(false)
 	closeMetaPool := metaPool.Close
 
+	startupPage.preparing.Store(true)
 	state, initErr := initMetaDB(metaPool, cfg.EncryptionKey)
 	if initErr != nil {
+		waitOnNewerSchema(initErr)
 		logError("startup", "meta-db init: %v", initErr)
 		os.Exit(1)
 	}
@@ -305,16 +278,31 @@ func connectMetaDatabaseOrExit() (*metaDBState, func()) {
 // connectStandaloneDatabaseOrExit opens the monitored database pool in
 // standalone mode. The returned func closes it.
 func connectStandaloneDatabaseOrExit() func() {
-	if cfg.HasMetaDB() || cfg.IsFleet() {
+	if cfg.HasMetaDB() {
 		return func() {}
 	}
-	var err error
-	pool, err = connectMonitoredDB(
-		cfg.Postgres.DSN(), cfg.Postgres.MaxConnections)
-	if err != nil {
-		logError("startup", "%v", err)
-		os.Exit(1)
+	if cfg.IsFleet() {
+		pool = connectLoginDatabase()
+		// The fleet runtime owns and drains this pool.
+		return func() {}
 	}
+	watch := startupWatch{since: time.Now().UTC()}
+	for {
+		p, err := connectMonitoredDB(cfg.Postgres.DSN(), cfg.Postgres.MaxConnections)
+		if err == nil {
+			pool = p
+			break
+		}
+		if !retryableStartup(err) {
+			logError("startup", "cannot connect to PostgreSQL. Check the connection settings.")
+			os.Exit(1)
+		}
+		watch.wait(cfg.Postgres.DSN(), "", err)
+		logWarn("startup", "cannot reach PostgreSQL. Retrying in ten seconds.")
+		waitDuringStartup()
+	}
+	watch.stop()
+	startupPage.waiting.Store(false)
 	closePool := pool.Close
 	logInfo("startup", "connected to PostgreSQL")
 	return closePool

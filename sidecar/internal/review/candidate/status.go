@@ -34,12 +34,3 @@ func Transition(from, to Status) error {
 	}
 	return fmt.Errorf("%w: %q -> %q: unknown status", ErrTransition, from, to)
 }
-
-// knownStatus reports a status of the contract.
-func knownStatus(s Status) bool {
-	switch s {
-	case StatusProposed, StatusPlanned, StatusRejected, StatusSuperseded:
-		return true
-	}
-	return false
-}

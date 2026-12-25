@@ -234,10 +234,13 @@ func (access *PostgresAccess) GetLedger(
 	}
 	rows, err := access.pool.Query(ctx, `SELECT evidence_id, verdict, feature
 		FROM sage.decision
-		WHERE ($1::int IS NULL OR database_id=$1)
+		WHERE ($1::bigint IS NULL OR database_id=$1)
 		AND ($2='' OR verdict=$2) AND ($3='' OR feature=$3)
-		ORDER BY created_at DESC LIMIT $4`,
-		filter.DatabaseID, filter.Decision, filter.Feature, filter.Limit)
+		AND ($4='' OR evidence_id=$4)
+		AND ($5::bigint IS NULL OR database_id IS NULL OR database_id=$5)
+		ORDER BY created_at DESC, id DESC LIMIT $6`,
+		filter.DatabaseID, filter.Decision, filter.Feature, filter.EvidenceID,
+		request.DatabaseID, filter.Limit+1)
 	if err != nil {
 		return LedgerResult{}, fmt.Errorf("read MCP ledger: %w", err)
 	}
@@ -253,13 +256,18 @@ func (access *PostgresAccess) GetLedger(
 	if err := rows.Err(); err != nil {
 		return LedgerResult{}, fmt.Errorf("iterate MCP ledger: %w", err)
 	}
-	return LedgerResult{Entries: entries}, nil
+	truncated := len(entries) > filter.Limit
+	if truncated {
+		entries = entries[:filter.Limit]
+	}
+	return LedgerResult{Entries: entries, Truncated: truncated}, nil
 }
 
 type ledgerFilter struct {
 	DatabaseID *int64 `json:"database_id"`
 	Decision   string `json:"decision"`
 	Feature    string `json:"feature"`
+	EvidenceID string `json:"evidence_id"`
 	Limit      int    `json:"limit"`
 }
 
@@ -268,9 +276,9 @@ func parseLedgerFilter(raw json.RawMessage) (ledgerFilter, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return result, nil
 	}
-	if err := json.Unmarshal(raw, &result); err != nil {
-		return ledgerFilter{}, fmt.Errorf("%w: decode MCP ledger filter: %v",
-			ErrIntentInvalid, err)
+	if !unambiguousFields(raw, false) || !decodeStrict(raw, &result) {
+		return ledgerFilter{}, fmt.Errorf("%w: ledger filter takes evidence_id, "+
+			"feature, decision, database_id and limit", ErrIntentInvalid)
 	}
 	if result.Limit <= 0 || result.Limit > 1000 {
 		return ledgerFilter{}, fmt.Errorf("%w: MCP ledger limit must be within 1-1000",

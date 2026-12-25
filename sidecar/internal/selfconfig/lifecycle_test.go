@@ -7,9 +7,8 @@ import (
 	"github.com/pg-sage/sidecar/internal/config"
 )
 
-// config-07: the intervals whose "owners" production never registered are
-// restart-bound for derivation too; only a key whose reader re-reads the
-// runtime config each cycle is live.
+// Operator metadata and promotion are distinct. A promoted value only
+// applies live when its key has a derivation rule and a cycle reader.
 func TestFormerOrphanIntervalsAreRestartForDerivation(t *testing.T) {
 	for _, key := range []string{
 		"analyzer.interval_seconds", "auto_explain.collect_interval_seconds",
@@ -22,13 +21,12 @@ func TestFormerOrphanIntervalsAreRestartForDerivation(t *testing.T) {
 	}
 }
 
-// The collector re-reads its interval every cycle (footprint-01), so a
-// promoted value is live although an operator edit waits for a restart.
+// Both promoted values and operator edits reach the next collector cycle.
 func TestCollectorIntervalStaysLiveForDerivation(t *testing.T) {
 	const key = "collector.interval_seconds"
 	meta, ok := config.LookupFieldLifecycle(key)
-	if !ok || meta.Lifecycle != config.LifecycleRestart {
-		t.Fatalf("operator lifecycle of %s = %+v, want restart", key, meta)
+	if !ok || meta.Lifecycle != config.LifecycleReconfigure || meta.Owner != config.MonitoringOwner {
+		t.Fatalf("operator lifecycle of %s = %+v, want monitoring reconfiguration", key, meta)
 	}
 	if isRestart(key) || DerivedLifecycle(key) != "live" {
 		t.Fatalf("%s derivation: isRestart=%v lifecycle=%q, want live", key,

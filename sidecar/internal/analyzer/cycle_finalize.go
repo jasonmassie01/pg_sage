@@ -92,6 +92,7 @@ func (a *Analyzer) finalizeCycle(
 // may be published, recorded or resolved.
 func (a *Analyzer) persistFindings(ctx context.Context, findings []Finding) (
 	published []Finding, upsertErr, filterErr error) {
+	findings = bindOrdinarySignals(a.databaseName, findings)
 	res, upsertErr := UpsertFindingsObserved(ctx, a.pool, findings, a.cycleEvidence())
 	if upsertErr != nil {
 		a.logFn("ERROR", "analyzer: %d of %d findings not persisted: %v",
@@ -101,7 +102,9 @@ func (a *Analyzer) persistFindings(ctx context.Context, findings []Finding) (
 	// Notify only on new information: newly opened, reopened after an
 	// action or severity-escalated findings, subject to a per-identity
 	// cooldown (G2-B06/G7-B07). The upsert already skipped suppressed ones.
-	a.dispatchCriticalFindings(ctx, a.notifiableCritical(res, time.Now()))
+	if !a.alertsFindings() {
+		a.dispatchCriticalFindings(ctx, a.notifiableCritical(res, time.Now()))
+	}
 	a.dispatchFindingAlerts(ctx, res)
 	a.dispatchRewriteFindings(ctx, res.Opened)
 
@@ -115,7 +118,7 @@ func (a *Analyzer) persistFindings(ctx context.Context, findings []Finding) (
 // cycleEvidence is when this cycle's snapshot was collected and how long
 // after an action a persisting condition reopens the action's row.
 func (a *Analyzer) cycleEvidence() Evidence {
-	return Evidence{CollectedAt: a.eval.evidenceAt(), Window: reopenWindow(a.cfg)}
+	return Evidence{CollectedAt: a.eval.evidenceAt(), Window: reopenWindow(a.currentConfig())}
 }
 
 // suppressionReader is the source of the publish-time suppression filter.
@@ -151,7 +154,9 @@ func (a *Analyzer) resolveCleared(
 		}
 		cleared, err := ResolveClearedFindings(ctx, a.pool, idents, cat)
 		// Findings resolved before an error still get their resolve.
-		a.dispatchResolvedCritical(ctx, cleared)
+		if !a.alertsFindings() {
+			a.dispatchResolvedCritical(ctx, cleared)
+		}
 		a.dispatchFindingResolved(ctx, cleared)
 		if err != nil {
 			a.logFn("ERROR", "analyzer: resolve cleared %s: %v", cat, err)

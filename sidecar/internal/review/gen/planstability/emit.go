@@ -25,9 +25,23 @@ func (j *judge) candidates() []candidate.Candidate {
 	}
 	sort.Strings(keys)
 	var out []candidate.Candidate
+	// Refresh a table once, after every target change on that table. Keep
+	// the column-only spelling for steps run manually by an owner.
+	seen := map[string]bool{}
+	var refresh []candidate.Candidate
 	for _, k := range keys {
-		out = append(out, j.cliffSteps(j.cliffs[k])...)
+		for _, step := range j.cliffSteps(j.cliffs[k]) {
+			if step.Kind != KindAnalyze {
+				out = append(out, step)
+				continue
+			}
+			if !seen[step.Target] {
+				refresh = append(refresh, step)
+				seen[step.Target] = true
+			}
+		}
 	}
+	out = append(out, refresh...)
 	return append(out, j.stx...)
 }
 
@@ -72,7 +86,7 @@ func (j *judge) cliffSteps(c *cliff) []candidate.Candidate {
 		j.cov.Note("%s skipped: %v", c.table+"."+c.column, firstErr(err, rerr))
 		return nil
 	}
-	analyze := analyzeSQL(schema, name, c.column)
+	analyze := analyzeSQL(schema, name) + " (" + sqlident.Ident(c.column) + ")"
 	reason := fmt.Sprintf("%s. Raising its statistics target from %d to %d samples %d "+
 		"rows instead of %d; the ANALYZE after it builds the larger sample.", c.why, current,
 		next, 300*next, 300*current)
@@ -92,9 +106,9 @@ func (j *judge) cliffSteps(c *cliff) []candidate.Candidate {
 	step.Reversible, step.Reason, step.Approval = true, reason, candidate.ApprovalAutomatic
 	step.ID = candidate.NewID(Name, step.Kind, step.Target, step.IDBody())
 	an := base
-	an.Kind, an.ActionType, an.ForwardSQL = KindAnalyze, "analyze_table", analyze
-	an.Reason = "Builds the larger sample of " + step.Target + " after its statistics " +
-		"target step."
+	an.Kind, an.ActionType, an.Target = KindAnalyze, "analyze_table", c.table
+	an.ForwardSQL = analyzeSQL(schema, name)
+	an.Reason = "Refresh statistics for " + c.table + " after changing its sampling targets."
 	an.Approval, an.Prediction.Quantities = candidate.ApprovalAutomatic, nil
 	an.ID = candidate.NewID(Name, an.Kind, an.Target, an.IDBody())
 	return []candidate.Candidate{step, an}
@@ -137,9 +151,9 @@ func operatorStep(c candidate.Candidate, forward, rollback, analyze string, next
 	return c
 }
 
-// analyzeSQL is the ANALYZE of the one column whose target changed.
-func analyzeSQL(schema, table, column string) string {
-	return "ANALYZE " + sqlident.Qualified(schema, table) + " (" + sqlident.Ident(column) + ")"
+// Admission and verification cover exactly one whole relation.
+func analyzeSQL(schema, table string) string {
+	return "ANALYZE " + sqlident.Qualified(schema, table)
 }
 
 func firstErr(errs ...error) error {

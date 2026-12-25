@@ -112,6 +112,27 @@ function LinkRow({ link, first }) {
   )
 }
 
+function Decision({ data }) {
+  const answer = data.answer
+  if (!answer?.sentence) return <Chain data={data} />
+  const queue = Number.isSafeInteger(answer.queue_id) && answer.queue_id > 0
+  const params = new URLSearchParams({ database: data.database, tab: 'pending',
+    queue: String(answer.queue_id) })
+  return <>
+    <p data-testid="why-not-summary" className="text-sm font-medium">{answer.sentence}</p>
+    {answer.wait_until && <p className="text-sm" style={muted}>
+      Recheck after {formatTime(answer.wait_until)}
+    </p>}
+    {queue && data.database && <a className="text-sm underline" style={accent}
+      href={'#/actions?' + params}>Review request {answer.queue_id}</a>}
+    <FixAction fix={answer.fix} />
+    {answer.reason !== 'information_only' && <details>
+      <summary className="cursor-pointer text-xs">Details and current checks</summary>
+      <Chain data={data} />
+    </details>}
+  </>
+}
+
 function Chain({ data }) {
   const links = Array.isArray(data?.links) ? data.links : []
   const first = firstFailing(data)
@@ -136,7 +157,7 @@ export function WhyNotPanel({ database, findingId, object, category }) {
       Pick one database to see why nothing has run there.</p>
   } else if (error) body = <ErrorBanner message={`Why not could not be read: ${error}`} />
   else if (!data) body = <p className="text-sm" style={muted}>Reading the checks…</p>
-  else body = <Chain data={data} />
+  else body = <Decision data={data} />
   return <section data-testid="why-not-panel" aria-label="Why not"
     className="mt-2 space-y-2 rounded p-3"
     style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}>

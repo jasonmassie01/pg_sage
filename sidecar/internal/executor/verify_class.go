@@ -14,6 +14,8 @@ func verificationClass(sql string) string {
 	upper := strings.ToUpper(normalizeSQLText(sql))
 	has := func(prefix string) bool { return strings.HasPrefix(upper, prefix) }
 	switch {
+	case roleBudgetActionType(sql) == ActionTypeRoleMemory:
+		return verify.ClassGUC
 	case isRoleStatementTimeout(sql):
 		return verify.ClassRoleTimeout
 	case IsIndexReplaceSQL(sql):

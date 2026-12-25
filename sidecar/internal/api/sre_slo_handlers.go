@@ -39,7 +39,12 @@ func sloListHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 				unavailable = append(unavailable, inst.Name)
 				continue
 			}
-			items = append(items, sts...)
+			for _, status := range sts {
+				if status.State == slo.StatePage {
+					status.StateText = "burning fast"
+				}
+				items = append(items, status)
+			}
 		}
 		jsonResponse(w, map[string]any{"slos": items, "unavailable": unavailable})
 	}
@@ -53,7 +58,7 @@ func signalInstances(w http.ResponseWriter, mgr *fleet.DatabaseManager,
 	}
 	inst := instanceNamed(mgr, database)
 	if inst == nil {
-		sreErrorCode(w, "database not found", "not_found", http.StatusNotFound)
+		denyCode(w, "database not found", "not_found", http.StatusNotFound)
 		return nil, false
 	}
 	return []*fleet.DatabaseInstance{inst}, true
@@ -80,12 +85,12 @@ func sloEngine(w http.ResponseWriter, mgr *fleet.DatabaseManager, database,
 	}
 	switch len(found) {
 	case 0:
-		sreErrorCode(w, "SLO not found", "not_found", http.StatusNotFound)
+		denyCode(w, "SLO not found", "not_found", http.StatusNotFound)
 		return nil, false
 	case 1:
 		return found[0], true
 	}
-	sreErrorCode(w, fmt.Sprintf("%d databases have this SLO: name the database",
+	denyCode(w, fmt.Sprintf("%d databases have this SLO: name the database",
 		len(found)), "invalid_request", http.StatusBadRequest)
 	return nil, false
 }
@@ -97,7 +102,7 @@ func sloDetailHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 		if raw := q.Get("since"); raw != "" {
 			t, err := time.Parse(time.RFC3339, raw)
 			if err != nil {
-				sreErrorCode(w, "since must be an RFC 3339 time", "invalid_request",
+				denyCode(w, "since must be an RFC 3339 time", "invalid_request",
 					http.StatusBadRequest)
 				return
 			}
@@ -117,6 +122,9 @@ func sloDetailHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 		if err != nil {
 			signalError(w, r, err)
 			return
+		}
+		if st.State == slo.StatePage {
+			st.StateText = "burning fast"
 		}
 		out := map[string]any{"database": e.Database(), "status": st, "transitions": trs}
 		if !since.IsZero() {
@@ -138,7 +146,7 @@ func changeListHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 		if raw := q.Get("window_minutes"); raw != "" {
 			n, err := strconv.Atoi(raw)
 			if err != nil || n < 1 || n > maxChangeWindowMinutes {
-				sreErrorCode(w, fmt.Sprintf("window_minutes must be 1-%d",
+				denyCode(w, fmt.Sprintf("window_minutes must be 1-%d",
 					maxChangeWindowMinutes), "invalid_request", http.StatusBadRequest)
 				return
 			}
@@ -146,12 +154,12 @@ func changeListHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 		}
 		inst := instanceNamed(mgr, q.Get("database"))
 		if inst == nil {
-			sreErrorCode(w, "database not found (name it with ?database=)", "not_found",
+			denyCode(w, "database not found (name it with ?database=)", "not_found",
 				http.StatusNotFound)
 			return
 		}
 		if inst.Changes == nil {
-			sreErrorCode(w, "change feed unavailable for this database",
+			denyCode(w, "change feed unavailable for this database",
 				"metadata_unavailable", http.StatusServiceUnavailable)
 			return
 		}

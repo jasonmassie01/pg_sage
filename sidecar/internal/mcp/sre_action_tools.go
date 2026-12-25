@@ -63,6 +63,7 @@ func (s *Server) callSREActionTool(ctx context.Context, name string,
 		result, err = backend.ProposeAction(ctx, req)
 	case name == "sre_request_execution" && req.ProposalID != "" &&
 		req.InvestigationID == "":
+		ctx = sreaction.WithRequester(ctx, ActorFromContext(ctx), "mcp")
 		result, err = backend.RequestExecution(ctx, req)
 	default:
 		return nil, failure(-32602, "invalid arguments")

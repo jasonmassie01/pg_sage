@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { TrustPage } from '../TrustPage'
 import { AutonomyPage } from '../AutonomyPage'
 import { ShadowModePage } from '../ShadowModePage'
@@ -14,7 +14,6 @@ import { routeParam } from '../../routes'
 // latter redirects to #/autonomy?section=history, which opens the history
 // section (ux-11).
 
-const muted = { color: 'var(--text-secondary)' }
 const strong = { color: 'var(--text-primary)' }
 const card = { background: 'var(--bg-card)', borderColor: 'var(--border)' }
 
@@ -31,18 +30,18 @@ function opensHistory(route) {
 }
 
 export function AutonomyHub({ database, user, route, onSelectDatabase }) {
+  const history = useRef(null)
+  function openHistory() {
+    history.current.open = true
+    history.current.querySelector('summary').focus()
+    history.current.scrollIntoView?.({ block: 'start' })
+  }
   return (
-    <section className="space-y-4" data-testid="autonomy-hub">
-      <div>
-        <p className="text-sm" style={muted} data-testid="autonomy-scale">
-          One scale per class. pg_sage watches only, asks first, acts then tells you, or
-          acts in the window, and each class says why and what raises it. The standing
-          policy can still hold a change back; an issue&apos;s Explain shows that
-          decision.
-        </p>
-      </div>
-      <TrustPage database={database} user={user} onSelectDatabase={onSelectDatabase} />
-      <Section testId="autonomy-history" title="History, downgrades, bench and game days"
+    <section className="autonomy-hub space-y-4" data-testid="autonomy-hub">
+      <TrustPage database={database} user={user} onSelectDatabase={onSelectDatabase}
+        onHistory={openHistory} />
+      <Section sectionRef={history} testId="autonomy-history"
+        title="History, downgrades, bench and game days"
         initiallyOpen={opensHistory(route)}>
         <AutonomyPage database={database} user={user} embedded />
       </Section>
@@ -55,10 +54,11 @@ export function AutonomyHub({ database, user, route, onSelectDatabase }) {
 
 // Section is a collapsed section that mounts its content (and its reads)
 // only once opened.
-function Section({ testId, title, initiallyOpen, children }) {
+function Section({ testId, title, initiallyOpen, sectionRef, children }) {
   const [open, setOpen] = useState(initiallyOpen)
   return (
-    <details className="rounded border p-3" style={card} data-testid={testId} open={open}
+    <details ref={sectionRef}
+      className="rounded border p-3" style={card} data-testid={testId} open={open}
       onToggle={e => setOpen(e.currentTarget.open)}>
       <summary className="cursor-pointer text-sm font-semibold" style={strong}>
         {title}

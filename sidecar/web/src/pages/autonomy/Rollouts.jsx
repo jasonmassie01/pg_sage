@@ -1,3 +1,4 @@
+import { formatTime } from '../../lib/time'
 import { useAPI } from '../../hooks/useAPI'
 
 // Fleet canaries on the Earned autonomy page (executor-04, dashboard-14):
@@ -50,7 +51,7 @@ export function Rollouts({ data }) {
       <ul style={muted}>
         {items.map(r => (
           <li key={r.id} data-testid="rollout-run">
-            {r.created_at} {r.source_database}: {r.state || 'unknown'}
+            {formatTime(r.created_at)} {r.source_database}: {r.state || 'unknown'}
             {r.halt_reason ? ` (${r.halt_reason})` : ''}, {r.applied_instances} applied
             {ACTIVE_STATES.has(r.state) && <RolloutInstances id={r.id} />}
           </li>

@@ -26,7 +26,7 @@ func answerOutdated(w http.ResponseWriter, ch notify.Channel, a chatops.Action) 
 	slog.Info("chatops: outdated proposal button pressed", "channel", ch.ID,
 		"provider", a.Provider)
 	reply(ch, a, outdatedButtonReply)
-	sreErrorCode(w, outdatedButtonReply, "outdated_button", http.StatusGone)
+	denyCode(w, outdatedButtonReply, "outdated_button", http.StatusGone)
 }
 
 // syncSREProposal records a chat decision on the Sage SRE proposal an

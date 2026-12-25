@@ -211,7 +211,7 @@ func assertOwnQueries(t *testing.T, tc TableContext, table string, n int, lo, hi
 // database's or role's setting) connects. Schema app is created empty.
 func spPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	cfg, err := pgxpool.ParseConfig(testdb.SkipUnlessLive(t))
+	cfg, err := pgxpool.ParseConfig(testdb.CreateDatabase(t, "verify_app"))
 	if err != nil {
 		t.Fatalf("parse test DSN: %v", err)
 	}
@@ -282,6 +282,7 @@ func TestAdmit_SearchPathStatementsVerifyAppIndex(t *testing.T) {
 	snap := &collector.Snapshot{Queries: []collector.QueryStats{q},
 		Tables: []collector.TableStats{{SchemaName: "app", RelName: "orders",
 			NLiveTup: 200000, SeqScan: 20, SeqTupRead: 4000000}}}
+	dayOfQueries(t, pool, snap, q.QueryID)
 	o := New(pool, admissionConfig(), admitNoLog)
 	tc, ok, err := o.TableContext(ctx, snap, "app.orders")
 	if err != nil || !ok || len(tc.Queries) != 1 || tc.Queries[0].QueryID != q.QueryID {

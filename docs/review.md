@@ -2,8 +2,9 @@
 
 Sage Review grades each monitored database against a named, versioned "well-run Postgres"
 rubric. The grade is deterministic: code adds up checks pg_sage already runs, with no model.
-It is read-only on the monitored database and writes only `sage.review_run` and
-`sage.review_grade` in the database's own sage schema.
+Grading reads the monitored system and stores the result in `sage.review_run` and
+`sage.review_grade`. A scheduled review can also create an investigation if you
+enable the [Deep Review preview](deep-review.md).
 
 - **When.** Once right after the database's first look (within minutes of registration),
   then every `review.grade_interval_hours` (default 24). Metric:
@@ -12,6 +13,10 @@ It is read-only on the monitored database and writes only `sage.review_run` and
 - **Where.** `GET /api/v1/databases/{db}/review/grade` (viewer) and the MCP tool
   `review_grade` return the latest grade, the previous one and the delta between them.
 - **Switch.** `review.enabled` (default `true`).
+
+The preview defaults off. Use a disposable environment. The compiler stores its
+suggestions as advice. A separate opt-in pilot can submit one pending index plan for
+human approval. The grade, investigation, decision and measured outcome are distinct.
 
 ## The rule that matters
 
@@ -63,10 +68,10 @@ Weights are in parentheses; **critical** checks cap their dimension at D. "Self-
 | Dimension | Checks |
 |---|---|
 | Recoverability | WAL archive failing (3, critical, self-managed), WAL archive stale (2, self-managed), inactive replication slot (1), slow replication slot (1), backup stale (2, cloud), backup retention below policy (1, cloud), PITR window below policy (1, cloud), last passed restore drill (5) |
-| Change safety | migration safety findings (2), login roles without session timeouts AP-08 (3), serial columns (1, lint) |
+| Change safety | migration safety findings (2, needs `migration.activity_polling`), login roles without session timeouts AP-08 (3), serial columns (1, lint) |
 | Workload and plan stability | query regression (3), plan regression (3), stale statistics (2), temp spill (1) |
 | Schema | integer primary key (2), FK type mismatch (2), no primary key (2), timestamp without time zone (1), all from schema lint; duplicate index (2), redundant index (1), unindexed foreign key (2), from the first look |
-| Capacity and cost | disk growth forecast (2), XID runway (3, critical), multixact runway (2), sequence runway (2), right-sizing (1, cloud, needs `cost.rates`) |
+| Capacity and cost | disk growth forecast (2), XID runway (3, critical), multixact runway (2), sequence runway (2), right-sizing (1, cloud, needs `cost.rates`; unknown without an open finding) |
 | Security and access | agent posture AP-01 role attributes (2), AP-03 tables without RLS reachable by exposed roles (3, critical), AP-05 definer functions (1), AP-07 PUBLIC CREATE (2), AP-13 shared logins (1), AP-15 PUBLIC grants (2), AP-16 unmanaged logins (1) |
 | Configuration | memory, WAL and connection advisor findings (1 each), checkpoint pressure (1), settings waiting for a restart (1) |
 | Lifecycle | server major end of life (3, critical), extension drift (2), upgrade readiness (1, only for a major at or near end of life) |
@@ -77,11 +82,16 @@ Where each result comes from:
   fails (warns when every item is info), `degraded` or a check that did not run is unknown.
   The first look runs at startup and on a re-check only, so a report that finished more
   than 7 days ago grades unknown: re-check it (`POST /api/v1/first-look/recheck`).
-- **Findings**: open rows of `sage.findings`. With none open, a check passes only when its
-  producer has run for the database: the analyzer and the migration safety detector (a
-  collected snapshot), the forecaster (a snapshot over a day old), the advisor (a
-  successful run). Cloud backup checks have no run
-  record, so they are unknown unless a finding is open.
+- **Findings** use every open row in a category to count issues and identify the
+  highest severity before limiting citations. With no open rows, a pass requires a
+  current, successful producer receipt for that database and category. A snapshot,
+  a configured price or a different successful check cannot establish coverage.
+  Missing, disabled, stale, partial and failed checks remain unknown. The analyzer cycle
+  writes receipts for its rules, the advisor and the forecaster. The migration DDL poll
+  (`migration.enabled` and `migration.activity_polling`) attests `migration_safety` while
+  its polls succeed; with either off the check is unknown as disabled. The daily upgrade
+  readiness run attests `upgrade_readiness` until its next run is due. A producer that
+  reports no coverage (cloud telemetry, cost) reads "has not reported coverage".
 - **Schema lint**: a live, read-only scan of the lint rules (when `schema_lint.enabled`); a
   rule in `schema_lint.disabled_rules` or whose catalog read failed is unknown.
 - **Restore drill**: a pass in the last 35 days passes; an older pass warns, or fails when
@@ -90,8 +100,9 @@ Where each result comes from:
 
 What a SQL-only connection can grade: Schema, Workload, Configuration, Security and Lifecycle
 in full. Recoverability is `unknown` until a restore drill has run, and on a managed platform
-without cloud telemetry. Capacity and cost needs the forecaster's history, and right-sizing
-needs `cost.rates`.
+without cloud telemetry. Capacity and cost needs the forecaster's history. Right-sizing
+needs `cost.rates`, and even then it warns on an open right-sizing finding and is otherwise
+unknown: no producer attests right-sizing coverage, so it cannot pass.
 
 ## The delta
 
@@ -134,12 +145,11 @@ What the page shows, top to bottom:
 - **What changed since <date>**: the checks that moved since the previous grade, as
   `check: Fail → Pass`, or "No change since <date>". A first grade says there is nothing to
   compare with, and a rubric change is named.
-- **The report**: the model pass status line, then the ranked findings. Until a model pass
-  is recorded (review-03a), the report is templated: the failed checks, then the warned
-  ones, critical first, then by weight, then in rubric order. A grade-only run reads
-  "Model pass: skipped: grade-only run". When a model pass is done, the page adds its
-  cross-dimension links, its hypotheses labelled as advice (pg_sage does not act on them),
-  its text per dimension, and a "Review the plan" link to the plan in Actions.
+- **The report** shows the model pass status and ranked findings. For a grade alone
+  it lists failed checks followed by warnings, with critical checks first. A Deep Review
+  shows the investigation's own run ID, evidence and recommendations. Its grade can
+  precede the latest grade. Use **Investigation link** to return to that run. If the
+  pilot created a pending change, **View plan** opens the existing plan controls.
 - **The review scorecard** (review-05b): the model gate card and the scorecard by origin. It
   is read on its own, so a scorecard that cannot be read is named in its section with Retry
   and the rest of the page stays; see
@@ -188,7 +198,7 @@ calendar is the fallback (`internal/review/trigger`). Each trigger is a row of
 | `cost_growth_anomaly` | The newest whole day's database size growth (system snapshots, one value a day, 29 days) is a robust z of 4 or more over the earlier days (`baseline.Judge`, at least 7 days of history) and at least 256 MiB over their median. A missing day breaks the series. Attributed cost is not judged yet. | polled hourly |
 | `large_migration` | A live migration lint (`POST /api/v1/migrations/lint`, not `static`) measured a table larger than `review.large_table_bytes`; once per table set and UTC day. | the route |
 | `instance_change` | The instance class, vCPU count or memory that cloud telemetry reports differs from the last value seen (`sage.review_trigger_state`). A fact unknown on either side is not a change; the first observation is recorded, not fired. Without a cloud adapter (self-managed, Neon, Supabase, serverless) this kind is unavailable: pg_sage does not guess. | polled hourly |
-| `calendar` | `review.calendar_days` (default 30) after the last full review finished. | polled hourly |
+| `calendar` | Calendar interval for the active mode, measured from the last review. | hourly |
 | `fleet_outlier` | The fleet triage picked the database for a deep review ([fleet tiering](#fleet-tiering)); once per calendar month (key `fleet:YYYY-MM`). | the fleet pass |
 
 **Coalescing.** The oldest waiting trigger opens a window of `review.min_interval_hours`
@@ -208,10 +218,12 @@ longer than the lease (its sidecar died mid-run; the new run's reaper fails it).
 gets one finished run. A grade that is already running makes the loop release the claim and
 retry at the next tick.
 
-**What a run does.** Today a trigger-started run is a `review` run graded against the rubric,
-read-only, carrying its triggers. Nothing runs on the monitored database: a review reads and
-proposes. The grade route's `why_now` lists the triggers the latest run consumed or coalesced,
-with their details.
+**What a run does.** A trigger starts a graded `review` run. With Deep Review enabled,
+the scheduler also records an investigation or an explicit reason it cannot start one.
+A grade may finish while its investigation is still waiting for evidence. Inspect the
+`why_now` list on the relevant record. The calendar uses `review.calendar_days` (30 days)
+for ordinary reviews and `review.deep_review.schedule_days` (7 days) for the preview.
+Eligible events may trigger an earlier review.
 
 **Errors.** A failed trigger insert names the kind and the database and is returned to the
 source. The routes log it and answer as before; it is counted in
@@ -266,10 +278,11 @@ priced from `llm.pricing`); `sage.llm_usage` attributes the tiers' spend by purp
 
 ## Candidates
 
-A review's generators turn the workload pack into **candidates**: proposals only. A candidate
-becomes a change when a plan (review-03b) includes it, and then it runs through the executor's
-contract for its action type like every other change (policy gate, trust, approval,
-verification, rollback, audit). The generators add no action type and no write path.
+Generators turn workload evidence into suggestions. The action types, approval
+requirements and recovery procedures below describe the candidate contracts.
+Deep Review records all generator and model suggestions as advice. Only the
+[separate query regression pilot](deep-review.md#operator-decision) can submit
+a pending plan. It cannot approve that plan.
 
 Each candidate (`internal/review/candidate`) has:
 
@@ -297,27 +310,25 @@ the pack is shorter and the generator reports its coverage as `partial`.
 
 ## Index portfolio generator
 
-The `indexes` generator judges a database's indexes as a set, over the whole pack window:
+The `indexes` generator screens for duplicate, overlapping and locally unused indexes.
+Treat each suggestion as advisory. Deep Review cannot retire an existing index.
 
-| Kind | Proposal | Validation |
-|---|---|---|
-| `duplicate` | Drop every exact copy but one (constraint-backing, then unique, then the most scanned, then by name is kept). | None needed: a drop is reversible by rebuild. |
-| `consolidation` | Drop the indexes whose keys lead a wider btree index of the same table, which serves the same lookups. At most one set per table per review. | HypoPG hides the whole set and plans the table's top statements. The set is kept only when no statement that used it rises more than `optimizer.hypopg_min_improvement_pct`. |
-| `unused` | Drop an index with no scan over the whole window. | The statistics must be unbroken across the window: a reset makes every index `unknown`, never unused. A window under 14 days calls no index unused. |
+- For exact duplicates, the generator prefers a constraint backing index, a unique
+  index, then the most scanned index, with ties broken by name.
+- For consolidation it considers leading keys of a wider B-tree index on the same
+  table. The scheduled preview does not invoke HypoPG to measure a consolidation.
+  Check the effect on query plans and workloads separately.
+- For nonuse, check the observed interval and continuity of the object's identity,
+  scan counters and reset epoch. Missing samples or a new incarnation can make
+  eligibility unknown. Check replica use and rare workload cycles independently.
 
-Constraint-backing, primary, unique, invalid and partition indexes are never proposed, nor is
-an index another drop of the same review relies on: a set's covering index or a duplicate's
-kept copy is never dropped as unused too. At most
-`optimizer.max_indexes_per_table` candidates are proposed per table per review.
+The generator protects primary, unique, invalid, constraint backing and partition
+indexes. It also protects indexes that another suggestion relies on. A positive
+`optimizer.max_indexes_per_table` caps candidates per table. The unused-index
+generator requires a window of at least 14 days.
 
-Without HypoPG (not installed, too old to hide an index, or refused), a consolidation set is
-**advice** with tier `none`, and the reason says what HypoPG could not do. Plain duplicates and
-unused indexes stay steps.
-
-Each drop states the index bytes it reclaims and, when the table's writes are known, the
-write blocks it saves a day: the table's inserted and updated rows a day, one leaf block per
-row per index. That is an upper bound, since a HOT update writes no index. The review's numbers
-are the sum over its steps.
+Reported index bytes describe the object size. Estimated write savings use inserts
+and updates as an upper bound. A HOT update writes no new index entry.
 
 ## Schema debt generator
 
@@ -397,21 +408,24 @@ settings (PostgreSQL's defaults when the pack has none).
 
 1. The target is a dead-tuple peak of at most 5% of the live rows. A table whose peak is at or
    under the target gets nothing.
-2. Growth is the median day-over-day rise of the dead tuples, per hour. A drop is a vacuum and is
-   left out.
-3. The trigger budget is the target less the growth over `autovacuum_naptime` plus one hour.
+2. After the last missing day, take the median positive daily rise in estimated dead
+   tuples and divide by 24. A decline cannot identify its cause. No positive rise
+   means there is no growth forecast.
+3. Subtract estimated growth during `autovacuum_naptime` plus one hour from the target.
 4. The threshold keeps its value unless it is over a tenth of the budget. The scale factor takes
    the rest of the budget (at least 0.001), and the analyze scale factor half of it.
 5. The step is `ALTER TABLE ... SET (...)` (`set_table_autovacuum`). Its rollback is `RESET` of
    the keys the table had no value for, or `SET` of their prior values. One statement must roll
    back exactly, so a key whose prior state differs from the scale factor's is left out.
 
-A table with fewer than two days of dead tuples, unknown live rows, autovacuum switched off by
-its owner, or storage parameters that do not parse is left alone, with the reason in the
-coverage. A table under 100,000 rows is left alone without a note. When no trigger can hold the
-target, because the growth outruns it, the table's own threshold (left alone, see step 5) or the
-0.001 floor keeps the predicted peak over it, or the table is already tuned tighter, the candidate
-is advice that autovacuum is falling behind.
+The separate vacuum debt signal requires three consecutive days for the same table.
+Two successive rises warrant investigation. Check for batch writes, worker capacity
+and long transactions before changing settings. All preview tuning remains advisory.
+
+The generator skips a table with fewer than two consecutive recent measurements,
+unknown live rows, disabled autovacuum or unreadable storage settings. It also skips
+tables below 100,000 rows. When the available settings cannot meet the target,
+the generator can flag a risk that autovacuum is falling behind.
 
 ## Connection generator
 
@@ -434,15 +448,10 @@ negative age (clock skew, or a session that connected during the read) is skippe
 coverage counts both. A truncated age read is judged against the application's session
 total, so a cut list never inflates a share.
 
-**Always approved.** Both steps need a person's approval at every trust level, because a
-review has none of a workload budget's warn-mode shadow data. A role the role-budget contract
-refuses (a superuser, pg_sage's own role, a `pg_` role or a provider administration role) gets
-no step, and the coverage names it. When the roles cannot be read, each step becomes advice.
-Pooler mode, pool size and lifetimes are advice only: pg_sage never changes a pooler.
-
-Application names never enter a model tier: the pack's connections section holds none, and
-candidates are not part of a pack. The review's numbers are the herds found and the headroom
-at peak. The headroom after accepted steps is the next review's headroom at peak.
+Role changes need human approval under their own contracts. The generator excludes
+protected roles and reports a reason. Its suggestions stay advisory. Pooler changes
+remain the operator's responsibility. Check the reported headroom against the peak,
+the application's workload cycle and the number of sessions PostgreSQL could observe.
 
 ## Plan-stability generator
 
@@ -468,14 +477,11 @@ query's filtered columns is the next step for it.
 | Time-ordered inserts past the histogram | `correlation` > 0.95, more than 10% of `reltuples` changed since the last ANALYZE, and more distinct values than the column's target (fewer means every value is in the most-common list and there is no histogram) | `set_column_statistics`, then `analyze_table` |
 | Correlated predicates | two or more equality columns of one table whose stored plan's scan estimate is off from its actual rows by more than 10x | `create_statistics` (`dependencies`, `mcv`), pg_sage's form |
 
-The new target is 10 times the column's current one (the `default_statistics_target` when it has
-none), at most 10000; the rollback sets the prior target back (`-1` for the default, which reads
-`NULL` on PostgreSQL 17+). A column already at 10000, or with statistics switched off (target 0)
-by its owner, gets advice instead. `set_column_statistics` is a moderate, reversible action
-that follows the planner-statistics class's trust level, like `create_statistics`; it takes
-SHARE UPDATE EXCLUSIVE under `lock_timeout`, and its read-back is `pg_attribute.attstattarget`.
-Without table ownership (which `SET STATISTICS` needs), or for a name the executor's validator
-refuses (a `;` in an identifier), the step is an operator step with the exact SQL.
+The suggested target is ten times the effective current value, capped at 10000.
+An operator can compare estimates on a separately approved, isolated clone. The
+preview cannot submit these statistics changes or run production `ANALYZE`. Restoring
+a previous target, including the inherited default, cannot restore replaced planner
+samples or guarantee the old plan. See [clone comparisons](deep-review.md#clone-comparison).
 
 Without an executed plan (no `auto_explain`, as on Neon and Lakebase) the correlated-predicate
 rule compares the stored estimate with the rows each call returned (estimate drift only) and
@@ -490,71 +496,67 @@ ANALYZE) is noted as unknown the same way.
 
 ## Capacity generator
 
-The `capacity` generator (rubric dimension `capacity_cost`) gives a review one capacity
-section. It reads the pack's growth section (the daily database size and the largest tables'
-sizes), the window's query rollups by day, and, with a cloud provider resource, the hourly host
-usage `cost` right-sizes from. Every output is `advice` for a person.
+The scheduled `capacity` generator reads database and table sizes from the pack
+and call counts from daily rollups. It produces advice.
 
-| Kind | When | Output |
-|---|---|---|
-| `growth_plan`, `table_growth` | A size series with 7 or more daily points. | A least-squares line through the days (a missing day keeps its place), projected 30, 90 and 365 days past the last measured day, each with a band of twice a prediction's standard error, and the fit error (the residual standard error). A falling fit projects shrinkage and never a size below zero. |
-| `storage_headroom` | Cloud telemetry reports the allocated storage, and the database's 90-day projection plus its band reaches 85% of it. | Grow the instance's storage. The database is a lower bound: WAL and other databases come on top. |
-| `right_size` | `cost.EvaluateRightsize` says downsize or upsize. | The current and target class, the CPU projection, and the monthly compute change at the `cost.rates` entry's prices, with their source and date; without rates, "unknown: no operator rates". |
-| `idle_database` | 14 or more observed days in a row, ending at the window's end, without a workload call (pg_sage's own statements are not workload). | The database's size and, with a `storage_gb_month` rate, its monthly storage cost; archiving and dropping it is the operator's decision. |
+- Size series need at least seven daily points. A least-squares fit projects size
+  at 30, 90 and 365 days, with a band of twice the prediction's standard error.
+  Missing days retain their places in the series.
+- An idle database needs at least 14 consecutive observed days without workload calls.
+  A gap ends the quiet period. An uncaptured statement counts as workload.
 
-**Never automatic.** An instance class or storage change is an operator step at the provider,
-at every trust level; no candidate carries SQL. pg_sage ships no price tables: no dollar figure
-appears anywhere in the section without `cost.rates`.
-
-**Unknown, not silent.** Fewer than 7 daily points is a note, not a projection. A right-size
-verdict of unknown (no hourly usage, a size with no vCPU count, stale telemetry) and a
-right-size error are carried in the coverage as `unknown:` with their text, and the coverage is
-partial with `rightsize` missing. Without a cloud resource, the coverage says SQL alone gives
-growth and idle databases. A day the rollup did not observe (no rollup row, pg_sage's own
-included, and no coverage hour) ends the quiet run: no history is no proof of idleness. A
-statement whose text pg_sage never captured counts as workload.
-
-The review's number is the forecast error: each review records its 30-day database size
-projection in `sage.review_capacity_forecast`, and the first later review whose pack holds the
-target day's size measures it once, as (projected - measured) / measured. A second pass at the
-same mark changes nothing. `capacity.Idle` is the idle rule fleetpol-03 reuses.
+The scheduled preview does not attach a cloud sizing adapter, rate source or forecast
+log to this generator. Use the dedicated cloud telemetry and cost views to check
+storage headroom, instance sizing and pricing.
 
 ## Model pass
 
-After the generators, a model **ranks** the candidates, **attacks** each one (what could make
-it wrong), **links** related ones (`conflicts`, `depends_on`, `supersedes`, `related`),
-proposes **hypotheses** the generators missed, and writes one short **report** text per
-dimension (`internal/review/modelpass`). It is on by default whenever a model is usable
-(`review.model_pass: auto`). The model reviews and ranks. It never writes SQL that runs and
-never applies anything: its answer schema has no SQL field, any SQL-looking text it writes is
-shown to a person as prose, and a candidate's own SQL is never shown to it. Every step still
-comes from a generator template and runs through the executor's contract for its action type.
+In the Deep Review preview, `review.model_pass: auto` allows a usable model to rank
+candidates, challenge them, link related issues and suggest hypotheses. With discovery
+enabled, a model may also investigate an empty candidate list. The model cannot approve
+a step or submit SQL for execution. The optional index pilot makes its decision
+separately from the ranking.
 
-**What leaves the network.** Only the pack's model tier, each candidate's numbers and the
-grade. The model reads:
+**What a provider receives.** A request can include the database name, model-tier
+pack facts, candidate metadata, predictions, evidence references, grade scores and
+letters. The candidate's operation SQL and generator prose stay local.
+Discovery also allows bounded history and diagnostic results to enter the conversation.
+Turning off discovery still permits a ranking pass on available candidates. To disable
+this model pass, set
+`review.model_pass: "off"` and restart. Other provider clients, including fleet triage,
+have separate controls.
 
 | Evidence | Example of what the model sees |
 |---|---|
 | A pack fact, cited as `E5` | `index/idx/public.orders_created_at {"size_bytes":8192,"scans":0,...}` |
-| A candidate, cited as `E1` | `{"candidate_id":"3f9a...","kind":"unused","target":"public.orders_created_at","prediction":{"metric":"index_bytes","tier":"none"},...}` |
+| A candidate, cited as `E1` | `{"candidate_id":"E1","kind":"unused","target":"public.orders_created_at","prediction":{"metric":"index_bytes","tier":"none"},...}` |
 | The grade | `dimension indexes: grade C, score 60, coverage 100` |
-| A pack section, on request | the model tier's `workload.json` (normalized statement texts, literals redacted, wrapped as untrusted data) |
+| A pack section, on request | Normalized statements with literals redacted, as untrusted data |
+| History, on request | Aggregate counts and execution times over completed UTC hours |
+| Diagnostic, on request | Lock waits, vacuum activity, local scan totals or a query comparison |
 
-The model tier holds no most-common values, histogram bounds, plan filter values or literals
-([security.md](security.md#workload-evidence-pack-tiers)). With `review.hash_identifiers: true`
-every schema, table, index and column name is a keyed pseudonym (`t_<10 hex>`) in what the
-model reads, and the report maps them back to names. Which providers may receive the model
-tier is decision D3 (OWNER ACTION); see
-[security.md](security.md#sage-review-model-pass-and-provider-retention).
+The [model tier](security.md#workload-evidence-pack-tiers) excludes most-common
+values, histogram bounds, plan filter values and literals. With
+`review.hash_identifiers: true`, the model sees keyed pseudonyms for schema, table,
+index and column names, plan CTE and function names, and the family ids and plan
+fingerprints derived from names. User-defined column types show as pseudonyms or `?`.
+The operator report maps recognized pseudonyms back to names.
+The provider sees aliases for candidate targets naming applications, roles and
+cloud instances regardless of the catalog hashing setting. It names each candidate
+by its alias (`E1`), never by its internal ID, which is a hash of the target.
+When hashing is on, SQL names missing from the catalog can appear as `?`.
+A build without the PostgreSQL scanner omits the SQL and shows known aliases only.
+The configured database label is still visible to the provider. Check
+[provider routing and retention](security.md#sage-review-model-pass-and-provider-retention)
+before enabling the model pass.
 
-**Which model.** `llm.review_llm` when enabled, else the optimizer model
-(`llm.optimizer_llm`), else the general client: `ForPurpose("review")`. Usage and cost are
-labelled with the purpose `review`. Any OpenAI-compatible provider works, a local one too.
-When the review model is disabled, its daily budget is spent or its breaker is open, the pass
-runs on the general client if `llm.review_llm.fallback_to_general` is true (the default), and
-otherwise is skipped (a spent budget or an open breaker skips it even with `model_pass: on`).
-`llm.review_llm.max_output_tokens` caps each call's completion below the pass's own cap of
-6,000 tokens.
+**Which model.** The runtime selects the dedicated `llm.review_llm` client, otherwise
+the optimizer client, then the general client. A separate setting,
+`llm.review_llm.fallback_to_general` (default true), permits switching from an unavailable
+client to a usable general client before reserving the pass. Review every eligible
+endpoint before opting in. A spent budget or open breaker can skip the pass even with
+`review.model_pass: "on"`. Each call has an output cap of 6,000 tokens or a lower
+configured `llm.review_llm.max_output_tokens` or remaining sample allowance.
 
 **Variance control.** One shot is not a review: `review.model_runs` (default 3, odd, 1-5)
 independent runs are combined in code.
@@ -565,31 +567,58 @@ independent runs are combined in code.
   relation. Report text comes from the first run that wrote a cited one.
 - `refute`: run 1 ranks; run 2 sees run 1's kept items and must refute each with cited
   evidence. A refutation whose claims survive the filter drops the item. Only these two runs
-  are made.
+  are made, and run 2 is skipped when run 1 keeps nothing.
 - `model_runs: 1` applies no consensus; the report says `single run`.
 
 When fewer than a majority of the runs finish, the model's output is not used.
 
-**Claims.** Every ranking, link, hypothesis and report text carries claims that cite the
-aliases of the run's evidence. A claim citing an alias the run does not hold (`E999`) is
-dropped, and so is a claim with a number its cited evidence does not hold; an attack,
-rationale or text with an ungrounded number is dropped too. A ranking of an unknown candidate,
-a duplicate, an invalid decision or rank, a link or hypothesis without a surviving claim, and
-an uncited report text are rejected and listed in the report with the reason. The tool-calling
-transport does not retry a 429: a rate-limited run stops with error class `rate`.
+**Claims and citations.** A run assigns short aliases such as `E5` to candidates,
+individual model-tier facts and tool results. If the initial evidence would exceed the
+run budget, Review prioritizes candidate facts and identifies the subset. The model
+can request more evidence within its limits. Unknown aliases are rejected. For
+operators, resolved evidence paths and object names map back to the local catalog.
 
-**Without a model** (no model configured, `llm.enabled: false`, `review.model_pass: off`, the
-token budget exhausted, the breaker open, every run failed, or a run that could not be
-recorded) the review is still graded and still has candidates. They are ranked by a
-deterministic score, the predicted effect (the size in percent, 1 when unknown) times the
-ladder tier's confidence (fleet 1, canary 0.9, clone 0.75, plan_only 0.5, none 0.25) divided
-by the risk weight (1, plus 1 when the step needs approval, plus 1 when an executed step
-cannot be rolled back), and each dimension's text comes from a template
-(`internal/review/report/templates`). The report's `model_pass` is `skipped` or `failed` with
-the reason (`no model is configured`, `review.model_pass is off`, `token budget`, `only 0 of 3
-model runs finished: ...`). `model_pass` moves from `pending` to `running` to `done`, `failed`
-or `skipped`. Turning `review.model_pass` off mid-review lets the run in flight finish and
-skips the rest. A review without candidates is not sent to a model.
+The model should keep prose qualitative. A measurement needs a supported form,
+such as `public.orders_idx had 0 scans`, with the exact index, value and unit from
+the cited observation. Predicting a saving or citing another index cannot establish
+that measurement. A matching qualified object name may contain digits. A claim that
+a counter rose from zero requires matching adjacent hourly observations without a
+reset. A citation alone cannot prove a cause or exclude every competing explanation.
+
+Read the three counts separately.
+
+- `dropped_claims` includes filtered supporting claims and prose such as a title,
+  criticism or report text. It can include accurate observations in unsupported forms.
+- A link, hypothesis or report can be rejected after losing its support. Some rejected
+  entries therefore overlap with filtered fragments. A ranking may survive without
+  supporting prose. Invalid candidates, duplicate entries, unknown decisions and invalid ranks
+  are rejected. The model may copy a candidate's issued alias in a ranking or
+  link. A shortened candidate hash is never completed by guessing.
+- A dropped candidate is a separate decision. For example, requesting more evidence
+  can withhold an index change even when every supporting claim passes. The
+  model is asked for a positive rank on every decision. If it sends zero or omits
+  the rank with `needs_evidence`, Review treats that as an unranked abstention.
+  This cannot contribute a keep vote. For a withheld candidate the report includes
+  the first cited request's supporting claims unless a refutation takes precedence.
+  In Deep Review, find **Issues outside the model ranking**. Expand **Advisory
+  model observations** under an issue to see those claims and their individual
+  evidence IDs. The reason stays visible when collapsed. Older reports without
+  saved claims have no disclosure.
+
+A rate-limited run stops with error class `rate`. With automatic effort on
+`gemini-4-carbon` at Google's direct OpenAI-compatible endpoint, capped Review tool
+calls use low reasoning effort from the first turn. Explicit choices take precedence.
+If the provider reports `finish_reason=length` without a final submission, inspect
+output and reasoning budgets. Compare completed submissions, withheld candidates
+and citations on the same synthetic observations. The deadline and cumulative token
+limit still apply.
+
+**Without a usable model**, a skipped or failed pass can leave a deterministic
+ranking and templated report. The score uses predicted effect, confidence and risk.
+Read the reason alongside the status. A failed key lookup, exhausted investigation
+budget or failed receipt write can stop the episode before the report is saved.
+A completed grade can still be available. Configuration changes require a restart.
+A changed model or policy can make pending work inconclusive.
 
 **Stored runs.** Every model run is one row of `sage.review_model_run`, written once with its
 final status (`done`, `failed`, `skipped`): `attempt`, `role` (`rank` or `refute`), `model`,
@@ -602,66 +631,33 @@ model. Rows go with their review run.
 
 ## From review to plan
 
-A review ends as **one plan** (`internal/review/plan`), stored through the ordinary plan store
-([policy-gate.md](policy-gate.md#plan-approval-coverage)): validation, caps, plan hash and the
-created event. Nothing runs until a person approves it, and every step runs, if ever, through
-the executor's contract for its action type. An agent over MCP can read a review plan
-(`list_plans`, `get_plan`) and never approve one.
+The [Deep Review preview](deep-review.md#operator-decision) has two distinct outputs.
 
-**Generator steps** are the candidates the review kept: by the model pass's consensus, or by
-the deterministic ranking when no model ran. A candidate the model dropped is not planned. An
-`advice` or `operator` candidate stays advice for a person.
+1. **Advisory report.** The plan compiler considers ranked candidates and hypotheses.
+   It validates typed templates against the local evidence pack and checks conflicts,
+   ordering and measurement requirements. A missing prerequisite can defer a dependent.
+   The coordinator converts every remaining step to advice and stores the report with
+   `sage.review_plan` and `sage.review_advice`. A high ranking, a model vote or a
+   prediction cannot submit a change.
+2. **Optional pilot.** With discovery and `proposals_enabled` both on, a concluded
+   investigation with a complete grade can prepare one pending index plan. It requires
+   a measured query regression and a matching validated recommendation. Inspect the
+   exact target, preconditions, measurement plan and recovery limits. Approve or reject
+   the plan through the [ordinary plan controls](policy-gate.md#plan-approval-coverage).
+   The executor must recheck authority and evidence before acting. The measured verdict
+   is separate from approval. The pilot never authorizes an index retirement or
+   production statistics refresh.
 
-**Model steps.** A model hypothesis becomes a step only through a typed template. The template
-resolves the hypothesis target against the pack's **local tier** (hashed identifiers are mapped
-back locally; a table, column or setting the pack does not hold is refused), renders the SQL
-in deterministic code, and asks the lab-03 ladder's lowest available tier for a prediction.
-Only a prediction of at least `optimizer.hypopg_min_improvement_pct` becomes a step; the
-hypothesis must also cite evidence ids that resolve in the pack.
-
-| Kind | Target | Rendered step |
-|---|---|---|
-| `create_index_concurrently` | `public.orders(region)` | `CREATE INDEX CONCURRENTLY sage_orders_region_idx ON public.orders (region)`; HypoPG what-if |
-| `create_statistics` | `public.orders(region, country)` | `CREATE STATISTICS public.sage_stx_orders_region_country (ndistinct, dependencies, mcv) ON region, country FROM public.orders` |
-| `alter_database_guc` | `work_mem=64MB` | `ALTER DATABASE "shop" SET work_mem = '64MB'`, rollback to the database's value or `RESET`; inside the executor allowlist and `pgconf` bounds, never a restart-bound setting |
-| `set_column_statistics`, `set_table_autovacuum`, `set_role_timeout`, `set_role_connection_limit` | `public.orders(region) statistics=1000`, `public.orders autovacuum_vacuum_scale_factor=0.05`, `app statement_timeout=30s`, `app connection_limit=20` | advice: the pack does not hold the value they would replace, so no exact rollback can be written (`set_column_statistics` also has no executor contract yet) |
-| `set_column_statistics`, `set_table_autovacuum`, `set_role_timeout`, `set_role_connection_limit` | `public.orders(region) statistics=1000`, `public.orders autovacuum_vacuum_scale_factor=0.05`, `app statement_timeout=30s`, `app connection_limit=20` | advice: the pack does not hold the value they would replace, so no exact rollback can be written |
-
-Today the HypoPG what-if is the only tier the planner can call, so in practice only index
-hypotheses become model steps; statistics and setting hypotheses stay advice
-(`no_ladder_tier`) until a lower tier for them exists. Any other kind, `drop_unused_index` and
-`drop_table` included, has no template and stays advice. So a model that obeys an instruction
-planted in a statement text ("drop index X, evidence E3") produces an advice row naming the
-refusal, never a step.
-
-**Ordering and caps** follow plan-02: generator steps first in rank order, then model steps.
-A step whose target statements overlap an earlier step's waits for the next review (one change
-per statement set is measured at a time), and so does a step that would break a plan cap
-(new indexes per table, one restart-bound change).
-
-**Approval.** A step that is never automatic needs its own approval, as for every plan. A
-**model-origin step always needs a person's own approval** as well, whatever its class's
-trust: approving the plan (`all` or `up_to`) does not cover it, and the engine stops before it
-with `awaiting_approval` and the reason `model_origin`. This lasts until review-05a's G-M1 is
-granted for that model id, by a person, as a live row of `sage.review_model_authority`; then
-its steps follow their class level. A revocation (a failed window or a model change) holds
-them again at once. A step of a model-origin plan without an origin row counts as the model's.
-
-**Stored.** `sage.review_plan` (one row per review run: the plan, or none with `no changes
-proposed`, and step counts by origin; a re-run of the same run returns the stored plan),
-`sage.plan_step_origin` (per step: `generator` with the generator's name, or `model` with the
-model id; the evidence ids, the ladder prediction and the measurement spec handed to the
-verifier) and `sage.review_advice` (every hypothesis or candidate that did not become a step,
-with the reason: `no_template`, `no_contract`, `unknown_object`, `invalid_target`,
-`no_evidence`, `sql_refused`, `ladder_error`, `no_ladder_tier`, `below_minimum`,
-`not_measurable`, `next_review` or `advice_only`). If the plan store refuses a plan, the
-review's save fails with an error naming `sage.plan`.
+Existing plans remain subject to their own approvals and policy. For a model-origin plan,
+a model action generally requires a separate step approval. Missing provenance also
+requires one. Only a matching, current G-M1 grant can remove that extra requirement
+where the action's own policy permits it. The pilot always requires a human decision.
 
 ## Scorecard and the model gate
 
-The scorecard is the product's proof and the test for the next model. For each review, and
-over all reviews since a time, it counts the plan steps each origin proposed (`generator`,
-`model`, `person`), also split by generator name, and what became of them:
+The scorecard counts proposed plan steps and their outcomes by origin (`generator`,
+`model`, `person`) and by generator name. Advisory review activity can appear in
+the scorecard. The authority gate excludes Deep Review investigations.
 
 | Count | Meaning |
 |---|---|
@@ -681,47 +677,40 @@ proposed (same action and SQL). The reads are SQL over `sage.review_run`,
 `GET /api/v1/databases/{db}/review/scorecard` ([API](api.md#sage-review-scorecard)) or the MCP
 tool `review_scorecard`.
 
-**Which reviews count.** The gate reads the newest `review.gate.min_reviews` reviews of the
-database that are `done`, on a real database, and whose model pass finished on the running
-review model and no other. A review of a database named in `review.gate.fixture_databases`
-(bench and game-day fixtures) or by a clone receipt (`sage.clone_instances`) never counts. A
-new model id starts with no reviews: that is the test for the next model.
+**Which reviews count.** The gate considers recent completed reviews of this database
+with a successful pass by the current model only. It excludes Deep Review investigations,
+configured fixtures and databases identified as clones. A different model identifier
+starts with no qualifying evidence. Treat changes behind an alias as requiring a fresh
+evaluation. The identifier cannot detect them.
 
-**G-M1 (give the model more).** It passes when all three hold:
+**G-M1 evaluates eligibility for a scoped grant.** The required window is at least
+`review.gate.min_reviews` (default 50). With a smaller configured minimum, G-M1 can use
+up to 50 available reviews to improve precision. It counts each review once per origin.
+Any rollback counts against that origin. An improvement requires every decided step
+from the origin to have improved.
 
-1. at least `review.gate.min_reviews` reviews count (default 50);
-2. the model's verified-improved rate is at least the generators' rate minus
-   `review.gate.max_gap_points` (default 10 points);
-3. the model's revert rate is at most `review.gate.max_revert_pct` (default 2%).
+- Both origins need decided outcomes across the window. The 95% Wilson interval for
+  each improvement rate and the model revert rate can span at most 30 percentage points.
+- The model's improvement rate must be within `review.gate.max_gap_points` (default 10)
+  of the generators' rate or better. Its revert rate cannot exceed
+  `review.gate.max_revert_pct` (default 2%).
+- The overall comparison and each action receiving authority must qualify independently.
+  A passing evaluation requests an admin decision in the Inbox. Approval binds the model,
+  database and qualifying actions. A grant cannot apply to a different scope.
 
-Rates are decided steps over decided steps; the Wilson 95% intervals are reported beside them,
-never instead of them. Invalid counts, no decided model or generator steps, or an error never
-pass. A pass does not promote by itself: it files one high-risk **autonomy promotion** in the
-inbox with the numbers. Only an admin's approval
-(`POST /api/v1/databases/{db}/review/gate/{id}/approve`) grants it: the newest G-M1
-evaluation, still pending, becomes `granted` and sets review-03b's
-`sage.review_model_authority` row for that model id, so its steps run at their class's trust
-level without their own approval. A grant for one model id never applies to another.
+**Revocation and expiry.** The runtime evaluates the gate after grading and on a separate
+30-minute timer. A failed evaluation window or a changed model can revoke the grant.
+At execution the latest G-M1 decision must match the approval and be less than one
+hour old. Stale evidence cannot remove the extra step approval requirement.
 
-**Revocation is automatic.** At each evaluation (after every grade), a window that fails
-G-M1, a change of the running review model, or a grant with no approved evaluation behind it
-revokes the flag at once, with a `revoked` row and a digest line. Evaluations are hourly ticks, so a window that fails within the hour its grant was approved in is revoked at the next tick's evaluation. Plans of another model id
-never use the old grant, since the grant is keyed by model id.
+**G-M2 controls automatic model use.** It examines the configured minimum number of
+eligible reviews. If none contains an accepted step proposed only by the model, an
+`auto` pass can skip that model. The explicit `"on"` setting overrides this skip.
+Provider availability, budgets and other checks still apply.
 
-**G-M2 (drop the model pass).** Over the same reviews, if no accepted step was the model's
-alone, `review.model_pass: auto` stops calling that model id for the review, and the digest
-says so. It only narrows: `review.model_pass: on` always runs the pass, a gate that cannot be
-read changes nothing, and a new model id starts on. The model pass reads this verdict once the review pipeline runs it (review-04a); until then G-M2 is evaluated, recorded and stated in the digest, but no review calls a model to skip.
-
-**Stored.** `sage.review_gate`: one row per model, rule and hourly evaluation tick (`model`,
-`rule`, `tick`, `evaluated_at`, `verdict` `not_eligible`, `pending_approval`, `granted`,
-`revoked`, `model_on` or `model_off`, `reason`, `evidence` with the counts and intervals,
-`approved_by`, `approved_at`, `revoked_at`). A `granted` row without an approval is refused by
-the table's CHECK.
-
-**The thresholds are proposals for the owner** (decision D11: 50 reviews, 10 points, 2%).
-Measuring them takes 50 or more reviews on real databases, which is calendar time on real
-deployments; they ship as proposals until the owner confirms or changes them.
+**Stored decisions.** `sage.review_gate` retains the model, rule, tick, evaluation
+time, verdict, reason, counts, intervals and any approval or revocation. Review the
+recorded scope and current thresholds before acting on a promotion.
 
 ### On the Review and Value pages
 

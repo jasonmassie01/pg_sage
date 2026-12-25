@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Example ID_TOKEN</title>
+<style>
+  body {margin:0;background:#091319;color:#edf5f6;font:18px system-ui;text-align:center}
+  header {padding:3vh 5vw}
+  button {padding:12px 20px;border-radius:8px;font:inherit;cursor:pointer}
+  picture, img {display:block;width:100%}
+  [hidden] {display:none}
+</style>
+<header>
+  <h1>Example ID_TOKEN</h1>
+  <button id="go" type="button">Show example</button>
+</header>
+<picture hidden>
+  <source media="(max-width: 699px)" srcset="ID_TOKEN-phone.png">
+  <img src="ID_TOKEN.png" alt="Example ID_TOKEN of the shop database">
+</picture>
+<script>
+  const picture = document.querySelector('picture')
+  const header = document.querySelector('header')
+  const button = document.querySelector('#go')
+  const seconds = TIME_LIMIT
+  let first = true
+  button.addEventListener('click', async () => {
+    button.disabled = true
+    try {
+      await document.querySelector('img').decode()
+    } catch (error) {
+      button.textContent = 'Image unavailable. Reload the page.'
+      return
+    }
+    window.scrollTo(0, 0)
+    header.hidden = true
+    picture.hidden = false
+    if (first && seconds) {
+      first = false
+      setTimeout(() => {
+        picture.hidden = true
+        header.hidden = false
+        button.disabled = false
+        button.textContent = 'Show again'
+        button.focus()
+      }, seconds * 1000)
+    }
+  })
+</script>
+</html>

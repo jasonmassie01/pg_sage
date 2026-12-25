@@ -40,14 +40,15 @@ func incidentBlockerFromAny(v any) *cases.IncidentBlocker {
 		return nil
 	}
 	return &cases.IncidentBlocker{
-		PID:            int(floatValue(m["pid"])),
-		BackendStart:   rfc3339TimeFromAny(m["backend_start"]),
-		QueryStart:     rfc3339TimeFromAny(m["query_start"]),
-		QuerySHA:       stringValue(m["query_sha"]),
-		State:          stringValue(m["state"]),
-		TotalBlocked:   int(floatValue(m["total_blocked"])),
-		LockedRelation: stringValue(m["locked_relation"]),
-		QueuedDDLPID:   int(floatValue(m["queued_ddl_pid"])),
+		PID:              int(floatValue(m["pid"])),
+		BackendStart:     rfc3339TimeFromAny(m["backend_start"]),
+		QueryStart:       rfc3339TimeFromAny(m["query_start"]),
+		QuerySHA:         stringValue(m["query_sha"]),
+		State:            stringValue(m["state"]),
+		TotalBlocked:     int(floatValue(m["total_blocked"])),
+		LockedRelation:   stringValue(m["locked_relation"]),
+		QueuedDDLPID:     int(floatValue(m["queued_ddl_pid"])),
+		QueuedDDLWaiters: int(floatValue(m["queued_ddl_waiters"])),
 	}
 }
 

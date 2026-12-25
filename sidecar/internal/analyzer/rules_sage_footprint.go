@@ -38,7 +38,7 @@ type sageFootprint struct {
 func (a *Analyzer) checkSageFootprint(
 	ctx context.Context, current *collector.Snapshot,
 ) []Finding {
-	limit := a.cfg.Retention.SageSizeWarningPct
+	limit := a.currentConfig().Retention.SageSizeWarningPct
 	if limit <= 0 {
 		a.eval.evaluated(categorySageFootprint)
 		return nil

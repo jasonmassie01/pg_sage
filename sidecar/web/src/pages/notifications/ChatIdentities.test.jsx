@@ -184,7 +184,9 @@ describe('ChatIdentities unlink dialog (dashboard-10b)', () => {
     expect(deletes(fetchFn)).toHaveLength(0)
     await answerConfirm()
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(deletes(fetchFn)).toEqual([[`${IDS}/3`, { method: 'DELETE', credentials: 'include' }]])
+    expect(deletes(fetchFn)).toEqual([[`${IDS}/3`, {
+      method: 'DELETE', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+    }]])
   })
 
   it('shows a chat user id holding markup as text', async () => {

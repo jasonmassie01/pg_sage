@@ -276,9 +276,7 @@ func closeInstancePool(
 ) error {
 	done := make(chan struct{})
 	go func() {
-		if inst.ActionPool != nil {
-			inst.ActionPool.Close()
-		}
+		inst.closePools()
 		if inst.PoolClose != nil {
 			inst.PoolClose()
 		} else if inst.Pool != nil {

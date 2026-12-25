@@ -29,6 +29,7 @@ var (
 	zeroBytes  = regexp.MustCompile(`(^|[^0-9])0 bytes total`)
 	plainShape = regexp.MustCompile(`^table public\.ask_plain: \d+ bytes total, ` +
 		`about 50 rows, 2 columns\ncolumns: id bigint, note text\n` +
+		`n_live_tup=\d+ n_dead_tup=\d+ \(estimates\)\n` +
 		`last vacuum [^,]+, last analyze [^,]+$`)
 )
 

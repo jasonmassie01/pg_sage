@@ -1,7 +1,7 @@
 package config
 
 type BriefingConfig struct {
-	Schedule        string   `yaml:"schedule"`
+	Schedule        string   `yaml:"schedule" api:"string" doc:"Send a weekly note Monday or Friday at 09:00 in the configured time zone. Use off to disable scheduled notes. Explicit custom cron schedules remain supported."`
 	Channels        []string `yaml:"channels"`
 	SlackWebhookURL string   `yaml:"slack_webhook_url"`
 	FleetMode       string   `yaml:"fleet_mode" doc:"Fleet and meta-db modes: rollup (default) posts one briefing message covering every database; per_database posts one per database. Each database still stores its own briefing. Restart to change."`
@@ -70,7 +70,7 @@ type RCAConfig struct {
 	ConnectionSaturationPct    int     `yaml:"connection_saturation_pct" doc:"Percentage of max_connections that triggers the connections_high signal. Default: 80." api:"pct"`
 	ReplicationLagThresholdS   int     `yaml:"replication_lag_threshold_seconds" doc:"Seconds of replay lag before the replication_lag_increasing signal fires. Default: 30." api:"int_pos"`
 	WALSpikeMultiplier         float64 `yaml:"wal_spike_multiplier" doc:"wal_growth_spike fires when the WAL rate (insert position advance per minute) of a collector interval is this many times the previous interval's and at least 1 MiB/min. Default: 2.0." api:"float_pos"`
-	LockChainIntervalSeconds   int     `yaml:"lock_chain_interval_seconds" doc:"Seconds between lock-chain fast-path checks, which open or update the lock_contention incident between analyzer cycles. 0 disables the fast path; otherwise 10-3600. Default: 60."`
+	LockChainIntervalSeconds   int     `yaml:"lock_chain_interval_seconds" doc:"Seconds between checks for blocked work. Checks also run when an observed wait reaches one minute and every 5s during an incident. 0 disables fast checks. Range 10-3600. Default 15."`
 	NarrationEnabled           bool    `yaml:"narration_enabled" doc:"Add an LLM narrative, citing the incident's evidence and catalog probe results, to incident notifications. Off, no LLM, or any LLM failure uses the deterministic summary. Default: true." api:"bool"`
 	LogFastPathIntervalSeconds int     `yaml:"log_fast_path_interval_seconds" doc:"Seconds between log fast-path passes, which open incidents for critical log lines (PANIC, disk full, OOM, wraparound) between analyzer cycles. 0 disables; otherwise 1-3600. Default: 5."`
 	LogQuietMinutes            int     `yaml:"log_quiet_minutes" doc:"Minutes without a new log line before a log incident auto-resolves (not clear cycles). 0 = rca.dedup_window_minutes; else 1-1440, within stale_after_hours. Default: 0."`
@@ -190,10 +190,10 @@ type RetentionConfig struct {
 	DecisionsDays int `yaml:"decisions_days" doc:"Days to keep parked, queued, blocked and observe-only decisions after they were last seen; ones behind an action or verification are kept. 0 disables. Range 0-3650. Default 30."`
 	AuthAuditDays int `yaml:"auth_audit_days" doc:"Days to keep the sign-in audit trail (sage.auth_audit: SSO logins, links, grants and break-glass use). 0 keeps it forever. Range 0-3650. Default 365."`
 	// SageSizeWarningPct: see sage_footprint.go.
-	SageSizeWarningPct int `yaml:"sage_size_warning_pct" doc:"Raise a sage_footprint finding when pg_sage's own tables (the sage schema) exceed this percent of the database size; below 256 MB it is never a finding. 0 disables the check. Default 10." api:"pct"`
+	SageSizeWarningPct int `yaml:"sage_size_warning_pct" doc:"Raise a sage_footprint finding when pg_sage's own tables (the sage schema) exceed this percent of the database size; below 100 MB it is never a finding. 0 disables the check. Default 10." api:"pct"`
 	// QueryStoreDays and SnapshotsMaxPct: see storage_retention.go.
 	QueryStoreDays  int `yaml:"query_store_days" doc:"Days to keep per-query samples in sage.query_store (its readers look back at most 7 days). 0 disables. Range 0-3650. Default 14."`
-	SnapshotsMaxPct int `yaml:"snapshots_max_pct" doc:"Cap sage.snapshots at this percent of the database size (never below 256 MB): the oldest days are removed first. 0 disables the cap. Range 0-100. Default 5."`
+	SnapshotsMaxPct int `yaml:"snapshots_max_pct" doc:"Cap sage.snapshots at this percent of the database size (never below 100 MB): the oldest days are removed first. 0 disables the cap. Range 0-100. Default 5."`
 	// QueryRollupHourlyDays and QueryRollupDailyDays: see storage_retention.go.
 	QueryRollupHourlyDays int `yaml:"query_rollup_hourly_days" doc:"Days to keep the hourly per-query rollup; an hour goes once its day is in the daily tier. At most snapshots_days (the default follows a smaller one). 0 disables. Range 0-3650. Default 35."`
 	QueryRollupDailyDays  int `yaml:"query_rollup_daily_days" doc:"Days to keep the daily per-query rollup and the hourly coverage rows. At least query_rollup_hourly_days. 0 disables. Range 0-3650. Default 400."`
@@ -214,13 +214,17 @@ type NotificationPolicyConfig struct {
 
 // OAuthConfig holds OAuth2/OIDC SSO settings.
 type OAuthConfig struct {
-	Enabled      bool   `yaml:"enabled" doc:"Enable OAuth single sign-on for the sidecar UI. When false, the UI falls back to local auth."`
-	Provider     string `yaml:"provider" doc:"OAuth provider identifier. Supported values include google, github, okta, and generic OIDC."`
-	ClientID     string `yaml:"client_id" doc:"OAuth client ID issued by the provider when the pg_sage application was registered."`
-	ClientSecret string `yaml:"client_secret" doc:"OAuth client secret issued by the provider. Source from an environment variable in production." secret:"true"`
-	RedirectURL  string `yaml:"redirect_url" doc:"Absolute URL the provider redirects to after authentication. Must match the URI registered at the provider."`
-	IssuerURL    string `yaml:"issuer_url" doc:"OIDC issuer URL used to discover the provider's authorization and token endpoints."`
-	DefaultRole  string `yaml:"default_role" doc:"Role assigned to newly authenticated users when no role mapping rule matches."`
+	AllowedEmails    []string `yaml:"allowed_emails" doc:"Exact verified email addresses admitted when no group mapping is configured."`
+	AllowedDomains   []string `yaml:"allowed_domains" doc:"Google hosted domains or verified OIDC email domains admitted on first sign-in."`
+	AllowedOrgs      []string `yaml:"allowed_orgs" doc:"GitHub organizations whose active members can sign in. Requests read:org."`
+	TrustIssuerEmail bool     `yaml:"trust_issuer_email" doc:"Trust a missing email_verified claim from a private OIDC issuer. Explicit false is always refused."`
+	Enabled          bool     `yaml:"enabled" doc:"Enable OAuth single sign-on for the sidecar UI. When false, the UI falls back to local auth."`
+	Provider         string   `yaml:"provider" doc:"OAuth provider identifier. Supported values include google, github, okta, entra, and generic OIDC."`
+	ClientID         string   `yaml:"client_id" doc:"OAuth client ID issued by the provider when the pg_sage application was registered."`
+	ClientSecret     string   `yaml:"client_secret" doc:"OAuth client secret issued by the provider. Source from an environment variable in production." secret:"true"`
+	RedirectURL      string   `yaml:"redirect_url" doc:"Absolute URL the provider redirects to after authentication. Must match the URI registered at the provider."`
+	IssuerURL        string   `yaml:"issuer_url" doc:"OIDC issuer URL used to discover the provider's authorization and token endpoints."`
+	DefaultRole      string   `yaml:"default_role" doc:"Role assigned to newly authenticated users when no role mapping rule matches."`
 	// Group to role mapping and break-glass (E1); see authz.go.
 	GroupsClaim   string             `yaml:"groups_claim" doc:"ID-token (or userinfo) claim that lists the user's IdP groups for role_mapping. Default groups."`
 	RoleMapping   []OAuthRoleMapping `yaml:"role_mapping" doc:"Maps IdP groups to pg_sage roles; the highest matching role wins and is re-applied at every SSO login."`

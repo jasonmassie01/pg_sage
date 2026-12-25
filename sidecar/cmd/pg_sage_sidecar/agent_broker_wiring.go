@@ -58,8 +58,8 @@ func buildAgentBroker(ctx context.Context, c *config.Config,
 	svc := agentEnvSvc
 	control := governanceControlPool(c, mgr, globalMetaState)
 	if c == nil || mgr == nil || svc == nil || control == nil {
-		return nil, fmt.Errorf("%w: agent governance needs mode: meta or "+
-			"agents.control_database", broker.ErrUnavailable)
+		return nil, fmt.Errorf("%w: agent controls are waiting for the sign-in "+
+			"or configured control database", broker.ErrUnavailable)
 	}
 	kr, err := configSecretKeyring(ctx, control)
 	if err != nil {
@@ -146,7 +146,7 @@ func (sharedDecider) Decide(ctx context.Context, req decide.Request) decide.Verd
 	if state == nil {
 		return decide.Verdict{Reason: decide.ReasonUnavailable, Step: "D1",
 			Detail: "agent governance has not started (no control database)",
-			Fix:    "set agents.control_database or use mode: meta"}
+			Fix:    "check the sign-in database and the agent control database"}
 	}
 	return state.decider.Decide(ctx, req)
 }

@@ -27,8 +27,10 @@ func registerOnboardingRoutes(mux *http.ServeMux, mgr *fleet.DatabaseManager,
 	cfg *config.Config, control *pgxpool.Pool, budgets LLMBudgetRegistry) {
 	reader := newFleetOnboardingReader(mgr, cfg, control, budgets)
 	route(mux, "GET /api/v1/onboarding", gateViewer, onboardingHandler(reader))
+	route(mux, "GET /api/v1/setup", gateViewer, setupHandler(mgr, control))
 	route(mux, "POST /api/v1/onboarding/setup", gateAdmin,
 		onboardingSetupHandler(reader, time.Now))
+	route(mux, "POST /api/v1/setup/skip", gateAdmin, setupHandler(mgr, control))
 	route(mux, "GET /api/v1/onboarding/trust", gateViewer, trustGuideHandler(reader))
 	route(mux, "GET /api/v1/first-look", gateViewer, firstLookHandler(reader))
 	registerFirstLookRecheck(mux, fleetRecheckSource{mgr: mgr},
@@ -201,6 +203,7 @@ func (f *fleetOnboardingReader) target(inst *fleet.DatabaseInstance) grantTarget
 	case f.cfg.IsFleet():
 		t = grantTarget{Method: "yaml", Key: "trust.level"}
 	}
+	t.PermissionSupported = inst.Executor != nil && inst.Executor.PermissionStore() != nil
 	return t
 }
 

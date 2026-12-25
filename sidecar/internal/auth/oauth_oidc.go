@@ -109,6 +109,9 @@ func (p *OAuthProvider) oidcIdentity(
 	if err := idToken.Claims(&claims); err != nil {
 		return Identity{}, fmt.Errorf("%w: decoding claims: %v", ErrOIDCIDTokenInvalid, err)
 	}
+	if v, ok := claims["email_verified"]; ok && !verifiedClaim(v) {
+		return Identity{}, ErrOAuthEmailUnverified
+	}
 	if claimString(claims["email"]) != "" {
 		return p.identityFromClaims(idToken.Subject, claims)
 	}
@@ -152,12 +155,13 @@ func (p *OAuthProvider) identityFromClaims(
 	if email == "" {
 		return Identity{}, fmt.Errorf("oauth: no email in id_token or userinfo response")
 	}
-	if !verifiedClaim(claims["email_verified"]) {
+	verified, present := claims["email_verified"]
+	if !verifiedClaim(verified) && (present || !p.trustIssuerEmail()) {
 		return Identity{}, ErrOAuthEmailUnverified
 	}
 	return Identity{
 		Issuer: p.issuer(), Subject: subject, Email: email, EmailVerified: true,
-		Groups: groupsClaim(claims[p.groupsClaimName()]),
+		Groups: groupsClaim(claims[p.groupsClaimName()]), HostedDomain: claimString(claims["hd"]),
 	}, nil
 }
 

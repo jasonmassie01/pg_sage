@@ -142,6 +142,7 @@ func (l *migrationLedger) load(ctx context.Context, db bootstrapDB) error {
 	for i, id := range ids {
 		l.recorded[id] = sums[i]
 	}
+	reportUnknownSteps(l.recorded)
 	sealed, ok := l.recorded[ledgerCatalogID]
 	l.trusted = ok && sealed == fingerprint && len(invalid) == 0
 	if ok {
@@ -263,15 +264,23 @@ func isDataStatement(stmt string) bool {
 // dataStatements is step's SQL reduced to its settings and data
 // statements, in order, or "" when it has no data statement.
 func dataStatements(step migrationStep) string {
+	// A trusted, checksum-matched step needs no DDL shape or column
+	// checks. A cheap negative filter avoids even splitting plain DDL.
+	// False positives in comments or quoted text still go through the
+	// SQL scanner. Neither quoting nor comments can join keyword bytes.
+	upper := strings.ToUpper(step.sql)
+	if !strings.Contains(upper, "WITH") && !strings.Contains(upper, "UPDATE") &&
+		!strings.Contains(upper, "INSERT") && !strings.Contains(upper, "DELETE") {
+		return ""
+	}
 	var keep []string
 	data := false
-	for _, s := range classifyStep(step.sql) {
-		switch {
-		case s.shape == shapeSetting:
-			keep = append(keep, s.sql)
-		case isDataStatement(s.sql):
-			keep = append(keep, s.sql)
+	for _, stmt := range splitSQL(step.sql) {
+		if isDataStatement(stmt) {
+			keep = append(keep, stmt)
 			data = true
+		} else if reSetting.MatchString(strings.TrimSpace(stripSQLComments(stmt))) {
+			keep = append(keep, stmt)
 		}
 	}
 	if !data {

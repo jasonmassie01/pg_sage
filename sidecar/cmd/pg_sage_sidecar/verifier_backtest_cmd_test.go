@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pg-sage/sidecar/internal/config"
-	"github.com/pg-sage/sidecar/internal/schema"
 	"github.com/pg-sage/sidecar/internal/testdb"
 	"github.com/pg-sage/sidecar/internal/testsupport/backtestfx"
 	"github.com/pg-sage/sidecar/internal/verify/backtest"
@@ -120,26 +119,6 @@ func TestBacktestCmd_ConfigFromSettings(t *testing.T) {
 	}
 }
 
-func backtestCmdPool(t *testing.T) (*pgxpool.Pool, string) {
-	t.Helper()
-	dsn := testdb.SkipUnlessLive(t)
-	pool, err := pgxpool.New(t.Context(), dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	if err := schema.Bootstrap(t.Context(), pool); err != nil {
-		t.Fatalf("bootstrap: %v", err)
-	}
-	for _, table := range []string{"snapshots", "query_rollup_hourly",
-		"query_rollup_coverage", "verifier_backtest"} {
-		if _, err := pool.Exec(t.Context(), "DELETE FROM sage."+table); err != nil {
-			t.Fatalf("clear sage.%s: %v", table, err)
-		}
-	}
-	return pool, dsn
-}
-
 // fxSource is m as backtestfx writes it.
 func fxSource(m *backtest.Memory) backtestfx.Source {
 	first, last, _, _ := m.Span(context.Background())
@@ -169,7 +148,9 @@ func cmdDeps(dsn string, now time.Time) backtestDeps {
 // whose counts match the in-memory run, and a run without history stores
 // none.
 func TestBacktestCmd_StoresTheInMemoryCounts(t *testing.T) {
-	pool, dsn := backtestCmdPool(t)
+	t.Parallel()
+	dsn := testdb.CreateDatabase(t, "verifier_backtest")
+	pool := autonomyPoolOn(t, dsn)
 	start := time.Now().UTC().Truncate(time.Hour).Add(-31 * 24 * time.Hour)
 	now := start.Add(30 * 24 * time.Hour)
 	var out, errOut bytes.Buffer

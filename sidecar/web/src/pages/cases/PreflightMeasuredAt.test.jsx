@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CandidateArtifacts } from './CandidateArtifacts'
+import { formatTime } from '../../lib/time'
 import { measuredAgeText } from './preflightAge'
 
 // migration-01: the DDL preflight's live values are measured when the
@@ -30,7 +31,8 @@ describe('DDL preflight measured_at', () => {
     })} />)
     const note = screen.getByTestId('preflight-measured-at')
     expect(note).toHaveTextContent('Measured at detection, 5 min ago')
-    expect(note).toHaveAttribute('title', '2026-11-09T12:25:00Z')
+    expect(note).toHaveAttribute('title', formatTime('2026-11-09T12:25:00Z'))
+    expect(note).toHaveAttribute('datetime', '2026-11-09T12:25:00Z')
   })
 
   it('says nothing was measured for a legacy preflight', () => {

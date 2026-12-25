@@ -39,6 +39,9 @@ func ConfigureConn(cfg *pgx.ConnConfig) {
 		cfg.RuntimeParams = map[string]string{}
 	}
 	cfg.RuntimeParams["application_name"] = ApplicationName
+	if cfg.Tracer == nil {
+		cfg.Tracer = new(WriteWatch)
+	}
 	tagFrontend(&cfg.Config)
 	pinReadCommitted(cfg)
 	pinSearchPath(cfg)
@@ -116,18 +119,19 @@ func StatementExclusionSQL(column string) string {
 		column = "query"
 	}
 	text := "COALESCE(" + column + ", '')"
-	return text + " NOT ILIKE '%pg_sage%' AND " + text + " !~* '" + QueryTextSQLRegex + "'"
+	return text + " !~* '" + StatementTagSQLRegex + "' AND " +
+		text + " !~* '" + QueryTextSQLRegex + "'"
 }
 
-// IsStatementText reports a statement text StatementExclusionSQL leaves
-// out (pg_sage's own), for readers that filter texts in Go: ILIKE
-// '%pg_sage%' (where _ is any one character) or a sage schema reference.
-// SQL NULL is the empty string there, which is not pg_sage's. Letters
-// outside ASCII count as separators here; PostgreSQL's [[:alnum:]] follows
-// the database's locale, so the two can differ only on such a letter right
-// before "sage.".
+// PostgreSQL 18 can drop leading comments. Match tags after a keyword too.
+// Sharing the sidecar login or mentioning its name is not evidence of authorship.
+const StatementTagSQLRegex = `/\*[[:space:]]*pg_sage([[:space:]]|\*)`
+
+var statementTagPattern = regexp.MustCompile("(?i)" + StatementTagSQLRegex)
+
+// IsStatementText mirrors StatementExclusionSQL for in-process readers.
 func IsStatementText(text string) bool {
-	return applicationNamePattern.MatchString(text) || sageSchemaRef.MatchString(text)
+	return statementTagPattern.MatchString(text) || sageSchemaRef.MatchString(text)
 }
 
 // ActivityExclusionSQL is a predicate over pg_stat_activity, true for a

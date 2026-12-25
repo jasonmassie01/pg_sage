@@ -43,8 +43,9 @@ func TestSequenceExhaustion_RealCatalog(t *testing.T) {
 		"public.r11_up":   seqs["public.r11_up"].PctUsed,
 	} {
 		f := findingFor(ff, ident)
-		if f == nil || f.Severity != "critical" {
-			t.Fatalf("%s finding = %+v, want critical", ident, f)
+		if f == nil || f.Severity != "warning" || f.Detail["urgency"] != "plan" ||
+			f.Detail["horizon"] != "this month" || f.Detail["due_at"] != nil {
+			t.Fatalf("%s finding = %+v, want a plan without an invented ETA", ident, f)
 		}
 		if f.Detail["usage_pct"] != pct ||
 			f.Detail["runway_category"] != "forecast_sequence_runway" {

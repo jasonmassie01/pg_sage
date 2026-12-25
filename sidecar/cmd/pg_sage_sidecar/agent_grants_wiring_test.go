@@ -23,12 +23,21 @@ func TestAgentGrantsWithoutControlAreUnavailable(t *testing.T) {
 	agentGrantMu.Unlock()
 	mgr, _ := managerWith(t, "app")
 	c := &config.Config{}
+	c.Agents.Capabilities.MaxDurationMinutes = 60
+	if controlPoolOf(c, mgr, nil) == nil {
+		t.Fatal("missing default sign-in database in grants fixture")
+	}
+	c.Agents.ControlDatabase = "offline"
+	if controlPoolOf(c, mgr, nil) != nil {
+		t.Fatal("unavailable grant store fell back to the sign-in database")
+	}
 	apiSvc := agentGrantAPI(c, mgr, nil)
 	_, err := apiSvc.Grants(context.Background(), "app", grants.Filter{})
 	if !errors.Is(err, agentguard.ErrUnavailable) {
 		t.Fatalf("api without control = %v", err)
 	}
-	_, err = apiSvc.Approve(context.Background(), "app", "agp_aaaaaaaaaaaaaaaaaaaa", 1, 1)
+	request := grants.Request{ID: 1, PrincipalID: "agp_aaaaaaaaaaaaaaaaaaaa"}
+	_, err = apiSvc.Approve(t.Context(), "app", request.PrincipalID, 1, 1, request.Hash())
 	if !errors.Is(err, agentguard.ErrUnavailable) {
 		t.Fatalf("approve without control = %v", err)
 	}

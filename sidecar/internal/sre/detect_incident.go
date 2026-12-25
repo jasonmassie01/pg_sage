@@ -122,6 +122,16 @@ func (d *ReactiveDetector) record(ctx context.Context, kind TriggerKind, e *epis
 // incidentTrigger is the trigger of an open incident: its Cases identity,
 // one investigation per incident (CHECK-13).
 func incidentTrigger(inc cases.SourceIncident, kind TriggerKind) Trigger {
+	key := "incident:" + inc.ID
+	if kind == TriggerLock {
+		for _, link := range inc.CausalChain {
+			if b := link.Blocker; b != nil && !b.BackendStart.IsZero() && !b.QueryStart.IsZero() {
+				key += fmt.Sprintf(":%d:%d:%d:%d", b.PID, b.BackendStart.UnixMicro(),
+					b.QueryStart.UnixMicro(), b.QueuedDDLPID)
+				break
+			}
+		}
+	}
 	return Trigger{CaseID: clip(cases.IncidentIdentityKey(inc)), IncidentID: inc.ID,
-		Kind: kind, Subject: "incident " + inc.ID, IdempotencyKey: "incident:" + inc.ID}
+		Kind: kind, Subject: "incident " + inc.ID, IdempotencyKey: key}
 }

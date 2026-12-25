@@ -14,12 +14,16 @@ func TestQueryRollupStep_IsTheOnlyStepCreatingTheTables(t *testing.T) {
 	for _, table := range []string{"sage.query_rollup_hourly", "sage.query_rollup_coverage"} {
 		var found []string
 		for _, step := range migrationSteps() {
-			if strings.Contains(step.sql, table) {
-				found = append(found, step.name)
+			// The collection policy stores the table name as a source label.
+			// Count each declared relation, even two within the same step.
+			for _, stmt := range classifyStep(step.sql) {
+				if stmt.shape == shapeRelation && stmt.checks[0].rel == table {
+					found = append(found, step.name)
+				}
 			}
 		}
 		if len(found) != 1 || found[0] != "ddlQueryRollup" {
-			t.Fatalf("steps naming %s = %v, want only ddlQueryRollup", table, found)
+			t.Fatalf("steps creating %s = %v, want only ddlQueryRollup", table, found)
 		}
 	}
 	steps := trancheFiveMigrations()

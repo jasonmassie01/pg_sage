@@ -1,0 +1,43 @@
+# Test source, target basename, occurrence budget, observable contract
+cmd/covfloor/repo_test.go	ci.yml	1	Protect coverage enforcement in the actual release job
+cmd/gen_rubric/main_test.go	rubric.md	1	Compare the generated rubric with its shipped reference
+cmd/gen_verifier_backtest/main_test.go	verifier-backtest.md	1	Compare generated verifier outcomes with the published backtest
+cmd/pg_sage_sidecar/cli_secret_test.go	cli.md	1	Secret entry instructions must agree with actual CLI options
+cmd/pg_sage_sidecar/database_health_metrics_test.go	prometheus.go	1	Limit metric labels in monitored-database health
+cmd/pg_sage_sidecar/evidence_cmd_test.go	security.md	1	Document the export boundary for evidence
+cmd/pg_sage_sidecar/grafana_rules_test.go	README.md	1	Align dashboard setup with shipped alert rules
+cmd/pg_sage_sidecar/prometheus_scrape_test.go	prometheus.go	1	Keep the scrape path bounded
+cmd/pg_sage_sidecar/sqlast_assumed_test.go	sqlast_assumed_e2e.go	1	Keep test-only parser assumptions behind build tags
+cmd/skipbudget/allowlist_test.go	ci.yml	1	CI skip budgets must correspond to real lanes
+e2e/documented_path_test.go	installation.md	1	Exercise instructions a first installation uses
+e2e/documented_roles_test.go	quickstart.md	1	Run the documented SQL with real PostgreSQL permissions
+e2e/first_look_test.go	quickstart.md	1	Exercise the connection example from the getting started guide
+internal/api/reference_test.go	api.md	1	The published reference must match every registered route
+internal/benchsig/benchsig_repo_test.go	ci.yml	1	Guard the benchmark signing job contract
+internal/collector/architecture_doc_test.go	architecture.md	2	Align collection timing and architecture guidance
+internal/config/docs_security_keys_test.go	security.md	1	Guard documented security settings against key changes
+internal/config/fleet_docs_test.go	fleet.md	1	Parse published fleet examples
+internal/config/fleet_docs_test.go	mkdocs.yml	1	Require discoverable fleet instructions
+internal/config/fleet_docs_test.go	walkthrough-fleet.md	1	Parse the published multi-database walkthrough
+internal/config/helm_chart_test.go	README.md	1	Keep chart values and commands aligned
+internal/config/llm_costing_doc_test.go	llm-costing.md	1	Compare real configuration with documented cost controls
+internal/config/quickstart_blocks_test.go	README.md	1	Guard a single canonical setup path from the front page
+internal/config/quickstart_docs_test.go	quickstart.md	1	Parse the current setup blocks and validate connection strings
+internal/docscontract/azure_test.go	azure.md	1	Match provider instructions to supported deployments
+internal/docscontract/comprehension_test.go	comprehension-kit.md	1	Keep blinded cases and scoring criteria available
+internal/docscontract/demo_test.go	compose.yml	1	Guard the public demo topology
+internal/docscontract/mkdocs_helpers_test.go	mkdocs.yml	1	Guard navigation for published documentation
+internal/facts/bind_slot_test.go	facts.md	1	Match the documented fact binding contract
+internal/firstlook/format_test.go	quickstart.md	1	Check documented first-connection output
+internal/llm/llm_costing_doc_test.go	llm-costing.md	1	Keep model cost limits aligned with the implementation
+internal/review/gen/config/rules_test.go	review.md	1	Match generated review configuration to the public guide
+internal/schema/sql_reference_doc_test.go	sql-reference.md	1	Prevent drift between published SQL and supported objects
+internal/startup/darwin_build_contract_test.go	.goreleaser.yml	1	Check macOS release packaging
+internal/startup/tooling_contracts_test.go	.golangci.yml	1	Pin the supported linter dialect
+internal/startup/tooling_contracts_test.go	config.test.yaml	1	Require local mock AI endpoints for fixture runs
+internal/startup/tooling_contracts_test.go	docker-compose.test.yml	1	Avoid port collisions between parallel browser suites
+internal/testsupport/buildtags/buildtags_test.go	pr.yml	1	Keep validation tags in sync with changed build constraints
+safety-bench/doc_golden_test.go	agent-safety-bench.md	1	Match the published designs and benchmark results to the runnable cases
+sre-bench/ci_split_test.go	ci.yml	1	Keep replay and live lanes separate
+sre-bench/live_workflow_test.go	ci.yml	1	Guard paid live-workflow admission
+sre-bench/scenarios_customer_test.go	scenarios_customer.go	1	Keep scenario declarations aligned with customer cases

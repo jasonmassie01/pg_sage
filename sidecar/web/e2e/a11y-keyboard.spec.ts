@@ -10,6 +10,7 @@
 
 import { expect, test, type Page } from '@playwright/test'
 import { mockAllAPIs } from './fixtures'
+import { routeFleet } from './mocks/cases'
 import { inboxItem, routeInbox } from './mocks/inbox'
 import { fivePlan, routePlans } from './mocks/plans'
 import { ADMIN1, AgentsMock, installAgentsMock } from './mocks/agents'
@@ -135,6 +136,7 @@ for (const [width, expected] of [[767, 'sticky'], [768, 'static'], [375, 'sticky
   test(`at ${width} px the Inbox item and plan approval rows are ${expected}`,
     async ({ page }) => {
       await page.setViewportSize({ width, height: 812 })
+      await routeFleet(page)
       await routeInbox(page, inboxItems())
       await page.goto('/#/')
       await expect(page.getByTestId('inbox-decision-bar').first()).toBeVisible()

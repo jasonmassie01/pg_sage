@@ -15,6 +15,7 @@ package firstlook
 import (
 	"errors"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/facts"
@@ -82,6 +83,7 @@ type Item struct {
 	Detail         string     `json:"detail,omitempty"`
 	Recommendation string     `json:"recommendation,omitempty"`
 	SuggestedSQL   string     `json:"suggested_sql,omitempty"`
+	StatsSince     string     `json:"stats_since,omitempty"`
 	Caveat         string     `json:"caveat,omitempty"`
 	Evidence       []Evidence `json:"evidence"`
 }
@@ -100,6 +102,19 @@ type Check struct {
 	Truncated bool `json:"truncated,omitempty"`
 }
 
+// IsTruncated includes older detector reports that stored their row limits
+// only in the note. A retry appends the previous error after the current result.
+func (c Check) IsTruncated() bool {
+	if c.Truncated || c.Section != SectionAgentPosture {
+		return c.Truncated
+	}
+	note := c.Note
+	if c.Retried {
+		note, _, _ = strings.Cut(note, "first attempt: ")
+	}
+	return strings.Contains(note, "later rows not checked")
+}
+
 // CheckCounts is how the checks of one report section ended.
 type CheckCounts struct {
 	Total, Degraded, Truncated int
@@ -116,7 +131,7 @@ func CountChecks(checks []Check, section string) CheckCounts {
 		if c.Status == CheckDegraded {
 			n.Degraded++
 		}
-		if c.Truncated {
+		if c.IsTruncated() {
 			n.Truncated++
 		}
 	}
@@ -170,7 +185,16 @@ type Thresholds struct {
 // wraparound, for the analyzer's absolute xid_wraparound thresholds.
 func XIDFraction(age int64) float64 { return float64(age) / xidWrapLimit }
 
-// DefaultThresholds are the shipped limits; the XID ones match the
+// DetectorThresholds matches recurring checks when there is no measured
+// growth yet. Existing callers with a supplied threshold keep their choice.
+func DetectorThresholds() Thresholds {
+	th := DefaultThresholds()
+	th.SequenceWarnFraction = 0.85
+	th.FKMinRows = 10000
+	return th
+}
+
+// DefaultThresholds are the legacy report limits. The XID ones match the
 // analyzer's defaults (analyzer.xid_wraparound_warning and _critical).
 func DefaultThresholds() Thresholds {
 	return Thresholds{

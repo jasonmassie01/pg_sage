@@ -104,15 +104,17 @@ func TestLifecycle_MatchesStandaloneEffectiveLifecycle(t *testing.T) {
 
 func TestLifecycle_KnownKeys(t *testing.T) {
 	for key, want := range map[string]config.ConfigLifecycle{
-		"trust.level":                    config.LifecycleLivePolicy,
-		"trust.maintenance_window":       config.LifecycleLivePolicy,
-		"llm.api_key":                    config.LifecycleReconfigure,
-		"collector.interval_seconds":     config.LifecycleRestart,
-		"postgres.host":                  config.LifecycleRestart,
-		"defaults.trust_level":           config.LifecycleRestart,
-		"databases[].trust_level":        config.LifecycleLivePolicy,
-		"databases[].host":               config.LifecycleReconfigure,
-		"databases[].replicas[].dsn_env": config.LifecycleReconfigure,
+		"trust.level":                      config.LifecycleLivePolicy,
+		"trust.maintenance_window":         config.LifecycleLivePolicy,
+		"llm.api_key":                      config.LifecycleReconfigure,
+		"collector.interval_seconds":       config.LifecycleReconfigure,
+		"analyzer.slow_query_threshold_ms": config.LifecycleReconfigure,
+		"llm.daily_tokens":                 config.LifecycleReconfigure,
+		"postgres.host":                    config.LifecycleRestart,
+		"defaults.trust_level":             config.LifecycleRestart,
+		"databases[].trust_level":          config.LifecycleLivePolicy,
+		"databases[].host":                 config.LifecycleReconfigure,
+		"databases[].replicas[].dsn_env":   config.LifecycleReconfigure,
 	} {
 		got, err := lifecycleFor(key)
 		if err != nil || got != string(want) {
@@ -133,11 +135,25 @@ func TestLifecycle_UnknownKeyFails(t *testing.T) {
 	}
 }
 
+// The public lifecycle page should identify every owner in its heading,
+// including those added after the first release.
+func TestLifecycle_ReferenceNamesEveryOwner(t *testing.T) {
+	intro, _, ok := strings.Cut(config.ConfigLifecycleMarkdown(), "\n|")
+	if !ok {
+		t.Fatal("lifecycle table missing")
+	}
+	for _, name := range config.ProductionOwners() {
+		if !strings.Contains(intro, "`"+name+"`") {
+			t.Errorf("missing %s in lifecycle introduction", name)
+		}
+	}
+}
+
 // The standalone owner set is every production owner but the YAML fleet's.
 func TestLifecycle_EveryModeOwners(t *testing.T) {
 	got := strings.Join(everyModeOwners(), ",")
-	if got != "trust_policy,llm,llm_redaction,briefing,alerting" {
-		t.Fatalf("everyModeOwners = %s, want trust_policy,llm,llm_redaction,briefing,alerting",
-			got)
+	const want = "trust_policy,monitoring,llm,llm_redaction,briefing,alerting"
+	if got != want {
+		t.Fatalf("everyModeOwners = %s, want %s", got, want)
 	}
 }

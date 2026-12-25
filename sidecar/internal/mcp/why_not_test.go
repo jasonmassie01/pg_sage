@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pg-sage/sidecar/internal/agenttools"
 	"github.com/pg-sage/sidecar/internal/testsupport/require"
 )
 
@@ -96,8 +97,7 @@ func TestWhyNotToolPassesTheQuestionAndTheBoundDatabase(t *testing.T) {
 	require.Equal(t, "unused_index", backend.last.Category)
 }
 
-// The result is the backend's JSON, unchanged, as structuredContent and
-// as the text content.
+// Both views preserve the complete chain and add the MCP warning.
 func TestWhyNotToolReturnsTheChainAsStructuredContent(t *testing.T) {
 	chain := map[string]any{"database": "orders", "first_fail": "policy",
 		"failing": []any{"policy"}, "links": []any{map[string]any{"name": "policy",
@@ -109,13 +109,14 @@ func TestWhyNotToolReturnsTheChainAsStructuredContent(t *testing.T) {
 	require.Equal(t, 0, response.Error.Code, response.Error.Message)
 	result, ok := response.Result.(map[string]any)
 	require.True(t, ok, fmt.Sprintf("result %T", response.Result))
+	chain["untrusted_note"] = agenttools.UntrustedNote
 	want, _ := json.Marshal(chain)
 	got, _ := json.Marshal(result["structuredContent"])
 	require.Equal(t, string(want), string(got))
 	content, _ := result["content"].([]any)
 	require.Equal(t, 1, len(content))
 	text, _ := content[0].(map[string]any)["text"].(string)
-	require.Equal(t, string(want), text)
+	require.Equal(t, string(want), fencedPayload(t, toolWhyNot, text))
 	require.Equal(t, "orders", backend.last.Database, "the only database is bound")
 }
 

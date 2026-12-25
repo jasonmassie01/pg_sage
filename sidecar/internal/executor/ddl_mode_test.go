@@ -60,7 +60,8 @@ func TestDDLLockTimeoutByActionType(t *testing.T) {
 		ceiling    int64
 		want       int
 	}{
-		{"create_index_concurrently", 30000, 3000, 30000},
+		{"create_index_concurrently", 30000, 3000, 900000}, // concurrentLockTimeout
+		{"create_index_concurrently", 20000, 3000, 20000},
 		{"vacuum_table", 30000, 3000, 30000},
 		{"alter_system_guc", 30000, 3000, 30000},
 		{"alter_table", 30000, 3000, 3000},

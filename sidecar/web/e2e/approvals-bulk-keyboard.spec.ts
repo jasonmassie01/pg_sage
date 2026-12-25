@@ -8,7 +8,7 @@
 // overlap of a bulk and a single approval is a Go DB test.
 
 import { expect, test, type Page } from '@playwright/test'
-import { mockAllAPIs, mockPendingActions } from './fixtures'
+import { mockAllAPIs, mockAuthMe, mockPendingActions } from './fixtures'
 
 const base = mockPendingActions.pending[0]
 const db = base.database_name
@@ -120,3 +120,90 @@ test('a without a selection still approves only the selected card', async ({ pag
   expect(posts.single).toEqual(['/api/v1/approvals/62/approve'])
   expect(posts.bulk).toEqual([])
 })
+
+async function openDrawer(page: Page, role: string, width: number) {
+  await page.setViewportSize({ width, height: 844 })
+  await page.route('**/api/v1/auth/me', route =>
+    route.fulfill({ json: { ...mockAuthMe, role } }))
+  const posts = await routeCards(page)
+  await page.goto('/#/changes')
+  await page.getByTestId('database-picker').selectOption(db)
+  const opener = page.getByTestId('sidebar-open')
+  if (role === 'operator') await expect(page.getByTestId('approval-card')).toHaveCount(3)
+  await opener.focus()
+  await page.keyboard.press('Enter')
+  const panel = page.getByTestId('sidebar-drawer')
+  await expect(panel).toBeVisible()
+  await page.evaluate(() => document.fonts.ready)
+  return { posts, opener, panel }
+}
+
+for (const width of [390, 767]) {
+  for (const role of ['operator', 'viewer']) {
+    test(`navigation never decides a change as ${role} at ${width}`, async ({ page }) => {
+      const { posts, opener, panel } = await openDrawer(page, role, width)
+      await page.screenshot({ path: `drawer-${role}-${width}.png` })
+      const close = panel.getByTestId('sidebar-close')
+      expect.soft(await close.evaluate(el => el === document.activeElement)).toBe(true)
+      const scope = panel.getByTestId('navigation-scope')
+      expect.soft(await scope.count()).toBe(1)
+      if (await scope.count()) {
+        await expect(scope).toContainText(db)
+        await expect(scope).toContainText(role)
+      }
+      for (const key of ['j', 'k', 'j', 'x', 'a', 'r', 's', '?', 'Control+k']) {
+        await page.keyboard.press(key)
+      }
+      await page.screenshot({ path: `keys-${role}-${width}.png` })
+      await expect(page.getByRole('dialog')).toHaveCount(1)
+      await expect(page.getByRole('dialog', { name: 'Navigation' })).toBeVisible()
+      await expect(close).toBeFocused()
+      await page.keyboard.press('Escape')
+      await expect(opener).toBeFocused()
+      await expect(panel).toHaveCount(0)
+      if (role === 'operator') {
+        const bulk = page.getByTestId('bulk-approve-button')
+        await expect(bulk).toHaveText('Approve selected (0)')
+        await expect(bulk).toBeDisabled()
+        for (const id of ids) {
+          await expect(page.getByTestId(`bulk-select-${db}-${id}`)).not.toBeChecked()
+        }
+        await page.keyboard.press('a')
+        await expect(page.getByRole('dialog', { name: 'Approve: Analyze table t61' })).toBeVisible()
+        await page.keyboard.press('Escape')
+      }
+      expect(posts).toEqual({ single: [], bulk: [] })
+    })
+
+    test(`scope and focus survive menu navigation as ${role} at ${width}`, async ({ page }) => {
+      const { posts, opener, panel } = await openDrawer(page, role, width)
+      const current = panel.getByTestId('nav-actions')
+      await expect(current).toHaveAttribute('aria-current', 'page')
+      await current.click()
+      await expect(panel).toHaveCount(0)
+      await expect(opener).toHaveAttribute('aria-expanded', 'false')
+      await opener.click()
+      await expect(opener).toHaveAttribute('aria-expanded', 'true')
+      await panel.getByRole('button', { name: 'Advanced' }).click()
+      await expect(page.locator('#advanced-navigation')).toHaveCount(1)
+      const last = panel.getByTestId('sign-out-button')
+      const home = panel.getByRole('link', { name: 'pg_sage home' })
+      await last.focus()
+      await page.keyboard.press('Tab')
+      await expect(home).toBeFocused()
+      await page.keyboard.press('Shift+Tab')
+      await expect(last).toBeFocused()
+      await panel.getByTestId('nav-queries').click()
+      await expect(panel).toHaveCount(0)
+      await expect(page).toHaveURL(/#\/queries/)
+      await expect(page.getByTestId('database-picker')).toHaveValue(db)
+      await opener.click()
+      await expect(panel.getByTestId('nav-queries')).toHaveAttribute('aria-current', 'page')
+      await page.setViewportSize({ width: 1024, height: 768 })
+      await expect(panel).toHaveCount(0)
+      await expect(page.getByTestId('nav-queries')).toBeFocused()
+      expect(await page.evaluate(() => document.body.style.overflow)).not.toBe('hidden')
+      expect(posts).toEqual({ single: [], bulk: [] })
+    })
+  }
+}

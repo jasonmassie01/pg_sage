@@ -30,7 +30,7 @@ test('moving from #/actions to #/slos removes the picker, and back restores it',
     await page.goto('/#/actions')
     await expect(page.getByTestId('time-range-scope')).toHaveText('Ledger window')
     // ux-11: SLOs is in the collapsible Evidence group.
-    await page.getByTestId('sidebar-desktop').getByRole('button', { name: 'Evidence' }).click()
+    await page.getByTestId('sidebar-desktop').getByRole('button', { name: 'Advanced' }).click()
     await page.getByTestId('nav-slos').first().click()
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('SLOs')
     await expect(page.getByTestId('time-range-picker')).toHaveCount(0)

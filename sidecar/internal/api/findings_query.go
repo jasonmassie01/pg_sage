@@ -160,7 +160,7 @@ func buildFindingsWhere(
 	f fleet.FindingFilters,
 ) (string, []any) {
 	where := " WHERE 1=1"
-	where += selfmonitor.FindingsSQLExclusionClause()
+	where += selfmonitor.FindingsSQLExclusionClause() + " AND category <> 'agent_ask'"
 	where, args, n := appendFindingEqualityFilters(where, f)
 	// Source filter — subsystem taxonomy mapping (see §16 of
 	// reviews/archive/docs-internal/ui-redesign-v2.md). The mapping is an allowlist-to-SQL

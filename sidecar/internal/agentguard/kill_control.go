@@ -125,12 +125,16 @@ func writeFreeze(ctx context.Context, tx pgx.Tx, m freezeMark, ids []string) err
 			SELECT 'principal', t, NULLIF($2::bigint, 0), left($3, 2000), $4
 			FROM unnest($1::text[]) AS t
 			ON CONFLICT (scope, target) WHERE cleared_at IS NULL DO UPDATE
-			SET kill_id = COALESCE(sage.guard_freezes.kill_id, EXCLUDED.kill_id)`,
+			SET kill_id = COALESCE(sage.guard_freezes.kill_id, EXCLUDED.kill_id),
+               reason=EXCLUDED.reason,set_by=EXCLUDED.set_by,
+           set_at=greatest(clock_timestamp(),sage.guard_freezes.set_at+interval '1 microsecond')`,
 			[]any{ids, m.killID, m.reason, m.actor}},
 		{`INSERT INTO sage.guard_freezes (scope, target, kill_id, reason, set_by)
 			SELECT $1, $2, NULLIF($3::bigint, 0), left($4, 2000), $5 WHERE $1 <> ''
 			ON CONFLICT (scope, target) WHERE cleared_at IS NULL DO UPDATE
-			SET kill_id = COALESCE(sage.guard_freezes.kill_id, EXCLUDED.kill_id)`,
+			SET kill_id = COALESCE(sage.guard_freezes.kill_id, EXCLUDED.kill_id),
+               reason=EXCLUDED.reason,set_by=EXCLUDED.set_by,
+           set_at=greatest(clock_timestamp(),sage.guard_freezes.set_at+interval '1 microsecond')`,
 			[]any{m.flagScope, m.flagTarget, m.killID, m.reason, m.actor}},
 		{`UPDATE sage.guard_unfreeze_requests SET status = 'superseded', decided_at = now()
 			WHERE status = 'pending' AND ((scope = 'principal' AND target = ANY($1))
@@ -192,11 +196,10 @@ func (s *Switch) inflight(ctx context.Context, ids []string, all bool) ([]inflig
 	return out, nil
 }
 
-// Frozen reports a fleet or database freeze flag (D1); the gate's
-// decide.Freezes. The principal's own freeze is its status, which the
-// decider reads itself. Without the control database it fails closed with
-// ErrUnavailable.
-func (s *Switch) Frozen(ctx context.Context, _, database string) (bool, string,
+// Frozen reports any matching fleet, database or principal freeze or
+// unfinished kill. The decider also checks the principal's stored status.
+// Without the control database the gate fails closed with ErrUnavailable.
+func (s *Switch) Frozen(ctx context.Context, principal, database string) (bool, string,
 	error) {
 	pool := s.store.Pool()
 	if pool == nil {
@@ -204,10 +207,15 @@ func (s *Switch) Frozen(ctx context.Context, _, database string) (bool, string,
 	}
 	var scope, reason string
 	err := pool.QueryRow(ctx, `/* pg_sage guard_frozen v1 */
-		SELECT scope, reason FROM sage.guard_freezes
-		WHERE cleared_at IS NULL AND ((scope = 'fleet' AND target = '')
-		   OR (scope = 'database' AND target = $1))
-		ORDER BY set_at LIMIT 1`, database).Scan(&scope, &reason)
+		SELECT scope, reason FROM (
+			SELECT scope, reason, set_at FROM sage.guard_freezes
+			WHERE cleared_at IS NULL AND (scope='fleet' OR
+				(scope='principal' AND target=$2) OR (scope='database' AND target=$1))
+			UNION ALL
+			SELECT scope, reason, started_at FROM sage.guard_kills
+			WHERE finished_at IS NULL AND (scope='all' OR
+				(scope='principal' AND target=$2) OR (scope='database' AND target=$1))
+		) active ORDER BY set_at LIMIT 1`, database, principal).Scan(&scope, &reason)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, "", nil
 	}

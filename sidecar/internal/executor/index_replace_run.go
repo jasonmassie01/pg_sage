@@ -34,6 +34,9 @@ func runHook(ctx context.Context, hook func(context.Context) error) error {
 // ErrReplacePartial (the new index stays) with the recorded action.
 func (e *Executor) ExecuteIndexReplace(ctx context.Context, findingID int, sql,
 	rollbackSQL string, approvedBy *int) (int64, error) {
+	if err := e.checkAttempt(ctx, findingID); err != nil {
+		return 0, err
+	}
 	plan, err := ParseIndexReplace(sql, rollbackSQL)
 	if err != nil {
 		return 0, err
@@ -138,6 +141,9 @@ type replaceRun struct {
 func (r *replaceRun) execute(ctx context.Context, decision ActionPolicyDecision) (
 	int64, error) {
 	e := r.e
+	if err := e.verifyQueuedDecision(ctx, r.rec.ApprovedBy); err != nil {
+		return 0, err
+	}
 	claim, err := e.claimForOperator(ctx, int(r.rec.FindingID), r.sql, r.rec.ApprovedBy)
 	if err != nil {
 		return 0, err
@@ -154,15 +160,29 @@ func (r *replaceRun) execute(ctx context.Context, decision ActionPolicyDecision)
 func (r *replaceRun) steps(ctx context.Context, decision ActionPolicyDecision,
 	claim *recommendation.Claim) (int64, error) {
 	e, rec := r.e, &r.rec
-	if err := e.insertReplace(ctx, rec); err != nil {
+	if _, err := e.checkOldIndex(ctx, rec.Plan, rec.OldOID, rec.OldDefinition); err != nil {
 		return 0, err
+	}
+	if _, _, err := e.checkReplacedIndex(ctx, rec); err != nil {
+		return 0, err // before the build, not after it
+	}
+	if err := e.startApprovedAttempt(ctx, rec.FindingID, r.sql, rec.rollbackSQL(), rec.Before,
+		decision, claim); err != nil {
+		return 0, err
+	}
+	if err := e.insertReplace(ctx, rec); err != nil {
+		return 0, fmt.Errorf("%w: persist replacement before build: %w", ErrIndeterminate, err)
 	}
 	if err := e.replaceBuild(ctx, rec, decision); err != nil {
-		id := e.logReplaceAction(ctx, *rec, err, claim)
-		return id, err
+		if rec.NewOID > 0 || ambiguousExecution(err) {
+			return 0, fmt.Errorf("%w: inspect build %d: %w", ErrIndeterminate, rec.ID, err)
+		}
+		id, recordErr := e.recordReplaceAction(ctx, *rec, err, claim)
+		return id, errors.Join(err, recordErr)
 	}
 	if err := runHook(ctx, e.replaceHooks.afterCreate); err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%w: replacement interrupted after creation: %w",
+			ErrIndeterminate, err)
 	}
 	return e.replaceDropStep(ctx, rec, decision, claim)
 }
@@ -214,15 +234,22 @@ func (e *Executor) replaceDropStep(ctx context.Context, rec *indexReplaceRecord,
 		return e.abandonBuild(ctx, rec, err, claim)
 	}
 	if err := runHook(ctx, e.replaceHooks.beforeDrop); err != nil {
+		return 0, fmt.Errorf("%w: replacement interrupted before drop: %w", ErrIndeterminate, err)
+	}
+	if err := e.confirmReplaceBuild(ctx, *rec); err != nil {
 		return 0, err
+	}
+	if _, err := e.checkOldIndex(ctx, rec.Plan, rec.OldOID, rec.OldDefinition); err != nil {
+		return e.abandonBuild(ctx, rec, err, claim)
 	}
 	if err := e.moveReplace(ctx, rec, replaceDropping, "", replaceCreated,
 		replaceDropping); err != nil {
 		return 0, err
 	}
-	sql := rec.Plan.DropSQL
-	if err := ExecConcurrently(ctx, e.actionDB(), sql, e.ddlTimeout(),
-		e.lockOption(sql, decision)); err != nil {
+	if err := e.dropReplaced(ctx, rec, decision); err != nil {
+		if needsReconciliation(err) {
+			return 0, err
+		}
 		return e.partialReplace(ctx, rec, err, claim)
 	}
 	return e.completeReplace(ctx, rec, claim)
@@ -237,15 +264,18 @@ func (e *Executor) abandonBuild(ctx context.Context, rec *indexReplaceRecord, ca
 		err = e.moveReplace(ctx, rec, replaceRolledBack, cause.Error(), replaceCreated,
 			replaceDropping)
 	}
-	id := e.logReplaceAction(ctx, *rec, cause, claim)
-	return id, errors.Join(cause, err)
+	id, recordErr := e.recordReplaceAction(ctx, *rec, cause, claim)
+	return id, errors.Join(cause, err, recordErr)
 }
 
 func (e *Executor) partialReplace(ctx context.Context, rec *indexReplaceRecord,
 	dropErr error, claim *recommendation.Claim) (int64, error) {
 	cause := fmt.Errorf("%w: %w", ErrReplacePartial, dropErr)
 	stateErr := e.moveReplace(ctx, rec, replaceDropFailed, dropErr.Error(), replaceDropping)
-	id := e.logReplaceAction(ctx, *rec, cause, claim)
+	id, recordErr := e.recordReplaceAction(ctx, *rec, cause, claim)
+	if recordErr != nil {
+		return 0, errors.Join(cause, recordErr)
+	}
 	if id > 0 {
 		_ = recordActionOutcome(ctx, e.pool, e.logFn, id, "partial", cause.Error())
 	}
@@ -263,20 +293,20 @@ func (e *Executor) completeReplace(ctx context.Context, rec *indexReplaceRecord,
 		replaceCreating); err != nil {
 		return 0, err
 	}
-	id := e.logReplaceAction(ctx, *rec, nil, claim)
-	if id <= 0 {
-		return 0, errors.New("index replace: the completed replacement was not recorded")
+	id, err := e.recordReplaceAction(ctx, *rec, nil, claim)
+	if err != nil {
+		return 0, err
 	}
 	e.recordPrediction(ctx, id, rec.Before)
 	rec.ActionLogID, rec.Phase = id, replacePhaseJudging
 	return id, e.setReplaceFields(ctx, *rec)
 }
 
-// logReplaceAction records the replacement in sage.action_log (failed when
+// recordReplaceAction records the replacement in sage.action_log (failed when
 // execErr is set, monitoring otherwise).
-func (e *Executor) logReplaceAction(ctx context.Context, rec indexReplaceRecord,
-	execErr error, claim *recommendation.Claim) int64 {
-	return e.logManualActionWithDecision(ctx, int(rec.FindingID), rec.pairSQL(),
+func (e *Executor) recordReplaceAction(ctx context.Context, rec indexReplaceRecord,
+	execErr error, claim *recommendation.Claim) (int64, error) {
+	return e.recordManualAction(ctx, int(rec.FindingID), rec.pairSQL(),
 		rec.rollbackSQL(), rec.Before, execErr, rec.ApprovedBy, rec.DecisionID, claim)
 }
 

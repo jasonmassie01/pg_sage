@@ -114,8 +114,13 @@ func (e *Executor) revertIneffective(
 ) {
 	cfg := e.rollbackMonitorConfig(nil)
 	cfg.Acquire = nil
+	cfg.recoveryAction, cfg.ineffective = actionID, true
 	reason := "did not take effect: " + note
 	if rolled, err := executeRollbackSQL(ctx, e.pool, c.rollbackSQL, cfg); err != nil {
+		if needsReconciliation(err) {
+			e.logFn("executor", "inspect recovery of ineffective action %d: %v", actionID, err)
+			return
+		}
 		reason += "; revert failed: " + err.Error()
 	} else {
 		reason += "; reverted (" + rolled + ")"

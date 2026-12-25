@@ -63,12 +63,21 @@ func ExecConcurrently(
 	o := applyDDLOpts(opts)
 
 	err = withTopLevelSession(ctx, pool, run[0], timeout, o, func(conn pooledExecutor) error {
-		reportBackendPID(conn, o)
-		_, execErr := conn.Exec(ctx, run[0])
-		if execErr != nil {
-			return wrapDDLError(execErr)
+		statement := func() error {
+			reportBackendPID(conn, o)
+			if _, execErr := conn.Exec(ctx, run[0]); execErr != nil {
+				return wrapDDLError(execErr)
+			}
+			return nil
 		}
-		return nil
+		if o.around != nil {
+			sess, ok := conn.(topLevelSession)
+			if !ok {
+				return fmt.Errorf("cannot verify the drop in this session")
+			}
+			return o.around(ctx, sess, statement)
+		}
+		return statement()
 	})
 	return stoppedStatement(ctx, run[0], err)
 }
@@ -181,6 +190,9 @@ type ddlOpts struct {
 	lockTimeoutMs int
 	before        func(context.Context, pgx.Tx) error
 	after         func(context.Context, pgx.Tx) error
+	// around runs a top-level statement: an index drop checks the catalog in
+	// the same session just before and after it (CHG-04).
+	around func(context.Context, topLevelSession, func() error) error
 	// onBackendPID receives the server process of a top-level statement
 	// just before it runs (the remnant tracker watches that build).
 	onBackendPID func(uint32)

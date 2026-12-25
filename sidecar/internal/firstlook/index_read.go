@@ -29,20 +29,23 @@ const indexesSQL = tag + `SELECT x.* FROM (
     i.indclass::text AS indclass, i.indcollation::text AS indcollation,
     am.amname::text AS am,
     (i.indisunique::int + 2 * i.indisprimary::int + 4 * (con.conindid IS NOT NULL)::int
-      + 8 * i.indisvalid::int + 16 * i.indisready::int + 32 * (c.relkind = 'I')::int
+      + 8 * (i.indisvalid AND i.indislive)::int + 16 * i.indisready::int + 32 * (c.relkind = 'I')::int
       + 64 * c.relispartition::int)::int2 AS flags,
     COALESCE(pg_catalog.pg_get_expr(i.indpred, i.indrelid), '') AS pred,
     COALESCE(pg_catalog.pg_get_expr(i.indexprs, i.indrelid), '') AS exprs,
     c.relpages::bigint * (SELECT current_setting('block_size')::bigint) AS size,
     pg_catalog.pg_stat_get_numscans(i.indexrelid) AS scans,
-    COALESCE(h.inhparent, 0::oid) AS parent
+    COALESCE(h.inhparent, 0::oid) AS parent,
+    i.indoption::text, c.reloptions, i.indisreplident, i.indisclustered,
+    NOT i.indimmediate, CASE WHEN i.indisunique THEN
+      COALESCE((to_jsonb(i)->>'indnullsnotdistinct')::boolean,false) ELSE false END
   FROM pg_catalog.pg_index i
   JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
   JOIN pg_catalog.pg_class t ON t.oid = i.indrelid
   JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
   JOIN pg_catalog.pg_am am ON am.oid = c.relam
   LEFT JOIN (SELECT DISTINCT con.conindid FROM pg_catalog.pg_constraint con
-             WHERE con.contype IN ('p', 'u', 'x')) con ON con.conindid = i.indexrelid
+             WHERE con.conindid <> 0) con ON con.conindid = i.indexrelid
   LEFT JOIN pg_catalog.pg_inherits h ON h.inhrelid = i.indexrelid
   WHERE ` + userSchemas + `
   OFFSET 0) x
@@ -98,15 +101,19 @@ func readIndexesUpTo(ctx context.Context, tx pgx.Tx, limit int) ([]Index, bool, 
 
 func scanIndex(rows pgx.Rows) (Index, error) {
 	var x Index
-	var keys, classes, collations string
+	var keys, classes, collations, options string
 	var flags int16
 	if err := rows.Scan(&x.OID, &x.TableOID, &x.Schema, &x.Table, &x.Name, &keys,
 		&x.KeyColumns, &classes, &collations, &x.AccessMethod, &flags, &x.Predicate,
-		&x.Expressions, &x.SizeBytes, &x.Scans, &x.ParentOID); err != nil {
+		&x.Expressions, &x.SizeBytes, &x.Scans, &x.ParentOID, &options,
+		&x.RelOptions, &x.ReplicaIdentity, &x.Clustered, &x.Deferred, &x.NullsNotDistinct); err != nil {
 		return x, fmt.Errorf("scan index: %w", err)
 	}
 	x.setFlags(flags)
 	var err error
+	if x.Options, err = parseInt2Vector(options); err != nil {
+		return x, fmt.Errorf("scan index %d options: %w", x.OID, err)
+	}
 	if x.Columns, err = parseInt2Vector(keys); err != nil {
 		return x, fmt.Errorf("scan index %d: %w", x.OID, err)
 	}

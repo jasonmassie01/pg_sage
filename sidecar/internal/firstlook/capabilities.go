@@ -107,6 +107,9 @@ func statStatements(e Extensions, provider string) Capability {
 			"is not created in this database. pg_sage picks it up on its next "+
 			"collection cycle: no pg_sage restart is needed."
 		c.Steps = []string{createStatements}
+		if provider == prov.HorizonDB {
+			c.Steps = horizonStatementsSteps(true)
+		}
 		return c
 	case loadedKnownFalse:
 		c.Status = CapabilityNotLoaded
@@ -116,8 +119,22 @@ func statStatements(e Extensions, provider string) Capability {
 	c.Detail = "Without it pg_sage sees no query statistics: the first look and the " +
 		"catalog rules still run, query tuning does not. Once it is created, pg_sage " +
 		"picks it up on its next collection cycle: no pg_sage restart is needed."
-	c.Steps = preloadSteps(provider, "pg_stat_statements", e.PreloadLibraries)
+	if provider == prov.HorizonDB {
+		c.Steps = horizonStatementsSteps(false)
+	} else {
+		c.Steps = preloadSteps(provider, CapStatStatements, e.PreloadLibraries)
+	}
 	return c
+}
+
+func horizonStatementsSteps(loaded bool) []string {
+	steps := []string{"In the HorizonDB pool parameter group, allow pg_stat_statements " +
+		"in azure.extensions and check that pg_stat_statements.track is top or all."}
+	if !loaded {
+		steps = append(steps, "Check shared_preload_libraries. If pg_stat_statements "+
+			"is absent, add it alongside the existing libraries and schedule a pool restart.")
+	}
+	return append(steps, "As a database administrator, run "+createStatements)
 }
 
 // preloadSteps are the steps that add lib to shared_preload_libraries and
@@ -140,6 +157,15 @@ func hypoPG(e Extensions, provider string) Capability {
 	switch {
 	case e.HypoPGInstalled:
 		return c
+	case provider == prov.HorizonDB:
+		c.Status = CapabilityUnavailable
+		c.Steps = []string{"Check whether your HorizonDB version supports HypoPG " +
+			"before adding it to azure.extensions."}
+		if e.HypoPGAvailable {
+			c.Status = CapabilityMissing
+			c.Steps = append(c.Steps, "If the pool permits HypoPG, ask an administrator "+
+				"to run CREATE EXTENSION IF NOT EXISTS hypopg.")
+		}
 	case e.HypoPGAvailable:
 		c.Status = CapabilityMissing
 		c.Steps = []string{"CREATE EXTENSION IF NOT EXISTS hypopg; (needs a superuser " +
@@ -174,6 +200,12 @@ const autoExplainLogSettings = "ALTER SYSTEM SET auto_explain.log_min_duration =
 func autoExplain(e Extensions, provider string) Capability {
 	c := Capability{Name: CapAutoExplain, Status: CapabilityOK,
 		Detail: "Slow statements log their plans."}
+	if provider == prov.HorizonDB {
+		c.Status = CapabilityUnavailable
+		c.Detail = "pg_sage cannot read auto_explain plans from HorizonDB logs."
+		c.Steps = []string{"Use EXPLAIN to inspect a query plan directly on HorizonDB."}
+		return c
+	}
 	if e.AutoExplainLoaded && provider != "lakebase" {
 		return c
 	}

@@ -40,9 +40,10 @@ secrets:
   # secrets.
   encryptionKeyKey: ""
 
-# persistence backs data_dir (/var/lib/pg_sage). Without an existing claim
-# it is an emptyDir, which a pod restart empties.
+# Keep the key and route data on a named claim across pod replacements.
 persistence:
+  enabled: true
+  storageClass: ""
   existingClaim: ""
 
 # tls names a kubernetes.io/tls Secret; with it the API serves HTTPS and the

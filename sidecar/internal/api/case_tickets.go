@@ -64,7 +64,7 @@ func listCaseTicketsHandler(tickets ticketLister, chans channelLister) http.Hand
 		list, err := tickets.List(r.Context(), database)
 		if err != nil {
 			slog.Error("listing case tickets", "error", err)
-			jsonError(w, "could not read case tickets", http.StatusInternalServerError)
+			deny(w, "could not read case tickets", http.StatusInternalServerError)
 			return
 		}
 		jsonResponse(w, map[string]any{"tickets": list, "jira_enabled": jiraEnabled(r.Context(),
@@ -83,7 +83,7 @@ func createCaseTicketHandler(
 		}
 		c, status, msg := findTicketCase(r.Context(), mgr, req)
 		if status != 0 {
-			jsonError(w, msg, status)
+			deny(w, msg, status)
 			return
 		}
 		if req.ChannelID == 0 {
@@ -192,19 +192,19 @@ func readCaseState(
 func writeCaseTicketError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, cases.ErrTicketInProgress):
-		jsonError(w, "this case's ticket is being created; retry in a moment",
+		deny(w, "this case's ticket is being created; retry in a moment",
 			http.StatusConflict)
 	case errors.Is(err, cases.ErrTicketIntegrationMissing):
-		jsonError(w, "no enabled Jira integration: add a Jira channel under Notifications",
+		deny(w, "no enabled Jira integration: add a Jira channel under Notifications",
 			http.StatusConflict)
 	case errors.Is(err, cases.ErrTicketInvalid):
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, cases.ErrTicketUnauthorized):
-		jsonError(w, "Jira refused the credentials (ticket_sync: unauthorized)",
+		deny(w, "Jira refused the credentials (ticket_sync: unauthorized)",
 			http.StatusBadGateway)
 	default:
 		slog.Error("creating case ticket", "error", notify.RedactError(err))
-		jsonError(w, "could not create the Jira issue; see the sidecar log",
+		deny(w, "could not create the Jira issue; see the sidecar log",
 			http.StatusBadGateway)
 	}
 }

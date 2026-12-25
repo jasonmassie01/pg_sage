@@ -135,7 +135,9 @@ func chainProbeConfig() *config.Config {
 
 func realProbe(pool *pgxpool.Pool, cfg *config.Config) LockChainProbe {
 	return func(ctx context.Context) ([]analyzer.Finding, error) {
-		return analyzer.ProbeLockChains(ctx, pool, cfg, nil)
+		return analyzer.ProbeLockChainsAt(ctx, pool, cfg, nil, func() time.Time {
+			return time.Now().Add(61 * time.Second)
+		})
 	}
 }
 
@@ -218,7 +220,7 @@ func TestFastPathDB_RealChainOpensIncidentAndNotifies(t *testing.T) {
 	}
 
 	chain.release()
-	resolveAfterRelease(t, ctx, eng, pool, db, rec)
+	resolveAfterRelease(t, ctx, lt, pool, db, rec)
 }
 
 func assertHolderIdentity(t *testing.T, rows []openRow, chain *blockingChain) {
@@ -239,24 +241,33 @@ func assertHolderIdentity(t *testing.T, rows []openRow, chain *blockingChain) {
 	}
 }
 
-// resolveAfterRelease runs analyzer cycles until the released chain's
-// incident auto-resolves, and expects exactly one incident_resolved.
+// Observe the real released chain through the same watcher. Only a
+// complete clean minute can settle it, even with many analyzer cycles.
 func resolveAfterRelease(
-	t *testing.T, ctx context.Context, eng *Engine, pool *pgxpool.Pool,
+	t *testing.T, ctx context.Context, lt *LockChainTicker, pool *pgxpool.Pool,
 	db string, rec *recordingDispatcher,
 ) {
 	t.Helper()
-	for i := 0; i < 6 && len(openLockRows(t, ctx, pool, db)) > 0; i++ {
-		eng.AnalyzeContext(ctx, quietSnapshot(), nil, chainProbeConfig(), nil)
-		if err := eng.PersistIncidents(ctx, pool); err != nil {
-			t.Fatalf("persist: %v", err)
+	base := time.Now().Add(65 * time.Second)
+	now := base
+	lt.eng.now = func() time.Time { return now }
+	for _, secs := range []int{0, 59, 60, 61} {
+		now = base.Add(time.Duration(secs) * time.Second)
+		if err := lt.Tick(ctx); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if n := len(openLockRows(t, ctx, pool, db)); n != 0 {
-		t.Fatalf("incident still open after the chain was released")
-	}
-	if n := len(rec.byType("incident_resolved")); n != 1 {
-		t.Fatalf("incident_resolved sent %d times, want 1", n)
+		want := 1
+		if secs >= 60 {
+			want = 0
+		}
+		rows := openLockRows(t, ctx, pool, db)
+		if len(rows) != want || len(rec.byType("incident_resolved")) != 1-want {
+			t.Fatalf("second %d open %d, recovery messages %d", secs, len(rows),
+				len(rec.byType("incident_resolved")))
+		}
+		if len(rows) > 0 && len(rows[0].chain) > 0 && rows[0].chain[0].Blocker != nil {
+			t.Fatalf("stale session still actionable after %d s", secs)
+		}
 	}
 }
 

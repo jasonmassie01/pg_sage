@@ -381,8 +381,19 @@ func TestEnsure_RefusedBeforePG16(t *testing.T) {
 	req := RoleRequest{PrincipalID: p.ID, Cluster: Cluster{Key: "old", Admin: super},
 		Approval: Approval{ApprovedBy: 1}, Executor: executor.New(super, nil,
 			time.Now(), nil)}
-	_, err = m.Ensure(context.Background(), req)
-	require.ErrorIs(t, err, ErrRoleManagementUnsupported)
-	_, err = m.Retire(context.Background(), req)
-	require.ErrorIs(t, err, ErrRoleManagementUnsupported)
+	for _, run := range []func(context.Context, RoleRequest) (RoleResult, error){
+		m.Ensure, m.Retire,
+	} {
+		got, err := run(t.Context(), req)
+		require.ErrorIs(t, err, ErrRoleManagementUnsupported)
+		require.Zero(t, got.ActionID)
+		var touched bool
+		err = super.QueryRow(t.Context(), `SELECT
+			EXISTS (SELECT FROM pg_roles WHERE rolname IN ($1, $2))
+			OR EXISTS (SELECT FROM sage.action_log WHERE principal_id = $3)
+			OR EXISTS (SELECT FROM sage.execution_attempt WHERE pre_state->>'principal_id' = $4)`,
+			p.BrokerRole(), p.LoginRole(), p.ID, p.ID).Scan(&touched)
+		require.NoError(t, err)
+		require.False(t, touched)
+	}
 }

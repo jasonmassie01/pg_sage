@@ -40,6 +40,8 @@ const (
 	IDNotification = "notification"
 	IDMetaDB       = "meta_db"
 	IDClockSkew    = "clock_skew"
+	IDTableRead    = "table_read"
+	IDSQLParser    = "sql_parser"
 )
 
 // detailNoConnection is every database check's detail after the
@@ -151,7 +153,7 @@ func Run(ctx context.Context, in Inputs) Report {
 		modelCheck(ctx, in.Model, in.ModelSkipped),
 		notifyCheck(ctx, in.Notify),
 		metaCheck(ctx, in.Meta, in.MetaErr, in.ExpectedSteps),
-		db.clock,
+		db.clock, db.tableRead, parserCheck(),
 	}
 	for i := range checks {
 		checks[i].Detail = Mask(checks[i].Detail, in.Secrets)

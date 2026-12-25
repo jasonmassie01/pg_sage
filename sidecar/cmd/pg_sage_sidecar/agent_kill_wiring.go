@@ -26,6 +26,7 @@ import (
 // steps directly and audits them in agents.kill_fallback_log.
 
 var agentKill atomic.Pointer[agentguard.Switch]
+var agentKillInit sync.Mutex
 
 // startAgentKill builds the switch on the governance control database and
 // reconciles a fallback log left by a kill that ran while it was down.
@@ -42,7 +43,8 @@ func startAgentKill(ctx context.Context, c *config.Config, mgr *fleet.DatabaseMa
 	kc := killConfig(c)
 	sw, err := agentguard.NewSwitch(agentguard.KillDeps{Store: agentguard.NewStore(control),
 		Keyring: kr, Targets: killTargets(mgr), Config: kc,
-		Fallback: agentguard.NewFallbackLog(c.Agents.KillFallbackLog)})
+		WithReleaseRoster: releaseRoster(mgr),
+		Fallback:          agentguard.NewFallbackLog(c.Agents.KillFallbackLog)})
 	if err != nil {
 		logError("agents", "the agent kill switch is unavailable: %v", err)
 		return
@@ -123,6 +125,27 @@ func clusterKeyOf(ctx context.Context, name string, pool *pgxpool.Pool) string {
 	return key
 }
 
+// releaseRoster reserves publication through the review and its commit.
+// A flag release never opens a connection to a member. Health gates release
+// independently of its stable registration key.
+func releaseRoster(mgr *fleet.DatabaseManager) agentguard.ReleaseRoster {
+	return func(ctx context.Context, run func([]agentguard.ReleaseRegistration) error) error {
+		if mgr == nil {
+			return agentguard.ErrUnavailable
+		}
+		return mgr.WithLifecycle(ctx, func(*fleet.LifecycleMutation) error {
+			insts := mgr.Instances()
+			roster := make([]agentguard.ReleaseRegistration, 0, len(insts))
+			for name, inst := range insts {
+				ready := inst != nil && inst.Pool != nil && inst.SnapshotStatus().Connected
+				roster = append(roster, agentguard.ReleaseRegistration{Name: name,
+					Key: inst.RegistrationKey(), Available: ready})
+			}
+			return run(roster)
+		})
+	}
+}
+
 // killTargets lists the fleet's databases at kill time, by name.
 func killTargets(mgr *fleet.DatabaseManager) func(context.Context) (
 	[]agentguard.KillTarget, error) {
@@ -140,6 +163,7 @@ func killTargets(mgr *fleet.DatabaseManager) func(context.Context) (
 		for _, name := range names {
 			inst := insts[name]
 			if inst == nil || inst.Pool == nil {
+				out = append(out, agentguard.KillTarget{Name: name})
 				continue
 			}
 			out = append(out, killTarget(ctx, name, inst))
@@ -165,18 +189,33 @@ func killTarget(ctx context.Context, name string,
 }
 
 // lateKillSwitch is the API's view of the switch: 503 until it exists.
-type lateKillSwitch struct{}
+type lateKillSwitch struct {
+	cfg  *config.Config
+	mgr  *fleet.DatabaseManager
+	meta *metaDBState
+}
 
-func (lateKillSwitch) sw() (*agentguard.Switch, error) {
+func (l lateKillSwitch) sw(ctx context.Context) (*agentguard.Switch, error) {
 	if sw := agentKill.Load(); sw != nil {
 		return sw, nil
+	}
+	// A configured control database can join after the API starts.
+	if l.cfg != nil && controlPoolOf(l.cfg, l.mgr, l.meta) != nil {
+		agentKillInit.Lock()
+		defer agentKillInit.Unlock()
+		if agentKill.Load() == nil {
+			startAgentKill(ctx, l.cfg, l.mgr, l.meta)
+		}
+		if sw := agentKill.Load(); sw != nil {
+			return sw, nil
+		}
 	}
 	return nil, agentguard.ErrUnavailable
 }
 
 func (l lateKillSwitch) Kill(ctx context.Context, r agentguard.KillRequest) (
 	agentguard.KillReport, error) {
-	sw, err := l.sw()
+	sw, err := l.sw(ctx)
 	if err != nil {
 		return agentguard.KillReport{}, err
 	}
@@ -185,7 +224,7 @@ func (l lateKillSwitch) Kill(ctx context.Context, r agentguard.KillRequest) (
 
 func (l lateKillSwitch) Freeze(ctx context.Context, r agentguard.FreezeRequest) (
 	agentguard.KillReport, error) {
-	sw, err := l.sw()
+	sw, err := l.sw(ctx)
 	if err != nil {
 		return agentguard.KillReport{}, err
 	}
@@ -194,7 +233,7 @@ func (l lateKillSwitch) Freeze(ctx context.Context, r agentguard.FreezeRequest) 
 
 func (l lateKillSwitch) Unfreeze(ctx context.Context, r agentguard.UnfreezeRequest) (
 	agentguard.UnfreezeResult, error) {
-	sw, err := l.sw()
+	sw, err := l.sw(ctx)
 	if err != nil {
 		return agentguard.UnfreezeResult{}, err
 	}
@@ -203,7 +242,7 @@ func (l lateKillSwitch) Unfreeze(ctx context.Context, r agentguard.UnfreezeReque
 
 func (l lateKillSwitch) Release(ctx context.Context, r agentguard.ReleaseRequest) (
 	agentguard.UnfreezeResult, error) {
-	sw, err := l.sw()
+	sw, err := l.sw(ctx)
 	if err != nil {
 		return agentguard.UnfreezeResult{}, err
 	}
@@ -211,9 +250,18 @@ func (l lateKillSwitch) Release(ctx context.Context, r agentguard.ReleaseRequest
 }
 
 func (l lateKillSwitch) OpenFreezes(ctx context.Context) (agentguard.FreezeList, error) {
-	sw, err := l.sw()
+	sw, err := l.sw(ctx)
 	if err != nil {
 		return agentguard.FreezeList{}, err
 	}
 	return sw.OpenFreezes(ctx)
+}
+
+func (l lateKillSwitch) OpenFreeze(ctx context.Context, scope, target string) (
+	agentguard.FreezeList, error) {
+	sw, err := l.sw(ctx)
+	if err != nil {
+		return agentguard.FreezeList{}, err
+	}
+	return sw.OpenFreeze(ctx, scope, target)
 }

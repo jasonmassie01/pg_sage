@@ -16,6 +16,7 @@ import (
 // the wraparound trends are then held, not projected) and the current
 // tables, slots and sequences, each with whether it could be read.
 type EvalInput struct {
+	disk            *diskState
 	XID             *probes.XIDRunway
 	Trends          []probes.RunwayTrend
 	TrendsOK        bool
@@ -66,8 +67,14 @@ func Evaluate(in EvalInput, opts Options) ([]Runway, []string) {
 	if in.TrendsOK && in.SequencesOK && in.trendsComplete(CategorySequence) {
 		evaluated = append(evaluated, CategorySequence)
 	}
+	if in.disk != nil && in.disk.issue != nil {
+		out = append(out, *in.disk.issue)
+	}
 	if in.TrendsOK {
 		for _, tr := range in.Trends {
+			if in.disk != nil && tr.Kind == probes.RunwayDiskUsed {
+				continue
+			}
 			if r, ok := trendRunway(tr, in, opts); ok {
 				out = append(out, r)
 			}

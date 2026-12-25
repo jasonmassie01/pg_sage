@@ -12,17 +12,17 @@ import (
 
 // Post-test audit additions for incident narration.
 
-func TestDecorateEvents_EscalatedIsNarrated(t *testing.T) {
+func TestNarrationBatch_EscalatedIsNarrated(t *testing.T) {
 	s := newNarrServer(t, func(_ int, w http.ResponseWriter) {
 		writeCompletion(w, groundedFinal, nil)
 	})
 	eng := narrEngine(s.srv.URL, true)
 	inc := lockIncident(t)
 	ev := notify.IncidentEscalatedEvent(incidentInfo(&inc))
-	out := eng.decorateEvents(context.Background(),
+	out := eng.narrationBatch(context.Background(),
 		[]pendingEvent{{event: ev, incident: inc}})
-	if out[0].Data["narrative_source"] != NarrationLLM ||
-		!strings.Contains(out[0].Body, "Summary (LLM, cites E2)") {
+	if out[0].Source != NarrationLLM || len(out[0].Citations) != 1 ||
+		out[0].Citations[0] != "E2" {
 		t.Fatalf("escalated event = %+v", out[0])
 	}
 }
@@ -69,8 +69,8 @@ func TestPersistIncidents_NarrationFailureStillDelivers(t *testing.T) {
 	det := rec.byType("incident_detected")
 	if len(det) != 1 || det[0].Data["database"] != db ||
 		det[0].Data["narrative_source"] != NarrationDeterministic ||
-		!strings.Contains(det[0].Data["narrative_fallback_reason"].(string),
-			"rate limited") {
+		det[0].Data["narrative_fallback_reason"] != nil ||
+		!strings.Contains(det[0].Body, "Summary (deterministic)") {
 		t.Fatalf("detected events = %+v", det)
 	}
 }

@@ -18,12 +18,14 @@ import (
 
 // Collector runs periodic stats collection against the target database.
 type Collector struct {
-	pool     *pgxpool.Pool
-	cfg      *config.Config
-	breaker  *CircuitBreaker
-	mu       sync.RWMutex
-	latest   *Snapshot
-	previous *Snapshot
+	checkAgain chan chan error
+	monitoring config.CycleSettings
+	pool       *pgxpool.Pool
+	cfg        *config.Config
+	breaker    *CircuitBreaker
+	mu         sync.RWMutex
+	latest     *Snapshot
+	previous   *Snapshot
 	// caps is what the database can report, re-derived each cycle
 	// (guarded by mu); probeDB replaces the probe's querier (tests).
 	caps       capState
@@ -43,9 +45,7 @@ type Collector struct {
 	// pins are the queryids sampled whatever their rank (watch.go).
 	pins pinRegistry
 
-	// skipConfigSnapshots is set before Run when no advisor will consume
-	// the configuration snapshot.
-	skipConfigSnapshots bool
+	modelReady func() bool
 
 	// stepOverrides replaces catalog category readers (tests).
 	stepOverrides map[string]func(context.Context, *Snapshot) error
@@ -102,9 +102,10 @@ func New(
 	logFn func(string, string, ...any),
 ) *Collector {
 	return &Collector{
-		pool: pool,
-		cfg:  cfg,
-		caps: capState{caps: seedCapabilities(pgVersionNum, cfg)},
+		checkAgain: make(chan chan error),
+		pool:       pool,
+		cfg:        cfg,
+		caps:       capState{caps: seedCapabilities(pgVersionNum, cfg)},
 		breaker: NewCircuitBreaker(
 			cfg.Safety.CPUCeilingPct,
 			cfg.Safety.BackoffConsecutiveSkips,
@@ -124,15 +125,23 @@ func New(
 	}
 }
 
-// WithoutConfigSnapshots stops the advisor's per-cycle configuration
-// snapshot (pg_settings and every table's reloptions). The runtime calls
-// it, before Run, when no advisor will run, e.g. without a usable LLM.
-func (c *Collector) WithoutConfigSnapshots() { c.skipConfigSnapshots = true }
+// WithModelReadiness binds a live check before the first collection.
+func (c *Collector) WithModelReadiness(ready func() bool) { c.modelReady = ready }
 
 // CollectsConfigSnapshots reports whether each cycle gathers the
 // advisor's configuration snapshot.
 func (c *Collector) CollectsConfigSnapshots() bool {
-	return c.cfg.Advisor.Enabled && !c.skipConfigSnapshots
+	return c.currentConfig().Advisor.Enabled && (c.modelReady == nil || c.modelReady())
+}
+
+func (c *Collector) WithMonitoring(source func() *config.Config) { c.monitoring.Bind(source) }
+func (c *Collector) currentConfig() *config.Config               { return c.monitoring.Current(c.cfg) }
+func (c *Collector) refreshSettings() {
+	if next := c.monitoring.Refresh(); next != nil {
+		c.breaker.mu.Lock()
+		c.breaker.cpuCeilingPct = next.Safety.CPUCeilingPct
+		c.breaker.mu.Unlock()
+	}
 }
 
 // Run starts the collection loop, blocking until ctx is cancelled.
@@ -148,7 +157,7 @@ func (c *Collector) Run(ctx context.Context) {
 	// the analyzer's first cycle within the first minute (five-minute time
 	// to value).
 	if ctx.Err() == nil {
-		c.trackedCycle(ctx, ticker)
+		_ = c.trackedCycle(ctx, ticker) // the loop tracker records the outcome
 	}
 
 	for {
@@ -156,8 +165,10 @@ func (c *Collector) Run(ctx context.Context) {
 		case <-ctx.Done():
 			c.logFn("INFO", "collector stopped")
 			return
+		case done := <-c.checkAgain:
+			done <- c.trackedCycle(ctx, ticker)
 		case <-ticker.C:
-			c.trackedCycle(ctx, ticker)
+			_ = c.trackedCycle(ctx, ticker) // the loop tracker records the outcome
 		}
 	}
 }
@@ -166,6 +177,7 @@ func (c *Collector) Run(ctx context.Context) {
 // produced no stored snapshot (skipped, collection or persist failed),
 // each already logged, so the loop tracker counts it (observability-06).
 func (c *Collector) cycle(ctx context.Context, ticker intervalResetter) error {
+	c.refreshSettings()
 	c.meter.start()
 	if d := c.breaker.ShouldSkip(withStep(ctx, "load"), c.loadQuerier()); d.Skip {
 		c.meter.abandon()
@@ -186,6 +198,7 @@ func (c *Collector) cycle(ctx context.Context, ticker intervalResetter) error {
 		return fmt.Errorf("collect: %w", err)
 	}
 
+	c.recordCopies(ctx, snap)
 	c.mu.Lock()
 	c.previous = c.latest
 	c.latest = snap
@@ -214,7 +227,7 @@ func (c *Collector) skipCycle(ticker intervalResetter, d Decision) {
 	c.logFn("WARN", "circuit breaker skip: %s", d.cause())
 	if c.breaker.IsDormant() {
 		c.logFn("WARN", "circuit breaker dormant, using dormant interval")
-		c.usePeriod(ticker, c.cfg.Safety.DormantInterval())
+		c.usePeriod(ticker, c.currentConfig().Safety.DormantInterval())
 	}
 }
 
@@ -231,6 +244,14 @@ func (c *Collector) LatestSnapshot() *Snapshot {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.latest
+}
+
+// SnapshotPair takes both readings under the same lock. Independent reads
+// can pair a sample with itself when a collector publishes between them.
+func (c *Collector) SnapshotPair() (latest, previous *Snapshot) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.latest, c.previous
 }
 
 // PreviousSnapshot returns the snapshot before the latest (thread-safe).

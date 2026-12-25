@@ -45,7 +45,7 @@ type bulkApproveItem struct {
 	CardHash string `json:"card_hash"`
 }
 
-// bulkApproveResult is what happened to one item: approved (ran),
+// bulkApproveResult is what happened to one item: approved (ran), executing,
 // scheduled (for the next window), failed (approved, its SQL failed) or
 // refused (not approved; Code and Reason say why).
 type bulkApproveResult struct {
@@ -53,6 +53,7 @@ type bulkApproveResult struct {
 	Database           string `json:"database"`
 	Status             string `json:"status"`
 	Executed           bool   `json:"executed"`
+	ExecutionStarted   bool   `json:"execution_started,omitempty"`
 	Code               string `json:"code,omitempty"`
 	Reason             string `json:"reason,omitempty"`
 	ActionLogID        any    `json:"action_log_id,omitempty"`
@@ -67,11 +68,11 @@ func (h *approvalCardHandlers) bulkApprove(w http.ResponseWriter, r *http.Reques
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 	if err := dec.Decode(&req); err != nil {
-		sreErrorCode(w, "invalid JSON body", "invalid_request", http.StatusBadRequest)
+		denyCode(w, "invalid JSON body", "invalid_request", http.StatusBadRequest)
 		return
 	}
 	if msg := h.validateBulk(req.Items); msg != "" {
-		sreErrorCode(w, msg, "invalid_request", http.StatusBadRequest)
+		denyCode(w, msg, "invalid_request", http.StatusBadRequest)
 		return
 	}
 	user := UserFromContext(r.Context())
@@ -89,7 +90,7 @@ func (h *approvalCardHandlers) bulkApprove(w http.ResponseWriter, r *http.Reques
 	}
 	jsonResponse(w, map[string]any{"results": results, "approved": counts["approved"],
 		"scheduled": counts["scheduled"], "refused": counts["refused"],
-		"failed": counts["failed"]})
+		"failed": counts["failed"], "executing": counts["executing"]})
 }
 
 // validateBulk checks the whole request before any item is read; it names
@@ -153,12 +154,13 @@ func (h *approvalCardHandlers) approveOne(r *http.Request, item bulkApproveItem,
 		return res
 	}
 	as := store.NewActionStore(inst.Pool)
+	ctx = store.WithExpectedProposal(ctx, c.Reference)
 	body, refused := approveAndRunExpecting(ctx, as, inst.Executor, item.ID, userID, c.SQL)
 	if refused != nil {
 		return refusedResult(ctx, as, item, refused)
 	}
 	out := bulkOutcome(item, body)
-	if out.Status == "approved" || out.Status == "scheduled" {
+	if out.Status == "approved" || out.Status == "scheduled" || out.Status == "executing" {
 		recordDecision(r, inbox.KindChangeApproval, c.ProposedAt)
 	}
 	return out
@@ -168,8 +170,11 @@ func (h *approvalCardHandlers) approveOne(r *http.Request, item bulkApproveItem,
 // exists, still waits, shows the hash the caller saw, and is safe tier.
 func (h *approvalCardHandlers) bulkCard(ctx context.Context, inst *fleet.DatabaseInstance,
 	item bulkApproveItem) (approvalcard.Card, bulkApproveResult, bool) {
+	reg := bindCardRegistration(inst)
 	c, err := h.cardLoader(ctx, inst).Card(ctx, item.ID)
 	switch {
+	case !reg.current(h.mgr):
+		return c, refuse(item, "content_changed", "database changed, review again"), false
 	case errors.Is(err, approvalcard.ErrNotFound):
 		return c, refuse(item, "not_found", "queue item not found"), false
 	case errors.Is(err, approvalcard.ErrPlanStepItem):
@@ -183,7 +188,7 @@ func (h *approvalCardHandlers) bulkCard(ctx context.Context, inst *fleet.Databas
 	case c.Status != "pending":
 		return c, refuse(item, "not_pending",
 			"the action is no longer awaiting approval ("+c.Status+")"), false
-	case item.CardHash != c.CardHash:
+	case item.CardHash != reg.reviewHash(c):
 		return c, refuse(item, "content_changed",
 			"the action changed after this card was shown; review it again"), false
 	case !strings.EqualFold(strings.TrimSpace(c.Risk.Tier), safeTier):
@@ -211,6 +216,9 @@ func refusedResult(ctx context.Context, as *store.ActionStore, item bulkApproveI
 	if refused.status == http.StatusNotFound {
 		return refuse(item, "not_found", "queue item not found")
 	}
+	if refused.code != "" {
+		return refuse(item, refused.code, refused.msg)
+	}
 	return refuse(item, "not_eligible", refused.msg)
 }
 
@@ -220,17 +228,25 @@ func bulkOutcome(item bulkApproveItem, body map[string]any) bulkApproveResult {
 	status, _ := body["status"].(string)
 	out.Executed, _ = body["executed"].(bool)
 	switch status {
+	case "executing":
+		out.Status, out.ExecutionStarted = status, true
 	case "approved":
 		out.Status = "approved"
 		out.ActionLogID = body["action_log_id"]
 		out.VerificationStatus, _ = body["verification_status"].(string)
+	case "indeterminate", "executed_but_unrecorded":
+		out.Status, out.Code = status, status
+		out.Reason, _ = body["error"].(string)
 	case "scheduled":
 		out.Status = "scheduled"
 		out.RunAfter = body["run_after"]
 		out.RunAfterLabel, _ = body["run_after_label"].(string)
 	default:
 		out.Status = "failed"
-		out.Code = "execution_failed"
+		out.Code, _ = body["code"].(string)
+		if out.Code == "" {
+			out.Code = "execution_failed"
+		}
 		out.Reason, _ = body["error"].(string)
 	}
 	return out

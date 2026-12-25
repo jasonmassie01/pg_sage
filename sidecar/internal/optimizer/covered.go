@@ -1,6 +1,10 @@
 package optimizer
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/pg-sage/sidecar/internal/sqltoken"
+)
 
 // coverShape is an index's shape for coverage: ordered key shapes (with
 // collation, operator class and, for btree, ordering), the bare key
@@ -128,26 +132,38 @@ func predicateServes(have, want string, implied bool) bool {
 }
 
 func hasOr(pred string) bool {
-	for _, w := range strings.Fields(pred) {
-		if strings.EqualFold(w, "or") {
+	for _, t := range sqltoken.Tokenize(pred) {
+		// BETWEEN has an AND separator that is not boolean conjunction.
+		if !t.Quoted && (t.Text == "or" || t.Text == "between" || t.Text == "case") {
 			return true
 		}
 	}
 	return false
 }
 
-// andTerms splits a canonical predicate on AND, lower-cased.
 func andTerms(pred string) []string {
-	var out, cur []string
-	for _, w := range strings.Fields(pred) {
-		if strings.EqualFold(w, "and") {
-			out, cur = append(out, strings.ToLower(strings.Join(cur, " "))), nil
+	var out []string
+	pred = canonicalShape(pred)
+	depth, start := 0, 0
+	for _, t := range sqltoken.Tokenize(pred) {
+		if t.Quoted {
 			continue
 		}
-		cur = append(cur, w)
+		switch t.Text {
+		case "(":
+			depth++
+		case ")":
+			depth--
+		case "and":
+			if depth == 0 {
+				out = append(out, andTerms(pred[start:t.Start])...)
+				start = t.End
+			}
+		}
 	}
-	if len(cur) > 0 {
-		out = append(out, strings.ToLower(strings.Join(cur, " ")))
+	tail := strings.TrimSpace(pred[start:])
+	if start == 0 {
+		return []string{tail}
 	}
-	return out
+	return append(out, andTerms(tail)...)
 }

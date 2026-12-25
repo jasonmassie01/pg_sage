@@ -13,11 +13,7 @@ import (
 
 // These fixtures are local to each test; no shared concurrent state is used.
 func TestRouteFailureRecordsParkedDecision(t *testing.T) {
-	fixture := newCustodianFixture(Invariant{
-		Kind: InvariantMissingFKIndex, Schema: "public", Table: "orders",
-		ProposedSQL: "CREATE INDEX orders_customer_idx ON orders(customer_id)",
-	})
-	fixture.policy.AllowFKIndexApply = true
+	fixture := routedFixture()
 	routeErr := errors.New("verification unavailable")
 	custodian := fixture.custodian()
 	custodian.router = failingRoute{routeErr}
@@ -30,7 +26,7 @@ func TestRouteFailureRecordsParkedDecision(t *testing.T) {
 	}
 	record := fixture.records.items[0]
 	if record.Decision.Disposition != DispositionPark || record.Decision.AutoApply ||
-		record.Decision.MayDeleteData || record.Decision.Route != RouteVerifyIndex ||
+		record.Decision.MayDeleteData || record.Decision.Route != RouteRetention ||
 		!strings.Contains(record.Decision.Reason, "routing failed") ||
 		record.Invariant.ProposedSQL != fixture.detector.items[0].ProposedSQL {
 		t.Fatalf("record=%+v", record)
@@ -38,10 +34,7 @@ func TestRouteFailureRecordsParkedDecision(t *testing.T) {
 }
 
 func TestRouteAndRecordFailuresBothPropagate(t *testing.T) {
-	fixture := newCustodianFixture(Invariant{
-		Kind: InvariantMissingFKIndex, Schema: "public", Table: "orders",
-	})
-	fixture.policy.AllowFKIndexApply = true
+	fixture := routedFixture()
 	custodian := fixture.custodian()
 	routeErr, recordErr := errors.New("route failure"), errors.New("record failure")
 	custodian.router = failingRoute{routeErr}
@@ -145,9 +138,9 @@ func TestRouteAndRecordErrorsOfAContinuedScanAreBothReturned(t *testing.T) {
 	routeErr, recordErr := errors.New("route failure"), errors.New("record failure")
 	router := newScriptRouter()
 	router.set("first", routeErr)
-	items := []Invariant{fkInvariant("public", "first", "fk"),
-		fkInvariant("public", "second", "fk")}
-	custodian := NewCustodian(&fakeDetector{items: items}, &targetContracts{},
+	items := []Invariant{routeInvariant("public", "first"),
+		routeInvariant("public", "second")}
+	custodian := NewCustodian(&fakeDetector{items: items}, routeContracts(),
 		&fakeLedger{}, router, failingRecord{recordErr}, testPolicy())
 	result, err := custodian.Scan(context.Background())
 	if !errors.Is(err, routeErr) || !errors.Is(err, recordErr) {

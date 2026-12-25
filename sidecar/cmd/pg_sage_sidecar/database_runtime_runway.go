@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pg-sage/sidecar/internal/autonomy"
+	"github.com/pg-sage/sidecar/internal/backup"
 	"github.com/pg-sage/sidecar/internal/catalogread"
 	"github.com/pg-sage/sidecar/internal/cloudtel"
 	"github.com/pg-sage/sidecar/internal/config"
@@ -88,13 +89,23 @@ func (rt *databaseRuntime) diskCapacity() autonomy.DiskCapacityProvider {
 	return providerDiskCapacity{cloud: rt.cloud}
 }
 
-// runwayCapacity is the provider capacity of the runway monitor and the
-// forecaster (nil without managed-cloud telemetry: the declared capacity
-// alone, as before).
+// runwayCapacity prefers measured capacity. On a self-hosted database the
+// operator's answer is read when sampled, without restarting the monitor.
 func (rt *databaseRuntime) runwayCapacity() runway.CapacitySource {
 	disk := rt.diskCapacity()
 	if disk == nil {
-		return nil
+		if rt.executor == nil || rt.executor.PermissionStore() == nil {
+			return nil
+		}
+		store := rt.executor.PermissionStore()
+		return func(ctx context.Context) (float64, string, bool) {
+			s, err := backup.Bind(ctx, store, rt.spec.Name)
+			if err != nil {
+				return 0, runway.CapacityDeclared, false
+			}
+			a, err := s.Read(ctx)
+			return float64(a.DiskBytes), runway.CapacityDeclared, err == nil && a.DiskBytes > 0
+		}
 	}
 	return func(ctx context.Context) (float64, string, bool) {
 		bytes, err := disk.CapacityBytes(ctx)

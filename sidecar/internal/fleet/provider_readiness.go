@@ -51,6 +51,15 @@ var adapterReadiness = map[string]adapterReadinessSpec{
 		"the azure.extensions allow-list controls CREATE EXTENSION",
 		"log access flows through Azure Monitor diagnostic settings",
 	}},
+	prov.HorizonDB: {extensions: map[string]string{
+		"pg_stat_statements": "azure_extensions_allowlist_required",
+		"hypopg":             "unknown",
+		"pg_hint_plan":       "unknown",
+		"auto_explain":       "unknown",
+	}, limitations: []string{
+		"Azure HorizonDB settings are guidance-only. Review the compute pool's parameter group.",
+		"Allow pg_stat_statements in azure.extensions and install it in the target database.",
+	}},
 	// CloudNativePG (market-12): plain PostgreSQL whose operator owns
 	// postgresql.conf; the image decides which extensions exist.
 	prov.CNPG: {extensions: map[string]string{"pg_stat_statements": "unknown",

@@ -8,6 +8,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/cost"
 	"github.com/pg-sage/sidecar/internal/evidence/workpack"
 	"github.com/pg-sage/sidecar/internal/review/candidate"
+	"github.com/pg-sage/sidecar/internal/words"
 )
 
 // IdleDays is the fewest quiet days that make a database idle.
@@ -40,10 +41,6 @@ func QuietDays(days []DayCalls) int {
 	return n
 }
 
-// Idle is the idle-database rule (fleetpol-03 reuses it): IdleDays or
-// more quiet days.
-func Idle(days []DayCalls) bool { return QuietDays(days) >= IdleDays }
-
 // idle emits the idle-database advice, with the database's size and,
 // with a storage rate, its monthly storage cost.
 func (b *builder) idle(db workpack.Series) {
@@ -60,10 +57,10 @@ func (b *builder) idle(db workpack.Series) {
 	}
 	q := map[string]float64{QuantityQuietDays: float64(quiet)}
 	size, known := lastSize(db)
-	sizeText := "its size is not measured"
+	sizeDetail := "its size is not measured"
 	if known {
 		q[QuantitySizeBytes] = size
-		sizeText = "it holds " + bytesText(size)
+		sizeDetail = "it holds " + words.SizeLabel(size)
 	}
 	money := storageCost(b.in.Rates, size, known, q)
 	b.emit(candidate.Candidate{Kind: KindIdleDatabase, Target: b.databaseTarget(),
@@ -71,7 +68,7 @@ func (b *builder) idle(db workpack.Series) {
 		Reason: fmt.Sprintf("No workload calls (pg_sage's own statements excluded) for "+
 			"the last %d days; %s. Monthly storage cost: %s. If nothing needs it, archive "+
 			"and drop it: that is an operator's decision, never pg_sage's.", quiet,
-			sizeText, money),
+			sizeDetail, money),
 		Prediction: candidate.Prediction{Metric: "idle_databases", Direction: "decrease",
 			Source: "query rollups by day and the daily database size", Quantities: q}})
 }

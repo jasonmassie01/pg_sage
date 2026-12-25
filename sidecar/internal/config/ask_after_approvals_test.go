@@ -26,9 +26,11 @@ func TestAskAfterApprovals_DefaultsToTen(t *testing.T) {
 		t.Fatalf("no config file = %d, want 10", cfg.Trust.AskAfterApprovals)
 	}
 	cfg, err = loadRCAYAML(t, "trust:\n  level: advisory\n")
-	if err != nil || cfg.Trust.AskAfterApprovals != 10 {
-		t.Fatalf("partial trust section = %v (%v), want 10", cfg.Trust.AskAfterApprovals,
-			err)
+	if err != nil {
+		t.Fatalf("load partial trust section: %v", err)
+	}
+	if cfg.Trust.AskAfterApprovals != 10 {
+		t.Fatalf("partial trust section = %d, want 10", cfg.Trust.AskAfterApprovals)
 	}
 }
 

@@ -58,7 +58,8 @@ func TestMigrationLintToken_OwnerGrantsLimitAPersonsToken(t *testing.T) {
 	before := reads.Load()
 	hidden := postLintAuth(t, h, nil, "Bearer "+lintSecret(1), lintOn("beta"))
 	unlisted := postLintAuth(t, h, nil, "Bearer "+lintSecret(4), lintOn("beta"))
-	if hidden.Code != http.StatusNotFound || hidden.Body.String() != unlisted.Body.String() {
+	if hidden.Code != http.StatusNotFound || hidden.Code != unlisted.Code ||
+		readProblem(t, hidden.Body.String()) != readProblem(t, unlisted.Body.String()) {
 		t.Fatalf("every-database token on an ungranted database: %d %s, want the 404 of a "+
 			"database off the token's list (%d %s)", hidden.Code, hidden.Body,
 			unlisted.Code, unlisted.Body)

@@ -3,6 +3,7 @@ package action
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,11 +74,27 @@ func (c deriveCase) derive() (cancelCandidate, *Ineligible) {
 func TestDeriveCancelActiveDDLQueueRoot(t *testing.T) {
 	c := lockCase(t, "ddl_lock_queue", "pid 5151", activeDDLGraph())
 	got, why := c.derive()
+	if got.PID != 0 || why == nil || why.Reason != "waiting_change" ||
+		!strings.Contains(why.Detail, "Stop the waiting change first.") ||
+		!strings.Contains(why.Detail, "Process 20 waits for process 5151") {
+		t.Fatalf("cancelled the reader in front of ALTER: %+v, %+v", got, why)
+	}
+}
+
+func activeRowGraph() probes.Result {
+	return rows(probes.LockGraph,
+		lockEdge(20, 5151, "ShareLock", "transactionid", "active", 61, false),
+		lockEdge(30, 20, "ExclusiveLock", "tuple", "active", 10, true))
+}
+
+func TestDeriveCancelActiveRowQueueRoot(t *testing.T) {
+	c := lockCase(t, "hot_row_contention", "pid 5151", activeRowGraph())
+	got, why := c.derive()
 	if why != nil {
-		t.Fatalf("active DDL-queue root ineligible: %+v", why)
+		t.Fatalf("active row-lock root ineligible: %+v", why)
 	}
 	if got.PID != 5151 || !got.BackendStart.Equal(deriveStart) || got.QueryID != 77 ||
-		got.Node != "ddl_lock_queue" || got.Family != "lock_blocking" {
+		got.Node != "hot_row_contention" || got.Family != "lock_blocking" {
 		t.Fatalf("candidate = %+v", got)
 	}
 	if got.Baseline.Waiting != 2 || len(got.Baseline.Waiters) != 2 ||
@@ -157,7 +174,7 @@ func TestDeriveCancelNeedsAConcludedSupportedFamily(t *testing.T) {
 
 func connectionCase(t *testing.T, node string, citeGraph bool) deriveCase {
 	t.Helper()
-	g := evidenceOf(t, activeDDLGraph())
+	g := evidenceOf(t, activeRowGraph())
 	conn := evidenceOf(t, rows(probes.ConnectionSaturation,
 		connRow("api", "active", 12, 40)))
 	support := []sre.Fact{{EvidenceID: conn.ID, Text: "12 backends wait on locks"}}
@@ -220,7 +237,7 @@ func TestDeriveCancelEvidenceProblems(t *testing.T) {
 			return lockCase(t, "ddl_lock_queue", "pid 5151", rows(probes.LockGraph, r))
 		}, ReasonLockEvidenceMissing},
 		"subject mismatch": {func() deriveCase {
-			return lockCase(t, "ddl_lock_queue", "pid 1", activeDDLGraph())
+			return lockCase(t, "hot_row_contention", "pid 1", activeRowGraph())
 		}, ReasonEvidenceInconsistent},
 	} {
 		if _, why := tc.c().derive(); why == nil || why.Reason != tc.want {
@@ -234,16 +251,16 @@ func TestDeriveCancelEvidenceProblems(t *testing.T) {
 func TestDeriveCancelPicksTheGraphRoot(t *testing.T) {
 	graph := rows(probes.LockGraph,
 		lockEdge(20, 7000, "AccessExclusiveLock", "relation", "active", 12, false),
-		lockEdge(21, 5151, "AccessExclusiveLock", "relation", "active", 12, false),
-		lockEdge(22, 5151, "AccessShareLock", "relation", "active", 12, false))
-	got, why := lockCase(t, "ddl_lock_queue", "pid 5151", graph).derive()
+		lockEdge(21, 5151, "ShareLock", "transactionid", "active", 61, false),
+		lockEdge(22, 5151, "ShareLock", "transactionid", "active", 61, false))
+	got, why := lockCase(t, "hot_row_contention", "pid 5151", graph).derive()
 	if why != nil || got.PID != 5151 || got.Baseline.Waiting != 2 {
 		t.Fatalf("root = %+v, %+v; want pid 5151 with 2 waiters", got, why)
 	}
 	tie := rows(probes.LockGraph,
 		lockEdge(20, 7000, "AccessExclusiveLock", "relation", "active", 12, false),
-		lockEdge(21, 5151, "AccessExclusiveLock", "relation", "active", 12, false))
-	got, why = lockCase(t, "ddl_lock_queue", fmt.Sprintf("pid %d", 5151), tie).derive()
+		lockEdge(21, 5151, "ShareLock", "transactionid", "active", 61, false))
+	got, why = lockCase(t, "hot_row_contention", fmt.Sprintf("pid %d", 5151), tie).derive()
 	if why != nil || got.PID != 5151 {
 		t.Fatalf("tie = %+v, %+v; want the lower pid", got, why)
 	}

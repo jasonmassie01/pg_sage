@@ -20,6 +20,8 @@ async function preflightOf(page: Page, preflight: Record<string, unknown>) {
   return panel
 }
 
+test.use({ timezoneId: 'UTC' })
+
 test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(NOW)
   await mockAllAPIs(page)
@@ -32,7 +34,8 @@ test('migration-01: the preflight says its live values were measured at detectio
     const panel = await preflightOf(page, { measured_at: measured })
     const note = panel.getByTestId('preflight-measured-at')
     await expect(note).toHaveText('Measured at detection, 5 min ago')
-    await expect(note).toHaveAttribute('title', measured)
+    await expect(note).toHaveAttribute('title', '2026-11-12 11:55 UTC')
+    await expect(note).toHaveAttribute('datetime', measured)
     await expect(panel).toContainText('Lock: ACCESS EXCLUSIVE')
     await expect(panel).toContainText('Rewrite: full table rewrite')
     await expect(panel.getByTestId('preflight-not-measured')).toHaveCount(0)

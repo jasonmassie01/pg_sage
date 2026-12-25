@@ -38,9 +38,18 @@ export const ADMIN2: MockUser = { id: 2, email: 'admin2@example.com', role: 'adm
 export const AT = '2026-11-13T12:00:00Z'
 const EXPIRES = '2026-11-13T13:00:00Z'
 
+// Synthetic opaque values rotate with the row and each pending request.
+export function fixtureReviewKey(id: number, request = 0): string {
+  return [id, request].map(n => n.toString(16).padStart(32, '0')).join('')
+}
+
+const changed = () => fail(409, 'review_changed', 'The freeze changed. Refresh and review it.')
+
 interface Pending {
   request_id: number
   requested_by: string
+  requested_at: string
+  expires_at: string
   user_id: number
 }
 
@@ -72,6 +81,8 @@ export interface Agent {
 
 // AgentLock is an agent's own freeze: after a kill it needs two admins.
 interface AgentLock {
+  id: number
+  reason: string
   afterKill: boolean
   pending: Pending | null
 }
@@ -151,6 +162,7 @@ export class AgentsMock {
   sent: Sent[] = []
   private locks = new Map<string, AgentLock>()
   private nextID = 40
+  private nextLock = 100
 
   private id(): number {
     this.nextID += 1
@@ -168,12 +180,21 @@ export class AgentsMock {
     return this.sent.filter(s => s.method === method && s.path === path)
   }
 
-  freezeList(): Reply {
-    const freezes = this.freezes.map(f => ({ id: f.id, scope: f.scope, target: f.target,
+  freezeList(params = new URLSearchParams()): Reply {
+    const principals = Array.from(this.locks, ([target, lock]) => ({
+      id: lock.id, target, scope: 'principal', reason: lock.reason,
+      set_by: ADMIN1.email, after_kill: lock.afterKill, pending: lock.pending,
+    }))
+    const rows = [...this.freezes, ...principals]
+    const shown = params.size ? rows.filter(f =>
+      params.get('scope') === f.scope && params.get('target') === f.target) : rows
+    const freezes = shown.map(f => ({ id: f.id, scope: f.scope, target: f.target,
       reason: f.reason, set_by: f.set_by, set_at: AT, after_kill: f.after_kill,
+      review_key: fixtureReviewKey(f.id, f.pending?.request_id),
       pending_release: f.pending && { request_id: f.pending.request_id,
-        requested_by: f.pending.requested_by, requested_at: AT, expires_at: EXPIRES } }))
-    return ok({ freezes, truncated: this.truncated })
+        requested_by: f.pending.requested_by, requested_at: f.pending.requested_at,
+        expires_at: f.pending.expires_at } }))
+    return ok({ freezes, truncated: !params.size && this.truncated })
   }
 
   private report(scope: string, id: string, reason: string, principals: string[]): Reply {
@@ -189,7 +210,7 @@ export class AgentsMock {
   private freezeAgent(a: Agent, reason: string, afterKill: boolean): void {
     a.status = 'frozen'
     a.frozen_reason = reason
-    this.locks.set(a.id, { afterKill, pending: null })
+    this.locks.set(a.id, { id: ++this.nextLock, reason, afterKill, pending: null })
   }
 
   kill(body: unknown, user: MockUser): Reply {
@@ -231,7 +252,9 @@ export class AgentsMock {
   private signOff(holder: { pending: Pending | null }, user: MockUser): Reply | null {
     const p = holder.pending
     if (p === null || p.user_id === user.id) {
-      const pend = p ?? { request_id: this.id(), requested_by: user.email, user_id: user.id }
+      const pend = p ?? { request_id: this.id(), requested_by: user.email, user_id: user.id,
+        requested_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 900000).toISOString() }
       holder.pending = pend
       return accepted({ applied: false, pending: true, request_id: pend.request_id,
         requested_by: pend.requested_by, quorum: 2 })
@@ -240,7 +263,7 @@ export class AgentsMock {
   }
 
   release(body: unknown, user: MockUser): Reply {
-    const b = strict(body, ['scope', 'database', 'reason'])
+    const b = strict(body, ['scope', 'database', 'reason', 'review_key'])
     if (!b) return malformed()
     // ReleaseRequest.Validate: scope all takes no database, scope
     // database needs one; anything else is refused.
@@ -260,6 +283,7 @@ export class AgentsMock {
       return fail(409, 'not_frozen',
         `agentguard: not frozen: no open ${scope} freeze "${target}"`)
     }
+    if (b.review_key !== fixtureReviewKey(f.id, f.pending?.request_id)) return changed()
     const pending = this.signOff(f, user)
     if (pending) return pending
     this.freezes = this.freezes.filter(x => x !== f)
@@ -278,7 +302,7 @@ export class AgentsMock {
   }
 
   unfreeze(a: Agent, body: unknown, user: MockUser): Reply {
-    const b = strict(body, ['reason'])
+    const b = strict(body, ['reason', 'review_key'])
     if (!b) return malformed()
     const bad = badReason(text(b.reason), 0)
     if (bad) return bad
@@ -286,6 +310,7 @@ export class AgentsMock {
     if (a.status !== 'frozen' || !lock) {
       return fail(409, 'not_frozen', `agentguard: not frozen: principal ${a.id} is ${a.status}`)
     }
+    if (b.review_key !== fixtureReviewKey(lock.id, lock.pending?.request_id)) return changed()
     if (lock.afterKill) {
       const pending = this.signOff(lock, user)
       if (pending) return pending
@@ -330,13 +355,14 @@ export class AgentsMock {
     return ok({ items: [] })
   }
 
-  answer(method: string, path: string, body: unknown, user: MockUser): Reply {
+  answer(method: string, path: string, body: unknown, user: MockUser,
+    params = new URLSearchParams()): Reply {
     const rest = path.replace(/^\/api\/v1\/agents\/?/, '')
     if (method === 'GET' && rest === '') {
       return ok({ items: this.agents, next_cursor: '', profiles: PROFILES,
         retire_grace_days: 7 })
     }
-    if (method === 'GET' && rest === 'freezes') return this.freezeList()
+    if (method === 'GET' && rest === 'freezes') return this.freezeList(params)
     if (method === 'POST' && rest === 'kill') return this.kill(body, user)
     if (method === 'POST' && rest === 'kill/release') return this.release(body, user)
     if (rest !== '') return this.agentRoute(method, rest, body, user)
@@ -373,10 +399,10 @@ export async function installAgentsMock(page: Page, mock: AgentsMock,
   })
   await page.route('**/api/v1/agents**', route => {
     const req = route.request()
-    const path = new URL(req.url()).pathname
+    const { pathname: path, searchParams } = new URL(req.url())
     const body = bodyOf(route)
     mock.sent.push({ method: req.method(), path, body, user: user.email })
-    const reply = mock.answer(req.method(), path, body, user)
+    const reply = mock.answer(req.method(), path, body, user, searchParams)
     return route.fulfill({ status: reply.status, json: reply.json })
   })
 }

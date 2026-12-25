@@ -16,7 +16,7 @@ const strong = { color: 'var(--text-primary)' }
 
 const NO_INVESTIGATION_PAGE =
   'No investigation opened (sre.slo.open_investigations or automatic_start off)'
-const NO_INVESTIGATION = 'No investigation opened: only a page-level burn opens one.'
+const NO_INVESTIGATION = 'An investigation can open when the goal is burning fast.'
 
 // investigationDB is the database whose investigator opens the SLO's
 // slo:<name> investigations: a fleet SLO's owner_database, else its own.
@@ -61,7 +61,8 @@ function History({ result }) {
         {transitions.map((t, i) => (
           <li key={`${t.at}-${i}`} data-testid="slo-transition" style={strong}
             title={formatTime(t.at)}>
-            {t.from || 'first evaluation'} → {t.to} · <TimeAgo timestamp={t.at} />
+            {t.from === 'page' ? 'burning fast' : t.from || 'first evaluation'} →{' '}
+            {t.to === 'page' ? 'burning fast' : t.to} · <TimeAgo timestamp={t.at} />
           </li>
         ))}
       </ul>

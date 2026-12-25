@@ -217,6 +217,14 @@ func mergeResults(results []SourceResult) Report {
 func addSnapshot(
 	merged *Snapshot, snapshot Snapshot, byDB, byDay map[string]float64,
 ) {
+	if c := snapshot.Changes; c != nil {
+		if merged.Changes == nil {
+			merged.Changes = &ChangePeriods{}
+		}
+		merged.Changes.Total.merge(c.Total)
+		merged.Changes.Month.merge(c.Month)
+		merged.Changes.Week.merge(c.Week)
+	}
 	merged.AllTimeMinutes += snapshot.AllTimeMinutes
 	merged.MonthMinutes += snapshot.MonthMinutes
 	merged.WeekMinutes += snapshot.WeekMinutes

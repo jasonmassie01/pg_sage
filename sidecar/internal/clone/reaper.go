@@ -3,7 +3,6 @@ package clone
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 )
 
@@ -40,6 +39,8 @@ type ReapReport struct {
 	Unresolved []Receipt
 	Failed     map[int64]error
 	FindFailed map[int64]error
+	// Cleanup covers the separate, read-only check of recently closed receipts.
+	Cleanup CleanupReport
 }
 
 func (r Reaper) query() ReapQuery {
@@ -67,6 +68,10 @@ func (r Reaper) Reap(ctx context.Context) (ReapReport, error) {
 		if ctx.Err() != nil {
 			return report, ctx.Err()
 		}
+		if !matchesCleanupScope(cleanupReaderFor(r.Provider), receipt) {
+			report.FindFailed[receipt.ID] = errCleanupIdentity
+			continue
+		}
 		if receipt.Ref == "" {
 			r.resolve(ctx, q, receipt, &report)
 			continue
@@ -77,10 +82,10 @@ func (r Reaper) Reap(ctx context.Context) (ReapReport, error) {
 			continue
 		}
 		if ok {
-			r.destroy(ctx, claimed, &report)
+			r.destroy(ctx, claimed, reaperClaim, &report)
 		}
 	}
-	return report, nil
+	return reportWithCleanup(ctx, r, report)
 }
 
 // resolve finds the resource of a receipt that names none. A failed
@@ -97,11 +102,14 @@ func (r Reaper) resolve(ctx context.Context, q ReapQuery, receipt Receipt,
 	ref, found, err := finder.FindByName(ctx, name)
 	if err != nil {
 		report.Unresolved = append(report.Unresolved, receipt)
-		report.FindFailed[receipt.ID] = fmt.Errorf("find clone %s of receipt %d: %w", name,
-			receipt.ID, err)
+		report.FindFailed[receipt.ID] = cleanupFailure{"lookup", err}
 		return
 	}
 	if !found {
+		if err := verifyMissingName(ctx, r.Provider, receipt); err != nil {
+			report.FindFailed[receipt.ID] = err
+			return
+		}
 		closed, err := r.Store.CloseUnfound(ctx, q, receipt.ID)
 		if err != nil {
 			report.Failed[receipt.ID] = err
@@ -116,24 +124,23 @@ func (r Reaper) resolve(ctx context.Context, q ReapQuery, receipt Receipt,
 		return
 	}
 	if ok {
-		r.destroy(ctx, claimed, report)
+		r.destroy(ctx, claimed, recoveredByName, report)
 	}
 }
 
 // destroy tears down a claimed receipt's clone and closes the receipt; a
 // failure leaves it destroying, retried on the next pass.
-func (r Reaper) destroy(ctx context.Context, receipt Receipt, report *ReapReport) {
-	destroyCtx, cancel := context.WithTimeout(ctx, cleanupTimeout)
-	defer cancel()
-	if err := r.Provider.Destroy(destroyCtx, Clone{ID: receipt.Ref}); err != nil {
-		report.Failed[receipt.ID] = fmt.Errorf("destroy clone %s (receipt %d): %w",
-			receipt.ProviderRef(), receipt.ID, err)
-		return
+func (r Reaper) destroy(ctx context.Context, receipt Receipt,
+	origin cleanupOrigin, report *ReapReport) {
+	done, err := r.Store.finishCleanup(ctx, r.Provider, receipt, Clone{ID: receipt.Ref}, origin)
+	switch {
+	case err == nil:
+		report.Destroyed = append(report.Destroyed, done)
+	case errors.Is(err, errClaimLost):
+		// A different claimant is responsible for this receipt.
+	case errors.Is(err, errCleanupIdentity), errors.Is(err, errCleanupRead):
+		report.FindFailed[receipt.ID] = err
+	default:
+		report.Failed[receipt.ID] = cleanupFailure{"teardown", err}
 	}
-	done, err := r.Store.MarkDestroyed(ctx, receipt.ID)
-	if err != nil {
-		report.Failed[receipt.ID] = err
-		return
-	}
-	report.Destroyed = append(report.Destroyed, done)
 }

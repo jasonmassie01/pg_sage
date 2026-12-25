@@ -58,7 +58,8 @@ func seedCacheDays(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 			insertSnapshot(t, ctx, pool, at, "system", row)
 		}
 	}
-	insertSnapshot(t, ctx, pool, time.Now().Add(-time.Minute), "system",
+	// Keep the partial sample in today's UTC bucket even just after midnight.
+	insertSnapshot(t, ctx, pool, dayStart(0), "system",
 		cacheRow(i64(10_000_000), f64p(0.10)))
 }
 

@@ -98,7 +98,7 @@ func (d *chatopsDeps) callbackHandler(provider string) http.HandlerFunc {
 		}
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, chatopsMaxBody))
 		if err != nil {
-			sreErrorCode(w, "callback body too large or unreadable", "invalid_request",
+			denyCode(w, "callback body too large or unreadable", "invalid_request",
 				http.StatusBadRequest)
 			return
 		}
@@ -120,7 +120,7 @@ func (d *chatopsDeps) callbackHandler(provider string) http.HandlerFunc {
 		case a.Outdated:
 			answerOutdated(w, ch, a)
 		default:
-			sreErrorCode(w, "the callback names no card", "invalid_request",
+			denyCode(w, "the callback names no card", "invalid_request",
 				http.StatusBadRequest)
 		}
 	}
@@ -131,7 +131,7 @@ func (d *chatopsDeps) channel(w http.ResponseWriter, r *http.Request,
 	provider string) (notify.Channel, bool) {
 	id, err := strconv.Atoi(r.PathValue("channel"))
 	if err != nil || id <= 0 {
-		sreErrorCode(w, "invalid channel id", "invalid_request", http.StatusBadRequest)
+		denyCode(w, "invalid channel id", "invalid_request", http.StatusBadRequest)
 		return notify.Channel{}, false
 	}
 	ch, err := d.channels.GetChannel(r.Context(), id)
@@ -143,7 +143,7 @@ func (d *chatopsDeps) channel(w http.ResponseWriter, r *http.Request,
 	case ch.Type == provider && ch.Enabled:
 		return *ch, true
 	}
-	sreErrorCode(w, "channel not found", "not_found", http.StatusNotFound)
+	denyCode(w, "channel not found", "not_found", http.StatusNotFound)
 	return notify.Channel{}, false
 }
 
@@ -160,7 +160,7 @@ func (d *chatopsDeps) verifyAndParse(w http.ResponseWriter, r *http.Request,
 	}
 	if err != nil {
 		slog.Warn("chatops callback refused", "channel", ch.ID, "error", err)
-		sreErrorCode(w, "callback signature refused", "bad_signature",
+		denyCode(w, "callback signature refused", "bad_signature",
 			http.StatusUnauthorized)
 		return a, false
 	}
@@ -174,7 +174,7 @@ func (d *chatopsDeps) verifyAndParse(w http.ResponseWriter, r *http.Request,
 		jsonResponse(w, map[string]any{"ok": true, "ignored": true})
 		return a, false
 	case err != nil:
-		sreErrorCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
+		denyCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
 		return a, false
 	}
 	return a, true
@@ -185,13 +185,13 @@ func (d *chatopsDeps) verifyAndParse(w http.ResponseWriter, r *http.Request,
 func (d *chatopsDeps) authorize(w http.ResponseWriter, r *http.Request,
 	ch notify.Channel, a chatops.Action) (auth.User, bool) {
 	if !chatScopeMatches(ch, a) {
-		sreErrorCode(w, "the decision came from another workspace or chat", "forbidden",
+		denyCode(w, "the decision came from another workspace or chat", "forbidden",
 			http.StatusForbidden)
 		return auth.User{}, false
 	}
 	if err := d.ids.MarkSeen(r.Context(), a.Provider, a.Nonce); err != nil {
 		if errors.Is(err, chatops.ErrReplay) {
-			sreErrorCode(w, "callback already processed", "replay", http.StatusConflict)
+			denyCode(w, "callback already processed", "replay", http.StatusConflict)
 		} else {
 			internalError(w, r, "chatops replay", err)
 		}
@@ -200,14 +200,14 @@ func (d *chatopsDeps) authorize(w http.ResponseWriter, r *http.Request,
 	user, err := d.ids.Resolve(r.Context(), a.Provider, a.TeamID, a.UserID)
 	switch {
 	case errors.Is(err, chatops.ErrUnmapped):
-		sreErrorCode(w, "this chat user is not mapped to a pg_sage user",
+		denyCode(w, "this chat user is not mapped to a pg_sage user",
 			"unmapped_user", http.StatusForbidden)
 		return auth.User{}, false
 	case err != nil:
 		internalError(w, r, "chatops identity", err)
 		return auth.User{}, false
 	case user.Role != auth.RoleAdmin && user.Role != auth.RoleOperator:
-		sreErrorCode(w, "approving needs an operator or admin", "forbidden",
+		denyCode(w, "approving needs an operator or admin", "forbidden",
 			http.StatusForbidden)
 		return auth.User{}, false
 	}

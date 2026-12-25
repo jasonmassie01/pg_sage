@@ -9,10 +9,11 @@ package causal
 
 import "github.com/pg-sage/sidecar/internal/sre/probes"
 
-// GraphVersion pins the graph a diagnosis was produced with. v4 (after
+// GraphVersion pins the graph a diagnosis was produced with. v5 adds open
+// transaction pressure, including aborted transactions. v4 (after
 // v1.8.0 shipped v3) adds pool exhaustion at an external pooler and
 // refuses two-sample comparisons across a server identity change.
-const GraphVersion = "causal-v4"
+const GraphVersion = "causal-v5"
 
 // NoRefutation marks a hypothesis without a discriminating probe.
 const NoRefutation = "none_available"

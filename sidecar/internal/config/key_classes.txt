@@ -19,6 +19,8 @@
 
 # Process, connection and listeners
 safety_critical mode
+safety_critical api.public_url
+operator_preference log.format
 safety_critical meta_db
 safety_critical encryption_key
 safety_critical encryption_key_previous
@@ -53,6 +55,10 @@ safety_critical api.migration_lint_rate_per_minute
 safety_critical prometheus.listen_addr
 safety_critical prometheus.serve_on_api
 operator_preference prometheus.refresh_interval_seconds
+safety_critical oauth.allowed_domains
+safety_critical oauth.allowed_emails
+safety_critical oauth.allowed_orgs
+safety_critical oauth.trust_issuer_email
 safety_critical oauth.client_id
 safety_critical oauth.client_secret
 safety_critical oauth.default_role
@@ -589,6 +595,19 @@ operator_preference ask.retention_days
 operator_preference review.enabled
 operator_preference review.grade_interval_hours
 operator_preference review.window_days
+safety_critical review.deep_review.clone_experiments
+safety_critical review.deep_review.discovery_enabled
+safety_critical review.deep_review.enabled
+safety_critical review.deep_review.history_profile
+safety_critical review.deep_review.live_profile
+safety_critical review.deep_review.max_active_investigations_per_database
+safety_critical review.deep_review.max_episode_seconds
+safety_critical review.deep_review.max_investigation_age_days
+safety_critical review.deep_review.max_steps_per_episode
+safety_critical review.deep_review.max_tokens_per_episode
+safety_critical review.deep_review.max_tool_calls_per_episode
+safety_critical review.deep_review.proposals_enabled
+safety_critical review.deep_review.schedule_days
 operator_preference review.large_table_bytes
 operator_preference review.calendar_days
 operator_preference review.min_interval_hours
@@ -768,3 +787,6 @@ operator_preference replication.cdc_heartbeats
 
 # Cost attribution (market-04): operator-declared prices
 operator_preference cost.rates
+safety_critical defaults.permission
+safety_critical databases[].permission
+safety_critical llm.daily_tokens

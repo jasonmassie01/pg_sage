@@ -32,6 +32,7 @@ var ErrPlanStepItem = errors.New("approvalcard: a plan step is decided on its pl
 
 // Card is one queued action presented for a decision.
 type Card struct {
+	Reference      store.ProposalRef  `json:"-"`
 	QueueID        int                `json:"queue_id"`
 	Database       string             `json:"database"`
 	Title          string             `json:"title"`
@@ -92,13 +93,14 @@ type PRNote struct {
 
 // Origin is how a queued item was proposed and by whom.
 type Origin struct {
-	Via   string `json:"via"`
-	By    string `json:"by"`
-	Label string `json:"label"`
+	Via    string `json:"via"`
+	By     string `json:"by"`
+	Label  string `json:"label"`
+	Reason string `json:"agent_reason,omitempty"`
 }
 
 // originLabels name the surfaces that may propose.
-var originLabels = map[string]string{"ask_sage": "Ask Sage"}
+var originLabels = map[string]string{"ask_sage": "Ask Sage", "agent": "an agent"}
 
 func originOf(a store.QueuedAction) *Origin {
 	if a.ProposedVia == "" {

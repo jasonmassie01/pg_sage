@@ -33,7 +33,7 @@ const NoBriefingReason = "pg_sage writes one at each briefing.schedule time and 
 
 // Record is one sage.briefings row. ContentJSON is the stored Payload, and
 // DeliveryStatus the per-channel outcome (nil until it is dispatched),
-// both exactly as stored. Database is set by fleet readers.
+// with old model prose replaced by counts. Fleet readers add Database.
 type Record struct {
 	ID             int64           `json:"id"`
 	Database       string          `json:"database,omitempty"`
@@ -101,7 +101,7 @@ func (s *Store) List(ctx context.Context, limit int) ([]Record, error) {
 			&r.DeliveryStatus); err != nil {
 			return nil, fmt.Errorf("read briefings: scan: %w", err)
 		}
-		out = append(out, r)
+		out = append(out, historicalView(r))
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read briefings: %w", err)

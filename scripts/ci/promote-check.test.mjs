@@ -15,7 +15,8 @@ const script = fileURLToPath(new URL('./promote-check.mjs', import.meta.url));
 const sha = 'd6705957dd79b4935982b9fde9dc27366a637b95';
 const stepName = 'Unit and integration tests (race detector)';
 const opts = { job: 'test', step: stepName };
-const env = { GITHUB_REPOSITORY: 'o/r', GITHUB_SHA: sha, GITHUB_RUN_ID: '100',
+const env = { GITHUB_EVENT_NAME: 'push',
+  GITHUB_REPOSITORY: 'o/r', GITHUB_SHA: sha, GITHUB_RUN_ID: '100',
   GITHUB_REF: 'refs/tags/v2.6.0', GITHUB_TOKEN: 't', GITHUB_API_URL: 'https://api.test' };
 
 const run = (id, event, extra = {}) => ({ id, event, head_sha: sha,
@@ -47,6 +48,14 @@ test('happy path: a tag skips a job that passed on master for the same commit', 
   assert.match(seen[0].url, /api\.test\/repos\/o\/r\/actions\/workflows\/ci\.yml\/runs\?head_sha=d67/);
   assert.equal(seen[0].auth, 'Bearer t');
   assert.equal(seen.length, 2, 'the tag run itself (id 100) is never asked for its jobs');
+});
+
+test('manual and unclassified tag runs execute their own qualification', async () => {
+  const api = fakeApi([run(90, 'push')], { 90: [job('test', 'success', 'success')] });
+  for (const event of ['workflow_dispatch', 'schedule', undefined]) {
+    const decision = await decide({ ...env, GITHUB_EVENT_NAME: event }, opts, api);
+    assert.equal(decision.skip, false, 'event ' + event);
+  }
 });
 
 test('the same proof on a branch, pull request or nightly run does not skip', async () => {
@@ -121,7 +130,7 @@ test('ci.yml names a real step of the same job as each proof step', () => {
     new URL('../../.github/workflows/ci.yml', import.meta.url)), 'utf8');
   const jobs = ci.split(/\n  (?=[a-z0-9-]+:\n)/);
   const calls = jobs.filter((j) => j.includes('promote-check.mjs'));
-  assert.deepEqual(calls.map((j) => j.slice(0, j.indexOf(':'))), ['test', 'integration-matrix']);
+  assert.deepEqual(calls.map((j) => j.slice(0, j.indexOf(':'))), ['test', 'integration-matrix', 'app']);
   for (const body of calls) {
     const name = body.slice(0, body.indexOf(':'));
     const call = body.match(/promote-check\.mjs --job '([^']+)'\s+--step '([^']+)'/);
@@ -147,4 +156,33 @@ test('command line: an unreachable API exits 0 with skip=false; bad usage exits 
   const bad = spawnSync(process.execPath, [script, '--job', 'test'], { encoding: 'utf8' });
   assert.equal(bad.status, 2);
   assert.match(bad.stderr, /usage: promote-check\.mjs/);
+});
+
+test('require-file is fail-closed only for matching release tags', () => {
+  const file = join(tmpdir(), 'absent-' + process.pid + '.md');
+  for (const [ref, path, code] of [
+    ['refs/tags/v2.8.0', file, 1],
+    ['refs/tags/v2.8.0-rc.1', file, 1],
+    ['refs/tags/v2.8.9', script, 0],
+    ['refs/tags/v2.8.9', tmpdir(), 1],
+    ['refs/tags/v2.9.0', file, 0],
+    ['refs/heads/v2.8.0', file, 0],
+  ]) {
+    const args = [script, '--require-file', path, '--for-tag', 'v2.8.'];
+    const result = spawnSync(process.execPath, args, {
+      env: { ...process.env, GITHUB_REF: ref }, encoding: 'utf8',
+    });
+    assert.equal(result.status, code, result.stderr);
+    if (code) assert.ok(result.stderr.includes(path));
+  }
+  const result = spawnSync(process.execPath, [script, '--job', 'app', '--step', 'journey',
+    '--require-file', file, '--for-tag', 'v2.8.'], {
+    env: { GITHUB_REF: 'refs/tags/v2.8.1' }, encoding: 'utf8',
+  });
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes(file));
+  for (const bad of [['--for-tag', 'v2.8.'], ['--require-file', 'file'],
+    ['--for-tag', 'v2.8.', '--require-file', 'file', '--job', 'test']]) {
+    assert.throws(() => parseArgs(bad));
+  }
 });

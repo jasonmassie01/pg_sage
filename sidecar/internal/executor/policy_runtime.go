@@ -38,7 +38,7 @@ func changeClassForActionType(actionType string) string {
 		return string(policy.ChangeVacuum)
 	case "set_table_autovacuum":
 		return string(policy.ChangeAutovacuumTuning)
-	case "alter_system_guc", "alter_database_guc", ActionTypeSetRoleTimeout,
+	case "alter_system_guc", "alter_database_guc", ActionTypeRoleMemory, ActionTypeSetRoleTimeout,
 		ActionTypeSetRoleConnectionLimit:
 		return string(policy.ChangeConfigGUC)
 	case "cancel_backend", "terminate_backend":
@@ -67,15 +67,19 @@ func (e *Executor) standingRuntimeState(
 	ctx context.Context, request policy.ActionRequest,
 ) policy.RuntimeState {
 	cfg, mode, enabled := e.policySnapshot()
+	stop, _ := e.StopState(ctx)
 	state := policy.RuntimeState{
-		ExecutorEnabled: enabled, EmergencyStop: e.checkEmergencyStop(ctx),
-		IsReplica: request.IsReplica, ExecutionMode: mode, RampStart: e.rampStart,
+		ExecutorEnabled: enabled, EmergencyStop: stop == StopSet,
+		StopUnknown: stop == StopUnknown,
+		IsReplica:   request.IsReplica, ExecutionMode: mode, RampStart: e.rampStart,
 		SQLValidationDegraded: !ASTValidationAvailable(),
+		IndexSpace:            e.indexSpace(ctx, request),
 	}
 	if cfg == nil {
 		return state
 	}
 	state.TrustLevel = cfg.Trust.Level
+	e.bindPermission(ctx, &state)
 	state.Tier3Safe = cfg.Trust.Tier3Safe
 	state.Tier3Moderate = cfg.Trust.Tier3Moderate
 	state.SafeRampAge, state.ModerateRampAge = cfg.Trust.SafeRamp(), cfg.Trust.ModerateRamp()

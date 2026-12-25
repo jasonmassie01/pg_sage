@@ -26,16 +26,22 @@ func operatorLease(sql string, approvedBy *int) *TargetLease {
 // 409 while another action holds its object, when an unused-index drop's
 // evidence no longer holds, or when the connected role lacks the
 // maintenance privilege (vacuum-06: a grant fixes it); 404 for a finding
-// that is not actionable, 400 for SQL that does not match it, 500 otherwise.
+// that is not actionable, 400 for SQL that does not match it, 503 when the
+// change is only held back for now (StartHoldCode), 500 otherwise.
 func ManualExecuteStatus(err error) int {
 	switch {
-	case errors.Is(err, ErrTargetLeased), errors.Is(err, ErrUnusedEvidenceBroken),
-		errors.Is(err, ErrMaintenancePrivilegeMissing):
+	case errors.Is(err, ErrFindingUndo), needsReconciliation(err), errors.Is(err, errTargetChanged),
+		errors.Is(err, ErrBackendEvidenceStale),
+		errors.Is(err, ErrTargetLeased), errors.Is(err, ErrUnusedEvidenceBroken),
+		errors.Is(err, ErrIndexDropRefused), errors.Is(err, ErrDropUndone),
+		errors.Is(err, ErrMaintenancePrivilegeMissing), errors.Is(err, errAnalyzeGuard):
 		return http.StatusConflict
 	case errors.Is(err, ErrFindingNotActionable):
 		return http.StatusNotFound
-	case errors.Is(err, ErrFindingSQLMismatch):
+	case errors.Is(err, ErrDisallowedSQL), errors.Is(err, ErrFindingSQLMismatch):
 		return http.StatusBadRequest
+	case StartHoldCode(err) != "":
+		return http.StatusServiceUnavailable
 	}
 	return http.StatusInternalServerError
 }

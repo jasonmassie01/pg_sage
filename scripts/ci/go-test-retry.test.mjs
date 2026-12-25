@@ -3,7 +3,9 @@
 // one after another and keeps no state between runs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -203,16 +205,40 @@ test('parseArgs reads the report, the options and the go test flags', () => {
 });
 
 // fakeGo puts a go on PATH that prints a canned rerun stream.
-function fakeGo(dir, stream) {
+function fakeGo(dir, stream, ending = '') {
+  if (process.platform === 'win32') {
+    // spawnSync on Windows requires an executable. Run the fixture through
+    // Node, which resolves "go test ..." to this directory's "test" file.
+    const stop = ending === 'exit 2' ? 'process.exitCode = 2;' :
+      ending ? "process.kill(process.pid, 'SIGTERM');" : '';
+    writeFileSync(join(dir, 'test'), [
+      "const fs = require('node:fs');",
+      "const args = require('node:path').basename(process.argv[1]);",
+      "fs.writeFileSync('args', [args, ...process.argv.slice(2)].join(' '));",
+      'fs.writeSync(1, ' + JSON.stringify(stream) + ');',
+      stop,
+    ].join('\n'));
+    copyFileSync(process.execPath, join(dir, 'go.exe'));
+    return;
+  }
   writeFileSync(join(dir, 'rerun.json'), stream);
-  writeFileSync(join(dir, 'go'), `#!/bin/sh\necho "$@" > "${dir}/args"\ncat "${dir}/rerun.json"\n`);
+  writeFileSync(join(dir, 'go'), `#!/bin/sh\necho "$@" > "${dir}/args"\ncat "${dir}/rerun.json"\n${ending}\n`);
   chmodSync(join(dir, 'go'), 0o755);
 }
 
 function runScript(dir, args, extraEnv = {}) {
-  return spawnSync(process.execPath, [script, ...args], { encoding: 'utf8',
-    env: { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}`,
-      GITHUB_STEP_SUMMARY: join(dir, 'summary.md'), ...extraEnv } });
+  const binary = join(dir, 'go.exe');
+  // Windows ignores POSIX scripts and resolves duplicate Path / PATH keys
+  // case-insensitively. Never allow a fallback to the developer's Go.
+  const path = process.platform === 'win32' ? dir : dir + delimiter + process.env.PATH;
+  const env = { ...process.env };
+  for (const key in env) if (key.toUpperCase() === 'PATH') delete env[key];
+  try {
+    return spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', cwd: dir,
+      env: { ...env, PATH: path, GITHUB_STEP_SUMMARY: join(dir, 'summary.md'), ...extraEnv } });
+  } finally {
+    if (existsSync(binary)) unlinkSync(binary);
+  }
 }
 
 test('command line: a flaky test passes the step and is reported', () => {
@@ -282,8 +308,7 @@ for (const command of ['exit 2', 'kill -TERM $$']) {
   test(`a passing stream cannot hide process failure: ${command}`, () => {
     const dir = mkdtempSync(join(tmpdir(), 'go-test-retry-'));
     writeFileSync(join(dir, 'unit.json'), flakyReport);
-    fakeGo(dir, text(passedPackage(pkgA, oneTest(pkgA, 'TestFlaky', 'pass'))));
-    writeFileSync(join(dir, 'go'), command + '\n', { flag: 'a' });
+    fakeGo(dir, text(passedPackage(pkgA, oneTest(pkgA, 'TestFlaky', 'pass'))), command);
     const res = runScript(dir, [join(dir, 'unit.json')]);
     assert.equal(res.status, 1);
     assert.match(res.stderr, /go test rerun/);

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pg-sage/sidecar/internal/api"
 	"github.com/pg-sage/sidecar/internal/catalogread"
 	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/drill"
@@ -91,9 +92,20 @@ func writeFirstGradeMetrics(b *strings.Builder, f *firstGrades) {
 // startReviewGrades starts the grade loop; it waits for the startup first
 // look (done) so the first grade reads it.
 func (rt *databaseRuntime) startReviewGrades(done <-chan struct{}, started time.Time) {
+	rt.startReviewGradesWithGateInterval(done, started, reviewGateTick)
+}
+
+func (rt *databaseRuntime) startReviewGradesWithGateInterval(done <-chan struct{},
+	started time.Time, gateInterval time.Duration) {
 	if !rt.cfg.Review.Enabled {
+		// Retire persisted approvals once when an operator disables review.
+		if rt.spec.Pool != nil {
+			rt.start(func() { rt.evaluateReviewGate(rt.ctx) })
+		}
 		return
 	}
+	// Qualification starts independently, even if the first review blocks.
+	rt.start(func() { everyAfter(rt.ctx, 0, gateInterval, rt.evaluateReviewGate) })
 	interval := time.Duration(rt.cfg.Review.GradeIntervalHours) * time.Hour
 	run := &rubric.Runner{Store: rubric.NewStore(rt.spec.Pool), Rubric: rubric.V1(),
 		Database: rt.spec.Name, Loader: rt.reviewLoader()}
@@ -102,6 +114,7 @@ func (rt *databaseRuntime) startReviewGrades(done <-chan struct{}, started time.
 		case <-rt.ctx.Done():
 			return
 		case <-done:
+		case <-time.After(15 * time.Minute):
 		}
 		if rt.firstGrade(run, started) {
 			everyAfter(rt.ctx, interval, interval, func(ctx context.Context) {
@@ -149,6 +162,7 @@ func (rt *databaseRuntime) gradeOnce(ctx context.Context, run *rubric.Runner, fi
 		logWarn(rt.spec.Scope, "db %q: review grade: %v", rt.spec.Name, err)
 		return false
 	}
+	rt.recordCheckup(ctx, out.Grade)
 	if first {
 		reviewFirstGrades.record(rt.spec.Name, time.Since(started))
 	}
@@ -213,4 +227,17 @@ func (d reviewDrills) LastAttempt(ctx context.Context, database string) (drill.A
 func setReviewDrillPools(c *config.Config, mgr *fleet.DatabaseManager, meta *metaDBState) {
 	f := restoreDrillResults(c, mgr, meta)
 	reviewDrillPools.Store(&f)
+}
+
+// Use the already completed daily probes without another model call or catalog scan.
+func (rt *databaseRuntime) recordCheckup(ctx context.Context, g rubric.Grade) {
+	if fleetMgr == nil || rt.spec.Pool == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	control := checkupControl(rt.spec.Name)
+	if err := api.CaptureCheckup(ctx, fleetMgr, rt.cfg, control, rt.spec.Name, rt.spec.Pool, g); err != nil {
+		logWarn(rt.spec.Scope, "record check-up for %q: %v", rt.spec.Name, err)
+	}
 }

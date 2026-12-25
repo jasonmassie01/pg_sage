@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/policy"
+	"github.com/pg-sage/sidecar/internal/words"
 )
 
 // One change per object: a queued change whose object (a GUC, or a table
@@ -87,7 +88,7 @@ func waitOf(in Inputs, now time.Time) *VerificationWait {
 	w.Line = releasedLine(w.Released)
 	if len(names) > 0 {
 		w.Line = joinLine(fmt.Sprintf("Awaiting %s (until %s): approving overrides pending %s",
-			strings.Join(names, ", "), w.Until.UTC().Format("2006-01-02 15:04 UTC"),
+			strings.Join(names, ", "), words.AlertTime(*w.Until, now.Location().String()),
 			strings.Join(names, ", ")), w.Line)
 	}
 	return w

@@ -77,7 +77,7 @@ func (c *ConfigController) ResyncFromDurable(
 func (c *ConfigController) Resync(
 	ctx context.Context, durableGeneration uint64, candidate *Config,
 ) (ApplyResult, bool, error) {
-	ctx, candidate, err := checkedCandidate(ctx, candidate)
+	ctx, candidate, err := c.checkedCandidate(ctx, candidate)
 	if err != nil {
 		return ApplyResult{}, false, err
 	}
@@ -110,7 +110,7 @@ func (c *ConfigController) currentResult() ApplyResult {
 
 // checkedCandidate detaches and validates a candidate before any writer
 // takes applyMu; the error names the failing key.
-func checkedCandidate(
+func (c *ConfigController) checkedCandidate(
 	ctx context.Context, candidate *Config,
 ) (context.Context, *Config, error) {
 	if ctx == nil {
@@ -120,7 +120,7 @@ func checkedCandidate(
 		return ctx, nil, fmt.Errorf("candidate config is nil")
 	}
 	candidate = Clone(candidate)
-	if err := candidate.validate(); err != nil {
+	if err := c.CheckCandidate(candidate); err != nil {
 		return ctx, nil, fmt.Errorf("%w: %w", ErrInvalidCandidate, err)
 	}
 	if err := ctx.Err(); err != nil {

@@ -1,17 +1,22 @@
 package executor
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // remnantHooks are the remnant handler's test seams.
 type remnantHooks struct {
-	beforeDrop func(context.Context) error
+	cleanupLockTimeout time.Duration
+	beforeDrop         func(context.Context) error
 }
 
 // remnantRunFor runs sql under its class timeout; each cleanup DROP runs
-// under safety.ddl_timeout_seconds and the same lock timeout.
+// with its own budget so a short build timeout does not strand an INVALID index.
 func (e *Executor) remnantRunFor(sql string, opts ...DDLOption) remnantRun {
 	return remnantRun{pool: e.actionDB(), logFn: e.logFn, timeout: e.ddlTimeoutFor(sql),
-		dropTimeout: e.ddlTimeout(), opts: opts, beforeDrop: e.remnantHooks.beforeDrop}
+		cleanupLockTimeout: e.remnantHooks.cleanupLockTimeout, opts: opts,
+		beforeDrop: e.remnantHooks.beforeDrop}
 }
 
 // execConcurrentDDL runs a top-level statement through the remnant handler
@@ -25,7 +30,14 @@ func (e *Executor) execConcurrentDDL(
 	if isWatchedVacuum(sql) {
 		return e.execVacuumWatched(ctx, sql, state, opts...)
 	}
-	cleanup, err := e.remnantRunFor(sql, opts...).exec(ctx, sql)
+	if drop := indexDropFrom(ctx); drop != nil {
+		opts = append(opts, drop.option())
+	}
+	run := e.remnantRunFor(sql, opts...)
+	if isConcurrentCreateIndex(sql) {
+		e.watchApprovedBuild(ctx, &run, state)
+	}
+	cleanup, err := run.exec(ctx, sql)
 	recordRemnantCleanup(state, cleanup)
 	return err
 }

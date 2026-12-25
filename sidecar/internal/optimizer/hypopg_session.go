@@ -194,6 +194,12 @@ func comparedCosts(queries []QueryInfo, before, after map[int64]float64,
 		lostPlans(queries, before, after)...)}
 	res.Failed = len(res.UnplannedQueryIDs)
 	res.Improvement, res.Measured = weightedImprovement(queries, before, after)
+	for _, q := range queries {
+		b, present := before[q.QueryID]
+		if a, ok := after[q.QueryID]; ok && present {
+			res.costs = append(res.costs, readCost{q.QueryID, b, a})
+		}
+	}
 	return res
 }
 
@@ -232,7 +238,7 @@ func (s *hypopgSession) measureCosts(ctx context.Context, queries []QueryInfo,
 			m.unplanned = append(m.unplanned, query.QueryID)
 			continue
 		}
-		plan, err := s.explainIsolated(ctx, query.Text)
+		plan, err := s.planSearch(ctx, query)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return measurement{unplanned: m.unplanned}, ctxErr
 		}
@@ -341,4 +347,25 @@ func usesAny(plan []byte, names []string) bool {
 		}
 	}
 	return false
+}
+
+// PostgreSQL runs data changes without parallel workers. Restore the
+// session's own setting before measuring the next ordinary read.
+func (s *hypopgSession) planSearch(ctx context.Context, q QueryInfo) ([]byte, error) {
+	if !q.Change {
+		return s.explainIsolated(ctx, q.Text)
+	}
+	const setting = "max_parallel_workers_per_gather"
+	var original string
+	if err := s.tx.QueryRow(ctx, "SELECT current_setting($1)", setting).Scan(&original); err != nil {
+		return nil, fmt.Errorf("%w: read parallel setting: %w", errSessionBroken, err)
+	}
+	if _, err := s.tx.Exec(ctx, "SELECT set_config($1,'0',true)", setting); err != nil {
+		return nil, fmt.Errorf("%w: limit parallel workers: %w", errSessionBroken, err)
+	}
+	plan, err := s.explainIsolated(ctx, q.Text)
+	if _, e := s.tx.Exec(ctx, "SELECT set_config($1,$2,true)", setting, original); e != nil {
+		return nil, fmt.Errorf("%w: restore parallel workers: %w", errSessionBroken, e)
+	}
+	return plan, err
 }

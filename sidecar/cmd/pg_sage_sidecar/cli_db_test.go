@@ -74,7 +74,9 @@ func cliDBSidecar(t *testing.T, pool *pgxpool.Pool) string {
 	exec.WithEmergencyStopCheck(func(context.Context) bool { return false })
 	mgr := fleet.NewManager(cfg)
 	mgr.RegisterInstance(&fleet.DatabaseInstance{Name: "orders", Pool: pool, Executor: exec,
-		Status: &fleet.InstanceStatus{}})
+		Status: &fleet.InstanceStatus{
+			Connected: true, CollectorLastRun: time.Now(), AnalyzerLastRun: time.Now(),
+		}})
 	router, err := api.NewRouterFullRuntime(mgr, cfg, pool, &api.ActionDeps{Fleet: mgr}, nil,
 		nil, &api.RuntimeDeps{ConfigController: config.NewConfigController(cfg, nil)},
 		api.SessionAuthMiddleware(pool))
@@ -147,7 +149,8 @@ func TestCLIDB_ApproveThenPlanNoLongerListsIt(t *testing.T) {
 			d.executions(t), owner)
 	}
 	code, out, errOut = d.run(t, token, "plan")
-	if code != statusExitClear || !strings.Contains(out, "Nothing needs you.") {
+	if code != statusExitClear || strings.TrimSpace(out) != "No open issues reported on orders." ||
+		strings.Contains(out, "change_approval") {
 		t.Fatalf("plan after: exit %d, out %q, err %q", code, out, errOut)
 	}
 }

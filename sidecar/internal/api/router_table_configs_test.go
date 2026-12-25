@@ -23,7 +23,7 @@ func (stubSpecialistAudit) Recent(context.Context, int) ([]specialist.Record, er
 
 // stubSpecialist answers like the real contract does without a bearer.
 var stubSpecialist = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-	jsonError(w, "specialist bearer token required", http.StatusUnauthorized)
+	deny(w, "specialist bearer token required", http.StatusUnauthorized)
 })
 
 // buildOptionalRouter is the standalone router plus pprof, the specialist

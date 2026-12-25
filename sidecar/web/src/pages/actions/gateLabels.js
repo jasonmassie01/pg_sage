@@ -32,6 +32,8 @@ const GATE_REASONS = {
   autonomy_handoff: 'The autonomy level hands this change to a person.',
   no_typed_contract: 'pg_sage has no safe procedure for this kind of change, ' +
     'so it will not run it on its own.',
+  not_enough_space: 'There is not enough free disk space for this change. ' +
+    'Free space or increase storage on the database server, then check again.',
   budget_exceeded: 'Change budget exceeded. It runs when the budget frees; ' +
     'raise the budget in the standing policy to allow more.',
   blast_radius_exceeded: 'The change touches more than the blast-radius limit allows.',
@@ -41,12 +43,14 @@ const GATE_REASONS = {
   ddl_conflict: 'Another schema change holds a lock on this object. It is retried next cycle.',
   executor_disabled: 'The executor is turned off. Turn it on in Settings to allow changes.',
   emergency_stop: 'Emergency stop is on. Release it in the header to resume.',
+  stop_unknown: 'pg_sage cannot read the stop switch, so it starts nothing new. ' +
+    'Running changes go on.',
   replica_mutation: 'This connection is a read replica, so it cannot change the database. ' +
     'Connect the primary to apply it.',
   policy_unavailable: 'The standing policy could not be read, so nothing runs. ' +
     'Check the policy in Settings.',
   unknown_guardrail: 'The change names a guardrail pg_sage does not know, so it is held.',
-  unknown_trust_level: 'The trust level is not recognised, so nothing runs. ' +
+  unknown_trust_level: 'pg_sage could not read the permission setting. Nothing runs. ' +
     'Check the trust setting.',
   unknown_risk_tier: 'The risk tier is not recognised, so the change is held.',
   change_class_not_allowed: 'The standing policy does not allow this kind of change.',
@@ -55,7 +59,7 @@ const GATE_REASONS = {
   window_closing: 'The maintenance window closes too soon to start it. ' +
     'It waits for the next window.',
   provider_unsupported: 'pg_sage cannot run this action for this connection.',
-  target_mismatch: 'The statement changes a different object than the finding names, ' +
+  target_mismatch: 'The statement changes a different object than the issue names, ' +
     'so it is blocked.',
   bound_by_fact: 'A recorded fact about this database rules the change out.',
   facts_unavailable: 'The database facts could not be read, so the change is held.',
@@ -71,7 +75,7 @@ const GATE_REASONS = {
 // The agent governance reasons and the executor's own escalation.
 const AGENT_REASONS = {
   agent_level0: 'The agent may only observe.',
-  agent_proposal_recorded: "The agent's proposal was recorded for review.",
+  agent_proposal_recorded: "The agent's change was recorded for review.",
   agent_l3_envelope: "Allowed inside the agent's approved limits.",
   agent_frozen: 'The agent is frozen. Unfreeze it on the Agents page to resume.',
   agent_unsponsored: 'The agent has no sponsor. Assign one on the Agents page.',

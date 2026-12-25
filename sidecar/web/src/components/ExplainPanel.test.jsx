@@ -203,3 +203,10 @@ describe('planSourceLabel', () => {
     expect(planSourceLabel({})).toBe('')
   })
 })
+
+it.each(['9223372036854775808', '-9223372036854775809'])(
+  'does not offer Explain outside the signed bigint range for %s', id => {
+    expect(exactQueryID(id)).toBe('')
+    render(<ExplainQueryButton queryid={id} database="shop" />)
+    expect(screen.queryByRole('button')).toBeNull()
+  })

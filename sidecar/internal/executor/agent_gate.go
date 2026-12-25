@@ -62,7 +62,7 @@ func (e *Executor) executeHeld(ctx context.Context, intent ActionIntent,
 	decision ActionPolicyDecision) (int64, error) {
 	ref := policy.RequestPrincipal(ctx, intent.Request)
 	if ref == nil || ref.ID == "" || policy.IsNarrowing(intent.Request) {
-		return intent.Execute(ctx, decision)
+		return e.executeAfterHolds(ctx, intent, decision)
 	}
 	e.policyMu.RLock()
 	hold := e.principalHold
@@ -76,5 +76,5 @@ func (e *Executor) executeHeld(ctx context.Context, intent ActionIntent,
 		return 0, fmt.Errorf("%w: %w", ErrPrincipalInactive, err)
 	}
 	defer release()
-	return intent.Execute(ctx, decision)
+	return e.executeAfterHolds(ctx, intent, decision)
 }

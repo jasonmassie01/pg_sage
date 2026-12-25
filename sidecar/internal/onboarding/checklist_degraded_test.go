@@ -80,6 +80,47 @@ func TestFirstLookStepTruncatedChecksAreNamed(t *testing.T) {
 	}
 }
 
+func TestFirstLookStepLimitedCatalogWithoutFindings(t *testing.T) {
+	for _, tc := range []struct {
+		total, cut, failed int
+		want               string
+	}{
+		{1, 1, 0, "1 catalog check returned partial results"},
+		{7, 2, 1, "2 catalog checks returned partial results"},
+	} {
+		in := ChecklistInput{FirstLookReady: true, FirstLookChecks: tc.total,
+			FirstLookTruncated: tc.cut, FirstLookDegraded: tc.failed,
+			FirstLookCounts: firstlook.ItemCounts{Setup: 1, Posture: 2}}
+		got := step(Checklist(in), StepFirstLook)
+		if !got.Done || strings.Contains(got.Detail, "No problems") ||
+			!strings.Contains(got.Detail, tc.want) ||
+			!strings.Contains(got.Detail, "Review the limits in First look") ||
+			!strings.Contains(got.Detail, "1 setup note") ||
+			!strings.Contains(got.Detail, "2 posture notes") ||
+			strings.Contains(got.Detail, "1 of 7 checks could not run") != (tc.failed > 0) {
+			t.Errorf("partial checklist %+v for input %+v", got, in)
+		}
+	}
+}
+
+func TestFirstLookStepInconsistentLimitsAndPendingRead(t *testing.T) {
+	for _, tc := range []struct{ total, cut, failed int }{
+		{0, 1, 0}, {1, 2, 0}, {4, -1, 0}, {-1, 0, 0}, {4, 1, -1},
+	} {
+		in := ChecklistInput{FirstLookReady: true, FirstLookChecks: tc.total,
+			FirstLookTruncated: tc.cut, FirstLookDegraded: tc.failed}
+		got := step(Checklist(in), StepFirstLook)
+		if got.Done || strings.Contains(got.Detail, "No problems") ||
+			!strings.Contains(got.Detail, "inconsistent") {
+			t.Errorf("invalid limits %+v got %+v", tc, got)
+		}
+	}
+	pending := step(Checklist(ChecklistInput{FirstLookTruncated: 1}), StepFirstLook)
+	if pending.Done || !strings.Contains(pending.Detail, "Reading the catalog") {
+		t.Fatalf("a pending read must wait for the report, got %+v", pending)
+	}
+}
+
 func TestFirstLookStepBoundaries(t *testing.T) {
 	// One check of one degraded is every check: not done.
 	if s := step(Checklist(ChecklistInput{FirstLookReady: true, FirstLookChecks: 1,

@@ -21,12 +21,12 @@ func (s *PoolStore) RecordDelivery(ctx context.Context, d Delivery) error {
 	_, err := s.pool.Exec(qctx,
 		`/* pg_sage */ INSERT INTO sage.notification_log
 		    (channel_id, event, subject, body, status, error, ref_id, provider_message_id,
-		     database, dedup_key, item_refs)
+		     database, dedup_key, item_refs, sent_at)
 		 VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), NULLIF($8, ''),
-		         NULLIF($9, ''), NULLIF($10, ''), $11)`,
+		         NULLIF($9, ''), NULLIF($10, ''), $11, COALESCE($12::timestamptz,now()))`,
 		d.ChannelID, d.Event.Type, d.Event.Subject, d.Event.Body, d.Status,
 		RedactURLs(d.Error), d.Event.RefID, d.ProviderMessageID,
-		logDatabase(d.Event), EventDedupKey(d.Event), eventItemRefs(d.Event))
+		logDatabase(d.Event), EventDedupKey(d.Event), eventItemRefs(d.Event), d.SentAt)
 	if err != nil {
 		return fmt.Errorf("insert notification_log: %w", err)
 	}

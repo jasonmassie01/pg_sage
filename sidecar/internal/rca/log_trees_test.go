@@ -1,6 +1,7 @@
 package rca
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -34,7 +35,7 @@ func TestRunLogDecisionTrees_AllSignals(t *testing.T) {
 			id:              "log_connection_refused",
 			metrics:         map[string]any{"message": "too many clients"},
 			wantSeverity:    "critical",
-			wantRootContain: "Connection refused",
+			wantRootContain: "PostgreSQL refused new connections",
 			wantSource:      "log_deterministic",
 		},
 		{
@@ -178,8 +179,8 @@ func TestRunLogDecisionTrees_AllSignals(t *testing.T) {
 				t.Errorf("RootCause = %q, want substring %q",
 					inc.RootCause, tc.wantRootContain)
 			}
-			if len(inc.SignalIDs) != 1 || inc.SignalIDs[0] != tc.id {
-				t.Errorf("SignalIDs = %v, want [%s]", inc.SignalIDs, tc.id)
+			if want := expectedLogSignals(tc.id); !slices.Equal(inc.SignalIDs, want) {
+				t.Errorf("SignalIDs = %v, want %v", inc.SignalIDs, want)
 			}
 		})
 	}
@@ -859,4 +860,11 @@ func TestRunLogDecisionTrees_DuplicateSignalID(t *testing.T) {
 		t.Errorf("expected 1 incident (deduped by sigMap), got %d",
 			len(incidents))
 	}
+}
+
+func expectedLogSignals(id string) []string {
+	if id == "log_connection_refused" {
+		return []string{id, "connections_high"}
+	}
+	return []string{id}
 }

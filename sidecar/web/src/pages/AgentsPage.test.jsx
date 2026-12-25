@@ -86,6 +86,21 @@ describe('AgentsPage list', () => {
     expect(screen.queryByTestId('agent-profile-warning-etl-bot')).toBeNull()
   })
 
+  it('opens the linked identity on the exact database', async () => {
+    stubAPI()
+    render(<AgentsPage user={admin} databases={['orders', 'billing']}
+      link={{ id: coder.id, database: 'billing' }} />)
+    expect(await screen.findByTestId('agent-grants-database')).toHaveValue('billing')
+    expect(el('agent-detail-name')).toHaveTextContent('coder')
+  })
+
+  it('never uses another identity for a broken link', async () => {
+    stubAPI()
+    render(<AgentsPage user={operator} databases={['orders']} link={{ id: 'missing' }} />)
+    expect(await screen.findByTestId('agent-link-problem')).toHaveTextContent(/does not exist/)
+    expect(screen.queryByTestId('agent-detail-name')).toBeNull()
+  })
+
   it('opens an agent', async () => {
     await renderPage()
     fireEvent.click(el('agent-open-coder'))

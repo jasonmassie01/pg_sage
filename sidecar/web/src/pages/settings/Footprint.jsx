@@ -139,6 +139,14 @@ function DatabaseFootprint({ db }) {
             bytes(db.storage_budget_bytes))
           : NOT_MEASURED}
       </Figure>
+      {db.storage_budget_bytes > 0 && (
+        <details className="text-xs" data-testid={`${id}-budget-note`}>
+          <summary style={muted}>How is the storage budget set?</summary>
+          <p>pg_sage uses 5% of the database size, with a 100 MiB minimum, up to
+            your configured limit. Until the size is known, it uses that limit.</p>
+          <p>Cleanup can shorten monitoring history. It preserves audit and undo records.</p>
+        </details>
+      )}
       <Figure testid={`${id}-cycle`} label="Collector cycle">
         {amount(db.cycle_seconds, 's')}
       </Figure>

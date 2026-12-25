@@ -87,22 +87,6 @@ func countGuardRows(t *testing.T, pool *pgxpool.Pool, targets []string) int {
 	return n
 }
 
-func routesTo(router *recordingRouter, targets []string) int {
-	wanted := make(map[string]bool, len(targets))
-	for _, target := range targets {
-		wanted[target] = true
-	}
-	n := 0
-	for _, proposal := range router.routed() {
-		for _, object := range proposal.TargetObjects {
-			if wanted[object] {
-				n++
-			}
-		}
-	}
-	return n
-}
-
 func scanGuard(t *testing.T, guard *schemaguard.Custodian) schemaguard.CycleResult {
 	t.Helper()
 	result, err := guard.Scan(context.Background())
@@ -125,15 +109,15 @@ func TestSchemaGuardLoadIsBoundedOnASyntheticCatalog(t *testing.T) {
 	idle := createTextFamily(t, base, "sglidle", 40, 9)
 	defer holdFamilyLock(t, base, live, live.parent())()
 	pool, counter := tracedPool(t)
-	router := &recordingRouter{}
-	guard, err := NewPostgresSchemaGuard(pool, "testdb", router,
+
+	guard, err := NewPostgresSchemaGuard(pool,
 		ledger.NewService(ledger.NewPostgresRepository(pool)), allowRetention,
 		SchemaGuardOptions{})
 	if err != nil {
 		t.Fatalf("NewPostgresSchemaGuard: %v", err)
 	}
 	liveTargets, idleTargets := live.childTargets(), idle.childTargets()
-	first := requireFirstScan(t, base, guard, router, live, idle)
+	first := requireFirstScan(t, base, guard, live, idle)
 	counter.reset()
 	second := scanGuard(t, guard)
 	reads, writes := counter.counts()
@@ -145,8 +129,8 @@ func TestSchemaGuardLoadIsBoundedOnASyntheticCatalog(t *testing.T) {
 		countGuardRows(t, base, append(liveTargets, idleTargets...)) != 58 {
 		t.Fatalf("unchanged second scan wrote rows: %+v writes=%d", second, writes)
 	}
-	if got := routesTo(router, liveTargets); got != 2*40*49 {
-		t.Fatalf("live routes after two scans = %d, want 3920 (routing unchanged)", got)
+	if got := first.Routed + second.Routed; got != 0 {
+		t.Fatalf("live routes after two scans = %d, want no FK routes", got)
 	}
 	if first.Detected != second.Detected {
 		t.Fatalf("detected %d then %d on an unchanged catalog", first.Detected, second.Detected)
@@ -155,10 +139,10 @@ func TestSchemaGuardLoadIsBoundedOnASyntheticCatalog(t *testing.T) {
 }
 
 // requireFirstScan checks the first cycle: one row per identity, every
-// live member routed, the idle leftover parked and skipped.
+// live member recorded, the idle leftover parked and skipped.
 func requireFirstScan(
 	t *testing.T, base *pgxpool.Pool, guard *schemaguard.Custodian,
-	router *recordingRouter, live, idle cloneFamily,
+	live, idle cloneFamily,
 ) schemaguard.CycleResult {
 	t.Helper()
 	liveTargets, idleTargets := live.childTargets(), idle.childTargets()
@@ -169,10 +153,10 @@ func requireFirstScan(
 	if rows := countGuardRows(t, base, idleTargets); rows != 9 {
 		t.Fatalf("idle family rows after first scan = %d, want 9", rows)
 	}
-	if got := routesTo(router, liveTargets); got != 40*49 {
-		t.Fatalf("live routes = %d, want every member routed (1960)", got)
+	if got := first.Routed; got != 0 {
+		t.Fatalf("live routes = %d, want zero routed", got)
 	}
-	if got := routesTo(router, idleTargets); got != 0 || first.Skipped != 40*9 ||
+	if got := first.Routed; got != 0 || first.Skipped != 40*9 ||
 		guardVerdict(t, base, idleTargets[0]) != string(ledger.VerdictPark) {
 		t.Fatalf("idle leftover family: routes=%d skipped=%d verdict=%q, want 0 routes, "+
 			"360 skipped and a park (family: %s)", got, first.Skipped,
@@ -280,7 +264,7 @@ func (g *countingGuard) count() int {
 // post-DDL request) drives at most one extra scan per debounce window.
 func TestPostDDLBurstIsCoalescedAgainstPostgres(t *testing.T) {
 	pool := requireAutonomyDB(t)
-	inner, err := NewPostgresSchemaGuard(pool, "testdb", &recordingRouter{},
+	inner, err := NewPostgresSchemaGuard(pool,
 		ledger.NewService(ledger.NewPostgresRepository(pool)), allowRetention,
 		SchemaGuardOptions{})
 	if err != nil {
@@ -315,18 +299,18 @@ func TestSchemaGuardRecordsChangesAndRoutingFollows(t *testing.T) {
 	pool := requireAutonomyDB(t)
 	family := createCloneFamily(t, pool, "sglchg", 1, 1)
 	target := family.schemas[0] + "." + family.child(1)
-	router := &recordingRouter{}
-	guard, err := NewPostgresSchemaGuard(pool, "testdb", router,
+
+	guard, err := NewPostgresSchemaGuard(pool,
 		ledger.NewService(ledger.NewPostgresRepository(pool)), allowRetention,
 		SchemaGuardOptions{})
 	if err != nil {
 		t.Fatalf("NewPostgresSchemaGuard: %v", err)
 	}
-	scanGuard(t, guard)
-	scanGuard(t, guard)
+	first := scanGuard(t, guard)
+	second := scanGuard(t, guard)
 	if rows, routes := countGuardRows(t, pool, []string{target}),
-		routesTo(router, []string{target}); rows != 1 || routes != 2 {
-		t.Fatalf("two unchanged scans: rows=%d routes=%d, want 1 row and 2 routes",
+		first.Routed+second.Routed; rows != 1 || routes != 0 {
+		t.Fatalf("two unchanged scans: rows=%d routes=%d, want 1 row and no routes",
 			rows, routes)
 	}
 	execAll(t, pool, `INSERT INTO sage.table_contract (schema_name, table_name,
@@ -336,7 +320,7 @@ func TestSchemaGuardRecordsChangesAndRoutingFollows(t *testing.T) {
 		_, _ = pool.Exec(context.Background(),
 			"DELETE FROM sage.table_contract WHERE evidence_id=$1", "sglchg_"+family.tag)
 	})
-	scanGuard(t, guard)
+	third := scanGuard(t, guard)
 	var verdict, reason string
 	if err := pool.QueryRow(context.Background(), `SELECT verdict, reason FROM sage.decision
 		WHERE feature='schema_guard' AND target_objects ? $1 ORDER BY id DESC LIMIT 1`,
@@ -344,9 +328,9 @@ func TestSchemaGuardRecordsChangesAndRoutingFollows(t *testing.T) {
 		t.Fatalf("read changed decision: %v", err)
 	}
 	if verdict != string(ledger.VerdictPark) || reason != "table contract exemption" ||
-		routesTo(router, []string{target}) != 2 ||
+		third.Routed != 0 ||
 		countGuardRows(t, pool, []string{target}) != 2 {
 		t.Fatalf("exempted: verdict=%q reason=%q routes=%d, want a new park and no route",
-			verdict, reason, routesTo(router, []string{target}))
+			verdict, reason, third.Routed)
 	}
 }

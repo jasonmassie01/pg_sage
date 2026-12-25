@@ -11,7 +11,7 @@ import (
 // ProbeResult is the outcome of one connection test (Probe).
 type ProbeResult struct {
 	// Class is "ok" on an answer, an error class (errclass.go), or a local
-	// refusal: disabled, circuit_open, budget, empty or error.
+	// refusal: disabled, not_configured, circuit_open, budget, empty or error.
 	Class        string `json:"class"`
 	LatencyMS    int64  `json:"latency_ms"`
 	Tokens       int    `json:"tokens"`
@@ -36,8 +36,15 @@ var probeSeq atomic.Uint64
 //
 //llm:no-db-content a fixed system prompt and a nonce, with no database text
 func (c *Client) Probe(ctx context.Context) ProbeResult {
-	if c == nil || !c.IsEnabled() {
+	if c == nil {
 		return ProbeResult{Class: "disabled", CircuitState: breakerClosed.String()}
+	}
+	cfg, _ := c.configSnapshot()
+	if !cfg.Enabled {
+		return ProbeResult{Class: "disabled", CircuitState: breakerClosed.String()}
+	}
+	if !cfg.Ready() {
+		return ProbeResult{Class: "not_configured", CircuitState: breakerClosed.String()}
 	}
 	user := fmt.Sprintf("Connection test %d-%d. Reply with OK.",
 		time.Now().UnixNano(), probeSeq.Add(1))

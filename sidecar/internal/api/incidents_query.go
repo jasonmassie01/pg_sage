@@ -16,7 +16,7 @@ const incidentsBaseSQL = `/* pg_sage */SELECT id, detected_at,
  recommended_sql, action_risk, source, confidence,
  resolved_at, database_name, occurrence_count, escalated_at,
  rollback_sql, resolved_by, resolution_reason,
- previous_incident_id::text
+ previous_incident_id::text, narration
  FROM sage.incidents`
 
 func queryIncidents(
@@ -113,6 +113,7 @@ type incidentRow struct {
 	ResolvedBy      *string
 	Reason          *string
 	PreviousID      *string
+	Narration       map[string]any
 }
 
 func (ir *incidentRow) scanDest() []any {
@@ -124,7 +125,7 @@ func (ir *incidentRow) scanDest() []any {
 		&ir.Source, &ir.Confidence, &ir.ResolvedAt,
 		&ir.DatabaseName, &ir.OccurrenceCount,
 		&ir.EscalatedAt, &ir.RollbackSQL, &ir.ResolvedBy,
-		&ir.Reason, &ir.PreviousID,
+		&ir.Reason, &ir.PreviousID, &ir.Narration,
 	}
 }
 
@@ -133,7 +134,7 @@ func (ir *incidentRow) toMap() map[string]any {
 	if len(ir.CausalChain) > 0 {
 		_ = json.Unmarshal(ir.CausalChain, &chain)
 	}
-	return map[string]any{
+	out := map[string]any{
 		"id":                   ir.ID,
 		"detected_at":          ir.DetectedAt,
 		"last_detected_at":     ir.LastDetectedAt,
@@ -155,6 +156,10 @@ func (ir *incidentRow) toMap() map[string]any {
 		"resolution_reason":    derefStr(ir.Reason),
 		"previous_incident_id": derefStr(ir.PreviousID),
 	}
+	if ir.Narration != nil {
+		out["narration"] = ir.Narration
+	}
+	return out
 }
 
 func scanIncidentRows(

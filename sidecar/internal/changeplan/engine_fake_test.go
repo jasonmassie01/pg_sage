@@ -118,6 +118,7 @@ type fakeExec struct {
 	pool        *pgxpool.Pool
 	runner      executor.ApprovedActionRunner
 	runErr      error
+	runLost     bool // success without an action log ID
 	rollbacks   []int64
 	rollbackErr error
 	// rollbackFailSQL fails the rollback of the action that ran that SQL
@@ -133,12 +134,12 @@ type fakeExec struct {
 func (f *fakeExec) RunApprovedAction(ctx context.Context, a store.QueuedAction,
 	approvedBy int) (executor.ApprovedRun, error) {
 	f.mu.Lock()
-	runErr, runner, before := f.runErr, f.runner, f.beforeRun
+	runErr, runner, before, lost := f.runErr, f.runner, f.beforeRun, f.runLost
 	f.mu.Unlock()
 	if before != nil {
 		before()
 	}
-	if runErr != nil {
+	if runErr != nil || lost {
 		return executor.ApprovedRun{}, runErr
 	}
 	if !strings.HasPrefix(a.IdentityKey, executor.PlanStepIdentityPrefix) ||
@@ -213,6 +214,11 @@ type fakeVerdicts struct {
 	mu  sync.Mutex
 	by  map[int64]ActionVerdict
 	err error
+}
+
+func (v *fakeVerdicts) VerdictForStep(ctx context.Context, s Step, _ time.Time) (
+	ActionVerdict, error) {
+	return v.Verdict(ctx, *s.Runtime.ActionLogID)
 }
 
 func (v *fakeVerdicts) Verdict(_ context.Context, actionID int64) (ActionVerdict, error) {

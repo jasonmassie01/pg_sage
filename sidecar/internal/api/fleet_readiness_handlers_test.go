@@ -108,7 +108,7 @@ func TestFleetReadinessDoesNotAdvertiseUnimplementedDirectExecution(t *testing.T
 	for _, actionType := range []string{"promote_role_work_mem"} {
 		family := apiActionReadiness(t, body.Databases[0].Capabilities.ActionFamilies, actionType)
 		if family.Supported || family.Decision != "blocked" ||
-			family.BlockedReason != "direct execution is not implemented" {
+			family.BlockedReason != "standing policy unavailable" {
 			t.Fatalf("%s readiness = %#v", actionType, family)
 		}
 	}

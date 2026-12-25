@@ -3,6 +3,8 @@ package tuner
 import (
 	"strings"
 	"testing"
+
+	"github.com/pg-sage/sidecar/internal/selfmonitor"
 )
 
 func TestFilterSelfMonitoringCandidates(t *testing.T) {
@@ -32,11 +34,11 @@ func TestCandidateSQLFiltersSelfMonitoringQueriesBeforeLimit(t *testing.T) {
 	if !strings.Contains(qualifiedCandidateSQL, "current_database()") {
 		t.Fatal("candidateSQL must scope candidates to current database")
 	}
-	if !strings.Contains(qualifiedCandidateSQL, "NOT ILIKE '%pg_sage%'") {
-		t.Fatal("candidateSQL must filter pg_sage text before LIMIT")
-	}
-	if !strings.Contains(qualifiedCandidateSQL, `"?sage"?`) {
-		t.Fatal("candidateSQL must filter sage schema references before LIMIT")
+	query := qualifiedCandidateSQL
+	filter := selfmonitor.StatementExclusionSQL("query")
+	pos, limit := strings.Index(query, filter), strings.LastIndex(query, "LIMIT")
+	if filter == "" || pos < 0 || pos >= limit || strings.Contains(query, "NOT ILIKE '%pg_sage%'") {
+		t.Fatalf("require tag and schema exclusions before the outer LIMIT: %s", query)
 	}
 }
 

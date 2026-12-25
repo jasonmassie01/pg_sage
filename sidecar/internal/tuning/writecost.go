@@ -9,6 +9,7 @@ import "math"
 
 // WriteCostInput is a table's write activity and the candidate's width.
 type WriteCostInput struct {
+	ChangedFraction  float64
 	InsertsPerSec    float64
 	UpdatesPerSec    float64
 	HotUpdatesPerSec float64
@@ -20,6 +21,7 @@ type WriteCostInput struct {
 
 // WriteCost is the estimate.
 type WriteCost struct {
+	AdditionalWritesPerSec  float64
 	IndexWritesPerSec       float64 // entries the existing indexes write
 	NewIndexWritesPerSec    float64 // entries the new index would write
 	NewIndexBytesPerSec     float64
@@ -39,8 +41,13 @@ func EstimateWriteCost(in WriteCostInput) WriteCost {
 	perIndex := ins + upd - hot
 	var out WriteCost
 	out.IndexWritesPerSec = perIndex * float64(max(in.Indexes, 0))
-	out.NewIndexWritesPerSec = perIndex
-	out.NewIndexBytesPerSec = perIndex * float64(max(in.EntryBytes, 0))
+	q := min(1, max(0, in.ChangedFraction))
+	if math.IsNaN(q) {
+		q = 1
+	}
+	out.NewIndexWritesPerSec = perIndex + hot*q
+	out.AdditionalWritesPerSec = out.NewIndexWritesPerSec + hot*q*float64(max(in.Indexes, 0))
+	out.NewIndexBytesPerSec = out.NewIndexWritesPerSec * float64(max(in.EntryBytes, 0))
 	if all := out.IndexWritesPerSec + out.NewIndexWritesPerSec; all > 0 {
 		out.ShareOfIndexMaintenance = out.NewIndexWritesPerSec / all
 	}

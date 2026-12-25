@@ -62,8 +62,7 @@ func waitTimeout(raw json.RawMessage) (time.Duration, bool) {
 func (s *Server) waitForDecision(ctx context.Context, q RequestQuery,
 	timeout time.Duration) (any, *rpcError) {
 	if s.events == nil {
-		return nil, failure(codeUnavailable, "the live-event stream is not running here; "+
-			"call get_request_status instead")
+		return nil, failure(codeUnavailable, recheckStatus(q, "The live-event stream is unavailable"))
 	}
 	deadline := waitDeadline(ctx, timeout)
 	release, failed := s.waiters.acquire(waiterKey(ctx), deadline)
@@ -77,7 +76,7 @@ func (s *Server) waitForDecision(ctx context.Context, q RequestQuery,
 	if failed != nil {
 		return nil, failed
 	}
-	if first.Final {
+	if first.returnImmediately() {
 		return statusResult(q, first), nil
 	}
 	return s.awaitChange(ctx, q, first, events, time.Until(deadline))
@@ -96,23 +95,23 @@ func (s *Server) awaitChange(ctx context.Context, q RequestQuery, first RequestR
 			return statusResult(q, first), nil
 		case _, open := <-events:
 			if !open {
-				return statusResult(q, unknownRecord("the live-event stream shut down")), nil
+				return statusResult(q, unknownRecord(q, "The live-event stream shut down")), nil
 			}
 			now, failed := s.ownedStatus(ctx, q)
 			switch {
 			case failed != nil && failed.Code == codeNotFound:
 				return nil, failed
 			case failed != nil:
-				return statusResult(q, unknownRecord("the status could not be read")), nil
-			case now.State != first.State || now.Final:
+				return statusResult(q, unknownRecord(q, "The status could not be read")), nil
+			case now.State != first.State || now.returnImmediately():
 				return statusResult(q, now), nil
 			}
 		}
 	}
 }
 
-func unknownRecord(why string) RequestRecord {
-	return RequestRecord{State: stateUnknown, Outcome: why + "; call get_request_status"}
+func unknownRecord(q RequestQuery, why string) RequestRecord {
+	return RequestRecord{State: stateUnknown, Outcome: recheckStatus(q, why)}
 }
 
 // waitDeadline is now+timeout, or earlier when the caller's context ends

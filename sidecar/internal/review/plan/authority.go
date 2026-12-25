@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/pg-sage/sidecar/internal/changeplan"
 	"github.com/pg-sage/sidecar/internal/modellift"
 )
 
@@ -71,7 +72,7 @@ func ModelAuthority(ctx context.Context, db dbtx, model string) (bool, error) {
 	}
 	var live bool
 	err := db.QueryRow(ctx, `/* pg_sage */ SELECT EXISTS (SELECT 1
-		FROM sage.review_model_authority WHERE model = $1 AND revoked_at IS NULL)`, m).
+		`+changeplan.QualifiedModelGrant+` AND a.model = $1)`, m).
 		Scan(&live)
 	if err != nil {
 		return false, fmt.Errorf("read the model authority of %s: %w", m, err)

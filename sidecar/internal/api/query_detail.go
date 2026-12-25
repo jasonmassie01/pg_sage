@@ -64,7 +64,7 @@ func queryDetailHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(r.PathValue("queryid"), 10, 64)
 		if err != nil {
-			jsonError(w, "queryid must be a 64-bit integer", http.StatusBadRequest)
+			deny(w, "queryid must be a 64-bit integer", http.StatusBadRequest)
 			return
 		}
 		database, ok := readDatabaseParam(w, r)
@@ -72,13 +72,13 @@ func queryDetailHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 			return
 		}
 		if database == "" || database == "all" {
-			jsonError(w, "database is required: a queryid belongs to one database",
+			deny(w, "database is required: a queryid belongs to one database",
 				http.StatusBadRequest)
 			return
 		}
 		from, to, err := parseWindow(r.URL.Query(), time.Now().UTC(), 24*time.Hour)
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if rejectUnknownDatabase(w, mgr, database) {
@@ -160,7 +160,7 @@ func fillStatement(ctx context.Context, tools *agenttools.Tools, id int64,
 		body["text_unavailable"] = evictedText
 		return nil
 	}
-	body["query"], body["own_statement"] = st.Query, st.Excluded
+	body["query"], body["own_statement"] = agenttools.DashboardStatement(st.Query), st.Excluded
 	if len(st.Tags) > 0 {
 		body["sqlcommenter"] = st.Tags
 	}

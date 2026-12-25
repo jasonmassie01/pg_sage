@@ -159,6 +159,8 @@ func (e *Executor) admitMaintenance(
 	case !p.Allowed:
 		return e.withholdMaintenance(ctx, decision, reasonCapabilityMissing, p.Detail,
 			ErrMaintenancePrivilegeMissing)
+	case actionType == "set_table_autovacuum" && p.Exists:
+		return e.admitAutovacuum(readCtx, sql, table, decision)
 	case actionType == "vacuum_table" && p.Exists:
 		return e.admitVacuumProgress(ctx, table, decision)
 	}
@@ -200,7 +202,11 @@ func (e *Executor) recordMaintenanceWithheld(
 	if e.pool == nil || decisionID <= 0 {
 		return
 	}
-	if _, err := e.pool.Exec(ctx, `/* pg_sage executor */ UPDATE sage.decision
+	// The precheck itself may have consumed its deadline. Give only the
+	// refusal receipt a bounded write budget. No action runs under it.
+	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	if _, err := e.pool.Exec(write, `/* pg_sage executor */ UPDATE sage.decision
 		SET verdict = 'blocked', reason = $2,
 		    evidence = evidence || jsonb_build_object('maintenance_privilege',
 		        jsonb_build_object('reason', $2::text, 'detail', $3::text,

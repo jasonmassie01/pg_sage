@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -36,7 +37,7 @@ func TestBuildActionFamilyReadinessAnalyzeSupportedCloudSQL(t *testing.T) {
 	}
 }
 
-// Adapter-unsupported and unimplemented families never reach the gate.
+// Every implemented family reaches the gate only on supported providers.
 func TestBuildActionFamilyReadinessAsksGateOnlyForSupportedFamilies(t *testing.T) {
 	var asked []string
 	explain := func(
@@ -51,16 +52,20 @@ func TestBuildActionFamilyReadinessAsksGateOnlyForSupportedFamilies(t *testing.T
 	}
 	got := buildActionFamilyReadiness(context.Background(),
 		ProviderCapabilities{Provider: "postgres"}, explain)
-	for _, actionType := range asked {
-		if actionType == "promote_role_work_mem" {
-			t.Fatalf("unimplemented family %s was sent to the gate", actionType)
-		}
+	if !slices.Contains(asked, "promote_role_work_mem") {
+		t.Fatalf("role memory did not reach the policy gate: %v", asked)
 	}
 	stats := actionReadiness(t, got, "create_statistics")
 	if !stats.Supported || stats.Decision != executor.PolicyDecisionExecute {
 		t.Fatalf("implemented create_statistics = %#v", stats)
 	}
-	if len(asked) == 0 || len(asked) >= len(got) {
+	var expected int
+	for _, f := range got {
+		if AdapterForProvider("postgres").SupportsAction(f.ActionType) {
+			expected++
+		}
+	}
+	if len(asked) == 0 || len(asked) != expected {
 		t.Fatalf("gate asked about %d of %d families", len(asked), len(got))
 	}
 }

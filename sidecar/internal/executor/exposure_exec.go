@@ -22,6 +22,9 @@ const exposureStateKey = "exposure"
 
 // exposureTarget is a table as an exposure action reads it.
 type exposureTarget struct {
+	oid         uint32
+	ownerOID    uint32
+	inherited   bool
 	relkind     string
 	owner       bool     // pg_sage's action role owns it or is a member of the owner
 	publicPrivs []string // PUBLIC's privileges, sorted (acldefault when relacl is NULL)
@@ -36,7 +39,7 @@ const exposureTargetSQL = `/* pg_sage executor */ SELECT c.relkind::text,
     FROM pg_catalog.aclexplode(COALESCE(c.relacl,
       pg_catalog.acldefault('r', c.relowner))) a WHERE a.grantee = 0), '{}'),
   COALESCE(c.relacl, pg_catalog.acldefault('r', c.relowner))::text[],
-  c.relrowsecurity
+  c.relrowsecurity,c.oid,c.relowner,c.relacl IS NULL
 FROM pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = $1 AND c.relname = $2`
@@ -50,9 +53,14 @@ type exposureQuerier interface {
 func readExposureTarget(
 	ctx context.Context, q exposureQuerier, stmt exposureStmt,
 ) (exposureTarget, error) {
+	return readExposureCatalog(ctx, q, stmt, true)
+}
+
+func readExposureCatalog(ctx context.Context, q exposureQuerier, stmt exposureStmt,
+	requireOwner bool) (exposureTarget, error) {
 	var t exposureTarget
 	err := q.QueryRow(ctx, exposureTargetSQL, stmt.schema, stmt.table).Scan(
-		&t.relkind, &t.owner, &t.publicPrivs, &t.acl, &t.rls)
+		&t.relkind, &t.owner, &t.publicPrivs, &t.acl, &t.rls, &t.oid, &t.ownerOID, &t.inherited)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return t, fmt.Errorf("%w: %s does not exist", ErrNotExposureTarget, stmt.qualified())
 	}
@@ -63,7 +71,7 @@ func readExposureTarget(
 		return t, fmt.Errorf("%w: %s is not a table (relkind %s)", ErrNotExposureTarget,
 			stmt.qualified(), t.relkind)
 	}
-	if !t.owner {
+	if requireOwner && !t.owner {
 		return t, fmt.Errorf("%w (%s)", ErrExposureNotOwner, stmt.qualified())
 	}
 	return t, nil
@@ -97,26 +105,26 @@ func (e *Executor) execExposure(
 	var prior []string
 	o := applyDDLOpts([]DDLOption{WithLockTimeout(lockMS)})
 	o.before = func(ctx context.Context, tx pgx.Tx) error {
-		// ACCESS SHARE conflicts only with ACCESS EXCLUSIVE (DDL): the table
-		// cannot be dropped or altered between the read and the check, and
-		// a DDL holding it ends this run at lock_timeout.
-		if _, err := tx.Exec(ctx, "LOCK TABLE "+stmt.qualified()+
-			" IN ACCESS SHARE MODE"); err != nil {
-			return exposureExecError(stmt, err)
-		}
-		t, err := readExposureTarget(ctx, tx, stmt)
+		t, err := lockedExposureTarget(ctx, tx, stmt, beforeState)
 		if err != nil {
 			return err
-		}
-		if exposureNoChange(stmt, t) {
-			return ErrExposureNoChange
 		}
 		prior = t.acl
 		sql, rollback, revoked = exposureStatements(stmt, t)
 		if _, err := tx.Exec(ctx, sql); err != nil {
 			return exposureExecError(stmt, err)
 		}
-		return exposurePostCheck(ctx, tx, stmt, revoked)
+		if err := exposurePostCheck(ctx, tx, stmt, revoked); err != nil {
+			return err
+		}
+		if beforeState != nil {
+			post, err := readExposureTarget(ctx, tx, stmt)
+			if err != nil {
+				return err
+			}
+			beforeState["exposure_after"] = post.proof()
+		}
+		return nil
 	}
 	timeout := e.ddlTimeoutFor(f.RecommendedSQL)
 	if err := execTransaction(ctx, e.actionDB(), timeout, o, nil); err != nil {
@@ -128,6 +136,29 @@ func (e *Executor) execExposure(
 			"prior_acl": prior, "revoked": revoked, "action_type": stmt.actionType()}
 	}
 	return nil
+}
+
+func lockedExposureTarget(
+	ctx context.Context, tx pgx.Tx, stmt exposureStmt, before map[string]any,
+) (exposureTarget, error) {
+	// ACCESS SHARE conflicts only with ACCESS EXCLUSIVE (DDL): the table
+	// cannot be dropped or altered between the read and the check, and
+	// a DDL holding it ends this run at lock_timeout.
+	if _, err := tx.Exec(ctx, "LOCK TABLE "+stmt.qualified()+
+		" IN ACCESS SHARE MODE"); err != nil {
+		return exposureTarget{}, exposureExecError(stmt, err)
+	}
+	t, err := readExposureTarget(ctx, tx, stmt)
+	if err != nil {
+		return exposureTarget{}, err
+	}
+	if err := checkExposurePrior(before, t); err != nil {
+		return exposureTarget{}, err
+	}
+	if exposureNoChange(stmt, t) {
+		return exposureTarget{}, ErrExposureNoChange
+	}
+	return t, nil
 }
 
 // exposureStatements is the statement that runs and its rollback: the

@@ -1,41 +1,67 @@
 # Installation
 
-pg_sage is a standalone Go binary. Download it, point it at your database, and it starts monitoring.
+pg_sage runs as a standalone program or a container. For a first installation, start with
+the [Quickstart](quickstart.md). If you are upgrading from 2.6.2, read the
+[upgrade and recovery instructions](deep-review.md#upgrading-from-262) first.
+Keep the pre-upgrade database backups and encryption key. Running an older binary
+against a migrated database can bypass the new approval and execution records.
 
 ---
 
 ## Download Binary
 
+Use an empty directory. [Download and verify the archive](#verify-a-release) for your
+platform before extracting it. Choose `amd64` for Intel or AMD and `arm64` for Arm.
+Check that `--version` shows `2.7.0` and `sql-ast: libpg_query`.
+
 ### Linux (amd64)
 
 ```bash
-curl -fsSL https://github.com/jasonmassie01/pg_sage/releases/latest/download/pg_sage_linux_amd64.tar.gz | tar xz
-chmod +x pg_sage
+tar -xzf pg_sage_linux_amd64.tar.gz
+./pg_sage --version
 ```
+
+Use `pg_sage_linux_arm64.tar.gz` on Arm.
 
 ### macOS (arm64)
 
 ```bash
-curl -fsSL https://github.com/jasonmassie01/pg_sage/releases/latest/download/pg_sage_darwin_arm64.tar.gz | tar xz
-chmod +x pg_sage
+tar -xzf pg_sage_darwin_arm64.tar.gz
+./pg_sage --version
 ```
+
+Use `pg_sage_darwin_amd64.tar.gz` on Intel.
 
 ### Windows
 
-Windows users should currently build from source with Go 1.26+ and Node.js
-22+. The release archives are published for Linux and macOS.
+On x64, extract the verified archive in PowerShell.
+
+```powershell
+Expand-Archive -LiteralPath .\pg_sage_windows_amd64.zip -DestinationPath .\pg_sage
+.\pg_sage\pg_sage.exe --version
+```
+
+For releases without a Windows archive, use Docker or build from source.
 
 ---
 
 ## Docker
 
+Use the [signed image](#verify-the-image) for the version you verified. This example
+binds the dashboard and metrics to the host's loopback interface. On a shared host,
+follow the [deployment guide](deployment.md) to keep credentials out of shell history.
+
 ```bash
-docker run --name pg_sage \
-  -e SAGE_DATABASE_URL="postgres://sage_agent:YOUR_PASSWORD@host:5432/db" \
+docker run -d --name pg_sage --restart unless-stopped \
+  -e SAGE_DATABASE_URL="postgres://sage_agent:YOUR_PASSWORD@host:5432/db?sslmode=require" \
   -e SAGE_PROMETHEUS_ADDR=0.0.0.0:8187 \
-  -p 8080:8080 -p 8187:8187 \
-  ghcr.io/jasonmassie01/pg_sage:latest
+  -v pg_sage_data:/var/lib/pg_sage \
+  -p 127.0.0.1:8080:8080 -p 127.0.0.1:8187:8187 \
+  ghcr.io/jasonmassie01/pg_sage:2.7.0
 ```
+
+Back up the generated encryption key in `pg_sage_data` separately. Reuse the volume
+when replacing the container so saved credentials remain readable.
 
 The image is published for linux/amd64 and linux/arm64 (one manifest list;
 Docker pulls the image for your platform, including Graviton and Apple
@@ -55,40 +81,78 @@ Releases are signed keyless with [Sigstore](https://www.sigstore.dev/) by
 this repository's CI workflow, with the same identity and issuer as the
 signed bench reports. `checksums.txt` lists the SHA-256 of every archive and
 `checksums.txt.sigstore.json` is its signature bundle. Each archive also has
-an SPDX SBOM, `<archive>.sbom.json`. A release is published only after its
-linux/amd64 binary has answered `--version` with the tag's version and the
-libpg_query SQL parser.
+an SPDX SBOM, `<archive>.sbom.json`. The release workflow checks the version and
+libpg_query parser in each signed archive on its native platform before publication.
 
-With [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
-installed (replace `v2.6.0` with your release in both places):
+Install [cosign](https://docs.sigstore.dev/cosign/system_config/installation/).
+Use a new directory. Stop if a download, signature or archive check fails.
+When installing another release, change both the download tag and certificate identity.
+
+### Linux and macOS
+
+Set `archive` to the file for your platform. This example uses Linux on Intel or AMD.
 
 ```bash
-base=https://github.com/jasonmassie01/pg_sage/releases/download/v2.6.0
-curl -fsSL -O "$base/checksums.txt" -O "$base/checksums.txt.sigstore.json" \
-  -O "$base/pg_sage_linux_amd64.tar.gz"
+(
+set -eu
+base=https://github.com/jasonmassie01/pg_sage/releases/download/v2.7.0
+archive=pg_sage_linux_amd64.tar.gz
+for file in checksums.txt checksums.txt.sigstore.json "$archive"; do
+  curl -fsSL -O "$base/$file"
+done
 cosign verify-blob --bundle checksums.txt.sigstore.json \
-  --certificate-identity "https://github.com/jasonmassie01/pg_sage/.github/workflows/ci.yml@refs/tags/v2.6.0" \
+  --certificate-identity "https://github.com/jasonmassie01/pg_sage/.github/workflows/ci.yml@refs/tags/v2.7.0" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   checksums.txt
-sha256sum --ignore-missing -c checksums.txt
+if command -v sha256sum >/dev/null; then
+  sha256sum --ignore-missing -c checksums.txt
+  digest=$(sha256sum "$archive")
+else
+  digest=$(shasum -a 256 "$archive")
+fi
+grep -Fx "$digest" checksums.txt
+)
 ```
 
-`cosign verify-blob` prints `Verified OK` and `sha256sum` prints
-`pg_sage_linux_amd64.tar.gz: OK`. On macOS use
-`shasum -a 256 --ignore-missing -c checksums.txt`.
+Expect `Verified OK` and a line containing the SHA-256 digest and your exact archive name.
+Then [extract the archive](#download-binary).
+
+### Windows PowerShell
+
+```powershell
+$repo = "https://github.com/jasonmassie01/pg_sage"
+$tag = "v2.7.0"
+$archive = "pg_sage_windows_amd64.zip"
+$cosign = Get-Command cosign -CommandType Application -ErrorAction Stop
+foreach ($file in @("checksums.txt", "checksums.txt.sigstore.json", $archive)) {
+    Invoke-WebRequest "$repo/releases/download/$tag/$file" -OutFile $file -ErrorAction Stop
+}
+& $cosign.Source verify-blob --bundle checksums.txt.sigstore.json `
+    --certificate-identity "$repo/.github/workflows/ci.yml@refs/tags/$tag" `
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
+if ($LASTEXITCODE -ne 0) { throw "Signature check failed" }
+$digest = (Get-FileHash -Algorithm SHA256 $archive -ErrorAction Stop).Hash.ToLowerInvariant()
+if ((Get-Content checksums.txt -ErrorAction Stop) -notcontains "$digest  $archive") {
+    throw "The archive does not match the signed checksums"
+}
+"Verified $archive"
+```
+
+After `Verified pg_sage_windows_amd64.zip`, [extract the archive](#windows).
 
 ### Verify the image
 
 Each image tag is a manifest list (linux/amd64 and linux/arm64) signed
 keyless the same way, and each platform image carries BuildKit provenance
-(`mode=max`) and an SBOM. Release tags drop the `v` (`2.6.0`, `2.6`,
+(`mode=max`) and an SBOM. Release tags drop the `v` (`2.7.0`, `2.7`,
 `latest`):
 
 ```bash
-cosign verify ghcr.io/jasonmassie01/pg_sage:2.6.0 \
-  --certificate-identity "https://github.com/jasonmassie01/pg_sage/.github/workflows/ci.yml@refs/tags/v2.6.0" \
+workflow=https://github.com/jasonmassie01/pg_sage/.github/workflows/ci.yml
+cosign verify ghcr.io/jasonmassie01/pg_sage:2.7.0 \
+  --certificate-identity "$workflow@refs/tags/v2.7.0" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-docker buildx imagetools inspect ghcr.io/jasonmassie01/pg_sage:2.6.0 \
+docker buildx imagetools inspect ghcr.io/jasonmassie01/pg_sage:2.7.0 \
   --format '{{ json .Provenance }}'
 ```
 
@@ -164,7 +228,9 @@ require the `sage_session` cookie returned by `/api/v1/auth/login`.
 
 ## Running with Config File
 
-For full control, create a `config.yaml`:
+Create a `config.yaml` with the settings below. Set `SAGE_LLM_API_KEY` and
+`SAGE_LLM_MODEL` to your provider key and a supported model ID for this endpoint.
+For an installation without AI, omit the `llm` section and leave the variables unset.
 
 ```yaml
 mode: standalone
@@ -190,7 +256,7 @@ trust:
 llm:
   enabled: true
   endpoint: "https://generativelanguage.googleapis.com/v1beta/openai"
-  model: "gemini-2.5-flash"
+  model: "${SAGE_LLM_MODEL}"
   api_key: ${SAGE_LLM_API_KEY}
   optimizer:
     enabled: true
@@ -230,24 +296,16 @@ go build -o pg_sage ./cmd/pg_sage_sidecar
 
 ## Verifying the Installation
 
-After starting pg_sage, verify it is running:
+Check that the process is alive and ready to serve requests.
 
 ```bash
-# Check Prometheus metrics
-curl -s http://localhost:8187/metrics | head -10
-
-# Check web UI
-curl -I http://localhost:8080
-
-# Log in before calling authenticated APIs
-curl -c cookies.txt -H 'Content-Type: application/json' \
-  -X POST http://localhost:8080/api/v1/auth/login \
-  --data '{"email":"admin@pg-sage.local","password":"INITIAL_PASSWORD"}'
-
-curl -b cookies.txt http://localhost:8080/api/v1/databases
-curl -b cookies.txt http://localhost:8080/api/v1/cases
-curl -b cookies.txt http://localhost:8080/api/v1/shadow-decisions
+curl -fsS http://localhost:8080/health
+curl -fsS http://localhost:8080/ready
 ```
+
+If `/ready` returns HTTP 503, inspect the [readiness checks](deployment.md)
+and startup log before enabling automatic work. Once ready, [sign in](quickstart.md#3-sign-in),
+change the initial password and confirm the expected database has a fresh collection.
 
 Connect to your database and check the sage schema:
 

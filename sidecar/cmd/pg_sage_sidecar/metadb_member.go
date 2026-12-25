@@ -115,6 +115,9 @@ func metaActionChanged(current *fleet.DatabaseInstance, action memberAction) boo
 func prepareStoreDatabase(
 	ctx context.Context, state *metaDBState, rec store.DatabaseRecord,
 ) (*fleet.DatabaseInstance, error) {
+	if err := config.ValidateDatabaseName(rec.Name); err != nil {
+		return nil, err
+	}
 	connStr, err := state.Store.GetConnectionString(ctx, rec.ID)
 	if err != nil {
 		return nil, fmt.Errorf("get connection string: %w", err)
@@ -129,7 +132,10 @@ func prepareStoreDatabase(
 func prepareStoreDatabaseConnection(
 	ctx context.Context, rec store.DatabaseRecord, connStr string, action memberAction,
 ) (*fleet.DatabaseInstance, error) {
-	dbPool, err := connectMonitoredDBContext(ctx, connStr, rec.MaxConnections)
+	if err := config.ValidateDatabaseName(rec.Name); err != nil {
+		return nil, err
+	}
+	dbPool, err := connectMonitoredAttempts(ctx, connStr, rec.MaxConnections, 1)
 	if err != nil {
 		return nil, err
 	}

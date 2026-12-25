@@ -1,0 +1,1334 @@
+[
+ {
+  "issue": "database_unreachable",
+  "categories": [],
+  "known": "pg_sage itself is running and has a network connection.",
+  "card": {
+   "id": "database_unreachable:{database}",
+   "kind": "incident",
+   "database": "{database}",
+   "urgency": "now",
+   "title": "pg_sage cannot reach {database}",
+   "effect": "Your app may be down too.",
+   "doing": "pg_sage has tried for {duration} and keeps trying.",
+   "todo": "Check that the database server is running.",
+   "who": "you",
+   "buttons": [
+    {
+     "label": "Check again",
+     "do": "recheck"
+    },
+    {
+     "label": "Show the steps",
+     "do": "open"
+    }
+   ],
+   "details": {
+    "evidence": [
+     "{error}"
+    ]
+   }
+  },
+  "sample": {
+   "database": "shop",
+   "error": "dial tcp: connection refused",
+   "duration": "3 minutes"
+  }
+ },
+ {
+  "issue": "lock_pileup",
+  "categories": [
+   "lock_chain",
+   "incident_open"
+  ],
+  "known": "Postgres names this session as the cause.",
+  "card": {
+   "id": "lock_pileup:{database}:{schema}.{table}",
+   "kind": "incident",
+   "database": "{database}",
+   "urgency": "now",
+   "title": "{table} is blocked, and {waiters} must wait",
+   "effect": "Pages that use {table} can hang. {app} has held it for {duration} and does nothing.",
+   "todo": "End that session to let the others go on.",
+   "who": "you",
+   "undo": "This cannot be undone: its unsaved work is lost.",
+   "buttons": [
+    {
+     "label": "End that session",
+     "do": "end_session",
+     "confirm": {
+      "title": "End the session of {app}?",
+      "lines": [
+       "What it had not saved is lost.",
+       "{freed} can go on."
+      ],
+      "yes": "End that session",
+      "no": "No"
+     }
+    },
+    {
+     "label": "Show the steps",
+     "do": "open"
+    }
+   ],
+   "object": "{schema}.{table}, {app}",
+   "details": {
+    "sql": [
+     "SELECT pg_terminate_backend({pid});"
+    ],
+    "evidence": [
+     "process {pid}, {state}"
+    ]
+   }
+  },
+  "sample": {
+   "database": "shop",
+   "schema": "public",
+   "table": "orders",
+   "waiters": "5 sessions",
+   "app": "nightly_report",
+   "freed": "5 waiting sessions",
+   "pid": "8934",
+   "duration": "6 minutes",
+   "state": "idle in transaction"
+  }
+ },
+ {
+  "issue": "idle_transaction",
+  "categories": [
+   "connection_leak"
+  ],
+  "card": {
+   "id": "idle_transaction:{database}:{app}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "plan",
+   "horizon": "this week",
+   "title": "{app} left its work open",
+   "effect": "It went quiet {duration} ago. It can block other work and stop cleanup.",
+   "todo": "Ask the owner of {app} to close it, or end it here.",
+   "who": "you",
+   "undo": "This cannot be undone: its unsaved work is lost.",
+   "buttons": [
+    {
+     "label": "End that session",
+     "do": "end_session",
+     "confirm": {
+      "title": "End the session of {app}?",
+      "lines": [
+       "What it had not saved is lost."
+      ],
+      "yes": "End that session",
+      "no": "No"
+     }
+    },
+    {
+     "label": "Not now",
+     "do": "later"
+    },
+    {
+     "label": "Show the steps",
+     "do": "open"
+    }
+   ],
+   "object": "{app}",
+   "details": {
+    "sql": [
+     "SELECT pg_terminate_backend({pid});"
+    ]
+   }
+  },
+  "sample": {
+   "database": "shop",
+   "app": "nightly_report",
+   "pid": "8934",
+   "duration": "42 minutes"
+  }
+ },
+ {
+  "issue": "disk_almost_full",
+  "categories": [
+   "forecast_disk_growth",
+   "managed_storage_runway",
+   "forecast_wal_runway"
+  ],
+  "card": {
+   "id": "disk_almost_full:{database}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "now",
+   "title": "The disk of {database} is filling up",
+   "effect": "When it is full, your app cannot save anything.",
+   "todo": "Add disk space, or ask your host to.",
+   "who": "provider",
+   "sure": "{free} is left, and {growth} more fills up each day.",
+   "buttons": [
+    {
+     "label": "I added space, check again",
+     "do": "recheck"
+    },
+    {
+     "label": "Show the steps",
+     "do": "open"
+    }
+   ],
+   "details": {}
+  },
+  "sample": {
+   "database": "shop",
+   "free": "17 GB",
+   "growth": "10 GB",
+   "by": "2026-12-24T06:00:00Z"
+  }
+ },
+ {
+  "issue": "id_counter",
+  "categories": [
+   "sequence_exhaustion",
+   "forecast_sequence_runway",
+   "schema_lint:lint_sequence_overflow"
+  ],
+  "card": {
+   "id": "id_counter:{database}:{schema}.{table}.{column}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "plan",
+   "horizon": "this month",
+   "title": "{table} is running out of ID numbers",
+   "effect": "At the limit, new rows in {table} cannot be saved.",
+   "todo": "Ask a developer to make the ID column bigger.",
+   "who": "developer",
+   "sure": "{used}% of the numbers are used.",
+   "buttons": [
+    {
+     "label": "Copy for my coding agent",
+     "do": "copy"
+    },
+    {
+     "label": "Show the steps",
+     "do": "open"
+    },
+    {
+     "label": "Not now",
+     "do": "later"
+    }
+   ],
+   "object": "{schema}.{table}.{column}",
+   "details": {
+    "evidence": [
+     "last value {last}, limit {limit}"
+    ],
+    "not_checked": [
+     "columns without a declared link to this counter"
+    ]
+   }
+  },
+  "sample": {
+   "database": "shop",
+   "schema": "public",
+   "table": "tickets",
+   "column": "id",
+   "used": "88",
+   "last": "1900000000",
+   "limit": "2147483647"
+  }
+ },
+ {
+  "issue": "no_known_backup",
+  "categories": [
+   "recoverability_unknown"
+  ],
+  "card": {
+   "id": "no_known_backup:{database}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "plan",
+   "horizon": "this week",
+   "title": "pg_sage cannot see a backup of {database}",
+   "effect": "If the server breaks, you could lose all your data.",
+   "todo": "Tell pg_sage who backs this up.",
+   "who": "you",
+   "sure": "There may be one that pg_sage cannot see.",
+   "buttons": [
+    {
+     "label": "My host does",
+     "do": "answer",
+     "value": "host"
+    },
+    {
+     "label": "My own script does",
+     "do": "answer",
+     "value": "own"
+    },
+    {
+     "label": "Nobody, or not sure",
+     "do": "answer",
+     "value": "unsure"
+    }
+   ],
+   "details": {}
+  },
+  "sample": {
+   "database": "shop"
+  }
+ },
+ {
+  "issue": "duplicate_index",
+  "categories": [
+   "duplicate_index"
+  ],
+  "checking": "pg_sage watches for 7 days that nothing misses it.",
+  "known": "Sure: both copies are the same in every part.",
+  "card": {
+   "id": "duplicate_index:{database}:{schema}.{table}.{keep}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "tidy",
+   "title": "{table} has two copies of the same index",
+   "effect": "Each new row goes into both, for no gain.",
+   "todo": "Press Do it to remove the spare copy.",
+   "who": "you",
+   "sure": "The spare copy takes up {size}.",
+   "undo": "Undo builds it again.",
+   "buttons": [
+    {
+     "label": "Do it",
+     "do": "approve"
+    },
+    {
+     "label": "Not now",
+     "do": "later"
+    },
+    {
+     "label": "Never for this table",
+     "do": "never"
+    }
+   ],
+   "object": "{schema}.{table}",
+   "names": "Removes {index}, keeps {keep}.",
+   "details": {
+    "sql": [
+     "DROP INDEX CONCURRENTLY {schema}.{index};"
+    ],
+    "evidence": [
+     "keeps {keep}"
+    ]
+   }
+  },
+  "sample": {
+   "database": "shop",
+   "schema": "public",
+   "table": "orders",
+   "size": "2.7 MB",
+   "index": "idx_orders_status_b",
+   "keep": "idx_orders_status_a"
+  }
+ },
+ {
+  "issue": "unindexed_foreign_key",
+  "categories": [
+   "missing_fk_index",
+   "schema_lint:lint_missing_fk_index"
+  ],
+  "known": "Expected with the index: under 1 ms instead of {before} (estimate).",
+  "card": {
+   "id": "unindexed_foreign_key:{database}:{schema}.{table}.{column}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "tidy",
+   "title": "Deleting from {parent} reads all of {table}",
+   "effect": "Each delete reads {rows}.",
+   "todo": "Press Do it to add an index.",
+   "who": "you",
+   "sure": "It needs about {size} and does not block your app.",
+   "undo": "Undo removes the index again.",
+   "buttons": [
+    {
+     "label": "Do it",
+     "do": "approve"
+    },
+    {
+     "label": "Not now",
+     "do": "later"
+    },
+    {
+     "label": "Never for this table",
+     "do": "never"
+    }
+   ],
+   "object": "{schema}.{table}, {schema}.{parent}",
+   "names": "Adds {index}.",
+   "details": {
+    "sql": [
+     "CREATE INDEX CONCURRENTLY {index} ON {schema}.{table} ({column});"
+    ]
+   }
+  },
+  "sample": {
+   "database": "shop",
+   "schema": "public",
+   "table": "order_items",
+   "parent": "orders",
+   "rows": "500,000 rows",
+   "size": "9 MB",
+   "column": "order_id",
+   "index": "order_items_order_id_fk_idx",
+   "before": "12 ms"
+  }
+ },
+ {
+  "issue": "slow_query_needs_index",
+  "categories": [
+   "missing_index",
+   "slow_query",
+   "seq_scan_heavy",
+   "sort_without_index"
+  ],
+  "card": {
+   "id": "slow_query_needs_index:{database}:{schema}.{table}.{column}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "tidy",
+   "title": "A search on {table} is slow",
+   "effect": "It takes {duration} and runs {calls} a day.",
+   "todo": "Press Do it to add an index.",
+   "who": "you",
+   "sure": "An index should save about {saved} a day.",
+   "undo": "Undo removes the index again.",
+   "buttons": [
+    {
+     "label": "Do it",
+     "do": "approve"
+    },
+    {
+     "label": "Not now",
+     "do": "later"
+    },
+    {
+     "label": "Never for this table",
+     "do": "never"
+    }
+   ],
+   "object": "{schema}.{table}",
+   "names": "Adds {index}.",
+   "details": {
+    "sql": [
+     "CREATE INDEX CONCURRENTLY {index} ON {schema}.{table} ({column});"
+    ]
+   }
+  },
+  "sample": {
+   "database": "shop",
+   "schema": "public",
+   "table": "orders",
+   "calls": "9,000 times",
+   "saved": "55 minutes",
+   "column": "customer_id",
+   "duration": "0.4 seconds",
+   "index": "orders_customer_id_idx"
+  }
+ },
+ {
+  "issue": "cleanup_switched_off",
+  "categories": [],
+  "known": "Sure: the setting is off for this table. Somebody turned it off by hand, perhaps for a big load.",
+  "card": {
+   "id": "cleanup_switched_off:{database}:{schema}.{table}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "plan",
+   "horizon": "this week",
+   "title": "Automatic cleanup is off for {table}",
+   "effect": "Deleted rows stay on disk, so the table grows and gets slower.",
+   "todo": "Turn cleanup on again.",
+   "who": "you",
+   "sure": "Somebody turned it off by hand, perhaps for a big load.",
+   "undo": "pg_sage will not turn it off again, but you can: the command is in Details.",
+   "buttons": [
+    {
+     "label": "Turn cleanup on",
+     "do": "approve",
+     "confirm": {
+      "title": "Turn cleanup on again for {table}?",
+      "lines": [
+       "Postgres then cleans this table by itself.",
+       "pg_sage cannot turn it off again."
+      ],
+      "yes": "Turn it on",
+      "no": "Go back"
+     }
+    },
+    {
+     "label": "Not now",
+     "do": "later"
+    },
+    {
+     "label": "Never for this table",
+     "do": "never"
+    }
+   ],
+   "object": "{schema}.{table}",
+   "details": {
+    "sql": [
+     "ALTER TABLE {schema}.{table} SET (autovacuum_enabled = true);",
+     "-- turn it off again: ALTER TABLE {schema}.{table} SET (autovacuum_enabled = false);"
+    ]
+   }
+  },
+  "sample": {
+   "database": "shop",
+   "schema": "public",
+   "table": "orders"
+  }
+ },
+ {
+  "issue": "missing_statistics",
+  "categories": [
+   "stale_statistics"
+  ],
+  "card": {
+   "id": "missing_statistics:{database}:{schema}.{table}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "plan",
+   "horizon": "this week",
+   "title": "Postgres has no fresh picture of {table}",
+   "effect": "It has to guess how to find rows, so pages may be slow.",
+   "todo": "Press Do it to let Postgres study the table.",
+   "who": "you",
+   "sure": "This reads a sample and does not block your app.",
+   "undo": "This changes no data, so there is nothing to undo.",
+   "buttons": [
+    {
+     "label": "Do it",
+     "do": "approve"
+    },
+    {
+     "label": "Not now",
+     "do": "later"
+    },
+    {
+     "label": "Never for this table",
+     "do": "never"
+    }
+   ],
+   "object": "{schema}.{table}",
+   "details": {
+    "sql": [
+     "ANALYZE {schema}.{table};"
+    ],
+    "evidence": [
+     "{rows}, last studied: {last}"
+    ]
+   }
+  },
+  "sample": {
+   "database": "shop",
+   "schema": "public",
+   "table": "orders",
+   "rows": "400,000 rows",
+   "last": "never"
+  }
+ },
+ {
+  "issue": "blocked_cleanup",
+  "categories": [
+   "table_bloat",
+   "wraparound_freeze"
+  ],
+  "card": {
+   "id": "blocked_cleanup:{database}:{app}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "plan",
+   "horizon": "this week",
+   "title": "{app} keeps cleanup from finishing",
+   "effect": "It has been open for {duration}, and old rows pile up on the disk.",
+   "todo": "Ask the owner of {app} to close it, or end it here.",
+   "who": "you",
+   "undo": "This cannot be undone: its unsaved work is lost.",
+   "buttons": [
+    {
+     "label": "End that session",
+     "do": "end_session",
+     "confirm": {
+      "title": "End the session of {app}?",
+      "lines": [
+       "What it had not saved is lost."
+      ],
+      "yes": "End that session",
+      "no": "No"
+     }
+    },
+    {
+     "label": "Not now",
+     "do": "later"
+    },
+    {
+     "label": "Show the steps",
+     "do": "open"
+    }
+   ],
+   "object": "{app}",
+   "details": {
+    "sql": [
+     "SELECT pg_terminate_backend({pid});"
+    ]
+   }
+  },
+  "sample": {
+   "database": "shop",
+   "app": "nightly_report",
+   "pid": "8934",
+   "duration": "9 hours"
+  }
+ },
+ {
+  "issue": "old_version",
+  "categories": [
+   "agent_posture:AP-10"
+  ],
+  "card": {
+   "id": "old_version:{database}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "plan",
+   "horizon": "this month",
+   "title": "Postgres {version} is at the end of its support",
+   "effect": "Security holes found after {date} stay open.",
+   "todo": "Upgrade Postgres, or ask your host to.",
+   "who": "provider",
+   "buttons": [
+    {
+     "label": "Show the steps",
+     "do": "open"
+    },
+    {
+     "label": "Not now",
+     "do": "later"
+    }
+   ],
+   "details": {}
+  },
+  "sample": {
+   "database": "shop",
+   "version": "14",
+   "date": "12 November 2026"
+  }
+ },
+ {
+  "issue": "exposed_table",
+  "categories": [
+   "agent_posture:AP-03",
+   "agent_posture:AP-15"
+  ],
+  "card": {
+   "id": "exposed_table:{database}:{schema}.{table}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "now",
+   "title": "Strangers can read {table}",
+   "effect": "It holds {rows}, and nobody has to sign in.",
+   "todo": "Press Do it to close this access.",
+   "who": "you",
+   "sure": "Pages that show it without sign-in will stop working.",
+   "undo": "Undo opens it again.",
+   "buttons": [
+    {
+     "label": "Do it",
+     "do": "approve"
+    },
+    {
+     "label": "Not now",
+     "do": "later"
+    },
+    {
+     "label": "Show the steps",
+     "do": "open"
+    }
+   ],
+   "object": "{schema}.{table}",
+   "details": {
+    "sql": [
+     "REVOKE ALL ON {schema}.{table} FROM {role};"
+    ]
+   }
+  },
+  "sample": {
+   "database": "shop",
+   "schema": "public",
+   "table": "customers",
+   "rows": "12,000 rows",
+   "role": "anon"
+  }
+ },
+ {
+  "issue": "missing_privilege",
+  "categories": [],
+  "card": {
+   "id": "missing_privilege:{database}:{schema}.{table}",
+   "kind": "setup",
+   "database": "{database}",
+   "urgency": "",
+   "title": "pg_sage may not change {table} yet",
+   "effect": "The fix is ready, but pg_sage lacks the right to make it.",
+   "todo": "Run the script, then check again.",
+   "who": "you",
+   "sure": "It lets pg_sage do all that the owner of {table} can do.",
+   "undo": "The script says how to take the right back.",
+   "buttons": [
+    {
+     "label": "Copy the script",
+     "do": "copy"
+    },
+    {
+     "label": "I ran it, check again",
+     "do": "recheck"
+    },
+    {
+     "label": "Not now",
+     "do": "later"
+    }
+   ],
+   "object": "{schema}.{table}",
+   "details": {
+    "evidence": [
+     "{owner} owns the table and is not a superuser"
+    ],
+    "sql": [
+     "GRANT {owner} TO {role};",
+     "-- take it back: REVOKE {owner} FROM {role};"
+    ]
+   }
+  },
+  "sample": {
+   "database": "shop",
+   "schema": "public",
+   "table": "orders",
+   "owner": "shop_owner",
+   "role": "pg_sage"
+  }
+ },
+ {
+  "issue": "change_done",
+  "categories": [],
+  "card": {
+   "id": "change_done:{database}:{change}",
+   "kind": "change",
+   "database": "{database}",
+   "urgency": "",
+   "title": "pg_sage added an index to {table}",
+   "effect": "The search now takes {after} instead of {before}.",
+   "doing": "pg_sage measured it for {duration}.",
+   "todo": "You don't need to do anything.",
+   "who": "pg_sage",
+   "undo": "Undo removes the index again.",
+   "buttons": [
+    {
+     "label": "Undo",
+     "do": "undo"
+    },
+    {
+     "label": "Show details",
+     "do": "open"
+    }
+   ],
+   "object": "{schema}.{table}",
+   "details": {
+    "sql": [
+     "CREATE INDEX CONCURRENTLY {index} ON {schema}.{table} ({column});",
+     "-- undo: DROP INDEX CONCURRENTLY {schema}.{index};"
+    ]
+   }
+  },
+  "sample": {
+   "database": "shop",
+   "schema": "public",
+   "table": "orders",
+   "before": "0.4 seconds",
+   "after": "0.02 seconds",
+   "index": "orders_customer_id_idx",
+   "duration": "3 hours",
+   "column": "customer_id",
+   "change": "1204"
+  }
+ },
+ {
+  "issue": "change_undone",
+  "categories": [],
+  "card": {
+   "id": "change_undone:{database}:{change}",
+   "kind": "change",
+   "database": "{database}",
+   "urgency": "",
+   "title": "pg_sage took back the new index on {table}",
+   "effect": "It made writes {percent}% slower.",
+   "doing": "pg_sage removed it, so everything is as it was before.",
+   "todo": "You don't need to do anything.",
+   "who": "pg_sage",
+   "buttons": [
+    {
+     "label": "Show details",
+     "do": "open"
+    }
+   ],
+   "object": "{schema}.{table}",
+   "details": {}
+  },
+  "sample": {
+   "database": "shop",
+   "schema": "public",
+   "table": "orders",
+   "percent": "18",
+   "change": "1204"
+  }
+ },
+ {
+  "issue": "change_failed",
+  "categories": [],
+  "card": {
+   "id": "change_failed:{database}:{change}",
+   "kind": "change",
+   "database": "{database}",
+   "urgency": "",
+   "title": "The index on {table} was not built",
+   "effect": "Nothing changed for your app.",
+   "doing": "pg_sage gave up after {duration}, because the table was too busy.",
+   "todo": "Press Try again when your app is quiet.",
+   "who": "you",
+   "undo": "There is nothing to undo: no half-built index is left.",
+   "buttons": [
+    {
+     "label": "Try again",
+     "do": "retry"
+    },
+    {
+     "label": "Not now",
+     "do": "later"
+    },
+    {
+     "label": "Show details",
+     "do": "open"
+    }
+   ],
+   "object": "{schema}.{table}",
+   "details": {
+    "evidence": [
+     "{error}"
+    ]
+   }
+  },
+  "sample": {
+   "database": "shop",
+   "schema": "public",
+   "table": "orders",
+   "error": "lock timeout",
+   "duration": "10 minutes",
+   "change": "1204"
+  }
+ },
+ {
+  "issue": "connections_full",
+  "categories": [
+   "forecast_connection_saturation",
+   "incident_open"
+  ],
+  "card": {
+   "id": "connections_full:{database}",
+   "kind": "incident",
+   "database": "{database}",
+   "urgency": "now",
+   "title": "{database} has no free connections",
+   "effect": "New visitors get an error. {idle} of {max} connections are open but do nothing.",
+   "todo": "Restart the app that holds the most.",
+   "who": "you",
+   "buttons": [
+    {
+     "label": "Show who holds them",
+     "do": "open"
+    },
+    {
+     "label": "Check again",
+     "do": "recheck"
+    }
+   ],
+   "details": {}
+  },
+  "sample": {
+   "database": "shop",
+   "idle": "71",
+   "max": "100"
+  }
+ },
+ {
+  "issue": "writes_will_stop",
+  "categories": [
+   "xid_wraparound",
+   "forecast_wraparound_runway",
+   "wraparound_freeze"
+  ],
+  "card": {
+   "id": "writes_will_stop:{database}:{schema}.{table}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "now",
+   "title": "{database} could stop accepting writes",
+   "effect": "Your app could not save anything then. Postgres must first clean up {table}.",
+   "todo": "Press Do it to start the cleanup now.",
+   "who": "you",
+   "sure": "The cleanup can take hours, but it does not block your app.",
+   "undo": "This changes no data, so there is nothing to undo.",
+   "buttons": [
+    {
+     "label": "Do it",
+     "do": "approve"
+    },
+    {
+     "label": "Not now",
+     "do": "later"
+    },
+    {
+     "label": "Show the steps",
+     "do": "open"
+    }
+   ],
+   "object": "{schema}.{table}",
+   "details": {
+    "sql": [
+     "VACUUM {schema}.{table};"
+    ],
+    "evidence": [
+     "age {age}"
+    ]
+   }
+  },
+  "sample": {
+   "database": "shop",
+   "schema": "public",
+   "table": "events",
+   "by": "2027-01-12T00:00:00Z",
+   "age": "1,900,000,000"
+  }
+ },
+ {
+  "issue": "deleted_rows",
+  "categories": [
+   "table_bloat"
+  ],
+  "card": {
+   "id": "deleted_rows:{database}:{schema}.{table}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "tidy",
+   "title": "{table} is full of deleted rows",
+   "effect": "They take up {size} that new rows could use.",
+   "todo": "Press Do it to clean up the table.",
+   "who": "you",
+   "sure": "The cleanup does not block your app.",
+   "undo": "This changes no data, so there is nothing to undo.",
+   "buttons": [
+    {
+     "label": "Do it",
+     "do": "approve"
+    },
+    {
+     "label": "Not now",
+     "do": "later"
+    },
+    {
+     "label": "Never for this table",
+     "do": "never"
+    }
+   ],
+   "object": "{schema}.{table}",
+   "details": {
+    "sql": [
+     "VACUUM (ANALYZE) {schema}.{table};"
+    ],
+    "evidence": [
+     "the table keeps its size on disk; new rows fill the free space"
+    ]
+   }
+  },
+  "sample": {
+   "database": "shop",
+   "schema": "public",
+   "table": "events",
+   "size": "1.2 GB"
+  }
+ },
+ {
+  "issue": "unused_index",
+  "categories": [
+   "unused_index"
+  ],
+  "checking": "pg_sage watches for 7 days that nothing misses it.",
+  "card": {
+   "id": "unused_index:{database}:{schema}.{table}.{index}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "tidy",
+   "title": "An index on {table} looks unused",
+   "effect": "It takes up {size} and slows down each new row.",
+   "todo": "Press Do it to remove it.",
+   "who": "you",
+   "sure": "Nothing here used it in {duration}.",
+   "undo": "Undo builds it again.",
+   "buttons": [
+    {
+     "label": "Do it",
+     "do": "approve"
+    },
+    {
+     "label": "Not now",
+     "do": "later"
+    },
+    {
+     "label": "Never for this table",
+     "do": "never"
+    }
+   ],
+   "object": "{schema}.{table}",
+   "names": "Removes {index}.",
+   "details": {
+    "sql": [
+     "DROP INDEX CONCURRENTLY {schema}.{index};"
+    ],
+    "not_checked": [
+     "use on read-only copies",
+     "reports that run every few months: they may still need it"
+    ]
+   }
+  },
+  "sample": {
+   "database": "shop",
+   "schema": "public",
+   "table": "orders",
+   "size": "14 MB",
+   "index": "idx_orders_note",
+   "duration": "35 days"
+  }
+ },
+ {
+  "issue": "broken_index",
+  "categories": [
+   "invalid_index"
+  ],
+  "checking": "pg_sage watches for 7 days that nothing misses it.",
+  "card": {
+   "id": "broken_index:{database}:{schema}.{table}.{index}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "tidy",
+   "title": "An index on {table} is broken",
+   "effect": "Postgres cannot use it, but writes may still pay for it.",
+   "todo": "Press Remove that index.",
+   "who": "you",
+   "undo": "This cannot be undone, but nothing is lost.",
+   "buttons": [
+    {
+     "label": "Remove that index",
+     "do": "approve",
+     "confirm": {
+      "title": "Remove that index?",
+      "lines": [
+       "Postgres cannot use it, so nothing is lost."
+      ],
+      "yes": "Remove that index",
+      "no": "Keep it"
+     }
+    },
+    {
+     "label": "Not now",
+     "do": "later"
+    },
+    {
+     "label": "Never for this table",
+     "do": "never"
+    }
+   ],
+   "object": "{schema}.{table}",
+   "names": "Removes {index}.",
+   "details": {
+    "sql": [
+     "DROP INDEX CONCURRENTLY {schema}.{index};"
+    ]
+   }
+  },
+  "sample": {
+   "database": "shop",
+   "schema": "public",
+   "table": "orders",
+   "index": "idx_orders_total"
+  }
+ },
+ {
+  "issue": "old_backup",
+  "categories": [
+   "backup_stale",
+   "wal_archive_stale",
+   "wal_archive_failing"
+  ],
+  "card": {
+   "id": "old_backup:{database}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "plan",
+   "horizon": "this week",
+   "title": "New data in {database} is not backed up",
+   "effect": "If the server breaks, you lose the last {duration} of work.",
+   "todo": "Check why the backup stopped.",
+   "who": "you",
+   "buttons": [
+    {
+     "label": "I fixed it, check again",
+     "do": "recheck"
+    },
+    {
+     "label": "Show the steps",
+     "do": "open"
+    }
+   ],
+   "details": {}
+  },
+  "sample": {
+   "database": "shop",
+   "duration": "4 days"
+  }
+ },
+ {
+  "issue": "test_restore_failed",
+  "categories": [
+   "restore_drill_failed"
+  ],
+  "card": {
+   "id": "test_restore_failed:{database}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "plan",
+   "horizon": "this week",
+   "title": "A test restore of {database} failed",
+   "effect": "The backup may not work when you need it.",
+   "doing": "pg_sage tried it on a copy, so your app was not touched.",
+   "todo": "Make a new backup, then press Try again.",
+   "who": "you",
+   "buttons": [
+    {
+     "label": "Try again",
+     "do": "retry"
+    },
+    {
+     "label": "Show details",
+     "do": "open"
+    }
+   ],
+   "details": {
+    "evidence": [
+     "{error}"
+    ]
+   }
+  },
+  "sample": {
+   "database": "shop",
+   "error": "3 of 41 tables differ"
+  }
+ },
+ {
+  "issue": "sync_tool_stopped",
+  "categories": [
+   "inactive_slot",
+   "cdc_consumer_stalled"
+  ],
+  "card": {
+   "id": "sync_tool_stopped:{database}:{tool}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "plan",
+   "horizon": "this week",
+   "title": "{tool} stopped reading from {database}",
+   "effect": "Postgres keeps {size} of old data for it, and the disk fills up.",
+   "todo": "Restart it, or tell pg_sage that you no longer use it.",
+   "who": "you",
+   "buttons": [
+    {
+     "label": "We no longer use it",
+     "do": "answer"
+    },
+    {
+     "label": "Show the steps",
+     "do": "open"
+    },
+    {
+     "label": "Not now",
+     "do": "later"
+    }
+   ],
+   "object": "{tool}",
+   "details": {}
+  },
+  "sample": {
+   "database": "shop",
+   "tool": "warehouse_sync",
+   "size": "38 GB"
+  }
+ },
+ {
+  "issue": "copy_behind",
+  "categories": [
+   "replication_lag",
+   "subscription_lag"
+  ],
+  "card": {
+   "id": "copy_behind:{database}:{replica}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "plan",
+   "horizon": "this week",
+   "title": "The copy {replica} is {duration} behind",
+   "effect": "Pages that read from it show old data.",
+   "todo": "Check whether it is too busy or has lost its network.",
+   "who": "you",
+   "buttons": [
+    {
+     "label": "Check again",
+     "do": "recheck"
+    },
+    {
+     "label": "Show the steps",
+     "do": "open"
+    }
+   ],
+   "object": "{replica}",
+   "details": {}
+  },
+  "sample": {
+   "database": "shop",
+   "replica": "standby1",
+   "duration": "10 minutes"
+  }
+ },
+ {
+  "issue": "query_got_slower",
+  "categories": [
+   "query_regression",
+   "plan_regression",
+   "plan_flip_after_analyze"
+  ],
+  "card": {
+   "id": "query_got_slower:{database}:{query}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "plan",
+   "horizon": "this week",
+   "title": "A search on {table} got {times} slower",
+   "effect": "It now takes {after} and took {before} last week.",
+   "todo": "Press Do it to let Postgres study the table again.",
+   "who": "you",
+   "sure": "pg_sage thinks Postgres picked a worse way to find the rows.",
+   "undo": "This changes no data, so there is nothing to undo.",
+   "buttons": [
+    {
+     "label": "Do it",
+     "do": "approve"
+    },
+    {
+     "label": "Not now",
+     "do": "later"
+    },
+    {
+     "label": "Never for this table",
+     "do": "never"
+    }
+   ],
+   "object": "{schema}.{table}",
+   "details": {
+    "sql": [
+     "ANALYZE {schema}.{table};"
+    ]
+   }
+  },
+  "sample": {
+   "database": "shop",
+   "schema": "public",
+   "table": "orders",
+   "times": "8 times",
+   "before": "0.05 seconds",
+   "after": "0.4 seconds",
+   "query": "7719230041"
+  }
+ },
+ {
+  "issue": "unsafe_writes",
+  "categories": [],
+  "card": {
+   "id": "unsafe_writes:{database}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "now",
+   "title": "A power cut can destroy {database}",
+   "effect": "Postgres does not wait until your data is safe on disk.",
+   "todo": "Turn safe writes on again, as the steps show.",
+   "who": "you",
+   "buttons": [
+    {
+     "label": "Show the steps",
+     "do": "open"
+    },
+    {
+     "label": "I fixed it, check again",
+     "do": "recheck"
+    }
+   ],
+   "details": {
+    "sql": [
+     "ALTER SYSTEM SET fsync = on;",
+     "SELECT pg_reload_conf();",
+     "-- then run sync once on the server, so that older writes reach the disk"
+    ]
+   }
+  },
+  "sample": {
+   "database": "shop"
+  }
+ },
+ {
+  "issue": "job_failed",
+  "categories": [
+   "pg_cron_job_failed",
+   "timescale_job_failed"
+  ],
+  "card": {
+   "id": "job_failed:{database}:{job}",
+   "kind": "issue",
+   "database": "{database}",
+   "urgency": "plan",
+   "horizon": "this week",
+   "title": "The job {job} failed {times} today",
+   "effect": "The work it should do is not done.",
+   "todo": "Look at the error, then fix or stop the job.",
+   "who": "you",
+   "buttons": [
+    {
+     "label": "Show the error",
+     "do": "open"
+    },
+    {
+     "label": "Not now",
+     "do": "later"
+    }
+   ],
+   "object": "{job}",
+   "details": {
+    "evidence": [
+     "{error}"
+    ]
+   }
+  },
+  "sample": {
+   "database": "shop",
+   "job": "refresh_sales",
+   "times": "3 times",
+   "error": "relation does not exist"
+  }
+ }
+]

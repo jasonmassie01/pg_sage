@@ -35,6 +35,8 @@ const (
 
 // runOutcome is one model run: its answer when done, else why not.
 type runOutcome struct {
+	revision string
+	hashes   []string
 	attempt  int
 	role     string
 	status   string
@@ -50,12 +52,23 @@ type usage struct{ prompt, completion, reasoning int64 }
 // recorder wraps the model: it keeps every reply as raw output, sums the
 // reported tokens and remembers the last provider error. One per run.
 type recorder struct {
-	inner   agentloop.Model
-	mu      sync.Mutex
-	raw     strings.Builder
-	usage   usage
-	lastErr error
+	sample                 int
+	limit                  int
+	spent                  int64
+	providerHash, revision string
+	responded              bool
+	afterOutputLimit       bool
+	hashes                 []string
+	inner                  agentloop.Model
+	mu                     sync.Mutex
+	raw                    strings.Builder
+	usage                  usage
+	lastErr                error
 }
+
+// ReviewSample identifies this independent rank vote to the client's duplicate
+// request guard. It is immutable and excluded from prompt and provider data.
+func (r *recorder) ReviewSample() int { return r.sample }
 
 // ChatWithTools forwards one call of the loop, labelled review, and
 // records it. The loop's and the pass's prompts fence the data.
@@ -64,16 +77,33 @@ type recorder struct {
 func (r *recorder) ChatWithTools(ctx context.Context, msgs []llm.Message,
 	tools []llm.ToolSpec, opts llm.ToolOptions) (llm.ToolResult, error) {
 	ctx = llm.WithPurpose(ctx, llm.PurposeReview) // llm-04: usage ledger label
+	opts.IncludeReasoningInMax = true
+	opts.ReviewTools = len(tools) > 0
+	opts.ProviderHash = r.providerHash
+	opts.Budget = r
+	r.mu.Lock()
+	opts.AfterOutputLimit = r.afterOutputLimit
+	r.mu.Unlock()
+	hash, err := promptDigest(msgs, tools, opts)
+	if err != nil {
+		return llm.ToolResult{}, fmt.Errorf("digest review prompt: %w", err)
+	}
+	r.mu.Lock()
+	r.hashes = append(r.hashes, hash)
+	r.mu.Unlock()
 	res, err := r.inner.ChatWithTools(ctx, msgs, tools, opts)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err != nil {
+	if err = r.charge(res, err); err != nil {
 		r.lastErr = err
+		if errors.Is(err, llm.ErrEmptyResponse) && res.FinishReason == "length" {
+			r.afterOutputLimit = true
+		}
+		if errors.Is(err, errRevisionChanged) {
+			return res, agentloop.Abort(err)
+		}
 		return res, err
 	}
-	r.usage.prompt += int64(res.PromptTokens)
-	r.usage.completion += int64(res.CompletionTokens)
-	r.usage.reasoning += int64(res.ReasoningTokens)
 	if res.Content != "" {
 		r.raw.WriteString(res.Content + "\n")
 	}
@@ -98,12 +128,16 @@ func (r *recorder) errClass() string {
 }
 
 // runOnce drives one agentloop run with cfg and classifies how it ended.
-func runOnce(ctx context.Context, m agentloop.Model, attempt int, role string,
+func runOnce(ctx context.Context, d Deps, attempt int, role string,
 	cfg agentloop.Config) runOutcome {
-	rec := &recorder{inner: m}
+	rec := &recorder{inner: d.Model, providerHash: d.ProviderHash, limit: cfg.Budget.MaxTokens}
+	if role == RoleRank {
+		rec.sample = attempt
+	}
 	res, err := agentloop.Run(ctx, rec, cfg)
 	rec.mu.Lock()
-	out := runOutcome{attempt: attempt, role: role, raw: rec.raw.String(), usage: rec.usage,
+	out := runOutcome{revision: rec.revision, hashes: append([]string(nil), rec.hashes...),
+		attempt: attempt, role: role, raw: rec.raw.String(), usage: rec.usage,
 		res: res}
 	rec.mu.Unlock()
 	out.errClass = rec.errClass()
@@ -111,6 +145,9 @@ func runOnce(ctx context.Context, m agentloop.Model, attempt int, role string,
 	switch {
 	case err != nil:
 		out.status, out.reason = StatusFailed, "the run ended: "+err.Error()
+		if errors.Is(err, context.DeadlineExceeded) && out.errClass == "" {
+			out.errClass = "timeout"
+		}
 	case stop == agentloop.StopBudget || stop == agentloop.StopTokens:
 		out.status, out.reason = StatusSkipped, reasonTokenBudget
 	case res.Final == nil:
@@ -160,7 +197,7 @@ func (p *pass) runMajority(ctx context.Context) []runOutcome {
 		go func(i int) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			outs[i] = runOnce(ctx, p.d.Model, i+1, RoleRank, p.rankConfig())
+			outs[i] = runOnce(ctx, p.d, i+1, RoleRank, p.rankConfig())
 		}(i)
 	}
 	wg.Wait()
@@ -174,11 +211,20 @@ func (p *pass) turnedOff() bool {
 // record stores every run once, with its final status. A failure stops at
 // the first run it could not store.
 func (p *pass) record(ctx context.Context, runs []runOutcome) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if p.d.Store == nil {
 		return nil
 	}
 	for _, o := range runs {
-		if err := p.d.Store.RecordRun(ctx, p.recordOf(o)); err != nil {
+		record := p.recordOf(o)
+		if p.d.RecordTrace != nil {
+			if err := p.d.RecordTrace(ctx, p.trace(record, o)); err != nil {
+				return fmt.Errorf("record model request %d: %w", o.attempt, err)
+			}
+		}
+		if err := p.d.Store.RecordRun(ctx, record); err != nil {
 			return fmt.Errorf("record model run %d of review run %d: %w", o.attempt,
 				p.in.RunID, err)
 		}
@@ -195,6 +241,9 @@ func (p *pass) recordOf(o runOutcome) RunRecord {
 		ErrorClass: o.errClass, Reason: o.reason, TokensIn: o.usage.prompt,
 		TokensOut: o.usage.completion, KeptClaims: p.kept[o.attempt],
 		DroppedClaims: p.droppedOf[o.attempt]}
+	if p.in.Discovery {
+		r.PromptVersion = DiscoveryVersion
+	}
 	if r.TokensIn+r.TokensOut > 0 {
 		if cost, ok := llm.CostOf(p.d.Price, p.d.ModelName, o.usage.prompt,
 			o.usage.completion, o.usage.reasoning); ok {

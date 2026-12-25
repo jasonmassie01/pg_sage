@@ -17,7 +17,7 @@ function modelReport(extra = {}) {
     hypotheses: [{ title: 'Partition orders by month', kind: 'partition',
       target: 'public.orders', rationale: 'the table grows 4 GB a month' }],
     sections: [{ dimension: 'schema', text: 'Two foreign keys have no index.' }],
-    plan_id: 'p-77',
+    plan_id: '9007199254740993',
     ...extra,
   })
 }
@@ -58,7 +58,7 @@ describe('ReviewReport', () => {
     expect(within(screen.getByTestId('model-section')).getByText(
       'Two foreign keys have no index.')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Review the plan' }))
-      .toHaveAttribute('href', '#/actions?tab=plans&plan=p-77&database=orders%20db')
+      .toHaveAttribute('href', '#/changes?tab=plans&plan=9007199254740993&database=orders%20db')
   })
 
   it('shows a failed model pass with its reason', () => {

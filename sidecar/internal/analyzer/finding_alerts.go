@@ -2,7 +2,7 @@ package analyzer
 
 import (
 	"context"
-	"encoding/json"
+	"github.com/pg-sage/sidecar/internal/card"
 
 	"github.com/pg-sage/sidecar/internal/notify"
 )
@@ -26,9 +26,14 @@ func (a *Analyzer) dispatchFindingAlerts(ctx context.Context, res UpsertResult) 
 	}
 	for _, list := range [][]Finding{res.Opened, res.Reopened, res.Escalated} {
 		for _, f := range list {
-			detail, _ := json.Marshal(f.Detail)
-			evt := notify.FindingOpenedEvent(f.Title, string(detail), a.databaseName,
+			view := card.FromFact(card.Fact{
+				ID:           card.FindingID(a.databaseName, f.Category, f.ObjectType, f.ObjectIdentifier, f.RuleID),
+				DatabaseName: a.databaseName, Title: f.Title, Severity: f.Severity, Category: f.Category,
+				Object: f.ObjectIdentifier, Detail: f.Detail,
+			})
+			evt := notify.FindingOpenedEvent(view.Title, view.Effect, a.databaseName,
 				f.Category, f.ObjectIdentifier, f.Severity)
+			evt.Card = &view
 			if err := a.dispatcher.Dispatch(ctx, evt); err != nil {
 				a.logFn("ERROR", "finding alert dispatch %s/%s: %v",
 					f.Category, f.ObjectIdentifier, err)

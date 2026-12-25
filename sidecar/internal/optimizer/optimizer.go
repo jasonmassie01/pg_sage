@@ -11,7 +11,10 @@ package optimizer
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
+
+	"github.com/pg-sage/sidecar/internal/workload"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pg-sage/sidecar/internal/catalogread"
@@ -153,16 +156,20 @@ func (o *Optimizer) Admit(ctx context.Context, rec Recommendation, tc TableConte
 		return o.rejectServedBySkipScan(ctx, rec, tc, ix, minPct)
 	}
 	rec, rejected := o.enrichWithHypoPG(ctx, rec, tc)
-	if !rejected {
+	if !rejected && (rec.Worth == nil || rec.Validated) {
 		rec, rejected = o.gateWriteImpact(rec, tc)
 	}
 	if rejected {
-		o.memory.remember(ctx, tc, rec, minPct)
+		if rec.Worth == nil || rec.Worth.HoursSeen >= 24 && rec.Worth.WriteMsPerDay >= 0 {
+			o.memory.remember(ctx, tc, rec, minPct)
+		}
 		return Admission{Rec: rec, Outcome: AdmitRejected, Reason: rec.WhatIfReason}
 	}
 	rec = noteUnknownColumns(rec, tc)
 	// The queryids the index is expected to help, for verify-and-revert.
-	rec.AffectedQueryIDs = contextQueryIDs(tc)
+	if rec.Worth == nil {
+		rec.AffectedQueryIDs = contextQueryIDs(tc)
+	}
 	return Admission{Rec: rec, Outcome: AdmitAccepted}
 }
 
@@ -192,6 +199,10 @@ func (o *Optimizer) enrichWithHypoPG(
 	}
 	if o.whatIf == nil || !o.whatIf.IsAvailable(ctx) {
 		rec.WhatIf, rec.WhatIfReason = WhatIfUnverified, "HypoPG unavailable"
+		if o.pool != nil && rec.Replaces == nil && !tc.IsPartitioned && tc.ColumnsKnown &&
+			tc.RelPages > 0 && tc.PGMajor >= 14 {
+			return o.applyWorth(ctx, rec, tc, WhatIfResult{})
+		}
 		return rec, false
 	}
 	res, err := o.whatIf.Validate(ctx, rec, tc.Queries)
@@ -213,6 +224,10 @@ func (o *Optimizer) enrichWithHypoPG(
 		rec.CostEstimate = &CostEstimate{EstimatedSizeBytes: res.SizeBytes}
 	}
 	rec.Validated = verdict == WhatIfVerified
+	if o.pool != nil && rec.Replaces == nil && !tc.IsPartitioned && err == nil &&
+		len(res.costs) > 0 && len(res.Regressions) == 0 {
+		return o.applyWorth(ctx, rec, tc, res)
+	}
 	return rec, verdict == WhatIfRejected
 }
 
@@ -222,8 +237,13 @@ func (o *Optimizer) enrichWithHypoPG(
 func contextQueryIDs(tc TableContext) []int64 {
 	ids := make([]int64, 0, len(tc.Queries))
 	for _, q := range tc.Queries {
+		// ADV-03 measures write cost separately. Inserts are not read targets.
+		fields := strings.Fields(workload.BlankLiteralsAndComments(q.Text))
+		if len(fields) > 0 && strings.EqualFold(fields[0], "insert") {
+			continue
+		}
 		if q.QueryID != 0 {
-			ids = append(ids, q.QueryID)
+			ids = append(ids, groupIDs(q)...)
 		}
 	}
 	return ids

@@ -3,8 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Scorecard } from './Scorecard'
 import { ReviewScorecard } from './ReviewScorecard'
 import { useReviewScorecard } from '../../hooks/useReviewScorecard'
-import golden from '../../../../internal/api/testdata/review_scorecard.golden.json'
-  with { type: 'json' }
+import { scorecardFixture } from '../../test/scorecardFixture'
 
 // review-05b: the scorecard by origin and the model gate card, on the
 // Review page and, compact, on the Value page. The payload is review-05a's
@@ -22,9 +21,7 @@ function counts(extra = {}) {
 }
 
 function payload(extra = {}) {
-  const base = structuredClone(golden)
-  base.gate = base.gate.map((row, i) => ({ ...row, id: 7 + i }))
-  return { ...base, ...extra }
+  return { ...scorecardFixture(), ...extra }
 }
 
 function gm1(extra = {}) {
@@ -90,6 +87,13 @@ describe('Scorecard', () => {
     expect(line).toHaveTextContent('reverts: invalid')
     expect(line).not.toHaveTextContent('120%')
     expect(line).toHaveTextContent('generators 80%')
+  })
+
+  it('says "1 review", not "1 reviews"', () => {
+    const data = payload()
+    data.scorecard.reviews = 1
+    render(<Scorecard data={data} user={viewer} />)
+    expect(screen.getByTestId('scorecard-reviews')).toHaveTextContent(/^1 review( since|$)/)
   })
 
   it('an invalid review count reads invalid, not "No reviews yet"', () => {
@@ -239,8 +243,11 @@ describe('ReviewScorecard', () => {
   }
 
   it('reads the database scorecard each minute and renders it', () => {
-    api.useAPI.mockReturnValue({ data: payload(), loading: false, error: null, refetch,
-      updatedAt: 1 })
+    const data = payload()
+    data.scorecard.database = 'orders db'
+    for (const row of data.scorecard.per_review) row.run.database = 'orders db'
+    for (const gate of data.gate) gate.scope.database = 'orders db'
+    api.useAPI.mockReturnValue({ data, loading: false, error: null, refetch, updatedAt: 1 })
     render(<Probe database="orders db" />)
     expect(api.useAPI).toHaveBeenCalledWith(
       '/api/v1/databases/orders%20db/review/scorecard', 60000)

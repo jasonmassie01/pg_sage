@@ -182,7 +182,7 @@ func TestBuild_GrowthPlanForTheDatabaseAndEachTable(t *testing.T) {
 		q[QuantityPoints] != 28 || q[QuantityFitRMSE] <= 0 {
 		t.Fatalf("growth plan quantities %v", q)
 	}
-	for _, want := range []string{"30 days", "90 days", "365 days", "GiB", "fit error"} {
+	for _, want := range []string{"30 days", "90 days", "365 days", "GB", "fit error"} {
 		if !strings.Contains(c.Reason, want) {
 			t.Errorf("growth plan reason lacks %q: %s", want, c.Reason)
 		}

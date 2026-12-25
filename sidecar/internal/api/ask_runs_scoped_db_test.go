@@ -81,7 +81,7 @@ func TestAskRunsScoped_HiddenDatabaseIsNotFoundOnEveryRoute(t *testing.T) {
 			t.Fatalf("%s %s on search: %d %s, want 404", rt.method, rt.suffix, code, hidden)
 		}
 		code, unknown := a.do(scoped, rt.method, "/api/v1/databases/nosuch"+rt.suffix, rt.body)
-		if code != http.StatusNotFound || unknown != hidden {
+		if code != http.StatusNotFound || !sameDatabaseRefusal(unknown, hidden) {
 			t.Fatalf("%s %s on an unknown database: %d %q, want the same 404 as %q",
 				rt.method, rt.suffix, code, unknown, hidden)
 		}

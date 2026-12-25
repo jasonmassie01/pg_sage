@@ -21,10 +21,7 @@ import (
 // ruleTableBloat (a one-off VACUUM): this rule fixes the *cause*
 // (mis-tuned autovacuum), not the symptom.
 func ruleAutovacuumTuning(
-	current *collector.Snapshot,
-	_ *collector.Snapshot,
-	cfg *config.Config,
-	_ *RuleExtras,
+	current, previous *collector.Snapshot, cfg *config.Config, _ *RuleExtras,
 ) []Finding {
 	if current == nil {
 		return nil
@@ -34,42 +31,96 @@ func ruleAutovacuumTuning(
 		minRows = 1_000_000
 	}
 
+	server, known := observedVacuumFactor(current.ConfigData)
+	liveConfig := current.System.Safety
+	var before map[string]collector.TableStats
+	if liveConfig != nil {
+		if !liveConfig.Cleanup || !hasRelationInterval(current, previous) {
+			return nil
+		}
+		before = tablesByIdent(previous)
+		server, known = liveConfig.VacuumScale, true
+	}
 	var findings []Finding
 	for _, t := range current.Tables {
-		live := t.NLiveTup
-		if live < minRows {
-			continue // tuning small tables is pointless
-		}
-		// Write-heavy heuristic: lifetime updates+deletes exceed the
-		// current live-row count, i.e. the table churns enough that the
-		// default scale factor lets too many dead tuples build up.
-		if t.NTupUpd+t.NTupDel < live {
+		live, ok := t.Rows()
+		if !ok || live < minRows || t.Relkind == "p" {
 			continue
 		}
-		// The table's own reloptions, read with its stats every cycle, so a
-		// DBA's tuning holds with or without an LLM (rules-02). Unreadable
-		// options or autovacuum turned off: the DBA's intent is unknown or
-		// deliberate, so leave the table alone.
 		opts, ok := parseAutovacuumOptions(t.Reloptions)
-		if !ok || opts.disabled {
+		if !ok || opts.disabled || !opts.hasScaleFactor && !known {
 			continue
+		}
+		effective, source := server, "server"
+		if opts.hasScaleFactor {
+			effective, source = opts.scaleFactor, "table"
 		}
 		target := targetScaleFactor(live)
-		// Already tuned at or below the target: never loosen a DBA's
-		// setting, and never re-apply our own forever (G2-B05).
-		if opts.hasScaleFactor && opts.scaleFactor <= target {
+		if target >= effective {
 			continue
 		}
-		findings = append(findings, autovacuumTuningFinding(t, target, opts))
+		if !cleanupNeedsTuning(current, previous, before, t, live, effective) {
+			continue
+		}
+		f := autovacuumTuningFinding(t, target, effective, opts)
+		f.Detail["effective_source"] = source
+		f.Recommendation += " The current factor comes from the " + source + " setting."
+		findings = append(findings, f)
 	}
 	return findings
+}
+
+func cleanupLate(x *collector.SafetySettings, t, p collector.TableStats,
+	live int64, factor, days float64) bool {
+	if days <= 0 || t.RelID != p.RelID || t.NDeadTup <= p.NDeadTup {
+		return false
+	}
+	threshold, cap := x.VacuumThreshold, x.VacuumCap
+	for _, opt := range t.Reloptions {
+		k, v, _ := strings.Cut(opt, "=")
+		if k != "autovacuum_vacuum_threshold" && k != "autovacuum_vacuum_max_threshold" {
+			continue
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		if err != nil {
+			return false
+		}
+		if k == "autovacuum_vacuum_threshold" && n >= 0 {
+			threshold = n
+		}
+		if k == "autovacuum_vacuum_max_threshold" && n >= 0 {
+			cap = n
+		}
+	}
+	trigger := float64(threshold) + factor*float64(live)
+	if cap >= 0 {
+		trigger = min(trigger, float64(cap))
+	}
+	perDay := float64(t.NDeadTup-p.NDeadTup) / days
+	return trigger >= 0.1*float64(live) && trigger <= 30*perDay
+}
+
+func observedVacuumFactor(data *collector.ConfigSnapshot) (float64, bool) {
+	if data != nil {
+		for _, s := range data.PGSettings {
+			if s.Name == "autovacuum_vacuum_scale_factor" {
+				return vacuumFactor(s.Setting)
+			}
+		}
+	}
+	return 0, false
+}
+
+func vacuumFactor(value string) (float64, bool) {
+	f, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	return f, err == nil && f >= 0 && !math.IsInf(f, 0)
 }
 
 // autovacuumTuningFinding builds the SAFE-tier per-table recommendation.
 // The rollback restores an explicit prior setting instead of resetting it
 // to the global default.
 func autovacuumTuningFinding(
-	t collector.TableStats, target float64, opts autovacuumOptions,
+	t collector.TableStats, target, effective float64, opts autovacuumOptions,
 ) Finding {
 	ident := t.SchemaName + "." + t.RelName
 	q := sanitize.QuoteQualifiedName(t.SchemaName, t.RelName)
@@ -79,7 +130,7 @@ func autovacuumTuningFinding(
 		"lifetime_updates":         t.NTupUpd,
 		"lifetime_deletes":         t.NTupDel,
 		"recommended_scale_factor": target,
-		"default_scale_factor":     0.20,
+		"effective_scale_factor":   effective,
 	}
 	rollback := fmt.Sprintf("ALTER TABLE %s RESET (autovacuum_vacuum_scale_factor);", q)
 	if opts.hasScaleFactor {
@@ -97,11 +148,9 @@ func autovacuumTuningFinding(
 			ident, target),
 		Detail: detail,
 		Recommendation: fmt.Sprintf(
-			"Set autovacuum_vacuum_scale_factor=%.2f on %s so autovacuum "+
-				"triggers before dead tuples accumulate; the default 0.20 "+
-				"is too coarse for a table this large and write-heavy. "+
-				"Reversible: the rollback restores the table's current setting.",
-			target, ident),
+			"Lower autovacuum_vacuum_scale_factor on %s from the effective value %g "+
+				"to %.2f so cleanup starts sooner. Undo restores the current setting.",
+			ident, effective, target),
 		RecommendedSQL: fmt.Sprintf(
 			"ALTER TABLE %s SET (autovacuum_vacuum_scale_factor = %.2f);",
 			q, target),
@@ -166,8 +215,8 @@ func parseAutovacuumOptions(reloptions []string) (autovacuumOptions, bool) {
 		}
 		switch name {
 		case "autovacuum_vacuum_scale_factor":
-			sf, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-			if err != nil || math.IsNaN(sf) || math.IsInf(sf, 0) || sf < 0 {
+			sf, valid := vacuumFactor(value)
+			if !valid {
 				return autovacuumOptions{}, false
 			}
 			out.scaleFactor, out.scaleFactorText, out.hasScaleFactor = sf, value, true
@@ -200,4 +249,21 @@ func parsePGBool(value string) (bool, bool) {
 		return false, true
 	}
 	return false, false
+}
+
+func cleanupNeedsTuning(
+	current, previous *collector.Snapshot, before map[string]collector.TableStats,
+	t collector.TableStats, live int64, effective float64,
+) bool {
+	liveConfig := current.System.Safety
+	if liveConfig != nil {
+		prior, seen := before[t.SchemaName+"."+t.RelName]
+		days := current.CollectedAt.Sub(previous.CollectedAt).Hours() / 24
+		if !seen || !cleanupLate(liveConfig, t, prior, live, effective, days) {
+			return false
+		}
+	} else if !current.CollectedAt.IsZero() || t.NTupUpd+t.NTupDel < live {
+		return false
+	}
+	return true
 }

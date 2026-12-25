@@ -18,7 +18,8 @@ type Querier interface {
 
 // DangerousRoles are the predefined roles an agent role may never be a
 // member of, directly or through other roles (G1-01, AP-01).
-var DangerousRoles = []string{"pg_execute_server_program", "pg_read_server_files",
+var DangerousRoles = []string{"pg_execute_server_program", "pg_read_all_data",
+	"pg_read_server_files",
 	"pg_write_all_data", "pg_write_server_files"}
 
 // RoleState is a role's Guard-relevant catalog state.

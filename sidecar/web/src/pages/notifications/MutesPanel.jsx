@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useState } from 'react'
+import { useAPI } from '../../hooks/useAPI'
+import { QueryState } from '../../components/QueryState'
+import { jsonWrite } from '../../lib/api'
 import { formatTime } from '../../lib/time'
 import { cardStyle, StatusMessages } from './shared'
 import { MuteDialog } from './MuteDialog'
@@ -8,22 +11,12 @@ import { apiError, classLabel, MUTES_URL } from './quietMute'
 // (#/notifications?mute=<db>&class=<class>, from a message footer or a
 // database row) opens the dialog filled in.
 export function MutesPanel({ link }) {
-  const [mutes, setMutes] = useState([])
+  const query = useAPI(MUTES_URL, 0)
+  const mutes = query.data?.mutes
+  const load = query.refetch
   const [error, setError] = useState(null)
   const [success, setSuccess] = useState(null)
   const [dialog, setDialog] = useState(link?.database ? link : null)
-
-  const load = useCallback(async () => {
-    try {
-      const res = await fetch(MUTES_URL, { credentials: 'include' })
-      if (!res.ok) throw new Error(await apiError(res, 'Failed to load mutes'))
-      setMutes((await res.json()).mutes || [])
-    } catch (err) {
-      setError(err.message)
-    }
-  }, [])
-
-  useEffect(() => { load() }, [load])
 
   async function unmute(m) {
     setError(null)
@@ -31,7 +24,7 @@ export function MutesPanel({ link }) {
     const q = new URLSearchParams({ database: m.database })
     if (m.class) q.set('class', m.class)
     try {
-      const res = await fetch(`${MUTES_URL}?${q}`, { method: 'DELETE', credentials: 'include' })
+      const res = await jsonWrite('DELETE', `${MUTES_URL}?${q}`)
       if (!res.ok) throw new Error(await apiError(res, 'Unmute failed'))
       setSuccess(`Unmuted ${m.database}`)
       load()
@@ -59,7 +52,10 @@ export function MutesPanel({ link }) {
         </button>
       </div>
       <StatusMessages error={error} success={success} />
-      <MuteList mutes={mutes} onUnmute={unmute} />
+      <QueryState query={query}>
+        {Array.isArray(mutes) && !query.error ? <MuteList mutes={mutes} onUnmute={unmute} />
+          : !query.error && <p role="alert">Could not read muted databases.</p>}
+      </QueryState>
       {dialog && <MuteDialog initial={dialog} onSaved={saved}
         onCancel={() => setDialog(null)} />}
     </div>

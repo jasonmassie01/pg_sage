@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useState } from 'react'
+import { useAPI } from '../../hooks/useAPI'
 import {
   BRIEF_FIELDS, PEAK_WINDOW_HINT, briefProblem, briefValue, declareBrief,
-  fetchOwnerBrief, fetchPeakSuggestion,
+  ownerBriefURL, peakSuggestionURL,
 } from '../../lib/facts'
 
 // OwnerBriefForm (evid-03b) edits the database's owner brief: who owns it,
@@ -29,31 +30,23 @@ function formFrom(brief) {
 }
 
 function useBriefData(database, enabled) {
-  const [brief, setBrief] = useState(null)
-  const [loaded, setLoaded] = useState(false)
-  const [briefError, setBriefError] = useState(null)
-  const [peak, setPeak] = useState({ data: null, error: null })
-  const reloadBrief = useCallback(async () => {
-    try {
-      const got = await fetchOwnerBrief(database)
-      setBrief(got)
-      setBriefError(null)
-      return got
-    } catch (err) {
-      setBriefError(err.message)
-      return null
-    } finally {
-      setLoaded(true)
-    }
-  }, [database])
-  useEffect(() => {
-    if (!enabled) return
-    reloadBrief()
-    fetchPeakSuggestion(database)
-      .then(data => setPeak({ data, error: null }))
-      .catch(err => setPeak({ data: null, error: err.message }))
-  }, [database, enabled, reloadBrief])
-  return { brief, loaded, briefError, peak, reloadBrief }
+  const query = useAPI(enabled ? ownerBriefURL(database) : null, 0)
+  const suggestion = useAPI(enabled ? peakSuggestionURL(database) : null, 0)
+  const loaded = enabled && !query.loading
+  const facts = query.data?.facts
+  const valid = Array.isArray(facts)
+  const brief = valid ? facts.find(f => f.type === 'owner_brief') || null : null
+  const briefError = query.error || (loaded && !valid ? 'unreadable owner brief response' : null)
+  return { brief, loaded, briefError, peak: readPeak(suggestion), reloadBrief: query.refetch }
+}
+
+function readPeak({ data, error, loading }) {
+  if (loading || error) return { data: null, error }
+  if (data?.suggestion === 'none' ||
+      (data?.suggestion === 'peak_windows' && typeof data.peak_windows === 'string')) {
+    return { data, error: null }
+  }
+  return { data: null, error: 'unreadable peak-window suggestion' }
 }
 
 export function OwnerBriefForm({ database, canDecide, onDeclared }) {
@@ -194,7 +187,7 @@ function BriefEditor({ database, brief, form, set, onSaved }) {
           {problem}
         </div>
       )}
-      <BriefFooter busy={busy} disabled={busy || Boolean(problem)} error={error}
+      <BriefFooter database={database} busy={busy} disabled={busy || Boolean(problem)} error={error}
         saved={saved} />
     </form>
   )
@@ -218,13 +211,13 @@ function BriefFields({ form, set }) {
   )
 }
 
-function BriefFooter({ busy, disabled, error, saved }) {
+function BriefFooter({ database, busy, disabled, error, saved }) {
   return (
     <div className="space-y-1">
       <button type="submit" data-testid="brief-save" disabled={disabled}
         className="px-3 py-1 rounded text-sm"
         style={{ background: 'var(--accent-solid)', color: '#fff', opacity: disabled ? 0.5 : 1 }}>
-        {busy ? 'Saving...' : 'Save owner brief'}
+        {busy ? 'Saving...' : `Save for ${database}`}
       </button>
       {error && (
         <div role="alert" data-testid="brief-error" className="text-sm"

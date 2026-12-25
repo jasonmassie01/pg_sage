@@ -42,7 +42,7 @@ func onePool(t *testing.T, dsn string) *pgxpool.Pool {
 
 // sqlChecks are the checks that run only SQL on the target.
 var sqlChecks = []string{IDConnection, IDVersion, IDRoleGrants, IDExtensions,
-	IDProvider, IDQueryText, IDClockSkew}
+	IDProvider, IDQueryText, IDClockSkew, IDTableRead}
 
 // Happy path (DB): a superuser on a local server passes every SQL check
 // (HypoPG installed when the server ships it) and exits 0.
@@ -94,8 +94,8 @@ func TestDoctorDBMissingPgMonitorThenGranted(t *testing.T) {
 		!strings.Contains(qt.Fix, "pg_read_all_stats") {
 		t.Fatalf("query text = %+v, want warn with the pg_read_all_stats fix", qt)
 	}
-	if p := mustCheck(t, before, IDProvider); p.Status != StatusUnknown {
-		t.Fatalf("non-superuser on a plain server = %+v, want unknown provider", p)
+	if p := mustCheck(t, before, IDProvider); p.Status != StatusPass || !strings.Contains(p.Detail, "no cloud service found") {
+		t.Fatalf("ordinary user on a plain server = %+v, want completed cloud probes", p)
 	}
 	for _, stmt := range strings.Split(grants.Fix, fixSeparator) {
 		if stmt != monitor {

@@ -16,7 +16,7 @@ import (
 // helper lives in a _test.go file (not exported across packages).
 //
 // Untagged file (no //go:build integration) because it's used by both
-// integration_helpers_test.go (tagged) and coverage_boost_test.go
+// integration_helpers_test.go (tagged) and store_initialization_and_validation_test.go
 // (untagged). Go's build tool scopes _test.go files to the test binary,
 // so this doesn't leak into non-test builds.
 const destructiveTestLockKey = "pg_sage_test_cross_pkg"

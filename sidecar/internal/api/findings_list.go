@@ -272,7 +272,7 @@ func listFindings(
 // writeListError answers a list request that failed.
 func writeListError(w http.ResponseWriter, r *http.Request, what string, err error) {
 	if errors.Is(err, errBadPage) {
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	internalError(w, r, "query "+what, err)

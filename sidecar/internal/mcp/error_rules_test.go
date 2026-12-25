@@ -8,8 +8,8 @@ import (
 	"github.com/pg-sage/sidecar/internal/testsupport/require"
 )
 
-// Every error reason has a next rule (mcp-01a); internal_error alone
-// carries none, as ux-05f set.
+// Every error reason has a next rule (mcp-01a); internal errors and missing
+// toolsets cannot be solved by the agent.
 
 // No concurrent access tests: the rules are pure result-shaping
 // functions; the in-process server tests already cover concurrent calls.
@@ -17,6 +17,7 @@ import (
 
 // reasonCases are a tool and arguments for which each reason has a next.
 var reasonCases = map[int]struct{ tool, args string }{
+	codeAgentStopped:          {"agent_query", `{}`},
 	codeScopeRequired:         {"propose_fact", `{}`},
 	codeNotPermitted:          {"get_policy", `{"database":"billing"}`},
 	codeNotFound:              {"sre_get_slo", `{"slo_id":"x"}`},
@@ -32,8 +33,8 @@ var reasonCases = map[int]struct{ tool, args string }{
 }
 
 func TestEveryErrorReasonHasANextRuleOrIsExempt(t *testing.T) {
-	require.Equal(t, map[int]bool{codeInternal: true}, noNextCodes,
-		"internal_error is the only reason without a next")
+	require.Equal(t, map[int]bool{codeInternal: true, codeToolset: true}, noNextCodes,
+		"internal failures and missing toolsets have no agent retry")
 	for code, reason := range errorReasons {
 		_, ruled := errorNextRules[code]
 		if noNextCodes[code] {

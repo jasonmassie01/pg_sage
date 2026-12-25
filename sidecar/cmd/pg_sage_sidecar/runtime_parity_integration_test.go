@@ -25,7 +25,7 @@ type parityModeBuilder func(t *testing.T, base *config.Config, dsn string) *flee
 // the cloud environment, the managed-config adapter, the trust level, the
 // database name (never "all") and lifecycle ownership (G5-I07).
 func TestRuntimeParityEquivalentDatabase(t *testing.T) {
-	dsn := testdb.SkipUnlessLive(t)
+	dsn := testdb.CreateDatabase(t, "parfleet")
 	markFixtureAsAzure(t, dsn)
 	stubAzureToken(t, nil)
 	base := parityBaseConfig(t, dsn)
@@ -323,6 +323,7 @@ func preserveParityGlobals(t *testing.T, base *config.Config) {
 	t.Helper()
 	preserveFleetRuntimeGlobals(t)
 	stubCloudTelemetryOffline(t) // azure fixtures must never poll ARM
+	restoreControl := saveLoginState()
 	oldPool, oldCtx, oldCancel := pool, shutdownCtx, shutdownCancel
 	oldMeta, oldCloud, oldRamp := globalMetaState, cloudEnvironment, configRampStart
 	oldColl, oldAnal, oldExec, oldActions := coll, anal, exec, actionStore
@@ -333,8 +334,10 @@ func preserveParityGlobals(t *testing.T, base *config.Config) {
 	globalMetaState, configRampStart = nil, time.Time{}
 	fleetMgr = fleet.NewManager(cfg)
 	t.Cleanup(func() {
-		drainParityRuntimes(t)
 		cancel()
+		preparingMembers.Wait()
+		drainParityRuntimes(t)
+		restoreControl()
 		pool, shutdownCtx, shutdownCancel = oldPool, oldCtx, oldCancel
 		globalMetaState, cloudEnvironment, configRampStart = oldMeta, oldCloud, oldRamp
 		coll, anal, exec, actionStore = oldColl, oldAnal, oldExec, oldActions
@@ -379,6 +382,7 @@ func buildFleetParity(
 	cfg.Mode = "fleet"
 	name := base.Postgres.Database
 	cfg.Databases = []config.DatabaseConfig{parityDatabaseConfig(base, name)}
+	prepareFleetLogin(t)
 	initFleetMultiDB()
 	inst := fleetMgr.GetInstance(name)
 	if inst != nil && inst.Pool != nil {

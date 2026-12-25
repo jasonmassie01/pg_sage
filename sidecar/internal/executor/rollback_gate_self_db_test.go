@@ -33,6 +33,11 @@ func (f rollbackGateFixture) selfMonitor(
 // the execute decision names the reverted action.
 func TestSelfRevertTakesTheLockCeilingAndNamesTheAction(t *testing.T) {
 	f := newRollbackGateFixture(t)
+	// The command recorder observes dispatch after the executor reads the real
+	// relation configuration and incarnation. Give that guard a real target.
+	if _, err := f.pool.Exec(f.ctx, "CREATE TABLE public.t(id int)"); err != nil {
+		t.Fatal(err)
+	}
 	const forward = "ALTER TABLE public.t SET (autovacuum_vacuum_scale_factor = 0.05)"
 	const revert = "ALTER TABLE public.t SET (autovacuum_vacuum_scale_factor = 0.2)"
 	id := insertMonitoredAction(t, f.pool, "monitoring", revert, regressedBeforeState)

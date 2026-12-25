@@ -1,7 +1,8 @@
 import { RefreshCw } from 'lucide-react'
 import { ErrorBanner } from './ErrorBanner'
 import { LoadingSpinner } from './LoadingSpinner'
-import { clockTime } from '../lib/clock'
+import { clock } from '../lib/words'
+import { formatTime } from '../lib/time'
 import { queryBlocked, queryStale } from '../lib/queryState'
 
 // QueryState renders a useAPI result: the skeleton while the first load
@@ -28,16 +29,21 @@ export function QueryState({ query, skeleton, message, failure, children }) {
 // StaleStrip says the refresh failed, when, why, and how old the data
 // shown is. It is a polite status, not an alert: the data is still usable.
 export function StaleStrip({ query, message }) {
-  const failed = query.failedAt ? ` at ${clockTime(query.failedAt)}` : ''
+  const failed = query.failedAt ? ` at ${clock(query.failedAt)}` : ''
   const shown = query.updatedAt
-    ? `Showing data from ${clockTime(query.updatedAt)}`
+    ? `Showing data from ${clock(query.updatedAt)}`
     : 'Showing the last loaded data'
   const reason = message ? message(query.error) : query.error
   return (
     <div role="status" data-testid="query-stale"
       className="mb-3 flex items-center gap-2 rounded px-3 py-1.5 text-xs"
       style={{ border: '1px solid var(--yellow)', color: 'var(--text-secondary)' }}>
-      <span className="flex-1">Refresh failed{failed} (<span>{reason}</span>). {shown}</span>
+      <span className="flex-1">
+        <span title={query.failedAt ? formatTime(query.failedAt) : undefined}>
+          Refresh failed{failed}
+        </span> (<span>{reason}</span>).{' '}
+        <span title={query.updatedAt ? formatTime(query.updatedAt) : undefined}>{shown}</span>
+      </span>
       {query.refetch && (
         <button type="button" onClick={() => query.refetch()} aria-label="Retry"
           className="flex items-center gap-1 underline" style={{ color: 'var(--accent)' }}>

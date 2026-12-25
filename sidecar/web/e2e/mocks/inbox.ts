@@ -8,6 +8,7 @@
 import { type Page, type Route } from '@playwright/test'
 
 export const SEEN_AT = '2026-11-10T15:00:00Z'
+export const THROUGH = '2026-11-11T04:00:00Z'
 
 export function inboxItem(kind: string, id: string, extra: Record<string, unknown> = {}) {
   return {
@@ -39,12 +40,15 @@ export interface InboxState {
   items: ReturnType<typeof inboxItem>[]
   rows: (typeof ledgerRow)[]
   total?: number
+  detailAt?: string
+  missed?: boolean
+  legacy?: boolean
 }
 
 function result(state: InboxState) {
   const total = state.total ?? state.items.length
   return { items: state.items, counts_by_kind: {}, total, lower_bound: false,
-    truncated: false, errors: [] }
+    truncated: total > state.items.length, errors: [] }
 }
 
 function recorder(posts: Post[]) {
@@ -54,6 +58,23 @@ function recorder(posts: Post[]) {
     posts.push({ url: url.pathname + url.search, headers: req.headers(),
       body: req.postDataJSON() })
   }
+}
+
+function activity(state: InboxState, scoped: boolean) {
+  const requested = scoped ? 1 : 2
+  const missed = state.missed === true
+  const rows = state.rows.map(row => {
+    const recovered = row.rollback_state === 'rolled_back'
+    const decided = '2026-11-11T03:15:00Z'
+    const recovery = recovered ? '2026-11-11T03:55:00Z' : undefined
+    return { ...row, action_id_text: String(row.action_id),
+      activity_kind: recovered ? 'recovery' : 'verdict', activity_at: recovery ?? decided,
+      decided_at: decided, recovered_at: recovery, outstanding: false,
+      rollback_candidate: !recovered }
+  })
+  return { rows, outstanding: [], truncated: false, outstanding_truncated: false,
+    errors: [], partial: missed, coverage: { requested, read: missed ? requested - 1 : requested,
+      missed, from: SEEN_AT, through: THROUGH } }
 }
 
 // routeInbox serves the Inbox's routes from state and records every POST.
@@ -66,11 +87,19 @@ export async function routeInbox(page: Page, state: InboxState) {
     const path = new URL(route.request().url()).pathname
     if (path !== '/api/v1/inbox/seen') return route.fulfill({ json: result(state) })
     if (route.request().method() === 'POST') record(route)
-    return route.fulfill({ json: { seen_at: SEEN_AT } })
+    const database = new URL(route.request().url()).searchParams.get('database')
+    const scope = database ? { database, scope_id: 'a'.repeat(64) } : {}
+    return route.fulfill({ json: { seen_at: SEEN_AT, ...scope } })
   })
-  await page.route(url => url.pathname === '/api/v1/outcomes', route =>
-    route.fulfill({ json: { since: '1h', rows: state.rows, summary: {}, truncated: false,
-      errors: [] } }))
+  await page.route(url => url.pathname === '/api/v1/outcomes', route => {
+    const query = new URL(route.request().url()).searchParams
+    const visit = query.get('view') === 'activity' && query.get('after') === SEEN_AT
+    if (visit && !state.legacy) {
+      return route.fulfill({ json: activity(state, query.has('database')) })
+    }
+    return route.fulfill({ json: { since: '1h', rows: state.rows, summary: {}, truncated: false,
+      errors: [] } })
+  })
   await page.route(url => url.pathname.startsWith('/api/v1/approvals/42'), route => {
     if (route.request().method() !== 'POST') {
       return route.fulfill({ json: { card: approvalCard, eligible: true } })
@@ -81,13 +110,17 @@ export async function routeInbox(page: Page, state: InboxState) {
   })
   await page.route(url => url.pathname.startsWith('/api/v1/actions/12'), route => {
     if (route.request().method() !== 'POST') {
-      return route.fulfill({ json: { id: 12, database_name: 'primary',
+      return route.fulfill({ json: { id: '12', database_name: 'primary', ledger_key: 'log:12',
+        rollback_review: 'c'.repeat(64), action_type: ledgerRow.action_type, outcome: 'success',
+        executed_at: state.detailAt ?? ledgerRow.executed_at,
         record_kind: 'executed', rollback_sql: 'DROP INDEX CONCURRENTLY IF EXISTS idx_c',
         risk_tier: 'moderate' } })
     }
     record(route)
     state.rows = state.rows.map(r => ({ ...r, rollback_state: 'rolled_back' }))
-    return route.fulfill({ json: { ok: true, action_id: 12, status: 'rolled_back' } })
+    return route.fulfill({ json: {
+      ok: true, database: 'primary', action_id: '12', status: 'rolled_back',
+    } })
   })
   return posts
 }

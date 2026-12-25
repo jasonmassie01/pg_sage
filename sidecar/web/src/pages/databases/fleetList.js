@@ -9,12 +9,12 @@ export const FLEET_PAGE_SIZE = 50
 // FLEET_SORTS maps a sortable column (Database is the read-only table's
 // name column) to its server sort and the order the
 // server uses when none is given (problems first: lowest health, most
-// open findings).
+// open issues).
 export const FLEET_SORTS = {
   Name: { sort: 'name', order: 'asc' },
   Database: { sort: 'name', order: 'asc' },
   'Execution Mode': { sort: 'mode', order: 'asc' },
-  Findings: { sort: 'open_issues', order: 'desc' },
+  Issues: { sort: 'open_issues', order: 'desc' },
   Health: { sort: 'health', order: 'asc' },
 }
 
@@ -86,12 +86,18 @@ export function parseTagAssignment(raw) {
   return key.trim() && value ? { key: key.trim(), value } : null
 }
 
+// reviewedTarget excludes credentials and other values unrelated to identity.
+export function reviewedTarget({ name, host, port, database_name, username }) {
+  return { name, host, port, database_name, username }
+}
+
 // tagUpdateBody is the PUT /api/v1/databases/managed/{id} body that sets
 // one tag on rec, a fresh GET of the registration. The route replaces every
 // field, so each goes back as stored; an empty password and no action
 // identity keep the stored ones, as the edit form does.
 export function tagUpdateBody(rec, { key, value }) {
   return {
+    was: reviewedTarget(rec),
     name: rec.name, host: rec.host, port: rec.port, database_name: rec.database_name,
     username: rec.username, password: '', sslmode: rec.sslmode,
     max_connections: rec.max_connections, trust_level: rec.trust_level,

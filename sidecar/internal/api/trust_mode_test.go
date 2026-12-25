@@ -9,6 +9,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/earned"
 	"github.com/pg-sage/sidecar/internal/executor"
+	"github.com/pg-sage/sidecar/internal/permission"
 	"github.com/pg-sage/sidecar/internal/policy"
 )
 
@@ -98,6 +99,25 @@ func TestTrustAPI_RowsCarryTheGatesMode(t *testing.T) {
 		because[0] != "trust ceiling observation" {
 		t.Fatalf("after lowering trust: %v, want observes: trust ceiling observation", vac)
 	}
+}
+
+func TestTrustAPIPermissionRequiresSelectedRegistration(t *testing.T) {
+	f := newAutonomyAPIFixture(t)
+	exec := attachCeilingExecutor(t, f, "orders", "advisory")
+	h := f.router(testViewerUser())
+	const selected = "/api/v1/trust?database=orders"
+	check := func(path string, supported bool) {
+		t.Helper()
+		code, body := autonomyCall(t, h, "GET", path, "")
+		marker, ok := body["permission_supported"]
+		if code != 200 || ok != supported || (supported && marker != true) {
+			t.Fatalf("%s: status %d marker %v, want supported=%v", path, code, marker, supported)
+		}
+	}
+	check(selected, false)
+	exec.WithPermission(permission.NewStore(nil, nil, "orders", "watch"))
+	check(selected, true)
+	check("/api/v1/trust", false)
 }
 
 func TestTrustAPI_NoExecutorWatchesOnly(t *testing.T) {

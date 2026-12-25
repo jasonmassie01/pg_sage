@@ -162,7 +162,7 @@ func (c *call) plan(ctx context.Context, fields []pgconn.FieldDescription, rels 
 	if err != nil {
 		return outputPlan{}, Result{}, err
 	}
-	p := cl.planOutput(ctx, fields, rels, types)
+	p := cl.planOutput(ctx, fields, rels, types, read)
 	refusal := cl.maskedRefs(ctx, rels, read)
 	if cl.errOut != nil {
 		return p, Result{}, fmt.Errorf("%w: reading column classes: %v", ErrUnavailable,

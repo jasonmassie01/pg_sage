@@ -51,6 +51,7 @@ func Load(args []string) (*Config, error) {
 	}
 	flags.apply(cfg)
 	applyLegacyEnv(cfg)
+	cfg.selectDailyLimit()
 	if err := finalizeMode(cfg); err != nil {
 		return nil, err
 	}
@@ -58,6 +59,7 @@ func Load(args []string) (*Config, error) {
 		return nil, fmt.Errorf("config validation: %w", err)
 	}
 	cfg.Safety.warnInheritedHostCPUCeiling()
+	cfg.warnOldSettings()
 
 	return cfg, nil
 }
@@ -65,6 +67,7 @@ func Load(args []string) (*Config, error) {
 // loadFlags holds the command-line flags Load reads, parsed early so the
 // config path and mode are known before the file is read.
 type loadFlags struct {
+	apiAddr       *string
 	fs            *flag.FlagSet
 	configPath    *string
 	mode          *string
@@ -80,10 +83,14 @@ type loadFlags struct {
 	encryptionKey *string
 }
 
+var ErrUsage = errors.New("invalid startup options")
+
 // parseFlags parses the command line into loadFlags.
 func parseFlags(args []string) (*loadFlags, error) {
 	fs := flag.NewFlagSet("pg_sage_sidecar", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
 	f := &loadFlags{
+		apiAddr:       fs.String("api-addr", "", "API listen address"),
 		fs:            fs,
 		configPath:    fs.String("config", "", "Path to config.yaml"),
 		mode:          fs.String("mode", "", "Operating mode: standalone, fleet, or meta"),
@@ -99,7 +106,15 @@ func parseFlags(args []string) (*loadFlags, error) {
 		encryptionKey: fs.String("encryption-key", "", "Passphrase for credential encryption"),
 	}
 	if err := fs.Parse(args); err != nil {
-		return nil, fmt.Errorf("parse flags: %w", err)
+		return nil, fmt.Errorf("%w: parse flags: %w", ErrUsage, err)
+	}
+	if fs.NArg() != 0 {
+		return nil, fmt.Errorf("%w: unexpected argument after options. Run pg_sage help", ErrUsage)
+	}
+	if *f.apiAddr != "" {
+		if _, err := parseEnvListenAddr(*f.apiAddr); err != nil {
+			return nil, fmt.Errorf("%w: --api-addr: %v", ErrUsage, err)
+		}
 	}
 	return f, nil
 }
@@ -153,6 +168,7 @@ func (f *loadFlags) apply(cfg *Config) {
 	setString(&cfg.Postgres.Database, *f.pgDatabase)
 	setString(&cfg.Postgres.SSLMode, *f.pgSSLMode)
 	setString(&cfg.Postgres.DatabaseURL, *f.pgURL)
+	setString(&cfg.API.ListenAddr, *f.apiAddr)
 	setString(&cfg.Prometheus.ListenAddr, *f.promAddr)
 	setString(&cfg.MetaDB, *f.metaDB)
 	setString(&cfg.EncryptionKey, *f.encryptionKey)
@@ -216,6 +232,10 @@ func loadYAML(path string, cfg *Config) error {
 	}
 
 	candidate := Clone(cfg)
+	expanded, candidate.oldSettings, err = translateSettings(expanded)
+	if err != nil {
+		return err
+	}
 	decoder := yaml.NewDecoder(strings.NewReader(expanded))
 	decoder.KnownFields(true)
 	// An empty file is a file with no settings: the defaults stand.

@@ -48,13 +48,19 @@ func (e *EmergencyStopError) Unwrap() []error {
 
 // persistEmergencyStop writes the durable per-database flag that every
 // executor re-reads before acting.
-func persistEmergencyStop(
+func (m *DatabaseManager) persistEmergencyStop(
 	ctx context.Context, inst *DatabaseInstance, stopped bool, actor string,
 ) error {
-	if inst.Pool == nil {
+	if inst.ControlPool() == nil {
 		return fmt.Errorf("no connection pool")
 	}
-	return executor.SetEmergencyStop(ctx, inst.Pool, stopped, actor)
+	state, err := executor.WriteEmergencyStop(ctx, inst.ControlPool(), stopped, actor)
+	if err == nil && stopped {
+		m.mu.Lock()
+		inst.durableStop = state
+		m.mu.Unlock()
+	}
+	return err
 }
 
 // InstanceStopped reads the in-memory emergency-stop latch under the
@@ -66,6 +72,17 @@ func (m *DatabaseManager) InstanceStopped(inst *DatabaseInstance) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return inst.Stopped
+}
+
+// StopUnknown reports that inst's durable flag could not be read last time,
+// so nothing new may start on it.
+func (m *DatabaseManager) StopUnknown(inst *DatabaseInstance) bool {
+	if inst == nil {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return inst.stopUnknown
 }
 
 func (m *DatabaseManager) setEmergencyStopped(
@@ -190,14 +207,14 @@ func markStopSaved(inst *DatabaseInstance, failed map[string]error) {
 func (m *DatabaseManager) resumeTargets(
 	name string, targets []*DatabaseInstance, actor string,
 ) (int, error) {
-	fleetWide := name == ""
 	m.transitionMu.Lock()
 	defer m.transitionMu.Unlock()
-	if !fleetWide {
+	if name != "" {
 		if err := m.fleetResumeGate(name); err != nil {
 			return 0, err
 		}
 	}
+	fleetWide := name == ""
 	scope := scopeKeep
 	if fleetWide {
 		scope = scopeClear
@@ -206,6 +223,14 @@ func (m *DatabaseManager) resumeTargets(
 	if fleetWide {
 		m.persistFleetKey(false, actor, failed)
 	}
+	return m.publishResume(targets, actor, fleetWide, failed)
+}
+
+// publishResume opens only gates that reached durable storage and have no
+// pending stop. The caller holds transitionMu throughout persistence.
+func (m *DatabaseManager) publishResume(
+	targets []*DatabaseInstance, actor string, fleetWide bool, failed map[string]error,
+) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if fleetWide && len(failed) == 0 && m.fleetStop.pending == 0 {
@@ -235,6 +260,8 @@ func (m *DatabaseManager) resumeTargets(
 // executor gate. Caller holds m.mu.
 func releaseLocked(inst *DatabaseInstance) {
 	inst.Stopped = false
+	inst.stopKey = ""
+	inst.durableStop = executor.EmergencyStopState{}
 	inst.StoppedBy = ""
 	inst.StoppedAt = time.Time{}
 	inst.stopUnsaved = false
@@ -276,7 +303,7 @@ func (m *DatabaseManager) persistMember(
 	}
 	persist := m.persistStop
 	if persist == nil {
-		persist = persistEmergencyStop
+		persist = m.persistEmergencyStop
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), emergencyStopPersistTimeout)
 	err := persist(ctx, inst, stopped, actor)
@@ -331,10 +358,7 @@ func inheritEmergencyStop(old, candidate *DatabaseInstance) bool {
 	if old == nil || candidate == nil || !old.Stopped {
 		return false
 	}
-	candidate.Stopped = true
-	candidate.StoppedBy = old.StoppedBy
-	candidate.StoppedAt = old.StoppedAt
-	applyExecutorStopGate(candidate, true)
+	latchLocked(candidate, old.StoppedBy, old.StoppedAt)
 	if candidate.Executor == nil {
 		return false
 	}

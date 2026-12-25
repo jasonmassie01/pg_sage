@@ -38,7 +38,16 @@ func (m *Manager) Grant(ctx context.Context, req GrantRequest) (GrantResult, err
 	if err != nil {
 		return GrantResult{}, err
 	}
-	run := &grantRun{req: req, broker: p.BrokerRole(), rels: rels}
+	// Acquire before Apply takes the principal hold. It can share the target pool.
+	store, _ := m.principals.(*agentguard.Store)
+	lockCtx, release, err := agentguard.ReserveChange(ctx, req.Target.Pool,
+		store.Pool() == req.Target.Pool)
+	if err != nil {
+		return GrantResult{}, err
+	}
+	defer release()
+	deadline, _ := lockCtx.Deadline()
+	run := &grantRun{req: req, broker: p.BrokerRole(), rels: rels, lockBy: deadline}
 	actionID, err := req.Target.Executor.Apply(ctx, executor.ActionIntent{Request: gateReq,
 		Authorize: authorizer(req.Target.Executor, gateReq), SlotHeld: true,
 		Execute: run.execute})
@@ -99,6 +108,7 @@ func authorizer(ex agentguard.Applier, req policy.ActionRequest) func(context.Co
 
 // grantRun is one guard_grant moving through Apply.
 type grantRun struct {
+	lockBy     time.Time
 	req        GrantRequest
 	broker     string
 	rels       []*relation
@@ -107,13 +117,21 @@ type grantRun struct {
 }
 
 func (r *grantRun) execute(ctx context.Context,
-	decision executor.ActionPolicyDecision) (int64, error) {
-	tx, err := r.req.Target.Pool.Begin(ctx)
+	decision executor.ActionPolicyDecision) (id int64, result error) {
+	var attempt executor.AgentAttempt
+	defer attempt.Finish(ctx, &id, &result)
+	lockCtx, cancel := context.WithDeadline(ctx, r.lockBy)
+	defer cancel()
+	tx, err := r.req.Target.Pool.Begin(lockCtx)
 	if err != nil {
 		return 0, fmt.Errorf("grants: beginning grant transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err := lockPrincipal(ctx, tx, r.req.PrincipalID, r.broker); err != nil {
+	if err := lockPrincipal(lockCtx, tx, r.req.PrincipalID, r.broker); err != nil {
+		return 0, err
+	}
+	if err := attempt.Start(ctx, r.req.Target.Pool, tx,
+		decision.DecisionID, r.operation()); err != nil {
 		return 0, err
 	}
 	for _, rel := range r.rels {
@@ -133,11 +151,25 @@ func (r *grantRun) execute(ctx context.Context,
 	if err := r.record(ctx, tx, actionID); err != nil {
 		return 0, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := attempt.Commit(ctx, tx, actionID); err != nil {
 		return 0, fmt.Errorf("grants: committing grant: %w", err)
 	}
 	executor.RecordPoolOutcome(r.req.Target.Pool, executor.ActionTypeGuardGrant, "success")
 	return actionID, nil
+}
+
+func (r *grantRun) operation() executor.AgentOperation {
+	objects := make([]uint32, 0, len(r.rels))
+	columns := map[string][]string{}
+	for _, rel := range r.rels {
+		objects = append(objects, rel.oid)
+		columns[rel.qualified()] = rel.grant
+	}
+	return executor.AgentOperation{Action: executor.ActionTypeGuardGrant,
+		PrincipalID: r.req.PrincipalID,
+		Roles:       []string{r.broker}, Objects: objects, Arguments: map[string]any{
+			"target": r.req.Target.ID, "role": r.broker, "columns": columns, "duration": r.req.Duration,
+			"approval_id": r.req.Approval.ApprovalID, "approved_by": r.req.Approval.ApprovedBy}}
 }
 
 // lockPrincipal takes the principal's grant lock and checks its broker

@@ -25,12 +25,12 @@ function historyURL(database) {
   return `/api/v1/databases/${encodeURIComponent(database)}/restore-drills?limit=20`
 }
 
-function LastDrill({ drill }) {
+function LastDrill({ drill, priorPass }) {
   if (!drill) return null
   return (
     <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
       <span data-testid="recoverability-last">
-        Last drill <TimeAgo timestamp={drill.finished_at} />
+        {priorPass ? 'Last pass' : 'Last drill'} <TimeAgo timestamp={drill.finished_at} />
         {' '}({drill.passed ? 'passed' : 'failed'}, {drill.kind || 'unknown kind'} on
         {' '}{drill.provider || 'unknown provider'})
       </span>
@@ -62,9 +62,20 @@ function IsolationLine({ isolation }) {
 function StatusReason({ data }) {
   if (data.status === 'unknown') {
     return (
-      <div data-testid="recoverability-unknown" className="text-sm" style={muted}>
-        Unknown: {data.reason || 'no restore drill can run'}.
-        {data.advice ? ` ${data.advice}` : ''}
+      <div className="text-sm space-y-2">
+        <p>pg_sage cannot confirm this database can be restored.
+          {data.reason === 'clone.provider is none' && ' No test copy provider is configured.'}
+        </p>
+        <p>Ask the database owner to set up a restore test on a separate copy.</p>
+        <details>
+          <summary className="cursor-pointer underline underline-offset-4" style={muted}>
+            Restore test setup details
+          </summary>
+          <p data-testid="recoverability-unknown" className="mt-2" style={muted}>
+            Unknown: {data.reason || 'no restore drill can run'}.
+            {data.advice ? ` ${data.advice}` : ''}
+          </p>
+        </details>
       </div>
     )
   }
@@ -72,10 +83,18 @@ function StatusReason({ data }) {
   return <div className="text-sm" style={muted}>{data.reason}</div>
 }
 
-function PanelBody({ data }) {
-  const status = STATUS[data?.status] || STATUS.unknown
+function PanelBody({ data, database }) {
+  if ([data, data?.latest, data?.last_pass].some(row =>
+    row?.database != null && row.database !== database)) {
+    return <p role="alert" className="text-sm">
+      Restore history unavailable. It identifies a different database.
+    </p>
+  }
   const latest = data?.latest
-  const shown = data?.last_pass && data?.status === 'passed' ? data.last_pass : latest
+  const failed = latest?.passed === false
+  const status = failed ? STATUS.failed : STATUS[data?.status] || STATUS.unknown
+  const priorPass = Boolean(failed && data?.last_pass?.passed)
+  const shown = priorPass || data?.status === 'passed' ? data?.last_pass || latest : latest
   return (
     <div className="space-y-2">
       <div className="flex items-center gap-2">
@@ -89,7 +108,13 @@ function PanelBody({ data }) {
         </div>
       )}
       <StatusReason data={data || {}} />
-      <LastDrill drill={shown} />
+      {priorPass && <p className="text-sm">
+        An earlier restore worked. {Number.isInteger(data.window_days) && data.window_days > 0 &&
+          <>The {data.window_days}-day history does not prove recovery. </>}
+        Resolve the latest failure and test a new copy
+        before relying on recovery.
+      </p>}
+      <LastDrill drill={shown} priorPass={priorPass} />
       <IsolationLine isolation={data?.isolation} />
       {data?.next_full_copy_cost_label && (
         <div data-testid="recoverability-cost" className="text-xs" style={muted}>
@@ -107,9 +132,9 @@ export function RecoverabilityPanel({ database }) {
   return (
     <section data-testid="recoverability" className="rounded p-4 space-y-3"
       style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}>
-      <h2 className="text-sm font-medium">Recoverability</h2>
+      <h2 className="text-base font-semibold">Recoverability</h2>
       <QueryState query={query} skeleton={<LoadingSpinner />}>
-        {data => <PanelBody data={data} />}
+        {data => <PanelBody data={data} database={database} />}
       </QueryState>
     </section>
   )

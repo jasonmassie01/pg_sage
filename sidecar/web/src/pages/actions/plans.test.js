@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  dependants, expectedText, gateText, haltSummary, measuredText, outcomesSince, planHref,
-  planParam, stageStatus, tierText, upToChoices,
+  dependants, expectedText, gateText, haltSummary, measuredText, planHref,
+  originText, planParam, stageStatus, tierText, upToChoices,
 } from './plans'
 import { coverageFor, planStep, proposedPlan, withStates } from './planTestData'
 
@@ -10,8 +10,8 @@ import { coverageFor, planStep, proposedPlan, withStates } from './planTestData'
 
 describe('planHref and planParam', () => {
   it('links to the plan on the Plans tab with its database', () => {
-    expect(planHref(7, 'orders db')).toBe('#/actions?tab=plans&plan=7&database=orders+db')
-    expect(planHref(7, '')).toBe('#/actions?tab=plans&plan=7')
+    expect(planHref(7, 'orders db')).toBe('#/changes?tab=plans&plan=7&database=orders+db')
+    expect(planHref(7, '')).toBe('#/changes?tab=plans&plan=7')
   })
 
   it('reads only a positive integer plan id', () => {
@@ -99,6 +99,32 @@ describe('haltSummary', () => {
       reason: 'the revert did not land', reverted: [2] })
   })
 
+  it('reports the current regression even when a person resumed past another one', () => {
+    const halted = withStates(proposedPlan(), 'halted', {
+      1: { state: 'kept', verdict: 'regressed', state_reason: 'Buffer reads rose' },
+      2: { state: 'reverted', verdict: 'regressed', resumed_at: '2026-11-19T10:04:00Z' },
+      3: { state: 'skipped', state_reason: 'Earlier attempt failed', attempt: 1 },
+    })
+    expect(haltSummary(halted.plan)).toMatchObject({ halted: 1, reason: 'Buffer reads rose',
+      reverted: [2], kept: [1], notStarted: [] })
+  })
+
+  it('never calls queued, attempted or unknown work unstarted', () => {
+    const halted = withStates(proposedPlan(), 'halted', {
+      1: { state: 'pending', attempt: 1 }, 2: { state: 'queued' }, 3: { state: '' },
+    })
+    expect(haltSummary(halted.plan)).toMatchObject({ halted: null, notStarted: [] })
+  })
+
+  it('does not blame a previous revert when an operator task expires', () => {
+    const detail = withStates(proposedPlan(), 'halted', {
+      1: { state: 'reverted', resumed_at: '2026-11-19T10:04:00Z' },
+      2: { state: 'skipped', verdict: 'expired', state_reason: 'setting not observed' },
+    })
+    expect(haltSummary(detail.plan)).toMatchObject({ halted: 2, reason: 'setting not observed',
+      notStarted: [3] })
+  })
+
   it('is null for a plan that is not halted', () => {
     expect(haltSummary(proposedPlan().plan)).toBeNull()
     expect(haltSummary(null)).toBeNull()
@@ -114,7 +140,10 @@ describe('stage words', () => {
     expect(stageStatus({ state: 'reverted' })).toBe('Reverted')
     expect(stageStatus({ state: 'awaiting_operator' })).toBe('Waiting for you to run it')
     expect(stageStatus({ state: 'mystery' })).toBe('mystery')
-    expect(stageStatus(undefined)).toBe('Not started')
+    expect(stageStatus(undefined)).toBe('State unavailable')
+    expect(stageStatus({ state: '' })).toBe('State unavailable')
+    expect(stageStatus({ state: 'constructor' })).toBe('constructor')
+    expect(stageStatus({ state: 'pending', attempt: 1 })).toBe('Pending after an attempt')
   })
 
   it('says the expected effect with or without a size', () => {
@@ -146,25 +175,88 @@ describe('stage words', () => {
     expect(tierText(planStep(1, 1, 'a', { expected_source: 'canary' })))
       .toBe('Tested in production')
     expect(tierText(planStep(1, 1, 'a', { expected_source: 'none' })))
-      .toBe('Not tested before production')
+      .toBe('No pre-production test recorded')
   })
 
-  it('says the gate to the next stage: automatic, a person, or the end', () => {
+  it('uses actual outcomes and never promises automatic execution of covered work', () => {
     const s = planStep(1, 1, 'a')
-    expect(gateText(s, { covered: true, needs_own_approval: false }))
-      .toMatch(/^Automatic: the next stage starts once this one is judged improved or no change/)
-    expect(gateText(s, { covered: false, needs_own_approval: true,
-      reason: 'drops an object' })).toBe('A person approves the next stage: drops an object')
-    expect(gateText(s, null)).toBe('Last stage: the plan completes once it is judged')
+    const rule = { covered: true, by: 'plan', needs_own_approval: false }
+    const text = gateText(s, [{ ordinal: 3, kind: 'action', rule }])
+    expect(text).toContain('Stage 3 has plan approval.')
+    expect(text).toContain('Attempt guarded removal of the new index on regression.')
+    expect(text).not.toMatch(/automatic|next stage starts|final stage/i)
+    const held = { covered: false, needs_own_approval: true, reason: 'drops an object' }
+    const own = gateText(s, [{ ordinal: 4, kind: 'action', rule: held }])
+    expect(own).toContain('Stage 4 needs separate approval.')
+    expect(own).toContain('drops an object')
+  })
+
+  it('describes the final gate only for a known terminal stage', () => {
+    const s = planStep(1, 1, 'a')
+    const final = gateText(s, null)
+    expect(final).toContain('Final stage. Verify for up to 60 minutes.')
+    expect(final).toContain('Keep the change on improvement or no change.')
+    expect(final).toContain('Attempt guarded removal of the new index on regression.')
+    expect(final).toContain('Halt for review on an inconclusive result, ' +
+      'an unverifiable result, or expiry.')
+    expect(final).toContain('A regression halts the plan.')
+  })
+
+  it('respects custom final actions without promising the default rollback', () => {
+    const s = planStep(1, 1, 'a', { on_regressed: 'halt_ask', on_expired: 'keep',
+      on_inconclusive: 'revert_to_checkpoint', on_unverifiable: 'keep', deadline_minutes: 1 })
+    const final = gateText(s, null)
+    expect(final).toContain('Verify for up to 1 minute.')
+    expect(final).toContain('Keep the change on improvement, no change, ' +
+      'an unverifiable result, or expiry.')
+    expect(final).toContain('Attempt rollback to the checkpoint on an inconclusive result.')
+    expect(final).toContain('Halt for review on regression.')
+    expect(final).not.toContain('removal')
+    expect(final).not.toContain('completes')
+  })
+
+  it('distinguishes manual work, checks and non-index recovery', () => {
+    const s = planStep(1, 1, 'a')
+    const operator = gateText({ ...s, kind: 'operator' }, null)
+    expect(operator).toContain('Only an operator can undo this change.')
+    expect(operator).not.toContain('removal')
+    expect(gateText({ ...s, kind: 'check' }, null))
+      .toContain('A failed or inconclusive check halts the plan.')
+    const action = gateText({ ...s, action_type: 'set_postgres_conf' }, null)
+    expect(action).toContain('Attempt to revert this stage on regression.')
+    expect(action).not.toContain('index')
+  })
+
+  it.each([null, {}, { kind: 'unknown' },
+    planStep(1, 1, 'a', { deadline_minutes: 0 }),
+    planStep(1, 1, 'a', { deadline_minutes: '60' }),
+    planStep(1, 1, 'a', { on_no_change: 'constructor' }),
+    planStep(1, 1, 'a', { on_regressed: null }),
+  ])('withholds inaccurate final rules for a malformed stage %#', step => {
+    expect(gateText(step, null)).toBe('Final stage rules unavailable.')
   })
 })
 
-describe('outcomesSince', () => {
-  it('covers the hours since the plan was made, within the ledger window', () => {
-    const now = Date.parse('2026-11-16T12:00:00Z')
-    expect(outcomesSince('2026-11-16T09:30:00Z', now)).toBe('4h')
-    expect(outcomesSince('2020-01-01T00:00:00Z', now)).toBe('9600h')
-    expect(outcomesSince('not a time', now)).toBe('9600h')
-    expect(outcomesSince('2026-11-17T00:00:00Z', now)).toBe('1h')
+// The review pilot stores its receipt digest as created_by. A digest is not an
+// author, and the Origin line already has the source run to name.
+describe('originText', () => {
+  const digest = 'ab'.repeat(32)
+  it('names the Deep Review investigation of a review-pilot plan, without its digest', () => {
+    const text = originText({ origin: 'generator', origin_ref: 'review-pilot:8',
+      created_by: 'review-pilot:' + digest })
+    expect(text).toBe('Deep Review investigation #8 (plan generator)')
+    expect(text).not.toMatch(/[0-9a-f]{64}/)
+  })
+
+  it('never prints a review-pilot digest as the author of another origin', () => {
+    const text = originText({ origin: 'generator', origin_ref: 'review-pilot:0',
+      created_by: 'review-pilot:' + digest })
+    expect(text).toBe('the plan generator, review-pilot:0')
+  })
+
+  it('keeps the author of other plans', () => {
+    expect(originText({ origin: 'person', created_by: 'alice' })).toBe('a person, by alice')
+    expect(originText({ origin: 'model', model: 'm1', origin_ref: 'case:3', created_by: 'bot' }))
+      .toBe('a model (m1), case:3, by bot')
   })
 })

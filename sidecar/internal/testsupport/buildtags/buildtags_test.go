@@ -24,18 +24,18 @@ func TestEveryTagIsVetInCI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("scan build constraints under %s: %v", root, err)
 	}
-	for _, want := range []string{"integration", "e2e", "providerlive"} {
+	for _, want := range []string{"integration", "e2e", "providerlive", "wired"} {
 		if _, ok := used[want]; !ok {
 			t.Fatalf("scan missed tag %q; found %v", want, sortedKeys(used))
 		}
 	}
-	ci, err := os.ReadFile(filepath.Join(root, "..", ".github", "workflows", "ci.yml"))
+	ci, err := os.ReadFile(filepath.Join(root, "..", ".github", "workflows", "pr.yml"))
 	if err != nil {
 		t.Fatalf("read CI workflow: %v", err)
 	}
 	vetted, err := VetTags(ci)
 	if err != nil {
-		t.Fatalf("ci.yml: %v", err)
+		t.Fatalf("pr.yml: %v", err)
 	}
 	built, err := TagsBuiltByTests(root, BuiltByTests)
 	if err != nil {
@@ -124,12 +124,13 @@ func TestVetTagsSpaceSeparatedFlag(t *testing.T) {
 func TestMissingTags(t *testing.T) {
 	used := map[string][]string{
 		"integration": {"a_test.go"}, "providerlive": {"b_test.go"}, "e2e": {"c_test.go"},
+		"wired": {"d_test.go"},
 	}
 	got := MissingTags(used, []string{"integration"})
-	if !reflect.DeepEqual(got, []string{"e2e", "providerlive"}) {
-		t.Fatalf("MissingTags = %v, want [e2e providerlive]", got)
+	if !reflect.DeepEqual(got, []string{"e2e", "providerlive", "wired"}) {
+		t.Fatalf("MissingTags = %v, want [e2e providerlive wired]", got)
 	}
-	if got := MissingTags(used, []string{"e2e", "integration", "providerlive"}); got != nil {
+	if got := MissingTags(used, []string{"e2e", "integration", "providerlive", "wired"}); got != nil {
 		t.Fatalf("MissingTags with full list = %v, want nil", got)
 	}
 	if got := MissingTags(nil, nil); got != nil {

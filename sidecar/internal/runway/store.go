@@ -34,6 +34,7 @@ const (
 	pruneSamplesSQL = `/* pg_sage */ DELETE FROM sage.runway_samples
 		WHERE id = ANY (ARRAY(SELECT id FROM sage.runway_samples
 		             WHERE sampled_at < now() - make_interval(secs => $1)
+ AND (kind NOT IN ('database_bytes','disk_used') OR sampled_at<now()-interval '192 hours')
 		             LIMIT $2))`
 	loadLastSQL = `/* pg_sage */
 		WITH RECURSIVE last AS (

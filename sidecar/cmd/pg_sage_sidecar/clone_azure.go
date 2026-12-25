@@ -9,6 +9,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/azure"
 	clonepkg "github.com/pg-sage/sidecar/internal/clone"
 	"github.com/pg-sage/sidecar/internal/config"
+	"github.com/pg-sage/sidecar/internal/provider"
 )
 
 // azureRestoreProvider is the azure_restore adapter (lab-05g): one
@@ -20,6 +21,9 @@ import (
 // tagged on it.
 func azureRestoreProvider(cloneCfg config.CloneProviderConfig,
 	monitored *pgxpool.Pool) (clonepkg.Provider, error) {
+	if monitored != nil && provider.IsHorizonDBHost(monitored.Config().ConnConfig.Host) {
+		return nil, clonepkg.ErrNotAzureFlexibleServer
+	}
 	s := cloneCfg.Azure
 	p, err := clonepkg.NewAzureRestoreProvider(clonepkg.AzureRestoreConfig{
 		SubscriptionID: s.SubscriptionID, ResourceGroup: s.ResourceGroup, Server: s.Server,

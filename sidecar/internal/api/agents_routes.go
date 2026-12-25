@@ -26,6 +26,7 @@ import (
 // change's own transaction (agentgov-05); a failed audit write fails it.
 
 type agentRoutes struct {
+	connection     connectionAccess
 	pool           *pgxpool.Pool
 	store          *agentguard.Store
 	tokens         *mcptoken.Store
@@ -38,20 +39,25 @@ type agentRoutes struct {
 	changeTTL time.Duration
 }
 
-func registerAgentRoutes(mux *http.ServeMux, pool *pgxpool.Pool, cfg *config.Config) {
+func registerAgentRoutes(mux *http.ServeMux, pool *pgxpool.Pool, cfg *config.Config, options ...connectionAccess) {
 	r := &agentRoutes{pool: pool, store: agentguard.NewStore(pool),
 		tokens:          mcptoken.NewStore(pool),
 		singleOperator:  cfg != nil && cfg.Agents.SingleOperatorMode,
 		changeTTL:       agentguard.DefaultKillConfig().ApprovalTTL,
 		retireGraceDays: config.DefaultAgentRetireGraceDays}
+	if len(options) == 1 {
+		r.connection = options[0]
+	}
 	if cfg != nil {
 		r.retireGraceDays = cfg.Agents.Roles.RetireGraceDays
 	}
 	route(mux, "GET /api/v1/agents", gateOperator, http.HandlerFunc(r.list))
 	route(mux, "POST /api/v1/agents", gateAdmin, http.HandlerFunc(r.create))
 	route(mux, "GET /api/v1/agents/{id}", gateOperator, http.HandlerFunc(r.get))
+	route(mux, "GET /api/v1/agents/{id}/connection", gateOperator, http.HandlerFunc(r.connectionStatus))
 	route(mux, "PATCH /api/v1/agents/{id}", gateAdmin, http.HandlerFunc(r.patch))
 	route(mux, "POST /api/v1/agents/{id}/tokens", gateAdmin, http.HandlerFunc(r.mintToken))
+	route(mux, "POST /api/v1/agents/connect", gateAdmin, http.HandlerFunc(r.connect))
 	route(mux, "GET /api/v1/agents/{id}/changes", gateOperator, http.HandlerFunc(r.changes))
 	route(mux, "POST /api/v1/agents/{id}/changes/{cid}/confirm", gateAdmin,
 		http.HandlerFunc(r.confirmChange))
@@ -68,7 +74,7 @@ func decodeStrict(w http.ResponseWriter, r *http.Request, dst any) bool {
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
-		jsonError(w, "invalid request body", http.StatusUnprocessableEntity)
+		deny(w, "invalid request body", http.StatusUnprocessableEntity)
 		return false
 	}
 	return true
@@ -80,7 +86,7 @@ func (a *agentRoutes) list(w http.ResponseWriter, r *http.Request) {
 	if v := q.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
-			jsonError(w, "limit must be a number from 1 to 200", http.StatusUnprocessableEntity)
+			deny(w, "limit must be a number from 1 to 200", http.StatusUnprocessableEntity)
 			return
 		}
 		limit = n
@@ -91,7 +97,7 @@ func (a *agentRoutes) list(w http.ResponseWriter, r *http.Request) {
 		agentError(w, r, "list agents", err)
 		return
 	}
-	jsonResponse(w, agentListPage{Page: page, Profiles: agentguard.ProfileCatalog(),
+	jsonResponse(w, agentListPage{Connection: a.connection, Page: page, Profiles: agentguard.ProfileCatalog(),
 		RetireGraceDays: a.retireGraceDays})
 }
 
@@ -99,6 +105,7 @@ func (a *agentRoutes) list(w http.ResponseWriter, r *http.Request) {
 // so a client offers only those (agentgov-06), and the days a retired
 // agent's roles are kept (agentgov-07).
 type agentListPage struct {
+	Connection connectionAccess `json:"connection"`
 	agentguard.Page
 	Profiles        []agentguard.ProfileInfo `json:"profiles"`
 	RetireGraceDays int                      `json:"retire_grace_days"`
@@ -118,7 +125,7 @@ func (a *agentRoutes) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.SponsorUserID <= 0 {
-		jsonError(w, "sponsor_user_id is required: every agent has an accountable sponsor",
+		deny(w, "sponsor_user_id is required: every agent has an accountable sponsor",
 			http.StatusUnprocessableEntity)
 		return
 	}
@@ -167,7 +174,7 @@ func (a *agentRoutes) patch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Status != nil && *body.Status != string(agentguard.StatusRetired) {
-		jsonError(w, `status may only be set to "retired"; freeze and unfreeze have `+
+		deny(w, `status may only be set to "retired"; freeze and unfreeze have `+
 			"their own endpoints", http.StatusUnprocessableEntity)
 		return
 	}
@@ -211,7 +218,7 @@ func (a *agentRoutes) patch(w http.ResponseWriter, r *http.Request) {
 // recorded as agent_widened_single_operator for the post-hoc review.
 func allowSingleOperator(w http.ResponseWriter, reason string) bool {
 	if strings.TrimSpace(reason) == "" {
-		jsonError(w, "a widening change in single-operator mode needs a reason",
+		deny(w, "a widening change in single-operator mode needs a reason",
 			http.StatusUnprocessableEntity)
 		return false
 	}
@@ -219,6 +226,7 @@ func allowSingleOperator(w http.ResponseWriter, reason string) bool {
 }
 
 type mintTokenBody struct {
+	Toolsets      []string `json:"toolsets"`
 	Name          string   `json:"name"`
 	Scopes        []string `json:"scopes"`
 	Databases     []string `json:"databases"`
@@ -231,12 +239,12 @@ func (a *agentRoutes) mintToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.ExpiresInDays < 1 || body.ExpiresInDays > maxMCPTokenDays {
-		jsonError(w, "expires_in_days must be between 1 and 90",
+		deny(w, "expires_in_days must be between 1 and 90",
 			http.StatusUnprocessableEntity)
 		return
 	}
 	tok, err := agentguard.IssueToken(r.Context(), a.store, a.tokens, r.PathValue("id"),
-		agentguard.TokenRequest{Name: body.Name, Scopes: body.Scopes,
+		agentguard.TokenRequest{Toolsets: body.Toolsets, Name: body.Name, Scopes: body.Scopes,
 			Databases: body.Databases, CreatedBy: authenticatedActor(r),
 			ExpiresIn: time.Duration(body.ExpiresInDays) * 24 * time.Hour,
 			Audit:     governanceAudit(r, "")})
@@ -263,7 +271,7 @@ func agentError(w http.ResponseWriter, r *http.Request, op string, err error) {
 	switch {
 	case changeError(w, err, msg):
 	case errors.Is(err, agentguard.ErrNotFound):
-		jsonError(w, "agent not found", http.StatusNotFound)
+		deny(w, "agent not found", http.StatusNotFound)
 	case errors.Is(err, agentguard.ErrSponsorChangeFrozen):
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusConflict)
@@ -271,11 +279,11 @@ func agentError(w http.ResponseWriter, r *http.Request, op string, err error) {
 			"error": msg})
 	case errors.Is(err, agentguard.ErrInvalid), errors.Is(err, agentguard.ErrSponsorNotFound),
 		errors.Is(err, agentguard.ErrSponsorNotEligible):
-		jsonError(w, msg, http.StatusUnprocessableEntity)
+		deny(w, msg, http.StatusUnprocessableEntity)
 	case errors.Is(err, agentguard.ErrDuplicateName), errors.Is(err, agentguard.ErrRetired):
-		jsonError(w, msg, http.StatusConflict)
+		deny(w, msg, http.StatusConflict)
 	case errors.Is(err, agentguard.ErrUnavailable):
-		jsonError(w, "agent store unavailable", http.StatusServiceUnavailable)
+		deny(w, "agent store unavailable", http.StatusServiceUnavailable)
 	default:
 		internalError(w, r, op, err)
 	}

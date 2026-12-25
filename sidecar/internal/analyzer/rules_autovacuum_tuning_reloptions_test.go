@@ -147,10 +147,11 @@ func TestRuleAutovacuumTuning_MalformedReloptionsSkipTable(t *testing.T) {
 	}
 }
 
-// No reloptions is the normal untuned state: the global default applies.
+// With no table setting, the observed global factor applies.
 func TestRuleAutovacuumTuning_NoReloptionsUsesDefault(t *testing.T) {
 	for _, opts := range [][]string{nil, {}, {"fillfactor=90"}} {
 		snap := &collector.Snapshot{Tables: []collector.TableStats{avChurning(opts)}}
+		snap.ConfigData = avHoldSettings("0.2")
 		got := avFindings(t, snap)
 		if len(got) != 1 {
 			t.Fatalf("reloptions %q: %d findings, want 1", opts, len(got))
@@ -184,6 +185,7 @@ func TestRuleAutovacuumTuning_AutovacuumDisabledSkipsTable(t *testing.T) {
 	for _, v := range []string{"true", "on", "yes", "1", "t", "TRUE"} {
 		opts := []string{"autovacuum_enabled=" + v}
 		snap := &collector.Snapshot{Tables: []collector.TableStats{avChurning(opts)}}
+		snap.ConfigData = avHoldSettings("0.2")
 		if got := avFindings(t, snap); len(got) != 1 {
 			t.Errorf("autovacuum_enabled=%s: %d findings, want 1", v, len(got))
 		}
@@ -194,6 +196,7 @@ func TestRuleAutovacuumTuning_AutovacuumDisabledSkipsTable(t *testing.T) {
 // back from the table and stops recommending it.
 func TestRuleAutovacuumTuning_OwnSetStopsRefiring(t *testing.T) {
 	snap := &collector.Snapshot{Tables: []collector.TableStats{avChurning(nil)}}
+	snap.ConfigData = avHoldSettings("0.2")
 	first := avFindings(t, snap)
 	if len(first) != 1 {
 		t.Fatalf("first cycle findings = %d, want 1", len(first))
@@ -215,6 +218,7 @@ func TestRuleAutovacuumTuning_PerTableReloptions(t *testing.T) {
 	tuned := avChurning([]string{"autovacuum_vacuum_scale_factor=0.01"})
 	loose := avTuneTable("public", "orders", 2_000_000, 3_000_000, 0)
 	snap := &collector.Snapshot{Tables: []collector.TableStats{tuned, loose}}
+	snap.ConfigData = avHoldSettings("0.2")
 	got := avFindings(t, snap)
 	if len(got) != 1 || got[0].ObjectIdentifier != "public.orders" {
 		t.Fatalf("findings = %+v, want only public.orders", got)

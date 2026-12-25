@@ -59,6 +59,7 @@ func TestValidateRejectsBadEntries(t *testing.T) {
 
 func TestLookupExactPrefixAndUnknown(t *testing.T) {
 	cases := map[string]string{
+		"plan_proposal":                   "migration",
 		"missing_index":                   "optimizer",
 		"stale_statistics":                "rules",
 		"sage_self_cost":                  "rules",
@@ -151,6 +152,28 @@ var (
 		`(?s)INSERT INTO sage\.findings[^;` + "`" + `]*?VALUES\s*\(\s*'([a-z0-9_]+)'`)
 )
 
+// The admin Inbox constructs this Attention directly from observe sweeps. Match only
+// its transient field so even a future finding of the same name in this file is checked.
+var observeAdvice = regexp.MustCompile(`Attention:\s*&Attention\{\s*Category:\s*"observe_only"`)
+
+func scanCategorySource(found map[string]string, path string, src []byte) {
+	if path == filepath.Join("..", "inbox", "attention_observe.go") {
+		src = observeAdvice.ReplaceAll(src, nil)
+	}
+	for _, pattern := range []*regexp.Regexp{
+		categoryLiteral, categoryConstant, findingConstant, sqlLiteral,
+	} {
+		for _, m := range pattern.FindAllSubmatch(src, -1) {
+			found[string(m[1])] = path
+		}
+	}
+	for _, m := range ruleCats.FindAllSubmatch(src, -1) {
+		for _, q := range quoted.FindAllSubmatch(m[1], -1) {
+			found[string(q[1])] = path
+		}
+	}
+}
+
 // emittedCategories scans the non-test Go files under internal/ and cmd/
 // for Category: literals, *Category* and *Finding constants, rule cats(...)
 // lists and categories written as SQL literals into sage.findings.
@@ -174,20 +197,7 @@ func emittedCategories(t *testing.T) map[string]string {
 			if err != nil {
 				return err
 			}
-			for _, m := range categoryLiteral.FindAllSubmatch(src, -1) {
-				found[string(m[1])] = path
-			}
-			for _, re := range []*regexp.Regexp{categoryConstant, findingConstant,
-				sqlLiteral} {
-				for _, m := range re.FindAllSubmatch(src, -1) {
-					found[string(m[1])] = path
-				}
-			}
-			for _, m := range ruleCats.FindAllSubmatch(src, -1) {
-				for _, q := range quoted.FindAllSubmatch(m[1], -1) {
-					found[string(q[1])] = path
-				}
-			}
+			scanCategorySource(found, path, src)
 			return nil
 		})
 		if err != nil {
@@ -195,6 +205,50 @@ func emittedCategories(t *testing.T) map[string]string {
 		}
 	}
 	return found
+}
+
+func TestCategoryScanExemptsOnlyObserveAdvice(t *testing.T) {
+	notice := `Attention: &Attention{Category: "observe_only", Owner: "admin"}`
+	path := filepath.Join("..", "inbox", "attention_observe.go")
+	other := filepath.Join("..", "different", "attention_observe.go")
+	for _, tc := range []struct {
+		file, src, want string
+	}{
+		{path, "", ""},
+		{path, notice, ""},
+		{other, notice, "observe_only"},
+		{path, notice + `, Finding{Category: "observe_only"}`, "observe_only"},
+		{path, `INSERT INTO sage.findings(category) VALUES ('observe_only')`, "observe_only"},
+		{path, `Attention: &Attention{Category: "unregistered_test_only"}`, "unregistered_test_only"},
+		{other, `Finding{Category: "unregistered_test_only"}`, "unregistered_test_only"},
+		{other, `Finding{Category: "forecast_undeclared"}`, "forecast_undeclared"},
+	} {
+		found := map[string]string{}
+		scanCategorySource(found, tc.file, []byte(tc.src))
+		if tc.want == "" {
+			if len(found) != 0 {
+				t.Errorf("unexpected finding from %q: %v", tc.src, found)
+			}
+			continue
+		}
+		if len(found) != 1 || found[tc.want] != tc.file {
+			t.Errorf("missed %q in %s: %v", tc.want, tc.file, found)
+		}
+		if categoryAccountedFor(tc.want, tc.file) {
+			t.Errorf("producer %q should require review", tc.want)
+		}
+	}
+}
+
+func categoryAccountedFor(name, path string) bool {
+	if _, ok := retired[name]; ok {
+		return true
+	}
+	if file, ok := notFindings[name]; ok && filepath.Base(path) == file {
+		return true
+	}
+	c, ok := Lookup(name)
+	return ok && !c.Prefix
 }
 
 func TestEveryEmittedCategoryIsRegistered(t *testing.T) {
@@ -208,14 +262,7 @@ func TestEveryEmittedCategoryIsRegistered(t *testing.T) {
 		}
 	}
 	for name, path := range found {
-		if _, ok := retired[name]; ok {
-			continue
-		}
-		if file, ok := notFindings[name]; ok && filepath.Base(path) == file {
-			continue
-		}
-		c, ok := Lookup(name)
-		if !ok || c.Prefix {
+		if !categoryAccountedFor(name, path) {
 			t.Errorf("%s emits %q, which has no registry entry", path, name)
 		}
 	}

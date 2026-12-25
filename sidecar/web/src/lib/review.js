@@ -63,8 +63,13 @@ export function shortReason(reason) {
 // modelPassText is the model pass status line.
 export function modelPassText(pass) {
   if (pass?.status === 'done') return `Model pass: done by ${pass.model || 'a model'}`
-  const status = pass?.status === 'failed' ? 'failed' : 'skipped'
-  return `Model pass: ${status}: ${pass?.reason || NO_REASON}`
+  if (pass?.status === 'pending') return 'Model pass pending'
+  if (pass?.status === 'running') return 'Model pass in progress'
+  if (pass?.status === 'failed' || pass?.status === 'skipped') {
+    return `Model pass: ${pass.status}: ${pass.reason || NO_REASON}`
+  }
+  const reason = typeof pass?.reason === 'string' && pass.reason
+  return reason ? `Model pass status unavailable · ${reason}` : 'Model pass status unavailable'
 }
 
 export const STATUS_LABELS = Object.freeze({
@@ -76,13 +81,45 @@ export function statusLabel(status) {
   return STATUS_LABELS[status] || 'Unknown'
 }
 
+// isSignalStage is a stage Deep Review shows as its own signal details
+// (index retirement, vacuum debt), so the stage list leaves it out.
+export const isSignalStage = s => ['index_retirement', 'vacuum_debt'].includes(s?.name)
+  && s.output?.topic === s.name
+
+const MEASURE = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 })
+const SMALL = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 2 })
+
+// formatMeasure rounds a finite number to one decimal, with grouping; a
+// non-zero value under 0.05 keeps two significant digits so it never reads
+// as 0. Any other value is shown as text, never hidden.
+export function formatMeasure(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return String(value)
+  return value !== 0 && Math.abs(value) < 0.05 ? SMALL.format(value) : MEASURE.format(value)
+}
+
 const enc = encodeURIComponent
 
 export const gradeURL = db => `/api/v1/databases/${enc(db)}/review/grade`
 export const viewedURL = (db, id) => `/api/v1/databases/${enc(db)}/review/runs/${id}/viewed`
 export const reviewHref = db => `#/review?db=${enc(db)}`
+export function reviewRunID(run) {
+  const raw = run?.run_id
+  const exact = run?.run_id_text
+  if (exact !== undefined) {
+    if (typeof exact !== 'string') return null
+    if (typeof raw === 'number' ? raw !== Number(exact) : raw !== undefined && raw !== exact) {
+      return null
+    }
+  }
+  const id = exact ?? raw
+  if (typeof id !== 'string' && !Number.isSafeInteger(id)) return null
+  const text = String(id)
+  if (!/^[1-9][0-9]{0,18}$/.test(text)) return null
+  return text.length < 19 || text <= '9223372036854775807' ? text : null
+}
+
 export const planHref = (plan, db) =>
-  `#/actions?tab=plans&plan=${enc(plan)}&database=${enc(db)}`
+  `#/changes?tab=plans&plan=${enc(plan)}&database=${enc(db)}`
 
 // reviewParams is the database the page reviews: ?db= first, else the
 // picker's database; "all" is no database.

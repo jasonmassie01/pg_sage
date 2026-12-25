@@ -38,6 +38,7 @@ func attemptTimeout(cfg config.LLMConfig) time.Duration {
 
 // providerReply is one provider answer, read in full (capped at 1 MB).
 type providerReply struct {
+	signed bool
 	status int
 	header http.Header
 	body   []byte
@@ -51,20 +52,34 @@ func (c *Client) post(
 	ctx, requestCtx context.Context, cfg config.LLMConfig, body []byte,
 	attempts int, label string,
 ) (providerReply, error) {
+	stats := question(ctx)
+	if stats != nil {
+		attempts = 2
+	}
 	for attempt := 1; ; attempt++ {
 		reply, err := c.attempt(ctx, requestCtx, cfg, body, label)
-		if err != nil || attempt >= attempts || !retryableStatus(reply.status) {
+		retry := err == nil && retryableStatus(reply.status)
+		if stats != nil {
+			retry = questionRetry(requestCtx, reply.status, err)
+		}
+		if attempt >= attempts || !retry {
 			return reply, err
 		}
 		wait := c.retryWait(attempt, reply.header)
+		if stats != nil {
+			wait = min(wait, 10*time.Second)
+		}
 		if !fitsDeadline(requestCtx, wait) {
-			return reply, nil
+			return reply, err
 		}
 		select {
 		case <-requestCtx.Done():
 			return providerReply{}, transportFailure(ctx, requestCtx, label,
 				requestCtx.Err())
 		case <-time.After(wait):
+			if stats != nil {
+				stats.retries.Add(1)
+			}
 		}
 	}
 }
@@ -93,7 +108,11 @@ func (c *Client) attempt(
 	ctx, requestCtx context.Context, cfg config.LLMConfig, body []byte,
 	label string,
 ) (providerReply, error) {
-	attemptCtx, cancel := context.WithTimeout(requestCtx, attemptTimeout(cfg))
+	limit := attemptTimeout(cfg)
+	if question(ctx) != nil && cfg.TimeoutSeconds == config.DefaultLLMTimeoutSeconds {
+		limit = max(limit, 45*time.Second)
+	}
+	attemptCtx, cancel := context.WithTimeout(requestCtx, limit)
 	defer cancel()
 	req, err := http.NewRequestWithContext(attemptCtx, http.MethodPost,
 		chatEndpoint(cfg.Endpoint), bytes.NewReader(body))
@@ -101,13 +120,19 @@ func (c *Client) attempt(
 		return providerReply{}, fmt.Errorf("%s: %w", label, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+	if cfg.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+	}
 	if cfg.Auth == "databricks" {
 		if err := c.authorizeDatabricks(req); err != nil {
 			return providerReply{}, err
 		}
 	}
-	resp, err := c.doRequest(req, cfg)
+	signed := bytes.Contains(body, []byte(`"thought_signature":`))
+	resp, err := c.doRequest(req, cfg, signed)
+	if resp != nil {
+		dispatches.record(ctx, body)
+	}
 	if err != nil {
 		return providerReply{}, transportFailure(ctx, requestCtx, label, err)
 	}
@@ -117,7 +142,8 @@ func (c *Client) attempt(
 		return providerReply{}, transportFailure(ctx, requestCtx,
 			"read "+label+" response", err)
 	}
-	return providerReply{status: resp.StatusCode, header: resp.Header, body: raw}, nil
+	return providerReply{status: resp.StatusCode, header: resp.Header, body: raw,
+		signed: signed}, nil
 }
 
 // transportFailure classifies an error without a provider reply. A

@@ -157,6 +157,9 @@ func (m *Monitor) Tick(ctx context.Context) (TickResult, error) {
 		TablesOK: snap.TablesOK, Slots: snap.Slots, SlotsOK: snap.SlotsOK,
 		Sequences: snap.Sequences, SequencesOK: snap.SequencesOK,
 		Capacity: snap.diskCapacity(m.opts)}
+	if !res.Standby {
+		problems = append(problems, m.readDisk(ctx, snap, &in))
+	}
 	openErr := m.fillOpenSlots(ctx, &in, res.Standby)
 	runways, evaluated := Evaluate(in, m.opts)
 	if openErr != nil { // fail closed: a slot without samples may still exist

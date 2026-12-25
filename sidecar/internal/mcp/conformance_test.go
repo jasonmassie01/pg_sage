@@ -66,15 +66,16 @@ func TestToolResultCarriesContentArray(t *testing.T) {
 	require.True(t, ok, "text block is not a string: %#v", block["text"])
 	structured, err := json.Marshal(result["structuredContent"])
 	require.NoError(t, err)
-	require.JSONEq(t, string(structured), text)
+	require.JSONEq(t, string(structured), fencedPayload(t, "get_policy", text))
 	require.Equal(t, json.Number("7"), structuredContent(t, response)["version"])
 }
 
 func TestToolSuccessHandlesNilResult(t *testing.T) {
-	result := toolSuccess(nil)
+	result := outbound("empty", toolSuccess(nil))
 	content, ok := result["content"].([]map[string]any)
 	require.True(t, ok, "content type %T", result["content"])
-	require.Equal(t, "null", content[0]["text"])
+	require.Equal(t, "null", fencedPayload(t, "empty", content[0]["text"].(string)))
+	require.Nil(t, result["structuredContent"])
 }
 
 // Over stdio a notification produces no output line at all: a stray line

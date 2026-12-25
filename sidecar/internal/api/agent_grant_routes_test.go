@@ -21,6 +21,7 @@ import (
 const testAgent = "agp_aaaaaaaaaaaaaaaaaaaa"
 
 type fakeGrants struct {
+	hash     string
 	err      error
 	userID   int
 	database string
@@ -53,17 +54,21 @@ func (f *fakeGrants) RevokeNow(_ context.Context, db, pid string, id int64,
 func (f *fakeGrants) Requests(_ context.Context, db string,
 	flt grants.RequestFilter) (grants.RequestPage, error) {
 	f.database, f.rfilter = db, flt
-	return grants.RequestPage{Items: []grants.Request{{ID: 3}}}, f.err
+	request := grants.Request{ID: 3, DatabaseID: db, PrincipalID: flt.PrincipalID}
+	request.RequestHash = request.Hash()
+	return grants.RequestPage{Items: []grants.Request{request}}, f.err
 }
 
 func (f *fakeGrants) Approve(_ context.Context, db, pid string, id int64,
-	user int) (grants.GrantResult, error) {
+	user int, hash string) (grants.GrantResult, error) {
+	f.hash = hash
 	f.database, f.pid, f.id, f.userID = db, pid, id, user
 	return grants.GrantResult{ActionID: 13}, f.err
 }
 
 func (f *fakeGrants) Deny(_ context.Context, db, pid string, id int64,
-	user int) (grants.Request, error) {
+	user int, hash string) (grants.Request, error) {
+	f.hash = hash
 	f.database, f.pid, f.id, f.userID = db, pid, id, user
 	return grants.Request{ID: id, Status: grants.RequestDenied}, f.err
 }
@@ -115,20 +120,21 @@ func TestAgentGrantRoutes_Requests(t *testing.T) {
 	f := &fakeGrants{}
 	mux := grantMux(f)
 	base := "/api/v1/agents/" + testAgent + "/grant-requests"
-	code, _ := doJSON(t, mux, operatorUser(), "GET", base+"?database=db1&status=pending"+
+	code, list := doJSON(t, mux, operatorUser(), "GET", base+"?database=db1&status=pending"+
 		"&limit=10", nil)
 	if code != http.StatusOK || f.rfilter.Status != "pending" || f.rfilter.Limit != 10 {
 		t.Fatalf("list: %d %+v", code, f.rfilter)
 	}
-	code, body := doJSON(t, mux, operatorUser(), "POST", base+"/3/approve",
-		map[string]any{"database": "db1"})
-	if code != http.StatusOK || f.id != 3 || f.pid != testAgent ||
+	hash := list["items"].([]any)[0].(map[string]any)["request_hash"].(string)
+	in := map[string]any{"database": "db1", "request_hash": hash}
+	code, body := doJSON(t, mux, operatorUser(), "POST", base+"/3/approve", in)
+	if code != http.StatusOK || f.id != 3 || f.pid != testAgent || f.hash != hash ||
 		body["action_id"] != float64(13) {
 		t.Fatalf("approve: %d %v", code, body)
 	}
-	code, body = doJSON(t, mux, operatorUser(), "POST", base+"/3/deny",
-		map[string]any{"database": "db1"})
-	if code != http.StatusOK || body["status"] != "denied" {
+	f.hash = ""
+	code, body = doJSON(t, mux, operatorUser(), "POST", base+"/3/deny", in)
+	if code != http.StatusOK || f.hash != hash || body["status"] != "denied" {
 		t.Fatalf("deny: %d %v", code, body)
 	}
 	if code, _ := doJSON(t, mux, viewerUser(), "POST", base+"/3/approve",

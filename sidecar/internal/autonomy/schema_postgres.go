@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pg-sage/sidecar/internal/catalogread"
 	"github.com/pg-sage/sidecar/internal/ledger"
-	"github.com/pg-sage/sidecar/internal/policy"
 	"github.com/pg-sage/sidecar/internal/schemaguard"
 )
 
@@ -38,22 +37,19 @@ func (o SchemaGuardOptions) withDefaults() SchemaGuardOptions {
 }
 
 func NewPostgresSchemaGuard(
-	pool *pgxpool.Pool, database string, router ProposalRouter,
+	pool *pgxpool.Pool,
 	recorder *ledger.Service, retentionPipeline RetentionPipeline,
 	options SchemaGuardOptions,
 ) (*schemaguard.Custodian, error) {
-	if pool == nil || strings.TrimSpace(database) == "" || router == nil || recorder == nil {
+	if pool == nil || recorder == nil {
 		return nil, fmt.Errorf("PostgreSQL schema guard dependencies are incomplete")
 	}
 	policyConfig := schemaguard.DefaultPolicy()
-	policyConfig.AllowFKIndexApply = true
 	policyConfig.AllowRetentionApply = true
 	return schemaguard.NewCustodian(
 		newFamilyDetector(pool, newPostgresSchemaDetector(pool, options.Now), options),
 		postgresSchemaContractSource{pool}, postgresSchemaHistorySource{pool},
 		schemaRemediationRouter{
-			database: database, router: router,
-			verifiedIndexes: verifiedRouter(router),
 			retention: &postgresRetentionEnforcer{
 				pool: pool, batchLimit: 1000, pipeline: retentionPipeline,
 			},
@@ -65,45 +61,21 @@ func NewPostgresSchemaGuard(
 }
 
 type schemaRemediationRouter struct {
-	database        string
-	router          ProposalRouter
-	verifiedIndexes VerifiedIndexRouter
-	retention       *postgresRetentionEnforcer
+	retention *postgresRetentionEnforcer
 }
 
 func (r schemaRemediationRouter) Route(
 	ctx context.Context, item schemaguard.Remediation,
 ) error {
-	proposal := Proposal{
-		Database: r.database, Feature: string(policy.ChangeFKIndex),
-		SQL:           item.Invariant.ProposedSQL,
-		TargetObjects: []string{item.Invariant.Target()},
+	if item.Decision.Route != schemaguard.RouteRetention ||
+		item.Invariant.Kind != schemaguard.InvariantUnboundedAppend ||
+		!schemaguard.ShouldRoute(item.Decision) {
+		return fmt.Errorf("unsupported schema remediation route %q", item.Decision.Route)
 	}
-	switch item.Decision.Route {
-	case schemaguard.RouteRetention:
-		if r.retention == nil {
-			return fmt.Errorf("retention enforcement is unavailable")
-		}
-		return r.retention.Apply(ctx, item)
-	case schemaguard.RouteVerifyIndex:
-		if r.verifiedIndexes == nil {
-			return fmt.Errorf("verified index lifecycle is unavailable")
-		}
-		return r.verifiedIndexes.RouteVerifiedIndex(
-			ctx, proposal, item.Invariant.RollbackSQL, item.Invariant.QueryIDs,
-		)
-	case "":
-		if strings.TrimSpace(proposal.SQL) == "" {
-			return fmt.Errorf("schema remediation SQL is empty")
-		}
-		return r.router.Route(ctx, proposal)
+	if r.retention == nil {
+		return fmt.Errorf("retention enforcement is unavailable")
 	}
-	return fmt.Errorf("unsupported schema remediation route %q", item.Decision.Route)
-}
-
-func verifiedRouter(router ProposalRouter) VerifiedIndexRouter {
-	verified, _ := router.(VerifiedIndexRouter)
-	return verified
+	return r.retention.Apply(ctx, item)
 }
 
 // schemaDecisionRecorder writes one sage.decision row per changed schema

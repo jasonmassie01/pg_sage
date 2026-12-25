@@ -115,3 +115,34 @@ test('pr-01a: the query page names the call site, or says lookups are off', asyn
   await page.reload()
   await expect(page.getByTestId('query-call-site-off')).toContainText('agents.code_host')
 })
+
+test('a conflicting query link cannot read either database or the default', async ({ page }) => {
+  const reads: string[] = []
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (/^\/api\/v1\/queries\/-?\d+/.test(url.pathname)) reads.push(url.search)
+  })
+  await page.goto('/#/query?queryid=42&database=orders&database=retired')
+  await expect(page.getByText(/select a database: a query id|invalid query link/i)).toBeVisible()
+  expect(reads).toEqual([])
+})
+
+test('switching databases clears the query and Back reopens it', async ({ page }) => {
+  const reads: string[] = []
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (/^\/api\/v1\/queries\/-?\d+/.test(url.pathname)) reads.push(url.search)
+  })
+  await routeQueryDetail(page, callSiteExact)
+  const original = '/#/query?queryid=' + HINT_QUERYID + '&database=orders'
+  await page.goto(original)
+  await expect(page.getByTestId('query-history')).toBeVisible()
+  await page.getByTestId('database-picker').selectOption('reporting')
+  await expect(page).toHaveURL(/#\/queries\?database=reporting$/)
+  await expect(page.getByText('Top statements, last hour')).toBeVisible()
+  await page.goBack()
+  await expect(page).toHaveURL(original)
+  await expect(page.getByTestId('query-history')).toBeVisible()
+  expect(reads.length).toBeGreaterThan(1)
+  expect(new Set(reads)).toEqual(new Set(['?database=orders']))
+})

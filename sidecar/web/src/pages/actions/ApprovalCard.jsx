@@ -5,9 +5,11 @@ import { HintPlanSection } from './HintPlanSection'
 import { LadderSection } from './LadderSection'
 import { ShadowHistory } from './ShadowHistory'
 import { riskLabel } from './workflow'
+import { AccessGuidance } from './AccessGuidance'
 import { ApprovalActions } from './ApprovalActions'
 import { ApprovalPRLine } from './ApprovalPRLine'
 import { formatTime } from '../../lib/time'
+import { aliasProblem } from '../databases/databaseAlias'
 
 export { approvalOutcomeMessage } from './approvalOutcome'
 
@@ -73,13 +75,15 @@ function WhySection({ why }) {
 
 // TrustLine is the action class's trust on the database (roadmap 1.2):
 // its level, evidence counts and path to the next level, in one line.
-function TrustLine({ trust }) {
+function TrustLine({ trust, database }) {
   if (!trust || !trust.line) return null
   return (
     <div data-testid="approval-trust" className="text-sm"
       style={{ color: trust.unavailable ? 'var(--yellow)' : 'var(--text-secondary)' }}>
       {trust.line}{' '}
-      <a href="#/trust" className="underline">Trust page</a>
+      {!aliasProblem(database) && <a className="underline"
+        href={'#/autonomy?database=' + encodeURIComponent(database)}>
+        Autonomy for {database}</a>}
     </div>
   )
 }
@@ -188,9 +192,20 @@ function RollbackSection({ rollback }) {
   return (
     <Section title={title} testId="approval-rollback">
       {r.sql ? <SQLBlock sql={r.sql} />
-        : <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>{r.note || 'A recovery procedure has not been supplied.'}</p>}
+        : <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+          {r.note || 'A recovery procedure has not been supplied.'}
+        </p>}
     </Section>
   )
+}
+
+function VerificationPlan({ checks }) {
+  return <Section title="How the outcome will be checked" testId="approval-verification-plan">
+    <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+      {checks?.length ? checks.join('; ')
+        : 'An outcome-checking plan has not been supplied in this card.'}
+    </p>
+  </Section>
 }
 
 // facts is an optional node (the binding facts about the card's targets)
@@ -198,7 +213,7 @@ function RollbackSection({ rollback }) {
 // surface names the page deciding (X-Sage-Surface, ux-01a); the Inbox passes 'inbox'.
 // actionsRef receives the decision verbs the approval list's keys call (ux-05a).
 export function ApprovalCard({ card, onDecided, facts = null, eligible, blockedReason, mode,
-  windowOnly = false, surface, actionsRef }) {
+  windowOnly = false, surface, actionsRef, table, lock, access, onRecheck }) {
   const [now] = useState(() => Date.now())
   return (
     <div data-testid="approval-card" className="rounded p-4 space-y-3"
@@ -217,6 +232,16 @@ export function ApprovalCard({ card, onDecided, facts = null, eligible, blockedR
           {`Proposed via ${card.origin.label || card.origin.via} by ${card.origin.by}`}
         </div>
       )}
+      {card.origin?.via === 'agent' && typeof card.origin.agent_reason === 'string' &&
+        card.origin.agent_reason && (
+          <details className="rounded border px-3 py-2 text-sm">
+            <summary className="cursor-pointer">Details from the agent</summary>
+            <strong>The agent wrote</strong>
+            <blockquote className="whitespace-pre-wrap break-words" dir="auto">
+              {card.origin.agent_reason}
+            </blockquote>
+          </details>
+        )}
       {card.snoozed_until && (
         <div data-testid="approval-snoozed-badge" className="text-xs"
           style={{ color: 'var(--text-secondary)' }}>
@@ -226,8 +251,9 @@ export function ApprovalCard({ card, onDecided, facts = null, eligible, blockedR
       )}
       <ApprovalPRLine note={card.approval_pr} />
       <WhySection why={card.why_approval} />
-      <TrustLine trust={card.trust} />
+      <TrustLine trust={card.trust} database={card.database} />
       <WaitLine wait={card.verification_wait} />
+      <AccessGuidance report={access} onCheck={onRecheck || onDecided} />
       {facts}
       <EvidenceSection evidence={card.evidence} />
       <HintPlanSection evidence={card.hint_evidence} />
@@ -237,16 +263,11 @@ export function ApprovalCard({ card, onDecided, facts = null, eligible, blockedR
       <Section title="SQL" testId="approval-sql"><SQLBlock sql={card.sql} /></Section>
       <RollbackSection rollback={card.rollback} />
       <RiskSection risk={card.risk} />
-      <Section title="How the outcome will be checked" testId="approval-verification-plan">
-        <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-          {card.risk?.post_checks?.length ? card.risk.post_checks.join('; ')
-            : 'An outcome-checking plan has not been supplied in this card.'}
-        </p>
-      </Section>
+      <VerificationPlan checks={card.risk?.post_checks} />
       <ShadowHistory history={card.shadow_history} />
-      <ApprovalActions card={card} onDecided={onDecided} surface={surface}
+      <ApprovalActions card={card} onDecided={onDecided} surface={surface} table={table}
         eligible={eligible} blockedReason={blockedReason} mode={mode} windowOnly={windowOnly}
-        actionsRef={actionsRef} />
+        actionsRef={actionsRef} lock={lock} />
     </div>
   )
 }

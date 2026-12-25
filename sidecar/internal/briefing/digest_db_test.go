@@ -166,8 +166,8 @@ func TestDigestDB_SeededWindowSendsOneDigestReady(t *testing.T) {
 	if strings.Join(keys, ",") != "did,verified,saved,needs_you,could_not" {
 		t.Fatalf("stored sections = %v", keys)
 	}
-	if got.digest.Counts.SavedHours != 3 {
-		t.Fatalf("saved hours = %v, want 3 (6 x 30 min)", got.digest.Counts.SavedHours)
+	if got.digest.Counts.SavedHours != 2.5 {
+		t.Fatalf("saved hours = %v, want 2.5 (5 retained credits)", got.digest.Counts.SavedHours)
 	}
 	if got.hash == nil || *got.hash != got.digest.Hash || len(*got.hash) != 64 {
 		t.Fatalf("digest_hash = %v, want the digest's hash %s", got.hash, got.digest.Hash)

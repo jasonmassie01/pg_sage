@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pg-sage/sidecar/internal/agentguard"
 	"github.com/pg-sage/sidecar/internal/sre"
 	sreaction "github.com/pg-sage/sidecar/internal/sre/action"
 )
@@ -19,7 +20,11 @@ import (
 var (
 	reader = Identity{TokenID: "tok-read", Name: "datadog", Kind: "agent",
 		Scopes: []string{"read"}, Databases: []string{"orders"}, Transport: "http"}
-	proposer = Identity{TokenID: "tok-prop", Name: "aws devops agent", Kind: "agent",
+	proposer = Identity{PrincipalID: "agp_aaaaaaaaaaaaaaaaaaaa",
+		agent: &agentguard.Identity{TokenID: "tok-prop", Databases: []string{"orders"},
+			Principal: agentguard.Principal{ID: "agp_aaaaaaaaaaaaaaaaaaaa", Status: agentguard.StatusActive,
+				SponsorUserID: new(7), SponsorActive: true, EnvCeiling: agentguard.EnvProd}},
+		TokenID: "tok-prop", Name: "aws devops agent", Kind: "agent",
 		Scopes: []string{"read", "propose"}, Databases: []string{"orders"}, Transport: "http"}
 )
 

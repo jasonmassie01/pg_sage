@@ -54,7 +54,7 @@ func TestWarningPersistenceFailurePreservesCause(t *testing.T) {
 	}
 }
 
-func TestWarningLLMFallbackPreservesCauseAndStoresStructuredResult(t *testing.T) {
+func TestNoModelCallOrFallbackWarningForStructuredResult(t *testing.T) {
 	pool, ctx := requireDB(t)
 	server := fakeLLMServer(t, "", http.StatusBadRequest)
 	defer server.Close()
@@ -64,9 +64,10 @@ func TestWarningLLMFallbackPreservesCauseAndStoresStructuredResult(t *testing.T)
 	if err != nil || !strings.Contains(result, "# pg_sage Health Briefing") {
 		t.Fatalf("structured fallback absent: err=%v result=%q", err, result)
 	}
-	message := requireRenderedWarning(t, logs.messages, "LLM enhancement failed:")
-	if !strings.Contains(message, "400") || !strings.Contains(message, "using structured") {
-		t.Fatalf("fallback reason/result not explained: %q", message)
+	for _, msg := range logs.messages {
+		if strings.Contains(msg, "LLM enhancement failed") {
+			t.Fatal("contacted a model for the briefing")
+		}
 	}
 	var used bool
 	err = pool.QueryRow(ctx, `SELECT llm_used FROM sage.briefings

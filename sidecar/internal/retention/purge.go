@@ -77,6 +77,8 @@ func (c *Cleaner) purgeRows(ctx context.Context, rule purgeRule, relation string
 		var floor time.Time
 		floor, full = c.planSweep(rule)
 		args = append(args, floor)
+	} else if rule.analyzeMinutes > 0 {
+		args = append(args, rule.analyzeMinutes)
 	}
 	total := int64(0)
 	defer func() { c.logPurged(rule, relation, total) }()
@@ -166,7 +168,7 @@ func partitionedTable(rule purgeRule) (partition.Table, bool) {
 // ctid IN (subquery) the planner may hash-join a full scan of the table.
 func purgeSQL(rule purgeRule, relation string, batch int) string {
 	order := ""
-	if relation != "sage."+rule.table {
+	if rule.oldestFirst || relation != "sage."+rule.table {
 		order = "ORDER BY " + rule.timeCol
 	}
 	floor := ""

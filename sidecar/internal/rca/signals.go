@@ -2,12 +2,12 @@ package rca
 
 import (
 	"fmt"
-	"time"
 
 	"github.com/pg-sage/sidecar/internal/analyzer"
 	"github.com/pg-sage/sidecar/internal/collector"
 	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/signalid"
+	"github.com/pg-sage/sidecar/internal/urgency"
 )
 
 // ---------------------------------------------------------------------------
@@ -48,7 +48,20 @@ func (e *Engine) detectConnectionsHigh(
 		return nil
 	}
 	used := connectionSlotsUsed(curr.System)
-	pct := used * 100 / curr.System.MaxConnections
+	usable := curr.System.MaxConnections
+	if p := curr.System.Pressure; p != nil && p.Usable > 0 {
+		used, usable = p.Used, p.Usable
+	}
+	pct := used * 100 / usable
+	severity := severityForPct(pct, 90)
+	if curr.System.Pressure != nil {
+		level, _, _, _ := urgency.Of(urgency.Signal{At: curr.CollectedAt,
+			Fact: urgency.Connections{Used: used, Max: usable}})
+		severity = "warning"
+		if level == urgency.Now {
+			severity = "critical"
+		}
+	}
 	threshold := cfg.RCA.ConnectionSaturationPct
 	if threshold == 0 {
 		threshold = 80
@@ -59,12 +72,13 @@ func (e *Engine) detectConnectionsHigh(
 	return &Signal{
 		ID:       signalid.ConnectionsHigh,
 		FiredAt:  curr.CollectedAt,
-		Severity: severityForPct(pct, 90),
+		Severity: severity,
 		Metrics: map[string]any{
-			"total_backends":  curr.System.TotalBackends,
-			"client_backends": used,
-			"max_connections": curr.System.MaxConnections,
-			"pct":             pct,
+			"total_backends":     curr.System.TotalBackends,
+			"client_backends":    used,
+			"usable_connections": usable,
+			"max_connections":    curr.System.MaxConnections,
+			"pct":                pct,
 		},
 	}
 }
@@ -231,7 +245,7 @@ func (e *Engine) detectLockContention(
 	}
 	return &Signal{
 		ID:       signalid.LockContention,
-		FiredAt:  time.Now(),
+		FiredAt:  e.clock(),
 		Severity: worstSev,
 		Metrics: map[string]any{
 			"lock_chain_count": len(lockChainFindings),
@@ -247,6 +261,18 @@ func (e *Engine) detectLockContention(
 // resolution (collection-05).
 func heldSignals(curr *collector.Snapshot) map[string]bool {
 	held := map[string]bool{}
+	if curr != nil {
+		if !curr.Available("replication") || curr.CopyHistoryFailed {
+			held[signalid.ReplicationLagIncreasing] = true
+		}
+		if curr.Copies != nil {
+			for _, r := range curr.Copies.Rows {
+				if !r.Retired && (r.Gone || r.LagSeconds < 0 || !r.Last.Equal(curr.Copies.At)) {
+					held[signalid.ReplicationLagIncreasing] = true
+				}
+			}
+		}
+	}
 	if curr != nil && !curr.Available("prepared_xacts") {
 		held["orphaned_prepared_tx"] = true
 	}

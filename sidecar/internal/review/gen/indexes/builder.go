@@ -167,10 +167,10 @@ func keepFirst(a, b workpack.IndexFact) int {
 // statistics held unbroken across it (scans_status ok) and the window is
 // at least minUnusedWindowDays long.
 func (b *builder) unused() {
-	if b.days < minUnusedWindowDays {
+	if b.days < max(minUnusedWindowDays, b.env.WindowDays) {
 		b.cov.Status = candidate.CoveragePartial
 		b.cov.Note("the pack covers %d days, under the %d days an index must go unscanned "+
-			"to be called unused, so none is", b.days, minUnusedWindowDays)
+			"to be called unused, so none is", b.days, max(minUnusedWindowDays, b.env.WindowDays))
 		return
 	}
 	if b.pf.status != "ok" {
@@ -182,7 +182,9 @@ func (b *builder) unused() {
 	unknown := 0
 	for _, f := range b.pf.facts {
 		n, ok := scans(f)
-		if !ok {
+		w := b.pf.pack.Window
+		if !ok || n == 0 && (!f.History.Covers(b.days) || f.History.First.Before(w.From) ||
+			f.History.Last.After(w.To)) {
 			unknown++
 			continue
 		}
@@ -190,10 +192,12 @@ func (b *builder) unused() {
 			!b.room(factTable(f), 0) {
 			continue
 		}
-		b.add(b.drop(f, KindUnused, fmt.Sprintf("no index scan in the %d days of the pack "+
-			"window, statistics unbroken", b.days), candidate.TierNone), factTable(f))
+		why := fmt.Sprintf("no local scan observed over %d days. "+
+			"Check replica usage and rare workloads before any change.", b.days)
+		b.add(b.drop(f, KindUnused, why, candidate.TierNone), factTable(f))
 	}
 	if unknown > 0 {
+		b.cov.Status = candidate.CoveragePartial
 		b.cov.Note("%d indexes have unknown scans over the window", unknown)
 	}
 }

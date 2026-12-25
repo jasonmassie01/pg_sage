@@ -14,10 +14,11 @@ import (
 // fakeLedger is the history source and the decision recorder at once, the
 // way sage.decision is: what one scan records is what the next one reads.
 type fakeLedger struct {
-	mu      sync.Mutex
-	records []DecisionRecord
-	calls   int
-	err     error
+	mu          sync.Mutex
+	records     []DecisionRecord
+	calls       int
+	priorDryRun bool
+	err         error
 }
 
 func (l *fakeLedger) Record(_ context.Context, record DecisionRecord) error {
@@ -31,11 +32,17 @@ func (l *fakeLedger) Record(_ context.Context, record DecisionRecord) error {
 	return nil
 }
 
-func (l *fakeLedger) History(_ context.Context, _ []Invariant) (HistoryIndex, error) {
+func (l *fakeLedger) History(_ context.Context, items []Invariant) (HistoryIndex, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.calls++
 	index := HistoryIndex{ByTarget: map[HistoryKey]History{}, LastHash: map[string]string{}}
+	if l.priorDryRun {
+		for _, item := range items {
+			key := HistoryKey{Kind: item.Kind, Target: item.Target()}
+			index.ByTarget[key] = History{SuccessfulRetentionDryRuns: 1}
+		}
+	}
 	for _, record := range l.records {
 		index.LastHash[record.Identity] = record.Hash
 		if record.Decision.Disposition != DispositionDryRun {
@@ -143,25 +150,23 @@ func fkInvariant(schema, table, constraint string) Invariant {
 	}
 }
 
-func TestUnchangedDecisionIsRecordedOnceButStillRouted(t *testing.T) {
+func TestUnchangedAdviceIsRecordedOnceWithoutRouting(t *testing.T) {
 	f := newDedupeFixture(
 		fkInvariant("public", "orders", "orders_customer_fk"),
 		fkInvariant("public", "orders", "orders_store_fk"),
 		Invariant{Kind: InvariantTypeTightening, Schema: "public", Table: "users",
 			Subject: "account_id", ProposedSQL: "ALTER TABLE users ALTER COLUMN account_id"},
 	)
-	// The two FK indexes are routed every scan; the type tightening is a
-	// recommendation, recorded but never routed (migration-09).
 	first := f.scan(t)
-	if first.Detected != 3 || first.Recorded != 3 || first.Unchanged != 0 || first.Routed != 2 {
-		t.Fatalf("first scan = %+v, want 3 detected and recorded, 2 routed", first)
+	if first.Detected != 3 || first.Recorded != 3 || first.Unchanged != 0 || first.Routed != 0 {
+		t.Fatalf("first scan = %+v, want 3 detected and recorded, 0 routed", first)
 	}
 	second := f.scan(t)
-	if second.Recorded != 0 || second.Unchanged != 3 || second.Routed != 2 {
-		t.Fatalf("second scan = %+v, want 0 recorded, 3 unchanged, 2 routed", second)
+	if second.Recorded != 0 || second.Unchanged != 3 || second.Routed != 0 {
+		t.Fatalf("second scan = %+v, want 0 recorded, 3 unchanged, 0 routed", second)
 	}
-	if f.ledger.count() != 3 || f.router.count() != 4 {
-		t.Fatalf("ledger rows=%d routes=%d, want 3 rows and 4 routes",
+	if f.ledger.count() != 3 || f.router.count() != 0 {
+		t.Fatalf("ledger rows=%d routes=%d, want 3 rows and 0 routes",
 			f.ledger.count(), f.router.count())
 	}
 }
@@ -205,11 +210,11 @@ func TestChangedDecisionIsRecordedAndRoutingFollowsIt(t *testing.T) {
 	}
 	delete(f.contracts.contracts, "public.orders")
 	back := f.scan(t)
-	if back.Recorded != 1 || back.Routed != 1 {
-		t.Fatalf("un-exempted scan = %+v, want the apply recorded and routed again", back)
+	if back.Recorded != 1 || back.Routed != 0 {
+		t.Fatalf("un-exempted scan = %+v, want the recommendation recorded again", back)
 	}
-	if got := f.ledger.since(2)[0].Decision.Disposition; got != DispositionApply {
-		t.Fatalf("re-recorded disposition = %q, want apply", got)
+	if got := f.ledger.since(2)[0].Decision.Disposition; got != DispositionRecommend {
+		t.Fatalf("re-recorded disposition = %q, want recommend", got)
 	}
 }
 
@@ -329,9 +334,9 @@ func (r *failSecondRoute) Route(ctx context.Context, item Remediation) error {
 func TestRouteFailureStillRecordsEarlierOutcomes(t *testing.T) {
 	routeErr := errors.New("verification unavailable")
 	ledger := &fakeLedger{}
-	detector := &fakeDetector{items: []Invariant{fkInvariant("public", "first", "fk"),
-		fkInvariant("public", "second", "fk"), fkInvariant("public", "third", "fk")}}
-	custodian := NewCustodian(detector, &targetContracts{}, ledger,
+	detector := &fakeDetector{items: []Invariant{routeInvariant("public", "first"),
+		routeInvariant("public", "second"), routeInvariant("public", "third")}}
+	custodian := NewCustodian(detector, routeContracts(), ledger,
 		&failSecondRoute{err: routeErr}, ledger, testPolicy())
 	result, err := custodian.Scan(context.Background())
 	// migration-08: the failure no longer halts the scan, so the third
@@ -351,8 +356,8 @@ func TestRouteFailureStillRecordsEarlierOutcomes(t *testing.T) {
 }
 
 func TestRecordsKeepDetectionOrder(t *testing.T) {
-	f := newDedupeFixture(fkInvariant("public", "zeta", "fk"),
-		fkInvariant("public", "alpha", "fk"), fkInvariant("public", "mid", "fk"))
+	f := newDedupeFixture(routeInvariant("public", "zeta"),
+		routeInvariant("public", "alpha"), routeInvariant("public", "mid"))
 	f.scan(t)
 	got := []string{}
 	for _, row := range f.ledger.since(0) {
@@ -364,8 +369,11 @@ func TestRecordsKeepDetectionOrder(t *testing.T) {
 }
 
 func TestConcurrentScansShareStateSafely(t *testing.T) {
-	f := newDedupeFixture(fkInvariant("public", "orders", "fk"),
-		fkInvariant("public", "items", "fk"))
+	f := newDedupeFixture(routeInvariant("public", "orders"),
+		routeInvariant("public", "items"))
+	for _, item := range f.detector.items {
+		f.contracts.contracts[item.Target()] = retentionRequest().Contract
+	}
 	var wg sync.WaitGroup
 	errs := make(chan error, 8)
 	for i := 0; i < 8; i++ {
@@ -407,8 +415,8 @@ func (r *reasonRouter) Route(context.Context, Remediation) error {
 func TestChangedReasonAloneIsRecorded(t *testing.T) {
 	ledger := &fakeLedger{}
 	router := &reasonRouter{reason: "retention dry run in review until 10:00"}
-	detector := &fakeDetector{items: []Invariant{fkInvariant("public", "orders", "fk")}}
-	custodian := NewCustodian(detector, &targetContracts{}, ledger, router, ledger,
+	detector := &fakeDetector{items: []Invariant{routeInvariant("public", "orders")}}
+	custodian := NewCustodian(detector, routeContracts(), ledger, router, ledger,
 		testPolicy())
 	for i, reason := range []string{"", "", "retention dry run in review until 11:00"} {
 		if reason != "" {

@@ -26,7 +26,33 @@ const (
 	ManagedProviderConfig  ManagedConfigMechanism = "provider_config"
 )
 
+var ErrManagedParameterChanged = errors.New("provider parameter changed since approval")
+
+// ErrManagedNotSubmitted marks an adapter refusal before it sent any write
+// (a read, a validation or a credential failure): the provider is
+// unchanged, so the action failed rather than ended with an unknown result.
+var ErrManagedNotSubmitted = errors.New("provider parameter change was not submitted")
+
+// ManagedParameterPrior separates the current provider value, its origin
+// and the inherited default. The provider must recheck before submitting.
+type ManagedParameterPrior struct {
+	Value          string `json:"value"`
+	Default        string `json:"default"`
+	Unit           string `json:"unit"`
+	Source         string `json:"source"`
+	Dynamic        bool   `json:"dynamic"`
+	ReadOnly       bool   `json:"read_only"`
+	PendingRestart bool   `json:"pending_restart"`
+}
+
+type parameterReader interface {
+	ReadParameter(context.Context, ManagedConfigChange) (ManagedParameterPrior, error)
+}
+
+type parameterPriorKey struct{}
+
 type ManagedConfigChange struct {
+	Prior     *ManagedParameterPrior
 	Provider  string
 	Mechanism ManagedConfigMechanism
 	Parameter string
@@ -39,8 +65,30 @@ type ManagedConfigResult struct {
 	Note     string
 }
 
+// ManagedConfigAdapter applies one provider parameter. An error that
+// proves no write was sent wraps ErrManagedNotSubmitted,
+// ErrManagedConfigUnsupported or ErrManagedParameterChanged; any other
+// error means the result is unknown.
 type ManagedConfigAdapter interface {
 	ApplyParameter(context.Context, ManagedConfigChange) (ManagedConfigResult, error)
+}
+
+// managedOutcome sorts a provider call's error for the action ledger. A
+// refusal before any write is a failed action: only its message is kept,
+// since a timeout that stopped a read is not an ambiguous write. A write
+// not yet in effect is an executed change (its note says why). known is
+// false when the provider's state is unknown and the attempt stays open.
+func managedOutcome(err error) (recordErr error, known bool) {
+	switch {
+	case err == nil, errors.Is(err, ErrManagedConfigNotEffective):
+		return nil, true
+	case errors.Is(err, ErrManagedParameterChanged):
+		return err, true
+	case errors.Is(err, ErrManagedNotSubmitted), errors.Is(err, ErrManagedConfigUnsupported),
+		errors.Is(err, ErrManagedConfigAdapterUnavailable):
+		return errors.New(err.Error()), true
+	}
+	return nil, false
 }
 
 var managedConfigValuePattern = regexp.MustCompile(`^[0-9]+(?:[kKmMgGtT][bB])?$`)
@@ -54,7 +102,7 @@ func (e *Executor) applyManagedCustodianConfig(
 	}
 	change, err := parseManagedConfigChange(provider, proposal.SQL)
 	if err != nil {
-		return ManagedConfigResult{}, true, err
+		return ManagedConfigResult{}, true, fmt.Errorf("%w: %w", ErrManagedNotSubmitted, err)
 	}
 	if provider == "neon" || provider == "lakebase" || prov.Canonical(provider) == prov.CNPG {
 		return ManagedConfigResult{}, true, fmt.Errorf("%w: %s",
@@ -66,6 +114,9 @@ func (e *Executor) applyManagedCustodianConfig(
 	if adapter == nil {
 		return ManagedConfigResult{}, true, fmt.Errorf(
 			"%w for provider %q", ErrManagedConfigAdapterUnavailable, provider)
+	}
+	if prior, ok := ctx.Value(parameterPriorKey{}).(ManagedParameterPrior); ok {
+		change.Prior = &prior
 	}
 	result, err := adapter.ApplyParameter(ctx, change)
 	if err != nil {
@@ -94,6 +145,9 @@ func parseManagedConfigChange(provider, sql string) (ManagedConfigChange, error)
 	parameter := strings.ToLower(strings.TrimSpace(parts[0]))
 	if parameter != "max_slot_wal_keep_size" {
 		return ManagedConfigChange{}, fmt.Errorf("unsupported managed parameter %q", parameter)
+	}
+	if err := refuseGuidanceOnly(provider, parameter); err != nil {
+		return ManagedConfigChange{}, err
 	}
 	value, err := parseManagedConfigValue(parts[1])
 	if err != nil {
@@ -125,19 +179,33 @@ func parseManagedConfigValue(raw string) (string, error) {
 func managedConfigMechanism(provider string) ManagedConfigMechanism {
 	profile, _ := prov.Lookup(provider)
 	switch profile.ConfigMechanism {
-	case prov.ConfigTenant, prov.ConfigClusterSpec:
+	case prov.ConfigTenant, prov.ConfigClusterSpec, prov.ConfigGuidanceOnly:
 		return ManagedProviderConfig
 	case prov.ConfigCloudSQLFlags, prov.ConfigAlloyDBFlags:
 		return ManagedDatabaseFlag
-	case prov.ConfigServerParameters, prov.ConfigGuidanceOnly:
+	case prov.ConfigServerParameters:
 		return ManagedServerParameter
 	default:
 		return ManagedParameterGroup
 	}
 }
 
+// Block both the custodian's prior-state read and its write, even if an
+// adapter was wired for another provider. Database GUCs use the same guard.
+func refuseGuidanceOnly(provider, parameter string) error {
+	profile, _ := prov.Lookup(provider)
+	if profile.ConfigMechanism != prov.ConfigGuidanceOnly {
+		return nil
+	}
+	return fmt.Errorf("%w: %s", ErrManagedConfigUnsupported,
+		managedConfigGuidance(provider, parameter))
+}
+
 func managedConfigGuidance(provider, parameter string) string {
 	switch prov.Canonical(provider) {
+	case prov.HorizonDB:
+		return "Azure HorizonDB settings are guidance-only. Check whether " + parameter +
+			" is editable in a custom parameter group for the target compute pool."
 	case prov.Lakebase:
 		return "Lakebase manages instance parameter " + parameter +
 			"; ALTER SYSTEM and instance parameter changes are unavailable. " +

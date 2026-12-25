@@ -313,3 +313,19 @@ func (s *ConfigStore) GetAuditLog(
 
 	return scanAuditRows(rows)
 }
+
+// GlobalSettings returns notes from the same generation as the redacted values.
+func (s *ConfigStore) GlobalSettings(ctx context.Context, cfg *config.Config) (
+	map[string]any, []config.KeyNote, error) {
+	overrides, err := s.GetOverrides(ctx, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	merged := configToMap(cfg)
+	applyOverrides(merged, overrides, "override")
+	keys := make([]string, 0, len(overrides))
+	for _, row := range overrides {
+		keys = append(keys, row.Key)
+	}
+	return merged, cfg.OldSettings(keys...), nil
+}

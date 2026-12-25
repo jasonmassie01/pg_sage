@@ -102,12 +102,14 @@ func TestSingleOperatorModeOneApprovalWithReason(t *testing.T) {
 		"lifeos: I am the only operator")
 	require.NoError(t, err)
 	require.Equal(t, current.Version+1, ratified.Version)
-	reviews, err := store.PendingReviews(context.Background(), 10)
+	reviews, err := store.Approvals(context.Background(), proposal.ID)
 	require.NoError(t, err)
 	require.Len(t, reviews, 1)
 	require.Equal(t, proposal.ID, reviews[0].PolicyID)
 	require.Equal(t, "lifeos: I am the only operator", reviews[0].Reason)
 	require.True(t, reviews[0].SingleOperator)
+	require.Equal(t, 1, reviews[0].ApproverUserID)
+	require.Empty(t, reviews[0].ReviewStatus)
 }
 
 func TestSingleOperatorModeStillRefusesTheSponsorWithoutReason(t *testing.T) {
@@ -132,7 +134,7 @@ func TestAgentNarrowingProposalNeedsOnePerson(t *testing.T) {
 		false, "")
 	require.NoError(t, err)
 	require.Equal(t, current.Version+1, ratified.Version)
-	reviews, err := store.PendingReviews(context.Background(), 10)
+	reviews, err := store.Approvals(context.Background(), proposal.ID)
 	require.NoError(t, err)
 	require.Len(t, reviews, 0)
 }

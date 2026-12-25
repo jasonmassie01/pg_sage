@@ -52,13 +52,13 @@ func ThresholdsFrom(c config.ReviewGateConfig) Thresholds {
 
 func (t Thresholds) valid() bool {
 	in := func(v float64) bool { return !math.IsNaN(v) && v >= 0 && v <= 100 }
-	return t.MinReviews >= 1 && in(t.MaxGapPoints) && in(t.MaxRevertPct)
+	return t.MinReviews >= 1 && t.MinReviews <= 10000 && in(t.MaxGapPoints) && in(t.MaxRevertPct)
 }
 
 // Evidence is one model's measurement over the window. Reviews is the
 // counted reviews (k) of the min_reviews needed (n); ModelImproved and
-// GeneratorImproved are improved over decided steps; ModelReverts is
-// reverted over decided model steps; ModelOnlyAccepted is accepted model
+// GeneratorImproved are improved over decided reviews; ModelReverts is
+// reverted over decided model reviews; ModelOnlyAccepted is accepted model
 // steps no generator also proposed, over accepted model steps.
 type Evidence struct {
 	Model             string               `json:"model"`
@@ -137,6 +137,16 @@ func EvaluateM1(e Evidence, t Thresholds) Verdict {
 	v.ModelRate, v.ModelInterval = rate(m)
 	v.GeneratorRate, v.GeneratorInterval = rate(g)
 	v.RevertRate, v.RevertInterval = rate(r)
+	// The independent samples must cover the window. Even when operators
+	// choose a short window, reject estimates wider than 30 percentage points
+	// (above the worst-case width at the default 50 independent observations).
+	if m.N < t.MinReviews || g.N < t.MinReviews || r.N != m.N ||
+		tooWide(v.ModelInterval) || tooWide(v.GeneratorInterval) || tooWide(v.RevertInterval) {
+		v.Reason = fmt.Sprintf("insufficient decided outcomes or precision: model %d, "+
+			"generator %d, revert %d (need %d each and Wilson width <= 0.30)",
+			m.N, g.N, r.N, t.MinReviews)
+		return v
+	}
 	gap := 100 * float64(g.K*m.N-m.K*g.N) / float64(g.N*m.N)
 	reverts := 0.0
 	if r.N > 0 {
@@ -151,6 +161,8 @@ func EvaluateM1(e Evidence, t Thresholds) Verdict {
 		t.MaxRevertPct)
 	return v
 }
+
+func tooWide(i *Interval) bool { return i == nil || i.Hi-i.Lo > 0.30 }
 
 func cmp(ok bool) string {
 	if ok {

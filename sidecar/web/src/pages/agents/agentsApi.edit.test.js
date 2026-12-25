@@ -92,14 +92,16 @@ describe('scoped kill', () => {
   })
 })
 
+const review_key = 'a'.repeat(64)
+
 describe('release', () => {
   it('maps a freeze to the release body', () => {
-    expect(releaseBody({ scope: 'fleet', target: '' }, ' closed '))
-      .toEqual({ scope: 'all', reason: 'closed' })
-    expect(releaseBody({ scope: 'database', target: 'orders' }, 'closed'))
-      .toEqual({ scope: 'database', database: 'orders', reason: 'closed' })
-    expect(releaseBody({ scope: 'principal', target: coder.id }, 'closed')).toBeNull()
-    expect(releaseBody({ scope: 'fleet', target: '' }, '  ')).toBeNull()
+    expect(releaseBody({ scope: 'fleet', target: '', review_key }, ' closed '))
+      .toEqual({ scope: 'all', reason: 'closed', review_key })
+    expect(releaseBody({ scope: 'database', target: 'orders', review_key }, 'closed'))
+      .toEqual({ scope: 'database', database: 'orders', reason: 'closed', review_key })
+    expect(releaseBody({ scope: 'principal', target: coder.id, review_key }, 'closed')).toBeNull()
+    expect(releaseBody({ scope: 'fleet', target: '', review_key }, '  ')).toBeNull()
   })
 
   it('explains a pending and an applied release', () => {
@@ -128,14 +130,15 @@ describe('REST helpers', () => {
     vi.stubGlobal('fetch', mock)
     await patchAgent(coder.id, { env_ceiling: 'prod' })
     await listFreezes()
-    await releaseFreeze({ scope: 'all', reason: 'closed' })
+    await releaseFreeze({ scope: 'all', reason: 'closed', review_key })
     await revokeAgentToken('tok 1')
     const calls = mock.mock.calls.map(([url, init]) => [init?.method || 'GET', url,
       init?.body])
     expect(calls).toEqual([
       ['PATCH', `/api/v1/agents/${coder.id}`, '{"env_ceiling":"prod"}'],
       ['GET', '/api/v1/agents/freezes', undefined],
-      ['POST', '/api/v1/agents/kill/release', '{"scope":"all","reason":"closed"}'],
+      ['POST', '/api/v1/agents/kill/release',
+        JSON.stringify({ scope: 'all', reason: 'closed', review_key })],
       ['DELETE', '/api/v1/mcp/tokens/tok%201', undefined],
     ])
   })

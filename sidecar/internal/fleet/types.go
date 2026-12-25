@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,6 +18,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/logwatch"
 	"github.com/pg-sage/sidecar/internal/policy"
 	"github.com/pg-sage/sidecar/internal/pressure"
+	"github.com/pg-sage/sidecar/internal/reach"
 	"github.com/pg-sage/sidecar/internal/sre"
 	"github.com/pg-sage/sidecar/internal/sre/action"
 	"github.com/pg-sage/sidecar/internal/sre/changefeed"
@@ -35,9 +37,17 @@ type DatabaseInstance struct {
 	// ActionPool is the separate action identity (action_dsn); nil when one
 	// role does everything. Closed with Pool.
 	ActionPool *pgxpool.Pool
-	Collector  *collector.Collector
-	Analyzer   *analyzer.Analyzer
-	Executor   *executor.Executor
+	// Pool is the read pool: collection, analysis and pages. Control
+	// answers the stop switch, sign-in and /ready and records results;
+	// Lease and Change belong to a running change (pools.go). Change is
+	// ActionPool when there is one. Nil in an instance without them, whose
+	// users then share Pool.
+	Control   *pgxpool.Pool
+	Lease     *pgxpool.Pool
+	Change    *pgxpool.Pool
+	Collector *collector.Collector
+	Analyzer  *analyzer.Analyzer
+	Executor  *executor.Executor
 	// HA is the database's one HA monitor (fleet-04): the HA loop and the
 	// executor check it, every other consumer reads its snapshot. Nil
 	// without a pool, which every consumer treats as not writable.
@@ -64,6 +74,8 @@ type DatabaseInstance struct {
 	// CapabilityRefresh asks the runtime's capability refresher for a
 	// prompt recollection without blocking; nil when none runs.
 	CapabilityRefresh func()
+	// Only permits forwarding a human decision to the guarded Review pilot.
+	ReviewPilotEnabled bool
 	// PlanCaps reads the plan caps the database's standing policy sets (its
 	// plans block, plan-02b), which plan approvals are checked against;
 	// nil reads the defaults.
@@ -86,15 +98,27 @@ type DatabaseInstance struct {
 	// collector that never sampled is stale only once it is old enough.
 	// Guarded by the manager lock.
 	RegisteredAt time.Time
+	// registrationKey rotates at every publication, including re-registration.
+	registrationKey atomic.Pointer[string]
 	// stopsPending counts stops latched in memory whose durable flag is
 	// not yet written; an overlapping resume must not release them.
 	stopsPending int
+	// stopKey is the public identity of the stop. The durable row version
+	// it names stays private. Both are guarded by the manager lock.
+	stopKey     string
+	durableStop executor.EmergencyStopState
 	// stopUnsaved marks a latched stop whose durable flag could not be
 	// written: the reconcile retries the write and never releases it.
 	// restoredFleet marks a runtime restored with emergency_stop_scope
 	// 'fleet'. Both are guarded by the manager lock.
 	stopUnsaved   bool
 	restoredFleet bool
+	// stopUnknown marks a durable flag whose last read failed: nothing new
+	// starts, running work goes on, and nobody is said to have stopped it.
+	// lastStopRead is when the reconcile last read the flag. Both are
+	// guarded by the manager lock.
+	stopUnknown  bool
+	lastStopRead time.Time
 	// Cancel stops the per-instance goroutines (collector, analyzer,
 	// orchestrator). Set by bootstrap code; called by RemoveInstance.
 	// EmergencyStop does not call Cancel because monitoring should
@@ -183,6 +207,7 @@ func (d *DatabaseInstance) SnapshotStatus() *InstanceStatus {
 		cp = *d.Status
 	}
 	d.statusMu.RUnlock()
+	cp.TrustLevel = d.Executor.DisplayTrust(cp.TrustLevel)
 	cp.LogSource = d.logSourceStatus()
 	applyHASnapshot(&cp, d.HA)
 	if d.Collector != nil {
@@ -208,17 +233,25 @@ func (d *DatabaseInstance) logSourceStatus() logwatch.SourceStatus {
 
 // InstanceStatus tracks the health of a single database.
 type InstanceStatus struct {
-	Connected        bool      `json:"connected"`
-	PGVersion        string    `json:"pg_version"`
-	Platform         string    `json:"platform"`
-	DatabaseSize     int64     `json:"database_size_bytes"`
-	TrustLevel       string    `json:"trust_level"`
-	CollectorLastRun time.Time `json:"collector_last_run"`
-	AnalyzerLastRun  time.Time `json:"analyzer_last_run"`
-	FindingsOpen     int       `json:"findings_open"`
-	FindingsCritical int       `json:"findings_critical"`
-	FindingsWarning  int       `json:"findings_warning"`
-	FindingsInfo     int       `json:"findings_info"`
+	WriteProblem     string       `json:"write_problem,omitempty"`
+	CopyProblem      string       `json:"copy_problem,omitempty"`
+	Reach            reach.Status `json:"-"`
+	Phase            string       `json:"phase,omitempty"`
+	Step             int          `json:"step,omitempty"`
+	Steps            int          `json:"steps,omitempty"`
+	NextTry          *time.Time   `json:"next_try,omitempty"`
+	Connected        bool         `json:"connected"`
+	PGVersion        string       `json:"pg_version"`
+	Platform         string       `json:"platform"`
+	DatabaseSize     int64        `json:"database_size_bytes"`
+	TrustLevel       string       `json:"trust_level"`
+	CollectorLastRun time.Time    `json:"collector_last_run"`
+	AnalyzerLastRun  time.Time    `json:"analyzer_last_run"`
+	PendingChanges   int          `json:"pending_changes,omitempty"`
+	FindingsOpen     int          `json:"findings_open"`
+	FindingsCritical int          `json:"findings_critical"`
+	FindingsWarning  int          `json:"findings_warning"`
+	FindingsInfo     int          `json:"findings_info"`
 	// Unresolved incidents; IncidentsUnknown (-1) when unread (cases-11).
 	IncidentsCritical   int    `json:"incidents_critical"`
 	IncidentsWarning    int    `json:"incidents_warning"`

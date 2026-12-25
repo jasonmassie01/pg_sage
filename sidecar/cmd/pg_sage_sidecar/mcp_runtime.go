@@ -8,6 +8,8 @@ import (
 	"os"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pg-sage/sidecar/internal/agentguard"
+	"github.com/pg-sage/sidecar/internal/agentguard/decide"
 	"github.com/pg-sage/sidecar/internal/api"
 	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/fleet"
@@ -32,7 +34,8 @@ func startMCPRuntime() {
 		return
 	}
 	server := mcp.NewServer(backend).WithDirectory(fleetMCPDirectory{manager: fleetMgr}).
-		WithVersion(version).
+		WithCoreReader(readAgentHome).WithChangeHandler(handleAgentAsk).
+		WithVersion(version).WithAccess(mcpAccess).
 		WithDecisionEvents(brokerSignals{broker: api.DefaultEventBroker()}) // mcp-01b
 	runtime, err := mcp.NewRuntime(cfg.MCP, server, os.Stdin, os.Stdout)
 	if err != nil {
@@ -66,37 +69,28 @@ func mcpDependencies() mcp.ProductionDependencies {
 		// SRE reads (sre_list_incidents, sre_get_investigation, sre_get_evidence) and
 		// SLO and change-feed reads (sre_list_slos, sre_get_slo, sre_list_changes).
 		Investigations: access, Signals: access,
-		// Sage SRE action tools (sre_propose_action, sre_request_execution)
-		// propose and queue; they never execute.
 		Actions: access,
 		// Statistics maintenance (playbooks-06): refresh, propose and queue;
 		// rollback is an admin person's.
 		Maintenance: access,
-		// Earned autonomy: read; operator downgrade/review/evaluate (never approval).
-		Autonomy: autonomyMCPBackend{registry: processAutonomy().registry, manager: fleetMgr},
-		// Binding facts: read, propose (stays proposed), decide (a person).
-		Facts: factsMCPBackend{manager: fleetMgr},
+		Autonomy:    autonomyMCPBackend{registry: processAutonomy().registry, manager: fleetMgr},
+		Facts:       factsMCPBackend{manager: fleetMgr},
 		// Plans: read and propose (stays proposed); no MCP path approves.
-		Plans: plansMCPBackend{manager: fleetMgr},
-		// Fleet findings across the databases the caller may see.
+		Plans:         plansMCPBackend{manager: fleetMgr},
 		FleetLearning: fleetFindingsMCP{},
 		// A workload pack's model tier, never its local tier (evid-02c).
 		WorkloadPacks: workloadPackMCPBackend{manager: fleetMgr},
 		// agent_query and agent_whoami (agent_broker_wiring.go).
 		AgentBroker: agentBrokerMCP{},
-		// Coding-agent tools (roadmap phase 3) on the resolved database.
-		AgentTools: fleetAgentTools{manager: fleetMgr, options: agentToolOptions(cfg)},
+		AgentTools:  fleetAgentTools{manager: fleetMgr, options: agentToolOptions(cfg)},
 		// Ask Sage (roadmap phase 3): read, and propose with the propose scope.
-		Ask: askServices(),
-		// The Postgres-specialist contract over MCP (roadmap phase 3).
+		Ask:        askServices(),
 		Specialist: processSpecialistMCP{},
-		// agent_request_capability (agent_grants_wiring.go).
-		Grants: agentGrantMCP(cfg, fleetMgr, globalMetaState),
+		Grants:     agentGrantMCP(cfg, fleetMgr, globalMetaState),
 		// tools/list hides a tool family where it cannot be served (mcp-09).
 		Availability: newMCPAvailability(fleetMgr), ReviewGrade: api.ReviewGradeMCP(fleetMgr),
 		ReviewScorecard: api.ReviewScorecardMCP(fleetMgr, cfg), // review-05a
-		// The latest-briefing resource of each database (llm-06b).
-		Briefings: fleetBriefingsMCP{manager: fleetMgr},
+		Briefings:       fleetBriefingsMCP{manager: fleetMgr},
 		// upgrade_readiness (market-05): read-only, on the resolved database.
 		UpgradeReadiness: upgradeReadinessMCP{manager: fleetMgr},
 		// get_inbox, get_outcomes, restore_drills, review_grade, check_pressure,
@@ -364,4 +358,22 @@ func databaseIDFromLedgerFilter(raw json.RawMessage) *int64 {
 		return nil
 	}
 	return filter.DatabaseID
+}
+
+func mcpAccess(ctx context.Context, p mcp.Principal, database string) mcp.AccessState {
+	state := agentGate.Load()
+	if state == nil {
+		return mcp.AccessUnavailable
+	}
+	v := state.decider.Visibility(ctx, p.PrincipalID, database)
+	switch {
+	case v.Allowed:
+		return mcp.AccessAllowed
+	case v.Reason == agentguard.ReasonFrozen || v.Reason == agentguard.ReasonRetired:
+		return mcp.AccessStopped
+	case v.Reason == decide.ReasonEnvCeiling:
+		return mcp.AccessHidden
+	default:
+		return mcp.AccessUnavailable
+	}
 }

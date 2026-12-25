@@ -35,16 +35,17 @@ func (s *PoolStore) Schedule(
 		return false, fmt.Errorf("schedule notification: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	lockKey := fmt.Sprintf("notify|%s|%s|%d", key.Database, key.DedupKey, key.ChannelID)
-	if _, err := tx.Exec(qctx, `/* pg_sage */ SELECT pg_advisory_xact_lock(
-		hashtextextended($1, 0))`, lockKey); err != nil {
-		return false, fmt.Errorf("schedule notification: lock: %w", err)
+	if err := lockState(qctx, tx, key); err != nil {
+		return false, err
 	}
 	cur, err := readState(qctx, tx, key)
 	if err != nil {
 		return false, err
 	}
 	step := fn(cur)
+	if err := combineClose(qctx, tx, key, &step); err != nil {
+		return false, err
+	}
 	if err := applyStep(qctx, tx, key, step); err != nil {
 		return false, err
 	}
@@ -52,6 +53,15 @@ func (s *PoolStore) Schedule(
 		return false, fmt.Errorf("schedule notification: commit: %w", err)
 	}
 	return step.Entry != nil, nil
+}
+
+func lockState(ctx context.Context, tx pgx.Tx, key StateKey) error {
+	lockKey := fmt.Sprintf("notify|%s|%s|%d", key.Database, key.DedupKey, key.ChannelID)
+	if _, err := tx.Exec(ctx, `/* pg_sage */ SELECT pg_advisory_xact_lock(
+ hashtextextended($1,0))`, lockKey); err != nil {
+		return fmt.Errorf("schedule notification: lock: %w", err)
+	}
+	return nil
 }
 
 func readState(ctx context.Context, tx pgx.Tx, key StateKey) (*NotifyState, error) {

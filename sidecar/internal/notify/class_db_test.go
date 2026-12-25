@@ -109,7 +109,7 @@ func TestClassDB_ConcurrentAsksMakeOneBatch(t *testing.T) {
 
 // A first channel gets Page, Ask and Digest class rules; a second channel,
 // or an install that already has rules, gets none.
-func TestClassDB_SeedClassRulesOnlyForTheFirstChannel(t *testing.T) {
+func TestClassDB_SeedClassRulesForEachNewChannel(t *testing.T) {
 	pool := connectTestDB(t)
 	ctx := context.Background()
 	tx, err := pool.Begin(ctx)
@@ -129,8 +129,8 @@ func TestClassDB_SeedClassRulesOnlyForTheFirstChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 	n, err := SeedClassRules(ctx, tx, first)
-	if err != nil || n != 3 {
-		t.Fatalf("first channel seeded %d, %v; want 3", n, err)
+	if err != nil || n != 2 {
+		t.Fatalf("first channel seeded %d, %v; want 2", n, err)
 	}
 	var classes string
 	if err := tx.QueryRow(ctx, `SELECT string_agg(delivery_class || '=' || event, ','
@@ -138,7 +138,7 @@ func TestClassDB_SeedClassRulesOnlyForTheFirstChannel(t *testing.T) {
 		first).Scan(&classes); err != nil {
 		t.Fatal(err)
 	}
-	if classes != "ask=class:ask,digest=class:digest,page=class:page" {
+	if classes != "digest=class:digest,page=class:page" {
 		t.Fatalf("seeded rules %q", classes)
 	}
 	if n, err := SeedClassRules(ctx, tx, first); err != nil || n != 0 {
@@ -148,8 +148,8 @@ func TestClassDB_SeedClassRulesOnlyForTheFirstChannel(t *testing.T) {
 		VALUES ('seed-second', 'slack', '{}') RETURNING id`).Scan(&second); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := SeedClassRules(ctx, tx, second); err != nil || n != 0 {
-		t.Fatalf("a second channel seeded %d, %v; want 0", n, err)
+	if n, err := SeedClassRules(ctx, tx, second); err != nil || n != 2 {
+		t.Fatalf("a second channel seeded %d, %v; want 2", n, err)
 	}
 }
 
@@ -182,7 +182,7 @@ func TestClassDB_SeedClassRulesSkipsAnInstallWithRules(t *testing.T) {
 }
 
 // A pager (PagerDuty, Opsgenie, incident.io) as the first channel gets the
-// Page and Ask class rules but no Digest rule: a daily summary must not
+// Page class rule but no Digest rule: a daily summary must not
 // page anyone (the same rule as the default digest rule, ux-02b).
 func TestClassDB_SeedClassRulesGiveAPagerNoDigest(t *testing.T) {
 	pool := connectTestDB(t)
@@ -212,8 +212,8 @@ func TestClassDB_SeedClassRulesGiveAPagerNoDigest(t *testing.T) {
 				WHERE channel_id = $1`, id).Scan(&classes)
 		}
 		_ = tx.Rollback(ctx)
-		if err != nil || n != 2 || classes != "ask,page" {
-			t.Fatalf("%s first channel seeded %d (%q), %v; want ask and page only", typ,
+		if err != nil || n != 1 || classes != "page" {
+			t.Fatalf("%s first channel seeded %d (%q), %v; want page only", typ,
 				n, classes, err)
 		}
 	}

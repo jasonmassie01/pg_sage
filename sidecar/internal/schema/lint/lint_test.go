@@ -63,30 +63,6 @@ func TestNoDuplicateRuleIDs(t *testing.T) {
 
 // --- Helper function tests (no DB required) ---
 
-func TestHumanSize(t *testing.T) {
-	tests := []struct {
-		bytes int64
-		want  string
-	}{
-		{0, "0 B"},
-		{1, "1 B"},
-		{512, "512 B"},
-		{1023, "1023 B"},
-		{1024, "1.0 KB"},
-		{1536, "1.5 KB"},
-		{1048576, "1.0 MB"},
-		{1572864, "1.5 MB"},
-		{1073741824, "1.0 GB"},
-		{2684354560, "2.5 GB"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.want, func(t *testing.T) {
-			got := humanSize(tc.bytes)
-			assert.Equal(t, tc.want, got)
-		})
-	}
-}
-
 func TestFormatAge(t *testing.T) {
 	tests := []struct {
 		age  int64
@@ -141,6 +117,21 @@ func TestSuggestSequenceFix(t *testing.T) {
 			result := suggestSequenceFix("public", "my_seq", tc.dataType)
 			assert.Contains(t, result, tc.contains)
 		})
+	}
+}
+
+func TestSequencePlanRequiresColumnChecksBeforeWidening(t *testing.T) {
+	for _, kind := range []string{"integer", "smallint", "bigint", "other", ""} {
+		got := suggestSequenceFix("jobs", "ticket", kind)
+		for _, word := range []string{"jobs.ticket", "referencing columns", "key", "counter"} {
+			if !strings.Contains(got, word) {
+				t.Errorf("%s: missing %s in %q", kind, word, got)
+			}
+		}
+		if at := strings.Index(got, "AS bigint"); at >= 0 &&
+			(kind != "integer" && kind != "smallint" || at < strings.Index(got, "key")) {
+			t.Errorf("premature widening for %q: %s", kind, got)
+		}
 	}
 }
 

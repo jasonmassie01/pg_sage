@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pg-sage/sidecar/internal/backendguard"
 	"github.com/pg-sage/sidecar/internal/sre"
 	"github.com/pg-sage/sidecar/internal/sre/probes"
 )
@@ -25,6 +26,8 @@ func ineligible(r ActionReason, format string, args ...any) *Ineligible {
 // cancelCandidate is a cancel derived from cited evidence only: the root
 // blocker's identity anchor and the waiters behind it.
 type cancelCandidate struct {
+	QueryStart   time.Time
+	Root         int
 	Family       string
 	Node         string
 	PID          int32
@@ -90,10 +93,8 @@ func rootHypothesis(inv sre.Investigation, hyps []sre.HypothesisRecord) (sre.Hyp
 // eligibleRoot rules out mechanisms a single cancel does not fix.
 func eligibleRoot(inv sre.Investigation, root sre.HypothesisRecord) *Ineligible {
 	switch root.Node {
-	case "ddl_lock_queue", "hot_row_contention", "blocked_backlog":
+	case "ddl_lock_queue", "hot_row_contention", "blocked_backlog", "idle_in_tx_holder":
 		return nil
-	case "idle_in_tx_holder":
-		return idleInTransaction(root.Subject)
 	case "prepared_xact_holder":
 		return ineligible(ReasonRootNotBackend, "the root blocker is a prepared "+
 			"transaction: no backend to cancel; resolve it with COMMIT or ROLLBACK PREPARED")
@@ -161,6 +162,9 @@ func candidateFromGraph(edges []probes.EdgeIdentity, evidenceID sre.UUID) (cance
 		return cancelCandidate{}, ineligible(ReasonNoWaiters,
 			"no root blocker: the waits form a cycle")
 	}
+	if c, ok := queuedChange(best, edges, evidenceID); ok {
+		return c, nil
+	}
 	return rootCandidate(best, children, evidenceID)
 }
 
@@ -182,10 +186,28 @@ func rootCandidate(pid int, children map[int][]probes.EdgeIdentity,
 			"the lock graph lacks the root blocker's backend_start")
 	}
 	waiters := transitiveWaiters(pid, children)
+	if change := waitingChange(pid, waiters, children); change != 0 {
+		n := len(transitiveWaiters(change, children))
+		return cancelCandidate{}, ineligible(ReasonWaitingChange, "%s",
+			backendguard.WaitingChange(change, pid, n))
+	}
 	return cancelCandidate{PID: int32(pid), BackendStart: head.BlockerBackendStart,
 		QueryID: head.BlockerQueryID, XactAgeS: head.BlockerXactAgeS,
 		EvidenceIDs: []sre.UUID{evidenceID},
 		Baseline:    Baseline{Waiting: len(waiters), Waiters: waiters}}, nil
+}
+
+// Look at the entire selected tree, even for a connection-backlog hypothesis.
+// Inspect every incoming edge since one waiter can have several blockers.
+func waitingChange(root int, waiters []Waiter, children map[int][]probes.EdgeIdentity) int {
+	for _, w := range append([]Waiter{{PID: int32(root)}}, waiters...) {
+		for _, edge := range children[int(w.PID)] {
+			if edge.StrongRelationWait() {
+				return edge.WaiterPID
+			}
+		}
+	}
+	return 0
 }
 
 // transitiveWaiters lists the sessions waiting (transitively) on pid, in
@@ -215,10 +237,17 @@ func transitiveWaiters(pid int, children map[int][]probes.EdgeIdentity) []Waiter
 // from and adds the hypothesis' other cited evidence.
 func finishCandidate(inv sre.Investigation, root sre.HypothesisRecord,
 	c cancelCandidate) (cancelCandidate, *Ineligible) {
-	if inv.TriggerKind == sre.TriggerLock && root.Subject != fmt.Sprintf("pid %d", c.PID) {
+	subject := int(c.PID)
+	if c.Root != 0 {
+		subject = c.Root
+	}
+	if inv.TriggerKind == sre.TriggerLock && root.Subject != fmt.Sprintf("pid %d", subject) {
 		return cancelCandidate{}, ineligible(ReasonEvidenceInconsistent,
 			"the root hypothesis names %q but the lock graph's root is pid %d",
 			root.Subject, c.PID)
+	}
+	if root.Node == "idle_in_tx_holder" && c.Root == 0 {
+		return cancelCandidate{}, idleInTransaction(root.Subject)
 	}
 	if root.Node == "hot_row_contention" && !(c.XactAgeS >= hotRowHolderSeconds) {
 		return cancelCandidate{}, ineligible(ReasonShortContention, "the row-lock "+

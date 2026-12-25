@@ -76,7 +76,7 @@ function toDate(value) {
 // zonedParts splits value into its year to minute fields and zone name in
 // zone (the viewer's choice when none is given), or returns the text for a
 // missing ("—") or unreadable ("unknown time") value.
-function zonedParts(value, zone) {
+export function zonedParts(value, zone) {
   if (value === null || value === undefined || value === '') return MISSING
   const date = toDate(value)
   if (!date || Number.isNaN(date.getTime())) return UNKNOWN

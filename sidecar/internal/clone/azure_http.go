@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -18,12 +19,15 @@ import (
 // network, encryption and identity are kept verbatim, so a restore lands
 // in the source's subnet under its key.
 type azureServer struct {
-	ID       string            `json:"id"`
-	Name     string            `json:"name"`
-	Location string            `json:"location"`
-	Tags     map[string]string `json:"tags"`
-	Identity json.RawMessage   `json:"identity"`
-	Props    struct {
+	ID         string            `json:"id"`
+	Name       string            `json:"name"`
+	Location   string            `json:"location"`
+	Tags       map[string]string `json:"tags"`
+	Identity   json.RawMessage   `json:"identity"`
+	SystemData struct {
+		CreatedAt time.Time `json:"createdAt"`
+	} `json:"systemData"`
+	Props struct {
 		State           string          `json:"state"`
 		FQDN            string          `json:"fullyQualifiedDomainName"`
 		ReplicationRole string          `json:"replicationRole"`
@@ -37,6 +41,7 @@ type azureServer struct {
 
 // azureOperation is an Azure-AsyncOperation status.
 type azureOperation struct {
+	Name   string `json:"name"`
 	Status string `json:"status"`
 	Error  *struct {
 		Code    string `json:"code"`
@@ -64,6 +69,7 @@ const azureProviderPath = "/providers/Microsoft.DBforPostgreSQL/"
 var azurePermissions = map[string]string{
 	"servers.get":    "Microsoft.DBforPostgreSQL/flexibleServers/read",
 	"servers.put":    "Microsoft.DBforPostgreSQL/flexibleServers/write",
+	"tags.merge":     "Microsoft.Resources/tags/write",
 	"servers.delete": "Microsoft.DBforPostgreSQL/flexibleServers/delete",
 	"operations.get": "Microsoft.DBforPostgreSQL/locations/azureAsyncOperation/read " +
 		"(and .../locations/operationResults/read)",
@@ -93,16 +99,27 @@ func (a *azureHTTP) GetServer(ctx context.Context, name string) (azureServer, er
 	return out, err
 }
 
+type azureCreateOperation struct {
+	poll      string
+	async     bool
+	accepted  bool
+	confirmed bool
+}
+
 // PutServer creates server name from body, only if none exists
 // (If-None-Match: *; ARM's PUT would otherwise update one), and returns
 // the URL that reports its progress ("" when ARM finished synchronously).
-func (a *azureHTTP) PutServer(ctx context.Context, name string, body any) (string, error) {
+func (a *azureHTTP) PutServer(ctx context.Context, name string, body any) (
+	azureCreateOperation, error,
+) {
 	reply, err := a.do(ctx, "servers.put", http.MethodPut, a.serverURL(name),
 		map[string]string{"If-None-Match": "*"}, body, nil)
 	if err != nil {
-		return "", err
+		return azureCreateOperation{}, err
 	}
-	return a.progressURL(reply.header)
+	poll, err := a.progressURL(reply.header)
+	return azureCreateOperation{poll: poll, async: reply.header.Get("Azure-AsyncOperation") != "",
+		accepted: reply.status == http.StatusCreated || reply.status == http.StatusAccepted}, err
 }
 
 // DeleteServer asks ARM to delete server name; a 404 is ErrAzureNotFound.
@@ -143,15 +160,25 @@ func (a *azureHTTP) progressURL(h http.Header) (string, error) {
 
 // Operation reads one progress URL: done reports a finished operation,
 // and err its failure.
-func (a *azureHTTP) Operation(ctx context.Context, rawURL string) (bool, error) {
+func (a *azureHTTP) Operation(ctx context.Context, create *azureCreateOperation) (bool, error) {
 	var op azureOperation
-	reply, err := a.do(ctx, "operations.get", http.MethodGet, rawURL, nil, nil, &op)
+	reply, err := a.do(ctx, "operations.get", http.MethodGet, create.poll, nil, nil, &op)
 	switch {
 	case err != nil:
 		return false, err
 	case reply.status == http.StatusAccepted:
 		return false, nil // a Location URL still running
+	case op.Status == "" && create.async:
+		return false, errors.New("Azure-AsyncOperation returned no status")
+	case reply.status != http.StatusOK && reply.status != http.StatusNoContent:
+		return false, fmt.Errorf("unexpected Azure operation HTTP status %d", reply.status)
 	case op.Status == "" || strings.EqualFold(op.Status, "Succeeded"):
+		// Location alone can finish an already tagged restore. To add missing
+		// tags, require the terminal result of the exact conditional PUT.
+		if create.async && create.accepted && op.Name != "" {
+			u, err := url.Parse(create.poll)
+			create.confirmed = err == nil && path.Base(u.Path) == op.Name
+		}
 		return true, nil // a Location URL answers 200 or 204 when done
 	case strings.EqualFold(op.Status, "Failed") || strings.EqualFold(op.Status, "Canceled"):
 		msg := "no error detail"

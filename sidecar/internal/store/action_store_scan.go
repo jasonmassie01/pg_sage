@@ -37,7 +37,7 @@ func scanQueuedAction(row pgx.Row) (QueuedAction, error) {
 		&a.ShadowToilMinutes, &a.ActionLogID,
 		&a.RecommendationID, &a.RecommendationRevision, &a.ContentHash,
 		&a.ProposedVia, &a.ProposedBy, &a.PrincipalID, &a.RevertsActionID,
-		&a.ScheduledBy, &a.ScheduledAt, &a.RunAfter, &a.WindowClosesAt,
+		&a.ScheduledBy, &a.ScheduledAt, &a.RunAfter, &a.WindowClosesAt, &a.PreconditionHash,
 	)
 	if err != nil {
 		return a, err

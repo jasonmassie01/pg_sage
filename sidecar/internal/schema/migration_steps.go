@@ -63,7 +63,14 @@ type namedStep = [2]string
 func namedSteps(list []namedStep) []migrationStep {
 	out := make([]migrationStep, 0, len(list))
 	for _, s := range list {
-		out = append(out, migrationStep{name: s[0], sql: s[1]})
+		// An existing column cannot prove its default or a CHECK expression.
+		// Run these idempotent changes in full until recorded by the ledger.
+		step := migrationStep{name: s[0], sql: s[1]}
+		switch step.name {
+		case "ddlPlanStepItem", "ddlAskBuiltinStatus", "ddlMCPToolsets":
+			step.alwaysRun = true
+		}
+		out = append(out, step)
 	}
 	return out
 }
@@ -297,5 +304,38 @@ func trancheSevenMigrations() []namedStep {
 		{"ddlApprovalPRs", ddlApprovalPRs},                             // cli-02b
 		{"ddlIntegrationPerfIndexes", ddlIntegrationPerfIndexes()},     // perf gate
 		{"ddlBudgetReservationIndexes", ddlBudgetReservationIndexes()}, // v2.6.1
+		{"ddlExecutionAttempts", ddlExecutionAttempts},
+		{"ddlQueueRequesters", ddlQueueRequesters},
+		{"ddlReviewReceipts", ddlReviewReceipts},
+		{"ddlDeepReview", ddlDeepReview},
+		{"ddlEffectAttempts", ddlEffectAttempts},
+		{"ddlReviewProposal", ddlReviewProposal},
+		{"ddlReviewObservationLease", ddlReviewObservationLease},
+		{"ddlReviewPackHold", ddlReviewPackHold},
+		{"ddlInboxDatabaseSeen", ddlInboxDatabaseSeen},
+		{"ddlQueueFindingID", ddlQueueFindingID},
+		{"ddlPlanActionOrdinals", ddlPlanActionOrdinals},
+		{"ddlGuardReleaseScope", ddlGuardReleaseScope},
+		{"ddlIncidentNarration", ddlIncidentNarration},
+		{"ddlUsersSignIn", ddlUsersSignIn},
+		{"ddlChangeWorker", ddlChangeWorker},
+		{"ddlPlanStepItem", ddlPlanStepItem},
+		{"ddlPermission", ddlPermission},
+		{"ddlChangeAnswer", ddlChangeAnswer},
+		{"ddlBackupAnswer", ddlBackupAnswer},
+		{"ddlCopySeen", ddlCopySeen},
+		{"ddlAskBuiltinStatus", ddlAskBuiltinStatus},
+		{"ddlControlIdentity", ddlControlIdentity},
+		{"ddlNotificationScope", ddlNotificationScope},
+		{"ddlRetiredKey", ddlRetiredKey},
+		{"ddlSetupProgress", ddlSetupProgress},
+		{"ddlUsersPending", ddlUsersPending},
+		{"ddlMCPToolsets", ddlMCPToolsets},
+		{"ddlFactsAgentSource", ddlFactsAgentSource},
+		{"ddlCheckupDay", ddlCheckupDay},
+		{"ddlOneChangeList", ddlOneChangeList},
+		{"ddlValidateChangePayload", ddlValidateChangePayload},
+		{"ddlCheckReason", ddlCheckReason},
+		{"ddlChangeCountsIndexes", ledgerIndexBlock("", changeCountsIndexes)},
 	}
 }

@@ -51,23 +51,23 @@ func llmUsageHandler(budgets LLMBudgetRegistry) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		days, ok := llmUsageDays(r.URL.Query().Get("days"))
 		if !ok {
-			jsonError(w, "days must be a whole number between 1 and 400",
+			deny(w, "days must be a whole number between 1 and 400",
 				http.StatusBadRequest)
 			return
 		}
 		reader, ok := budgets.(LLMUsageReader)
 		if !ok || reader == nil {
-			jsonError(w, ErrLLMUsageUnavailable.Error(), http.StatusServiceUnavailable)
+			deny(w, ErrLLMUsageUnavailable.Error(), http.StatusServiceUnavailable)
 			return
 		}
 		rows, err := reader.LLMUsage(r.Context(), days)
 		switch {
 		case errors.Is(err, ErrLLMUsageUnavailable):
-			jsonError(w, ErrLLMUsageUnavailable.Error(), http.StatusServiceUnavailable)
+			deny(w, ErrLLMUsageUnavailable.Error(), http.StatusServiceUnavailable)
 			return
 		case err != nil:
 			slog.Error("LLM usage read failed", "days", days, "error", err)
-			jsonError(w, "LLM usage read failed", http.StatusInternalServerError)
+			deny(w, "LLM usage read failed", http.StatusInternalServerError)
 			return
 		}
 		if rows == nil {

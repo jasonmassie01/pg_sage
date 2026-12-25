@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pg-sage/sidecar/internal/catalogfacts"
 	"github.com/pg-sage/sidecar/internal/collector"
 )
 
@@ -409,5 +410,28 @@ func TestPartitionIndex_SubsetNeverDropsAttachedChild(t *testing.T) {
 	got := ruleDuplicateIndexes(snap, nil, unusedCfg(), nil)
 	if len(got) != 1 || got[0].ObjectIdentifier != "public.events_p1_ts_only" {
 		t.Fatalf("findings = %v, want the standalone subset", identsOf(got))
+	}
+}
+
+func TestPartitionIndex_ApplyFloorToParentAndProtectEveryLeaf(t *testing.T) {
+	snap, e := partitionedSnap(2), partExtras()
+	markUnused(e, eightDays, childIdents(2)...)
+	for i := range snap.Indexes {
+		snap.Indexes[i].Facts = &catalogfacts.Index{AM: "btree", Keys: 1, Names: []string{"ts"}}
+		snap.Indexes[i].IndexBytes = 5 << 20
+	}
+	for _, tc := range []struct {
+		bytes     int64
+		protected bool
+		count     int
+	}{
+		{5<<20 - 1, false, 0}, {5 << 20, false, 1}, {5 << 20, true, 0},
+	} {
+		snap.Indexes[1].IndexBytes = tc.bytes
+		snap.Indexes[1].Facts.Protected = tc.protected
+		got := ruleUnusedIndexes(snap, nil, unusedCfg(), e)
+		if len(got) != tc.count || len(got) > 0 && got[0].Detail["size"] != int64(10<<20) {
+			t.Fatalf("leaf %+v: findings %+v", tc, got)
+		}
 	}
 }

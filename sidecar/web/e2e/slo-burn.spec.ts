@@ -28,8 +28,8 @@ test('playbooks-09 CHECK-03: a burning proxy SLO shows duration, history and inv
       () => ({ json: { items: [sloInvestigation] } }))
     await page.goto('/#/slos')
     const row = sloRow(page)
-    await expect(row.getByTestId('slo-state')).toHaveText('Page')
-    await expect(row.getByTestId('slo-state-age')).toHaveText('in page for 40m')
+    await expect(row.getByTestId('slo-state')).toHaveText('Burning fast')
+    await expect(row.getByTestId('slo-state-age')).toHaveText('burning fast for 40m')
     await expect(row.getByTestId('slo-burn-start')).toHaveText('burning since 40m ago')
     await expect(row).toContainText('DB proxy · target 0.99 over 30d')
     await expect(row.getByTestId('slo-budget'))
@@ -39,7 +39,7 @@ test('playbooks-09 CHECK-03: a burning proxy SLO shows duration, history and inv
     await row.getByTestId('slo-expand').click()
     const detail = page.getByTestId('slo-detail')
     await expect(detail.getByTestId('slo-transition')).toHaveText([
-      'ticket → page · 40m ago', 'ok → ticket · 55m ago', 'first evaluation → ok · 3d ago'])
+      'ticket → burning fast · 40m ago', 'ok → ticket · 55m ago', 'first evaluation → ok · 3d ago'])
     await expect(detail.getByTestId('slo-recovery'))
       .toHaveText('Recovery: not recovered (still burning) · 12 slices evaluated')
     const panel = detail.getByTestId('investigation-panel')
@@ -63,7 +63,7 @@ test('the SLO goes from burning to recovered on the next poll and its badge chan
       () => ({ json: { items: [] } }))
     await page.goto('/#/slos')
     const row = sloRow(page)
-    await expect(row.getByTestId('slo-state')).toHaveText('Page')
+    await expect(row.getByTestId('slo-state')).toHaveText('Burning fast')
     await expect(row.getByTestId('slo-burn-start')).toBeVisible()
 
     burning = false
@@ -117,5 +117,5 @@ test('an SLO without a burn shows no burn line and no recovery', async ({ page }
   await expect(page.getByTestId('slo-transition')).toHaveCount(3)
   await expect(page.getByTestId('slo-recovery')).toHaveCount(0)
   await expect(page.getByTestId('slo-no-investigation')).toHaveText(
-    'No investigation opened: only a page-level burn opens one.')
+    'An investigation can open when the goal is burning fast.')
 })

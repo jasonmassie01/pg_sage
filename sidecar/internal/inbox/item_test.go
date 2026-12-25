@@ -13,6 +13,15 @@ import (
 
 // Pure functions: no DB, no concurrency.
 
+func TestAttentionLinkEscapesPhysicalDatabaseNames(t *testing.T) {
+	if got := href("actions", "tab", "executed", "database", "orders & tax"); got != "#/actions?tab=executed&database=orders+%26+tax" {
+		t.Fatal(got)
+	}
+	if got := href("actions", "tab", "plans", "plan", "4", "database", "orders & tax"); got != "#/actions?tab=plans&plan=4&database=orders+%26+tax" {
+		t.Fatal(got)
+	}
+}
+
 func TestParseKinds(t *testing.T) {
 	all, err := ParseKinds(" ")
 	if err != nil || len(all) != 8 {
@@ -130,5 +139,24 @@ func TestAgentItemsCarryTheAgentAndHandle(t *testing.T) {
 	if it := agentRequestItem("orders", req); it.Agent != agent ||
 		it.Handle != "agent_request:4" {
 		t.Fatalf("agent request = %+v", it)
+	}
+}
+
+func TestProposalsNameTheDecisionOwnerWithoutInstructingEveryReader(t *testing.T) {
+	for _, wider := range []bool{false, true} {
+		item := policyItem("orders", policy.Proposal{ID: 63, Widening: wider})
+		if !strings.Contains(item.Why, "admin") || strings.Contains(item.Why, "reject it") {
+			t.Errorf("policy note gives a non-admin decision instructions: %s", item.Why)
+		}
+		if strings.Contains(item.Why, "widens") != wider {
+			t.Errorf("wrong widening notice for %v: %s", wider, item.Why)
+		}
+	}
+	for _, kind := range []string{"vacuum", ""} {
+		item := changeApprovalItem("shop", store.QueuedAction{ID: 9, ActionType: kind})
+		if !strings.HasPrefix(item.Title, "Proposed ") || item.Title == "Proposed " ||
+			(kind != "" && !strings.Contains(item.Title, kind)) {
+			t.Errorf("proposal title assigns a decision to every reader: %s", item.Title)
+		}
 	}
 }

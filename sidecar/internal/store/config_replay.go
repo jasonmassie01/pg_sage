@@ -19,6 +19,9 @@ const closedMaintenanceWindow = "never"
 // "never", keeping the window closed. problem explains a skipped or replaced
 // row without repeating its value, which may be a credential.
 func ReplayOverride(key, value string) (apply string, ok bool, problem string) {
+	if config.SettingRetired(key) {
+		return "", false, "this setting is retired"
+	}
 	if !strings.Contains(key, ".") {
 		// Runtime state shares sage.config (emergency_stop, trust_ramp_start,
 		// the fleet stop rows); it is not an override and needs no warning.

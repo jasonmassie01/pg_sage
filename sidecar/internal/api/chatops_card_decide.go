@@ -14,6 +14,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/chatops"
 	"github.com/pg-sage/sidecar/internal/fleet"
 	"github.com/pg-sage/sidecar/internal/notify"
+	"github.com/pg-sage/sidecar/internal/recommendation"
 	"github.com/pg-sage/sidecar/internal/store"
 )
 
@@ -44,14 +45,15 @@ type cardOutcome struct {
 // decideCard applies one card decision.
 func (d *chatopsDeps) decideCard(w http.ResponseWriter, r *http.Request, ch notify.Channel,
 	a chatops.Action, user auth.User) {
-	card, inst, current, ok := d.checkCard(w, r, ch, a)
+	card, reg, current, ok := d.checkCard(w, r, ch, a)
+	inst := reg.inst
 	if !ok || !d.allowChatDatabase(w, r, ch, a, user, card.Database) {
 		return
 	}
 	if a.Decision == chatops.DecisionSnooze && approvalcard.SignalsBackend(*current) {
 		// A backend signal is decided now or not at all; the card stays usable.
 		reply(ch, a, "Not snoozed: a backend signal cannot be snoozed. Approve or reject it.")
-		sreErrorCode(w, "a backend signal cannot be snoozed", "snooze_unavailable",
+		denyCode(w, "a backend signal cannot be snoozed", "snooze_unavailable",
 			http.StatusConflict)
 		return
 	}
@@ -65,16 +67,19 @@ func (d *chatopsDeps) decideCard(w http.ResponseWriter, r *http.Request, ch noti
 		return
 	}
 	as := store.NewActionStore(inst.Pool)
+	if ch.QuietTZ == "" {
+		ch.QuietTZ = installTimezone(d.mgr)
+	}
 	var out cardOutcome
 	switch a.Decision {
 	case chatops.DecisionApprove:
 		out = approveCardFromChat(r, as, inst, card, current, user)
 	case chatops.DecisionSnooze:
-		out = snoozeCardFromChat(r, as, card, a, user)
+		out = snoozeCardFromChat(r, as, card, a, user, ch)
 	default:
-		out = rejectCardFromChat(r, as, card, a, user)
+		out = d.rejectCardFromChat(r, reg, card, current, a, user, ch)
 	}
-	if a.Decision != chatops.DecisionSnooze {
+	if a.Decision == chatops.DecisionApprove || out.body["status"] == "rejected" {
 		syncSREProposal(r.Context(), inst, current)
 	}
 	out.body["database"], out.body["queue_id"] = inst.Name, card.QueueID
@@ -90,76 +95,77 @@ func (d *chatopsDeps) decideCard(w http.ResponseWriter, r *http.Request, ch noti
 // unused, unexpired, and unchanged since it was sent; an Approve must also
 // be within the chat approval cap (ux-09a, D7), whatever else changed.
 func (d *chatopsDeps) checkCard(w http.ResponseWriter, r *http.Request, ch notify.Channel,
-	a chatops.Action) (chatops.CardDelivery, *fleet.DatabaseInstance, *store.QueuedAction,
+	a chatops.Action) (chatops.CardDelivery, cardRegistration, *store.QueuedAction,
 	bool) {
 	card, err := d.cards.Lookup(r.Context(), a.CardToken)
 	switch {
 	case err != nil:
 		writeCardError(w, r, err)
-		return card, nil, nil, false
+		return card, cardRegistration{}, nil, false
 	case card.ChannelID != ch.ID:
 		slog.Warn("approval card used from another channel", "card", card.ID,
 			"issued_to", card.ChannelID, "used_from", ch.ID)
-		sreErrorCode(w, "this card was sent to another channel", "wrong_channel",
+		denyCode(w, "this card was sent to another channel", "wrong_channel",
 			http.StatusForbidden)
-		return card, nil, nil, false
+		return card, cardRegistration{}, nil, false
 	case card.UsedAt != nil:
 		writeCardError(w, r, chatops.ErrCardUsed)
-		return card, nil, nil, false
+		return card, cardRegistration{}, nil, false
 	case card.Expired(chatopsNow()):
 		writeCardError(w, r, chatops.ErrCardExpired)
-		return card, nil, nil, false
+		return card, cardRegistration{}, nil, false
 	}
-	inst, current, ok := d.cardItem(w, r, card)
+	reg, current, ok := d.cardItem(w, r, card)
 	if !ok {
-		return card, nil, nil, false
+		return card, cardRegistration{}, nil, false
 	}
 	if a.Decision == chatops.DecisionApprove && d.refuseAboveChatCap(w, ch, a, *current) {
-		return card, nil, nil, false
+		return card, cardRegistration{}, nil, false
 	}
-	hash, err := approvalcard.CurrentHash(r.Context(), inst.Pool, *current)
+	hash, err := approvalcard.CurrentHash(r.Context(), reg.inst.Pool, *current)
 	if err != nil {
 		internalError(w, r, "approval card hash", err)
-		return card, nil, nil, false
+		return card, cardRegistration{}, nil, false
 	}
-	if hash != card.CardHash {
+	if hash != card.CardHash || !reg.current(d.mgr) {
 		slog.Warn("approval card refused: content changed after it was sent",
 			"queue_id", card.QueueID, "card", card.ID)
 		reply(ch, a, "Refused: this action changed after the card was sent. "+
 			"Review the current version in pg_sage.")
-		sreErrorCode(w, "the action changed after this card was sent", "content_changed",
+		denyCode(w, "the action changed after this card was sent", "content_changed",
 			http.StatusConflict)
-		return card, nil, nil, false
+		return card, cardRegistration{}, nil, false
 	}
-	return card, inst, current, true
+	return card, reg, current, true
 }
 
 // cardItem loads the monitored database and queue item a card names.
 func (d *chatopsDeps) cardItem(w http.ResponseWriter, r *http.Request,
-	card chatops.CardDelivery) (*fleet.DatabaseInstance, *store.QueuedAction, bool) {
+	card chatops.CardDelivery) (cardRegistration, *store.QueuedAction, bool) {
 	inst := d.mgr.GetInstance(card.Database)
 	if inst == nil || inst.Pool == nil || inst.Executor == nil {
-		sreErrorCode(w, "the card's database is not monitored", "not_found",
+		denyCode(w, "the card's database is not monitored", "not_found",
 			http.StatusNotFound)
-		return nil, nil, false
+		return cardRegistration{}, nil, false
 	}
+	reg := bindCardRegistration(inst)
 	current, err := store.NewActionStore(inst.Pool).GetByID(r.Context(), card.QueueID)
 	if err != nil {
-		sreErrorCode(w, "the card's action no longer exists", "not_found",
+		denyCode(w, "the card's action no longer exists", "not_found",
 			http.StatusNotFound)
-		return nil, nil, false
+		return cardRegistration{}, nil, false
 	}
-	return inst, current, true
+	return reg, current, true
 }
 
 func writeCardError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, chatops.ErrCardUnknown):
-		sreErrorCode(w, "unknown approval card", "unknown_card", http.StatusNotFound)
+		denyCode(w, "unknown approval card", "unknown_card", http.StatusNotFound)
 	case errors.Is(err, chatops.ErrCardUsed):
-		sreErrorCode(w, "this card was already used", "card_used", http.StatusConflict)
+		denyCode(w, "this card was already used", "card_used", http.StatusConflict)
 	case errors.Is(err, chatops.ErrCardExpired):
-		sreErrorCode(w, "this card expired; open pg_sage to decide", "card_expired",
+		denyCode(w, "this card expired; open pg_sage to decide", "card_expired",
 			http.StatusGone)
 	default:
 		internalError(w, r, "approval card", err)
@@ -170,42 +176,78 @@ func writeCardError(w http.ResponseWriter, r *http.Request, err error) {
 func approveCardFromChat(r *http.Request, as *store.ActionStore,
 	inst *fleet.DatabaseInstance, card chatops.CardDelivery, current *store.QueuedAction,
 	user auth.User) cardOutcome {
-	body, refused := approveAndRunExpecting(r.Context(), as, inst.Executor, card.QueueID,
+	ctx := store.WithExpectedProposal(r.Context(), current.ProposalRef())
+	body, refused := approveAndRunExpecting(ctx, as, inst.Executor, card.QueueID,
 		user.ID, current.ProposedSQL)
 	if refused != nil {
 		msg := refused.msg
+		status := http.StatusConflict
 		if refused.approveErr != nil {
 			msg = "the action is no longer awaiting approval"
+		} else if refused.code != "" {
+			status = refused.status
 		}
-		return cardOutcome{body: map[string]any{"ok": false, "error": msg,
-			"decision": "approve"}, text: "Not approved: " + msg + ".",
-			status: http.StatusConflict}
+		answer := map[string]any{"ok": false, "error": msg, "decision": "approve"}
+		if refused.code != "" {
+			answer["code"] = refused.code
+		}
+		return cardOutcome{body: answer,
+			text: "Not approved: " + strings.TrimSuffix(msg, ".") + ".", status: status}
 	}
 	body["decision"] = "approve"
+	return cardOutcome{body: body, status: http.StatusOK,
+		text: cardApprovalText(user.Email, card.Title, inst.Name, body)}
+}
+
+// cardApprovalText is the chat reply to an approval the card's Approve made.
+func cardApprovalText(approver, title, database string, body map[string]any) string {
+	if progress := approvalProgressText(database, body); progress != "" {
+		return fmt.Sprintf("Approved by %s. %s", approver, progress)
+	}
 	if body["status"] == "scheduled" {
-		return cardOutcome{body: body, status: http.StatusOK, text: fmt.Sprintf(
-			"Approved by %s. Scheduled for the window opening %v; cancel in pg_sage.",
-			user.Email, body["run_after_label"])}
+		return fmt.Sprintf("Approved by %s. Scheduled for the window opening %v; cancel "+
+			"in pg_sage.", approver, body["run_after_label"])
+	}
+	if text := unresolvedOutcomeText(body); text != "" {
+		return fmt.Sprintf("Approved by %s, but %s", approver, text)
+	}
+	if body["code"] == "changed_meanwhile" {
+		return fmt.Sprintf("Approved by %s. %v", approver, body["error"])
 	}
 	if body["executed"] != true {
-		return cardOutcome{body: body, status: http.StatusOK, text: fmt.Sprintf(
-			"Approved by %s, but the action did not run: %v", user.Email, body["error"])}
+		return fmt.Sprintf("Approved by %s, but the action did not run: %v", approver,
+			body["error"])
 	}
-	return cardOutcome{body: body, status: http.StatusOK, text: fmt.Sprintf(
-		"Approved by %s: %q ran on %s (verification: %v). The verified result will "+
-			"follow here.", user.Email, card.Title, inst.Name, body["verification_status"])}
+	return fmt.Sprintf("Approved by %s: %q ran on %s (verification: %v). The verified "+
+		"result will follow here.", approver, title, database, body["verification_status"])
 }
 
 // rejectCardFromChat rejects the item; the rejection keeps this exact
 // change behind approval (operator-rejection rule).
-func rejectCardFromChat(r *http.Request, as *store.ActionStore, card chatops.CardDelivery,
-	a chatops.Action, user auth.User) cardOutcome {
+func (d *chatopsDeps) rejectCardFromChat(r *http.Request, reg cardRegistration,
+	card chatops.CardDelivery, current *store.QueuedAction, a chatops.Action,
+	user auth.User, ch notify.Channel) cardOutcome {
 	reason := fmt.Sprintf("rejected in %s by %s", a.Provider, user.Email)
-	if err := as.Reject(r.Context(), card.QueueID, user.ID, reason); err != nil {
-		slog.Warn("chat card reject failed", "queue_id", card.QueueID, "error", err)
+	review := approvalcard.Card{Database: card.Database, QueueID: card.QueueID,
+		Reference: current.ProposalRef(), CardHash: card.CardHash,
+		Status: current.Status, ProposedAt: current.ProposedAt}
+	req := rejectionRequest{Reason: reason}
+	if reg.inst != nil && reg.inst.Executor != nil && reg.inst.Executor.PermissionStore() != nil {
+		req.Reason = "Not now via " + a.Provider
+	}
+	if err := reg.rejectWithAnswer(r.Context(), d.mgr, review, user.ID, &req); err != nil {
+		status, msg := http.StatusConflict, "The request changed or is no longer pending."
+		if !errors.Is(err, store.ErrNotPending) && !errors.Is(err, recommendation.ErrRevised) {
+			status, msg = http.StatusInternalServerError, "Could not confirm the decision."
+			slog.Warn("chat card reject failed", "queue_id", card.QueueID, "error", err)
+		}
 		return cardOutcome{body: map[string]any{"ok": false, "decision": "deny",
-			"error": "not awaiting approval"}, status: http.StatusConflict,
-			text: "Not rejected: the action is no longer awaiting approval."}
+			"error": msg}, status: status, text: msg + " Check the current request in pg_sage."}
+	}
+	if req.Until != nil {
+		return cardOutcome{body: map[string]any{"ok": true, "decision": "deny", "status": "rejected",
+			"until": req.Until}, status: http.StatusOK, text: "Not now until " +
+			chatTime(ch, *req.Until) + ". A new approval will be required."}
 	}
 	return cardOutcome{body: map[string]any{"ok": true, "decision": "deny",
 		"status": "rejected"}, status: http.StatusOK, text: fmt.Sprintf(
@@ -216,7 +258,7 @@ func rejectCardFromChat(r *http.Request, as *store.ActionStore, card chatops.Car
 // snoozeCardFromChat defers the item; pg_sage sends the card again when
 // the snooze ends.
 func snoozeCardFromChat(r *http.Request, as *store.ActionStore, card chatops.CardDelivery,
-	a chatops.Action, user auth.User) cardOutcome {
+	a chatops.Action, user auth.User, ch notify.Channel) cardOutcome {
 	reason := fmt.Sprintf("snoozed in %s by %s", a.Provider, user.Email)
 	until, err := snoozeItem(r.Context(), as, card.QueueID, user.ID, chatSnooze, reason)
 	if err != nil {
@@ -228,7 +270,7 @@ func snoozeCardFromChat(r *http.Request, as *store.ActionStore, card chatops.Car
 	return cardOutcome{body: map[string]any{"ok": true, "decision": "snooze",
 		"status": "snoozed", "snoozed_until": until}, status: http.StatusOK,
 		text: fmt.Sprintf("Snoozed by %s until %s; pg_sage will ask again then.",
-			user.Email, until.Format("2006-01-02 15:04 UTC"))}
+			user.Email, chatTime(ch, until))}
 }
 
 // refuseAboveChatCap refuses an Approve of a change above the chat
@@ -245,7 +287,7 @@ func (d *chatopsDeps) refuseAboveChatCap(w http.ResponseWriter, ch notify.Channe
 	slog.Info("chat approval refused above the chat approval cap", "queue_id", current.ID,
 		"reason", reason)
 	reply(ch, a, approvalcard.RemoteApprovalRefusal(reason, current.ID))
-	sreErrorCode(w, "approve this change in pg_sage: "+reason, "tier_cap",
+	denyCode(w, "approve this change in pg_sage: "+reason, "tier_cap",
 		http.StatusForbidden)
 	return true
 }
@@ -266,6 +308,6 @@ func approvalRefusedBeforeConsume(w http.ResponseWriter, r *http.Request, ch not
 		reason = "action is not eligible for approval"
 	}
 	reply(ch, a, "Not approved: "+reason+". The card stays usable.")
-	sreErrorCode(w, "action is not eligible: "+reason, "not_eligible", http.StatusConflict)
+	denyCode(w, "action is not eligible: "+reason, "not_eligible", http.StatusConflict)
 	return true
 }

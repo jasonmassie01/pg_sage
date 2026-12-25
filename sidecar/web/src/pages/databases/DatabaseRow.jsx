@@ -1,46 +1,38 @@
 import { memo, useState } from 'react'
 import { WhyNotPanel } from '../../components/WhyNotPanel'
 import { RuntimeCells } from './RuntimeCells'
+import { registrationID } from './observeInventory'
 
-// DatabaseRow is one managed registration of the fleet table with its
-// runtime state, its selection box and its Why not?, Test, Mute (ux-09b),
-// Edit and Delete controls. Why not? opens the why-not chain for the
-// database in a row of its own under the row (ux-08b).
+const TRUST = {
+  observation: 'fleet-observe', advisory: 'fleet-warning', autonomous: 'fleet-good',
+}
+const MODE = { auto: 'fleet-good', approval: 'fleet-warning' }
 
-const TRUST_COLORS = { observation: '#3b82f6', advisory: '#f59e0b', autonomous: '#10b981' }
-const MODE_COLORS = { auto: '#10b981', approval: '#f59e0b', manual: '#6b7280' }
-
-function Badge({ text, color }) {
-  return (
-    <span className="px-2 py-0.5 rounded text-xs"
-      style={{ background: `${color}20`, color, border: `1px solid ${color}40` }}>{text}</span>
-  )
+function Badge({ text, tone = 'fleet-secondary' }) {
+  return <span className={`fleet-badge px-2 py-0.5 rounded text-xs ${tone}`}>{text}</span>
 }
 
-function RowActions({ db, testing, onTest, onEdit, onDelete, whyNot, onWhyNot }) {
+function RowActions({ db, testing, onTest, onEdit, onDelete, whyNot, setWhyNot }) {
   return (
-    <td className="px-4 py-2 text-right">
-      <div className="flex gap-2 justify-end">
-        <button type="button" aria-expanded={whyNot} onClick={onWhyNot}
-          className="px-2 py-1 rounded text-xs" style={{ color: 'var(--accent)' }}>
+    <td className="fleet-commands">
+      <div className="fleet-actions flex gap-2 justify-end text-xs">
+        <button type="button" aria-expanded={whyNot} onClick={() => setWhyNot(open => !open)}
+          className="fleet-link">
           Why not?
         </button>
         <button onClick={() => onTest([db])} disabled={testing}
-          data-testid="db-test-button" className="px-2 py-1 rounded text-xs"
-          style={{ color: 'var(--accent)' }}>
+          data-testid="db-test-button" className="fleet-link">
           {testing ? 'Testing...' : 'Test'}
         </button>
         <a href={`#/notifications?mute=${encodeURIComponent(db.name)}`}
           data-testid="db-mute-link" title="Mute this database's notifications"
-          className="px-2 py-1 rounded text-xs" style={{ color: 'var(--text-secondary)' }}>
+          className="fleet-secondary">
           Mute
         </a>
-        <button onClick={() => onEdit(db)} data-testid="db-edit-button"
-          className="px-2 py-1 rounded text-xs" style={{ color: 'var(--text-secondary)' }}>
+        <button onClick={() => onEdit(db)} data-testid="db-edit-button" className="fleet-secondary">
           Edit
         </button>
-        <button onClick={() => onDelete(db)} data-testid="db-delete-button"
-          className="px-2 py-1 rounded text-xs" style={{ color: '#ef4444' }}>
+        <button onClick={() => onDelete(db)} data-testid="db-delete-button" className="fleet-error">
           Delete
         </button>
       </div>
@@ -48,43 +40,70 @@ function RowActions({ db, testing, onTest, onEdit, onDelete, whyNot, onWhyNot })
   )
 }
 
-// DatabaseRow is memoized: a page load or a selection re-renders only the
-// rows whose props changed (500 rows stay responsive, ux-10a).
+// Selecting every row changes 500 inputs, but does not change their other 13
+// cells. Compare all the data and handlers so a refresh still updates each one.
+const RegistrationCells = memo(function RegistrationCells({
+  db, runtime, runtimeKnown, onSelectDatabase, result, ...actions
+}) {
+  return <>
+    <td className="fleet-name">
+      {db.name}
+      {db.tier === 'observe_only' && registrationID(db.id_text) && Number(db.id_text) === db.id &&
+        <a className="fleet-link block text-xs underline"
+          href={'#/manage-databases?tab=discovered&registration_id=' + db.id_text}>
+          View visits<span className="sr-only"> for {db.name}</span></a>}
+    </td>
+    <td className="fleet-host fleet-secondary">
+      {`${db.host ?? ''}:${db.port ?? ''}/${db.database_name ?? ''}`}
+    </td>
+    <td className="fleet-trust">
+      <Badge text={db.trust_level} tone={TRUST[db.trust_level]} />
+    </td>
+    <td className="fleet-mode">
+      <Badge text={db.execution_mode} tone={MODE[db.execution_mode]} />
+    </td>
+    <td className="fleet-result" data-testid="db-registration">
+      {result && (result.status === 'ok'
+        ? <Badge text="test: connected" tone="fleet-good" />
+        : <Badge text="test: error" tone="fleet-error" />)}
+      {!result && !db.enabled && <Badge text="disabled" />}
+    </td>
+    <RuntimeCells registration={db} runtime={runtime} runtimeKnown={runtimeKnown}
+      registeredTrust={db.trust_level} onSelectDatabase={onSelectDatabase} />
+    <RowActions db={db} {...actions} />
+  </>
+})
+
 export const DatabaseRow = memo(function DatabaseRow({
-  db, runtime, runtimeKnown, onSelectDatabase, onEdit, onDelete,
-  checked, testing, result, onTest, onToggle, columns,
+  db, checked, onToggle, columns, ...cells
 }) {
   const [whyNot, setWhyNot] = useState(false)
+  if (db.alias_error) {
+    return <tr data-testid="db-row" className="fleet-row">
+      <td colSpan={columns} className="px-4 py-2">
+        <strong>Registration #{db.id} · {db.name}</strong>
+        <p className="fleet-warning text-sm">{db.alias_error}</p>
+        <button type="button" className="fleet-link underline py-2"
+          onClick={() => cells.onEdit(db)}>Rename registration</button>
+      </td>
+    </tr>
+  }
   return (<>
-    <tr data-testid="db-row" style={{ borderBottom: '1px solid var(--border)' }}>
-      <td className="px-2 py-2">
+    <tr data-testid="db-row" className={checked ? 'fleet-row fleet-picked' : 'fleet-row'}>
+      <td className="fleet-choice">
         <input type="checkbox" aria-label={`Select ${db.name}`} data-testid="db-select"
-          checked={checked} onChange={() => onToggle(db.id)} />
+          className="fleet-select" checked={checked} onChange={() => onToggle(db.id)} />
       </td>
-      <td className="px-4 py-2" style={{ color: 'var(--text-primary)' }}>{db.name}</td>
-      <td className="px-4 py-2" style={{ color: 'var(--text-secondary)' }}>
-        {db.host}:{db.port}/{db.database_name}
-      </td>
-      <td className="px-4 py-2">
-        <Badge text={db.trust_level} color={TRUST_COLORS[db.trust_level] || '#6b7280'} />
-      </td>
-      <td className="px-4 py-2">
-        <Badge text={db.execution_mode} color={MODE_COLORS[db.execution_mode] || '#6b7280'} />
-      </td>
-      <td className="px-4 py-2 whitespace-nowrap" data-testid="db-registration">
-        {result && (result.status === 'ok'
-          ? <Badge text="test: connected" color="#10b981" />
-          : <Badge text="test: error" color="#ef4444" />)}
-        {!result && !db.enabled && <Badge text="disabled" color="#6b7280" />}
-      </td>
-      <RuntimeCells runtime={runtime} runtimeKnown={runtimeKnown}
-        registeredTrust={db.trust_level} onSelectDatabase={onSelectDatabase} />
-      <RowActions db={db} testing={testing} onTest={onTest} onEdit={onEdit} onDelete={onDelete}
-        whyNot={whyNot} onWhyNot={() => setWhyNot(open => !open)} />
+      <RegistrationCells db={db} whyNot={whyNot} setWhyNot={setWhyNot} {...cells} />
     </tr>
     {whyNot && (
-      <tr style={{ borderBottom: '1px solid var(--border)' }}>
-        <td colSpan={columns} className="px-4 pb-3"><WhyNotPanel database={db.name} /></td>
+      <tr className="fleet-row">
+        <td colSpan={columns} className="px-4 pb-3">
+          <div className="fleet-answer">
+            <p className="text-sm font-medium">Why not? · {db.name}</p>
+            <WhyNotPanel database={db.name} />
+          </div>
+        </td>
       </tr>
     )}
   </>)

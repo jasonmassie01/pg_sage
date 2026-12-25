@@ -21,7 +21,7 @@ SELECT n.nspname, tc.relname, ic.relname, ic.oid,
                  ON a.attrelid = ix.indrelid AND a.attnum = ix.indkey[k.i]
               ORDER BY k.i) AS key_columns,
        ix.indisvalid, ix.indisunique, ix.indisprimary,
-       ix.indpred IS NOT NULL AS partial
+       ix.indpred IS NOT NULL AS partial, pg_catalog.pg_get_indexdef(ic.oid)
   FROM pg_class ic
   JOIN pg_index ix ON ix.indexrelid = ic.oid
   JOIN pg_class tc ON tc.oid = ix.indrelid
@@ -35,7 +35,7 @@ SELECT n.nspname, tc.relname, ic.relname, ic.oid,
 
 // collectPartitionedIndexes pages through the partitioned indexes by oid.
 func (c *Collector) collectPartitionedIndexes(ctx context.Context) ([]PartitionedIndex, error) {
-	batchSize := collectorBatchSize(c.cfg)
+	batchSize := collectorBatchSize(c.currentConfig())
 	var result []PartitionedIndex
 	var cursor uint32
 	for {
@@ -64,7 +64,7 @@ func (c *Collector) readPartitionedIndexPage(
 		var pi PartitionedIndex
 		if err := rows.Scan(&pi.SchemaName, &pi.RelName, &pi.IndexRelName,
 			&pi.IndexRelID, &pi.ParentIndexOID, &pi.KeyColumns,
-			&pi.IsValid, &pi.IsUnique, &pi.IsPrimary, &pi.IsPartial); err != nil {
+			&pi.IsValid, &pi.IsUnique, &pi.IsPrimary, &pi.IsPartial, &pi.IndexDef); err != nil {
 			return nil, err
 		}
 		out = append(out, pi)

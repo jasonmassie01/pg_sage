@@ -25,7 +25,16 @@ vi.mock('../hooks/useAPI', async () => {
       return { pending: h.store.pending, total: h.store.pending.length,
         errors: h.store.pendingErrors }
     }
-    if (path?.startsWith('/api/v1/approvals/')) return { card: null, eligible: true }
+    if (path?.startsWith('/api/v1/approvals/')) {
+      const url = new URL(path, 'https://test.invalid')
+      const row = h.store.pending.find(r => r.database_name === url.searchParams.get('database')
+        && String(r.id) === url.pathname.split('/').at(-1))
+      if (!row) return null
+      return { eligible: row.eligible, policy_detail: row.policy_detail,
+        card: { queue_id: row.id, database: row.database_name, status: row.status,
+          action_type: row.action_type, sql: row.proposed_sql, risk: { tier: row.action_risk },
+          title: 'Request ' + row.id, card_hash: 'review-' + row.id } }
+    }
     if (path?.startsWith('/api/v1/approvals')) return { actions: [] }
     return { actions: h.store.actions, total: h.store.actions.length }
   }
@@ -58,7 +67,7 @@ const longSQL = 'CREATE INDEX CONCURRENTLY idx_events_tenant_created_at ON publi
 
 const pendingRows = [
   { id: 41, database_name: 'orders', action_type: 'analyze_table', action_risk: 'safe',
-    finding_id: 12, status: 'pending', proposed_sql: 'ANALYZE public.orders',
+    finding_id: 12, status: 'pending', eligible: true, proposed_sql: 'ANALYZE public.orders',
     proposed_at: '2026-10-03T11:00:00Z' },
   { id: 42, database_name: 'orders', action_type: 'create_index', action_risk: 'high',
     finding_id: 13, status: 'pending', eligible: false, defer_reason: 'maintenance_window',
@@ -182,19 +191,31 @@ describe('Actions pending list rows', () => {
   })
 })
 
+function confirmRow(button, phrase = '') {
+  fireEvent.click(button)
+  const dialog = within(screen.getByRole('dialog'))
+  const final = dialog.getByRole('button', { name: /^Approve/ })
+  if (phrase) {
+    expect(final).toBeDisabled()
+    fireEvent.change(dialog.getByRole('textbox'), { target: { value: phrase } })
+  }
+  fireEvent.click(final)
+}
+
 describe('Actions pending decisions', () => {
   it('posts the approve to the row database and shows a 409 without dropping the row', async () => {
     h.store.pendingErrors = [{ database: 'staging', error: 'query failed' }]
     const fetchMock = vi.fn(async () => jsonResponse(409, { code: 'content_changed' }))
     vi.stubGlobal('fetch', fetchMock)
     openTab('pending')
-    fireEvent.click(screen.getAllByTestId('approve-button')[0])
+    confirmRow(screen.getAllByTestId('approve-button')[0])
     await screen.findByText(/This action changed after this card was shown/)
     expect(fetchMock).toHaveBeenCalledTimes(1)
     const [url, init] = fetchMock.mock.calls[0]
-    expect(url).toBe('/api/v1/actions/41/approve?database=orders')
+    expect(url).toBe('/api/v1/approvals/41/approve?database=orders')
     expect(init).toEqual({ method: 'POST', credentials: 'include',
-      headers: { 'Content-Type': 'application/json' } })
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ card_hash: 'review-41' }) })
     expect(h.toast.error).toHaveBeenCalledWith(expect.stringContaining('changed after'))
     expect(h.toast.success).not.toHaveBeenCalled()
     expect(screen.getByTestId('pending-errors')).toHaveTextContent('staging (query failed)')
@@ -205,9 +226,10 @@ describe('Actions pending decisions', () => {
   it('reports a network failure of approve and keeps the row', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('network down') }))
     openTab('pending')
-    fireEvent.click(screen.getAllByTestId('approve-button')[0])
-    await screen.findByText('network down')
-    expect(h.toast.error).toHaveBeenCalledWith('Approve failed: network down')
+    confirmRow(screen.getAllByTestId('approve-button')[0])
+    await screen.findByText(/network down/i)
+    expect(h.toast.error).toHaveBeenCalledWith(expect.stringMatching(/network down.*check/i))
+    expect(h.toast.success).not.toHaveBeenCalled()
     expect(screen.getAllByTestId('approve-button')).toHaveLength(3)
   })
 
@@ -221,7 +243,7 @@ describe('Actions pending decisions', () => {
       return jsonResponse(200, { ok: true, executed: true, verification_status: 'pending' })
     }))
     openTab('pending')
-    fireEvent.click(screen.getAllByTestId('approve-button')[0])
+    confirmRow(screen.getAllByTestId('approve-button')[0])
     await screen.findByText('Approved and executed; verification: pending')
     expect(h.toast.success).toHaveBeenCalledWith('Approved and executed; verification: pending')
     expect(screen.getAllByTestId('approve-button')).toHaveLength(2)
@@ -249,10 +271,10 @@ describe('Actions pending decisions', () => {
     await screen.findByText('Action 42 rejected')
     expect(fetchMock).toHaveBeenCalledTimes(1)
     const [url, init] = fetchMock.mock.calls[0]
-    expect(url).toBe('/api/v1/actions/42/reject?database=orders')
+    expect(url).toBe('/api/v1/approvals/42/reject?database=orders')
     expect(init).toEqual({ method: 'POST', credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reason: 'not during peak' }) })
+      body: JSON.stringify({ reason: 'not during peak', card_hash: 'review-42' }) })
     expect(screen.getAllByTestId('reject-button')).toHaveLength(2)
     expect(screen.queryByLabelText('Reason for rejection')).toBeNull()
     expect(screen.getByTestId('actions-tab-pending')).toHaveTextContent('(2)')
@@ -277,13 +299,17 @@ describe('Actions pending decisions', () => {
     const approve = screen.getAllByTestId('approve-button')[0]
     fireEvent.click(approve)
     fireEvent.click(approve)
+    expect(fetchMock).not.toHaveBeenCalled()
+    const final = within(screen.getByRole('dialog')).getByRole('button', { name: /^Approve/ })
+    fireEvent.click(final)
+    fireEvent.click(final)
     expect(fetchMock).toHaveBeenCalledTimes(1)
     await act(async () => {
       reply.resolve(jsonResponse(409, { error: 'already decided' }))
     })
     await screen.findByText('already decided')
     expect(fetchMock).toHaveBeenCalledTimes(1)
-    fireEvent.click(screen.getAllByTestId('approve-button')[0])
+    confirmRow(screen.getAllByTestId('approve-button')[0])
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
   })
 
@@ -309,11 +335,11 @@ describe('Actions pending decisions', () => {
     vi.stubGlobal('fetch', fetchMock)
     openTab('pending')
     const [first, second] = screen.getAllByTestId('approve-button')
-    fireEvent.click(first)
-    fireEvent.click(second)
+    confirmRow(first)
+    confirmRow(second, 'orders')
     expect(fetchMock.mock.calls.map(c => c[0])).toEqual([
-      '/api/v1/actions/41/approve?database=orders',
-      '/api/v1/actions/42/approve?database=orders',
+      '/api/v1/approvals/41/approve?database=orders',
+      '/api/v1/approvals/42/approve?database=orders',
     ])
     await act(async () => {
       for (const r of replies) r.resolve(jsonResponse(200, { ok: true, executed: true }))

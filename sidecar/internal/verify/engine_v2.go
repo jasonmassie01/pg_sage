@@ -72,7 +72,7 @@ func (e *Engine) method(ctx context.Context) string {
 // watch (lab-01a's frozen weights). A failed read leaves them nil: the
 // attribution then takes them from each look's pre-window.
 func (e *Engine) freezeWeights(ctx context.Context, state *WatchState) {
-	if state.FrozenWeights != nil || e.method(ctx) == MethodV1 {
+	if len(state.Criterion.TargetIDs) == 0 || state.FrozenWeights != nil || e.method(ctx) == MethodV1 {
 		return
 	}
 	targets := state.Criterion.TargetIDs

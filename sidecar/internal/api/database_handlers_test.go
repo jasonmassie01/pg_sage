@@ -210,7 +210,7 @@ func TestDBCreateRequest_InvalidJSON(t *testing.T) {
 	) {
 		var req dbCreateRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			jsonError(w, "invalid request body",
+			deny(w, "invalid request body",
 				http.StatusBadRequest)
 			return
 		}

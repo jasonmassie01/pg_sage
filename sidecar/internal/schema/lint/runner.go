@@ -3,7 +3,9 @@ package lint
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -25,6 +27,8 @@ const schemaLintCategoryPrefix = "schema_lint:"
 // Runner orchestrates periodic lint scans and persists results to
 // sage.findings (unified with Tier-1 analyzer findings since v0.11).
 type Runner struct {
+	coverageMu   sync.Mutex
+	coverage     analyzer.Coverage
 	linter       *Linter
 	pool         *pgxpool.Pool
 	cfg          *config.SchemaLintConfig
@@ -40,8 +44,10 @@ func NewRunner(
 	databaseName string,
 	logFn func(string, string, ...any),
 ) *Runner {
+	l := New(pool, cfg, pgVer, logFn)
+	l.rules = slices.DeleteFunc(l.rules, func(rule Rule) bool { return !runtimeLintRule(rule.ID()) })
 	return &Runner{
-		linter:       New(pool, cfg, pgVer, logFn),
+		linter:       l,
 		pool:         pool,
 		cfg:          cfg,
 		databaseName: databaseName,
@@ -84,6 +90,8 @@ func (r *Runner) Run(ctx context.Context) {
 
 func (r *Runner) scan(ctx context.Context) {
 	start := time.Now()
+	complete := false
+	defer func() { r.recordScan(start, complete) }()
 	findings, failed, err := r.linter.ScanReport(ctx)
 	if err != nil {
 		r.logFn("ERROR", "schema lint scan failed: %v", err)
@@ -97,8 +105,10 @@ func (r *Runner) scan(ctx context.Context) {
 	}
 	if err := r.resolveClearedExcept(ctx, findings, failed); err != nil {
 		r.logFn("WARN", "schema lint resolve cleared: %v", err)
+		return
 	}
 
+	complete = len(failed) == 0
 	r.logFn("INFO", "schema lint: %d findings in %s",
 		len(findings), elapsed.Truncate(time.Millisecond))
 }
@@ -249,4 +259,39 @@ func (r *Runner) resolveClearedExcept(
 		}
 	}
 	return nil
+}
+
+// Manual lint can show design notes. Runtime duplicates the analyzer's
+// owner only at the cost of contradictory urgency and resolution messages.
+func runtimeLintRule(id string) bool {
+	switch id {
+	case "lint_sequence_overflow", "lint_txid_age", "lint_mxid_age", "lint_bloated_table",
+		"lint_overlapping_index", "lint_jsonb_in_joins":
+		return false
+	}
+	return true
+}
+
+// ReviewCoverage describes the live scan. Lint categories are a family,
+// so this is a source observation, never a receipt for individual findings.
+func (r *Runner) ReviewCoverage() analyzer.Coverage {
+	r.coverageMu.Lock()
+	defer r.coverageMu.Unlock()
+	c := r.coverage
+	c.Producer = "schema_lint"
+	if !r.cfg.Enabled || slices.Contains(r.cfg.DisabledRules, "no_row_key") ||
+		slices.Contains(r.cfg.DisabledRules, "lint_no_primary_key") {
+		c.State = analyzer.CoverageDisabled
+	}
+	return c
+}
+
+func (r *Runner) recordScan(at time.Time, ok bool) {
+	r.coverageMu.Lock()
+	defer r.coverageMu.Unlock()
+	state := analyzer.CoverageFailed
+	if ok {
+		state = analyzer.CoverageSuccess
+	}
+	r.coverage = analyzer.Coverage{Producer: "schema_lint", At: at, State: state}
 }

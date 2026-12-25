@@ -44,7 +44,7 @@ func (e *Engine) RevertTo(ctx context.Context, p Plan, failed Step, mode Outcome
 // ends (the plan halts), waits, or the emergency stop is set.
 func (e *Engine) continueWalk(ctx context.Context, planID int64) error {
 	for range MaxSteps + 1 {
-		if e.cfg.Stopped(ctx) {
+		if e.stopPause(ctx) != "" {
 			return nil
 		}
 		var next followUp
@@ -136,6 +136,11 @@ func (e *Engine) revertStep(ctx context.Context, p Plan, s Step, why string) err
 	first, err := e.readLanding(ctx, id)
 	if err != nil {
 		return e.revertWaits(ctx, p, cur, "read the action before its revert: "+err.Error())
+	}
+	// A worker can stop after recording a failed rollback but before
+	// settling this step. A restart is not permission to retry it.
+	if first.outcome == "rollback_failed" {
+		return e.settleRevert(ctx, p, cur, first, true, nil)
 	}
 	outside := first.outcome == "rolled_back" || first.outcome == "rolling_back"
 	var rbErr error

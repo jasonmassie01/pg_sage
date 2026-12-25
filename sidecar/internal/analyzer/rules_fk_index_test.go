@@ -53,7 +53,8 @@ func TestMissingFKIndex_SchemaAwareAcrossTenants(t *testing.T) {
 	if f.ObjectIdentifier != "tenant_b.orders(customer_id)" {
 		t.Errorf("identifier = %q, want tenant_b.orders(customer_id)", f.ObjectIdentifier)
 	}
-	want := `CREATE INDEX CONCURRENTLY ON "tenant_b"."orders" ("customer_id");`
+	want := `CREATE INDEX CONCURRENTLY "orders_customer_id_fk_idx" ON ` +
+		`"tenant_b"."orders" ("customer_id");`
 	if f.RecommendedSQL != want {
 		t.Errorf("SQL = %q, want %q", f.RecommendedSQL, want)
 	}
@@ -72,7 +73,7 @@ func TestMissingFKIndex_CompositeKeepsConkeyOrder(t *testing.T) {
 		ForeignKeys: []collector.ForeignKey{tenantFK("app", "b", "a")},
 	}
 	got := ruleMissingFKIndexes(snap, nil, nil, nil)
-	want := `CREATE INDEX CONCURRENTLY ON "app"."orders" ("b", "a");`
+	want := `CREATE INDEX CONCURRENTLY "orders_b_a_fk_idx" ON "app"."orders" ("b", "a");`
 	if len(got) != 1 || got[0].RecommendedSQL != want {
 		t.Fatalf("findings = %+v, want one with %s", got, want)
 	}

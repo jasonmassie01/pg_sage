@@ -9,6 +9,7 @@ import { CaseWhyNot } from './cases/CaseWhyNot'
 import {
   caseChunks, investigationsByCase, investigationsURL,
 } from './cases/caseInvestigations'
+import { SourceStatus } from './cases/SourceStatus'
 import { CasesHealthNotes } from './cases/CasesHealthNotes'
 import { CandidateArtifacts } from './cases/CandidateArtifacts'
 import { FactBadges } from '../components/FactBadges'
@@ -25,6 +26,7 @@ import {
 import { FocusMissing } from './cases/FocusMissing'
 import { CaseTicket } from './cases/CaseTicket'
 import { EvidenceList } from './cases/CaseEvidence'
+import { IncidentNarration } from './cases/IncidentNarration'
 import { FindingSourceSelect } from './cases/FindingSourceSelect'
 import { useFindingSource } from './cases/findingSource'
 import { CaseActivity } from './cases/CaseActivity'
@@ -142,7 +144,7 @@ function CasesView({ database, initialSource = 'all', user, focus, setFocus, inv
         <p className="text-sm" data-testid="cases-page-description"
           style={{ color: 'var(--text-secondary)' }}>
           Review what needs attention and what we know. Issues hold observations
-          and evidence; Actions holds proposed changes, decisions and results.
+          and evidence; Changes holds proposed changes, decisions and results.
           Ask Sage can help explain an issue.
           {' '}{visibleCases.length} of {cases.length} issues are visible.
         </p>
@@ -153,6 +155,10 @@ function CasesView({ database, initialSource = 'all', user, focus, setFocus, inv
         </p>
       </div>
 
+      {!focus && <a className="inline-flex min-h-11 items-center underline"
+        href={'#/issues?view=priorities' + (listQuery && '&' + listQuery.slice(1))}>
+        Search issues by priority
+      </a>}
       <CasesHealthNotes unavailable={data?.unavailable}
         truncated={data?.truncated} />
 
@@ -210,7 +216,7 @@ function CasesView({ database, initialSource = 'all', user, focus, setFocus, inv
           {focus
             ? 'This issue is unavailable in the selected database. Return to the issue list or check the database selection.'
             : cases.length > 0 ? 'No issues match this filter.'
-              : 'No issues were returned for this database. This alone does not confirm a healthy database; check collection status.'}
+              : <SourceStatus states={data?.source_states} />}
           {!focus && cases.length > 0 && <button type="button" className="ml-2 underline"
             onClick={() => setSourceFilter('all')}>Show all issues</button>}
         </div>
@@ -317,14 +323,15 @@ function CaseCard({
         <summary className="cursor-pointer">What {summary.glossary.term === 'table statistics' ? 'are' : 'is'} {summary.glossary.term}?</summary>
         <p className="mt-1">{summary.glossary.definition}</p>
       </details>}
-      <CasePlans plans={caseRow.plans} database={caseRow.database_name} />
+      <CasePlans plans={caseRow.plans} database={caseRow.database_name}
+        regression={!candidate && summary.category === 'query_regression'} />
       <CaseFacts target={factTarget} user={user} onDone={onDone} />
       <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
         {!focused && <a href={caseLink('cases', caseRow)} onClick={onReview}
           className="rounded border px-3 py-1.5 font-medium"
           style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}>Review issue</a>}
         {focused && candidate && <a
-          href={caseLink('actions', caseRow) + '&tab=recommendations'}
+          href={caseLink('changes', caseRow) + '&tab=recommendations'}
           className="rounded border px-3 py-1.5 font-medium"
           style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}>Review proposed changes</a>}
         <a href={caseLink('ask', caseRow)} className="underline"
@@ -334,7 +341,8 @@ function CaseCard({
         investigation={investigation} user={user} />}
       <details className="mt-3 text-xs" data-testid="case-technical-details"
         onToggle={e => setDetailsOpen(e.currentTarget.open)}>
-        <summary className="cursor-pointer py-1" style={{ color: 'var(--text-secondary)' }}>
+        <summary className="cursor-pointer py-1" data-testid="show-technical-evidence"
+          style={{ color: 'var(--text-secondary)' }}>
           Technical evidence and proposed changes
         </summary>
         <div className="mt-2 space-y-2" style={{ color: 'var(--text-secondary)' }}>
@@ -347,6 +355,9 @@ function CaseCard({
           <CaseWhyNot caseRow={caseRow} user={user} />
           {caseRow.why && <div><strong>Source advice (review applicability before use): </strong>{caseRow.why}</div>}
         </div>
+      {detailsOpen && caseRow.source_type === 'incident' && caseRow.source_ids?.[0] &&
+        caseRow.database_name && <IncidentNarration database={caseRow.database_name}
+          incidentID={caseRow.source_ids[0]} />}
       <EvidenceList evidence={caseRow.evidence || []} category={factTarget?.category}
         database={caseRow.database_name} canExplain={canExplain(user)} />
       {findingID && <div className="mt-3"><SourceFixReport findingID={findingID}

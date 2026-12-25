@@ -10,7 +10,7 @@ import (
 )
 
 // startVerifierBacktest gives the executor the database's verifier
-// back-tests (verify.method auto acts on v2 once the latest one passes)
+// back-test results (auto reports them with v2 in shadow)
 // and runs the back-test weekly on the leader (lab-02), skipped while the
 // host guard withholds heavy work.
 func (rt *databaseRuntime) startVerifierBacktest() {

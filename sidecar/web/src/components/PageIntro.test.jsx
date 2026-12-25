@@ -2,10 +2,9 @@ import { StrictMode } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PageIntro, PHONE_QUERY } from './PageIntro'
-import { createMemeRotation } from './memeRotation'
 import { PAGE_INTRO_KEY } from '../lib/pageIntro'
 
-// ux-05c (decision D5): the meme and "About this page" guide open on the
+// ux-05c (decision D5): the "About this page" guide opens on the
 // first visit to each page, collapse to a one-line toggle afterwards and are
 // hidden below 768 px.
 // No concurrent access tests: each tab renders its own guide from one render
@@ -34,9 +33,8 @@ function viewport(width) {
 }
 
 function renderIntro(route = '#/cases', { strict = false } = {}) {
-  const rotation = createMemeRotation({ random: () => 0 })
   const ui = r => {
-    const intro = <PageIntro route={r} guide={guide} rotation={rotation} />
+    const intro = <PageIntro route={r} guide={guide} />
     return strict ? <StrictMode>{intro}</StrictMode> : intro
   }
   const result = render(ui(route))
@@ -44,7 +42,7 @@ function renderIntro(route = '#/cases', { strict = false } = {}) {
 }
 
 const toggle = () => screen.getByRole('button', { name: 'About this page' })
-const meme = () => screen.queryByTestId('postgres-meme')
+const help = () => screen.queryByTestId('tab-introduction')
 const stored = () => localStorage.getItem(PAGE_INTRO_KEY)
 
 function blockStorage(get) {
@@ -64,7 +62,8 @@ describe('PageIntro: happy path', () => {
   it('opens the guide on the first visit and remembers the page', () => {
     renderIntro()
     expect(toggle()).toHaveAttribute('aria-expanded', 'true')
-    expect(meme()).toBeInTheDocument()
+    expect(help()).toBeInTheDocument()
+    expect(screen.queryByTestId('postgres-meme')).toBeNull()
     expect(screen.getByTestId('tab-introduction')).toHaveTextContent('About Cases')
     expect(screen.getByTestId('tab-introduction')).toHaveTextContent(guide.description)
     expect(JSON.parse(stored())).toEqual(['cases'])
@@ -74,14 +73,14 @@ describe('PageIntro: happy path', () => {
     renderIntro().unmount()
     renderIntro()
     expect(toggle()).toHaveAttribute('aria-expanded', 'false')
-    expect(meme()).toBeNull()
-    expect(screen.queryByTestId('tab-introduction')).toBeNull()
+    expect(help()).toBeNull()
     fireEvent.click(toggle())
     expect(toggle()).toHaveAttribute('aria-expanded', 'true')
-    expect(meme()).toBeInTheDocument()
+    expect(help()).toBeInTheDocument()
+    expect(screen.queryByTestId('postgres-meme')).toBeNull()
     expect(screen.getByTestId('tab-introduction')).toHaveTextContent('About Cases')
     fireEvent.click(toggle())
-    expect(meme()).toBeNull()
+    expect(help()).toBeNull()
     expect(JSON.parse(stored())).toEqual(['cases'])
   })
 
@@ -89,13 +88,14 @@ describe('PageIntro: happy path', () => {
     renderIntro()
     fireEvent.click(toggle())
     expect(toggle()).toHaveAttribute('aria-expanded', 'false')
-    expect(meme()).toBeNull()
+    expect(help()).toBeNull()
   })
 
   it('stays open on the first visit under StrictMode effect replay', () => {
     renderIntro('#/cases', { strict: true })
     expect(toggle()).toHaveAttribute('aria-expanded', 'true')
-    expect(meme()).toBeInTheDocument()
+    expect(help()).toBeInTheDocument()
+    expect(screen.queryByTestId('postgres-meme')).toBeNull()
     expect(JSON.parse(stored())).toEqual(['cases'])
   })
 })
@@ -110,7 +110,8 @@ describe('PageIntro: invalid stored value', () => {
     localStorage.setItem(PAGE_INTRO_KEY, value)
     renderIntro()
     expect(toggle()).toHaveAttribute('aria-expanded', 'true')
-    expect(meme()).toBeInTheDocument()
+    expect(help()).toBeInTheDocument()
+    expect(screen.queryByTestId('postgres-meme')).toBeNull()
     expect(JSON.parse(stored())).toEqual(['cases'])
   })
 
@@ -118,7 +119,7 @@ describe('PageIntro: invalid stored value', () => {
     localStorage.setItem(PAGE_INTRO_KEY, JSON.stringify([7, null, 'cases', { id: 'x' }]))
     renderIntro()
     expect(toggle()).toHaveAttribute('aria-expanded', 'false')
-    expect(meme()).toBeNull()
+    expect(help()).toBeNull()
   })
 })
 
@@ -127,16 +128,17 @@ describe('PageIntro: storage unavailable', () => {
     blockStorage(() => { throw new DOMException('blocked', 'SecurityError') })
     renderIntro()
     expect(toggle()).toHaveAttribute('aria-expanded', 'false')
-    expect(meme()).toBeNull()
+    expect(help()).toBeNull()
     fireEvent.click(toggle())
-    expect(meme()).toBeInTheDocument()
+    expect(help()).toBeInTheDocument()
+    expect(screen.queryByTestId('postgres-meme')).toBeNull()
   })
 
   it('shows the guide collapsed when localStorage is null', () => {
     blockStorage(() => null)
     renderIntro()
     expect(toggle()).toHaveAttribute('aria-expanded', 'false')
-    expect(meme()).toBeNull()
+    expect(help()).toBeNull()
   })
 
   it('opens on a first visit when the store is full and cannot record it', () => {
@@ -168,13 +170,14 @@ describe('PageIntro: phone boundary', () => {
     renderIntro().unmount()
     renderIntro()
     expect(toggle()).toHaveAttribute('aria-expanded', 'false')
-    expect(meme()).toBeNull()
+    expect(help()).toBeNull()
   })
 
   it('follows a live resize across the boundary and stops listening on unmount', () => {
     const screenSize = viewport(768)
     const { container, unmount } = renderIntro()
-    expect(meme()).toBeInTheDocument()
+    expect(help()).toBeInTheDocument()
+    expect(screen.queryByTestId('postgres-meme')).toBeNull()
     screenSize.resize(767)
     expect(container).toBeEmptyDOMElement()
     screenSize.resize(768)
@@ -193,10 +196,11 @@ describe('PageIntro: state transitions across routes', () => {
     go('#/cases')
     expect(toggle()).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(toggle())
-    expect(meme()).toBeInTheDocument()
+    expect(help()).toBeInTheDocument()
+    expect(screen.queryByTestId('postgres-meme')).toBeNull()
     go('#/actions')
     expect(toggle()).toHaveAttribute('aria-expanded', 'false')
-    expect(meme()).toBeNull()
+    expect(help()).toBeNull()
     go('#/cases')
     expect(toggle()).toHaveAttribute('aria-expanded', 'false')
     expect(JSON.parse(stored())).toEqual(['cases', 'actions'])

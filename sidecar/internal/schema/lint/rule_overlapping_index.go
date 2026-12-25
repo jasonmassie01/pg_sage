@@ -8,6 +8,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/catalogread"
 
 	"github.com/pg-sage/sidecar/internal/sanitize"
+	"github.com/pg-sage/sidecar/internal/words"
 )
 
 type ruleOverlappingIndex struct{}
@@ -87,7 +88,7 @@ func (r *ruleOverlappingIndex) collect(rows interface {
 			Category: r.Category(),
 			Description: fmt.Sprintf(
 				"Index %s.%s is a prefix of %s and likely redundant (%s)",
-				schema, shortIdx, longIdx, humanSize(shortSize)),
+				schema, shortIdx, longIdx, words.SizeLabel(shortSize)),
 			Impact: "The longer index can satisfy any query the shorter " +
 				"index serves. The shorter index wastes disk and write I/O",
 			Suggestion: fmt.Sprintf(

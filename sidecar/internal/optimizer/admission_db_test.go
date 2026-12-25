@@ -18,7 +18,7 @@ import (
 
 func admitDBPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool, err := pgxpool.New(context.Background(), testdb.SkipUnlessLive(t))
+	pool, err := pgxpool.New(context.Background(), testdb.CreateDatabase(t, "admit_isolated"))
 	if err != nil {
 		t.Fatalf("pool: %v", err)
 	}
@@ -142,6 +142,7 @@ func TestAdmit_NonHOTUpdateHeavyTableIsVerified(t *testing.T) {
 		Queries: []collector.QueryStats{{QueryID: 7, Calls: 1000, MeanExecTime: 20,
 			TotalExecTime: 20000,
 			Query:         "SELECT id FROM admit_gate.items WHERE category = $1"}}}
+	dayOfQueries(t, pool, snap, 7)
 	o := New(pool, admissionConfig(), admitNoLog)
 	tc, ok, err := o.TableContext(ctx, snap, "admit_gate.items")
 	if err != nil || !ok {

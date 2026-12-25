@@ -4,9 +4,7 @@ import "time"
 
 func testPolicy() Policy {
 	return Policy{
-		AllowFKIndexApply:   true,
 		AllowRetentionApply: true,
-		OscillationLimit:    3,
 	}
 }
 

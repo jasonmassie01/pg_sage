@@ -96,6 +96,7 @@ func TestLLMSetupNoticeSilentWhenConfiguredOrDisabled(t *testing.T) {
 	configured := DefaultConfig()
 	configured.LLM.Endpoint = "https://llm.example/v1"
 	configured.LLM.APIKey = "k"
+	configured.LLM.Model = "example"
 	if note := configured.LLMSetupNotice(); note != "" {
 		t.Errorf("configured LLM notice = %q, want none", note)
 	}

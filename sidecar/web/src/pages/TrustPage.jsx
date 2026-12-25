@@ -1,9 +1,12 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Term } from '../components/Term'
 import { useAPI } from '../hooks/useAPI'
 import { LoadingSpinner } from '../components/LoadingSpinner'
 import { QueryState } from '../components/QueryState'
-import { queryBlocked } from '../lib/queryState'
+import { queryBlocked, queryStale } from '../lib/queryState'
+import { PermissionControl } from './autonomy/PermissionControl'
+import { AutonomyStart, Enforced } from './autonomy/AutonomyStart'
+import { snapshot } from './autonomy/firstDay'
 import { TrustTable } from './trust/TrustTable'
 import { ModelLift } from './trust/ModelLift'
 import { TuningCalibration } from './trust/TuningCalibration'
@@ -43,19 +46,19 @@ async function postAutonomy(path, database, body) {
 }
 
 const approve = (database, id, note) => postAutonomy(`proposals/${id}/approve`, database,
-  { note: note || 'approved on the Trust page' })
+  { note: note || 'approved on the Autonomy page' })
 
 const reject = (database, id, note) => postAutonomy(`proposals/${id}/reject`, database,
-  { note: note || 'rejected on the Trust page' })
+  { note: note || 'rejected on the Autonomy page' })
 
 // earned-07: re-approve a self-initiated level capped by a PostgreSQL major
 // upgrade (admin only, like a promotion).
 const revalidate = (database, family, cls) => postAutonomy('revalidate', database,
-  { family, class: cls, note: 're-approved on the Trust page' })
+  { family, class: cls, note: 're-approved on the Autonomy page' })
 
 // In the "all" scope of a fleet of FLEET_SUMMARY_FROM or more the page
 // shows level counts per class instead of one ledger per database (ux-10b).
-export function TrustPage({ database, user, onSelectDatabase }) {
+export function TrustPage({ database, user, onSelectDatabase, onHistory }) {
   const query = database && database !== 'all'
     ? `?database=${encodeURIComponent(database)}` : ''
   const trust = useAPI(`/api/v1/trust${query}`, 30000)
@@ -78,59 +81,87 @@ export function TrustPage({ database, user, onSelectDatabase }) {
       trust.refetch?.()
     }
   }
-  const onApprove = act(approve)
-  const onReject = act(reject)
-  const onRevalidate = act(revalidate)
-  const databases = trust.data?.databases || []
-  const role = user?.role
-  // The fleet summary names the databases that wait for an admin and links
-  // to each; approving happens in that database's scope (ux-10b, ux-06b).
-  const summary = summarizes(database, databases.length)
   return (
     <QueryState query={trust}><section className="space-y-4" data-testid="trust-page">
-      <div>
-        <h3 className="text-sm font-semibold" style={strong}>Each class</h3>
-        <p className="text-sm" style={muted}>{trust.data?.meaning}</p>
-        {trust.data && !trust.data.enforced && (
-          <div data-testid="trust-not-enforced" className="mt-2 text-xs"
-            style={{ color: 'var(--red)' }}>
-            The trust ledger is not enforced (sre.autonomy.enforce: false): the
-            elapsed-time ramp still grants autonomy.
-          </div>
-        )}
-      </div>
       {actionError && (
         <div role="alert" className="text-sm" style={{ color: 'var(--red)' }}>
           {actionError}
         </div>
       )}
-      {databases.length === 0 && (
-        <div data-testid="trust-empty" className="text-sm" style={muted}>
-          No database has a trust ledger yet: it is created when a database&apos;s
-          executor starts.
-        </div>
-      )}
-      {summary
-        ? <TrustSummary views={databases} onSelectDatabase={onSelectDatabase} />
-        : databases.map(view => (
-          <DatabaseTrust key={view.database} view={view}
-            isAdmin={role === 'admin'} onRevalidate={onRevalidate} />
-        ))}
-      {!summary && (
-        <WaitingPromotions databases={databases} isAdmin={role === 'admin'}
-          canReject={role === 'admin' || role === 'operator'}
-          onApprove={onApprove} onReject={onReject} />
-      )}
+      {!query && <p>Choose one database to see what pg_sage may do.</p>}
+      {query && !queryStale(trust) && trust.data?.permission_supported === true
+        && trust.data.databases?.length === 1 && trust.data.databases[0]?.database === database
+        && <PermissionControl database={database} user={user} onChanged={trust.refetch} />}
+      <TrustContents key={query} trust={trust} role={user?.role} database={database}
+        onHistory={onHistory} onSelectDatabase={onSelectDatabase}
+        onApprove={act(approve)} onReject={act(reject)} onRevalidate={act(revalidate)} />
+      <ScaleGuide meaning={trust.data?.meaning} />
       <ModelLift database={database} />
       <TuningCalibration database={database} />
     </section></QueryState>
   )
 }
 
-function DatabaseTrust({ view, isAdmin, onRevalidate }) {
+function TrustContents({ trust, role, database, onSelectDatabase, onHistory, onApprove,
+  onReject, onRevalidate }) {
+  const waiting = useRef(null)
+  const server = trust.data?.databases
+  const databases = Array.isArray(server) ? server.filter(view => view?.database).map(view =>
+    ({ ...view, rows: Array.isArray(view.rows) ? view.rows.filter(Boolean) : [] })) : []
+  const stale = queryStale(trust)
+  const isAdmin = !stale && role === 'admin'
+  const canReview = role === 'admin' || role === 'operator'
+  if (database && database !== 'all' && server?.length &&
+    (server.length !== 1 || databases[0]?.database !== database)) {
+    return <p role="alert">The response does not match the selected database.{' '}
+      <button type="button" className="underline" onClick={() => trust.refetch?.()}>Retry</button>
+    </p>
+  }
+  if (!databases.length) return <div data-testid="trust-empty" className="text-sm" style={muted}>
+    No database has a trust ledger yet. Each ledger starts with the database’s executor.
+  </div>
+  if (summarizes(database, databases.length)) return <>
+    <Enforced value={trust.data.enforced} />
+    <TrustSummary views={databases} onSelectDatabase={onSelectDatabase} />
+  </>
+  const data = snapshot(databases)
+  const showWaiting = data.counts.pending > 0 || (!stale && (!data.incomplete || !data.counts.all))
+  const jump = () => {
+    waiting.current.focus()
+    waiting.current.scrollIntoView?.({ block: 'start' })
+  }
+  return <>
+    <AutonomyStart data={data} views={databases} stale={stale} enforced={trust.data.enforced}
+      canReview={canReview} onWaiting={jump} onHistory={onHistory}>
+      {(visible, compact) => visible.map(view => (
+        <DatabaseTrust key={view.database} view={view} isAdmin={isAdmin}
+          compact={compact} onRevalidate={onRevalidate} />
+      ))}
+    </AutonomyStart>
+    {showWaiting && <section ref={waiting} className="autonomy-focus"
+      aria-label="Waiting promotions" tabIndex={-1}>
+      <WaitingPromotions databases={databases} isAdmin={isAdmin}
+        canReject={canReview && !stale} onApprove={onApprove} onReject={onReject} />
+    </section>}
+  </>
+}
+
+function ScaleGuide({ meaning }) {
+  return <details className="text-sm" style={muted}>
+    <summary className="cursor-pointer py-2">How permissions work</summary>
+    <p className="mb-2" data-testid="autonomy-scale">
+      One scale per class. A class is a type of change, such as creating an index.
+      A promotion raises the level for that class on one database.
+      A change can still be held by policy. Open Explain on the issue to see why.
+    </p>
+    <p>{meaning}</p>
+  </details>
+}
+
+function DatabaseTrust({ view, isAdmin, onRevalidate, compact }) {
   const rows = view.rows || []
   return (
-    <div className="rounded border p-3 space-y-3" style={card}
+    <div className="rounded border p-3 space-y-3 [overflow-wrap:anywhere]" style={card}
       data-testid={`trust-db-${view.database}`}>
       <div className="flex flex-wrap items-baseline gap-3">
         <h3 className="text-sm font-semibold" style={strong}>{view.database}</h3>
@@ -145,7 +176,7 @@ function DatabaseTrust({ view, isAdmin, onRevalidate }) {
         </div>
       )}
       {['self_initiated', 'incident'].map(kind => (
-        <TrustTable key={kind} database={view.database} kind={kind}
+        <TrustTable key={kind} database={view.database} kind={kind} compact={compact}
           rows={rows.filter(r => r.kind === kind)} isAdmin={isAdmin}
           onRevalidate={onRevalidate} shadow={view.shadow || []} />
       ))}

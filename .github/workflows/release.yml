@@ -1,0 +1,166 @@
+name: Release rehearsal
+# The publishing path stays in ci.yml to preserve the Sigstore identity.
+# No repository, registry or OIDC write permission in a branch rehearsal.
+on:
+  workflow_call:
+    inputs:
+      dry_run:
+        type: boolean
+        required: true
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        type: boolean
+        default: true
+        required: true
+        description: Build archives and image locally and run release checks without publishing
+
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      sums: ${{ steps.package.outputs.sums }}
+      files: ${{ steps.files.outputs.artifact-id }}
+    steps:
+      - name: Require a dry run
+        if: inputs.dry_run != true || github.ref_type != 'branch'
+        run: echo "Rehearse on a branch with dry_run=true." >&2 && exit 1
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: sidecar/web/package-lock.json
+      - name: Embed this revision of the web UI
+        working-directory: sidecar/web
+        run: npm ci --no-audit --no-fund && npm run build
+      - name: Build the same cross targets and archive SBOMs
+        run: |
+          set -euo pipefail
+          mkdir -p bench/dry-run
+          echo 'Unpublished rehearsal without signed bench data.' > bench/dry-run/README.md
+          docker run --rm -v "$PWD:/repo" -w /repo -e GOTOOLCHAIN=go1.27.5 \
+            --entrypoint bash ghcr.io/goreleaser/goreleaser-cross:v1.27.3 -c \
+            'export GOBIN=/tmp/release-tools PATH="/tmp/release-tools:$PATH" &&
+             go install github.com/anchore/syft/cmd/syft@v1.42.0 &&
+             git config --global --add safe.directory /repo &&
+             goreleaser check &&
+             goreleaser release --snapshot --clean --skip=before,validate,publish,sign'
+      - name: Verify archive digests and rehearse signing with a disposable local key
+        id: package
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum --ignore-missing -c checksums.txt
+          for package in pg_sage_*.tar.gz pg_sage_windows_amd64.zip; do
+            test -s "$package.sbom.json"
+            grep -Fx "$(sha256sum "$package")" checksums.txt
+          done
+          # The cross-build container owns dist. Keep all scratch files outside it.
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/rehearsal.XXXXXX")"
+          localkey="$work/rehearsal.key"
+          trap 'rm -f "$localkey" "$work/rehearsal.pub" "$work/rehearsal.sig"; rmdir "$work"' EXIT
+          openssl genpkey -algorithm ED25519 -out "$localkey"
+          openssl pkey -in "$localkey" -pubout -out "$work/rehearsal.pub"
+          openssl pkeyutl -rawin -sign -inkey "$localkey" -in checksums.txt -out "$work/rehearsal.sig"
+          openssl pkeyutl -rawin -verify -pubin -inkey "$work/rehearsal.pub" -in checksums.txt \
+            -sigfile "$work/rehearsal.sig"
+          echo "sums=$(sha256sum checksums.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          version=$(jq -er .version metadata.json)
+          test "$version" = "$(cat ../VERSION)-SNAPSHOT-$GITHUB_SHA"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        id: files
+        with:
+          name: rehearsal-${{ github.run_attempt }}
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            dist/checksums.txt
+            dist/pg_sage_*.tar.gz
+            dist/pg_sage_windows_amd64.zip
+
+  native:
+    needs: [build]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, archive: pg_sage_linux_amd64.tar.gz}
+          - {os: windows-latest, archive: pg_sage_windows_amd64.zip}
+          - {os: ubuntu-24.04-arm, archive: pg_sage_linux_arm64.tar.gz}
+          - {os: macos-15-intel, archive: pg_sage_darwin_amd64.tar.gz}
+          - {os: macos-15, archive: pg_sage_darwin_arm64.tar.gz}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.build.outputs.files }}
+          merge-multiple: true
+          path: dist
+      - name: Verify native version and parser
+        shell: bash
+        env:
+          PACKAGE: ${{ matrix.archive }}
+          VERSION: ${{ needs.build.outputs.version }}
+          EXPECTED: ${{ needs.build.outputs.sums }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha() {
+            if command -v sha256sum >/dev/null; then sha256sum "$1"
+            else shasum -a 256 "$1"; fi
+          }
+          test "$(sha checksums.txt | cut -d' ' -f1)" = "$EXPECTED"
+          digest=$(sha "$PACKAGE" | cut -d' ' -f1)
+          grep -Fx "$digest  $PACKAGE" checksums.txt
+          mkdir smoke
+          if [[ "$PACKAGE" == *.zip ]]; then
+            7z x -osmoke "$PACKAGE"
+            binary=pg_sage.exe
+          else
+            tar -xzf "$PACKAGE" -C smoke
+            binary=pg_sage
+          fi
+          bash ../scripts/ci/smoke-version.sh "$VERSION" "smoke/$binary"
+      - uses: actions/setup-go@v5
+        if: matrix.os == 'ubuntu-24.04'
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+      - uses: actions/setup-python@v5
+        if: matrix.os == 'ubuntu-24.04'
+        with:
+          python-version: '3.12'
+      - name: Wired and browser evidence for the archive
+        if: matrix.os == 'ubuntu-24.04'
+        env:
+          JOURNEY_BIN: ${{ github.workspace }}/dist/smoke/pg_sage
+          JOURNEY_RUNS: '2'
+        run: bash e2e/journey/run.sh
+      - name: Load Alpine executables for the image journey
+        if: matrix.os == 'ubuntu-24.04'
+        run: sudo apt-get update && sudo apt-get install -y musl
+      - name: Wired and browser evidence for the local image
+        if: matrix.os == 'ubuntu-24.04'
+        env:
+          IMAGE: pg-sage-rehearsal:local
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          docker build --build-arg VERSION="$VERSION" --build-arg COMMIT="$GITHUB_SHA" \
+            -t "$IMAGE" sidecar
+          bash scripts/ci/smoke-version.sh "$VERSION" docker run --rm "$IMAGE"
+          bash scripts/ci/image-journey.sh

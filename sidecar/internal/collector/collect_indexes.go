@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/pg-sage/sidecar/internal/catalogfacts"
 	"github.com/pg-sage/sidecar/internal/catalogread"
 )
 
@@ -30,7 +31,7 @@ func (c *Collector) collectIndexes(ctx context.Context) ([]IndexStats, error) {
 			c.logFn("WARN", "collector: %v", err)
 		}
 	}()
-	batchSize := collectorBatchSize(c.cfg)
+	batchSize := collectorBatchSize(c.currentConfig())
 	var result []IndexStats
 	var cursor uint32
 	for {
@@ -115,6 +116,7 @@ func (c *Collector) readIndexPage(
 	var versions []string
 	for rows.Next() {
 		var idx IndexStats
+		var facts catalogfacts.Index
 		var version string
 		if err := rows.Scan(
 			&idx.SchemaName, &idx.RelName, &idx.IndexRelName,
@@ -122,10 +124,16 @@ func (c *Collector) readIndexPage(
 			&idx.IndexBytes,
 			&idx.IsUnique, &idx.IsPrimary, &idx.IsValid,
 			&idx.IndexType, &idx.IndexRelID, &idx.LastIdxScan, &version,
-			&idx.ParentIndexOID,
+			&idx.ParentIndexOID, &facts.Names, &facts.Keys,
+			&facts.Options, &facts.Classes, &facts.Collations,
+			&facts.Predicate, &facts.Expressions, &facts.ReplicaIdentity,
+			&facts.Clustered, &facts.Unready, &facts.RelOptions,
+			&facts.Deferred, &facts.NullsNotDistinct, &facts.Protected,
 		); err != nil {
 			return nil, nil, err
 		}
+		facts.AM, facts.Unique = idx.IndexType, idx.IsUnique
+		idx.Facts = &facts
 		result = append(result, idx)
 		versions = append(versions, version)
 	}

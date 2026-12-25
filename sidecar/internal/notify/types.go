@@ -1,12 +1,19 @@
 package notify
 
+import (
+	"time"
+
+	"github.com/pg-sage/sidecar/internal/card"
+)
+
 // Channel represents a notification delivery channel.
 type Channel struct {
-	ID      int               `json:"id"`
-	Name    string            `json:"name"`
-	Type    string            `json:"type"`
-	Config  map[string]string `json:"config"`
-	Enabled bool              `json:"enabled"`
+	Databases []string          `json:"databases,omitempty"`
+	ID        int               `json:"id"`
+	Name      string            `json:"name"`
+	Type      string            `json:"type"`
+	Config    map[string]string `json:"config"`
+	Enabled   bool              `json:"enabled"`
 	// ManagedBy is "config" for a channel the alerting reconciler owns
 	// (alerting-06b), else "api" (or empty where not read).
 	ManagedBy string `json:"managed_by,omitempty"`
@@ -33,8 +40,10 @@ type Rule struct {
 
 // Event is the payload dispatched through the notification system.
 type Event struct {
-	Type     string // event type
-	Severity string // info, warning, critical
+	sentAt   time.Time  // delivery copy only, never part of the outbox payload
+	Card     *card.Card `json:"card,omitempty"`
+	Type     string     // event type
+	Severity string     // info, warning, critical
 	Subject  string
 	Body     string
 	Data     map[string]any // structured payload
@@ -48,6 +57,17 @@ type Event struct {
 	// sage.notification_log.ref_id so a later follow-up finds the channels
 	// the page reached (sre-08). Empty for events of no incident.
 	RefID string
+	// SkipChannels belongs to one in-memory retry, never to the outbox or its payload.
+	SkipChannels map[int]bool `json:"-"`
+}
+
+// Incident routes must be complete so RCA can retry transient failures.
+func (ev Event) incident() bool {
+	switch ev.Type {
+	case "incident_detected", "incident_escalated", "incident_resolved":
+		return true
+	}
+	return false
 }
 
 // ValidEventTypes lists all supported event types.

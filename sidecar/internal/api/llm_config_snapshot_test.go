@@ -38,7 +38,9 @@ func TestModelHandlersFollowActiveConfig(t *testing.T) {
 			}
 			applyModelSnapshot(t, controller, base)
 			response = callModelSnapshotHandler(method, handler)
-			if response.Code != 503 || !strings.Contains(response.Body.String(), "not configured") {
+			if method == http.MethodGet {
+				assertNoModels(t, response)
+			} else if response.Code != 503 || !strings.Contains(response.Body.String(), "not configured") {
 				t.Fatalf("reset should disable discovery: %d %s", response.Code, response.Body)
 			}
 		})
@@ -56,21 +58,15 @@ func TestModelHandlersDoNotUsePendingRestartConfig(t *testing.T) {
 		t.Fatal("expected unregistered LLM owner to require restart")
 	}
 	response := callModelSnapshotHandler(http.MethodGet, listModelsHandler(controller))
-	if response.Code != 503 || !strings.Contains(response.Body.String(), "not configured") {
-		t.Fatalf("pending settings leaked into active API: %d %s", response.Code, response.Body)
-	}
+	assertNoModels(t, response)
 }
 
 func TestModelHandlerUnconfiguredLLM(t *testing.T) {
 	empty := llmController(&config.LLMConfig{})
-	handlers := []http.HandlerFunc{
-		listModelsHandler(empty), discoverModelsHandler(empty),
-	}
-	for _, handler := range handlers {
-		response := callModelSnapshotHandler(http.MethodPost, handler)
-		if response.Code != 503 || !strings.Contains(response.Body.String(), "not configured") {
-			t.Fatalf("unconfigured LLM should be actionable: %d %s", response.Code, response.Body)
-		}
+	assertNoModels(t, callModelSnapshotHandler(http.MethodGet, listModelsHandler(empty)))
+	response := callModelSnapshotHandler(http.MethodPost, discoverModelsHandler(empty))
+	if response.Code != 503 || !strings.Contains(response.Body.String(), "not configured") {
+		t.Fatalf("discovery should require connection settings: %d %s", response.Code, response.Body)
 	}
 }
 

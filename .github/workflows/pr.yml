@@ -1,0 +1,480 @@
+name: Pull request
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      plan: ${{ steps.paths.outputs.plan }}
+      static: ${{ steps.paths.outputs.static }}
+      web: ${{ steps.paths.outputs.web }}
+      browser: ${{ steps.paths.outputs.browser }}
+      app: ${{ steps.paths.outputs.app }}
+      go: ${{ steps.paths.outputs.go }}
+      windows: ${{ steps.paths.outputs.windows }}
+      security: ${{ steps.paths.outputs.security }}
+      quickstart: ${{ steps.paths.outputs.quickstart }}
+      previous: ${{ steps.paths.outputs.previous }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: paths
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if git cat-file -e "$BASE^{commit}"; then
+            git diff --no-renames --name-only -z "$BASE" HEAD | node scripts/ci/ci-gate.mjs select
+          else
+            node scripts/ci/ci-gate.mjs select </dev/null
+          fi
+
+  static:
+    needs: [changes]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install -r requirements-docs.txt
+          mkdocs build --strict
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+      - name: Keep behavior test exceptions from growing
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/ci/test-policy.mjs "$BASE"
+      - name: Review newly disconnected production code and tables
+        if: needs.changes.outputs.app == 'true' && github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python scripts/ci/reachability.py
+      - name: Review code and CI contracts
+        if: needs.changes.outputs.app == 'true'
+        run: |
+          node --test scripts/ci/*.test.mjs
+          bash scripts/ci/line-limits_test.sh
+          bash scripts/ci/line-limits.sh
+          bash scripts/ci/ledger-append-only.sh "$(git describe --tags --abbrev=0 --match 'v*')"
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.9 -shellcheck= -pyflakes=
+          cd sidecar
+          go test -count=1 -cover ./internal/testsupport/testpolicy
+          go vet ./...
+          go vet -tags=integration,e2e,perfgate,providerlive,cloudlive,convertscale,reviewbench,reviewinputs,wired ./...
+          go build ./...
+      - uses: golangci/golangci-lint-action@v9
+        if: needs.changes.outputs.app == 'true'
+        with:
+          working-directory: sidecar
+          version: v2.14.0
+          args: --timeout 15m
+
+  web:
+    needs: [changes]
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: sidecar/web/package-lock.json
+      - name: Verify and build frontend
+        working-directory: sidecar/web
+        run: |
+          npm ci
+          npm run lint
+          npm run test -- --coverage --maxWorkers=2
+          npm run build
+          npm run check:bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dashboard
+          path: sidecar/internal/api/dist
+          if-no-files-found: error
+          retention-days: 2
+
+  browser:
+    needs: [changes]
+    if: needs.changes.outputs.browser == 'true'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: sidecar/web/package-lock.json
+      - run: npm ci
+        working-directory: sidecar/web
+      - name: Dashboard browser tests (mocked API)
+        working-directory: sidecar/web
+        env:
+          CI: "1"
+          PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/playwright-report.json
+        run: |
+          npx playwright install --with-deps chromium
+          status=0
+          npx playwright test --shard=${{ matrix.shard }}/2 --reporter=list,json || status=$?
+          node ../../scripts/ci/playwright-skip-gate.mjs test-results/playwright-report.json || status=1
+          exit $status
+
+  go:
+    needs: [changes]
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    services:
+      postgres:
+        image: ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg17-r2
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+      # ci-12: a second server, from the same image, that only the tests
+      # measuring cluster-wide state use, one at a time (testdb.Exclusive).
+      postgres-exclusive:
+        image: ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg17-r2
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5433:5432
+    env:
+      SAGE_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+      SAGE_TEST_EXCLUSIVE_URL: postgres://postgres:postgres@127.0.0.1:5433/postgres?sslmode=disable
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: sidecar/web/package-lock.json
+      - name: Verify both PostgreSQL services before shard discovery
+        run: |
+          scripts/ci/verify-test-postgres.sh ${{ job.services.postgres.id }} 17
+          scripts/ci/verify-test-postgres.sh ${{ job.services.postgres-exclusive.id }} 17
+      - name: Run weighted packages on PostgreSQL 17
+        working-directory: sidecar
+        env:
+          INDEX: ${{ matrix.shard }}
+        run: |
+          node ../scripts/ci/go-shards.mjs --shards 6 --index "$INDEX" --run
+          go run ./cmd/skipbudget -pg 17 < "go-shard-$INDEX.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: weights-${{ matrix.shard }}
+          path: sidecar/weights-*.json
+          retention-days: 7
+
+  app:
+    needs: [changes]
+    if: needs.changes.outputs.app == 'true'
+    # ubuntu-latest moved to 26.04, which Playwright 1.59 cannot install
+    # Chromium's dependencies on; stay on 24.04 until Playwright supports it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: sidecar/web/package-lock.json
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('e2e/package-lock.json') }}
+
+      - name: Log in to the GitHub container registry
+        run: echo "${{ secrets.GITHUB_TOKEN }}" |
+          docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Start the full-surface fixture (PostgreSQL 17)
+        run: bash scripts/ci/full-surface-fixture.sh 17
+
+      - name: Fixture input checks
+        run: bash scripts/ci/full-surface-fixture-test.sh "$PG_SAGE_E2E_PG_CONTAINER"
+
+      - name: Install the root suite and Chromium
+        working-directory: e2e
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Root browser suite (full surface)
+        working-directory: e2e
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/full-surface.json
+        run: |
+          status=0
+          npx playwright test login.spec dashboard.spec actions-workflow.spec settings.spec emergency-stop.spec \
+            --grep-invert 'encryption-key requirement' --workers=1 \
+            --reporter=list,json || status=$?
+          node ../scripts/ci/playwright-skip-gate.mjs test-results/full-surface.json || status=1
+          exit $status
+
+      # The missing-key check needs a server without a key, which the
+      # encrypted metadata fleet above cannot be.
+      - name: Encryption-key requirement (keyless metadata server)
+        run: |
+          bash scripts/ci/full-surface-fixture.sh keyless
+          cd e2e
+          status=0
+          PG_SAGE_E2E_BASE_URL=http://127.0.0.1:8087 \
+            PLAYWRIGHT_JSON_OUTPUT_NAME=test-results/keyless.json \
+            npx playwright test --grep 'encryption-key requirement' --workers=1 \
+            --reporter=list,json || status=$?
+          node ../scripts/ci/playwright-skip-gate.mjs test-results/keyless.json || status=1
+          exit $status
+      - name: Stop both disposable instances
+        if: always()
+        run: bash scripts/ci/full-surface-fixture.sh down
+
+      - name: Start and remove the local shop with the candidate image
+        env:
+          DEMO_IMAGE: pg-sage-shop:local
+        run: |
+          docker build -t "$DEMO_IMAGE" sidecar
+          bash scripts/ci/demo.sh
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run binary and first-hour checks on their own PostgreSQL instance
+        env:
+          JOURNEY_BASE: ${{ github.event.pull_request.base.sha }}
+          JOURNEY_RUNS: '2'
+        run: bash e2e/journey/run.sh
+
+  quickstart:
+    needs: [changes]
+    if: needs.changes.outputs.quickstart == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+      - name: Locate PostgreSQL binaries on Linux
+        if: runner.os == 'Linux'
+        run: |
+          dir="$(find /usr/lib/postgresql -type d -name bin | sort -V | tail -1)"
+          test -x "$dir/initdb"
+          echo "$dir" >> "$GITHUB_PATH"
+      - name: Locate PostgreSQL binaries on macOS
+        if: runner.os == 'macOS'
+        run: |
+          dir="$(brew --prefix postgresql@17)/bin"
+          test -x "$dir/initdb" || brew install postgresql@17
+          echo "$dir" >> "$GITHUB_PATH"
+      - name: Locate PostgreSQL binaries on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $pg = Get-ChildItem "$env:ProgramFiles\PostgreSQL" -Directory |
+            Sort-Object Name -Descending | Select-Object -First 1
+          $dir = Join-Path $pg.FullName 'bin'
+          if (!(Test-Path "$dir\initdb.exe")) { throw 'PostgreSQL utilities are missing' }
+          $dir | Out-File -Append -Encoding utf8 -FilePath $env:GITHUB_PATH
+      - name: Try the documented entry points
+        shell: bash
+        run: |
+          cd sidecar
+          file="pg_sage$(go env GOEXE)"
+          go build -o "$file" ./cmd/pg_sage_sidecar
+          "./$file" --version | grep -F 'sql-ast: libpg_query'
+          "./$file" config validate ../config.example.yaml
+      - name: Prepare the candidate container
+        if: runner.os == 'Linux'
+        run: docker build --tag pg-sage:quickstart-ci sidecar
+      - name: Start from the marked instructions on a private database
+        timeout-minutes: 12
+        run: node scripts/ci/quickstart.mjs
+
+  windows:
+    needs: [changes]
+    if: needs.changes.outputs.windows == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+      - name: Exercise Windows ACLs
+        working-directory: sidecar
+        shell: pwsh
+        run: go test -count=1 -cover -v ./internal/ownerfile
+      - name: Read the same generated key on the second start
+        working-directory: sidecar/cmd/pg_sage_sidecar
+        shell: pwsh
+        run: >-
+          go test -count=1 -cover -v encryption_key_file.go
+          encryption_key_file_test.go private_fixture_test.go
+
+  security:
+    needs: [changes]
+    if: needs.changes.outputs.security == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # govulncheck type-checks the standard library of the toolchain it
+      # runs under, so it must be built with go.mod's toolchain: one built
+      # with an older Go cannot parse a newer toolchain's sources.
+      - name: Install govulncheck
+        working-directory: sidecar
+        run: |
+          GOTOOLCHAIN="$(awk '/^toolchain /{print $2}' go.mod)"
+          export GOTOOLCHAIN
+          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+
+      - name: govulncheck (reachable vulnerabilities)
+        working-directory: sidecar
+        run: govulncheck ./...
+
+      - name: npm audit (shipped dashboard dependencies)
+        working-directory: sidecar/web
+        run: npm audit --omit=dev --audit-level=high
+
+  previous:
+    needs: [changes]
+    if: needs.changes.outputs.previous == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    services:
+      postgres:
+        image: ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg17-r2
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify PostgreSQL before the downgrade and upgrade journey
+        run: scripts/ci/verify-test-postgres.sh ${{ job.services.postgres.id }} 17
+      - run: bash scripts/ci/previous-release.sh
+
+  gate:
+    runs-on: ubuntu-24.04
+    needs: [changes, static, web, browser, go, app, security, quickstart, windows, previous]
+    if: always()
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require every selected check and a green master
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RESULTS: ${{ toJSON(needs) }}
+          PLAN: ${{ needs.changes.outputs.plan }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: node scripts/ci/ci-gate.mjs gate

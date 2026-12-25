@@ -1,6 +1,9 @@
 package pgconf
 
-import "fmt"
+import (
+	"fmt"
+	"strconv"
+)
 
 // GUCDoc is a curated documentation prior for a tunable PostgreSQL
 // parameter (A3). It grounds the LLM's config recommendations in the
@@ -212,7 +215,7 @@ var Docs = map[string]GUCDoc{
 func RangeString(d GUCDoc) string {
 	switch d.Unit {
 	case "bytes":
-		return fmt.Sprintf("%s..%s", humanBytes(d.SafeMin), humanBytes(d.SafeMax))
+		return fmt.Sprintf("%s..%s", SettingBytes(d.SafeMin), SettingBytes(d.SafeMax))
 	case "ratio":
 		return fmt.Sprintf("%.3g..%.3g", d.SafeMin, d.SafeMax)
 	case "ms":
@@ -222,15 +225,17 @@ func RangeString(d GUCDoc) string {
 	}
 }
 
-func humanBytes(b float64) string {
-	switch {
-	case b >= 1<<40:
-		return fmt.Sprintf("%gTB", b/(1<<40))
-	case b >= 1<<30:
-		return fmt.Sprintf("%gGB", b/(1<<30))
-	case b >= 1<<20:
-		return fmt.Sprintf("%gMB", b/(1<<20))
-	default:
-		return fmt.Sprintf("%gkB", b/(1<<10))
+// SettingBytes prints whole bytes in the largest unit that divides them
+// exactly, as SHOW does.
+func SettingBytes(b float64) string {
+	n := int64(b)
+	for _, u := range []struct {
+		suffix string
+		size   int64
+	}{{"TB", 1 << 40}, {"GB", 1 << 30}, {"MB", 1 << 20}, {"kB", 1 << 10}} {
+		if n >= u.size && n%u.size == 0 {
+			return strconv.FormatInt(n/u.size, 10) + u.suffix
+		}
 	}
+	return strconv.FormatInt(n, 10) + "B"
 }

@@ -11,6 +11,7 @@ import (
 // several settings are wrong, so a new check goes where it belongs in it.
 func (c *Config) validate() error {
 	return firstError(
+		c.validateDailyTokens,
 		c.validateAccess,
 		c.validateCollector,
 		c.validateAnalyzer,
@@ -35,11 +36,24 @@ func firstError(checks ...func() error) error {
 	return nil
 }
 
+type LogConfig struct {
+	Format string `yaml:"format" doc:"Daemon logs in UTC. Use text or json. Restart to apply."`
+}
+
+func (l LogConfig) validate() error {
+	if l.Format != "text" && l.Format != "json" {
+		return errors.New("log.format must be text or json")
+	}
+	return nil
+}
+
 // validateAccess checks how pg_sage is reached and connects.
 func (c *Config) validateAccess() error {
 	return firstError(
 		c.validateTLS,
+		c.Log.validate,
 		func() error { return c.API.validateTrustedOrigins() },
+		func() error { return c.API.validatePublicURL() },
 		c.validateAgentNative,
 		c.validateAuthz,
 		c.validatePostgresPort,
@@ -174,6 +188,11 @@ func (c *Config) validateOperations() error {
 
 // validateFleetDatabases checks the fleet-mode database list.
 func (c *Config) validateFleetDatabases() error {
+	if c.Mode == "standalone" && len(c.Databases) > 0 && c.Databases[0].Name != "" {
+		if err := ValidateDatabaseName(c.Databases[0].Name); err != nil {
+			return fmt.Errorf("databases[0]: %w", err)
+		}
+	}
 	if c.Mode != "fleet" {
 		return nil
 	}
@@ -182,8 +201,8 @@ func (c *Config) validateFleetDatabases() error {
 	}
 	seen := make(map[string]bool, len(c.Databases))
 	for i, db := range c.Databases {
-		if db.Name == "" {
-			return fmt.Errorf("databases[%d]: name must not be empty", i)
+		if err := ValidateDatabaseName(db.Name); err != nil {
+			return fmt.Errorf("databases[%d]: %w", i, err)
 		}
 		if db.Host == "" {
 			return fmt.Errorf("databases[%d] %q: host must not be empty", i, db.Name)
@@ -212,6 +231,9 @@ func (c *Config) validatePostgresPort() error {
 // validateTrust checks the trust level and the maintenance window grammar
 // so a typo fails at load instead of silently meaning "never".
 func (c *Config) validateTrust() error {
+	if err := c.validatePermission(); err != nil {
+		return err
+	}
 	if !IsTrustLevel(c.Trust.Level) {
 		return fmt.Errorf(
 			"trust.level must be observation, advisory, or autonomous (got %q)",

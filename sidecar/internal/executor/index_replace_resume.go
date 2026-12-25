@@ -15,6 +15,9 @@ func (e *Executor) ResumeIndexReplaces(ctx context.Context) error {
 	if e.pool == nil {
 		return nil
 	}
+	if err := e.resumeClaimedReplaces(ctx); err != nil {
+		return err
+	}
 	recs, err := e.loadOpenReplaces(ctx)
 	if err != nil {
 		return err
@@ -30,6 +33,9 @@ func (e *Executor) ResumeIndexReplaces(ctx context.Context) error {
 }
 
 func (e *Executor) resumeReplace(ctx context.Context, rec *indexReplaceRecord) error {
+	if rec.State == replaceRolledBack || rec.State == replaceOldRestored {
+		return e.resumeTerminalUndo(ctx, rec)
+	}
 	if rec.State == replaceCompleted &&
 		(rec.Phase == replacePhaseJudging || rec.Phase == replacePhaseWatch) {
 		e.watchIndexReplace(ctx, rec.ActionLogID)
@@ -83,13 +89,20 @@ func (e *Executor) resumeForward(ctx context.Context, rec *indexReplaceRecord,
 		TargetLease: operatorLease(sql, rec.ApprovedBy),
 		WaitForSlot: true,
 		Execute: func(ctx context.Context, decision ActionPolicyDecision) (int64, error) {
+			ctx, claim, err := e.resumeReplaceAttempt(ctx, rec)
+			if err != nil {
+				return 0, err
+			}
+			if err := e.confirmReplaceBuild(ctx, *rec); err != nil {
+				return 0, err
+			}
 			if err := e.recordResumedBuild(ctx, rec); err != nil {
 				return 0, err
 			}
 			if step == stepComplete {
-				return e.completeReplace(ctx, rec, nil)
+				return e.completeReplace(ctx, rec, claim)
 			}
-			return e.replaceDropStep(ctx, rec, decision, nil)
+			return e.replaceDropStep(ctx, rec, decision, claim)
 		},
 		Verify: func(ctx context.Context, actionID int64) error {
 			if rec.State == replaceCompleted {

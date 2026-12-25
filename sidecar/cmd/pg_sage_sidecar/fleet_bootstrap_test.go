@@ -129,7 +129,7 @@ func sidecarUsers(t *testing.T, p *pgxpool.Pool, roles ...string) map[string]boo
 // identities, the executor takes the action pool, and removing the
 // database closes both pools; the same database without it runs one.
 func TestFleetBootstrap_ActionIdentityPools(t *testing.T) {
-	dsn := testdb.SkipUnlessLive(t)
+	dsn := testdb.CreateDatabase(t, "actfleet")
 	role, actionDSN := actionRoleFixture(t, dsn)
 	base := parityBaseConfig(t, dsn)
 	for _, withAction := range []bool{true, false} {
@@ -151,6 +151,7 @@ func buildActionFleet(t *testing.T, base *config.Config, withAction bool,
 		db.ActionDSN = actionDSN
 	}
 	cfg.Databases = []config.DatabaseConfig{db}
+	prepareFleetLogin(t)
 	initFleetMultiDB()
 	inst := fleetMgr.GetInstance(name)
 	if inst == nil || inst.Pool == nil {

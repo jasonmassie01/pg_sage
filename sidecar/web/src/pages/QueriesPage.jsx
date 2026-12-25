@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useAPI } from '../hooks/useAPI'
 import { QueryState } from '../components/QueryState'
 import { StackedAreaChart } from '../components/StackedAreaChart'
+import { queryDetailHref } from '../lib/workload'
 import { CoverageNotice } from './QueriesCoverageNotice'
 
 // QueriesPage: the workload explorer (market-01). The top table ranks the
@@ -21,20 +22,21 @@ const PROVIDER_LABELS = {
 
 const card = { background: 'var(--bg-card)', border: '1px solid var(--border)' }
 
-function queryHref(row) {
-  const params = new URLSearchParams({ queryid: row.queryid, database: row.database })
-  return `#/query?${params}`
-}
-
-function TopRow({ row, fleet }) {
+function TopRow({ row, scope, responseDatabase }) {
+  const fleet = scope === 'all'
+  const db = row.database === undefined && !fleet ? responseDatabase : row.database
+  const matches = (fleet || scope === db) &&
+    (responseDatabase === undefined || responseDatabase === scope)
+  const href = matches && queryDetailHref(row.queryid, db)
+  const label = String(row.queryid ?? '')
   return (
     <tr data-testid="top-query-row" className="border-t"
       style={{ borderColor: 'var(--border)' }}>
       {fleet && <td className="py-1 pr-3">{row.database}</td>}
       <td className="py-1 pr-3 font-mono">
-        <a href={queryHref(row)} className="underline" style={{ color: 'var(--accent)' }}>
-          {row.queryid}
-        </a>
+        {href
+          ? <a href={href} className="underline" style={{ color: 'var(--accent)' }}>{label}</a>
+          : label}
       </td>
       <td className="py-1 pr-3 font-mono text-xs break-all max-w-md">
         {row.query || <span style={{ color: 'var(--text-secondary)' }}>
@@ -48,7 +50,8 @@ function TopRow({ row, fleet }) {
   )
 }
 
-function TopTable({ data, fleet }) {
+function TopTable({ data, scope }) {
+  const fleet = scope === 'all'
   if (!data.queries?.length) {
     const why = data.coverage === 'not_measurable'
       ? 'No query has two samples in one statistics epoch in this window yet.'
@@ -71,7 +74,8 @@ function TopTable({ data, fleet }) {
       </thead>
       <tbody>
         {data.queries.map(row => (
-          <TopRow key={`${row.database}:${row.queryid}`} row={row} fleet={fleet} />
+          <TopRow key={`${row.database}:${row.queryid}`} row={row}
+            scope={scope} responseDatabase={data.database} />
         ))}
       </tbody>
     </table>
@@ -122,7 +126,6 @@ export function QueriesPage({ database }) {
   const scope = database || 'all'
   const top = useAPI(`/api/v1/queries/top?database=${encodeURIComponent(scope)}`
     + `&order=${order}`, 60000)
-  const fleet = scope === 'all'
   return (
     <div className="space-y-6">
       <section className="rounded p-4" style={card}>
@@ -147,7 +150,7 @@ export function QueriesPage({ database }) {
         </div>
         <CoverageNotice database={scope} />
         <QueryState query={top}>
-          {data => <TopTable data={data} fleet={fleet} />}
+          {data => <TopTable data={data} scope={scope} />}
         </QueryState>
       </section>
     </div>

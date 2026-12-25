@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"strings"
 	"testing"
@@ -11,31 +10,35 @@ import (
 )
 
 // No concurrent calls: bootstrap and stderr are process-global startup state.
-// Real successful database initialization is checked by the fleet process scenarios.
+// Capture the synchronous control count before asynchronous member retries.
 func TestFleetStartupSummaryDoesNotCountFailedDatabases(t *testing.T) {
 	for _, configured := range []int{0, 1, 2} {
 		t.Run(fmt.Sprintf("configured_%d", configured), func(t *testing.T) {
-			preserveFleetRuntimeGlobals(t)
-			cfg = config.DefaultConfig()
-			cfg.Mode = "fleet"
-			configController = nil
-			cfg.Databases = nil
+			newFleetFixture(t)
 			for i := 0; i < configured; i++ {
 				cfg.Databases = append(cfg.Databases, config.DatabaseConfig{
 					Name: fmt.Sprintf("invalid-%d", i), Host: "127.0.0.1",
 					Database: "unavailable", SSLMode: "invalid-mode",
 				})
 			}
+			prepareFleetLogin(t)
 			output := captureFleetStartupLog(t)
-			want := fmt.Sprintf("0 of %d configured databases initialized", configured)
+			want := fmt.Sprintf("1 of %d configured databases initialized", configured+1)
 			if !strings.Contains(output, want) {
-				t.Fatalf("startup must distinguish failures; want %q, got %s", want, output)
+				t.Fatalf("startup must distinguish failures; want %q in %d bytes", want, len(output))
 			}
-			if got := fleetMgr.InstanceCount(); got != configured {
-				t.Fatalf("failed definitions must remain visible: got %d, want %d", got, configured)
+			if got := fleetMgr.InstanceCount(); got != configured+1 {
+				t.Fatalf("failed definitions must remain visible: got %d, want %d", got, configured+1)
 			}
-			for _, instance := range fleetMgr.Instances() {
-				if instance.Pool != nil || instance.Status.Error == "" {
+			if control := fleetMgr.GetInstance("control"); control == nil || control.Pool != pool {
+				t.Fatal("startup lost the selected login pool")
+			}
+			for name, instance := range fleetMgr.Instances() {
+				if name == "control" {
+					continue
+				}
+				status := instance.SnapshotStatus()
+				if instance.Pool != nil || status == nil || status.Error == "" {
 					t.Fatal("invalid configuration lost its disconnected error state")
 				}
 			}
@@ -45,19 +48,20 @@ func TestFleetStartupSummaryDoesNotCountFailedDatabases(t *testing.T) {
 
 func captureFleetStartupLog(t *testing.T) string {
 	t.Helper()
-	reader, writer, err := os.Pipe()
+	writer, err := os.CreateTemp(t.TempDir(), "fleet")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer reader.Close()
-	defer writer.Close()
-	previous := swapStderr(writer)
-	defer swapStderr(previous)
-	initFleetMultiDB()
+
+	func() {
+		previous := swapStderr(writer)
+		defer swapStderr(previous)
+		initFleetMultiDB()
+	}()
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	output, err := io.ReadAll(reader)
+	output, err := os.ReadFile(writer.Name())
 	if err != nil {
 		t.Fatal(err)
 	}

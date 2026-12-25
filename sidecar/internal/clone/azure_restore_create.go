@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -111,6 +110,12 @@ func (a *AzureRestoreAPI) source(ctx context.Context, api *azureHTTP) (azureSour
 		return azureSource{}, fmt.Errorf("%w: server %s names no region",
 			ErrNotAzureFlexibleServer, a.cfg.Server)
 	}
+	for key := range s.Tags {
+		if strings.EqualFold(key, AzureCreatedAtTag) {
+			return azureSource{}, fmt.Errorf("%w: the source has the reserved tag %s",
+				ErrInvalidAzureRestoreConfig, AzureCreatedAtTag)
+		}
+	}
 	return azureSource{dsn: prod.DSN, host: host, server: s}, nil
 }
 
@@ -157,11 +162,12 @@ func (a *AzureRestoreAPI) Restore(ctx context.Context, snap Snapshot,
 // azRestore is one Restore: what it asked for, so cleanup deletes exactly
 // that.
 type azRestore struct {
-	a           *AzureRestoreAPI
-	api         *azureHTTP
-	src         azureSource
-	name        string
-	pit, expire time.Time
+	a                  *AzureRestoreAPI
+	api                *azureHTTP
+	src                azureSource
+	name               string
+	pit, expire        time.Time
+	started, completed time.Time
 }
 
 // body is the new server: a PointInTimeRestore of the source in its
@@ -174,8 +180,7 @@ func (r *azRestore) body() map[string]any {
 	if tags == nil {
 		tags = map[string]string{}
 	}
-	tags[AzureReceiptTag] = r.name
-	tags[AzureExpiresTag] = strconv.FormatInt(r.expire.Unix(), 10)
+	maps.Copy(tags, r.receiptTags())
 	props := map[string]any{"createMode": "PointInTimeRestore",
 		"sourceServerResourceId": r.src.server.ID,
 		"pointInTimeUTC":         r.pit.Format(time.RFC3339),
@@ -213,7 +218,8 @@ func (r *azRestore) restore(ctx context.Context) (Clone, error) {
 		return Clone{}, fmt.Errorf("azure_restore: check server name %s is free: %w",
 			r.name, err)
 	}
-	poll, err := r.api.PutServer(ctx, r.name, r.body())
+	started := r.a.cfg.Now()
+	op, err := r.api.PutServer(ctx, r.name, r.body())
 	if err != nil {
 		err = fmt.Errorf("azure_restore: restore %s to %s: %w", r.src.server.Name, r.name,
 			err)
@@ -225,8 +231,11 @@ func (r *azRestore) restore(ctx context.Context) (Clone, error) {
 		}
 		return Clone{}, r.cleanupByName(err)
 	}
-	if err := r.wait(ctx, poll); err != nil {
+	if err := r.wait(ctx, &op); err != nil {
 		return Clone{}, err
+	}
+	if op.confirmed {
+		r.started, r.completed = started, r.a.cfg.Now()
 	}
 	return r.ready(ctx)
 }
@@ -241,12 +250,13 @@ func (r *azRestore) ready(ctx context.Context) (Clone, error) {
 	if err != nil {
 		return Clone{}, r.cleanup(fmt.Errorf("azure_restore: read the clone: %w", err))
 	}
-	if s.Tags[AzureReceiptTag] != r.name {
-		// Never delete what pg_sage cannot prove is its own; the reaper
-		// will not find it either, so the operator must.
-		return Clone{}, fmt.Errorf("%w: azure_restore: restored server %s does not carry "+
-			"the tag %s=%s, so pg_sage cannot prove it is its own and did not delete it; "+
-			"%s", ErrCloneLeftBehind, r.name, AzureReceiptTag, r.name, r.a.byHand(r.name))
+	if !s.matchesReceipt(r.name) {
+		s, err = r.tagInheritedRestore(ctx, s)
+		if err != nil {
+			return Clone{}, fmt.Errorf("%w: azure_restore: cannot confirm receipt tags for "+
+				"server %s: %w. Nothing deleted. %s", ErrCloneLeftBehind, r.name, err,
+				r.a.byHand(r.name))
+		}
 	}
 	dsn, err := r.dsn(s)
 	if err != nil {

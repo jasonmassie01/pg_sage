@@ -22,6 +22,7 @@ const (
 	EventFindings  EventType = "findings"
 	EventActions   EventType = "actions"
 	EventHealth    EventType = "health"
+	EventReview    EventType = "review"
 	EventHeartbeat EventType = "heartbeat"
 	// EventDecisions follows every successful API write (a person's
 	// decision among them) so in-process waiters (MCP wait_for_decision,
@@ -181,15 +182,17 @@ func eventsHandlerWithLifetime(b *EventBroker, lifetime time.Duration) http.Hand
 	return func(w http.ResponseWriter, r *http.Request) {
 		flusher, ok := w.(http.Flusher)
 		if !ok {
-			jsonError(w, "streaming not supported",
+			deny(w, "streaming not supported",
 				http.StatusInternalServerError)
 			return
 		}
 		// Authentication may have consumed part of the server's absolute
 		// write deadline. Give this stream its own bounded close margin;
 		// never remove the global timeout or leave a blocked write unbounded.
-		if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(lifetime + 5*time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-			jsonError(w, "streaming temporarily unavailable", http.StatusServiceUnavailable)
+		deadline := time.Now().Add(lifetime + 5*time.Second)
+		err := http.NewResponseController(w).SetWriteDeadline(deadline)
+		if err != nil && !errors.Is(err, http.ErrNotSupported) {
+			deny(w, "streaming temporarily unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		timer := time.NewTimer(lifetime)
@@ -207,33 +210,7 @@ func eventsHandlerWithLifetime(b *EventBroker, lifetime time.Duration) http.Hand
 		}
 		flusher.Flush()
 
-		// A scoped caller's visible databases are read once, at connect
-		// (apiauth-08b): a revoked grant applies at the next reconnect,
-		// at most one lifetime later.
-		visible, scoped := visibleDatabasesFrom(r.Context())
-		ch, cancel := b.Subscribe()
-		defer cancel()
-
-		ctx := r.Context()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-timer.C:
-				return
-			case evt, open := <-ch:
-				if !open {
-					return
-				}
-				if evt.Type == EventDecisions || !eventVisible(evt, visible, scoped) {
-					continue
-				}
-				if !writeEventFrame(w, evt) {
-					return
-				}
-				flusher.Flush()
-			}
-		}
+		b.streamVisibleEvents(w, r, flusher, timer.C)
 	}
 }
 
@@ -268,4 +245,35 @@ func eventVisible(evt Event, visible map[string]bool, scoped bool) bool {
 		return visible[evt.Database]
 	}
 	return fleetWideEventTypes[evt.Type]
+}
+
+func (b *EventBroker) streamVisibleEvents(w http.ResponseWriter, r *http.Request,
+	flusher http.Flusher, expires <-chan time.Time) {
+	// A scoped caller's visible databases are read once, at connect
+	// (apiauth-08b): a revoked grant applies at the next reconnect,
+	// at most one lifetime later.
+	visible, scoped := visibleDatabasesFrom(r.Context())
+	ch, cancel := b.Subscribe()
+	defer cancel()
+
+	ctx := r.Context()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-expires:
+			return
+		case evt, open := <-ch:
+			if !open {
+				return
+			}
+			if evt.Type == EventDecisions || !eventVisible(evt, visible, scoped) {
+				continue
+			}
+			if !writeEventFrame(w, evt) {
+				return
+			}
+			flusher.Flush()
+		}
+	}
 }

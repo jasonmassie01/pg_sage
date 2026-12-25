@@ -19,17 +19,14 @@ import (
 	"github.com/pg-sage/sidecar/internal/testdb"
 )
 
-// firstlook-02: the try-it and walkthrough pages start a stock postgres
-// image, where pg_sage's role has no CREATE on the database. Run each page's
-// role block as the superuser, connect with the DSN from the page's own
-// pg_sage command, and require the schema bootstrap to succeed. Run it on
-// PG 14 (PUBLIC still has CREATE on public) and PG 17.
-//
+// The old three quickstarts now lead to one role block. Test it with the
+// connection string from each runnable launch example.
+
 // No concurrency or state-transition cases: each page is set up and
 // bootstrapped once; bootstrap concurrency is covered in internal/schema.
 
 var documentedRolePages = []string{
-	"try-it-out.md", "walkthrough-linux.md", "walkthrough-windows.md",
+	"docker-remote", "docker-linux-local", "docker-desktop", "binary-unix", "binary-windows",
 }
 
 var (
@@ -50,13 +47,13 @@ func TestDocumentedRoles(t *testing.T) {
 }
 
 func bootstrapDocumentedRole(t *testing.T, admin, page string) {
-	raw, err := os.ReadFile("../../docs/" + page)
+	raw, err := os.ReadFile("../../docs/quickstart.md")
 	if err != nil {
 		t.Fatalf("read docs/%s: %v", page, err)
 	}
 	doc := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	block := pageRoleBlock(t, page, doc)
-	password := pagePassword(t, page, doc)
+	password := pagePassword(t, page, quickLaunchBlock(t, doc, page))
 
 	pool, err := pgxpool.New(context.Background(), admin)
 	if err != nil {
@@ -77,7 +74,11 @@ func bootstrapDocumentedRole(t *testing.T, admin, page string) {
 	}
 	defer db.Close()
 	mustExecAdmin(t, db, "CREATE SEQUENCE public.order_ids")
-	for _, stmt := range blockStatements(t, page, strings.ReplaceAll(block, "sage_agent", role)) {
+	statements := blockStatements(t, page, strings.ReplaceAll(block, "sage_agent", role))
+	for _, stmt := range statements {
+		mustExecAdmin(t, db, stmt)
+	}
+	for _, stmt := range statements[1:] {
 		mustExecAdmin(t, db, stmt)
 	}
 
@@ -131,8 +132,8 @@ func pagePassword(t *testing.T, page, doc string) string {
 	if !ok || password == "" {
 		t.Fatalf("docs/%s DSN %q has no password", page, dsns[0])
 	}
-	// The page runs its block in the postgres database; the DSN must target it.
-	if u.Path != "/postgres" {
+	// The documented application database is the same in every recipe.
+	if u.Path != "/mydb" {
 		t.Fatalf("docs/%s DSN targets %q, not the database the role block ran in",
 			page, u.Path)
 	}

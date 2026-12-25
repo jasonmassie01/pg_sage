@@ -61,6 +61,12 @@ func (e *Executor) takeQuiesceSlot(ctx context.Context) bool {
 	}
 }
 
+// Busy reports that a change or a rollback runs, or holds a slot and is
+// about to start.
+func (e *Executor) Busy() bool {
+	return e != nil && (e.inflight.count() > 0 || e.InFlightActions() > 0)
+}
+
 // InFlightActions is the number of actions executing now, excluding slots
 // a drain holds.
 func (e *Executor) InFlightActions() int {

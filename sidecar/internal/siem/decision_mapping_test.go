@@ -91,3 +91,10 @@ func TestDecisionTrailRemoval(t *testing.T) {
 		t.Fatalf("decision deletes: own %v, other %v", own, other)
 	}
 }
+
+func TestSingleOperatorApprovalWithoutLegacyReviewState(t *testing.T) {
+	got := approvalMapping(Record{Row: map[string]any{"single_operator": true, "policy_id": 42}})
+	if got.severity != SeverityMedium || got.activityName != "Create" {
+		t.Fatalf("missing approval notice: %+v", got)
+	}
+}

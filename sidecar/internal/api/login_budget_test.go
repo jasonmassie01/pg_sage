@@ -28,9 +28,13 @@ func freshLoginLimiters(t *testing.T) {
 	if loginRateLimitDisabled {
 		t.Skip("PG_SAGE_DISABLE_LOGIN_RATE_LIMIT=1 disables the limiters under test")
 	}
-	oldEmail, oldBudget := loginLimiter, loginFailureBudget
+	oldEmail, oldBudget, oldAddress := loginLimiter, loginFailureBudget, loginAddressBudget
 	loginLimiter, loginFailureBudget = newTestLimiter(), newTestFailureBudget()
-	t.Cleanup(func() { loginLimiter, loginFailureBudget = oldEmail, oldBudget })
+	loginAddressBudget = newTestLimiter()
+	loginAddressBudget.limit = 50
+	t.Cleanup(func() {
+		loginLimiter, loginFailureBudget, loginAddressBudget = oldEmail, oldBudget, oldAddress
+	})
 }
 
 func loginBody(email, password string) string {
@@ -56,7 +60,8 @@ func TestLoginFailureBudget_TwentyFailuresAcrossEmailsThen429(t *testing.T) {
 		t.Fatalf("attempt %d with the right password = %d %s, want 429",
 			loginFailureBudgetLimit+1, status, body)
 	}
-	if !strings.Contains(body, "too many login attempts") {
+	if !strings.Contains(body, "There were too many tries to sign in.") ||
+		!strings.Contains(body, "too_many_tries") {
 		t.Fatalf("429 body = %s, want the rate-limit message", body)
 	}
 }
@@ -86,10 +91,14 @@ func TestLoginFailureBudget_SuccessDoesNotReset(t *testing.T) {
 			got, loginFailureBudgetLimit-1)
 	}
 	fail(loginFailureBudgetLimit)
-	if status, _ := f.request(t, http.MethodPost, "/api/v1/auth/login",
+	if status, _ := f.browser(t).request(t, http.MethodPost, "/api/v1/auth/login",
 		loginBody(email, fixturePassword)); status != http.StatusTooManyRequests {
 		t.Fatalf("right password after %d failures = %d, want 429",
 			loginFailureBudgetLimit, status)
+	}
+	if status, _ := f.request(t, http.MethodPost, "/api/v1/auth/login",
+		loginBody(email, fixturePassword)); status != http.StatusOK {
+		t.Fatalf("returning browser after shared failures = %d, want 200", status)
 	}
 }
 
@@ -141,7 +150,7 @@ func captureSlog(t *testing.T) *bytes.Buffer {
 	return &buf
 }
 
-func TestLoginHandler_DBErrorReturns401AndLogsCause(t *testing.T) {
+func TestLoginHandler_DBErrorReturns503AndRefunds(t *testing.T) {
 	freshLoginLimiters(t)
 	logs := captureSlog(t)
 	pool, err := pgxpool.New(t.Context(),
@@ -160,18 +169,27 @@ func TestLoginHandler_DBErrorReturns401AndLogsCause(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("login against an unreachable database did not return")
 	}
-	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(),
-		"invalid credentials") {
-		t.Fatalf("response = %d %s, want 401 invalid credentials", rec.Code, rec.Body)
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "5" {
+		t.Fatalf("expected 503 with a 5-second retry, got %d", rec.Code)
+	}
+	var p struct {
+		Error, Fix, Code, Ref string
+		Retry                 int `json:"retry_after"`
+	}
+	if json.Unmarshal(rec.Body.Bytes(), &p) != nil || p.Retry != 5 || p.Code != "own_store_away" ||
+		p.Error != "pg_sage cannot reach its database. Your password was not checked." ||
+		p.Ref == "" || p.Fix != "Wait 5 seconds, then try again." {
+		t.Fatalf("outage must explain what happened and when to retry, got %q", p.Code)
 	}
 	out := logs.String()
-	if !strings.Contains(out, "querying user") {
-		t.Fatalf("log lacks the cause %q:\n%s", "querying user", out)
+	if !strings.Contains(out, "own_store_away") || !strings.Contains(out, p.Ref) {
+		t.Fatal("store failure lacks correlated code and reference")
 	}
 	if strings.Contains(out, "s3cret-pw-value") || strings.Contains(out, "dberr@") {
-		t.Fatalf("log leaked the password or email:\n%s", out)
+		t.Fatal("sensitive data in refusal log")
 	}
-	if got := len(loginFailureBudget.attempts["192.0.2.1"]); got != 1 {
-		t.Fatalf("budget after a DB error = %d, want 1 (fails closed)", got)
+	if len(loginFailureBudget.attempts) != 0 || len(loginLimiter.attempts) != 0 ||
+		len(loginAddressBudget.attempts) != 0 {
+		t.Fatal("an unavailable user store must not consume any guesses")
 	}
 }

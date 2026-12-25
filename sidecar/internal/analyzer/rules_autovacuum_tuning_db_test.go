@@ -26,8 +26,8 @@ CREATE TABLE rules02_av.untuned (id int PRIMARY KEY, v int);`
 
 var avTuneTables = []string{"tuned", "loose", "disabled", "untuned"}
 
-// createAvTuneFixture gives each table 1,000 live rows and 2,000 updates,
-// enough churn for the rule at min rows 500, then flushes the statistics.
+// Give the collector a baseline before the first update. Keep the
+// tables below the actual vacuum trigger while observing their growth.
 func createAvTuneFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -43,8 +43,8 @@ func createAvTuneFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 		t.Fatalf("fixture: %v", err)
 	}
 	for _, tbl := range avTuneTables {
-		q := "INSERT INTO rules02_av." + tbl + " SELECT g, 0 FROM generate_series(1, 1000) g;" +
-			"UPDATE rules02_av." + tbl + " SET v = 1; UPDATE rules02_av." + tbl + " SET v = 2"
+		q := "ALTER TABLE rules02_av." + tbl + " SET (autovacuum_vacuum_threshold=10000);" +
+			"INSERT INTO rules02_av." + tbl + " SELECT g, 0 FROM generate_series(1, 1000) g"
 		if _, err := conn.Exec(ctx, q); err != nil {
 			t.Fatalf("churn %s: %v", tbl, err)
 		}
@@ -54,12 +54,29 @@ func createAvTuneFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 	}
 }
 
+func updateAvTables(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	for _, tbl := range avTuneTables {
+		if _, err := conn.Exec(ctx, "UPDATE rules02_av."+tbl+" SET v = v+1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := testdb.FlushStats(ctx, conn.Conn()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // avTuneByTable runs the rule on snap and keys its fixture findings.
-func avTuneByTable(snap *collector.Snapshot, minRows int) map[string]Finding {
+func avTuneByTable(snap, base *collector.Snapshot, minRows int) map[string]Finding {
 	cfg := phase2Config()
 	cfg.Analyzer.AutovacuumTuneMinRows = minRows
 	out := map[string]Finding{}
-	for _, f := range ruleAutovacuumTuning(snap, nil, cfg, nil) {
+	for _, f := range ruleAutovacuumTuning(snap, base, cfg, nil) {
 		out[f.ObjectIdentifier] = f
 	}
 	return out
@@ -78,14 +95,19 @@ func TestRuleAutovacuumTuning_NoLLMRuntimeHonoursDBATuning(t *testing.T) {
 	cfg.Advisor.Enabled = true     // the default, but no LLM: no advisor runs
 	cfg.Safety.CPUCeilingPct = 100 // a busy shared test server must not skip cycles
 	coll := collector.New(pool, cfg, version, noopLog)
-	coll.WithoutConfigSnapshots()
+	coll.WithModelReadiness(func() bool { return false })
 
+	base := collectOnce(t, ctx, coll)
+	if len(avTuneByTable(base, nil, 500)) != 0 {
+		t.Fatal("tuning without a measured interval")
+	}
 	for cycle := 1; cycle <= 2; cycle++ {
+		updateAvTables(t, ctx, pool)
 		snap := collectOnce(t, ctx, coll)
 		if snap.ConfigData != nil {
 			t.Fatalf("cycle %d: ConfigData collected on a no-LLM runtime", cycle)
 		}
-		got := avTuneByTable(snap, 500)
+		got := avTuneByTable(snap, base, 500)
 		for _, skipped := range []string{"rules02_av.tuned", "rules02_av.disabled"} {
 			if f, ok := got[skipped]; ok {
 				t.Errorf("cycle %d: %s recommended: %s", cycle, skipped, f.RecommendedSQL)
@@ -96,19 +118,39 @@ func TestRuleAutovacuumTuning_NoLLMRuntimeHonoursDBATuning(t *testing.T) {
 			`ALTER TABLE "rules02_av"."loose" SET (autovacuum_vacuum_scale_factor = 0.2);` {
 			t.Errorf("cycle %d: loose finding %+v, want a 0.05 SET restoring 0.2", cycle, loose)
 		}
-		untuned, ok := got["rules02_av.untuned"]
-		if !ok {
-			t.Fatalf("cycle %d: untuned churning table not flagged: setup broken", cycle)
-		}
+		assertEffectiveVacuumServer(t, snap, base, got)
 		if cycle == 2 { // pg_sage applies its own recommendation
-			if _, err := pool.Exec(ctx, untuned.RecommendedSQL); err != nil {
-				t.Fatalf("apply %q: %v", untuned.RecommendedSQL, err)
+			if _, err := pool.Exec(ctx, loose.RecommendedSQL); err != nil {
+				t.Fatalf("apply %q: %v", loose.RecommendedSQL, err)
 			}
 		}
 	}
-	after := avTuneByTable(collectOnce(t, ctx, coll), 500)
-	if f, ok := after["rules02_av.untuned"]; ok {
+	updateAvTables(t, ctx, pool)
+	after := avTuneByTable(collectOnce(t, ctx, coll), base, 500)
+	if f, ok := after["rules02_av.loose"]; ok {
 		t.Fatalf("rule re-fired after pg_sage's own SET: %s", f.RecommendedSQL)
+	}
+}
+
+func assertEffectiveVacuumServer(t *testing.T, snap, base *collector.Snapshot,
+	got map[string]Finding) {
+	t.Helper()
+	x := snap.System.Safety
+	if x == nil || !x.Cleanup {
+		t.Fatal("no evidence that automatic cleanup is enabled")
+	}
+	f, ok := got["rules02_av.untuned"]
+	if x.VacuumScale > 0.05 && (!ok || f.Detail["effective_source"] != "server" ||
+		f.Detail["effective_scale_factor"] != x.VacuumScale) {
+		t.Fatalf("unmodified table, server factor %v: %+v", x.VacuumScale, f)
+	}
+	if x.VacuumScale <= 0.05 && ok {
+		t.Fatalf("already tuned: %+v", f)
+	}
+	noEvidence := *snap
+	noEvidence.System.Safety = nil
+	if _, ok := avTuneByTable(&noEvidence, base, 500)["rules02_av.untuned"]; ok {
+		t.Fatal("recommended tuning with unknown global factor")
 	}
 }
 

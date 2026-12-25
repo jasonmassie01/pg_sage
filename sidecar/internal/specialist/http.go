@@ -98,7 +98,11 @@ func (h *handler) authed(transport string, next identityHandler) http.Handler {
 			return
 		}
 		id.Transport = transport
-		next(w, r, id)
+		tool := ""
+		if r.PathValue("rid") != "" {
+			tool = remediationTool
+		}
+		next(w, r.WithContext(id.bind(r.Context(), tool)), id)
 	})
 }
 

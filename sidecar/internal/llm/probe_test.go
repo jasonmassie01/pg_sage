@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"github.com/pg-sage/sidecar/internal/config"
 	"testing"
 	"time"
 )
@@ -48,6 +49,19 @@ func TestProbe_FailureReopens(t *testing.T) {
 	}
 	if !c.IsCircuitOpen() {
 		t.Fatal("failed probe left the breaker admitting requests")
+	}
+}
+
+func TestProbeMissingConfiguration(t *testing.T) {
+	for _, cfg := range []config.LLMConfig{
+		{Enabled: true, Model: "m", APIKey: "test-only"},
+		{Enabled: true, Endpoint: "https://example.invalid", APIKey: "test-only"},
+		{Enabled: true, Endpoint: "https://example.invalid", Model: "m"},
+	} {
+		got := New(&cfg, noopLog).Probe(context.Background())
+		if got.Class != "not_configured" || got.Tokens != 0 || got.LatencyMS != 0 {
+			t.Fatalf("no request expected, got %+v", got)
+		}
 	}
 }
 

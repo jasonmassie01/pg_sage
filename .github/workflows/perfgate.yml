@@ -39,6 +39,24 @@ jobs:
           --health-retries 5
         ports:
           - 5432:5432
+      # ci-12: a second server, from the same image, that only the tests
+      # measuring cluster-wide state use, one at a time (testdb.Exclusive).
+      postgres-exclusive:
+        image: ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg17-r2
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5433:5432
     steps:
       - uses: actions/checkout@v4
 
@@ -48,18 +66,29 @@ jobs:
           cache-dependency-path: sidecar/go.sum
 
       - name: Check the PostgreSQL server (CI image)
-        run: scripts/ci/verify-test-postgres.sh ${{ job.services.postgres.id }} 17
+        run: |
+          scripts/ci/verify-test-postgres.sh ${{ job.services.postgres.id }} 17
+          scripts/ci/verify-test-postgres.sh ${{ job.services.postgres-exclusive.id }} 17
 
       - name: Performance gate
         working-directory: sidecar
         timeout-minutes: 35
         env:
           SAGE_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+          SAGE_TEST_EXCLUSIVE_URL: postgres://postgres:postgres@127.0.0.1:5433/postgres?sslmode=disable
           PG_SAGE_PERF_SCALE: ${{ inputs.scale }}
           PG_SAGE_PERF_REPORT: ${{ github.workspace }}/perfgate/report.md
+        shell: bash
         run: |
+          status=0
           go test ./cmd/pg_sage_sidecar -tags=perfgate \
-            -run '^(TestPerfGate|TestPerfGateFirstLook)$' -count=1 -timeout 2000s -v
+            -run '^(TestPerfGate|TestPerfGateFirstLook)$' -count=1 -timeout 2000s -json \
+            > ../perfgate.json || status=$?
+          jq -rj 'select(.Action=="output") | .Output' ../perfgate.json
+          go run ./cmd/skipbudget -pg 17 -stale=off \
+            -require 'cmd/pg_sage_sidecar TestPerfGate' \
+            -require 'cmd/pg_sage_sidecar TestPerfGateFirstLook' < ../perfgate.json || status=1
+          exit $status
 
       - name: Upload performance gate report
         if: ${{ !cancelled() }}
@@ -67,4 +96,4 @@ jobs:
         with:
           name: perfgate-${{ inputs.scale }}
           path: perfgate/
-          if-no-files-found: warn
+          if-no-files-found: error

@@ -189,7 +189,8 @@ func encodeDelta(base, cur *catalog) ([]byte, error) {
 	if base.object != cur.object {
 		return nil, fmt.Errorf("%w: object and list documents mixed", errNotEncodable)
 	}
-	d := delta{W: cur.object, N: len(cur.items), G: globalIncrements(base, cur)}
+	fields := changedFields(base, cur)
+	d := delta{W: cur.object, N: len(cur.items), G: globalIncrements(base, cur, fields)}
 	order := make([]int, 0, len(cur.items))
 	for i, k := range cur.keys {
 		bi, ok := base.pos[k]
@@ -199,7 +200,11 @@ func encodeDelta(base, cur *catalog) ([]byte, error) {
 			continue
 		}
 		order = append(order, bi)
-		values, incs, err := patchFor(base.items[bi], cur.items[i], d.G)
+		if fields != nil && (len(fields) == 0 ||
+			(len(d.G) == 0 && bytes.Equal(base.raw[bi], cur.raw[i]))) {
+			continue
+		}
+		values, incs, err := patchFor(base.items[bi], cur.items[i], d.G, fields)
 		if err != nil {
 			return nil, fmt.Errorf("element %q: %w", k, err)
 		}
@@ -233,12 +238,14 @@ func addPatch(m map[string]map[string]json.RawMessage, bi int,
 // patchFor returns the fields of cur that differ from base once the
 // global increments g are applied: integer fields as increments, every
 // other field as its value.
-func patchFor(base, cur, g map[string]json.RawMessage) (
+func patchFor(base, cur, g map[string]json.RawMessage, fields fieldSubset) (
 	values, incs map[string]json.RawMessage, err error) {
 	var lost []string
-	for f := range base {
-		if _, ok := cur[f]; !ok {
-			lost = append(lost, f)
+	if fields == nil {
+		for f := range base {
+			if _, ok := cur[f]; !ok {
+				lost = append(lost, f)
+			}
 		}
 	}
 	if len(lost) > 0 {
@@ -246,20 +253,20 @@ func patchFor(base, cur, g map[string]json.RawMessage) (
 		return nil, nil, fmt.Errorf("%w: fields removed: %s", errNotEncodable,
 			strings.Join(lost, ", "))
 	}
-	for f, v := range cur {
+	fields.visit(cur, func(f string, v json.RawMessage) {
 		b, had := base[f]
 		if had && g[f] != nil && isPlainInteger(b) {
 			b = add(b, g[f])
 		}
 		if had && bytes.Equal(b, v) {
-			continue
+			return
 		}
 		if inc, ok := increment(b, v); had && ok {
 			incs = setField(incs, f, inc)
-			continue
+			return
 		}
 		values = setField(values, f, v)
-	}
+	})
 	return values, incs, nil
 }
 

@@ -152,8 +152,14 @@ log, its outcomes, verification, the decision ledger and recommendations referen
 other through foreign keys, and part of that graph cannot move to another database. Its
 cost there is bounded: catalog snapshots are stored as changes against a keyframe,
 history tables are partitioned by day where they grow fastest, `retention.*` and
-`retention.snapshots_max_pct` cap them, and `self_budget.storage_mb` (default 10 GB)
-raises `sage_self_budget` when the `sage` schema outgrows it.
+`retention.snapshots_max_pct` cap them. The storage budget is 5% of database size
+with a 100 MiB minimum, subject to the `self_budget.storage_mb` ceiling (default 10 GiB).
+With no size reading the configured ceiling applies. Zero disables the storage budget.
+Exceeding the budget raises `sage_self_budget`. On a dedicated history store, cleanup
+can remove older monitoring samples in batches while preserving audit records,
+open findings and the information needed to undo changes. Shared history keeps its
+own aggregate retention policy. PostgreSQL can reuse freed space before the on-disk
+size of a table falls.
 
 #### Keeping telemetry history in the meta database (`history.store`)
 
@@ -169,7 +175,7 @@ What changes with `meta`:
 - Retention of the two tables runs once per process on the metadata database, with
   the same `retention.snapshots_days` and `retention.query_store_days` for every
   database. `retention.snapshots_max_pct` caps the shared table at the sum of every
-  database's cap (that percent of each database's size, at least 256 MB each).
+  database's cap (that percent of each database's size, at least 100 MiB each).
 - `sage_footprint` keeps measuring the monitored database's `sage` schema, where
   history no longer grows; its finding says where history lives.
   `self_budget.storage_mb` counts the monitored `sage` schema plus this database's
@@ -250,11 +256,14 @@ Variables that only the test suites and benches read (`SAGE_TEST_*`, `SAGE_BENCH
 | `SAGE_PG_PASSWORD` / `_FILE` | (none) | PostgreSQL password (`postgres.password`) |
 | `SAGE_PG_DATABASE` | `postgres` | PostgreSQL database name (`postgres.database`) |
 | `SAGE_PG_SSLMODE` | `prefer` | PostgreSQL sslmode (`postgres.sslmode`) |
-| `SAGE_PG_MAX_CONNS` | `2` | Max PostgreSQL connections in the pool (`postgres.max_connections`) |
+| `SAGE_PG_MAX_CONNS` | `2` | Max PostgreSQL connections for collection, analysis and pages (`postgres.max_connections`) |
 | `SAGE_META_DB` / `_FILE` | (none) | Metadata database connection string; selects meta-db fleet mode |
 | `SAGE_PROMETHEUS_PORT` | `8187` | Port for Prometheus metrics, 1 to 65535; keeps the host of `prometheus.listen_addr` (default `127.0.0.1`) |
 | `SAGE_PROMETHEUS_ADDR` | (none) | Whole `host:port` of the separate `/metrics` listener (`prometheus.listen_addr`); wins over `SAGE_PROMETHEUS_PORT` when both are set |
-| `SAGE_RATE_LIMIT` | `60` | Max requests per minute per IP on the REST API; zero or negative means the default |
+| `SAGE_PUBLIC_URL` | (none) | Public address for links in notifications (`api.public_url`). |
+| `SAGE_API_ADDR` | (none) | API listen address (`api.listen_addr`). The flag `--api-addr` takes precedence |
+| `SAGE_IN_CONTAINER` | (none) | Set by the container image for startup guidance |
+| `SAGE_RATE_LIMIT` | `600` | Max requests per minute per IP on the REST API; zero or negative means the default |
 | `SAGE_API_TRUSTED_ORIGINS` | (none) | Comma-separated `api.trusted_origins`: browser origins allowed to send cross-origin API writes ([CSRF](security.md#csrf-and-cross-origin-requests)) |
 | `SAGE_API_KEY` / `_FILE` | (none) | Legacy config field; the current web/API path uses session login cookies |
 | `SAGE_API_URL` | (none) | The sidecar API the `plan` command calls: `https://`, or `http://` only to a loopback host |
@@ -273,9 +282,10 @@ Variables that only the test suites and benches read (`SAGE_TEST_*`, `SAGE_BENCH
 | `SAGE_BREAK_GLASS_PASSWORD_HASH` / `_FILE` | (none) | bcrypt hash of the [break-glass admin](security.md#break-glass-admin) password |
 | `SAGE_BOOTSTRAP_ADMIN_EMAIL` | (none) | Email of the first admin, created only when the users table is empty |
 | `SAGE_BOOTSTRAP_ADMIN_PASSWORD` / `_FILE` | (none) | Password of that first admin; its `_FILE` must be mode 600 or 400 |
+| `SAGE_PERMISSION` | (none) | Pin the default database permission at startup (watch, ask or act). Per-database permission takes precedence. |
 | `SAGE_TRUST_LEVEL` | `observation` | Operator trust ceiling (`trust.level`): `observation`, `advisory` or `autonomous` |
 | `SAGE_POLICY_PROFILE` | `unattended` | Bootstrap standing-policy profile (`policy.profile`): `staffed` or `unattended` |
-| `SAGE_VALUE_TOIL_MODEL_VERSION` | `1` | Active calibrated toil-model version (`value.toil_model_version`) |
+| `SAGE_VALUE_TOIL_MODEL_VERSION` | (none) | Retired. Remove this variable. |
 | `SAGE_CODE_HOST_TOKEN` / `_FILE` | (none) | Read token for `agents.code_host` (call-site lookups); never logged |
 | `SAGE_APPROVAL_PRS_TOKEN` / `_FILE` | (none) | Write token for `policy.approval_prs` (opens, comments on and closes approval PRs); never logged |
 | `SAGE_LLM_API_KEY` / `_FILE` | (none) | API key for Gemini or any OpenAI-compatible LLM |
@@ -299,6 +309,9 @@ Variables that only the test suites and benches read (`SAGE_TEST_*`, `SAGE_BENCH
 | `SAGE_OAUTH_CLIENT_SECRET` / `_FILE` | (none) | OAuth client secret (`oauth.client_secret`) |
 | `SAGE_OAUTH_ISSUER_URL` | (none) | OIDC issuer URL (`oauth.issuer_url`) |
 | `SAGE_OAUTH_REDIRECT_URL` | (none) | OAuth redirect URL (`oauth.redirect_url`); must match the URI registered at the provider |
+| `SAGE_MIGRATION_ENABLED` | `true` | Read-only migration advice. |
+| `SAGE_MIGRATION_ACTIVITY_POLLING` | `true` | Check for running DDL. |
+| `SAGE_MIGRATION_LOG_DETECTION` | `true` | Check DDL in readable logs. |
 | `SAGE_MCP_ENABLED` | `true` | Serve the MCP endpoint (`mcp.enabled`); `false` or `0` turns it off |
 | `SAGE_MCP_TRANSPORT` | `http` | MCP transport (`mcp.transport`): `http` (credential required) or `stdio` |
 | `SAGE_VERIFY_WINDOW_MINUTES` | `120` | Initial verification window in minutes (`verify.window_minutes`) |
@@ -453,7 +466,7 @@ retention:
   sage_size_warning_pct: 10
 
 briefing:
-  schedule: "0 6 * * *"         # cron expression; "" turns briefings off
+  schedule: "0 9 * * 1"         # Monday 09:00. Set "" to turn briefings off.
   channels: ["stdout"]          # stdout, slack
   slack_webhook_url: ""         # reconciled into the channel config:slack:briefing
   fleet_mode: rollup            # fleet only: rollup (one message) or per_database
@@ -461,35 +474,25 @@ briefing:
   dba_hour_rate_usd: 0          # cost of one DBA hour; 0 shows hours only
 ```
 
-Each scheduled briefing sends a **digest** (ux-02b): what pg_sage did since the
-previous one, in a fixed order.
+The weekly note runs on Mondays at 09:00 by default. It follows the message time zone
+(`alerting.timezone`). It uses recorded work and open issues, including missing checks.
+No model writes the headline or summary. The weekly claim prevents another copy for
+the same scope and week. A missed run can be caught up within 48 hours. An existing
+custom cron expression stays in effect. Clear the schedule to stop scheduled notes.
 
-1. **Did**: the changes in the window, from the outcome ledger (`GET /api/v1/outcomes`).
-2. **Verified or reverted**: verified, reverted, inconclusive and pending counts.
-3. **Saved**: DBA hours, with dollars only when `briefing.dba_hour_rate_usd` is set
-   (pg_sage ships no rates).
-4. **Needs you**: what waits in the inbox, by kind (`GET /api/v1/inbox`).
-5. **Could not do and why**: the open held-back decisions (`GET /api/v1/decisions`),
-   grouped by reason.
+The scheduled digest is an info-level `digest_ready` event. Notifications applies the
+configured Slack, email, Teams, Telegram and webhook rules. Existing `digest_ready`
+event rules and digest class rules, even disabled ones, prevent creation of an
+automatic fallback. Without either rule, pg_sage adds a rule on the first suitable
+enabled channel. The fallback excludes Jira, PagerDuty, Opsgenie and incident.io.
+Disable that rule to stop those digests. Deleting the last rule allows automatic
+creation again. `briefing.slack_webhook_url` with `slack` in `briefing.channels`
+creates or updates the managed `config:slack:briefing` channel and its `digest_ready`
+rule at startup and on a live change. Removing that configuration removes the channel.
+`stdout` prints locally. To check a late verdict, incomplete data or delivery receipt,
+see [Follow a change from approval to the scheduled digest](decision-delivery.md).
 
-Every count is computed by pg_sage. With an LLM configured, the model may write
-the one-sentence headline from the counts alone (no database, object or SQL is
-sent); a reply that is empty, longer than 200 characters, not one plain sentence,
-names an identifier, times out or is rate limited is replaced by the computed
-headline ("6 changes, 5 verified, 1 reverted, 2 need you"), and the reason is
-logged and stored with the digest.
-
-The digest is the notification event `digest_ready` (severity `info`), sent at
-once through Notifications, so Slack, email, Teams, Telegram and webhook channels
-receive it under their rules. When no `digest_ready` rule exists, pg_sage adds one
-on the first enabled channel that suits a digest (never PagerDuty, Opsgenie or
-incident.io); disable that rule to stop digests there (deleting it brings the
-default back). `briefing.slack_webhook_url` with `slack` in `briefing.channels` is
-reconciled into the managed channel `config:slack:briefing` with a `digest_ready`
-rule, at startup and on a live change; removing it removes the channel. `stdout`
-prints the digest locally. The briefing has no Slack post path of its own any more.
-
-With `briefing.only_when_changed: true` (the default) an empty digest, or one
+For custom schedules with `briefing.only_when_changed: true`, an empty digest or one
 equal to the last digest delivered for the same database (or the fleet roll-up),
 is stored but not sent; its row says `suppressed_unchanged`. Two sidecars that
 both produce the same digest send it once. `false` sends every scheduled digest,
@@ -513,6 +516,12 @@ read it as the resource `pgsage://databases/{database}/briefings/latest`
 ([MCP resources](mcp.md#resources)).
 
 ---
+
+## Service logs
+
+Use `log.format: text` for UTC console logs or `log.format: json` for structured
+service logs. Restart the process after changing this setting. A first sign-in
+password is delivered separately on standard error when no bootstrap password is set.
 
 ## Key Settings Reference
 
@@ -582,16 +591,23 @@ Stored overrides (`sage.config`) are checked again when they are replayed at sta
 config-file reload and when an override is deleted: a row whose key is not a settable override,
 or whose value fails its range, is skipped with a warning that names the key, its scope and its
 `updated_at` (never the value). An invalid stored `trust.maintenance_window` replays as `never`,
-so the window stays closed. If the stored overrides together leave an invalid configuration,
-startup exits naming the key and a reload keeps the previous configuration. A settings save that
-would produce an invalid configuration answers `400` with the key.
+so the window stays closed.
+
+A stored setting never stops the next start. If the stored overrides together leave an invalid
+configuration, the group at fault (the first part of the key, such as `alerting`) is left out at
+startup, on a reload and on a resync: one group if that is enough, else each group that breaks the
+result. It gives one ERROR in the log, a line at the top of Settings and an entry in `skipped` of
+`GET /api/v1/config/global` (`{"group", "reason", "keys"}`, an empty array when nothing is
+skipped). The rows stay stored until someone changes or removes them. An invalid file, environment
+variable or flag still ends the start. A settings save goes through the same checks: it answers
+`400 {"code": "setting_invalid"}` with the reason and stores nothing.
 
 ### Core
 
 | Parameter | Default | Description |
 |---|---|---|
 | `mode` | `standalone` | `standalone` (one database), `fleet` (YAML `databases`), or `meta` (inferred from `--meta-db`). `mode: standalone` together with `meta_db` / `--meta-db` is a startup error: leave `mode` unset (meta is inferred) or set `mode: meta`. The former `extension` mode was removed with the C extension and is rejected at startup |
-| `postgres.max_connections` | `2` | Connection pool size |
+| `postgres.max_connections` | `2` | Connections for collection, analysis and pages. pg_sage opens up to 2 more for sign-in and the emergency stop, and up to 4 while a change runs |
 | `postgres.sslmode` | `prefer` | SSL mode (`disable`, `prefer`, `require`, `verify-ca`, `verify-full`) |
 
 ### Collection & Analysis
@@ -619,7 +635,7 @@ would produce an invalid configuration answers `400` with the key.
 | `self_budget.cpu_ms_per_cycle` | `600` | CPU time the sidecar process may use per collector cycle (all databases it monitors together), in ms; 600 is 1% of one core at the default 60 s interval. The cycle is the global `collector.interval_seconds`, not a database's own collector period. One process watch measures it once for the sidecar: over budget raises one `sage_self_budget` finding on the `sidecar` object, kept on the lowest-named connected database (the next one when that database refuses the write), never one per database. `0` disables. `0`-`3600000` |
 | `self_budget.db_time_ms_per_hour` | `0` | Database time pg_sage's own statements may use per hour on each database, in ms. `0` keeps `analyzer.self_cost_budget_ms` (per collector cycle) as the database-time budget, so one breach never raises two findings. That inherited budget is per cycle of each database's own collector: `analyzer.self_cost_budget_ms` x 3600 / its period in seconds (in fleet mode a database whose collector runs every 120 s inherits half the hourly budget of one at 60 s). `/metrics` exports it per database as `pg_sage_self_budget_database{database,resource="db_time"}` and compares `pg_sage_self_budget_exceeded{database,resource="db_time"}` with it; `pg_sage_self_budget{resource="db_time"}` stays the value at the configured `collector.interval_seconds`. An explicit value applies to every database as-is; when it is below 1% of one backend (36000 ms/h) it also tightens the budget the derived `collector.interval_seconds` is sized to. `0`-`3600000` |
 | `self_budget.blocks_per_hour` | `18000000` | Shared buffer blocks (8 KB, hit or read) pg_sage's own statements may touch per hour on each database (5,000 a second). `0` disables. `0`-`1000000000000` |
-| `self_budget.storage_mb` | `10240` | Size the `sage` schema (tables, TOAST, indexes) may reach on each database, in MB; complements the relative `retention.sage_size_warning_pct`. `0` disables. `0`-`10485760` |
+| `self_budget.storage_mb` | `10240` | Maximum storage budget in MiB. The limit is 5% of database size with a 100 MiB minimum, capped here. `0` disables. `0`-`10485760` |
 | `baseline.enabled` | `true` | Fold each cycle's workload into hour-of-week buckets (`sage.baseline_samples`) and raise [`workload_anomaly`](findings.md#workload_anomaly) when a value is far above the same hour in earlier weeks; `query_regression` then judges a statement whose bucket is active against that bucket. Uses only collected data, no new query on the monitored database. `false` resolves open anomalies. Restart to change |
 | `baseline.weeks` | `4` | Earlier weeks a bucket is scored against. A bucket with data from fewer than 3 weeks is learning and never fires, so findings start after 3 weeks of history. Retention keeps `weeks` + 1 weeks and 2 days (time-zone slack) of `sage.baseline_samples` (at most `max_query_keys` x 168 x (`weeks` + 1) statement rows per database). `3`-`52`. Restart to change |
 | `baseline.timezone` | `UTC` | IANA zone of the buckets (Monday 00:00 is bucket 0), e.g. `America/Chicago`; buckets follow the local wall clock across daylight-saving shifts. An unknown zone fails the config load. Changing it moves every bucket: expect learning again. Restart to change |
@@ -627,7 +643,7 @@ would produce an invalid configuration answers `400` with the key.
 | `baseline.z_critical` | `6` | Robust z for a critical anomaly; a statement also needs at least 10% of the interval's DB time. A critical anomaly starts one read-only Sage SRE investigation per episode. At least `z_warning` |
 | `baseline.max_query_keys` | `500` | Statements per database given a baseline each cycle, the largest interval time first. Statement baselines need `pg_stat_statements`; backends, WAL (`pg_stat_wal`, PG 14+) and lock-graph waits work without it. `0` keeps only those. `0`-`5000` |
 | `baseline.min_delta_ms` | `5` | Smallest rise over the bucket median, in ms, before a statement can be anomalous, so quiet buckets do not alarm. Fixed floors apply to the other metrics: 5 sessions for backends, 1 MiB/s for WAL, 3 sessions for a wait class. `0` or more |
-| `rca.lock_chain_interval_seconds` | `60` | Seconds between lock-chain fast-path checks. Each check opens or updates the `lock_contention` incident (with the root blocker's pid, `backend_start` and query identity) and sends `incident_detected` without waiting for the analyzer cycle. `0` disables the fast path; otherwise `10`-`3600`. Escalation and auto-resolution still count analyzer cycles. Restart to change |
+| `rca.lock_chain_interval_seconds` | `15` | Seconds between checks for blocked work. An observed wait is checked again at one minute. During an open incident, checks run every 5 seconds. Set `0` to disable these checks or choose `10`–`3600` seconds. Restart to change. |
 | `rca.log_fast_path_interval_seconds` | `5` | Seconds between log fast-path passes. Each pass takes the critical log signals (PANIC and crashes, disk full, out of memory, refused connections, deadlocks, wraparound, corruption, WAL archive and WAL segment failures), opens or updates their incidents and sends `incident_detected` without waiting for the analyzer cycle. Other log signals still wait for the cycle. `0` disables the log fast path; otherwise `1`-`3600`. Escalation still counts analyzer cycles; log incidents auto-resolve after `rca.log_quiet_minutes`. In a YAML fleet each database on a cluster runs its own pass. Restart to change |
 | `rca.log_quiet_minutes` | `0` | Minutes a log incident (deadlocks, refused connections and the other log signals) must go without a new occurrence before it auto-resolves (`resolution_reason` "no log occurrence for N minutes"). Clear analyzer cycles do not count for log incidents: a deadlock every 15 minutes is one open incident, not a detect/resolve pair each time. `0` uses `rca.dedup_window_minutes` (default 30); otherwise `1`-`1440`, and at most `rca.stale_after_hours`. Metric incidents still resolve after `rca.resolution_cycles` clear cycles. Restart to change |
 | `rca.recurrence_renotify_hours` | `6` | Hours after a log incident resolves during which a recurrence of it (same identity, linked through `previous_incident_id`) at the same or a lower severity is recorded but sends no `incident_detected`, and its resolution sends no `incident_resolved` unless it escalated. A severity rise always notifies. pg_sage logs each suppressed notification at DEBUG. Metric incidents are always notified. `1`-`168`. Restart to change |
@@ -1188,9 +1204,8 @@ one's; when the meta database's clock cannot be read, the samples count as unrea
 
 `verify.method` picks the verifier that decides (`v1`, `shadow`, `v2` or `auto`,
 default `auto`): `shadow` computes verification v2 beside v1 and acts on v1, `v2`
-acts on v2, and `auto` is `v2` only on a database whose latest verifier back-test
-passed within 35 days, `shadow` otherwise: v2 becomes a database's verifier once its
-own back-test passes (see [verification.md](verification.md)). The weekly back-test
+acts on v2, and `auto` currently stays in shadow even after a passing back-test
+(see [verification.md](verification.md)). The weekly back-test
 draws `verify.backtest_placebos` placebo steps (default 300, 200-10000) and stops,
 storing nothing, after `verify.backtest_max_runtime_minutes` (default 10, 1-1440);
 `pg_sage_sidecar verifier-backtest --database NAME` runs one by hand. In v2 a "No change" result keeps the index instead of
@@ -1357,7 +1372,12 @@ value (`pg_settings`; for `ALTER DATABASE`, the stored setting read in a fresh s
 becomes `rolled_back`. Anything else, including a statement it cannot probe, becomes
 `rollback_failed` with the reason `interrupted during rollback: ...`. An INVALID index left
 by an interrupted `CREATE INDEX CONCURRENTLY` is named in that reason: drop it with
-`DROP INDEX CONCURRENTLY` before retrying. Outcome writes are retried three times with
+`DROP INDEX CONCURRENTLY` before retrying. While the rollback's recovery attempt is still
+open, only an index rollback the catalog shows not in effect is settled this way (the attempt
+becomes `failed`); otherwise the action stays `rolling_back` with what the probe found as its
+reason. 2.7.0 has no command that settles such an attempt: settle it by hand as described in
+[Deep Review, Evidence and recovery](deep-review.md#evidence-and-recovery), and the next
+cycle settles the action from the catalog. Outcome writes are retried three times with
 backoff; a write that still fails is logged with the action id and outcome, and an operator
 rollback whose DDL ran reports that its outcome was not recorded. The Actions page offers
 **Retry rollback** on `rollback_skipped` and `rollback_failed` actions that have rollback
@@ -1499,7 +1519,8 @@ fleet mode). When the window opens, the executor asks the policy gate again
 under the policy then in force, so an emergency stop, a narrowed policy or a
 revised recommendation withholds it and returns it to pending with the
 reason. A schedule covers one window: if the sidecar misses the window, the
-item returns to pending. A chat Approve refused for any other reason leaves
+item returns to pending. Scheduling extends the proposal's expiry to the
+window's close, so a window that opens days later still runs. A chat Approve refused for any other reason leaves
 the card usable. The next opening is searched for 8 days; a window that does
 not open (with room for the margin) in that time is refused as before.
 
@@ -1566,7 +1587,7 @@ budget.
 | `llm.optimizer.rejection_memory.skip_llm_after` | `3` | After this many consecutive answers about a tuning case were all wasted (every proposal rejected or already measured, or the answer empty or malformed), the agent stops asking the model about the case until it changes materially (its statements, or a call-volume or mean-time change of `call_volume_ratio`/`mean_time_ratio`) or `max_age_days` passes (1-100). A provider failure neither extends nor breaks the streak. Exported as `pg_sage_optimizer_llm_calls_skipped_total{database}`; skipped what-ifs as `pg_sage_optimizer_whatif_skipped_total{database}` |
 | `llm.optimizer_llm.enabled` | `false` | Dedicated optimizer model; adds a second client with its own `token_budget_daily`. It inherits `llm.api_key` only when `llm.optimizer_llm.endpoint` is empty or on the same origin as `llm.endpoint`; otherwise set `llm.optimizer_llm.api_key` |
 | `llm.review_llm.enabled` | `false` | Dedicated Sage Review model, the same keys as `llm.optimizer_llm` (`endpoint`, `api_key`, `model`, `timeout_seconds`, `token_budget_daily`, `cooldown_seconds`, `max_output_tokens`, `fallback_to_general`). When off, the review uses the optimizer model when enabled, else the general client. The general key is sent only to the same origin |
-| `advisor.enabled` | `true` | LLM configuration advisor (WAL, connections, rewrites, bloat). With `advisor.memory_enabled` / `advisor.vacuum_enabled` it also lets the tuning agent propose server settings / table storage parameters. In fleet mode one database per PostgreSQL instance owns the instance settings: only it runs the WAL and connection reviews and proposes `ALTER SYSTEM` or managed parameter changes (see [Several databases on one PostgreSQL instance](walkthrough-fleet.md#several-databases-on-one-postgresql-instance)) |
+| `advisor.enabled` | `true` | LLM configuration advisor (WAL, connections, rewrites, bloat). With `advisor.memory_enabled` / `advisor.vacuum_enabled` it also lets the tuning agent propose server settings / table storage parameters. In fleet mode one database per PostgreSQL instance owns the instance settings: only it runs the WAL and connection reviews and proposes `ALTER SYSTEM` or managed parameter changes (see [Several databases on one PostgreSQL instance](fleet.md#several-databases-on-one-postgresql-instance)) |
 | `advisor.interval_seconds` | `86400` | Seconds between model reviews of each configuration sub-advisor (WAL, connections, rewrites, bloat), scheduled per sub-advisor in `sage.advisor_runs` so a restart within the interval makes no model call and concurrent cycles make one. A run counts only on success: a model or token-budget failure retries after 1 h, doubling per consecutive failure, never later than this interval. Every cycle, without the model, open advisor findings are re-checked: a WAL or connection setting resolves once the live `pg_settings` value equals the recommended one (units normalized, `4GB` = `4096MB`), a rewrite once its query has been absent from `pg_stat_statements` for 3 cycles, a bloat finding once its table stays under 10% dead tuples (or 1,000 rows) for 2 cycles. An open finding keeps only its own setting, query or table out of the next review; the rest of its category is still reviewed |
 | `tuner.hint_absent_cycles` | `3` | Analyzer cycles an open `query_tuning` finding's statement must be absent from `pg_stat_statements`, or below the tuner's admission thresholds, before the finding resolves; the wait is N x the analyzer interval. 0 or less means 3 (see [hint verification](hint-verification.md#when-a-query_tuning-finding-resolves)) |
 | `tuner.param_shape_min_variants` | `20` | Distinct pg_stat_statements queryids of one statement shape, its `IN ($1, ...)` and `= ANY (ARRAY[$1, ...])` parameter lists collapsed, before the tuner reports a `query_parameterization` finding (advice to use prepared statements or one array parameter; no SQL, no hint). Read from the collector's latest snapshot, so it adds no pg_stat_statements read. Off on PostgreSQL 18, which squashes lists. 2-1000 (see [hint verification](hint-verification.md#when-the-tuner-reports-query_parameterization)) |
@@ -1851,7 +1872,7 @@ and `?finding_source=<subsystem>`, which keeps one subsystem's open findings
 (`optimizer`, `rules`, `forecaster`, ...; the response's `finding_sources`
 lists them) and leaves out incidents and query hints. An unknown value
 answers `400` `unknown_finding_source`. See
-[Cases API fields](walkthrough-fleet.md) for the full response.
+[Case response fields](api.md#the-cases-response-in-a-fleet) for the full response.
 
 SSO (`oauth.*`) validates the OIDC `id_token` with PKCE and a nonce, can map
 IdP groups to roles (`oauth.role_mapping`, `oauth.groups_claim`,
@@ -3042,7 +3063,7 @@ When the trends read reaches its row cap, the categories it may have cut are not
 until it fits again (logged once). A standby samples nothing (it is read-only).
 In fleet mode the cluster runways (`xid`, `mxid`, `disk` and every `slot:<name>`) are
 reported by one owner database per cluster, not once per database; see
-[Cluster runways and forecasts](walkthrough-fleet.md#cluster-runways-and-forecasts).
+[Cluster runways and forecasts](findings.md#cluster-runways-and-forecasts).
 
 Anti-wraparound autovacuum freezes a table once its age passes `autovacuum_freeze_max_age`,
 which resets the age, so below that setting the XID runway is bounded by freezing however
@@ -3768,9 +3789,17 @@ or approves. See [Ask Sage](ask-sage.md).
 
 ### Sage Review
 
-Sage Review grades each database against the versioned rubric `pg_sage-rubric/1`,
-deterministic and read-only; it writes only `sage.review_run` and `sage.review_grade`. See
-[Sage Review](review.md).
+[Sage Review](review.md) grades each database against the versioned rubric
+`pg_sage-rubric/1`. Grading is deterministic. It writes the grade and run in the
+database's `sage` schema. The [Deep Review preview](deep-review.md) can also record
+evidence, investigations, observations and advice after a scheduled review.
+
+Use the preview only in a disposable environment. For a first evaluation, set
+`review.model_pass: "off"` before enabling Deep Review and restart. Its normal
+`auto` setting permits the [model pass](review.md#model-pass) to send pack data,
+candidate details and grade information to a configured provider. Discovery can
+also send bounded history and diagnostic summaries. Disabling discovery alone still
+permits the model to rank candidates. Other model clients have separate settings.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -3778,18 +3807,50 @@ deterministic and read-only; it writes only `sage.review_run` and `sage.review_g
 | `review.grade_interval_hours` | `24` | Hours between two grades of one database (1-720). Restart to change |
 | `review.window_days` | `90` | Days of history the review generators judge (14-100). The workload pack is the shorter of this and the retained rollups; a shorter pack is reported as partial coverage. Restart to change |
 | `review.large_table_bytes` | `10737418240` | Bytes (1 GiB-1 PiB, default 10 GiB) from which the schema-debt generator advises range-partitioning an unpartitioned table that a date or timestamp key orders in time (advice only), and above which a reviewed migration starts a `large_migration` review. Restart to change |
-| `review.calendar_days` | `30` | Days (1-365) after the last full review at which the calendar trigger starts the next one; event triggers start one sooner ([review.md](review.md#triggers)). Restart to change |
+| `review.calendar_days` | `30` | Ordinary calendar interval in days (1–365). Restart to change |
 | `review.min_interval_hours` | `24` | Hours (1-168) inside which review triggers join one review run, counted from the first trigger; `pre_upgrade` starts a run at once. Restart to change |
 | `review.triage_model` | `""` | Model id, served by the general `llm` endpoint, that triages a fleet's rollup ([review.md](review.md#fleet-tiering)); empty uses the general client's model. Fleet and meta mode only. Restart to change |
 | `review.fleet_deep_max` | `30` | Most deep reviews a fleet schedules for its triage outliers per calendar month, UTC (0-1000; 0 schedules none); the rest wait for the next month. Restart to change |
-| `review.model_pass` | `auto` | The model pass that ranks, attacks and links a review's candidates and writes its report ([review.md](review.md#model-pass)): `auto` runs it when a model is usable, `on` makes a missing model a failed pass, `off` keeps the deterministic ranking and templated text. The model reads only the pack's model tier and never writes SQL that runs |
+| `review.model_pass` | `auto` | Use a model when available. See modes below. Restart to change |
 | `review.model_runs` | `3` | Independent model runs combined by `review.consensus`; odd, 1-5. `1` applies no consensus and the report says "single run" |
 | `review.consensus` | `majority` | `majority` keeps a candidate most runs keep, at its median rank; `refute` has a second run refute the first run's picks with cited evidence |
-| `review.hash_identifiers` | `false` | Replace schema, table, index and column names with keyed pseudonyms in what the review model reads; the report shows the real names. Needs `encryption_key`. Decision D3 (OWNER ACTION) may flip the default |
-| `review.gate.min_reviews` | `50` | Reviews on real databases, each with a finished model pass of the running review model, that the model gate needs before G-M1 or G-M2 decides (1-10000). A proposal for the owner (decision D11). See [the model gate](review.md#scorecard-and-the-model-gate). Restart to change |
-| `review.gate.max_gap_points` | `10` | G-M1 passes when the model's verified-improved rate is at least the generators' rate minus this many percentage points (0-100). A pass only files an inbox promotion; an admin grants it. A proposal for the owner (decision D11). Restart to change |
-| `review.gate.max_revert_pct` | `2` | G-M1 passes when at most this percent of the model's decided steps were reverted (0-100). A proposal for the owner (decision D11). Restart to change |
-| `review.gate.fixture_databases` | `[]` | Database names whose reviews never count toward G-M1 or G-M2 (bench and game-day fixtures). Databases named by a clone receipt never count either. Restart to change |
+| `review.hash_identifiers` | `false` | Use keyed pseudonyms for schema, table, index, column, CTE and function names and the family ids and plan fingerprints derived from them; user-defined column types show as pseudonyms or `?`. Reports restore local names. Requires `encryption_key`. The provider still sees the database label. |
+| `review.gate.min_reviews` | `50` | Minimum qualifying reviews per model and database (1–10000) |
+| `review.gate.max_gap_points` | `10` | Maximum improvement rate shortfall in points (0–100) |
+| `review.gate.max_revert_pct` | `2` | Maximum share of decided model reviews reverted (0–100%) |
+| `review.gate.fixture_databases` | `[]` | Fixture database names excluded from qualification |
+
+The model pass modes are `auto`, `"on"` and `"off"`. The explicit `"on"` setting treats
+a missing model as a failed pass. A budget or provider outage can still prevent a
+call. The `"off"` setting uses the deterministic ranking. Changes to the
+[model gate](review.md#scorecard-and-the-model-gate) require a restart. Clone receipts
+and Deep Review investigations are excluded from qualification.
+
+#### Deep Review settings
+
+Under `review.deep_review`, these settings take effect on restart. Use the
+[complete example](deep-review.md#configuration) to keep automatic model use off.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Investigate scheduled reviews when `review.enabled` is true |
+| `discovery_enabled` | `true` | Check rollups and permit bounded model reads |
+| `proposals_enabled` | `false` | Allow a pending human index plan. Requires discovery |
+| `clone_experiments` | `false` | Compare statistics on a separately authorized clone |
+| `schedule_days` | `7` | Replace the ordinary calendar interval in days (1–365) |
+| `max_active_investigations_per_database` | `1` | Exactly one active investigation per database |
+| `max_steps_per_episode` | `12` | Model turn limit across samples (1–64) |
+| `max_tool_calls_per_episode` | `20` | Calls across resumptions, including generators (1–100) |
+| `max_episode_seconds` | `300` | Episode timeout in seconds (1–3600) |
+| `max_tokens_per_episode` | `100000` | Token reservation across resumptions (1–1000000) |
+| `max_investigation_age_days` | `14` | Reasoning lifetime in days (1–90) |
+| `history_profile` | `review_telemetry_v1` | Only supported historical reader |
+| `live_profile` | `review_catalog_v1` | Only supported catalog reader |
+
+Stopping investigations blocks new pilot submissions and approvals. Already approved
+work remains under the plan engine's control. Explicitly switching off
+`proposals_enabled` also revokes dispatch of unstarted pilot changes. See
+[operator controls](deep-review.md#reading-the-result) before changing either switch.
 
 ### Forecaster
 
@@ -4093,8 +4154,10 @@ under `sidecar/internal/logwatch/testdata/`. To cover a new major, run
 `alerting.enabled` is true the block is checked at startup, and a sidecar whose routes would
 send nothing refuses to start with an error naming the key (for example
 `alerting.routes[0].channels[0] "Slack" is not a configured channel ... did you mean "slack"?`).
-The Slack URL and PagerDuty key may instead be saved from the Settings page; they are
-checked once those saved settings are applied, still before the sidecar starts work.
+The Slack URL and PagerDuty key may instead be saved through the settings API; they are
+checked once those saved settings are applied, still before the sidecar starts work. The
+Settings page has no fields for the switch and the channels: set up messages under
+Notifications.
 A disabled block is not checked. In fleet mode the one shared block is checked once.
 
 | Key | Default | Meaning |
@@ -4176,8 +4239,9 @@ alerting:
 
 A severity with no route is not sent. A hot-reloaded config file is checked the same way, and
 an invalid one is refused while the previous config keeps running. Values changed through the
-settings API are not checked against the routes, so an alerting change there never blocks an
-unrelated setting; if a route channel then has no URL or key, routing logs a warning naming it.
+settings API are checked the same way: `alerting.enabled` without a route that reaches a channel
+is refused. A stored alerting group that fails the check at startup is left out
+([above](#one-range-per-setting)), so it never blocks an unrelated setting.
 
 Alerting connects through the notification target policy, like the notification channels
 (`notification_policy.allow_private_targets`). The Slack URL and every webhook URL must be
@@ -4223,17 +4287,25 @@ instead of one rule per event type:
 |---|---|---|
 | Page | `finding_critical`, `incident_detected`, `incident_escalated`, `custodian_escalation`, `canary_interrupted`, `investigation_concluded`; any `critical` event; `action_failed` whose rollback failed too | At once, retried through the outbox |
 | Ask | `approval_needed` (approval, plan and fact cards), `approval_outcome` | One message per database and channel per `notification_policy.ask_batch_minutes` (default 15; `0` sends each alone), listing up to 10 items and "N more in pg_sage" |
-| Digest | Everything else | Only as the daily digest (`digest_ready`, see the briefing digest); never one by one |
+| Digest | Everything else | Only in the scheduled digest (`digest_ready`, see the briefing digest); never one by one |
 
 A critical event is always Page, whatever its type, so a class never holds back a critical
 event. A class rule is a row of `sage.notification_rules` whose `delivery_class` is `page`,
 `ask` or `digest` (its `event` is `class:<class>`); a rule with no class is a legacy rule of
 one event type and works as before. A channel that a legacy rule already serves for an event
-gets no second copy from a class rule. When the first alert channel of a fresh install is
-created (no other channel and no rule yet), it gets a Page, an Ask and a Digest class rule;
-the create response says `class_rules_seeded: 3`. A pager (PagerDuty, Opsgenie or
-incident.io) gets the Page and Ask rules only (`class_rules_seeded: 2`), because a daily
-summary must not page anyone. An install that already has rules keeps them. The first Ask of a window opens it and every Ask before it ends joins the one message;
+gets no second copy from a class rule. A new message destination starts with Page and Digest delivery
+(`class_rules_seeded: 2`). PagerDuty, Opsgenie and incident.io start with Page only
+(`class_rules_seeded: 1`). To receive decision requests, add an Ask rule. Existing
+rules stay in place. Select specific databases to limit what a destination receives.
+An empty database list means all databases.
+
+Use `api.public_url` or `SAGE_PUBLIC_URL` for the address people use to open pg_sage.
+Include the path prefix. Without it, messages give instructions for opening the
+app without guessing a host. Send a test before saving. A successful test confirms
+only that the destination accepted this message. Review urgent delivery errors in
+the Inbox.
+
+The first Ask of a window opens it and every Ask before it ends joins the one message;
 a window of one Ask sends the Ask itself. An interactive chat channel (Slack with
 `interactive` and a signing secret, Telegram with a webhook secret) is not batched, so each
 approval card still arrives with its buttons. Two Asks at the same instant, even from two
@@ -4371,7 +4443,7 @@ action or changes trust. API: `GET /api/v1/case-tickets?database=` (viewer) list
 | `retention.findings_days` | `180` | Days to retain resolved findings |
 | `retention.actions_days` | `365` | Days to retain action log entries; also plans in a terminal status (completed, reverted, rejected, voided, cancelled), counted from their last change. Open plans are kept. |
 | `retention.explains_days` | `90` | Days to retain EXPLAIN plan captures |
-| `retention.sage_size_warning_pct` | `10` | Raise a `sage_footprint` finding when pg_sage's own tables (the `sage` schema, with TOAST and indexes) exceed this percent of the database size; below 256 MB it is never a finding. `0` disables the check. With `history.store: meta` the snapshots and the query store are not in this schema. |
+| `retention.sage_size_warning_pct` | `10` | Raise a `sage_footprint` finding when pg_sage's own tables (the `sage` schema, with TOAST and indexes) exceed this percent of the database size; below 100 MiB it is never a finding. `0` disables the check. With `history.store: meta` the snapshots and the query store are not in this schema. |
 
 Catalog snapshots (tables, indexes, sequences, foreign keys, partitions,
 queries, `pg_stat_io`, configuration) are stored compactly: a full row (keyframe) at

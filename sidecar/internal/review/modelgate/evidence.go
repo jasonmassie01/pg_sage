@@ -17,13 +17,15 @@ func EvidenceFor(reviews []scorecard.Review, model string, t Thresholds) Evidenc
 	}
 	var mc, gc scorecard.Counts
 	only := 0
+	seen := map[int64]bool{}
 	for _, r := range reviews {
 		if e.Reviews.K >= t.MinReviews {
 			break
 		}
-		if !counts(r.Run, m) {
+		if !counts(r.Run, m) || r.Run.ID <= 0 || seen[r.Run.ID] {
 			continue
 		}
+		seen[r.Run.ID] = true
 		e.Reviews.K++
 		mc = sum(mc, r.ByOrigin[scorecard.OriginModel])
 		gc = sum(gc, r.ByOrigin[scorecard.OriginGenerator])
@@ -43,10 +45,16 @@ func counts(run scorecard.Run, model string) bool {
 }
 
 func sum(a, b scorecard.Counts) scorecard.Counts {
-	return scorecard.Counts{Proposed: a.Proposed + b.Proposed,
-		Accepted: a.Accepted + b.Accepted, Improved: a.Improved + b.Improved,
-		NoChange: a.NoChange + b.NoChange, Inconclusive: a.Inconclusive + b.Inconclusive,
-		Regressed: a.Regressed + b.Regressed, Reverted: a.Reverted + b.Reverted,
-		Unverifiable: a.Unverifiable + b.Unverifiable, Pending: a.Pending + b.Pending,
-		Decided: a.Decided + b.Decided}
+	// Count an independent review once per origin. A partial success is
+	// not an improved review. Any rollback counts against the review.
+	a.Accepted += b.Accepted
+	if b.Decided > 0 {
+		a.Decided++
+		if b.Reverted > 0 {
+			a.Reverted++
+		} else if b.Improved == b.Decided {
+			a.Improved++
+		}
+	}
+	return a
 }

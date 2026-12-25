@@ -16,13 +16,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/pg-sage/sidecar/internal/collector"
 	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/llm"
-	"github.com/pg-sage/sidecar/internal/rca"
 	"github.com/pg-sage/sidecar/internal/schema"
-	"github.com/pg-sage/sidecar/internal/sre/probes"
 	"github.com/pg-sage/sidecar/internal/testdb"
+	"github.com/pg-sage/sidecar/internal/urgency"
 )
 
 // Sage SRE M0 exit criterion: collector -> incident -> notify composes
@@ -82,20 +80,13 @@ func composedConfig(mode string) *config.Config {
 	return c
 }
 
-func installComposedGlobals(t *testing.T, c *config.Config) {
-	t.Helper()
-	preserveFleetRuntimeGlobals(t)
-	resetNotifyDispatchers(t)
-	cfg = c
-}
-
 func openComposedPool(
 	t *testing.T, ctx context.Context, dsn string,
 ) *pgxpool.Pool {
 	t.Helper()
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
-		t.Fatalf("connect %s: %v", dsn, err)
+		t.Fatalf("connect fixture: %v", err)
 	}
 	t.Cleanup(pool.Close)
 	if err := schema.Bootstrap(ctx, pool); err != nil {
@@ -136,6 +127,9 @@ func routeIncidentEvents(
 
 type composedChain struct {
 	holderPID int
+	ddlPID    int
+	conns     []*pgx.Conn
+	waiters   sync.WaitGroup
 	release   func()
 }
 
@@ -145,6 +139,22 @@ func startComposedChain(
 	t *testing.T, ctx context.Context, dsn string, pool *pgxpool.Pool,
 ) *composedChain {
 	t.Helper()
+	cc := openComposedChain(t, ctx, dsn, pool, "")
+	// Actual waitstart drives admission on supported PostgreSQL versions.
+	// The legacy count threshold alone cannot qualify a transient lock.
+	select {
+	case <-time.After(urgency.LockWaitThreshold):
+		waitComposedWaiters(t, ctx, pool, 2)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	return cc
+}
+
+func openComposedChain(
+	t *testing.T, ctx context.Context, dsn string, pool *pgxpool.Pool, app string,
+) *composedChain {
+	t.Helper()
 	// Qualified: pool is pg_sage's own, whose sessions are pinned to
 	// pg_catalog, pg_temp (security-01c), where a bare name has no schema.
 	ident := pgx.Identifier{"public", "sre_m0_chain"}.Sanitize()
@@ -152,44 +162,78 @@ func startComposedChain(
 		"; CREATE TABLE "+ident+" (id int)"); err != nil {
 		t.Fatalf("chain table: %v", err)
 	}
+	// Register teardown before dialing. A failed second waiter must not
+	// leave the first waiter blocked or the holder idle in transaction.
+	cc := &composedChain{}
+	cc.release = sync.OnceFunc(func() { cc.close(t, pool, ident) })
+	t.Cleanup(cc.release)
 	dial := func() *pgx.Conn {
 		c, err := pgx.Connect(ctx, dsn)
 		if err != nil {
 			t.Fatalf("dial: %v", err)
 		}
+		cc.conns = append(cc.conns, c)
 		return c
 	}
-	holder := dial()
-	cc := &composedChain{}
+	cc.holderPID = holdComposedLock(t, ctx, dial(), app, ident)
+	for i, sql := range []string{"ALTER TABLE " + ident + " ADD COLUMN v int",
+		"SELECT count(*) FROM " + ident} {
+		c := dial()
+		if i == 0 {
+			cc.ddlPID = int(c.PgConn().PID())
+		}
+		cc.waiters.Go(func() {
+			if _, err := c.Exec(context.Background(), sql); err != nil {
+				t.Errorf("queued chain statement: %v", err)
+			}
+		})
+		waitComposedWaiters(t, ctx, pool, i+1)
+	}
+	return cc
+}
+
+func holdComposedLock(t *testing.T, ctx context.Context, holder *pgx.Conn, app, ident string) int {
+	t.Helper()
+	if app != "" {
+		_, err := holder.Exec(ctx, "SELECT set_config('application_name', $1, false)", app)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, sql := range []string{"BEGIN", "SELECT count(*) FROM " + ident} {
 		if _, err := holder.Exec(ctx, sql); err != nil {
 			t.Fatalf("holder %s: %v", sql, err)
 		}
 	}
-	_ = holder.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&cc.holderPID)
-	conns := []*pgx.Conn{holder}
-	var wg sync.WaitGroup
-	for i, sql := range []string{"ALTER TABLE " + ident + " ADD COLUMN v int",
-		"SELECT count(*) FROM " + ident} {
-		c := dial()
-		conns = append(conns, c)
-		wg.Add(1)
-		go func() { defer wg.Done(); _, _ = c.Exec(context.Background(), sql) }()
-		waitComposedWaiters(t, ctx, pool, i+1)
+	var pid int
+	if err := holder.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+		t.Fatalf("read holder PID: %v", err)
 	}
-	var once sync.Once
-	cc.release = func() {
-		once.Do(func() {
-			_, _ = holder.Exec(context.Background(), "ROLLBACK")
-			wg.Wait()
-			for _, c := range conns {
-				_ = c.Close(context.Background())
+	return pid
+}
+
+func (cc *composedChain) close(t *testing.T, pool *pgxpool.Pool, ident string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if len(cc.conns) > 0 {
+		holder := cc.conns[0]
+		if _, err := holder.Exec(ctx, "ROLLBACK"); err != nil {
+			t.Errorf("release blocking transaction: %v", err)
+		}
+		if err := holder.Close(ctx); err != nil {
+			t.Errorf("close blocking session: %v", err)
+		}
+		cc.waiters.Wait()
+		for _, c := range cc.conns[1:] {
+			if err := c.Close(ctx); err != nil {
+				t.Errorf("close waiting session: %v", err)
 			}
-			_, _ = pool.Exec(context.Background(), "DROP TABLE IF EXISTS "+ident)
-		})
+		}
 	}
-	t.Cleanup(cc.release)
-	return cc
+	if _, err := pool.Exec(ctx, "DROP TABLE IF EXISTS "+ident); err != nil {
+		t.Errorf("drop chain table: %v", err)
+	}
 }
 
 func waitComposedWaiters(
@@ -198,99 +242,17 @@ func waitComposedWaiters(
 	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
 		var n int
-		_ = pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+		err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
 			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&n)
+		if err != nil {
+			t.Fatalf("count blocking chain waiters: %v", err)
+		}
 		if n >= want {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("blocking chain did not reach %d waiters", want)
-}
-
-// composedRuntime is one monitored database's wiring.
-type composedRuntime struct {
-	name    string
-	pool    *pgxpool.Pool
-	coll    *collector.Collector
-	adapter *rcaAdapter
-	eng     *rca.Engine
-	workers sync.WaitGroup
-}
-
-func startComposedRuntime(
-	t *testing.T, ctx context.Context, name string,
-	pool, control *pgxpool.Pool, llmClient *llm.Client,
-) *composedRuntime {
-	t.Helper()
-	var version int
-	_ = pool.QueryRow(ctx, "SELECT current_setting('server_version_num')::int").
-		Scan(&version)
-	rt := &composedRuntime{name: name, pool: pool}
-	rt.coll = collector.New(pool, cfg, version, func(string, string, ...any) {})
-	go rt.coll.Run(ctx)
-	rt.eng = rca.NewEngine(&cfg.RCA, func(string, string, ...any) {})
-	if llmClient != nil {
-		rt.eng.WithLLM(llmClient)
-	}
-	rt.adapter = newRCAAdapter(rcaAdapterDeps{ctx: ctx, eng: rt.eng, pool: pool,
-		name: name, cfg: cfg, logFn: func(string, string, ...any) {},
-		workers: &rt.workers,
-		probes:  probes.NewRunner(pool, probes.Catalog(), sreProbeLimiter)})
-	rt.eng.WithDispatcher(sharedNotifyDispatcher(control))
-	for deadline := time.Now().Add(15 * time.Second); rt.coll.LatestSnapshot() == nil; {
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: collector produced no snapshot", name)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(),
-			"DELETE FROM sage.incidents WHERE database_name = $1", name)
-	})
-	return rt
-}
-
-// slowCycle is one analyzer cycle with no lock-chain findings.
-func (rt *composedRuntime) slowCycle(t *testing.T, ctx context.Context) {
-	t.Helper()
-	rt.adapter.Analyze(rt.coll.LatestSnapshot(), rt.coll.PreviousSnapshot(),
-		cfg, nil)
-	if err := rt.adapter.PersistIncidents(ctx, rt.pool); err != nil {
-		t.Fatalf("%s persist: %v", rt.name, err)
-	}
-}
-
-func (rt *composedRuntime) fastTick(t *testing.T, ctx context.Context) {
-	t.Helper()
-	if rt.adapter.fastPath == nil {
-		t.Fatalf("%s: lock-chain fast path was not started", rt.name)
-	}
-	if err := rt.adapter.fastPath.Tick(ctx); err != nil {
-		t.Fatalf("%s fast tick: %v", rt.name, err)
-	}
-}
-
-func (rt *composedRuntime) openLockIncidents(
-	t *testing.T, ctx context.Context,
-) []string {
-	t.Helper()
-	rows, err := rt.pool.Query(ctx, `SELECT causal_chain::text
-		FROM sage.incidents WHERE database_name = $1 AND resolved_at IS NULL
-		AND signal_ids = ARRAY['lock_contention']`, rt.name)
-	if err != nil {
-		t.Fatalf("query incidents: %v", err)
-	}
-	defer rows.Close()
-	var chains []string
-	for rows.Next() {
-		var c string
-		if err := rows.Scan(&c); err != nil {
-			t.Fatalf("scan: %v", err)
-		}
-		chains = append(chains, c)
-	}
-	return chains
 }
 
 func narratorLLM(t *testing.T) *llm.Client {
@@ -312,8 +274,15 @@ func narratorLLM(t *testing.T) *llm.Client {
 
 func resolveLockIncident(t *testing.T, ctx context.Context, rt *composedRuntime) {
 	t.Helper()
-	for i := 0; i < 8 && len(rt.openLockIncidents(t, ctx)) > 0; i++ {
-		rt.slowCycle(t, ctx)
+	rt.fastTick(t, ctx)
+	if n := len(rt.openLockIncidents(t, ctx)); n != 1 {
+		t.Fatalf("%s: one clear sample closed the lock incident early", rt.name)
+	}
+	select {
+	case <-time.After(time.Minute):
+		rt.fastTick(t, ctx)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
 	if n := len(rt.openLockIncidents(t, ctx)); n != 0 {
 		t.Fatalf("%s: lock incident still open after the chain cleared", rt.name)
@@ -321,17 +290,17 @@ func resolveLockIncident(t *testing.T, ctx context.Context, rt *composedRuntime)
 }
 
 func TestComposedSRE_StandaloneCollectorIncidentNotify(t *testing.T) {
-	dsn := testdb.SkipUnlessLive(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	t.Parallel()
+	dsn := testdb.CreateDatabase(t, "sre_standalone")
+	ctx, cancel := context.WithTimeout(context.Background(),
+		urgency.LockWaitThreshold+time.Minute+90*time.Second)
 	t.Cleanup(cancel)
 	c := composedConfig("standalone")
 	c.RCA.NarrationEnabled = true
-	installComposedGlobals(t, c)
 	pool := openComposedPool(t, ctx, dsn)
 	sink := newHookSink(t)
 	routeIncidentEvents(t, ctx, pool, sink)
-	rt := startComposedRuntime(t, ctx, "standalone_db", pool, pool, narratorLLM(t))
-
+	rt := startComposedRuntime(t, ctx, c, "standalone_db", pool, pool, narratorLLM(t))
 	rt.slowCycle(t, ctx) // registration already started the fast path
 	if rt.adapter.fastPath.Interval() != 60*time.Second {
 		t.Fatalf("fast path interval = %s, want 60s", rt.adapter.fastPath.Interval())
@@ -348,12 +317,21 @@ func TestComposedSRE_StandaloneCollectorIncidentNotify(t *testing.T) {
 		t.Fatalf("incident chain lacks backend_start: %s", chains[0])
 	}
 	det := sink.matching("Incident detected", "Database: standalone_db",
-		"lock_contention", "Summary (LLM, cites E2)")
+		"lock_contention", "Summary (deterministic)")
 	if len(det) != 1 {
-		t.Fatalf("detected deliveries = %d, want 1 narrated delivery; all: %v",
+		t.Fatalf("detected deliveries = %d, want 1 deterministic delivery; all: %v",
 			len(det), sink.matching())
 	}
 
+	if n := len(sink.matching("Summary (LLM")); n != 0 {
+		t.Fatalf("sent %d model rewrites", n)
+	}
+	// Our hook can succeed even when a second route refuses the page. An
+	// incomplete dispatch must be retried before narration starts.
+	if rt.eng.HasPending() {
+		t.Fatal("incident delivery incomplete after the expected webhook succeeded")
+	}
+	awaitComposedNarration(t, ctx, pool)
 	chain.release()
 	resolveLockIncident(t, ctx, rt)
 	if n := len(sink.matching("Incident resolved", "Database: standalone_db",
@@ -395,21 +373,22 @@ func createFleetDatabase(
 }
 
 func TestComposedSRE_FleetCollectorIncidentNotifyIsolated(t *testing.T) {
-	dsn := testdb.SkipUnlessLive(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	t.Parallel()
+	dsn := testdb.CreateDatabase(t, "sre_fleet_control")
+	ctx, cancel := context.WithTimeout(context.Background(),
+		urgency.LockWaitThreshold+time.Minute+120*time.Second)
 	t.Cleanup(cancel)
-	installComposedGlobals(t, composedConfig("fleet"))
+	c := composedConfig("fleet")
 	control := openComposedPool(t, ctx, dsn) // fleet primary = control pool
 	dsnB := createFleetDatabase(t, ctx, control, dsn)
 	poolB := openComposedPool(t, ctx, dsnB)
 	sink := newHookSink(t)
 	routeIncidentEvents(t, ctx, control, sink)
 
-	rtA := startComposedRuntime(t, ctx, "fleet_a", control, control, nil)
-	rtB := startComposedRuntime(t, ctx, "fleet_b", poolB, control, nil)
+	rtA := startComposedRuntime(t, ctx, c, "fleet_a", control, control, nil)
+	rtB := startComposedRuntime(t, ctx, c, "fleet_b", poolB, control, nil)
 	rtA.slowCycle(t, ctx)
 	rtB.slowCycle(t, ctx)
-
 	chain := startComposedChain(t, ctx, dsnB, poolB) // chain only in B
 	rtA.fastTick(t, ctx)
 	rtB.fastTick(t, ctx)
@@ -429,7 +408,8 @@ func TestComposedSRE_FleetCollectorIncidentNotifyIsolated(t *testing.T) {
 	}
 	detB := sink.matching("Incident detected", "Database: fleet_b",
 		"lock_contention", "Summary (deterministic)",
-		"Likely (H1, confidence", "idle-in-transaction holder")
+		fmt.Sprintf("in-flight DDL pid %d", chain.ddlPID),
+		fmt.Sprintf("Root blocker pid %d", chain.holderPID))
 	if len(detB) != 1 {
 		t.Fatalf("fleet_b detected deliveries = %d, want 1 deterministic; all: %v",
 			len(detB), sink.matching())
@@ -441,4 +421,23 @@ func TestComposedSRE_FleetCollectorIncidentNotifyIsolated(t *testing.T) {
 		"lock_contention")); n != 1 {
 		t.Fatalf("fleet_b resolved deliveries = %d, want 1", n)
 	}
+}
+
+func awaitComposedNarration(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		var ready bool
+		err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM sage.incidents
+			WHERE database_name = 'standalone_db' AND resolved_at IS NULL
+			AND narration->>'source'='llm' AND narration->'citations'->>0='E2'
+			AND narration->>'text' LIKE '%queued DDL%')`).Scan(&ready)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ready {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("validated narration missing after delivery")
 }

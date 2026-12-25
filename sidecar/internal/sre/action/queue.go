@@ -36,6 +36,9 @@ func ProposalIDFromIdentityKey(key string) (sre.UUID, bool) {
 
 // ApprovalItem is one proposal's approval request.
 type ApprovalItem struct {
+	Actor string
+	// ExistingID prevents a repeated request from recreating a missing item.
+	ExistingID      int
 	ProposalID      sre.UUID
 	InvestigationID sre.UUID
 	PID             int32
@@ -88,6 +91,12 @@ func NewPGApprovalQueue(pool *pgxpool.Pool, databaseID *int) *PGApprovalQueue {
 }
 
 func (i ApprovalItem) validate() error {
+	if _, err := sre.ParseUUID(string(i.InvestigationID)); err != nil {
+		return err
+	}
+	if strings.TrimSpace(i.Database) == "" {
+		return fmt.Errorf("%w: approval requires a target database", sre.ErrInvalidRequest)
+	}
 	if _, err := sre.ParseUUID(string(i.ProposalID)); err != nil {
 		return err
 	}
@@ -113,9 +122,13 @@ func (q *PGApprovalQueue) Enqueue(ctx context.Context, item ApprovalItem) (Queue
 	if err := item.validate(); err != nil {
 		return QueuedItem{}, err
 	}
+	owner, err := requestOwner(ctx, item.Actor)
+	if err != nil {
+		return QueuedItem{}, err
+	}
 	key := ApprovalIdentityPrefix + string(item.ProposalID)
 	var out QueuedItem
-	err := pgx.BeginFunc(ctx, q.pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, q.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
 			key); err != nil {
 			return err
@@ -123,11 +136,19 @@ func (q *PGApprovalQueue) Enqueue(ctx context.Context, item ApprovalItem) (Queue
 		err := tx.QueryRow(ctx, `/* pg_sage */ SELECT id, COALESCE(finding_id, 0)
 			FROM sage.action_queue WHERE identity_key = $1 ORDER BY id LIMIT 1`, key).
 			Scan(&out.QueueID, &out.FindingID)
-		if err == nil || !errors.Is(err, pgx.ErrNoRows) {
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		out.Created = true
-		return q.insertItem(ctx, tx, key, item, &out)
+		if item.ExistingID != 0 && out.QueueID != item.ExistingID {
+			return fmt.Errorf("%w: missing or replaced approval item", ErrProposalState)
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			out.Created = true
+			if err := q.insertItem(ctx, tx, key, item, &out, owner); err != nil {
+				return err
+			}
+		}
+		return owner.record(ctx, tx, out.QueueID, item)
 	})
 	if err != nil {
 		return QueuedItem{}, fmt.Errorf("queueing approval of proposal %s: %w",
@@ -137,7 +158,7 @@ func (q *PGApprovalQueue) Enqueue(ctx context.Context, item ApprovalItem) (Queue
 }
 
 func (q *PGApprovalQueue) insertItem(ctx context.Context, tx pgx.Tx, key string,
-	item ApprovalItem, out *QueuedItem) error {
+	item ApprovalItem, out *QueuedItem, owner requester) error {
 	detail, err := json.Marshal(map[string]any{"proposal_id": string(item.ProposalID),
 		"investigation_id": string(item.InvestigationID), "database": item.Database,
 		"summary": item.Detail, "source": "sage_sre",
@@ -158,10 +179,12 @@ func (q *PGApprovalQueue) insertItem(ctx context.Context, tx pgx.Tx, key string,
 	}
 	return tx.QueryRow(ctx, `/* pg_sage */ INSERT INTO sage.action_queue
 		(database_id, finding_id, proposed_sql, action_risk, action_type, identity_key,
-		 policy_decision, guardrails, expires_at)
+		 policy_decision, guardrails, expires_at, principal_id, proposed_by, proposed_via)
 		VALUES ($1, $2, $3, 'moderate', 'cancel_backend', $4, 'queue_approval',
-		        '["approval_required", "identity_recheck", "evidence_age_5s"]'::jsonb, $5)
-		RETURNING id`, q.databaseID, out.FindingID, item.SQL, key, item.ExpiresAt).
+		        '["approval_required", "identity_recheck", "evidence_age_5s"]'::jsonb, $5,
+ NULLIF($6,''), $7, CASE WHEN $6<>'' THEN 'agent' END)
+ RETURNING id`, q.databaseID, out.FindingID, item.SQL, key, item.ExpiresAt,
+		owner.principal, owner.actor).
 		Scan(&out.QueueID)
 }
 

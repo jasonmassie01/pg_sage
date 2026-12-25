@@ -49,11 +49,11 @@ test('Fleet shows the configured runtime and opens its database scope', async ({
   await expect(page.getByTestId('config-file-databases')).toContainText('connected')
   await expect(page.getByTestId('fleet-inventory-empty')).toHaveCount(0)
   await page.getByRole('link', { name: 'Inspect database' }).click()
-  await expect(page).toHaveURL(/#\/database$/)
+  await expect(page).toHaveURL(/#\/database\?database=primary$/)
   await expect(page.getByRole('combobox', { name: 'Database scope' })).toHaveValue('primary')
 })
 
-// ux-05c (decision D5): the meme and its "What's here" guide open on the first
+// ux-05c (decision D5): the "What's here" guide opens on the first
 // visit to each page, then collapse to a one-line "About this page" toggle;
 // below 768 px they are hidden. Aliases share their page's visit.
 // ux-11: one path per page; the old paths are aliases.
@@ -63,30 +63,16 @@ const routes = ['/', '/issues', '/changes', '/slos', '/autonomy', '/facts', '/as
 const aliases = ['/advanced/findings', '/advanced/actions', '/cases', '/actions', '/trust',
   '/advanced/autonomy', '/advanced', '/alerts', '/mcp-tokens']
 
-async function firstVisitShowsGuide(page: Page, route: string, wide: boolean) {
+async function firstVisitShowsGuide(page: Page, route: string) {
   await page.goto('/#' + route)
   await expect(page.getByRole('button', { name: 'About this page' }), route)
     .toHaveAttribute('aria-expanded', 'true')
   const meme = page.getByTestId('postgres-meme')
-  await expect(meme).toHaveCount(1)
-  await expect(meme).toBeInViewport({ ratio: 1 })
+  await expect(meme).toHaveCount(0)
   const introduction = page.getByTestId('tab-introduction')
   await expect(introduction).toBeVisible()
   await expect(introduction.getByRole('heading', { level: 2 })).toContainText('About ')
-  if (wide) {
-    const [imageBox, introBox] = await Promise.all([
-      meme.getByRole('img').boundingBox(), introduction.boundingBox()])
-    expect(introBox!.x).toBeGreaterThan(imageBox!.x + imageBox!.width)
-    expect(introBox!.y).toBeLessThan(imageBox!.y + imageBox!.height)
-  }
-  const image = meme.getByRole('img')
-  await expect(image).toHaveCount(1)
-  // dashboard-09: memes are Vite-hashed bundle assets served from /assets/.
-  await expect(image).toHaveAttribute('src', /^\/assets\/[^/]+-[\w-]+\.jpg$/)
-  await expect.poll(() => image.evaluate((element: HTMLImageElement) =>
-    element.complete && element.naturalWidth > 0 && element.naturalHeight > 0
-      && new URL(element.currentSrc).origin === window.location.origin
-  ), { message: `local meme image decodes on ${route}` }).toBe(true)
+  await expect(introduction).toBeInViewport({ ratio: 1 })
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), route)
     .toBe(true)
 }
@@ -109,7 +95,7 @@ for (const viewport of [{ width: 1280, height: 1000 }, { width: 768, height: 100
       await singletonApp(page)
       const errors: string[] = []
       page.on('pageerror', error => errors.push(error.message))
-      for (const route of routes) await firstVisitShowsGuide(page, route, viewport.width === 1280)
+      for (const route of routes) await firstVisitShowsGuide(page, route)
       const toggle = page.getByRole('button', { name: 'About this page' })
       for (const route of [...routes, ...aliases]) {
         await page.goto('/#' + route)
@@ -158,13 +144,24 @@ for (const width of [375, 767]) {
     })
 }
 
-// The guide is hidden below 768 px (ux-05c), so the deck runs where it shows.
+// The deck is only available on its dedicated page.
 for (const viewport of [{ width: 1440, height: 1000 }, { width: 768, height: 1000 }]) {
   test(`all 50 shuffled memes fit near the top at ${viewport.width}px`, async ({ page }) => {
     await page.setViewportSize(viewport)
     await singletonApp(page)
-    await page.goto('/#/ask')
+    await page.goto('/#/advanced/breakroom')
     const meme = page.getByTestId('postgres-meme')
+    await expect(meme).toHaveCount(1)
+    await expect(meme.getByRole('link', { name: 'Template credits' }))
+      .toHaveAttribute('href', '/memes/CREDITS.md')
+    const image = meme.getByRole('img')
+    await expect(image).toHaveCount(1)
+    // dashboard-09: memes are Vite-hashed bundle assets served from /assets/.
+    await expect(image).toHaveAttribute('src', /^\/assets\/[^/]+-[\w-]+\.jpg$/)
+    await expect.poll(() => image.evaluate((element: HTMLImageElement) =>
+      element.complete && element.naturalWidth > 0 && element.naturalHeight > 0
+        && new URL(element.currentSrc).origin === window.location.origin
+    ), { message: `local meme image decodes in Breakroom` }).toBe(true)
     const seen = new Set<string>()
     const images = new Set<string>()
     for (let i = 0; i < 50; i++) {

@@ -9,13 +9,9 @@ import (
 
 func init() { Register(ap11{}) }
 
-// ap11 reports what would make an agent's mistake unrecoverable or
-// unexplained: no point-in-time recovery (a self-managed server's WAL
-// archiving, or the provider's backups as cloud telemetry last read
-// them), no deletion protection on a provider instance, and no pgaudit
-// where agents connect. Backups outside the blast radius (immutable or
-// delete-delayed, SAFE-BAK-01) are not visible to cloud telemetry; every
-// provider finding says so. All warnings.
+// AP-11 reports gaps visible in local settings or the provider's last read.
+// Neither source proves the available recovery window or the absence of an
+// external backup or audit trail. These warnings require manual verification.
 type ap11 struct{}
 
 func (ap11) Spec() Spec {
@@ -91,24 +87,23 @@ func selfManagedRecovery(w walArchiving) (Finding, bool) {
 	var why string
 	switch {
 	case w.mode == "off":
-		why = "archive_mode is off: WAL is not archived"
+		why = "archive_mode is off"
 	case (w.mode == "on" || w.mode == "always") && w.commandKnown && w.libraryKnown &&
 		w.command == "" && w.library == "":
-		why = "archive_mode is " + w.mode + " but no archive_command or archive_library " +
-			"is set: nothing archives WAL"
+		why = "archive_mode is " + w.mode + " but no archive_command or archive_library is set"
 	default:
 		return Finding{}, false
 	}
 	return Finding{Severity: Warning, ObjectType: "setting", Object: "archive_mode",
-		Title:  "No point-in-time recovery",
-		Detail: why + ", so a bad agent write or DDL can only be undone to the last base backup.",
-		Recommendation: "Archive WAL with a backup tool (pgBackRest, WAL-G, Barman) and " +
-			"take base backups, so the server can be restored to just before a mistake.",
-		FixScript: "ALTER SYSTEM SET archive_mode = on; -- takes effect after a restart\n" +
-			"ALTER SYSTEM SET archive_command = '<your backup tool''s archive command>';\n" +
-			"-- then restart, take a base backup and test a point-in-time restore",
-		Caveat: "Only this server's settings are read: a tool that streams WAL " +
-			"(pg_receivewal, Barman streaming) can provide PITR with archive_mode off.",
+		Title: "Local WAL archiving is not configured",
+		Detail: why + ". A separate service may still stream the write-ahead log (WAL). " +
+			"These settings cannot establish the available recovery window.",
+		Recommendation: "Check for a recent base backup and continuous WAL coverage. " +
+			"Test a point-in-time restore in isolation before relying on recovery.",
+		FixScript: "-- Read-only check of the local archive setting\nSHOW archive_mode;\n" +
+			"-- Check any external stream and test a restore before changing settings.",
+		Caveat: "Tools such as pg_receivewal can keep a separate WAL archive. " +
+			"Check the archive for gaps and verify the last successful restore.",
 		Evidence: []Evidence{{Source: "pg_settings", Ref: "archive_mode",
 			Detail: "archive_mode = " + w.mode}}}, true
 }
@@ -123,17 +118,19 @@ func providerRecovery(p Platform) []Finding {
 	}
 	var out []Finding
 	if why := noPITR(b); why != "" {
-		out = append(out, providerFinding(p, "backups", "No point-in-time recovery",
-			why+": a bad agent write or DDL cannot be undone by a restore.",
-			"Turn on automated backups with point-in-time recovery and a retention of "+
-				"at least 7 days.", backupFix(p.Provider)))
+		out = append(out, providerFinding(p, "backups", "Check provider backup settings",
+			"Last provider report shows "+why+". Other recovery paths are unverified.",
+			"Verify the provider's current restore window and any independent backups. "+
+				"Test a restore in isolation and compare the result with your recovery policy.",
+			backupFix(p.Provider)))
 	}
 	if b.DeletionProtection != nil && !*b.DeletionProtection {
 		out = append(out, providerFinding(p, "deletion_protection",
 			"Deletion protection is off",
-			"The instance can be deleted, with its automated backups, by one API call "+
-				"from any credential allowed to.",
-			"Turn on deletion protection.", deletionFix(p.Provider)))
+			"The provider last reported deletion protection off. Backup retention after "+
+				"deletion depends on separate settings.",
+			"Confirm the instance must be retained and check deletion protection and "+
+				"backup retention with its owner.", deletionFix(p.Provider)))
 	}
 	return out
 }
@@ -178,18 +175,12 @@ func backupSummary(b *BackupPosture) string {
 }
 
 func backupFix(provider string) string {
-	switch provider {
-	case "rds":
-		return "-- aws rds modify-db-instance --db-instance-identifier <id> " +
-			"--backup-retention-period 7 --apply-immediately"
-	case "aurora":
-		return "-- aws rds modify-db-cluster --db-cluster-identifier <id> " +
-			"--backup-retention-period 7 --apply-immediately"
-	case "cloud-sql":
-		return "-- gcloud sql instances patch <instance> --backup-start-time=03:00 " +
-			"--enable-point-in-time-recovery --retained-transaction-log-days=7"
+	guide := "-- Check the provider restore window and backup policy before making changes."
+	if provider == "rds" {
+		guide += "\n-- Changing RDS instance retention from zero causes an outage. " +
+			"Plan a maintenance window."
 	}
-	return "-- Turn on automated backups with point-in-time recovery in the provider console."
+	return guide
 }
 
 func deletionFix(provider string) string {
@@ -214,13 +205,13 @@ func pgauditFinding(env Env, a auditState) (Finding, bool) {
 	}
 	return Finding{Severity: Warning, ObjectType: "extension", Object: "pgaudit",
 		Title: "No pgaudit where agents connect",
-		Detail: fmt.Sprintf("%d agent role(s) use this database (%s) and pgaudit is "+
-			"neither preloaded nor installed: what an agent did is only in pg_sage's "+
-			"own records.", len(env.Agents), roleText(env.Agents)),
-		Recommendation: "Preload pgaudit and log at least writes and DDL for agent roles.",
-		FixScript: "-- add pgaudit to shared_preload_libraries (keep the current entries: " +
-			a.preload + "), restart, then:\nCREATE EXTENSION pgaudit;\n" +
-			"-- ALTER ROLE <agent role> SET pgaudit.log = 'write, ddl';",
+		Detail: fmt.Sprintf("Found %d agent role(s) in this database (%s). "+
+			"pgaudit is neither preloaded nor installed. Other audit logs are unverified.",
+			len(env.Agents), roleText(env.Agents)),
+		Recommendation: "Check whether your logs capture agent writes and schema changes. " +
+			"If coverage is missing, review pgaudit support and its logging overhead.",
+		FixScript: "-- Check pgaudit availability and preserve existing preload entries.\n" +
+			"-- Schedule any required restart before enabling logs for agent roles.",
 		Evidence: []Evidence{{Source: "pg_settings", Ref: "shared_preload_libraries",
 			Detail: "'" + a.preload + "'"}}}, true
 }

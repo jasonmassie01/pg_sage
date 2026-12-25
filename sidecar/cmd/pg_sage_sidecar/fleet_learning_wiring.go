@@ -116,6 +116,9 @@ func startFleetLearning(ctx context.Context, control *pgxpool.Pool,
 	if fl.LeaderLeaseSeconds > 0 {
 		setFleetLeader(startFleetElector(ctx, control, mgr, scope)) // fleet_control.go
 	}
+	if c := loginDatabase.Load(); c != nil && c.db == control && c.install != "" {
+		scope = "install:" + c.install
+	}
 	if fl.Enabled {
 		fleetLearning = fleetlearn.NewService(fleetlearn.NewStore(control, scope),
 			fleetLearningSources(mgr), fleetlearn.Settings{IncludeNames: fl.IncludeNames,

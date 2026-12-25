@@ -19,7 +19,7 @@ import (
 func (a *agentRoutes) requestChange(w http.ResponseWriter, r *http.Request,
 	cur agentguard.Principal, patch agentguard.Patch, body patchAgentBody) {
 	if body.Status != nil {
-		jsonError(w, "retire an agent on its own, not with a widening change",
+		deny(w, "retire an agent on its own, not with a widening change",
 			http.StatusUnprocessableEntity)
 		return
 	}

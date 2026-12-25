@@ -1,111 +1,94 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState } from 'react'
+import { useConfirm } from '../../hooks/useConfirm'
+import { useAPI } from '../../hooks/useAPI'
+import { apiSend } from '../../lib/api'
+import { QueryState } from '../../components/QueryState'
+import { combineQueries } from '../../lib/queryState'
 import {
   inputStyle, cardStyle, EVENT_TYPES, SEVERITIES, defaultMinSeverity,
   FormField, ConfigBadge, CONFIG_MANAGED_TITLE, isConfigManaged,
 } from './shared'
 import { ErrorBanner } from '../../components/ErrorBanner'
 
+const rulesURL = '/api/v1/notifications/rules'
+const events = {
+  action_executed: 'A change ran', action_failed: 'A change failed',
+  approval_needed: 'Approval is needed', finding_critical: 'An urgent issue',
+  finding_opened: 'A new issue', finding_resolved: 'An issue closed',
+  query_rewrite_suggested: 'A query could be rewritten',
+  incident_detected: 'Trouble started', incident_escalated: 'Trouble got worse',
+  incident_resolved: 'Trouble ended', custodian_escalation: 'Maintenance needs help',
+  fact_expired: 'A saved fact expired', canary_interrupted: 'A trial was interrupted',
+  digest_ready: 'Summary ready',
+}
+const messages = { info: 'Everything', warning: 'Warnings and up', critical: 'Critical only' }
+
 export function RulesTab() {
-  const [rules, setRules] = useState([])
-  const [channels, setChannels] = useState([])
+  const rules = useAPI(rulesURL, 0)
+  const channels = useAPI('/api/v1/notifications/channels', 0)
+  const query = combineQueries([rules, channels], () => {
+    rules.refetch()
+    channels.refetch()
+  })
+  const valid = Array.isArray(rules.data?.rules) && Array.isArray(channels.data?.channels)
+  return <QueryState query={query}>
+    {valid && !query.error
+      ? <RuleEditor rules={rules.data.rules} fetchRules={rules.refetch}
+        channels={channels.data.channels.filter(ch => ch.type !== 'jira')} />
+      : !query.error && <ErrorBanner message="The rules or channels list is incomplete."
+        onRetry={query.refetch} />}
+  </QueryState>
+}
+
+function RuleEditor({ rules, channels, fetchRules }) {
+  const { askConfirm, dialog } = useConfirm()
+  const [success, setSuccess] = useState('')
   const [error, setError] = useState(null)
-  const [channelId, setChannelId] = useState('')
+  const first = channels.find(ch => !isConfigManaged(ch))
+  const [channelId, setChannelId] = useState(first ? String(first.id) : '')
   const [event, setEvent] = useState(EVENT_TYPES[0])
   const [minSeverity, setMinSeverity] = useState(
     defaultMinSeverity(EVENT_TYPES[0]))
   const [creating, setCreating] = useState(false)
 
-  const fetchRules = useCallback(async () => {
+  async function write(method, path, body, message) {
+    setSuccess('')
+    setError(null)
     try {
-      const res = await fetch(
-        '/api/v1/notifications/rules',
-        { credentials: 'include' })
-      if (!res.ok) throw new Error('Failed to load rules')
-      const data = await res.json()
-      setRules(data.rules || [])
+      await apiSend(method, rulesURL + path, body)
+      setSuccess(message)
+      await fetchRules()
     } catch (err) {
       setError(err.message)
     }
-  }, [])
-
-  const fetchChannels = useCallback(async () => {
-    try {
-      const res = await fetch(
-        '/api/v1/notifications/channels',
-        { credentials: 'include' })
-      if (!res.ok) return
-      const data = await res.json()
-      // A Jira integration links cases; no rule routes events to it (market-14).
-      const chs = (data.channels || []).filter(ch => ch.type !== 'jira')
-      setChannels(chs)
-      // A config channel's rules come from the config file (alerting-06b).
-      const routable = chs.filter(ch => !isConfigManaged(ch))
-      if (routable.length > 0 && !channelId) {
-        setChannelId(String(routable[0].id))
-      }
-    } catch { /* ignore */ }
-  }, [channelId])
-
-  useEffect(() => {
-    fetchRules()
-    fetchChannels()
-  }, [fetchRules, fetchChannels])
+  }
 
   async function handleCreate(e) {
     e.preventDefault()
+    if (creating || !channelId) return
     setCreating(true)
-    setError(null)
-    try {
-      const res = await fetch(
-        '/api/v1/notifications/rules', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({
-            channel_id: Number(channelId),
-            event,
-            min_severity: minSeverity,
-          }),
-        })
-      if (!res.ok) {
-        const d = await res.json()
-        throw new Error(d.error || 'Failed to create rule')
-      }
-      fetchRules()
-    } catch (err) {
-      setError(err.message)
-    } finally {
-      setCreating(false)
-    }
+    await write('POST', '', {
+      channel_id: Number(channelId), event, min_severity: minSeverity,
+    }, 'Rule added.')
+    setCreating(false)
   }
 
-  async function handleToggle(rule) {
-    try {
-      const res = await fetch(
-        `/api/v1/notifications/rules/${rule.id}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({
-            enabled: !rule.enabled }),
-        })
-      if (!res.ok) throw new Error('Update failed')
-      fetchRules()
-    } catch (err) {
-      setError(err.message)
-    }
+  function handleToggle(rule) {
+    return write('PUT', '/' + rule.id, { enabled: !rule.enabled }, 'Rule updated.')
   }
 
-  async function handleDelete(id) {
-    try {
-      const res = await fetch(
-        `/api/v1/notifications/rules/${id}`, {
-          method: 'DELETE', credentials: 'include' })
-      if (!res.ok) throw new Error('Delete failed')
-      fetchRules()
-    } catch (err) {
-      setError(err.message)
-    }
+  async function handleDelete(rule) {
+    const destination = channelName(rule.channel_id)
+    const name = events[rule.event] || rule.event
+    const other = rules.some(r => r.id !== rule.id && r.enabled && r.event === rule.event
+      && channels.some(ch => ch.id === r.channel_id && ch.enabled))
+    const consequence = rule.enabled && !other
+      ? 'No other active rule here covers this event. People may miss urgent messages.'
+      : 'This rule will no longer send messages.'
+    if (!await askConfirm({
+      title: `Delete the rule “${name} → ${destination}”?`, action: 'Delete', consequence,
+    })) return
+    await write('DELETE', '/' + rule.id, undefined, 'Rule deleted.')
   }
 
   const channelName = (id) => {
@@ -115,6 +98,8 @@ export function RulesTab() {
 
   return (
     <div>
+      {dialog}
+      {success && <p role="status">{success}</p>}
       {error && <div className="mb-4"><ErrorBanner message={error} /></div>}
       <div className="rounded-lg p-4 mb-6"
         style={cardStyle}>
@@ -147,22 +132,22 @@ export function RulesTab() {
               className="px-3 py-1.5 rounded text-sm"
               style={inputStyle}>
               {EVENT_TYPES.map(ev => (
-                <option key={ev} value={ev}>{ev}</option>
+                <option key={ev} value={ev}>{events[ev] || ev}</option>
               ))}
             </select>
           </FormField>
-          <FormField label="Min Severity">
+          <FormField label="When to send">
             <select value={minSeverity}
               data-testid="add-rule-severity"
               onChange={e => setMinSeverity(e.target.value)}
               className="px-3 py-1.5 rounded text-sm"
               style={inputStyle}>
               {SEVERITIES.map(s => (
-                <option key={s} value={s}>{s}</option>
+                <option key={s} value={s}>{messages[s] || s}</option>
               ))}
             </select>
           </FormField>
-          <button type="submit" disabled={creating}
+          <button type="submit" disabled={creating || !channelId}
             data-testid="add-rule-submit"
             className="px-4 py-1.5 rounded text-sm font-medium"
             style={{
@@ -193,7 +178,7 @@ function RuleTable({
   return (
     <div className="rounded-lg overflow-hidden"
       style={cardStyle}>
-      <table className="w-full text-sm" data-testid="rules-table">
+      <table className="sage-responsive w-full text-sm" data-testid="rules-table">
         <thead>
           <tr style={{
             borderBottom: '1px solid var(--border)',
@@ -215,22 +200,23 @@ function RuleTable({
             <tr key={r.id} data-testid="rule-row" style={{
               borderBottom: '1px solid var(--border)',
             }}>
-              <td className="px-4 py-2"
+              <td data-label="Channel" className="px-4 py-2"
                 style={{ color: 'var(--text-primary)' }}>
                 {channelName(r.channel_id)}
                 {isConfigManaged(r) && <ConfigBadge />}
               </td>
-              <td className="px-4 py-2"
+              <td data-label="Event" className="px-4 py-2"
                 style={{ color: 'var(--text-secondary)' }}>
-                {r.event}
+                {events[r.event] || r.event}
               </td>
-              <td className="px-4 py-2"
+              <td data-label="Minimum severity" className="px-4 py-2"
                 style={{ color: 'var(--text-secondary)' }}>
-                {r.min_severity}
+                {messages[r.min_severity] || r.min_severity}
               </td>
-              <td className="px-4 py-2">
+              <td data-label="Enabled" className="px-4 py-2">
                 <button onClick={() => onToggle(r)}
-                  data-testid="rule-toggle-button"
+                  aria-label={`Toggle ${events[r.event] || r.event} for ${channelName(r.channel_id)}`}
+                  aria-pressed={r.enabled} data-testid="rule-toggle-button"
                   disabled={isConfigManaged(r)}
                   title={isConfigManaged(r) ? CONFIG_MANAGED_TITLE : undefined}
                   className="text-xs px-2 py-1 rounded"
@@ -241,8 +227,9 @@ function RuleTable({
                   {r.enabled ? 'ON' : 'OFF'}
                 </button>
               </td>
-              <td className="px-4 py-2 text-right">
-                <button onClick={() => onDelete(r.id)}
+              <td data-label="Actions" className="px-4 py-2 text-right">
+                <button onClick={() => onDelete(r)}
+                  aria-label={`Delete ${events[r.event] || r.event} for ${channelName(r.channel_id)}`}
                   data-testid="rule-delete-button"
                   disabled={isConfigManaged(r)}
                   title={isConfigManaged(r) ? CONFIG_MANAGED_TITLE : undefined}

@@ -67,8 +67,8 @@ func TestBuildDigest_FiveSectionsInOrderWithTheNumbers(t *testing.T) {
 		t.Fatalf("counts = %+v, want 6 changes, 5 verified, 1 reverted, 2 need you, 3 held",
 			c)
 	}
-	if c.SavedHours != 2.8 {
-		t.Fatalf("saved hours = %v, want 2.8 (5 x 0.5 + 0.25, one decimal)", c.SavedHours)
+	if c.SavedHours != 2.5 {
+		t.Fatalf("saved hours = %v, want 2.5 (5 retained credits)", c.SavedHours)
 	}
 	if c.SavedDollars != nil {
 		t.Fatalf("saved dollars = %v, want none without an operator rate", *c.SavedDollars)
@@ -96,10 +96,10 @@ func TestBuildDigest_DollarsOnlyWithARate(t *testing.T) {
 	in := happyInput()
 	in.DBAHourRateUSD = 150
 	d := BuildDigest(in)
-	if d.Counts.SavedDollars == nil || *d.Counts.SavedDollars != 420 {
-		t.Fatalf("saved dollars = %v, want 420 (2.8 h x 150)", d.Counts.SavedDollars)
+	if d.Counts.SavedDollars == nil || *d.Counts.SavedDollars != 375 {
+		t.Fatalf("saved dollars = %v, want 375 (2.5 h x 150)", d.Counts.SavedDollars)
 	}
-	if !strings.Contains(d.Sections[2].Summary, "$420") {
+	if !strings.Contains(d.Sections[2].Summary, "$375") {
 		t.Fatalf("saved summary = %q, want the dollar figure", d.Sections[2].Summary)
 	}
 	in.DBAHourRateUSD = -5

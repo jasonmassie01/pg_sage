@@ -138,13 +138,21 @@ func (e *Executor) approvedRunnerCount() int {
 func (e *Executor) RunApprovedAction(ctx context.Context, action store.QueuedAction,
 	approvedBy int) (ApprovedRun, error) {
 	if approvedBy <= 0 {
-		return ApprovedRun{}, ErrBackendApprovalRequired
+		return ApprovedRun{}, fmt.Errorf("%w: queue item %d has no approver",
+			ErrApprovalNotCurrent, action.ID)
+	}
+	if IsRevertCard(action) {
+		ctx = context.WithValue(ctx, approvedProposalKey{}, action)
+		return e.runApprovedRevert(ctx, action, approvedBy)
+	}
+	if isRecoveryOrReplace(action) || pilotStep(action) {
+		ctx = context.WithValue(ctx, approvedProposalKey{}, action)
+		if err := e.verifyQueuedDecision(ctx, &approvedBy); err != nil {
+			return ApprovedRun{}, err
+		}
 	}
 	if actionID, ok := restoreQueueActionID(action); ok {
 		return e.runApprovedDropRestore(ctx, action, actionID)
-	}
-	if IsRevertCard(action) {
-		return e.runApprovedRevert(ctx, action)
 	}
 	ctx = withQueuedPrincipal(ctx, action)
 	if runner := e.ownerOf(action); runner != nil {
@@ -161,6 +169,7 @@ func (e *Executor) RunApprovedAction(ctx context.Context, action store.QueuedAct
 	if strings.HasPrefix(action.IdentityKey, "sre_maintenance:") {
 		return ApprovedRun{}, fmt.Errorf("SRE maintenance requires its typed runner")
 	}
+	ctx = context.WithValue(ctx, approvedProposalKey{}, action)
 	ctx = e.withQueueLadderOf(withProposalOrigin(ctx, action), action.ID)
 	id, err := e.ExecuteManual(ctx, action.FindingID, action.ProposedSQL,
 		action.RollbackSQL, &approvedBy)

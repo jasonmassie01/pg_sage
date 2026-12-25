@@ -3,6 +3,8 @@ package probes
 import (
 	"fmt"
 	"strconv"
+
+	"github.com/pg-sage/sidecar/internal/catalogfacts"
 )
 
 // SequenceScanCap bounds how many sequences one sequence_runway statement
@@ -51,6 +53,10 @@ func typeMin(col string) string {
 		"-9223372036854775808")
 }
 
+// Sampling and the final scan must obey the same lock and row limits.
+var sequenceReadLimitSQL = `LEAST(` + strconv.Itoa(SequenceScanCap) +
+	`, ` + sequenceLockBudgetSQL + `)`
+
 // sequenceRunwaySQL ranks the used sequences of one slice by the share of
 // their effective limit used, in their direction of travel: an ascending
 // sequence toward the lower of its maximum and the maximum of the integer
@@ -65,31 +71,43 @@ func typeMin(col string) string {
 // Every row carries the slice's coverage: sequences in it, read, used
 // and unreadable; a slice without a used sequence answers one
 // coverage_only row. Owner names are rendered for the returned rows only.
+// Filter both the dependencies and the measurements to the same slice, before
+// ranking by capacity. Looking up unsliced dependencies repeats the whole
+// catalog walk on every pass through a large database.
+//
+// If the whole slice fits both limits, read each permitted sequence once.
+// Only a non-NULL value can reach the listing and needs its owner resolved.
+// Keep every row for coverage. If the slice is too large, sampled_readable
+// stays NULL and dependency resolution must precede the capped read so a
+// narrow owner or a kept sequence cannot be missed.
 var sequenceRunwaySQL = `/* pg_sage sre:sequence_runway v4 */
-WITH k AS (
+WITH RECURSIVE eligible AS (
     SELECT q.seqrelid, q.seqtypid, q.seqincrement, q.seqcycle, q.seqmin, q.seqmax,
-           o.refobjid AS owner_rel, o.attname AS owner_att, o.atttypid AS owner_typid,
-           ` + typeMax("o.atttypid") + ` AS owner_type_max,
-           ` + typeMin("o.atttypid") + ` AS owner_type_min,
+           CASE WHEN count(*) OVER () <= (SELECT ` + sequenceReadLimitSQL + `)
+               THEN pg_catalog.has_sequence_privilege(q.seqrelid, 'SELECT,USAGE')
+           END AS sampled_readable,
            pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname)
                = ANY ($4::text[]) AS kept
     FROM pg_catalog.pg_sequence q
     JOIN pg_catalog.pg_class c ON c.oid = q.seqrelid
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    LEFT JOIN LATERAL (
-        SELECT d.refobjid, a.attname, a.atttypid
-        FROM pg_catalog.pg_depend d
-        JOIN pg_catalog.pg_attribute a
-            ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
-        WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass
-          AND d.objid = q.seqrelid AND d.objsubid = 0
-          AND d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass
-          AND d.refobjsubid > 0 AND d.deptype IN ('a', 'i')
-        ORDER BY d.refobjid, d.refobjsubid
-        LIMIT 1
-    ) o ON true
     WHERE NOT pg_catalog.pg_is_other_temp_schema(c.relnamespace)
       AND ` + sequenceSliceSQL + `
+), sampled AS MATERIALIZED (
+    SELECT e.*, CASE WHEN e.sampled_readable THEN pg_catalog.pg_sequence_last_value(
+               e.seqrelid::pg_catalog.regclass) END AS sampled_value
+    FROM eligible e
+), counter_input AS (
+    SELECT seqrelid FROM sampled WHERE sampled_readable IS NULL OR sampled_value IS NOT NULL
+)` + catalogfacts.CounterColumnsFromInput + `, k AS (
+    SELECT q.seqrelid, q.seqtypid, q.seqincrement,
+           q.seqcycle AND NOT COALESCE(o.keyed,false) AS seqcycle,q.seqmin, q.seqmax,
+           o.refobjid AS owner_rel, o.attname AS owner_att, o.atttypid AS owner_typid,
+           ` + typeMax("o.atttypid") + ` AS owner_type_max,
+           ` + typeMin("o.atttypid") + ` AS owner_type_min,
+           q.kept, q.sampled_readable, q.sampled_value
+    FROM sampled q
+    LEFT JOIN narrow_counter o ON o.seqid=q.seqrelid
 ), l AS (
     SELECT k.*, CASE WHEN k.seqincrement < 0
                THEN GREATEST(k.seqmin, COALESCE(k.owner_type_min, k.seqmin))
@@ -101,12 +119,14 @@ WITH k AS (
                ELSE l.effective_limit::numeric - l.seqmin END AS capacity
     FROM l
     ORDER BY l.kept DESC, capacity, l.seqrelid
-    LIMIT LEAST(` + strconv.Itoa(SequenceScanCap) + `, ` + sequenceLockBudgetSQL + `)
+    LIMIT ` + sequenceReadLimitSQL + `
 ), v AS (
-    SELECT r.*, pg_catalog.has_sequence_privilege(r.seqrelid, 'SELECT,USAGE') AS readable
+    SELECT r.*, COALESCE(r.sampled_readable,
+               pg_catalog.has_sequence_privilege(r.seqrelid, 'SELECT,USAGE')) AS readable
     FROM r
 ), w AS (
-    SELECT v.*, CASE WHEN v.readable THEN pg_catalog.pg_sequence_last_value(
+    SELECT v.*, CASE WHEN v.sampled_readable IS NOT NULL THEN v.sampled_value
+               WHEN v.readable THEN pg_catalog.pg_sequence_last_value(
                v.seqrelid::pg_catalog.regclass) END AS last_value
     FROM v
 ), cov AS (

@@ -32,8 +32,9 @@ func TestRetainedCleanupResolvesTerminatedAndQuotedIndexNames(t *testing.T) {
 			if err != nil || state["superseded_index_drop_sql"] != drop {
 				t.Fatalf("valid cleanup intent was not preserved: state=%v error=%v", state, err)
 			}
-			if err := (&executorIndexActions{exec: e}).Retain(t.Context(), id,
-				verify.Verdict{Retain: true}); !errors.Is(err, ErrReviewedCleanupRequired) {
+			err = (&executorIndexActions{exec: e}).Retain(t.Context(), id,
+				verify.Verdict{Outcome: verify.OutcomeImproved, Retain: true})
+			if !errors.Is(err, ErrReviewedCleanupRequired) {
 				t.Fatalf("valid quoted cleanup did not require review: %v", err)
 			}
 			var exists bool

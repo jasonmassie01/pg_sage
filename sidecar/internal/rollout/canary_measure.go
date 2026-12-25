@@ -60,8 +60,14 @@ func (b *canaryBackend) Measure(ctx context.Context, instance Instance,
 		}
 		if verdictFinal(outcome, verification) {
 			b.markPauseDue()
-			return b.withEffect(ctx, instance.ID, target, actionID,
-				judgeVerdict(change.Handle, outcome, verification)), nil
+			verdict := judgeVerdict(change.Handle, outcome, verification)
+			if b.svc.opts.KeepUnmeasured {
+				verdict = reviewVerdict(change.Handle, outcome, verification)
+				if verdict.Pending {
+					return verdict, nil
+				}
+			}
+			return b.withEffect(ctx, instance.ID, target, actionID, verdict), nil
 		}
 		left := deadline.Sub(b.svc.opts.Now())
 		if left <= 0 {
@@ -94,6 +100,22 @@ func judgeVerdict(handle, outcome, verification string) Outcome {
 		o.RegressionPct = 100
 	}
 	return o
+}
+
+// A quiet member is not a measured regression. Keep that change and
+// pause the rollout before widening. A proven failure still rolls back.
+func reviewVerdict(handle, outcome, verification string) Outcome {
+	switch {
+	case verification == "regressed" || verification == "revert" || verification == "failed" ||
+		outcome == "rolled_back" || outcome == "failed" || outcome == "rollback_failed":
+		return judgeVerdict(handle, outcome, "failed")
+	case outcome == "success" && (verification == "success" || verification == "improved" ||
+		verification == "neutral" || verification == "verified"):
+		return judgeVerdict(handle, outcome, verification)
+	default:
+		return Outcome{EvidenceID: "action_log:" + handle, Pending: true,
+			Detail: "The effect could not be confirmed. Review this database before continuing."}
+	}
 }
 
 func pendingVerdict(handle, outcome, verification string, deadline time.Time) Outcome {

@@ -10,11 +10,8 @@ import (
 	"time"
 )
 
-// lab-01c: verify.method auto acts on v2 only on a database whose latest
-// back-test passed and is at most 35 days old; otherwise it is shadow (v2
-// computed beside v1, v1 acted on). The back-test is read through a
-// 10-minute cache, so a new back-test switches the method without a
-// restart.
+// Auto reports back-test state through a 10-minute cache but keeps
+// the second verifier in shadow regardless of the latest row.
 
 type fakeBacktests struct {
 	mu    sync.Mutex
@@ -82,16 +79,17 @@ func TestVerifyMethod_BacktestAgeBoundary(t *testing.T) {
 		age  time.Duration
 		want string
 	}{
-		{35 * 24 * time.Hour, MethodV2},
-		{35*24*time.Hour + time.Second, MethodShadow},
-		{36 * 24 * time.Hour, MethodShadow},
-		{0, MethodV2},
+		{35 * 24 * time.Hour, "v2 does not act before 2.9"},
+		{35*24*time.Hour + time.Second, "older than"},
+		{36 * 24 * time.Hour, "older than"},
+		{0, "v2 does not act before 2.9"},
 	} {
 		reader := &fakeBacktests{}
 		reader.set("orders", Backtest{Passed: true, RanAt: methodNow.Add(-tc.age)})
 		r := NewMethodResolver(reader, func() time.Time { return methodNow })
-		if got := resolve(t, r, MethodAuto); got.Method != tc.want {
-			t.Fatalf("back-test %s old: %+v, want %s", tc.age, got, tc.want)
+		got := resolve(t, r, MethodAuto)
+		if got.Method != MethodShadow || !strings.Contains(got.Reason, tc.want) {
+			t.Fatalf("back-test %s old: %+v, want shadow (%s)", tc.age, got, tc.want)
 		}
 	}
 }
@@ -143,10 +141,8 @@ func TestVerifyMethod_UnknownMethodIsRefusedAsV1(t *testing.T) {
 	}
 }
 
-// State transitions without a restart: shadow becomes v2 once a passing
-// back-test appears and the cache entry ages out, and v2 goes back to
-// shadow once that back-test is older than 35 days.
-func TestVerifyMethod_ShadowToV2AndBackThroughTheCache(t *testing.T) {
+// Cache expiry refreshes the reason. A passing back-test remains advisory.
+func TestVerifyMethod_ShadowThroughTheCache(t *testing.T) {
 	now := methodNow
 	reader := &fakeBacktests{}
 	r := NewMethodResolver(reader, func() time.Time { return now })
@@ -159,8 +155,9 @@ func TestVerifyMethod_ShadowToV2AndBackThroughTheCache(t *testing.T) {
 		t.Fatalf("inside the cache TTL: %+v, want the cached shadow", got)
 	}
 	now = now.Add(time.Second)
-	if got := resolve(t, r, MethodAuto); got.Method != MethodV2 {
-		t.Fatalf("after the TTL: %+v, want v2", got)
+	if got := resolve(t, r, MethodAuto); got.Method != MethodShadow ||
+		got.Reason != "v2 does not act before 2.9" {
+		t.Fatalf("after the TTL: %+v, want the hold reason", got)
 	}
 	now = now.Add(BacktestMaxAge)
 	if got := resolve(t, r, MethodAuto); got.Method != MethodShadow {
@@ -177,8 +174,8 @@ func TestVerifyMethod_CachesPerDatabase(t *testing.T) {
 	r := NewMethodResolver(reader, func() time.Time { return methodNow })
 	a, _ := r.Resolve(context.Background(), MethodAuto, "orders")
 	b, _ := r.Resolve(context.Background(), MethodAuto, "billing")
-	if a.Method != MethodV2 || b.Method != MethodShadow {
-		t.Fatalf("orders %+v billing %+v, want v2 and shadow", a, b)
+	if a.Method != MethodShadow || b.Method != MethodShadow || a.Reason == b.Reason {
+		t.Fatalf("orders %+v billing %+v, want distinct reasons for shadow", a, b)
 	}
 }
 
@@ -200,8 +197,8 @@ func TestVerifyMethod_ConcurrentResolvesAgree(t *testing.T) {
 	}
 	wg.Wait()
 	for i, m := range results {
-		if m != MethodV2 {
-			t.Fatalf("goroutine %d resolved %q, want v2", i, m)
+		if m != MethodShadow {
+			t.Fatalf("goroutine %d resolved %q, want shadow", i, m)
 		}
 	}
 }

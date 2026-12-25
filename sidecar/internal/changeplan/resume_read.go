@@ -29,7 +29,7 @@ func (r dbResume) evidence(ctx context.Context, p Plan, s Step) (resumeEvidence,
 		if err := readQueueEvidence(ctx, tx, p, s, &ev); err != nil {
 			return err
 		}
-		floor, ok, err := readLedgerFloor(ctx, tx, p.ID, s.ID)
+		floor, ok, err := readLedgerFloor(ctx, tx, p, s, &ev)
 		if err != nil || !ok {
 			return err
 		}
@@ -71,32 +71,43 @@ func readQueueEvidence(ctx context.Context, tx pgx.Tx, p Plan, s Step,
 	return nil
 }
 
-// readLedgerFloor is the ledger floor step stepID's latest start recorded
-// (false: none, a step started before plan-02e).
-func readLedgerFloor(ctx context.Context, tx pgx.Tx, planID, stepID int64) (int64, bool,
-	error) {
+// Read the ledger mark and finding from the same approved start event.
+// Before pack-backed actions, the finding was always on the approved step.
+func readLedgerFloor(ctx context.Context, tx pgx.Tx, p Plan, s Step,
+	ev *resumeEvidence) (int64, bool, error) {
 	var floor int64
-	err := tx.QueryRow(ctx, `/* pg_sage */ SELECT (detail->>$3)::bigint
-		FROM sage.plan_event WHERE plan_id = $1 AND step_id = $2 AND detail ? $3
-		ORDER BY id DESC LIMIT 1`, planID, stepID, ledgerFloorKey).Scan(&floor)
+	err := tx.QueryRow(ctx, `/* pg_sage */ SELECT (detail->>$3)::bigint,
+		COALESCE((detail->>'proposal_finding_id')::bigint,$5::bigint,0)
+		FROM sage.plan_event WHERE plan_id=$1 AND step_id=$2 AND detail ? $3 AND plan_hash=$4
+		ORDER BY id DESC LIMIT 1`, p.ID, s.ID, ledgerFloorKey, p.PlanHash, s.FindingID).
+		Scan(&floor, &ev.startFinding)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
 	if err != nil {
 		return 0, false, fmt.Errorf("read its ledger mark: %w", err)
 	}
+	if s.FindingID != nil && *s.FindingID != ev.startFinding {
+		ev.wrongFinding = true
+	}
 	return floor, true, nil
 }
 
 // readLedgerEvidence reads the runs of sql above floor that no plan step
-// has recorded as its own.
+// has recorded as its own. Keep unrelated runs in the count: a queued
+// step must never auto-retry when its SQL was seen under a different ID.
 func readLedgerEvidence(ctx context.Context, tx pgx.Tx, floor int64, sql string,
 	ev *resumeEvidence) error {
 	rows, err := tx.Query(ctx, `/* pg_sage */ SELECT a.id, COALESCE(a.outcome, ''),
-		a.executed_at FROM sage.action_log a
+		a.executed_at, EXISTS (
+			SELECT 1 FROM sage.action_queue q
+			WHERE q.id=$4 AND q.finding_id=$5 AND q.finding_id=a.finding_id
+			AND q.proposed_sql=a.sql_executed
+			AND (q.action_log_id IS NULL OR q.action_log_id=a.id))
+		FROM sage.action_log a
 		WHERE a.id > $1 AND md5(a.sql_executed) = md5($2) AND a.sql_executed = $2
 		  AND NOT EXISTS (SELECT 1 FROM sage.plan_step ps WHERE ps.action_log_id = a.id)
-		ORDER BY a.id LIMIT $3`, floor, sql, maxLedgerCandidates)
+		ORDER BY a.id LIMIT $3`, floor, sql, maxLedgerCandidates, ev.queueID, ev.startFinding)
 	if err != nil {
 		return fmt.Errorf("read the ledger: %w", err)
 	}
@@ -105,10 +116,14 @@ func readLedgerEvidence(ctx context.Context, tx pgx.Tx, floor int64, sql string,
 		var id int64
 		var outcome string
 		var at *time.Time
-		if err := rows.Scan(&id, &outcome, &at); err != nil {
+		var matches bool
+		if err := rows.Scan(&id, &outcome, &at, &matches); err != nil {
 			return fmt.Errorf("read the ledger: %w", err)
 		}
 		ev.ledgerRows++
+		if !matches || ev.startFinding <= 0 || ev.queueItems != 1 {
+			ev.wrongFinding = true
+		}
 		if ev.ledgerID == 0 {
 			ev.ledgerID, ev.ledgerOutcome, ev.ledgerAt = id, outcome, at
 		}
@@ -132,15 +147,15 @@ func ledgerFloor(ctx context.Context, tx pgx.Tx) (int64, error) {
 
 // inFlightPlans are the approved or running plans with a step resume
 // reads (any state it does not leave to the tick).
-func inFlightPlans(ctx context.Context, pool *pgxpool.Pool) ([]int64, error) {
+func inFlightPlans(ctx context.Context, pool *pgxpool.Pool, after int64) ([]int64, error) {
 	resting := make([]string, 0, len(restingStates))
 	for st := range restingStates {
 		resting = append(resting, string(st))
 	}
 	rows, err := pool.Query(ctx, `/* pg_sage */ SELECT DISTINCT s.plan_id
 		FROM sage.plan_step s JOIN sage.plan p ON p.id = s.plan_id
-		WHERE p.status IN ('approved', 'running') AND s.state <> ALL($1)
-		ORDER BY s.plan_id LIMIT $2`, resting, maxActivePlans)
+		WHERE p.status IN ('approved', 'running') AND s.state <> ALL($1) AND s.plan_id > $3
+		ORDER BY s.plan_id LIMIT $2`, resting, maxActivePlans, after)
 	if err != nil {
 		return nil, fmt.Errorf("changeplan: list the plans to resume: %w", err)
 	}

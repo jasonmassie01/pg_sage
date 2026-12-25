@@ -77,6 +77,10 @@ func TestColumnStatistics_DBRoundTripToDefault(t *testing.T) {
 		t.Fatal("an in-effect statistics target must proceed to the outcome monitor")
 	}
 	row := readAction(t, ctx, pool, id)
+	if nested(row.Before, "config_change", "recovery_limit") !=
+		"Target only. Planner statistics are not restored." {
+		t.Fatal("the persisted recovery contract must distinguish the target from statistics")
+	}
 	if nested(row.After, "config_readback", "state") != string(readbackInEffect) {
 		t.Fatalf("read-back = %v, want in_effect", row.After)
 	}

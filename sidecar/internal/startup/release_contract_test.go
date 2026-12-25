@@ -29,6 +29,7 @@ type relStep struct {
 }
 
 type relJob struct {
+	Uses        string            `yaml:"uses"`
 	RunsOn      string            `yaml:"runs-on"`
 	Needs       any               `yaml:"needs"`
 	If          string            `yaml:"if"`
@@ -84,7 +85,7 @@ func stepIndex(job relJob, needles ...string) int {
 // releaseGates are the jobs that verify a commit. A v* tag publishes
 // nothing that any of them failed on.
 var releaseGates = []string{"test", "test-arm64", "integration-matrix", "agent-servers",
-	"lint", "security", "container-health"}
+	"lint", "security", "container-health", "proof", "web-e2e-full"}
 
 func TestReleaseNeedsTheWholeMatrix(t *testing.T) {
 	wf := loadRelWorkflow(t)
@@ -157,6 +158,7 @@ func assertRuns(t *testing.T, what, cond string, st ghState, want bool) {
 // writeMarkers are the commands that need a write scope of the token.
 var writeMarkers = []struct{ scope, needle string }{
 	{"contents", "gh release "},
+	{"contents", "mkdocs gh-deploy"},
 	{"packages", "imagetools create"},
 	{"packages", "cosign sign "},
 	{"id-token", "cosign sign"},
@@ -222,6 +224,30 @@ func permissionProblems(name string, job relJob, goreleaserSigns bool) []string 
 	return out
 }
 
+// A reusable workflow cannot elevate the caller's permissions. Check the
+// actual deploy steps against both jobs, including an unused caller grant.
+func verifyDocsWrites(t *testing.T, caller relJob) []relStep {
+	t.Helper()
+	path := filepath.Join(filepath.Dir(ciWorkflowPath(t)), "docs.yml")
+	var docs relWorkflow
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, path)), &docs); err != nil {
+		t.Fatal(err)
+	}
+	if len(docs.Permissions) != 1 || docs.Permissions["contents"] != "read" {
+		t.Fatalf("docs must default to read-only, got %v", docs.Permissions)
+	}
+	deploy := relJobNamed(t, docs, "deploy")
+	if stepIndex(deploy, "mkdocs gh-deploy") < 0 {
+		t.Fatal("missing site deployment")
+	}
+	for name, job := range docs.Jobs {
+		for _, problem := range permissionProblems("docs/"+name, job, false) {
+			t.Error(problem)
+		}
+	}
+	return append(caller.Steps, deploy.Steps...)
+}
+
 func TestWorkflowDefaultsToReadOnlyToken(t *testing.T) {
 	wf := loadRelWorkflow(t)
 	if len(wf.Permissions) != 1 || wf.Permissions["contents"] != "read" {
@@ -230,6 +256,9 @@ func TestWorkflowDefaultsToReadOnlyToken(t *testing.T) {
 	signs := len(loadGoreleaser(t).Signs) > 0
 	writers := 0
 	for name, job := range wf.Jobs {
+		if job.Uses == "./.github/workflows/docs.yml" {
+			job.Steps = verifyDocsWrites(t, job)
+		}
 		for _, p := range permissionProblems(name, job, signs) {
 			t.Error(p)
 		}
@@ -262,6 +291,10 @@ func TestPermissionProblemsFlagsMismatchedGrants(t *testing.T) {
 			[]string{"writes packages"}},
 		{"snapshot writes nothing",
 			relJob{Steps: []relStep{{Run: "goreleaser release --snapshot"}}}, nil},
+		{"docs deploy missing write", relJob{Steps: []relStep{{Run: "mkdocs gh-deploy"}}},
+			[]string{"writes contents"}},
+		{"docs build with write", relJob{Permissions: map[string]string{"contents": "write"},
+			Steps: []relStep{{Run: "mkdocs build --strict"}}}, []string{"granted contents"}},
 		{"zero job", relJob{}, nil},
 	}
 	for _, c := range cases {
@@ -318,19 +351,34 @@ func TestReleaseSmokeChecksArchivedBinary(t *testing.T) {
 	build := stepIndex(release, "goreleaser release")
 	smoke := stepIndex(release, "dist/pg_sage_linux_amd64.tar.gz",
 		"scripts/ci/smoke-version.sh \"${GITHUB_REF_NAME#v}\"")
-	publish := stepIndex(release, "gh release edit", "--draft=false")
-	if build < 0 || smoke < 0 || publish < 0 {
-		t.Fatalf("release steps: goreleaser %d, smoke %d, publish %d; want all three",
-			build, smoke, publish)
+	wf := loadRelWorkflow(t)
+	publish := relJobNamed(t, wf, "publish-release")
+	native := relJobNamed(t, wf, "archive-smoke")
+	if build < 0 || smoke <= build || release.Steps[smoke].If != "" {
+		t.Fatalf("release steps out of order: build %d smoke %d", build, smoke)
 	}
-	if !(build < smoke && smoke < publish) {
-		t.Fatalf("release step order goreleaser %d, smoke %d, publish %d; "+
-			"want goreleaser, then smoke, then publish", build, smoke, publish)
+	if !slices.Contains(native.needs(), "release") ||
+		!slices.Contains(publish.needs(), "release") ||
+		!slices.Contains(publish.needs(), "archive-smoke") ||
+		strings.Contains(publish.If, "always(") {
+		t.Fatal("release could publish before the archived binaries run")
 	}
-	for _, i := range []int{smoke, publish} {
-		if s := release.Steps[i]; s.If != "" {
-			t.Errorf("release step %q runs conditionally (%q)", s.Name, s.If)
+	publishStep := stepIndex(publish, "gh release edit", "--draft=false")
+	if publishStep < 0 || publish.Steps[publishStep].If != "" {
+		t.Fatal("missing unconditional publication after native smoke checks")
+	}
+	platforms := map[string]bool{}
+	for _, item := range native.Strategy.Matrix.Include {
+		platforms[item["archive"]] = true
+	}
+	for _, target := range []string{"linux_arm64.tar.gz", "darwin_amd64.tar.gz",
+		"darwin_arm64.tar.gz", "windows_amd64.zip"} {
+		if !platforms["pg_sage_"+target] {
+			t.Fatalf("untested archive %s", target)
 		}
+	}
+	if stepIndex(native, "scripts/ci/smoke-version.sh") < 0 {
+		t.Fatal("missing parser smoke test")
 	}
 	script := readRepoFile(t, filepath.Join(wave5SidecarRoot(t), "..", "scripts", "ci",
 		"smoke-version.sh"))

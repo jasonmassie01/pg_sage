@@ -1,5 +1,6 @@
 import { FLEET_SUMMARY_FROM } from '../lib/fleetScope'
 import { ScopeCombobox } from './ScopeCombobox'
+import { databaseLabel, databaseNames } from './DatabasePickerLabels'
 
 // PICKER_FILTER_FROM is the fleet size from which the scope picker is the
 // searched combobox (ux-10b); a smaller fleet keeps the plain select.
@@ -13,27 +14,29 @@ const control = {
 
 // DatabasePicker is the header scope control: nothing before a database
 // exists, a plain select for a small fleet (one database included, as
-// ask_route.test.jsx pins), and from PICKER_FILTER_FROM up a combobox
-// served by the fleet list's search.
+// ask_route.test.jsx pins, without an All option), then a combobox from
+// PICKER_FILTER_FROM up, served by the fleet list's search.
 export function DatabasePicker({ databases, selected, selectedTag = '', onSelect,
-  onSelectTag = () => {}, ...rest }) {
+  onSelectTag, periodic = false, ...rest }) {
   if (!Array.isArray(databases) || databases.length === 0) return null
   if (databases.length >= PICKER_FILTER_FROM) {
     return <ScopeCombobox databases={databases} selected={selected}
       selectedTag={selectedTag} onSelect={onSelect} onSelectTag={onSelectTag} {...rest} />
   }
-  const tagValue = `tag:${selectedTag}`
+  const names = databaseNames(databases)
+  const tagLabel = `tag:${selectedTag}`
+  const tagValue = selectedTag && !names.has(tagLabel) ? tagLabel : ''
   return (
     <select aria-label="Database scope" value={selectedTag ? tagValue : selected}
       onChange={e => {
-        if (e.target.value !== tagValue) onSelect(e.target.value)
+        if (e.target.value === 'all' || names.has(e.target.value)) onSelect(e.target.value)
       }}
       {...rest}
       className="px-3 py-1.5 rounded text-sm" style={control}>
-      <option value="all">All Databases</option>
-      {selectedTag && <option value={tagValue}>{tagValue}</option>}
-      {databases.map(db => (
-        <option key={db.name} value={db.name}>{db.name}</option>
+      {(names.size > 1 || periodic) && <option value="all">All Databases</option>}
+      {selectedTag && <option value={tagValue}>{tagLabel}</option>}
+      {[...names].map(name => (
+        <option key={name} value={name}>{databaseLabel(name)}</option>
       ))}
     </select>
   )

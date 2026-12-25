@@ -128,12 +128,12 @@ func decodeOperatorBody(w http.ResponseWriter, r *http.Request, out any) error {
 func sreOperatorError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, errVersionRequired):
-		sreErrorCode(w, err.Error(), "invalid_request", http.StatusPreconditionRequired)
+		denyCode(w, err.Error(), "invalid_request", http.StatusPreconditionRequired)
 	case errors.Is(err, sre.ErrVersionConflict):
-		sreErrorCode(w, "the investigation changed; reload it", "version_conflict",
+		denyCode(w, "the investigation changed; reload it", "version_conflict",
 			http.StatusConflict)
 	case errors.Is(err, sre.ErrInvalidTransition):
-		sreErrorCode(w, err.Error(), "invalid_transition", http.StatusConflict)
+		denyCode(w, err.Error(), "invalid_transition", http.StatusConflict)
 	default:
 		sreErrorResponse(w, r, err)
 	}

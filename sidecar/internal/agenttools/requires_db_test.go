@@ -5,6 +5,7 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/pg-sage/sidecar/internal/sqlast"
 	"github.com/pg-sage/sidecar/internal/testsupport/require"
 )
 
@@ -128,18 +129,35 @@ func TestRequiredExtensionsHoldWithoutStatements(t *testing.T) {
 		"top_queries reads only pg_stat_statements: %v", errs["top_queries"])
 }
 
-// With HypoPG installed, whatif_index reads its query ids from
-// pg_stat_statements, so without that extension it cannot run at all.
+// A missing query source is a reasoned untested result even when HypoPG is present.
 func TestRequiredExtensionsHoldWithoutStatementsWithHypoPG(t *testing.T) {
 	errs := callAll(t, true)
 	requireUngatedWork(t, errs)
 	require.True(t, errors.Is(errs["top_queries"], ErrUnavailable), "%v", errs["top_queries"])
-	require.True(t, errors.Is(errs["whatif_index"], ErrUnavailable),
-		"whatif_index measures pg_stat_statements queries: %v", errs["whatif_index"])
+	require.NoError(t, errs["whatif_index"])
 }
 
 func TestRequiredExtensionsTable(t *testing.T) {
-	require.Equal(t, map[string]string{"top_queries": "pg_stat_statements",
-		"whatif_index": "pg_stat_statements"}, RequiredExtensions)
+	require.Equal(t, map[string]string{"top_queries": "pg_stat_statements"}, RequiredExtensions)
 	require.Len(t, agentToolCalls(1), 8, "every coding-agent tool has a minimal call")
+}
+
+func TestWhatIfWithoutStatementsExplainsGap(t *testing.T) {
+	f := noStatementsFixture(t, true)
+	got, err := New(f.pool, Options{}).WhatIfIndex(f.ctx, WhatIfRequest{
+		DDL: "CREATE INDEX ON " + f.q("t") + " (b)", QueryIDs: []QueryID{42}})
+	require.NoError(t, err)
+	require.False(t, got.Tested)
+	require.Contains(t, got.WhyNotTested, "pg_stat_statements")
+	require.Equal(t, 0, len(got.PerQuery))
+	sampled, err := New(f.pool, Options{}).WhatIfIndex(f.ctx, WhatIfRequest{
+		DDL: "CREATE INDEX ON " + f.q("t") + " (b)"})
+	require.NoError(t, err)
+	require.False(t, sampled.Tested)
+	if sqlast.Available() {
+		require.Contains(t, sampled.WhyNotTested, "pg_stat_statements")
+	} else {
+		require.Contains(t, sampled.WhyNotTested, "Give query_ids")
+	}
+	require.Equal(t, 0, len(sampled.PerQuery))
 }

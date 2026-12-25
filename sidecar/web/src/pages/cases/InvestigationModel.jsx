@@ -5,6 +5,8 @@
 // ranking is an order, never a confidence. Model text is untrusted and is
 // rendered as plain text.
 
+import { EvidenceLink } from './EvidenceLink'
+
 const muted = { color: 'var(--text-secondary)' }
 const strong = { color: 'var(--text-primary)' }
 const modelBox = { borderColor: 'var(--border)', borderStyle: 'dashed' }
@@ -15,13 +17,7 @@ export function EvidenceRef({ id, known, onCite }) {
       <span data-testid={`evidence-missing-${id}`} style={muted}>evidence unavailable</span>
     )
   }
-  return (
-    <a href={`#evidence-${id}`} data-testid={`evidence-link-${id}`}
-      className="underline" style={{ color: 'var(--accent)' }}
-      onClick={() => onCite(id)}>
-      evidence
-    </a>
-  )
+  return <EvidenceLink id={id} onCite={onCite} />
 }
 
 function Refs({ ids, known, onCite }) {

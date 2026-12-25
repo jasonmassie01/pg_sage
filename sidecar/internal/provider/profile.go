@@ -15,6 +15,7 @@ const (
 	AlloyDB     = "alloydb"
 	Azure       = "azure"
 	AzureCosmos = "azure-cosmos"
+	HorizonDB   = "horizondb"
 	Neon        = "neon"
 	Supabase    = "supabase"
 	Lakebase    = "lakebase"

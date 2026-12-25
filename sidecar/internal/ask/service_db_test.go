@@ -220,7 +220,9 @@ func TestAsk_DisabledAndNoModel(t *testing.T) {
 		t.Fatalf("disabled: err = %v", err)
 	}
 	a := mustAsk(t, f.service(f.deps(nil)), viewer, "Why is it slow?", "")
-	if a.Status != StatusNoModel || a.Tokens != 0 || !strings.Contains(a.Text, "LLM") {
+	if a.Status != StatusNoModel || a.Tokens != 0 || a.Problem == nil ||
+		a.Problem.Code != "disabled" || !strings.Contains(a.Text, "Connect a model") ||
+		!strings.Contains(a.Text, "built-in question") {
 		t.Fatalf("no model = %+v", a)
 	}
 	if n := f.count(`SELECT count(*) FROM sage.ask_budget_day`); n != 0 {
@@ -368,7 +370,9 @@ func TestAsk_BudgetExhaustedBeforeAnyCall(t *testing.T) {
 	if a.Status != StatusBudget || m.calls() != 0 || a.Stop != agentloop.StopBudget {
 		t.Fatalf("answer = %+v after %d calls", a, m.calls())
 	}
-	if !strings.Contains(a.Text, "budget") {
+	if a.Problem == nil || a.Problem.Code != "budget" ||
+		!strings.Contains(a.Text, "0 of 500 tokens") ||
+		!strings.Contains(a.Text, "built-in questions still work") {
 		t.Fatalf("text = %q", a.Text)
 	}
 }

@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
+
 	prov "github.com/pg-sage/sidecar/internal/provider"
+	"github.com/pg-sage/sidecar/internal/rca"
 	"github.com/pg-sage/sidecar/internal/sre/probes"
 	"github.com/pg-sage/sidecar/internal/sre/slo"
 )
@@ -11,6 +14,12 @@ import (
 // their M2 plans.
 func (rt *databaseRuntime) newSignals(legacyID *int) *sreSignals {
 	sig, err := newSRESignals(sreSignalsDeps{control: rt.spec.ControlPool,
+		goal: func(ctx context.Context, p rca.MeasuredProblem) error {
+			if !currentFleetLeader().IsLeader() {
+				return nil
+			}
+			return rt.rca.RecordMeasured(ctx, rt.spec.Pool, p)
+		},
 		readPolicy: rt.sreReadPolicy(),
 		monitored:  rt.spec.Pool, name: rt.spec.Name, legacyID: legacyID,
 		settings: rt.cfg.SRE, errors: rt.logErrorCounter(), history: rt.sreHistorySource(),

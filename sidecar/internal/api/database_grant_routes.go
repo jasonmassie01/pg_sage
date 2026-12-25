@@ -45,7 +45,7 @@ func registerDatabaseGrantRoutes(mux *http.ServeMux, pool *pgxpool.Pool,
 func grantUserID(w http.ResponseWriter, r *http.Request) (int, bool) {
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || id < 1 {
-		sreErrorCode(w, "invalid user id", "invalid_request", http.StatusBadRequest)
+		denyCode(w, "invalid user id", "invalid_request", http.StatusBadRequest)
 		return 0, false
 	}
 	return id, true
@@ -80,7 +80,7 @@ func (h databaseGrantHandlers) change(w http.ResponseWriter, r *http.Request,
 	db := r.PathValue("database")
 	known := h.mgr != nil && h.mgr.GetInstance(db) != nil
 	if db == "all" || validateDatabaseParam(db) != nil || (monitored && !known) {
-		sreErrorCode(w, "unknown database: a grant must name a database pg_sage monitors",
+		denyCode(w, "unknown database: a grant must name a database pg_sage monitors",
 			"unknown_database", http.StatusBadRequest)
 		return auth.GrantChange{}, false
 	}
@@ -97,7 +97,7 @@ func (h databaseGrantHandlers) set(w http.ResponseWriter, r *http.Request) {
 		Role string `json:"role"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		sreErrorCode(w, "invalid JSON body", "invalid_request", http.StatusBadRequest)
+		denyCode(w, "invalid JSON body", "invalid_request", http.StatusBadRequest)
 		return
 	}
 	c.Role = body.Role
@@ -126,21 +126,21 @@ func (h databaseGrantHandlers) revoke(w http.ResponseWriter, r *http.Request) {
 func writeGrantChangeError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, auth.ErrInvalidGrantRole):
-		sreErrorCode(w, "role must be viewer or operator", "invalid_role",
+		denyCode(w, "role must be viewer or operator", "invalid_role",
 			http.StatusBadRequest)
 	case errors.Is(err, auth.ErrInvalidGrantDatabase):
-		sreErrorCode(w, err.Error(), "unknown_database", http.StatusBadRequest)
+		denyCode(w, err.Error(), "unknown_database", http.StatusBadRequest)
 	case errors.Is(err, auth.ErrGrantUserNotFound):
-		sreErrorCode(w, "user not found", "not_found", http.StatusNotFound)
+		denyCode(w, "user not found", "not_found", http.StatusNotFound)
 	case errors.Is(err, auth.ErrGrantNotFound):
-		sreErrorCode(w, "the user has no grant on this database", "not_found",
+		denyCode(w, "the user has no grant on this database", "not_found",
 			http.StatusNotFound)
 	case errors.Is(err, auth.ErrIdPGrantReadOnly):
-		sreErrorCode(w, "this grant comes from the SSO group mapping: change the user's IdP "+
+		denyCode(w, "this grant comes from the SSO group mapping: change the user's IdP "+
 			"groups or oauth.database_grant_mapping, or set a manual grant to override it",
 			"idp_grant", http.StatusConflict)
 	case errors.Is(err, auth.ErrConfigGrantReadOnly):
-		sreErrorCode(w, "this grant is set by a file under policy.directory (cli-02a): "+
+		denyCode(w, "this grant is set by a file under policy.directory (cli-02a): "+
 			"edit the file in its repository", "config_managed", http.StatusConflict)
 	case errors.Is(err, auth.ErrGrantStoreUnavailable):
 		writeGrantStoreUnavailable(w)

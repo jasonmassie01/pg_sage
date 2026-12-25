@@ -36,6 +36,24 @@ func partitionDB(t *testing.T, label string, ddl ...string) *pgxpool.Pool {
 	return pool
 }
 
+// A 512 byte repetitive INCLUDE value is compressed by PostgreSQL even
+// with no TOAST table entries. Confirm the real footprint of each candidate
+// (or all of its leaves together) before testing the clock.
+func assertUnusedIndexBytes(t *testing.T, pool *pgxpool.Pool, names ...string) {
+	t.Helper()
+	const sizes = `SELECT COALESCE(sum(pg_relation_size(c.oid)),0)::bigint
+ FROM pg_catalog.pg_class c WHERE c.relkind='i' AND
+ (c.oid=$1::text::regclass OR c.oid IN
+  (SELECT inhrelid FROM pg_catalog.pg_inherits WHERE inhparent=$1::text::regclass))`
+	for _, name := range names {
+		var bytes int64
+		err := pool.QueryRow(t.Context(), sizes, "public."+name).Scan(&bytes)
+		if err != nil || bytes < 10<<20 {
+			t.Fatalf("real size of %s = %d, need at least 10 MiB: %v", name, bytes, err)
+		}
+	}
+}
+
 // oldClocks starts every index's zero-scan clock 8 days before now. A
 // database made for the test has its statistics epoch (stats_reset) at its
 // creation, which restarts every clock, so the epoch is moved back too: the
@@ -137,19 +155,24 @@ func TestPartitionRules_NoRejectedSQLOn30Partitions(t *testing.T) {
 	ddl := []string{
 		"CREATE TABLE public.customers (id int PRIMARY KEY)",
 		`CREATE TABLE public.events (id int, customer_id int REFERENCES public.customers (id),
-		   ts timestamptz, k int) PARTITION BY RANGE (k)`,
+		   ts timestamptz, k int, payload text) PARTITION BY RANGE (k)`,
 		`DO $$ BEGIN FOR i IN 1..30 LOOP
 		   EXECUTE format('CREATE TABLE public.events_p%s PARTITION OF public.events
 		     FOR VALUES FROM (%s) TO (%s)', i, i, i + 1);
 		 END LOOP; END $$`,
-		"CREATE INDEX events_ts_idx ON public.events (ts)",
-		"CREATE INDEX events_ts_dup ON public.events (ts)",
+		`INSERT INTO public.events (id,ts,k,payload)
+		 SELECT g,now()+g*interval '1 second',1+g%30,repeat('a',448)
+		 FROM generate_series(1,24576) g`,
+		"CREATE INDEX events_ts_idx ON public.events (ts) INCLUDE (payload)",
+		"CREATE INDEX events_id_idx ON public.events (id) INCLUDE (payload)",
 		"CREATE INDEX events_p1_k_idx ON public.events_p1 (k)",
-		"CREATE INDEX events_p2_ts_solo ON public.events_p2 (ts)",
+		"CREATE INDEX events_p2_k_a ON public.events_p2 (k)",
+		"CREATE INDEX events_p2_k_b ON public.events_p2 (k)",
 	}
 	pool := partitionDB(t, "rules03_30p", ddl...)
 	cfg := wraparoundDBConfig()
 	cfg.Analyzer.UnusedIndexWindowDays = 7
+	assertUnusedIndexBytes(t, pool, "events_ts_idx", "events_id_idx")
 	snap := collectOneSnapshot(t, pool, cfg)
 	e := oldClocks(snap)
 	var findings []Finding
@@ -209,16 +232,20 @@ func runRolledBack(t *testing.T, ctx context.Context, pool *pgxpool.Pool, sql st
 // indexes give at most 3 unused_index findings (about 1,095 before).
 func TestPartitionIndex_365PartitionsOnRealPostgres(t *testing.T) {
 	ddl := []string{
-		"CREATE TABLE public.daily (ts int, user_id int, kind int) PARTITION BY RANGE (ts)",
+		"CREATE TABLE public.daily (ts int,user_id int,kind int,pad text) PARTITION BY RANGE(ts)",
 		`DO $$ BEGIN FOR i IN 1..365 LOOP
 		   EXECUTE format('CREATE TABLE public.daily_d%s PARTITION OF public.daily
 		     FOR VALUES FROM (%s) TO (%s)', i, i, i + 1);
 		 END LOOP; END $$`,
+		`INSERT INTO public.daily SELECT 1+g%365,g,g%7,repeat('a',448)
+		 FROM generate_series(1,24576) g`,
 	}
 	for _, col := range []string{"ts", "user_id", "kind"} {
-		ddl = append(ddl, fmt.Sprintf("CREATE INDEX daily_%s_idx ON public.daily (%s)", col, col))
+		ddl = append(ddl, fmt.Sprintf(
+			"CREATE INDEX daily_%s_idx ON public.daily (%s) INCLUDE(pad)", col, col))
 	}
 	pool := partitionDB(t, "rules03_365", ddl...)
+	assertUnusedIndexBytes(t, pool, "daily_ts_idx", "daily_user_id_idx", "daily_kind_idx")
 	cfg := wraparoundDBConfig()
 	cfg.Analyzer.UnusedIndexWindowDays = 7
 	snap := collectOneSnapshot(t, pool, cfg)
@@ -229,5 +256,29 @@ func TestPartitionIndex_365PartitionsOnRealPostgres(t *testing.T) {
 	got := ruleUnusedIndexes(snap, nil, cfg, oldClocks(snap))
 	if len(got) == 0 || len(got) > 3 {
 		t.Fatalf("unused_index findings = %d, want 1..3", len(got))
+	}
+}
+
+func TestPartitionIndex_ManualDuplicateParentOnly(t *testing.T) {
+	pool := partitionDB(t, "rules03_copy", append(fkPartitionDDL,
+		"CREATE INDEX orders_k_a ON public.orders (k)",
+		"CREATE INDEX orders_k_b ON public.orders (k)")...)
+	snap := collectOneSnapshot(t, pool, wraparoundDBConfig())
+	got := ruleDuplicateIndexes(snap, nil, nil, nil)
+	if len(got) != 1 || got[0].ObjectIdentifier != "public.orders_k_b" ||
+		got[0].RecommendedSQL != "" || got[0].RollbackSQL != "" ||
+		got[0].Detail["keep_index"] != "public.orders_k_a" {
+		t.Fatalf("parent-only choice: %+v", got)
+	}
+	manual, _ := got[0].Detail["manual_sql"].(string)
+	if manual != `SET LOCAL lock_timeout = '2s'; DROP INDEX "public"."orders_k_b";` {
+		t.Fatalf("manual steps %q", manual)
+	}
+	runRolledBack(t, context.Background(), pool, manual)
+	for i := range snap.Indexes {
+		snap.Indexes[i].IndexBytes = 10 << 20
+	}
+	if fs := ruleUnusedIndexes(snap, nil, unusedCfg(), oldClocks(snap)); len(fs) != 0 {
+		t.Fatalf("already reserved parents appeared as unused: %v", identsOf(fs))
 	}
 }

@@ -64,8 +64,7 @@ func (e *Engine) logTreesCriticalP0(
 		out = append(out, logTreeDeadlock(s))
 	}
 	if s, ok := sigMap[signalid.LogConnectionRefused]; ok {
-		out = append(out, logTreeSimple(s, "critical",
-			"Connection refused: too many clients already", "high_risk"))
+		out = append(out, logConnection(s))
 	}
 	if s, ok := sigMap[signalid.LogOutOfMemory]; ok {
 		out = append(out, logTreeOOM(s))

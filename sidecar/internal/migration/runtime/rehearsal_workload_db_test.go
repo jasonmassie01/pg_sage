@@ -158,7 +158,14 @@ func TestRehearsalIdentityRefusalMeasuresNothing(t *testing.T) {
 // normalized ($n) texts are generic-planned and the flip parks; before
 // 16 they cannot be planned and the rehearsal stays inconclusive.
 func TestRehearsalMeasuresTheProductionWorkload(t *testing.T) {
-	pool := migrationRuntimePool(t)
+	// pg_stat_statements is cluster-wide. Other packages can evict the sample
+	// even if this database resets only its own entries.
+	dsn := testdb.Exclusive(t, "keep the migration workload sample stable during rehearsal")
+	pool := migrationRuntimePoolAt(t, dsn)
+	const enable = "CREATE EXTENSION IF NOT EXISTS pg_stat_statements"
+	if _, err := pool.Exec(t.Context(), enable); err != nil {
+		t.Fatal(err)
+	}
 	table := lookupTable(t, pool, "lab04b_pgss", 200000)
 	other := lookupTable(t, pool, "lab04b_other", 10)
 	ctx := context.Background()
@@ -192,7 +199,7 @@ func TestRehearsalMeasuresTheProductionWorkload(t *testing.T) {
 	if !found || len(stmts) > MaxAffectedStatements {
 		t.Fatalf("statements = %#v", stmts)
 	}
-	got := rehearseOn(t, testdb.SkipUnlessLive(t), PostgresWorkload(pool),
+	got := rehearseOn(t, dsn, PostgresWorkload(pool),
 		dropIndexPlan(table))
 	if serverVersion(t, pool) >= 160000 {
 		if got.Verdict != rehearsalpkg.VerdictPark {

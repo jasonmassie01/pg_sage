@@ -17,16 +17,16 @@ import (
 // runs (pending work and retention).
 
 func TestComposedSRE_M4_DefaultsAutoStartWithoutLLM(t *testing.T) {
-	dsn := testdb.SkipUnlessLive(t)
+	t.Parallel()
+	dsn := testdb.CreateDatabase(t, "sre_m4_auto")
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	t.Cleanup(cancel)
 	c := composedConfig("standalone")
 	if !c.SRE.AutomaticStart {
 		t.Fatal("the default config does not start investigations automatically")
 	}
-	installComposedGlobals(t, c)
 	pool := openComposedPool(t, ctx, dsn)
-	rt := startComposedRuntime(t, ctx, "m4_auto_db", pool, pool, nil)
+	rt := startComposedRuntime(t, ctx, c, "m4_auto_db", pool, pool, nil)
 	rt.slowCycle(t, ctx)
 	chain := startComposedChain(t, ctx, dsn, pool)
 	rt.fastTick(t, ctx)
@@ -45,14 +45,14 @@ func TestComposedSRE_M4_DefaultsAutoStartWithoutLLM(t *testing.T) {
 }
 
 func TestComposedSRE_M4_ExplicitFalseStartsNothing(t *testing.T) {
-	dsn := testdb.SkipUnlessLive(t)
+	t.Parallel()
+	dsn := testdb.CreateDatabase(t, "sre_m4_off")
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	t.Cleanup(cancel)
 	c := composedConfig("standalone")
 	c.SRE.AutomaticStart = false
-	installComposedGlobals(t, c)
 	pool := openComposedPool(t, ctx, dsn)
-	rt := startComposedRuntime(t, ctx, "m4_off_db", pool, pool, nil)
+	rt := startComposedRuntime(t, ctx, c, "m4_off_db", pool, pool, nil)
 	rt.slowCycle(t, ctx)
 	startComposedChain(t, ctx, dsn, pool)
 	rt.fastTick(t, ctx)
@@ -93,7 +93,7 @@ func openLockIncident(t *testing.T, ctx context.Context, rt *composedRuntime) st
 func runComposedInvestigator(t *testing.T, ctx context.Context, rt *composedRuntime,
 	automatic bool, key string) *sre.Service {
 	t.Helper()
-	settings := cfg.SRE
+	settings := rt.cfg.SRE
 	settings.AutomaticStart = automatic
 	svc, err := newSREInvestigator(sreInvestigatorDeps{control: rt.pool,
 		monitored: rt.pool, runner: rt.adapter.probes, name: rt.name,

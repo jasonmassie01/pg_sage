@@ -4,11 +4,26 @@ set -uo pipefail
 # test_api.sh — Test all 17 REST API endpoints.
 # Returns exit code = number of failures.
 
-BASE="http://localhost:${API_PORT:-18080}/api/v1"
+BASE="http://127.0.0.1:${API_PORT:-18080}/api/v1"
 FAILURES=0
 
 pass() { echo "  PASS  $1"; }
 fail() { echo "  FAIL  $1 — $2"; FAILURES=$((FAILURES + 1)); }
+
+# Requires Python 3.11+ and the provisioned PG_SAGE_ADMIN_EMAIL / PG_SAGE_ADMIN_PASS.
+# Set PG_SAGE_PYTHON=python for Git Bash if needed. The runner supplies SAGE_PG_DATABASE.
+# Reject unexpected registrations before any API writes.
+REVIEW="$(dirname "$0")/../../../test-fixtures/reviewed_fixture.py"
+COOKIE=$(mktemp) || exit 1
+trap 'rm -f -- "$COOKIE"' EXIT
+if ! API_URL="$BASE" "${PG_SAGE_PYTHON:-python3}" "$REVIEW" single-login "$COOKIE"; then
+    fail "Fixture login" "verify credentials and expected single database"
+    exit 1
+fi
+
+fixture_curl() {
+    curl -s --noproxy '*' --cookie "$COOKIE" "$@"
+}
 
 # Helper: GET request, check status code.
 get_check() {
@@ -16,7 +31,7 @@ get_check() {
     local label="$2"
     local expect="${3:-200}"
     local resp
-    resp=$(curl -s -w "\n%{http_code}" "$BASE$path" 2>/dev/null)
+    resp=$(fixture_curl -w "\n%{http_code}" "$BASE$path" 2>/dev/null)
     local code
     code=$(echo "$resp" | tail -1)
     local body
@@ -37,11 +52,11 @@ post_check() {
     local expect="${4:-200}"
     local resp
     if [[ -n "$data" ]]; then
-        resp=$(curl -s -w "\n%{http_code}" -X POST \
+        resp=$(fixture_curl -w "\n%{http_code}" -X POST \
             -H "Content-Type: application/json" -d "$data" \
             "$BASE$path" 2>/dev/null)
     else
-        resp=$(curl -s -w "\n%{http_code}" -X POST "$BASE$path" 2>/dev/null)
+        resp=$(fixture_curl -w "\n%{http_code}" -X POST "$BASE$path" 2>/dev/null)
     fi
     local code
     code=$(echo "$resp" | tail -1)
@@ -62,7 +77,7 @@ put_check() {
     local data="$3"
     local expect="${4:-200}"
     local resp
-    resp=$(curl -s -w "\n%{http_code}" -X PUT \
+    resp=$(fixture_curl -w "\n%{http_code}" -X PUT \
         -H "Content-Type: application/json" -d "$data" \
         "$BASE$path" 2>/dev/null)
     local code
@@ -202,14 +217,14 @@ put_check "/config" "PUT /config" \
 get_check "/metrics" "GET /metrics" > /dev/null
 
 # ---------------------------------------------------------------
-# 17. POST /emergency-stop
+# 17-18. Scope both operations to this single fixture. Never release a pre-existing stop.
 # ---------------------------------------------------------------
-post_check "/emergency-stop" "POST /emergency-stop" > /dev/null
-
-# ---------------------------------------------------------------
-# 18. POST /resume
-# ---------------------------------------------------------------
-post_check "/resume" "POST /resume" > /dev/null
+if API_URL="$BASE" "${PG_SAGE_PYTHON:-python3}" "$REVIEW" single-resume "$COOKIE"; then
+    pass "POST /emergency-stop confirmed on the fixture"
+    pass "POST /resume reviewed and the same database is connected"
+else
+    fail "POST /emergency-stop and /resume" "inspect fixture state before retrying"
+fi
 
 echo ""
 echo "API tests complete: $FAILURES failures"

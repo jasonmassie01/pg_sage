@@ -185,17 +185,22 @@ func TestPathActivityAfterReads(t *testing.T) {
 
 const (
 	sqlPeople = "SELECT id, ssn FROM people ORDER BY id"
-	sqlUpper  = "SELECT upper(name) FROM people"
+	sqlUpper  = "SELECT upper(name) FROM people ORDER BY id"
 	sqlCast   = "SELECT id FROM people WHERE ssn::int = 0"
 	sqlSecret = "SELECT api_key FROM people"
 	sqlSSN    = "SELECT ssn FROM people ORDER BY id"
 )
 
+func upperPublicColumn() scripted {
+	s := selectRead(sqlUpper, 0, []string{"people"}, []string{"upper"}, nil, []string{"name", "id"})
+	s.read.OutputRefs = [][]string{{"name"}}
+	return s
+}
+
 var maskStatements = map[string]scripted{
 	sqlPeople: selectRead(sqlPeople, 0, []string{"people"}, nil, []string{"id", "ssn"},
 		[]string{"id"}),
-	sqlUpper: selectRead(sqlUpper, 0, []string{"people"}, []string{"upper"}, nil,
-		[]string{"name"}),
+	sqlUpper: upperPublicColumn(),
 	sqlCast: selectRead(sqlCast, 0, []string{"people"}, nil, []string{"id"},
 		[]string{"ssn"}),
 	sqlSecret: selectRead(sqlSecret, 0, []string{"people"}, nil, []string{"api_key"}, nil),
@@ -219,11 +224,9 @@ func TestPathColumnClasses(t *testing.T) {
 		t.Errorf("dev pii = %+v, want ssn masked", res)
 	}
 	if res, _ = f.ask(b, sqlUpper, 0); res.Status != StatusOK ||
-		cell(t, res, 0, 0) != MaskedValue {
-		t.Errorf("expression over a pii relation = %+v, want masked", res)
+		cell(t, res, 0, 0) != "ANN" || len(res.Masked) != 0 {
+		t.Errorf("public name expression = %+v, want ANN", res)
 	}
-	// With a secret column the relation's expressions are refused too, so
-	// the secret is classified only after the expression check.
 	f.classifyColumn(t, "people", "api_key", classify.ClassSecret)
 	classification := string(decide.ReasonClassification)
 	for _, sql := range []string{sqlCast, sqlSecret} {

@@ -69,7 +69,6 @@ services:
       SAGE_DATABASE_URL: postgres://postgres:postgres@pg_sage:5432/postgres?sslmode=disable
       SAGE_MODE: standalone
       SAGE_SUPERVISED: "1"
-      SAGE_RATE_LIMIT: "60"
     # Metrics bind to 127.0.0.1 unless told otherwise; this local stack
     # publishes them, so it widens the bind explicitly (config-08).
     command: ["--prom-addr", "0.0.0.0:8187"]

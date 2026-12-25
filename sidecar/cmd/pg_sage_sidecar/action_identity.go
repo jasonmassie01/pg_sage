@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pg-sage/sidecar/internal/config"
+	"github.com/pg-sage/sidecar/internal/egress"
 	"github.com/pg-sage/sidecar/internal/executor"
 	"github.com/pg-sage/sidecar/internal/selfmonitor"
 )
@@ -42,6 +43,9 @@ func openActionPool(observation string, db config.DatabaseConfig) (*pgxpool.Pool
 	// The executor and the backend guard recognize pg_sage's sessions by
 	// application_name, so the action role is tagged like every pool.
 	selfmonitor.ConfigurePool(pc)
+	if pc.ConnConfig.Host != "" && pc.ConnConfig.Host[0] != '/' {
+		pc.ConnConfig.DialFunc = egress.Dialer(actionPoolProbeTimeout).DialContext
+	}
 	p, err := pgxpool.NewWithConfig(context.Background(), pc)
 	if err != nil {
 		return nil, fmt.Errorf("db %q: action identity pool: %w", db.Name, err)
@@ -63,6 +67,7 @@ func probeActionPool(name string, p *pgxpool.Pool) {
 	}
 	logInfo("startup", "db %q: action identity %q connected; changes and backend "+
 		"signals run as it", name, p.Config().ConnConfig.User)
+	p.Reset() // the probe's session is not kept: at rest this role has none
 }
 
 // actionRole is the action identity's role name; "" for a single identity.

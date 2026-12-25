@@ -17,6 +17,12 @@ func (d *Dispatcher) attempt(ctx context.Context, e OutboxEntry, now time.Time) 
 	if err != nil {
 		return d.finish(ctx, e, now, err)
 	}
+	if recoveryPage(evt) {
+		if status := d.recoveryStatus(ctx, e, evt); status != "" {
+			return d.holdRecovery(ctx, e, status)
+		}
+	}
+	evt = d.forDelivery(*ch, evt)
 	evt, revoke := d.withCardToken(ctx, *ch, evt)
 	evt, revokeFact := d.withFactToken(ctx, *ch, evt)
 	evt, revokePlan := d.withPlanToken(ctx, *ch, evt)
@@ -51,6 +57,10 @@ func (d *Dispatcher) entryTarget(
 	}
 	if !ch.Enabled {
 		return evt, nil, nil, fmt.Errorf("channel %d is disabled: %w", ch.ID, ErrPermanent)
+	}
+	evt, allowed := channelEvent(*ch, evt)
+	if !allowed {
+		return Event{}, nil, nil, fmt.Errorf("channel scope changed: %w", ErrPermanent)
 	}
 	sender, ok := d.senders[ch.Type]
 	if !ok {

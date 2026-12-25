@@ -158,13 +158,10 @@ type outputPlan struct {
 	denied  []string
 }
 
-// planOutput decides every output column (§6.8 S5). A column with a table
-// origin takes its own class; an expression (table OID 0) counts as
-// classified whenever the statement reads a relation with a pii or secret
-// column. maskedRef refuses statements that use a masked column outside
-// the output.
+// planOutput uses the real origin for plain columns. Only narrow expression
+// scope when every output can be aligned with its parsed target.
 func (c *classifier) planOutput(ctx context.Context, fields []pgconn.FieldDescription,
-	rels []relation, types map[uint32]string) outputPlan {
+	rels []relation, types map[uint32]string, read sqlast.BrokeredRead) outputPlan {
 	refClass := classify.Unclassified
 	for _, r := range rels {
 		if r.OID != 0 {
@@ -173,12 +170,16 @@ func (c *classifier) planOutput(ctx context.Context, fields []pgconn.FieldDescri
 	}
 	var p outputPlan
 	classes := map[string]bool{}
-	for _, f := range fields {
+	for i, f := range fields {
 		cls := refClass
 		unmasked := false
-		if f.TableOID != 0 {
+		// PostgreSQL uses attribute zero for a whole-row value. It has no
+		// individual column whose classification can replace the row policy.
+		if f.TableOID != 0 && f.TableAttributeNumber != 0 {
 			cls = c.columnClass(ctx, f.TableOID, int16(f.TableAttributeNumber))
 			unmasked = c.unmasked(f.TableOID, int16(f.TableAttributeNumber))
+		} else if f.TableOID == 0 && len(fields) == len(read.OutputRefs) {
+			cls = c.expressionClass(ctx, rels, read.OutputRefs[i], refClass)
 		}
 		act := decideColumn(c.env, cls, unmasked)
 		if cls != classify.Unclassified && cls != classify.ClassClean {
@@ -209,6 +210,9 @@ func (p *outputPlan) add(name, typ string, cls classify.Class, act columnAction)
 func (c *classifier) relationSensitivity(ctx context.Context, r relation) classify.Class {
 	cls := classify.Unclassified
 	rc := c.relClasses(ctx, r.OID)
+	if table := rc.Of(0).Class; table == classify.ClassSecret || table == classify.ClassPII {
+		cls = table
+	}
 	for attnum := range rc.Columns {
 		e := rc.Of(attnum).Class
 		if (e == classify.ClassPII && !c.unmasked(r.OID, attnum)) || e == classify.ClassSecret {
@@ -239,6 +243,19 @@ func (c *classifier) maskedRefs(ctx context.Context, rels []relation,
 			}
 		}
 	}
+	if len(masked) > 0 {
+		switch {
+		case read.NaturalJoin:
+			return "name the public join columns explicitly when a column is hidden"
+		case read.ColumnAliases:
+			return "leave table column names unchanged when a column is hidden"
+		case read.WholeRowArgument:
+			return "name only public columns in function arguments"
+		}
+		if why := maskedRefRefusal(masked, known, read.UsingColumns); why != "" {
+			return why
+		}
+	}
 	return maskedRefRefusal(masked, known, read.OtherColumnRefs)
 }
 
@@ -255,4 +272,31 @@ func sortedKeys(m map[string]bool) []string {
 func (p outputPlan) deniedDetail() string {
 	return "the result would include " + strings.Join(p.denied, ", ") +
 		", classified columns an agent may not read in this environment"
+}
+
+// Use the strictest matching class across all relations. Never guess an
+// origin for a name absent from the catalog.
+func (c *classifier) expressionClass(ctx context.Context, rels []relation,
+	refs []string, fallback classify.Class) classify.Class {
+	cls := classify.Unclassified
+	for _, name := range refs {
+		found := false
+		for _, r := range rels {
+			for attnum, col := range c.names[r.OID] {
+				if col != name {
+					continue
+				}
+				found = true
+				current := c.columnClass(ctx, r.OID, attnum)
+				if current == classify.ClassPII && c.unmasked(r.OID, attnum) {
+					continue
+				}
+				cls = narrower(cls, current)
+			}
+		}
+		if !found {
+			return fallback
+		}
+	}
+	return cls
 }

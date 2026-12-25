@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -107,14 +106,18 @@ func runMigrationSteps(
 	}
 	bctx, cancel := withBudget(ctx, listBudget(len(steps)))
 	defer cancel()
-	for _, step := range steps {
+	for i, step := range steps {
 		stepStart := time.Now()
 		outcome, err := runMigrationStep(bctx, db, step)
 		took := time.Since(stepStart)
 		if err != nil {
 			return report, err
 		}
+		if outcome == stepApplied || outcome == stepRerun {
+			slog.Info("applied schema step", "name", step.name)
+		}
 		report.count(step.name, outcome, took)
+		reportProgress(ctx, i+1, len(steps))
 	}
 	return report, nil
 }
@@ -256,7 +259,7 @@ func applyStep(ctx context.Context, tx bootstrapDB, stmts []migrationStmt) (step
 		outcome = max(outcome, statementOutcome(s.shape))
 		if s.shape == shapeEveryBoot || s.shape == shapeUnknown {
 			if rest := stmts[i+1:]; hasChecks(rest) {
-				if _, err := tx.Exec(ctx, strings.Join(batch, ";")); err != nil {
+				if err := execStepBatch(ctx, tx, batch); err != nil {
 					return stepSkipped, err
 				}
 				batch, work = nil, false
@@ -267,7 +270,7 @@ func applyStep(ctx context.Context, tx bootstrapDB, stmts []migrationStmt) (step
 		}
 	}
 	if work {
-		if _, err := tx.Exec(ctx, strings.Join(batch, ";")); err != nil {
+		if err := execStepBatch(ctx, tx, batch); err != nil {
 			return stepSkipped, err
 		}
 	}

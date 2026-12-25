@@ -21,7 +21,7 @@ import (
 )
 
 // The whole M5 path against real PostgreSQL: a running statement blocks
-// an ALTER TABLE and a reader; a real investigation concludes; the action
+// two writers. A real investigation concludes. The action
 // service proposes an evidence-matched cancel; a human approves it in the
 // existing queue; the real executor and policy gate (staffed profile, so
 // outside its maintenance window) cancel exactly that statement; recovery
@@ -36,10 +36,9 @@ type liveChain struct {
 	wg        sync.WaitGroup
 }
 
-// startLiveChain runs holderSQL (in order) on one session and queues an
-// ALTER TABLE and a reader behind the first statement.
+// startLiveChain queues two writers or an ALTER and a reader on the first statement.
 func startLiveChain(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
-	holderSQL ...string) *liveChain {
+	ddl bool, holderSQL ...string) *liveChain {
 	t.Helper()
 	dsn := testdb.SkipUnlessLive(t)
 	lc := &liveChain{table: fmt.Sprintf("sre_m5_%d", time.Now().UnixNano()),
@@ -63,10 +62,14 @@ func startLiveChain(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 		}
 	}()
 	waitState(t, ctx, pool, lc.holderPID, "active")
-	for i, sql := range []string{"ALTER TABLE " + ident + " ADD COLUMN v int",
-		"SELECT count(*) FROM " + ident} {
+	waiters := []string{"UPDATE " + ident + " SET id = 2", "UPDATE " + ident + " SET id = 3"}
+	if ddl {
+		waiters = []string{"ALTER TABLE " + ident + " ADD COLUMN v int",
+			"SELECT count(*) FROM " + ident}
+	}
+	for i, sql := range waiters {
 		c := lc.dial(t, ctx, dsn)
-		if i == 0 {
+		if ddl && i == 0 {
 			_ = c.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&lc.alterPID)
 		}
 		lc.wg.Add(1)
@@ -81,6 +84,10 @@ func startLiveChain(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 		}
 		_, _ = pool.Exec(context.Background(), "DROP TABLE IF EXISTS "+ident)
 	})
+	if !ddl {
+		// The eligibility threshold is 60 s on PostgreSQL's own clock.
+		time.Sleep(60 * time.Second)
+	}
 	return lc
 }
 
@@ -131,12 +138,12 @@ type liveActions struct {
 // newLiveActions investigates the live chain with real probes and wires
 // the action service to the real executor behind the staffed policy.
 func newLiveActions(t *testing.T, st *sre.PostgresStore, pool *pgxpool.Pool,
-	ctx context.Context) *liveActions {
+	ctx context.Context, root string) *liveActions {
 	t.Helper()
 	coord := testCoordinator(t, ctx, st, probes.NewRunner(pool, probes.Catalog(), nil),
 		nil)
 	inv := startAndRun(t, ctx, st, coord, lockTrigger(string(sre.NewUUID())))
-	if inv.State != sre.StateConcluded || inv.Summary.Root != "ddl_lock_queue" {
+	if inv.State != sre.StateConcluded || inv.Summary.Root != root {
 		t.Fatalf("live investigation = %s root %q (%s)", inv.State, inv.Summary.Root,
 			inv.Summary.Reason)
 	}
@@ -167,8 +174,8 @@ func newLiveActions(t *testing.T, st *sre.PostgresStore, pool *pgxpool.Pool,
 
 func TestLiveApprovedCancelRecoversTheChain(t *testing.T) {
 	st, pool, ctx := liveStore(t, sre.DefaultLimits())
-	lc := startLiveChain(t, ctx, pool, "SELECT pg_sleep(30) FROM $TABLE")
-	la := newLiveActions(t, st, pool, ctx)
+	lc := startLiveChain(t, ctx, pool, false, "UPDATE $TABLE SET id=2 RETURNING pg_sleep(85)")
+	la := newLiveActions(t, st, pool, ctx, "hot_row_contention")
 	p := la.h.requested(t)
 	if p.Target == nil || int(p.Target.PID) != lc.holderPID {
 		t.Fatalf("proposal target = %+v, want holder %d", p.Target, lc.holderPID)
@@ -213,9 +220,9 @@ func TestLiveApprovedCancelRecoversTheChain(t *testing.T) {
 // new statement; the recheck refuses, and the new statement keeps running.
 func TestLiveApprovedCancelRefusesTheSessionsNextQuery(t *testing.T) {
 	st, pool, ctx := liveStore(t, sre.DefaultLimits())
-	lc := startLiveChain(t, ctx, pool, "SELECT pg_sleep(4) FROM $TABLE",
+	lc := startLiveChain(t, ctx, pool, false, "UPDATE $TABLE SET id=2 RETURNING pg_sleep(65)",
 		"SELECT pg_sleep(20) FROM $TABLE")
-	la := newLiveActions(t, st, pool, ctx)
+	la := newLiveActions(t, st, pool, ctx, "hot_row_contention")
 	p := la.h.requested(t)
 	approved := la.h.approved(t, p, 1)
 	select {
@@ -239,5 +246,18 @@ func TestLiveApprovedCancelRefusesTheSessionsNextQuery(t *testing.T) {
 	case err := <-lc.holderErr:
 		t.Fatalf("the session's next statement ended early: %v", err)
 	case <-time.After(500 * time.Millisecond):
+	}
+}
+
+func TestLiveHoldQueuedChange(t *testing.T) {
+	st, pool, ctx := liveStore(t, sre.DefaultLimits())
+	lc := startLiveChain(t, ctx, pool, true, "SELECT pg_sleep(30) FROM $TABLE")
+	la := newLiveActions(t, st, pool, ctx, "ddl_lock_queue")
+	p, err := la.actions.Propose(ctx, la.h.inv.ID, "user:1")
+	want := fmt.Sprintf("Process %d waits for process %d", lc.alterPID, lc.holderPID)
+	if err != nil || p.State != ProposalIneligible || p.Reason != "waiting_change" ||
+		p.SQL != "" || p.Target != nil || !strings.Contains(p.Detail, want) ||
+		la.h.queueRows(t, p.ID) != 0 {
+		t.Fatalf("reader blocked ALTER: %+v, %v", p, err)
 	}
 }

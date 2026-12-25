@@ -188,7 +188,8 @@ func recordOrigins(ctx context.Context, tx pgx.Tx, res Result, stored changeplan
 		_, err = tx.Exec(ctx, `/* pg_sage */ INSERT INTO sage.plan_step_origin (step_id,
 			plan_id, run_id, origin, origin_ref, evidence_ids, prediction, measurement)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, id, stored.ID, res.RunID, st.Origin,
-			clip(st.OriginRef, 200), nonNil(st.EvidenceIDs), prediction, measurement)
+			clip(st.OriginRef, 200), nonNil(st.EvidenceIDs),
+			string(prediction), string(measurement))
 		if err != nil {
 			return fmt.Errorf("insert into sage.plan_step_origin (step %d): %w", st.Ordinal,
 				err)

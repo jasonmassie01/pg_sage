@@ -9,12 +9,32 @@ goes through the sidecar's approval route, and so through the executor's
 policy gate, trust, verification, rollback and audit, exactly as an
 approval in the dashboard does.
 
+## Recover local administrator access
+
+Run `pg_sage reset-password` on the machine running the service, under
+the same account and with the same startup options and environment. For
+Docker use `docker exec pg_sage pg_sage reset-password`. When multiple
+administrators qualify, add `--email owner@example.com`. Protect the
+terminal output, which contains a one-time temporary password.
+
+The command requires write access to the login database. It refuses
+disabled or SSO accounts and never creates or promotes an account. A
+successful reset ends existing sessions and records the reset in the audit
+log. Sign in with the displayed password and choose a replacement.
+
+`pg_sage doctor` uses the configured startup connection when given no
+target. Specify `--pg-url` to select a particular database explicitly.
+
 ## Connecting
 
 | Variable | Meaning |
 |---|---|
 | `SAGE_API_URL` (or `--url`) | The sidecar's API, for example `https://sage.example.com:8080`. Plain `http` is accepted only to `localhost` or a loopback address, so the token never crosses a network in clear. |
-| `SAGE_API_TOKEN` (or `SAGE_API_TOKEN_FILE`) | An operator API token (Admin, API tokens). The read scope reads; the approve scope approves. |
+| `SAGE_API_TOKEN` (or `SAGE_API_TOKEN_FILE`) | A personal operator key from Agents → Personal keys. Read access covers inspection. Only a separately authorized operator key with the approve scope can approve. |
+
+For a coding agent, use **Connect a coding agent** in Agents. Keep its key separate
+from the personal key used for this CLI. New personal keys made in the browser
+cannot be granted approval there. Use the in-app decision if your key cannot approve.
 
 The token is sent only as `Authorization: Bearer`, never in a URL, and is
 never printed: a sidecar message that repeats it is shown as `[redacted]`.
@@ -32,6 +52,29 @@ with `--database`. In a Databricks App the platform owns the
 With `--json`, stdout holds exactly one JSON document (the sidecar's
 answer), so a script can parse it; the approval card, the confirmation
 prompt and progress lines go to stderr. The exit codes do not change.
+
+## status
+
+Run `pg_sage status --database orders` to see what needs attention. Without
+`--database`, the command requests all databases visible to your personal
+key. Use a specific database with a restricted key.
+
+The first line is the Home summary. Each of the first four open issues
+has its next step and a link to the evidence. Use `--json` for the
+`GET /api/v1/home` response. Read `incomplete` before drawing a conclusion
+from an empty list. A missing or stale check can hide other issues.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Watching or work to plan |
+| 1 | Stopped, out of contact, incomplete, or unable to read the answer |
+| 2 | Act now, including a known urgent issue during incomplete coverage |
+| 3 | Sign in again or check key access |
+| 64 | Check the command options |
+
+For decisions waiting on a person, use `plan`. Its exit codes continue
+to describe pending decisions. The text summary also shows the Home
+sentence when the server provides one.
 
 ## plan
 
@@ -110,6 +153,13 @@ refuses all), is refused with a link to approve it in pg_sage
 the check. Two approvals of one change run it once; the second is told
 it is no longer awaiting approval.
 
+The CLI sends one approval with `wait=1`. If the change is still running after
+a second, it shows the status URL and checks it once a second until the server
+reports an outcome. Stopping the CLI stops those checks. The change can still
+complete. Check the status URL or **Changes > In progress** and **History**
+before trying again. With `--json`, progress goes to stderr and stdout receives
+one JSON document when the outcome arrives.
+
 `approve --plan <plan-id>` prints the plan and its plan hash and approves
 every step, or steps 1 to N with `--up-to N` (from 1).
 
@@ -119,7 +169,8 @@ usage: pg_sage_sidecar approve <change-id> [--yes] [--database D] [--url U]
   Prints the approval card (or the plan) with its hash, then approves that
   hash after --yes or the typed database name. High-risk changes, and any
   above notification_policy.chat_approval_max_tier, are approved in pg_sage.
-  Exit 0 approved, 1 refused, 2 usage, 3 auth.
+  Long changes are followed with read-only status checks. No second approval is sent.
+  Exit 0 run or scheduled, 1 refused or unconfirmed, 2 usage, 3 auth.
 ```
 
 Exit codes:
@@ -127,7 +178,7 @@ Exit codes:
 | Exit | Meaning |
 |---|---|
 | 0 | Approved (and run, or scheduled for its window). |
-| 1 | Refused: not confirmed, edited since shown, no longer awaiting approval, above the remote approval cap, or the sidecar could not be reached. |
+| 1 | Refused, failed or unconfirmed. Check the change before retrying. |
 | 2 | A usage error (a missing or non-numeric id, an unknown flag, `--up-to 0`). |
 | 3 | The token was rejected, lacks the approve scope, or is an agent token. |
 
@@ -187,11 +238,11 @@ Exit codes:
 `config` checks a config file without starting the sidecar and shows what
 a running sidecar's settings are as file YAML, so stored Settings
 overrides (which win over the file) are visible and can be moved into the
-file. All three only read: nothing is written to the file, the sidecar or
-a database.
+file. Only an explicit `--write OUT` creates a file. These commands never change
+the running service or the database.
 
 ```text
-usage: pg_sage_sidecar config validate <file>
+usage: pg_sage_sidecar config validate <file> [--next [--write OUT]]
        pg_sage_sidecar config diff <file> [--url URL]
        pg_sage_sidecar config export [--url URL] [--only-overrides]
 ```
@@ -203,6 +254,13 @@ prints every unknown key, wrong type and out-of-range value with its key
 path and line, for example `collector.batch_size (line 2): must be
 1-1073741824, got 0`; a check across keys reports its first failure. An
 empty file is valid and says that every setting is its default.
+
+`pg_sage config validate --next FILE` shows which settings need attention
+before an upgrade. Use `--write OUT` to write a new YAML file. An existing
+destination returns 64. The copy can still contain credentials. Keep it private,
+review any differences and run `pg_sage config validate OUT` before using it.
+The copy drops obsolete settings, respects shorter clone lifetimes and retains
+settings whose replacement depends on your deployment or a later release.
 
 `config diff <file>` compares the file with the running sidecar's
 effective settings (`GET /api/v1/config/global`, the keys Settings shows)
@@ -277,3 +335,24 @@ Exit codes:
 | 0 | No check failed. |
 | 1 | A check failed. |
 | 2 | A usage error. |
+
+## Check the installation with doctor
+
+Before you start pg_sage (and any time after), `doctor` checks the role you just made. It
+runs read-only checks on one connection, executes nothing, and prints each result with a
+fix you can copy:
+
+```bash
+pg_sage doctor --pg-url "postgres://sage_agent:YOUR_PASSWORD@db.example.com:5432/mydb?sslmode=require"
+```
+
+With the binary it is `pg_sage doctor --pg-url "..."`. It checks the connection, the
+PostgreSQL version (14 to 18), the role's grants (each missing one with its exact
+`GRANT`), `pg_stat_statements` and HypoPG, the provider, query text visibility, the
+meta database's schema and the clock skew between this host and the server. Add
+`--config sage.yaml` to also probe the model key, `--send-test` to send one test alert
+through each channel in the `alerting:` block (PagerDuty included), and `--json` for the
+report as JSON. It exits 0 when nothing failed, 1 when a check failed and 2 on a usage
+error. The connection string is never printed, and passwords are masked. An admin can
+read the same report for a monitored database from `GET /api/v1/doctor`
+(`?database=<name>` in a fleet; `?probe_model=true` sends the model probe).

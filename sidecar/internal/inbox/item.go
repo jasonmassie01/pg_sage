@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/pg-sage/sidecar/internal/changeplan"
 )
 
 // Kind is what a person is asked to decide.
@@ -143,6 +145,14 @@ type Item struct {
 	// Actionable: the reader may decide it on its page. The service leaves
 	// it false; the API sets it from the caller's role (CanDecide).
 	Actionable bool `json:"actionable"`
+	// Recovery only appears on read-only halted plans. It never offers a decision.
+	Recovery *changeplan.Recovery `json:"recovery,omitempty"`
+	// Attention identifies read-only advice with a specific human responsibility.
+	Attention *Attention `json:"attention,omitempty"`
+}
+
+func (i Item) urgentRecovery() bool {
+	return i.Recovery != nil && i.Recovery.State == changeplan.StateFailed
 }
 
 // DeciderRole is the least role whose decision settles an item of kind:

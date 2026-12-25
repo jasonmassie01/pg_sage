@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pg-sage/sidecar/internal/config"
 )
 
 // FindOrCreateOAuthUser resolves an external identity to a local user.
@@ -21,11 +23,20 @@ func FindOrCreateOAuthUser(
 	ctx context.Context, pool *pgxpool.Pool,
 	id Identity, provider, defaultRole string,
 ) (*User, error) {
-	if defaultRole == "" {
-		defaultRole = RoleViewer
+	return FindOrCreateOAuthUserWithConfig(ctx, pool, id, &config.OAuthConfig{
+		Provider: provider, DefaultRole: defaultRole,
+	})
+}
+
+// FindOrCreateOAuthUserWithConfig honors an explicit role mapping. A public
+// issuer restriction applies after matching existing and legacy identities.
+func FindOrCreateOAuthUserWithConfig(ctx context.Context, pool *pgxpool.Pool,
+	id Identity, cfg *config.OAuthConfig) (*User, error) {
+	if cfg == nil {
+		return nil, ErrOAuthNotOnList
 	}
-	if !IsValidRole(defaultRole) {
-		return nil, fmt.Errorf("invalid default role: %q", defaultRole)
+	if _, err := ResolveOAuthRole(cfg, id.Groups); err != nil {
+		return nil, err
 	}
 	if !id.EmailVerified {
 		return nil, ErrOAuthEmailUnverified
@@ -40,7 +51,7 @@ func FindOrCreateOAuthUser(
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
-	if err := linkLegacyOAuthUser(ctx, pool, id, provider); err != nil {
+	if err := linkLegacyOAuthUser(ctx, pool, id, cfg.Provider); err != nil {
 		return nil, err
 	}
 	if u, err := userByOAuthIdentity(ctx, pool, id); err == nil {
@@ -49,7 +60,21 @@ func FindOrCreateOAuthUser(
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
-	return createOAuthUser(ctx, pool, id, provider, defaultRole)
+	decision, role := DecideNewIdentity(cfg, id)
+	if decision != allow {
+		ids, err := usersWithEmail(ctx, pool, id.Email)
+		if err != nil {
+			return nil, err
+		}
+		if len(ids) > 0 {
+			return nil, ErrOAuthLinkRequired
+		}
+		if decision == waiting {
+			return nil, queueIdentity(ctx, pool, id, cfg.Provider)
+		}
+		return nil, ErrOAuthNotOnList
+	}
+	return createOAuthUser(ctx, pool, id, cfg.Provider, role)
 }
 
 // userByOAuthIdentity returns the user bound to issuer+subject:
@@ -59,17 +84,20 @@ func userByOAuthIdentity(
 	ctx context.Context, pool *pgxpool.Pool, id Identity,
 ) (*User, error) {
 	var u User
-	var disabled bool
+	var disabled, pending bool
 	err := pool.QueryRow(ctx,
-		"SELECT id, email, role, created_at, last_login, disabled_at IS NOT NULL "+
+		"SELECT id, email, role, created_at, last_login, disabled_at IS NOT NULL, pending_since IS NOT NULL "+
 			"FROM sage.users WHERE oauth_issuer = $1 AND oauth_subject = $2",
 		id.Issuer, id.Subject,
-	).Scan(&u.ID, &u.Email, &u.Role, &u.CreatedAt, &u.LastLogin, &disabled)
+	).Scan(&u.ID, &u.Email, &u.Role, &u.CreatedAt, &u.LastLogin, &disabled, &pending)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
 	if err != nil {
 		return nil, fmt.Errorf("querying oauth identity: %w", err)
+	}
+	if pending {
+		return nil, ErrOAuthWaiting
 	}
 	if disabled {
 		return nil, ErrUserDisabled

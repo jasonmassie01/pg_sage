@@ -100,7 +100,7 @@ func TestActionTier_IsTheHighestKnownTierAndFailsClosed(t *testing.T) {
 func TestRemoteApprovalRefusal_LinksTheAppAndTheItem(t *testing.T) {
 	msg := RemoteApprovalRefusal("step 1 is risk tier high", 42)
 	for _, want := range []string{"High-risk changes are approved in pg_sage",
-		"step 1 is risk tier high", "#/inbox", "42"} {
+		"step 1 is risk tier high", "Open pg_sage, then Changes.", "42"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("refusal %q lacks %q", msg, want)
 		}

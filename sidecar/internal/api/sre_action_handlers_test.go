@@ -31,26 +31,31 @@ import (
 
 var actionStart = time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
 
-// activeLockRunner scripts an active root blocker (pid 5151) with an
-// ALTER and a reader queued behind it.
-type activeLockRunner struct{}
+// activeLockRunner models two different queues behind the same live PID.
+// Only the long-running row holder is a candidate for an approved cancel.
+type activeLockRunner struct{ queuedAlter bool }
 
-func (activeLockRunner) Run(_ context.Context, id probes.ID, _ probes.Args) probes.Result {
+func (r activeLockRunner) Run(_ context.Context, id probes.ID, _ probes.Args) probes.Result {
 	res := probes.Result{ProbeID: id, Version: "v1", Status: probes.StatusEmpty,
 		ObservedAt: time.Now()}
 	if id != probes.LockGraph {
 		return res
 	}
-	edge := func(waiter, blocker int64, mode string, waiting bool) probes.Row {
+	edge := func(waiter, blocker int64, mode, kind string, age float64, waiting bool) probes.Row {
 		return probes.Row{"waiter_pid": waiter, "waiter_backend_start": actionStart,
-			"lock_type": "relation", "requested_mode": mode, "relation": "public.orders",
+			"lock_type": kind, "requested_mode": mode, "relation": "public.orders",
 			"blocker_pid": blocker, "blocker_kind": "backend", "blocker_state": "active",
-			"blocker_waiting": waiting, "blocker_xact_age_s": 12.0,
+			"blocker_waiting": waiting, "blocker_xact_age_s": age,
 			"blocker_backend_start": actionStart, "blocker_query_id": int64(77)}
 	}
 	res.Status = probes.StatusOK
-	res.Rows = []probes.Row{edge(20, 5151, "AccessExclusiveLock", false),
-		edge(30, 20, "AccessShareLock", true)}
+	if r.queuedAlter {
+		res.Rows = []probes.Row{edge(20, 5151, "AccessExclusiveLock", "relation", 12, false),
+			edge(30, 20, "AccessShareLock", "relation", 1, true)}
+	} else {
+		res.Rows = []probes.Row{edge(20, 5151, "ShareLock", "transactionid", 61, false),
+			edge(30, 20, "ExclusiveLock", "tuple", 10, true)}
+	}
 	return res
 }
 
@@ -80,15 +85,24 @@ func (targetRunner) Run(_ context.Context, id probes.ID, _ probes.Args) probes.R
 type recordingCanceller struct {
 	mu    sync.Mutex
 	exec  *executor.Executor
+	pool  *pgxpool.Pool
 	calls []executor.BackendCancel
 }
 
-func (c *recordingCanceller) CancelBackend(_ context.Context,
+func (c *recordingCanceller) CancelBackend(ctx context.Context,
 	req executor.BackendCancel) (int64, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.calls = append(c.calls, req)
-	return 0, nil
+	// Simulate the signal only. Like the real executor, return a persisted
+	// action ID so the change worker can acknowledge the approved item.
+	var id int64
+	sql := fmt.Sprintf("SELECT pg_cancel_backend(%d)", req.Target.PID)
+	err := c.pool.QueryRow(ctx, `INSERT INTO sage.action_log
+		(action_type, finding_id, sql_executed, approved_by, outcome)
+		VALUES ('cancel_backend', $1, $2, $3, 'success') RETURNING id`,
+		req.FindingID, sql, req.ApprovedBy).Scan(&id)
+	return id, err
 }
 
 func (c *recordingCanceller) PreviewBackendCancel(ctx context.Context,
@@ -114,6 +128,12 @@ type actionFixture struct {
 // investigation, its action service and an executor behind a real gate.
 func actionInstance(t *testing.T, mgr *fleet.DatabaseManager, name, trust string) *actionFixture {
 	t.Helper()
+	return actionInstanceWithLocks(t, mgr, name, trust, activeLockRunner{})
+}
+
+func actionInstanceWithLocks(t *testing.T, mgr *fleet.DatabaseManager, name, trust string,
+	locks activeLockRunner) *actionFixture {
+	t.Helper()
 	pool := surfacePool(t)
 	ctx := context.Background()
 	st, err := sre.NewPostgresStore(pool, sre.DefaultLimits())
@@ -121,7 +141,7 @@ func actionInstance(t *testing.T, mgr *fleet.DatabaseManager, name, trust string
 		t.Fatal(err)
 	}
 	coord, err := sre.NewCoordinator(sre.CoordinatorDeps{Store: st,
-		Runner: activeLockRunner{}, Config: sre.DefaultCoordinatorConfig(
+		Runner: locks, Config: sre.DefaultCoordinatorConfig(
 			fmt.Sprintf("api-action:%s:%d", name, time.Now().UnixNano()))})
 	if err != nil {
 		t.Fatal(err)
@@ -142,7 +162,7 @@ func actionInstance(t *testing.T, mgr *fleet.DatabaseManager, name, trust string
 	exec.EnableStandingPolicyDocument(doc, nil)
 	exec.WithEmergencyStopCheck(func(context.Context) bool { return false })
 	svc := sre.NewService(name, coord, st)
-	f := &actionFixture{pool: pool, exec: exec, canceler: &recordingCanceller{exec: exec}}
+	f := &actionFixture{pool: pool, exec: exec, canceler: &recordingCanceller{exec: exec, pool: pool}}
 	ac := sreaction.DefaultActionConfig()
 	ac.RequestApproval = false
 	f.actions, err = sreaction.NewActionService(sreaction.ActionDeps{Service: svc,
@@ -188,6 +208,33 @@ func actionCall(t *testing.T, h http.Handler, method, path string) (int, map[str
 
 func proposalsPath(db string, inv sre.UUID) string {
 	return "/api/v1/databases/" + db + "/investigations/" + string(inv) + "/proposals"
+}
+
+// A reader ahead of an ALTER was the old positive approval fixture. Its
+// proposal must never expose a signal or reach a chat approval card.
+func TestSREActionAPI_WaitingChangeCannotEnterApprovalQueue(t *testing.T) {
+	mgr := fleet.NewManager(config.DefaultConfig())
+	f := actionInstanceWithLocks(t, mgr, "orders", "advisory", activeLockRunner{queuedAlter: true})
+	h := actionRouter(t, mgr, testOperatorUser())
+	path := proposalsPath("orders", f.inv.ID)
+	before := rowCount(t, t.Context(), f.pool, "sage.action_queue")
+	code, body := actionCall(t, h, "POST", path)
+	detail, _ := body["detail"].(string)
+	id, _ := body["id"].(string)
+	if code != http.StatusOK || id == "" || body["state"] != "ineligible" ||
+		body["reason"] != "waiting_change" || body["sql"] != nil || body["target"] != nil ||
+		body["approval"] != nil || !strings.Contains(detail, "Stop the waiting change first.") ||
+		!strings.Contains(detail, "Process 20 waits for process 5151") {
+		t.Fatalf("reader ahead of ALTER: %d %+v", code, body)
+	}
+	code, body = actionCall(t, h, "POST", path+"/"+id+"/request")
+	if code != http.StatusConflict || body["code"] != "invalid_state" {
+		t.Fatalf("request for a protected reader: %d %+v", code, body)
+	}
+	after := rowCount(t, t.Context(), f.pool, "sage.action_queue")
+	if after != before || f.canceler.count() != 0 {
+		t.Fatalf("queue size %d to %d, cancels %d", before, after, f.canceler.count())
+	}
 }
 
 func TestSREActionAPI_ProposeRequestApproveThroughTheExistingQueue(t *testing.T) {

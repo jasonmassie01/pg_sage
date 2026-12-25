@@ -7,6 +7,18 @@ export default defineConfig({
   build: {
     outDir: '../internal/api/dist',
     emptyOutDir: true,
+    // Keep the React runtime stable across page edits. Leave feature code
+    // (including charts) in the routes that actually request it.
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [{
+            name: 'react-runtime',
+            test: /[\\/]node_modules[\\/](react-dom|react|scheduler)[\\/]/,
+          }],
+        },
+      },
+    },
   },
   server: {
     proxy: {

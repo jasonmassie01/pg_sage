@@ -16,7 +16,7 @@ describe('PlanStageRow', () => {
     const step = planStep(70, 1, 'idx_a', { evidence_ids: ['ev-1', 'ev 2'],
       expected_pct: 30, runtime: { state: 'kept', verdict: 'improved', action_log_id: 9 } })
     const el = row({ step, edges: [{ from: 1, to: 2 }, { from: 2, to: 3 }],
-      next: { covered: true, needs_own_approval: false },
+      next: [{ ordinal: 2, kind: 'action', rule: { covered: true, by: 'plan' } }],
       outcome: { action_id: 9, verdict: 'improved', tier: 'clone',
         measured: { metric: 'blocks_per_call', change_pct: -31 } } })
     expect(el).toHaveTextContent('Stage 1')
@@ -31,10 +31,13 @@ describe('PlanStageRow', () => {
     expect(el).toHaveTextContent('Tested on a clone')
     expect(el).toHaveTextContent('Measured: blocks per call -31%')
     expect(el).toHaveTextContent('Decision: Improved')
-    expect(el).toHaveTextContent(/Gate: Automatic/)
+    expect(el).toHaveTextContent(/Gate: Verify for up to 60 minutes/)
+    expect(el).toHaveTextContent('Stage 2 has plan approval.')
+    expect(el).not.toHaveTextContent(/automatic|also reverts/i)
     expect(within(el).getByTestId('plan-stage-rollback-1'))
       .toHaveTextContent('DROP INDEX CONCURRENTLY public.idx_a')
-    expect(el).toHaveTextContent('Reverting it also reverts stages 2, 3, which depend on it')
+    expect(el).toHaveTextContent(
+      'Pending work in stages 2, 3 cannot run if this change is reverted.')
   })
 
   it('renders SQL with </script> as text inside <pre>', () => {
@@ -94,4 +97,103 @@ describe('PlanStageRow', () => {
     const el = row({ step: planStep(71, 2, 'idx_b'), onApproveStep: () => {}, busy: true })
     expect(within(el).getByRole('button', { name: 'Approve stage 2' })).toBeDisabled()
   })
+})
+
+describe('stage result and the evidence behind it', () => {
+  it.each([['no_change', 'No change'], ['improved', 'Improved'], ['regressed', 'Regressed']])(
+    'distinguishes a recorded %s from a missing percentage', (verdict, label) => {
+      const runtime = { state: 'kept', verdict }
+      const stage = row({ step: planStep(7, 1, 'idx', { runtime }) })
+      expect(stage).toHaveTextContent(`Recorded result · ${label}`)
+      expect(stage).toHaveTextContent('Size unavailable')
+      expect(stage).not.toHaveTextContent(/not measured yet|Measured:.*0%/)
+    })
+
+  it.each([null, undefined, NaN, Infinity, '50'])(
+    'retains evidence gaps for a malformed or missing change %j', change_pct => {
+      const runtime = { state: 'kept', verdict: 'improved', action_log_id: 19 }
+      const outcome = { action_id: 19, verdict: 'improved', measured: { change_pct },
+        measured_reason: 'Baseline missing' }
+      const stage = row({ step: planStep(7, 1, 'idx', { runtime }), outcome })
+      expect(stage).toHaveTextContent('Recorded result · Improved')
+      expect(stage).toHaveTextContent('Size unavailable · Baseline missing')
+      expect(stage).not.toHaveTextContent(/not measured yet|NaN|Infinity/)
+    })
+
+  it('distinguishes exactly zero from a missing number', () => {
+    const runtime = { state: 'kept', verdict: 'no_change', action_log_id: 19 }
+    const outcome = { action_id: 19, verdict: 'no_change',
+      measured: { change_pct: 0, metric: 'blocks_per_call' } }
+    const stage = row({ step: planStep(7, 1, 'idx', { runtime }), outcome })
+    expect(stage).toHaveTextContent('Measured: blocks per call 0%')
+    expect(stage).toHaveTextContent('Decision: No change')
+    expect(stage).not.toHaveTextContent(/Size unavailable|not measured yet/)
+  })
+
+  it('keeps an unreadable ledger distinct from a recorded decision', () => {
+    const runtime = { state: 'kept', verdict: 'improved', action_log_id: 19 }
+    const stage = row({ step: planStep(7, 1, 'idx', { runtime }), ledgerError: 'Offline' })
+    expect(stage).toHaveTextContent('Measured: could not be read: Offline')
+    expect(stage).toHaveTextContent('Decision: Improved')
+    expect(stage).not.toHaveTextContent(/not measured yet/)
+  })
+
+  it('discloses a conflict and withholds the mismatched figure', () => {
+    const runtime = { state: 'kept', verdict: 'improved', action_log_id: 19 }
+    const outcome = { action_id: 19, verdict: 'regressed',
+      measured: { change_pct: 99, metric: 'blocks_per_call' },
+      plan_measurement: { readback: 'untrusted setting' } }
+    const stage = row({ step: planStep(7, 1, 'idx', { runtime }), outcome })
+    const warning = within(stage).getByRole('alert')
+    expect(warning).toHaveTextContent(/plan.*Improved.*ledger.*Regressed/i)
+    expect(warning).toHaveTextContent(/check.*before/i)
+    expect(stage).not.toHaveTextContent(/99%|untrusted setting|Decision: Improved/)
+  })
+
+  it.each(['skipped', 'failed', 'reverted', 'kept'])(
+    'does not imply that missing measurements for a %s stage will arrive', state => {
+      const step = planStep(7, 1, 'idx', { runtime: { state } })
+      expect(row({ step })).toHaveTextContent('No result recorded')
+      expect(screen.getByTestId('plan-stage-1')).not.toHaveTextContent(/not measured yet/)
+    })
+
+  it('distinguishes a target measurement from a missing overall percentage', () => {
+    const runtime = { state: 'kept', verdict: 'improved', action_log_id: 19 }
+    const outcome = { action_id: 19, verdict: 'improved', plan_measurement: {
+      targets: { 67: { metric: 'blocks_per_call', change_pct: -11 } } } }
+    const stage = row({ step: planStep(7, 1, 'idx', { runtime }), outcome })
+    expect(stage).toHaveTextContent('Query 67 · blocks_per_call -11%')
+    expect(stage).toHaveTextContent('Recorded result · Improved')
+    expect(stage).not.toHaveTextContent(/Size unavailable|not measured yet/)
+  })
+})
+
+it.each(['constructor', '__proto__', 'new-version'])(
+  'renders an unknown recorded verdict %s as unrecognized', verdict => {
+    const step = planStep(7, 1, 'idx', { runtime: { state: 'kept', verdict } })
+    const stage = row({ step })
+    expect(stage).toHaveTextContent('Unrecognized result')
+    expect(stage).not.toHaveTextContent(/not measured yet|Verified: kept|Improved/)
+  })
+
+it('keeps guardrail details when a good overall result masks harm to one query', () => {
+  const runtime = { state: 'halted', verdict: 'regressed', action_log_id: 76 }
+  const targets = { '901': { metric: 'blocks_per_call', change_pct: -35,
+    breach: 'time_per_call', breach_pct: 24 } }
+  const outcome = { action_id: 76, verdict: 'improved', plan_measurement: { targets },
+    measured: { metric: 'blocks_per_call', change_pct: -89 } }
+  const stage = row({ step: planStep(7, 1, 'idx', { runtime }), outcome })
+  expect(stage).toHaveTextContent(/plan.*Regressed.*ledger.*Improved/i)
+  expect(stage).toHaveTextContent(/Query 901.*-35%.*time_per_call.*\+24%/)
+  expect(stage).not.toHaveTextContent(/89%|Decision: Improved/)
+})
+
+it('distinguishes a partial read containing a matching row from waiting on a verdict', () => {
+  const runtime = { state: 'kept', verdict: 'regressed', action_log_id: 18 }
+  const outcome = { action_id: 18, verdict: 'regressed', measured_reason: 'Sample unavailable' }
+  const stage = row({ step: planStep(7, 1, 'idx', { runtime }), outcome,
+    ledgerError: 'Could not refresh all rows' })
+  expect(stage).toHaveTextContent('Recorded result · Regressed')
+  expect(stage).toHaveTextContent('Size unavailable · Sample unavailable')
+  expect(stage).not.toHaveTextContent(/not measured yet/)
 })

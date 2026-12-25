@@ -35,6 +35,6 @@ func newCrossOriginProtection(cfg *config.Config, appMode bool) *http.CrossOrigi
 }
 
 func refuseCrossOrigin(w http.ResponseWriter, _ *http.Request) {
-	jsonError(w, "cross-origin request refused: send it from the dashboard's own "+
+	deny(w, "cross-origin request refused: send it from the dashboard's own "+
 		"origin, or list that origin in api.trusted_origins", http.StatusForbidden)
 }

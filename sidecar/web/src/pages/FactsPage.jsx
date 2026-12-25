@@ -34,7 +34,8 @@ export function FactsPage({ database, user }) {
   return (
     <section className="space-y-4" data-testid="facts-page">
       <FactsExplainer />
-      <OwnerBriefForm database={database} canDecide={canDecide} onDeclared={list.refetch} />
+      <OwnerBriefForm key={'brief:' + database} database={database} canDecide={canDecide}
+        onDeclared={list.refetch} />
       <div className="flex flex-wrap gap-2" aria-label="Fact status filters">
         {TABS.map(t => (
           <button key={t.value} type="button" data-testid={`facts-tab-${t.value}`}
@@ -48,7 +49,8 @@ export function FactsPage({ database, user }) {
         ))}
       </div>
       <FactList list={list} empty={current.empty} canDecide={canDecide} />
-      {canDecide && <DeclareFactForm database={database} onDeclared={list.refetch} />}
+      {canDecide && <DeclareFactForm key={'fact:' + database} database={database}
+        onDeclared={list.refetch} />}
     </section>
   )
 }

@@ -15,22 +15,31 @@ import (
 	"github.com/pg-sage/sidecar/internal/verify"
 )
 
-// drill-02c state transitions against the real executor: the proposed
-// plan is approved, the engine runs step 1 (ANALYZE) through the executor,
-// waits for its verdict, then runs step 2 (the reindex). The verdicts are
-// recorded through the outcome store as the verifier records them.
-
+// The statistics phase must verify each table separately before rebuilding
+// any dependent index. Use the real outcome store across engine restarts.
 type upgradeEngine struct {
 	d      liveDB
 	engine *changeplan.Engine
 	store  *changeplan.Store
+	manual *executor.Executor
 }
 
 func newUpgradeEngine(t *testing.T, d liveDB) *upgradeEngine {
 	t.Helper()
+	return interceptedUpgrade(t, d, nil)
+}
+
+func interceptedUpgrade(t *testing.T, d liveDB, afterClaim func()) *upgradeEngine {
+	t.Helper()
+	return upgradeWorker(t, d, "sidecar-1", afterClaim)
+}
+
+func upgradeWorker(t *testing.T, d liveDB, owner string, afterClaim func()) *upgradeEngine {
+	t.Helper()
 	if err := schema.MigrateConfigSchema(d.ctx, d.pool); err != nil {
 		t.Fatalf("config schema: %v", err)
 	}
+	t.Cleanup(func() { reportUpgradeProof(t, d) })
 	cfg := config.DefaultConfig()
 	cfg.Trust.Level = "advisory"
 	cfg.Safety.DDLTimeoutSeconds = 60
@@ -53,15 +62,16 @@ func newUpgradeEngine(t *testing.T, d liveDB) *upgradeEngine {
 	}
 	engine, err := changeplan.NewEngine(changeplan.EngineConfig{Pool: d.pool, Executor: ex,
 		Waits: ex.VerificationWaits(), Verdicts: changeplan.NewDBVerdicts(d.pool),
-		Now: dbNow, Owner: "sidecar-1", Database: d.name})
+		Now: dbNow, Owner: owner, Database: d.name})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
+	runner := engine.Runner(dispatchProbe{ex, afterClaim})
 	if err := ex.AddApprovedActionRunner("plans",
-		[]string{executor.PlanStepIdentityPrefix}, engine.Runner(ex)); err != nil {
+		[]string{executor.PlanStepIdentityPrefix}, runner); err != nil {
 		t.Fatalf("register the plan runner: %v", err)
 	}
-	return &upgradeEngine{d: d, engine: engine, store: changeplan.NewStore(d.pool)}
+	return &upgradeEngine{d: d, engine: engine, store: changeplan.NewStore(d.pool), manual: ex}
 }
 
 func (u *upgradeEngine) ticks(t *testing.T, n int) {
@@ -129,43 +139,35 @@ func TestPostUpgradeDB_ProposedApprovedStepOneVerifiedThenStepTwo(t *testing.T) 
 	id := res.Planned[0]
 	p := u.plan(t, id)
 	u.ticks(t, 2) // a proposed plan does not run
-	if analyzed(t, d, "public.notes") || u.plan(t, id).Status != changeplan.StatusProposed {
+	if analyzed(t, d, "public.notes") || analyzed(t, d, "public.orders") ||
+		u.plan(t, id).Status != changeplan.StatusProposed {
 		t.Fatal("a proposed plan ran before its approval")
 	}
 	if _, err := u.store.Approve(d.ctx, id, p.PlanHash, 7); err != nil {
 		t.Fatalf("approve: %v", err)
 	}
 	before := filenode(t, d, "public.notes_a")
-	u.ticks(t, 1) // step 1 runs through the executor, which verifies an ANALYZE at once
-	if !analyzed(t, d, "public.notes") || !analyzed(t, d, "public.orders") {
-		t.Fatalf("step 1 did not ANALYZE both tables: %+v", u.plan(t, id).Steps)
+	u.ticks(t, 1)
+	if !analyzed(t, d, "public.notes") || analyzed(t, d, "public.orders") ||
+		filenode(t, d, "public.notes_a") != before {
+		t.Fatalf("first tick must touch only notes: %+v", u.plan(t, id).Steps)
 	}
-	step1 := u.plan(t, id).Steps[0]
-	o, err := verify.NewOutcomeStore(d.pool).Get(d.ctx, *step1.Runtime.ActionLogID)
-	if err != nil {
-		t.Fatalf("step 1's verdict: %v", err)
-	}
-	t.Logf("step 1 verdict from the executor: %s (%s)", o.Verdict, o.Reason)
-	u.ticks(t, 3) // step 1 judged and kept; step 2 starts only then
-	if filenode(t, d, "public.notes_a") == before {
-		t.Fatalf("step 2 did not rebuild notes_a after step 1 was kept: %+v",
-			u.plan(t, id).Steps)
-	}
+	// A new engine must recover from durable receipts, without repeating step one.
+	u = newUpgradeEngine(t, d)
+	u.awaitReindex(t, id, before)
 	u.assertStepTwoAfterStepOne(t, id)
-	for range 3 { // the reindex is monitored: its verdict is the verifier's
-		if u.plan(t, id).Steps[1].Runtime.State == changeplan.StateJudging {
-			break
-		}
-		u.ticks(t, 1)
-	}
 	u.judge(t, id, "improved")
 	u.ticks(t, 3)
 	got := u.plan(t, id)
 	if got.Status != changeplan.StatusCompleted ||
 		got.Steps[0].Runtime.State != changeplan.StateKept ||
-		got.Steps[1].Runtime.State != changeplan.StateKept {
-		t.Fatalf("plan %s steps %+v, want completed with both kept", got.Status, got.Steps)
+		got.Steps[1].Runtime.State != changeplan.StateKept ||
+		got.Steps[2].Runtime.State != changeplan.StateKept {
+		t.Fatalf("plan %s steps %+v, want all actions kept", got.Status, got.Steps)
 	}
+	u.ticks(t, 2)
+	requireAnalyzeCount(t, d, "public.notes", 1)
+	requireAnalyzeCount(t, d, "public.orders", 1)
 }
 
 // After pg_upgrade the rows-modified counters start at zero, so the
@@ -187,16 +189,16 @@ func TestPostUpgradeDB_AnalyzeWithResetCountersIsKeptAndThePlanMovesOn(t *testin
 		t.Fatalf("approve: %v", err)
 	}
 	before := filenode(t, d, "public.notes_a")
-	u.ticks(t, 4)
+	u.awaitReindex(t, id, before)
 	got := u.plan(t, id)
-	s1 := got.Steps[0].Runtime
-	if s1.State != changeplan.StateKept || s1.Verdict != changeplan.OutcomeInconclusive {
-		t.Fatalf("step 1 %+v, want kept on an inconclusive verdict", s1)
+	for _, s := range got.Steps[:2] {
+		if s.Runtime.State != changeplan.StateKept ||
+			s.Runtime.Verdict != changeplan.OutcomeInconclusive {
+			t.Fatalf("reset counters on step %d: %+v, want kept and inconclusive", s.Ordinal, s.Runtime)
+		}
 	}
-	if got.Status == changeplan.StatusHalted || filenode(t, d, "public.notes_a") == before {
-		t.Fatalf("plan %s, notes_a rebuilt %v: want the plan on to the reindex", got.Status,
-			filenode(t, d, "public.notes_a") != before)
-	}
+	requireAnalyzeCount(t, d, "public.notes", 2)
+	requireAnalyzeCount(t, d, "public.orders", 2)
 }
 
 // waitModified waits (up to 30 s) until table's rows modified since its
@@ -240,14 +242,52 @@ func waitMods(t *testing.T, d liveDB, table string, want int64, done func(int64)
 	}
 }
 
-// assertStepTwoAfterStepOne: step 1 is kept with its verdict, and step 2
-// ran no earlier than that verdict.
+func (u *upgradeEngine) awaitReindex(t *testing.T, id, before int64) {
+	t.Helper()
+	for range 14 {
+		p := u.plan(t, id)
+		if len(p.Steps) != 3 || p.Status == changeplan.StatusHalted {
+			t.Fatalf("unexpected plan during recovery: %s, %+v", p.Status, p.Steps)
+		}
+		r := p.Steps[2].Runtime
+		rebuilt := filenode(t, u.d, "public.notes_a") != before
+		if rebuilt && (p.Steps[0].Runtime.State != changeplan.StateKept ||
+			p.Steps[1].Runtime.State != changeplan.StateKept) {
+			t.Fatal("reindexed before all statistics were kept")
+		}
+		if rebuilt && r.State == changeplan.StateJudging {
+			return
+		}
+		u.ticks(t, 1)
+	}
+	t.Fatalf("expected index rebuild and verification: %+v", u.plan(t, id).Steps)
+}
+
 func (u *upgradeEngine) assertStepTwoAfterStepOne(t *testing.T, id int64) {
 	t.Helper()
 	p := u.plan(t, id)
-	s1, s2 := p.Steps[0].Runtime, p.Steps[1].Runtime
-	if s1.State != changeplan.StateKept || s1.VerdictAt == nil || s2.ExecutedAt == nil ||
-		s2.ExecutedAt.Before(*s1.VerdictAt) {
-		t.Fatalf("step 1 %+v, step 2 %+v: want step 2 run after step 1's verdict", s1, s2)
+	seen := map[int64]bool{}
+	for i, table := range []string{"public.notes", "public.orders"} {
+		a, b := p.Steps[i].Runtime, p.Steps[i+1].Runtime
+		if a.State != changeplan.StateKept || a.VerdictAt == nil || b.ExecutedAt == nil ||
+			b.ExecutedAt.Before(*a.VerdictAt) || a.ActionLogID == nil || seen[*a.ActionLogID] {
+			t.Fatalf("step %d: %+v, successor %+v: want distinct verified predecessor", i+1, a, b)
+		}
+		seen[*a.ActionLogID] = true
+		o, err := verify.NewOutcomeStore(u.d.pool).Get(u.d.ctx, *a.ActionLogID)
+		if err != nil || o.ActionLogID != *a.ActionLogID || o.Verdict == "" ||
+			o.Verdict == verify.OutcomeUnverifiable || !analyzed(t, u.d, table) {
+			t.Fatalf("missing per-table receipt for %s: %+v %v", table, o, err)
+		}
+	}
+}
+
+func requireAnalyzeCount(t *testing.T, d liveDB, table string, want int) {
+	t.Helper()
+	var n int
+	err := d.pool.QueryRow(d.ctx, `SELECT analyze_count FROM pg_stat_user_tables
+		WHERE relid=to_regclass($1)`, table).Scan(&n)
+	if err != nil || n != want {
+		t.Fatalf("manual ANALYZE count for %s = %d (%v), want %d", table, n, err, want)
 	}
 }

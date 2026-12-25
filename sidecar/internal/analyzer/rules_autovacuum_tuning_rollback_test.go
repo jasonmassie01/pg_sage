@@ -19,7 +19,7 @@ import (
 func avRollback(t *testing.T, opts []string) string {
 	t.Helper()
 	got := avFindings(t, &collector.Snapshot{
-		Tables: []collector.TableStats{avChurning(opts)}})
+		ConfigData: avHoldSettings("0.2"), Tables: []collector.TableStats{avChurning(opts)}})
 	if len(got) != 1 {
 		t.Fatalf("reloptions %q: %d findings, want 1", opts, len(got))
 	}
@@ -107,11 +107,16 @@ func TestAutovacuumRollbackRestoresReloptionsOnRealPostgres(t *testing.T) {
 		CREATE TABLE vacuum07_rb.bare (id int)`); err != nil {
 		t.Fatalf("fixture: %v", err)
 	}
+	var scale string
+	if err := pool.QueryRow(ctx, "SHOW autovacuum_vacuum_scale_factor").Scan(&scale); err != nil {
+		t.Fatal(err)
+	}
 	for _, table := range []string{"tuned", "untuned", "spaced", "hexed", "padded", "bare"} {
 		before := readReloptions(t, ctx, pool, table)
 		stats := avChurning(before)
 		stats.SchemaName, stats.RelName = "vacuum07_rb", table
-		got := avFindings(t, &collector.Snapshot{Tables: []collector.TableStats{stats}})
+		got := avFindings(t, &collector.Snapshot{
+			ConfigData: avHoldSettings(scale), Tables: []collector.TableStats{stats}})
 		if len(got) != 1 {
 			t.Fatalf("%s: %d findings, want 1", table, len(got))
 		}

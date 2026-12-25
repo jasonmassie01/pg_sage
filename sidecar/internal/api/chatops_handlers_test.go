@@ -85,6 +85,11 @@ func newChatFixture(t *testing.T) *chatFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if p.State != sreaction.ProposalProposed || p.Node != "hot_row_contention" ||
+		p.Target == nil || p.Target.PID != 5151 || p.SQL != "SELECT pg_cancel_backend(5151)" ||
+		p.Baseline.Waiting != 2 {
+		t.Fatalf("expected a row-holder cancel, got %s (%s): %s", p.State, p.Reason, p.Detail)
+	}
 	if p, err = f.actions.RequestExecution(ctx, p.ID, "user:1"); err != nil {
 		t.Fatal(err)
 	}
@@ -197,6 +202,30 @@ func (cf *chatFixture) queue(t *testing.T) (string, *int) {
 	return status, decided
 }
 
+// A successful callback must settle the exact cancel before reporting it ran.
+// "approved" is only the intermediate state while execution is still in progress.
+func (cf *chatFixture) assertCancelReceipt(t *testing.T, out map[string]any) {
+	t.Helper()
+	status, decided := cf.queue(t)
+	if status != "executed" || decided == nil || *decided != cf.operator {
+		t.Fatalf("queue = %s decided by %v", status, decided)
+	}
+	p, err := cf.f.actions.Get(t.Context(), cf.proposal.ID)
+	if err != nil || p.State != sreaction.ProposalExecuted || p.DecidedBy != cf.operator {
+		t.Fatalf("proposal = %s by %d: %v", p.State, p.DecidedBy, err)
+	}
+	var id int64
+	err = cf.pool.QueryRow(t.Context(), `SELECT l.id FROM sage.action_queue q
+		JOIN sage.action_log l ON l.id=q.action_log_id AND l.finding_id=q.finding_id
+		WHERE q.id=$1 AND q.verification_status='monitoring' AND q.proposed_sql=$2
+		AND l.sql_executed=q.proposed_sql AND l.approved_by=q.decided_by`,
+		cf.proposal.QueueID, cf.proposal.SQL).Scan(&id)
+	if err != nil || id <= 0 || id != p.ActionLogID || out["action_log_id"] != float64(id) ||
+		out["executed"] != true || out["verification_status"] != "monitoring" {
+		t.Fatalf("cancel receipt = %d (%v), proposal id %d, result %v", id, err, p.ActionLogID, out)
+	}
+}
+
 func TestChatOpsSlackApprovalRunsTheExistingApproval(t *testing.T) {
 	cf := newChatFixture(t)
 	token, _ := cf.sreCard(t, cf.slackCh)
@@ -209,14 +238,7 @@ func TestChatOpsSlackApprovalRunsTheExistingApproval(t *testing.T) {
 		t.Fatalf("cancels = %+v, want one approved by user %d", cf.f.canceler.calls,
 			cf.operator)
 	}
-	status, decided := cf.queue(t)
-	if status != "approved" || decided == nil || *decided != cf.operator {
-		t.Fatalf("queue = %s decided by %v", status, decided)
-	}
-	p, _ := cf.f.actions.Get(context.Background(), cf.proposal.ID)
-	if p.State != sreaction.ProposalExecuted || p.DecidedBy != cf.operator {
-		t.Fatalf("proposal = %s by %d", p.State, p.DecidedBy)
-	}
+	cf.assertCancelReceipt(t, out)
 	if !strings.Contains(cf.replies.last(), "ran on orders") {
 		t.Fatalf("chat reply = %q", cf.replies.last())
 	}
@@ -373,15 +395,11 @@ func TestChatOpsTelegramApproval(t *testing.T) {
 	if cf.f.canceler.count() != 0 {
 		t.Fatal("a refused telegram callback executed")
 	}
-	if code, out := cf.telegram(telegramBody(update+3, cf.suffix(), "-1001", data),
-		"tg-secret_1"); code != 200 || out["decision"] != "approve" {
-		t.Fatalf("telegram approve = %d %v", code, out)
+	code, out := cf.telegram(telegramBody(update+3, cf.suffix(), "-1001", data), "tg-secret_1")
+	if code != 200 || out["decision"] != "approve" || cf.f.canceler.count() != 1 {
+		t.Fatalf("telegram approve = %d %v, cancels %d", code, out, cf.f.canceler.count())
 	}
-	status, decided := cf.queue(t)
-	if status != "approved" || decided == nil || *decided != cf.operator ||
-		cf.f.canceler.count() != 1 {
-		t.Fatalf("queue %s by %v, cancels %d", status, decided, cf.f.canceler.count())
-	}
+	cf.assertCancelReceipt(t, out)
 	if code, out := cf.telegram(telegramBody(update+3, cf.suffix(), "-1001", data),
 		"tg-secret_1"); code != http.StatusConflict || out["code"] != "replay" {
 		t.Fatalf("redelivered update = %d %v", code, out)

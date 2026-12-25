@@ -15,7 +15,8 @@ import (
 // row per proposal, in any state.
 
 func approvalItem(id sre.UUID) ApprovalItem {
-	return ApprovalItem{ProposalID: id, InvestigationID: sre.NewUUID(), PID: 5151,
+	return ApprovalItem{ProposalID: id, InvestigationID: id, PID: 5151,
+		Actor: "user:1", Database: "orders",
 		SQL: "SELECT pg_cancel_backend(5151)", Title: "Cancel blocking backend pid 5151",
 		Detail: "pid 5151 blocks 2 sessions", ExpiresAt: time.Now().Add(15 * time.Minute),
 		BackendStart: time.Date(2026, 11, 9, 8, 30, 0, 123456000, time.UTC)}

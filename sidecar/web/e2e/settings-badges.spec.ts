@@ -26,6 +26,8 @@ async function openMonitoring(page: Page) {
   await page.getByTestId('settings-tab-monitoring').click()
 }
 
+test.use({ timezoneId: 'UTC' })
+
 test.beforeEach(async ({ page }) => {
   await mockAllAPIs(page)
   await page.addInitScript(() => localStorage.removeItem('pg_sage_settings_mode'))

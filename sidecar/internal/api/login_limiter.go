@@ -24,11 +24,12 @@ type loginRateLimiter struct {
 	stopOnce  sync.Once
 }
 
-// loginLimiter bounds attempts per email; loginFailureBudget bounds failed
-// logins per client address (an IPv6 /64) across all emails.
+// The pair, client, and address windows count independent sets of failures.
+// Emergency access and password changes use distinct keys in loginLimiter.
 var (
 	loginLimiter       = newLoginRateLimiter(loginMaxAttempts)
 	loginFailureBudget = newLoginRateLimiter(loginFailureBudgetLimit)
+	loginAddressBudget = newLoginRateLimiter(50)
 )
 
 const (
@@ -60,7 +61,8 @@ func (l *loginRateLimiter) maxAttempts() int {
 // because a limiter was full of locked keys (pg_sage_login_limiter_
 // saturated_total). A rising value means a credential-spraying attack.
 func LoginLimiterSaturatedTotal() uint64 {
-	return loginLimiter.saturated.Load() + loginFailureBudget.saturated.Load()
+	return loginLimiter.saturated.Load() + loginFailureBudget.saturated.Load() +
+		loginAddressBudget.saturated.Load()
 }
 
 // cleanupLoop periodically purges expired entries. It exits when
@@ -90,6 +92,7 @@ func (l *loginRateLimiter) Stop() {
 func ShutdownLoginLimiter() {
 	loginLimiter.Stop()
 	loginFailureBudget.Stop()
+	loginAddressBudget.Stop()
 }
 
 func (l *loginRateLimiter) purgeExpired() {
@@ -115,29 +118,30 @@ func pruneAttempts(attempts []time.Time, cutoff time.Time) []time.Time {
 	return valid
 }
 
-// reserve records an attempt for key and reports whether it is within
-// the limit. The attempt counts whether or not the password later
-// verifies; a successful login calls reset (per email) or refund (budget).
-// A new key arriving when the limiter is full and every key is locked is
-// refused: failing closed beats handing a locked account fresh guesses.
 func (l *loginRateLimiter) reserve(key string) bool {
+	_, wait := l.reserveSlot(key)
+	return wait == 0
+}
+
+// reserveSlot either records a single attempt or returns the time left
+// before the oldest failure expires. A saturated table fails closed.
+func (l *loginRateLimiter) reserveSlot(key string) (time.Time, time.Duration) {
 	key = auth.NormalizeEmail(key)
-	now := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	now := time.Now()
 	valid := pruneAttempts(l.attempts[key], now.Add(-loginWindow))
 	if len(valid) >= l.maxAttempts() {
 		l.attempts[key] = valid
-		return false
+		return time.Time{}, valid[0].Add(loginWindow).Sub(now)
 	}
-	if _, exists := l.attempts[key]; !exists &&
-		len(l.attempts) >= loginMaxEntries &&
+	if _, exists := l.attempts[key]; !exists && len(l.attempts) >= loginMaxEntries &&
 		!l.evictOneLocked(now.Add(-loginWindow)) {
 		l.saturated.Add(1)
-		return false
+		return time.Time{}, loginWindow
 	}
 	l.attempts[key] = append(valid, now)
-	return true
+	return now, 0
 }
 
 // evictOneLocked removes one unlocked key and reports whether it could:
@@ -180,26 +184,29 @@ func liveAttempts(attempts []time.Time, cutoff time.Time) int {
 	return n
 }
 
-// reset clears attempts for the email after a successful login.
+// reset clears one key after a successful check.
 func (l *loginRateLimiter) reset(email string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.attempts, auth.NormalizeEmail(email))
 }
 
-// refund gives back one reserved attempt for a request that turned out not
-// to be a failed login. Earlier failures stay counted.
-func (l *loginRateLimiter) refund(key string) {
+// When the reservation time is known, remove just this request, even
+// if a later request has finished first. A missing time refunds the newest.
+func (l *loginRateLimiter) refund(key string, when ...time.Time) {
 	key = auth.NormalizeEmail(key)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	attempts, ok := l.attempts[key]
-	if !ok {
+	attempts := l.attempts[key]
+	for i := len(attempts) - 1; i >= 0; i-- {
+		if len(when) > 0 && attempts[i] != when[0] {
+			continue
+		}
+		if len(attempts) == 1 {
+			delete(l.attempts, key)
+		} else {
+			l.attempts[key] = append(attempts[:i], attempts[i+1:]...)
+		}
 		return
 	}
-	if len(attempts) <= 1 {
-		delete(l.attempts, key)
-		return
-	}
-	l.attempts[key] = attempts[:len(attempts)-1]
 }

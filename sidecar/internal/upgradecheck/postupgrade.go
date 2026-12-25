@@ -177,6 +177,7 @@ func (p *PostUpgrade) ensure(ctx context.Context, ch VersionChange,
 	if err != nil || id != 0 {
 		if id != 0 {
 			res.Existing = append(res.Existing, id)
+			return settleUpgradeReview(ctx, conn, database, ch, id)
 		}
 		return err
 	}
@@ -206,6 +207,9 @@ func (p *PostUpgrade) propose(ctx context.Context, conn *pgxpool.Conn, database 
 	d := buildPostUpgrade(in)
 	res.Operator = append(res.Operator, d.Operator...)
 	res.Skipped = append(res.Skipped, d.Skipped...)
+	if err := recordUpgradeReview(ctx, conn, in, d); err != nil {
+		return err
+	}
 	for _, s := range d.Operator {
 		p.opts.Logf("WARN", "post-upgrade to PostgreSQL %d, operator step: %s",
 			ch.NewMajor(), s)
@@ -227,5 +231,5 @@ func (p *PostUpgrade) propose(ctx context.Context, conn *pgxpool.Conn, database 
 	res.Planned = append(res.Planned, plan.ID)
 	p.opts.Logf("INFO", "post-upgrade plan %d proposed for PostgreSQL %d: %d steps, "+
 		"awaiting approval", plan.ID, ch.NewMajor(), len(plan.Steps))
-	return nil
+	return settleUpgradeReview(ctx, conn, database, ch, plan.ID)
 }

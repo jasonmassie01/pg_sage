@@ -14,9 +14,9 @@ const type = (id, value) => fireEvent.change(el(id), { target: { value } })
 const FREEZES = 'GET /api/v1/agents/freezes'
 const RELEASE = '/api/v1/agents/kill/release'
 const fleetFreeze = { id: 7, scope: 'fleet', target: '', reason: 'runaway agent',
-  set_by: 'admin@x.test', set_at: iso(-2), after_kill: true }
+  set_by: 'admin@x.test', set_at: iso(-2), after_kill: true, review_key: 'a'.repeat(64) }
 const dbFreeze = { id: 8, scope: 'database', target: 'orders', reason: 'drill',
-  set_by: 'admin@x.test', set_at: iso(-3), after_kill: false }
+  set_by: 'admin@x.test', set_at: iso(-3), after_kill: false, review_key: 'b'.repeat(64) }
 const agentFreeze = { id: 9, scope: 'principal', target: coder.id, reason: 'odd',
   set_by: 'oncall@x.test', set_at: iso(-4), after_kill: false }
 const second = { id: 2, email: 'second@x.test', role: 'admin' }
@@ -43,7 +43,7 @@ function fleetState() {
       return response(200, killReport)
     },
     [FREEZES]: () => response(200, { truncated: false, freezes: state.open.map(f =>
-      (state.pendingBy ? { ...f, pending_release: { request_id: 4,
+      (state.pendingBy ? { ...f, review_key: 'd'.repeat(64), pending_release: { request_id: 4,
         requested_by: state.pendingBy, requested_at: iso(-1), expires_at: iso(14) } } : f)) }),
     [`POST ${RELEASE}`]: () => {
       const who = state.actor
@@ -81,7 +81,7 @@ describe('FreezeBanner after a kill', () => {
     expect(await screen.findByTestId('agents-freeze-pending-fleet'))
       .toHaveTextContent('admin@x.test')
     expect(bodiesOf(mock, 'POST', RELEASE)).toEqual([{ scope: 'all',
-      reason: 'incident closed' }])
+      reason: 'incident closed', review_key: fleetFreeze.review_key }])
 
     view.unmount()
     state.actor = second.email
@@ -91,6 +91,9 @@ describe('FreezeBanner after a kill', () => {
     fireEvent.click(el('agents-freeze-release-fleet'))
     await waitFor(() => expect(screen.queryByTestId('agents-freeze-fleet')).toBeNull())
     expect(bodiesOf(mock, 'POST', RELEASE)).toHaveLength(2)
+    expect(bodiesOf(mock, 'POST', RELEASE)[1]).toEqual({
+      scope: 'all', reason: 'confirmed closed', review_key: 'd'.repeat(64),
+    })
   })
 })
 
@@ -115,7 +118,8 @@ describe('FreezeBanner', () => {
     type('agents-freeze-reason-database-orders', 'drill over')
     fireEvent.click(el('agents-freeze-release-database-orders'))
     await waitFor(() => expect(bodiesOf(mock, 'POST', RELEASE)).toEqual([
-      { scope: 'database', database: 'orders', reason: 'drill over' }]))
+      { scope: 'database', database: 'orders', reason: 'drill over',
+        review_key: dbFreeze.review_key }]))
   })
 
   it('shows operators the freezes without Release', async () => {
@@ -140,11 +144,24 @@ describe('FreezeBanner', () => {
     expect(err).toHaveTextContent('sponsor_cannot_approve')
   })
 
-  it('says when freezes cannot be read', async () => {
+  // Older servers described every 503 as a configuration problem.
+  it('reports unknown status and connection checks even for a legacy 503', async () => {
     await renderPage(admin, { [FREEZES]: () => response(503,
       { error: 'the agent kill switch needs mode: meta', code: 'unavailable' }) })
+    const note = await screen.findByTestId('agents-freezes-unavailable')
+    expect(note).toHaveAttribute('role', 'status')
+    expect(note).toHaveTextContent('Freeze status unknown')
+    expect(note).toHaveTextContent('sign-in database')
+    expect(note).toHaveTextContent('meta database in meta mode')
+    expect(note).toHaveTextContent('agents.control_database')
+    expect(note).not.toHaveTextContent('needs mode: meta')
+    expect(screen.queryByTestId('agents-freezes-error')).toBeNull()
+  })
+
+  it('says when freezes cannot be read', async () => {
+    await renderPage(admin, { [FREEZES]: () => response(500, { error: 'read failed' }) })
     expect(await screen.findByTestId('agents-freezes-error'))
-      .toHaveTextContent('needs mode: meta')
+      .toHaveTextContent('read failed')
   })
 
   it('says when the list was cut at the limit', async () => {

@@ -6,7 +6,7 @@ export function EmptyState({ message, action, actionLabel, icon: Icon }) {
     <div className="flex flex-col items-center justify-center p-12 text-center gap-3">
       <DisplayIcon size={32} style={{ color: 'var(--text-secondary)', opacity: 0.5 }} />
       <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-        {message || 'No data available'}
+        {message}
       </p>
       {action && actionLabel && (
         <a href={action}

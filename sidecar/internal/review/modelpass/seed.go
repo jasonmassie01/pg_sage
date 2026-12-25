@@ -40,7 +40,10 @@ func buildSeed(in Input) ([]agentloop.Evidence, map[string]string, error) {
 	if in.Pack == nil {
 		return nil, nil, fmt.Errorf("no evidence pack")
 	}
-	ren := newRenamer(in.Pack.Pseudonyms)
+	ren, err := seedRenamer(in)
+	if err != nil {
+		return nil, nil, err
+	}
 	seed := make([]agentloop.Evidence, 0, len(in.Candidates)+len(in.Pack.IDs()))
 	views := make(map[string]string, len(in.Candidates))
 	for _, c := range in.Candidates {
@@ -49,7 +52,7 @@ func buildSeed(in Input) ([]agentloop.Evidence, map[string]string, error) {
 			return nil, nil, err
 		}
 		seed = append(seed, ev)
-		views[c.ID] = ev.Text
+		views[ren.token(c.ID)] = ev.Text
 	}
 	for _, id := range in.Pack.IDs() {
 		f, err := workpack.Resolve(in.Pack, id)
@@ -65,17 +68,24 @@ func buildSeed(in Input) ([]agentloop.Evidence, map[string]string, error) {
 }
 
 func candidateEvidence(c candidate.Candidate, ren renamer) (agentloop.Evidence, error) {
-	v := candidateView{ID: c.ID, Generator: c.Generator, Dimension: c.Dimension, Kind: c.Kind,
-		Target: ren.hide(c.Target), ActionType: c.ActionType, Prediction: c.Prediction,
+	v := candidateView{ID: ren.token(c.ID), Generator: c.Generator, Dimension: c.Dimension,
+		Kind: c.Kind, Target: ren.target(c), ActionType: c.ActionType, Prediction: c.Prediction,
 		Reversible: c.Reversible, Approval: c.Approval}
+	// Runway attribution includes the raw sequence and epoch outside the model tier.
+	if c.Generator == "schemadebt" && strings.HasPrefix(v.Prediction.Source, "sage.runway_samples") {
+		v.Prediction.Source = "sage.runway_samples"
+	}
 	for _, id := range c.EvidenceIDs {
-		v.EvidenceIDs = append(v.EvidenceIDs, ren.hide(id))
+		masked := ren.hideID(id)
+		if ren.facts == nil || ren.facts[masked] {
+			v.EvidenceIDs = append(v.EvidenceIDs, masked)
+		}
 	}
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return agentloop.Evidence{}, fmt.Errorf("encode candidate %s: %w", c.ID, err)
 	}
-	values := append([]string{c.ID, v.Target}, numbersOf(raw)...)
+	values := append([]string{v.ID, v.Target}, numbersOf(raw)...)
 	return agentloop.Evidence{ID: candidatePrefix + c.ID, Digest: c.ID,
 		Label: "candidate " + c.Kind + " on " + v.Target, Text: string(raw),
 		Values: values}, nil
@@ -113,16 +123,51 @@ func numbersOf(raw []byte) []string {
 }
 
 // renamer swaps names for a hashed model tier's pseudonyms (hide) and
-// back (show). A tier without pseudonyms changes nothing.
-type renamer struct{ toPseudo, toName *strings.Replacer }
+// back (show). Private candidate subjects use separate review-local aliases,
+// and candidates their review-local tokens.
+type renamer struct {
+	toPseudo, toName *strings.Replacer
+	byName           map[string]string
+	subjects         map[string]string
+	facts            map[string]bool
+	catalog          map[string]string
+	tokens           map[string]string
+}
+
+// A candidate ID is an unkeyed SHA-256 of its generator, kind, target and
+// SQL, so a provider could confirm a guessed private name from it. The
+// provider names a candidate only by its token: its seed alias, E1 for the
+// first input candidate. Answers map tokens back to IDs (candidateIDFor).
+func candidateTokens(cs []candidate.Candidate) map[string]string {
+	out := make(map[string]string, len(cs))
+	for i, c := range cs {
+		if _, ok := out[c.ID]; !ok {
+			out[c.ID] = "E" + strconv.Itoa(i+1)
+		}
+	}
+	return out
+}
+
+// tokenOf is id's token. Every candidate of a review has one; a checker or
+// renamer built without tokens (a unit test's) names a candidate by its ID.
+func tokenOf(tokens map[string]string, id string) string {
+	if t, ok := tokens[id]; ok {
+		return t
+	}
+	return id
+}
+
+func (r renamer) token(id string) string { return tokenOf(r.tokens, id) }
 
 func newRenamer(pseudonyms map[string]string) renamer {
 	if len(pseudonyms) == 0 {
 		return renamer{}
 	}
 	pairs := make([][2]string, 0, len(pseudonyms))
+	byName := make(map[string]string, len(pseudonyms))
 	for p, name := range pseudonyms {
 		pairs = append(pairs, [2]string{p, name})
+		byName[name] = p
 	}
 	// Longest names first, so a name inside another is not swapped early.
 	sort.Slice(pairs, func(i, j int) bool {
@@ -136,7 +181,12 @@ func newRenamer(pseudonyms map[string]string) renamer {
 		hide = append(hide, p[1], p[0])
 		show = append(show, p[0], p[1])
 	}
-	return renamer{toPseudo: strings.NewReplacer(hide...), toName: strings.NewReplacer(show...)}
+	return renamer{toPseudo: strings.NewReplacer(hide...), toName: strings.NewReplacer(show...),
+		byName: byName, catalog: pseudonyms}
+}
+
+func (r renamer) hideID(id string) string {
+	return workpack.ModelEvidenceID(id, r.byName)
 }
 
 func (r renamer) hide(s string) string {
@@ -174,7 +224,7 @@ func tools(pack *workpack.Pack, views map[string]string) []agentloop.Tool {
 			return agentloop.Output{Status: "ok", Text: string(data)}, nil
 		}}
 	cand := agentloop.Tool{Name: "read_candidate",
-		Description: "Read one candidate by its candidate_id.",
+		Description: "Read one candidate by its candidate_id (its alias, for example E1).",
 		Parameters: json.RawMessage(`{"type":"object","properties":{"id":` +
 			`{"type":"string"}},"required":["id"]}`),
 		Run: func(_ context.Context, args json.RawMessage) (agentloop.Output, error) {

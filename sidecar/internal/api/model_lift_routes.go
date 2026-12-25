@@ -30,7 +30,7 @@ func (h autonomyHandlers) modelLift(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Query().Get("database")
 	switch {
 	case len(name) > 200:
-		sreErrorCode(w, "database name is too long", "invalid_request",
+		denyCode(w, "database name is too long", "invalid_request",
 			http.StatusBadRequest)
 		return
 	case name == "":
@@ -44,7 +44,7 @@ func (h autonomyHandlers) modelLift(w http.ResponseWriter, r *http.Request) {
 	}
 	entry, ok := h.deps.Ledgers.Lookup(name)
 	if !ok {
-		sreErrorCode(w, "database not found", "not_found", http.StatusNotFound)
+		denyCode(w, "database not found", "not_found", http.StatusNotFound)
 		return
 	}
 	view, err := entry.Service.ModelLiftView(r.Context())

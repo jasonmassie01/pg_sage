@@ -3,6 +3,7 @@ import {
 } from '../lib/autonomy'
 import { FLEET_SUMMARY_FROM } from '../lib/fleetScope'
 import { formatTime } from '../lib/time'
+import { periodicScope } from '../pages/inbox/visitSummary'
 
 const muted = { color: 'var(--text-secondary)' }
 
@@ -17,7 +18,7 @@ function selectedPolicy(row) {
   const families = rowAutoFamilies(row)
   if (families === undefined) {
     return 'Execution depends on the action’s policy, permissions and safety checks.'
-      + ' Review its availability before approving a change.'
+      + ' Current approval requirements are unconfirmed.'
   }
   if (families.length === 0) {
     return 'Nothing runs without approval right now.'
@@ -72,46 +73,95 @@ function fleetPolicy(rows, summary) {
 
 // This describes reported collection and policy state, not database health.
 // A connection alone is not evidence that every collector has succeeded.
-export function MonitoringContext({ database, fleetData, error, user }) {
+export function MonitoringContext({
+  database, fleetData, error, user, compact = false, inspect = false,
+}) {
   const rows = fleetData?.databases
   const selected = database && database !== 'all'
     ? rows?.find(row => row.name === database) : null
   const status = selected?.status
   const mode = status?.trust_level
   const collected = collectionTime(status?.collector_last_run)
+  const detail = inspect && !!selected
+  const label = selected?.emergency_stopped ? 'Execution stopped' : mode
+    ? `${mode[0].toUpperCase()}${mode.slice(1)} mode`
+    : selected ? 'Execution policy unknown' : 'Fleet scope'
   return (
     <aside data-testid="monitoring-context" aria-label="Monitoring scope and autonomy"
-      className="rounded border p-3 mb-4 text-sm space-y-1"
+      data-inspection={detail || undefined}
+      className={compact ? 'rounded border px-2.5 py-1.5 mb-2 text-sm space-y-1'
+        : 'rounded border p-3 mb-4 text-sm space-y-1'}
       style={{ borderColor: 'var(--border)', background: 'var(--bg-card)' }}>
       <p><strong>{database && database !== 'all' ? database : 'All databases'}</strong>
-        {' · '}{selected?.emergency_stopped ? 'Execution stopped' : mode ? `${mode[0].toUpperCase()}${mode.slice(1)} mode` : selected ? 'Execution policy unknown' : 'Fleet scope'}</p>
-      <p style={muted}>
-        {selected?.emergency_stopped
-          ? 'The emergency stop blocks database changes. Review evidence and execution settings in Trust.'
-          : normalizeTrustLevel(mode) === 'observation'
-            ? 'Database changes are disabled in Observation mode. Review issues and proposed changes; no database changes will run in this mode.'
-            : mode
-              ? selectedPolicy(selected)
-              : selected
-                ? 'This database has not reported its execution policy. Review its status in Fleet before deciding on a change.'
-                : rows?.length
-                ? fleetPolicy(rows, fleetData?.summary)
-                : 'Waiting for database status. Execution policy and evidence freshness are not established.'}
-      </p>
+        {' · '}{label}</p>
+      {!error && database === 'all' && periodicScope(user, fleetData, 0)
+        ? <p style={muted}>No database reports a live execution policy or collection time.
+          Periodic visits are read-only.</p>
+        : <PolicyText selected={selected} rows={rows} summary={fleetData?.summary}
+          compact={compact} inspect={detail} />}
       {selected && <p className="text-xs" style={muted}>
-        {status?.connected === true ? 'Connected' : 'Connection not confirmed'}
+        {status?.connected === true ? 'Connected'
+          : detail ? <>
+            <span className="inspection-short">Offline or unknown</span>
+            <span className="inspection-extra">Connection not confirmed</span>
+          </> : 'Connection not confirmed'}
         {' · '}{collected
-          ? <>Last collected <time dateTime={collected.toISOString()}>{formatTime(collected)}</time>. Collection timestamps do not verify every signal.</>
-          : 'No collection timestamp reported. Evidence freshness is unknown.'}
+          ? <>Last collected{' '}
+            <time dateTime={collected.toISOString()}>{formatTime(collected)}</time>.
+            Collection timestamps do not verify every signal.</>
+          : <><span className="inspection-extra">No collection timestamp reported. </span>
+            {detail ? <>
+              <span className="inspection-short">No collection time</span>
+              <span className="inspection-extra">Evidence freshness is unknown.</span>
+            </> : 'Evidence freshness is unknown.'}</>}
       </p>}
       {(error || status?.error || (selected && status?.connected !== true)) && (
-        <p role="status" className="text-xs" style={{ color: 'var(--amber, #f0a54a)' }}>
-          Monitoring status is incomplete or could not be refreshed. Existing issues do not establish current health.
-          {' '}{user?.role === 'admin'
-            ? <a href="#/manage-databases" className="underline">Review Fleet</a>
-            : 'Ask an admin to review the database’s collection status in Fleet.'}
-        </p>
+        <MonitoringWarning detail={detail} admin={user?.role === 'admin'} />
       )}
     </aside>
   )
+}
+
+function MonitoringWarning({ detail, admin }) {
+  return (
+    <p role="status" className="text-xs" style={{ color: 'var(--amber, #f0a54a)' }}>
+      {detail && <span className="inspection-short">Health unverified. </span>}
+      <span className="inspection-extra">
+        Monitoring status is incomplete or could not be refreshed.
+        Existing issues do not establish current health.{' '}
+      </span>
+      {admin ? <a href="#/manage-databases" className="underline">Review Fleet</a>
+        : <>{detail && <span className="inspection-short">Ask an admin to check.</span>}
+          <span className={detail ? 'inspection-extra' : ''}>Ask an admin to review
+          <span className="inspection-extra"> the database’s collection status in</span>
+          {' '}Fleet.</span></>}
+    </p>
+  )
+}
+
+function PolicyText({ selected, rows, summary, compact, inspect }) {
+  const mode = selected?.status?.trust_level
+  let text
+  if (selected?.emergency_stopped) {
+    text = 'The emergency stop blocks database changes.'
+      + ' Review evidence and execution settings in Autonomy.'
+  } else if (normalizeTrustLevel(mode) === 'observation') {
+    text = inspect ? <>
+      Database changes are disabled<span className="inspection-extra"> in Observation mode</span>.
+      <span className="inspection-extra">
+        {' '}Review issues and proposed changes. No database changes will run in this mode.
+      </span>
+    </> : compact ? 'Database changes are disabled.'
+      : 'Database changes are disabled in Observation mode. '
+        + 'Review issues and proposed changes; no database changes will run in this mode.'
+  } else if (mode) {
+    text = selectedPolicy(selected)
+  } else if (selected) {
+    text = 'This database has not reported its execution policy. '
+      + 'Review its status in Fleet before deciding on a change.'
+  } else {
+    text = rows?.length ? fleetPolicy(rows, summary)
+      : 'Waiting for database status. Execution policy and evidence freshness are not established.'
+  }
+  return <p style={muted}>{text}</p>
 }

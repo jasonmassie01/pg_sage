@@ -86,8 +86,7 @@ func putAnotherKey(t *testing.T, pool *pgxpool.Pool) {
 	if err != nil {
 		t.Fatalf("PUT analyzer.interval_seconds after a skipped row: %v", err)
 	}
-	// analyzer.interval_seconds is restart-bound: it lands in the desired
-	// revision and waits there for the restart.
+	// Verify the new desired revision after ignoring the invalid group.
 	after := configController.Desired()
 	if after.Generation != desired.Generation+1 ||
 		after.Config.Analyzer.IntervalSeconds != 120 {
@@ -96,9 +95,10 @@ func putAnotherKey(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// config-02 (b): rows that pass one by one but leave an invalid whole fail
-// startup naming the key, instead of a sidecar whose every PUT fails.
-func TestStartupFailsNamingTheKeyWhenStoredOverridesBreakTheConfig(t *testing.T) {
+// RUN-01 (was config-02 (b)): rows that pass one by one but leave an invalid
+// whole no longer end the start. Their group is left out and named, so later
+// PUTs still work.
+func TestStartupSkipsTheGroupWhenStoredOverridesBreakTheConfig(t *testing.T) {
 	preserveFleetRuntimeGlobals(t)
 	pool := preflightRuntimePool(t)
 	storeRawOverride(t, pool, "clone.provider", "dle")
@@ -106,28 +106,57 @@ func TestStartupFailsNamingTheKeyWhenStoredOverridesBreakTheConfig(t *testing.T)
 	cfg.Clone.DLEEndpoint = ""
 	configController = nil
 	var initErr error
-	captureStderr(t, func() { initErr = initializeConfigController(pool) })
-	if initErr == nil {
-		t.Fatal("startup accepted stored clone.provider=dle without an endpoint")
+	out := captureStderr(t, func() { initErr = initializeConfigController(pool) })
+	if initErr != nil {
+		t.Fatalf("a stored value ended the start: %v", initErr)
 	}
-	if !strings.Contains(initErr.Error(), "clone.dle_endpoint") {
-		t.Fatalf("startup error %q does not name clone.dle_endpoint", initErr)
+	if !strings.Contains(out, "[ERROR]") || !strings.Contains(out, "clone.dle_endpoint") {
+		t.Fatalf("log %q has no error naming clone.dle_endpoint", out)
 	}
-	if configController != nil {
-		t.Fatal("a controller was built from an invalid config")
+	if cfg.Clone.Provider == "dle" {
+		t.Fatal("the invalid clone.provider=dle is in force")
 	}
+	putAnotherKey(t, pool)
 }
 
-// Reload (watcher) path: the candidate loader returns the error, so the
-// watcher keeps the previous configuration.
-func TestReloadCandidateRejectsStoredOverridesThatBreakTheConfig(t *testing.T) {
+// Reload (watcher) path (RUN-01): the file's change is taken and the bad
+// stored group is left out, as at the start.
+func TestReloadCandidateSkipsStoredOverridesThatBreakTheConfig(t *testing.T) {
 	preserveFleetRuntimeGlobals(t)
 	pool := preflightRuntimePool(t)
 	storeRawOverride(t, pool, "clone.provider", "dle")
 	candidate := config.DefaultConfig()
 	candidate.Clone.DLEEndpoint = ""
-	err := applyPersistedGlobalOverrides(candidate, pool)
-	if err == nil || !strings.Contains(err.Error(), "clone.dle_endpoint") {
-		t.Fatalf("replay error = %v, want it to name clone.dle_endpoint", err)
+	if err := applyPersistedGlobalOverrides(candidate, pool); err != nil {
+		t.Fatalf("replay error = %v, want the group left out", err)
+	}
+	skipped := candidate.SkippedGroups()
+	if len(skipped) != 1 || skipped[0].Group != "clone" ||
+		!strings.Contains(skipped[0].Detail, "clone.dle_endpoint") {
+		t.Fatalf("skipped = %+v, want clone naming clone.dle_endpoint", skipped)
+	}
+}
+
+func TestReplayQuarantinesSiblingValuesUntilTheGroupIsValid(t *testing.T) {
+	preserveFleetRuntimeGlobals(t)
+	pool := preflightRuntimePool(t)
+	storeRawOverride(t, pool, "alerting.enabled", "true")
+	storeRawOverride(t, pool, "alerting.cooldown_minutes", "42")
+	file := config.DefaultConfig()
+	file.Alerting.CooldownMinutes = 17
+	if err := applyPersistedGlobalOverrides(file, pool); err != nil {
+		t.Fatalf("a stored group prevented startup: %v", err)
+	}
+	if file.Alerting.Enabled || file.Alerting.CooldownMinutes != 17 {
+		t.Fatalf("override leaked through: enabled=%v cooldown=%d",
+			file.Alerting.Enabled, file.Alerting.CooldownMinutes)
+	}
+	storeRawOverride(t, pool, "alerting.enabled", "false")
+	if err := applyPersistedGlobalOverrides(file, pool); err != nil {
+		t.Fatalf("repaired group prevented reload: %v", err)
+	}
+	if file.Alerting.Enabled || file.Alerting.CooldownMinutes != 42 {
+		t.Fatalf("repaired group missing: enabled=%v cooldown=%d",
+			file.Alerting.Enabled, file.Alerting.CooldownMinutes)
 	}
 }

@@ -1,0 +1,7 @@
+# Coverage as the public feature under test
+internal/api/discovery_coverage_test.go	-	1	Discovery coverage across registrations, identities and pages
+internal/api/fact_coverage_test.go	-	1	Fact coverage by schema with a 50-object cap
+internal/api/queries_coverage_test.go	-	1	Query coverage API and its empty-state semantics
+internal/facts/coverage_db_test.go	-	1	Fact coverage measured from the catalog
+internal/fleet/observe_coverage_test.go	-	1	Observation coverage on replacement, expiration and removal
+internal/sre/slo/source_prom_coverage_test.go	-	1	Prometheus coverage query budget, staleness and verification

@@ -2,6 +2,8 @@ package grants
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,8 +30,12 @@ const (
 // pending (decided, expired or recorded): approvals are single use.
 var ErrRequestNotPending = errors.New("grants: request is not pending")
 
+// ErrRequestChanged means the decision was based on another request or database.
+var ErrRequestChanged = errors.New("grants: request changed after review")
+
 // Request is one agent capability request.
 type Request struct {
+	RequestHash     string          `json:"request_hash"`
 	ID              int64           `json:"id"`
 	DatabaseID      string          `json:"database_id"`
 	PrincipalID     string          `json:"principal_id"`
@@ -48,6 +54,19 @@ type Request struct {
 	GrantIDs        []int64         `json:"grant_ids"`
 }
 
+// Hash binds a review to its database and the access the operator saw.
+// Decision metadata remains outside the digest so repeat clicks are conflicts.
+func (r Request) Hash() string {
+	raw, err := json.Marshal([]any{r.DatabaseID, r.ID, r.PrincipalID,
+		r.Capability, r.Objects, r.DurationMinutes, r.Reason})
+	if err != nil {
+		// Only primitive values and slices are accepted. Fail closed if this changes.
+		return ""
+	}
+	digest := sha256.Sum256(raw)
+	return hex.EncodeToString(digest[:])
+}
+
 const requestColumns = `id, database_id::text, principal_id, capability, objects,
   duration_minutes, reason, COALESCE(task_id, ''), status, COALESCE(reason_code, ''),
   COALESCE(detail, ''), requested_at, expires_at, decided_by, decided_at, grant_ids`
@@ -63,6 +82,10 @@ func scanRequest(row pgx.Row) (Request, error) {
 	}
 	if err := json.Unmarshal(objects, &r.Objects); err != nil {
 		return r, fmt.Errorf("grants: request %d objects: %w", r.ID, err)
+	}
+	r.RequestHash = r.Hash()
+	if r.RequestHash == "" {
+		return Request{}, fmt.Errorf("grants: computing review hash for request %d", r.ID)
 	}
 	return r, nil
 }
@@ -105,13 +128,47 @@ func insertRequest(ctx context.Context, q Querier, databaseID, principalID strin
 	return r, nil
 }
 
+// reviewedClaim reads and compares under the same lock as the update.
+// An expired request must stay marked expired when the transaction commits.
+func reviewedClaim(ctx context.Context, t Target, principalID string, id int64,
+	status string, userID int, hash string) (Request, error) {
+	if hash == "" {
+		return Request{}, invalidf("request_hash is required")
+	}
+	var result Request
+	var decisionErr error
+	err := pgx.BeginFunc(ctx, t.Pool, func(tx pgx.Tx) error {
+		current, err := scanRequest(tx.QueryRow(ctx, `/* pg_sage guard_grant_request v1 */
+			SELECT `+requestColumns+` FROM sage.guard_grant_requests
+			WHERE id = $1 AND principal_id = $2 FOR UPDATE`, id, principalID))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%w: request %d", agentguard.ErrNotFound, id)
+		}
+		if err != nil {
+			return fmt.Errorf("grants: locking request %d: %w", id, err)
+		}
+		if t.ID != current.DatabaseID || hash != current.RequestHash {
+			return ErrRequestChanged
+		}
+		result, decisionErr = claimRequest(ctx, tx, principalID, id, status, userID)
+		if result.Status == RequestExpired {
+			return nil
+		}
+		return decisionErr
+	})
+	if err != nil {
+		return Request{}, fmt.Errorf("grants: reviewing request %d: %w", id, err)
+	}
+	return result, decisionErr
+}
+
 // claimSQL decides a pending request in one statement (single use): a
 // request past its expiry becomes expired instead.
 const claimSQL = `/* pg_sage guard_grant_request v1 */
 UPDATE sage.guard_grant_requests SET
-  status = CASE WHEN expires_at > now() THEN $2::text ELSE 'expired' END,
-  decided_by = CASE WHEN expires_at > now() THEN $3::int END,
-  decided_at = CASE WHEN expires_at > now() THEN now() END
+  status = CASE WHEN expires_at > statement_timestamp() THEN $2::text ELSE 'expired' END,
+  decided_by = CASE WHEN expires_at > statement_timestamp() THEN $3::int END,
+  decided_at = CASE WHEN expires_at > statement_timestamp() THEN statement_timestamp() END
 WHERE id = $1 AND principal_id = $4 AND status = 'pending'
 RETURNING ` + requestColumns
 

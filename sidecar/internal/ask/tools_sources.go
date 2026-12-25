@@ -9,7 +9,6 @@ import (
 
 	"github.com/pg-sage/sidecar/internal/agentloop"
 	"github.com/pg-sage/sidecar/internal/agenttools"
-	"github.com/pg-sage/sidecar/internal/llm"
 )
 
 // Reads through the sources the wiring supplies: investigations (the
@@ -120,9 +119,10 @@ func (ss *session) topQueries(ctx context.Context, raw json.RawMessage) (agentlo
 	}
 	lines := make([]string, 0, len(res.Queries))
 	for _, q := range res.Queries {
+		safe, _ := agenttools.SafeStatement(string(q.Query))
 		lines = append(lines, fmt.Sprintf("queryid %d: %d calls, %.1f ms total, %.2f ms "+
 			"mean, %d rows | %s", q.QueryID, q.Calls, q.TotalTimeMs, q.MeanTimeMs, q.Rows,
-			clip(oneLine(llm.SanitizeForLLM(q.Query)), 400)))
+			clip(oneLine(safe), 400)))
 	}
 	return ss.listOutput("queries:"+a.OrderBy, lines, "pg_stat_statements has no "+
 		"application statements"), nil

@@ -14,7 +14,7 @@ import (
 // opens no relation; afterwards the ExactSizeTopN largest are measured
 // exactly (best effort: on failure the estimates stay).
 func (c *Collector) collectTables(ctx context.Context) ([]TableStats, error) {
-	batchSize := collectorBatchSize(c.cfg)
+	batchSize := collectorBatchSize(c.currentConfig())
 	var allTables []TableStats
 	var oids []uint32
 	var cursor uint32
@@ -31,6 +31,7 @@ func (c *Collector) collectTables(ctx context.Context) ([]TableStats, error) {
 		cursor = batchOIDs[len(batchOIDs)-1]
 	}
 	c.refineTableSizes(ctx, allTables, oids)
+	c.markStoredStatistics(ctx, allTables)
 	return allTables, nil
 }
 
@@ -67,11 +68,12 @@ func (c *Collector) collectTableBatch(
 			&t.TableBytes, &t.IndexBytes,
 			&t.Relpersistence, &t.Relkind, &t.XIDAge, &t.MXIDAge,
 			&t.HeapBlksRead, &t.ModSinceAnalyze, &t.AnalyzeThreshold,
-			&t.Reloptions, &oid,
+			&t.Reloptions, &oid, &t.RelTuples, &t.RelPages, &t.Readable, &t.Restricted,
 		); err != nil {
 			return nil, nil, err
 		}
 		t.TotalBytes = t.TableBytes + t.IndexBytes
+		t.RelID = oid
 		batch = append(batch, t)
 		oids = append(oids, oid)
 	}

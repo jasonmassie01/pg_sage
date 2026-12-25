@@ -2,6 +2,8 @@ package executor
 
 import (
 	"fmt"
+	"regexp"
+	"strings"
 
 	"github.com/pg-sage/sidecar/internal/budget"
 	"github.com/pg-sage/sidecar/internal/extstats"
@@ -46,9 +48,26 @@ func AssumeASTValidationForTests() {
 	astValidationAvailable = func() bool { return true }
 }
 
+// libpg_query v6 has PostgreSQL 17's grammar. ONLY became available for
+// ANALYZE in 18. Permit exactly one schema-qualified name in this form.
+// The AST receives the same target and checks it as an ANALYZE. Approval,
+// admission, execution and evidence always retain the original SQL.
+var analyzeOnlyParent = regexp.MustCompile(`(?i)^ANALYZE ONLY (` + migrationIdentifier +
+	`)\.(` + migrationIdentifier + `);?$`)
+
 // checkParseTree is the second validation layer: SQL the text rules
 // accepted must also have an allowed parse-tree structure.
 func checkParseTree(sql string) error {
+	if strings.HasPrefix(strings.ToUpper(sql), "ANALYZE") {
+		words := relationTokens(sql)
+		if len(words) >= 2 && strings.EqualFold(words[1], "ONLY") {
+			match := analyzeOnlyParent.FindStringSubmatch(sql)
+			if match == nil || isProtectedExecutorSchema(match[1]) {
+				return fmt.Errorf("%w: ANALYZE ONLY requires one qualified parent", ErrDisallowedSQL)
+			}
+			sql = "ANALYZE " + match[1] + "." + match[2]
+		}
+	}
 	if err := sqlast.Check(sql, executorASTRules); err != nil {
 		return fmt.Errorf("%w: %w", ErrDisallowedSQL, err)
 	}

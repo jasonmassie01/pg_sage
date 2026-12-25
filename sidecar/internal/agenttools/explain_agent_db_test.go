@@ -189,7 +189,7 @@ func TestExplainAsAgentResolvesQueryIDText(t *testing.T) {
 		require.Equal(t, 1, planner.calls)
 		require.Contains(t, planner.req.SQL, "customer_id = $1")
 		require.Empty(t, planner.req.Params, "a recorded statement is planned generically")
-		require.Contains(t, res.Query, "customer_id = $1")
+		require.Contains(t, string(res.Query), "customer_id = $1")
 		return nil
 	})
 	_, err := tools.ExplainAsAgent(f.ctx, ExplainRequest{QueryID: 4242424242424242},

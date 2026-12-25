@@ -14,15 +14,14 @@ import (
 
 // IndexFloor is the deterministic index-candidate floor (indexes-12,
 // optimizer.Floor): it proposes missing indexes for seq-scan-heavy tables
-// when the tuning agent is inactive.
+// independently of the tuning model.
 type IndexFloor interface {
 	Run(ctx context.Context, snap *collector.Snapshot, tables []string,
 		skip map[string]bool) optimizer.FloorResult
 }
 
-// WithIndexFloor attaches the deterministic index floor. It runs on a
-// cycle with no tuning agent, or one whose agent could not consult its
-// model (TuningOutput.ModelUnavailable).
+// WithIndexFloor attaches the deterministic index floor. It can run
+// beside the tuning agent and excludes its open shapes.
 func (a *Analyzer) WithIndexFloor(f IndexFloor) { a.indexFloor = f }
 
 // openShapesSQL reads the open missing_index findings and which path
@@ -32,7 +31,7 @@ const openShapesSQL = `/* pg_sage analyzer */ SELECT object_identifier,
 	FROM sage.findings
 	WHERE category = $1 AND status = 'open'`
 
-// runIndexFloor runs the floor when the agent is inactive this cycle and
+// runIndexFloor runs deterministic candidates alongside the tuning agent and
 // returns its findings. A shape with an open finding of the agent is never
 // proposed again. With an agent, its kept findings are the open set (it
 // re-emits them); without one the open findings are read, and an
@@ -43,7 +42,7 @@ func (a *Analyzer) runIndexFloor(ctx context.Context, cur *collector.Snapshot,
 		return nil
 	}
 	agent := a.tuning != nil
-	if (agent && !tuned.ModelUnavailable) || cur == nil || !cur.Available("indexes") {
+	if cur == nil || !cur.Available("indexes") {
 		return nil
 	}
 	open := shapesOf(tuned.Findings)
@@ -153,7 +152,8 @@ func floorFindings(admitted []optimizer.Admission, skip map[string]bool) []Findi
 		if ladder := verify.LadderValue(adm.Rec.Ladder...); ladder != nil {
 			f.Detail["ladder"] = ladder
 		}
-		if adm.Rec.WhatIf != optimizer.WhatIfVerified {
+		if adm.Rec.WhatIf != optimizer.WhatIfVerified &&
+			(adm.Rec.Worth == nil || len(adm.Rec.Worth.Beneficiaries) == 0) {
 			adviseUnmeasured(&f, adm.Rec)
 		}
 		out = append(out, f)

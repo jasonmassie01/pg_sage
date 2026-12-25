@@ -44,6 +44,7 @@ type ActivityRequest struct {
 // complete; when they may not be, the audit rows are the record.
 type Activity struct {
 	Database    string       `json:"database"`
+	DatabaseID  string       `json:"database_id,omitempty"`
 	Roles       []string     `json:"roles"`
 	Sessions    []Session    `json:"sessions"`
 	Statements  []Statement  `json:"statements"`
@@ -75,6 +76,7 @@ type Statement struct {
 // AuditEntry is one guard_query_audit row.
 type AuditEntry struct {
 	ID           int64     `json:"id"`
+	IDText       string    `json:"id_text"`
 	At           time.Time `json:"at"`
 	Verdict      string    `json:"verdict"`
 	Reason       string    `json:"reason,omitempty"`
@@ -145,7 +147,7 @@ func ReadActivity(ctx context.Context, t Target, req ActivityRequest) (Activity,
 	}
 	roles := []string{agentguard.BrokerRoleName(req.PrincipalID),
 		agentguard.LoginRoleName(req.PrincipalID)}
-	a := Activity{Database: t.Name, Roles: roles}
+	a := Activity{Database: t.Name, DatabaseID: t.DatabaseID, Roles: roles}
 	if a.Sessions, err = readSessions(ctx, t.Pool, roles); err != nil {
 		return Activity{}, err
 	}
@@ -163,13 +165,19 @@ func ReadActivity(ctx context.Context, t Target, req ActivityRequest) (Activity,
 	return a, nil
 }
 
+const invalidActivityCursor = "invalid or expired activity cursor. Restart from the first page"
+
 func parseCursor(cursor string) (int64, error) {
 	if cursor == "" {
 		return 0, nil
 	}
+	// Only accept the positive decimal form this endpoint returns.
+	if len(cursor) > 19 || cursor[0] < '1' || cursor[0] > '9' {
+		return 0, invalidf(invalidActivityCursor)
+	}
 	id, err := strconv.ParseInt(cursor, 10, 64)
-	if err != nil || id < 1 {
-		return 0, invalidf("cursor is not one this endpoint returned")
+	if err != nil {
+		return 0, invalidf(invalidActivityCursor)
 	}
 	return id, nil
 }
@@ -198,16 +206,31 @@ func readSessions(ctx context.Context, pool *pgxpool.Pool, roles []string) ([]Se
 	return out, rows.Err()
 }
 
-func readAudit(ctx context.Context, t Target, req ActivityRequest, after int64) (
-	[]AuditEntry, string, error) {
-	rows, err := t.Pool.Query(ctx, `/* pg_sage guard_attribution v1 */
+// Resolve the decimal cursor and seek in the very same snapshot. Transaction
+// time can disagree with sequence order. Keep the exact timestamp in Postgres
+// and include the anchor to distinguish an exhausted page from a missing or
+// foreign cursor. With no cursor the exclusive end already bounds the page.
+const activityAuditSQL = `/* pg_sage guard_attribution v1 */
 		SELECT id, at, verdict, coalesce(reason, ''), coalesce(step, ''), row_count,
 			coalesce(classes, '{}'), envelope_hash, coalesce(task_id, '')
 		FROM sage.guard_query_audit
 		WHERE principal_id = $1 AND database_id = $2::uuid AND at >= $3 AND at < $4
-			AND ($5::bigint = 0 OR id < $5)
-		ORDER BY principal_id, at DESC, id DESC LIMIT $6`,
-		req.PrincipalID, t.DatabaseID, req.From, req.To, after, req.Limit+1)
+			AND (at, id) <= (
+				CASE WHEN $5::bigint = 0 THEN $4::timestamptz ELSE (
+					SELECT at FROM sage.guard_query_audit
+					WHERE id = $5 AND principal_id = $1 AND database_id = $2::uuid
+						AND at >= $3 AND at < $4
+				) END, $5)
+		ORDER BY at DESC, id DESC LIMIT $6`
+
+func readAudit(ctx context.Context, t Target, req ActivityRequest, after int64) (
+	[]AuditEntry, string, error) {
+	limit := req.Limit + 1 // one extra entry signals another page
+	if after != 0 {
+		limit++ // verified anchor, never returned
+	}
+	rows, err := t.Pool.Query(ctx, activityAuditSQL, req.PrincipalID, t.DatabaseID,
+		req.From, req.To, after, limit)
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: reading the query audit: %v", ErrUnavailable, err)
 	}
@@ -219,15 +242,22 @@ func readAudit(ctx context.Context, t Target, req ActivityRequest, after int64) 
 			&e.Classes, &e.EnvelopeHash, &e.TaskID); err != nil {
 			return nil, "", fmt.Errorf("%w: reading the query audit: %v", ErrUnavailable, err)
 		}
+		e.IDText = strconv.FormatInt(e.ID, 10)
 		out = append(out, e)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, "", fmt.Errorf("%w: reading the query audit: %v", ErrUnavailable, err)
 	}
+	if after != 0 {
+		if len(out) == 0 || out[0].ID != after {
+			return nil, "", invalidf(invalidActivityCursor)
+		}
+		out = out[1:]
+	}
 	next := ""
 	if len(out) > req.Limit {
 		out = out[:req.Limit]
-		next = strconv.FormatInt(out[len(out)-1].ID, 10)
+		next = out[len(out)-1].IDText
 	}
 	return out, next, nil
 }

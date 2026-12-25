@@ -25,6 +25,7 @@ var trustLevels = []string{policy.TrustObservation, policy.TrustAdvisory, policy
 
 var databaseHealthFamilies = []healthFamily{
 	{"pg_sage_database_up", writeDatabaseUp},
+	{"pg_sage_reach_probe_failures_total", writeReachFailures},
 	{"pg_sage_collector_last_success_timestamp_seconds", writeCollectorSuccess},
 	{"pg_sage_analyzer_last_success_timestamp_seconds", writeAnalyzerSuccess},
 	{"pg_sage_findings_open", writeFindingsOpen},
@@ -38,7 +39,10 @@ var databaseHealthFamilies = []healthFamily{
 // writeDatabaseHealthMetrics renders every health family; a nil manager or
 // one without databases gives HELP/TYPE only.
 func writeDatabaseHealthMetrics(b *strings.Builder, mgr *fleet.DatabaseManager) {
-	rows := databaseHealthRows(mgr)
+	writeDatabaseHealthRows(b, databaseHealthRows(mgr))
+}
+
+func writeDatabaseHealthRows(b *strings.Builder, rows []fleet.DatabaseStatus) {
 	for _, f := range databaseHealthFamilies {
 		metricsreg.Header(b, f.name)
 		for _, db := range rows {
@@ -63,6 +67,10 @@ func databaseHealthRows(mgr *fleet.DatabaseManager) []fleet.DatabaseStatus {
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
 	return rows
+}
+
+func writeReachFailures(b *strings.Builder, family string, db fleet.DatabaseStatus) {
+	writeSample(b, family, dbLabel(db.Name), db.Status.Reach.Failures)
 }
 
 func writeDatabaseUp(b *strings.Builder, family string, db fleet.DatabaseStatus) {

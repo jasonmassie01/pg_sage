@@ -8,8 +8,8 @@
 # <file> <function> text -- reason             (never run as a statement)
 internal/agentguard/broker/explain.go explainEnvelopeStatement own call.begin -- the agent's statement, planned in the broker transaction whose search_path is the grant's (pg_catalog, grant schemas, pg_temp)
 internal/agentguard/broker/explain.go call.prepareExplain own call.begin -- prepared and planned in the broker transaction call.begin opened on the grant's path
+internal/agenttools/statement_text.go classifyStatement text -- statement keyword used to hide utility text, never executed
 internal/autoexplain/collector.go Collector.explainReadOnly pin
-internal/briefing/ground.go statementKeywords text -- a list of statement keywords the grounding check refuses in model text
 internal/cases/ddl_safety.go verificationSQLForFinding text -- a verification script shown to the operator, never run by pg_sage
 internal/cases/query_actions.go queryInvestigationScriptOutput text -- an investigation script shown to the operator, never run by pg_sage
 internal/explain/analyze_guard.go explainNote text -- the result note shown with a plan
@@ -19,6 +19,7 @@ internal/explain/explain.go buildResult text -- the result note shown with a pla
 internal/optimizer/hypopg_generic.go hypopgSession.explainPreparedSteps via boundSession -- openHypoPGSession pins the session's transaction with boundSession
 internal/optimizer/hypopg_session.go hypopgSession.explain via boundSession -- openHypoPGSession pins the session's transaction with boundSession
 internal/optimizer/skipscan.go poolPlanner.genericPlans via boundSession -- genericPlans pins its read-only evidence transaction with boundSession
+internal/review/experiment/measure.go observe qualified -- qualified heap on the guarded clone
 internal/sre/investigator_explain.go runExplain pin
 internal/tuner/hint_explain.go compareInTx pin
 internal/tuning/rehearsal_measure.go analyze via measurer.measureStatement -- measureStatement pins the clone transaction with apppath.Pin before it runs the proven statement

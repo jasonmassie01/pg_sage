@@ -36,23 +36,25 @@ type whyNotQuery struct {
 }
 
 type whyNotResponse struct {
-	Database  string `json:"database"`
-	FindingID string `json:"finding_id,omitempty"`
-	Object    string `json:"object,omitempty"`
-	Category  string `json:"category,omitempty"`
+	Answer    *recordedExplanation `json:"answer,omitempty"`
+	Database  string               `json:"database"`
+	FindingID string               `json:"finding_id,omitempty"`
+	Object    string               `json:"object,omitempty"`
+	Category  string               `json:"category,omitempty"`
 	whynot.Result
 }
 
 var (
 	whyNotObjectPattern = regexp.MustCompile(
-		`^[A-Za-z_][A-Za-z0-9_$]{0,62}\.[A-Za-z_][A-Za-z0-9_$]{0,62}$`)
+		`^[A-Za-z_][A-Za-z0-9_$]{0,62}\.[A-Za-z_][A-Za-z0-9_$]{0,62}` +
+			`(\([A-Za-z_][A-Za-z0-9_$]{0,62}(,[A-Za-z_][A-Za-z0-9_$]{0,62})*\))?$`)
 	whyNotCategoryPattern = regexp.MustCompile(`^[a-z][a-z0-9_:.-]{0,63}$`)
 )
 
 // validWhyNotObject accepts an unquoted schema.name of PostgreSQL
 // identifiers (at most 63 bytes each).
 func validWhyNotObject(object string) bool {
-	return whyNotObjectPattern.MatchString(object)
+	return len(object) <= 127 && whyNotObjectPattern.MatchString(object)
 }
 
 // validWhyNotCategory accepts a stored category name.
@@ -99,21 +101,25 @@ func whyNotHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 		}
 		q, err := parseWhyNotQuery(r)
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		selected, ok := resolveSingleDatabaseRequestPool(mgr, dbName)
 		if !ok {
-			jsonError(w, "database is required", http.StatusBadRequest)
+			deny(w, "database is required", http.StatusBadRequest)
 			return
 		}
 		if selected.pool == nil {
-			jsonError(w, "database not found", http.StatusNotFound)
+			deny(w, "database not found", http.StatusNotFound)
 			return
 		}
 		out, err := answerWhyNot(r.Context(), mgr, selected, q)
+		if errors.Is(err, mcp.ErrWhyNotSubjectNotFound) {
+			deny(w, err.Error(), http.StatusNotFound)
+			return
+		}
 		if errors.Is(err, mcp.ErrWhyNotFindingNotFound) {
-			jsonError(w, "finding not found", http.StatusNotFound)
+			deny(w, "finding not found", http.StatusNotFound)
 			return
 		}
 		writeJSONStatus(w, http.StatusOK, out)
@@ -130,12 +136,18 @@ func answerWhyNot(ctx context.Context, mgr *fleet.DatabaseManager, sel namedPool
 	if q.findingID > 0 && errors.Is(err, pgx.ErrNoRows) {
 		return whyNotResponse{}, mcp.ErrWhyNotFindingNotFound
 	}
+	if err == nil && len(rows) == 0 {
+		err = checkWhyNotSubject(ctx, sel, q)
+		if errors.Is(err, mcp.ErrWhyNotSubjectNotFound) {
+			return whyNotResponse{}, err
+		}
+	}
 	if err != nil {
 		slog.Warn("whynot: finding read failed", "database", sel.name, "error", err)
 	}
 	in := gatherWhyNot(ctx, mgr, sel, q, rows, err)
 	out := whyNotResponse{Database: sel.name, Object: q.object, Category: q.category,
-		Result: whynot.Chain(ctx, in)}
+		Result: whynot.Chain(ctx, in), Answer: lastRecorded(ctx, sel, rows)}
 	if q.findingID > 0 {
 		out.FindingID = strconv.FormatInt(q.findingID, 10)
 	}

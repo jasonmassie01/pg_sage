@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/catalogread"
+	"github.com/pg-sage/sidecar/internal/words"
 )
 
 type ruleLowCardinalityIndex struct{}
@@ -77,7 +78,7 @@ func (r *ruleLowCardinalityIndex) collect(rows interface {
 			Category: r.Category(),
 			Description: fmt.Sprintf(
 				"B-tree index %s.%s on column %s has only ~%.0f distinct values (%s)",
-				schema, index, column, nDistinct, humanSize(indexSize)),
+				schema, index, column, nDistinct, words.SizeLabel(indexSize)),
 			Impact: "Low-cardinality B-tree indexes are often ignored by " +
 				"the planner (sequential scan is cheaper) yet still " +
 				"impose write overhead on every INSERT/UPDATE/DELETE",

@@ -28,7 +28,7 @@ func maintenanceService(w http.ResponseWriter, mgr *fleet.DatabaseManager, datab
 	if m := a.MaintenanceService(); m != nil {
 		return m, true
 	}
-	sreErrorCode(w, "maintenance unavailable for this database", "metadata_unavailable", http.StatusServiceUnavailable)
+	denyCode(w, "maintenance unavailable for this database", "metadata_unavailable", http.StatusServiceUnavailable)
 	return nil, false
 }
 
@@ -54,13 +54,13 @@ func maintenanceListHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 func readMaintenanceBody(w http.ResponseWriter, r *http.Request, target any) bool {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxSignedBody+1))
 	if err != nil || len(raw) > maxSignedBody {
-		sreErrorCode(w, "body too large or unreadable", "invalid_request", http.StatusRequestEntityTooLarge)
+		denyCode(w, "body too large or unreadable", "invalid_request", http.StatusRequestEntityTooLarge)
 		return false
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err = dec.Decode(target); err != nil || dec.Decode(new(any)) != io.EOF {
-		sreErrorCode(w, "invalid maintenance request object", "invalid_request", http.StatusBadRequest)
+		denyCode(w, "invalid maintenance request object", "invalid_request", http.StatusBadRequest)
 		return false
 	}
 	return true

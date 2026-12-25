@@ -45,6 +45,8 @@ func setupTestPool(t *testing.T) *pgxpool.Pool {
 		ADD COLUMN IF NOT EXISTS oauth_issuer TEXT,
 		ADD COLUMN IF NOT EXISTS oauth_subject TEXT,
 		ADD COLUMN IF NOT EXISTS disabled_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS pending_since TIMESTAMPTZ,
+		ADD COLUMN IF NOT EXISTS known_clients jsonb NOT NULL DEFAULT '[]',
 		ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT false,
 		ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMPTZ;
 		ALTER TABLE sage.users ALTER COLUMN password DROP NOT NULL`)

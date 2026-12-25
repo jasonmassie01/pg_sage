@@ -128,6 +128,10 @@ func (s SREConfig) validate() error {
 			return fmt.Errorf("%s", c.problem)
 		}
 	}
+	return s.validateSignalSources()
+}
+
+func (s SREConfig) validateSignalSources() error {
 	if err := s.SLO.validate(); err != nil {
 		return err
 	}

@@ -1,3 +1,4 @@
+import { blocker, classTitle, limitation, reportedMode } from '../autonomy/firstDay'
 import { checkText } from '../autonomy/checkText'
 import { holdsText } from '../autonomy/holdsText'
 import { ShadowDecisions, ShadowSummary } from './ShadowDecisions'
@@ -10,7 +11,6 @@ import { modeSentence } from '../../lib/autonomy'
 
 const muted = { color: 'var(--text-secondary)' }
 const strong = { color: 'var(--text-primary)' }
-const cell = 'px-2 py-1.5 align-top text-xs'
 
 const KIND_TITLE = {
   self_initiated: 'Self-initiated actions',
@@ -25,7 +25,7 @@ const KIND_NOTE = {
     + '(see History, downgrades, bench and game days below).',
 }
 
-export function TrustTable({ database, kind, rows, isAdmin, onRevalidate, shadow = [] }) {
+export function TrustTable({ database, kind, rows, isAdmin, onRevalidate, shadow = [], compact }) {
   if (rows.length === 0) return null
   const hasMode = rows.some(r => typeof r.mode === 'string' && r.mode !== '')
   return (
@@ -33,67 +33,64 @@ export function TrustTable({ database, kind, rows, isAdmin, onRevalidate, shadow
       <h4 className="text-xs font-semibold uppercase tracking-wide" style={muted}>
         {KIND_TITLE[kind] || kind}
       </h4>
+      {rows.map(row => (
+        <TrustRow key={`${row.family}-${row.class}`} database={database} compact={compact}
+          row={row} isAdmin={isAdmin} onRevalidate={onRevalidate} hasMode={hasMode}
+          shadow={shadow.find(s => s.family === row.family && s.class === row.class)} />
+      ))}
       <p className="text-xs" style={muted}>{KIND_NOTE[kind]}</p>
-      <div className="overflow-x-auto">
-        <table className="w-full text-left">
-          <thead>
-            <tr className="text-xs" style={muted}>
-              <th scope="col" className={cell}>Family / class</th>
-              {hasMode && <th scope="col" className={cell}>What pg_sage may do</th>}
-              <th scope="col" className={cell}>Level</th>
-              <th scope="col" className={cell}>Evidence</th>
-              <th scope="col" className={cell}>Last change</th>
-              <th scope="col" className={cell}>Path to next level</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map(row => (
-              <TrustRow key={`${row.family}-${row.class}`} database={database}
-                row={row} isAdmin={isAdmin} onRevalidate={onRevalidate} hasMode={hasMode}
-                shadow={shadow.find(s => s.family === row.family && s.class === row.class)} />
-            ))}
-          </tbody>
-        </table>
-      </div>
     </div>
   )
 }
 
-function TrustRow({ database, row, isAdmin, onRevalidate, shadow, hasMode }) {
+function TrustRow({ database, row, isAdmin, onRevalidate, shadow, hasMode, compact }) {
+  const limited = limitation(row)
   return (
-    <tr data-testid={`trust-row-${database}-${row.family}-${row.class}`}
-      style={{ borderTop: '1px solid var(--border)' }}>
-      <td className={cell} style={strong}>
-        <div>{row.family} / {row.class}</div>
-        {row.outcome_class && row.outcome_class !== row.class && (
-          <div style={muted}>verified as {row.outcome_class}</div>
-        )}
-        <div style={muted}>{row.reversibility}</div>
-      </td>
-      {hasMode && <td className={cell}><ModeCell row={row} /></td>}
-      <td className={cell}>
-        <Level row={row} />
-        <MajorCap database={database} row={row} isAdmin={isAdmin}
-          onRevalidate={onRevalidate} />
-      </td>
-      <td className={cell} data-testid="trust-evidence" style={muted}>
-        <Evidence counts={row.evidence || {}} />
-        {row.bench && <BenchReport bench={row.bench} />}
-        {shadow && (
-          <div className="mt-1">
+    <details data-testid={`trust-row-${database}-${row.family}-${row.class}`}
+      className="autonomy-class" open={!compact}>
+      <summary>
+        <strong>{classTitle(row)}</strong>{' '}
+        <span>· {String(row.family || 'Unknown family').replaceAll('_', ' ')}</span>
+        {hasMode && <span className="block">{sentence(row)}</span>}
+        {limited && <span style={{ color: 'var(--yellow)' }}>{limited}</span>}
+        {blocker(row) && <span className="block">{blocker(row)}</span>}
+        {row.pending && <span className="block">Waiting promotion</span>}
+      </summary>
+      <dl className="autonomy-info">
+        <div>
+          <dt>Class</dt>
+          <dd>{row.family} / {row.class} · {row.reversibility}
+            {row.outcome_class && row.outcome_class !== row.class &&
+              <div>verified as {row.outcome_class}</div>}
+          </dd>
+          {hasMode && <><dt className="mt-2">What pg_sage may do</dt>
+            <dd><ModeCell row={row} /></dd></>}
+        </div>
+        <div><dt>Earned level</dt><dd>
+          <Level row={row} />
+          <MajorCap database={database} row={row} isAdmin={isAdmin} onRevalidate={onRevalidate} />
+        </dd></div>
+        <div><dt>Evidence</dt><dd data-testid="trust-evidence">
+          <Evidence counts={row.evidence || {}} />
+          {row.bench && <BenchReport bench={row.bench} />}
+          {shadow && <div className="mt-1">
             <ShadowSummary summary={shadow} />
             <ShadowDecisions database={database} cls={row.class} />
-          </div>
-        )}
-      </td>
-      <td className={cell} data-testid="trust-last-change" style={muted}>
-        <LastChange change={row.last_change || {}} />
-      </td>
-      <td className={cell} data-testid="trust-next" style={muted}>
-        <NextLevel row={row} />
-      </td>
-    </tr>
+          </div>}
+        </dd></div>
+        <div><dt>Last change</dt><dd data-testid="trust-last-change">
+          <LastChange change={row.last_change || {}} />
+        </dd></div>
+        <div><dt>Path to next level</dt><dd data-testid="trust-next">
+          <NextLevel row={row} />
+        </dd></div>
+      </dl>
+    </details>
   )
+}
+
+function sentence(row) {
+  return reportedMode(row) === 'unknown' ? 'Mode unknown' : modeSentence(row.mode)
 }
 
 function Level({ row }) {
@@ -188,6 +185,7 @@ function MajorCap({ database, row, isAdmin, onRevalidate }) {
   return (
     <div data-testid="trust-major-cap" style={{ color: 'var(--red)' }}>
       {row.major_cap.text}
+      {!isAdmin && <p style={muted}>Only an admin can re-approve this level.</p>}
       {isAdmin && onRevalidate && (
         <button type="button" className="ml-2 rounded px-2 py-0.5"
           style={{ border: '1px solid var(--green)', color: 'var(--green)' }}
@@ -206,7 +204,7 @@ function ModeCell({ row }) {
   const because = Array.isArray(row.mode_because) ? row.mode_because : []
   return (
     <div data-testid="trust-mode" data-mode={row.mode || ''}>
-      <div className="font-semibold" style={strong}>{modeSentence(row.mode)}</div>
+      <div className="font-semibold" style={strong}>{sentence(row)}</div>
       {because.length > 0 && (
         <ul className="list-disc pl-4" data-testid="trust-mode-because" style={muted}>
           {because.map(why => <li key={why}>{why}</li>)}
@@ -220,7 +218,7 @@ function NextLevel({ row }) {
   if (row.pending) {
     return (
       <div>
-        Promotion to {row.pending.to} proposed: approve or reject it under Waiting
+        Promotion to {row.pending.to} is listed under Waiting
         promotions.
         {row.bench && (
           <div data-testid="trust-pending-bench">
@@ -237,7 +235,8 @@ function NextLevel({ row }) {
     return <span>At its cap ({row.cap}).</span>
   }
   if (row.next.met) {
-    return <span>Evidence met for {row.next.target}: Evaluate now proposes it.</span>
+    return <span>Evidence met for {row.next.target}. An operator or admin can use
+      Evaluate now under History. An admin decides whether to grant it.</span>
   }
   const unmet = (row.next.checks || []).filter(c => !c.met)
   return (

@@ -12,8 +12,11 @@ import (
 // coldStartSQL counts at most $1 snapshot rows: the check only needs to
 // know whether minSnapshots exist, so it never scans the whole history
 // (it used to COUNT(*) all of sage.snapshots on every run; Phase 0 item 8).
+// Use the category/time index order in both placements. In a shared
+// store the equality on database_id supplies the index's leading key.
 const coldStartSQL = `/* pg_sage optimizer */ SELECT count(*) FROM
-  (SELECT 1 FROM sage.snapshots s WHERE {db:s} LIMIT $1) s`
+  (SELECT 1 FROM sage.snapshots s WHERE {db:s}
+   ORDER BY s.category, s.collected_at DESC LIMIT $1) s`
 
 // CheckColdStart returns true if there are fewer than minSnapshots of this
 // database's snapshots (in its history store), indicating insufficient

@@ -76,7 +76,7 @@ func dbDSN(t *testing.T, dbName string) string {
 	t.Helper()
 	parsed, err := url.Parse(testdb.SkipUnlessLive(t))
 	if err != nil {
-		t.Fatalf("parse %s: %v", testdb.EnvName, err)
+		t.Fatalf("parse %s failed", testdb.EnvName)
 	}
 	parsed.Path = "/" + dbName
 	return parsed.String()
@@ -94,7 +94,7 @@ func writeFleetConfig(
 	path := filepath.Join(dir, "fleet-config.yaml")
 	base, err := pgxpool.ParseConfig(adminDSN(t))
 	if err != nil {
-		t.Fatalf("parse designated fleet DSN: %v", err)
+		t.Fatal("parse designated fleet DSN failed")
 	}
 	sslMode := "disable"
 	if parsed, parseErr := url.Parse(adminDSN(t)); parseErr == nil {
@@ -152,7 +152,7 @@ api:
 		base.ConnConfig.User, base.ConnConfig.Password, db2, sslMode,
 		promPort, apiPort)
 
-	err = os.WriteFile(path, []byte(yaml), 0644)
+	err = os.WriteFile(path, []byte(yaml), 0600)
 	if err != nil {
 		t.Fatalf("writeFleetConfig: %v", err)
 	}
@@ -173,7 +173,8 @@ func startFleetBinary(
 		env.binaryPath,
 		"--config", env.configPath,
 	)
-	cmd.Env = append(os.Environ(),
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(withoutSageVars(os.Environ()),
 		"SAGE_MODE=fleet",
 		"SAGE_DATABASE_URL=",
 		"SAGE_LLM_API_KEY=",
@@ -205,11 +206,7 @@ func clearSageSchema(t *testing.T, dsn string) {
 
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
-		t.Logf(
-			"clearSageSchema: connect %s: %v (continuing)",
-			dsn, err,
-		)
-		return
+		t.Fatal("clearSageSchema: cannot configure disposable fixture connection")
 	}
 	defer pool.Close()
 
@@ -388,24 +385,11 @@ func TestFleet(t *testing.T) {
 	t.Run("no_panics_in_stderr", func(t *testing.T) {
 		stderr := env.stderr.String()
 		if strings.Contains(stderr, "panic:") {
-			t.Errorf(
-				"binary produced panic:\n%s", stderr,
-			)
+			t.Error("binary produced panic")
 		}
 		if strings.Contains(stderr, "fatal error:") {
-			t.Errorf(
-				"binary produced fatal error:\n%s", stderr,
-			)
+			t.Error("binary produced fatal error")
 		}
 	})
 
-	// Log output for debugging on failure.
-	t.Logf(
-		"stdout (truncated):\n%.2000s",
-		env.stdout.String(),
-	)
-	t.Logf(
-		"stderr (truncated):\n%.2000s",
-		env.stderr.String(),
-	)
 }

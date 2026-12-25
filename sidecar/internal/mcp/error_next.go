@@ -81,6 +81,7 @@ var errorNextRules = map[int]nextRule{
 		_ *rpcError) any {
 		return map[string]any{"tool": toolGetInbox, "arguments": inboxArguments(arguments)}
 	},
+	codeAgentStopped: waitNext,
 	codeNotPermitted: listDatabasesNext, codeDatabaseRequired: listDatabasesNext,
 	codeUnknownDatabase: listDatabasesNext, codeNotFound: findAgain,
 	codeUnavailable: func(_ *Server, _ string, _ json.RawMessage, failed *rpcError) any {
@@ -93,9 +94,9 @@ var errorNextRules = map[int]nextRule{
 	codeScopeRequired: waitNext,
 }
 
-// noNextCodes carry no next: an internal error says nothing an agent can
-// act on (ux-05f).
-var noNextCodes = map[int]bool{codeInternal: true}
+// noNextCodes carry no next: internal errors and disabled toolsets need a
+// person to intervene. Retrying the same call cannot fix either.
+var noNextCodes = map[int]bool{codeInternal: true, codeToolset: true}
 
 // nextStep is the next key for failed, or nil when there is none.
 func (s *Server) nextStep(tool string, arguments json.RawMessage, failed *rpcError) any {

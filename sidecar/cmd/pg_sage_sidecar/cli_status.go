@@ -28,10 +28,12 @@ const maxWhyNotLookups = 10
 
 // planStatus is the stable --json form.
 type planStatus struct {
-	NeedsPerson bool             `json:"needs_person"`
-	Waiting     []map[string]any `json:"waiting"`
-	Due         []statusDue      `json:"due"`
-	HeldBack    []statusHeld     `json:"held_back"`
+	homeSentence string
+	HomeState    string           `json:"home_state,omitempty"`
+	NeedsPerson  bool             `json:"needs_person"`
+	Waiting      []map[string]any `json:"waiting"`
+	Due          []statusDue      `json:"due"`
+	HeldBack     []statusHeld     `json:"held_back"`
 }
 
 // statusDue is a plan or change that runs without a person.
@@ -81,6 +83,9 @@ func runPlanStatus(ctx context.Context, args []string, env cliEnv) int {
 	if st.NeedsPerson {
 		return statusExitNeedsPerson
 	}
+	if st.HomeState != "" {
+		return (cliHome{State: st.HomeState}).exit()
+	}
 	return statusExitClear
 }
 
@@ -95,13 +100,23 @@ func (s *cliSession) readStatus(ctx context.Context, database string) (planStatu
 	if err != nil {
 		return st, s.fail(err, statusExitAuth)
 	}
+	if text, ok := inbox.body["home_sentence"].(string); ok {
+		st.homeSentence = s.api.redact(terminalLine(text))
+	}
+	if state, supplied := inbox.body["home_state"]; supplied {
+		st.HomeState, _ = state.(string)
+		if st.HomeState == "" || strings.TrimSpace(st.homeSentence) == "" {
+			_, _ = fmt.Fprintln(s.env.stderr, "plan: could not verify Home for this database.")
+			return st, statusExitError
+		}
+	}
 	st.Waiting = listOf(inbox.body["items"])
 	if len(st.Waiting) == 0 && inbox.body["lower_bound"] == true {
 		_, _ = fmt.Fprintf(s.env.stderr, "plan: the Inbox could not read every source, so "+
 			"it cannot say nothing needs you: %s\n", sourceErrors(inbox.body))
 		return st, statusExitError
 	}
-	st.NeedsPerson = len(st.Waiting) > 0
+	st.NeedsPerson = len(st.Waiting) > 0 || st.HomeState == "act_now"
 	plans, err := s.api.send(ctx, http.MethodGet, "/api/v1/plans", q, nil)
 	if err != nil {
 		return st, s.fail(err, statusExitAuth)
@@ -193,18 +208,18 @@ func (s *cliSession) firstWhyNot(ctx context.Context, action map[string]any) (st
 
 func printPlanStatus(env cliEnv, st planStatus) {
 	w := env.stdout
-	if !st.NeedsPerson && len(st.Due) == 0 && len(st.HeldBack) == 0 {
+	if st.homeSentence != "" {
+		_, _ = fmt.Fprintln(w, st.homeSentence)
+	} else if !st.NeedsPerson {
+		// Older APIs return only pending work.
 		_, _ = fmt.Fprintln(w, "Nothing needs you.")
-		return
 	}
-	if st.NeedsPerson {
+	if len(st.Waiting) > 0 {
 		_, _ = fmt.Fprintf(w, "Waiting on you (%d):\n", len(st.Waiting))
 		for _, it := range st.Waiting {
 			_, _ = fmt.Fprintf(w, "  %-18v %-6v %-14v %v [%v] %v\n", it["kind"], it["id"],
 				it["database"], it["title"], it["risk"], it["href"])
 		}
-	} else {
-		_, _ = fmt.Fprintln(w, "Nothing needs you.")
 	}
 	if len(st.Due) > 0 {
 		_, _ = fmt.Fprintln(w, "Due (runs without you):")

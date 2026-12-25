@@ -67,7 +67,7 @@ func queueSRECancel(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 	t.Helper()
 	id := sre.NewUUID()
 	item, err := sreaction.NewPGApprovalQueue(pool, nil).Enqueue(ctx, sreaction.ApprovalItem{
-		ProposalID: id, InvestigationID: sre.NewUUID(), PID: 5151,
+		Actor: "user:7", ProposalID: id, InvestigationID: sre.NewUUID(), PID: 5151,
 		BackendStart: time.Date(2026, 11, 9, 8, 30, 0, 0, time.UTC),
 		SQL:          "SELECT pg_cancel_backend(5151)", Title: "Cancel blocking backend pid 5151",
 		Detail: sreSummary, Database: "orders", ExpiresAt: time.Now().Add(ttl)})

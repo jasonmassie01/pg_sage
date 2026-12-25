@@ -40,6 +40,7 @@ type Target struct {
 	Kind clone.Kind
 	// AllowFullCopy is clone.allow_full_copy.
 	AllowFullCopy bool
+	CostLabel     string
 	// Kinds is the policy document's drill.kinds; nil is DefaultKinds.
 	Kinds []clone.Kind
 	// CadenceDays is drill.cadence_days; 0 is DefaultCadenceDays.
@@ -161,28 +162,56 @@ func (s *Scheduler) Pass(ctx context.Context, targets []Target) []string {
 	return s.start(ctx, due)
 }
 
-func (s *Scheduler) start(ctx context.Context, due []Target) []string {
+var (
+	ErrRunning  = errors.New("a restore test is already running for this database")
+	ErrBusy     = errors.New("the fleet restore test limit has been reached")
+	ErrDisabled = errors.New("restore tests need a configured provider and an enabled policy")
+)
+
+// StartNow bypasses cadence only. The context is the scheduler lifetime.
+func (s *Scheduler) StartNow(ctx context.Context, t Target) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s == nil || t.Database == "" || t.Run == nil || !t.Enabled || t.KindAllowed() != nil {
+		return ErrDisabled
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.launch(ctx, t)
+}
+
+func (s *Scheduler) launch(ctx context.Context, t Target) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.running[t.Database] {
+		return ErrRunning
+	}
 	limit := s.MaxConcurrent
 	if limit <= 0 {
 		limit = DefaultMaxConcurrent
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if len(s.running) >= limit {
+		return ErrBusy
+	}
 	if s.running == nil {
 		s.running = map[string]bool{}
 	}
+	s.running[t.Database] = true
+	s.wg.Add(1)
+	go s.run(ctx, t)
+	return nil
+}
+
+func (s *Scheduler) start(ctx context.Context, due []Target) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	var started []string
 	for _, t := range due {
-		if len(s.running) >= limit {
-			break
+		if s.launch(ctx, t) == nil {
+			started = append(started, t.Database)
 		}
-		if s.running[t.Database] {
-			continue
-		}
-		s.running[t.Database] = true
-		started = append(started, t.Database)
-		s.wg.Add(1)
-		go s.run(ctx, t)
 	}
 	return started
 }

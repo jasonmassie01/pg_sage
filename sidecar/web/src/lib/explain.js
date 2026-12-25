@@ -7,8 +7,9 @@ const DECIMAL_ID = /^(0|-?[1-9][0-9]{0,18})$/
 // rounded, or anything else, is ''.
 export function exactQueryID(id) {
   if (typeof id === 'number') return Number.isSafeInteger(id) ? String(id) : ''
-  if (typeof id === 'string' && DECIMAL_ID.test(id)) return id
-  return ''
+  if (typeof id !== 'string' || !DECIMAL_ID.test(id)) return ''
+  const value = BigInt(id)
+  return value >= -(1n << 63n) && value < (1n << 63n) ? id : ''
 }
 
 function formatAge(sec) {

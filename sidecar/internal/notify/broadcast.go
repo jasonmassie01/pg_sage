@@ -63,6 +63,11 @@ func (d *Dispatcher) broadcastTo(ctx context.Context, id int, event Event) bool 
 		}
 		return false
 	}
+	event, allowed := channelEvent(*ch, event)
+	if !allowed {
+		return false
+	}
+	event = d.forDelivery(*ch, event)
 	sendErr := RedactError(sender.Send(ctx, *ch, event))
 	status, errMsg := "sent", ""
 	if sendErr != nil {

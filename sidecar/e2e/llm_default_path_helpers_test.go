@@ -63,7 +63,7 @@ func llmScenarioDB(
 	}
 	t.Cleanup(pool.Close)
 	mustExec(t, pool, fmt.Sprintf(
-		"CREATE SEQUENCE %s AS smallint; SELECT setval('%s', 26000);",
+		"CREATE SEQUENCE %s AS smallint; SELECT setval('%s', 32000);",
 		sequence, sequence))
 	// Optional: the slow-query collector needs it preloaded; the LLM
 	// path under test does not.
@@ -154,7 +154,8 @@ func launchLLMBinary(t *testing.T, env *testEnv, mode, dsn string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	env.cancel = cancel
 	cmd := exec.CommandContext(ctx, env.binaryPath, "--config", env.configPath)
-	cmd.Env = append(os.Environ(),
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(withoutSageVars(os.Environ()),
 		"SAGE_DATABASE_URL="+dsn,
 		"SAGE_MODE="+mode,
 		"SAGE_LLM_API_KEY="+llmStubKey,
@@ -171,20 +172,8 @@ func launchLLMBinary(t *testing.T, env *testEnv, mode, dsn string) {
 		cancel()
 		t.Fatalf("start binary (%s): %v", mode, err)
 	}
-	t.Cleanup(func() {
-		stopBinary(t, env)
-		if t.Failed() {
-			t.Logf("--- binary log tail ---\n%s", tail(env.stderr.String(), 8000))
-		}
-	})
+	t.Cleanup(func() { stopBinary(t, env) })
 	waitReady(t, env)
-}
-
-func tail(s string, n int) string {
-	if len(s) > n {
-		return s[len(s)-n:]
-	}
-	return s
 }
 
 // waitFor polls cond until it holds or llmPathDeadline passes, and logs
@@ -220,17 +209,14 @@ func (r *llmRun) stubSummary() string {
 func callerOf(req llmstub.Request) string {
 	p := req.Prompt()
 	for _, c := range []struct{ name, marker string }{
-		{"connections", connMarker}, {"wal", walMarker}, {"briefing", briefMarker},
+		{"connections", connMarker}, {"wal", walMarker}, {"first_look", lookMarker},
+		{"briefing", briefMarker},
 	} {
 		if strings.Contains(p, c.marker) {
 			return c.name
 		}
 	}
-	first, _, _ := strings.Cut(strings.TrimSpace(req.System), "\n")
-	if len(first) > 60 {
-		first = first[:60]
-	}
-	return "other(" + first + ")"
+	return "other"
 }
 
 // logs is everything the binary wrote so far.
@@ -374,8 +360,8 @@ func (r *llmRun) assertStubRequestsShaped() {
 	for _, req := range r.stub.Requests() {
 		if req.Authorization != "Bearer "+llmStubKey || req.Model != llmStubModel ||
 			req.Path != "/v1/chat/completions" {
-			r.t.Fatalf("stub request not shaped by the config: path=%s auth=%q model=%q",
-				req.Path, req.Authorization, req.Model)
+			r.t.Fatalf("stub request not shaped by the config: path=%s model=%q",
+				req.Path, req.Model)
 		}
 	}
 }
@@ -388,7 +374,7 @@ func writeLLMFleetConfig(
 	t.Helper()
 	base, err := pgxpool.ParseConfig(adminDSN(t))
 	if err != nil {
-		t.Fatalf("parse designated fleet DSN: %v", err)
+		t.Fatal("parse designated fleet DSN failed")
 	}
 	c := base.ConnConfig
 	entry := func(name string) string {

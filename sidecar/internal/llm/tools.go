@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/pg-sage/sidecar/internal/config"
 )
 
 // Tool calling (Sage SRE M0). ChatWithTools is the OpenAI-compatible
@@ -59,6 +61,7 @@ type ToolSpec struct {
 // ToolCall is one validated tool invocation requested by the model.
 // Arguments is always a JSON object.
 type ToolCall struct {
+	signature *toolSignature
 	ID        string
 	Name      string
 	Arguments json.RawMessage
@@ -79,6 +82,17 @@ type ToolOptions struct {
 	// of the default 16384 reserve. 0 keeps the default; non-thinking
 	// models never get a reasoning reserve.
 	ReasoningTokens int
+	// IncludeReasoningInMax treats MaxTokens as the entire wire cap. Review
+	// reserves this amount including any hidden reasoning before dispatch.
+	IncludeReasoningInMax bool
+	// ReviewTools requests the native Senior DBA effort policy from the first turn.
+	// Its transport gate still requires the review purpose, tools and total output cap.
+	ReviewTools bool
+	// AfterOutputLimit marks later turns of a Review run that exhausted its
+	// output cap without returning a usable reply. It never schedules a retry.
+	AfterOutputLimit bool
+	// ProviderHash binds the dispatch to the configuration selected by a caller.
+	ProviderHash string
 }
 
 // ToolResult is the model's reply: final content, tool calls, or both.
@@ -87,6 +101,7 @@ type ToolResult struct {
 	ToolCalls    []ToolCall
 	Tokens       int
 	FinishReason string
+	RevisionHash string
 	// The provider's usage breakdown, as reported (0 when not reported):
 	// prompt, completion and reasoning (completion_tokens_details) tokens.
 	PromptTokens     int
@@ -124,7 +139,7 @@ func (c *Client) chatWithTools(
 	}
 	requestCtx, cfg, generation, finish := c.beginRequest(ctx)
 	defer finish()
-	if !configEnabled(cfg) {
+	if !configEnabled(cfg) || (opts.ProviderHash != "" && opts.ProviderHash != toolProfile(cfg)) {
 		return ToolResult{}, ErrLLMDisabled
 	}
 	probe, err := c.checkAvailable(ctx, cfg)
@@ -138,8 +153,23 @@ func (c *Client) chatWithTools(
 		defer cancel()
 	}
 	req := buildToolRequest(cfg.Model, msgs, tools, opts)
+	if err := c.replaySignatures(&req, msgs, generation); err != nil {
+		return ToolResult{}, err
+	}
+	// Adapt only this request's local snapshot after checking the pinned profile.
+	// Use the existing total cap and budget from the first native review turn.
+	if (opts.ReviewTools || opts.AfterOutputLimit) && opts.IncludeReasoningInMax &&
+		len(tools) > 0 && PurposeOf(ctx) == PurposeReview && autoEffort(cfg) &&
+		cfg.Model == "gemini-4-carbon" &&
+		chatEndpoint(cfg.Endpoint) == carbonReviewChatURL {
+		cfg.ToolReasoningEffort = config.LLMToolReasoningEffortLow
+	}
 	return c.exchangeTools(ctx, requestCtx, cfg, generation, req, tools, opts.Budget)
 }
+
+// Match only Google's direct path after the same suffix handling used at dispatch.
+const carbonReviewChatURL = "https://generativelanguage.googleapis.com/v1beta/openai" +
+	"/chat/completions"
 
 func validateToolRequest(
 	msgs []Message, tools []ToolSpec, opts ToolOptions,
@@ -165,6 +195,9 @@ func validateToolRequest(
 	default:
 		return fmt.Errorf("%w: unknown tool_choice %q",
 			ErrInvalidToolRequest, opts.ToolChoice)
+	}
+	if opts.IncludeReasoningInMax && (opts.MaxTokens <= 0 || opts.ReasoningTokens != 0) {
+		return fmt.Errorf("%w: specify a single positive total output cap", ErrInvalidToolRequest)
 	}
 	if opts.MaxTokens < 0 || opts.Timeout < 0 || opts.ReasoningTokens < 0 {
 		return fmt.Errorf("%w: negative max_tokens, timeout or reasoning tokens",

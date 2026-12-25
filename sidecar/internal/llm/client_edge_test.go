@@ -131,17 +131,16 @@ func TestClientContextCancellation(t *testing.T) {
 // TestClientEmptyAPIKey verifies that an empty API key produces a
 // clear "not enabled" error without making any HTTP request.
 func TestClientEmptyAPIKey(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Error("server should not be called when API key is empty")
-	}))
-	defer srv.Close()
-
 	cfg := &config.LLMConfig{
-		Enabled: true, Endpoint: srv.URL + "/",
+		Enabled: true, Endpoint: "https://provider.example.invalid/",
 		APIKey: "", Model: "m",
 		TimeoutSeconds: 5, TokenBudgetDaily: 100000, CooldownSeconds: 10,
 	}
 	client := New(cfg, noopLog)
+	client.httpClient.Transport = auditRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("hosted server contacted without credentials")
+		return nil, fmt.Errorf("unexpected model request")
+	})
 
 	if client.IsEnabled() {
 		t.Error("client should not be enabled with empty API key")

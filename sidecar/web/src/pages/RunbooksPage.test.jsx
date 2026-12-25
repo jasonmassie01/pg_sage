@@ -2,6 +2,7 @@ import {
   cleanup, fireEvent, render, screen, waitFor, within,
 } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { formatTime } from '../lib/time'
 import { RunbooksPage } from './RunbooksPage'
 
 // Typed runbooks (AI-SRE-SPEC §7.1): list a database's runbooks, view the
@@ -220,7 +221,9 @@ describe('RunbooksPage staging', () => {
     expect(rows[1]).toHaveTextContent('v1')
     expect(rows[1]).toHaveTextContent(HASH1)
     expect(rows[1]).toHaveTextContent('signed by user:1')
-    expect(rows[1]).toHaveTextContent('2026-09-30T10:00:00Z')
+    const signed = rows[1].querySelector('time')
+    expect(signed).toHaveAttribute('datetime', '2026-09-30T10:00:00Z')
+    expect(signed).toHaveTextContent(formatTime('2026-09-30T10:00:00Z'))
     expect(rows[1]).toHaveTextContent('signature valid')
     expect(rows[1]).toHaveTextContent('running')
   })

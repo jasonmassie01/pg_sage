@@ -167,10 +167,17 @@ func (m *MemoryStore) Schedule(
 		cur = &st
 	}
 	step := fn(cur)
-	if step.CancelPending {
+	if step.CancelPending || step.Closing {
+		combined := false
 		for i, e := range m.outbox {
 			if e.Status == "pending" && e.ChannelID == key.ChannelID &&
 				e.Database == key.Database && e.DedupKey == key.DedupKey {
+				if step.Closing && step.Entry != nil && !combined {
+					if err := combinedClose(&step); err != nil {
+						return false, err
+					}
+					combined = true
+				}
 				m.outbox[i].Status = "cancelled"
 			}
 		}

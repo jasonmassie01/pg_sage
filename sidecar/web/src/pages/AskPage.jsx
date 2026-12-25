@@ -2,6 +2,7 @@ import { ErrorBanner } from '../components/ErrorBanner'
 import { isSingleDatabase } from '../lib/ask'
 import { Answer } from './ask/Answer'
 import { BudgetMeter } from './ask/BudgetMeter'
+import { Questions } from './ask/Questions'
 import { Composer } from './ask/Composer'
 import { ConversationList } from './ask/ConversationList'
 import { RunProgress } from './ask/RunProgress'
@@ -68,6 +69,7 @@ function AskSession({ database, user, caseId }) {
   // A case is explained, never acted on: every question while caseId is
   // set is sent read_only, so the server offers no write tool for it.
   const s = useAskSession(database, { readOnly: Boolean(caseId) })
+  const service = useAPI('/api/v1/ai/status', 60000)
   const context = useAPI(caseId ? `/api/v1/cases?database=${encodeURIComponent(database)}` : null, 0)
   const caseRow = context.data?.cases?.find(row => (row.case_id || row.id) === caseId && row.database_name === database)
   const contextID = caseRow?.case_id || caseRow?.id
@@ -93,8 +95,8 @@ function AskSession({ database, user, caseId }) {
           {!caseRow && <a className="underline" href="#/cases">Back to Issues</a>}
         </aside>}
         <p className="text-sm" style={muted}>
-          Answers use only cited evidence from {database}. Ask Sage never executes or
-          approves anything; proposed changes wait for a person on the Actions page.
+          For AI answers about {database}, pg_sage checks numbers against the cited evidence.
+          The model writes the explanation. Proposed changes wait for a person in Changes.
         </p>
         {user?.role === 'viewer' && (
           <p data-testid="ask-viewer-note" className="text-xs" style={muted}>
@@ -102,8 +104,15 @@ function AskSession({ database, user, caseId }) {
             queuing a change needs the operator role.
           </p>
         )}
-        <BudgetMeter budget={s.budget.data} />
-        <Thread answers={s.thread} />
+        {!caseId && !s.disabled && <Questions database={database} busy={s.busy} onAsk={s.ask} />}
+        {service.data?.shared_limit && service.data.today
+          ? <p className="text-xs" style={muted}>
+            Shared AI use today {service.data.today.used.toLocaleString('en-US')}
+            {service.data.today.limit > 0 && <> of {service.data.today.limit.toLocaleString('en-US')}</>}
+            {' '}tokens. Built-in questions use none.
+          </p>
+          : <BudgetMeter budget={s.budget.data} />}
+        <Thread answers={s.thread} onRetry={s.busy ? undefined : s.ask} />
         <RunProgress run={s.run} onCancel={s.cancelRun} />
         {s.error && (
           <p data-testid="ask-error" role="alert" className="text-sm"
@@ -122,7 +131,7 @@ function AskSession({ database, user, caseId }) {
   )
 }
 
-function Thread({ answers }) {
+function Thread({ answers, onRetry }) {
   if (!answers.length) {
     return (
       <p data-testid="ask-thread-empty" className="text-sm" style={muted}>
@@ -132,7 +141,7 @@ function Thread({ answers }) {
   }
   return (
     <div className="space-y-3">
-      {answers.map((a, i) => <Answer key={`${a.id}-${i}`} answer={a} />)}
+      {answers.map((a, i) => <Answer key={`${a.id}-${i}`} answer={a} onRetry={onRetry} />)}
     </div>
   )
 }

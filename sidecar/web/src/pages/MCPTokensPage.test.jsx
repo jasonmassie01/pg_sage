@@ -102,7 +102,9 @@ describe('MCPTokensPage list', () => {
     stubAPI({ tokens: [] })
     render(<MCPTokensPage currentUser={admin} />)
     const empty = await screen.findByTestId('mcp-tokens-empty')
-    expect(empty).toHaveTextContent(/no mcp tokens/i)
+    expect(empty).toHaveTextContent('No keys yet. Use the form above for personal access.')
+    expect(screen.getByTestId('mcp-tokens-explainer')).toHaveTextContent(
+      'Give it only to that person.')
     expect(screen.queryAllByTestId(/^mcp-token-row-/)).toHaveLength(0)
     expect(screen.queryByTestId('mcp-tokens-error')).toBeNull()
     // The create form is still offered on an empty list.

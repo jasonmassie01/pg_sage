@@ -9,13 +9,20 @@ func ConfigLifecycleMarkdown() string {
 	out.WriteString("> Generated from `internal/config` by `cmd/gen_config_meta`; ")
 	out.WriteString("do not edit manually.\n\n")
 	out.WriteString("`live_policy` swaps an immutable policy snapshot. ")
-	out.WriteString("`reconfigure` tears down and rebuilds the named owner. ")
+	out.WriteString("`reconfigure` applies settings through the named owner. ")
+	out.WriteString("Monitoring changes take effect at the next cycle. ")
 	out.WriteString("`restart` is rejected during reload. A `reconfigure` or ")
 	out.WriteString("`live_policy` field whose owner is not running in the ")
-	out.WriteString("current mode is treated as `restart`. The owners are ")
-	out.WriteString("`trust_policy`, `llm`, `llm_redaction` and `briefing` in every ")
-	out.WriteString("mode and `fleet_databases` ")
-	out.WriteString("in YAML fleet mode. The self-config class ")
+	out.WriteString("current mode is treated as `restart`. Every mode registers ")
+	var common []string
+	for _, owner := range ProductionOwners() {
+		if owner != FleetDatabasesOwner {
+			common = append(common, "`"+owner+"`")
+		}
+	}
+	out.WriteString(strings.Join(common, ", "))
+	out.WriteString(". YAML fleet mode also registers `" + FleetDatabasesOwner + "`. ")
+	out.WriteString("The self-config class ")
 	out.WriteString("says whether pg_sage may derive the key (`derivable`) or never ")
 	out.WriteString("does (`safety_critical`, `operator_preference`); see ")
 	out.WriteString("[derived settings](derived-settings.md).\n\n")

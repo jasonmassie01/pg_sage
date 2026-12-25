@@ -14,19 +14,22 @@ func TestOptimizerGaugeReportsEffectiveState(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		endpoint  string
+		model     string
 		optimizer bool
 		noManager bool
 		want      int
 	}{
-		{"defaults, no llm", "", true, false, 0},
-		{"defaults, llm configured", "http://127.0.0.1:1/v1", true, false, 1},
-		{"optimizer off, llm configured", "http://127.0.0.1:1/v1", false, false, 0},
-		{"no llm manager", "http://127.0.0.1:1/v1", true, true, 0},
+		{"defaults, no llm", "", "", true, false, 0},
+		{"endpoint without a model", "http://127.0.0.1:1/v1", "", true, false, 0},
+		{"defaults, llm configured", "http://127.0.0.1:1/v1", "test-model", true, false, 1},
+		{"optimizer off, llm configured", "http://127.0.0.1:1/v1", "test-model", false, false, 0},
+		{"no llm manager", "http://127.0.0.1:1/v1", "test-model", true, true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			preserveFleetRuntimeGlobals(t)
 			cfg = config.DefaultConfig()
 			cfg.LLM.Optimizer.Enabled = tc.optimizer
+			cfg.LLM.Model = tc.model
 			if tc.endpoint != "" {
 				cfg.LLM.Endpoint, cfg.LLM.APIKey = tc.endpoint, "fixture-key"
 			}

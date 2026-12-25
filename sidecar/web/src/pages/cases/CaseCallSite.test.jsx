@@ -41,3 +41,23 @@ describe('CaseCallSite', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 })
+
+it.each([9007199254740992, '9223372036854775808', '-9223372036854775809', '0042'])(
+  'does not look up a call site for an inexact query id %j', queryid => {
+    const fetch = stubFetch({})
+    render(<CaseCallSite queryid={queryid} database="shop" />)
+    expect(screen.queryByRole('button')).toBeNull()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+it('asks again before looking up a different database or query', async () => {
+  const fetch = stubFetch({ '/api/v1/queries/42/call-site': { json: exact } })
+  const { rerender } = render(<CaseCallSite database="shop" queryid="42" />)
+  fireEvent.click(screen.getByRole('button'))
+  expect(await screen.findByTestId('query-call-site')).toHaveTextContent('order.rb:3')
+  rerender(<CaseCallSite database="orders" queryid="42" />)
+  expect(screen.getByRole('button')).toHaveTextContent('Find the call site')
+  rerender(<CaseCallSite database="shop" queryid="43" />)
+  expect(screen.getByRole('button')).toHaveTextContent('Find the call site')
+  expect(fetch).toHaveBeenCalledTimes(1)
+})

@@ -175,7 +175,7 @@ func signalCfg() config.LockChainConfig {
 
 // The root reader's cancel is the wrong remedy when the queue is behind a
 // waiting DDL: the finding keeps its evidence, drops the signal SQL and
-// points to the migration finding.
+// names the change and reader even without a migration finding.
 func TestRedirectQueuedDDL_DropsRootSignal(t *testing.T) {
 	for _, state := range []string{"active", "idle in transaction"} {
 		chains := []LockChain{queuedChain(state)}
@@ -193,10 +193,10 @@ func TestRedirectQueuedDDL_DropsRootSignal(t *testing.T) {
 		if f.Detail["queued_ddl_pid"] != 200 {
 			t.Fatalf("%s: queued_ddl_pid = %v, want 200", state, f.Detail["queued_ddl_pid"])
 		}
-		if !strings.Contains(f.Recommendation, "migration_safety") ||
-			!strings.Contains(f.Recommendation, "200") {
-			t.Fatalf("%s: recommendation %q does not point to the DDL's "+
-				"migration finding", state, f.Recommendation)
+		if strings.Contains(f.Recommendation, "migration_safety") ||
+			!strings.Contains(f.Recommendation,
+				"Stop the waiting change first. Process 200 waits for process 100") {
+			t.Fatalf("%s: wrong remedy %q", state, f.Recommendation)
 		}
 		if f.Detail["pid"] != 100 || f.Detail["total_blocked"] != 4 {
 			t.Fatalf("%s: evidence lost: %v", state, f.Detail)

@@ -15,8 +15,11 @@ import (
 // for an inline one. The order decides which error an operator sees first.
 // A new check is added here where it runs.
 var unsplitValidateOrder = []string{
+	"c.validateDailyTokens()",
 	"c.validateTLS()",
+	"c.Log.validate()",
 	"c.API.validateTrustedOrigins()",
+	"c.API.validatePublicURL()",
 	"c.validateAgentNative()",
 	"c.validateAuthz()",
 	"c.validatePostgresPort()",
@@ -101,7 +104,17 @@ func TestSplit_ValidateOrderMatchesUnsplit(t *testing.T) {
 	}
 	funcs := map[string]*ast.FuncDecl{}
 	for _, decl := range file.Decls {
-		if fd, ok := decl.(*ast.FuncDecl); ok {
+		fd, ok := decl.(*ast.FuncDecl)
+		if !ok || fd.Recv == nil {
+			continue
+		}
+		receiver := fd.Recv.List[0].Type
+		if p, ok := receiver.(*ast.StarExpr); ok {
+			receiver = p.X
+		}
+		// Methods on nested types also use validate. Only Config owns
+		// firstError groups. Never replace its entry with LogConfig.validate.
+		if id, ok := receiver.(*ast.Ident); ok && id.Name == "Config" {
 			funcs[fd.Name.Name] = fd
 		}
 	}
@@ -161,7 +174,7 @@ func (w *orderWalker) returned(expr ast.Expr) {
 func (w *orderWalker) check(arg ast.Expr) {
 	switch a := arg.(type) {
 	case *ast.SelectorExpr:
-		if _, local := w.funcs[a.Sel.Name]; local && !validateLeaves[a.Sel.Name] {
+		if _, local := w.funcs[a.Sel.Name]; local && w.render(a.X) == "c" && !validateLeaves[a.Sel.Name] {
 			w.group(a.Sel.Name)
 			return
 		}

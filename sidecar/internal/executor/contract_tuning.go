@@ -116,22 +116,22 @@ func promoteRoleWorkMemContract() ActionContract {
 			"ALTER ROLE privilege or admin role",
 		},
 		Prechecks: []string{
-			"multiple queries for same role need repeated work_mem hints",
-			"recommended value is below configured maximum",
-			"role-level memory blast radius is estimated",
+			"one role wrote at least 10 GiB for statements taking 60 seconds a day",
+			"new value fits the configured and per-connection RAM limits",
+			"prior value, session count and current role identity are known",
 		},
 		Guardrails: []string{
 			"approval required",
 			"bounded work_mem value",
 			"verification after one workload window",
 		},
-		ExecutionPlan: []string{"ALTER ROLE ... SET work_mem"},
+		ExecutionPlan: []string{"ALTER ROLE ... IN DATABASE ... SET work_mem"},
 		SuccessCriteria: []string{
-			"representative queries stop spilling to temp",
+			"temporary bytes per call fall by half",
 			"database memory pressure remains acceptable",
 		},
 		PostChecks: []string{
-			"verify pg_roles.rolconfig",
+			"verify pg_db_role_setting for this role and database",
 			"monitor temp blocks and memory pressure",
 		},
 		RollbackClass: "reversible",
@@ -146,18 +146,18 @@ func retireQueryHintContract() ActionContract {
 		BaseRiskTier:    "safe",
 		ProviderSupport: portableActionProviders(),
 		RequiredPermissions: []string{
-			"write access to sage query hint metadata",
+			"delete the recorded row from hint_plan.hints and read sage query hint metadata",
 		},
 		Prechecks: []string{
-			"hint status is broken or superseded",
-			"replacement action is absent or already generated",
+			"hint status is broken or retired",
+			"installed row and latest metadata revision match",
 		},
 		Guardrails: []string{
-			"metadata-only update",
-			"query-scoped cooldown",
+			"scope removal to pg_sage hint text and the empty application name",
+			"never restore without review or restore a broken hint",
 			"no user table writes",
 		},
-		ExecutionPlan: []string{"mark query hint retired"},
+		ExecutionPlan: []string{"remove only the recorded hint and check the result"},
 		SuccessCriteria: []string{
 			"hint no longer appears in active hint inventory",
 		},

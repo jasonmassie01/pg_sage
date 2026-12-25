@@ -2,8 +2,11 @@ package srebench
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/pg-sage/sidecar/internal/sre"
 )
@@ -162,9 +165,70 @@ func spillLoops(app string, pace time.Duration, sqls ...string) program {
 	}
 }
 
-// repeatedSpill: one statement spilling about 25 MB on every call.
+// A generate_series sort can produce two files in one call. Check completed
+// calls and bytes of the tracked statement instead of inferring repetitions
+// from the database-wide file count or the continued existence of a session.
+type batchSpill struct {
+	pid, queryID, calls, bytes int64
+}
+
+const batchApp = "bench_batch"
+
+func batchProgress(ctx context.Context, e *Env) (batchSpill, error) {
+	var b batchSpill
+	err := e.Pool.QueryRow(ctx, `SELECT a.pid,s.queryid,s.calls,
+            s.temp_blks_written * current_setting('block_size')::int8
+        FROM pg_catalog.pg_stat_activity a
+        JOIN pg_stat_statements(false) s
+          ON s.dbid=a.datid AND s.userid=a.usesysid AND s.queryid=a.query_id
+        WHERE a.datname=current_database() AND a.pid=ANY($1) AND a.application_name=$2
+          AND s.toplevel AND s.temp_blks_written>0`, e.trackedPIDs(), batchApp).
+		Scan(&b.pid, &b.queryID, &b.calls, &b.bytes)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return batchSpill{}, nil
+	}
+	return b, err
+}
+
+func (b batchSpill) repeatedSince(start batchSpill) bool {
+	return b.pid != 0 && b.pid == start.pid && b.queryID == start.queryID &&
+		b.calls-start.calls >= 2 && b.bytes-start.bytes >= 32<<20
+}
+
+// Use a similar-width text key with bytewise comparisons. Locale-aware MD5
+// sorts could take most of the three-second sample on a CPU-limited runner.
+// Pace fast hosts to avoid turning the batch into a disk throughput test.
 func repeatedSpill() program {
-	return spillLoops("bench_batch", 0, sortSQL(300000, "md5(g::text)"))
+	p := spillLoops(batchApp, 400*time.Millisecond,
+		sortSQL(300000, `repeat(g::text, 6) COLLATE "C"`))
+	manifest := p.manifest
+	var start batchSpill
+	p.manifest = func(ctx context.Context, e *Env) error {
+		if err := manifest(ctx, e); err != nil {
+			return err
+		}
+		var first batchSpill
+		return waitLong(ctx, "completed batch spills", func() (bool, error) {
+			now, err := batchProgress(ctx, e)
+			if first.pid == 0 {
+				first = now
+			}
+			start = now
+			return now.repeatedSince(first), err
+		})
+	}
+	p.valid = func(ctx context.Context, e *Env) error {
+		now, err := batchProgress(ctx, e)
+		if err != nil {
+			return fmt.Errorf("check batch spills: %w", err)
+		}
+		if !now.repeatedSince(start) {
+			return fmt.Errorf("repeated spill did not persist: calls %d to %d, bytes %d to %d",
+				start.calls, now.calls, start.bytes, now.bytes)
+		}
+		return nil
+	}
+	return p
 }
 
 // workloadSpills: four different statements each spilling a few MB,

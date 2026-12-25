@@ -64,10 +64,10 @@ func TestLoadStatementIndexExcludesPgSageStatements(t *testing.T) {
 		if !index.known {
 			t.Skip("pg_stat_statements is not preloaded on this server")
 		}
-		if ids := index.queryIDs("public.guard_self_probe"); len(ids) != 0 {
-			t.Fatalf("pg_sage's own statement indexed as a related query: %v", ids)
+		if index.targets["public.guard_self_probe"] {
+			t.Fatalf("pg_sage's own statement counted as app activity")
 		}
-		if ids := index.queryIDs("public.guard_app_probe"); len(ids) == 0 {
+		if !index.targets["public.guard_app_probe"] {
 			return []string{"the application statement is missing from the index"}
 		}
 		return nil

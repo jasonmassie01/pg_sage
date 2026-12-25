@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -124,8 +125,9 @@ func timeAnalyzeFinding(t *testing.T, pool *pgxpool.Pool, ceiling int64) lockWai
 		RecommendedSQL: "ANALYZE public." + table}
 	intent := e.findingIntent(f, 0, false, nil)
 	return measureLockWait(t, pool, func() {
-		if _, err := e.Apply(context.Background(), intent); err != nil {
-			t.Fatalf("Apply: %v", err)
+		id, err := e.Apply(context.Background(), intent)
+		if id <= 0 || !errors.Is(err, ErrLockNotAvailable) {
+			t.Fatalf("Apply returned action=%d error=%v, want a recorded lock timeout", id, err)
 		}
 	})
 }

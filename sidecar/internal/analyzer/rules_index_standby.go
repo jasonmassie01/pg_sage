@@ -26,10 +26,21 @@ func StandbyUsageUnknown(snap *collector.Snapshot) StandbyRisk {
 		return StandbyRisk{reason: "replication state could not be read this cycle, " +
 			"so standby index usage is unknown"}
 	}
+	if snap.CopyHistoryFailed || snap.Copies != nil && snap.Copies.Unknown {
+		return StandbyRisk{reason: "a copy may use this index and its read history is unavailable"}
+	}
 	if snap.Replication == nil {
 		return StandbyRisk{}
 	}
 	risk := StandbyRisk{streaming: len(snap.Replication.Replicas)}
+	if snap.Copies != nil {
+		risk.streaming = 0
+		for _, x := range snap.Copies.Rows {
+			if x.Kind != "logical" && !x.Retired && x.Last.Equal(snap.Copies.At) {
+				risk.streaming++
+			}
+		}
+	}
 	for _, slot := range snap.Replication.Slots {
 		if slot.SlotType == "physical" {
 			risk.physical++

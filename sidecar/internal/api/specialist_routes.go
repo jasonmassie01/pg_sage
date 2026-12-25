@@ -67,7 +67,7 @@ func specialistAuditHandler(audit SpecialistAuditReader) http.HandlerFunc {
 		if raw := r.URL.Query().Get("limit"); raw != "" {
 			n, err := strconv.Atoi(raw)
 			if err != nil || n < 1 || n > 500 {
-				jsonError(w, "limit must be 1-500", http.StatusBadRequest)
+				deny(w, "limit must be 1-500", http.StatusBadRequest)
 				return
 			}
 			limit = n
@@ -75,7 +75,7 @@ func specialistAuditHandler(audit SpecialistAuditReader) http.HandlerFunc {
 		recs, err := audit.Recent(r.Context(), limit)
 		if err != nil {
 			slog.Error("specialist request audit failed", "err", err)
-			jsonError(w, "request audit unavailable", http.StatusServiceUnavailable)
+			deny(w, "request audit unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		items := make([]specialistAuditView, 0, len(recs))

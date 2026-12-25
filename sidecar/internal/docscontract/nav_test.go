@@ -24,7 +24,7 @@ var releasedNavPages = []string{
 
 // userGuides are user pages that were published but unreachable.
 var userGuides = []string{
-	"agent-governance.md", "agent-safety-bench.md", "managed-clouds.md",
+	"agent-governance.md", "managed-clouds.md",
 	"neon-supabase.md", "llm-costing.md", "try-it-out.md",
 	"walkthrough-fleet.md", "walkthrough-linux.md", "walkthrough-windows.md",
 }
@@ -57,12 +57,12 @@ func TestEveryDocsPageIsInNavOrExcluded(t *testing.T) {
 	}
 	var orphans []string
 	for _, p := range pages {
-		if !inNav[p] && !gitignoreMatch(cfg.NotInNav, p) {
+		if !inNav[p] && !gitignoreMatch(cfg.NotInNav, p) && !gitignoreMatch(cfg.ExcludeDocs, p) {
 			orphans = append(orphans, p)
 		}
 	}
 	if len(orphans) > 0 {
-		t.Errorf("%d docs pages are neither in nav nor not_in_nav: %v",
+		t.Errorf("%d docs pages are not listed in nav, not_in_nav or exclude_docs: %v",
 			len(orphans), orphans)
 	}
 }

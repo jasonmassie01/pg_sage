@@ -43,7 +43,7 @@ test('shows the last drill with RPO and RTO in plain units', async ({ page }) =>
 })
 
 test('a failed newest drill shows the failure banner', async ({ page }) => {
-  const latest = { ...restoreDrills().drills[1] }
+  const latest = { ...restoreDrills({ database: 'primary' }).drills[1] }
   await routeHistory(page, 200, restoreDrills({ database: 'primary', status: 'failed',
     reason: latest.failure, latest, last_pass: undefined, drills: [latest] }))
   await openDatabase(page)

@@ -3,6 +3,8 @@ package migration
 import (
 	"regexp"
 	"strings"
+
+	"github.com/pg-sage/sidecar/internal/sqlident"
 )
 
 // identRE matches one SQL identifier: "quoted ""x""" or bare_word.
@@ -131,15 +133,6 @@ var reservedAfterKeyword = map[string]bool{
 	"analyse": true, "concurrently": true, "only": true, "if": true,
 }
 
-// unquoteIdent applies PostgreSQL identifier rules: quoted identifiers
-// keep their case (with "" unescaped); bare ones fold to lower case.
-func unquoteIdent(ident string) string {
-	if len(ident) >= 2 && ident[0] == '"' && ident[len(ident)-1] == '"' {
-		return strings.ReplaceAll(ident[1:len(ident)-1], `""`, `"`)
-	}
-	return strings.ToLower(ident)
-}
-
 // isColumnIdent reports whether a captured identifier is a real column
 // name rather than a keyword swallowed by an optional-COLUMN pattern.
 func isColumnIdent(ident string) bool {
@@ -182,10 +175,10 @@ var reFuncCall = regexp.MustCompile(
 // (the parse-tree mapping's volatileExpr; env-cgo-b).
 func isVolatileDefault(expr string) bool {
 	for _, m := range reFuncCall.FindAllStringSubmatch(expr, -1) {
-		if m[1] != "" && unquoteIdent(m[1]) != "pg_catalog" {
+		if m[1] != "" && sqlident.Unquote(m[1]) != "pg_catalog" {
 			return true
 		}
-		if !immutableDefaults[unquoteIdent(m[2])] {
+		if !immutableDefaults[sqlident.Unquote(m[2])] {
 			return true
 		}
 	}

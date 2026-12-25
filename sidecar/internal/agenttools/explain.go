@@ -29,7 +29,7 @@ type ExplainRequest struct {
 // EXPLAIN (ExplainAsAgent): the broker's verdict, and when the plan was
 // refused or failed, why.
 type ExplainResult struct {
-	Query           string                `json:"query"`
+	Query           StatementText         `json:"query"`
 	PlanJSON        json.RawMessage       `json:"plan_json"`
 	Summary         string                `json:"summary"`
 	SlowBecause     []string              `json:"slow_because,omitempty"`
@@ -75,7 +75,7 @@ func (t *Tools) ExplainQuery(ctx context.Context, req ExplainRequest) (ExplainRe
 	if err != nil {
 		return ExplainResult{}, t.explainError(err)
 	}
-	out := ExplainResult{Query: res.Query, PlanJSON: res.PlanJSON,
+	out := ExplainResult{Query: StatementText(res.Query), PlanJSON: res.PlanJSON,
 		SlowBecause: res.SlowBecause, Recommendations: res.Recommendations,
 		PlanSource: res.PlanSource, PlanCapture: res.PlanCapture, PlanAgeS: res.PlanAgeS,
 		NodeBreakdown: res.NodeBreakdown, EstimatedCost: res.EstimatedCost,

@@ -38,7 +38,7 @@ func knownTool(name string) bool {
 			knownToolNames[tool.Name] = true
 		}
 	})
-	return knownToolNames[name]
+	return knownToolNames[name] || isCoreRead(name)
 }
 
 // RequiredScope is the scope a tools/call needs from a person (or an

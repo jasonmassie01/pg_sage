@@ -75,7 +75,8 @@ var runtimeEnvVars = []EnvVar{
 	{Name: "SAGE_PG_SSLMODE", Default: envCode(DefaultPGSSLMode),
 		Doc: "PostgreSQL sslmode (`postgres.sslmode`)"},
 	{Name: "SAGE_PG_MAX_CONNS", Default: envCode(DefaultPGMaxConnections),
-		Doc: "Max PostgreSQL connections in the pool (`postgres.max_connections`)"},
+		Doc: "Max PostgreSQL connections for collection, analysis and pages " +
+			"(`postgres.max_connections`)"},
 	{Name: "SAGE_META_DB", Default: envNone, File: true,
 		Doc: "Metadata database connection string; selects meta-db fleet mode"},
 	{Name: "SAGE_PROMETHEUS_PORT", Default: envCode(8187), Doc: "Port for Prometheus metrics, " +
@@ -83,6 +84,12 @@ var runtimeEnvVars = []EnvVar{
 	{Name: "SAGE_PROMETHEUS_ADDR", Default: envNone, Doc: "Whole `host:port` of the " +
 		"separate `/metrics` listener (`prometheus.listen_addr`); wins over " +
 		"`SAGE_PROMETHEUS_PORT` when both are set"},
+	{Name: "SAGE_PUBLIC_URL", Default: envNone,
+		Doc: "Public address for links in notifications (`api.public_url`)."},
+	{Name: "SAGE_API_ADDR", Default: envNone, Doc: "API listen address (`api.listen_addr`). " +
+		"The flag `--api-addr` takes precedence"},
+	{Name: "SAGE_IN_CONTAINER", Default: envNone,
+		Doc: "Set by the container image for startup guidance"},
 	{Name: "SAGE_RATE_LIMIT", Default: envCode(DefaultRateLimit), Doc: "Max requests per " +
 		"minute per IP on the REST API; zero or negative means the default"},
 	{Name: "SAGE_API_TRUSTED_ORIGINS", Default: envNone, Doc: "Comma-separated " +
@@ -132,12 +139,14 @@ var runtimeEnvVars = []EnvVar{
 		"created only when the users table is empty"},
 	{Name: "SAGE_BOOTSTRAP_ADMIN_PASSWORD", Default: envNone, File: true, Doc: "Password of " +
 		"that first admin; its `_FILE` must be mode 600 or 400"},
+	{Name: "SAGE_PERMISSION", Default: envNone, Doc: "Pin the default database permission " +
+		"at startup (watch, ask or act). Per-database permission takes precedence."},
 	{Name: "SAGE_TRUST_LEVEL", Default: envCode(DefaultTrustLevel), Doc: "Operator trust " +
 		"ceiling (`trust.level`): `observation`, `advisory` or `autonomous`"},
 	{Name: "SAGE_POLICY_PROFILE", Default: envCode(DefaultPolicyProfile), Doc: "Bootstrap " +
 		"standing-policy profile (`policy.profile`): `staffed` or `unattended`"},
-	{Name: "SAGE_VALUE_TOIL_MODEL_VERSION", Default: envCode(DefaultToilModelVersion),
-		Doc: "Active calibrated toil-model version (`value.toil_model_version`)"},
+	{Name: "SAGE_VALUE_TOIL_MODEL_VERSION", Default: envNone,
+		Doc: "Retired. Remove this variable."},
 	{Name: CodeHostTokenEnv, Default: envNone, File: true, Doc: "Read token for " +
 		"`agents.code_host` (call-site lookups); never logged"},
 	{Name: ApprovalPRsTokenEnv, Default: envNone, File: true, Doc: "Write token for " +
@@ -182,6 +191,9 @@ var runtimeEnvVars = []EnvVar{
 		Doc: "OIDC issuer URL (`oauth.issuer_url`)"},
 	{Name: "SAGE_OAUTH_REDIRECT_URL", Default: envNone, Doc: "OAuth redirect URL " +
 		"(`oauth.redirect_url`); must match the URI registered at the provider"},
+	{Name: "SAGE_MIGRATION_ENABLED", Default: envCode(true), Doc: "Read-only migration advice."},
+	{Name: "SAGE_MIGRATION_ACTIVITY_POLLING", Default: envCode(true), Doc: "Check for running DDL."},
+	{Name: "SAGE_MIGRATION_LOG_DETECTION", Default: envCode(true), Doc: "Check DDL in readable logs."},
 	{Name: "SAGE_MCP_ENABLED", Default: envCode(DefaultMCPEnabled), Doc: "Serve the MCP " +
 		"endpoint (`mcp.enabled`); `false` or `0` turns it off"},
 	{Name: "SAGE_MCP_TRANSPORT", Default: envCode(DefaultMCPTransport), Doc: "MCP transport " +

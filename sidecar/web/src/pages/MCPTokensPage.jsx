@@ -1,5 +1,5 @@
 // MCP v2: admins list and revoke every MCP API token, and create operator
-// tokens: a person's own token for Claude Code or Cursor, acting for its
+// tokens: a person's own token, acting for its
 // owner. A coding agent's token is minted per agent on the Agents page
 // (agentgov-01). Admin only: it is the MCP tokens tab of Agents (ux-11),
 // which other roles never get. Agent requests moved to the Inbox and ledger.
@@ -23,15 +23,12 @@ function Explainer() {
     <div data-testid="mcp-tokens-explainer" className="rounded-lg p-4 mb-4 text-sm"
       style={{ ...card, color: 'var(--text-secondary)' }}>
       <h2 className="text-sm font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>
-        MCP for coding agents
+        Personal access for operators
       </h2>
       <p>
-        A token lets an MCP client such as Claude Code or Cursor read pg_sage&apos;s
-        issues and propose fixes. The tokens created here are operator tokens: each
-        acts for its owner, an operator or admin, and may approve. Agent tokens can
-        read and propose but never approve. Every proposed change still goes through
-        pg_sage&apos;s trust gates. See docs/mcp.md for setup and the tools each scope
-        unlocks.
+        This key acts as the person you select. Give it only to that person.
+        Use a separate agent identity to track an agent’s work and stop its access.
+        Older keys may still have approval rights. Review and revoke them if needed.
       </p>
     </div>
   )
@@ -131,7 +128,7 @@ function TokenList({ list, owners, revokingIds, onRevoke }) {
     return (
       <div data-testid="mcp-tokens-empty" className="rounded-lg p-4 text-sm"
         style={{ ...card, color: 'var(--text-secondary)' }}>
-        No MCP tokens yet. Create one above to connect a coding agent.
+        No keys yet. Use the form above for personal access.
       </div>
     )
   }

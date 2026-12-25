@@ -1,4 +1,4 @@
-// pageIntro.js: the pages on which a viewer has already seen the meme and
+// pageIntro.js: the pages on which a viewer has already seen the
 // "About this page" guide (ux-05c, decision D5). The guide opens on the first
 // visit to each page and collapses to a one-line toggle afterwards. The list
 // lives in this browser only, through lib/storage.js.

@@ -29,10 +29,10 @@ const heartbeatStatementTimeout = 2 * time.Second
 
 // heartbeats returns the configured heartbeats (nil without a config).
 func (c *Collector) heartbeats() []config.CDCHeartbeat {
-	if c.cfg == nil {
+	if c.currentConfig() == nil {
 		return nil
 	}
-	return c.cfg.Replication.CDCHeartbeats
+	return c.currentConfig().Replication.CDCHeartbeats
 }
 
 // heartbeatTimeouts are the configured catalog timeouts with the statement
@@ -107,7 +107,7 @@ func (c *Collector) readHeartbeat(ctx context.Context, hb config.CDCHeartbeat) (
 		return nil, err.Error()
 	}
 	r := c.reader(c.pool)
-	r.Timeouts = heartbeatTimeouts(c.cfg)
+	r.Timeouts = heartbeatTimeouts(c.currentConfig())
 	var latest *time.Time
 	if err := r.QueryRow(ctx, sql).Scan(&latest); err != nil {
 		c.logFn("WARN", "collector: CDC heartbeat %s (%s.%s) unread: %v",

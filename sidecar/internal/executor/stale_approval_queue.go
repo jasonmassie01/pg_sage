@@ -48,6 +48,8 @@ const queuedApprovalsSQL = `/* pg_sage executor */ SELECT id, status, expires_at
 	FROM sage.action_queue
 	WHERE status = ANY($4)
 	  AND (finding_id = $1 OR recommendation_id = $2 OR proposed_sql = $3)
+	  AND (status <> 'rejected' OR NOT EXISTS (SELECT FROM sage.change_answer ca
+			WHERE ca.queue_id=sage.action_queue.id AND ca.approved_at IS NOT NULL))
 	ORDER BY id`
 
 // loadQueuedApprovals reads the proposals in statuses for the finding, the
@@ -108,19 +110,19 @@ func classifyQueuedApprovals(
 
 // retireStaleApprovals runs under the change lease, after the standing
 // gate re-authorized the change and right before it runs. It supersedes
-// the pending proposals the authorization made unnecessary and reports
-// whether the change may run: not when an operator decision owns it, its
-// content changed, another worker already took the recommendation, or the
-// proposals cannot be read (fail closed).
+// pending proposals the authorization made unnecessary. Distinguish a
+// revision conflict from failure to read or lock the current proposals.
 func (e *Executor) retireStaleApprovals(
 	ctx context.Context, f analyzer.Finding, findingID, decisionID int64,
 	cand *recommendation.Candidate,
-) bool {
+) error {
 	if e.pool == nil {
-		return true
+		return nil
 	}
-	proceed := false
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
+		if err := boundApprovalLock(ctx, tx); err != nil {
+			return err
+		}
 		rows, err := loadQueuedApprovals(ctx, tx,
 			[]string{"pending", "approved", "failed", "rejected"},
 			findingID, f.RecommendedSQL, cand, true)
@@ -129,23 +131,25 @@ func (e *Executor) retireStaleApprovals(
 		}
 		ids, blocked := classifyQueuedApprovals(rows, f.RecommendedSQL, cand)
 		if blocked != "" {
-			e.logFn("executor", "not running %q: %s", f.Title, blocked)
-			return nil
+			return fmt.Errorf("%w: %s", recommendation.ErrRevised, blocked)
 		}
-		if moved, err := candidateMoved(ctx, tx, cand); err != nil || moved {
-			if moved {
-				e.logFn("executor", "not running %q: its recommendation moved on", f.Title)
-			}
+		moved, err := candidateMoved(ctx, tx, cand)
+		if err != nil {
 			return err
 		}
-		proceed = true
+		if moved {
+			return recommendation.ErrRevised
+		}
 		return e.supersedeQueued(ctx, tx, f, ids, staleApprovalReason(f, cand, decisionID))
 	})
-	if err != nil {
-		e.logFn("executor", "not running %q: check queued proposals: %v", f.Title, err)
-		return false
+	if err == nil {
+		return nil
 	}
-	return proceed
+	if IsLockNotAvailable(err) {
+		err = fmt.Errorf("%w: %w", ErrLockNotAvailable, err)
+	}
+	e.logFn("executor", "not running %q: check queued proposals: %v", f.Title, err)
+	return fmt.Errorf("check queued proposals for finding %d: %w", findingID, err)
 }
 
 // candidateMoved reports a recommendation that changed since this cycle

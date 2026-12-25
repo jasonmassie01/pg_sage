@@ -2,7 +2,9 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"flag"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -240,8 +242,46 @@ func goldenFleet() (*fleet.DatabaseManager, *config.Config) {
 	return mgr, cfg
 }
 
-// CHECK-02: without list parameters the response is byte-for-byte the one
-// the handler gave before ux-10a (the golden was written from that code).
+// Match the exact published keys before comparing the stable bytes to the
+// pre-ux-10a response. A replacement may reuse the name and the numeric ID.
+func stableDatabaseList(mgr *fleet.DatabaseManager, raw []byte) ([]byte, error) {
+	if bytes.Count(raw, []byte(`"registration_key":`)) != 2 {
+		return nil, fmt.Errorf("expected one registration key for each of the two databases")
+	}
+	seen := make(map[string]bool)
+	for _, name := range []string{"billing", "orders"} {
+		key := mgr.GetInstance(name).RegistrationKey()
+		if key == "" || seen[key] {
+			return nil, fmt.Errorf("%s has an empty or reused registration key", name)
+		}
+		seen[key] = true
+		field := []byte(`"name":"` + name + `"`)
+		pair := []byte(`"registration_key":"` + key + `","name":"` + name + `"`)
+		if bytes.Count(raw, pair) != 1 {
+			return nil, fmt.Errorf("expected the current registration next to %s", name)
+		}
+		raw = bytes.Replace(raw, pair, field, 1)
+	}
+	var reply struct {
+		Home struct {
+			AsOf time.Time `json:"as_of"`
+		} `json:"home"`
+	}
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		return nil, fmt.Errorf("decode fleet home: %w", err)
+	}
+	asOf := reply.Home.AsOf
+	if age := time.Since(asOf); age < 0 || age > time.Minute {
+		return nil, fmt.Errorf("expected a current home snapshot, got %v", asOf)
+	}
+	stamp := []byte(`"as_of":"` + asOf.UTC().Format(time.RFC3339Nano) + `"`)
+	if bytes.Count(raw, stamp) != 1 {
+		return nil, fmt.Errorf("expected one UTC home snapshot timestamp")
+	}
+	return bytes.Replace(raw, stamp, []byte(`"as_of":"<current>"`), 1), nil
+}
+
+// CHECK-02: paths without list parameters must agree byte for byte on all stable fields.
 func TestDatabasesList_NoParamsMatchesGolden(t *testing.T) {
 	mgr, cfg := goldenFleet()
 	router := NewRouter(mgr, cfg, nil, fakeAdminMiddleware)
@@ -250,8 +290,12 @@ func TestDatabasesList_NoParamsMatchesGolden(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("%s status %d", path, w.Code)
 		}
+		stable, err := stableDatabaseList(mgr, w.Body.Bytes())
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
 		if *updateDatabasesGolden && !strings.Contains(path, "?") {
-			if err := os.WriteFile(databasesGoldenPath, w.Body.Bytes(), 0o644); err != nil {
+			if err := os.WriteFile(databasesGoldenPath, stable, 0o644); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -260,9 +304,50 @@ func TestDatabasesList_NoParamsMatchesGolden(t *testing.T) {
 			t.Fatalf("read %s (run with -update-databases-golden on the base): %v",
 				databasesGoldenPath, err)
 		}
-		if !bytes.Equal(bytes.TrimSpace(w.Body.Bytes()), bytes.TrimSpace(want)) {
-			t.Fatalf("%s differs from the golden:\n got %s\nwant %s", path, w.Body, want)
+		if !bytes.Equal(bytes.TrimSpace(stable), bytes.TrimSpace(want)) {
+			t.Fatalf("%s differs from the golden:\n got %s\nwant %s", path, stable, want)
 		}
+	}
+}
+
+// The current publication must match even if both names and numeric IDs are unchanged.
+// The existing concurrent list walk and reviewed resume tests exercise writer races.
+func TestDatabasesList_RepublishChangesOnlyRegistration(t *testing.T) {
+	mgr, cfg := goldenFleet()
+	router := NewRouter(mgr, cfg, nil, fakeAdminMiddleware)
+	read := func() []byte {
+		w := get(t, router, "/api/v1/databases")
+		if w.Code != http.StatusOK {
+			t.Fatalf("read databases: status %d", w.Code)
+		}
+		return w.Body.Bytes()
+	}
+	original := read()
+	stable, err := stableDatabaseList(mgr, original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance := mgr.GetInstance("orders")
+	first := instance.RegistrationKey()
+	sibling := mgr.GetInstance("billing").RegistrationKey()
+	for _, invalid := range [][]byte{nil, {},
+		bytes.Replace(original, []byte(`"as_of":`), []byte(`"missing":`), 1),
+		bytes.ReplaceAll(original, []byte(first), nil),
+		bytes.ReplaceAll(original, []byte(first), []byte(sibling))} {
+		if _, err := stableDatabaseList(mgr, invalid); err == nil {
+			t.Fatal("accepted an incomplete or misattributed publication")
+		}
+	}
+	mgr.RegisterInstance(instance)
+	if instance.RegistrationKey() == first || mgr.GetInstance("billing").RegistrationKey() != sibling {
+		t.Fatal("republication must rotate only the orders key")
+	}
+	if _, err := stableDatabaseList(mgr, original); err == nil {
+		t.Fatal("accepted the previously published registration")
+	}
+	current, err := stableDatabaseList(mgr, read())
+	if err != nil || !bytes.Equal(current, stable) {
+		t.Fatalf("registration or stable fields changed incorrectly: %v", err)
 	}
 }
 

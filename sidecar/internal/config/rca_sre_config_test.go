@@ -1,8 +1,6 @@
 package config
 
 import (
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,35 +12,31 @@ import (
 func loadRCAYAML(t *testing.T, body string) (*Config, error) {
 	t.Helper()
 	chdirTemp(t)
-	path := filepath.Join(t.TempDir(), "config.yaml")
 	yaml := "mode: standalone\npostgres:\n  host: db.example\n" + body
-	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return Load([]string{"--config", path})
+	return Load([]string{"--config", writeConfigFile(t, yaml)})
 }
 
 // Default-value masking guard: with no config file at all the fast path
-// runs every 60 s and narration stays off.
+// runs every 15 s and narration stays on.
 func TestRCASREDefaults_NoConfigFile(t *testing.T) {
 	chdirTemp(t)
 	cfg, err := Load(nil)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.RCA.LockChainIntervalSeconds != 60 {
-		t.Errorf("lock_chain_interval_seconds = %d, want 60",
+	if cfg.RCA.LockChainIntervalSeconds != 15 {
+		t.Errorf("lock_chain_interval_seconds = %d, want 15",
 			cfg.RCA.LockChainIntervalSeconds)
 	}
-	if DefaultRCALockChainIntervalSeconds != 60 {
-		t.Errorf("DefaultRCALockChainIntervalSeconds = %d, want 60",
+	if DefaultRCALockChainIntervalSeconds != 15 {
+		t.Errorf("DefaultRCALockChainIntervalSeconds = %d, want 15",
 			DefaultRCALockChainIntervalSeconds)
 	}
 	if !cfg.RCA.NarrationEnabled {
 		t.Error("narration_enabled must default to true")
 	}
-	if got := cfg.RCA.LockChainInterval(); got.Seconds() != 60 {
-		t.Errorf("LockChainInterval() = %s, want 60s", got)
+	if got := cfg.RCA.LockChainInterval(); got.Seconds() != 15 {
+		t.Errorf("LockChainInterval() = %s, want 15s", got)
 	}
 }
 
@@ -52,8 +46,8 @@ func TestRCASREDefaults_PartialSectionKeepsInterval(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.RCA.LockChainIntervalSeconds != 60 {
-		t.Fatalf("interval = %d, want default 60",
+	if cfg.RCA.LockChainIntervalSeconds != 15 {
+		t.Fatalf("interval = %d, want default 15",
 			cfg.RCA.LockChainIntervalSeconds)
 	}
 }
@@ -68,6 +62,7 @@ func TestRCALockChainInterval_Boundaries(t *testing.T) {
 		{1, true},
 		{9, true},
 		{10, false},
+		{15, false},
 		{59, false},
 		{60, false},
 		{3600, false},

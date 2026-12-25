@@ -54,6 +54,9 @@ func (s *ConfigStore) sealForStorage(key, value string, databaseID int) (string,
 	if crypto.IsSealed(value) {
 		return "", ErrSealedValueRejected
 	}
+	if err := keyFailure(s.pool); err != nil {
+		return "", err
+	}
 	if s.keyring == nil {
 		plaintextWriteWarn.Do(func() {
 			slog.Warn("config secret stored in plaintext: set encryption_key " +

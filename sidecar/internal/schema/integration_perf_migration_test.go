@@ -5,21 +5,25 @@ import (
 	"testing"
 )
 
-// The perf gate step is the T7 step after ddlApprovalPRs, followed only by
+// The perf gate step is the T7 step after ddlApprovalPRs, followed by
 // v2.6.1's budget reservation index, and lists the gauge index, the day
 // indexes and the retired updated_at indexes. No concurrent access test:
 // the step is a constant string (the bootstrap lock serializes it; the DB
 // test boots twice).
 func TestIntegrationPerfStep_FollowsApprovalPRsAndNamesItsIndexes(t *testing.T) {
 	steps := trancheSevenMigrations()
-	perf := steps[len(steps)-2]
+	i := indexOfStep(steps, "ddlIntegrationPerfIndexes")
+	if i < 1 {
+		t.Fatal("missing performance migration")
+	}
+	perf := steps[i]
 	if perf[0] != "ddlIntegrationPerfIndexes" || perf[1] != ddlIntegrationPerfIndexes() {
-		t.Fatalf("tranche seven's second-last step is %s, want ddlIntegrationPerfIndexes",
+		t.Fatalf("performance step is %s, want ddlIntegrationPerfIndexes",
 			perf[0])
 	}
-	if steps[len(steps)-3][0] != "ddlApprovalPRs" {
+	if steps[i-1][0] != "ddlApprovalPRs" {
 		t.Fatalf("ddlIntegrationPerfIndexes follows %s, want ddlApprovalPRs",
-			steps[len(steps)-3][0])
+			steps[i-1][0])
 	}
 	sql := ddlIntegrationPerfIndexes()
 	for _, want := range []string{

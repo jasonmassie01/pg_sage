@@ -25,7 +25,7 @@ func (r Result) Text() string {
 	b.WriteString(r.V2.Line("v2") + "\n")
 	b.WriteString(r.V1.Line("v1 (comparison)") + "\n")
 	if ok, reason := r.Gate(); ok {
-		b.WriteString("gate: passed: verify.method auto judges this database by v2\n")
+		b.WriteString("gate: passed: verify.method auto stays in shadow\n")
 	} else {
 		b.WriteString("gate: refused: " + reason + ": verify.method auto stays in shadow\n")
 	}

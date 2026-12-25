@@ -1,3 +1,4 @@
+import { ChangeCounts } from './ChangeCounts'
 import { useAPI } from '../hooks/useAPI'
 import { QueryState } from '../components/QueryState'
 import { queryBlocked } from '../lib/queryState'
@@ -277,13 +278,16 @@ export function ValuePage({ database, user, embedded = false }) {
           Value delivered
         </Heading>
         <p className="mt-1 text-sm" style={{ color: 'var(--text-secondary)' }}>
-          Verified work completed and incidents prevented by pg_sage.
+          See which changes ran and how they affected your databases.
         </p>
       </div>
       {data?.partial && <PartialWarning unavailable={data.unavailable} />}
       <CostCard cost={data?.cost} />
       <ReviewScorecard query={scorecard} database={database} user={user} compact />
-      {isEmptyValue(data) ? <EmptyState /> : (
+      {data?.change_counts
+        ? <ChangeCounts counts={data.change_counts} partial={data.partial} />
+        : isEmptyValue(data) ? <EmptyState
+          message="No measured results yet. Return after the first change has been checked." /> : (
         <>
           <RealizedValue savings={data.dba_hours_saved || {}} />
           <PotentialValue hours={data.potential_hours_pending} />

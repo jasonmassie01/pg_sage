@@ -9,15 +9,18 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/fleet"
 	"github.com/pg-sage/sidecar/internal/store"
 )
 
 // DatabaseDeps holds dependencies for managed database handlers.
 type DatabaseDeps struct {
-	Store       *store.DatabaseStore
-	Fleet       *fleet.DatabaseManager
-	ApplyCreate func(
+	PrepareInBackground bool
+	Store               *store.DatabaseStore
+	Fleet               *fleet.DatabaseManager
+	ApplyCreate         func(
 		context.Context, store.DatabaseInput, int,
 	) (*store.DatabaseRecord, error)
 	OnCreate    func(context.Context, store.DatabaseRecord) error
@@ -80,7 +83,7 @@ func listManagedDBHandler(
 	return func(w http.ResponseWriter, r *http.Request) {
 		records, err := deps.Store.List(r.Context())
 		if err != nil {
-			jsonError(w, "failed to list databases",
+			deny(w, "failed to list databases",
 				http.StatusInternalServerError)
 			return
 		}
@@ -98,13 +101,13 @@ func getManagedDBHandler(
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.Atoi(r.PathValue("id"))
 		if err != nil {
-			jsonError(w, "invalid database ID",
+			deny(w, "invalid database ID",
 				http.StatusBadRequest)
 			return
 		}
 		rec, err := deps.Store.Get(r.Context(), id)
 		if err != nil {
-			jsonError(w, "database not found",
+			deny(w, "database not found",
 				http.StatusNotFound)
 			return
 		}
@@ -118,8 +121,12 @@ func createManagedDBHandler(
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req dbCreateRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			jsonError(w, "invalid request body",
+			deny(w, "invalid request body",
 				http.StatusBadRequest)
+			return
+		}
+		if err := config.ValidateDatabaseName(req.Name); err != nil {
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		input := req.toInput()
@@ -151,8 +158,7 @@ func applyManagedDBCreate(
 		internalError(w, r, "create and activate database", applyErr)
 		return
 	}
-	w.WriteHeader(http.StatusCreated)
-	jsonResponse(w, dbRecordToMap(*rec))
+	managedResponse(w, *rec, deps.PrepareInBackground, http.StatusCreated)
 }
 
 // storeManagedDBCreate writes the record, then activates it; a failed
@@ -172,7 +178,7 @@ func storeManagedDBCreate(
 	}
 	rec, err := deps.Store.Get(r.Context(), id)
 	if err != nil {
-		jsonError(w, "created but failed to read back",
+		deny(w, "created but failed to read back",
 			http.StatusInternalServerError)
 		return
 	}
@@ -190,31 +196,43 @@ func storeManagedDBCreate(
 	jsonResponse(w, dbRecordToMap(*rec))
 }
 
-func updateManagedDBHandler(
-	deps *DatabaseDeps,
-) http.HandlerFunc {
+func updateManagedDBHandler(deps *DatabaseDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.Atoi(r.PathValue("id"))
 		if err != nil {
-			jsonError(w, "invalid database ID",
+			deny(w, "invalid database ID",
 				http.StatusBadRequest)
 			return
 		}
-		var req dbCreateRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			jsonError(w, "invalid request body",
-				http.StatusBadRequest)
+		req := managedUpdateInput(w, r, deps, id)
+		if req == nil {
 			return
 		}
 		oldRec, err := deps.Store.Get(r.Context(), id)
 		if err != nil {
-			jsonError(w, "database not found",
+			deny(w, "database not found",
 				http.StatusNotFound)
+			return
+		}
+		if !req.Was.matches(oldRec) {
+			problem(w, r, "target_changed", nil, store.ErrRemovalChanged)
+			return
+		}
+		if config.ValidateDatabaseName(oldRec.Name) != nil {
+			deny(w, "repair this registration's alias before editing it", http.StatusConflict)
+			return
+		}
+		if reason := credentialProblem(*req, *oldRec, true); reason != "" {
+			code := "invalid_request"
+			if reason == missingChangePassword {
+				code = "invalid_action_identity"
+			}
+			denyCode(w, reason, code, http.StatusBadRequest)
 			return
 		}
 		if req.TrustLevel != oldRec.TrustLevel ||
 			req.ExecutionMode != oldRec.ExecutionMode {
-			jsonError(w,
+			deny(w,
 				"trust_level and execution_mode must be changed in database Settings",
 				http.StatusBadRequest)
 			return
@@ -222,22 +240,12 @@ func updateManagedDBHandler(
 		input := req.toInput()
 		input.TrustLevel = oldRec.TrustLevel
 		input.ExecutionMode = oldRec.ExecutionMode
-		rec, err := applyDatabaseUpdate(
-			r.Context(), deps, id, oldRec, input,
-		)
+		rec, err := applyDatabaseUpdate(r.Context(), deps, id, oldRec, input)
 		if err != nil {
-			if writeDatabaseInputError(w, err) {
-				return
-			}
-			if errors.Is(err, store.ErrNotFound) {
-				jsonError(w, "database not found",
-					http.StatusNotFound)
-				return
-			}
-			internalError(w, r, "update database", err)
+			writeUpdateFailure(w, r, err)
 			return
 		}
-		jsonResponse(w, dbRecordToMap(*rec))
+		managedResponse(w, *rec, deps.PrepareInBackground, http.StatusOK)
 	}
 }
 
@@ -288,43 +296,44 @@ func runDatabaseUpdateHook(
 	return deps.OnUpdate(ctx, oldRec, newRec)
 }
 
-func deleteManagedDBHandler(
-	deps *DatabaseDeps,
-) http.HandlerFunc {
+func deleteManagedDBHandler(deps *DatabaseDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.Atoi(r.PathValue("id"))
-		if err != nil {
-			jsonError(w, "invalid database ID",
-				http.StatusBadRequest)
+		if err != nil || id <= 0 || strconv.Itoa(id) != r.PathValue("id") {
+			deny(w, "invalid database ID", http.StatusBadRequest)
 			return
 		}
 		rec, err := deps.Store.Get(r.Context(), id)
-		if err != nil {
-			jsonError(w, "database not found",
-				http.StatusNotFound)
+		if errors.Is(err, pgx.ErrNoRows) {
+			deny(w, "database not found", http.StatusNotFound)
 			return
 		}
-		if deps.ApplyDelete != nil {
-			if err := deps.ApplyDelete(r.Context(), id, *rec); err != nil {
-				internalError(w, r, "delete managed database", err)
-				return
-			}
-		} else {
-			if err := deps.Store.Delete(r.Context(), id); err != nil {
-				jsonError(w, "failed to delete database",
-					http.StatusInternalServerError)
-				return
-			}
-			if err := runDatabaseDeleteTeardown(
-				context.WithoutCancel(r.Context()), deps, rec.Name,
-			); err != nil {
-				internalError(w, r, "retire managed database", err)
-				return
+		if err != nil {
+			internalError(w, r, "read managed database", err)
+			return
+		}
+		// Older API clients address a registration by ID alone. The Fleet
+		// dialog additionally binds its confirmation to the reviewed snapshot.
+		keys := r.Header.Values("If-Match")
+		switch {
+		case len(keys) > 0 && (len(keys) != 1 || keys[0] != strconv.Quote(rec.RemovalKey())):
+			err = store.ErrRemovalChanged
+		case deps.ApplyDelete != nil:
+			err = deps.ApplyDelete(r.Context(), id, *rec)
+		default:
+			err = deps.Store.DeleteReviewed(r.Context(), *rec)
+			if err == nil {
+				err = runDatabaseDeleteTeardown(context.WithoutCancel(r.Context()), deps, rec.Name)
 			}
 		}
-		jsonResponse(w, map[string]any{
-			"ok": true, "id": id,
-		})
+		switch {
+		case errors.Is(err, store.ErrRemovalChanged):
+			deny(w, err.Error(), http.StatusPreconditionFailed)
+		case err != nil:
+			internalError(w, r, "delete managed database", err)
+		default:
+			jsonResponse(w, map[string]any{"ok": true, "id": id})
+		}
 	}
 }
 
@@ -337,8 +346,24 @@ func runDatabaseDeleteTeardown(
 	return deps.Fleet.RemoveInstanceContext(ctx, name)
 }
 
+// An ordinary edit can change these fields. Compare their previous values,
+// excluding all credentials, before handing an edit to the runtime.
+type reviewedDatabaseTarget struct {
+	Name         string `json:"name"`
+	Host         string `json:"host"`
+	Port         int    `json:"port"`
+	DatabaseName string `json:"database_name"`
+	Username     string `json:"username"`
+}
+
+func (t *reviewedDatabaseTarget) matches(r *store.DatabaseRecord) bool {
+	return t == nil || (r != nil && t.Name == r.Name && t.Host == r.Host &&
+		t.Port == r.Port && t.DatabaseName == r.DatabaseName && t.Username == r.Username)
+}
+
 // dbCreateRequest is the JSON body for create/update.
 type dbCreateRequest struct {
+	Was            *reviewedDatabaseTarget `json:"was,omitempty"`
 	resolvedIP     string
 	Name           string            `json:"name"`
 	Host           string            `json:"host"`
@@ -379,7 +404,7 @@ func (r *dbCreateRequest) toInput() store.DatabaseInput {
 }
 
 func dbRecordToMap(rec store.DatabaseRecord) map[string]any {
-	return map[string]any{
+	out := map[string]any{
 		"id":              rec.ID,
 		"name":            rec.Name,
 		"host":            rec.Host,
@@ -401,4 +426,29 @@ func dbRecordToMap(rec store.DatabaseRecord) map[string]any {
 		"adopted_at":        rec.AdoptedAt,
 		"action_identity":   actionIdentityView(rec),
 	}
+	if config.ValidateDatabaseName(rec.Name) != nil {
+		out["alias_error"] = "This alias cannot be monitored. Rename the registration in Fleet."
+	}
+	if store.ValidTier(rec.Tier) && rec.ID > 0 {
+		out["tier"] = rec.Tier
+		out["id_text"] = strconv.Itoa(rec.ID)
+		out["removal_key"] = rec.RemovalKey()
+	}
+	return out
+}
+
+func writeUpdateFailure(w http.ResponseWriter, r *http.Request, err error) {
+	if writeDatabaseInputError(w, err) {
+		return
+	}
+	if errors.Is(err, store.ErrRemovalChanged) {
+		problem(w, r, "target_changed", nil, err)
+		return
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		deny(w, "database not found",
+			http.StatusNotFound)
+		return
+	}
+	internalError(w, r, "update database", err)
 }

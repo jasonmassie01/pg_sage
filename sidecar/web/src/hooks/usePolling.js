@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useVisibleWake } from './useVisibleWake'
+import { joinConnections } from '../lib/connections'
 
 // MAX_BACKOFF_MS caps the wait between polls of a failing endpoint.
 export const MAX_BACKOFF_MS = 5 * 60 * 1000
@@ -15,7 +16,7 @@ export function pollDelay(interval, failures) {
 // idlePoll is the poll state useAPI shares with usePolling: fetchData
 // counts failures and calls schedule() after each answer.
 export function idlePoll() {
-  return { timer: null, dueAt: 0, failures: 0, paused: false, schedule: null, key: null }
+  return { timer: null, dueAt: 0, retryAt: 0, failures: 0, paused: false, schedule: null, key: null }
 }
 
 // armPoll sets p.schedule for the current resource and returns its tick.
@@ -33,8 +34,10 @@ function armPoll(p, fetchData, intervalRef, active) {
   }
   p.schedule = active ? () => {
     clearTimeout(p.timer)
-    const delay = pollDelay(intervalRef.current, p.failures)
-    p.dueAt = Date.now() + delay
+    // A throttle gives a lower bound, including on the first refusal.
+    const now = Date.now()
+    const delay = Math.max(pollDelay(intervalRef.current, p.failures), p.retryAt - now)
+    p.dueAt = now + delay
     p.timer = setTimeout(tick, delay)
   } : null
   return tick
@@ -47,11 +50,15 @@ function startPoll(p, { key, fetchData, intervalRef, active, abortRef }) {
   // A moved time window is the same resource: it keeps its backoff.
   const sameResource = key !== null && p.key === key
   p.key = key
-  if (!sameResource) p.failures = 0
+  if (!sameResource) {
+    p.failures = 0
+    p.retryAt = 0
+  }
   p.paused = false
   const tick = armPoll(p, fetchData, intervalRef, active)
   const wait = p.dueAt - Date.now()
-  if (active && sameResource && p.failures > 1 && wait > 0) {
+  const backingOff = p.failures > 1 || p.retryAt > Date.now()
+  if (active && sameResource && backingOff && wait > 0) {
     // Backing off: the window moved, but the next poll keeps its time and
     // then asks for the window current by then.
     p.timer = setTimeout(tick, wait)
@@ -78,14 +85,31 @@ function wakePoll(p, fetchData, abortRef) {
 // usePolling fetches `key`'s resource now and then every interval
 // (dashboard-08): a poll that falls due while document.hidden is skipped
 // and runs once when the tab is shown; failures in a row back off, also
-// across time-window moves of the same resource. A changed interval
-// applies from the next poll.
+// across time-window moves of the same resource. Shorter intervals can
+// pull in an idle deadline, without delaying a poll or clearing backoff.
+// When a tab is about to stop changes the read in flight is aborted and
+// repeated once connections are free again (UI-08).
 export function usePolling(poll, fetchData, { key, interval, active, abortRef }) {
   const intervalRef = useRef(interval)
-  useEffect(() => { intervalRef.current = interval }, [interval])
+  useEffect(() => {
+    const shorter = interval < intervalRef.current
+    intervalRef.current = interval
+    const p = poll.current
+    if (shorter && active && !p.paused && !p.failures && p.dueAt - Date.now() > interval) {
+      p.schedule?.()
+    }
+  }, [active, interval, poll])
   const wake = useVisibleWake()
   useEffect(() => startPoll(poll.current, { key, fetchData, intervalRef, active, abortRef }),
     [poll, fetchData, active, key, abortRef])
   useEffect(() => wakePoll(poll.current, fetchData, abortRef),
     [poll, wake, fetchData, abortRef])
+  useEffect(() => joinConnections({
+    release: () => {
+      if (!abortRef.current) return
+      poll.current.paused = true
+      abortRef.current.abort()
+    },
+    resume: () => wakePoll(poll.current, fetchData, abortRef),
+  }), [poll, fetchData, abortRef])
 }

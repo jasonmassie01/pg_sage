@@ -14,8 +14,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/optimizer"
 )
 
-// indexes-12: when the tuning agent is inactive (none built, or its model
-// unavailable this cycle) the deterministic index floor proposes
+// The deterministic index floor always proposes
 // missing_index candidates for seq-scan-heavy tables. Its findings carry
 // detail.source = "deterministic_floor"; an unmeasured one is advisory
 // (no executable SQL); a shape the agent already proposed is never
@@ -112,15 +111,16 @@ func TestIndexFloor_NoAgentProposesWithTheSource(t *testing.T) {
 	}
 }
 
-// State transition: an active agent (its model answered) runs no floor.
-func TestIndexFloor_ActiveAgentRunsNoFloor(t *testing.T) {
+// An answering model can omit a verified candidate. Always retain that candidate.
+func TestIndexFloor_ActiveAgentKeepsMissingVerifiedShape(t *testing.T) {
 	ff := &fakeFloor{res: optimizer.FloorResult{Ran: true,
 		Admitted: []optimizer.Admission{floorRec(customerDDL, optimizer.WhatIfVerified, "")}}}
 	tp := &fakeTuning{out: TuningOutput{Evaluated: []string{"missing_index"}}}
 	a, _ := floorAnalyzer(tp, ff, nil)
 	out := a.runProducers(context.Background(), indexedSnap(), nil)
-	if ff.calls != 0 || len(out) != 0 {
-		t.Fatalf("floor ran beside an active agent: calls %d findings %+v", ff.calls, out)
+	if ff.calls != 1 || len(out) != 1 || out[0].ObjectIdentifier != customerID ||
+		out[0].RecommendedSQL != customerDDL || out[0].Detail["source"] != floorSrcWant {
+		t.Fatalf("missing or repeated verified index: calls %d findings %+v", ff.calls, out)
 	}
 }
 

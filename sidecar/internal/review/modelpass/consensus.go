@@ -2,10 +2,12 @@ package modelpass
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/pg-sage/sidecar/internal/agentloop"
+	"github.com/pg-sage/sidecar/internal/evidence/workpack"
 	"github.com/pg-sage/sidecar/internal/review/report"
 )
 
@@ -13,6 +15,7 @@ import (
 type merged struct {
 	kept       []keptItem
 	votes      map[string]int
+	deferred   map[string][]agentloop.Claim
 	links      []report.Link
 	hypotheses []report.Hypothesis
 	reports    map[string]reportItem
@@ -35,7 +38,7 @@ type keptItem struct {
 // the same normalized key. Report text is the first run's that has one.
 func majority(answers []checked, need int) merged {
 	m := merged{votes: map[string]int{}, reports: map[string]reportItem{},
-		refuted: map[string]string{}}
+		refuted: map[string]string{}, deferred: map[string][]agentloop.Claim{}}
 	ranks := map[string][]int{}
 	first := map[string]rankItem{}
 	var order []string
@@ -43,6 +46,9 @@ func majority(answers []checked, need int) merged {
 		m.rejected = append(m.rejected, a.rejected...)
 		m.dropped = append(m.dropped, a.dropped...)
 		for _, it := range a.ranking {
+			if it.Decision == report.DecisionNeedsEvidence && len(m.deferred[it.CandidateID]) == 0 {
+				m.deferred[it.CandidateID] = it.Claims
+			}
 			if it.Decision != report.DecisionKeep {
 				continue
 			}
@@ -115,7 +121,7 @@ func linksOf(answers []checked, need int) []report.Link {
 		seen := map[string]bool{}
 		for _, l := range a.links {
 			x, y := l.A, l.B
-			if y < x {
+			if (l.Relation == "conflicts" || l.Relation == "related") && y < x {
 				x, y = y, x
 			}
 			key := x + "\x00" + y + "\x00" + l.Relation
@@ -145,6 +151,7 @@ func linksOf(answers []checked, need int) []report.Link {
 // rest dropped with their votes, and the model's text where it has one.
 func (p *pass) compose(base report.Report, res passResult) (report.Report, error) {
 	m := res.merged
+	m.kept = slices.Clone(m.kept)
 	sort.SliceStable(m.kept, func(i, j int) bool {
 		a, b := m.kept[i], m.kept[j]
 		if a.median != b.median {
@@ -163,15 +170,18 @@ func (p *pass) compose(base report.Report, res passResult) (report.Report, error
 	rep.ModelPass, rep.ModelPassReason, rep.RunsDone = report.PassDone, "", res.done
 	rep.Consensus = p.consensusLabel()
 	rep.Ranked, rep.Dropped = p.ranked(m), p.droppedCandidates(m)
-	rep.Links, rep.Hypotheses = m.links, p.showHypotheses(m.hypotheses)
-	rep.Rejected, rep.DroppedClaims = m.rejected, m.dropped
+	rep.Links, rep.Hypotheses = slices.Clone(m.links), p.showHypotheses(m.hypotheses)
+	for i := range rep.Links {
+		rep.Links[i].Claims = p.showClaims(rep.Links[i].Claims)
+	}
+	rep.Rejected, rep.DroppedClaims = slices.Clone(m.rejected), slices.Clone(m.dropped)
 	secs, err := report.Sections(p.in.Grade, rep.Ranked)
 	if err != nil {
 		return base, err
 	}
 	for i, s := range secs {
 		if r, ok := m.reports[s.Dimension]; ok {
-			secs[i].Text, secs[i].Claims = p.ren.show(r.Text), r.Claims
+			secs[i].Text, secs[i].Claims = p.ren.show(r.Text), p.showClaims(r.Claims)
 			secs[i].Origin = report.OriginModel
 		}
 	}
@@ -195,7 +205,7 @@ func (p *pass) ranked(m merged) []report.Ranked {
 		r := report.FromCandidate(p.byID[k.id])
 		r.Rank, r.Decision, r.Votes, r.Origin = i+1, report.DecisionKeep, k.votes,
 			report.OriginModel
-		r.Attack, r.Claims = p.ren.show(k.first.Attack), k.first.Claims
+		r.Attack, r.Claims = p.ren.show(k.first.Attack), p.showClaims(k.first.Claims)
 		out = append(out, r)
 	}
 	return out
@@ -213,19 +223,52 @@ func (p *pass) droppedCandidates(m merged) []report.Dropped {
 			continue
 		}
 		reason := fmt.Sprintf("kept by %d of %d runs", m.votes[c.ID], p.s.Runs)
+		var claims []agentloop.Claim
 		if why, ok := m.refuted[c.ID]; ok {
 			reason = "refuted: " + why
+		} else if cited := m.deferred[c.ID]; len(cited) > 0 {
+			reason += ". A reviewer requested more evidence."
+			claims = p.showClaims(cited)
 		}
 		out = append(out, report.Dropped{CandidateID: c.ID, Reason: reason,
-			Votes: m.votes[c.ID]})
+			Kind: c.Kind, Target: c.Target, EvidenceIDs: append([]string(nil), c.EvidenceIDs...),
+			Votes: m.votes[c.ID], Claims: claims})
 	}
 	return out
 }
 
 func (p *pass) showHypotheses(hs []report.Hypothesis) []report.Hypothesis {
+	hs = slices.Clone(hs)
 	for i := range hs {
 		hs[i].Title, hs[i].Target = p.ren.show(hs[i].Title), p.ren.show(hs[i].Target)
+		// Both dashboard views show the title. Eligibility is checked against
+		// structured consensus in plan, never against the wording here.
+		if p.consensusLabel() == report.ConsensusRefute {
+			hs[i].Title = "Single-run advice (unchecked by refuter) — " + hs[i].Title
+		}
 		hs[i].Rationale = p.ren.show(hs[i].Rationale)
+		hs[i].Claims = p.showClaims(hs[i].Claims)
 	}
 	return hs
+}
+
+// The report and plan use local names. Keep the model's checked claims intact
+// and reverse the pack's identifier mapping only for facts it actually holds.
+func (p *pass) showClaims(in []agentloop.Claim) []agentloop.Claim {
+	out := slices.Clone(in)
+	for i := range out {
+		c := &out[i]
+		c.Text = p.ren.show(c.Text)
+		c.Aliases = slices.Clone(c.Aliases)
+		c.EvidenceIDs = slices.Clone(c.EvidenceIDs)
+		if p.in.Pack == nil || len(p.in.Pack.Pseudonyms) == 0 {
+			continue
+		}
+		for j, id := range c.EvidenceIDs {
+			if _, err := workpack.Resolve(p.in.Pack, id); err == nil {
+				c.EvidenceIDs[j] = workpack.ModelEvidenceID(id, p.in.Pack.Pseudonyms)
+			}
+		}
+	}
+	return out
 }

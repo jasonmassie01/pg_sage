@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/pg-sage/sidecar/internal/catalogfacts"
 	"github.com/pg-sage/sidecar/internal/collector"
 	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/sanitize"
@@ -28,8 +29,23 @@ func ruleMissingFKIndexes(
 ) []Finding {
 	unlogged := buildUnloggedSet(current)
 	indexed := indexedColumnsByTable(current)
+	// A partial FK index can cover a compound key but fail to cover a
+	// shorter one. Add only the specific matching requirement below.
+	partial := partialIndexes(current)
 	tables := newFKTables(current)
 	parts := newPartitionLayout(current)
+	small := make(map[tableKey]bool)
+	for _, t := range current.Tables {
+		if t.RelID == 0 || t.Relkind == "p" {
+			continue
+		}
+		count, known := t.Rows()
+		if known && count < 10000 && (count > 0 || t.TableBytes < 1<<20) {
+			small[tableKey{t.SchemaName, t.RelName}] = true
+		}
+	}
+	parts.names = newFKNames(current)
+	parts.workload = fkQueries(current)
 	parts.addParentIndexColumns(indexed)
 	var findings []Finding
 	for _, fk := range current.ForeignKeys {
@@ -37,7 +53,9 @@ func ruleMissingFKIndexes(
 			continue
 		}
 		key := tableKey{fk.Schema, fk.TableName}
-		if parts.inheritsKey(key, fk.Columns) || coveredBy(fk.Columns, indexed[key]) {
+		if small[key] || parts.inheritsKey(key, fk.Columns) ||
+			coveredBy(fk.Columns, indexed[key]) ||
+			partial[key].covers(fk.Columns) {
 			continue
 		}
 		if parts.relkind[key] == "p" {
@@ -46,7 +64,7 @@ func ruleMissingFKIndexes(
 			continue
 		}
 		for _, leaf := range tables.leaves(key) {
-			findings = append(findings, missingFKFinding(fk, key, leaf, unlogged))
+			findings = append(findings, parts.missingFKFinding(fk, key, leaf, unlogged))
 		}
 	}
 	return findings
@@ -68,8 +86,9 @@ func indexedColumnsByTable(snap *collector.Snapshot) map[tableKey][][]string {
 		if isSystemSchema(idx.SchemaName) || !idx.IsValid {
 			continue
 		}
-		p := ParseIndexDef(idx.IndexDef)
-		if p.Table == "" {
+		p := indexParts(idx)
+		if p.Table == "" || p.WhereClause != "" ||
+			!catalogfacts.FKAccessMethod(p.IndexType, len(p.Columns)) {
 			continue
 		}
 		schema := p.Schema
@@ -84,20 +103,19 @@ func indexedColumnsByTable(snap *collector.Snapshot) map[tableKey][][]string {
 
 // missingFKFinding reports fk unsupported on table (its own table, or a
 // leaf partition of its partitioned table owner).
-func missingFKFinding(
+func (l *partitionLayout) missingFKFinding(
 	fk collector.ForeignKey, owner, table tableKey, unlogged map[string]bool,
 ) Finding {
 	schema := table.schema
 	colList := strings.Join(fk.Columns, ",")
 	ident := fmt.Sprintf("%s.%s(%s)", schema, table.table, colList)
-	quoted := make([]string, len(fk.Columns))
-	for i, c := range fk.Columns {
-		quoted[i] = sanitize.QuoteIdentifier(c)
-	}
 	severity := "warning"
 	rec := "Create index to speed up FK lookups and deletes."
 	detail := map[string]any{
 		"constraint":       fk.ConstraintName,
+		"purpose":          "foreign_key",
+		"queryids":         l.workload.targets(fk, table, owner),
+		"table":            schema + "." + table.table,
 		"fk_column":        colList,
 		"fk_columns":       fk.Columns,
 		"referenced_table": fk.ReferencedTable,
@@ -110,7 +128,7 @@ func missingFKFinding(
 		detail["unlogged"] = true
 		rec += " (unlogged table — indexes lost on crash)"
 	}
-	return Finding{
+	f := Finding{
 		Category:         "missing_fk_index",
 		Severity:         severity,
 		ObjectType:       "table",
@@ -118,11 +136,20 @@ func missingFKFinding(
 		Title:            "Missing index on FK column " + ident,
 		Detail:           detail,
 		Recommendation:   rec,
-		RecommendedSQL: fmt.Sprintf("CREATE INDEX CONCURRENTLY ON %s (%s);",
-			sanitize.QuoteQualifiedName(schema, table.table),
-			strings.Join(quoted, ", ")),
-		ActionRisk: "safe",
 	}
+	name := l.names.next(table, fk.Columns)
+	if name == "" {
+		f.Recommendation = "No available index name. Check existing relations and choose a name."
+		return f
+	}
+	f.Detail["index_name"] = name
+	f.ActionRisk = "safe"
+	f.RecommendedSQL = fmt.Sprintf("CREATE INDEX CONCURRENTLY %s ON %s (%s);",
+		sanitize.QuoteIdentifier(name), sanitize.QuoteQualifiedName(schema, table.table),
+		quotedFKColumns(fk.Columns))
+	f.RollbackSQL = "DROP INDEX CONCURRENTLY IF EXISTS " +
+		sanitize.QuoteQualifiedName(schema, name) + ";"
+	return f
 }
 
 // buildFKRequirements maps each table to the column sets its FKs need,
@@ -174,7 +201,7 @@ func indexSupportsFKRequirement(
 	if !idx.IsValid {
 		return false
 	}
-	p := ParseIndexDef(idx.IndexDef)
+	p := indexParts(idx)
 	if p.Table == "" || len(p.Columns) == 0 {
 		return false
 	}
@@ -183,7 +210,7 @@ func indexSupportsFKRequirement(
 		schema = idx.SchemaName
 	}
 	for _, req := range requirements[tableKey{schema, p.Table}] {
-		if isLeadingSet(req, p.Columns) {
+		if catalogfacts.SupportsFK(p.IndexType, p.WhereClause, p.Columns, req) {
 			return true
 		}
 	}
@@ -198,25 +225,29 @@ func indexIsOnlyFKSupport(
 	if !indexSupportsFKRequirement(idx, requirements) {
 		return false
 	}
-	p := ParseIndexDef(idx.IndexDef)
+	p := indexParts(idx)
 	schema := p.Schema
 	if schema == "" {
 		schema = idx.SchemaName
 	}
 	for _, req := range requirements[tableKey{schema, p.Table}] {
-		if !isLeadingSet(req, p.Columns) {
+		if !catalogfacts.SupportsFK(p.IndexType, p.WhereClause, p.Columns, req) {
 			continue
 		}
+		found := false
 		for _, other := range byTable[tableKey{schema, p.Table}] {
 			if other.IndexRelName == idx.IndexRelName &&
 				other.SchemaName == idx.SchemaName {
 				continue
 			}
 			if indexCoversRequirement(other, req, schema, p.Table) {
-				return false
+				found = true
+				break
 			}
 		}
-		return true
+		if !found {
+			return true
+		}
 	}
 	return false
 }
@@ -228,7 +259,7 @@ func indexIsOnlyFKSupport(
 func indexesByTable(all []collector.IndexStats) map[tableKey][]collector.IndexStats {
 	out := make(map[tableKey][]collector.IndexStats)
 	for _, idx := range all {
-		p := ParseIndexDef(idx.IndexDef)
+		p := indexParts(idx)
 		schema := p.Schema
 		if schema == "" {
 			schema = idx.SchemaName
@@ -245,7 +276,7 @@ func indexCoversRequirement(
 	if !idx.IsValid {
 		return false
 	}
-	p := ParseIndexDef(idx.IndexDef)
+	p := indexParts(idx)
 	if p.Table != table {
 		return false
 	}
@@ -253,28 +284,19 @@ func indexCoversRequirement(
 	if pSchema == "" {
 		pSchema = idx.SchemaName
 	}
-	return pSchema == schema && isLeadingSet(req, p.Columns)
+	return pSchema == schema && catalogfacts.SupportsFK(p.IndexType, p.WhereClause, p.Columns, req)
 }
 
 // isLeadingSet reports whether the first len(need) columns of have are
 // exactly the columns in need, in any order.
 func isLeadingSet(need, have []string) bool {
-	if len(need) == 0 || len(need) > len(have) {
-		return false
-	}
-	for _, c := range have[:len(need)] {
-		if !containsString(need, c) {
-			return false
-		}
-	}
-	return true
+	return catalogfacts.LeadingSet(need, have)
 }
 
-func containsString(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
+func quotedFKColumns(columns []string) string {
+	quoted := make([]string, len(columns))
+	for i, c := range columns {
+		quoted[i] = sanitize.QuoteIdentifier(c)
 	}
-	return false
+	return strings.Join(quoted, ", ")
 }

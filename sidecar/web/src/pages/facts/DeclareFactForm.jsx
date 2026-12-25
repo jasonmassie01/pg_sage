@@ -115,7 +115,7 @@ export function DeclareFactForm({ database, onDeclared }) {
       <FactCoverage database={oneDatabase ? database : ''} kind={form.kind}
         subject={form.subject} testId="declare-coverage"
         key={`${form.kind}:${form.subject.trim()}`} />
-      <DeclareFooter busy={busy} ready={oneDatabase && declareReady(form)}
+      <DeclareFooter database={database} busy={busy} ready={oneDatabase && declareReady(form)}
         error={error} declared={declared} />
     </form>
   )
@@ -149,14 +149,15 @@ function DeclareFields({ form, set, setType }) {
   )
 }
 
-function DeclareFooter({ busy, ready, error, declared }) {
+function DeclareFooter({ database, busy, ready, error, declared }) {
   return (
     <div className="space-y-1">
       <button type="submit" data-testid="declare-submit" disabled={busy || !ready}
         className="px-3 py-1 rounded text-sm"
         style={{ background: 'var(--accent-solid)', color: '#fff',
           opacity: busy || !ready ? 0.5 : 1 }}>
-        {busy ? 'Declaring...' : 'Declare fact'}
+        {busy ? 'Declaring...'
+          : database && database !== 'all' ? `Save for ${database}` : 'Declare fact'}
       </button>
       {error && (
         <div role="alert" data-testid="declare-error" className="text-sm"

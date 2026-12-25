@@ -95,7 +95,9 @@ type ActionQuerier interface {
 // EventDispatcher delivers incident notifications. Satisfied by
 // *notify.Dispatcher.
 type EventDispatcher interface {
-	Dispatch(ctx context.Context, event notify.Event) error
+	SubmitWithOutcomes(context.Context, notify.Event) (
+		notify.DispatchResult, []notify.ChannelOutcome, error,
+	)
 }
 
 // Engine is the root cause analysis engine supporting Tier 1
@@ -119,6 +121,8 @@ type Engine struct {
 	actionStore     ActionQuerier
 	correlator      *SelfActionCorrelator
 	dispatcher      EventDispatcher
+	pending         []pendingEvent
+	narrating       atomic.Bool
 	databaseName    string
 	logDatabase     string
 	logReplayCutoff time.Time

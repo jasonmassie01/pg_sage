@@ -21,11 +21,21 @@ function useActionQueries(database, canReview, single, dbParam, caseScope) {
   const recommendations = useAPI(single
     ? `/api/v1/recommendations?database=${encodeURIComponent(database)}` : null)
   const managed = useAPI(`/api/v1/managed-changes${dbParam}`)
+  const plans = useAPI(canReview ? planWaitsURL(database, single) : null)
   const scope = { database }
   useLiveRefetch(['actions'], canReview ? pending.refetch : null, scope)
   useLiveRefetch(['actions'], canReview ? cards.refetch : null, scope)
   useLiveRefetch(['actions'], recommendations.refetch, scope)
-  return { pending, cards, caseData, recommendations, managed }
+  // Plan and stage decisions publish review events.
+  useLiveRefetch(['actions', 'review'], canReview ? plans.refetch : null, scope)
+  return { pending, cards, caseData, recommendations, managed, plans }
+}
+
+// planWaitsURL is the Inbox's plan source: plans and stages waiting on a person.
+function planWaitsURL(database, single) {
+  const params = new URLSearchParams({ kinds: 'plan_approval' })
+  if (single) params.set('database', database)
+  return `/api/v1/inbox?${params}`
 }
 
 // ledgerRecs places stored recommendations without a matching change record
@@ -50,17 +60,19 @@ function loadState(loading, error) {
 
 // tabCounts is the loaded-item count per tab: … while loading, ? on an
 // error, and + when more may be available.
-function tabCounts({ q, ledger, single, proposals, recs, pendingRows, managedCount, more }) {
-  const { pending, managed, recommendations, caseData } = q
+function tabCounts({ q, ledger, single, proposals, recs, pendingRows, managedCount, more,
+  planItems }) {
+  const { pending, managed, recommendations, caseData, plans } = q
   const recsLoading = single && recommendations.loading
   const actions = ledger.query
   return {
     recommendations: loadState(caseData.loading || recsLoading,
       caseData.error || recommendations.error)
       ?? `${proposals.length}${recs.length >= 100 ? '+' : ''}`,
-    pending: loadState(pending.loading || managed.loading,
-      pending.error || managed.error || pending.data?.errors?.length)
-      ?? String(pendingRows.length + managedCount('pending')),
+    pending: loadState(pending.loading || managed.loading || plans.loading,
+      pending.error || managed.error || pending.data?.errors?.length || plans.error
+        || plans.data?.errors?.length)
+      ?? String(pendingRows.length + managedCount('pending') + planItems.length),
     progress: loadState(actions.loading || recsLoading || managed.loading,
       actions.error || recommendations.error || managed.error)
       ?? `${ledger.progressRows.length + ledger.progressRecs.length
@@ -98,6 +110,9 @@ export function useActionsData({ database, canReview, caseScope, actionFocus }) 
   const recs = (q.recommendations.data?.recommendations || []).filter(scoped)
   const scopedCases = caseScope ? cases.filter(c => String(caseID(c)) === caseScope) : cases
   const s = scopedResponses(q, scoped)
+  // Plans belong to no issue, so an issue-scoped view lists none.
+  const planItems = caseScope ? [] : (q.plans.data?.items || []).filter(i =>
+    i?.kind === 'plan_approval' && (!single || i.database === database))
   const pendingFor = row => s.pendingData.pending.find(a =>
     rowDatabase(a, database) === rowDatabase(row, database)
     && String(a.recommendation_id) === String(row.id))
@@ -107,13 +122,14 @@ export function useActionsData({ database, canReview, caseScope, actionFocus }) 
     progressRows: executed.progressRows }) }
   const counts = tabCounts({ q, ledger, single, proposals, recs,
     pendingRows: s.pendingData.pending, managedCount: s.managedCount,
-    more: executed.paging.hasMore ? '+' : '' })
+    more: executed.paging.hasMore ? '+' : '', planItems })
   const refreshAll = () => {
     executed.query.refetch(); q.pending.refetch(); q.cards.refetch()
-    q.recommendations.refetch(); q.caseData.refetch()
+    q.recommendations.refetch(); q.caseData.refetch(); q.plans.refetch()
   }
   return { range, single, dbParam, q, cases, proposals, ledger, counts, refreshAll,
-    pendingTotal: s.pendingData.pending.length + s.managedCount('pending'),
+    pendingTotal: s.pendingData.pending.length + s.managedCount('pending') + planItems.length,
+    planItems,
     selectedCase: caseScope ? cases.find(c => String(caseID(c)) === caseScope) : null,
     managedDatabases: s.managedDatabases, pendingData: s.pendingData, cards: s.cards }
 }

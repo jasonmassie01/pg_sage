@@ -138,7 +138,7 @@ func (f *firstLookRun) recheckPass(pctx context.Context) (firstlook.Report, erro
 }
 
 // summaryFingerprint is what a summary depends on: each item's section,
-// rule, object and severity, and the checks that could not run, sorted.
+// rule, object and severity, and the incomplete checks, sorted.
 // Titles and details (counts, sizes) do not change it. Empty when there is
 // nothing to summarize.
 func summaryFingerprint(r firstlook.Report) string {
@@ -148,6 +148,15 @@ func summaryFingerprint(r firstlook.Report) string {
 			it.Object, it.Severity}, "\x1f"))
 	}
 	for _, c := range r.Checks {
+		// Legacy headlines were generated without evidence of detector row limits.
+		// Never copy one onto a report with a newly explicit limit.
+		if c.IsTruncated() {
+			kind := "truncated"
+			if !c.Truncated {
+				kind = "legacy-truncated"
+			}
+			parts = append(parts, strings.Join([]string{kind, c.Section, c.Rule}, "\x1f"))
+		}
 		if c.Status == firstlook.CheckDegraded {
 			parts = append(parts, strings.Join([]string{"degraded", c.Section, c.Rule},
 				"\x1f"))

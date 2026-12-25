@@ -26,14 +26,22 @@ func ruleUnusedIndexes(
 	ev := newUnusedEval(current, previous, cfg, extras)
 	rollup := newPartitionRollup(current)
 	var findings []Finding
+	var reserved map[int64]bool
 	for _, idx := range current.Indexes {
 		since, unused := ev.evaluate(idx)
-		rollup.note(idx, unused, since)
-		if !unused || idx.ParentIndexOID != 0 {
+		// Only actionable indexes and rollups can intersect a reserved OID.
+		// Avoid a second duplicate scan while evidence is still accumulating.
+		if reserved == nil && unused && (idx.IndexRelID != 0 || idx.ParentIndexOID != 0) {
+			reserved = duplicateReservations(current)
+		}
+		rollup.note(idx, unused && !reserved[int64(idx.IndexRelID)], since)
+		if !unused || idx.ParentIndexOID != 0 || reserved[int64(idx.IndexRelID)] {
 			continue
 		}
 		ident := idx.SchemaName + "." + idx.IndexRelName
-		f := unusedIndexFinding(idx, ident, ev.unlogged, cfg.Analyzer.UnusedIndexWindowDays)
+		days := int(ev.now.Sub(since) / (24 * time.Hour))
+		f := unusedIndexFinding(idx, ident, ev.unlogged, days)
+		f.Detail["observed_days"] = days
 		f.Detail["unused_since"] = since.UTC().Format(time.RFC3339)
 		if !ev.epoch.IsZero() {
 			f.Detail["stats_epoch"] = ev.epoch.UTC().Format(time.RFC3339)
@@ -41,7 +49,20 @@ func ruleUnusedIndexes(
 		findings = append(findings, WithStandbyGate(f, ev.standbyRisk))
 	}
 	return append(findings,
-		rollup.findings(cfg.Analyzer.UnusedIndexWindowDays, ev.standbyRisk)...)
+		rollup.findings(ev.now, ev.standbyRisk, reserved)...)
+}
+
+// Protect both sides of a proposed replacement for this snapshot only.
+func duplicateReservations(current *collector.Snapshot) map[int64]bool {
+	reserved := make(map[int64]bool)
+	for _, f := range ruleDuplicateIndexes(current, nil, nil, nil) {
+		for _, key := range []string{"drop_index_oid", "keep_index_oid"} {
+			if oid, ok := f.Detail[key].(int64); ok && oid != 0 {
+				reserved[oid] = true
+			}
+		}
+	}
+	return reserved
 }
 
 // unusedEval holds what one unused-index pass reads for every index.
@@ -94,6 +115,13 @@ func (ev *unusedEval) evaluate(idx collector.IndexStats) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	since := unusedClock(ev.extras, idx, ident, ev.prev[ident], ev.epoch, ev.now)
+	// For an attached leaf a drop affects the whole parent. Apply the
+	// size floor once, to the sum of the children.
+	tiny := idx.ParentIndexOID == 0 && idx.IndexBytes < 10<<20
+	if idx.Facts != nil && (idx.Facts.Pinned() || tiny ||
+		idx.IndexDef == "" || indexSupportsFKRequirement(idx, ev.fkRequirements)) {
+		return since, false
+	}
 	return since, ev.now.Sub(since) >= ev.window
 }
 

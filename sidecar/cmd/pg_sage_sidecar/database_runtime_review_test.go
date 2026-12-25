@@ -22,8 +22,10 @@ func reviewRuntime(t *testing.T, ctx context.Context, name string,
 	cfg.Review.Enabled = enabled
 	cfg.SchemaLint.Enabled = false
 	pool := clusterPool(t, ctx, "review_"+name)
-	return &databaseRuntime{spec: databaseRuntimeSpec{Name: name, Pool: pool, Scope: name},
-		ctx: ctx, workers: &sync.WaitGroup{}, cfg: cfg, provider: "postgres"}
+	// buildDatabaseRuntime makes a standalone database its own control.
+	spec := databaseRuntimeSpec{Name: name, Pool: pool, ControlPool: pool, Scope: name}
+	return &databaseRuntime{spec: spec, ctx: ctx, workers: &sync.WaitGroup{}, cfg: cfg,
+		provider: "postgres"}
 }
 
 func TestReviewGradesDB_FirstGradeAfterTheFirstLookAndTheMetric(t *testing.T) {

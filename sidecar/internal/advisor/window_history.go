@@ -69,7 +69,7 @@ func advisorWindowFrom(ctx context.Context, fallback time.Duration) advisorWindo
 
 // windowContext gives the WAL and bloat sub-advisors the history.
 func (a *Advisor) windowContext(ctx context.Context) context.Context {
-	return withAdvisorWindow(ctx, advisorWindow{src: a.hist, window: a.cfg.Advisor.Interval()})
+	return withAdvisorWindow(ctx, advisorWindow{src: a.hist, window: a.currentConfig().Advisor.Interval()})
 }
 
 // systemStartSQL is the earliest system row of the window, decoded as

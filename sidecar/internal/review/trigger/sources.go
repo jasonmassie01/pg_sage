@@ -71,24 +71,18 @@ func EnrollmentSource(store *Store, hist histstore.Store, database string) Sourc
 		if _, done, err := store.LastFullReview(ctx, database); err != nil || done {
 			return nil, err
 		}
-		end := now.UTC().Truncate(time.Hour)
-		var hours int
-		var oldest *time.Time
-		err := readOnly(ctx, hist, func(st histstore.Store) error {
-			return st.QueryRow(ctx, coverageSQL, end.Add(-EnrollmentWindow), end).
-				Scan(&hours, &oldest)
-		})
+		coverage, err := ReadCoverage(ctx, hist, now)
 		if err != nil {
 			return nil, fmt.Errorf("read sage.query_rollup_coverage of %s: %w", database, err)
 		}
-		if oldest == nil || !EnrollmentReady(hours, *oldest, end) {
+		if !coverage.Ready {
 			return nil, nil
 		}
-		window := int(EnrollmentWindow / time.Hour)
+		hours, window := coverage.Hours, coverage.WindowHours
 		return []Trigger{{Database: database, Kind: KindEnrollment, Key: "first",
 			Detail: map[string]any{"hours_covered": hours, "window_hours": window,
 				"coverage_pct": float64(hours*100) / float64(window),
-				"oldest_hour":  oldest.UTC().Format(time.RFC3339)}}}, nil
+				"oldest_hour":  coverage.OldestHour.Format(time.RFC3339)}}}, nil
 	}}
 }
 
@@ -180,13 +174,17 @@ func scanRegression(row pgx.CollectableRow, database string) (Trigger, error) {
 			"open_since": opened.UTC().Format(time.RFC3339)}}, nil
 }
 
+// A full row already holds its complete document. Only a delta needs
+// snapshot_data to resolve its base or report an expired chain.
 var sizesSQL = `/* pg_sage review trigger */
-SELECT (s.collected_at AT TIME ZONE 'UTC')::date,
-       max((` + snapstore.DataSQL("s") + `->>'db_size_bytes')::int8)
-  FROM sage.snapshots s
- WHERE {db:s} AND s.category = 'system' AND s.collected_at >= $1 AND s.collected_at < $2
- GROUP BY 1 HAVING max((` + snapstore.DataSQL("s") + `->>'db_size_bytes')::int8) IS NOT NULL
- ORDER BY 1`
+SELECT day, bytes FROM (
+    SELECT (s.collected_at AT TIME ZONE 'UTC')::date AS day,
+           max(((CASE WHEN s.base_id IS NULL THEN s.data
+                      ELSE ` + snapstore.DataSQL("s") + ` END)->>'db_size_bytes')::int8) AS bytes
+      FROM sage.snapshots s
+     WHERE {db:s} AND s.category = 'system' AND s.collected_at >= $1 AND s.collected_at < $2
+     GROUP BY 1
+) daily WHERE bytes IS NOT NULL ORDER BY day`
 
 // growthDays is how many days of sizes the growth source reads.
 const growthDays = 29

@@ -67,8 +67,8 @@ type lateGrants struct {
 	meta *metaDBState
 }
 
-var errGrantsUnavailable = fmt.Errorf("%w: agent grants need mode: meta or "+
-	"agents.control_database", agentguard.ErrUnavailable)
+var errGrantsUnavailable = fmt.Errorf("%w: check the agent grant service, its control "+
+	"database connection and grant duration limits", agentguard.ErrUnavailable)
 
 func (l lateGrants) svc() (*grants.Service, error) {
 	if s := agentGrantService(l.c, l.mgr, l.meta); s != nil {

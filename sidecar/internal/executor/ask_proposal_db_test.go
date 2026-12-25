@@ -327,6 +327,10 @@ func TestProposeFindingForApproval_RecordsProvenance(t *testing.T) {
 	if err != nil || item == nil || item.ProposedVia != "ask_sage" || item.ProposedBy != "user:1" {
 		t.Fatalf("queued action = %+v (%v)", item, err)
 	}
+	item, err = store.NewActionStore(f.pool).Approve(f.ctx, p.QueueID, 7)
+	if err != nil || item.Status != "approved" {
+		t.Fatalf("approval = %+v (%v)", item, err)
+	}
 	f.gate.requests = nil
 	if _, err := f.exec.RunApprovedAction(f.ctx, *item, 7); err != nil {
 		t.Fatalf("run approved: %v", err)

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pg-sage/sidecar/internal/agentposture"
+	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/firstlook"
 	"github.com/pg-sage/sidecar/internal/review/rubric"
 	"github.com/pg-sage/sidecar/internal/sagepool"
@@ -37,17 +38,12 @@ func (s *ObserveSweeper) visitOne(ctx context.Context, roundID int64,
 	mctx, cancel := context.WithTimeout(ctx, s.opts.MemberTimeout)
 	defer cancel()
 	start := s.opts.Now()
-	dsn, err := s.store.GetConnectionString(mctx, rec.ID)
-	var grade ObserveGrade
-	if err == nil {
-		grade, err = s.opts.Visit(mctx, rec, dsn)
-	} else {
-		err = fmt.Errorf("reading the credentials of %s: %w", rec.Name, err)
-	}
+	grade, err := s.readMember(mctx, rec)
 	if ctx.Err() != nil {
 		return
 	}
 	sw := store.ObserveSweep{DatabaseID: rec.ID, RoundID: roundID, SweptAt: start,
+		Target:     &store.ObserveTarget{Host: rec.Host, Port: rec.Port, Database: rec.DatabaseName},
 		DurationMS: s.opts.Now().Sub(start).Milliseconds()}
 	tally.mu.Lock()
 	switch {
@@ -63,11 +59,28 @@ func (s *ObserveSweeper) visitOne(ctx context.Context, roundID int64,
 	}
 	tally.mu.Unlock()
 	if recErr := s.store.RecordObserveSweep(context.WithoutCancel(ctx), sw); recErr != nil {
-		tally.add(recErr)
+		// The registration may have been promoted or replaced during the visit.
+		// Ignore its superseded reading, including the name-keyed census sample.
+		if !errors.Is(recErr, store.ErrNotFound) {
+			tally.add(recErr)
+		}
+		return
 	}
 	if err == nil {
 		s.recordActivity(context.WithoutCancel(ctx), rec, grade, start, tally)
 	}
+}
+
+func (s *ObserveSweeper) readMember(ctx context.Context,
+	rec store.DatabaseRecord) (ObserveGrade, error) {
+	if err := config.ValidateDatabaseName(rec.Name); err != nil {
+		return ObserveGrade{}, fmt.Errorf("rename the invalid alias of registration %d", rec.ID)
+	}
+	dsn, err := s.store.GetConnectionString(ctx, rec.ID)
+	if err != nil {
+		return ObserveGrade{}, fmt.Errorf("reading the credentials of %s: %w", rec.Name, err)
+	}
+	return s.opts.Visit(ctx, rec, dsn)
 }
 
 // recordActivity keeps a visit's census reading (fleetpol-03).
@@ -149,6 +162,8 @@ type ObserveGradeDetail struct {
 	Checks           []rubric.CheckResult `json:"checks"`
 	FirstLookItems   int                  `json:"first_look_items"`
 	ExposureFindings int                  `json:"exposure_findings"`
+	ExposureTotal    int                  `json:"exposure_total"`
+	ExposureComplete int                  `json:"exposure_complete"`
 }
 
 // DefaultObserveCheck is the observe-only subset: the first look's
@@ -194,6 +209,8 @@ func observeGrade(in rubric.Inputs, report firstlook.Report) (ObserveGrade, erro
 	for _, dim := range g.Dimensions {
 		d.Dimensions[dim.Dimension] = string(dim.Letter)
 	}
+	d.ExposureTotal = len(agentposture.ExposureDetectors)
+	d.ExposureComplete = completedExposureChecks(report.Checks)
 	for _, it := range report.Items {
 		if it.Section == firstlook.SectionAgentPosture && it.IsFinding() {
 			d.ExposureFindings++
@@ -204,4 +221,27 @@ func observeGrade(in rubric.Inputs, report firstlook.Report) (ObserveGrade, erro
 		return ObserveGrade{}, fmt.Errorf("encoding the grade: %w", err)
 	}
 	return ObserveGrade{Letter: d.Overall, Detail: b}, nil
+}
+
+// Cap by expected detector, not finding count or the full rubric denominator.
+// A duplicate check cannot mask a missing, truncated or degraded detector.
+func completedExposureChecks(checks []firstlook.Check) int {
+	n := 0
+	for _, rule := range agentposture.ExposureDetectors {
+		ok := false
+		for _, c := range checks {
+			if c.Section != firstlook.SectionAgentPosture || c.Rule != rule {
+				continue
+			}
+			if c.Truncated || c.Status != firstlook.CheckOK && c.Status != firstlook.CheckFinding {
+				ok = false
+				break
+			}
+			ok = true
+		}
+		if ok {
+			n++
+		}
+	}
+	return n
 }

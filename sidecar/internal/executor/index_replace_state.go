@@ -242,6 +242,9 @@ func (e *Executor) loadOpenReplaces(ctx context.Context) ([]indexReplaceRecord, 
 		WHERE state IN ('creating', 'created', 'dropping', 'rollback_recreating',
 		      'rollback_dropping', 'old_restoring')
 		   OR verify_phase IN ('judging', 'watch')
+		   OR (state IN ('rolled_back','old_restored') AND EXISTS (
+		     SELECT FROM sage.execution_attempt a WHERE a.source_action_id=index_replace.action_log_id
+		       AND a.effect_kind='recovery' AND a.state IN ('indeterminate','executed_but_unrecorded')))
 		ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("load open replacements: %w", err)

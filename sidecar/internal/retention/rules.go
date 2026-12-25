@@ -12,18 +12,21 @@ import (
 // days. extra is a constant SQL predicate (never user input) that keeps
 // rows which must survive, e.g. parents of NOT NULL references; it names
 // the row being purged by the table's name. batch bounds one statement
-// (default batchSize). partitioned names a table partitioned by day: expired days are dropped, rows are deleted only from
-// its history and default partitions.
+// (default batchSize). partitioned names a table partitioned by day: expired days
+// are dropped, rows are deleted only from its history and default partitions.
 type purgeRule struct {
 	table       string
 	timeCol     string
 	days        int
 	extra       string
 	batch       int
+	oldestFirst bool // pressure trims the oldest eligible plans or rolled-up hours first
 	partitioned *partition.Table
 	// sweepCol, when set, makes the rule swept (sweep.go): an incremental
 	// pass reads only rows with sweepCol at or after its floor.
 	sweepCol string
+	// Only the two unswept receipt rules can bind a minimum lifetime in minutes.
+	analyzeMinutes int
 	// inHistory marks a table that lives where the database's history
 	// lives (histstore): in meta mode the history store's cleaner runs it
 	// too, on every database's rows at once.
@@ -195,9 +198,42 @@ var reviewFleetPassRule = purgeRule{table: "review_fleet_pass", timeCol: "starte
 // keeps the weekly count of registered jobs.
 var pressureJobsRule = purgeRule{table: "pressure_jobs", timeCol: "expires_at", days: 90}
 
+// Keep both halves of the receipt needed after a restart. CREATE STATISTICS
+// runs ANALYZE in its transaction and dropping that object does not undo ANALYZE.
+// Keep the ordinary day-only statement when it already covers the cooldown.
+// Allow a calendar day of margin for time zone changes. At the boundary,
+// compare both windows in PostgreSQL without rounding minutes up to days.
+func receiptPurgeRules(cfg *config.Config) (purgeRule, purgeRule) {
+	days, minutes := cfg.Retention.ActionsDays, cfg.Tuner.AnalyzeCooldownMinutes
+	attempt := purgeRule{table: "execution_attempt", timeCol: "settled_at", days: days,
+		extra: "AND state IN ('recorded','failed')"}
+	action := purgeRule{table: "action_log", timeCol: "executed_at", days: days,
+		extra: keepActionLog}
+	if days <= 0 || minutes <= 0 || days > minutes/(24*60)+1 {
+		return attempt, action
+	}
+	attempt.analyzeMinutes, action.analyzeMinutes = minutes, minutes
+	attempt.extra += ` AND (settled_at < now()-make_interval(mins => $2)
+   OR state='failed' OR NOT (pre_state ? 'analyze_admission'
+   OR pre_state#>'{effect_target,statistics}' IS NOT NULL))`
+	action.extra += ` AND (executed_at < now()-make_interval(mins => $2)
+   OR outcome='failed' OR action_type NOT IN ('analyze','create_statistics'))`
+	return attempt, action
+}
+
 func purgeRules(cfg *config.Config) []purgeRule {
 	r := cfg.Retention
-	rules := []purgeRule{
+	rules := collectionPurgeRules(r)
+	rules = append(rules, operationPurgeRules(cfg)...)
+	rules = append(rules, historyPurgeRules(cfg)...)
+	rules = append(append(rules, rollupPurgeRules(r)...), verifierBacktestRule,
+		restoreDrillsRule, reviewRunRule, reviewTriggerRule, reviewFleetPassRule,
+		pressureJobsRule, reviewForecastRule, reviewGateRule)
+	return append(rules, planPurgeRule(r))
+}
+
+func collectionPurgeRules(r config.RetentionConfig) []purgeRule {
+	return []purgeRule{
 		{table: "snapshots", timeCol: "collected_at", days: r.SnapshotsDays,
 			extra: keepSnapshotKeyframe, batch: snapshotBatchSize,
 			partitioned: &partition.Snapshots},
@@ -221,12 +257,19 @@ func purgeRules(cfg *config.Config) []purgeRule {
 		// every upsert and may not be (HOT updates).
 		{table: "budget_shadow", timeCol: "day", days: r.FindingsDays},
 		{table: "workload_role_daily", timeCol: "day", days: r.FindingsDays},
+	}
+}
+
+func operationPurgeRules(cfg *config.Config) []purgeRule {
+	r := cfg.Retention
+	attempt, action := receiptPurgeRules(cfg)
+	return []purgeRule{
 		{table: "alert_log", timeCol: "sent_at", days: r.ActionsDays},
 		{table: "notification_log", timeCol: "sent_at", days: r.ActionsDays},
 		// Approval cards age from their follow-up (open cards are closed by the
 		// follow-up worker after 14 days).
 		{table: "approval_card_deliveries", timeCol: "followed_up_at", days: r.ActionsDays},
-		{table: "action_log", timeCol: "executed_at", days: r.ActionsDays, extra: keepActionLog},
+		attempt, action,
 		{table: "verification", timeCol: "created_at", days: r.ActionsDays,
 			extra: keepVerification},
 		{table: "change_lease", timeCol: "acquired_at", days: r.ActionsDays,
@@ -265,6 +308,12 @@ func purgeRules(cfg *config.Config) []purgeRule {
 		// verdict is decided; decided ones age out like actions.
 		{table: "source_fix", timeCol: "updated_at", days: r.ActionsDays,
 			extra: "AND verdict IS NOT NULL"},
+	}
+}
+
+func historyPurgeRules(cfg *config.Config) []purgeRule {
+	r := cfg.Retention
+	return []purgeRule{
 		// Ask Sage conversations age from their last question; answers
 		// cascade. The budget's day rows age on the same window.
 		{table: "ask_conversations", timeCol: "updated_at", days: cfg.Ask.RetentionDays},
@@ -302,10 +351,6 @@ func purgeRules(cfg *config.Config) []purgeRule {
 		{table: "sre_eval_runs", timeCol: "ingested_at",
 			days: cfg.SRE.Autonomy.ReportRetentionDays, extra: keepEvalRun},
 	}
-	rules = append(append(rules, rollupPurgeRules(r)...), verifierBacktestRule,
-		restoreDrillsRule, reviewRunRule, reviewTriggerRule, reviewFleetPassRule,
-		pressureJobsRule, reviewForecastRule, reviewGateRule)
-	return append(rules, planPurgeRule(r))
 }
 
 // rollupPurgeRules age out the per-query rollup by tier (evid-01b): an
@@ -321,6 +366,10 @@ func rollupPurgeRules(r config.RetentionConfig) []purgeRule {
 			extra: keepUnrolledHours(r.QueryRollupDailyDays)},
 		{table: "query_rollup_daily", timeCol: "day", days: r.QueryRollupDailyDays},
 		{table: "query_rollup_coverage", timeCol: "hour", days: r.QueryRollupDailyDays},
+		// A remote pilot can be approved up to its review deadline. Keep a
+		// day beyond it for the one-hour verification and settlement, then
+		// release the FK before applying the normal pack retention policy.
+		{table: "review_pack_hold", timeCol: "expires_at", days: 1, inHistory: true},
 		// Stored workload evidence packs (evid-02a) age from their build;
 		// a pack is never updated, only deleted. A pack a plan cites is
 		// kept (plan-01a).

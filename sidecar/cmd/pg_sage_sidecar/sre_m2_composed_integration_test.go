@@ -16,14 +16,14 @@ import (
 // persisted, case-linked investigation, all against real PostgreSQL and
 // through the constructor every runtime mode uses.
 func TestComposedSRE_M2_IncidentBecomesAConcludedInvestigation(t *testing.T) {
-	dsn := testdb.SkipUnlessLive(t)
+	t.Parallel()
+	dsn := testdb.CreateDatabase(t, "sre_m2")
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	t.Cleanup(cancel)
 	c := composedConfig("standalone")
 	c.SRE.AutomaticStart = true
-	installComposedGlobals(t, c)
 	pool := openComposedPool(t, ctx, dsn)
-	rt := startComposedRuntime(t, ctx, "m2_db", pool, pool, nil)
+	rt := startComposedRuntime(t, ctx, c, "m2_db", pool, pool, nil)
 	rt.slowCycle(t, ctx)
 	chain := startComposedChain(t, ctx, dsn, pool)
 	rt.fastTick(t, ctx)

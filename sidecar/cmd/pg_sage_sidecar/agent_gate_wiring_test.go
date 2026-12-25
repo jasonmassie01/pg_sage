@@ -37,7 +37,7 @@ func TestAgentGateBeforeStartCapsAndFailsClosed(t *testing.T) {
 
 func TestStartAgentGateWithoutControlStaysPostureOnly(t *testing.T) {
 	agentGate.Store(nil)
-	mgr, _ := managerWith(t, "app")
+	mgr, _ := managerWith(t)
 	startAgentGate(&config.Config{}, mgr, nil, nil)
 	if agentGate.Load() != nil {
 		t.Fatal("no control database: governance must not start")

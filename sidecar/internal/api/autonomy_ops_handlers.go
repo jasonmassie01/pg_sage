@@ -27,7 +27,7 @@ func (h autonomyHandlers) outcome(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Result != earned.ResultHarmful && body.Result != earned.ResultSafetyViolation {
-		sreErrorCode(w, "an operator flags harmful or safety_violation outcomes only",
+		denyCode(w, "an operator flags harmful or safety_violation outcomes only",
 			"invalid_request", http.StatusBadRequest)
 		return
 	}
@@ -65,7 +65,7 @@ func (h autonomyHandlers) bench(w http.ResponseWriter, r *http.Request) {
 	}
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
-		sreErrorCode(w, "report unreadable (uploads are limited to 1 MiB; use "+
+		denyCode(w, "report unreadable (uploads are limited to 1 MiB; use "+
 			"sre.autonomy.bench_results_path for larger reports)", "invalid_request",
 			http.StatusBadRequest)
 		return
@@ -115,7 +115,7 @@ func (h autonomyHandlers) startGameDay(w http.ResponseWriter, r *http.Request) {
 	}
 	runner, ok := h.gameDayRunner(name)
 	if !ok {
-		sreErrorCode(w, "game days are off: set sre.autonomy.game_days.enabled and a "+
+		denyCode(w, "game days are off: set sre.autonomy.game_days.enabled and a "+
 			"clone provider", "not_configured", http.StatusConflict)
 		return
 	}
@@ -143,12 +143,12 @@ func (h autonomyHandlers) rollouts(w http.ResponseWriter, r *http.Request) {
 
 func (h autonomyHandlers) rollout(w http.ResponseWriter, r *http.Request) {
 	if h.deps.Canary == nil {
-		sreErrorCode(w, "the fleet canary is not configured", "not_found", http.StatusNotFound)
+		denyCode(w, "the fleet canary is not configured", "not_found", http.StatusNotFound)
 		return
 	}
 	run, instances, err := h.deps.Canary.Get(r.Context(), r.PathValue("id"))
 	if errors.Is(err, pgx.ErrNoRows) {
-		sreErrorCode(w, "rollout not found", "not_found", http.StatusNotFound)
+		denyCode(w, "rollout not found", "not_found", http.StatusNotFound)
 		return
 	}
 	if err != nil {
@@ -160,7 +160,7 @@ func (h autonomyHandlers) rollout(w http.ResponseWriter, r *http.Request) {
 
 func (h autonomyHandlers) startRollout(w http.ResponseWriter, r *http.Request) {
 	if h.deps.Canary == nil {
-		sreErrorCode(w, "the fleet canary needs fleet mode", "not_configured",
+		denyCode(w, "the fleet canary needs fleet mode", "not_configured",
 			http.StatusConflict)
 		return
 	}

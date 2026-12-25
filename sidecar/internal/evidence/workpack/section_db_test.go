@@ -36,12 +36,13 @@ func TestSectionsDB_FixtureGivesEverySectionInBothPlacements(t *testing.T) {
 	p := histfixture.NewPair(t)
 	ctx := context.Background()
 	hashes := map[histstore.Mode]string{}
+	seedCatalog(t, p)
 	for _, mode := range histfixture.Modes() {
 		p.Switch(t, mode)
 		clearPacks(t, p)
 		seedFixture(t, p.Monitored)
 		seedMaintenance(t, p.Monitored)
-		seedCatalog(t, p)
+		bindSnapshotIDs(t, p)
 		if mode == histstore.ModeMeta {
 			noise(t, p)
 			noiseMaintenance(t, p)
@@ -156,6 +157,8 @@ func checkAutovacuum(t *testing.T, pack *Pack) {
 		}
 	}
 	if orders == nil || orders.ID != "table/av/public.orders" || orders.Autovacuums != 2.0 ||
+		orders.History == nil || orders.History.OID == 0 ||
+		!orders.History.Last.After(orders.History.First) ||
 		orders.Autoanalyzes != 1.0 || orders.LastAutovacuum != "2026-11-01T03:00:00Z" ||
 		orders.Reloptions["fillfactor"] != "90" ||
 		strings.Join(orders.ReloptionsText, ",") != "bogus" {

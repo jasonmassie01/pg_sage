@@ -56,42 +56,29 @@ func missingFKFixture(t *testing.T, pool *pgxpool.Pool) string {
 	return child
 }
 
-func reviewParkCustodian(pool *pgxpool.Pool, router *recordingRouter, tables ...string,
+func reviewParkCustodian(pool *pgxpool.Pool, tables ...string,
 ) *schemaguard.Custodian {
 	scope := map[string]bool{}
 	for _, table := range tables {
 		scope[table] = true
 	}
 	policyConfig := schemaguard.DefaultPolicy()
-	policyConfig.AllowFKIndexApply, policyConfig.AllowRetentionApply = true, true
+	policyConfig.AllowRetentionApply = true
 	return schemaguard.NewCustodian(
 		orderedTestDetector{newPostgresSchemaDetector(pool, nil), scope},
 		postgresSchemaContractSource{pool}, postgresSchemaHistorySource{pool},
-		schemaRemediationRouter{database: "testdb", router: router,
-			verifiedIndexes: router, retention: &postgresRetentionEnforcer{
-				pool: pool, batchLimit: 10, pipeline: allowRetention}},
+		schemaRemediationRouter{retention: &postgresRetentionEnforcer{
+			pool: pool, batchLimit: 10, pipeline: allowRetention}},
 		schemaDecisionRecorder{ledger.NewService(ledger.NewPostgresRepository(pool))},
 		policyConfig)
-}
-
-func routedTargets(router *recordingRouter, target string) int {
-	count := 0
-	for _, proposal := range router.routed() {
-		for _, object := range proposal.TargetObjects {
-			if object == target {
-				count++
-			}
-		}
-	}
-	return count
 }
 
 func TestPendingRetentionDryRunParksAndScanContinues(t *testing.T) {
 	pool := requireAutonomyDB(t)
 	table := createdAtFixture(t, pool)
 	child := missingFKFixture(t, pool)
-	router := &recordingRouter{}
-	custodian := reviewParkCustodian(pool, router, table, child)
+
+	custodian := reviewParkCustodian(pool, table, child)
 	if _, err := custodian.Scan(context.Background()); err != nil {
 		t.Fatalf("first Scan (dry run): %v", err)
 	}
@@ -101,11 +88,12 @@ func TestPendingRetentionDryRunParksAndScanContinues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second Scan = %v; a dry run in review must park, not fail", err)
 	}
-	if result.Detected != 2 || result.Routed != 1 {
-		t.Fatalf("second scan result=%+v, want the FK routed after the park", result)
+	if result.Detected != 2 || result.Routed != 0 {
+		t.Fatalf("second scan result=%+v, want FK advice after the park", result)
 	}
-	if n := routedTargets(router, "public."+child); n != 2 {
-		t.Fatalf("FK invariant routed %d times over two scans, want 2", n)
+	fkVerdict := guardVerdict(t, pool, "public."+child)
+	if fkVerdict != string(ledger.VerdictObserveOnly) {
+		t.Fatalf("FK recommendation verdict = %s", fkVerdict)
 	}
 	verdict, reason := latestSchemaDecision(t, pool, table)
 	if verdict != string(ledger.VerdictPark) || !strings.HasPrefix(reason, reviewParkPrefix) {

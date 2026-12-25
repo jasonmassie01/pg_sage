@@ -2,7 +2,6 @@ package changeplan
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -103,7 +102,7 @@ func AppendEvent(ctx context.Context, tx pgx.Tx, e Event) (int64, error) {
 	if detail == nil {
 		detail = map[string]any{}
 	}
-	raw, err := json.Marshal(detail)
+	raw, err := planJSON(detail)
 	if err != nil {
 		return 0, fmt.Errorf("%w: %s event detail: %v", ErrInvalidEvent, e.Kind, err)
 	}

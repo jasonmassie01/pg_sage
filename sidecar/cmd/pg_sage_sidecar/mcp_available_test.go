@@ -165,7 +165,8 @@ func TestMCPToolsListFollowsTheSidecarsAvailability(t *testing.T) {
 	off := listedToolEnums(t, mcpListServer(t, manager, registry, false))
 	require.Equal(t, []string{"orders"}, off["ask_sage"])
 	require.Equal(t, []string{"orders", "unknown"}, off["top_queries"])
-	require.Equal(t, []string{"orders", "unknown"}, off["whatif_index"])
+	// What-if returns a reasoned untested result on billing, unlike top_queries.
+	require.Equal(t, []string{"billing", "orders", "unknown"}, off["whatif_index"])
 	require.Equal(t, []string{"billing", "orders", "unknown"}, off["explain_query"])
 	require.NotContains(t, off, "specialist_open_investigation")
 	on := listedToolEnums(t, mcpListServer(t, manager, registry, true))

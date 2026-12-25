@@ -39,15 +39,16 @@ func (c *Collector) markSystemInterval(snap *Snapshot) {
 	c.mu.RLock()
 	prev := c.latest
 	c.mu.RUnlock()
-	snap.System.Interval = computeSystemInterval(prev, snap)
+	snap.System.Interval = IntervalBetween(prev, snap)
+	markDeadlocks(prev, snap)
 }
 
-// computeSystemInterval differences cur's system counters against prev's.
+// IntervalBetween differences cur's system counters against prev's.
 // It is nil without a previous snapshot or when cur is not after it.
 // Database fields need the same known RelationStatsEpoch and no counter
 // decrease; Checkpoints the same known CheckpointStatsEpoch and no
 // decrease.
-func computeSystemInterval(prev, cur *Snapshot) *SystemInterval {
+func IntervalBetween(prev, cur *Snapshot) *SystemInterval {
 	if prev == nil || cur == nil || !cur.CollectedAt.After(prev.CollectedAt) {
 		return nil
 	}
@@ -71,7 +72,13 @@ func walInterval(iv *SystemInterval, p, s *SystemStats) {
 		s.WALLSN < p.WALLSN {
 		return
 	}
-	elapsed := s.WALReadAt.Sub(p.WALReadAt).Seconds()
+	// Use UTC only when a snapshot came from storage. A clock correction between
+	// live reads must not turn steady traffic into a spike.
+	start, end := p.WALReadAt, s.WALReadAt
+	if !p.walReadMark.IsZero() && !s.walReadMark.IsZero() {
+		start, end = p.walReadMark, s.walReadMark
+	}
+	elapsed := end.Sub(start).Seconds()
 	if elapsed <= 0 {
 		return
 	}

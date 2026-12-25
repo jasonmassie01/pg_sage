@@ -81,7 +81,11 @@ func buildAutovacuum(win relWindow, days []string,
 		f := AutovacuumFact{ID: "table/av/" + name, Table: name, Autovacuums: valueUnknown,
 			Autoanalyzes: valueUnknown, LastAutovacuum: instantOr(last.lastAV),
 			LastAutoanalyze: instantOr(last.lastAA)}
-		if first, ok := win.tabFirst[name]; ok && win.status == relStatusOK {
+		if first, ok := win.tabFirst[name]; ok && win.status == relStatusOK &&
+			last.oid != 0 && last.oid == first.oid {
+			h := win.tableHistory
+			h.OID = last.oid
+			f.History = &h
 			if last.av >= first.av {
 				f.Autovacuums = last.av - first.av
 			}

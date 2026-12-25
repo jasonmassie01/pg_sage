@@ -10,20 +10,21 @@ import (
 	"github.com/pg-sage/sidecar/internal/extschema"
 )
 
-// checkWorkMemPromotion emits a role-level work_mem promotion
+// checkWorkMemPromotion evaluates the 24-hour role workload in production.
+// Readers without host telemetry bindings can only describe a role-level work_mem promotion
 // advisory finding per v0.8.5 plan §5 (Feature 3).
 //
 // Signal: for each role whose active query_hints contain a
 // `Set(work_mem "NMB")` directive attached to five or more
-// queries, emit a single `ALTER ROLE ... SET work_mem = '<max>MB'`
-// recommendation. The threshold is
+// queries, report their peak as evidence for a person. Per-query
+// values cannot establish a safe role default. The threshold is
 // cfg.Analyzer.WorkMemPromotionThreshold (default 5).
 //
 // Design choices from plan §5.2:
 //   - Joins sage.query_hints to pg_stat_statements on queryid, and
 //     pg_roles on s.userid. Using pg_roles (not pg_user) so NOLOGIN
 //     roles inheriting from group roles are reachable (CHECK-W08).
-//   - Groups on role only, selects max(hint_mb) as the target value,
+//   - Groups on role only, selects max(hint_mb) as evidence,
 //     since downgrading would re-trigger the per-query hints
 //     (CHECK-W04 tiebreak by max).
 //   - Regex ~ with capture form survives hint_text containing other
@@ -38,9 +39,12 @@ func (a *Analyzer) checkWorkMemPromotion(ctx context.Context) []Finding {
 	if a.pool == nil {
 		return nil
 	}
-	threshold := a.cfg.Analyzer.WorkMemPromotionThreshold
+	threshold := a.currentConfig().Analyzer.WorkMemPromotionThreshold
 	if threshold <= 0 {
 		return nil
+	}
+	if a.roleMemory != nil {
+		return a.measuredRoleSpills(ctx)
 	}
 	db := a.catalog()
 	rel, err := extschema.StatementsRel(ctx, db, "pg_stat_statements")
@@ -80,29 +84,12 @@ func buildWorkMemPromotionFinding(
 	role string, hintCount, maxMB, threshold int,
 ) Finding {
 	quoted := quoteRoleIdentifier(role)
-	title := fmt.Sprintf(
-		"Role %s: %d queries carry work_mem hints — consider role-level promotion",
-		role, hintCount,
-	)
-	rec := fmt.Sprintf(
-		"%d active queries running as role %q currently carry a "+
-			"Set(work_mem \"NMB\") hint. Promoting work_mem at the "+
-			"role level via ALTER ROLE ... SET work_mem = '%dMB' "+
-			"avoids per-query hint maintenance and makes the larger "+
-			"buffer available to every future query for this role. "+
-			"The recommended value is the MAX of all observed hint "+
-			"sizes because downgrading would cause the tuner to "+
-			"re-install the hints on next cycle. Review the affected "+
-			"queries in sage.query_hints before applying — this is "+
-			"advisory only and is not auto-executed.",
-		hintCount, role, maxMB,
-	)
-	sql := fmt.Sprintf(
-		"ALTER ROLE %s SET work_mem = '%dMB'", quoted, maxMB,
-	)
-	rollback := fmt.Sprintf(
-		"ALTER ROLE %s RESET work_mem", quoted,
-	)
+	title := fmt.Sprintf("Review memory use for %s across %d queries", quoted, hintCount)
+	rec := fmt.Sprintf("%d queries for %s have work_mem hints up to %dMB. "+
+		"Review spills and concurrent sorts or hashes under peak load. "+
+		"Record the previous setting for this role and database. "+
+		"Test one session first and compare memory use before changing a default.",
+		hintCount, quoted, maxMB)
 	return Finding{
 		Category:         "work_mem_promotion",
 		Severity:         "info",
@@ -117,8 +104,6 @@ func buildWorkMemPromotionFinding(
 			"max_mb":             maxMB,
 		},
 		Recommendation: rec,
-		RecommendedSQL: sql,
-		RollbackSQL:    rollback,
 		ActionRisk:     "moderate",
 	}
 }

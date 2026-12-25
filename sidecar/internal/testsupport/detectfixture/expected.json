@@ -1,0 +1,47 @@
+{
+  "duplicate": {
+    "dup_b": "dup_a",
+    "tri_c": "tri_a",
+    "uq_plain": "uq_unique",
+    "ref_u0": "ref_u1",
+    "excl_code_dup": "excl_code",
+    "fk_dup_b": "fk_dup_a"
+  },
+  "covered": {
+    "pre_a": "pre_ab",
+    "ex_lower": "ex_lower_n",
+    "ex_n": "ex_n_inc",
+    "sub_and": "sub_wide"
+  },
+  "missing": [
+    "fk_brin",
+    "fk_none",
+    "fk_partial",
+    "fk_second",
+    "parted"
+  ],
+  "counter": [
+    "big_seq",
+    "dom_seq",
+    "s_big_id_seq",
+    "s_int_id_seq"
+  ],
+  "cleanup": [
+    "nostats",
+    "off_big"
+  ],
+  "statistics": [
+    "nostats"
+  ],
+  "manual": [
+    "manual_key"
+  ],
+  "replicaIdentity": [
+    "off_big"
+  ],
+  "rowKey": [
+    "nostats",
+    "off_big",
+    "parted"
+  ]
+}

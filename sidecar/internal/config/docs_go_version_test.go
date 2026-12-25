@@ -93,21 +93,28 @@ func TestDocsGoVersionMatchesGoMod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mentions := 0
+	required := map[string]bool{
+		filepath.Clean(readmePath):                    false,
+		filepath.Join(docsRootDir, "installation.md"): false,
+	}
 	for _, path := range append(docs, readmePath) {
 		body, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatalf("read %s: %v", path, err)
 		}
-		mentions += len(goPrereq.FindAllString(string(body), -1))
+		if _, must := required[filepath.Clean(path)]; must {
+			required[filepath.Clean(path)] = goPrereq.Match(body)
+		}
 		for _, s := range staleGoPrereqs(string(body), minor) {
 			t.Errorf("%s %s: go.mod requires Go 1.%d", path, s, minor)
 		}
 	}
-	// The walkthroughs, try-it-out, installation and README all state it.
-	if mentions < 6 {
-		t.Fatalf("found %d \"Go 1.NN+\" prerequisites, want at least 6: the doc "+
-			"walk or the pattern is broken", mentions)
+	// Docker-only walkthroughs need no compiler. Both source-build
+	// instructions must continue to name the compiler version.
+	for path, found := range required {
+		if !found {
+			t.Errorf("%s is missing its Go 1.NN+ prerequisite", path)
+		}
 	}
 }
 

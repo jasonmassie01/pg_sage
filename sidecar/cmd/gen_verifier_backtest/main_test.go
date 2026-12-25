@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/pg-sage/sidecar/internal/verify/backtest"
@@ -14,7 +16,7 @@ import (
 // deterministic fixtures.
 
 func TestBacktestDocIsCommittedAndCurrent(t *testing.T) {
-	got, err := Render(context.Background())
+	got, err := Render(fixtureResults(t))
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
@@ -35,10 +37,7 @@ func TestBacktestDocIsCommittedAndCurrent(t *testing.T) {
 }
 
 func TestBacktestDoc_V2AtOrBelowFivePercentOnEveryFixture(t *testing.T) {
-	results, err := Results(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	results := fixtureResults(t)
 	if len(results) != len(backtest.FixtureNames) {
 		t.Fatalf("%d results, want %d", len(results), len(backtest.FixtureNames))
 	}
@@ -50,6 +49,15 @@ func TestBacktestDoc_V2AtOrBelowFivePercentOnEveryFixture(t *testing.T) {
 }
 
 func TestBacktestGen_CheckAndBadFlags(t *testing.T) {
+	run := func(args []string) error {
+		return run(args, func(context.Context) (map[string]backtest.Result, error) {
+			m := map[string]backtest.Result{}
+			for _, name := range backtest.FixtureNames {
+				m[name] = backtest.Result{}
+			}
+			return m, nil
+		})
+	}
 	stale := filepath.Join(t.TempDir(), "stale.md")
 	if err := os.WriteFile(stale, []byte("old"), 0o644); err != nil {
 		t.Fatal(err)
@@ -70,5 +78,29 @@ func TestBacktestGen_CheckAndBadFlags(t *testing.T) {
 	}
 	if err := run([]string{"-nope"}); err == nil {
 		t.Fatal("an unknown flag was accepted")
+	}
+}
+
+var loadResults = sync.OnceValues(func() (map[string]backtest.Result, error) {
+	return Results(context.Background())
+})
+
+func fixtureResults(t *testing.T) map[string]backtest.Result {
+	t.Helper()
+	got, err := loadResults()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestBacktestGen_ErrorAndEmptyData(t *testing.T) {
+	sentinel := errors.New("fixture unavailable")
+	err := run(nil, func(context.Context) (map[string]backtest.Result, error) { return nil, sentinel })
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("lost failure: %v", err)
+	}
+	if s, err := Render(nil); err == nil || s != "" {
+		t.Fatalf("missing fixture set: %q %v", s, err)
 	}
 }

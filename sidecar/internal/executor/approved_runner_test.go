@@ -93,8 +93,8 @@ func TestRunApprovedActionRejectsMissingApprover(t *testing.T) {
 	runner := &fakeRunner{owns: true}
 	mustAddSRERunner(t, exec, runner)
 	if _, err := exec.RunApprovedAction(context.Background(), queuedSRE(), 0); !errors.Is(
-		err, ErrBackendApprovalRequired) {
-		t.Fatalf("approver 0 = %v, want ErrBackendApprovalRequired", err)
+		err, ErrApprovalNotCurrent) || errors.Is(err, ErrBackendApprovalRequired) {
+		t.Fatalf("approver 0 = %v, want ErrApprovalNotCurrent", err)
 	}
 	if runner.calls != 0 {
 		t.Fatal("runner ran without an approver")

@@ -35,17 +35,33 @@ func (r fakeRow) Scan(dest ...any) error {
 // fakeStepDB is a bootstrap session: each catalog precheck takes the next
 // of answers (the last repeats), each Exec the next of execErr.
 type fakeStepDB struct {
-	answers  [][]bool
-	rowErr   error
-	execErr  []error // per Exec call; nil once exhausted
-	execs    []string
-	queries  int
-	begins   int
-	commits  int
-	rollback int
+	answers      [][]bool
+	rowErr       error
+	execErr      []error // per Exec call; nil once exhausted
+	execs        []string
+	pendingBatch string
+	queries      int
+	begins       int
+	commits      int
+	rollback     int
 }
 
-func (f *fakeStepDB) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+func (f *fakeStepDB) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	// These tests count logical batches. Reconstruct the SQL actually run
+	// from the transaction-local binding. migration_batch_test covers each wire call.
+	if sql == bindStepSQL {
+		if len(args) != 1 || f.pendingBatch != "" {
+			return pgconn.CommandTag{}, errors.New("unexpected bind")
+		}
+		f.pendingBatch = args[0].(string)
+		return pgconn.CommandTag{}, nil
+	}
+	if sql == executeStepSQL {
+		if f.pendingBatch == "" {
+			return pgconn.CommandTag{}, errors.New("unbound migration batch")
+		}
+		sql, f.pendingBatch = f.pendingBatch, ""
+	}
 	f.execs = append(f.execs, sql)
 	if n := len(f.execs); n <= len(f.execErr) {
 		return pgconn.CommandTag{}, f.execErr[n-1]

@@ -121,6 +121,7 @@ func overlayEnv(cfg *Config) error {
 	o.setStrings([]envString{
 		{"SAGE_MODE", &cfg.Mode},
 		{"SAGE_DATABASE_URL", &cfg.Postgres.DatabaseURL},
+		{"SAGE_PUBLIC_URL", &cfg.API.PublicURL},
 		{"SAGE_PG_HOST", &cfg.Postgres.Host},
 	})
 	overlayVar(o, "SAGE_PG_PORT", parseEnvInt, &cfg.Postgres.Port)
@@ -131,9 +132,13 @@ func overlayEnv(cfg *Config) error {
 		{"SAGE_PG_SSLMODE", &cfg.Postgres.SSLMode},
 	})
 	overlayVar(o, "SAGE_PG_MAX_CONNS", parseEnvInt, &cfg.Postgres.MaxConnections)
+	overlayVar(o, "SAGE_API_ADDR", parseEnvListenAddr, &cfg.API.ListenAddr)
 	overlayPrometheusPort(o, cfg)
 	o.setStrings(coreSecretAndLLMEnv(cfg))
 	overlayAgentNativeEnv(o, cfg)
+	overlayVar(o, "SAGE_MIGRATION_ENABLED", parseEnvBool, &cfg.Migration.Enabled)
+	overlayVar(o, "SAGE_MIGRATION_ACTIVITY_POLLING", parseEnvBool, &cfg.Migration.ActivityPolling)
+	overlayVar(o, "SAGE_MIGRATION_LOG_DETECTION", parseEnvBool, &cfg.Migration.LogDetection)
 	// Read by RateLimit when the API starts; checked here so junk stops Load.
 	o.check("SAGE_RATE_LIMIT", parseEnvInt)
 	return o.err()
@@ -146,6 +151,7 @@ func coreSecretAndLLMEnv(cfg *Config) []envString {
 		{"SAGE_LLM_ENDPOINT", &cfg.LLM.Endpoint},
 		{"SAGE_LLM_MODEL", &cfg.LLM.Model},
 		{"SAGE_TRUST_LEVEL", &cfg.Trust.Level},
+		{"SAGE_PERMISSION", &cfg.Defaults.Permission},
 		{"SAGE_META_DB", &cfg.MetaDB},
 		{"SAGE_ENCRYPTION_KEY", &cfg.EncryptionKey},
 		{"SAGE_ENCRYPTION_KEY_PREVIOUS", &cfg.EncryptionKeyPrevious},
@@ -194,7 +200,7 @@ func overlayPrometheusPort(o *envOverlay, cfg *Config) {
 
 func overlayAgentNativeEnv(o *envOverlay, cfg *Config) {
 	o.setStrings([]envString{{"SAGE_POLICY_PROFILE", &cfg.Policy.Profile}})
-	overlayVar(o, "SAGE_VALUE_TOIL_MODEL_VERSION", parseEnvInt, &cfg.Value.ToilModelVersion)
+	// SAGE_VALUE_TOIL_MODEL_VERSION is recognized for the upgrade notice only.
 	overlayVar(o, "SAGE_VERIFY_WINDOW_MINUTES", parseEnvInt, &cfg.Verify.WindowMinutes)
 	overlayVar(o, "SAGE_VERIFY_WINDOW_MAX_MINUTES", parseEnvInt, &cfg.Verify.WindowMaxMinutes)
 	overlayVar(o, "SAGE_VERIFY_MIN_GAIN_PCT", parseEnvFloat, &cfg.Verify.MinGainPct)

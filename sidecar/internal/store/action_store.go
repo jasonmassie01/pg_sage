@@ -15,6 +15,7 @@ import (
 
 // QueuedAction represents a row from sage.action_queue.
 type QueuedAction struct {
+	PreconditionHash       string
 	ID                     int
 	DatabaseID             *int
 	FindingID              int
@@ -63,6 +64,7 @@ type QueuedAction struct {
 }
 
 type ActionProposalMetadata struct {
+	PreconditionHash   string
 	ActionType         string
 	IdentityKey        string
 	PolicyDecision     string
@@ -117,24 +119,61 @@ func (s *ActionStore) ProposeWithMetadata(
 	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
+	decision, bound := ctx.Value(queueDecisionKey{}).(int64)
+	if !bound {
+		return insertProposal(qctx, s.pool, databaseID, findingID, sql, rollbackSQL, risk, meta)
+	}
+	if decision <= 0 {
+		return 0, errors.New("approval requires a recorded decision")
+	}
+	var id int
+	err := pgx.BeginFunc(qctx, s.pool, func(tx pgx.Tx) error {
+		var err error
+		id, err = insertProposal(qctx, tx, databaseID, findingID, sql, rollbackSQL, risk, meta)
+		if err != nil {
+			return err
+		}
+		tag, err := tx.Exec(qctx, `UPDATE sage.decision
+			SET queue_id=$2,resolved_at=COALESCE(resolved_at,now())
+			WHERE id=$1 AND queue_id IS NULL`, decision, id)
+		if err != nil {
+			return fmt.Errorf("link decision to question: %w", err)
+		}
+		if tag.RowsAffected() != 1 {
+			return errors.New("decision is missing or already linked")
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+type proposalWriter interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func insertProposal(qctx context.Context, q proposalWriter, databaseID *int,
+	findingID int, sql, rollbackSQL, risk string, meta ActionProposalMetadata) (int, error) {
 	var id int
 	guardrails, err := json.Marshal(meta.Guardrails)
 	if err != nil {
 		return 0, fmt.Errorf("encoding action guardrails: %w", err)
 	}
-	err = s.pool.QueryRow(qctx,
+	err = q.QueryRow(qctx,
 		`/* pg_sage */ INSERT INTO sage.action_queue
 		    (database_id, finding_id, proposed_sql,
 		     rollback_sql, action_risk, action_type,
 		     identity_key, policy_decision, guardrails,
 		     verification_status, shadow_toil_minutes, expires_at,
 		     recommendation_id, recommendation_revision, content_hash,
-		     proposed_via, proposed_by, principal_id, reverts_action_id)
+		     proposed_via, proposed_by, principal_id, reverts_action_id, precondition_hash)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
 		         $9::jsonb, COALESCE($10, 'not_started'),
 		         $11, COALESCE($12, now() + INTERVAL '7 days'),
 		         NULLIF($13::bigint, 0), NULLIF($14::int, 0), $15, $16, $17, $18,
-		         NULLIF($19::bigint, 0))
+		         NULLIF($19::bigint, 0), $20)
 		 RETURNING id`,
 		databaseID, findingID, sql,
 		NilIfEmpty(rollbackSQL), risk,
@@ -144,6 +183,7 @@ func (s *ActionStore) ProposeWithMetadata(
 		meta.ExpiresAt, meta.RecommendationID, meta.RecommendationRevision,
 		NilIfEmpty(meta.ContentHash), NilIfEmpty(meta.ProposedVia),
 		NilIfEmpty(meta.ProposedBy), NilIfEmpty(meta.PrincipalID), meta.RevertsActionID,
+		meta.PreconditionHash,
 	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("proposing action: %w", err)
@@ -177,12 +217,26 @@ func (s *ActionStore) approve(
 		if errors.Is(err, pgx.ErrNoRows) {
 			return refusedApproval(qctx, tx, queueID, err)
 		}
+		if err == nil {
+			err = checkExpectedProposal(qctx, a)
+		}
+		if err == nil {
+			err = claimChange(qctx, tx, a)
+		}
+		if err == nil {
+			// An accepted yes to this SQL ends a prior "not now" on the
+			// same local queue. Permanent table holds require withdrawal.
+			_, err = tx.Exec(qctx, `UPDATE sage.change_answer ca SET approved_at=now()
+				FROM sage.action_queue old
+				WHERE old.id=ca.queue_id AND old.proposed_sql=$1
+				AND old.status='rejected' AND ca.approved_at IS NULL
+				AND (ca.answer='not_now' OR ca.withdrawn_at IS NOT NULL)
+				AND ca.answered_at <= $2`, a.ProposedSQL, a.ProposedAt)
+		}
 		if err != nil || a.RecommendationID == nil {
 			return err
 		}
-		_, err = recommendation.ApproveTx(qctx, tx, *a.RecommendationID, a.ContentHash,
-			"user:"+strconv.Itoa(userID))
-		return err
+		return approveRevision(qctx, tx, a, userID)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("approving action %d: %w", queueID, err)
@@ -190,8 +244,45 @@ func (s *ActionStore) approve(
 	return &a, nil
 }
 
-// approveQueuedSQL approves one pending, unexpired queue row whose
-// finding is still open.
+// A content hash alone cannot bind the finding, revision and supplied SQL.
+func approveRevision(ctx context.Context, tx pgx.Tx, a QueuedAction, userID int) error {
+	rec, err := recommendation.ApproveTx(ctx, tx, *a.RecommendationID, a.ContentHash,
+		"user:"+strconv.Itoa(userID))
+	if err != nil {
+		return err
+	}
+	if rec.FindingID == nil || *rec.FindingID != int64(a.FindingID) ||
+		a.RecommendationRevision == nil || rec.Revision != *a.RecommendationRevision {
+		return recommendation.ErrRevised
+	}
+	var forward, inverse string
+	err = tx.QueryRow(ctx, `/* pg_sage */ SELECT forward_sql, COALESCE(inverse_sql, '')
+        FROM sage.recommendation_revision WHERE recommendation_id=$1 AND revision=$2`,
+		rec.ID, rec.Revision).Scan(&forward, &inverse)
+	if err != nil {
+		return err
+	}
+	// A dropped index's undo is queued in the form it runs in (CHG-05).
+	if !recommendation.SameApprovedSQL(forward, inverse, a.ProposedSQL, a.RollbackSQL) {
+		return recommendation.ErrRevised
+	}
+	return nil
+}
+
+// Recovery is authorized by the locked original action. A forward proposal
+// cannot opt into this branch by merely setting a non-null action ID.
+const approvalEvidenceSQL = `(
+    CASE WHEN q.action_type IN ('restore_dropped_index', 'revert_action') THEN
+        EXISTS (SELECT 1 FROM sage.action_log a WHERE ` + recoveryEvidenceSQL + `
+                FOR UPDATE OF a)
+    ELSE q.reverts_action_id IS NULL AND EXISTS (
+        SELECT 1 FROM sage.findings f
+         WHERE f.id = q.finding_id AND f.status = 'open'
+           AND f.acted_on_at IS NULL AND f.resolved_at IS NULL
+         FOR SHARE OF f)
+    END)`
+
+// approveQueuedSQL atomically checks expiry, status and evidence.
 const approveQueuedSQL = `/* pg_sage */ UPDATE sage.action_queue q
 	 SET status = 'approved',
 	     decided_by = $1,
@@ -201,13 +292,7 @@ const approveQueuedSQL = `/* pg_sage */ UPDATE sage.action_queue q
 	   AND q.expires_at > now()
 	   AND (q.cooldown_until IS NULL OR q.cooldown_until <= now())
 	   AND ($3::text IS NULL OR q.proposed_sql = $3)
-	   AND EXISTS (
-	       SELECT 1 FROM sage.findings f
-	        WHERE f.id = q.finding_id
-	          AND f.status = 'open'
-	          AND f.acted_on_at IS NULL
-	          AND f.resolved_at IS NULL
-	   )
+       AND ` + approvalEvidenceSQL + `
 	 RETURNING ` + queuedActionColumns
 
 // NilIfEmpty returns nil for empty strings.
@@ -216,4 +301,10 @@ func NilIfEmpty(s string) *string {
 		return nil
 	}
 	return &s
+}
+
+// ProposeTx records the proposal in the same transaction as its evidence and requester.
+func ProposeTx(ctx context.Context, tx pgx.Tx, databaseID *int, findingID int,
+	sql, rollbackSQL, risk string, meta ActionProposalMetadata) (int, error) {
+	return insertProposal(ctx, tx, databaseID, findingID, sql, rollbackSQL, risk, meta)
 }

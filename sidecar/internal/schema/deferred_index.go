@@ -33,7 +33,7 @@ const deferredIndexRows = 1_000_000
 // deferredIndexes is the declared list the builder owns: the ledger
 // indexes first. The migration ledger leaves them out of its catalog
 // fingerprint and INVALID check.
-var deferredIndexes = ledgerIndexes
+var deferredIndexes = slices.Concat(ledgerIndexes, changeCountsIndexes)
 
 // deferredStep is a step whose indexes may be deferred: its generator's
 // columns block and index list.
@@ -43,7 +43,8 @@ type deferredStep struct {
 }
 
 var deferredSteps = map[string]deferredStep{
-	"ddlDecisionLedger": {columns: ddlDecisionLedgerColumns, indexes: ledgerIndexes},
+	"ddlDecisionLedger":      {columns: ddlDecisionLedgerColumns, indexes: ledgerIndexes},
+	"ddlChangeCountsIndexes": {indexes: changeCountsIndexes},
 }
 
 // deferredRowsFn returns the row estimate of each named sage table; a

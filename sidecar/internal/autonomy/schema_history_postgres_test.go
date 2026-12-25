@@ -140,7 +140,7 @@ func TestHistoryReturnsOnlyTheScannedIdentities(t *testing.T) {
 
 // External reversions count per intent and target: a 'false' flag, another
 // intent or another table does not count.
-func TestHistoryCountsExternalReversionsPerIntentAndTarget(t *testing.T) {
+func TestHistoryIgnoresLegacyReversionFlags(t *testing.T) {
 	pool := requireAutonomyDB(t)
 	tag := fmt.Sprintf("hrev_%d", time.Now().UnixNano())
 	invariant := schemaguard.Invariant{Kind: schemaguard.InvariantMissingFKIndex,
@@ -160,7 +160,7 @@ func TestHistoryCountsExternalReversionsPerIntentAndTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("History: %v", err)
 	}
-	want := schemaguard.History{ExternalReversions: 3}
+	want := schemaguard.History{}
 	if got := index.For(invariant); got != want {
 		t.Fatalf("history = %+v, want %+v", got, want)
 	}

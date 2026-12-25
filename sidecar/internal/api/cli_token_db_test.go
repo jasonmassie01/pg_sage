@@ -32,7 +32,7 @@ func bearerCardRouter(fx *cardFixture, remoteCap string) http.Handler {
 func bearerApprove(t *testing.T, h http.Handler, queueID int, hash string) (int, string) {
 	t.Helper()
 	r := httptest.NewRequest(http.MethodPost,
-		fmt.Sprintf("/api/v1/approvals/%d/approve?database=orders", queueID),
+		fmt.Sprintf("/api/v1/approvals/%d/approve?database=orders&wait=25", queueID),
 		strings.NewReader(`{"card_hash":"`+hash+`"}`))
 	r.Header.Set("Authorization", "Bearer "+lintSecret(2))
 	r.Header.Set("Content-Type", "application/json")
@@ -95,7 +95,7 @@ func TestBearerApprove_TierCapIsEnforcedByTheServer(t *testing.T) {
 		t.Fatalf("cap none: %d %s; want 403", code, body)
 	}
 	code, out := cardCall(t, fx.router(t, testOperatorUser()), http.MethodPost,
-		fmt.Sprintf("/api/v1/approvals/%d/approve?database=orders", fx.queueID),
+		fmt.Sprintf("/api/v1/approvals/%d/approve?database=orders&wait=25", fx.queueID),
 		map[string]any{"card_hash": fx.cardHash(t)})
 	if code != http.StatusOK || out["executed"] != true {
 		t.Fatalf("session approval: %d %v; the cap is for remote approvals only", code, out)

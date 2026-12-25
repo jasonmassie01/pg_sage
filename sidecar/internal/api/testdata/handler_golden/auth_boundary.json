@@ -7,7 +7,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "authentication required"
+      "code": "session_ended",
+      "error": "authentication required",
+      "fix": "Sign in again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -18,7 +21,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "insufficient permissions"
+      "code": "not_allowed",
+      "error": "insufficient permissions",
+      "fix": "Ask an operator or an admin.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -29,7 +35,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "finding not found"
+      "code": "not_found",
+      "error": "finding not found",
+      "fix": "Go back to the list.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -40,7 +49,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "finding not found"
+      "code": "not_found",
+      "error": "finding not found",
+      "fix": "Go back to the list.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -51,7 +63,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "authentication required"
+      "code": "session_ended",
+      "error": "authentication required",
+      "fix": "Sign in again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -62,7 +77,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "insufficient permissions"
+      "code": "not_allowed",
+      "error": "insufficient permissions",
+      "fix": "Ask an operator or an admin.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -73,7 +91,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "insufficient permissions"
+      "code": "not_allowed",
+      "error": "insufficient permissions",
+      "fix": "Ask an operator or an admin.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -97,7 +118,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "authentication required"
+      "code": "session_ended",
+      "error": "authentication required",
+      "fix": "Sign in again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -108,7 +132,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "insufficient permissions"
+      "code": "not_allowed",
+      "error": "insufficient permissions",
+      "fix": "Ask an operator or an admin.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -119,7 +146,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "failed to approve action"
+      "code": "not_found",
+      "error": "failed to approve action",
+      "fix": "Go back to the list.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -130,7 +160,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "failed to approve action"
+      "code": "not_found",
+      "error": "failed to approve action",
+      "fix": "Go back to the list.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -141,7 +174,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "authentication required"
+      "code": "session_ended",
+      "error": "authentication required",
+      "fix": "Sign in again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -152,7 +188,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "insufficient permissions"
+      "code": "not_allowed",
+      "error": "insufficient permissions",
+      "fix": "Ask an operator or an admin.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -163,7 +202,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "failed to reject action"
+      "code": "not_found",
+      "error": "failed to reject action",
+      "fix": "Go back to the list.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -174,7 +216,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "failed to reject action"
+      "code": "not_found",
+      "error": "failed to reject action",
+      "fix": "Go back to the list.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -185,7 +230,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "authentication required"
+      "code": "session_ended",
+      "error": "authentication required",
+      "fix": "Sign in again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -196,7 +244,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "insufficient permissions"
+      "code": "not_allowed",
+      "error": "insufficient permissions",
+      "fix": "Ask an operator or an admin.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -207,7 +258,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "failed to persist emergency stop"
+      "code": "internal_error",
+      "error": "failed to persist emergency stop",
+      "fix": "Try again. If it stays, send the code \u003cvolatile\u003e with your report.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -218,7 +272,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "failed to persist emergency stop"
+      "code": "internal_error",
+      "error": "failed to persist emergency stop",
+      "fix": "Try again. If it stays, send the code \u003cvolatile\u003e with your report.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -229,7 +286,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "authentication required"
+      "code": "session_ended",
+      "error": "authentication required",
+      "fix": "Sign in again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -240,7 +300,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "insufficient permissions"
+      "code": "not_allowed",
+      "error": "insufficient permissions",
+      "fix": "Ask an operator or an admin.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -251,7 +314,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "failed to persist emergency stop"
+      "code": "internal_error",
+      "error": "failed to persist emergency stop",
+      "fix": "Try again. If it stays, send the code \u003cvolatile\u003e with your report.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -262,7 +328,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "failed to persist emergency stop"
+      "code": "internal_error",
+      "error": "failed to persist emergency stop",
+      "fix": "Try again. If it stays, send the code \u003cvolatile\u003e with your report.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -273,7 +342,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "authentication required"
+      "code": "session_ended",
+      "error": "authentication required",
+      "fix": "Sign in again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -284,7 +356,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "insufficient permissions"
+      "code": "not_allowed",
+      "error": "insufficient permissions",
+      "fix": "Ask an operator or an admin.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -295,7 +370,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "insufficient permissions"
+      "code": "not_allowed",
+      "error": "insufficient permissions",
+      "fix": "Ask an operator or an admin.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -306,7 +384,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "invalid config candidate: fleet mode requires at least one database"
+      "code": "setting_invalid",
+      "error": "This setting does not work: fleet mode requires at least one database.",
+      "fix": "Change it, then press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   }
 ]

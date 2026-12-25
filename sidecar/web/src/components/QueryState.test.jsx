@@ -8,7 +8,7 @@ import { queryBlocked } from '../lib/queryState'
 // data with a strip when only the refresh failed.
 // No concurrent access tests: a pure render of props.
 
-const at = (h, m) => new Date(2026, 10, 8, h, m, 0).getTime()
+const at = (h, m) => new Date().setHours(h, m, 0, 0)
 const query = over => ({
   data: null, loading: false, error: null, updatedAt: null, failedAt: null,
   refetch: vi.fn(), ...over,

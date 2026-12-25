@@ -20,19 +20,20 @@ import (
 // sized to traffic: the first verdict needs minWindow and enough
 // evidence; insufficient evidence extends the watch up to capWindow.
 type monitorPlan struct {
-	actionID    int64
-	class       string
-	executedAt  time.Time
-	monitorable bool
-	rollbackSQL string
-	prediction  verify.Prediction
-	targets     []int64
-	baseline    map[int64]verify.Measurement
-	config      *outcomeBaseline
-	isConfig    bool
-	index       string // the dropped index, for the soft-drop hint check
-	softDrop    bool
-	r2          r2State // statistics and reindex baselines
+	actionID     int64
+	class        string
+	executedAt   time.Time
+	monitorable  bool
+	rollbackSQL  string
+	prediction   verify.Prediction
+	targets      []int64
+	reviewTarget int64
+	baseline     map[int64]verify.Measurement
+	config       *outcomeBaseline
+	isConfig     bool
+	index        string // the dropped index, for the soft-drop hint check
+	softDrop     bool
+	r2           r2State // statistics and reindex baselines
 	// cancels is an enforced statement_timeout's cancel watch (market-08b).
 	cancels *cancelWatch
 
@@ -100,10 +101,11 @@ func (p monitorPlan) final(now time.Time, verdict string) bool {
 
 // monitorState is the part of before_state the monitor reads.
 type monitorState struct {
-	Predicted *verify.Prediction            `json:"predicted_effect"`
-	Targets   []int64                       `json:"target_queryids"`
-	Baseline  map[string]verify.Measurement `json:"verify_baseline"`
-	Config    *struct {
+	ReviewTarget int64                         `json:"review_target_queryid"`
+	Predicted    *verify.Prediction            `json:"predicted_effect"`
+	Targets      []int64                       `json:"target_queryids"`
+	Baseline     map[string]verify.Measurement `json:"verify_baseline"`
+	Config       *struct {
 		Outcome *outcomeBaseline `json:"outcome"`
 	} `json:"config_change"`
 	DroppedIndex string       `json:"dropped_index"`
@@ -142,6 +144,9 @@ func (p *monitorPlan) applyState(state monitorState, sql string) {
 	p.isConfig = state.Config != nil
 	if p.isConfig {
 		p.config = state.Config.Outcome
+		if p.config != nil && p.config.Metric == metricRoleSpills {
+			p.minWindow, p.capWindow, p.checkEvery = 24*time.Hour, 48*time.Hour, 24*time.Hour
+		}
 	}
 	switch {
 	case state.Predicted != nil:
@@ -155,6 +160,7 @@ func (p *monitorPlan) applyState(state monitorState, sql string) {
 			"the action was recorded without a predicted effect")
 	}
 	p.prediction.Class = p.class
+	p.reviewTarget = state.ReviewTarget
 	p.targets = state.Targets
 	if len(p.targets) == 0 {
 		p.targets = p.prediction.TargetQueryIDs

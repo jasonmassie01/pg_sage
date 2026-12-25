@@ -132,11 +132,13 @@ func TestScanContinuesAfterUndeclaredRetentionColumn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Scan aborted: %v", err)
 	}
-	if result.Detected != 2 || result.Recorded != 2 || result.Routed != 1 {
-		t.Fatalf("result=%+v, want 2 detected, 2 recorded, 1 routed", result)
+	if result.Detected != 2 || result.Recorded != 2 || result.Routed != 0 {
+		t.Fatalf("result=%+v, want 2 detected, 2 recorded, none routed", result)
 	}
-	if len(router.routed) != 1 || router.routed[0].Invariant.Kind != InvariantMissingFKIndex {
-		t.Fatalf("routed=%+v, want only the FK invariant", router.routed)
+	if len(router.routed) != 0 || len(records.items) != 2 ||
+		records.items[1].Invariant.Kind != InvariantMissingFKIndex ||
+		records.items[1].Decision.Disposition != DispositionRecommend {
+		t.Fatalf("routed=%+v, want only FK advice", router.routed)
 	}
 	park := records.items[0]
 	if park.Decision.Disposition != DispositionPark ||

@@ -458,16 +458,16 @@ func TestEmergencyStop(t *testing.T) {
 	if err := SetEmergencyStop(ctx, pool, true, "test"); err != nil {
 		t.Fatalf("SetEmergencyStop(true): %v", err)
 	}
-	if !CheckEmergencyStop(ctx, pool) {
-		t.Error("expected CheckEmergencyStop=true after setting to true")
+	if s, err := ReadStopState(ctx, pool); s != StopSet || err != nil {
+		t.Errorf("after setting to true: %v, %v", s, err)
 	}
 
 	// Set emergency stop to false.
 	if err := SetEmergencyStop(ctx, pool, false, "test"); err != nil {
 		t.Fatalf("SetEmergencyStop(false): %v", err)
 	}
-	if CheckEmergencyStop(ctx, pool) {
-		t.Error("expected CheckEmergencyStop=false after setting to false")
+	if s, err := ReadStopState(ctx, pool); s != StopClear || err != nil {
+		t.Errorf("after setting to false: %v, %v", s, err)
 	}
 }
 

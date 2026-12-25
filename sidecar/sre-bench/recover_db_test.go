@@ -100,7 +100,9 @@ func cleanupFixtures(t *testing.T, e *Env, settings []string, slotPrefixes ...st
 // investigation of an inactive-slot and an undersized-max_wal_size
 // scenario; the slot is still dropped and max_wal_size still reset.
 func TestRecoverRunsAfterTheRunContextIsCancelled(t *testing.T) {
-	_, e := liveEnv(t)
+	// The preflight requires zero slots and the checkpoint scenario changes
+	// a cluster setting. Both must be isolated from other test packages.
+	_, e, _ := isolatedBenchEnv(t, "check cancellation with no foreign slots or settings")
 	cleanupFixtures(t, e, []string{"max_wal_size"}, slotPrefix)
 	for _, id := range []string{"wal-inactive-slot", "ckpt-max-wal-size-undersized"} {
 		t.Run(id, func(t *testing.T) {

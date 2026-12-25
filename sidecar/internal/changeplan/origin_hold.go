@@ -14,6 +14,20 @@ import (
 // whatever its class's trust.
 const ReasonModelOrigin = "model_origin"
 
+// QualifiedModelGrant is shared by the authority reader and execution. A
+// flag alone cannot confer rights. The latest G-M1 evaluation must still
+// vouch for that exact approval, in the database's local sage schema.
+const QualifiedModelGrant = ` FROM sage.review_model_authority a
+ JOIN sage.review_gate g ON a.model=g.model
+ WHERE a.revoked_at IS NULL AND a.model<>'' AND g.verdict='granted'
+ AND g.id=(SELECT max(id) FROM sage.review_gate WHERE rule='G-M1')
+ AND g.approved_by=a.granted_by AND g.approved_at=a.granted_at
+ AND g.evaluated_at>clock_timestamp()-interval '1 hour'
+ AND g.evaluated_at<=clock_timestamp()
+ AND g.evidence->'scope'->>'database'<>''
+ AND jsonb_typeof(g.evidence->'scope'->'actions')='array'
+ AND g.evidence->'scope'->'actions'<>'[]'::jsonb`
+
 // readModelHolds returns, for a model-origin plan, the action steps that
 // must be approved on their own, keyed by step id, with why. A step's
 // origin comes from sage.plan_step_origin; a step of a model-origin plan
@@ -28,9 +42,15 @@ func readModelHolds(ctx context.Context, q querier, p Plan) (map[int64]string, e
 		  LEFT JOIN sage.plan_step_origin o ON o.step_id = s.id
 		 WHERE s.plan_id = $1 AND s.kind = 'action'
 		   AND COALESCE(o.origin, 'model') = 'model'
-		   AND NOT EXISTS (SELECT 1 FROM sage.review_model_authority a
-		                    WHERE a.model = COALESCE(o.origin_ref, $2)
-		                      AND a.model <> '' AND a.revoked_at IS NULL)`, p.ID, p.Model)
+		   AND NOT EXISTS (SELECT 1 `+QualifiedModelGrant+`
+             AND a.model=$2 AND a.model=o.origin_ref AND o.plan_id=s.plan_id
+             AND (g.evidence->'scope'->'actions') ? s.action_type
+             AND EXISTS (SELECT 1 FROM sage.review_plan rp
+               JOIN sage.review_run r ON r.id=rp.run_id
+               WHERE rp.plan_id=s.plan_id AND rp.plan_hash=$3 AND rp.run_id=o.run_id
+                 AND r.kind='review'
+                 AND r.database_name=g.evidence->'scope'->>'database'))`,
+		p.ID, p.Model, p.PlanHash)
 	if err != nil {
 		return nil, fmt.Errorf("read the model-origin holds of plan %d: %w", p.ID, err)
 	}

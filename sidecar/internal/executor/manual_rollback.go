@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/pg-sage/sidecar/internal/change"
+	"github.com/pg-sage/sidecar/internal/store"
 	"github.com/pg-sage/sidecar/internal/value"
 )
 
@@ -22,12 +24,23 @@ func (e *Executor) RollbackAction(
 	if e.pool == nil {
 		return fmt.Errorf("rollback of action %d: no database", actionID)
 	}
-	if e.isReplaceAction(ctx, actionID) {
+	if err := checkRecoveryAttempt(ctx, e.pool, actionID); err != nil {
+		return err
+	}
+	replace := e.isReplaceAction(ctx, actionID)
+	gate := operatorReviewFrom(ctx)
+	if gate != nil && replace != (gate.Kind == ActionTypeReplaceIndex) {
+		return ErrRollbackChanged
+	}
+	if replace {
 		return e.RollbackIndexReplace(ctx, actionID, reason)
 	}
 	rollbackSQL, err := e.loadRollbackSQL(ctx, actionID)
 	if err != nil {
 		return err
+	}
+	if gate != nil && gate.Reverse != rollbackSQL {
+		return ErrRollbackChanged
 	}
 	if rollbackSQL, err = scopeHintRollback(ctx, e.pool, actionID, rollbackSQL); err != nil {
 		return fmt.Errorf("rollback refused: %w", err)
@@ -37,16 +50,18 @@ func (e *Executor) RollbackAction(
 		return err
 	}
 	defer release()
-	runCtx, cancel := e.detachedDDLContext(ctx, "")
+	runCtx, cancel := e.detachedDDLContext(ctx, concurrentIndexRollbackSQL(rollbackSQL))
 	defer cancel()
-	// A person's revert is a recorded rollback decision (policy-05): hard
-	// stops, replica, provider and trust bind; windows and budgets do not.
+	// Hard stops and recovery rules still apply to the reviewed execution.
+	if err := recoveryGuard(runCtx, e.pool, actionID, rollbackSQL); err != nil {
+		return fmt.Errorf("rollback refused: %w", err)
+	}
 	decision := e.authorizeRollback(runCtx, actionID, rollbackSQL, true)
 	if decision.Decision != PolicyDecisionExecute {
 		return operatorRollbackRefusal(decision)
 	}
-	if !e.claimRollback(runCtx, actionID) {
-		return fmt.Errorf("action already rolled back or rollback in progress")
+	if err := e.claimOperatorRollback(runCtx, actionID); err != nil {
+		return err
 	}
 	return e.runClaimedRollback(runCtx, actionID, rollbackSQL, reason, decision)
 }
@@ -57,24 +72,23 @@ func (e *Executor) runClaimedRollback(
 ) error {
 	cfg := e.rollbackMonitorConfig(nil)
 	cfg.Acquire = nil // the caller already holds the DDL slot
+	cfg.recoveryAction = actionID
 	cfg.LockTimeoutMs = rollbackLockTimeoutMS(rollbackSQL, cfg.LockTimeoutMs,
 		decision.LockCeilingMS)
-	note, execErr := executeRollbackSQL(ctx, e.pool, rollbackSQL, cfg)
-	if execErr != nil {
-		_ = recordActionOutcome(ctx, e.pool, e.logFn, actionID, "rollback_failed",
-			"manual rollback failed: "+execErr.Error())
-		return fmt.Errorf("executing rollback SQL: %w", execErr)
-	}
-	e.notifyPostDDL(ctx, rollbackSQL)
 	if strings.TrimSpace(reason) == "" {
 		reason = "manual rollback"
 	}
-	if isAlterSystem(rollbackSQL) {
-		reason += " (" + note + ")"
-	}
-	if err := recordActionOutcome(ctx, e.pool, e.logFn, actionID, "rolled_back",
-		reason); err != nil {
-		return fmt.Errorf("rollback ran but its outcome was not recorded: %w", err)
+	cfg.recoveryReason, cfg.recoveryDecision = reason, decision.DecisionID
+	_, execErr := executeRollbackSQL(ctx, e.pool, rollbackSQL, cfg)
+	if execErr != nil {
+		if needsReconciliation(execErr) {
+			e.logFn("executor", "action %d: rolled_back outcome requires reconciliation: %v",
+				actionID, execErr)
+			return fmt.Errorf("rollback outcome not recorded: %w", execErr)
+		}
+		_ = recordActionOutcome(ctx, e.pool, e.logFn, actionID, "rollback_failed",
+			"manual rollback failed: "+execErr.Error())
+		return fmt.Errorf("executing rollback SQL: %w", execErr)
 	}
 	_, _ = value.NewPostgresRepository(e.pool).ZeroCreditOnRevert(ctx, actionID, "rolled_back")
 	return nil
@@ -99,14 +113,20 @@ func (e *Executor) loadRollbackSQL(ctx context.Context, actionID int64) (string,
 	if category == "sre_maintenance" && statisticsRun(ctx) == nil {
 		return "", fmt.Errorf("SRE maintenance rollback requires its typed runner")
 	}
-	if outcome == "rolled_back" {
+	if change.FromAction(outcome, "").Result == "undone" {
 		return "", fmt.Errorf("action already rolled back")
+	}
+	if !change.FromAction(outcome, "").CanUndo() {
+		return "", fmt.Errorf("action is not in a reversible state (%s)", outcome)
 	}
 	if err := refusedRevertRetry(outcome, reason); err != nil {
 		return "", err
 	}
 	if rollbackSQL == nil || strings.TrimSpace(*rollbackSQL) == "" {
 		return "", fmt.Errorf("action has no rollback SQL")
+	}
+	if err := RejectSignalRollback(*rollbackSQL); err != nil {
+		return "", err
 	}
 	if err := ValidateExecutorSQL(*rollbackSQL); err != nil {
 		return "", fmt.Errorf("rollback SQL validation: %w", err)
@@ -115,8 +135,18 @@ func (e *Executor) loadRollbackSQL(ctx context.Context, actionID int64) (string,
 }
 
 func (e *Executor) claimRollback(ctx context.Context, actionID int64) bool {
+	if q, ok := ctx.Value(approvedProposalKey{}).(store.QueuedAction); ok &&
+		(IsDropRestoreCard(q) || IsRevertCard(q)) {
+		claimed, err := store.NewActionStore(e.pool).ClaimApprovedRecovery(ctx, q, actionID)
+		if err != nil {
+			e.logFn("rollback", "claim approved recovery of action %d: %v", actionID, err)
+		}
+		return claimed
+	}
 	tag, err := e.pool.Exec(ctx, `/* pg_sage executor */ UPDATE sage.action_log
 		SET outcome = 'rolling_back', measured_at = now()
-		WHERE id = $1 AND outcome NOT IN ('rolled_back', 'rolling_back')`, actionID)
+		WHERE id = $1 AND outcome IN ('success','monitoring','pending','interrupted',
+		 'unverifiable','verification_expired','applied_pending_restart',
+		 'rollback_failed','rollback_skipped','rollback_withheld')`, actionID)
 	return err == nil && tag.RowsAffected() == 1
 }

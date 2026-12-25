@@ -204,11 +204,11 @@ func allowNamedRead(w http.ResponseWriter, name string, visible map[string]bool)
 		return true
 	}
 	if err := validateDatabaseParam(name); err != nil {
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 		return false
 	}
 	if !visible[name] {
-		jsonError(w, "database not found", http.StatusNotFound)
+		deny(w, "database not found", http.StatusNotFound)
 		return false
 	}
 	return true
@@ -226,7 +226,7 @@ func (a *databaseAuthz) visibleTo(ctx context.Context, user *auth.User) (map[str
 }
 
 func writeFleetScopeRequired(w http.ResponseWriter) {
-	sreErrorCode(w, "this view spans databases and you can read only the databases "+
+	denyCode(w, "this view spans databases and you can read only the databases "+
 		"you are granted; open one of your databases, or ask an admin",
 		"fleet_scope_required", http.StatusForbidden)
 }

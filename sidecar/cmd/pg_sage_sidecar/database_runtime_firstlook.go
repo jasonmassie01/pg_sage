@@ -118,7 +118,7 @@ func (rt *databaseRuntime) startFirstLook() {
 		facts: rt.facts, logf: logStructuredWrapper,
 		opts: rt.resolveFirstLookOptions(rt.ctx), life: rt.ctx,
 		reprobe: rt.reprobeCapabilities}
-	if rt.llmOn {
+	if rt.generalLLM != nil {
 		run.summarizer = firstlook.NewSummarizer(rt.generalLLM)
 		run.model = rt.generalLLM.Model()
 	}
@@ -157,7 +157,7 @@ func (rt *databaseRuntime) resolveFirstLookOptions(ctx context.Context) firstloo
 // budget: safety.query_timeout_ms lowers it only when the operator set it
 // (operatorSet; nil when unknown, which keeps it), never pg_sage's default.
 func firstLookOptions(c *config.Config, operatorSet map[string]bool) firstlook.Options {
-	th := firstlook.DefaultThresholds()
+	th := firstlook.DetectorThresholds()
 	if c.Analyzer.XIDWraparoundWarning > 0 && c.Analyzer.XIDWraparoundCritical > 0 {
 		th.XIDWarnFraction = firstlook.XIDFraction(c.Analyzer.XIDWraparoundWarning)
 		th.XIDCriticalFraction = firstlook.XIDFraction(c.Analyzer.XIDWraparoundCritical)

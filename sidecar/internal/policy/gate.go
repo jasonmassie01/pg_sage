@@ -48,11 +48,14 @@ func (gate *authorizationGate) Explain(ctx context.Context, req ActionRequest) D
 }
 
 // evaluateRequest is evaluate without the policy provenance stamp.
-func (gate *authorizationGate) evaluateRequest(ctx context.Context, req ActionRequest) Decision {
+func (gate *authorizationGate) evaluateRequest(
+	ctx context.Context, req ActionRequest,
+) (result Decision) {
 	runtime, err := gate.runtime(ctx, req)
 	if err != nil {
 		return blocked(ReasonPolicyUnavailable, err.Error())
 	}
+	defer func() { result.IndexSpace = runtime.IndexSpace }()
 	stopped, isStop := hardStop(runtime, req)
 	if isStop && !IsNarrowing(req) {
 		return stopped
@@ -69,6 +72,9 @@ func (gate *authorizationGate) evaluateRequest(ctx context.Context, req ActionRe
 	if IsNarrowing(req) {
 		return narrowingDecision(req, isStop)
 	}
+	if decision, stop := permissionHold(runtime, req); stop {
+		return decision
+	}
 	if req.Principal != nil {
 		return gate.agentDecision(ctx, runtime, req)
 	}
@@ -84,18 +90,7 @@ func (gate *authorizationGate) evaluateRequest(ctx context.Context, req ActionRe
 	if IsDropRestore(req) {
 		return gate.dropRestoreDecision(ctx, runtime, req)
 	}
-	if observeOnly(runtime) {
-		return blockedAs(VerdictObserveOnly, ReasonObserveOnly)
-	}
-	if runtime.TrustLevel != TrustAdvisory && runtime.TrustLevel != TrustAutonomous {
-		return blocked(ReasonUnknownTrustLevel, runtime.TrustLevel)
-	}
-	doc, decision, stop, note := gate.documentDecision(ctx, req)
-	if !stop {
-		decision = withDocumentBounds(doc, gate.selfInitiatedDecision(doc, runtime, req))
-	}
-	decision = note.stamp(gate.restrictAutonomy(ctx, doc, runtime, req, decision))
-	return gate.awaitVerification(ctx, req, decision)
+	return gate.proposalDecision(ctx, runtime, req)
 }
 
 // selfInitiatedDecision lets trust, mode, tier flags and ramp decide first.
@@ -123,7 +118,7 @@ func (gate *authorizationGate) selfInitiatedDecision(
 // documentDecision applies the standing policy document: change class,
 // approval requirements and the usage limits of the request's budget kind.
 func (gate *authorizationGate) documentDecision(
-	ctx context.Context, req ActionRequest,
+	ctx context.Context, req ActionRequest, runtime RuntimeState,
 ) (Document, Decision, bool, budgetNote) {
 	doc, err := gate.policy(ctx, req)
 	if err != nil || ValidateDocument(doc) != nil {
@@ -147,10 +142,14 @@ func (gate *authorizationGate) documentDecision(
 	if err != nil {
 		return doc, blocked(ReasonPolicyUnavailable, err.Error()), true, budgetNote{}
 	}
+	usage.StorageBytes = chargeStorage(usage.StorageBytes, runtime.IndexSpace)
 	kind := BudgetKindFor(req)
 	note := budgetNote{read: true, kind: kind, rows: usage.RequestRowsRewritten,
 		bypass: BudgetBypassFor(req, gate.now())}
 	if decision, stop := limitDecision(doc, kind, usage, note.bypass != ""); stop {
+		if runtime.Permission != nil {
+			decision = reviewSharedLimit(doc, usage, decision)
+		}
 		return doc, decisionForRequest(req, decision), true, note
 	}
 	return doc, Decision{}, false, note
@@ -187,6 +186,9 @@ func hardStop(runtime RuntimeState, req ActionRequest) (Decision, bool) {
 	}
 	if runtime.EmergencyStop {
 		return blocked(ReasonEmergencyStop, ""), true
+	}
+	if runtime.StopUnknown {
+		return blocked(ReasonStopUnknown, ""), true
 	}
 	if runtime.IsReplica && !requestIsReadOnly(req) {
 		return blocked(ReasonReplicaMutation, ""), true

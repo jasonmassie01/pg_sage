@@ -121,6 +121,7 @@
     "TimeoutSeconds": 30,
     "TokenBudgetDaily": 500000,
     "FleetTokenBudgetDaily": 0,
+    "DailyTokens": 500000,
     "GlobalTokenBudgetDaily": 0,
     "ContextBudgetTokens": 8192,
     "CooldownSeconds": 300,
@@ -192,7 +193,7 @@
     "BudgetProposals": true
   },
   "Briefing": {
-    "Schedule": "0 6 * * *",
+    "Schedule": "0 9 * * 1",
     "Channels": [
       "stdout"
     ],
@@ -283,7 +284,7 @@
     "ConnectionSaturationPct": 80,
     "ReplicationLagThresholdS": 30,
     "WALSpikeMultiplier": 2,
-    "LockChainIntervalSeconds": 60,
+    "LockChainIntervalSeconds": 15,
     "NarrationEnabled": true,
     "LogFastPathIntervalSeconds": 5,
     "LogQuietMinutes": 0,
@@ -461,7 +462,7 @@
     "SlowQueryEnabled": false
   },
   "SchemaLint": {
-    "Enabled": false,
+    "Enabled": true,
     "ScanIntervalMinutes": 60,
     "IncludeSchemas": null,
     "ExcludeSchemas": null,
@@ -469,10 +470,10 @@
     "MinTableRows": 0
   },
   "Migration": {
-    "Enabled": false,
+    "Enabled": true,
     "Mode": "",
-    "LogDetection": false,
-    "ActivityPolling": false,
+    "LogDetection": true,
+    "ActivityPolling": true,
     "PollIntervalSeconds": 5,
     "DDLRowThreshold": 0,
     "QueueWaitersThreshold": 0,
@@ -507,6 +508,10 @@
     "ServerName": ""
   },
   "OAuth": {
+    "AllowedEmails": null,
+    "AllowedDomains": null,
+    "AllowedOrgs": null,
+    "TrustIssuerEmail": false,
     "Enabled": false,
     "Provider": "",
     "ClientID": "",
@@ -631,10 +636,25 @@
     "DailyTokensPerUser": 100000,
     "MaxTokensPerQuestion": 40000,
     "RetentionDays": 30,
-    "MaxSecondsPerQuestion": 60,
+    "MaxSecondsPerQuestion": 90,
     "MaxConcurrentRuns": 4
   },
   "Review": {
+    "DeepReview": {
+      "Enabled": false,
+      "DiscoveryEnabled": true,
+      "ProposalsEnabled": false,
+      "CloneExperiments": false,
+      "ScheduleDays": 7,
+      "MaxActive": 1,
+      "MaxSteps": 12,
+      "MaxToolCalls": 20,
+      "MaxSeconds": 300,
+      "MaxTokens": 100000,
+      "MaxDays": 14,
+      "HistoryProfile": "review_telemetry_v1",
+      "LiveProfile": "review_catalog_v1"
+    },
     "Enabled": true,
     "GradeIntervalHours": 24,
     "WindowDays": 90,
@@ -886,13 +906,18 @@
   "Checks": null,
   "Databases": null,
   "Defaults": {
+    "Permission": "",
     "MaxConnections": 0,
     "TrustLevel": "",
     "ExecutionMode": "",
     "CollectorIntervalSeconds": 0,
     "AnalyzerIntervalSeconds": 0
   },
+  "Log": {
+    "Format": "text"
+  },
   "API": {
+    "PublicURL": "",
     "ListenAddr": "0.0.0.0:8080",
     "TrustedProxies": null,
     "TrustedOrigins": null,

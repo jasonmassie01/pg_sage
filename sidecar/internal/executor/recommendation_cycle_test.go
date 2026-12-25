@@ -13,6 +13,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/policy"
 	"github.com/pg-sage/sidecar/internal/recommendation"
+	"github.com/pg-sage/sidecar/internal/store"
 )
 
 // fixedGate returns one verdict for every authorization and previews
@@ -264,9 +265,9 @@ func TestRunCycleQueuesApprovalPinnedToRevision(t *testing.T) {
 	}
 }
 
-// An operator approval recorded durably is executed by the cycle under
-// the operator's authorization, and the audit keeps the approver.
-func TestRunCycleExecutesOperatorApproval(t *testing.T) {
+// A bare durable approval has no reviewed queue owner. The scheduler may
+// never turn that row into a second execution path.
+func TestRunCycleRequiresAReviewedQueueDecision(t *testing.T) {
 	fx := newRecFixture(t, autovacuumProbe2, policy.VerdictExecute)
 	rec := fx.propose(t)
 	if _, err := fx.recs.Approve(fx.ctx, rec.ID, rec.ContentHash, "user:5"); err != nil {
@@ -274,15 +275,42 @@ func TestRunCycleExecutesOperatorApproval(t *testing.T) {
 	}
 	fx.exec.RunCycle(fx.ctx, false)
 	got := fx.get(t, rec.ID)
-	if got.State != recommendation.StateVerifying || got.ApprovedBy != "user:5" ||
-		got.ActionLogID == nil {
-		t.Fatalf("operator approval: %+v", got)
+	if got.State != recommendation.StateSuperseded || got.ActionLogID != nil ||
+		fx.actionRows(t) != 0 || fx.probeApplied(t) {
+		t.Fatalf("operator approval without a queue decision: %+v", got)
 	}
-	var approvedBy *int
-	if err := fx.pool.QueryRow(fx.ctx, `SELECT approved_by FROM sage.action_log
-		WHERE id=$1`, *got.ActionLogID).Scan(&approvedBy); err != nil ||
-		approvedBy == nil || *approvedBy != 5 {
-		t.Fatalf("action approved_by = %v (%v), want 5", approvedBy, err)
+}
+
+func TestRunCycleLeavesClaimedApprovalToItsWorker(t *testing.T) {
+	f := newRecFixture(t, autovacuumProbe2, policy.VerdictExecute)
+	queue := store.NewActionStore(f.pool)
+	f.exec.WithActionStore(queue, "approval")
+	rec := f.propose(t)
+	c, err := f.recs.FindForOperator(f.ctx, f.id, f.sql)
+	if err != nil || c == nil {
+		t.Fatalf("candidate %v %v", c, err)
+	}
+	id, err := f.exec.proposeForApproval(f.ctx, int(f.id), f.f, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := queue.Approve(f.ctx, id, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec.RunCycle(f.ctx, false)
+	if f.actionRows(t) != 0 || f.probeApplied(t) ||
+		f.get(t, rec.ID).State != recommendation.StateApproved {
+		t.Fatal("cycle raced the owner of the queue decision")
+	}
+	run, err := f.exec.RunApprovedAction(f.ctx, *a, 7)
+	if err != nil || run.ActionLogID <= 0 || f.actionRows(t) != 1 || !f.probeApplied(t) {
+		t.Fatalf("worker run = %+v %v", run, err)
+	}
+	var approvedBy int
+	if err := f.pool.QueryRow(f.ctx, "SELECT approved_by FROM sage.action_log WHERE id=$1",
+		run.ActionLogID).Scan(&approvedBy); err != nil || approvedBy != 7 {
+		t.Fatalf("approval actor %d %v", approvedBy, err)
 	}
 }
 
@@ -328,9 +356,10 @@ func TestExecuteManualRaceExactlyOneRuns(t *testing.T) {
 		switch {
 		case errs[i] == nil && ids[i] > 0:
 			ran++
-		// The loser is stopped by the typed-target lease on the table, or,
-		// when it arrives after the winner released it, by the claim.
+		// The loser waits for the winner's place (one change at a time) and
+		// then finds the finding acted on, or its claim gone.
 		case errors.Is(errs[i], recommendation.ErrConflict) ||
+			errors.Is(errs[i], ErrFindingNotActionable) ||
 			errors.Is(errs[i], ErrTargetLeased):
 			refused++
 		}

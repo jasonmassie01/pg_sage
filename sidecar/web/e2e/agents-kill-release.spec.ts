@@ -13,7 +13,7 @@
 import { test, expect, type Browser, type Page } from '@playwright/test'
 import { mockAllAPIs } from './fixtures'
 import {
-  ADMIN1, ADMIN2, ALPHA_ID, AgentsMock, installAgentsMock, type MockUser,
+  ADMIN1, ADMIN2, ALPHA_ID, AgentsMock, fixtureReviewKey, installAgentsMock, type MockUser,
 } from './mocks/agents'
 
 async function openAgents(page: Page, mock: AgentsMock, user: MockUser): Promise<void> {
@@ -82,7 +82,8 @@ test.describe('Agents kill, unfreeze and second-admin release (mocked)', () => {
     const fleet = page.getByTestId('agents-freeze-fleet')
     await expect(fleet).toContainText('Every agent is frozen (fleet)')
     await expect(fleet).toContainText('kill: runaway agent. Set by admin1@example.com')
-    await expect(fleet).toContainText('A kill set it: releasing it needs two admins.')
+    await expect(fleet).toContainText(
+      'Release normally needs two admins. Single-operator mode allows one with a reason.')
     await expect(page.getByTestId('agent-status-alpha')).toHaveText('frozen')
 
     const first = await release(page, 'fleet', 'incident over')
@@ -91,7 +92,7 @@ test.describe('Agents kill, unfreeze and second-admin release (mocked)', () => {
       requested_by: ADMIN1.email, quorum: 2 })
     await expect(page.getByTestId('agents-freeze-result-fleet')).toHaveText(
       'Pending second admin (request #43, started by admin1@example.com). ' +
-      "Another admin, not an agent's sponsor, releases it too.")
+      'A different admin must release this freeze too. Individual agent freezes stay in place.')
     await expect(page.getByTestId('agents-freeze-pending-fleet'))
       .toContainText('Release #43 requested by admin1@example.com')
 
@@ -111,8 +112,11 @@ test.describe('Agents kill, unfreeze and second-admin release (mocked)', () => {
     // Releasing the fleet flag does not unfreeze the agents themselves.
     await expect(page.getByTestId('agent-status-alpha')).toHaveText('frozen')
     expect(mock.calls('POST', '/api/v1/agents/kill/release').map(c => [c.user, c.body]))
-      .toEqual([[ADMIN1.email, { scope: 'all', reason: 'incident over' }],
-        [ADMIN2.email, { scope: 'all', reason: 'confirmed over' }]])
+      .toEqual([
+        [ADMIN1.email, { scope: 'all', reason: 'incident over', review_key: fixtureReviewKey(41) }],
+        [ADMIN2.email, { scope: 'all', reason: 'confirmed over',
+          review_key: fixtureReviewKey(41, 43) }],
+      ])
     await page2.context().close()
   })
 
@@ -275,7 +279,8 @@ test.describe('Agents kill, unfreeze and second-admin release (mocked)', () => {
     const first = await release(page, 'database-orders', 'fixed')
     expect(first.status).toBe(202)
     expect(mock.calls('POST', '/api/v1/agents/kill/release').map(c => c.body))
-      .toEqual([{ scope: 'database', database: 'orders', reason: 'fixed' }])
+      .toEqual([{ scope: 'database', database: 'orders', reason: 'fixed',
+        review_key: fixtureReviewKey(41) }])
   })
 
   test('an agent frozen from its drawer is unfrozen by one admin', async ({ page }) => {
@@ -302,7 +307,7 @@ test.describe('Agents kill, unfreeze and second-admin release (mocked)', () => {
     expect(mock.calls('POST', `/api/v1/agents/${ALPHA_ID}/freeze`).map(c => c.body))
       .toEqual([{ reason: 'investigating' }])
     expect(mock.calls('POST', `/api/v1/agents/${ALPHA_ID}/unfreeze`).map(c => c.body))
-      .toEqual([{ reason: 'cleared' }])
+      .toEqual([{ reason: 'cleared', review_key: fixtureReviewKey(101) }])
   })
 
   test('a widening edit waits for a second admin', async ({ page }) => {

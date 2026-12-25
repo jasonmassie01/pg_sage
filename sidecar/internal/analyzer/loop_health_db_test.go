@@ -42,6 +42,44 @@ func TestTrackedCycle_FreshThenStaleSnapshot(t *testing.T) {
 	}
 }
 
+// Keep periodic ticks out of this test. Only startup and the operator's
+// recheck should run, each producing its own snapshot and review wake-up.
+func TestTrackedCycle_StartupAndRecheckSignalOnce(t *testing.T) {
+	pool, _ := preflightPool(t)
+	cfg := testConfigLive()
+	cfg.Collector.IntervalSeconds, cfg.Analyzer.IntervalSeconds = 3600, 3600
+	cfg.Safety.CPUCeilingPct = 100
+	c := collector.New(pool, cfg, 170000, noopLog)
+	a := New(pool, cfg, c, nil, nil, nil, nil, noopLog)
+	a.loops = selfbudget.NewLoops()
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	collected, analyzed := make(chan struct{}), make(chan struct{})
+	go func() { defer close(collected); c.Run(ctx) }()
+	go func() { defer close(analyzed); a.Run(ctx) }()
+	defer func() { cancel(); <-analyzed; <-collected }()
+
+	for want := int64(1); want <= 2; want++ {
+		if want == 2 {
+			if err := a.CheckAgain(ctx); err != nil {
+				t.Fatalf("recheck: %v", err)
+			}
+		}
+		select {
+		case <-a.ReviewReady():
+		case <-ctx.Done():
+			t.Fatalf("missing review signal after run %d: %v", want, ctx.Err())
+		}
+		cost := a.loops.Snapshot()["analyzer"]
+		if cost.Runs != want || cost.Errors != 0 || cost.LastSuccess.IsZero() {
+			t.Fatalf("after run %d: analyzer loop = %+v", want, cost)
+		}
+	}
+	previous, latest := c.PreviousSnapshot(), c.LatestSnapshot()
+	if previous == nil || latest == nil || !latest.CollectedAt.After(previous.CollectedAt) {
+		t.Fatal("operator recheck did not collect a newer snapshot")
+	}
+}
+
 // testConfigLive is the preflight fixture's settings without its log tap.
 func testConfigLive() *config.Config {
 	cfg := config.DefaultConfig()

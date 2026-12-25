@@ -49,11 +49,10 @@ var toolDescriptions = map[string]string{
 		"DBA-hours saved by period, feature and database, incidents avoided, hours still " +
 		"pending and a daily trend; partial and unavailable name any source that could not " +
 		"be read. Never changes anything: it is read-only and never writes",
-	"get_ledger": "Use when you audit what pg_sage's policy check decided. Returns the " +
-		"newest policy decision records (evidence_id, decision, feature), narrowed by filter " +
-		"{decision, feature, limit 1-1000, default 100}. Never approves and never changes a " +
-		"record. It holds decisions, not results: get_outcomes has what an executed change " +
-		"did",
+	"get_ledger": "Use when following a held change or checking a policy decision. " +
+		"Returns database, entries and truncated. Match filter.evidence_id to the receipt. " +
+		"A limit of 1 to 1000 defaults to 100. Never approves and never changes a record. " +
+		"To verify execution, call get_outcomes with the same database and evidence",
 	"sre_list_incidents": "Use when you look for what is wrong now or was recently. Returns " +
 		"pg_sage's investigations of incidents and plan regressions: family, state, issue " +
 		"and conclusion. Never opens or changes an investigation; read-only",
@@ -162,8 +161,8 @@ var toolDescriptions = map[string]string{
 		"effects. Agents get plan-only EXPLAIN as their own database role. Never analyzes a " +
 		"write",
 	"whatif_index": "Use when you want to know whether an index would help before you " +
-		"propose it. Returns the planner cost of the workload queries with and without a " +
-		"hypothetical HypoPG index, or that HypoPG is not installed. Never builds an index",
+		"propose it. Omit query_ids to compare up to five queries on this table by total time. " +
+		"Returns per-query planner costs or why HypoPG could not test it. Never builds an index",
 	"lint_migration": "Use when you are about to ship migration SQL. Returns, per statement, " +
 		"the lock level, table rewrite, estimated lock time, risk score and the safe " +
 		"alternative, from pg_sage's DDL classifier and live table statistics. Never runs " +
@@ -249,11 +248,11 @@ var toolDescriptions = map[string]string{
 		"value, limits and freshness: replica lag, transaction and multixact ID age, a vacuum or " +
 		"lock queue on the target table, WAL rate and free storage, cached 2 s per table. Never " +
 		"pauses the job for you: it never acts on the database or the job",
-	"get_inbox": "Use when you need what waits on a person: change approvals, plans, " +
-		"autonomy promotions, proposed facts, unsigned runbooks, agent capability requests, " +
-		"policy proposals. Returns the items, highest risk first, with counts by kind; a " +
-		"source it could not read is named in errors. Never decides: it never approves, a " +
-		"person decides each item on its page (href)",
+	"get_inbox": "Use when a person needs to check approvals, recovery or advice. " +
+		"Set attention=true to include unsettled executions and Senior DBA work on " +
+		"monitored databases. Returns items and counts by kind. Inspect errors, " +
+		"lower_bound and truncated. Check action history and live state before " +
+		"retrying a change. Never runs a change and never approves a request",
 	"get_workload_pack": "Use when a model needs a database's workload evidence. Returns a " +
 		"pack's model tier (redacted column statistics, sanitized statement texts, plan " +
 		"shapes, schema, settings, sparkline PNGs) and its size. Never writes; it never " +
@@ -264,11 +263,12 @@ var toolDescriptions = map[string]string{
 		"measured effect, its verdict (pending until judged) and whether it can still be " +
 		"rolled back, plus the share with a measured effect. Never changes anything; " +
 		"read-only",
-	"get_request_status": "Use when a held result gave you a handle and you want its " +
-		"state now. Returns state, decided_by_kind, outcome and next for your own " +
-		"request only; another principal's handle is not_found. Never decides or waits",
-	"wait_for_decision": "Use when a held result gave you a handle and you want to wait " +
-		"for its next state instead of polling. Returns when it changes, at timeout_seconds " +
-		"(at most 60; state pending, next wait_for_decision) or state unknown. Never " +
-		"decides; at most 5 waits per principal",
+	"get_request_status": "Use when you have a request handle and its database. Returns state, " +
+		"decided_by_kind, outcome and next for your own request. Another principal's " +
+		"handle is not_found. For halted plans, check recovery and open href on that same " +
+		"database before considering a retry. Never decides or waits",
+	"wait_for_decision": "Use when waiting for a request's next state. Returns immediately " +
+		"for a final item or a recovery needing inspection. Otherwise it returns on a " +
+		"change, timeout_seconds (up to 60) or state unknown. Never decides. Each " +
+		"principal may have five open waits",
 }

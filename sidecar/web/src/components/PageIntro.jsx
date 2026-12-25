@@ -1,13 +1,12 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
-import { PostgresMeme } from './PostgresMeme'
+import { GuideStep } from './GuideStep'
 import { findRoute } from '../routes'
 import { isFirstVisit, markVisited } from '../lib/pageIntro'
 
-// PageIntro holds the meme and "What's here" guide above every signed-in
-// page (ux-05c, decision D5). It opens on the first visit to each page and
-// is a one-line "About this page" toggle afterwards; a page the viewer opens
-// collapses again on the next page. Below 768 px it is not shown at all.
+// PageIntro offers the "What's here" guide above every signed-in
+// page. The first visit opens it when there is room for the first decision
+// underneath. Short screens start with the toggle. Phones use inline help.
 
 export const PHONE_QUERY = '(max-width: 767px)'
 
@@ -28,12 +27,18 @@ function pageKey(route) {
   return match ? match.id : 'not-found'
 }
 
-export function PageIntro({ route, guide, rotation }) {
+function firstView(page, phone) {
+  const short = window.matchMedia?.('(max-height: 899px)').matches
+  // An unseen phone visit may still reveal the guide when widened to a tablet.
+  return { page, open: (phone || !short) && isFirstVisit(page) }
+}
+
+export function PageIntro({ route, guide, role }) {
   const page = pageKey(route)
   const phone = useSyncExternalStore(subscribePhone, isPhone)
-  const [state, setState] = useState(() => ({ page, open: isFirstVisit(page) }))
+  const [state, setState] = useState(() => firstView(page, phone))
   // A new page starts from its own first-visit rule, not the last page's toggle.
-  if (state.page !== page) setState({ page, open: isFirstVisit(page) })
+  if (state.page !== page) setState(firstView(page, phone))
   // A page hidden on a phone was not seen, so the visit is not recorded.
   useEffect(() => { if (!phone) markVisited(page) }, [page, phone])
 
@@ -49,9 +54,12 @@ export function PageIntro({ route, guide, rotation }) {
         About this page
       </button>
       {open && (
-        <div id="page-intro-body">
-          <PostgresMeme route={route} guide={guide} rotation={rotation} />
-        </div>
+        <aside id="page-intro-body" className="postgres-tab-intro" data-testid="tab-introduction"
+          aria-label={`About ${guide.title}`}>
+          <h2>About {guide.title}</h2>
+          <p>{guide.description}</p>
+          <GuideStep id={page} title={guide.title} role={role} />
+        </aside>
       )}
     </section>
   )

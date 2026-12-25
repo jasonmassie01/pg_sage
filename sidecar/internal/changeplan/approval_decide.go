@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -23,6 +24,34 @@ var (
 	ErrNotCancellable = errors.New("changeplan: only an approved or halted plan, or a " +
 		"running one with no step in flight, can be cancelled")
 )
+
+type reviewedPlanKey struct{}
+
+type reviewedPlan struct {
+	hash string
+	at   time.Time
+}
+
+// WithReviewedPlan binds a reject, cancel or resume request to the plan
+// hash and update time the caller saw. The resume body still needs its hash.
+func WithReviewedPlan(ctx context.Context, hash string, at time.Time) context.Context {
+	return context.WithValue(ctx, reviewedPlanKey{}, reviewedPlan{hash, at})
+}
+
+// Compare after acquiring the plan lock. A second halt can have exactly
+// the same approval content as the first, so the timestamp matters too.
+func lockReviewedPlan(ctx context.Context, tx pgx.Tx, id int64) (Plan, error) {
+	p, err := lockPlan(ctx, tx, id)
+	if err != nil {
+		return Plan{}, err
+	}
+	seen, ok := ctx.Value(reviewedPlanKey{}).(reviewedPlan)
+	if ok && (seen.at.IsZero() || !seen.at.Equal(p.UpdatedAt) ||
+		seen.hash != p.PlanHash || seen.hash != PlanHash(p)) {
+		return Plan{}, fmt.Errorf("%w (plan %d)", ErrStaleHash, id)
+	}
+	return p, nil
+}
 
 // checkReason trims reason and requires 1..200 characters (blank is
 // allowed when optional).
@@ -82,9 +111,7 @@ func (s *Store) Cancel(ctx context.Context, planID int64, reason string, userID 
 // with every step pending, ended or waiting on a person.
 func cancellable(p Plan) bool {
 	switch p.Status {
-	case StatusApproved, StatusHalted:
-		return true
-	case StatusRunning:
+	case StatusApproved, StatusHalted, StatusRunning:
 		for _, st := range p.Steps {
 			if inFlightStates[st.Runtime.State] {
 				return false
@@ -102,7 +129,7 @@ func endPlan(ctx context.Context, tx pgx.Tx, planID int64, to Status, kind Event
 	if userID <= 0 {
 		return errors.New("no person decided")
 	}
-	p, err := lockPlan(ctx, tx, planID)
+	p, err := lockReviewedPlan(ctx, tx, planID)
 	if err != nil {
 		return err
 	}
@@ -116,12 +143,38 @@ func endPlan(ctx context.Context, tx pgx.Tx, planID int64, to Status, kind Event
 		return err
 	}
 	detail := map[string]any{"from_status": string(p.Status)}
+	if to == StatusCancelled {
+		if err := cancelWaiting(ctx, tx, p, detail); err != nil {
+			return err
+		}
+	}
 	if reason != "" {
 		detail["reason"] = reason
 	}
 	_, err = AppendEvent(ctx, tx, Event{PlanID: planID, Kind: kind, PlanHash: p.PlanHash,
 		Actor: userActor(userID), Detail: detail})
 	return err
+}
+
+// Cancellation withdraws any outstanding instruction. The person cancelling
+// must reconcile effects already performed outside pg_sage; record which ones.
+func cancelWaiting(ctx context.Context, tx pgx.Tx, p Plan, detail map[string]any) error {
+	for _, s := range p.Steps {
+		why := "plan cancelled before execution"
+		switch s.Runtime.State {
+		case StatePending, StateAwaitingApproval:
+		case StateAwaitingOperator:
+			why = "instruction withdrawn; reconcile any external change before issuing new work"
+			detail["withdrawn_operator_step"] = s.Ordinal
+			detail["reconciliation"] = why
+		default:
+			continue
+		}
+		if err := personMove(ctx, tx, p.ID, s.ID, s.Runtime.State, StateSkipped, why, false); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Resume sets halted plan planID running again at planHash, the hash the
@@ -139,7 +192,7 @@ func (s *Store) Resume(ctx context.Context, planID int64, planHash string, userI
 		if userID <= 0 {
 			return errors.New("no person decided")
 		}
-		p, err := lockPlan(ctx, tx, planID)
+		p, err := lockReviewedPlan(ctx, tx, planID)
 		if err != nil {
 			return err
 		}
@@ -166,6 +219,11 @@ func resumeSteps(ctx context.Context, tx pgx.Tx, p Plan, userID int) error {
 	actor := userActor(userID)
 	var resumed []int
 	for _, st := range p.Steps {
+		if st.Runtime.State == StateHalted &&
+			strings.HasPrefix(st.Runtime.StateReason, ReasonInterruptedUnknown) {
+			return fmt.Errorf("%w: reconcile the interrupted action and cancel this plan",
+				ErrNotResumable)
+		}
 		if haltReason(st) == "" {
 			continue
 		}

@@ -48,6 +48,11 @@ func ownershipGrants(g GrantStatus, role string) []Grant {
 			Present: &missing,
 			Detail: fmt.Sprintf("%s owns %d %s", owner, o.Tables,
 				plural(o.Tables, "table", "tables"))}
+		if o.Restricted {
+			gr.Why = "This owner has elevated rights or controls tables with row security. " +
+				"Ask an administrator to review a dedicated owner role."
+			gr.SQL = "-- Review ownership and row security with the database administrator."
+		}
 		if o.Superuser {
 			gr.Why = superOwnerWhy
 			gr.SQL = "-- superuser owner: reassign its tables to an ordinary role, " +

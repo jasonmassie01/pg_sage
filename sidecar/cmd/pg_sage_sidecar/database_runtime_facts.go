@@ -84,7 +84,7 @@ func (rt *databaseRuntime) factWorkerOptions() facts.WorkerOptions {
 		NotifyExpired: rt.notifyFactExpired,
 		LogFn:         logStructuredWrapper,
 	}
-	if rt.llmOn {
+	if rt.generalLLM != nil {
 		opts.Model = facts.NewModelProposer(rt.generalLLM).WithLog(logStructuredWrapper)
 		opts.ModelEvidence = func(ctx context.Context) ([]facts.EvidenceItem, error) {
 			return facts.CollectModelEvidence(ctx, pool)

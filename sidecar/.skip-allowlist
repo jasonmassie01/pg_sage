@@ -100,6 +100,27 @@ internal/agentguard TestFreeze_Operator|TestFrozen_NoFlags|TestInflight_Register
 internal/agentguard TestCheckBackends_RegisteredRolePassesThenDrifts pg<16 # registering an agent role is PG16+ (posture-only on PG14/15)
 internal/agentguard/grants Test(Approve|CheckObjects|EffectivePrivileges|ExpireDue|Grant|LeaseActive|List|RegistryPrivileges|RequestCapability|Revoke)_.*|TestGrantNowAndRevokeNow pg<16 # agent grants need agent roles, PG16+ (posture-only on PG14/15)
 internal/agentguard/upkeep TestDrift_.*|TestEndToEnd_(RotationSetsANewPasswordAndSaysItIsScheduled|RetireDropsTheRolesAfterGrace|ObservationWithholdsRotation) pg<16 # drift, rotation and retire act on agent roles, PG16+ (posture-only on PG14/15)
+# Receipt tests below create agent roles. PG14/15 run TestEnsure_RefusedBeforePG16.
+internal/agentguard TestGuardEffectRegistryLossBlocksBlindRotation pg<16 # PG16 role rotation
+internal/agentguard TestGuardEffectConcurrentEnsureRotatesOnce pg<16 # PG16 role rotation
+internal/agentguard TestGuardEffectStartRequiredBeforeCreate pg<16 # PG16 role creation
+internal/agentguard TestGuardEffectCaptureBeforeRetirement pg<16 # PG16 role retirement
+internal/agentguard TestGuardEffectContainmentAndUnfreeze pg<16 # PG16 role containment
+internal/agentguard/grants TestGuardEffectGrantAndRevoke pg<16 # PG16 managed grant
+internal/agentguard/grants TestGuardEffectSettlementRollsBackGrant pg<16 # PG16 managed grant
+internal/agentguard/upkeep TestGuardEffectDriftCorrectionHasReceipt pg<16 # PG16 role upkeep
+# These cases use the same PG16+ managed roles. Only the fixture's own version
+# refusal may skip them. Keep the fleet topology and future release tests separate.
+internal/agentguard TestRelease_(AcknowledgesEachTransition|ConfirmsPendingRequest) pg<16 reason=/(^|:\s)role\smanagement\sneeds\sPostgreSQL\s16\+;\sTestEnsure_RefusedBeforePG16\scovers\solder\sservers$/ # PG16+ role release acknowledgments
+internal/agentguard TestRelease_ReviewVersion(ExpiresAndNeverStartsAnImplicitVote|RejectsRewrittenFlagAfterLockWait) pg<16 reason=/(^|:\s)role\smanagement\sneeds\sPostgreSQL\s16\+;\sTestEnsure_RefusedBeforePG16\scovers\solder\sservers$/ # PG16+ role release review
+internal/agentguard TestRelease_(SplitPoolBusyAndCancelled|ServerMustSupplyCurrentAuthority|RejectsUncommittedFlag) pg<16 reason=/(^|:\s)role\smanagement\sneeds\sPostgreSQL\s16\+;\sTestEnsure_RefusedBeforePG16\scovers\solder\sservers$/ # PG16+ role release authority
+internal/agentguard TestRelease_(DisabledReviewerAfterRestart|ApprovalExpiresDuringLockWait|StaleFleetQuorumCannotClearFlag|ReviewerLockContentionFailsClosed) pg<16 reason=/(^|:\s)role\smanagement\sneeds\sPostgreSQL\s16\+;\sTestEnsure_RefusedBeforePG16\scovers\solder\sservers$/ # PG16+ role release freshness
+internal/agentguard TestRelease_(ReplacementIsANewDecision|ChangedFleetMembership|MissingTargetCannotClear) pg<16 reason=/(^|:\s)role\smanagement\sneeds\sPostgreSQL\s16\+;\sTestEnsure_RefusedBeforePG16\scovers\solder\sservers$/ # PG16+ role release membership
+internal/agentguard TestRelease_(LegacyPendingReviewGrantsNoAuthority|IgnoredLedgerTransitionCannotLiftFreeze|RosterAcquisitionFailureKeepsTheCausePrivate) pg<16 reason=/(^|:\s)role\smanagement\sneeds\sPostgreSQL\s16\+;\sTestEnsure_RefusedBeforePG16\scovers\solder\sservers$/ # PG16+ role release ledger
+internal/agentguard TestGuard(Role(ReceiptCapacity|RetireCleanup|SingleConnectionCannotPublishAttempt)|ChangePreheldReview) pg<16 reason=/(^|:\s)role\smanagement\sneeds\sPostgreSQL\s16\+;\sTestEnsure_RefusedBeforePG16\scovers\solder\sservers$/ # PG16+ managed roles
+internal/agentguard/grants TestGuardGrantReceiptCapacity pg<16 reason=/(^|:\s)agent\sgrants\sneed\sPostgreSQL\s16\+\s\(role\smanagement\sis\sposture-only\sbelow\)$/ # PG16+ managed grants
+internal/agentguard/grants TestReviewedGrantRefusesAnotherDatabaseAndChangedContent pg<16 reason=/(^|:\s)agent\sgrants\sneed\sPostgreSQL\s16\+\s\(role\smanagement\sis\sposture-only\sbelow\)$/ # PG16+ reviewed grants
+internal/agentguard/upkeep TestGuardEffectStaleRevokeAttemptDoesNotBlockDriftCorrection pg<16 reason=/(^|:\s)agent\srole\smanagement\srequires\sPostgreSQL\s16\+\s\(server_version_num\s1[45][0-9]{4}\)$/ # PG16+ role upkeep
 internal/retention TestGuardQueryAuditPurge_GenericPlanUsesAnIndex pg<16 # EXPLAIN (GENERIC_PLAN) is PG16+
 # Found UNLISTED by the first PostgreSQL 15 run (env-pg-a); each reason= is the test's own skip text.
 internal/collector TestCapabilities_IOGateFollowsLiveVersion pg<16 reason=/needs\sa\sPG16\+\sserver\s\(pg_stat_io\)/ # pg_stat_io is PG16+

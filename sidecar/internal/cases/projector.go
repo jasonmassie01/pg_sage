@@ -281,7 +281,7 @@ func rollbackClassForAction(actionType string) string {
 func verificationPlanForAction(actionType string) []string {
 	if actionType == "analyze_table" {
 		return []string{
-			"verify last_analyze or analyze_count advanced",
+			"verify last_analyze and analyze_count changed together",
 			"rerun analyzer and confirm stale-stat case no longer fires",
 			"compare planner row-estimate error for tracked queries",
 		}
@@ -310,7 +310,7 @@ func verificationPlanForAction(actionType string) []string {
 		return queryRewriteVerificationPlan()
 	}
 	if actionType == "promote_role_work_mem" {
-		return roleWorkMemVerificationPlan()
+		return nil
 	}
 	if actionType == "retire_query_hint" {
 		return []string{"verify hint no longer appears in active hints"}
@@ -322,6 +322,10 @@ func verificationPlanForAction(actionType string) []string {
 			"monitor latency and plan stability after deployment",
 		}
 	}
+	return planningAndDDLVerification(actionType)
+}
+
+func planningAndDDLVerification(actionType string) []string {
 	if actionType == "investigate_query_plan" {
 		return []string{
 			"capture EXPLAIN plan for the query",

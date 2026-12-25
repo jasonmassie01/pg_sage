@@ -97,6 +97,13 @@ func (s *postgresSource) prepare(ctx context.Context) (Report, error) {
 		return Report{}, err
 	}
 	s.hnswIndexes, err = s.loadIndexes(ctx)
+	if err == nil && s.manifest.ComparePlanner {
+		// Restore the actual session's scan settings before every normal
+		// search and every candidate. Keep the shared safety controls.
+		if _, err = s.tx.Exec(ctx, "SAVEPOINT pg_sage_planner"); err != nil {
+			return Report{}, safeError("save planner settings", err)
+		}
+	}
 	return metadata, err
 }
 
@@ -114,21 +121,67 @@ func (s *postgresSource) observe(
 	if err := s.configureScan(ctx, variant); err != nil {
 		return observation{}, err
 	}
-	sql, args := buildSQL(s.manifest, s.extensionSchema, s.vectorType, q, variant == nil)
+	o, kind, err := s.search(ctx, q, variant == nil)
+	if s.manifest.ComparePlanner && kind != "hnsw" {
+		// A mixed or unknown plan cannot establish HNSW candidate use.
+		o.indexes = nil
+	}
+	return o, err
+}
+
+func (s *postgresSource) ordinary(ctx context.Context, q Query) (observation, string, error) {
+	if err := s.restorePlanner(ctx); err != nil {
+		return observation{}, "", err
+	}
+	return s.search(ctx, q, false)
+}
+
+func (s *postgresSource) restorePlanner(ctx context.Context) error {
+	if _, err := s.tx.Exec(ctx, "ROLLBACK TO SAVEPOINT pg_sage_planner"); err != nil {
+		return safeError("restore planner settings", err)
+	}
+	return nil
+}
+
+// Both normal and candidate timings start after inspecting the same bound
+// LIMIT k query. Exact truth has its own index-proof order and extra row.
+func (s *postgresSource) search(ctx context.Context, q Query,
+	exact bool) (observation, string, error) {
+	sql, args := buildSQL(s.manifest, s.extensionSchema, s.vectorType, q, exact)
 	var indexes []string
-	if variant != nil {
+	var kind string
+	if !exact {
 		var err error
-		indexes, err = s.planIndexes(ctx, sql, args)
+		indexes, kind, err = s.planIndexes(ctx, sql, args)
 		if err != nil {
-			return observation{}, err
+			return observation{}, "", err
 		}
 	}
 	started := time.Now()
 	rows, err := s.fetch(ctx, sql, args)
 	if err != nil {
-		return observation{}, err
+		return observation{}, "", err
 	}
-	return observation{rows: rows, indexes: indexes, elapsed: time.Since(started)}, nil
+	return observation{rows: rows, indexes: indexes, elapsed: time.Since(started)}, kind, nil
+}
+
+// Read after the first ordinary vector query has loaded the extension but
+// before the first SET LOCAL for an exact search or candidate.
+func (s *postgresSource) effective(ctx context.Context) (Variant, error) {
+	v := Variant{Name: "current"}
+	err := s.tx.QueryRow(ctx, `SELECT
+	  COALESCE(current_setting('hnsw.ef_search',true)::int,0),
+	  COALESCE(current_setting('hnsw.iterative_scan',true),''),
+	  current_setting('hnsw.max_scan_tuples',true)::int,
+	  current_setting('hnsw.scan_mem_multiplier',true)::float8`).
+		Scan(&v.EFSearch, &v.IterativeScan, &v.MaxScanTuples, &v.ScanMemMultiplier)
+	if err != nil {
+		return Variant{}, safeError("read current search settings", err)
+	}
+	if v.MaxScanTuples == nil || v.ScanMemMultiplier == nil {
+		return Variant{}, nil
+	}
+	return v, nil
 }
 
 // boundary reads the exact rows at or nearer than distance (the k-th exact
@@ -164,7 +217,16 @@ func (s *postgresSource) fetch(ctx context.Context, sql string, args []any) ([]r
 }
 
 func (s *postgresSource) configureScan(ctx context.Context, v *Variant) error {
-	for _, setting := range scanSettings(v) {
+	settings := scanSettings(v)
+	if s.manifest.ComparePlanner && v != nil {
+		if err := s.restorePlanner(ctx); err != nil {
+			return err
+		}
+		// Only the requested HNSW controls should vary. Do not switch on
+		// an access path the connected role explicitly disabled.
+		settings = variantSettings(v)
+	}
+	for _, setting := range settings {
 		if err := s.setLocal(ctx, setting[0], setting[1]); err != nil {
 			return err
 		}
@@ -178,8 +240,12 @@ func scanSettings(v *Variant) [][2]string {
 	if v == nil {
 		return [][2]string{{"enable_indexscan", "off"}, {"enable_indexonlyscan", "off"}}
 	}
-	return [][2]string{{"enable_indexscan", "on"}, {"enable_indexonlyscan", "on"},
-		{"hnsw.ef_search", strconv.Itoa(v.EFSearch)},
+	flags := [][2]string{{"enable_indexscan", "on"}, {"enable_indexonlyscan", "on"}}
+	return append(flags, variantSettings(v)...)
+}
+
+func variantSettings(v *Variant) [][2]string {
+	return [][2]string{{"hnsw.ef_search", strconv.Itoa(v.EFSearch)},
 		{"hnsw.iterative_scan", v.IterativeScan},
 		{"hnsw.max_scan_tuples", strconv.Itoa(v.maxScanTuples())},
 		{"hnsw.scan_mem_multiplier", strconv.FormatFloat(v.scanMemMultiplier(), 'g', -1, 64)}}

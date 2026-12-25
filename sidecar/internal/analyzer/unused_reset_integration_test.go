@@ -37,13 +37,16 @@ func newResetFixture(t *testing.T) *resetFixture {
 	if err := schema.Bootstrap(ctx, pool); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `CREATE TABLE public.reset_t (id int PRIMARY KEY, a int, b int);
-		INSERT INTO public.reset_t SELECT g, g, g FROM generate_series(1, 2000) g;
-		CREATE INDEX ix_seen ON public.reset_t (a);
-		CREATE INDEX ix_unseen ON public.reset_t (b);
+	// Keep both candidates over the 10 MiB floor throughout the simulated week.
+	if _, err := pool.Exec(ctx, `CREATE TABLE public.reset_t
+		  (id int PRIMARY KEY, a int, b int, payload text);
+		INSERT INTO public.reset_t SELECT g, g, g, repeat('a',448) FROM generate_series(1,24576) g;
+		CREATE INDEX ix_seen ON public.reset_t (a) INCLUDE (payload);
+		CREATE INDEX ix_unseen ON public.reset_t (b) INCLUDE (payload);
 		ANALYZE public.reset_t`); err != nil {
 		t.Fatalf("fixture: %v", err)
 	}
+	assertUnusedIndexBytes(t, pool, "ix_seen", "ix_unseen")
 	f := &resetFixture{pool: pool}
 	if err := pool.QueryRow(ctx, `SELECT current_setting('server_version_num')::int`).
 		Scan(&f.version); err != nil {

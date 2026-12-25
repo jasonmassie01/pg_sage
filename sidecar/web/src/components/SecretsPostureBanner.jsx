@@ -11,11 +11,15 @@ const POSTURE_URL = '/api/v1/security/posture'
 function message(posture) {
   if (posture.secrets_at_rest === 'key_missing') {
     return 'The generated encryption key (data_dir/encryption.key) is missing or ' +
-      'was replaced, so sealed secrets cannot be opened and new ones are stored ' +
-      'in plaintext. Restore the file from backup and restart pg_sage.'
+      'was replaced. New secrets cannot be saved. Restore the file from backup ' +
+      'and restart pg_sage.'
+  }
+  if (posture.temporary_place && posture.secrets_at_rest === 'sealed') {
+    return 'The next container replacement could lose your saved passwords. ' +
+      'Back up encryption.key first, then move the data directory to a named volume.'
   }
   const rows = posture.plaintext_rows || 0
-  return `Secrets are stored in plaintext (${rows} stored now). Set ` +
+  return `${rows} secrets in plaintext. New secrets cannot be saved. Set ` +
     'encryption_key, or a persistent data_dir so pg_sage can generate a key, ' +
     'and restart pg_sage to seal them at rest.'
 }
@@ -32,7 +36,7 @@ export function SecretsPostureBanner({ isAdmin }) {
   }, [isAdmin, refetch])
 
   if (!isAdmin || error || !posture?.secrets_at_rest ||
-    posture.secrets_at_rest === 'sealed') {
+    (posture.secrets_at_rest === 'sealed' && !posture.temporary_place)) {
     return null
   }
   return (

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -40,11 +41,23 @@ func (s *Store) ApproveWith(ctx context.Context, planID int64, d Decision,
 			(d.ProposedOnly && p.Status != StatusProposed) {
 			return fmt.Errorf("%w: plan %d is %s", ErrNotApprovable, planID, p.Status)
 		}
+		if err = p.checkRefreshStatements(); err != nil {
+			return fmt.Errorf("%w: %w", ErrNotApprovable, err)
+		}
 		current := PlanHash(p)
 		if d.PlanHash != current {
 			return fmt.Errorf("%w (plan %d)", ErrStaleHash, planID)
 		}
+		if err = s.checkApproval(ctx, tx, p); err != nil {
+			return err
+		}
 		if d, err = d.forPlan(len(p.Steps)); err != nil {
+			return err
+		}
+		if err := d.checkPriorSteps(ctx, tx, p); err != nil {
+			return err
+		}
+		if err := d.checkSelection(ctx, tx, p); err != nil {
 			return err
 		}
 		if err := checkCapsIn(ctx, tx, s.capsSource(), p); err != nil {
@@ -70,16 +83,25 @@ func recordApproval(ctx context.Context, tx pgx.Tx, p Plan, d Decision,
 	if err != nil {
 		return Approval{}, false, err
 	}
-	if err := setPlan(ctx, tx, p.ID, StatusApproved, d.PlanHash); err != nil {
-		return Approval{}, false, err
+	// Replaying a live decision must not invalidate another operator's review.
+	if fresh || p.Status != StatusApproved || p.PlanHash != d.PlanHash {
+		if err := setPlan(ctx, tx, p.ID, StatusApproved, d.PlanHash); err != nil {
+			return Approval{}, false, err
+		}
 	}
 	if !fresh {
 		return a, false, nil // the live approval already holds this decision
 	}
 	detail := map[string]any{"approval_id": a.ID, "mode": string(d.Mode),
 		"via": string(d.Via)}
+	if err := recordReviewAuthority(ctx, tx, p, userID, d.Via, detail); err != nil {
+		return Approval{}, false, err
+	}
 	if d.Mode == ModeUpTo {
 		detail["up_to"] = d.UpTo
+	}
+	if d.ActionOrdinals != nil {
+		detail["action_ordinals"] = d.ActionOrdinals
 	}
 	_, err = AppendEvent(ctx, tx, Event{PlanID: p.ID, Kind: EventApproved,
 		PlanHash: d.PlanHash, Actor: userActor(userID), Detail: detail})
@@ -101,6 +123,9 @@ func (s *Store) ApproveStep(ctx context.Context, planID, stepID int64, planHash 
 		if err != nil {
 			return err
 		}
+		if err = s.checkApproval(ctx, tx, p); err != nil {
+			return err
+		}
 		live, err := liveStepApproval(ctx, tx, stepID)
 		if err != nil || (live != nil && live.PlanHash == planHash) {
 			if live != nil {
@@ -109,6 +134,11 @@ func (s *Store) ApproveStep(ctx context.Context, planID, stepID int64, planHash 
 			return err
 		}
 		if sa, err = insertStepApproval(ctx, tx, p, step, userID, via, live != nil); err != nil {
+			return err
+		}
+		// Rejecting or cancelling would void this new grant. Advance the
+		// reviewed revision in the same transaction, keeping status and hash.
+		if err := setPlan(ctx, tx, p.ID, p.Status, p.PlanHash); err != nil {
 			return err
 		}
 		return releaseAwaitingStep(ctx, tx, p, step, sa)
@@ -207,6 +237,9 @@ func releaseAwaitingStep(ctx context.Context, tx pgx.Tx, p Plan, st Step,
 		}
 		detail["to"] = string(StatePending)
 	}
+	if err := recordReviewAuthority(ctx, tx, p, sa.ApproverUserID, sa.Via, detail); err != nil {
+		return err
+	}
 	_, err := AppendEvent(ctx, tx, Event{PlanID: p.ID, StepID: &st.ID, Kind: EventApproved,
 		PlanHash: p.PlanHash, Actor: userActor(sa.ApproverUserID), Detail: detail})
 	return err
@@ -289,6 +322,9 @@ type Detail struct {
 	Approvals     []Approval     `json:"approvals"`
 	StepApprovals []StepApproval `json:"step_approvals"`
 	Coverage      []StepCoverage `json:"coverage"`
+	// EvidenceExpiresAt is when a review plan's evidence, and so its
+	// approval, expires (nil for any other plan).
+	EvidenceExpiresAt *time.Time `json:"evidence_expires_at,omitempty"`
 }
 
 // Detail reads plan id's detail in one read-only snapshot.
@@ -333,5 +369,30 @@ func readDetail(ctx context.Context, q querier, id int64) (Detail, error) {
 		return Detail{}, err
 	}
 	d.Coverage = CoverageWithHolds(p, live, d.StepApprovals, settings, holds)
+	if d.EvidenceExpiresAt, err = reviewExpiry(ctx, q, p); err != nil {
+		return Detail{}, err
+	}
 	return d, nil
+}
+
+// reviewExpiry is the expiry of review plan p's binding to its evidence,
+// while that binding names the plan's current hash and, as currentBinding
+// requires, this physical database.
+func reviewExpiry(ctx context.Context, q querier, p Plan) (*time.Time, error) {
+	if !p.reviewPilot() {
+		return nil, nil
+	}
+	var at time.Time
+	err := q.QueryRow(ctx, `/* pg_sage */ SELECT expires_at FROM sage.review_proposal
+  WHERE plan_id=$1 AND plan_hash=$2 AND physical_database=current_database()
+  AND database_oid=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database())`,
+		p.ID, p.PlanHash).Scan(&at)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the review evidence expiry: %w", err)
+	}
+	at = at.UTC()
+	return &at, nil
 }

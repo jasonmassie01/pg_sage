@@ -19,6 +19,11 @@ const rollupTick = 5 * time.Minute
 // cycles of a slow collector have landed by then.
 const rollupDueAfter = 5 * time.Minute
 
+// RollupSettled is how long after an hour closes a worker that keeps its
+// tick has rolled it: the hour is due at rollupDueAfter, and the next pass
+// runs within one rollupTick. Readers of the newest hour wait this long.
+const RollupSettled = rollupDueAfter + rollupTick
+
 // RollupWorker keeps one monitored database's hourly rollup current: it
 // backfills every closed hour from the oldest queries snapshot, 24 hours
 // per pass, then rolls hour h-1 at :05 and re-rolls h-2 (late snapshots).

@@ -14,38 +14,23 @@ import (
 	"github.com/pg-sage/sidecar/internal/workload"
 )
 
-// The schema guard reads pg_stat_statements once per cycle and indexes the
-// statements by the schema-qualified names they reference (dogfood lifeos:
-// one ILIKE query per foreign key per cycle, each re-reading the statement
-// texts). A reference is a qualified name (schema.table, quoted or not),
-// matched case-insensitively; a prefix such as public.orders_archive is not
-// a reference to public.orders.
-
-// maxQueryIDsPerTarget caps the workload evidence attached to one table.
-const maxQueryIDsPerTarget = 20
-
+// Only clone-family activity needs statement history here.
 // maxStatements bounds the statements read per cycle (pg_stat_statements.max
 // defaults to 5000).
 const maxStatements = 10000
 
 type statementRow struct {
-	QueryID int64
-	Query   string
+	Query string
 }
 
-// statementIndex maps lower-cased "schema.table" references to query IDs in
-// descending call order. known is false when the statements could not be
-// read, which is never evidence that nothing uses a schema; unavailable
+// statementIndex tracks names for schema activity. Unreadable history is
+// never evidence that nothing uses a schema. The unavailable field
 // then says why.
 type statementIndex struct {
 	known       bool
 	unavailable error
-	targets     map[string][]int64
+	targets     map[string]bool
 	schemas     map[string]bool
-}
-
-func (i statementIndex) queryIDs(target string) []int64 {
-	return i.targets[strings.ToLower(target)]
 }
 
 func (i statementIndex) mentionsSchema(schema string) bool {
@@ -83,20 +68,16 @@ func normalizeIdentifier(identifier string) string {
 
 // indexStatements builds the index from rows in descending call order.
 func indexStatements(rows []statementRow) statementIndex {
-	index := statementIndex{known: true, targets: map[string][]int64{},
+	index := statementIndex{known: true, targets: map[string]bool{},
 		schemas: map[string]bool{}}
 	for _, row := range rows {
-		seen := map[string]bool{}
 		for _, name := range qualifiedNames(row.Query) {
-			if seen[name] {
+			if index.targets[name] {
 				continue
 			}
-			seen[name] = true
 			schema, _, _ := strings.Cut(name, ".")
 			index.schemas[schema] = true
-			if len(index.targets[name]) < maxQueryIDsPerTarget {
-				index.targets[name] = append(index.targets[name], row.QueryID)
-			}
+			index.targets[name] = true
 		}
 	}
 	return index
@@ -119,7 +100,7 @@ func loadStatementIndex(ctx context.Context, pool *pgxpool.Pool) (statementIndex
 	for rows.Next() {
 		var row statementRow
 		var query *string
-		if err := rows.Scan(&row.QueryID, &query); err != nil {
+		if err := rows.Scan(&query); err != nil {
 			return statementIndex{}, fmt.Errorf("scan pg_stat_statements: %w", err)
 		}
 		if query != nil {
@@ -153,7 +134,7 @@ func statementsUnavailable(err error) (statementIndex, error) {
 // rel is the qualified pg_stat_statements view.
 func statementsSQL(rel string) string {
 	return `/* pg_sage */
-SELECT queryid::bigint, query FROM ` + rel + `
+SELECT query FROM ` + rel + `
 WHERE queryid IS NOT NULL
   AND dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
   AND ` + workload.AdviceSQL("query") + `

@@ -119,7 +119,7 @@ func TestRemovingMigrationApplyRowFailsAndNamesIt(t *testing.T) {
 	problems := compareCensus(treeSinks(t), kept)
 	if len(problems) != 1 || !strings.Contains(problems[0], key) ||
 		!strings.Contains(problems[0], "rule B") ||
-		!strings.Contains(problems[0], "executor.ExecConcurrently") {
+		!strings.Contains(problems[0], "executor.ApplyMigration") {
 		t.Fatalf("problems = %q, want exactly one naming %s under rule B", problems, key)
 	}
 }
@@ -192,8 +192,12 @@ func TestRuleBFixture(t *testing.T) {
 	if !ok || pick.detail != "executor.ExecConcurrently" {
 		t.Errorf("Pick = %+v, %v; want rule B executor.ExecConcurrently", pick, ok)
 	}
-	if len(found) != 2 {
-		t.Errorf("fixture sinks = %v, want exactly 2 (internal/executor is the gate)", found)
+	migrate, ok := found["internal/fix/apply.go#Expand/B"]
+	if !ok || migrate.detail != "executor.ApplyMigration" {
+		t.Errorf("Expand = %+v, %v; want rule B executor.ApplyMigration", migrate, ok)
+	}
+	if len(found) != 3 {
+		t.Errorf("fixture sinks = %v, want exactly 3 (internal/executor is the gate)", found)
 	}
 }
 

@@ -20,6 +20,7 @@ const (
 
 // WhatIfResult is the evidence of one hypothetical-index evaluation.
 type WhatIfResult struct {
+	costs []readCost
 	// Improvement is the planner-cost reduction in percent, weighted by
 	// each measured query's total execution time.
 	Improvement float64
@@ -158,4 +159,14 @@ func sumWeights[T any](items []T, weight func(T) float64) float64 {
 		}
 	}
 	return total
+}
+
+// QueryCosts exposes only paired measurements. A missing plan is not a zero cost.
+func (r WhatIfResult) QueryCosts(id int64) (before, after float64, ok bool) {
+	for _, c := range r.costs {
+		if c.id == id && c.before > 0 && c.after >= 0 {
+			return c.before, c.after, true
+		}
+	}
+	return 0, 0, false
 }

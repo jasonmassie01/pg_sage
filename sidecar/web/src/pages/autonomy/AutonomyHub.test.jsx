@@ -34,6 +34,7 @@ function respond(url) {
 beforeEach(() => {
   trustQuery = { data: trustView, loading: false, error: null, refetch }
   useAPI.mockImplementation(respond)
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({}) })))
 })
 
 afterEach(() => {
@@ -45,8 +46,10 @@ const admin = { role: 'admin' }
 const urls = () => useAPI.mock.calls.map(c => String(c[0]))
 
 describe('AutonomyHub', () => {
-  it('shows each class sentence and why before the waiting promotions', () => {
+  it('shows each class sentence and why before the waiting promotions', async () => {
     render(<AutonomyHub database="orders" user={admin} route="#/autonomy" />)
+    await screen.findByTestId('model-lift-empty')
+    await screen.findByTestId('tuning-calibration-empty')
     const modes = screen.getAllByTestId('trust-mode')
     expect(modes.map(m => m.getAttribute('data-mode')))
       .toEqual(['asks_first', 'acts_then_tells'])
@@ -60,16 +63,20 @@ describe('AutonomyHub', () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order)
   })
 
-  it('keeps history and the shadow ledger collapsed and unread', () => {
+  it('keeps history and the shadow ledger collapsed and unread', async () => {
     render(<AutonomyHub database="orders" user={admin} route="#/trust" />)
+    await screen.findByTestId('model-lift-empty')
+    await screen.findByTestId('tuning-calibration-empty')
     expect(screen.getByTestId('autonomy-history')).not.toHaveAttribute('open')
     expect(screen.queryByTestId('autonomy-page')).toBeNull()
     expect(urls().some(u => u.startsWith('/api/v1/sre/autonomy'))).toBe(false)
     expect(urls().some(u => u.startsWith('/api/v1/shadow-decisions'))).toBe(false)
   })
 
-  it('opens the history section for the old earned-autonomy path', () => {
+  it('opens the history section for the old earned-autonomy path', async () => {
     render(<AutonomyHub database="orders" user={admin} route="#/advanced/autonomy" />)
+    await screen.findByTestId('model-lift-empty')
+    await screen.findByTestId('tuning-calibration-empty')
     expect(screen.getByTestId('autonomy-history')).toHaveAttribute('open')
     expect(urls()).toContain('/api/v1/sre/autonomy?database=orders')
     expect(screen.getByTestId('autonomy-shadow')).not.toHaveAttribute('open')
@@ -87,8 +94,20 @@ describe('AutonomyHub', () => {
     const posts = fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')
     expect(posts.map(([url]) => url))
       .toEqual(['/api/v1/sre/autonomy/proposals/p-1/approve?database=orders'])
-    expect(JSON.parse(posts[0][1].body).note).toBe('approved on the Trust page')
+    expect(JSON.parse(posts[0][1].body).note).toBe('approved on the Autonomy page')
   })
+
+  it.each([['', 'rejected on the Autonomy page'], ['Needs more samples', 'Needs more samples']])(
+    'keeps a rejection scoped and preserves the operator note %#', async (note, expected) => {
+      render(<AutonomyHub database="orders" user={{ role: 'operator' }} />)
+      fireEvent.change(screen.getByTestId('autonomy-waiting-note'), { target: { value: note } })
+      fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
+      await waitFor(() => expect(refetch).toHaveBeenCalled())
+      const posts = fetch.mock.calls.filter(([, init]) => init?.method === 'POST')
+      expect(posts.map(([url]) => url))
+        .toEqual(['/api/v1/sre/autonomy/proposals/p-1/reject?database=orders'])
+      expect(JSON.parse(posts[0][1].body).note).toBe(expected)
+    })
 
   it('shows the conflict when a second admin approves, and re-reads', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url, init) => (init?.method === 'POST'
@@ -101,12 +120,16 @@ describe('AutonomyHub', () => {
     expect(refetch).toHaveBeenCalled()
   })
 
-  it('lets an operator reject but not approve, and a viewer neither', () => {
+  it('lets an operator reject but not approve, and a viewer neither', async () => {
     const { unmount } = render(<AutonomyHub database="orders" user={{ role: 'operator' }} />)
+    await screen.findByTestId('model-lift-empty')
+    await screen.findByTestId('tuning-calibration-empty')
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
     expect(screen.getAllByRole('button', { name: 'Reject' })).toHaveLength(1)
     unmount()
     render(<AutonomyHub database="orders" user={{ role: 'viewer' }} />)
+    await screen.findByTestId('model-lift-empty')
+    await screen.findByTestId('tuning-calibration-empty')
     expect(screen.queryByRole('button', { name: /Approve|Reject/ })).toBeNull()
   })
 
@@ -118,19 +141,23 @@ describe('AutonomyHub', () => {
     expect(screen.queryByText('What pg_sage may do')).toBeNull()
   })
 
-  it('says no action classes yet for a database without ledger rows', () => {
+  it('says no action classes yet for a database without ledger rows', async () => {
     trustQuery = { ...trustQuery, data: { ...trustView,
       databases: [{ database: 'orders', floor: { known: false }, rows: [] }] } }
     render(<AutonomyHub database="orders" user={admin} />)
+    await screen.findByTestId('model-lift-empty')
+    await screen.findByTestId('tuning-calibration-empty')
     expect(screen.getByTestId('trust-no-classes-orders'))
       .toHaveTextContent('No action classes yet')
     expect(screen.getByTestId('autonomy-waiting-empty')).toHaveTextContent('Nothing waits')
   })
 
-  it('omits the sentence column for rows an older server sent without a mode', () => {
+  it('omits the sentence column for rows an older server sent without a mode', async () => {
     trustQuery = { ...trustQuery, data: { ...trustView, databases: [{ database: 'orders',
       floor: { known: false }, rows: [row('vacuum', { family: 'hygiene' })] }] } }
     render(<AutonomyHub database="orders" user={admin} />)
+    await screen.findByTestId('model-lift-empty')
+    await screen.findByTestId('tuning-calibration-empty')
     expect(screen.queryByTestId('trust-mode')).toBeNull()
     expect(screen.getByTestId('trust-row-orders-hygiene-vacuum')).toBeInTheDocument()
   })

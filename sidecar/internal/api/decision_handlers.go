@@ -93,7 +93,7 @@ func decisionsHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 		}
 		filter, err := parseDecisionsFilter(r)
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if rejectUnknownDatabase(w, mgr, database) {

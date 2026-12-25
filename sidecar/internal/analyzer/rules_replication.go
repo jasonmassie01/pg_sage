@@ -22,6 +22,9 @@ func ruleReplicationLag(
 	_ *config.Config,
 	_ *RuleExtras,
 ) []Finding {
+	if current.Copies != nil {
+		return copyFindings(current.Copies)
+	}
 	if current.Replication == nil {
 		return nil
 	}
@@ -110,28 +113,6 @@ func replicationLagFinding(ident string, w *replicaLag) Finding {
 		},
 		Recommendation: "Investigate replica performance or network issues.",
 		ActionRisk:     "safe",
-	}
-}
-
-// humanBytes formats bytes as a human-readable string.
-func humanBytes(b int64) string {
-	const (
-		kb = 1 << 10
-		mb = 1 << 20
-		gb = 1 << 30
-		tb = 1 << 40
-	)
-	switch {
-	case b >= tb:
-		return fmt.Sprintf("%.1f TB", float64(b)/float64(tb))
-	case b >= gb:
-		return fmt.Sprintf("%.1f GB", float64(b)/float64(gb))
-	case b >= mb:
-		return fmt.Sprintf("%.1f MB", float64(b)/float64(mb))
-	case b >= kb:
-		return fmt.Sprintf("%.1f KB", float64(b)/float64(kb))
-	default:
-		return fmt.Sprintf("%d B", b)
 	}
 }
 

@@ -40,7 +40,7 @@ func singleModeDatabaseFilter(
 		return &id, true
 	}
 	if err := validateDatabaseParam(raw); err != nil {
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 		return nil, false
 	}
 	return nil, true

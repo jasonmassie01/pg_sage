@@ -15,7 +15,7 @@ func createIndexConcurrentlyContract(actionType string) ActionContract {
 		Prechecks: []string{
 			"table exists",
 			"index does not already cover target columns",
-			"disk pressure is below safety threshold",
+			"check measured free space against estimated index size",
 		},
 		Guardrails: []string{
 			"CREATE INDEX CONCURRENTLY",

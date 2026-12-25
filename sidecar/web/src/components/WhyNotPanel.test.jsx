@@ -159,6 +159,7 @@ describe('WhyNotPanel', () => {
       .toHaveAttribute('href', '#/settings')
     fireEvent.click(within(row('finding')).getByRole('button', { name: /copy/i }))
     expect(writeText).toHaveBeenCalledWith('llm.enabled=true')
+    expect(await within(row('finding')).findByText('Copied')).toBeInTheDocument()
     expect(within(row('budget')).getByTestId('why-not-wait')).toHaveTextContent(/^Clears /)
     expect(within(row('budget')).queryByRole('button')).toBeNull()
   })

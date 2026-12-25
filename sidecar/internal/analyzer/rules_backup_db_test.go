@@ -97,8 +97,12 @@ func TestArchiverRules_ArchiveModeOffOnRealServer(t *testing.T) {
 				s.Archiver)
 		}
 	}
-	if !hasArchiverInterval(second, first) {
-		t.Fatal("two reads of one stats epoch are not an interval")
+	one, two := first.Archiver.StatsReset, second.Archiver.StatsReset
+	if (one == nil) != (two == nil) || one != nil && !one.Equal(*two) {
+		t.Fatal("archiver statistics reset between reads")
+	}
+	if hasArchiverInterval(second, first) {
+		t.Fatal("an archive that is off cannot establish successful archiving")
 	}
 	cfg := backupCfg()
 	if got := ruleWALArchiveFailing(second, first, cfg, &RuleExtras{}); len(got) != 0 {

@@ -137,7 +137,7 @@ func runError(err error) string {
 func (s *Service) persistAnswer(ctx context.Context, c Caller, conv, question string,
 	readOnly bool, a Answer) (Answer, error) {
 	a.ConversationID, a.Question, a.CreatedAt = conv, question, s.d.Now().UTC()
-	a.ReadOnly = readOnly
+	a.ReadOnly = readOnly || a.Status == StatusChecks
 	countAnswer(s.d.Database, a)
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
 	defer cancel()

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { jsonWrite } from '../../lib/api'
 import { RECHECKED_EVENT, canRecheck } from './recheck'
 
 // RecheckButton re-runs a database's first look after the operator followed
@@ -28,9 +29,7 @@ function retrySeconds(res, body) {
 }
 
 async function postRecheck(database) {
-  const res = await fetch(recheckURL(database), {
-    method: 'POST', credentials: 'include',
-  })
+  const res = await jsonWrite('POST', recheckURL(database))
   const body = await readBody(res)
   if (res.ok) return { ok: true }
   if (res.status === 429) {

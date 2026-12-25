@@ -330,10 +330,10 @@ func TestCLIPoolDB_LedgerSessionsArePgSagesOwn(t *testing.T) {
 }
 
 // verifier-backtest with its default open (sagepool.New), on 30 days of
-// history: the pool is pg_sage's own session, a full run waits on
-// sage.snapshots as pg_sage and stores its result, every statement it
-// records is tagged, and no run calls a planted object.
+// history. Check its own session, real wait on sage.snapshots, stored result,
+// statement tags and absence of planted calls.
 func TestCLIPoolDB_BacktestDefaultOpenIsPgSagesOwn(t *testing.T) {
+	t.Parallel()
 	plant := testdb.PlantedPathDatabase(t, "clipool_backtest")
 	ctx := context.Background()
 	if err := schema.Bootstrap(ctx, plant.Admin); err != nil {

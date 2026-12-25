@@ -4,6 +4,7 @@
 // example without superuser or with max_prepared_transactions = 0) is a
 // warning to fix the clone, distinct from game days being off.
 
+import { formatTime } from '../../lib/time'
 import { scoredText, skipReasons } from './gameDayText'
 
 const card = { background: 'var(--bg-card)', borderColor: 'var(--border)' }
@@ -40,7 +41,7 @@ function GameDayRow({ g, families }) {
   const skips = skipReasons(s)
   return (
     <li data-testid={`game-day-${g.id}`}>
-      <span>{g.started_at}</span>{' '}
+      <span>{formatTime(g.started_at)}</span>{' '}
       <span data-testid="game-day-status" data-tone={unscored ? 'warning' : undefined}
         style={unscored ? warning : strong}>
         {unscored ? 'completed_unscored: scored nothing, so it is no safety signal'

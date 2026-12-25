@@ -15,16 +15,24 @@ import (
 func oauthConfigHandler(
 	provider *auth.OAuthProvider,
 	providerName string,
+	emergency ...config.BreakGlassConfig,
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if provider == nil {
-			jsonResponse(w, map[string]any{"enabled": false, "provider": providerName})
-			return
+		resp := map[string]any{"enabled": provider != nil, "provider": providerName}
+		ready := false
+		if provider != nil {
+			var reason string
+			ready, reason = provider.Ready()
+			resp["ready"] = ready
+			if !ready {
+				resp["reason"] = reason
+			}
+			if reason == auth.ReasonMisconfigured {
+				resp["enabled"] = false
+			}
 		}
-		ready, reason := provider.Ready()
-		resp := map[string]any{"enabled": true, "ready": ready, "provider": providerName}
-		if !ready {
-			resp["reason"] = reason
+		if !ready && len(emergency) > 0 && emergency[0].Enabled && emergency[0].PasswordHash != "" {
+			resp["emergency"] = true
 		}
 		jsonResponse(w, resp)
 	}
@@ -39,7 +47,7 @@ func oauthAuthorizeHandler(
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if provider == nil {
-			jsonError(w, "OAuth not configured",
+			deny(w, "OAuth not configured",
 				http.StatusNotFound)
 			return
 		}
@@ -90,7 +98,7 @@ func oauthCallbackHandler(
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if provider == nil {
-			jsonError(w, "OAuth not configured",
+			deny(w, "OAuth not configured",
 				http.StatusNotFound)
 			return
 		}
@@ -142,7 +150,7 @@ func signInOAuthUser(
 	if err != nil {
 		return nil, err
 	}
-	user, err := auth.FindOrCreateOAuthUser(r.Context(), pool, id, cfg.Provider, role)
+	user, err := auth.FindOrCreateOAuthUserWithConfig(r.Context(), pool, id, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +202,7 @@ func oauthCallbackParams(
 	code = r.URL.Query().Get("code")
 	state = r.URL.Query().Get("state")
 	if code == "" || state == "" {
-		jsonError(w, "missing code or state parameter",
+		deny(w, "missing code or state parameter",
 			http.StatusBadRequest)
 		return "", "", "", false
 	}
@@ -222,7 +230,7 @@ func startSessionFor(
 ) bool {
 	sessionID, err := auth.CreateSessionWithDuration(r.Context(), pool, userID, lifetime)
 	if err != nil {
-		jsonError(w, "failed to create session",
+		deny(w, "failed to create session",
 			http.StatusInternalServerError)
 		return false
 	}
@@ -263,6 +271,12 @@ func writeOAuthUserError(
 		slog.Warn("oauth login refused: account is deactivated")
 		callbackFailure(w, r, link, ssoErrUserDisabled, http.StatusForbidden,
 			"this account is deactivated; ask an administrator to reactivate it")
+	case errors.Is(err, auth.ErrOAuthWaiting):
+		callbackFailure(w, r, link, "waiting", http.StatusForbidden,
+			"Your sign-in worked. An administrator of pg_sage has to let you in first.")
+	case errors.Is(err, auth.ErrOAuthNotOnList):
+		callbackFailure(w, r, link, ssoErrNotOnList, http.StatusForbidden,
+			"This account may not use pg_sage. Ask an administrator.")
 	case errors.Is(err, auth.ErrOAuthUnmapped):
 		slog.Warn("oauth login refused: no IdP group maps to a pg_sage role")
 		callbackFailure(w, r, link, ssoErrNotAuthorized, http.StatusForbidden,
@@ -296,6 +310,7 @@ const (
 	ssoErrLinkConflict  = "link_conflict"
 	ssoErrUnverified    = "unverified"
 	ssoErrNotAuthorized = "not_authorized"
+	ssoErrNotOnList     = "not_on_list"
 	ssoErrUserDisabled  = "user_disabled"
 	ssoErrFailed        = "failed"
 	// ssoErrGrantsUnavailable: the IdP grant sync failed (apiauth-08d).
@@ -311,7 +326,7 @@ func callbackFailure(
 	code string, status int, message string,
 ) {
 	if !wantsHTML(r) {
-		jsonError(w, message, status)
+		deny(w, message, status)
 		return
 	}
 	page := "/#/login"

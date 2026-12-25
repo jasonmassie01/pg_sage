@@ -14,6 +14,7 @@ type User struct {
 	// MustChangePassword holds the session to the password change form
 	// (an admin reset or a generated bootstrap password, apiauth-03).
 	MustChangePassword bool
+	SessionExpires     time.Time `json:"-"`
 }
 
 // Session represents an active login session.

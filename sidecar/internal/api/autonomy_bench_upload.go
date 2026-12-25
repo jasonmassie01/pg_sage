@@ -43,7 +43,7 @@ func isMultipartUpload(r *http.Request) bool {
 func (h autonomyHandlers) benchUploadSigned(w http.ResponseWriter, r *http.Request,
 	e earned.RegistryEntry) {
 	if h.deps.BenchVerifier == nil {
-		sreErrorCode(w, "signed bench uploads are unavailable: this pg_sage could not load "+
+		denyCode(w, "signed bench uploads are unavailable: this pg_sage could not load "+
 			"its Sigstore trusted root; install the report with pg_sage bench install",
 			"signature_unavailable", http.StatusServiceUnavailable)
 		return
@@ -51,12 +51,12 @@ func (h autonomyHandlers) benchUploadSigned(w http.ResponseWriter, r *http.Reque
 	r.Body = http.MaxBytesReader(w, r.Body, maxBenchPart)
 	parts, err := readBenchParts(r)
 	if err != nil {
-		sreErrorCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
+		denyCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
 		return
 	}
 	sig, err := h.deps.BenchVerifier.Verify(parts.report, parts.bundle)
 	if err != nil {
-		sreErrorCode(w, "the bundle is not the pg_sage release signature of this report: "+
+		denyCode(w, "the bundle is not the pg_sage release signature of this report: "+
 			err.Error(), "invalid_signature", http.StatusBadRequest)
 		return
 	}

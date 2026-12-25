@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/pg-sage/sidecar/internal/backendguard"
 )
 
 // QueuedDDL reports whether a lock chain is the queue behind an in-flight
@@ -18,19 +20,21 @@ type QueuedDDL interface {
 // detector. An observation is fresh for two fast-path intervals; with the
 // fast path disabled (interval 0) nothing is ever fresh. Nil is safe.
 type LockChainObserver struct {
-	mu       sync.Mutex
-	chains   []LockChain
-	at       time.Time
-	interval time.Duration
-	queued   QueuedDDL
-	nudge    func()
-	now      func() time.Time
+	mu        sync.Mutex
+	chains    []LockChain
+	at        time.Time
+	interval  time.Duration
+	deadlines lockSchedule
+	queued    QueuedDDL
+	nudge     func()
+	now       func() time.Time
 }
 
 // NewLockChainObserver returns an observer for a fast path that runs
 // every fastPathInterval.
 func NewLockChainObserver(fastPathInterval time.Duration) *LockChainObserver {
-	return &LockChainObserver{interval: fastPathInterval, now: time.Now}
+	return &LockChainObserver{interval: fastPathInterval, now: time.Now,
+		deadlines: lockSchedule{changed: make(chan struct{}, 1)}}
 }
 
 // SetQueuedDDL attaches the migration detector's tracked DDL set.
@@ -74,6 +78,7 @@ func (o *LockChainObserver) Record(chains []LockChain) {
 	cp := copyChains(chains)
 	o.mu.Lock()
 	o.chains, o.at = cp, o.now()
+	o.deadlines.observe(cp, o.at)
 	o.mu.Unlock()
 }
 
@@ -116,14 +121,9 @@ func copyChains(in []LockChain) []LockChain {
 }
 
 // redirectQueuedDDL rewrites the finding of each chain that is the queue
-// behind a tracked DDL: signalling the root reader is the wrong remedy
-// there. The finding keeps its evidence and severity, drops the signal
-// SQL and points to the DDL's migration_safety finding, which carries the
-// approval-only cancel of the DDL.
+// behind a strong relation lock. The migration detector can supply a more
+// precise identity, but the lock observation by itself protects the reader.
 func redirectQueuedDDL(findings []Finding, chains []LockChain, q QueuedDDL) {
-	if q == nil {
-		return
-	}
 	byRoot := make(map[string]LockChain, len(chains))
 	for _, c := range chains {
 		byRoot[fmt.Sprintf("pid:%d", c.RootBlockerPID)] = c
@@ -134,15 +134,18 @@ func redirectQueuedDDL(findings []Finding, chains []LockChain, q QueuedDDL) {
 		if f.Category != "lock_chain" || !ok {
 			continue
 		}
-		pid, queued := q.QueuedDDLPID(c)
-		if !queued {
+		pid := c.StrongWaitPID
+		if q != nil {
+			if tracked, found := q.QueuedDDLPID(c); found && tracked > 0 {
+				pid = tracked
+			}
+		}
+		if pid <= 0 {
 			continue
 		}
 		f.RecommendedSQL, f.RollbackSQL, f.ActionRisk = "", "", ""
 		f.Detail["queued_ddl_pid"] = pid
-		f.Recommendation = fmt.Sprintf("Sessions are queued behind in-flight DDL "+
-			"pid %d, which waits for PID %d's lock: do not cancel the reader. See the "+
-			"migration_safety finding for DDL pid %d (approval-only cancel, then retry "+
-			"with lock_timeout).", pid, c.RootBlockerPID, pid)
+		f.Detail["queued_ddl_waiters"] = c.DirectWaiters[pid]
+		f.Recommendation = backendguard.WaitingChange(pid, c.RootBlockerPID, c.DirectWaiters[pid])
 	}
 }

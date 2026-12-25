@@ -157,13 +157,13 @@ describe('apiSend', () => {
     expect(init.body).toBe('{"a":1}')
   })
 
-  it('sends no body and no content type without a body', async () => {
+  it('marks bodyless writes as JSON for the server write gate', async () => {
     const fetch = stubFetch({ 'DELETE /api/v1/rules/3': { status: 204 } })
     await expect(apiSend('DELETE', '/api/v1/rules/3')).resolves.toBeNull()
     const init = fetch.mock.calls[0][1]
     expect(init.method).toBe('DELETE')
     expect(init.body).toBeUndefined()
-    expect(init.headers).toBeUndefined()
+    expect(init.headers).toEqual({ 'Content-Type': 'application/json' })
   })
 
   it('returns null for an empty 200 reply', async () => {

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/store"
 )
 
@@ -194,7 +195,7 @@ func (s *ObserveSweeper) promote(ctx context.Context,
 	kept := members[:0:0]
 	promoted := 0
 	for _, rec := range members {
-		if !s.opts.Promote(rec) {
+		if config.ValidateDatabaseName(rec.Name) != nil || !s.opts.Promote(rec) {
 			kept = append(kept, rec)
 			continue
 		}
@@ -215,9 +216,11 @@ func (s *ObserveSweeper) publish(members []store.DatabaseRecord) {
 	if s.opts.Members == nil {
 		return
 	}
-	names := make([]string, len(members))
-	for i, m := range members {
-		names[i] = m.Name
+	names := make([]string, 0, len(members))
+	for _, m := range members {
+		if config.ValidateDatabaseName(m.Name) == nil {
+			names = append(names, m.Name)
+		}
 	}
 	s.opts.Members(names)
 }

@@ -51,13 +51,14 @@ func queuedOutcome(before, after DispatchResult) string {
 var digestRuleExcludedTypes = []string{"pagerduty", "opsgenie", "incidentio"}
 
 // ensureDefaultRuleSQL adds an info rule for $1 on the first enabled
-// channel that suits a digest, unless any rule for $1 exists (an owner's
-// disabled rule included). The advisory lock keeps racing callers to one.
+// channel that suits a digest. An event or class rule, even a disabled
+// one, is an owner's choice. The advisory lock keeps racing callers to one.
 const ensureDefaultRuleSQL = `/* pg_sage */
 INSERT INTO sage.notification_rules (channel_id, event, min_severity, enabled)
 SELECT c.id, $1, 'info', true FROM sage.notification_channels c
-WHERE c.enabled AND c.type <> ALL ($2::text[])
-  AND NOT EXISTS (SELECT 1 FROM sage.notification_rules r WHERE r.event = $1)
+WHERE c.enabled AND c.type <> 'jira' AND c.type <> ALL ($2::text[])
+  AND NOT EXISTS (SELECT 1 FROM sage.notification_rules r
+                  WHERE r.event = $1 OR r.delivery_class = $3)
 ORDER BY c.id LIMIT 1`
 
 // EnsureDefaultRule creates the default rule for event when none exists
@@ -81,7 +82,7 @@ func (s *PoolStore) EnsureDefaultRule(ctx context.Context, event string) (bool, 
 		hashtext('pg_sage.notify.default_rule'))`); err != nil {
 		return false, fmt.Errorf("ensure default %s rule: lock: %w", event, err)
 	}
-	tag, err := tx.Exec(qctx, ensureDefaultRuleSQL, event, digestRuleExcludedTypes)
+	tag, err := tx.Exec(qctx, ensureDefaultRuleSQL, event, digestRuleExcludedTypes, ClassDigest)
 	if err != nil {
 		return false, fmt.Errorf("ensure default %s rule: insert: %w", event, err)
 	}

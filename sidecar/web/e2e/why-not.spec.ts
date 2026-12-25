@@ -93,10 +93,12 @@ test('ux-08b: the panel opens from a database row on Fleet', async ({ page }) =>
 })
 
 test('ux-08b: an empty Inbox asks why nothing was proposed', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-11-12T12:00:00Z'))
   await routeInbox(page, { items: [], rows: [] })
   const asked = await routeWhyNot(page)
   await page.goto('/#/?database=primary')
-  await expect(page.getByTestId('inbox-goal')).toHaveText('Nothing needs you.')
+  await expect(page.getByTestId('inbox-goal'))
+    .toHaveText('No requests here. No recorded changes since Tuesday.')
   await page.getByRole('button', { name: 'Nothing proposed? See why' }).click()
   await expectChain(page)
   expectOnly(asked, '?database=primary')

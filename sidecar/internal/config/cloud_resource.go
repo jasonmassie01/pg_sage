@@ -46,7 +46,7 @@ type CloudResourceAzure struct {
 // already means.
 var ProviderOverrides = []string{
 	"self-managed", "aurora", "rds", "alloydb", "cloud-sql", "azure",
-	"azure-cosmos", "lakebase", "neon", "supabase",
+	"azure-cosmos", "horizondb", "lakebase", "neon", "supabase",
 }
 
 // cloudFamily is the providers a cloud_resource block may describe.

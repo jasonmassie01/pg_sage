@@ -7,16 +7,19 @@
 
 import golden from '../../../internal/api/testdata/review_grade_golden.json' with { type: 'json' }
 
-// reviewGrade is the golden with no run in progress and not yet opened by
-// this person, so the page sends its read receipt.
-export function reviewGrade() {
-  return { ...structuredClone(golden), running: null, viewed_at: null }
+// Both runs come from the requested database. Preserve the original golden.
+export function reviewGrade(database = 'primary') {
+  const copy = structuredClone(golden)
+  copy.latest.database = database
+  copy.previous.database = database
+  return { ...copy, running: null, viewed_at: null }
 }
 
-// reviewWithModelPass is the golden as review-03a will extend it: a done
-// model pass with a link, a hypothesis, model text and a plan.
-export function reviewWithModelPass() {
-  const base = reviewGrade()
+// Synthetic extension. Go's grade-only RunReport has no plan reference.
+export function reviewWithModelPass(
+  database = 'primary', plan: string | number = '9007199254740993',
+) {
+  const base = reviewGrade(database)
   return {
     ...base,
     report: {
@@ -27,7 +30,7 @@ export function reviewWithModelPass() {
       hypotheses: [{ title: 'Partition orders by month', kind: 'partition',
         target: 'public.orders', rationale: '<img src=x onerror=alert(1)>' }],
       sections: [{ dimension: 'schema', text: 'Two foreign keys have no index.' }],
-      plan_id: 'p-77',
+      plan_id: plan,
     },
   }
 }

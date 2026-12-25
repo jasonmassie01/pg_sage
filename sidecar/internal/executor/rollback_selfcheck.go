@@ -55,6 +55,9 @@ var forwardRollbackSamples = []rollbackSample{
 // contract when it is a valid CREATE INDEX CONCURRENTLY; any other rollback
 // under the contract its SQL classifies to.
 func rollbackContractFor(forwardSQL, rollbackSQL string) (ActionContract, bool) {
+	if RejectSignalRollback(rollbackSQL) != nil {
+		return ActionContract{}, false
+	}
 	if isDropActionSQL(forwardSQL) {
 		restore := restoreSQLForDrop(rollbackSQL)
 		if ValidateExecutorSQL(restore) != nil ||

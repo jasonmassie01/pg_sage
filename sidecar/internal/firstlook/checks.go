@@ -49,6 +49,21 @@ func (p *pass) evalIndexes(idx []Index, fks []ForeignKey, builds IndexBuilds,
 	truncated bool) []outcome {
 	th := p.opts.Thresholds
 	dups, flagged := DuplicateIndexes(idx)
+	byTable := make(map[uint32][]ForeignKey)
+	for _, fk := range fks {
+		byTable[fk.TableOID] = append(byTable[fk.TableOID], fk)
+	}
+	for _, x := range idx {
+		if x.Options == nil {
+			continue
+		}
+		for _, fk := range byTable[x.TableOID] {
+			if fk.TableOID == x.TableOID && fkCovered(fk, []Index{x}) {
+				flagged[x.OID] = true
+				break
+			}
+		}
+	}
 	unscanned := idx
 	if truncated {
 		unscanned = withoutPartitioned(idx)

@@ -12,6 +12,17 @@ import (
 // marked broken.
 const HintRemovalCategory = "query_hint_retirement"
 
+// Retirement binds the exact recorded revision to the installed row.
+// Query IDs are strings in JSON to survive map decoding above 2^53.
+type Retirement struct {
+	QueryID   int64  `json:"query_id,string"`
+	Hint      string `json:"hint"`
+	Status    string `json:"status"`
+	Record    int64  `json:"record,string"`
+	Revision  string `json:"revision"`
+	Installed string `json:"installed"`
+}
+
 // hintRemovalFindings reconciles installed pg_hint_plan rows against
 // durable metadata (C11). The revalidator only updates
 // sage.query_hints; PostgreSQL keeps applying the installed hint until the
@@ -26,20 +37,15 @@ func (t *Tuner) hintRemovalFindings(ctx context.Context) []analyzer.Finding {
 		return nil
 	}
 	rows, err := t.pool.Query(ctx, `/* pg_sage tuner */
-SELECT DISTINCT h.query_id, h.hints,
-       (SELECT q.status FROM sage.query_hints q
-         WHERE q.queryid = h.query_id AND q.hint_text = h.hints
-           AND q.status IN ('retired', 'broken')
-         ORDER BY q.id DESC LIMIT 1)
-FROM hint_plan.hints h
-WHERE h.application_name = ''
-  AND EXISTS (SELECT 1 FROM sage.query_hints q
-               WHERE q.queryid = h.query_id AND q.hint_text = h.hints
-                 AND q.status IN ('retired', 'broken'))
-  AND NOT EXISTS (SELECT 1 FROM sage.query_hints q
-                   WHERE q.queryid = h.query_id
-                     AND q.status IN ('active', 'dormant'))
-ORDER BY h.query_id`)
+SELECT h.query_id,h.hints,q.status,q.id,q.revision,h.xmin::text||':'||h.ctid::text
+ FROM hint_plan.hints h JOIN LATERAL (
+   SELECT id,status,hint_text,xmin::text AS revision FROM sage.query_hints
+   WHERE queryid=h.query_id ORDER BY id DESC LIMIT 1
+ ) q ON q.hint_text=h.hints AND q.status IN ('retired','broken')
+ WHERE h.application_name='' AND NOT EXISTS (
+    SELECT FROM sage.query_hints live WHERE live.queryid=h.query_id
+      AND live.status IN ('active','dormant','proposed'))
+ ORDER BY h.query_id`)
 	if err != nil {
 		t.logFn("WARN", "tuner: reconcile installed hints: %v", err)
 		return nil
@@ -47,13 +53,12 @@ ORDER BY h.query_id`)
 	defer rows.Close()
 	var out []analyzer.Finding
 	for rows.Next() {
-		var queryID int64
-		var hint, status string
-		if err := rows.Scan(&queryID, &hint, &status); err != nil {
+		var r Retirement
+		if err := rows.Scan(&r.QueryID, &r.Hint, &r.Status, &r.Record, &r.Revision, &r.Installed); err != nil {
 			t.logFn("WARN", "tuner: scan installed hint: %v", err)
 			return out
 		}
-		out = append(out, hintRemovalFinding(queryID, hint, status))
+		out = append(out, hintRemovalFinding(r))
 	}
 	if err := rows.Err(); err != nil {
 		t.logFn("WARN", "tuner: reconcile installed hints rows: %v", err)
@@ -61,7 +66,8 @@ ORDER BY h.query_id`)
 	return out
 }
 
-func hintRemovalFinding(queryID int64, hint, status string) analyzer.Finding {
+func hintRemovalFinding(r Retirement) analyzer.Finding {
+	queryID, hint, status := r.QueryID, r.Hint, r.Status
 	return analyzer.Finding{
 		Category:         HintRemovalCategory,
 		Severity:         "info",
@@ -70,13 +76,16 @@ func hintRemovalFinding(queryID int64, hint, status string) analyzer.Finding {
 		Title: fmt.Sprintf(
 			"Remove %s pg_hint_plan hint for queryid %d", status, queryID),
 		Detail: map[string]any{
-			"queryid":     queryID,
-			"hint_status": status,
-			"hint_text":   hint,
+			"queryid":      queryID,
+			"hint_status":  status,
+			"retire_guard": r,
+			"hint_text":    hint,
 		},
 		Recommendation: "The hint was " + status + " by revalidation but is " +
-			"still installed in hint_plan.hints, so PostgreSQL keeps applying it.",
+			"still installed in hint_plan.hints. Only a reviewed retirement can be restored. " +
+			"A broken hint needs a new, verified proposal.",
 		RecommendedSQL: BuildDeleteSQL(queryID, hint),
+		RollbackSQL:    BuildInsertSQL(queryID, hint),
 		ActionRisk:     "safe",
 	}
 }

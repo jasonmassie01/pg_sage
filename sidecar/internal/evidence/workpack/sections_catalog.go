@@ -56,22 +56,23 @@ type Indexes struct {
 // and predicate; PrefixOf the indexes whose leading keys are this one's
 // keys (both plain-column, same method and predicate).
 type IndexFact struct {
-	ID                string   `json:"id"`
-	Schema            string   `json:"schema"`
-	Table             string   `json:"table"`
-	Index             string   `json:"index"`
-	Definition        string   `json:"definition"`
-	Method            string   `json:"method"`
-	SizeBytes         int64    `json:"size_bytes"`
-	Unique            bool     `json:"unique"`
-	Primary           bool     `json:"primary"`
-	ConstraintBacking bool     `json:"constraint_backing"`
-	Valid             bool     `json:"valid"`
-	Partial           bool     `json:"partial"`
-	Scans             any      `json:"scans"`
-	TableWrites       any      `json:"table_writes"`
-	DuplicateOf       []string `json:"duplicate_of"`
-	PrefixOf          []string `json:"prefix_of"`
+	History           *IndexHistory `json:"history,omitempty"`
+	ID                string        `json:"id"`
+	Schema            string        `json:"schema"`
+	Table             string        `json:"table"`
+	Index             string        `json:"index"`
+	Definition        string        `json:"definition"`
+	Method            string        `json:"method"`
+	SizeBytes         int64         `json:"size_bytes"`
+	Unique            bool          `json:"unique"`
+	Primary           bool          `json:"primary"`
+	ConstraintBacking bool          `json:"constraint_backing"`
+	Valid             bool          `json:"valid"`
+	Partial           bool          `json:"partial"`
+	Scans             any           `json:"scans"`
+	TableWrites       any           `json:"table_writes"`
+	DuplicateOf       []string      `json:"duplicate_of"`
+	PrefixOf          []string      `json:"prefix_of"`
 }
 
 // Writes is a table's row changes over the window.
@@ -145,6 +146,7 @@ type Autovacuum struct {
 // Reloptions are the storage parameters that parse as name=value;
 // ReloptionsText the ones that do not, kept as written.
 type AutovacuumFact struct {
+	History         *TableHistory     `json:"history,omitempty"`
 	ID              string            `json:"id"`
 	Table           string            `json:"table"`
 	LiveTuples      any               `json:"live_tuples"`

@@ -29,7 +29,8 @@ var (
 	markdownLink = regexp.MustCompile(`\]\(([^)\s]+)\)`)
 	// Dotted tokens of fleet.md that are API response fields or SQL
 	// objects, not config keys.
-	notFleetConfigKey = regexp.MustCompile(`^(status|summary|public)\.`)
+	notFleetConfigKey = regexp.MustCompile(`^(status|summary|public)\.|` +
+		`^detail\.instance_owner$|^pg_stat_database\.xact_commit$`)
 )
 
 func readFleetDoc(t *testing.T) string {
@@ -48,6 +49,14 @@ func TestFleetDocConfigKeysExist(t *testing.T) {
 		token := strings.TrimSuffix(m[1], ":")
 		if !dottedKey.MatchString(token) || notConfigKey.MatchString(token) ||
 			notFleetConfigKey.MatchString(token) {
+			continue
+		}
+		if field, policy := strings.CutPrefix(token, "enrollment."); policy {
+			// These fields belong to the policy-set JSON contract.
+			src := sourceText(t, "../../internal/policy")
+			if !strings.Contains(src, `json:"`+field+`,`) {
+				t.Errorf("docs/fleet.md names unknown enrollment field %q", token)
+			}
 			continue
 		}
 		checked++

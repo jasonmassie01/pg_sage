@@ -2,9 +2,12 @@ package analyzer
 
 import (
 	"fmt"
+	"math"
+	"time"
 
 	"github.com/pg-sage/sidecar/internal/collector"
 	"github.com/pg-sage/sidecar/internal/config"
+	"github.com/pg-sage/sidecar/internal/urgency"
 )
 
 // SequenceRunwayCategory is the runway finding category that holds a
@@ -13,13 +16,8 @@ import (
 // pinned by a runway test rather than imported).
 const SequenceRunwayCategory = "forecast_sequence_runway"
 
-// ruleSequenceExhaustion flags sequences approaching the end of their
-// range: warning at 75%, critical at 90%. Usage is the collector's
-// pct_used, the consumed share of [min_value, max_value] in the direction
-// of travel, so ascending and descending sequences with custom ranges are
-// judged alike. CYCLE sequences wrap by design and are skipped, as the
-// runway skips them. The rate and the owning column's limit belong to the
-// runway finding for the same sequence, which the finding points to.
+// Old retained snapshots have only a percentage. Live snapshots also
+// give the narrowest reachable column and the direction of travel.
 func ruleSequenceExhaustion(
 	current *collector.Snapshot,
 	_ *collector.Snapshot,
@@ -28,7 +26,17 @@ func ruleSequenceExhaustion(
 ) []Finding {
 	var findings []Finding
 	for _, seq := range current.Sequences {
-		if seq.Cycle || seq.PctUsed < 75.0 {
+		if seq.Cycle && !seq.Keyed {
+			continue
+		}
+		if seq.Limit != 0 {
+			f, ok := counterFinding(seq, current.CollectedAt)
+			if ok {
+				findings = append(findings, f)
+			}
+			continue
+		}
+		if seq.PctUsed < 75.0 {
 			continue
 		}
 		findings = append(findings, sequenceExhaustionFinding(seq))
@@ -44,10 +52,10 @@ func sequenceExhaustionFinding(seq collector.SequenceStats) Finding {
 	}
 	ident := seq.SchemaName + "." + seq.SequenceName
 	recommendation := fmt.Sprintf("Sequence %s is %.1f%% consumed.", ident, pct)
-	if seq.DataType == "integer" {
-		recommendation += " Consider migrating to bigint."
+	if seq.DataType == "integer" || seq.DataType == "smallint" {
+		recommendation += " Move to bigint. Widen referencing columns, then the key, then the counter."
 	} else {
-		recommendation += " Plan for sequence reset or range expansion."
+		recommendation += " Check the configured range and the limits of dependent columns."
 	}
 	recommendation += fmt.Sprintf(" The time to the limit and the owning column's "+
 		"type limit are in the %s finding for this sequence.", SequenceRunwayCategory)
@@ -72,4 +80,40 @@ func sequenceExhaustionFinding(seq collector.SequenceStats) Finding {
 		Recommendation: recommendation,
 		ActionRisk:     "safe",
 	}
+}
+
+func counterFinding(seq collector.SequenceStats, at time.Time) (Finding, bool) {
+	bound, last := seq.Limit, seq.LastValue
+	if seq.IncrementBy < 0 {
+		// MinInt64 has no positive mirror. Saturate instead of overflowing.
+		bound = -max(bound, int64(-math.MaxInt64))
+		last = -max(last, int64(-math.MaxInt64))
+	}
+	// Preserve consumption for counters using a nonzero starting offset.
+	start := seq.MinValue
+	if seq.IncrementBy < 0 {
+		start = -max(seq.MaxValue, int64(-math.MaxInt64))
+	}
+	if start > 0 && bound > start && last >= start {
+		bound -= start
+		last -= start
+	}
+	if bound <= 0 || last < 0 {
+		return Finding{}, false
+	}
+	// The catalog reports two decimal places. Decide urgency from the full range below.
+	seq.PctUsed = math.Round(10000*float64(last)/float64(bound)) / 100
+	f := sequenceExhaustionFinding(seq)
+	f.Detail["effective_limit"] = seq.Limit
+	f.Detail["limit_column"] = seq.Bound
+	f.Detail["limit_column_type"] = seq.BoundType
+	f.Detail["not_checked"] = "Application code and other systems storing these IDs."
+	if seq.Bound != "" {
+		f.Recommendation = "Check " + seq.Bound + " (" + seq.BoundType + "). " + f.Recommendation
+		if seq.DataType == "bigint" && (seq.BoundType == "integer" || seq.BoundType == "smallint") {
+			f.Recommendation += " Widen narrow referencing columns to bigint before the key."
+		}
+	}
+	ok := applyPriority(&f, at, urgency.Counter{Max: bound, Last: last, PerDay: urgency.NotMeasured()})
+	return f, ok
 }

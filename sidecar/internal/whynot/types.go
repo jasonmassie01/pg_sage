@@ -103,6 +103,7 @@ type Observed struct {
 
 // Findings is what the open findings say for the question asked.
 type Findings struct {
+	Object string
 	// Open is the number of open findings matching the question.
 	Open int
 	// Category is the category asked about ("" for none).

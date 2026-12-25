@@ -291,9 +291,14 @@ func TestRevertTo_ForwardFixOnlyStepHaltsTheWalk(t *testing.T) {
 	if mid.Steps[2].Runtime.State != StateJudging {
 		t.Fatalf("steps %v, want step 3 judging", states(mid))
 	}
-	mustExecPlan(t, f, fmt.Sprintf(`UPDATE sage.plan_step SET action_type = 'alter_table',
-		proposed_sql = %s WHERE id = %d`, quoteSQL("ALTER TABLE public.orders ADD "+
-		"CONSTRAINT c CHECK (id > 0) NOT VALID"), mid.Steps[1].ID))
+	f.exec1(`UPDATE sage.plan_step SET action_type='alter_table',
+		proposed_sql=$1 WHERE id=$2`, "ALTER TABLE public.orders ADD "+
+		"CONSTRAINT c CHECK (id > 0) NOT VALID", mid.Steps[1].ID)
+	// Simulate approval of that exact action. Otherwise the safety check
+	// correctly voids the changed plan before the rollback walk starts.
+	hash := PlanHash(f.get(p.ID))
+	f.exec1("UPDATE sage.plan SET plan_hash=$1 WHERE id=$2", hash, p.ID)
+	f.exec1("UPDATE sage.plan_approval SET plan_hash=$1 WHERE plan_id=$2", hash, p.ID)
 	got := f.runVerdicts(p.ID, map[int]string{3: "regressed"}, 40)
 	want := []StepState{StateKept, StateKept, StateReverted}
 	if got.Status != StatusHalted || !slices.Equal(states(got), want) {
@@ -306,8 +311,6 @@ func TestRevertTo_ForwardFixOnlyStepHaltsTheWalk(t *testing.T) {
 		t.Fatalf("halt reason %q, want the forward_fix_only step named", why)
 	}
 }
-
-func quoteSQL(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
 // Concurrency (deterministic half; rollback_db_test.go races the real
 // executor): an operator already rolled step 2's action back outside the

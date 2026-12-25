@@ -13,6 +13,16 @@ import { DatabasePicker, PICKER_FILTER_FROM } from './DatabasePicker'
 const fleet = n => Array.from({ length: n }, (_, i) => ({ name: `db-${i}` }))
 const big = [...fleet(PICKER_FILTER_FROM + 4), { name: 'payments' }, { name: 'payroll' }]
 
+it('offers a path back to periodic visits even with a single live runtime', () => {
+  const choose = vi.fn()
+  const { rerender } = render(
+    <DatabasePicker selected="db-0" databases={fleet(1)} onSelect={choose} />)
+  expect(screen.queryByRole('option', { name: 'All Databases' })).toBeNull()
+  rerender(<DatabasePicker selected="db-0" databases={fleet(1)} onSelect={choose} periodic />)
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'all' } })
+  expect(choose).toHaveBeenCalledWith('all')
+})
+
 // reply is a fetch Response for one fleet list page.
 function reply(names, { next = '', total = names.length, status = 200 } = {}) {
   const body = status === 200
@@ -58,11 +68,11 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks())
 
 describe('DatabasePicker sizes', () => {
-  it('keeps a single database as a plain select naming it, as today', () => {
+  it('keeps a single database as a plain select without a choice of all (UI-08)', () => {
     renderPicker({ list: [{ name: 'orders' }], selected: 'orders' })
     expect(scope().tagName).toBe('SELECT')
     expect(scope()).toHaveValue('orders')
-    expect(Array.from(scope().options).map(o => o.value)).toEqual(['all', 'orders'])
+    expect(Array.from(scope().options).map(o => o.value)).toEqual(['orders'])
     expect(globalThis.fetch).not.toHaveBeenCalled()
   })
 
@@ -211,7 +221,8 @@ describe('DatabasePicker paging, recents and tags', () => {
     globalThis.fetch = vi.fn(async url => (url.includes('cursor=c1')
       ? reply(['n-050', 'n-051'], { total: 52 })
       : reply(first, { next: 'c1', total: 52 })))
-    renderPicker()
+    const list = [...first, 'n-050', 'n-051'].map(name => ({ name }))
+    const { onSelect } = renderPicker({ list })
     await typeInto('n-')
     await waitFor(() => expect(optionNames()).toContain('n-049'))
     expect(screen.getAllByRole('option')).toHaveLength(1 + 50 + 1)
@@ -221,6 +232,8 @@ describe('DatabasePicker paging, recents and tags', () => {
     expect(globalThis.fetch.mock.calls.at(-1)[0]).toContain('cursor=c1')
     expect(optionNames()).not.toContain('Load more')
     expect(scope()).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(screen.getByRole('option', { name: 'n-051' }))
+    expect(onSelect.mock.calls).toEqual([['n-051']])
   })
 
   it('lists recent databases first while nothing is typed', async () => {

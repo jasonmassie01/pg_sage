@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/analyzer"
+	"github.com/pg-sage/sidecar/internal/backendguard"
 )
 
 // maxEvidenceBlockers bounds how many root blockers one lock_contention
@@ -19,6 +20,8 @@ const maxEvidenceBlockers = 5
 // backend_start (PIDs are reused) plus the query identity. The query
 // itself is recorded only as a hash of its first 200 characters.
 type BlockerIdentity struct {
+	WaitSince      time.Time `json:"wait_since,omitzero"`
+	Protected      bool      `json:"protected,omitempty"`
 	PID            int       `json:"pid"`
 	BackendStart   time.Time `json:"backend_start"`
 	QueryStart     time.Time `json:"query_start"`
@@ -40,7 +43,8 @@ type BlockerIdentity struct {
 	// QueuedDDLPID is the in-flight DDL this root blocker's queue waits
 	// behind (migration-05): the remedy is that DDL's approval-only
 	// cancel, not a signal to this blocker. Zero when none.
-	QueuedDDLPID int `json:"queued_ddl_pid,omitempty"`
+	QueuedDDLPID     int `json:"queued_ddl_pid,omitempty"`
+	QueuedDDLWaiters int `json:"queued_ddl_waiters,omitempty"`
 }
 
 // blockersFromFindings extracts root-blocker identities from lock_chain
@@ -74,6 +78,8 @@ func blockerFromDetail(d map[string]any) (BlockerIdentity, bool) {
 		return BlockerIdentity{}, false
 	}
 	b := BlockerIdentity{PID: pid}
+	b.WaitSince, _ = d["oldest_wait_since"].(time.Time)
+	b.Protected, _ = d["protected"].(bool)
 	b.BackendStart, _ = d["backend_start"].(time.Time)
 	b.QueryStart, _ = d["query_start"].(time.Time)
 	b.QueryID, _ = d["query_id"].(int64)
@@ -83,7 +89,14 @@ func blockerFromDetail(d map[string]any) (BlockerIdentity, bool) {
 	b.LockedRelation, _ = d["locked_relation"].(string)
 	b.LockMode, _ = d["blocker_mode"].(string)
 	b.QueuedDDLPID, _ = d["queued_ddl_pid"].(int)
-	if q, ok := d["query"].(string); ok && q != "" {
+	b.QueuedDDLWaiters, _ = d["queued_ddl_waiters"].(int)
+	q, _ := d["query"].(string)
+	if w, ok := d["lock_witness"].(backendguard.LockWitness); ok && w.ReaderPID > 0 {
+		b.PID, b.BackendStart, b.QueryID = w.ReaderPID, w.ReaderStart, 0
+		b.QueryStart, _ = d["root_blocker_since"].(time.Time)
+		q, _ = d["root_blocker_query"].(string)
+	}
+	if q != "" {
 		sum := sha256.Sum256([]byte(q))
 		b.QuerySHA = hex.EncodeToString(sum[:8])
 	}

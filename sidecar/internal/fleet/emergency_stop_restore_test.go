@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -91,7 +92,8 @@ func TestStartupRestoresPersistedEmergencyStop(t *testing.T) {
 			registerThrough(t, mgr, path, inst, pool)
 
 			assertRestoredStop(t, mgr, inst, "op@example.com", at)
-			if !executor.CheckEmergencyStop(context.Background(), pool) {
+			if s, _ := executor.ReadStopState(context.Background(), pool); s !=
+				executor.StopSet {
 				t.Fatal("executors must keep reading the durable stop")
 			}
 		})
@@ -150,7 +152,9 @@ func TestStartupRestoreKeepsRunningDatabaseRunning(t *testing.T) {
 	}
 }
 
-func TestStartupStopFlagReadErrorFailsClosed(t *testing.T) {
+// An unreadable flag is unknown (CHG-01): nobody is said to have stopped
+// the database, and the executor still starts nothing.
+func TestStartupStopFlagReadErrorIsUnknown(t *testing.T) {
 	pool := isolatedStopDB(t)
 	closed, err := pgxpool.NewWithConfig(context.Background(), pool.Config())
 	if err != nil {
@@ -162,11 +166,13 @@ func TestStartupStopFlagReadErrorFailsClosed(t *testing.T) {
 
 	mgr.RegisterInstance(inst)
 
-	if !mgr.InstanceStopped(inst) || inst.Executor.ExecutorEnabled() {
-		t.Fatal("an unreadable emergency_stop flag must restore as stopped")
+	if mgr.InstanceStopped(inst) || inst.StoppedBy != "" || !mgr.StopUnknown(inst) {
+		t.Fatalf("stopped=%v by %q unknown=%v, want unknown only", mgr.InstanceStopped(inst),
+			inst.StoppedBy, mgr.StopUnknown(inst))
 	}
-	if inst.StoppedBy != executor.EmergencyStopActorSystem {
-		t.Fatalf("StoppedBy = %q, want system", inst.StoppedBy)
+	if err := inst.Executor.ReadyToStart(context.Background(), "ANALYZE public.t"); !errors.Is(
+		err, executor.ErrStopUnknown) {
+		t.Fatalf("ReadyToStart = %v, want ErrStopUnknown", err)
 	}
 }
 

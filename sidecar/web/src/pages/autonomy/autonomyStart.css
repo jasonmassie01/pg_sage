@@ -1,0 +1,110 @@
+.autonomy-start {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--text-primary);
+  display: grid;
+  font-size: 14px;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+
+.autonomy-answer, .autonomy-handoff { padding: 14px 16px; }
+.autonomy-answer h2 { margin: 3px 0; }
+.autonomy-answer p, .autonomy-handoff p { line-height: 1.5; }
+.autonomy-handoff { border-top: 1px solid var(--border); }
+.autonomy-handoff button { margin-top: 6px; }
+.autonomy-controls, .autonomy-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 4px 16px;
+  align-items: center;
+}
+
+.autonomy-controls { border-top: 1px solid var(--border); padding-top: 10px; }
+.autonomy-start button, .autonomy-links a, .autonomy-search button {
+  min-height: 42px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.autonomy-start button {
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-hover);
+}
+
+.autonomy-start button[aria-pressed=true] { border-color: var(--accent); }
+.autonomy-links button, .autonomy-links a, .autonomy-search button {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  color: var(--accent);
+  padding: 0;
+  background: transparent;
+  border: 0;
+  font-size: 13px;
+}
+
+.autonomy-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 12px;
+  margin-bottom: 10px;
+}
+
+.autonomy-search label { flex: 1 1 215px; min-width: 0; font-size: 13px; }
+.autonomy-search input, .autonomy-search select {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 4px;
+  padding: 6px 8px;
+  font-size: 16px;
+  background: var(--bg-card);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+}
+
+.autonomy-search button:disabled { color: var(--text-secondary); cursor: default; }
+.autonomy-class { border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.autonomy-class > summary {
+  color: var(--text-primary);
+  min-height: 44px;
+  padding: 10px 2px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.autonomy-class > summary::marker { color: var(--accent); }
+.autonomy-class > summary:hover, .autonomy-start button:hover { background: var(--bg-hover); }
+.autonomy-class > summary > span { color: var(--text-secondary); }
+.autonomy-info { padding: 6px 0 14px; display: grid; gap: 8px; font-size: 13px; }
+.autonomy-info dt { font-weight: 600; color: var(--text-primary); }
+.autonomy-info dd { color: var(--text-secondary); }
+.autonomy-info button { min-height: 40px; }
+.autonomy-focus { scroll-margin-block-start: 1rem; overflow-wrap: anywhere; }
+.autonomy-focus button { min-height: 40px; }
+.autonomy-focus input {
+  max-width: 95%;
+  padding: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-primary);
+}
+.autonomy-hub :is(button, summary, a, select, input, [tabindex="-1"]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (min-width: 1024px) {
+  .autonomy-start { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .autonomy-handoff { border-top: none; border-left: 1px solid var(--border); }
+  .autonomy-controls, .autonomy-links { padding-block: 10px; }
+  .autonomy-links { border-top: 1px solid var(--border); }
+  .autonomy-info { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+}

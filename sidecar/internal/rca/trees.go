@@ -23,13 +23,18 @@ func (e *Engine) runDecisionTrees(
 	}
 
 	var incidents []Incident
-	if s, ok := sigMap[signalid.ConnectionsHigh]; ok {
-		incidents = append(incidents,
-			e.treeConnectionsHigh(s, sigMap, curr, prev, cfg))
+	var p *collector.SessionPressure
+	if curr != nil {
+		p = curr.System.Pressure
+	}
+	attach := p != nil && p.Used > 0 && p.Waiting > p.Used/2 && sigMap[signalid.LockContention] != nil
+	if s, ok := sigMap[signalid.ConnectionsHigh]; ok && !attach {
+		conn := e.treeConnectionsHigh(s, sigMap, curr, prev, cfg)
+		conn.liveEvidence = true
+		incidents = append(incidents, conn)
 	}
 	if s, ok := sigMap[signalid.CacheHitRatioDrop]; ok {
-		incidents = append(incidents,
-			e.treeCacheHitDrop(s, curr, prev))
+		incidents = append(incidents, e.treeCacheHitDrop(s, curr, prev))
 	}
 	if s, ok := sigMap[signalid.VacuumBlocked]; ok {
 		incidents = append(incidents,
@@ -42,7 +47,7 @@ func (e *Engine) runDecisionTrees(
 				floatMetric(s, "worst_lag_seconds"))))
 	}
 	if s, ok := sigMap[signalid.LockContention]; ok {
-		incidents = append(incidents, lockContentionIncident(s))
+		incidents = append(incidents, blockedConnections(s, p, attach)...)
 	}
 	if s, ok := sigMap[signalid.WALGrowthSpike]; ok {
 		incidents = append(incidents, e.simpleIncident(s,
@@ -53,8 +58,7 @@ func (e *Engine) runDecisionTrees(
 				floatMetric(s, "previous_wal_bytes_per_min")/(1<<20))))
 	}
 	if s, ok := sigMap[signalid.OrphanedPreparedTx]; ok {
-		incidents = append(incidents,
-			e.treeOrphanedPreparedTx(s, curr))
+		incidents = append(incidents, e.treeOrphanedPreparedTx(s, curr))
 	}
 	return incidents
 }
@@ -76,28 +80,11 @@ func (e *Engine) treeConnectionsHigh(
 	ids := []string{signalid.ConnectionsHigh}
 	now := curr.CollectedAt
 
-	if _, hasIdle := sigMap[signalid.IdleInTxElevated]; hasIdle {
-		ids = append(ids, signalid.IdleInTxElevated)
-		return buildIncident(now, connSig.Severity, ids,
-			"Idle-in-transaction sessions saturating connection pool",
-			[]ChainLink{
-				{Order: 1, Signal: signalid.IdleInTxElevated,
-					Description: "Sessions stuck in idle-in-transaction state",
-					Evidence: fmt.Sprintf("%d idle-in-tx sessions",
-						curr.System.IdleInTransaction)},
-				{Order: 2, Signal: signalid.ConnectionsHigh,
-					Description: "Connection slots exhausted by idle sessions",
-					Evidence: fmt.Sprintf("%d/%d connections used",
-						connectionSlotsUsed(curr.System),
-						curr.System.MaxConnections)},
-			},
-			[]string{"pg_stat_activity"},
-			"SELECT pid, state, query, now()-state_change AS duration "+
-				"FROM pg_stat_activity "+
-				"WHERE state = 'idle in transaction' "+
-				"ORDER BY state_change LIMIT 20;",
-			"moderate",
-		)
+	if issue := openTransactions(connSig, curr.System.Pressure); issue != nil {
+		return *issue
+	}
+	if _, hasIdle := sigMap[signalid.IdleInTxElevated]; hasIdle && curr.System.Pressure == nil {
+		return idleConnectionIncident(curr, connSig)
 	}
 
 	prevRate, prevOK := sessionsPerMinute(prev)
@@ -115,6 +102,11 @@ func (e *Engine) treeConnectionsHigh(
 		)
 	}
 
+	if p := curr.System.Pressure; p != nil {
+		return buildIncident(now, connSig.Severity, ids, "Few connection slots remain.",
+			[]ChainLink{{Order: 1, Signal: signalid.ConnectionsHigh, Description: "Check app pool sizes.",
+				Evidence: connectionEvidence(p)}}, []string{"pg_stat_activity"}, "", "safe")
+	}
 	return buildIncident(now, connSig.Severity, ids,
 		"Gradual connection pool growth approaching max_connections",
 		[]ChainLink{
@@ -273,5 +265,43 @@ func (e *Engine) simpleIncident(
 				Description: rootCause, Evidence: evidence},
 		},
 		nil, "", "safe",
+	)
+}
+
+func blockedConnections(s *Signal, p *collector.SessionPressure, attach bool) []Incident {
+	groups := lockGroups(s)
+	if attach {
+		for i := range groups {
+			row := &groups[i]
+			row.CausalChain = append(row.CausalChain, ChainLink{Order: len(row.CausalChain) + 1,
+				Signal: signalid.ConnectionsHigh, Description: "Lock waits also occupy connection slots.",
+				Evidence: connectionEvidence(p)})
+		}
+	}
+	return groups
+}
+
+func idleConnectionIncident(curr *collector.Snapshot, connSig *Signal) Incident {
+	now := curr.CollectedAt
+	ids := []string{signalid.ConnectionsHigh, signalid.IdleInTxElevated}
+	return buildIncident(now, connSig.Severity, ids,
+		"Idle-in-transaction sessions saturating connection pool",
+		[]ChainLink{
+			{Order: 1, Signal: signalid.IdleInTxElevated,
+				Description: "Sessions stuck in idle-in-transaction state",
+				Evidence: fmt.Sprintf("%d idle-in-tx sessions",
+					curr.System.IdleInTransaction)},
+			{Order: 2, Signal: signalid.ConnectionsHigh,
+				Description: "Connection slots exhausted by idle sessions",
+				Evidence: fmt.Sprintf("%d/%d connections used",
+					connectionSlotsUsed(curr.System),
+					curr.System.MaxConnections)},
+		},
+		[]string{"pg_stat_activity"},
+		"SELECT pid, state, query, now()-state_change AS duration "+
+			"FROM pg_stat_activity "+
+			"WHERE state = 'idle in transaction' "+
+			"ORDER BY state_change LIMIT 20;",
+		"moderate",
 	)
 }

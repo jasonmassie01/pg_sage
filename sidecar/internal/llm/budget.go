@@ -17,6 +17,8 @@ type Budget struct {
 	source   string
 	used     int64
 	reserved int64
+	multiple bool
+	accounts map[string]*dbSpend
 	day      int64
 }
 
@@ -46,6 +48,7 @@ func (b *Budget) SetCeiling(ceiling int64, source string) {
 func (b *Budget) rolloverLocked() {
 	if today := budgetDay(time.Now()); today != b.day {
 		b.used, b.day = 0, today
+		b.clearAccounts()
 	}
 }
 
@@ -86,6 +89,7 @@ func (b *Budget) Reset() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.used, b.day = 0, budgetDay(time.Now())
+	b.clearAccounts()
 }
 
 // Status reports the ceiling, today's spend and in-flight holds. A nil

@@ -64,7 +64,7 @@ func activityAfter(reads string) string {
 activity AS (
     SELECT a.pid, a.datid, a.application_name, a.backend_type, a.state,
            a.wait_event_type, a.wait_event, a.xact_start, a.backend_start,
-           a.state_change, a.query_id
+           a.state_change, a.query_id,a.query_start
     FROM live
     CROSS JOIN LATERAL pg_catalog.unnest(live.pids) AS p(pid)
     CROSS JOIN LATERAL pg_catalog.pg_stat_get_activity(p.pid) AS a
@@ -164,7 +164,7 @@ LIMIT $1`
 // lock reported: one that moved to another lock meanwhile would show its
 // old lock beside its new blockers. A blocker idle in no transaction
 // holds no lock but an advisory one (idleSQL).
-var lockGraphSQL = `/* pg_sage sre:lock_graph v3 */
+var lockGraphSQL = `/* pg_sage sre:lock_graph v4 */
 WITH ` + waitsSQL + `,
 edges AS (
     SELECT w.pid AS waiter_pid, w.locktype, w.mode, w.relation, bp.pid AS edge_blocker
@@ -199,7 +199,7 @@ SELECT w.pid AS waiter_pid,
            AS blocker_xact_age_s,
        EXTRACT(EPOCH FROM pg_catalog.clock_timestamp() - b.state_change)::float8
            AS blocker_state_age_s,
-       b.query_id AS blocker_query_id
+       b.query_start AS blocker_query_start, b.query_id AS blocker_query_id
 FROM edges e
 JOIN requests r ON r.pid = e.waiter_pid AND r.locktype = e.locktype AND r.mode = e.mode
     AND r.relation IS NOT DISTINCT FROM e.relation
@@ -259,7 +259,7 @@ func lockChainsSpec() Spec {
 
 func lockGraphSpec() Spec {
 	return versioned(needsStats(spec(LockGraph, FamilyLocks, ArgsNone,
-		Variant{MinVersion: 140000, SQL: lockGraphSQL})), "v3")
+		Variant{MinVersion: 140000, SQL: lockGraphSQL})), "v4")
 }
 
 func longTransactionsSpec() Spec {

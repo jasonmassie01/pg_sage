@@ -10,7 +10,13 @@ run:
     - perfgate
 
 linters:
+  enable:
+    - forbidigo
   settings:
+    forbidigo:
+      forbid:
+        - pattern: '^(unquoteIdent(ifier)?|humanBytes|formatBytes|humanSize|sizeText|renderBytes)$'
+          msg: Use sqlident for identifiers and words for sizes.
     errcheck:
       exclude-functions:
         - (net/http.ResponseWriter).Write

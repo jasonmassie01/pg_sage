@@ -28,6 +28,8 @@ type partitionRollup struct {
 
 type rollupTally struct {
 	total, unused int
+	bytes         int64
+	measured      bool
 	// since is the latest leaf clock: when the last leaf became unused.
 	since time.Time
 }
@@ -75,6 +77,10 @@ func (r *partitionRollup) note(idx collector.IndexStats, unused bool, since time
 		r.tally[top.IndexRelID] = t
 	}
 	t.total++
+	if idx.Facts != nil {
+		t.measured = true
+		t.bytes += max(0, idx.IndexBytes)
+	}
 	if unused {
 		t.unused++
 		if since.After(t.since) {
@@ -84,15 +90,19 @@ func (r *partitionRollup) note(idx collector.IndexStats, unused bool, since time
 }
 
 // findings are the roll-ups whose every leaf is unused, by identifier.
-func (r *partitionRollup) findings(windowDays int, risk StandbyRisk) []Finding {
+func (r *partitionRollup) findings(
+	now time.Time, risk StandbyRisk, reserved map[int64]bool,
+) []Finding {
 	var out []Finding
 	for oid, t := range r.tally {
 		pi := r.parents[oid]
-		if t.total == 0 || t.unused < t.total || !pi.IsValid || pi.IsUnique ||
+		if reserved[int64(oid)] || t.measured && t.bytes < 10<<20 ||
+			t.total == 0 || t.unused < t.total || !pi.IsValid || pi.IsUnique ||
 			pi.IsPrimary || isSystemSchema(pi.SchemaName) {
 			continue
 		}
-		out = append(out, WithStandbyGate(rollupFinding(pi, t, windowDays), risk))
+		days := int(now.Sub(t.since) / (24 * time.Hour))
+		out = append(out, WithStandbyGate(rollupFinding(pi, t, days), risk))
 	}
 	sort.Slice(out, func(a, b int) bool {
 		return out[a].ObjectIdentifier < out[b].ObjectIdentifier
@@ -120,6 +130,8 @@ func rollupFinding(pi collector.PartitionedIndex, t *rollupTally, windowDays int
 			"partitioned_index":    true,
 			"key_columns":          pi.KeyColumns,
 			"partitions_unused":    t.unused,
+			"size":                 t.bytes,
+			"observed_days":        windowDays,
 			"partitions_total":     t.total,
 			"usage_evidence":       "zero_scans",
 			"unused_since":         t.since.UTC().Format(time.RFC3339),

@@ -87,7 +87,7 @@ test.describe('Settings page', () => {
       .toContainText('header')
     const stopBtn = page.locator('[data-testid="header-emergency-stop"]')
     await expect(stopBtn).toBeVisible()
-    await expect(stopBtn).toContainText('Stop all 2 databases')
+    await expect(stopBtn).toContainText('Stop changes on all 2 databases')
     // Nothing is stopped, so Resume is not offered.
     await expect(
       page.locator('[data-testid="header-emergency-resume"]'),
@@ -202,7 +202,7 @@ test.describe('Settings page', () => {
       '[data-testid="settings-tab-alerting"]',
     ).click()
     await expect(
-      page.getByText('Slack Webhook URL'),
+      page.getByText('Messages are set up under Notifications.'),
     ).toBeVisible()
 
     await page.locator(

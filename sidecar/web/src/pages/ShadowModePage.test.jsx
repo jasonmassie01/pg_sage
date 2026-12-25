@@ -64,6 +64,15 @@ describe('ShadowModePage', () => {
     expect(urls.every(u => !/shadow-rep/.test(u))).toBe(true)
   })
 
+  it('names the Outcome ledger, not a Value page the nav does not have', () => {
+    // web-product-08: Value is a section of the Outcome ledger (#/ledger).
+    render(<ShadowModePage database="prod" />)
+    const report = screen.getByTestId('shadow-mode-report')
+    expect(report).toHaveTextContent(
+      'only verified outcomes count in the Value section of the Outcome ledger.')
+    expect(report).not.toHaveTextContent('Value page')
+  })
+
   it('reads every database without a database parameter on all', () => {
     render(<ShadowModePage database="all" />)
     const urls = useAPI.mock.calls.map(c => c[0])

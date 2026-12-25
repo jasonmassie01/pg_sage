@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/pg-sage/sidecar/internal/executor"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -18,6 +19,9 @@ func TestRestartHandler_NotSupported(t *testing.T) {
 }
 
 func TestRestartHandler_TriggersRestart(t *testing.T) {
+	previous := restartDrain
+	restartDrain = &executor.ChangeDrain{}
+	defer func() { restartDrain = previous }()
 	var called atomic.Bool
 	SetRestartFunc(func() { called.Store(true) })
 	defer SetRestartFunc(nil)

@@ -4,22 +4,20 @@ import (
 	"context"
 	"errors"
 	"log"
-	"time"
 
 	"github.com/pg-sage/sidecar/internal/executor"
 )
 
-// readPersistedStop reads the durable flag through the instance pool. An
+// readPersistedStop reads the durable flag through the control pool. An
 // instance without a pool has no durable flag (errNoDurableFlag); its
-// executor already fails closed on every action (CheckEmergencyStop with
-// nil pool).
+// executor already starts nothing (StopState without a pool is unknown).
 func readPersistedStop(
 	ctx context.Context, inst *DatabaseInstance,
 ) (executor.EmergencyStopState, error) {
 	if inst.Pool == nil {
 		return executor.EmergencyStopState{}, errNoDurableFlag
 	}
-	return executor.ReadEmergencyStop(ctx, inst.Pool)
+	return executor.ReadEmergencyStop(ctx, inst.ControlPool())
 }
 
 // readStopState reads inst's durable flag with the test hook or the
@@ -58,9 +56,10 @@ func (m *DatabaseManager) restoredFleetScope(inst *DatabaseInstance) bool {
 // restorePersistedStop latches an unpublished runtime from sage.config so a
 // restart or reconnect never shows a stopped database as running, and marks
 // a stop whose scope is 'fleet' so publishing it re-latches the fleet. A
-// read error fails closed, attributed to the system. Instances without an
-// executor have no flag and are skipped. The caller must not hold m.mu:
-// this performs database I/O before inst is published.
+// flag that cannot be read is unknown: it latches nothing, and the executor
+// starts nothing until a read succeeds. Instances without an executor have
+// no flag and are skipped. The caller must not hold m.mu: this performs
+// database I/O before inst is published.
 func (m *DatabaseManager) restorePersistedStop(inst *DatabaseInstance) {
 	if inst == nil || inst.Executor == nil {
 		return
@@ -69,16 +68,10 @@ func (m *DatabaseManager) restorePersistedStop(inst *DatabaseInstance) {
 	if errors.Is(err, errNoDurableFlag) {
 		return
 	}
-	if err != nil {
-		log.Printf("fleet: %s: emergency stop state unreadable, "+
-			"restoring as stopped: %v", inst.Name, err)
-		state = executor.EmergencyStopState{
-			Stopped:   true,
-			UpdatedBy: executor.EmergencyStopActorSystem,
-			UpdatedAt: time.Now(),
-		}
-	}
-	if !state.Stopped {
+	m.mu.Lock()
+	noteStopReadLocked(inst, err)
+	m.mu.Unlock()
+	if err != nil || !state.Stopped {
 		return
 	}
 	if state.UpdatedBy == "" {
@@ -87,18 +80,13 @@ func (m *DatabaseManager) restorePersistedStop(inst *DatabaseInstance) {
 	// The runtime's workers already poll InstanceStopped, so the latch is
 	// written under m.mu even though inst is not published yet.
 	m.mu.Lock()
-	inst.Stopped = true
-	inst.StoppedBy = state.UpdatedBy
-	inst.StoppedAt = state.UpdatedAt
+	latchLocked(inst, state.UpdatedBy, state.UpdatedAt)
+	inst.durableStop = state
 	m.mu.Unlock()
-	applyExecutorStopGate(inst, true)
-	fleet := false
-	if err == nil {
-		fleet = m.restoredFleetScope(inst)
-		m.mu.Lock()
-		inst.restoredFleet = fleet
-		m.mu.Unlock()
-	}
+	fleet := m.restoredFleetScope(inst)
+	m.mu.Lock()
+	inst.restoredFleet = fleet
+	m.mu.Unlock()
 	log.Printf("fleet: %s: restored emergency stop by %s (fleet-wide: %v)",
 		inst.Name, state.UpdatedBy, fleet)
 }
@@ -107,10 +95,14 @@ func (m *DatabaseManager) restorePersistedStop(inst *DatabaseInstance) {
 // Caller holds m.mu.
 func applyStopStatus(ds *DatabaseStatus, inst *DatabaseInstance) {
 	ds.EmergencyStopped = inst.Stopped
+	ds.EmergencyStopUnknown = inst.stopUnknown
 	if !inst.Stopped {
 		return
 	}
 	ds.EmergencyStoppedBy = inst.StoppedBy
+	if !inst.stopUnsaved && inst.stopsPending == 0 {
+		ds.StopKey = inst.stopKey
+	}
 	if !inst.StoppedAt.IsZero() {
 		at := inst.StoppedAt
 		ds.EmergencyStoppedAt = &at

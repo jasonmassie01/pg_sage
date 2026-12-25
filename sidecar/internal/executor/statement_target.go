@@ -22,7 +22,10 @@ func statementTarget(sql, prefix string) string {
 	case "VACUUM":
 		return vacuumObject(sql)
 	case "ANALYZE":
-		return firstObjectAfter(sql, "ANALYZE", "VERBOSE")
+		if target := analyzeRelation(sql); target != "" {
+			return target
+		}
+		return firstObjectAfter(sql, "ANALYZE", "VERBOSE", "ONLY")
 	case "ALTER TABLE":
 		return firstObjectAfter(sql, "ALTER TABLE", "IF", "EXISTS", "ONLY")
 	case "CREATE STATISTICS":

@@ -74,7 +74,7 @@ func TestAttachRecommendation_RevertedBlocksTheSameContent(t *testing.T) {
 	if got := c.ActionCandidates[0].BlockedReason; got != ReasonRecommendationReverted {
 		t.Fatalf("blocked_reason = %q, want %q", got, ReasonRecommendationReverted)
 	}
-	want := "pg_sage applied this on 2026-11-10 and reverted it: p95 latency rose 40%"
+	want := "pg_sage applied this on 10 Nov 2026 and reverted it: p95 latency rose 40%"
 	if c.Recommendation.NextStep != want {
 		t.Fatalf("next step = %q, want %q", c.Recommendation.NextStep, want)
 	}
@@ -119,7 +119,7 @@ func TestAttachRecommendation_FailedInBackoffSetsRetryingAfter(t *testing.T) {
 	tomorrow := expiryNow.Add(26 * time.Hour)
 	head.NextAttemptAt = &tomorrow
 	if step := attached(t, head).Recommendation.NextStep; step !=
-		"Retrying after 2026-11-12 16:00 UTC" {
+		"Retrying after 12 Nov 16:00 UTC" {
 		t.Fatalf("next-day next step = %q", step)
 	}
 	due := expiryNow.Add(-time.Second)

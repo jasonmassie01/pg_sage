@@ -1,5 +1,6 @@
 import { test, expect, Page } from '@playwright/test';
 import { login, getConsoleErrors } from './helpers';
+import { localSink } from './walkthrough-support';
 
 const ADMIN_EMAIL = process.env.PG_SAGE_ADMIN_EMAIL || 'admin@pg-sage.local';
 const ADMIN_PASS = process.env.PG_SAGE_ADMIN_PASS || 'admin';
@@ -77,8 +78,8 @@ test.describe('Notifications (admin)', () => {
   test('channels preserve masked secrets when toggled from UI',
     async ({ page }, testInfo) => {
       const name = `codex-ui-secret-${testInfo.workerIndex}-${Date.now()}`;
-      const webhook =
-        `https://hooks.slack.com/services/T000/B000/${name}`;
+      const sink = await localSink();
+      const webhook = `${sink.url}/services/T000/B000/${name}`;
 
       try {
         await page.locator('[data-testid="add-channel-name"]').fill(name);
@@ -95,17 +96,10 @@ test.describe('Notifications (admin)', () => {
         });
         await expect(row).toBeVisible();
 
-        const listRes = await page.request.get(
-          '/api/v1/notifications/channels',
-        );
-        expect(listRes.status()).toBe(200);
-        const listData = await listRes.json();
-        const channel = (listData.channels || []).find(
-          (ch: any) => ch.name === name,
-        );
+        const channel = await findChannel(page, name);
         expect(channel).toBeTruthy();
-        expect(channel.config.webhook_url).toContain('****');
-        expect(channel.config.webhook_url).not.toBe(webhook);
+        expect(channel?.config.webhook_url).toContain('****');
+        expect(channel?.config.webhook_url).not.toBe(webhook);
 
         await row.locator('[data-testid="channel-toggle-button"]').click();
         await expect(row.locator('[data-testid="channel-toggle-button"]'))
@@ -117,7 +111,7 @@ test.describe('Notifications (admin)', () => {
         expect(toggled!.config.webhook_url).not.toBe(webhook);
         expect(toggled!.enabled).toBe(false);
       } finally {
-        await cleanupChannel(page, name);
+        try { await cleanupChannel(page, name); } finally { await sink.close(); }
       }
     });
 
@@ -130,7 +124,7 @@ test.describe('Notifications (admin)', () => {
         'slack', 'teams', 'telegram', 'webhook'];
       await expect(typeSelect.locator('option')).toHaveText([
         'Slack', 'Telegram', 'Email', 'PagerDuty', 'Webhook', 'Microsoft Teams',
-        'Opsgenie', 'incident.io', 'Jira (case tickets)',
+        'Opsgenie', 'incident.io', 'Jira (issue tickets)',
       ]);
       const values = await typeSelect.locator('option').evaluateAll(
         (options) => options.map((o) => (o as HTMLOptionElement).value),

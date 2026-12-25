@@ -95,7 +95,7 @@ func connEnvFrom(ctx context.Context) connEnv {
 // connectionContext reads the advisor window's history once for the
 // connection sub-advisor.
 func (a *Advisor) connectionContext(ctx context.Context) context.Context {
-	return withConnEnv(ctx, readConnEnv(ctx, a.connHist, a.cfg.Advisor.Interval(),
+	return withConnEnv(ctx, readConnEnv(ctx, a.connHist, a.currentConfig().Advisor.Interval(),
 		a.database(), a.logFn))
 }
 

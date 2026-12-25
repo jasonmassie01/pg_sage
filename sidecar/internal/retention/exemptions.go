@@ -9,7 +9,7 @@ var retentionExemptions = mergeExemptions(coreExemptions, fleetLearningExemption
 	decommissionExemptions, agentEnvClassExemptions, agentGuardExemptions,
 	agentGateExemptions, auditChainExemptions, agentKillExemptions, agentGrantExemptions,
 	trancheThreeExemptions, planExemptions, trancheFiveExemptions, reviewExemptions,
-	sprawlCensusExemptions, upgradeBriefExemptions, trancheSixExemptions,
+	sprawlCensusExemptions, upgradeBriefExemptions, trancheSixExemptions, investigationExemptions,
 	trancheSevenExemptions)
 
 // agentGuardExemptions: agent identities and their roles are the record of
@@ -36,6 +36,12 @@ var decommissionExemptions = map[string]string{
 
 // coreExemptions are the exempt tables of the sage schema proper.
 var coreExemptions = map[string]string{
+	"backup_answer": "current backup policy and reminder, replaced per database",
+	"checkup_day":   "daily checkup writer retains 400 UTC days per database",
+	"copy_coverage": "upserted observation window per local database",
+	"copy_seen": "copy monitor bounds its registry at 200 entries and expires " +
+		"inactive copies, preserving unresolved disappearances",
+	"copy_retirements": "operator audit trail of intentional copy retirements",
 	"advisor_runs": "current state: one row per database and sub-advisor, its " +
 		"backoff clock",
 	"action_outcome": "deleted with its action (ON DELETE CASCADE, actions_days)",
@@ -47,6 +53,8 @@ var coreExemptions = map[string]string{
 	"chatops_replay":     "pruned by chatops on every callback (24 h replay window)",
 	"config":             "current configuration, not a time-series",
 	"config_audit":       "security audit trail of configuration changes",
+	"retired_key":        "public key history for historical evidence verification",
+	"control_identity":   "one persistent control database identity per installation",
 	"crypto_meta":        "key metadata, not a time-series",
 	"data_cleanup":       "one row per one-shot cleanup of pg_sage's own data",
 	"fact_events": "chained history of fact decisions (audit of who lifted a guard); " +
@@ -54,6 +62,10 @@ var coreExemptions = map[string]string{
 	"databases": "fleet registry, not a time-series",
 	"first_look": "bounded by its writer: firstlook.Store.Save keeps the newest 10 " +
 		"reports per database",
+	"change_answer": "one answer per change key, replaced in place to preserve operator holds",
+	"permission":    "one current permission per registered database, replaced in place",
+	"inbox_database_seen": "one bookmark per account and registration, replaced in place " +
+		"and removed with its owner or registration (ON DELETE CASCADE)",
 	"llm_usage": "control-database ledger pruned at startup by its writer: budget " +
 		"counters after 35 days (llmUsageRetention), attributed usage after 400 days " +
 		"(llmAttributionRetention, llm-04)",

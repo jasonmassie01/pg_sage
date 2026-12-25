@@ -116,17 +116,69 @@ func TestReconcileLatchesSQLStopWithinOneTick(t *testing.T) {
 	}
 }
 
-func TestReconcileReadErrorLatches(t *testing.T) {
+// A read error latches nothing and cancels nothing (CHG-01); a stop that is
+// already on stays on through one.
+func TestReconcileReadErrorIsUnknown(t *testing.T) {
 	h := newStopHarness(t, []string{"alpha"})
 	flags := useDurableFlags(h.mgr)
+	cancels := countCancels(h.mgr)
 	flags.set("alpha", executor.EmergencyStopState{}, errors.New("statement timeout"))
 
 	h.mgr.ReconcileStops(context.Background())
 
-	assertLatchedBy(t, h.mgr, h.mgr.GetInstance("alpha"), executor.EmergencyStopActorSystem)
+	alpha := h.mgr.GetInstance("alpha")
+	assertRunning(t, h.mgr, alpha)
+	if !h.mgr.StopUnknown(alpha) || cancels.Load() != 0 {
+		t.Fatalf("unknown=%v cancels=%d, want unknown and none", h.mgr.StopUnknown(alpha),
+			cancels.Load())
+	}
+	flags.set("alpha", executor.EmergencyStopState{Stopped: true, UpdatedBy: "dba"}, nil)
+	h.mgr.ReconcileStops(context.Background())
+	assertLatchedBy(t, h.mgr, alpha, "dba")
+	flags.set("alpha", executor.EmergencyStopState{}, errors.New("statement timeout"))
+	h.mgr.ReconcileStops(context.Background())
+	assertLatchedBy(t, h.mgr, alpha, "dba")
 	flags.set("alpha", executor.EmergencyStopState{}, nil)
 	h.mgr.ReconcileStops(context.Background())
-	assertRunning(t, h.mgr, h.mgr.GetInstance("alpha"))
+	assertRunning(t, h.mgr, alpha)
+	if h.mgr.StopUnknown(alpha) || cancels.Load() != 1 {
+		t.Fatalf("unknown=%v cancels=%d, want known and one", h.mgr.StopUnknown(alpha),
+			cancels.Load())
+	}
+}
+
+// An idle database's flag is read once per collection cycle; an unknown or
+// unsaved one, and one with a change running, at every tick.
+func TestIdleDatabasesAreReadOncePerCollectionCycle(t *testing.T) {
+	h := newStopHarness(t, []string{"alpha"})
+	useDurableFlags(h.mgr)
+	h.mgr.cfg.Collector.IntervalSeconds = 60
+	alpha, now := h.mgr.GetInstance("alpha"), time.Now()
+	set := func(change func()) { h.mgr.mu.Lock(); change(); h.mgr.mu.Unlock() }
+	for _, tc := range []struct {
+		name   string
+		change func()
+		want   int
+	}{
+		{"never read", func() {}, 1},
+		{"just read", func() { alpha.lastStopRead = now }, 0},
+		{"one second short", func() { alpha.lastStopRead = now.Add(-59 * time.Second) }, 0},
+		{"a cycle old", func() { alpha.lastStopRead = now.Add(-time.Minute) }, 1},
+		{"unknown", func() { alpha.lastStopRead, alpha.stopUnknown = now, true }, 1},
+		{"unsaved stop", func() { alpha.stopUnknown, alpha.stopUnsaved = false, true }, 1},
+		{"stopped", func() { alpha.stopUnsaved, alpha.Stopped = false, true }, 1},
+	} {
+		set(tc.change)
+		if got := len(h.mgr.dueTargets(now)); got != tc.want {
+			t.Errorf("%s: %d databases due, want %d", tc.name, got, tc.want)
+		}
+	}
+	set(func() { alpha.Stopped = false })
+	drain, err := alpha.Executor.Quiesce(context.Background())
+	if err != nil || len(h.mgr.dueTargets(now)) != 0 {
+		t.Fatalf("a drained idle executor is due (%v)", err)
+	}
+	drain()
 }
 
 func TestReconcileReleasesSQLResume(t *testing.T) {

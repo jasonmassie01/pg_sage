@@ -4,15 +4,45 @@
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8.svg)](https://go.dev)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-14%2B-336791.svg)](https://www.postgresql.org)
 
-**Agentic Postgres DBA.** No extension required.
+**pg_sage takes the first shift on your PostgreSQL databases.** It investigates slow
+queries, handles work allowed by your policy and brings exceptions to a person with the
+evidence, affected database and next step. The sidecar needs no pg_sage extension.
 
-**Verified and reversible.** Every change pg_sage makes is checked against what it predicted,
-and every change that can be undone keeps a rollback. `pg_sage publish outcomes` turns that
-record into a signed public bundle:
-changes verified improved, no change, inconclusive and reverted, and the verifier's own
-false-positive rate ([publishing outcomes](docs/publish-outcomes.md),
-[sample bundle](docs/outcomes-sample/outcomes.json)). Databases are graded against an open,
-versioned [rubric](docs/rubric.md).
+## Upgrading to 2.7
+
+Use a [published release](https://github.com/jasonmassie01/pg_sage/releases/latest)
+for production. Read the [upgrade and recovery notes](docs/deep-review.md#upgrading-from-262)
+and [release notes](CHANGELOG.md) before upgrading. Rehearse on a disposable copy first.
+Senior DBA is an opt-in preview. The [walkthrough](scripts/senior-dba-demo/README.md)
+uses synthetic orders and leaves its proposed change pending.
+
+## Covering a database today?
+
+- **New database** — [start in Observation](docs/quickstart.md). Check the database name,
+  permissions and first collection. An agent cannot approve its own plan or promote its
+  access. An administrator controls promotions in **Autonomy**.
+- **Taking over** — open **Inbox**. Check scope and missing sources before trusting a quiet
+  queue. A partial read leaves the fleet status unknown. If pg_sage owns a scheduled check,
+  confirm the next check and your notification route, then leave it running. Check
+  **Notifications** for delivery and **Inbox** for work still waiting. If delivery fails,
+  hand the check to a named operator and confirm they saw it.
+- **Agent waiting** — use the original database and request handle with
+  [`get_request_status` or `wait_for_decision`](docs/mcp.md). Open the plan’s `href` if given.
+  If a read fails, retry the read. Resubmitting can duplicate work.
+- **Decision needed** — in [**Changes**](docs/reviewed-approvals.md), check the exact SQL,
+  target, stages and recovery limits. **Approve and run** can act immediately.
+  Approval alone never proves execution. Check **History** for what ran and
+  [**Ledger**](docs/outcome-activity.md) for measured benefit or unresolved recovery.
+  A plan can finish with skipped steps.
+
+Try the [Senior DBA walkthrough](scripts/senior-dba-demo/README.md) on synthetic data
+or read the [Deep Review preview guide](docs/deep-review.md). Use **About this page**
+for help in the app.
+
+See the [grading rubric](docs/rubric.md) and
+[publishing outcomes](docs/publish-outcomes.md) for the signed
+[sample bundle](docs/outcomes-sample/outcomes.json).
+
 
 ## What It Does
 
@@ -35,23 +65,16 @@ platform limits. The integration is a development pilot; support varies by featu
 
 ## Quick Start
 
-```bash
-# Binary (Linux amd64)
-curl -fsSL https://github.com/jasonmassie01/pg_sage/releases/latest/download/pg_sage_linux_amd64.tar.gz | tar xz
-./pg_sage --pg-url "postgres://sage_agent:pw@localhost:5432/mydb"
+[Create the monitoring role](docs/quickstart.md) first. Replace the host, database
+and password, then open <http://localhost:8080>. The named volume retains the local
+key when you replace the container.
 
-# Docker
-docker run --name pg_sage \
-  -e SAGE_DATABASE_URL="postgres://sage_agent:pw@host:5432/mydb" \
-  -e SAGE_PROMETHEUS_ADDR=0.0.0.0:8187 \
-  -p 8080:8080 -p 8187:8187 ghcr.io/jasonmassie01/pg_sage:latest
+```bash
+docker run -d --name pg_sage --restart unless-stopped -p 127.0.0.1:8080:8080 -v pg_sage_data:/var/lib/pg_sage -e SAGE_API_ADDR=0.0.0.0:8080 -e SAGE_DATABASE_URL="postgres://sage_agent:YOUR_PASSWORD@db.example.com:5432/mydb?sslmode=require" ghcr.io/jasonmassie01/pg_sage:latest
 ```
 
-From an empty install to the first finding in under a minute: see the
-[five-minute quickstart](docs/quickstart.md) (minimal role, read-only first, what you see
-in minute 1, minute 5 and hour 1).
-
-Dashboard at `http://localhost:8080` -- API and Prometheus metrics at `:8080/api/v1/` and `:8187/metrics`.
+For local PostgreSQL, Linux, macOS or Windows, follow
+[Start with pg_sage](docs/quickstart.md).
 
 For bounded, read-only pgvector recall and latency experiments, run
 `pg_sage vector-lab --manifest workload.json` with `SAGE_VECTORLAB_DATABASE_URL`.
@@ -85,6 +108,7 @@ docker logs pg_sage 2>&1 | grep 'INITIAL ADMIN PASSWORD'
 | Area | What You Get |
 |------|-------------|
 | **Cases Work Queue** | Findings, incidents, migration risks, and action history are projected into ranked DBA cases with why-now context and next actions |
+| **[Senior DBA preview](docs/deep-review.md)** | Investigate a grade, inspect citations and share a database-specific review. Off by default. Optional index plans require human approval. |
 | **Sage SRE Investigations** | Each lock, connection or WAL incident and plan regression gets a read-only, bounded investigation: catalog probes, a deterministic causal graph and, with an LLM, a validated model review with cited claims. Measured by PGIncidentBench (fault programs plus a 60-case replay corpus). See [permissions and data flow](docs/sage-sre-permissions-and-data-flow.md) |
 | **Incident Playbooks** | Runaway queries, lock blockers, connection exhaustion, WAL/replication risk, and sequence exhaustion become typed diagnostics or reviewed action scripts |
 | **Vacuum/Bloat/Freeze Autopilot** | Table bloat, dead tuples, XID runway, freeze blockers, and per-table autovacuum tuning produce guarded candidates with verification plans |
@@ -121,8 +145,8 @@ See the [docs/](docs/) directory for guides and reference:
 - [Decommissioning the removed database provisioner](sidecar/internal/decommission/README.md) -- inventory of every cloud and local resource an earlier version may have created, delete templates, acknowledgement
 - [SQL Reference](docs/sql-reference.md) -- schema tables and diagnostic queries
 - [Findings Reference](docs/findings.md) -- every rule, severity, and remediation
-- [Try It Out](docs/try-it-out.md) -- local v1 smoke path and UI checklist
-- **Walkthroughs:** [Linux](docs/walkthrough-linux.md) | [Windows](docs/walkthrough-windows.md) | [Fleet](docs/walkthrough-fleet.md)
+- [Start with pg_sage](docs/quickstart.md) on Docker, Linux, macOS and Windows
+- [Connect a fleet](docs/fleet.md)
 
 ## Building from Source
 

@@ -39,6 +39,7 @@ func TestLeaseConflictParksWithSmallPool(t *testing.T) {
 			logs = append(logs, fmt.Sprintf(format, args...))
 		})
 	exec.emergencyStopFn = func(context.Context) bool { return false }
+	exec.WithPools(Pools{Control: shared}) // as in production: never the exhausted pool
 	first, second := insertParkDecision(t, ctx, shared), insertParkDecision(t, ctx, shared)
 
 	blocker, err := pool.Begin(ctx)
@@ -51,10 +52,11 @@ func TestLeaseConflictParksWithSmallPool(t *testing.T) {
 		t.Fatalf("lock table: %v", err)
 	}
 	var wg sync.WaitGroup
+	holder := secondSidecar(exec) // one change at a time per process
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		exec.executeFinding(ctx, parkFinding(), 0, ActionPolicyDecision{DecisionID: first})
+		holder.executeFinding(ctx, parkFinding(), 0, ActionPolicyDecision{DecisionID: first})
 	}()
 	waitForActiveLease(t, ctx, shared, first)
 

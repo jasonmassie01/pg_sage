@@ -17,7 +17,10 @@ func (g *Gate) Pending(ctx context.Context) ([]Row, error) {
 	return queryRows(ctx, g.db, "the pending G-M1 promotion", `/* pg_sage */
 		SELECT `+rowColumns+` FROM sage.review_gate
 		WHERE rule = 'G-M1' AND verdict = 'pending_approval' AND approved_at IS NULL
-		  AND id = (SELECT max(id) FROM sage.review_gate WHERE rule = 'G-M1')`)
+ AND evaluated_at>clock_timestamp()-interval '1 hour'
+ AND evaluated_at<=clock_timestamp()
+ AND evidence->'scope'->>'database'=$1
+		  AND id = (SELECT max(id) FROM sage.review_gate WHERE rule = 'G-M1')`, g.database)
 }
 
 // Latest is the newest row of each rule (G-M1 first): the gate status a

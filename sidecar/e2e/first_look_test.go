@@ -51,6 +51,12 @@ func TestFirstLookWithinAMinute(t *testing.T) {
 	rules := map[string]bool{}
 	for _, it := range report.Databases[0].Report.Items {
 		rules[it.Rule] = true
+		if it.Rule == firstlook.RuleUnindexedFK && strings.Contains(it.Object, "tiny_orders") {
+			t.Error("first look recommended indexing the 5000-row negative control")
+		}
+		if it.Rule == firstlook.RuleSequenceRunway && strings.Contains(it.Object, "quiet_seq") {
+			t.Error("first look warned on the 79% negative control without measured growth")
+		}
 		if len(it.Evidence) == 0 || it.Evidence[0].Ref == "" {
 			t.Errorf("item %s %s cites no catalog evidence", it.Rule, it.Object)
 		}
@@ -129,7 +135,12 @@ func seededQuickstartDatabase(t *testing.T, admin string) (string, string) {
 		"CREATE TABLE public.orders (id serial PRIMARY KEY, customer_id int " +
 			"REFERENCES public.customers (id), total int)",
 		"INSERT INTO public.orders (customer_id, total) SELECT 1 + g % 100, g " +
-			"FROM generate_series(1, 5000) g",
+			"FROM generate_series(1, 12000) g",
+		"CREATE TABLE public.tiny_orders (customer_id int REFERENCES public.customers(id))",
+		"INSERT INTO public.tiny_orders SELECT 1 + g % 100 FROM generate_series(1, 5000) g",
+		"ANALYZE public.tiny_orders",
+		"CREATE SEQUENCE public.quiet_seq AS smallint",
+		"SELECT setval('public.quiet_seq', 26000)",
 		"CREATE INDEX orders_total_a ON public.orders (total)",
 		"CREATE INDEX orders_total_b ON public.orders (total)",
 		"SELECT setval('public.orders_id_seq', 2000000000)",
@@ -184,8 +195,7 @@ func waitForFirstLook(t *testing.T, env *testEnv, name string,
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	t.Fatalf("no non-empty first look within %s of start\nstderr:\n%s", firstLookDeadline,
-		env.stderr.String())
+	t.Fatalf("no non-empty first look within %s of start", firstLookDeadline)
 	return firstLookReport{}
 }
 

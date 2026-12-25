@@ -3,6 +3,8 @@ package fleet
 import (
 	"context"
 	"time"
+
+	"github.com/pg-sage/sidecar/internal/config"
 )
 
 // LifecycleMutation is the exclusive publication scope for managed database
@@ -39,6 +41,9 @@ func (op *LifecycleMutation) ValidateReplacement(
 	oldName, newName string,
 	expected *DatabaseInstance,
 ) (*DatabaseInstance, error) {
+	if config.ValidateDatabaseName(newName) != nil {
+		return nil, ErrInvalidInstance
+	}
 	m := op.manager
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -60,6 +65,9 @@ func (op *LifecycleMutation) PublishReplacement(
 	oldName string,
 	old, candidate *DatabaseInstance,
 ) error {
+	if old == nil || candidate == nil || config.ValidateDatabaseName(candidate.Name) != nil {
+		return ErrInvalidInstance
+	}
 	m := op.manager
 	m.restorePersistedStop(candidate)
 	pending, err := m.commitReplacement(oldName, old, candidate)
@@ -74,7 +82,7 @@ func (op *LifecycleMutation) PublishReplacement(
 func (op *LifecycleMutation) ValidateRegistration(name string) error {
 	op.manager.mu.RLock()
 	defer op.manager.mu.RUnlock()
-	if name == "" {
+	if config.ValidateDatabaseName(name) != nil {
 		return ErrInvalidInstance
 	}
 	if op.manager.instances[name] != nil {
@@ -87,7 +95,7 @@ func (op *LifecycleMutation) ValidateRegistration(name string) error {
 func (op *LifecycleMutation) PublishRegistration(
 	inst *DatabaseInstance,
 ) error {
-	if inst == nil {
+	if inst == nil || config.ValidateDatabaseName(inst.Name) != nil {
 		return ErrInvalidInstance
 	}
 	m := op.manager

@@ -37,9 +37,9 @@ func TestCollectorSkipsConfigSnapshotWithoutAdvisorConsumer(t *testing.T) {
 	if !c.cfg.Advisor.Enabled || !c.CollectsConfigSnapshots() {
 		t.Fatal("precondition: default advisor.enabled collects the snapshot")
 	}
-	c.WithoutConfigSnapshots()
+	c.WithModelReadiness(func() bool { return false })
 	if c.CollectsConfigSnapshots() {
-		t.Fatal("CollectsConfigSnapshots = true after WithoutConfigSnapshots")
+		t.Fatal("CollectsConfigSnapshots = true without a ready model")
 	}
 	snap, err := c.collect(context.Background())
 	if err != nil {

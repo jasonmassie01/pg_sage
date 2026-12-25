@@ -37,7 +37,7 @@ export function mergeSeries(perDB) {
   }))
   for (const item of series) {
     const name = item.name
-    for (const p of perDB[name] || []) {
+    for (const p of Array.isArray(perDB[name]) ? perDB[name] : []) {
       const k = new Date(p.t).getTime()
       if (!byTs.has(k)) byTs.set(k, { t: k })
       byTs.get(k)[item.key] = p.health
@@ -61,7 +61,7 @@ export function formatTick(ms) {
 export function FleetHealthChart({ database }) {
   const { windowAt } = useTimeRange()
   const dbParam = database && database !== 'all'
-    ? `?database=${database}` : ''
+    ? `?database=${encodeURIComponent(database)}` : ''
   const base = `/api/v1/fleet/health${dbParam}`
   const url = useCallback(() => withTimeRange(base, windowAt(Date.now())), [base, windowAt])
   const { data, loading, error } = useAPI(url, 60000)
@@ -83,8 +83,9 @@ export function FleetHealthChart({ database }) {
       </div>
     )
   }
-  const perDB = data?.databases || {}
-  const { rows, series } = mergeSeries(perDB)
+  const samples = data?.databases || {}
+  const scoped = dbParam ? { [database]: samples[database] } : samples
+  const { rows, series } = mergeSeries(scoped)
   if (rows.length === 0) {
     return (
       <div className="text-xs"
@@ -95,6 +96,10 @@ export function FleetHealthChart({ database }) {
     )
   }
 
+  return <HealthPlot database={dbParam && database} rows={rows} series={series} />
+}
+
+function HealthPlot({ database, rows, series }) {
   return (
     <div
       data-testid="fleet-health-chart"
@@ -107,7 +112,7 @@ export function FleetHealthChart({ database }) {
         className="flex items-center justify-between mb-2">
         <h2 className="text-sm font-medium"
           style={{ color: 'var(--text-secondary)' }}>
-          Fleet Health Over Time
+          {database ? `Health over time · ${database}` : 'Fleet Health Over Time'}
         </h2>
       </div>
       <div style={{ width: '100%', height: 220 }}>
@@ -135,17 +140,9 @@ export function FleetHealthChart({ database }) {
               }}
             />
             <Legend wrapperStyle={{ fontSize: 11 }} />
-            {series.map(s => (
-              <Line key={s.key}
-                type="monotone"
-                dataKey={s.key}
-                name={s.name}
-                stroke={colorFor(s.name)}
-                strokeWidth={2}
-                dot={false}
-                isAnimationActive={false}
-              />
-            ))}
+            {series.map(s => <Line key={s.key} type="monotone" dataKey={s.key}
+              name={s.name} stroke={colorFor(s.name)} strokeWidth={2}
+              dot={false} isAnimationActive={false} />)}
           </LineChart>
         </ResponsiveContainer>
       </div>

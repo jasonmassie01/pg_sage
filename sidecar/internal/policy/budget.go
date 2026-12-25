@@ -138,6 +138,26 @@ func limitDecision(
 	return Decision{}, false
 }
 
+// An explicit permission selects review for these standing team limits.
+// Physical space is checked separately, including after operator approval.
+// Keep rate limits parked and retain the prior contract on older installs.
+func reviewSharedLimit(doc Document, usage LimitUsage, d Decision) Decision {
+	if d.Verdict != VerdictPark {
+		return d
+	}
+	switch d.Reason {
+	case ReasonBudgetExceeded:
+		d.Verdict = VerdictQueueApproval
+		d.Detail = "This change would exceed the team's storage budget. " +
+			"Review the estimate before approving."
+	case ReasonBlastRadiusExceeded:
+		if positiveExceeded(doc.BlastRadius.MaxRowsRewritten, usage.RowsRewritten, false) {
+			d.Verdict = VerdictQueueApproval
+		}
+	}
+	return d
+}
+
 func parked(reason Reason, detail string) Decision {
 	return Decision{Verdict: VerdictPark, Reason: reason, Detail: detail}
 }

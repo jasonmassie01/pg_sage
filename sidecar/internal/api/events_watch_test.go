@@ -4,8 +4,8 @@ import (
 	"testing"
 )
 
-// Performance gate: the live-update poll reads whole history tables, so it
-// runs only while a dashboard is subscribed. With nobody watching it must
+// Performance gate: the live-update poll runs only while a dashboard is
+// subscribed. With nobody watching it must
 // not touch the database (reviews/2026-10-03-perf-gate-report.md).
 func TestEventBrokerPollsOnlyWhileWatched(t *testing.T) {
 	pool, ctx := phase2RequireDB(t)
@@ -25,8 +25,14 @@ func TestEventBrokerPollsOnlyWhileWatched(t *testing.T) {
 	if !b.pollIfWatched(ctx, mgr, state) {
 		t.Fatal("did not poll with a subscriber")
 	}
-	if len(state["testdb"]) != 3 {
-		t.Fatalf("watched poll recorded %d resources, want 3", len(state["testdb"]))
+	want := []EventType{EventFindings, EventActions, EventHealth, EventReview}
+	if len(state["testdb"]) != len(want) {
+		t.Fatalf("watched poll recorded %v, want %v", state["testdb"], want)
+	}
+	for _, typ := range want {
+		if _, ok := state["testdb"][typ]; !ok {
+			t.Fatalf("watched poll skipped %s", typ)
+		}
 	}
 	assertNoEvent(t, ch) // the first observation is the baseline
 	cancel()

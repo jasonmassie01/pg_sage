@@ -45,7 +45,8 @@ func Command(ctx context.Context, args []string, dsn string, stdout, stderr io.W
 		_, _ = fmt.Fprintln(stderr, "write evidence report failed; check output destination")
 		return 1
 	}
-	if report.Recommendation == "" {
+	if report.Recommendation == "" &&
+		(report.Comparison == nil || report.Comparison.Decision != "keep_current") {
 		return 2
 	}
 	return 0
@@ -55,10 +56,14 @@ func commandManifest(args []string, stderr io.Writer) (Manifest, error) {
 	flags := flag.NewFlagSet("pg_sage vector-lab", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	path := flags.String("manifest", "", "path to strict JSON workload (required)")
+	compare := flags.Bool("compare-planner", false, "compare with current LIMIT k settings")
 	flags.Usage = func() {
-		_, _ = fmt.Fprintln(stderr, "Usage: pg_sage vector-lab --manifest workload.json")
-		_, _ = fmt.Fprintln(stderr, "Connection: SAGE_VECTORLAB_DATABASE_URL. Read-only, bounded experiments.")
-		_, _ = fmt.Fprintln(stderr, "Exit 0: candidate qualifies; 2: none qualify; 1: experiment failed.")
+		_, _ = fmt.Fprintln(stderr, "Usage: pg_sage vector-lab --manifest workload.json",
+			"[--compare-planner]")
+		_, _ = fmt.Fprintln(stderr, "Compare first to decide whether to keep or try settings.")
+		_, _ = fmt.Fprintln(stderr, "Set SAGE_VECTORLAB_DATABASE_URL for the read-only experiment.")
+		_, _ = fmt.Fprintln(stderr, "Exit 0 on qualification or a keep/try decision,",
+			"2 on inconclusive evidence, 1 on failure.")
 	}
 	if err := flags.Parse(args); err != nil {
 		return Manifest{}, err
@@ -71,7 +76,12 @@ func commandManifest(args []string, stderr io.Writer) (Manifest, error) {
 		return Manifest{}, errors.New("open manifest failed; check path and read permission")
 	}
 	defer func() { _ = file.Close() }()
-	return Decode(file)
+	m, err := Decode(file)
+	if err != nil || !*compare {
+		return m, err
+	}
+	m.ComparePlanner = true
+	return m, m.Validate()
 }
 
 func commandPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {

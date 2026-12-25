@@ -46,14 +46,11 @@ func (e *Executor) undoFromWatch(ctx context.Context, rec *indexReplaceRecord, k
 		return errors.Join(errors.New("index replace: rollback withheld by policy"),
 			e.setReplaceFields(ctx, *rec))
 	}
-	to := replaceRollbackRecreating
 	if keepNew {
-		to = replaceOldRestoring
-	} else if !setMonitoredOutcome(ctx, e.pool, rec.ActionLogID, "rolling_back", d.Reason) {
-		e.logFn("executor", "action %d changed state; rollback not repeated",
-			rec.ActionLogID)
-	}
-	if err := e.moveReplace(ctx, rec, to, d.Reason, replaceCompleted); err != nil {
+		if err := e.moveReplace(ctx, rec, replaceOldRestoring, d.Reason, replaceCompleted); err != nil {
+			return err
+		}
+	} else if err := e.startReplaceUndo(ctx, rec, true, d.Reason); err != nil {
 		return err
 	}
 	if err := e.applyUndo(ctx, rec, keepNew, "automatic rollback: "+d.Reason); err != nil {

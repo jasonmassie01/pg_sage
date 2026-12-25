@@ -1,7 +1,7 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { canRollBackRow, rollbackButtonLabel, rollbackUnavailableReason } from './ledger'
-import { rowDatabase } from './workflow'
+import { postRollback, reviewedTarget } from './rollbackReview'
 
 // Rollback from the Actions ledger (dashboard-10). The button opens a
 // ConfirmDialog that shows the action id, target database, exact rollback SQL
@@ -11,9 +11,12 @@ import { rowDatabase } from './workflow'
 
 const buttonStyle = { background: 'var(--yellow)', color: '#111827' }
 
-export function RollbackButton({ row, onOpen }) {
+export function RollbackButton({ row, database, onOpen, label }) {
   const reasonId = useId()
-  const reason = rollbackUnavailableReason(row)
+  const invalid = canRollBackRow(row) && !reviewedTarget(row, database)
+  const note = typeof row.rollback_unavailable === 'string' ? row.rollback_unavailable : ''
+  const reason = invalid ? note || 'Refresh the ledger. The server could not verify this execution.'
+    : rollbackUnavailableReason(row)
   if (reason) {
     return (
       <div className="space-y-1">
@@ -31,59 +34,44 @@ export function RollbackButton({ row, onOpen }) {
   }
   if (!canRollBackRow(row)) return null
   return (
-    <button type="button" data-testid="rollback-action-button" onClick={() => onOpen(row)}
-      className="mt-2 px-2 py-1 rounded text-xs" style={buttonStyle}>
+    <button type="button" data-testid="rollback-action-button" aria-label={label}
+      onClick={event => { event.stopPropagation(); onOpen(row) }}
+      className="mt-1 min-h-11 px-3 py-1 rounded text-sm" style={buttonStyle}>
       {rollbackButtonLabel(row)}
     </button>
   )
 }
 
-// postRollback sends today's body with the operator's reason. surface
-// names the page the decision came from (X-Sage-Surface, ux-01a).
-async function postRollback(row, reason, surface) {
-  const dbParam = row.database_name
-    ? `?database=${encodeURIComponent(row.database_name)}` : ''
-  const headers = { 'Content-Type': 'application/json' }
-  if (surface) headers['X-Sage-Surface'] = surface
-  const res = await fetch(`/api/v1/actions/${row.id}/rollback${dbParam}`, {
-    method: 'POST',
-    credentials: 'include',
-    headers,
-    body: JSON.stringify({ reason, record_kind: row.record_kind }),
-  })
-  let json = {}
-  try { json = await res.json() } catch { /* non-JSON error body */ }
-  if (!res.ok || !json.ok) throw new Error(json.error || `Rollback failed (${res.status})`)
-}
-
-// RollbackDialog asks why (ux-01b): the reason is kept with the rollback,
-// so the ledger and the trust model learn it. onDone receives the row and
-// the reason sent.
+// A late response must not close or report success for another review.
 export function RollbackDialog({ row, database, riskTier, surface, onClose, onDone }) {
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState(null)
+  const [failure, setFailure] = useState(null)
+  const active = useRef(null)
+  const target = reviewedTarget(row, database)
+  const error = row && !target ? 'Refresh the ledger and review the current action.' :
+    failure?.error
+  useEffect(() => () => { active.current = null }, [row, target])
   async function runRollback(reason) {
+    if (!target || failure?.locked || active.current) return
+    const operation = {}
+    active.current = operation
     setBusy(true)
-    setError(null)
-    try {
-      await postRollback(row, reason, surface)
-      onDone(row, reason)
-    } catch (err) {
-      // A destructive rollback must never fail silently: the operator sees
-      // why in the dialog they confirmed, not in a toast behind it.
-      setError(err.message || 'Rollback request failed')
-    } finally {
-      setBusy(false)
-    }
+    setFailure(null)
+    const result = await postRollback(row, database, reason, surface)
+    if (active.current !== operation) return
+    active.current = null
+    setBusy(false)
+    if (result) setFailure(result)
+    else onDone(row, reason)
   }
-  const target = row ? rowDatabase(row, database) : ''
   return (
     <ConfirmDialog open={Boolean(row)} testId="confirm-dialog"
       title={row ? `Roll back action ${row.id}` : ''} action="Roll back"
-      database={target} riskTier={riskTier} sql={row?.rollback_sql}
+      database={target} riskTier={riskTier} sql={row?.rollback_preview_sql ?? row?.rollback_sql}
       confirmPhrase={target || (row ? `action ${row.id}` : '')}
-      consequence="pg_sage runs the stored rollback SQL below on this database now."
+      consequence="Confirming asks pg_sage to run this SQL now, subject to safety checks."
       reasonLabel="Why roll it back? (3 to 500 characters, kept with the rollback)"
-      busy={busy} error={error} onConfirm={runRollback} onCancel={onClose} />
+      busy={busy} error={error} blocked={!target || failure?.locked}
+      onConfirm={runRollback} onCancel={onClose} />
   )
 }

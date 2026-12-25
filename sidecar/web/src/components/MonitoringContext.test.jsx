@@ -79,6 +79,15 @@ describe('MonitoringContext autonomy', () => {
     expect(screen.queryByText(/Can run without approval/)).toBeNull()
   })
 
+  it('sends an emergency-stopped database to Autonomy, a page that exists', () => {
+    // web-product-08: the old "in Trust" named a page the nav no longer has.
+    const row = { ...db('orders', 'advisory'), emergency_stopped: true }
+    render(<MonitoringContext database="orders" fleetData={{ databases: [row] }} />)
+    const strip = screen.getByTestId('monitoring-context')
+    expect(strip).toHaveTextContent('Review evidence and execution settings in Autonomy.')
+    expect(strip).not.toHaveTextContent(/\bTrust\b/)
+  })
+
   it('reports how many fleet databases are emergency-stopped', () => {
     render(<MonitoringContext database="all" fleetData={{
       summary: { emergency_stopped_count: 2 },

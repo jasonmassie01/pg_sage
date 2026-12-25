@@ -63,6 +63,14 @@ func findingLink(in Inputs) Link {
 	case f.FindingID > 0:
 		link.Sentence = fmt.Sprintf("Finding #%d is no longer open.", f.FindingID)
 		link.NoFix = "it was resolved, suppressed or acted on"
+	case f.Object != "":
+		link.Sentence = "pg_sage has no open issue" + subjectOf(f.Category) + " for this table."
+		if at := in.Observed.LastSnapshot; !at.IsZero() {
+			link.Sentence += " It last looked at " + at.UTC().Format(time.RFC3339) + "."
+		} else {
+			link.Sentence += " No collection time is available yet."
+		}
+		link.NoFix = "there is no matching open issue to act on"
 	case !in.LLMEnabled && (f.Category == "" || llmDependent(f.Category)):
 		link.Sentence = llmOffSentence(f.Category)
 		link.Fix = &Fix{Kind: FixSetting, Value: "llm.enabled=true",

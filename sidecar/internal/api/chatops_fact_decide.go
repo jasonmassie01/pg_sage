@@ -65,7 +65,7 @@ func (d *chatopsDeps) checkFactCard(w http.ResponseWriter, r *http.Request,
 	case card.ChannelID != ch.ID:
 		slog.Warn("fact card used from another channel", "card", card.ID,
 			"issued_to", card.ChannelID, "used_from", ch.ID)
-		sreErrorCode(w, "this card was sent to another channel", "wrong_channel",
+		denyCode(w, "this card was sent to another channel", "wrong_channel",
 			http.StatusForbidden)
 		return card, nil, false
 	case card.UsedAt != nil:
@@ -77,7 +77,7 @@ func (d *chatopsDeps) checkFactCard(w http.ResponseWriter, r *http.Request,
 	}
 	inst := d.mgr.GetInstance(card.Database)
 	if inst == nil || inst.Pool == nil {
-		sreErrorCode(w, "the card's database is not monitored", "not_found",
+		denyCode(w, "the card's database is not monitored", "not_found",
 			http.StatusNotFound)
 		return card, nil, false
 	}
@@ -86,7 +86,7 @@ func (d *chatopsDeps) checkFactCard(w http.ResponseWriter, r *http.Request,
 	if errors.Is(err, facts.ErrNotFound) || (err == nil && cur.Hash() != card.FactHash) {
 		reply(ch, a, "Refused: this fact changed after the card was sent. Review the "+
 			"current version in pg_sage.")
-		sreErrorCode(w, "the fact changed after this card was sent", "content_changed",
+		denyCode(w, "the fact changed after this card was sent", "content_changed",
 			http.StatusConflict)
 		return card, nil, false
 	}

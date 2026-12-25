@@ -36,18 +36,19 @@ type FirstLookInput struct {
 
 // OpenFinding is one open row of sage.findings.
 type OpenFinding struct {
+	Total    int64
 	ID       int64
 	Category string
 	Severity string
 }
 
-// FindingsInput is the open findings of the rubric's categories and the
-// producers known to have run (findingcat producer names): with no open
-// finding, a check passes only when its producer ran.
+// FindingsInput covers open findings and category-specific receipts. A
+// producer may inspect some categories but have no evidence for others.
 type FindingsInput struct {
-	Err  error
-	Open []OpenFinding
-	Ran  map[string]bool
+	Err        error
+	Open       []OpenFinding
+	Receipts   map[string]string
+	ReceiptErr error
 }
 
 // LintInput is a live scan of the schema lint rules.
@@ -174,6 +175,11 @@ func firstLookResult(in FirstLookInput, rule, section string, now time.Time) Che
 		}
 		switch chk.Status {
 		case firstlook.CheckOK:
+			// A partial read can establish a finding, but cannot establish a pass.
+			if chk.IsTruncated() {
+				return CheckResult{Status: StatusUnknown, Evidence: ev,
+					Reason: "firstlook: " + rule + " was truncated. Review the incomplete check."}
+			}
 			return CheckResult{Status: StatusPass, Evidence: ev}
 		case firstlook.CheckFinding:
 			worst := "info"
@@ -194,24 +200,35 @@ func findingResult(in FindingsInput, category string) CheckResult {
 		return unknown("findings: open findings could not be read: " + in.Err.Error())
 	}
 	worst := ""
+	var total int64
 	var ev []string
 	for _, f := range in.Open {
 		if f.Category == category {
+			total = max(total, f.Total)
 			worst = worstOf(worst, f.Severity)
 			ev = append(ev, fmt.Sprintf("finding:%d", f.ID))
 		}
 	}
 	if len(ev) > 0 {
-		return CheckResult{Status: bySeverity(worst), Evidence: ev}
+		return CheckResult{Status: bySeverity(worst), Evidence: ev, Total: total, Worst: worst}
 	}
 	producer := "its producer"
 	if c, ok := findingcat.Lookup(category); ok {
 		producer = c.Producer
 	}
-	if !in.Ran[producer] {
-		return unknown(fmt.Sprintf("%s has not run for this database yet", producer))
+	if in.ReceiptErr != nil {
+		return unknown(in.ReceiptErr.Error())
 	}
-	return CheckResult{Status: StatusPass, Evidence: []string{"producer:" + producer}}
+	state := in.Receipts[category]
+	if state == "" {
+		return unknown(fmt.Sprintf("%s has not reported coverage of %s for this database",
+			producer, category))
+	}
+	if state != "success" {
+		return unknown(fmt.Sprintf("%s: %s is %s", producer, category, state))
+	}
+	return CheckResult{Status: StatusPass,
+		Evidence: []string{"producer:" + producer + "/" + category}}
 }
 
 func lintResult(in LintInput, rule string) CheckResult {

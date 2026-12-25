@@ -8,9 +8,7 @@ import (
 	"time"
 )
 
-// Weekly runs a database's back-test once a week on the leader, so
-// lab-01c's auto keeps a fresh verdict (it falls back to shadow when the
-// latest passing row is older than 35 days). A database under the host
+// Weekly refreshes the database’s reported rates on the leader. A host
 // withhold (managed-cloud host telemetry says to wait) is skipped: the
 // replay reads a lot of history. A run that fails (not enough history
 // yet, cut short at verify.backtest_max_runtime_minutes, a read error) is

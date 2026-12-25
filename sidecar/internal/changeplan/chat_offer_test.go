@@ -23,6 +23,13 @@ func terminateStep(ordinal int) Step {
 		ProposedSQL: "SELECT pg_terminate_backend(4242)", Metric: MetricReadback}
 }
 
+// A high-risk statement that still qualifies as a plan action. A session
+// signal cannot identify the original query and invalidates the whole plan.
+func highTableStep(ordinal int) Step {
+	return Step{Ordinal: ordinal, Kind: KindAction, ActionType: "alter_table",
+		ProposedSQL: "ALTER TABLE public.orders SET (fillfactor = 90)"}
+}
+
 func offerDetail(steps ...Step) Detail {
 	p := Plan{ID: 9, Status: StatusProposed, Steps: steps}
 	cov := make([]StepCoverage, 0, len(steps))
@@ -77,14 +84,14 @@ func TestOfferForChat_HighTierBoundaries(t *testing.T) {
 	}{
 		"high at 1: no approval": {offerDetail(terminateStep(1), moderate(2)),
 			false, false, 0, 1},
-		"high at 2: step 1 only": {offerDetail(moderate(1), terminateStep(2), moderate(3)),
+		"high at 2: step 1 only": {offerDetail(moderate(1), highTableStep(2), moderate(3)),
 			false, true, 0, 2},
-		"high at 3: up to 2": {offerDetail(moderate(1), analyzeStep(2), terminateStep(3)),
+		"high at 3: up to 2": {offerDetail(moderate(1), analyzeStep(2), highTableStep(3)),
 			false, true, 2, 3},
 		"high at 5: up to 4": {offerDetail(moderate(1), moderate(2), moderate(3),
-			analyzeStep(4), terminateStep(5)), false, true, 4, 5},
+			analyzeStep(4), highTableStep(5)), false, true, 4, 5},
 		"single safe step: all only": {offerDetail(analyzeStep(1)), true, false, 0, 0},
-		"single high step":           {offerDetail(terminateStep(1)), false, false, 0, 1},
+		"single high step":           {offerDetail(highTableStep(1)), false, false, 0, 1},
 	}
 	for name, c := range cases {
 		o := OfferForChat(c.d, defaultCap)

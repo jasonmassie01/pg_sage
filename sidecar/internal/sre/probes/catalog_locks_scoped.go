@@ -6,7 +6,7 @@ import (
 
 // databaseLockGraphVersion labels the scoped variant's evidence: one more
 // than the lock_graph version it rewrites (v3_database was the scoped v2).
-const databaseLockGraphVersion = "v4_database"
+const databaseLockGraphVersion = "v5_database"
 
 // Retain local waiters and local blocker evidence. A blocker outside this
 // database supplies only a boolean denial, never its PID or session fields.

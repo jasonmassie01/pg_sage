@@ -1,28 +1,40 @@
 # pg_sage Documentation
 
-Agentic Postgres DBA — a Go sidecar that monitors, analyzes, and optimizes
-PostgreSQL 14+ databases with trust-ramped safety controls.
+pg_sage monitors PostgreSQL 14 and later, investigates problems and handles work your
+policy allows. It runs as a Go sidecar.
 
-**Verified and reversible.** Every change is verified against its prediction, every change
-that can be undone keeps a rollback, and the record can be published:
-[Publishing outcomes](publish-outcomes.md) writes a signed bundle of changes verified
-improved, no change, inconclusive and reverted, with the verifier's false-positive rate ([sample bundle](outcomes-sample/index.html)). Databases are
-graded against the open, versioned [rubric](rubric.md).
+## Take over a shift
 
-v1 centers the product around an autonomous DBA workflow instead of a
-traditional observability dashboard:
+1. Open **Inbox**. Check the database and the next owner. If a source failed, restore
+   coverage and refresh. An empty partial result cannot clear the fleet.
+2. If pg_sage has scheduled the next check, confirm when it runs and how the team will be
+   notified. Leave it running. Check delivery in **Notifications**. If it fails, confirm
+   another operator has taken over. **Inbox** keeps unresolved work visible. See
+   [failed rollbacks](notifications.md).
+3. If an agent is waiting, have it [check its request](mcp.md#waiting-for-a-decision)
+   with `get_request_status` on the same database and handle. Repeat a failed read
+   without resubmitting the work. Follow the plan's `href` when provided. For a denial,
+   [check the database binding](agent-binding-recovery.md).
+4. Open [**Changes**](reviewed-approvals.md) before deciding. Check who proposed the work,
+   exact SQL, database, objects, approved stages and recovery limits. **Approve and run**
+   can act immediately. Approval alone cannot establish what ran.
+5. Read **History** for execution and [**Ledger**](outcome-activity.md) for the measured
+   result. A completed plan can include skipped work. Inspect earlier attempts and live
+   state before a retry. If recovery failed, involve the responsible operator.
 
-- **Overview** shows fleet health, provider readiness, and agent state.
-- **Cases** is the primary work queue for findings, incidents, and proposed
-  actions. Schema-health, forecast, query-hint, and incident routes open Cases
-  with the matching source filter selected; the legacy `#/findings` route
-  aliases here.
-- **Actions** separates proposed changes, needs your review, in progress and
-  history. Approval, completed SQL and verified outcomes remain separate states.
-- **Fleet** manages database connections and per-database runtime state.
-- **Settings** includes system configuration, emergency controls, and Shadow
-  Mode: per action class, what pg_sage would have done below its earned trust
-  level, how those decisions scored, and their potential toil minutes.
+For a new database, [start in Observation](quickstart.md). An agent cannot promote
+its own access. An administrator decides promotions in **Autonomy**.
+
+## Find the evidence
+
+- **Issues** keeps findings and previous attempts together. Older Cases links still work.
+- **Review** explains the [grade](rubric.md). The optional [Deep Review](deep-review.md)
+  can investigate a slowdown and propose a plan. The model cannot approve it.
+- Administrators manage connections and collection status in **Fleet**. On standalone
+  installations, operators and administrators can inspect [**Agents**](agent-governance.md).
+- [Publishing outcomes](publish-outcomes.md) explains the signed
+  [sample bundle](outcomes-sample/index.html), including inconclusive results.
+
 
 The web UI and JSON API are authenticated by default. On first standalone start, pg_sage
 prints a one-time password for `admin@pg-sage.local`; API clients authenticate
@@ -126,13 +138,9 @@ can differ by managed-service constraints.
 - [Databricks-native implementation](databricks-native.md) — architecture, Lakebase/App setup, OAuth, compatibility and evidence
 - [Lakebase and Unity Gateway](lakebase.md) — native connections, telemetry, SRE, supported actions and restrictions
 - [Databricks Apps](databricks-apps.md) — build, resource bindings, platform authentication and deployment
-- [Five-minute quickstart](quickstart.md) — minimal role, read-only first look in minute 1
-- [Installation](installation.md) — Download, prerequisites, database user setup
-- [Try It Out](try-it-out.md) — local v1 smoke path and UI checklist
-- [Walkthroughs](walkthrough.md) — Platform-specific getting started guides
-  - [Linux / macOS](walkthrough-linux.md)
-  - [Windows](walkthrough-windows.md)
-  - [Fleet Mode](walkthrough-fleet.md)
+- [Start with pg_sage](quickstart.md) on Docker, Linux, macOS or Windows
+- [Installation](installation.md) for downloads and prerequisites
+- [Connect a fleet](fleet.md)
 
 ## Reference
 

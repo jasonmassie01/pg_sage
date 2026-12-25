@@ -516,6 +516,7 @@ func TestFunctional_DetectPartialCandidates(t *testing.T) {
 	colStats := []ColStat{
 		{
 			Column:          "status",
+			MostCommonVals:  []string{"pending"},
 			MostCommonFreqs: []float64{0.1}, // 10% selectivity
 		},
 	}
@@ -989,19 +990,10 @@ func TestFunctional_Coverage_SplitFilterKey_MultipleSeparators(t *testing.T) {
 // --- 16.5 extractWhereFilters ---
 
 func TestFunctional_Coverage_ExtractWhereFilters_Parameterized(t *testing.T) {
-	// Tests the val == "" branch where capture group 2 is empty and
-	// group 3 (parameterized placeholder) is used.
-	query := "SELECT * FROM orders WHERE status = $1"
-	got := extractWhereFilters(query)
-	if len(got) != 1 {
-		t.Fatalf("expected 1 filter, got %d", len(got))
-	}
-	val, ok := got["status"]
-	if !ok {
-		t.Fatal("expected 'status' key in filters")
-	}
-	if val != "$1" {
-		t.Errorf("expected val=$1, got %q", val)
+	// A bind parameter has no stable value for a partial index.
+	got := extractWhereFilters("SELECT * FROM orders WHERE status = $1")
+	if len(got) != 0 {
+		t.Fatalf("invented literal filters: %v", got)
 	}
 }
 
@@ -1023,14 +1015,8 @@ func TestFunctional_Coverage_ExtractWhereFilters_LiteralValue(t *testing.T) {
 func TestFunctional_Coverage_ExtractWhereFilters_Mixed(t *testing.T) {
 	query := "SELECT * FROM orders WHERE status = 'shipped' AND user_id = $2"
 	got := extractWhereFilters(query)
-	if len(got) != 2 {
-		t.Fatalf("expected 2 filters, got %d", len(got))
-	}
-	if got["status"] != "shipped" {
-		t.Errorf("expected status=shipped, got %q", got["status"])
-	}
-	if got["user_id"] != "$2" {
-		t.Errorf("expected user_id=$2, got %q", got["user_id"])
+	if len(got) != 1 || got["status"] != "shipped" {
+		t.Fatalf("expected only the literal status, got %v", got)
 	}
 }
 

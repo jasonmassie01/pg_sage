@@ -116,7 +116,7 @@ describe('App with blocked site storage: signed in', () => {
     await screen.findByTestId('app-loaded')
     expect(screen.getByTestId('database-picker')).toHaveValue('all')
     expect(screen.getByTestId('header-emergency-stop'))
-      .toHaveTextContent('Stop all 2 databases')
+      .toHaveTextContent('Stop changes on all 2 databases')
   })
 
   it('switches databases when setItem throws SecurityError', async () => {
@@ -131,7 +131,7 @@ describe('App with blocked site storage: signed in', () => {
 
     expect(screen.getByTestId('database-picker')).toHaveValue('billing')
     expect(screen.getByTestId('header-emergency-stop'))
-      .toHaveTextContent('Stop billing')
+      .toHaveTextContent('Stop changes on billing')
     expect(setItem).toHaveBeenCalledWith('pg_sage_db', 'billing')
   })
 

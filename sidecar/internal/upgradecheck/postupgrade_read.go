@@ -19,8 +19,7 @@ import (
 // transaction: the stored brief, the tables and their rights, the indexes
 // whose collation version differs now, and the live top statements.
 
-// maxLiveTables bounds the tables read; a longer list is a database-wide
-// ANALYZE anyway.
+// Read one extra row so a capped inventory is never silently reported as complete.
 const maxLiveTables = 10000
 
 // maintainExpr says whether the current role may ANALYZE (and, without
@@ -29,11 +28,15 @@ const maxLiveTables = 10000
 // the database owner.
 func maintainExpr(major int, rel string, dbOwner bool) string {
 	super := `(SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = current_user)`
-	if major >= 17 {
+	if major >= 17 && !dbOwner {
 		return `(pg_catalog.has_table_privilege(` + rel + `, 'MAINTAIN') OR ` + super + `)`
 	}
 	expr := `(pg_catalog.pg_has_role((SELECT c2.relowner FROM pg_catalog.pg_class c2
 		WHERE c2.oid = ` + rel + `), 'USAGE') OR ` + super
+	if major >= 17 {
+		expr += ` OR pg_catalog.has_table_privilege(` + rel + `, 'MAINTAIN')
+			OR pg_catalog.pg_has_role('pg_maintain', 'USAGE')`
+	}
 	if dbOwner {
 		expr += ` OR pg_catalog.pg_has_role((SELECT d.datdba FROM pg_catalog.pg_database d
 			WHERE d.datname = current_database()), 'USAGE')`
@@ -41,19 +44,36 @@ func maintainExpr(major int, rel string, dbOwner bool) string {
 	return expr + `)`
 }
 
+// PG18 can import planner statistics. A never-analyzed table has an
+// unknown row estimate (-1) even when the heap has no pages. Check the
+// main fork in that case, ignoring indexes and TOAST. Partitioned parents
+// have no heap, so check the leaves they would sample.
 func liveTablesSQL(major int) string {
 	return Tag + `SELECT pg_catalog.format('%I.%I', n.nspname, c.relname),
+  (SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database()),
+  c.oid, c.relfilenode,
+  NOT c.relispopulated OR c.relisshared OR (c.relkind='r' AND EXISTS (
+      SELECT FROM pg_catalog.pg_inherits WHERE inhparent=c.oid)),
+  c.relkind='p',
+  current_setting('server_version_num')::int >= 180000
+    AND (c.reltuples > 0 OR (c.reltuples < 0 AND
+      CASE WHEN c.relkind='p' THEN EXISTS (
+        SELECT FROM pg_catalog.pg_partition_tree(c.oid) t
+        WHERE t.isleaf AND pg_catalog.pg_relation_size(t.relid) > 0)
+      ELSE pg_catalog.pg_relation_size(c.oid) > 0 END))
+    AND NOT EXISTS (SELECT FROM pg_catalog.pg_stats st
+      WHERE st.schemaname=n.nspname AND st.tablename=c.relname),
   CASE WHEN c.relkind = 'p' THEN COALESCE((SELECT pg_catalog.sum(
-      pg_catalog.pg_relation_size(t.relid)) FROM pg_catalog.pg_partition_tree(c.oid) t),
-    0)::bigint ELSE pg_catalog.pg_relation_size(c.oid) END, ` + maintainExpr(major, "c.oid", true) + `
+      pg_catalog.pg_table_size(t.relid)) FROM pg_catalog.pg_partition_tree(c.oid) t),
+    0)::bigint ELSE pg_catalog.pg_table_size(c.oid) END, ` + maintainExpr(major, "c.oid", true) + `
 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-WHERE c.relkind IN ('r', 'p', 'm') AND c.relpersistence <> 't' AND NOT c.relispartition
+WHERE c.relkind IN ('r', 'p', 'm') AND c.relpersistence <> 't'
   AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'sage')
   AND n.nspname !~ '^pg_toast'
-ORDER BY 1 LIMIT ` + strconv.Itoa(maxLiveTables)
+ORDER BY 1 LIMIT ` + strconv.Itoa(maxLiveTables+1)
 }
 
-// readLiveTables lists the user tables (partitions through their parent,
+// readLiveTables lists the user tables (including partition leaves,
 // pg_sage's own schema left out) with their size (a partitioned table's
 // is its partitions', which its ANALYZE reads) and the role's rights.
 func readLiveTables(ctx context.Context, tx pgx.Tx, major int) ([]LiveTable, error) {
@@ -63,7 +83,9 @@ func readLiveTables(ctx context.Context, tx pgx.Tx, major int) ([]LiveTable, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (LiveTable, error) {
 		var t LiveTable
-		err := r.Scan(&t.Name, &t.Bytes, &t.CanMaintain)
+		err := r.Scan(&t.Name, &t.DatabaseOID, &t.OID, &t.Node, &t.Unsupported,
+			&t.Parent, &t.NeedsRefresh,
+			&t.Bytes, &t.CanMaintain)
 		return t, err
 	})
 }
@@ -71,15 +93,18 @@ func readLiveTables(ctx context.Context, tx pgx.Tx, major int) ([]LiveTable, err
 // readChangedIndexes is the brief's reindex query on the upgraded server,
 // with the role's right to rebuild each index.
 func readChangedIndexes(ctx context.Context, tx pgx.Tx, major int) ([]LiveIndex, error) {
-	rows, err := tx.Query(ctx, Tag+`SELECT x.idx, x.tbl, `+
+	rows, err := tx.Query(ctx, Tag+`SELECT x.idx, x.tbl,
+        (SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database()),
+        c.oid, c.relfilenode, `+
 		maintainExpr(major, "pg_catalog.to_regclass(x.tbl)", false)+`
-		FROM (`+reindexSQL(major)+`) AS x(idx, tbl, colls, total)`, maxLiveTables)
+		FROM (`+reindexSQL(major)+`) AS x(idx, tbl, colls, total)
+		JOIN pg_catalog.pg_class c ON c.oid=pg_catalog.to_regclass(x.idx)`, maxLiveTables)
 	if err != nil {
 		return nil, fmt.Errorf("read the indexes whose collation version differs: %w", err)
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (LiveIndex, error) {
 		var ix LiveIndex
-		err := r.Scan(&ix.Index, &ix.Table, &ix.CanMaintain)
+		err := r.Scan(&ix.Index, &ix.Table, &ix.DatabaseOID, &ix.OID, &ix.Node, &ix.CanMaintain)
 		return ix, err
 	})
 }

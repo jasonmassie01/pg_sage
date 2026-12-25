@@ -15,8 +15,8 @@ describe('CasePlans', () => {
       'Part of plan: cut blocks per call on the order lookups',
       'Part of plan: <b>not markup</b>'])
     expect(links.map(a => a.getAttribute('href'))).toEqual([
-      '#/actions?tab=plans&plan=7&database=orders',
-      '#/actions?tab=plans&plan=9&database=orders'])
+      '#/changes?tab=plans&plan=7&database=orders',
+      '#/changes?tab=plans&plan=9&database=orders'])
   })
 
   it('renders nothing without plans, and skips a plan with no usable id', () => {

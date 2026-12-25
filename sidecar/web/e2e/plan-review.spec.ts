@@ -7,6 +7,7 @@
 
 import { expect, test } from '@playwright/test'
 import { mockAllAPIs, mockCases } from './fixtures'
+import { routeFleet } from './mocks/cases'
 import { inboxItem, routeInbox } from './mocks/inbox'
 import { PLAN_HASH, contentChanged, fivePlan, routePlans, withRuntimes } from './mocks/plans'
 
@@ -14,6 +15,7 @@ const GOAL = 'cut blocks per call on the order lookups'
 
 test.beforeEach(async ({ page }) => {
   await mockAllAPIs(page)
+  await routeFleet(page)
 })
 
 test('halted plan: case link, approve all, halt on stage 3 of 5, then the Inbox item',
@@ -48,6 +50,9 @@ test('halted plan: case link, approve all, halt on stage 3 of 5, then the Inbox 
     await expect(page.getByTestId(/^plan-stage-\d+$/)).toHaveCount(5)
 
     await page.getByRole('button', { name: 'Approve all 5 stages' }).click()
+    // The polling interval starts after the approval response and the first fresh read.
+    await expect(page.getByTestId('plan-header')).toContainText('Approved')
+    expect(gets).toBe(1)
     expect(decisions).toHaveLength(1)
     expect(new URL(decisions[0].url).pathname + new URL(decisions[0].url).search)
       .toBe('/api/v1/plans/7/approve?database=orders')

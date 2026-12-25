@@ -44,6 +44,11 @@ func durationUntilNextUTCMidnight(now time.Time) time.Duration {
 	return next.Sub(utc)
 }
 
+// findingCountsEvery spaces the count-only status refreshes between
+// orchestrator cycles: the first look, agent posture and other startup
+// work write findings after publish, and a cycle is one analyzer interval.
+var findingCountsEvery = 30 * time.Second
+
 // statusQueryTimeout bounds each status read on the monitored database.
 const statusQueryTimeout = 5 * time.Second
 
@@ -71,7 +76,9 @@ func updateInstanceFindings(
 		inst.UpdateStatus(func(s *fleet.InstanceStatus) {
 			applyIncidentCounts(s, severityCounts{}, err)
 		})
-		markInstanceConnectivity(ctx, inst, dbPool)
+		if inst.SnapshotStatus().Reach.Checked.IsZero() {
+			markInstanceConnectivity(ctx, inst, dbPool)
+		}
 		return
 	}
 	incidents, incErr := readIncidentCounts(queryCtx, dbPool)
@@ -80,19 +87,60 @@ func updateInstanceFindings(
 	}
 	now := time.Now()
 	inst.UpdateStatus(func(s *fleet.InstanceStatus) {
+		s.PendingChanges = counts.pending
 		s.FindingsOpen = counts.open
 		s.FindingsCritical = counts.critical
 		s.FindingsWarning = counts.warning
 		s.FindingsInfo = counts.info
 		applyIncidentCounts(s, incidents, incErr)
-		s.AnalyzerLastRun = now
+		if inst.Analyzer != nil {
+			s.AnalyzerLastRun = inst.Analyzer.LastSuccess()
+		}
 		s.LastSeen = now
-		s.Connected = true
-		s.Error = ""
+		if s.Reach.Checked.IsZero() {
+			s.Connected = true
+			s.Error = ""
+		}
+		s.Phase = "running"
 		if fleetLLMBudget != nil {
 			s.LLMTokensUsed = fleetLLMBudget.Used(inst.Name)
 		}
 	})
+}
+
+// refreshFindingCounts re-reads the open finding and incident counts of
+// the named instance between orchestrator cycles. Connectivity and the
+// analyzer time stay with the cycle. It returns the error it last logged,
+// so a lasting failure is logged once rather than on every refresh.
+func refreshFindingCounts(ctx context.Context, name, logged string) string {
+	if fleetMgr == nil {
+		return ""
+	}
+	inst := fleetMgr.GetInstance(name)
+	if inst == nil || inst.Pool == nil {
+		return ""
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, statusQueryTimeout)
+	defer cancel()
+	counts, err := readFindingCounts(queryCtx, inst.Pool)
+	if err == nil {
+		var incidents severityCounts
+		incidents, err = readIncidentCounts(queryCtx, inst.Pool)
+		inst.UpdateStatus(func(s *fleet.InstanceStatus) {
+			s.PendingChanges = counts.pending
+			s.FindingsOpen, s.FindingsCritical = counts.open, counts.critical
+			s.FindingsWarning, s.FindingsInfo = counts.warning, counts.info
+			applyIncidentCounts(s, incidents, err)
+		})
+	}
+	if err == nil || ctx.Err() != nil {
+		return ""
+	}
+	if msg := err.Error(); msg != logged {
+		logWarn("fleet", "db %q: refreshing finding counts: %v", name, err)
+		return msg
+	}
+	return logged
 }
 
 // statusQuerier is the part of a pool the status reads use.
@@ -104,13 +152,16 @@ func readFindingCounts(ctx context.Context, q statusQuerier) (severityCounts, er
 	rows, err := q.Query(ctx,
 		`SELECT severity, count(*)
 		   FROM sage.findings
-		  WHERE status = 'open'
-		  GROUP BY severity`)
+		  WHERE status = 'open' AND category NOT IN
+          ('agent_ask','plan_proposal','autonomy_handoff','pressure_job','sre_action','sre_maintenance')
+		  GROUP BY severity
+        UNION ALL SELECT 'pending_changes',count(*) FROM sage.open_changes
+         WHERE status='pending'`)
 	if err != nil {
 		return severityCounts{}, err
 	}
 	defer rows.Close()
-	return scanSeverityCounts(rows), nil
+	return scanSeverityCounts(rows)
 }
 
 // readIncidentCounts counts unresolved incidents by severity under the
@@ -124,8 +175,8 @@ func readIncidentCounts(ctx context.Context, q statusQuerier) (severityCounts, e
 		return severityCounts{}, fmt.Errorf("open incidents query: %w", err)
 	}
 	defer rows.Close()
-	counts := scanSeverityCounts(rows)
-	if err := rows.Err(); err != nil {
+	counts, err := scanSeverityCounts(rows)
+	if err != nil {
 		return severityCounts{}, fmt.Errorf("reading open incidents: %w", err)
 	}
 	return counts, nil
@@ -145,17 +196,20 @@ func applyIncidentCounts(s *fleet.InstanceStatus, c severityCounts, err error) {
 
 // severityCounts holds open findings by severity; open is the total.
 type severityCounts struct {
-	open, critical, warning, info int
+	open, critical, warning, info, pending int
 }
 
-// scanSeverityCounts reads (severity, count) rows; unscannable rows are
-// skipped.
-func scanSeverityCounts(rows pgx.Rows) severityCounts {
+// An incomplete stream cannot prove there are no open issues.
+func scanSeverityCounts(rows pgx.Rows) (severityCounts, error) {
 	var c severityCounts
 	for rows.Next() {
 		var sev string
 		var cnt int
 		if err := rows.Scan(&sev, &cnt); err != nil {
+			return severityCounts{}, err
+		}
+		if sev == "pending_changes" {
+			c.pending = cnt
 			continue
 		}
 		c.open += cnt
@@ -168,7 +222,10 @@ func scanSeverityCounts(rows pgx.Rows) severityCounts {
 			c.info = cnt
 		}
 	}
-	return c
+	if err := rows.Err(); err != nil {
+		return severityCounts{}, err
+	}
+	return c, nil
 }
 
 // markInstanceConnectivity distinguishes a down database from a query
@@ -185,7 +242,9 @@ func markInstanceConnectivity(
 	}
 	logWarn("fleet", "db %q: unreachable: %v", inst.Name, pingErr)
 	inst.UpdateStatus(func(s *fleet.InstanceStatus) {
-		s.Connected = false
-		s.Error = fmt.Sprintf("unreachable: %v", pingErr)
+		if s.Reach.Checked.IsZero() {
+			s.Connected = false
+			s.Error = "The database did not answer."
+		}
 	})
 }

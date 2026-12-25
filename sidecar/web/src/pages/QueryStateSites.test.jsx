@@ -19,7 +19,7 @@ import { useAPI } from '../hooks/useAPI'
 // No concurrent access tests: pure renders.
 
 let state
-const at = (h, m) => new Date(2026, 10, 8, h, m, 0).getTime()
+const at = (h, m) => new Date().setHours(h, m, 0, 0)
 const pageData = {
   '/api/v1/databases': { summary: { total_databases: 1, healthy: 1 }, databases: [] },
 }

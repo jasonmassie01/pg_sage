@@ -7,7 +7,6 @@ import (
 
 	"github.com/pg-sage/sidecar/internal/agentloop"
 	"github.com/pg-sage/sidecar/internal/review/report"
-	"github.com/pg-sage/sidecar/internal/sre"
 )
 
 // The final tools. Neither schema has a SQL field: the model's prose is
@@ -25,7 +24,7 @@ const claimsSchema = `{"type":"array","items":{"type":"object","properties":{` +
 
 var reviewSchema = json.RawMessage(`{"type":"object","properties":{` +
 	`"ranking":{"type":"array","items":{"type":"object","properties":{` +
-	`"candidate_id":{"type":"string"},"rank":{"type":"integer"},` +
+	`"candidate_id":{"type":"string"},"rank":{"type":"integer","minimum":1},` +
 	`"decision":{"type":"string","enum":["keep","drop","needs_evidence"]},` +
 	`"attack":{"type":"string"},"claims":` + claimsSchema + `},` +
 	`"required":["candidate_id","rank","decision","claims"]}},` +
@@ -101,12 +100,16 @@ var decisions = map[string]bool{report.DecisionKeep: true, report.DecisionDrop: 
 // checker filters one run's answer against the run's evidence and the
 // review's candidates, recording what it refuses.
 type checker struct {
-	attempt  int
-	evidence map[string]agentloop.Evidence
-	known    map[string]bool
-	rejected []report.Rejected
-	dropped  []agentloop.DroppedClaim
-	kept     int
+	runID       int64
+	attempt     int
+	evidence    map[string]agentloop.Evidence
+	known       map[string]map[string]bool
+	scope       map[string]bool
+	candidateID string
+	tokens      map[string]string
+	rejected    []report.Rejected
+	dropped     []agentloop.DroppedClaim
+	kept        int
 }
 
 func (c *checker) reject(item, reason string) {
@@ -117,14 +120,13 @@ func (c *checker) reject(item, reason string) {
 // claims keeps the claims that cite the run's evidence with grounded
 // numbers.
 func (c *checker) claims(in []agentloop.Claim) []agentloop.Claim {
-	kept, dropped := agentloop.FilterClaims(in, c.evidence, sre.GroundClaim, maxItemClaims)
+	kept, dropped := agentloop.FilterClaims(in, c.evidence, c.ground, maxItemClaims)
 	c.dropped = append(c.dropped, dropped...)
 	c.kept += len(kept)
 	return kept
 }
 
-// prose is text when every number in it appears in the evidence its kept
-// claims cite, else "" (recorded as a dropped claim).
+// prose checks the observation against only the evidence of the kept claims.
 func (c *checker) prose(text string, kept []agentloop.Claim) string {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -136,7 +138,7 @@ func (c *checker) prose(text string, kept []agentloop.Claim) string {
 			cited = append(cited, c.evidence[a])
 		}
 	}
-	if sre.GroundClaim(text, cited) != nil {
+	if c.ground(text, cited) != nil {
 		c.dropped = append(c.dropped, agentloop.DroppedClaim{Text: clip(text, 200),
 			Reason: agentloop.DropUngrounded})
 		return ""
@@ -153,24 +155,45 @@ func decodeReview(raw json.RawMessage) (submitted, error) {
 	return s, nil
 }
 
+// candidateIDFor accepts an exact ID or an issued candidate alias. Never
+// complete a partial hash, use a fact as a candidate or infer a position.
+func (c *checker) candidateIDFor(ref string) string {
+	if c.known[ref] != nil {
+		return ref
+	}
+	e, ok := c.evidence[ref]
+	id, candidate := strings.CutPrefix(e.ID, candidatePrefix)
+	var v candidateView
+	if ok && candidate && id != "" && e.Digest == id && c.known[id] != nil &&
+		json.Unmarshal([]byte(e.Text), &v) == nil && v.ID == c.token(id) {
+		return id
+	}
+	return ref
+}
+
+// token is the candidate's token, as its seeded view names it.
+func (c *checker) token(id string) string { return tokenOf(c.tokens, id) }
+
 // rankings keeps the valid ranking entries, one per known candidate.
 func (c *checker) rankings(items []rankItem) []rankItem {
 	var out []rankItem
 	seen := map[string]bool{}
 	for _, it := range items {
+		it.CandidateID = c.candidateIDFor(it.CandidateID)
 		switch {
-		case !c.known[it.CandidateID]:
+		case c.known[it.CandidateID] == nil:
 			c.reject(it.CandidateID, "unknown candidate")
 		case seen[it.CandidateID]:
 			c.reject(it.CandidateID, "duplicate candidate")
 		case !decisions[it.Decision]:
 			c.reject(it.CandidateID, "invalid decision")
-		case it.Rank < 1:
+		// A request for evidence can abstain from ordering. It has no keep
+		// vote. Reject invalid action ranks and every negative rank.
+		case it.Rank < 0 || it.Rank == 0 && it.Decision != report.DecisionNeedsEvidence:
 			c.reject(it.CandidateID, "invalid rank")
 		default:
 			seen[it.CandidateID] = true
-			it.Claims = c.claims(it.Claims)
-			it.Attack = c.prose(it.Attack, it.Claims)
+			it.Claims, it.Attack = c.forCandidate(it.CandidateID, it.Claims, it.Attack)
 			out = append(out, it)
 		}
 	}
@@ -180,8 +203,9 @@ func (c *checker) rankings(items []rankItem) []rankItem {
 func (c *checker) links(items []linkItem) []linkItem {
 	var out []linkItem
 	for _, it := range items {
+		it.A, it.B = c.candidateIDFor(it.A), c.candidateIDFor(it.B)
 		switch {
-		case !c.known[it.A] || !c.known[it.B] || it.A == it.B:
+		case c.known[it.A] == nil || c.known[it.B] == nil || it.A == it.B:
 			c.reject(it.A+" "+it.B, "unknown candidate")
 			continue
 		case !relations[it.Relation]:
@@ -207,6 +231,11 @@ func (c *checker) hypotheses(items []hypothesis) []hypothesis {
 		}
 		if it.Claims = c.claims(it.Claims); len(it.Claims) == 0 {
 			c.reject(it.Title, "uncited hypothesis")
+			continue
+		}
+		if c.prose(it.Title, it.Claims) == "" || c.prose(it.Kind, it.Claims) == "" ||
+			c.prose(it.Target, it.Claims) == "" {
+			c.reject(it.Title, "ungrounded hypothesis")
 			continue
 		}
 		it.Rationale = c.prose(it.Rationale, it.Claims)

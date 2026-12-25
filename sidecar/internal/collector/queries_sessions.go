@@ -28,7 +28,7 @@ SELECT
       AND backend_type = 'client backend'
       AND datname = current_database() AND ` + notSelf + `) AS active_backends,
   (SELECT count(*) FROM pg_stat_activity
-    WHERE state = 'idle in transaction' AND backend_type = 'client backend'
+    WHERE state LIKE 'idle in transaction%' AND backend_type = 'client backend'
       AND datname = current_database() AND ` + notSelf + `) AS idle_in_transaction,
   (SELECT count(*) FROM pg_stat_activity
     WHERE pid <> pg_backend_pid()) AS total_backends,
@@ -50,7 +50,7 @@ SELECT
 var idleInTxMaxColumn = `
   COALESCE((SELECT max(EXTRACT(EPOCH FROM (now() - state_change)))::float8
     FROM pg_stat_activity
-    WHERE state = 'idle in transaction' AND backend_type = 'client backend'
+    WHERE state LIKE 'idle in transaction%' AND backend_type = 'client backend'
       AND datname = current_database() AND ` + notSelf + `), 0) AS idle_in_tx_max_seconds,
 `
 

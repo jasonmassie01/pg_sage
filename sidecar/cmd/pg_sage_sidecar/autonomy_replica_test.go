@@ -27,13 +27,6 @@ func TestAutonomyRouterMarksReplicaProposals(t *testing.T) {
 	if !gate.request.IsReplica {
 		t.Fatal("custodian proposal on a replica was not marked IsReplica")
 	}
-	_ = router.RouteVerifiedIndex(context.Background(), autonomy.Proposal{
-		Feature: "fk_index", TargetObjects: []string{"public.orders"},
-		SQL: "CREATE INDEX CONCURRENTLY fixture_idx ON public.orders(customer_id)",
-	}, "DROP INDEX CONCURRENTLY public.fixture_idx", []int64{41})
-	if !gate.request.IsReplica {
-		t.Fatal("verified-index proposal on a replica was not marked IsReplica")
-	}
 }
 
 func TestAutonomyRouterWithoutReplicaCheckFailsClosed(t *testing.T) {

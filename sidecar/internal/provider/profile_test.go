@@ -19,6 +19,7 @@ func TestLookupCanonicalNames(t *testing.T) {
 		AlloyDB:     {true, ConfigAlloyDBFlags, "cloud-logging"},
 		Azure:       {true, ConfigServerParameters, "azure_monitor"},
 		AzureCosmos: {true, ConfigGuidanceOnly, "azure_monitor"},
+		"horizondb": {true, ConfigGuidanceOnly, "unavailable"},
 		Neon:        {true, ConfigTenant, "provider_console"},
 		Supabase:    {true, ConfigTenant, "provider_console"},
 		Lakebase:    {true, ConfigTenant, "unavailable"},

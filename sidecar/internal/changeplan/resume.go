@@ -50,6 +50,8 @@ type resumeEvidence struct {
 	// the ledger fields are the runs of its SQL above it, not yet any
 	// other step's.
 	floorKnown    bool
+	startFinding  int64
+	wrongFinding  bool
 	ledgerID      int64
 	ledgerOutcome string
 	ledgerAt      *time.Time
@@ -131,6 +133,10 @@ func resumeQueued(ev resumeEvidence) resumeDecision {
 
 func resumeRunning(ev resumeEvidence) resumeDecision {
 	switch {
+	case ev.queueStatus == "blocked" || ev.queueStatus == "indeterminate" ||
+		ev.queueStatus == "executed_but_unrecorded":
+		return unknownMove("queue item %d is %q and requires reconciliation",
+			ev.queueID, ev.queueStatus)
 	case !ev.floorKnown:
 		return unknownMove("running, and its start recorded no ledger mark to read " +
 			"its runs from")
@@ -140,6 +146,9 @@ func resumeRunning(ev resumeEvidence) resumeDecision {
 	case ev.ledgerRows > 1:
 		return unknownMove("running, and the ledger holds %d runs of its SQL since it "+
 			"started", ev.ledgerRows)
+	case ev.wrongFinding:
+		return unknownMove("action %d does not match the approved finding and queue item",
+			ev.ledgerID)
 	case ev.ledgerOutcome == "failed":
 		return resumeDecision{kind: resumeFail}
 	}

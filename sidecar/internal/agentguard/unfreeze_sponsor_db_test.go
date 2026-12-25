@@ -20,7 +20,7 @@ func TestUnfreeze_SponsorCannotReassignThenApprove(t *testing.T) {
 	sponsor := admin{id: *p.SponsorUserID, email: "sponsor@example.com"}
 	stranger := createUser(t, f.super, "operator")
 
-	res, err := f.sw.Unfreeze(ctx, unfreezeBy(p, a, "incident closed"))
+	res, err := f.sw.reviewedUnfreeze(ctx, unfreezeBy(p, a, "incident closed"))
 	require.NoError(t, err)
 	require.True(t, res.Pending)
 
@@ -29,12 +29,12 @@ func TestUnfreeze_SponsorCannotReassignThenApprove(t *testing.T) {
 	require.ErrorIs(t, err, ErrSponsorChangeFrozen)
 	require.Equal(t, sponsor.id, *mustGet(t, f.store, p.ID).SponsorUserID)
 
-	_, err = f.sw.Unfreeze(ctx, unfreezeBy(p, sponsor, "ok"))
+	_, err = f.sw.reviewedUnfreeze(ctx, unfreezeBy(p, sponsor, "ok"))
 	require.ErrorIs(t, err, ErrSponsorCannotApprove)
 	require.Equal(t, StatusFrozen, mustGet(t, f.store, p.ID).Status,
 		"the sponsor alone never lifts a kill")
 
-	done, err := f.sw.Unfreeze(ctx, unfreezeBy(p, b, "agreed"))
+	done, err := f.sw.reviewedUnfreeze(ctx, unfreezeBy(p, b, "agreed"))
 	require.NoError(t, err)
 	require.True(t, done.Applied)
 	moved, err := f.store.Update(ctx, p.ID, Patch{SponsorUserID: &stranger},

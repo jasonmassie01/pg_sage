@@ -93,12 +93,12 @@ func (h *approvalCardHandlers) approveAndAllow(w http.ResponseWriter, r *http.Re
 	}
 	approver := cardApprover(r)
 	if err := earned.CheckHumanApprover(approver); err != nil {
-		sreErrorCode(w, err.Error(), "human_approval_required", http.StatusForbidden)
+		denyCode(w, err.Error(), "human_approval_required", http.StatusForbidden)
 		return
 	}
 	allower, ok := h.allowerFor(inst.Name)
 	if !ok {
-		sreErrorCode(w, "no ledger for database "+inst.Name+": autonomy cannot be raised "+
+		denyCode(w, "no ledger for database "+inst.Name+": autonomy cannot be raised "+
 			"here", "no_ledger", http.StatusConflict)
 		return
 	}
@@ -107,21 +107,31 @@ func (h *approvalCardHandlers) approveAndAllow(w http.ResponseWriter, r *http.Re
 		return
 	}
 	user := UserFromContext(r.Context())
-	body, refused := approveAndRunExpecting(r.Context(), store.NewActionStore(inst.Pool),
+	ctx := store.WithExpectedProposal(r.Context(), c.Reference)
+	body, refused := approveAndRunExpecting(ctx, store.NewActionStore(inst.Pool),
 		inst.Executor, id, user.ID, c.SQL)
 	if refused != nil {
 		refused.writeCode(w, id)
 		return
 	}
 	body["database"] = inst.Name
-	h.grantAlways(r.Context(), allower, inst, c, approver, req.Note, body)
+	if approvalInProgress(body) {
+		body["title"], body["allow_always"] = c.Title, false
+		body["autonomy_code"] = "execution_pending"
+		body["autonomy_error"] = "Autonomy was left unchanged because the result is pending."
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusAccepted)
+	} else {
+		h.grantAlways(r.Context(), allower, inst, c, approver, req.Note, body)
+	}
 	jsonResponse(w, body)
 }
 
 // validAllowRequest refuses a body no grant could take.
 func validAllowRequest(w http.ResponseWriter, req allowAlwaysRequest) bool {
 	if len(req.Note) > 2000 {
-		sreErrorCode(w, "note longer than 2000 characters", "invalid_request",
+		denyCode(w, "note longer than 2000 characters", "invalid_request",
 			http.StatusBadRequest)
 		return false
 	}
@@ -135,21 +145,21 @@ func cardAllowsAlways(w http.ResponseWriter, c approvalcard.Card,
 	t := c.Trust
 	switch {
 	case t == nil:
-		sreErrorCode(w, "no ledger judges this card's class: autonomy cannot be raised",
+		denyCode(w, "no ledger judges this card's class: autonomy cannot be raised",
 			"no_ledger", http.StatusConflict)
 		return false
 	case t.Unavailable != "":
-		sreErrorCode(w, "the trust ledger is unavailable: "+t.Unavailable,
+		denyCode(w, "the trust ledger is unavailable: "+t.Unavailable,
 			"metadata_unavailable", http.StatusServiceUnavailable)
 		return false
 	case (req.Class != "" && req.Class != t.Class) ||
 		(req.Family != "" && req.Family != t.Family):
-		sreErrorCode(w, fmt.Sprintf("this card's class is %s/%s, not %s/%s", t.Family,
+		denyCode(w, fmt.Sprintf("this card's class is %s/%s, not %s/%s", t.Family,
 			t.Class, orAny(req.Family), orAny(req.Class)), "invalid_request",
 			http.StatusBadRequest)
 		return false
 	case !t.AllowAlways:
-		sreErrorCode(w, "this card no longer offers allow-always: "+t.AllowAlwaysWhy,
+		denyCode(w, "this card no longer offers allow-always: "+t.AllowAlwaysWhy,
 			"not_allowed_always", http.StatusConflict)
 		return false
 	}

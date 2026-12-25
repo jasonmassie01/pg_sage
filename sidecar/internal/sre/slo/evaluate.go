@@ -30,6 +30,7 @@ type RuleResult struct {
 
 // Status is one SLO's error-budget state for one database.
 type Status struct {
+	StateText   string     `json:"state_text,omitempty"`
 	Name        string     `json:"name"`
 	Database    string     `json:"database"`
 	Kind        Kind       `json:"kind"`

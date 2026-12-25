@@ -38,7 +38,13 @@ func randomSuffix(t *testing.T) string {
 // options) and drops it, with its logical slots, when the test ends.
 func newDB(t *testing.T, createOpts string) liveDB {
 	t.Helper()
-	base := testdb.SkipUnlessLive(t)
+	return newDBOn(t, testdb.SkipUnlessLive(t), createOpts)
+}
+
+// newDBOn uses template0 to preserve the fixture's exact set of extensions.
+// The exclusive server's controller database already has several installed.
+func newDBOn(t *testing.T, base, createOpts string) liveDB {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	t.Cleanup(cancel)
 	admin, err := pgx.Connect(ctx, base)
@@ -51,6 +57,7 @@ func newDB(t *testing.T, createOpts string) liveDB {
 		" TEMPLATE template0 "+createOpts); err != nil {
 		t.Fatalf("create database %s: %v", name, err)
 	}
+	t.Cleanup(func() { dropUpgradeDB(t, admin, name) })
 	cfg, err := pgxpool.ParseConfig(base)
 	if err != nil {
 		t.Fatalf("parse dsn: %v", err)
@@ -60,16 +67,7 @@ func newDB(t *testing.T, createOpts string) liveDB {
 	if err != nil {
 		t.Fatalf("pool: %v", err)
 	}
-	t.Cleanup(func() {
-		pool.Close()
-		bg := context.Background()
-		_, _ = admin.Exec(bg, `SELECT pg_drop_replication_slot(slot_name)
-			FROM pg_replication_slots WHERE database = $1`, name)
-		if _, err := admin.Exec(bg, "DROP DATABASE IF EXISTS "+
-			pgx.Identifier{name}.Sanitize()+" WITH (FORCE)"); err != nil {
-			t.Errorf("drop database %s: %v", name, err)
-		}
-	})
+	t.Cleanup(pool.Close)
 	db := liveDB{pool: pool, ctx: ctx, name: name, cfg: cfg}
 	var v int
 	if err := pool.QueryRow(ctx, "SELECT current_setting('server_version_num')::int").
@@ -119,23 +117,18 @@ func checksumsOff(t *testing.T, d liveDB) bool {
 // table, a logical slot and a gin_trgm_ops index (on an ICU database
 // where the server has database-level ICU, PG15+).
 func fixtureDB(t *testing.T) liveDB {
-	base := newDB(t, "")
-	opts := ""
-	if base.major >= 15 {
-		opts = "LOCALE_PROVIDER icu ICU_LOCALE 'en-US'"
-	}
-	d := base
-	if opts != "" {
-		d = newDB(t, opts)
+	base := upgradeSlotServer(t)
+	d := newDBOn(t, base, "")
+	if d.major >= 15 {
+		d = newDBOn(t, base, "LOCALE_PROVIDER icu ICU_LOCALE 'en-US'")
 	}
 	d.exec(t, "CREATE EXTENSION pg_trgm",
 		"CREATE TABLE public.nopk (a int)",
 		"CREATE TABLE public.fullid (a int)",
 		"ALTER TABLE public.fullid REPLICA IDENTITY FULL",
 		"CREATE TABLE public.docs (id int PRIMARY KEY, body text)",
-		"CREATE INDEX docs_trgm ON public.docs USING gin (body gin_trgm_ops)",
-		"SELECT pg_create_logical_replication_slot('upg_"+randomSuffix(t)+"', "+
-			"'test_decoding')")
+		"CREATE INDEX docs_trgm ON public.docs USING gin (body gin_trgm_ops)")
+	createUpgradeSlot(t, d, "upg_"+randomSuffix(t))
 	return d
 }
 

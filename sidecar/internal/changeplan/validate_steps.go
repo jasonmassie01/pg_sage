@@ -15,7 +15,7 @@ import (
 // rollback exactly when the contract is reversible. An operator step
 // names what the operator runs and has no rollback pg_sage could run. A
 // check step changes nothing, so it carries no SQL and no rollback: it
-// reads back its setting or measures its targets. Every statement the
+// reads back its setting. Every statement the
 // executor's allowlist accepts is a change (DDL, ALTER SYSTEM, a backend
 // signal), so a check step's SQL would be a change that skipped the
 // contract and citation rules (fail closed).
@@ -24,6 +24,14 @@ func (v *validator) kindRules(s Step) {
 	switch s.Kind {
 	case KindAction:
 		v.actionRules(s)
+		if s.Metric == MetricWALPerTuple || (s.Metric == MetricReadback && len(s.Guardrails) > 0) {
+			v.add(CodeMetricInvalid, n, "step %d: no supported action watch for this metric combination", n)
+		}
+		for _, g := range s.Guardrails {
+			if g.Metric == MetricWALPerTuple {
+				v.add(CodeGuardrailInvalid, n, "step %d: no WAL per tuple counter for an action watch", n)
+			}
+		}
 	case KindOperator:
 		v.operatorRules(s)
 		return
@@ -33,6 +41,17 @@ func (v *validator) kindRules(s Step) {
 				"carries no SQL; make it an action step with an action type", n)
 		}
 		v.noRollback(s, "a check step changes nothing")
+		if !supportedCheck(s) || s.ExpectedDirection != DirectionNone ||
+			len(s.TargetQueryIDs) > 0 || len(s.Guardrails) > 0 || s.ActionType != "" {
+			v.add(CodeMetricInvalid, n, "step %d: checks support only a live setting readback", n)
+		}
+		if s.Landing != nil {
+			v.landingRules(s)
+			if s.Landing.Setting != s.Setting {
+				v.add(CodeLandingInvalid, n, "step %d: the check and predicate must name the same setting", n)
+			}
+			s.Landing = nil
+		}
 	default:
 		v.add(CodeKindInvalid, n, "step %d: kind %q is not action, operator or check", n, s.Kind)
 	}
@@ -55,6 +74,9 @@ func (v *validator) actionRules(s Step) {
 		v.add(CodeActionTypeUnknown, n, "step %d: action type %q has no executor contract",
 			n, s.ActionType)
 		return
+	}
+	if code, issue := actionProblem(s); issue != "" {
+		v.add(code, n, "step %d: %s", n, issue)
 	}
 	if policy.RollbackClass(contract.RollbackClass) != policy.RollbackReversible {
 		v.noRollback(s, fmt.Sprintf("action type %s is %s", s.ActionType,

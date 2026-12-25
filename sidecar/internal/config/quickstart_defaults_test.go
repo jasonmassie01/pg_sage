@@ -20,8 +20,8 @@ func TestQuickstartDoesNotAskToEnableDefaultOnMCP(t *testing.T) {
 		if strings.Contains(line, "`mcp.enabled`") || strings.Contains(line, "`mcp.transport`") {
 			t.Fatalf("the MCP row asks to turn on a default: %s", line)
 		}
-		if !strings.Contains(line, `**"MCP tokens"**`) || !strings.Contains(line, "mcp.md") {
-			t.Fatalf("the MCP row must point at MCP tokens and the MCP guide: %s", line)
+		if !strings.Contains(line, `**"Connect a coding agent"**`) || !strings.Contains(line, "mcp.md") {
+			t.Fatalf("the MCP row must point at Connect a coding agent and the MCP guide: %s", line)
 		}
 		return
 	}

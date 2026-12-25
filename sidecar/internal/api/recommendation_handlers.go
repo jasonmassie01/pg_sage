@@ -30,11 +30,11 @@ func recommendationScope(
 	}
 	selected, ok := resolveSingleDatabaseRequestPool(mgr, dbName)
 	if !ok {
-		jsonError(w, "database is required", http.StatusBadRequest)
+		deny(w, "database is required", http.StatusBadRequest)
 		return namedPool{}, false
 	}
 	if selected.pool == nil {
-		jsonError(w, "database not found", http.StatusNotFound)
+		deny(w, "database not found", http.StatusNotFound)
 		return namedPool{}, false
 	}
 	return selected, true
@@ -51,7 +51,7 @@ func recommendationsListHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 		q := r.URL.Query()
 		state := recommendation.State(q.Get("state"))
 		if state != "" && !state.Valid() {
-			jsonError(w, "unknown recommendation state", http.StatusBadRequest)
+			deny(w, "unknown recommendation state", http.StatusBadRequest)
 			return
 		}
 		recs, err := recommendation.NewStore(selected.pool).List(r.Context(),
@@ -60,7 +60,7 @@ func recommendationsListHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 		if err != nil {
 			slog.Error("list recommendations failed", "database", selected.name,
 				"error", err)
-			jsonError(w, "failed to list recommendations", http.StatusInternalServerError)
+			deny(w, "failed to list recommendations", http.StatusInternalServerError)
 			return
 		}
 		jsonResponse(w, map[string]any{
@@ -75,7 +75,7 @@ func recommendationDetailHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil || id <= 0 {
-			jsonError(w, "invalid recommendation id", http.StatusBadRequest)
+			deny(w, "invalid recommendation id", http.StatusBadRequest)
 			return
 		}
 		selected, ok := recommendationScope(w, r, mgr)
@@ -86,14 +86,14 @@ func recommendationDetailHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 		head, err := recs.Get(r.Context(), id)
 		if errors.Is(err, recommendation.ErrNotFound) ||
 			(err == nil && head.DatabaseName != selected.name) {
-			jsonError(w, "recommendation not found", http.StatusNotFound)
+			deny(w, "recommendation not found", http.StatusNotFound)
 			return
 		}
 		revisions, revErr := recs.Revisions(r.Context(), id)
 		history, histErr := recs.Transitions(r.Context(), id)
 		if err = errors.Join(err, revErr, histErr); err != nil {
 			slog.Error("get recommendation failed", "id", id, "error", err)
-			jsonError(w, "failed to get recommendation", http.StatusInternalServerError)
+			deny(w, "failed to get recommendation", http.StatusInternalServerError)
 			return
 		}
 		jsonResponse(w, map[string]any{
@@ -110,13 +110,13 @@ func approveFailure(w http.ResponseWriter, queueID int, err error) {
 	slog.Error("approve action failed", "action_id", queueID, "error", err)
 	switch {
 	case errors.Is(err, recommendation.ErrRevised):
-		jsonError(w, "the recommendation was revised after this proposal; "+
+		deny(w, "the recommendation was revised after this proposal; "+
 			"review and approve its current revision", http.StatusConflict)
 	case errors.Is(err, recommendation.ErrConflict):
-		jsonError(w, "the recommendation is no longer awaiting approval",
+		deny(w, "the recommendation is no longer awaiting approval",
 			http.StatusConflict)
 	default:
-		jsonError(w, "failed to approve action", http.StatusNotFound)
+		deny(w, "failed to approve action", http.StatusNotFound)
 	}
 }
 

@@ -1,36 +1,58 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { llmTestMessage } from './wizardState'
 import {
-  Notice, PrimaryButton, STALE_WRITE, SkipButton, TextField, YamlBlock, postJSON, putJSON,
-  requestJSON,
+  Notice, PrimaryButton, SkipButton, TextField, YamlBlock, postJSON, putJSON, requestJSON,
 } from './parts'
 
-// ModelStep is the setup wizard's step 2 (ux-04b): the Settings model
-// fields (endpoint, model, key), saved through the global config PUT with
-// the generation read, then POST /api/v1/llm/test, whose result shows
-// beside the field. A stored key is never sent back; a YAML-managed
-// configuration shows the YAML to paste and only tests.
-
 const CONFIG_URL = '/api/v1/config/global'
+const unavailable = 'Could not verify the model settings. Retry before making a change.'
+const unconfirmed = 'Could not confirm the new model settings. Check them before testing.'
+const restart = 'The saved model settings need a restart. Restart pg_sage, then reload settings.'
+const generation = value => Number.isSafeInteger(value) && value > 0
+
+function activation(body) {
+  const { active_generation: active, desired_generation: desired, pending_restart: pending } = body
+  if (!generation(active) || !generation(desired) || active > desired) return 'unknown'
+  if (pending != null &&
+      (!Array.isArray(pending) || pending.some(p => typeof p !== 'string'))) return 'unknown'
+  if (pending?.some(p => p.startsWith('llm.')) || body.component_status?.llm === 'commit_failed') {
+    return 'restart'
+  }
+  return active === desired ? 'active' : 'unknown'
+}
 
 async function readModelConfig() {
-  const { ok, body } = await requestJSON(CONFIG_URL).catch(() => ({ ok: false }))
-  if (!ok) return { loaded: true, error: 'The model settings could not be read.' }
-  const v = key => body.config?.[key]?.value ?? ''
-  return { loaded: true, readOnly: body.read_only === true,
-    generation: body.desired_generation, endpoint: v('llm.endpoint'),
-    model: v('llm.model'), storedKey: v('llm.api_key') !== '' }
+  const res = await requestJSON(CONFIG_URL).catch(error => {
+    if (!(error instanceof Error)) throw error
+    return null
+  })
+  const body = res?.body
+  if (!res?.ok || !body?.config) return { error: unavailable }
+  const v = key => body.config['llm.' + key]?.value
+  const state = activation(body)
+  if (state === 'unknown' || ![undefined, false, true].includes(body.read_only) ||
+      ![false, true, 'false', 'true'].includes(v('enabled')) ||
+      ['endpoint', 'model', 'api_key'].some(key => typeof v(key) !== 'string')) {
+    return { error: unavailable }
+  }
+  return { readOnly: body.read_only === true, pending: state === 'restart',
+    generation: body.desired_generation, endpoint: v('endpoint'), model: v('model'),
+    storedKey: Boolean(v('api_key').trim()), disabled: String(v('enabled')) === 'false' }
 }
 
 function useModelConfig() {
-  const [state, setState] = useState({ loaded: false })
+  const [cfg, setConfig] = useState(null)
+  const [attempt, retry] = useState(0)
   useEffect(() => {
-    let live = true
-    readModelConfig().then(next => { if (live) setState(next) })
-    return () => { live = false }
-  }, [])
-  const reload = useCallback(() => readModelConfig().then(setState), [])
-  return [state, reload]
+    let current = true
+    readModelConfig().then(next => { if (current) setConfig(next) })
+    return () => { current = false }
+  }, [attempt])
+  function reload() {
+    setConfig(null)
+    retry(n => n + 1)
+  }
+  return { cfg, setConfig, reload }
 }
 
 function modelYAML(endpoint, model) {
@@ -38,44 +60,84 @@ function modelYAML(endpoint, model) {
     '  api_key: ${LLM_API_KEY}  # set from your secret store'].join('\n')
 }
 
-// saveModel writes the fields; it returns an error message or null.
+// The probe tests the active service. A successful HTTP save can still leave
+// model fields waiting for a restart. Never credit a probe of an older model.
 async function saveModel(cfg, fields) {
-  const body = { 'llm.enabled': true, 'llm.endpoint': fields.endpoint,
+  const values = { 'llm.enabled': true, 'llm.endpoint': fields.endpoint,
     'llm.model': fields.model, expected_generation: cfg.generation }
-  if (fields.key !== '') body['llm.api_key'] = fields.key
-  const res = await putJSON(CONFIG_URL, body)
-  if (res.status === 409) return STALE_WRITE
-  if (!res.ok) return res.body?.error || `Saving the model failed (HTTP ${res.status})`
-  return null
+  if (fields.key !== '') values['llm.api_key'] = fields.key
+  const { status, ok, body } = await putJSON(CONFIG_URL, values)
+  if (status === 409) {
+    return { error: 'Another admin changed the settings. Review the latest values and try again.' }
+  }
+  if (!ok) return { error: `Could not save model settings (HTTP ${status}). Check the values.` }
+  if (body?.status !== 'updated' ||
+      ![cfg.generation, cfg.generation + 1].includes(body.desired_generation)) {
+    return { error: unconfirmed }
+  }
+  const state = activation(body)
+  if (state === 'unknown') return { error: unconfirmed }
+  return { ...cfg, generation: body.desired_generation, disabled: false,
+    endpoint: fields.endpoint, model: fields.model, storedKey: true, pending: state === 'restart' }
 }
 
-function useModelTest(cfg, reload, onDone) {
+function canTest(cfg, fields) {
+  if (!cfg || cfg.error || cfg.pending || !generation(cfg.generation)) return false
+  if (!fields.endpoint.trim() || !fields.model.trim()) return false
+  if (cfg.readOnly) return !cfg.disabled
+  return fields.key === '' ? cfg.storedKey : Boolean(fields.key.trim())
+}
+
+function useModelTest({ cfg, setConfig, reload }, reset, onDone) {
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState(null)
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   async function run(fields) {
+    if (busy || !canTest(cfg, fields)) return
     setBusy(true)
     setResult(null)
+    let saving = !cfg.readOnly
     try {
-      const failed = cfg.readOnly ? null : await saveModel(cfg, fields)
-      if (failed) {
-        setResult({ ok: false, text: failed })
-        await reload()
-        return
+      if (saving) {
+        const saved = await saveModel(cfg, fields)
+        if (!mounted.current) return
+        reset()
+        if (saved.error) {
+          setResult({ ok: false, text: saved.error })
+          reload()
+          return
+        }
+        setConfig(saved)
+        if (saved.pending) return
+        saving = false
       }
       const res = await postJSON('/api/v1/llm/test')
+      if (!mounted.current) return
       const msg = llmTestMessage(res.body, res.status)
       setResult(msg)
       if (msg.ok) onDone('model')
-    } catch (err) {
-      setResult({ ok: false, text: `Could not reach pg_sage: ${err.message}` })
+    } catch (error) {
+      if (!mounted.current) return
+      if (!(error instanceof Error)) throw error
+      if (saving) {
+        reset()
+        reload()
+      }
+      setResult({ ok: false, text: saving ? unconfirmed : 'Model test unavailable. Try again.' })
     } finally {
-      setBusy(false)
+      if (mounted.current) setBusy(false)
     }
   }
-  return { busy, result, run }
+  return { busy, result, run, clear: () => setResult(null) }
 }
 
 function Fields({ cfg, fields, set }) {
+  if (cfg.readOnly) return <YamlBlock yaml={modelYAML(cfg.endpoint, cfg.model)}
+    intro="Update your YAML file and reload pg_sage to apply a change." />
   return (
     <div className="grid gap-3 sm:grid-cols-3">
       <TextField label="Provider endpoint" testId="setup-llm-endpoint" value={fields.endpoint}
@@ -88,31 +150,57 @@ function Fields({ cfg, fields, set }) {
   )
 }
 
+function ModelInfo({ cfg, retry }) {
+  if (!cfg) return <p role="status">Reading model settings…</p>
+  const status = cfg.disabled
+    ? 'LLM features (explanations, briefings, Ask) are off in this configuration.'
+    : 'LLM features (explanations, briefings, Ask) are on by default and need a model.'
+  const help = cfg.readOnly
+    ? 'YAML controls these settings. You can only test the active model here.'
+    : 'Testing saves the settings and sends one request against the model budget.'
+  return <>
+    {cfg.error || cfg.pending
+      ? <Notice testId={cfg.error ? 'setup-llm-config-error' : 'setup-llm-result'}>
+        {cfg.error || restart}</Notice>
+      : <p data-testid="setup-llm-intro" className="text-sm"
+        style={{ color: 'var(--text-secondary)' }}>{status} {help}</p>}
+    {(cfg.error || cfg.pending || cfg.readOnly) && (
+      <button type="button" className="text-sm underline min-h-11" onClick={retry}>
+        {cfg.error ? 'Retry model settings' : 'Reload model settings'}
+      </button>
+    )}
+  </>
+}
+
+function testLabel(cfg) {
+  if (cfg?.readOnly) return 'Test active model'
+  return cfg?.disabled ? 'Enable and test' : 'Save and test'
+}
+
 export function ModelStep({ onDone, onSkip }) {
-  const [cfg, reload] = useModelConfig()
+  const state = useModelConfig()
+  const { cfg, reload } = state
   const [edits, setEdits] = useState({})
-  const fields = { endpoint: edits.endpoint ?? cfg.endpoint ?? '',
-    model: edits.model ?? cfg.model ?? '', key: edits.key ?? '' }
-  const set = (k, v) => setEdits(e => ({ ...e, [k]: v }))
-  const test = useModelTest(cfg, reload, onDone)
-  const keyUsable = fields.key === '' ? Boolean(cfg.storedKey) : fields.key.trim() !== ''
+  const reset = () => setEdits({})
+  const test = useModelTest(state, reset, onDone)
+  const fields = { endpoint: edits.endpoint ?? cfg?.endpoint ?? '',
+    model: edits.model ?? cfg?.model ?? '', key: edits.key ?? '' }
+  function set(key, value) {
+    test.clear()
+    setEdits(previous => ({ ...previous, [key]: value }))
+  }
   return (
-    <div className="space-y-3">
-      <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-        LLM features (explanations, briefings, Ask) are on by default and need a model.
-      </p>
-      {cfg.error && <Notice testId="setup-llm-config-error">{cfg.error}</Notice>}
-      <Fields cfg={cfg} fields={fields} set={set} />
-      <div className="flex items-center gap-3">
-        <PrimaryButton testId="setup-llm-test" disabled={!cfg.loaded || !keyUsable || test.busy}
-          onClick={() => test.run(fields)}>{test.busy ? 'Testing...' : 'Test'}</PrimaryButton>
+    <fieldset disabled={test.busy} className="min-w-0 space-y-3">
+      <ModelInfo cfg={cfg} retry={() => { reset(); test.clear(); reload() }} />
+      {cfg && !cfg.error && !cfg.pending && <Fields cfg={cfg} fields={fields} set={set} />}
+      <div className="flex flex-wrap items-center gap-3">
+        <PrimaryButton testId="setup-llm-test" disabled={!canTest(cfg, fields) || test.busy}
+          onClick={() => test.run(fields)}>{test.busy ? 'Testing…' : testLabel(cfg)}</PrimaryButton>
         {test.result && (
           <Notice testId="setup-llm-result" ok={test.result.ok}>{test.result.text}</Notice>
         )}
       </div>
-      {cfg.readOnly && <YamlBlock yaml={modelYAML(fields.endpoint, fields.model)}
-        intro="The model settings come from the YAML file: set these and reload." />}
       <SkipButton step="model" onSkip={onSkip} />
-    </div>
+    </fieldset>
   )
 }

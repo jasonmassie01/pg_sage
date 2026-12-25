@@ -17,7 +17,7 @@
 //     target, for a DROP, TRUNCATE, GRANT, REVOKE, VACUUM or ANALYZE
 //     list) is in the sage schema;
 //   - Rule B: any reference to executor.ExecConcurrently, ExecInTransaction
-//     or ExecStatistics from outside internal/executor, whatever its SQL.
+//     ExecStatistics or ApplyMigration from outside internal/executor.
 //
 // Every sink must have a row in sinks.tsv, keyed path#Func, with a class:
 // gate:<contracts> (runs only through Executor.Apply under those registered

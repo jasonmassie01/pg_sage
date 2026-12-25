@@ -42,18 +42,18 @@ func TestProviderProbeFallbacksForNeonAndSupabase(t *testing.T) {
 // The fallbacks run in the azure statement, after it, in this order.
 func TestProviderProbeFallbackStatementOrder(t *testing.T) {
 	last := providerProbes[len(providerProbes)-1]
-	if last.provider != "azure" {
-		t.Fatalf("last probe = %q, want azure", last.provider)
+	if last.Provider != "azure" {
+		t.Fatalf("last probe = %q, want azure", last.Provider)
 	}
-	azure := strings.Index(last.sql, "'azure.extensions'")
-	neon := strings.Index(last.sql, "'neon.tenant_id'")
-	supabase := strings.Index(last.sql, "'supabase_admin'")
+	azure := strings.Index(last.SQL, "'azure.extensions'")
+	neon := strings.Index(last.SQL, "'neon.tenant_id'")
+	supabase := strings.Index(last.SQL, "'supabase_admin'")
 	if azure < 0 || neon < azure || supabase < neon {
-		t.Fatalf("fallback order in %q: azure %d, neon %d, supabase %d", last.sql,
+		t.Fatalf("fallback order in %q: azure %d, neon %d, supabase %d", last.SQL,
 			azure, neon, supabase)
 	}
-	if strings.Join(last.also, ",") != "neon,supabase" {
-		t.Fatalf("fallback providers = %v, want [neon supabase]", last.also)
+	if strings.Join(last.Also, ",") != "neon,supabase" {
+		t.Fatalf("fallback providers = %v, want [neon supabase]", last.Also)
 	}
 }
 

@@ -5,13 +5,11 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/pg-sage/sidecar/internal/histstore"
 )
 
-// maxOpenFindings bounds the findings read for one grade; evidence cites
-// the first ones of each category.
-const maxOpenFindings = 2000
+// Limit citations, never categories. Rank inside each category so the
+// highest severity has a witness even when the oldest rows are benign.
+const citationsPerCategory = 8
 
 // findings reads the open findings of the rubric's categories and which
 // producers have run, from the database's own sage schema.
@@ -19,24 +17,28 @@ func (l *DBLoader) findings(ctx context.Context) FindingsInput {
 	ctx, cancel := l.bounded(ctx)
 	defer cancel()
 	rows, err := l.Pool.Query(ctx, `/* pg_sage review v1 */
-		SELECT id, category, severity FROM sage.findings
-		WHERE status = 'open' AND category = ANY($1)
-		ORDER BY category, id LIMIT $2`, findingCategories(V1()), maxOpenFindings)
+		SELECT id,category,severity,total FROM (
+   SELECT id,category,severity,count(*) OVER (PARTITION BY category) AS total,
+     row_number() OVER (PARTITION BY category ORDER BY
+       CASE severity WHEN 'critical' THEN 3 WHEN 'warning' THEN 2
+         WHEN 'info' THEN 1 ELSE 4 END DESC,id) AS rn
+   FROM sage.findings WHERE status='open' AND category=ANY($1)
+  ) ranked WHERE rn<=$2 ORDER BY category,rn`, findingCategories(V1()), citationsPerCategory)
 	if err != nil {
 		return FindingsInput{Err: fmt.Errorf("read sage.findings: %w", err)}
 	}
 	open, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (OpenFinding, error) {
 		var f OpenFinding
-		return f, row.Scan(&f.ID, &f.Category, &f.Severity)
+		return f, row.Scan(&f.ID, &f.Category, &f.Severity, &f.Total)
 	})
 	if err != nil {
 		return FindingsInput{Err: fmt.Errorf("read sage.findings: %w", err)}
 	}
-	ran, err := l.producersRan(ctx)
+	states, err := l.receipts(ctx)
 	if err != nil {
-		return FindingsInput{Err: err}
+		return FindingsInput{Open: open, ReceiptErr: err}
 	}
-	return FindingsInput{Open: open, Ran: ran}
+	return FindingsInput{Open: open, Receipts: states}
 }
 
 // findingCategories are the categories r's finding, runway and upgrade
@@ -53,39 +55,26 @@ func findingCategories(r Rubric) []string {
 	return out
 }
 
-// producersRan is which producers have evidence of a completed run for
-// this database: the analyzer (and the upgrade readiness case it runs) a
-// collected snapshot, the forecaster a snapshot more than a day old (it
-// needs history), the advisor a successful sub-advisor run. The migration
-// safety detector watches live DDL from the monitoring loop, so it counts
-// as run once a snapshot was collected, never before. The cost and cloud
-// telemetry producers leave no run record here, so their checks pass only
-// when cost.rates says right-sizing is graded; cloud backup checks stay
-// unknown without an open finding. The snapshots are read through the
-// database's history store (histstore.Resolve), so in meta mode a grade
-// reads this database's history, never an empty table or another
-// database's rows.
-func (l *DBLoader) producersRan(ctx context.Context) (map[string]bool, error) {
-	var snapshot, history, advisor bool
-	// The oldest snapshot answers both, read along the collected_at index:
-	// an EXISTS over the history was planned as a seq scan of the history
-	// partition (perf gate A).
-	err := histstore.Resolve(l.Pool).QueryRow(ctx, `/* pg_sage review v1 */
-		SELECT o.first IS NOT NULL, COALESCE(o.first < now() - interval '1 day', false)
-		  FROM (SELECT min(s.collected_at) AS first FROM sage.snapshots s
-		         WHERE {db:s}) o`).
-		Scan(&snapshot, &history)
+func (l *DBLoader) receipts(ctx context.Context) (map[string]string, error) {
+	rows, err := l.Pool.Query(ctx, `/* pg_sage review v1 */
+ SELECT category,CASE
+  WHEN state <> 'success' THEN state
+  WHEN version <> 'cycle/1' OR uncovered<>0 THEN 'partial'
+  WHEN expires_at<=now() OR started_at>now() OR finished_at>now()
+    OR finished_at<started_at THEN 'stale'
+  ELSE 'success' END FROM sage.review_producer_receipt
+  WHERE database_name=$1 AND category=ANY($2)`, l.Database, findingCategories(V1()))
 	if err != nil {
-		return nil, fmt.Errorf("read the snapshot history of %s: %w", l.Database, err)
+		return nil, fmt.Errorf("read producer receipts of %s: %w", l.Database, err)
 	}
-	err = l.Pool.QueryRow(ctx, `/* pg_sage review v1 */
-		SELECT EXISTS (SELECT 1 FROM sage.advisor_runs
-		               WHERE database_name = $1 AND last_success_at IS NOT NULL)`,
-		l.Database).Scan(&advisor)
-	if err != nil {
-		return nil, fmt.Errorf("read the advisor run records of %s: %w", l.Database, err)
+	defer rows.Close()
+	states := map[string]string{}
+	for rows.Next() {
+		var category, state string
+		if err := rows.Scan(&category, &state); err != nil {
+			return nil, err
+		}
+		states[category] = state
 	}
-	return map[string]bool{"analyzer": snapshot, "upgradecheck": snapshot,
-		"forecaster": history, "runway": history, "advisor": advisor, "migration": snapshot,
-		"cost": l.CostRates}, nil
+	return states, rows.Err()
 }

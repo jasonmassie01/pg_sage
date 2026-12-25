@@ -11,7 +11,7 @@ import (
 )
 
 func (a *Analyzer) loadRecentlyCreatedIndexes(ctx context.Context) {
-	windowDays := a.cfg.Analyzer.UnusedIndexWindowDays
+	windowDays := a.currentConfig().Analyzer.UnusedIndexWindowDays
 	if windowDays <= 0 {
 		windowDays = 7
 	}
@@ -54,7 +54,7 @@ func (a *Analyzer) checkXIDWraparound(ctx context.Context) []Finding {
 		a.logFn("ERROR", "analyzer: xid query: %v", err)
 		return nil
 	}
-	return ruleXIDWraparound(xidAge, a.cfg)
+	return ruleXIDWraparound(xidAge, a.currentConfig())
 }
 
 func (a *Analyzer) checkConnectionLeaks(ctx context.Context) []Finding {
@@ -62,11 +62,12 @@ func (a *Analyzer) checkConnectionLeaks(ctx context.Context) []Finding {
 		`/* pg_sage analyzer */ SELECT pid, usename, application_name, state,
 		        (now() - state_change)::text AS idle_duration
 		 FROM pg_stat_activity
-		 WHERE state = 'idle in transaction'
+		 WHERE state IN ('idle in transaction','idle in transaction (aborted)')
+ AND datname=current_database() AND backend_type='client backend'
 		   AND now() - state_change > make_interval(mins => $1)
 		   AND pid != pg_backend_pid()
 		   AND `+selfmonitor.ActivityExclusionSQL(""),
-		a.cfg.Analyzer.IdleInTxTimeoutMinutes,
+		a.currentConfig().Analyzer.IdleInTxTimeoutMinutes,
 	)
 	if err != nil {
 		a.evalFail("connection_leak")
@@ -83,6 +84,7 @@ func (a *Analyzer) checkConnectionLeaks(ctx context.Context) []Finding {
 			&c.PID, &c.UserName, &c.AppName,
 			&state, &c.IdleDuration,
 		); err != nil {
+			a.evalFail("connection_leak")
 			a.logFn("ERROR", "analyzer: scan leak: %v", err)
 			continue
 		}

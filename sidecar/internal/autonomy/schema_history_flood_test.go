@@ -40,7 +40,6 @@ type floodLedger struct {
 	invariants []schemaguard.Invariant
 	lastHash   map[string]string
 	dryRuns    map[schemaguard.HistoryKey]int
-	reversions map[schemaguard.HistoryKey]int
 }
 
 func TestHistoryReadIsFlatOnALegacyFloodLedger(t *testing.T) {
@@ -117,12 +116,12 @@ func floodInvariant(family *schemaguard.Family, key int, schemaName string) sche
 }
 
 // seedFloodLedger writes floodRows legacy rows (set-based), then the
-// newest row of every identity, retention dry runs and external reversions.
+// newest row of every identity, retention dry runs, and inert old flags.
 func seedFloodLedger(t *testing.T, ctx context.Context, pool *pgxpool.Pool) floodLedger {
 	t.Helper()
 	family := floodFamily()
 	out := floodLedger{lastHash: map[string]string{},
-		dryRuns: map[schemaguard.HistoryKey]int{}, reversions: map[schemaguard.HistoryKey]int{}}
+		dryRuns: map[schemaguard.HistoryKey]int{}}
 	keys, intents, tables := make([]string, 0, floodKeys), make([]string, 0, floodKeys),
 		make([]string, 0, floodKeys)
 	for key := range floodKeys {
@@ -229,7 +228,6 @@ func seedFloodCounts(
 			[]string{reverted.Target()}, map[string]any{"disposition": "recommend",
 				"external_reversion": "true"})
 	}
-	out.reversions[schemaguard.HistoryKey{Kind: reverted.Kind, Target: reverted.Target()}] = 2
 }
 
 func insertFloodCountRow(
@@ -260,8 +258,7 @@ func requireFloodHistory(t *testing.T, index schemaguard.HistoryIndex, want floo
 	}
 	for _, invariant := range want.invariants {
 		key := schemaguard.HistoryKey{Kind: invariant.Kind, Target: invariant.Target()}
-		wantHistory := schemaguard.History{SuccessfulRetentionDryRuns: want.dryRuns[key],
-			ExternalReversions: want.reversions[key]}
+		wantHistory := schemaguard.History{SuccessfulRetentionDryRuns: want.dryRuns[key]}
 		if got := index.For(invariant); got != wantHistory {
 			t.Fatalf("history of %s %s = %+v, want %+v", invariant.Kind,
 				invariant.Target(), got, wantHistory)

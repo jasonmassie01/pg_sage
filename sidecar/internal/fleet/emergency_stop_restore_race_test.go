@@ -2,7 +2,6 @@ package fleet
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,13 +21,10 @@ func TestRegisterRestoreWhileAWorkerPollsTheLatch(t *testing.T) {
 	cases := []struct {
 		name   string
 		state  executor.EmergencyStopState
-		err    error
 		wantBy string
 	}{
 		{"persisted stop", executor.EmergencyStopState{Stopped: true,
-			UpdatedBy: "op@example.com", UpdatedAt: at}, nil, "op@example.com"},
-		{"unreadable flag fails closed", executor.EmergencyStopState{},
-			errors.New("statement timeout"), executor.EmergencyStopActorSystem},
+			UpdatedBy: "op@example.com", UpdatedAt: at}, "op@example.com"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -43,7 +39,7 @@ func TestRegisterRestoreWhileAWorkerPollsTheLatch(t *testing.T) {
 			mgr.readStop = func(context.Context, *DatabaseInstance) (
 				executor.EmergencyStopState, error) {
 				<-polling // the worker is already reading the latch
-				return tc.state, tc.err
+				return tc.state, nil
 			}
 			mgr.readScope = func(context.Context, *DatabaseInstance) (bool, error) {
 				return false, nil

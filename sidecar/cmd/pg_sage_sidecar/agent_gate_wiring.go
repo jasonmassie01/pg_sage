@@ -48,7 +48,7 @@ func startAgentGate(c *config.Config, mgr *fleet.DatabaseManager, meta *metaDBSt
 	}
 	cfg := decide.Config{Principals: agentguard.NewStore(control),
 		Profiles: decide.DefaultProfiles(),
-		Recovery: fleetRecovery{mgr: mgr, drills: drill.NewStore(control)},
+		Recovery: fleetRecovery{mgr: mgr, drills: currentRestore{drill.NewStore(control)}},
 		Freezes:  agentFreezes(control)}
 	agentGrantSources(&cfg, mgr) // D5, D9 and D10 (agent_grants_wiring.go)
 	if envs != nil {
@@ -63,7 +63,9 @@ func startAgentGate(c *config.Config, mgr *fleet.DatabaseManager, meta *metaDBSt
 // installAgentGovernance wires one database's executor.
 func installAgentGovernance(ex *executor.Executor, database string) {
 	ex.WithAgentDecider(lateDecider{database: database})
-	ex.WithPrincipalHold(holdOnControl)
+	ex.WithPrincipalHold(func(ctx context.Context, id string) (func(), error) {
+		return holdOnControl(ctx, id, database)
+	})
 }
 
 // lateDecider reads the process's decider at decision time.
@@ -79,12 +81,19 @@ func (l lateDecider) Decide(ctx context.Context, req policy.ActionRequest) (
 }
 
 // holdOnControl is the §6.2.7 hold on the governance control database.
-func holdOnControl(ctx context.Context, principalID string) (func(), error) {
+func holdOnControl(ctx context.Context, principalID string, database ...string) (func(), error) {
 	state := agentGate.Load()
 	if state == nil {
 		return nil, agentguard.ErrUnavailable
 	}
-	return decide.HoldActive(ctx, state.control, principalID)
+	if len(database) == 0 {
+		return decide.HoldActive(ctx, state.control, principalID)
+	}
+	return decide.HoldWatched(ctx, state.control, principalID, database[0], func() {
+		if err := executor.StopAgentRun(ctx); err != nil {
+			logWarn("agents", "Could not confirm cancellation on %s: %v", database[0], err)
+		}
+	})
 }
 
 // envSource evaluates a fleet database's environment from its binding.

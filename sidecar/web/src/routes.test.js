@@ -6,7 +6,7 @@ import {
 import { pageGuide } from './components/pageGuide'
 
 // dashboard-06: one route registry feeds App, the nav, the command palette,
-// the tab guide and the meme label. ux-11: the nav is 14 entries in Operate,
+// the tab guide and the meme label. ux-11: the nav is 16 entries in Operate,
 // Admin and Evidence; every moved page keeps its old path as an alias.
 // No concurrent access tests: the registry is a static module with no writers.
 
@@ -19,11 +19,12 @@ const ADMIN_ONLY = ['databases', 'users', 'settings']
 
 // NAV_MAP is the planned nav (ux-11), group by group, in order.
 const NAV_MAP = {
-  operate: [['inbox', 'Inbox'], ['actions', 'Changes'], ['cases', 'Issues'], ['ask', 'Ask Sage']],
+  operate: [['inbox', 'Inbox'], ['actions', 'Changes'], ['cases', 'Issues'],
+    ['review', 'Check-up'], ['ask', 'Ask Sage']],
   admin: [['databases', 'Fleet'], ['autonomy', 'Autonomy'], ['notifications', 'Notifications'],
     ['agents', 'Agents'], ['users', 'Users'], ['settings', 'Settings']],
   evidence: [['queries', 'Workload'], ['slos', 'SLOs'], ['facts', 'Facts'],
-    ['runbooks', 'Runbooks']],
+    ['runbooks', 'Runbooks'], ['breakroom', 'Breakroom']],
 }
 
 describe('route registry integrity', () => {
@@ -75,7 +76,7 @@ describe('route registry integrity', () => {
 })
 
 describe('the ux-11 nav map', () => {
-  it('has exactly 14 entries in Operate, Admin and Evidence, in the planned order', () => {
+  it('has exactly 16 entries in Operate, Admin and Evidence, in the planned order', () => {
     expect(NAV_GROUPS.map(group => group.heading)).toEqual(['Operate', 'Admin', 'Evidence'])
     expect(NAV_GROUPS.filter(group => group.collapsible).map(group => group.id))
       .toEqual(['evidence'])
@@ -85,8 +86,9 @@ describe('the ux-11 nav map', () => {
       expect(group.routes.map(r => [r.id, routeLabel(r)]), group.id)
         .toEqual(NAV_MAP[group.id])
     }
-    expect(ROUTES.filter(route => route.navGroup)).toHaveLength(14)
-    expect(paletteRoutes(admin, false)).toHaveLength(14)
+    expect(ROUTES.filter(route => route.navGroup)).toHaveLength(16)
+    // The palette adds the palette-only Ledger (web-product-13).
+    expect(paletteRoutes(admin, false)).toHaveLength(18)
   })
 
   it('lists no Value, Ledger, Alert log, MCP tokens or Snapshot entry', () => {
@@ -102,9 +104,28 @@ describe('the ux-11 nav map', () => {
     }
   })
 
+  it('titles every nav page with its nav label', () => {
+    // W-21: the Fleet entry opened a page headed Databases.
+    for (const route of ROUTES.filter(r => r.navGroup)) {
+      expect(route.title, route.id).toBe(routeLabel(route))
+    }
+  })
+
   it('keeps the ledger a routed page outside the nav', () => {
     expect(byId('ledger').navGroup).toBeUndefined()
     expect(findRoute('#/ledger?evidence=e1')).toBe(byId('ledger'))
+  })
+
+  it('offers Review and the ledger in the palette to every role', () => {
+    // web-product-13: an evaluator told to open Review or the ledger finds
+    // both with Ctrl+K; the ledger has no nav entry.
+    for (const user of [admin, operator, viewer]) {
+      const offered = ids(paletteRoutes(user, false))
+      expect(offered, user.role).toContain('review')
+      expect(offered, user.role).toContain('ledger')
+    }
+    expect(byId('ledger').testId).toBe('nav-ledger')
+    expect(byId('ledger').hint?.trim().length).toBeGreaterThan(0)
   })
 
   it('resolves every palette route back to itself', () => {
@@ -119,6 +140,8 @@ describe('the ux-11 nav map', () => {
 // redirect keeps ?database= and ?case=.
 const ALIASES = [
   ['/', 'inbox', '/'],
+  ['/inbox', 'inbox', '/'],
+  ['/review', 'review', '/advanced/checkup'],
   ['/value', 'ledger', '/ledger?section=value'],
   ['/actions', 'actions', '/changes'],
   ['/advanced/actions', 'actions', '/changes'],
@@ -172,6 +195,37 @@ describe('old paths and aliases', () => {
     expect(canonicalRoute(undefined)).toBe('/')
     expect(canonicalRoute(null)).toBe('/')
     expect(canonicalRoute('#')).toBe('/')
+  })
+})
+
+// SERVER_LINKS are the hash links the Go server writes into chat
+// replies, notifications, CLI refusals, Why-not chains and inbox items
+// (web-product-03). Each must open a page, never "Page not found".
+const SERVER_LINKS = [
+  '#/inbox?kind=change_approval&queue=42', // approvalcard.remoteApprovalLink
+  '#/inbox?database=orders', // notify class batch
+  '#/cases?case=finding%3A1', // briefing ground
+  '#/cases?finding=7', // whynot chain
+  '#/facts', '#/agents', '#/manage-databases', // whynot reasons
+  '#/trust?database=orders&review_gate=3', // whynot, inbox gate and ledger items
+  '#/actions?tab=decisions', '#/actions?tab=pending&queue=4&database=orders',
+  '#/actions?tab=plans&plan=2&database=orders', // inbox sources
+  '#/facts?database=orders&fact=5', '#/agents?tab=policy&proposal=6&database=orders',
+  '#/settings?tab=policy-sets&database=orders', '#/manage-databases?database=orders',
+  '#/advanced/autonomy', '#/incidents', // mcp error_next approval pages
+  '#/notifications?database=orders&class=ask', // notify mute link
+  '#/mcp-tokens', '#/notifications', '#/settings', // onboarding checklist
+]
+
+describe('server-issued links', () => {
+  it.each(SERVER_LINKS)('%s opens a page', link => {
+    const canonical = canonicalRoute(link)
+    expect(findRoute(canonical), canonical).toBeDefined()
+  })
+
+  it('keeps the inbox link query on its redirect home', () => {
+    expect(canonicalRoute('#/inbox?database=orders')).toBe('/?database=orders')
+    expect(findRoute('#/inbox')).toBe(byId('inbox'))
   })
 })
 
@@ -234,9 +288,9 @@ describe('canSee and allowsRole', () => {
 
   it('shows each role only its entries and never an empty group', () => {
     const expected = {
-      admin: { operate: 4, admin: 6, evidence: 4 },
-      operator: { operate: 4, admin: 3, evidence: 4 },
-      viewer: { operate: 4, admin: 1, evidence: 4 },
+      admin: { operate: 5, admin: 6, evidence: 5 },
+      operator: { operate: 5, admin: 3, evidence: 5 },
+      viewer: { operate: 5, admin: 1, evidence: 5 },
     }
     for (const [role, counts] of Object.entries(expected)) {
       const groups = navGroups({ role }, false)
@@ -253,7 +307,7 @@ describe('canSee and allowsRole', () => {
     expect(canSee(byId('users'), admin, true)).toBe(true)
     // The role still allows the page; only the deployment hides it.
     expect(allowsRole(byId('agents'), admin)).toBe(true)
-    expect(paletteRoutes(admin, true)).toHaveLength(13)
+    expect(paletteRoutes(admin, true)).toHaveLength(17)
   })
 
   it('fails closed without a user or with an unknown role', () => {
@@ -270,9 +324,9 @@ describe('canSee and allowsRole', () => {
     expect(canSee(byId('link-sso'), admin, false)).toBe(false)
   })
 
-  it('builds the palette from exactly the nav routes the user can see', () => {
+  it('builds the palette from the nav routes the user can see, then the ledger', () => {
     const navIds = navGroups(viewer, false).flatMap(group => ids(group.routes))
-    expect(ids(paletteRoutes(viewer, false))).toEqual(navIds)
+    expect(ids(paletteRoutes(viewer, false))).toEqual([...navIds, 'ledger', 'inventory'])
     expect(ids(paletteRoutes(viewer, false))).not.toContain('users')
     expect(paletteRoutes(null, false)).toEqual([])
     expect(navGroups(null, false)).toEqual([])

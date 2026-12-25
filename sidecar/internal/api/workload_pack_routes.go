@@ -57,10 +57,10 @@ func packInstance(w http.ResponseWriter, r *http.Request,
 	}
 	switch {
 	case inst == nil:
-		jsonError(w, "database not found", http.StatusNotFound)
+		deny(w, "database not found", http.StatusNotFound)
 		return nil, false
 	case inst.Pool == nil:
-		sreErrorCode(w, "the database is not connected", "database_unavailable",
+		denyCode(w, "the database is not connected", "database_unavailable",
 			http.StatusServiceUnavailable)
 		return nil, false
 	}
@@ -126,7 +126,7 @@ func workloadPackBuildHandler(mgr *fleet.DatabaseManager, cfg *config.Config) ht
 		now := time.Now().UTC()
 		window, body, err := parsePackWindow(r, now)
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		inst, ok := packInstance(w, r, mgr)
@@ -184,14 +184,14 @@ func buildAndSave(ctx context.Context, inst *fleet.DatabaseInstance,
 func packBuildError(w http.ResponseWriter, r *http.Request, db string, err error) {
 	switch {
 	case errors.Is(err, workpack.ErrWindow):
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, workpack.ErrPackTooLarge):
-		sreErrorCode(w, err.Error(), "pack_too_large", http.StatusUnprocessableEntity)
+		denyCode(w, err.Error(), "pack_too_large", http.StatusUnprocessableEntity)
 	case errors.Is(err, histstore.ErrNotRegistered):
-		sreErrorCode(w, "the history of "+db+" is not available to this runtime",
+		denyCode(w, "the history of "+db+" is not available to this runtime",
 			"history_unavailable", http.StatusServiceUnavailable)
 	case errors.Is(err, context.DeadlineExceeded):
-		sreErrorCode(w, "the build did not finish within 60 s", "build_timeout",
+		denyCode(w, "the build did not finish within 60 s", "build_timeout",
 			http.StatusGatewayTimeout)
 	default:
 		internalError(w, r, "build the workload evidence pack of "+db, err)

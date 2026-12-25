@@ -44,7 +44,7 @@ func modelResultCheck(res llm.ProbeResult) Check {
 	case "ok":
 		c.Status = StatusPass
 		c.Detail = fmt.Sprintf("model %s answered in %d ms", res.Model, res.LatencyMS)
-	case "disabled":
+	case "disabled", "not_configured":
 		return unknownCheck(IDModel, titleModel, detailNoModel)
 	case "canceled":
 		return unknownCheck(IDModel, titleModel, "the probe was canceled before an answer")

@@ -143,7 +143,7 @@ func TestFindingCases_RecommendationHeadStates(t *testing.T) {
 	wantRecCandidate(t, got["public.rec_abandoned"], cases.ReasonRecommendationAbandoned, false)
 	wantRecCandidate(t, got["public.rec_failed"], "", true)
 	if step := got["public.rec_reverted"].Recommendation.NextStep; step !=
-		"pg_sage applied this on 2026-11-10 and reverted it: p95 latency rose 40%" {
+		"pg_sage applied this on 10 Nov 2026 and reverted it: p95 latency rose 40%" {
 		t.Fatalf("reverted next step = %q", step)
 	}
 	if step := got["public.rec_abandoned"].Recommendation.NextStep; step !=

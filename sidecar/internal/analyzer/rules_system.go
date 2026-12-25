@@ -36,11 +36,8 @@ func ruleConnectionLeaks(leakedConns []LeakedConn) []Finding {
 				"application":   c.AppName,
 				"idle_duration": c.IdleDuration,
 			},
-			Recommendation: "Terminate the leaked connection.",
-			RecommendedSQL: fmt.Sprintf(
-				"SELECT pg_terminate_backend(%d);", c.PID,
-			),
-			ActionRisk: "safe",
+			Recommendation: "Review the open transaction with the app owner. " +
+				"Check that every path commits or rolls back before returning a connection.",
 		})
 	}
 	return findings
@@ -181,6 +178,11 @@ func ruleStatStatementsCapacity(
 		return nil
 	}
 	usage := current.System.StatStatements
+	if usage != nil && usage.Classified && usage.Own > 0 {
+		adjusted := *usage
+		adjusted.Entries = max(0, adjusted.Entries-usage.Own)
+		usage = &adjusted
+	}
 	count := len(current.Queries)
 	if usage != nil && usage.Entries > count {
 		count = usage.Entries

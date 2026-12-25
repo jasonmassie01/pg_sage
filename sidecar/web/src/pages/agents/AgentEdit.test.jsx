@@ -278,7 +278,9 @@ describe('AgentTokens revoke dialog (dashboard-10b)', () => {
     expect(deletes(mock)).toHaveLength(0)
     await answerConfirm()
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(deletes(mock)).toEqual([[tokenPath, { method: 'DELETE', credentials: 'include' }]])
+    expect(deletes(mock)).toEqual([[tokenPath, {
+      method: 'DELETE', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+    }]])
   })
 
   it('shows a token name holding markup as text', async () => {

@@ -153,8 +153,8 @@ func parseExposureSQL(sql string) (exposureStmt, bool) {
 	for kind, re := range map[exposureKind]*regexp.Regexp{exposureRevoke: revokePublicRE,
 		exposureRegrant: regrantPublicRE} {
 		if m := re.FindStringSubmatch(sql); m != nil {
-			return exposureStmt{kind: kind, schema: unquoteIdent(m[2]),
-				table: unquoteIdent(m[3]), privileges: parsePrivileges(m[1])}, true
+			return exposureStmt{kind: kind, schema: sqlident.Unquote(m[2]),
+				table: sqlident.Unquote(m[3]), privileges: parsePrivileges(m[1])}, true
 		}
 	}
 	if m := rowSecurityRE.FindStringSubmatch(sql); m != nil {
@@ -162,8 +162,8 @@ func parseExposureSQL(sql string) (exposureStmt, bool) {
 		if strings.EqualFold(m[3], "DISABLE") {
 			kind = exposureDisableRLS
 		}
-		return exposureStmt{kind: kind, schema: unquoteIdent(m[1]),
-			table: unquoteIdent(m[2])}, true
+		return exposureStmt{kind: kind, schema: sqlident.Unquote(m[1]),
+			table: sqlident.Unquote(m[2])}, true
 	}
 	return exposureStmt{}, false
 }
@@ -178,15 +178,6 @@ func parsePrivileges(list string) []string {
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
-}
-
-// unquoteIdent is the catalog name of an identifier: quoted keeps its
-// case, bare folds to lower case.
-func unquoteIdent(raw string) string {
-	if len(raw) >= 2 && raw[0] == '"' {
-		return strings.ReplaceAll(raw[1:len(raw)-1], `""`, `"`)
-	}
-	return strings.ToLower(raw)
 }
 
 // exposureActionType is the contract an exposure statement runs under, or "".

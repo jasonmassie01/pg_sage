@@ -87,7 +87,7 @@ func isSetTableAutovacuumSQL(upper string) bool {
 		return false
 	}
 	subcommand := stripAlterTablePrefix(upper)
-	return strings.HasPrefix(subcommand, "SET (") &&
+	return (strings.HasPrefix(subcommand, "SET (") || strings.HasPrefix(subcommand, "SET(")) &&
 		strings.Contains(subcommand, "AUTOVACUUM_") &&
 		requireSingleReloptionSubcmd(subcommand) == nil
 }

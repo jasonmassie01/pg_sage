@@ -9,12 +9,15 @@ const RETRIED = new Set(['queue_expired', 'stale_evidence'])
 const strong = { color: 'var(--text-primary)' }
 const linkStyle = { color: 'var(--accent)' }
 
+// AttemptLink opens another attempt in place. It is a button: an
+// href="#investigation-<id>" opened in a new tab would route to "Page not
+// found", since the dashboard routes on the hash (web-product-01).
 function AttemptLink({ id, label, onOpen }) {
   return (
-    <a href={`#investigation-${id}`} className="ml-1 underline" style={linkStyle}
-      onClick={e => { e.preventDefault(); onOpen(id) }}>
+    <button type="button" className="ml-1 underline" style={linkStyle}
+      onClick={() => onOpen(id)}>
       {label}
-    </a>
+    </button>
   )
 }
 

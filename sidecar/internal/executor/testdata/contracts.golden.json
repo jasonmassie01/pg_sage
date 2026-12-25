@@ -16,10 +16,10 @@
       "lakebase"
     ],
     "RequiredPermissions": [
-      "table ownership or ANALYZE privilege"
+      "table or database ownership, or MAINTAIN on PostgreSQL 17+"
     ],
     "Prechecks": [
-      "table exists",
+      "one schema-qualified table or leaf, within the live size limit",
       "table is not excluded by policy",
       "emergency stop is not active",
       "stale-stat evidence exists",
@@ -36,11 +36,11 @@
       "ANALYZE qualified_table"
     ],
     "SuccessCriteria": [
-      "last_analyze advances or analyze_count increases",
+      "one manual analyze_count increase and a fresh last_analyze on the same table",
       "stale-stat case no longer fires"
     ],
     "PostChecks": [
-      "verify last_analyze or analyze_count changed",
+      "verify last_analyze and analyze_count changed together",
       "rerun analyzer",
       "compare planner row-estimate error where available"
     ],
@@ -765,7 +765,7 @@
     ],
     "Prechecks": [
       "index exists",
-      "disk headroom is sufficient for concurrent rebuild",
+      "check measured free space against the existing index size",
       "replica lag is acceptable"
     ],
     "Guardrails": [
@@ -861,9 +861,9 @@
       "ALTER ROLE privilege or admin role"
     ],
     "Prechecks": [
-      "multiple queries for same role need repeated work_mem hints",
-      "recommended value is below configured maximum",
-      "role-level memory blast radius is estimated"
+      "one role wrote at least 10 GiB for statements taking 60 seconds a day",
+      "new value fits the configured and per-connection RAM limits",
+      "prior value, session count and current role identity are known"
     ],
     "Guardrails": [
       "approval required",
@@ -871,14 +871,14 @@
       "verification after one workload window"
     ],
     "ExecutionPlan": [
-      "ALTER ROLE ... SET work_mem"
+      "ALTER ROLE ... IN DATABASE ... SET work_mem"
     ],
     "SuccessCriteria": [
-      "representative queries stop spilling to temp",
+      "temporary bytes per call fall by half",
       "database memory pressure remains acceptable"
     ],
     "PostChecks": [
-      "verify pg_roles.rolconfig",
+      "verify pg_db_role_setting for this role and database",
       "monitor temp blocks and memory pressure"
     ],
     "RollbackClass": "reversible",
@@ -1012,19 +1012,19 @@
       "cnpg"
     ],
     "RequiredPermissions": [
-      "write access to sage query hint metadata"
+      "delete the recorded row from hint_plan.hints and read sage query hint metadata"
     ],
     "Prechecks": [
-      "hint status is broken or superseded",
-      "replacement action is absent or already generated"
+      "hint status is broken or retired",
+      "installed row and latest metadata revision match"
     ],
     "Guardrails": [
-      "metadata-only update",
-      "query-scoped cooldown",
+      "scope removal to pg_sage hint text and the empty application name",
+      "never restore without review or restore a broken hint",
       "no user table writes"
     ],
     "ExecutionPlan": [
-      "mark query hint retired"
+      "remove only the recorded hint and check the result"
     ],
     "SuccessCriteria": [
       "hint no longer appears in active hint inventory"
@@ -2018,7 +2018,7 @@
     "Prechecks": [
       "table exists",
       "index does not already cover target columns",
-      "disk pressure is below safety threshold"
+      "check measured free space against estimated index size"
     ],
     "Guardrails": [
       "CREATE INDEX CONCURRENTLY",

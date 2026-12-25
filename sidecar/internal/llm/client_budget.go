@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -16,7 +17,8 @@ type budgetReservation struct {
 	// (HoldBudgeter only), so a reset in flight is not subtracted twice.
 	epoch uint64
 	// global is the process-wide budget the hold was charged to, or nil.
-	global *Budget
+	global  *Budget
+	grouped func(int64)
 }
 
 // HoldBudgeter is a Budgeter that can be reset while a call is in flight
@@ -62,7 +64,7 @@ type dailyCap struct {
 // callers must not hold budgetMu.
 func (c *Client) dailyLimit(cfg config.LLMConfig) dailyCap {
 	var out dailyCap
-	if cfg.TokenBudgetDaily > 0 {
+	if cfg.TokenBudgetDaily > 0 && !cfg.UseDailyTokens {
 		out = dailyCap{limit: int64(cfg.TokenBudgetDaily), limited: true}
 	}
 	f := c.ceiling.Load()
@@ -122,7 +124,26 @@ func (c *Client) checkDailyLocked(capacity dailyCap, tokens int) error {
 // reserveBudget admits a request against the client's daily cap, then the
 // global budget, then the external (per-database) budget. Lock order is
 // client, then global.
-func (c *Client) reserveBudget(
+func (c *Client) SetBudgetDatabase(name string) { c.budgetDatabase.Store(&name) }
+
+func (c *Client) reserveBudget(cfg config.LLMConfig, tokens, external int,
+	request ...context.Context) (budgetReservation, error) {
+	ctx := context.Background()
+	if len(request) > 0 {
+		ctx = request[0]
+	}
+	return c.reserveFor(ctx, cfg, tokens, external)
+}
+
+func (r budgetReservation) closeGlobal(actual int64) {
+	if r.grouped != nil {
+		r.grouped(actual)
+		return
+	}
+	r.global.settle(int64(r.tokens), actual)
+}
+
+func (c *Client) reserveFor(ctx context.Context,
 	cfg config.LLMConfig, tokens int, external int,
 ) (budgetReservation, error) {
 	capacity := c.dailyLimit(cfg)
@@ -134,13 +155,25 @@ func (c *Client) reserveBudget(
 	}
 	reservation := budgetReservation{tokens: tokens}
 	if global := c.global.Load(); global != nil {
-		if err := global.hold(int64(tokens)); err != nil {
-			return budgetReservation{}, err
+		if cfg.UseDailyTokens {
+			db := ""
+			if name := c.budgetDatabase.Load(); name != nil {
+				db = *name
+			}
+			done, err := global.Hold(ctx, db, int64(tokens))
+			if err != nil {
+				return budgetReservation{}, err
+			}
+			reservation.grouped = done
+		} else {
+			if err := global.hold(int64(tokens)); err != nil {
+				return budgetReservation{}, err
+			}
+			reservation.global = global
 		}
-		reservation.global = global
 	}
 	if err := c.holdExternal(&reservation, external); err != nil {
-		reservation.global.settle(int64(tokens), 0)
+		reservation.closeGlobal(0)
 		return budgetReservation{}, err
 	}
 	c.reservedTokens += int64(tokens)
@@ -192,7 +225,7 @@ func (c *Client) releaseBudget(reservation budgetReservation) {
 	c.budgetMu.Lock()
 	defer c.budgetMu.Unlock()
 	c.reservedTokens -= int64(reservation.tokens)
-	reservation.global.settle(int64(reservation.tokens), 0)
+	reservation.closeGlobal(0)
 	c.settleExternal(reservation, 0)
 }
 
@@ -202,6 +235,6 @@ func (c *Client) reconcileBudget(reservation budgetReservation, actual int) {
 	c.rolloverLocked(time.Now())
 	c.reservedTokens -= int64(reservation.tokens)
 	c.tokensUsedToday.Add(int64(actual))
-	reservation.global.settle(int64(reservation.tokens), int64(actual))
+	reservation.closeGlobal(int64(actual))
 	c.settleExternal(reservation, actual)
 }

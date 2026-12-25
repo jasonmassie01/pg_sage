@@ -1,0 +1,46 @@
+/* Keep all fields, headers and controls in one tree when the screen rotates.
+   A narrow row starts with disclosure, risk, database and issue. The optional
+   fields and exact decision controls use the full remaining width. */
+@media (max-width: 767px) {
+  .pending-table table,
+  .pending-table tbody {
+    display: block;
+    width: 100%;
+  }
+
+  .pending-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .pending-table tbody > tr {
+    display: grid;
+    grid-template-columns: 2.25rem minmax(0, 1fr) minmax(0, 1fr) minmax(3rem, 0.5fr);
+    padding-block: 0.5rem;
+    overflow-wrap: anywhere;
+  }
+
+  .pending-table tbody > tr > td {
+    min-width: 0;
+    padding: 0.25rem 0.5rem;
+    grid-column: 1 / -1;
+  }
+
+  .pending-table tbody > tr[data-row-key] > td:nth-child(-n+4) {
+    grid-column: auto;
+  }
+
+  .pending-table .pending-heading::before {
+    display: block;
+    content: attr(data-label);
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+  }
+
+  .pending-table tbody > tr[data-row-key] > td:last-child button {
+    min-height: 2.5rem;
+  }
+}

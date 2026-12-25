@@ -23,6 +23,10 @@ func fleetReconnectLoop(ctx context.Context, state *metaDBState) {
 	for {
 		select {
 		case <-ticker.C:
+			if state.preparation != nil {
+				pollRegistrations(ctx, state)
+				continue
+			}
 			// Rows changed outside this process's API (another replica,
 			// SQL) converge first; failed databases then retry.
 			runMetaReconcilePass(ctx, state)

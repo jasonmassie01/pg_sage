@@ -273,6 +273,11 @@ func goldenManagedWriteCalls() []goldenCall {
 }
 
 func TestHandlerSplitGolden_DB(t *testing.T) {
+	// Match the fresh database with a fresh restart revision. Actions in other
+	// tests may already have entered and left the process-wide change drain.
+	previous := restartDrain
+	restartDrain = &executor.ChangeDrain{}
+	defer func() { restartDrain = previous }()
 	fx := seedSplitFixture(t, goldenDBPool(t, "api_handler_golden"))
 	h, _ := goldenDBRouter(t, fx, "primary")
 	checkHandlerGolden(t, "db_reads.json", runGoldenCalls(h, fx.expand(goldenReadCalls())))
@@ -325,8 +330,11 @@ func TestHandlerSplit_NilDependencies(t *testing.T) {
 	mux.Handle("GET /x/{id}", configReadOnlyDBGetHandler(nil, controller))
 	mux.Handle("GET /p/{id}", findingPendingActionsHandler(&ActionDeps{}))
 	rec = serveGolden(mux, goldenCall{"nil mgr", "admin", "GET", "/x/1", ""})
-	if rec.Status != http.StatusServiceUnavailable ||
-		fmt.Sprint(rec.Body) != "map[error:fleet manager is unavailable]" {
+	body, _ := rec.Body.(map[string]any)
+	if rec.Status != http.StatusServiceUnavailable || len(body) != 5 ||
+		body["error"] != "fleet manager is unavailable" || body["code"] != "service_unavailable" ||
+		body["ref"] != "<volatile>" || body["retry_after"] != float64(5) ||
+		body["fix"] != "Try again in a moment." {
 		t.Fatalf("nil manager = %d %v, want 503 fleet manager is unavailable", rec.Status, rec.Body)
 	}
 	rec = serveGolden(mux, goldenCall{"nil store", "operator", "GET", "/p/5", ""})

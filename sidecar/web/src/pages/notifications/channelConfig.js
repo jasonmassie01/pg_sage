@@ -5,6 +5,15 @@ import { parseError } from '../../lib/api'
 
 export const CHANNELS_URL = '/api/v1/notifications/channels'
 
+// The scope may be absent only on older servers. An error or a malformed
+// response must never select all databases on the user's behalf.
+export function channelListReady(query) {
+  if (query.error || query.loading || !Array.isArray(query.data?.channels)) return false
+  const names = query.data.available_databases
+  return names === undefined || (Array.isArray(names)
+    && names.every(name => typeof name === 'string' && name.trim() && name !== 'all'))
+}
+
 export const CHANNEL_TYPES = [
   ['slack', 'Slack'],
   ['telegram', 'Telegram'],
@@ -14,7 +23,7 @@ export const CHANNEL_TYPES = [
   ['teams', 'Microsoft Teams'],
   ['opsgenie', 'Opsgenie'],
   ['incidentio', 'incident.io'],
-  ['jira', 'Jira (case tickets)'],
+  ['jira', 'Jira (issue tickets)'],
 ]
 
 // The keys the backend reads for a channel that approves from chat; a

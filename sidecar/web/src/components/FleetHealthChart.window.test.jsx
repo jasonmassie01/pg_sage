@@ -6,6 +6,17 @@ import { TimeRangeProvider } from '../context/TimeRangeContext'
 import { stubFetch } from '../test/fetchStub'
 import { hideTab, resetVisibility, showTab } from '../test/visibility'
 
+// jsdom has no layout. Give the real chart the same height as its dashboard parent.
+vi.mock('recharts', async importOriginal => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    ResponsiveContainer: props => (
+      <actual.ResponsiveContainer {...props} width={640} height={220} />
+    ),
+  }
+})
+
 // dashboard-07: the #/advanced health chart asks for the picker's window,
 // computed when it fetches. The 30 s time tick must not refetch it between
 // its 60 s polls. The real hook and provider run against stubFetch.
@@ -159,6 +170,10 @@ describe('FleetHealthChart answers', () => {
     expect(screen.getByTestId('fleet-health-chart-skeleton')).toBeInTheDocument()
     await advance(0)
     expect(screen.getByTestId('fleet-health-chart')).toHaveTextContent('Fleet Health Over Time')
+    const chart = screen.getByTestId('fleet-health-chart')
+    const plot = chart.querySelector('.recharts-wrapper > svg.recharts-surface')
+    expect(plot).toHaveAttribute('viewBox', '0 0 640 220')
+    expect(chart).toHaveTextContent('orders')
     expect(screen.queryByTestId('fleet-health-chart-skeleton')).toBeNull()
   })
 })

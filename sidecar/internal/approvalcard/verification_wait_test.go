@@ -40,7 +40,7 @@ func TestCardShowsThePendingVerificationAndTheOverride(t *testing.T) {
 		t.Fatalf("wait %+v", w)
 	}
 	for _, want := range []string{"Awaiting verification of action 6410",
-		"until 2026-10-03 12:10 UTC",
+		"until 3 Oct 12:10 UTC",
 		"approving overrides pending verification of action 6410"} {
 		if !strings.Contains(w.Line, want) {
 			t.Fatalf("line %q lacks %q", w.Line, want)

@@ -1,6 +1,7 @@
 import { act, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
+import { settleView } from './test/settleView'
 import { ROUTES } from './routes'
 import { RENDERERS } from './routeRender'
 
@@ -58,6 +59,7 @@ async function open(hash, role = 'admin') {
   signIn(role)
   render(<App />)
   await screen.findByTestId('app-loaded')
+  await settleView()
 }
 const title = () => screen.getByRole('heading', { level: 1 })
 
@@ -88,6 +90,7 @@ describe('App routes from the registry', () => {
       window.location.hash = '#/notifications'
       window.dispatchEvent(new HashChangeEvent('hashchange'))
     })
+    await settleView()
     expect(screen.getByTestId('notifications-page')).toBeInTheDocument()
     expect(title()).toHaveTextContent('Notifications')
   })
@@ -109,7 +112,9 @@ describe('App routes from the registry', () => {
 
   it('denies a viewer the alert log on a direct hash', async () => {
     await open('#/alerts', 'viewer')
-    expect(screen.getByTestId('access-denied')).toBeInTheDocument()
+    // web-product-08: Notifications is an operator page, not an admin one.
+    expect(screen.getByTestId('access-denied'))
+      .toHaveTextContent('You do not have permission to open this page.')
     expect(screen.queryByTestId('notifications-page')).toBeNull()
     expect(title()).toHaveTextContent('Access denied')
   })
@@ -143,6 +148,7 @@ describe('App routes from the registry', () => {
       window.location.hash = '#/login'
       window.dispatchEvent(new HashChangeEvent('hashchange'))
     })
+    await settleView()
     expect(screen.getByTestId('profile-page')).toBeInTheDocument()
     expect(title()).toHaveTextContent('Account')
   })
@@ -160,6 +166,7 @@ async function go(hash) {
     window.location.hash = hash
     window.dispatchEvent(new HashChangeEvent('hashchange'))
   })
+  await settleView()
 }
 
 describe('App redirects moved pages', () => {
@@ -189,7 +196,9 @@ describe('App redirects moved pages', () => {
     await open('#/advanced?database=orders')
     expect(window.location.hash).toBe('#/manage-databases?tab=readiness&database=orders')
     expect(screen.getByTestId('fleet-page')).toHaveTextContent('readiness')
-    expect(title()).toHaveTextContent('Databases')
+    // W-21: the header names the page as the nav does (it said Databases).
+    expect(title()).toHaveTextContent('Fleet')
+    expect(screen.getByTestId('nav-databases')).toHaveAccessibleName('Fleet')
   })
 
   it('denies a viewer the old Snapshot URL now that it is Fleet', async () => {
@@ -217,7 +226,7 @@ describe('App redirects moved pages', () => {
     await open('#/mcp-tokens', 'operator')
     expect(screen.getByTestId('agents-page')).toBeInTheDocument()
     expect(screen.queryByTestId('mcp-tokens-page')).toBeNull()
-    expect(screen.queryByRole('tab', { name: 'MCP tokens' })).toBeNull()
+    expect(screen.queryByRole('tab', { name: 'Personal keys' })).toBeNull()
   })
 
   it('replaces the old entry instead of adding one', async () => {

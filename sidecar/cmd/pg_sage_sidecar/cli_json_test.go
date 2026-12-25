@@ -68,8 +68,8 @@ func TestCLIApprove_PostNamesTheCardsDatabase(t *testing.T) {
 		t.Fatalf("exit %d, out %q, err %q", code, out, errOut)
 	}
 	posts := f.requests(http.MethodPost)
-	if len(posts) != 1 || posts[0].query != "database=orders" {
-		t.Fatalf("posts %+v, want one with database=orders", posts)
+	if len(posts) != 1 || posts[0].query != "database=orders&wait=1" {
+		t.Fatalf("posts %+v, want one with database=orders&wait=1", posts)
 	}
 }
 

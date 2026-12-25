@@ -7,7 +7,7 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
-  # Boundary: down for 6 minutes fires, down for 4 does not.
+  # Boundary: at zero minutes the alert is pending. At one minute it fires.
   - interval: 1m
     input_series:
       - series: 'pg_sage_database_up{database="a"}'
@@ -17,9 +17,24 @@ tests:
       - series: 'pg_sage_database_up{database="c"}'
         values: '0 0 0 0 1x6'
     alert_rule_test:
-      - eval_time: 4m
+      - eval_time: 0m
         alertname: PgSageDatabaseDown
         exp_alerts: []
+      - eval_time: 1m
+        alertname: PgSageDatabaseDown
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              database: a
+            exp_annotations:
+              summary: "pg_sage cannot reach database a"
+              runbook_url: "https://jasonmassie01.github.io/pg_sage/metrics/#pgsagedatabasedown"
+          - exp_labels:
+              severity: page
+              database: c
+            exp_annotations:
+              summary: "pg_sage cannot reach database c"
+              runbook_url: "https://jasonmassie01.github.io/pg_sage/metrics/#pgsagedatabasedown"
       - eval_time: 6m
         alertname: PgSageDatabaseDown
         exp_alerts:

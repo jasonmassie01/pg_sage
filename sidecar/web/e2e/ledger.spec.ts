@@ -5,7 +5,7 @@
 
 import { expect, test } from '@playwright/test'
 import { mockAllAPIs } from './fixtures'
-import { routeOutcomes, valueWithIncident } from './mocks/outcomes'
+import { ledger, ledgerRow, routeOutcomes, valueWithIncident } from './mocks/outcomes'
 
 test.beforeEach(async ({ page }) => {
   await mockAllAPIs(page)
@@ -21,6 +21,35 @@ test('renders a row with its verdict in words', async ({ page }) => {
   await expect(page.getByTestId('ledger-summary')).toContainText('1 of 1 with a measured')
   expect(seen[0]).toContain('since=24h')
 })
+
+test('History and the linked change show the same result even with an undo count',
+  async ({ page }) => {
+    const state = { run_state: 'done', result_state: 'checking',
+      label: 'Done, checking that it helps', result_text: 'Checking the effect.' }
+    const row = { ...ledgerRow, ...state, verdict: 'pending', measured: null,
+      why: 'Lookup on order_items' }
+    await page.route(url => url.pathname === '/api/v1/outcomes', route =>
+      route.fulfill({ json: { ...ledger, rows: [row], summary: { ...ledger.summary,
+        verified: 0, pending: 1, measured: 0, measured_share: 0 } } }))
+    await page.route(url => url.pathname === '/api/v1/actions/12', route =>
+      route.fulfill({ json: {
+        ...state, id: '12', record_kind: 'executed', database_name: row.database,
+        action_type: 'create_index', outcome: 'success', executed_at: row.executed_at,
+        index_target: 'public.order_items',
+      } }))
+    await page.route(url => url.pathname === '/api/v1/value', route =>
+      route.fulfill({ json: { change_counts: { total: { done: 8, undone: 2 } } } }))
+    await page.goto('/#/ledger?section=value')
+    await expect(page.getByTestId('ledger-value')).toContainText('Undone')
+    const item = page.getByTestId('ledger-row-primary-12')
+    await expect(item).toContainText(state.label)
+    await expect(item).not.toContainText('Undone')
+    await item.getByRole('link', { name: /open action 12/i }).click()
+    const change = page.getByTestId('executed-actions-table').getByRole('row')
+      .filter({ hasText: 'order_items' })
+    await expect(change).toContainText(state.label)
+    await expect(change).not.toContainText('Undone')
+  })
 
 test('opens the row in Actions', async ({ page }) => {
   await routeOutcomes(page)

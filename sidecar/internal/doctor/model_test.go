@@ -121,7 +121,8 @@ func TestModelCheckDisabledClientIsUnknown(t *testing.T) {
 func TestModelResultMapping(t *testing.T) {
 	cases := map[string]Status{
 		"ok": StatusPass, "disabled": StatusUnknown, "canceled": StatusUnknown,
-		"budget": StatusWarn, "circuit_open": StatusFail, "server": StatusFail,
+		"not_configured": StatusUnknown,
+		"budget":         StatusWarn, "circuit_open": StatusFail, "server": StatusFail,
 		"caller": StatusFail, "transport": StatusFail, "empty": StatusFail, "error": StatusFail,
 	}
 	for class, want := range cases {

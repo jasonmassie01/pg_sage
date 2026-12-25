@@ -52,6 +52,7 @@ type ManualExecutor interface {
 // outcome verdict ("" or "pending" while undecided, decided at DecidedAt)
 // and the action's own outcome (rolled_back, verification_expired, ...).
 type ActionVerdict struct {
+	noBaseline    bool // typed absence, never inferred from operator-facing text
 	Verdict       string
 	DecidedAt     *time.Time
 	ActionOutcome string
@@ -62,7 +63,7 @@ type ActionVerdict struct {
 
 // VerdictSource reads an action's verdict (DBVerdicts in production).
 type VerdictSource interface {
-	Verdict(ctx context.Context, actionLogID int64) (ActionVerdict, error)
+	VerdictForStep(ctx context.Context, s Step, now time.Time) (ActionVerdict, error)
 }
 
 // Dispatcher sends a notification (the database's Notifications
@@ -73,20 +74,26 @@ type Dispatcher interface {
 
 // EngineConfig wires an engine to one monitored database.
 type EngineConfig struct {
-	Pool     *pgxpool.Pool
-	Executor StepExecutor
-	Waits    InFlightWaits
-	Verdicts VerdictSource
-	Notify   Dispatcher // nil: no notification
+	// ReviewPilotEnabled permits revalidation of pending pilot plans for this database.
+	// It never substitutes for the human decision or the executor's admission checks.
+	ReviewPilotEnabled bool
+	ReviewAuthority    ReviewAuthority
+	Pool               *pgxpool.Pool
+	Executor           StepExecutor
+	Waits              InFlightWaits
+	Verdicts           VerdictSource
+	Notify             Dispatcher // nil: no notification
 	// Leader reports fleet leadership; only the leader ticks (nil: always).
 	Leader func() bool
-	// Stopped reads the emergency stop (nil: executor.CheckEmergencyStop).
-	Stopped  func(context.Context) bool
-	Now      func() time.Time // nil: time.Now
-	Owner    string           // this engine's claim name (one per sidecar)
-	Database string
-	Lease    time.Duration // a step claim's life (0: DefaultClaimLease)
-	LogFn    func(string, string, ...any)
+	// StopState reads the stop switch (nil: the executor's StopState, or
+	// Pool when the executor has none). Stopped replaces it with a yes/no.
+	StopState func(context.Context) (executor.StopRead, error)
+	Stopped   func(context.Context) bool
+	Now       func() time.Time // nil: time.Now
+	Owner     string           // this engine's claim name (one per sidecar)
+	Database  string
+	Lease     time.Duration // a step claim's life (0: DefaultClaimLease)
+	LogFn     func(string, string, ...any)
 	// Caps reads the plan caps (nil: the policy defaults); Sizes reads
 	// the live sizes the byte cap needs (nil: DBSizes on Pool).
 	Caps  CapsSource
@@ -108,8 +115,12 @@ const maxActivePlans = 500
 // sidecars never start conflicting steps of different plans at once.
 const planEngineLock int64 = 0x7067_5f70_6c61_6e30
 
-// pauseEmergencyStop is a running plan's pause reason under the stop.
-const pauseEmergencyStop = "emergency stop"
+// pauseEmergencyStop is a running plan's pause reason under the stop, and
+// pauseStopUnknown under a stop switch that cannot be read.
+const (
+	pauseEmergencyStop = "emergency stop"
+	pauseStopUnknown   = "the stop switch cannot be read"
+)
 
 // Engine errors.
 var (
@@ -130,6 +141,8 @@ type Engine struct {
 	// restart or a leader change left in flight (plan-02e).
 	mu         sync.Mutex
 	needResume bool
+	lastPlanID int64         // keyset cursor, protected by mu
+	recoveries *recoveryFeed // installed by the database runtime before ticking
 }
 
 // NewEngine checks cfg and returns its engine.
@@ -144,11 +157,8 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 	if cfg.Leader == nil {
 		cfg.Leader = func() bool { return true }
 	}
-	if cfg.Stopped == nil {
-		pool := cfg.Pool
-		cfg.Stopped = func(ctx context.Context) bool {
-			return executor.CheckEmergencyStop(ctx, pool)
-		}
+	if cfg.StopState == nil {
+		cfg.StopState = stopStateOf(cfg)
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -188,11 +198,19 @@ func (e *Engine) Tick(ctx context.Context) error {
 		e.setNeedResume(true)
 		return nil
 	}
+	defer e.replayRecovery(ctx)
+	if err := e.expireReviews(ctx); err != nil {
+		return fmt.Errorf("expire pending reviews: %w", err)
+	}
 	ids, err := e.activePlans(ctx)
 	if err != nil {
 		return err
 	}
-	stopped := e.cfg.Stopped(ctx)
+	pause := e.stopPause(ctx)
+	if pause == "" && len(ids) > 0 {
+		pause = e.startPause(ctx)
+	}
+	stopped := pause != ""
 	var errs []error
 	unsettled := map[int64]bool{}
 	if !stopped && e.needsResume() {
@@ -207,7 +225,7 @@ func (e *Engine) Tick(ctx context.Context) error {
 		if unsettled[id] {
 			continue
 		}
-		if err := e.advance(ctx, id, stopped); err != nil {
+		if err := e.advance(ctx, id, pause); err != nil {
 			e.cfg.LogFn("plan", "plan %d: %v", id, err)
 			errs = append(errs, fmt.Errorf("plan %d: %w", id, err))
 		}
@@ -215,15 +233,67 @@ func (e *Engine) Tick(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// stopStateOf reads the switch as the executor does, for an engine whose
+// config names no reader.
+func stopStateOf(cfg EngineConfig) func(context.Context) (executor.StopRead, error) {
+	if own, ok := cfg.Executor.(interface {
+		StopState(context.Context) (executor.StopRead, error)
+	}); ok {
+		return own.StopState
+	}
+	return func(ctx context.Context) (executor.StopRead, error) {
+		return executor.ReadStopState(ctx, cfg.Pool)
+	}
+}
+
+// stopPause is why no plan may move now ("" when they may).
+func (e *Engine) stopPause(ctx context.Context) string {
+	if e.cfg.Stopped != nil {
+		if e.cfg.Stopped(ctx) {
+			return pauseEmergencyStop
+		}
+		return ""
+	}
+	switch state, _ := e.cfg.StopState(ctx); state {
+	case executor.StopClear:
+		return ""
+	case executor.StopSet:
+		return pauseEmergencyStop
+	}
+	return pauseStopUnknown
+}
+
+// startPause is why the database can take no change now, such as too few
+// free connections; a step started then would fail and halt its plan.
+func (e *Engine) startPause(ctx context.Context) string {
+	ready, ok := e.cfg.Executor.(interface {
+		ReadyToStart(context.Context, string) error
+	})
+	if !ok {
+		return ""
+	}
+	if err := ready.ReadyToStart(ctx, ""); err != nil {
+		e.cfg.LogFn("plan", "plans wait: %v", err)
+		return "waiting for free connections"
+	}
+	return ""
+}
+
 func (e *Engine) activePlans(ctx context.Context) ([]int64, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	rows, err := e.cfg.Pool.Query(ctx, `/* pg_sage */ SELECT id FROM sage.plan
-		WHERE status IN ('approved', 'running') ORDER BY id LIMIT $1`, maxActivePlans)
+		WHERE status IN ('approved', 'running') ORDER BY (id <= $2), id LIMIT $1`,
+		maxActivePlans, e.lastPlanID)
 	if err != nil {
 		return nil, fmt.Errorf("changeplan: list the plans to advance: %w", err)
 	}
 	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
 		return nil, fmt.Errorf("changeplan: list the plans to advance: %w", err)
+	}
+	if len(ids) > 0 {
+		e.lastPlanID = ids[len(ids)-1]
 	}
 	return ids, nil
 }
@@ -234,18 +304,14 @@ type followUp func(context.Context) error
 
 // advance makes plan planID's next decision under the engines' lock and
 // the plan row's lock; a plan another engine holds is skipped this tick.
-func (e *Engine) advance(ctx context.Context, planID int64, stopped bool) error {
+func (e *Engine) advance(ctx context.Context, planID int64, pause string) error {
 	var next followUp
 	err := e.inTx(ctx, func(tx pgx.Tx) error {
 		p, ok, err := lockForTick(ctx, tx, planID)
 		if err != nil || !ok {
 			return err
 		}
-		pause := ""
-		if stopped {
-			pause = pauseEmergencyStop
-		}
-		if err := setPause(ctx, tx, p, pause); err != nil || stopped {
+		if err := setPause(ctx, tx, p, pause); err != nil || pause != "" {
 			return err
 		}
 		next, err = e.decideAndApply(ctx, tx, p)

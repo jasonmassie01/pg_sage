@@ -25,8 +25,9 @@ func mcpRoleToken(t *testing.T, pool *pgxpool.Pool, role string) mcptoken.Token 
 	}
 	owner := tokenRouteUser(t, pool, "operator")
 	tok, err := mcptoken.NewStore(pool).Create(context.Background(), mcptoken.CreateRequest{
-		Name: fmt.Sprintf("test-%s-%d", role, time.Now().UnixNano()),
-		Kind: mcptoken.KindOperator, Scopes: scopes, Databases: []string{"*"},
+		Name:     fmt.Sprintf("test-%s-%d", role, time.Now().UnixNano()),
+		Toolsets: []string{"core", "dba", "incidents"},
+		Kind:     mcptoken.KindOperator, Scopes: scopes, Databases: []string{"*"},
 		ExpiresIn: time.Hour, OwnerUserID: owner.ID, CreatedBy: "test@example.com",
 	})
 	require.NoError(t, err)
@@ -36,6 +37,11 @@ func mcpRoleToken(t *testing.T, pool *pgxpool.Pool, role string) mcptoken.Token 
 // mintAgentToken creates a sponsored agent principal and an agent token
 // for it (from G1 every agent token acts for a principal, §6.4).
 func mintAgentToken(t *testing.T, pool *pgxpool.Pool, databases []string) mcptoken.Token {
+	t.Helper()
+	return mintAgentForTools(t, pool, databases, []string{"core", "dba"})
+}
+
+func mintAgentForTools(t *testing.T, pool *pgxpool.Pool, databases, sets []string) mcptoken.Token {
 	t.Helper()
 	ctx := context.Background()
 	sponsor := tokenRouteUser(t, pool, "admin")
@@ -47,7 +53,7 @@ func mintAgentToken(t *testing.T, pool *pgxpool.Pool, databases []string) mcptok
 	require.NoError(t, err)
 	tok, err := agentguard.IssueToken(ctx, principals, mcptoken.NewStore(pool), p.ID,
 		agentguard.TokenRequest{Name: "bearer-agent-" + p.Name,
-			Scopes: []string{"read", "propose"}, Databases: databases,
+			Scopes: []string{"read", "propose"}, Databases: databases, Toolsets: sets,
 			ExpiresIn: 24 * time.Hour, CreatedBy: "admin@example.com"})
 	require.NoError(t, err)
 	return tok

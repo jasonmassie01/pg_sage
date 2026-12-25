@@ -12,7 +12,6 @@ import (
 
 	"github.com/pg-sage/sidecar/internal/modellift"
 	"github.com/pg-sage/sidecar/internal/review/plan"
-	"github.com/pg-sage/sidecar/internal/review/scorecard"
 )
 
 // Errors of the gate.
@@ -50,18 +49,19 @@ func New(db *pgxpool.Pool, database string, o Options) *Gate {
 // Result is one evaluation. Revoked names the models whose live grant the
 // evaluation revoked because another model (or none) now runs.
 type Result struct {
-	Model    string   `json:"model"`
-	Evidence Evidence `json:"evidence"`
-	M1       Verdict  `json:"m1"`
-	M1State  State    `json:"m1_state"`
-	M2       Verdict  `json:"m2"`
-	M2State  State    `json:"m2_state"`
-	Revoked  []string `json:"revoked"`
+	Scope    qualification `json:"scope"`
+	Model    string        `json:"model"`
+	Evidence Evidence      `json:"evidence"`
+	M1       Verdict       `json:"m1"`
+	M1State  State         `json:"m1_state"`
+	M2       Verdict       `json:"m2"`
+	M2State  State         `json:"m2_state"`
+	Revoked  []string      `json:"revoked"`
 }
 
 // Evaluate judges running (the review model in use now; "" when none) at
-// tick. Grants of other models are revoked first. An error leaves nothing
-// granted and nothing written: the gate never defaults to eligible.
+// tick. Grants of other models are revoked first. An error rolls back
+// the evaluation. The executor independently expires stale authority.
 func (g *Gate) Evaluate(ctx context.Context, running string, tick time.Time) (Result, error) {
 	if g == nil || g.db == nil {
 		return Result{}, ErrNoStore
@@ -72,19 +72,12 @@ func (g *Gate) Evaluate(ctx context.Context, running string, tick time.Time) (Re
 	}
 	model := modellift.NormalizeModel(running)
 	res := Result{Model: model, Revoked: []string{}}
-	if model != "" {
-		sc, err := scorecard.NewStore(g.db).Read(ctx, g.database, time.Time{},
-			g.opts.Fixtures)
-		if err != nil {
-			return Result{}, fmt.Errorf("model gate: read the scorecard of %s: %w",
-				g.database, err)
-		}
-		res.Evidence = EvidenceFor(sc.PerReview, model, th)
-		res.M1, res.M2 = EvaluateM1(res.Evidence, th), EvaluateM2(res.Evidence, th)
-	}
 	err := g.inTx(ctx, func(tx pgx.Tx) error {
 		var err error
 		if res.Revoked, err = retireOthers(ctx, tx, model, tick); err != nil || model == "" {
+			return err
+		}
+		if err := g.measure(ctx, tx, &res); err != nil {
 			return err
 		}
 		return g.apply(ctx, tx, tick, &res)
@@ -120,7 +113,8 @@ func (g *Gate) apply(ctx context.Context, tx pgx.Tx, tick time.Time, res *Result
 	if err != nil {
 		return err
 	}
-	if m1 != nil && m1.Tick.Equal(tick) {
+	if m1 != nil && m1.Tick.Equal(tick) && m1.Evidence == res.Evidence &&
+		m1.Thresholds == g.opts.Thresholds && m1.Scope.equal(res.Scope) {
 		res.M1State = m1.Verdict
 		m2, err := latest(ctx, tx, res.Model, RuleM2)
 		if err == nil && m2 != nil {
@@ -128,7 +122,12 @@ func (g *Gate) apply(ctx context.Context, tx pgx.Tx, tick time.Time, res *Result
 		}
 		return err
 	}
-	rec := record{Evidence: res.Evidence, Verdict: res.M1, Thresholds: g.opts.Thresholds}
+	if m1 != nil && !m1.Tick.Before(tick) {
+		// A changed outcome within a tick needs its own immediate audit record.
+		tick = time.Now()
+	}
+	rec := record{Evidence: res.Evidence, Verdict: res.M1,
+		Scope: res.Scope, Thresholds: g.opts.Thresholds}
 	if res.M1State, err = applyM1(ctx, tx, m1, tick, rec); err != nil {
 		return err
 	}
@@ -171,7 +170,10 @@ func applyM1(ctx context.Context, tx pgx.Tx, prev *Row, tick time.Time,
 		// A live grant without an approved latest row is unbacked: it is
 		// revoked like a failed window (fail closed).
 		cur = StateGranted
-		if prev == nil || prev.Verdict != StateGranted {
+		if prev == nil || prev.Verdict != StateGranted || prev.ApprovedAt == nil ||
+			prev.ApprovedBy != by || !at.Equal(*prev.ApprovedAt) ||
+			(rec.Verdict.Eligible && (!prev.Scope.equal(rec.Scope) ||
+				prev.Thresholds != rec.Thresholds)) {
 			rec.Verdict.Eligible = false
 			rec.Verdict.Reason = "a live grant with no approved G-M1 evaluation behind it; " +
 				rec.Verdict.Reason
@@ -216,7 +218,7 @@ func writeM1(ctx context.Context, tx pgx.Tx, cur State, row newRow, by string,
 	if err != nil {
 		return "", err
 	}
-	if !inserted && row.revoked {
+	if !inserted {
 		// The model already has a row of this tick (its grant was approved
 		// in it). A revocation is still its own audit row, at the moment it
 		// happens; the gate lock keeps it to one.
@@ -307,13 +309,13 @@ func (g *Gate) Approve(ctx context.Context, id int64, by string) (Row, error) {
 	var out Row
 	err := g.inTx(ctx, func(tx pgx.Tx) error {
 		var err error
-		out, err = approve(ctx, tx, id, by)
+		out, err = g.approve(ctx, tx, id, by)
 		return err
 	})
 	return out, err
 }
 
-func approve(ctx context.Context, tx pgx.Tx, id int64, by string) (Row, error) {
+func (g *Gate) approve(ctx context.Context, tx pgx.Tx, id int64, by string) (Row, error) {
 	row, err := scanRow(tx.QueryRow(ctx, `/* pg_sage */ SELECT `+rowColumns+`
 		FROM sage.review_gate WHERE id = $1 FOR UPDATE`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -333,6 +335,9 @@ func approve(ctx context.Context, tx pgx.Tx, id int64, by string) (Row, error) {
 	}
 	if newest != id {
 		return Row{}, fmt.Errorf("%w: row %d, newest %d", ErrStale, id, newest)
+	}
+	if err := g.checkApproval(ctx, tx, row); err != nil {
+		return Row{}, err
 	}
 	row, err = scanRow(tx.QueryRow(ctx, `/* pg_sage */ UPDATE sage.review_gate
 		SET verdict = 'granted', approved_by = $2, approved_at = now() WHERE id = $1

@@ -15,6 +15,9 @@ import (
 // workers (autonomy drain, provider observability, orchestrators) once
 // shutdownCtx has been cancelled.
 func drainRuntimeWorkers(ctx context.Context) {
+	if !waitProviderWorkers(ctx, &preparingMembers) {
+		logWarn("shutdown", "database startup exceeded shutdown deadline")
+	}
 	if fleetMgr == nil {
 		return
 	}
@@ -59,7 +62,7 @@ func shutdownExecutors(ctx context.Context) {
 
 // shutdownProcess runs the graceful shutdown after sig: cancel background
 // work, stop the HTTP servers, drain runtimes and executors, then exit with
-// the restart code when a restart was requested.
+// the launcher code or replace the process when a restart was requested.
 func shutdownProcess(sig os.Signal, promServer *http.Server) {
 	logInfo("shutdown", "received %s, shutting down…", sig)
 	shutdownCancel()
@@ -68,6 +71,10 @@ func shutdownProcess(sig os.Signal, promServer *http.Server) {
 	// force exit so Ctrl+C never hangs indefinitely.
 	go func() {
 		time.Sleep(10 * time.Second)
+		if restartRequested.Load() {
+			finishRestart()
+			return
+		}
 		logError("shutdown", "timed out after 10s, forcing exit")
 		os.Exit(forcedShutdownExitCode())
 	}()
@@ -95,11 +102,8 @@ func shutdownProcess(sig os.Signal, promServer *http.Server) {
 
 	logInfo("shutdown", "stopped")
 
-	// If this was a restart request, exit with the restart code so the
-	// supervisor (launcher loop / orchestrator) relaunches the process.
 	if restartRequested.Load() {
-		logInfo("shutdown", "restarting (exit %d)", restartExitCode)
-		os.Exit(restartExitCode)
+		finishRestart()
 	}
 }
 

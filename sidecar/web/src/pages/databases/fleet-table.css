@@ -1,0 +1,44 @@
+/* Keep absolute labels and the expanded answer inside the scroll area,
+   including when the operator scrolled to the far end to ask Why not? */
+.fleet-scroll { position: relative; container-type: inline-size; }
+.fleet-answer {
+  position: sticky;
+  inset-inline-start: .625rem;
+  max-width: calc(100cqi - 1.25rem);
+}
+
+/* One set of declarations for the repeated cells in both fleet tables. */
+.fleet-row { border-bottom: 1px solid var(--border); }
+.fleet-row:focus-within { background: var(--bg-hover); }
+.fleet-secondary { color: var(--text-secondary); }
+.fleet-link { color: var(--accent); }
+.fleet-warning { color: var(--yellow); }
+.fleet-observe { color: var(--blue); }
+.fleet-error { color: var(--red); }
+.fleet-good { color: var(--green); }
+
+.fleet-badge {
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.fleet-status::before {
+  content: "";
+  height: .375rem;
+  width: .375rem;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.fleet-actions > * {
+  padding: .25rem .5rem;
+  border-radius: .25rem;
+  white-space: nowrap;
+}
+
+.fleet-actions > :hover { text-decoration: underline; }
+
+@media (max-width: 767px) {
+  .fleet-select { width: 24px; height: 24px; vertical-align: middle; }
+  .fleet-actions > * { display: inline-flex; align-items: center; min-height: 36px; }
+}

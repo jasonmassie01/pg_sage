@@ -23,10 +23,11 @@ const remediationNotice = "pg_sage decided this through its policy gate, trust l
 // verdict and reason; the caller's note is audited, never acted on.
 func (s *Service) RequestRemediation(ctx context.Context, id Identity, database, invID,
 	remID string, req RemediationRequest) (RemediationResponse, error) {
-	b, err := s.admit(id, ScopePropose, database, true)
+	b, err := s.admit(ctx, id, ScopePropose, database, true)
 	if err != nil {
 		return RemediationResponse{}, err
 	}
+	ctx = id.withRequester(ctx)
 	uid, err := parseInvestigationID(invID)
 	if err != nil {
 		return RemediationResponse{}, err
@@ -105,6 +106,12 @@ func (s *Service) requestProposal(ctx context.Context, b Backend, p sreaction.Pr
 	resp := RemediationResponse{ProposalID: string(p.ID)}
 	switch p.State {
 	case sreaction.ProposalRequested:
+		if p.QueueID > 0 {
+			// Register this requester against the exact existing queue item.
+			if _, err := b.RequestProposal(ctx, p.ID, actor); err != nil {
+				return RemediationResponse{}, backendErr(err)
+			}
+		}
 		resp.Verdict, resp.Reason, resp.ApprovalQueueID = "already_requested",
 			"the proposal is already in the approval queue", p.QueueID
 		return resp, nil

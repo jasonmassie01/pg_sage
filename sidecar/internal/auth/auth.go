@@ -63,42 +63,68 @@ func CreateUser(
 	ctx context.Context, pool *pgxpool.Pool,
 	email, password, role string,
 ) (int, error) {
-	return createUser(ctx, pool, email, password, role, false)
-}
-
-func createUser(
-	ctx context.Context, pool *pgxpool.Pool,
-	email, password, role string, mustChange bool,
-) (int, error) {
-	if len(password) < 8 || len(password) > MaxPasswordBytes {
-		return 0, fmt.Errorf("%w: a password must be at least 8 characters "+
-			"and at most %d bytes", ErrPasswordPolicy, MaxPasswordBytes)
-	}
-	if !IsValidRole(role) {
-		return 0, fmt.Errorf("invalid role: %q", role)
-	}
-	email = NormalizeEmail(email)
-	if email == "" {
-		return 0, fmt.Errorf("email required")
-	}
-	hash, err := HashPassword(password)
+	insert, err := PrepareUser(email, password, role)
 	if err != nil {
 		return 0, err
 	}
-	var id int
-	err = pool.QueryRow(ctx,
-		"INSERT INTO sage.users (email, password, role, must_change_password) "+
-			"SELECT $1::text, $2::text, $3::text, $4::boolean "+newEmailOnlySQL+
-			" RETURNING id",
-		email, hash, role, mustChange,
-	).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, fmt.Errorf("creating user: %w", ErrEmailInUse)
-	}
+	return insert(ctx, pool)
+}
+
+// UserInsert writes a prepared account. Email uniqueness is checked at insert time.
+type UserInsert func(context.Context, *pgxpool.Pool) (int, error)
+
+// PrepareUser performs the same checks and hashing as CreateUser before a caller
+// acquires a database lock. The returned function holds only the normalized
+// account data and hash. It accepts no external password hash.
+func PrepareUser(email, password, role string) (UserInsert, error) {
+	insert, err := prepareUser(email, password, role, false)
 	if err != nil {
-		return 0, fmt.Errorf("creating user: %w", err)
+		return nil, err
 	}
-	return id, nil
+	return func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+		return insert(ctx, pool)
+	}, nil
+}
+
+// A first account uses a transaction. Other account creation uses the pool.
+type accountWriter interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+type accountInsert func(context.Context, accountWriter) (int, error)
+
+func prepareUser(email, password, role string, mustChange bool) (accountInsert, error) {
+	if len(password) < 8 || len(password) > MaxPasswordBytes {
+		return nil, fmt.Errorf("%w: a password must be at least 8 characters "+
+			"and at most %d bytes", ErrPasswordPolicy, MaxPasswordBytes)
+	}
+	if !IsValidRole(role) {
+		return nil, fmt.Errorf("invalid role: %q", role)
+	}
+	email = NormalizeEmail(email)
+	if email == "" {
+		return nil, fmt.Errorf("email required")
+	}
+	hash, err := HashPassword(password)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, pool accountWriter) (int, error) {
+		var id int
+		err := pool.QueryRow(ctx,
+			"INSERT INTO sage.users (email, password, role, must_change_password) "+
+				"SELECT $1::text, $2::text, $3::text, $4::boolean "+newEmailOnlySQL+
+				" RETURNING id",
+			email, hash, role, mustChange,
+		).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, fmt.Errorf("creating user: %w", ErrEmailInUse)
+		}
+		if err != nil {
+			return 0, fmt.Errorf("creating user: %w", err)
+		}
+		return id, nil
+	}, nil
 }
 
 // Authenticate verifies credentials and returns the user. The email
@@ -108,18 +134,9 @@ func Authenticate(
 	ctx context.Context, pool *pgxpool.Pool,
 	email, password string,
 ) (*User, error) {
-	u, hash, err := passwordAccount(ctx, pool, email)
-	if errors.Is(err, errNoPasswordAccount) {
-		// No password to check (unknown, ambiguous, SSO-only or
-		// deactivated): pay the same bcrypt cost anyway, so the response
-		// time does not reveal which emails have accounts.
-		return nil, equalizeRefusalTiming(password)
-	}
+	u, _, err := checkLogin(ctx, pool, email, password, "", nil)
 	if err != nil {
 		return nil, err
-	}
-	if !CheckPassword(hash, password) {
-		return nil, ErrInvalidCredentials
 	}
 	_, err = pool.Exec(ctx,
 		"UPDATE sage.users SET last_login = now() WHERE id = $1",
@@ -138,39 +155,40 @@ var errNoPasswordAccount = errors.New("no password account for email")
 // passwordAccount returns the one account with this email (any case) and
 // its password hash, or errNoPasswordAccount.
 func passwordAccount(
-	ctx context.Context, pool *pgxpool.Pool, email string,
-) (*User, string, error) {
+	ctx context.Context, pool *pgxpool.Pool, email, client string,
+) (*User, string, bool, error) {
 	rows, err := pool.Query(ctx,
 		"SELECT id, email, password, role, created_at, last_login, "+
-			"must_change_password, disabled_at IS NOT NULL FROM sage.users "+
+			"must_change_password, disabled_at IS NOT NULL, "+
+			"known_clients ? $2::text FROM sage.users "+
 			"WHERE lower(email) = lower($1) ORDER BY id LIMIT 2",
-		NormalizeEmail(email))
+		NormalizeEmail(email), client)
 	if err != nil {
-		return nil, "", fmt.Errorf("querying user: %w", err)
+		return nil, "", false, fmt.Errorf("querying user: %w", err)
 	}
 	defer rows.Close()
 	var found []User
 	var hash *string
-	var disabled bool
+	var disabled, known bool
 	for rows.Next() {
 		var u User
 		if err := rows.Scan(&u.ID, &u.Email, &hash, &u.Role,
-			&u.CreatedAt, &u.LastLogin, &u.MustChangePassword, &disabled); err != nil {
-			return nil, "", fmt.Errorf("querying user: %w", err)
+			&u.CreatedAt, &u.LastLogin, &u.MustChangePassword, &disabled, &known); err != nil {
+			return nil, "", false, fmt.Errorf("querying user: %w", err)
 		}
 		found = append(found, u)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, "", fmt.Errorf("querying user: %w", err)
+		return nil, "", false, fmt.Errorf("querying user: %w", err)
 	}
 	if len(found) > 1 {
 		logAmbiguousEmail("password", []int{found[0].ID, found[1].ID})
 	}
 	if len(found) != 1 || hash == nil || disabled {
-		return nil, "", errNoPasswordAccount
+		return nil, "", false, errNoPasswordAccount
 	}
 	found[0].HasPassword = true
-	return &found[0], *hash, nil
+	return &found[0], *hash, known, nil
 }
 
 // CreateSession inserts a session row and returns its cookie value.
@@ -198,16 +216,16 @@ func ValidateSession(
 	}
 	var u User
 	err := pool.QueryRow(ctx,
-		"/* pg_sage auth_validate_session v3 */ "+
+		"/* pg_sage auth_validate_session v4 */ "+
 			"SELECT u.id, u.email, u.role, u.created_at, u.last_login, "+
-			"u.password IS NOT NULL, u.must_change_password "+
+			"u.password IS NOT NULL, u.must_change_password, s.expires_at "+
 			"FROM sage.sessions s "+
 			"JOIN sage.users u ON u.id = s.user_id "+
 			"WHERE s.token_hash = $1 AND s.expires_at > now() "+
 			"AND u.disabled_at IS NULL",
 		hash,
 	).Scan(&u.ID, &u.Email, &u.Role,
-		&u.CreatedAt, &u.LastLogin, &u.HasPassword, &u.MustChangePassword)
+		&u.CreatedAt, &u.LastLogin, &u.HasPassword, &u.MustChangePassword, &u.SessionExpires)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrSessionInvalid
@@ -258,6 +276,7 @@ type ListedUser struct {
 	SSOIssuer     string
 	PasswordLogin bool
 	DisabledAt    *time.Time
+	PendingSince  *time.Time
 }
 
 // ListUsers returns all users without password hashes, reporting whether
@@ -267,7 +286,7 @@ func ListUsers(
 ) ([]ListedUser, error) {
 	rows, err := pool.Query(ctx,
 		"SELECT id, email, role, created_at, last_login, "+
-			"COALESCE(oauth_issuer, ''), password IS NOT NULL, disabled_at "+
+			"COALESCE(oauth_issuer, ''), password IS NOT NULL, disabled_at,pending_since "+
 			"FROM sage.users ORDER BY id",
 	)
 	if err != nil {
@@ -281,7 +300,7 @@ func ListUsers(
 		if err := rows.Scan(
 			&u.ID, &u.Email, &u.Role,
 			&u.CreatedAt, &u.LastLogin,
-			&u.SSOIssuer, &u.PasswordLogin, &u.DisabledAt,
+			&u.SSOIssuer, &u.PasswordLogin, &u.DisabledAt, &u.PendingSince,
 		); err != nil {
 			return nil, fmt.Errorf("scanning user: %w", err)
 		}
@@ -419,38 +438,4 @@ func UserCount(
 		return 0, fmt.Errorf("counting users: %w", err)
 	}
 	return count, nil
-}
-
-// BootstrapAdmin creates the first admin, from an operator-supplied secret,
-// if no users exist. The operator chose the password, so it is not forced
-// to change.
-func BootstrapAdmin(
-	ctx context.Context, pool *pgxpool.Pool,
-	email, password string,
-) error {
-	return bootstrapAdmin(ctx, pool, email, password, false)
-}
-
-// BootstrapGeneratedAdmin creates the first admin with a password pg_sage
-// generated and printed; the first sign-in must replace it (apiauth-03).
-func BootstrapGeneratedAdmin(
-	ctx context.Context, pool *pgxpool.Pool,
-	email, password string,
-) error {
-	return bootstrapAdmin(ctx, pool, email, password, true)
-}
-
-func bootstrapAdmin(
-	ctx context.Context, pool *pgxpool.Pool,
-	email, password string, mustChange bool,
-) error {
-	count, err := UserCount(ctx, pool)
-	if err != nil {
-		return err
-	}
-	if count > 0 {
-		return fmt.Errorf("admin bootstrap rejected: users already exist")
-	}
-	_, err = createUser(ctx, pool, email, password, RoleAdmin, mustChange)
-	return err
 }

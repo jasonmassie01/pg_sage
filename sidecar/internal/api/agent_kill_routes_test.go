@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 
@@ -17,6 +18,8 @@ import (
 // /api/v1/agents/{id}/unfreeze (admin; two people after a kill) → 202;
 // POST /api/v1/agents/kill/release (admin; two people) → 202. The actor is
 // always the session user, never the body.
+
+var fixtureReviewKey = strings.Repeat("a", 64)
 
 const killTestPID = "agp_aaaaaaaaaaaaaaaaaaaa"
 
@@ -101,9 +104,11 @@ func TestAgentKillRoutes_Roles(t *testing.T) {
 		{"/api/v1/agents/kill", kill, [4]int{401, 403, 403, 200}},
 		{"/api/v1/agents/" + killTestPID + "/freeze", map[string]any{"reason": "r"},
 			[4]int{401, 403, 200, 200}},
-		{"/api/v1/agents/" + killTestPID + "/unfreeze", map[string]any{"reason": "r"},
+		{"/api/v1/agents/" + killTestPID + "/unfreeze",
+			map[string]any{"reason": "r", "review_key": fixtureReviewKey},
 			[4]int{401, 403, 403, 202}},
-		{"/api/v1/agents/kill/release", map[string]any{"scope": "all", "reason": "r"},
+		{"/api/v1/agents/kill/release",
+			map[string]any{"scope": "all", "reason": "r", "review_key": fixtureReviewKey},
 			[4]int{401, 403, 403, 202}},
 	}
 	users := [4]*auth.User{nil, viewerUser(), operatorUser(), adminNamed("a@example.com")}
@@ -173,7 +178,7 @@ func TestAgentKillRoutes_Errors(t *testing.T) {
 		sw := &fakeKillSwitch{err: tc.err}
 		mux := newKillAPI(sw)
 		code, body := doJSON(t, mux, adminNamed("a@example.com"), "POST",
-			"/api/v1/agents/"+killTestPID+"/unfreeze", map[string]any{"reason": "r"})
+			principalReviewPath, map[string]any{"reason": "r", "review_key": fixtureReviewKey})
 		if code != tc.want {
 			t.Errorf("%s: %d %v, want %d", tc.name, code, body, tc.want)
 			continue
@@ -218,17 +223,18 @@ func TestAgentKillRoutes_UnfreezePendingAndApplied(t *testing.T) {
 	mux := newKillAPI(sw)
 	user := adminNamed("a@example.com")
 	code, body := doJSON(t, mux, user, "POST", "/api/v1/agents/"+killTestPID+"/unfreeze",
-		map[string]any{"reason": "closed"})
+		map[string]any{"reason": "closed", "review_key": fixtureReviewKey})
 	if code != http.StatusAccepted || body["pending"] != true || body["quorum"] != float64(2) {
 		t.Fatalf("pending: %d %v", code, body)
 	}
 	got := sw.unfreezes[0]
-	if got.ActorUserID != user.ID || got.Actor != "a@example.com" || got.Reason != "closed" {
+	if got.ReviewKey != fixtureReviewKey || got.ActorUserID != user.ID ||
+		got.Actor != "a@example.com" || got.Reason != "closed" {
 		t.Fatalf("request = %+v", got)
 	}
 	sw.unfreeze = agentguard.UnfreezeResult{Applied: true, Quorum: 2}
 	code, body = doJSON(t, mux, adminNamed("b@example.com"), "POST",
-		"/api/v1/agents/"+killTestPID+"/unfreeze", map[string]any{"reason": "closed"})
+		principalReviewPath, map[string]any{"reason": "closed", "review_key": strings.Repeat("b", 64)})
 	if code != http.StatusAccepted || body["applied"] != true {
 		t.Fatalf("applied: %d %v", code, body)
 	}
@@ -240,5 +246,32 @@ func TestAgentKillRoutes_NoSwitch(t *testing.T) {
 		map[string]any{"scope": "all", "reason": "r"})
 	if code != http.StatusServiceUnavailable || body["code"] != "unavailable" {
 		t.Fatalf("no switch: %d %v", code, body)
+	}
+}
+
+// A switch whose store has no control database answers like a missing
+// switch: one actionable message, never the internal error text (the RC8
+// walkthrough's Agents page showed "agentguard: control database
+// unavailable").
+func TestAgentKillRoutes_NoControlDatabaseSaysWhatToConfigure(t *testing.T) {
+	for _, sw := range []*fakeKillSwitch{nil, {listErr: agentguard.ErrUnavailable}} {
+		var mux *http.ServeMux
+		if sw == nil {
+			mux = newKillAPI(nil)
+		} else {
+			mux = newKillAPI(sw)
+		}
+		code, body := doJSON(t, mux, adminNamed("a@example.com"), "GET",
+			"/api/v1/agents/freezes", nil)
+		msg, _ := body["error"].(string)
+		if code != http.StatusServiceUnavailable || body["code"] != "unavailable" {
+			t.Fatalf("switch %v: %d %v", sw, code, body)
+		}
+		if !strings.Contains(msg, "sign-in database") ||
+			!strings.Contains(msg, "agents.control_database") ||
+			!strings.Contains(msg, "retry") || strings.Contains(msg, "agentguard:") ||
+			strings.Contains(msg, "needs mode: meta") {
+			t.Fatalf("switch %v: message %q, want the configuration it needs", sw, msg)
+		}
 	}
 }

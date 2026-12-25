@@ -2,6 +2,7 @@ package changeplan
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -18,18 +19,31 @@ func (e *Engine) judge(ctx context.Context, tx pgx.Tx, p Plan, s Step) (followUp
 			StateHalted, stepWrite{reason: "the step has no action to judge"})
 	}
 	now := e.cfg.Now()
-	v, err := e.cfg.Verdicts.Verdict(ctx, *s.Runtime.ActionLogID)
-	if err != nil {
-		e.cfg.LogFn("plan", "plan %d step %d: read the verdict: %v", p.ID, s.Ordinal, err)
-		return nil, nil
+	if err := verifyApproval(ctx, tx, p.ID, s.ID); err != nil {
+		if errors.Is(err, ErrHashMismatch) || errors.Is(err, ErrNotApproved) {
+			return nil, e.void(ctx, tx, p, err)
+		}
+		return nil, fmt.Errorf("check plan before judging: %w", err)
 	}
+	v := e.readStepVerdict(ctx, tx, p, s, now)
 	o, byVerifier, done := judgeOutcome(s, v, now)
-	if !done {
+	failedRollback := v.ActionOutcome == "rollback_failed"
+	if !done && !failedRollback {
 		return nil, nil
 	}
 	w := stepWrite{verdict: o, verdictAt: &now, claim: true,
 		detail: map[string]any{"verifier_verdict": v.Verdict,
-			"action_outcome": v.ActionOutcome}}
+			"action_outcome": v.ActionOutcome,
+			"contract_hash":  p.PlanHash, "measurement": v.Detail}}
+	// A failed rollback is final even when measurement is pending. Never
+	// run the verdict's keep or revert action against a failed recovery.
+	if failedRollback {
+		w.kind, w.reason = EventVerdict, "the action log records a failed rollback"
+		if o != OutcomeRegressed {
+			w.verdict = OutcomeUnverifiable
+		}
+		return nil, e.transitionTx(ctx, tx, p.ID, p.PlanHash, s.ID, StateJudging, StateFailed, w)
+	}
 	if w.reason = unknownVerdict(v.Verdict); w.reason != "" {
 		return nil, e.transitionTx(ctx, tx, p.ID, p.PlanHash, s.ID, StateJudging,
 			StateHalted, w)
@@ -42,6 +56,12 @@ func (e *Engine) judge(ctx context.Context, tx pgx.Tx, p Plan, s Step) (followUp
 		return nil, e.transitionTx(ctx, tx, p.ID, p.PlanHash, s.ID, StateJudging,
 			StateReverted, w)
 	}
+	return e.applyVerdict(ctx, tx, p, s, w)
+}
+
+func (e *Engine) applyVerdict(ctx context.Context, tx pgx.Tx, p Plan, s Step,
+	w stepWrite) (followUp, error) {
+	o := w.verdict
 	switch act := s.ActionFor(o); act {
 	case ActionKeep:
 		return nil, e.transitionTx(ctx, tx, p.ID, p.PlanHash, s.ID, StateJudging,

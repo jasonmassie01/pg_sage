@@ -31,8 +31,19 @@ func (e *Executor) proposeQueueItem(
 	f analyzer.Finding,
 	cand *recommendation.Candidate,
 ) (int, error) {
-	if proposer, ok := e.actionStore.(ActionMetadataProposer); ok {
+	proposer, ok := e.actionStore.(ActionMetadataProposer)
+	if _, _, signal := parseBackendSignal(f.RecommendedSQL); signal {
+		gen := recommendedGeneration(cand)
+		if !ok || gen == "" || f.Detail["signal_generation"] != gen ||
+			cand.FindingID == nil || *cand.FindingID != int64(findingID) {
+			return 0, reviewSignalAgain()
+		}
+	}
+	if ok {
 		meta := e.buildApprovalProposalMetadata(f, time.Now().UTC())
+		if err := e.pinConfiguration(ctx, f.RecommendedSQL, &meta); err != nil {
+			return 0, err
+		}
 		if cand != nil {
 			meta.RecommendationID, meta.RecommendationRevision = cand.ID, cand.Revision
 			meta.ContentHash = cand.ContentHash

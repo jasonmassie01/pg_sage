@@ -17,6 +17,7 @@ import (
 const maxMCPTokenDays = int(mcptoken.MaxLifetime / (24 * time.Hour))
 
 type createMCPTokenBody struct {
+	Toolsets      []string `json:"toolsets"`
 	Name          string   `json:"name"`
 	Kind          string   `json:"kind"`
 	Scopes        []string `json:"scopes"`
@@ -36,6 +37,7 @@ func registerMCPTokenRoutes(mux *http.ServeMux, pool *pgxpool.Pool) {
 	route(mux, "GET /api/v1/mcp/tokens", gateAdmin, listMCPTokensHandler(store))
 	route(mux, "POST /api/v1/mcp/tokens", gateAdmin, createMCPTokenHandler(store))
 	route(mux, "DELETE /api/v1/mcp/tokens/{id}", gateAdmin, revokeMCPTokenHandler(store))
+	route(mux, "PUT /api/v1/mcp/tokens/{id}/toolsets", gateAdmin, updateTokenTools(store))
 }
 
 func listMCPTokensHandler(store *mcptoken.Store) http.HandlerFunc {
@@ -55,11 +57,11 @@ func createMCPTokenHandler(store *mcptoken.Store) http.HandlerFunc {
 		dec := json.NewDecoder(r.Body)
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&body); err != nil {
-			jsonError(w, "invalid request body", http.StatusBadRequest)
+			deny(w, "invalid request body", http.StatusBadRequest)
 			return
 		}
 		if body.ExpiresInDays < 1 || body.ExpiresInDays > maxMCPTokenDays {
-			jsonError(w, "expires_in_days must be between 1 and 90",
+			deny(w, "expires_in_days must be between 1 and 90",
 				http.StatusBadRequest)
 			return
 		}
@@ -67,7 +69,7 @@ func createMCPTokenHandler(store *mcptoken.Store) http.HandlerFunc {
 			return
 		}
 		tok, err := store.Create(r.Context(), mcptoken.CreateRequest{
-			Name: body.Name, Kind: mcptoken.Kind(body.Kind), Scopes: body.Scopes,
+			Toolsets: body.Toolsets, Name: body.Name, Kind: mcptoken.Kind(body.Kind), Scopes: body.Scopes,
 			Databases:   body.Databases,
 			ExpiresIn:   time.Duration(body.ExpiresInDays) * 24 * time.Hour,
 			OwnerUserID: body.OwnerUserID, CreatedBy: authenticatedActor(r),
@@ -100,14 +102,31 @@ func revokeMCPTokenHandler(store *mcptoken.Store) http.HandlerFunc {
 func mcpTokenError(w http.ResponseWriter, r *http.Request, op string, err error) {
 	switch {
 	case errors.Is(err, mcptoken.ErrNotFound):
-		jsonError(w, "token not found", http.StatusNotFound)
+		deny(w, "token not found", http.StatusNotFound)
 	case errors.Is(err, mcptoken.ErrInvalid), errors.Is(err, mcptoken.ErrApproveForAgent),
 		errors.Is(err, mcptoken.ErrOwnerRequired):
-		jsonError(w, strings.TrimPrefix(err.Error(), "mcptoken: "), http.StatusBadRequest)
+		deny(w, strings.TrimPrefix(err.Error(), "mcptoken: "), http.StatusBadRequest)
 	case errors.Is(err, mcptoken.ErrPrincipalRequired):
-		jsonError(w, "agent tokens are issued for an agent: POST /api/v1/agents/{id}/tokens",
+		deny(w, "agent tokens are issued for an agent: POST /api/v1/agents/{id}/tokens",
 			http.StatusBadRequest)
 	default:
 		internalError(w, r, op, err)
+	}
+}
+
+func updateTokenTools(store *mcptoken.Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Toolsets []string `json:"toolsets"`
+		}
+		if !decodeStrict(w, r, &body) {
+			return
+		}
+		tok, err := store.SetToolsets(r.Context(), r.PathValue("id"), body.Toolsets, tokenAudit(r))
+		if err != nil {
+			mcpTokenError(w, r, "update mcp toolsets", err)
+			return
+		}
+		jsonResponse(w, tok)
 	}
 }

@@ -130,7 +130,7 @@ func reindexConcurrentlyContract() ActionContract {
 		},
 		Prechecks: []string{
 			"index exists",
-			"disk headroom is sufficient for concurrent rebuild",
+			"check measured free space against the existing index size",
 			"replica lag is acceptable",
 		},
 		Guardrails: []string{

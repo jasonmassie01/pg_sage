@@ -39,12 +39,7 @@ func (rt *databaseRuntime) withPostUpgrade(engine planTicker) planTicker {
 	if engine == nil || rt.changeFeed == nil {
 		return engine
 	}
-	producer, err := upgradecheck.NewPostUpgrade(upgradecheck.PostUpgradeOptions{
-		Pool: rt.spec.Pool, Events: rt.changeFeed,
-		Plans:         changeplan.NewStore(rt.spec.Pool).WithCaps(rt.planCaps()),
-		Resolver:      changeplan.NewDBResolver(rt.spec.Pool, rt.spec.Pool),
-		Logf:          logStructuredWrapper,
-		MaxTableBytes: rt.analyzeMaxTableBytes()})
+	producer, err := upgradecheck.NewPostUpgrade(rt.postUpgradeOptions())
 	if err != nil {
 		logError(rt.spec.Scope, "db %q: post-upgrade plans unavailable: %v", rt.spec.Name, err)
 		return engine
@@ -52,6 +47,15 @@ func (rt *databaseRuntime) withPostUpgrade(engine planTicker) planTicker {
 	rt.note("post_upgrade_plans")
 	return postUpgradeTicker{name: rt.spec.Name, producer: producer, next: engine,
 		leader: func() bool { return currentFleetLeader().IsLeader() }}
+}
+
+func (rt *databaseRuntime) postUpgradeOptions() upgradecheck.PostUpgradeOptions {
+	return upgradecheck.PostUpgradeOptions{
+		Pool: rt.spec.Pool, Events: rt.changeFeed, DatabaseID: rt.recordID(),
+		Plans:    changeplan.NewStore(rt.spec.Pool).WithCaps(rt.planCaps()),
+		Resolver: changeplan.NewDBResolver(rt.spec.Pool, rt.spec.Pool),
+		Logf:     logStructuredWrapper, MaxTableBytes: rt.analyzeMaxTableBytes(),
+	}
 }
 
 // analyzeMaxTableBytes is the executor's ANALYZE size bound

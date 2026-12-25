@@ -1,0 +1,2654 @@
+<!DOCTYPE html>
+<!-- Built by sidecar/web/scripts/comprehension.mjs from src/. Edit the parts there, then run sidecar/web/scripts/comprehension.mjs. -->
+<html lang="en">
+<head><meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Home · shop · pg_sage</title>
+<link rel="icon" href="data:,">
+<style>
+/* Colour tokens copied from sidecar/web/src/index.css (dark theme). */
+:root {
+  color-scheme: dark;
+  --bg-primary: #091319;
+  --bg-card: #12232c;
+  --bg-hover: #1c343d;
+  --text-primary: #edf5f6;
+  --text-secondary: #a3b9c2;
+  --border: #2b4651;
+  --accent: #72e6c7;
+  --green: #72e6c7;
+  --yellow: #eac083;
+  --red: #ff8b91;
+  --green-solid: #13705a;
+  --red-solid: #b4232c;
+  --blue: #93c5fd;
+  --font-mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  /* The hover border of today's inputs, used here for every control (3:1 on a card). */
+  --control: #587d87;
+}
+* { box-sizing: border-box; }
+html { scroll-padding: 16px 0 96px; }
+body {
+  margin: 0; background: var(--bg-primary); color: var(--text-primary);
+  font: 15px/1.5 'Avenir Next', 'Segoe UI', -apple-system, BlinkMacSystemFont,
+    system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+h1, h2, h3, h4, p, ul, ol, dl, dd, figure { margin: 0; padding: 0; }
+ul, ol { list-style: none; }
+h1 {
+  text-wrap: balance; font-size: 26px; line-height: 1.25; font-weight: 650;
+  letter-spacing: -.4px;
+}
+h2 { font-size: 15px; font-weight: 650; }
+h3 { font-size: 16px; line-height: 1.35; font-weight: 650; }
+h4 { font-size: 13px; font-weight: 650; color: var(--text-secondary); }
+h1, h2, h3, p, li, dd, td, th, legend { overflow-wrap: anywhere; }
+a { color: var(--accent); text-underline-offset: 3px; }
+button, input, select { font: inherit; }
+button, select, summary, label[for] { cursor: pointer; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+h1:focus, h3:focus { outline: none; }
+h3:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 3px; }
+code, pre { font-family: var(--font-mono); font-size: 13px; }
+.sr {
+  position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden;
+  clip-path: inset(50%); white-space: nowrap;
+}
+.skip {
+  position: absolute; left: 12px; top: -60px; z-index: 5; padding: 10px 14px;
+  background: var(--bg-hover); border-radius: 8px;
+}
+.skip:focus { top: 8px; }
+
+/* Prototype controls: outside the product, so they do not use its colours. */
+.proto { background: #d9dee0; color: #1b2529; font-size: 13px; }
+.proto summary { padding: 9px 14px; }
+.proto-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 6px 16px; }
+.proto-tag { font-weight: 650; }
+.proto-states { display: flex; flex-wrap: wrap; gap: 4px; }
+.proto button {
+  min-height: 28px; padding: 3px 10px; border: 1px solid #6b7a80; border-radius: 6px;
+  background: #f4f6f7; color: #1b2529;
+}
+.proto button[aria-pressed="true"] { background: #26363c; color: #fff; border-color: #26363c; }
+.proto button:disabled { opacity: .5; cursor: not-allowed; }
+.proto :focus-visible { outline-color: #0b4d8a; }
+.proto-note { color: #3c4a50; margin-left: auto; }
+@media (min-width: 768px) { .proto summary { display: none; } }
+
+/* Frame */
+.shell {
+  display: grid; grid-template-columns: 208px minmax(0, 1fr); min-height: calc(100vh - 40px); }
+.side {
+  padding: 18px 12px; background: linear-gradient(165deg, #142831 0%, #0e1d26 65%);
+  border-right: 1px solid var(--border);
+}
+.brand {
+  display: flex; align-items: center; gap: 10px; margin: 0 6px 20px; color: var(--text-primary);
+  text-decoration: none; font: 700 19px var(--font-mono); letter-spacing: -.6px;
+}
+.mark {
+  display: grid; grid-auto-flow: column; place-content: center; width: 36px; height: 36px;
+  border: 1px solid #548777; border-radius: 10px; background: #15382f; color: var(--accent);
+  font: 700 16px var(--font-mono);
+}
+.mark i { font-style: normal; font-weight: 400; color: var(--yellow); }
+#menu { display: none; }
+#nav a, #nav summary {
+  display: flex; align-items: center; min-height: 40px; margin: 2px 0; padding: 0 12px;
+  border: 1px solid transparent; border-radius: 8px; color: var(--text-secondary);
+  text-decoration: none; font-weight: 500;
+}
+#nav a:hover, #nav summary:hover { background: #1a343e; color: var(--text-primary); }
+#nav a[aria-current] {
+  border-color: #3c6d65; color: var(--accent);
+  background: linear-gradient(90deg, #20453d, #18343a);
+}
+#nav details { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
+#nav summary { list-style: none; }
+#nav summary::-webkit-details-marker { display: none; }
+#nav summary::after {
+  content: ''; width: 7px; height: 7px; margin-left: auto; transform: rotate(45deg);
+  border: solid var(--text-secondary); border-width: 0 2px 2px 0;
+}
+#nav details[open] summary::after { transform: rotate(-135deg); }
+#nav details a { min-height: 34px; font-size: 14px; }
+.account {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px;
+  margin: 16px 12px 0; padding-top: 14px; border-top: 1px solid var(--border); font-size: 13px;
+}
+.account a { padding: 4px 0; color: var(--text-secondary); }
+.count {
+  margin-left: auto; min-width: 22px; padding: 0 6px; border-radius: 11px; text-align: center;
+  background: var(--bg-hover); color: var(--text-primary); font-size: 13px;
+}
+.body { min-width: 0; }
+.top {
+  display: flex; align-items: center; gap: 10px 24px; padding: 10px 28px;
+  border-bottom: 1px solid var(--border); background: #0e1d25; font-size: 14px;
+}
+.where { margin-right: auto; }
+.where a {
+  margin-right: 10px; color: var(--text-primary); font: 650 15px var(--font-mono);
+  text-decoration-color: var(--control);
+}
+.where span, .may { color: var(--text-secondary); }
+.where .old { color: var(--yellow); }
+.page { max-width: 1180px; padding: 22px 28px 48px; }
+.lead { max-width: 74ch; margin: 8px 0 20px; color: var(--text-secondary); }
+.lead strong { color: var(--text-primary); }
+.crumb { margin-bottom: 10px; color: var(--text-secondary); font-size: 14px; }
+
+/* Buttons */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; min-height: 36px;
+  padding: 6px 14px; border: 1px solid var(--control); border-radius: 8px; background: #173039;
+  color: var(--text-primary); font-weight: 550; text-decoration: none; text-align: center;
+}
+.btn:hover { background: #23454b; border-color: #83b7ad; }
+.btn.main { background: var(--green-solid); border-color: #2f9a80; color: #fff; }
+.btn.main:hover { background: #0f5f4c; }
+.btn.quiet { background: transparent; border-color: transparent; color: var(--text-secondary); }
+.btn.quiet:hover { color: var(--text-primary); background: var(--bg-hover); }
+.btn.danger { background: transparent; color: var(--red); }
+.btn.danger:hover { background: #3a1c21; border-color: #b9595f; }
+.btn.danger-main { background: var(--red-solid); border-color: #d9565e; color: #fff; }
+.btn.danger-main:hover { background: #961c24; }
+.btn.small { min-height: 28px; padding: 2px 10px; font-size: 13px; }
+.btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+
+/* Words that carry a state */
+.meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 6px; }
+.chip {
+  padding: 1px 9px; border: 1px solid; border-radius: 6px; font-size: 13px; font-weight: 600;
+}
+.chip-now { background: var(--red-solid); border-color: var(--red-solid); color: #fff; }
+.chip-plan { color: var(--yellow); border-color: #7d6a4c; }
+.chip-tidy { color: var(--text-secondary); border-color: var(--control); }
+.status { font-size: 13px; color: var(--text-secondary); }
+.status-waiting { color: var(--text-primary); }
+.status-working, .status-checking { color: var(--blue); }
+.status-helped { color: var(--green); }
+
+/* Banner, toast, dialog */
+.banner {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px 16px; padding: 10px 28px; border-bottom: 1px solid var(--border);
+}
+.banner-now { background: #4a171c; border-color: #8a3239; }
+.banner-now strong {
+  margin-right: 8px; padding: 2px 9px; border-radius: 6px; background: var(--red-solid);
+  color: #fff; font-size: 13px;
+}
+.banner-now .btn { background: #fff; border-color: #fff; color: #3d1216; }
+.banner-hold { background: #2f2a1e; color: #f3e4cc; }
+.toast {
+  position: fixed; right: 28px; bottom: 20px; z-index: 4; display: flex; align-items: center;
+  gap: 8px 12px; width: max-content; max-width: min(640px, calc(100vw - 24px)); padding: 10px 14px;
+  border: 1px solid var(--control); border-radius: 10px;
+  background: #1b3540; box-shadow: 0 8px 28px #0008;
+}
+.toast .btn:not(.quiet) { border-color: #83b7ad; }
+dialog {
+  width: min(460px, calc(100vw - 32px)); padding: 24px; border: 1px solid var(--control);
+  border-radius: 14px; background: var(--bg-card); color: var(--text-primary);
+}
+dialog::backdrop { background: #040a0dcc; }
+dialog h2 { margin-bottom: 10px; font-size: 20px; text-wrap: balance; }
+dialog p + p { margin-top: 8px; }
+dialog .btns { margin-top: 20px; }
+
+@media (max-width: 767px) {
+  h1 { font-size: 23px; }
+  .proto-row { padding: 0 14px 10px; }
+  .proto-note { margin-left: 0; }
+  .shell { display: block; }
+  .side { padding: 10px 14px; border: 0; border-bottom: 1px solid var(--border);
+    position: relative; }
+  .side { display: grid; grid-template-columns: 1fr auto; align-items: center; }
+  .brand { margin: 0; min-height: 44px; }
+  .skip { padding: 13px 14px; }
+  #menu { display: inline-flex; min-height: 44px; }
+  #side-body { display: none; grid-column: 1 / -1; padding-top: 10px; }
+  #side-body.open { display: block; }
+  #nav a, #nav summary, #nav details a { min-height: 44px; }
+  .top { flex-wrap: wrap; padding: 8px 14px; gap: 4px 12px; font-size: 13px; }
+  .where { flex: 1 0 100%; min-width: 0; }
+  .top > .btn { margin-left: auto; }
+  .may { margin-right: auto; }
+  .top .btn { padding: 6px 10px; font-size: 14px; }
+  .btn.small { min-height: 44px; }
+  .page { padding: 10px 14px 40px; }
+  .banner { padding: 10px 14px; }
+  .btn { min-height: 44px; }
+  .toast { right: 12px; bottom: 84px; width: calc(100vw - 24px); flex-wrap: wrap; }
+  .toast:has(.btn + .btn) p { flex: 1 0 100%; }
+  .toast p { flex: 1; }
+  body:has(.page-issue .acts .btn) .toast { bottom: 140px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  a, button, select { transition: background-color 140ms, border-color 140ms; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+/* Home */
+.state {
+  display: flex; align-items: center; gap: 16px; margin-bottom: 18px; padding: 16px 20px;
+  border: 1px solid var(--border); border-radius: 14px; background: var(--bg-card);
+}
+.state p { margin-top: 3px; color: var(--text-secondary); }
+.state-icon {
+  flex: none; display: grid; place-items: center; width: 46px; height: 46px; border-radius: 50%;
+  border: 2px solid currentColor;
+}
+svg {
+  width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2.4;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.state-to_plan .state-icon { color: var(--yellow); }
+.state-all_clear .state-icon { color: var(--green); }
+.state-cant_tell .state-icon { color: var(--text-secondary); border-style: dashed; }
+.state-act_now { background: #4a171c; border-color: #a63d45; }
+.state-act_now .state-icon { background: var(--red-solid); border-color: #fff; color: #fff; }
+.state-act_now p { color: #f1d3d5; }
+.setup-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin-bottom: 18px; padding: 10px 20px; border: 1px solid #3c6d65; border-radius: 12px;
+  background: #132f2f;
+}
+.setup-bar div { display: flex; flex-wrap: wrap; gap: 0 14px; }
+.setup-bar p { color: var(--text-secondary); }
+.cols { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); gap: 0 26px; }
+.cols.calm { grid-template-columns: 1fr 1fr; }
+.cols h2, .group h2 { margin-bottom: 10px; }
+.aside > section + section { margin-top: 24px; }
+.card {
+  margin-bottom: 10px; padding: 13px 18px 14px; border: 1px solid var(--border);
+  border-radius: 12px; background: var(--bg-card);
+}
+.card-head {
+  display: flex; flex-flow: row-reverse wrap; align-items: baseline; justify-content: space-between;
+  gap: 0 16px;
+}
+.card-head .meta { margin: 0; }
+.card-incident { border-color: #a63d45; }
+.card h3 a, .row h3 a { color: var(--text-primary); text-decoration-color: var(--control); }
+.card h3 a:hover, .row h3 a:hover { color: var(--accent); }
+.effect, .doing { margin-top: 3px; color: var(--text-secondary); max-width: 68ch; }
+.todo { margin-top: 5px; max-width: 80ch; }
+.todo strong { font-weight: 600; }
+.undo { color: var(--text-secondary); }
+.sure, .names { margin-top: 4px; color: var(--text-secondary); font-size: 14px; }
+.empty {
+  padding: 16px 18px; border: 1px dashed var(--border); border-radius: 12px;
+  color: var(--text-secondary);
+}
+.more { font-size: 14px; }
+.more a, .crumb a { display: inline-block; margin-right: 16px; padding: 4px 0; }
+.did li { padding: 9px 0; border-bottom: 1px solid var(--border); }
+.did li:first-child { padding-top: 0; }
+.did li a { color: var(--text-primary); text-decoration-color: var(--control); }
+.did-meta { display: block; color: var(--text-secondary); font-size: 13px; }
+.did .more { margin-top: 6px; }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.tile {
+  padding: 11px 14px 12px; border: 1px solid var(--border); border-radius: 12px;
+  background: var(--bg-card); font-size: 13px; line-height: 1.4; color: var(--text-secondary);
+}
+.tile { position: relative; }
+.tile h3 { font-size: 13px; font-weight: 550; }
+.tile h3 a { color: inherit; text-decoration: none; }
+.tile h3 a::after { content: ''; position: absolute; inset: 0; border-radius: 12px; }
+.tile:hover { border-color: var(--control); background: var(--bg-hover); }
+.tile h3 a:focus-visible { outline: none; }
+.tile:has(a:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tile-word {
+  display: flex; align-items: center; gap: 6px; margin: 1px 0 3px; font-size: 16px;
+  font-weight: 650; color: var(--text-primary);
+}
+.tile-icon { display: grid; }
+.tile-icon svg { width: 18px; height: 18px; }
+.tile-ok .tile-icon { color: var(--green); }
+.tile-plan .tile-icon { color: var(--yellow); }
+.tile-now { border-color: #a63d45; }
+.tile-now .tile-icon { color: var(--red); }
+.tile-unknown { border-style: dashed; background: transparent; }
+
+/* Lists */
+.group { margin-top: 24px; }
+details.group summary { padding: 4px 0; font-size: 15px; font-weight: 650; }
+details.group .rows { margin-top: 10px; }
+.ask-backup { margin-top: 18px; }
+.group .n { margin-left: 4px; color: var(--text-secondary); font-weight: 500; }
+.note { margin: -6px 0 10px; color: var(--text-secondary); font-size: 14px; }
+.opt .note { margin: 8px 0 0; }
+.did .note { margin-top: 0; }
+.why .sql { margin-top: 12px; }
+.rows { border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); }
+.row {
+  display: grid; grid-template-columns: minmax(0, 1fr) 190px; gap: 4px 18px;
+  align-items: center; padding: 12px 18px;
+}
+.row + .row { border-top: 1px solid var(--border); }
+.row p { color: var(--text-secondary); font-size: 14px; }
+.row .btns { margin: 0; justify-content: flex-end; }
+.page-changes .row, .row:has(.btns) { grid-template-columns: minmax(0, 1fr) 190px 124px; }
+.page-changes, .page-issues { max-width: 1000px; }
+
+/* One issue */
+.page-issue { max-width: 1040px; }
+.page-issue > .lead { margin-bottom: 16px; font-size: 16px; color: var(--text-primary); }
+.progress { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 14px 0 18px; }
+.progress li {
+  padding-top: 7px; border-top: 4px solid var(--border); color: var(--text-secondary);
+  font-size: 13px; line-height: 1.35;
+}
+.progress .past { border-color: #2f9a80; }
+.progress [aria-current] { color: var(--text-primary); font-weight: 650; }
+.issue { display: grid; grid-template: auto 1fr / minmax(0, 1fr) 460px; gap: 0 28px; }
+.why { grid-row: 1 / 3; }
+.why h2 { margin: 18px 0 4px; }
+.why h2:first-child { margin-top: 0; }
+.why p, .steps { max-width: 66ch; }
+.steps { list-style: decimal; padding-left: 20px; }
+.steps li { padding: 3px 0; }
+.facts { border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); }
+.facts > div { display: grid; grid-template-columns: 126px 1fr; gap: 12px; padding: 8px 16px; }
+.facts > div + div { border-top: 1px solid var(--border); }
+.facts dt { color: var(--text-secondary); font-size: 14px; }
+.acts { align-self: start; }
+.acts .names { margin-top: 12px; overflow-wrap: anywhere; }
+.yes-to { margin-top: 6px; padding: 9px 12px; font-size: 13px; }
+.reason { margin-top: 12px; color: var(--yellow); }
+details.dba, .why details, #take-back {
+  margin-top: 26px; border: 1px solid var(--border); border-radius: 12px;
+}
+.dba { grid-column: 1 / -1; }
+.why details { margin-top: 18px; }
+.dba > summary, .why summary, #take-back summary { padding: 11px 16px; font-weight: 600; }
+.dba > :not(summary), .why details > :not(summary), #take-back > :not(summary) {
+  margin: 0 16px 14px;
+}
+.dba h4 + ul { margin-top: -10px; }
+.evidence { list-style: disc; padding-left: 18px; color: var(--text-secondary); font-size: 14px; }
+.sql-head {
+  display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+pre {
+  margin: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px;
+  background: #0b181f; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
+/* Permission and setup */
+fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+legend { padding: 0; margin-bottom: 8px; font-weight: 650; }
+.choices { max-width: 640px; }
+.choices + .choices, .choices + .field { margin-top: 18px; }
+.choice {
+  display: flex; gap: 12px; margin-bottom: 8px; padding: 9px 16px; border-radius: 12px;
+  border: 1px solid var(--control); background: var(--bg-card);
+}
+.pairs { max-width: 820px; display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+.pairs legend { grid-column: 1 / -1; }
+.choice:hover { background: var(--bg-hover); }
+.choice:has(input:checked) { border-color: var(--accent); background: #15322f; }
+.choice:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.choice input:focus-visible { outline: none; }
+.choice strong, .choice span span { display: block; }
+.choice span span { color: var(--text-secondary); font-size: 14px; }
+input[type="radio"], input[type="checkbox"] {
+  flex: none; width: 18px; height: 18px; margin: 3px 0 0; accent-color: var(--accent);
+}
+.panel {
+  margin-bottom: 16px; padding: 14px 18px; border: 1px solid var(--border); border-radius: 12px;
+  background: var(--bg-card);
+}
+.panel h2 { margin-bottom: 6px; }
+.panel p, .panel li { color: var(--text-secondary); }
+.learn > div { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; }
+.learn h2 { margin: 0; }
+.days { flex: 1 1 240px; display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; }
+.days i { height: 8px; border-radius: 4px; background: var(--bg-hover); }
+.days .on { background: var(--accent); }
+.perm { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 28px; }
+.opt { margin-top: 16px; }
+.opt legend { float: left; width: 100%; }
+.opt label, .opt select { vertical-align: middle; }
+.check {
+  display: inline-flex; align-items: center; gap: 9px; min-height: 38px; margin-right: 6px;
+  clear: both;
+}
+.check input { margin: 0; }
+select, input[type="email"], input[type="url"], input[type="text"], input[type="password"] {
+  min-height: 38px; padding: 6px 10px; border: 1px solid var(--control); border-radius: 8px;
+  background: #0d1b23; color: var(--text-primary);
+}
+select:disabled { color: var(--text-secondary); cursor: not-allowed; }
+.verdicts { width: 100%; margin-bottom: 18px; border-collapse: collapse; font-size: 14px; }
+.verdicts caption { margin-bottom: 8px; font-size: 15px; font-weight: 650; text-align: left; }
+.verdicts th { font-weight: 450; text-align: left; }
+.verdicts th, .verdicts td { padding: 6px 10px 6px 0; border-bottom: 1px solid var(--border); }
+.verdicts thead th { color: var(--text-secondary); font-size: 13px; }
+.verdicts td { color: var(--text-secondary); }
+.verdicts .v-run { color: var(--green); font-weight: 600; }
+.two li strong { color: var(--text-primary); font-weight: 600; }
+.always { list-style: disc; padding-left: 18px; font-size: 14px; }
+.access .sql, .perm .reason + .panel { margin-top: 12px; }
+.setup-steps {
+  display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 24px; }
+.setup-steps a {
+  display: flex; align-items: center; gap: 9px; min-height: 52px; padding: 6px 10px;
+  border: 1px solid var(--border); border-radius: 10px; color: var(--text-secondary);
+  text-decoration: none; font-size: 14px; line-height: 1.25;
+}
+.setup-steps [aria-current] { border-color: var(--accent); color: var(--text-primary); }
+.num {
+  flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%;
+  border: 1px solid var(--control); font-size: 13px;
+}
+.num.ok { background: var(--green-solid); border-color: var(--green-solid); color: #fff; }
+.num svg { width: 15px; height: 15px; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
+.two section { margin-bottom: 18px; }
+.two ul { list-style: disc; padding-left: 18px; color: var(--text-secondary); }
+.unsaved { align-self: center; color: var(--yellow); }
+.fields { padding-top: 30px; }
+.field { max-width: 460px; margin-bottom: 14px; }
+.field .note { margin: 6px 0 0; }
+.field select { width: 100%; }
+.field label { display: block; margin-bottom: 6px; font-weight: 600; }
+.field input { width: 100%; }
+.error { margin-top: 10px; color: var(--red); }
+
+/* Databases, Ask, Settings */
+.db { max-width: 720px; }
+.db .facts { border: 0; }
+.db .facts > div { padding-inline: 0; }
+.page-ask { max-width: 820px; }
+.chat li { margin-bottom: 16px; }
+.chat .q { color: var(--text-secondary); }
+.chat .a { font-size: 17px; }
+.quick { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
+.ask-form label { display: block; margin-bottom: 6px; font-weight: 600; }
+.ask-form div { display: flex; gap: 8px; }
+.ask-form input { flex: 1; min-width: 0; }
+.page-settings .panel { max-width: 820px; }
+.set {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 0;
+}
+.panel.set { padding: 12px 18px; }
+.set + .set { border-top: 1px solid var(--border); }
+.set strong, .set label { font-weight: 550; }
+.set p { font-size: 14px; }
+
+@media (max-width: 1100px) {
+  .cols, .cols.calm, .perm { grid-template-columns: minmax(0, 1fr); }
+  .aside, .perm > div + div, .calm > div { margin-top: 20px; }
+  .issue { grid-template: none / minmax(0, 1fr); }
+  .why { grid-row: auto; margin-bottom: 18px; }
+}
+@media (max-width: 767px) {
+  .state { align-items: flex-start; gap: 12px; padding: 14px; }
+  .state-icon { width: 36px; height: 36px; }
+  .state-icon svg { width: 20px; height: 20px; }
+  .state h1 { font-size: 20px; }
+  .setup-bar { padding: 10px 14px; }
+  .card { padding: 12px 14px 14px; }
+  .card-head { display: block; }
+  .card-head .meta { margin-bottom: 6px; }
+  .btns .main, .btns .danger-main { flex: 1 0 100%; }
+  .page-changes .row, .page-issues .row {
+    grid-template-columns: minmax(0, 1fr); padding: 12px 14px; }
+  .row .btns { justify-content: flex-start; margin-top: 6px; }
+  .progress { grid-template-columns: 1fr; gap: 0; }
+  .progress li { padding: 4px 0 4px 12px; border-top: 0; border-left: 4px solid var(--border); }
+  .progress .past { border-color: #2f9a80; }
+  .acts .btn:not(.main) { flex: 1; }
+  .setup-steps { grid-template-columns: repeat(5, 1fr); gap: 6px; }
+  .setup-steps a { justify-content: center; min-height: 44px; padding: 4px; }
+  .setup-steps a > span:last-child {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+  .days { margin-block: 4px; }
+  .two, .pairs { grid-template-columns: 1fr; }
+  .facts > div { padding: 9px 14px; }
+  select, .check, input:not([type="radio"], [type="checkbox"]) { min-height: 44px; }
+  .fields { padding-top: 10px; }
+  .set { flex-wrap: wrap; }
+}
+/* A tall phone keeps the decision in reach. A short or zoomed screen needs the room. */
+@media (max-width: 767px) and (min-height: 600px) {
+  .acts:has(.btn) {
+    position: sticky; bottom: 0; z-index: 2; margin: 0 -14px; padding: 2px 14px 12px;
+    border-top: 1px solid var(--border); background: var(--bg-primary);
+  }
+}
+
+.proto {display:none!important}
+</style>
+</head>
+<body>
+<section class="proto" aria-label="Prototype controls, not part of the product">
+  <details id="proto-more">
+    <summary>Prototype state: <span id="proto-name"></span></summary>
+    <div class="proto-row">
+      <span class="proto-tag">Prototype state</span>
+      <div id="proto-states" class="proto-states" role="group" aria-label="Prototype state"></div>
+      <button type="button" id="proto-skip">Skip ahead one day</button>
+      <span class="proto-note">Example data. Do not type real passwords.</span>
+    </div>
+  </details>
+</section>
+<div id="app"></div>
+<div id="toast" class="toast" hidden></div>
+<p id="live" class="sr" role="status" aria-live="polite"></p>
+<dialog id="ask-first" aria-labelledby="ask-first-title"
+  aria-describedby="ask-first-text"></dialog>
+<script>
+'use strict';
+(function(){
+const CATALOGUE = {"restore_not_tested":{"id":"restore_not_tested:{database}","kind":"issue","urgency":"plan","horizon":"this week","title":"Nobody has tested a backup of {database}","effect":"You told us that backups are made. We do not know if one can be restored.","todo":"Make a test restore into an empty database.","who":"you","sure":"A test restore does not touch {database}.","buttons":[{"label":"Show the steps","do":"open"},{"label":"I tested it","do":"answer"},{"label":"Not now","do":"later"}],"checking":"","known":""},"backup_nobody":{"id":"backup_nobody:{database}","kind":"issue","urgency":"plan","horizon":"this week","title":"{database} has no backup","effect":"If the server breaks, all your data is gone.","todo":"Make a first backup this week.","who":"you","sure":"This comes from your own answer in Setup.","buttons":[{"label":"Show the steps","do":"open"},{"label":"I have a backup now","do":"answer"},{"label":"Not now","do":"later"}],"checking":"","known":""},"backup_unsure":{"id":"backup_unsure:{database}","kind":"issue","urgency":"plan","horizon":"this week","title":"{database} may have no backup","effect":"If the server breaks, you could lose all your data.","todo":"Ask who makes the backups.","who":"you","sure":"This comes from your own answer in Setup.","buttons":[{"label":"Show the steps","do":"open"},{"label":"I know now","do":"answer"},{"label":"Not now","do":"later"}],"checking":"","known":""},"change_checking":{"id":"change_checking:{database}:{change}","kind":"change","urgency":"","title":"pg_sage added an index to {table}","effect":"Searches on {table} should be faster now.","doing":"pg_sage checks for up to 3 days that it helps.","todo":"You don't need to do anything.","who":"pg_sage","undo":"Undo removes the index again.","buttons":[{"label":"Undo","do":"undo"},{"label":"Show details","do":"open"}],"checking":"","known":""},"change_checking.foreign_key":{"id":"change_checking:{database}:{change}","kind":"change","urgency":"","title":"pg_sage added an index to {table}","effect":"Deleting from {parent} should be faster now.","doing":"pg_sage checks for up to 3 days that it helps.","todo":"You don't need to do anything.","who":"pg_sage","undo":"Undo removes the index again.","buttons":[{"label":"Undo","do":"undo"},{"label":"Show details","do":"open"}],"checking":"","known":""},"change_checking.removal":{"id":"change_checking:{database}:{change}","kind":"change","urgency":"","title":"pg_sage removed an index from {table}","effect":"Saving rows in {table} is a little less work now.","doing":"pg_sage watches for 7 days that nothing misses it.","todo":"You don't need to do anything.","who":"pg_sage","undo":"Undo builds it again.","buttons":[{"label":"Undo","do":"undo"},{"label":"Show details","do":"open"}],"checking":"","known":""},"database_unreachable":{"id":"database_unreachable:{database}","kind":"incident","database":"{database}","urgency":"now","title":"pg_sage cannot reach {database}","effect":"Your app may be down too.","doing":"pg_sage has tried for {duration} and keeps trying.","todo":"Check that the database server is running.","who":"you","buttons":[{"label":"Check again","do":"recheck"},{"label":"Show the steps","do":"open"}],"details":{"evidence":["{error}"]},"checking":"","known":"pg_sage itself is running and has a network connection."},"lock_pileup":{"id":"lock_pileup:{database}:{schema}.{table}","kind":"incident","database":"{database}","urgency":"now","title":"{table} is blocked, and {waiters} must wait","effect":"Pages that use {table} can hang. {app} has held it for {duration} and does nothing.","todo":"End that session to let the others go on.","who":"you","undo":"This cannot be undone: its unsaved work is lost.","buttons":[{"label":"End that session","do":"end_session","confirm":{"title":"End the session of {app}?","lines":["What it had not saved is lost.","{freed} can go on."],"yes":"End that session","no":"No"}},{"label":"Show the steps","do":"open"}],"object":"{schema}.{table}, {app}","details":{"sql":["SELECT pg_terminate_backend({pid});"],"evidence":["process {pid}, {state}"]},"checking":"","known":"Postgres names this session as the cause."},"idle_transaction":{"id":"idle_transaction:{database}:{app}","kind":"issue","database":"{database}","urgency":"plan","horizon":"this week","title":"{app} left its work open","effect":"It went quiet {duration} ago. It can block other work and stop cleanup.","todo":"Ask the owner of {app} to close it, or end it here.","who":"you","undo":"This cannot be undone: its unsaved work is lost.","buttons":[{"label":"End that session","do":"end_session","confirm":{"title":"End the session of {app}?","lines":["What it had not saved is lost."],"yes":"End that session","no":"No"}},{"label":"Not now","do":"later"},{"label":"Show the steps","do":"open"}],"object":"{app}","details":{"sql":["SELECT pg_terminate_backend({pid});"]},"checking":"","known":""},"disk_almost_full":{"id":"disk_almost_full:{database}","kind":"issue","database":"{database}","urgency":"now","title":"The disk of {database} is filling up","effect":"When it is full, your app cannot save anything.","todo":"Add disk space, or ask your host to.","who":"provider","sure":"{free} is left, and {growth} more fills up each day.","buttons":[{"label":"I added space, check again","do":"recheck"},{"label":"Show the steps","do":"open"}],"details":{},"checking":"","known":""},"id_counter":{"id":"id_counter:{database}:{schema}.{table}.{column}","kind":"issue","database":"{database}","urgency":"plan","horizon":"this month","title":"{table} is running out of ID numbers","effect":"At the limit, new rows in {table} cannot be saved.","todo":"Ask a developer to make the ID column bigger.","who":"developer","sure":"{used}% of the numbers are used.","buttons":[{"label":"Copy for my coding agent","do":"copy"},{"label":"Show the steps","do":"open"},{"label":"Not now","do":"later"}],"object":"{schema}.{table}.{column}","details":{"evidence":["last value {last}, limit {limit}"],"not_checked":["columns without a declared link to this counter"]},"checking":"","known":""},"no_known_backup":{"id":"no_known_backup:{database}","kind":"issue","database":"{database}","urgency":"plan","horizon":"this week","title":"pg_sage cannot see a backup of {database}","effect":"If the server breaks, you could lose all your data.","todo":"Tell pg_sage who backs this up.","who":"you","sure":"There may be one that pg_sage cannot see.","buttons":[{"label":"My host does","do":"answer","value":"host"},{"label":"My own script does","do":"answer","value":"own"},{"label":"Nobody, or not sure","do":"answer","value":"unsure"}],"details":{},"checking":"","known":""},"duplicate_index":{"id":"duplicate_index:{database}:{schema}.{table}.{keep}","kind":"issue","database":"{database}","urgency":"tidy","title":"{table} has two copies of the same index","effect":"Each new row goes into both, for no gain.","todo":"Press Do it to remove the spare copy.","who":"you","sure":"The spare copy takes up {size}.","undo":"Undo builds it again.","buttons":[{"label":"Do it","do":"approve"},{"label":"Not now","do":"later"},{"label":"Never for this table","do":"never"}],"object":"{schema}.{table}","names":"Removes {index}, keeps {keep}.","details":{"sql":["DROP INDEX CONCURRENTLY {schema}.{index};"],"evidence":["keeps {keep}"]},"checking":"pg_sage watches for 7 days that nothing misses it.","known":"Sure: both copies are the same in every part."},"unindexed_foreign_key":{"id":"unindexed_foreign_key:{database}:{schema}.{table}.{column}","kind":"issue","database":"{database}","urgency":"tidy","title":"Deleting from {parent} reads all of {table}","effect":"Each delete reads {rows}.","todo":"Press Do it to add an index.","who":"you","sure":"It needs about {size} and does not block your app.","undo":"Undo removes the index again.","buttons":[{"label":"Do it","do":"approve"},{"label":"Not now","do":"later"},{"label":"Never for this table","do":"never"}],"object":"{schema}.{table}, {schema}.{parent}","names":"Adds {index}.","details":{"sql":["CREATE INDEX CONCURRENTLY {index} ON {schema}.{table} ({column});"]},"checking":"","known":"Expected with the index: under 1 ms instead of {before} (estimate)."},"slow_query_needs_index":{"id":"slow_query_needs_index:{database}:{schema}.{table}.{column}","kind":"issue","database":"{database}","urgency":"tidy","title":"A search on {table} is slow","effect":"It takes {duration} and runs {calls} a day.","todo":"Press Do it to add an index.","who":"you","sure":"An index should save about {saved} a day.","undo":"Undo removes the index again.","buttons":[{"label":"Do it","do":"approve"},{"label":"Not now","do":"later"},{"label":"Never for this table","do":"never"}],"object":"{schema}.{table}","names":"Adds {index}.","details":{"sql":["CREATE INDEX CONCURRENTLY {index} ON {schema}.{table} ({column});"]},"checking":"","known":""},"cleanup_switched_off":{"id":"cleanup_switched_off:{database}:{schema}.{table}","kind":"issue","database":"{database}","urgency":"plan","horizon":"this week","title":"Automatic cleanup is off for {table}","effect":"Deleted rows stay on disk, so the table grows and gets slower.","todo":"Turn cleanup on again.","who":"you","sure":"Somebody turned it off by hand, perhaps for a big load.","undo":"pg_sage will not turn it off again, but you can: the command is in Details.","buttons":[{"label":"Turn cleanup on","do":"approve","confirm":{"title":"Turn cleanup on again for {table}?","lines":["Postgres then cleans this table by itself.","pg_sage cannot turn it off again."],"yes":"Turn it on","no":"Go back"}},{"label":"Not now","do":"later"},{"label":"Never for this table","do":"never"}],"object":"{schema}.{table}","details":{"sql":["ALTER TABLE {schema}.{table} SET (autovacuum_enabled = true);","-- turn it off again: ALTER TABLE {schema}.{table} SET (autovacuum_enabled = false);"]},"checking":"","known":"Sure: the setting is off for this table. Somebody turned it off by hand, perhaps for a big load."},"missing_statistics":{"id":"missing_statistics:{database}:{schema}.{table}","kind":"issue","database":"{database}","urgency":"plan","horizon":"this week","title":"Postgres has no fresh picture of {table}","effect":"It has to guess how to find rows, so pages may be slow.","todo":"Press Do it to let Postgres study the table.","who":"you","sure":"This reads a sample and does not block your app.","undo":"This changes no data, so there is nothing to undo.","buttons":[{"label":"Do it","do":"approve"},{"label":"Not now","do":"later"},{"label":"Never for this table","do":"never"}],"object":"{schema}.{table}","details":{"sql":["ANALYZE {schema}.{table};"],"evidence":["{rows}, last studied: {last}"]},"checking":"","known":""},"blocked_cleanup":{"id":"blocked_cleanup:{database}:{app}","kind":"issue","database":"{database}","urgency":"plan","horizon":"this week","title":"{app} keeps cleanup from finishing","effect":"It has been open for {duration}, and old rows pile up on the disk.","todo":"Ask the owner of {app} to close it, or end it here.","who":"you","undo":"This cannot be undone: its unsaved work is lost.","buttons":[{"label":"End that session","do":"end_session","confirm":{"title":"End the session of {app}?","lines":["What it had not saved is lost."],"yes":"End that session","no":"No"}},{"label":"Not now","do":"later"},{"label":"Show the steps","do":"open"}],"object":"{app}","details":{"sql":["SELECT pg_terminate_backend({pid});"]},"checking":"","known":""},"old_version":{"id":"old_version:{database}","kind":"issue","database":"{database}","urgency":"plan","horizon":"this month","title":"Postgres {version} is at the end of its support","effect":"Security holes found after {date} stay open.","todo":"Upgrade Postgres, or ask your host to.","who":"provider","buttons":[{"label":"Show the steps","do":"open"},{"label":"Not now","do":"later"}],"details":{},"checking":"","known":""},"exposed_table":{"id":"exposed_table:{database}:{schema}.{table}","kind":"issue","database":"{database}","urgency":"now","title":"Strangers can read {table}","effect":"It holds {rows}, and nobody has to sign in.","todo":"Press Do it to close this access.","who":"you","sure":"Pages that show it without sign-in will stop working.","undo":"Undo opens it again.","buttons":[{"label":"Do it","do":"approve"},{"label":"Not now","do":"later"},{"label":"Show the steps","do":"open"}],"object":"{schema}.{table}","details":{"sql":["REVOKE ALL ON {schema}.{table} FROM {role};"]},"checking":"","known":""},"missing_privilege":{"id":"missing_privilege:{database}:{schema}.{table}","kind":"setup","database":"{database}","urgency":"","title":"pg_sage may not change {table} yet","effect":"The fix is ready, but pg_sage lacks the right to make it.","todo":"Run the script, then check again.","who":"you","sure":"It lets pg_sage do all that the owner of {table} can do.","undo":"The script says how to take the right back.","buttons":[{"label":"Copy the script","do":"copy"},{"label":"I ran it, check again","do":"recheck"},{"label":"Not now","do":"later"}],"object":"{schema}.{table}","details":{"evidence":["{owner} owns the table and is not a superuser"],"sql":["GRANT {owner} TO {role};","-- take it back: REVOKE {owner} FROM {role};"]},"checking":"","known":""},"change_done":{"id":"change_done:{database}:{change}","kind":"change","database":"{database}","urgency":"","title":"pg_sage added an index to {table}","effect":"The search now takes {after} instead of {before}.","doing":"pg_sage measured it for {duration}.","todo":"You don't need to do anything.","who":"pg_sage","undo":"Undo removes the index again.","buttons":[{"label":"Undo","do":"undo"},{"label":"Show details","do":"open"}],"object":"{schema}.{table}","details":{"sql":["CREATE INDEX CONCURRENTLY {index} ON {schema}.{table} ({column});","-- undo: DROP INDEX CONCURRENTLY {schema}.{index};"]},"checking":"","known":""},"change_undone":{"id":"change_undone:{database}:{change}","kind":"change","database":"{database}","urgency":"","title":"pg_sage took back the new index on {table}","effect":"It made writes {percent}% slower.","doing":"pg_sage removed it, so everything is as it was before.","todo":"You don't need to do anything.","who":"pg_sage","buttons":[{"label":"Show details","do":"open"}],"object":"{schema}.{table}","details":{},"checking":"","known":""},"change_failed":{"id":"change_failed:{database}:{change}","kind":"change","database":"{database}","urgency":"","title":"The index on {table} was not built","effect":"Nothing changed for your app.","doing":"pg_sage gave up after {duration}, because the table was too busy.","todo":"Press Try again when your app is quiet.","who":"you","undo":"There is nothing to undo: no half-built index is left.","buttons":[{"label":"Try again","do":"retry"},{"label":"Not now","do":"later"},{"label":"Show details","do":"open"}],"object":"{schema}.{table}","details":{"evidence":["{error}"]},"checking":"","known":""},"connections_full":{"id":"connections_full:{database}","kind":"incident","database":"{database}","urgency":"now","title":"{database} has no free connections","effect":"New visitors get an error. {idle} of {max} connections are open but do nothing.","todo":"Restart the app that holds the most.","who":"you","buttons":[{"label":"Show who holds them","do":"open"},{"label":"Check again","do":"recheck"}],"details":{},"checking":"","known":""},"writes_will_stop":{"id":"writes_will_stop:{database}:{schema}.{table}","kind":"issue","database":"{database}","urgency":"now","title":"{database} could stop accepting writes","effect":"Your app could not save anything then. Postgres must first clean up {table}.","todo":"Press Do it to start the cleanup now.","who":"you","sure":"The cleanup can take hours, but it does not block your app.","undo":"This changes no data, so there is nothing to undo.","buttons":[{"label":"Do it","do":"approve"},{"label":"Not now","do":"later"},{"label":"Show the steps","do":"open"}],"object":"{schema}.{table}","details":{"sql":["VACUUM {schema}.{table};"],"evidence":["age {age}"]},"checking":"","known":""},"deleted_rows":{"id":"deleted_rows:{database}:{schema}.{table}","kind":"issue","database":"{database}","urgency":"tidy","title":"{table} is full of deleted rows","effect":"They take up {size} that new rows could use.","todo":"Press Do it to clean up the table.","who":"you","sure":"The cleanup does not block your app.","undo":"This changes no data, so there is nothing to undo.","buttons":[{"label":"Do it","do":"approve"},{"label":"Not now","do":"later"},{"label":"Never for this table","do":"never"}],"object":"{schema}.{table}","details":{"sql":["VACUUM (ANALYZE) {schema}.{table};"],"evidence":["the table keeps its size on disk; new rows fill the free space"]},"checking":"","known":""},"unused_index":{"id":"unused_index:{database}:{schema}.{table}.{index}","kind":"issue","database":"{database}","urgency":"tidy","title":"An index on {table} looks unused","effect":"It takes up {size} and slows down each new row.","todo":"Press Do it to remove it.","who":"you","sure":"Nothing here used it in {duration}.","undo":"Undo builds it again.","buttons":[{"label":"Do it","do":"approve"},{"label":"Not now","do":"later"},{"label":"Never for this table","do":"never"}],"object":"{schema}.{table}","names":"Removes {index}.","details":{"sql":["DROP INDEX CONCURRENTLY {schema}.{index};"],"not_checked":["use on read-only copies","reports that run every few months: they may still need it"]},"checking":"pg_sage watches for 7 days that nothing misses it.","known":""},"broken_index":{"id":"broken_index:{database}:{schema}.{table}.{index}","kind":"issue","database":"{database}","urgency":"tidy","title":"An index on {table} is broken","effect":"Postgres cannot use it, but writes may still pay for it.","todo":"Press Remove that index.","who":"you","undo":"This cannot be undone, but nothing is lost.","buttons":[{"label":"Remove that index","do":"approve","confirm":{"title":"Remove that index?","lines":["Postgres cannot use it, so nothing is lost."],"yes":"Remove that index","no":"Keep it"}},{"label":"Not now","do":"later"},{"label":"Never for this table","do":"never"}],"object":"{schema}.{table}","names":"Removes {index}.","details":{"sql":["DROP INDEX CONCURRENTLY {schema}.{index};"]},"checking":"pg_sage watches for 7 days that nothing misses it.","known":""},"old_backup":{"id":"old_backup:{database}","kind":"issue","database":"{database}","urgency":"plan","horizon":"this week","title":"New data in {database} is not backed up","effect":"If the server breaks, you lose the last {duration} of work.","todo":"Check why the backup stopped.","who":"you","buttons":[{"label":"I fixed it, check again","do":"recheck"},{"label":"Show the steps","do":"open"}],"details":{},"checking":"","known":""},"test_restore_failed":{"id":"test_restore_failed:{database}","kind":"issue","database":"{database}","urgency":"plan","horizon":"this week","title":"A test restore of {database} failed","effect":"The backup may not work when you need it.","doing":"pg_sage tried it on a copy, so your app was not touched.","todo":"Make a new backup, then press Try again.","who":"you","buttons":[{"label":"Try again","do":"retry"},{"label":"Show details","do":"open"}],"details":{"evidence":["{error}"]},"checking":"","known":""},"sync_tool_stopped":{"id":"sync_tool_stopped:{database}:{tool}","kind":"issue","database":"{database}","urgency":"plan","horizon":"this week","title":"{tool} stopped reading from {database}","effect":"Postgres keeps {size} of old data for it, and the disk fills up.","todo":"Restart it, or tell pg_sage that you no longer use it.","who":"you","buttons":[{"label":"We no longer use it","do":"answer"},{"label":"Show the steps","do":"open"},{"label":"Not now","do":"later"}],"object":"{tool}","details":{},"checking":"","known":""},"copy_behind":{"id":"copy_behind:{database}:{replica}","kind":"issue","database":"{database}","urgency":"plan","horizon":"this week","title":"The copy {replica} is {duration} behind","effect":"Pages that read from it show old data.","todo":"Check whether it is too busy or has lost its network.","who":"you","buttons":[{"label":"Check again","do":"recheck"},{"label":"Show the steps","do":"open"}],"object":"{replica}","details":{},"checking":"","known":""},"query_got_slower":{"id":"query_got_slower:{database}:{query}","kind":"issue","database":"{database}","urgency":"plan","horizon":"this week","title":"A search on {table} got {times} slower","effect":"It now takes {after} and took {before} last week.","todo":"Press Do it to let Postgres study the table again.","who":"you","sure":"pg_sage thinks Postgres picked a worse way to find the rows.","undo":"This changes no data, so there is nothing to undo.","buttons":[{"label":"Do it","do":"approve"},{"label":"Not now","do":"later"},{"label":"Never for this table","do":"never"}],"object":"{schema}.{table}","details":{"sql":["ANALYZE {schema}.{table};"]},"checking":"","known":""},"unsafe_writes":{"id":"unsafe_writes:{database}","kind":"issue","database":"{database}","urgency":"now","title":"A power cut can destroy {database}","effect":"Postgres does not wait until your data is safe on disk.","todo":"Turn safe writes on again, as the steps show.","who":"you","buttons":[{"label":"Show the steps","do":"open"},{"label":"I fixed it, check again","do":"recheck"}],"details":{"sql":["ALTER SYSTEM SET fsync = on;","SELECT pg_reload_conf();","-- then run sync once on the server, so that older writes reach the disk"]},"checking":"","known":""},"job_failed":{"id":"job_failed:{database}:{job}","kind":"issue","database":"{database}","urgency":"plan","horizon":"this week","title":"The job {job} failed {times} today","effect":"The work it should do is not done.","todo":"Look at the error, then fix or stop the job.","who":"you","buttons":[{"label":"Show the error","do":"open"},{"label":"Not now","do":"later"}],"object":"{job}","details":{"evidence":["{error}"]},"checking":"","known":""}};
+// data.js: the example database "shop". Row counts, sizes and times were measured on the
+// review's test copy (Postgres 17, 2026-12-22). Sessions, dates and free space are examples.
+const TABLES = ['customers', 'orders', 'order_items', 'events', 'tickets'];
+
+const ACCESS_SQL = [
+  '-- Run once as postgres, connected to shop. Afterwards sage_agent can also read and change '
+    + 'the rows of these tables.',
+  '-- It locks each table for a moment. If one is busy, nothing changes: run it again.',
+  'BEGIN;',
+  "SET LOCAL lock_timeout = '2s';",
+  'CREATE ROLE shop_owner NOLOGIN;',
+  '-- So that postgres keeps its rights:',
+  'GRANT shop_owner TO CURRENT_USER WITH INHERIT TRUE;',
+  'GRANT USAGE, CREATE ON SCHEMA public TO shop_owner;',
+  ...TABLES.map((t) => `ALTER TABLE public.${t} OWNER TO shop_owner;`),
+  'GRANT shop_owner TO sage_agent WITH INHERIT TRUE;',
+  '-- Lets pg_sage end a stuck session:',
+  'DO $$ BEGIN GRANT pg_signal_backend TO sage_agent WITH INHERIT TRUE;',
+  'EXCEPTION WHEN insufficient_privilege THEN',
+  "  RAISE NOTICE 'An administrator must give pg_signal_backend.'; END $$;",
+  'COMMIT;',
+].join('\n');
+
+const ACCESS_BACK_SQL = [
+  'REVOKE shop_owner FROM sage_agent;',
+  'REVOKE pg_signal_backend FROM sage_agent;',
+].join('\n');
+
+const DUMP_CMD = 'pg_dump -Fc -h db.shop.example -U backup_user -d shop -f shop.dump';
+
+const RESTORE_STEPS = [
+  'Make an empty database next to shop, for example shop_restore_test. It needs about 124 MB.',
+  'Restore the newest backup into it.',
+  'Compare the number of rows in orders with shop.',
+  'Come back and press I tested it.',
+];
+
+const TICKET_SQL = [
+  'ALTER SEQUENCE public.tickets_id_seq AS bigint;',
+  'ALTER TABLE public.tickets ALTER COLUMN id TYPE bigint;',
+].join('\n');
+
+const AGENT_TEXT = [
+  'Database: shop (Postgres 17). Table: public.tickets, about 1,000 rows.',
+  'Problem: tickets.id is a 32-bit integer and its counter is at 1,900,000,000',
+  'of 2,147,483,647. After the last number, inserts fail.',
+  'Task: move tickets.id to bigint.',
+  '1. Find every place in the app that stores a ticket ID in a 32-bit type. Fix it first.',
+  '2. Add a migration with:',
+  TICKET_SQL,
+  '3. The second command locks the table while it runs. Set lock_timeout to 2s.',
+  '4. Do not run this on shop. Open a pull request.',
+].join('\n');
+
+// One record per problem. The words of its card come from the catalogue (`copy`, `values`).
+// `kind` is the kind of change; without it a person has to act.
+const BUILD_BLOCKS = 'No. Your app can read and write.';
+const ISSUES = {
+  'orders-stuck': {
+    copy: 'lock_pileup', kind: 'stuck_work', area: 'Speed', table: 'orders',
+    values: { table: 'orders', waiters: '4 sessions', app: 'nightly-report',
+      freed: '4 waiting sessions', pid: '20048', state: 'idle in transaction' },
+    ignore: 'More sessions may wait behind it. If they use up all connections, '
+      + 'the whole app stops answering.',
+    plan: 'End the one session that holds orders. What it had not saved is lost. '
+      + 'The others can then go on.',
+    time: 'About 1 second (estimate)', blocks: 'No. It frees the sessions that wait.',
+    waiting: 'End a session of nightly-report', working: 'Ending a session of nightly-report',
+    done: 'Ended a session of nightly-report',
+    banner: 'Ending the session that holds up orders',
+    result: 'helped', resultText: 'All 4 sessions went on.', undoSql: '',
+    evidence: ['Holder: process 20048, user shop_app, program nightly-report, idle in '
+      + 'transaction since 14:02:11, holds a row lock on public.orders.',
+    'Waiting behind it, or behind each other (pg_blocking_pids): 20051, 20054, 20060, 20063.',
+    'Not checked: what the program nightly-report was doing outside the database.'],
+  },
+  'shop-unreachable': {
+    copy: 'database_unreachable', kind: '', area: 'Safety', table: '', values: {},
+    ignore: 'If the server is down, your app cannot read or save anything.',
+    steps: ['Open your app. If it works, only pg_sage has lost its way in.',
+      'If it does not work, look at the server or at the status page of your host.',
+      'If the server runs, check whether the address or the password of pg_sage has changed.'],
+    sql: '', undoSql: '',
+    evidence: ['connect db.shop.example:5432: connection refused, 14:02:40 to now.',
+      'Not checked: everything inside the database since 14:02.'],
+  },
+  'shop-backup': {
+    copy: 'no_known_backup', kind: '', area: 'Backups', table: '', values: {},
+    ignore: 'Nothing changes today. If data is deleted by mistake, you may have no way back.',
+    sql: 'SHOW archive_mode;', undoSql: '',
+    evidence: ['archive_mode = off. A host or a separate tool may still make backups.'],
+  },
+  'restore-test': {
+    copy: 'restore_not_tested', kind: '', area: 'Backups', table: '', values: {},
+    ignore: 'Nothing changes today. You would find out about a broken backup on the day that '
+      + 'you need it.',
+    steps: RESTORE_STEPS, sql: 'SELECT count(*) FROM public.orders;', undoSql: '',
+    evidence: ['Backup owner: given by you in Setup.', 'Last test restore: none recorded.',
+      'archive_mode = off on this server.'],
+  },
+  'orders-cleanup': {
+    copy: 'cleanup_switched_off', kind: 'table_settings', area: 'Speed', table: 'orders',
+    noUndo: true, values: { table: 'orders' },
+    ignore: 'Nothing breaks today. orders grows with every change, and reading it takes longer.',
+    plan: 'Change one setting on orders, so that Postgres cleans the table by itself again. '
+      + 'Somebody turned it off by hand, perhaps for a big load.',
+    time: 'Under 1 second (estimate)', blocks: BUILD_BLOCKS,
+    waiting: 'Change the cleanup settings of orders',
+    working: 'Changing the cleanup settings of orders',
+    done: 'Changed the cleanup settings of orders', result: 'not_measurable',
+    resultText: 'Cleanup is on. Its first run comes when more rows are deleted.', undoSql: '',
+    evidence: ['reloptions of public.orders: autovacuum_enabled=false.',
+      '4,480 dead tuples, 0.78% of the table (pgstattuple).',
+      'Autovacuum starts at about 78,700 dead tuples (50 + 20% of 393,261 rows).'],
+  },
+  'ticket-ids': {
+    copy: 'id_counter', kind: 'schema', area: 'Space', table: 'tickets',
+    values: { table: 'tickets', column: 'id', used: '88' },
+    ignore: 'Nothing breaks today. On the day that the numbers run out, every new row in tickets '
+      + 'fails.',
+    steps: ['A developer checks that the app can store larger ID numbers.',
+      'Small table: run the commands under Details. Big table: they lock it for long, so add a '
+        + 'new column and fill it step by step.',
+      'pg_sage sees the change by itself and closes this issue.'],
+    sql: TICKET_SQL, undoSql: '', undoFact: 'pg_sage cannot undo this.',
+    evidence: ['public.tickets_id_seq: last_value 1,900,000,000 of 2,147,483,647 (88.5%).',
+      'Narrowest column that stores it: public.tickets.id (integer).',
+      'Not checked: app code and other systems that store ticket IDs.'],
+  },
+  'orders-delete': {
+    copy: 'unindexed_foreign_key', checkCopy: 'change_checking.foreign_key',
+    kind: 'index_add', area: 'Speed', table: 'order_items',
+    values: { table: 'order_items', parent: 'orders', rows: '500,000 rows', size: '9 MB',
+      column: 'order_id', index: 'order_items_order_id_fk_idx', before: '12 ms' },
+    ignore: 'Nothing breaks. Deleting from orders gets slower as order_items grows. '
+      + 'It is safe to leave this for now.',
+    plan: 'Add one index on order_items. Postgres can then find the matching rows '
+      + 'without reading the whole table. It needs about 9 MB.',
+    time: 'About 1 second (estimate)', blocks: BUILD_BLOCKS,
+    waiting: 'Add an index to order_items', working: 'Adding an index to order_items',
+    done: 'Added an index to order_items',
+    result: 'helped', resultText: 'Deleting an order: about 12 ms before, under 1 ms now.',
+    undoSql: 'DROP INDEX CONCURRENTLY public.order_items_order_id_fk_idx;',
+    evidence: ['Foreign key order_items_order_id_fkey has no index on order_id.',
+      'Check per delete: 11.9 ms on average over 20 deletes, 500,000 rows read each time.',
+      'Free space: 38 GB. The index needs about 9 MB.',
+      'Not checked: how often the app deletes orders.'],
+  },
+  'orders-twin': {
+    copy: 'duplicate_index', checkCopy: 'change_checking.removal',
+    kind: 'index_remove', area: 'Speed', table: 'orders',
+    values: { table: 'orders', size: '3.5 MB', index: 'idx_orders_status_b',
+      keep: 'idx_orders_status_a' },
+    ignore: 'Nothing breaks. It is safe to leave this for now.',
+    plan: 'Check once more that the other copy is there and works. Then remove the spare one.',
+    time: 'Under 1 second (estimate)', blocks: BUILD_BLOCKS,
+    waiting: 'Remove an index from orders', working: 'Removing an index from orders',
+    done: 'Removed an index from orders',
+    result: 'helped', resultText: '3.5 MB is free again. The other copy is still in use.',
+    undoSql: 'CREATE INDEX CONCURRENTLY idx_orders_status_b\n  ON public.orders (status);',
+    evidence: ['Keeps public.idx_orders_status_a. Removes public.idx_orders_status_b.',
+      'Same table, column, operator class, collation and predicate.',
+      'No constraint uses either index.', 'Not checked: use on read replicas. shop has none.'],
+  },
+  'customer-email': {
+    copy: 'slow_query_needs_index', checkCopy: 'change_checking',
+    kind: 'index_add', area: 'Speed', table: 'customers',
+    values: { table: 'customers', column: 'email', index: 'customers_email_idx',
+      duration: '0.7 ms', calls: '9,000 times', saved: '6 seconds' },
+    ignore: 'Nothing breaks. The search gets slower as customers grows.',
+    plan: 'Add one index on customers, so that the search reads far fewer rows. '
+      + 'If no search uses it in 3 days, pg_sage removes it again.',
+    time: 'About 1 second (estimate)', blocks: BUILD_BLOCKS,
+    waiting: 'Add an index to customers', working: 'Adding an index to customers',
+    done: 'Added an index to customers',
+    result: 'helped', resultText: 'A search by email: 0.7 ms before, under 0.1 ms now.',
+    undoSql: 'DROP INDEX CONCURRENTLY public.customers_email_idx;',
+    evidence: ['Measured before and after: 0.72 ms and 0.015 ms. Index size 808 kB.'],
+  },
+  'orders-stats': {
+    copy: 'missing_statistics', kind: 'upkeep', area: 'Speed', table: 'orders',
+    values: { table: 'orders', rows: '390,000 rows', last: 'never' }, nothingToUndo: true,
+    ignore: 'Nothing breaks. Pages that use orders may stay slower than they have to be.',
+    plan: 'Let Postgres read a sample of orders and update what it knows about it.',
+    time: 'Under 1 minute (estimate)', blocks: BUILD_BLOCKS,
+    waiting: 'Refresh what Postgres knows about orders',
+    working: 'Refreshing what Postgres knows about orders',
+    done: 'Refreshed what Postgres knows about orders',
+    result: 'not_measurable', resultText: 'No query was slow because of this.', undoSql: '',
+    evidence: ['public.orders had no statistics after it was loaded.'],
+  },
+};
+
+const RISKS = {
+  upkeep: 'This changes no data and does not block your app.',
+  index_add: 'It can take long while old work is open, and cleanup of this table waits meanwhile. '
+    + 'If it fails, pg_sage removes what is left.',
+  index_remove: 'A search that used this index can get slower until you undo this.',
+  table_settings: 'This changes a setting of this table, not the data in it.',
+  stuck_work: 'What that session has not saved yet is lost.',
+  schema: 'This can make your app wait, and old app code may stop working.',
+};
+
+const BACKUP_COPY = { none: 'backup_nobody', unsure: 'backup_unsure' };
+const BACKUP_STEPS = {
+  none: { command: DUMP_CMD, steps: ['On another machine, run the command below.',
+    'Check that the file is there and is not empty.',
+    'Run it every night, then answer the question again.'] },
+  unsure: { steps: ['Look in the control panel of your host for “backups” or “snapshots”.',
+    'Ask whoever set up the server.', 'Then answer the question below again.'] },
+};
+
+const KINDS = [
+  ['upkeep', 'Clean up tables and refresh their numbers'],
+  ['index_add', 'Add an index'],
+  ['table_settings', 'Change the cleanup settings of a table'],
+  ['index_remove', 'Remove an index'],
+  ['server_settings', 'Change server settings'],
+  ['schema', 'Change tables and columns'],
+  ['security', 'Change who can do what'],
+  ['stuck_work', 'End a session that holds up others'],
+];
+
+const ALWAYS_ASK = [
+  'Delete data, or anything that cannot be rebuilt exactly',
+  'Remove an index',
+  'Change table columns or their types',
+  'Restart, switch or upgrade the server',
+  'Change permissions or security',
+  'Anything that costs money',
+  'Anything expected to block writes for more than 1 second',
+  'Anything that pg_sage cannot undo or check',
+];
+
+const PERMISSIONS = {
+  watch: ['Watch only', 'pg_sage looks and tells you. It changes nothing.'],
+  ask: ['Ask me first', 'pg_sage prepares each change and waits for your yes.'],
+  act: ['Do safe things and tell me',
+    'pg_sage does routine work alone, tells you, and asks about the rest.'],
+};
+
+const BACKUP_BY = {
+  host: ['My host does it', 'For example RDS, Cloud SQL, Supabase or Neon.'],
+  own: ['My own script or tool does it', 'For example pg_dump every night.'],
+  none: ['Nobody does it', 'pg_sage shows you how to start.'],
+  unsure: ['I am not sure', 'pg_sage shows you how to find out.'],
+};
+
+const ADVANCED = [
+  ['checkup', 'Check-up'], ['workload', 'Workload'], ['database', 'Database details'],
+  ['history', 'Full record'], ['messages', 'Message log and rules'],
+  ['agents', 'Agents'], ['people', 'People'], ['facts', 'Facts'], ['runbooks', 'Runbooks'],
+  ['slos', 'SLOs'], ['all-settings', 'All settings'], ['breakroom', 'Breakroom'],
+];
+const ACCOUNT = [['account', 'Your account'], ['sign-out', 'Sign out']];
+
+// words.js: the words of each card, filled from CATALOGUE, and the reason for each decision.
+// sidecar/web/scripts/comprehension.mjs puts CATALOGUE here from the catalogue of the product, so both always agree.
+const fill = (text, values) => (text || '').replace(/\{(\w+)\}/g,
+  (all, name) => (name in values ? values[name] : all));
+
+const minutesSince = (d, end = now()) => {
+  const n = Math.max(1, Math.round((end - d) / 60000));
+  return `${n} ${n === 1 ? 'minute' : 'minutes'}`;
+};
+
+// cardWords: title, effect, doing, todo, sure, undo, checking, known, names, urgency, horizon,
+// who, buttons, cardId, sql.
+function cardWords(id, name) {
+  const card = CATALOGUE[name || ISSUES[id].copy];
+  const values = { database: 'shop', schema: 'public', duration: minutesSince(STUCK_SINCE),
+    ...ISSUES[id].values };
+  const out = { urgency: card.urgency, horizon: card.horizon || '', who: card.who,
+    buttons: card.buttons.map((b) => (b.confirm ? { ...b, confirm: {
+      title: fill(b.confirm.title, values), lines: b.confirm.lines.map((t) => fill(t, values)),
+      yes: fill(b.confirm.yes, values), no: fill(b.confirm.no, values) } } : b)),
+    cardId: fill(card.id, values), object: fill(card.object, values) };
+  ['title', 'effect', 'doing', 'todo', 'sure', 'undo', 'checking', 'known',
+    'names'].forEach((k) => {
+    out[k] = fill(card[k], values);
+  });
+  const sql = ((card.details || {}).sql || []).map((s) => fill(s, values)).join('\n');
+  return sql ? { ...out, sql } : out;
+}
+
+// issueOf: the issue as it is now. Some words depend on your answers or on the time.
+function issueOf(id) {
+  const name = id === 'shop-backup' && BACKUP_COPY[S.backup];
+  const issue = { ...ISSUES[id], ...cardWords(id, name) };
+  if (name) Object.assign(issue, BACKUP_STEPS[S.backup]);
+  if (id === 'orders-stuck' && endsAlone()) {
+    issue.doing = `pg_sage ends it at ${clock(stuckDue())} if it still blocks others.`;
+  }
+  return issue;
+}
+
+const REASONS = {
+  allowed: ['You allowed this kind of change, so pg_sage does it and tells you.',
+    'You don\'t need to do anything.'],
+  ask_first: ['You asked pg_sage to check with you before each change.', ''],
+  always_ask: ['pg_sage always asks before this kind of change.', ''],
+  learning_week: ['pg_sage is still learning this database: day {day} of 7.', ''],
+  stepped_back: ['Two changes like this were undone in 30 days, so pg_sage asks again.', ''],
+  stuck_work_off: ['You have not allowed pg_sage to end stuck sessions by itself.', ''],
+  stuck_too_early: ['It has not been stuck for {minutes} minutes yet.', ''],
+  no_undo: ['pg_sage cannot undo this change or check that it helped, so it asks first.', ''],
+  decided_before: ['You decided about this change before, so pg_sage asks you again.', ''],
+  watch_only: ['pg_sage only watches this database, so it changed nothing.',
+    'Choose Ask me first if you want pg_sage to offer fixes.'],
+  missing_privilege: ['pg_sage is not allowed to make this change yet.',
+    'Give pg_sage access first.'],
+  emergency_stop: ['All changes are stopped on this database, so nothing runs.',
+    'Press Resume changes when you are ready.'],
+  away: ['pg_sage cannot reach shop.', 'Get shop back first.'],
+};
+function reasonOf(code) {
+  const values = { day: S.day, minutes: S.stuckMinutes };
+  return REASONS[code].map((t) => fill(t, values));
+}
+
+// store.js: the one state in memory, the permission decision and the life of a change.
+// The real product does all of this on the server. Pages only read and render it.
+let S = null;
+const DAY = 86400000;
+const START = new Date(2026, 11, 22, 14, 6);
+const WORK_MS = 2500;
+const STUCK_SINCE = new Date(2026, 11, 22, 14, 2);
+
+const OPEN_ISSUES = ['orders-cleanup', 'ticket-ids', 'orders-delete', 'orders-twin'];
+const EARLIER = [['orders-stats', 1, 'you', 'not_measurable'],
+  ['customer-email', 2, 'you', 'helped']];
+
+// `day` is the day of the learning week. Day 4 is 22 December, so day 12 is eight days later.
+const SCENARIOS = {
+  'first-hour': {
+    name: 'First hour', day: 1, issues: ['shop-backup', 'ticket-ids', 'orders-delete'],
+    access: false, backup: null, tested: '', reach: null, permissionSaved: false,
+    notChecked: ['Speed needs a day of activity'],
+  },
+  plan: { name: 'Things to plan', day: 4, issues: OPEN_ISSUES, changes: EARLIER },
+  clear: {
+    name: 'All clear', day: 12, skipped: 8, issues: [], level: 'act',
+    changes: [['orders-stats', 0, 'pg_sage', 'not_measurable'],
+      ['orders-delete', 6, 'you', 'helped'], ['orders-twin', 7, 'you', 'helped'],
+      ['orders-cleanup', 7, 'you', 'not_measurable']],
+    closed: { 'ticket-ids': 'Solved by a developer on 24 Dec' },
+  },
+  outage: { name: 'Outage', day: 4, issues: ['orders-stuck', ...OPEN_ISSUES], changes: EARLIER },
+  unreachable: {
+    name: 'Can\'t tell', day: 4, issues: ['shop-unreachable', ...OPEN_ISSUES], reachable: false,
+    notChecked: ['shop has not answered since 14:02'], changes: EARLIER,
+  },
+};
+
+function change([issue, daysAgo, by, resultState]) {
+  const at = new Date(START.getTime() + (S.skipped - daysAgo) * DAY - 3 * 3600000);
+  return { issue, at, by, runState: 'done', resultState, undoing: false };
+}
+
+const MAIL = { host: 'gmail', region: '', server: '', port: '587', user: '', pass: '' };
+
+function load(key) {
+  if (S) S.timers.forEach(clearTimeout);
+  const base = { access: true, backup: 'host', tested: '3\u00a0Dec', reach: 'chat',
+    ...SCENARIOS[key] };
+  S = {
+    key, day: base.day, skipped: base.skipped || 0, loadedAt: Date.now(), timers: [], tries: 0,
+    issues: [...base.issues], changes: [], closed: { ...(base.closed || {}) }, later: {}, never: {},
+    asked: {}, events: [], reachable: base.reachable !== false, notChecked: base.notChecked || [],
+    access: base.access, level: base.level || 'ask',
+    permissionSaved: base.permissionSaved !== false, stuckOn: false, stuckMinutes: 5,
+    backup: base.backup, tested: base.tested, reach: base.reach,
+    chatUrl: base.reach ? 'https://hooks.slack.com/services/example' : '',
+    email: '', mail: { ...MAIL }, publicUrl: 'https://sage.shop.example',
+    stopped: false, stoppedAt: null, offerDeclined: false, chat: [], form: {},
+    settings: { when: 'any', weekly: 'Monday', restore: '3 months', limit: 'normal',
+      zone: 'Local time' },
+  };
+  S.changes = (base.changes || []).map(change);
+}
+
+function now() {
+  return new Date(START.getTime() + S.skipped * DAY + (Date.now() - S.loadedAt));
+}
+const two = (n) => String(n).padStart(2, '0');
+// clock: your own time zone. With the setting UTC, the time says so.
+const clock = (d) => (S.settings.zone === 'UTC'
+  ? `${two(d.getUTCHours())}:${two(d.getUTCMinutes())} UTC`
+  : `${two(d.getHours())}:${two(d.getMinutes())}`);
+const since = () => clock(STUCK_SINCE);
+function dayName(d) {
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }).replace(' ', '\u00a0');
+}
+function when(d) {
+  const today = dayName(d) === dayName(now());
+  return today ? `Today ${clock(d)}` : `${dayName(d)} ${clock(d)}`;
+}
+const plusDays = (n) => new Date(now().getTime() + n * DAY);
+const learned = () => S.day > 7;
+const learningEnds = () => dayName(plusDays(8 - S.day));
+
+// decide: the one answer to "may this change run?". Every answer has a reason from REASONS.
+function decide(kind, level = S.level, stuckOn = S.stuckOn) {
+  if (S.stopped) return ['refuse', 'emergency_stop'];
+  if (!S.reachable) return ['refuse', 'away'];
+  if (level === 'watch') return ['tell', 'watch_only'];
+  if (!S.access) return ['tell', 'missing_privilege'];
+  return level === 'ask' ? ['ask', 'ask_first'] : decideAct(kind, stuckOn);
+}
+
+function decideAct(kind, stuckOn) {
+  if (kind === 'upkeep') return ['run', 'allowed'];
+  if (steppedBack(kind)) return ['ask', 'stepped_back'];
+  if (kind === 'index_add' || kind === 'table_settings') {
+    return learned() ? ['run', 'allowed'] : ['ask', 'learning_week'];
+  }
+  if (kind === 'stuck_work') return stuckOn ? ['run', 'allowed'] : ['ask', 'stuck_work_off'];
+  return ['ask', 'always_ask'];
+}
+
+// steppedBack: two undone changes of one kind in 30 days, and pg_sage asks again.
+function steppedBack(kind) {
+  return S.changes.filter((c) => ISSUES[c.issue].kind === kind && c.resultState === 'undone'
+    && now() - c.undoneAt < 30 * DAY).length > 1;
+}
+
+const stuckDue = () => new Date(STUCK_SINCE.getTime() + S.stuckMinutes * 60000);
+// endsAlone: pg_sage will end the session at stuckDue, unless you end it or press Cancel first.
+const endsAlone = () => S.stuckOn && S.reachable && !S.stopped && !S.asked['orders-stuck']
+  && now() < stuckDue();
+
+// decideIssue: facts about this one change can only make the answer more careful.
+function decideIssue(id) {
+  const [verdict, code] = decide(ISSUES[id].kind);
+  if (verdict !== 'run') return [verdict, code];
+  if (ISSUES[id].noUndo) return ['ask', 'no_undo'];
+  if (S.asked[id]) return ['ask', 'decided_before'];
+  if (id === 'orders-stuck' && now() < stuckDue()) return ['ask', 'stuck_too_early'];
+  return [verdict, code];
+}
+
+const LABELS = {
+  checking: 'Done, checking that it helps', helped: 'Done, it helped',
+  no_clear_effect: 'Done, no clear effect', not_measurable: 'Done, cannot be measured',
+  undone: 'Undone',
+};
+function label(c) {
+  if (c.undoing || c.runState === 'running') return 'Working';
+  if (c.runState === 'scheduled') return 'Scheduled for 02:00';
+  if (c.runState === 'cancelled') return `Did not run (${c.why})`;
+  return LABELS[c.resultState];
+}
+
+// changeText: "Added" only when it was added.
+const TENSE = { done: 'done', running: 'working' };
+const changeText = (c) => ISSUES[c.issue][TENSE[c.runState] || 'waiting'];
+const latest = (issue) => S.changes.find((c) => c.issue === issue);
+const isLive = (c) => c.undoing || ['running', 'scheduled'].includes(c.runState);
+const canUndo = (c) => c.runState === 'done' && !c.undoing && c.resultState !== 'undone'
+  && Boolean(ISSUES[c.issue].undoSql) && S.reachable;
+
+// statusOf: one status per issue. Home, Issues, Changes and Ask all use this text.
+function statusOf(id) {
+  const c = latest(id);
+  if (c && isLive(c)) return { key: 'working', text: label(c) };
+  if (S.never[id]) return { key: 'never', text: `Never for ${ISSUES[id].table}` };
+  if (S.later[id] && !isNow(id)) {
+    return { key: 'later', text: `Not now, until ${dayName(S.later[id])}` };
+  }
+  if (c && c.resultState === 'checking') return { key: 'checking', text: label(c) };
+  if (S.closed[id]) return { key: 'fixed', text: S.closed[id] };
+  if (!S.issues.includes(id)) return { key: 'fixed', text: c ? label(c) : 'Solved',
+      tone: c && c.resultState };
+  return openStatus(id, ISSUES[id]);
+}
+
+// "Not now" on an Act now card is one hour of quiet. The card stays, and Home still says Act now.
+const isNow = (id) => cardOfCopy(id).urgency === 'now';
+const cardOfCopy = (id) => CATALOGUE[ISSUES[id].copy];
+const hasFix = (id) => Boolean(ISSUES[id].kind) && cardOfCopy(id).who !== 'developer';
+
+function openStatus(id, issue) {
+  if (S.later[id]) return { key: 'open', text: `Not now, until ${clock(S.later[id])}` };
+  if (cardOfCopy(id).who === 'developer') return { key: 'open', text: 'Needs a developer' };
+  if (!issue.kind) return { key: 'open', text: 'Needs you' };
+  const [verdict] = decideIssue(id);
+  if (verdict === 'ask') return { key: 'waiting', text: 'Waiting for you' };
+  if (verdict === 'run') return { key: 'open', text: 'Starts soon' };
+  if (verdict === 'refuse') return { key: 'open', text: 'On hold' };
+  return { key: 'open', text: S.level === 'watch' ? 'Only watching' : 'Needs access' };
+}
+
+function idsWith(...keys) {
+  const all = [...new Set([...S.issues, ...S.changes.map((c) => c.issue),
+    ...Object.keys(S.closed)])];
+  return all.filter((id) => keys.includes(statusOf(id).key));
+}
+const waitingIds = () => idsWith('waiting');
+const openIds = () => idsWith('open', 'waiting');
+
+function later(ms, fn) {
+  S.timers.push(setTimeout(fn, ms));
+}
+
+function start(id, by) {
+  const scheduled = S.settings.when === 'night' && !isNow(id);
+  const c = { issue: id, at: now(), by, runState: scheduled ? 'scheduled' : 'running',
+    resultState: 'none', undoing: false };
+  S.changes.unshift(c);
+  if (scheduled) say(`Scheduled for 02:00: ${ISSUES[id].waiting}.`);
+  else work(c);
+}
+
+function work(c) {
+  c.runState = 'running';
+  say(`Working: ${ISSUES[c.issue].working}.`);
+  later(WORK_MS, () => finish(c));
+}
+
+function finish(c) {
+  if (c.runState !== 'running') return;
+  c.runState = 'done';
+  c.resultState = c.issue === 'orders-stuck' ? 'helped' : 'checking';
+  S.issues = S.issues.filter((id) => id !== c.issue);
+  say(`${label(c)}: ${ISSUES[c.issue].done}.`);
+  render();
+}
+
+function undo(c) {
+  c.undoing = true;
+  S.asked[c.issue] = true;
+  say(`Working: undoing “${ISSUES[c.issue].done}”.`);
+  later(WORK_MS, () => {
+    if (!c.undoing) return;
+    c.undoing = false;
+    c.resultState = 'undone';
+    c.undoneAt = now();
+    if (!S.issues.includes(c.issue)) S.issues.push(c.issue);
+    S.later[c.issue] = plusDays(7);
+    say(`Undone: ${ISSUES[c.issue].done}.`);
+    render();
+  });
+}
+
+// cancelChanges stops changes with a reason. An undo that runs goes on: it puts things back.
+function cancelChanges(states, why) {
+  const hit = S.changes.filter((c) => states.includes(c.runState));
+  hit.forEach((c) => Object.assign(c, { runState: 'cancelled', why }));
+  return hit.length;
+}
+
+// runAllowed: with "Do safe things and tell me", allowed work starts without a question.
+function runAllowed() {
+  S.issues.filter((id) => hasFix(id)
+    && ['open', 'waiting'].includes(statusOf(id).key) && decideIssue(id)[0] === 'run')
+    .forEach((id) => start(id, 'pg_sage'));
+}
+
+// watchStuck: comes back when the time that you allowed for stuck work is over.
+function watchStuck() {
+  if (!S.stuckOn || !S.issues.includes('orders-stuck') || now() >= stuckDue()) return;
+  later(stuckDue() - now(), () => { runAllowed(); render(); });
+}
+
+// A result can come after one day. The removal of an index is watched for 7 days.
+const CHECK_DAYS = { index_remove: 7 };
+const isOver = (c) => now() - c.at >= (CHECK_DAYS[ISSUES[c.issue].kind] || 1) * DAY;
+
+function skipDay() {
+  S.skipped += 1;
+  S.day += 1;
+  S.notChecked = S.reachable ? [] : S.notChecked;
+  S.changes.forEach((c) => {
+    if (c.runState === 'scheduled') work(c);
+    else if (c.resultState === 'checking' && !c.undoing && isOver(c)) settle(c);
+  });
+  Object.keys(S.later).filter((id) => S.later[id] <= now()).forEach((id) => delete S.later[id]);
+  runAllowed();
+}
+
+function settle(c) {
+  c.resultState = ISSUES[c.issue].result;
+  say(`${label(c)}: ${ISSUES[c.issue].done}.`);
+}
+
+function saveBackup(by, tested) {
+  S.backup = by;
+  S.tested = tested || '';
+  const missing = by === 'none' || by === 'unsure';
+  const keep = S.issues.filter((id) => id !== 'shop-backup' && id !== 'restore-test');
+  const add = missing ? ['shop-backup'] : ['restore-test'];
+  S.issues = tested && !missing ? keep : [...add, ...keep];
+  delete S.later['shop-backup'];
+  delete S.closed['restore-test'];
+  delete S.closed['shop-backup'];
+  if (!missing) S.closed['shop-backup'] = 'You answered this';
+  if (!missing && tested) S.closed['restore-test'] = 'You tested it';
+}
+
+function reached() {
+  S.reachable = true;
+  S.notChecked = [];
+  S.issues = S.issues.filter((id) => id !== 'shop-unreachable');
+  S.closed['shop-unreachable'] = `Back at ${clock(now())}, out of reach since ${since()}`;
+  S.events.unshift({ at: now(), text: 'Reached shop again', issue: 'shop-unreachable',
+    label: S.closed['shop-unreachable'] });
+  runAllowed();
+}
+
+// home.js: stands in for GET /api/v1/home. It returns the fields of that answer: scope, state,
+// sentence, note, checked, not_checked, cards (at most 4), more, aside, did, stepped_back, tiles,
+// setup, permission, counts, banner, stopped, databases, as_of, refresh_s.
+const URGENCY = { now: 'Act now', plan: 'Plan', tidy: 'Tidy up' };
+const RANK = { now: 0, plan: 1, tidy: 2 };
+const HORIZON = { 'this week': 0, 'this month': 1 };
+
+function button(text, act, arg, about, style = '') {
+  return { text, act, arg, about, style };
+}
+function link(text, href, about, style = '') {
+  return { text, href, about, style };
+}
+
+const BACKUP_ANSWER = { 'My host does': 'host', 'My own script does': 'own',
+  'Nobody, or not sure': 'unsure' };
+
+// toButton: one button of the catalogue. `do` says which operation it stands for.
+function toButton(id, issue, { label, do: op, confirm }) {
+  const own = `#issue/${id}`;
+  const make = {
+    approve: () => button(label, confirm ? 'confirm' : 'approve', id, issue.plan),
+    end_session: () => button(label, 'confirm', id, 'it holds up orders'),
+    later: () => button(label, 'later', id, issue.title, 'quiet'),
+    never: () => button(label, 'never', id, `${issue.table}, ${issue.title}`, 'quiet'),
+    copy: () => button(label, 'copyAgent', id, issue.title),
+    recheck: () => button(label, 'checkAgain', '', 'try to reach shop'),
+    open: () => link(label, own, issue.title),
+    answer: () => (BACKUP_ANSWER[label]
+      ? button(label, 'answerBackup', BACKUP_ANSWER[label], 'back up shop')
+      : id === 'restore-test' ? button(label, 'tested', '', 'the backup of shop')
+        : link(label, '#setup/3', 'who backs up shop?')),
+  }[op]();
+  return make;
+}
+
+// first: the first button is the main one, unless it only puts the card away.
+const first = (list) => list.map((b, i) => (i || b.style === 'quiet' ? b
+  : { ...b, style: 'main' }));
+
+function buttonsFor(id, issue) {
+  const [verdict, code] = hasFix(id) ? decideIssue(id) : ['ask'];
+  if (verdict !== 'ask') return first(heldButtons(id, issue, verdict, code));
+  const list = issue.buttons.filter((b) => b.do !== 'later' || !isNow(id))
+    .map((b) => toButton(id, issue, b));
+  if (id === 'orders-stuck' && endsAlone()) {
+    list.splice(1, 0, button('Cancel', 'cancel', id, 'pg_sage then asks you first'));
+  }
+  return first(list);
+}
+
+function heldButtons(id, issue, verdict, code) {
+  const steps = link('Show the steps', `#issue/${id}`, issue.title);
+  const wait = S.later[id] ? [] : [toButton(id, issue, { label: 'Not now', do: 'later' })];
+  if (verdict === 'run' || code === 'away') return [steps];
+  if (code === 'emergency_stop') {
+    return [button('Resume changes', 'toResume', '', `for ${issue.title}`), steps];
+  }
+  return [code === 'watch_only'
+    ? link('Change permission', '#permission', `so that pg_sage can ask about ${issue.title}`)
+    : link('Give access', '#setup/2', `so that pg_sage can solve ${issue.title}`), steps, ...wait];
+}
+
+// heldWords: when pg_sage may not do it, the card says why and what to do instead.
+function heldWords(id) {
+  if (!hasFix(id)) return {};
+  const [verdict, code] = decideIssue(id);
+  if (verdict === 'ask') return {};
+  const [Sure, Todo] = reasonOf(code);
+  return { Sure: verdict === 'run' ? '' : Sure, Todo, Undo: '' };
+}
+
+// fit: over 50 words the undo sentence ends at its colon. The question and the page have the rest.
+function fit(card) {
+  const text = [card.Title, card.Effect, card.Doing, card.Todo, card.Undo, card.Sure].join(' ');
+  return text.split(/\s+/).filter(Boolean).length > 50
+    ? { ...card, Undo: card.Undo.replace(/:.*$/, '.') } : card;
+}
+
+function cardOf(id) {
+  const issue = issueOf(id);
+  const status = statusOf(id);
+  const c = latest(id);
+  const card = { ID: id, Kind: issue.urgency === 'now' ? 'incident' : 'issue', Database: 'shop',
+    Urgency: issue.urgency, By: null, Horizon: issue.horizon, Title: issue.title,
+    Effect: issue.effect, Doing: issue.doing, Todo: issue.todo, Who: issue.who,
+    Sure: issue.sure, Undo: issue.undo, Names: issue.names,
+    Buttons: buttonsFor(id, issue), Object: issue.object,
+    status, ...heldWords(id) };
+  if (!['working', 'checking', 'fixed'].includes(status.key)) return fit(card);
+  return { ...card, ...runningWords(id, issue, c) };
+}
+
+const NOTHING_TO_DO = 'You don\'t need to do anything.';
+const CHECKS = 'pg_sage checks for up to 3 days that it helps.';
+function runningWords(id, issue, c) {
+  const live = c && isLive(c);
+  const doing = c && c.undoing ? 'pg_sage is undoing this change.'
+    : c && c.runState === 'scheduled' ? 'pg_sage does this at 02:00, in your quiet hours.'
+      : 'pg_sage is doing this now.';
+  const details = link('Show details', `#issue/${id}`, issue.title);
+  const after = !live && issue.checkCopy ? cardWords(id, issue.checkCopy) : {};
+  return { Kind: 'change', Title: live ? issue.title : after.title || issue.done || issue.title,
+    Effect: live && !c.undoing ? issue.effect : after.effect || '',
+    Doing: live ? doing : issue.checking || CHECKS, Todo: NOTHING_TO_DO, Sure: '',
+    Names: '',
+    Undo: after.undo || '',
+    Buttons: c && canUndo(c) ? [button('Undo', 'undo', id, issue.done), details]
+      : c && c.runState === 'scheduled' ? [button('Cancel', 'cancel', id, issue.done), details]
+        : [details] };
+}
+
+function offerCard() {
+  const mine = S.changes.filter((c) => c.runState === 'done');
+  const undone = mine.filter((c) => c.resultState === 'undone').length;
+  return { ID: 'offer', Kind: 'setup', Database: 'shop', Urgency: '', Horizon: '',
+    Title: 'pg_sage can do routine work alone now',
+    Effect: `The learning week is over. Changes done: ${mine.length}. Undone: ${undone}.`,
+    Doing: '', Todo: 'See what changes, then choose.', Who: 'you', Sure: '', Object: '',
+    Undo: 'You can change it back at any time.', status: { key: 'open', text: 'Your choice' },
+    Buttons: [link('See what changes', '#permission', 'permission for shop', 'main'),
+      button('No thanks', 'declineOffer', '', 'ask again in 30 days', 'quiet')] };
+}
+const offerIsDue = () => learned() && S.level === 'ask' && !S.offerDeclined && S.access
+  && S.changes.some((c) => c.runState === 'done');
+
+// Order: Act now, then this week before this month, then time saved per day, then the oldest.
+function sortedCards() {
+  const order = Object.keys(ISSUES);
+  const key = (id) => {
+    const card = cardOfCopy(id);
+    return [RANK[card.urgency], HORIZON[card.horizon] || 0, -(ISSUES[id].savedPerDay || 0),
+      order.indexOf(id)];
+  };
+  return idsWith('open', 'waiting', 'working', 'checking').sort((a, b) => {
+    const [x, y] = [key(a), key(b)];
+    const i = x.findIndex((v, n) => v !== y[n]);
+    return i < 0 ? 0 : x[i] - y[i];
+  });
+}
+
+const things = (n) => `${n} ${n === 1 ? 'thing' : 'things'}`;
+const urgencyOf = (id) => cardOfCopy(id).urgency;
+function countText(ids) {
+  const plan = ids.filter((id) => urgencyOf(id) === 'plan').length;
+  const tidy = ids.filter((id) => urgencyOf(id) === 'tidy').length;
+  return [plan ? `${things(plan)} to plan` : '', tidy ? `${plan ? tidy : things(tidy)} to tidy up`
+    : ''].filter(Boolean).join(', ');
+}
+
+// notChecked: one plain sentence per area without a fresh answer.
+const backupUnknown = () => !S.backup || S.backup === 'unsure';
+function notChecked() {
+  return S.reachable && backupUnknown()
+    ? [...S.notChecked, 'pg_sage does not know who makes backups'] : S.notChecked;
+}
+
+function stateAndSentence(ids) {
+  if (!S.reachable) {
+    return ['cant_tell', `pg_sage cannot reach shop since ${since()}. Your app may be down.`];
+  }
+  if (idsWith('open', 'waiting', 'working').includes('orders-stuck')) {
+    return ['act_now', `Something is wrong now. ${issueOf('orders-stuck').title}.`];
+  }
+  const calm = 'Nothing is broken right now.';
+  const text = countText(ids);
+  const plans = (list) => list.filter((id) => urgencyOf(id) === 'plan').length;
+  if (plans(ids)) return ['to_plan', `${calm} ${text}${S.day === 1 ? ' so far' : ''}.`];
+  const aside = plans(idsWith('later', 'never'));
+  if (aside) return ['to_plan', `${calm} You set ${things(aside)} aside.`];
+  if (plans(idsWith('working'))) {
+    return ['to_plan', `${calm} pg_sage is working on one change.`];
+  }
+  if (notChecked().length) return ['cant_tell', `Nothing found so far. ${notChecked()[0]}.`];
+  return ['all_clear', `All clear. ${text ? `${text}, when it suits you.` : NOTHING_TO_DO}`];
+}
+
+function noteOf(state) {
+  if (!S.reachable) return 'Nothing in shop could be checked since then.';
+  if (state === 'act_now') return `It started at ${since()}. pg_sage found the cause.`;
+  const gaps = notChecked();
+  const told = S.reach && S.reach !== 'none';
+  const silent = told ? '' : ' Nobody is told when shop goes down at night.';
+  if (gaps.length) return `${gaps.join('. ')}. The rest was checked.${silent}`;
+  const all = 'Backups, space, speed and safety were checked.';
+  return all + (told && state === 'all_clear' ? ' pg_sage tells you when something needs you.'
+    : silent);
+}
+
+function bannerOf() {
+  const id = activeIncident();
+  if (!id) return null;
+  const working = statusOf(id).key === 'working';
+  return { issue_id: id, database: 'shop', working, since: since(),
+    title: working ? ISSUES[id].banner : issueOf(id).title };
+}
+
+const STEP_BACK = { index_add: 'adds an index', table_settings: 'changes the settings of a table' };
+function steppedBackTexts() {
+  return Object.keys(STEP_BACK).filter((k) => S.level === 'act' && steppedBack(k)).map((k) => (
+    `pg_sage asks again before it ${STEP_BACK[k]}. Two were undone in the last 30 days.`));
+}
+
+function getHome() {
+  const ids = sortedCards();
+  const lead = ids.filter((id) => urgencyOf(id) === 'now');
+  const [state, sentence] = stateAndSentence(openIds());
+  const cards = (lead.length ? lead : ids).slice(0, 4).map(cardOf);
+  if (!lead.length && ids.length < 4 && offerIsDue()) cards.push(offerCard());
+  const steps = setupSteps();
+  const left = steps.findIndex(([, ok]) => !ok);
+  return { scope: 'shop', state, sentence, note: noteOf(state), alarm: !S.reachable,
+    checked: S.reachable ? 4 - notChecked().length : 0, not_checked: notChecked(), cards,
+    more: ids.length - Math.min(ids.length, lead.length || 4),
+    aside: idsWith('later', 'never').length, did: didList().slice(0, 3),
+    stepped_back: steppedBackTexts(), tiles: ['Backups', 'Space', 'Speed', 'Safety'].map(tile),
+    setup: left < 0 ? null : { done: steps.filter(([, ok]) => ok).length, of: 5,
+      next: { step: left + 1, title: steps[left][0] } },
+    permission: { level: S.level, learning: { day: Math.min(S.day, 8), of: 7 },
+      offer: offerIsDue() },
+    counts: { issues: openIds().length, waiting: waitingIds().length }, banner: bannerOf(),
+    stopped: S.stopped ? { by: 'you', at: S.stoppedAt, fleet: false } : null, databases: [],
+    as_of: S.reachable ? '1 minute ago' : `at ${since()}`,
+    refresh_s: S.reachable && !lead.length ? 30 : 10 };
+}
+
+function didList() {
+  const changes = S.changes.filter((c) => c.runState !== 'scheduled').map((c) => ({
+    at: c.undoneAt || c.at, issue: c.issue, label: label(c), text: changeText(c) }));
+  return [...S.events, ...changes].sort((a, b) => b.at - a.at);
+}
+
+const TILE_OK = {
+  Space: '38 GB free. shop uses 124\u00a0MB.', Speed: 'No slow spots found.',
+  Safety: 'No problem found in who can sign in.',
+};
+function tile(area) {
+  const aside = idsWith('later', 'never').filter((id) => urgencyOf(id) === 'plan');
+  const worst = [...openIds(), ...idsWith('working'), ...aside]
+    .filter((id) => ISSUES[id].area === area)
+    .sort((a, b) => RANK[urgencyOf(a)] - RANK[urgencyOf(b)])[0];
+  const make = (state, word, text, href = '#issues') => ({ area, state, word, text, href });
+  if (!S.reachable) {
+    return make('unknown', 'Not checked', `No answer since ${since()}.`,
+      area === 'Safety' ? '#issue/shop-unreachable' : '#issues');
+  }
+  if (area === 'Backups') return backupTile(make);
+  const urgency = worst && urgencyOf(worst);
+  if (area === 'Speed' && S.notChecked.length && urgency !== 'plan' && urgency !== 'now') {
+    return make('unknown', 'Not checked', 'Needs a day of activity.');
+  }
+  if (urgency === 'tidy') {
+    const n = openIds().filter((id) => ISSUES[id].area === area).length;
+    return make('ok', 'OK', n ? `Nothing urgent. ${things(n)} to tidy up.` : TILE_OK[area]);
+  }
+  if (!worst) return make('ok', 'OK', TILE_OK[area]);
+  return make(urgency, URGENCY[urgency], `${issueOf(worst).title}.${
+    aside.includes(worst) ? ' You set this aside.' : ''}`, `#issue/${worst}`);
+}
+
+function backupTile(make) {
+  if (backupUnknown()) {
+    return make('unknown', 'Not known', 'We do not know who makes them.', '#setup/3');
+  }
+  if (S.backup === 'none') {
+    return make('plan', 'Plan', 'You told us there are none.', '#issue/shop-backup');
+  }
+  const by = S.backup === 'host' ? 'Your host makes them' : 'Your own tool makes them';
+  return S.tested ? make('ok', 'OK', `${by}. Restore tested ${S.tested}.`, '#settings')
+    : make('plan', 'Plan', `${by}. No restore tested yet.`, '#issue/restore-test');
+}
+
+function setupSteps() {
+  return [['Connect', true], ['Give access', S.access], ['Who backs this up?', S.backup !== null],
+    ['What may pg_sage do?', S.permissionSaved], ['Where to reach you', S.reach !== null]];
+}
+
+// ui.js: small HTML helpers and the frame around every page.
+const esc = (s) => String(s).replace(/[&<>"]/g,
+  (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-');
+const about = (text) => (text ? `<span class="sr">: ${esc(text)}</span>` : '');
+
+const ICONS = {
+  ok: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  plan: '<rect x="4" y="5.5" width="16" height="14.5" rx="2"/>'
+    + '<path d="M4 10h16M8.5 3v4M15.5 3v4"/>',
+  now: '<path d="M12 6v7.5M12 17.6v.4"/>',
+  unknown: '<path d="M8.8 9a3.3 3.3 0 1 1 4.7 3c-1 .5-1.5 1.1-1.5 2.2M12 17.8v.3"/>',
+};
+function icon(name) {
+  return `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${ICONS[name]}</svg>`;
+}
+
+// btn: the visible words come first in the accessible name, then what it is about.
+function btn(b, scope) {
+  const id = `${scope}-${slug(b.text)}`;
+  const cls = `btn ${b.style || ''}`;
+  if (b.href) return `<a id="${id}" class="${cls}" href="${b.href}">${b.text}${about(b.about)}</a>`;
+  return `<button type="button" id="${id}" class="${cls}" data-act="${b.act}"
+    data-arg="${esc(b.arg || '')}">${b.text}${about(b.about)}</button>`;
+}
+const btns = (list, scope) => (list.length
+  ? `<div class="btns">${list.map((b) => btn(b, scope)).join('')}</div>` : '');
+
+function chip(card) {
+  const text = URGENCY[card.Urgency] + (card.Horizon ? ` ${card.Horizon}` : '');
+  return `<span class="chip chip-${card.Urgency}">${text}</span>`;
+}
+const statusTag = (id, s) => `<span class="status status-${s.tone || s.key}" data-status="${id}">${
+  esc(s.text)}</span>`;
+
+const line = (cls, text) => (text ? `<p class="${cls}">${esc(text)}</p>` : '');
+function cardHtml(card, scope = 'card') {
+  const done = card.Kind === 'change';
+  const title = ISSUES[card.ID] ? `<a href="#issue/${card.ID}">${esc(card.Title)}</a>`
+    : esc(card.Title);
+  return `<article class="card card-${card.Kind}" data-card="${card.ID}"
+      aria-labelledby="${scope}-${card.ID}">
+    <div class="card-head"><p class="meta">${done || card.ID === 'offer' ? '' : chip(card)}${
+  statusTag(card.ID, card.status)}</p>
+    <h3 id="${scope}-${card.ID}" tabindex="-1">${title}</h3></div>
+    ${line('effect', card.Effect)}${line('doing', card.Doing)}
+    <p class="todo"><strong>${esc(card.Todo)}</strong>${
+  card.Undo ? ` <span class="undo">${esc(card.Undo)}</span>` : ''}</p>
+    ${line('sure', card.Sure)}${line('names', card.Names)}
+    ${btns(card.Buttons, `${scope}-${card.ID}`)}</article>`;
+}
+
+function sqlBlock(id, title, sql) {
+  if (!sql) return '';
+  return `<div class="sql"><div class="sql-head"><h4 id="${id}-h">${title}</h4>
+    <button type="button" class="btn small" id="${id}-copy" data-act="copy" data-arg="${id}">Copy${
+  about(title)}</button></div>
+    <pre id="${id}" tabindex="0" role="region" aria-labelledby="${id}-h">${esc(sql)}</pre></div>`;
+}
+
+const NAV = [['home', 'Home'], ['issues', 'Issues'], ['changes', 'Changes'], ['ask', 'Ask'],
+  ['databases', 'Databases'], ['settings', 'Settings']];
+// navOpen: a person opened Advanced. On a page of the group it is open in any case.
+let navOpen = false;
+const NAV_FOR = { issue: 'issues', permission: 'settings', setup: 'settings' };
+
+function navHtml(page) {
+  const { issues, waiting } = getHome().counts;
+  const counts = { issues: [issues, 'open'], changes: [waiting, 'waiting for you'] };
+  const current = NAV_FOR[page] || page;
+  const item = ([key, text]) => {
+    const [n, word] = counts[key] || [0];
+    return `<li><a id="nav-${key}" href="#${key}" ${current === key ? 'aria-current="page"' : ''}>
+      ${text}${n ? `<span class="count" data-count="${key}">${n}<span class="sr"> ${word}</span>
+      </span>` : ''}</a></li>`;
+  };
+  const inAdvanced = ADVANCED.some(([k]) => location.hash === `#advanced/${k}`);
+  return `<nav id="nav" aria-label="Main"><ul>${NAV.map(item).join('')}</ul>
+    <details id="nav-advanced" ${inAdvanced || navOpen ? 'open' : ''}><summary>Advanced</summary>
+    <ul>${ADVANCED.map(([k, t]) => `<li><a id="nav-adv-${k}" href="#advanced/${k}" ${
+  location.hash === `#advanced/${k}` ? 'aria-current="page"' : ''}>${t}</a></li>`).join('')}
+    </ul></details></nav>`;
+}
+
+const BRAND = `<a id="brand" class="brand" href="#home">
+  <span class="mark" aria-hidden="true">pg<i>_</i>
+  </span><span>pg_sage</span></a>`;
+
+function topHtml(home) {
+  const stop = S.stopped
+    ? btn(button('Resume changes', 'allowAll', '', 'on shop'), 'top')
+    : btn(button('Stop all changes', 'confirmStopAll', '', 'on shop', 'danger'), 'top');
+  return `<header class="top"><p class="where"><a id="top-db" href="#databases">shop</a>
+      <span${S.reachable ? '' : ' class="old"'}>${S.reachable ? `Checked ${home.as_of}`
+    : `Last answer ${home.as_of}`}</span></p>
+    <p class="may">Permission: <a id="top-permission" href="#permission">${
+  PERMISSIONS[S.level][0]}</a></p>${stop}</header>`;
+}
+
+const ACCOUNT_ROW = '<p class="account"><a id="nav-account" href="#advanced/account">'
+  + 'you@example.com</a> <a id="nav-sign-out" href="#advanced/sign-out">Sign out</a></p>';
+
+function activeIncident() {
+  return S.issues.find(isNow);
+}
+
+function bannerHtml(home, page, arg) {
+  const { stopped: hold, banner } = home;
+  const stopped = hold ? `<div class="banner banner-hold"><p><strong>All changes are stopped.
+    </strong> You stopped them at ${clock(hold.at)}. pg_sage still watches shop. Undo still
+    works.</p></div>` : '';
+  if (!banner || page === 'home') return stopped;
+  const id = banner.issue_id;
+  const go = page === 'issue' && arg === id ? ''
+    : btn(link('See what to do', `#issue/${id}`, banner.title), 'banner');
+  return `${stopped}<div class="banner banner-now" data-incident="${id}"><p><strong>Act now
+    </strong> ${esc(banner.title)}. Since ${banner.since}.</p>${go}</div>`;
+}
+
+function frame(page, arg, body) {
+  const home = getHome();
+  return `<a id="skip" class="skip" href="#main">Skip to the page</a>
+    <div class="shell"><div class="side">${BRAND}
+      <button type="button" id="menu" class="btn" data-act="menu" aria-expanded="${S.menu
+    ? 'true' : 'false'}" aria-controls="side-body">Menu</button>
+      <div id="side-body" class="${S.menu ? 'open' : ''}">${navHtml(page)}${ACCOUNT_ROW}</div></div>
+    <div class="body">${topHtml(home)}${bannerHtml(home, page, arg)}
+      <main id="main" class="page page-${page}">${body}</main></div></div>`;
+}
+
+function progress(id) {
+  const c = latest(id);
+  if (!c || c.runState === 'cancelled') return '';
+  const undone = c.undoing || c.resultState === 'undone';
+  const steps = ['Waiting for you', 'Working', 'Done, checking that it helps', 'Result'];
+  let at = { scheduled: 0, running: 1 }[c.runState];
+  if (at === undefined) at = c.resultState === 'checking' ? 2 : 3;
+  if (at === 3 && !undone) steps[3] = label(c);
+  if (undone) steps.splice(2, 2, 'Done', c.undoing ? 'Undoing' : 'Undone');
+  if (c.by === 'pg_sage') steps[0] = 'Allowed by you';
+  if (c.runState === 'scheduled') steps[0] = 'Scheduled for 02:00';
+  return `<ol class="progress" aria-label="Progress of this change">${steps.map((s, i) => `<li ${
+    i === (undone ? 3 : at) ? 'aria-current="step"' : ''} class="${i <= (undone ? 3 : at)
+    ? 'past' : ''}">${s}</li>`).join('')}</ol>`;
+}
+
+// pages.js: Home, Issues, one issue, Changes.
+const STATE_ICON = { act_now: 'now', to_plan: 'plan', all_clear: 'ok', cant_tell: 'unknown' };
+
+function pageHome() {
+  const h = getHome();
+  const id = activeIncident();
+  const look = h.alarm ? 'act_now' : h.state; // the worst event must not look the calmest
+  return `<section class="state state-${look}" ${id ? `data-incident="${id}"` : ''}
+      data-state="${h.state}"><span class="state-icon">${icon(STATE_ICON[look])}</span>
+      <div><h1 tabindex="-1">${esc(h.sentence)}</h1><p>${esc(h.note)}</p></div></section>
+    ${setupBar(h.setup)}
+    ${h.cards.length ? cardColumns(h) : calmColumns(h)}`;
+}
+
+function cardColumns(h) {
+  const yours = h.cards.some((c) => c.Kind !== 'change');
+  return `<div class="cols"><section aria-labelledby="todo-h"><h2 id="todo-h">${
+    yours ? 'What to do' : 'What pg_sage is doing'}</h2>
+    ${h.cards.map((c) => cardHtml(c)).join('')}${moreLine(h)}</section>
+    <div class="aside">${didHtml(h)}${tilesHtml(h)}</div></div>`;
+}
+
+// calmColumns: nothing to do, so health comes first and there is no empty box.
+function calmColumns(h) {
+  return `<div class="cols calm">${tilesHtml(h)}<div>${didHtml(h)}</div></div>${moreLine(h)}`;
+}
+
+function moreLine(h) {
+  const { aside } = h;
+  const more = `${h.more} ${h.banner ? 'other' : 'more'} ${h.more === 1 ? 'issue' : 'issues'}`;
+  const links = [h.more ? `<a id="home-more" href="#issues">${more}</a>` : '',
+    aside ? `<a id="home-aside" href="#issues">Set aside: ${aside}</a>` : ''].filter(Boolean);
+  return links.length ? `<p class="more">${links.join(' ')}</p>` : '';
+}
+
+function setupBar(setup) {
+  if (!setup) return '';
+  const { step, title } = setup.next;
+  return `<section class="setup-bar" aria-labelledby="setup-h"><div><h2 id="setup-h">Setup: ${
+    setup.done} of 5 done</h2><p>Next: ${title}</p></div>${
+    btn(link('Continue setup', `#setup/${step}`, title), 'setup-bar')}</section>`;
+}
+
+function didHtml(h) {
+  const rows = h.did.map((d) => `<li><a href="#issue/${d.issue}">${esc(d.text)}</a>
+    <span class="did-meta">${when(d.at)} · <span data-did="${d.issue}">${
+  esc(d.label)}</span></span></li>`).join('');
+  return `<section class="did" aria-labelledby="did-h"><h2 id="did-h">What pg_sage did</h2>${
+    h.stepped_back.map((text) => `<p class="note" data-stepped-back>${text}</p>`).join('')}${
+    rows ? `<ul>${rows}</ul><p class="more"><a id="home-changes" href="#changes">All changes</a>
+    </p>` : '<p class="empty">No changes yet. It read shop and found what is on this page.</p>'}
+    </section>`;
+}
+
+function tilesHtml(h) {
+  return `<section aria-labelledby="tiles-h"><h2 id="tiles-h">Health</h2><ul class="tiles">${
+    h.tiles.map((t) => `<li class="tile tile-${t.state}" data-tile="${t.area}"><h3>
+    <a id="tile-${slug(t.area)}" href="${t.href}">${t.area}</a></h3>
+    <p class="tile-word"><span class="tile-icon">${icon(t.state)}</span>${t.word}</p>
+    <p>${esc(t.text)}</p></li>`).join('')}</ul></section>`;
+}
+
+// titleOf: a finished incident is told in the past tense.
+const isOverIncident = (id) => id === 'orders-stuck' && statusOf(id).key === 'fixed' && latest(id);
+const titleOf = (id) => (isOverIncident(id)
+  ? `orders was blocked for ${minutesSince(STUCK_SINCE, latest(id).at)}` : issueOf(id).title);
+
+function issueRow(id) {
+  const issue = issueOf(id);
+  const s = statusOf(id);
+  const back = ['later', 'never'].includes(s.key) ? btns([s.key === 'later'
+    ? button('Bring it back', 'bringBack', id, issue.title)
+    : button('Ask me again', 'bringBack', id, issue.title)], `row-${id}`) : '';
+  return `<li class="row" data-row="${id}"><div><h3><a id="row-${id}" href="#issue/${id}">${
+    esc(titleOf(id))}</a></h3><p>${
+    esc(s.key === 'fixed' && latest(id) ? issue.resultText : issue.effect)}</p></div>
+    <p class="row-side">${statusTag(id, s)}</p>${back}</li>`;
+}
+
+function issueGroup(title, ids, note = '') {
+  if (!ids.length) return '';
+  if (title === 'Solved') {
+    return `<details id="solved" class="group" aria-label="Solved"><summary>Solved
+    <span class="n">${
+      ids.length}</span></summary><ul class="rows">${ids.map(issueRow).join('')}</ul></details>`;
+  }
+  return `<section class="group" aria-label="${title}"><h2>${title} <span class="n">${
+    ids.length}</span></h2>${note ? `<p class="note">${note}</p>` : ''}
+    <ul class="rows">${ids.map(issueRow).join('')}</ul></section>`;
+}
+
+function pageIssues() {
+  const open = sortedCards().filter((id) => ['open', 'waiting'].includes(statusOf(id).key));
+  const by = (u) => open.filter((id) => urgencyOf(id) === u);
+  const n = open.length;
+  return `<h1 tabindex="-1">Issues</h1><p class="lead">${n ? `${n} open ${n === 1 ? 'issue'
+    : 'issues'} on shop, the most urgent first.`
+    : `No open issues. pg_sage checked shop at ${clock(now())}.`}${S.reachable ? ''
+    : ` This list is from ${since()}.`}</p>
+    ${issueGroup('Act now', by('now'))}
+    ${issueGroup('Plan', by('plan'), 'Not broken today. Each has a time frame.')}
+    ${issueGroup('Tidy up', by('tidy'), 'Safe to leave for now.')}
+    ${issueGroup('Being fixed', idsWith('working', 'checking'))}
+    ${issueGroup('Set aside', idsWith('later', 'never'), 'pg_sage does not bring these up.')}
+    ${issueGroup('Solved', idsWith('fixed'))}`;
+}
+
+const isKnown = (id) => S.issues.includes(id) || Boolean(latest(id) || S.closed[id]);
+
+function pageIssue(id) {
+  if (!isKnown(id)) return `<h1 tabindex="-1">This issue is not in shop</h1>
+    <p class="lead">It may belong to another database, or it was solved more than 90 days ago.</p>
+    ${btns([link('All issues', '#issues', '')], 'issue')}`;
+  const issue = issueOf(id);
+  const card = cardOf(id);
+  const s = card.status;
+  const open = ['open', 'waiting'].includes(s.key);
+  return `<p class="crumb"><a id="crumb" href="#issues">All issues</a></p>
+    <p class="meta">${open ? chip(card) : ''}${statusTag(id, s)}</p>
+    <h1 tabindex="-1">${esc(titleOf(id))}</h1>${progress(id)}
+    <p class="lead">${esc(open ? issue.effect : endText(id, s))}</p>
+    <div class="issue"><div class="why">${whyHtml(id, issue, open)}</div>
+    ${factsHtml(id, issue)}
+    <div class="acts">${actsHtml(id, card, s)}</div>
+    ${detailsHtml(id, issue)}</div>`;
+}
+
+function endText(id, s) {
+  const c = latest(id);
+  const { effect } = issueOf(id);
+  if (!c) return s.key === 'fixed' ? `${s.text}.` : effect;
+  if (c.undoing) return 'pg_sage is undoing this change.';
+  if (c.runState === 'scheduled') return `pg_sage starts at 02:00. ${NOTHING_TO_DO}`;
+  if (isLive(c)) return `${ISSUES[id].working}. ${NOTHING_TO_DO}`;
+  if (c.resultState === 'undone') return 'You undid this change. shop is as it was before.';
+  if (s.key === 'checking') return `${ISSUES[id].done}. ${issueOf(id).checking || CHECKS}`;
+  if (isOverIncident(id)) return `It ended at ${clock(c.at)}. ${ISSUES[id].resultText}`;
+  return s.key === 'fixed' ? `Fixed. ${ISSUES[id].resultText}` : effect;
+}
+
+const stepsHtml = (title, list) => `<h2>${title}</h2><ol class="steps">${
+  list.map((t) => `<li>${esc(t)}</li>`).join('')}</ol>`;
+
+// selfHtml: when pg_sage may not do it, a person can. The exact command stands under Details.
+const isHeld = (id) => hasFix(id) && S.reachable && ['open', 'waiting'].includes(statusOf(id).key)
+  && ['tell', 'refuse'].includes(decideIssue(id)[0]);
+function selfHtml(id) {
+  if (!isHeld(id)) return '';
+  const last = id === 'orders-stuck' ? 'The sessions that wait then go on by themselves.'
+    : 'pg_sage sees the change by itself and closes this issue.';
+  return `${stepsHtml('How to do it yourself', ['Press Show the command.',
+    'Run it in shop as the user postgres.', last])}
+    ${btns([button('Show the command', 'showCommand', '', issueOf(id).title)], 'self')}`;
+}
+
+// answerHtml: the backup question again, with all four answers.
+function answerHtml(id) {
+  if (id !== 'shop-backup' || !backupUnknown()) return '';
+  return `<fieldset class="choices ask-backup"><legend>Who makes backups of shop?</legend>${
+    radios('backup', BACKUP_BY, S.form.backup || S.backup)}</fieldset>${
+    S.form.error === 'backup' ? '<p class="error" id="form-error">Choose one answer first.</p>'
+      : ''}${btns([button('Save', 'saveBackup', 'issue', 'who backs this up', 'main')], 'issue')}`;
+}
+
+function whyHtml(id, issue, open) {
+  const steps = `${issue.steps && open ? stepsHtml('What to do', issue.steps) : ''}${
+    sqlBlock('sql-command', 'Command', issue.command)}${open ? selfHtml(id) + answerHtml(id) : ''}`;
+  const asks = !isHeld(id);
+  const plan = issue.plan ? `<h2>${open && asks ? 'What pg_sage will do' :
+    'What this change does'}</h2><p>${
+    esc(issue.plan)}</p>` : '';
+  const c = latest(id);
+  const moving = c && c.runState !== 'cancelled' && c.resultState !== 'undone';
+  const ignore = moving ? '' : `<h2>What happens if I ignore it</h2><p>${esc(issue.ignore)}</p>`;
+  const agent = issue.who === 'developer' ? `<details id="agent-text"><summary>Text for my coding
+    agent</summary>${sqlBlock('agent-copy-text', 'Text for a coding agent', AGENT_TEXT)}</details>`
+    : '';
+  return `${ignore}${steps}${plan}${agent}`;
+}
+
+function factsHtml(id, issue) {
+  const c = latest(id);
+  const asked = !c || c.runState === 'cancelled' || c.resultState === 'undone';
+  const rows = [asked ? ['Time', issue.time] : ['Started', `${when(c.at)}, ${c.by === 'you'
+    ? 'you said yes' : 'as you allowed'}`], ['Blocks your app?', issue.blocks],
+    ['What can go wrong', RISKS[issue.kind]], ['Undo', issue.undo || issue.undoFact],
+    ['How sure', issue.known],
+    ['Good to know', issue.known ? '' : issue.sure]].filter(([, v]) => v);
+  return `<dl class="facts">${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`)
+    .join('')}</dl>`;
+}
+
+// yesTo: while a yes is asked for, the index names and the exact statement stand open. A comment
+// line, such as the command for the way back, stands only in Details.
+const statement = (sql) => sql.split('\n').filter((t) => !t.startsWith('--')).join('\n');
+const yesTo = (issue) => (issue.kind && issue.sql ? `${line('names', issue.names)}
+  <pre class="yes-to">${esc(statement(issue.sql))}</pre>` : '');
+
+function actsHtml(id, card, s) {
+  if (['later', 'never'].includes(s.key)) {
+    return btns([button(s.key === 'later' ? 'Bring it back' : 'Ask me again', 'bringBack', id,
+      card.Title, 'main')], `issue-${id}`);
+  }
+  const own = `#issue/${id}`;
+  const asking = id === 'shop-backup' && backupUnknown();
+  const open = ['open', 'waiting'].includes(s.key);
+  const list = card.Buttons.filter((b) => b.href !== own && !(asking && (b.href
+    || b.act === 'answerBackup')));
+  const reason = isHeld(id) || (hasFix(id) && !S.reachable && open)
+    ? `<p class="reason">${esc(card.Sure)} ${esc(card.Todo)}</p>` : '';
+  return `${reason}${open && hasFix(id) && decideIssue(id)[0] === 'ask' ? yesTo(issueOf(id)) : ''}${
+    btns(open ? first(list) : list, `issue-${id}`)}`;
+}
+
+function detailsHtml(id, issue) {
+  const c = latest(id);
+  const kind = issue.kind || 'none';
+  const run = c ? `<li>Change: ${c.runState} / ${c.resultState}, started ${when(c.at)}, by ${
+    c.by === 'you' ? 'you' : 'pg_sage alone'}, as sage_agent.</li>` : '';
+  const why = issue.kind ? `<li>Permission: ${S.level}. Decision: ${decideIssue(id)[0]}. ${
+    reasonOf(decideIssue(id)[1])[0]}</li>` : '';
+  const object = issue.object ? `<li>Object: ${issue.object}.</li>` : '';
+  return `<details id="dba" class="dba" ${isHeld(id) ? 'open' : ''}>
+    <summary>Details for a DBA</summary>
+    ${sqlBlock('sql-run', issue.kind ? 'SQL of this fix' : 'SQL to check it', issue.sql)}
+    ${sqlBlock('sql-undo', 'SQL of the undo', issue.undoSql)}
+    <h4>Evidence</h4><ul class="evidence">${issue.evidence.map((e) => `<li>${esc(e)}</li>`)
+    .join('')}</ul><h4>Record</h4><ul class="evidence"><li>Issue ${issue.cardId},
+    kind ${kind}, database shop.</li>${object}${run}${why}</ul></details>`;
+}
+
+function changeRow(c) {
+  const issue = ISSUES[c.issue];
+  const n = S.changes.length - S.changes.indexOf(c);
+  const result = c.runState === 'done' && !['checking', 'undone', 'none'].includes(c.resultState)
+    && !c.undoing ? issue.resultText : '';
+  const undoable = canUndo(c) && latest(c.issue) === c;
+  const cancel = c.runState === 'scheduled'
+    ? [button('Cancel', 'cancel', c.issue, issue.done)] : [];
+  const by = c.by === 'you' ? 'You said yes' : 'pg_sage did it alone, as you allowed';
+  const no = c.runState === 'done' && !issue.undoSql && !issue.nothingToUndo
+    ? ` ${issueOf(c.issue).undo}` : '';
+  return `<li class="row" data-change="${c.issue}"><div><h3><a id="change-${n}"
+    href="#issue/${c.issue}">${esc(changeText(c))}</a></h3>
+    <p>${by} · ${when(c.at)}</p>${result || no ? `<p>${esc(result)}${no}</p>` : ''}</div>
+    <p class="row-side"><span class="status status-${isLive(c) ? 'working' : c.resultState}"
+      data-change-label="${c.issue}">${esc(label(c))}</span></p>${
+  btns([...(undoable ? [button('Undo', 'undo', c.issue, issue.done)] : []), ...cancel],
+    `change-${n}`)}</li>`;
+}
+
+function pageChanges() {
+  const waiting = sortedCards().filter((id) => statusOf(id).key === 'waiting');
+  const live = S.changes.filter(isLive);
+  const held = S.changes.filter((c) => c.runState === 'cancelled');
+  const rest = S.changes.filter((c) => !isLive(c) && !held.includes(c));
+  const aside = idsWith('later', 'never').length;
+  const list = (title, rows, none = '') => (rows.length || none ? `<section class="group"
+    aria-label="${title}"><h2>${title} <span class="n">${rows.length}</span></h2>${rows.length
+    ? `<ul class="rows">${rows.map(changeRow).join('')}</ul>`
+    : `<p class="empty">${none}</p>`}</section>` : '');
+  return `<h1 tabindex="-1">Changes</h1><p class="lead">What pg_sage wants to change in shop, and
+    what it has changed.</p>
+    <section class="group" aria-label="Waiting for you"><h2>Waiting for you <span class="n">${
+  waiting.length}</span></h2>${waiting.map((id) => cardHtml(cardOf(id), 'wait')).join('')
+    || `<p class="empty">${noWaiting()}</p>${btns(noWaitingButtons(), 'none')}`}</section>
+    ${list('Working', live)}${list('Did not run', held)}${list('Done', rest,
+    'No changes yet. When pg_sage or you change something, it shows up here.')}
+    ${aside ? `<p class="more"><a id="changes-aside" href="#issues">Set aside: ${aside}</a></p>`
+    : ''}`;
+}
+
+function noWaiting() {
+  if (S.stopped) return 'All changes are stopped.';
+  if (!S.reachable) return 'pg_sage cannot change anything while it cannot reach shop.';
+  if (S.level === 'watch') return 'Nothing waits for you. pg_sage only watches this database.';
+  if (!S.access) return 'pg_sage needs access before it can ask.';
+  return 'Nothing waits for you.';
+}
+
+function noWaitingButtons() {
+  if (S.stopped || !S.reachable) return [];
+  if (S.level === 'watch') return [link('Change permission', '#permission', '')];
+  return S.access ? [] : [link('Give access', '#setup/2', '')];
+}
+
+// setup.js: the permission control and setup in five steps.
+const VERDICT_TEXT = { run: 'Does it, then tells you', ask: 'Asks you first',
+  tell: 'Tells you only',
+  refuse: 'On hold' };
+
+function radios(name, options, chosen, act) {
+  return Object.entries(options).map(([key, [title, text]]) => `<label class="choice"
+    for="${name}-${key}"><input type="radio" id="${name}-${key}" name="${name}" value="${key}"
+    data-pick="${act || name}" ${chosen === key ? 'checked' : ''}><span><strong>${title}</strong>
+    <span>${text}</span></span></label>`).join('');
+}
+
+function verdictTable(level) {
+  const { on, minutes } = stuckChoice();
+  const rows = KINDS.map(([kind, text]) => {
+    const [verdict, code] = S.stopped || !S.reachable ? planned(kind, level, on)
+      : decide(kind, level, on);
+    const word = !S.access && level !== 'watch' ? planned(kind, level, on)[0] : verdict;
+    const wait = level === 'act' && word === 'ask' && code === 'learning_week' ? ' this week' : '';
+    const does = kind === 'stuck_work' && word === 'run'
+      ? `Does it after ${minutes} minutes, then tells you` : VERDICT_TEXT[word] + wait;
+    return `<tr><th scope="row">${text}</th><td class="v-${word}">${does}</td></tr>`;
+  });
+  return `<table class="verdicts"><caption>What this means for shop</caption><thead><tr>
+    <th scope="col">Kind of change</th><th scope="col">pg_sage</th></tr></thead><tbody>${
+  rows.join('')}</tbody></table>${S.access ? '' : `<p class="reason">pg_sage cannot change your
+    tables yet. <a id="perm-access" href="#setup/2">Give access</a></p>`}`;
+}
+
+// planned: what the position means once pg_sage is allowed and able to work.
+function planned(kind, level, stuckOn = S.stuckOn) {
+  if (level === 'watch') return ['tell', ''];
+  return level === 'ask' ? ['ask', ''] : decideAct(kind, stuckOn);
+}
+
+// stuckChoice: what the form shows now, saved or not.
+const stuckChoice = () => ({ on: S.form.stuckOn === undefined ? S.stuckOn : S.form.stuckOn,
+  minutes: S.form.stuckMinutes || S.stuckMinutes });
+
+function isUnsaved(level) {
+  const { on, minutes } = stuckChoice();
+  return S.permissionSaved && (level !== S.level || formHours() !== S.settings.when
+    || (level === 'act' && (on !== S.stuckOn || minutes !== S.stuckMinutes)));
+}
+
+function learningHtml() {
+  if (learned()) {
+    return `<section class="panel learn"><h2>Learning week</h2>
+      <p>Finished. pg_sage knows what is normal
+      for shop.</p></section>`;
+  }
+  const days = Array.from({ length: 7 }, (_, i) => `<i class="${i < S.day ? 'on' : ''}"></i>`);
+  return `<section class="panel learn"><div><h2>Learning week: day ${S.day} of 7</h2>
+    <div class="days" aria-hidden="true">${days.join('')}</div></div>
+    <p>pg_sage learns what is normal for shop. The week ends on ${learningEnds()}. Until then it
+    does alone only routine cleanup, and only with “Do safe things and tell me”.</p></section>`;
+}
+
+function stuckHtml(level) {
+  const off = level !== 'act';
+  const { on, minutes } = stuckChoice();
+  const options = [5, 10, 30].map((n) => `<option value="${n}" ${minutes === n ? 'selected'
+    : ''}>${n} minutes</option>`).join('');
+  return `<fieldset class="panel opt"><legend>Stuck work</legend>
+    <label class="check" for="stuck-on"><input type="checkbox" id="stuck-on" data-pick="stuckOn" ${
+  on ? 'checked' : ''} ${off ? 'disabled' : ''}><span>Stop stuck work by itself</span>
+    </label><label for="stuck-min">after<span class="sr"> how many minutes</span></label>
+    <select id="stuck-min" data-pick="stuckMinutes" ${off ? 'disabled' : ''}>${options}</select>
+    <p class="note">${off ? 'Only with “Do safe things and tell me”.'
+    : 'The stopped session loses what it had not saved.'}</p></fieldset>`;
+}
+
+// hoursHtml: the same choice as in Settings, but here it waits for Save like the rest of the form.
+const formHours = () => S.form.when || S.settings.when;
+function hoursHtml() {
+  const [title, options, note] = CHOICES.when;
+  return `<div class="panel opt set"><div><label for="perm-when">${title}</label>
+    <p>${note}</p></div>
+    <select id="perm-when" data-pick="when">${Object.entries(options).map(([v, t]) => `
+    <option value="${v}" ${formHours() === v ? 'selected' : ''}>${t}</option>`).join('')}
+    </select></div>`;
+}
+
+function permissionForm(scope) {
+  const level = S.form.level || S.level;
+  return `<div class="perm"><div><fieldset class="choices"><legend>${scope === 'setup'
+    ? 'Choose one. You can change it at any time.' : 'Choose one'}</legend>${
+    radios('level', { watch: PERMISSIONS.watch, ask: PERMISSIONS.ask,
+    act: PERMISSIONS.act }, level)}
+    </fieldset>${stuckHtml(level)}${scope === 'setup' ? '' : hoursHtml()}
+    <div class="btns"><button type="button" id="${scope}-save-level" class="btn main"
+      data-act="saveLevel" data-arg="${scope}">${scope === 'setup' ? 'Save and continue' : 'Save'}${
+    about('permission')}</button>${isUnsaved(level) ? '<p class="unsaved">Not saved yet.</p>' : ''}
+    </div></div>
+    <div>${verdictTable(level)}
+    <section class="panel"><h2>pg_sage always asks before it does this</h2>
+    <ul class="always">${ALWAYS_ASK.map((t) => `<li>${t}</li>`).join('')}</ul>
+    </section></div></div>`;
+}
+
+function pagePermission() {
+  return `<h1 tabindex="-1">What may pg_sage do in shop?</h1>
+    <p class="lead">Now: <strong id="level-now">${PERMISSIONS[S.level][0]}</strong>. ${
+  PERMISSIONS[S.level][1]}</p>
+    ${offerIsDue() ? cardHtml(permissionOffer(), 'perm') : ''}
+    ${learningHtml()}${permissionForm('perm')}${S.access ? '' : accessPanel()}`;
+}
+
+// The same script as in setup step 2, with the sentences that stand beside it.
+const ACCESS_FACTS = `<li><strong>pg_sage can then also read and change the rows in these
+  tables.</strong> Every owner of a table can</li>
+  <li>It does not make pg_sage an administrator: the new role shop_owner has no such rights</li>`;
+function accessPanel() {
+  return `<section class="panel access" aria-labelledby="access-h"><h2 id="access-h">pg_sage may
+    not change your tables yet</h2><p>Run this script once as the user <code>postgres</code>.</p>
+    <ul class="always">${ACCESS_FACTS}</ul>${sqlBlock('access-sql', 'Script for shop', ACCESS_SQL)}
+    ${btns([button('I ran it, check again', 'checkAccess', '', '')], 'perm')}</section>`;
+}
+
+function permissionOffer() {
+  const card = offerCard();
+  return { ...card, Todo: 'Choose “Do safe things and tell me” below, then save.',
+    Buttons: [card.Buttons[1]] };
+}
+
+function setupNav(n) {
+  return `<ol class="setup-steps" aria-label="Setup steps">${setupSteps()
+    .map(([title, ok], i) => `<li>
+    <a id="setup-go-${i + 1}" href="#setup/${i + 1}" ${i + 1 === n ? 'aria-current="step"' : ''}>
+    <span class="num ${ok ? 'ok' : ''}">${ok ? icon('ok') : i + 1}</span><span>${title}<span
+    class="sr">${ok ? ', done' : ', not done'}</span></span></a></li>`).join('')}</ol>`;
+}
+
+function pageSetup(arg) {
+  const steps = setupSteps();
+  const next = steps.findIndex(([, ok]) => !ok) + 1;
+  const n = Math.min(5, Math.max(1, Number(arg) || next || 1));
+  const body = [stepConnect, stepAccess, stepBackup, stepPermission, stepReach][n - 1]();
+  return `<p class="crumb">Setup, step ${n} of 5</p>${setupNav(n)}${body}`;
+}
+
+const after = (n) => link('Continue', n > 5 ? '#home' : `#setup/${n}`, '', 'main');
+function stepConnect() {
+  return `<h1 tabindex="-1">pg_sage is connected to shop</h1>
+    <p class="lead">Postgres 17, 124 MB, 5 tables.
+      pg_sage can read what it needs for its checks.</p>
+    ${btns([after(2)], 'setup')}`;
+}
+
+function stepAccess() {
+  if (S.access) {
+    return `<h1 tabindex="-1">pg_sage has the access it needs</h1>
+      <p class="lead">It can do the changes
+      that you allow. What it may do is your choice in step 4.</p>${btns([after(3)], 'setup')}
+      ${takeBack()}`;
+  }
+  return `<h1 tabindex="-1">pg_sage may not change your tables yet</h1>
+    <p class="lead">It can find problems, but not fix them. Run this script once as the user
+      <code>postgres</code>.</p>
+    <div class="two">${sqlBlock('access-sql', 'Script for shop', ACCESS_SQL)}
+    <div><section><h2>What it allows</h2><ul><li>Add and remove indexes on your 5 tables</li>
+    <li>Change the cleanup settings of these tables</li><li>Stop a session that holds up others</li>
+    </ul></section><section><h2>What to know</h2><ul>
+    ${ACCESS_FACTS}
+    <li>What pg_sage may do with this access is your choice in step 4</li>
+    <li>The user postgres keeps all its rights</li>
+    </ul></section>
+    </div></div>${btns([button('I ran it, check again', 'checkAccess', '', '', 'main'),
+    link('Skip for now', '#setup/3', 'pg_sage will only tell you what to fix',
+    'quiet')], 'setup')}`;
+}
+
+function takeBack() {
+  return `<details id="take-back"><summary>Take the access back</summary>${
+    sqlBlock('back-sql', 'Script to take it back', ACCESS_BACK_SQL)}</details>`;
+}
+
+function stepBackup() {
+  const by = S.form.backup || S.backup;
+  const tested = S.form.tested || (S.tested ? 'yes' : 'no');
+  const has = by === 'host' || by === 'own';
+  return `<h1 tabindex="-1">Who backs this up?</h1>
+    <p class="lead">pg_sage cannot see backups made outside the database, so it asks you.</p>
+    <fieldset class="choices pairs"><legend>Who makes backups of shop?</legend>${
+  radios('backup', BACKUP_BY, by)}</fieldset>
+    ${has ? `<fieldset class="choices pairs"><legend>Have you restored one to test it?</legend>${
+    radios('tested', { yes: ['Yes', 'In the last 3 months.'],
+      no: ['No, or longer ago', 'pg_sage puts a test restore on your plan.'] }, tested)}</fieldset>`
+    : ''}
+    ${S.form.error === 'backup' ? '<p class="error" id="form-error">Choose one answer first.</p>'
+    : ''}
+    ${btns([button('Save and continue', 'saveBackup', '', '', 'main'),
+    link('Skip for now', '#setup/4', 'Home keeps asking', 'quiet')], 'setup')}`;
+}
+
+function stepPermission() {
+  return `<h1 tabindex="-1">What may pg_sage do in shop?</h1><p class="lead">Most people start with
+    “Ask me first”. It asks from the first minute.</p>${permissionForm('setup')}`;
+}
+
+const REACH = {
+  chat: ['Slack', 'Messages go to one channel.'],
+  email: ['Email', 'pg_sage needs a mail server for this.'],
+  none: ['Only on this page', 'Nobody is told when shop goes down at night.'],
+};
+const MAIL_HOSTS = { gmail: 'Gmail', ses: 'Amazon SES', other: 'Other' };
+const TEST_FAILED = 'The test did not arrive: Slack does not know this address.';
+const NEEDED = /\S/;
+
+// reachFields: key, id, label, type, where it is kept, hint, error text, pattern.
+function reachFields(reach) {
+  const url = ['url', 'reach-url', 'Address of pg_sage', 'url', 'publicUrl',
+    'Links in messages start with it.', 'Enter the whole address, for example '
+    + 'https://sage.example.com.', /^https?:\/\/[^\s/]+\S*$/];
+  if (reach === 'chat') {
+    return [['chat', 'reach-to', 'Webhook address from Slack', 'url', 'chatUrl',
+      'In Slack, add “Incoming webhooks” to the channel and copy the address.',
+      'Enter the whole address. It starts with https://hooks.slack.com/.',
+      /^https:\/\/hooks\.slack\.com\/\S+$/], url];
+  }
+  if (reach !== 'email') return [];
+  const { host } = S.mail;
+  const server = { gmail: [], ses: [['region', 'reach-region', 'Region', 'text', 'mail.region',
+    'For example eu-west-1.', 'Enter the region.', NEEDED]],
+  other: [['server', 'reach-server', 'Mail server', 'text', 'mail.server', '',
+    'Enter the name of the mail server.', NEEDED], ['port', 'reach-port', 'Port', 'text',
+    'mail.port', '', 'Enter a number, for example 587.', /^\d{2,5}$/]] }[host];
+  return [['email', 'reach-to', 'Your address', 'email', 'email', '',
+    'Enter an address with an @, like you@example.com.', /^[^\s@]+@[^\s@]+$/], ...server,
+  ['user', 'reach-user', 'User', 'text', 'mail.user', '', 'Enter the user of the mail server.',
+    NEEDED],
+  ['pass', 'reach-pass', 'Password', 'password', 'mail.pass', host === 'gmail'
+    ? 'Use an app password, not your normal one.' : '', 'Enter the password.', NEEDED], url];
+}
+
+const typedIn = (path) => path.split('.').reduce((o, k) => o[k], S);
+function reachErrors(reach) {
+  return reachFields(reach).filter(([, , , , path, , , ok]) => !ok.test(typedIn(path)))
+    .map(([key, id, , , , , text]) => ({ key, id, text }));
+}
+
+function fieldHtml([key, id, title, type, path, hint, error]) {
+  const bad = S.form.error === key;
+  const notes = [hint ? `${id}-hint` : '', bad ? 'form-error' : ''].filter(Boolean).join(' ');
+  return `<div class="field"><label for="${id}">${title}</label><input id="${id}" type="${type}"
+    autocomplete="off" data-type="${path}" value="${esc(typedIn(path))}" ${
+  bad ? 'aria-invalid="true"' : ''} ${notes ? `aria-describedby="${notes}"` : ''}>${
+  bad ? `<p class="error" id="form-error">${error}</p>` : ''}${
+  hint ? `<p class="note" id="${id}-hint">${hint}</p>` : ''}</div>`;
+}
+
+function mailServerHtml() {
+  return `<div class="field"><label for="reach-host">Mail server</label>
+    <select id="reach-host" data-pick="mailHost">${Object.entries(MAIL_HOSTS).map(([k, t]) => `
+    <option value="${k}" ${S.mail.host === k ? 'selected' : ''}>${t}</option>`).join('')}
+    </select></div>`;
+}
+
+function stepReach() {
+  const reach = S.form.reach || S.reach || 'chat';
+  const [to, ...rest] = reachFields(reach).map(fieldHtml);
+  const failed = S.form.error === 'test';
+  const save = reach === 'none' ? 'Finish' : failed ? 'Try again' : 'Send a test and finish';
+  return `<h1 tabindex="-1">Where can pg_sage reach you?</h1><p class="lead">You get a message when
+    something needs you now, and when it is over. The rest comes in one weekly note.</p>
+    <div class="perm"><fieldset class="choices"><legend>Send messages by</legend>${
+  radios('reach', REACH, reach)}</fieldset>
+    <div class="fields">${to || ''}${reach === 'email' ? mailServerHtml() : ''}${rest.join('')}${
+  failed ? `<p class="error" id="form-error" tabindex="-1">${TEST_FAILED}</p>` : ''}</div></div>
+    ${btns([button(save, 'saveReach', '', '', 'main'),
+    ...(failed ? [button('Save anyway', 'saveReach', 'anyway', '')] : []),
+    link('Skip for now', '#home', 'you only see problems on this page', 'quiet')], 'setup')}`;
+}
+
+// more.js: Databases, Ask, Settings and the Advanced stub.
+function pageDatabases() {
+  const h = getHome();
+  const word = { act_now: 'Act now', to_plan: 'Things to plan', all_clear: 'All clear',
+    cant_tell: 'Can\'t tell' }[h.state];
+  const backups = h.tiles[0];
+  const rows = [['State', `<a id="db-home" href="#home">${word}</a>`],
+    ['Open issues', `<a id="db-issues" href="#issues" data-db-issues>${openIds().length}</a>`],
+    ['Permission', `<a id="db-permission" href="#permission">${PERMISSIONS[S.level][0]}</a>`],
+    ['Backups', esc(backups.text)], ['Size', '124 MB, 5 tables'], ['Version', 'Postgres 17'],
+    ['Last answer', h.as_of]];
+  return `<h1 tabindex="-1">Databases</h1><p class="lead">pg_sage looks after 1 database.</p>
+    <section class="panel db" aria-labelledby="db-shop"><h2 id="db-shop">shop</h2>
+    <dl class="facts">${
+  rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>
+    ${btns([link('Open setup', '#setup/1', 'shop')], 'db')}</section>`;
+}
+
+const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const titles = (ids) => `${ids.slice(0, 3).map((id) => issueOf(id).title).join('. ')}.`;
+// The ten questions that need no model. Each answer uses the same data as Home.
+const QUESTIONS = {
+  ok: ['Am I OK?', () => getHome().sentence],
+  next: ['What should I do next?', () => {
+    const c = getHome().cards.find((x) => x.Kind !== 'change');
+    return c ? `${c.Title}. ${c.Todo}` : NOTHING_TO_DO;
+  }],
+  slow: ['Is something slow?', () => {
+    const ids = openIds().filter((id) => ISSUES[id].area === 'Speed');
+    if (!S.reachable) return getHome().sentence;
+    if (ids.length) return `pg_sage found ${things(ids.length)} about speed. ${titles(ids)}`;
+    return S.notChecked.length ? 'pg_sage needs a day of activity to tell.'
+      : 'pg_sage sees nothing slow.';
+  }],
+  space: ['How much space is left?', () => (S.reachable
+    ? '38 GB is left, and it is not shrinking.' : getHome().sentence)],
+  backup: ['Are my backups OK?', () => (S.reachable && backupUnknown()
+    ? 'pg_sage does not know who backs this up. Setup has this question.'
+    : getHome().tiles[0].text)],
+  last: ['Did the last change help?', () => {
+    const c = S.changes[0];
+    if (!c) return 'pg_sage has not changed anything here yet.';
+    const end = c.runState === 'done' && ISSUES[c.issue].result === c.resultState
+      ? ` ${ISSUES[c.issue].resultText}` : '';
+    return `${changeText(c)}, ${when(c.at)}: ${label(c)}.${end}`;
+  }],
+  waiting: ['What waits for my yes?', () => {
+    const ids = waitingIds();
+    return ids.length ? `${count(ids.length, 'change')} ${ids.length === 1 ? 'waits' : 'wait'} for `
+      + `you: ${titles(ids)}` : 'Nothing waits for you.';
+  }],
+  week: ['What changed this week?', () => {
+    const done = S.changes.filter((c) => c.runState === 'done' && now() - c.at < 7 * DAY);
+    const by = (r) => done.filter((c) => c.resultState === r).length;
+    return done.length ? `pg_sage made ${count(done.length, 'change')} in 7 days. Helped: ${
+      by('helped')}. Undone: ${by('undone')}. ${done.map(changeText).join('. ')}.`
+      : 'Nothing was changed in 7 days.';
+  }],
+  alone: ['What may pg_sage do alone?', () => {
+    const run = KINDS.filter(([k]) => planned(k, S.level)[0] === 'run').map(([, t]) => t);
+    return run.length ? `${run.join('. ')}. It asks about the rest.`
+      : `Nothing. Your choice is ${PERMISSIONS[S.level][0]}.`;
+  }],
+  told: ['Will you tell me if shop goes down?', () => (S.reach && S.reach !== 'none'
+    ? `Yes. pg_sage writes to ${S.reach === 'chat' ? 'Slack' : 'your email'}, also when shop does `
+      + 'not answer.' : 'No. You have not chosen where to reach you. Setup has this question.')],
+};
+// Typed text: the first pattern that fits wins.
+const WORDS = [['backup', /\bback.?ups?\b|\brestor/i],
+  ['space', /\bspace\b|\bdisks?\b|\b(is|getting|almost|nearly) full\b|\bstorage\b/i],
+  ['told', /\btell me if\b|\bnotif|\bgoes? down\b/i],
+  ['last', /\blast change\b|\bdid (it|this|that|the)\b.*\bhelp\b/i],
+  ['waiting', /\bwait(s|ing)? for (me|my)\b|\bwhat('s| is)? wait|\bapprov|\bmy yes\b/i],
+  ['week', /\bthis week\b|\bwhat changed\b|\blately\b/i],
+  ['alone', /\balone\b|\bpermissions?\b|\ballowed to\b/i],
+  ['slow', /\bslow(er|ly)?\b|\bfast(er)?\b|\bspeed\b/i],
+  ['next', /\bnext\b|\bshould i\b|\bto do\b/i],
+  ['ok', /\bok(ay)?\b|\bfine\b|\bwrong\b|\bhealthy\b|\bbroken?\b/i]];
+
+function pageAsk() {
+  const log = S.chat.map((m) => `<li><p class="q">${esc(m.q)}</p>
+    <p class="a">${esc(m.a)}</p></li>`);
+  return `<h1 tabindex="-1">Ask</h1>
+    <p class="lead">No AI model is connected. You can still choose one of these questions.
+    <a id="ask-connect" href="#advanced/all-settings">Connect a model</a></p>
+    <div class="quick" role="group" aria-label="Common questions">${Object.entries(QUESTIONS).map(
+    ([k, [q]]) => `<button type="button" class="btn" id="q-${k}" data-act="ask" data-arg="${k}">${q}
+    </button>`).join('')}</div>
+    <ul class="chat" role="log" aria-label="Answers">${log.join('')}</ul>
+    <form id="ask-form" class="ask-form"><label for="ask-text">Your question</label><div>
+    <input id="ask-text" type="text" autocomplete="off"><button class="btn main" id="ask-send"
+    type="submit">Ask</button></div></form>`;
+}
+
+function answer(text) {
+  const hit = WORDS.find(([, re]) => re.test(text));
+  return hit ? QUESTIONS[hit[0]][1]()
+    : 'pg_sage cannot answer this without an AI model. The ten questions above work without one.';
+}
+
+const CHOICES = {
+  when: ['When changes may run', { any: 'At any time', night: 'Every day from 02:00 to 05:00' },
+    'Act now work does not wait for this.'],
+  weekly: ['Weekly note', { Monday: 'Monday', Friday: 'Friday', off: 'Off' },
+    'Sent even when all is well.'],
+  restore: ['Remind me to test a restore', { '3 months': 'Every 3 months',
+    '6 months': 'Every 6 months' }, ''],
+  limit: ['AI limit per day', { small: 'Small', normal: 'Normal', large: 'Large' },
+    'Counts only when a model is connected.'],
+  zone: ['Time zone', { 'Local time': 'Local time', UTC: 'UTC' }, ''],
+};
+function choiceRow(key) {
+  const [title, options, note] = CHOICES[key];
+  return `<div class="set"><div><label for="set-${key}">${title}</label>${note ? `<p>${note}</p>`
+    : ''}</div><select id="set-${key}" data-set="${key}">${Object.entries(options).map(([v, t]) => `
+    <option value="${v}" ${S.settings[key] === v ? 'selected' : ''}>${t}</option>`).join('')}
+    </select></div>`;
+}
+function linkRow(id, title, value, href, text = 'Change') {
+  return `<div class="set"><div><strong>${title}</strong><p>${esc(value)}</p></div>${href
+    ? btn(link(text, href, title), `set-${id}`) : ''}</div>`;
+}
+
+function pageSettings() {
+  const reach = S.reach ? REACH[S.reach][0] + (S.reach === 'email' && S.email ? `: ${S.email}` : '')
+    : 'Not chosen yet';
+  const share = 'Table names and query text. Texts and long numbers are removed.';
+  const backup = S.backup ? BACKUP_BY[S.backup][0] : 'Not answered yet';
+  const stuck = S.stuckOn ? `On, after ${S.stuckMinutes} minutes` : 'Off';
+  return `<h1 tabindex="-1">Settings</h1><p class="lead">12 settings for shop. Each one is saved
+    at once.</p>
+    <section class="panel"><h2>Changes</h2>${linkRow('perm', 'What pg_sage may do',
+    PERMISSIONS[S.level][0], '#permission')}${choiceRow('when')}${
+  linkRow('stuck', 'Stop stuck work by itself', stuck, '#permission')}</section>
+    <section class="panel"><h2>Messages</h2>${linkRow('reach', 'Where to reach you', reach,
+    '#setup/5')}${choiceRow('weekly')}</section>
+    <section class="panel"><h2>Backups</h2>${linkRow('backup', 'Who backs this up?', backup,
+    '#setup/3')}${choiceRow('restore')}</section>
+    <section class="panel"><h2>AI</h2>${linkRow('model', 'AI model',
+    'Not connected. Everything on Home works without it.', '#advanced/all-settings', 'Connect')}${
+  choiceRow('limit')}${linkRow('share', 'What is sent to the model', share, '')}
+    </section>
+    <section class="panel"><h2>People and time</h2>
+    ${linkRow('people', 'Who can sign in', '1 person',
+    '#advanced/people')}${choiceRow('zone')}</section>
+    <p class="lead">Everything else is under Advanced, <a id="settings-all"
+    href="#advanced/all-settings">All settings</a>.</p>`;
+}
+
+function pageAdvanced(key) {
+  const item = [...ADVANCED, ...ACCOUNT].find(([k]) => k === key) || ADVANCED[0];
+  return `<h1 tabindex="-1">${item[1]}</h1><p class="lead">This page keeps what it does in pg_sage
+    today. It is not part of this prototype.</p>
+    ${btns([link('Back to Home', '#home', '')], 'adv')}`;
+}
+
+// app.js: routes, events, focus and the prototype controls.
+const $ = (sel) => document.querySelector(sel);
+const PAGES = { home: pageHome, issues: pageIssues, issue: pageIssue, changes: pageChanges,
+  permission: pagePermission, setup: pageSetup, databases: pageDatabases, ask: pageAsk,
+  settings: pageSettings, advanced: pageAdvanced };
+
+function route() {
+  const [path, query] = location.hash.slice(1).split('?');
+  const [page, arg = ''] = path.split('/');
+  const wanted = new URLSearchParams(query || '').get('state');
+  return { page: PAGES[page] ? page : 'home', arg, wanted: SCENARIOS[wanted] ? wanted : '' };
+}
+
+function say(text) {
+  $('#live').textContent = '';
+  setTimeout(() => { $('#live').textContent = text; }, 60);
+}
+
+// A message with a button stays until you close it. A plain one goes after 6 seconds.
+let toastTimer = 0;
+function toast(text, action) {
+  const el = $('#toast');
+  el.innerHTML = `<p>${esc(text)}</p>${action ? btn(action, 'toast') : ''}
+    <button type="button" class="btn quiet" id="toast-close" data-act="closeToast">Close${
+  about('message')}</button>`;
+  el.hidden = false;
+  say(text);
+  clearTimeout(toastTimer);
+  if (!action) toastTimer = setTimeout(() => { el.hidden = true; }, 6000);
+}
+
+// render: draws the whole frame again and gives focus and open sections back.
+function render(focusSel) {
+  const { page, arg } = route();
+  const held = $('#app').contains(document.activeElement) ? document.activeElement.id : '';
+  const open = [...document.querySelectorAll('main details[open]')].map((d) => d.id);
+  const typed = $('#ask-text') ? $('#ask-text').value : '';
+  $('#app').innerHTML = frame(page, arg, PAGES[page](arg));
+  open.forEach((id) => { if (id && $(`#${id}`)) $(`#${id}`).open = true; });
+  if ($('#ask-text')) $('#ask-text').value = typed;
+  document.title = `${$('main h1').textContent} · shop · pg_sage`;
+  const target = (focusSel && $(focusSel)) || (held && document.getElementById(held))
+    || ((held || focusSel) && $('main h1'));
+  if (target) target.focus({ preventScroll: !focusSel });
+  drawControls();
+}
+
+function drawControls() {
+  $('#proto-name').textContent = SCENARIOS[S.key].name;
+  // An outage is told in minutes, so it ends before a day can pass.
+  $('#proto-skip').disabled = Boolean(activeIncident());
+  $('#proto-states').innerHTML = Object.entries(SCENARIOS).map(([k, s]) => `<button type="button"
+    id="state-${k}" data-state-key="${k}" aria-pressed="${k === S.key}">${
+  s.name}</button>`).join('');
+}
+
+// cardFocus: after a decision, stay on the card; if it is gone, go to the next one.
+const headOf = (id) => ['card', 'wait', 'perm'].map((s) => `#${s}-${id}`).find((s) => $(s));
+function afterDecision(id, from) {
+  const cards = [...document.querySelectorAll('[data-card]')].map((el) => el.dataset.card);
+  const next = cards[cards.indexOf(id) + 1] || cards[cards.indexOf(id) - 1];
+  render();
+  const target = from === 'issue' ? 'main h1' : headOf(id) || headOf(next) || 'main h1';
+  $(target).focus();
+}
+
+function setAside(id, map, value) {
+  S[map][id] = value;
+  afterDecision(id, route().page);
+  const until = map === 'later' && (isNow(id) ? clock(value) : dayName(value));
+  toast(until ? `Set aside until ${until}.` : 'pg_sage will not ask about this table again.',
+    button(until ? 'Bring it back' : 'Ask me again', 'bringBack', id, issueOf(id).title));
+}
+
+function dialog({ title, lines, yes, act, arg = '', no, style = 'danger-main' }) {
+  const el = $('#ask-first');
+  el.innerHTML = `<h2 id="ask-first-title">${esc(title)}</h2>
+    <div id="ask-first-text">${lines.map((t) => `<p>${esc(t)}</p>`).join('')}</div>
+    <div class="btns"><button type="button" class="btn ${style}" id="dialog-yes"
+    data-act="${act}" data-arg="${arg}">${yes}</button><button type="button" class="btn"
+    id="dialog-no" data-act="closeDialog">${no}</button></div>`;
+  el.showModal();
+  $('#dialog-no').focus();
+}
+
+async function copyText(text, el, done = 'Copied.') {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (err) {
+    const box = document.createElement('textarea');
+    box.value = text;
+    document.body.append(box);
+    box.select();
+    document.execCommand('copy');
+    box.remove();
+    el.focus();
+  }
+  toast(done);
+}
+
+const ACTIONS = {
+  approve(id) {
+    if ($('#ask-first').open) $('#ask-first').close();
+    start(id, 'you');
+    afterDecision(id, route().page);
+  },
+  // confirm: what cannot be undone is asked once more, with the words of the catalogue.
+  confirm(id) {
+    const { do: op, confirm } = issueOf(id).buttons.find((b) => b.confirm);
+    dialog({ ...confirm, act: 'approve', arg: id,
+      style: op === 'end_session' ? 'danger-main' : 'main' });
+  },
+  later(id) {
+    setAside(id, 'later', isNow(id) ? new Date(now().getTime() + 3600000) : plusDays(7));
+  },
+  never(id) { setAside(id, 'never', true); },
+  bringBack(id) {
+    delete S.later[id];
+    delete S.never[id];
+    S.asked[id] = true;
+    $('#toast').hidden = true;
+    render('main h1');
+    say(`Back on your list: ${issueOf(id).title}.`);
+  },
+  undo(id) { undo(latest(id)); afterDecision(id, route().page); },
+  // cancel: takes back a planned change, or the moment at which pg_sage would end a session alone.
+  cancel(id) {
+    const c = latest(id);
+    if (c && c.runState === 'scheduled') S.changes.splice(S.changes.indexOf(c), 1);
+    S.asked[id] = true;
+    afterDecision(id, route().page);
+    say(`Cancelled. ${issueOf(id).title}. It waits for you again.`);
+  },
+  copy(id, el) { copyText($(`#${id}`).textContent, el); },
+  copyAgent(id, el) { copyText(AGENT_TEXT, el, 'Copied. Paste it into your coding agent.'); },
+  tested() {
+    saveBackup(S.backup, dayName(now()));
+    afterDecision('restore-test', route().page);
+    toast('Saved. pg_sage reminds you to test again in 3 months.',
+      button('I did not test it', 'notTested', '', 'take the answer back'));
+  },
+  notTested() {
+    saveBackup(S.backup, '');
+    $('#toast').hidden = true;
+    render('main h1');
+    say('Taken back. The backup of shop is not tested.');
+  },
+  checkAgain() {
+    S.tries += 1;
+    if (S.tries > 1) reached();
+    render('main h1');
+    toast(S.reachable ? 'shop answers again.' : `Still no answer from shop at ${clock(now())}.`);
+  },
+  confirmStopAll() {
+    dialog({ title: 'Stop all changes on shop?', lines: ['pg_sage starts nothing new and stops '
+      + 'what is running.', 'Your database stays online. Undo still works.'],
+    yes: 'Stop all changes', act: 'stopAll', no: 'Go back' });
+  },
+  stopAll() {
+    $('#ask-first').close();
+    S.stopped = true;
+    S.stoppedAt = now();
+    const n = cancelChanges(['running', 'scheduled'], 'you stopped all changes');
+    render('#top-resume-changes');
+    say(`All changes are stopped.${n ? ` ${n} running or planned ${n === 1 ? 'change was'
+      : 'changes were'} stopped.` : ''}`);
+  },
+  allowAll() { S.stopped = false; runAllowed(); render('#top-stop-all-changes');
+    say('Changes are allowed again.'); },
+  // The button on a card only leads to the control. It never lifts the stop by itself.
+  toResume() { $('#top-resume-changes').focus(); },
+  showCommand() {
+    $('#dba').open = true;
+    $('#sql-run').focus();
+  },
+  answerBackup(by) {
+    saveBackup(by, '');
+    render('main h1');
+    toast(by === 'unsure' ? 'Saved. The issue page shows how to find out.'
+      : 'Saved. Next, pg_sage asks for a test restore.');
+  },
+  closeDialog() { $('#ask-first').close(); },
+  closeToast() { $('#toast').hidden = true; $('main h1').focus({ preventScroll: true }); },
+  menu() { S.menu = !S.menu; render(S.menu ? '#nav-home' : '#menu'); },
+  declineOffer() { S.offerDeclined = true; afterDecision('offer', route().page);
+    toast('Fine. pg_sage asks again in 30 days.'); },
+  saveLevel: askLevel,
+  raise: saveLevel,
+  checkAccess() {
+    S.access = true;
+    runAllowed();
+    render('main h1');
+    say('pg_sage has the access it needs.');
+  },
+  saveBackup(from) {
+    const by = S.form.backup || S.backup;
+    if (!by) return fail('backup', '#backup-host', 'Choose one answer first.');
+    const tested = S.form.tested ? S.form.tested === 'yes' : Boolean(S.tested);
+    saveBackup(by, tested ? S.tested || 'in the last 3 months' : '');
+    if (from !== 'issue') return go('#setup/4');
+    S.form = {};
+    render('main h1');
+    return toast('Saved.');
+  },
+  saveReach(anyway) {
+    const reach = S.form.reach || S.reach || 'chat';
+    const wrong = reachErrors(reach)[0];
+    if (wrong) return fail(wrong.key, `#${wrong.id}`, wrong.text);
+    if (/\/fail$/.test(S.chatUrl) && reach === 'chat' && anyway !== 'anyway') {
+      return fail('test', '#form-error', TEST_FAILED);
+    }
+    S.reach = reach;
+    go('#home');
+    const how = anyway ? 'Saved without a passed test.'
+      : `The test arrived ${reach === 'chat' ? 'at Slack' : 'by email'}.`;
+    return later(100, () => toast(reach === 'none'
+      ? 'Saved. pg_sage shows problems only on this page.'
+      : `${how} You get a message like this when something needs you now, and when it is over.`));
+  },
+  ask(key) { addAnswer(QUESTIONS[key][0], QUESTIONS[key][1](), `#q-${key}`); },
+};
+
+// askLevel: more permission asks once more. Less permission is saved at once.
+function askLevel(scope) {
+  const level = S.form.level || S.level;
+  if (level !== 'act' || S.level === 'act') return saveLevel(scope);
+  const week = learned() ? '' : `After the learning week, from ${learningEnds()}, `
+    + 'it also adds indexes and changes the cleanup settings of tables.';
+  return dialog({ title: 'Let pg_sage do safe things alone in shop?', lines: [learned()
+    ? 'From now on it cleans up tables, adds indexes and changes the cleanup settings of tables.'
+    : 'From now on it cleans up tables and refreshes their numbers.', week,
+  'It tells you about each change, and it still asks about the rest.'].filter(Boolean),
+  yes: 'Save', act: 'raise', arg: scope, no: 'Go back', style: 'main' });
+}
+
+function saveLevel(scope) {
+  if ($('#ask-first').open) $('#ask-first').close();
+  S.level = S.form.level || S.level;
+  const { on, minutes } = stuckChoice();
+  S.stuckOn = S.level === 'act' && on;
+  S.stuckMinutes = minutes;
+  S.permissionSaved = true;
+  S.settings.when = formHours();
+  S.form = {};
+  const held = S.level === 'watch' ? cancelChanges(['scheduled'], 'you chose Watch only') : 0;
+  runAllowed();
+  watchStuck();
+  if (scope === 'setup') return go('#setup/5');
+  render('main h1');
+  return toast(`Saved: ${PERMISSIONS[S.level][0]}.${held ? ` ${held} planned ${held === 1
+    ? 'change does' : 'changes do'} not run.` : ''}`);
+}
+
+function fail(error, focus, text) {
+  S.form.error = error;
+  render(focus);
+  say(text);
+}
+function go(hash) {
+  S.form = {};
+  location.hash = hash;
+}
+function addAnswer(q, a, focus) {
+  S.chat.push({ q, a });
+  render(focus);
+  say(a);
+}
+
+function onClick(e) {
+  const state = e.target.closest('[data-state-key]');
+  if (state) {
+    load(state.dataset.stateKey);
+    $('#toast').hidden = true;
+    history.replaceState(null, '', location.hash.split('?')[0] || '#home');
+    render();
+    $(`#${state.id}`).focus();
+    return say(`Prototype state: ${SCENARIOS[S.key].name}.`);
+  }
+  if (e.target.closest('#skip')) {
+    e.preventDefault();
+    return $('main h1').focus();
+  }
+  if (e.target.closest('#nav-advanced > summary')) navOpen = !$('#nav-advanced').open;
+  // A link to the page you are on does not change the address, so close the menu here.
+  const same = e.target.closest('#nav a, #brand');
+  if (same && same.getAttribute('href') === location.hash) return onHash();
+  const el = e.target.closest('[data-act]');
+  return el && ACTIONS[el.dataset.act](el.dataset.arg, el);
+}
+
+function onChange(e) {
+  const { pick, set } = e.target.dataset;
+  if (set) {
+    S.settings[set] = e.target.value;
+    render();
+    return toast('Saved.');
+  }
+  if (!pick) return undefined;
+  if (pick === 'mailHost') {
+    S.mail.host = e.target.value;
+    delete S.form.error;
+    return render();
+  }
+  const read = { stuckMinutes: Number(e.target.value), stuckOn: e.target.checked };
+  S.form[pick] = pick in read ? read[pick] : e.target.value;
+  delete S.form.error;
+  return render();
+}
+
+function onKey(e) {
+  if (e.key === 'Escape' && S.menu) ACTIONS.menu();
+}
+
+function onHash() {
+  const { wanted } = route();
+  if (wanted) load(wanted);
+  if ($('#ask-first').open) $('#ask-first').close();
+  S.menu = false;
+  S.form = {};
+  $('#toast').hidden = true;
+  render('main h1');
+  window.scrollTo(0, 0);
+}
+
+document.addEventListener('click', onClick);
+document.addEventListener('change', onChange);
+document.addEventListener('keydown', onKey);
+document.addEventListener('input', (e) => {
+  const { type } = e.target.dataset;
+  if (!type) return;
+  const [group, key] = type.split('.');
+  if (key) S[group][key] = e.target.value.trim();
+  else S[group] = e.target.value.trim();
+});
+document.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const text = $('#ask-text').value.trim();
+  if (!text) return;
+  $('#ask-text').value = '';
+  addAnswer(text, answer(text), '#ask-text');
+});
+$('#proto-skip').addEventListener('click', () => { skipDay(); render(); });
+window.addEventListener('hashchange', onHash);
+$('#proto-more').open = window.innerWidth > 767;
+load(route().wanted || 'plan');
+render();
+
+})();
+</script>
+</body>
+</html>

@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pg-sage/sidecar/internal/backendguard"
 )
 
 const (
@@ -98,19 +100,29 @@ func IdentityKey(p Proposal) string {
 		ActionType(p.ForwardSQL), IndexFingerprint(p.ForwardSQL))
 }
 
-// preconditions are the facts the content hash pins beyond the SQL: the
-// target, the action and index identity, and whether an inverse exists.
+// preconditions bind the approved target, action and inverse. Physical
+// ANALYZE targets can change while the quoted name and SQL remain identical.
 func preconditions(p Proposal) map[string]any {
-	return map[string]any{
+	action := ActionType(p.ForwardSQL)
+	pre := map[string]any{
 		"target":            strings.TrimSpace(p.Target),
-		"action_type":       ActionType(p.ForwardSQL),
+		"action_type":       action,
 		"index_fingerprint": IndexFingerprint(p.ForwardSQL),
 		"has_inverse":       strings.TrimSpace(p.InverseSQL) != "",
 	}
+	if oid, ok := p.Evidence["analyze_relid"]; ok && action == "analyze" {
+		pre["analyze_relid"] = oid
+	}
+	if action == "cancel_backend" || action == "terminate_backend" {
+		if gen, _ := p.Evidence[backendguard.GenerationField].(string); gen != "" {
+			pre[backendguard.GenerationField] = gen
+		}
+	}
+	return pre
 }
 
 // ContentHash covers exactly what an approval approves: identity, forward
-// SQL, inverse SQL and preconditions. Evidence, wording and the policy
+// SQL, inverse SQL and preconditions. Metrics, wording and the policy
 // version are recorded on the revision but do not change the hash, so
 // fresh metrics never invalidate an approval.
 func ContentHash(p Proposal) string {

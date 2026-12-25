@@ -8,6 +8,7 @@ Each entry gives a one-line definition, the internal names the API and the code 
 same idea, and the words to avoid in text a person reads. API fields, enums, URLs and test
 ids keep their internal names; only the words a person reads change.
 
+The tooltip generator requires Go 1.26+.
 This file is the source of the dashboard tooltips. After editing it, regenerate them from
 `sidecar/` with `go run ./cmd/gen_glossary/`; a Go test fails while the generated
 `web/src/generated/glossary.json` is stale, and a dashboard test fails when a page uses an

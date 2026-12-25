@@ -81,6 +81,15 @@ func TestKill_AnyVersionManualAgentRoles(t *testing.T) {
 	begin := time.Now()
 	rep, err := sw.Kill(ctx, KillRequest{Scope: KillScopeAll, Reason: "any version",
 		Actor: "admin@example.com"})
+	// This manual fixture shares the control database and bypasses newKillFixture.
+	// Leave no active fleet freeze for the next test, even if a check below fails.
+	t.Cleanup(func() {
+		tag, cleanupErr := super.Exec(context.Background(), `UPDATE sage.guard_freezes
+			SET cleared_at = now(), cleared_by = 'test cleanup'
+			WHERE scope = 'fleet' AND kill_id = $1 AND cleared_at IS NULL`, rep.KillID)
+		require.NoError(t, cleanupErr)
+		require.Equal(t, int64(1), tag.RowsAffected())
+	})
 	require.NoError(t, err)
 	require.True(t, terminatedOrCancelled(waitDone(t, onPrimary, 10*time.Second)))
 	if onReplica != nil {

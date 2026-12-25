@@ -35,11 +35,7 @@ func identityRef(ctx context.Context, principalID string) policy.PrincipalRef {
 	if !ok || id.Principal.ID != principalID {
 		return ref
 	}
-	ref.TaskID, ref.OnBehalfOf = id.TaskID, id.OnBehalfOf
-	if id.Principal.SponsorUserID != nil {
-		ref.SponsorID = *id.Principal.SponsorUserID
-	}
-	return ref
+	return id.PrincipalRef("")
 }
 
 // StdioPrincipalFor is the stdio client's principal: today's local agent

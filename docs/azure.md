@@ -1,5 +1,8 @@
 # Azure Database for PostgreSQL
 
+For Azure HorizonDB, use the [HorizonDB monitoring guide](horizondb.md).
+It has a separate provider profile with no automatic action permissions.
+
 pg_sage monitors and maintains Azure Database for PostgreSQL **flexible server**. Single
 server is retired by Microsoft; pg_sage treats it as guidance-only.
 
@@ -153,24 +156,42 @@ What pg_sage does for each clone:
   the shortest backup retention Azure allows (7 days). Azure keeps backups even for a
   rehearsal server, and may keep them for a while after it is deleted; pg_sage cannot turn
   that off.
-- pg_sage polls the `Azure-AsyncOperation` URL (or `Location`) only when it is an operation
-  of the configured subscription on the ARM endpoint; any other URL is never called (the
-  bearer token goes with it), and the restored server is deleted.
+- pg_sage polls only an `Azure-AsyncOperation` or `Location` URL on the configured ARM
+  endpoint for the configured subscription. An untrusted URL stops the restore.
+- Azure sometimes copies the source tags and omits the requested receipt tags. pg_sage can
+  recover them during the original restore. This requires a free name, a conditional `PUT` returning
+  HTTP 201 or 202 and a successful `Azure-AsyncOperation` result whose name exactly matches
+  the operation ID in that response's poll URL. A `Location` response alone is insufficient.
+  The ready server must match the new resource ID, name, region and expected FQDN. Its
+  `systemData.createdAt` must fall between the request and completion. Its tags must match
+  the source exactly and include neither receipt nor expiry, irrespective of key case.
+- pg_sage uses [ARM tag merge][tag-merge] to add the receipt, expiry and
+  `pg-sage-created-at`. The last value is the new server's observed creation time in UTC.
+  A source with that reserved key in any casing blocks the restore before creation.
+  pg_sage reads the server again to confirm its identity, creation time and exact tags.
+  The server can report `Updating` with either exact tag set while ARM propagates the merge.
+  pg_sage polls for up to 30 seconds within the restore deadline and requires `Ready` with
+  all expected tags. Any other state, conflicting tag or identity change stops the restore
+  immediately. The tag API offers no atomic check against the creation time. Avoid
+  concurrent changes or reusing rehearsal names during a restore. Azure allows up to 50
+  tags after the merge. Leave room for three tags and keep clocks synchronized.
 - The clone's DSN is the monitored DSN on the new server's FQDN: the same users and
   passwords (a restore keeps the administrator login and its password at that point in
   time), `sslmode` at least `require`, port 5432 (the clone's built-in PgBouncer is not
-  used). A clone that answers on production's FQDN is refused and deleted.
-- Teardown deletes the server with an ARM `DELETE`. Only a `sage-*` server tagged with its
-  own name is deleted. The restore tags the server as it creates it, so an untagged server
-  is never pg_sage's: if Azure ever restores one without the tags, pg_sage reports it left
-  behind and names the `az postgres flexible-server delete` command to run by hand, and the
-  reaper keeps its receipt `create_uncertain` instead of closing it.
+  used). pg_sage refuses a clone that answers on production's FQDN.
+- Lookup and cleanup never add tags. Both require a `sage-*` name and a matching receipt.
+  For a merged receipt, both compare the creation stamp to the current server, even after a
+  process restart. A changed time blocks deletion. If Azure omits the time while a server
+  is already `Dropping`, a valid stamp and receipt allow observation until absence.
+  No further delete is issued in that state. Older receipts and tags applied directly by
+  the initial PUT have no creation stamp and retain their existing name check.
+  Keep metadata intact. The tag and delete operations have no atomic identity condition.
+  Confirm ownership independently before manual cleanup. Unresolved restores may incur costs.
 - A `PUT` Azure refused (4xx, including `409 ServerNameAlreadyExists`, since server names
-  are global DNS names) made nothing. A 5xx or lost reply is looked up by name and deleted;
-  a failed or canceled operation, or a server not `Ready` afterwards, is deleted before the
-  error returns. A restore not done by the deadline leaves its receipt `create_uncertain`,
-  and the reaper finds the server by name and destroys it. Azure has no server-side expiry,
-  so the reaper is the backstop: check
+  are global DNS names) made nothing. For a 5xx, lost reply, failed operation or server
+  that did not reach `Ready`, cleanup still requires the matching receipt tag. A restore
+  past its deadline leaves a `create_uncertain` receipt for the reaper to reconcile.
+  Azure has no server-side expiry. Check
   `az postgres flexible-server list --resource-group <group>` for `sage-*` servers if a
   sidecar was down for long.
 - The receipt and the rehearsal bound cover the clone: a rehearsal may run
@@ -193,14 +214,14 @@ custom role; the built-in Contributor role on the resource group also covers the
 | --- | --- |
 | `Microsoft.DBforPostgreSQL/flexibleServers/read` | Read the source and the restored server |
 | `Microsoft.DBforPostgreSQL/flexibleServers/write` | The point-in-time restore (`PUT`) |
+| `Microsoft.Resources/tags/write` | [Merge][tag-rbac] missing tags on a verified new restore |
 | `Microsoft.DBforPostgreSQL/flexibleServers/delete` | Delete the restored server |
 | `Microsoft.DBforPostgreSQL/locations/azureAsyncOperation/read`, `.../locations/operationResults/read` | Poll the restore |
 | `Microsoft.ManagedIdentity/userAssignedIdentities/assign/action` | Only for a customer-key source: give the clone the source's identity |
 | `Microsoft.Network/virtualNetworks/subnets/join/action` | Only for a delegated-subnet source |
 
-A 401 or 403 names the action and the resource group. Restores land in the source's resource
-group, so the role cannot be narrowed to the clones by scope alone; an Azure Policy or ABAC
-condition on the `sage-` name prefix can narrow `write` and `delete`.
+A 401 or 403 names the action. Restores land in the source's resource group, so scope alone
+cannot limit these permissions to rehearsal servers.
 
 Cost: each receipt carries the instance-hours of one server for the receipt's lifetime
 (`restore_deadline_minutes` plus 75 minutes), priced only by a `cost.rates` entry you supply
@@ -208,13 +229,21 @@ for the source (pg_sage ships no prices; storage and backups are not priced). Th
 says it works: restores that are ready within their estimate, their instance-hours, and
 servers left after 24 hours (0).
 
+Azure [does not copy firewall rules][restore-network] to a public-access restore.
+**pg_sage never creates a firewall rule.** Arrange a permitted connection from the
+rehearsal worker before relying on SQL validation. A ready ARM resource alone does not
+demonstrate database connectivity.
+
 The live check (`SAGE_AZURE_LIVE=1` with `SAGE_AZURE_LIVE_DATABASE_URL`,
 `SAGE_AZURE_SUBSCRIPTION_ID`, `SAGE_AZURE_RESOURCE_GROUP`, `SAGE_AZURE_SERVER` and
 `SAGE_TEST_DATABASE_URL`) runs the clone contract on a real, funded server; it is owner-run
-and never in CI. It also confirms what the fakes assume: that the restore accepts the tags,
-`If-None-Match: *`, `highAvailability`, `backup.backupRetentionDays`, the copied `network`,
-`dataEncryption` and `identity`, and that a public-access clone keeps the source's firewall
-rules (otherwise pg_sage cannot reach it and the rehearsal is recommendation-only).
+and never in CI. Verify the restored server's tags and SQL access separately.
+
+[tag-merge]: https://learn.microsoft.com/rest/api/resources/tags/update-at-scope
+[tag-rbac]:
+  https://learn.microsoft.com/azure/role-based-access-control/permissions/management-and-governance
+[restore-network]:
+  https://learn.microsoft.com/azure/postgresql/backup-restore/concepts-backup-restore
 
 ## Test server (live checklist)
 

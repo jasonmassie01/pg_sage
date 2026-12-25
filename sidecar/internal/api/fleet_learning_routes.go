@@ -62,7 +62,7 @@ func fleetFindingsHandler(mgr *fleet.DatabaseManager, cfg *config.Config) http.H
 		if raw := r.URL.Query().Get("min_databases"); raw != "" {
 			v, err := strconv.Atoi(raw)
 			if err != nil || v < fleetlearn.MinFleetDatabases || v > maxFleetFindingMinimum {
-				jsonError(w, "min_databases must be an integer from 2 to 10000",
+				deny(w, "min_databases must be an integer from 2 to 10000",
 					http.StatusBadRequest)
 				return
 			}
@@ -83,7 +83,7 @@ func fleetLookalikesHandler(mgr *fleet.DatabaseManager,
 	reader FleetLearningReader) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if reader == nil {
-			jsonError(w, "fleet learning is not running", http.StatusServiceUnavailable)
+			deny(w, "fleet learning is not running", http.StatusServiceUnavailable)
 			return
 		}
 		db, ok := readDatabaseParam(w, r)
@@ -91,7 +91,7 @@ func fleetLookalikesHandler(mgr *fleet.DatabaseManager,
 			return
 		}
 		if db == "" || db == "all" {
-			jsonError(w, "database is required", http.StatusBadRequest)
+			deny(w, "database is required", http.StatusBadRequest)
 			return
 		}
 		if rejectUnknownDatabase(w, mgr, db) {
@@ -99,7 +99,7 @@ func fleetLookalikesHandler(mgr *fleet.DatabaseManager,
 		}
 		looks, err := reader.LookAlikes(r.Context(), db)
 		if errors.Is(err, fleetlearn.ErrDatabaseRequired) {
-			jsonError(w, "database is required", http.StatusBadRequest)
+			deny(w, "database is required", http.StatusBadRequest)
 			return
 		}
 		if err != nil {

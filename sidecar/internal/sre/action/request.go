@@ -23,10 +23,8 @@ func (a *ActionService) RequestExecution(ctx context.Context, id sre.UUID,
 	if err != nil {
 		return Proposal{}, err
 	}
-	switch {
-	case p.State == ProposalRequested:
-		return p, nil
-	case p.State != ProposalProposed || p.Target == nil:
+	if (p.State != ProposalRequested && p.State != ProposalProposed) || p.Target == nil ||
+		(p.State == ProposalRequested && p.QueueID <= 0) {
 		return p, fmt.Errorf("%w: proposal %s is %s", ErrProposalState, id, p.State)
 	}
 	verdict := verdictOf(a.exec.PreviewBackendCancel(ctx, p.Target.InRecovery))
@@ -35,12 +33,16 @@ func (a *ActionService) RequestExecution(ctx context.Context, id sre.UUID,
 		return p, fmt.Errorf("%w: %s", ErrPolicyBlocked, verdict)
 	}
 	item, err := a.queue.Enqueue(ctx, ApprovalItem{ProposalID: p.ID,
+		Actor: actor, ExistingID: p.QueueID,
 		InvestigationID: p.InvestigationID, PID: p.Target.PID,
 		BackendStart: p.Target.BackendStart, SQL: p.SQL,
 		Title: cancelTitle(p.Target.PID), Detail: p.summary(a.svc.Name()),
 		Database: a.svc.Name(), ExpiresAt: time.Now().Add(a.cfg.ApprovalTTL)})
 	if err != nil {
 		return p, err
+	}
+	if p.State == ProposalRequested {
+		return p, nil
 	}
 	out, err := a.markRequested(ctx, p, item, verdict, actor)
 	if errors.Is(err, ErrProposalState) {
@@ -50,6 +52,7 @@ func (a *ActionService) RequestExecution(ctx context.Context, id sre.UUID,
 	if err != nil {
 		return out, err
 	}
+	a.svc.Coordinator().WakeActions()
 	a.notify(ctx, out)
 	return out, nil
 }

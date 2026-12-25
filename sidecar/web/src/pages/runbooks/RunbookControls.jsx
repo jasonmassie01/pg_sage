@@ -1,3 +1,4 @@
+import { formatTime } from '../../lib/time'
 import { useState } from 'react'
 import { Dialog } from '../../components/Dialog'
 import { describeChange, diffDefinitions } from './runbookDiff'
@@ -45,13 +46,16 @@ function useConfirm(run) {
   return { ...state, send }
 }
 
-function versionText(v, running) {
-  const signature = v.signed_at
-    ? `signed by ${v.signed_by} at ${v.signed_at} · ` +
-      (v.signature_valid ? 'signature valid' : 'signature INVALID (never runs)')
-    : 'unsigned draft'
-  return `v${v.version} · hash ${v.content_hash} · ${signature}` +
-    (v.version === running ? ' · running' : '')
+function VersionText({ item, running }) {
+  return <>
+    v{item.version} · hash {item.content_hash} ·{' '}
+    {item.signed_at ? <>
+      signed by {item.signed_by} at{' '}
+      <time dateTime={item.signed_at}>{formatTime(item.signed_at)}</time>
+      {' · '}{item.signature_valid ? 'signature valid' : 'signature INVALID (never runs)'}
+    </> : 'unsigned draft'}
+    {item.version === running && ' · running'}
+  </>
 }
 
 export function VersionList({ rb }) {
@@ -64,7 +68,7 @@ export function VersionList({ rb }) {
         {versions.map(v => (
           <li key={v.version} data-testid={`runbook-version-${v.version}`}
             className="break-all">
-            {versionText(v, rb.running_version)}
+            <VersionText item={v} running={rb.running_version} />
           </li>
         ))}
       </ul>

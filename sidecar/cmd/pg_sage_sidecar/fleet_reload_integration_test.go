@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/config"
+	"github.com/pg-sage/sidecar/internal/permission"
 	"github.com/pg-sage/sidecar/internal/testdb"
 )
 
@@ -112,8 +113,21 @@ func TestFleetReloadHotSettingsApplyInPlace(t *testing.T) {
 			inst.Executor.ExecutionMode(), inst.Executor.ExecutorEnabled())
 	}
 	if !inst.Config.HasTag("payments") || !inst.HasTrustLevelOverride() ||
-		inst.SnapshotStatus().TrustLevel != "advisory" {
-		t.Fatalf("instance metadata not updated: %+v", inst.Config)
+		inst.Config.TrustLevel != "advisory" {
+		t.Fatal("instance tags or configured trust were not updated")
+	}
+	// YAML changes cannot raise a permission already on record for this registration.
+	ctx := context.Background()
+	store := inst.Executor.PermissionStore()
+	row, err := store.Read(ctx)
+	if err != nil || row.Level != permission.Watch ||
+		inst.SnapshotStatus().TrustLevel != "observation" {
+		t.Fatalf("reload raised effective permission to %q, error %v", row.Level, err)
+	}
+	updated, err := store.Save(ctx, permission.AskMe, row.Version, "fleet-test")
+	if err != nil || updated.Level != permission.AskMe ||
+		inst.SnapshotStatus().TrustLevel != "advisory" || inst.Executor.ExecutorEnabled() {
+		t.Fatalf("operator grant missing or disabled executor re-enabled, error %v", err)
 	}
 }
 

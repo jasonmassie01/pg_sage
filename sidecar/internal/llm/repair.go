@@ -35,15 +35,15 @@ func UnwrapText(raw string) string {
 }
 
 // thinkingModelMarkers identify models whose internal reasoning tokens
-// consume the max_tokens output budget: Gemini 2.5+/3, DeepSeek
-// R1/reasoner and Qwen QwQ. OpenAI's are matched in isThinkingModel.
+// consume the max_tokens output budget. Gemini 4 and OpenAI families
+// are matched after removing the optional provider prefix below.
 var thinkingModelMarkers = []string{
 	"gemini-2.5", "gemini-3", "gemini-2.0-flash-thinking",
 	"deepseek-r1", "deepseek-reasoner", "qwq", "reasoning", "thinking",
 }
 
 // IsThinkingModel reports a model whose internal reasoning tokens
-// consume the max_tokens output budget (Gemini 2.5+/3, OpenAI o-series
+// consume the max_tokens output budget (Gemini 2.5/3/4, OpenAI o-series
 // and gpt-5+, DeepSeek R1, QwQ). Callers budget its reasoning separately.
 func IsThinkingModel(model string) bool { return isThinkingModel(model) }
 
@@ -66,10 +66,14 @@ func isThinkingModel(model string) bool {
 			return true
 		}
 	}
-	// OpenAI o-series: o1, o3, o4 (optionally -mini/-pro, provider prefix).
 	if i := strings.LastIndex(m, "/"); i >= 0 {
 		m = m[i+1:]
 	}
+	// Gemini 4 always reasons. Neon can consume a small cap before emitting text.
+	if m == "gemini-4" || strings.HasPrefix(m, "gemini-4-") || strings.HasPrefix(m, "gemini-4.") {
+		return true
+	}
+	// OpenAI o-series: o1, o3, o4 (optionally -mini/-pro).
 	if len(m) >= 2 && m[0] == 'o' && m[1] >= '1' && m[1] <= '9' {
 		return true
 	}

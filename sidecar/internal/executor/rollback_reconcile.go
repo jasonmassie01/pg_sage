@@ -12,6 +12,7 @@ import (
 
 	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/pgconf"
+	"github.com/pg-sage/sidecar/internal/store"
 	"github.com/pg-sage/sidecar/internal/value"
 )
 
@@ -112,18 +113,25 @@ func (e *Executor) reconcileStuckRollback(ctx context.Context, actionID int64) (
 		return false, fmt.Errorf("begin reconcile of action %d: %w", actionID, err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	rollbackSQL, held, err := lockStuckRollback(ctx, tx, actionID, e.stuckRollbackGrace())
+	rollbackSQL, held, err := lockStuckRollback(ctx, tx, actionID, e.stuckRollbackGrace(), e.ddlTimeoutFor)
 	if err != nil || !held {
 		return false, err
 	}
-	done, detail, err := probeStuckRollback(ctx, e.pool, rollbackSQL)
+	done, known, detail, err := probeStuckRollback(ctx, e.pool, rollbackSQL)
 	if err != nil {
 		return false, fmt.Errorf("probe stuck rollback of action %d: %w", actionID, err)
 	}
 	outcome := "rollback_failed"
 	reason := "interrupted during rollback: " + detail
-	if rollbackSQL != "" {
-		reason += "; the rollback can be retried"
+	if !done {
+		// With no rollback SQL nothing was probed (known is false), so an
+		// open recovery attempt refuses rather than being settled as failed.
+		if err := e.openRecoveryVerdict(ctx, actionID, known, detail); err != nil {
+			return false, err
+		}
+		if rollbackSQL != "" {
+			reason += "; the rollback can be retried"
+		}
 	}
 	if done {
 		outcome, reason = "rolled_back", "interrupted during rollback; confirmed in effect: "+detail
@@ -143,11 +151,41 @@ func (e *Executor) reconcileStuckRollback(ctx context.Context, actionID int64) (
 	return true, nil
 }
 
+// openRecoveryVerdict decides an interrupted rollback whose probe shows it
+// not in effect. With no open recovery attempt it settles as before. An
+// indeterminate one past the grace, whose index rollback the catalog shows
+// not in effect, did not complete: settleStuckRow fails it with the action.
+// Anything else (an unrecorded recovery may have run; an unconfirmed probe)
+// stays for an operator, with the probe's detail recorded on the action.
+func (e *Executor) openRecoveryVerdict(ctx context.Context, actionID int64, known bool,
+	detail string) error {
+	// min: an executed_but_unrecorded attempt outranks an indeterminate one.
+	var state string
+	err := e.pool.QueryRow(ctx, `/* pg_sage executor */ SELECT COALESCE(min(state), '')
+  FROM sage.execution_attempt WHERE source_action_id=$1 AND effect_kind='recovery'
+   AND state IN ('indeterminate','executed_but_unrecorded')`, actionID).Scan(&state)
+	if err != nil {
+		return fmt.Errorf("check interrupted recovery of action %d: %w", actionID, err)
+	}
+	if state == "" || state == "indeterminate" && known {
+		return nil
+	}
+	note := "interrupted during rollback: " + detail + "; its recovery attempt is " + state +
+		": inspect it before retrying"
+	if _, err := e.pool.Exec(ctx, `/* pg_sage executor */ UPDATE sage.action_log
+  SET rollback_reason=$2 WHERE id=$1 AND outcome='rolling_back'`, actionID, note); err != nil {
+		return fmt.Errorf("record the probe of stuck action %d: %w", actionID, err)
+	}
+	return fmt.Errorf("%w: inspect recovery of action %d before retry: %s",
+		ErrIndeterminate, actionID, detail)
+}
+
 // lockStuckRollback takes the action's advisory lock and re-reads the row
 // under it. held is false when another reconciler holds the lock or the row
 // is no longer stuck.
 func lockStuckRollback(
 	ctx context.Context, tx pgx.Tx, actionID int64, grace time.Duration,
+	timeoutFor func(string) time.Duration,
 ) (string, bool, error) {
 	var locked bool
 	err := tx.QueryRow(ctx, `/* pg_sage executor */ SELECT pg_try_advisory_xact_lock(
@@ -159,14 +197,19 @@ func lockStuckRollback(
 		return "", false, nil
 	}
 	var rollbackSQL string
-	err = tx.QueryRow(ctx, `/* pg_sage executor */ SELECT COALESCE(rollback_sql, '')
+	var elapsed float64
+	err = tx.QueryRow(ctx, `/* pg_sage executor */ SELECT COALESCE(rollback_sql, ''),
+		EXTRACT(epoch FROM now()-COALESCE(measured_at,executed_at))::float8
 		FROM sage.action_log WHERE id = $2 AND `+stuckRollbackFilter,
-		grace.Seconds(), actionID).Scan(&rollbackSQL)
+		grace.Seconds(), actionID).Scan(&rollbackSQL, &elapsed)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return "", false, nil
 	case err != nil:
 		return "", false, fmt.Errorf("read stuck rollback of action %d: %w", actionID, err)
+	}
+	if elapsed <= (timeoutFor(concurrentIndexRollbackSQL(rollbackSQL)) + stuckRollbackSlack).Seconds() {
+		return "", false, nil
 	}
 	return rollbackSQL, true, nil
 }
@@ -180,6 +223,21 @@ func settleStuckRow(
 	if err != nil {
 		return false, fmt.Errorf("record %s for stuck action %d: %w", outcome, actionID, err)
 	}
+	if tag.RowsAffected() == 1 && outcome == "rolled_back" {
+		if err := store.SettleConfirmedRecoveryTx(ctx, tx, actionID); err != nil {
+			return false, fmt.Errorf("settle interrupted recovery attempt: %w", err)
+		}
+	}
+	// Only an indeterminate recovery whose index rollback the catalog shows
+	// not in effect reaches here open (openRecoveryVerdict): it did not run.
+	if tag.RowsAffected() == 1 && outcome == "rollback_failed" {
+		_, err := tx.Exec(ctx, `UPDATE sage.execution_attempt SET state='failed',
+   action_id=$1,settled_at=clock_timestamp() WHERE source_action_id=$1
+   AND effect_kind='recovery' AND state='indeterminate'`, actionID)
+		if err != nil {
+			return false, fmt.Errorf("settle interrupted recovery attempt: %w", err)
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("commit %s for stuck action %d: %w", outcome, actionID, err)
 	}
@@ -188,19 +246,22 @@ func settleStuckRow(
 
 // probeStuckRollback reports whether an interrupted rollback took effect,
 // with why. Only a positive read of the catalog confirms it; a statement
-// it cannot probe, or a probe that fails, is not confirmed. The error is
+// it cannot probe, or a probe that fails, is not confirmed. known reports
+// an index rollback whose catalog probe answered either way. The error is
 // returned only when the context ended, leaving the row for a later cycle.
 func probeStuckRollback(
 	ctx context.Context, pool *pgxpool.Pool, rollbackSQL string,
-) (bool, string, error) {
-	done, detail, err := probeRollbackEffect(ctx, pool, normalizeSQLText(rollbackSQL))
+) (done, known bool, detail string, err error) {
+	sql := normalizeSQLText(rollbackSQL)
+	done, detail, err = probeRollbackEffect(ctx, pool, sql)
 	if err != nil {
 		if ctx.Err() != nil {
-			return false, "", err
+			return false, false, "", err
 		}
-		return false, "whether it took effect could not be confirmed: " + err.Error(), nil
+		return false, false, "whether it took effect could not be confirmed: " + err.Error(), nil
 	}
-	return done, detail, nil
+	_, drop := droppedIndexTarget(sql)
+	return done, drop || isCreateIndexSQL(sql), detail, nil
 }
 
 func probeRollbackEffect(

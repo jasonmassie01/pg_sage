@@ -370,7 +370,7 @@ describe('SettingsPage trust and emergency controls', () => {
       fireEvent.change(field, { target: { value: '22' } })
       const shown = screen.getAllByTestId('toast')
       expect(shown).toHaveLength(2)
-      expect(shown[0]).toHaveTextContent('support only trust and execution mode')
+      expect(shown[0]).toHaveTextContent('Choose All databases to change this setting.')
       act(() => { vi.advanceTimersByTime(3999) })
       expect(screen.getAllByTestId('toast')).toHaveLength(2)
       act(() => { vi.advanceTimersByTime(1) })

@@ -36,14 +36,15 @@ type EngineDeps struct {
 	// Proxies are the database proxy SLIs.
 	Proxies []Proxy
 	// Rules are the burn-rate rules; empty means DefaultRules.
-	Rules      []Rule
-	Store      *Store
-	Prometheus *PromClient
-	Scope      ScopeFunc
-	OnPage     PageHandler
-	Interval   time.Duration
-	Logf       func(level, msg string, args ...any)
-	Now        func() time.Time
+	Rules         []Rule
+	Store         *Store
+	Prometheus    *PromClient
+	Scope         ScopeFunc
+	OnPage        PageHandler
+	OnObservation PageHandler
+	Interval      time.Duration
+	Logf          func(level, msg string, args ...any)
+	Now           func() time.Time
 }
 
 // Engine evaluates one database's SLOs every interval, persists their
@@ -58,6 +59,7 @@ type Engine struct {
 	prom               PromSource
 	scope              ScopeFunc
 	onPage             PageHandler
+	onObservation      PageHandler
 	interval           time.Duration
 	logf               func(level, msg string, args ...any)
 	now                func() time.Time
@@ -87,7 +89,7 @@ func NewEngine(d EngineDeps) (*Engine, error) {
 	}
 	e := &Engine{database: d.Database, databaseScopedPush: d.DatabaseScopedPush, proxies: map[string]Proxy{}, rules: rules,
 		store: d.Store, prom: PromSource{Client: d.Prometheus}, scope: d.Scope,
-		onPage: d.OnPage, interval: d.Interval, logf: d.Logf, now: d.Now,
+		onObservation: d.OnObservation, onPage: d.OnPage, interval: d.Interval, logf: d.Logf, now: d.Now,
 		totals: map[string]PushSample{}, reasons: map[string]string{},
 		paged: map[string]time.Time{}}
 	if e.logf == nil {
@@ -190,6 +192,11 @@ func (e *Engine) EvaluateOnce(ctx context.Context) ([]Status, error) {
 			continue
 		}
 		out = append(out, saved)
+		if e.onObservation != nil {
+			if err := e.onObservation(ctx, saved); err != nil {
+				errs = append(errs, fmt.Errorf("record goal %s: %w", saved.Name, err))
+			}
+		}
 		e.maybePage(ctx, saved)
 	}
 	e.purge(ctx, scope, now)

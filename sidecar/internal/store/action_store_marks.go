@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -69,7 +70,8 @@ func (s *ActionStore) MarkAttemptFailed(
 		     failure_fingerprint = $4,
 		     verification_status = 'failed',
 		     reason = $5
-		 WHERE id = $1`,
+		 WHERE id = $1
+		   AND status NOT IN ('blocked','indeterminate','executed_but_unrecorded')`,
 		queueID, cooldown > 0, cooldownUntil,
 		failureFingerprint(failure), failure,
 	)
@@ -77,7 +79,7 @@ func (s *ActionStore) MarkAttemptFailed(
 		return fmt.Errorf("marking action %d failed: %w", queueID, err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("action %d not found", queueID)
+		return s.refusedMark(qctx, queueID, fmt.Errorf("action %d not found", queueID))
 	}
 	return nil
 }
@@ -91,7 +93,7 @@ func (s *ActionStore) MarkExecuted(
 	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if verificationStatus == "" {
-		verificationStatus = "verified"
+		verificationStatus = "pending"
 	}
 	tag, err := s.pool.Exec(qctx,
 		`/* pg_sage */ UPDATE sage.action_queue
@@ -100,14 +102,15 @@ func (s *ActionStore) MarkExecuted(
 		     verification_status = $3,
 		     last_attempt_at = now(),
 		     cooldown_until = NULL
-		 WHERE id = $1`,
+		 WHERE id = $1
+		   AND status NOT IN ('blocked','indeterminate','executed_but_unrecorded')`,
 		queueID, actionLogID, verificationStatus,
 	)
 	if err != nil {
 		return fmt.Errorf("marking action %d executed: %w", queueID, err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("action %d not found", queueID)
+		return s.refusedMark(qctx, queueID, fmt.Errorf("action %d not found", queueID))
 	}
 	return nil
 }
@@ -170,7 +173,7 @@ func (s *ActionStore) MarkReadinessOutcome(
 		    SET status = $2,
 		        reason = $3
 		  WHERE id = $1
-		    AND status <> 'executed'`,
+		    AND status = 'pending'`,
 		queueID, status, reason,
 	)
 	if err != nil {
@@ -178,7 +181,26 @@ func (s *ActionStore) MarkReadinessOutcome(
 			"marking readiness outcome for action %d: %w", queueID, err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("action %d not found or already executed", queueID)
+		return s.refusedMark(qctx, queueID,
+			fmt.Errorf("action %d not found or already executed", queueID))
 	}
 	return nil
+}
+
+// The guarded UPDATE decides. Read back the status only to explain a stale
+// write, keeping the existing missing-row and already-executed errors intact.
+func (s *ActionStore) refusedMark(ctx context.Context, id int, fallback error) error {
+	var status string
+	err := s.pool.QueryRow(ctx, `/* pg_sage */ SELECT status
+		FROM sage.action_queue WHERE id=$1`, id).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fallback
+	}
+	if err != nil {
+		return fmt.Errorf("read action %d after refused update: %w", id, err)
+	}
+	if status == "executed" {
+		return fallback
+	}
+	return fmt.Errorf("action %d is %s, inspect its receipt before continuing", id, status)
 }

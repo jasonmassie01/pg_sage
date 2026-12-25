@@ -51,3 +51,12 @@ export function actionRowKey(row) {
   // ledger_key (log:N / queue:N) is unique across both id spaces (G9-B14).
   return JSON.stringify([row.database_name || '', row.ledger_key || row.id])
 }
+
+// emptyApprovalMessage is the queue's empty state. When plans or managed
+// changes still wait on the same tab (othersWaiting), it speaks only for the
+// queued changes, so it never contradicts the count above it.
+export function emptyApprovalMessage(othersWaiting) {
+  return othersWaiting ? 'No queued changes need your approval in this view.'
+    : 'Nothing needs your approval in this view. '
+      + 'Review Proposed changes for opportunities and blocked work.'
+}

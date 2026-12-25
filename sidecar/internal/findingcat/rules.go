@@ -32,7 +32,10 @@ var analyzerRules = []Rule{
 	{"stat_statements_capacity", k("stat_statements_pressure")},
 	{"high_total_time", k("high_total_time")},
 	{"sequence_exhaustion", k("sequence_exhaustion")},
-	{"replication_lag", k("replication_lag")},
+	{"deadlocks", k("deadlocks")},
+	{"long_query", k("long_query")},
+	{"safety", k("unsafe_writes", "torn_pages", "damaged_data", "cleanup_switched_off")},
+	{"replication_lag", k("replication_lag", "copy_gone")},
 	{"inactive_slots", k("inactive_slot", "slow_replication_slot")},
 	{"subscription_errors", k("subscription_errors")},
 	{"subscription_lag", k("subscription_lag")},
@@ -60,6 +63,8 @@ func AnalyzerRules() []Rule {
 // protectedCategories can never be disabled: each guards against an
 // outage, and the sage_* self rules keep pg_sage's own cost visible.
 var protectedCategories = map[string]string{
+	"writes_will_stop":  "warns before Postgres stops accepting writes",
+	"id_counter":        "warns before Postgres stops accepting writes",
 	"wraparound_freeze": "transaction ID wraparound stops every write to the database",
 	"xid_wraparound":    "transaction ID wraparound stops every write to the database",
 	"sequence_exhaustion": "an exhausted sequence makes every insert that " +
@@ -114,6 +119,12 @@ func ResolveDisabled(names []string) (Disabled, error) {
 }
 
 func disabledCategoriesOf(name string) ([]string, error) {
+	if cats, ok := producerDisabled(name); ok {
+		return cats, nil
+	}
+	if name == "no_row_key" {
+		return []string{"schema_lint:lint_no_primary_key"}, nil
+	}
 	if strings.TrimSpace(name) == "" {
 		return nil, errors.New("an empty rule name")
 	}
@@ -123,7 +134,7 @@ func disabledCategoriesOf(name string) ([]string, error) {
 	cats := ruleCategories(name)
 	if cats == nil {
 		e, ok := Lookup(name)
-		if !ok || e.Prefix || e.Name != name || e.Producer != ProducerAnalyzer {
+		if !ok || e.Prefix || e.Name != name {
 			return nil, fmt.Errorf("%q: unknown rule or category "+
 				"(see docs/findings.md for the rule names)", name)
 		}
@@ -147,3 +158,34 @@ func ruleCategories(name string) []string {
 }
 
 func isRule(name string) bool { return ruleCategories(name) != nil }
+
+// A producer group can silence its optional findings, never protections
+// against stopped writes or the checks of pg_sage's own resource use.
+func producerDisabled(name string) ([]string, bool) {
+	switch name {
+	case "vacuum_tuning", "wal_tuning", "connection_tuning", "memory_tuning", "query_rewrite",
+		"bloat_remediation", "tuner:model", "explain:model", "sre:model", "rca:model",
+		"migration_log:*", "provider_advice:*", "baseline:*", "slo_proxies:*", "change_feed:*":
+		return []string{name}, true
+	}
+	group, ok := strings.CutSuffix(name, ":*")
+	if !ok {
+		return nil, false
+	}
+	entries := ByProducer(group)
+	if len(entries) == 0 {
+		switch group {
+		case "advisor", "optimizer", "tuner", "tuning_agent", "forecaster", "runway", "rca",
+			"migration", "cloud_telemetry":
+			return []string{name}, true
+		}
+		return nil, false
+	}
+	var cats []string
+	for _, entry := range entries {
+		if _, protected := ProtectedReason(entry.Name); !protected {
+			cats = append(cats, entry.Name)
+		}
+	}
+	return cats, true
+}

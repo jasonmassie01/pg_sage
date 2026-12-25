@@ -31,7 +31,7 @@ var coveredCases = []struct {
 	{"same predicate, longer key",
 		"CREATE INDEX CONCURRENTLY c ON public.orders (status) WHERE status = 'open'",
 		"CREATE INDEX existing ON public.orders USING btree (status, id) " +
-			"WHERE (status = 'open'::text)", true},
+			"WHERE (status = 'open')", true},
 	{"candidate longer than existing",
 		"CREATE INDEX CONCURRENTLY c ON public.orders (status, created_at)",
 		"CREATE INDEX existing ON public.orders USING btree (status)", false},
@@ -53,7 +53,10 @@ var coveredCases = []struct {
 	{"different method", "CREATE INDEX CONCURRENTLY c ON public.orders USING hash (status)",
 		"CREATE INDEX existing ON public.orders USING btree (status, id)", false},
 	{"expression prefix", "CREATE INDEX CONCURRENTLY c ON public.orders ((lower(email)))",
-		"CREATE INDEX existing ON public.orders USING btree (lower((email)::text), id)", true},
+		"CREATE INDEX existing ON public.orders USING btree (lower(email), id)", true},
+	{"unproved cast changes the expression",
+		"CREATE INDEX c ON public.orders ((lower(email)))",
+		"CREATE INDEX existing ON public.orders (lower((email)::text), id)", false},
 }
 
 func TestCheckDuplicate_RejectsCandidateAnExistingIndexCovers(t *testing.T) {

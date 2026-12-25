@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -30,9 +31,31 @@ func warnLakebaseScaleToZero(component string, p *pgxpool.Pool, collector time.D
 	}
 }
 
+type endpointWarnings struct {
+	neon sync.Once
+}
+
+var startupCosts endpointWarnings
+
 // scaleToZeroWarning returns the warning for pc, or "" for an ordinary host,
 // scale-to-zero off, or blockers already reported for the endpoint.
 func scaleToZeroWarning(pc *pgxpool.Config, collector time.Duration) string {
+	return startupCosts.message(pc, collector)
+}
+
+func (w *endpointWarnings) message(pc *pgxpool.Config, collector time.Duration) string {
+	if pc == nil || pc.ConnConfig == nil {
+		return ""
+	}
+	host := strings.TrimSuffix(strings.ToLower(pc.ConnConfig.Host), ".")
+	if strings.HasSuffix(host, ".neon.tech") {
+		var msg string
+		w.neon.Do(func() {
+			msg = "Regular checks can keep Neon awake while your app is idle. " +
+				"Review compute costs before monitoring continuously."
+		})
+		return msg
+	}
 	endpoint, info, ok := lakebaseEndpointInfo(pc.ConnConfig.Host)
 	if !ok {
 		return ""

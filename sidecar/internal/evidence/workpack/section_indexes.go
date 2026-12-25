@@ -15,16 +15,24 @@ import (
 // operator classes, collations, options, expressions and predicate. No
 // advice: which overlap matters is review-02's call.
 
-// userSchemas keeps pg_sage's and the system schemas out of a catalog read
-// on alias n (pg_namespace).
-const userSchemas = `n.nspname NOT IN ('sage', 'information_schema')
-   AND n.nspname NOT LIKE 'pg\_%'`
+// Apply the same scope before counting or bounding schema and index facts.
+// Extension membership attaches to the table (c), often in a shared schema.
+// Even an index without its own extension dependency belongs to that table.
+const reviewTables = `n.nspname NOT IN ('sage', 'information_schema')
+   AND n.nspname NOT LIKE 'pg\_%'
+   AND NOT EXISTS (
+       SELECT FROM pg_catalog.pg_depend d
+       WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass
+         AND d.objid = c.oid AND d.objsubid = 0
+         AND d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
+         AND d.deptype = 'e')`
 
 // indexRow is one index as pg_index describes it. keys holds every
 // indkey entry (key columns, then INCLUDE columns); classes, colls and
 // opts hold the key columns' only. total is how many indexes the read
 // counted before its bound.
 type indexRow struct {
+	oid                                           uint32
 	schema, table, name, def, method, exprs, pred string
 	size                                          int64
 	unique, primary, constraint, valid, partial   bool
@@ -32,20 +40,20 @@ type indexRow struct {
 	keys, classes, colls, opts                    []string
 }
 
-var indexesSQL = `/* pg_sage */ SELECT n.nspname, ct.relname, ci.relname, am.amname,
+var indexesSQL = `/* pg_sage */ SELECT ci.oid,n.nspname, c.relname, ci.relname, am.amname,
        pg_get_indexdef(ci.oid), pg_relation_size(ci.oid), i.indisunique, i.indisprimary,
        i.indisvalid, i.indpred IS NOT NULL,
-       EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = ci.oid
-                  AND c.conrelid = i.indrelid AND c.contype IN ('p', 'u', 'x')),
+       EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = ci.oid
+                  AND k.conrelid = i.indrelid AND k.contype IN ('p', 'u', 'x')),
        i.indnkeyatts, i.indkey::text, i.indclass::text, i.indcollation::text,
        i.indoption::text, COALESCE(pg_get_expr(i.indexprs, i.indrelid), ''),
        COALESCE(pg_get_expr(i.indpred, i.indrelid), ''), count(*) OVER ()
   FROM pg_index i
   JOIN pg_class ci ON ci.oid = i.indexrelid
-  JOIN pg_class ct ON ct.oid = i.indrelid
+  JOIN pg_class c ON c.oid = i.indrelid
   JOIN pg_namespace n ON n.oid = ci.relnamespace
   JOIN pg_am am ON am.oid = ci.relam
- WHERE ` + userSchemas + `
+ WHERE ` + reviewTables + `
  ORDER BY n.nspname, ci.relname
  LIMIT ` + fmt.Sprint(MaxIndexes+1)
 
@@ -57,7 +65,7 @@ func readIndexes(ctx context.Context, tx pgx.Tx, _ catalogInput, cat *catalogDat
 	cat.indexes, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (indexRow, error) {
 		var x indexRow
 		var keys, classes, colls, opts string
-		err := row.Scan(&x.schema, &x.table, &x.name, &x.method, &x.def, &x.size, &x.unique,
+		err := row.Scan(&x.oid, &x.schema, &x.table, &x.name, &x.method, &x.def, &x.size, &x.unique,
 			&x.primary, &x.valid, &x.partial, &x.constraint, &x.keyAtts, &keys, &classes,
 			&colls, &opts, &x.exprs, &x.pred, &x.total)
 		x.keys, x.classes = strings.Fields(keys), strings.Fields(classes)
@@ -151,7 +159,15 @@ func buildIndexes(rows []indexRow, truncated bool, win relWindow) Indexes {
 			TableWrites: valueUnknown, DuplicateOf: orEmpty(dup[x.qualified()]),
 			PrefixOf: orEmpty(prefix[x.qualified()])}
 		if win.status == relStatusOK {
-			f.Scans = scansOf(win, x.qualified())
+			key := x.qualified()
+			if x.oid != 0 && x.oid == win.firstOID[key] && x.oid == win.lastOID[key] {
+				f.Scans = scansOf(win, key)
+				if f.Scans != valueUnknown {
+					h := win.history
+					h.OID = x.oid
+					f.History = &h
+				}
+			}
 			f.TableWrites = writesOf(win, x.schema+"."+x.table)
 		}
 		out.Indexes = append(out.Indexes, f)
@@ -171,7 +187,8 @@ func scansOf(win relWindow, key string) any {
 func writesOf(win relWindow, key string) any {
 	a, okA := win.tabFirst[key]
 	b, okB := win.tabLast[key]
-	if !okA || !okB || b.ins < a.ins || b.upd < a.upd || b.del < a.del {
+	if !okA || !okB || a.oid == 0 || a.oid != b.oid ||
+		b.ins < a.ins || b.upd < a.upd || b.del < a.del {
 		return valueUnknown
 	}
 	return Writes{Inserts: b.ins - a.ins, Updates: b.upd - a.upd, Deletes: b.del - a.del}

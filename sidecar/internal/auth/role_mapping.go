@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -108,4 +110,82 @@ func UserIDByEmail(ctx context.Context, pool *pgxpool.Pool, email string) (int, 
 		return 0, fmt.Errorf("%w: user ids %v", ErrEmailAmbiguous, ids)
 	}
 	return ids[0], nil
+}
+
+// Decision applies only when an identity would create a new local user.
+type Decision string
+
+const (
+	allow   Decision = "allow"
+	refuse  Decision = "refuse"
+	waiting Decision = "wait"
+)
+
+// ErrOAuthNotOnList means a new public identity needs an administrator.
+var ErrOAuthNotOnList = errors.New("oauth: new public identity not admitted")
+
+// DecideNewIdentity applies group policy before issuer defaults. Only the
+// configured issuer and authenticated identity claims inform this choice.
+func DecideNewIdentity(cfg *config.OAuthConfig, id Identity) (Decision, string) {
+	if cfg == nil {
+		return refuse, ""
+	}
+	role, err := ResolveOAuthRole(cfg, id.Groups)
+	if err != nil {
+		return refuse, ""
+	}
+	if RoleMappingConfigured(cfg) {
+		return allow, role
+	}
+	if listsConfigured(cfg) {
+		if admitted(cfg, id) {
+			return allow, role
+		}
+		return refuse, ""
+	}
+	if PublicIssuerWithoutMapping(cfg) || publicIssuer(id.Issuer) {
+		if id.EmailVerified && id.Email != "" && id.Subject != "" && id.Issuer != "" {
+			return waiting, ""
+		}
+		return refuse, ""
+	}
+	return allow, role
+}
+
+// PublicIssuerWithoutMapping supports one startup warning, independent of
+// whether the remote provider is ready for sign-in yet.
+func PublicIssuerWithoutMapping(cfg *config.OAuthConfig) bool {
+	if cfg == nil || RoleMappingConfigured(cfg) || listsConfigured(cfg) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.Provider)) {
+	case "google", "github":
+		return true
+	}
+	return publicIssuer(cfg.IssuerURL)
+}
+
+func publicIssuer(issuer string) bool {
+	issuer = strings.TrimSpace(issuer)
+	if issuer == "" {
+		return false
+	}
+	if !strings.Contains(issuer, "://") {
+		issuer = "https://" + issuer
+	}
+	u, err := url.Parse(issuer)
+	if err != nil || u.Hostname() == "" {
+		return true
+	}
+	switch strings.TrimSuffix(strings.ToLower(u.Hostname()), ".") {
+	case "accounts.google.com", "github.com", "gitlab.com":
+		return true
+	case "login.microsoftonline.com":
+		tenant, _, _ := strings.Cut(strings.TrimLeft(strings.ToLower(u.Path), "/"), "/")
+		switch tenant {
+		case "common", "organizations", "consumers":
+			return true
+		}
+	}
+	return false
 }

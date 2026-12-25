@@ -31,7 +31,7 @@ const request = { id: 10, database_name: 'prod', finding_id: 5, eligible: true,
   proposed_sql: 'CREATE INDEX idx_orders ON orders(customer_id)', recommendation_id: 7 }
 const card = { queue_id: 10, database: 'prod', finding: { id: 5 }, status: 'pending',
   title: 'Add an index', targets: [], sql: request.proposed_sql, risk: { tier: 'high_risk' },
-  rollback: {}, why_approval: [], evidence: [] }
+  rollback: {}, why_approval: [], evidence: [], card_hash: 'a'.repeat(64) }
 
 beforeEach(() => {
   window.history.replaceState(null, '', '/#/actions')
@@ -41,6 +41,7 @@ beforeEach(() => {
       finding_id: 5, state: 'proposed', revision: 1, action_type: 'create_index', target: 'orders' }] },
     '/api/v1/actions': { actions: [], total: 0 },
     '/api/v1/actions/pending': { pending: [request], total: 1 },
+    '/api/v1/approvals/10': { card: { ...card, action_type: request.action_type }, eligible: true },
   }
   toast.success.mockClear()
   toast.error.mockClear()
@@ -64,7 +65,9 @@ describe('Actions task workflow', () => {
     expect(proposal).toHaveTextContent('Compare query timings')
     expect(within(proposal).getByRole('link', { name: /Review issue/ }))
       .toHaveAttribute('href', '#/cases?case=case-one&database=prod')
-    expect(screen.getByTestId('actions-observation')).toHaveTextContent('no database changes will run in this mode')
+    // W-19: the monitoring strip on every page states Observation mode; the
+    // page repeating it printed the notice twice.
+    expect(screen.queryByTestId('actions-observation')).toBeNull()
     expect(screen.getByTestId('actions-safety-details')).toHaveTextContent(
       'Completing a baseline does not enable execution in Observation mode')
   })
@@ -180,6 +183,12 @@ describe('Actions task workflow', () => {
     render(<Actions database="prod" user={{ role: 'admin' }} fleetData={fleet('advisory')} />)
     fireEvent.click(screen.getByRole('tab', { name: /Waiting on you/ }))
     fireEvent.click(screen.getByTestId('approve-button'))
+    const dialog = within(screen.getByRole('dialog'))
+    const final = dialog.getByRole('button', { name: 'Approve and run' })
+    expect(final).toBeDisabled()
+    expect(fetch).not.toHaveBeenCalled()
+    fireEvent.change(dialog.getByRole('textbox'), { target: { value: 'prod' } })
+    fireEvent.click(final)
     await waitFor(() => expect(toast.success).toHaveBeenCalled())
     expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('Execution has not been confirmed'))
     expect(toast.success).not.toHaveBeenCalledWith(expect.stringContaining('approved and executed'))

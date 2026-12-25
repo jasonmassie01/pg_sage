@@ -89,12 +89,14 @@ export function parseConnectionURL(text) {
 // URL is dropped entirely, since it may be a password.
 export function maskConnectionURL(text) {
   const trimmed = String(text ?? '').trim()
-  const m = /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^/?#]*)(.*)$/.exec(trimmed)
-  if (!m) return ''
+  const m = URL_RE.exec(trimmed)
+  if (!m || !parseConnectionURL(trimmed).fields) return ''
   const at = m[2].lastIndexOf('@')
-  if (at < 0) return trimmed
   const userinfo = m[2].slice(0, at)
   const colon = userinfo.indexOf(':')
-  if (colon < 0) return trimmed
-  return `${m[1]}${userinfo.slice(0, colon)}:****${m[2].slice(at)}${m[3]}`
+  const user = colon < 0 ? userinfo : userinfo.slice(0, colon) + ':****'
+  const ssl = new URLSearchParams(m[4]).get('sslmode')
+  const query = ssl && SSL_MODES.includes(ssl) ? '?sslmode=' + ssl : ''
+  return `${m[1]}://${user}${m[2].slice(at)}${m[3]}${query}`
+
 }

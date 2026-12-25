@@ -12,6 +12,9 @@ import (
 // Server is pg_sage's MCP server: protocol handling, tool registry,
 // scope and database checks, and routing to the backends.
 type Server struct {
+	access    AccessCheck
+	core      CoreReader
+	change    ChangeHandler
 	backend   Backend
 	tools     []Tool
 	directory Directory
@@ -76,6 +79,8 @@ type toolFamily func(s *Server, ctx context.Context, name string,
 
 func familyOf(name string) toolFamily {
 	switch _, runbook := runbookToolNames[name]; {
+	case isCoreRead(name):
+		return (*Server).callCoreRead
 	case sreToolNames[name] || runbook:
 		return (*Server).callSRETool
 	case signalToolNames[name]:
@@ -141,10 +146,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (map[string]
 	if !ok {
 		return nil, failure(codeInvalidParams, "tool arguments must be a JSON object")
 	}
-	if failed := databasesUnavailable(ctx); failed != nil {
-		return s.callError(call.Name, arguments, failed), nil
-	}
-	if failed := authorizeTool(ctx, call.Name, arguments); failed != nil {
+	if failed := checkToolCall(ctx, call.Name, arguments); failed != nil {
 		return s.callError(call.Name, arguments, failed), nil
 	}
 	ctx, bound, failed := s.bindDatabase(ctx, call.Name, arguments)
@@ -164,7 +166,28 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (map[string]
 	if !ok {
 		out = toolSuccess(result)
 	}
-	return withHeldFields(ctx, call.Name, arguments, out), nil
+	if p, _ := PrincipalFromContext(ctx); p.Toolsets != nil && call.Name == toolGetRequestStatus {
+		coreStatus(out)
+	}
+	out = withHeldFields(ctx, call.Name, arguments, out)
+	return outbound(call.Name, out), nil
+}
+
+func checkToolCall(ctx context.Context, name string, arguments json.RawMessage) *rpcError {
+	if failed := databasesUnavailable(ctx); failed != nil {
+		return failed
+	}
+	if p, _ := PrincipalFromContext(ctx); !hasToolset(p, name) {
+		return failure(codeToolset,
+			"Ask an administrator to enable the "+toolsetFor(name)+" toolset on this key.")
+	}
+	if failed := authorizeTool(ctx, name, arguments); failed != nil {
+		return failed
+	}
+	if failed := checkHandoffArguments(name, arguments); failed != nil {
+		return failed
+	}
+	return nil
 }
 
 // objectArguments returns the arguments when they are a JSON object
@@ -191,18 +214,10 @@ func printableName(name string) string {
 	return string(out)
 }
 
-// toolSuccess is a tools/call result: the MCP content[] array with the
-// result as one JSON text block, plus structuredContent for clients that
-// read typed output.
+// toolSuccess keeps the typed payload until the final outbound boundary.
+// This lets approval handles and Markdown renderers see their native types.
 func toolSuccess(result any) map[string]any {
-	text, err := json.Marshal(result)
-	if err != nil {
-		text = []byte(`{"error":"result is not JSON-encodable"}`)
-	}
-	return map[string]any{
-		"content":           []map[string]any{{"type": "text", "text": string(text)}},
-		"structuredContent": result,
-	}
+	return map[string]any{"structuredContent": result}
 }
 
 // toolResult wraps a tool's result, or maps its error.

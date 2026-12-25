@@ -87,16 +87,32 @@ func diffRouterTables(t *testing.T, want, got string) {
 // privileged handler: unauthenticated first, then viewer, then operator.
 func classifyRoute(h http.Handler, p routeProbe) string {
 	code, body := serveProbe(h, p, "")
-	if code != http.StatusUnauthorized || !strings.Contains(body, "authentication required") {
+	if !p.unauthenticated(code, body) {
 		return fmt.Sprintf("open:%s", codeLabel(code))
 	}
-	if code, body = serveProbe(h, p, auth.RoleViewer); !isRoleDenied(code, body) {
+	if code, body = serveProbe(h, p, auth.RoleViewer); !p.roleDenied(code, body) {
 		return "gate:viewer"
 	}
-	if code, body = serveProbe(h, p, "operator"); !isRoleDenied(code, body) {
+	if code, body = serveProbe(h, p, "operator"); !p.roleDenied(code, body) {
 		return "gate:operator"
 	}
 	return "gate:admin"
+}
+
+// The JSON error writer deliberately leaves a HEAD response body empty.
+// Require the exact status and empty body there, and the message on all other probes.
+func (p routeProbe) unauthenticated(code int, body string) bool {
+	if p.method == http.MethodHead {
+		return code == http.StatusUnauthorized && body == ""
+	}
+	return code == http.StatusUnauthorized && strings.Contains(body, "authentication required")
+}
+
+func (p routeProbe) roleDenied(code int, body string) bool {
+	if p.method == http.MethodHead {
+		return code == http.StatusForbidden && body == ""
+	}
+	return isRoleDenied(code, body)
 }
 
 func isRoleDenied(code int, body string) bool {

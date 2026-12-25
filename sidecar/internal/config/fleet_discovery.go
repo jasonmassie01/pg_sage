@@ -112,5 +112,10 @@ func (s DiscoverySourceConfig) validate() error {
 			return fmt.Errorf("source %q: %s sources need %s", s.Name, s.Type, f.key)
 		}
 	}
+	if s.Type == "cluster" {
+		if err := ValidateDatabaseName(s.Member); err != nil {
+			return fmt.Errorf("source %q: member: %w", s.Name, err)
+		}
+	}
 	return nil
 }

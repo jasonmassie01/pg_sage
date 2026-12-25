@@ -150,7 +150,7 @@ vi.mock('../hooks/useAPI', () => ({
 }))
 
 describe('CasesPage', () => {
-  it('describes how cases become actions', () => {
+  it('describes how issues become changes', () => {
     render(<CasesPage database="all" />)
 
     expect(screen.getByTestId('cases-page-description'))
@@ -158,7 +158,8 @@ describe('CasesPage', () => {
     expect(screen.getByTestId('cases-page-description'))
       .toHaveTextContent('proposed changes, decisions and results')
     expect(screen.getByTestId('cases-page-description'))
-      .toHaveTextContent('Actions')
+      .toHaveTextContent('Changes holds proposed changes')
+    expect(screen.getByTestId('cases-page-description')).not.toHaveTextContent('Actions')
   })
 
   it('shows case next step and why now', () => {

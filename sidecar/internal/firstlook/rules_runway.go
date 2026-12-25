@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/sqlident"
+	"github.com/pg-sage/sidecar/internal/words"
 )
 
 // xidWrapLimit is the distance to transaction ID wraparound (2^31 - 1).
@@ -224,8 +225,8 @@ func TableBloat(ts []TableStat, th Thresholds) []Item {
 		out = append(out, Item{Rule: RuleTableBloat, Severity: sev, Object: obj,
 			Title: fmt.Sprintf("Table %s: about %s dead tuples", obj, pct(frac)),
 			Detail: fmt.Sprintf("%d dead of %d tuples; roughly %s of its %s is reclaimable "+
-				"space.%s", t.Dead, total, sizeText(int64(float64(t.SizeBytes)*frac)),
-				sizeText(t.SizeBytes), autovacuumText(t.LastAutovacuum)),
+				"space.%s", t.Dead, total, words.SizeExact(int64(float64(t.SizeBytes)*frac)),
+				words.SizeExact(t.SizeBytes), autovacuumText(t.LastAutovacuum)),
 			Recommendation: "Let autovacuum catch up or run VACUUM; look for long " +
 				"transactions that hold cleanup back.",
 			SuggestedSQL: fmt.Sprintf("VACUUM (VERBOSE, ANALYZE) %s;",
@@ -251,16 +252,16 @@ func autovacuumText(at *time.Time) string {
 func TestSchemas(ss []Schema, w StatsWindow, now time.Time) []Item {
 	var out []Item
 	window := "the statistics window began"
-	if w.Known {
-		window = fmt.Sprintf("%s (%s)", w.Since.UTC().Format("2006-01-02"),
-			ageText(now.Sub(w.Since)))
+	since := statsSince(w, now)
+	if since != "" {
+		window = words.Duration(now.Sub(w.Since)) + " ago"
 	}
 	for _, s := range ss {
 		traffic := fmt.Sprintf("%d scans and row writes since %s", s.Activity, window)
 		if s.Activity == 0 {
 			traffic = "no scans or writes since " + window
 		}
-		out = append(out, Item{Rule: RuleTestSchema, Severity: SeverityInfo, Object: s.Name,
+		out = append(out, Item{Rule: RuleTestSchema, StatsSince: since, Severity: SeverityInfo, Object: s.Name,
 			Title:  "Test-named schema " + s.Name,
 			Detail: fmt.Sprintf("Schema %s: %d tables, %s.", s.Name, s.Tables, traffic),
 			Recommendation: "If it is a leftover of test runs, confirm the proposed fact " +

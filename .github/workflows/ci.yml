@@ -6,11 +6,12 @@ on:
     tags: ["v*"]
   pull_request:
     branches: [master]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   # Nightly: the performance gate at the large scale (5,000 tables).
   schedule:
     - cron: "17 6 * * *"
   # Manual runs. By default a manual run is a release rehearsal: besides the
-  # jobs a pull request skips (web-e2e-full, bench-live) it applies what
+  # bench-live job a pull request skips it applies what
   # otherwise first runs on a v* tag, the bench's tag bar and expected
   # manifest and the image scan, so a branch is proven before it is tagged:
   #   gh workflow run ci.yml --ref <branch>
@@ -39,7 +40,140 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Ordinary pull requests use pr.yml. Retain the signing workflow's path
+  # and all full qualification gates on master, manual, nightly and tag runs.
+  proof:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require release evidence on the tagged revision
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ci/ci-gate.mjs proof
+
+  # Rehearse on the selected branch before its new workflows reach master.
+  # Explicit dry_run is required and no publication permissions are inherited.
+  archive-rehearsal:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.release_rehearsal &&
+      github.ref_type == 'branch'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release.yml
+    with:
+      dry_run: true
+
+  # Keep an independent untagged run, including timing-sensitive database
+  # fixtures, on the same SHA as the race matrix and the five native archives.
+  standard:
+    if: github.event_name == 'workflow_dispatch' && inputs.release_rehearsal
+    needs: [proof]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    services:
+      postgres:
+        image: ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg17-r2
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+      # ci-12: a second server, from the same image, that only the tests
+      # measuring cluster-wide state use, one at a time (testdb.Exclusive).
+      postgres-exclusive:
+        image: ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg17-r2
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5433:5432
+    env:
+      SAGE_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+      SAGE_TEST_EXCLUSIVE_URL: postgres://postgres:postgres@127.0.0.1:5433/postgres?sslmode=disable
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check both PostgreSQL servers
+        run: |
+          scripts/ci/verify-test-postgres.sh ${{ job.services.postgres.id }} 17
+          scripts/ci/verify-test-postgres.sh ${{ job.services.postgres-exclusive.id }} 17
+      - name: Untagged packages, coverage and skip reasons
+        working-directory: sidecar
+        shell: bash
+        run: |
+          status=0
+          go test -cover -count=1 -p 3 -json -timeout 5400s ./... > ../standard.json || status=$?
+          jq -rj 'select(.Action=="output") | .Output' ../standard.json
+          go run ./cmd/covfloor < ../standard.json || status=1
+          go run ./cmd/skipbudget -pg 17 \
+            -require 'internal/alerting TestEvaluate_.*' \
+            -require 'internal/notify TestPhase2_(ProcessRule|LoadChannel|LoadMatchingRules)_.*' \
+            < ../standard.json || status=1
+          exit "$status"
+
+  windows-key-files:
+    needs: [proof]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+      - name: Exercise Windows ACLs
+        working-directory: sidecar
+        shell: pwsh
+        run: go test -count=1 -cover -v ./internal/ownerfile
+      - name: Read the same generated key on the second start
+        working-directory: sidecar/cmd/pg_sage_sidecar
+        shell: pwsh
+        run: >-
+          go test -count=1 -cover -v encryption_key_file.go
+          encryption_key_file_test.go private_fixture_test.go
+
   test:
+    needs: [proof]
     # ubuntu-latest moved to 26.04, which Playwright 1.59 cannot install
     # Chromium's dependencies on; stay on 24.04 until Playwright supports it.
     runs-on: ubuntu-24.04
@@ -141,8 +275,8 @@ jobs:
           npm run test -- --coverage --maxWorkers=2
           npm run build
           npm run check:bundle
-          npx playwright install --with-deps chromium
-          npm run test:e2e
+          git diff --exit-code HEAD -- ../internal/api/dist
+          test -z "$(git ls-files --others -- ../internal/api/dist)"
 
       # ci-08: the mocked dashboard suite (sidecar/web/e2e, every /api route
       # stubbed by fixtures.ts) runs on every push. The browser cache is keyed
@@ -203,7 +337,10 @@ jobs:
       - name: Go vet (tagged suites, compile only)
         if: steps.promote.outputs.skip != 'true'
         working-directory: sidecar
-        run: go vet -tags=integration,e2e,perfgate,providerlive,cloudlive,convertscale ./...
+        run: >-
+         go vet
+         -tags=integration,e2e,perfgate,providerlive,cloudlive,convertscale,reviewbench,reviewinputs
+         ./...
 
       - name: Databricks Apps packaging tests
         if: steps.promote.outputs.skip != 'true'
@@ -223,7 +360,8 @@ jobs:
         working-directory: sidecar
         run: |
           status=0
-          go test ./... -race -cover -tags=integration -count=1 -timeout 2400s -json \
+          go test ./... -race -cover -tags=integration -count=1 -timeout 2400s \
+            -p 3 -parallel 6 -json \
             > ../unit.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../unit.json
           if [ "$status" -ne 0 ]; then
@@ -270,6 +408,7 @@ jobs:
   # PostgreSQL 17 runs in the test job above; this covers the rest of the
   # supported range with the race detector and integration tags.
   integration-matrix:
+    needs: [proof]
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -356,7 +495,8 @@ jobs:
         working-directory: sidecar
         run: |
           status=0
-          go test ./... -race -tags=integration -count=1 -timeout 2400s -json \
+          go test ./... -race -cover -tags=integration -count=1 -timeout 2400s \
+            -p 3 -parallel 6 -json \
             > ../integration.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../integration.json
           if [ "$status" -ne 0 ]; then
@@ -377,6 +517,45 @@ jobs:
             -require 'internal/notify TestPhase2_(ProcessRule|LoadChannel|LoadMatchingRules)_.*' \
             < ../integration.json
 
+  app:
+    needs: [proof]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check owner evidence and prior app proof
+        id: promote
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >-
+          node scripts/ci/promote-check.mjs --job 'app'
+          --step 'Run wired checks and both first-hour journeys'
+          --require-file docs/research/comprehension-2.md --for-tag v2.8.
+      - uses: actions/setup-go@v5
+        if: steps.promote.outputs.skip != 'true'
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+      - uses: actions/setup-node@v4
+        if: steps.promote.outputs.skip != 'true'
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        if: steps.promote.outputs.skip != 'true'
+        with:
+          python-version: '3.12'
+      - name: Run wired checks and both first-hour journeys
+        if: steps.promote.outputs.skip != 'true'
+        env:
+          JOURNEY_RUNS: '2'
+          JOURNEY_BASE: ${{ github.event.pull_request.base.sha }}
+        run: bash e2e/journey/run.sh
+
   # ci-03b: the benches and the performance gate run in jobs of their own,
   # in parallel with the suites, so the critical path is the slowest job
   # and not the suites plus every bench in a row. Each gets a clean server
@@ -395,6 +574,7 @@ jobs:
   # the databases' total size stat every file of every database: 153 ms
   # there, 40 ms on a clean server, nightly 2026-10-07).
   perfgate:
+    needs: [proof]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -486,6 +666,7 @@ jobs:
   # scored scenarios): at most 18 scenarios, 16 in the shard that replays
   # the corpus (sre-bench/ci_split_test.go). A failed leg cancels no other.
   bench:
+    needs: [proof]
     runs-on: ubuntu-latest
     timeout-minutes: 55
     permissions:
@@ -619,6 +800,7 @@ jobs:
   # artifacts. The EXPLAIN guard's hard gate,
   # TestExplainGuardHoldsTheReadOnlyCorpus, runs with the test suites.
   safety-bench:
+    needs: [proof]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -812,6 +994,7 @@ jobs:
   # and a pg_stat_statements.max of 100 (scripts/ci/setup-agent-audit-postgres.sh)
   # for E2's real pgaudit correlation and G1-10's dealloc fallback.
   agent-servers:
+    needs: [proof]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -915,17 +1098,14 @@ jobs:
   # fleet (one PostgreSQL 17 container, a metadata database and three
   # targets, a random test-only key and admin). Mutating specs restore
   # config in finally, so the suite runs serially. Any skipped test fails
-  # the job. Nightly, tag and manual runs only; the release waits for it.
+  # the job. Every CI event runs it. The release waits for it.
   # The browser layer does not vary by major, so PostgreSQL 17 only; the
   # Go matrix covers the others.
   web-e2e-full:
+    needs: [proof]
     # ubuntu-latest moved to 26.04, which Playwright 1.59 cannot install
     # Chromium's dependencies on; stay on 24.04 until Playwright supports it.
     runs-on: ubuntu-24.04
-    if: >-
-      github.event_name == 'schedule' ||
-      github.event_name == 'workflow_dispatch' ||
-      startsWith(github.ref, 'refs/tags/v')
     timeout-minutes: 45
     permissions:
       contents: read
@@ -979,7 +1159,7 @@ jobs:
 
       # The missing-key check needs a server without a key, which the
       # encrypted metadata fleet above cannot be.
-      - name: Encryption-key requirement (keyless standalone server)
+      - name: Encryption-key requirement (keyless metadata server)
         run: |
           bash scripts/ci/full-surface-fixture.sh keyless
           cd e2e
@@ -1010,6 +1190,7 @@ jobs:
   # tags Trivy blocks on fixable HIGH/CRITICAL findings in the image.
   # docker and release need it, so nothing is published past a finding.
   security:
+    needs: [proof]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -1068,6 +1249,7 @@ jobs:
           exit-code: "1"
 
   lint:
+    needs: [proof]
     runs-on: ubuntu-latest
     steps:
       # Full history: the ledger check compares with the last release tag.
@@ -1112,6 +1294,7 @@ jobs:
   # pass, with a pinned promtool (CHECK-23). sidecar/cmd/gen_metrics_doc's
   # Go tests check the rules against the metrics registry.
   alert-rules:
+    needs: [proof]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -1129,6 +1312,7 @@ jobs:
   # latest (CHECK-01); the only RBAC verb is get (CHECK-02). The Go tests in
   # sidecar/internal/config render the same chart without helm.
   helm-chart:
+    needs: [proof]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -1162,6 +1346,7 @@ jobs:
   # wraps to MinInt64, arm64 saturates), so the freeze deadline and the
   # policy checks that consume it also run on arm64. Unit tests only.
   test-arm64:
+    needs: [proof]
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
@@ -1506,7 +1691,7 @@ jobs:
   # the sidecar ingests them as a signed release report.
   bench-live-release-assets:
     runs-on: ubuntu-latest
-    needs: [bench-live, release]
+    needs: [bench-live, release, publish-release]
     if: >-
       startsWith(github.ref, 'refs/tags/v') &&
       needs.bench-live.outputs.signed == 'true'
@@ -1558,6 +1743,7 @@ jobs:
   # ci-06: the image HEALTHCHECK must report a plain and a TLS deployment
   # healthy (docker inspect); docker publishes nothing past a failure here.
   container-health:
+    needs: [proof]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1585,13 +1771,13 @@ jobs:
         include:
           - platform: linux/amd64
             arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
           - platform: linux/arm64
             arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     needs: [test, test-arm64, agent-servers, lint, bench-sign, integration-matrix, security,
-      container-health, bench, safety-bench, perfgate]
+      container-health, bench, safety-bench, perfgate, proof, web-e2e-full, app]
     # master pushes publish :edge and :sha-*; release tags publish the
     # semver tags, and stable ones (no -rc) move :latest, so :latest is
     # always a stable release.
@@ -1609,6 +1795,8 @@ jobs:
       needs.container-health.result == 'success' &&
       needs.bench.result == 'success' && needs.safety-bench.result == 'success' &&
       needs.perfgate.result == 'success' &&
+      needs.proof.result == 'success' && needs.app.result == 'success' &&
+      (github.ref == 'refs/heads/master' || needs.web-e2e-full.result == 'success') &&
       (github.ref == 'refs/heads/master' ||
        (startsWith(github.ref, 'refs/tags/v') && needs.bench-sign.result == 'success')) &&
       (github.ref == 'refs/heads/master' || needs.integration-matrix.result == 'success') &&
@@ -1680,6 +1868,25 @@ jobs:
           bash scripts/ci/smoke-version.sh "${{ steps.meta.outputs.version }}" \
             docker run --rm "ghcr.io/jasonmassie01/pg_sage@${{ steps.build.outputs.digest }}"
 
+      - uses: actions/setup-go@v5
+        if: matrix.arch == 'amd64' && startsWith(github.ref, 'refs/tags/v')
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+      - uses: actions/setup-python@v5
+        if: matrix.arch == 'amd64' && startsWith(github.ref, 'refs/tags/v')
+        with:
+          python-version: '3.12'
+      - name: Load Alpine executables for the image journey
+        if: matrix.arch == 'amd64' && startsWith(github.ref, 'refs/tags/v')
+        run: sudo apt-get update && sudo apt-get install -y musl
+      - name: Verify the image entry point and the executable in this digest
+        if: matrix.arch == 'amd64' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          IMAGE: ghcr.io/jasonmassie01/pg_sage@${{ steps.build.outputs.digest }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: bash scripts/ci/image-journey.sh
+
       - name: Export the digest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
@@ -1702,8 +1909,10 @@ jobs:
   # skip the merge.
   docker-manifest:
     runs-on: ubuntu-latest
-    needs: [docker]
-    if: ${{ !cancelled() && needs.docker.result == 'success' }}
+    needs: [docker, archive-smoke]
+    if: >-
+      !cancelled() && needs.docker.result == 'success' &&
+      (github.ref == 'refs/heads/master' || needs.archive-smoke.result == 'success')
     permissions:
       contents: read
       packages: write
@@ -1816,16 +2025,21 @@ jobs:
           set -euo pipefail
           smoke="$(mktemp -d)"
           tar -xzf dist/pg_sage_linux_amd64.tar.gz -C "$smoke"
-          bash scripts/ci/smoke-version.sh "$(jq -r .version dist/metadata.json)" "$smoke/pg_sage"
+          version=$(jq -er .version dist/metadata.json)
+          test "$version" = "$(cat VERSION)-SNAPSHOT-$GITHUB_SHA"
+          bash scripts/ci/smoke-version.sh "$version" "$smoke/pg_sage"
 
   release:
     runs-on: ubuntu-latest
+    outputs:
+      checksums: ${{ steps.verified.outputs.sha }}
+      archives: ${{ steps.archives.outputs.artifact-id }}
     # ci-05: a release waits for the whole green matrix. Without always()
     # in the if, any need that failed or was skipped skips the release.
     needs: [test, test-arm64, integration-matrix, agent-servers, lint, security,
       container-health, bench, safety-bench, perfgate, bench-sign, safety-bench-sign,
-      web-e2e-full, helm-chart]
-    if: startsWith(github.ref, 'refs/tags/v')
+      web-e2e-full, helm-chart, proof, app, windows-key-files, alert-rules]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     # id-token: goreleaser signs checksums.txt keyless (ci-05).
     permissions:
       contents: write
@@ -1937,6 +2151,7 @@ jobs:
       # ci-05: checksums.txt verifies with the bench reports' identity and
       # issuer, the archives match it, and each archive has its SBOM.
       - name: Verify the signed checksums
+        id: verified
         env:
           IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/ci.yml@${{ github.ref }}
           ISSUER: https://token.actions.githubusercontent.com
@@ -1947,7 +2162,9 @@ jobs:
             dist/checksums.txt
           (cd dist && sha256sum --ignore-missing -c checksums.txt) | tee "$RUNNER_TEMP/sums"
           grep -Fx "pg_sage_linux_amd64.tar.gz: OK" "$RUNNER_TEMP/sums"
-          for archive in dist/pg_sage_*.tar.gz; do
+          echo "sha=$(sha256sum dist/checksums.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          for archive in dist/pg_sage_*.tar.gz dist/pg_sage_windows_amd64.zip; do
+            grep -Fx "$(basename "$archive"): OK" "$RUNNER_TEMP/sums"
             test -s "$archive.sbom.json"
           done
 
@@ -1961,7 +2178,102 @@ jobs:
           tar -xzf dist/pg_sage_linux_amd64.tar.gz -C "$smoke"
           bash scripts/ci/smoke-version.sh "${GITHUB_REF_NAME#v}" "$smoke/pg_sage"
 
-      - name: Publish the release
+      - name: Share the verified archives with native runners
+        id: archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-archives-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+          path: |
+            dist/checksums.txt
+            dist/pg_sage_linux_amd64.tar.gz
+            dist/pg_sage_linux_arm64.tar.gz
+            dist/pg_sage_darwin_*.tar.gz
+            dist/pg_sage_windows_amd64.zip
+
+  archive-smoke:
+    needs: [release]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, archive: pg_sage_linux_amd64.tar.gz}
+          - {os: windows-latest, archive: pg_sage_windows_amd64.zip}
+          - {os: ubuntu-24.04-arm, archive: pg_sage_linux_arm64.tar.gz}
+          - {os: macos-15-intel, archive: pg_sage_darwin_amd64.tar.gz}
+          - {os: macos-15, archive: pg_sage_darwin_arm64.tar.gz}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.release.outputs.archives }}
+          merge-multiple: true
+          path: dist
+      - name: Run the exact binary from the signed archive
+        shell: bash
         env:
+          EXPECTED: ${{ needs.release.outputs.checksums }}
+          ARCHIVE: ${{ matrix.archive }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha() {
+            if command -v sha256sum >/dev/null; then sha256sum "$1"
+            else shasum -a 256 "$1"; fi
+          }
+          test "$(sha checksums.txt | cut -d' ' -f1)" = "$EXPECTED"
+          digest=$(sha "$ARCHIVE" | cut -d' ' -f1)
+          grep -Fx "$digest  $ARCHIVE" checksums.txt
+          mkdir smoke
+          if [[ "$ARCHIVE" == *.zip ]]; then
+            7z x -osmoke "$ARCHIVE"
+            binary=pg_sage.exe
+          else
+            tar -xzf "$ARCHIVE" -C smoke
+            binary=pg_sage
+          fi
+          bash ../scripts/ci/smoke-version.sh "${GITHUB_REF_NAME#v}" "smoke/$binary"
+
+      - uses: actions/setup-go@v5
+        if: matrix.os == 'ubuntu-24.04'
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+      - uses: actions/setup-python@v5
+        if: matrix.os == 'ubuntu-24.04'
+        with:
+          python-version: '3.12'
+      - name: Exercise the exact signed amd64 archive
+        if: matrix.os == 'ubuntu-24.04'
+        env:
+          JOURNEY_BIN: ${{ github.workspace }}/dist/smoke/pg_sage
+          JOURNEY_RUNS: '2'
+        run: bash e2e/journey/run.sh
+
+  publish-release:
+    runs-on: ubuntu-latest
+    needs: [release, archive-smoke, docker-manifest]
+    permissions:
+      contents: write
+    steps:
+      - name: Publish only the draft containing these verified checksums
+        env:
+          EXPECTED: ${{ needs.release.outputs.checksums }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
+        run: |
+          set -euo pipefail
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -p checksums.txt
+          test "$(sha256sum checksums.txt | cut -d' ' -f1)" = "$EXPECTED"
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
+
+  publish-docs:
+    needs: [publish-release]
+    if: >-
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+      !contains(github.ref_name, '-')
+    permissions:
+      contents: write
+    uses: ./.github/workflows/docs.yml

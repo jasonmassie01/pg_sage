@@ -1,6 +1,6 @@
 # Lakebase compatibility and operations
 
-This guide covers operating pg_sage 2.6.2 against Lakebase: connections, Unity
+This guide covers operating pg_sage 2.7.0 against Lakebase: connections, Unity
 Gateway, history telemetry, SRE and managed-service limits. Dated acceptance
 results, with the build each one tested, are in the
 [evidence appendix](lakebase-evidence.md#lakebase-guide). They are scoped
@@ -763,7 +763,7 @@ should remain after a rehearsal ends.
 
 A meta-db fleet can list the endpoints of every branch of a Lakebase
 project with a `lakebase` source under `fleet.discovery.sources` (see
-[the fleet walkthrough](walkthrough-fleet.md#discover-databases-automatically)).
+[the fleet walkthrough](fleet.md#discover-databases-automatically)).
 The listing uses the workspace's Postgres API (`ListBranches`, then
 `ListEndpoints` per branch), stops at 200 endpoints a cycle, and records
 each endpoint with a host as a candidate keyed by its uid, database

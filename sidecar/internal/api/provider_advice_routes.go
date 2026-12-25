@@ -47,7 +47,7 @@ func providerAdviceHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 		if raw := r.URL.Query().Get("include_resolved"); raw != "" {
 			v, err := strconv.ParseBool(raw)
 			if err != nil {
-				jsonError(w, "include_resolved must be true or false", http.StatusBadRequest)
+				deny(w, "include_resolved must be true or false", http.StatusBadRequest)
 				return
 			}
 			includeResolved = v

@@ -131,7 +131,7 @@ func TestOpenFreezes_FleetFirst(t *testing.T) {
 	_, err = tx.Exec(ctx, `INSERT INTO sage.guard_freezes (scope, target, reason, set_by)
 		VALUES ('fleet', '', 'fleet drill', 'a@x') ON CONFLICT DO NOTHING`)
 	require.NoError(t, err)
-	list, err := listFreezes(ctx, tx)
+	list, err := queryFreezes(ctx, tx, "", "")
 	require.NoError(t, err)
 	require.True(t, len(list.Items) >= 2, "two open flags: %+v", list.Items)
 	require.Equal(t, "fleet", list.Items[0].Scope)
@@ -175,7 +175,7 @@ func TestOpenFreezes_ExactlyTheLimitIsNotTruncated(t *testing.T) {
 			set_by) VALUES ('database', $1, 'edge', 'a@x')`, fmt.Sprintf("%s-%03d", prefix, i))
 		require.NoError(t, err)
 	}
-	list, err := listFreezes(ctx, tx)
+	list, err := queryFreezes(ctx, tx, "", "")
 	require.NoError(t, err)
 	require.Equal(t, MaxListedFreezes, len(list.Items))
 	require.False(t, list.Truncated, "exactly the limit is the whole list")

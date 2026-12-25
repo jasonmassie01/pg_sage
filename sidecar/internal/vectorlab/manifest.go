@@ -10,6 +10,21 @@ import (
 	"strings"
 )
 
+// Reject null and duplicate switches. Either can silently downgrade a
+// requested comparison into a recommendation based only on variant rank.
+type comparisonFlag struct {
+	set, enabled bool
+}
+
+func (f *comparisonFlag) UnmarshalJSON(b []byte) error {
+	value := string(b)
+	if f.set || value != "true" && value != "false" {
+		return errors.New("compare_planner must be a single boolean")
+	}
+	f.set, f.enabled = true, value == "true"
+	return nil
+}
+
 // Decode accepts one bounded, strictly typed manifest and validates every budget.
 func Decode(r io.Reader) (Manifest, error) {
 	var m Manifest
@@ -19,9 +34,14 @@ func Decode(r io.Reader) (Manifest, error) {
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if err := d.Decode(&m); err != nil {
+	input := struct {
+		*Manifest
+		Compare comparisonFlag `json:"compare_planner"`
+	}{Manifest: &m}
+	if err := d.Decode(&input); err != nil {
 		return m, errors.New("decode manifest: expected one valid JSON workload with known fields")
 	}
+	m.ComparePlanner = input.Compare.enabled
 	if err := d.Decode(new(json.RawMessage)); err != io.EOF {
 		return m, errors.New("decode manifest: trailing content is not allowed")
 	}
@@ -62,7 +82,11 @@ func (m Manifest) validateBudgets() error {
 		m.StatementTimeoutMS > m.TotalTimeoutMS {
 		return errors.New("explicit timeouts required: statement <=30000ms and total <=600000ms")
 	}
-	if len(m.Queries)*m.Repeats*(len(m.Variants)+1) > 10000 {
+	arms := len(m.Variants) + 1
+	if m.ComparePlanner {
+		arms++
+	}
+	if len(m.Queries)*m.Repeats*arms > 10000 {
 		return errors.New("experiment exceeds 10000 measured queries")
 	}
 	return nil

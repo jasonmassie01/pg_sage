@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/pg-sage/sidecar/internal/api"
 	"github.com/pg-sage/sidecar/internal/briefing"
 	"github.com/pg-sage/sidecar/internal/inbox"
 	"github.com/pg-sage/sidecar/internal/notify"
@@ -34,9 +35,12 @@ func (n digestNotifier) EnsureDefaultRule(ctx context.Context, event string) (bo
 // through Notifications, its Needs you section counts the inbox, and it
 // states the review model gate's changes (review-05a).
 func (rt *databaseRuntime) newBriefingWorker() *briefing.Worker {
-	w := briefing.New(rt.spec.Pool, cfg, rt.generalLLM, logStructuredWrapper).
+	w := briefing.New(rt.spec.Pool, cfg, nil, logStructuredWrapper).
 		WithDatabaseName(rt.spec.Name).WithNotifier(rt.briefingNotifier()).
 		WithInboxCounter(digestInboxCounts).WithWeeklyLine(rt.weeklyLine())
+	w.WithWeeklyHome(rt.spec.ControlPool, func(ctx context.Context, db string) briefing.WeeklyHome {
+		return api.WeeklyHome(ctx, fleetMgr, db)
+	})
 	if rt.spec.Pool != nil {
 		w = w.WithGateNotes(rt.reviewGate().Notes)
 	}

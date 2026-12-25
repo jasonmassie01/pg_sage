@@ -42,6 +42,7 @@ func (e *Executor) SubmitCustodianProposalDecision(
 		},
 		Execute: run.execute, Verify: run.verify,
 	})
+	err = e.undoLostDrop(ctx, err, false)
 	out := CustodianSubmission{Decision: run.decision, Executed: run.executed,
 		ActionID: actionID}
 	var withheld *WithheldError

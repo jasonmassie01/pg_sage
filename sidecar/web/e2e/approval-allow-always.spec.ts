@@ -10,7 +10,7 @@
 // No concurrency tests: one decision per card is in flight at a time
 // (ApprovalActions), and the race of two people is a DB test.
 
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { mockAllAPIs, mockPendingActions } from './fixtures'
 
 const pendingAction = mockPendingActions.pending[0]
@@ -39,8 +39,15 @@ function card(trust: Record<string, unknown> | undefined) {
 
 type Posted = { url: string, body: Record<string, unknown> }
 
-async function serveCards(page, shown, answer?: Record<string, unknown>) {
+async function serveCards(page: Page, shown: ReturnType<typeof card>,
+  answer?: Record<string, unknown>, blocked = false) {
   const posted: Posted[] = []
+  const action = blocked ? { ...pendingAction, eligible: false } : {
+    ...pendingAction, eligible: true, blocked_reason: '', lifecycle_state: 'pending',
+    policy_decision: 'queue_for_approval', cooldown_until: null, expires_at: shown.expires_at,
+  }
+  await page.route(url => url.pathname === '/api/v1/actions/pending', route =>
+    route.fulfill({ json: { ...mockPendingActions, pending: [action] } }))
   await page.route('**/api/v1/approvals**', route => {
     const req = route.request()
     if (req.method() === 'POST') {
@@ -80,6 +87,14 @@ for (const [name, trust] of [
     await expect(page.getByTestId('approval-allow-always')).toHaveCount(0)
   })
 }
+
+test('a cooldown blocks a grant even when the ledger offers it', async ({ page }) => {
+  const posted = await serveCards(page, card(offered), undefined, true)
+  await expect(page.getByTestId('approval-blocker')).toContainText(/cooldown/i)
+  await expect(page.getByTestId('approval-allow-always')).toBeDisabled()
+  await expect(page.getByTestId('approval-approve')).toBeDisabled()
+  expect(posted).toEqual([])
+})
 
 test('pressing it confirms, then grants and says so', async ({ page }) => {
   const posted = await serveCards(page, card(offered), { ok: true, executed: true,

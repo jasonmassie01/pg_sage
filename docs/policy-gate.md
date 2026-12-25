@@ -44,7 +44,7 @@ withheld verdict into `execute`.
 1. **Runtime state.** Trust level, execution mode, emergency stop and replica status are
    read first. If they cannot be read: `blocked` `policy_unavailable`.
 2. **Hard stops.** A disabled executor (`executor_disabled`), the emergency stop
-   (`emergency_stop`) and a mutation on a replica (`replica_mutation`) block everything,
+   (`emergency_stop`), a stop switch that cannot be read (`stop_unknown`) and a mutation on a replica (`replica_mutation`) block everything,
    except a narrowing contract (step 6).
 3. **Request validation.** No typed contract, or SQL that fails parse-tree validation,
    parks with `no_typed_contract`. A guardrail the gate does not know blocks with
@@ -167,6 +167,8 @@ operator action (`blocked` `ddl_conflict`); see `serialize_mode` in
 |---|---|---|---|
 | `executor_disabled` | The executor is off. | Enabling the executor. | Ledger |
 | `emergency_stop` | The emergency stop is engaged. | Releasing it ([Emergency stop](security.md#emergency-stop)). | Ledger |
+| `stop_unknown` | The emergency-stop switch cannot be read. Nobody pressed stop; a running change goes on. | Nothing: it clears when the database answers again. | Ledger |
+| `not_enough_space` | The index build or rebuild needs more free space than the latest measurement allows. | Free disk space and check again. | Ledger |
 | `replica_mutation` | The target is a replica; only read-only diagnostics run there. | Nothing: mutations run on the primary. | Ledger |
 | `policy_unavailable` | Something the gate must read could not be read, or the decision could not be recorded; the detail says which. | Fixing the read (connection, `sage` schema, policy document). | Ledger, Metric |
 | `unknown_guardrail` | The contract names a guardrail the gate does not know; the detail names it. | A contract fix (a pg_sage bug). | Ledger |
@@ -378,7 +380,54 @@ A person approves a plan at the plan hash they were shown, in one of three modes
 |---|---|
 | `all` | Every step except the never-automatic ones above. |
 | `up_to` N | Steps 1 to N except the never-automatic ones. N equal to the step count is `all`; N past it is refused (`invalid_up_to`). |
-| `step` | No step by itself. |
+| `step` | No actions by default. An optional `action_ordinals` list covers only listed eligible actions. |
+
+For example, on a three-stage plan with an independent decision at stage 2,
+the app can submit a single approval for actions 1 and 3.
+
+```json
+{"plan_hash":"<the reviewed plan hash>","mode":"step","action_ordinals":[1,3]}
+```
+
+Send the body to `POST /api/v1/plans/{id}/approve` in the reviewed
+database. Send distinct action numbers in increasing order, from 1 to the
+last stage. Omit the list to keep all actions separate. The server refuses
+an empty array, checks, operator tasks, an out-of-range ordinal or a held
+action with `invalid_action_ordinals`. Existing approval modes still work.
+A later model grant cannot grow the list. A new hold can stop a listed
+action. An older engine reading the row sees step mode and grants no
+actions from the list.
+
+A person can approve a stage on its own before a plan is approved. The app
+shows those grants beside the decision. The request includes
+`X-Pg-Sage-Reviewed-Steps` with the current independently approved stage
+numbers joined with commas in ascending order, or `none`. The store compares
+the list under the plan lock and requires a still-proposed plan. A conflict
+returns 409. Review the current approvals before deciding again. Clients
+that omit this precondition can still deliberately replace a plan approval.
+
+To reject, cancel or resume the revision you reviewed, read the plan detail
+in the target database. Send one optional `X-Pg-Sage-Reviewed-Plan` header
+containing `<plan_hash>@<plan.updated_at>`. Copy the 64 lowercase hex digits
+and the RFC3339Nano timestamp verbatim. Preserve fractional seconds. The
+request body stays the same. Rejection requires a reason, cancellation can
+include one, and resume still requires the body’s `plan_hash`.
+
+The server checks the hash and update time under the plan lock. This catches
+edits, a new independent stage approval and a second halt that leaves the
+content hash unchanged. A changed grant advances the plan timestamp even
+when its content and status stay the same. Retrying the same live approval
+preserves its identifier and timestamp. A stage progress update alone may
+leave the plan timestamp unchanged.
+On 409 `content_changed`, reopen the plan and review the latest changes before
+acting. A malformed, empty, zero or repeated header returns 400 `invalid_request`.
+Clients that omit the header keep their existing behavior.
+
+A session signal cannot be a plan action or rollback. A process number alone
+cannot bind an approval to a session and query. Rebuild the plan without the
+signal. For an active blocker, review the current incident in Sage SRE and
+use its checked cancellation only when offered. Keep observing any change
+already in progress and check its recovery record.
 
 - **The rule.** A step starts only when the plan's live approval covers it, or the step has
   its own live approval at the current plan hash. Check and operator steps change nothing,
@@ -391,14 +440,18 @@ A person approves a plan at the plan hash they were shown, in one of three modes
   the plan (`POST /api/v1/plans/{id}/cancel` or `pg_sage_sidecar plan cancel <id>`): a
   running plan with no step in flight can be cancelled.
 - **An edit voids every approval** of the plan, step approvals included, and the plan goes
-  back to `proposed`. Two people approving with the same hash and mode make one live
-  approval; an approval racing an edit is either voided by it or refused as stale.
+  back to `proposed`. Repeated approval with the same hash, mode and selection makes one live
+  approval. A different selection supersedes the last approval. A racing
+  edit voids the approval or makes the decision stale.
 - **Approval is never automatic.** Every plan needs a person's approval, whatever the trust
   level. A never-automatic step always needs its own approval as well.
-- **A model-origin step needs its own approval** too (review-03b): in a plan whose origin is
-  `model`, an action step the model proposed is not covered by `all` or `up_to` until a person
-  grants that model authority (review-05a's G-M1, `sage.review_model_authority`); its reason
-  starts with `model_origin`. See [review.md](review.md#from-review-to-plan).
+- **Model-origin steps** normally require a separate approval, identified by
+  `model_origin`. Plan approval can cover an eligible step only when a matching G-M1
+  grant covers that model, database and action and the latest evaluation is current.
+  A missing origin record cannot remove the requirement. Deep Review does not earn
+  these grants. Its optional single-index pilot requires a human decision.
+  See [Review plan approval](review.md#from-review-to-plan).
+
 ## Exposure remediation
 
 The exposure detectors (AP-03 tables reachable by exposed roles without RLS, AP-15
@@ -550,7 +603,7 @@ explain route it is operator only, records no decision and takes no budget slot.
 does not report who holds a key or network policy.
 
 **The Why not panel** shows that chain where you are: **Why not?** on a finding's case (it
-replaced "Why hasn't this run?"), on a database row of the Databases page, under an
+replaced "Why hasn't this run?"), on a database row of the Fleet page, under an
 approval card's blocker line and on each Held back row, and **Nothing proposed? See why**
 on an empty Inbox for one database. It lists the ten links with the first failure
 highlighted; a `grant_sql` or `setting` fix has a Copy button, a `ui_link` an Open link
@@ -609,6 +662,25 @@ to this channel, unused and unexpired, offering that decision, on a plan still `
 the hash the card showed ("Refused: this plan changed" otherwise). What chat may approve is
 checked again against the plan when the button is pressed. Two clicks make one decision; if
 pg_sage cannot record the decision the card stays usable. No MCP tool approves a plan.
+
+### Reviewing a database session
+
+On a lock-chain or runaway-query card, check the database, PID, session start and
+statement start. Canceling a statement can abort its transaction. Terminating a
+session disconnects the client and rolls back its transaction. A changed statement
+requires a fresh review even when PostgreSQL reuses the same PID and the proposed
+command looks identical. Idle transaction findings still appear for investigation.
+
+The ordinary approval queue remembers the statement you reviewed. For a direct operator
+request, first review `GET /api/v1/findings/{id}` on the intended database. To approve a
+session action via `POST /api/v1/actions/execute`, include `detail.signal_generation`
+from that response as `signal_generation` beside `finding_id` and `sql`. In fleet mode
+also send `database`. If the confirmation is missing or stale, the server returns
+HTTP 409. Review the latest observation before deciding again. Never retry automatically
+with a newer confirmation. Other SQL actions need no session confirmation.
+
+A session command cannot serve as a rollback or run in a change plan. Sage SRE
+cancellation uses its own proposal and live identity check in Cases.
 
 ### Chat approval cap
 

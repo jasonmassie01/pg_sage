@@ -16,7 +16,7 @@ import (
 func TestSystemInterval_SessionsDelta(t *testing.T) {
 	prev, next := ivBase(), ivNext()
 	prev.Sessions, next.Sessions = 1_000, 1_450
-	iv := computeSystemInterval(ivSnap(ivStart, prev), ivSnap(ivStart.Add(time.Minute), next))
+	iv := IntervalBetween(ivSnap(ivStart, prev), ivSnap(ivStart.Add(time.Minute), next))
 	if iv == nil {
 		t.Fatal("interval = nil")
 	}
@@ -27,7 +27,7 @@ func TestSystemInterval_SessionsDelta(t *testing.T) {
 func TestSystemInterval_SessionsZero(t *testing.T) {
 	prev, next := ivBase(), ivNext()
 	prev.Sessions, next.Sessions = 1_000, 1_000
-	iv := computeSystemInterval(ivSnap(ivStart, prev), ivSnap(ivStart.Add(time.Minute), next))
+	iv := IntervalBetween(ivSnap(ivStart, prev), ivSnap(ivStart.Add(time.Minute), next))
 	if iv == nil {
 		t.Fatal("interval = nil")
 	}
@@ -41,12 +41,12 @@ func TestSystemInterval_SessionsResetUnknown(t *testing.T) {
 	prev.Sessions, next.Sessions = 1_000, 1_450
 	moved := ivSnap(ivStart.Add(time.Minute), next)
 	moved.System.RelationStatsEpoch = ivDBEpoch.Add(time.Hour)
-	if iv := computeSystemInterval(ivSnap(ivStart, prev), moved); iv == nil ||
+	if iv := IntervalBetween(ivSnap(ivStart, prev), moved); iv == nil ||
 		iv.Sessions != nil {
 		t.Errorf("moved epoch: interval %+v, want nil Sessions", iv)
 	}
 	next.Sessions = 10
-	iv := computeSystemInterval(ivSnap(ivStart, prev), ivSnap(ivStart.Add(time.Minute), next))
+	iv := IntervalBetween(ivSnap(ivStart, prev), ivSnap(ivStart.Add(time.Minute), next))
 	if iv == nil || iv.Sessions != nil || iv.CacheHitRatio != nil {
 		t.Errorf("sessions fell: interval %+v, want the database fields nil", iv)
 	}
@@ -58,7 +58,7 @@ func TestSystemInterval_SessionsResetUnknown(t *testing.T) {
 func TestSystemInterval_SessionsLegacyPreviousUnknown(t *testing.T) {
 	prev, next := ivBase(), ivNext()
 	next.Sessions = 52_000
-	iv := computeSystemInterval(ivSnap(ivStart, prev), ivSnap(ivStart.Add(time.Minute), next))
+	iv := IntervalBetween(ivSnap(ivStart, prev), ivSnap(ivStart.Add(time.Minute), next))
 	if iv == nil || iv.Sessions != nil {
 		t.Fatalf("legacy previous: interval %+v, want nil Sessions", iv)
 	}
@@ -107,7 +107,7 @@ func walPair(n int64) (prev, next *Snapshot) {
 // time between the two reads of it, which the WAL rate divides by.
 func TestSystemInterval_WALAdvance(t *testing.T) {
 	prev, next := walPair(5 << 20)
-	iv := computeSystemInterval(prev, next)
+	iv := IntervalBetween(prev, next)
 	if iv == nil {
 		t.Fatal("interval = nil")
 	}
@@ -120,7 +120,7 @@ func TestSystemInterval_WALAdvance(t *testing.T) {
 
 // Zero: an idle minute is a measured zero, not unknown.
 func TestSystemInterval_WALZeroAdvance(t *testing.T) {
-	iv := computeSystemInterval(walPair(0))
+	iv := IntervalBetween(walPair(0))
 	if iv == nil {
 		t.Fatal("interval = nil")
 	}
@@ -133,7 +133,7 @@ func TestSystemInterval_WALAcrossStatsReset(t *testing.T) {
 	prev, next := walPair(3 << 20)
 	next.System.RelationStatsEpoch = ivDBEpoch.Add(time.Hour)
 	next.System.BlksHit = 10
-	iv := computeSystemInterval(prev, next)
+	iv := IntervalBetween(prev, next)
 	if iv == nil || iv.CacheHitRatio != nil {
 		t.Fatalf("interval %+v, want the database fields unknown", iv)
 	}
@@ -157,7 +157,7 @@ func TestSystemInterval_WALUnknown(t *testing.T) {
 	} {
 		prev, next := walPair(5 << 20)
 		mutate(&prev.System, &next.System)
-		iv := computeSystemInterval(prev, next)
+		iv := IntervalBetween(prev, next)
 		if iv == nil {
 			t.Fatalf("%s: interval = nil, want the other fields measured", name)
 		}

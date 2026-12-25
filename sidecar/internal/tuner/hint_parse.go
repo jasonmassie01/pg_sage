@@ -71,47 +71,10 @@ func ParseHintText(text string) (parsed []HintDirective, unparseable []string) {
 			unparseable = append(unparseable, raw)
 			continue
 		}
-		d := HintDirective{Kind: head, Raw: raw}
-		switch head {
-		case "Set":
-			d.ParamName, d.ParamValue = parseSetBody(body)
-			if d.ParamName == "" {
-				unparseable = append(unparseable, raw)
-				continue
-			}
-		case "Rows":
-			parts := splitArgs(body)
-			if len(parts) < 2 {
-				unparseable = append(unparseable, raw)
-				continue
-			}
-			last := parts[len(parts)-1]
-			if !strings.HasPrefix(last, "#") && !strings.HasPrefix(last, "+") &&
-				!strings.HasPrefix(last, "-") && !strings.HasPrefix(last, "*") {
-				unparseable = append(unparseable, raw)
-				continue
-			}
-			d.RowsDirective = last
-			d.Aliases = parts[:len(parts)-1]
-		case "IndexScan", "BitmapScan":
-			parts := splitArgs(body)
-			if len(parts) == 0 {
-				unparseable = append(unparseable, raw)
-				continue
-			}
-			d.Aliases = parts[:1]
-			d.IndexNames = parts[1:]
-		case "Leading":
-			// Leading uses nested parens: Leading((t1 t2 t3)).
-			// Strip one layer and split.
-			trimmed := strings.TrimSpace(body)
-			trimmed = strings.TrimPrefix(trimmed, "(")
-			trimmed = strings.TrimSuffix(trimmed, ")")
-			d.Aliases = splitArgs(trimmed)
-		default:
-			// HashJoin / NestLoop / MergeJoin / SeqScan /
-			// NoSeqScan / NoIndexScan — all alias-only.
-			d.Aliases = splitArgs(body)
+		d, valid := parseHintDirective(head, body, raw)
+		if !valid {
+			unparseable = append(unparseable, raw)
+			continue
 		}
 		parsed = append(parsed, d)
 	}
@@ -159,4 +122,46 @@ func splitArgs(body string) []string {
 // cycle for the other checks.
 func HasUnparseable(unparseable []string) bool {
 	return len(unparseable) > 0
+}
+
+func parseHintDirective(head, body, raw string) (HintDirective, bool) {
+	d := HintDirective{Kind: head, Raw: raw}
+	switch head {
+	case "Set":
+		d.ParamName, d.ParamValue = parseSetBody(body)
+		if d.ParamName == "" {
+			return HintDirective{}, false
+		}
+	case "Rows":
+		parts := splitArgs(body)
+		if len(parts) < 2 {
+			return HintDirective{}, false
+		}
+		last := parts[len(parts)-1]
+		if !strings.HasPrefix(last, "#") && !strings.HasPrefix(last, "+") &&
+			!strings.HasPrefix(last, "-") && !strings.HasPrefix(last, "*") {
+			return HintDirective{}, false
+		}
+		d.RowsDirective = last
+		d.Aliases = parts[:len(parts)-1]
+	case "IndexScan", "BitmapScan":
+		parts := splitArgs(body)
+		if len(parts) == 0 {
+			return HintDirective{}, false
+		}
+		d.Aliases = parts[:1]
+		d.IndexNames = parts[1:]
+	case "Leading":
+		// Leading uses nested parens: Leading((t1 t2 t3)).
+		// Strip one layer and split.
+		trimmed := strings.TrimSpace(body)
+		trimmed = strings.TrimPrefix(trimmed, "(")
+		trimmed = strings.TrimSuffix(trimmed, ")")
+		d.Aliases = splitArgs(trimmed)
+	default:
+		// HashJoin / NestLoop / MergeJoin / SeqScan /
+		// NoSeqScan / NoIndexScan — all alias-only.
+		d.Aliases = splitArgs(body)
+	}
+	return d, true
 }

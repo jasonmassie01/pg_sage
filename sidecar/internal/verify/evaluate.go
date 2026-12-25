@@ -29,7 +29,11 @@ func (e *Engine) evaluate(ctx context.Context, state WatchState) (Verdict, error
 		// carried in the verdict, never returned for a caller to revert on.
 		return e.retryVerdict(ctx, state, err), nil
 	}
-	return e.withV2(ctx, state, observed, e.decide(state, observed)), nil
+	if state.Criterion.IndexRule && observed.indexValid && e.method(ctx) != MethodV2 {
+		return e.watchIndex(ctx, state, observed)
+	}
+	v := e.withV2(ctx, state, observed, e.decide(state, observed))
+	return keepUnprovenIndex(state.Criterion, v), nil
 }
 
 // observationRetryDelays is the backoff after the 1st, 2nd and 3rd or later
@@ -62,7 +66,7 @@ func (e *Engine) retryVerdict(ctx context.Context, state WatchState, cause error
 			verdict := revertVerdict(state.Window, 0, "observation_unavailable")
 			verdict.Status = "unverifiable"
 			verdict.ObservationFailures = failures
-			return verdict
+			return keepUnprovenIndex(state.Criterion, verdict)
 		}
 		next := now.Add(observationRetryDelay(failures))
 		if next.After(deadline) {
@@ -119,8 +123,11 @@ func (e *Engine) decide(state WatchState, observed observations) Verdict {
 		verdict.Outcome = OutcomeUnverifiable
 		return verdict
 	}
-	pooled, per := DecideTargets(observed.before, observed.after,
-		state.Criterion.TargetIDs, e.thresholds(state.Criterion))
+	ids := state.Criterion.TargetIDs
+	if state.Criterion.Purpose != "" {
+		ids = indexTargets(state, observed, e.options.Now())
+	}
+	pooled, per := DecideTargets(observed.before, observed.after, ids, e.thresholds(state.Criterion))
 	samples := pooled.After.Samples
 	var verdict Verdict
 	switch pooled.Verdict {
@@ -141,7 +148,7 @@ func (e *Engine) decide(state WatchState, observed observations) Verdict {
 		verdict = writeImpactVerdict(verdict)
 	}
 	verdict.Evidence["write_signal"] = writeSignal(state, observed, decisive)
-	return verdict
+	return keepUnprovenIndex(state.Criterion, verdict)
 }
 
 // writeImpactVerdict reverts an improving index whose table's writes now

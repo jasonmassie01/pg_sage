@@ -123,7 +123,7 @@ func spikeAppRouter(t *testing.T, appMode bool, hits *atomic.Int32) http.Handler
 
 var spikeAgentPaths = []string{
 	"/mcp", "/mcp/databases/orders", mcpEndpointPath, mcpDatabasePrefix + "orders",
-	specialistPrefix + "investigate", "/api/v1/agents/sage-agent/tokens",
+	specialistPrefix + "investigate", "/api/v1/agents/sage-agent/tokens", "/api/v1/agents/connect",
 }
 
 func TestDatabricksAppSPAgentTransportsStayUnsupported(t *testing.T) {

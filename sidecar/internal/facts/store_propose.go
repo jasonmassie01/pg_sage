@@ -3,6 +3,8 @@ package facts
 import (
 	"context"
 	"fmt"
+	"github.com/jackc/pgx/v5"
+	"github.com/pg-sage/sidecar/internal/agentguard/asklimit"
 )
 
 // restoreCond holds when a proposal brings back an expired confirmation
@@ -77,9 +79,28 @@ func (s *Store) Propose(ctx context.Context, p Proposal) (Fact, bool, error) {
 	}
 	var inserted bool
 	var prior string
-	f, err := scanFact(s.pool.QueryRow(ctx, proposeSQL, p.Type, p.Kind, p.Subject, value,
-		p.Source, p.ProposedBy, evidence, p.Rationale, p.ExpiresAt,
-		s.confirmedAbsence.Seconds()), &inserted, &prior)
+	var f Fact
+	save := func(q rowQuerier) error {
+		var writeErr error
+		f, writeErr = scanFact(q.QueryRow(ctx, proposeSQL, p.Type, p.Kind, p.Subject, value,
+			p.Source, p.ProposedBy, evidence, p.Rationale, p.ExpiresAt,
+			s.confirmedAbsence.Seconds()), &inserted, &prior)
+		return writeErr
+	}
+	if p.Source == SourceAgent && asklimit.Bound(ctx) {
+		err = asklimit.Reserve(ctx, s.pool, func(tx pgx.Tx, n int) error {
+			if e := save(tx); e != nil {
+				return e
+			}
+			if n >= asklimit.Max && f.Status == StatusProposed &&
+				(inserted || prior == string(StatusExpired)) {
+				return asklimit.ErrFull
+			}
+			return nil
+		})
+	} else {
+		err = save(s.pool)
+	}
 	if err != nil {
 		return Fact{}, false, fmt.Errorf("record fact proposal: %w", err)
 	}

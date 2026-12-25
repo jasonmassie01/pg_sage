@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -30,6 +31,7 @@ type roleBudgetPrior struct {
 // roleFacts is what the prechecks read about the role and the session.
 type roleFacts struct {
 	exists, superuser bool
+	oid               int
 	connLimit         int
 	sessions          int
 	self, database    string
@@ -42,7 +44,7 @@ const roleFactsSQL = `/* pg_sage executor */
 SELECT r.oid IS NOT NULL, COALESCE(r.rolsuper, false), COALESCE(r.rolconnlimit, -1),
        (SELECT count(*)::int FROM pg_stat_activity
          WHERE usename = $1 AND backend_type = 'client backend'),
-       session_user::text, current_database()::text,
+       session_user::text, current_database()::text, coalesce(r.oid::bigint,0),
        (SELECT substring(c FROM length($2) + 2)
           FROM pg_db_role_setting s CROSS JOIN LATERAL unnest(s.setconfig) c
          WHERE s.setrole = r.oid
@@ -53,7 +55,7 @@ SELECT r.oid IS NOT NULL, COALESCE(r.rolsuper, false), COALESCE(r.rolconnlimit, 
 func readRoleFacts(ctx context.Context, q pgx.Tx, role, setting string) (roleFacts, error) {
 	var f roleFacts
 	err := q.QueryRow(ctx, roleFactsSQL, role, setting).Scan(&f.exists, &f.superuser,
-		&f.connLimit, &f.sessions, &f.self, &f.database, &f.setting)
+		&f.connLimit, &f.sessions, &f.self, &f.database, &f.oid, &f.setting)
 	return f, err
 }
 
@@ -101,6 +103,9 @@ func (e *Executor) checkRoleBudget(stmt roleBudgetStmt, f roleFacts) error {
 			ErrRoleBudgetRefused, stmt.Role)
 	}
 	if !stmt.ConnLimit {
+		if stmt.expectedOID != 0 && f.oid != stmt.expectedOID {
+			return fmt.Errorf("%w: role was replaced", ErrRoleBudgetRefused)
+		}
 		if stmt.Database != f.database {
 			return fmt.Errorf("%w: IN DATABASE %s is not the connected database %s",
 				ErrRoleBudgetRefused, stmt.Database, f.database)
@@ -152,6 +157,21 @@ func (e *Executor) execRoleBudget(ctx context.Context, sql string, beforeState m
 			stmt.Role, err)
 	}
 	defer release()
+	if stmt.Name == "work_mem" {
+		p, err := e.approveRoleMemory(ctx, stmt)
+		if err != nil {
+			return err
+		}
+		state, _ := beforeState["config_change"].(map[string]any)
+		snapshot, _ := state["outcome"].(*outcomeBaseline)
+		if p.Undo() != want || snapshot == nil || snapshot.RoleOID != p.OID ||
+			!slices.Equal(snapshot.Statements, p.Queries) ||
+			snapshot.Counters["epoch"] != float64(p.Epoch) ||
+			snapshot.Counters["dealloc"] != float64(p.Dealloc) {
+			return fmt.Errorf("%w: role identity, counters or undo changed", ErrConfigPrior)
+		}
+		stmt.expectedOID = p.OID
+	}
 	return roleBudgetExecError(sql, e.runRoleBudgetTx(ctx, stmt, sql, want, timeout,
 		lockTimeoutMS))
 }

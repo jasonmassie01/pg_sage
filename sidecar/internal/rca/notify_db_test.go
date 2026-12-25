@@ -15,13 +15,13 @@ type recordingDispatcher struct {
 	events []notify.Event
 }
 
-func (r *recordingDispatcher) Dispatch(
+func (r *recordingDispatcher) SubmitWithOutcomes(
 	_ context.Context, e notify.Event,
-) error {
+) (notify.DispatchResult, []notify.ChannelOutcome, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.events = append(r.events, e)
-	return nil
+	return notify.DispatchResult{Delivered: 1}, nil, nil
 }
 
 func (r *recordingDispatcher) byType(typ string) []notify.Event {
@@ -43,7 +43,10 @@ func TestLifecycle_NotifiesDetectedEscalatedResolvedOnce(t *testing.T) {
 	eng.WithDispatcher(rec)
 
 	for i := 0; i < 6; i++ { // escalation_cycles = 5
-		cycle(t, ctx, eng, pool, true)
+		eng.AnalyzeContext(ctx, cacheWarning(), nil, testConfig(), nil)
+		if err := eng.PersistIncidents(ctx, pool); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for i := 0; i < 4; i++ {
 		cycle(t, ctx, eng, pool, false)

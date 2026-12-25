@@ -61,7 +61,7 @@ var (
 		`EXISTS\s+([a-z_][a-z0-9_]*)\s+ON\s+(?:ONLY\s+)?sage\.[a-z_][a-z0-9_]*\s*(?:\(|USING\s)`)
 	reCreateRelation = regexp.MustCompile(`(?is)^CREATE\s+(?:UNLOGGED\s+)?(?:TABLE|SEQUENCE)` +
 		`\s+IF\s+NOT\s+EXISTS\s+(sage\.[a-z_][a-z0-9_]*)[\s(]`)
-	reSetting   = regexp.MustCompile(`(?is)^SET\s+(?:LOCAL\s+)?[a-z_]+\s*(?:=|TO)\s`)
+	reSetting   = regexp.MustCompile(`(?is)^SET\s+(?:LOCAL\s+)?[a-z_]+(?:\s*=\s*|\s+TO\s+)\S`)
 	reEveryBoot = regexp.MustCompile(`(?is)^(?:DO\s|CREATE\s+OR\s+REPLACE\s+` +
 		`(?:FUNCTION|VIEW)\s+sage\.|(?:UPDATE|INSERT\s+INTO|DELETE\s+FROM)\s+sage\.|WITH\s)`)
 )

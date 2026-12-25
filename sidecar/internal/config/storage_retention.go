@@ -17,7 +17,21 @@ const DefaultRetentionSnapshotsMaxPct = 5
 // database a percentage would leave too little history to forecast from.
 // The sage_footprint finding uses the same floor: below it, pg_sage's own
 // data is no finding however small the database.
-const MinSnapshotCapBytes int64 = 256 << 20
+const MinSnapshotCapBytes int64 = 100 << 20
+
+// StorageLimit gives a database five percent of its size for pg_sage,
+// with a 100 MiB floor and an explicit hard ceiling. Without a size
+// measurement only the configured ceiling can be asserted.
+func (b SelfBudgetConfig) StorageLimit(databaseBytes int64) int64 {
+	if b.StorageMB <= 0 {
+		return 0
+	}
+	ceiling := int64(b.StorageMB) << 20
+	if databaseBytes <= 0 {
+		return ceiling
+	}
+	return min(ceiling, max(databaseBytes/20, MinSnapshotCapBytes))
+}
 
 const maxRetentionQueryStoreDays = 3650
 

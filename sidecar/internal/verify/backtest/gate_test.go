@@ -137,33 +137,36 @@ func (l *listReader) LatestBacktest(context.Context, string) (verify.Backtest, b
 	return l.results[len(l.results)-1].Backtest(), true, nil
 }
 
-// A passing row flips auto to v2; a later failing row flips it back to
-// shadow (once the resolver's cache expires).
+// Auto refreshes its explanation and stays in shadow after a passing row.
 func TestGate_AutoFollowsTheLatestRow(t *testing.T) {
 	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }
 	reader := &listReader{}
 	res := verify.NewMethodResolver(reader, clock)
-	resolve := func(want string) {
+	resolve := func(reason string) {
 		t.Helper()
 		got, err := res.Resolve(context.Background(), verify.MethodAuto, "db")
-		if err != nil || got.Method != want {
-			t.Fatalf("Resolve = %+v %v, want %s", got, err, want)
+		if err != nil || got.Method != verify.MethodShadow || !strings.Contains(got.Reason, reason) {
+			t.Fatalf("Resolve = %+v %v, want shadow explaining %s", got, err, reason)
 		}
 	}
-	resolve(verify.MethodShadow)
+	resolve("no back-test yet")
 	reader.results = append(reader.results, Result{Verifier: "v2", V2: passing(),
 		RanAt: now.Add(-time.Hour)})
 	now = now.Add(verify.MethodCacheTTL + time.Second)
-	resolve(verify.MethodV2)
+	resolve("v2 does not act before 2.9")
+	report := reader.results[0].Text()
+	if !strings.Contains(report, "passed: verify.method auto stays in shadow") {
+		t.Fatalf("passing backtest claimed automatic promotion: %q", report)
+	}
 	failing := passing()
 	failing.Detected = 100
 	reader.results = append(reader.results, Result{Verifier: "v2", V2: failing,
 		RanAt: now})
 	now = now.Add(verify.MethodCacheTTL + time.Second)
-	resolve(verify.MethodShadow)
+	resolve("latest back-test failed")
 	reader.results = append(reader.results, Result{Verifier: "v2", V2: passing(),
 		RanAt: now.Add(-36 * day)})
 	now = now.Add(verify.MethodCacheTTL + time.Second)
-	resolve(verify.MethodShadow)
+	resolve("older than 35 days")
 }

@@ -83,13 +83,13 @@ func TestStructuralDecisionIsRecordedAsRecommendationInLedger(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+schemaName+" CASCADE")
 	})
-	router := &recordingRouter{}
+
 	policyConfig := schemaguard.DefaultPolicy()
-	policyConfig.AllowFKIndexApply, policyConfig.AllowRetentionApply = true, true
+	policyConfig.AllowRetentionApply = true
 	custodian := schemaguard.NewCustodian(
 		schemaScopedStructuralDetector{newPostgresSchemaDetector(pool, nil), schemaName},
 		postgresSchemaContractSource{pool}, postgresSchemaHistorySource{pool},
-		schemaRemediationRouter{database: "testdb", router: router, verifiedIndexes: router},
+		schemaRemediationRouter{},
 		schemaDecisionRecorder{ledger.NewService(ledger.NewPostgresRepository(pool))},
 		policyConfig)
 	first, err := custodian.Scan(context.Background())
@@ -114,9 +114,6 @@ func TestStructuralDecisionIsRecordedAsRecommendationInLedger(t *testing.T) {
 	}
 	if n := len(structuralLedgerRows(t, pool, target)); n != 1 {
 		t.Fatalf("unchanged decision wrote %d rows, want 1", n)
-	}
-	if routed := router.routed(); len(routed) != 0 {
-		t.Fatalf("structural invariant routed: %#v", routed)
 	}
 }
 

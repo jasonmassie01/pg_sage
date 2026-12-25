@@ -63,6 +63,9 @@ func (l *Linter) ScanReport(
 	disabled := make(map[string]bool, len(l.cfg.DisabledRules))
 	for _, id := range l.cfg.DisabledRules {
 		disabled[id] = true
+		if id == "no_row_key" {
+			disabled["lint_no_primary_key"] = true
+		}
 	}
 
 	opts := RuleOpts{

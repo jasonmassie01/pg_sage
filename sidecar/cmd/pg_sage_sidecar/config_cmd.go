@@ -33,7 +33,7 @@ const (
 )
 
 const (
-	configValidateUsage = "usage: pg_sage_sidecar config validate <file|directory>"
+	configValidateUsage = "usage: pg_sage_sidecar config validate <file|directory> [--next [--write OUT]]"
 	configDiffUsage     = "usage: pg_sage_sidecar config diff <file|directory> [--url URL]"
 	configExportUsage   = "usage: pg_sage_sidecar config export [--url URL] [--only-overrides]"
 	configUsage         = configValidateUsage + "\n" + configDiffUsage + "\n" +
@@ -84,9 +84,18 @@ func parseFileArgs(fs *flag.FlagSet, args []string, usage string,
 // 2 invalid (every problem printed with its key path), 1 unreadable.
 func runConfigValidate(args []string, env cliEnv) int {
 	fs := newFlagSet("config validate")
+	next := fs.Bool("next", false, "preview retired and changing settings")
+	out := fs.String("write", "", "write a reviewed copy to a new file")
 	file, code, done := parseFileArgs(fs, args, configValidateUsage, env)
 	if done {
 		return code
+	}
+	if *out != "" && !*next || *next && isDirectory(file) {
+		_, _ = fmt.Fprintln(env.stderr, configValidateUsage)
+		return configExitUsage
+	}
+	if *next {
+		return previewNextConfig(file, *out, env)
 	}
 	if isDirectory(file) {
 		return validateDirectory(file, env) // a policy.directory (cli-02a)

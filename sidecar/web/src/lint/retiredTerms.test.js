@@ -7,7 +7,7 @@ import glossary from '../generated/glossary.json'
 import { ROUTES, routeLabel } from '../routes'
 
 // ux-06a: one vocabulary. docs/glossary.md lists the words to avoid in text a
-// person reads; this walks the shipped .jsx source (and the route registry)
+// person reads; this walks the shipped .js and .jsx source (and the route registry)
 // and fails with file and line on any of them. It reads JSX text, string
 // children, the text attributes in TEXT_ATTRS, label and title properties of
 // object literals, the phrases of capitalised module constants and toast
@@ -51,7 +51,8 @@ function shippedSources(dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
     const path = join(dir, entry.name)
     if (entry.isDirectory()) return entry.name === 'generated' ? [] : shippedSources(path)
-    if (!/\.jsx$/.test(entry.name) || /\.test\.jsx$/.test(entry.name)) return []
+    if (!/\.jsx?$/.test(entry.name) || /\.test\.jsx?$/.test(entry.name)) return []
+    if (entry.name === 'routes.js') return [] // handled by routeTexts
     return [path]
   })
 }
@@ -251,6 +252,16 @@ describe('retired terms', () => {
 describe('retired-term scanner', () => {
   const avoid = [{ word: 'finding', term: 'Issue' }, { word: 'findings', term: 'Issue' },
     { word: 'trust level', term: 'Autonomy' }, { word: 'observe-only', term: 'Observation' }]
+
+  it('includes shipped JS helpers and points at plain wording in their constants', () => {
+    const files = shippedSources(SRC).map(rel)
+    expect(files).toContain('lib/words.js')
+    expect(files.every(file => !file.includes('.test.'))).toBe(true)
+    const src = "// Another finding\nconst NOTE = 'One finding is open'"
+    expect(retiredHits('note.js', jsxTexts(src), avoid, [])).toEqual([
+      'note.js:2: "finding" (use Issue): One finding is open',
+    ])
+  })
 
   it('flags text, string children, title and aria-label with file and line', () => {
     const code = [

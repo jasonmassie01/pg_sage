@@ -72,6 +72,17 @@ describe('Footprint', () => {
     expect(row).toHaveTextContent('No component breakdown yet')
   })
 
+  it('explains size scaling only when a storage budget is known', () => {
+    const { rerender } = render(<Footprint database="orders" />)
+    const hint = screen.getByTestId('footprint-orders-budget-note')
+    expect(hint).toHaveTextContent('5%')
+    expect(hint).toHaveTextContent('100 MiB')
+    expect(hint).toHaveTextContent(/audit/)
+    apiState.data = payload([unknownDatabase('empty')])
+    rerender(<Footprint database="empty" />)
+    expect(screen.queryByTestId('footprint-empty-budget-note')).toBeNull()
+  })
+
   it('shows figures against budget and the per-component rows', () => {
     render(<Footprint database="orders" />)
     expect(screen.getByTestId('footprint-orders-db_time')).toHaveTextContent('2,400 ms/h')

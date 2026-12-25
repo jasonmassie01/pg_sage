@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { CheckCircle2, CircleAlert, Clock3, History } from 'lucide-react'
 import { formatTime } from '../../lib/time'
 import { localID } from '../actions/actionFocus'
-import { actionLabel, blockerText } from '../actions/workflow'
+import { actionLabel, blockerText, hasReasonLabel } from '../actions/workflow'
 import { caseID, caseLink, FINDING_SOURCES } from './casePresentation'
 
 const muted = { color: 'var(--text-secondary)' }
@@ -89,14 +89,16 @@ function RecordLink({ item, database, canReview }) {
     action.lifecycle_state === 'expired')) return null
   const params = change ? { action: id, database } : { tab: 'pending', queue: id, database }
   return <a className="inline-block py-1 text-xs underline" style={accent}
-    href={`#/actions?${new URLSearchParams(params)}`}>
+    href={`#/changes?${new URLSearchParams(params)}`}>
     {change ? 'Open change' : 'Review request'} {id}
   </a>
 }
 
 function ActivityRow({ item, database, canReview }) {
   const attempts = item.action.attempt_count
-  const reason = blockerText(item.action.blocked_reason)
+  // A failed queue item may carry raw server text in place of a policy code.
+  const code = item.action.blocked_reason
+  const reason = item.tone === 'failed' && !hasReasonLabel(code) ? '' : blockerText(code)
   return <li className="relative border-l pl-4 pb-4 last:pb-0 last:border-l-0"
     style={{ borderColor: 'var(--border)' }}>
     <span aria-hidden="true" className="absolute top-1.5 -left-1 size-2 rounded-full"
@@ -115,8 +117,10 @@ function ActivityRow({ item, database, canReview }) {
   </li>
 }
 
-function Timeline({ caseRow, items, canReview }) {
+function Timeline({ caseRow, items, canReview, standalone }) {
   const [expanded, setExpanded] = useState(false)
+  const Heading = standalone ? 'h3' : 'h4'
+  const title = standalone ? 'What happened before' : 'Recent activity'
   const database = caseRow.database_name
   const extra = items.length - visibleRecords
   const rows = expanded ? items : items.slice(0, visibleRecords)
@@ -124,14 +128,14 @@ function Timeline({ caseRow, items, canReview }) {
     items.some(row => row.kind === 'Change')
   return <section className="mt-3 rounded-lg border p-3 [overflow-wrap:anywhere]"
     style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-    aria-label="Recent activity">
+    aria-label={title}>
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h4 className="flex items-center gap-2 font-semibold text-sm">
-        <History size={16} aria-hidden="true" style={accent} />Recent activity
-      </h4>
+      <Heading className="flex items-center gap-2 font-semibold text-sm">
+        <History size={16} aria-hidden="true" style={accent} />{title}
+      </Heading>
       {database && database !== 'all' && caseID(caseRow) &&
         <a className="py-1 text-xs underline" style={accent}
-          href={caseLink('actions', caseRow) + '&tab=executed'}>Issue history</a>}
+          href={caseLink('changes', caseRow) + '&tab=executed'}>Issue history</a>}
     </div>
     {hiddenChange && <Latest items={items} />}
     <ol className="mt-3 ml-2">
@@ -150,11 +154,11 @@ function Timeline({ caseRow, items, canReview }) {
   </section>
 }
 
-export function CaseActivity({ caseRow, focused, canReview }) {
+export function CaseActivity({ caseRow, focused, canReview, standalone }) {
   const rows = Array.isArray(caseRow.actions) ? caseRow.actions : []
   const items = rows.filter(Boolean).map(event).sort((a, b) => b.at - a.at)
   if (!items.length && !caseRow.actions_unavailable) {
-    return focused && FINDING_SOURCES.has(caseRow.source_type)
+    return focused && (standalone || FINDING_SOURCES.has(caseRow.source_type))
       ? <p className="mt-3 text-sm" style={muted}>No linked changes or requests to show.</p>
       : null
   }
@@ -164,7 +168,7 @@ export function CaseActivity({ caseRow, focused, canReview }) {
       Some action history could not be read. Check prior attempts before making another change.
     </p>}
     {items.length > 0 && (focused
-      ? <Timeline caseRow={caseRow} items={items} canReview={canReview} />
+      ? <Timeline caseRow={caseRow} items={items} canReview={canReview} standalone={standalone} />
       : <Latest items={items} />)}
   </>
 }

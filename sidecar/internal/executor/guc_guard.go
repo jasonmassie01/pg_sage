@@ -85,6 +85,11 @@ func (e *Executor) checkManagedDatabaseSetting(ctx context.Context, sql string) 
 	provider := strings.TrimSpace(cfg.CloudEnvironment)
 	clause, ok := alterDatabaseClause(upper)
 	stmt, parsed := pgconf.ParseAlterSystem("ALTER SYSTEM " + clause)
+	if parsed {
+		if err := refuseGuidanceOnly(provider, stmt.Name); err != nil {
+			return err
+		}
+	}
 	if !ok || !parsed || e.pool == nil {
 		return fmt.Errorf("%w: cannot establish the %s database setting context for %q",
 			ErrManagedConfigUnsupported, provider, sql)

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/executor"
+	"github.com/pg-sage/sidecar/internal/permission"
 	"github.com/pg-sage/sidecar/internal/retention"
 	"github.com/pg-sage/sidecar/internal/schema"
 	"github.com/pg-sage/sidecar/internal/store"
@@ -51,17 +52,7 @@ func (rt *databaseRuntime) startExecution() {
 	rt.start(func() {
 		store.StartActionExpiry(rt.ctx, rt.actions, logStructuredWrapper)
 	})
-	rt.brief = rt.newBriefingWorker()
-	briefingWorkers.track(rt.ctx, rt.brief) // live briefing.* changes (llm-06)
-	deps := fleetCycleDeps{
-		name: rt.spec.Name, ha: rt.ha, exec: rt.executor, plans: rt.buildPlanEngine(),
-		brief: cycleBriefing(cfg, rt.brief),
-		cleaner: retention.New(rt.spec.Pool, cfg, logStructuredWrapper).
-			WithControlPool(rt.spec.ControlPool),
-		interval: orchestratorInterval(cfg),
-	}
-	rt.start(func() { fleetDBOrchestrator(rt.ctx, deps) })
-	rt.note("briefing+retention")
+	rt.startRuntimeCycles()
 }
 
 // buildExecutor wires the executor identically in every mode: ramp start,
@@ -75,8 +66,14 @@ func (rt *databaseRuntime) buildExecutor() {
 		rampStart = time.Now()
 	}
 	ex := executor.New(rt.spec.Pool, rt.cfg, rampStart, logStructuredWrapper).
-		WithActionPool(rt.spec.ActionPool)
+		WithActionPool(rt.spec.ActionPool).
+		WithPools(executor.Pools{Control: rt.pools.Control, Lease: rt.pools.Lease,
+			Change: rt.pools.Change})
+	ex.WithRoleMemory(func() int64 { return rt.hostMemory().TotalBytes })
 	ex.WithAnalyzeSemaphore(ensureAnalyzeSemaphore())
+	if rt.cloud != nil {
+		ex.SetStorage(rt.cloud)
+	}
 	// A role's connection limit is cluster-wide: only the fleet leader sets it.
 	ex.WithLeaderCheck(func() bool { return currentFleetLeader().IsLeader() })
 	rt.azureParams = installAzureManagedConfig(ex,
@@ -93,6 +90,7 @@ func (rt *databaseRuntime) buildExecutor() {
 	// Earned autonomy (M7) restricts the gate built just below. It carries
 	// over the autonomy this database's settings (applied above) grant.
 	rt.installAutonomy(ex)
+	rt.installPermission(ex)
 	ex.WithFactBinder(rt.factBinder())
 	installAgentGovernance(ex, rt.spec.Name)
 	if err := ex.EnableStandingPolicyWithStore(
@@ -105,10 +103,29 @@ func (rt *databaseRuntime) buildExecutor() {
 		ex.WithDispatcher(executorDispatcher(rt.dispatcher, rt.spec.Pool, rt.spec.Name, ex))
 	}
 	ex.WithDatabaseName(rt.spec.Name)
-	if rt.llmOn {
+	if rt.generalLLM != nil {
 		ex.WithJustifier(rt.generalLLM)
 	}
 	rt.executor = ex
+}
+
+func (rt *databaseRuntime) installPermission(ex *executor.Executor) {
+	db := rt.controlPool()
+	if rt.cfg.HasMetaDB() {
+		db = rt.spec.ControlPool
+	}
+	file := rt.spec.Config.Permission
+	if file == "" {
+		file = rt.cfg.Defaults.Permission
+	}
+	s := permission.NewStore(db, rt.controlPool(), rt.spec.Name, file)
+	ex.WithPermission(s)
+	enabled := ex.ExecutorEnabled()
+	legacy := permission.Legacy{TrustLevel: ex.TrustLevel(), ExecutionMode: ex.ExecutionMode(),
+		ExecutorEnabled: &enabled}
+	if err := s.Initialize(rt.ctx, legacy); err != nil {
+		logWarn(rt.spec.Scope, "db %q: permission unavailable, holding changes: %v", rt.spec.Name, err)
+	}
 }
 
 // logExecutorSettings records the executor's safety wiring once the
@@ -132,4 +149,71 @@ func ensureAnalyzeSemaphore() chan struct{} {
 		analyzeSem = newAnalyzeSemaphore()
 	}
 	return analyzeSem
+}
+
+func (rt *databaseRuntime) startRuntimeCycles() {
+	rt.brief = rt.newBriefingWorker()
+	briefingWorkers.track(rt.ctx, rt.brief) // live briefing.* changes (llm-06)
+	deps := fleetCycleDeps{
+		name: rt.spec.Name, ha: rt.ha, exec: rt.executor, plans: rt.buildPlanEngine(),
+		review: rt.executor.ReviewRequests(),
+		brief:  cycleBriefing(cfg, rt.brief),
+		cleaner: retention.New(rt.spec.Pool, cfg, logStructuredWrapper).
+			WithMonitoring(configController.MonitorSource(rt.cfg, rt.spec.Config)).
+			WithControlPool(rt.spec.ControlPool),
+		interval: orchestratorInterval(rt.cfg),
+	}
+	rt.start(func() { fleetDBOrchestrator(rt.ctx, deps) })
+	if rt.ha != nil {
+		rt.start(rt.recoverInterruptedChanges)
+	}
+	if rt.analyzer != nil {
+		rt.start(rt.reviewAfterCheck)
+	}
+	rt.note("briefing+retention")
+}
+
+// The first permission edit can precede the first recommendations. A buffered
+// completion survives either start order. Wake the existing HA-aware worker
+// for an explicit Ask only. Never accelerate unattended changes on startup.
+func (rt *databaseRuntime) reviewAfterCheck() {
+	store := rt.executor.PermissionStore()
+	if store == nil {
+		return
+	}
+	for {
+		select {
+		case <-rt.ctx.Done():
+			return
+		case <-rt.analyzer.ReviewReady():
+			row, err := store.Read(rt.ctx)
+			if err == nil && row.Level == permission.AskMe && row.Source != "upgrade" {
+				rt.executor.RequestReview()
+			}
+		}
+	}
+}
+
+// Restart while CREATE INDEX is running must not wait an entire analyzer
+// interval. Never run scheduled jobs or another execution cycle here.
+func (rt *databaseRuntime) recoverInterruptedChanges() {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for rt.ctx.Err() == nil {
+		open, err := rt.executor.HasOpenChanges(rt.ctx)
+		if err == nil && !open {
+			return
+		}
+		if err == nil && !checkHA(rt.ctx, rt.ha) && !haNotWritable(rt.ha) {
+			_, err = rt.executor.RecoverChanges(rt.ctx)
+		}
+		if err != nil && rt.ctx.Err() == nil {
+			logWarn(rt.spec.Scope, "db %q: reconcile interrupted changes: %v", rt.spec.Name, err)
+		}
+		select {
+		case <-rt.ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }

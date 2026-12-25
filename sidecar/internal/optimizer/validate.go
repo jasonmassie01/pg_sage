@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pg-sage/sidecar/internal/catalogread"
 	"github.com/pg-sage/sidecar/internal/config"
+	"github.com/pg-sage/sidecar/internal/sqltoken"
 )
 
 // Validator runs the P0 bullet-proofing checks on each recommendation.
@@ -360,9 +360,8 @@ type indexShape struct {
 }
 
 // shapeOf parses an index DDL or pg_get_indexdef definition into its
-// comparable shape: casts and grouping parentheses are dropped so the
-// catalog form "lower((email)::text)" equals "lower(email)" and
-// "WHERE (status = 'open'::text)" equals "WHERE status = 'open'". Keys
+// comparable shape. Keep casts, grouping and literal case unless the
+// database establishes that two expressions mean the same thing. Keys
 // keep their opclass, collation and (btree) order; defaults drop the
 // spellings that equal a column's defaults.
 func shapeOf(ddl string, defaults map[string]KeyDefault) (indexShape, bool) {
@@ -381,14 +380,30 @@ func shapeOf(ddl string, defaults map[string]KeyDefault) (indexShape, bool) {
 		include: strings.Join(inc, ","), where: canonicalShape(spec.Where)}, true
 }
 
-var castPattern = regexp.MustCompile(
-	`::\s*(?:"[^"]*"|[a-z_][a-z0-9_]*)(?:\s+varying)?(?:\(\s*\d+(?:\s*,\s*\d+)?\s*\))?(?:\[\])*`)
-
-// canonicalShape drops casts, parentheses and pg_catalog qualifiers from a
-// normalized fragment and collapses whitespace.
+// A cast or grouped expression can change which lookups an index serves.
+// Never remove those tokens globally, even for a seemingly simple type.
 func canonicalShape(frag string) string {
-	s := castPattern.ReplaceAllString(dropCatalogQualifiers(frag), "")
-	s = strings.NewReplacer("(", " ", ")", " ").Replace(s)
-	s = strings.Join(strings.Fields(s), " ")
-	return strings.NewReplacer(" ,", ",", ", ", ",").Replace(s)
+	s := strings.TrimSpace(frag)
+	for len(s) > 1 && s[0] == '(' && s[len(s)-1] == ')' && wrapsExpression(s) {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	return unqualifyCatalogCalls(s)
+}
+
+// pg_get_indexdef can omit pg_catalog from built-in calls. Match
+// the schema token only, never part of another identifier or literal.
+func unqualifyCatalogCalls(s string) string {
+	if !strings.Contains(strings.ToLower(s), "pg_catalog") {
+		return s
+	}
+	tokens := sqltoken.Tokenize(s)
+	for i := len(tokens) - 4; i >= 0; i-- {
+		t := tokens[i]
+		if t.Text != "pg_catalog" || t.Quoted || tokens[i+1].Text != "." ||
+			tokens[i+3].Text != "(" || i > 0 && tokens[i-1].Text == "." {
+			continue
+		}
+		s = s[:t.Start] + s[tokens[i+2].Start:]
+	}
+	return s
 }

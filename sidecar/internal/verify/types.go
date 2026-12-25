@@ -18,6 +18,9 @@ type Measurement struct {
 }
 
 type Criterion struct {
+	IndexRule      bool             `json:",omitempty"`
+	IndexRoles     map[int64]string `json:",omitempty"`
+	Purpose        string           `json:",omitempty"`
 	Kind           string
 	TargetIDs      []int64
 	MinGainPct     float64

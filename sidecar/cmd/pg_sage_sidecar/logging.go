@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
+	"log"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
-	"time"
 )
 
 // logOutput, when set, receives the log lines instead of os.Stderr. Each
@@ -35,14 +37,62 @@ func logError(component, msg string, args ...any) {
 }
 
 func logStructured(level, component, msg string, args ...any) {
-	ts := time.Now().UTC().Format(time.RFC3339)
-	logOutputMu.RLock()
-	out := logOutput
-	if out == nil {
-		out = os.Stderr
+	daemonLogger.Log(context.Background(), logLevel(level), fmt.Sprintf(msg, args...), "component", component)
+}
+
+func logLevel(level string) slog.Level {
+	var l slog.Level
+	if l.UnmarshalText([]byte(level)) != nil {
+		return slog.LevelInfo
 	}
-	logOutputMu.RUnlock()
-	_, _ = fmt.Fprintf(out, "%s [%s] [%s] %s\n", ts, level, component, fmt.Sprintf(msg, args...))
+	return l
+}
+
+// Initialize once before starting any background worker.
+var daemonLogger = newDaemonLogger("text", currentLogSink{})
+
+func configureDaemonLogging(format string) {
+	daemonLogger = newDaemonLogger(format, currentLogSink{})
+	slog.SetDefault(daemonLogger)
+	log.SetFlags(0)
+	log.SetOutput(daemonWriter{daemonLogger})
+}
+
+type currentLogSink struct{}
+
+func (currentLogSink) Write(b []byte) (int, error) {
+	logOutputMu.Lock()
+	defer logOutputMu.Unlock()
+	if logOutput != nil {
+		return logOutput.Write(b)
+	}
+	return os.Stderr.Write(b)
+}
+
+type daemonWriter struct{ logger *slog.Logger }
+
+func (w daemonWriter) Write(b []byte) (int, error) {
+	text := strings.TrimRight(string(b), "\r\n")
+	level, component := slog.LevelInfo, "sidecar"
+	if tag, rest, ok := logTag(text); ok {
+		var parsed slog.Level
+		if parsed.UnmarshalText([]byte(tag)) == nil {
+			level, text = parsed, rest
+			if name, tail, ok := logTag(text); ok {
+				component, text = name, tail
+			}
+		}
+	}
+	w.logger.Log(context.Background(), level, text, "component", component)
+	return len(b), nil
+}
+
+func logTag(text string) (string, string, bool) {
+	rest, ok := strings.CutPrefix(text, "[")
+	if !ok {
+		return "", "", false
+	}
+	return strings.Cut(rest, "] ")
 }
 
 func logStructuredWrapper(component, msg string, args ...any) {

@@ -14,6 +14,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/earned/packetreview"
 	"github.com/pg-sage/sidecar/internal/fleet"
 	"github.com/pg-sage/sidecar/internal/mcp"
+	"github.com/pg-sage/sidecar/internal/recommendation"
 	"github.com/pg-sage/sidecar/internal/rollout"
 	"github.com/pg-sage/sidecar/internal/verify"
 )
@@ -28,7 +29,7 @@ func autonomyAPIDeps(mgr *fleet.DatabaseManager, control *pgxpool.Pool) *api.Aut
 	if mgr == nil || control == nil {
 		return deps
 	}
-	opts := rollout.CanaryOptions{CanaryInstances: 1, RegressionLimitPct: 10,
+	opts := rollout.CanaryOptions{KeepUnmeasured: true, CanaryInstances: 1, RegressionLimitPct: 10,
 		StageWait: 24 * time.Hour,
 		Log:       func(format string, args ...any) { logWarn("rollout", format, args...) }}
 	if cfg != nil {
@@ -101,16 +102,20 @@ func (t fleetCanaryTarget) SourceAction(ctx context.Context, actionLogID int64) 
 func (t fleetCanaryTarget) MatchingFinding(ctx context.Context, sql string) (int, bool,
 	error) {
 	var id int
-	err := t.inst.Pool.QueryRow(ctx, `/* pg_sage */ SELECT id FROM sage.findings
+	var local string
+	err := t.inst.Pool.QueryRow(ctx, `/* pg_sage */ SELECT id,recommended_sql FROM sage.findings
 		WHERE status = 'open' AND acted_on_at IS NULL AND resolved_at IS NULL
 		  AND lower(regexp_replace(rtrim(btrim(recommended_sql), ';'), '\s+', ' ', 'g'))
 		      = $1
-		ORDER BY id DESC LIMIT 1`, normalizeSQL(sql)).Scan(&id)
+		ORDER BY id DESC LIMIT 1`, normalizeSQL(sql)).Scan(&id, &local)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
 	if err != nil {
 		return 0, false, fmt.Errorf("find matching recommendation on %s: %w", t.inst.Name, err)
+	}
+	if !recommendation.SameStatement(sql, local) {
+		return 0, false, nil
 	}
 	return id, true, nil
 }
@@ -126,7 +131,21 @@ func (t fleetCanaryTarget) Execute(ctx context.Context, findingID int, sql,
 	if t.inst.Executor == nil {
 		return 0, fmt.Errorf("database %s has no executor", t.inst.Name)
 	}
-	return t.inst.Executor.ExecuteManual(ctx, findingID, sql, rollbackSQL, approvedBy)
+	var local, inverse string
+	err := t.inst.Pool.QueryRow(ctx, `SELECT recommended_sql,COALESCE(rollback_sql,'')
+		FROM sage.findings WHERE id=$1 AND status='open' AND acted_on_at IS NULL
+		AND resolved_at IS NULL`, findingID).Scan(&local, &inverse)
+	if err != nil {
+		return 0, fmt.Errorf("read local rollout target: %w", err)
+	}
+	if !recommendation.SameStatement(sql, local) ||
+		(inverse != "" && !recommendation.SameStatement(rollbackSQL, inverse)) {
+		return 0, fmt.Errorf("the local change or its undo changed on %s", t.inst.Name)
+	}
+	if inverse != "" {
+		rollbackSQL = inverse
+	}
+	return t.inst.Executor.ExecuteManual(ctx, findingID, local, rollbackSQL, approvedBy)
 }
 
 // Rollback runs the action's stored rollback.

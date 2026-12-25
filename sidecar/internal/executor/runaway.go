@@ -117,21 +117,9 @@ func (rt *RunawayTracker) Evaluate(
 
 	rt.cycle++
 
-	// Build set of currently active keys for pruning.
-	activeKeys := make(map[trackerKey]struct{}, len(activeQueries))
-	for _, aq := range activeQueries {
-		activeKeys[trackerKey{PID: aq.PID, QueryStart: aq.QueryStart}] = struct{}{}
-	}
-
-	// Prune: remove tracked entries whose query finished or whose PID
-	// was reused with a different QueryStart.
-	for k := range rt.tracked {
-		if _, alive := activeKeys[k]; !alive {
-			delete(rt.tracked, k)
-		}
-	}
-
-	// Evaluate each active query against policies.
+	// Only still-eligible observations may carry an escalation forward.
+	previous := rt.tracked
+	rt.tracked = make(map[trackerKey]*TrackedQuery, len(previous))
 	for i := range activeQueries {
 		aq := &activeQueries[i]
 		if isSafeRunawayProcess(aq.AppName, aq.PID, rt.ownPID, rt.cfg.SafePatterns) {
@@ -144,14 +132,16 @@ func (rt *RunawayTracker) Evaluate(
 		}
 
 		key := trackerKey{PID: aq.PID, QueryStart: aq.QueryStart}
-		tq, exists := rt.tracked[key]
-		if !exists {
+		tq := previous[key]
+		query := truncateQuery(aq.Query, 200)
+		if tq == nil || !tq.BackendStart.Equal(aq.BackendStart) || tq.QueryID != aq.QueryID ||
+			tq.AppName != aq.AppName || tq.QueryText != query || tq.MatchedPolicy != policy.Name {
 			rt.tracked[key] = &TrackedQuery{
 				PID:            aq.PID,
 				QueryStart:     aq.QueryStart,
 				BackendStart:   aq.BackendStart,
 				QueryID:        aq.QueryID,
-				QueryText:      truncateQuery(aq.Query, 200),
+				QueryText:      query,
 				AppName:        aq.AppName,
 				FirstSeenCycle: rt.cycle,
 				MatchedPolicy:  policy.Name,
@@ -159,6 +149,7 @@ func (rt *RunawayTracker) Evaluate(
 			continue
 		}
 		rt.advanceState(tq, policy)
+		rt.tracked[key] = tq
 	}
 
 	return rt.buildFindings()
@@ -314,11 +305,16 @@ func runawayStateParams(
 // truncateQuery shortens a query string to maxLen characters, appending
 // "..." when truncation occurs.
 func truncateQuery(q string, maxLen int) string {
-	if len(q) <= maxLen {
+	// Match PostgreSQL LEFT(query, 200) for multibyte statement text.
+	if maxLen <= 0 {
+		return ""
+	}
+	runes := []rune(q)
+	if len(runes) <= maxLen {
 		return q
 	}
 	if maxLen <= 3 {
-		return q[:maxLen]
+		return string(runes[:maxLen])
 	}
-	return q[:maxLen-3] + "..."
+	return string(runes[:maxLen-3]) + "..."
 }

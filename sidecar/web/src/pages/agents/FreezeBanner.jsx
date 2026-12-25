@@ -1,114 +1,68 @@
-/* eslint-disable react-refresh/only-export-components */
-// The open fleet and database freezes (agentgov-07), above the agent list.
-// A kill sets them and they keep blocking agent changes (D1) until an
-// admin releases them with a reason; after a kill a second admin, not an
-// agent's sponsor, must release too. Operators see them without Release.
-// An agent's own freeze is lifted from its drawer.
-import { useCallback, useEffect, useState } from 'react'
-import { freezeItems, listFreezes, releaseBody, releaseFreeze, releaseMessage } from './agentsApi'
-import { Button, ErrorBox, TextInput, card, muted, when } from './ui'
-
-// useFreezes loads GET /api/v1/agents/freezes; reload after a kill or a
-// release.
-export function useFreezes() {
-  const [state, setState] = useState({ items: [], truncated: false, error: null })
-  const load = useCallback(async () => {
-    try {
-      const data = await listFreezes()
-      setState({ items: freezeItems(data), truncated: data?.truncated === true,
-        error: null })
-    } catch (err) {
-      setState(prev => ({ ...prev, error: err }))
-    }
-  }, [])
-  useEffect(() => { load() }, [load])
-  return { ...state, reload: load }
-}
+// Open fleet and database freezes. Agent-specific freezes belong to the agent drawer.
+import { PendingRelease, ReleaseDecision } from './ReleaseDecision'
+import { card, muted, when } from './ui'
 
 const keyOf = f => (f.scope === 'fleet' ? 'fleet' : `database-${f.target}`)
 
-function Release({ freeze, k, onChanged }) {
-  const [reason, setReason] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState(null)
-  const [result, setResult] = useState(null)
-  const body = releaseBody(freeze, reason)
-  async function submit() {
-    setBusy(true)
-    setError(null)
-    try {
-      const res = await releaseFreeze(body)
-      setResult(res)
-      setReason('')
-      onChanged?.()
-    } catch (err) {
-      setError(err)
-    } finally {
-      setBusy(false)
-    }
-  }
-  return (
-    <div className="mt-2">
-      <div className="flex flex-wrap gap-2 items-center">
-        <TextInput testId={`agents-freeze-reason-${k}`} value={reason} onChange={setReason}
-          placeholder="Reason" />
-        <Button testId={`agents-freeze-release-${k}`} onClick={submit}
-          disabled={busy || !body}>
-          Release
-        </Button>
-      </div>
-      <ErrorBox testId={`agents-freeze-error-${k}`} error={error} />
-      {result && (
-        <p data-testid={`agents-freeze-result-${k}`} className="text-sm mt-2"
-          style={{ color: 'var(--text-primary)' }}>
-          {releaseMessage(result)}
-        </p>
-      )}
-    </div>
-  )
-}
-
-function FreezeRow({ freeze, isAdmin, onChanged }) {
+function FreezeRow({ freeze, isAdmin, onChanged, fresh }) {
   const k = keyOf(freeze)
-  const what = freeze.scope === 'fleet' ? 'Every agent is frozen (fleet)'
+  const scope = freeze.scope === 'fleet' ? 'fleet' : freeze.target
+  const current = freeze.scope === 'fleet' ? 'Every agent is frozen (fleet)'
     : `Agents on ${freeze.target} are frozen`
-  const p = freeze.pending_release
+  const what = fresh ? current : 'Last known freeze · ' + scope
   return (
     <li data-testid={`agents-freeze-${k}`} className="text-sm mb-3"
       style={{ color: 'var(--text-primary)' }}>
       <strong>{what}</strong>: {freeze.reason}. Set by {freeze.set_by}, {when(freeze.set_at)}.
-      <span style={muted}>
-        {freeze.after_kill ? ' A kill set it: releasing it needs two admins.'
-          : ' Releasing it needs an admin.'}
-      </span>
-      {p && (
-        <p data-testid={`agents-freeze-pending-${k}`} className="text-xs mt-1" style={muted}>
-          Release #{p.request_id} requested by {p.requested_by}; waiting for a second admin
-          until {when(p.expires_at)}.
-        </p>
-      )}
-      {isAdmin && <Release freeze={freeze} k={k} onChanged={onChanged} />}
+      <p style={muted}>
+        Release normally needs two admins. Single-operator mode allows one with a reason.
+        Individual agent freezes stay in place.
+      </p>
+      {fresh && <PendingRelease freeze={freeze} k={k} />}
+      {isAdmin && <ReleaseDecision freeze={freeze} k={k} fresh={fresh}
+        refresh={onChanged} applied={onChanged} />}
     </li>
   )
 }
 
-export function FreezeBanner({ freezes, isAdmin, onChanged }) {
-  if (freezes.error) {
-    return <ErrorBox testId="agents-freezes-error" error={freezes.error} />
+function ReadError({ error, isAdmin }) {
+  if (error === 'unavailable') {
+    return <p data-testid="agents-freezes-unavailable" role="status"
+      className="text-sm rounded-lg p-3 mb-3" style={{ ...card, ...muted }}>
+      <strong style={{ color: 'var(--text-primary)' }}>Freeze status unknown.</strong>
+      {' '}{!isAdmin && 'Ask an admin to check connections. '}
+      Check the sign-in database by default, the meta database in meta mode, or the
+      configured <code>agents.control_database</code>. Check that at least one monitored
+      database is connected, then refresh.
+    </p>
   }
-  if (freezes.items.length === 0) return null
-  return (
-    <div data-testid="agents-freeze-banner" role="status" className="rounded-lg p-4 mb-4"
-      style={{ ...card, borderColor: '#dc2626' }}>
+  const message = {
+    denied: 'Freeze status is restricted. Check your account and fleet permissions.',
+    missing: 'Freeze status unavailable. Ask an admin to check the sidecar version.',
+    timeout: 'The freeze check timed out. Refresh to verify before releasing access.',
+    unknown: 'Freeze read failed. Status unknown. Refresh before releasing access.',
+  }
+  return <p data-testid="agents-freezes-error" role="alert" className="text-sm mb-3"
+    style={{ color: 'var(--yellow)' }}>{message[error]}</p>
+}
+
+export function FreezeBanner({ freezes, isAdmin, onChanged }) {
+  const { data, error, fresh } = freezes
+  const visible = data && (data.items.length > 0 || data.truncated)
+  return <>
+    {error && <ReadError error={error} isAdmin={isAdmin} />}
+    {visible && <div data-testid="agents-freeze-banner" role="status"
+      className="rounded-lg p-4 mb-4"
+      style={{ ...card, borderColor: 'var(--red)' }}>
       <ul>
-        {freezes.items.map(f => <FreezeRow key={keyOf(f)} freeze={f} isAdmin={isAdmin}
-          onChanged={onChanged} />)}
+        {data.items.map(f => <FreezeRow key={keyOf(f) + '/' + f.id + '/' + f.set_at}
+          freeze={f} isAdmin={isAdmin && !error} fresh={fresh} onChanged={onChanged} />)}
       </ul>
-      {freezes.truncated && (
+      {data.truncated && (
         <p data-testid="agents-freezes-truncated" className="text-xs" style={muted}>
           More freezes are open than shown (200 at most).
         </p>
       )}
-    </div>
-  )
+    </div>}
+  </>
 }

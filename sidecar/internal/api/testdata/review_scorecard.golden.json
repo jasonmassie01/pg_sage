@@ -49,6 +49,12 @@
       "model": "m1",
       "reason": "G-M1: 50 of 50 reviews; model 45/50 improved (90.0%) vs generators 50/50 (100.0%), gap 10.00 points \u003c= 10.00; reverts 0/50 (0.00%) \u003c= 2.00%",
       "rule": "G-M1",
+      "scope": {
+        "actions": [
+          "create_index"
+        ],
+        "database": "orders"
+      },
       "thresholds": {
         "max_gap_points": 10,
         "max_revert_pct": 2,
@@ -91,6 +97,12 @@
       "model": "m1",
       "reason": "G-M2: 50 accepted steps only the model proposed in 50 reviews; the model pass stays on",
       "rule": "G-M2",
+      "scope": {
+        "actions": [
+          "create_index"
+        ],
+        "database": "orders"
+      },
       "thresholds": {
         "max_gap_points": 10,
         "max_revert_pct": 2,

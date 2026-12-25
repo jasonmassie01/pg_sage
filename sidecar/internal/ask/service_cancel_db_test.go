@@ -73,7 +73,7 @@ func TestAsk_CancelAfterProposalStoresThePartialAnswer(t *testing.T) {
 		a.Actions[0].Status != ActionQueued {
 		t.Fatalf("actions = %+v", a.Actions)
 	}
-	if !strings.Contains(a.Text, "cut short (cancelled)") ||
+	if !strings.Contains(a.Text, "The question was cancelled.") ||
 		!strings.Contains(a.Text, "Queued proposal 9") {
 		t.Fatalf("text = %q", a.Text)
 	}

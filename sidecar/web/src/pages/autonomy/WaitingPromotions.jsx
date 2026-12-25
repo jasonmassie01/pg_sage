@@ -1,3 +1,4 @@
+import { formatTime } from '../../lib/time'
 import { useState } from 'react'
 
 // Waiting promotions (ux-06b): every class pg_sage proposes to raise, on
@@ -43,7 +44,7 @@ export function WaitingPromotions({ databases, isAdmin, canReject, onApprove, on
             {database}: {row.family} / {row.class}, {pending.from || row.level} to {pending.to}
           </span>
           {pending.expires_at && (
-            <span className="text-xs" style={muted}>expires {pending.expires_at}</span>
+            <span className="text-xs" style={muted}>expires {formatTime(pending.expires_at)}</span>
           )}
           {isAdmin && (
             <button type="button" className="rounded px-2 py-1 text-xs"

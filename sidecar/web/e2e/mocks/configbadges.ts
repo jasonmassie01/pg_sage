@@ -17,18 +17,18 @@ export const maskedTrust = {
 
 // MASKED_TRUST_TITLE is MaskedBadge's title for maskedTrust.
 export const MASKED_TRUST_TITLE = 'The config file, environment or a flag sets observation; ' +
-  'a UI override (user 1, 2026-11-13T08:00:00Z) sets advisory. Effective: observation.'
+  'a UI override (user 1, 2026-11-13 08:00 UTC) sets advisory. Effective: observation.'
 
 export const maskedModel = {
   key: 'llm.model', file_value: 'gpt-4o', override_value: 'gpt-4o-mini',
   effective_value: 'gpt-4o-mini', updated_by: 1, updated_at: '2026-11-13T09:00:00Z',
 }
 
-// LIFECYCLE_BANNER is the Settings banner config-07 settled on: owner-less
-// reconfigure fields are restart-bound (reports/t1/config-07.md).
-export const LIFECYCLE_BANNER = 'Saved fields follow server lifecycle metadata. ' +
-  'The LLM connection and YAML fleet databases rebuild in place, trust.level and the ' +
-  'trust ceilings apply live; every other field is reported as pending restart.'
+// Confirm that the banner and the per-field metadata agree for live and pending keys.
+export const LIFECYCLE_BANNER =
+  'The LLM connection and YAML fleet databases can reload in place. ' +
+  'Changes to trust.level, trust ceilings and monitoring schedules take ' +
+  'effect while running. Review settings marked pending restart below.'
 
 // badgeBody is configGlobalGetHandler's answer with masked entries: each
 // masked key's config entry shows its effective value, source override and

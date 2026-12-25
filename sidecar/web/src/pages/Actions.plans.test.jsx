@@ -83,3 +83,58 @@ describe('Actions > Plans', () => {
     expect(screen.getByTestId('actions-tab-plans')).toHaveAttribute('aria-selected', 'true')
   })
 })
+
+describe('Linked plan scope', () => {
+  const admin = { user: { id: 4, role: 'admin' }, database: 'orders', inventoryPending: false }
+  const fleetData = { databases: [
+    { name: 'orders', status: { trust_level: 'advisory', connected: true } },
+  ] }
+  const href = '#/changes?tab=plans&plan=7&database=orders'
+
+  it('loads only the requested database and plan once inventory is ready', () => {
+    window.history.replaceState(null, '', href)
+    const view = render(<Actions {...admin} inventoryPending />)
+    expect(screen.getByRole('status')).toHaveTextContent(/database list/i)
+    expect(requested.filter(Boolean)).toEqual([])
+    view.rerender(<Actions {...admin} fleetData={fleetData} />)
+    expect(requested.filter(Boolean)).toEqual(['/api/v1/plans/7?database=orders'])
+    expect(screen.getByTestId('actions-tab-plans')).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByTestId('actions-page-description')).toBeNull()
+    expect(screen.queryByTestId('actions-safety-details')).toBeNull()
+  })
+
+  it.each(['&case=3', '&queue=8', '&tag=test', '&action=8', '&db=other',
+    '&tab=executed', '&database=orders', '&plan=7'])(
+    'rejects overlapping handoff identities %s', suffix => {
+      window.history.replaceState(null, '', href + suffix)
+      render(<Actions {...admin} fleetData={fleetData} />)
+      expect(screen.getByRole('alert')).toHaveTextContent(/plan link/i)
+      expect(requested.filter(Boolean)).toEqual([])
+    })
+
+  it.each(['all', 'old', 'orders'])(
+    'cannot fall back to %s for a database missing from the inventory', database => {
+      window.history.replaceState(null, '', href)
+      render(<Actions {...admin} database={database} fleetData={{ databases: [] }} />)
+      expect(screen.getByRole('alert')).toHaveTextContent(/database/i)
+      expect(requested.filter(Boolean)).toEqual([])
+    })
+
+  it('offers a retry without fetching a plan on an inventory error', () => {
+    window.history.replaceState(null, '', href)
+    const retry = vi.fn()
+    render(<Actions {...admin} fleetData={fleetData} inventoryError={new Error('unavailable')}
+      onRetryInventory={retry} />)
+    expect(screen.getByText(/unavailable/i)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: /retry/i }))
+    expect(retry).toHaveBeenCalledOnce()
+    expect(requested.filter(Boolean)).toEqual([])
+  })
+
+  it('never substitutes a remembered database for an unscoped plan', () => {
+    window.history.replaceState(null, '', '#/changes?tab=plans&plan=7')
+    render(<Actions {...admin} fleetData={fleetData} />)
+    expect(screen.getByRole('alert')).toHaveTextContent(/plan link/i)
+    expect(requested.filter(Boolean)).toEqual([])
+  })
+})

@@ -88,7 +88,7 @@ func queriesCoverageHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 		}
 		from, to, err := parseCoverageWindow(r.URL.Query(), time.Now().UTC())
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if database == "" {

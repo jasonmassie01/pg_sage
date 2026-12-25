@@ -11,6 +11,7 @@ import { InvestigationReview } from './InvestigationReview'
 import { EvidenceAge } from './EvidenceAge'
 import { isStaleExpiry, STALE_EVIDENCE_TEXT } from './staleEvidence'
 import { AttemptNotice } from './AttemptNotice'
+import { EvidenceLink } from './EvidenceLink'
 import { formatTime } from '../../lib/time'
 
 // Sage SRE investigation of a case (AI-SRE-SPEC §9): impact and state,
@@ -49,6 +50,13 @@ function strength(score) {
   if (score >= 0.8) return 'strong'
   if (score >= 0.5) return 'moderate'
   return 'weak'
+}
+
+// showEvidence scrolls the evidence item #evidence-<id> (EvidenceList) to
+// the top of the view, so it reads downward once it opens.
+function showEvidence(id) {
+  document.getElementById(`evidence-${id}`)
+    ?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
 }
 
 function canOperate(user) {
@@ -121,7 +129,10 @@ function InvestigationDetail({ database, id, user, onOpenAttempt, liveHint }) {
   const byStatus = s => hs.filter(h => h.status === s)
   const likely = [...byStatus('root_cause'), ...byStatus('contributing')]
   const summary = data.investigation?.summary || {}
-  const cite = evidenceID => setOpenEvidence(evidenceID)
+  const cite = evidenceID => {
+    setOpenEvidence(evidenceID)
+    showEvidence(evidenceID)
+  }
   const noExplanation = isStaleExpiry(data.investigation) ? `${STALE_EVIDENCE_TEXT}.`
     : summary.reason || 'No supported explanation.'
   return (
@@ -145,7 +156,8 @@ function InvestigationDetail({ database, id, user, onOpenAttempt, liveHint }) {
       <InvestigatorTranscript summary={summary} evidence={data.evidence} onCite={cite} />
       <MissingEvidence missing={summary.missing || []} />
       <NextCheck root={likely[0]} />
-      <ActionProposals database={database} investigationId={id} user={user} />
+      <ActionProposals database={database} investigationId={id} user={user}
+        onCite={cite} />
       <RunbookResult run={summary.runbook} />
       <SimilarIncidents database={database} investigationId={id} />
       <EvidenceList evidence={data.evidence || []} openID={openEvidence} />
@@ -180,16 +192,6 @@ function Warnings({ data }) {
         <div style={strong}>Investigation storage is degraded; results may be stale.</div>
       )}
     </>
-  )
-}
-
-function EvidenceLink({ id, onCite }) {
-  return (
-    <a href={`#evidence-${id}`} data-testid={`evidence-link-${id}`}
-      className="underline" style={{ color: 'var(--accent)' }}
-      onClick={() => onCite(id)}>
-      evidence
-    </a>
   )
 }
 

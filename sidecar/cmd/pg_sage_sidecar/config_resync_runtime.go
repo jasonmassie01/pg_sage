@@ -42,6 +42,7 @@ func resyncConfigFromStore(ctx context.Context) bool {
 	logInfo("config", "resynced to the durable generation desired=%d active=%d "+
 		"pending_restart=%d", result.DesiredGeneration, result.ActiveGeneration,
 		len(result.PendingRestart))
+	logSkippedSettings(controller.Desired().Config.SkippedGroups())
 	for _, warning := range result.Warnings {
 		logWarn("config", "resync: %s", warning)
 	}

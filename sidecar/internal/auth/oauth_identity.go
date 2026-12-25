@@ -18,6 +18,8 @@ type Identity struct {
 	Email         string
 	EmailVerified bool
 	Groups        []string
+	HostedDomain  string
+	Orgs          []string
 }
 
 var (
@@ -133,7 +135,7 @@ func (p *OAuthProvider) fetchGitHubIdentity(
 	}
 	return Identity{
 		Issuer: githubIssuer, Subject: user.ID.String(),
-		Email: email, EmailVerified: true,
+		Email: email, EmailVerified: true, Orgs: p.activeOrgs(ctx, accessToken),
 	}, nil
 }
 

@@ -16,11 +16,11 @@ func notificationWriteError(
 ) {
 	switch {
 	case errors.Is(err, store.ErrManagedByConfig):
-		jsonError(w, store.ErrManagedByConfig.Error(), http.StatusConflict)
+		deny(w, store.ErrManagedByConfig.Error(), http.StatusConflict)
 	case errors.Is(err, store.ErrNotFound):
-		jsonError(w, notFound, http.StatusNotFound)
+		deny(w, notFound, http.StatusNotFound)
 	case errors.Is(err, store.ErrValidation):
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 	default:
 		internalError(w, r, op, err)
 	}

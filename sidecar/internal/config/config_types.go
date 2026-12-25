@@ -92,6 +92,7 @@ type Config struct {
 	// Fleet mode fields.
 	Databases []DatabaseConfig `yaml:"databases"`
 	Defaults  DefaultsConfig   `yaml:"defaults"`
+	Log       LogConfig        `yaml:"log"`
 	API       APIConfig        `yaml:"api"`
 
 	// Meta database and encryption (--meta-db, --encryption-key).
@@ -121,6 +122,8 @@ type Config struct {
 	// explicit_paths.go). Both are immutable once set, so Clone shares them.
 	explicitPaths map[string]struct{}
 	overrideMask  *overrideMask
+	skippedGroups []SkippedGroup
+	oldSettings   []KeyNote
 }
 
 type PostgresConfig struct {
@@ -172,7 +175,7 @@ type AnalyzerConfig struct {
 	// v0.8.5 Feature 3 — work_mem role-promotion advisor.
 	// Threshold: how many hint applications in a 24h window on a single
 	// role/query_hash before promoting to a role-level work_mem finding.
-	WorkMemPromotionThreshold int `yaml:"work_mem_promotion_threshold" doc:"How many active work_mem hints a single role must accumulate before the analyzer recommends promoting work_mem at the role level via ALTER ROLE. Set 0 to disable the advisor."`
+	WorkMemPromotionThreshold int `yaml:"work_mem_promotion_threshold" doc:"Set 0 to disable role memory advice. Positive values enable review of daily temporary writes with measured host memory. Otherwise this many active query hints trigger advisory review only."`
 
 	// v0.9.2 — Slow active replication slot threshold (bytes).
 	SlowSlotRetainedBytes int64 `yaml:"slow_slot_retained_bytes" doc:"Active slots retaining more WAL than this (bytes) are flagged as slow consumers. Default 1 GB. Slow consumers hold xmin, blocking vacuum." api:"int_pos" range:"1,1099511627776" zero:"default"`
@@ -245,6 +248,8 @@ type LLMConfig struct {
 	TimeoutSeconds         int                  `yaml:"timeout_seconds" doc:"Timeout of each LLM request attempt; 429 and 5xx replies are retried, up to 4 attempts. Reasoning models get at least 120 s per attempt. Low values protect the analyzer cycle." api:"int_pos"`
 	TokenBudgetDaily       int                  `yaml:"token_budget_daily" doc:"Daily token cap (input + output) per LLM client: the shared client and each database's general and optimizer client get their own copy. llm.global_token_budget_daily caps the sum." api:"int_nonneg"`
 	FleetTokenBudgetDaily  int                  `yaml:"fleet_token_budget_daily" doc:"Fleet-wide daily token cap split per database so one noisy database can't drain the whole budget. 0 disables per-database budgeting (fleet mode only)." api:"int_nonneg"`
+	DailyTokens            int                  `yaml:"daily_tokens" doc:"Shared daily AI tokens including holds. Use 50000 to 50000000 or 0 for unlimited." api:"int_nonneg" range:"0,50000000"`
+	UseDailyTokens         bool                 `yaml:"-" json:"-"`
 	GlobalTokenBudgetDaily int                  `yaml:"global_token_budget_daily" doc:"Process-wide daily token cap across all LLM clients. 0 derives today's total: the clients' token_budget_daily summed, an active fleet budget standing in for the per-database ones." api:"int_nonneg"`
 	ContextBudgetTokens    int                  `yaml:"context_budget_tokens" doc:"Trim target in tokens (~4 bytes each) for prompt context: lowering it shrinks advisor, tuning and explain prompts, each keeping its own cap. 0 turns off this extra trim. Never refuses or caps answers." api:"int_nonneg"`
 	CooldownSeconds        int                  `yaml:"cooldown_seconds" doc:"Dedup window and breaker cooldown: an identical request is not re-sent within this many seconds; after 3 failures in a row (or one 401/403) calls pause this long, then one probe decides."`

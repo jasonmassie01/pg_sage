@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -84,12 +85,12 @@ type NotificationLogEntry struct {
 	DedupKey string `json:"dedup_key"`
 }
 
-// CreateChannel inserts a new notification channel.
-func (s *NotificationStore) CreateChannel(
+// CreateChannelFor inserts a new notification channel.
+func (s *NotificationStore) CreateChannelFor(
 	ctx context.Context,
 	name, typ string,
 	config map[string]string,
-	userID int,
+	userID int, databases []string, tested ...bool,
 ) (int, error) {
 	if err := validateChannelType(typ); err != nil {
 		return 0, err
@@ -116,9 +117,9 @@ func (s *NotificationStore) CreateChannel(
 	}
 	_, err = s.pool.Exec(qctx,
 		`/* pg_sage */ INSERT INTO sage.notification_channels
-		    (id, name, type, config, created_by)
-		 VALUES ($1, $2, $3, $4, $5)`,
-		id, name, typ, cfgJSON, userID,
+		    (id, name, type, config, created_by,databases,test_passed_at)
+		 VALUES ($1, $2, $3, $4, $5,COALESCE($6::text[],'{}'), CASE WHEN $7 THEN now() END)`,
+		id, name, typ, cfgJSON, userID, databases, len(tested) == 1 && tested[0],
 	)
 	if err != nil {
 		return 0, fmt.Errorf("inserting channel: %w", err)
@@ -138,6 +139,13 @@ func (s *NotificationStore) validateChannel(
 // encodeConfig seals secrets for channel id (when a key is configured)
 // and marshals.
 func (s *NotificationStore) encodeConfig(config map[string]string, id int) ([]byte, error) {
+	if err := keyFailure(s.pool); err != nil {
+		for _, key := range notify.SecretConfigKeys {
+			if config[key] != "" {
+				return nil, err
+			}
+		}
+	}
 	config, err := notify.SealSecrets(config, s.keyring, id)
 	if err != nil {
 		return nil, err
@@ -166,9 +174,9 @@ func (s *NotificationStore) GetChannel(
 	var ch notify.Channel
 	var cfgJSON []byte
 	err := s.pool.QueryRow(qctx,
-		`/* pg_sage */ SELECT id, name, type, config, enabled, managed_by
+		`/* pg_sage */ SELECT id, name, type, config, enabled, managed_by,databases
 		 FROM sage.notification_channels WHERE id = $1`, id,
-	).Scan(&ch.ID, &ch.Name, &ch.Type, &cfgJSON, &ch.Enabled, &ch.ManagedBy)
+	).Scan(&ch.ID, &ch.Name, &ch.Type, &cfgJSON, &ch.Enabled, &ch.ManagedBy, &ch.Databases)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, fmt.Errorf("%w: channel %d", ErrNotFound, id)
@@ -190,12 +198,12 @@ func (s *NotificationStore) GetChannel(
 	return &ch, nil
 }
 
-// UpdateChannel modifies a channel's name, config, and enabled state.
-func (s *NotificationStore) UpdateChannel(
+// UpdateChannelFor modifies a channel's name, config, and enabled state.
+func (s *NotificationStore) UpdateChannelFor(
 	ctx context.Context,
 	id int, name string,
 	config map[string]string,
-	enabled bool,
+	enabled bool, databases []string,
 ) error {
 	ch, err := s.GetChannel(ctx, id)
 	if err != nil {
@@ -229,9 +237,10 @@ func (s *NotificationStore) UpdateChannel(
 
 	tag, err := s.pool.Exec(qctx,
 		`/* pg_sage */ UPDATE sage.notification_channels
-		 SET name = $1, config = $2, enabled = $3
+		 SET name = $1, config = $2, enabled = $3,databases=COALESCE($5::text[],databases),
+ test_passed_at=CASE WHEN $6 THEN test_passed_at END
 		 WHERE id = $4 AND managed_by = 'api'`,
-		name, cfgJSON, enabled, id)
+		name, cfgJSON, enabled, id, databases, maps.Equal(config, ch.Config))
 	if err != nil {
 		return fmt.Errorf("updating channel %d: %w", id, err)
 	}
@@ -315,8 +324,33 @@ func (s *NotificationStore) TestChannel(
 		Body:     fmt.Sprintf("Test from channel %q", ch.Name),
 		Data:     map[string]any{"test": true},
 	}
+	version, err := s.testVersion(ctx, *ch)
+	if err != nil {
+		return err
+	}
 	if err := s.dispatcher.SendDirect(ctx, *ch, testEvt); err != nil {
 		return ErrTestDeliveryFailed
 	}
+	tag, err := s.pool.Exec(ctx, `/* pg_sage */ UPDATE sage.notification_channels
+ SET test_passed_at=now() WHERE id=$1 AND config=$2::jsonb`, id, string(version))
+	if err != nil || tag.RowsAffected() != 1 {
+		return ErrTestDeliveryFailed
+	}
 	return nil
+}
+
+// Read the sealed revision after any lazy reseal. Bind a successful test to
+// these exact settings, even if another admin edits them during delivery.
+func (s *NotificationStore) testVersion(ctx context.Context, ch notify.Channel) ([]byte, error) {
+	var raw []byte
+	err := s.pool.QueryRow(ctx, `/* pg_sage */ SELECT config FROM sage.notification_channels
+ WHERE id=$1`, ch.ID).Scan(&raw)
+	if err != nil {
+		return nil, ErrTestDeliveryFailed
+	}
+	v, err := notify.OpenSecrets(parseJSONConfig(raw), s.keyring, ch.ID)
+	if err != nil || !maps.Equal(v, ch.Config) {
+		return nil, ErrTestDeliveryFailed
+	}
+	return raw, nil
 }

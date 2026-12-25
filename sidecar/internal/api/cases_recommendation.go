@@ -19,7 +19,7 @@ func enrichFindingCases(
 ) {
 	enrichCaseActionTimelines(ctx, projected, selected,
 		store.NewActionStore(selected.pool), findingIDs)
-	enrichCaseRecommendations(ctx, projected, selected, findingIDs, time.Now().UTC())
+	enrichCaseRecommendations(ctx, projected, selected, findingIDs, readerTime(ctx, time.Now()))
 	enrichCaseProviderAdvice(ctx, projected, selected, findingIDs)
 	enrichCasePlans(ctx, projected, selected, findingIDs)
 }

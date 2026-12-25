@@ -27,6 +27,7 @@ const queuedRow = {
   executed_at: '2026-09-26T10:00:00Z', verification_status: 'not_started',
 }
 const executedRow = {
+  rollback_review: 'b'.repeat(64), database_name: 'orders', risk_tier: 'moderate',
   id: '7', ledger_key: 'log:7', record_kind: 'executed',
   action_type: 'create_index', outcome: 'success',
   sql_executed: 'CREATE INDEX CONCURRENTLY idx_l ON t(c)',
@@ -71,7 +72,8 @@ describe('Action ledger record kinds', () => {
 
   it('offers rollback on an executed action and sends record_kind', async () => {
     const fetch = vi.fn().mockResolvedValue({
-      ok: true, json: async () => ({ ok: true }),
+      ok: true, status: 200,
+      json: async () => ({ ok: true, action_id: '7', database: 'orders', status: 'rolled_back' }),
     })
     vi.stubGlobal('fetch', fetch)
     render(<Actions database="all" user={{ role: 'admin' }} />)
@@ -86,7 +88,8 @@ describe('Action ledger record kinds', () => {
     fireEvent.click(screen.getByTestId('confirm-dialog-confirm'))
     await waitFor(() => expect(fetch).toHaveBeenCalled())
     const [url, init] = fetch.mock.calls[0]
-    expect(url).toBe('/api/v1/actions/7/rollback')
+    expect(url).toBe('/api/v1/actions/7/rollback?database=orders')
+    expect(fetch.mock.calls[0][1].headers['If-Match']).toBe('"' + 'b'.repeat(64) + '"')
     expect(JSON.parse(init.body).record_kind).toBe('executed')
   })
 

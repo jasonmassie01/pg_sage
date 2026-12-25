@@ -63,6 +63,7 @@ type WarningReporter interface {
 
 // ConfigController serializes writers and atomically publishes reader snapshots.
 type ConfigController struct {
+	monitor    atomic.Pointer[MonitorSettings]
 	applyMu    sync.Mutex
 	active     atomic.Pointer[ConfigSnapshot]
 	desired    atomic.Pointer[ConfigSnapshot]
@@ -75,6 +76,8 @@ type ConfigController struct {
 	lastResync atomic.Pointer[time.Time]
 	// masked logs each masked override once per value pair (config-03).
 	masked maskedNotices
+	// check is the start's extra validation, set by SetCandidateCheck.
+	check atomic.Pointer[func(*Config) error]
 }
 
 // RegisterOwner adds a runtime resource owner before configuration writers
@@ -90,6 +93,9 @@ func (c *ConfigController) RegisterOwner(owner ReconfigurationOwner) error {
 		return fmt.Errorf("config owner %q is already registered", name)
 	}
 	c.owners[name] = owner
+	if m, ok := owner.(*MonitorSettings); ok {
+		c.monitor.Store(m)
+	}
 	c.ownerOrder = append(c.ownerOrder, name)
 	return nil
 }
@@ -129,6 +135,9 @@ func NewConfigControllerAtGeneration(
 				controller.ownerOrder = append(controller.ownerOrder, owner.Name())
 			}
 			controller.owners[owner.Name()] = owner
+			if m, ok := owner.(*MonitorSettings); ok {
+				controller.monitor.Store(m)
+			}
 		}
 	}
 	active := &ConfigSnapshot{Generation: generation, Config: Clone(initial)}
@@ -196,7 +205,7 @@ func (c *ConfigController) apply(
 	ctx context.Context, expectedGeneration uint64, candidate *Config,
 	persist PersistDesiredFunc,
 ) (ApplyResult, error) {
-	ctx, candidate, err := checkedCandidate(ctx, candidate)
+	ctx, candidate, err := c.checkedCandidate(ctx, candidate)
 	if err != nil {
 		return ApplyResult{}, err
 	}

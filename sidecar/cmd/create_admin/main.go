@@ -21,7 +21,8 @@ type adminDeps struct {
 	open          func(context.Context, string) (*pgxpool.Pool, error)
 	close         func(*pgxpool.Pool)
 	resetSequence func(context.Context, *pgxpool.Pool) error
-	createUser    func(context.Context, *pgxpool.Pool, string, string, string) (int, error)
+	// Optional injected user writer. The default uses auth.PrepareUser.
+	createUser func(context.Context, *pgxpool.Pool, string, string, string) (int, error)
 }
 
 func main() {
@@ -79,14 +80,27 @@ func createAdmin(
 		return 0, fmt.Errorf("connect to admin database: %w", err)
 	}
 	defer deps.close(pool)
+	insert, err := deps.prepareAdmin(cfg)
+	if err != nil {
+		return 0, fmt.Errorf("create admin user: %w", err)
+	}
 	if err := deps.resetSequence(ctx, pool); err != nil {
 		return 0, fmt.Errorf("reset sage.users sequence: %w", err)
 	}
-	id, err := deps.createUser(ctx, pool, cfg.Email, cfg.Password, "admin")
+	id, err := insert(ctx, pool)
 	if err != nil {
 		return 0, fmt.Errorf("create admin user: %w", err)
 	}
 	return id, nil
+}
+
+func (d adminDeps) prepareAdmin(cfg adminConfig) (auth.UserInsert, error) {
+	if d.createUser == nil {
+		return auth.PrepareUser(cfg.Email, cfg.Password, auth.RoleAdmin)
+	}
+	return func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+		return d.createUser(ctx, pool, cfg.Email, cfg.Password, auth.RoleAdmin)
+	}, nil
 }
 
 // sequenceLockKey serializes create_admin runs on one database: a run holds
@@ -124,12 +138,11 @@ func productionAdminDeps() adminDeps {
 			_, err = conn.Exec(ctx, advanceSequenceSQL)
 			return err
 		},
-		createUser: auth.CreateUser,
 	}
 }
 
 // minAdminConns is the pool size a run needs: one session holds the
-// sequence lock while auth.CreateUser inserts on another. A DSN with
+// sequence lock while the prepared account is inserted on another. A DSN with
 // pool_max_conns=1 would otherwise wait forever for the second.
 const minAdminConns = 2
 

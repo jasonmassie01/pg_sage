@@ -33,6 +33,7 @@ The build, the mode, the control database connection, leases and how fresh each 
 | `pg_sage_metrics_refresh_success` | gauge | `database`, `source` | - | all | v2.6.0 | 1 if the database's last metrics refresh of the source succeeded |
 | `pg_sage_metrics_refresh_timestamp_seconds` | gauge | `database`, `source` | seconds | all | v2.6.0 | Unix time of the source's last successful metrics refresh |
 | `pg_sage_mode` | gauge | - | - | all | v0.7.0 | Operating mode (0=meta, 1=standalone, 2=fleet) |
+| `pg_sage_route_book_age_seconds` | gauge | - | seconds | all | v2.7.0 | Seconds since the last successful refresh of emergency notification routes |
 | `process_start_time_seconds` | gauge | - | seconds | all | v2.6.0 | Start time of the process since the Unix epoch in seconds |
 
 ## API and sign-in
@@ -62,6 +63,7 @@ One series per monitored database, from the fleet manager's in-memory status: re
 | `pg_sage_first_look_duration_seconds` | gauge | `database` | seconds | all | v2.1.0 | Duration of the first look |
 | `pg_sage_first_look_findings` | gauge | `database` | - | all | v2.6.0 | Findings in the catalog-only first look: warning or critical catalog items, without setup or posture notes |
 | `pg_sage_first_look_items` | gauge | `database` | - | all | v2.1.0 | Items in the catalog-only first look (findings, setup and posture notes) |
+| `pg_sage_reach_probe_failures_total` | counter | `database` | - | all | v2.7.0 | Reachability checks where both the control connection and a fresh connection failed |
 | `pg_sage_time_to_first_finding_seconds` | gauge | `database` | seconds | all | v2.1.0 | Seconds from start to the first finding (first look or analyzer) |
 | `pg_sage_setup_within_hour_ratio` | gauge | `part` | - | all | v2.6.0 | Share of new installs this process monitors whose model (part=model) or notification channel (part=channel) was set within one hour of install |
 | `pg_sage_review_first_grade_seconds` | gauge | `database` | seconds | all | v2.6.0 | Seconds from the database's registration to its first Sage Review grade |

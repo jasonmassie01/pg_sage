@@ -123,8 +123,9 @@ func (f *bearerFixture) operatorToken(t *testing.T, role string) (mcptoken.Token
 	t.Helper()
 	owner := tokenRouteUser(t, f.pool, role)
 	tok, err := f.store.Create(context.Background(), mcptoken.CreateRequest{
-		Name: fmt.Sprintf("bearer-op-%d", time.Now().UnixNano()),
-		Kind: mcptoken.KindOperator, Scopes: []string{"read", "propose", "approve"},
+		Name:     fmt.Sprintf("bearer-op-%d", time.Now().UnixNano()),
+		Toolsets: []string{"core", "dba"},
+		Kind:     mcptoken.KindOperator, Scopes: []string{"read", "propose", "approve"},
 		Databases: []string{"*"}, ExpiresIn: 24 * time.Hour,
 		OwnerUserID: owner.ID, CreatedBy: "admin@example.com",
 	})
@@ -372,4 +373,14 @@ func TestMCPBearerConcurrentCalls(t *testing.T) {
 	for _, call := range calls {
 		require.Equal(t, "mcp:token:"+tok.ID, call.actor)
 	}
+}
+
+func TestMCPBearerDefaultAgentCannotReachDBATools(t *testing.T) {
+	f := newBearerFixture(t)
+	token := mintAgentForTools(t, f.pool, []string{"orders"}, nil)
+	got := f.callTool(t, token.Secret, "list_facts", `{"database":"orders"}`)
+	reason, message := requireToolError(t, got, -32014)
+	require.Equal(t, "not_in_toolset", reason)
+	require.Contains(t, message, "dba")
+	require.Empty(t, f.backend.snapshot())
 }

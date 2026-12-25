@@ -6,22 +6,23 @@ import (
 	"time"
 )
 
-func TestCustodianRoutesMissingFKIndexThroughVerifiedIndex(t *testing.T) {
+func TestCustodianRecordsFKRecommendationOnly(t *testing.T) {
 	fixture := newCustodianFixture(Invariant{
 		Kind: InvariantMissingFKIndex, Schema: "public", Table: "orders",
 		ProposedSQL: "CREATE INDEX CONCURRENTLY orders_customer_idx ON orders(customer_id)",
 	})
-	fixture.policy.AllowFKIndexApply = true
+	fixture.policy = testPolicy()
 	result, err := fixture.custodian().Scan(context.Background())
 	if err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
-	if result.Routed != 1 || len(fixture.router.items) != 1 {
+	if result.Routed != 0 || len(fixture.router.items) != 0 || len(fixture.records.items) != 1 {
 		t.Fatalf("result=%#v routes=%#v", result, fixture.router.items)
 	}
-	item := fixture.router.items[0]
-	if item.Decision.Route != RouteVerifyIndex || !item.Decision.RequiresVerification {
-		t.Fatalf("route=%#v, want verified index", item)
+	item := fixture.records.items[0]
+	if item.Decision.Route != RouteRecommendation || !item.Decision.RequiresVerification ||
+		item.Decision.Disposition != DispositionRecommend || item.Decision.AutoApply {
+		t.Fatalf("route=%#v, want FK recommendation", item)
 	}
 }
 

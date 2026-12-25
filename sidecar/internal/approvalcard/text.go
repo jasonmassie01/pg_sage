@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/store"
+	"github.com/pg-sage/sidecar/internal/words"
 )
 
 // MaxTextRunes bounds a card's chat text: Slack's section block limit
@@ -21,9 +22,18 @@ const MaxTextRunes = 3000
 // the card was sent makes the card's approval refuse.
 func ContentHash(a store.QueuedAction) string {
 	sum := sha256.New()
-	for _, part := range []string{"approval-card-v1", strconv.Itoa(a.ID),
+	parts := []string{"approval-card-v1", strconv.Itoa(a.ID),
 		strconv.Itoa(a.FindingID), a.ActionType, a.ActionRisk, a.ProposedSQL,
-		a.RollbackSQL, a.ContentHash} {
+		a.RollbackSQL, a.ContentHash}
+	// Unscoped legacy cards keep their v1 hash. A scoped card also
+	// signs its target, principal, limits and approved prior state.
+	if a.PreconditionHash != "" || a.DatabaseID != nil || a.PrincipalID != "" ||
+		a.RecommendationID != nil || a.RevertsActionID != nil || a.IdentityKey != "" ||
+		len(a.Guardrails) > 0 || a.ProposedVia != "" || a.ProposedBy != "" {
+		a.ExpiresAt = time.Time{} // lifecycle check is independent of the content hash
+		parts = append(parts, a.ProposalRef().Digest)
+	}
+	for _, part := range parts {
 		sum.Write([]byte(part))
 		sum.Write([]byte{0})
 	}
@@ -46,8 +56,8 @@ func Summary(c Card) string {
 		}
 		parts = append(parts, s)
 	}
-	if p.EstimatedSizeBytes != nil {
-		parts = append(parts, "about "+formatBytes(*p.EstimatedSizeBytes))
+	if p.EstimatedSizeBytes != nil && *p.EstimatedSizeBytes >= 0 {
+		parts = append(parts, sizeEstimate(*p.EstimatedSizeBytes))
 	}
 	return strings.Join(parts, "; ")
 }
@@ -142,12 +152,17 @@ func expiresIn(at, now time.Time) string {
 		return "no expiry"
 	}
 	d := at.Sub(now)
-	switch {
-	case d <= 0:
+	if d <= 0 {
 		return "expired"
-	case d < time.Hour:
-		return fmt.Sprintf("Expires in %dm", int(d.Minutes()))
-	default:
-		return fmt.Sprintf("Expires in %dh", int(d.Hours()))
 	}
+	return "Expires in " + words.Duration(d)
+}
+
+// Include "about" only when there is a rounded number, not an upper bound.
+func sizeEstimate(n int64) string {
+	label := words.SizeLabel(n)
+	if n >= 1<<20 {
+		return "about " + label
+	}
+	return label
 }

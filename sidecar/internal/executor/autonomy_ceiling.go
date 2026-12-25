@@ -23,7 +23,7 @@ func (e *Executor) AutonomyCeiling(ctx context.Context, isReplica bool) earned.C
 	state := e.standingRuntimeState(ctx, policy.ActionRequest{IsReplica: isReplica})
 	return earned.Ceiling{
 		GateAttached: e.StandingPolicyGate() != nil, ExecutorEnabled: state.ExecutorEnabled,
-		EmergencyStop: state.EmergencyStop, Replica: state.IsReplica,
+		EmergencyStop: state.EmergencyStop || state.StopUnknown, Replica: state.IsReplica,
 		TrustLevel: state.TrustLevel, ExecutionMode: state.ExecutionMode,
 		Tier3Safe: state.Tier3Safe, Tier3Moderate: state.Tier3Moderate,
 		WindowConfigured:      state.WindowConfigured,

@@ -13,7 +13,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/analyzer"
 )
 
-// Sage SRE M0: the 60 s lock-chain fast path opens or updates the
+// Sage SRE M0: the lock-chain fast path (15 s by default) opens or updates the
 // lock_contention incident between analyzer cycles, records the root
 // blocker's backend identity, and never changes the cycle-based
 // escalation and auto-resolution semantics.

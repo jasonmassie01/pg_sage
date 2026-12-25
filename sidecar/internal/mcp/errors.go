@@ -17,6 +17,8 @@ const (
 	codeHeaderMismatch   = -32020
 	codeUnsupportedProto = -32022
 
+	codeToolset          = -32014
+	codeAgentStopped     = -32013
 	codeScopeRequired    = -32001
 	codeNotPermitted     = -32003
 	codeNotFound         = -32004
@@ -33,6 +35,8 @@ const (
 
 // errorReasons name each tool execution error code.
 var errorReasons = map[int]string{
+	codeToolset:       "not_in_toolset",
+	codeAgentStopped:  "agent_stopped",
 	codeScopeRequired: "scope_required", codeNotPermitted: "database_not_permitted",
 	codeNotFound: "not_found", codeApprovalReserved: "approval_reserved_for_humans",
 	codeDatabaseRequired: "database_required", codeUnknownDatabase: "unknown_database",

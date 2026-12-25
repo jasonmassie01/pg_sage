@@ -136,14 +136,13 @@ func extractTotalCost(planJSON []byte) float64 {
 	return wrapper[0].Plan.TotalCost
 }
 
-// explainableQueries are the statements the what-if can plan: the
-// read-only ones workload.Plannable accepts. A table's writes are never
-// planned, so they take none of the what-if's statement slots. queries
-// is not modified.
+// Plan reads only. For a supported change, plan its search through ctid.
 func explainableQueries(queries []QueryInfo) []QueryInfo {
 	var out []QueryInfo
 	for _, q := range queries {
-		if ok, readOnly := workload.Plannable(q.Text); ok && readOnly {
+		if text, ok := SearchPart(q.Text); ok {
+			_, read := workload.Plannable(q.Text)
+			q.Text, q.Change = text, !read
 			out = append(out, q)
 		}
 	}

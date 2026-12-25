@@ -22,5 +22,11 @@ type BrokeredRead struct {
 	// casts, function arguments, ORDER BY, subqueries, set operations and
 	// whole-row references. A masked column here could leak through a
 	// predicate or an error message.
-	OtherColumnRefs []string
+	OtherColumnRefs  []string
+	UsingColumns     []string
+	NaturalJoin      bool
+	ColumnAliases    bool
+	WholeRowArgument bool
+	// OutputRefs is indexed by the result position. Nil requires strict handling.
+	OutputRefs [][]string
 }

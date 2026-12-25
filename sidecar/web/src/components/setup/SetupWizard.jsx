@@ -47,13 +47,13 @@ function StepNav({ status, current, hasDatabase, onOpen }) {
   )
 }
 
-function StepBody({ step, entry, status, onDone, onSkip }) {
+function StepBody({ step, entry, status, onDone, onSkip, user }) {
   const database = entry?.database ?? null
   const props = { database, onDone, onSkip }
   switch (step) {
     case 'model': return <ModelStep {...props} />
     case 'channel': return <ChannelStep {...props} configured={status.channel === 'done'} />
-    case 'autonomy': return <AutonomyStep {...props} />
+    case 'autonomy': return <AutonomyStep key={database} {...props} user={user} />
     default: return <ConnectStep {...props} connected={status.connect === 'done'} />
   }
 }
@@ -103,7 +103,7 @@ function useRecord(entry, onChanged) {
 
 const noop = () => {}
 
-export function SetupWizard({ entry, onChanged = noop, onFinished = noop }) {
+export function SetupWizard({ entry, user, onChanged = noop, onFinished = noop }) {
   const [skipped, skip] = useSkips(entry?.database ?? null)
   const status = stepStatus(entry, skipped)
   const [current, setCurrent] = useState(() => firstOpen(status) ?? 'connect')
@@ -142,7 +142,8 @@ export function SetupWizard({ entry, onChanged = noop, onFinished = noop }) {
       {finished
         ? <Finished database={entry?.database} />
         : <div data-testid="setup-step-body">
-          <StepBody step={open} entry={entry} status={status} onDone={onDone} onSkip={onSkip} />
+          <StepBody step={open} entry={entry} status={status} user={user}
+            onDone={onDone} onSkip={onSkip} />
           {held === open && (
             <PrimaryButton testId="setup-step-next" onClick={() => {
               setHeld(null)

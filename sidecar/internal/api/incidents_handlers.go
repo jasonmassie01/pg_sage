@@ -22,7 +22,7 @@ func incidentsListHandler(
 		severity := q.Get("severity")
 		status := q.Get("status")
 		if err := validateDatabaseParam(dbName); err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if rejectUnknownDatabase(w, mgr, dbName) {
@@ -60,7 +60,7 @@ func collectIncidents(
 		if err != nil {
 			slog.Error("query incidents failed",
 				"database", selected.name, "error", err)
-			jsonError(w, "failed to query incidents", 500)
+			deny(w, "failed to query incidents", 500)
 			return nil, false
 		}
 		for _, incident := range dbIncidents {
@@ -104,7 +104,7 @@ func incidentsActiveHandler(
 			if err != nil {
 				slog.Error("query active incidents failed",
 					"database", selected.name, "error", err)
-				jsonError(w, "failed to query incidents", 500)
+				deny(w, "failed to query incidents", 500)
 				return
 			}
 			for _, incident := range dbIncidents {
@@ -131,7 +131,7 @@ func incidentDetailHandler(
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if id == "" {
-			jsonError(w, "missing incident id",
+			deny(w, "missing incident id",
 				http.StatusBadRequest)
 			return
 		}
@@ -141,12 +141,12 @@ func incidentDetailHandler(
 		}
 		selected, ok := resolveIncidentTargetPool(mgr, dbName)
 		if !ok {
-			jsonError(w, "database is required",
+			deny(w, "database is required",
 				http.StatusBadRequest)
 			return
 		}
 		if selected.pool == nil {
-			jsonError(w, "incident not found", http.StatusNotFound)
+			deny(w, "incident not found", http.StatusNotFound)
 			return
 		}
 		incident, err := queryIncidentByID(
@@ -157,7 +157,7 @@ func incidentDetailHandler(
 			jsonResponse(w, incident)
 			return
 		}
-		jsonError(w, "incident not found", http.StatusNotFound)
+		deny(w, "incident not found", http.StatusNotFound)
 	}
 }
 
@@ -170,7 +170,7 @@ func incidentResolveHandler(
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if id == "" {
-			jsonError(w, "missing incident id",
+			deny(w, "missing incident id",
 				http.StatusBadRequest)
 			return
 		}
@@ -184,12 +184,12 @@ func incidentResolveHandler(
 		}
 		selected, ok := resolveIncidentTargetPool(mgr, dbName)
 		if !ok {
-			jsonError(w, "database is required",
+			deny(w, "database is required",
 				http.StatusBadRequest)
 			return
 		}
 		if selected.pool == nil {
-			jsonError(w, "incident not found", http.StatusNotFound)
+			deny(w, "incident not found", http.StatusNotFound)
 			return
 		}
 		err := rca.ResolveIncident(r.Context(), selected.pool, id,
@@ -214,12 +214,12 @@ func readResolutionReason(
 		Reason string `json:"reason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		jsonError(w, "invalid request body", http.StatusBadRequest)
+		deny(w, "invalid request body", http.StatusBadRequest)
 		return "", false
 	}
 	reason := strings.TrimSpace(body.Reason)
 	if len(reason) > maxResolutionReasonLen {
-		jsonError(w, fmt.Sprintf("reason exceeds %d characters",
+		deny(w, fmt.Sprintf("reason exceeds %d characters",
 			maxResolutionReasonLen), http.StatusBadRequest)
 		return "", false
 	}
@@ -246,13 +246,13 @@ func writeResolveError(
 	case err == nil:
 		return true
 	case errors.Is(err, rca.ErrIncidentNotFound):
-		jsonError(w, "incident not found", http.StatusNotFound)
+		deny(w, "incident not found", http.StatusNotFound)
 	case errors.Is(err, rca.ErrIncidentAlreadyResolved):
-		jsonError(w, "incident already resolved", http.StatusConflict)
+		deny(w, "incident already resolved", http.StatusConflict)
 	default:
 		slog.Error("resolve incident failed",
 			"database", database, "incident", id, "error", err)
-		jsonError(w, "failed to resolve incident",
+		deny(w, "failed to resolve incident",
 			http.StatusInternalServerError)
 	}
 	return false

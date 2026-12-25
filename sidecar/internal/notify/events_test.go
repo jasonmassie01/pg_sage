@@ -65,6 +65,7 @@ func constructorEvents() map[string]Event {
 		Title: "t"}, "b")
 	queued := QueuedApprovalEvent("t", "ANALYZE t", "orders", "safe", 7)
 	incident := IncidentInfo{ID: "i1", Database: "orders", Severity: "warning"}
+	opened := IncidentDetectedEvent(incident)
 	return map[string]Event{
 		"ActionExecutedEvent":  ActionExecutedEvent("t", "ANALYZE t", "orders"),
 		"ActionFailedEvent":    ActionFailedEvent("t", "ANALYZE t", "orders", "e"),
@@ -82,7 +83,8 @@ func constructorEvents() map[string]Event {
 		"PlanProposedEvent": PlanProposedEvent(PlanCardRef{Database: "orders", PlanID: 4,
 			Title: "t"}, "b"),
 		"FactExpiredEvent":       FactExpiredEvent(FactExpiry{Database: "orders", FactID: 3}),
-		"IncidentDetectedEvent":  IncidentDetectedEvent(incident),
+		"GroupReach":             GroupReach(opened, "db", []string{"orders", "other"}),
+		"IncidentDetectedEvent":  opened,
 		"IncidentEscalatedEvent": IncidentEscalatedEvent(incident),
 		"IncidentResolvedEvent":  IncidentResolvedEvent(incident),
 		"CustodianEscalationEvent": CustodianEscalationEvent(CustodianEscalation{

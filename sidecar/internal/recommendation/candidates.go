@@ -54,7 +54,7 @@ func (s *Store) FindForOperator(
 		  AND r.state IN `+revisableStatesSQL+`
 		ORDER BY r.id DESC LIMIT 1`, findingID, strings.TrimSpace(forwardSQL)))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, s.refuseInFlight(ctx, findingID, forwardSQL)
+		return nil, s.refuseInFlight(ctx, findingID)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("find recommendation for finding %d: %w", findingID, err)
@@ -62,19 +62,17 @@ func (s *Store) FindForOperator(
 	return &c, nil
 }
 
-// refuseInFlight returns ErrConflict when the finding's recommendation for
-// this SQL is being applied, was applied, or is being verified: another
+// refuseInFlight refuses a finding owned by another attempt regardless
+// of the submitted SQL spelling. Another
 // execution already owns it, so this one must not run unclaimed.
-func (s *Store) refuseInFlight(ctx context.Context, findingID int64, forwardSQL string) error {
+func (s *Store) refuseInFlight(ctx context.Context, findingID int64) error {
 	var id int64
 	var state string
 	err := s.pool.QueryRow(ctx, `/* pg_sage */ SELECT r.id, r.state
 		FROM sage.recommendation r
-		JOIN sage.recommendation_revision v
-		  ON v.recommendation_id = r.id AND v.revision = r.revision
-		WHERE r.finding_id = $1 AND v.forward_sql = $2
+		WHERE r.finding_id = $1
 		  AND r.state IN ('applying', 'applied', 'verifying')
-		ORDER BY r.id DESC LIMIT 1`, findingID, strings.TrimSpace(forwardSQL)).Scan(&id, &state)
+		ORDER BY r.id DESC LIMIT 1`, findingID).Scan(&id, &state)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -167,4 +165,23 @@ func (s *Store) Supersede(
 	return s.withTx(ctx, func(tx pgx.Tx) error {
 		return applyMove(ctx, tx, m, `, reason = $6, next_attempt_at = NULL`, reason)
 	})
+}
+
+// SupersedeDropTx retires the now unsafe recommendation together with its
+// question. An applied or in-flight change owns its own outcome.
+func SupersedeDropTx(ctx context.Context, tx pgx.Tx, id int64, revision int, hash string) error {
+	var state State
+	err := tx.QueryRow(ctx, `/* pg_sage */ SELECT state FROM sage.recommendation
+        WHERE id=$1 AND revision=$2 AND content_hash=$3 FOR UPDATE`,
+		id, revision, hash).Scan(&state)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrRevised
+	}
+	if err != nil || !CanRevise(state) {
+		return err
+	}
+	const reason = "changed_meanwhile"
+	m := move{id: id, from: state, to: StateSuperseded, revision: revision, actor: ActorAnalyzer,
+		reason: reason}
+	return applyMove(ctx, tx, m, `, reason = $6, next_attempt_at = NULL`, reason)
 }

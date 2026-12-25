@@ -13,6 +13,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/agentloop"
 	"github.com/pg-sage/sidecar/internal/agenttools"
 	"github.com/pg-sage/sidecar/internal/config"
+	"github.com/pg-sage/sidecar/internal/llm"
 )
 
 // InvestigationSource reads the database's investigations (redacted).
@@ -81,6 +82,7 @@ type InvestigationStarter interface {
 // budget). Model nil means no LLM is configured. The sources and write
 // paths are optional: a tool whose source is nil is not offered.
 type Deps struct {
+	Checks         func(context.Context, string) string
 	Database       string
 	Pool           *pgxpool.Pool
 	Model          agentloop.Model
@@ -115,14 +117,14 @@ type Service struct {
 	runs   *runTracker
 }
 
-// DefaultBudget bounds one question: six model calls of at most 15 s each
+// DefaultBudget bounds one question: six model calls of at most 45 s each
 // within ask.max_seconds_per_question's default (the API gives the ask
 // route that plus 5 s), ten tool calls, 1500 completion tokens a call.
 func DefaultBudget() agentloop.Budget {
 	return agentloop.Budget{MaxSteps: 6, MaxCalls: 10, MaxCost: 10,
 		Wall:      time.Duration(config.DefaultAskMaxSecondsPerQuestion) * time.Second,
 		MaxTokens: config.DefaultAskMaxTokensPerQuestion, StepTokens: 1500,
-		StepTimeout: 15 * time.Second}
+		StepTimeout: 45 * time.Second}
 }
 
 // New builds a database's Ask Sage.
@@ -144,8 +146,10 @@ func New(d Deps) (*Service, error) {
 		if d.Config.MaxTokensPerQuestion > 0 {
 			d.Budget.MaxTokens = d.Config.MaxTokensPerQuestion
 		}
-		if d.Config.MaxSecondsPerQuestion > 0 {
-			d.Budget.Wall = time.Duration(d.Config.MaxSecondsPerQuestion) * time.Second
+		seconds := llm.QuestionSeconds(d.Settings, d.Config.MaxSecondsPerQuestion)
+		d.Budget.Wall = time.Duration(seconds) * time.Second
+		if llm.IsThinkingModel(d.Settings.LLM.Model) {
+			d.Budget.StepTimeout = 120 * time.Second
 		}
 	}
 	if d.Protocol == "" {

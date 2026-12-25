@@ -51,6 +51,8 @@ type DatabaseReport struct {
 // control-database steps (marking principals frozen, revoking tokens),
 // which does not stop the per-database steps.
 type KillReport struct {
+	RunsEnded          int              `json:"runs_ended"`
+	RunsUnconfirmed    bool             `json:"runs_unconfirmed,omitempty"`
 	KillID             int64            `json:"kill_id,omitempty"`
 	Scope              KillScope        `json:"scope"`
 	ID                 string           `json:"id,omitempty"`

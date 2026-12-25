@@ -82,7 +82,10 @@ func (e *Executor) handOffForApproval(
 	var withheld *WithheldError
 	if !errors.As(err, &withheld) ||
 		withheld.Decision.Decision != PolicyDecisionQueueApproval ||
-		withheld.Decision.BlockedReason != string(policy.ReasonAutonomyHandoff) {
+		(withheld.Decision.BlockedReason != string(policy.ReasonAutonomyHandoff) &&
+			(e.permissions == nil ||
+				withheld.Decision.BlockedReason != string(policy.ReasonApprovalRequired)) &&
+			!rebuildApproval(withheld.Decision)) {
 		return false
 	}
 	proposer, ok := e.actionStore.(ActionMetadataProposer)
@@ -108,12 +111,26 @@ func (e *Executor) queueHandoff(
 	ctx context.Context, proposer ActionMetadataProposer, proposal CustodianProposal,
 	request policy.ActionRequest, key string, decision ActionPolicyDecision,
 ) error {
+	cooldown := handoffRejectCooldown
+	if e.permissions != nil {
+		state, err := e.priorAnswer(ctx, proposal.SQL, handoffSeverity(proposal))
+		if err != nil {
+			return err
+		}
+		if state == "not_now" || state == "never_here" {
+			return nil
+		}
+		if state != "" {
+			cooldown = 0
+		}
+		ctx = store.WithQueueDecision(ctx, decision.DecisionID)
+	}
 	var busy bool
 	if err := e.pool.QueryRow(ctx, `/* pg_sage executor */ SELECT EXISTS (
 		SELECT 1 FROM sage.action_queue WHERE identity_key = $1
 		  AND (status = 'pending' OR (status = 'rejected'
 		       AND decided_at > now() - make_interval(secs => $2::double precision))))`,
-		key, handoffRejectCooldown.Seconds()).Scan(&busy); err != nil {
+		key, cooldown.Seconds()).Scan(&busy); err != nil {
 		return fmt.Errorf("check pending handoff: %w", err)
 	}
 	if busy {
@@ -131,7 +148,7 @@ func (e *Executor) queueHandoff(
 		meta.ActionType = request.Contract.ActionType
 	}
 	queueID, err := proposer.ProposeWithMetadata(ctx, e.databaseID, findingID,
-		proposal.SQL, "", decision.RiskTier, withAgentProvenance(ctx, meta))
+		proposal.SQL, proposal.reviewInverse, decision.RiskTier, withAgentProvenance(ctx, meta))
 	if err != nil {
 		return fmt.Errorf("queue handoff: %w", err)
 	}
@@ -139,6 +156,13 @@ func (e *Executor) queueHandoff(
 	e.requestApproval(ctx, "earned L2 handoff "+key, proposal.SQL, decision.RiskTier,
 		decision.DecisionID, queueID)
 	return nil
+}
+
+func handoffSeverity(p CustodianProposal) string {
+	if p.Deadline != nil && p.Deadline.Urgency == policy.UrgencyCritical {
+		return "critical"
+	}
+	return "warning"
 }
 
 // handoffFinding is the open finding that carries the handoff's SQL (the
@@ -158,17 +182,22 @@ func (e *Executor) handoffFinding(
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return 0, fmt.Errorf("read handoff finding: %w", err)
 	}
-	detail, jsonErr := json.Marshal(map[string]any{"feature": proposal.Feature,
-		"targets": proposal.TargetObjects, "evidence": proposal.Evidence})
+	fields := map[string]any{"feature": proposal.Feature,
+		"targets": proposal.TargetObjects, "evidence": proposal.Evidence}
+	if len(proposal.reviewQueries) > 0 {
+		fields["queryids"] = proposal.reviewQueries
+	}
+	detail, jsonErr := json.Marshal(fields)
 	if jsonErr != nil {
 		return 0, fmt.Errorf("encode handoff detail: %w", jsonErr)
 	}
 	err = e.pool.QueryRow(ctx, `/* pg_sage executor */ INSERT INTO sage.findings
 		(category, severity, object_type, object_identifier, title, detail,
-		 recommendation, recommended_sql, status)
-		VALUES ($1, 'warning', 'custodian', $2, $3, $4, $5, $6, 'open') RETURNING id`,
+		 recommendation, recommended_sql, status,rollback_sql)
+		VALUES ($1, $7, 'custodian', $2, $3, $4, $5, $6, 'open',NULLIF($8,'')) RETURNING id`,
 		handoffCategory, key, proposal.Feature+" remediation awaiting approval", detail,
-		"pg_sage earned L2 for this action: approve to run it", proposal.SQL).Scan(&id)
+		"Review this change before it runs.", proposal.SQL, handoffSeverity(proposal),
+		proposal.reviewInverse).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("record handoff finding: %w", err)
 	}

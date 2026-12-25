@@ -273,3 +273,50 @@ describe('DatabaseTable render time', () => {
     expect(median).toBeLessThan(PAGE_COMMIT_CEILING_MS)
   }, 60000)
 })
+
+it('separates periodic visits from outages and links to the exact registration', async () => {
+  fakeServer([runtimeOf(regs[0])])
+  const periodic = reg(999, 'ephemeral', { tier: 'observe_only', id_text: '999' })
+  renderTable([regs[0], regs[1], periodic],
+    { runtimeFor: r => r.id === 1 ? runtimeOf(r) : undefined })
+  const section = await screen.findByTestId('db-observe-only')
+  expect(section).toHaveTextContent(/periodic|periodically/i)
+  expect(section).toHaveTextContent(/without a permanent connection/i)
+  expect(section).toHaveTextContent(/check access issues and expiry/i)
+  expect(within(section).getByRole('columnheader', { name: 'Issues' })).toBeVisible()
+  expect(within(section).getByRole('link', { name: /visit/i }))
+    .toHaveAttribute('href', '#/manage-databases?tab=discovered&registration_id=999')
+  const missing = screen.getByTestId('db-not-running')
+  expect(missing).toHaveTextContent('billing')
+  expect(missing).not.toHaveTextContent('ephemeral')
+  expect(section).not.toHaveTextContent(/not running|connected/i)
+})
+
+it('bounds observation rows even for the whole supported fleet', async () => {
+  fakeServer([])
+  const members = Array.from({ length: 2000 }, (_, i) =>
+    reg(i + 1, 'branch-' + i, { tier: 'observe_only', id_text: String(i + 1) }))
+  renderTable(members, { runtimeFor: () => undefined })
+  const section = await screen.findByTestId('db-observe-only')
+  expect(within(section).getAllByTestId('db-row').length).toBeLessThanOrEqual(50)
+  expect(screen.queryByTestId('db-not-running')).toBeNull()
+  expect(within(section).getByRole('button', { name: /show more/i })).toBeEnabled()
+  fireEvent.click(within(section).getByRole('button', { name: /show more/i }))
+  expect(within(section).getAllByTestId('db-row').length).toBeGreaterThan(50)
+})
+
+it('only matches periodic members by registration, including under a filter', async () => {
+  const stale = { ...runtimeOf(regs[0]), name: 'ephemeral', database_id: undefined }
+  fakeServer([stale])
+  const periodic = reg(98, 'ephemeral', { tier: 'observe_only', id_text: '98' })
+  renderTable([regs[0], periodic], { runtimeFor: () => undefined })
+  const section = await screen.findByTestId('db-observe-only')
+  expect(within(section).getByRole('link', { name: /visit/i })).toHaveAttribute('href',
+    '#/manage-databases?tab=discovered&registration_id=98')
+  await waitFor(() => expect(screen.getByTestId('databases-table')).toBeVisible())
+  expect(screen.getByTestId('databases-table')).not.toHaveTextContent('ephemeral')
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'ephemeral' } })
+  expect(section).toHaveTextContent('ephemeral')
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'absent' } })
+  await waitFor(() => expect(screen.queryByTestId('db-observe-only')).toBeNull())
+})

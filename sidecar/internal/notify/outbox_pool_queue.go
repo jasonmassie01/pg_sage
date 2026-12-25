@@ -47,9 +47,14 @@ func (s *PoolStore) ClaimDue(
 	rows, err := s.pool.Query(qctx, `/* pg_sage */ UPDATE sage.notification_outbox o
 		SET status = 'sending', claimed_until = $1::timestamptz + $3::interval
 		WHERE o.id IN (
-		    SELECT id FROM sage.notification_outbox
-		     WHERE (status = 'pending' AND next_attempt_at <= $1)
-		        OR (status = 'sending' AND claimed_until <= $1)
+		    SELECT n.id FROM sage.notification_outbox n
+		     WHERE ((n.status = 'pending' AND n.next_attempt_at <= $1)
+		        OR (n.status = 'sending' AND n.claimed_until <= $1))
+		      AND NOT EXISTS (SELECT 1 FROM sage.notification_outbox prior
+		        WHERE prior.id < n.id AND prior.channel_id=n.channel_id
+		          AND prior.status IN ('pending','sending')
+		          AND ((prior.database=n.database AND prior.dedup_key=n.dedup_key)
+		            OR (prior.event='summary' AND n.event IN ('finding_resolved','incident_resolved'))))
 		     ORDER BY next_attempt_at, id
 		     LIMIT $2
 		     FOR UPDATE SKIP LOCKED)

@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/pg-sage/sidecar/internal/sqlident"
+	"github.com/pg-sage/sidecar/internal/words"
 )
 
 // maxPartitionDepth bounds the walk down a partition tree.
@@ -101,10 +102,10 @@ func neverScannedParent(x Index, t partitionTree, w StatsWindow, sev string,
 		Object: x.object(), Title: "Index " + x.object() + " was never scanned",
 		Detail: fmt.Sprintf("%s on %s is partitioned: its %d partition indexes (%s) have "+
 			"idx_scan = 0 in total.", x.object(), qualified(x.Schema, x.Table), n,
-			sizeText(size)),
+			words.SizeExact(size)),
 		Recommendation: "Confirm no replica or rare job uses it, then consider dropping it. " +
 			"pg_sage's unused-index rule keeps watching it.",
-		Caveat: windowCaveat(w, now) + " " + partitionDropCaveat,
+		StatsSince: statsSince(w, now), Caveat: windowCaveat(w, now) + " " + partitionDropCaveat,
 		Evidence: []Evidence{{Source: "pg_stat_user_indexes",
 			Ref: fmt.Sprintf("pg_stat_user_indexes.idx_scan summed over the %d partition "+
 				"indexes of %s = 0", n, x.object())}}}, true

@@ -141,9 +141,10 @@ func (v *validator) add(code string, ordinal int, format string, args ...any) {
 }
 
 func (v *validator) planFields() {
+	v.upgradeScope()
 	p := v.plan
-	if n := len(p.Steps); n < 1 || n > MaxSteps {
-		v.add(CodeStepCount, 0, "a plan has 1 to %d steps; this one has %d", MaxSteps, n)
+	if n := len(p.Steps); n < 1 || n > p.stepLimit() {
+		v.add(CodeStepCount, 0, "a plan has 1 to %d steps; this one has %d", p.stepLimit(), n)
 	}
 	if n := utf8.RuneCountInString(p.Goal); n < 1 || n > MaxGoalRunes {
 		v.add(CodeGoalLength, 0, "the goal is 1 to %d characters; this one has %d",
@@ -163,9 +164,10 @@ func (v *validator) planFields() {
 	v.textBound(0, "model", p.Model, maxRefRunes)
 	v.textBound(0, "prompt_version", p.PromptVersion, maxVersionRunes)
 	v.textBound(0, "created_by", p.CreatedBy, maxRefRunes)
-	if len(p.Scope.Objects) > maxListItems || len(p.Scope.QueryIDs) > maxListItems {
+	objectLimit := max(maxListItems, p.stepLimit())
+	if len(p.Scope.Objects) > objectLimit || len(p.Scope.QueryIDs) > maxListItems {
 		v.add(CodeTextTooLong, 0, "the scope lists at most %d objects and %d query ids",
-			maxListItems, maxListItems)
+			objectLimit, maxListItems)
 	}
 	for _, o := range p.Scope.Objects {
 		v.textBound(0, "scope object", o, maxRefRunes)
@@ -179,11 +181,12 @@ func (v *validator) textBound(ordinal int, field, s string, max int) {
 }
 
 func (v *validator) ordinals() {
+	limit := v.plan.stepLimit()
 	seen := map[int]bool{}
 	for _, s := range v.plan.Steps {
-		if s.Ordinal < 1 || s.Ordinal > MaxSteps {
+		if s.Ordinal < 1 || s.Ordinal > limit {
 			v.add(CodeOrdinalInvalid, s.Ordinal, "step ordinal %d is outside 1..%d",
-				s.Ordinal, MaxSteps)
+				s.Ordinal, limit)
 		}
 		if seen[s.Ordinal] {
 			v.add(CodeOrdinalDuplicate, s.Ordinal, "two steps have ordinal %d", s.Ordinal)

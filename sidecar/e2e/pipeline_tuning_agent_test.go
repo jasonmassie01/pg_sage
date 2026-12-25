@@ -17,6 +17,8 @@ import (
 	"github.com/pg-sage/sidecar/internal/facts"
 	"github.com/pg-sage/sidecar/internal/llm"
 	"github.com/pg-sage/sidecar/internal/optimizer"
+	"github.com/pg-sage/sidecar/internal/schema"
+	"github.com/pg-sage/sidecar/internal/testdb"
 	"github.com/pg-sage/sidecar/internal/tuning"
 	"github.com/pg-sage/sidecar/internal/verify"
 )
@@ -55,17 +57,25 @@ func tuningWorkload(t *testing.T, pool *pgxpool.Pool) (int64, *collector.Snapsho
 	}
 	var qid, calls int64
 	if err := pool.QueryRow(ctx, `SELECT queryid, calls FROM pg_stat_statements
-		WHERE query LIKE '%public.tun_e2e WHERE customer_id%' ORDER BY calls DESC LIMIT 1`).
+		WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database())
+		  AND query=$1 ORDER BY calls DESC LIMIT 1`, q).
 		Scan(&qid, &calls); err != nil {
 		t.Fatalf("pg_stat_statements: %v", err)
 	}
+	if qid == 0 || calls < 40 {
+		t.Fatalf("incomplete workload identity: queryid=%d calls=%d", qid, calls)
+	}
 	tbl := []collector.TableStats{{SchemaName: "public", RelName: "tun_e2e",
-		NLiveTup: 100000, TableBytes: 8 << 20, Relpersistence: "p"}}
+		NLiveTup: 100000, NTupIns: 100000, SeqTupRead: calls * 100000,
+		TableBytes: 8 << 20, Relpersistence: "p"}}
 	idx := []collector.IndexStats{{SchemaName: "public", RelName: "tun_e2e",
 		IndexRelName: "tun_e2e_pkey", IsUnique: true, IsPrimary: true, IsValid: true,
 		IndexDef: "CREATE UNIQUE INDEX tun_e2e_pkey ON public.tun_e2e USING btree (id)"}}
 	now := time.Now()
-	prev := &collector.Snapshot{CollectedAt: now.Add(-5 * time.Minute), Tables: tbl,
+	initial := tbl[0]
+	initial.SeqTupRead = 10 * 100000
+	prev := &collector.Snapshot{CollectedAt: now.Add(-5 * time.Minute),
+		Tables:  []collector.TableStats{initial},
 		Indexes: idx, Queries: []collector.QueryStats{{QueryID: qid, Query: q, Calls: 10,
 			TotalExecTime: 10}}}
 	cur := &collector.Snapshot{CollectedAt: now, Tables: tbl, Indexes: idx,
@@ -96,26 +106,90 @@ func e2eTuningAgent(t *testing.T, pool *pgxpool.Pool, model tuning.Model) *tunin
 		Store: tuning.NewPostgresStore(pool, version, catalogread.Default())}, logf)
 }
 
+// Each tuning test owns its recommendation, rejection and workload history.
+// The agent also returns still-open proposals from the connected database.
+func tuningDatabase(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	pool, err := pgxpool.New(t.Context(), testdb.CreateDatabase(t, "tuning_agent"))
+	if err != nil {
+		t.Fatal("configure the tuning fixture connection")
+	}
+	t.Cleanup(pool.Close)
+	if err := schema.Bootstrap(t.Context(), pool); err != nil {
+		t.Fatalf("bootstrap the tuning database: %v", err)
+	}
+	mustExec(t, pool, `CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
+		CREATE EXTENSION IF NOT EXISTS hypopg`)
+	return pool
+}
+
+// Simulate a completed day of the same lookup at the measured query ID.
+// The hourly history and snapshot counters are simulated. Count every
+// inserted row and one full scan per lookup on the unindexed customer ID.
+// HypoPG and the executor use the live table.
+func seedTuningDay(t *testing.T, pool *pgxpool.Pool, qid int64,
+	prev, cur *collector.Snapshot) {
+	t.Helper()
+	cur.System.RelationStatsEpoch = cur.CollectedAt.Add(-24 * time.Hour)
+	prev.System.RelationStatsEpoch = cur.System.RelationStatsEpoch
+	tag, err := pool.Exec(t.Context(), `WITH covered AS (
+		INSERT INTO sage.query_rollup_coverage
+			(hour,sampled_exec_ms,sampled_queryids,epoch_breaks,dealloc_delta,snapshots,epoch_source)
+		SELECT date_trunc('hour',now(),'UTC')-h*interval '1 hour',60000,1,0,0,4,'recorded'
+		FROM generate_series(1,24) h RETURNING hour)
+		INSERT INTO sage.query_rollup_hourly
+			(queryid,hour,calls,exec_ms,rows,shared_blks_hit,shared_blks_read,
+			 temp_blks_read,temp_blks_written,epoch_break,pairs)
+		SELECT $1,hour,480,60000,9600,20000,1000,0,0,false,3 FROM covered`, qid)
+	if err != nil || tag.RowsAffected() != 24 {
+		t.Fatalf("seed a full day for the workload: hours=%d err=%v", tag.RowsAffected(), err)
+	}
+}
+
 func TestPipelineTuningAgentProposalRunsThroughTheExecutor(t *testing.T) {
-	pool := pipelinePool(t)
-	mustExec(t, pool, "CREATE EXTENSION IF NOT EXISTS hypopg")
+	pool := tuningDatabase(t)
 	qid, prev, cur := tuningWorkload(t, pool)
-	agent := e2eTuningAgent(t, pool, &e2eModel{answers: []string{`{"proposals":[{"type":` +
+	if _, admitted := proposeTuningIndex(t, pool, prev, cur); admitted {
+		t.Fatal("the index was admitted without a complete hour of history")
+	}
+	if _, _, exists := indexAccessMethod(t, pool, "tun_e2e_customer_idx"); exists {
+		t.Fatal("the cold tuning proposal built an index")
+	}
+	seedTuningDay(t, pool, qid, prev, cur)
+	f, admitted := proposeTuningIndex(t, pool, prev, cur)
+	if !admitted || f.RecommendedSQL == "" ||
+		f.Detail["what_if_verdict"] != optimizer.WhatIfVerified {
+		t.Fatalf("admitted=%t verdict=%v", admitted, f.Detail["what_if_verdict"])
+	}
+	executeTuningIndex(t, pool, f, qid)
+}
+
+func proposeTuningIndex(t *testing.T, pool *pgxpool.Pool,
+	prev, cur *collector.Snapshot) (analyzer.Finding, bool) {
+	t.Helper()
+	model := &e2eModel{answers: []string{`{"proposals":[{"type":` +
 		`"index_create","ddl":"CREATE INDEX CONCURRENTLY tun_e2e_customer_idx ON ` +
-		`public.tun_e2e (customer_id)","evidence":["S1"],"expected_change_pct":-50}]}`}})
+		`public.tun_e2e (customer_id)","evidence":["S1"],"expected_change_pct":-50}]}`}}
+	agent := e2eTuningAgent(t, pool, model)
 	out, err := agent.Tune(context.Background(), cur, prev)
 	if err != nil {
 		t.Fatalf("tune: %v", err)
 	}
-	var f analyzer.Finding
+	if len(model.answers) != 0 {
+		t.Fatal("the tuning agent never requested the scripted proposal")
+	}
 	for _, cand := range out.Findings {
-		if cand.Category == optimizer.OptimizerCategory {
-			f = cand
+		if cand.Category == optimizer.OptimizerCategory &&
+			analyzer.OptimizerFindingTable(cand) == "public.tun_e2e" &&
+			cand.Detail["producer"] == tuning.Producer {
+			return cand, true
 		}
 	}
-	if f.RecommendedSQL == "" || f.Detail["what_if_verdict"] != optimizer.WhatIfVerified {
-		t.Fatalf("admitted finding = %+v", f)
-	}
+	return analyzer.Finding{}, false
+}
+
+func executeTuningIndex(t *testing.T, pool *pgxpool.Pool, f analyzer.Finding, qid int64) {
+	t.Helper()
 	cfg := autonomousConfig()
 	cfg.Verify.IOCapacity = &config.IOCapacityConfig{ReadWriteMBps: 1000, WALMBps: 1000}
 	an, ex := newPipelineExecutor(t, pool, cfg)

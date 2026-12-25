@@ -46,7 +46,9 @@ describe('DatabasesPage', () => {
       await waitFor(() => expect(
         screen.getByTestId('fleet-read-only'),
       ).toHaveTextContent(/edit the YAML file/i))
-      expect(await screen.findByText('orders')).toBeInTheDocument()
+      const panel = await screen.findByRole('tabpanel', { name: 'Databases' })
+      expect(panel).toContainElement(await screen.findByText('orders'))
+      expect(panel).toContainElement(screen.getByTestId('fleet-help'))
       await waitFor(() => expect(
         screen.getByTestId('fleet-findings-empty'),
       ).toBeInTheDocument())

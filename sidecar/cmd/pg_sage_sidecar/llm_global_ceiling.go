@@ -26,6 +26,9 @@ const (
 func deriveGlobalCeiling(
 	parent config.LLMConfig, entries []llmRegistryEntry, fleetTotal int,
 ) (int64, string) {
+	if parent.UseDailyTokens {
+		return int64(parent.DailyTokens), "daily_tokens"
+	}
 	if parent.GlobalTokenBudgetDaily > 0 {
 		return int64(parent.GlobalTokenBudgetDaily), globalSourceConfigured
 	}
@@ -63,6 +66,13 @@ func (r *llmClientRegistry) refreshGlobalLocked() {
 	}
 	ceiling, source := deriveGlobalCeiling(r.parentLocked(), r.entries, activeFleetTotal())
 	before := r.global.Status()
+	names := map[string]bool{}
+	for _, entry := range r.entries {
+		if entry.database != "" {
+			names[entry.database] = true
+		}
+	}
+	r.global.SetDatabases(len(names))
 	r.global.SetCeiling(ceiling, source)
 	if before.Ceiling == ceiling && before.Source == source && r.globalLogged {
 		return
@@ -82,6 +92,8 @@ func formatTokensPerDay(tokens int64) string {
 
 func globalCeilingDerivation(source string) string {
 	switch source {
+	case "daily_tokens":
+		return "llm.daily_tokens"
 	case globalSourceConfigured:
 		return "llm.global_token_budget_daily"
 	case globalSourceFleet:

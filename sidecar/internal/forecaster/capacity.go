@@ -46,6 +46,16 @@ func ResolveCapacity(ctx context.Context, declared int64, src runway.CapacitySou
 	c := Capacity{Managed: src != nil}
 	if src != nil {
 		bytes, source, ok := src(ctx)
+		if source == runway.CapacityDeclared {
+			c.Managed = false
+			if declared > 0 {
+				bytes, ok = float64(declared), true
+			}
+			if ok && bytes > 0 && !math.IsInf(bytes, 1) {
+				return Capacity{Bytes: bytes, Source: CapacityDeclared}
+			}
+			return Capacity{Source: CapacityUndeclared}
+		}
 		if ok && bytes > 0 && !math.IsInf(bytes, 1) {
 			c.Bytes, c.Source = bytes, CapacityProviderTelemetry
 			return c

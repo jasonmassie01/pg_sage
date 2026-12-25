@@ -73,23 +73,23 @@ func readSetupRequest(w http.ResponseWriter, r *http.Request) (setupRequest, boo
 	var req setupRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxSetupBody))
 	if err := dec.Decode(&req); err != nil {
-		jsonError(w, "body must be JSON: {\"database\": ..., \"step\": ...}",
+		deny(w, "body must be JSON: {\"database\": ..., \"step\": ...}",
 			http.StatusBadRequest)
 		return req, false
 	}
 	switch req.Step {
 	case onboarding.SetupModel, onboarding.SetupChannel, onboarding.SetupAutonomy:
 	default:
-		jsonError(w, fmt.Sprintf("unknown setup step %q (want model, channel or autonomy)",
+		deny(w, fmt.Sprintf("unknown setup step %q (want model, channel or autonomy)",
 			req.Step), http.StatusBadRequest)
 		return req, false
 	}
 	if req.Database == "" || req.Database == "all" {
-		jsonError(w, "choose one database (\"database\")", http.StatusBadRequest)
+		deny(w, "choose one database (\"database\")", http.StatusBadRequest)
 		return req, false
 	}
 	if err := validateDatabaseParam(req.Database); err != nil {
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 		return req, false
 	}
 	return req, true
@@ -122,7 +122,7 @@ func unfinishedSetup(ctx context.Context, reader onboardingReader, database,
 func onboardingSetupHandler(reader onboardingReader, now func() time.Time) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if reader == nil {
-			jsonError(w, "onboarding unavailable", http.StatusServiceUnavailable)
+			deny(w, "onboarding unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		req, ok := readSetupRequest(w, r)
@@ -130,16 +130,16 @@ func onboardingSetupHandler(reader onboardingReader, now func() time.Time) http.
 			return
 		}
 		if _, found := reader.Names(req.Database); !found {
-			jsonError(w, "database not found", http.StatusNotFound)
+			deny(w, "database not found", http.StatusNotFound)
 			return
 		}
 		if why := unfinishedSetup(r.Context(), reader, req.Database, req.Step); why != "" {
-			jsonError(w, why, http.StatusConflict)
+			deny(w, why, http.StatusConflict)
 			return
 		}
 		recorded, err := reader.RecordSetup(r.Context(), req.Database, req.Step, now())
 		if errors.Is(err, onboarding.ErrNotInitialized) {
-			jsonError(w, "onboarding of this database has not started yet; retry "+
+			deny(w, "onboarding of this database has not started yet; retry "+
 				"once it is connected", http.StatusConflict)
 			return
 		}

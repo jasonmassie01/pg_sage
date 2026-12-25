@@ -11,7 +11,7 @@ const (
 	DefaultAskDailyTokensPerUser     = 100000
 	DefaultAskMaxTokensPerQuestion   = 40000
 	DefaultAskRetentionDays          = 30
-	DefaultAskMaxSecondsPerQuestion  = 60
+	DefaultAskMaxSecondsPerQuestion  = 90
 	DefaultAskMaxConcurrentRuns      = 4
 
 	maxAskDailyTokens        = 100_000_000
@@ -33,7 +33,7 @@ type AskConfig struct {
 	DailyTokensPerUser     int  `yaml:"daily_tokens_per_user" doc:"Ask Sage's daily LLM tokens for one user or MCP token on one database; at most daily_tokens_per_database. Range 0-100000000. Default: 100000."`
 	MaxTokensPerQuestion   int  `yaml:"max_tokens_per_question" doc:"Most LLM tokens one question may use across its model calls. Range 4000-200000. Default: 40000."`
 	RetentionDays          int  `yaml:"retention_days" doc:"Days a conversation is kept after its last question, with its answers. Range 1-3650. Default: 30."`
-	MaxSecondsPerQuestion  int  `yaml:"max_seconds_per_question" doc:"Wall clock of one question (each model call is still bounded at 15 s). The ask API route gets this plus 5 s; MCP calls keep their own deadline. Range 15-300. Default: 60."`
+	MaxSecondsPerQuestion  int  `yaml:"max_seconds_per_question" doc:"Time for one question. Reasoning models default to 180 seconds unless this is set. Range 15-300. Default: 90."`
 	MaxConcurrentRuns      int  `yaml:"max_concurrent_runs" doc:"Asynchronous Ask Sage runs (the dashboard's questions) at once per database on one sidecar; one more is refused with HTTP 429 and Retry-After. Range 1-16. Default: 4."`
 }
 

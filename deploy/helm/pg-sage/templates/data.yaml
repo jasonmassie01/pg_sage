@@ -1,0 +1,23 @@
+{{- if not .Values.persistence.existingClaim -}}
+{{- if .Values.persistence.enabled -}}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "pg-sage.fullname" . | trunc 58 | trimSuffix "-" }}-data
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    {{- include "pg-sage.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- with .Values.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: 64Mi
+{{- else if not .Values.secrets.encryptionKeyKey }}
+{{- fail "Set secrets.encryptionKeyKey when persistent storage is disabled." }}
+{{- end }}
+{{- end }}

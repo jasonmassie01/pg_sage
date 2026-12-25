@@ -18,10 +18,11 @@ import (
 
 // mkdocsConfig is the part of mkdocs.yml these checks read.
 type mkdocsConfig struct {
-	DocsDir    string                       `yaml:"docs_dir"`
-	Nav        []any                        `yaml:"nav"`
-	NotInNav   string                       `yaml:"not_in_nav"`
-	Validation map[string]map[string]string `yaml:"validation"`
+	DocsDir     string                       `yaml:"docs_dir"`
+	Nav         []any                        `yaml:"nav"`
+	ExcludeDocs string                       `yaml:"exclude_docs"`
+	NotInNav    string                       `yaml:"not_in_nav"`
+	Validation  map[string]map[string]string `yaml:"validation"`
 }
 
 // internalNotePattern names files that are working notes, not user docs:

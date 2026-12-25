@@ -73,7 +73,7 @@ func (g *gateRun) newEngine(owner string, lease time.Duration) *Engine {
 		_ = ex.Shutdown(c)
 	})
 	e, err := NewEngine(EngineConfig{Pool: g.pool, Executor: ex,
-		Waits: ex.VerificationWaits(), Verdicts: NewDBVerdicts(g.pool), Notify: g.notes,
+		Waits: ex.VerificationWaits(), Verdicts: fixtureDBVerdicts(g.pool), Notify: g.notes,
 		Now: g.dbNow, Owner: owner, Lease: lease, Database: "gate"})
 	if err != nil {
 		g.t.Fatalf("NewEngine: %v", err)

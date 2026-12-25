@@ -16,3 +16,6 @@ func (a *Applier) Apply(ctx context.Context, sql string) error {
 
 // Pick hands the raw helper on as a value: still Rule B.
 func Pick() any { return exec.ExecConcurrently }
+
+// Expand hands the policy-controlled migration path on as a value.
+func Expand() any { return exec.ApplyMigration }

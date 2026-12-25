@@ -23,6 +23,7 @@ func TestRuleAutovacuumTuning_HappyPath(t *testing.T) {
 		avTuneTable("public", "orders", 12_000_000, 10_000_000, 3_000_000),
 	}}
 
+	snap.ConfigData = avHoldSettings("0.2")
 	findings := ruleAutovacuumTuning(snap, nil, cfg, nil)
 	if len(findings) != 1 {
 		t.Fatalf("expected 1 finding, got %d", len(findings))

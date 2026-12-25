@@ -2,6 +2,11 @@ import { useState } from 'react'
 import { useAPI } from '../../hooks/useAPI'
 import { useToast } from '../../components/Toast'
 import { formatTime } from '../../lib/time'
+import { EvidenceLink } from './EvidenceLink'
+import { cardURL, queueID, validDatabase } from '../actions/cardBinding'
+import { PendingReview } from '../actions/PendingReview'
+import { pendingProblem, pendingTargets } from '../actions/pendingDecision'
+import { usePendingActions } from '../actions/usePendingActions'
 
 // Sage SRE actions of an investigation (AI-SRE-SPEC §9): the proposed
 // mitigation with its exact target, cited evidence, repair contract and
@@ -53,23 +58,34 @@ async function post(url, body) {
   return data
 }
 
-export function ActionProposals({ database, investigationId, user }) {
+export function ActionProposals(props) {
+  const { database, investigationId, user } = props
+  const scope = JSON.stringify([database, investigationId, user?.id, user?.role])
+  return <ProposalScope key={scope} {...props} />
+}
+
+function ProposalScope({ database, investigationId, user, onCite }) {
   const path = proposalsPath(database, investigationId)
-  const { data, refetch } = useAPI(path, 15000)
+  const { data, refetch, stale, error } = useAPI(path, 15000)
   const items = data?.items || []
+  if (stale || error || !Array.isArray(items) || items.some(p => !p ||
+    (p.state === 'requested' && (p.database !== database ||
+      p.investigation_id !== investigationId || !validDatabase(database))))) {
+    return <p role="alert">Could not verify changes for this issue. Refresh before deciding.</p>
+  }
   if (items.length === 0) return null
   return (
     <div data-testid="action-proposals" className="space-y-2">
       <div className="font-medium" style={strong}>Proposed change</div>
       {items.map(p => (
         <ProposalCard key={p.id} proposal={p} database={database} path={path}
-          operator={canOperate(user)} onDone={refetch} />
+          operator={canOperate(user)} onDone={refetch} onCite={onCite} />
       ))}
     </div>
   )
 }
 
-function ProposalCard({ proposal: p, database, path, operator, onDone }) {
+function ProposalCard({ proposal: p, database, path, operator, onDone, onCite }) {
   if (p.state === 'ineligible') {
     return (
       <div data-testid={`action-proposal-${p.id}`} className="rounded border p-2"
@@ -86,7 +102,7 @@ function ProposalCard({ proposal: p, database, path, operator, onDone }) {
         <span className="font-medium" style={strong}>{stateLabel(p)}</span>
         <code style={strong}>{p.sql}</code>
       </div>
-      <Target target={p.target} evidenceIDs={p.evidence_ids || []} />
+      <Target target={p.target} evidenceIDs={p.evidence_ids || []} onCite={onCite} />
       <Contract contract={p.contract || {}} />
       <Policy policy={p.policy || {}} />
       {p.reason && <div style={muted}>Reason: {p.reason} {p.detail}</div>}
@@ -98,7 +114,7 @@ function ProposalCard({ proposal: p, database, path, operator, onDone }) {
   )
 }
 
-function Target({ target, evidenceIDs }) {
+function Target({ target, evidenceIDs, onCite }) {
   if (!target) return null
   return (
     <div style={muted}>
@@ -107,10 +123,7 @@ function Target({ target, evidenceIDs }) {
       {target.blocking}; observed {formatTime(target.observed_at)}.
       {' '}Evidence:{' '}
       {evidenceIDs.map(id => (
-        <a key={id} href={`#evidence-${id}`} data-testid={`evidence-link-${id}`}
-          className="underline mr-1" style={{ color: 'var(--accent)' }}>
-          evidence
-        </a>
+        <EvidenceLink key={id} id={id} onCite={onCite} className="underline mr-1" />
       ))}
     </div>
   )
@@ -159,7 +172,6 @@ function Recovery({ recovery }) {
 function Controls({ proposal: p, database, path, onDone }) {
   const toast = useToast()
   const [busy, setBusy] = useState(false)
-  const [reason, setReason] = useState('')
   async function run(url, body, done) {
     setBusy(true)
     try {
@@ -172,8 +184,6 @@ function Controls({ proposal: p, database, path, onDone }) {
       setBusy(false)
     }
   }
-  const queue = p.approval?.queue_id
-  const db = encodeURIComponent(database)
   if (p.state === 'proposed' && p.policy?.decision === 'execute') {
     return (
       <button type="button" data-testid="action-request" disabled={busy}
@@ -184,24 +194,85 @@ function Controls({ proposal: p, database, path, onDone }) {
       </button>
     )
   }
-  if (p.state !== 'requested' || p.approval?.status !== 'pending' || !queue) return null
+  if (p.state !== 'requested' || p.approval?.status !== 'pending') return null
+  const row = proposalRow(p)
+  if (!row) return <p role="alert">
+    Could not verify the backend and the change awaiting approval.
+  </p>
+  const version = JSON.stringify([p.version, p.target, row])
+  return <RequestedDecision key={version} row={row} database={database} onDone={onDone} />
+}
+
+// The card names the backend in UTC. Preserve sub-millisecond digits because a
+// PID can be reused. The target's observed database can differ from the alias.
+function signalTarget(target) {
+  const { pid, backend_start: start } = target || {}
+  if (!Number.isInteger(pid) || pid < 1 || pid > 2147483647 || typeof start !== 'string') {
+    return null
+  }
+  const stamp = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d{1,9})?(Z|[+-]\d\d:\d\d)$/.exec(start)
+  if (!stamp) return null
+  const second = Date.parse(stamp[1] + stamp[3])
+  if (!Number.isFinite(second)) return null
+  const fraction = (stamp[2] || '').replace(/0+$/, '').replace(/\.$/, '')
+  const utc = new Date(second).toISOString().split('.')[0] + fraction + 'Z'
+  return `backend pid ${pid} started ${utc}`
+}
+
+function proposalRow(p) {
+  const id = queueID(p.approval.queue_id)
+  const signal = signalTarget(p.target)
+  if (!signal || !id || id !== queueID(p.queue_id) || !queueID(p.finding_id) ||
+      p.class !== 'cancel_backend' || p.sql !== `SELECT pg_cancel_backend(${p.target.pid})`) {
+    return null
+  }
+  return {
+    id, database_name: p.database, status: p.approval.status,
+    proposed_sql: p.sql, action_type: p.class, action_risk: p.policy?.risk_tier,
+    eligible: p.policy?.decision === 'execute', finding_id: p.finding_id,
+    signal_target: signal, expires_at: p.approval.expires_at,
+  }
+}
+
+function RequestedDecision({ row, database, onDone }) {
+  const actions = usePendingActions(pendingTargets([row], [], database), onDone)
+  const decision = actions.forRow(row)
+  const { busy, current, open, target } = decision
+  if (target.problem) return <p role="alert">{target.problem} Refresh before deciding.</p>
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <button type="button" data-testid="action-approve" disabled={busy}
-        className="rounded px-2 py-1" style={buttonStyle}
-        onClick={() => run(`/api/v1/actions/${queue}/approve?database=${db}`, null,
-          'Approved; pg_sage rechecks the target and runs it')}>
-        Approve
-      </button>
-      <input data-testid="action-deny-reason" aria-label="Reason for denying"
-        className="rounded border px-1" style={boxStyle} value={reason}
-        placeholder="Reason for denying" onChange={e => setReason(e.target.value)} />
-      <button type="button" data-testid="action-deny" disabled={busy || !reason.trim()}
-        className="rounded px-2 py-1" style={buttonStyle}
-        onClick={() => run(`/api/v1/actions/${queue}/reject?database=${db}`,
-          { reason: reason.trim() }, 'Denied')}>
-        Deny
-      </button>
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" data-testid="action-approve"
+          disabled={busy || !row.eligible || !!current} onClick={() => open('approve')}
+          className="rounded px-2 py-1" style={buttonStyle}>
+          Review and approve…
+        </button>
+        <Denial decision={decision} />
+      </div>
+      {current && <PendingReview decision={decision} />}
     </div>
   )
+}
+
+function Denial({ decision }) {
+  const [reason, setReason] = useState('')
+  const { busy, target } = decision
+  const ready = !!reason.trim() && !busy
+  const query = useAPI(ready ? cardURL(target.db, target.row.id) : null, 0)
+  const problem = ready && !query.loading && pendingProblem(query, target)
+  const deny = () => {
+    decision.send(query.data.card, 'reject', reason)
+    setReason('')
+  }
+  return <>
+    <input data-testid="action-deny-reason" aria-label="Reason for denying" disabled={busy}
+      className="max-w-full rounded border px-1" style={boxStyle} value={reason}
+      placeholder="Reason for denying" onChange={e => setReason(e.target.value)} />
+    <button type="button" data-testid="action-deny" disabled={!ready || query.loading || !!problem}
+      className="rounded px-2 py-1" style={buttonStyle} onClick={deny}>
+      Deny
+    </button>
+    {ready && query.loading && <p role="status">Checking the current request…</p>}
+    {problem && <p role="alert">{problem} Refresh before denying.</p>}
+  </>
 }

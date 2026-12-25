@@ -33,7 +33,7 @@ func (gate *authorizationGate) dropRestoreDecision(
 	default:
 		return blocked(ReasonUnknownTrustLevel, runtime.TrustLevel)
 	}
-	doc, decision, stop, note := gate.documentDecision(ctx, req)
+	doc, decision, stop, note := gate.documentDecision(ctx, req, runtime)
 	if stop {
 		return note.stamp(decision)
 	}

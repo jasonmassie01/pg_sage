@@ -7,8 +7,9 @@ import (
 )
 
 var (
-	reWhitespace  = regexp.MustCompile(`\s+`)
-	reInList      = regexp.MustCompile(`(?i)in\s*\([^)]+\)`)
+	reWhitespace = regexp.MustCompile(`\s+`)
+	reInList     = regexp.MustCompile(`(?i)\bin\s*\(\s*(?:\$\d+|\?|'[^']*')` +
+		`(?:\s*,\s*(?:\$\d+|\?|'[^']*'))*\s*\)`)
 	reNumericLit  = regexp.MustCompile(`\b\d+\.?\d*\b`)
 	reParamMarker = regexp.MustCompile(`\$\d+`)
 )
@@ -54,6 +55,7 @@ func GroupByFingerprint(queries []QueryInfo) []QueryInfo {
 	type group struct {
 		rep         QueryInfo
 		totalCalls  int64
+		ids         []int64
 		totalTimeMs float64
 	}
 
@@ -68,6 +70,9 @@ func GroupByFingerprint(queries []QueryInfo) []QueryInfo {
 			groups[fp] = g
 			order = append(order, fp)
 		}
+		if q.QueryID != 0 {
+			g.ids = append(g.ids, q.QueryID)
+		}
 		g.totalCalls += q.Calls
 		g.totalTimeMs += q.TotalTimeMs
 		if q.Calls > g.rep.Calls {
@@ -79,11 +84,11 @@ func GroupByFingerprint(queries []QueryInfo) []QueryInfo {
 	for _, fp := range order {
 		g := groups[fp]
 		result = append(result, QueryInfo{
-			QueryID:     g.rep.QueryID,
+			QueryID: g.rep.QueryID, QueryIDs: g.ids,
 			Text:        g.rep.Text,
 			Calls:       g.totalCalls,
 			TotalTimeMs: g.totalTimeMs,
-			MeanTimeMs:  g.totalTimeMs / float64(g.totalCalls),
+			MeanTimeMs:  g.totalTimeMs / float64(max(g.totalCalls, 1)),
 		})
 	}
 

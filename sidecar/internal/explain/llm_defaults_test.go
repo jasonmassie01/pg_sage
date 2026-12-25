@@ -55,6 +55,15 @@ func TestExplainDefaultsCallConfiguredLLM(t *testing.T) {
 	defer srv.Close()
 	defaults := config.DefaultConfig()
 	defaults.LLM.Endpoint, defaults.LLM.APIKey = srv.URL, "k"
+	defaults.LLM.Model = ""
+	missing := NewWithLLM(nil, &defaults.Explain, llm.New(&defaults.LLM, noopLogFn),
+		noopLogFn)
+	original := deterministicResult()
+	missing.enhanceWithLLM(context.Background(), original)
+	if calls.Load() != 0 || original.Summary != "deterministic summary" {
+		t.Fatalf("unnamed provider contacted or text changed: %d, %q", calls.Load(), original.Summary)
+	}
+	defaults.LLM.Model = "fixture"
 	ex := NewWithLLM(nil, &defaults.Explain, llm.New(&defaults.LLM, noopLogFn),
 		noopLogFn)
 	result := deterministicResult()

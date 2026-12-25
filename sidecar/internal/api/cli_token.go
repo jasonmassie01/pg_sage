@@ -48,6 +48,7 @@ var cliTokenRoutes = []cliTokenRoute{
 	{http.MethodGet, []string{"actions", "pending"}, mcptoken.ScopeRead, false, false},
 	{http.MethodGet, []string{"whynot"}, mcptoken.ScopeRead, false, false},
 	{http.MethodGet, []string{"approvals", "{id}"}, mcptoken.ScopeRead, true, false},
+	{http.MethodGet, []string{"changes", "{id}"}, mcptoken.ScopeRead, true, false},
 	{http.MethodPost, []string{"approvals", "{id}", "approve"}, mcptoken.ScopeApprove, true,
 		false},
 	// cli-01b: `config diff` and `config export`; the routes gate on admin.
@@ -130,7 +131,7 @@ func authenticateCLIToken(w http.ResponseWriter, r *http.Request, tokens lintTok
 	secret string, route cliTokenRoute) (*auth.User, mcp.Principal, bool) {
 	scope := route.scope
 	if tokens == nil {
-		jsonError(w, "token validation unavailable: no control database; sign in instead",
+		deny(w, "token validation unavailable: no control database; sign in instead",
 			http.StatusServiceUnavailable)
 		return nil, mcp.Principal{}, false
 	}
@@ -146,17 +147,17 @@ func authenticateCLIToken(w http.ResponseWriter, r *http.Request, tokens lintTok
 	case err != nil:
 		slog.Error("CLI route token validation failed", "path", r.URL.Path, "err", err)
 		w.Header().Set("Retry-After", "5")
-		jsonError(w, "token validation unavailable", http.StatusServiceUnavailable)
+		deny(w, "token validation unavailable", http.StatusServiceUnavailable)
 		return nil, mcp.Principal{}, false
 	case grant.Kind != mcptoken.KindOperator:
 		refuseAgentToken(w, route.approval)
 		return nil, mcp.Principal{}, false
 	case !slices.Contains(grant.Scopes, scope):
-		sreErrorCode(w, "the token lacks the "+scope+" scope this route needs",
+		denyCode(w, "the token lacks the "+scope+" scope this route needs",
 			"scope_missing", http.StatusForbidden)
 		return nil, mcp.Principal{}, false
 	case grant.OwnerUserID <= 0 || !slices.Contains(viewerRoles, grant.OwnerRole):
-		jsonError(w, "insufficient permissions", http.StatusForbidden)
+		deny(w, "insufficient permissions", http.StatusForbidden)
 		return nil, mcp.Principal{}, false
 	}
 	user := &auth.User{ID: grant.OwnerUserID, Role: grant.OwnerRole}
@@ -166,11 +167,11 @@ func authenticateCLIToken(w http.ResponseWriter, r *http.Request, tokens lintTok
 // refuseAgentToken answers an agent token: an approval is a person's.
 func refuseAgentToken(w http.ResponseWriter, approval bool) {
 	if approval {
-		sreErrorCode(w, "an agent token can never approve a change; a person approves "+
+		denyCode(w, "an agent token can never approve a change; a person approves "+
 			"with an operator token", "approval_reserved_for_humans", http.StatusForbidden)
 		return
 	}
-	sreErrorCode(w, "an agent token cannot use the decision routes; use an operator token",
+	denyCode(w, "an agent token cannot use the decision routes; use an operator token",
 		"agent_token", http.StatusForbidden)
 }
 
@@ -179,7 +180,7 @@ func refuseAgentToken(w http.ResponseWriter, approval bool) {
 func allowTokenScope(w http.ResponseWriter, r *http.Request, p mcp.Principal,
 	route cliTokenRoute) bool {
 	if route.fleetWide && p.Databases != nil {
-		sreErrorCode(w, "this route reads process-wide settings; a token limited to some "+
+		denyCode(w, "this route reads process-wide settings; a token limited to some "+
 			"databases cannot read it", "fleet_token_required", http.StatusForbidden)
 		return false
 	}
@@ -195,11 +196,11 @@ func allowTokenDatabase(w http.ResponseWriter, r *http.Request, p mcp.Principal)
 	named := oneDatabase(r.URL.Query().Get("database"))
 	switch {
 	case named == "":
-		sreErrorCode(w, "this token is limited to some databases: name one with ?database=",
+		denyCode(w, "this token is limited to some databases: name one with ?database=",
 			"database_required", http.StatusForbidden)
 		return false
 	case !p.MayUseDatabase(named):
-		jsonError(w, "database not found", http.StatusNotFound)
+		deny(w, "database not found", http.StatusNotFound)
 		return false
 	}
 	return true

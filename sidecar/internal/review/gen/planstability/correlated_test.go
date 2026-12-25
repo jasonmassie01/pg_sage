@@ -126,7 +126,10 @@ func TestGenerate_CorrelatedNeedsTwoEqualityColumnsAndAPlan(t *testing.T) {
 
 // The ANALYZE the generator proposes is one the executor runs.
 func TestAnalyzeStepIsExecutable(t *testing.T) {
-	sql := analyzeSQL("public", "users", "deleted_at")
+	sql := analyzeSQL("public", "users")
+	if !executor.SingleAnalyze(sql) {
+		t.Fatalf("not admitted: %q", sql)
+	}
 	if got := executor.ActionTypeForSQL(sql); got != "analyze_table" {
 		t.Fatalf("%q classifies as %q", sql, got)
 	}

@@ -83,7 +83,7 @@ func assertDBFieldsNil(t *testing.T, iv *SystemInterval) {
 func TestSystemInterval_ExactRatioAndDeltas(t *testing.T) {
 	prev := ivSnap(ivStart, ivBase())
 	cur := ivSnap(ivStart.Add(60*time.Second), ivNext())
-	iv := computeSystemInterval(prev, cur)
+	iv := IntervalBetween(prev, cur)
 	if iv == nil {
 		t.Fatal("interval = nil, want measured")
 	}
@@ -102,10 +102,10 @@ func TestSystemInterval_ExactRatioAndDeltas(t *testing.T) {
 
 // Nil/zero: no previous snapshot, nothing to difference against.
 func TestSystemInterval_NoPrevious(t *testing.T) {
-	if iv := computeSystemInterval(nil, ivSnap(ivStart, ivNext())); iv != nil {
+	if iv := IntervalBetween(nil, ivSnap(ivStart, ivNext())); iv != nil {
 		t.Fatalf("interval = %+v, want nil without a previous snapshot", *iv)
 	}
-	if iv := computeSystemInterval(ivSnap(ivStart, ivBase()), nil); iv != nil {
+	if iv := IntervalBetween(ivSnap(ivStart, ivBase()), nil); iv != nil {
 		t.Fatalf("interval = %+v, want nil without a current snapshot", *iv)
 	}
 }
@@ -114,7 +114,7 @@ func TestSystemInterval_NoPrevious(t *testing.T) {
 func TestSystemInterval_ZeroBlocksNilRatio(t *testing.T) {
 	prev := ivSnap(ivStart, ivBase())
 	cur := ivSnap(ivStart.Add(30*time.Second), ivBase())
-	iv := computeSystemInterval(prev, cur)
+	iv := IntervalBetween(prev, cur)
 	if iv == nil {
 		t.Fatal("interval = nil, want measured with zero deltas")
 	}
@@ -134,7 +134,7 @@ func TestSystemInterval_DatabaseEpochMoved(t *testing.T) {
 	reset := SystemStats{BlksHit: 10, BlksRead: 1, TotalCheckpoints: 42,
 		RelationStatsEpoch: ivDBEpoch.Add(time.Hour)}
 	cur := ivSnap(ivStart.Add(60*time.Second), reset)
-	iv := computeSystemInterval(prev, cur)
+	iv := IntervalBetween(prev, cur)
 	if iv == nil {
 		t.Fatal("interval = nil, want one with nil database fields")
 	}
@@ -148,7 +148,7 @@ func TestSystemInterval_CheckpointEpochMoved(t *testing.T) {
 	next := ivNext()
 	next.TotalCheckpoints = 1
 	next.CheckpointStatsEpoch = ivCkptEpoch.Add(time.Hour)
-	iv := computeSystemInterval(prev, ivSnap(ivStart.Add(time.Minute), next))
+	iv := IntervalBetween(prev, ivSnap(ivStart.Add(time.Minute), next))
 	if iv == nil {
 		t.Fatal("interval = nil")
 	}
@@ -164,7 +164,7 @@ func TestSystemInterval_UnknownEpochIsNotAMatch(t *testing.T) {
 	prev := ivSnap(ivStart, ivBase())
 	prev.System.RelationStatsEpoch = time.Time{}
 	prev.System.CheckpointStatsEpoch = time.Time{}
-	iv := computeSystemInterval(prev, ivSnap(ivStart.Add(time.Minute), ivNext()))
+	iv := IntervalBetween(prev, ivSnap(ivStart.Add(time.Minute), ivNext()))
 	if iv == nil {
 		t.Fatal("interval = nil")
 	}
@@ -191,7 +191,7 @@ func TestSystemInterval_CounterDecreaseSameEpoch(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			next := ivNext()
 			mutate(&next)
-			iv := computeSystemInterval(ivSnap(ivStart, ivBase()),
+			iv := IntervalBetween(ivSnap(ivStart, ivBase()),
 				ivSnap(ivStart.Add(time.Minute), next))
 			if iv == nil {
 				t.Fatal("interval = nil, want one with nil database fields")
@@ -202,7 +202,7 @@ func TestSystemInterval_CounterDecreaseSameEpoch(t *testing.T) {
 	}
 	next := ivNext()
 	next.TotalCheckpoints = 3
-	iv := computeSystemInterval(ivSnap(ivStart, ivBase()), ivSnap(ivStart.Add(time.Minute), next))
+	iv := IntervalBetween(ivSnap(ivStart, ivBase()), ivSnap(ivStart.Add(time.Minute), next))
 	if iv == nil || iv.Checkpoints != nil {
 		t.Fatalf("checkpoint decrease: interval %+v, want nil Checkpoints", iv)
 	}
@@ -211,7 +211,7 @@ func TestSystemInterval_CounterDecreaseSameEpoch(t *testing.T) {
 // Invalid input: a current snapshot not after the previous has no interval.
 func TestSystemInterval_NonPositiveElapsed(t *testing.T) {
 	for _, d := range []time.Duration{0, -time.Second} {
-		iv := computeSystemInterval(ivSnap(ivStart, ivBase()), ivSnap(ivStart.Add(d), ivNext()))
+		iv := IntervalBetween(ivSnap(ivStart, ivBase()), ivSnap(ivStart.Add(d), ivNext()))
 		if iv != nil {
 			t.Errorf("elapsed %s: interval %+v, want nil", d, *iv)
 		}
@@ -274,7 +274,7 @@ func TestSystemInterval_LegacyRowDecodes(t *testing.T) {
 // and the top-level cache_hit_ratio keeps its lifetime meaning.
 func TestSystemInterval_JSONRoundTrip(t *testing.T) {
 	cur := ivSnap(ivStart.Add(time.Minute), ivNext())
-	cur.System.Interval = computeSystemInterval(ivSnap(ivStart, ivBase()), cur)
+	cur.System.Interval = IntervalBetween(ivSnap(ivStart, ivBase()), cur)
 	raw, err := json.Marshal(cur.System)
 	if err != nil {
 		t.Fatal(err)

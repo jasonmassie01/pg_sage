@@ -53,8 +53,8 @@ func agentTools() []Tool {
 		{Name: "whatif_index",
 			InputSchema: schema(`"ddl":{"type":"string","minLength":1,"maxLength":2000,`+
 				`"description":"one CREATE INDEX statement"},"query_ids":{"type":"array",`+
-				`"minItems":1,"maxItems":20,"description":"the workload queries to `+
-				`measure (from top_queries)","items":`+queryIDSchema+`}`, `["ddl"]`)},
+				`"minItems":1,"maxItems":20,"description":"optional workload IDs to `+
+				`measure, otherwise the top five on this table","items":`+queryIDSchema+`}`, `["ddl"]`)},
 		{Name: "lint_migration",
 			InputSchema: schema(`"sql":{"type":"string","minLength":1,"maxLength":100000},`+
 				`"pg_version":{"type":"integer","minimum":0,"description":"a major `+

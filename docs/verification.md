@@ -1,11 +1,9 @@
 # Verifying the verifier: the placebo back-test
 
-pg_sage keeps or reverts a change on the verdict of its verifier. Verification v2
-(attribution by blocks per call against untouched control statements, a mechanism
-gate, contamination detection and alpha spending across looks; see
-[architecture.md](architecture.md)) only becomes a database's verifier once it has
-been measured on that database. The measurement is a back-test over the history
-pg_sage already stores: it reads snapshots and the hourly rollup and writes one row.
+By default, v1 decides whether to keep or undo a change. Verification v2 runs beside
+it and compares changes in blocks per call with unaffected statements. A weekly
+back-test measures both verifiers against stored snapshots and hourly statistics,
+then writes one result. See [architecture.md](architecture.md) for the method.
 
 ## The method
 
@@ -45,8 +43,10 @@ advisory lock; the second says "back-test already running").
 
 ## The gate
 
-`verify.method: auto` (the default) acts on v2 for a database when its newest
-`sage.verifier_backtest` row:
+The default `verify.method: auto` keeps v2 in shadow even after a passing result.
+Choose `verify.method: v2` explicitly to use its decisions for index builds.
+The following criteria determine whether the newest `sage.verifier_backtest` row
+reports a fresh pass. The row
 
 - is of verifier `v2`;
 - has at least **200 usable placebos** (placebos minus excluded);
@@ -55,7 +55,7 @@ advisory lock; the second says "back-test already running").
   decides (rate 0) would pass;
 - ran within the last **35 days**.
 
-Otherwise `auto` is `shadow`: v2 is computed beside v1 and v1 acts. The rate is
+The rate is
 compared as an exact fraction of the counts (10 of 200 is exactly 5% and passes).
 The Wilson 95% upper bound of the rate is shown but not gated, so a small database
 is not held back by its size alone: on 200 placebos with no false positive the bound
@@ -65,9 +65,7 @@ The sidecar runs the back-test weekly per database on the leader, skipped while 
 host guard withholds heavy work (managed-cloud replica lag, storage runway, memory
 pressure). A run that fails (not enough history yet, cut short at
 `verify.backtest_max_runtime_minutes`, a read error) is retried a day later, not at
-every hourly check. The resolver re-reads the row every 10 minutes, so a new
-back-test takes effect without a restart; a later failing row returns the database
-to `shadow`.
+every hourly check. The resolver refreshes the explanation every 10 minutes.
 
 ## The rates on the bench fixtures
 

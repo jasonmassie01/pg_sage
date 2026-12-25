@@ -66,8 +66,7 @@ func TestAzureRestoreLive_ContractOnARealServer(t *testing.T) {
 		}
 		return contracttest.Subject{Adapter: clone.AzureRestoreAdapter, Provider: p,
 			Production: identity, Exists: func(ctx context.Context, ref string) (bool, error) {
-				_, found, err := p.FindByName(ctx, ref)
-				return found, err
+				return restoreAfterDelete(ctx, ref, 10*time.Second, p.FindByName)
 			}}
 	}, contracttest.Options{Pool: pool, DeploymentID: azDeployment})
 }

@@ -43,12 +43,12 @@ func (h autonomyHandlers) trust(w http.ResponseWriter, r *http.Request) {
 	names := h.deps.Ledgers.Databases()
 	if name := r.URL.Query().Get("database"); name != "" {
 		if len(name) > 200 {
-			sreErrorCode(w, "database name is too long", "invalid_request",
+			denyCode(w, "database name is too long", "invalid_request",
 				http.StatusBadRequest)
 			return
 		}
 		if _, ok := h.deps.Ledgers.Lookup(name); !ok {
-			sreErrorCode(w, "database not found", "not_found", http.StatusNotFound)
+			denyCode(w, "database not found", "not_found", http.StatusNotFound)
 			return
 		}
 		names = []string{name}
@@ -65,8 +65,15 @@ func (h autonomyHandlers) trust(w http.ResponseWriter, r *http.Request) {
 			views = append(views, withShadow(r.Context(), h.mgr, v))
 		}
 	}
-	jsonResponse(w, map[string]any{"databases": views,
-		"enforced": h.deps.Ledgers.Enforced(), "meaning": trustMeaning})
+	reply := map[string]any{"databases": views,
+		"enforced": h.deps.Ledgers.Enforced(), "meaning": trustMeaning}
+	if name := r.URL.Query().Get("database"); name != "" && len(views) == 1 && h.mgr != nil {
+		inst := h.mgr.GetInstance(name)
+		if inst != nil && inst.Executor != nil && inst.Executor.PermissionStore() != nil {
+			reply["permission_supported"] = true
+		}
+	}
+	jsonResponse(w, reply)
 }
 
 // autonomyCeiling is the database's gate inputs for each row's mode

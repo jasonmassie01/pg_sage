@@ -147,25 +147,27 @@ func TestResyncTickWarnsAndKeepsConfigWhenGenerationUnreadable(t *testing.T) {
 	}
 }
 
-func TestResyncTickRejectsAnInvalidDurableRevisionNamingTheKey(t *testing.T) {
+// RUN-01: the revision is taken without the group that breaks it, as the next
+// start would, so one bad row cannot keep a replica behind for ever.
+func TestResyncTickLeavesOutABadGroupNamingTheKey(t *testing.T) {
 	shared := startResyncReplica(t)
 	setRawGlobalRow(t, shared, "clone.provider", "dle")
 	setRawGlobalRow(t, shared, "__pg_sage_config_generation", "5")
 	var adopted bool
 	out := captureStderr(t, func() { adopted = resyncConfigFromStore(context.Background()) })
-	if adopted {
-		t.Fatal("resync adopted a revision that fails validation")
+	if !adopted {
+		t.Fatalf("one bad group kept the replica behind: %q", out)
 	}
 	if !strings.Contains(out, "ERROR") || !strings.Contains(out, "clone.dle_endpoint") {
 		t.Fatalf("no ERROR naming clone.dle_endpoint: %q", out)
 	}
-	if got := configController.Desired(); got.Generation != 1 ||
-		got.Config.Clone.Provider == "dle" {
+	if got := configController.Desired(); got.Generation != 5 ||
+		got.Config.Clone.Provider == "dle" || len(got.Config.SkippedGroups()) != 1 {
 		t.Fatalf("controller changed: generation %d provider %q",
 			got.Generation, got.Config.Clone.Provider)
 	}
-	if !configController.LastResync().IsZero() {
-		t.Fatal("LastResync moved for a rejected revision")
+	if configController.LastResync().IsZero() {
+		t.Fatal("LastResync did not move for the adopted revision")
 	}
 }
 

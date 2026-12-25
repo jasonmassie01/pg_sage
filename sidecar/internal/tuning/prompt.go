@@ -93,17 +93,34 @@ var typeShapes = map[ProposalType]string{
 // answerInstructions tells the model the answer format and the types it
 // may propose for this case.
 func answerInstructions(allowed []ProposalType) string {
+	if len(allowed) == 0 {
+		return `No proposal types are allowed. Answer with JSON only. ` +
+			`{"proposals":[],"notes":"..."}`
+	}
 	var b strings.Builder
-	b.WriteString("Allowed proposal types (each also takes rationale, evidence and " +
-		"expected_change_pct):\n")
+	b.WriteString("Include a rationale string in each proposal. Set evidence to a " +
+		"nonempty array of ID strings even for one citation. Use only IDs shown in this " +
+		"case or returned as evidence_id by its tools. Set expected_change_pct to a " +
+		"JSON number except for an index drop, where it may be omitted.\n" +
+		"Allowed proposal types and their additional fields:\n")
 	for _, t := range allowed {
 		b.WriteString("- " + string(t) + ": " + typeShapes[t] + "\n")
 	}
-	if len(allowed) == 0 {
-		b.WriteString("(none: answer with an empty list)\n")
-	}
 	b.WriteString(`Answer with JSON only: {"proposals":[...],"notes":"..."}`)
 	return b.String()
+}
+
+// Reserve the length of this format in the packet. Only a visible two-byte
+// ID can replace each %s. No data from the workload enters the instructions.
+const singleCitation = "\nIf only %s supports the proposal, write " + `"evidence":["%s"].`
+
+func citationExample(ev evidenceSet) string {
+	for _, id := range []string{"S1", "T1"} {
+		if _, ok := ev[id]; ok {
+			return fmt.Sprintf(singleCitation, id, id)
+		}
+	}
+	return ""
 }
 
 // allowedTypes are the proposal types this agent may make: switched on and,

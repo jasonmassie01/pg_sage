@@ -36,6 +36,7 @@ var (
 	ErrWhyNotInvalidArguments = errors.New("invalid arguments")
 	ErrWhyNotDatabaseNotFound = errors.New("database not found")
 	ErrWhyNotFindingNotFound  = errors.New("finding not found")
+	ErrWhyNotSubjectNotFound  = errors.New("not found")
 )
 
 const whyNotDescription = "Use when a change you expected has not happened, or nothing " +
@@ -50,7 +51,7 @@ func whyNotTools() []Tool {
 			`"finding_id":{"type":"integer","minimum":1,"description":"one finding; ` +
 			`give it alone"},` +
 			`"object":{"type":"string","maxLength":127,"description":"an unquoted ` +
-			`schema.name"},` +
+			`schema.name or schema.name(column,...)"},` +
 			`"category":{"type":"string","maxLength":64,"description":"a finding ` +
 			`category, such as unused_index"}},` +
 			`"additionalProperties":false}`)}}
@@ -84,6 +85,8 @@ func (s *Server) callWhyNotTool(ctx context.Context, _ string,
 	switch {
 	case errors.Is(err, ErrWhyNotInvalidArguments):
 		return nil, failure(codeInvalidParams, err.Error())
+	case errors.Is(err, ErrWhyNotSubjectNotFound):
+		return nil, failure(codeNotFound, err.Error())
 	case errors.Is(err, ErrWhyNotFindingNotFound):
 		return nil, failure(codeNotFound, "finding not found")
 	case errors.Is(err, ErrWhyNotDatabaseNotFound):

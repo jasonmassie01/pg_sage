@@ -43,15 +43,37 @@ func NewStore(db Querier) *Store { return &Store{db: db} }
 // Fixture. An error names the query that failed.
 func (s *Store) Read(ctx context.Context, database string, since time.Time,
 	fixtures []string) (Scorecard, error) {
+	return s.read(ctx, database, since, fixtures, "", MaxReviews)
+}
+
+// ReadForGate selects one model's qualifying reviews before applying its
+// configured window. Preview model decisions are advisory, so their absence
+// of executed model steps cannot justify either promotion or automatic drop.
+// The unfiltered dashboard still shows usage and deterministic pilot outcomes.
+func (s *Store) ReadForGate(ctx context.Context, database, model string,
+	limit int, fixtures []string) (Scorecard, error) {
+	model = modellift.NormalizeModel(model)
+	if model == "" || limit < 1 || limit > 10000 {
+		return Scorecard{}, fmt.Errorf("%w: model and 1..10000 reviews required", ErrInvalid)
+	}
+	return s.read(ctx, database, time.Time{}, fixtures, model, limit)
+}
+
+func (s *Store) read(ctx context.Context, database string, since time.Time,
+	fixtures []string, model string, limit int) (Scorecard, error) {
 	if s == nil || s.db == nil {
 		return Scorecard{}, ErrNoStore
 	}
 	if strings.TrimSpace(database) == "" {
 		return Scorecard{}, fmt.Errorf("%w: a scorecard names its database", ErrInvalid)
 	}
-	runs, err := s.runs(ctx, database, since, fixtures)
+	runs, err := s.runs(ctx, database, since, fixtures, model, limit+1)
 	if err != nil {
 		return Scorecard{}, err
+	}
+	truncated := len(runs) > limit
+	if truncated {
+		runs = runs[:limit]
 	}
 	ids := make([]int64, len(runs))
 	for i, r := range runs {
@@ -61,7 +83,9 @@ func (s *Store) Read(ctx context.Context, database string, since time.Time,
 	if err != nil {
 		return Scorecard{}, err
 	}
-	return Build(database, since, runs, steps)
+	card, err := Build(database, since, runs, steps)
+	card.Truncated = truncated
+	return card, err
 }
 
 const runsSQL = `/* pg_sage */ SELECT r.id, r.database_name, r.status, r.finished_at,
@@ -73,15 +97,22 @@ const runsSQL = `/* pg_sage */ SELECT r.id, r.database_name, r.status, r.finishe
 	FROM sage.review_run r
 	WHERE r.kind = 'review' AND r.status IN ('done', 'partial') AND r.database_name = $1
 	  AND r.finished_at >= $2
+    AND ($5::text='' OR (
+      r.status='done' AND NOT (r.database_name = ANY($3::text[]))
+      AND NOT EXISTS(SELECT 1 FROM sage.clone_instances c WHERE c.name=r.database_name)
+      AND NOT EXISTS(SELECT 1 FROM sage.review_investigation i WHERE i.run_id=r.id)
+      AND (SELECT array_agg(DISTINCT lower(btrim(regexp_replace(m.model,'^.*/',''))))
+        FROM sage.review_model_run m WHERE m.run_id=r.id AND m.status='done'
+          AND m.model<>'')=ARRAY[$5::text]))
 	ORDER BY r.finished_at DESC, r.id DESC LIMIT $4`
 
 func (s *Store) runs(ctx context.Context, database string, since time.Time,
-	fixtures []string) ([]Run, error) {
+	fixtures []string, model string, limit int) ([]Run, error) {
 	names := make([]string, 0, len(fixtures))
 	for _, f := range fixtures {
 		names = append(names, strings.TrimSpace(f))
 	}
-	rows, err := s.db.Query(ctx, runsSQL, database, since, names, MaxReviews)
+	rows, err := s.db.Query(ctx, runsSQL, database, since, names, limit, model)
 	if err != nil {
 		return nil, queryErr("review runs", err)
 	}
@@ -107,7 +138,17 @@ func (s *Store) runs(ctx context.Context, database string, since time.Time,
 // changeplan's origin hold does (fail closed). Any rollback the executor
 // started counts as a revert, whether it finished, is still running or
 // failed: a failed rollback is the worst outcome, never a better one.
-const stepsSQL = `/* pg_sage */ SELECT rp.run_id,
+// Resolve the requested IDs once against the unique review links. A separate
+// set of IDs joined later can become the inner scan of a 10,000 by 10,000
+// nested loop after a partial ANALYZE. Repeated IDs still yield one link.
+// ANALYZE during an uncommitted import can estimate one row in each
+// populated table. Keep the lookups tied to their keys even in that case.
+// LIMIT 1 is on primary keys only. OFFSET 0 keeps the step lookup correlated
+// without dropping any steps or splitting the read across snapshots.
+const stepsSQL = `/* pg_sage */ WITH selected AS MATERIALIZED (
+	SELECT run_id, plan_id FROM sage.review_plan
+	WHERE run_id = ANY($1::bigint[]) AND plan_id IS NOT NULL
+) SELECT rp.run_id,
 	COALESCE(o.origin, CASE p.origin WHEN 'generator' THEN 'generator'
 		WHEN 'person' THEN 'person' ELSE 'model' END),
 	COALESCE(NULLIF(o.origin_ref, ''), NULLIF(p.model, ''), NULLIF(p.origin_ref, ''),
@@ -119,11 +160,20 @@ const stepsSQL = `/* pg_sage */ SELECT rp.run_id,
 	(s.state IN ('reverting', 'reverted') OR EXISTS (SELECT 1 FROM sage.action_log al
 		WHERE al.id = s.action_log_id AND al.outcome IN ('rolling_back', 'rolled_back',
 			'rollback_failed', 'reverted')))
-	FROM sage.review_plan rp
-	JOIN sage.plan p ON p.id = rp.plan_id
-	JOIN sage.plan_step s ON s.plan_id = rp.plan_id
-	LEFT JOIN sage.plan_step_origin o ON o.step_id = s.id
-	WHERE rp.run_id = ANY ($1::bigint[]) AND s.kind <> 'check'
+	FROM selected rp
+	CROSS JOIN LATERAL (
+		SELECT origin, model, origin_ref, created_by
+		FROM sage.plan WHERE id = rp.plan_id LIMIT 1
+	) p
+	CROSS JOIN LATERAL (
+		SELECT id, ordinal, action_type, proposed_sql, attempt, executed_at,
+			verdict, state, action_log_id
+		FROM sage.plan_step WHERE plan_id = rp.plan_id AND kind <> 'check'
+		OFFSET 0
+	) s
+	LEFT JOIN LATERAL (
+		SELECT origin, origin_ref FROM sage.plan_step_origin WHERE step_id = s.id LIMIT 1
+	) o ON true
 	ORDER BY rp.run_id, s.ordinal`
 
 func (s *Store) steps(ctx context.Context, runs []int64) ([]Step, error) {

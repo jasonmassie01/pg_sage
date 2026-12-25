@@ -27,9 +27,15 @@ func TestRestoreDrillResults_ReadsWhereDrillsRecord(t *testing.T) {
 			t.Fatalf("%s: the API reads %p, drills record in %p", inst.name, got, inst.results)
 		}
 	}
-	c.Agents.ControlDatabase = ""
+	c.Agents.ControlDatabase = "missing"
 	if got := results("app"); got != nil {
-		t.Fatal("no control database: nil, so the API reads the database's own pool")
+		t.Fatal("an unavailable pin must not redirect receipts to another database")
+	}
+	c.Agents.ControlDatabase = ""
+	for _, inst := range drillInstances(c, mgr, nil) {
+		if got := results(inst.name); got != pools["app"] || got != inst.results {
+			t.Fatalf("unpinned fleet: %s did not share the login receipt store", inst.name)
+		}
 	}
 	if got := restoreDrillResults(nil, nil, nil)("app"); got != nil {
 		t.Fatal("no config: nil")
@@ -43,8 +49,8 @@ func TestRestoreDrillResults_StandaloneMatchesTheDrillPass(t *testing.T) {
 	if len(inst) != 1 || inst[0].results != pools["app"] {
 		t.Fatalf("drill pass = %+v, want app's own pool", inst)
 	}
-	if got := restoreDrillResults(c, mgr, nil)("app"); got != nil {
-		t.Fatal("standalone: nil, the API's fallback to app's own pool")
+	if got := restoreDrillResults(c, mgr, nil)("app"); got != inst[0].results {
+		t.Fatal("standalone API and drill pass must share the login pool")
 	}
 }
 

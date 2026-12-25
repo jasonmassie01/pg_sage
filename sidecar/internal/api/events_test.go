@@ -113,8 +113,9 @@ func TestEventBrokerPollOnceNilManagerIsSafe(t *testing.T) {
 }
 
 func TestEventBrokerPollOncePublishesActionQueueChanges(t *testing.T) {
-	pool, ctx := phase2RequireDB(t)
-	phase2CleanTables(t, pool, ctx)
+	// Cleanup DELETEs in a shared fixture can publish their findings
+	// statistics after the baseline poll, ahead of this action.
+	pool, ctx := auditPool(t, "queue_event"), t.Context()
 	mgr := phase2MgrWithPool(pool)
 
 	b := NewEventBroker()
@@ -125,10 +126,13 @@ func TestEventBrokerPollOncePublishesActionQueueChanges(t *testing.T) {
 	b.pollOnce(ctx, mgr, state)
 	assertNoEvent(t, ch)
 
-	_, err := pool.Exec(ctx,
+	require.Equal(t, lastSeen{}, state["testdb"][EventFindings])
+	require.Equal(t, lastSeen{}, state["testdb"][EventActions])
+	var id int64
+	err := pool.QueryRow(ctx,
 		`INSERT INTO sage.action_queue
 		 (finding_id, proposed_sql, action_risk)
-		 VALUES (42, 'CREATE INDEX idx_sse_queue ON t (c)', 'safe')`)
+		 VALUES (42, 'CREATE INDEX idx_sse_queue ON t (c)', 'safe') RETURNING id`).Scan(&id)
 	if err != nil {
 		t.Fatalf("insert queued action: %v", err)
 	}
@@ -137,6 +141,12 @@ func TestEventBrokerPollOncePublishesActionQueueChanges(t *testing.T) {
 
 	select {
 	case evt := <-ch:
+		require.Positive(t, id)
+		require.Equal(t, id, state["testdb"][EventActions].maxID)
+		require.Equal(t, lastSeen{}, state["testdb"][EventFindings])
+		payload, ok := evt.Payload.(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, id, payload["max_id"])
 		if evt.Type != EventActions {
 			t.Fatalf("event type = %q, want %q",
 				evt.Type, EventActions)

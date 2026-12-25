@@ -103,3 +103,12 @@ func TestManagedRolesCoverDetection(t *testing.T) {
 		t.Fatalf("managed roles = %v, want one per managed platform", ManagedRoles())
 	}
 }
+
+// ManagedRoles are the admin role names provider detection looks for.
+func ManagedRoles() []string {
+	out := make([]string, 0, len(roleMarkers))
+	for _, m := range roleMarkers {
+		out = append(out, m.role)
+	}
+	return out
+}

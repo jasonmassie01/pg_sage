@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/pg-sage/sidecar/internal/optimizer"
+	"github.com/pg-sage/sidecar/internal/sqlident"
 )
 
 // oldIndexInfo is the catalog's view of the index a replacement drops.
@@ -71,17 +72,7 @@ func (e *Executor) checkOldIndex(ctx context.Context, p IndexReplace, oid int64,
 // sameDefinition compares index definitions ignoring CONCURRENTLY,
 // whitespace and a trailing semicolon.
 func sameDefinition(a, b string) bool {
-	norm := func(s string) string {
-		f := strings.Fields(strings.TrimRight(strings.TrimSpace(s), ";"))
-		out := f[:0]
-		for _, w := range f {
-			if !strings.EqualFold(w, "CONCURRENTLY") {
-				out = append(out, w)
-			}
-		}
-		return strings.Join(out, " ")
-	}
-	return a != "" && norm(a) == norm(b)
+	return sameIndexDefinition(a, b)
 }
 
 // checkForeignKeys refuses a replacement that would leave a foreign key
@@ -125,7 +116,7 @@ func newIndexLead(create string) ([]string, bool) {
 		fields := strings.Fields(strings.TrimSpace(key))
 		name := ""
 		if len(fields) > 0 && !strings.ContainsAny(fields[0], "()") {
-			name = unquoteIdentifier(fields[0])
+			name = sqlident.Unquote(fields[0])
 		}
 		lead = append(lead, name)
 	}

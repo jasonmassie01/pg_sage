@@ -4,16 +4,20 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pg-sage/sidecar/internal/config"
+	"github.com/pg-sage/sidecar/internal/egress"
 	"github.com/pg-sage/sidecar/internal/fleet"
 	"github.com/pg-sage/sidecar/internal/llm"
 	"github.com/pg-sage/sidecar/internal/sagepool"
 	"github.com/pg-sage/sidecar/internal/schema"
 	"github.com/pg-sage/sidecar/internal/selfmonitor"
 	"github.com/pg-sage/sidecar/internal/store"
+	"github.com/pg-sage/sidecar/internal/supervise"
 )
 
 const metaDBTimeout = 10 * time.Second
@@ -24,7 +28,7 @@ const metaDBTimeout = 10 * time.Second
 // in T7 test round 2), so it gets a budget of its own: long enough for a
 // first boot on a slow server, short enough that a hung meta database still
 // fails startup with an error that names it. A var only as a test seam.
-var metaSchemaBootTimeout = time.Minute
+var metaSchemaBootTimeout = 8 * time.Minute
 
 var bootstrapManagedDatabaseSchema = schema.Bootstrap
 
@@ -38,6 +42,9 @@ type metaDBState struct {
 	// Keys holds EncryptKey's keyring and the previous key of a rotation.
 	Keys  *controlKeySet
 	Store *store.DatabaseStore
+	// One pass may prepare a live runtime for a given record at a time.
+	reconciling sync.Map // database id -> struct{}
+	preparation *supervise.Group
 }
 
 // connectMetaDB creates a connection pool for the metadata database
@@ -79,45 +86,47 @@ func bootstrapMetaSchema(metaPool *pgxpool.Pool) error {
 }
 
 // initMetaDB bootstraps the meta database: schema, admin user,
-// and returns state needed by the rest of startup. The schema boot and
-// the steps after it each get metaDBTimeout.
+// and returns state needed by the rest of startup. Each database stage
+// after the schema boot gets a fresh metaDBTimeout.
 func initMetaDB(
 	metaPool *pgxpool.Pool, encKeyPassphrase string,
 ) (*metaDBState, error) {
 	if err := bootstrapMetaSchema(metaPool); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(
-		context.Background(), metaDBTimeout,
-	)
-	defer cancel()
-	warnIsolationDefault(ctx, metaPool, "meta-db", logWarn)
+	ctx := context.Background()
+	probe, finish := context.WithTimeout(ctx, metaDBTimeout)
+	warnIsolationDefault(probe, metaPool, "meta-db", logWarn)
+	finish()
 
-	// Run config schema migration (adds database_id, audit table).
-	if err := schema.MigrateConfigSchema(ctx, metaPool); err != nil {
+	migration, done := context.WithTimeout(ctx, metaDBTimeout)
+	err := schema.MigrateConfigSchema(migration, metaPool)
+	done()
+	if err != nil {
 		return nil, fmt.Errorf("config schema migration: %w", err)
 	}
 
 	// The keys are derived with the per-deployment KDF salt persisted in
 	// sage.crypto_meta; without a passphrase a generated key may be settled
 	// here (security-08). Losing the salt or the key loses the secrets.
-	keys, err := controlKeysFor(ctx, metaPool, encKeyPassphrase)
+	keyCtx, finishKeys := context.WithTimeout(ctx, metaDBTimeout)
+	keys, err := controlKeysFor(keyCtx, metaPool, encKeyPassphrase)
+	finishKeys()
 	if err != nil {
 		return nil, fmt.Errorf("meta-db encryption key: %w", err)
 	}
-	var encKey []byte
-	if keys != nil {
-		encKey = keys.active
-	} else {
-		log.Println("WARNING: no encryption key; database credentials cannot be stored")
+	encKey := activeMetaKey(keys)
+	if err := markControl(ctx, metaPool, "meta", "meta"); err != nil {
+		return nil, err
 	}
-
 	// Bootstrap admin user if none exist.
 	if err := bootstrapAdminUser(ctx, metaPool); err != nil {
 		return nil, fmt.Errorf("admin bootstrap: %w", err)
 	}
 
-	dbStore, err := metaDatabaseStore(ctx, metaPool, keys, encKeyPassphrase)
+	storeCtx, cancel := context.WithTimeout(ctx, metaDBTimeout)
+	defer cancel()
+	dbStore, err := metaDatabaseStore(storeCtx, metaPool, keys, encKeyPassphrase)
 	if err != nil {
 		return nil, err
 	}
@@ -142,9 +151,14 @@ func loadDatabasesFromStore(
 
 	var enabled []store.DatabaseRecord
 	for _, r := range records {
-		if r.RunsRuntime() {
-			enabled = append(enabled, r)
+		if !r.RunsRuntime() {
+			continue
 		}
+		if config.ValidateDatabaseName(r.Name) != nil {
+			log.Printf("registration %d offline: repair its database alias in Fleet", r.ID)
+			continue
+		}
+		enabled = append(enabled, r)
 	}
 	return enabled, nil
 }
@@ -166,12 +180,20 @@ func connectMonitoredDBContext(
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	return connectMonitoredAttempts(ctx, dsn, maxConns, startupAttempts)
+}
+
+func connectMonitoredAttempts(ctx context.Context, dsn string, maxConns, attempts int) (
+	*pgxpool.Pool, error) {
 	base, err := sagepool.ParseConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("invalid DSN: %w", err)
 	}
 	base.MaxConns = int32(maxConns)
-	p, err := retryStartup(ctx, "connect", startupAttempts,
+	if attempts == 1 && base.ConnConfig.Host != "" && base.ConnConfig.Host[0] != '/' {
+		base.ConnConfig.DialFunc = egress.Dialer(startupPingTimeout).DialContext
+	}
+	p, err := retryStartup(ctx, "connect", attempts,
 		func(ctx context.Context) (*pgxpool.Pool, error) {
 			return openStartupPool(ctx, base, tuneMonitoredPool)
 		})
@@ -217,8 +239,7 @@ func initMetaDBFleet(state *metaDBState) {
 
 	records, err := loadDatabasesFromStore(ctx, state.Store)
 	if err != nil {
-		logWarn("meta-db", "loading databases: %v", err)
-		return
+		logWarn("meta-db", "loading databases: %v. Will retry.", err)
 	}
 
 	logInfo("meta-db", "found %d enabled databases; fleet-learning boundaries: %s",
@@ -233,46 +254,12 @@ func initMetaDBFleet(state *metaDBState) {
 	warnMissingSLOOwners(cfg.SRE.SLO, names, logStructuredWrapper)
 	startHistoryStoreCleaner(state.Pool) // history_store_wiring.go
 	for _, rec := range records {
-		registerStoreDatabase(state, rec)
+		fleetMgr.RegisterInstance(preparingInstance(rec))
 	}
 
 	startFleetDiscovery(state) // fleet_discovery_wiring.go (market-06)
 	startObserveSweeper(state) // observe_only_wiring.go (fleetpol-01d)
-	go fleetReconnectLoop(shutdownCtx, state)
-}
-
-// registerStoreDatabase connects to a database from a store
-// record and registers it with the fleet manager.
-func registerStoreDatabase(
-	state *metaDBState, rec store.DatabaseRecord,
-) {
-	inst, err := prepareStoreDatabase(
-		context.Background(), state, rec,
-	)
-	if err != nil {
-		logStorePrepareFailure(rec.Name, err)
-		registerFailedInstance(rec, err.Error())
-		return
-	}
-	activateStoreDatabase(inst)
-}
-
-// registerFailedInstance adds a non-connected instance to the
-// fleet for visibility in the dashboard.
-func registerFailedInstance(rec store.DatabaseRecord, errMsg string) {
-	fleetMgr.RegisterInstance(failedStoreInstance(rec, errMsg))
-}
-
-func activateStoreDatabase(inst *fleet.DatabaseInstance) {
-	activateStoreDatabaseWithManager(fleetMgr, inst)
-}
-
-func activateStoreDatabaseWithManager(
-	mgr *fleet.DatabaseManager, inst *fleet.DatabaseInstance,
-) {
-	mgr.RegisterInstance(inst)
-	updateInstanceFindings(context.Background(), inst)
-	logInfo("meta-db", "db %q: initialized", inst.Name)
+	superviseMembers(state)
 }
 
 func healthCheckStoreDatabase(
@@ -330,4 +317,12 @@ func detectPGVersion(p *pgxpool.Pool) int {
 		return fallback
 	}
 	return ver
+}
+
+func activeMetaKey(keys *controlKeySet) []byte {
+	if keys != nil {
+		return keys.active
+	}
+	log.Println("WARNING: no encryption key; database credentials cannot be stored")
+	return nil
 }

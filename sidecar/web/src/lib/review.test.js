@@ -73,7 +73,17 @@ describe('modelPassText', () => {
     expect(modelPassText({ status: 'failed', reason: 'timeout' }))
       .toBe('Model pass: failed: timeout')
     expect(modelPassText({ status: 'skipped' })).toBe('Model pass: skipped: no reason given')
-    expect(modelPassText(null)).toBe('Model pass: skipped: no reason given')
+  })
+  it('distinguishes queued and running work from a confirmed skip', () => {
+    expect(modelPassText({ status: 'pending' })).toBe('Model pass pending')
+    expect(modelPassText({ status: 'running' })).toBe('Model pass in progress')
+  })
+  it('does not treat an absent or unreadable model record as a skip', () => {
+    for (const invalid of [null, undefined, {}, { status: 'future' }, { status: false }]) {
+      expect(modelPassText(invalid)).toBe('Model pass status unavailable')
+    }
+    expect(modelPassText({ status: 'unknown', reason: 'Stage unavailable' }))
+      .toBe('Model pass status unavailable · Stage unavailable')
   })
 })
 
@@ -82,7 +92,7 @@ describe('links', () => {
     expect(gradeURL('a b/c')).toBe('/api/v1/databases/a%20b%2Fc/review/grade')
     expect(viewedURL('a b', 12)).toBe('/api/v1/databases/a%20b/review/runs/12/viewed')
     expect(reviewHref('a&b')).toBe('#/review?db=a%26b')
-    expect(planHref('p-1', 'a b')).toBe('#/actions?tab=plans&plan=p-1&database=a%20b')
+    expect(planHref('p-1', 'a b')).toBe('#/changes?tab=plans&plan=p-1&database=a%20b')
   })
   it('reads the database from ?db=, else the picker, never "all"', () => {
     expect(reviewParams('#/review?db=orders', 'all')).toBe('orders')

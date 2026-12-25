@@ -46,6 +46,9 @@ const (
 	// Unix seconds. Azure has no server-side expiry.
 	AzureReceiptTag = "pg-sage-receipt"
 	AzureExpiresTag = "pg-sage-expires-at"
+	// AzureCreatedAtTag binds a recovered receipt to the server observed
+	// before the tag merge. A receipt accepted directly by PUT predates it.
+	AzureCreatedAtTag = "pg-sage-created-at"
 	// AzureARMBase is Azure Resource Manager (public cloud).
 	AzureARMBase = "https://management.azure.com"
 	// AzureMaxTTL bounds a clone's life: a leaked one holds production
@@ -234,11 +237,10 @@ func (a *AzureRestoreAPI) FindByName(ctx context.Context, name string) (string, 
 	if err != nil {
 		return "", false, fmt.Errorf("azure_restore: find server %s: %w", name, err)
 	}
-	if tag := s.Tags[AzureReceiptTag]; tag != name {
-		return "", false, fmt.Errorf("%w: azure_restore: server %s exists but its tag %s "+
-			"is %q, not its own name, so pg_sage cannot prove it is its own and leaves it "+
-			"and its receipt; %s", ErrCloneLeftBehind, name, AzureReceiptTag, tag,
-			a.byHand(name))
+	if !s.matchesReceipt(name) {
+		return "", false, fmt.Errorf("%w: azure_restore: server %s failed %s ownership checks. "+
+			"pg_sage left the server and receipt in place. %s", ErrCloneLeftBehind, name,
+			AzureReceiptTag, a.byHand(name))
 	}
 	return name, true, nil
 }

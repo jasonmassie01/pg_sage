@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/pg-sage/sidecar/internal/change"
 )
 
 // Ledger rows come from two id spaces: sage.action_log (executed) and
@@ -185,7 +186,12 @@ func buildQueuedActionLedgerMap(
 	reason, policy string, guardrails []string, attemptCount int,
 	cooldownUntil *time.Time, verification string, shadowToil int,
 ) map[string]any {
+	info := change.FromQueue(status, false)
 	return map[string]any{
+		"run_state":           info.Run,
+		"result_state":        info.Result,
+		"label":               info.Label,
+		"result_text":         info.Text,
 		"id":                  strconv.Itoa(id),
 		"record_kind":         recordKindQueued,
 		"ledger_key":          "queue:" + strconv.Itoa(id),
@@ -286,12 +292,12 @@ func decodeRollbackBody(
 ) (rollbackBody, bool) {
 	var body rollbackBody
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		jsonError(w, "invalid JSON", http.StatusBadRequest)
+		deny(w, "invalid JSON", http.StatusBadRequest)
 		return body, false
 	}
 	kind := strings.TrimSpace(body.RecordKind)
 	if kind != "" && kind != recordKindExecuted {
-		jsonError(w, "only executed actions can be rolled back; "+
+		deny(w, "only executed actions can be rolled back; "+
 			"queued proposals must be rejected instead",
 			http.StatusBadRequest)
 		return body, false

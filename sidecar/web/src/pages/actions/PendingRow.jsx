@@ -2,9 +2,12 @@
 import { LiveTimeAgo } from '../../components/TimeAgo'
 import { SQLBlock } from '../../components/SQLBlock'
 import { ApprovalCardDetail } from './ApprovalCards'
+import { PendingReview } from './PendingReview'
+import { pendingDenial } from './pendingDecision'
+import { windowOnly } from './cardBinding'
 import { revisionPin } from './recommendation'
 import { blockerText, rowDatabase } from './workflow'
-import { actionRisk, actionRowKey, lifecycleStatus } from './actionFormat'
+import { actionRisk, lifecycleStatus } from './actionFormat'
 import { CaseRelation } from './CaseRelation'
 import { LifecycleDetails } from './LifecycleDetails'
 import { SqlSection } from './SqlSection'
@@ -21,7 +24,7 @@ const PENDING_RISKS = new Map([
 
 function PendingRisk({ row }) {
   const risk = actionRisk(row)
-  const info = PENDING_RISKS.get(risk) || { label: risk, color: 'var(--text-secondary)' }
+  const info = PENDING_RISKS.get(risk) || { label: 'Unknown risk', color: 'var(--text-secondary)' }
   return <span style={{ color: info.color }}>{info.label}</span>
 }
 
@@ -36,42 +39,42 @@ function Availability({ row, database, modeForDatabase }) {
 }
 
 function sqlPreview(r) {
-  const sql = (r.proposed_sql || '').replace(/\s+/g, ' ').trim()
+  if (typeof r.proposed_sql !== 'string') return 'Unavailable'
+  const sql = r.proposed_sql.replace(/\s+/g, ' ').trim()
   return sql.length > 90 ? sql.slice(0, 90) + '...' : sql
 }
 
 const BUTTON = 'px-2 py-1 rounded text-xs'
 
-function DecisionCell({ row, database, modeForDatabase, decision }) {
-  const windowOnly = row.policy_detail?.window_only === true
-  const open = decision.rejectId === actionRowKey(row)
+function DecisionCell({ decision }) {
+  const { busy, current, target, open } = decision
+  const { problem, row } = target
+  const reason = pendingDenial(target) || problem
   return (
-    <div className="space-y-2">
+    <div className="space-y-2" onClick={event => event.stopPropagation()}>
       <div className="flex flex-wrap gap-2">
-        <button onClick={() => decision.approve(row)} data-testid="approve-button"
-          disabled={(row.eligible === false && !windowOnly) ||
-            modeForDatabase?.(rowDatabase(row, database)) === 'observation'}
-          title={row.eligible === false
-            ? (row.defer_reason || row.blocked_reason || 'Action is not eligible') : undefined}
+        <button type="button" onClick={() => open('approve')} data-testid="approve-button"
+          disabled={busy || !!reason} title={reason || 'Review the current request and confirm'}
           className={BUTTON} style={{ background: 'var(--green-solid)', color: '#fff' }}>
-          {row.eligible === false && windowOnly ? 'Approve for the next window' : 'Approve and run'}
+          {windowOnly(row) ? 'Approve for the next window…' : 'Approve and run…'}
         </button>
-        <button onClick={() => decision.toggleReject(row)}
-          data-testid="reject-button" className={BUTTON}
+        <button type="button" onClick={() => open('reject')} disabled={busy || !!problem}
+          data-testid="reject-button" className={BUTTON} aria-expanded={current?.verb === 'reject'}
           style={{ background: 'var(--red-solid)', color: '#fff' }}>Reject</button>
       </div>
-      {open && <div className="flex flex-wrap gap-2">
-        <input value={decision.rejectReason} aria-label="Reason for rejection"
-          onChange={e => decision.setRejectReason(e.target.value)}
-          placeholder="Reason for rejection"
-          className="px-2 py-1 rounded text-sm" style={{ background: 'var(--bg-primary)',
-            color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
-        <button onClick={() => decision.reject(row)} disabled={!decision.rejectReason.trim()}
-          className={BUTTON} style={{ background: 'var(--red-solid)', color: '#fff' }}>
-          Confirm Reject</button>
-      </div>}
+      {problem && <p className="text-xs" style={{ color: 'var(--yellow)' }}>{problem}</p>}
+      {current && <PendingReview key={current.verb} decision={decision} />}
     </div>
   )
+}
+
+// On narrow screens the table header stays available to assistive technology
+// and the same visible label accompanies each value, including optional ones.
+function labelOnPhone(column) {
+  return { ...column, render: row => <>
+    <span className="pending-heading" aria-hidden="true" data-label={column.label} />
+    {column.render ? column.render(row) : row[column.key]}
+  </> }
 }
 
 // pendingColumns adds the Recommendation, Policy and Lifecycle columns only
@@ -97,9 +100,9 @@ export function pendingColumns({ actions, database, modeForDatabase, decision })
     { key: 'proposed_sql', label: 'SQL Preview', render: sqlPreview },
     { key: 'proposed_at', label: 'Proposed',
       render: r => <LiveTimeAgo timestamp={r.proposed_at} /> },
-    { key: 'actions', label: 'Decision', render: r => <DecisionCell row={r}
-      database={database} modeForDatabase={modeForDatabase} decision={decision} /> },
-  ]
+    { key: 'actions', label: 'Decision', render: r =>
+      <DecisionCell decision={decision.forRow(r)} /> },
+  ].map(labelOnPhone)
 }
 
 function ScriptPart({ title, children }) {
@@ -143,11 +146,11 @@ function ScriptOutput({ output }) {
 }
 
 // PendingDetail is the expanded view of one queued action.
-export function PendingDetail({ row, cases, database, modeForDatabase, onDecided }) {
+export function PendingDetail({ row, cases, database, modeForDatabase, onDecided, decision }) {
   return (
     <div className="space-y-3">
       <CaseRelation row={row} cases={cases} database={database} />
-      <ApprovalCardDetail action={row} onDecided={onDecided}
+      <ApprovalCardDetail action={row} onDecided={onDecided} table={decision}
         mode={modeForDatabase?.(rowDatabase(row, database))} />
       <SqlSection title="Proposed SQL" sql={row.proposed_sql} />
       {row.rollback_sql && <SqlSection title="Rollback SQL" sql={row.rollback_sql} />}

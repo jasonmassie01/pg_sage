@@ -122,10 +122,11 @@ func TestLeaseConflictParksWithoutFailureRow(t *testing.T) {
 		t.Fatalf("lock table: %v", err)
 	}
 	var wg sync.WaitGroup
+	holder := secondSidecar(exec) // one change at a time per process
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		exec.executeFinding(ctx, parkFinding(), 0, ActionPolicyDecision{DecisionID: first})
+		holder.executeFinding(ctx, parkFinding(), 0, ActionPolicyDecision{DecisionID: first})
 	}()
 	waitForActiveLease(t, ctx, pool, first)
 

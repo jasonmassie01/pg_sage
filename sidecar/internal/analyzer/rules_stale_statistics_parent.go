@@ -18,7 +18,7 @@ import (
 // analyzes each partition too, a full-tree pass.
 const parentAnalyzeApproval = "ANALYZE of a partitioned table samples every " +
 	"partition and, without ONLY (PostgreSQL 18+), also analyzes each " +
-	"partition: an operator must approve it"
+	"partition. Plan this with the database owner."
 
 // partitionTree indexes the snapshot's tables and the partition list.
 type partitionTree struct {
@@ -128,12 +128,11 @@ func staleParentFinding(t collector.TableStats, sum treeTotals, partitions, days
 			"never_analyzed":        last.IsZero(),
 			"last_analyze":          t.LastAnalyze,
 			DetailApprovalRequired:  parentAnalyzeApproval,
+			"manual_sql":            fmt.Sprintf("ANALYZE %s;", q),
 		},
 		Recommendation: fmt.Sprintf("Run ANALYZE on %s so the planner's whole-tree "+
 			"estimates are current. It samples every partition and also analyzes each "+
 			"one; on PostgreSQL 18 and later, ANALYZE ONLY %s refreshes only the "+
 			"parent's statistics.", ident, q),
-		RecommendedSQL: fmt.Sprintf("ANALYZE %s;", q),
-		ActionRisk:     "safe",
 	}
 }

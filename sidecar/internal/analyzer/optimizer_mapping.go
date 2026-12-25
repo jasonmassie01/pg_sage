@@ -50,6 +50,16 @@ func OptimizerRecommendationFinding(rec optimizer.Recommendation) Finding {
 		ActionRisk:       optimizer.RiskTierForRecommendation(rec),
 	}
 	addWhatIfDetail(&f, rec)
+	if w := rec.Worth; w != nil {
+		detail["worth"] = w
+		detail["columns"] = w.Columns
+		detail["saved_ms_per_day"] = w.SavedMsPerDay
+		f.Recommendation += fmt.Sprintf(" Based on %d complete hours of workload history.",
+			w.HoursSeen)
+		if w.Basis == "estimate" || w.HoursSeen < 24 {
+			detail[DetailApprovalRequired] = "Review the estimated benefit before building."
+		}
+	}
 	if rec.PartitionedParent {
 		advisePartitionPlan(&f, rec)
 	}

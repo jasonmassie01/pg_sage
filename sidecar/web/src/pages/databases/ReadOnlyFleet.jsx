@@ -18,7 +18,8 @@ export function ReadOnlyFleet({ databases, testId = 'yaml-fleet-list', onSelectD
   sort, onSort }) {
   if (!databases.length) return null
   return (
-    <div className="rounded-lg overflow-x-auto" data-testid={testId} style={cardStyle}>
+    <div className="fleet-scroll fleet-read rounded-lg overflow-x-auto"
+      data-testid={testId} style={cardStyle}>
       <table className="w-full text-sm">
         <thead><tr style={{ borderBottom: '1px solid var(--border)' }}>
           {HEADERS.map(label => (onSort
@@ -38,10 +39,10 @@ export function ReadOnlyFleet({ databases, testId = 'yaml-fleet-list', onSelectD
 function ReadOnlyRow({ database, onSelectDatabase }) {
   const status = database.status || {}
   return (
-    <tr style={{ borderBottom: '1px solid var(--border)' }}>
-      <td className="px-4 py-4 font-mono font-semibold"
+    <tr className="fleet-row">
+      <td className="fleet-name"
         style={{ color: 'var(--text-primary)' }}>{database.name}</td>
-      <td className="px-4 py-4" style={muted}>
+      <td className="fleet-host" style={muted}>
         {status.platform || 'Postgres'}{status.pg_version ? ` / ${status.pg_version}` : ''}
       </td>
       <RuntimeCells runtime={database} onSelectDatabase={onSelectDatabase} />

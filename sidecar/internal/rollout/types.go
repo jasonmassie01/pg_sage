@@ -13,6 +13,7 @@ var (
 )
 
 type Policy struct {
+	KeepUnmeasured              bool
 	CanaryInstances             int
 	MaxAffectedInstances        int
 	AggregateRegressionLimitPct float64

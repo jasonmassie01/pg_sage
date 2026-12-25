@@ -3,8 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ValuePage } from './ValuePage'
 import { ReviewPage } from './ReviewPage'
 import { gradePayload } from '../test/reviewFixtures'
-import golden from '../../../internal/api/testdata/review_scorecard.golden.json'
-  with { type: 'json' }
+import { scorecardFixture } from '../test/scorecardFixture'
 
 // review-05b: the scorecard is a compact section of the Value page and a
 // section of the Review page. Each reads its own route, so a scorecard
@@ -39,7 +38,7 @@ beforeEach(() => {
 describe('Value page scorecard', () => {
   it('shows the compact scorecard of the selected database', () => {
     replies['/api/v1/value?database=orders'] = ok(value)
-    replies[SCORECARD] = ok(structuredClone(golden))
+    replies[SCORECARD] = ok(scorecardFixture())
     render(<ValuePage database="orders" user={{ role: 'viewer' }} />)
     const section = screen.getByTestId('review-scorecard')
     expect(within(section).getByTestId('gate-line'))
@@ -74,13 +73,13 @@ describe('Value page scorecard', () => {
 describe('Review page scorecard', () => {
   it('shows the full scorecard under the report', () => {
     replies['/api/v1/databases/orders/review/grade'] = ok(gradePayload())
-    replies[SCORECARD] = ok(structuredClone(golden))
+    replies[SCORECARD] = ok(scorecardFixture())
     render(<ReviewPage route="/review?db=orders" database="all" user={{ role: 'admin' }} />)
     const section = screen.getByTestId('review-scorecard')
     expect(within(section).getByTestId('scorecard-row-model')).toBeInTheDocument()
     expect(within(section).getAllByTestId('cell-accepted')).toHaveLength(2)
     expect(within(section).getByRole('link', { name: 'Approve in the Inbox' }))
-      .toHaveAttribute('href', '#/')
+      .toHaveAttribute('href', '#/?database=orders')
     expect(screen.getByTestId('review-report')).toBeInTheDocument()
   })
 

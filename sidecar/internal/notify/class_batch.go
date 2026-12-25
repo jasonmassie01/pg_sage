@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net/url"
 	"strings"
 	"time"
 )
@@ -38,9 +37,14 @@ func (d *Dispatcher) askBatchWindow() time.Duration {
 	return d.askWindow
 }
 
+// DataPlanRecovery is the state of a plan reversal that needs inspection.
+// Keep it out of batches whose footer tells the reader to approve each item.
+const DataPlanRecovery = "plan_recovery"
+
 // batchesAsk reports whether rule's delivery of event to ch is batched.
-func (d *Dispatcher) batchesAsk(rule Rule, ch Channel) bool {
-	return rule.DeliveryClass == string(ClassAsk) && d.outbox != nil &&
+func (d *Dispatcher) batchesAsk(rule Rule, ch Channel, event Event) bool {
+	return event.Data[DataPlanRecovery] == nil &&
+		rule.DeliveryClass == string(ClassAsk) && d.outbox != nil &&
 		d.askBatchWindow() > 0 && !CardInteractive(ch)
 }
 
@@ -141,9 +145,7 @@ func (b askBatch) message(db, dedupKey string) Event {
 	if more := b.Count - len(b.Items); more > 0 {
 		lines = append(lines, fmt.Sprintf("%d more in pg_sage", more))
 	}
-	lines = append(lines, "", "Open them in pg_sage: #/inbox?database="+url.QueryEscape(db),
-		"Approve, reject or snooze each in pg_sage.",
-		"Mute this class: "+MuteLink(db, ClassAsk))
+	lines = append(lines, "", "Approve, reject or snooze each in pg_sage.")
 	return Event{Type: "approval_needed", Severity: "warning",
 		Subject: fmt.Sprintf("%d decisions waiting on %s", b.Count, db),
 		Body:    strings.Join(lines, "\n"), DedupKey: dedupKey,

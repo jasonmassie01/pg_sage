@@ -33,7 +33,7 @@ function Section({ name, value }) {
         style={{ color: 'var(--text-primary)' }}>
         {name}
       </summary>
-      <pre className="text-xs overflow-auto mt-2 max-h-80"
+      <pre className="text-xs overflow-auto whitespace-pre-wrap mt-2 max-h-80"
         style={{ color: 'var(--text-secondary)' }}>
         {text}
       </pre>
@@ -59,11 +59,11 @@ export function ModelTierView({ view }) {
       </p>
       {chartNames.length > 0 && (
         <div className="grid gap-2" data-testid="model-tier-charts"
-          style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(336px, 1fr))' }}>
+          style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(min(336px, 100%), 1fr))' }}>
           {chartNames.map(name => (
-            <figure key={name} className="m-0">
+            <figure key={name} className="m-0 min-w-0">
               <img src={charts[name]} alt={chartLabel(name)} width={336} height={64}
-                style={{ background: '#fff', borderRadius: 4 }} />
+                style={{ background: '#fff', borderRadius: 4, aspectRatio: '336 / 64' }} />
               <figcaption className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                 {chartLabel(name)}
               </figcaption>

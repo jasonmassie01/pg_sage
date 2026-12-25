@@ -150,8 +150,16 @@ func TestPartitionDuplicateLive(t *testing.T) {
 	pool, ctx := livePool(t)
 	s, _ := partitionedSchema(t, ctx, pool, "part_dup_",
 		"CREATE INDEX p_k ON $S.p (k)", "CREATE INDEX p_k_copy ON $S.p (k)")
-	items, flagged := DuplicateIndexes(readSchema(t, ctx, pool, s))
-	if len(items) != 1 || items[0].Object != s+".p_k_copy" || len(flagged) != 1 {
+	indexes := readSchema(t, ctx, pool, s)
+	items, flagged := DuplicateIndexes(indexes)
+	for _, idx := range indexes {
+		if idx.Name == "p_k" || idx.Name == "p_k_copy" {
+			if !flagged[idx.OID] {
+				t.Errorf("%s still eligible for a second finding", idx.Name)
+			}
+		}
+	}
+	if len(items) != 1 || items[0].Object != s+".p_k_copy" || len(flagged) != 2 {
 		t.Fatalf("duplicates %v, want one for %s.p_k_copy", rulesOf(items), s)
 	}
 	noConcurrently(t, items[0])
@@ -273,10 +281,9 @@ func TestPartitionIndexChecksLive(t *testing.T) {
 			mine = append(mine, it.Rule+":"+it.Object)
 		}
 	}
-	// p_k is never scanned, p_k_copy is the duplicate, p_only is invalid.
+	// Keep p_k available as the replacement for p_k_copy, even at zero scans.
 	want := map[string]bool{RuleInvalidIndex + ":" + s + ".p_only": true,
-		RuleDuplicateIndex + ":" + s + ".p_k_copy": true,
-		RuleNeverScannedIndex + ":" + s + ".p_k":   true}
+		RuleDuplicateIndex + ":" + s + ".p_k_copy": true}
 	if len(mine) != len(want) {
 		t.Fatalf("items %v, want exactly %v", mine, want)
 	}

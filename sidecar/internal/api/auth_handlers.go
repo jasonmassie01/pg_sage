@@ -30,39 +30,36 @@ func loginHandler(
 		if !ok {
 			return
 		}
-		budgetKey := ClientLimiterKey(requestClientIP(r))
-		if !reserveLoginAttempt(budgetKey, req.Email) {
-			auditPasswordFailure(r, pool, req.Email, "rate_limited")
-			jsonError(w, "too many login attempts, "+
-				"try again later",
-				http.StatusTooManyRequests)
-			return
+		sourceIP := requestClientIP(r)
+		attempt := newLoginAttempt(ClientLimiterKey(sourceIP), req.Email)
+		var known string
+		if cookie, err := r.Cookie("sage_known_client"); err == nil {
+			known = cookie.Value
 		}
-
-		user, err := auth.Authenticate(
-			r.Context(), pool, req.Email, req.Password,
-		)
+		user, session, client, err := auth.LoginWithPassword(
+			r.Context(), pool, req.Email, req.Password, known, sourceIP, attempt.reserve)
 		if err != nil {
-			if !errors.Is(err, auth.ErrInvalidCredentials) {
-				// The client still sees 401; the operator needs the cause.
-				slog.Warn("login refused: authentication could not complete",
-					"error", err)
+			switch {
+			case errors.Is(err, auth.ErrLoginLimited):
+				auditPasswordFailure(r, pool, req.Email, "rate_limited")
+				loginLimited(w, r, attempt.wait)
+			case errors.Is(err, auth.ErrInvalidCredentials):
+				auditPasswordFailure(r, pool, req.Email, "invalid_credentials")
+				problem(w, r, "wrong_password", nil, err)
+			default:
+				attempt.refund()
+				reason := "pg_sage could not complete sign-in"
+				if errors.Is(err, auth.ErrPasswordLookup) {
+					reason = "pg_sage cannot reach its database. Your password was not checked"
+				}
+				info := map[string]string{"reason": reason, "wait": "5 seconds"}
+				writeProblem(w, r, "own_store_away", info, 5, err)
 			}
-			auditPasswordFailure(r, pool, req.Email, "invalid_credentials")
-			jsonError(w, "invalid credentials",
-				http.StatusUnauthorized)
 			return
 		}
-
-		loginSucceeded(budgetKey, req.Email)
-		recordAuthEvent(r, pool, auth.AuthAuditEvent{
-			Event: auth.AuditLoginSucceeded, ActorUserID: user.ID,
-			TargetUserID: user.ID, Detail: map[string]any{"method": "password"},
-		})
-
-		if !setLoginSession(w, r, pool, user.ID) {
-			return
-		}
+		attempt.succeeded()
+		setSignInCookie(w, r, "sage_session", session, auth.SessionDuration)
+		setSignInCookie(w, r, "sage_known_client", client, 90*24*time.Hour)
 		jsonResponse(w, map[string]any{
 			"id":                   user.ID,
 			"email":                user.Email,
@@ -72,54 +69,17 @@ func loginHandler(
 	}
 }
 
-// reserveLoginAttempt spends one slot of the client's failed-login budget
-// and one of the email's attempts. A refusal by the email limiter refunds
-// the budget slot: that request never reached a password check.
-func reserveLoginAttempt(budgetKey, email string) bool {
-	if loginRateLimitDisabled {
-		return true
-	}
-	if !loginFailureBudget.reserve(budgetKey) {
-		return false
-	}
-	if !loginLimiter.reserve(email) {
-		loginFailureBudget.refund(budgetKey)
-		return false
-	}
-	return true
-}
-
-// loginSucceeded refunds this request's budget slot (the client's earlier
-// failures stay counted) and clears the email's attempts.
-func loginSucceeded(budgetKey, email string) {
-	if loginRateLimitDisabled {
-		return
-	}
-	loginFailureBudget.refund(budgetKey)
-	loginLimiter.reset(email)
-}
-
-// setLoginSession creates a session and sets its cookie (Secure when the
-// request arrived over TLS or through a trusted TLS proxy); it reports
-// false after a 500.
-func setLoginSession(
-	w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, userID int,
-) bool {
-	sessionID, err := auth.CreateSession(r.Context(), pool, userID)
-	if err != nil {
-		jsonError(w, "failed to create session", http.StatusInternalServerError)
-		return false
-	}
+func setSignInCookie(w http.ResponseWriter, r *http.Request,
+	name, value string, age time.Duration) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     "sage_session",
-		Value:    sessionID,
+		Name:     name,
+		Value:    value,
 		Path:     "/",
 		HttpOnly: true,
 		Secure:   secureCookie(r),
 		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int(auth.SessionDuration.Seconds()),
+		MaxAge:   int(age.Seconds()),
 	})
-	return true
 }
 
 type loginRequest struct {
@@ -131,11 +91,11 @@ type loginRequest struct {
 func decodeLogin(w http.ResponseWriter, r *http.Request) (loginRequest, bool) {
 	var req loginRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		jsonError(w, "invalid request body", http.StatusBadRequest)
+		deny(w, "invalid request body", http.StatusBadRequest)
 		return req, false
 	}
 	if req.Email == "" || req.Password == "" {
-		jsonError(w, "email and password required", http.StatusBadRequest)
+		deny(w, "email and password required", http.StatusBadRequest)
 		return req, false
 	}
 	return req, true
@@ -181,7 +141,7 @@ func meHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		user := UserFromContext(r.Context())
 		if user == nil {
-			jsonError(w, "not authenticated",
+			deny(w, "not authenticated",
 				http.StatusUnauthorized)
 			return
 		}
@@ -200,16 +160,25 @@ func meHandler() http.HandlerFunc {
 }
 
 func listUsersHandler(
-	pool *pgxpool.Pool,
+	pool *pgxpool.Pool, review ...bool,
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		users, err := auth.ListUsers(r.Context(), pool)
 		if err != nil {
-			jsonError(w, "failed to list users",
+			deny(w, "failed to list users",
 				http.StatusInternalServerError)
 			return
 		}
+		var upgraded time.Time
+		if len(review) > 0 && review[0] {
+			err = pool.QueryRow(r.Context(), `SELECT applied_at FROM sage.schema_migrations
+ WHERE id='ddlUsersPending'`).Scan(&upgraded)
+			if err != nil {
+				slog.Warn("read prior sign-in policy date", "error", err)
+			}
+		}
 		type userResp struct {
+			PriorSignIn   bool       `json:"prior_sign_in,omitempty"`
 			ID            int        `json:"id"`
 			Email         string     `json:"email"`
 			Role          string     `json:"role"`
@@ -220,15 +189,17 @@ func listUsersHandler(
 			PasswordLogin bool       `json:"password_login"`
 			Disabled      bool       `json:"disabled"`
 			DisabledAt    *time.Time `json:"disabled_at"`
+			PendingSince  *time.Time `json:"pending_since,omitempty"`
 		}
 		resp := make([]userResp, len(users))
 		for i, u := range users {
 			resp[i] = userResp{
-				ID: u.ID, Email: u.Email, Role: u.Role,
+				PriorSignIn: u.DisabledAt == nil && !u.PasswordLogin && u.SSOIssuer != "" && u.CreatedAt.Before(upgraded),
+				ID:          u.ID, Email: u.Email, Role: u.Role,
 				CreatedAt: u.CreatedAt, LastLogin: u.LastLogin,
 				SSOLinked: u.SSOIssuer != "", SSOIssuer: u.SSOIssuer,
 				PasswordLogin: u.PasswordLogin,
-				Disabled:      u.DisabledAt != nil, DisabledAt: u.DisabledAt,
+				Disabled:      u.DisabledAt != nil, DisabledAt: u.DisabledAt, PendingSince: u.PendingSince,
 			}
 		}
 		jsonResponse(w, map[string]any{"users": resp})
@@ -278,12 +249,12 @@ func createUserHandler(
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req createUserRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			jsonError(w, "invalid request body",
+			deny(w, "invalid request body",
 				http.StatusBadRequest)
 			return
 		}
 		if msg := req.validate(); msg != "" {
-			jsonError(w, msg, http.StatusBadRequest)
+			deny(w, msg, http.StatusBadRequest)
 			return
 		}
 		var id int
@@ -318,10 +289,10 @@ func createUserHandler(
 func writeCreateUserError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, auth.ErrPasswordPolicy):
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, auth.ErrEmailInUse) || isUniqueViolation(err):
 		// A unique violation is a concurrent create of the same email.
-		jsonError(w, "a user with this email already exists", http.StatusConflict)
+		deny(w, "a user with this email already exists", http.StatusConflict)
 	default:
 		internalError(w, r, "create user", err)
 	}
@@ -339,7 +310,7 @@ func deleteUserHandler(
 		idStr := r.PathValue("id")
 		id, err := strconv.Atoi(idStr)
 		if err != nil || id < 1 {
-			jsonError(w, "invalid user ID",
+			deny(w, "invalid user ID",
 				http.StatusBadRequest)
 			return
 		}
@@ -347,7 +318,7 @@ func deleteUserHandler(
 		// Prevent self-deletion.
 		caller := UserFromContext(r.Context())
 		if caller != nil && caller.ID == id {
-			jsonError(w, "cannot delete your own account",
+			deny(w, "cannot delete your own account",
 				http.StatusForbidden)
 			return
 		}
@@ -374,7 +345,7 @@ func updateUserRoleHandler(
 		idStr := r.PathValue("id")
 		id, err := strconv.Atoi(idStr)
 		if err != nil || id < 1 {
-			jsonError(w, "invalid user ID",
+			deny(w, "invalid user ID",
 				http.StatusBadRequest)
 			return
 		}
@@ -382,7 +353,7 @@ func updateUserRoleHandler(
 			Role string `json:"role"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			jsonError(w, "invalid request body",
+			deny(w, "invalid request body",
 				http.StatusBadRequest)
 			return
 		}
@@ -390,7 +361,7 @@ func updateUserRoleHandler(
 		if req.Role != auth.RoleAdmin {
 			caller := UserFromContext(r.Context())
 			if caller != nil && caller.ID == id {
-				jsonError(w, "cannot change your own admin role",
+				deny(w, "cannot change your own admin role",
 					http.StatusForbidden)
 				return
 			}
@@ -417,11 +388,11 @@ func updateUserRoleHandler(
 func writeRoleUpdateError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, auth.ErrInvalidRole):
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, auth.ErrUserNotFound):
-		jsonError(w, "user not found", http.StatusNotFound)
+		deny(w, "user not found", http.StatusNotFound)
 	case errors.Is(err, auth.ErrLastAdmin):
-		jsonError(w, "cannot demote the last admin", http.StatusForbidden)
+		deny(w, "cannot demote the last admin", http.StatusForbidden)
 	default:
 		internalError(w, r, "update user role", err)
 	}

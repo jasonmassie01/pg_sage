@@ -64,7 +64,7 @@ func Save(ctx context.Context, db any, p *Pack, builtAt time.Time,
 	}
 	var id int64
 	err = st.QueryRow(ctx, insertSQL, p.Window.From, p.Window.To, p.Format,
-		p.ContentSHA256, int64(len(p.Body)), builtAt.UTC(), builtBy, manifest,
+		p.ContentSHA256, int64(len(p.Body)), builtAt.UTC(), builtBy, string(manifest),
 		p.Body).Scan(&id)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

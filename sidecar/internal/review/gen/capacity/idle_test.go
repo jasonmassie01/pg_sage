@@ -69,7 +69,7 @@ func TestBuild_IdleDatabase_NoRates_NoDollarFigure(t *testing.T) {
 		c.Prediction.Quantities[QuantitySizeBytes] <= 0 {
 		t.Fatalf("idle candidate %+v", c)
 	}
-	for _, want := range []string{"18 days", NoRates, "GiB"} {
+	for _, want := range []string{"18 days", NoRates, "GB"} {
 		if !strings.Contains(c.Reason, want) {
 			t.Errorf("idle reason lacks %q: %s", want, c.Reason)
 		}
@@ -151,3 +151,7 @@ func contains(xs []string, x string) bool {
 	}
 	return false
 }
+
+// Idle is the idle-database rule (fleetpol-03 reuses it): IdleDays or
+// more quiet days.
+func Idle(days []DayCalls) bool { return QuietDays(days) >= IdleDays }

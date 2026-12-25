@@ -21,10 +21,10 @@ import (
 func TestStatementExplainer_WaitsForTheDatabaseSlot(t *testing.T) {
 	_, pool, ctx := liveStore(t, DefaultLimits())
 	tbl := explainTable(t, ctx, pool)
-	id := statementID(t, ctx, pool, "SELECT v FROM "+tbl+" WHERE id = $1",
-		"FROM "+tbl+" WHERE id", 3)
+	query := "SELECT v FROM " + tbl + " WHERE id = $1"
+	id, texts := statementSnapshot(t, ctx, pool, query, "FROM "+tbl+" WHERE id", 3)
 	runner := probes.NewRunner(pool, probes.Catalog(), nil)
-	ex := NewStatementExplainer(runner, cachedTexts(t, ctx, pool, id))
+	ex := NewStatementExplainer(runner, texts)
 	held, release := make(chan struct{}), make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
@@ -50,15 +50,16 @@ func TestStatementExplainer_WaitsForTheDatabaseSlot(t *testing.T) {
 	if waited < 4*time.Second {
 		t.Fatalf("gave up after %s, want it to wait the queue budget", waited)
 	}
-	if res := ex.ExplainStatement(ctx, id); res.Status != probes.StatusOK {
-		t.Fatalf("explain after the slot is free = %+v, want ok", res)
+	refreshExplainRead(t, ctx, pool, query, 3)
+	if res := ex.ExplainStatement(ctx, id); res.Status != probes.StatusOK || len(res.Rows) == 0 {
+		t.Fatalf("explain after the slot is free = %+v, want ok with plan rows", res)
 	}
 }
 
 func TestStatementExplainer_PoolWaitHasItsOwnBudget(t *testing.T) {
 	_, pool, ctx := liveStore(t, DefaultLimits())
 	tbl := explainTable(t, ctx, pool)
-	id := statementID(t, ctx, pool, "SELECT v FROM "+tbl+" WHERE id = $1",
+	id, texts := statementSnapshot(t, ctx, pool, "SELECT v FROM "+tbl+" WHERE id = $1",
 		"FROM "+tbl+" WHERE id", 4)
 	cfg := pool.Config().Copy()
 	cfg.MaxConns = 1
@@ -72,7 +73,7 @@ func TestStatementExplainer_PoolWaitHasItsOwnBudget(t *testing.T) {
 		t.Fatalf("acquire: %v", err)
 	}
 	start := time.Now()
-	res := newExplainer(one, cachedTexts(t, ctx, pool, id)).ExplainStatement(ctx, id)
+	res := newExplainer(one, texts).ExplainStatement(ctx, id)
 	waited := time.Since(start)
 	busy.Release()
 	if res.Status != probes.StatusError || res.Phase != probes.PhasePoolAcquire {
@@ -95,7 +96,7 @@ func TestStatementExplainer_PoolWaitHasItsOwnBudget(t *testing.T) {
 func TestStatementExplainer_NoCachedTextIsUnsupported(t *testing.T) {
 	_, pool, ctx := liveStore(t, DefaultLimits())
 	tbl := explainTable(t, ctx, pool)
-	id := statementID(t, ctx, pool, "SELECT v FROM "+tbl+" WHERE id = $1",
+	id, _ := statementSnapshot(t, ctx, pool, "SELECT v FROM "+tbl+" WHERE id = $1",
 		"FROM "+tbl+" WHERE id", 5)
 	sources := map[string]StatementTexts{
 		"no text source": nil,
@@ -128,7 +129,7 @@ func targetLocks(t *testing.T, ctx context.Context, pool *pgxpool.Pool, tbl stri
 func TestStatementExplainer_RefusesADataModifyingCTEBeforeItLocks(t *testing.T) {
 	_, pool, ctx := liveStore(t, DefaultLimits())
 	tbl := explainTable(t, ctx, pool)
-	id := statementID(t, ctx, pool, "WITH d AS (DELETE FROM "+tbl+
+	id, texts := statementSnapshot(t, ctx, pool, "WITH d AS (DELETE FROM "+tbl+
 		" WHERE id = 999999 RETURNING id) SELECT id FROM d", "DELETE FROM "+tbl+" WHERE")
 	// A SHARE lock conflicts with the RowExclusiveLock a PREPARE of the
 	// DELETE would take: reaching PREPARE would end in lock_timeout.
@@ -141,7 +142,7 @@ func TestStatementExplainer_RefusesADataModifyingCTEBeforeItLocks(t *testing.T) 
 		t.Fatalf("lock: %v", err)
 	}
 	blockerPID := blocker.Conn().PgConn().PID()
-	res := newExplainer(pool, cachedTexts(t, ctx, pool, id)).ExplainStatement(ctx, id)
+	res := newExplainer(pool, texts).ExplainStatement(ctx, id)
 	if res.Status != probes.StatusUnsupported || res.Reason != ReasonNotReadStatement ||
 		len(res.Rows) != 0 {
 		t.Fatalf("explain of a DELETE CTE = %+v, want unsupported %s", res,
@@ -160,8 +161,6 @@ func TestStatementExplainer_RefusesADataModifyingCTEBeforeItLocks(t *testing.T) 
 func TestStatementExplainer_MonitorOnlyRoleIsMissingSelect(t *testing.T) {
 	_, pool, ctx := liveStore(t, DefaultLimits())
 	tbl := explainTable(t, ctx, pool)
-	id := statementID(t, ctx, pool, "SELECT v FROM "+tbl+" WHERE id = $1",
-		"FROM "+tbl+" WHERE id", 6)
 	role, password := tbl+"_monitor", fmt.Sprintf("pw-%d", time.Now().UnixNano())
 	if _, err := pool.Exec(ctx, "CREATE ROLE "+role+" LOGIN PASSWORD '"+password+
 		"' IN ROLE pg_monitor"); err != nil {
@@ -177,7 +176,12 @@ func TestStatementExplainer_MonitorOnlyRoleIsMissingSelect(t *testing.T) {
 		monitor.Close()
 		_, _ = pool.Exec(context.Background(), "DROP ROLE "+role)
 	})
-	res := newExplainer(monitor, cachedTexts(t, ctx, pool, id)).ExplainStatement(ctx, id)
+	if err := monitor.Ping(ctx); err != nil {
+		t.Fatalf("connect as pg_monitor-only role: %v", err)
+	}
+	id, texts := statementSnapshot(t, ctx, pool, "SELECT v FROM "+tbl+" WHERE id = $1",
+		"FROM "+tbl+" WHERE id", 6)
+	res := newExplainer(monitor, texts).ExplainStatement(ctx, id)
 	if res.Status != probes.StatusNoPrivilege || res.Reason != ReasonMissingSelect ||
 		len(res.Rows) != 0 {
 		t.Fatalf("explain as a pg_monitor-only role = %+v, want no_privilege %s", res,
@@ -245,9 +249,9 @@ func TestStatementExplainer_StaysFastWithManyLongStatements(t *testing.T) {
 	_, pool, ctx := liveStore(t, DefaultLimits())
 	tbl := explainTable(t, ctx, pool)
 	fillStatements(t, ctx, pool, 3000)
-	id := statementID(t, ctx, pool, "SELECT v FROM "+tbl+" WHERE id = $1",
+	id, texts := statementSnapshot(t, ctx, pool, "SELECT v FROM "+tbl+" WHERE id = $1",
 		"FROM "+tbl+" WHERE id", 8)
-	ex := newExplainer(pool, cachedTexts(t, ctx, pool, id))
+	ex := newExplainer(pool, texts)
 	var best probes.Result
 	for i := 0; i < 3; i++ {
 		res := ex.ExplainStatement(ctx, id)

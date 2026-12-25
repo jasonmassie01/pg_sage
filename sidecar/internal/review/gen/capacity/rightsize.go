@@ -10,6 +10,7 @@ import (
 
 	"github.com/pg-sage/sidecar/internal/cost"
 	"github.com/pg-sage/sidecar/internal/review/candidate"
+	"github.com/pg-sage/sidecar/internal/words"
 )
 
 // StorageHeadroomShare is the share of the allocated storage the 90-day
@@ -165,8 +166,8 @@ func (b *builder) storage() {
 		Reason: fmt.Sprintf("The database alone is projected at %s ± %s in 90 days, "+
 			"%.0f%% of the %s allocated (other databases and WAL come on top). Grow the "+
 			"instance's storage before then: an operator step at the provider, never "+
-			"pg_sage's.", bytesText(a.Bytes), bytesText(a.Band), 100*share,
-			bytesText(alloc)),
+			"pg_sage's.", words.SizeLabel(a.Bytes), words.SizeLabel(a.Band), 100*share,
+			words.SizeLabel(alloc)),
 		Prediction: candidate.Prediction{Metric: "storage_headroom", Direction: "increase",
 			Source: "the 90-day growth projection and the instance's allocated storage",
 			Quantities: map[string]float64{QuantityAllocatedBytes: alloc,

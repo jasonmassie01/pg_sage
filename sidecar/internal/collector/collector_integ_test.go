@@ -306,9 +306,9 @@ func TestCollectReplication(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collectReplication: %v", err)
 	}
-	// On a non-replica with no slots, rep should be nil.
-	if rep != nil && len(rep.Replicas) == 0 && len(rep.Slots) == 0 {
-		t.Error("rep should be nil when no replicas and no slots")
+	// Empty lists are evidence of absence, required to detect a missing copy.
+	if rep == nil || rep.Replicas == nil || rep.Slots == nil {
+		t.Fatalf("successful replication read must include both lists: %+v", rep)
 	}
 }
 

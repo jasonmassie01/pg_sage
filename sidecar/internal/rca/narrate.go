@@ -10,16 +10,15 @@ import (
 	"unicode/utf8"
 
 	"github.com/pg-sage/sidecar/internal/llm"
+	"github.com/pg-sage/sidecar/internal/llm/prose"
 	"github.com/pg-sage/sidecar/internal/notify"
 	"github.com/pg-sage/sidecar/internal/sre"
 )
 
 // Incident narration (Sage SRE M0). Detection never depends on the LLM:
 // every incident_detected / incident_escalated notification carries the
-// deterministic summary, and rca.narration_enabled lets the LLM rewrite
-// it, citing only the incident's own evidence, through ChatWithTools.
-// Any failure (off, budget, rate limit, timeout, malformed or uncited
-// output) falls back to the deterministic summary, labeled as such.
+// deterministic summary. A validated rewrite is stored separately for
+// incident details after the page is submitted.
 
 // Narration sources.
 const (
@@ -40,12 +39,12 @@ const (
 	maxDeterministicLinks      = 4
 )
 
-// Narration is the summary attached to an incident notification.
+// Narration is a deterministic summary or a validated model interpretation.
 type Narration struct {
-	Text           string
-	Source         string
-	Citations      []string
-	FallbackReason string
+	Text           string   `json:"text"`
+	Source         string   `json:"source"`
+	Citations      []string `json:"citations"`
+	FallbackReason string   `json:"-"`
 	llmAttempted   bool
 }
 
@@ -214,7 +213,12 @@ func parseNarration(content string, ev evidenceSet) (Narration, error) {
 	}
 	texts := make([]string, len(claims))
 	for i, c := range claims {
-		texts[i] = strings.TrimSpace(c.Text)
+		// ValidateClaims already checked each number against this claim's citations.
+		text, bad := prose.Check(c.Text, prose.Allowed{OpenIssues: 1, Numbers: prose.Numbers(c.Text)})
+		if len(bad) > 0 || text == "" {
+			return Narration{}, errors.New("unsupported incident explanation")
+		}
+		texts[i] = text
 	}
 	text := strings.Join(texts, " ")
 	if utf8.RuneCountInString(text) > maxNarrativeRunes {
@@ -234,54 +238,4 @@ type pendingEvent struct {
 
 func narratedEvent(typ string) bool {
 	return typ == "incident_detected" || typ == "incident_escalated"
-}
-
-// decorateEvents attaches a narration to detected and escalated events.
-// At most narrationBatchLimit LLM narrations run per call, all within
-// narrationBatchTimeout; the rest use the deterministic summary.
-func (e *Engine) decorateEvents(
-	ctx context.Context, pending []pendingEvent,
-) []notify.Event {
-	ctx, cancel := context.WithTimeout(ctx, narrationBatchTimeout)
-	defer cancel()
-	out := make([]notify.Event, 0, len(pending))
-	attempts := 0
-	for _, p := range pending {
-		if !narratedEvent(p.event.Type) {
-			out = append(out, p.event)
-			continue
-		}
-		var n Narration
-		if attempts >= narrationBatchLimit {
-			n = DeterministicNarration(p.incident).fallback(
-				"cycle narration limit reached")
-		} else {
-			n = e.narrate(ctx, p.incident)
-		}
-		if n.llmAttempted {
-			attempts++
-		}
-		out = append(out, withNarration(p.event, n))
-	}
-	return out
-}
-
-func withNarration(ev notify.Event, n Narration) notify.Event {
-	data := make(map[string]any, len(ev.Data)+4)
-	for k, v := range ev.Data {
-		data[k] = v
-	}
-	data["narrative"] = n.Text
-	data["narrative_source"] = n.Source
-	label := "deterministic"
-	if n.Source == NarrationLLM {
-		data["narrative_citations"] = n.Citations
-		label = "LLM, cites " + strings.Join(n.Citations, ", ")
-	}
-	if n.FallbackReason != "" {
-		data["narrative_fallback_reason"] = n.FallbackReason
-	}
-	ev.Data = data
-	ev.Body += "\n\nSummary (" + label + "): " + n.Text
-	return ev
 }

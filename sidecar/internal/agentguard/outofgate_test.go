@@ -33,7 +33,6 @@ var agentAccessCensus = map[string]string{
 	"internal/agentguard/roles_ensure.go":       "gate:guard_role_ensure",
 	"internal/agentguard/roles_retire.go":       "gate:guard_role_retire",
 	"internal/executor/guard_role_contract.go":  "gate:guard_role_ensure,guard_role_retire",
-	"internal/agentguard/envbind/evaluate.go":   "text",
 	"internal/agentguard/grants/grant.go":       "gate:guard_grant",
 	"internal/agentguard/grants/revoke.go":      "gate:guard_revoke",
 	"internal/agentguard/grants/revoke_rows.go": "gate:guard_revoke",

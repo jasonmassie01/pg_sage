@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pg-sage/sidecar/internal/fleet"
 )
 
 // The Inbox's "Since you were last here" (ux-01b): GET /api/v1/inbox/seen
@@ -33,7 +35,10 @@ type inboxSeenStore interface {
 }
 
 // pgInboxSeen keeps the seen time on sage.users of the control database.
-type pgInboxSeen struct{ pool *pgxpool.Pool }
+type pgInboxSeen struct {
+	pool *pgxpool.Pool
+	mgr  *fleet.DatabaseManager
+}
 
 func (s pgInboxSeen) InboxSeen(ctx context.Context, userID int) (*time.Time, error) {
 	var seen *time.Time
@@ -74,11 +79,15 @@ func utcPtr(t *time.Time) *time.Time {
 // registerInboxSeenRoutes registers both routes on the control pool; with
 // no pool there is no user table and the routes are absent (404), which
 // the page reads as a first visit.
-func registerInboxSeenRoutes(mux *http.ServeMux, pool *pgxpool.Pool) {
+func registerInboxSeenRoutes(mux *http.ServeMux, pool *pgxpool.Pool,
+	managers ...*fleet.DatabaseManager) {
 	if pool == nil {
 		return
 	}
 	store := pgInboxSeen{pool: pool}
+	if len(managers) == 1 {
+		store.mgr = managers[0]
+	}
 	route(mux, "GET "+inboxSeenPath, gateViewer, inboxSeenReadHandler(store))
 	route(mux, "POST "+inboxSeenPath, gateViewerWrite, inboxSeenMarkHandler(store, time.Now))
 }
@@ -87,7 +96,7 @@ func registerInboxSeenRoutes(mux *http.ServeMux, pool *pgxpool.Pool) {
 func seenUserID(w http.ResponseWriter, r *http.Request) int {
 	user := UserFromContext(r.Context())
 	if user == nil || user.ID <= 0 {
-		jsonError(w, "the inbox seen time is kept for a signed-in user", http.StatusUnauthorized)
+		deny(w, "the inbox seen time is kept for a signed-in user", http.StatusUnauthorized)
 		return 0
 	}
 	return user.ID
@@ -95,8 +104,9 @@ func seenUserID(w http.ResponseWriter, r *http.Request) int {
 
 func inboxSeenReadHandler(store inboxSeenStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
 		id := seenUserID(w, r)
-		if id == 0 {
+		if id == 0 || scopedVisitRequest(w, r, store, nil) {
 			return
 		}
 		seen, err := store.InboxSeen(r.Context(), id)
@@ -109,13 +119,14 @@ func inboxSeenReadHandler(store inboxSeenStore) http.HandlerFunc {
 
 func inboxSeenMarkHandler(store inboxSeenStore, now func() time.Time) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
 		id := seenUserID(w, r)
-		if id == 0 {
+		if id == 0 || scopedVisitRequest(w, r, store, now) {
 			return
 		}
 		at, err := decodeSeenAt(r.Body, now().UTC())
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		seen, err := store.MarkInboxSeen(r.Context(), id, at)
@@ -134,12 +145,15 @@ func decodeSeenAt(body io.Reader, now time.Time) (time.Time, error) {
 	}
 	if body != nil {
 		dec := json.NewDecoder(body)
+		// A scoped body must never become a fleet mark if its query
+		// parameter was stripped in transit.
+		dec.DisallowUnknownFields()
 		err := dec.Decode(&in)
 		if err != nil && !errors.Is(err, io.EOF) {
 			return time.Time{}, errors.New(
 				"body must be JSON {\"seen_at\": an RFC 3339 time} or empty")
 		}
-		if err == nil && dec.More() {
+		if err == nil && !errors.Is(dec.Decode(new(struct{})), io.EOF) {
 			return time.Time{}, errors.New("body must hold one JSON object with seen_at")
 		}
 	}
@@ -156,10 +170,10 @@ func seenFailed(w http.ResponseWriter, userID int, step string, err error) bool 
 	case err == nil:
 		return false
 	case errors.Is(err, errInboxSeenNoUser):
-		jsonError(w, "user not found", http.StatusNotFound)
+		deny(w, "user not found", http.StatusNotFound)
 	default:
 		slog.Error("inbox seen time failed", "step", step, "user_id", userID, "error", err)
-		jsonError(w, "could not "+step+" the inbox seen time", http.StatusInternalServerError)
+		deny(w, "could not "+step+" the inbox seen time", http.StatusInternalServerError)
 	}
 	return true
 }

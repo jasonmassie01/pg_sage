@@ -20,9 +20,10 @@ function setInbox(items, errors = []) {
     const url = typeof raw === 'function' ? raw() : raw
     if (!url) return { data: null, loading: false, error: null, refetch: vi.fn() }
     if (url.startsWith('/api/v1/inbox')) {
-      return q({ items, errors, total: items.length, counts_by_kind: {} })
+      return q({ items, errors, total: items.length, counts_by_kind: {},
+        lower_bound: errors.length > 0, truncated: false })
     }
-    if (url.startsWith('/api/v1/outcomes')) return q({ rows: [], errors: [], summary: {} })
+    if (url.startsWith('/api/v1/outcomes')) return q({ rows: [], errors: [], summary: {}, truncated: false })
     return q(null)
   })
 }
@@ -40,7 +41,8 @@ async function renderInbox(database) {
 beforeEach(() => {
   api.useAPI.mockReset()
   api.apiGet.mockReset()
-  api.apiGet.mockResolvedValue({ database: 'orders', failing: [], links: [] })
+  api.apiGet.mockImplementation(async path => path.startsWith('/api/v1/inbox/seen')
+    ? { seen_at: null } : { database: 'orders', failing: [], links: [] })
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200,
     json: async () => ({ seen_at: '2026-11-10T15:00:00Z' }), text: async () => '{}' })))
 })
@@ -50,7 +52,8 @@ describe('InboxPage empty for one database', () => {
   it('offers the Why not panel for the database', async () => {
     setInbox([])
     await renderInbox('orders')
-    expect(screen.getByTestId('inbox-goal')).toHaveTextContent(/^Nothing needs you\.$/)
+    expect(screen.getByTestId('inbox-goal')).toHaveTextContent(
+      'No requests here. No recorded changes in the last 24 hours.')
     fireEvent.click(screen.getByRole('button', { name: 'Nothing proposed? See why' }))
     expect(await screen.findByTestId('why-not-panel')).toBeInTheDocument()
     expect(whyNotCalls()).toEqual(['/api/v1/whynot?database=orders'])

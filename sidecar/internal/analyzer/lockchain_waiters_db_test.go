@@ -63,26 +63,37 @@ func TestProbeLockChains_RecordsAndRedirects(t *testing.T) {
 	s := lockqueue.Start(t, os.Getenv("SAGE_DATABASE_URL"), "public.lcw_probe", 3)
 	obs.SetQueuedDDL(fakeQueued{s.DDL: true})
 	findings, err := ProbeLockChains(context.Background(), pool, cfg, obs)
-	if err != nil {
-		t.Fatalf("probe: %v", err)
+	if err != nil || len(findings) != 0 {
+		t.Fatalf("new queue: %v (%v)", findings, err)
 	}
 	chains, _, ok := obs.Fresh()
 	if !ok || len(chains) == 0 {
 		t.Fatalf("observation after the pile-up = %v, %v", chains, ok)
 	}
+	findings, err = ProbeLockChainsAt(context.Background(), pool, cfg, obs, func() time.Time {
+		return time.Now().Add(time.Minute)
+	})
+	if err != nil {
+		t.Fatalf("sustained queue: %v", err)
+	}
+	assertRedirectedQueue(t, findings, s.Root, s.DDL)
+}
+
+func assertRedirectedQueue(t *testing.T, findings []Finding, root, ddl int) {
+	t.Helper()
 	found := false
 	for _, f := range findings {
-		if f.Detail["pid"] != s.Root {
+		if f.Detail["pid"] != root {
 			continue
 		}
 		found = true
 		if strings.Contains(f.RecommendedSQL, "pg_cancel_backend") ||
-			f.Detail["queued_ddl_pid"] != s.DDL {
+			f.Detail["queued_ddl_pid"] != ddl {
 			t.Fatalf("root reader finding kept its cancel: sql=%q detail=%v",
 				f.RecommendedSQL, f.Detail)
 		}
 	}
 	if !found {
-		t.Fatalf("no finding for root reader %d: %+v", s.Root, findings)
+		t.Fatalf("no finding for root reader %d: %+v", root, findings)
 	}
 }

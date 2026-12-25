@@ -26,7 +26,7 @@ func investigationReplayCaseHandler(mgr *fleet.DatabaseManager) http.HandlerFunc
 	return func(w http.ResponseWriter, r *http.Request) {
 		keep, ok := keepIdentifiers(r.URL.Query().Get("keep_identifiers"))
 		if !ok {
-			sreErrorCode(w, "keep_identifiers must be true or false", "invalid_request",
+			denyCode(w, "keep_identifiers must be true or false", "invalid_request",
 				http.StatusBadRequest)
 			return
 		}
@@ -38,9 +38,9 @@ func investigationReplayCaseHandler(mgr *fleet.DatabaseManager) http.HandlerFunc
 			sre.ReplayExportOptions{KeepIdentifiers: keep})
 		switch {
 		case errors.Is(err, sre.ErrNotContested):
-			sreErrorCode(w, err.Error(), "not_contested", http.StatusConflict)
+			denyCode(w, err.Error(), "not_contested", http.StatusConflict)
 		case errors.Is(err, sre.ErrNotExportable):
-			sreErrorCode(w, err.Error(), "not_exportable", http.StatusUnprocessableEntity)
+			denyCode(w, err.Error(), "not_exportable", http.StatusUnprocessableEntity)
 		case err != nil:
 			sreErrorResponse(w, r, err)
 		default:

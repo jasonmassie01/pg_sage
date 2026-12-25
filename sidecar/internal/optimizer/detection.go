@@ -24,7 +24,7 @@ type JoinPair struct {
 
 var (
 	whereFilterRe = regexp.MustCompile(
-		`(?i)(\w+)\s*=\s*(?:'([^']*)'|(\$\d+))`,
+		`(?i)(\w+)\s*=\s*'([^']*)'`,
 	)
 	explicitJoinRe = regexp.MustCompile(
 		`(?i)JOIN\s+([\w.]+)\s+(?:\w+\s+)?ON\s+(.+?)(?:\s+(?:JOIN|WHERE|GROUP|ORDER|LIMIT|$))`,
@@ -58,7 +58,7 @@ func DetectPartialCandidates(
 			continue
 		}
 		col, val := splitFilterKey(key)
-		sel := lookupSelectivity(colStats, col)
+		sel := valueFrequency(colStats, col, val)
 		if sel >= 0.20 {
 			continue
 		}
@@ -84,7 +84,7 @@ func extractWhereFilters(query string) map[string]string {
 		col := strings.ToLower(m[1])
 		val := m[2]
 		if val == "" {
-			val = m[3] // parameterized placeholder
+			continue
 		}
 		results[col] = val
 	}
@@ -112,20 +112,6 @@ func splitFilterKey(key string) (string, string) {
 		return key, ""
 	}
 	return parts[0], parts[1]
-}
-
-// lookupSelectivity returns the most common value frequency for a
-// column from ColStat data. Returns 1.0 if not found.
-func lookupSelectivity(colStats []ColStat, column string) float64 {
-	for _, cs := range colStats {
-		if strings.EqualFold(cs.Column, column) {
-			if len(cs.MostCommonFreqs) > 0 {
-				return cs.MostCommonFreqs[0]
-			}
-			return 1.0
-		}
-	}
-	return 1.0
 }
 
 // DetectJoinPairs extracts join patterns from queries and groups them
@@ -198,4 +184,21 @@ func addJoinPair(
 		pairs[key] = jp
 	}
 	jp.Queries = append(jp.Queries, q)
+}
+
+func valueFrequency(stats []ColStat, col, value string) float64 {
+	for _, s := range stats {
+		if s.Column != col {
+			continue
+		}
+		for i, v := range s.MostCommonVals {
+			if v == value && i < len(s.MostCommonFreqs) {
+				f := s.MostCommonFreqs[i]
+				if f >= 0 && f <= 1 {
+					return f
+				}
+			}
+		}
+	}
+	return 1
 }

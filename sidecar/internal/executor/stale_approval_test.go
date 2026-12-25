@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -282,8 +283,9 @@ func TestStaleApprovalLateWorkerDoesNotRunAgain(t *testing.T) {
 		fx.findingID, &stale)
 	decision := ActionPolicyDecision{Decision: PolicyDecisionExecute,
 		DecisionID: recordCustodianDecision(t, fx.ctx, fx.pool, "index", fx.table)}
-	if id := late.runAuthorizedFinding(fx.ctx, f, fx.findingID, decision, &stale); id != 0 {
-		t.Fatalf("late worker recorded action %d, want none", id)
+	id, err := late.runAuthorizedFinding(fx.ctx, f, fx.findingID, decision, &stale)
+	if id != 0 || !errors.Is(err, recommendation.ErrRevised) {
+		t.Fatalf("late worker recorded action %d, want none and a revision error: %v", id, err)
 	}
 	if n := fx.actions(t, fx.f.RecommendedSQL); n != 1 || fx.applyingTransitions(t) != 1 {
 		t.Fatalf("actions=%d applying=%d, want the single first run", n,

@@ -24,15 +24,11 @@ func (m *RoleManager) Ensure(ctx context.Context, req RoleRequest) (RoleResult, 
 	if err := m.prepare(ctx, req); err != nil {
 		return RoleResult{}, err
 	}
-	stored, err := m.store.ClusterRolesOf(ctx, req.PrincipalID, req.Cluster.Key)
-	if err != nil {
-		return RoleResult{}, err
-	}
 	gateReq, err := policyRequest(executor.ActionTypeGuardRoleEnsure, req)
 	if err != nil {
 		return RoleResult{}, err
 	}
-	run := &ensureRun{m: m, req: req, haveCredential: stored != nil}
+	run := &ensureRun{m: m, req: req}
 	actionID, err := req.Executor.Apply(ctx, executor.ActionIntent{Request: gateReq,
 		Authorize: authorizer(req.Executor, gateReq), SlotHeld: true, Execute: run.execute})
 	run.result.ActionID = actionID
@@ -73,6 +69,7 @@ func (m *RoleManager) prepare(ctx context.Context, req RoleRequest) error {
 
 // ensureRun is one guard_role_ensure moving through Apply.
 type ensureRun struct {
+	attempt        executor.AgentAttempt
 	m              *RoleManager
 	req            RoleRequest
 	haveCredential bool
@@ -81,8 +78,14 @@ type ensureRun struct {
 }
 
 func (r *ensureRun) execute(ctx context.Context,
-	decision executor.ActionPolicyDecision) (int64, error) {
-	secret, err := r.applyRoles(ctx)
+	decision executor.ActionPolicyDecision) (id int64, result error) {
+	lockCtx, release, err := ReserveChange(ctx, r.req.Cluster.Admin, false)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	defer r.attempt.Finish(ctx, &id, &result)
+	secret, err := r.applyRoles(ctx, lockCtx, decision.DecisionID)
 	if err != nil {
 		return 0, err
 	}
@@ -103,17 +106,24 @@ func (r *ensureRun) execute(ctx context.Context,
 
 // applyRoles runs the role transaction and returns the new broker secret
 // ("" when the stored one stays).
-func (r *ensureRun) applyRoles(ctx context.Context) (string, error) {
-	tx, err := r.req.Cluster.Admin.Begin(ctx)
+func (r *ensureRun) applyRoles(ctx, lockCtx context.Context, decision int64) (string, error) {
+	tx, err := r.req.Cluster.Admin.Begin(lockCtx)
 	if err != nil {
 		return "", fmt.Errorf("agentguard: beginning role transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err := lockRoleTx(ctx, tx, r.m.cfg, r.req.PrincipalID); err != nil {
+	if err := lockRoleTx(lockCtx, tx, r.m.cfg, r.req.PrincipalID); err != nil {
 		return "", err
 	}
 	v, err := serverVersion(ctx, tx)
 	if err != nil {
+		return "", err
+	}
+	if err := r.readCredentialStatus(ctx, tx); err != nil {
+		return "", err
+	}
+	op := roleOperation(r.req, executor.ActionTypeGuardRoleEnsure)
+	if err := r.attempt.Start(ctx, r.req.Cluster.Admin, tx, decision, op); err != nil {
 		return "", err
 	}
 	secret, err := r.upsertRoles(ctx, tx)
@@ -126,10 +136,54 @@ func (r *ensureRun) applyRoles(ctx context.Context) (string, error) {
 	if err := postCheckEnsure(ctx, tx, r.m.cfg, r.req, v, r.result.SkippedSettings); err != nil {
 		return "", err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := r.attempt.Commit(ctx, tx, 0); err != nil {
 		return "", fmt.Errorf("agentguard: committing role transaction: %w", err)
 	}
 	return secret, nil
+}
+
+// The catalog lock ends just before the previous writer stores its
+// credential and settles. Wait for that receipt while holding our role
+// lock. A crash never authorizes a new password, even after timeout.
+func (r *ensureRun) readCredentialStatus(ctx context.Context, tx pgx.Tx) error {
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	key := executor.ActionTypeGuardRoleEnsure + ":" + r.req.PrincipalID
+	for {
+		var pending bool
+		err := tx.QueryRow(wait, `/* pg_sage guard_role v1 */ SELECT EXISTS (
+     SELECT FROM sage.execution_attempt WHERE database_name=current_database()
+     AND idempotency_key=$1 AND state='indeterminate')`, key).Scan(&pending)
+		if err != nil {
+			return fmt.Errorf("read pending credential change: %w", err)
+		}
+		if !pending {
+			break
+		}
+		select {
+		case <-wait.Done():
+			return fmt.Errorf("%w: unresolved role change", executor.ErrIndeterminate)
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
+	stored, err := r.m.store.ClusterRolesOf(ctx, r.req.PrincipalID, r.req.Cluster.Key)
+	if err != nil {
+		return err
+	}
+	r.haveCredential = stored != nil
+	return nil
+}
+
+func roleOperation(req RoleRequest, action string) executor.AgentOperation {
+	var dbs []string
+	for _, d := range req.Cluster.Databases {
+		dbs = append(dbs, d.Name)
+	}
+	return executor.AgentOperation{Action: action, PrincipalID: req.PrincipalID,
+		Roles: []string{LoginRoleName(req.PrincipalID), BrokerRoleName(req.PrincipalID)},
+		Arguments: map[string]any{"cluster": req.Cluster.Key, "databases": dbs,
+			"approved_by": req.Approval.ApprovedBy, "approval_id": req.Approval.ApprovalID,
+			"principal": req.PrincipalID, "rotate": req.RotateCredential}}
 }
 
 // roleLockWait bounds the wait for another change to the same principal's

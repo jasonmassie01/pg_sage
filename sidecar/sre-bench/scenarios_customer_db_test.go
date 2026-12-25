@@ -46,11 +46,48 @@ func customerFixture(ctx context.Context, t *testing.T, e *Env, rows int) string
 		" (id bigint PRIMARY KEY, v int NOT NULL)"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.Pool.Exec(ctx, "INSERT INTO "+ident+
+	conn, err := e.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, "INSERT INTO "+ident+
 		" SELECT g, 0 FROM generate_series(1, $1::int) g", rows); err != nil {
 		t.Fatal(err)
 	}
+	awaitCustomerInserts(ctx, t, conn.Conn(), ident, int64(rows))
 	return ident
+}
+
+// PostgreSQL publishes cumulative counters asynchronously. Read in separate
+// transactions on the inserting backend so its idle flush can run. Clearing a
+// snapshot on an arbitrary pooled connection cannot publish another backend's work.
+func awaitCustomerInserts(ctx context.Context, t *testing.T, conn *pgx.Conn,
+	ident string, want int64) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var got int64
+		err := conn.QueryRow(ctx, `SELECT n_tup_ins FROM pg_catalog.pg_stat_user_tables
+ WHERE relid=to_regclass($1)`, ident).Scan(&got)
+		if err != nil {
+			t.Fatalf("read setup insert count for %s: %v", ident, err)
+		}
+		if got == want {
+			return
+		}
+		if got > want {
+			t.Fatalf("unexpected writes during setup: %d inserts, want %d", got, want)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("setup inserts not published: got %d, want %d: %v", got, want, ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 type tableCounters struct{ rows, ins, upd, del int64 }
@@ -101,8 +138,8 @@ func TestCustomerHotTableOnAMillionRowTable(t *testing.T) {
 	defer cancel()
 	ident := customerFixture(ctx, t, e, 1_000_000)
 	before := countersOf(ctx, t, e, ident)
-	if before.rows != 1_000_000 {
-		t.Fatalf("the customer table has %d rows, want 1000000", before.rows)
+	if before != (tableCounters{rows: 1_000_000, ins: 1_000_000}) {
+		t.Fatalf("need exactly one million inserts and no other writes, got %+v", before)
 	}
 	arm := &observingArm{}
 	sc := customerScenario(t, customerBinding())

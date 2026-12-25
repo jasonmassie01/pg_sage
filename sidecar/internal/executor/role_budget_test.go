@@ -52,7 +52,13 @@ func TestParseRoleBudgetSQL(t *testing.T) {
 func TestRoleBudgetSQL_RefusesOtherForms(t *testing.T) {
 	for _, sql := range []string{
 		`ALTER ROLE "app" SET statement_timeout = '6s'`, // every database
-		`ALTER ROLE "app" IN DATABASE "shop" SET work_mem = '64MB'`,
+		`ALTER ROLE "app" SET work_mem = '64MB'`,
+		`ALTER ROLE ALL IN DATABASE "shop" SET work_mem = '64MB'`,
+		`ALTER ROLE "app" IN DATABASE "shop" SET work_mem = '0MB'`,
+		`ALTER ROLE "app" IN DATABASE "shop" SET work_mem = '999999999999MB'`,
+		`ALTER ROLE "app" IN DATABASE "shop" SET work_mem = '64s'`,
+		`ALTER ROLE "app" IN DATABASE "shop" SET statement_timeout = '64MB'`,
+		`ALTER ROLE "app" IN DATABASE "shop" RESET work_mem; DROP DATABASE shop`,
 		`ALTER ROLE "app" IN DATABASE "shop" SET statement_timeout = '6s; DROP TABLE t'`,
 		`ALTER ROLE "app" IN DATABASE "shop" SET statement_timeout = '-6s'`,
 		`ALTER ROLE "app" SUPERUSER`,

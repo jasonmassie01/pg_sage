@@ -20,19 +20,31 @@ import (
 
 const maxHTTPBody = 4 << 20
 
-// waitWriteDeadline bounds the response of a wait_for_decision call.
+// waitWriteDeadline bounds HTTP replies for both ways to wait for a decision.
 const waitWriteDeadline = (MaxWaitSeconds + 15) * time.Second
 
-// waitCall reports whether body is a tools/call of wait_for_decision.
+// Immediate reads keep the ordinary deadline. Only a bounded wait needs extra time.
 func waitCall(body []byte) bool {
 	var call struct {
 		Method string `json:"method"`
 		Params struct {
-			Name string `json:"name"`
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
 		} `json:"params"`
 	}
-	return json.Unmarshal(body, &call) == nil && call.Method == "tools/call" &&
-		call.Params.Name == toolWaitForDecision
+	if json.Unmarshal(body, &call) != nil || call.Method != "tools/call" {
+		return false
+	}
+	if call.Params.Name == toolWaitForDecision {
+		return true
+	}
+	var args statusArgs
+	if call.Params.Name != toolGetRequestStatus || !decodeStrict(call.Params.Arguments, &args) ||
+		len(args.Wait) == 0 || len(args.Timeout) != 0 {
+		return false
+	}
+	_, valid := waitTimeout(args.Wait)
+	return valid
 }
 
 // devOrigins are the dashboard's development origins. The API's
@@ -78,7 +90,7 @@ func (r *Runtime) serveHTTP(w http.ResponseWriter, request *http.Request) {
 
 func (r *Runtime) answer(w http.ResponseWriter, request *http.Request, body []byte) {
 	if waitCall(body) {
-		// wait_for_decision may wait up to a minute; the API server's
+		// Both status tools may wait up to a minute. The API server's
 		// 60 s write timeout would cut the answer, so this response gets
 		// its own bounded deadline (never an unbounded one).
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(waitWriteDeadline))

@@ -258,67 +258,45 @@ func walkStruct(
 			fullKey = prefix + "." + name
 		}
 
-		fv := v.Field(i)
-		fieldType := fv.Type()
-
-		// Unwrap pointer. nil pointer → skip recursion, emit as type only.
-		if fieldType.Kind() == reflect.Pointer {
-			if fv.IsNil() {
-				continue
-			}
-			fv = fv.Elem()
-			fieldType = fv.Type()
-		}
-
-		switch fieldType.Kind() {
-		case reflect.Struct:
-			if err := walkStruct(fv, fullKey, out, strict); err != nil {
-				return err
-			}
-			continue
-		case reflect.Slice:
-			elemType := fieldType.Elem()
-			if elemType.Kind() == reflect.Struct {
-				// Slice of struct: emit element fields under key[].
-				zero := reflect.New(elemType).Elem()
-				if err := walkStruct(
-					zero, fullKey+"[]", out, strict,
-				); err != nil {
-					return err
-				}
-				continue
-			}
-			// Slice of scalar: emit single entry.
-			meta, err := buildFieldMeta(
-				sf, "[]"+elemType.Kind().String(), nil, strict, fullKey,
-			)
-			if err != nil {
-				return err
-			}
-			out[fullKey] = meta
-			continue
-		case reflect.Map:
-			// Map is opaque: key type[key]value, no recursion.
-			kind := fmt.Sprintf("map[%s]%s",
-				fieldType.Key().Kind(), fieldType.Elem().Kind())
-			meta, err := buildFieldMeta(sf, kind, nil, strict, fullKey)
-			if err != nil {
-				return err
-			}
-			out[fullKey] = meta
-			continue
-		}
-
-		// Scalar leaf.
-		def := scalarDefault(fv)
-		meta, err := buildFieldMeta(
-			sf, fieldType.Kind().String(), def, strict, fullKey,
-		)
-		if err != nil {
+		if err := walkField(sf, v.Field(i), fullKey, out, strict); err != nil {
 			return err
 		}
-		out[fullKey] = meta
 	}
+	return nil
+}
+
+// walkField recurses into structured settings. Slices of structs describe
+// the element schema even when there are no configured elements.
+func walkField(sf reflect.StructField, fv reflect.Value, key string,
+	out map[string]fieldMeta, strict bool) error {
+	if fv.Kind() == reflect.Pointer {
+		if fv.IsNil() {
+			return nil
+		}
+		fv = fv.Elem()
+	}
+	typ := fv.Type()
+	kind := typ.Kind().String()
+	var def any
+	switch typ.Kind() {
+	case reflect.Struct:
+		return walkStruct(fv, key, out, strict)
+	case reflect.Slice:
+		elem := typ.Elem()
+		if elem.Kind() == reflect.Struct {
+			return walkStruct(reflect.Zero(elem), key+"[]", out, strict)
+		}
+		kind = "[]" + elem.Kind().String()
+	case reflect.Map:
+		kind = fmt.Sprintf("map[%s]%s", typ.Key().Kind(), typ.Elem().Kind())
+	default:
+		def = scalarDefault(fv)
+	}
+	meta, err := buildFieldMeta(sf, kind, def, strict, key)
+	if err != nil {
+		return err
+	}
+	out[key] = meta
 	return nil
 }
 

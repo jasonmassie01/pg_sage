@@ -21,6 +21,12 @@ func (s KeySpec) CheckNumber(n float64) error {
 // even on a zero:"default" key, because removing the override (DELETE)
 // is how the API returns a key to its default.
 func (s KeySpec) CheckOverride(n float64) error {
+	// A zero daily allowance explicitly removes the cap. Small positive
+	// values would leave too little headroom for a request reservation.
+	if s.Key == dailyLimitKey && n != 0 && (n < 50_000 || !s.inRange(n)) {
+		return fmt.Errorf("%s must be 0 for unlimited or between 50000 and %s",
+			s.Key, s.formatNumber(s.Max))
+	}
 	if !s.HasRange || s.inRange(n) {
 		return nil
 	}

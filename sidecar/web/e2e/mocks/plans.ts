@@ -11,7 +11,8 @@ export const PLAN_HASH = '4f1c2b0d9e8a7f6e5d4c3b2a19087f6e5d4c3b2a19087f6e5d4c3b
 export function planStep(id: number, ordinal: number, name: string,
   extra: Record<string, unknown> = {}) {
   return {
-    action_type: 'create_index_concurrently', checkpoint: false, deadline_minutes: 60,
+    action_risk: 'moderate', action_type: 'create_index_concurrently',
+    checkpoint: false, deadline_minutes: 60,
     expected_direction: 'down', expected_source: 'hypopg', finding_id: 11, id,
     kind: 'action', metric: 'blocks_per_call', min_evidence: {}, on_expired: 'halt_ask',
     on_improved: 'keep', on_inconclusive: 'halt_ask', on_no_change: 'keep',

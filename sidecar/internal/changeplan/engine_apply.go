@@ -31,6 +31,8 @@ func (e *Engine) decideAndApply(ctx context.Context, tx pgx.Tx, p Plan) (followU
 // apply carries out move m on plan p in tx.
 func (e *Engine) apply(ctx context.Context, tx pgx.Tx, p Plan, m move) (followUp, error) {
 	switch m.kind {
+	case moveWait:
+		return e.resumeReviewStart(p, m.step), nil
 	case moveJudgeStart:
 		return nil, e.transitionTx(ctx, tx, p.ID, p.PlanHash, m.step.ID, StateExecuted,
 			StateJudging, stepWrite{claim: true})
@@ -43,8 +45,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, p Plan, m move) (followUp
 		return nil, e.transitionTx(ctx, tx, p.ID, p.PlanHash, m.step.ID, StatePending,
 			StateSkipped, stepWrite{reason: m.reason})
 	case moveCheck:
-		return nil, e.transitionTx(ctx, tx, p.ID, p.PlanHash, m.step.ID, StatePending,
-			StateKept, stepWrite{reason: "check step: nothing to change"})
+		return nil, e.check(ctx, tx, p, m.step)
 	case moveOperator:
 		return e.askOperator(ctx, tx, p, m.step)
 	case moveLand:
@@ -80,11 +81,19 @@ func (e *Engine) prepareStart(ctx context.Context, tx pgx.Tx, p Plan, s Step) (f
 		}
 		return nil, err
 	}
+	if p.reviewPilot() {
+		if ready, err := e.reviewStartReady(ctx, tx, p); !ready {
+			return nil, err
+		}
+	}
 	if next, held, err := e.holdBeforeStart(ctx, tx, p, s); held || err != nil {
 		return next, err
 	}
-	approver, err := startApprover(ctx, tx, p, s)
+	approver, err := e.admitApprover(ctx, tx, p, s)
 	if err != nil {
+		if p.reviewPilot() {
+			return nil, e.voidReview(ctx, tx, p, err)
+		}
 		return nil, err
 	}
 	if p.Status == StatusApproved {
@@ -92,13 +101,21 @@ func (e *Engine) prepareStart(ctx context.Context, tx pgx.Tx, p Plan, s Step) (f
 			return nil, err
 		}
 	}
+	if skipped, err := e.checkPhaseItem(ctx, tx, p, s); err != nil || skipped {
+		return nil, err
+	}
+	finding, err := e.prepareFinding(ctx, tx, p, s)
+	if err != nil {
+		return nil, e.transitionTx(ctx, tx, p.ID, p.PlanHash, s.ID, StatePending,
+			StateFailed, stepWrite{reason: err.Error()})
+	}
 	floor, err := ledgerFloor(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
 	err = e.transitionTx(ctx, tx, p.ID, p.PlanHash, s.ID, StatePending, StateStarting,
 		stepWrite{claim: true, attempt: true, detail: map[string]any{"approver": approver,
-			ledgerFloorKey: floor}})
+			ledgerFloorKey: floor, "proposal_finding_id": finding}})
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +160,9 @@ func otherInFlight(ctx context.Context, tx pgx.Tx, planID int64) ([]otherStep, e
 	}
 	rows, err := tx.Query(ctx, `/* pg_sage */ SELECT plan_id, ordinal,
 		COALESCE(target_queryids, '{}'), proposed_sql, kind = 'operator'
-		FROM sage.plan_step WHERE plan_id <> $1 AND state = ANY($2)`, planID, states)
+		FROM sage.plan_step WHERE plan_id <> $1 AND state = ANY($2)
+ AND plan_id IN (SELECT id FROM sage.plan WHERE status IN ('approved','running','halted'))`,
+		planID, states)
 	if err != nil {
 		return nil, fmt.Errorf("read the other plans' steps in flight: %w", err)
 	}
@@ -179,8 +198,20 @@ func startApprover(ctx context.Context, tx pgx.Tx, p Plan, s Step) (int, error) 
 // void ends a plan whose rows no longer match its approval, with why.
 func (e *Engine) void(ctx context.Context, tx pgx.Tx, p Plan, why error) error {
 	reason := "hash_mismatch"
+	if p.reviewPilot() {
+		reason = "review_stale"
+	}
+	if errors.Is(why, errReviewExpired) {
+		reason = "review_expired"
+	}
 	if errors.Is(why, ErrNotApproved) {
 		reason = "no_live_approval"
+	}
+	if errors.Is(why, errActionMismatch) {
+		reason = CodeActionTypeMismatch
+	}
+	if errors.Is(why, errUnboundSession) {
+		reason = CodeUnboundSession
 	}
 	if err := voidAll(ctx, tx, p.ID, reason); err != nil {
 		return err
@@ -188,6 +219,16 @@ func (e *Engine) void(ctx context.Context, tx pgx.Tx, p Plan, why error) error {
 	e.cfg.LogFn("plan", "plan %d voided before its next step: %v", p.ID, why)
 	return e.setStatus(ctx, tx, p, StatusVoided, EventVoided,
 		map[string]any{"reason": reason, "detail": why.Error()})
+}
+
+// voidReview voids a review plan on a definite refusal. A failed read of
+// its authority or evidence is returned instead: the plan stays approved
+// and the next tick checks again, until the review itself expires.
+func (e *Engine) voidReview(ctx context.Context, tx pgx.Tx, p Plan, why error) error {
+	if errors.Is(why, errReviewUnavailable) {
+		return fmt.Errorf("review plan %d waits: %w", p.ID, why)
+	}
+	return e.void(ctx, tx, p, why)
 }
 
 // halt stops plan p: status halted, one halted event and, after the
@@ -203,12 +244,15 @@ func (e *Engine) halt(ctx context.Context, tx pgx.Tx, p Plan, s Step,
 		detail["ordinal"], detail["step_state"] = s.Ordinal, string(s.Runtime.State)
 		detail["verdict"] = string(s.Runtime.Verdict)
 	}
+	evt := e.haltedEvent(p, s, reason)
+	guarded := e.recoveries != nil && evt.Data[notify.DataRollbackFailed] == true
+	send := !guarded || e.stampRecovery(ctx, tx, p.ID, detail, &evt)
 	if err := e.setStatus(ctx, tx, p, StatusHalted, EventHalted, detail); err != nil {
 		return nil, err
 	}
-	evt := e.haltedEvent(p, s, reason)
 	return func(ctx context.Context) error {
-		if e.cfg.Notify == nil {
+		if !send || e.cfg.Notify == nil ||
+			(guarded && (!e.recoveries.active() || !e.cfg.Leader())) {
 			return nil
 		}
 		if err := e.cfg.Notify.Dispatch(ctx, evt); err != nil {
@@ -218,9 +262,12 @@ func (e *Engine) halt(ctx context.Context, tx pgx.Tx, p Plan, s Step,
 	}, nil
 }
 
-// haltedEvent asks a person to decide a halted plan (an approval_needed
-// event without a queue item: it is decided on the plan).
+// haltedEvent routes proven rollback failures to Page. Any decision remains
+// on the plan's own page. No halted event grants an approval or a retry.
 func (e *Engine) haltedEvent(p Plan, s Step, reason string) notify.Event {
+	if rec := haltedRecovery(s); rec != nil {
+		return e.recoveryEvent(p, s, rec)
+	}
 	step := "before any step"
 	if s.ID != 0 {
 		step = fmt.Sprintf("at step %d", s.Ordinal)

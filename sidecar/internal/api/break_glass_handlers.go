@@ -44,20 +44,20 @@ func breakGlassHandler(
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !bg.Enabled || bg.PasswordHash == "" {
-			jsonError(w, "break-glass login is not enabled", http.StatusNotFound)
+			deny(w, "break-glass login is not enabled", http.StatusNotFound)
 			return
 		}
 		var req struct {
 			Password string `json:"password"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			jsonError(w, "invalid request body", http.StatusBadRequest)
+			deny(w, "invalid request body", http.StatusBadRequest)
 			return
 		}
 		ip := requestClientIP(r)
 		if !loginRateLimitDisabled && !loginLimiter.reserve(breakGlassLimiterKey(ip)) {
 			breakGlassFailure(r, pool, "rate_limited")
-			jsonError(w, "too many login attempts, try again later",
+			deny(w, "too many login attempts, try again later",
 				http.StatusTooManyRequests)
 			return
 		}
@@ -89,12 +89,12 @@ func writeBreakGlassError(
 	switch {
 	case errors.Is(err, auth.ErrBreakGlassDenied):
 		breakGlassFailure(r, pool, "invalid_credentials")
-		jsonError(w, "invalid credentials", http.StatusUnauthorized)
+		deny(w, "invalid credentials", http.StatusUnauthorized)
 	case errors.Is(err, auth.ErrBreakGlassConflict):
 		breakGlassFailure(r, pool, "account_conflict")
 		slog.Error("SECURITY: break-glass refused: its account email belongs to "+
 			"another user", "email", auth.BreakGlassEmail)
-		jsonError(w, "break-glass account unavailable", http.StatusConflict)
+		deny(w, "break-glass account unavailable", http.StatusConflict)
 	default:
 		breakGlassFailure(r, pool, "error")
 		internalError(w, r, "break-glass login", err)

@@ -135,6 +135,9 @@ func (a *ActionService) refuse(ctx context.Context, p Proposal, why *Ineligible)
 		a.logFn("ERROR", "sre: proposal %s: recording the refusal failed: %v", p.ID,
 			a.observe(err))
 	}
+	if err == nil && verify {
+		a.svc.Coordinator().WakeActions()
+	}
 	a.resolveItem(ctx, p)
 	return fmt.Errorf("%w: %s", executor.ErrBackendEvidenceStale, why.Detail)
 }
@@ -193,6 +196,8 @@ func (a *ActionService) executed(ctx context.Context, p Proposal, actionID int64
 	if err != nil {
 		a.logFn("ERROR", "sre: proposal %s: the cancel was sent (action %d) but "+
 			"recording it failed: %v", p.ID, actionID, a.observe(err))
+	} else {
+		a.svc.Coordinator().WakeActions()
 	}
 	return a.observe(err)
 }

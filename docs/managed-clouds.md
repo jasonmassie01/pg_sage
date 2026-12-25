@@ -10,6 +10,7 @@ turns setting changes that SQL cannot make into proposals with the exact provide
 | Google Cloud SQL for PostgreSQL | Cloud Monitoring (CPU, memory quota/usage, disk quota/usage, disk ops, backends, replica lag) | Database flags |
 | Google AlloyDB for PostgreSQL | Cloud Monitoring `alloydb.googleapis.com/Instance` (CPU, minimum available memory, vCPUs for the memory total, connections, worst read pool lag); storage auto-grows | Database flags: a fill-in template until pg_sage reads the instance's flags |
 | Azure Database for PostgreSQL flexible server | Azure Monitor metrics over ARM (CPU, memory percent with the SKU's memory, storage used/free, connections, IOPS, each replica's lag) | Server parameters, read over ARM when the `azure:` section is set ([Azure](azure.md)) |
+| [Azure HorizonDB](horizondb.md) | SQL monitoring | Pool parameter guidance only |
 | CloudNativePG Cluster (`cnpg`) | None | `spec.postgresql.parameters`, read from the Cluster when `cnpg:` names it ([CloudNativePG](#cloudnativepg)) |
 
 Cosmos DB for PostgreSQL (`azure-cosmos`) and the retired Azure single server stay
@@ -19,7 +20,8 @@ guidance-only: their findings name the command, with no proposal.
 
 pg_sage names the provider of each database from its host name or, failing that, from SQL
 probes (`aurora_version()` and the `rds.*`, `alloydb.*`, `cloudsql.*` and `azure.*`
-settings). The last probe statement also recognizes Neon (a `neon.tenant_id` or
+settings). The last probe checks the HorizonDB catalog markers before the Azure setting.
+The same statement recognizes Neon (a `neon.tenant_id` or
 `neon.timeline_id` setting) and Supabase (the `supabase_admin` role) behind a custom domain,
 so detection stays at five statements. Each probe has its own 2 second timeout. "Function
 does not exist" or an unset setting means "not this provider"; no match means `self-managed`.
@@ -446,7 +448,7 @@ evidence.
 
 A meta-db fleet can list tagged PostgreSQL instances with an `rds` source
 under `fleet.discovery.sources` (see
-[the fleet walkthrough](walkthrough-fleet.md#discover-databases-automatically)).
+[the fleet walkthrough](fleet.md#discover-databases-automatically)).
 It pages `DescribeDBInstances` filtered to the `postgres` and
 `aurora-postgresql` engines (at most 200 instances and 20 pages a cycle;
 a repeated marker stops the walk) and keeps the instances carrying

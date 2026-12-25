@@ -139,10 +139,9 @@ func (e *Engine) step(in Input, states map[string]State, now time.Time) []keySte
 // cycleReaders are derived keys whose reader re-reads the per-database
 // runtime config every cycle. The engine writes promoted values into that
 // config, not through the config controller, so only these keys apply live;
-// every other key waits for a restart whatever its field lifecycle (an
-// operator edit of collector.interval_seconds also waits: no production
-// owner rebuilds the collector, config-07). Each entry needs a reader test
-// (docs_test.go).
+// every other key waits for a restart whatever its field lifecycle. The
+// monitoring owner separately publishes operator edits to cycle readers.
+// Each entry needs a reader test (docs_test.go).
 var cycleReaders = map[string]bool{
 	"collector.interval_seconds": true,
 }

@@ -98,6 +98,17 @@ func seedInbox(t *testing.T, mgr *fleet.DatabaseManager, pool *pgxpool.Pool,
 	if code != 201 || out["id"] == nil {
 		t.Fatalf("create runbook = %d %v", code, out)
 	}
+	// Warm one real session per source. The two-second read budget must
+	// exercise concurrent queries without first opening a pool of connections.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	for range min(7, pool.Config().MaxConns) {
+		conn, err := pool.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("prepare inbox sessions: %v", err)
+		}
+		defer conn.Release()
+	}
 	return action, out["id"].(string)
 }
 
@@ -295,6 +306,9 @@ func TestInboxRoutesDB_ActionableFollowsTheRoleOnEachDatabase(t *testing.T) {
 	src := &dbAuthzSource{}
 	src.set(4, map[string]string{"orders": auth.RoleViewer, "billing": auth.RoleOperator})
 	res := readInbox(t, inboxMux(mgr, reg, src), "/api/v1/inbox", dbOperator(4))
+	if res.LowerBound || len(res.Errors) != 0 {
+		t.Fatalf("incomplete per-database inbox: %+v", res.Errors)
+	}
 	seen := map[string]bool{}
 	for _, it := range res.Items {
 		if it["kind"] != "change_approval" {

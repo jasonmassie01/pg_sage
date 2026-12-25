@@ -9,7 +9,7 @@ import (
 func ClassifyInvariant(kind InvariantKind) (Classification, error) {
 	switch kind {
 	case InvariantMissingFKIndex:
-		return Classification{Class: RemediationVerifiedIndex, AutoRemediable: true,
+		return Classification{Class: RemediationVerifiedIndex,
 			RequiresVerification: true}, nil
 	case InvariantUnboundedAppend:
 		return Classification{Class: RemediationRetention, AutoRemediable: true,
@@ -40,14 +40,12 @@ func Plan(ctx context.Context, request Request) (Decision, error) {
 		decision.Disposition, decision.Reason = DispositionPark, "table contract exemption"
 		return decision, nil
 	}
-	if request.Policy.OscillationLimit > 0 &&
-		request.History.ExternalReversions >= request.Policy.OscillationLimit {
-		decision.Disposition, decision.Reason = DispositionPark, "oscillation limit reached"
-		return decision, nil
-	}
 	switch classification.Class {
 	case RemediationVerifiedIndex:
-		return planIndex(request, decision), nil
+		// The analyzer owns the build, workload and undo for each key.
+		decision.Route, decision.Disposition = RouteRecommendation, DispositionRecommend
+		decision.Reason = "The missing foreign key index finding handles this recommendation."
+		return decision, nil
 	case RemediationRetention:
 		return planRetention(request, decision), nil
 	default:
@@ -57,16 +55,6 @@ func Plan(ctx context.Context, request Request) (Decision, error) {
 		decision.Reason = StructuralReason
 		return decision, nil
 	}
-}
-
-func planIndex(request Request, decision Decision) Decision {
-	decision.Route = RouteVerifyIndex
-	if !request.Policy.AllowFKIndexApply {
-		decision.Disposition = DispositionRecommend
-		return decision
-	}
-	decision.Disposition, decision.AutoApply = DispositionApply, true
-	return decision
 }
 
 func planRetention(request Request, decision Decision) Decision {

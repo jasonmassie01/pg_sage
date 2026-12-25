@@ -48,6 +48,7 @@ type goldenRecord struct {
 }
 
 var (
+	goldenRemovalKey  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	goldenTimePattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}`)
 	goldenUUIDPattern = regexp.MustCompile(
 		`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -67,6 +68,22 @@ var (
 func maskVolatile(v any) any {
 	switch x := v.(type) {
 	case map[string]any:
+		// Error guidance can repeat the same reference. Keep malformed and mismatched
+		// references visible so a broken reference fails the comparison.
+		if ref, ok := x["ref"].(string); ok && problemRefPattern.MatchString(ref) {
+			x["ref"] = "<volatile>"
+			if fix, ok := x["fix"].(string); ok {
+				x["fix"] = strings.ReplaceAll(fix, ref, "<volatile>")
+			}
+		}
+		if key, ok := x["removal_key"].(string); ok && goldenRemovalKey.MatchString(key) {
+			x["removal_key"] = "<registration>"
+		}
+		if drain, ok := x["restart_drain"].(map[string]any); ok {
+			if id, ok := drain["instance"].(float64); ok && id > 0 {
+				drain["instance"] = "<process>"
+			}
+		}
 		for k, val := range x {
 			if goldenVolatileKeys[k] && val != nil {
 				x[k] = "<volatile>"
@@ -432,8 +449,10 @@ func TestHandlerSplit_ReadOnlyDBConfigPolicy(t *testing.T) {
 		}
 	}
 	rec := serveGolden(mux, goldenCall{"missing", "admin", "GET", "/x/9", ""})
-	if rec.Status != http.StatusNotFound ||
-		fmt.Sprint(rec.Body) != "map[error:database not found]" {
+	body, _ := rec.Body.(map[string]any)
+	if rec.Status != http.StatusNotFound || len(body) != 4 ||
+		body["error"] != "database not found" || body["code"] != "unknown_database" ||
+		body["ref"] != "<volatile>" || body["fix"] != "Choose one from the list." {
 		t.Fatalf("unknown database = %d %v, want 404 database not found", rec.Status, rec.Body)
 	}
 }

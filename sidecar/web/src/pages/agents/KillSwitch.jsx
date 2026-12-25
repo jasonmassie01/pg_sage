@@ -1,61 +1,10 @@
-// The kill switch (spec §6.10, §8.4): an admin picks the scope (every
-// agent, one agent or one database, agentgov-07), types KILL AGENTS and a
-// reason; the agents are frozen at once on every database and replica in
-// scope, and the report says, per database and replica, what was done and
-// whether it was verified.
+// A kill is an admin-only narrowing action. Scope, phrase and reason are
+// checked again at submission, including changes to the available targets.
 import { useState } from 'react'
 import { Dialog } from '../../components/Dialog'
 import { KILL_PHRASE, killAgents, killBody, killReady } from './agentsApi'
-import { Button, ErrorBox, TextInput, card, inputStyle, muted } from './ui'
-
-function ReplicaLine({ r }) {
-  const what = r.configured ? 'configured replica' : 'unconfigured standby'
-  return (
-    <li data-testid={`kill-replica-${r.name}`} className="text-xs">
-      {r.name} ({what}): {r.backends_terminated} sessions ended,
-      {r.logins_blocked ? ' logins blocked' : ' logins not blocked'},
-      {r.verified ? ' verified' : ' not verified'}
-      {r.note && <span style={muted}> — {r.note}</span>}
-      {r.error && <span style={{ color: '#ef4444' }}> — {r.error}</span>}
-    </li>
-  )
-}
-
-function DatabaseLine({ db }) {
-  return (
-    <li data-testid={`kill-db-${db.name}`} className="text-sm mb-2">
-      <strong>{db.name}</strong>: {db.roles_disabled} roles disabled,{' '}
-      {db.backends_terminated} sessions ended, {db.statements_cancelled} statements
-      cancelled, {db.approvals_cancelled} approvals cancelled,{' '}
-      {db.verified ? 'verified' : 'not verified'}
-      {db.error && <span style={{ color: '#ef4444' }}> — {db.error}</span>}
-      {db.replicas?.length > 0 && (
-        <ul className="ml-4 mt-1">
-          {db.replicas.map(r => <ReplicaLine key={r.name} r={r} />)}
-        </ul>
-      )}
-    </li>
-  )
-}
-
-export function KillReport({ report }) {
-  return (
-    <div data-testid="agents-kill-report" className="rounded-lg p-4 mb-4"
-      style={{ ...card, borderColor: report.verified ? 'var(--border)' : '#ef4444' }}>
-      <p className="text-sm font-semibold mb-2" style={{ color: 'var(--text-primary)' }}>
-        Kill {report.verified ? 'verified everywhere' : 'not verified everywhere'}:{' '}
-        {report.principals?.length || 0} agents frozen, {report.tokens_revoked} tokens
-        revoked, {report.approvals_cancelled} approvals cancelled.
-      </p>
-      {report.control_error && (
-        <p className="text-sm mb-2" style={{ color: '#ef4444' }}>
-          Control database: {report.control_error}
-        </p>
-      )}
-      <ul>{(report.databases || []).map(db => <DatabaseLine key={db.name} db={db} />)}</ul>
-    </div>
-  )
-}
+import { ContainmentReport } from './ContainmentReport'
+import { Button, ErrorBox, TextInput, inputStyle, muted } from './ui'
 
 const SCOPE_TEXT = {
   all: ['every agent', 'Kill all agents'],
@@ -65,10 +14,10 @@ const SCOPE_TEXT = {
 
 function Picker({ testId, label, value, onChange, options }) {
   return (
-    <label className="text-sm" style={muted}>
+    <label className="text-sm min-w-0" style={muted}>
       {label}{' '}
       <select data-testid={testId} value={value} onChange={e => onChange(e.target.value)}
-        className="px-2 py-1 rounded text-sm" style={inputStyle}>
+        className="min-h-10 max-w-full px-2 py-1 rounded text-sm" style={inputStyle}>
         {options.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
       </select>
     </label>
@@ -81,7 +30,9 @@ function ScopePicker({ form, set, agents, databases }) {
     <div className="flex flex-wrap gap-2 mb-2">
       <Picker testId="agents-kill-scope" label="Scope" value={form.scope}
         onChange={v => set({ scope: v, target: '' })}
-        options={Object.entries(SCOPE_TEXT).map(([v, [text]]) => [v, text])} />
+        options={Object.entries(SCOPE_TEXT).map(([v, [text]]) => [v, text])
+          .filter(([v]) => v === form.scope || v === 'all' ||
+            (v === 'principal' ? live.length : databases.length))} />
       {form.scope === 'principal' && (
         <Picker testId="agents-kill-agent" label="Agent" value={form.target}
           onChange={v => set({ target: v })}
@@ -96,73 +47,102 @@ function ScopePicker({ form, set, agents, databases }) {
   )
 }
 
-function KillDialog({ agents, databases, onCancel, onDone }) {
+function Explanation({ scope, uncertain, partial }) {
+  return <div className="text-sm space-y-2" style={{ color: 'var(--text-primary)' }}>
+    {uncertain && <p style={{ color: 'var(--yellow)' }}>
+      Freeze status unknown. An emergency attempt may still reach the databases.
+    </p>}
+    <p>{scope === 'database'
+      ? 'Try to end agent sessions on this database and freeze access there. Tokens stay valid.'
+      : 'Try to freeze the selected agents, block logins, end sessions and revoke their tokens.'}
+      {' '}Check the report for any failures. Release normally requires two admins.</p>
+    {partial && <p style={muted}>Only loaded agents appear in the picker. Every agent
+      includes agents on later pages.</p>}
+    <p>Type <strong>{KILL_PHRASE}</strong> to confirm.</p>
+  </div>
+}
+
+function ready(form, agents, databases) {
+  if (!killReady(form.phrase, form.reason, form.scope, form.target)) return false
+  if (form.scope === 'principal') {
+    return agents.some(a => a.id === form.target && a.status !== 'retired')
+  }
+  return form.scope === 'all' || databases.includes(form.target)
+}
+
+function killError(err) {
+  if (err?.status === 503 && err.reason === 'unavailable') {
+    return new Error('Kill unavailable. Check for no control database or no monitored database.')
+  }
+  if (err?.status === 403) return new Error('Administrator access required.')
+  if (err?.status === 500 && err.message === 'internal error') return new Error(err.message)
+  return new Error('Agent kill unconfirmed.')
+}
+
+function KillDialog({ agents, databases, onCancel, onDone, uncertain, partial }) {
   const [form, setForm] = useState({ scope: 'all', target: '', reason: '', phrase: '' })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const set = patch => setForm(prev => ({ ...prev, ...patch }))
+  const allowed = !busy && ready(form, agents, databases)
   async function confirmKill() {
+    if (!allowed) return
     setBusy(true)
     setError(null)
+    const request = killBody(form)
     try {
-      onDone(await killAgents(killBody(form)))
+      onDone({ report: await killAgents(request), request, databases })
     } catch (err) {
-      setError(err)
+      setError(killError(err))
     } finally {
       setBusy(false)
     }
   }
-  const ready = killReady(form.phrase, form.reason, form.scope, form.target)
-  return (
-    <Dialog open title="Kill agents" onClose={onCancel} busy={busy}
-      testId="agents-kill-dialog" width={560}>
-      <p className="text-sm" style={{ color: 'var(--text-primary)' }}>
-        This freezes the agents in scope now: their roles stop logging in, their sessions end
-        on every database and configured replica, their tokens are revoked and their
-        pending approvals are cancelled. Unfreezing an agent, or releasing a fleet or
-        database freeze, afterwards needs two admins. Type <strong>{KILL_PHRASE}</strong> to
-        confirm.
-      </p>
+  return <Dialog open title="Kill agents" onClose={onCancel} busy={busy}
+    testId="agents-kill-dialog" width={560}>
+    <fieldset disabled={busy} className="space-y-3 min-w-0 mb-3">
       <ScopePicker form={form} set={set} agents={agents} databases={databases} />
-      <div className="flex flex-wrap gap-2 mb-2">
+      <Explanation scope={form.scope} uncertain={uncertain} partial={partial} />
+      <div className="flex flex-wrap gap-2">
         <TextInput testId="agents-kill-reason" value={form.reason}
           onChange={v => set({ reason: v })} placeholder="Reason" />
         <TextInput testId="agents-kill-phrase" value={form.phrase}
           onChange={v => set({ phrase: v })} placeholder={KILL_PHRASE}
           label="Confirmation phrase" />
       </div>
-      <ErrorBox testId="agents-kill-error" error={error} />
-      <div className="flex gap-2">
-        <Button testId="agents-kill-confirm" danger onClick={confirmKill}
-          disabled={busy || !ready}>
-          {SCOPE_TEXT[form.scope][1]}
-        </Button>
-        <Button testId="agents-kill-cancel" onClick={onCancel} disabled={busy}>
-          Cancel
-        </Button>
-      </div>
-    </Dialog>
-  )
+    </fieldset>
+    <ErrorBox testId="agents-kill-error" error={error} />
+    {error && <p className="text-sm mb-2">Check freezes and sessions before trying again.
+      Cancel to refresh agent status.</p>}
+    <div className="flex flex-wrap gap-2">
+      <Button testId="agents-kill-confirm" danger onClick={confirmKill} disabled={!allowed}>
+        {SCOPE_TEXT[form.scope][1]}
+      </Button>
+      <Button testId="agents-kill-cancel" onClick={onCancel} disabled={busy}>Cancel</Button>
+    </div>
+  </Dialog>
 }
 
-export function KillSwitch({ agents = [], databases = [], onKilled }) {
+export function KillSwitch({ agents = [], databases = [], onKilled, control = 'ready', partial }) {
   const [open, setOpen] = useState(false)
-  const [report, setReport] = useState(null)
-  function done(rep) {
+  const [receipt, setReceipt] = useState(null)
+  const uncertain = control === 'uncertain'
+  const available = control === 'ready' || uncertain
+  function done(result) {
     setOpen(false)
-    setReport(rep)
+    setReceipt(result)
     onKilled?.()
   }
-  return (
-    <div>
-      <div className="flex justify-end mb-3">
-        <Button testId="agents-kill-open" danger onClick={() => setOpen(true)}>
-          Kill agents
-        </Button>
-      </div>
-      {open && <KillDialog agents={agents} databases={databases}
-        onCancel={() => setOpen(false)} onDone={done} />}
-      {report && <KillReport report={report} />}
-    </div>
-  )
+  return <div>
+    {available && <div className="flex justify-end mb-3">
+      <button type="button" data-testid="agents-kill-open"
+        className="min-h-10 px-3 rounded text-sm text-white bg-red-700"
+        onClick={() => { setReceipt(null); setOpen(true) }}>
+        {uncertain ? 'Attempt agent kill' : 'Kill agents'}
+      </button>
+    </div>}
+    {open && available && <KillDialog agents={agents} databases={databases}
+      uncertain={uncertain} partial={partial} onCancel={() => setOpen(false)} onDone={done} />}
+    {receipt && <ContainmentReport receipt={receipt} />}
+  </div>
 }

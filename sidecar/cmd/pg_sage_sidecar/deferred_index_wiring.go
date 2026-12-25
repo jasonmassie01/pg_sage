@@ -108,10 +108,12 @@ func startMetaDeferredIndexBuilder(ctx context.Context, metaPool *pgxpool.Pool) 
 	startInstanceWorker(&metaDeferredIndexWorkers, func() { runDeferredIndexBuilderFor(ctx, b) })
 }
 
-// deferredBuildStopped reports the database's emergency stop; without a
-// manager or an instance (yet) nothing is stopped.
+// deferredBuildStopped reports the database's emergency stop, or a stop
+// switch that cannot be read: this builder does not ask the executor.
+// Without a manager or an instance (yet) nothing is stopped.
 func deferredBuildStopped(mgr *fleet.DatabaseManager, inst *fleet.DatabaseInstance) bool {
-	return mgr != nil && inst != nil && mgr.InstanceStopped(inst)
+	return mgr != nil && inst != nil &&
+		(mgr.InstanceStopped(inst) || mgr.StopUnknown(inst))
 }
 
 // writeDeferredIndexMetrics renders the gauge for every database with a

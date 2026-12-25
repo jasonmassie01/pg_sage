@@ -23,6 +23,16 @@ export function SectionHeading({ children }) {
   )
 }
 
+// MessagesElsewhere stands where the alert channels were (RUN-01).
+export function MessagesElsewhere() {
+  return (
+    <p className="text-sm py-2" style={SECONDARY_TEXT}>
+      Messages are set up under{' '}
+      <a href="#/notifications" className="underline">Notifications</a>.
+    </p>
+  )
+}
+
 export function DatabaseOnlySetting({ label }) {
   return (
     <div className="flex items-center gap-3 py-2">

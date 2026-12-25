@@ -211,7 +211,8 @@ func TestNeverScannedIndexes(t *testing.T) {
 	}
 	requireEvidence(t, items[0])
 	caveat := items[0].Caveat
-	if !strings.Contains(caveat, "2026-09-04") || !strings.Contains(caveat, "30 days") {
+	if items[0].StatsSince != "2026-09-04T12:00:00Z" ||
+		strings.Contains(caveat, "2026-09-04") || !strings.Contains(caveat, "30 days") {
 		t.Fatalf("caveat %q does not state the statistics window", caveat)
 	}
 	if !strings.Contains(strings.ToLower(caveat), "replica") {

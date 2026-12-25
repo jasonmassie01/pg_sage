@@ -94,7 +94,7 @@ const (
 	DefaultAdvisorEnabled         = true
 	DefaultAdvisorIntervalSeconds = 86400
 
-	DefaultBriefingSchedule = "0 6 * * *"
+	DefaultBriefingSchedule = "0 9 * * 1"
 
 	DefaultRetentionSnapshotsDays = 90
 	DefaultRetentionFindingsDays  = 180
@@ -107,7 +107,10 @@ const (
 
 	DefaultPrometheusListenAddr = "127.0.0.1:8187"
 
-	DefaultRateLimit = 60
+	// DefaultRateLimit is API requests per minute per client address. One
+	// dashboard page load issues up to 15 requests, so 60 (the default until
+	// 2.7.0) returned HTTP 429 to a person clicking through a few pages.
+	DefaultRateLimit = 600
 
 	DefaultAPIListenAddr = "0.0.0.0:8080"
 
@@ -186,7 +189,7 @@ const (
 	DefaultRCAConnectionSaturationPct  = 80
 	DefaultRCAReplicationLagThresholdS = 30
 	DefaultRCAWALSpikeMultiplier       = 2.0
-	DefaultRCALockChainIntervalSeconds = 60
+	DefaultRCALockChainIntervalSeconds = 15
 	DefaultRCANarrationEnabled         = true
 	// rca-06: critical log lines open incidents within seconds.
 	DefaultRCALogFastPathIntervalSeconds = 5

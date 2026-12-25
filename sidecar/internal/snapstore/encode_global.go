@@ -15,7 +15,10 @@ import (
 // it as a number in exponent form: jsonb prints such a number as plain
 // digits, so the decoder would treat it as an integer and the encoder
 // would not.
-func globalIncrements(base, cur *catalog) map[string]json.RawMessage {
+func globalIncrements(base, cur *catalog, fields fieldSubset) map[string]json.RawMessage {
+	if fields != nil && len(fields) == 0 {
+		return nil
+	}
 	counts := map[string]map[string]int{}
 	exponent := map[string]bool{}
 	for bi, item := range base.items {
@@ -23,20 +26,20 @@ func globalIncrements(base, cur *catalog) map[string]json.RawMessage {
 		if !ok {
 			continue
 		}
-		for f, b := range item {
+		fields.visit(item, func(f string, b json.RawMessage) {
 			if exponentNumber(b) {
 				exponent[f] = true
-				continue
+				return
 			}
 			inc, ok := increment(b, cur.items[ci][f])
 			if !ok {
-				continue
+				return
 			}
 			if counts[f] == nil {
 				counts[f] = map[string]int{}
 			}
 			counts[f][string(inc)]++
-		}
+		})
 	}
 	var g map[string]json.RawMessage
 	for f, byInc := range counts {

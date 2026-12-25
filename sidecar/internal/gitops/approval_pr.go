@@ -52,6 +52,8 @@ const (
 var (
 	// ErrAlreadyDecided is a change that is no longer waiting for approval.
 	ErrAlreadyDecided = errors.New("gitops: the change was already decided")
+	// ErrItemChanged indicates a different proposal or database after review.
+	ErrItemChanged = errors.New("gitops: the reviewed change was replaced")
 	// ErrItemNotFound is a queue item that no longer exists.
 	ErrItemNotFound = errors.New("gitops: the queued change no longer exists")
 	// ErrUnmappedLogin is a code-host login with no active pg_sage user.
@@ -67,6 +69,8 @@ var (
 type ApprovalItem struct {
 	Card approvalcard.Card
 	Tier policy.RiskTier
+	// RegistrationKey pins a single poll to its original runtime.
+	RegistrationKey string `json:"-"`
 }
 
 // ApprovalQueue is the queue of changes across monitored databases and the
@@ -80,7 +84,8 @@ type ApprovalQueue interface {
 	// expectSQL; ErrAlreadyDecided when it is no longer pending.
 	Approve(ctx context.Context, database string, queueID, userID int,
 		expectSQL string) (string, error)
-	// Reject rejects the change; ErrAlreadyDecided when it is not pending.
+	// Reject carries the pre-poll item in ReviewedRejection. A changed item
+	// returns ErrItemChanged and a prior decision returns ErrAlreadyDecided.
 	Reject(ctx context.Context, database string, queueID, userID int, reason string) error
 }
 

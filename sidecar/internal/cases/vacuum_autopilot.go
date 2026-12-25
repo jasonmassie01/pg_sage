@@ -10,6 +10,11 @@ import (
 func vacuumAutopilotCandidate(f SourceFinding, classify SQLClassifier) (ActionCandidate, bool) {
 	switch f.Category {
 	case "table_bloat", "schema_lint:lint_bloated_table":
+		if strings.TrimSpace(f.RecommendedSQL) == "" &&
+			(!vacuumTarget(f.ObjectIdentifier) || detailBool(f.Detail, "io_saturated", false) ||
+				detailString(f.Detail, "deferred_reason", "") != "") {
+			return ActionCandidate{}, false
+		}
 		return tableBloatCandidate(f, classify), true
 	case "xid_wraparound", "wraparound_freeze", "schema_lint:lint_txid_age",
 		"schema_lint:lint_mxid_age":
@@ -148,4 +153,20 @@ func autovacuumTuningCandidate(f SourceFinding, classify SQLClassifier) ActionCa
 		candidate.ScriptOutput.RollbackSQL = rollback
 	}
 	return candidate
+}
+
+// The legacy evidence carries raw schema.name, not two catalog identifiers.
+// When a name is ambiguous, leave only the diagnosis for the operator.
+func vacuumTarget(raw string) bool {
+	schema, table, ok := strings.Cut(raw, ".")
+	if !ok {
+		return false
+	}
+	for _, part := range []string{schema, table} {
+		n, valid := identifierLength(part)
+		if !valid || n != len(part) || n > 63 || part[0] == '"' {
+			return false
+		}
+	}
+	return true
 }

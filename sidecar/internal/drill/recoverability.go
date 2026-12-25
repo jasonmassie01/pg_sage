@@ -20,7 +20,7 @@ import (
 const (
 	// RecoverPassed: the newest passed drill finished at most 35 days ago.
 	RecoverPassed = "passed"
-	// RecoverFailed: no pass in the window and the newest drill failed.
+	// RecoverFailed: the latest attempt failed.
 	RecoverFailed = "failed"
 	// RecoverStale: the newest drill passed, but more than 35 days ago.
 	RecoverStale = "stale"
@@ -87,20 +87,20 @@ func ValidHistoryLimit(n int) error {
 // Classify is database's status at now from its newest drill (latest),
 // its newest passed drill (lastPass) and, when no drill can run, why
 // (unknownReason). Recorded drills win over the reason: a pass stays a
-// pass after the provider is removed. A failed drill after a pass in the
-// window does not reset the pass, as D7 reads it.
+// pass after the provider is removed. A later failure takes priority but
+// LastPass remains available as history.
 func Classify(database string, latest, lastPass *Result, unknownReason string,
 	now time.Time) Recoverability {
 	r := Recoverability{Database: database, Latest: latest, LastPass: lastPass}
 	switch {
-	case lastPass != nil && !now.IsZero() &&
-		!lastPass.FinishedAt.Before(now.Add(-RecoverabilityWindow)):
-		r.Status = RecoverPassed
 	case latest != nil && !latest.Passed:
 		r.Status, r.Reason = RecoverFailed, latest.Failure
 		if r.Reason == "" {
 			r.Reason = "the newest restore drill failed"
 		}
+	case lastPass != nil && !now.IsZero() && !lastPass.FinishedAt.After(now) &&
+		!lastPass.FinishedAt.Before(now.Add(-RecoverabilityWindow)):
+		r.Status = RecoverPassed
 	case latest != nil:
 		r.Status = RecoverStale
 		r.Reason = "the newest passed restore drill is more than 35 days old"

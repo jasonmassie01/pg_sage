@@ -32,12 +32,12 @@ func TestCollectTables_GoldenReloptions(t *testing.T) {
 	if _, err := c.pool.Exec(ctx, reloptionsFixtureSQL); err != nil {
 		t.Fatalf("reloptions fixture: %v", err)
 	}
-	c.WithoutConfigSnapshots()
+	c.WithModelReadiness(func() bool { return false })
 	var relQueries int
 	c.onCatalogQuery = func(_ context.Context, _ pgx.Tx, sql string, _ []any) {
-		// The index_bloat read takes index fillfactors from the index
-		// reloptions (rules-13); the table reloptions are counted here.
-		if strings.Contains(sql, "reloptions") && sql != indexBloatSQL {
+		// The bloat and shape queries read index storage options. All
+		// other reads of reloptions must fit the table page budget.
+		if strings.Contains(sql, "reloptions") && sql != indexBloatSQL && sql != indexStatsSQL {
 			relQueries++
 		}
 	}
@@ -46,9 +46,9 @@ func TestCollectTables_GoldenReloptions(t *testing.T) {
 		t.Fatalf("collect: %v", err)
 	}
 	if snap.ConfigData != nil {
-		t.Fatal("precondition: ConfigData collected after WithoutConfigSnapshots")
+		t.Fatal("precondition: ConfigData collected without a ready model")
 	}
-	if relQueries < 1 || relQueries > c.tablePages(snap) {
+	if relQueries != c.tablePages(snap) {
 		t.Errorf("%d catalog queries read reloptions, want one per tables page (%d)",
 			relQueries, c.tablePages(snap))
 	}

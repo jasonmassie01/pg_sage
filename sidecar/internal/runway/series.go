@@ -131,6 +131,12 @@ func capacity(ctx context.Context, opts Options) DiskCapacity {
 	}
 	bytes, source, ok := opts.Capacity(ctx)
 	if ok && bytes > 0 && !math.IsInf(bytes, 1) {
+		if source == CapacityDeclared {
+			if opts.DiskCapacityBytes > 0 {
+				return declaredCapacity(opts)
+			}
+			return DiskCapacity{Bytes: bytes, Source: CapacityDeclared}
+		}
 		return DiskCapacity{Bytes: bytes, Source: CapacityProviderTelemetry}
 	}
 	c := declaredCapacity(opts)

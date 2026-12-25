@@ -3,7 +3,6 @@ package notify
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -142,13 +141,3 @@ func (d *Dispatcher) muted(ctx context.Context, evt Event) bool {
 
 // MuteReadFailures counts the mute reads that failed (and so sent).
 func (d *Dispatcher) MuteReadFailures() int64 { return d.muteFailures.Load() }
-
-// MuteLink is the app link that opens the mute dialog for database's class
-// c ("" for every class): a message footer's "Mute this class".
-func MuteLink(database string, c Class) string {
-	q := url.Values{"mute": {database}}
-	if c != "" {
-		q.Set("class", string(c))
-	}
-	return "#/notifications?" + q.Encode()
-}

@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"golang.org/x/crypto/bcrypt"
@@ -35,6 +36,9 @@ type BreakGlassConfig struct {
 // policy, break-glass and key rotation. Errors never echo secrets.
 func (c *Config) validateAuthz() error {
 	o := &c.OAuth
+	if err := o.validateSignInLists(); err != nil {
+		return err
+	}
 	if o.DefaultRole != "" && !isUserRole(o.DefaultRole) {
 		return fmt.Errorf("oauth.default_role %q must be admin, operator or viewer",
 			o.DefaultRole)
@@ -85,4 +89,29 @@ func (b *BreakGlassConfig) validate() error {
 // isUserRole mirrors auth.ValidRoles; config cannot import auth.
 func isUserRole(role string) bool {
 	return role == "admin" || role == "operator" || role == "viewer"
+}
+
+var orgName = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$`)
+
+func (o *OAuthConfig) validateSignInLists() error {
+	if len(o.AllowedOrgs) > 20 {
+		return errors.New("oauth.allowed_orgs supports at most 20 organizations")
+	}
+	for i, v := range o.AllowedOrgs {
+		if !orgName.MatchString(v) {
+			return fmt.Errorf("oauth.allowed_orgs[%d] needs a GitHub organization name", i)
+		}
+	}
+	for i, v := range o.AllowedEmails {
+		name, domain, ok := strings.Cut(v, "@")
+		if !ok || name == "" || domain == "" || strings.ContainsAny(domain, "@*") || strings.ContainsAny(v, " \t\r\n") {
+			return fmt.Errorf("oauth.allowed_emails[%d] needs an exact address", i)
+		}
+	}
+	for i, v := range o.AllowedDomains {
+		if v == "" || strings.ContainsAny(v, "@* /:\t\r\n") {
+			return fmt.Errorf("oauth.allowed_domains[%d] needs a domain without a wildcard", i)
+		}
+	}
+	return nil
 }

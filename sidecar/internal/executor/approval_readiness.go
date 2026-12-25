@@ -11,6 +11,7 @@ import (
 const approvalMaxAttempts = 3
 
 type ApprovalReadiness struct {
+	Access       *AccessReport
 	Eligible     bool
 	DeferReason  string
 	Lifecycle    store.ActionLifecycleDecision
@@ -31,6 +32,11 @@ func (e *Executor) ApprovalReadinessWithEvidence(
 	now time.Time,
 	evidencePresent bool,
 ) ApprovalReadiness {
+	return e.ReviewReadiness(context.Background(), action, now, evidencePresent)
+}
+
+func (e *Executor) ReviewReadiness(ctx context.Context, action store.QueuedAction,
+	now time.Time, evidencePresent bool) ApprovalReadiness {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -47,8 +53,14 @@ func (e *Executor) ApprovalReadinessWithEvidence(
 	if _, ok := ContractForQueuedAction(action); !ok {
 		return readinessForUnknownContract(readiness, action)
 	}
+	if report := e.ReviewAccess(ctx, action.ProposedSQL); report != nil {
+		readiness.Access = report
+		readiness.Eligible = false
+		readiness.DeferReason = report.Reason
+		return readiness
+	}
 	return withPolicyReadiness(readiness,
-		e.explainOperatorAction(context.Background(), action.ProposedSQL))
+		e.explainOperatorAction(ctx, action.ProposedSQL))
 }
 
 func ContractForQueuedAction(action store.QueuedAction) (ActionContract, bool) {

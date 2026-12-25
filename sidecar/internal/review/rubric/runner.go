@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // StaleRunAfter is how long a run may stay running before the reaper
@@ -22,6 +24,10 @@ type Loader interface {
 	Load(ctx context.Context) (Inputs, error)
 }
 
+// GradeRecorder records an optional investigation in the grade transaction.
+// Implementations may write receipts only. They must never start external work.
+type GradeRecorder func(context.Context, pgx.Tx, int64) error
+
 // Runner grades one database and records the run.
 type Runner struct {
 	Store    *Store
@@ -32,6 +38,7 @@ type Runner struct {
 	// recorded and before it is graded (review-04a: the trigger queue
 	// attaches its claim); an error fails the run.
 	OnStart func(ctx context.Context, runID int64) error
+	OnGrade GradeRecorder
 }
 
 // Outcome is one finished run: its grade, the delta from the previous
@@ -78,7 +85,7 @@ func (r *Runner) Run(ctx context.Context, kind Kind, triggers []string) (Outcome
 	if loadErr != nil {
 		out.Status, out.LoadErr, msg = RunPartial, loadErr, loadErr.Error()
 	}
-	if err := r.Store.Finish(ctx, id, out.Status, &out.Grade, msg); err != nil {
+	if err := r.Store.finish(ctx, id, out.Status, &out.Grade, msg, r.OnGrade); err != nil {
 		// Fail the row rather than leave it running for the reaper, which
 		// would turn every run of the next 30 minutes into ErrRunning.
 		return out, r.fail(id, err)

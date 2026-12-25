@@ -1,18 +1,24 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { hashParam } from './users/ssoApi'
 import { hashPath, replaceHash, ssoErrorMessage } from './users/ssoErrors'
-import { PostgresMeme } from '../components/PostgresMeme'
+import { EmergencyAccess } from './users/SignInRequests'
+import { FirstSignIn } from './users/FirstSignIn'
+import { jsonWrite } from '../lib/api'
+import { useAPI } from '../hooks/useAPI'
 
 const providerLabels = {
   google: 'Google',
   github: 'GitHub',
   oidc: 'SSO',
+  entra: 'Microsoft Entra',
+  okta: 'Okta',
 }
 
 // How often the login page re-reads SSO readiness while it is not ready.
 const SSO_READY_POLL_MS = 30000
 
 export function LoginPage({ onLogin }) {
+  const help = useRef(null)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState(null)
@@ -48,28 +54,43 @@ export function LoginPage({ onLogin }) {
     return () => clearInterval(timer)
   }, [ssoNotReady])
 
+  const { data: reach, stale: uncertain } = useAPI('/api/v1/reachability', 15000)
+  const away = reach?.state === 'unreachable' && !uncertain
+  const since = Date.parse(reach?.since)
+  const sinceText = Number.isFinite(since)
+    ? ' since ' + new Date(since).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : ''
+
   async function handleSubmit(e) {
     e.preventDefault()
+    if (away || loading) return
     setError(null)
     setLoading(true)
     try {
-      const res = await fetch('/api/v1/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ email, password }),
-      })
+      const res = await jsonWrite('POST', '/api/v1/auth/login?tz=' +
+        encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone), { email, password })
+      if (res.status === 401 || res.status === 429) {
+        if (help.current) help.current.open = true
+      }
       if (!res.ok) {
         // The error body may not be JSON (e.g. a 404 plaintext page when
         // auth routes aren't registered, or a proxy error page). Guard
         // the parse so the user sees the status instead of a cryptic
         // "Unexpected token" from a thrown JSON parse (LIVE-05).
-        let message = `Login failed (${res.status})`
+        const hint = {
+          401: 'That email or password is not right.',
+          429: 'There were too many tries to sign in. Wait before trying again.',
+        }
+        let message = hint[res.status] || `Login failed (${res.status})`
         try {
           const data = await res.json()
-          if (data && data.error) message = data.error
-        } catch {
-          /* non-JSON error body — keep the status-based message */
+          if (typeof data?.error === 'string' && data.error) {
+            message = data.error
+            if (typeof data.fix === 'string' && data.fix) message += ` ${data.fix}`
+          }
+        } catch (readError) {
+          // A proxy may answer in plain text. Keep the status-based message.
+          if (readError?.name === 'AbortError') throw readError
         }
         throw new Error(message)
       }
@@ -117,9 +138,15 @@ export function LoginPage({ onLogin }) {
           style={{ color: 'var(--accent)' }}>
           pg_sage
         </h1>
-        <p className="sage-login-caption">Your Postgres control room. Bring evidence. And coffee.</p>
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-          {ssoError && !error && (
+          {away && (
+            <div role="status" className="text-sm p-3 rounded"
+              style={{ background: 'var(--bg-main)', color: 'var(--text-primary)' }}>
+              pg_sage cannot reach its database{sinceText}. It keeps trying.
+              {' '}You can sign in when the database answers.
+            </div>
+          )}
+          {ssoError && !error && !away && (
             <div className="text-sm p-3 rounded"
               data-testid="sso-error"
               role="alert"
@@ -134,6 +161,7 @@ export function LoginPage({ onLogin }) {
           {error && (
             <div className="text-sm p-3 rounded"
               data-testid="login-error"
+              role="alert"
               style={{
                 background: 'rgba(239,68,68,0.1)',
                 color: 'var(--red)',
@@ -150,6 +178,7 @@ export function LoginPage({ onLogin }) {
             <input
               type="text"
               id="login-email"
+              autoComplete="username"
               data-testid="login-email"
               value={email}
               onChange={e => setEmail(e.target.value)}
@@ -170,6 +199,7 @@ export function LoginPage({ onLogin }) {
             <input
               type="password"
               id="login-password"
+              autoComplete="current-password"
               data-testid="login-password"
               value={password}
               onChange={e => setPassword(e.target.value)}
@@ -185,17 +215,30 @@ export function LoginPage({ onLogin }) {
           <button
             type="submit"
             data-testid="login-submit"
-            disabled={loading}
+            disabled={loading || away}
             className="w-full py-2 rounded text-sm font-medium"
             style={{
               background: 'var(--accent-solid)',
               color: '#fff',
-              opacity: loading ? 0.6 : 1,
+              opacity: loading || away ? 0.6 : 1,
             }}>
             {loading ? 'Signing in...' : 'Sign In'}
           </button>
         </form>
 
+        <details className="my-3 text-sm">
+          <summary>Forgot your local administrator password?</summary>
+          <p className="mt-2">On the computer running pg_sage, use the same settings
+            as at startup and run <code>pg_sage reset-password</code>. In Docker use{' '}
+            <code>docker exec pg_sage pg_sage reset-password</code>.</p>
+          <p className="mt-2">This signs you out everywhere. Use the temporary password
+            once and choose a new one. For single sign-on, contact your identity provider.</p>
+        </details>
+
+        {oauthConfig?.reason === 'misconfigured' && (
+          <p role="status">Sign-in with {providerLabel} is not set up correctly.</p>
+        )}
+        {oauthConfig?.emergency && <EmergencyAccess onLogin={onLogin} />}
         {oauthConfig?.enabled && (
           <>
             <div className="flex items-center gap-3 my-4">
@@ -209,14 +252,14 @@ export function LoginPage({ onLogin }) {
             <button
               onClick={handleOAuthLogin}
               data-testid="oauth-login"
-              disabled={oauthLoading || ssoNotReady}
+              disabled={oauthLoading || ssoNotReady || away}
               title={ssoNotReady ? oauthConfig.reason : undefined}
               className="w-full py-2 rounded text-sm font-medium"
               style={{
                 background: 'transparent',
                 color: 'var(--text-primary)',
                 border: '1px solid var(--border)',
-                opacity: oauthLoading || ssoNotReady ? 0.6 : 1,
+                opacity: oauthLoading || ssoNotReady || away ? 0.6 : 1,
               }}>
               {ssoNotReady
                 ? 'SSO temporarily unavailable'
@@ -226,7 +269,7 @@ export function LoginPage({ onLogin }) {
             </button>
           </>
         )}
-        <PostgresMeme route="#/login" compact />
+        <FirstSignIn helpRef={help} />
       </div>
     </div>
   )

@@ -1,6 +1,7 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
+import { settleView } from './test/settleView'
 
 // The Agents page is for operators and admins: they get "Agents" in the
 // nav and the #/agents route; viewers get neither, and the page never asks
@@ -63,6 +64,10 @@ describe('Agents route', () => {
     it(`opens for ${role}s with a nav link`, async () => {
       signIn(role)
       render(<App />)
+      await screen.findByTestId('app-loaded')
+      // Include the real lazy import. A precompiled module still suspends on first render.
+      await act(async () => { await vi.dynamicImportSettled() })
+      await settleView()
       expect(await screen.findByTestId('agents-page')).toBeInTheDocument()
       expect(screen.getAllByTestId('nav-agents').length).toBeGreaterThan(0)
     })

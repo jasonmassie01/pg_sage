@@ -13,6 +13,9 @@ func TestInboxDB_ChangeApprovalNamesItsClass(t *testing.T) {
 	seedSix(t, pool, "orders")
 	svc, _ := inboxFleet(t, pool, "orders")
 	res := svc.List(context.Background(), Request{Databases: []string{"orders"}})
+	if res.LowerBound || len(res.Errors) != 0 {
+		t.Fatalf("incomplete class inventory: %+v", res.Errors)
+	}
 	got := byKind(res)
 	if c := got[KindChangeApproval].Class; c != "create_index" {
 		t.Fatalf("change approval class = %q, want create_index", c)

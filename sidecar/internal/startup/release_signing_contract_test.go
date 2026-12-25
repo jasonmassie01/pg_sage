@@ -111,8 +111,11 @@ func TestGoreleaserSignsChecksums(t *testing.T) {
 	if !strings.Contains(release.Steps[verify].Run, "sha256sum") {
 		t.Error("the release verify step does not check the archives against checksums.txt")
 	}
-	if publish := stepIndex(release, "gh release edit", "--draft=false"); publish < verify {
-		t.Errorf("release publishes at step %d, before the signature check %d", publish, verify)
+	publish := relJobNamed(t, wf, "publish-release")
+	if stepIndex(release, "gh release edit", "--draft=false") >= 0 ||
+		!slices.Contains(publish.needs(), "release") || !slices.Contains(publish.needs(), "archive-smoke") ||
+		stepIndex(publish, "checksums.txt", "gh release edit", "--draft=false") < 0 {
+		t.Fatal("release publication needs signed archive and native smoke checks")
 	}
 }
 

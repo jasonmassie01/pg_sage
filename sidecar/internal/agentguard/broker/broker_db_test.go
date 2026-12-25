@@ -209,10 +209,10 @@ func TestQueryMasksInDevAndDeniesInProd(t *testing.T) {
 	if len(res.Masked) != 1 || res.Masked[0] != "ssn" || res.Columns[1].Class != "pii" {
 		t.Errorf("masked = %v, columns = %+v", res.Masked, res.Columns)
 	}
-	// An expression over a classified relation counts as classified (S5).
-	res = f.query(t, "SELECT upper(name) FROM people")
-	if res.Status != StatusOK || cell(t, res, 0, 0) != MaskedValue {
-		t.Errorf("expression over a pii relation = %+v, want masked", res)
+	// A proven public expression has its own column scope (AGT-06).
+	res = f.query(t, "SELECT upper(name) FROM people ORDER BY id")
+	if res.Status != StatusOK || cell(t, res, 0, 0) != "ANN" {
+		t.Errorf("expression over a public column = %+v, want ANN", res)
 	}
 	// G1-15: a cast on a masked column leaks through its error; refused.
 	res = f.query(t, "SELECT id FROM people WHERE ssn::int = 0")

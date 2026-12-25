@@ -18,16 +18,22 @@ import (
 
 func TestCollect_SlowRetriedStepOutlastingTheLeaseTTLStillCommits(t *testing.T) {
 	limits := DefaultLimits()
-	limits.LeaseTTL = 2 * time.Second
+	limits.LeaseTTL = 6 * time.Second
 	st, _, ctx := liveStore(t, limits)
 	runner := idleChainRunner()
 	graph := runner.scripts[probes.LockGraph][0]
 	runner.script(probes.LockGraph, queueRefusal(probes.LockGraph), graph)
-	// Five runs (four plan probes and one retry) of 600 ms each: 3 s, well
-	// past the 2 s lease the step heartbeat once before it began.
-	runner.hook = func(probes.ID, int) { time.Sleep(600 * time.Millisecond) }
+	// PostgreSQL expires leases on wall time while Go timers use monotonic
+	// time. A two-second clock correction can exhaust a two-second lease
+	// between ticks. Use the model-turn margin and keep five calls at 1.5
+	// leases total, so an initial heartbeat alone still cannot suffice.
+	runner.hook = func(probes.ID, int) { time.Sleep(limits.LeaseTTL * 3 / 10) }
 	c, _ := testCoordinator(t, ctx, st, runner, nil)
+	started := time.Now()
 	inv := startAndRun(t, ctx, c, lockTrigger("slow-step"))
+	finished := time.Now()
+	t.Logf("elapsed monotonic %v, wall %v, lease %v", finished.Sub(started),
+		finished.Round(0).Sub(started.Round(0)), limits.LeaseTTL)
 	if inv.State != StateConcluded || inv.Summary.Root != "idle_in_tx_holder" ||
 		inv.ProbeCount != 4 {
 		t.Fatalf("investigation = %s root %q with %d probes, want concluded "+
@@ -35,6 +41,9 @@ func TestCollect_SlowRetriedStepOutlastingTheLeaseTTLStillCommits(t *testing.T) 
 	}
 	if runner.total() != 5 {
 		t.Fatalf("probe runs = %d, want 5 (4 plus one retry)", runner.total())
+	}
+	if claims := payloads(t, st, inv, EventClaimed); len(claims) != 1 {
+		t.Fatalf("claimed %d times, want one uninterrupted lease", len(claims))
 	}
 	if err := st.VerifyEvents(ctx, inv.Scope, inv.ID); err != nil {
 		t.Fatalf("event chain: %v", err)

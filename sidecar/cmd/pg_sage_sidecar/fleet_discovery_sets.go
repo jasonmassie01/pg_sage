@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pg-sage/sidecar/internal/api"
 	"github.com/pg-sage/sidecar/internal/clone"
 	"github.com/pg-sage/sidecar/internal/fleet/discovery"
 	"github.com/pg-sage/sidecar/internal/review/rubric"
@@ -114,4 +115,26 @@ func neonDiscoveryAPI() (discovery.NeonAPI, error) {
 		return nil, errors.New("no configuration loaded")
 	}
 	return clone.NewNeonLister(clone.NeonListerConfig{APIKey: cfg.Clone.Neon.APIKey})
+}
+
+func (g metaDiscoveryGrades) CheckupAreas(ctx context.Context, db string) (map[string]string, error) {
+	if fleetMgr == nil || fleetMgr.PoolForDatabase(db) != g.pool(db) {
+		return nil, discovery.ErrMemberNotReady
+	}
+	report, err := api.CurrentCheckup(ctx, fleetMgr, cfg, checkupControl(db), db)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, area := range report.Areas {
+		out[area.ID] = area.State
+	}
+	return out, nil
+}
+
+func checkupControl(db string) *pgxpool.Pool {
+	if f := reviewDrillPools.Load(); f != nil && *f != nil {
+		return (*f)(db)
+	}
+	return nil
 }

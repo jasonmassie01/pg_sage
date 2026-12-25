@@ -46,8 +46,9 @@ func TestGenerate_ClerkShapeGivesOneStatisticsStep(t *testing.T) {
 		t.Errorf("candidate identity = %s/%s/%q", c.Generator, c.Dimension, c.ID)
 	}
 	an := byAction(cands, "analyze_table")
-	if len(an) != 1 || an[0].ForwardSQL != "ANALYZE public.users (deleted_at)" {
-		t.Fatalf("analyze candidates = %+v, want ANALYZE public.users (deleted_at)", an)
+	if len(an) != 1 || an[0].ForwardSQL != "ANALYZE public.users" ||
+		an[0].Target != "public.users" || !executor.SingleAnalyze(an[0].ForwardSQL) {
+		t.Fatalf("analyze candidates = %+v, want ANALYZE public.users", an)
 	}
 	if cov.Status != candidate.CoverageComplete {
 		t.Errorf("coverage = %+v, want complete", cov)

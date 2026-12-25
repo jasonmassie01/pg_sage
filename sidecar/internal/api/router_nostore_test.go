@@ -36,8 +36,12 @@ func TestRouterChainNoStore_EveryAPIResponse(t *testing.T) {
 				t.Fatalf("%s %s = %d, want %d: %s", tc.method, tc.path, rec.Code,
 					tc.wantStatus, rec.Body.String())
 			}
-			if got := rec.Header().Get("Cache-Control"); got != "no-store" {
-				t.Fatalf("Cache-Control = %q, want no-store", got)
+			want := "no-store"
+			if tc.path == "/api/v1/databases" {
+				want = "private, no-store"
+			}
+			if got := rec.Header().Get("Cache-Control"); got != want {
+				t.Fatalf("Cache-Control = %q, want %s", got, want)
 			}
 			if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
 				t.Fatalf("existing header changed: X-Frame-Options = %q", got)

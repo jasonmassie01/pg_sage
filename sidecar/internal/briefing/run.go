@@ -31,6 +31,9 @@ func (w *Worker) GenerateBriefing(ctx context.Context) (res Result, err error) {
 	w.lastGenerated = time.Time{}
 	// sage.briefings keeps microseconds; the window must round-trip exactly.
 	w.window = w.windowFor(time.Now().Truncate(time.Microsecond))
+	if w.weeklyHome != nil && weeklySchedule(w.settings().cfg.Schedule) {
+		return w.generateWeekly(ctx), nil
+	}
 	findings, totalOpen, err := w.gatherFindings(ctx)
 	if err != nil {
 		return Result{}, fmt.Errorf("gather findings: %w", err)
@@ -54,22 +57,7 @@ func (w *Worker) GenerateBriefing(ctx context.Context) (res Result, err error) {
 	}
 	structured := w.buildStructured(findings, totalOpen, system, actions)
 
-	// If LLM enabled, rewrite in natural language, grounded in the payload.
-	// The digest is built after it: a model that just failed the rewrite is
-	// not asked for the digest headline in the same run.
-	if w.llm != nil && w.llm.IsEnabled() && !w.llm.IsCircuitOpen() {
-		stored, plain, tokens, err := w.briefWithLLM(ctx, payload)
-		if err != nil {
-			w.logFn("WARN", "briefing: LLM enhancement failed: %v, using structured", err)
-			payload.Digest = w.buildDigest(ctx, w.window, false)
-		} else {
-			payload.Digest = w.buildDigest(ctx, w.window, true)
-			id := w.storeBriefing(ctx, stored, true, tokens, payload)
-			return Result{ID: id, Text: plain, Payload: payload}, nil
-		}
-	} else {
-		payload.Digest = w.buildDigest(ctx, w.window, true)
-	}
+	payload.Digest = w.buildDigest(ctx, w.window, false)
 	id := w.storeBriefing(ctx, structured, false, 0, payload)
 	return Result{ID: id, Text: structured, Payload: payload}, nil
 }
@@ -133,7 +121,7 @@ func digestOf(r Result, database string) Digest {
 // digestSendOf is the message of one database's stored briefing r.
 func (w *Worker) digestSendOf(r Result) digestSend {
 	d := digestOf(r, w.database)
-	return digestSend{scope: w.digestScope(), database: w.database, hash: d.Hash,
+	return digestSend{scope: w.digestScope(), database: w.database, hash: d.Hash, weekly: d.Weekly,
 		empty: d.Empty(), briefingID: r.ID, headline: d.Headline, text: d.Text()}
 }
 

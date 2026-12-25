@@ -13,14 +13,14 @@
 //
 // The check runs on every event, so a mistake in it shows on a pull
 // request and not on release day, but it promotes (skip=true) only on a v*
-// tag. It cannot fail a job: on any error it reports skip=false and the
+// tag push. On lookup errors it reports skip=false and the
 // job runs its tests as before.
 //
 // Usage: node scripts/ci/promote-check.mjs --job <job name> --step <step name>
 // Reads GITHUB_TOKEN, GITHUB_REPOSITORY, GITHUB_SHA, GITHUB_RUN_ID,
-// GITHUB_REF, GITHUB_API_URL; writes skip and proof to GITHUB_OUTPUT.
-// Exit status: 0 always, except 2 for bad usage.
-import { appendFileSync } from 'node:fs';
+// GITHUB_REF, GITHUB_EVENT_NAME, GITHUB_API_URL; writes skip and proof to GITHUB_OUTPUT.
+// A matching tag missing --require-file returns 1. Bad usage returns 2.
+import { appendFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const workflowFile = 'ci.yml';
@@ -28,15 +28,21 @@ const maxRuns = 20;
 const maxJobPages = 5;
 
 export function parseArgs(argv) {
-  const opts = { job: '', step: '' };
+  const opts = {};
   for (let i = 0; i < argv.length; i += 2) {
+    const key = argv[i];
     const value = argv[i + 1];
-    if ((argv[i] !== '--job' && argv[i] !== '--step') || !value) {
-      throw new Error(`unexpected argument ${argv[i]}`);
+    if (!['--job', '--step', '--require-file', '--for-tag'].includes(key) ||
+        !value?.trim() || value.startsWith('--') || key.slice(2) in opts) {
+      throw new Error('unexpected argument ' + key);
     }
-    opts[argv[i].slice(2)] = value;
+    opts[key.slice(2)] = value;
   }
-  if (!opts.job || !opts.step) throw new Error('--job and --step are both required');
+  if (Boolean(opts.job) !== Boolean(opts.step) ||
+      Boolean(opts['require-file']) !== Boolean(opts['for-tag']) ||
+      !(opts.job || opts['require-file'])) {
+    throw new Error('pair --job with --step and --require-file with --for-tag');
+  }
   return opts;
 }
 
@@ -63,10 +69,19 @@ async function getJSON(fetchImpl, url, token) {
 }
 
 // findProof returns the URL of a job that proves this one, or ''.
-export async function findProof({ api, repo, sha, runId, job, step, token, fetchImpl }) {
+export async function findProof({ workflows = [workflowFile], ...opts }) {
+  for (const file of workflows) {
+    if (!/^[A-Za-z0-9_-]+\.ya?ml$/.test(file)) throw new Error('invalid workflow name');
+    const proof = await workflowProof(file, opts);
+    if (proof) return proof;
+  }
+  return '';
+}
+
+async function workflowProof(file, { api, repo, sha, runId, job, step, token, fetchImpl }) {
   const base = `${api}/repos/${repo}/actions`;
   const listed = await getJSON(fetchImpl,
-    `${base}/workflows/${workflowFile}/runs?head_sha=${sha}&per_page=100`, token);
+    `${base}/workflows/${file}/runs?head_sha=${sha}&per_page=100`, token);
   const runs = (listed.workflow_runs ?? []).filter((r) => isCandidate(r, sha, runId));
   for (const run of runs.slice(0, maxRuns)) {
     for (let page = 1; page <= maxJobPages; page += 1) {
@@ -90,8 +105,8 @@ export async function decide(env, opts, fetchImpl) {
       repo: env.GITHUB_REPOSITORY, sha: env.GITHUB_SHA, runId: env.GITHUB_RUN_ID,
       job: opts.job, step: opts.step, token: env.GITHUB_TOKEN, fetchImpl });
     if (!proof) return { skip: false, proof: '', note: 'no earlier green run of this commit' };
-    if (!isReleaseTag(env.GITHUB_REF)) {
-      return { skip: false, proof, note: 'already green on this commit; only a v* tag skips' };
+    if (env.GITHUB_EVENT_NAME !== 'push' || !isReleaseTag(env.GITHUB_REF)) {
+      return { skip: false, proof, note: 'already green on this commit; only a v* tag skips on push' };
     }
     return { skip: true, proof, note: 'already green on this commit' };
   } catch (error) {
@@ -108,6 +123,16 @@ async function main(argv, env) {
     console.error('usage: promote-check.mjs --job <job name> --step <step name>');
     return 2;
   }
+  const path = opts['require-file'];
+  if (path && env.GITHUB_REF?.startsWith('refs/tags/' + opts['for-tag'])) {
+    try {
+      if (!statSync(path).isFile()) throw Error('expected a file');
+    } catch (error) {
+      console.error('Missing required release evidence ' + path + ': ' + error.message);
+      return 1;
+    }
+  }
+  if (!opts.job) return 0;
   const verdict = await decide(env, opts, globalThis.fetch);
   const where = verdict.proof ? `: ${verdict.proof}` : '';
   if (verdict.skip) {

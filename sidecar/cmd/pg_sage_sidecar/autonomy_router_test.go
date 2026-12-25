@@ -27,15 +27,11 @@ func TestAutonomyRuntimeRouterPreservesStandingAuthority(t *testing.T) {
 		gate.request.TargetObjs[0] != "public.orders" {
 		t.Fatalf("proposal lost target/authority: calls=%d err=%v", gate.calls, err)
 	}
-	err = router.RouteVerifiedIndex(ctx, proposal, "DROP INDEX fixture_idx", []int64{41})
-	if !errors.Is(err, executor.ErrCustodianProposalWithheld) || gate.calls != 2 {
-		t.Fatalf("verified route bypassed standing gate: calls=%d err=%v", gate.calls, err)
-	}
 	proposal.SQL = ""
 	// vacuum-04: the recorder answers policy_unavailable, which the
 	// observation route now reports instead of swallowing.
 	err = router.Route(ctx, proposal)
-	if !errors.Is(err, errCustodianPolicyUnavailable) || gate.calls != 3 ||
+	if !errors.Is(err, errCustodianPolicyUnavailable) || gate.calls != 2 ||
 		gate.request.SQL != "" {
 		t.Fatalf("observation route did not record policy evaluation: calls=%d err=%v", gate.calls, err)
 	}

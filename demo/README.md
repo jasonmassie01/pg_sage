@@ -1,8 +1,53 @@
-# pg_sage Demo
+# Try pg_sage on a local shop
+
+Run this from the repository root with Docker Compose. The first start seeds a
+disposable PostgreSQL 17 shop. Only the web page is published, on your own computer.
+The database uses a separate monitor login. The demo makes no model calls.
+
+```sh
+docker compose -f demo/compose.yml up -d --wait
+docker compose -f demo/compose.yml logs pg_sage
+```
+
+Open <http://127.0.0.1:8080>. Use `admin@pg-sage.local` and the private first
+password in the startup output. Change it before continuing. Keep those logs private.
+For an unpublished candidate, build the image from this checkout first and set
+`DEMO_IMAGE=pg-sage-shop:local` in your shell before running Compose.
+
+```sh
+docker build -t pg-sage-shop:local sidecar
+```
+
+1. Start with monitoring. Look for the ticket counter nearing its limit. When it
+   runs out, new tickets cannot be saved. Open the suggested steps.
+2. The missing index on `order_items.order_id` needs permission. To try it,
+   open the access instructions in setup. Read the SQL and paste it **only**
+   into the disposable shop console below. Exit with `\q` and check access again.
+
+   ```sh
+   docker compose -f demo/compose.yml exec shop psql -U postgres -d shop
+   ```
+
+3. Choose the permission that asks before changing anything. Review the index,
+   expected effect and undo. Approve it and follow the result in Changes.
+   Inspect the index with `\d public.order_items` in the same console.
+4. To try a connection outage, stop the shop service in Compose, then start it again.
+   Check how the page describes what pg_sage could verify while it was offline.
+
+To remove this demo, including its database and login, run
+
+```sh
+docker compose -f demo/compose.yml down -v
+```
+
+## Older load generator
+
+The separate scripts below are for the earlier local load experiment.
+They are not required for this demo.
 
 Local demo assets for showing the v1 autonomous DBA workflow.
 
-## Quick Demo
+### Quick Demo
 
 ```bash
 cd demo

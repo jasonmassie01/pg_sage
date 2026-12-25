@@ -13,10 +13,11 @@
 // header shows the picker only there, captioned with timeRangeLabel
 // (dashboard-07). aliases are old paths the route still answers: App
 // redirects each to the route's path (canonicalRoute), adding the view the
-// old path named (ALIAS_QUERY, ux-11).
+// old path named (ALIAS_QUERY, ux-11). palette routes have no nav entry but
+// are offered in the command palette after the nav routes (web-product-13).
 import {
   Activity, AlertTriangle, Award, BarChart3, Bell, BookCheck, Bot, Gauge, Inbox,
-  MessageSquare, ScrollText, Server, Settings, ShieldCheck, Users,
+  Coffee, MessageSquare, ScrollText, Server, Settings, ShieldCheck, Users,
 } from 'lucide-react'
 
 // NAV_GROUPS (ux-11): Operate is the daily work, Admin the setup and
@@ -40,8 +41,10 @@ const PROTOCOL_PLATFORM_GUIDE = 'This App uses Databricks sign-in. '
 
 export const ROUTES = Object.freeze([
   // The Inbox is home (ux-01b): what needs a person, what changed since
-  // they were last here, and one Value line linking to the ledger.
-  { id: 'inbox', path: '/', title: 'Inbox', navGroup: 'operate', testId: 'nav-inbox',
+  // they were last here, and one Value line linking to the ledger. The
+  // server's chat, CLI and notification links name it #/inbox?... .
+  { id: 'inbox', path: '/', aliases: ['/inbox', '/home'], title: 'Inbox', navGroup: 'operate',
+    testId: 'nav-inbox',
     icon: Inbox, hint: 'Decisions waiting on you, and what changed',
     guide: 'Decide what waits on you, from any page that owns it, and review the '
       + 'changes made since your last visit. Undo asks why and runs the stored rollback.' },
@@ -56,45 +59,49 @@ export const ROUTES = Object.freeze([
   // Issues (was Cases): the four filtered views are aliases that open the
   // list on their source (ALIAS_QUERY).
   { id: 'cases', path: '/issues',
-    aliases: ['/cases', '/findings', '/advanced/findings', '/forecasts', '/query-hints',
+    aliases: ['/issue', '/cases', '/findings', '/advanced/findings', '/forecasts', '/query-hints',
       '/schema-health', '/incidents'],
     title: 'Issues', navGroup: 'operate', testId: 'nav-cases', icon: AlertTriangle,
     hint: 'Open DBA work queue', guide: CASES_GUIDE },
+  // Sage Review (review-01b): a database's grade, what changed, the report
+  // and its Deep Review investigation. An Operate entry since 2.7.0 (the
+  // grade chips alone left it hard to find); without ?db= it opens the
+  // database picked in the header.
+  { id: 'review', path: '/advanced/checkup', aliases: ['/review'], title: 'Check-up',
+    navGroup: 'operate', testId: 'nav-review', icon: Award,
+    hint: 'See what ran and what needs your attention',
+    guide: 'Open an issue or review missing evidence. Check again refreshes local checks. '
+      + 'Senior DBA investigations are available below the results.' },
   { id: 'ask', path: '/ask', title: 'Ask Sage', navGroup: 'operate', testId: 'nav-ask',
     icon: MessageSquare, hint: 'Questions answered with cited evidence',
     guide: 'Ask questions about the selected database and inspect the cited evidence. '
       + 'Answers never execute or approve database changes.' },
-  // The ledger is linked from the Inbox and Changes, not the nav. Value is
-  // its summary (#/value opens it), and it keeps every external agent
-  // request (ux-11).
+  // The ledger is linked from the Inbox and Changes, not the nav, and is
+  // offered in the palette. Value is its summary (#/value opens it), and
+  // it keeps every external agent request (ux-11).
   { id: 'ledger', path: '/ledger', aliases: ['/value'], title: 'Outcome ledger',
-    label: 'Ledger',
+    label: 'Ledger', palette: true, testId: 'nav-ledger',
+    hint: 'Every change, its measured outcome and the value delivered',
     guide: 'See every change pg_sage made in a window, what it expected, what was '
       + 'measured and whether it can still be rolled back, and the value it delivered.' },
-  // Sage Review (review-01b): a database's grade, what changed and the report.
-  // Not a nav entry (ux-11 keeps 14); every grade chip links here.
-  { id: 'review', path: '/review', title: 'Review', icon: Award,
-    hint: 'The grade of a database, and why',
-    guide: 'Read the grade of one database against the pg_sage rubric, what changed since '
-      + 'the last grade and the ranked report. Unknown means a check could not run.' },
   // Fleet holds the old Snapshot & metrics page as its Health & readiness
   // tab; /advanced opens that tab.
-  { id: 'databases', path: '/manage-databases', aliases: ['/advanced'], title: 'Databases',
-    label: 'Fleet', navGroup: 'admin', testId: 'nav-databases', icon: Server, roles: ADMIN,
+  { id: 'databases', path: '/manage-databases', aliases: ['/advanced'], title: 'Fleet',
+    navGroup: 'admin', testId: 'nav-databases', icon: Server, roles: ADMIN,
     hint: 'Database connections, fleet health and provider readiness',
     guide: 'See the databases pg_sage monitors, their connection health and provider '
       + 'readiness. Open a database to inspect its collected snapshot.' },
   // One Autonomy page (ux-06b, decision D6): one scale per class, the
   // waiting promotions, the ledger's history and the shadow ledger. The
   // old Trust and Earned autonomy paths stay as aliases.
-  { id: 'autonomy', path: '/autonomy', aliases: ['/trust', '/advanced/autonomy'],
+  { id: 'autonomy', path: '/autonomy', aliases: ['/permission', '/trust', '/advanced/autonomy'],
     title: 'Autonomy', navGroup: 'admin', testId: 'nav-autonomy', icon: ShieldCheck,
     hint: 'What pg_sage may do per class, and why',
-    guide: 'See, per class, whether pg_sage watches only, asks first, acts then tells '
-      + 'you, or acts in the window, and why. Approve waiting promotions here.' },
+    guide: 'See when pg_sage watches, asks first or acts within its limits. '
+      + 'An administrator decides on promotions that expand those limits.' },
   // The Alert log is folded into Notifications (alerting-06c): /alerts
   // opens its Log tab.
-  { id: 'notifications', path: '/notifications', aliases: ['/alerts'],
+  { id: 'notifications', path: '/notifications', aliases: ['/messages', '/alerts'],
     title: 'Notifications', navGroup: 'admin', testId: 'nav-notifications', icon: Bell,
     roles: REVIEWERS, hint: 'Alert channels, rules and delivery history',
     guide: 'Inspect delivery history for the selected database to see what was sent or '
@@ -106,11 +113,11 @@ export const ROUTES = Object.freeze([
     platformGuide: PROTOCOL_PLATFORM_GUIDE,
     guide: 'Review registered agents, their permissions and activity. Administrators '
       + 'also manage the MCP tokens external tools connect with.' },
-  { id: 'users', path: '/users', title: 'Users', navGroup: 'admin', testId: 'nav-users',
+  { id: 'users', path: '/users', aliases: ['/people'], title: 'Users', navGroup: 'admin', testId: 'nav-users',
     icon: Users, roles: ADMIN, hint: 'Who can use pg_sage, and with which role',
     guide: 'Manage who can use pg_sage and what each role can do. App access and '
       + 'database permissions are separate.' },
-  { id: 'settings', path: '/settings', title: 'Settings', navGroup: 'admin',
+  { id: 'settings', path: '/settings', aliases: ['/settings/all'], title: 'Settings', navGroup: 'admin',
     testId: 'nav-settings', icon: Settings, roles: ADMIN, hint: 'Configure pg_sage',
     guide: 'Inspect monitoring, AI and safety settings. Scope labels show whether changes '
       + 'affect the pg_sage instance or one database.' },
@@ -130,7 +137,20 @@ export const ROUTES = Object.freeze([
     testId: 'nav-runbooks', icon: ScrollText, hint: 'Signed investigation guides',
     guide: 'Review versioned investigation guides. An administrator must sign each version '
       + 'before use; runbooks propose changes without executing them.' },
+  { id: 'breakroom', path: '/advanced/breakroom', title: 'Breakroom', navGroup: 'evidence',
+    testId: 'nav-breakroom', icon: Coffee, hint: 'PostgreSQL memes and credits',
+    guide: 'Take a break with the PostgreSQL meme collection. No database actions run here.' },
   // The health chart moved here from Snapshot & metrics (ux-11).
+  { id: 'setup', path: '/setup', title: 'Set up pg_sage',
+    guide: 'Review the connection, access, backups, permission and where to send messages.' },
+  { id: 'upgrade', path: '/advanced/upgrade', title: 'Plan an upgrade',
+    guide: 'Check support, blocking issues and the steps to take before upgrading Postgres.' },
+  { id: 'migration', path: '/advanced/migration-check', title: 'Check a migration',
+    guide: 'Find likely locks and safer alternatives before running SQL on your database.' },
+  { id: 'inventory', path: '/databases', title: 'Databases', icon: Server,
+    testId: 'nav-inventory', palette: true, hint: 'Select a database and see what needs attention',
+    guide: 'Find one database and inspect its connection or open issues. '
+      + 'Only an administrator can change registrations.' },
   { id: 'database', path: '/database', title: 'Database',
     usesTimeRange: true, timeRangeLabel: 'Health chart window',
     guide: 'Inspect the latest collected snapshot for one database, including its '
@@ -231,7 +251,9 @@ export function navGroups(user, platformManaged) {
     .filter(group => group.routes.length > 0)
 }
 
-// paletteRoutes is every nav route the user can see, in nav order.
+// paletteRoutes is every nav route the user can see, in nav order, then
+// the palette-only routes they can see.
 export function paletteRoutes(user, platformManaged) {
-  return navGroups(user, platformManaged).flatMap(group => group.routes)
+  const extra = ROUTES.filter(r => r.palette && canSee(r, user, platformManaged))
+  return [...navGroups(user, platformManaged).flatMap(group => group.routes), ...extra]
 }

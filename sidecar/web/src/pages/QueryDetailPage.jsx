@@ -3,6 +3,7 @@ import { QueryState } from '../components/QueryState'
 import { SQLBlock } from '../components/SQLBlock'
 import { QueryCallSite } from './QueryCallSite'
 import { queryDetailParams } from '../lib/workload'
+import { exactQueryID } from '../lib/explain'
 import { formatTime } from '../lib/time'
 
 // QueryDetailPage: one statement of the workload explorer (market-01):
@@ -115,10 +116,11 @@ function Links({ data, database }) {
 }
 
 export function QueryDetailPage({ route, database }) {
-  const { queryid, database: db } = queryDetailParams(route, database)
+  const { queryid, database: db, invalidScope } = queryDetailParams(route, database)
   const ok = Boolean(queryid && db)
   const detail = useAPI(ok
     ? `/api/v1/queries/${queryid}?database=${encodeURIComponent(db)}` : null, 60000)
+  if (invalidScope) return <p role="alert">Invalid query link. Open the query from one database.</p>
   if (!db) {
     return <p data-testid="query-detail-pick" className="text-sm" style={muted}>
       Select a database: a query ID belongs to one database.</p>
@@ -126,8 +128,9 @@ export function QueryDetailPage({ route, database }) {
   if (!queryid) return <p className="text-sm" style={muted}>The link has no valid query ID.</p>
   return (
     <QueryState query={detail}>
-      {data => (
-        <div className="space-y-4">
+      {data => data?.database !== db || exactQueryID(data.queryid) !== queryid
+        ? <p role="alert">Could not verify this query and database. Reopen it from Workload.</p>
+        : <div className="space-y-4">
           <Section title={`Query ${data.queryid} on ${data.database}`}>
             {data.query ? <SQLBlock sql={data.query} />
               : <p className="text-sm" style={muted}>{data.text_unavailable}</p>}
@@ -140,8 +143,7 @@ export function QueryDetailPage({ route, database }) {
             <Plan plan={data.plan} />
           </Section>
           <Section title="Issues, hints and actions"><Links data={data} database={db} /></Section>
-        </div>
-      )}
+        </div>}
     </QueryState>
   )
 }

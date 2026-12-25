@@ -78,4 +78,51 @@ test.describe.serial('Emergency stop', () => {
       intervals: [5000, 10000, 15000, 20000],
     }).toBeGreaterThan(beforeAnalyzer);
   });
+
+  // WEB-01: over plain HTTP a browser opens six connections to one host and
+  // each visible tab holds one for its event stream. With eight tabs the
+  // stop used to wait behind them and never reached pg_sage.
+  test('a stop gets through with eight visible tabs open', async ({ page, context }) => {
+    test.setTimeout(240000);
+    const pages = [page];
+    await page.goto('/#/changes');
+    for (let i = 1; i < 8; i++) {
+      const tab = await context.newPage();
+      pages.push(tab);
+      // The seventh waits until the server ends a stream, after 45 seconds.
+      await tab.goto('/#/changes', { timeout: 60000 });
+      await expect(tab.getByTestId('header-emergency-stop')).toBeVisible({ timeout: 60000 });
+    }
+    // Streams that the server has just ended come back after three seconds.
+    await page.waitForTimeout(6000);
+
+    await page.getByTestId('header-emergency-stop').click();
+    await page.getByTestId('header-emergency-stop-confirm').click();
+    await expect(page.getByText(/^All changes .*are stopped\./)).toBeVisible({ timeout: 2000 });
+    expect((await fleetSummary(page)).summary.emergency_stopped).toBe(true);
+
+    await page.getByTestId('header-emergency-resume').click();
+    await page.getByTestId('header-emergency-resume-confirm').click();
+    await expect(page.getByText(/^Resume recorded/)).toBeVisible();
+    expect((await fleetSummary(page)).summary.emergency_stopped).toBe(false);
+    for (const tab of pages.slice(1)) await tab.close();
+  });
+
+  test('a stop whose answer is lost is reported as what it is', async ({ page, context }) => {
+    await page.goto('/#/changes');
+    await context.route('**/api/v1/emergency-stop*', async (route) => {
+      await route.fetch();
+      await route.abort();
+    });
+    await page.getByTestId('header-emergency-stop').click();
+    await page.getByTestId('header-emergency-stop-confirm').click();
+    await expect(page.getByText(/^All changes .*are stopped\./)).toBeVisible();
+    await context.unroute('**/api/v1/emergency-stop*');
+    // The browser reports the lost request; it is the point of this test.
+    const lost = consoleErrors.indexOf('Failed to load resource: net::ERR_FAILED');
+    if (lost >= 0) consoleErrors.splice(lost, 1);
+    await page.getByTestId('header-emergency-resume').click();
+    await page.getByTestId('header-emergency-resume-confirm').click();
+    await expect(page.getByText(/^Resume recorded/)).toBeVisible();
+  });
 });

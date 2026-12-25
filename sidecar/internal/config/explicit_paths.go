@@ -17,6 +17,9 @@ import (
 // envExplicitPaths maps each environment variable that sets a config field
 // to that field's dotted key.
 var envExplicitPaths = map[string]string{
+	"SAGE_MIGRATION_ENABLED":                   "migration.enabled",
+	"SAGE_MIGRATION_ACTIVITY_POLLING":          "migration.activity_polling",
+	"SAGE_MIGRATION_LOG_DETECTION":             "migration.log_detection",
 	"SAGE_MODE":                                "mode",
 	"SAGE_DATABASE_URL":                        "postgres.database_url",
 	"SAGE_PG_HOST":                             "postgres.host",
@@ -26,7 +29,10 @@ var envExplicitPaths = map[string]string{
 	"SAGE_PG_DATABASE":                         "postgres.database",
 	"SAGE_PG_SSLMODE":                          "postgres.sslmode",
 	"SAGE_PG_MAX_CONNS":                        "postgres.max_connections",
+	"SAGE_PUBLIC_URL":                          "api.public_url",
+	"SAGE_API_ADDR":                            "api.listen_addr",
 	"SAGE_PROMETHEUS_PORT":                     "prometheus.listen_addr",
+	"SAGE_PERMISSION":                          "defaults.permission",
 	"SAGE_TRUST_LEVEL":                         "trust.level",
 	"SAGE_LLM_API_KEY":                         "llm.api_key",
 	"SAGE_LLM_AUTH":                            "llm.auth",
@@ -39,7 +45,6 @@ var envExplicitPaths = map[string]string{
 	"SAGE_REVIEW_LLM_ENDPOINT":                 "llm.review_llm.endpoint",
 	"SAGE_REVIEW_LLM_MODEL":                    "llm.review_llm.model",
 	"SAGE_POLICY_PROFILE":                      "policy.profile",
-	"SAGE_VALUE_TOIL_MODEL_VERSION":            "value.toil_model_version",
 	"SAGE_VERIFY_WINDOW_MINUTES":               "verify.window_minutes",
 	"SAGE_VERIFY_WINDOW_MAX_MINUTES":           "verify.window_max_minutes",
 	"SAGE_VERIFY_MIN_GAIN_PCT":                 "verify.min_gain_pct",
@@ -68,6 +73,7 @@ var flagExplicitPaths = map[string]string{
 	"pg-database": "postgres.database",
 	"pg-sslmode":  "postgres.sslmode",
 	"pg-url":      "postgres.database_url",
+	"api-addr":    "api.listen_addr",
 	"prom-addr":   "prometheus.listen_addr",
 }
 
@@ -91,6 +97,11 @@ func (c *Config) markExplicit(path string) {
 // markEnvPaths records the variables the overlay read: a non-empty value,
 // or a NAME_FILE secret file.
 func markEnvPaths(cfg *Config) {
+	const retired = "SAGE_VALUE_TOIL_MODEL_VERSION"
+	if os.Getenv(retired) != "" {
+		cfg.oldSettings = append(cfg.oldSettings, KeyNote{Key: retired, Fate: "unread",
+			Text: "The database selects the active model. Remove this variable."})
+	}
 	for name, path := range envExplicitPaths {
 		if os.Getenv(name) != "" || os.Getenv(name+"_FILE") != "" {
 			cfg.markExplicit(path)

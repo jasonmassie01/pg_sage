@@ -64,6 +64,9 @@ func (s *Service) modelOn() bool {
 // "cancelled", so the action keeps the question that caused it.
 func (s *Service) answer(ctx context.Context, c Caller, question string,
 	history []Answer) (Answer, error) {
+	if answer, ok := s.fromChecks(ctx, question); ok {
+		return answer, nil
+	}
 	if !s.modelOn() {
 		return compose(s.d.Database, agentloop.Result{Transcript: agentloop.Transcript{
 			Stop: agentloop.StopDisabled}}, nil), nil
@@ -73,7 +76,9 @@ func (s *Service) answer(ctx context.Context, c Caller, question string,
 		Task: taskPrompt(question, history), Tools: ss.tools(), Final: finalTool(),
 		Budget: s.runBudget(ctx), Protocol: s.d.Protocol, Ground: sre.GroundClaim,
 		MaxClaims: MaxClaims, Now: s.d.Now}
-	model := budgetedModel{inner: s.d.Model, budget: s.budget, actor: c.Actor, log: s.d.Log}
+	ctx, stats := llm.WithQuestion(ctx)
+	outcome := new(questionOutcome)
+	model := budgetedModel{outcome: outcome, stats: stats, inner: s.d.Model, budget: s.budget, actor: c.Actor, log: s.d.Log}
 	res, err := agentloop.Run(ctx, model, cfg)
 	acts := ss.actionsTaken()
 	if err != nil {
@@ -81,6 +86,7 @@ func (s *Service) answer(ctx context.Context, c Caller, question string,
 	}
 	a := compose(s.d.Database, res, acts)
 	a.Transcript = &res.Transcript
+	outcome.finish(&a, stats)
 	return a, nil
 }
 
@@ -171,10 +177,12 @@ func taskPrompt(question string, history []Answer) string {
 // sent and settles it with the reported usage. A refused reservation is
 // the loop's budget stop; an unavailable budget store aborts the run.
 type budgetedModel struct {
-	inner  agentloop.Model
-	budget *Budget
-	actor  string
-	log    func(level, format string, args ...any)
+	outcome *questionOutcome
+	stats   *llm.QuestionStats
+	inner   agentloop.Model
+	budget  *Budget
+	actor   string
+	log     func(level, format string, args ...any)
 }
 
 // ChatWithTools forwards the agent loop's messages: the loop's system
@@ -186,13 +194,21 @@ func (m budgetedModel) ChatWithTools(ctx context.Context, msgs []llm.Message,
 	est := int64(agentloop.EstimateTokens(msgs, tools, opts.MaxTokens))
 	if err := m.budget.Reserve(ctx, m.actor, est); err != nil {
 		if errors.Is(err, ErrBudgetExhausted) {
+			m.outcome.record(err, 0)
 			return llm.ToolResult{}, fmt.Errorf("%w: %v", llm.ErrBudgetExhausted, err)
 		}
 		return llm.ToolResult{}, agentloop.Abort(err)
 	}
 	pctx := llm.WithPurpose(ctx, "ask") // llm-04: usage ledger label
+	before := 0
+	if m.stats != nil {
+		before = m.stats.Retries()
+	}
 	res, err := m.inner.ChatWithTools(pctx, msgs, tools, opts)
-	used := usedTokens(res, err, est)
+	if m.stats != nil {
+		m.outcome.record(err, m.stats.Retries()-before)
+	}
+	used := usedTokens(res, err, est-int64(opts.MaxTokens))
 	if serr := m.budget.Settle(context.WithoutCancel(ctx), m.actor, est, used); serr != nil {
 		m.log("WARN", "ask: settle %d of %d reserved tokens for %s: %v", used, est,
 			m.actor, serr)
@@ -200,16 +216,14 @@ func (m budgetedModel) ChatWithTools(ctx context.Context, msgs []llm.Message,
 	return res, err
 }
 
-// usedTokens is what a call is charged: the reported usage, nothing for
-// a call the client refused before any provider I/O, else the estimate.
-func usedTokens(res llm.ToolResult, err error, est int64) int64 {
-	switch {
-	case res.Tokens > 0:
+// Use provider usage where available. Only timeouts can consume a prompt
+// without a reply. A successful response without usage retains the estimate.
+func usedTokens(res llm.ToolResult, err error, prompt int64) int64 {
+	if res.Tokens > 0 {
 		return int64(res.Tokens)
-	case errors.Is(err, llm.ErrLLMDisabled), errors.Is(err, llm.ErrRequestCooldown),
-		errors.Is(err, llm.ErrBudgetExhausted), errors.Is(err, llm.ErrInvalidToolRequest),
-		errors.Is(err, llm.ErrRateLimited):
-		return 0
 	}
-	return est
+	if err != nil {
+		return int64(llm.FailureTokens(err, int(prompt)))
+	}
+	return prompt
 }

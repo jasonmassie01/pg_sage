@@ -62,7 +62,7 @@ func TestTopQueriesOnlySelfStatementsListsNothingButCounts(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, res.Queries)
 		for _, q := range res.Queries {
-			require.False(t, strings.Contains(q.Query, "pg_sage"), "listed: %s", q.Query)
+			require.False(t, strings.Contains(string(q.Query), "pg_sage"), "listed: %s", q.Query)
 		}
 		if res.ExcludedCount < 2 {
 			return []string{fmt.Sprintf("excluded %d, want >= 2", res.ExcludedCount)}

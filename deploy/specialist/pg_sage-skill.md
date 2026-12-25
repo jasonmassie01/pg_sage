@@ -36,12 +36,17 @@ causes yourself when pg_sage can answer.
    `specialist_request_remediation` with its `remediation_id` and a short
    `reason`. The answer is held for a person: it carries `approval_url`
    (where the person decides), `handle`, `status` and `wait`.
-5. `wait_for_decision` with the `handle` (the `wait` call) until the state is
-   final, then report the outcome. `get_request_status` (the `status` call)
-   answers at once when you only need to check.
+5. Check `tools/list` before using the optional `wait_for_decision` call.
+   On a key it requires the `dba` toolset. For a core key, call
+   `get_request_status` with the original `database` and `handle`. Omit
+   `wait_seconds` for an immediate read or set it to 15 to wait for a change.
+   If the state is `waiting`, a person still needs to decide. To wait again,
+   add `wait_seconds` to the returned `next.arguments`.
 
-Follow the `next` field of every answer, success or error: it names the tool
-and arguments to call next.
+Read `result.structuredContent`. Report the outcome and any recovery warning.
+If the status is unknown or the read fails, retry only the read, respecting
+`retry_after`. If a required tool is unavailable, hand the receipt and
+database to the operator. Never repeat the remediation to check its status.
 
 ## What pg_sage never does
 

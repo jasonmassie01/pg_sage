@@ -72,13 +72,10 @@ export const DELIVERY_STATUS_COLORS = {
 
 export function FormField({ label, children }) {
   return (
-    <div>
-      <label className="block text-xs mb-1"
-        style={{ color: 'var(--text-secondary)' }}>
-        {label}
-      </label>
+    <label className="block text-sm">
+      <span className="block mb-1" style={{ color: 'var(--text-secondary)' }}>{label}</span>
       {children}
-    </div>
+    </label>
   )
 }
 

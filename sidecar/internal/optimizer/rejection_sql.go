@@ -3,6 +3,8 @@ package optimizer
 import (
 	"sort"
 	"strings"
+
+	"github.com/pg-sage/sidecar/internal/sqlident"
 )
 
 // canonicalSQL re-spells a normalizeFragment'ed SQL fragment so equivalent
@@ -44,7 +46,7 @@ func sqlToken(s string, i int) (string, int) {
 		return s[i:end], end
 	case c == '"':
 		end := skipQuoted(s, i, '"')
-		return canonicalIdent(unquoteIdent(s[i:end])), end
+		return canonicalIdent(sqlident.Unquote(s[i:end])), end
 	case isIdentByte(c):
 		end := i
 		for end < len(s) && isIdentByte(s[end]) {

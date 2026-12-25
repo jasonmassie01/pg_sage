@@ -440,7 +440,7 @@ func shapeCancelBackend(
 	pid, errCh := startPipelineSleeper(t)
 	finding := pipelineCancelFinding(t, pool, pid)
 	an, ex := newPipelineExecutor(t, pool, autonomousConfig())
-	driveFinding(t, pool, an, ex, finding)
+	publishPipelineCancel(t, an, ex, finding)
 	_, acted := latestActionFor(t, pool, finding.Category, finding.ObjectIdentifier)
 	r.add(t, "CHECK-B13a", !acted, "backend cancellation withheld until explicit approval")
 	select {
@@ -451,8 +451,8 @@ func shapeCancelBackend(
 	approvePipelineCancel(t, pool, ex, finding)
 	select {
 	case qErr := <-errCh:
-		r.add(t, "CHECK-B13b", qErr != nil && strings.Contains(qErr.Error(), "cancel"),
-			fmt.Sprintf("approved matching victim query cancelled (err=%v)", qErr))
+		r.add(t, "CHECK-B13b", pipelineQueryCancelled(qErr),
+			"approved query received PostgreSQL cancellation SQLSTATE 57014")
 	case <-time.After(5 * time.Second):
 		r.add(t, "CHECK-B13b", false, "approved victim cancellation timed out")
 	}

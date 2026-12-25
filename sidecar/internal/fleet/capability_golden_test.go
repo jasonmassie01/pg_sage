@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/pg-sage/sidecar/internal/executor"
@@ -137,14 +138,24 @@ func TestCapabilityGoldenCoversReadyBlockedAndUnknown(t *testing.T) {
 	if g.NilSummary != (FleetReadinessSummary{}) {
 		t.Fatalf("SummarizeReadiness(nil) = %+v, want zero", g.NilSummary)
 	}
-	sawDirect := false
+	sawBlock := false
 	for _, f := range g.Cases[0].Capabilities.ActionFamilies {
 		if f.ActionType == "promote_role_work_mem" {
-			sawDirect = f.BlockedReason == "direct execution is not implemented" &&
+			want := []string{"approval required", "bounded work_mem value",
+				"verification after one workload window"}
+			if !slices.Equal(f.Guardrails, want) {
+				t.Fatalf("role memory guardrails: %v", f.Guardrails)
+			}
+			sawBlock = f.BlockedReason == "standing policy unavailable" &&
 				f.Decision == executor.PolicyDecisionBlocked
 		}
 	}
-	if !sawDirect {
-		t.Fatal("promote_role_work_mem must stay blocked: direct execution is not implemented")
+	for _, f := range g.Cases[2].Capabilities.ActionFamilies {
+		if f.ActionType == "promote_role_work_mem" && (!f.Supported || !f.RequiresApproval) {
+			t.Fatalf("role memory needs operator approval: %+v", f)
+		}
+	}
+	if !sawBlock {
+		t.Fatal("promote_role_work_mem requires standing policy")
 	}
 }

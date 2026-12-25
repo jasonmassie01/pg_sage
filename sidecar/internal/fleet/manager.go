@@ -32,9 +32,10 @@ type DatabaseManager struct {
 	observeOnly map[string]bool
 	// census lists the sprawl census's standing proposals (fleetpol-03),
 	// guarded by mu; nil outside a meta-db fleet.
-	census    CensusProposer
-	mu        sync.RWMutex
-	lifecycle chan struct{}
+	census        CensusProposer
+	observeReader ObserveReader // metadata only, never shared with scoped ReadViews
+	mu            sync.RWMutex
+	lifecycle     chan struct{}
 	// persistStop writes the durable emergency_stop flag as an actor. nil
 	// uses persistEmergencyStop; tests inject failures here.
 	persistStop func(context.Context, *DatabaseInstance, bool, string) error
@@ -57,6 +58,8 @@ type DatabaseManager struct {
 	// budget reports the fleet LLM budget per database (fleet-06); nil when
 	// no fleet budget is configured. Guarded by mu.
 	budget BudgetSource
+	// partial marks a ReadView that leaves out databases of the fleet.
+	partial bool
 	// readOnly marks a ReadView (apiauth-08b): every mutation is refused.
 	readOnly bool
 }
@@ -81,6 +84,10 @@ func NewManager(cfg *config.Config) *DatabaseManager {
 // "all"-scoped query (see PoolForDatabase).
 func (m *DatabaseManager) RegisterInstance(inst *DatabaseInstance) {
 	if m.readOnly {
+		return
+	}
+	if inst == nil || config.ValidateDatabaseName(inst.Name) != nil {
+		log.Print("fleet registration refused. Check the database alias before retrying.")
 		return
 	}
 	var retired *DatabaseInstance
@@ -167,9 +174,16 @@ func (m *DatabaseManager) FleetStatus() FleetOverview {
 
 // fleetStatusLocked builds FleetStatus. Caller holds m.mu.
 func (m *DatabaseManager) fleetStatusLocked() FleetOverview {
+	registration := "yaml"
+	if m.cfg.HasMetaDB() {
+		registration = "control"
+	} else if m.cfg.IsStandalone() {
+		registration = "single"
+	}
 	overview := FleetOverview{
-		Mode:      m.cfg.Mode,
-		Databases: make([]DatabaseStatus, 0, len(m.instances)),
+		RegistrationMode: registration,
+		Mode:             m.cfg.Mode,
+		Databases:        make([]DatabaseStatus, 0, len(m.instances)),
 	}
 	now := time.Now()
 	budgets := m.budgetSnapshotLocked()
@@ -182,6 +196,7 @@ func (m *DatabaseManager) fleetStatusLocked() FleetOverview {
 	}
 
 	applyFleetStopStatus(&overview.Summary, m.fleetStop)
+	overview.Summary.Partial = m.partial
 
 	dbs := overview.Databases
 	sort.SliceStable(dbs, func(i, j int) bool {
@@ -402,6 +417,9 @@ func (m *DatabaseManager) UpdateInstanceMetadata(
 	databaseID int,
 	trustLevel string,
 ) bool {
+	if config.ValidateDatabaseName(newName) != nil {
+		return false
+	}
 	updated := false
 	_ = m.WithLifecycle(context.Background(), func(*LifecycleMutation) error {
 		m.mu.Lock()

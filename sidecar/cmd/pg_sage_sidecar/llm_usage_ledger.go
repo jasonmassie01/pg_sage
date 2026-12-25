@@ -92,6 +92,14 @@ func (l *llmUsageLedger) restore(ctx context.Context) error {
 	l.mu.Unlock()
 	l.registry.attachUsageRestore(l.restoreEntry, func(g *llm.Budget) {
 		l.restoreGlobal(day, g)
+		for _, row := range rows {
+			if row.Role != "general" && row.Role != "optimizer" {
+				continue
+			}
+			if db, ok := l.keys.nameOf(row.DatabaseKey); ok {
+				g.RestoreDatabase(day, db, row.Tokens)
+			}
+		}
 	})
 	l.restoreFleet(rows)
 	l.noteSuccess()

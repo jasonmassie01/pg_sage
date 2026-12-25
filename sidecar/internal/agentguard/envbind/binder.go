@@ -126,6 +126,19 @@ func (b *Binder) evaluateLive(ctx context.Context, q querier, db Database, live 
 	}
 	ev := evaluate(evalInput{Row: row, Live: live, Peers: peers, Receipt: receipt})
 	ev.DatabaseID, ev.Database = db.ID, db.Name
+	// Report a requested change only after deciding the effective label.
+	// The separate locked pendingFresh check governs the actual approval.
+	if row != nil && row.PendingLabel != "" && row.PendingAt != nil {
+		reason := ReasonApprovalPending
+		if !row.PendingAt.After(row.readAt.Add(-b.pendingTTL)) {
+			reason = ReasonApprovalExpired
+		} else {
+			ev.pending = &Pending{Label: row.PendingLabel,
+				RequestedBy: row.PendingBy, RequestedAt: row.PendingAt}
+		}
+		ev.requested = row.PendingLabel
+		ev.Reasons = append(ev.Reasons, reason)
+	}
 	return Binding{Env: ev.Effective, Evidence: ev}, nil
 }
 

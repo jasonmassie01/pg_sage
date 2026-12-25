@@ -64,19 +64,15 @@ func TestCustodianStructuralDecisionIsStableAcrossCycles(t *testing.T) {
 	}
 }
 
-// Must not change: the exemption and oscillation parks still win over the
-// structural recommendation.
+// The owner exemption still wins over the structural recommendation.
 func TestPlanStructuralParksStillApply(t *testing.T) {
 	exempt := testRequest(InvariantTypeTightening)
 	exempt.Contract.Exemptions = []InvariantKind{InvariantTypeTightening}
-	oscillating := testRequest(InvariantEverythingText)
-	oscillating.History.ExternalReversions = oscillating.Policy.OscillationLimit
 	for name, test := range map[string]struct {
 		request Request
 		reason  string
 	}{
-		"exemption":   {exempt, "table contract exemption"},
-		"oscillation": {oscillating, "oscillation limit reached"},
+		"exemption": {exempt, "table contract exemption"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			decision, err := Plan(context.Background(), test.request)
@@ -91,10 +87,8 @@ func TestPlanStructuralParksStillApply(t *testing.T) {
 	}
 }
 
-// Boundary: one below the oscillation limit is still a recommendation.
-func TestPlanStructuralBelowOscillationLimitRecommends(t *testing.T) {
+func TestPlanStructuralWithoutOwnerExemptionRecommends(t *testing.T) {
 	request := testRequest(InvariantTypeTightening)
-	request.History.ExternalReversions = request.Policy.OscillationLimit - 1
 	decision, err := Plan(context.Background(), request)
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
@@ -110,10 +104,10 @@ func TestShouldRouteOnlyActionableDispositions(t *testing.T) {
 		decision Decision
 		want     bool
 	}{
-		{"apply", Decision{Disposition: DispositionApply, Route: RouteVerifyIndex}, true},
+		{"apply", Decision{Disposition: DispositionApply, Route: RouteRetention}, true},
 		{"dry run", Decision{Disposition: DispositionDryRun, Route: RouteRetention}, true},
 		{"recommend index", Decision{Disposition: DispositionRecommend,
-			Route: RouteVerifyIndex}, false},
+			Route: RouteRecommendation}, false},
 		{"recommend structural", Decision{Disposition: DispositionRecommend,
 			Route: RouteRecommendation, Class: RemediationStructural}, false},
 		{"legacy clone route", Decision{Disposition: DispositionRecommend,

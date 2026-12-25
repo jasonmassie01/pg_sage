@@ -143,7 +143,7 @@ func (p *OAuthProvider) recordDiscovery(err error) {
 			"error", err, "sso_ready", ready, "failures", p.failures.Load())
 	case logError:
 		log.Error("oidc discovery rejected the identity provider configuration; "+
-			"fix oauth.issuer_url or the IdP, then restart or wait for the daily retry",
+			"fix oauth.provider, oauth.issuer_url or the IdP, then restart or wait for the daily retry",
 			"error", err, "sso_ready", ready)
 	case kind == discoveryMisconfigured:
 		log.Debug("oidc discovery still misconfigured", "error", err)

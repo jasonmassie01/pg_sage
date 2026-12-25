@@ -107,8 +107,9 @@ describe('TrustPage', () => {
   })
   afterEach(() => vi.restoreAllMocks())
 
-  it('shows every family and class of both kinds with its level', () => {
+  it('shows every family and class of both kinds with its level', async () => {
     render(<TrustPage database="all" user={viewer} />)
+    await screen.findByTestId('model-lift-empty')
     expect(lastPath).toBe('/api/v1/trust')
     const drop = screen.getByTestId('trust-row-orders-hygiene-index_drop')
     expect(within(drop).getByTestId('trust-level')).toHaveTextContent('L2')
@@ -127,8 +128,9 @@ describe('TrustPage', () => {
       expect.objectContaining({ credentials: 'include' }))
   })
 
-  it('shows the evidence counts', () => {
+  it('shows the evidence counts', async () => {
     render(<TrustPage database="all" user={viewer} />)
+    await screen.findByTestId('model-lift-empty')
     const drop = screen.getByTestId('trust-row-orders-hygiene-index_drop')
     const ev = within(drop).getByTestId('trust-evidence')
     expect(ev).toHaveTextContent('4 improved')
@@ -138,8 +140,9 @@ describe('TrustPage', () => {
     expect(within(create).getByTestId('trust-evidence')).toHaveTextContent('1 rejected')
   })
 
-  it('shows the last change and why', () => {
+  it('shows the last change and why', async () => {
     render(<TrustPage database="all" user={viewer} />)
+    await screen.findByTestId('model-lift-empty')
     const drop = screen.getByTestId('trust-row-orders-hygiene-index_drop')
     const change = within(drop).getByTestId('trust-last-change')
     expect(change).toHaveTextContent('auto_downgraded')
@@ -148,8 +151,9 @@ describe('TrustPage', () => {
     expect(within(create).getByTestId('trust-last-change')).toHaveTextContent(/default/i)
   })
 
-  it('labels grandfathered levels with what granted them', () => {
+  it('labels grandfathered levels with what granted them', async () => {
     render(<TrustPage database="all" user={viewer} />)
+    await screen.findByTestId('model-lift-empty')
     const vac = screen.getByTestId('trust-row-orders-hygiene-vacuum')
     expect(within(vac).getByTestId('trust-provenance')).toHaveTextContent('grandfathered')
     expect(within(vac).getByTestId('trust-provenance'))
@@ -160,8 +164,9 @@ describe('TrustPage', () => {
       .toHaveTextContent(/hygiene\/index_drop L3/)
   })
 
-  it('shows the path to the next level', () => {
+  it('shows the path to the next level', async () => {
     render(<TrustPage database="all" user={viewer} />)
+    await screen.findByTestId('model-lift-empty')
     const drop = screen.getByTestId('trust-row-orders-hygiene-index_drop')
     expect(within(drop).getByTestId('trust-next')).toHaveTextContent(
       /10 more verified index_drop actions/)
@@ -175,7 +180,7 @@ describe('TrustPage', () => {
 
   // earned-10: the newest bench report decides whatever its origin, so
   // the row and the approval card say which report it is and where from.
-  it('shows the deciding bench report and its origin on the row and the card', () => {
+  it('shows the deciding bench report and its origin on the row and the card', async () => {
     const bench = (id, origin, provenance) => ({ id, origin, provenance,
       signed: origin === 'signed_release', generated_at: '2026-10-03T11:00:00Z' })
     apiState.data = { ...apiState.data, databases: [{ ...ordersView, rows: [
@@ -194,6 +199,7 @@ describe('TrustPage', () => {
         evidence: {}, last_change: {} },
     ] }] }
     render(<TrustPage database="all" user={admin} />)
+    await screen.findByTestId('model-lift-empty')
     const wal = screen.getByTestId('trust-row-orders-wal_retention-wal_bound')
     const walBench = within(wal).getByTestId('trust-bench')
     expect(walBench).toHaveTextContent('unsigned (operator-provided)')
@@ -209,8 +215,10 @@ describe('TrustPage', () => {
     expect(within(ckpt).queryByTestId('trust-bench')).toBeNull()
   })
 
-  it('asks for the selected database', () => {
+  it('asks for the selected database', async () => {
     render(<TrustPage database="orders" user={viewer} />)
+    await screen.findByTestId('model-lift-empty')
+    await screen.findByTestId('tuning-calibration-empty')
     expect(lastPath).toBe('/api/v1/trust?database=orders')
   })
 
@@ -241,9 +249,10 @@ describe('TrustPage', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/evidence is not met/)
   })
 
-  it('warns when the ledger is not enforced', () => {
+  it('warns when the ledger is not enforced', async () => {
     apiState.data = { ...apiState.data, enforced: false }
     render(<TrustPage database="all" user={viewer} />)
+    await screen.findByTestId('model-lift-empty')
     expect(screen.getByTestId('trust-not-enforced')).toHaveTextContent(
       /sre.autonomy.enforce: false/)
   })
@@ -254,9 +263,10 @@ describe('TrustPage', () => {
     expect(screen.getByText(/500 Internal Server Error/)).toBeInTheDocument()
   })
 
-  it('explains an empty ledger list', () => {
+  it('explains an empty ledger list', async () => {
     apiState.data = { enforced: true, meaning: '', databases: [] }
     render(<TrustPage database="all" user={viewer} />)
+    await screen.findByTestId('model-lift-empty')
     expect(screen.getByTestId('trust-empty')).toBeInTheDocument()
   })
 })

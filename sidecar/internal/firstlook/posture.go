@@ -39,8 +39,8 @@ func (p *pass) postureSteps() []step {
 	return out
 }
 
-// posture runs one detector and keeps its findings as items; the skipped
-// version arms are stated in the check's note.
+// posture keeps both detector read limits and caps on the displayed items.
+// Version-specific skips alone leave a note without limiting coverage.
 func (p *pass) posture(ctx context.Context, tx pgx.Tx, d agentposture.Detector) (
 	[]outcome, error) {
 	env, err := p.resolvePosture(ctx, tx)
@@ -56,8 +56,9 @@ func (p *pass) posture(ctx context.Context, tx pgx.Tx, d agentposture.Detector) 
 		items[i] = postureItem(f)
 	}
 	o := p.add(res.Detector, items)
-	if skipped := res.Note(); skipped != "" {
-		o.note = joinNotes(o.note, skipped)
+	o.truncated = o.truncated || len(res.Truncated) > 0
+	if note := res.Note(); note != "" {
+		o.note = joinNotes(o.note, note)
 	}
 	return []outcome{o}, nil
 }

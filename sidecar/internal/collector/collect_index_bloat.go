@@ -111,7 +111,7 @@ func (c *Collector) collectIndexBloat(
 ) ([]IndexBloat, indexBloatGaps, error) {
 	var gaps indexBloatGaps
 	rows, err := c.catalogQuery(ctx, indexBloatSQL,
-		c.cfg.Analyzer.IndexBloatFloorBytes(), indexBloatRowCap+1)
+		c.currentConfig().Analyzer.IndexBloatFloorBytes(), indexBloatRowCap+1)
 	if err != nil {
 		return nil, gaps, fmt.Errorf("collect index bloat: %w", err)
 	}

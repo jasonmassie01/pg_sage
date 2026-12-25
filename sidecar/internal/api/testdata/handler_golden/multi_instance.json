@@ -7,7 +7,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "database is required"
+      "code": "invalid_request",
+      "error": "database is required",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -16,9 +19,12 @@
     "request": "GET /api/v1/actions/1",
     "status": 400,
     "content_type": "application/json",
-    "cache_control": "no-store",
+    "cache_control": "private, no-store",
     "body": {
-      "error": "database is required"
+      "code": "invalid_request",
+      "error": "database is required",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -29,7 +35,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "database is required"
+      "code": "invalid_request",
+      "error": "database is required",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -40,7 +49,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "database is required"
+      "code": "invalid_request",
+      "error": "database is required",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -63,7 +75,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "database is required"
+      "code": "invalid_request",
+      "error": "database is required",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -74,7 +89,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "failed to query findings stats"
+      "code": "internal_error",
+      "error": "failed to query findings stats",
+      "fix": "Try again. If it stays, send the code \u003cvolatile\u003e with your report.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -85,7 +103,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "internal error"
+      "code": "internal_error",
+      "error": "internal error",
+      "fix": "Try again. If it stays, send the code \u003cvolatile\u003e with your report.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -96,7 +117,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "database is required"
+      "code": "invalid_request",
+      "error": "database is required",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -107,7 +131,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "database is required"
+      "code": "invalid_request",
+      "error": "database is required",
+      "fix": "Change it and press Save again.",
+      "ref": "\u003cvolatile\u003e"
     }
   }
 ]

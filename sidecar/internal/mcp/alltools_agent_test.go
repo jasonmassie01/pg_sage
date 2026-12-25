@@ -45,7 +45,8 @@ func (b *allToolsBackend) TopQueries(ctx context.Context, r agenttools.TopQuerie
 
 func (b *allToolsBackend) ExplainQuery(ctx context.Context, r agenttools.ExplainRequest) (
 	agenttools.ExplainResult, error) {
-	return agenttools.ExplainResult{Query: r.Query}, b.recordAgent(ctx, "explain_query", r, "")
+	result := agenttools.ExplainResult{Query: agenttools.StatementText(r.Query)}
+	return result, b.recordAgent(ctx, "explain_query", r, "")
 }
 
 func (b *allToolsBackend) WhatIfIndex(ctx context.Context, r agenttools.WhatIfRequest) (

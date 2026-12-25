@@ -16,6 +16,7 @@ const MaxTokenLifetime = mcptoken.MaxLifetime
 // (POST /api/v1/agents/{id}/tokens). Scopes are read and propose; an
 // agent token never holds approve.
 type TokenRequest struct {
+	Toolsets  []string `json:"toolsets"`
 	Name      string
 	Scopes    []string
 	Databases []string // ["*"] = every database the principal is granted
@@ -44,7 +45,7 @@ func IssueToken(ctx context.Context, principals *Store, tokens *mcptoken.Store,
 		return mcptoken.Token{}, &DeniedError{Reason: ReasonFrozen,
 			Detail: "a frozen principal gets no new token", Fix: "unfreeze it first"}
 	}
-	tok, err := tokens.Create(ctx, mcptoken.CreateRequest{Name: req.Name,
+	tok, err := tokens.Create(ctx, mcptoken.CreateRequest{Name: req.Name, Toolsets: req.Toolsets,
 		Kind: mcptoken.KindAgent, Scopes: req.Scopes, Databases: req.Databases,
 		ExpiresIn: req.ExpiresIn, PrincipalID: p.ID, CreatedBy: req.CreatedBy,
 		Audit: mcptoken.Audit{ActorUserID: req.Audit.ActorUserID,

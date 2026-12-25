@@ -13,7 +13,7 @@ import (
 // can only propose; a person ratifies. When the agent's proposal widens
 // its base version, two different people must approve it and the agent's
 // sponsor is not one of them, unless agents.single_operator_mode lets one
-// person approve with a recorded reason, queued for post-hoc review.
+// person approve with a recorded reason retained in the approval history.
 
 // Approval is one person's approval of a policy proposal.
 type Approval struct {
@@ -78,17 +78,12 @@ WHERE policy_id = $1 AND approver_user_id <> $2`,
 
 func insertApproval(ctx context.Context, tx pgx.Tx, policyID int64,
 	request RatifyRequest, reason string, single bool) error {
-	review := ""
-	if single {
-		review = "pending"
-	}
 	_, err := tx.Exec(ctx, `/* pg_sage policy_approval_insert v1 */
 INSERT INTO sage.policy_approvals
-    (policy_id, approver, approver_user_id, reason, single_operator, review_status)
-VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''))
+    (policy_id, approver, approver_user_id, reason, single_operator)
+VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (policy_id, approver) DO NOTHING`,
-		policyID, strings.TrimSpace(request.Actor), request.ApproverUserID, reason, single,
-		review)
+		policyID, strings.TrimSpace(request.Actor), request.ApproverUserID, reason, single)
 	if err != nil {
 		return fmt.Errorf("record policy approval: %w", err)
 	}
@@ -103,20 +98,6 @@ func (s *Store) Approvals(ctx context.Context, policyID int64) ([]Approval, erro
 	return s.queryApprovals(ctx, `/* pg_sage policy_approvals_of v1 */
 SELECT `+approvalColumns+` FROM sage.policy_approvals
 WHERE policy_id = $1 ORDER BY decided_at, approver`, policyID)
-}
-
-// PendingReviews is the post-hoc review queue: single-operator approvals
-// nobody has reviewed yet, oldest first.
-func (s *Store) PendingReviews(ctx context.Context, limit int) ([]Approval, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrUnavailable
-	}
-	if limit <= 0 || limit > 1000 {
-		limit = 100
-	}
-	return s.queryApprovals(ctx, `/* pg_sage policy_approvals_review v1 */
-SELECT `+approvalColumns+` FROM sage.policy_approvals
-WHERE review_status = 'pending' ORDER BY decided_at LIMIT $1`, limit)
 }
 
 const approvalColumns = `policy_id, approver, approver_user_id, reason, single_operator,

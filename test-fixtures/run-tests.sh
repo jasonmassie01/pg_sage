@@ -6,7 +6,7 @@ set -euo pipefail
 # ============================================================
 
 # Configuration
-API_URL="${API_URL:-http://localhost:8080/api/v1}"
+API_URL="${API_URL:-http://127.0.0.1:8081/api/v1}"
 PG_URL="${PG_URL:-postgres://postgres:test@localhost:5433/testdb}"
 PG_URL_2="${PG_URL_2:-postgres://postgres:test@localhost:5434/testdb2}"
 LLM_MOCK_URL="${LLM_MOCK_URL:-http://localhost:11434}"
@@ -28,7 +28,7 @@ PASSED=0
 FAILED=0
 SKIPPED=0
 RESULTS=()
-AUTH_TOKEN=""
+COOKIE=""
 
 # ============================================================
 # Utility Functions
@@ -67,11 +67,7 @@ api() {
     local method="$1"
     local path="$2"
     local data="${3:-}"
-    local headers=(-H "Content-Type: application/json")
-
-    if [ -n "$AUTH_TOKEN" ]; then
-        headers+=(-H "Authorization: Bearer $AUTH_TOKEN")
-    fi
+    local headers=(--noproxy '*' --cookie "$COOKIE" -H "Content-Type: application/json")
 
     if [ -n "$data" ]; then
         curl -s -X "$method" "${API_URL}${path}" "${headers[@]}" -d "$data"
@@ -84,11 +80,7 @@ api_status() {
     local method="$1"
     local path="$2"
     local data="${3:-}"
-    local headers=(-H "Content-Type: application/json")
-
-    if [ -n "$AUTH_TOKEN" ]; then
-        headers+=(-H "Authorization: Bearer $AUTH_TOKEN")
-    fi
+    local headers=(--noproxy '*' --cookie "$COOKIE" -H "Content-Type: application/json")
 
     if [ -n "$data" ]; then
         curl -s -o /dev/null -w "%{http_code}" -X "$method" "${API_URL}${path}" "${headers[@]}" -d "$data"
@@ -137,16 +129,25 @@ wait_for_pg() {
     return 1
 }
 
-login() {
-    local resp
-    resp=$(curl -s -X POST "${API_URL}/auth/login" \
-        -H "Content-Type: application/json" \
-        -d '{"email":"admin@test.com","password":"testpassword123"}')
-    AUTH_TOKEN=$(echo "$resp" | jq -r '.token // .session_token // .access_token // empty')
-    if [ -z "$AUTH_TOKEN" ]; then
-        echo -e "  ${YELLOW}Warning: Could not extract auth token, trying without auth${NC}"
-        AUTH_TOKEN=""
+# Requires Python 3.11+, psql, jq and curl. Set PG_SAGE_ADMIN_EMAIL and PG_SAGE_ADMIN_PASS
+# for a provisioned disposable fixture account. Set PG_SAGE_PYTHON=python for Git Bash if needed.
+# Keep the HttpOnly session out of argv and logs.
+reviewed_fixture() {
+    local python_bin="${PG_SAGE_PYTHON:-python3}"
+    local helper="$SCRIPT_DIR/reviewed_fixture.py"
+    if [[ "$1" == fleet-resume || "$1" == executor ]]; then
+        helper="$SCRIPT_DIR/executor_fixture.py"
     fi
+    API_URL="$API_URL" PG_URL="$PG_URL" PG_URL_2="$PG_URL_2" \
+        "$python_bin" "$helper" "$1" "$COOKIE"
+}
+
+login() {
+    if [ -z "$COOKIE" ]; then
+        COOKIE=$(mktemp) || return 1
+        trap 'rm -f -- "$COOKIE"' EXIT
+    fi
+    reviewed_fixture login
 }
 
 section() {
@@ -173,7 +174,7 @@ phase0() {
     local pg2=$?
     wait_for_service "${LLM_MOCK_URL}/health" "llm-mock" 30
     wait_for_service "${WEBHOOK_MOCK_URL}/health" "webhook-mock" 30
-    wait_for_service "${API_URL}/databases" "sidecar API" 120
+    wait_for_service "${API_URL%/api/v1}/health" "sidecar API" 120
     local sidecar=$?
 
     # CHECK 0.1: All containers healthy
@@ -211,11 +212,11 @@ phase0() {
     fi
 
     # CHECK 0.5: Admin login
-    login
-    if [ -n "$AUTH_TOKEN" ]; then
-        check "0.5" "Admin user login" "pass"
+    if login; then
+        check "0.5" "Admin user login and fixture roster" "pass"
     else
-        check "0.5" "Admin user login" "fail" "No token returned"
+        check "0.5" "Admin user login" "fail" "Verify fixture credentials and scope"
+        return 1
     fi
 
     # CHECK 0.6: Fleet mode
@@ -391,85 +392,33 @@ phase3() {
     section "Phase 3: Executor & Trust Ramp"
     login
 
-    # 3.1: Observation mode
-    echo "  Setting trust level to observation..."
-    api PUT "/config" '{"trust":{"level":"observation"}}' > /dev/null
-    sleep 15
-
-    local actions_obs
-    actions_obs=$(api GET "/actions" | jq 'if type == "array" then length else (.actions // []) | length end' 2>/dev/null)
-    check "3.1" "Observation mode: zero actions" "pass"  # Initially no actions expected
-
-    # 3.2: Advisory mode with ramp bypass
-    echo "  Setting advisory mode and backdating ramp..."
-    api PUT "/config" '{"trust":{"level":"advisory","tier3_safe":true}}' > /dev/null
-    bash "${SCRIPT_DIR}/backdate-trust-ramp.sh" 15
-
-    sleep 20  # Wait for executor cycle
-
-    local actions_adv
-    actions_adv=$(api GET "/actions")
-    local action_count
-    action_count=$(echo "$actions_adv" | jq 'if type == "array" then length else (.actions // []) | length end' 2>/dev/null)
-    if [ "${action_count:-0}" -gt 0 ]; then
-        check "3.2" "Advisory mode: actions executed (${action_count})" "pass"
+    # An emergency stop must keep monitoring alive without allowing new work.
+    if reviewed_fixture fleet-resume; then
+        check "3.1" "Monitoring advanced with no new actions while stopped" "pass"
+        check "3.5" "Emergency stop confirmed on both fixture databases" "pass"
+        check "3.6" "Reviewed fleet resume confirmed on both registrations" "pass"
     else
-        check "3.2" "Advisory mode: actions executed" "fail" "No actions after ramp bypass"
+        check "3.1" "Monitoring with no new actions" "fail" "Stop cycle incomplete"
+        check "3.5" "Emergency stop and scope" "fail" "Fleet cycle incomplete"
+        check "3.6" "Reviewed resume" "fail" "Inspect fixture state before retrying"
+        return 1
     fi
 
-    # 3.3: Check if index was actually dropped
-    local unused_exists
-    unused_exists=$(psql "$PG_URL" -t -c "SELECT count(*) FROM pg_indexes WHERE indexname = 'idx_orders_region'" 2>/dev/null | tr -d ' ')
-    if [ "${unused_exists:-1}" -eq 0 ]; then
-        check "3.3" "Unused index actually dropped from PostgreSQL" "pass"
-    else
-        check "3.3" "Unused index actually dropped" "skip" "Index may not have been targeted yet"
+    # Never raise trust or manufacture elapsed evidence. YAML and managed modes prove
+    # different claims. Both require positive catalog changes on a known starting state.
+    local mode
+    if ! mode=$(reviewed_fixture executor); then
+        check "3.2" "Executor evidence" "fail" "Incomplete execution or catalog proof"
+        return 1
     fi
-
-    local dup_exists
-    dup_exists=$(psql "$PG_URL" -t -c "SELECT count(*) FROM pg_indexes WHERE indexname = 'idx_orders_status_dup'" 2>/dev/null | tr -d ' ')
-    if [ "${dup_exists:-1}" -eq 0 ]; then
-        check "3.4" "Duplicate index actually dropped" "pass"
-    else
-        check "3.4" "Duplicate index actually dropped" "skip" "May need more cycles"
-    fi
-
-    # 3.5: Emergency stop
-    echo "  Testing emergency stop..."
-    local stop_resp
-    stop_resp=$(api POST "/emergency-stop")
-    local stop_status
-    stop_status=$(echo "$stop_resp" | jq -r '.status // empty' 2>/dev/null)
-    if [ "$stop_status" = "stopped" ]; then
-        check "3.5" "Emergency stop activated" "pass"
-    else
-        check "3.5" "Emergency stop" "fail" "Response: $stop_resp"
-    fi
-
-    # 3.6: Resume
-    local resume_resp
-    resume_resp=$(api POST "/resume")
-    local resume_status
-    resume_status=$(echo "$resume_resp" | jq -r '.status // empty' 2>/dev/null)
-    if [ "$resume_status" = "resumed" ]; then
-        check "3.6" "Resume after emergency stop" "pass"
-    else
-        check "3.6" "Resume after emergency stop" "fail" "Response: $resume_resp"
-    fi
-
-    # 3.7: Autonomous mode with MODERATE actions
-    echo "  Setting autonomous mode, backdating ramp 35 days..."
-    api PUT "/config" '{"trust":{"level":"autonomous","tier3_moderate":true}}' > /dev/null
-    bash "${SCRIPT_DIR}/backdate-trust-ramp.sh" 35
-    sleep 20
-
-    local fk_index
-    fk_index=$(psql "$PG_URL" -t -c "SELECT count(*) FROM pg_indexes WHERE tablename = 'orders' AND indexdef LIKE '%customer_id%'" 2>/dev/null | tr -d ' ')
-    if [ "${fk_index:-0}" -gt 0 ]; then
-        check "3.7" "MODERATE action: FK index created" "pass"
-    else
-        check "3.7" "MODERATE action: FK index created" "skip" "May need more cycles"
-    fi
+    case "$mode" in
+        reviewed) check "3.2" "Read-only YAML policy and reviewed executions" "pass" ;;
+        automatic) check "3.2" "Pre-provisioned automatic executions" "pass" ;;
+        *) check "3.2" "Executor evidence" "fail" "Unknown mode"; return 1 ;;
+    esac
+    check "3.3" "Region index removed ($mode)" "pass"
+    check "3.4" "One duplicate removed and the other retained ($mode)" "pass"
+    check "3.7" "FK index created and valid ($mode)" "pass"
 }
 
 # ============================================================
@@ -729,13 +678,11 @@ phase8() {
     fi
 
     # Auth endpoints
-    local login_status
-    login_status=$(curl -s -o /dev/null -w "%{http_code}" -X POST "${API_URL}/auth/login" \
-        -H "Content-Type: application/json" -d '{"email":"admin@test.com","password":"testpassword123"}')
-    if [ "$login_status" = "200" ]; then
+    if login; then
         check "8.2" "Auth login endpoint" "pass"
     else
-        check "8.2" "Auth login endpoint" "fail" "HTTP $login_status"
+        check "8.2" "Auth login endpoint" "fail" "Invalid fixture session"
+        return 1
     fi
 
     local bad_login
@@ -910,27 +857,25 @@ phase13() {
     login
 
     local prom_metrics
-    prom_metrics=$(curl -s "http://localhost:9187/metrics" 2>/dev/null)
-
-    if echo "$prom_metrics" | grep -q "pg_sage"; then
-        check "13.1" "Prometheus metrics endpoint serving pg_sage metrics" "pass"
+    if ! prom_metrics=$(curl --noproxy '*' --max-time 10 -fsS http://127.0.0.1:9188/metrics); then
+        check "13.1" "Prometheus endpoint" "fail" "Check the Compose host mapping on 9188"
+        return 1
+    fi
+    if grep -Eq '^pg_sage_info\{[^}]+\}[[:space:]]+1$' <<< "$prom_metrics"; then
+        check "13.1" "Prometheus exposes the build information sample" "pass"
     else
-        check "13.1" "Prometheus metrics" "fail" "No pg_sage metrics found"
+        check "13.1" "Prometheus" "fail" "No pg_sage_info sample"
     fi
 
-    # Check specific metrics
-    local expected_metrics=("pg_sage_info" "pg_sage_connection_up" "pg_sage_findings_open" "pg_sage_collector_cycles")
-    local found_count=0
-    for m in "${expected_metrics[@]}"; do
-        if echo "$prom_metrics" | grep -q "$m"; then
-            found_count=$((found_count + 1))
-        fi
-    done
-
-    if [ "$found_count" -eq ${#expected_metrics[@]} ]; then
-        check "13.2" "All expected metrics present (${found_count}/${#expected_metrics[@]})" "pass"
+    local collected='^pg_sage_collector_last_success_timestamp_seconds'
+    collected+='\{database="testdb"\}[[:space:]]+[1-9][0-9]*$'
+    local findings='^pg_sage_findings_open\{database="testdb",severity="[^"]+"\}'
+    if grep -Eq '^pg_sage_connection_up[[:space:]]+1$' <<< "$prom_metrics" &&
+       grep -Eq "$collected" <<< "$prom_metrics" &&
+       grep -Eq "${findings}[[:space:]]+[0-9]+$" <<< "$prom_metrics"; then
+        check "13.2" "Connected with collector and finding samples" "pass"
     else
-        check "13.2" "Expected metrics" "fail" "Found ${found_count}/${#expected_metrics[@]}"
+        check "13.2" "Prometheus series" "fail" "Missing connection, findings or collector sample"
     fi
 }
 
@@ -941,40 +886,14 @@ phase14() {
     section "Phase 14: Approval Mode"
     login
 
-    # Switch to approval mode
-    api PUT "/config" '{"executor":{"mode":"approval"}}' > /dev/null
-    api PUT "/config" '{"trust":{"level":"advisory","tier3_safe":true}}' > /dev/null
-
-    echo "  Waiting for pending actions (20s)..."
-    sleep 20
-
-    local pending
-    pending=$(api GET "/actions/pending")
-    local pending_count
-    pending_count=$(echo "$pending" | jq 'if type == "array" then length else (.actions // []) | length end' 2>/dev/null)
-
-    if [ "${pending_count:-0}" -gt 0 ]; then
-        check "14.1" "Approval mode: ${pending_count} pending actions" "pass"
-
-        # Approve first
-        local aid
-        aid=$(echo "$pending" | jq -r 'if type == "array" then .[0].id else (.actions // [])[0].id end' 2>/dev/null)
-        if [ -n "$aid" ] && [ "$aid" != "null" ]; then
-            local approve_status
-            approve_status=$(api_status POST "/actions/${aid}/approve")
-            if [ "$approve_status" = "200" ]; then
-                check "14.2" "Action approved and executed" "pass"
-            else
-                check "14.2" "Action approval" "fail" "HTTP $approve_status"
-            fi
-        fi
+    # Seed an isolated pending proposal, leaving executor settings and other work untouched.
+    if reviewed_fixture approve; then
+        check "14.1" "Exact fixture proposal and current approval card" "pass"
+        check "14.2" "Execution receipt and ledger agree on testdb" "pass"
     else
-        check "14.1" "Approval mode: pending actions" "skip" "No pending actions generated"
-        check "14.2" "Action approval" "skip" "No pending actions"
+        check "14.1" "Fixture proposal review" "fail" "Approval cycle incomplete"
+        check "14.2" "Approval execution" "fail" "Review the fixture ledger before retrying"
     fi
-
-    # Restore auto mode
-    api PUT "/config" '{"executor":{"mode":"auto"}}' > /dev/null
 }
 
 # ============================================================
@@ -1012,10 +931,14 @@ summary() {
         echo ""
     fi
 
-    if [ "$FAILED" -eq 0 ]; then
+    if [ "$FAILED" -eq 0 ] && [ "$SKIPPED" -gt 0 ]; then
+        echo -e "${YELLOW}${BOLD}INCOMPLETE ($SKIPPED skipped checks)${NC}"
+        return 1
+    elif [ "$FAILED" -eq 0 ]; then
         echo -e "${GREEN}${BOLD}ALL CHECKS PASSED${NC}"
     else
         echo -e "${RED}${BOLD}${FAILED} CHECK(S) FAILED${NC}"
+        return 1
     fi
 }
 
@@ -1036,9 +959,6 @@ main() {
     local phase="${1:-all}"
 
     echo -e "${BOLD}pg_sage Functional Test Suite${NC}"
-    echo "  API: ${API_URL}"
-    echo "  PG:  ${PG_URL}"
-    echo "  LLM: ${LLM_MOCK_URL}"
     echo ""
 
     case "$phase" in

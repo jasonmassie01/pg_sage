@@ -110,7 +110,11 @@ func TestApply_ActionIdentityUnavailable(t *testing.T) {
 func TestApply_SingleIdentityRunsWithoutProbe(t *testing.T) {
 	e := New(lazyPool(t, "observer"), config.DefaultConfig(), time.Time{}, nopLog)
 	executed := 0
-	id, err := e.Apply(context.Background(), executeIntent(&executed))
+	// A new index must read the previous builds, even with a single role.
+	// Isolate the actor preflight by using a statement without that dependency.
+	intent := executeIntent(&executed)
+	intent.Request.SQL = "ANALYZE public.t"
+	id, err := e.Apply(context.Background(), intent)
 	if err != nil || executed != 1 || id != 42 {
 		t.Fatalf("Apply = (%d, %v), executed %d; want (42, nil), 1", id, err, executed)
 	}

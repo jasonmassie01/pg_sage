@@ -28,6 +28,7 @@ var (
 // tableShape is one relation's catalog row as describe_table reports it.
 type tableShape struct {
 	oid                                        uint32
+	live, dead                                 *int64
 	schema, name, relkind, partKey             string
 	size, rows                                 int64
 	comment, columns, indexes, vacuum, analyze string
@@ -52,7 +53,8 @@ const tableShapeSQL = `/* pg_sage */ SELECT c.oid, n.nspname, c.relname,
 	COALESCE((SELECT string_agg(pg_get_indexdef(i.indexrelid), '; ' ORDER BY
 	   i.indexrelid) FROM pg_index i WHERE i.indrelid = c.oid), ''),
 	COALESCE(GREATEST(s.last_vacuum, s.last_autovacuum)::text, 'never'),
-	COALESCE(GREATEST(s.last_analyze, s.last_autoanalyze)::text, 'never')
+	COALESCE(GREATEST(s.last_analyze, s.last_autoanalyze)::text, 'never'),
+ s.n_live_tup,s.n_dead_tup
 	FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 	LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid
 	WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r', 'p', 'm')`
@@ -127,7 +129,7 @@ func resolveTable(ctx context.Context, tx pgx.Tx, schema, name string) (tableSha
 func scanShape(row pgx.Row) (tableShape, error) {
 	var t tableShape
 	err := row.Scan(&t.oid, &t.schema, &t.name, &t.relkind, &t.partKey, &t.size, &t.rows,
-		&t.comment, &t.ncols, &t.columns, &t.indexes, &t.vacuum, &t.analyze)
+		&t.comment, &t.ncols, &t.columns, &t.indexes, &t.vacuum, &t.analyze, &t.live, &t.dead)
 	return t, err
 }
 
@@ -144,6 +146,9 @@ func plainTableText(t tableShape) string {
 	fmt.Fprintf(&b, "table %s.%s: %d bytes total, %s, %d columns\n", t.schema, t.name,
 		t.size, rowPhrase(t.rows), t.ncols)
 	shapeBody(&b, t)
+	if t.live != nil && t.dead != nil {
+		fmt.Fprintf(&b, "n_live_tup=%d n_dead_tup=%d (estimates)\n", *t.live, *t.dead)
+	}
 	fmt.Fprintf(&b, "last vacuum %s, last analyze %s", t.vacuum, t.analyze)
 	return b.String()
 }

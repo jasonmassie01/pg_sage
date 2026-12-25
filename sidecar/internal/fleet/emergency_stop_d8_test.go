@@ -340,7 +340,7 @@ func TestRegisterRestoresPersistedStopWithAttribution(t *testing.T) {
 	assertRestoredStop(t, mgr, inst, "op@example.com", at)
 }
 
-func TestRegisterStopReadErrorFailsClosed(t *testing.T) {
+func TestRegisterStopReadErrorIsUnknown(t *testing.T) {
 	mgr := NewManager(&config.Config{Mode: "fleet"})
 	mgr.readStop = func(context.Context, *DatabaseInstance) (executor.EmergencyStopState, error) {
 		return executor.EmergencyStopState{}, errors.New("statement timeout")
@@ -354,11 +354,13 @@ func TestRegisterStopReadErrorFailsClosed(t *testing.T) {
 
 	mgr.RegisterInstance(inst)
 
-	if !mgr.InstanceStopped(inst) || inst.Executor.ExecutorEnabled() {
-		t.Fatal("an unreadable persisted flag must restore as stopped")
+	if mgr.InstanceStopped(inst) || inst.StoppedBy != "" || !mgr.StopUnknown(inst) {
+		t.Fatalf("stopped=%v by %q unknown=%v, want unknown only", mgr.InstanceStopped(inst),
+			inst.StoppedBy, mgr.StopUnknown(inst))
 	}
-	if inst.StoppedBy != executor.EmergencyStopActorSystem {
-		t.Fatalf("StoppedBy = %q, want %q", inst.StoppedBy, executor.EmergencyStopActorSystem)
+	status := mgr.FleetStatus()
+	if status.Summary.EmergencyStopped || !status.Databases[0].EmergencyStopUnknown {
+		t.Fatalf("status = %+v, want the switch shown as unknown", status.Databases[0])
 	}
 }
 
@@ -369,9 +371,12 @@ func TestRegisterWithoutExecutorSkipsRestore(t *testing.T) {
 		calls++
 		return executor.EmergencyStopState{Stopped: true}, nil
 	}
-	inst := &DatabaseInstance{Name: "executorless:x", Status: &InstanceStatus{}}
+	inst := &DatabaseInstance{Name: "executorless-x", Status: &InstanceStatus{}}
 
 	mgr.RegisterInstance(inst)
+	if mgr.GetInstance(inst.Name) != inst {
+		t.Fatal("executorless fixture not registered")
+	}
 
 	if calls != 0 || mgr.InstanceStopped(inst) {
 		t.Fatalf("reads=%d stopped=%v; an executor-less instance has no flag",

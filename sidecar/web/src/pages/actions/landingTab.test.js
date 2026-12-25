@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { landingTab } from './landingTab'
+import { landingTab, pendingCountState } from './landingTab'
 
 // ux-05a win 1: Actions opens on Waiting on you when the role can
 // review and approvals wait, else on Proposed changes; it waits while the
@@ -48,5 +48,44 @@ describe('landingTab', () => {
   it('treats no input as a viewer', () => {
     expect(landingTab({})).toEqual({ tab: 'recommendations', error: null })
     expect(landingTab()).toEqual({ tab: 'recommendations', error: null })
+  })
+})
+
+// Reviewer P3: a database whose plan source could not be read made the tab
+// show '?', yet the landing logic still chose a tab from that lower bound.
+describe('pendingCountState', () => {
+  const ok = { data: { pending: [], errors: [] }, loading: false, error: null }
+  const q = plans => ({ pending: ok, managed: { ...ok, data: {} }, plans })
+
+  it('names the databases whose plan source could not be read', () => {
+    const plans = { ...ok, data: { items: [], errors: [
+      { source: 'plans', database: 'orders', error: 'timeout' },
+      { source: 'plans', error: 'pool closed' },
+    ] } }
+    const state = pendingCountState(q(plans), 0)
+    expect(state.error).toBe('could not read the plans of orders (timeout), '
+      + 'plans (pool closed)')
+    expect(landingTab({ canReview: true, ...state }))
+      .toEqual({ tab: 'recommendations', error: state.error })
+  })
+
+  it('joins queue and plan source errors', () => {
+    const pending = { ...ok, data: { pending: [], errors: [
+      { database: 'billing', error: 'denied' }] } }
+    const plans = { ...ok, data: { items: [], errors: [
+      { source: 'plans', database: 'orders', error: 'timeout' }] } }
+    expect(pendingCountState({ ...q(plans), pending }, 0).error).toBe(
+      'could not read the queue of billing (denied); '
+      + 'could not read the plans of orders (timeout)')
+  })
+
+  it('reports no error when every source was read', () => {
+    expect(pendingCountState(q({ ...ok, data: { items: [], errors: [] } }), 2))
+      .toEqual({ pendingCount: 2, loading: false, error: null })
+  })
+
+  it('tolerates an absent plan source (viewer or older server)', () => {
+    expect(pendingCountState(q(undefined), 0))
+      .toEqual({ pendingCount: 0, loading: false, error: null })
   })
 })

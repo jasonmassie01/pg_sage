@@ -34,26 +34,11 @@ func Clamp(name string, v float64) (string, bool) {
 	v = math.Min(math.Max(v, doc.SafeMin), doc.SafeMax)
 	switch doc.Unit {
 	case "bytes":
-		return renderBytes(v), true
+		return pgconf.SettingBytes(v), true
 	case "ms":
 		return renderMillis(v), true
 	}
 	return strconv.FormatFloat(v, 'f', -1, 64), true
-}
-
-// renderBytes prints whole bytes in the largest unit that divides them
-// exactly, as SHOW does.
-func renderBytes(b float64) string {
-	n := int64(b)
-	for _, u := range []struct {
-		suffix string
-		size   int64
-	}{{"TB", 1 << 40}, {"GB", 1 << 30}, {"MB", 1 << 20}, {"kB", 1 << 10}} {
-		if n >= u.size && n%u.size == 0 {
-			return strconv.FormatInt(n/u.size, 10) + u.suffix
-		}
-	}
-	return strconv.FormatInt(n, 10) + "B"
 }
 
 // renderMillis prints whole milliseconds in the largest unit that divides

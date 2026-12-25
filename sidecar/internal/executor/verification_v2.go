@@ -10,9 +10,7 @@ import (
 )
 
 // Verification v2 in the executor (lab-01c): the index watch computes v2
-// beside v1 as verify.method resolves for this database (auto is shadow
-// until a passing back-test exists), with control statements that do not
-// name the changed table.
+// beside v1 in shadow and auto, using controls unrelated to this table.
 
 // verifyControlLimit bounds a watch's control group.
 const verifyControlLimit = 12
@@ -28,8 +26,7 @@ func controlStatementsSQL(rel string) string {
 }
 
 // WithBacktestReader installs the reader of this database's verifier
-// back-tests (lab-02): verify.method auto acts on v2 once the latest one
-// passes. Without it auto stays in shadow.
+// back-tests. Auto reports its results and leaves v2 in shadow.
 func (e *Executor) WithBacktestReader(reader verify.BacktestReader) {
 	e.methodResolver = verify.NewMethodResolver(reader, nil)
 }

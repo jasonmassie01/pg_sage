@@ -59,7 +59,7 @@ func RemoteApprovalAllowed(tier policy.RiskTier, cap string) (bool, string) {
 // reason and where in pg_sage the item is decided.
 func RemoteApprovalRefusal(reason string, queueID int) string {
 	return fmt.Sprintf("High-risk changes are approved in pg_sage: %s (%s). The card "+
-		"still takes Reject.", remoteApprovalLink(queueID), reason)
+		"still takes Reject.", fmt.Sprintf("%s Request %d", notify.WhereToLook("changes"), queueID), reason)
 }
 
 // ApprovalLink is the inbox entry of a queue item in pg_sage, where an
@@ -68,7 +68,7 @@ func ApprovalLink(queueID int) string { return remoteApprovalLink(queueID) }
 
 // remoteApprovalLink is the inbox entry of a queue item.
 func remoteApprovalLink(queueID int) string {
-	return fmt.Sprintf("#/inbox?kind=change_approval&queue=%d", queueID)
+	return notify.ApprovalFragment(queueID)
 }
 
 // ActionTier is a queue item's risk tier for a remote approval: the highest

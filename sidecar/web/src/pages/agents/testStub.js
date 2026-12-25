@@ -10,7 +10,7 @@ export function iso(minutesFromNow) {
 export function response(status, body) {
   return {
     ok: status >= 200 && status < 300, status, statusText: `status ${status}`,
-    json: async () => body,
+    json: async () => body, text: async () => JSON.stringify(body),
   }
 }
 
@@ -35,6 +35,11 @@ export const frozenBot = {
   profile: 'legacy', env_ceiling: 'dev', status: 'frozen',
   frozen_reason: 'killed: fleet incident', created_by: 'migration',
   created_at: iso(-6000), updated_at: iso(-5), sponsor_active: false, tainted: true,
+}
+
+export const botFreeze = {
+  id: 18, scope: 'principal', target: frozenBot.id, reason: 'kill: fleet incident',
+  set_by: 'oncall', set_at: iso(-5), after_kill: true, review_key: 'b'.repeat(64),
 }
 
 export const agentToken = {
@@ -78,6 +83,7 @@ export const grant = {
 }
 
 export const pendingRequest = {
+  request_hash: 'c'.repeat(64),
   id: 12, database_id: 'db-1', principal_id: coder.id, capability: 'read',
   objects: [{ object: 'public.customers', columns: ['email'] }], duration_minutes: 60,
   reason: 'debug a failed checkout', status: 'pending', requested_at: iso(-3),
@@ -110,8 +116,11 @@ export function stubAPI(routes = {}) {
     [`GET /api/v1/agents/${coder.id}`]: () => response(200, coder),
     [`GET /api/v1/agents/${frozenBot.id}`]: () => response(200, frozenBot),
     'GET /api/v1/users': () => response(200, { users }),
-    // The Agents page reads the open freezes (agentgov-07); none by default.
-    'GET /api/v1/agents/freezes': () => response(200, { freezes: [], truncated: false }),
+    'GET /api/v1/agents/freezes': ({ url }) => {
+      const matched = url.searchParams.get('scope') === 'principal' &&
+        url.searchParams.get('target') === frozenBot.id
+      return response(200, { freezes: matched ? [botFreeze] : [], truncated: false })
+    },
     'GET /api/v1/mcp/tokens': () => response(200, { tokens: [agentToken, otherToken] }),
     [`GET /api/v1/agents/${coder.id}/activity`]: () => response(200, activity),
     [`GET /api/v1/agents/${frozenBot.id}/activity`]: () => response(200,

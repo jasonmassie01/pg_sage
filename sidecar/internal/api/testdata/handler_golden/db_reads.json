@@ -337,7 +337,10 @@
     "content_type": "application/json",
     "cache_control": "no-store",
     "body": {
-      "error": "finding not found"
+      "code": "not_found",
+      "error": "finding not found",
+      "fix": "Go back to the list.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -346,7 +349,7 @@
     "request": "GET /api/v1/actions?database=primary",
     "status": 200,
     "content_type": "application/json",
-    "cache_control": "no-store",
+    "cache_control": "private, no-store",
     "body": {
       "actions": [
         {
@@ -361,15 +364,21 @@
           "finding_id": "2",
           "guardrails": null,
           "id": "2",
+          "label": "Waiting for you",
           "ledger_key": "queue:2",
           "outcome": "pending",
           "policy_decision": "",
           "record_kind": "queued",
+          "result_state": "none",
+          "result_text": "Review this change before it can run.",
           "rollback_reason": "",
           "rollback_sql": "",
+          "run_state": "waiting",
           "shadow_toil_minutes": 0,
           "sql_executed": "VACUUM public.users",
           "status": "pending",
+          "undo_available": false,
+          "undo_reason": "This change has no safe undo available.",
           "verification_status": "not_started"
         },
         {
@@ -384,15 +393,21 @@
           "finding_id": "1",
           "guardrails": null,
           "id": "1",
+          "label": "Waiting for you",
           "ledger_key": "queue:1",
           "outcome": "pending",
           "policy_decision": "",
           "record_kind": "queued",
+          "result_state": "none",
+          "result_text": "Review this change before it can run.",
           "rollback_reason": "",
           "rollback_sql": "DROP INDEX CONCURRENTLY golden_p",
+          "run_state": "waiting",
           "shadow_toil_minutes": 0,
           "sql_executed": "CREATE INDEX CONCURRENTLY golden_p ON public.orders (id)",
           "status": "pending",
+          "undo_available": false,
+          "undo_reason": "This change has no safe undo available.",
           "verification_status": "not_started"
         },
         {
@@ -407,13 +422,20 @@
           "executed_at": "\u003ctime\u003e",
           "finding_id": "1",
           "id": "1",
+          "index_target": "\"public\".\"orders\"",
+          "label": "Done, cannot be measured",
           "ledger_key": "log:1",
           "measured_at": null,
           "outcome": "success",
           "record_kind": "executed",
+          "result_state": "not_measurable",
+          "result_text": "The change ran. There is too little evidence to tell if it helped.",
           "rollback_reason": "",
           "rollback_sql": "DROP INDEX public.golden_i",
+          "run_state": "done",
           "sql_executed": "CREATE INDEX golden_i ON public.orders (id)",
+          "undo_available": false,
+          "undo_reason": "This change has no safe undo available.",
           "verification_outcome": null,
           "verification_status": "applied"
         }
@@ -432,23 +454,32 @@
     "request": "GET /api/v1/actions/1?database=primary",
     "status": 200,
     "content_type": "application/json",
-    "cache_control": "no-store",
+    "cache_control": "private, no-store",
     "body": {
       "action_risk": "safe",
       "action_type": "create_index",
       "after_state": null,
       "before_state": null,
+      "database_name": "primary",
       "event_at": "\u003ctime\u003e",
       "executed_at": "\u003ctime\u003e",
+      "executed_at_utc": "\u003ctime\u003e",
       "finding_id": "1",
       "id": "1",
+      "index_target": "\"public\".\"orders\"",
+      "label": "Done, cannot be measured",
       "ledger_key": "log:1",
       "measured_at": null,
       "outcome": "success",
       "record_kind": "executed",
+      "result_state": "not_measurable",
+      "result_text": "The change ran. There is too little evidence to tell if it helped.",
       "rollback_reason": "",
       "rollback_sql": "DROP INDEX public.golden_i",
+      "run_state": "done",
       "sql_executed": "CREATE INDEX golden_i ON public.orders (id)",
+      "undo_available": false,
+      "undo_reason": "This change has no safe undo available.",
       "verification_outcome": null,
       "verification_status": "applied"
     }
@@ -459,9 +490,12 @@
     "request": "GET /api/v1/actions/999999?database=primary",
     "status": 404,
     "content_type": "application/json",
-    "cache_control": "no-store",
+    "cache_control": "private, no-store",
     "body": {
-      "error": "action not found"
+      "code": "not_found",
+      "error": "action not found",
+      "fix": "Go back to the list.",
+      "ref": "\u003cvolatile\u003e"
     }
   },
   {
@@ -827,7 +861,7 @@
             },
             {
               "action_type": "promote_role_work_mem",
-              "blocked_reason": "direct execution is not implemented",
+              "blocked_reason": "provider adapter does not support action",
               "decision": "blocked",
               "requires_approval": false,
               "requires_maintenance_window": false,
@@ -1072,6 +1106,7 @@
           "expires_at": "\u003ctime\u003e",
           "finding_id": 1,
           "id": 1,
+          "label": "Waiting for you",
           "lifecycle_detail": {
             "circuit_open": false,
             "expired": false,
@@ -1099,8 +1134,11 @@
           "proposed_at": "\u003ctime\u003e",
           "proposed_sql": "CREATE INDEX CONCURRENTLY golden_p ON public.orders (id)",
           "reason": "",
+          "result_state": "none",
+          "result_text": "Review this change before it can run.",
           "rollback_class": "reversible",
           "rollback_sql": "DROP INDEX CONCURRENTLY golden_p",
+          "run_state": "waiting",
           "script_output": {
             "filename": "1_ddl_action.sql",
             "format": "sql",
@@ -1130,6 +1168,7 @@
           "expires_at": "\u003ctime\u003e",
           "finding_id": 2,
           "id": 2,
+          "label": "Waiting for you",
           "lifecycle_detail": {
             "circuit_open": false,
             "expired": false,
@@ -1140,7 +1179,10 @@
           "proposed_at": "\u003ctime\u003e",
           "proposed_sql": "VACUUM public.users",
           "reason": "",
+          "result_state": "none",
+          "result_text": "Review this change before it can run.",
           "rollback_sql": "",
+          "run_state": "waiting",
           "status": "pending",
           "verification_status": "not_started"
         }
@@ -1182,6 +1224,7 @@
           "expires_at": "\u003ctime\u003e",
           "finding_id": 1,
           "id": 1,
+          "label": "Waiting for you",
           "lifecycle_detail": {
             "circuit_open": false,
             "expired": false,
@@ -1209,8 +1252,11 @@
           "proposed_at": "\u003ctime\u003e",
           "proposed_sql": "CREATE INDEX CONCURRENTLY golden_p ON public.orders (id)",
           "reason": "",
+          "result_state": "none",
+          "result_text": "Review this change before it can run.",
           "rollback_class": "reversible",
           "rollback_sql": "DROP INDEX CONCURRENTLY golden_p",
+          "run_state": "waiting",
           "script_output": {
             "filename": "1_ddl_action.sql",
             "format": "sql",
@@ -1257,12 +1303,15 @@
           "expires_at": null,
           "host": "127.0.0.1",
           "id": 1,
+          "id_text": "1",
           "max_connections": 2,
           "name": "primary",
           "owner": "",
           "port": 1,
+          "removal_key": "\u003cregistration\u003e",
           "sslmode": "disable",
           "tags": null,
+          "tier": "full",
           "trust_level": "advisory",
           "updated_at": "\u003ctime\u003e",
           "username": "sage"
@@ -1291,12 +1340,15 @@
       "expires_at": null,
       "host": "127.0.0.1",
       "id": 1,
+      "id_text": "1",
       "max_connections": 2,
       "name": "primary",
       "owner": "",
       "port": 1,
+      "removal_key": "\u003cregistration\u003e",
       "sslmode": "disable",
       "tags": null,
+      "tier": "full",
       "trust_level": "advisory",
       "updated_at": "\u003ctime\u003e",
       "username": "sage"

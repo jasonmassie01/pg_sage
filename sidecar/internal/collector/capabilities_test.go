@@ -235,7 +235,7 @@ func TestRefreshCapabilities_MajorUpgradeMovesVersionGates(t *testing.T) {
 		"blk_read_time")
 	logs := &logRecorder{}
 	c := probedCollector(db, capsConfig(true, true), 150007, logs)
-	c.WithoutConfigSnapshots()
+	c.WithModelReadiness(func() bool { return false })
 	ctx := context.Background()
 	c.refreshCapabilities(ctx)
 	if hasStep(c.extraSteps(), "io") {

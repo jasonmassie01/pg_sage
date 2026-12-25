@@ -155,18 +155,18 @@ test('config-09 CHECK-28: source and lifecycle badges on Trust & Safety', async 
   await expect(page.getByTestId(`lifecycle-${TIER3}`)).toHaveText('live')
   const cpu = 'safety.cpu_ceiling_pct'
   await expect(sourceBadge(page, cpu, 'file/default')).toBeVisible()
-  await expect(page.getByTestId(`lifecycle-${cpu}`)).toHaveText('restart')
+  await expect(page.getByTestId(`lifecycle-${cpu}`)).toHaveText('live')
   const masked = sourceBadge(page, cpu, 'masked')
   await expect(masked).toBeVisible()
   await expect(masked).toHaveAttribute('title', /sets 90; a UI override .* sets 80/)
   await expect(sourceBadge(page, 'trust.tier3_moderate', 'masked')).toHaveCount(0)
 })
 
-test('no pending settings and a supervisor: no panel, and Restart now is offered',
+test('no pending settings and a supervisor: no panel, and Restart pg_sage is offered',
   async ({ page }) => {
     await routeConfig(page, configState({ pending: [], restartSupported: true }))
     await page.goto('/#/settings')
     await expect(page.getByTestId('settings-lifecycle-banner')).toBeVisible()
     await expect(page.getByTestId('settings-pending-panel')).toHaveCount(0)
-    await expect(page.getByTestId('settings-restart-btn')).toHaveText('Restart now')
+    await expect(page.getByTestId('settings-restart-btn')).toHaveText('Restart pg_sage')
   })

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -37,7 +38,8 @@ func boundDeleteRefusal(
 		return "", fmt.Errorf("load config base: %w", err)
 	}
 	if candidate == nil {
-		candidate, err = globalCandidateWithoutOverride(ctx, cs, base, key)
+		candidate, err = globalCandidateWithoutOverride(
+			ctx, cs, base, key, (*config.Config).Validate)
 		if err != nil {
 			return "", fmt.Errorf("build config without %s: %w", key, err)
 		}
@@ -107,7 +109,7 @@ func refuseUnboundDelete(
 		return false
 	}
 	if refusal != "" {
-		jsonError(w, refusal, http.StatusBadRequest)
+		deny(w, refusal, http.StatusBadRequest)
 		return false
 	}
 	return true
@@ -117,12 +119,22 @@ func refuseUnboundDelete(
 // applies the binding rule to it; false means the response is written.
 func controlledDeleteCandidate(
 	w http.ResponseWriter, r *http.Request, cs *store.ConfigStore,
-	base configBaseSource, key string, current *config.Config,
+	base configBaseSource, key string, controller *config.ConfigController,
 ) (*config.Config, bool) {
-	candidate, err := globalCandidateWithoutOverride(r.Context(), cs, base, key)
+	candidate, err := globalCandidateWithoutOverride(
+		r.Context(), cs, base, key, controller.CheckCandidate)
+	if err == nil {
+		err = newlySkipped(controller.Desired().Config, candidate)
+	}
+	if errors.Is(err, config.ErrInvalidCandidate) {
+		// The file needs this stored value, such as a Slack route's address.
+		writeConfigApplyError(w, r, err)
+		return nil, false
+	}
 	if err != nil {
 		internalError(w, r, "load desired config revision", err)
 		return nil, false
 	}
-	return candidate, refuseUnboundDelete(w, r, cs, base, key, current, candidate)
+	return candidate, refuseUnboundDelete(
+		w, r, cs, base, key, controller.Desired().Config, candidate)
 }

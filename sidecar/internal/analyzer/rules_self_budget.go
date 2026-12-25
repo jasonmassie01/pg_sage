@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/selfbudget"
@@ -77,10 +78,14 @@ func (m *selfBudgetMeter) lastWithLoops() (selfbudget.Usage, []selfbudget.LoopCo
 
 // trackedCycle runs a cycle as one run of the analyzer loop: its busy
 // time for the budget and, when it analyzed nothing or could not publish,
-// a failed run (observability-06).
-func (a *Analyzer) trackedCycle(ctx context.Context) {
+// a failed run (observability-06). Startup and requested checks use the
+// same result to wake a waiting review only after successful analysis.
+func (a *Analyzer) trackedCycle(ctx context.Context) error {
 	ctx, done := a.loopTracker().TrackForErr(ctx, "analyzer")
-	done(a.cycle(ctx))
+	err := a.cycle(ctx)
+	a.noteCycle(time.Now(), err)
+	done(err)
+	return err
 }
 
 // loopTracker is the process-wide loop tracker unless a test replaced it.
@@ -124,6 +129,7 @@ func selfBudgetFor(cfg *config.Config) selfbudget.Budget {
 // absence from this database's findings is no evidence about the CPU.
 func (a *Analyzer) checkSelfBudget(ctx context.Context, cost selfcost.Cost) []Finding {
 	b := selfBudgetFor(a.cfg)
+	b.StorageBytes = a.cfg.SelfBudget.StorageLimit(cost.DatabaseBytes)
 	hist, err := a.historyStorage(ctx)
 	if err != nil {
 		a.logFn("WARN", "analyzer: measure this database's share of the history store: %v",

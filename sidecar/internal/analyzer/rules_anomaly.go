@@ -61,7 +61,7 @@ func (a *Analyzer) WithBaselineStore(s BaselineStore) { a.baselines = s }
 func (a *Analyzer) runWorkloadAnomaly(ctx context.Context,
 	cur, prev *collector.Snapshot) []Finding {
 	a.seasonal = nil
-	cfg := a.cfg.Baseline
+	cfg := a.currentConfig().Baseline
 	if !cfg.Enabled {
 		a.anomalies = anomalyTracker{}
 		a.eval.evaluated(CategoryWorkloadAnomaly)
@@ -71,7 +71,7 @@ func (a *Analyzer) runWorkloadAnomaly(ctx context.Context,
 		a.eval.fail(CategoryWorkloadAnomaly)
 		return nil
 	}
-	cs := workloadSamples(cur, prev, slowQueryMinCalls(a.cfg), cfg.MaxQueryKeys)
+	cs := workloadSamples(cur, prev, slowQueryMinCalls(a.currentConfig()), cfg.MaxQueryKeys)
 	w := baseline.Window{Loc: cfg.Location(), Weeks: cfg.Weeks}
 	hist, err := a.baselines.History(ctx, a.databaseName, w, cur.CollectedAt,
 		sampleKeys(cs.samples))
@@ -96,7 +96,7 @@ func (a *Analyzer) runWorkloadAnomaly(ctx context.Context,
 // open findings and the identities kept open without a verdict.
 func (a *Analyzer) scoreAnomalies(cs cycleSamples, hist map[baseline.Key][]float64,
 	at time.Time) ([]Finding, []string) {
-	cfg := a.cfg.Baseline
+	cfg := a.currentConfig().Baseline
 	a.seasonal = map[int64]baseline.Score{}
 	seen := make(map[string]bool, len(cs.samples))
 	var findings []Finding

@@ -118,6 +118,7 @@ func TestApprovalCardApproveExecutesOnce(t *testing.T) {
 	hash := fx.cardHash(t)
 	path := fmt.Sprintf("/api/v1/approvals/%d/approve?database=orders", fx.queueID)
 	code, body := cardCall(t, h, http.MethodPost, path, map[string]any{"card_hash": hash})
+	code, body = approvalReceipt(t, h, fx, code, body)
 	if code != http.StatusOK || body["executed"] != true || body["ok"] != true ||
 		body["database"] != "orders" || body["verification_status"] == "" {
 		t.Fatalf("approve: %d %v", code, body)
@@ -243,7 +244,7 @@ func TestApprovalCardConcurrentApprovesExecuteOnce(t *testing.T) {
 	fx := newCardFixture(t)
 	h := fx.router(t, operatorUser())
 	hash := fx.cardHash(t)
-	path := fmt.Sprintf("/api/v1/approvals/%d/approve?database=orders", fx.queueID)
+	path := startURL(fx) + "&wait=25"
 	var wg sync.WaitGroup
 	codes := make([]int, 6)
 	for i := range codes {

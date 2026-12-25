@@ -62,6 +62,7 @@ func (l *DBLoader) Load(ctx context.Context) (Inputs, error) {
 	in.Drill = l.drill(ctx)
 	in.Settings = l.settings(ctx)
 	err := errors.Join(wrapPart("firstlook", in.FirstLook.Err),
+		wrapPart("producer receipts", in.Findings.ReceiptErr),
 		wrapPart("findings", in.Findings.Err), wrapPart("schema_lint", in.Lint.Err),
 		wrapPart("drill", in.Drill.Err), wrapPart("settings", in.Settings.Err))
 	return in, err

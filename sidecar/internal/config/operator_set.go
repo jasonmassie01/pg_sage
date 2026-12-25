@@ -38,6 +38,22 @@ func OperatorSetPaths(raw []byte, database string) (map[string]bool, error) {
 		return nil, fmt.Errorf("parse config YAML: the document is not a mapping")
 	}
 	collectLeaves(root, "", out)
+	for key := range out {
+		row, ok := settingMap()[key]
+		if !ok || row.fate != "merged" {
+			continue
+		}
+		if row.target == "analyzer.disabled_rules" {
+			v := settingNode(root, key)
+			if v == nil || v.Value != "false" {
+				continue
+			}
+		}
+		if row.target == "clone.max_clone_age_minutes" || row.target == "analyzer.disabled_rules" ||
+			row.target == "analyzer.lock_chain.safe_patterns" {
+			out[row.target] = true
+		}
+	}
 	addFleetAliases(root, database, out)
 	return out, nil
 }

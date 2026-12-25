@@ -87,7 +87,7 @@ func (h factHandlers) list(w http.ResponseWriter, r *http.Request) {
 	for _, np := range poolsForDatabaseSelection(h.mgr, db) {
 		got, err := facts.NewStore(np.pool).List(r.Context(), filter)
 		if errors.Is(err, facts.ErrInvalidValue) {
-			sreErrorCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
+			denyCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
 			return
 		}
 		if err != nil {
@@ -111,14 +111,14 @@ func (h factHandlers) target(w http.ResponseWriter, r *http.Request) (
 	if db == "" || db == "all" {
 		instances := sortedFleetInstances(h.mgr)
 		if len(instances) != 1 {
-			sreErrorCode(w, "database is required", "invalid_request", http.StatusBadRequest)
+			denyCode(w, "database is required", "invalid_request", http.StatusBadRequest)
 			return nil, false
 		}
 		db = instances[0].Name
 	}
 	inst := h.mgr.GetInstance(db)
 	if inst == nil || inst.Pool == nil {
-		sreErrorCode(w, "database not found", "not_found", http.StatusNotFound)
+		denyCode(w, "database not found", "not_found", http.StatusNotFound)
 		return nil, false
 	}
 	return inst, true
@@ -142,7 +142,7 @@ func (h factHandlers) declare(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxFactBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil {
-		sreErrorCode(w, "invalid fact body", "invalid_request", http.StatusBadRequest)
+		denyCode(w, "invalid fact body", "invalid_request", http.StatusBadRequest)
 		return
 	}
 	f, err := facts.NewStore(inst.Pool).Declare(r.Context(), facts.Proposal{
@@ -162,7 +162,7 @@ func (h factHandlers) decide(verb string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil || id <= 0 {
-			sreErrorCode(w, "invalid fact id", "invalid_request", http.StatusBadRequest)
+			denyCode(w, "invalid fact id", "invalid_request", http.StatusBadRequest)
 			return
 		}
 		inst, ok := h.target(w, r)
@@ -175,7 +175,7 @@ func (h factHandlers) decide(verb string) http.HandlerFunc {
 		if r.ContentLength != 0 {
 			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxFactBody))
 			if err := dec.Decode(&body); err != nil {
-				sreErrorCode(w, "invalid body", "invalid_request", http.StatusBadRequest)
+				denyCode(w, "invalid body", "invalid_request", http.StatusBadRequest)
 				return
 			}
 		}
@@ -225,7 +225,7 @@ func (h factHandlers) match(w http.ResponseWriter, r *http.Request) {
 	}
 	objects := r.URL.Query()["object"]
 	if len(objects) == 0 || len(objects) > maxMatchObjects {
-		sreErrorCode(w, fmt.Sprintf("give 1-%d objects", maxMatchObjects),
+		denyCode(w, fmt.Sprintf("give 1-%d objects", maxMatchObjects),
 			"invalid_request", http.StatusBadRequest)
 		return
 	}
@@ -267,17 +267,17 @@ func (h factHandlers) coverage(w http.ResponseWriter, r *http.Request) {
 func writeFactError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, facts.ErrProtectedSubject):
-		sreErrorCode(w, err.Error(), "protected_subject", http.StatusBadRequest)
+		denyCode(w, err.Error(), "protected_subject", http.StatusBadRequest)
 	case errors.Is(err, facts.ErrInvalidType), errors.Is(err, facts.ErrInvalidKind),
 		errors.Is(err, facts.ErrInvalidSubject), errors.Is(err, facts.ErrInvalidValue),
 		errors.Is(err, facts.ErrInvalidSource), errors.Is(err, facts.ErrNoEvidence):
-		sreErrorCode(w, err.Error(), "invalid_fact", http.StatusBadRequest)
+		denyCode(w, err.Error(), "invalid_fact", http.StatusBadRequest)
 	case errors.Is(err, facts.ErrNotFound):
-		sreErrorCode(w, "fact not found", "not_found", http.StatusNotFound)
+		denyCode(w, "fact not found", "not_found", http.StatusNotFound)
 	case errors.Is(err, facts.ErrInvalidTransition):
-		sreErrorCode(w, err.Error(), "invalid_transition", http.StatusConflict)
+		denyCode(w, err.Error(), "invalid_transition", http.StatusConflict)
 	case errors.Is(err, facts.ErrChanged):
-		sreErrorCode(w, "the fact changed since it was shown", "content_changed",
+		denyCode(w, "the fact changed since it was shown", "content_changed",
 			http.StatusConflict)
 	default:
 		internalError(w, r, "facts", err)

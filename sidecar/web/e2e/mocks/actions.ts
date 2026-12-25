@@ -13,6 +13,7 @@ import { type Page, type Request } from '@playwright/test'
 // executor-07's RollbackAction leaves on a withheld rollback.
 export function executedRow(overrides: Record<string, unknown> = {}) {
   return {
+    rollback_review: 'f'.repeat(64),
     id: '9', ledger_key: 'log:9', record_kind: 'executed',
     action_type: 'create_index', outcome: 'rollback_skipped', risk_tier: 'moderate',
     database_name: 'orders',
@@ -73,8 +74,8 @@ function postedJSON(req: Request) {
   }
 }
 
-const rolledBackOK = (id: string) => ({
-  status: 200, json: { ok: true, action_id: Number(id), status: 'rolled_back' },
+const rolledBackOK = (id: string, database: string | null) => ({
+  status: 200, json: { ok: true, action_id: id, database, status: 'rolled_back' },
 })
 
 // routeActions answers the ledger, the pending list and its count, rollback
@@ -88,7 +89,8 @@ export async function routeActions(page: Page, state: ActionsState) {
       posts.push({ url: url.pathname + url.search, body: postedJSON(req) })
       const id = url.pathname.split('/')[4]
       if (url.pathname.endsWith('/rollback')) {
-        return route.fulfill(state.rollback ? state.rollback(req) : rolledBackOK(id))
+        const db = url.searchParams.get('database')
+        return route.fulfill(state.rollback ? state.rollback(req) : rolledBackOK(id, db))
       }
       if (url.pathname.endsWith('/unschedule')) {
         return route.fulfill(state.unschedule ? state.unschedule(req)

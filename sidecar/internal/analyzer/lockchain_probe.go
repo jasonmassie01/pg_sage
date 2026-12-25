@@ -3,6 +3,7 @@ package analyzer
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -22,6 +23,15 @@ func ProbeLockChains(
 	ctx context.Context, pool *pgxpool.Pool, cfg *config.Config,
 	obs *LockChainObserver,
 ) ([]Finding, error) {
+	return ProbeLockChainsAt(ctx, pool, cfg, obs, time.Now)
+}
+
+// ProbeLockChainsAt uses the supplied clock for alert timing only. The executor
+// independently verifies the actual wait using the database clock.
+func ProbeLockChainsAt(
+	ctx context.Context, pool *pgxpool.Pool, cfg *config.Config,
+	obs *LockChainObserver, now func() time.Time,
+) ([]Finding, error) {
 	if pool == nil || cfg == nil || !cfg.Analyzer.LockChain.Enabled {
 		return nil, nil
 	}
@@ -38,7 +48,8 @@ func ProbeLockChains(
 		"SELECT pg_backend_pid()").Scan(&ownPID); err != nil {
 		return nil, fmt.Errorf("lock chain own backend pid: %w", err)
 	}
-	findings := lockChainFindings(chains, cfg.Analyzer.LockChain, ownPID)
+	findings := lockChainFindingsAt(chains, cfg.Analyzer.LockChain, ownPID, now())
 	redirectQueuedDDL(findings, chains, obs.queuedDDL())
+	reviewLockOffers(ctx, pool, findings, cfg.Analyzer.LockChain.SafePatterns)
 	return findings, nil
 }

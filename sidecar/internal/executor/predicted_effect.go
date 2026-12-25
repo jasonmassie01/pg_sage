@@ -150,6 +150,13 @@ func (e *Executor) predictAction(
 	ctx context.Context, sql string, detail map[string]any, before map[string]any,
 ) verify.Prediction {
 	p := e.predictEffect(ctx, sql, detail, before)
+	if id := reviewTarget(ctx); id != 0 && p.Class == verify.ClassIndexCreate {
+		// An approved directional goal still requires the normal safety checks.
+		// The step, never the producer's optional forecast, identifies its query.
+		p.TargetQueryIDs = []int64{id}
+		p.Metric = verify.MetricMeanExecTime
+		before["review_target_queryid"] = id
+	}
 	p.Ladder = actionLadder(ctx, detail, sql, time.Now())
 	if len(p.TargetQueryIDs) > 0 {
 		before["target_queryids"] = p.TargetQueryIDs

@@ -18,8 +18,7 @@ import (
 
 const docsGlob = "../../../docs/*.md"
 
-// Pages that start their own postgres image and must reuse the quickstart's
-// canonical, e2e-tested role block verbatim.
+// Compatibility addresses must lead to the same e2e-tested quickstart.
 var tryItPages = []string{"try-it-out.md", "walkthrough-linux.md", "walkthrough-windows.md"}
 
 var (
@@ -55,8 +54,12 @@ func roleDocs(t *testing.T) map[string]string {
 			pages[filepath.Base(p)] = string(raw)
 		}
 	}
-	// quickstart, installation, security, azure and the three try-it pages.
-	if len(pages) < 7 {
+	for _, name := range []string{"quickstart.md", "installation.md", "security.md", "azure.md"} {
+		if pages[name] == "" {
+			t.Fatalf("canonical role page %s missing from %v", name, docsGlob)
+		}
+	}
+	if len(pages) < 4 {
 		t.Fatalf("only %d docs create sage_agent; the docs glob %s is wrong", len(pages), docsGlob)
 	}
 	return pages
@@ -101,7 +104,7 @@ func TestRoleDocsCreateSageSchema(t *testing.T) {
 	}
 }
 
-func TestRoleDocsTryItPagesCopyQuickstartBlock(t *testing.T) {
+func TestRoleDocsTryItPagesLinkToQuickstart(t *testing.T) {
 	want, err := roleBlock("quickstart.md", readDoc(t, "quickstart.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -114,15 +117,13 @@ func TestRoleDocsTryItPagesCopyQuickstartBlock(t *testing.T) {
 		t.Fatalf("quickstart role block grants pg_signal_backend up front: %q", want)
 	}
 	for _, name := range tryItPages {
-		got, err := roleBlock(name, readDoc(t, name))
-		if err != nil {
-			t.Error(err)
-			continue
+		doc := readDoc(t, name)
+		if !strings.Contains(doc, "](quickstart.md)") || createsSageRole.MatchString(doc) {
+			t.Errorf("%s should lead to one canonical script", name)
 		}
-		if got != want {
-			t.Errorf("docs/%s role block differs from docs/quickstart.md:\ngot:\n%s\nwant:\n%s",
-				name, got, want)
-		}
+	}
+	if !strings.Contains(want, "GRANT sage_agent TO CURRENT_USER;") {
+		t.Error("the creator needs membership to create a schema for sage_agent")
 	}
 }
 
@@ -147,31 +148,19 @@ func TestRoleDocsDSNPasswordMatchesRoleBlock(t *testing.T) {
 	}
 }
 
-func TestRoleDocsTryItPagesCountTheDSN(t *testing.T) {
-	// Boundary: each try-it page must start pg_sage with exactly one
-	// sage_agent DSN, or the password check above passes vacuously.
-	for _, name := range tryItPages {
-		if n := len(sageAgentDSN.FindAllString(readDoc(t, name), -1)); n != 1 {
-			t.Errorf("docs/%s has %d sage_agent DSNs, want 1", name, n)
+func TestRoleDocsCanonicalLaunchAndFirstLook(t *testing.T) {
+	doc := readDoc(t, "quickstart.md")
+	if n := len(sageAgentDSN.FindAllString(doc, -1)); n != 5 {
+		t.Fatalf("want five launch DSNs, got %d", n)
+	}
+	for _, want := range []string{"First look", "admin role", "Grant more", "Set up pg_sage"} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("quickstart omits %q", want)
 		}
 	}
-}
-
-func TestRoleDocsTryItPagesShowFirstLookAndGrantMore(t *testing.T) {
-	for _, name := range tryItPages {
-		doc := readDoc(t, name)
-		for _, want := range []string{"Minute 1", "Getting started", "First look",
-			"Grant more", "admin role"} {
-			if !strings.Contains(doc, want) {
-				t.Errorf("docs/%s does not mention %q", name, want)
-			}
-		}
-		// The pages may name pg_signal_backend as a later grant, as quickstart.md does.
-		for _, banned := range []string{"GRANT pg_signal_backend",
-			"GRANT CREATE ON SCHEMA public"} {
-			if strings.Contains(doc, banned) {
-				t.Errorf("docs/%s still grants %q up front; point to Grant more", name, banned)
-			}
+	for _, bad := range []string{"GRANT pg_signal_backend", "GRANT CREATE ON SCHEMA public"} {
+		if strings.Contains(doc, bad) {
+			t.Errorf("initial role grants %q", bad)
 		}
 	}
 }

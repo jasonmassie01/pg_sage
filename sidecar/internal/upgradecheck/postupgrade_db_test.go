@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/changeplan"
+	"github.com/pg-sage/sidecar/internal/schema"
 	"github.com/pg-sage/sidecar/internal/sre/changefeed"
 )
 
@@ -29,12 +30,23 @@ func (f fakeEvents) Recent(context.Context, time.Duration, int) ([]changefeed.Ev
 
 const upgradeEventID = "version:major:140010->170002@2026-11-02T03:04:00Z"
 
+// Once the server has been upgraded, the second boot and recovery have
+// to work even at the newest supported version. No future target is needed.
+func postUpgradeStore(t *testing.T) liveDB {
+	t.Helper()
+	d := currentMajorStore(t)
+	if err := schema.Bootstrap(d.ctx, d.pool); err != nil {
+		t.Fatalf("second boot on PG%d: %v", d.major, err)
+	}
+	return d
+}
+
 // postUpgradeFixture is a bootstrapped database with two tables (autovacuum
 // off, so only the plan analyzes them), an index on a collation whose
 // recorded version now differs, and the stored pre-upgrade brief.
-func postUpgradeFixture(t *testing.T) liveDB {
+func postUpgradeFixture(t *testing.T, extraTables ...string) liveDB {
 	t.Helper()
-	d := bootstrapped(t)
+	d := postUpgradeStore(t)
 	d.exec(t, `CREATE TABLE public.notes (id int PRIMARY KEY, a text COLLATE "en-US-x-icu")
 		WITH (autovacuum_enabled = false)`,
 		"INSERT INTO public.notes SELECT g, 'n' || g FROM generate_series(1, 500) g",
@@ -51,6 +63,13 @@ func postUpgradeFixture(t *testing.T) liveDB {
 		CollationReindex: ReindexSection{Section: Section{State: SectionKnown}, Total: 1,
 			Items: []ReindexStep{{Action: ReindexAction, Index: "public.notes_a",
 				Table: "public.notes", Collations: []string{"en-US-x-icu"}}}}}
+	// The database has no pg_stat_statements extension. Every additional
+	// executable table needs a query in the stored pre-upgrade workload.
+	for i, name := range extraTables {
+		b.QueryTime.Items = append(b.QueryTime.Items, TableShare{
+			Table: name, Share: 0.1 / float64(len(extraTables)), QueryIDs: []int64{int64(i + 20)}})
+	}
+	b.QueryTime.Total = len(b.QueryTime.Items)
 	b.Hash = briefHash(b)
 	if _, err := StoreBrief(d.ctx, d.pool, b); err != nil {
 		t.Fatalf("store the pre-upgrade brief: %v", err)
@@ -118,7 +137,7 @@ func openPostUpgradeFindings(t *testing.T, d liveDB) int {
 		WHERE category = $1 AND status = 'open'`, PostUpgradeCategory)
 }
 
-func TestPostUpgradeDB_MajorChangeProposesOneTwoStepPlanOnce(t *testing.T) {
+func TestPostUpgradeDB_MajorChangeProposesOneTwoPhasePlanOnce(t *testing.T) {
 	d := postUpgradeFixture(t)
 	ev := fakeEvents{events: []changefeed.Event{versionEventOf(upgradeEventID)}}
 	p := newProducer(t, d, ev, nil, nil)
@@ -130,9 +149,10 @@ func TestPostUpgradeDB_MajorChangeProposesOneTwoStepPlanOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the plan: %v", err)
 	}
-	if plan.Status != changeplan.StatusProposed || len(plan.Steps) != 2 ||
-		plan.Steps[0].ProposedSQL != "ANALYZE public.notes, public.orders" ||
-		plan.Steps[1].ProposedSQL != "REINDEX INDEX CONCURRENTLY public.notes_a" {
+	if plan.Status != changeplan.StatusProposed || len(plan.Steps) != 3 ||
+		plan.Steps[0].ProposedSQL != "ANALYZE public.notes" ||
+		plan.Steps[1].ProposedSQL != "ANALYZE public.orders" ||
+		plan.Steps[2].ProposedSQL != "REINDEX INDEX CONCURRENTLY public.notes_a" {
 		t.Fatalf("plan = %+v, want proposed ANALYZE then the reindex", plan)
 	}
 	for _, s := range plan.Steps {
@@ -152,8 +172,8 @@ func TestPostUpgradeDB_MajorChangeProposesOneTwoStepPlanOnce(t *testing.T) {
 		again.Existing[0] != res.Planned[0] {
 		t.Fatalf("second Tick = %+v, %v; want the existing plan only", again, err)
 	}
-	if postUpgradePlans(t, d) != 1 || openPostUpgradeFindings(t, d) != 2 {
-		t.Fatalf("plans %d findings %d, want 1 and 2", postUpgradePlans(t, d),
+	if postUpgradePlans(t, d) != 1 || openPostUpgradeFindings(t, d) != 3 {
+		t.Fatalf("plans %d findings %d, want 1 and 3", postUpgradePlans(t, d),
 			openPostUpgradeFindings(t, d))
 	}
 }
@@ -207,8 +227,8 @@ func TestPostUpgradeDB_TwoChangeEventsAndEightProducersMakeOnePlan(t *testing.T)
 	for k := range planned {
 		total += k
 	}
-	if total != 1 || postUpgradePlans(t, d) != 1 || openPostUpgradeFindings(t, d) != 2 {
-		t.Fatalf("planned %d, plans %d, findings %d; want one plan with two findings",
+	if total != 1 || postUpgradePlans(t, d) != 1 || openPostUpgradeFindings(t, d) != 3 {
+		t.Fatalf("planned %d, plans %d, findings %d; want one plan with three findings",
 			total, postUpgradePlans(t, d), openPostUpgradeFindings(t, d))
 	}
 }
@@ -241,8 +261,8 @@ func TestPostUpgradeDB_PlanStoreFailureIsLoggedAndRetriedNextCycle(t *testing.T)
 	if err != nil || len(res.Planned) != 1 || postUpgradePlans(t, d) != 1 {
 		t.Fatalf("retry = %+v, %v; want the plan", res, err)
 	}
-	if openPostUpgradeFindings(t, d) != 2 {
-		t.Fatalf("findings %d after the retry, want the same 2", openPostUpgradeFindings(t, d))
+	if openPostUpgradeFindings(t, d) != 3 {
+		t.Fatalf("findings %d after the retry, want the same 3", openPostUpgradeFindings(t, d))
 	}
 	if !log.has("INFO", "post-upgrade plan") {
 		t.Fatalf("log = %v, want the proposed plan logged", log.lines)
@@ -297,10 +317,10 @@ func TestPostUpgradeDB_LiveReadsSeeRightsAndChangedCollations(t *testing.T) {
 	}
 }
 
-// A partitioned table is listed once, with its partitions' size (its
-// ANALYZE reads them), so the size bound sees what the step would read.
+// The leaf is a separate refresh target. The parent still carries the
+// whole tree's size, so the size guard includes each page a scan would read.
 func TestPostUpgradeDB_PartitionedTableCarriesItsPartitionsSize(t *testing.T) {
-	d := bootstrapped(t)
+	d := postUpgradeStore(t)
 	d.exec(t, "CREATE TABLE public.events (id int) PARTITION BY RANGE (id)",
 		"CREATE TABLE public.events_1 PARTITION OF public.events FOR VALUES FROM (0) TO (5000)",
 		"INSERT INTO public.events SELECT g FROM generate_series(1, 4000) g")
@@ -313,12 +333,14 @@ func TestPostUpgradeDB_PartitionedTableCarriesItsPartitionsSize(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readLiveTables: %v", err)
 	}
-	sizes := map[string]int64{}
+	live := map[string]LiveTable{}
 	for _, tb := range tables {
-		sizes[tb.Name] = tb.Bytes
+		live[tb.Name] = tb
 	}
-	if _, listed := sizes["public.events_1"]; listed || sizes["public.events"] < 8192 {
-		t.Fatalf("sizes = %v, want public.events with its partition's pages, the "+
-			"partition not listed", sizes)
+	parent, leaf := live["public.events"], live["public.events_1"]
+	if !parent.Parent || parent.Node != 0 || parent.OID == 0 || leaf.Parent ||
+		leaf.OID == 0 || leaf.OID == parent.OID || leaf.Node == 0 ||
+		leaf.Bytes < 8192 || parent.Bytes != leaf.Bytes {
+		t.Fatalf("parent or partition identity and size: %+v, %+v", parent, leaf)
 	}
 }

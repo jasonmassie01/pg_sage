@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pg-sage/sidecar/internal/rolework"
 )
 
 func prepareQueryRewriteCandidate(h SourceQueryHint) ActionCandidate {
@@ -56,21 +58,47 @@ func retireQueryHintCandidate(h SourceQueryHint) ActionCandidate {
 	}
 }
 
+// Older findings may still carry role-wide SET and RESET statements.
+// Pass neither through to the approval queue or a generated script.
 func roleWorkMemCandidate(f SourceFinding) ActionCandidate {
-	expires := evidenceTime(f).Add(7 * 24 * time.Hour)
-	candidate := ActionCandidate{
-		ActionType:       "promote_role_work_mem",
-		RiskTier:         "moderate",
-		Confidence:       0.76,
-		ProposedSQL:      strings.TrimSpace(f.RecommendedSQL),
-		ExpiresAt:        &expires,
-		OutputModes:      []string{"queue_for_approval", "generate_pr_or_script"},
-		RollbackClass:    "unknown",
-		RecoveryDetail:   "The previous role work_mem setting has not been captured. Capture its value and whether it was explicitly set before preparing recovery; RESET may not restore the previous state.",
-		VerificationPlan: roleWorkMemVerificationPlan(),
+	if a, ok := dailyRoleMemory(f); ok {
+		return a
 	}
-	candidate.ScriptOutput = roleWorkMemScriptOutput(f, candidate)
-	return candidate
+	expires := evidenceTime(f).Add(7 * 24 * time.Hour)
+	return ActionCandidate{
+		ActionType: "promote_role_work_mem", RiskTier: "moderate", Confidence: 0.76,
+		ExpiresAt: &expires, OutputModes: []string{"generate_pr_or_script"},
+		RollbackClass:  "unknown",
+		RecoveryDetail: "Record the prior role and database settings before testing a new value.",
+		ScriptOutput: &ScriptOutput{
+			Filename: "review_role_memory.sql",
+			MigrationSQL: "-- Review per-query hints, peak concurrency and temporary file use.\n" +
+				"-- Record the current role and database defaults.\n" +
+				"-- Test one session and compare memory use under load.\n",
+			PRTitle: "Review role memory use", RiskLabels: []string{"moderate", "unknown"}, Format: "sql",
+		},
+	}
+}
+
+func dailyRoleMemory(f SourceFinding) (ActionCandidate, bool) {
+	role, _ := f.Detail["role_name"].(string)
+	database, _ := f.Detail["database"].(string)
+	mb, err := strconv.Atoi(fmt.Sprint(f.Detail["max_mb"]))
+	if err != nil || mb <= 0 || mb >= 1<<21 || role == "" || database == "" ||
+		f.Category != "work_mem_promotion" || f.Detail["evidence_source"] != "daily_role_spills" ||
+		role != f.ObjectIdentifier || f.RollbackSQL == "" {
+		return ActionCandidate{}, false
+	}
+	p := rolework.Proposal{Sample: rolework.Sample{Database: database, Role: role}, MB: mb}
+	if p.Statement() != f.RecommendedSQL {
+		return ActionCandidate{}, false
+	}
+	expires := evidenceTime(f).Add(24 * time.Hour)
+	return ActionCandidate{ActionType: "promote_role_work_mem", RiskTier: "moderate",
+		Confidence: 0.76, ExpiresAt: &expires, OutputModes: []string{"queue_for_approval"},
+		RollbackClass: "reversible", ProposedSQL: f.RecommendedSQL,
+		VerificationPlan: []string{"Check the saved value for this role and database.",
+			"Compare temporary bytes per call after 24 hours and again at 48 hours if needed."}}, true
 }
 
 func createStatisticsCandidate(f SourceFinding) ActionCandidate {
@@ -216,26 +244,6 @@ func retireQueryHintSQL(h SourceQueryHint) string {
 	)
 }
 
-func roleWorkMemScriptOutput(
-	f SourceFinding,
-	candidate ActionCandidate,
-) *ScriptOutput {
-	return &ScriptOutput{
-		Filename:     scriptFilename(f, candidate),
-		MigrationSQL: candidate.ProposedSQL,
-		VerificationSQL: []string{
-			"SELECT rolconfig FROM pg_roles WHERE rolname = " +
-				sqlLiteral(f.ObjectIdentifier) + ";",
-			"-- Confirm representative query temp IO decreases without memory pressure.",
-		},
-		PRTitle: "Review role work_mem promotion: " + f.ObjectIdentifier,
-		PRBody: "Generated from pg_sage query tuning case. " +
-			"Promotes repeated per-query work_mem hints to a reviewed role default.",
-		RiskLabels: []string{candidate.RiskTier, candidate.RollbackClass, "query_tuning"},
-		Format:     "sql",
-	}
-}
-
 // parameterizedQueryScriptOutput names the statement shape the tuner wrote
 // in detail.normalized_query (tuning-11; its object identifier is only a
 // hash), else the object identifier. Every line of it stays commented.
@@ -360,14 +368,6 @@ func queryRewriteVerificationPlan() []string {
 		"compare old and rewritten EXPLAIN plans in CI or staging",
 		"verify row counts and semantics match",
 		"monitor latency, temp IO, and error rate after deployment",
-	}
-}
-
-func roleWorkMemVerificationPlan() []string {
-	return []string{
-		"verify role relconfig contains expected work_mem",
-		"confirm representative queries stop spilling to temp",
-		"monitor role-level memory pressure after deployment",
 	}
 }
 

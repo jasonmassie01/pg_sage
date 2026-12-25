@@ -1,0 +1,1 @@
+var e=new Set([`high`,`high_risk`]);function t(t){return e.has(t)}function n(e){return{safe:`Low`,moderate:`Moderate`,high:`High`,high_risk:`High`,unknown:`Unknown`,none:`Advisory only`,read_only:`Read only`}[e]||(e?e.replaceAll(`_`,` `):`Unknown`)}export{n,t};

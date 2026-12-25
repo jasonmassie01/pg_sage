@@ -31,6 +31,7 @@ func compose(database string, res agentloop.Result, actions []ActionTaken) Answe
 		keepNotes(&a, res.Final)
 	}
 	a.Status = statusOf(a)
+	a.Problem = answerProblem(a)
 	a.Text = render(a)
 	return a
 }
@@ -43,6 +44,10 @@ func keepClaims(a *Answer, claims []agentloop.Claim, issued map[string]agentloop
 		if !allKnown(c.Aliases, issued) {
 			a.Dropped = append(a.Dropped, agentloop.DroppedClaim{Text: clip(c.Text, 200),
 				Reason: agentloop.DropUnknownEvidence})
+			continue
+		}
+		if reason := claimProblem(c.Text, c.Aliases, issued); reason != "" {
+			a.Dropped = append(a.Dropped, agentloop.DroppedClaim{Reason: reason})
 			continue
 		}
 		st := Statement{Text: c.Text, Citations: []string{},
@@ -101,6 +106,8 @@ func keepNotes(a *Answer, final json.RawMessage) {
 			reason = DropNoteTooLong
 		case strings.IndexFunc(note, unicode.IsDigit) >= 0:
 			reason = DropNoteNumbers
+		case claimProblem(note, nil, nil) != "":
+			reason = "unverified_instruction"
 		case len(a.NotVerified) >= MaxNotes:
 			continue
 		}
@@ -201,19 +208,11 @@ func render(a Answer) string {
 }
 
 func lead(a Answer) string {
-	switch a.Status {
-	case StatusNotObserved:
-		return "I could not verify an answer from the evidence I could read."
-	case StatusBudget:
-		return "Ask Sage's daily LLM budget is used up (ask.daily_tokens_per_user / " +
-			"ask.daily_tokens_per_database); it resets at 00:00 UTC."
-	case StatusNoModel:
-		return "Ask Sage needs an LLM: configure llm.* to ask questions."
-	case StatusIncomplete:
-		if len(a.Statements) == 0 {
-			return "The answer was cut short (" + a.Stop + "); nothing could be verified."
-		}
-		return "The answer was cut short (" + a.Stop + ")."
+	if a.Problem != nil {
+		return a.Problem.Text
+	}
+	if p := answerProblem(a); p != nil {
+		return p.Text
 	}
 	return ""
 }

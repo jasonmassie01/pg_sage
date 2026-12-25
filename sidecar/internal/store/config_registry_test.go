@@ -103,7 +103,8 @@ func TestConfigKeyTypesIsAFreshCopy(t *testing.T) {
 	a["collector.batch_size"] = "string"
 	delete(a, "llm.enabled")
 	b := AllowedConfigKeysSnapshot()
-	if b["collector.batch_size"] != "int_pos" || b["llm.enabled"] != "bool" || len(b) != 121 {
+	if b["collector.batch_size"] != "int_pos" || b["llm.enabled"] != "bool" ||
+		len(b) != expectedEditableSettings {
 		t.Fatalf("snapshot shared state: batch_size=%q llm.enabled=%q len=%d",
 			b["collector.batch_size"], b["llm.enabled"], len(b))
 	}

@@ -183,7 +183,7 @@ func (a *Advisor) claim(ctx context.Context, name string, now time.Time) bool {
 // record saves a claimed run's outcome. A save error is logged; the
 // lease keeps the sub-advisor from re-running until it expires.
 func (a *Advisor) record(ctx context.Context, name string, now time.Time, runErr error) {
-	interval := a.cfg.Advisor.Interval()
+	interval := a.currentConfig().Advisor.Interval()
 	st := a.schedule.get(name)
 	if runErr != nil {
 		st = st.failed(now, interval)

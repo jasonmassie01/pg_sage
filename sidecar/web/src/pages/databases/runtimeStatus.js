@@ -6,7 +6,7 @@ export const DASH = '—'
 
 // RUNTIME_HEADERS are the column titles of RuntimeCells, in order.
 export const RUNTIME_HEADERS = [
-  'Connection', 'Findings', 'Health', 'Effective trust', 'Emergency stop',
+  'Connection', 'Issues', 'Health', 'Effective trust', 'Emergency stop',
   'LLM budget', 'Explore',
 ]
 
@@ -23,7 +23,7 @@ export function joinRuntime(managed, runtime) {
   const joined = new Map()
   for (const db of managed) {
     let row = db.id > 0 ? byID.get(db.id) : undefined
-    if (!row) {
+    if (!row && db.tier !== 'observe_only') {
       const named = byName.get(db.name)
       if (named && !(db.id > 0 && named.database_id > 0)) row = named
     }
@@ -39,8 +39,16 @@ export function joinRuntime(managed, runtime) {
 // connectionLabel is "connected", "disconnected" or "unknown" for a
 // runtime row; without one it is "not running" when the runtime inventory
 // was read, and "unknown" when it could not be.
-export function connectionLabel(runtime, runtimeKnown = true) {
+export function connectionLabel(runtime, runtimeKnown = true, registration) {
+  if (!runtime && registration?.enabled && registration.tier === 'observe_only') {
+    return 'periodic visits'
+  }
   if (!runtime) return runtimeKnown ? 'not running' : 'unknown'
+  const { phase, step, steps } = runtime.status || {}
+  if (phase === 'preparing') {
+    return steps > 0 ? `preparing · ${step || 0} of ${steps}` : 'preparing'
+  }
+  if (phase === 'waiting') return 'waiting to retry'
   const connected = runtime.status?.connected
   if (connected === true) return 'connected'
   if (connected === false) return 'disconnected'
@@ -55,14 +63,24 @@ export function haLabel(status) {
   return parts.join(' · ')
 }
 
+function count(value) {
+  return Number.isSafeInteger(value) && value >= 0
+}
+
+export function knownCounts(status) {
+  const open = status?.findings_open
+  const critical = status?.findings_critical
+  return count(open) && count(critical) && critical <= open
+}
+
 export function findingsLabel(status) {
-  if (!Number.isFinite(status?.findings_open)) return DASH
-  const critical = Number.isFinite(status.findings_critical) ? status.findings_critical : 0
-  return `${status.findings_open} open · ${critical} critical`
+  if (!knownCounts(status)) return DASH
+  return `${status.findings_open} open · ${status.findings_critical} critical`
 }
 
 export function healthLabel(status) {
-  return Number.isFinite(status?.health_score) ? String(status.health_score) : DASH
+  const score = status?.health_score
+  return count(score) && score <= 100 ? String(score) : DASH
 }
 
 export function healthReasons(status) {
@@ -73,9 +91,10 @@ export function healthReasons(status) {
 // trustState is the effective trust and whether it overrides the
 // registered level; with no registration there is nothing to override.
 export function trustState(status, registered) {
-  const effective = status?.trust_level || 'unknown'
-  const override = Boolean(registered && status?.trust_level &&
-    status.trust_level !== registered)
+  const level = status?.trust_level
+  const known = level === 'advisory' || level === 'observation' || level === 'autonomous'
+  const effective = known ? level : 'unknown'
+  const override = Boolean(known && registered && effective !== registered)
   return { effective, override }
 }
 
@@ -89,8 +108,10 @@ export function formatRun(value) {
 
 export function stopLabel(runtime) {
   if (!runtime) return DASH
-  if (!runtime.emergency_stopped) return 'not stopped'
-  const by = runtime.emergency_stopped_by || 'an unknown actor'
+  if (runtime.emergency_stopped === false) return 'not stopped'
+  if (runtime.emergency_stopped !== true) return 'unknown'
+  const value = runtime.emergency_stopped_by
+  const by = typeof value === 'string' && value.trim() ? value : 'an unknown actor'
   const at = runtime.emergency_stopped_at ? formatRun(runtime.emergency_stopped_at) : 'never'
   return at === 'never' ? `stopped by ${by}` : `stopped by ${by} at ${at}`
 }
@@ -99,7 +120,7 @@ export function stopLabel(runtime) {
 // dash when no fleet budget covers the database.
 export function budgetState(runtime) {
   const budget = runtime?.llm_budget
-  if (!budget || !Number.isFinite(budget.allocation) || !Number.isFinite(budget.used)) {
+  if (!budget || !count(budget.allocation) || !count(budget.used)) {
     return { label: DASH, exhausted: false }
   }
   return {

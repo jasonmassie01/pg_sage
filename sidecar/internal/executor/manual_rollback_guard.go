@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/pg-sage/sidecar/internal/recommendation"
 )
 
@@ -12,20 +13,37 @@ import (
 // different index than the one created.
 var ErrRollbackMismatch = errors.New("rollback does not drop the index being created")
 
-// checkIndexRollback refuses an operator CREATE INDEX whose rollback is not
-// the drop of exactly that index (lifeos 1.8.3, finding 18007: a stale
-// rollback naming idx_memories_active_partial). A revert of such an action
-// would drop someone else's index, so the action does not run. An unnamed
-// or unparseable create, or one without a rollback, is not judged here.
+func isIndexCreation(sql string) bool {
+	normalized := strings.ToUpper(normalizeSQLText(sql))
+	return strings.HasPrefix(normalized, "CREATE INDEX ") ||
+		strings.HasPrefix(normalized, "CREATE UNIQUE INDEX ")
+}
+
+// The statement parser, not the reporting label, identifies the forward
+// operation. Never give a conditional/no-op or anonymous build drop rights.
 func checkIndexRollback(sql, rollbackSQL string) error {
-	if categorizeAction(sql) != "create_index" || strings.TrimSpace(rollbackSQL) == "" {
+	if strings.TrimSpace(rollbackSQL) == "" {
 		return nil
 	}
-	if _, named := recommendation.DerivedIndexInverse(sql); !named {
+	schema, _, name, conditional, parsed := parsedIndex(sql)
+	if !parsed && !isIndexCreation(sql) {
 		return nil
+	}
+	if !parsed || name == "" || conditional || schema == "" {
+		return fmt.Errorf("%w: require a named, unconditional, schema-bound index",
+			ErrRollbackMismatch)
 	}
 	if recommendation.InverseDropsCreatedIndex(sql, rollbackSQL) {
 		return nil
 	}
-	return fmt.Errorf("%w: %q does not undo %q", ErrRollbackMismatch, rollbackSQL, sql)
+	return ErrRollbackMismatch
+}
+
+// Pin an accepted bare DROP to the schema of the actual table.
+func boundIndexInverse(sql, inverse string) string {
+	schema, _, name, _, ok := parsedIndex(sql)
+	if ok && inverse != "" {
+		return "DROP INDEX CONCURRENTLY IF EXISTS " + pgx.Identifier{schema, name}.Sanitize()
+	}
+	return inverse
 }

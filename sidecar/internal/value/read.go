@@ -26,6 +26,11 @@ func readSnapshot(
 	if err := readIncidents(ctx, pool, filter, &result); err != nil {
 		return Snapshot{}, fmt.Errorf("read snapshot incidents: %w", err)
 	}
+	counts, err := readChanges(ctx, pool, filter)
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("read change counts: %w", err)
+	}
+	result.Changes = counts
 	return result, nil
 }
 

@@ -117,3 +117,13 @@ func TestPreflight_LockEstimateIsLabelledEstimated(t *testing.T) {
 		t.Errorf("zero estimate lock_timeout check = %+v, want warn", zero)
 	}
 }
+
+func TestPreflightSizeUsesLabel(t *testing.T) {
+	report := ddlPreflightFromFinding(measuredFinding(map[string]any{
+		"table_size_bytes": float64(1 << 30), "stats_known": true}))
+	got := checkByName(report, "table_size")
+	if got.Status != "pass" || !strings.HasPrefix(got.Detail, "1.0 GB") ||
+		strings.Contains(got.Detail, "1073741824") {
+		t.Fatalf("size %+v", got)
+	}
+}

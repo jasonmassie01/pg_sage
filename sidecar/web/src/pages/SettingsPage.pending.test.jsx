@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { formatTime } from '../lib/time'
 import { SettingsPage } from './SettingsPage'
 
 // config-09: what GET /api/v1/config/global says is not in force must stay
@@ -25,6 +26,7 @@ function baseData(extra = {}) {
     config: {
       'trust.level': { value: 'observation', source: 'file/default' },
       'trust.maintenance_window': { value: 'weeknights', source: 'override' },
+      'safety.ddl_timeout_seconds': { value: '300', source: 'file/default' },
       'retention.snapshots_days': { value: '14', source: 'override' },
     },
     mode: 'standalone',
@@ -149,9 +151,11 @@ describe('SettingsPage lifecycle badges (config-09)', () => {
     render(<SettingsPage database="all" />)
     openTrustTab()
     expect(screen.getByTestId('lifecycle-trust.level')).toHaveTextContent('live')
+    expect(screen.getByTestId('lifecycle-safety.ddl_timeout_seconds')).toHaveTextContent('restart')
     fireEvent.click(screen.getByTestId('settings-tab-retention'))
-    expect(screen.getByTestId('lifecycle-retention.snapshots_days'))
-      .toHaveTextContent('restart')
+    const retention = screen.getByTestId('lifecycle-retention.snapshots_days')
+    expect(retention).toHaveTextContent('live')
+    expect(retention).toHaveAttribute('title', expect.stringMatching(/rebuild.*no restart/))
   })
 })
 
@@ -188,7 +192,7 @@ describe('SettingsPage maintenance window (config-09)', () => {
     openTrustTab()
     fireEvent.click(screen.getByTestId('maintenance-window-check'))
     await waitFor(() => expect(screen.getByTestId('maintenance-window-preview'))
-      .toHaveTextContent('2026-11-11T22:00:00-06:00'))
+      .toHaveTextContent(formatTime('2026-11-11T22:00:00-06:00')))
     const [url, init] = globalThis.fetch.mock.calls[0]
     expect(url).toBe('/api/v1/config/validate-window')
     expect(init.method).toBe('POST')

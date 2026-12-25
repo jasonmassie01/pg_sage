@@ -86,6 +86,7 @@ func TestDecideD1FrozenPrincipal(t *testing.T) {
 func TestDecideD1FreezeFlagOnDatabaseOrFleet(t *testing.T) {
 	cfg, _ := fullConfig(activePrincipal())
 	cfg.Freezes = fakeFreezes{frozen: true, reason: "fleet kill switch"}
+	wantDenied(t, decideWith(t, cfg, agentRead()), agentguard.ReasonFrozen, "D1")
 	v := decideWith(t, cfg, proposeMigration())
 	wantDenied(t, v, agentguard.ReasonFrozen, "D1")
 	if !strings.Contains(v.Detail, "fleet kill switch") {
@@ -242,13 +243,16 @@ func prodConfig() Config {
 
 func TestDecideD7RecoveryInProd(t *testing.T) {
 	cfg := prodConfig()
+	approved := proposeMigration()
+	approved.OperatorApproved = true
 	wantAllowed(t, decideWith(t, cfg, proposeMigration()), 2)
 	cfg.Recovery = fakeRecovery{pitr: false}
-	wantDenied(t, decideWith(t, cfg, proposeMigration()), ReasonNoPITR, "D7")
+	wantAllowed(t, decideWith(t, cfg, proposeMigration()), 2)
+	wantDenied(t, decideWith(t, cfg, approved), ReasonNoPITR, "D7")
 	cfg.Recovery = nil
-	wantDenied(t, decideWith(t, cfg, proposeMigration()), ReasonNoPITR, "D7")
+	wantDenied(t, decideWith(t, cfg, approved), ReasonNoPITR, "D7")
 	cfg.Recovery = fakeRecovery{err: errBoom}
-	wantDenied(t, decideWith(t, cfg, proposeMigration()), ReasonUnavailable, "D7")
+	wantDenied(t, decideWith(t, cfg, approved), ReasonUnavailable, "D7")
 	// Reads and maintenance need no PITR; stage writes neither.
 	wantAllowed(t, decideWith(t, cfg, agentRead()), 3)
 	maint := proposeMigration()

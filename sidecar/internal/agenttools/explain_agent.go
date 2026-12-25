@@ -74,7 +74,7 @@ func (t *Tools) ExplainAsAgent(ctx context.Context, req ExplainRequest,
 // agentExplainResult reads the planner's answer: the plan's breakdown, or
 // the verdict that refused it (a normal result the agent can act on).
 func agentExplainResult(query string, p readapi.ExplainResult) ExplainResult {
-	out := ExplainResult{Query: query, Verdict: p.Verdict, Status: p.Status,
+	out := ExplainResult{Query: StatementText(query), Verdict: p.Verdict, Status: p.Status,
 		ReasonCode: p.ReasonCode, Detail: p.Detail, Fix: p.Fix, SQLState: p.SQLState,
 		Message: p.Message, Retryable: p.Retryable, Note: agentExplainNote}
 	if p.Verdict != readapi.VerdictExecute || p.Status != readapi.StatusOK {

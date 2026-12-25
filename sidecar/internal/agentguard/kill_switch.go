@@ -13,16 +13,18 @@ import (
 // pool-less store is an unavailable control database: the kill still
 // runs per database); Targets lists the monitored databases at call time.
 type KillDeps struct {
-	Store    *Store
-	Keyring  *crypto.Keyring
-	Targets  func(context.Context) ([]KillTarget, error)
-	Memory   []MemoryRevoker
-	Fallback *FallbackLog
-	Config   KillConfig
+	WithReleaseRoster ReleaseRoster
+	Store             *Store
+	Keyring           *crypto.Keyring
+	Targets           func(context.Context) ([]KillTarget, error)
+	Memory            []MemoryRevoker
+	Fallback          *FallbackLog
+	Config            KillConfig
 }
 
 // Switch is the kill switch, freeze and unfreeze.
 type Switch struct {
+	reserve  ReleaseRoster
 	store    *Store
 	keyring  *crypto.Keyring
 	targets  func(context.Context) ([]KillTarget, error)
@@ -44,7 +46,7 @@ func NewSwitch(d KillDeps) (*Switch, error) {
 		store = NewStore(nil)
 	}
 	return &Switch{store: store, keyring: d.Keyring, targets: d.Targets, memory: d.Memory,
-		fallback: d.Fallback, cfg: d.Config}, nil
+		fallback: d.Fallback, cfg: d.Config, reserve: d.WithReleaseRoster}, nil
 }
 
 // Kill runs the kill switch (§6.10 steps 1-8). It returns an error only
@@ -63,7 +65,7 @@ func (s *Switch) Kill(ctx context.Context, req KillRequest) (KillReport, error) 
 	if req.Scope == KillScopeDatabase {
 		k.database = req.ID
 	}
-	return s.contain(ctx, k, true)
+	return s.contain(ctx, k)
 }
 
 // Freeze freezes one principal on an operator's word: as a principal
@@ -75,11 +77,11 @@ func (s *Switch) Freeze(ctx context.Context, req FreezeRequest) (KillReport, err
 	}
 	k := killScope{actionType: "guard_freeze", scope: KillScopePrincipal,
 		ids: []string{req.PrincipalID}, reason: req.Reason, actor: req.Actor}
-	return s.contain(ctx, k, false)
+	return s.contain(ctx, k)
 }
 
 // contain is the shared pipeline of Kill and Freeze.
-func (s *Switch) contain(ctx context.Context, k killScope, kill bool) (KillReport, error) {
+func (s *Switch) contain(ctx context.Context, k killScope) (KillReport, error) {
 	targets, err := s.scopeTargets(ctx, k)
 	if err != nil {
 		return KillReport{}, err
@@ -89,25 +91,25 @@ func (s *Switch) contain(ctx context.Context, k killScope, kill bool) (KillRepor
 	if k.scope == KillScopePrincipal {
 		rep.ID = k.ids[0]
 	}
-	if kill {
+	if k.actionType == "guard_kill" {
 		k.killID, err = s.startKill(ctx, KillRequest{Scope: k.scope, ID: rep.ID,
 			Reason: k.reason, Actor: k.actor})
 		rep.KillID = k.killID
 		rep.ControlError = joinErr(rep.ControlError, err)
 	}
+	interruptAgents(ctx, targets, k, &rep)
 	s.revokeMemory(ctx, k)
-	mark := s.freezeMark(k)
-	ids, freezeErr := s.markFrozen(ctx, mark)
-	if freezeErr == nil && k.all {
-		k.ids = ids
+	freezeErr := s.applyFreeze(ctx, &k, &rep)
+	reachable, missing := reachableTargets(targets)
+	rep.Databases = missing
+	runs := s.runClusters(ctx, k, reachable)
+	// The cluster steps can cancel the apply that was holding the principal lock.
+	for n := 1; n < s.cfg.Attempts && isLockTimeout(freezeErr); n++ {
+		freezeErr = s.applyFreeze(ctx, &k, &rep)
 	}
-	if kill && freezeErr == nil {
-		rep.TokensRevoked, err = s.revokeTokens(ctx, k.ids, k.actor)
-		rep.ControlError = joinErr(rep.ControlError, err)
-	}
-	runs := s.runClusters(ctx, k, targets)
-	if freezeErr != nil {
-		freezeErr = s.retryFreeze(ctx, mark, freezeErr)
+	if isLockTimeout(freezeErr) {
+		freezeErr = fmt.Errorf("agentguard: could not lock the principals' rows within %d "+
+			"attempts (an agent apply holds them): %w", s.cfg.Attempts, freezeErr)
 	}
 	if freezeErr != nil {
 		rep.ControlError = joinErr(rep.ControlError, freezeErr)
@@ -115,6 +117,22 @@ func (s *Switch) contain(ctx context.Context, k killScope, kill bool) (KillRepor
 	}
 	s.verify(ctx, runs)
 	return s.finishReport(ctx, rep, k, runs), nil
+}
+
+// A registered but disconnected member still receives a control freeze. Do
+// not invoke a nil pool or silently count its unverified state as contained.
+func reachableTargets(targets []KillTarget) ([]KillTarget, []DatabaseReport) {
+	var live []KillTarget
+	var missing []DatabaseReport
+	for _, t := range targets {
+		if t.Pool == nil {
+			missing = append(missing, DatabaseReport{Name: t.Name, Replicas: []ReplicaReport{},
+				Error: "database unavailable; verify containment after reconnecting"})
+			continue
+		}
+		live = append(live, t)
+	}
+	return live, missing
 }
 
 // scopeTargets checks the scope exists and returns the databases it
@@ -161,17 +179,21 @@ func (s *Switch) freezeMark(k killScope) freezeMark {
 	return m
 }
 
-// retryFreeze retries a freeze that timed out on a lock, after the
-// clusters' steps cancelled the in-flight applies holding it.
-func (s *Switch) retryFreeze(ctx context.Context, m freezeMark, err error) error {
-	for attempt := 1; attempt < s.cfg.Attempts && isLockTimeout(err); attempt++ {
-		_, err = s.markFrozen(ctx, m)
+// applyFreeze binds token revocation to the first committed mark, even when
+// the initial attempt timed out. A token error must not repeat a committed freeze.
+func (s *Switch) applyFreeze(ctx context.Context, k *killScope, rep *KillReport) error {
+	ids, err := s.markFrozen(ctx, s.freezeMark(*k))
+	if err != nil {
+		return err
 	}
-	if isLockTimeout(err) {
-		return fmt.Errorf("agentguard: could not lock the principals' rows within %d "+
-			"attempts (an agent apply holds them): %w", s.cfg.Attempts, err)
+	if k.all {
+		k.ids = ids
 	}
-	return err
+	if k.actionType == "guard_kill" {
+		rep.TokensRevoked, err = s.revokeTokens(ctx, k.ids, k.actor)
+		rep.ControlError = joinErr(rep.ControlError, err)
+	}
+	return nil
 }
 
 func (s *Switch) revokeMemory(ctx context.Context, k killScope) {
@@ -268,8 +290,7 @@ func groupByCluster(targets []KillTarget) [][]KillTarget {
 func (s *Switch) finishReport(ctx context.Context, rep KillReport, k killScope,
 	runs []*clusterRun) KillReport {
 	rep.Principals = append([]string{}, k.ids...)
-	rep.Databases = []DatabaseReport{}
-	rep.Verified = true
+	rep.Verified = len(rep.Databases) == 0 && len(runs) > 0 && !rep.RunsUnconfirmed
 	for _, r := range runs {
 		for _, d := range r.dbs {
 			rep.Databases = append(rep.Databases, d)

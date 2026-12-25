@@ -17,8 +17,8 @@ import (
 func TestStatementExplainer_StatementBudgetStartsAfterThePoolWait(t *testing.T) {
 	_, pool, ctx := liveStore(t, DefaultLimits())
 	tbl := explainTable(t, ctx, pool)
-	id := statementID(t, ctx, pool, "SELECT v FROM "+tbl+" WHERE id = $1",
-		"FROM "+tbl+" WHERE id", 9)
+	query := "SELECT v FROM " + tbl + " WHERE id = $1"
+	id, texts := statementSnapshot(t, ctx, pool, query, "FROM "+tbl+" WHERE id", 9)
 	cfg := pool.Config().Copy()
 	cfg.MaxConns = 1
 	one, err := pgxpool.NewWithConfig(ctx, cfg)
@@ -33,12 +33,15 @@ func TestStatementExplainer_StatementBudgetStartsAfterThePoolWait(t *testing.T) 
 	// Held longer than the whole 1.5 s statement budget, well inside the
 	// acquire budget: a shared budget would expire before the statement.
 	hold := probes.MaxStatementTimeout + 1500*time.Millisecond
-	go func() {
-		time.Sleep(hold)
-		busy.Release()
-	}()
+	ex := newExplainer(one, texts)
+	before := one.Stat().EmptyAcquireCount()
 	start := time.Now()
-	res := newExplainer(one, cachedTexts(t, ctx, pool, id)).ExplainStatement(ctx, id)
+	go func() {
+		defer busy.Release()
+		time.Sleep(hold)
+		refreshExplainRead(t, ctx, busy, query, 9)
+	}()
+	res := ex.ExplainStatement(ctx, id)
 	waited := time.Since(start)
 	if res.Status != probes.StatusOK || len(res.Rows) == 0 {
 		t.Fatalf("explain after a %s pool wait = %+v, want ok with plan rows", hold, res)
@@ -47,20 +50,23 @@ func TestStatementExplainer_StatementBudgetStartsAfterThePoolWait(t *testing.T) 
 		t.Fatalf("explain returned after %s, before the connection was free (%s)",
 			waited, hold)
 	}
+	if one.Stat().EmptyAcquireCount() <= before {
+		t.Fatal("explainer never waited for the pool's only connection")
+	}
 }
 
 func TestStatementExplainer_NoConnectIsNotMissingSelect(t *testing.T) {
 	_, pool, ctx := liveStore(t, DefaultLimits())
 	tbl := explainTable(t, ctx, pool)
-	id := statementID(t, ctx, pool, "SELECT v FROM "+tbl+" WHERE id = $1",
+	id, _ := statementSnapshot(t, ctx, pool, "SELECT v FROM "+tbl+" WHERE id = $1",
 		"FROM "+tbl+" WHERE id", 10)
 	db, role := tbl+"_noconn", tbl+"_noconn_r"
 	password := fmt.Sprintf("pw-%d", time.Now().UnixNano())
-	for _, sql := range []string{"CREATE DATABASE " + db,
+	for i, sql := range []string{"CREATE DATABASE " + db,
 		"REVOKE CONNECT ON DATABASE " + db + " FROM PUBLIC",
 		"CREATE ROLE " + role + " LOGIN PASSWORD '" + password + "' IN ROLE pg_monitor"} {
 		if _, err := pool.Exec(ctx, sql); err != nil {
-			t.Fatalf("%s: %v", sql, err)
+			t.Fatalf("set up denied connection, step %d: %v", i+1, err)
 		}
 	}
 	cfg := pool.Config().Copy()
@@ -76,7 +82,13 @@ func TestStatementExplainer_NoConnectIsNotMissingSelect(t *testing.T) {
 		_, _ = pool.Exec(bg, "DROP DATABASE "+db)
 		_, _ = pool.Exec(bg, "DROP ROLE "+role)
 	})
-	res := newExplainer(denied, cachedTexts(t, ctx, pool, id)).ExplainStatement(ctx, id)
+	// CONNECT is denied before any cache lookup. A delayed second read of
+	// pg_stat_statements can lose the entry to eviction during database setup.
+	unreachable := func(int64) (string, bool) {
+		t.Error("read statement text before acquiring a connection")
+		return "", false
+	}
+	res := newExplainer(denied, unreachable).ExplainStatement(ctx, id)
 	if res.Status != probes.StatusNoPrivilege || res.Reason != "insufficient_privilege" ||
 		res.Phase != probes.PhasePoolAcquire || len(res.Rows) != 0 {
 		t.Fatalf("explain without CONNECT = %+v, want no_privilege "+

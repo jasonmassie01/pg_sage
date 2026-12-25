@@ -39,7 +39,7 @@ func linkIdentityHandler(ids *chatops.Store) http.HandlerFunc {
 		dec := json.NewDecoder(r.Body)
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&req); err != nil {
-			sreErrorCode(w, "invalid JSON", "invalid_request", http.StatusBadRequest)
+			denyCode(w, "invalid JSON", "invalid_request", http.StatusBadRequest)
 			return
 		}
 		req.ID, req.UserEmail = 0, ""
@@ -47,9 +47,9 @@ func linkIdentityHandler(ids *chatops.Store) http.HandlerFunc {
 		got, err := ids.Link(r.Context(), req)
 		switch {
 		case errors.Is(err, chatops.ErrInvalidIdentity):
-			sreErrorCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
+			denyCode(w, err.Error(), "invalid_request", http.StatusBadRequest)
 		case errors.Is(err, chatops.ErrIdentityConflict):
-			sreErrorCode(w, err.Error(), "conflict", http.StatusConflict)
+			denyCode(w, err.Error(), "conflict", http.StatusConflict)
 		case err != nil:
 			internalError(w, r, "chatops link", err)
 		default:
@@ -64,13 +64,13 @@ func unlinkIdentityHandler(ids *chatops.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.Atoi(r.PathValue("id"))
 		if err != nil || id <= 0 {
-			sreErrorCode(w, "invalid identity id", "invalid_request", http.StatusBadRequest)
+			denyCode(w, "invalid identity id", "invalid_request", http.StatusBadRequest)
 			return
 		}
 		err = ids.Unlink(r.Context(), id)
 		switch {
 		case errors.Is(err, chatops.ErrNotFound):
-			sreErrorCode(w, "identity not found", "not_found", http.StatusNotFound)
+			denyCode(w, "identity not found", "not_found", http.StatusNotFound)
 		case err != nil:
 			internalError(w, r, "chatops unlink", err)
 		default:

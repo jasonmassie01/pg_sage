@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pg-sage/sidecar/internal/pgconf"
 	"github.com/pg-sage/sidecar/internal/sanitize"
+	"github.com/pg-sage/sidecar/internal/sqlident"
 )
 
 type databaseSettingPrior struct {
@@ -17,10 +18,7 @@ type databaseSettingPrior struct {
 }
 
 func databaseName(stmt pgconf.DatabaseStmt) string {
-	if strings.HasPrefix(stmt.Database, `"`) {
-		return unquoteIdentifier(stmt.Database)
-	}
-	return strings.ToLower(stmt.Database)
+	return sqlident.Unquote(stmt.Database)
 }
 
 // Capture only the database-wide entry (setrole=0), never a role/session

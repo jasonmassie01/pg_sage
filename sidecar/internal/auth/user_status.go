@@ -61,6 +61,9 @@ func setUserDisabledTx(
 	if err != nil {
 		return StatusChange{}, err
 	}
+	if changed, err := decidePending(ctx, tx, userID, disabled); err != nil || changed {
+		return StatusChange{Changed: changed}, err
+	}
 	if enabled != disabled {
 		return StatusChange{}, nil // already in the requested state
 	}

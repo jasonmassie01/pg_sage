@@ -71,8 +71,13 @@ func TestInternalError_OtherErrorsKeepThe500Body(t *testing.T) {
 	}
 	for name, err := range cases {
 		rec := serveInternalError(err)
+		var body map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
 		if rec.Code != http.StatusInternalServerError ||
-			strings.TrimSpace(rec.Body.String()) != `{"error":"internal error"}` ||
+			body["error"] != "internal error" || body["code"] != "internal_error" ||
+			len(body["ref"]) != 6 || body["fix"] == "" || len(body) != 4 ||
 			rec.Header().Get("Retry-After") != "" {
 			t.Errorf("%s: %d %s", name, rec.Code, rec.Body.String())
 		}

@@ -22,8 +22,7 @@ const CONFIG = {
   'llm.model': { value: 'old-model', source: 'yaml' },
   'llm.timeout_seconds': { value: '30', source: 'yaml' },
   'alerting.quiet_hours_start': { value: '22:00', source: 'yaml' },
-  'alerting.pagerduty_routing_key': { value: '', source: 'yaml' },
-  'alerting.check_interval_seconds': { value: '60', source: 'yaml' },
+  'alerting.cooldown_minutes': { value: '15', source: 'yaml' },
   'retention.snapshots_days': { value: '14', source: 'override' },
   'retention.explains_days': { value: '30', source: 'yaml' },
   execution_mode: { value: 'approval', source: 'db_override' },
@@ -82,16 +81,15 @@ describe('Settings save request per tab', () => {
     ], { 'llm.timeout_seconds': '45', 'llm.enabled': 'true', 'llm.api_key': 'sk-new-key' }],
     ['advanced', 'alerting', [
       ['setting-alerting.quiet_hours_start', 'change', '23:30'],
-      ['setting-alerting.pagerduty_routing_key', 'change', 'rk-test'],
-    ], { 'alerting.quiet_hours_start': '23:30', 'alerting.pagerduty_routing_key': 'rk-test' }],
+      ['setting-alerting.cooldown_minutes', 'change', '30'],
+    ], { 'alerting.quiet_hours_start': '23:30', 'alerting.cooldown_minutes': '30' }],
     ['advanced', 'retention', [['setting-retention.explains_days', 'change', '45']],
       { 'retention.explains_days': '45' }],
     ['simple', 'monitoring', [['setting-collector.interval_seconds', 'change', '30']],
       { 'collector.interval_seconds': '30' }],
     ['simple', 'ai-alerts', [
-      ['setting-alerting.check_interval_seconds', 'change', '120'],
       ['setting-llm.enabled', 'click'],
-    ], { 'alerting.check_interval_seconds': '120', 'llm.enabled': 'true' }],
+    ], { 'llm.enabled': 'true' }],
   ])('%s %s tab sends one PUT with exactly its edits', async (mode, tab, edits, body) => {
     localStorage.setItem('pg_sage_settings_mode', mode)
     render(<SettingsPage database="all" />)

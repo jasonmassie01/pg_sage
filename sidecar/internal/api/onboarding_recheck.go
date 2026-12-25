@@ -131,16 +131,16 @@ func resolveRecheck(w http.ResponseWriter, r *http.Request, src recheckSource) (
 		return nil, "", false
 	}
 	if name == "" || name == "all" {
-		jsonError(w, "choose one database to re-check (?database=)", http.StatusBadRequest)
+		deny(w, "choose one database to re-check (?database=)", http.StatusBadRequest)
 		return nil, "", false
 	}
 	hook, found := src.RecheckHook(name)
 	if !found {
-		jsonError(w, "database not found", http.StatusNotFound)
+		deny(w, "database not found", http.StatusNotFound)
 		return nil, "", false
 	}
 	if hook == nil {
-		jsonError(w, fmt.Sprintf("database %q has no first look to re-check: its "+
+		deny(w, fmt.Sprintf("database %q has no first look to re-check: its "+
 			"runtime is starting or stopped; try again once it is monitored", name),
 			http.StatusServiceUnavailable)
 		return nil, "", false

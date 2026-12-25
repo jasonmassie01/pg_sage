@@ -59,7 +59,8 @@ func (d *chatopsDeps) decidePlanCard(w http.ResponseWriter, r *http.Request,
 		err = store.Reject(r.Context(), id, fmt.Sprintf("rejected in %s by %s", a.Provider,
 			user.Email), user.ID)
 	} else {
-		_, err = store.ApproveWith(r.Context(), id, decision, user.ID)
+		ctx := changeplan.WithReviewUser(r.Context(), user.ID, user.CreatedAt)
+		_, err = store.ApproveWith(ctx, id, decision, user.ID)
 	}
 	if err != nil {
 		d.releasePlanCard(r, a, user)
@@ -84,14 +85,14 @@ func (d *chatopsDeps) checkPlanCard(w http.ResponseWriter, r *http.Request,
 		return t, false
 	}
 	if t.inst = d.mgr.GetInstance(t.card.Database); t.inst == nil || t.inst.Pool == nil {
-		sreErrorCode(w, "the card's database is not monitored", "not_found",
+		denyCode(w, "the card's database is not monitored", "not_found",
 			http.StatusNotFound)
 		return t, false
 	}
 	t.detail, err = chatPlanStores(t.inst).Detail(r.Context(), t.card.PlanID)
 	switch {
 	case errors.Is(err, changeplan.ErrNotFound):
-		sreErrorCode(w, "the card's plan no longer exists", "not_found", http.StatusNotFound)
+		denyCode(w, "the card's plan no longer exists", "not_found", http.StatusNotFound)
 		return t, false
 	case err != nil:
 		answerPlanFailure(w, r, ch, a, err)
@@ -101,13 +102,13 @@ func (d *chatopsDeps) checkPlanCard(w http.ResponseWriter, r *http.Request,
 			"plan_id", t.card.PlanID, "card", t.card.ID)
 		reply(ch, a, "Refused: this plan changed after the card was sent. Review the "+
 			"current version in the pg_sage app.")
-		sreErrorCode(w, "the plan changed after this card was sent", "content_changed",
+		denyCode(w, "the plan changed after this card was sent", "content_changed",
 			http.StatusConflict)
 		return t, false
 	case t.detail.Plan.Status != changeplan.StatusProposed:
 		reply(ch, a, fmt.Sprintf("Not decided: plan #%d is already %s. Review it in the "+
 			"pg_sage app.", t.card.PlanID, t.detail.Plan.Status))
-		sreErrorCode(w, "the plan is no longer awaiting a decision", "not_pending",
+		denyCode(w, "the plan is no longer awaiting a decision", "not_pending",
 			http.StatusConflict)
 		return t, false
 	}
@@ -122,7 +123,7 @@ func checkPlanCardUse(w http.ResponseWriter, r *http.Request, ch notify.Channel,
 	case card.ChannelID != ch.ID:
 		slog.Warn("plan card used from another channel", "card", card.ID,
 			"issued_to", card.ChannelID, "used_from", ch.ID)
-		sreErrorCode(w, "this card was sent to another channel", "wrong_channel",
+		denyCode(w, "this card was sent to another channel", "wrong_channel",
 			http.StatusForbidden)
 	case card.UsedAt != nil:
 		writePlanCardError(w, r, chatops.ErrCardUsed)
@@ -172,5 +173,5 @@ func refuseNotOffered(w http.ResponseWriter, ch notify.Channel, a chatops.Action
 	why string) {
 	reply(ch, a, "Not approved: "+why+"; that needs the pg_sage app. The card stays "+
 		"usable for what it offers.")
-	sreErrorCode(w, "not offered from chat: "+why, "not_offered", http.StatusConflict)
+	denyCode(w, "not offered from chat: "+why, "not_offered", http.StatusConflict)
 }

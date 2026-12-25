@@ -17,7 +17,7 @@ func TestPartitionDuplicateParentStatesLeafSize(t *testing.T) {
 	if len(items) != 1 || items[0].Object != "public.p_k2" {
 		t.Fatalf("duplicates: %v, want one for public.p_k2", rulesOf(items))
 	}
-	if want := "public.p_k2 (240 kB) is identical"; !strings.Contains(items[0].Detail, want) {
+	if want := "public.p_k2 (245,760 bytes) is identical"; !strings.Contains(items[0].Detail, want) {
 		t.Fatalf("detail %q does not contain %q", items[0].Detail, want)
 	}
 }
@@ -31,15 +31,15 @@ func TestPartitionRedundantParentStatesLeafSize(t *testing.T) {
 		long[i].Collations = []uint32{0, 0}
 	}
 	items, _ := DuplicateIndexes(append(short, long...))
-	if len(items) != 1 || !strings.Contains(items[0].Detail, "public.p_k (160 kB) lead") {
-		t.Fatalf("redundant: %+v, want public.p_k at 160 kB", items)
+	if len(items) != 1 || !strings.Contains(items[0].Detail, "public.p_k (163,840 bytes) lead") {
+		t.Fatalf("redundant: %+v, want public.p_k at 163,840 bytes", items)
 	}
 }
 
 // An ordinary index keeps its own size in the item, byte for byte.
 func TestPartitionOrdinaryDuplicateSizeUnchanged(t *testing.T) {
 	items, _ := DuplicateIndexes([]Index{btree(1, 10, "a", 1), btree(2, 10, "b", 1)})
-	if len(items) != 1 || !strings.Contains(items[0].Detail, "public.b (80 kB) is identical") {
+	if len(items) != 1 || !strings.Contains(items[0].Detail, "public.b (81,920 bytes) is identical") {
 		t.Fatalf("ordinary duplicate: %+v", items)
 	}
 }

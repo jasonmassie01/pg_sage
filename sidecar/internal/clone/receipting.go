@@ -23,8 +23,8 @@ type ReceiptingProvider struct {
 	backoff *CreateBackoff
 
 	mu      sync.Mutex
-	live    map[string]int64 // clone id -> receipt id
-	held    map[int64]bool   // receipts this process heartbeats
+	live    map[string]liveReceipt // clone ID to the original receipt identity
+	held    map[int64]bool         // receipts this process heartbeats
 	beating bool
 	beatErr error // the last heartbeat's error
 }
@@ -86,7 +86,7 @@ func NewReceiptingProvider(inner Provider, store *ReceiptStore,
 	}
 	cfg = receiptingDefaults(cfg)
 	return &ReceiptingProvider{inner: inner, store: store, cfg: cfg,
-		backoff: cfg.Backoff, live: map[string]int64{}, held: map[int64]bool{}}, nil
+		backoff: cfg.Backoff, live: map[string]liveReceipt{}, held: map[int64]bool{}}, nil
 }
 
 func receiptingDefaults(cfg ReceiptingConfig) ReceiptingConfig {
@@ -137,7 +137,7 @@ func (p *ReceiptingProvider) Create(ctx context.Context, spec CloneSpec) (Clone,
 		return Clone{}, p.unrecorded(receipt, created, err)
 	}
 	p.mu.Lock()
-	p.live[created.ID] = receipt.ID
+	p.live[created.ID] = liveReceipt{receipt.ID, receipt.DeploymentID, receipt.Name}
 	p.mu.Unlock()
 	return created, nil
 }
@@ -179,19 +179,14 @@ func (p *ReceiptingProvider) createFailed(receipt Receipt, cause error) error {
 	return cause
 }
 
-// unrecorded tears down a clone whose receipt could not name it: a clone
-// no receipt names must not outlive this call.
+// unrecorded attempts immediate teardown if the original receipt is
+// still unbound. A late response cannot retake a reaper's claim.
 func (p *ReceiptingProvider) unrecorded(receipt Receipt, created Clone, cause error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
 	defer cancel()
-	err := fmt.Errorf("clone %s created but receipt %d could not record it: %w",
-		created.ID, receipt.ID, cause)
-	if derr := p.inner.Destroy(ctx, created); derr != nil {
-		return errors.Join(err, fmt.Errorf("destroy unrecorded clone %s: %w", created.ID,
-			derr))
-	}
-	if _, merr := p.store.MarkCreateFailed(ctx, receipt.ID, false); merr != nil {
-		return errors.Join(err, fmt.Errorf("close receipt %d: %w", receipt.ID, merr))
+	err := fmt.Errorf("receipt %d: %w", receipt.ID, cleanupFailure{"recording a clone", cause})
+	if derr := p.store.cleanupUnbound(ctx, p.inner, receipt, created); derr != nil {
+		return errors.Join(err, cleanupFailure{"immediate cleanup", derr})
 	}
 	return err
 }
@@ -214,28 +209,22 @@ func uncertainCreate(err error) bool {
 // reaper to retry once it expires.
 func (p *ReceiptingProvider) Destroy(ctx context.Context, target Clone) error {
 	p.mu.Lock()
-	id, ok := p.live[target.ID]
+	owner, ok := p.live[target.ID]
 	delete(p.live, target.ID)
-	delete(p.held, id)
+	delete(p.held, owner.id)
 	p.mu.Unlock()
 	if !ok {
 		return fmt.Errorf("%w: clone %q was not created by this provider", ErrReceiptNotFound,
 			target.ID)
 	}
-	// Teardown is attempted even when the receipt cannot be moved: removing
-	// a copy of production data is always the safe direction.
-	_, markErr := p.store.MarkDestroying(ctx, id)
-	if err := p.inner.Destroy(ctx, target); err != nil {
-		return errors.Join(fmt.Errorf("destroy clone %s (receipt %d left for the reaper): %w",
-			target.ID, id, err), markErr)
+	// The owner can return after the reaper completed cleanup. Its old
+	// in-memory map is no longer sufficient authority to delete a ref.
+	claim, err := p.store.claimLive(ctx, owner, target.ID, p.cfg)
+	if err != nil {
+		return fmt.Errorf("claim receipt %d for cleanup: %w", owner.id, err)
 	}
-	if markErr != nil {
-		return fmt.Errorf("clone %s destroyed but receipt %d still says ready: %w",
-			target.ID, id, markErr)
-	}
-	if _, err := p.store.MarkDestroyed(ctx, id); err != nil {
-		return fmt.Errorf("clone %s destroyed but receipt %d not closed: %w", target.ID, id,
-			err)
+	if _, err := p.store.finishCleanup(ctx, p.inner, claim, target, ownerRelease); err != nil {
+		return fmt.Errorf("receipt %d left for the reaper: %w", owner.id, err)
 	}
 	return nil
 }
@@ -251,8 +240,8 @@ type ReceiptNamer interface {
 func (p *ReceiptingProvider) ReceiptOf(cloneID string) (int64, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	id, ok := p.live[cloneID]
-	return id, ok
+	owner, ok := p.live[cloneID]
+	return owner.id, ok
 }
 
 // SnapshotAge is the inner provider's.

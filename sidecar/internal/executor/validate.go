@@ -3,9 +3,9 @@ package executor
 import (
 	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
 
+	"github.com/pg-sage/sidecar/internal/backendguard"
 	"github.com/pg-sage/sidecar/internal/pgconf"
 )
 
@@ -35,11 +35,6 @@ var allowedPrefixes = []string{
 	"REVOKE ",
 	"GRANT ",
 }
-
-var backendSignalPattern = regexp.MustCompile(
-	`(?i)^\s*SELECT\s+PG_(CANCEL|TERMINATE)_BACKEND\s*` +
-		`\(\s*([0-9]+)\s*\)\s*;?\s*$`,
-)
 
 const migrationIdentifier = `(?:"(?:[^"]|"")*"|[A-Z_][A-Z0-9_$]*)`
 
@@ -96,6 +91,9 @@ func ValidateExecutorSQL(sql string) error {
 			return err
 		}
 		if err := checkIndexCallSchemas(trimmed, prefix); err != nil {
+			return err
+		}
+		if err := validateIndexName(trimmed, normalized, prefix); err != nil {
 			return err
 		}
 		return checkParseTree(trimmed)
@@ -245,15 +243,7 @@ func checkSelectPattern(upper string) error {
 }
 
 func parseBackendSignal(sql string) (string, int, bool) {
-	matches := backendSignalPattern.FindStringSubmatch(sql)
-	if len(matches) != 3 {
-		return "", 0, false
-	}
-	pid, err := strconv.Atoi(matches[2])
-	if err != nil || pid <= 0 {
-		return "", 0, false
-	}
-	return strings.ToLower(matches[1]), pid, true
+	return backendguard.ParseSignal(sql)
 }
 
 // checkAlterTableSubcmd verifies that the ALTER TABLE statement
@@ -418,6 +408,16 @@ func checkReloptionAllowlist(upper string) error {
 	for _, opt := range stmt.Options {
 		if err := pgconf.CheckExecutableReloption(opt, stmt.Reset); err != nil {
 			return fmt.Errorf("%w: %v", ErrDisallowedSQL, err)
+		}
+	}
+	return nil
+}
+
+func validateIndexName(trimmed, normalized, prefix string) error {
+	if prefix == "CREATE INDEX" || prefix == "CREATE UNIQUE INDEX" {
+		_, _, name, _, ok := parsedIndex(trimmed)
+		if ok && name == "" || !ok && extractIndexName(normalized) == "" {
+			return fmt.Errorf("%w: an index needs a name so it can be undone", ErrDisallowedSQL)
 		}
 	}
 	return nil

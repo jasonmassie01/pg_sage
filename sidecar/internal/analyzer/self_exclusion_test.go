@@ -49,7 +49,9 @@ func appConn(t *testing.T, app string) *pgx.Conn {
 // pg_sage's own sessions (its collector locks every sequence it reads,
 // clone schemas' included) must not make a clone family look in use.
 func TestCloneSessionsIgnorePgSageBackends(t *testing.T) {
-	pool := phase2Pool(t)
+	// All setup must be on tagged connections. A second untagged connection
+	// can otherwise report the fixture DDL as a real application's last query.
+	pool := sagePool(t)
 	ctx := context.Background()
 	for _, s := range []string{"DROP SCHEMA IF EXISTS tenant_990002 CASCADE",
 		"CREATE SCHEMA tenant_990002", "CREATE TABLE tenant_990002.orders (id int)"} {
@@ -92,12 +94,15 @@ func TestCloneSessionsIgnorePgSageBackends(t *testing.T) {
 	if _, err := appTx.Exec(ctx, "LOCK TABLE tenant_990002.orders IN ACCESS SHARE MODE"); err != nil {
 		t.Fatal(err)
 	}
-	schemas, _, err = a.loadCloneSessions(ctx)
+	schemas, queries, err = a.loadCloneSessions(ctx)
 	if err != nil {
 		t.Fatalf("load sessions: %v", err)
 	}
 	if !schemas["tenant_990002"] {
 		t.Fatalf("application lock not seen: %v", schemas)
+	}
+	if !strings.Contains(strings.Join(queries, "\n"), "lock table tenant_990002.orders") {
+		t.Fatal("the application's statement was filtered along with pg_sage's")
 	}
 }
 

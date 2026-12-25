@@ -19,6 +19,7 @@ import (
 
 	"github.com/pg-sage/sidecar/internal/earned"
 	"github.com/pg-sage/sidecar/internal/policy"
+	"github.com/pg-sage/sidecar/internal/sqlident"
 )
 
 // token is one lexical unit of a statement: a word (lower-cased), a
@@ -88,7 +89,10 @@ func tokenize(sql string) []token {
 		case r == '\'' || r == '"':
 			var text string
 			text, i = quoted(src, i)
-			out = append(out, token{text: unquoteIdentifier(text)})
+			if r == '"' && len(text) >= 2 && simpleIdentifier.MatchString(text[1:len(text)-1]) {
+				text = sqlident.Unquote(text)
+			}
+			out = append(out, token{text: text})
 		case strings.ContainsRune(punctuation, r):
 			out = append(out, token{text: string(r), punct: true})
 			i++
@@ -127,15 +131,6 @@ func quoted(src []rune, i int) (string, int) {
 		j++
 	}
 	return string(src[i:]), len(src)
-}
-
-// unquoteIdentifier drops the quotes of an identifier that needs none.
-func unquoteIdentifier(text string) string {
-	if len(text) >= 2 && text[0] == '"' && text[len(text)-1] == '"' &&
-		simpleIdentifier.MatchString(text[1:len(text)-1]) {
-		return text[1 : len(text)-1]
-	}
-	return text
 }
 
 func join(toks []token) string {

@@ -38,7 +38,7 @@ export function casePresentation(row) {
   const blocks = measurement(detail.delta_temp_blks_written)
   const seconds = measurement(detail.interval_seconds)
   let title = row.title
-  let observed = 'See the reported condition and supporting evidence in this case.'
+  let observed = 'See the reported condition and supporting evidence in this issue.'
   let consequence = 'The effect on applications and users has not been established.'
   let glossary = null
 
@@ -182,14 +182,20 @@ const RECOMMENDATION_STATES = new Set(['proposed', 'approved', 'applying', 'appl
 // no recommendation lifecycle to report.
 function recommendationStep(row) {
   if (row.recommendation_unknown) {
-    return 'Whether pg_sage already tried this change could not be read. Review its history in Actions before acting.'
+    return 'Whether pg_sage already tried this change could not be read. Review its history in Changes before acting.'
   }
   const rec = row.recommendation
   if (!rec) return null
   if (!RECOMMENDATION_STATES.has(rec.state)) {
-    return 'Recommendation state unknown. Review it in Actions before acting.'
+    return 'Recommendation state unknown. Review it in Changes before acting.'
   }
   return rec.state !== 'proposed' && rec.next_step ? rec.next_step : null
+}
+
+export function linkedPlans(plans) {
+  return Array.isArray(plans)
+    ? plans.filter(p => Number.isSafeInteger(p?.id) && p.id > 0)
+    : []
 }
 
 export function actionAvailability(row) {
@@ -206,10 +212,17 @@ export function actionAvailability(row) {
     !['expired', 'blocked'].includes(action.lifecycle_state))) {
     return 'Check recent activity and review the pending change before deciding.'
   }
-  if (!candidate) return 'No proposed change is attached. Review the evidence or ask Sage to explain what needs investigation.'
-  if (/observation/i.test(reason)) return 'Database changes are disabled in Observation mode. You can review this proposal in Actions.'
-  if (/provider_unsupported|provider unsupported/i.test(reason)) return 'pg_sage cannot run this proposed action for this connection. Review the proposal and available procedure in Actions.'
-  if (/permission|privilege/i.test(reason)) return 'This connection lacks permission for the proposed change. Review the required authority in Actions.'
-  if (reason || candidate.policy_decision?.decision === 'blocked') return 'The proposed change is blocked. Review the recorded restriction in Actions before choosing a next step.'
-  return 'A proposed change is attached. Review its evidence, restrictions and decision requirements in Actions.'
+  if (!candidate && linkedPlans(row.plans).length) {
+    return 'Review the linked plan and its current status in Changes.'
+  }
+  if (!candidate) {
+    return 'No proposed change is attached to this issue. Review the evidence or ask Sage to explain.'
+  }
+  // The policy gate's code is observe_only (policy/gate.go); older rows say observation.
+  if (/observe_only|observation/i.test(reason)) return 'Database changes are disabled in Observation mode. You can review this proposal in Changes.'
+  if (/provider_unsupported|provider unsupported/i.test(reason)) return 'pg_sage cannot run this proposed action for this connection. Review the proposal and available procedure in Changes.'
+  if (/permission|privilege/i.test(reason)) return 'This connection lacks permission for the proposed change. Review the required authority in Changes.'
+  if (reason) return `The proposed change is blocked: ${reason.replaceAll('_', ' ')}. Review it in Changes before choosing a next step.`
+  if (candidate.policy_decision?.decision === 'blocked') return 'The proposed change is blocked. Review it in Changes before choosing a next step.'
+  return 'A proposed change is attached. Review its evidence, restrictions and decision requirements in Changes.'
 }

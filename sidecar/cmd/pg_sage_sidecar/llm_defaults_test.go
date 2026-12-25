@@ -13,8 +13,8 @@ import (
 )
 
 // LLM features default on. Wiring with config.DefaultConfig(): without
-// an endpoint and key every LLM-backed component stays out (deterministic
-// paths only); with them the same defaults wire the LLM components.
+// a usable endpoint, model and authentication, every LLM-backed component
+// stays out. With them the same defaults wire the LLM components.
 
 func standaloneDefaultsRuntime(t *testing.T, endpoint, key string) *databaseRuntime {
 	t.Helper()
@@ -39,7 +39,7 @@ func TestDefaultsWithoutLLMWireDeterministicRuntime(t *testing.T) {
 		!cfg.Tuning.Enabled {
 		t.Fatal("precondition: llm, advisor, optimizer and tuning default on")
 	}
-	if rt.llmOn {
+	if rt.modelReady() {
 		t.Fatal("llmOn = true with no endpoint or key")
 	}
 	if agent := rt.newTuningAgent(nil); agent != nil {
@@ -61,7 +61,7 @@ func TestDefaultsWithoutLLMWireDeterministicRuntime(t *testing.T) {
 
 func TestDefaultsWithLLMWireLLMComponents(t *testing.T) {
 	rt := standaloneDefaultsRuntime(t, "http://127.0.0.1:1/v1", "fixture-key")
-	if !rt.llmOn {
+	if !rt.modelReady() {
 		t.Fatal("llmOn = false with endpoint and key configured")
 	}
 	if rt.newTuningAgent(nil) == nil {
@@ -97,7 +97,7 @@ func TestExplicitOptOutsWinWithConfiguredLLM(t *testing.T) {
 	llmClient = llm.New(&cfg.LLM, nil)
 	llmMgr = newStandaloneLLMManager(llmClient)
 	rt.resolveLLM()
-	if rt.llmOn {
+	if rt.modelReady() {
 		t.Error("llm.enabled=false left llmOn true")
 	}
 }
@@ -159,7 +159,10 @@ func TestLLMSetupNoticeLoggedOncePerProcess(t *testing.T) {
 
 func TestLLMSetupNoticeSilentWhenConfiguredOrOff(t *testing.T) {
 	for _, mutate := range []func(*config.Config){
-		func(c *config.Config) { c.LLM.Endpoint, c.LLM.APIKey = "http://x/v1", "k" },
+		func(c *config.Config) {
+			c.LLM.Endpoint, c.LLM.APIKey = "https://model.example/v1", "fixture"
+			c.LLM.Model = "setup-test-model"
+		},
 		func(c *config.Config) { c.LLM.Enabled = false },
 	} {
 		preserveFleetRuntimeGlobals(t)
@@ -174,5 +177,21 @@ func TestLLMSetupNoticeSilentWhenConfiguredOrOff(t *testing.T) {
 		if strings.Contains(out, "llm.api_key") {
 			t.Errorf("setup notice logged for a configured or disabled LLM: %q", out)
 		}
+	}
+}
+
+func TestLLMSetupNoticeRequiresAModelEvenWithEndpointAndKey(t *testing.T) {
+	preserveFleetRuntimeGlobals(t)
+	cfg = config.DefaultConfig()
+	cfg.LLM.Endpoint, cfg.LLM.APIKey = "https://model.example/v1", "fixture"
+	cfg.LLM.Model = ""
+	configController = nil
+	out := captureStderr(t, func() {
+		if err := initializeConfigController(nil); err != nil {
+			t.Errorf("initializeConfigController: %v", err)
+		}
+	})
+	if strings.Count(out, "llm.model") != 1 || !strings.Contains(out, "deterministic") {
+		t.Fatalf("missing model should explain deterministic startup once, got %q", out)
 	}
 }

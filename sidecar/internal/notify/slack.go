@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/pg-sage/sidecar/internal/words"
 )
 
 // Slack Block Kit limits: header plain_text 150 chars, section text
@@ -101,7 +103,7 @@ func buildSlackPayload(evt Event) ([]byte, error) {
 		})
 	}
 
-	ts := time.Now().UTC().Format(time.RFC3339)
+	ts := words.SlackTime(evt.deliveryTime())
 	blocks = append(blocks, map[string]any{
 		"type": "context",
 		"elements": []map[string]any{
@@ -114,7 +116,7 @@ func buildSlackPayload(evt Event) ([]byte, error) {
 		},
 	})
 
-	return json.Marshal(map[string]any{"blocks": blocks})
+	return json.Marshal(map[string]any{"text": header, "blocks": blocks})
 }
 
 func postSlackWebhook(

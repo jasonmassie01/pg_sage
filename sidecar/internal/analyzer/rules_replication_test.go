@@ -11,38 +11,6 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// humanBytes
-// ---------------------------------------------------------------------------
-
-func TestHumanBytes_Zero(t *testing.T) {
-	assert.Equal(t, "0 B", humanBytes(0))
-}
-
-func TestHumanBytes_SubKB(t *testing.T) {
-	assert.Equal(t, "1023 B", humanBytes(1023))
-}
-
-func TestHumanBytes_ExactlyOneKB(t *testing.T) {
-	assert.Equal(t, "1.0 KB", humanBytes(1024))
-}
-
-func TestHumanBytes_FractionalKB(t *testing.T) {
-	assert.Equal(t, "1.5 KB", humanBytes(1536))
-}
-
-func TestHumanBytes_ExactlyOneMB(t *testing.T) {
-	assert.Equal(t, "1.0 MB", humanBytes(1<<20))
-}
-
-func TestHumanBytes_ExactlyOneGB(t *testing.T) {
-	assert.Equal(t, "1.0 GB", humanBytes(1<<30))
-}
-
-func TestHumanBytes_ExactlyOneTB(t *testing.T) {
-	assert.Equal(t, "1.0 TB", humanBytes(1<<40))
-}
-
-// ---------------------------------------------------------------------------
 // ruleInactiveSlots — slow active replication slot detection
 // ---------------------------------------------------------------------------
 

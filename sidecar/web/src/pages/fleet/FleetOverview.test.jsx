@@ -21,6 +21,13 @@ vi.mock('../../components/TokenBudgetBanner', () => ({
 
 vi.mock('../../hooks/useAPI', () => ({
   useAPI: url => {
+    if (url === '/api/v1/admission') {
+      const databases = [
+        { database: 'analytics', ok: false, mode: 'unavailable' },
+        { database: 'prod', ok: true, mode: 'declared_capacity' },
+      ]
+      return { data: { databases }, loading: false, error: null, refetch: vi.fn() }
+    }
     if (url && url.startsWith('/api/v1/cases')) {
       return {
         data: {
@@ -87,6 +94,8 @@ describe('FleetOverview', () => {
       .toHaveTextContent(/cloud provider credentials/i)
     expect(screen.getByTestId('provider-readiness-matrix'))
       .toBeInTheDocument()
+    expect(screen.getByTestId('index-admission-prod')).toHaveTextContent('Admitted')
+    expect(screen.getByTestId('index-admission-analytics')).toHaveTextContent('Withheld')
     expect(screen.queryByTestId('db-list')).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId('overview-tab-top-cases'))

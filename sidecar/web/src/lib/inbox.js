@@ -1,3 +1,5 @@
+import { formatClock, intlTimeZone } from './time'
+
 // inbox.js: the wording and arithmetic of the Inbox (ux-01b), kept out of
 // the components so the badge and the page say the same thing.
 
@@ -10,6 +12,7 @@ export const KIND_LABELS = Object.freeze({
   autonomy_promotion: ['Autonomy promotion', 'autonomy promotions'],
   fact: ['Fact', 'facts'],
   runbook_signature: ['Runbook signature', 'runbook signatures'],
+  advice: ['Follow-up', 'follow-ups'],
   agent_request: ['Agent request', 'agent requests'],
   policy_exception: ['Policy exception', 'policy exceptions'],
 })
@@ -87,37 +90,56 @@ export function changesSince(rows, from) {
   })
 }
 
-const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday',
-  'Saturday']
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct',
-  'Nov', 'Dec']
+// calendarDay is a time's date and weekday in the zone the header picked.
+function calendarDay(value) {
+  const parts = {}
+  const format = new Intl.DateTimeFormat('en-US', { timeZone: intlTimeZone(),
+    year: 'numeric', month: 'short', day: 'numeric', weekday: 'long' })
+  for (const part of format.formatToParts(new Date(value))) parts[part.type] = part.value
+  return parts
+}
 
-// sinceLabel words a seen time against now (local time): "since 09:30"
-// today, "since Tuesday" within the week, else "since Nov 3".
+// sinceLabel words a seen time against now, on the calendar and clock of
+// the zone the header picked (lib/time): "since 09:30 CST" today, "since
+// Tuesday" within the week, else "since Nov 3".
 export function sinceLabel(from, now = Date.now()) {
-  const d = new Date(from)
-  const today = new Date(now)
-  if (d.toDateString() === today.toDateString()) {
-    return `since ${String(d.getHours()).padStart(2, '0')}:`
-      + `${String(d.getMinutes()).padStart(2, '0')}`
+  const d = calendarDay(from)
+  const today = calendarDay(now)
+  if (d.year === today.year && d.month === today.month && d.day === today.day) {
+    return `since ${formatClock(from)}`
   }
-  if (now - from < 7 * DAY_MS) return `since ${WEEKDAYS[d.getDay()]}`
-  return `since ${MONTHS[d.getMonth()]} ${d.getDate()}`
+  if (now - from < 7 * DAY_MS) return `since ${d.weekday}`
+  return `since ${d.month} ${d.day}`
 }
 
 // MEASURED: the verdicts judged on a measurement (outcomes.Summarize).
 const MEASURED = new Set(['improved', 'no_change', 'regressed'])
 
-// goalSentence is the empty state, built from counts: "Nothing needs you."
-// and, when changes ran, "6 changes since Tuesday, all verified." A partial
-// count (see ledgerGaps) is "At least 6" and never claims "all verified".
+export function unsupportedEffect(r) {
+  return ['improved', 'no_change'].includes(r.verdict) &&
+    !!r.measured_reason && !Number.isFinite(r.measured?.change_pct)
+}
+
+export function clearOutcomes(changes) {
+  return changes.every(r => r.verdict === 'improved' && !unsupportedEffect(r) &&
+    !r.outstanding &&
+    (!r.rollback_state || ['available', 'not_reversible'].includes(r.rollback_state)))
+}
+
+// Report adverse results separately. A measurement can confirm harm.
 export function goalSentence(changes, when, partial = false) {
-  if (!changes.length) return 'Nothing needs you.'
-  const verified = changes.filter(r => MEASURED.has(r.verdict)).length
+  if (!changes.length) {
+    return partial ? 'Coverage incomplete.' : `No requests here. No recorded changes ${when}.`
+  }
+  const verified = changes.filter(r => MEASURED.has(r.verdict) && !unsupportedEffect(r)).length
+  const regressions = changes.filter(r => r.verdict === 'regressed').length
   const noun = changes.length === 1 ? 'change' : 'changes'
-  const count = `${partial ? 'At least ' : ''}${changes.length} ${noun}`
-  const tail = verified === changes.length && !partial ? 'all verified' : `${verified} verified`
-  return `Nothing needs you. ${count} ${when}, ${tail}.`
+  const count = `${partial ? 'At least ' : ''}${changes.length} ${noun} ${when}`
+  const good = clearOutcomes(changes)
+  if (good && !partial) return `No requests here. ${count} marked improved.`
+  const tail = regressions ? `${regressions} regression${regressions === 1 ? '' : 's'}`
+    : `${verified} verified`
+  return `${count}, ${tail}.${partial ? ' Coverage incomplete.' : ''}`
 }
 
 // LEDGER_PAGE is the outcome ledger's default page (outcomes.DefaultLimit).

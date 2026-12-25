@@ -38,7 +38,8 @@ func (o *briefingOwner) Prepare(
 	}
 	next := desired.Config.Briefing
 	if err := briefing.ValidateSchedule(next.Schedule); err != nil {
-		return nil, fmt.Errorf("briefing.schedule %q: %w", next.Schedule, err)
+		return nil, fmt.Errorf("%w: briefing.schedule %q: %w",
+			config.ErrInvalidCandidate, next.Schedule, err)
 	}
 	prevCfg := desired.Config
 	if active.Config != nil {
@@ -177,7 +178,7 @@ func startBriefingRollup() {
 	if parent == nil {
 		parent = context.Background()
 	}
-	interval := orchestratorInterval(cfg)
+	interval := min(orchestratorInterval(cfg), time.Minute)
 	briefingRollupLoop.mu.Lock()
 	defer briefingRollupLoop.mu.Unlock()
 	stopBriefingRollupLocked()

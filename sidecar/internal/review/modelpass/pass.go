@@ -23,6 +23,7 @@ type pass struct {
 	seed      []agentloop.Evidence
 	tools     []agentloop.Tool
 	ren       renamer
+	tokens    map[string]string
 	byID      map[string]candidate.Candidate
 	kept      map[int]int
 	droppedOf map[int][]agentloop.DroppedClaim
@@ -43,8 +44,21 @@ func newPass(s Settings, d Deps, in Input) (*pass, error) {
 		d.Now = time.Now
 	}
 	p := &pass{s: s, d: d, in: in, seed: seed, tools: tools(in.Pack, views),
-		ren: newRenamer(in.Pack.Pseudonyms), byID: map[string]candidate.Candidate{},
+		ren: newRenamer(in.Pack.Pseudonyms), tokens: candidateTokens(in.Candidates),
+		byID: map[string]candidate.Candidate{},
 		kept: map[int]int{}, droppedOf: map[int][]agentloop.DroppedClaim{}}
+	if d.ReadProbe != nil {
+		p.tools = append(p.tools, agentloop.Tool{Name: "read_review_signal", Cost: 1,
+			Description: "Read locks, vacuum or local index use, or query regression. " +
+				"Regression gives two completed hours (prior, recent) and an overlapping " +
+				"24-hour aggregate. A missing pair cannot establish a regression.",
+			Parameters: json.RawMessage(`{"type":"object","properties":{"topic":{"type":"string",
+    "enum":["vacuum","locks","index_usage","regression"]}},
+    "required":["topic"],"additionalProperties":false}`), Run: d.ReadProbe})
+	}
+	if d.ReadHistory != nil {
+		p.tools = append(p.tools, historyTool(d))
+	}
 	for _, c := range in.Candidates {
 		p.byID[c.ID] = c
 	}
@@ -52,9 +66,15 @@ func newPass(s Settings, d Deps, in Input) (*pass, error) {
 }
 
 func (p *pass) config(task string, final agentloop.Final) agentloop.Config {
-	return agentloop.Config{System: p.systemPrompt(), Task: task, Tools: p.tools,
+	system := p.systemPrompt()
+	if final.Name == refuteName {
+		system = "Refute only kept candidates contradicted by evidence. Reserve the last turn for " +
+			refuteName + ". Submit an empty refutations array if none qualify. " + reviewAnswerRules
+	}
+	cfg := agentloop.Config{System: system, Task: task, Tools: p.tools,
 		Final: final, Seed: p.seed, Budget: p.d.Budget, Protocol: p.d.Protocol,
 		Ground: nil, MaxClaims: maxItemClaims, Now: p.d.Now}
+	return p.limitEvidence(cfg)
 }
 
 func (p *pass) rankConfig() agentloop.Config {
@@ -63,16 +83,48 @@ func (p *pass) rankConfig() agentloop.Config {
 			"the report. Every entry's claims cite evidence aliases."})
 }
 
+// Every final tool checks prose against the evidence of its surviving claims.
+const reviewAnswerRules = "Use only listed tools and SQL only in a listed history tool. " +
+	"Never change or approve data. Return no SQL.\n" +
+	"Use the seeded evidence first. Never repeat a read or fetch a candidate or section " +
+	"just to confirm supplied facts. If a gap matters, group independent reads together " +
+	"when possible. Submit promptly. Prefer one or two short claims per entry and at most " +
+	"one brief hypothesis for each distinct risk. Avoid repeating the report.\n" +
+	"Give each entry at least one and up to five distinct claims. Cite each in " +
+	"evidence_ids using only issued evidence aliases (E1, E2), never fact paths. " +
+	"Keep candidate_id, link IDs and rank in their structured fields. " +
+	"Cite the candidate for reversibility and respect its reversible flag.\n" +
+	"Keep claim text, title, kind, target, rationale, report text, attack and argument " +
+	"qualitative. Omit names, digits, query IDs, aliases, durations and numeric predictions " +
+	"from prose even if shown. Describe targets by role. Never spell out measurements.\n" +
+	"Use 'Time per call increased between comparable windows.' only if both windows support it. " +
+	"If no cited comparison is available say 'These observations lack a comparable prior " +
+	"window.' Note workload shifts. Keep claims within the surveyed objects and times. " +
+	"A zero count differs from a null or missing value. Give one metric per comparison. " +
+	"Describe direction without asserting a zero baseline. Do not infer object purpose " +
+	"from a name or machine role from local counters. Separate point samples from earlier " +
+	"windows, local from replica use and predictions from measured outcomes. No sample can " +
+	"exclude all blockers. Label possible causes as hypotheses and name a test. " +
+	"Identify missing evidence and abstain when uncertain.\n" +
+	"Use numbers only for a standalone observed index claim in exactly this form " +
+	"'public.idx had 0 scans' or 'public.idx is 8192 bytes'. Copy the exact qualified name " +
+	"and raw integer scans or size_bytes from the matching index/idx/ fact in scope. Cite " +
+	"that fact's alias. A candidate alias alone cannot support a measurement.\n" +
+	llm.UntrustedDataRule
+
 func (p *pass) systemPrompt() string {
+	if p.in.Discovery {
+		return "Investigate query regressions, vacuum debt and index usage. " +
+			"There are no candidates. Use an empty ranking. Compare available evidence, " +
+			"check a competing explanation via bounded reads and consider parameter changes " +
+			"or contention. Reserve the last turn for submit_review. Even if evidence is " +
+			`insufficient, call submit_review with {"ranking":[]} to abstain. ` + reviewAnswerRules
+	}
 	return fmt.Sprintf("You are Sage Review's model for the PostgreSQL database %q. "+
 		"pg_sage's deterministic generators proposed the candidates below. Rank the ones "+
-		"worth doing, attack each (what could make it wrong), link related ones, propose "+
-		"hypotheses the generators missed and write one short text per dimension. "+
-		"You cannot run SQL, change anything or approve anything: your answer has no SQL "+
-		"field and any SQL you write is shown to a person as prose. Every claim must "+
-		"cite the aliases of the evidence it rests on and every number in it must appear "+
-		"in that evidence; anything else is dropped.\n%s", p.in.Database,
-		llm.UntrustedDataRule)
+		"worth doing, challenge their assumptions, link related ones, propose "+
+		"hypotheses the generators missed and write one short text per dimension. ",
+		p.in.Database) + reviewAnswerRules
 }
 
 func (p *pass) rankTask() string {
@@ -85,12 +137,19 @@ func (p *pass) rankTask() string {
 				d.Letter, d.Score, d.Coverage)
 		}
 	}
-	b.WriteString("\nCandidates (candidate_id, alias):")
-	for i, c := range p.in.Candidates {
-		fmt.Fprintf(&b, "\n- %s is E%d", c.ID, i+1)
+	if p.in.Discovery {
+		b.WriteString(" Identify a discriminating observation or abstain.")
+		return b.String()
 	}
-	b.WriteString("\nRank every candidate you keep from 1; decision is keep, drop or " +
-		"needs_evidence.")
+	b.WriteString("\nCandidates (candidate_id is the candidate alias):")
+	for _, c := range p.in.Candidates {
+		fmt.Fprintf(&b, "\n- %s", p.tokens[c.ID])
+	}
+	b.WriteString("\nGive each candidate a positive integer rank starting at 1, " +
+		"including drop and needs_evidence. Only keep counts as a vote to proceed. " +
+		"For candidate_id and link endpoints, use the exact candidate alias " +
+		"(for example E1). " +
+		"Describe reversibility only as stated by the candidate's reversible flag.")
 	return b.String()
 }
 
@@ -105,6 +164,11 @@ type passResult struct {
 
 // run executes the runs, checks each answer and combines them.
 func (p *pass) run(ctx context.Context) passResult {
+	if !p.d.SampleDeadline.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, p.d.SampleDeadline)
+		defer cancel()
+	}
 	if p.s.Consensus == config.ReviewConsensusRefute && p.s.Runs > 1 {
 		return p.runRefute(ctx)
 	}
@@ -170,7 +234,8 @@ func (p *pass) check(runs []runOutcome) []checked {
 }
 
 func (p *pass) checkAnswer(o *runOutcome, s submitted) checked {
-	c := &checker{attempt: o.attempt, evidence: o.res.Evidence, known: p.known()}
+	c := &checker{runID: p.in.RunID, attempt: o.attempt, evidence: o.res.Evidence,
+		known: p.known(), tokens: p.tokens}
 	a := checked{attempt: o.attempt, ranking: c.rankings(s.Ranking), links: c.links(s.Links),
 		hypotheses: c.hypotheses(s.Hypotheses), reports: c.reports(s.Report)}
 	a.rejected, a.dropped = c.rejected, append(append([]agentloop.DroppedClaim(nil),
@@ -179,10 +244,13 @@ func (p *pass) checkAnswer(o *runOutcome, s submitted) checked {
 	return a
 }
 
-func (p *pass) known() map[string]bool {
-	k := make(map[string]bool, len(p.byID))
-	for id := range p.byID {
-		k[id] = true
+func (p *pass) known() map[string]map[string]bool {
+	k := make(map[string]map[string]bool, len(p.byID))
+	for id, candidate := range p.byID {
+		k[id] = make(map[string]bool)
+		for _, fact := range candidate.EvidenceIDs {
+			k[id][p.ren.hideID(fact)] = true
+		}
 	}
 	return k
 }

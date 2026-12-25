@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,8 +122,10 @@ func TestAgentActivityRouteErrors(t *testing.T) {
 			t.Errorf("%v: %d, want %d", c.err, code, c.code)
 		}
 	}
-	if code, _ := doJSON(t, activityMux(nil), operatorUser(), "GET", path, nil); code !=
-		http.StatusServiceUnavailable {
-		t.Errorf("no reader: %d, want 503", code)
+	code, body := doJSON(t, activityMux(nil), operatorUser(), "GET", path, nil)
+	msg, _ := body["error"].(string)
+	if code != http.StatusServiceUnavailable || body["code"] != "unavailable" ||
+		!strings.Contains(msg, "sign-in database") || !strings.Contains(msg, "retry") {
+		t.Errorf("no reader: %d %v, want 503 and connection guidance", code, body)
 	}
 }

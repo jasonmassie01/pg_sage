@@ -26,10 +26,13 @@ func bootstrapAdminUser(
 	if err != nil {
 		return err
 	}
+	lookup, done := context.WithTimeout(ctx, metaDBTimeout)
 	if appAuth != nil {
-		return auth.BootstrapDatabricksAppAdmin(ctx, pool, *appAuth)
+		defer done()
+		return auth.BootstrapDatabricksAppAdmin(lookup, pool, *appAuth)
 	}
-	count, err := auth.UserCount(ctx, pool)
+	count, err := auth.UserCount(lookup, pool)
+	done()
 	if err != nil {
 		return fmt.Errorf("checking user count: %w", err)
 	}
@@ -52,11 +55,7 @@ func bootstrapAdminUser(
 			credentials.email)
 		return nil
 	}
-	fmt.Fprintf(os.Stderr,
-		"First admin created: %s\nInitial password: %s\n"+
-			"You must change this password at first sign-in.\n",
-		credentials.email, credentials.password,
-	)
+	printInitialPassword(credentials.password)
 	return nil
 }
 

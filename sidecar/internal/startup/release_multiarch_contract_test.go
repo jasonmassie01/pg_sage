@@ -20,7 +20,7 @@ func TestDockerBuildIsMultiArch(t *testing.T) {
 	wf := loadRelWorkflow(t)
 	docker := relJobNamed(t, wf, "docker")
 	want := []map[string]string{
-		{"platform": "linux/amd64", "arch": "amd64", "runner": "ubuntu-latest"},
+		{"platform": "linux/amd64", "arch": "amd64", "runner": "ubuntu-24.04"},
 		{"platform": "linux/arm64", "arch": "arm64", "runner": "ubuntu-24.04-arm"},
 	}
 	got := docker.Strategy.Matrix.Include
@@ -77,8 +77,8 @@ func TestImageIsSignedWithProvenance(t *testing.T) {
 			w["provenance"], w["sbom"])
 	}
 	merge := relJobNamed(t, wf, "docker-manifest")
-	if !slices.Equal(merge.needs(), []string{"docker"}) {
-		t.Errorf("docker-manifest needs %v, want [docker]", merge.needs())
+	if !slices.Equal(merge.needs(), []string{"docker", "archive-smoke"}) {
+		t.Errorf("docker-manifest needs %v, want [docker archive-smoke]", merge.needs())
 	}
 	create := stepIndex(merge, "docker buildx imagetools create", "DOCKER_METADATA_OUTPUT_JSON")
 	sign := stepIndex(merge, "cosign sign --yes", "ghcr.io/jasonmassie01/pg_sage@")
@@ -106,6 +106,8 @@ func TestDockerManifestFollowsTheLegs(t *testing.T) {
 		for _, r := range []string{"failure", "skipped"} {
 			assertRuns(t, "docker-manifest on "+ref+" (docker "+r+")", merge.If,
 				st.with("docker", r), false)
+			assertRuns(t, "docker-manifest on "+ref+" (archives "+r+")", merge.If,
+				st.with("archive-smoke", r), ref == "refs/heads/master")
 		}
 	}
 	jobs := liveCIJobs(t)

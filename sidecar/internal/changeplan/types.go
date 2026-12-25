@@ -9,7 +9,11 @@
 // (plan-02a) queues each step as an approved action_queue item.
 package changeplan
 
-import "time"
+import (
+	"time"
+
+	"github.com/pg-sage/sidecar/internal/executor"
+)
 
 // Origin is who proposed a plan.
 type Origin string
@@ -127,8 +131,10 @@ const (
 
 // Scope is what a plan may touch: object names and query ids.
 type Scope struct {
-	Objects  []string `json:"objects,omitempty"`
-	QueryIDs []int64  `json:"queryids,omitempty"`
+	// UpgradeTargets is positional. Element n-1 pins the action at ordinal n.
+	UpgradeTargets []executor.UpgradeTarget `json:"upgrade_targets,omitempty"`
+	Objects        []string                 `json:"objects,omitempty"`
+	QueryIDs       []int64                  `json:"queryids,omitempty"`
 }
 
 // Guardrail is a secondary metric a step must not worsen by more than

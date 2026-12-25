@@ -142,9 +142,14 @@ func cacheControlFor(name string) string {
 }
 
 func (h *staticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	setBrowserHeaders(w.Header())
+	w.Header().Set("Content-Security-Policy",
+		"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
+			"img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; "+
+			"form-action 'self'; frame-ancestors 'none'")
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		deny(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
@@ -202,7 +207,7 @@ func staticAssetError(w http.ResponseWriter, name string, err error) {
 	hdr.Del("ETag")
 	hdr.Del("Vary")
 	hdr.Set("Cache-Control", "no-store")
-	http.Error(w, "dashboard asset unavailable", http.StatusInternalServerError)
+	deny(w, "dashboard asset unavailable", http.StatusInternalServerError)
 }
 
 // acceptsGzip reports whether the Accept-Encoding values allow gzip: an

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/pg-sage/sidecar/internal/analyzer"
 	"github.com/pg-sage/sidecar/internal/extstats"
@@ -81,13 +81,8 @@ func prepareFindingRollback(f *analyzer.Finding) error {
 	return nil
 }
 
-// ExecStatistics runs a pg_sage CREATE STATISTICS and the ANALYZE that
-// builds it in one transaction under statement_timeout (per statement)
-// and lock_timeout: a failure of either leaves nothing behind.
-func ExecStatistics(
-	ctx context.Context, pool *pgxpool.Pool, sql string, timeout time.Duration,
-	opts ...DDLOption,
-) error {
+func (e *Executor) execStatisticsRecorded(ctx context.Context, sql string,
+	timeout time.Duration, before map[string]any, opts ...DDLOption) error {
 	if err := ValidateExecutorSQL(sql); err != nil {
 		return fmt.Errorf("SQL validation: %w", err)
 	}
@@ -100,14 +95,85 @@ func ExecStatistics(
 		return fmt.Errorf("SQL validation: %w", err)
 	}
 	o := applyDDLOpts(opts)
-	if r := statisticsRun(ctx); r != nil {
-		o.before = r.guard
-		o.after = r.verify
-	}
-	if err := execStatementsInTransaction(ctx, pool, timeout, o, sql,
-		analyze); err != nil {
+	var target analyzeAdmission
+	if err := guardStatisticsWrite(ctx, sql, before, &o, &target); err != nil {
 		return err
 	}
-	markAnalyzed(c.QualifiedTable())
+	if target.Relation == 0 {
+		captureStatisticsTable(&o, c.QualifiedTable(), &target)
+	}
+	if err := execStatementsInTransaction(ctx, e.actionDB(), timeout, o, sql, analyze); err != nil {
+		return err
+	}
+	markAnalyzed(e.analyzeKey(target))
+	return nil
+}
+
+// Standalone ExecStatistics has no preflight snapshot. Resolve the physical
+// target before COMMIT, while the transaction still holds its relation lock.
+func captureStatisticsTable(o *ddlOpts, table string, target *analyzeAdmission) {
+	after := o.after
+	o.after = func(ctx context.Context, tx pgx.Tx) error {
+		if after != nil {
+			if err := after(ctx, tx); err != nil {
+				return err
+			}
+		}
+		err := tx.QueryRow(ctx, `SELECT d.oid,pg_catalog.to_regclass($1)::oid
+     FROM pg_catalog.pg_database d WHERE d.datname=pg_catalog.current_database()`, table).
+			Scan(&target.Database, &target.Relation)
+		if err != nil {
+			return fmt.Errorf("identify table analyzed by CREATE STATISTICS: %w", err)
+		}
+		return nil
+	}
+}
+
+// The table lock, fresh attribute identity check, CREATE, ANALYZE and
+// identity capture all use the same transaction. A failed capture rolls
+// the CREATE back. The stricter SRE path also proves useful data was built.
+func guardStatisticsWrite(ctx context.Context, sql string, before map[string]any,
+	o *ddlOpts, target *analyzeAdmission) error {
+	r := statisticsRun(ctx)
+	sre := r != nil
+	if !sre {
+		t, ok := before["effect_target"].(effectTarget)
+		if !ok {
+			if before[attemptKey] != nil {
+				return ErrStatisticsTargetInvalid
+			}
+			return nil
+		}
+		if t.Statistics == nil {
+			return ErrStatisticsTargetInvalid
+		}
+		r = &sreStatisticsRun{Target: *t.Statistics, SQL: sql}
+	}
+	target.Database, target.Relation = r.Target.DatabaseOID, r.Target.TableOID
+	o.before = r.guard
+	o.after = func(ctx context.Context, tx pgx.Tx) error {
+		if sre {
+			if err := r.verify(ctx, tx); err != nil {
+				return err
+			}
+		} else {
+			c, err := extstats.ParseCreate(sql)
+			if err != nil {
+				return err
+			}
+			err = tx.QueryRow(ctx, `SELECT s.oid FROM pg_catalog.pg_statistic_ext s
+    JOIN pg_catalog.pg_namespace n ON n.oid=s.stxnamespace
+    WHERE n.nspname=$1 AND s.stxname=$2 AND s.stxrelid=$3`,
+				c.Schema.Name, c.Name.Name, r.Target.TableOID).Scan(&r.ObjectOID)
+			if err != nil {
+				return fmt.Errorf("capture statistics identity: %w", err)
+			}
+		}
+		if before != nil {
+			before["created_statistics_oid"] = r.ObjectOID
+			before["recovery_limit"] = "Object removal only. ANALYZE statistics are not restored."
+		}
+		return nil
+	}
 	return nil
 }

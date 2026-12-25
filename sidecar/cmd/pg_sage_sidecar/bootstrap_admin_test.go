@@ -43,7 +43,7 @@ func TestBootstrapAdminCredentialsExplicit(t *testing.T) {
 				t.Setenv("SAGE_BOOTSTRAP_ADMIN_PASSWORD", password)
 			} else {
 				file := filepath.Join(t.TempDir(), "password")
-				if err := os.WriteFile(file, []byte(password+"\r\n"), 0o600); err != nil {
+				if err := writeTestOwnerFile(file, []byte(password+"\r\n")); err != nil {
 					t.Fatal(err)
 				}
 				t.Setenv("SAGE_BOOTSTRAP_ADMIN_PASSWORD_FILE", file)
@@ -95,10 +95,24 @@ func TestBootstrapAdminCredentialsRejectInsecureFiles(t *testing.T) {
 	if err := os.WriteFile(file, []byte("sensitive-bootstrap-password"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// A restrictive umask can silently create an owner-only file. Set the
+	// intended test mode explicitly inside the private temporary directory.
+	shareTestFile(t, file)
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o044 != 0o044 {
+		t.Fatalf("fixture must be readable by group and others, got %o", info.Mode().Perm())
+	}
 	for _, path := range []string{file, t.TempDir()} {
 		t.Setenv("SAGE_BOOTSTRAP_ADMIN_PASSWORD_FILE", path)
-		if _, err := loadBootstrapAdminCredentials(); err == nil {
-			t.Fatal("expected insecure or non-regular password file to be rejected")
+		got, err := loadBootstrapAdminCredentials()
+		if err == nil || !strings.Contains(err.Error(), "accessible only to its owner") {
+			t.Fatal("expected owner-only file check to reject insecure or non-regular input")
+		}
+		if got != (bootstrapAdminCredentials{}) {
+			t.Fatal("rejected input returned administrator credentials")
 		}
 	}
 }

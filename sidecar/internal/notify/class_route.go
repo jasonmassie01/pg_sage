@@ -45,23 +45,18 @@ func (s *PoolStore) ClassRules(ctx context.Context, c Class) ([]Rule, error) {
 	return rules, rows.Err()
 }
 
-// SeedClassRules gives channelID the Page, Ask and Digest class rules when
-// it is the install's only alert channel and no rule exists yet (a fresh
-// install). A pager (digestRuleExcludedTypes) gets no Digest rule: a daily
-// summary must not page anyone. It reports how many rules it wrote: 3 (2
-// for a pager), or 0 when the install already routes. The rows are API
-// rules, so the Rules tab edits them.
+// A new channel gets urgent messages and, except on a pager, the note.
+// Never rewrite a channel whose owner already chose rules.
 func SeedClassRules(ctx context.Context, db execer, channelID int) (int, error) {
 	tag, err := db.Exec(ctx, `/* pg_sage */ INSERT INTO sage.notification_rules
 		(channel_id, event, min_severity, enabled, delivery_class)
 		SELECT $1, 'class:' || c, 'info', true, c
 		  FROM unnest($2::text[]) AS c
-		 WHERE (SELECT count(*) FROM sage.notification_channels WHERE type <> 'jira') = 1
-		   AND EXISTS (SELECT 1 FROM sage.notification_channels
+		 WHERE EXISTS (SELECT 1 FROM sage.notification_channels
 		                WHERE id = $1 AND type <> 'jira'
 		                  AND (c <> $3 OR type <> ALL ($4::text[])))
-		   AND NOT EXISTS (SELECT 1 FROM sage.notification_rules)`,
-		channelID, []string{string(ClassPage), string(ClassAsk), string(ClassDigest)},
+		   AND NOT EXISTS (SELECT 1 FROM sage.notification_rules WHERE channel_id=$1)`,
+		channelID, []string{string(ClassPage), string(ClassDigest)},
 		string(ClassDigest), digestRuleExcludedTypes)
 	if err != nil {
 		return 0, fmt.Errorf("seed class rules for channel %d: %w", channelID, err)
@@ -71,7 +66,7 @@ func SeedClassRules(ctx context.Context, db execer, channelID int) (int, error) 
 
 // matchingRules is every rule event fires: its event rules, then the class
 // rules of its class on channels no event rule serves. A failed class
-// lookup is logged and the event rules still fire.
+// lookup is fatal for incident pages so RCA can retry the complete route.
 func (d *Dispatcher) matchingRules(ctx context.Context, event Event) ([]Rule, error) {
 	rules, err := d.loadMatchingRules(ctx, event.Type)
 	if err != nil {
@@ -84,13 +79,21 @@ func (d *Dispatcher) matchingRules(ctx context.Context, event Event) ([]Rule, er
 	}
 	classRules, err := cs.ClassRules(ctx, class)
 	if err != nil {
+		if event.incident() {
+			return nil, fmt.Errorf("load incident class rules: %w", err)
+		}
+		if event.Type == EventDigestReady && len(rules) == 0 {
+			return nil, fmt.Errorf("load digest class rules: %w", err)
+		}
 		d.logFn("ERROR", "%s event: class rules not read, event rules only: %v",
-			event.Type, err)
+			event.Type, RedactError(err))
 		return rules, nil
 	}
 	served := map[int]bool{}
 	for _, r := range rules {
-		served[r.ChannelID] = true
+		if SeverityMeetsMin(event.Severity, r.MinSeverity) {
+			served[r.ChannelID] = true
+		}
 	}
 	for _, r := range classRules {
 		if !served[r.ChannelID] {

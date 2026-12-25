@@ -21,6 +21,8 @@ type GlobalDurableSource struct {
 	Store *store.ConfigStore
 	// Base reloads the file config without overrides.
 	Base func() (*config.Config, error)
+	// Check is the start's validation; nil checks the fields only.
+	Check func(*config.Config) error
 }
 
 // DurableGeneration is one bounded read of the global CAS generation.
@@ -32,14 +34,19 @@ func (s GlobalDurableSource) DurableGeneration(ctx context.Context) (uint64, err
 }
 
 // DurableCandidate rebuilds the desired config the way startup does. A
-// stored row the store would refuse today is skipped with a warning; the
-// controller validates the whole.
+// stored row the store would refuse today is skipped with a warning, and a
+// group that Check refuses is left out and recorded on the config, which the
+// caller logs; the controller validates the whole.
 func (s GlobalDurableSource) DurableCandidate(ctx context.Context) (*config.Config, error) {
 	if s.Store == nil {
 		return nil, fmt.Errorf("config store is unavailable")
 	}
+	check := s.Check
+	if check == nil {
+		check = (*config.Config).Validate
+	}
 	return globalCandidateWithoutOverride(
-		ctx, s.Store, runtimeConfigBase(s.Base, nil, nil), "")
+		ctx, s.Store, runtimeConfigBase(s.Base, nil, nil), "", check)
 }
 
 // writeControlledApplyError answers a refused global write. On a generation
@@ -79,6 +86,7 @@ func resyncAfterConflict(ctx context.Context, controller *config.ConfigControlle
 		slog.Info("config resynced after a generation conflict",
 			"desired_generation", result.DesiredGeneration,
 			"active_generation", result.ActiveGeneration)
+		logSkippedGroups(controller.Desired().Config.SkippedGroups())
 	}
 }
 

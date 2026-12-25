@@ -1,11 +1,13 @@
-import { useImperativeHandle, useRef, useState } from 'react'
+import { useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { WhyNotButton } from '../../components/WhyNotPanel'
 import { objectOf } from '../../components/whyNot'
 import { useToast } from '../../components/Toast'
-import { withSurface } from '../../lib/inbox'
-import { allowAlwaysOutcomeMessage, approvalOutcomeMessage } from './approvalOutcome'
+import { isHighRisk } from '../../lib/riskTier'
+import { announceProgress } from './progressNotice'
+import { sendPendingDecision } from './pendingDecision'
 import { AllowAlwaysButton } from './AllowAlways'
+import { DecisionChoices } from './RememberDecision'
 import { blockerText } from './workflow'
 
 // ApprovalActions is an approval card's decision row: Approve, Reject
@@ -20,57 +22,35 @@ const FIELD = { background: 'var(--bg-primary)', border: '1px solid var(--border
 const OUTLINE = { border: '1px solid var(--border)', color: 'var(--text-primary)' }
 const BUTTON = 'px-3 py-1 rounded text-sm'
 
-function decisionURL(card, verb) {
-  const db = card.database ? `?database=${encodeURIComponent(card.database)}` : ''
-  return `/api/v1/approvals/${card.queue_id}/${verb}${db}`
-}
-
-async function postDecision(card, verb, body, surface) {
-  const res = await fetch(decisionURL(card, verb), {
-    method: 'POST', credentials: 'include',
-    headers: withSurface({ 'Content-Type': 'application/json' }, surface),
-    body: JSON.stringify(body),
-  })
-  let json = {}
-  try {
-    json = await res.json()
-  } catch (err) {
-    json = { error: `unreadable response (${err.message})` }
-  }
-  return { status: res.status, json }
-}
-
-// allowAlwaysBody binds allow-always to the card shown and its class.
-const allowAlwaysBody = card => ({ card_hash: card.card_hash, family: card.trust?.family,
-  class: card.trust?.class })
-
-const simple = done => (status, json) => (status >= 200 && status < 300
-  ? { ok: true, text: done } : { ok: false, text: json.error || `Failed (${status})` })
-
-// useDecision posts one decision at a time: a second request while one is
-// in flight is dropped, even before the busy state has rendered.
-function useDecision(card, surface, onDone) {
+// Reserve the row across the table and card views. Standalone cards in the
+// Inbox also ignore a second request before the busy state has rendered.
+function useDecision(card, surface, onDone, lock) {
   const toast = useToast()
   const [busy, setBusy] = useState(false)
   const inFlight = useRef(false)
-  async function run(verb, body, describe) {
-    if (inFlight.current) return
+  const mounted = useRef(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  async function send(verb, options) {
+    if (inFlight.current || !mounted.current) return
     inFlight.current = true
     setBusy(true)
     try {
-      const { status, json } = await postDecision(card, verb, body, surface)
-      const msg = describe(status, json)
+      const msg = await sendPendingDecision(card, verb, options, surface)
+      if (lock ? !lock.live() : !mounted.current) return
+      announceProgress(msg.progress)
       if (msg.ok) toast.success(msg.text)
       else toast.error(msg.text)
-    } catch (err) {
-      toast.error(`Request failed: ${err.message}`)
+      onDone()
     } finally {
       inFlight.current = false
-      setBusy(false)
-      onDone()
+      if (mounted.current) setBusy(false)
     }
   }
-  return { busy, run, toast }
+  const run = (...args) => lock ? lock.guard(() => send(...args)) : send(...args)
+  return { busy: busy || !!lock?.busy || !!lock?.current, run, toast }
 }
 
 // approvalGate says whether Approve can be pressed and, if not, why.
@@ -115,6 +95,10 @@ function DecisionButtons({ busy, canApprove, schedules, onApprove, mode, setMode
       {schedules ? 'Approve for the next window' : 'Approve and run'}
     </button>
     {extra}
+    <button type="button" className={BUTTON} disabled={busy} style={OUTLINE}
+      aria-expanded={mode === 'answer'} onClick={() => setMode(mode === 'answer' ? null : 'answer')}>
+      Not now
+    </button>
     <button data-testid="approval-reject" disabled={busy}
       onClick={() => setMode(mode === 'reject' ? null : 'reject')} className={BUTTON}
       style={{ background: 'var(--red-solid)', color: '#fff', opacity: busy ? 0.5 : 1 }}>
@@ -132,7 +116,8 @@ function RejectPanel({ busy, inputRef, onReject }) {
   const [reason, setReason] = useState('')
   const empty = !reason.trim()
   return <div className="flex flex-wrap gap-2 items-start">
-    <textarea data-testid="approval-reject-reason" ref={inputRef} autoFocus value={reason}
+    <textarea aria-label="Reason for rejection" maxLength={500}
+      data-testid="approval-reject-reason" ref={inputRef} autoFocus value={reason}
       onChange={e => setReason(e.target.value)} rows={2}
       placeholder="Why not? (kept with the action; pg_sage will not run it unasked)"
       className="flex-1 min-w-[16rem] p-2 rounded text-sm" style={FIELD} />
@@ -149,12 +134,13 @@ function SnoozePanel({ busy, inputRef, onSnooze }) {
   const [hours, setHours] = useState(4)
   const [reason, setReason] = useState('')
   return <div className="flex flex-wrap gap-2 items-center">
-    <select data-testid="approval-snooze-hours" ref={inputRef} autoFocus value={hours}
+    <select aria-label="Hours to wait"
+      data-testid="approval-snooze-hours" ref={inputRef} autoFocus value={hours}
       onChange={e => setHours(Number(e.target.value))} className="p-1 rounded text-sm"
       style={FIELD}>
       {SNOOZE_HOURS.map(h => <option key={h} value={h}>{h}h</option>)}
     </select>
-    <input data-testid="approval-snooze-reason" value={reason}
+    <input aria-label="Reason to wait" data-testid="approval-snooze-reason" value={reason}
       onChange={e => setReason(e.target.value)} placeholder="Reason (optional)"
       className="flex-1 min-w-[12rem] p-1 rounded text-sm" style={FIELD} />
     <button data-testid="approval-snooze-confirm" disabled={busy}
@@ -199,7 +185,7 @@ function useKeyVerbs(actionsRef, { card, gate, busy, mode, setMode, setConfirmin
 }
 
 export function ApprovalActions({ card, onDecided, eligible, blockedReason,
-  mode: executionMode, windowOnly, surface, actionsRef }) {
+  mode: executionMode, windowOnly, surface, actionsRef, table, lock }) {
   const [mode, setMode] = useState(null)
   const [confirming, setConfirming] = useState(false)
   const reasonRef = useRef(null)
@@ -208,27 +194,35 @@ export function ApprovalActions({ card, onDecided, eligible, blockedReason,
     setMode(null)
     setConfirming(false)
     onDecided?.()
-  })
+  }, table || lock)
   const gate = approvalGate({ eligible, windowOnly, executionMode, blockedReason })
   useKeyVerbs(actionsRef, { card, gate, busy, mode, setMode, setConfirming, reasonRef,
     snoozeRef, toast })
-  const approve = () => run('approve', { card_hash: card.card_hash }, approvalOutcomeMessage)
+  const approve = () => {
+    if (table) return table.open('approve', card.card_hash)
+    if (isHighRisk(card.risk?.tier)) return setConfirming(true)
+    return run('approve')
+  }
+  const reject = reason => {
+    if (!table) return run('reject', { reason })
+    setMode(null)
+    return table.send(card, 'reject', reason)
+  }
   return (
     <div data-testid="approval-actions" className="approval-action-bar space-y-2">
       <GateNote blocked={gate.blocked} eligible={eligible} card={card} />
       <DecisionButtons busy={busy} canApprove={gate.canApprove} schedules={gate.schedules}
         onApprove={approve} mode={mode} setMode={setMode}
         extra={<AllowAlwaysButton card={card} busy={busy} canApprove={gate.canApprove}
-          onConfirm={() => run('approve-and-allow', allowAlwaysBody(card),
-            allowAlwaysOutcomeMessage)} />} />
-      {mode === 'reject' && <RejectPanel busy={busy} inputRef={reasonRef}
-        onReject={reason => run('reject', { reason, card_hash: card.card_hash },
-          simple(`Action ${card.queue_id} rejected`))} />}
+          onConfirm={() => run('approve-and-allow', { family: card.trust.family,
+            class: card.trust.class })} />} />
+      {mode === 'answer' && <DecisionChoices card={card} busy={busy}
+        onSave={options => run('reject', options)} />}
+      {mode === 'reject' && <RejectPanel busy={busy} inputRef={reasonRef} onReject={reject} />}
       {mode === 'snooze' && <SnoozePanel busy={busy} inputRef={snoozeRef}
-        onSnooze={(hours, reason) => run('snooze', { hours, reason },
-          simple(`Snoozed for ${hours}h`))} />}
+        onSnooze={(hours, reason) => run('snooze', { hours, reason })} />}
       <KeyConfirm open={confirming} card={card} schedules={gate.schedules} busy={busy}
-        onConfirm={approve} onCancel={() => setConfirming(false)} />
+        onConfirm={() => run('approve')} onCancel={() => setConfirming(false)} />
     </div>
   )
 }

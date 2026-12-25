@@ -70,18 +70,87 @@ func TestModelHoldEngine_StepWithoutAnOriginRowIsHeld(t *testing.T) {
 	}
 }
 
+// The engine fixture creates synthetic plans directly. Bind the same
+// review run, immutable hash, and per-step provenance as review/plan.Save.
+func (f *engineFixture) linkReview(p Plan) {
+	f.t.Helper()
+	tag, err := f.pool.Exec(f.ctx, `WITH run AS (
+ INSERT INTO sage.review_run(database_name,kind,rubric_version,status,finished_at)
+ VALUES('shop','review','pg_sage-rubric/1','done',now()) RETURNING id
+ ), linked AS (
+ INSERT INTO sage.review_plan(plan_id,run_id,plan_hash)
+ SELECT $1,id,$2 FROM run RETURNING run_id)
+ UPDATE sage.plan_step_origin SET run_id=(SELECT run_id FROM linked)
+ WHERE plan_id=$1`, p.ID, p.PlanHash)
+	if err != nil || tag.RowsAffected() != int64(len(p.Steps)) {
+		f.t.Fatalf("bind review provenance to plan %d: %v %v", p.ID, tag, err)
+	}
+}
+
 func TestModelHoldEngine_GrantedModelFollowsTheClassLevel(t *testing.T) {
 	f := defaultCaps(t, "model_hold_granted")
 	if _, err := f.pool.Exec(f.ctx, `INSERT INTO sage.review_model_authority
 		(model, granted_by) VALUES ('m1', 'admin:7')`); err != nil {
 		t.Fatalf("grant: %v", err)
 	}
+	if _, err := f.pool.Exec(f.ctx, `INSERT INTO sage.review_gate
+ (model,rule,tick,verdict,reason,evidence,approved_by,approved_at)
+ SELECT model,'G-M1',now(),'granted','fixture',
+ '{"scope":{"database":"shop","actions":["create_index_concurrently"]}}',granted_by,granted_at
+ FROM sage.review_model_authority WHERE model='m1'`); err != nil {
+		t.Fatalf("approved gate: %v", err)
+	}
 	p := f.approved(modelPlan())
 	f.setOrigin(p, 1, "model", "m1")
 	f.setOrigin(p, 2, "model", "m1")
+	f.linkReview(p)
 	got := f.runUntil(p.ID, "improved", 12)
 	if got.Status != StatusCompleted || f.manual.callCount() != 2 {
 		t.Fatalf("plan %s after %d runs, want completed with both model steps run under "+
 			"approve-all once m1 holds authority", got.Status, f.manual.callCount())
+	}
+}
+
+func TestQualificationExecutionRequiresMatchingLiveDecision(t *testing.T) {
+	f := defaultCaps(t, "grant_check")
+	p := f.approved(modelPlan())
+	f.setOrigin(p, 1, "model", "m1")
+	f.setOrigin(p, 2, "model", "m2")
+	f.linkReview(p)
+	for _, tc := range []struct {
+		sql       string
+		firstHeld bool
+	}{
+		{`INSERT INTO sage.review_model_authority(model,granted_by) VALUES ('m1','admin')`, true},
+		{`INSERT INTO sage.review_gate
+ (model,rule,tick,verdict,reason,evidence,approved_by,approved_at)
+ SELECT model,'G-M1',now(),'granted','fixture',
+ '{"scope":{"database":"shop","actions":["create_statistics"]}}',granted_by,granted_at
+ FROM sage.review_model_authority WHERE model='m1'`, true},
+		{`UPDATE sage.review_gate SET evidence=
+ '{"scope":{"database":"shop","actions":["create_index_concurrently"]}}'`, false},
+		{`UPDATE sage.review_gate SET evaluated_at=now()-interval '61 minutes'`, true},
+		{`UPDATE sage.review_gate SET evaluated_at=now(),approved_by='other'`, true},
+		{`UPDATE sage.review_gate SET approved_by='admin'`, false},
+		{`UPDATE sage.review_gate SET evidence=jsonb_set(evidence,'{scope,database}','"other"')`, true},
+		{`UPDATE sage.review_gate SET evidence=jsonb_set(evidence,'{scope,database}','"shop"')`, false},
+		{`UPDATE sage.review_plan SET plan_hash=repeat('0',64)`, true},
+		{`UPDATE sage.review_plan rp SET plan_hash=p.plan_hash
+ FROM sage.plan p WHERE p.id=rp.plan_id`, false},
+		{`UPDATE sage.plan_step_origin SET run_id=NULL`, true},
+		{`UPDATE sage.plan_step_origin o SET run_id=rp.run_id
+ FROM sage.review_plan rp WHERE rp.plan_id=o.plan_id`, false},
+		{`DELETE FROM sage.review_plan`, true},
+	} {
+		if _, err := f.pool.Exec(f.ctx, tc.sql); err != nil {
+			t.Fatal(err)
+		}
+		holds, err := readModelHolds(f.ctx, f.pool, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (holds[p.Steps[0].ID] != "") != tc.firstHeld || holds[p.Steps[1].ID] == "" {
+			t.Fatalf("after %s holds=%v want first held %v and second held", tc.sql, holds, tc.firstHeld)
+		}
 	}
 }

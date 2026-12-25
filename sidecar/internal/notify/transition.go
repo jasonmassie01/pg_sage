@@ -1,0 +1,145 @@
+package notify
+
+import (
+	"context"
+	"errors"
+	"sort"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Keep the channel/key pairing after rules change. No reader may introduce
+// a new recipient on a close, even when the severity changed in between.
+type openRoutes interface {
+	OpenChannels(context.Context, string, string) ([]int, bool, error)
+}
+
+func (s *PoolStore) OpenChannels(ctx context.Context, db, key string) ([]int, bool, error) {
+	if s.pool == nil {
+		return nil, false, errors.New("notification pool is unavailable")
+	}
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	var ids []int
+	var known bool
+	err := s.pool.QueryRow(ctx, `/* pg_sage */
+ SELECT array_agg(channel_id ORDER BY channel_id) FILTER (WHERE open), count(*) > 0
+ FROM sage.notification_state WHERE database=$1 AND dedup_key=$2`, db, key).Scan(&ids, &known)
+	return ids, known, err
+}
+
+func (m *MemoryStore) OpenChannels(_ context.Context, db, key string) ([]int, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var channels []int
+	var known bool
+	for k, st := range m.states {
+		if k.Database != db || k.DedupKey != key {
+			continue
+		}
+		known = true
+		if st.Open {
+			channels = append(channels, k.ChannelID)
+		}
+	}
+	sort.Ints(channels)
+	return channels, known, nil
+}
+
+func tracked(e Event) bool {
+	return Throttled(e.Type) || e.incident() && e.DedupKey != "" && eventDatabase(e) != ""
+}
+
+func (d *Dispatcher) transitionRoutes(ctx context.Context, e Event) ([]Rule, error) {
+	if routes, ok := d.outbox.(openRoutes); ok && e.Resolve && tracked(e) {
+		ids, known, err := routes.OpenChannels(ctx, eventDatabase(e), EventDedupKey(e))
+		if err != nil {
+			return nil, err
+		}
+		// Pre-state finding alerts used the legacy event's explicit routes.
+		// Never use a new class subscription or fall back after a known close.
+		if !known && (e.Type == "finding_critical" || e.Type == "finding_resolved") {
+			rs, err := d.loadMatchingRules(ctx, e.Type)
+			if err != nil {
+				return nil, err
+			}
+			// Policy suppresses modern resolves with no opening on that channel.
+			return distinctRoutes(rs, e.Severity), nil
+		}
+		rules := make([]Rule, 0, len(ids))
+		for _, id := range ids {
+			rules = append(rules, Rule{ChannelID: id, Enabled: true, MinSeverity: "info", Event: e.Type})
+		}
+		return rules, nil
+	}
+	rs, err := d.matchingRules(ctx, e)
+	if err != nil {
+		return nil, err
+	}
+	if e.Type == "finding_opened" && e.Severity == "critical" {
+		old, err := d.loadMatchingRules(ctx, "finding_critical")
+		if err != nil {
+			return nil, err
+		}
+		rs = append(rs, old...)
+	}
+	return distinctRoutes(rs, e.Severity), nil
+}
+
+func distinctRoutes(rs []Rule, severity string) []Rule {
+	byChannel := make(map[int]int)
+	result := make([]Rule, 0, len(rs))
+	for _, r := range rs {
+		if i, found := byChannel[r.ChannelID]; found {
+			if !SeverityMeetsMin(severity, result[i].MinSeverity) &&
+				SeverityMeetsMin(severity, r.MinSeverity) {
+				result[i] = r
+			}
+			continue
+		}
+		// Keep one rule for ruleTarget's debug line even when none qualifies.
+		byChannel[r.ChannelID] = len(result)
+		result = append(result, r)
+	}
+	return result
+}
+
+func (d *Dispatcher) Wake() {
+	select {
+	case d.wake <- struct{}{}:
+	default:
+	}
+}
+
+// The opening delivery was still waiting when the condition cleared.
+// Tell both facts, and cancel the old delivery in the same transaction.
+func combinedClose(step *ScheduleStep) error {
+	evt, err := decodeEvent(step.Entry.Payload)
+	if err != nil {
+		return err
+	}
+	evt.Body = "The issue ended before the earlier message could be delivered.\n" + evt.Body
+	payload, err := encodeEvent(evt)
+	if err != nil {
+		return err
+	}
+	step.Entry.Payload = payload
+	return nil
+}
+
+func combineClose(ctx context.Context, tx pgx.Tx, key StateKey, step *ScheduleStep) error {
+	if !step.Closing || step.Entry == nil {
+		return nil
+	}
+	result, err := tx.Exec(ctx, `/* pg_sage */ UPDATE sage.notification_outbox
+ SET status='cancelled' WHERE database=$1 AND dedup_key=$2 AND channel_id=$3
+ AND status='pending' AND event IN ('finding_opened','finding_critical',
+ 'incident_detected','incident_escalated')`, key.Database, key.DedupKey, key.ChannelID)
+	if err != nil {
+		return err
+	}
+	if result.RowsAffected() > 0 {
+		return combinedClose(step)
+	}
+	return nil
+}

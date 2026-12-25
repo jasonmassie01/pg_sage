@@ -77,6 +77,9 @@ func DiagnoseConnections(obs []Observation) Diagnosis {
 	leakApp := growthApp(cmp, fanApp)
 	hs := []Hypothesis{scoreFanOut(cmp, fanApp), scoreBacklog(last, obs),
 		scoreLeak(cmp, leakApp)}
+	if h, ok := scoreLeftOpen(last); ok {
+		hs = append(hs, h)
+	}
 	if h, ok := scorePooler(pooler); ok {
 		hs = append(hs, h)
 	}

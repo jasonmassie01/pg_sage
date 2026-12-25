@@ -3,6 +3,8 @@
 // the generic message, so the URL can never inject text into the page.
 
 const messages = {
+  waiting: 'Your sign-in worked. An administrator of pg_sage has to let you in first.',
+  not_on_list: 'This account may not use pg_sage. Ask an administrator.',
   link_required: 'An account with this email already exists. Sign in with ' +
     'your password and link SSO from your account page, or ask an ' +
     'administrator for an SSO link.',

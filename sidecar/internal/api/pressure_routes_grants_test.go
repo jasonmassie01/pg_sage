@@ -48,7 +48,8 @@ func TestPressureRoute_OwnerGrantsLimitAPersonsToken(t *testing.T) {
 	before := pressureReads(ps)
 	hidden := getPressure(t, h, "/api/v1/databases/orders/pressure?table=t", bearer, nil)
 	unknown := getPressure(t, h, "/api/v1/databases/nosuch/pressure?table=t", bearer, nil)
-	if hidden.Code != http.StatusNotFound || hidden.Body.String() != unknown.Body.String() {
+	if hidden.Code != http.StatusNotFound || hidden.Code != unknown.Code ||
+		readProblem(t, hidden.Body.String()) != readProblem(t, unknown.Body.String()) {
 		t.Fatalf("ungranted database: %d %s, want the unknown database's 404 (%d %s)",
 			hidden.Code, hidden.Body, unknown.Code, unknown.Body)
 	}

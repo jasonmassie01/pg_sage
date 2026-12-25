@@ -2,6 +2,11 @@ version: 2
 
 project_name: pg_sage
 
+# A rehearsal must restart after creating this version's schema. On a branch
+# the previous tag may be older than the schema's minimum compatible release.
+snapshot:
+  version_template: '{{ mustReadFile "VERSION" }}-SNAPSHOT-{{ .Commit }}'
+
 before:
   hooks:
     - bash -c "cd sidecar/web && npm ci && npm run build"
@@ -20,6 +25,10 @@ builds:
     goos:
       - linux
       - darwin
+      - windows
+    ignore:
+      - goos: windows
+        goarch: arm64
     goarch:
       - amd64
       - arm64
@@ -45,16 +54,24 @@ builds:
         env: [CC=aarch64-linux-gnu-gcc]
         tags: *static_tags
         ldflags: *static_ldflags
+      - goos: windows
+        goarch: amd64
+        env: [CC=x86_64-w64-mingw32-gcc]
+        ldflags: *static_ldflags
+      # Match the minimum encoded in Go 1.27.5 Mach-O objects.
       - goos: darwin
         goarch: amd64
-        env: [CC=o64-clang]
+        env: [CC=o64-clang, MACOSX_DEPLOYMENT_TARGET=13.0]
       - goos: darwin
         goarch: arm64
-        env: [CC=oa64-clang]
+        env: [CC=oa64-clang, MACOSX_DEPLOYMENT_TARGET=13.0]
 
 archives:
   - id: default
     formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
     name_template: "pg_sage_{{ .Os }}_{{ .Arch }}"
     files:
       - README.md

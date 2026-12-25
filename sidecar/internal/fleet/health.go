@@ -225,14 +225,18 @@ func (m *DatabaseManager) databaseStatusLocked(
 	// health-score compute or the JSON marshaller.
 	snap := inst.SnapshotStatus()
 	snap = EnsureCapabilities(inst, snap)
+	if o := snap.Capabilities.InstanceOwner; m.readOnly && o != nil && o.Owner != "" && m.instances[o.Owner] == nil {
+		snap.Capabilities.InstanceOwner = &InstanceOwnership{Hidden: true}
+	}
 	m.scoreLocked(inst, snap, now)
 	snap.DatabaseName = inst.Name
 	ds := DatabaseStatus{
-		ID:         inst.DatabaseID,
-		DatabaseID: inst.DatabaseID,
-		Name:       inst.Name,
-		Tags:       cloneTags(inst.Config.Tags),
-		Status:     snap,
+		ID:              inst.DatabaseID,
+		DatabaseID:      inst.DatabaseID,
+		RegistrationKey: inst.RegistrationKey(),
+		Name:            inst.Name,
+		Tags:            cloneTags(inst.Config.Tags),
+		Status:          snap,
 	}
 	applyStopStatus(&ds, inst)
 	ds.LLMBudget = budgetFor(budgets, inst.Name)
@@ -254,6 +258,7 @@ func (m *DatabaseManager) InstanceStatus(name string) (DatabaseStatus, bool) {
 // stampRegistered records when a runtime was published, unless the caller
 // already set it. Caller holds m.mu.
 func stampRegistered(inst *DatabaseInstance, now time.Time) {
+	inst.rotateRegistrationKey()
 	if inst.RegisteredAt.IsZero() {
 		inst.RegisteredAt = now
 	}

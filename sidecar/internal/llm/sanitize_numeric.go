@@ -44,6 +44,7 @@ func RedactNumericLiterals(text string) string { return redactNumbers(text, true
 type numScan struct {
 	text        string
 	identifiers bool
+	all         bool
 	b           strings.Builder
 	prev        string // "cmp", "cmp:ARRAY", "between", "word:<UPPER>", "open", ...
 	lists       []bool
@@ -51,7 +52,17 @@ type numScan struct {
 }
 
 func redactNumbers(text string, identifiers bool) string {
-	s := &numScan{text: text, identifiers: identifiers, prev: "other"}
+	return scanNumbers(text, identifiers, false)
+}
+
+// RedactLongNumbers covers every literal position for statement samples. It
+// is independent of the process preference for numeric comparison redaction.
+func RedactLongNumbers(text string) string {
+	return scanNumbers(text, true, true)
+}
+
+func scanNumbers(text string, identifiers, all bool) string {
+	s := &numScan{text: text, identifiers: identifiers, all: all, prev: "other"}
 	s.b.Grow(len(text))
 	for i := 0; i < len(text); {
 		i = s.step(i)
@@ -161,6 +172,11 @@ func (s *numScan) operator(i int) int {
 // is long enough and compared.
 func (s *numScan) number(i int) int {
 	end, digits := numberEnd(s.text, i)
+	if s.all {
+		if j, n, ok := baseNumberEnd(s.text, i); ok {
+			end, digits = j, n
+		}
+	}
 	if end < len(s.text) && (isTagCont(s.text[end]) || s.text[end] >= 0x80) {
 		if !isDigit(s.text[i]) {
 			// A sign or point before 5px or 5s: consume it alone so the
@@ -174,7 +190,7 @@ func (s *numScan) number(i int) int {
 	compared := s.prev == "cmp" || s.prev == "between" ||
 		((s.prev == "open" || s.prev == "comma") && s.inList()) ||
 		comparisonFollows(s.text, end)
-	if digits >= minRedactedDigits && compared {
+	if digits >= minRedactedDigits && (s.all || compared) {
 		s.b.WriteByte('?')
 	} else {
 		s.b.WriteString(s.text[i:end])
@@ -259,3 +275,21 @@ func comparisonFollows(text string, i int) bool {
 }
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+// PostgreSQL also accepts hexadecimal, octal and binary integer constants.
+func baseNumberEnd(text string, i int) (int, int, bool) {
+	if text[i] == '-' || text[i] == '+' {
+		i++
+	}
+	if i+2 >= len(text) || text[i] != '0' || !strings.ContainsRune("xXoObB", rune(text[i+1])) {
+		return 0, 0, false
+	}
+	j, n := i+2, 0
+	for j < len(text) && strings.IndexByte("0123456789abcdefABCDEF_", text[j]) >= 0 {
+		if text[j] != '_' {
+			n++
+		}
+		j++
+	}
+	return j, n, n > 0
+}

@@ -74,7 +74,7 @@ func (e *Engine) prepareCycle(
 	}
 	req, reobserved := e.planTier2(signals, incidents)
 	plan.tier2 = req
-	plan.incidents = append(plan.incidents, reobserved...)
+	plan.incidents = withWALContext(append(plan.incidents, reobserved...))
 	return plan
 }
 

@@ -9,8 +9,8 @@ import "github.com/pg-sage/sidecar/internal/catalogread"
 // (query_history, plan diff) and finding writes stay on the pool.
 func (a *Analyzer) catalog() catalogread.Reader {
 	t := catalogread.Default()
-	if a.cfg != nil {
-		t = catalogread.FromSafety(a.cfg.Safety)
+	if a.currentConfig() != nil {
+		t = catalogread.FromSafety(a.currentConfig().Safety)
 	}
 	return catalogread.New(a.pool, t)
 }

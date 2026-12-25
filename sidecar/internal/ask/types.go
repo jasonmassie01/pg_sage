@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/agentloop"
+	"github.com/pg-sage/sidecar/internal/llm"
 )
 
 // Errors, distinguishable with errors.Is; details are wrapped.
@@ -118,6 +119,7 @@ func (c Caller) For(r Request) Caller {
 // makes this one question answer-only: no investigation, proposal or fact
 // whatever the caller's role (Explain a case sends it).
 type Request struct {
+	QuestionID     string `json:"question_id,omitempty"`
 	ConversationID string `json:"conversation_id,omitempty"`
 	Question       string `json:"question"`
 	ReadOnly       bool   `json:"read_only,omitempty"`
@@ -169,6 +171,8 @@ type ActionTaken struct {
 
 // Answer is one answered question as stored and served.
 type Answer struct {
+	Problem        *llm.AIProblem           `json:"problem,omitempty"`
+	Retries        int                      `json:"retries,omitempty"`
 	ID             int64                    `json:"id"`
 	ConversationID string                   `json:"conversation_id"`
 	Database       string                   `json:"database"`

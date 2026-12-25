@@ -33,8 +33,8 @@ describe('PlansTab', () => {
     const list = await screen.findByTestId('plans-list')
     const links = within(list).getAllByRole('link')
     expect(links.map(a => a.getAttribute('href'))).toEqual([
-      '#/actions?tab=plans&plan=7&database=orders',
-      '#/actions?tab=plans&plan=3&database=billing'])
+      '#/changes?tab=plans&plan=7&database=orders',
+      '#/changes?tab=plans&plan=3&database=billing'])
     expect(list).toHaveTextContent('Awaiting approval')
     expect(list).toHaveTextContent('Halted')
     expect(fetch.mock.calls[0][0]).toBe('/api/v1/plans')
@@ -61,7 +61,7 @@ describe('PlansTab', () => {
     expect(await screen.findByTestId('plan-header'))
       .toHaveTextContent('cut blocks per call on the order lookups')
     expect(screen.getByRole('link', { name: 'All plans' }))
-      .toHaveAttribute('href', '#/actions?tab=plans')
+      .toHaveAttribute('href', '#/changes?tab=plans')
     await waitFor(() => expect(fetch.mock.calls[0][0]).toBe('/api/v1/plans/7?database=orders'))
   })
 })

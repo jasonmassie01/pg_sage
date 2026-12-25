@@ -18,9 +18,10 @@ type wireFunction struct {
 }
 
 type wireToolCall struct {
-	ID       string       `json:"id,omitempty"`
-	Type     string       `json:"type"`
-	Function wireFunction `json:"function"`
+	Extra    json.RawMessage `json:"extra_content,omitempty"`
+	ID       string          `json:"id,omitempty"`
+	Type     string          `json:"type"`
+	Function wireFunction    `json:"function"`
 }
 
 type wireMessage struct {
@@ -86,7 +87,9 @@ func (r toolChatRequest) shaped(shape wireShape) toolChatRequest {
 }
 
 type toolChatResponse struct {
-	Choices []struct {
+	Model       string `json:"model"`
+	Fingerprint string `json:"system_fingerprint"`
+	Choices     []struct {
 		Message struct {
 			Content   string         `json:"content"`
 			ToolCalls []wireToolCall `json:"tool_calls"`
@@ -141,6 +144,19 @@ func buildToolRequest(
 	return req
 }
 
+// Review voters deliberately receive identical prompts. A separate reservation
+// for each rank sample authorizes that voter, never a repeat within the same
+// slot. The first voter uses the ordinary key. Neither the wire nor billing
+// depends on the slot. Keep the bound in sync with Review's 1/3/5 runs.
+func toolThrottleScope(ctx context.Context, call Budgeter) string {
+	if voter, ok := call.(interface{ ReviewSample() int }); ok && PurposeOf(ctx) == PurposeReview {
+		if n := voter.ReviewSample(); n >= 2 && n <= 5 {
+			return fmt.Sprintf("tools/review/%d", n)
+		}
+	}
+	return "tools"
+}
+
 // exchangeTools performs one budgeted, throttled provider exchange.
 func (c *Client) exchangeTools(
 	ctx, requestCtx context.Context, cfg config.LLMConfig,
@@ -150,20 +166,14 @@ func (c *Client) exchangeTools(
 	if err != nil {
 		return ToolResult{}, err
 	}
-	key := requestThrottleKey(cfg, "tools", string(body))
+	key := requestThrottleKey(cfg, toolThrottleScope(ctx, call), string(body))
 	if err := c.acquireThrottle(key, cfg.CooldownSeconds); err != nil {
 		return ToolResult{}, err
 	}
 	success := false
 	defer func() { c.releaseThrottle(key, success) }()
-	callHeld, err := reserveCall(call, estimateTokens(string(body))+req.MaxTokens)
+	callHeld, reservation, err := c.holdToolBudget(ctx, cfg, call, body, req.MaxTokens)
 	if err != nil {
-		return ToolResult{}, err
-	}
-	reservation, err := c.reserveBudget(cfg, req.MaxTokens,
-		externalReservation(string(body), "", req.MaxTokens))
-	if err != nil {
-		settleCall(call, callHeld, 0)
 		return ToolResult{}, err
 	}
 	reconciled := false
@@ -176,22 +186,49 @@ func (c *Client) exchangeTools(
 	resp, err := c.postToolsAdapting(ctx, requestCtx, cfg, req, shape, len(tools) > 0)
 	if err != nil {
 		c.noteFailure(generation, err, false)
+		if tokens := chargedFailure(ctx, err, body); tokens > 0 {
+			c.reconcileBudget(reservation, tokens)
+			settleCall(call, callHeld, tokens)
+			reconciled = true
+			return ToolResult{Tokens: tokens}, err
+		}
 		return ToolResult{}, err
 	}
 	if !c.generationCurrent(generation) {
-		return ToolResult{}, fmt.Errorf("%w: reconfigured during request",
-			ErrLLMDisabled)
+		return ToolResult{}, fmt.Errorf("%w: reconfigured during request", ErrLLMDisabled)
 	}
 	c.recordSuccess()
 	res := toolResult(resp, string(body))
 	c.reconcileBudget(reservation, res.Tokens)
 	settleCall(call, callHeld, res.Tokens)
 	reconciled = true
-	if err := finishToolResult(&res, resp, tools); err != nil {
+	if err := c.finishToolResult(&res, resp, tools, generation); err != nil {
 		return res, err
 	}
 	success = true
 	return res, nil
+}
+
+func (c *Client) holdToolBudget(ctx context.Context, cfg config.LLMConfig,
+	call Budgeter, body []byte, maximum int) (int, budgetReservation, error) {
+	callHeld, err := reserveCall(call, estimateTokens(string(body))+maximum)
+	if err != nil {
+		return 0, budgetReservation{}, err
+	}
+	reservation, err := c.reserveBudget(cfg, maximum,
+		externalReservation(string(body), "", maximum), ctx)
+	if err != nil {
+		settleCall(call, callHeld, 0)
+		return 0, budgetReservation{}, err
+	}
+	return callHeld, reservation, nil
+}
+
+func chargedFailure(ctx context.Context, err error, body []byte) int {
+	if question(ctx) == nil {
+		return 0
+	}
+	return FailureTokens(err, estimateTokens(string(body)))
 }
 
 func toolResult(resp *toolChatResponse, body string) ToolResult {
@@ -201,6 +238,7 @@ func toolResult(resp *toolChatResponse, body string) ToolResult {
 		tokens = estimateTokens(body, choice.Message.Content)
 	}
 	return ToolResult{Content: choice.Message.Content, Tokens: tokens,
+		RevisionHash: responseRevision(resp.Model, resp.Fingerprint),
 		FinishReason: choice.FinishReason, PromptTokens: resp.Usage.PromptTokens,
 		CompletionTokens: resp.Usage.CompletionTokens,
 		ReasoningTokens:  resp.Usage.Details.ReasoningTokens}
@@ -210,17 +248,23 @@ func toolResult(resp *toolChatResponse, body string) ToolResult {
 // normalization, or for a thinking model with an explicit reasoning
 // allowance, the cap plus that allowance instead of the default reserve.
 func toolMaxTokens(model string, opts ToolOptions) int {
+	if opts.IncludeReasoningInMax {
+		return opts.MaxTokens
+	}
 	if opts.ReasoningTokens <= 0 || !isThinkingModel(model) {
 		return normalizedMaxTokens(model, opts.MaxTokens)
 	}
 	return normalizedMaxTokens("", opts.MaxTokens) + opts.ReasoningTokens
 }
 
-func finishToolResult(
-	res *ToolResult, resp *toolChatResponse, tools []ToolSpec,
+func (c *Client) finishToolResult(
+	res *ToolResult, resp *toolChatResponse, tools []ToolSpec, generation uint64,
 ) error {
 	calls, err := normalizeToolCalls(resp.Choices[0].Message.ToolCalls, tools)
 	if err != nil {
+		return err
+	}
+	if err := c.bindSignatures(calls, resp.Choices[0].Message.ToolCalls, generation); err != nil {
 		return err
 	}
 	res.ToolCalls = calls

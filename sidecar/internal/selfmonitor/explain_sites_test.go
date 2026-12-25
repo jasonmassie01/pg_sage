@@ -140,7 +140,7 @@ func TestExplainSites_RatchetCoversTheAuditedFiles(t *testing.T) {
 		"internal/tuning/store_plan.go":         "via",
 		"internal/tuning/rehearsal_measure.go":  "via",
 		"internal/verify/ladder_session.go":     "via",
-		"internal/briefing/ground.go":           "text",
+		"internal/agenttools/statement_text.go": "text",
 		"internal/cases/query_actions.go":       "text",
 	} {
 		if !modes[file][want] {

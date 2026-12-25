@@ -1,6 +1,10 @@
 package migration
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/pg-sage/sidecar/internal/sqlident"
+)
 
 // matchIndexRules checks CREATE INDEX without CONCURRENTLY.
 func (rc *RegexClassifier) matchIndexRules(sql string) []DDLClassification {
@@ -56,13 +60,13 @@ func (rc *RegexClassifier) matchAlterColumnRules(sql string) []DDLClassification
 	if m := reSetNotNull.FindStringSubmatch(sql); m != nil && isColumnIdent(m[1]) {
 		c := newClassification(rc.ruleByID("ddl_set_not_null"), sql)
 		fillTableFromAlter(sql, &c)
-		c.ColumnName = unquoteIdent(m[1])
+		c.ColumnName = sqlident.Unquote(m[1])
 		results = append(results, c)
 	}
 	if m := reAlterType.FindStringSubmatch(sql); m != nil && isColumnIdent(m[1]) {
 		c := newClassification(rc.ruleByID("ddl_alter_type_rewrite"), sql)
 		fillTableFromAlter(sql, &c)
-		c.ColumnName = unquoteIdent(m[1])
+		c.ColumnName = sqlident.Unquote(m[1])
 		// A USING expression can compute any value, a COLLATE clause
 		// rebuilds the column's indexes, and a second type change is not
 		// the one this match names: each stays a rewrite, with no

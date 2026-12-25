@@ -291,30 +291,12 @@ func TestAnalyze_WALSpike(t *testing.T) {
 		t.Fatalf("first interval opened %d incidents, want none", len(got))
 	}
 
-	incidents := eng.Analyze(curr, prev, cfg, nil)
-
-	var walInc *Incident
-	for i := range incidents {
-		for _, sid := range incidents[i].SignalIDs {
-			if sid == "wal_growth_spike" {
-				walInc = &incidents[i]
-				break
-			}
-		}
-		if walInc != nil {
-			break
-		}
+	signal := eng.detectWALSpike(curr, prev, cfg)
+	if signal == nil || signal.ID != "wal_growth_spike" || signal.Severity != "warning" {
+		t.Fatalf("missing WAL evidence: %+v", signal)
 	}
-	if walInc == nil {
-		t.Fatal("expected wal_growth_spike incident")
-	}
-
-	wantSubstr := "WAL"
-	if !contains(walInc.RootCause, wantSubstr) {
-		t.Errorf("RootCause should mention WAL, got %q", walInc.RootCause)
-	}
-	if walInc.Severity != "warning" {
-		t.Errorf("Severity = %q, want warning", walInc.Severity)
+	if got := eng.Analyze(curr, prev, cfg, nil); len(got) != 0 {
+		t.Fatalf("WAL alone opened incidents: %+v", got)
 	}
 }
 
@@ -622,12 +604,32 @@ func TestEscalate_WarningToCritical(t *testing.T) {
 		t.Fatal("no connections_high incident found")
 	}
 
-	if connInc.Severity != "critical" {
-		t.Errorf("Severity = %q, want critical after %d cycles",
-			connInc.Severity, cfg.RCA.EscalationCycles)
+	if connInc.Severity != "warning" || connInc.EscalatedAt != nil {
+		t.Fatalf("connection pressure escalated on time alone: %+v", connInc)
 	}
-	if connInc.EscalatedAt == nil {
-		t.Error("EscalatedAt should be set after escalation")
+	checkWarningEscalation(t, testEngine(), cfg)
+}
+
+func cacheWarning() *collector.Snapshot {
+	snap := quietSnapshot()
+	snap.System = withMaxConns(intervalRatio(.93))
+	return snap
+}
+
+func checkWarningEscalation(t *testing.T, eng *Engine, cfg *config.Config) {
+	t.Helper()
+	for i := 1; i <= 5; i++ {
+		eng.Analyze(cacheWarning(), nil, cfg, nil)
+		active := eng.ActiveIncidents()
+		if len(active) != 1 || active[0].OccurrenceCount != i ||
+			!containsSignal(active[0].SignalIDs, "cache_hit_ratio_drop") {
+			t.Fatalf("cycle %d cache warning: %+v", i, active)
+		}
+		row := active[0]
+		if i < 5 && (row.Severity != "warning" || row.EscalatedAt != nil) ||
+			i == 5 && (row.Severity != "critical" || row.EscalatedAt == nil) {
+			t.Fatalf("cycle %d unexpected escalation: %+v", i, row)
+		}
 	}
 }
 
@@ -1086,28 +1088,7 @@ func TestEscalate_DefaultCycles(t *testing.T) {
 	cfg := testConfig()
 	cfg.RCA.EscalationCycles = 0
 
-	for i := 0; i < 5; i++ {
-		snap := &collector.Snapshot{
-			CollectedAt: time.Now().Add(time.Duration(i) * time.Second),
-			System: collector.SystemStats{
-				TotalBackends:  85,
-				MaxConnections: 100,
-				CacheHitRatio:  0.999,
-			},
-		}
-		eng.Analyze(snap, nil, cfg, nil)
-	}
-
-	active := eng.ActiveIncidents()
-	escalated := false
-	for _, inc := range active {
-		if inc.Severity == "critical" && inc.EscalatedAt != nil {
-			escalated = true
-		}
-	}
-	if !escalated {
-		t.Error("expected escalation after 5 cycles with default config")
-	}
+	checkWarningEscalation(t, eng, cfg)
 }
 
 // ---------------------------------------------------------------------------

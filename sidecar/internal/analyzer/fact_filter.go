@@ -25,11 +25,11 @@ func (a *Analyzer) WithFactFilter(f FactFilter) {
 // excludeFactSchemas removes confirmed test fixtures from the cycle's
 // snapshots; it returns the excluded schemas of current.
 func (a *Analyzer) excludeFactSchemas(ctx context.Context,
-	current, previous *collector.Snapshot) []string {
+	snapshots ...*collector.Snapshot) []string {
 	if a.factFilter == nil {
 		return nil
 	}
-	return a.factFilter.ExcludeSnapshot(ctx, current, previous)
+	return a.factFilter.ExcludeSnapshot(ctx, snapshots...)
 }
 
 // applyFactFilter applies the confirmed facts to the cycle's findings.

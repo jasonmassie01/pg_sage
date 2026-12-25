@@ -15,7 +15,7 @@ import (
 // result is a true nil otherwise. hints is the query tuner the agent's
 // hints go through (nil: no hints).
 func (rt *databaseRuntime) newTuningAgent(hints *tuner.Tuner) *tuning.Agent {
-	if !rt.tuningActive() {
+	if !rt.tuningActive() && !rt.allowLaterConnection(rt.cfg.Tuning.Enabled) {
 		return nil
 	}
 	primary, fallback := tuningModels(rt.llmManager)
@@ -40,7 +40,9 @@ func (rt *databaseRuntime) newTuningAgent(hints *tuner.Tuner) *tuning.Agent {
 	if reh := rt.cloneRehearser(); reh != nil {
 		deps.Rehearse = reh
 	}
-	rt.note("tuning")
+	if rt.tuningActive() {
+		rt.note("tuning")
+	}
 	settings := tuningSettings(cfg, rt.provider, rt.spec.Config.Database, 0)
 	settings.HostMemory = rt.hostMemory
 	settings.InstanceOwner = rt.instanceOwnerFunc()
@@ -50,7 +52,7 @@ func (rt *databaseRuntime) newTuningAgent(hints *tuner.Tuner) *tuning.Agent {
 // tuningActive reports whether this runtime builds the tuning agent:
 // tuning.enabled and a usable model for it.
 func (rt *databaseRuntime) tuningActive() bool {
-	if !cfg.Tuning.Enabled || !rt.llmOn {
+	if !rt.cfg.Tuning.Enabled || !rt.modelReady() {
 		return false
 	}
 	primary, _ := tuningModels(rt.llmManager)
@@ -138,4 +140,11 @@ func tuningDailyTokens(c *config.Config) int64 {
 		return int64(c.LLM.OptimizerLLM.TokenBudgetDaily)
 	}
 	return int64(c.LLM.TokenBudgetDaily)
+}
+
+// Allow a live, registered database to keep consumers wired even while its
+// installation has no model. A per-database opt-out is never overridden.
+func (rt *databaseRuntime) allowLaterConnection(enabled bool) bool {
+	return enabled && rt.spec.Pool != nil && rt.llmManager != nil && rt.generalLLM != nil &&
+		(rt.spec.Shared || rt.spec.Config.IsLLMEnabled())
 }

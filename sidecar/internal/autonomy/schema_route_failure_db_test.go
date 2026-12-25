@@ -2,24 +2,16 @@ package autonomy
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pg-sage/sidecar/internal/ledger"
 	"github.com/pg-sage/sidecar/internal/schemaguard"
 )
 
-// migration-08 on real PostgreSQL: an FK index whose table is held under
-// ACCESS EXCLUSIVE fails its CREATE INDEX CONCURRENTLY with lock_timeout
-// every cycle. It is recorded once in sage.decision over three cycles, and
-// the other tables' FK indexes are still built. No concurrent access test
-// here: the parallel-scan guard is pinned in schemaguard with a fake ledger.
-
+// Neither a blocked nor an idle FK table is routed by the guard.
 // fkScopedDetector returns the missing-FK-index invariants of one schema,
 // so other tests' tables do not join the scan.
 type fkScopedDetector struct {
@@ -39,45 +31,6 @@ func (d fkScopedDetector) Detect(ctx context.Context) ([]schemaguard.Invariant, 
 		}
 	}
 	return result, nil
-}
-
-// ddlRouter runs each proposal's DDL on its own connection under a short
-// lock_timeout, the way the executor bounds a CONCURRENTLY build.
-type ddlRouter struct {
-	pool  *pgxpool.Pool
-	mu    sync.Mutex
-	calls map[string]int
-}
-
-func (r *ddlRouter) Route(ctx context.Context, proposal Proposal) error {
-	return r.RouteVerifiedIndex(ctx, proposal, "", nil)
-}
-
-func (r *ddlRouter) RouteVerifiedIndex(
-	ctx context.Context, proposal Proposal, _ string, _ []int64,
-) error {
-	r.mu.Lock()
-	r.calls[proposal.TargetObjects[0]]++
-	r.mu.Unlock()
-	conn, err := r.pool.Acquire(ctx)
-	if err != nil {
-		return fmt.Errorf("acquire DDL connection: %w", err)
-	}
-	defer conn.Release()
-	if _, err := conn.Exec(ctx, "SET lock_timeout = '200ms'"); err != nil {
-		return fmt.Errorf("set lock_timeout: %w", err)
-	}
-	defer func() { _, _ = conn.Exec(context.Background(), "RESET lock_timeout") }()
-	if _, err := conn.Exec(ctx, proposal.SQL); err != nil {
-		return fmt.Errorf("build index for %v: %w", proposal.TargetObjects, err)
-	}
-	return nil
-}
-
-func (r *ddlRouter) callsFor(target string) int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.calls[target]
 }
 
 func createRouteFailureFixture(t *testing.T, pool *pgxpool.Pool) string {
@@ -123,7 +76,7 @@ func schemaGuardRowsFor(t *testing.T, pool *pgxpool.Pool, identity string) int {
 	return count
 }
 
-func TestBlockedFKIndexIsRecordedOnceAndOthersAreRouted(t *testing.T) {
+func TestBlockedFKIndexAndIdleTablesAreRecordedOnceWithoutDDL(t *testing.T) {
 	pool := requireAutonomyDB(t)
 	ctx := context.Background()
 	schemaName := createRouteFailureFixture(t, pool)
@@ -140,36 +93,31 @@ func TestBlockedFKIndexIsRecordedOnceAndOthersAreRouted(t *testing.T) {
 		}
 	}
 	holdAccessExclusive(t, pool, hot)
-	router := &ddlRouter{pool: pool, calls: map[string]int{}}
+
 	policyConfig := schemaguard.DefaultPolicy()
-	policyConfig.AllowFKIndexApply = true
+	policyConfig.AllowRetentionApply = true
 	custodian := schemaguard.NewCustodian(detector, postgresSchemaContractSource{pool},
-		postgresSchemaHistorySource{pool}, schemaRemediationRouter{database: "testdb",
-			router: router, verifiedIndexes: router},
+		postgresSchemaHistorySource{pool}, schemaRemediationRouter{},
 		schemaDecisionRecorder{ledger.NewService(ledger.NewPostgresRepository(pool))},
 		policyConfig)
 	for cycle := 1; cycle <= 3; cycle++ {
-		_, err := custodian.Scan(ctx)
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
-			t.Fatalf("cycle %d: Scan error = %v, want the lock_timeout (55P03)", cycle, err)
+		result, err := custodian.Scan(ctx)
+		if err != nil || result.Routed != 0 || result.Detected != 3 {
+			t.Fatalf("cycle %d: scan=%+v err=%v", cycle, result, err)
 		}
-	}
-	if identity == "" || router.callsFor(hot) != 3 {
-		t.Fatalf("hot identity %q routed %d times, want 3", identity, router.callsFor(hot))
 	}
 	if n := schemaGuardRowsFor(t, pool, identity); n != 1 {
 		t.Fatalf("blocked identity has %d ledger rows after 3 cycles, want 1", n)
 	}
-	for _, table := range []string{"b_cold", "c_cold"} {
-		requireFKIndexBuilt(t, pool, schemaName, table)
-		if calls := router.callsFor(schemaName + "." + table); calls != 1 {
-			t.Fatalf("%s routed %d times, want once", table, calls)
+	for _, item := range detected {
+		if n := schemaGuardRowsFor(t, pool, schemaguard.InvariantIdentity(item)); n != 1 {
+			t.Fatalf("%s ledger rows=%d, want 1", item.Target(), n)
 		}
+		requireNoFKIndex(t, pool, schemaName, item.Table)
 	}
 }
 
-func requireFKIndexBuilt(t *testing.T, pool *pgxpool.Pool, schemaName, table string) {
+func requireNoFKIndex(t *testing.T, pool *pgxpool.Pool, schemaName, table string) {
 	t.Helper()
 	var count int
 	err := pool.QueryRow(context.Background(), `SELECT count(*) FROM pg_index i
@@ -179,7 +127,7 @@ func requireFKIndexBuilt(t *testing.T, pool *pgxpool.Pool, schemaName, table str
 	if err != nil {
 		t.Fatalf("read %s indexes: %v", table, err)
 	}
-	if count != 1 {
-		t.Fatalf("%s.%s has %d valid FK indexes, want 1", schemaName, table, count)
+	if count != 0 {
+		t.Fatalf("%s.%s has %d valid FK indexes, want none", schemaName, table, count)
 	}
 }

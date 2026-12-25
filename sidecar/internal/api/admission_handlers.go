@@ -17,7 +17,7 @@ func admissionListHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		database := r.URL.Query().Get("database")
 		if err := validateDatabaseParam(database); err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if rejectUnknownDatabase(w, mgr, database) {
@@ -43,11 +43,11 @@ func admissionStatusHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
 		if err := validateDatabaseParam(name); err != nil || name == "" {
-			jsonError(w, errInvalidDatabaseParam.Error(), http.StatusBadRequest)
+			deny(w, errInvalidDatabaseParam.Error(), http.StatusBadRequest)
 			return
 		}
 		if mgr == nil || mgr.GetInstance(name) == nil {
-			jsonError(w, "database not found", http.StatusNotFound)
+			deny(w, "database not found", http.StatusNotFound)
 			return
 		}
 		jsonResponse(w, instanceAdmission(r.Context(), name, mgr.GetInstance(name)))

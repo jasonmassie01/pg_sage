@@ -193,16 +193,20 @@ func (c *Client) logAdaptation(model string, kind adaptation) {
 func (c *Client) statusError(
 	cfg config.LLMConfig, shape wireShape, tools bool, reply providerReply,
 ) error {
-	apiErr := fmt.Errorf("LLM API error %d: %s", reply.status,
-		redactProviderText(string(reply.body)))
+	// Parse compatibility hints privately. Never echo a signed turn into a diagnostic.
+	class := classify(reply.status, reply.body, nil)
+	message := fmt.Sprintf("%s error, body withheld for signed tool turn", class)
+	if !reply.signed {
+		message = redactProviderText(string(reply.body))
+	}
+	apiErr := fmt.Errorf("LLM API error %d: %s", reply.status, message)
 	if tools && reply.status == http.StatusTooManyRequests {
 		apiErr = fmt.Errorf("%w (status 429)", ErrRateLimited)
 	}
 	if kind := adaptationFor(cfg, shape, tools, reply.status, reply.body); kind != adaptNone {
 		return &adaptError{kind: kind, err: apiErr}
 	}
-	return &providerFailure{class: classify(reply.status, reply.body, nil),
-		status: reply.status, err: apiErr}
+	return &providerFailure{class: class, status: reply.status, err: apiErr}
 }
 
 // malformed is a 200 whose body is not a usable completion.

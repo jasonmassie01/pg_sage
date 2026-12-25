@@ -24,6 +24,8 @@ const (
 // trackState is the persistence and notification bookkeeping for one
 // in-memory incident.
 type trackState struct {
+	fastWatch       bool
+	cleanSince      time.Time
 	persisted       bool   // row exists in sage.incidents
 	written         string // fingerprint of the stored row (storedFingerprint)
 	notifyDetected  bool   // incident_detected pending
@@ -40,6 +42,9 @@ type trackState struct {
 // identityString is the stable identity of an incident: two detections
 // with the same identity are the same incident while it is open.
 func identityString(inc *Incident) string {
+	if containsSignal(inc.SignalIDs, "connections_high") {
+		return strings.Join([]string{inc.DatabaseName, "connections_high"}, "\x1f")
+	}
 	first := ""
 	if len(inc.AffectedObjects) > 0 {
 		first = inc.AffectedObjects[0]
@@ -92,11 +97,7 @@ func (e *Engine) merge(inc *Incident, countOccurrence bool) {
 		if existing.ResolvedAt != nil || identityString(existing) != key {
 			continue
 		}
-		lastSeen := existing.LastDetectedAt
-		if lastSeen.IsZero() {
-			lastSeen = existing.DetectedAt
-		}
-		if inc.DetectedAt.Sub(lastSeen) > e.dedupWindow() {
+		if issueGap(existing, inc, e.dedupWindow()) {
 			e.resolveInMemory(existing, ResolvedBySupersede, supersededReason)
 			inc.PreviousIncidentID = existing.ID
 			break
@@ -187,6 +188,9 @@ func (e *Engine) autoResolve(firedIDs map[string]bool) {
 		if inc.ResolvedAt != nil {
 			continue
 		}
+		if e.trackFor(inc.ID).fastWatch {
+			continue
+		}
 		if anyFired(inc.SignalIDs, firedIDs) {
 			delete(e.clearCounts, inc.ID)
 			continue
@@ -220,6 +224,10 @@ func (e *Engine) escalate() {
 	for i := range e.incidents {
 		inc := &e.incidents[i]
 		if inc.ResolvedAt != nil || inc.EscalatedAt != nil {
+			continue
+		}
+		if containsSignal(inc.SignalIDs, "connections_high") ||
+			containsSignal(inc.AffectedObjects, "app_limit") {
 			continue
 		}
 		if inc.Severity != "warning" || inc.OccurrenceCount < needed {

@@ -81,7 +81,7 @@ func TestDatabaseCycle_RealRouteFailureStaysAnError(t *testing.T) {
 	}
 }
 
-type failingRouter struct{ recordingRouter }
+type failingRouter struct{}
 
 func (r *failingRouter) Route(context.Context, Proposal) error {
 	return errConnRefused

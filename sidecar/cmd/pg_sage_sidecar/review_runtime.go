@@ -9,8 +9,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pg-sage/sidecar/internal/executor"
 	"github.com/pg-sage/sidecar/internal/histstore"
+	"github.com/pg-sage/sidecar/internal/llm"
 	"github.com/pg-sage/sidecar/internal/metricsreg"
+	"github.com/pg-sage/sidecar/internal/review/coordinator"
+	"github.com/pg-sage/sidecar/internal/review/modelpass"
 	"github.com/pg-sage/sidecar/internal/review/rubric"
 	"github.com/pg-sage/sidecar/internal/review/trigger"
 )
@@ -38,6 +42,9 @@ const (
 
 // startReviewTriggers starts the trigger loop.
 func (rt *databaseRuntime) startReviewTriggers() {
+	if !rt.cfg.Review.Enabled || !rt.cfg.Review.DeepReview.Enabled {
+		rt.start(rt.settleDisabledReviews)
+	}
 	if !rt.cfg.Review.Enabled {
 		return
 	}
@@ -50,6 +57,10 @@ func (rt *databaseRuntime) startReviewTriggers() {
 			if !currentFleetLeader().IsLeader() {
 				return
 			}
+			// Resume settles pending investigations while Deep Review is off.
+			if err := rt.deepCoordinator().Resume(ctx); err != nil && ctx.Err() == nil {
+				logWarn(rt.spec.Scope, "db %q: resume review: %v", rt.spec.Name, err)
+			}
 			if _, err := sched.Tick(ctx); err != nil && ctx.Err() == nil {
 				logWarn(rt.spec.Scope, "db %q: review triggers: %v", rt.spec.Name, err)
 			}
@@ -58,13 +69,40 @@ func (rt *databaseRuntime) startReviewTriggers() {
 	rt.note("review_triggers")
 }
 
+// settleDisabledReviews retries only failed cancellation when the entire
+// review loop is off. With Review enabled the leader tick already retries.
+// A successful cancellation leaves no recurring worker or trigger queue.
+func (rt *databaseRuntime) settleDisabledReviews() {
+	for rt.ctx.Err() == nil {
+		ctx, cancel := context.WithTimeout(rt.ctx, 5*time.Second)
+		err := rt.deepCoordinator().Resume(ctx)
+		cancel()
+		if err == nil || rt.ctx.Err() != nil {
+			return
+		}
+		logWarn(rt.spec.Scope, "db %q: stop disabled reviews: %v", rt.spec.Name, err)
+		if rt.cfg.Review.Enabled {
+			return
+		}
+		select {
+		case <-rt.ctx.Done():
+			return
+		case <-time.After(reviewTriggerTick):
+		}
+	}
+}
+
 // reviewScheduler is the database's trigger loop and its sources.
 func (rt *databaseRuntime) reviewScheduler(store *trigger.Store) *trigger.Scheduler {
 	name := rt.spec.Name
 	hist := histstore.Resolve(rt.spec.Pool)
+	days := rt.cfg.Review.CalendarDays
+	if rt.cfg.Review.DeepReview.Enabled {
+		days = rt.cfg.Review.DeepReview.ScheduleDays
+	}
 	sources := []trigger.Source{
 		trigger.EnrollmentSource(store, hist, name),
-		trigger.CalendarSource(store, name, rt.cfg.Review.CalendarDays),
+		trigger.CalendarSource(store, name, days),
 		trigger.RegressionSource(store, name),
 		trigger.CostGrowthSource(hist, name),
 		trigger.InstanceSource(store, name, rt.reviewInstanceFacts),
@@ -88,22 +126,55 @@ func reviewTriggerOwner() string {
 	return fmt.Sprintf("%s:%d", host, os.Getpid())
 }
 
-// rubricReviewer starts a review run through the rubric runner: today a
-// review run is graded against the rubric, read-only, and carries its
-// triggers.
-type rubricReviewer struct{ base rubric.Runner }
+// rubricReviewer attaches the trigger before grading. With Deep Review
+// enabled, the grade transaction also records the pending investigation.
+type rubricReviewer struct {
+	base    rubric.Runner
+	runtime *databaseRuntime
+}
 
 func (rt *databaseRuntime) reviewTriggerReviewer() trigger.Reviewer {
-	return rubricReviewer{base: rubric.Runner{Store: rubric.NewStore(rt.spec.Pool),
-		Rubric: rubric.V1(), Database: rt.spec.Name, Loader: rt.reviewLoader()}}
+	runner := rubric.Runner{Store: rubric.NewStore(rt.spec.Pool),
+		Rubric: rubric.V1(), Database: rt.spec.Name, Loader: rt.reviewLoader()}
+	if rt.cfg.Review.Enabled && rt.cfg.Review.DeepReview.Enabled {
+		runner.OnGrade = rt.deepCoordinator().Enqueue
+	}
+	return rubricReviewer{runtime: rt, base: runner}
 }
 
 func (r rubricReviewer) Review(ctx context.Context, run trigger.Run) (int64, error) {
+	// A stop may have arrived on another replica since the request. Leave
+	// the claim in the queue without grading, reserving tokens or reading
+	// a pack until the durable latch has been cleared.
+	for _, t := range run.Triggers {
+		if t.Kind != trigger.KindEnrollment || t.Key != "requested" {
+			continue
+		}
+		if r.runtime == nil {
+			return 0, errors.New("no runtime to check the requested investigation")
+		}
+		stop, err := executor.ReadStopState(ctx, r.runtime.controlPool())
+		if err != nil {
+			return 0, fmt.Errorf("check stop before the requested investigation: %w", err)
+		}
+		if stop == executor.StopSet {
+			return 0, trigger.ErrBusy
+		}
+	}
 	runner := r.base
 	runner.OnStart = run.OnStart
 	out, err := runner.Run(ctx, rubric.KindReview, run.Kinds())
 	if errors.Is(err, rubric.ErrRunning) {
 		return 0, fmt.Errorf("%w: %v", trigger.ErrBusy, err)
+	}
+	if err == nil && r.runtime != nil && r.runtime.cfg.Review.DeepReview.Enabled {
+		rt := r.runtime
+		if deepErr := rt.deepCoordinator().Run(ctx, out); deepErr != nil {
+			// The grade and trigger were recorded. Releasing the trigger here
+			// would duplicate the completed grade and charge a second episode.
+			logWarn(rt.spec.Scope, "db %q: review %d: %v", rt.spec.Name, out.RunID, deepErr)
+		}
+		rt.evaluateReviewGate(ctx)
 	}
 	return out.RunID, err
 }
@@ -166,4 +237,33 @@ func writeReviewTriggerCounts(b *strings.Builder, errs map[trigger.Kind]int64,
 		}
 		b.WriteString("\n")
 	}
+}
+
+func (rt *databaseRuntime) deepCoordinator() *coordinator.Coordinator {
+	d := modelpass.Deps{Price: llm.PricingFrom(rt.cfg.LLM.Pricing),
+		Store: modelpass.NewStore(rt.spec.Pool), Parallel: 1,
+		Dropped: rt.reviewGate().ModelPassDropped}
+	if rt.llmManager != nil {
+		if client := rt.llmManager.ForPurpose(llm.PurposeReview); client != nil && client.IsEnabled() {
+			d.Model, d.ModelName = client, client.Model()
+		}
+		if rt.cfg.LLM.ReviewLLM.FallbackToGeneral && rt.generalLLM != nil {
+			d.Fallback, d.FallbackName = rt.generalLLM, rt.generalLLM.Model()
+		}
+	}
+	version := "unknown"
+	if rt.checks != nil {
+		version = fmt.Sprint(rt.pgVersion())
+	}
+	c := &coordinator.Coordinator{Pool: rt.spec.Pool, Database: rt.spec.Name,
+		Owner:    reviewTriggerOwner(),
+		Platform: rt.provider, Version: version, Model: d, Config: rt.cfg}
+	if rt.cfg.Review.DeepReview.Enabled && rt.cfg.Review.HashIdentifiers &&
+		(d.Model != nil || d.Fallback != nil) {
+		// The install's key lives in the control database (the meta database
+		// in meta mode), never in each monitored member.
+		c.PseudonymKey = workloadPseudonymKey(rt.spec.ControlPool)
+	}
+	c.Experiment, c.ExperimentReason = rt.reviewExperiment()
+	return c
 }

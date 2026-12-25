@@ -1,8 +1,8 @@
-import { lazy, Suspense, useMemo, useState } from 'react'
+import { lazy, Suspense, useMemo } from 'react'
+import { CopyHandoff } from '../components/CopyHandoff'
 import { useAPI } from '../hooks/useAPI'
 import { LoadingSpinner } from '../components/LoadingSpinner'
 import { QueryState } from '../components/QueryState'
-import { queryBlocked } from '../lib/queryState'
 import { EmptyState } from '../components/EmptyState'
 import { DatabaseSummary } from './databases/DatabaseSummary'
 import { EvidencePacks } from './database/EvidencePacks'
@@ -25,6 +25,12 @@ function renderSnapshot(snapshot) {
   let text
   try {
     text = JSON.stringify(snapshot, null, 2)
+    if (text.length > MAX_INLINE_CHARS) {
+      return {
+        raw: JSON.stringify(snapshot),
+        error: `Snapshot is too large to display (${text.length} chars)`,
+      }
+    }
   } catch (err) {
     // JSON.stringify throws TypeError on a cycle or a BigInt, and RangeError
     // when the text would pass the engine's string limit; others are bugs.
@@ -34,31 +40,11 @@ function renderSnapshot(snapshot) {
     }
     throw err
   }
-  if (text.length > MAX_INLINE_CHARS) {
-    return {
-      text: null,
-      error: `Snapshot is too large to display (${text.length} chars)`,
-    }
-  }
   return { text, error: null }
 }
 
 function SnapshotView({ snapshot }) {
-  const [copied, setCopied] = useState(false)
-  const { text: rendered, error } = useMemo(
-    () => renderSnapshot(snapshot), [snapshot])
-
-  const copyRaw = () => {
-    try {
-      const raw = JSON.stringify(snapshot)
-      navigator.clipboard.writeText(raw)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    } catch {
-      // clipboard unavailable
-    }
-  }
-
+  const { text: rendered, error, raw } = useMemo(() => renderSnapshot(snapshot), [snapshot])
   if (error) {
     return (
       <div className="space-y-2" data-testid="snapshot-error">
@@ -70,15 +56,7 @@ function SnapshotView({ snapshot }) {
           }}>
           Unable to render snapshot: {error}
         </div>
-        <button onClick={copyRaw}
-          className="px-3 py-1.5 rounded text-sm"
-          style={{
-            background: 'var(--bg-card)',
-            color: 'var(--text-secondary)',
-            border: '1px solid var(--border)',
-          }}>
-          {copied ? 'Copied!' : 'Copy raw response'}
-        </button>
+        <CopyHandoff text={raw} label="Copy raw response" />
       </div>
     )
   }
@@ -90,48 +68,71 @@ function SnapshotView({ snapshot }) {
   )
 }
 
-export function DatabasePage({ database, user, databaseId }) {
+// The shell already polls inventory. A remount drops any expanded evidence,
+// prior HTTP responses and pending UI state when an alias is republished.
+export function DatabasePage({ database, user, databaseId, fleetQuery }) {
   const db = database && database !== 'all' ? database : null
-  const snapshot = useAPI(db ? `/api/v1/snapshots/latest?database=${db}` : null, 0)
-  const { data } = snapshot
-
-  if (!db) {
-    return <EmptyState message="Select a database from the picker above" />
+  const rows = fleetQuery?.data?.databases
+  const matches = Array.isArray(rows) ? rows.filter(row => row?.name === db) : []
+  const registration = matches[0]
+  const id = registration?.database_id || registration?.id
+  if (db && fleetQuery && (fleetQuery.loading || fleetQuery.error || matches.length !== 1 ||
+    (databaseId && id !== databaseId))) {
+    return (
+      <p role="status" className="text-sm">
+        {fleetQuery.loading ? `Checking the registration for ${db}…`
+          : `Cannot verify ${db} in this fleet. Refresh the inventory before inspecting it.`}
+        {!fleetQuery.loading && fleetQuery.refetch && (
+          <button className="ml-2 underline" onClick={() => fleetQuery.refetch()}>Retry</button>
+        )}
+      </p>
+    )
   }
+  const identity = JSON.stringify([db, id, databaseId, registration?.registration_key,
+    user?.id, user?.email, user?.role, user?.auth_mode])
+  return <DatabaseContent key={identity} db={db} user={user}
+    databaseId={databaseId || id} fleetQuery={fleetQuery} />
+}
 
-  // fleet-06: the runtime summary leads; the raw snapshot stays collapsed.
+function DatabaseContent({ db, user, databaseId, fleetQuery }) {
+  const url = db ? `/api/v1/snapshots/latest?database=${encodeURIComponent(db)}` : null
+  const snapshot = useAPI(url, 0)
+  if (!db) return <EmptyState message="Select a database from the picker above" />
   return (
     <div className="space-y-6">
-      <DatabaseSummary database={db} />
+      <DatabaseSummary database={db} fleetQuery={fleetQuery} />
+      <a href={'#/advanced/upgrade?database=' + encodeURIComponent(db)}
+        className="underline inline-flex items-center min-h-11 text-sm">Plan an upgrade</a>
       <GovernedBy databaseId={databaseId} />
       <Suspense fallback={<Skeleton height={192} data-testid="fleet-health-chart-loading" />}>
         <FleetHealthChart database={db} />
       </Suspense>
       <RecoverabilityPanel database={db} />
       <EvidencePacks database={db} user={user} />
-      {queryBlocked(snapshot) ? (
-        <QueryState query={snapshot} skeleton={<LoadingSpinner />} />
-      ) : (
-        <QueryState query={snapshot}>
-          <details data-testid="raw-snapshot" className="rounded p-4"
-            style={{
-              background: 'var(--bg-card)',
-              border: '1px solid var(--border)',
-            }}>
-            <summary className="text-sm font-medium cursor-pointer"
-              style={{ color: 'var(--text-secondary)' }}>
-              Raw snapshot
-            </summary>
-            <div className="mt-3">
-              {data?.snapshot ? (
-                <SnapshotView snapshot={data.snapshot} />
-              ) : (
-                <EmptyState message="No snapshot data available yet" />
-              )}
-            </div>
-          </details>
-        </QueryState>
-      )}
+      <QueryState query={snapshot} skeleton={<LoadingSpinner />}>
+        {data => <RawSnapshot database={db} data={data} />}
+      </QueryState>
     </div>
+  )
+}
+
+function RawSnapshot({ database, data }) {
+  if (data?.database != null && data.database !== database) {
+    return <p role="alert" data-testid="snapshot-error">
+      Snapshot unavailable. It identifies a different database.
+    </p>
+  }
+  return (
+    <details data-testid="raw-snapshot" className="rounded p-4"
+      style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}>
+      <summary className="text-sm font-medium cursor-pointer"
+        style={{ color: 'var(--text-secondary)' }}>
+        Raw snapshot
+      </summary>
+      <div className="mt-3">
+        {data?.snapshot ? <SnapshotView snapshot={data.snapshot} />
+          : <EmptyState message="No snapshot data available yet" />}
+      </div>
+    </details>
   )
 }

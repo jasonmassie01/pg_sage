@@ -11,10 +11,7 @@ import (
 
 // Verification v2's switch (lab-01c). verify.method v1 judges by v1 only;
 // shadow computes v2 beside v1 and acts on v1; v2 acts on v2 and keeps v1
-// for comparison; auto is v2 on a database whose latest verifier
-// back-test (lab-02) passed and is at most BacktestMaxAge old, shadow
-// otherwise. Without a back-test auto is shadow, so the switch changes no
-// verdict on its own.
+// for comparison. Auto reports the latest back-test and acts on v1.
 const (
 	MethodV1     = "v1"
 	MethodShadow = "shadow"
@@ -28,9 +25,8 @@ const (
 	VerifierV2 = "v2"
 )
 
-// BacktestMaxAge is how old a passing back-test may be for auto to act on
-// v2; MethodCacheTTL how long a resolution is reused before the back-test
-// is read again (a new back-test takes effect without a restart).
+// BacktestMaxAge limits the freshness of the reported back-test result.
+// MethodCacheTTL controls how often the explanation is refreshed.
 const (
 	BacktestMaxAge = 35 * 24 * time.Hour
 	MethodCacheTTL = 10 * time.Minute
@@ -142,6 +138,6 @@ func autoResolution(b Backtest, found bool, now time.Time) Resolution {
 		return Resolution{Method: MethodShadow, Reason: fmt.Sprintf("the latest passing "+
 			"back-test is older than %d days", int(BacktestMaxAge.Hours()/24))}
 	}
-	return Resolution{Method: MethodV2, Reason: "a passing back-test from " +
-		b.RanAt.UTC().Format(time.RFC3339)}
+	// ADV-03 must establish the new keep rule before v2 can act by default.
+	return Resolution{Method: MethodShadow, Reason: "v2 does not act before 2.9"}
 }

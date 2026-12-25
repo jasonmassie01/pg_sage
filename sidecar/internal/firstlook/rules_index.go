@@ -3,17 +3,23 @@ package firstlook
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/pg-sage/sidecar/internal/catalogfacts"
 	"github.com/pg-sage/sidecar/internal/sqlident"
+	"github.com/pg-sage/sidecar/internal/words"
 )
 
 // Index is one user index as the catalog describes it (pg_index, pg_class,
 // pg_am, pg_stat_user_indexes).
 type Index struct {
-	OID, TableOID       uint32
-	Schema, Table, Name string
+	Options                    []int16
+	RelOptions                 []string
+	ReplicaIdentity, Clustered bool
+	OID, TableOID              uint32
+	Schema, Table, Name        string
 	// Columns is pg_index.indkey: table column numbers, 0 for an expression.
 	// The first KeyColumns are key columns, the rest INCLUDE columns.
 	Columns      []int16
@@ -36,7 +42,7 @@ type Index struct {
 	KeyNames []string
 	// NullsNotDistinct: a unique index whose NULL keys count as equal
 	// (PostgreSQL 15+); read with KeyNames.
-	NullsNotDistinct bool
+	NullsNotDistinct, Deferred bool
 	// Partitioned: an index on a partitioned table (relkind 'I'); it has
 	// no storage and no statistics of its own.
 	Partitioned bool
@@ -96,32 +102,28 @@ func (x Index) hasInclude() bool { return len(x.keys()) < len(x.Columns) }
 
 // shapeKey identifies what an index stores and in which order.
 func shapeKey(x Index) string {
-	return fmt.Sprintf("%d|%s|%v|%d|%v|%v|%s|%s", x.TableOID, x.AccessMethod, x.Columns,
-		len(x.keys()), x.OpClasses, x.Collations, x.Expressions, x.Predicate)
+	option := slices.Clone(x.Options)
+	if x.AccessMethod == "btree" && len(option) > 0 && option[0]&1 != 0 {
+		for i := range option {
+			option[i] ^= 3
+		}
+	}
+	return fmt.Sprintf("%d|%s|%v|%d|%v|%v|%q|%q|%v|%q", x.TableOID, x.AccessMethod,
+		x.Columns, len(x.keys()), x.OpClasses, x.Collations, x.Expressions, x.Predicate,
+		option, x.RelOptions)
 }
 
-// keepRank orders copies of the same index: the one to keep first.
 func keepRank(a, b Index) int {
-	switch {
-	case a.ConstraintBacked != b.ConstraintBacked:
-		return boolRank(a.ConstraintBacked)
-	case a.IsPartition != b.IsPartition:
-		return boolRank(a.IsPartition)
-	case a.Unique != b.Unique:
-		return boolRank(a.Unique)
-	case a.OID < b.OID:
-		return -1
-	case a.OID > b.OID:
-		return 1
+	rank := func(x Index) catalogfacts.Rank {
+		return catalogfacts.Rank{OID: x.OID, Primary: x.Primary, Protected: x.ConstraintBacked,
+			Attached: x.IsPartition, Unique: x.Unique, ReplicaIdentity: x.ReplicaIdentity,
+			Clustered: x.Clustered}
 	}
-	return 0
+	return catalogfacts.Compare(rank(a), rank(b))
 }
 
-func boolRank(first bool) int {
-	if first {
-		return -1
-	}
-	return 1
+func (x Index) protected() bool {
+	return x.ConstraintBacked || x.IsPartition || x.ReplicaIdentity || x.Clustered
 }
 
 // DuplicateIndexes reports exact duplicates (same table, method, columns,
@@ -151,12 +153,23 @@ func DuplicateIndexes(idx []Index) ([]Item, map[uint32]bool) {
 			continue
 		}
 		slices.SortFunc(copies, keepRank)
-		for _, dup := range copies[1:] {
-			if dup.ConstraintBacked || dup.IsPartition {
+		for i := len(copies) - 1; i > 0; i-- {
+			dup := copies[i]
+			if dup.protected() || dup.Options != nil &&
+				!catalogfacts.SafeDuplicate(copies[0].catalog(), dup.catalog()) {
 				continue // dropping it means dropping a constraint or its parent
+			}
+			if dup.Unique && !copies[0].Unique {
+				continue // the copy to keep does not enforce its rule
 			}
 			flagged[dup.OID] = true
 			out = append(out, duplicateItem(dup, copies[0], tree.size(dup)))
+			if dup.Options != nil {
+				for _, member := range copies {
+					flagged[member.OID] = true
+				}
+				break
+			}
 		}
 	}
 	return append(out, redundantPrefixes(idx, flagged, tree)...), flagged
@@ -168,7 +181,7 @@ func duplicateItem(dup, keep Index, size int64) Item {
 		Title: "Duplicate index " + dup.object(),
 		Detail: fmt.Sprintf("%s (%s) is identical to %s on %s: same columns, operator "+
 			"classes, collations and predicate. Every write maintains both.", dup.object(),
-			sizeText(size), keep.object(), qualified(dup.Schema, dup.Table)),
+			words.SizeExact(size), keep.object(), qualified(dup.Schema, dup.Table)),
 		Recommendation: "Drop the duplicate after checking no query hint or constraint " +
 			"names it.",
 		SuggestedSQL: dropSQL(dup), Caveat: dropCaveat(dup),
@@ -178,26 +191,34 @@ func duplicateItem(dup, keep Index, size int64) Item {
 				dup.OpClasses, keep.object())}}}
 }
 
-// redundantPrefixes reports plain btree indexes whose columns lead another
+// redundantPrefixes reports btree indexes whose columns lead another
 // btree index on the same table.
 func redundantPrefixes(idx []Index, flagged map[uint32]bool, tree partitionTree) []Item {
+	byTable := make(map[uint32][]Index)
+	for _, x := range idx {
+		byTable[x.TableOID] = append(byTable[x.TableOID], x)
+	}
 	var out []Item
 	for _, a := range idx {
-		if !plainBtree(a) || a.Unique || a.ConstraintBacked || a.IsPartition ||
+		if !a.usable() || a.AccessMethod != "btree" || a.Options == nil && !plainBtree(a) ||
+			a.Unique || a.protected() ||
 			flagged[a.OID] {
 			continue
 		}
-		for _, b := range idx {
+		for _, b := range byTable[a.TableOID] {
 			if b.OID == a.OID || b.TableOID != a.TableOID || !b.usable() ||
-				b.AccessMethod != "btree" || b.Predicate != "" || flagged[b.OID] ||
+				b.AccessMethod != "btree" || b.Options == nil && b.Predicate != "" || flagged[b.OID] ||
 				!isPrefix(a, b) {
 				continue
 			}
 			flagged[a.OID] = true
+			if a.Options != nil {
+				flagged[b.OID] = true
+			}
 			out = append(out, Item{Rule: RuleRedundantIndex, Severity: SeverityInfo,
 				Object: a.object(), Title: "Redundant index " + a.object(),
 				Detail: fmt.Sprintf("The columns of %s (%s) lead %s, which serves the "+
-					"same lookups.", a.object(), sizeText(tree.size(a)), b.object()),
+					"same lookups.", a.object(), words.SizeExact(tree.size(a)), b.object()),
 				Recommendation: "Drop it unless a query relies on its smaller size.",
 				SuggestedSQL:   dropSQL(a), Caveat: dropCaveat(a),
 				Evidence: []Evidence{{Source: "pg_index",
@@ -231,6 +252,22 @@ func plainBtree(x Index) bool {
 		x.Expressions == "" && !slices.Contains(x.Columns, 0)
 }
 
+// Match columns by attribute number. Do not map a dropped column or an
+// expression (0) to a valid ordinary key.
+func (x Index) catalog() catalogfacts.Index {
+	names := make([]string, len(x.Columns))
+	for i, k := range x.Columns {
+		if k > 0 {
+			names[i] = strconv.Itoa(int(k))
+		}
+	}
+	return catalogfacts.Index{Names: names, Keys: len(x.keys()), AM: x.AccessMethod,
+		Options: x.Options, Classes: x.OpClasses, Collations: x.Collations,
+		Predicate: x.Predicate, Expressions: x.Expressions, RelOptions: x.RelOptions,
+		Unique: x.Unique, Protected: x.protected() || x.Primary, Unready: !x.usable(),
+		NullsNotDistinct: x.NullsNotDistinct, Deferred: x.Deferred}
+}
+
 // isPrefix reports a's key columns, operator classes and collations
 // leading b's key columns. a must have no INCLUDE columns; b's extra key or
 // INCLUDE columns serve every lookup a serves. Same-shape copies are exact
@@ -238,6 +275,13 @@ func plainBtree(x Index) bool {
 func isPrefix(a, b Index) bool {
 	ak, bk := a.keys(), b.keys()
 	n := len(ak)
+	if a.Options != nil || b.Options != nil {
+		if len(bk)-n > 2 || a.Scans >= 100000 && len(bk)-n > 1 ||
+			a.SizeBytes > 0 && b.SizeBytes > 3*a.SizeBytes {
+			return false
+		}
+		return catalogfacts.StrictCover(b.catalog(), a.catalog())
+	}
 	if n == 0 || a.hasInclude() || n > len(bk) || shapeKey(a) == shapeKey(b) ||
 		len(a.OpClasses) < n || len(b.OpClasses) < n || len(a.Collations) < n ||
 		len(b.Collations) < n {
@@ -256,13 +300,13 @@ func isPrefix(a, b Index) bool {
 func NeverScannedIndexes(idx []Index, flagged map[uint32]bool, w StatsWindow,
 	now time.Time) []Item {
 	sev := SeverityInfo
-	if w.Known && now.Sub(w.Since) >= neverScannedWarnAge {
+	if statsSince(w, now) != "" && now.Sub(w.Since) >= neverScannedWarnAge {
 		sev = SeverityWarning
 	}
 	tree := newPartitionTree(idx)
 	var out []Item
 	for _, x := range idx {
-		if x.Scans != 0 || !x.usable() || x.Unique || x.Primary || x.ConstraintBacked ||
+		if x.Scans != 0 || !x.usable() || x.Unique || x.Primary || x.protected() ||
 			x.IsPartition || flagged[x.OID] {
 			continue
 		}
@@ -275,21 +319,29 @@ func NeverScannedIndexes(idx []Index, flagged map[uint32]bool, w StatsWindow,
 		out = append(out, Item{Rule: RuleNeverScannedIndex, Severity: sev,
 			Object: x.object(), Title: "Index " + x.object() + " was never scanned",
 			Detail: fmt.Sprintf("%s on %s (%s) has idx_scan = 0.", x.object(),
-				qualified(x.Schema, x.Table), sizeText(x.SizeBytes)),
+				qualified(x.Schema, x.Table), words.SizeExact(x.SizeBytes)),
 			Recommendation: "Confirm no replica or rare job uses it, then consider " +
 				"dropping it. pg_sage's unused-index rule keeps watching it.",
-			Caveat: windowCaveat(w, now),
+			StatsSince: statsSince(w, now), Caveat: windowCaveat(w, now),
 			Evidence: []Evidence{{Source: "pg_stat_user_indexes",
 				Ref: "pg_stat_user_indexes.idx_scan = 0 (indexrelid " + x.object() + ")"}}})
 	}
 	return out
 }
 
+// statsSince keeps an absolute counter start for readers in other time zones.
+func statsSince(w StatsWindow, now time.Time) string {
+	if !w.Known || w.Since.IsZero() || w.Since.After(now) {
+		return ""
+	}
+	return w.Since.UTC().Format(time.RFC3339Nano)
+}
+
 // windowCaveat states what the zero-scan counters cover.
 func windowCaveat(w StatsWindow, now time.Time) string {
 	const replicas = " Scans on replicas are not counted here, and an index or " +
 		"database created later has a shorter window."
-	if !w.Known {
+	if statsSince(w, now) == "" {
 		return "The statistics window is unknown, so zero scans may only mean the " +
 			"counters are new." + replicas
 	}
@@ -297,8 +349,8 @@ func windowCaveat(w StatsWindow, now time.Time) string {
 	if w.Source == "server_start" {
 		since = "the server started"
 	}
-	return fmt.Sprintf("Counters cover %s since %s, %s (%s).%s", "this server", since,
-		w.Since.UTC().Format("2006-01-02"), ageText(now.Sub(w.Since)), replicas)
+	return fmt.Sprintf("Counters cover this server since %s (%s).%s", since,
+		words.Duration(now.Sub(w.Since)), replicas)
 }
 
 // UnindexedForeignKeys reports foreign keys whose referencing columns lead
@@ -307,6 +359,14 @@ func windowCaveat(w StatsWindow, now time.Time) string {
 // rows are skipped; never-analyzed tables are reported.
 func UnindexedForeignKeys(fks []ForeignKey, idx []Index, minRows float64) []Item {
 	var out []Item
+	taken := map[string]map[string]bool{}
+	for _, x := range idx {
+		if taken[x.Schema] == nil {
+			taken[x.Schema] = map[string]bool{}
+		}
+		taken[x.Schema][x.Name] = true
+		taken[x.Schema][x.Table] = true
+	}
 	for _, fk := range fks {
 		if fk.TableRows >= 0 && fk.TableRows < minRows {
 			continue
@@ -314,6 +374,11 @@ func UnindexedForeignKeys(fks []ForeignKey, idx []Index, minRows float64) []Item
 		if fkCovered(fk, idx) {
 			continue
 		}
+		if taken[fk.Schema] == nil {
+			taken[fk.Schema] = map[string]bool{}
+		}
+		name := sqlident.AvailableIndexName(fk.Table, fk.ColumnNames, taken[fk.Schema])
+		taken[fk.Schema][name] = true
 		table := qualified(fk.Schema, fk.Table)
 		cols := strings.Join(fk.ColumnNames, ", ")
 		quoted := make([]string, len(fk.ColumnNames))
@@ -327,8 +392,8 @@ func UnindexedForeignKeys(fks []ForeignKey, idx []Index, minRows float64) []Item
 				"on %s scans %s (%s rows) and holds locks longer.", table, cols, fk.RefTable,
 				table, rowsText(fk.TableRows)),
 			Recommendation: "Create an index on the referencing columns.",
-			SuggestedSQL:   fkIndexSQL(fk, strings.Join(quoted, ", ")),
-			Caveat:         fkIndexCaveat(fk),
+			SuggestedSQL:   fkIndexSQL(fk, name, strings.Join(quoted, ", ")),
+			Caveat:         fkIndexCaveat(fk, name),
 			Evidence: []Evidence{{Source: "pg_constraint",
 				Ref: "pg_constraint.conkey (conname " + fk.Name + ", contype f)",
 				Detail: fmt.Sprintf("conkey=%v; no pg_index on %s leads with them",
@@ -339,15 +404,21 @@ func UnindexedForeignKeys(fks []ForeignKey, idx []Index, minRows float64) []Item
 
 // fkIndexSQL builds the index for fk on its quoted columns; a
 // partitioned table cannot build one concurrently.
-func fkIndexSQL(fk ForeignKey, cols string) string {
+func fkIndexSQL(fk ForeignKey, name, cols string) string {
+	if name == "" {
+		return ""
+	}
 	table := sqlident.Qualified(fk.Schema, fk.Table)
 	if !fk.Partitioned {
-		return fmt.Sprintf("CREATE INDEX CONCURRENTLY ON %s (%s);", table, cols)
+		return fmt.Sprintf("CREATE INDEX CONCURRENTLY %s ON %s (%s);", sqlident.Ident(name), table, cols)
 	}
-	return fmt.Sprintf("CREATE INDEX ON %s (%s);", table, cols)
+	return fmt.Sprintf("CREATE INDEX %s ON %s (%s);", sqlident.Ident(name), table, cols)
 }
 
-func fkIndexCaveat(fk ForeignKey) string {
+func fkIndexCaveat(fk ForeignKey, name string) string {
+	if name == "" {
+		return "Check existing relations and choose an available index name."
+	}
 	if fk.Partitioned {
 		return partitionBuildCaveat
 	}
@@ -357,22 +428,18 @@ func fkIndexCaveat(fk ForeignKey) string {
 func fkCovered(fk ForeignKey, idx []Index) bool {
 	n := len(fk.Columns)
 	for _, x := range idx {
-		if x.TableOID != fk.TableOID || !x.usable() || x.Predicate != "" ||
+		if x.TableOID != fk.TableOID || !x.usable() ||
+			!catalogfacts.FKPredicate(x.Predicate, fk.ColumnNames) ||
 			len(x.Columns) < n || n == 0 {
 			continue
 		}
-		hashSingle := x.AccessMethod == "hash" && n == 1 && len(x.Columns) == 1
-		if x.AccessMethod != "btree" && !hashSingle {
+		if !catalogfacts.FKAccessMethod(x.AccessMethod, len(x.Columns)) {
 			continue
 		}
 		if len(x.keys()) < n {
 			continue
 		}
-		lead := slices.Clone(x.keys()[:n])
-		want := slices.Clone(fk.Columns)
-		slices.Sort(lead)
-		slices.Sort(want)
-		if slices.Equal(lead, want) {
+		if catalogfacts.LeadingSet(fk.Columns, x.keys()) {
 			return true
 		}
 	}

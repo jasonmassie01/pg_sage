@@ -164,7 +164,7 @@ func derivedSettingPinHandler(mgr *fleet.DatabaseManager, pin bool) http.Handler
 	return func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("key")
 		if _, ok := selfconfig.Lookup(key); !ok {
-			jsonError(w, "not a derived setting", http.StatusNotFound)
+			deny(w, "not a derived setting", http.StatusNotFound)
 			return
 		}
 		database, ok := readDatabaseParam(w, r)
@@ -173,7 +173,7 @@ func derivedSettingPinHandler(mgr *fleet.DatabaseManager, pin bool) http.Handler
 		}
 		target, ok := resolveSingleDatabaseRequestPool(mgr, database)
 		if !ok || target.pool == nil {
-			jsonError(w, "name one database with ?database=", http.StatusBadRequest)
+			deny(w, "name one database with ?database=", http.StatusBadRequest)
 			return
 		}
 		actor := "admin"
@@ -200,20 +200,20 @@ func derivedSettingPinHandler(mgr *fleet.DatabaseManager, pin bool) http.Handler
 				return
 			}
 		}
-		jsonError(w, "setting vanished after the change", http.StatusInternalServerError)
+		deny(w, "setting vanished after the change", http.StatusInternalServerError)
 	}
 }
 
 func writePinError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, selfconfig.ErrNotFound):
-		jsonError(w, "not derived yet on this database; nothing to pin",
+		deny(w, "not derived yet on this database; nothing to pin",
 			http.StatusConflict)
 	case errors.Is(err, selfconfig.ErrOperatorSet):
-		jsonError(w, "set by the operator in the configuration: change it there",
+		deny(w, "set by the operator in the configuration: change it there",
 			http.StatusConflict)
 	case errors.Is(err, selfconfig.ErrNotPinned):
-		jsonError(w, "not pinned", http.StatusConflict)
+		deny(w, "not pinned", http.StatusConflict)
 	default:
 		internalError(w, r, "change the pin of a derived setting", err)
 	}

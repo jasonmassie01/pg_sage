@@ -95,6 +95,7 @@ func nextPending(p Plan) move {
 	for _, s := range p.Steps {
 		byOrdinal[s.Ordinal] = s
 	}
+	phase := p.RefreshCount()
 	pending := 0
 	var runnable *Step
 	for i, s := range p.Steps {
@@ -111,6 +112,9 @@ func nextPending(p Plan) move {
 			case StateReverted:
 				return move{kind: moveSkip, step: s, reason: ReasonPredecessorReverted}
 			case StateSkipped:
+				if phase >= MaxSteps && e.From <= phase {
+					continue
+				}
 				return move{kind: moveSkip, step: s, reason: ReasonPredecessorSkipped}
 			case StateKept:
 			default:
@@ -182,7 +186,7 @@ func judgeOutcome(s Step, v ActionVerdict, now time.Time) (o Outcome, byVerifier
 	}
 	final := v.Verdict != "" && v.Verdict != "pending"
 	switch v.ActionOutcome {
-	case "rolled_back", "reverted":
+	case "rolled_back", "reverted", "already_restored":
 		if !final {
 			return OutcomeInconclusive, true, true
 		}

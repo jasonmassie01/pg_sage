@@ -121,6 +121,10 @@ type RuntimeDeps struct {
 	// state and the pg_sage cadences that may keep it active (databricks-04);
 	// nil reports them as unknown.
 	LakebaseEndpointInfo func(string) (databricksauth.EndpointInfo, bool)
+	// SessionPool answers sign-in, sessions and /ready: the control pool
+	// when they live in a monitored database, so a running change or a busy
+	// page cannot keep them waiting. Nil uses the router's pool.
+	SessionPool *pgxpool.Pool
 	// NotificationSecretKey seals channel secrets at rest; every runtime
 	// dispatcher must read with the same key (G7-B20). nil = plaintext.
 	NotificationSecretKey []byte
@@ -159,6 +163,7 @@ type RuntimeDeps struct {
 	// AgentGrants serves agent grants and capability requests; nil answers
 	// 503 (no control database or executor).
 	AgentGrants AgentGrantService
+	AgentRoles  AgentRoleService
 	// TLSExpiring adds tls_expiring to /ready details; nil when the API
 	// serves plain HTTP.
 	TLSExpiring func() bool
@@ -172,6 +177,7 @@ type RuntimeDeps struct {
 	// RestoreDrillResults names the pool a database's restore drill rows
 	// live in (drill-01d); nil, or a nil pool, reads the database's own.
 	RestoreDrillResults func(database string) *pgxpool.Pool
+	RestoreTest         RestoreTest
 }
 
 // NewRouterFullRuntime creates the API handler with process controllers.
@@ -191,35 +197,13 @@ func NewRouterFullRuntime(
 	}
 	apiMux := http.NewServeMux()
 	rt := *runtime
-	registerAuthModeRoute(apiMux, rt.DatabricksAppAuth)
-	registerFleetScopedRoutes(apiMux, mgr, cfg, pool, llmMgr, rt)
-	if pool != nil {
-		registerControlPoolRoutes(apiMux, mgr, cfg, pool, rt)
-	}
-	if actions != nil && (actions.Store != nil || actions.Fleet != nil) {
-		registerActionRoutes(apiMux, actions)
-	}
-	if mgr != nil {
-		registerChangeDecisionRoutes(apiMux, mgr, cfg, pool, rt)
-	}
-	if dbDeps != nil && dbDeps.Store != nil {
-		registerDatabaseRoutes(apiMux, dbDeps)
-	}
-	registerAuditRoutes(apiMux, fleetAuditDeps(rt.Audit, mgr, pool))
-	if rt.DatabricksAppAuth {
-		// Innermost: verify platform identity before reporting unsupported
-		// optional protocols. No second token system is mounted in this mode.
-		middlewares = append(append([]func(http.Handler) http.Handler{}, middlewares...), databricksAppProtocolGuard)
-	}
-	authz := routerDatabaseAuthz(cfg, pool, rt.DatabaseGrants)
-	apiHandler := wrapAPIHandler(withDatabaseAuthz(authz, cliTokenMux(apiMux, pool, rt)),
-		middlewares,
-		newCrossOriginProtection(cfg, rt.DatabricksAppAuth), askRequestTimeout(cfg),
-		accessLogOn(cfg))
+	registerScopedAPI(apiMux, mgr, cfg, pool, actions, dbDeps, llmMgr, rt)
+	apiHandler := routerAPIHandler(apiMux, pool, cfg, rt, middlewares)
 
 	// Top-level mux: API routes get auth, static does not.
 	root := http.NewServeMux()
-	mount(root, "/api/v1/", apiMux, apiHandler)
+	mount(root, "/api/v1/", apiMux,
+		problemResponses(withAIUsage(llmBudgetSource(rt.LLMBudgets, llmMgr), apiHandler)))
 	if rt.DatabricksAppAuth {
 		// Avoid a misleading SPA response for the common protocol alias.
 		mount(root, "/mcp", apiMux, apiHandler)
@@ -296,11 +280,7 @@ func registerFleetScopedRoutes(
 	registerSelfAwareRoutes(apiMux, mgr)
 	registerFactRoutes(apiMux, mgr)
 	registerInboxRoutes(apiMux, mgr, autonomyRegistry(rt.Autonomy))
-	registerAgentClassRoutes(apiMux, mgr)
-	registerAgentEnvRoutes(apiMux, rt.AgentEnvironments)
-	registerAgentKillRoutes(apiMux, rt.AgentKill)
-	registerAgentActivityRoutes(apiMux, rt.AgentActivity)
-	registerAgentGrantRoutes(apiMux, rt.AgentGrants)
+	registerAgentScopedRoutes(apiMux, mgr, pool, rt)
 	registerFleetLearningRoutes(apiMux, mgr, cfg, rt.FleetLearning)
 	registerManagedCloudRoutes(apiMux, mgr)
 	registerProviderAdviceRoutes(apiMux, mgr)
@@ -355,8 +335,8 @@ func registerControlPoolRoutes(
 	if rt.DatabricksAppAuth {
 		registerDatabricksAppAuthRoutes(apiMux, pool)
 	} else {
-		registerAuthRoutes(apiMux, pool, newRouterOAuthProvider(cfg), cfg)
-		registerUserRoutes(apiMux, pool)
+		registerAuthRoutes(apiMux, rt.sessions(pool), newRouterOAuthProvider(cfg), cfg)
+		registerUserRoutes(apiMux, pool, cfg.OAuth.Enabled && auth.PublicIssuerWithoutMapping(&cfg.OAuth))
 	}
 	registerDatabaseGrantRoutes(apiMux, pool, mgr,
 		newDatabaseAuthz(cfg, pool, rt.DatabaseGrants) != nil,
@@ -364,7 +344,7 @@ func registerControlPoolRoutes(
 	if !rt.DatabricksAppAuth {
 		registerMCPTokenRoutes(apiMux, pool)
 	}
-	registerAgentRoutes(apiMux, pool, cfg)
+	registerAgentRoutes(apiMux, pool, cfg, connectionFor(cfg, mgr, !rt.DatabricksAppAuth && rt.MCPHandler != nil))
 	registerAgentIdentityRoutes(apiMux, pool, cfg)
 	registerConfigRoutesRuntime(
 		apiMux, pool, cfg, mgr, rt.ConfigController,
@@ -388,7 +368,7 @@ func registerControlPoolRoutes(
 	registerGitopsRoutes(apiMux)                           // cli-02a
 	registerDecommissionRoutes(apiMux, pool)
 	registerSecurityPostureRoutes(apiMux, rt.SecretsPosture)
-	registerInboxSeenRoutes(apiMux, pool) // the Inbox seen time (ux-01b)
+	registerInboxSeenRoutes(apiMux, pool, mgr) // fleet and per-database visits
 }
 
 // newRouterOAuthProvider builds the configured OAuth provider, tries
@@ -401,7 +381,7 @@ func newRouterOAuthProvider(cfg *config.Config) *auth.OAuthProvider {
 		routerSSOProvider.Store(nil)
 		return nil
 	}
-	oauthProvider := auth.NewOAuthProvider(&cfg.OAuth)
+	oauthProvider := auth.NewOAuthProvider(oauthSnapshot(cfg))
 	// Discover logs its own failure (WARN for an outage, one ERROR for a
 	// misconfiguration) and StartDiscovery retries, so the error needs no
 	// handling here.
@@ -486,6 +466,23 @@ func buildEmbeddedDashboard() http.Handler {
 	}
 	slog.Error("embedded dashboard unavailable", "error", err)
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "dashboard assets unavailable", http.StatusServiceUnavailable)
+		deny(w, "dashboard assets unavailable", http.StatusServiceUnavailable)
 	})
+}
+
+func routerAPIHandler(apiMux *http.ServeMux, pool *pgxpool.Pool, cfg *config.Config,
+	rt RuntimeDeps, middlewares []func(http.Handler) http.Handler) http.Handler {
+	if rt.DatabricksAppAuth {
+		// Innermost: verify platform identity before reporting unsupported
+		// optional protocols. No second token system is mounted in this mode.
+		middlewares = append(append([]func(http.Handler) http.Handler{}, middlewares...),
+			databricksAppProtocolGuard)
+	}
+	authz := routerDatabaseAuthz(cfg, pool, rt.DatabaseGrants)
+	apiHandler := wrapAPIHandler(withDatabaseAuthz(authz, cliTokenMux(apiMux, pool, rt)),
+		middlewares,
+		newCrossOriginProtection(cfg, rt.DatabricksAppAuth), askRequestTimeout(cfg),
+		accessLogOn(cfg))
+
+	return apiHandler
 }

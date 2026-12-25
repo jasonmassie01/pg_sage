@@ -89,7 +89,10 @@ func planCardBody(database string, d changeplan.Detail) string {
 			tier, stepEffect(s)))
 	}
 	lines = append(lines, "Risk: highest step tier "+string(highest)+".")
-	if offer := changeplan.OfferForChat(d, chatApprovalCap()); offer.BlockedAt > 0 {
+	if offer := changeplan.OfferForChat(d, chatApprovalCap()); offer.Invalid {
+		lines = append(lines, fmt.Sprintf("Approval blocked by step %d. %s",
+			offer.BlockedAt, offer.Blocked))
+	} else if offer.BlockedAt > 0 {
 		lines = append(lines, fmt.Sprintf("From chat: %s, so step %d onward needs the "+
 			"pg_sage app.", offer.Blocked, offer.BlockedAt))
 	}

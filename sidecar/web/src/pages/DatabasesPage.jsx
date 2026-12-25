@@ -1,4 +1,6 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState } from 'react'
+import { useAPI } from '../hooks/useAPI'
+import { Dialog } from '../components/Dialog'
 import { DatabaseForm } from './databases/DatabaseForm'
 import { DatabaseTable } from './databases/DatabaseTable'
 import { CSVImport } from './databases/CSVImport'
@@ -6,6 +8,7 @@ import { DeleteConfirm } from './databases/DeleteConfirm'
 import { FleetFindings } from './databases/FleetFindings'
 import { DiscoveredDatabases } from './databases/DiscoveredDatabases'
 import { LeaderBadge } from './databases/LeaderBadge'
+import { SingleDatabase } from './databases/Preparation'
 import { joinRuntime } from './databases/runtimeStatus'
 import { ReadOnlyFleet, ReadOnlyFleetTable } from './databases/ReadOnlyFleet'
 import { TabList, TabPanel } from '../components/Tabs'
@@ -15,80 +18,41 @@ import { FleetOverview } from './fleet/FleetOverview'
 // by it, and a new tag scope starts them over.
 // fleet, database and initialTab feed the Health & readiness tab (ux-11):
 // App's fleet query, the scoped database and the route's ?tab=.
-export function DatabasesPage({
+export function DatabasesPage({ registrationID = '', ...props }) {
+  if (registrationID !== '') return <DiscoveredDatabases registrationID={registrationID} />
+  return <FleetManagement {...props} />
+}
+
+function FleetManagement({
   onSelectDatabase, scopeTag = '', fleet, database = 'all', initialTab = '',
 }) {
   const initialTags = scopeTag ? [scopeTag] : []
-  const [databases, setDatabases] = useState([])
-  const [error, setError] = useState(null)
+  const [notice, setNotice] = useState(null)
+  const [dismissed, setDismissed] = useState(null)
+  const fleetData = useFleetInventory(fleet)
+  const { databases, readOnly, readOnlySource, writeGuidance, loading, configFileDBs,
+    runtimeDBs, runtimeAvailable, inventoryComplete, refreshManaged } = fleetData
+  const error = notice || (dismissed !== fleetData.error && fleetData.error)
+  const setError = message => {
+    setNotice(message)
+    setDismissed(message ? null : fleetData.error)
+  }
+  const fetchDatabases = () => {
+    setNotice(null)
+    setDismissed(null)
+    fleetData.refresh()
+  }
   const [showForm, setShowForm] = useState(false)
   const [editingDB, setEditingDB] = useState(null)
   const [showImport, setShowImport] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState(null)
-  const [readOnly, setReadOnly] = useState(false)
-  const [writeGuidance, setWriteGuidance] = useState('edit the YAML file')
-  const [loading, setLoading] = useState(true)
-  const [configFileDBs, setConfigFileDBs] = useState([])
-  const [runtimeDBs, setRuntimeDBs] = useState([])
-  const [runtimeAvailable, setRuntimeAvailable] = useState(false)
-  const [readOnlySource, setReadOnlySource] = useState(null)
-  const [inventoryComplete, setInventoryComplete] = useState(false)
   const [chosenTab, setTab] = useState(initialTab)
   const tab = fleetTabKeys(readOnly).includes(chosenTab) ? chosenTab : 'databases'
 
-  const fetchDatabases = useCallback(async () => {
-    setLoading(true)
-    setInventoryComplete(false)
-    try {
-      // Verify ownership before advertising edits. The runtime inventory is
-      // independent of managed registration and must survive its failures.
-      const [configResult] = await Promise.allSettled([
-        fetchJSON('/api/v1/config/global', 'fleet configuration'),
-      ])
-      const config = configResult.status === 'fulfilled' ? configResult.value : null
-      const yaml = config?.read_only === true
-      const [runtimeResult, managedResult] = await Promise.allSettled([
-        fetchInventory('/api/v1/databases', 'runtime database inventory'),
-        config && !yaml
-          ? fetchInventory('/api/v1/databases/managed', 'managed database registrations')
-          : Promise.resolve([]),
-      ])
-      const running = runtimeResult.status === 'fulfilled' ? runtimeResult.value : []
-      const managed = managedResult.status === 'fulfilled' ? managedResult.value : []
-      const canManage = Boolean(config) && !yaml && managedResult.status === 'fulfilled'
-      const errors = [configResult, runtimeResult, managedResult]
-        .filter(result => result.status === 'rejected')
-        .map(result => result.reason.message)
-      setRuntimeDBs(running)
-      setRuntimeAvailable(runtimeResult.status === 'fulfilled')
-      setReadOnly(!canManage)
-      setReadOnlySource(yaml ? 'yaml' : canManage ? null : 'unavailable')
-      setWriteGuidance(config?.write_guidance || 'edit the YAML file')
-      setDatabases(canManage ? managed : running)
-      const names = new Set(managed.map(db => db.name))
-      const { unjoined } = joinRuntime(managed, running)
-      setConfigFileDBs(canManage ? unjoined.filter(db => !names.has(db.name)) : [])
-      setInventoryComplete(errors.length === 0)
-      setError(errors.length ? errors.join('. ') : null)
-    } catch (err) {
-      setError(err.message)
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => { fetchDatabases() }, [fetchDatabases])
-
-  // refreshManaged reloads the registrations in place after a bulk change
-  // (ux-10a), keeping the table, its selection and its result line.
-  const refreshManaged = useCallback(async () => {
-    try {
-      setDatabases(await fetchInventory('/api/v1/databases/managed',
-        'managed database registrations'))
-    } catch (err) {
-      setError(err.message)
-    }
-  }, [])
+  function reloadRegistration() {
+    setDeleteTarget(null)
+    fetchDatabases()
+  }
 
   function handleEdit(db) {
     setEditingDB(db)
@@ -98,7 +62,6 @@ export function DatabasesPage({
   function handleFormClose() {
     setShowForm(false)
     setEditingDB(null)
-    fetchDatabases()
   }
 
   function handleImportClose() {
@@ -146,9 +109,10 @@ export function DatabasesPage({
             detail={inventoryComplete ? 'Inventory loaded' : 'Inventory may be incomplete'} />
           <InventoryMetric label="Runtime connections" value={runtimeAvailable ? `${connected} / ${runtimeDBs.length}` : 'Unavailable'}
             detail={runtimeAvailable ? 'Connected / reported by collector' : 'Retry inventory to read connection status'} />
-          <InventoryMetric label="Registration" value={readOnlySource === 'yaml' ? 'Config file'
+          <InventoryMetric label="Registration" value={['yaml', 'single'].includes(readOnlySource) ? 'Config file'
             : readOnlySource === 'unavailable' ? 'Unverified' : 'Config + UI'}
-            detail={readOnly ? 'Read-only inventory' : 'UI registration available'} />
+            detail={readOnlySource === 'single' ? 'Single database'
+              : readOnly ? 'Read-only inventory' : 'UI registration available'} />
         </div>
       )}
 
@@ -159,7 +123,8 @@ export function DatabasesPage({
         </div>
       )}
 
-      {!loading && readOnly && (
+      {!loading && readOnlySource === 'single' && <SingleDatabase />}
+      {!loading && readOnly && readOnlySource !== 'single' && (
         <div
           data-testid="fleet-read-only"
           className="text-sm p-3 rounded"
@@ -177,7 +142,7 @@ export function DatabasesPage({
         </div>
       )}
 
-      {!loading && !readOnly && <div className="flex gap-3">
+      {!loading && !readOnly && tab !== 'discovered' && <div className="flex gap-3">
         <button onClick={() => { setEditingDB(null); setShowForm(true) }}
           data-testid="add-database-button"
           className="px-4 py-1.5 rounded text-sm font-medium"
@@ -196,9 +161,9 @@ export function DatabasesPage({
         </button>
       </div>}
 
-      {showForm && (
-        <DatabaseForm db={editingDB} onClose={handleFormClose}
-          onError={setError} />
+      {showForm && !readOnly && (
+        <RegistrationDialog key={editingDB?.id ?? 'new'} db={editingDB}
+          onClose={handleFormClose} onSaved={() => { handleFormClose(); fetchDatabases() }} />
       )}
 
       {showImport && (
@@ -207,24 +172,11 @@ export function DatabasesPage({
       )}
 
       {deleteTarget && (
-        <DeleteConfirm db={deleteTarget}
-          onConfirm={async () => {
-            try {
-              const res = await fetch(
-                `/api/v1/databases/managed/${deleteTarget.id}`,
-                { method: 'DELETE', credentials: 'include' })
-              if (!res.ok) throw new Error('Failed to delete')
-              setDeleteTarget(null)
-              fetchDatabases()
-            } catch (err) {
-              setError(err.message)
-              setDeleteTarget(null)
-            }
-          }}
-          onCancel={() => setDeleteTarget(null)} />
+        <DeleteConfirm db={deleteTarget} onRemoved={reloadRegistration}
+          onRefresh={reloadRegistration} onCancel={() => setDeleteTarget(null)} />
       )}
 
-      {!loading && !readOnly && configFileDBs.length > 0 && (
+      {!loading && !readOnly && tab !== 'discovered' && configFileDBs.length > 0 && (
         <div className="space-y-2">
           <p className="text-sm" data-testid="config-file-note"
             style={{ color: 'var(--text-secondary)' }}>
@@ -243,9 +195,13 @@ export function DatabasesPage({
         </TabPanel>
       )}
 
-      {!loading && !readOnly && tab !== 'readiness' && (
-        <TabPanel id="fleet" active={tab}>
-          {tab === 'discovered' ? <DiscoveredDatabases /> : databases.length > 0 ? (
+      {!loading && tab !== 'readiness' && (
+        <TabPanel id="fleet" active={tab} className="space-y-4">
+          {tab === 'databases' && inventory.length > 0 && <FleetHelp readOnly={readOnly} />}
+          {readOnly ? (
+            <ReadOnlyFleetTable key={scopeTag} databases={databases} initialTags={initialTags}
+              onSelectDatabase={onSelectDatabase} />
+          ) : tab === 'discovered' ? <VisitTab scopeTag={scopeTag} /> : databases.length > 0 ? (
             <DatabaseTable key={scopeTag} databases={databases} initialTags={initialTags}
               onEdit={handleEdit}
               onDelete={setDeleteTarget}
@@ -256,12 +212,7 @@ export function DatabasesPage({
         </TabPanel>
       )}
 
-      {!loading && readOnly && tab === 'databases' && (
-        <ReadOnlyFleetTable key={scopeTag} databases={databases} initialTags={initialTags}
-          onSelectDatabase={onSelectDatabase} />
-      )}
-
-      {!loading && inventoryComplete && inventory.length === 0 && (
+      {!loading && tab !== 'discovered' && inventoryComplete && inventory.length === 0 && (
         <div data-testid="fleet-inventory-empty" className="rounded-lg p-8 text-center text-sm" style={{
           background: 'var(--bg-card)', color: 'var(--text-secondary)', border: '1px solid var(--border)',
         }}>
@@ -271,28 +222,77 @@ export function DatabasesPage({
         </div>
       )}
 
-      {!loading && <FleetFindings onSelectDatabase={onSelectDatabase} />}
+      {!loading && tab !== 'discovered' && <FleetFindings onSelectDatabase={onSelectDatabase} />}
     </div>
   )
 }
 
-async function fetchJSON(url, label) {
-  const res = await fetch(url, { credentials: 'include' })
-  if (!res.ok) throw new Error(`Failed to load ${label}${res.status ? ` (HTTP ${res.status})` : ''}`)
-  const data = await res.json()
-  if (!data || typeof data !== 'object' || Array.isArray(data)) {
-    throw new Error(`Invalid ${label} response`)
-  }
-  return data
+function VisitTab({ scopeTag }) {
+  if (!scopeTag) return <DiscoveredDatabases />
+  return <div className="text-sm space-y-2">
+    <p>Visits cover the whole fleet. The tag filter does not apply here.</p>
+    <a className="underline" href="#/manage-databases?tab=discovered">Open all visits</a>
+  </div>
 }
 
-async function fetchInventory(url, label) {
-  const data = await fetchJSON(url, label)
-  if (data.databases === null) return []
-  if (!Array.isArray(data.databases) || data.databases.some(db => typeof db?.name !== 'string' || !db.name)) {
-    throw new Error(`Invalid ${label} response`)
+function RegistrationDialog({ db, onClose, onSaved }) {
+  const [error, setError] = useState(null)
+  return <Dialog open title={db ? `Edit ${db.name}` : 'Add Database'} onClose={onClose}
+    width={820} testId="registration-dialog">
+    {error && <p role="alert" style={{ color: 'var(--red)' }}>{error}</p>}
+    <DatabaseForm db={db} onClose={onClose} onSaved={onSaved}
+      onError={setError} showHeading={false} />
+  </Dialog>
+}
+
+function readError(query, label) {
+  if (!query.error) return null
+  const status = query.errorStatus ? ` (HTTP ${query.errorStatus})` : ''
+  return `Failed to load ${label}${status}. ${query.error}`
+}
+
+function inventoryRows(query, label) {
+  if (query.loading) return { rows: [] }
+  if (query.error) return { rows: [], error: readError(query, label) }
+  const rows = query.data?.databases
+  if (rows === null) return { rows: [] }
+  if (!Array.isArray(rows) || rows.some(db => typeof db?.name !== 'string' || !db.name)) {
+    return { rows: [], error: `Invalid ${label} response` }
   }
-  return data.databases
+  return { rows }
+}
+
+// The runtime inventory stays available even when registration settings fail.
+function useFleetInventory(shared) {
+  const config = useAPI('/api/v1/config/global', 0)
+  const supplied = typeof shared?.refetch === 'function'
+  const own = useAPI(supplied ? null : '/api/v1/databases', 30000)
+  const runtime = supplied ? shared : own
+  const data = config.data
+  const valid = data && typeof data === 'object' && !Array.isArray(data)
+  const configError = readError(config, 'fleet configuration') ||
+    (!config.loading && !valid ? 'Invalid fleet configuration response' : null)
+  const yaml = data?.read_only === true
+  const single = runtime.data?.registration_mode === 'single'
+  const editable = valid && !configError && !yaml && !single
+  const managed = useAPI(editable ? '/api/v1/databases/managed' : null, 30000)
+  const live = inventoryRows(runtime, 'runtime database inventory')
+  const stored = editable ? inventoryRows(managed, 'managed database registrations') : { rows: [] }
+  const readOnly = !editable || Boolean(stored.error)
+  const names = new Set(stored.rows.map(db => db.name))
+  const { unjoined } = joinRuntime(stored.rows, live.rows)
+  const error = [configError, live.error, stored.error].filter(Boolean).join('. ')
+  return {
+    loading: config.loading || runtime.loading || managed.loading,
+    databases: readOnly ? live.rows : stored.rows,
+    readOnly, readOnlySource: single ? 'single' : yaml ? 'yaml' : readOnly ? 'unavailable' : null,
+    writeGuidance: data?.write_guidance || 'edit the YAML file',
+    runtimeDBs: live.rows, runtimeAvailable: !live.error,
+    configFileDBs: readOnly ? [] : unjoined.filter(db => !names.has(db.name)),
+    error, inventoryComplete: !error,
+    refreshManaged: managed.refetch,
+    refresh: () => Promise.all([config.refetch(), runtime.refetch(), managed.refetch()]),
+  }
 }
 
 // FLEET_TABS: registered databases, the Discovered tab (market-06, fleet
@@ -310,13 +310,38 @@ function FleetTabs({ tab, onChange, readOnly }) {
     .map(([key, label]) => ({ key, label, testId: `fleet-tab-${key}` }))
   return (
     <TabList id="fleet" label="Fleet sections" tabs={tabs} active={tab} onSelect={onChange}
-      className="flex gap-2" data-testid="fleet-tabs" tabClassName="px-3 py-1 rounded text-sm"
+      className="flex flex-wrap gap-2" data-testid="fleet-tabs"
+      tabClassName="shrink-0 px-3 py-1 rounded text-sm"
       tabStyle={selected => ({
         background: selected ? 'var(--accent-solid)' : 'var(--bg-card)',
         color: selected ? '#fff' : 'var(--text-primary)',
         border: '1px solid var(--border)',
       })} />
   )
+}
+
+function FleetHelp({ readOnly }) {
+  function close(event) {
+    if (event.key !== 'Escape' || !event.currentTarget.open) return
+    event.stopPropagation()
+    event.currentTarget.open = false
+    event.currentTarget.querySelector('summary').focus()
+  }
+  return <details className="text-sm max-w-3xl" onKeyDown={close}>
+    <summary className="cursor-pointer py-1 underline" style={{ color: 'var(--accent)' }}>
+      How Fleet decisions work
+    </summary>
+    <div className="space-y-2 py-2" data-testid="fleet-help">
+      <p><strong>Effective trust</strong> is the ceiling the running database reports.
+        It can differ from registered trust. A change also needs to pass its own policy checks.
+        {!readOnly && ' Open Why not? on that row to see what is holding work back.'}</p>
+      <p><strong>Emergency stop</strong> blocks new changes. Check progress on work already
+        in flight. A connection test only checks access.</p>
+      <p><strong>LLM budget</strong> shows tokens used today against the database’s token share.
+        A dash or “unknown” means no verified value. Open Inspect database for health
+        and collection details.</p>
+    </div>
+  </details>
 }
 
 function InventoryMetric({ label, value, detail }) {

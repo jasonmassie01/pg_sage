@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// Clone families in the change-only ledger: a live family is remediated
+// Clone families in the change-only ledger: a live FK family is reported
 // per member and recorded once per identity; an idle leftover is parked.
 
 func familyMembers(n int) []string {
@@ -28,12 +28,12 @@ func familyInvariants(family *Family, table, constraint string) []Invariant {
 	return items
 }
 
-func TestLiveFamilyRecordsOneFannedOutDecisionAndRoutesEveryMember(t *testing.T) {
+func TestLiveFamilyRecordsOneFannedOutDecisionAndRoutesNoFKBuilds(t *testing.T) {
 	family := &Family{Key: "tenant_*:0a1b2c3d", Members: familyMembers(5)}
 	f := newDedupeFixture(familyInvariants(family, "orders", "orders_customer_fk")...)
 	first := f.scan(t)
-	if first.Routed != 5 || first.Recorded != 1 || f.router.count() != 5 {
-		t.Fatalf("live family scan = %+v routes=%d, want 5 routes and 1 record",
+	if first.Routed != 0 || first.Recorded != 1 || f.router.count() != 0 {
+		t.Fatalf("live family scan = %+v routes=%d, want 0 routes and 1 record",
 			first, f.router.count())
 	}
 	record := f.ledger.since(0)[0]
@@ -43,11 +43,11 @@ func TestLiveFamilyRecordsOneFannedOutDecisionAndRoutesEveryMember(t *testing.T)
 		t.Fatalf("fanned-out targets = %v, want %v", record.Targets, want)
 	}
 	if record.Invariant.Family == nil || record.Invariant.Family.Key != family.Key ||
-		record.Decision.Disposition != DispositionApply {
+		record.Decision.Disposition != DispositionRecommend {
 		t.Fatalf("family record = %+v", record)
 	}
-	if second := f.scan(t); second.Recorded != 0 || second.Routed != 5 {
-		t.Fatalf("unchanged live family = %+v, want 0 recorded, 5 routed", second)
+	if second := f.scan(t); second.Recorded != 0 || second.Routed != 0 {
+		t.Fatalf("unchanged live family = %+v, want 0 recorded, 0 routed", second)
 	}
 }
 
@@ -58,8 +58,8 @@ func TestLiveFamilyWithMixedOutcomesRecordsEveryMember(t *testing.T) {
 		Exemptions: []InvariantKind{InvariantMissingFKIndex}}
 	first := f.scan(t)
 	rows := f.ledger.since(0)
-	if first.Recorded != 2 || len(rows) != 2 || first.Routed != 4 {
-		t.Fatalf("mixed family = %+v rows=%d, want 2 rows and 4 routes", first, len(rows))
+	if first.Recorded != 2 || len(rows) != 2 || first.Routed != 0 {
+		t.Fatalf("mixed family = %+v rows=%d, want 2 rows and 0 routes", first, len(rows))
 	}
 	covered := map[string]Disposition{}
 	for _, row := range rows {
@@ -71,8 +71,8 @@ func TestLiveFamilyWithMixedOutcomesRecordsEveryMember(t *testing.T) {
 		}
 	}
 	if len(covered) != 5 || covered["tenant_000003.orders"] != DispositionPark ||
-		covered["tenant_000001.orders"] != DispositionApply {
-		t.Fatalf("covered = %v, want 4 apply and the exempted member parked", covered)
+		covered["tenant_000001.orders"] != DispositionRecommend {
+		t.Fatalf("covered = %v, want 4 recommendations and the exempted member parked", covered)
 	}
 	if second := f.scan(t); second.Recorded != 0 {
 		t.Fatalf("unchanged mixed family re-recorded: %+v", second)

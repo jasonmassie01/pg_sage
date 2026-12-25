@@ -133,7 +133,7 @@ func (e *Executor) reviewSupersededIndexCleanup(
 	if err != nil {
 		return err
 	}
-	if e.checkEmergencyStop(ctx) {
+	if e.stopBlocks(ctx) {
 		return errors.New("emergency stop withheld superseded cleanup")
 	}
 	candidate := analyzer.Finding{RecommendedSQL: sql, ObjectType: "index",

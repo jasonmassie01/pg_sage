@@ -16,7 +16,7 @@ import (
 
 // The inbox (ux-01a): GET /api/v1/inbox lists every decision waiting on a
 // person across the databases the caller may read (?database=, ?kinds=,
-// ?limit=); GET /api/v1/inbox/count answers the counts only. Both are
+// ?limit=, ?attention=true); GET /api/v1/inbox/count answers the counts only. Both are
 // read-only: an item is decided on its own page (Href), through its own
 // route. A source that could not be read is named in errors and the total
 // is then a lower bound. Viewers see the items with actionable=false.
@@ -31,16 +31,18 @@ func registerInboxRoutes(mux *http.ServeMux, mgr *fleet.DatabaseManager,
 			pattern += "/count"
 		}
 		routeAggregate(mux, pattern, gateViewer, mgr, func(m *fleet.DatabaseManager) http.Handler {
-			return inboxHandler(m, ledgers, countOnly)
+			return inboxHandler(m, mgr, ledgers, countOnly)
 		})
 	}
 }
 
 // inboxQuery is a validated ?database=&kinds=&limit=.
 type inboxQuery struct {
-	database string
-	kinds    []inbox.Kind
-	limit    int
+	database  string
+	kinds     []inbox.Kind
+	limit     int
+	attention bool
+	extra     []inbox.Source
 }
 
 func parseInboxQuery(w http.ResponseWriter, r *http.Request) (inboxQuery, bool) {
@@ -51,23 +53,29 @@ func parseInboxQuery(w http.ResponseWriter, r *http.Request) (inboxQuery, bool) 
 	}
 	kinds, err := inbox.ParseKinds(q.Get("kinds"))
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 		return inboxQuery{}, false
 	}
 	limit := inbox.DefaultLimit
 	if raw, set := q["limit"]; set {
 		n, err := strconv.Atoi(raw[0])
 		if err != nil || n < 1 || n > inbox.MaxLimit {
-			jsonError(w, fmt.Sprintf("limit must be an integer from 1 to %d",
+			deny(w, fmt.Sprintf("limit must be an integer from 1 to %d",
 				inbox.MaxLimit), http.StatusBadRequest)
 			return inboxQuery{}, false
 		}
 		limit = n
 	}
-	return inboxQuery{database: oneDatabase(db), kinds: kinds, limit: limit}, true
+	if raw, set := q["attention"]; set &&
+		(len(raw) != 1 || raw[0] != "true" && raw[0] != "false") {
+		deny(w, "attention must be true or false", http.StatusBadRequest)
+		return inboxQuery{}, false
+	}
+	return inboxQuery{database: oneDatabase(db), kinds: kinds, limit: limit,
+		attention: q.Get("attention") == "true"}, true
 }
 
-func inboxHandler(mgr *fleet.DatabaseManager, ledgers *earned.Registry,
+func inboxHandler(mgr, current *fleet.DatabaseManager, ledgers *earned.Registry,
 	countOnly bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q, ok := parseInboxQuery(w, r)
@@ -76,8 +84,16 @@ func inboxHandler(mgr *fleet.DatabaseManager, ledgers *earned.Registry,
 		}
 		_, scoped := visibleDatabasesFrom(r.Context())
 		all := !scoped && q.database == ""
+		if q.attention && mgr != nil {
+			q.extra = inbox.AttentionSources(mgr, current)
+			if all {
+				if src := observeAttentionSource(r.Context(), mgr); src != nil {
+					q.extra = append(q.extra, src)
+				}
+			}
+		}
 		res := listInbox(r.Context(), mgr, ledgers, q, inboxDatabases(mgr, nil), all)
-		if all {
+		if all && !q.attention { // opt-in work can vary by caller role
 			inbox.ObserveItems(res) // the whole fleet, every kind: the gauge
 		}
 		markActionable(r, res.Items)
@@ -85,6 +101,19 @@ func inboxHandler(mgr *fleet.DatabaseManager, ledgers *earned.Registry,
 			jsonResponse(w, map[string]any{"total": res.Total,
 				"counts_by_kind": res.CountsByKind, "lower_bound": res.LowerBound,
 				"errors": res.Errors})
+			return
+		}
+		if mgr != nil && r.Header.Get("X-Sage-Surface") == "cli" {
+			scope := q.database
+			if scope == "" {
+				scope = "all"
+			}
+			home := homeOverview(mgr.FleetStatus().Databases, scope)
+			jsonResponse(w, struct {
+				inbox.Result
+				Sentence string `json:"home_sentence"`
+				State    string `json:"home_state"`
+			}{res, home.Sentence, home.State})
 			return
 		}
 		jsonResponse(w, res)
@@ -113,7 +142,8 @@ func markActionable(r *http.Request, items []inbox.Item) {
 		}
 	}
 	for i := range items {
-		items[i].Actionable = inbox.CanDecide(items[i].Kind, roleOn(items[i].Database))
+		items[i].Actionable = items[i].Recovery == nil && items[i].Attention == nil &&
+			inbox.CanDecide(items[i].Kind, roleOn(items[i].Database))
 	}
 }
 
@@ -148,7 +178,10 @@ func listInbox(ctx context.Context, mgr *fleet.DatabaseManager, ledgers *earned.
 	if mgr != nil {
 		in = mgr
 	}
-	svc := &inbox.Service{Sources: inbox.FleetSources(in, ledgers)}
+	svc := &inbox.Service{Sources: inbox.FleetSources(in, ledgers), Attention: q.extra}
+	if q.attention {
+		svc.Sources[inbox.KindAdvice] = inbox.MonitoredCensus(in)
+	}
 	return svc.List(ctx, inbox.Request{Databases: names, Kinds: q.kinds, Limit: q.limit,
 		AllDatabases: all && q.database == ""})
 }
@@ -177,8 +210,29 @@ func (b inboxMCP) Inbox(ctx context.Context, req mcp.InboxRequest) (any, error) 
 	if limit == 0 {
 		limit = inbox.DefaultLimit
 	}
-	return listInbox(ctx, b.mgr, b.ledgers, inboxQuery{database: req.Database,
-		kinds: kinds, limit: limit}, names, req.Databases == nil), nil
+	q := inboxQuery{database: req.Database, kinds: kinds, limit: limit, attention: req.Attention}
+	visible := b.mgr
+	if q.attention {
+		if b.mgr == nil {
+			return nil, mcp.ErrProductionDependencyUnavailable
+		}
+		if len(names) == 0 {
+			// Even an empty ReadView shares the fleet census. Do not call
+			// that source when no monitored database is visible.
+			return listInbox(ctx, nil, nil, q, names, false), nil
+		}
+		// Freeze this call's monitored membership. The live manager only
+		// checks that a member wasn't removed or replaced during the read.
+		allowed := make(map[string]bool, len(names))
+		for _, name := range names {
+			if req.Database == "" || req.Database == name {
+				allowed[name] = true
+			}
+		}
+		visible = b.mgr.ReadView(allowed)
+		q.extra = inbox.AttentionSources(visible, b.mgr)
+	}
+	return listInbox(ctx, visible, b.ledgers, q, names, req.Databases == nil), nil
 }
 
 func contains(names []string, name string) bool {

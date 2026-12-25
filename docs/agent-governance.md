@@ -1,5 +1,33 @@
 # Agent governance
 
+## Connect a coding agent
+
+An administrator opens **Agents**, chooses **Connect a coding agent**, names the tool
+and selects databases. Assume production when uncertain. Selecting only non-production
+databases narrows this agent's environment to staging and below. This does not relabel a
+database. A database without a trusted environment binding still counts as production.
+
+The administrator owns this agent. Its 90-day key can read monitoring information,
+including query text and table names, and propose changes. A person reviews each change.
+No table access is granted. For selected rows, open the agent, check its separate login,
+review the proposed setup and grant only the needed tables and columns for a limited time.
+Personal keys identify people. Keep the two kinds separate.
+
+Copy the configuration only into the client's private settings. Never put it in source
+control, shell history or a chat. Dismiss it once copied. If you leave before copying,
+revoke the unused key in the agent and issue a new one.
+
+- `POST /api/v1/agents/connect` creates an agent and its first key together. The reply
+  includes the key once. HTTP agent access must be available.
+- `GET /api/v1/agents/{id}/connection` gives the latest validated use of an unexpired,
+  unrevoked key. Contact alone says nothing about whether a query succeeded.
+- `PUT /api/v1/mcp/tokens/{id}/toolsets` changes the tools offered to an existing key.
+  Include `core` and optionally `dba`, `incidents` or `ask`. These choices do not grant
+  more database permissions.
+
+Start with `get_status`, narrow the list with `list_issues` and read the selected
+issue with `get_issue`. The agent can explain or propose next steps. It cannot approve them.
+
 Agent governance is how pg_sage lets AI agents (MCP clients, coding agents, LangGraph or CrewAI
 workers) work on your databases without letting them widen their own reach. It has these
 parts:
@@ -320,9 +348,9 @@ every grant is approved by an operator (L2).
 | `GET /api/v1/agents/{id}/grants` `?database&state&limit&cursor` | operator | Lists the agent's grants in one database |
 | `POST /api/v1/agents/{id}/grants` `{"database", "capability", "objects": [{"object", "columns"}], "duration_minutes", "reason"}` | operator | Grants now: the operator's request is the approval (201) |
 | `POST /api/v1/agents/{id}/grants/{grant}/revoke` `{"database"}` | operator | Revokes one grant |
-| `GET /api/v1/agents/{id}/grant-requests` `?database&status&limit&cursor` | operator | Lists the agent's own requests |
-| `POST /api/v1/agents/{id}/grant-requests/{request}/approve` `{"database"}` | operator | Runs a pending request as the grant, once |
-| `POST /api/v1/agents/{id}/grant-requests/{request}/deny` `{"database"}` | operator | Closes a pending request |
+| `GET /api/v1/agents/{id}/grant-requests` `?database&status&limit&cursor` | operator | Lists the agent's requests and each request_hash |
+| `POST /api/v1/agents/{id}/grant-requests/{request}/approve` `{"database","request_hash"}` | operator | Runs a pending request as the grant, once |
+| `POST /api/v1/agents/{id}/grant-requests/{request}/deny` `{"database","request_hash"}` | operator | Closes a pending request |
 | `GET /api/v1/agents/{id}/activity` `?database&from&to&limit&cursor` | operator | The agent's activity |
 
 The agent asks with the MCP tool `agent_request_capability` (scope `propose`). Agent
@@ -333,11 +361,36 @@ most `agents.capabilities.max_duration_minutes` (240), and the leader's reconcil
 (every `agents.reconcile_interval_seconds`, 60). A refusal answers 409
 `{"verdict": "blocked", "reason_code", "error", "fix"}`.
 
-Activity shows, per database, the agent's live sessions, the statements `pg_stat_statements`
-attributes to its roles, its `agent_query` audit rows and whether attribution is complete.
-When attribution may have dropped statements, the audit rows are the record. `from` and `to`
-default to the last 24 hours; `?database` narrows to one database and pages its audit rows
-with `cursor`.
+### Inspect one agent before intervening
+
+Open **Agents**, select the agent and check its sponsor. **Activity** shows the
+latest observed broker request, which database received it and the reported result.
+Match the task and time with the sponsor. A blocked request can still have an open
+session. A completed request can be a read or an explanation. Neither observation
+identifies the cause of an incident.
+
+**Inspect database evidence** separates three clocks. Sessions are a snapshot.
+`pg_stat_statements` attributes cumulative statistics to roles and may lose entries
+on eviction or reset. The audit records individual requests in the named interval.
+**Refresh activity** starts a new window. **Freeze agent** applies across databases
+and keeps the agent's tokens. Check the result for unverified sessions or replicas.
+
+For a fleet-wide operator, `GET /api/v1/agents/{id}/activity?partial=1` returns
+`items`, `gaps`, `principal_id`, `from` and `to`. A gap of `unbound` means that
+the database has no identity binding. `unavailable` means this read could not
+establish its evidence. An empty list of databases does not establish inactivity.
+The request can have up to four concurrent reads, with three seconds per database
+and ten seconds overall. Legacy requests without `partial=1` retain strict read
+failures and skip unbound databases. A database-scoped account cannot read this
+fleet-level route.
+
+The audit defaults to 24 hours and up to 50 records per database, with a maximum
+`limit` of 200. For the next page, send the same `from` (inclusive) and `to`
+(exclusive) with `database` and that item's `next_cursor`. Omit `partial`. Compare
+the principal, `database_id` and interval before combining pages. Use `id_text` and
+the decimal cursor as strings. On an invalid cursor, a different binding or a failed
+read, refresh the first page. An empty cursor ends a page sequence.
+
 
 ## Environments
 
@@ -360,6 +413,10 @@ A change that widens what an agent may do needs a second person. Where the table
 `agents.single_operator_mode: true` lets one admin apply the change instead, but only with a
 reason, which pg_sage records for a review after the fact (a principal's widening is the
 `agent_widened_single_operator` event in `sage.auth_audit`).
+
+A solo approval of a wider policy keeps the approving user and reason with the
+policy version. It takes effect immediately. Historical review states stay visible on
+older approvals. New solo approvals raise a medium-severity audit event.
 
 | Change | Request | Second person | Single-operator mode |
 |---|---|---|---|
@@ -537,7 +594,7 @@ pg_sage's own role is never counted as an agent.
 | AP-08 | A non-superuser login role without a non-zero `statement_timeout` or `idle_in_transaction_session_timeout`. Settings count when made for the role (in this database or all), for the database, or in the server configuration where pg_sage's session can see it | info | `ALTER ROLE … SET statement_timeout = '30s'` and `idle_in_transaction_session_timeout = '60s'` |
 | AP-09 | Remote access or host code an exposed role (or `PUBLIC`) can reach: `dblink` functions it can execute, the `postgres_fdw`/`dblink_fdw` wrappers and their servers it can use, a user mapping (stored credentials) for it on such a server, and an untrusted language (`plperlu`, `plpython3u`, `pltclu`, …) marked trusted | critical | `REVOKE EXECUTE ON FUNCTION … FROM …`, `REVOKE USAGE ON FOREIGN DATA WRAPPER/SERVER/LANGUAGE …`, `DROP USER MAPPING FOR … SERVER …` |
 | AP-10 | pgvector below 0.8.4 while HNSW indexes exist (vacuum fixes), or below 0.8.7 while IVFFlat indexes exist (index build overflow); the server's major at, past or within 90 days of its end of life | critical (pgvector), warning (end of life) | `ALTER EXTENSION vector UPDATE` after installing the fixed release; the upgrade plan |
-| AP-11 | No point-in-time recovery: on a self-managed server `archive_mode = off`, or on with nothing archiving; on RDS, Aurora and Cloud SQL, automated backups or PITR off or retention 0, as cloud telemetry last read the instance. Deletion protection off (RDS, Cloud SQL). No pgaudit (neither preloaded nor installed) while agent roles use the database | warning | `ALTER SYSTEM SET archive_mode …`; the provider's CLI command; `CREATE EXTENSION pgaudit` after preloading it |
+| AP-11 | Recovery or audit gap | warning | Verify a restore and audit logs as described below |
 | AP-12 | A schema whose LangGraph checkpoint tables (`checkpoints`, `checkpoint_blobs`, `checkpoint_writes`) grew more than `agents.posture.memory_growth_gb_day` GB (GiB) a day with no rows deleted | info | A query for the largest threads, to delete past your retention |
 | AP-13 | A login role used at once by 3 or more distinct clients (`application_name` and client address), at least one of them agent-like | info; warning once any registered agent role exists | `CREATE ROLE <login>_agent LOGIN NOINHERIT`, then move the agent to it |
 | AP-14 | pg_sage's own role is a superuser, holds `BYPASSRLS`, or has the privileges of an agent role | warning | `ALTER ROLE … NOBYPASSRLS`; `REVOKE <agent> FROM …` (PostgreSQL 14/15) or `REVOKE INHERIT OPTION FOR <agent> FROM …` (16+); a dedicated non-superuser role |
@@ -555,12 +612,20 @@ Notes on AP-09 to AP-17:
   no CVE id is cited because none is verified. End-of-life dates are from the PostgreSQL
   versioning policy (PostgreSQL 14: 2026-11-12). A major older than 13 counts as past end of
   life; a major newer than 18 isn't reported until its date is known.
-- **AP-11.** The provider check uses what cloud telemetry already reads with the instance
-  (no extra API call); without telemetry nothing is reported, never "off". pg_sage can't see
-  whether backups are immutable or kept after the instance is deleted, so check your
-  provider's backup vault or retained-backup settings yourself. A tool that streams WAL
-  (`pg_receivewal`, Barman streaming) can give PITR with `archive_mode` off; the caveat says so.
-  On PostgreSQL 14 the `archive_library` arm is skipped (the setting is 15+).
+- **AP-11.** Start with the last successful restore and its target time. On a self-managed
+  server, `archive_mode` off or on without a command or library leaves local archiving
+  unconfigured. An
+  [external WAL stream](https://www.postgresql.org/docs/current/app-pgreceivewal.html)
+  can still exist. Check a base backup and continuous coverage of the write-ahead log (WAL).
+  [Test recovery](https://www.postgresql.org/docs/17/continuous-archiving.html) on an isolated
+  copy. PostgreSQL 14 has no `archive_library` setting.
+  For a managed service, AP-11 uses the last provider read. An explicit report of disabled
+  backups or point-in-time recovery, zero retention, or disabled deletion protection
+  triggers a warning. Missing fields stay unknown. Check the actual restore window, backup
+  immutability and retention after deletion. Plan a maintenance window for RDS instances
+  before changing backup retention from zero. The change causes an outage.
+  When agents connect and pgAudit is neither installed nor preloaded, check which logs already
+  capture agent writes and schema changes before changing the logging configuration.
 - **AP-12** needs two observations at least an hour apart, kept in memory by the analyzer's
   posture run: the first run records, a later run (usually the next daily one) compares.
   The first look has none and reports nothing. After a restart, the next finding waits for
@@ -667,9 +732,9 @@ and at every `trust.level`, because it only takes access away.
 | `POST /api/v1/agents/kill` `{"scope": "principal", "id": "agp_...", "reason": "..."}` | admin | One agent, on every cluster where it has roles |
 | `POST /api/v1/agents/kill` `{"scope": "database", "id": "orders", "reason": "..."}` | admin | Every agent session in one database; sets that database's freeze |
 | `POST /api/v1/agents/{id}/freeze` `{"reason": "..."}` | operator | Like a one-agent kill, but the agent's MCP tokens stay (they get `agent_frozen`) |
-| `POST /api/v1/agents/{id}/unfreeze` `{"reason": "..."}` | admin | Restores the roles' previous attributes and rotates the broker password |
-| `POST /api/v1/agents/kill/release` `{"scope": "all"}` or `{"scope": "database", "database": "orders"}` | admin | Lifts a fleet or database freeze |
-| `GET /api/v1/agents/freezes` | operator | Lists the open fleet, database and agent freezes, fleet first: `scope`, `target`, `reason`, `set_by`, `set_at`, `after_kill` and the live `pending_release` request. At most 200 rows; `truncated: true` says more are open |
+| `POST /api/v1/agents/{id}/unfreeze` | admin | Restore roles and rotate the broker password |
+| `POST /api/v1/agents/kill/release` | admin | Release a database or fleet freeze |
+| `GET /api/v1/agents/freezes` | operator | Read open freezes and current review keys |
 
 A kill, step by step:
 
@@ -714,6 +779,47 @@ request waits up to 15 minutes for a second admin who is not the agent's sponsor
 operator freeze needs one admin. With `agents.single_operator_mode`, one admin can lift a kill
 freeze, but must give a reason. Every unfreeze rotates the broker password, so the old one
 fails. Tokens revoked by a kill stay revoked: mint new ones.
+
+### Review a release from the API
+
+A release or unfreeze now requires a `review_key`, including in single-operator mode.
+**Older clients must change before they can release access.** The server rejects unbound
+requests. An operator can read the row. Each vote needs a signed-in admin.
+
+The list returns up to 200 rows with the fleet first. When `truncated` is true, use a
+targeted read. Each entry includes `scope`, `target`, `reason`, `set_by`, `set_at` and
+`after_kill`. Check `pending_release` for an open vote. A reviewable entry also has
+a `review_key`. The server verifies the reviewed role records, vote and registration
+under lock. A changed role or an incomplete write keeps the release unconfirmed.
+
+1. Read `GET /api/v1/agents/freezes`. For one agent or one database, use
+   `?scope=principal&target=<agent-id>` or `?scope=database&target=orders`. These filters
+   find matching rows even outside the first 200. Use the exact principal ID or registered
+   database name. For the fleet, select the `fleet` row from the unfiltered list.
+2. Check the target, who set the freeze, when, why, and any pending approval. A missing
+   row or key means the release is unavailable. Keep the freeze and verify the control
+   database, the registered members and their connectivity. Copy the opaque 64-character
+   lowercase hexadecimal `review_key` from the exact row you reviewed.
+3. Include it in the JSON body alongside your reason. To release a database flag, send
+   `{"scope":"database","database":"orders","reason":"Incident closed","review_key":"<key>"}`
+   to `POST /api/v1/agents/kill/release`. Use `"scope":"all"` and omit `database` for a
+   fleet flag. Send `{"reason":"Incident closed","review_key":"<key>"}` to
+   `POST /api/v1/agents/{id}/unfreeze` to release one agent.
+4. HTTP 202 with `pending: true` records only the first vote. A different eligible admin must
+   read the row again, verify the pending request, and use **the new key** with their own
+   signed-in account. Only `applied: true` confirms release. A flag release leaves individual
+   agent freezes in place.
+
+Missing, invalid and stale keys return HTTP 409 with `review_changed`. Read the state again
+and make a fresh decision. Never retry automatically with a replacement key. Repeated freezes,
+new or expired votes, restarts and changes to the relevant registrations require a fresh read,
+even if the display name is unchanged. Both admins must still qualify at the point of use.
+Retiring a stale first vote leaves the original request in the history.
+
+If a connection fails or HTTP 409 reports `unfreeze_unresolved`, keep access blocked and
+inspect the freeze and action records. Some role changes may have committed. Where possible
+pg_sage restores containment and reports `recontained: true`. Verify each affected member
+before starting another review. A missing response never confirms a release.
 
 ### From the Agents page
 

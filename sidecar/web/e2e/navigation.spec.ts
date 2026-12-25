@@ -16,14 +16,10 @@ test.describe('Sidebar navigation', () => {
     await page.goto('/')
     await expect(page.locator('nav')).toBeVisible()
 
-    // Layout now contracts around autonomous DBA operation.
-    // ux-11: Operate and Admin headings; Evidence is a collapsible button.
-    for (const heading of ['Operate', 'Admin']) {
-      await expect(
-        page.locator('nav').getByText(heading, { exact: true }),
-      ).toBeVisible()
+    for (const heading of ['Operate']) {
+      await expect(page.locator('nav').getByText(heading, { exact: true })).toBeVisible()
     }
-    await expect(page.locator('nav').getByRole('button', { name: 'Evidence' }).first())
+    await expect(page.locator('nav').getByRole('button', { name: 'Advanced' }).first())
       .toBeVisible()
   })
 
@@ -49,6 +45,7 @@ test.describe('Sidebar navigation', () => {
     await page.goto('/')
 
     // Our mock user has role=admin, so admin-only items should appear.
+    await page.getByTestId('sidebar-desktop').getByRole('button', { name: 'Advanced' }).click()
     const adminItems = [
       { testid: 'nav-databases', label: 'Fleet' },
       { testid: 'nav-settings', label: 'Settings' },
@@ -174,7 +171,7 @@ test.describe('Moved pages', () => {
     ['/#/actions?database=orders', /#\/changes\?database=orders$/, 'Changes'],
     ['/#/value', /#\/ledger\?section=value$/, 'Outcome ledger'],
     ['/#/trust', /#\/autonomy$/, 'Autonomy'],
-    ['/#/advanced', /#\/manage-databases\?tab=readiness$/, 'Databases'],
+    ['/#/advanced', /#\/manage-databases\?tab=readiness$/, 'Fleet'],
     ['/#/alerts?database=orders', /#\/notifications\?tab=log&database=orders$/,
       'Notifications'],
     ['/#/mcp-tokens', /#\/agents\?tab=tokens$/, 'Agents'],

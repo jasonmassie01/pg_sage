@@ -25,7 +25,7 @@ const categorySelfCost = "sage_self_cost"
 // measured. A disabled budget (0) still measures and resolves the
 // finding. The same reading feeds the declared self-budget
 // (checkSelfBudget).
-func (a *Analyzer) checkSelfCost(ctx context.Context) []Finding {
+func (a *Analyzer) checkSelfCost(ctx context.Context, databaseBytes ...int64) []Finding {
 	if a.pool == nil {
 		a.evalFail(categorySelfCost) // no database to measure: unknown
 		a.evalFail(categorySelfBudget)
@@ -43,13 +43,16 @@ func (a *Analyzer) checkSelfCost(ctx context.Context) []Finding {
 		a.logFn("WARN", "analyzer: measure pg_sage's own statements: %v",
 			reading.StatementsErr)
 	}
+	if len(databaseBytes) > 0 {
+		reading.DatabaseBytes = databaseBytes[0]
+	}
 	cost := a.selfCost.Observe(reading, a.collectorPeriod())
 	return append(a.checkSelfCostBudget(cost), a.checkSelfBudget(ctx, cost)...)
 }
 
 // checkSelfCostBudget is analyzer.self_cost_budget_ms against the cost.
 func (a *Analyzer) checkSelfCostBudget(cost selfcost.Cost) []Finding {
-	budget := a.cfg.Analyzer.SelfCostBudgetMs
+	budget := a.currentConfig().Analyzer.SelfCostBudgetMs
 	if budget <= 0 {
 		a.eval.evaluated(categorySelfCost)
 		return nil

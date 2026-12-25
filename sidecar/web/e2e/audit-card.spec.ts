@@ -9,6 +9,8 @@ import { expect, test, type Page } from '@playwright/test'
 import { mockAllAPIs } from './fixtures'
 import { VERIFIED_AT, routeAudit } from './mocks/settings'
 
+test.use({ timezoneId: 'UTC' })
+
 const CHAIN = 'audit-chain-orders-action_log'
 
 // cssColor resolves a theme variable to the rgb() string getComputedStyle reports.
@@ -42,7 +44,8 @@ test('audit-12 CHECK-29: an edited row shows the chain red with row_edited',
     await expect(state).toHaveText('fails verification')
     await expect(state).toHaveCSS('color', red)
     await expect(row.getByText('row_edited ×1')).toHaveCSS('color', red)
-    await expect(row).toContainText(`full · head 9 · last verified ${VERIFIED_AT}`)
+    await expect(row).toContainText('full · head 9 · last verified 2026-11-13 04:00 UTC')
+    await expect(row.locator('time')).toHaveAttribute('datetime', VERIFIED_AT)
   })
 
 test('the chain goes from verified to broken to verified on the next polls',

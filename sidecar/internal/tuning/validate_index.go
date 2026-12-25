@@ -79,25 +79,7 @@ func (v *validator) judgeIndexCreate(ctx context.Context, c Case, p Proposal) Ju
 		Rationale: p.Rationale, IndexType: spec.Method, Alongside: ov.alongside,
 		Category: optimizer.OptimizerCategory, AffectedQueryIDs: v.targets(c, p),
 		Replaces: replacedRef(replaced)}, tc)
-	switch adm.Outcome {
-	case optimizer.AdmitAccepted:
-	case optimizer.AdmitMeasured:
-		return reject(p, ReasonAlreadyMeasured, "%s", adm.Reason)
-	case optimizer.AdmitRejected:
-		return reject(p, ReasonWhatIfRejected, "%s", adm.Reason)
-	default:
-		return reject(p, ReasonInvalid, "%s", adm.Reason)
-	}
-	if ov.family != "" {
-		v.flight.families[ov.family] = ddl
-	}
-	f := v.withRehearsal(analyzer.OptimizerRecommendationFinding(adm.Rec), ddl)
-	pred := v.createPrediction(c, p, adm.Rec)
-	if ov.replaces != nil {
-		return v.admitReplacement(p, f, table, adm.Rec.DDL, replaced, pred)
-	}
-	return Judged{Proposal: p, Verdict: VerdictAdmitted, Finding: &f, Tables: []string{table},
-		Class: verify.ClassIndexCreate, Prediction: pred}
+	return v.judgeIndexAdmission(c, p, table, ddl, adm, ov, replaced)
 }
 
 // withRehearsal attaches the tier-2 record of the cycle's rehearsal of the
@@ -282,4 +264,29 @@ func createConcurrently(def string) string {
 		}
 	}
 	return def
+}
+
+func (v *validator) judgeIndexAdmission(
+	c Case, p Proposal, table, ddl string, adm optimizer.Admission, ov overlapResult,
+	replaced collector.IndexStats,
+) Judged {
+	switch adm.Outcome {
+	case optimizer.AdmitAccepted:
+	case optimizer.AdmitMeasured:
+		return reject(p, ReasonAlreadyMeasured, "%s", adm.Reason)
+	case optimizer.AdmitRejected:
+		return reject(p, ReasonWhatIfRejected, "%s", adm.Reason)
+	default:
+		return reject(p, ReasonInvalid, "%s", adm.Reason)
+	}
+	if ov.family != "" {
+		v.flight.families[ov.family] = ddl
+	}
+	f := v.withRehearsal(analyzer.OptimizerRecommendationFinding(adm.Rec), ddl)
+	pred := v.createPrediction(c, p, adm.Rec)
+	if ov.replaces != nil {
+		return v.admitReplacement(p, f, table, adm.Rec.DDL, replaced, pred)
+	}
+	return Judged{Proposal: p, Verdict: VerdictAdmitted, Finding: &f, Tables: []string{table},
+		Class: verify.ClassIndexCreate, Prediction: pred}
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/extschema"
+	"github.com/pg-sage/sidecar/internal/sqlident"
 	"github.com/pg-sage/sidecar/internal/verify"
 	"github.com/pg-sage/sidecar/internal/workload"
 )
@@ -88,7 +89,7 @@ func (e *Executor) configTargets(ctx context.Context, sql string, before map[str
 }
 
 func wordPattern(name string) string {
-	return `\m` + regexp.QuoteMeta(unquoteIdentifier(name)) + `\M`
+	return `\m` + regexp.QuoteMeta(sqlident.UnquoteCatalog(name)) + `\M`
 }
 
 // workloadIDs runs build over the qualified pg_stat_statements view and

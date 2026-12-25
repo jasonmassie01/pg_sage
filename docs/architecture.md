@@ -235,7 +235,11 @@ returns a text. A pack has three redaction tiers:
   column name becomes `t_<10 hex>` of an HMAC-SHA256 keyed by the install's pseudonym key.
   That key is 32 random bytes in `sage.workload_pseudonym_key` on the control database,
   sealed under `encryption_key`, so a name keeps its pseudonym across packs, restarts and
-  key rotations. The map back to names is returned beside the tier, never inside it.
+  key rotations. Workload family ids, chart file names and plan fingerprints, which are
+  unkeyed digests of names, become pseudonyms the same way, and so do plan CTE and
+  function names. A column type keeps its spelling only when it is built in; other type
+  names become their pseudonym or `?`. The map back to names is
+  returned beside the tier, never inside it.
   `tier.json` names the local pack the tier came from. `charts/<family>.png` and
   `charts/<family>-growth.png` are 336 x 64 PNG sparklines of the top 10 families'
   hour-of-week exec time and weekly growth. A leak guard checks every string of the tier
@@ -503,20 +507,21 @@ Three guards sit in front of the v2 estimate:
 
 **Verification v2 in the executor** (`verify.method`). `v1` judges by v1 only;
 `shadow` computes v2 beside v1 at every look and acts on v1; `v2` acts on v2 and
-keeps v1 for comparison; `auto` (the default) is `v2` on a database whose latest
-verifier back-test passed within 35 days and `shadow` otherwise. The back-test
-(`internal/verify/backtest`, [verification.md](verification.md)) replays placebo
-steps over the database's stored history every week on the leader and stores its
-rates in `sage.verifier_backtest`; until a passing row exists `auto` is `shadow`
-and no verdict changes. The choice is read at each look through a 10-minute cache, so a new
-back-test takes effect without a restart. `verify.JudgeV2` maps v2's evidence to
+keeps v1 for comparison. The default `auto` keeps v2 in shadow. The weekly back-test
+replays placebo steps over the database's stored history and records rates in
+`sage.verifier_backtest`. The resolver refreshes its explanation every ten minutes.
+A passing result does not promote v2. See [verification.md](verification.md).
+`verify.JudgeV2` maps v2's evidence to
 a verdict: a confidence interval below zero with the effect at or beyond
 `verify.min_gain_pct` and the mechanism present is `improved`; an interval inside
 both bars is `neutral` ("No change", and the index is kept); an interval above zero
 beyond `verify.regress_pct` on blocks, or the time guardrail, is `regressed`; a
 contaminated window, no mechanism or too wide an interval is
-`insufficient_evidence`, extended until the last look, which reverts as
-unverifiable as v1 does. `sage.action_outcome.verifier` names the verdict that was
+`insufficient_evidence`, extended until the last look. New index builds remain in place
+without credit when observations are insufficient, inconclusive or unavailable.
+For new performance indexes, the latency check ignores slower statements whose extra
+time is below 3.6 seconds per hour. Only an unusable foreign key index is automatically
+removed by this check. `sage.action_outcome.verifier` names the verdict that was
 acted on, and `other_verdict` / `other_evidence` hold the other one; the trust
 ledger reads `verdict` only. The post-action monitor stores v2 beside v1 for
 index drops, settings and storage parameters, and acts on v1 in every mode.
@@ -734,7 +739,9 @@ never move one plan and never start conflicting steps at once.
 
 Before each tick the post-upgrade producer (`upgradecheck.PostUpgrade`) reads
 the change feed: a major version upgrade becomes one proposed plan per database
-and new version, an `ANALYZE` step then the collation reindex steps
+and new version, with one `ANALYZE` per eligible relation. On PostgreSQL 18, refreshing
+a partitioned parent uses `ONLY` after its leaves have been handled.
+Collation rebuilds wait for all planned statistics refreshes
 ([After the upgrade](findings.md#after-the-upgrade)). It needs the SRE change
 feed, writes only pg_sage's own findings and plan rows, and serializes on a
 session advisory lock per database and version, so two sidecars propose once.
@@ -759,8 +766,11 @@ session advisory lock per database and version, so two sidecars propose once.
   The engine stops before each one with `awaiting_approval`.
 - **Approval modes.** A plan is approved `all` (every step except the
   never-automatic ones), `up_to` N (ordinals 1..N except those; N equal to
-  the step count is stored as `all`) or `step` (no step by itself). A step
-  starts only when the plan's live approval covers it or the step has its own
+  the step count is stored as `all`) or `step` (no actions by default).
+  An optional `action_ordinals` list in step mode bounds approval to those
+  otherwise eligible actions. A later model grant cannot add actions to
+  the list. A newly required separate approval still holds a listed action.
+  A step starts only when the plan's live approval covers it or the step has its own
   approval (`sage.plan_step_approval`) at the current plan hash; otherwise it
   stops with `awaiting_approval`, and its approval sets it back to pending and
   runs it as that approver. An edit voids every approval of the plan, step
@@ -872,8 +882,8 @@ configuration.
 | Route | Who | Body | Does |
 |---|---|---|---|
 | `GET /api/v1/plans` | any role | `?status=`, `?limit=` (1-500) | Plans of every visible database, newest first. |
-| `GET /api/v1/plans/{id}` | any role | | The plan, steps, edges, hash, approvals, step approvals and each step's coverage. |
-| `POST /api/v1/plans/{id}/approve` | operator | `{plan_hash, mode, up_to}` | Approve all, up to step N, or step by step. |
+| `GET /api/v1/plans/{id}` | any role | | The plan, steps, edges, hash, approvals, step approvals and each step's coverage. A review plan also has `plan.evidence_expires_at`, when its evidence and approval expire. |
+| `POST /api/v1/plans/{id}/approve` | operator | See [approval modes](policy-gate.md#plan-approval-coverage). | Record a bounded decision. |
 | `POST /api/v1/plans/{id}/steps/{step}/approve` | operator | `{plan_hash}` | Approve one step (by step id). |
 | `POST /api/v1/plans/{id}/reject` | operator | `{reason}` | End a proposed plan as rejected. |
 | `POST /api/v1/plans/{id}/resume` | operator | `{plan_hash}` | Run a halted plan again. |
@@ -882,7 +892,8 @@ configuration.
 A hash that is no longer the plan's is 409 `content_changed`; a decision the
 plan's status does not allow is 409 (`not_pending`, `not_halted`,
 `not_cancellable`, `step_not_pending`); bad input is 400 with its code
-(`invalid_mode`, `invalid_up_to`, `plan_hash_required`, `reason_required`,
+(`invalid_mode`, `invalid_up_to`, `invalid_action_ordinals`, `plan_hash_required`,
+`reason_required`,
 `step_not_in_plan`, `invalid_via`). Outside a Databricks App each route also
 takes an operator API token as `Authorization: Bearer`: the read scope reads,
 the approve scope decides, an agent token is refused whatever scopes it lists,
@@ -910,16 +921,24 @@ the ladder tier it was tested at (the ledger row's highest passed tier once
 it ran, else its expected source), the measured effect and verdict from the
 outcome ledger row of its action (`not measured yet` until there is one,
 `could not be read` with the error when the ledger read failed),
-the gate to the next stage (automatic on the verdict, or a person when the
-next stage needs its own approval) and its rollback with the stages that
-depend on it, which reverting it would also revert. An operator stage reads
-"You run this" with the exact command and pg_sage's observed landing, and
-offers no rollback.
+the saved verification deadline and outcomes, and the approvals or manual
+work for direct dependents. Stage numbers break ties among runnable steps.
+Every prerequisite must be kept. If a predecessor is reverted or skipped,
+pending dependents cannot run. A halted plan may need review before the
+engine can mark them skipped. A regression stops the plan even when a
+guarded rollback was attempted. Reverting a change does not itself undo
+every dependent change.
 
-A proposed plan offers Approve all, Approve up to stage N (only stages
-before the first never-automatic one; up to the last stage is all) and Step
-by step, each sent with the plan hash shown; editing is not offered. A
-stale hash (409 `content_changed`) reads "This plan changed after approval;
+An operator sees "You run this" only for a current, approved plan waiting
+on that operator in an eligible mode. Other views mark the command as
+reference only. pg_sage checks the setting and shows any manual reversal
+instructions. Only the operator can reverse that stage.
+
+A proposed plan identifies the actions approval covers and any manual work.
+The app submits the displayed hash and the eligible set. It offers shorter
+prefixes only when each ends at an eligible action and changes the decision.
+Step by step keeps a separate decision for each database action. A plan
+without any eligible action offers only plan approval. A stale hash (409 `content_changed`) reads "This plan changed after approval;
 approval voided" and reloads the plan; a plan whose approvals are all voided
 or at another hash says the same. After a step-by-step approval each stage
 not yet covered offers its own Approve. A halted plan shows the stage it
@@ -935,13 +954,13 @@ plan's review; `plans_unavailable: true` says the plans could not be read.
 
 ### API + Dashboard (Web UI)
 
-REST API and embedded React SPA on `:8080` (configurable). The nav has 14
-entries in three groups (ux-11), each shown only to the roles its page allows,
+REST API and embedded React SPA on `:8080` (configurable). The nav has 15
+entries in three groups (ux-11; Review joined Operate in 2.7.0), each shown only to the roles its page allows,
 and a group a role cannot use is not drawn:
 
 | Group | Entries |
 | --- | --- |
-| Operate | Inbox (`#/`), Changes (`#/changes`), Issues (`#/issues`), Ask Sage (`#/ask`) |
+| Operate | Inbox (`#/`), Changes (`#/changes`), Issues (`#/issues`), Review (`#/review`), Ask Sage (`#/ask`) |
 | Admin | Fleet (`#/manage-databases`), Autonomy (`#/autonomy`), Notifications, Agents, Users, Settings |
 | Evidence (collapsible) | Workload (`#/queries`), SLOs, Facts, Runbooks (`#/advanced/runbooks`) |
 
@@ -1257,7 +1276,7 @@ against its limit. In fleet mode a process-wide `runway.ClusterOwners` elects, p
 cluster-scope series; the others sample them too but report only their own tables and
 sequences, and close their copies once the owner has reported. The forecaster's connection
 and checkpoint forecasts use the same election per system identifier and address. See
-[Cluster runways and forecasts](walkthrough-fleet.md#cluster-runways-and-forecasts).
+[Cluster runways and forecasts](findings.md#cluster-runways-and-forecasts).
 
 ### Tuner
 
@@ -1379,9 +1398,9 @@ left out, never reported as `0`.
 | [`sage_self_cost`](findings.md#sage_self_cost) | database time of pg_sage's statements | `analyzer.self_cost_budget_ms` (3000, 5% of one core at a 60 s cycle) | ms per collector cycle |
 | [`sage_self_budget`](findings.md#sage_self_budget) | database time | `self_budget.db_time_ms_per_hour` (0: inherit `analyzer.self_cost_budget_ms` at the database's collector period) | ms per hour |
 | | shared blocks hit or read | `self_budget.blocks_per_hour` (18,000,000) | 8 KB blocks per hour |
-| | size of the `sage` schema, plus the database's share of a separate history store | `self_budget.storage_mb` (10240) | MB |
+| | size of the `sage` schema, plus the database's share of a separate history store | `self_budget.storage_mb` (10240) caps 5% of database size with a 100 MiB minimum | MiB |
 | | sidecar process CPU, once for all databases | `self_budget.cpu_ms_per_cycle` (600, 1% of one core at 60 s) | ms per global collector cycle |
-| [`sage_footprint`](findings.md#sage_footprint) | `sage` schema's share of the database | `retention.sage_size_warning_pct` (10, and at least 256 MB) | percent |
+| [`sage_footprint`](findings.md#sage_footprint) | `sage` schema's share of the database | `retention.sage_size_warning_pct` (10, and at least 100 MiB) | percent |
 
 `0` disables a budget. `sage_self_budget` names the top consumers: the five costliest
 statements of the window and the busiest loops (`component:database`, busy time without

@@ -66,9 +66,6 @@ func (r *ruleJsonbInJoins) collect(rows interface {
 		if err := rows.Scan(&schema, &table, &column); err != nil {
 			return nil, fmt.Errorf("ruleJsonbInJoins scan: %w", err)
 		}
-		suggestion := fmt.Sprintf(
-			"CREATE INDEX CONCURRENTLY ON %s.%s USING gin (%s jsonb_path_ops)",
-			schema, table, column)
 		findings = append(findings, Finding{
 			RuleID:   r.ID(),
 			Schema:   schema,
@@ -79,11 +76,8 @@ func (r *ruleJsonbInJoins) collect(rows interface {
 			Description: fmt.Sprintf(
 				"JSONB column %s.%s.%s has no GIN/GiST index",
 				schema, table, column),
-			Impact: "Queries filtering on JSONB columns without a GIN " +
-				"index require sequential scans. Write overhead " +
-				"from a GIN index is usually acceptable",
-			Suggestion: suggestion,
-			SQL:        suggestion + ";",
+			Impact:     "Useful index types depend on which JSON operators your queries use.",
+			Suggestion: "Check the slow query plan and the write cost before considering an index.",
 			FirstSeen:  now,
 			LastSeen:   now,
 		})

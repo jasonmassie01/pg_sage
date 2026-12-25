@@ -184,7 +184,7 @@ func TestCollect_PermanentExtraFailureNotRetried(t *testing.T) {
 // a failure: the step does not run and config_data is not unavailable.
 func TestCollect_DisabledConfigSnapshotIsNotUnavailable(t *testing.T) {
 	c := New(testPool(t), testConfig(), 170000, noopLog)
-	c.WithoutConfigSnapshots()
+	c.WithModelReadiness(func() bool { return false })
 	var cfg atomic.Int32
 	c.overrideStep("config_data", fillAndFail("config_data", &cfg, stmtTimeout()))
 	snap, err := c.collect(context.Background())

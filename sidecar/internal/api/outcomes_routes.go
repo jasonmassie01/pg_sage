@@ -5,7 +5,11 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pg-sage/sidecar/internal/fleet"
 	"github.com/pg-sage/sidecar/internal/mcp"
@@ -22,12 +26,17 @@ const outcomesPath = "/api/v1/outcomes"
 
 func registerOutcomesRoutes(mux *http.ServeMux, mgr *fleet.DatabaseManager) {
 	routeAggregate(mux, "GET "+outcomesPath, gateViewer, mgr,
-		func(m *fleet.DatabaseManager) http.Handler { return outcomesHandler(m) })
+		func(m *fleet.DatabaseManager) http.Handler { return outcomesHandler(m, mgr) })
 }
 
 func parseOutcomesQuery(w http.ResponseWriter, r *http.Request) (string, outcomes.Query,
 	bool) {
-	v := r.URL.Query()
+	v, parseErr := url.ParseQuery(r.URL.RawQuery)
+	if parseErr != nil || len(v["evidence"]) > 1 || len(v["database"]) > 1 ||
+		v.Has("action") || v.Has("plan") || v.Has("db") || v.Has("evidence_id") {
+		deny(w, "use one valid ledger scope and evidence key", http.StatusBadRequest)
+		return "", outcomes.Query{}, false
+	}
 	db, ok := readDatabaseParam(w, r)
 	if !ok {
 		return "", outcomes.Query{}, false
@@ -39,18 +48,47 @@ func parseOutcomesQuery(w http.ResponseWriter, r *http.Request) (string, outcome
 			q.Limit, err = outcomes.ParseLimit(v.Get("limit"))
 		}
 	}
-	if err == nil && len(q.Evidence) > 200 {
-		err = errors.New("evidence is at most 200 characters")
+	if err == nil && v.Has("plan_id") {
+		q.PlanID, err = strconv.ParseInt(v.Get("plan_id"), 10, 64)
+		if err != nil || q.PlanID <= 0 || len(v["plan_id"]) != 1 || oneDatabase(db) == "" ||
+			len(v["database"]) != 1 || v.Has("since") {
+			err = errors.New("plan_id requires one positive ID, one database and no since filter")
+		}
+	}
+	if err == nil && (len(q.Evidence) > 200 || !utf8.ValidString(q.Evidence) ||
+		strings.ContainsRune(q.Evidence, 0)) {
+		err = errors.New("evidence must be valid text of at most 200 bytes")
+	}
+	if err == nil && v.Has("action_id") {
+		q.ActionID, err = exactStageAction(v, q)
 	}
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		deny(w, err.Error(), http.StatusBadRequest)
 		return "", outcomes.Query{}, false
 	}
 	return oneDatabase(db), q, true
 }
 
-func outcomesHandler(mgr *fleet.DatabaseManager) http.HandlerFunc {
+// An action number alone is ambiguous across databases. Only accept the
+// complete executed-stage link, with no conflicting filters or aliases.
+func exactStageAction(v url.Values, q outcomes.Query) (int64, error) {
+	id, err := strconv.ParseInt(v.Get("action_id"), 10, 64)
+	if err != nil || id <= 0 || len(v) != 4 || len(v["action_id"]) != 1 ||
+		q.PlanID <= 0 || strings.TrimSpace(q.Evidence) == "" ||
+		v.Get("action_id") != strconv.FormatInt(id, 10) ||
+		v.Get("plan_id") != strconv.FormatInt(q.PlanID, 10) {
+		return 0, errors.New("provide one database, plan_id, action_id and stage evidence key")
+	}
+	return id, nil
+}
+
+func outcomesHandler(mgr, targets *fleet.DatabaseManager) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		if v := r.URL.Query(); v.Has("view") || v.Has("after") {
+			serveActivity(w, r, mgr, targets)
+			return
+		}
 		db, q, ok := parseOutcomesQuery(w, r)
 		if !ok || rejectUnknownDatabase(w, mgr, db) {
 			return
@@ -82,11 +120,17 @@ func readOutcomes(ctx context.Context, mgr *fleet.DatabaseManager, names []strin
 			parts = append(parts, unreadOutcomes(name, "the ledger could not be read"))
 			continue
 		}
-		outcomes.Observe(name, q, res)
+		if q.PlanID == 0 {
+			outcomes.Observe(name, q, res)
+		}
 		parts = append(parts, res)
 	}
 	res := outcomes.Merge(q.Limit, parts...)
-	res.Since = outcomes.FormatSince(q.Since)
+	if q.PlanID == 0 {
+		res.Since = outcomes.FormatSince(q.Since)
+	} else {
+		res.Since = ""
+	}
 	return res
 }
 

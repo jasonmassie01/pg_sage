@@ -30,7 +30,19 @@ type metaPlan struct {
 func planMetaDatabase(
 	ctx context.Context, mgr *fleet.DatabaseManager, state *metaDBState, id int,
 ) (metaPlan, error) {
-	return classifyMetaRecord(ctx, state, id, mgr.GetInstanceByDatabaseID(id))
+	if current := mgr.GetInstanceByDatabaseID(id); current != nil {
+		return classifyMetaRecord(ctx, state, id, current)
+	}
+	// API create commits its row before publishing the runtime. Re-read
+	// the row and generation together after the creator has released its
+	// reservation. Connecting and building stay outside the reservation.
+	var plan metaPlan
+	err := mgr.WithLifecycle(ctx, func(op *fleet.LifecycleMutation) error {
+		var err error
+		plan, err = classifyMetaRecord(ctx, state, id, op.CurrentByDatabaseID(id))
+		return err
+	})
+	return plan, err
 }
 
 // classifyMetaRecord compares the stored row with the running generation.
@@ -39,8 +51,9 @@ func classifyMetaRecord(
 ) (metaPlan, error) {
 	plan := metaPlan{id: id, current: current}
 	rec, err := state.Store.Get(ctx, id)
-	// A disabled or observe-only member has no runtime (fleetpol-01d).
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !rec.RunsRuntime()) {
+	// Treat an ambiguous alias as offline, including out-of-band renames.
+	offline := err == nil && (!rec.RunsRuntime() || config.ValidateDatabaseName(rec.Name) != nil)
+	if errors.Is(err, pgx.ErrNoRows) || offline {
 		if current != nil {
 			plan.kind = "removed"
 		}
@@ -57,6 +70,10 @@ func classifyMetaRecord(
 		return plan, err
 	}
 	plan.kind = metaChangeKind(plan.rec, current, plan.connStr)
+	if state.preparation != nil && current != nil && current.Pool == nil &&
+		!fleetMgr.InstanceStopped(current) {
+		plan.kind = "rebuilt"
+	}
 	if plan.kind != "rebuilt" && metaActionChanged(current, plan.action) {
 		plan.kind = "rebuilt" // adding, changing or removing the action identity
 	}

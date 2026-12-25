@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/llm"
 	"github.com/pg-sage/sidecar/internal/startup"
+	"github.com/pg-sage/sidecar/internal/testdb"
 )
 
 func TestFleetLLMFeatureOwnersHonorIndependentEnableFlags(t *testing.T) {
@@ -41,7 +43,7 @@ func TestFleetLLMFeatureOwnersHonorIndependentEnableFlags(t *testing.T) {
 	// standalone and YAML fleet (meta-db dropped it: G5-I07).
 	rt := featureTestRuntime(t, state.Pool, version, false)
 	opt, adv, tuner := rt.newTuningAgent(nil), rt.newAdvisor(), rt.newTuner()
-	if opt != nil || adv != nil || rt.llmOn {
+	if opt != nil || adv != nil || rt.modelReady() {
 		t.Fatal("unavailable LLM left a live or typed-nil feature interface")
 	}
 	if tuner == nil {
@@ -64,10 +66,47 @@ func featureTestRuntime(
 		ctx: ctx, cancel: cancel, workers: &sync.WaitGroup{},
 		checks: &startup.CheckResult{PGVersionNum: version},
 	}
-	rt.collector = collector.New(pool, cfg, version, nil)
+	rt.cfg = rt.runtimeConfig()
+	rt.collector = collector.New(pool, rt.cfg, version, nil)
 	rt.resolveLLM()
 	t.Cleanup(func() { cancel(); rt.workers.Wait() })
 	return rt
+}
+
+func TestFleetAdvisorOnlySleepsWhenMonitoringCanWakeIt(t *testing.T) {
+	state, _, _ := metaLifecycleFixture(t)
+	prepareMetaGlobals(t)
+	cfg.Advisor.Enabled = false
+	cfg.LLM.Enabled = false
+	cfg.Databases = []config.DatabaseConfig{
+		reloadDatabaseConfig(t, "managed-a", testdb.SkipUnlessLive(t)),
+	}
+	rt := featureTestRuntime(t, state.Pool, detectPGVersion(state.Pool), true)
+	if rt.newAdvisor() != nil {
+		t.Fatal("disabled static advisor retained an owner")
+	}
+	configController = config.NewConfigController(cfg, nil, &config.MonitorSettings{})
+	adv := rt.newAdvisor()
+	report, ok := adv.(interface{ LastEvaluatedCategories() []string })
+	if !ok {
+		t.Fatal("a monitored advisor cannot follow live changes")
+	}
+	ctx := context.Background()
+	if rows, err := adv.Analyze(ctx); err != nil || len(rows) != 0 ||
+		!slices.Equal(report.LastEvaluatedCategories(), []string{"advisor_degraded"}) {
+		t.Fatalf("disabled advisor should only retire its degraded warning, rows %d, err %v",
+			len(rows), err)
+	}
+	next := configController.Desired().Config
+	next.Advisor.Enabled = true
+	applied, err := configController.Apply(ctx, 1, next)
+	if err != nil || applied.ComponentStatus[config.MonitoringOwner] != "applied" {
+		t.Fatalf("monitoring did not apply advisor setting: %v", err)
+	}
+	if rows, err := adv.Analyze(ctx); err != nil || len(rows) != 0 ||
+		len(report.LastEvaluatedCategories()) != 0 {
+		t.Fatalf("re-enabled without a model should skip, rows %d, err %v", len(rows), err)
+	}
 }
 
 func TestFleetBudgetIsolatedAndDisableClearsPriorOwner(t *testing.T) {

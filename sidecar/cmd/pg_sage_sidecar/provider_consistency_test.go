@@ -17,13 +17,21 @@ import (
 // providerListExceptions are known providers a consumer leaves out on
 // purpose. Every other known provider must be handled by every consumer.
 var providerListExceptions = map[string]map[string]string{
-	executor.ActionTypeGuardRoleEnsure: {"lakebase": "agent roles are not verified on Lakebase"},
-	"cancel_backend": {"lakebase": "only owned-table contracts are verified on Lakebase " +
-		"(lakebaseOwnedActionProviders)"},
+	executor.ActionTypeGuardRoleEnsure: {
+		"lakebase":  "agent roles are not verified on Lakebase",
+		"horizondb": "HorizonDB is guidance-only",
+	},
+	"cancel_backend": {
+		"lakebase": "only owned-table contracts are verified on Lakebase " +
+			"(lakebaseOwnedActionProviders)",
+		"horizondb": "HorizonDB is guidance-only",
+	},
 }
 
 // TestKnownProvidersCoverDetection pins knownProviders to what detection
 // can return, so a new probe or hosted suffix fails until it is listed.
+var providerProbes = provider.Probes()
+
 func TestKnownProvidersCoverDetection(t *testing.T) {
 	known := map[string]bool{}
 	for _, name := range knownProviders {
@@ -34,12 +42,13 @@ func TestKnownProvidersCoverDetection(t *testing.T) {
 	}
 	detected := []string{providerUnknown, providerSelfManaged}
 	for _, probe := range providerProbes {
-		detected = append(detected, probe.provider)
+		detected = append(detected, probe.Provider)
 	}
 	for _, host := range []string{
 		"ep-x.database.us-east-1.cloud.databricks.com", "ep-x.us-east-2.aws.neon.tech",
 		"db.p.supabase.co", "aws-0-us-east-1.pooler.supabase.com",
 		"s.postgres.database.azure.com", "c-s.x.postgres.cosmos.azure.com",
+		"shop.rw.abc123.eastus.horizondb.azure.com",
 	} {
 		name := hostedProviderFromHost(host)
 		if name == "" {

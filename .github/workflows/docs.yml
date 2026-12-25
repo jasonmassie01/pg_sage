@@ -1,8 +1,7 @@
 name: Docs
 
 # Pull requests that touch the docs build the site strictly. The site is
-# deployed only from release tags (or by hand), so it describes the latest
-# release rather than unreleased work on master.
+# deployed after the stable release is published or by manual dispatch.
 on:
   pull_request:
     paths:
@@ -10,12 +9,7 @@ on:
       - 'mkdocs.yml'
       - 'requirements-docs.txt'
       - '.github/workflows/docs.yml'
-  push:
-    # Release tags only: a pre-release tag such as v2.6.0-rc.1 would publish
-    # features that have not shipped.
-    tags:
-      - 'v*'
-      - '!v*-*'
+  workflow_call:
   workflow_dispatch:
 
 permissions:

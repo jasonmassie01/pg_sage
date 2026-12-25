@@ -2,7 +2,8 @@ import { test, expect, type Page } from '@playwright/test';
 import { getConsoleErrors } from './helpers';
 import { fixtureTargets } from './fixture-targets';
 import {
-  adminEmail, adminPassword, apiLogin, body, databaseInput, databaseLifecycle, get,
+  adminEmail, adminPassword, apiLogin, body, checkSavedConnection, databaseInput,
+  databaseLifecycle, get,
   localSink, login, managed, notificationLifecycle, object, open, path, post, put,
   remove, rows, secondTarget, seedQueryWorkload, seedSequenceWorkload, target, unique, withConfig, withUser,
 } from './walkthrough-support';
@@ -449,13 +450,20 @@ test('CHECK-113/118/119/121 invalid connection and execution requests fail',
   const invalidHost = await request.post(path('/databases/managed/test-connection'), {
     data: { ...databaseInput(), host: 'nonexistent.invalid' },
   });
-  expect(invalidHost.status()).toBe(400);
-  expect(String(object(await invalidHost.json()).error).length).toBeGreaterThan(0);
+  const failure = await body(invalidHost);
+  expect(failure).toMatchObject({
+    ok: false, status: 'error', reason: 'host_not_found',
+    error: expect.stringMatching(/\S/), todo: expect.stringMatching(/\S/),
+  });
+  const missing = await request.post(path('/databases/managed/test-connection'), {
+    data: { ...databaseInput(), host: '' },
+  });
+  expect(await body(missing, 400)).toMatchObject({ code: 'invalid_request' });
   expect((await request.post(path('/actions/execute'), { data: {} })).status()).toBe(400);
   const invalidSQL = await request.post(path('/actions/execute'), {
     data: { finding_id: 999999, sql: 'SELECT 1', database: target },
   });
-  expect(invalidSQL.status()).toBe(500);
+  expect(invalidSQL.status()).toBe(400);
   expect(String(object(await invalidSQL.json()).error)).toContain('SQL validation');
   expect((await request.post(path('/databases/managed/999999/test'),
     { data: {} })).status()).toBe(404);
@@ -464,18 +472,30 @@ test('CHECK-113/118/119/121 invalid connection and execution requests fail',
 test('CHECK-122/123/124 CSV imports exact row and rejects malformed input', async ({ request }) => {
   const input = databaseInput();
   let id: unknown;
-  const upload = async (csv: string) => body(await request.post(path('/databases/managed/import'), {
+  const upload = async (csv: string) => request.post(path('/databases/managed/import'), {
     multipart: { file: { name: 'audit.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) } },
-  }));
+  });
   try {
     const csv = 'name,host,port,database_name,username,password,sslmode\n' +
       `${input.name},${input.host},${input.port},${input.database_name},postgres,postgres,disable`;
-    const imported = await upload(csv);
+    const imported = await body(await upload(csv), 202);
+    expect(imported.phase).toBe('preparing');
     expect(imported.imported).toBe(1);
     expect(imported.errors).toEqual([]);
-    id = (await managed(request, input.name)).id;
-  } finally { if (id !== undefined) await remove(request, `/databases/managed/${id}`); }
-  const invalid = await upload('bad,header,row\nfoo,bar,baz\n');
+    const row = await managed(request, input.name);
+    id = row.id;
+    expect(row).toMatchObject({ name: input.name, database_name: input.database_name,
+      host: input.host, port: input.port, username: input.username, sslmode: input.sslmode });
+    await checkSavedConnection(request, id);
+  } finally {
+    const all = rows((await get(request, '/databases/managed')).databases);
+    const owned = all.find(row => row.name === input.name);
+    if (owned) {
+      if (id !== undefined) expect(owned.id).toBe(id);
+      await remove(request, `/databases/managed/${owned.id}`);
+    }
+  }
+  const invalid = await body(await upload('bad,header,row\nfoo,bar,baz\n'));
   expect(invalid.imported).toBe(0);
   expect(rows(invalid.errors)[0].error).toContain('invalid CSV header');
   expect((await request.post(path('/databases/managed/import'), { data: {} })).status()).toBe(400);

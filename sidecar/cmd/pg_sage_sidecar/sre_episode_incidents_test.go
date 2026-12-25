@@ -27,11 +27,13 @@ type eventLog struct {
 	events []notify.Event
 }
 
-func (l *eventLog) Dispatch(_ context.Context, e notify.Event) error {
+func (l *eventLog) SubmitWithOutcomes(_ context.Context, e notify.Event) (
+	notify.DispatchResult, []notify.ChannelOutcome, error,
+) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.events = append(l.events, e)
-	return nil
+	return notify.DispatchResult{Delivered: 1}, nil, nil
 }
 
 func (l *eventLog) ofType(typ string) []notify.Event {

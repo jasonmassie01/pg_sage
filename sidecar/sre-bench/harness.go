@@ -101,7 +101,10 @@ func (e *Env) attempt(ctx context.Context, sc Scenario, arm LiveArm) (r Result) 
 		e.closeSessions()
 		err := sc.Program.Recover(rctx, e)
 		e.unlockCluster()
-		if err != nil && r.Err == nil && r.Skipped == "" {
+		if err != nil && r.Err != nil {
+			// A failed cleanup takes precedence over retryable contamination.
+			r.Err = fmt.Errorf("recover after %v: %w", r.Err, err)
+		} else if err != nil && r.Skipped == "" {
 			r.Err = fmt.Errorf("recover: %w", err)
 		}
 	}()
@@ -120,6 +123,9 @@ func (e *Env) attempt(ctx context.Context, sc Scenario, arm LiveArm) (r Result) 
 	}
 	if r.Outcome, r.evidence, r.Err = e.graded(ctx, sc, arm); r.Err == nil {
 		r.Err = sc.Program.Valid(ctx, e)
+		if r.Err == nil {
+			r.Err = r.validateBurst()
+		}
 	}
 	return r
 }

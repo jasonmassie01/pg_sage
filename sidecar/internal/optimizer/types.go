@@ -4,6 +4,8 @@ import "github.com/pg-sage/sidecar/internal/verify"
 
 // Recommendation is a validated index recommendation from the optimizer.
 type Recommendation struct {
+	// Recomputed by admission. Never accept client-supplied estimates.
+	Worth   *Worth `json:"-"`
 	Table   string `json:"table"`
 	DDL     string `json:"ddl"`
 	DropDDL string `json:"drop_ddl,omitempty"`
@@ -53,14 +55,17 @@ type IndexRef struct {
 // TableContext holds a table's enriched data: what the tuning agent's tools
 // show and what admission validates and measures a candidate against.
 type TableContext struct {
-	Schema     string
-	Table      string
-	Columns    []ColumnInfo
-	Indexes    []IndexInfo
-	Queries    []QueryInfo
-	ColStats   []ColStat
-	LiveTuples int64
-	DeadTuples int64
+	RelPages              int64
+	writeDays             float64
+	inserts, updates, hot int64
+	Schema                string
+	Table                 string
+	Columns               []ColumnInfo
+	Indexes               []IndexInfo
+	Queries               []QueryInfo
+	ColStats              []ColStat
+	LiveTuples            int64
+	DeadTuples            int64
 	// WriteRate is the percentage of index-maintaining writes (inserts and
 	// non-HOT updates) among those writes plus the tuples read.
 	WriteRate float64
@@ -117,6 +122,8 @@ type IndexInfo struct {
 
 // QueryInfo describes a query hitting a table.
 type QueryInfo struct {
+	QueryIDs    []int64
+	Change      bool
 	QueryID     int64
 	Text        string
 	Calls       int64

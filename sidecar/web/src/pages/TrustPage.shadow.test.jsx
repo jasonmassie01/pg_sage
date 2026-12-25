@@ -1,5 +1,5 @@
 import { render, screen, within } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TrustPage } from './TrustPage'
 
 // Roadmap 1.4: the Trust page shows, per class, the shadow decisions the
@@ -26,9 +26,15 @@ vi.mock('../hooks/useAPI', () => ({
     loading: false, error: null, refetch: vi.fn() }),
 }))
 
+beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ families: [] }) })))
+})
+afterEach(() => vi.unstubAllGlobals())
+
 describe('TrustPage shadow mode', () => {
-  it('shows shadow decisions on the class they belong to', () => {
+  it('shows shadow decisions on the class they belong to', async () => {
     render(<TrustPage database="all" user={{ role: 'viewer' }} />)
+    await screen.findByTestId('model-lift-empty')
     const create = screen.getByTestId('trust-row-orders-tuning-index_create')
     expect(within(create).getByTestId('trust-shadow')).toHaveTextContent('6 shadow decisions')
     expect(within(create).getByRole('button', { name: /would have done/i }))

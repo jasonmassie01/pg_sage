@@ -81,6 +81,7 @@ type databaseRuntimeSpec struct {
 // databaseRuntime is one database's components while they are assembled.
 type databaseRuntime struct {
 	spec       databaseRuntimeSpec
+	pools      fleet.Pools // control, lease and change; spec.Pool is the read pool
 	ctx        context.Context
 	cancel     context.CancelFunc
 	workers    *sync.WaitGroup
@@ -90,7 +91,6 @@ type databaseRuntime struct {
 	probed     string // the probe outcome before any provider override
 	generalLLM *llm.Client
 	llmManager *llm.Manager
-	llmOn      bool
 	collector  *collector.Collector
 	analyzer   *analyzer.Analyzer
 	executor   *executor.Executor
@@ -187,39 +187,30 @@ func buildDatabaseRuntime(
 	if spec.Pool == nil || spec.Name == "" {
 		return nil, fmt.Errorf("database runtime needs a pool and a name")
 	}
+	if err := config.ValidateDatabaseName(spec.Name); err != nil {
+		return nil, err
+	}
 	checks, err := runtimePrerequisites(ctx, spec)
 	if err != nil {
 		return nil, err
 	}
 	migrateRecommendations(ctx, spec)
+	pools, err := fleet.OpenPools(context.WithoutCancel(ctx), spec.Pool, spec.ActionPool)
+	if err != nil {
+		return nil, fmt.Errorf("database runtime %q: %w", spec.Name, err)
+	}
 	rt := newDatabaseRuntime(spec, checks)
+	rt.pools = pools
 	rt.startHA()
 	if err := rt.installHistory(ctx); err != nil { // history_store_wiring.go
 		// Drain what already started (the HA loop, the LLM release) so no
 		// worker of a refused runtime outlives the refusal (env-race).
 		rt.cancel()
 		rt.workers.Wait()
+		pools.Close()
 		return nil, err
 	}
-	rt.initOnboarding(ctx)
-	rt.startFirstLook()
-	rt.startMonitoring()
-	rt.startExecution()
-	rt.startFacts()
-	rt.startSREActions()
-	rt.startActionOutcomeFeed() // M7: approved M5 runs feed the ledger
-	rt.startRunways()
-	rt.startAsk()
-	rt.startSourceFixVerifier() // mcp-06: verdicts decided in the background
-	rt.startPRMode()            // pr-01b: one PR per change it cannot apply
-	rt.startSelfConfig()
-	rt.logExecutorSettings()
-	rt.startPressure() // guard-01a, guard-01b
-	rt.inst = rt.instance()
-	rt.startMetricsRefresher() // metrics_refresher.go
-	rt.startCapabilityRefresh()
-	rt.startProviderReprobe()
-	rt.startDeferredIndexBuilder() // config-04c: large sage indexes, in the background
+	rt.startRuntimeWorkers(ctx)
 	logInfo(spec.Scope, "db %q: initialized (%s)", spec.Name,
 		strings.Join(rt.features, "+"))
 	runtimeBuilt(rt)
@@ -336,7 +327,18 @@ func (rt *databaseRuntime) resolveLLM() {
 	if rt.llmManager != nil {
 		rt.attachPolicyCeiling(rt.llmManager.General, rt.llmManager.Optimizer)
 	}
-	rt.llmOn = rt.generalLLM != nil && rt.generalLLM.IsEnabled()
+}
+func (rt *databaseRuntime) modelReady() bool {
+	return rt.generalLLM != nil && rt.generalLLM.IsEnabled()
+}
+
+// controlPool answers the stop switch: the control pool, or the read pool
+// of a runtime assembled without one.
+func (rt *databaseRuntime) controlPool() *pgxpool.Pool {
+	if rt.pools.Control != nil {
+		return rt.pools.Control
+	}
+	return rt.spec.Pool
 }
 
 // start runs fn as an instance-owned worker that removal cancels and drains.
@@ -368,6 +370,7 @@ func (rt *databaseRuntime) instance() *fleet.DatabaseInstance {
 	return &fleet.DatabaseInstance{
 		Name: rt.spec.Name, DatabaseID: rt.spec.DatabaseID,
 		Config: rt.spec.Config, Pool: rt.spec.Pool, ActionPool: rt.spec.ActionPool,
+		Control: rt.pools.Control, Lease: rt.pools.Lease, Change: rt.pools.Change,
 		Collector: rt.collector, Analyzer: rt.analyzer, Executor: rt.executor,
 		HA:             rt.ha,
 		Investigations: rt.sreService,
@@ -378,13 +381,14 @@ func (rt *databaseRuntime) instance() *fleet.DatabaseInstance {
 		Cancel:         rt.cancel, Workers: rt.workers,
 		ExecutorShutdown: rt.executor.Shutdown,
 		// Removal and replacement let in-flight actions finish first.
-		Quiesce:          rt.executor.Quiesce,
-		InstanceOwner:    rt.instanceOwnership(),
-		FirstLookRecheck: rt.firstLookRecheck(),
-		PlanCaps:         rt.planCaps(),
-		DiskCapacity:     rt.forecastCapacity(),
-		Pressure:         rt.pressure,     // guard-01a
-		PressureJobs:     rt.pressureJobs, // guard-01b
+		Quiesce:            rt.executor.Quiesce,
+		InstanceOwner:      rt.instanceOwnership(),
+		FirstLookRecheck:   rt.firstLookRecheck(),
+		ReviewPilotEnabled: rt.reviewPilotEnabled(),
+		PlanCaps:           rt.planCaps(),
+		DiskCapacity:       rt.forecastCapacity(),
+		Pressure:           rt.pressure,     // guard-01a
+		PressureJobs:       rt.pressureJobs, // guard-01b
 		Status: &fleet.InstanceStatus{
 			Connected:    true,
 			Platform:     rt.provider,
@@ -400,4 +404,28 @@ func (rt *databaseRuntime) instance() *fleet.DatabaseInstance {
 			),
 		},
 	}
+}
+
+func (rt *databaseRuntime) startRuntimeWorkers(ctx context.Context) {
+	rt.initOnboarding(ctx)
+	rt.startFirstLook()
+	rt.startMonitoring()
+	rt.startExecution()
+	rt.startFacts()
+	rt.startSREActions()
+	rt.startActionOutcomeFeed() // M7: approved M5 runs feed the ledger
+	rt.startRunways()
+	rt.startAsk()
+	rt.startSourceFixVerifier() // mcp-06: verdicts decided in the background
+	rt.startPRMode()            // pr-01b: one PR per change it cannot apply
+	rt.startSelfConfig()
+	rt.logExecutorSettings()
+	rt.startPressure() // guard-01a, guard-01b
+	rt.inst = rt.instance()
+	rt.startReach()
+	rt.startMetricsRefresher() // metrics_refresher.go
+	rt.startCapabilityRefresh()
+	rt.startProviderReprobe()
+	rt.startDeferredIndexBuilder() // config-04c: large sage indexes, in the background
+
 }
