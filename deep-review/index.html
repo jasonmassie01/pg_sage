@@ -1,0 +1,2743 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Agentic Postgres DBA">
+      
+      
+      
+        <link rel="canonical" href="https://jasonmassie01.github.io/pg_sage/deep-review/">
+      
+      
+        <link rel="prev" href="../review/">
+      
+      
+        <link rel="next" href="../review-replay/">
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.6.23">
+    
+    
+      
+        <title>Deep Review preview - pg_sage</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.84d31ad4.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.06af60db.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="blue-grey" data-md-color-accent="teal">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#deep-review-preview" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="pg_sage" class="md-header__button md-logo" aria-label="pg_sage" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            pg_sage
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Deep Review preview
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="blue-grey" data-md-color-accent="teal"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="blue-grey" data-md-color-accent="teal"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/jasonmassie01/pg_sage" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    jasonmassie01/pg_sage
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="pg_sage" class="md-nav__button md-logo" aria-label="pg_sage" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    pg_sage
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/jasonmassie01/pg_sage" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    jasonmassie01/pg_sage
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Home
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../quickstart/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Start with pg_sage
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Installation
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Guides
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            Guides
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../try-it-out/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Try it out locally
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough-linux/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough: Linux and macOS
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough-windows/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough: Windows
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walkthrough-fleet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Walkthrough: fleet
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../neon-supabase/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Neon and Supabase
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../managed-clouds/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Managed clouds: RDS, Aurora and Cloud SQL
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../restore-drills/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Restore drills on self-managed servers
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../llm-costing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    LLM costing
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Configuration
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../database-aliases/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Database aliases
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    HTTP API and inbox
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Daily operations
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            Daily operations
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../inbox-visits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Resume an Inbox visit
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reviewed-approvals/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Review a database change
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../outcome-activity/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Changes since your last visit
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../decision-delivery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Follow a decision to the digest
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Command-line client
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../glossary/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Glossary
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Architecture
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../fleet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Fleet Mode
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../observe-coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Check monitoring coverage
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sql-reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    SQL Reference
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../findings/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Findings Catalog
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../custom-checks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Owner Checks
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../workload-budgets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Workload Budgets
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../facts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Binding Facts
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mcp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    MCP for Coding Agents
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../migration-ci/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Migration review in CI
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../migration-safety/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Migration safety
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../backfill-pressure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Backfill pressure: pace bulk writes
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ask-sage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Ask Sage
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../review/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Sage Review: rubric and grade
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    Deep Review preview
+    
+  </span>
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    Deep Review preview
+    
+  </span>
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#upgrading-from-262" class="md-nav__link">
+    <span class="md-ellipsis">
+      Upgrading from 2.6.2
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      Configuration
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#evidence-retention" class="md-nav__link">
+    <span class="md-ellipsis">
+      Evidence retention
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reading-the-result" class="md-nav__link">
+    <span class="md-ellipsis">
+      Reading the result
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#operator-decision" class="md-nav__link">
+    <span class="md-ellipsis">
+      Operator decision
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#additional-evidence" class="md-nav__link">
+    <span class="md-ellipsis">
+      Additional evidence
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#clone-comparison" class="md-nav__link">
+    <span class="md-ellipsis">
+      Clone comparison
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#evidence-and-recovery" class="md-nav__link">
+    <span class="md-ellipsis">
+      Evidence and recovery
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#qualification-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      Qualification limits
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../review-replay/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Replay synthetic review responses
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rubric/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    The rubric (generated)
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../publish-outcomes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Publishing outcomes
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../specialist/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Postgres Specialist for Other Agents
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../hint-verification/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Hint Verification
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../verification/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Verifying the verifier: the placebo back-test
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../explain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Natural-language EXPLAIN
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../vector-lab/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Vector Evidence Lab
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Security
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_36" >
+        
+          
+          <label class="md-nav__link" for="__nav_36" id="__nav_36_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Recovery
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_36_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_36">
+            <span class="md-nav__icon md-icon"></span>
+            Recovery
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../emergency-resume/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Stop and resume pg_sage changes
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reviewed-rollback/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Undo a change
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../notifications/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Respond to a failed plan rollback
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../analyze-recovery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Review a held ANALYZE
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../clone-cleanup-recovery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Verify temporary clone cleanup
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_37" >
+        
+          
+          <label class="md-nav__link" for="__nav_37" id="__nav_37_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Governance and safety
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_37_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_37">
+            <span class="md-nav__icon md-icon"></span>
+            Governance and safety
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agent-governance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Agent governance
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator-history/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Check an earlier operator decision
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agent-binding-recovery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Resolve an agent environment block
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../policy-gate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Policy Gate
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../policy-sets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Policy Sets
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../gitops/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    GitOps directory
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sage-sre-permissions-and-data-flow/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Sage SRE: permissions and data flow
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../deployment/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Deployment
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../queue-finding-upgrade/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Upgrade the action queue
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../metrics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Metrics reference
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_42" >
+        
+          
+          <label class="md-nav__link" for="__nav_42" id="__nav_42_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Azure
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_42_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_42">
+            <span class="md-nav__icon md-icon"></span>
+            Azure
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../azure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    PostgreSQL Flexible Server
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../horizondb/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    HorizonDB
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_43" >
+        
+          
+          <label class="md-nav__link" for="__nav_43" id="__nav_43_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    Databricks
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_43_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_43">
+            <span class="md-nav__icon md-icon"></span>
+            Databricks
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../databricks-native/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Overview
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lakebase/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Lakebase and Unity Gateway
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../databricks-apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Databricks Apps
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lakebase-evidence/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Lakebase evidence
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#upgrading-from-262" class="md-nav__link">
+    <span class="md-ellipsis">
+      Upgrading from 2.6.2
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      Configuration
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#evidence-retention" class="md-nav__link">
+    <span class="md-ellipsis">
+      Evidence retention
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reading-the-result" class="md-nav__link">
+    <span class="md-ellipsis">
+      Reading the result
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#operator-decision" class="md-nav__link">
+    <span class="md-ellipsis">
+      Operator decision
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#additional-evidence" class="md-nav__link">
+    <span class="md-ellipsis">
+      Additional evidence
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#clone-comparison" class="md-nav__link">
+    <span class="md-ellipsis">
+      Clone comparison
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#evidence-and-recovery" class="md-nav__link">
+    <span class="md-ellipsis">
+      Evidence and recovery
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#qualification-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      Qualification limits
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="deep-review-preview">Deep Review preview<a class="headerlink" href="#deep-review-preview" title="Permanent link">&para;</a></h1>
+<p>The default installation keeps grading on its existing schedule. Deep Review is off.
+Enable the preview only in a disposable evaluation environment. It records a report
+and, where evidence allows, a suggested index change. An optional handoff creates one
+pending plan. A human must approve it through the existing plan controls. A model response
+cannot approve a plan or issue production SQL.</p>
+<h2 id="upgrading-from-262">Upgrading from 2.6.2<a class="headerlink" href="#upgrading-from-262" title="Permanent link">&para;</a></h2>
+<p>Back up the control and metadata databases together. Keep the existing encryption
+key available. Apply the normal startup migrations to both stores before opting in.
+Check the last grade and existing approvals in the dashboard. A grade from 2.6.2
+will have no investigation. Confirm the new scheduler has access to the history and
+live catalog before enabling it for a test database.</p>
+<p>Before 2.7.0, only verified autonomous index builds recorded which index they created.
+2.7.0 drops an index only when it can prove the action built it, so it refuses to roll
+back a CREATE INDEX for a finding that an older version ran any other way, for example
+from the dashboard, the approval queue or a plan. This includes the automatic rollback
+of such an action still being watched at the upgrade. The refusal reads
+<code>no proof of index ownership</code>. A manual rollback is then recorded as <code>rollback_failed</code>,
+and <strong>Retry rollback</strong> fails the same way. To remove such an index, check its name and
+definition against the action record, then run <code>DROP INDEX CONCURRENTLY</code> on it yourself.</p>
+<p>To return to 2.6.2, stop every sidecar and replace the <code>sage</code> schema in every database
+that has one, including the metadata database, with its copy from the backup taken
+before the upgrade. Restore only that schema in a monitored database, never the whole
+database, or its application data rolls back too. pg_sage's writes after the upgrade
+are lost. Changes 2.7.0 made to monitored databases remain, and the restored schema has
+no record of them, so list them from the outcome ledger and unresolved
+<code>sage.execution_attempt</code> rows before you stop. Never start 2.6.2 against a store that
+2.7.0 has migrated: it starts without a warning and does not enforce 2.7.0's execution
+attempts or plan approval bindings.</p>
+<p>Use a disposable copy for the first evaluation. Setting <code>review.model_pass</code> to
+<code>"off"</code> can retire existing model grants at the next evaluation. To stop new
+investigations while leaving ordinary grading in place, disable Deep Review.</p>
+<p>Apply the configuration below to the copy. Check its stage receipts,
+follow the investigation link, and switch databases to confirm isolation. Leave
+proposals off until an operator has checked the target, observation window and
+recovery plan. When disabling Deep Review, inspect any open
+plans separately. Turning off review does not cancel an already approved action.</p>
+<h2 id="configuration">Configuration<a class="headerlink" href="#configuration" title="Permanent link">&para;</a></h2>
+<p>The following example runs deterministic investigation without a provider. It uses
+the existing database connection, trigger queue and telemetry retention policy.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nt">review</span><span class="p">:</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span><span class="nt">model_pass</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;off&quot;</span>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">  </span><span class="nt">deep_review</span><span class="p">:</span>
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">    </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">    </span><span class="nt">discovery_enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">    </span><span class="nt">proposals_enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">    </span><span class="nt">clone_experiments</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+<a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="w">    </span><span class="nt">schedule_days</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">7</span>
+<a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="w">    </span><span class="nt">max_active_investigations_per_database</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a><span class="w">    </span><span class="nt">max_steps_per_episode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">12</span>
+<a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="w">    </span><span class="nt">max_tool_calls_per_episode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">20</span>
+<a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="w">    </span><span class="nt">max_episode_seconds</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">300</span>
+<a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="w">    </span><span class="nt">max_tokens_per_episode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">100000</span>
+<a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a><span class="w">    </span><span class="nt">max_investigation_age_days</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">14</span>
+<a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="w">    </span><span class="nt">history_profile</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">review_telemetry_v1</span>
+<a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a><span class="w">    </span><span class="nt">live_profile</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">review_catalog_v1</span>
+</code></pre></div>
+<p>The example sets the model pass to off explicitly. Its normal default is auto.
+With an approved configured provider, auto can send a model-tier pack for review.
+Review the provider, identifier hashing, request budget and retention settings first.
+The configured database label remains visible even with identifier hashing enabled.
+A provider may receive bounded history and live diagnostic summaries in addition
+to the pack. See <a href="../security/#sage-review-model-pass-and-provider-retention">provider inputs</a>.
+Identifier hashing requires a usable control database <code>encryption_key</code>. If the
+identifier key cannot be loaded, the model stage stops before sending the pack.
+Restore the control key and start a new review. The old failure stays on record.
+Provider selection follows the existing Review routing. With no dedicated client,
+the optimizer or general client can be selected. The separate fallback setting
+controls a switch to the general client when a selected provider is unavailable.
+A failed model pass remains visible beside deterministic advice.</p>
+<p>Use deterministic discovery for the local preview. In eight synthetic cases it reached
+the same query decisions as the adaptive local model with no provider calls. This is a
+small comparison. Human correction effort and acceptance remain unmeasured.
+For Gemini 4 Carbon through Google's direct OpenAI-compatible endpoint, automatic
+tool reasoning uses low effort from the first capped review turn. Explicit choices
+take precedence. The total output cap and the investigation budget still apply.</p>
+<p>Review the suggested explanation against each citation. The checker can match facts
+to the saved evidence pack and to individual typed reader receipts. A valid measurement
+does not establish the proposed cause. A measured zero, an unknown share and an
+unobserved window have different meanings. Unsupported figures may suppress a claim
+or an entire report entry. Treat every retained hypothesis as a lead to investigate.</p>
+<p>In <strong>Issues outside the model ranking</strong>, expand <strong>Advisory model observations</strong> for
+the evidence behind a withheld suggestion. Check the source, time and scope before
+deciding whether more investigation is warranted. Local scan counts alone cannot
+exclude replica use. The typed readers calculate windowed ratios and trends independently.</p>
+<p>The leader first polls two minutes after startup, then every five minutes.
+A calendar or eligible event uses the existing trigger coalescing interval.
+An ordinary grade does not start an investigation. Each database permits one active investigation.
+The scheduler saves its grade and investigation together. A leader that stops after
+the commit leaves a claim that a new leader can pick up on its next poll. A new
+grade during an active investigation is recorded as inconclusive, with no extra
+read or model budget. The active investigation retains its controls. The later
+receipt remains available by run ID. A resumed investigation uses its original
+grade, even if newer data has since been graded.
+Each sidecar serves two episodes at a time across its databases. A lease, owner
+and increasing revision fence stale workers. A restart may reclaim an expired
+lease and must reread current telemetry. A changed model or reader invalidates
+a pending decision. The configured limit for calls and tokens persists across
+resumption. Pack creation and each generator consume one call each. One tool
+call can run several bounded queries. Model runs reserve their maximum before
+calling out, so a reserved token count can exceed actual billed usage.
+The model reservation covers all samples, steps, reasoning tokens and tool turns.
+If a leader dies or the job is paused after reservation, the next leader cannot
+charge a second pass. A report the pass never finished then ends inconclusive with
+<code>skip_code=model_pass_interrupted</code>, before any further reads.</p>
+<h2 id="evidence-retention">Evidence retention<a class="headerlink" href="#evidence-retention" title="Permanent link">&para;</a></h2>
+<p>While a review is active, local retention protects its current pack and the previous
+pack identified by each completed refresh. A separate metadata store cannot see
+the investigation directly. Upgrade both databases before enabling the preview.
+The metadata store pins the exact saved pack in <code>sage.review_pack_hold</code>, scoped by
+the history database ID and content digest. If that write fails, the review stops
+before publishing the reference. The cleaner releases the hold one day after the
+review deadline to allow for measurement and settlement. Normal pack retention
+then applies. An investigation can still expire while observation continues.</p>
+<h2 id="reading-the-result">Reading the result<a class="headerlink" href="#reading-the-result" title="Permanent link">&para;</a></h2>
+<p>Open the database's <strong>Review</strong> page. The latest investigation can belong to an
+older review than the latest grade. The page shows its run ID, deadline, remaining
+budget, evidence window, stage results, suggestions and reasons for abstaining.
+The HTTP grade response and MCP review reader include the same investigation.
+The latest grade has its own trigger list. The investigation and its bookmarked page
+show only the triggers consumed or grouped for that run. A record without trigger
+receipts does not borrow the latest grade's explanation.
+Each stage shows its last recorded attempt. Use its <code>ref</code> and <code>attempt</code> to match
+the stored receipt. <code>elapsed_ms</code> measures wall time. A skipped stage reports a
+<code>skip_code</code>. Failure details include <code>error_class</code> and <code>retryable</code>. A transient
+read error may justify a fresh check under current authority and available budget.
+It never grants a new attempt to execute a change.
+When the read budget runs out, the coordinator records unstarted stages with
+<code>skip_code=budget</code> in the same transaction as the inconclusive result. A finished
+review with proposal submission turned off shows a disabled proposal. With submission
+enabled, a review without a supported index change shows <code>not_applicable</code>. A pending
+observation can still lead to a proposal after new evidence arrives.</p>
+<p>After a terminal read failure the failed stage carries a safe error class. Unstarted
+stages show <code>upstream_failure</code>. These receipts and the final state commit together.
+An earlier report reused on a failed observation wake retains its own references.
+A changed prompt, model or policy can end the run with <code>policy_changed</code> before reads.
+If a clone request survived a restart without its outcome, the experiment is partial
+with <code>missing_result</code>. Check the provider's cleanup record before starting a new one.
+A request alone cannot establish allocation, success or cleanup.</p>
+<p>An unavailable read is distinct from a database with no investigation.
+A ratio of zero means a measured zero against a positive baseline. Unmeasured
+comparisons have no ratio.</p>
+<p>Use <strong>Investigation link</strong> to bookmark the current record. <strong>Latest review</strong> returns
+to the current grade and the active investigation. Changing the selected database
+clears the bookmarked run from the dashboard address.</p>
+<p>To read an investigation directly, use
+<code>GET /api/v1/databases/{db}/review/runs/{id}</code> with viewer access to that database.
+Use the investigation's positive decimal <code>run_id</code>. JavaScript clients should prefer
+<code>run_id_text</code> when present to preserve large IDs. The response is the same object as
+<code>investigation</code> on the grade route, including only that run's linked plan and outcome.
+Reading it leaves the viewed receipt and investigation state unchanged. A missing
+investigation, a grade without an investigation or a run outside the database scope
+returns 404. A malformed ID returns 400 and an unavailable read returns 503.</p>
+<p>An administrator with access to the database can control an investigation by
+POST under <code>/api/v1/databases/{db}/review/runs/{id}/</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pause</code></td>
+<td>Move a queued, running or observation-waiting job to <code>waiting_operator</code>.</td>
+</tr>
+<tr>
+<td><code>resume</code></td>
+<td>Queue a held job or make an observation due for a fresh read.</td>
+</tr>
+<tr>
+<td><code>cancel</code></td>
+<td>Stop new work, invalidate the active reader and close its subscription.</td>
+</tr>
+</tbody>
+</table>
+<p>Pausing preserves the original budget and expiry, but a model pass it interrupts
+is forfeit. A fresh claim rechecks the reviewer, database, history partition and
+access. An operator cannot certify an observation by resuming the job. Stale
+requests return HTTP 409.
+Cancellation fences the old owner and interrupts its active reads.
+Restarting with the preview disabled settles pending read jobs.
+Stopping investigations prevents new submissions and approvals. Already approved work
+remains with the plan engine and must pass its execution checks. Explicitly turning
+<code>proposals_enabled</code> off also revokes the pilot's dispatch permission. At the next
+eligible tick the engine voids an unstarted approval and records the reason. This
+does not interrupt or reverse an effect already dispatched.</p>
+<p>The initial comparison uses two adjacent completed UTC hours of hourly query rollups.
+Each side needs at least ten calls and a measured pair without an epoch break.
+The ratio divides recent mean execution time by the prior mean for the same query.
+Among queries where the mean at least doubled, the review selects the one
+with the most added execution time at the recent call count.</p>
+<p><code>added time = recent execution time − (recent calls × prior mean time per call)</code></p>
+<p>For example, a rise from 2 ms to 4 ms across 6,000 calls adds 12 seconds.
+That takes priority over a rise from 0.1 ms to 1.1 ms across ten calls,
+which adds 10 ms. Neither estimate establishes the cause or promises savings.
+Ties favor the higher ratio, then the lower signed query ID. If no mean
+doubles, the largest supported ratio is shown.</p>
+<p>Both hours and any follow-up probe must belong to the same monitored database.
+With no qualifying pair, the review waits for another hour, subject to the remaining
+budget and deadline. The observation reuses the ordinary collector. It never
+increases collection privileges or changes retention.
+A 30-day subscription tracks the existing query rollups. Its identifier, source,
+policy, start, expiry and observed hours are visible in the investigation. If the
+reasoning task expires first, a later review can attach under the same authority.
+Reattachment preserves the original clock and the earlier task's disposition.
+A fresh read can find less coverage after a reset, gap or retention change.
+A previously observed pair cannot authorize a later decision on its own.</p>
+<p>A ratio of at least two prompts a check for an active regression issue and a
+matching optimizer recommendation that names only that signed query ID. Index
+findings can name several statements that use a table. Those shared lists do
+not establish which query could benefit. They remain advisory. An exact ID match
+also does not establish a speedup. Check the actual plan and the effect on peer
+reads and writes manually. The pilot measures the selected query.
+A suggested index needs
+matching forward and inverse SQL, a parsed identity, a live ordinary target table,
+known columns and an unused index name. Conflicting table locks postpone advice
+and block new approvals. If maintenance is the only obstacle before dispatch,
+an approved step stays pending. The engine logs the wait and checks the evidence,
+target and approver again on each tick. After the lock clears, the step may start
+under the same approval. Waiting never extends the review deadline. An expired
+review or changed target still voids the approval.
+The revision binds the table OID and observed key definitions. The pilot supports simple concurrent
+B-tree builds with one to four keys. The decision digest is an evidence reference.
+Only a separately reviewed plan hash is eligible for approval. Workload mix, locks
+and deployment changes remain plausible explanations for regression.</p>
+<p>The goal is lower mean execution time per call. The watch also checks shared
+buffer accesses per call, including both hits and reads. A rise above 10% vetoes
+a speedup. A warm query can have zero physical reads before and after the change.
+The watch compares up to 30 minutes on each side of the change and gives no
+verdict before the window after the change is complete. New pilot decisions
+require at least 15 samples and 30 calls on each side. An older decision that
+specified 30 samples still requires all 30 samples and 30 calls on each side,
+even if first submitted for approval after the upgrade. Check the signed plan
+for the applicable threshold. The watch has a 60-minute deadline.
+A missing baseline or insufficient observations cannot earn
+a positive result. A measured speedup without a numeric forecast does not give
+the model prediction credit.</p>
+<h2 id="operator-decision">Operator decision<a class="headerlink" href="#operator-decision" title="Permanent link">&para;</a></h2>
+<p>To exercise the pilot in a disposable environment, set <code>proposals_enabled</code> to true.
+A concluded review with a complete grade and a supported decision can then submit one
+pending index plan. Open <strong>Review</strong> and follow <strong>View plan</strong>. Inspect the target,
+query ID, evidence, expected effect, workload constraints, verification window and
+recovery conditions. Use <strong>Approve the stage</strong> or <strong>Reject plan</strong>. No approval
+creates a general permission. A later execution still checks the database, policy,
+action identity and recent measurements. Repeating the handoff returns the original
+plan, including a rejected decision.</p>
+<p>The engine checks current access again at dispatch and before it changes the database.
+The person who approved the plan and any separate step approver must still qualify.
+A session decision follows the original account even after logout. Replacing an
+account under the same numeric ID invalidates that decision. A bearer decision also
+requires the same active operator token, scope and target. If the authority store
+refuses access or an older pilot lacks a credential receipt, the change stops. If the
+authority or history store cannot be read, the approved plan waits and the engine
+checks again on each tick until the evidence expires.
+Inspect the reason and obtain a fresh decision from a currently authorized operator.</p>
+<p>A partial grade, an expired measurement or a changed finding requires fresh evidence.
+A change to a key, table or plan invalidates the earlier decision. The plan's evidence
+expires no later than one hour after the measurement check. The Review page displays
+the linked queue and action IDs, step, verdict and available measurement. A pending
+watch has no confirmed benefit. An inconclusive watch does not establish a regression
+or a gain. Approval permits guarded compensating removal of the newly built index
+if verification shows a regression. It never permits retirement of an existing index.</p>
+<h2 id="additional-evidence">Additional evidence<a class="headerlink" href="#additional-evidence" title="Permanent link">&para;</a></h2>
+<p>The internal reviewer can request a summary of 1 to 24 completed UTC hours.
+A build with libpg_query also accepts an optional SQL selection. For example,</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="p">{</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span><span class="nt">&quot;hours&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span><span class="p">,</span>
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">  </span><span class="nt">&quot;sql&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;SELECT hours_ago, calls, mean_ms FROM review_hourly ORDER BY calls DESC LIMIT 2&quot;</span>
+<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="p">}</span>
+</code></pre></div>
+<p>The parser compiles only approved numeric comparisons, ordering, projections
+and aggregates on <code>review_hourly</code> or <code>review_coverage</code>. These are scoped virtual
+views over existing rollups. The database never runs submitted text. Reads use a
+read-only transaction with a four-second statement timeout and a 500 ms lock timeout.
+Each query permits at most five fields, three comparisons and eight output rows.
+More than 16,384 source rows or 4,000 result bytes makes the result unavailable.
+Receipts include the canonical query, its fingerprint, requested and observed
+coverage, missing hours and a digest of the inputs. Raw application rows and
+original workload SQL are excluded. Check workpack completeness,
+producer coverage and the timestamp of the actual measurement before drawing
+conclusions. A healthy grade cannot certify that every generator ran.</p>
+<p>The model can request a bounded snapshot of locks, vacuum or local index use, or a
+comparison against the previous 24 hours. A live reading cannot establish earlier cause.
+The report separates plan changes, row counts, temporary writes and shared reads.
+Three consecutive days of increasing estimated dead tuples warrant investigation.
+The trigger forecast uses the median positive change in consecutive daily estimates
+since the last missing day. It divides that change by 24 and adds the expected growth
+during the configured naptime plus a one-hour margin to the proposed trigger. A gap
+or a declining count cannot establish gross churn. Verify worker availability,
+vacuum runtime and bursts against the estimate before changing table settings.
+Replica-only use, a reset or missing intervals can invalidate retirement advice.</p>
+<p>Unpriced model runs make the total cost unknown. Inspect the model request stages for
+the selected model, prompt version, SHA-256 digests of each logical request, tool
+policy and limits. The selected client is pinned by <code>provider_sha256</code>. When supplied,
+the provider's model and system fingerprint produce <code>response_revision_sha256</code>.
+A missing fingerprint cannot prove a stable alias. Changes to provider settings
+invalidate pending work. Treat any alias, tool, prompt or provider change as
+unqualified until independently evaluated. Advisory investigations remain visible
+on the scorecard but cannot earn or drop legacy execution authority. The pilot
+always requires human approval.</p>
+<p>The existing G-M1 execution grant is checked against the configured model name,
+database, action and latest approval. Its evaluation expires after one hour. The
+grant cannot detect a provider changing the model behind an unchanged alias. Keep
+mutable aliases out of delegated execution. If the revision, prompt or tool policy
+changes, retire the existing grant and evaluate the pinned version on fresh cases
+before granting it authority. A Deep Review receipt cannot extend a G-M1 grant.</p>
+<h2 id="clone-comparison">Clone comparison<a class="headerlink" href="#clone-comparison" title="Permanent link">&para;</a></h2>
+<p><code>clone_experiments</code> is a separate opt-in. It requires a configured clone provider,
+a separate control database, a per-database compute rate and a positive hourly clone
+quota. The full-copy restore adapters (<code>rds_restore</code>, <code>cloudsql_clone</code>,
+<code>alloydb_restore</code>, <code>azure_restore</code>) cannot finish within a review episode and are
+refused before any clone receipt is written. Only enable it with a disposable, isolated
+clone service approved for this database. Its resource and data-handling costs can be
+material.</p>
+<p>One supported statistics candidate may compare a baseline, a refresh at the existing
+target and a refresh at a higher target. All operations occur on the clone in a
+rollback-only transaction. The limit is two minutes or the remaining configured time,
+whichever is shorter. The heap limit is 64 MiB. Check the receipt, clone age, cleanup,
+row-count errors and limits. An improved estimate alone says nothing about latency.
+An incomplete cleanup suppresses the draft. Reconcile the clone receipt before retry.
+Writes to the live table during the run are tolerated while its size and estimated rows
+stay within 5%; a changed relation, column or statistics setting discards the result. A
+probe that matches no rows on the clone is inconclusive.
+The refresh and target change remain advice and require their own authorization.</p>
+<h2 id="evidence-and-recovery">Evidence and recovery<a class="headerlink" href="#evidence-and-recovery" title="Permanent link">&para;</a></h2>
+<p>The migration adds current producer receipts, investigation state, per-attempt stage
+receipts, pending observations, queue requester references and execution attempts.
+It does not manufacture Deep Review records for old grades. Category grading counts
+all issues before taking a bounded set of citations. Missing, expired or incomplete
+producer receipts cannot clear a category. New table snapshots include relation
+IDs. Older snapshots lacking IDs yield unknown deltas. Index history requires
+matching endpoint and live OIDs, a known statistics epoch and checks on snapshot
+gaps. Local history cannot establish replica usage, failover continuity or every
+between-sample event. Never retire an index solely on the preview result.</p>
+<p>Inspect unresolved <code>sage.execution_attempt</code> rows before retrying a change. Compare
+the original operation, approved revision, pre-state, current object identity
+and action record. Lost acknowledgement can leave an indeterminate result.
+An absent ledger entry is insufficient reason to retry. Restoring a statistics
+target cannot recover previous planner samples or undo earlier workload effects.</p>
+<p>An unresolved attempt blocks another change on the same target. Preserve that protection
+while the outcome is uncertain. A missing acknowledgement, a timeout or a quiet
+<a href="https://www.postgresql.org/docs/17/monitoring-stats.html">activity view</a> cannot prove
+failure. Query text can be truncated. The
+<a href="https://www.postgresql.org/docs/17/predefined-roles.html">monitoring role</a>
+<code>pg_read_all_stats</code> alone grants no authority to change the ledger.</p>
+<ol>
+<li>Pause new work on the affected database. Ask its authorized operator to confirm
+   which workers, queued actions and sessions might still finish. Preserve the original
+   plan, approval, attempt and action records before any recovery.</li>
+<li>With read access to the ledger, identify the attempt without exporting SQL or secrets.</li>
+</ol>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="k">SELECT</span><span class="w"> </span><span class="n">id</span><span class="p">,</span><span class="w"> </span><span class="n">database_name</span><span class="p">,</span><span class="w"> </span><span class="n">effect_kind</span><span class="p">,</span><span class="w"> </span><span class="n">source_action_id</span><span class="p">,</span><span class="w"> </span><span class="n">action_id</span><span class="p">,</span><span class="w"> </span><span class="k">state</span><span class="p">,</span><span class="w"> </span><span class="n">started_at</span>
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="k">FROM</span><span class="w"> </span><span class="n">sage</span><span class="p">.</span><span class="n">execution_attempt</span>
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="k">WHERE</span><span class="w"> </span><span class="k">state</span><span class="w"> </span><span class="k">IN</span><span class="w"> </span><span class="p">(</span><span class="s1">&#39;indeterminate&#39;</span><span class="p">,</span><span class="w"> </span><span class="s1">&#39;executed_but_unrecorded&#39;</span><span class="p">)</span>
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="k">ORDER</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="n">started_at</span><span class="p">,</span><span class="w"> </span><span class="n">id</span><span class="p">;</span>
+</code></pre></div>
+<ol>
+<li>Match the database registration and object identity, operation, pre-state, approved
+   revision, action ID, timestamps, and audited database outcome. Include reconnects,
+   rollbacks and work already in flight. Matching SQL text alone is insufficient.</li>
+<li>Let the executor reconcile the outcomes it can establish. Confirm its recorded
+   reason and the resulting catalog state before resuming. An attempt still awaiting
+   proof stays open, even when another change would be convenient.</li>
+<li>For other cases, 2.7.0 has no general settlement command. Escalate to the database
+   owner under an audited recovery procedure with explicit write authorization and an
+   independent review of the evidence. Do not clear a row just to permit a retry.
+   Record the incident, decision, actor and verified result. If any evidence is missing,
+   keep the affected work paused and the attempt unresolved.</li>
+</ol>
+<h2 id="qualification-limits">Qualification limits<a class="headerlink" href="#qualification-limits" title="Permanent link">&para;</a></h2>
+<p>This preview has no standalone upgrade rehearsal, automatic index retirement,
+production statistics refresh or unrestricted query tool. An eligible later observation
+uses a fresh decision pack when its hour changes. Both digests remain in the refresh
+receipt. Earlier advisory and model results describe their original window. The handoff
+becomes inconclusive when the remaining budget cannot cover a refresh.
+An expired investigation can be followed by a fresh review of retained history.
+No temporary observation collector is provisioned. Tests use disposable
+databases. Operator effort, managed providers and sustained production benefit
+require independent qualification.</p>
+<p>To try a review on synthetic orders data, follow <code>scripts/senior-dba-demo/README.md</code>
+in the source tree. The walkthrough exercises investigation and review without approving
+the proposed change. Performance under load, provider compatibility and the full release
+test matrix require separate checks.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      <script id="__config" type="application/json">{"base": "..", "features": ["navigation.sections", "navigation.expand", "navigation.top", "content.code.copy", "search.highlight"], "search": "../assets/javascripts/workers/search.973d3a69.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.f55a23d4.min.js"></script>
+      
+    
+  </body>
+</html>
