@@ -81,3 +81,42 @@ func TestAHeldStartOfExecuteAnswers503(t *testing.T) {
 		}
 	}
 }
+
+// A stop is lifted later. A yes pressed while it is on must not use up the
+// question, and the answer names the stop, not "executor disabled".
+func TestAYesDuringAStopKeepsTheQuestion(t *testing.T) {
+	for _, route := range []string{"approvals", "actions"} {
+		t.Run(route, func(t *testing.T) {
+			fx := holdFixture(t, "stop")
+			fx.exec.WithFreeConnections(func(context.Context) (int, error) { return 100, nil })
+			on := true
+			fx.exec.WithStopReader(func(context.Context) (executor.EmergencyStopState, error) {
+				return executor.EmergencyStopState{Stopped: on}, nil
+			})
+			fx.exec.SetExecutorEnabled(false) // as the stop control does
+			body := map[string]any{}
+			if route == "approvals" {
+				body["card_hash"] = fx.cardHash(t)
+			}
+			path := fmt.Sprintf("/api/v1/%s/%d/approve?database=orders", route, fx.queueID)
+			h := fx.router(t, testAdminUser())
+			status, got := cardCall(t, h, http.MethodPost, path, body)
+			if status != http.StatusConflict || got["code"] != "emergency_stop" {
+				t.Fatalf("answer = %d %v, want 409 emergency_stop", status, got)
+			}
+			if s, reason := fx.status(t); s != "pending" || reason != "" {
+				t.Fatalf("the question is %q (%q), want it still open", s, reason)
+			}
+			if n := fx.executions(t); n != 0 {
+				t.Fatalf("%d executions during a stop", n)
+			}
+			on = false
+			fx.exec.SetExecutorEnabled(true)
+			status, got = cardCall(t, h, http.MethodPost, path, body)
+			status, got = approvalReceipt(t, h, fx, status, got)
+			if status != http.StatusOK || got["executed"] != true || fx.executions(t) != 1 {
+				t.Fatalf("the same yes after the stop = %d %v, want it to run", status, got)
+			}
+		})
+	}
+}

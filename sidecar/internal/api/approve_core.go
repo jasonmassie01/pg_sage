@@ -210,6 +210,23 @@ func markApprovalBlocked(ctx context.Context, as *store.ActionStore,
 	return &approvalRefusal{status: http.StatusConflict, msg: "action is not eligible: " + reason}
 }
 
+// passingHold is the refusal of a hold that somebody lifts later: the stop,
+// a stop unread since the start check, or a disabled executor. The question
+// stays open, so the same yes works afterwards; nil for any other reason.
+func passingHold(readiness executor.ApprovalReadiness) *approvalRefusal {
+	switch policy.Reason(readiness.Policy.BlockedReason) {
+	case policy.ReasonStopUnknown:
+		return startHold(executor.ErrStopUnknown)
+	case policy.ReasonEmergencyStop:
+		return &approvalRefusal{status: http.StatusConflict, code: "emergency_stop",
+			msg: "All changes are stopped on this database, so nothing runs."}
+	case policy.ReasonExecutorDisabled:
+		return &approvalRefusal{status: http.StatusConflict, code: "executor_disabled",
+			msg: "Changes are switched off for this database, so nothing runs."}
+	}
+	return nil
+}
+
 func checkChangeStart(ctx context.Context, as *store.ActionStore, exec *executor.Executor,
 	action store.QueuedAction, userID int, expectSQL string) (map[string]any, *approvalRefusal, bool) {
 	if refusal := refusedIndexDrop(ctx, as, exec, action); refusal != nil {
@@ -220,8 +237,8 @@ func checkChangeStart(ctx context.Context, as *store.ActionStore, exec *executor
 			return nil, &approvalRefusal{status: http.StatusConflict, code: report.Code,
 				msg: report.Reason + " " + report.Fix}, true
 		}
-		if readiness.Policy.BlockedReason == string(policy.ReasonStopUnknown) {
-			return nil, startHold(executor.ErrStopUnknown), true // unread since the start check
+		if refusal := passingHold(readiness); refusal != nil {
+			return nil, refusal, true
 		}
 		body, refused, handled := scheduleWindowOnly(ctx, as, exec, action, readiness,
 			userID, expectSQL)

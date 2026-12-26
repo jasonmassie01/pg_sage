@@ -54,6 +54,8 @@ type Forecaster struct {
 	lastEvaluated []string
 	// history remembers the decoded daily samples across runs.
 	history dayHistory
+	// system remembers the totals of the finished days.
+	system systemHistory
 }
 
 // New creates a new Forecaster.
@@ -127,7 +129,7 @@ func sessionToday(ctx context.Context, pool *pgxpool.Pool) (time.Time, error) {
 // systemForecast runs the four system rules on the closed days.
 func (f *Forecaster) systemForecast(ctx context.Context,
 	today time.Time) ([]analyzer.Finding, []string) {
-	raw, err := QueryDailySystemAggs(ctx, f.pool, f.cfg.LookbackDays)
+	raw, err := f.system.days(ctx, f.pool, f.cfg.LookbackDays, today, time.Now())
 	if err != nil {
 		f.logFn("WARN", "forecaster: system aggs: %v", err)
 		return nil, nil

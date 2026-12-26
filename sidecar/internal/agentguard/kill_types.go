@@ -110,6 +110,9 @@ type KillTarget struct {
 	DatabaseID string
 	Pool       *pgxpool.Pool
 	SignalPool *pgxpool.Pool
+	// RolePool, when set, is where an unfreeze changes the roles, so that it
+	// does not compete with the control transaction for Pool.
+	RolePool   *pgxpool.Pool
 	Executor   Applier
 	ClusterKey string
 	Replicas   []Replica
@@ -210,6 +213,14 @@ func ParsePriorAttrs(raw json.RawMessage) (PriorAttrs, error) {
 		}
 	}
 	return out, nil
+}
+
+// forRoles is the target of an unfreeze.
+func (t KillTarget) forRoles() KillTarget {
+	if t.RolePool != nil {
+		t.Pool = t.RolePool
+	}
+	return t
 }
 
 // signalPool is the pool the kill cancels and terminates backends on: the

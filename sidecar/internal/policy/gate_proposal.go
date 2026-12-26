@@ -19,6 +19,7 @@ func (gate *authorizationGate) proposalDecision(ctx context.Context, runtime Run
 	if !stop {
 		decision = withDocumentBounds(doc, gate.selfInitiatedDecision(doc, runtime, req))
 	}
-	decision = note.stamp(gate.restrictAutonomy(ctx, doc, runtime, req, decision))
+	decision = gate.restrictAutonomy(ctx, doc, runtime, req, decision)
+	decision = note.stamp(gate.askInstead(runtime, req, decision))
 	return gate.awaitVerification(ctx, req, decision)
 }

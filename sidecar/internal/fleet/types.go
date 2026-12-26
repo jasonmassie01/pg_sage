@@ -45,6 +45,7 @@ type DatabaseInstance struct {
 	Control   *pgxpool.Pool
 	Lease     *pgxpool.Pool
 	Change    *pgxpool.Pool
+	Guard     *pgxpool.Pool // agent roles and grants
 	Collector *collector.Collector
 	Analyzer  *analyzer.Analyzer
 	Executor  *executor.Executor

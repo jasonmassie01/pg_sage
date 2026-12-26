@@ -109,8 +109,8 @@ func updateInstanceFindings(
 }
 
 // refreshFindingCounts re-reads the open finding and incident counts of
-// the named instance between orchestrator cycles. Connectivity and the
-// analyzer time stay with the cycle. It returns the error it last logged,
+// the named instance between orchestrator cycles. Connectivity stays
+// with the cycle. It returns the error it last logged,
 // so a lasting failure is logged once rather than on every refresh.
 func refreshFindingCounts(ctx context.Context, name, logged string) string {
 	if fleetMgr == nil {
@@ -131,6 +131,11 @@ func refreshFindingCounts(ctx context.Context, name, logged string) string {
 			s.FindingsOpen, s.FindingsCritical = counts.open, counts.critical
 			s.FindingsWarning, s.FindingsInfo = counts.warning, counts.info
 			applyIncidentCounts(s, incidents, err)
+			// The first analysis ends between two cycles. Without its time,
+			// Home calls the checks of a new install missing for ten minutes.
+			if last := inst.Analyzer.LastSuccess(); !last.IsZero() {
+				s.AnalyzerLastRun = last
+			}
 		})
 	}
 	if err == nil || ctx.Err() != nil {

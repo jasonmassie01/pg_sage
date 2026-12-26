@@ -371,6 +371,7 @@ func (rt *databaseRuntime) instance() *fleet.DatabaseInstance {
 		Name: rt.spec.Name, DatabaseID: rt.spec.DatabaseID,
 		Config: rt.spec.Config, Pool: rt.spec.Pool, ActionPool: rt.spec.ActionPool,
 		Control: rt.pools.Control, Lease: rt.pools.Lease, Change: rt.pools.Change,
+		Guard:     rt.pools.Guard,
 		Collector: rt.collector, Analyzer: rt.analyzer, Executor: rt.executor,
 		HA:             rt.ha,
 		Investigations: rt.sreService,

@@ -48,7 +48,7 @@ func FromFact(c Fact) Card {
 	level := Priority(c.Severity, c.LimitReached, detail)
 	q := url.Values{"database": {c.DatabaseName}, "case": {c.ID}}
 	out := Card{
-		ID: c.ID, Database: c.DatabaseName, Object: issueLine(object),
+		ID: c.ID, Database: c.DatabaseName, Object: readableObject(issueLine(object)),
 		Kind: Issue, Urgency: level, Who: You,
 		Title: "An issue needs a closer look", Effect: "Check what changed on this database.",
 		Todo:    "Look at the evidence before making a change.",
@@ -68,11 +68,15 @@ func FromFact(c Fact) Card {
 	display := out
 	display.Title = issueLine(c.Title)
 	display.Effect = "The evidence shows what pg_sage saw on this database."
+	plainCopy(&display, category, detail)
 	issueCopy(&display, category, detail)
-	if Validate(display) != nil {
-		return out
+	if Validate(display) == nil {
+		return display
 	}
-	return display
+	if found := named(out); Validate(found) == nil {
+		return found
+	}
+	return out
 }
 
 func issueLine(text string) string {

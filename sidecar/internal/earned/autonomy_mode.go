@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/pg-sage/sidecar/internal/permission"
 	"github.com/pg-sage/sidecar/internal/policy"
 )
 
@@ -77,6 +78,11 @@ type Ceiling struct {
 	// ClassTrust is a policy set's per-class trust ceiling (fleetpol-01a);
 	// nil adds no cap. It can only lower the trust level.
 	ClassTrust map[policy.ChangeClass]string
+	// Permission is the person's choice for the database; nil without a
+	// permission store.
+	Permission *permission.Record
+	// Actions place each class's action types in the permission model.
+	Actions map[ActionClass][]permission.Action
 }
 
 // AnnotateMode fills every row's mode from ceil; call it after
@@ -119,11 +125,10 @@ func ModeOf(row TrustRow, ceil Ceiling) Mode {
 	if why := settingsStop(trust, ceil.ExecutionMode, note); why != "" {
 		return observes(why)
 	}
-	base := tierVerdict(row, contract, trust, ceil)
-	if base.verdict == verdictExecute {
-		base = boundVerdict(contract, ceil, base)
+	if m, chosen := permittedMode(row, contract, trust, ceil); chosen {
+		return m
 	}
-	return ledgerMode(row, contract, ceil, base)
+	return classMode(row, contract, trust, ceil)
 }
 
 func observes(because ...string) Mode {

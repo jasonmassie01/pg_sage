@@ -52,7 +52,7 @@ func (s *Switch) unfreezePlan(ctx context.Context, tx pgx.Tx,
 			return nil, fmt.Errorf("%w: cluster %s of %s has no configured database with an "+
 				"executor; its roles stay disabled", ErrUnavailable, cr.ClusterKey, cr.PrincipalID)
 		}
-		run := unfreezeRun{role: cr, target: t, control: tx}
+		run := unfreezeRun{role: cr, target: t.forRoles(), control: tx}
 		run.attrs, err = run.restoreAttrs(s.cfg.Roles)
 		if err != nil {
 			return nil, err

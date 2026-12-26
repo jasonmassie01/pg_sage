@@ -80,13 +80,12 @@ func Build(in Input) Report {
 			continue
 		}
 		seen[i.ID] = true
-		category := strings.TrimPrefix(i.Category, "schema_lint:")
-		c := checks[category]
+		c := checks[ruleOf(i.Category)]
 		if c == nil {
 			if i.Note {
 				continue
 			}
-			a := issueArea(category)
+			a := issueArea(i.Category)
 			c = &Check{Spec: Spec{ID: "issue:" + i.ID, Area: a, Name: i.Title}}
 			areas[a] = append(areas[a], c)
 		}
@@ -108,6 +107,12 @@ func Build(in Input) Report {
 	}
 	r.Sentence = r.summary()
 	return r
+}
+
+// ruleOf is the rule of a family ("agent_posture:AP-03"), which is how a
+// check names it.
+func ruleOf(category string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(category, "schema_lint:"), "agent_posture:")
 }
 
 func issueArea(category string) string {

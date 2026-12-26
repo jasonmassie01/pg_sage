@@ -14,6 +14,9 @@ import (
 
 const (
 	controlMaxConns = 2
+	// guardMaxConns is one agent role change: its transaction and the
+	// receipt that is committed beside it.
+	guardMaxConns = 2
 	// controlStatementTimeout is the longest a control statement may run:
 	// the pool answers the stop switch, sign-in, /ready and the recording of
 	// results, so nothing slow belongs on it.
@@ -32,6 +35,9 @@ type Pools struct {
 	// Change is the separate action role's pool when there is one, else a
 	// pool of pg_sage's own role.
 	Change *pgxpool.Pool
+	// Guard changes agent roles and grants. On an install with one database
+	// the agent registry holds connections of the read pool meanwhile.
+	Guard  *pgxpool.Pool
 	action bool // Change is the caller's action pool, closed by its owner
 }
 
@@ -52,6 +58,10 @@ func OpenPools(ctx context.Context, read, action *pgxpool.Pool) (Pools, error) {
 	if p.Lease, err = siblingPool(ctx, read, executor.LeasePoolMaxConns(), 0, nil); err != nil {
 		p.Close()
 		return Pools{}, fmt.Errorf("open the lease pool: %w", err)
+	}
+	if p.Guard, err = siblingPool(ctx, read, guardMaxConns, 0, nil); err != nil {
+		p.Close()
+		return Pools{}, fmt.Errorf("open the agent role pool: %w", err)
 	}
 	if p.Change != nil {
 		return p, nil
@@ -94,7 +104,7 @@ func limitStatements(ctx context.Context, conn *pgx.Conn) error {
 
 // Close closes the pools OpenPools opened. It waits for their users.
 func (p Pools) Close() {
-	for _, pool := range []*pgxpool.Pool{p.Change, p.Lease, p.Control} {
+	for _, pool := range []*pgxpool.Pool{p.Change, p.Guard, p.Lease, p.Control} {
 		if pool != nil && (!p.action || pool != p.Change) {
 			pool.Close()
 		}
@@ -103,8 +113,8 @@ func (p Pools) Close() {
 
 // closePools closes every pool of a removed instance but the read pool.
 func (inst *DatabaseInstance) closePools() {
-	for _, pool := range []*pgxpool.Pool{inst.Change, inst.ActionPool, inst.Lease,
-		inst.Control} {
+	for _, pool := range []*pgxpool.Pool{inst.Change, inst.ActionPool, inst.Guard,
+		inst.Lease, inst.Control} {
 		if pool != nil {
 			pool.Close() // closing the action pool twice is harmless
 		}
@@ -116,6 +126,15 @@ func (inst *DatabaseInstance) closePools() {
 func (inst *DatabaseInstance) ControlPool() *pgxpool.Pool {
 	if inst.Control != nil {
 		return inst.Control
+	}
+	return inst.Pool
+}
+
+// GuardPool is where agent roles and grants change; an instance built without
+// one uses its only pool.
+func (inst *DatabaseInstance) GuardPool() *pgxpool.Pool {
+	if inst.Guard != nil {
+		return inst.Guard
 	}
 	return inst.Pool
 }
