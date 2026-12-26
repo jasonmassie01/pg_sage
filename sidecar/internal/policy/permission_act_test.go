@@ -41,6 +41,11 @@ func (l earnedOnly) Limit(context.Context, ActionRequest) (AutonomyLimit, error)
 	return l.limit, nil
 }
 
+// ungoverned is a ledger that leaves the class to the trust ramp.
+type ungoverned struct{ actLimiter }
+
+func (ungoverned) Governs(ActionRequest) bool { return false }
+
 var actNow = time.Date(2026, 7, 26, 2, 0, 0, 0, time.UTC)
 
 func actRuntime(level permission.Permission) RuntimeState {
@@ -109,8 +114,7 @@ func TestActAsksWhenAnotherLimitHoldsTheChange(t *testing.T) {
 		{"demoted class", demoted, nil, "autonomy L1"},
 		{"safety signal", signal, nil, "ha_degraded"},
 		{"ledger without permissions", earnedOnly{demoted.limit}, nil, "autonomy L1"},
-		{"tier3_safe off", freshLedger(),
-			func(r *RuntimeState) { r.Tier3Safe = false }, "tier3_safe"},
+		{"trust ramp not elapsed", ungoverned{freshLedger()}, nil, "trust.ramp_start"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rt := actRuntime(permission.ActFor)
@@ -124,6 +128,15 @@ func TestActAsksWhenAnotherLimitHoldsTheChange(t *testing.T) {
 			}
 		})
 	}
+}
+
+// trust.tier3_safe is on by default, so somebody turned it off: the change is
+// held, not asked about on every cycle (docs/policy-gate.md, step 13).
+func TestActHoldsSafeChangesThatSomebodySwitchedOff(t *testing.T) {
+	rt := actRuntime(permission.ActFor)
+	rt.Tier3Safe = false
+	assertDecision(t, actGate(rt, freshLedger()).Authorize(t.Context(), analyzeRequest()),
+		VerdictBlocked, ReasonTrustRampNotSatisfied)
 }
 
 func TestActIndexNeedsASwitchAndAWindowElseItAsks(t *testing.T) {
