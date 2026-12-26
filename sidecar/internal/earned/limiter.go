@@ -52,6 +52,25 @@ var _ policy.AutonomyLimiter = (*Limiter)(nil)
 // then fails closed).
 func (l *Limiter) Limit(ctx context.Context, req policy.ActionRequest) (
 	policy.AutonomyLimit, error) {
+	return l.limit(ctx, req, false)
+}
+
+// PermittedLimit is Limit for a change that a person's permission lets
+// pg_sage make alone (policy.AutonomyPermission). The permission stands in
+// for the level of a self-initiated class that has no record.
+func (l *Limiter) PermittedLimit(ctx context.Context, req policy.ActionRequest) (
+	policy.AutonomyLimit, error) {
+	return l.limit(ctx, req, true)
+}
+
+// unsetLevel reports a self-initiated class nobody has promoted or demoted.
+// A composite follows its components, which may have records.
+func unsetLevel(st State) bool {
+	return !st.Stored && IsSelfInitiated(st.Family) && len(ComponentClasses(st.Class)) == 0
+}
+
+func (l *Limiter) limit(ctx context.Context, req policy.ActionRequest, permitted bool) (
+	policy.AutonomyLimit, error) {
 	if err := l.svc.store.checkDatabase(l.b.Database); err != nil {
 		return policy.AutonomyLimit{}, fmt.Errorf("limiter bound to another ledger: %w", err)
 	}
@@ -61,10 +80,17 @@ func (l *Limiter) Limit(ctx context.Context, req policy.ActionRequest) (
 		return policy.AutonomyLimit{}, err
 	}
 	out := policy.AutonomyLimit{Granted: int(st.Level), Class: string(c), Family: string(f)}
+	permitted = permitted && unsetLevel(st)
+	if permitted {
+		st.Level = L3
+	}
+	recorded := st.Level >= L2 && !permitted
 	var downs []Downgrade
 	var major majorCheck
 	if st.Level >= L2 {
 		downs = l.requestDowngrades(ctx, req, f)
+	}
+	if recorded {
 		major = l.majorCap(ctx, st)
 	}
 	p := &pairEvidence{svc: l.svc, f: f, c: c}
@@ -78,7 +104,7 @@ func (l *Limiter) Limit(ctx context.Context, req policy.ActionRequest) (
 	if major.note != nil {
 		level = MinLevel(level, L2)
 	}
-	if st.Level >= L2 {
+	if recorded {
 		l.noteLimit(ctx, st, downs, p, major)
 	}
 	for _, d := range downs {
@@ -144,7 +170,10 @@ func contractCap(req policy.ActionRequest) Level {
 // an incident-family request or any self-initiated class (roadmap 1.2).
 func (l *Limiter) Governs(req policy.ActionRequest) bool { return Governs(req) }
 
-var _ policy.AutonomyScope = (*Limiter)(nil)
+var (
+	_ policy.AutonomyScope      = (*Limiter)(nil)
+	_ policy.AutonomyPermission = (*Limiter)(nil)
+)
 
 // requestDowngrades evaluates every CHECK-40 signal for req. A source
 // that cannot answer is itself a downgrade (fail closed). A

@@ -107,7 +107,7 @@ func (gate *authorizationGate) restrictAutonomy(
 	if mandatoryDeadline(doc, req, gate.now()) {
 		return gate.passMandatoryDeadline(ctx, req, base)
 	}
-	limit, err := gate.config.Autonomy.Limit(ctx, req)
+	limit, err := gate.autonomyLimit(ctx, runtime, req)
 	if err != nil {
 		return decisionForRequest(req, blocked(ReasonAutonomyUnavailable, err.Error()))
 	}

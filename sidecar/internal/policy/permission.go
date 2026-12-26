@@ -43,12 +43,7 @@ func (gate *authorizationGate) permissionQuestion(ctx context.Context,
 		return Decision{}, false
 	}
 	now := gate.now()
-	in := permissionInput(*rt.Permission, req, now)
-	if space := rt.IndexSpace; space != nil {
-		in.Space = space.State
-		in.AtMost1GB = space.Bytes >= 0 && space.Bytes <= 1<<30
-	}
-	d := permission.Decide(in)
+	d := permission.Decide(requestInput(rt, req, now))
 	if d.Verdict != permission.Ask {
 		return Decision{}, false
 	}
