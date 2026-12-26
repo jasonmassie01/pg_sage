@@ -36,9 +36,12 @@ type TrustChange struct {
 
 // TrustRow is one family x class of the Trust view.
 type TrustRow struct {
-	Family        Family        `json:"family"`
-	Kind          string        `json:"kind"`
-	Class         ActionClass   `json:"class"`
+	Family Family      `json:"family"`
+	Kind   string      `json:"kind"`
+	Class  ActionClass `json:"class"`
+	// Unset: nobody has promoted or demoted the class, so an explicit
+	// permission decides for it (PermittedLimit).
+	Unset         bool          `json:"-"`
 	OutcomeClass  string        `json:"outcome_class,omitempty"`
 	Level         Level         `json:"level"`
 	Effective     *Level        `json:"effective,omitempty"`
@@ -165,7 +168,7 @@ func (s *Service) trustRow(st State, ev Evidence, rec ClassRecord, pending *Prop
 	change Event) TrustRow {
 	f, c := st.Family, st.Class
 	spec, _ := Spec(c)
-	row := TrustRow{Family: f, Kind: KindIncident, Class: c, Level: st.Level,
+	row := TrustRow{Family: f, Kind: KindIncident, Class: c, Level: st.Level, Unset: unsetLevel(st),
 		Cap: CapForPair(f, c), Reversibility: spec.Reversibility, Provenance: st.Provenance,
 		ProvenanceRef: st.CarriedRef, Evidence: countsOf(rec), Pending: pending,
 		LastChange: lastChange(st, change), ServerMajor: st.ServerMajor}

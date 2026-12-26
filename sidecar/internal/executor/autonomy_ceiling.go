@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/earned"
+	"github.com/pg-sage/sidecar/internal/permission"
 	"github.com/pg-sage/sidecar/internal/policy"
 )
 
@@ -31,12 +32,28 @@ func (e *Executor) AutonomyCeiling(ctx context.Context, isReplica bool) earned.C
 		LedgerEnforced:        e.autonomyLimiter() != nil,
 		RampStart:             state.RampStart, SafeRampAge: state.SafeRampAge,
 		ModerateRampAge: state.ModerateRampAge, Now: time.Now(),
-		Contracts: AutonomyClassContracts(),
+		Contracts: AutonomyClassContracts(), Permission: state.Permission,
+		Actions: classActions,
 	}
 }
 
 // classContracts is computed once from the contract registry.
 var classContracts = buildClassContracts()
+
+// classActions places each class's action types in the permission model. A
+// type it does not know has no kind, so the permission asks. Read only.
+var classActions = buildClassActions()
+
+func buildClassActions() map[earned.ActionClass][]permission.Action {
+	out := map[earned.ActionClass][]permission.Action{}
+	for _, spec := range earned.Classes() {
+		for _, actionType := range spec.ActionTypes {
+			action, _ := permission.ForAction(actionType)
+			out[spec.Class] = append(out[spec.Class], action)
+		}
+	}
+	return out
+}
 
 // AutonomyClassContracts is, per ledger class, what the gate reads of
 // its action types' contracts: the highest risk tier, the least
