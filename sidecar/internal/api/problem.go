@@ -70,6 +70,8 @@ var problems = map[string]problemText{
 		"Choose what pg_sage may do under Permission."},
 	"emergency_stop": {409, "All changes are stopped on this database, so nothing runs.",
 		"Press Resume changes when you are ready."},
+	"executor_disabled": {409, "Changes are switched off for this database, so nothing runs.",
+		"Ask an admin to switch changes on for this database."},
 	"db_unavailable": {503, "pg_sage cannot reach this database right now.",
 		"Check that the database server is running."},
 	"starting": {503, "pg_sage is still starting.",

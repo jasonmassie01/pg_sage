@@ -181,11 +181,12 @@ func (gate *authorizationGate) runtime(
 }
 
 func hardStop(runtime RuntimeState, req ActionRequest) (Decision, bool) {
-	if !runtime.ExecutorEnabled {
-		return blocked(ReasonExecutorDisabled, ""), true
-	}
+	// The stop control also disables the executor, so name the stop first.
 	if runtime.EmergencyStop {
 		return blocked(ReasonEmergencyStop, ""), true
+	}
+	if !runtime.ExecutorEnabled {
+		return blocked(ReasonExecutorDisabled, ""), true
 	}
 	if runtime.StopUnknown {
 		return blocked(ReasonStopUnknown, ""), true
