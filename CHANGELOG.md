@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **"Do safe things and tell me" does the safe things.** The older trust ledger starts
+  every kind of change at a level that only watches, so routine cleanup neither ran nor
+  asked, and new indexes went silent after the learning week. The permission now stands in
+  for a level nobody has set. A demoted kind, a safety signal, a switched off tier or a
+  missing change window asks instead. A stop, team policy and a closed window still hold.
+- Every issue has a title of its own. Schema and access issues, and any title with a
+  technical term, all read "An issue needs a closer look", also in alerts. Among them was
+  a table that outside roles can reach.
+- Check-up counts an access issue once, under the check it belongs to.
+- A yes pressed during an emergency stop keeps the question open and names the stop. It
+  used to close the request with "executor disabled".
+- Home of a new install no longer says "Some checks are missing or out of date" for its
+  first ten minutes, after the first analysis has already finished.
+- The header and the Autonomy page count kinds of change by the saved permission. They
+  said "watch only" beside "Ask me first".
+- Agent grants and unfreezing an agent work with the default pool size on an install with
+  one database. They were refused with "needs 3 target connections". Agent role changes
+  have a pool of their own, with up to two connections while one runs.
+- The forecast reads the totals of finished days once a day, and storage cleanup reads the
+  database size at most every ten minutes, and once an hour while there is room. Both ran
+  too often and failed the nightly performance gate at 5,000 tables.
+
 ## v2.7.0 — Review, investigation and operator handoff
 
 Start in **Inbox** to see what needs a decision, who owns the next check and whether
