@@ -7,6 +7,7 @@ import (
 
 	"github.com/pg-sage/sidecar/internal/card"
 	"github.com/pg-sage/sidecar/internal/cases"
+	"github.com/pg-sage/sidecar/internal/findingcat"
 	"github.com/pg-sage/sidecar/internal/signalid"
 )
 
@@ -30,12 +31,33 @@ func issueParts(c cases.Case) (category, object string, detail map[string]any) {
 	}
 	// Database names may contain ':'.
 	if tail, ok := strings.CutPrefix(c.ID, "finding:"+c.DatabaseName+":"); ok {
-		fields := strings.SplitN(tail, ":", 3)
-		if len(fields) == 3 {
-			return fields[0], fields[2], detail
+		if category, object, ok := splitIssueID(tail); ok {
+			return category, object, detail
 		}
 	}
 	return string(c.SourceType), "", detail
+}
+
+// splitIssueID reads "category:type:object[:rule]". The name of a rule family
+// ("agent_posture:AP-03") holds a ":" of its own, and its rule is repeated at
+// the end.
+func splitIssueID(tail string) (category, object string, ok bool) {
+	category, rest, ok := strings.Cut(tail, ":")
+	if !ok {
+		return "", "", false
+	}
+	rule := ""
+	if family, known := findingcat.Lookup(category + ":"); known && family.Prefix {
+		if rule, rest, ok = strings.Cut(rest, ":"); !ok {
+			return "", "", false
+		}
+		category += ":" + rule
+	}
+	_, object, ok = strings.Cut(rest, ":")
+	if rule != "" {
+		object = strings.TrimSuffix(object, ":"+rule)
+	}
+	return category, object, ok
 }
 
 func issueCard(c cases.Case) card.Card {

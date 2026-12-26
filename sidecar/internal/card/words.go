@@ -118,7 +118,8 @@ func wordAt(s string, last bool) bool {
 
 // names returns the owner's own words that this card may use.
 func (c Card) names() []string {
-	out := []string{c.Database, Short(c.Database), c.Object}
+	out := []string{c.Database, Short(c.Database), c.Object, Short(withoutPublic(c.Object)),
+		Short(withoutPublic(tableOf(c.Object)))}
 	for _, object := range strings.Split(c.Object, ",") {
 		for _, part := range strings.Split(strings.TrimSpace(object), ".") {
 			out = append(out, part, Short(part))
