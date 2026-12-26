@@ -64,6 +64,9 @@ type Cleaner struct {
 	// control-database copy; now overrides the clock (tests).
 	sweeps *sweepBook
 	now    func() time.Time
+	// size is the last size of the database (storage_pressure.go), shared
+	// with the copy that each pass runs on.
+	size *sizeReading
 }
 
 // New creates a new retention Cleaner.
@@ -74,7 +77,7 @@ func New(
 ) *Cleaner {
 	return &Cleaner{pool: pool, cfg: cfg, logFn: logFn, pause: defaultPause,
 		budget: defaultRunBudget, trimBudget: defaultTrimBudget, conv: &conversions{},
-		notes: &capNotes{}, sweeps: &sweepBook{}}
+		notes: &capNotes{}, sweeps: &sweepBook{}, size: &sizeReading{}}
 }
 
 // WithMonitoring gives the cleaner an immutable config for each pass.

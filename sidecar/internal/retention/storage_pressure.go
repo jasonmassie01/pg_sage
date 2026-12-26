@@ -3,6 +3,7 @@ package retention
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -92,8 +93,7 @@ func (c *Cleaner) historyPressure(ctx context.Context) (int64, error) {
 	if used < lowest {
 		return 0, nil
 	}
-	err = c.pool.QueryRow(ctx, `/* pg_sage retention */
-  SELECT pg_catalog.pg_database_size(pg_catalog.current_database())`).Scan(&total)
+	total, err = c.databaseBytes(ctx, used)
 	if err != nil {
 		return 0, err
 	}
@@ -102,6 +102,55 @@ func (c *Cleaner) historyPressure(ctx context.Context) (int64, error) {
 		return 0, nil
 	}
 	return used - limit*9/10, nil
+}
+
+const (
+	// sizeReadingCurrent is how long a database size counts as current: one
+	// analysis cycle at the default interval.
+	sizeReadingCurrent = config.DefaultAnalyzerInterval
+	// sizeReadingAge is how long it may still show that there is room.
+	sizeReadingAge = time.Hour
+)
+
+// sizeReading is the last size of the database and when it was read.
+type sizeReading struct {
+	mu    sync.Mutex
+	bytes int64
+	at    time.Time
+}
+
+func (r *sizeReading) last() (int64, time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.bytes, r.at
+}
+
+func (r *sizeReading) set(bytes int64, at time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.bytes, r.at = bytes, at
+}
+
+// databaseBytes is the size of the database. pg_database_size looks at every
+// file, so a reading is reused. An older one may only show that used is under
+// the limit: old history is never removed because of it.
+func (c *Cleaner) databaseBytes(ctx context.Context, used int64) (int64, error) {
+	now := c.clock()
+	bytes, at := c.size.last()
+	age := now.Sub(at)
+	room := used < c.cfg.SelfBudget.StorageLimit(bytes)
+	if bytes > 0 && age >= 0 &&
+		(age < sizeReadingCurrent || room && age < sizeReadingAge) {
+		return bytes, nil
+	}
+	var total int64
+	err := c.pool.QueryRow(ctx, `/* pg_sage retention */
+  SELECT pg_catalog.pg_database_size(pg_catalog.current_database())`).Scan(&total)
+	if err != nil {
+		return 0, fmt.Errorf("measure database size: %w", err)
+	}
+	c.size.set(total, now)
+	return total, nil
 }
 
 func (c *Cleaner) enforceStorage(ctx context.Context, deadline time.Time, stats *RunStats) error {
