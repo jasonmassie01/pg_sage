@@ -8,7 +8,8 @@ import (
 // permittedMode is a class's mode under the permission a person chose for
 // the database, or false without one. As in the gate, "Ask me first" asks
 // whatever the ledger's level is, and a change that "Do safe things and tell
-// me" allows runs or asks: neither only watches.
+// me" allows runs or asks. Neither only watches, unless somebody turned
+// trust.tier3_safe off.
 func permittedMode(row TrustRow, c ClassContract, trust string, ceil Ceiling) (Mode, bool) {
 	if ceil.Permission == nil || c.RiskTier == policy.RiskReadOnly {
 		return Mode{}, false
@@ -41,9 +42,11 @@ func actMode(row TrustRow, c ClassContract, trust string, ceil Ceiling) Mode {
 		row.Level, row.Effective = level, &level
 	}
 	m := classMode(row, c, trust, ceil)
-	if m.Name == ModeObserves {
+	switch {
+	case c.RiskTier == policy.RiskSafe && !ceil.Tier3Safe:
+	case m.Name == ModeObserves:
 		m.Name = ModeAsksFirst
-	} else if allowed {
+	case allowed:
 		m.Because = append([]string{"permission allows it"}, m.Because...)
 	}
 	return m

@@ -45,8 +45,9 @@ func (gate *authorizationGate) autonomyLimit(ctx context.Context, rt RuntimeStat
 
 // askInstead turns a silent hold of a change the person allowed into a
 // question. Otherwise "Do safe things and tell me" does less than "Ask me
-// first". Stops, team policy, budgets and a closed change window still hold:
-// they are somebody's decision, and the window opens by itself.
+// first". Stops, team policy, budgets, trust.tier3_safe switched off and a
+// closed change window still hold: they are somebody's decision, and the
+// window opens by itself.
 func (gate *authorizationGate) askInstead(rt RuntimeState, req ActionRequest,
 	d Decision) Decision {
 	if d.Verdict != VerdictBlocked && d.Verdict != VerdictObserveOnly ||
@@ -57,8 +58,10 @@ func (gate *authorizationGate) askInstead(rt RuntimeState, req ActionRequest,
 	switch d.Reason {
 	case ReasonAutonomyLevel, ReasonAutonomyDowngraded:
 	case ReasonTrustRampNotSatisfied:
-		why = "unattended " + string(req.Contract.RiskTier) + " changes are off (" +
-			tierSwitch(req.Contract.RiskTier) + ")"
+		if req.Contract.RiskTier == RiskSafe && !rt.Tier3Safe {
+			return d
+		}
+		why = rampHold(rt, req.Contract.RiskTier)
 	case ReasonOutsideMaintenanceWindow:
 		if rt.WindowConfigured {
 			return d
@@ -72,9 +75,11 @@ func (gate *authorizationGate) askInstead(rt RuntimeState, req ActionRequest,
 	return asked
 }
 
-func tierSwitch(tier RiskTier) string {
-	if tier == RiskSafe {
-		return "trust.tier3_safe"
+// rampHold names what holds the tier: the moderate switch, which is off until
+// somebody turns it on, or the trust ramp.
+func rampHold(rt RuntimeState, tier RiskTier) string {
+	if tier == RiskModerate && !rt.Tier3Moderate {
+		return "unattended moderate changes are off (trust.tier3_moderate)"
 	}
-	return "trust.tier3_moderate"
+	return "the trust ramp has not elapsed (trust.ramp_start)"
 }

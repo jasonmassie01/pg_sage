@@ -54,6 +54,8 @@ func TestModeFollowsThePermission(t *testing.T) {
 			ModeActsThenTells, "permission"},
 		{"act, demoted upkeep", selfRow(ClassAnalyze, L1),
 			permittedCeiling(permission.ActFor, nil), ModeAsksFirst, "earned level L1"},
+		{"act, upkeep switched off", unset(ClassAnalyze), permittedCeiling(permission.ActFor,
+			func(c *Ceiling) { c.Tier3Safe = false }), ModeObserves, "tier3_safe is off"},
 		{"act, index without the switch", unset(ClassIndexCreate),
 			permittedCeiling(permission.ActFor, nil), ModeAsksFirst, "tier3_moderate is off"},
 		{"act, always asks", unset(ClassIndexDrop), permittedCeiling(permission.ActFor, nil),

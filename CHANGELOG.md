@@ -7,8 +7,9 @@
 - **"Do safe things and tell me" does the safe things.** The older trust ledger starts
   every kind of change at a level that only watches, so routine cleanup neither ran nor
   asked, and new indexes went silent after the learning week. The permission now stands in
-  for a level nobody has set. A demoted kind, a safety signal, a switched off tier or a
-  missing change window asks instead. A stop, team policy and a closed window still hold.
+  for a level nobody has set. A demoted kind, a safety signal, `trust.tier3_moderate` off
+  or a missing change window asks instead. A stop, team policy, `trust.tier3_safe` turned
+  off and a closed window still hold.
 - Every issue has a title of its own. Schema and access issues, and any title with a
   technical term, all read "An issue needs a closer look", also in alerts. Among them was
   a table that outside roles can reach.
