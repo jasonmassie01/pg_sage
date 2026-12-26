@@ -38,6 +38,7 @@ func attachTestPools(t *testing.T, inst *DatabaseInstance) {
 	}
 	t.Cleanup(pools.Close)
 	inst.Control, inst.Lease, inst.Change = pools.Control, pools.Lease, pools.Change
+	inst.Guard = pools.Guard
 	inst.Executor.WithActionPool(inst.ActionPool).WithPools(executor.Pools{
 		Control: pools.Control, Lease: pools.Lease, Change: pools.Change})
 }

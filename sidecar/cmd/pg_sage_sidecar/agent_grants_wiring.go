@@ -112,7 +112,7 @@ func agentGrantTarget(mgr *fleet.DatabaseManager) func(context.Context, string) 
 		if err != nil {
 			logWarn("agents", "environment of %s unreadable, granting as prod: %v", name, err)
 		}
-		return grants.Target{Name: name, ID: db.ID, Pool: db.Pool, Env: b.Env,
+		return grants.Target{Name: name, ID: db.ID, Pool: inst.GuardPool(), Env: b.Env,
 			Executor: inst.Executor}, nil
 	}
 }

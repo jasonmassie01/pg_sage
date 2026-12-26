@@ -175,6 +175,7 @@ func killTargets(mgr *fleet.DatabaseManager) func(context.Context) (
 func killTarget(ctx context.Context, name string,
 	inst *fleet.DatabaseInstance) agentguard.KillTarget {
 	t := agentguard.KillTarget{Name: name, Pool: inst.Pool, SignalPool: inst.ActionPool,
+		RolePool:   inst.GuardPool(),
 		ClusterKey: clusterKeyOf(ctx, name, inst.Pool),
 		Replicas:   killReplicas(inst.ConfigSnapshot().Replicas, os.Getenv)}
 	if inst.Executor != nil {
