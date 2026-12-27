@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Storing a snapshot costs less CPU on large databases. The encoder compared every field
+  of every table and index with the previous snapshot up to three times; it now compares
+  only elements that changed, once. What it stores is the same byte for byte.
+
+### Fixed
+
+- The configuration reference said that turning `trust.tier3_safe` off makes safe changes
+  wait for approval. It holds them: they neither run nor ask.
+
 ## v2.7.1 — Fixes for new installs
 
 "Do safe things and tell me" now does the safe things, and every issue says what it is
