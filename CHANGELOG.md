@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## v2.7.1 — Fixes for new installs
+
+"Do safe things and tell me" now does the safe things, and every issue says what it is
+about. This release fixes problems found by setting up 2.7.0 from scratch.
+
+### Upgrading from 2.7.0
+
+There are no schema or setting changes. Two things behave differently:
+
+- **On "Do safe things and tell me", pg_sage starts to run routine cleanup by itself**,
+  such as vacuum and analyze. In 2.7.0 it only watched. Choose "Ask me first" before you
+  upgrade if you want to approve each change, or turn `trust.tier3_safe` off to hold them.
+- Agent role changes can use up to two more database connections while one runs.
+
 ### Fixed
 
 - **"Do safe things and tell me" does the safe things.** The older trust ledger starts
