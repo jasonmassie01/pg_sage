@@ -78,6 +78,7 @@ jobs:
           SAGE_TEST_EXCLUSIVE_URL: postgres://postgres:postgres@127.0.0.1:5433/postgres?sslmode=disable
           PG_SAGE_PERF_SCALE: ${{ inputs.scale }}
           PG_SAGE_PERF_REPORT: ${{ github.workspace }}/perfgate/report.md
+          PG_SAGE_PERF_PROFILE_DIR: ${{ github.workspace }}/perfgate/profile
         shell: bash
         run: |
           status=0
