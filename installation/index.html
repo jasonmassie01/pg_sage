@@ -2465,7 +2465,7 @@ against a migrated database can bypass the new approval and execution records.</
 <h2 id="download-binary">Download Binary<a class="headerlink" href="#download-binary" title="Permanent link">&para;</a></h2>
 <p>Use an empty directory. <a href="#verify-a-release">Download and verify the archive</a> for your
 platform before extracting it. Choose <code>amd64</code> for Intel or AMD and <code>arm64</code> for Arm.
-Check that <code>--version</code> shows <code>2.7.0</code> and <code>sql-ast: libpg_query</code>.</p>
+Check that <code>--version</code> shows <code>2.7.1</code> and <code>sql-ast: libpg_query</code>.</p>
 <h3 id="linux-amd64">Linux (amd64)<a class="headerlink" href="#linux-amd64" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>tar<span class="w"> </span>-xzf<span class="w"> </span>pg_sage_linux_amd64.tar.gz
 <a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>./pg_sage<span class="w"> </span>--version
@@ -2492,7 +2492,7 @@ follow the <a href="../deployment/">deployment guide</a> to keep credentials out
 <a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">  </span>-e<span class="w"> </span><span class="nv">SAGE_PROMETHEUS_ADDR</span><span class="o">=</span><span class="m">0</span>.0.0.0:8187<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="w">  </span>-v<span class="w"> </span>pg_sage_data:/var/lib/pg_sage<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="w">  </span>-p<span class="w"> </span><span class="m">127</span>.0.0.1:8080:8080<span class="w"> </span>-p<span class="w"> </span><span class="m">127</span>.0.0.1:8187:8187<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="w">  </span>ghcr.io/jasonmassie01/pg_sage:2.7.0
+<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="w">  </span>ghcr.io/jasonmassie01/pg_sage:2.7.1
 </code></pre></div>
 <p>Back up the generated encryption key in <code>pg_sage_data</code> separately. Reuse the volume
 when replacing the container so saved credentials remain readable.</p>
@@ -2517,13 +2517,13 @@ When installing another release, change both the download tag and certificate id
 <p>Set <code>archive</code> to the file for your platform. This example uses Linux on Intel or AMD.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="o">(</span>
 <a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="nb">set</span><span class="w"> </span>-eu
-<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="nv">base</span><span class="o">=</span>https://github.com/jasonmassie01/pg_sage/releases/download/v2.7.0
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="nv">base</span><span class="o">=</span>https://github.com/jasonmassie01/pg_sage/releases/download/v2.7.1
 <a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="nv">archive</span><span class="o">=</span>pg_sage_linux_amd64.tar.gz
 <a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="k">for</span><span class="w"> </span>file<span class="w"> </span><span class="k">in</span><span class="w"> </span>checksums.txt<span class="w"> </span>checksums.txt.sigstore.json<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$archive</span><span class="s2">&quot;</span><span class="p">;</span><span class="w"> </span><span class="k">do</span>
 <a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">  </span>curl<span class="w"> </span>-fsSL<span class="w"> </span>-O<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$base</span><span class="s2">/</span><span class="nv">$file</span><span class="s2">&quot;</span>
 <a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="k">done</span>
 <a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a>cosign<span class="w"> </span>verify-blob<span class="w"> </span>--bundle<span class="w"> </span>checksums.txt.sigstore.json<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="w">  </span>--certificate-identity<span class="w"> </span><span class="s2">&quot;https://github.com/jasonmassie01/pg_sage/.github/workflows/ci.yml@refs/tags/v2.7.0&quot;</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="w">  </span>--certificate-identity<span class="w"> </span><span class="s2">&quot;https://github.com/jasonmassie01/pg_sage/.github/workflows/ci.yml@refs/tags/v2.7.1&quot;</span><span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a><span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a><span class="w">  </span>checksums.txt
 <a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a><span class="k">if</span><span class="w"> </span><span class="nb">command</span><span class="w"> </span>-v<span class="w"> </span>sha256sum<span class="w"> </span>&gt;/dev/null<span class="p">;</span><span class="w"> </span><span class="k">then</span>
@@ -2539,7 +2539,7 @@ When installing another release, change both the download tag and certificate id
 Then <a href="#download-binary">extract the archive</a>.</p>
 <h3 id="windows-powershell">Windows PowerShell<a class="headerlink" href="#windows-powershell" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nv">$repo</span> <span class="p">=</span> <span class="s2">&quot;https://github.com/jasonmassie01/pg_sage&quot;</span>
-<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="nv">$tag</span> <span class="p">=</span> <span class="s2">&quot;v2.7.0&quot;</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="nv">$tag</span> <span class="p">=</span> <span class="s2">&quot;v2.7.1&quot;</span>
 <a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="nv">$archive</span> <span class="p">=</span> <span class="s2">&quot;pg_sage_windows_amd64.zip&quot;</span>
 <a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="nv">$cosign</span> <span class="p">=</span> <span class="nb">Get-Command</span> <span class="n">cosign</span> <span class="n">-CommandType</span> <span class="n">Application</span> <span class="n">-ErrorAction</span> <span class="n">Stop</span>
 <a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="k">foreach</span> <span class="p">(</span><span class="nv">$file</span> <span class="k">in</span> <span class="p">@(</span><span class="s2">&quot;checksums.txt&quot;</span><span class="p">,</span> <span class="s2">&quot;checksums.txt.sigstore.json&quot;</span><span class="p">,</span> <span class="nv">$archive</span><span class="p">))</span> <span class="p">{</span>
@@ -2559,13 +2559,13 @@ Then <a href="#download-binary">extract the archive</a>.</p>
 <h3 id="verify-the-image">Verify the image<a class="headerlink" href="#verify-the-image" title="Permanent link">&para;</a></h3>
 <p>Each image tag is a manifest list (linux/amd64 and linux/arm64) signed
 keyless the same way, and each platform image carries BuildKit provenance
-(<code>mode=max</code>) and an SBOM. Release tags drop the <code>v</code> (<code>2.7.0</code>, <code>2.7</code>,
+(<code>mode=max</code>) and an SBOM. Release tags drop the <code>v</code> (<code>2.7.1</code>, <code>2.7</code>,
 <code>latest</code>):</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="nv">workflow</span><span class="o">=</span>https://github.com/jasonmassie01/pg_sage/.github/workflows/ci.yml
-<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>cosign<span class="w"> </span>verify<span class="w"> </span>ghcr.io/jasonmassie01/pg_sage:2.7.0<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">  </span>--certificate-identity<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$workflow</span><span class="s2">@refs/tags/v2.7.0&quot;</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>cosign<span class="w"> </span>verify<span class="w"> </span>ghcr.io/jasonmassie01/pg_sage:2.7.1<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">  </span>--certificate-identity<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$workflow</span><span class="s2">@refs/tags/v2.7.1&quot;</span><span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
-<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a>docker<span class="w"> </span>buildx<span class="w"> </span>imagetools<span class="w"> </span>inspect<span class="w"> </span>ghcr.io/jasonmassie01/pg_sage:2.7.0<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a>docker<span class="w"> </span>buildx<span class="w"> </span>imagetools<span class="w"> </span>inspect<span class="w"> </span>ghcr.io/jasonmassie01/pg_sage:2.7.1<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a><span class="w">  </span>--format<span class="w"> </span><span class="s1">&#39;{{ json .Provenance }}&#39;</span>
 </code></pre></div>
 <p><code>:edge</code> and <code>:sha-*</code> images from master are signed with the identity
