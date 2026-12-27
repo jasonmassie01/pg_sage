@@ -12,7 +12,7 @@ against a migrated database can bypass the new approval and execution records.
 
 Use an empty directory. [Download and verify the archive](#verify-a-release) for your
 platform before extracting it. Choose `amd64` for Intel or AMD and `arm64` for Arm.
-Check that `--version` shows `2.7.0` and `sql-ast: libpg_query`.
+Check that `--version` shows `2.7.1` and `sql-ast: libpg_query`.
 
 ### Linux (amd64)
 
@@ -57,7 +57,7 @@ docker run -d --name pg_sage --restart unless-stopped \
   -e SAGE_PROMETHEUS_ADDR=0.0.0.0:8187 \
   -v pg_sage_data:/var/lib/pg_sage \
   -p 127.0.0.1:8080:8080 -p 127.0.0.1:8187:8187 \
-  ghcr.io/jasonmassie01/pg_sage:2.7.0
+  ghcr.io/jasonmassie01/pg_sage:2.7.1
 ```
 
 Back up the generated encryption key in `pg_sage_data` separately. Reuse the volume
@@ -95,13 +95,13 @@ Set `archive` to the file for your platform. This example uses Linux on Intel or
 ```bash
 (
 set -eu
-base=https://github.com/jasonmassie01/pg_sage/releases/download/v2.7.0
+base=https://github.com/jasonmassie01/pg_sage/releases/download/v2.7.1
 archive=pg_sage_linux_amd64.tar.gz
 for file in checksums.txt checksums.txt.sigstore.json "$archive"; do
   curl -fsSL -O "$base/$file"
 done
 cosign verify-blob --bundle checksums.txt.sigstore.json \
-  --certificate-identity "https://github.com/jasonmassie01/pg_sage/.github/workflows/ci.yml@refs/tags/v2.7.0" \
+  --certificate-identity "https://github.com/jasonmassie01/pg_sage/.github/workflows/ci.yml@refs/tags/v2.7.1" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   checksums.txt
 if command -v sha256sum >/dev/null; then
@@ -121,7 +121,7 @@ Then [extract the archive](#download-binary).
 
 ```powershell
 $repo = "https://github.com/jasonmassie01/pg_sage"
-$tag = "v2.7.0"
+$tag = "v2.7.1"
 $archive = "pg_sage_windows_amd64.zip"
 $cosign = Get-Command cosign -CommandType Application -ErrorAction Stop
 foreach ($file in @("checksums.txt", "checksums.txt.sigstore.json", $archive)) {
@@ -144,15 +144,15 @@ After `Verified pg_sage_windows_amd64.zip`, [extract the archive](#windows).
 
 Each image tag is a manifest list (linux/amd64 and linux/arm64) signed
 keyless the same way, and each platform image carries BuildKit provenance
-(`mode=max`) and an SBOM. Release tags drop the `v` (`2.7.0`, `2.7`,
+(`mode=max`) and an SBOM. Release tags drop the `v` (`2.7.1`, `2.7`,
 `latest`):
 
 ```bash
 workflow=https://github.com/jasonmassie01/pg_sage/.github/workflows/ci.yml
-cosign verify ghcr.io/jasonmassie01/pg_sage:2.7.0 \
-  --certificate-identity "$workflow@refs/tags/v2.7.0" \
+cosign verify ghcr.io/jasonmassie01/pg_sage:2.7.1 \
+  --certificate-identity "$workflow@refs/tags/v2.7.1" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-docker buildx imagetools inspect ghcr.io/jasonmassie01/pg_sage:2.7.0 \
+docker buildx imagetools inspect ghcr.io/jasonmassie01/pg_sage:2.7.1 \
   --format '{{ json .Provenance }}'
 ```
 
