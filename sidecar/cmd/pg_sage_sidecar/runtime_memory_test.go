@@ -64,10 +64,10 @@ func TestPlanRuntimeMemory(t *testing.T) {
 		files map[string]string
 		want  memoryPlan
 	}{
-		"no container":   {nil, nil, memoryPlan{gcPercent: 200}},
-		"container":      {nil, limited, memoryPlan{gcPercent: 200, softLimit: limit}},
-		"GOGC set":       {map[string]string{"GOGC": "100"}, limited, memoryPlan{softLimit: limit}},
-		"GOGC off":       {map[string]string{"GOGC": "off"}, nil, memoryPlan{}},
+		"no container": {nil, nil, memoryPlan{gcPercent: 200}},
+		"container":    {nil, limited, memoryPlan{gcPercent: 200, softLimit: limit}},
+		"GOGC set":     {map[string]string{"GOGC": "100"}, limited, memoryPlan{softLimit: limit}},
+		"GOGC off":     {map[string]string{"GOGC": "off"}, nil, memoryPlan{}},
 		"GOMEMLIMIT set": {map[string]string{"GOMEMLIMIT": "300MiB"}, limited,
 			memoryPlan{gcPercent: 200}},
 		"both set": {map[string]string{"GOGC": "50", "GOMEMLIMIT": "1GiB"}, limited,
