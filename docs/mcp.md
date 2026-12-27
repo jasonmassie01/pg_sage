@@ -560,6 +560,7 @@ matched and the form is not proven safe, or it did not parse).
 | `ddl_not_null_constraint_scan` | PG 18 `ADD CONSTRAINT n NOT NULL col` without `NOT VALID` | ACCESS EXCLUSIVE | no (scan) |
 | `ddl_alter_type_rewrite` | `ALTER COLUMN ... TYPE` (no rewrite only when binary coercible, see below) | ACCESS EXCLUSIVE | yes |
 | `ddl_add_column_volatile_default` | `ADD COLUMN` with a volatile default, serial, identity or stored generated column | ACCESS EXCLUSIVE | yes |
+| `ddl_add_column_not_null_no_default` | `ADD COLUMN ... NOT NULL` (or `PRIMARY KEY`) with no default, serial, identity or generated value. It fails on a table that has rows, so lint calls it `risky` there at any size, and `review` when the table is empty or its size is unknown | ACCESS EXCLUSIVE | no |
 | `ddl_set_logged` | `SET LOGGED` / `SET UNLOGGED` | ACCESS EXCLUSIVE | yes |
 | `ddl_set_access_method` | `SET ACCESS METHOD` (PG 15+) | ACCESS EXCLUSIVE | yes |
 | `ddl_set_tablespace` | `SET TABLESPACE` | ACCESS EXCLUSIVE | yes |

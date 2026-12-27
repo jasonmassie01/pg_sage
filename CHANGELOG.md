@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The migration check called `ALTER TABLE ... ADD COLUMN ... NOT NULL` without a default
+  safe. PostgreSQL rejects it on any table that has rows. The check now says so, calls it
+  risky when the table has rows, and shows how to add the column without failing.
+
 ## v2.7.1 — Fixes for new installs
 
 "Do safe things and tell me" now does the safe things, and every issue says what it is
