@@ -7,6 +7,10 @@
 - Storing a snapshot costs less CPU on large databases. The encoder compared every field
   of every table and index with the previous snapshot up to three times; it now compares
   only elements that changed, once. What it stores is the same byte for byte.
+- pg_sage uses more memory and less CPU. On a test database with 5,000 tables and
+  15,000 indexes, peak memory went from about 410 MB to 540 MB, and the CPU spent on freeing
+  memory halved. In a container with a memory limit, pg_sage aims to keep its heap under
+  80% of it. Set `GOGC=100` to go back.
 
 ### Fixed
 
