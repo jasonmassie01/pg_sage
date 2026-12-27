@@ -121,12 +121,16 @@ func meterPerfPhase(p *perfgate.Phase, log *perfgate.MeterLog, from, to time.Tim
 func perfSteadyWindow(t *testing.T, router http.Handler, session string, start time.Time,
 	timing perfgate.Timing) ([]perfgate.Endpoint, time.Duration, time.Time) {
 	t.Helper()
+	stopProfile := profilePerfWindow(t, "before-api")
 	cpuStart := perfProcessCPU(t)
 	time.Sleep(timing.Window / 2)
+	stopProfile()
 	apiStart := perfProcessCPU(t)
 	endpoints := callPerfEndpoints(router, session, perfEndpointSamples(t))
 	apiCPU := perfProcessCPU(t) - apiStart
+	stopProfile = profilePerfWindow(t, "after-api")
 	time.Sleep(time.Until(start.Add(timing.Window)))
 	cpu := perfProcessCPU(t) - cpuStart - apiCPU
+	stopProfile()
 	return endpoints, cpu, time.Now()
 }
