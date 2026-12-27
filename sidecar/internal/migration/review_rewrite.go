@@ -38,7 +38,7 @@ var (
 // guardedRewrite returns the statement's deterministic safer form and the
 // statement note: SET lock_timeout when the annotation fired, then the
 // first rule rewrite that applies (CONCURRENTLY, NOT VALID + VALIDATE, the
-// SET NOT NULL check, or a split ADD COLUMN). A statement holding a
+// SET NOT NULL check, or an ADD COLUMN split or made nullable). A statement holding a
 // string literal is not rewritten: lint redacts literals, and a rewrite
 // with a redacted literal would not run.
 func guardedRewrite(sr StatementReview, risks []*DDLRisk, note string) (string, string) {
@@ -115,6 +115,8 @@ func alterTableRewrite(rule, stmt string) string {
 		return notNullRewrite(stmt)
 	case "ddl_add_column_volatile_default":
 		return splitAddColumn(stmt)
+	case ruleAddColumnNotNull:
+		return nullableFirstRewrite(stmt)
 	}
 	return ""
 }

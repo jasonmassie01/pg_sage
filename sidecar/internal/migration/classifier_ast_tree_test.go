@@ -150,6 +150,14 @@ func TestASTTreeAddColumnInlineConstraints(t *testing.T) {
 		if !known {
 			t.Fatalf("%v unrecognized", typ)
 		}
+		if typ == pg_query.ConstrType_CONSTR_PRIMARY {
+			// A key column is NOT NULL, and this one has no default to
+			// fill existing rows: PostgreSQL rejects it on a table with rows.
+			if len(found) != 2 || found[1].RuleID != ruleAddColumnNotNull {
+				t.Fatalf("PRIMARY KEY: rules %v, want the key and NOT NULL rules", ruleIDs(found))
+			}
+			found = found[:1]
+		}
 		requireOneRule(t, found, id, lockAccessExclusive)
 	}
 }
