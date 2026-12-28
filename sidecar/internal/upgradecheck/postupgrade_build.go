@@ -104,6 +104,9 @@ func buildPostUpgrade(in postUpgradeInput) postUpgradeDraft {
 			return !t.NeedsRefresh
 		})
 	}
+	if in.Brief != nil {
+		d.addTextReviews(in.Brief.CollationReindex)
+	}
 	d.addAnalyze(in, shares)
 	d.addReindexes(in, shares)
 	d.finish()
@@ -370,6 +373,9 @@ func (d *postUpgradeDraft) addReindexes(in postUpgradeInput, shares []TableShare
 		live[ix.Index] = ix
 	}
 	for _, item := range in.Brief.CollationReindex.Items {
+		if in.Brief.CollationReindex.manualIndex(item) {
+			continue
+		}
 		ix, ok := live[item.Index]
 		if !ok {
 			continue // its collation no longer differs, or the index is gone
