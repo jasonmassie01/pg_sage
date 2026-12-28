@@ -19,10 +19,41 @@ type Rule struct {
 func Catalog() []Rule {
 	rules := schemaRules()
 	rules = append(rules, columnRules()...)
+	rules = append(rules, alterLockRules()...)
 	rules = append(rules, maintenanceRules()...)
 	rules = append(rules, formRules()...)
 	rules = append(rules, swapFormRules()...)
 	return rules
+}
+
+// A change with no table rewrite can still stop traffic in the lock queue.
+func alterLockRules() []Rule {
+	return []Rule{
+		{
+			ID: "ddl_alter_table_lock", LockLevel: "ACCESS EXCLUSIVE",
+			Description: "Even a short table change can queue reads and writes " +
+				"while it waits for an exclusive lock.",
+			SafeAltTemplate: "Check for long transactions. Bound the lock wait and total " +
+				"statement time, then commit promptly or roll back and retry later.",
+		},
+		{
+			ID: "ddl_alter_writer_lock", LockLevel: "SHARE ROW EXCLUSIVE",
+			Description: "This table change can block writes until the transaction ends.",
+			SafeAltTemplate: "Limit lock waits and keep the transaction short. " +
+				"Retry when writes are quiet.",
+		},
+		{
+			ID: "ddl_alter_maintenance_lock", LockLevel: "SHARE UPDATE EXCLUSIVE",
+			Description:     "This change can wait behind vacuum or other maintenance.",
+			SafeAltTemplate: "Avoid overlapping maintenance and bound the lock wait.",
+		},
+		{
+			ID: "ddl_validate_constraint", LockLevel: "SHARE UPDATE EXCLUSIVE",
+			Description: "Validation can fail if existing rows violate the constraint.",
+			SafeAltTemplate: "Check existing rows and correct violations first. " +
+				"Validate separately with bounded time and monitor load.",
+		},
+	}
 }
 
 // schemaRules covers index, constraint, and table-level DDL.

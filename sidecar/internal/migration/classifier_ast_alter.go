@@ -11,15 +11,14 @@ const (
 	lockAccessExclusive      = "ACCESS EXCLUSIVE"
 )
 
-// alterSafeLocks are the ALTER TABLE subcommands that neither scan nor
+// alterMetadataLocks are the ALTER TABLE subcommands that neither scan nor
 // rewrite the table, with the lock each takes (AlterTableGetLockLevel).
-var alterSafeLocks = map[pg_query.AlterTableType]string{
+var alterMetadataLocks = map[pg_query.AlterTableType]string{
 	pg_query.AlterTableType_AT_SetStatistics:           lockShareUpdateExclusive,
 	pg_query.AlterTableType_AT_SetOptions:              lockShareUpdateExclusive,
 	pg_query.AlterTableType_AT_ResetOptions:            lockShareUpdateExclusive,
 	pg_query.AlterTableType_AT_SetRelOptions:           lockShareUpdateExclusive,
 	pg_query.AlterTableType_AT_ResetRelOptions:         lockShareUpdateExclusive,
-	pg_query.AlterTableType_AT_ValidateConstraint:      lockShareUpdateExclusive,
 	pg_query.AlterTableType_AT_ClusterOn:               lockShareUpdateExclusive,
 	pg_query.AlterTableType_AT_DropCluster:             lockShareUpdateExclusive,
 	pg_query.AlterTableType_AT_DetachPartitionFinalize: lockShareUpdateExclusive,
@@ -84,6 +83,9 @@ func (m astMapper) alterTable(s *pg_query.AlterTableStmt) ([]DDLClassification, 
 	if s.GetObjtype() != pg_query.ObjectType_OBJECT_TABLE {
 		rv = nil
 	}
+	if known && len(found) == 0 && lock != "" {
+		found = append(found, m.rule(metadataRule(lock), rv))
+	}
 	for i := range found {
 		found[i].LockLevel = strongerLock(found[i].LockLevel, lock)
 		if typeChanges > 1 {
@@ -96,6 +98,18 @@ func (m astMapper) alterTable(s *pg_query.AlterTableStmt) ([]DDLClassification, 
 	return found, known
 }
 
+// Keep the catalog entry as specific as the lock the server takes.
+func metadataRule(lock string) string {
+	switch lock {
+	case lockShareRowExclusive:
+		return "ddl_alter_writer_lock"
+	case lockShareUpdateExclusive:
+		return "ddl_alter_maintenance_lock"
+	default:
+		return "ddl_alter_table_lock"
+	}
+}
+
 // alterCmd returns one subcommand's rules, its lock and whether it is
 // known. An unknown subcommand takes ACCESS EXCLUSIVE (the default).
 func (m astMapper) alterCmd(cmd *pg_query.AlterTableCmd) ([]DDLClassification, string, bool) {
@@ -103,10 +117,13 @@ func (m astMapper) alterCmd(cmd *pg_query.AlterTableCmd) ([]DDLClassification, s
 	if id, ok := alterRuleIDs[sub]; ok {
 		return []DDLClassification{m.rule(id, nil)}, lockAccessExclusive, true
 	}
-	if lock, ok := alterSafeLocks[sub]; ok {
+	if lock, ok := alterMetadataLocks[sub]; ok {
 		return nil, lock, true
 	}
 	switch sub {
+	case pg_query.AlterTableType_AT_ValidateConstraint:
+		c := m.rule("ddl_validate_constraint", nil)
+		return []DDLClassification{c}, c.LockLevel, true
 	case pg_query.AlterTableType_AT_AddColumn:
 		hits, ok := m.addColumn(cmd.GetDef().GetColumnDef())
 		return hits, lockAccessExclusive, ok
@@ -240,7 +257,7 @@ func (m astMapper) notNullConstraint(notValid bool, keys []string) ([]DDLClassif
 		return nil, false
 	}
 	if notValid {
-		return nil, true
+		return []DDLClassification{m.rule("ddl_alter_table_lock", nil)}, true
 	}
 	c := m.rule("ddl_not_null_constraint_scan", nil)
 	if len(keys) > 0 {

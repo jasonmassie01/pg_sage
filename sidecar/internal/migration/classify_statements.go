@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log"
-	"regexp"
 	"sync"
 
 	"github.com/pg-sage/sidecar/internal/catalogread"
@@ -107,25 +106,12 @@ func (statementParser) Classify(sql string, version int) []DDLClassification {
 // rules it matched, and whether the statement is known.
 type statementClassifier func(stmt string, version int) ([]DDLClassification, bool)
 
-// reBatchLockTimeout is a statement that sets this session's lock_timeout,
-// which covers every later statement of the batch.
-var reBatchLockTimeout = regexp.MustCompile(
-	`(?i)^SET\s+(?:LOCAL\s+|SESSION\s+)?lock_timeout\b`)
-
 // classifyText applies one statement classifier to every statement of
 // sql and adds the batch's lock_timeout annotation.
 func classifyText(sql string, version int, one statementClassifier) Classification {
-	clean, closed := scanDDL(sql)
-	res := Classification{Untokenizable: !closed, Degraded: !parserAvailable}
-	lockTimeoutSet := false
-	for _, stmt := range splitStatements(clean) {
-		stmt = collapseWhitespace(stmt)
+	res := Classification{Degraded: !parserAvailable}
+	res.Untokenizable = !walkClassifiedSQL(sql, func(stmt string, lockTimeoutSet bool) {
 		cs := ClassifiedStatement{Statement: stmt, Status: StatementKnown}
-		if reBatchLockTimeout.MatchString(stmt) {
-			lockTimeoutSet = true
-			res.Statements = append(res.Statements, cs)
-			continue
-		}
 		found, known := one(stmt, version)
 		if !known {
 			cs.Status = StatementUnrecognized
@@ -135,7 +121,7 @@ func classifyText(sql string, version int, one statementClassifier) Classificati
 		}
 		cs.Classifications = found
 		res.Statements = append(res.Statements, cs)
-	}
+	})
 	return res
 }
 
@@ -160,7 +146,14 @@ var regexRules = NewRegexClassifier()
 // additive allowlist as the only proof of a safe form (migration-04a).
 func regexStatement(stmt string, _ int) ([]DDLClassification, bool) {
 	found := regexRules.classifyStatement(stmt)
-	return found, len(found) > 0 || provenAdditive(pgWhitespace.ReplaceAllString(stmt, " "))
+	text := pgWhitespace.ReplaceAllString(stmt, " ")
+	additive := provenAdditive(text)
+	if len(found) == 0 && additive && reAlterTable.MatchString(text) {
+		lock := newClassification(catalogRule("ddl_alter_table_lock"), stmt)
+		fillTableFromAlter(text, &lock)
+		found = append(found, lock)
+	}
+	return found, len(found) > 0 || additive
 }
 
 // defaultStatementClassifier is the parse-tree classifier when the build
