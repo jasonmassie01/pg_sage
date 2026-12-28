@@ -131,12 +131,23 @@ type ReindexStep struct {
 	Reason     string   `json:"reason"`
 }
 
-// ReindexSection is the collation reindex list.
+// StoredTextStep is a data validation task, separate from index maintenance.
+type StoredTextStep struct {
+	Column  string `json:"column"`
+	Storage string `json:"storage"`
+	Reason  string `json:"reason"`
+}
+
+// ReindexSection separates rebuilding keys from validating stored search data.
+// AtLeast marks a lower bound when two capped index inventories may overlap.
 type ReindexSection struct {
 	Section
-	Items   []ReindexStep `json:"items"`
-	Total   int           `json:"total"`
-	Skipped []string      `json:"skipped,omitempty"`
+	Items       []ReindexStep    `json:"items"`
+	Total       int              `json:"total"`
+	AtLeast     bool             `json:"at_least,omitempty"`
+	Stored      []StoredTextStep `json:"stored,omitempty"`
+	StoredTotal int              `json:"stored_total,omitempty"`
+	Skipped     []string         `json:"skipped,omitempty"`
 }
 
 // HoursEstimate is the DBA work the plan needs, an estimate with its

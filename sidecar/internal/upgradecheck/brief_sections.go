@@ -248,38 +248,62 @@ func slotPlanStep(rep Report) string {
 }
 
 func reindexSection(rep Report, f briefFacts) ReindexSection {
-	out := ReindexSection{Items: []ReindexStep{}}
 	u5, _ := rep.Check("U5")
-	switch {
-	case f.reindexErr != nil:
-		out.Section = unknownSection("the indexes on changed collations could not be "+
-			"read", f.reindexErr)
-		return out
-	case u5.Status == Unknown:
-		out.Section = Section{State: SectionUnknown, Reason: u5.Reason,
-			SQLState: u5.SQLState}
-		return out
+	out := ReindexSection{Items: []ReindexStep{}, Skipped: u5.Skipped}
+	out.Section = Section{State: SectionKnown, Reason: "Rehearse on the target OS too. " +
+		"The source cannot report a change in the destination's collation library."}
+	if f.reindexErr != nil {
+		out.Section = unknownSection("Could not check indexes on changed collations", f.reindexErr)
 	}
-	out.Section = Section{State: SectionKnown, Reason: "indexes on collations whose " +
-		"version changed, and indexes the target folds case differently for; a " +
-		"collation the target's operating system changes is not seen from here"}
-	out.Skipped = u5.Skipped
-	out.Items = append(out.Items, f.reindex...)
-	out.Total = f.reindexTotal
-	listed := map[string]bool{}
-	for _, r := range f.reindex {
-		listed[r.Index] = true
+	if u5.Status == Unknown || u5.Incomplete {
+		if out.State == SectionUnknown {
+			out.Reason += " " + u5.Reason
+		} else {
+			out.Section = Section{State: SectionUnknown, Reason: u5.Reason, SQLState: u5.SQLState}
+		}
 	}
-	for _, r := range u5.Rows {
-		if r["kind"] != "index" || listed[r["name"]] { // one rebuild covers both reasons
-			continue
-		}
-		out.Total++
-		if len(out.Items) < MaxRows {
-			out.Items = append(out.Items, ReindexStep{Action: ReindexAction,
-				Index: r["name"], Reason: "PostgreSQL 18 folds case by the database's " +
-					"provider for full text search and pg_trgm"})
-		}
+	boundary := textBoundary(rep.SourceMajor, rep.Target.Major)
+	out.mergeTextRisks(f, u5, boundary)
+	if out.StoredTotal > 0 || u5.Totals["index"] > 0 {
+		out.Reason += " " + boundary
 	}
 	return out
+}
+
+func (out *ReindexSection) mergeTextRisks(f briefFacts, u5 Check, boundary string) {
+	seen := make(map[string]int)
+	out.Items = append(out.Items, f.reindex...)
+	for i, r := range f.reindex {
+		seen[r.Index] = i
+	}
+	indexRows := 0
+	for _, r := range u5.Rows {
+		name := r["name"]
+		switch r["kind"] {
+		case "stored":
+			out.Stored = append(out.Stored, StoredTextStep{Column: name, Storage: r["storage"],
+				Reason: storedGuidance})
+		case "index":
+			indexRows++
+			if pos, ok := seen[name]; ok {
+				if pos < len(f.reindex) {
+					out.Items[pos].Reason += ". " + boundary
+				}
+				continue
+			}
+			seen[name] = len(out.Items)
+			if len(out.Items) < MaxRows {
+				out.Items = append(out.Items, ReindexStep{Action: ReindexAction,
+					Index: name, Reason: boundary})
+			}
+		}
+	}
+	out.StoredTotal = max(u5.Totals["stored"], len(out.Stored))
+	drift, text := max(f.reindexTotal, len(f.reindex)), max(u5.Totals["index"], indexRows)
+	out.Total = max(len(seen), drift, text)
+	if drift > 0 && text > 0 && (drift > len(f.reindex) || text > indexRows) {
+		// The hidden tail may contain the same indexes. Never add sample counts
+		// to one full count as though the sets were disjoint.
+		out.AtLeast = true
+	}
 }

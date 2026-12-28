@@ -123,9 +123,8 @@ func checklist(b Brief) []ChecklistStep {
 		{Step: "extension_path", Title: "Prepare each extension's path", Owner: "operator",
 			Detail: sectionDetail(b.ExtensionPath.Section, extensionNames(b),
 				"no extensions beyond plpgsql")},
-		{Step: "reindex_plan", Title: "Plan the collation reindex", Owner: "pg_sage",
-			Detail: sectionDetail(b.CollationReindex.Section, reindexNames(b),
-				"no indexes to reindex")},
+		{Step: "reindex_plan", Title: "Check stored search data and plan index rebuilds",
+			Owner: "pg_sage", Detail: reindexDetail(b.CollationReindex)},
 		{Step: "slot_plan", Title: "Plan each logical slot and subscription",
 			Owner: "operator", Detail: sectionDetail(b.SlotPlan.Section, slotNames(b),
 				"no logical slots or subscriptions")},
@@ -137,6 +136,10 @@ func checklist(b Brief) []ChecklistStep {
 				b.Target.Major)},
 		{Step: "post_upgrade", Title: "After the upgrade", Owner: "pg_sage",
 			Detail: postUpgradeDetail(b)},
+	}
+	if re := b.CollationReindex; re.StoredTotal > 0 || re.AtLeast || re.Total > len(re.Items) {
+		// Recomputing application data and identifying omitted indexes need an owner.
+		steps[2].Owner = "operator"
 	}
 	if b.Settings != nil && b.Settings.Status != Pass {
 		steps[0].Detail += ". " + b.Settings.Reason
@@ -176,12 +179,27 @@ func extensionNames(b Brief) []string {
 	return out
 }
 
-func reindexNames(b Brief) []string {
-	var out []string
-	for _, r := range b.CollationReindex.Items {
-		out = append(out, r.Action+" "+r.Index)
+func reindexDetail(re ReindexSection) string {
+	var indexes, columns []string
+	for _, r := range re.Items {
+		indexes = append(indexes, r.Action+" "+r.Index)
 	}
-	return out
+	for _, v := range re.Stored {
+		columns = append(columns, v.Column)
+	}
+	detail := sectionDetail(re.Section, indexes, "no indexes to reindex")
+	if re.Total > len(indexes) || re.AtLeast {
+		count := strconv.Itoa(re.Total)
+		if re.AtLeast {
+			count = "at least " + count
+		}
+		detail += ". Inventory the full set of " + count + " indexes before proceeding"
+	}
+	if re.StoredTotal > 0 {
+		detail += ". Stored search columns (" + strconv.Itoa(re.StoredTotal) + "): " +
+			named(columns) + ". " + storedGuidance
+	}
+	return detail
 }
 
 func slotNames(b Brief) []string {
