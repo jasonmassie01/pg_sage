@@ -50,15 +50,13 @@ func (e *RuleExtras) takeUndecided() map[string][]string {
 	return out
 }
 
-func subIdent(name string) string { return "subscription:" + name }
-
 // Names are mutable. Older snapshots without an OID can only match by
 // name against another legacy snapshot. Never bridge those two namespaces.
 func subscriptionKey(s collector.SubscriptionInfo) string {
 	if s.OID == 0 {
-		return "name:" + s.Name
+		return "subscription:" + s.Name
 	}
-	return "oid:" + strconv.FormatUint(uint64(s.OID), 10)
+	return "subscription-oid:" + strconv.FormatUint(uint64(s.OID), 10)
 }
 
 // Keep each counter so a previous apply error cannot explain a new sync
@@ -124,14 +122,14 @@ func ruleSubscriptionErrors(
 			if known {
 				next[key] = last
 			}
-			extras.holdOpen("subscription_errors", subIdent(s.Name))
+			extras.holdOpen("subscription_errors", key)
 			continue
 		}
 		next[key] = counts
 		delta := counts.since(last)
 		switch {
 		case s.Enabled && !known:
-			extras.holdOpen("subscription_errors", subIdent(s.Name))
+			extras.holdOpen("subscription_errors", key)
 		case !s.Enabled && counts.total() > 0, s.Enabled && delta.total() > 0:
 			out = append(out, subscriptionErrorFinding(s, counts, delta, known))
 		}
@@ -152,7 +150,7 @@ func subscriptionErrorFinding(
 	}
 	f := Finding{
 		Category: "subscription_errors", Severity: "warning",
-		ObjectType: "subscription", ObjectIdentifier: subIdent(s.Name),
+		ObjectType: "subscription", ObjectIdentifier: subscriptionKey(s),
 		Detail: d, ActionRisk: "high_risk",
 	}
 	cause := delta
@@ -212,6 +210,12 @@ func subscriptionDetail(s collector.SubscriptionInfo) map[string]any {
 		"enabled":        s.Enabled,
 		"worker_running": s.WorkerPID != nil,
 	}
+	if s.OID != 0 {
+		d["subscription_oid"] = s.OID
+	}
+	if s.ReadAt != nil {
+		d["read_at"] = s.ReadAt.UTC().Format(time.RFC3339Nano)
+	}
 	if s.ApplyErrorCount != nil {
 		d["apply_error_count"] = *s.ApplyErrorCount
 	}
@@ -269,7 +273,9 @@ func ruleSubscriptionLag(
 		if !s.Enabled {
 			continue // subscription_errors owns a disabled subscription
 		}
-		old := previous[subscriptionKey(s)]
+		key := subscriptionKey(s)
+		old := previous[key]
+		readAt, interval := subscriptionTimes(s, old, cur.CollectedAt, elapsed)
 		stamp, source := s.LastMsgReceiptTime, "last_msg_receipt_time"
 		if stamp == nil {
 			stamp, source = s.LatestEndTime, "latest_end_time"
@@ -277,16 +283,33 @@ func ruleSubscriptionLag(
 		switch {
 		case s.WorkerPID == nil && old.Enabled && old.WorkerPID == nil:
 			out = append(out, subscriptionLagFinding(s, 0, ""))
-		case s.WorkerPID == nil || stamp == nil || stamp.After(cur.CollectedAt):
-			extras.holdOpen("subscription_lag", subIdent(s.Name))
-		case cur.CollectedAt.Sub(*stamp) >= limit:
-			if elapsed > 0 && elapsed < limit && subscriptionAdvanced(old, s) {
+		case s.WorkerPID == nil || stamp == nil || stamp.IsZero() || stamp.After(readAt):
+			extras.holdOpen("subscription_lag", key)
+		case readAt.Sub(*stamp) >= limit:
+			if interval > 0 && interval < limit && subscriptionAdvanced(old, s) {
 				continue
 			}
-			out = append(out, subscriptionLagFinding(s, cur.CollectedAt.Sub(*stamp), source))
+			out = append(out, subscriptionLagFinding(s, readAt.Sub(*stamp), source))
 		}
 	}
 	return out
+}
+
+// A message can arrive after a cycle begins. Compare against server time at
+// the read. Older snapshots have only cycle times. Never mix the two clocks
+// to infer an interval of progress across a collector upgrade.
+func subscriptionTimes(s, old collector.SubscriptionInfo, cycle time.Time,
+	elapsed time.Duration) (time.Time, time.Duration) {
+	switch {
+	case s.ReadAt == nil && old.ReadAt == nil:
+		return cycle, elapsed
+	case s.ReadAt == nil:
+		return cycle, 0
+	case old.ReadAt == nil:
+		return *s.ReadAt, 0
+	default:
+		return *s.ReadAt, s.ReadAt.Sub(*old.ReadAt)
+	}
 }
 
 // Only valid progress on the same subscription can supersede a stale clock.
@@ -315,7 +338,7 @@ func subscriptionLagFinding(s collector.SubscriptionInfo, lag time.Duration,
 	d := subscriptionDetail(s)
 	f := Finding{
 		Category: "subscription_lag", Severity: "warning",
-		ObjectType: "subscription", ObjectIdentifier: subIdent(s.Name),
+		ObjectType: "subscription", ObjectIdentifier: subscriptionKey(s),
 		Detail: d, ActionRisk: "moderate",
 	}
 	if source == "" {

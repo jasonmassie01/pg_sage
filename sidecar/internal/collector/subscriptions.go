@@ -16,6 +16,8 @@ type SubscriptionInfo struct {
 	OID     uint32 `json:"oid,omitempty"`
 	Name    string `json:"name"`
 	Enabled bool   `json:"enabled"`
+	// ReadAt is the subscriber clock at the time of this row's observation.
+	ReadAt *time.Time `json:"read_at,omitempty"`
 	// WorkerPID is the apply worker's pid; nil when no worker runs.
 	WorkerPID          *int32     `json:"worker_pid,omitempty"`
 	ReceivedLSN        *string    `json:"received_lsn,omitempty"`
@@ -42,7 +44,8 @@ type SubscriptionInfo struct {
 // readable by normal roles and holds credentials.
 const subscriptionsSelect = sageTag + `
 SELECT sub.oid, sub.subname, sub.subenabled, w.pid, w.received_lsn::text,
-       w.latest_end_lsn::text, w.latest_end_time, w.last_msg_receipt_time`
+       w.latest_end_lsn::text, w.latest_end_time, w.last_msg_receipt_time,
+       clock_timestamp() AS read_at`
 
 const subscriptionsFrom = `
   FROM pg_subscription sub
@@ -115,7 +118,7 @@ func scanSubscriptionRows(rows pgx.Rows) ([]SubscriptionInfo, error) {
 		}
 		var s SubscriptionInfo
 		if err := rows.Scan(&s.OID, &s.Name, &s.Enabled, &s.WorkerPID, &s.ReceivedLSN,
-			&s.LatestEndLSN, &s.LatestEndTime, &s.LastMsgReceiptTime,
+			&s.LatestEndLSN, &s.LatestEndTime, &s.LastMsgReceiptTime, &s.ReadAt,
 			&s.ApplyErrorCount, &s.SyncErrorCount, &s.SyncTableErrorCount, &s.SyncSeqErrorCount,
 			&s.StatsReset, &s.Conflicts); err != nil {
 			return nil, err
