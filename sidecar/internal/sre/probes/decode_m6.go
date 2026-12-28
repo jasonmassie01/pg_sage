@@ -3,6 +3,7 @@ package probes
 import (
 	"fmt"
 	"math"
+	"strings"
 	"time"
 )
 
@@ -245,10 +246,21 @@ func WaitGroups(res Result) ([]WaitGroup, error) {
 		if err != nil {
 			return nil, fmt.Errorf("lwlock_waits row %d: %w", i+1, err)
 		}
+		// The catalog groups positive backend counts. CPU is the only
+		// class for which a blank event means an observed lack of waiting.
+		typ := strField(r, "wait_event_type")
+		event, present := r["wait_event"].(string)
+		if strings.TrimSpace(typ) == "" || !present ||
+			(typ != "CPU" && strings.TrimSpace(event) == "") {
+			return nil, fmt.Errorf("lwlock_waits row %d: incomplete wait identity", i+1)
+		}
+		if n <= 0 || n > math.MaxInt32 {
+			return nil, fmt.Errorf("lwlock_waits row %d: invalid backend count", i+1)
+		}
 		qid, qerr := intField(r, "query_id")
 		active, _ := intField(r, "active_backends")
-		out = append(out, WaitGroup{Type: strField(r, "wait_event_type"),
-			Event: strField(r, "wait_event"), QueryID: qid, QueryIDKnown: qerr == nil,
+		out = append(out, WaitGroup{Type: typ, Event: event,
+			QueryID: qid, QueryIDKnown: qerr == nil,
 			InCurrentDatabase: boolField(r, "in_current_database"), Backends: n,
 			ActiveBackends: active})
 	}
