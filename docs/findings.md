@@ -910,7 +910,12 @@ before drawing conclusions about why it stopped.
 pg_sage compares each subscription in the current database with its last complete reading.
 The first reading after a restart establishes the baseline for an enabled subscription.
 Unreadable counters keep an existing finding open. After a statistics reset, only errors
-since the reset count. The subscription has identity `subscription:<name>`.
+since the reset count. pg_sage compares readings by subscription OID, so renaming one
+cannot transfer its error counts to another. Findings use `subscription:<name>`.
+
+If a database has over 200 subscriptions, pg_sage marks the subscription reading
+unavailable. Existing alerts stay open. New error and lag checks resume when the
+catalog fits within the limit.
 
 - PostgreSQL 14 lacks these counters. This finding is unavailable on 14.
 - PostgreSQL 15–18 report `apply_error_count` and `sync_error_count` (table sync).
@@ -934,17 +939,25 @@ require approval. A synchronization failure has no skip template.
 
 ### subscription_lag
 
-An enabled subscription stopped reporting to its publisher.
+An enabled subscription has an old message timestamp or a missing apply worker.
 
-**Warning** means the apply worker has missed its reporting deadline
-(`analyzer.subscription_lag_minutes`, default 5) or has been absent for two consecutive
-snapshots. Keepalives refresh `pg_stat_subscription.latest_end_time` on idle publishers.
+**Warning** means the message age has reached `analyzer.subscription_lag_minutes`
+or the apply worker was absent in two consecutive snapshots. The setting accepts
+0 to 10080 minutes. Its default is 5 and 0 selects the default.
+
+pg_sage checks `pg_stat_subscription.last_msg_receipt_time` on the subscriber.
+When unavailable, it uses the publisher's keepalive timestamp, `latest_end_time`.
+Recent progress in the received WAL position suppresses a stale timestamp warning.
+Clock skew can distort the age. A timestamp alone cannot prove lost acknowledgments
+or show how far replication has fallen behind.
+
 PostgreSQL 19 sequence synchronization workers are excluded from the apply worker check.
 See [subscription errors](#subscription_errors) for disabled subscriptions.
 
 **Identity:** `subscription:<name>`.
 
-**Detail:** `enabled`, `worker_running`, `lag_seconds` (when a worker reports), `latest_end_lsn`, `latest_end_time`.
+**Detail** includes `enabled`, `worker_running` and available timestamps and WAL positions.
+A timestamp warning includes the age in `lag_seconds` and the clock field in `lag_source`.
 
 **Recommended action:** Check the network path to the publisher, the publisher's walsender, `max_logical_replication_workers` and `max_worker_processes`, and the subscriber's log. Advisory only.
 

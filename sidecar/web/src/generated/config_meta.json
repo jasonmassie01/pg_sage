@@ -642,7 +642,7 @@
   "analyzer.subscription_lag_minutes": {
     "type": "int",
     "default": 5,
-    "doc": "Raise subscription_lag when a subscription's last report to its publisher (pg_stat_subscription.latest_end_time) is this many minutes old. 0 uses the default. Range 0-10080. Default: 5.",
+    "doc": "Message age 0-10080 min. 0 = 5.",
     "class": "derivable",
     "lifecycle": "reconfigure"
   },

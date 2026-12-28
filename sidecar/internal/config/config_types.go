@@ -184,7 +184,7 @@ type AnalyzerConfig struct {
 	InactiveSlotMinMinutes int `yaml:"inactive_slot_min_minutes" doc:"Report a replication slot once it has been inactive this many minutes (wal_status extended, unreserved or lost reports it at once). 0 uses the default. Range 0-10080. Default: 5." api:"int_week_minutes" zero:"default"`
 
 	// Subscriber and CDC health thresholds: see replication.go (market-13).
-	SubscriptionLagMinutes int `yaml:"subscription_lag_minutes" doc:"Raise subscription_lag when a subscription's last report to its publisher (pg_stat_subscription.latest_end_time) is this many minutes old. 0 uses the default. Range 0-10080. Default: 5."`
+	SubscriptionLagMinutes int `yaml:"subscription_lag_minutes" doc:"Message age 0-10080 min. 0 = 5."`
 	CDCStallMinutes        int `yaml:"cdc_stall_minutes" doc:"Raise cdc_consumer_stalled when WAL advanced but an active logical slot's confirmed_flush_lsn did not move for this many minutes. 0 uses the default. Range 0-10080. Default: 10."`
 
 	// v0.9 — Lock chain detection.
