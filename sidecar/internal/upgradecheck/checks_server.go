@@ -157,7 +157,7 @@ type removedSetting struct {
 }
 
 // removedSettings is from each major's release notes ("Migration to
-// Version N"), read 2026-11-12.
+// Version N"), read 2026-11-12 and updated for 19 on 2026-12-28.
 var removedSettings = []removedSetting{
 	{"stats_temp_directory", 15, "removed in PostgreSQL 15 (statistics live in " +
 		"shared memory)"},
@@ -168,6 +168,10 @@ var removedSettings = []removedSetting{
 		"promote or pg_promote()"},
 	{"old_snapshot_threshold", 17, "removed in PostgreSQL 17"},
 	{"db_user_namespace", 17, "removed in PostgreSQL 17"},
+	{"io_workers", 19, "removed in PostgreSQL 19. Remove it before startup and " +
+		"review io_min_workers and io_max_workers on the target."},
+	{"escape_string_warning", 19, "removed in PostgreSQL 19. Reset the setting " +
+		"even when its value is on."},
 }
 
 // settingsSQL reads pg_settings.source, not pg_file_settings: managed
@@ -188,6 +192,9 @@ func checkSettings(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 			notes[r.name] = r.note
 			names = append(names, r.name)
 		}
+	}
+	if in.src.major < 19 && in.target.Major >= 19 {
+		return settingsFor19(ctx, q, in, names, notes)
 	}
 	out := Check{Status: Pass, Rows: []Row{}}
 	if len(names) == 0 {

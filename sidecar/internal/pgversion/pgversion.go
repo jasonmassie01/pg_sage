@@ -41,7 +41,7 @@ const (
 
 const (
 	communitySource = "https://www.postgresql.org/support/versioning/"
-	communityRead   = "2026-10-09"
+	communityRead   = "2026-12-28"
 	rdsSource       = "https://docs.aws.amazon.com/AmazonRDS/latest/" +
 		"PostgreSQLReleaseNotes/postgresql-release-calendar.html"
 	auroraSource = "https://docs.aws.amazon.com/AmazonRDS/latest/" +
@@ -60,6 +60,7 @@ var postgresEOL = map[int]string{
 	16: "2028-11-09",
 	17: "2029-11-08",
 	18: "2030-11-14",
+	19: "2031-11-19",
 }
 
 // awsStandardSupport is the "end of standard support" column of the RDS

@@ -185,7 +185,11 @@ func slotNames(b Brief) []string {
 
 func postUpgradeDetail(b Brief) string {
 	stats := "ANALYZE every database: statistics are not carried before PostgreSQL 18"
-	if b.Target.Major >= 18 && b.Method == PGUpgrade {
+	if b.Method == PGUpgrade && b.Target.Major >= 19 {
+		stats = "Follow the analysis commands printed by pg_upgrade. First run " +
+			"vacuumdb --all --analyze-in-stages --missing-stats-only, then " +
+			"vacuumdb --all --analyze-only"
+	} else if b.Method == PGUpgrade && b.Target.Major == 18 {
 		stats = "ANALYZE every database (pg_upgrade to 18 carries most statistics, not " +
 			"extended statistics)"
 	}

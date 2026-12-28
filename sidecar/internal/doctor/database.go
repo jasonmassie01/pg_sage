@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pg-sage/sidecar/internal/pgversion"
 	"github.com/pg-sage/sidecar/internal/startup"
 )
 
@@ -114,10 +115,10 @@ func readVersion(ctx context.Context, pool *pgxpool.Pool) (int, string, error) {
 	return num, text, err
 }
 
-// versionCheck classifies server_version_num: 14 to 18 pass, older fail,
-// newer warn (not yet tested), zero unknown.
+// versionCheck separates compatibility with pg_sage from community support.
 func versionCheck(num int, text string) Check {
 	c := Check{ID: IDVersion, Title: titleVersion}
+	newest := pgversion.NewestKnownMajor()
 	switch {
 	case num <= 0:
 		c.Status = StatusUnknown
@@ -125,11 +126,16 @@ func versionCheck(num int, text string) Check {
 	case num < 140000:
 		c.Status = StatusFail
 		c.Detail = fmt.Sprintf("PostgreSQL %s: pg_sage needs PostgreSQL 14 or later", text)
-		c.Fix = "upgrade to PostgreSQL 14 or later (17 is recommended)"
-	case num >= 190000:
+		c.Fix = "Plan an upgrade to a PostgreSQL major that still receives fixes."
+	case num/10000 == 14:
+		end, _ := pgversion.EOLDate(14)
+		c.Status = StatusPass
+		c.Detail = "PostgreSQL " + text + " is compatible. Community support ended on " +
+			end + ". Plan an upgrade and check your provider's support dates."
+	case num/10000 > newest:
 		c.Status = StatusWarn
-		c.Detail = fmt.Sprintf("PostgreSQL %s is newer than the versions pg_sage is "+
-			"tested with (14 to 18); report anything that misbehaves", text)
+		c.Detail = fmt.Sprintf("PostgreSQL %s is newer than the versions pg_sage "+
+			"recognizes (14 to %d). Check compatibility before enabling changes.", text, newest)
 	default:
 		c.Status = StatusPass
 		c.Detail = "PostgreSQL " + text

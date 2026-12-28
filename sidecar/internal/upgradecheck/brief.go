@@ -56,6 +56,16 @@ type BriefVersion struct {
 	Support    SupportState `json:"support"`
 }
 
+// AtTargetError preserves ErrInvalidTarget and carries the observed version
+// for callers showing why there is no new major to plan for. No checks ran.
+type AtTargetError struct {
+	error
+	Database string
+	Version  BriefVersion
+}
+
+func (e *AtTargetError) Unwrap() error { return e.error }
+
 // Section is a brief section's state.
 type Section struct {
 	State    string `json:"state"`
