@@ -101,3 +101,57 @@ func TestSignalPG19SubscriptionFutureClock(t *testing.T) {
 		t.Fatalf("future clock: resolvable=%v kept=%v n=%d, want held", ok, kept, n)
 	}
 }
+
+// A stale keepalive can only be superseded by progress on this subscription in the
+// actual observation window. Compare LSN halves numerically across hex digit boundaries.
+func TestSignalPG19SubscriptionProgressEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		label, before, after string
+		elapsed              time.Duration
+		oid                  uint32
+		warning              bool
+	}{
+		{"next segment", "0/FFFFFFFF", "1/0", time.Minute, 10, false},
+		{"same position", "0/12", "0/12", time.Minute, 10, true},
+		{"backward", "0/100", "0/FF", time.Minute, 10, true},
+		{"invalid", "0/1", "0/G", time.Minute, 10, true},
+		{"overflow", "0/1", "0/100000000", time.Minute, 10, true},
+		{"too old", "0/1", "0/2", 6 * time.Minute, 10, true},
+		{"same instant", "0/1", "0/2", 0, 10, true},
+		{"recreated", "0/1", "0/2", time.Minute, 11, true},
+	} {
+		cur := signalSub(t, "orders", 10, 0)
+		prev := signalSub(t, "orders", tc.oid, 0)
+		cur.ReceivedLSN, prev.ReceivedLSN = &tc.after, &tc.before
+		cur.LatestEndTime = timePtr(subT0.Add(-6 * time.Minute))
+		got := lagFindings(subSnap(subT0, cur), subSnap(subT0.Add(-tc.elapsed), prev), phase2Config())
+		if (len(got) != 0) != tc.warning || len(got) > 1 {
+			t.Errorf("%s got %+v, warning wanted %v", tc.label, got, tc.warning)
+		}
+	}
+}
+
+// The collector reports overflow through the standard unavailable category.
+// A disabled subscription at the tail must survive the gap but resolve on deletion.
+func TestSignalPG19OverflowIsNotDeletion(t *testing.T) {
+	a := slotHoldAnalyzer(&slotTestClock{now: subT0})
+	z := signalSub(t, "z", 200, 0)
+	z.Enabled = false
+	z.SyncErrorCount = nil
+	z.SyncTableErrorCount, z.SyncSeqErrorCount = i64(0), i64(1)
+	prev := subSnap(subT0.Add(-time.Minute), z)
+	if _, _, n := subCycle(a, prev, nil, "subscription_errors"); n != 1 {
+		t.Fatalf("disabled with sequence error produced %d findings", n)
+	}
+	gap := &collector.Snapshot{
+		CollectedAt: subT0, Unavailable: map[string]string{"subscriptions": "over 200"},
+	}
+	if ok, _, n := subCycle(a, gap, prev, "subscription_errors"); ok || n != 0 {
+		t.Fatalf("partial reading resolves %t, alerts %d", ok, n)
+	}
+	empty := subSnap(subT0.Add(time.Minute))
+	ok, kept, n := subCycle(a, empty, gap, "subscription_errors")
+	if !ok || len(kept) != 0 || n != 0 {
+		t.Fatalf("deletion resolves %t, held %v, alerts %d", ok, kept, n)
+	}
+}
