@@ -36,6 +36,28 @@ func independentNames(stmt string) bool {
 	return m != nil && m[1] != "" && independentAlter.MatchString(m[3])
 }
 
+// A recognized statement can still be impossible in an explicit transaction.
+// This is a review condition, not a claim that a concurrent build locks writers.
+func (t scriptTokens) mustRunOutsideTransaction() bool {
+	switch {
+	case t.take("vacuum"), t.take("create", "database"), t.take("drop", "database"):
+		return true
+	case t.take("create"):
+		t.take("unique")
+		return t.take("index", "concurrently")
+	case t.take("drop"):
+		return t.take("index", "concurrently")
+	case t.take("reindex"):
+		return t.containsClause("concurrently") || t.take("database") ||
+			t.take("schema") || t.take("system")
+	case t.take("alter", "table"):
+		return t.containsClause("detach", "partition") && t.containsClause("concurrently")
+	case t.take("repack"):
+		return t.take("(") && t.containsClause("concurrently")
+	}
+	return false
+}
+
 // Identify an actual conditional clause, including when there is no whitespace
 // between a quoted identifier and a keyword. Never treat a quoted IF as syntax.
 func (t scriptTokens) conditionalAdd() bool {

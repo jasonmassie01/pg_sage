@@ -241,6 +241,11 @@ func reviewStatement(ctx context.Context, ra *RiskAssessor, st ClassifiedStateme
 				msg + "."
 		}
 	}
+	if st.transactionBlocked {
+		sr.Verdict = worstVerdict(sr.Verdict, VerdictReview)
+		sr.Note = joinNote(sr.Note, "Run this command outside the transaction block.")
+		return sr, errors.Join(errs...)
+	}
 	if note := rewriteAdviceNote(st, risks); note != "" {
 		sr.Note = joinNote(sr.Note, note)
 		return sr, errors.Join(errs...)

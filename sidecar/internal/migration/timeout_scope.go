@@ -225,7 +225,9 @@ func timeoutSQL(raw string) string {
 
 // Walk the same SQL tokens used for redaction. The original span is consulted
 // only for timeout scope, because both '0' and '1s' become the same placeholder.
-func walkClassifiedSQL(sql string, visit func(string, waitState, scriptTokens)) bool {
+func walkClassifiedSQL(sql string,
+	visit func(string, waitState, scriptTokens, bool),
+) bool {
 	var clean strings.Builder
 	var scope timeoutScope
 	closed := true
@@ -238,7 +240,7 @@ func walkClassifiedSQL(sql string, visit func(string, waitState, scriptTokens)) 
 			normalized := matchWhitespace(stmt)
 			words := scriptWords(normalized)
 			scope.observe(normalized, sql[start:end], words)
-			visit(stmt, scope.waitState, words)
+			visit(stmt, scope.waitState, words, scope.inTransaction)
 			scope.recordChanges(words)
 		}
 	}
