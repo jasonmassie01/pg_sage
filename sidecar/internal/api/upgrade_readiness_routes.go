@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -113,9 +114,27 @@ func memberProvider(mgr *fleet.DatabaseManager, cfg *config.Config, database str
 	return cfg.CloudEnvironment
 }
 
+// ParseQuery reports malformed escapes that URL.Query would silently drop.
+// A malformed explicit target must never trigger automatic selection instead.
+func upgradeQuery(r *http.Request) (url.Values, error) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, fmt.Errorf("invalid upgrade query: check target_major and URL encoding")
+	}
+	for _, key := range []string{"database", "target_major", "target_database", "method"} {
+		if len(q[key]) > 1 {
+			return nil, fmt.Errorf("specify %s only once", key)
+		}
+	}
+	return q, nil
+}
+
 // parseUpgradeReadiness reads and checks the query parameters.
 func parseUpgradeReadiness(r *http.Request) (upgradeReadinessQuery, error) {
-	q := r.URL.Query()
+	q, err := upgradeQuery(r)
+	if err != nil {
+		return upgradeReadinessQuery{}, err
+	}
 	out := upgradeReadinessQuery{database: q.Get("database"),
 		targetDatabase: q.Get("target_database")}
 	if err := validateDatabaseParam(out.database); err != nil {

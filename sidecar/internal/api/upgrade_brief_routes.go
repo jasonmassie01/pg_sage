@@ -125,11 +125,9 @@ func slotConsumers(ctx context.Context, pool *pgxpool.Pool) (map[string]string, 
 
 // parseUpgradeBrief reads the path and query; target_major is optional.
 func parseUpgradeBrief(r *http.Request) (upgradeReadinessQuery, error) {
-	q := r.URL.Query()
-	for _, key := range []string{"target_major", "target_database", "method"} {
-		if len(q[key]) > 1 {
-			return upgradeReadinessQuery{}, fmt.Errorf("specify %s only once", key)
-		}
+	q, err := upgradeQuery(r)
+	if err != nil {
+		return upgradeReadinessQuery{}, err
 	}
 	out := upgradeReadinessQuery{database: r.PathValue("db"),
 		targetDatabase: q.Get("target_database")}
@@ -143,7 +141,7 @@ func parseUpgradeBrief(r *http.Request) (upgradeReadinessQuery, error) {
 	out.target = upgradecheck.Target{Method: q.Get("method")}.Normalized()
 	check := out.target
 	check.Major = upgradecheck.DefaultTargetMajor(0)
-	if raw := q.Get("target_major"); raw != "" {
+	if raw := q.Get("target_major"); q.Has("target_major") {
 		major, err := strconv.Atoi(raw)
 		if err != nil {
 			return out, fmt.Errorf("%w: target_major must be an integer major such as "+

@@ -81,6 +81,13 @@ func BuildBrief(ctx context.Context, pool *pgxpool.Pool, t Target, opts BriefOpt
 	if t.Major == 0 {
 		t.Major = DefaultTargetMajor(opts.NewestOfferedMajor)
 	}
+	if err := t.ValidateStatic(); err != nil {
+		return Brief{}, err
+	}
+	if limit := opts.NewestOfferedMajor; limit > 0 && t.Major > limit {
+		return Brief{}, fmt.Errorf("%w: target_major %d exceeds the provider's newest "+
+			"offered major %d", ErrInvalidTarget, t.Major, limit)
+	}
 	var facts briefFacts
 	run := opts.Options
 	run.brief = func(ctx context.Context, tx pgx.Tx, in input) {
