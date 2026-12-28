@@ -38,6 +38,19 @@ WHERE f.status = 'open'
         WHERE e.finding_id = f.id AND e.status = 'error'
           AND e.sent_at > now() - interval '` + pendingWindow + `') < $1`
 
+// Preserve an existing transport retry and the original 24-hour deadline.
+// An unverified reading is neither a delivery nor a failed transport.
+const insertSubscriptionHold = `
+INSERT INTO sage.alert_log
+    (finding_id, severity, channel, dedup_key, status, error_message)
+SELECT f.id, $2, 'subscription_check', $3, 'deferred',
+       'Check the latest subscription reading and any prior silence.'
+FROM sage.findings f
+WHERE f.id=$1 AND f.severity=$2 AND f.created_at=$4 AND f.status='open'
+  AND COALESCE((SELECT a.status FROM sage.alert_log a
+                 WHERE a.finding_id=f.id AND a.sent_at > now() - interval '` + pendingWindow + `'
+                 ORDER BY a.sent_at DESC, a.id DESC LIMIT 1), '') NOT IN ('error', 'deferred')`
+
 // insertDeferred records one 'deferred' row per quiet-hours episode.
 const insertDeferred = `
 INSERT INTO sage.alert_log
