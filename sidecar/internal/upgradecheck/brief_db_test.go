@@ -113,10 +113,16 @@ func assertBriefSlot(t *testing.T, sp SlotSection, slot string, source, target i
 		}
 		return
 	}
-	wantStep := "drop and recreate after"
 	if source >= 17 {
-		wantStep = "carried by pg_upgrade"
+		if sp.State != SectionUnknown || !strings.Contains(sp.Reason, "max_replication_slots") ||
+			!strings.Contains(step, "wal_level=logical") ||
+			strings.Contains(sp.Reason+step, "output_plugin_libraries") ||
+			strings.Contains(step, "carried by pg_upgrade") {
+			t.Fatalf("PG%d to PG%d needs destination checks: %+v", source, target, sp)
+		}
+		return
 	}
+	wantStep := "drop and recreate after"
 	if sp.State != SectionKnown || !strings.Contains(step, wantStep) {
 		t.Fatalf("PG%d slot plan %+v, want known with step %q", source, sp, wantStep)
 	}

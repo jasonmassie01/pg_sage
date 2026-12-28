@@ -177,7 +177,13 @@ func assertU3(t *testing.T, d liveDB, u3 Check) {
 	}
 	want := Block
 	if d.major >= 17 {
-		want = Pass // pg_upgrade from 17 carries logical slots
+		// Transfer is supported, but the source cannot prove destination capacity.
+		want = Unknown
+		if !strings.Contains(u3.Reason, "wal_level=logical") ||
+			!strings.Contains(u3.Reason, "max_replication_slots") ||
+			strings.Contains(u3.Reason, "output_plugin_libraries") {
+			t.Errorf("PG17 to 18 target prerequisites: %s", u3.Reason)
+		}
 	}
 	if u3.Status != want {
 		t.Fatalf("U3 on PG%d = %s (%s), want %s", d.major, u3.Status, u3.Reason, want)

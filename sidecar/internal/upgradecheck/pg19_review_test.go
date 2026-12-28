@@ -11,8 +11,8 @@ import (
 // as the content hash that decides whether a changed brief gets stored.
 func reviewBrief(t *testing.T, c Check, provider string) (Brief, Check, string) {
 	t.Helper()
-	rep := Report{SourceMajor: 18, CheckedAt: at("2026-12-28"),
-		Target: Target{Major: 19, Method: PGUpgrade, Provider: provider}, Checks: []Check{c}}
+	rep := truthReport(c, PGUpgrade)
+	rep.CheckedAt, rep.Target.Provider = at("2026-12-28"), provider
 	b := newBrief(rep, briefFacts{}, BriefOptions{})
 	data, err := json.Marshal(b)
 	if err != nil {
