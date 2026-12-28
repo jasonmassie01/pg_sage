@@ -180,8 +180,17 @@ func TestBriefDB_EmptyDatabaseNoBlockers(t *testing.T) {
 	if b.Target.Major != DefaultTargetMajor(0) {
 		t.Fatalf("default target = %d, want the newest community major", b.Target.Major)
 	}
-	if b.Blockers.Summary != NoBlockersFound || len(b.Blockers.Items) != 0 {
-		t.Fatalf("blockers = %+v, want none", b.Blockers)
+	// No existing slots does not establish a usable publisher or subscriber.
+	// Retain zero confirmed blockers when this publisher has spare capacity.
+	want := 0
+	if sourceCapacity(t, d).cannotPublish(d.major) {
+		want = 1
+	}
+	if len(b.Blockers.Items) != want || (want == 1 && b.Blockers.Items[0].Check != "U3") ||
+		b.Blockers.Summary == NoBlockersFound || b.Blockers.State != SectionUnknown ||
+		!slices.Contains(b.Blockers.Unknown, "U3") || b.SlotPlan.State != SectionUnknown ||
+		!strings.Contains(b.SlotPlan.Reason, "subscriber") {
+		t.Fatalf("unverified blue/green destination: %+v %+v", b.Blockers, b.SlotPlan)
 	}
 	if len(b.Checklist) != 7 || len(b.SlotPlan.Items) != 0 || len(b.CollationReindex.Items) != 0 {
 		t.Fatalf("brief = %+v, want an empty plan with the full checklist", b)
