@@ -154,9 +154,7 @@ func (s *Store) migrateQueue(
 
 // migrateQueued links one queue row to the revision of its exact SQL and
 // carries its approval over.
-func (s *Store) migrateQueued(
-	ctx context.Context, q legacyQueued, report *MigrationReport,
-) error {
+func (s *Store) migrateQueued(ctx context.Context, q legacyQueued, report *MigrationReport) error {
 	if !q.open {
 		report.Skipped++ // no open finding: it can never be approved or run
 		return nil
