@@ -48,6 +48,9 @@ func (e *Engine) ObserveEpisode(ctx context.Context, ep Episode) (Incident, bool
 	if e == nil || !validEpisode(ep) {
 		return Incident{}, false
 	}
+	if ep.Signal == signalid.SRELWLockContention && !e.waitRowsReady(ctx) {
+		return Incident{}, false
+	}
 	e.syncResolved(ctx)
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -97,19 +100,25 @@ func (e *Engine) refreshEpisode(ep Episode) (Incident, bool) {
 	return Incident{}, false
 }
 
-// openEpisode records an episode's first observation: its own open
-// incident counts one more occurrence, else an open related incident of
-// at least its severity is linked, else a new incident opens. Caller
-// holds e.mu.
+// openEpisode links a related incident, refreshes an existing one or opens
+// a new one. Losing the detector's local link on restart does not prove a
+// new wait episode. Only observed cooling justifies another occurrence
+// within the deduplication window. Caller holds e.mu.
 func (e *Engine) openEpisode(ep Episode) (Incident, bool) {
 	fresh := episodeIncident(ep, e.databaseName)
 	key := identityString(&fresh)
-	if _, own := e.openByIdentity(key); !own {
+	existing, own := e.openByIdentity(key)
+	if !own {
 		if rel, ok := e.relatedOpen(ep); ok {
 			return rel, true
 		}
 	}
-	e.merge(&fresh, true)
+	count := true
+	if ep.Signal == signalid.SRELWLockContention {
+		count = e.waitCooled && ep.ObservedAt.After(existing.LastDetectedAt)
+		e.waitCooled = false
+	}
+	e.merge(&fresh, count)
 	e.markFired(ep.Signal)
 	return e.openByIdentity(key)
 }
@@ -155,6 +164,7 @@ func (e *Engine) ObserveWaitPoll(quiet bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if quiet {
+		e.waitCooled = true
 		e.waitHoldUntil = time.Time{}
 		return
 	}
