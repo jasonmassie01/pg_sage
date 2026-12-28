@@ -13,11 +13,13 @@ import (
 // table fails on the publisher; pg_upgrade copies it as it is. REPLICA
 // IDENTITY FULL or USING INDEX identifies rows, so those tables pass;
 // REPLICA IDENTITY NOTHING identifies none, even on a table with a
-// primary key.
+// primary key. PostgreSQL can keep relreplident='i' even after its
+// selected index disappears. A different primary key does not take over.
 // Unlogged and temporary tables are not replicated; extension-owned
 // tables are the extension's.
 var identitySQL = Tag + `SELECT pg_catalog.format('%I.%I', n.nspname, c.relname),
-  CASE c.relreplident WHEN 'd' THEN 'default' ELSE 'nothing' END,
+  CASE c.relreplident WHEN 'd' THEN 'default' WHEN 'i' THEN 'missing index'
+       ELSE 'nothing' END,
   count(*) OVER ()
 FROM pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -26,7 +28,11 @@ WHERE c.relkind IN ('r', 'p') AND c.relpersistence = 'p'
   AND n.nspname !~ '^pg_(toast|temp_)'
   AND (c.relreplident = 'n' OR (c.relreplident = 'd'
     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k
-      WHERE k.conrelid = c.oid AND k.contype = 'p')))
+      WHERE k.conrelid = c.oid AND k.contype = 'p'))
+    OR (c.relreplident = 'i' AND NOT EXISTS (
+      SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid = c.oid
+        AND i.indisreplident AND i.indisvalid AND i.indisready AND i.indislive
+        AND i.indisunique AND i.indimmediate AND i.indpred IS NULL AND i.indexprs IS NULL)))
   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
     WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid
       AND d.deptype = 'e')
@@ -47,19 +53,20 @@ func checkIdentity(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 	if in.target.Method == PGUpgrade {
 		out.Status = Warn
 		out.Reason = fmt.Sprintf("%d tables have no replica identity logical replication "+
-			"can use (no primary key, or REPLICA IDENTITY NOTHING); pg_upgrade copies them "+
-			"as they are, but a blue/green or logical upgrade would stop at them. Add a "+
-			"primary key or set REPLICA IDENTITY.", total)
+			"can use. pg_upgrade copies them as they are, but a blue/green or logical "+
+			"upgrade would stop at them. "+identityAdvice, total)
 		return out, nil
 	}
 	out.Status = Block
 	out.Reason = fmt.Sprintf("%d tables have no replica identity logical replication "+
-		"can use (no primary key, or REPLICA IDENTITY NOTHING); a %s "+
-		"upgrade replicates them logically and stops at its prechecks. Add a primary key, "+
-		"or set REPLICA IDENTITY USING INDEX (a unique, non-null index) or FULL.", total,
-		in.target.Method)
+		"can use. A %s upgrade replicates them logically and stops at its prechecks. "+
+		identityAdvice, total, in.target.Method)
 	return out, nil
 }
+
+const identityAdvice = "Check for REPLICA IDENTITY NOTHING or a missing identity index. " +
+	"Select DEFAULT with a primary key, USING INDEX with a valid unique non-null " +
+	"index, or FULL."
 
 // U3: this database's logical slots and subscriptions (each fleet member
 // reports its own; slots of databases pg_sage does not monitor are not
@@ -94,6 +101,11 @@ func checkReplication(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 	out := Check{Total: nSlots + nSubs, Status: Pass, Rows: sampleSources(slots, subs)}
 	if out.Total > 0 {
 		out.Status, out.Reason = replicationVerdict(in, nSlots, nSubs)
+		// Transfer capability does not establish that all origin, sync and
+		// cluster-wide slot prerequisites were met for this destination.
+		if out.Status == Pass {
+			out.Status = Unknown
+		}
 	}
 	if out.Total > 0 && in.target.Method != PGUpgrade && (slotErr != nil || subErr != nil) {
 		out.Reason = "Recreate known logical slots. Preserve each subscription's " +
@@ -113,9 +125,14 @@ func checkReplication(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 
 // A local inventory cannot prove cluster-wide destination capacity or
 // replication state. A subscriber need not have a local logical slot.
-func replication19Prerequisites(nSlots, nSubs int) string {
+func replicationPrerequisites(target, nSlots, nSubs int) string {
 	var needs string
-	if nSlots > 0 {
+	if nSlots > 0 && target < 19 {
+		needs = fmt.Sprintf("PG17 supports logical slot transfer. Verify that slots are "+
+			"usable and drained and the target has wal_level=logical, the output plugins, "+
+			"no permanent logical slots and capacity for all source slots (at least %d "+
+			"max_replication_slots for this database alone).", nSlots)
+	} else if nSlots > 0 {
 		needs = fmt.Sprintf("Before pg_upgrade, verify that all logical slots (%d here) "+
 			"are usable and drained. On the destination, confirm "+
 			"wal_level is replica or logical, max_replication_slots covers the whole "+
@@ -126,10 +143,13 @@ func replication19Prerequisites(nSlots, nSubs int) string {
 		if needs != "" {
 			needs += " "
 		}
+		capacity := "the target's replication origin capacity"
+		if target >= 19 {
+			capacity = "max_active_replication_origins on the target"
+		}
 		needs += fmt.Sprintf("For each subscription (%d here), check pg_subscription_rel "+
 			"for table states i or r and pg_replication_origin for its origin. Verify "+
-			"that max_active_replication_origins on the target covers "+
-			"every subscription on the source cluster.", nSubs)
+			"that %s covers every subscription on the source cluster.", nSubs, capacity)
 	}
 	return needs
 }
@@ -142,13 +162,12 @@ func replicationVerdict(in input, nSlots, nSubs int) (Status, string) {
 			"their consumers at switchover. Preserve each subscription's enabled state "+
 			"and upstream publisher unless a move is confirmed.", nSlots, nSubs, in.target.Method)
 	}
-	if in.src.major >= 17 && in.src.major < 19 && in.target.Major >= 19 {
-		return Unknown, replication19Prerequisites(nSlots, nSubs)
-	}
 	if in.src.major >= 17 {
-		return Pass, fmt.Sprintf("pg_upgrade from %s carries logical slots and "+
-			"subscription state when the slots have consumed all WAL and the new cluster "+
-			"has wal_level=logical and at least %d max_replication_slots.", src, nSlots)
+		needs := replicationPrerequisites(in.target.Major, nSlots, nSubs)
+		if in.target.Major >= 19 {
+			return Unknown, needs
+		}
+		return Pass, needs
 	}
 	if nSlots > 0 {
 		return Block, fmt.Sprintf("pg_upgrade from %s does not carry logical slots: the "+

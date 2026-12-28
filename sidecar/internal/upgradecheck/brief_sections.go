@@ -212,11 +212,9 @@ func subscriberStep(rep Report, enabled *bool) string {
 	case rep.SourceMajor < 17:
 		preparation = "Plan to refresh or recreate this subscription. " +
 			"pg_upgrade does not keep table sync state from this source."
-	case rep.Target.Major >= 19:
+	default:
 		preparation = "Verify table sync states, the subscription's replication origin " +
 			"and origin capacity on the target."
-	default:
-		preparation = "Check the subscription state carried by pg_upgrade."
 	}
 	switch {
 	case enabled == nil:
@@ -239,8 +237,9 @@ func slotPlanStep(rep Report) string {
 			"Check wal_level (replica or logical) and verify that the target has " +
 			"the plugin installed and trusted in output_plugin_libraries."
 	case rep.SourceMajor >= 17:
-		return "carried by pg_upgrade from " + src + " once it has consumed all WAL " +
-			"(the new cluster needs wal_level=logical): check the consumer resumes"
+		return "Drain WAL and verify the slot is usable. Confirm wal_level=logical, " +
+			"plugin availability and max_replication_slots on the destination. " +
+			"Verify the consumer resumes after pg_upgrade."
 	}
 	return "drop and recreate after, consumer re-snapshots: drain the consumer, drop " +
 		"the slot before pg_upgrade (it does not carry slots from " + src + ") and " +
