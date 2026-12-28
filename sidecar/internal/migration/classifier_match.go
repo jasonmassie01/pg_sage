@@ -35,15 +35,17 @@ func (rc *RegexClassifier) changedObject(sql string) (DDLClassification, bool) {
 
 // matchIndexRules checks CREATE INDEX without CONCURRENTLY.
 func (rc *RegexClassifier) matchIndexRules(sql string) []DDLClassification {
-	if reCreateIndexConcurrently.MatchString(sql) {
-		return nil
-	}
-	if !reCreateIndex.MatchString(sql) {
+	b := scriptWords(sql).indexBuild()
+	if b == nil || b.concurrent {
 		return nil
 	}
 	c := newClassification(rc.ruleByID("ddl_index_not_concurrent"), sql)
-	c.SafeAlternative = concurrentIndexSQL(sql, c.SafeAlternative)
-	fillTableFromOnClause(sql, &c)
+	c.SchemaName, c.TableName = b.schema, b.table
+	if b.complete {
+		c.SafeAlternative = concurrentIndexSQL(sql, c.SafeAlternative)
+	} else {
+		c.SafeAlternative = ""
+	}
 	return []DDLClassification{c}
 }
 

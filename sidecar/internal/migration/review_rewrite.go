@@ -41,6 +41,9 @@ var (
 // path change or turn a conditional ADD into an unconditional ALTER or UPDATE.
 func rewriteAdviceNote(st ClassifiedStatement, risks []*DDLRisk) string {
 	for _, r := range risks {
+		if r.indexNote != "" {
+			return r.indexNote
+		}
 		if r.NameAmbiguous {
 			return "Qualify the target with its schema before copying this change."
 		}

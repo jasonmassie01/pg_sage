@@ -15,11 +15,6 @@ const qualifiedRE = `(?:(` + identRE + `)\s*\.\s*)?(` + identRE + `)`
 
 // Compiled patterns — each used by the corresponding match* method.
 var (
-	// CREATE INDEX (matches any CREATE INDEX; CONCURRENTLY checked separately)
-	reCreateIndex = regexp.MustCompile(
-		`(?i)^\s*CREATE\s+(UNIQUE\s+)?INDEX\b`)
-	reCreateIndexConcurrently = regexp.MustCompile(
-		`(?i)^\s*CREATE\s+(UNIQUE\s+)?INDEX\s+CONCURRENTLY\b`)
 	reCreateIndexPrefix = regexp.MustCompile(
 		`(?i)^\s*CREATE\s+(UNIQUE\s+)?INDEX\s+`)
 	reIndexOnTable = regexp.MustCompile(

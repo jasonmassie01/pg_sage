@@ -10,14 +10,26 @@ import (
 const tableStatsSQL = `
 SELECT c.reltuples::bigint,
        c.relpages::bigint * current_setting('block_size')::bigint
-FROM   pg_class c
-JOIN   pg_namespace n ON n.oid = c.relnamespace
+FROM   pg_catalog.pg_class c
+JOIN   pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE  c.relname = $1
   AND  n.nspname = $2`
 
 func (ra *RiskAssessor) fetchTableStats(
 	ctx context.Context, risk *DDLRisk,
 ) {
+	if risk.RuleID == "ddl_index_not_concurrent" {
+		b := scriptWords(risk.Statement).indexBuild()
+		note, err := ra.checkIndex(ctx, b, risk)
+		if note != "" {
+			risk.indexNote, risk.SafeAlternative = note, ""
+		}
+		if err != nil || note == "" {
+			risk.noteReadErr(err)
+			return
+		}
+		// Even an ineligible concurrent target can have a blocking plain build.
+	}
 	schema := schemaOrPublic(risk.SchemaName)
 	row := ra.catalog().QueryRow(ctx, tableStatsSQL, risk.TableName, schema)
 	if err := row.Scan(&risk.EstimatedRows, &risk.TableSizeBytes); err != nil {

@@ -78,7 +78,8 @@ type DDLRisk struct {
 	MeasuredAt time.Time
 	// readErr joins the live reads that failed (a missing row is not a
 	// failure: the table does not exist yet).
-	readErr error
+	readErr   error
+	indexNote string
 }
 
 // DDLMeasured flags the live reads of one assessment that succeeded.

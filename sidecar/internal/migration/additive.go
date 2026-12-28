@@ -100,12 +100,15 @@ func provenAdditive(stmt string) bool {
 	switch {
 	case reLockingKeyword.MatchString(stmt):
 		return false
-	case reNeutralStatement.MatchString(stmt), reCreateIndexConcurrently.MatchString(stmt),
+	case reNeutralStatement.MatchString(stmt),
 		reAdditiveCreate.MatchString(stmt), reCreateSchema.MatchString(stmt),
 		portableView(stmt, 14):
 		return true
 	case reCreateTable.MatchString(stmt):
 		return !reCreateTableLocks.MatchString(stmt)
+	}
+	if b := scriptWords(stmt).indexBuild(); b != nil {
+		return b.concurrent && b.complete
 	}
 	m := reAlterTableRest.FindStringSubmatch(stmt)
 	if m == nil {

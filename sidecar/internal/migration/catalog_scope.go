@@ -79,17 +79,20 @@ const (
 // changes to both sides of a rename. A blank component can match any such name.
 type catalogDelta struct {
 	scriptRelation
-	column string
-	stale  staleFacts
+	column  string
+	stale   staleFacts
+	columns map[string]bool
+}
+
+func (d catalogDelta) matches(rel scriptRelation) bool {
+	return (rel.schema == "" || d.schema == "" || d.schema == rel.schema) &&
+		(rel.table == "" || d.table == "" || d.table == rel.table)
 }
 
 func (s waitState) changed(rel scriptRelation, column string) staleFacts {
 	var stale staleFacts
 	for _, change := range s.changes {
-		if rel.schema != "" && change.schema != "" && change.schema != rel.schema {
-			continue
-		}
-		if rel.table != "" && change.table != "" && change.table != rel.table {
+		if !change.matches(rel) {
 			continue
 		}
 		if change.column != "" && column != "" && change.column != column {
@@ -104,7 +107,7 @@ func (s waitState) changed(rel scriptRelation, column string) staleFacts {
 }
 
 func (s *waitState) mark(rel scriptRelation, stale staleFacts) {
-	s.changes = append(s.changes, catalogDelta{rel, "", stale})
+	s.changes = append(s.changes, catalogDelta{scriptRelation: rel, stale: stale})
 }
 
 func (s *waitState) recordChanges(t scriptTokens) {
@@ -194,13 +197,17 @@ func (s *waitState) createRelation(t scriptTokens, selectInto bool) {
 		}
 		return
 	}
-	if t.take("table") || t.take("materialized", "view") || t.take("view") || selectInto {
-		t.take("if", "not", "exists")
+	table := t.take("table")
+	if table || t.take("materialized", "view") || t.take("view") || selectInto {
+		conditional := t.take("if", "not", "exists")
 		rel := t.relation()
 		if temp {
 			rel.schema = "pg_temp"
 		}
 		s.mark(rel, staleRelation)
+		if table && !conditional && !temp && !selectInto {
+			s.changes[len(s.changes)-1].columns = declaredColumns(t)
+		}
 	}
 }
 
@@ -257,7 +264,7 @@ func (s *waitState) columnChanges(rel scriptRelation, t scriptTokens) {
 
 func (s *waitState) columnChange(rel scriptRelation, t scriptTokens) {
 	mark := func(name string) {
-		s.changes = append(s.changes, catalogDelta{rel, name, staleColumns})
+		s.changes = append(s.changes, catalogDelta{rel, name, staleColumns, nil})
 	}
 	switch {
 	case t.take("rename"):

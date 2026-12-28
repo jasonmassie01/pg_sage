@@ -29,6 +29,7 @@ type ClassifiedStatement struct {
 	Status          StatementStatus
 	Classifications []DDLClassification
 	reviewNote      string
+	indexTarget     *indexBuild
 }
 
 // Classification is the result of ClassifyStatements for a SQL text.
@@ -126,6 +127,9 @@ func classifyText(sql string, version int, one statementClassifier) Classificati
 			found[i].statementNumber = len(res.Statements) + 1
 		}
 		cs.reviewNote = scope.transactionNote(words, found, inTx)
+		if known && cs.reviewNote == "" {
+			cs.indexTarget, cs.reviewNote = scope.concurrentTarget(words)
+		}
 		scope.applyContext(normalized, words, found)
 		cs.Classifications = found
 		res.Statements = append(res.Statements, cs)
@@ -173,6 +177,10 @@ func regexStatement(stmt string, version int) ([]DDLClassification, bool) {
 	}
 	if portableView(stmt, serverMajor(version)) {
 		return nil, !reLockingKeyword.MatchString(stmt)
+	}
+	if b := scriptWords(stmt).indexBuild(); b != nil {
+		return found, b.complete && !needsParsedOptions(stmt) &&
+			(!b.concurrent || !reLockingKeyword.MatchString(stmt))
 	}
 	if reDropTable.MatchString(stmt) && hasTopLevelComma(stmt) {
 		return found, false
