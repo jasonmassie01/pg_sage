@@ -148,7 +148,7 @@ func legacyResolveEvent(p legacyPage, database string) Event {
 		Data: map[string]any{"database": database, "category": p.cat,
 			"object": p.object, "legacy_cutover": true}}
 	if p.retired {
-		return RetireFindingEvent(e)
+		e.Data["resolution"] = IdentityRetired
 	}
 	return e
 }

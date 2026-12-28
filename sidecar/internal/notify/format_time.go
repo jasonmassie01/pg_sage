@@ -23,7 +23,7 @@ func (d *Dispatcher) forDelivery(ch Channel, e Event) Event {
 	// A pending close from an older build can already contain the old
 	// combined message that incorrectly described retirement as recovery.
 	if e.identityRetired() {
-		e = RetireFindingEvent(e)
+		e.renderRetirement()
 	}
 	zone := d.installZone()
 	e = d.linkForDelivery(ch, e, zone)
