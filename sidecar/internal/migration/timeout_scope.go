@@ -151,7 +151,8 @@ func (s *timeoutScope) transaction(stmt string) {
 			s.waitState = s.before
 		}
 	case "PREPARE":
-		if !strings.HasPrefix(strings.ToUpper(stmt), "PREPARE TRANSACTION ") {
+		words := scriptWords(stmt)
+		if !words.take("prepare", "transaction") {
 			return
 		}
 		s.clearSettings()
@@ -219,7 +220,7 @@ func timeoutSQL(raw string) string {
 		}
 		i = next
 	}
-	return strings.TrimSpace(clean.String())
+	return trimSQL(clean.String())
 }
 
 // Walk the same SQL tokens used for redaction. The original span is consulted
@@ -230,7 +231,7 @@ func walkClassifiedSQL(sql string, visit func(string, waitState, scriptTokens)) 
 	closed := true
 	start := 0
 	emit := func(end int) {
-		stmt := strings.TrimSpace(clean.String())
+		stmt := trimSQL(clean.String())
 		clean.Reset()
 		if stmt != "" {
 			stmt = collapseWhitespace(stmt)

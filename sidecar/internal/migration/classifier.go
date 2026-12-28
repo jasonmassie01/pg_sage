@@ -72,7 +72,7 @@ func (rc *RegexClassifier) metadataLock(sql string) []DDLClassification {
 		}
 	case reDropNotNull.MatchString(shape), reKeyUsingIndex.MatchString(shape),
 		reNotValid.MatchString(shape) && reAddCheckConstraint.MatchString(shape),
-		reAddColumnDefault.MatchString(shape), provenAdditive(shape):
+		reAddColumnDefault.MatchString(shape), provenAdditive(shape), addUnknownType(sql):
 	default:
 		return nil
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/pg-sage/sidecar/internal/catalogread"
 )
@@ -115,7 +114,7 @@ type Hazard struct {
 // wrapping ErrCatalogUnavailable.
 func Review(ctx context.Context, q catalogread.Querier, sql string,
 	o ReviewOptions) (Report, error) {
-	if strings.TrimSpace(sql) == "" {
+	if trimSQL(sql) == "" {
 		return Report{}, fmt.Errorf("%w: the migration is empty", ErrInvalidMigration)
 	}
 	if len(sql) > MaxReviewBytes {

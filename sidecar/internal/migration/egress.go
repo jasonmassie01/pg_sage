@@ -34,7 +34,7 @@ func scanDDL(sql string) (string, bool) {
 		closed = closed && ok
 		i = next
 	}
-	return strings.TrimSpace(b.String()), closed
+	return trimSQL(b.String()), closed
 }
 
 // scanToken consumes one lexical unit starting at i and returns the
@@ -212,8 +212,13 @@ func splitStatements(clean string) []string {
 	return appendStatement(out, clean[start:])
 }
 
+// PostgreSQL treats non-ASCII whitespace as part of bare identifiers.
+func trimSQL(s string) string {
+	return strings.Trim(s, " \t\r\n\v\f")
+}
+
 func appendStatement(out []string, stmt string) []string {
-	if s := strings.TrimSpace(stmt); s != "" {
+	if s := trimSQL(stmt); s != "" {
 		return append(out, s)
 	}
 	return out

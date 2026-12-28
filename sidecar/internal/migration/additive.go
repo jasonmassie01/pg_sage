@@ -3,7 +3,6 @@ package migration
 import (
 	"errors"
 	"regexp"
-	"strings"
 )
 
 // ErrUntokenizable is SQL text that ends inside a literal, a quoted
@@ -121,10 +120,10 @@ func splitTopLevel(s string) []string {
 			depth--
 		case ',':
 			if depth == 0 {
-				out = append(out, strings.TrimSpace(s[start:i]))
+				out = append(out, trimSQL(s[start:i]))
 				start = i + 1
 			}
 		}
 	}
-	return append(out, strings.TrimSpace(s[start:]))
+	return append(out, trimSQL(s[start:]))
 }

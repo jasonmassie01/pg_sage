@@ -43,9 +43,9 @@ func addColumnAdditive(sub string) bool {
 	typ, def := m[2], ""
 	hasDefault := false
 	if loc := reDefaultClause.FindStringIndex(typ); loc != nil {
-		typ, def, hasDefault = typ[:loc[0]], strings.TrimSpace(typ[loc[1]:]), true
+		typ, def, hasDefault = typ[:loc[0]], trimSQL(typ[loc[1]:]), true
 	}
-	if !reBuiltinType.MatchString(strings.TrimSpace(typ)) {
+	if !reBuiltinType.MatchString(trimSQL(typ)) {
 		return false
 	}
 	if !hasDefault {

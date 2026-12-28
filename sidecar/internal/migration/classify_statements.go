@@ -164,7 +164,7 @@ var regexRules = NewRegexClassifier()
 // additive allowlist as the only proof of a safe form (migration-04a).
 func regexStatement(stmt string, _ int) ([]DDLClassification, bool) {
 	found := regexRules.classifyStatement(stmt)
-	if needsParsedOptions(stmt) {
+	if needsParsedOptions(stmt) || addUnknownType(stmt) {
 		return found, false
 	}
 	if reAlterTable.MatchString(stmt) && hasTopLevelComma(stmt) {

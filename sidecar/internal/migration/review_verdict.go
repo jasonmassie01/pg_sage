@@ -123,7 +123,7 @@ func statementLines(sql string, want int) []int {
 		case token == ";" && sql[i] == ';':
 			found = appendLine(found, sql, start)
 			start = -1
-		case start < 0 && strings.TrimSpace(token) != "":
+		case start < 0 && trimSQL(token) != "":
 			start = i
 		}
 		i = next

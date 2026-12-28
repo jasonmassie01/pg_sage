@@ -29,7 +29,7 @@ func concurrentIndexSQL(sql, fallback string) string {
 		return fallback
 	}
 	return reCreateIndexPrefix.ReplaceAllString(
-		strings.TrimSpace(sql), "CREATE ${1}INDEX CONCURRENTLY ")
+		trimSQL(sql), "CREATE ${1}INDEX CONCURRENTLY ")
 }
 
 // matchConstraintRules checks ADD CHECK, ADD FK without NOT VALID and
@@ -83,7 +83,7 @@ func (rc *RegexClassifier) matchAlterColumnRules(sql string) []DDLClassification
 		// TargetType for refineAlterType to clear it with.
 		if !reUsingOrCollate.MatchString(maskIdentifierWords(m[0])) &&
 			len(reAlterType.FindAllStringIndex(maskIdentifierWords(sql), 2)) == 1 {
-			c.TargetType = strings.TrimSpace(m[2])
+			c.TargetType = trimSQL(m[2])
 		}
 		results = append(results, c)
 	}
@@ -261,4 +261,18 @@ func (t scriptTokens) containsClause(clause ...string) bool {
 		}
 	}
 	return false
+}
+
+// Even a non-built-in type needs an exclusive lock. Its definition might
+// add work that the portable reader cannot prove, so do not offer a rewrite.
+var namedType = regexp.MustCompile("^" + qualifiedRE + "$")
+
+func addUnknownType(sql string) bool {
+	table := reAlterTableRest.FindStringSubmatch(sql)
+	if table == nil {
+		return false
+	}
+	add := reAddColumnDef.FindStringSubmatch(table[3])
+	return add != nil && isColumnIdent(add[1]) && namedType.MatchString(add[2]) &&
+		!reBuiltinType.MatchString(add[2])
 }

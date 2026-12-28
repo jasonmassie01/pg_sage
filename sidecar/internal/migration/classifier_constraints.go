@@ -15,6 +15,8 @@ func (m astMapper) grammarAllowed(root *pg.Node) bool {
 	}
 	return walkMessages(root.ProtoReflect(), func(msg protoreflect.Message) bool {
 		switch c := msg.Interface().(type) {
+		case *pg.IndexStmt:
+			return m.major >= 15 || !c.GetNullsNotDistinct()
 		case *pg.ATAlterConstraint:
 			return !c.GetAlterEnforceability() && !c.GetAlterInheritability()
 		case *pg.Constraint:
