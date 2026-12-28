@@ -158,3 +158,19 @@ func TestReaderBindingDomain(t *testing.T) {
 		t.Errorf("lock evidence lost on unknown domain: %+v", st)
 	}
 }
+
+func TestReaderBindingPreparedBounds(t *testing.T) {
+	t.Parallel()
+	const head = "BEGIN; SET LOCAL lock_timeout=500; "
+	const ddl = "; ALTER TABLE app.t ADD c int"
+	for _, end := range []string{"PREPARE TRANSACTION'gid'", "PREPARE TRANSACTION 'gid'"} {
+		st := readerSafetyLast(t, head+end+ddl, 19)
+		if !st.LockTimeoutMissing || st.Verdict == VerdictSafe {
+			t.Errorf("expired bound after %q: %+v", end, st)
+		}
+	}
+	st := readerSafetyLast(t, head+"PREPARE p AS SELECT 1"+ddl, 19)
+	if st.LockTimeoutMissing {
+		t.Error("preparing a statement ended the transaction")
+	}
+}
