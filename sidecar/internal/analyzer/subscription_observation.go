@@ -21,6 +21,7 @@ type subscriptionChanges struct {
 	retired   []uint32
 	loadErr   error
 	remaining time.Duration
+	rejected  map[string]error
 }
 
 type subscriptionObservation struct {
@@ -147,6 +148,9 @@ func (p *subscriptionChanges) upsert(ctx context.Context, pool *pgxpool.Pool,
 		return upsertOne(ctx, pool, f, ev)
 	}
 	delete(p.changed, f.ObjectIdentifier)
+	if err := p.rejected[f.ObjectIdentifier]; err != nil {
+		return outcomeSkipped, err
+	}
 	var outcome upsertOutcome
 	err := p.boundedWrite(ctx, func(ctx context.Context) error {
 		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {

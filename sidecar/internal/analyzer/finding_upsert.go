@@ -117,12 +117,17 @@ func upsertFindingsObserved(ctx context.Context, pool *pgxpool.Pool, findings []
 	ev Evidence, changes *subscriptionChanges) (UpsertResult, error) {
 	var res UpsertResult
 	var errs []error
-	for i, f := range findings {
+	for i := 0; i < len(findings); i++ {
+		f := findings[i]
 		if excludedFromAdvice(f) {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
 			return res, stopBatch(&res, errs, findings[i:], err)
+		}
+		if n := changes.saveGroup(ctx, pool, findings[i:], ev, &res); n != 0 {
+			i += n - 1
+			continue
 		}
 		outcome, err := changes.upsert(ctx, pool, f, ev)
 		if err == nil {
@@ -302,6 +307,27 @@ func refreshOpenFinding(
 func insertFinding(
 	ctx context.Context, pool findingDB, f Finding, detailJSON []byte,
 ) error {
+	tag, err := pool.Exec(ctx, insertFindingSQL, insertFindingArgs(f, detailJSON)...)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return errUpsertRaced
+	}
+	return nil
+}
+
+const insertFindingSQL = `/* pg_sage analyzer */ INSERT INTO sage.findings
+		 (category, severity, object_type, object_identifier,
+		  title, detail, recommendation, recommended_sql,
+		  rollback_sql, status, last_seen, occurrence_count,
+		  rule_id, impact_score)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'open',now(),1,
+		         $10,$11)
+		 ON CONFLICT (category, object_identifier) WHERE status = 'open'
+		 DO NOTHING`
+
+func insertFindingArgs(f Finding, detailJSON []byte) []any {
 	var ruleID any
 	if f.RuleID != "" {
 		ruleID = f.RuleID
@@ -310,27 +336,11 @@ func insertFinding(
 	if f.ImpactScore != 0 {
 		impactScore = f.ImpactScore
 	}
-	tag, err := pool.Exec(ctx,
-		`/* pg_sage analyzer */ INSERT INTO sage.findings
-		 (category, severity, object_type, object_identifier,
-		  title, detail, recommendation, recommended_sql,
-		  rollback_sql, status, last_seen, occurrence_count,
-		  rule_id, impact_score)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'open',now(),1,
-		         $10,$11)
-		 ON CONFLICT (category, object_identifier) WHERE status = 'open'
-		 DO NOTHING`,
+	return []any{
 		f.Category, f.Severity, f.ObjectType, f.ObjectIdentifier,
 		f.Title, detailJSON, f.Recommendation, f.RecommendedSQL,
 		f.RollbackSQL, ruleID, impactScore,
-	)
-	if err != nil {
-		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return errUpsertRaced
-	}
-	return nil
 }
 
 // findingDetailJSON is the stored detail: the producer's Detail plus its
