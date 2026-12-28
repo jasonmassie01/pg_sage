@@ -33,6 +33,10 @@ func (p *signalWaitProbe) Run(_ context.Context, id probes.ID, _ probes.Args) pr
 	r.Rows = []probes.Row{{"wait_event_type": "LWLock", "wait_event": "WALWrite",
 		"query_id": nil, "in_current_database": true, "backends": int64(8),
 		"active_backends": int64(10)}}
+	if p.state == "buffer" {
+		r.Rows[0]["wait_event_type"], r.Rows[0]["wait_event"] = "Buffer", "BufferShared"
+		r.Rows[0]["backends"], r.Rows[0]["active_backends"] = int64(12), int64(14)
+	}
 	if p.state == "malformed" {
 		delete(r.Rows[0], "wait_event_type")
 	}
