@@ -10,12 +10,14 @@ import (
 // still gets every regex rule match, so the deterministic lock floor is
 // never lower than the regex path's.
 func astStatement(stmt string, version int) ([]DDLClassification, bool) {
-	major := serverMajor(version)
+	m := astMapper{stmt: stmt, major: serverMajor(version)}
 	tree, err := parseStatement(stmt)
 	if err != nil || len(tree.GetStmts()) != 1 {
+		if found, ok := m.reviewExtension(); ok {
+			return found, true
+		}
 		return regexRules.classifyStatement(stmt), false
 	}
-	m := astMapper{stmt: stmt, major: major}
 	root := tree.GetStmts()[0].GetStmt()
 	found, known := m.statement(root)
 	known = known && m.grammarAllowed(root)
@@ -80,6 +82,12 @@ func (m astMapper) rule(id string, rv *pg_query.RangeVar) DDLClassification {
 // form the mapping knows. Statements outside the table are unrecognized.
 func (m astMapper) statement(n *pg_query.Node) ([]DDLClassification, bool) {
 	switch s := n.GetNode().(type) {
+	case *pg_query.Node_InsertStmt:
+		return m.conflictNothing(s.InsertStmt)
+	case *pg_query.Node_CopyStmt:
+		return m.copyOperation(s.CopyStmt, false)
+	case *pg_query.Node_GrantStmt:
+		return m.grant(s.GrantStmt)
 	case *pg_query.Node_IndexStmt:
 		return m.createIndex(s.IndexStmt), true
 	case *pg_query.Node_AlterTableStmt:

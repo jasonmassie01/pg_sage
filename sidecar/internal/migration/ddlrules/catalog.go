@@ -24,6 +24,8 @@ func Catalog() []Rule {
 	rules = append(rules, formRules()...)
 	rules = append(rules, swapFormRules()...)
 	rules = append(rules, enforcementRules()...)
+	rules = append(rules, repackRules()...)
+	rules = append(rules, dataRules()...)
 	return rules
 }
 

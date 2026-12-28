@@ -18,3 +18,8 @@ const parserAvailable = false
 func parseStatement(string) (*pg_query.ParseResult, error) {
 	return nil, sqlast.ErrUnavailable
 }
+
+// Extended syntax requires native token boundaries and tree validation.
+func (astMapper) reviewExtension() ([]DDLClassification, bool) {
+	return nil, false
+}

@@ -60,6 +60,9 @@ func guardedRewrite(sr StatementReview, risks []*DDLRisk, note string) (string, 
 		return "", note
 	}
 	for _, r := range risks {
+		if strings.HasPrefix(r.RuleID, "ddl_repack") {
+			return "", joinNote(note, "Rehearse the rebuild and confirm it separately.")
+		}
 		if r.RuleID == "ddl_constraint_disabled" || r.RuleID == "ddl_constraint_enforce" {
 			return "", joinNote(note, "Review the constraint and existing values before changing it.")
 		}
