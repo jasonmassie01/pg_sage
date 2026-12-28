@@ -28,6 +28,9 @@ type mxShard struct {
 	Families string `yaml:"families"`
 }
 
+const legacyMatrixImage = "${{ matrix.pg != '19' && format( '" +
+	ciImageRepo + ":0.8.2-pg{0}-r2', matrix.pg) || '' }}"
+
 type mxJob struct {
 	Needs           any    `yaml:"needs"`
 	If              string `yaml:"if"`
@@ -43,6 +46,9 @@ type mxJob struct {
 		Postgres struct {
 			Image string `yaml:"image"`
 		} `yaml:"postgres"`
+		Exclusive struct {
+			Image string `yaml:"image"`
+		} `yaml:"postgres-exclusive"`
 	} `yaml:"services"`
 	Steps []relStep `yaml:"steps"`
 }
@@ -99,10 +105,43 @@ func assertMatrixMajors(t *testing.T, name string, job mxJob) {
 	if ff := job.Strategy.FailFast; ff == nil || *ff {
 		t.Errorf("%s fail-fast is not false: one leg's failure would cancel the rest", name)
 	}
-	if !strings.HasPrefix(job.Services.Postgres.Image, ciImageRepo+":0.8.2-pg${{ matrix.pg }}-") {
-		t.Errorf("%s service image %q, want the CI image of matrix.pg", name,
-			job.Services.Postgres.Image)
+	assertMatrixServers(t, name, job)
+}
+
+func assertMatrixServers(t *testing.T, name string, job mxJob) {
+	t.Helper()
+	for _, image := range []string{job.Services.Postgres.Image, job.Services.Exclusive.Image} {
+		if expr(image) != legacyMatrixImage {
+			t.Errorf("%s: service %q, want only the conditional 14-18 image", name, image)
+		}
 	}
+	steps := relJob{Steps: job.Steps}
+	legacy := stepIndex(steps, ciVerify, "job.services.postgres-exclusive.id")
+	local := stepIndex(steps, "node scripts/ci/pg19/servers.mjs start")
+	test := stepIndex(steps, "go test ")
+	stop := stepIndex(steps, "node scripts/ci/pg19/servers.mjs stop")
+	if legacy < 0 || local < 0 || test <= legacy || test <= local || stop <= test {
+		t.Fatalf("%s: legacy %d, local %d, test %d, stop %d", name, legacy, local, test, stop)
+	}
+	if !strings.Contains(job.Steps[legacy].If, "matrix.pg != '19'") ||
+		!strings.Contains(job.Steps[local].If, "matrix.pg == '19'") ||
+		!strings.Contains(job.Steps[stop].If, "always()") ||
+		!strings.Contains(job.Steps[stop].If, "matrix.pg == '19'") ||
+		!strings.Contains(job.Steps[stop].If, "steps.pg19.outputs.pair != ''") {
+		t.Errorf("%s: server selection or cleanup is not guarded", name)
+	}
+}
+
+func TestIntegrationCoversEveryNonReferenceMajor(t *testing.T) {
+	job := mxJobNamed(t, loadMatrixJobs(t), "integration-matrix")
+	want := []string{"14", "15", "16", "18", "19"}
+	if !slices.Equal(job.Strategy.Matrix.PG, want) {
+		t.Errorf("integration matrix %q, want %q", job.Strategy.Matrix.PG, want)
+	}
+	if ff := job.Strategy.FailFast; ff == nil || *ff {
+		t.Error("the integration matrix must run every major even after a failure")
+	}
+	assertMatrixServers(t, "integration-matrix", job)
 }
 
 func TestBenchRunsAsAPgByShardMatrix(t *testing.T) {

@@ -15,7 +15,7 @@ import (
 
 // No concurrent access tests: ParseRules and Check keep no shared state.
 
-var allMajors = []int{14, 15, 16, 17, 18}
+var allMajors = []int{14, 15, 16, 17, 18, 19}
 
 type gatedSkip struct {
 	pkg, test, text string
@@ -27,16 +27,16 @@ type gatedSkip struct {
 var pg15GatedSkips = []gatedSkip{
 	{"internal/collector", "TestCapabilities_StalePG16VersionOnPG17",
 		"capabilities_db_test.go:274: needs a PG17+ server, have 150019", []int{14, 15, 16}},
-	// Its mirror runs on 14 to 16 and skips on 17 and 18; the PG17 host run
+	// Its mirror runs on 14 to 16 and skips on 17 and up; the PG17 host run
 	// of the collector package found it UNLISTED too.
 	{"internal/collector", "TestCapabilities_StalePG17VersionOnPG14",
-		"capabilities_db_test.go:316: needs a pre-17 server, have 170010", []int{17, 18}},
+		"capabilities_db_test.go:316: needs a pre-17 server, have 170010", []int{17, 18, 19}},
 	{"internal/collector", "TestCapabilities_IOGateFollowsLiveVersion",
 		"capabilities_db_test.go:299: needs a PG16+ server (pg_stat_io), have 150019",
 		[]int{14, 15}},
 	{"internal/collector", "TestCollectSystem_MissingNumDoneFallsBack",
 		"checkpoint_split_test.go:143: needs PG 17 (pg_stat_checkpointer without num_done)," +
-			" server is 150019", []int{14, 15, 16, 18}},
+			" server is 150019", []int{14, 15, 16, 18, 19}},
 	{"internal/collector", "TestCollect_FailedExtraIsUnavailableNotEmpty/io",
 		"extras_unavailable_db_test.go:66: pg_stat_io is not read below PG16 (server 150019)",
 		[]int{14, 15}},
@@ -94,7 +94,7 @@ func contains(majors []int, pg int) bool {
 	return false
 }
 
-// Boundary: each gate is checked at every major from 14 to 18, so a rule
+// Boundary: each gate is checked at every major from 14 to 19, so a rule
 // one major too wide (allowing the skip where the feature exists) or too
 // narrow (failing the leg that lacks it) fails here.
 func TestRepoAllowlistAllowsPG15GatedSkipsOnlyBelowTheirMajor(t *testing.T) {
