@@ -150,9 +150,10 @@ func alterSeqNode(opts ...string) *pg_query.Node {
 // the values a live default hands out.
 func TestASTTreeAlterSequence(t *testing.T) {
 	for _, opts := range [][]string{{"owned_by"}, {"as"}, {"as", "owned_by"}} {
-		if found, known := testMapper.statement(alterSeqNode(opts...)); !known || len(found) != 0 {
-			t.Fatalf("ALTER SEQUENCE %v: %v known %v, want a safe form",
-				opts, ruleIDs(found), known)
+		found, known := testMapper.statement(alterSeqNode(opts...))
+		if !known || len(found) != 1 || found[0].LockLevel != lockShareRowExclusive ||
+			found[0].SchemaName != "app" || found[0].TableName != "s" {
+			t.Fatalf("ALTER SEQUENCE %v: %+v known %v, want lock on app.s", opts, found, known)
 		}
 	}
 	for _, opts := range [][]string{{"restart"}, {"owned_by", "increment"}, {}} {

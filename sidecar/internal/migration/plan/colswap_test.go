@@ -100,7 +100,7 @@ func TestColumnSwapLockLevelsAndTransaction(t *testing.T) {
 		"validate_not_null_proof": "SHARE UPDATE EXCLUSIVE",
 		"build_unique_index":      "SHARE UPDATE EXCLUSIVE", "begin": LockNone,
 		"lock_tables": "ACCESS EXCLUSIVE", "rename_old_column": "ACCESS EXCLUSIVE",
-		"add_referencing_fk": "SHARE ROW EXCLUSIVE", "move_sequence": "ACCESS SHARE",
+		"add_referencing_fk": "SHARE ROW EXCLUSIVE", "move_sequence": "SHARE ROW EXCLUSIVE",
 		"commit": LockNone, "validate_referencing_fk": "SHARE UPDATE EXCLUSIVE",
 		"drop_sync_function": "ACCESS EXCLUSIVE", "drop_old_column": "ACCESS EXCLUSIVE",
 		"drop_sync_trigger": "ACCESS EXCLUSIVE",

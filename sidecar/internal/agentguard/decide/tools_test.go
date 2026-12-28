@@ -154,7 +154,6 @@ func TestClassifyDDLAllowlistStaysAdditive(t *testing.T) {
 		"CREATE TABLE app.t (id int)",
 		"CREATE TABLE IF NOT EXISTS app.unique_users (id bigint, note text)",
 		"CREATE VIEW app.v AS SELECT id FROM app.t",
-		"CREATE OR REPLACE VIEW app.v AS SELECT id FROM app.t",
 		"CREATE SCHEMA app2",
 		"CREATE SCHEMA IF NOT EXISTS app2 AUTHORIZATION owner_role",
 		"COMMENT ON TABLE app.t IS 'rename this later; it has a trigger'",
@@ -163,6 +162,7 @@ func TestClassifyDDLAllowlistStaysAdditive(t *testing.T) {
 	)
 	requireClass(t, CapDDLLocking,
 		"ALTER TABLE app.t ADD COLUMN c int",
+		"CREATE OR REPLACE VIEW app.v AS SELECT id FROM app.t",
 		"ALTER TABLE app.t ADD COLUMN renamed_at timestamptz",
 		"ALTER TABLE IF EXISTS ONLY app.t ADD COLUMN IF NOT EXISTS c varchar(20)",
 		"ALTER TABLE app.t ADD COLUMN a numeric(10, 2), ADD COLUMN b text[]",
