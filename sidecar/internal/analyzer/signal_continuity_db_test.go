@@ -19,6 +19,8 @@ func TestSignalContinuityDatabase(t *testing.T) {
 	if err := schema.Bootstrap(context.Background(), f.sub); err != nil {
 		t.Fatal(err)
 	}
+	// Scenarios share a database and therefore a durable collection clock.
+	nextAt := subT0
 	for name, test := range map[string]func(*testing.T, *signalHistory){
 		"insert retry":          func(t *testing.T, h *signalHistory) { signalRetry(t, h, false) },
 		"restart after failure": func(t *testing.T, h *signalHistory) { signalRetry(t, h, true) },
@@ -33,7 +35,8 @@ func TestSignalContinuityDatabase(t *testing.T) {
 			d := &alertingDispatcher{}
 			a.WithDispatcher(d)
 			a.WithDatabaseName("orders")
-			h := &signalHistory{a: a, d: d, at: subT0}
+			h := &signalHistory{a: a, d: d, at: nextAt}
+			defer func() { nextAt = h.at }()
 			// Empty catalog disassociates the preceding scenario's OIDs.
 			h.readCounters(t)
 			test(t, h)
