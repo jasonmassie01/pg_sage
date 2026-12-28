@@ -7,8 +7,15 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// Both the existing pool and an observation transaction can write a finding.
+type findingDB interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
 
 // UpsertResult reports what UpsertFindingsWithResult did with each
 // finding so callers can notify only on genuinely new information.
@@ -103,6 +110,11 @@ func UpsertFindingsWithResult(
 func UpsertFindingsObserved(
 	ctx context.Context, pool *pgxpool.Pool, findings []Finding, ev Evidence,
 ) (UpsertResult, error) {
+	return upsertFindingsObserved(ctx, pool, findings, ev, nil)
+}
+
+func upsertFindingsObserved(ctx context.Context, pool *pgxpool.Pool, findings []Finding,
+	ev Evidence, changes *subscriptionChanges) (UpsertResult, error) {
 	var res UpsertResult
 	var errs []error
 	for i, f := range findings {
@@ -112,7 +124,7 @@ func UpsertFindingsObserved(
 		if err := ctx.Err(); err != nil {
 			return res, stopBatch(&res, errs, findings[i:], err)
 		}
-		outcome, err := upsertOne(ctx, pool, f, ev)
+		outcome, err := changes.upsert(ctx, pool, f, ev)
 		if err == nil {
 			res.record(outcome, f)
 			continue
@@ -123,6 +135,9 @@ func UpsertFindingsObserved(
 		if connectionLost(err) {
 			return res, stopBatch(&res, errs, findings[i+1:], err)
 		}
+	}
+	if err := changes.finish(ctx, pool); err != nil {
+		errs = append(errs, err)
 	}
 	return res, errors.Join(errs...)
 }
@@ -139,7 +154,7 @@ func stopBatch(res *UpsertResult, errs []error, rest []Finding, cause error) err
 // upsertOne persists f, retrying once when a concurrent upserter opened
 // the same identity between this call's read and its write.
 func upsertOne(
-	ctx context.Context, pool *pgxpool.Pool, f Finding, ev Evidence,
+	ctx context.Context, pool findingDB, f Finding, ev Evidence,
 ) (upsertOutcome, error) {
 	outcome, err := upsertAttempt(ctx, pool, f, ev)
 	if errors.Is(err, errUpsertRaced) {
@@ -149,7 +164,7 @@ func upsertOne(
 }
 
 func upsertAttempt(
-	ctx context.Context, pool *pgxpool.Pool, f Finding, ev Evidence,
+	ctx context.Context, pool findingDB, f Finding, ev Evidence,
 ) (upsertOutcome, error) {
 	suppressed, err := suppressionActive(ctx, pool, f)
 	if err != nil {
@@ -188,7 +203,7 @@ type openRow struct {
 }
 
 func lookupOpenFinding(
-	ctx context.Context, pool *pgxpool.Pool, f Finding,
+	ctx context.Context, pool findingDB, f Finding,
 ) (openRow, error) {
 	var r openRow
 	var persisted *int64
@@ -227,7 +242,7 @@ func openDetailJSON(f Finding, open openRow) ([]byte, error) {
 // suppressionActive reports whether an operator suppression currently
 // covers f's identity. suppressed_until NULL means "until unsuppressed".
 func suppressionActive(
-	ctx context.Context, pool *pgxpool.Pool, f Finding,
+	ctx context.Context, pool findingDB, f Finding,
 ) (bool, error) {
 	var active bool
 	err := pool.QueryRow(ctx,
@@ -269,7 +284,7 @@ func refreshArgs(f Finding, detailJSON []byte) []any {
 // refreshed proposal never pairs new forward SQL with a stale rollback
 // (C04). rule_id / impact_score are only refreshed when supplied.
 func refreshOpenFinding(
-	ctx context.Context, pool *pgxpool.Pool,
+	ctx context.Context, pool findingDB,
 	id string, f Finding, detailJSON []byte,
 ) error {
 	_, err := pool.Exec(ctx,
@@ -285,7 +300,7 @@ func refreshOpenFinding(
 // concurrent upserter that opened the identity first (idx_findings_dedup)
 // yields errUpsertRaced so the caller refreshes that row instead.
 func insertFinding(
-	ctx context.Context, pool *pgxpool.Pool, f Finding, detailJSON []byte,
+	ctx context.Context, pool findingDB, f Finding, detailJSON []byte,
 ) error {
 	var ruleID any
 	if f.RuleID != "" {

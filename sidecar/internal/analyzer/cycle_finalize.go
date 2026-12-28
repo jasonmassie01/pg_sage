@@ -101,7 +101,14 @@ func (a *Analyzer) finalizeCycle(
 func (a *Analyzer) persistFindings(ctx context.Context, findings []Finding) (
 	published []Finding, upsertErr, filterErr error) {
 	findings = bindOrdinarySignals(a.databaseName, findings)
-	res, upsertErr := UpsertFindingsObserved(ctx, a.pool, findings, a.cycleEvidence())
+	var changes *subscriptionChanges
+	if e := a.eval; e != nil && e.subscriptions != nil {
+		if e.subscriptions.loadErr != nil || (e.ok["subscription_errors"] &&
+			!e.hasFailed("subscription_errors")) {
+			changes = e.subscriptions
+		}
+	}
+	res, upsertErr := upsertFindingsObserved(ctx, a.pool, findings, a.cycleEvidence(), changes)
 	if upsertErr != nil {
 		a.logFn("ERROR", "analyzer: %d of %d findings not persisted: %v",
 			len(res.Failed), len(findings), upsertErr)

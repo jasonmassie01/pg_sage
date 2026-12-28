@@ -124,6 +124,7 @@ func (a *Analyzer) loadCycleInputs(ctx context.Context, current *collector.Snaps
 	a.loadCycleCatalogState(ctx)
 	a.loadExtensionState(ctx)
 	a.prepareUnusedClock(ctx, current)
+	a.prepareSubscriptions(ctx, current)
 }
 
 // claimFreshSnapshot reports whether latest is newer than the snapshot the
@@ -155,6 +156,9 @@ func (a *Analyzer) runSnapshotRules(
 	for _, rule := range AllRules {
 		if a.ruleDisabled(rule) {
 			continue // resolved as rule_disabled, not failed (market-11)
+		}
+		if rule.Name == "subscription_errors" && a.eval.hasFailed(rule.Name) {
+			continue
 		}
 		if rule.Name == "checkpoint_pressure" && a.extras != nil {
 			out = append(out, a.checkpointEvidence(current)...)
