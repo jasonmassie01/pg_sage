@@ -925,7 +925,10 @@ Use `detail.subscription` for the current display name and `detail.subscription_
 for its catalog identity. A rename keeps the same alert and suppression. Recreating
 a subscription with the old name gives the replacement its own history. If the name
 changes while the evidence is incomplete, pg_sage retires stale manual advice from
-the held alert. Wait for a complete reading before considering a change.
+the held alert. Suppression and restoration also remove old manual commands.
+When `detail.evidence_pending` is true, the counters and name can be historical.
+Wait for a complete reading before considering a change. A restored alert can
+close on that reading if the original subscription has gone away.
 
 Older snapshots without an OID retain the legacy key `subscription:<name>`.
 Historical alerts stay in the database. A complete catalog reading with OIDs can
@@ -944,8 +947,12 @@ catalog fits within the limit.
 - From PostgreSQL 18, `conflicts` adds context. A conflict may already be counted as
   an apply error, so pg_sage excludes conflict subtotals from `error_count`.
 
-**Detail** also includes `enabled`, `worker_running`, `error_count_delta` when known,
-`latest_end_lsn` and `latest_end_time` when reported.
+**Detail** includes `enabled`, `worker_running` and, when reported, `latest_end_lsn`,
+`latest_end_time` and the last statistics reset time (`stats_reset`). With a baseline,
+`error_count_delta` gives the total number of new errors. Each measured counter
+also has a delta, such as `sync_seq_error_count_delta` on PostgreSQL 19.
+`counters_reset` is true if the reset timestamp changed or a counter decreased.
+In that case each delta is the count since the reset, even if the total stayed the same.
 
 **What to do**
 For synchronization failures, check the affected objects and permissions on both servers.
