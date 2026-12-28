@@ -2687,15 +2687,15 @@ explosions**, **replication lag** and **LWLock contention**. Their triggers are 
 incidents for "checkpoints are occurring too frequently", temp files, replication conflicts and
 replication lag (`replication_lag_increasing`), plus a deterministic detector that samples the
 database once per trigger poll (only while `sre.automatic_start` is on). The detector opens one
-episode at a time per family, with conservative default thresholds (`sre.detectors.*`, below):
+episode at a time per family. The default thresholds are under `sre.detectors.*`.
 A checkpoint storm needs at least 3 requested checkpoints in 5 minutes, outnumbering timed
 checkpoints. A temp-file episode needs 1 GiB of writes in this database in 5 minutes.
 Contention needs 8 or more backends waiting on one modeled wait class in 3 consecutive
 complete polls. This includes PostgreSQL 19 Buffer waits. A new episode in the same family
 waits 30 minutes after the previous one started.
 
-If a wait poll fails or reaches its row limit with more data unread, pg_sage begins counting
-consecutive polls again. While those gaps or above-threshold readings continue, the wait
+If a wait poll fails, contains an incomplete row or leaves data unread at the row limit,
+pg_sage starts counting consecutive polls again. While gaps or high readings continue, the wait
 incident stays open. Its evidence timestamp advances only with a confirmed observation.
 A complete poll below the threshold allows resolution. If polling stops entirely, the hold
 expires after `rca.stale_after_hours`. An operator can still resolve the incident at any time.

@@ -923,18 +923,23 @@ cannot transfer its error counts to another.
 Both subscription findings use `subscription-oid:<oid>` within the monitored database.
 Use `detail.subscription` for the current display name and `detail.subscription_oid`
 for its catalog identity. A rename keeps the same alert and suppression. Recreating
-a subscription with the old name gives the replacement its own history. If the name
-changes while the evidence is incomplete, pg_sage retires stale manual advice from
-the held alert. Suppression and restoration also remove old manual commands.
-When `detail.evidence_pending` is true, the counters and name can be historical.
-Wait for a complete reading before considering a change. A restored alert can
-close on that reading if the original subscription has gone away.
+a subscription with the old name gives the replacement its own history.
+
+When `detail.evidence_pending` is true, the name and counters describe an earlier
+observation. A missing catalog, unreadable counters or an unconfirmed baseline can
+leave an alert open. pg_sage withdraws any prior command, including when an alert
+is suppressed or restored. Wait for a complete reading before considering a change.
 
 Older snapshots without an OID retain the legacy key `subscription:<name>`.
-Historical alerts stay in the database. A complete catalog reading with OIDs can
-close a legacy alert and open a new one under its measured identity. A name alone
-cannot prove continuity. Review name-based routing and suppressions when upgrading.
-Reapply a suppression only after confirming the replacement's identity.
+An open legacy alert stays open while a reading for the same name is undecided.
+Once pg_sage can evaluate that subscription, it tracks the measured OID separately.
+A name alone cannot prove continuity. Review name-based routing and suppressions
+when upgrading. Reapply a suppression only after confirming the replacement's identity.
+
+**Retired** means the old identity left monitoring. The old page closes on its own
+key and its row records `status=resolved` and `detail.resolution=identity_retired`.
+Recovery remains unverified. A separate alert may describe a replacement. A normal
+recovery requires a complete reading of the same identity.
 
 If a database has over 200 subscriptions, pg_sage marks the subscription reading
 unavailable. Existing alerts stay open. New error and lag checks resume when the
@@ -957,10 +962,13 @@ In that case each delta is the count since the reset, even if the total stayed t
 **What to do**
 For synchronization failures, check the affected objects and permissions on both servers.
 For apply failures, identify the failed transaction and repair its cause. pg_sage never
-runs subscription DDL. Apply-only findings can include `manual_sql` and
-`approval_required` for a disabled subscription's `ENABLE` or an enabled subscription's
-`SKIP`. Skipping a transaction loses its changes on the subscriber. These manual actions
-require approval. A synchronization failure has no skip template.
+runs subscription DDL. The findings API and alert notifications withhold reusable
+commands because the name could refer to a different subscription by the time you
+read them. A current apply-only record in `sage.findings` can include `detail.manual_sql`
+and `detail.approval_required` for compatibility. Confirm the live subscription OID,
+name and state before acting. Re-enabling retries the failure. Skipping a transaction
+loses its changes on the subscriber. Both actions require approval. A synchronization
+failure has no skip template.
 
 ---
 
