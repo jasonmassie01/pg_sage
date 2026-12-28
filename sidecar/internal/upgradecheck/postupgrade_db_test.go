@@ -47,11 +47,11 @@ func postUpgradeStore(t *testing.T) liveDB {
 func postUpgradeFixture(t *testing.T, extraTables ...string) liveDB {
 	t.Helper()
 	d := postUpgradeStore(t)
-	prepareUpgradeFixture(t, d, 17, extraTables...)
+	prepareUpgradeFixture(t, d, 0, 17, extraTables...)
 	return d
 }
 
-func prepareUpgradeFixture(t *testing.T, d liveDB, major int, extraTables ...string) {
+func prepareUpgradeFixture(t *testing.T, d liveDB, source, major int, extraTables ...string) {
 	t.Helper()
 	d.exec(t, `CREATE TABLE public.notes (id int PRIMARY KEY, a text COLLATE "en-US-x-icu")
 		WITH (autovacuum_enabled = false)`,
@@ -61,7 +61,8 @@ func prepareUpgradeFixture(t *testing.T, d liveDB, major int, extraTables ...str
 		 SELECT g AS id FROM generate_series(1, 2000) g`,
 		`UPDATE pg_catalog.pg_collation SET collversion = '0.0'
 		 WHERE collname = 'en-US-x-icu'`)
-	b := Brief{Database: d.name, Target: BriefVersion{Major: major}, Method: PGUpgrade,
+	b := Brief{Database: d.name, Source: BriefVersion{Major: source},
+		Target: BriefVersion{Major: major}, Method: PGUpgrade,
 		QueryTime: QueryTimeSection{Section: Section{State: SectionKnown}, Total: 2,
 			Items: []TableShare{
 				{Table: "public.notes", Share: 0.7, QueryIDs: []int64{11}},
