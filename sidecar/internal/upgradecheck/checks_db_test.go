@@ -181,7 +181,8 @@ func assertU3(t *testing.T, d liveDB, u3 Check) {
 		want = Unknown
 		if !strings.Contains(u3.Reason, "wal_level=logical") ||
 			!strings.Contains(u3.Reason, "max_replication_slots") ||
-			strings.Contains(u3.Reason, "output_plugin_libraries") {
+			!strings.Contains(u3.Reason, "output_plugin_libraries") ||
+			!strings.Contains(u3.Reason, "if available") {
 			t.Errorf("PG17 to 18 target prerequisites: %s", u3.Reason)
 		}
 	}

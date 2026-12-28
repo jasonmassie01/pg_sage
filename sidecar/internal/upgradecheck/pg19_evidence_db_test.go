@@ -164,6 +164,7 @@ func checkTransferFacts(t *testing.T, source int, c Check, b Brief, name string,
 	if sub {
 		if !strings.Contains(c.Reason, "pg_subscription_rel") ||
 			!strings.Contains(c.Reason, "pg_replication_origin") ||
+			!strings.Contains(c.Reason, "max_active_replication_origins") ||
 			!strings.Contains(step, "disabled") || strings.Contains(step, "resume") ||
 			strings.Contains(c.Reason, "max_replication_slots") {
 			t.Errorf("subscriber needs sync and origin evidence only: %+v %+v", c, sp)
@@ -172,8 +173,10 @@ func checkTransferFacts(t *testing.T, source int, c Check, b Brief, name string,
 	}
 	if !strings.Contains(c.Reason, "max_replication_slots") ||
 		!strings.Contains(c.Reason, "wal_level") ||
-		strings.Contains(c.Reason+step, "output_plugin_libraries") != (b.Target.Major >= 19) ||
-		(b.Target.Major == 18 && !strings.Contains(step, "wal_level=logical")) {
+		!strings.Contains(c.Reason, "output_plugin_libraries") ||
+		!strings.Contains(step, "output_plugin_libraries") ||
+		(b.Target.Major == 18 && (!strings.Contains(step, "wal_level=logical") ||
+			!strings.Contains(step, "if available"))) {
 		t.Errorf("slot requirements for %d: %+v %+v", b.Target.Major, c, sp)
 	}
 }

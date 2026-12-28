@@ -116,7 +116,8 @@ func assertBriefSlot(t *testing.T, sp SlotSection, slot string, source, target i
 	if source >= 17 {
 		if sp.State != SectionUnknown || !strings.Contains(sp.Reason, "max_replication_slots") ||
 			!strings.Contains(step, "wal_level=logical") ||
-			strings.Contains(sp.Reason+step, "output_plugin_libraries") ||
+			!strings.Contains(sp.Reason, "output_plugin_libraries") ||
+			!strings.Contains(step, "if available") ||
 			strings.Contains(step, "carried by pg_upgrade") {
 			t.Fatalf("PG%d to PG%d needs destination checks: %+v", source, target, sp)
 		}
