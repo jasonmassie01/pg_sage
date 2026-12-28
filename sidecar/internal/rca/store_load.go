@@ -31,7 +31,7 @@ SELECT id::text, detected_at, COALESCE(last_detected_at, detected_at),
        COALESCE(recommended_sql, ''), COALESCE(rollback_sql, ''),
        COALESCE(action_risk, ''), source, confidence::float8,
        COALESCE(database_name, ''), occurrence_count, escalated_at,
-       COALESCE(previous_incident_id::text, ''), log_occurrences, xmin::text,
+       COALESCE(previous_incident_id::text, ''), log_occurrences, ` + waitVersionSQL + `,
        COALESCE((causal_chain->0->'wait_revision')::text,'0')
 FROM sage.incidents
 WHERE resolved_at IS NULL`
@@ -104,7 +104,11 @@ func (e *Engine) mergeHydrated(loaded []Incident, name string) {
 			inc.DatabaseName = name // adopt legacy rows
 		}
 		e.incidents = append(e.incidents, inc)
-		e.trackFor(inc.ID).persisted = true
+		state := e.trackFor(inc.ID)
+		state.persisted = true
+		if inc.waitVersion != "" {
+			state.written = storedFingerprint(&inc)
+		}
 	}
 }
 

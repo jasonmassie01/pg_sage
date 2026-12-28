@@ -50,7 +50,7 @@ type Incident struct {
 	// the current state (lock chains): merging one into an open incident
 	// refreshes that incident's evidence instead of keeping the first.
 	liveEvidence bool
-	// PostgreSQL tuple version of the wait evidence this writer observed.
+	// Exact stored wait evidence this writer observed, excluding narration.
 	waitVersion string
 }
 

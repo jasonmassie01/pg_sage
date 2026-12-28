@@ -37,7 +37,7 @@ ON CONFLICT (id) DO NOTHING
 RETURNING COALESCE(n.previous_incident_id::text, ''),
     (SELECT p.resolved_at FROM sage.incidents p WHERE p.id = n.previous_incident_id),
     COALESCE((SELECT p.severity FROM sage.incidents p
-              WHERE p.id = n.previous_incident_id), ''), n.xmin::text`
+              WHERE p.id = n.previous_incident_id), ''), ` + waitVersionSQL
 
 const updateIncidentSQL = `/* pg_sage */
 UPDATE sage.incidents SET
@@ -58,8 +58,8 @@ UPDATE sage.incidents SET
     rollback_sql      = $14,
     action_risk       = $15
 WHERE id = $1 AND resolved_at IS NULL
-    AND ($16::text IS NULL OR xmin::text = $16)
-RETURNING xmin::text`
+    AND ($16::text IS NULL OR ` + waitVersionSQL + ` = $16)
+RETURNING ` + waitVersionSQL
 
 const readResolutionSQL = `/* pg_sage */
 SELECT resolved_at, COALESCE(resolved_by, ''),

@@ -44,8 +44,20 @@ func (e *Engine) waitRowsReady(ctx context.Context) bool {
 	return len(invalid) == 0
 }
 
-// Use the stored tuple version only as an equality token. An unacknowledged
-// insert has no token, so it must adopt the existing row before any update.
+// Hydration, INSERT and UPDATE return the same predecessor for one wait.
+// Compare the evidence and lifecycle fields owned by the incident writer.
+// Narration is written independently. Using xmin here would discard a real
+// change whenever a model completed its summary between detector polls.
+// Epoch timestamps avoid differences between session time zones.
+const waitVersionSQL = `CASE WHEN '` + signalid.SRELWLockContention + `' = ANY(signal_ids)
+    THEN jsonb_build_array(database_name, source, signal_ids, affected_objects,
+        extract(epoch FROM last_detected_at), severity, root_cause, causal_chain,
+        occurrence_count, extract(epoch FROM escalated_at),
+        recommended_sql, rollback_sql, action_risk)::text
+    ELSE '' END`
+
+// An unacknowledged insert has no matching predecessor and must adopt
+// the existing row before updating it. Other signal families opt out.
 func waitPredecessor(inc *Incident) *string {
 	if containsSignal(inc.SignalIDs, signalid.SRELWLockContention) {
 		return &inc.waitVersion
