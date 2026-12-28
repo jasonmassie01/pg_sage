@@ -152,7 +152,7 @@ func TestRun_HappyPathFixture(t *testing.T) {
 	if u2.Status != Unknown || u2.Total != 1 || u2.Rows[0]["extension"] != "pg_trgm" {
 		t.Fatalf("U2 = %+v, want unknown listing pg_trgm", u2)
 	}
-	assertU3(t, d, mustCheck(t, rep, "U3"))
+	assertU3(t, d, 18, mustCheck(t, rep, "U3"))
 	assertU5(t, d, mustCheck(t, rep, "U5"))
 	if u4 := mustCheck(t, rep, "U4"); checksumsOff(t, d) != (u4.Status == Block) {
 		t.Fatalf("U4 = %+v, want block exactly when checksums are off", u4)
@@ -169,7 +169,7 @@ func TestRun_HappyPathFixture(t *testing.T) {
 	}
 }
 
-func assertU3(t *testing.T, d liveDB, u3 Check) {
+func assertU3(t *testing.T, d liveDB, target int, u3 Check) {
 	t.Helper()
 	if u3.Total != 1 || len(u3.Rows) != 1 || u3.Rows[0]["kind"] != "slot" ||
 		u3.Rows[0]["plugin"] != "test_decoding" || u3.Rows[0]["database"] != d.name {
@@ -179,11 +179,16 @@ func assertU3(t *testing.T, d liveDB, u3 Check) {
 	if d.major >= 17 {
 		// Transfer is supported, but the source cannot prove destination capacity.
 		want = Unknown
-		if !strings.Contains(u3.Reason, "wal_level=logical") ||
-			!strings.Contains(u3.Reason, "max_replication_slots") ||
-			!strings.Contains(u3.Reason, "output_plugin_libraries") ||
-			!strings.Contains(u3.Reason, "if available") {
-			t.Errorf("PG17 to 18 target prerequisites: %s", u3.Reason)
+		wal := "wal_level=logical"
+		plugin := "output_plugin_libraries if available"
+		if target >= 19 {
+			wal = "wal_level is replica or logical"
+			plugin = "installed and trusted in output_plugin_libraries"
+		}
+		for _, expected := range []string{wal, "max_replication_slots", plugin} {
+			if !strings.Contains(u3.Reason, expected) {
+				t.Errorf("PG%d to %d missing %q: %s", d.major, target, expected, u3.Reason)
+			}
 		}
 	}
 	if u3.Status != want {

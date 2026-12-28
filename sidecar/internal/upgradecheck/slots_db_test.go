@@ -25,7 +25,7 @@ func TestUpgradeSlotScopeAndRelease(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read replication for the source: %v", err)
 		}
-		assertU3(t, d, got)
+		assertU3(t, d, in.target.Major, got)
 		if got.Rows[0]["slot"] != slot {
 			t.Fatal("the upgrade check did not return the fixture slot")
 		}
