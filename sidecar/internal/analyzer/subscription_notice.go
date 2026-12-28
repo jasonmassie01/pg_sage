@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -93,9 +94,8 @@ func (n *subscriptionNotice) schedule(ctx context.Context, a *Analyzer) error {
 	for _, o := range outcomes {
 		switch o.Status {
 		case notify.OutcomeSent, notify.OutcomeQueued, notify.OutcomeHeld, notify.OutcomeMuted:
-			if !e.SkipChannels[o.ChannelID] {
+			if !slices.Contains(n.accepted, int32(o.ChannelID)) {
 				n.accepted = append(n.accepted, int32(o.ChannelID))
-				e.SkipChannels[o.ChannelID] = true
 			}
 		}
 	}
