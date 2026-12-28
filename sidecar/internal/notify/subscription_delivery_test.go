@@ -145,25 +145,35 @@ func TestSignalDeliveryUnboundAndInvalid(t *testing.T) {
 }
 
 func TestSignalDeliveryDatabaseUnavailable(t *testing.T) {
+	f := newSubscriptionCatalog(t)
 	p := connectTestDB(t)
 	p.Close()
-	r := newSubscriptionDelivery(t, "subscription-oid:77")
-	r.bind(t.Context(), "orders", p)
-	e := r.open()
+	f.bind(t.Context(), "orders", p)
+	e := f.open()
 	e.Data["detail"] = "ALTER SUBSCRIPTION astra_old ENABLE"
-	r.submit(t, e)
-	if got := r.drain(t); got.Sent != 1 {
-		t.Fatalf("lost the initial critical observation: %+v", got)
+	f.submit(t, e)
+	if got := f.drain(t); got.Retried != 1 || got.Sent != 0 || f.sink.callCount() != 0 {
+		t.Fatalf("paged before the suppression check could run: %+v", got)
 	}
-	sent := r.sink.calls[0].Event
+	row := f.store.Outbox()[0]
+	if row.Status != "pending" || row.Attempts != 0 || row.LastError == "" ||
+		!row.NextAttemptAt.Equal(f.clock.Now().Add(30*time.Second)) {
+		t.Fatalf("unread suppression should hold the first attempt: %+v", row)
+	}
+	f.clock.Advance(4 * time.Hour)
+	if got := f.drain(t); got.Reminders != 0 || got.Sent != 0 || f.sink.callCount() != 0 {
+		t.Fatalf("sent a reminder without evidence: %+v", got)
+	}
+	f.bind(t.Context(), "orders", f.db)
+	f.clock.Advance(30 * time.Second)
+	if got := f.drain(t); got.Sent != 1 || f.sink.callCount() != 1 {
+		t.Fatalf("lost the first verified alert after restoration: %+v", got)
+	}
+	sent := f.sink.calls[0].Event
 	raw, err := encodeEvent(sent)
-	if err != nil || sent.Card != nil || sent.DedupKey != e.DedupKey ||
-		!strings.Contains(strings.ToLower(sent.Subject+" "+sent.Body), "unverified") ||
-		strings.Contains(string(raw), "astra_old") || strings.Contains(string(raw), "ALTER") {
-		t.Errorf("unsafe claim or command while the source was down: %s %v", raw, err)
-	}
-	r.clock.Advance(4 * time.Hour)
-	if got := r.drain(t); got.Sent != 0 || r.sink.callCount() != 1 {
-		t.Errorf("sent a reminder without evidence: %+v", got)
+	if err != nil || sent.Card == nil || sent.DedupKey != e.DedupKey ||
+		!strings.Contains(sent.Subject, "astra_old") || strings.Contains(string(raw), "ALTER") ||
+		sent.Data["reminder"] == true || f.store.Outbox()[0].Attempts != 1 {
+		t.Errorf("wrong or unsafe first alert after restoration: %s %v", raw, err)
 	}
 }
