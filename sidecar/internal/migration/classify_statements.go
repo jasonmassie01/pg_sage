@@ -112,7 +112,7 @@ func classifyText(sql string, version int, one statementClassifier) Classificati
 	res := Classification{Degraded: !parserAvailable}
 	res.Untokenizable = !walkClassifiedSQL(sql, func(stmt string, scope waitState) {
 		cs := ClassifiedStatement{Statement: stmt, Status: StatementKnown}
-		found, known := one(stmt, version)
+		found, known := one(matchWhitespace(stmt), version)
 		if !known {
 			cs.Status = StatementUnrecognized
 		}
@@ -120,6 +120,7 @@ func classifyText(sql string, version int, one statementClassifier) Classificati
 			found = append(found, lockTimeoutAnnotation(stmt, found)...)
 		}
 		for i := range found {
+			found[i].Statement = stmt
 			found[i].statementNumber = len(res.Statements) + 1
 			found[i].unknownPath = scope.pathChanged && found[i].SchemaName == "" &&
 				found[i].TableName != ""

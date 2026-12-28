@@ -80,21 +80,36 @@ func (rc *RegexClassifier) metadataLock(sql string) []DDLClassification {
 	return []DDLClassification{c}
 }
 
+var displaySpace = regexp.MustCompile(`\s+`)
+
+func collapseWhitespace(s string) string {
+	return collapseOutsideNames(s, displaySpace)
+}
+
+// Use PostgreSQL's extra separator for matching while retaining vertical tabs
+// in the displayed statement shared with UnprovenStatements.
+func matchWhitespace(s string) string {
+	if !strings.Contains(s, "\v") {
+		return s
+	}
+	return collapseOutsideNames(s, pgWhitespace)
+}
+
 // Identifier whitespace is data. Never turn "tax  rates" into "tax rates" in
 // the catalog lookup or in a guarded rewrite. Literals were already redacted.
-func collapseWhitespace(s string) string {
+func collapseOutsideNames(s string, space *regexp.Regexp) string {
 	if !strings.Contains(s, `"`) {
-		return pgWhitespace.ReplaceAllString(s, " ")
+		return space.ReplaceAllString(s, " ")
 	}
 	var out strings.Builder
 	for {
 		i := strings.IndexByte(s, '"')
 		if i < 0 {
-			out.WriteString(pgWhitespace.ReplaceAllString(s, " "))
+			out.WriteString(space.ReplaceAllString(s, " "))
 			return out.String()
 		}
 		end, _ := skipIdentifier(s, i)
-		out.WriteString(pgWhitespace.ReplaceAllString(s[:i], " "))
+		out.WriteString(space.ReplaceAllString(s[:i], " "))
 		out.WriteString(s[i:end])
 		s = s[end:]
 	}

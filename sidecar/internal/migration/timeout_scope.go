@@ -161,7 +161,7 @@ func walkClassifiedSQL(sql string, visit func(string, waitState)) bool {
 		clean.Reset()
 		if stmt != "" {
 			stmt = collapseWhitespace(stmt)
-			scope.observe(stmt, sql[start:end])
+			scope.observe(matchWhitespace(stmt), sql[start:end])
 			visit(stmt, scope.waitState)
 		}
 	}

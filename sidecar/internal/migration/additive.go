@@ -39,7 +39,7 @@ func UnprovenStatements(sql string) ([]string, error) {
 	var out []string
 	for _, stmt := range splitStatements(clean) {
 		stmt = collapseWhitespace(stmt)
-		if !provenAdditive(pgWhitespace.ReplaceAllString(stmt, " ")) {
+		if !provenAdditive(matchWhitespace(stmt)) {
 			out = append(out, stmt)
 		}
 	}
