@@ -87,12 +87,12 @@ func (d liveDB) exec(t *testing.T, stmts ...string) {
 	}
 }
 
-// requireBelow18 is for the cases that plan an upgrade to 18: a PG18
-// server has no newer major pg_sage knows to plan for.
+// requireBelow18 is for cases with a fixed target of 18. These scenarios
+// exercise older upgrades independently of the latest community target.
 func requireBelow18(t *testing.T, d liveDB) {
 	t.Helper()
 	if d.major >= 18 {
-		t.Skipf("PostgreSQL %d: no known major above it to plan an upgrade to", d.major)
+		t.Skipf("PostgreSQL %d: this fixture requires a source older than 18", d.major)
 	}
 }
 
@@ -399,8 +399,9 @@ func TestMonitor_FindingOpensAndResolves(t *testing.T) {
 	requireBelow18(t, d)
 	d.exec(t, "CREATE TABLE public.nopk (a int)")
 	clock := at("2026-11-12")
-	m := NewMonitor(d.pool, MonitorOptions{Provider: func() string { return "self-managed" },
-		Due: func(int, time.Time) bool { return true }, Now: func() time.Time { return clock }})
+	m := NewMonitor(d.pool, MonitorOptions{TargetMajor: 18,
+		Provider: func() string { return "self-managed" },
+		Due:      func(int, time.Time) bool { return true }, Now: func() time.Time { return clock }})
 	u1ID := "PostgreSQL " + strconv.Itoa(d.major) + " to 18 via pg_upgrade: U1"
 	found := detectIDs(t, d, m)
 	if found[u1ID] != "info" {
