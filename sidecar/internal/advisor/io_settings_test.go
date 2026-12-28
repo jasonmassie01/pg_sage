@@ -25,8 +25,11 @@ func ioSnap(settings ...collector.PGSetting) *collector.ConfigSnapshot {
 }
 
 func ioSetting(name, value, source string) collector.PGSetting {
-	return collector.PGSetting{Name: name, Setting: value, Source: source,
-		Context: "user"}
+	context := "user"
+	if name == "io_method" {
+		context = "postmaster"
+	}
+	return collector.PGSetting{Name: name, Setting: value, Source: source, Context: context}
 }
 
 func TestIOSettings_CarriedOverEffectiveIOConcurrency(t *testing.T) {
@@ -185,9 +188,14 @@ func TestIOSettings_BothSettingsInOrder(t *testing.T) {
 	}
 }
 
-func ioCycleSnapshot() *collector.Snapshot {
-	return &collector.Snapshot{ConfigData: ioSnap(
-		ioSetting("effective_io_concurrency", "1", "configuration file"))}
+func ioCycleSnapshot(major int) *collector.Snapshot {
+	settings := ioSnap(ioSetting("effective_io_concurrency", "1", "configuration file"))
+	if major == 18 {
+		settings.PGSettings = append(settings.PGSettings,
+			ioSetting("maintenance_io_concurrency", "16", "default"),
+			ioSetting("io_method", "worker", "default"))
+	}
+	return &collector.Snapshot{ConfigData: settings}
 }
 
 func ioFindings(fs []analyzer.Finding) []analyzer.Finding {
@@ -205,7 +213,7 @@ func ioFindings(fs []analyzer.Finding) []analyzer.Finding {
 func TestIOSettings_AdvisorCycle(t *testing.T) {
 	a := newTestAdvisor(true, false, 0)
 	a.WithPGVersion(180001)
-	got := ioFindings(a.analyzeSnapshot(context.Background(), ioCycleSnapshot()))
+	got := ioFindings(a.analyzeSnapshot(context.Background(), ioCycleSnapshot(18)))
 	if len(got) != 1 || got[0].ObjectIdentifier != "instance:effective_io_concurrency" {
 		t.Fatalf("cycle io findings = %+v, want the carried-over setting", got)
 	}
@@ -222,7 +230,8 @@ func TestIOSettings_AdvisorCycleByMajor(t *testing.T) {
 	for _, c := range cases {
 		a := newTestAdvisor(true, false, 0)
 		a.WithPGVersion(c.version)
-		got := ioFindings(a.analyzeSnapshot(context.Background(), ioCycleSnapshot()))
+		snap := ioCycleSnapshot(c.version / 10000)
+		got := ioFindings(a.analyzeSnapshot(context.Background(), snap))
 		if len(got) != 0 {
 			t.Errorf("version %d: io findings %+v, want none", c.version, got)
 		}
@@ -241,7 +250,7 @@ func TestIOSettings_NonOwnerDefersInstanceValues(t *testing.T) {
 	a := newTestAdvisor(true, false, 0)
 	a.WithPGVersion(180001)
 	a.WithInstanceOwner(func() (string, bool) { return "owner_db", false })
-	got := ioFindings(a.analyzeSnapshot(context.Background(), ioCycleSnapshot()))
+	got := ioFindings(a.analyzeSnapshot(context.Background(), ioCycleSnapshot(18)))
 	if len(got) != 0 {
 		t.Fatalf("non-owner io findings = %+v, want none", got)
 	}
@@ -261,6 +270,7 @@ func TestIOSettings_DatabaseOverridePerDatabase(t *testing.T) {
 			a.WithInstanceOwner(func() (string, bool) { return "owner_db", isOwner })
 			snap := &collector.Snapshot{ConfigData: ioSnap(
 				ioSetting("effective_io_concurrency", "1", source),
+				ioSetting("maintenance_io_concurrency", "16", "default"),
 				ioSetting("io_method", "sync", "configuration file"))}
 			got := ioFindings(a.analyzeSnapshot(context.Background(), snap))
 			var ids []string

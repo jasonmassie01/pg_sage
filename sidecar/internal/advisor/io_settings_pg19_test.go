@@ -20,7 +20,9 @@ func workerSettings19(low, high string) *collector.Snapshot {
 		collector.PGSetting{Name: "io_min_workers", Setting: low, Context: "sighup",
 			Source: "configuration file"},
 		collector.PGSetting{Name: "io_max_workers", Setting: high, Context: "sighup",
-			Source: "default"})}
+			Source: "default"},
+		ioSetting("effective_io_concurrency", "16", "default"),
+		ioSetting("maintenance_io_concurrency", "16", "default"))}
 }
 
 func TestPG19SettingsWorkerConflict(t *testing.T) {
