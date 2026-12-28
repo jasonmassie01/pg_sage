@@ -61,6 +61,10 @@ func (s *timeoutScope) observe(stmt, raw string, t scriptTokens) {
 		s.clearSettings()
 	case s.inTransaction && saveCommand.MatchString(stmt):
 		s.savepoint(saveCommand.FindStringSubmatch(stmt))
+	case s.inTransaction && (t.take("savepoint") || t.take("release")):
+		// A different spelling can shadow or release an earlier savepoint.
+		s.saves = nil
+		s.clearSettings()
 	default:
 		s.transaction(stmt)
 	}
@@ -137,7 +141,9 @@ func (s *timeoutScope) transaction(stmt string) {
 		s.active, s.pathChanged = s.session, s.sessionPath
 	case "ABORT", "ROLLBACK":
 		if strings.Contains(strings.ToUpper(stmt), " TO") {
-			// Never treat a partially understood rollback-to as transaction end.
+			// An ambiguous rollback cannot identify a safe snapshot.
+			s.saves = nil
+			s.mark(scriptRelation{}, staleRelation)
 			s.clearSettings()
 			return
 		}
@@ -174,6 +180,7 @@ func (s *timeoutScope) savepoint(m []string) {
 		}
 		return
 	}
+	s.saves = nil
 	s.clearSettings()
 }
 

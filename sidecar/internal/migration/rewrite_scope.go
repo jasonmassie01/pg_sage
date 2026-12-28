@@ -86,7 +86,12 @@ func (s waitState) applyContext(stmt string, words scriptTokens, found []DDLClas
 			continue
 		}
 		c.unknownPath = c.SchemaName == "" && (s.pathChanged || s.tempShadow(c.TableName))
-		c.stale = s.changed(scriptRelation{c.SchemaName, c.TableName}, c.ColumnName)
+		target := scriptRelation{c.SchemaName, c.TableName}
+		c.stale = s.changed(target, c.ColumnName)
+		if s.changed(target, "")&staleColumns != 0 {
+			c.adviceNote = "An earlier step changed this table. Verify column names and " +
+				"definitions before copying this change."
+		}
 		if c.stale&staleRows != 0 {
 			c.adviceNote = "An earlier change can alter this table or its rows. " +
 				"Recheck the size and target after that step."
