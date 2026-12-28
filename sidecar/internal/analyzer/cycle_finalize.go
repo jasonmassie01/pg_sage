@@ -100,6 +100,7 @@ func (a *Analyzer) finalizeCycle(
 func (a *Analyzer) persistFindings(ctx context.Context, findings []Finding) (
 	published []Finding, upsertErr, filterErr error) {
 	findings = bindOrdinarySignals(a.databaseName, findings)
+	a.markLegacySuppressions(ctx, findings)
 	var changes *subscriptionChanges
 	if a.eval != nil {
 		changes = a.eval.subscriptions
