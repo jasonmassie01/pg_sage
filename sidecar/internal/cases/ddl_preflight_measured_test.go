@@ -99,7 +99,7 @@ func TestPreflight_LockEstimateIsLabelledEstimated(t *testing.T) {
 	at := "2026-11-09T12:30:00Z"
 	estimate := checkByName(ddlPreflightFromFinding(measuredFinding(map[string]any{
 		"measured_at": at, "estimated_lock_ms": 50.0})), "lock_timeout")
-	if estimate.Status != "pass" ||
+	if estimate.Status != "unknown" ||
 		!strings.HasSuffix(estimate.Detail, "(estimated at detection)") ||
 		strings.Contains(estimate.Detail, "measured") {
 		t.Errorf("estimate-only lock_timeout check = %+v, want an estimate label", estimate)
