@@ -134,12 +134,11 @@ func checklist(b Brief) []ChecklistStep {
 			Detail: fmt.Sprintf("the upgrade itself stays with the operator: run %s to "+
 				"PostgreSQL %d in a window; pg_sage does not run it", b.Method,
 				b.Target.Major)},
-		{Step: "post_upgrade", Title: "After the upgrade", Owner: "pg_sage",
+		{Step: "post_upgrade", Title: "After the upgrade", Owner: "operator",
 			Detail: postUpgradeDetail(b)},
 	}
 	if b.CollationReindex.needsOperator() {
 		steps[2].Owner = "operator"
-		steps[6].Owner = "operator"
 		steps[6].Detail += " Repeat the text and index checks from step 3 after cutover."
 	}
 	if b.Settings != nil && b.Settings.Status != Pass {
@@ -243,18 +242,18 @@ func slotNames(b Brief) []string {
 }
 
 func postUpgradeDetail(b Brief) string {
-	stats := "ANALYZE every database: statistics are not carried before PostgreSQL 18"
+	stats := "Run ANALYZE in every upgraded database"
 	if b.Method == PGUpgrade && b.Target.Major >= 19 {
 		stats = "Follow the analysis commands printed by pg_upgrade. First run " +
 			"vacuumdb --all --analyze-in-stages --missing-stats-only, then " +
 			"vacuumdb --all --analyze-only"
 	} else if b.Method == PGUpgrade && b.Target.Major == 18 {
-		stats = "ANALYZE every database (pg_upgrade to 18 carries most statistics, not " +
-			"extended statistics)"
+		stats = "Run ANALYZE in each database for missing and extended statistics. " +
+			"Check whether pg_upgrade transferred the other statistics"
 	}
-	return stats + ". Follow the verified maintenance plan. Apply only extension " +
-		"changes rehearsed on a copy. Refresh collation versions after rebuilding " +
-		"and validating the affected indexes."
+	return stats + ". pg_sage can propose maintenance for individual objects. " +
+		"You own the cluster-wide work. Apply only extension changes rehearsed on " +
+		"a copy. Refresh collation versions after validating the affected indexes."
 }
 
 // briefHash is the sha256 of the brief's content without its build time,

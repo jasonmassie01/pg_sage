@@ -220,7 +220,7 @@ type Brief struct {
 	ExtensionPath    ExtensionSection `json:"extension_path"`
 	SlotPlan         SlotSection      `json:"slot_plan"`
 	CollationReindex ReindexSection   `json:"collation_reindex"`
-	// Settings preserves the PG19 source identities and conditional startup risks.
+	// Settings retains U6 evidence, including warnings on earlier targets.
 	Settings *Check `json:"settings,omitempty"`
 	// TargetAvailability flags exploratory choices with no reported provider limit.
 	TargetAvailability string `json:"target_availability,omitempty"`
