@@ -2,12 +2,15 @@ package alerting
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pg-sage/sidecar/internal/notify"
 )
 
 const (
@@ -215,6 +218,17 @@ func (m *Manager) dispatchGroup(
 		case DecisionDefer:
 			m.recordDeferred(ctx, f, sev, key)
 			continue
+		}
+		if notify.SubscriptionCategory(f.Category) {
+			r, err := notify.ReadSubscription(ctx, m.pool, f.Category, f.ObjectIdentifier, sev)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				m.logFn("WARN", "Could not recheck subscription finding %d. Check access.", f.ID)
+			}
+			if err != nil || !r.Verified {
+				continue
+			}
+			f.Title = r.Title
+			f.Recommendation = "Check the current subscription and the subscriber log."
 		}
 		alert := m.newAlert(sev, f)
 		alert.Reminder = decision == DecisionRemind

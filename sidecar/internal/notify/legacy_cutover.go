@@ -34,10 +34,11 @@ var legacyPageBatch = 200
 // does not count. Resolved findings come first, so open ones never crowd
 // a resolve out of the batch.
 const openLegacyPagesSQL = `/* pg_sage */
-SELECT finding_id, dedup_key, severity, title, category, object, resolved FROM (
+SELECT finding_id, dedup_key, severity, title, category, object, resolved, retired FROM (
     SELECT DISTINCT ON (a.finding_id) a.finding_id, a.dedup_key, a.sent_at, a.id,
            f.severity, f.title, f.category,
-           COALESCE(f.object_identifier, '') AS object, f.status = 'resolved' AS resolved
+           COALESCE(f.object_identifier, '') AS object, f.status = 'resolved' AS resolved,
+           COALESCE(f.detail->>'resolution'='identity_retired', false) AS retired
       FROM sage.alert_log a
       JOIN sage.findings f ON f.id = a.finding_id
      WHERE a.channel = $1 AND a.status = 'sent'
@@ -81,7 +82,7 @@ func LegacyPagerDutyKey(database, alertLogKey string) string {
 type legacyPage struct {
 	findingID                         int64
 	key, severity, title, cat, object string
-	resolved                          bool
+	resolved, retired                 bool
 }
 
 // ResolveLegacyPages resolves, through the reconciled PagerDuty channel
@@ -130,7 +131,7 @@ func openLegacyPages(ctx context.Context, pool *pgxpool.Pool) ([]legacyPage, err
 	pages, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (legacyPage, error) {
 		var p legacyPage
 		err := row.Scan(&p.findingID, &p.key, &p.severity, &p.title, &p.cat, &p.object,
-			&p.resolved)
+			&p.resolved, &p.retired)
 		return p, err
 	})
 	if err != nil {
@@ -141,11 +142,15 @@ func openLegacyPages(ctx context.Context, pool *pgxpool.Pool) ([]legacyPage, err
 
 // legacyResolveEvent is the resolve of p under its legacy key.
 func legacyResolveEvent(p legacyPage, database string) Event {
-	return Event{Type: "finding_resolved", Severity: p.severity,
+	e := Event{Type: "finding_resolved", Severity: p.severity,
 		Subject: "Resolved: " + p.title, Resolve: true,
 		DedupKey: LegacyPagerDutyKey(database, p.key),
 		Data: map[string]any{"database": database, "category": p.cat,
 			"object": p.object, "legacy_cutover": true}}
+	if p.retired {
+		return RetireFindingEvent(e)
+	}
+	return e
 }
 
 func recordLegacyResolve(

@@ -47,6 +47,7 @@ type AlertFinding struct {
 	ObjectIdentifier string    `json:"object_identifier"`
 	OccurrenceCount  int       `json:"occurrence_count"`
 	Recommendation   string    `json:"recommendation"`
+	Resolution       string    `json:"resolution,omitempty"`
 	FirstSeen        time.Time `json:"first_seen"`
 	LastSeen         time.Time `json:"last_seen"`
 }

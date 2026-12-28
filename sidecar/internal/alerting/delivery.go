@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/pg-sage/sidecar/internal/notify"
 )
 
 // maxPendingErrorRows bounds retries of a finding whose delivery keeps
@@ -51,7 +53,7 @@ WHERE COALESCE((SELECT a.status FROM sage.alert_log a
 // pendingWindow, the channel delivered it ('sent'), has not resolved it
 // and has fewer than $1 failed resolves, whose count is returned too.
 const resolvePendingQuery = `
-SELECT ` + findingColumns + `, s.channel, e.failures
+SELECT ` + findingColumns + `, s.channel, e.failures, COALESCE(f.detail->>'resolution','')
 FROM sage.findings f
 JOIN LATERAL (
     SELECT DISTINCT a.channel
@@ -157,8 +159,14 @@ func (m *Manager) queryResolvePending(ctx context.Context) ([]resolveTarget, err
 	for rows.Next() {
 		var r resolveRow
 		var failures int64
-		if r.finding, err = scanFindingRow(rows, &r.channel, &failures); err != nil {
+		var reason string
+		if r.finding, err = scanFindingRow(rows, &r.channel, &failures, &reason); err != nil {
 			return nil, err
+		}
+		if reason == notify.IdentityRetired {
+			r.finding.Resolution = reason
+			r.finding.Title = "Alert retired. Recovery remains unverified."
+			r.finding.Recommendation = "The monitored identity changed. Check it separately."
 		}
 		r.failures = int(failures)
 		out = append(out, r)

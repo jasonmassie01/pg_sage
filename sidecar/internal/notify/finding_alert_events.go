@@ -1,6 +1,9 @@
 package notify
 
-import "fmt"
+import (
+	"fmt"
+	"maps"
+)
 
 // FindingOpenedEvent is a finding that opened, reopened or escalated, at
 // its own severity, so rules route it by min_severity like an alerting:
@@ -20,10 +23,27 @@ func FindingOpenedEvent(title, detail, database, category, object, severity stri
 	}
 }
 
+// IdentityRetired closes a route whose monitored object has left scope.
+const IdentityRetired = "identity_retired"
+
+// RetireFindingEvent keeps the original route and drops obsolete action text.
+func RetireFindingEvent(e Event) Event {
+	object, _ := e.Data["object"].(string)
+	e.Resolve, e.Card = true, nil
+	e.Subject = "Retired alert for " + object
+	e.Body = "The monitored identity changed. Recovery remains unverified."
+	e.Data = maps.Clone(e.Data)
+	if e.Data == nil {
+		e.Data = map[string]any{}
+	}
+	e.Data["title"], e.Data["detail"], e.Data["resolution"] = e.Subject, e.Body, IdentityRetired
+	return e
+}
+
 // A transport close stops paging on the old key. Only an observed recovery
 // warrants a positive status or a claim that the issue ended.
 func (e Event) identityRetired() bool {
-	return e.Resolve && e.Data["resolution"] == "identity_retired"
+	return e.Resolve && e.Data["resolution"] == IdentityRetired
 }
 
 // FindingResolvedEvent closes the finding_opened alert of the same finding.
