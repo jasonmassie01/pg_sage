@@ -79,8 +79,8 @@ func TestSignalContinuityObservationGroup(t *testing.T) {
 	h, subs := groupedSignalFixture(t)
 	pool := h.a.pool
 	mustExec(t, pool, `INSERT INTO sage.findings
-	    (category,object_identifier,status,severity,title)
-	    VALUES ('subscription_errors','subscription-oid:94','suppressed','warning','paused')`)
+	    (category,object_identifier,status,severity,title,detail)
+	    VALUES ('subscription_errors','subscription-oid:94','suppressed','warning','paused','{}')`)
 	writers := []func() signalWriteResult{
 		prepareGroupWriter(t, h, subs), prepareGroupWriter(t, h, subs)}
 	start, done := make(chan struct{}), make(chan signalWriteResult, len(writers))
