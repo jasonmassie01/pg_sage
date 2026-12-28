@@ -11,7 +11,16 @@ import (
 func (tc *TableContext) addPartitions(snap *collector.Snapshot) {
 	tc.Indexes, tc.IndexCount = nil, 0
 	attached := map[uint32]IndexInfo{}
+	entries := make(map[string]float64, len(tc.PartitionChildren))
+	for _, child := range tc.PartitionChildren {
+		entries[child] = 0
+	}
+	seen := seenIndexes{}
 	for _, i := range snap.Indexes {
+		key := i.SchemaName + "." + i.RelName
+		if _, ok := entries[key]; ok && snap.Available("indexes") {
+			entries[key] += seen.entries(i)
+		}
 		if i.ParentIndexOID == 0 {
 			continue
 		}
@@ -32,7 +41,7 @@ func (tc *TableContext) addPartitions(snap *collector.Snapshot) {
 			tc.IndexCount++
 		}
 	}
-	totals, ok := tc.leafTotals(snap.Tables)
+	totals, extra, ok := tc.leafTotals(snap.Tables, entries)
 	if !ok || !snap.Available("partitioned_indexes") {
 		tc.WriteRateKnown, tc.writeDays = false, 0
 		return
@@ -40,19 +49,21 @@ func (tc *TableContext) addPartitions(snap *collector.Snapshot) {
 	tc.LiveTuples, tc.DeadTuples = totals.NLiveTup, totals.NDeadTup
 	tc.TableBytes, tc.IndexBytes, tc.RelPages = totals.TableBytes, totals.IndexBytes, totals.RelPages
 	tc.inserts, tc.updates, tc.hot = totals.NTupIns, totals.NTupUpd, totals.NTupHotUpd
-	tc.WriteRate, tc.WriteRateKnown = computeWriteRate(totals), writeRateKnown(totals)
-	tc.Workload = classifyWorkload(tc.WriteRate, tc.LiveTuples)
+	tc.setActivity(totals, extra)
 }
 
-func (tc TableContext) leafTotals(tables []collector.TableStats) (collector.TableStats, bool) {
+func (tc TableContext) leafTotals(tables []collector.TableStats,
+	entries map[string]float64,
+) (collector.TableStats, float64, bool) {
 	var t collector.TableStats
+	var extra float64
 	if tc.NestedPartitions || len(tc.PartitionChildren) == 0 {
-		return t, false
+		return t, 0, false
 	}
 	want := map[string]bool{}
 	for _, child := range tc.PartitionChildren {
 		if strings.Count(child, ".") != 1 || want[child] {
-			return t, false
+			return t, 0, false
 		}
 		want[child] = true
 	}
@@ -63,12 +74,13 @@ func (tc TableContext) leafTotals(tables []collector.TableStats) (collector.Tabl
 		}
 		rows, known := x.Rows()
 		if !known || x.Restricted {
-			return t, false
+			return t, 0, false
 		}
 		delete(want, key)
 		t.NLiveTup += rows
 		t.NDeadTup += x.NDeadTup
 		t.SeqTupRead += x.SeqTupRead
+		extra += extraIndexWork(x, entries[key])
 		t.IdxTupFetch += x.IdxTupFetch
 		t.SeqScan += x.SeqScan
 		t.IdxScan += x.IdxScan
@@ -80,5 +92,5 @@ func (tc TableContext) leafTotals(tables []collector.TableStats) (collector.Tabl
 		t.IndexBytes += x.IndexBytes
 		t.RelPages += x.RelPages
 	}
-	return t, len(want) == 0
+	return t, extra, len(want) == 0
 }

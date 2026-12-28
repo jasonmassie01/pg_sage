@@ -67,8 +67,10 @@ type TableContext struct {
 	LiveTuples            int64
 	DeadTuples            int64
 	// WriteRate is the percentage of index-maintaining writes (inserts and
-	// non-HOT updates) among those writes plus the tuples read.
+	// non-HOT updates) among those writes plus the observed tuple work.
 	WriteRate float64
+	// heapWriteRate keeps the admission floor independent of index-only estimates.
+	heapWriteRate float64
 	// IndexCount counts the table's valid indexes.
 	IndexCount       int
 	TableBytes       int64

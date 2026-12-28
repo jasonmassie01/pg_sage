@@ -81,12 +81,15 @@ func baseContext(snap *collector.Snapshot, ts collector.TableStats, queries []Qu
 	if !epoch.IsZero() && snap.CollectedAt.After(epoch) {
 		tc.writeDays = snap.CollectedAt.Sub(epoch).Hours() / 24
 	}
-	tc.WriteRate = computeWriteRate(ts)
-	tc.WriteRateKnown = writeRateKnown(ts)
-	tc.Workload = classifyWorkload(tc.WriteRate, tc.LiveTuples)
-	tc.Indexes = buildIndexInfo(snap.Indexes, ts.SchemaName, ts.RelName)
 	if isParent {
 		tc.addPartitions(snap)
+	} else {
+		indexes, entries := buildIndexInfo(snap.Indexes, ts.SchemaName, ts.RelName)
+		if !snap.Available("indexes") {
+			entries = 0
+		}
+		tc.Indexes = indexes
+		tc.setActivity(ts, extraIndexWork(ts, entries))
 	}
 	return tc
 }

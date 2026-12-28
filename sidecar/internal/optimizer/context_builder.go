@@ -68,12 +68,44 @@ func writeRateKnown(ts collector.TableStats) bool {
 // Reads are tuples, not scans: a bulk COPY is one row per tuple written and
 // must be weighed against the tuples lookups return, not their count.
 func computeWriteRate(ts collector.TableStats) float64 {
-	writes := float64(ts.NTupIns + max(ts.NTupUpd-ts.NTupHotUpd, 0))
-	total := writes + float64(ts.SeqTupRead+ts.IdxTupFetch)
+	return rateWithEntries(ts, 0)
+}
+
+func rateWithEntries(ts collector.TableStats, extra float64) float64 {
+	writes := float64(ts.NTupIns) + float64(max(ts.NTupUpd-ts.NTupHotUpd, 0))
+	total := writes + float64(ts.SeqTupRead) + float64(ts.IdxTupFetch) + extra
 	if total == 0 {
 		return 0
 	}
 	return writes / total * 100
+}
+
+// Index scans can return entries without touching the heap. Heap visits and
+// entries overlap, so only charge the excess. Entries can also include dead
+// versions and bitmap candidates. Never let this estimate relax write protection.
+func (tc *TableContext) setActivity(ts collector.TableStats, extra float64) {
+	tc.heapWriteRate = computeWriteRate(ts)
+	tc.WriteRate = rateWithEntries(ts, extra)
+	tc.WriteRateKnown = writeRateKnown(ts)
+	tc.Workload = classifyWorkload(tc.WriteRate, tc.LiveTuples)
+}
+
+type seenIndexes map[uint32]bool
+
+func (seen seenIndexes) entries(i collector.IndexStats) float64 {
+	if !i.IsValid || i.IndexRelID == 0 || seen[i.IndexRelID] || i.IdxScan <= 0 ||
+		i.IdxTupRead <= 0 || i.IdxTupFetch < 0 || i.IdxTupFetch > i.IdxTupRead {
+		return 0
+	}
+	seen[i.IndexRelID] = true
+	return float64(i.IdxTupRead)
+}
+
+func extraIndexWork(ts collector.TableStats, entries float64) float64 {
+	if ts.IdxScan <= 0 {
+		return 0
+	}
+	return max(0, entries-float64(ts.IdxTupFetch))
 }
 
 func classifyWorkload(writeRatePct float64, liveTuples int64) string {
@@ -108,10 +140,13 @@ func countIndexes(
 func buildIndexInfo(
 	indexes []collector.IndexStats,
 	schema, table string,
-) []IndexInfo {
+) ([]IndexInfo, float64) {
 	var result []IndexInfo
+	seen := seenIndexes{}
+	var entries float64
 	for _, idx := range indexes {
 		if idx.SchemaName == schema && idx.RelName == table {
+			entries += seen.entries(idx)
 			result = append(result, IndexInfo{
 				Name:       idx.IndexRelName,
 				Definition: idx.IndexDef,
@@ -123,7 +158,7 @@ func buildIndexInfo(
 			})
 		}
 	}
-	return result
+	return result, entries
 }
 
 // fetchColumns reads the table's columns. A failed read returns the

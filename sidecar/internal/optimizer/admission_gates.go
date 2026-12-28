@@ -28,8 +28,11 @@ func (o *Optimizer) gateWriteImpact(rec Recommendation, tc TableContext,
 		return rec, false
 	}
 	if rec.WhatIf != WhatIfVerified {
-		rec.WhatIfReason = joinReasons(rec.WhatIfReason,
-			"write-heavy table; improvement unmeasured")
+		why := "write-heavy table; improvement unmeasured"
+		if tc.WriteRate <= float64(o.validator.cfg.WriteHeavyRatioPct) {
+			why = "index reads leave write impact uncertain, improvement unmeasured"
+		}
+		rec.WhatIfReason = joinReasons(rec.WhatIfReason, why)
 		return rec, false
 	}
 	if ok, reason := o.validator.checkWriteImpact(rec, tc); !ok {
