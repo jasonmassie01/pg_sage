@@ -82,8 +82,6 @@ func ddlPreflightChecks(r *DDLPreflightReport) []PreflightCheck {
 			Detail: fmt.Sprintf("%.0fs", r.ReplicationLag)},
 		{Name: "table_size", Status: tableSizeStatus(r.TableSizeBytes),
 			Detail: size},
-		{Name: "lock_timeout", Status: checkStatus(r.EstimatedLockMs > 0),
-			Detail: fmt.Sprintf("%dms", r.EstimatedLockMs)},
 	}
 	return checks
 }
