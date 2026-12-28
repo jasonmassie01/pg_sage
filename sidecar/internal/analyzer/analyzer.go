@@ -145,9 +145,10 @@ type Analyzer struct {
 	// workload_anomaly unevaluated. anomalies and seasonal (the cycle's
 	// active statement buckets, for query_regression) are only touched by
 	// the cycle goroutine.
-	baselines BaselineStore
-	anomalies anomalyTracker
-	seasonal  map[int64]baseline.Score
+	baselines          BaselineStore
+	anomalies          anomalyTracker
+	waitEpisodesLoaded bool
+	seasonal           map[int64]baseline.Score
 
 	// indexFloor is the deterministic index floor (WithIndexFloor, indexes-12);
 	// floorReader overrides its open-findings source (tests; nil reads the

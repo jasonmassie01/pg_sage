@@ -64,10 +64,17 @@ func (a *Analyzer) runWorkloadAnomaly(ctx context.Context,
 	cfg := a.currentConfig().Baseline
 	if !cfg.Enabled {
 		a.anomalies = anomalyTracker{}
+		a.waitEpisodesLoaded = false
 		a.eval.evaluated(CategoryWorkloadAnomaly)
 		return nil
 	}
 	if a.baselines == nil || cur == nil || prev == nil {
+		a.anomalies.interruptWaitRuns()
+		a.eval.fail(CategoryWorkloadAnomaly)
+		return nil
+	}
+	if err := a.loadWaitEpisodes(ctx); err != nil {
+		a.logFn("ERROR", "analyzer: restore open wait anomalies: %v", err)
 		a.eval.fail(CategoryWorkloadAnomaly)
 		return nil
 	}
@@ -76,6 +83,7 @@ func (a *Analyzer) runWorkloadAnomaly(ctx context.Context,
 	hist, err := a.baselines.History(ctx, a.databaseName, w, cur.CollectedAt,
 		sampleKeys(cs.samples))
 	if err != nil {
+		a.anomalies.interruptWaitRuns()
 		a.eval.fail(CategoryWorkloadAnomaly)
 		a.logFn("ERROR", "analyzer: workload_anomaly baseline read for %d series: %v",
 			len(cs.samples), err)
@@ -85,8 +93,7 @@ func (a *Analyzer) runWorkloadAnomaly(ctx context.Context,
 	a.eval.evaluated(CategoryWorkloadAnomaly)
 	a.eval.keep(CategoryWorkloadAnomaly, kept...)
 	if !completeWaitGraph(cur) {
-		// A restart forgets in-memory episodes. Preserve even those wait alerts
-		// on disk that this process has not observed yet.
+		// An incomplete graph cannot clear any wait identity.
 		for _, class := range waitClasses {
 			a.eval.keep(CategoryWorkloadAnomaly, MetricWaitSessions+":"+class)
 		}

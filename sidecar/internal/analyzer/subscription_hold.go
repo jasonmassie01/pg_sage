@@ -9,6 +9,7 @@ import (
 // The collector can fail before producing even a partial snapshot. Do
 // not count a cycle, publish a new finding, or hide the original error.
 func (a *Analyzer) holdSubscriptionCycle(ctx context.Context, cause error) error {
+	a.anomalies.interruptWaitRuns()
 	a.holdCachedSubscriptions()
 	if a.pool != nil {
 		if err := newSubscriptionEvidence().withdrawUnverified(ctx, a); err != nil {
