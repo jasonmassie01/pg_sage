@@ -2,9 +2,7 @@ package upgradecheck
 
 import (
 	"context"
-	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -35,32 +33,30 @@ GROUP BY v.name`
 
 type extension struct{ name, version string }
 
+func (f *briefFacts) compareOnTarget(ctx context.Context, q pgx.Tx, in input) error {
+	f.installed, f.installedErr = readInstalled(ctx, q)
+	if f.installedErr == nil && len(f.installed) > 0 {
+		f.available, f.availableWhy = targetVersions(ctx, in, f.installed)
+	}
+	return f.installedErr
+}
+
 func checkExtensions(ctx context.Context, q pgx.Tx, in input) (Check, error) {
-	installed, err := readInstalled(ctx, q)
-	if err != nil {
+	f := in.opts.brief
+	if f == nil {
+		f = &briefFacts{}
+	}
+	if err := f.compareOnTarget(ctx, q, in); err != nil {
 		return Check{}, err
 	}
-	if len(installed) == 0 {
+	if len(f.installed) == 0 {
 		return Check{Status: Pass, Rows: []Row{},
 			Reason: "no extensions beyond plpgsql are installed"}, nil
 	}
-	if in.opts.TargetDB == nil {
-		return unverifiedExtensions(installed, "no target_database was named: name a "+
-			"fleet member already at PostgreSQL "+strconv.Itoa(in.target.Major)+
-			" to compare against; pg_sage does not guess what the target ships"), nil
+	if f.available == nil {
+		return unverifiedExtensions(f.installed, f.availableWhy), nil
 	}
-	available, major, err := readAvailable(ctx, in.opts.TargetDB, in.opts.timeout(),
-		installed)
-	if err != nil {
-		return unverifiedExtensions(installed, "the target database could not be read: "+
-			err.Error()), nil
-	}
-	if major != in.target.Major {
-		return unverifiedExtensions(installed, fmt.Sprintf("target_database %s runs "+
-			"PostgreSQL %d, not the target %d", in.opts.TargetDatabase, major,
-			in.target.Major)), nil
-	}
-	return compareExtensions(installed, available), nil
+	return compareExtensions(f.installed, f.available), nil
 }
 
 func readInstalled(ctx context.Context, q pgx.Tx) ([]extension, error) {

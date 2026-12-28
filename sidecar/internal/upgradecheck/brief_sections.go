@@ -36,9 +36,16 @@ func newBrief(rep Report, f briefFacts, opts BriefOptions) Brief {
 		}
 	}
 	b.ExtensionPath = extensionSection(rep, f)
-	b.Blockers = blockerSection(rep, b.ExtensionPath)
 	b.SlotPlan = slotSection(rep, opts)
 	b.CollationReindex = reindexSection(rep, f)
+	var gaps []string
+	if b.CollationReindex.State == SectionUnknown {
+		gaps = append(gaps, "U5")
+	}
+	if b.TargetAvailability != "" {
+		gaps = append(gaps, "U7")
+	}
+	b.Blockers = blockerSection(rep, b.ExtensionPath, gaps...)
 	b.QueryTime = queryTimeSection(f)
 	b.CostOfWaiting = costOfWaiting(b, opts.Rate)
 	b.Checklist = checklist(b)
@@ -64,23 +71,23 @@ func unknownSection(why string, err error) Section {
 	return s
 }
 
-func blockerSection(rep Report, ext ExtensionSection) BlockerSection {
+// A partial or missing dependency cannot support a clean summary. The
+// extension path and reindex inventory also carry source-specific evidence.
+func blockerSection(rep Report, ext ExtensionSection, gaps ...string) BlockerSection {
 	out := BlockerSection{Section: Section{State: SectionKnown}, Items: []Blocker{}}
-	for _, c := range rep.Checks {
+	for _, spec := range checks() {
+		c, ok := rep.Check(spec.id)
+		if !ok || c.Status == Unknown || c.Status == "" || c.Incomplete || c.SQLState != "" ||
+			slices.Contains(gaps, spec.id) || (spec.id == "U2" && ext.State != SectionKnown) {
+			out.Unknown = append(out.Unknown, spec.id)
+		}
+		if spec.id == "U2" {
+			c = extensionBlocker(rep, ext, c)
+		}
 		if c.Status == Block {
-			out.Items = append(out.Items, Blocker{Check: c.ID, Title: c.Title,
+			out.Items = append(out.Items, Blocker{Check: spec.id, Title: c.Title,
 				Reason: c.Reason, Total: c.Total})
 		}
-		if c.Status == Unknown || c.Incomplete {
-			out.Unknown = append(out.Unknown, c.ID)
-		}
-	}
-	if hypoPGBlocksInPlace(rep, ext) {
-		out.Items = append(out.Items, Blocker{Check: "U2",
-			Title: "hypopg blocks Azure's in-place upgrade", Total: 1,
-			Reason: "Azure's major-version upgrade precheck refuses hypopg: DROP " +
-				"EXTENSION hypopg before the upgrade and CREATE EXTENSION hypopg after " +
-				"(it holds no data)"})
 	}
 	out.Summary = NoBlockersFound
 	out.Reason = "every check that blocks the upgrade, from this run"
@@ -96,6 +103,27 @@ func blockerSection(rep Report, ext ExtensionSection) BlockerSection {
 		}
 	}
 	return out
+}
+
+func extensionBlocker(rep Report, ext ExtensionSection, c Check) Check {
+	var refused []string
+	azure := hypoPGBlocksInPlace(rep, ext)
+	for _, e := range ext.Items {
+		if e.Blocker || (azure && e.Extension == "hypopg") {
+			refused = append(refused, e.Extension)
+		}
+	}
+	if len(refused) == 0 || (c.Status == Block && c.Reason != "" && !azure) {
+		return c
+	}
+	c.Status, c.Total = Block, len(refused)
+	c.Title = "Resolve extension requirements for " + named(refused)
+	c.Reason = "Check the extension paths below before upgrading."
+	if azure {
+		c.Reason += " Azure's in-place precheck refuses hypopg. Drop it before " +
+			"the upgrade and create it again afterwards."
+	}
+	return c
 }
 
 func hypoPGBlocksInPlace(rep Report, ext ExtensionSection) bool {

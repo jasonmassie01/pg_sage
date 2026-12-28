@@ -28,9 +28,9 @@ type Options struct {
 	// inTx, when set (tests), runs inside the run's transaction after the
 	// checks.
 	inTx func(context.Context, pgx.Tx)
-	// brief, when set (BuildBrief), reads the brief's facts inside the
-	// run's transaction after the checks.
-	brief func(context.Context, pgx.Tx, input)
+	// BuildBrief owns this destination for one run. U2 fills the comparison
+	// once and the remaining facts are read on the same source snapshot.
+	brief *briefFacts
 }
 
 func (o Options) timeout() time.Duration {
@@ -128,7 +128,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool, t Target, opts Options) (Repor
 		rep.Checks = append(rep.Checks, got)
 	}
 	if opts.brief != nil {
-		opts.brief(ctx, tx, in)
+		*opts.brief = readBriefFacts(ctx, tx, in)
 	}
 	if opts.inTx != nil {
 		opts.inTx(ctx, tx)
