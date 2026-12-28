@@ -116,22 +116,44 @@ func collapseOutsideNames(s string, space *regexp.Regexp) string {
 	}
 }
 
-// Hide keywords inside delimited names when matching SQL structure. Keep the
-// original text for catalog identity, the exact statement and any advice.
+// Hide words inside delimited names while retaining original byte offsets.
+// Captured table and column names must come from the unmodified statement.
 func maskIdentifierWords(sql string) string {
 	if !strings.Contains(sql, `"`) {
 		return sql
 	}
-	var out strings.Builder
-	for {
-		i := strings.IndexByte(sql, '"')
-		if i < 0 {
-			out.WriteString(sql)
-			return out.String()
+	shape := []byte(sql)
+	for i := 0; i < len(sql); i++ {
+		if sql[i] != '"' {
+			continue
 		}
-		end, _ := skipIdentifier(sql, i)
-		out.WriteString(sql[:i])
-		out.WriteString(`"name"`)
-		sql = sql[end:]
+		end, closed := skipIdentifier(sql, i)
+		for j := i + 1; j < end-1; j++ {
+			shape[j] = '_'
+		}
+		if !closed {
+			break
+		}
+		i = end - 1
 	}
+	return string(shape)
+}
+
+// Find the structural match before resolving quoted identifiers or expressions.
+func structuralMatch(re *regexp.Regexp, sql string) []string {
+	if !strings.Contains(sql, `"`) {
+		return re.FindStringSubmatch(sql)
+	}
+	pairs := re.FindStringSubmatchIndex(maskIdentifierWords(sql))
+	if pairs == nil {
+		return nil
+	}
+	fields := make([]string, len(pairs)/2)
+	for i := range fields {
+		start, end := pairs[2*i], pairs[2*i+1]
+		if start >= 0 {
+			fields[i] = sql[start:end]
+		}
+	}
+	return fields
 }

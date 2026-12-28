@@ -58,13 +58,13 @@ func (rc *RegexClassifier) matchConstraintRules(sql string) []DDLClassification 
 // matchAlterColumnRules checks SET NOT NULL and ALTER TYPE.
 func (rc *RegexClassifier) matchAlterColumnRules(sql string) []DDLClassification {
 	var results []DDLClassification
-	if m := reSetNotNull.FindStringSubmatch(sql); m != nil && isColumnIdent(m[1]) {
+	if m := structuralMatch(reSetNotNull, sql); m != nil && isColumnIdent(m[1]) {
 		c := newClassification(rc.ruleByID("ddl_set_not_null"), sql)
 		fillTableFromAlter(sql, &c)
 		c.ColumnName = sqlident.Unquote(m[1])
 		results = append(results, c)
 	}
-	if m := reAlterType.FindStringSubmatch(sql); m != nil && isColumnIdent(m[1]) {
+	if m := structuralMatch(reAlterType, sql); m != nil && isColumnIdent(m[1]) {
 		c := newClassification(rc.ruleByID("ddl_alter_type_rewrite"), sql)
 		fillTableFromAlter(sql, &c)
 		c.ColumnName = sqlident.Unquote(m[1])
@@ -72,8 +72,8 @@ func (rc *RegexClassifier) matchAlterColumnRules(sql string) []DDLClassification
 		// rebuilds the column's indexes, and a second type change is not
 		// the one this match names: each stays a rewrite, with no
 		// TargetType for refineAlterType to clear it with.
-		if !reUsingOrCollate.MatchString(m[0]) &&
-			len(reAlterType.FindAllStringIndex(sql, 2)) == 1 {
+		if !reUsingOrCollate.MatchString(maskIdentifierWords(m[0])) &&
+			len(reAlterType.FindAllStringIndex(maskIdentifierWords(sql), 2)) == 1 {
 			c.TargetType = strings.TrimSpace(m[2])
 		}
 		results = append(results, c)
@@ -106,13 +106,16 @@ func (rc *RegexClassifier) matchAddColumnRules(sql string) []DDLClassification {
 // default in another clause cannot hide a volatile one (the parse-tree
 // mapping checks every subcommand too; env-cgo-b).
 func addColumnRewrites(sql string) bool {
-	for _, loc := range reAddHead.FindAllStringIndex(sql, -1) {
-		rest := sql[loc[0]:]
-		if m := reAddColumnDefault.FindStringSubmatch(rest); m != nil &&
+	table := reAlterTableRest.FindStringSubmatch(sql)
+	if table == nil {
+		return false
+	}
+	for _, sub := range splitTopLevel(table[3]) {
+		if m := structuralMatch(reAddColumnDefault, sub); m != nil &&
 			isColumnIdent(m[1]) && isVolatileDefault(m[2]) {
 			return true
 		}
-		if m := reAddColumnGenerated.FindStringSubmatch(rest); m != nil && isColumnIdent(m[1]) {
+		if m := structuralMatch(reAddColumnGenerated, sub); m != nil && isColumnIdent(m[1]) {
 			return true
 		}
 	}
@@ -123,7 +126,7 @@ func addColumnRewrites(sql string) bool {
 // ALTER TABLE) and DROP TABLE.
 func (rc *RegexClassifier) matchDropRules(sql string) []DDLClassification {
 	var results []DDLClassification
-	if reAlterTable.MatchString(sql) && hasDroppedColumn(sql) {
+	if reAlterTable.MatchString(sql) && hasDroppedColumn(maskIdentifierWords(sql)) {
 		c := newClassification(rc.ruleByID("ddl_drop_column"), sql)
 		fillTableFromAlter(sql, &c)
 		results = append(results, c)
@@ -161,7 +164,7 @@ func (rc *RegexClassifier) matchMaintenanceRules(sql string) []DDLClassification
 }
 
 func (rc *RegexClassifier) matchReindex(sql string) []DDLClassification {
-	if !reReindex.MatchString(sql) || reReindexConcurrently.MatchString(sql) {
+	if !reReindex.MatchString(sql) || reReindexConcurrently.MatchString(maskIdentifierWords(sql)) {
 		return nil
 	}
 	c := newClassification(rc.ruleByID("ddl_reindex_not_concurrent"), sql)
@@ -170,7 +173,7 @@ func (rc *RegexClassifier) matchReindex(sql string) []DDLClassification {
 }
 
 func (rc *RegexClassifier) matchVacuumFull(sql string) []DDLClassification {
-	if !reVacuumFull.MatchString(sql) {
+	if !reVacuumFull.MatchString(maskIdentifierWords(sql)) {
 		return nil
 	}
 	c := newClassification(rc.ruleByID("ddl_vacuum_full"), sql)
@@ -200,7 +203,7 @@ func (rc *RegexClassifier) matchCluster(sql string) []DDLClassification {
 }
 
 func (rc *RegexClassifier) matchSetTablespace(sql string) []DDLClassification {
-	if !reSetTablespace.MatchString(sql) {
+	if !reSetTablespace.MatchString(maskIdentifierWords(sql)) {
 		return nil
 	}
 	r := rc.ruleByID("ddl_set_tablespace")
@@ -212,7 +215,7 @@ func (rc *RegexClassifier) matchSetTablespace(sql string) []DDLClassification {
 func (rc *RegexClassifier) matchAttachPartition(
 	sql string,
 ) []DDLClassification {
-	if !reAttachPartition.MatchString(sql) {
+	if !reAttachPartition.MatchString(maskIdentifierWords(sql)) {
 		return nil
 	}
 	r := rc.ruleByID("ddl_attach_partition_no_check")

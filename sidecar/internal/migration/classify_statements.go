@@ -131,7 +131,10 @@ func classifyText(sql string, version int, one statementClassifier) Classificati
 	res.Untokenizable = !walkClassifiedSQL(sql, visit)
 	for _, st := range res.Statements {
 		for i, c := range st.Classifications {
-			if res.Untokenizable || st.Status == StatementUnrecognized || c.adviceNote != "" {
+			// The mixed ADD warning is generic guidance. Even when another
+			// clause is unproven it can still explain how to fill existing rows.
+			prose := c.RuleID == ruleAddColumnNotNull && hasTopLevelComma(st.Statement)
+			if res.Untokenizable || c.adviceNote != "" || st.Status == StatementUnrecognized && !prose {
 				st.Classifications[i].SafeAlternative = ""
 			}
 		}
@@ -165,6 +168,11 @@ func regexStatement(stmt string, _ int) ([]DDLClassification, bool) {
 		return found, provenAdditive(stmt)
 	}
 	for _, c := range found {
+		if c.RuleID == "ddl_alter_table_lock" &&
+			reAddColumnDefault.MatchString(maskIdentifierWords(stmt)) {
+			// Evidence of a lock alone cannot prove the meaning of a default.
+			return found, provenAdditive(stmt)
+		}
 		if c.RuleID == ruleAddColumnNotNull {
 			// A domain or unconsumed clause has no proven nullable rewrite.
 			m := reRewriteAddNotNull.FindStringSubmatch(stmt)
