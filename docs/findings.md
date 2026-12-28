@@ -918,6 +918,11 @@ subscription has no saved reading, its first sample establishes a baseline. A ne
 and its counters commit together. If the finding write fails, pg_sage retries the delta
 on the next complete reading without counting successful writes for other OIDs twice.
 
+A database also saves the latest inventory time and revision in
+`sage.subscription_inventory`. Older readings cannot undo a newer observation,
+including when a subscription has disappeared. If collector clocks disagree,
+check time synchronization and wait for a later sample before trusting a recovery.
+
 Unreadable counters keep an existing finding open. After a statistics reset, only errors
 since the reset count. Resetting counters while the subscription remains disabled leaves
 its existing alert open. An intentionally paused subscription with no errors stays quiet.
@@ -937,18 +942,33 @@ is suppressed or restored. Wait for a complete reading before considering a chan
 Older snapshots without an OID retain the legacy key `subscription:<name>`.
 An open legacy alert stays open while a reading for the same name is undecided.
 Once pg_sage can evaluate that subscription, it tracks the measured OID separately.
-A name alone cannot prove continuity. Review name-based routing and suppressions
-when upgrading. Reapply a suppression only after confirming the replacement's identity.
+An active name-based suppression for the same category holds the page for review.
+The new OID has its own visible finding. When `detail.legacy_suppression_review` is
+true, pg_sage needs a fresh reading to confirm the hold can end.
+
+**Review an old suppression after an upgrade**
+
+1. Compare the current database, name and OID in `pg_subscription` with the finding
+   and the original reason for the suppression. A reused name can belong to a new
+   subscription.
+2. To keep the current subscription quiet, suppress its OID finding first.
+   To allow alerts for the current subscription, leave its finding open.
+3. Unsuppress the old name-based finding once you know which subscription it covered.
+   Check the next complete reading. A rename or expired suppression also needs a
+   complete reading before pg_sage can lift the review hold.
 
 **Retired** means the old identity left monitoring. The old page closes on its own
 key and its row records `status=resolved` and `detail.resolution=identity_retired`.
-Recovery remains unverified. A separate alert may describe a replacement. A normal
-recovery requires a complete reading of the same identity.
+Recovery remains unverified. A separate alert may describe a replacement.
+Disabling a subscription retires its lag warning because progress can no longer be
+measured. Its error alert is evaluated separately. A normal recovery requires a
+complete reading of the same identity.
 
 Queued alerts recheck the original database, subscription OID and name, current finding
-and suppression before delivery. A gap pauses a new alert and skips reminders. If the
-database cannot be read, a first critical alert may report the earlier observation
-without the subscription name or SQL.
+and suppression before delivery. A new alert waits up to 24 hours for a verified
+reading. Its age must be less than twice the longer of the collection and analysis
+intervals, capped at 20 minutes. If pg_sage cannot verify the reading, it skips
+reminders. Closing an existing page does not depend on access to the source database.
 
 Above 200 subscriptions, pg_sage discards the initial partial list and streams the full
 catalog in groups of 200 under one time budget. A timeout leaves existing alerts open
