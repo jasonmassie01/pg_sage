@@ -80,3 +80,26 @@ func reviewAfterRename(t *testing.T, ctx context.Context, q catalogread.Querier)
 		t.Fatalf("pre-batch evidence used after rename: %+v", s)
 	}
 }
+
+func TestWaitGuardTempScope(t *testing.T) {
+	ctx, q, _ := reviewFixture(t)
+	for _, ddl := range []string{
+		"CREATE TEMP TABLE t (id int); ",
+		"CREATE TEMPORARY TABLE t AS SELECT 1 AS x; ",
+		"CREATE LOCAL TEMP TABLE t (LIKE review_db.t); ",
+	} {
+		r, err := Review(ctx, q, ddl+"ALTER TABLE t ADD x int", ReviewOptions{})
+		if !errors.Is(err, ErrCatalogUnavailable) || len(r.Statements) != 2 ||
+			r.Statements[1].GuardedRewrite != "" {
+			t.Errorf("temporary name can shadow permanent t: %+v, %v", r, err)
+		}
+	}
+}
+
+func TestWaitGuardNoMalformedRewrite(t *testing.T) {
+	r := mustReview(t, nil, "ALTER TABLE app.t ADD c int NOT NULL trailing_syntax", ReviewOptions{})
+	s := r.Statements[0]
+	if s.Status != StatementUnrecognized || s.GuardedRewrite != "" || len(s.Hazards) == 0 {
+		t.Errorf("want evidence only for unrecognized column option: %+v", s)
+	}
+}
