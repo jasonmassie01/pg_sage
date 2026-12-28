@@ -5,8 +5,8 @@ import (
 	"strings"
 )
 
-// guardLockTimeout is the guarded rewrite's lock bound.
-const guardLockTimeout = "SET lock_timeout = '5s';"
+// guardLockTimeout is the suggested limit on each lock wait. It cannot bound lock hold time.
+const guardLockTimeout = "SET lock_timeout = '500ms';"
 
 // Statement shapes the guarded rewrite transforms. Each works on a
 // sanitized, whitespace-collapsed statement.

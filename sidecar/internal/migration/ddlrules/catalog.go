@@ -165,8 +165,9 @@ func maintenanceRules() []Rule {
 		},
 		{
 			ID: "ddl_missing_lock_timeout", LockLevel: "",
-			Description:     "ACCESS EXCLUSIVE DDL without SET lock_timeout risks blocking",
-			SafeAltTemplate: "SET lock_timeout = '5s' before running the DDL",
+			Description: "No active lock wait limit was verified for this exclusive change.",
+			SafeAltTemplate: "SET lock_timeout = '500ms' bounds each wait only. " +
+				"Limit total time too and end the transaction promptly.",
 		},
 	}
 }

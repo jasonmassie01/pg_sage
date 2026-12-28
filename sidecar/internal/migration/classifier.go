@@ -2,6 +2,7 @@ package migration
 
 import (
 	"regexp"
+	"strings"
 )
 
 // RegexClassifier implements SQLParser using regex/token matching over
@@ -35,14 +36,54 @@ func (rc *RegexClassifier) classifyStatement(sql string) []DDLClassification {
 		results = append(results, rc.matchConstraintRules(sql)...)
 		results = append(results, rc.matchAlterColumnRules(sql)...)
 		results = append(results, rc.matchAddColumnRules(sql)...)
+		if len(results) == 0 {
+			results = rc.metadataLock(sql)
+		}
 	}
 	results = append(results, rc.matchDropRules(sql)...)
 	results = append(results, rc.matchMaintenanceRules(sql)...)
 	return results
 }
 
-var wsRegex = regexp.MustCompile(`\s+`)
+var reDropNotNull = regexp.MustCompile(
+	`(?i)\bALTER\s+(?:COLUMN\s+)?` + identRE + `\s+DROP\s+NOT\s+NULL$`)
 
+// Record locking even when a scan or rewrite was avoided. Mark unfamiliar
+// syntax unknown. Only the parser can apply a weaker lock to a mixed change.
+func (rc *RegexClassifier) metadataLock(sql string) []DDLClassification {
+	id := "ddl_alter_table_lock"
+	switch {
+	case reNotValid.MatchString(sql) && reAddFK.MatchString(sql):
+		if !hasTopLevelComma(sql) {
+			id = "ddl_alter_writer_lock"
+		}
+	case reDropNotNull.MatchString(sql), reKeyUsingIndex.MatchString(sql),
+		reNotValid.MatchString(sql) && reAddCheckConstraint.MatchString(sql),
+		reAddColumnDefault.MatchString(sql), provenAdditive(sql):
+	default:
+		return nil
+	}
+	c := newClassification(rc.ruleByID(id), sql)
+	fillTableFromAlter(sql, &c)
+	return []DDLClassification{c}
+}
+
+// Identifier whitespace is data. Never turn "tax  rates" into "tax rates" in
+// the catalog lookup or in a guarded rewrite. Literals were already redacted.
 func collapseWhitespace(s string) string {
-	return wsRegex.ReplaceAllString(s, " ")
+	if !strings.Contains(s, `"`) {
+		return pgWhitespace.ReplaceAllString(s, " ")
+	}
+	var out strings.Builder
+	for {
+		i := strings.IndexByte(s, '"')
+		if i < 0 {
+			out.WriteString(pgWhitespace.ReplaceAllString(s, " "))
+			return out.String()
+		}
+		end, _ := skipIdentifier(s, i)
+		out.WriteString(pgWhitespace.ReplaceAllString(s[:i], " "))
+		out.WriteString(s[i:end])
+		s = s[end:]
+	}
 }

@@ -57,8 +57,27 @@ func (s *timeoutScope) observe(stmt, raw string) {
 	}
 }
 
+// A comment separates tokens, even with no space on either side. Read the
+// original number or duration only here, before sending the sanitized text on.
+func timeoutSQL(raw string) string {
+	var clean strings.Builder
+	for i := 0; i < len(raw); {
+		next, token, ok := scanToken(raw, i)
+		if !ok {
+			return ""
+		}
+		if token == " " {
+			clean.WriteByte(' ')
+		} else {
+			clean.WriteString(raw[i:next])
+		}
+		i = next
+	}
+	return strings.TrimSpace(clean.String())
+}
+
 func (s *timeoutScope) set(raw string) {
-	match := timeoutAssignment.FindStringSubmatch(strings.TrimSpace(raw))
+	match := timeoutAssignment.FindStringSubmatch(timeoutSQL(raw))
 	bounded := positiveTimeout(match)
 	if match != nil && strings.EqualFold(match[1], "LOCAL") {
 		s.active = bounded && s.inTransaction

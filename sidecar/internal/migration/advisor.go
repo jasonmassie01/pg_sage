@@ -118,8 +118,8 @@ func (a *Advisor) AnalyzeSession(
 func (a *Advisor) AnalyzeSessionRisk(
 	ctx context.Context, sql, role string, pid int,
 ) (*rca.Incident, *DDLRisk, error) {
-	clean := sanitizeDDL(sql)
-	classifications := a.classifier.Classify(clean, a.pgVersion)
+	// Classify redacts every statement and inspects timeout literals in place.
+	classifications := a.classifier.Classify(sql, a.pgVersion)
 	if len(classifications) == 0 {
 		return nil, nil, nil
 	}

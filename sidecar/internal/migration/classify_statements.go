@@ -146,14 +146,7 @@ var regexRules = NewRegexClassifier()
 // additive allowlist as the only proof of a safe form (migration-04a).
 func regexStatement(stmt string, _ int) ([]DDLClassification, bool) {
 	found := regexRules.classifyStatement(stmt)
-	text := pgWhitespace.ReplaceAllString(stmt, " ")
-	additive := provenAdditive(text)
-	if len(found) == 0 && additive && reAlterTable.MatchString(text) {
-		lock := newClassification(catalogRule("ddl_alter_table_lock"), stmt)
-		fillTableFromAlter(text, &lock)
-		found = append(found, lock)
-	}
-	return found, len(found) > 0 || additive
+	return found, len(found) > 0 || provenAdditive(stmt)
 }
 
 // defaultStatementClassifier is the parse-tree classifier when the build
