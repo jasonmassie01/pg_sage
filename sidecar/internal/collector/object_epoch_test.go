@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pg-sage/sidecar/internal/testdb"
 )
 
 // The pool owns a disposable database. Only its non-key index is reset.
@@ -12,6 +15,7 @@ import (
 func TestObjectEpochCatalog(t *testing.T) {
 	pool, c := resetEvidencePool(t)
 	ctx := context.Background()
+	observeFirstScan(t, pool)
 	const reset = `SELECT pg_stat_reset_single_table_counters('public.ev_a'::regclass)`
 	if _, err := pool.Exec(ctx, reset); err != nil {
 		t.Fatal(err)
@@ -59,5 +63,37 @@ func TestObjectEpochCatalog(t *testing.T) {
 	}
 	if !found["ev_a"] || !found["ev_t_pkey"] {
 		t.Fatalf("missing controls: %v", found)
+	}
+}
+
+// PG19 keeps no object reset time until it has an entry for that relation.
+func observeFirstScan(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	ctx := context.Background()
+	const work = `INSERT INTO public.ev_t VALUES(1,100);
+		SET enable_seqscan=off;
+		SELECT id FROM public.ev_t WHERE a=100;
+		RESET enable_seqscan`
+	if _, err := pool.Exec(ctx, work); err != nil {
+		t.Fatal(err)
+	}
+	if err := testdb.FlushIdleSessions(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	const read = `SELECT idx_scan FROM pg_stat_user_indexes
+		WHERE indexrelid='public.ev_a'::regclass`
+	end := time.Now().Add(10 * time.Second)
+	for {
+		var n int64
+		if err := pool.QueryRow(ctx, read).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n > 0 {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatal("expected a scan before resetting the test index")
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
