@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/analyzer"
-	"github.com/pg-sage/sidecar/internal/store"
 )
 
 // dropCheckTimeout bounds the reads at a click and after a drop. The latter
@@ -391,29 +390,4 @@ func (e *Executor) indexDropRefused(ctx context.Context, f analyzer.Finding) boo
 	}
 	e.logFn("executor", "not dropping %s: %v", f.ObjectIdentifier, err)
 	return true
-}
-
-// CheckQueuedIndexDrop checks a pending index drop at the moment a person
-// approves it. Unavailable evidence must never count as permission to drop.
-func (e *Executor) CheckQueuedIndexDrop(ctx context.Context, a store.QueuedAction) error {
-	if a.Status != "pending" || a.RevertsActionID != nil ||
-		isRecoveryOrReplace(a) || !isDropActionSQL(a.ProposedSQL) {
-		return nil
-	}
-	if e == nil || e.pool == nil {
-		return errors.New("an index drop requires a live database check")
-	}
-	check, cancel := context.WithTimeout(ctx, dropCheckTimeout)
-	defer cancel()
-	var category, detail string
-	err := e.pool.QueryRow(check, `/* pg_sage executor */ SELECT category,
-		COALESCE(detail, '{}'::jsonb)::text FROM sage.findings WHERE id = $1`, a.FindingID).
-		Scan(&category, &detail)
-	if err == nil {
-		_, err = e.planIndexDrop(check, a.ProposedSQL, category, detailMap([]byte(detail)))
-	}
-	if err != nil && !errors.Is(err, ErrIndexDropRefused) {
-		return fmt.Errorf("check the index drop before approval: %w", err)
-	}
-	return err
 }
