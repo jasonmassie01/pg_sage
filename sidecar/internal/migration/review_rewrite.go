@@ -99,6 +99,11 @@ func guardedRewrite(sr StatementReview, risks []*DDLRisk, note string) (string, 
 	if body == "" {
 		body = sr.Statement + ";"
 	}
+	if strings.Contains(body, " VALIDATE CONSTRAINT ") {
+		note = joinNote(note, "Run each statement separately with autocommit. "+
+			"Commit the added constraint before validation to release the stronger lock.")
+		body = "-- Commit each statement separately before running the next one.\n" + body
+	}
 	if sr.LockTimeoutMissing {
 		body = guardLockTimeout + "\n" + body
 	}

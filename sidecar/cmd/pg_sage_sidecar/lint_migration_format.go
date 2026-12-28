@@ -27,8 +27,7 @@ func writeLintReport(w io.Writer, format, file string, rep migration.Report) err
 	}{File: file, Report: rep})
 }
 
-// lintFinding is one line of output: a hazard, or a statement that is
-// unrecognized.
+// One finding per hazard or statement-level reason for review.
 type lintFinding struct {
 	rule, verdict, message string
 	line                   int
@@ -41,6 +40,9 @@ func lintFindings(rep migration.Report) []lintFinding {
 		for _, h := range st.Hazards {
 			msg := fmt.Sprintf("%s: %s (lock %s, table %s, size %s, risk %.2f).",
 				h.Verdict, h.Description, h.LockLevel, h.Table, h.Size, h.RiskScore)
+			if st.Note != "" && st.Status == migration.StatementKnown {
+				msg += " " + st.Note
+			}
 			if h.SafeAlternative != "" {
 				msg += " Safer: " + h.SafeAlternative + "."
 			}
@@ -52,7 +54,13 @@ func lintFindings(rep migration.Report) []lintFinding {
 		if st.Status == migration.StatementUnrecognized {
 			out = append(out, lintFinding{"unrecognized_statement", migration.VerdictReview,
 				"review: " + st.Note, line})
+		} else if len(st.Hazards) == 0 && st.Verdict != migration.VerdictSafe {
+			out = append(out, lintFinding{"statement_review", st.Verdict, st.Note, line})
 		}
+	}
+	if len(out) == 0 && rep.Verdict == migration.VerdictReview {
+		out = append(out, lintFinding{"migration_review", rep.Verdict,
+			strings.Join(rep.Notes, " "), 1})
 	}
 	return out
 }

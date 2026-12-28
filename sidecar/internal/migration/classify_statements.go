@@ -25,10 +25,10 @@ const (
 // what the classifier found in it. Classifications include the batch's
 // ddl_missing_lock_timeout annotation, which is advice, not a hazard.
 type ClassifiedStatement struct {
-	Statement          string
-	Status             StatementStatus
-	Classifications    []DDLClassification
-	transactionBlocked bool
+	Statement       string
+	Status          StatementStatus
+	Classifications []DDLClassification
+	reviewNote      string
 }
 
 // Classification is the result of ClassifyStatements for a SQL text.
@@ -114,7 +114,6 @@ func classifyText(sql string, version int, one statementClassifier) Classificati
 	visit := func(stmt string, scope waitState, words scriptTokens, inTx bool) {
 		cs := ClassifiedStatement{Statement: stmt, Status: StatementKnown}
 		normalized := matchWhitespace(stmt)
-		cs.transactionBlocked = inTx && words.mustRunOutsideTransaction()
 		found, known := one(normalized, version)
 		if !known {
 			cs.Status = StatementUnrecognized
@@ -126,6 +125,7 @@ func classifyText(sql string, version int, one statementClassifier) Classificati
 			found[i].Statement = stmt
 			found[i].statementNumber = len(res.Statements) + 1
 		}
+		cs.reviewNote = scope.transactionNote(words, found, inTx)
 		scope.applyContext(normalized, words, found)
 		cs.Classifications = found
 		res.Statements = append(res.Statements, cs)
@@ -137,7 +137,7 @@ func classifyText(sql string, version int, one statementClassifier) Classificati
 			// clause is unproven it can still explain how to fill existing rows.
 			prose := c.RuleID == "ddl_temporal_key" ||
 				(c.RuleID == ruleAddColumnNotNull && hasTopLevelComma(st.Statement))
-			if res.Untokenizable || st.transactionBlocked || c.adviceNote != "" ||
+			if res.Untokenizable || st.reviewNote != "" || c.adviceNote != "" ||
 				st.Status == StatementUnrecognized && !prose {
 				st.Classifications[i].SafeAlternative = ""
 			}

@@ -58,6 +58,33 @@ func (t scriptTokens) mustRunOutsideTransaction() bool {
 	return false
 }
 
+func (s waitState) transactionNote(t scriptTokens, found []DDLClassification, inTx bool) string {
+	if s.readOnly && len(t) > 0 {
+		switch t[0] {
+		case "create", "alter", "drop", "comment", "grant", "revoke", "truncate":
+			return "This change needs a read-write transaction. The script selected read-only mode."
+		}
+	}
+	if !inTx {
+		return ""
+	}
+	if t.mustRunOutsideTransaction() {
+		return "Run this command outside the transaction block."
+	}
+	for _, c := range found {
+		switch c.RuleID {
+		case "ddl_constraint_not_valid", "ddl_fk_not_valid", "ddl_set_not_null",
+			ruleAddColumnNotNull:
+			return "Commit the change that adds the constraint before validating it. " +
+				"The first lock is held until commit."
+		case "ddl_index_not_concurrent", "ddl_drop_index_not_concurrent",
+			"ddl_reindex_not_concurrent", "ddl_detach_partition_not_concurrent":
+			return "A concurrent alternative needs a separate step outside this transaction."
+		}
+	}
+	return ""
+}
+
 // Identify an actual conditional clause, including when there is no whitespace
 // between a quoted identifier and a keyword. Never treat a quoted IF as syntax.
 func (t scriptTokens) conditionalAdd() bool {

@@ -34,9 +34,10 @@ func positiveTimeout(match []string) bool {
 }
 
 type waitState struct {
-	changes                  []catalogDelta
-	session, active          bool
-	pathChanged, sessionPath bool
+	changes                   []catalogDelta
+	session, active           bool
+	pathChanged, sessionPath  bool
+	readOnly, defaultReadOnly bool
 }
 
 type waitSavepoint struct {
@@ -108,7 +109,14 @@ func (s *timeoutScope) setting(t scriptTokens, raw string) bool {
 		}
 		return true
 	}
-	switch strings.ToLower(t.name()) {
+	name := strings.ToLower(t.name())
+	switch name {
+	case "transaction":
+		if s.inTransaction {
+			s.readOnly = t.readMode(s.readOnly)
+		}
+	case "characteristics", "default_transaction_read_only", "transaction_read_only":
+		s.accessSetting(name, t, raw, local)
 	case "lock_timeout":
 		bounded := positiveTimeout(timeoutAssignment.FindStringSubmatch(timeoutSQL(raw)))
 		if t.take("from", "current") && len(t) == 0 {
@@ -129,12 +137,46 @@ func (s *timeoutScope) setting(t scriptTokens, raw string) bool {
 	return true
 }
 
+// Transaction characteristics are inherited by AND CHAIN. Session defaults
+// affect the next transaction, not the one that is already in progress.
+func (t scriptTokens) readMode(fallback bool) bool {
+	if t.containsClause("read", "only") {
+		return true
+	}
+	return fallback && !t.containsClause("read", "write")
+}
+
+var explicitWrite = regexp.MustCompile(
+	`(?i)(?:=|\bTO\s+)\s*(?:off|false|no|0|'(?:off|false|no|0)')$`)
+
+func (s *timeoutScope) accessSetting(name string, t scriptTokens, raw string, local bool) {
+	mode := !explicitWrite.MatchString(timeoutSQL(raw))
+	if name == "transaction_read_only" {
+		s.readOnly = mode
+		return
+	}
+	if name == "characteristics" {
+		if !t.take("as", "transaction") {
+			return
+		}
+		mode = t.readMode(s.defaultReadOnly)
+	}
+	if !local {
+		s.defaultReadOnly = mode
+		if !s.inTransaction {
+			s.readOnly = mode
+		}
+	}
+}
+
 func (s *timeoutScope) transaction(stmt string) {
+	mode := s.readOnly
 	word, _, _ := strings.Cut(stmt, " ")
 	switch strings.ToUpper(word) {
 	case "BEGIN", "START":
 		if !s.inTransaction {
 			s.inTransaction, s.before = true, s.waitState
+			s.readOnly = scriptWords(stmt).readMode(s.defaultReadOnly)
 		}
 		return
 	case "COMMIT", "END":
@@ -160,7 +202,11 @@ func (s *timeoutScope) transaction(stmt string) {
 		return
 	}
 	s.inTransaction = strings.HasSuffix(strings.ToUpper(stmt), " AND CHAIN")
+	s.readOnly = s.defaultReadOnly
 	s.before, s.saves = s.waitState, nil
+	if s.inTransaction {
+		s.readOnly = mode
+	}
 }
 
 func (s *timeoutScope) savepoint(m []string) {
