@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -9,15 +10,17 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pg-sage/sidecar/internal/collector"
+	"github.com/pg-sage/sidecar/internal/config"
 )
 
 // Each cycle starts with committed counters. A failed insert, an interrupted
 // cycle and a restart therefore all retry against the same predecessor.
 // Only the cycle goroutine owns these changes. No connection spans a cycle.
 type subscriptionChanges struct {
-	changed map[string]subscriptionObservation
-	retired []uint32
-	loadErr error
+	changed   map[string]subscriptionObservation
+	retired   []uint32
+	loadErr   error
+	remaining time.Duration
 }
 
 type subscriptionObservation struct {
@@ -46,6 +49,11 @@ func (a *Analyzer) prepareSubscriptions(ctx context.Context, cur *collector.Snap
 	}
 	if e.subscriptions.loadErr != nil {
 		e.missing("subscription history unavailable", "subscription_errors")
+		return
+	}
+	e.subscriptions.remaining = a.catalog().Timeouts.Statement
+	if e.subscriptions.remaining <= 0 {
+		e.subscriptions.remaining = config.DefaultQueryTimeoutMs * time.Millisecond
 	}
 }
 
@@ -140,13 +148,15 @@ func (p *subscriptionChanges) upsert(ctx context.Context, pool *pgxpool.Pool,
 	}
 	delete(p.changed, f.ObjectIdentifier)
 	var outcome upsertOutcome
-	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if err := acknowledgeSubscriptions(ctx, tx, []subscriptionObservation{r}); err != nil {
+	err := p.boundedWrite(ctx, func(ctx context.Context) error {
+		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			err := acknowledgeSubscriptions(ctx, tx, []subscriptionObservation{r})
+			if err != nil {
+				return err
+			}
+			outcome, err = upsertOne(ctx, tx, f, ev)
 			return err
-		}
-		var err error
-		outcome, err = upsertOne(ctx, tx, f, ev)
-		return err
+		})
 	})
 	return outcome, err
 }
@@ -160,6 +170,37 @@ func (p *subscriptionChanges) finish(ctx context.Context, pool *pgxpool.Pool) er
 	if p.loadErr != nil {
 		return p.loadErr
 	}
+	if len(p.retired) == 0 && len(p.changed) == 0 {
+		return nil
+	}
+	return p.boundedWrite(ctx, func(ctx context.Context) error {
+		return p.saveQuiet(ctx, pool)
+	})
+}
+
+var errSubscriptionBudget = errors.New("subscription write budget exhausted")
+
+// Charge only time spent on checkpoint writes. A blocked transaction
+// cannot spend the budget again for each subscription, or cancel the
+// caller's context for unrelated findings and suppression checks.
+func (p *subscriptionChanges) boundedWrite(ctx context.Context,
+	write func(context.Context) error) error {
+	if p.remaining <= 0 {
+		return errSubscriptionBudget
+	}
+	start := time.Now()
+	attempt, cancel := context.WithTimeout(ctx, p.remaining)
+	defer cancel()
+	err := write(attempt)
+	p.remaining -= time.Since(start)
+	if err != nil && ctx.Err() == nil && errors.Is(attempt.Err(), context.DeadlineExceeded) {
+		p.remaining = 0
+		return fmt.Errorf("%w: %w", errSubscriptionBudget, err)
+	}
+	return err
+}
+
+func (p *subscriptionChanges) saveQuiet(ctx context.Context, pool *pgxpool.Pool) error {
 	if len(p.retired) != 0 {
 		_, err := pool.Exec(ctx, `/* pg_sage analyzer */
 		    DELETE FROM sage.subscription_observation

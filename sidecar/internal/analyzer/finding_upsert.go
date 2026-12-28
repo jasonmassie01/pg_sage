@@ -132,7 +132,7 @@ func upsertFindingsObserved(ctx context.Context, pool *pgxpool.Pool, findings []
 		res.Failed = append(res.Failed, f)
 		errs = append(errs, fmt.Errorf("upsert %s finding %s: %w",
 			f.Category, f.ObjectIdentifier, err))
-		if connectionLost(err) {
+		if connectionLost(err) && !errors.Is(err, errSubscriptionBudget) {
 			return res, stopBatch(&res, errs, findings[i+1:], err)
 		}
 	}
