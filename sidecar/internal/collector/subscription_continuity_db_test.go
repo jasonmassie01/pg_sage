@@ -2,8 +2,9 @@ package collector
 
 import (
 	"context"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // One isolated session provides synthetic catalog rows to the production

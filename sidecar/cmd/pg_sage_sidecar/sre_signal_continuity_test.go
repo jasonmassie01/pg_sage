@@ -5,18 +5,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pg-sage/sidecar/internal/rca"
 	"github.com/pg-sage/sidecar/internal/sre"
 )
 
 // The detector and the SQL-backed investigation source must agree about a
 // changed cause under one ongoing incident. No notification leaves the store.
 func TestSignalContinuityWaitClass(t *testing.T) {
-	pool, ctx, db, _, _ := episodeFixture(t)
-	cfg := composedConfig("standalone")
+	pool, ctx, db, eng, _ := episodeFixture(t)
 	log := func(string, string, ...any) {}
-	eng := rca.NewEngine(&cfg.RCA, log)
-	eng.WithDatabaseName(db)
 	p := &signalWaitProbe{at: time.Now().Add(-time.Minute)}
 	d, err := sre.NewReactiveDetector(p, db, sre.DefaultDetectorConfig(), log)
 	if err != nil {

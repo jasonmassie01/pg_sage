@@ -147,6 +147,9 @@ func restartSignalAnalyzer(h *signalHistory) {
 	h.prev = nil
 }
 
+// h.step bypasses loadCycleInputs. Without a durable predecessor the first
+// sample after restart must still hold. signalRestartIncrement exercises
+// the full cycle and requires the measured +1 when a predecessor exists.
 func checkSignalEvidenceRestart(t *testing.T, h *signalHistory) {
 	s := signalSub(t, "orders", 10, 0)
 	h.step(t, s)
