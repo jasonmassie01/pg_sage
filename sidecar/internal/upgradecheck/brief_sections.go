@@ -29,11 +29,9 @@ func newBrief(rep Report, f briefFacts, opts BriefOptions) Brief {
 	if c, ok := rep.Check("U6"); ok {
 		b.Settings = &c
 	}
-	if rep.Target.Major >= 19 {
-		if opts.NewestOfferedMajor <= 0 && provider != "" && provider != pgversion.Community {
-			b.TargetAvailability = "Confirm that your provider offers PostgreSQL " +
-				strconv.Itoa(b.Target.Major) + " for this database before planning a cutover."
-		}
+	if opts.NewestOfferedMajor <= 0 && provider != "" && provider != pgversion.Community {
+		b.TargetAvailability = "Confirm that your provider offers PostgreSQL " +
+			strconv.Itoa(b.Target.Major) + " for this database before planning a cutover."
 	}
 	b.ExtensionPath = extensionSection(rep, f)
 	b.SlotPlan = slotSection(rep, opts)
@@ -129,6 +127,9 @@ func extensionSection(rep Report, f briefFacts) ExtensionSection {
 	case f.installedErr != nil:
 		out.Section = unknownSection("the installed extensions could not be read",
 			f.installedErr)
+		return out
+	case len(f.installed) == 0 && f.availableWhy != "":
+		out.Section = Section{State: SectionUnknown, Reason: f.availableWhy}
 		return out
 	case len(f.installed) == 0:
 		out.Section = Section{State: SectionKnown,

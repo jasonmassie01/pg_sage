@@ -38,7 +38,8 @@ type extension struct{ name, version string }
 
 func (f *briefFacts) compareOnTarget(ctx context.Context, q pgx.Tx, in input) error {
 	f.installed, f.installedTotal, f.installedErr = readInstalled(ctx, q)
-	if f.installedErr == nil && len(f.installed) > 0 {
+	selected := in.opts.TargetDB != nil || in.opts.TargetDatabase != ""
+	if f.installedErr == nil && (selected || len(f.installed) > 0) {
 		in.opts.brief = f
 		f.available, f.availableWhy = targetVersions(ctx, in, f.installed)
 		if f.available != nil && in.target.Major > in.src.major {
@@ -57,6 +58,9 @@ func checkExtensions(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 		return Check{}, err
 	}
 	if len(f.installed) == 0 {
+		if f.availableWhy != "" {
+			return Check{Status: Unknown, Rows: []Row{}, Reason: f.availableWhy}, nil
+		}
 		return Check{Status: Pass, Rows: []Row{},
 			Reason: "no extensions beyond plpgsql are installed"}, nil
 	}
@@ -154,6 +158,11 @@ func readAvailable(ctx context.Context, db *pgxpool.Pool, timeout time.Duration,
 	var versionNum int
 	if err := tx.QueryRow(ctx, targetMajorSQL).Scan(&versionNum); err != nil {
 		return nil, 0, err
+	}
+	// A named comparison member needs a version check even when there
+	// are no source extensions. Avoid an unrelated target catalog scan.
+	if len(installed) == 0 {
+		return map[string][]string{}, versionNum / 10000, nil
 	}
 	names := make([]string, len(installed))
 	for i, e := range installed {

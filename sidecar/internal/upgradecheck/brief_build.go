@@ -169,6 +169,9 @@ func readBriefFacts(ctx context.Context, tx pgx.Tx, in input) briefFacts {
 func targetVersions(ctx context.Context, in input, installed []extension) (
 	map[string][]string, string) {
 	if in.opts.TargetDB == nil {
+		if in.opts.TargetDatabase != "" {
+			return nil, "Could not verify the major of target_database " + in.opts.TargetDatabase + "."
+		}
 		return nil, "no target_database was named: name a fleet member already at " +
 			"PostgreSQL " + strconv.Itoa(in.target.Major) + "; pg_sage does not guess " +
 			"what the target ships"
