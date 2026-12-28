@@ -123,7 +123,9 @@ func checkReplication(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 	if subErr != nil {
 		out.gap("Could not check subscriptions in this database.", subErr)
 	}
-	if out.Total == 0 && !out.Incomplete {
+	if in.target.Method == Logical || in.target.Method == BlueGreen {
+		checkPublisher(ctx, q, in.src.major, &out)
+	} else if out.Total == 0 && !out.Incomplete {
 		out.Reason = "no logical slots or subscriptions"
 	}
 	return out, nil
