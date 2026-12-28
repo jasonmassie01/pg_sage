@@ -19,8 +19,14 @@ func (d *Dispatcher) attempt(ctx context.Context, e OutboxEntry, now time.Time) 
 	}
 	if recoveryPage(evt) {
 		if status := d.recoveryStatus(ctx, e, evt); status != "" {
-			return d.holdRecovery(ctx, e, status)
+			const reason = "waiting for the current database to confirm the failed rollback"
+			return d.holdDelivery(ctx, e, status, reason)
 		}
+	}
+	evt, hold := d.subscriptionDelivery(ctx, e, evt)
+	if hold != "" {
+		reason := "Check the database registration and the latest subscription reading."
+		return d.holdDelivery(ctx, e, hold, reason)
 	}
 	evt = d.forDelivery(*ch, evt)
 	evt, revoke := d.withCardToken(ctx, *ch, evt)

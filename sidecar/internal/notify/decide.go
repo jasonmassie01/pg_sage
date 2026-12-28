@@ -136,14 +136,17 @@ func reminderEvent(st NotifyState, now time.Time) (Event, error) {
 	if err != nil {
 		return Event{}, fmt.Errorf("reminder for %s: %w", st.Key.DedupKey, err)
 	}
-	openFor := now.Sub(st.FirstSentAt).Round(time.Minute)
+	return asReminder(evt, now.Sub(st.FirstSentAt).Round(time.Minute)), nil
+}
+
+func asReminder(evt Event, openFor time.Duration) Event {
 	evt.Subject = fmt.Sprintf("Still open for %s: %s", openFor, evt.Subject)
 	if evt.Data == nil {
 		evt.Data = map[string]any{}
 	}
 	evt.Data["reminder"] = true
 	evt.Data["open_for_seconds"] = int64(openFor.Seconds())
-	return evt, nil
+	return evt
 }
 
 // severityRank orders severities, higher is more severe.

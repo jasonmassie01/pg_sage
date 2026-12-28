@@ -92,14 +92,16 @@ func (d *Dispatcher) recoveryStatus(ctx context.Context, e OutboxEntry, evt Even
 	return ""
 }
 
-func (d *Dispatcher) holdRecovery(ctx context.Context, e OutboxEntry, status string) string {
+func (d *Dispatcher) holdDelivery(
+	ctx context.Context, e OutboxEntry, status, reason string,
+) string {
 	o := AttemptOutcome{Status: status, Attempts: e.Attempts, NextAttemptAt: d.clock()}
 	if status == "pending" {
 		o.NextAttemptAt = o.NextAttemptAt.Add(30 * time.Second)
-		o.LastError = "waiting for the current database to confirm the failed rollback"
+		o.LastError = reason
 	}
 	if err := d.outbox.FinishAttempt(ctx, e.ID, o); err != nil {
-		d.logFn("ERROR", "could not record recovery page status %s for entry %d", status, e.ID)
+		d.logFn("ERROR", "could not record held delivery status %s for entry %d", status, e.ID)
 		return "failed"
 	}
 	return status
