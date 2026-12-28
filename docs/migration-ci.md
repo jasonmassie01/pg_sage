@@ -19,8 +19,8 @@ Each statement gets the DDL safety rules it matches, the lock it takes, whether 
 rewrites the table, the table's live rows and bytes, a safer alternative, and a
 deterministic **guarded rewrite**:
 
-* `SET lock_timeout = '5s';` before a statement that takes ACCESS EXCLUSIVE when no
-  earlier statement set it (the advisor's annotation; it is advice, not a scored hazard);
+* `SET lock_timeout = '500ms';` before ACCESS EXCLUSIVE DDL without a verified positive
+  wait limit. This unscored warning accounts for resets and transaction-local scope.
 * `CREATE INDEX CONCURRENTLY`, `REINDEX ... CONCURRENTLY`, `DROP INDEX CONCURRENTLY`,
   `REFRESH MATERIALIZED VIEW CONCURRENTLY`, `DETACH PARTITION ... CONCURRENTLY`;
 * `ADD CONSTRAINT ... NOT VALID` followed by `VALIDATE CONSTRAINT`;
@@ -30,6 +30,18 @@ deterministic **guarded rewrite**:
 
 A statement that holds a string literal gets no rewrite (lint redacts literals, and a
 rewrite with a redacted literal would not run); apply the safe alternative by hand.
+
+### Why a quick change can still need review
+
+Adding an optional column can take an exclusive lock even on an empty table. A long
+reader can make the change wait, and new readers can queue behind it. A deferred
+foreign key can block writers. Validating a constraint can fail on existing data.
+
+Check for long transactions first. The suggested timeout bounds **each lock wait**.
+It cannot limit the whole operation or how long a transaction keeps a lock. Use a
+dedicated migration connection, limit total statement time, and commit promptly.
+Roll back an aborted transaction before retrying. A timeout never makes locking DDL
+automatically safe. With a connection pool, do not return a changed session to the pool.
 
 ### Verdicts and exit codes
 

@@ -558,6 +558,10 @@ matched and the form is not proven safe, or it did not parse).
 | `ddl_add_exclusion_builds_index` | `ADD ... EXCLUDE` | ACCESS EXCLUSIVE | no (index build) |
 | `ddl_set_not_null` | `ALTER COLUMN ... SET NOT NULL` | ACCESS EXCLUSIVE | no (scan) |
 | `ddl_not_null_constraint_scan` | PG 18 `ADD CONSTRAINT n NOT NULL col` without `NOT VALID` | ACCESS EXCLUSIVE | no (scan) |
+| `ddl_alter_table_lock` | Other exclusive changes, including optional columns | ACCESS EXCLUSIVE | no |
+| `ddl_alter_writer_lock` | Deferred foreign keys | SHARE ROW EXCLUSIVE | no |
+| `ddl_alter_maintenance_lock` | Metadata that can conflict with maintenance | SHARE UPDATE EXCLUSIVE | no |
+| `ddl_validate_constraint` | Validation can fail on existing rows | SHARE UPDATE EXCLUSIVE | no (scan) |
 | `ddl_alter_type_rewrite` | `ALTER COLUMN ... TYPE` (no rewrite only when binary coercible, see below) | ACCESS EXCLUSIVE | yes |
 | `ddl_add_column_volatile_default` | `ADD COLUMN` with a volatile default, serial, identity or stored generated column | ACCESS EXCLUSIVE | yes |
 | `ddl_add_column_not_null_no_default` | `ADD COLUMN ... NOT NULL` (or `PRIMARY KEY`) with no default, serial, identity or generated value. It fails on a table that has rows, so lint calls it `risky` there at any size, and `review` when the table is empty or its size is unknown | ACCESS EXCLUSIVE | no |
@@ -577,7 +581,7 @@ matched and the form is not proven safe, or it did not parse).
 | `ddl_vacuum_full` | `VACUUM FULL` | ACCESS EXCLUSIVE | yes |
 | `ddl_refresh_not_concurrent` | `REFRESH MATERIALIZED VIEW` without `CONCURRENTLY` | ACCESS EXCLUSIVE | yes |
 | `ddl_cluster` | `CLUSTER` | ACCESS EXCLUSIVE | yes |
-| `ddl_missing_lock_timeout` | an ACCESS EXCLUSIVE statement with no earlier `SET lock_timeout` | (advice) | no |
+| `ddl_missing_lock_timeout` | an ACCESS EXCLUSIVE statement without a verified positive wait limit | (advice) | no |
 
 `ALTER COLUMN ... TYPE` is reported as no rewrite only when the column's current type, read
 from the catalog, makes the change binary coercible: `varchar(n)` to `varchar(m)` with m >= n,
