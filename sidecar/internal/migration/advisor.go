@@ -215,10 +215,7 @@ func buildCausalChain(risk *DDLRisk) []rca.ChainLink {
 			Order:       2,
 			Signal:      "lock_analysis",
 			Description: fmt.Sprintf("Requires %s lock", risk.LockLevel),
-			Evidence: fmt.Sprintf(
-				"table_size=%d rows=%d active_queries=%d",
-				risk.TableSizeBytes, risk.EstimatedRows,
-				risk.ActiveQueries),
+			Evidence:    lockEvidence(risk),
 		},
 	}
 	if risk.SafeAlternative != "" {
@@ -256,4 +253,16 @@ func truncateSQL(sql string, maxLen int) string {
 		return s
 	}
 	return s[:maxLen] + "..."
+}
+
+// A missing measurement must not look like a known empty, idle table.
+func lockEvidence(risk *DDLRisk) string {
+	size := "table_size=unknown rows=unknown"
+	if risk.StatsKnown || risk.EstimatedRows > 0 || risk.TableSizeBytes > 0 {
+		size = fmt.Sprintf("table_size=%d rows=%d", risk.TableSizeBytes, risk.EstimatedRows)
+	}
+	if !risk.Measured.Activity && risk.ActiveQueries == 0 {
+		return size + " active_queries=unknown"
+	}
+	return fmt.Sprintf("%s active_queries=%d", size, risk.ActiveQueries)
 }

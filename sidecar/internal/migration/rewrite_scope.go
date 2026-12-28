@@ -38,12 +38,11 @@ func independentNames(stmt string) bool {
 
 // Identify an actual conditional clause, including when there is no whitespace
 // between a quoted identifier and a keyword. Never treat a quoted IF as syntax.
-func conditionalAdd(stmt string) bool {
-	t := scriptWords(stmt)
-	if !t.take("alter table") {
+func (t scriptTokens) conditionalAdd() bool {
+	if !t.take("alter", "table") {
 		return false
 	}
-	t.take("if exists")
+	t.take("if", "exists")
 	t.take("only")
 	t.take("(")
 	t.relation()
@@ -52,7 +51,7 @@ func conditionalAdd(stmt string) bool {
 	for len(t) > 0 {
 		if t.take("add") {
 			t.take("column")
-			if t.take("if not exists") {
+			if t.take("if", "not", "exists") {
 				return true
 			}
 		}
@@ -63,11 +62,11 @@ func conditionalAdd(stmt string) bool {
 	return false
 }
 
-func (s waitState) applyContext(stmt string, found []DDLClassification) {
+func (s waitState) applyContext(stmt string, words scriptTokens, found []DDLClassification) {
 	if len(found) == 0 {
 		return
 	}
-	conditional := conditionalAdd(stmt)
+	conditional := words.conditionalAdd()
 	note := ""
 	switch {
 	case strings.ContainsAny(stmt, "\r\n"):
@@ -76,6 +75,8 @@ func (s waitState) applyContext(stmt string, found []DDLClassification) {
 		note = "Check whether the column already exists before changing it or filling rows."
 	case s.pathChanged && !independentNames(stmt):
 		note = "The schema context changed. Qualify every dependent name before copying this SQL."
+	case s.changedDependency(words):
+		note = "An earlier step changed a referenced object. Recheck it before copying this SQL."
 	}
 	for i := range found {
 		c := &found[i]
@@ -84,11 +85,68 @@ func (s waitState) applyContext(stmt string, found []DDLClassification) {
 		if c.TableName == "" {
 			continue
 		}
-		c.unknownPath = s.pathChanged && c.SchemaName == ""
-		c.stale = s.changed(c.SchemaName, c.TableName)
+		c.unknownPath = c.SchemaName == "" && (s.pathChanged || s.tempShadow(c.TableName))
+		c.stale = s.changed(scriptRelation{c.SchemaName, c.TableName}, c.ColumnName)
 		if c.stale&staleRows != 0 {
 			c.adviceNote = "An earlier change can alter this table or its rows. " +
 				"Recheck the size and target after that step."
 		}
 	}
+}
+
+// The primary risk target is not always every relation a rewrite uses.
+// Collect the remaining names independently of whether a table read is due.
+func (t scriptTokens) dependencies() []scriptRelation {
+	var names []scriptRelation
+	switch {
+	case t.take("drop", "index"), t.take("drop", "table"):
+		t.take("concurrently")
+		t.take("if", "exists")
+		for {
+			names = append(names, t.relation())
+			if !t.take(",") {
+				break
+			}
+		}
+	case t.take("reindex"):
+		if t.take("(") {
+			for len(t) > 0 && !t.take(")") {
+				t = t[1:]
+			}
+		}
+		if t.take("index") || t.take("table") {
+			t.take("concurrently")
+			names = append(names, t.relation())
+		}
+	case t.take("alter", "table"):
+		for i := range t {
+			rest := t[i:]
+			if rest.take("references") || rest.take("detach", "partition") ||
+				rest.take("attach", "partition") || rest.take("using", "index") {
+				names = append(names, rest.relation())
+			}
+		}
+	}
+	return names
+}
+
+func (s waitState) changedDependency(t scriptTokens) bool {
+	if len(s.changes) == 0 {
+		return false
+	}
+	for _, rel := range t.dependencies() {
+		if rel.table == "" || s.changed(rel, "")&staleColumns != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (s waitState) tempShadow(table string) bool {
+	for _, change := range s.changes {
+		if change.schema == "pg_temp" && (change.table == table || change.table == "") {
+			return true
+		}
+	}
+	return false
 }

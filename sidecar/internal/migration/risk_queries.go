@@ -3,7 +3,6 @@ package migration
 import (
 	"context"
 	"regexp"
-	"strings"
 
 	"github.com/pg-sage/sidecar/internal/selfmonitor"
 )
@@ -130,7 +129,7 @@ func (ra *RiskAssessor) fetchReplicationLag(
 }
 
 func schemaOrPublic(s string) string {
-	if strings.TrimSpace(s) == "" {
+	if s == "" {
 		return "public"
 	}
 	return s

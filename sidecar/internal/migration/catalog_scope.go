@@ -2,7 +2,6 @@ package migration
 
 import (
 	"regexp"
-	"strings"
 
 	"github.com/pg-sage/sidecar/internal/sqlident"
 )
@@ -24,8 +23,7 @@ func scriptWords(stmt string) scriptTokens {
 	return words
 }
 
-func (t *scriptTokens) take(prefix string) bool {
-	want := strings.Fields(prefix)
+func (t *scriptTokens) take(want ...string) bool {
 	if len(*t) < len(want) {
 		return false
 	}
@@ -39,7 +37,7 @@ func (t *scriptTokens) take(prefix string) bool {
 }
 
 func (t *scriptTokens) name() string {
-	if len(*t) == 0 {
+	if len(*t) == 0 || t.take("u", "&") {
 		return ""
 	}
 	w := (*t)[0]
@@ -60,8 +58,8 @@ func (t *scriptTokens) relation() scriptRelation {
 	if t.take(".") {
 		rel.schema, rel.table = rel.table, t.name()
 	}
-	if t.take(".") || t.take("&") {
-		// Unsupported catalog-qualified or Unicode escape spelling.
+	if t.take(".") {
+		// Unsupported catalog-qualified spelling.
 		return scriptRelation{}
 	}
 	return rel
@@ -80,16 +78,20 @@ const (
 // changes to both sides of a rename. A blank component can match any such name.
 type catalogDelta struct {
 	scriptRelation
-	stale staleFacts
+	column string
+	stale  staleFacts
 }
 
-func (s waitState) changed(schema, table string) staleFacts {
+func (s waitState) changed(rel scriptRelation, column string) staleFacts {
 	var stale staleFacts
 	for _, change := range s.changes {
-		if schema != "" && change.schema != "" && change.schema != schema {
+		if rel.schema != "" && change.schema != "" && change.schema != rel.schema {
 			continue
 		}
-		if table != "" && change.table != "" && change.table != table {
+		if rel.table != "" && change.table != "" && change.table != rel.table {
+			continue
+		}
+		if change.column != "" && column != "" && change.column != column {
 			continue
 		}
 		stale |= change.stale
@@ -101,30 +103,32 @@ func (s waitState) changed(schema, table string) staleFacts {
 }
 
 func (s *waitState) mark(rel scriptRelation, stale staleFacts) {
-	s.changes = append(s.changes, catalogDelta{rel, stale})
+	s.changes = append(s.changes, catalogDelta{rel, "", stale})
 }
 
-func (s *waitState) recordChanges(stmt string) {
-	t := scriptWords(stmt)
+func (s *waitState) recordChanges(t scriptTokens) {
 	switch {
-	case t.take("alter table"), t.take("alter materialized view"), t.take("alter view"):
+	case t.take("alter", "table"), t.take("alter", "materialized", "view"), t.take("alter", "view"),
+		t.take("alter", "index"):
 		s.alterRelation(t)
-	case t.take("alter schema"), t.take("drop schema"):
-		t.take("if exists")
+	case t.take("alter", "schema"), t.take("drop", "schema"):
+		t.take("if", "exists")
 		s.mark(scriptRelation{schema: t.name()}, staleRelation)
-		if t.take("rename to") {
+		if t.take("rename", "to") {
 			s.mark(scriptRelation{schema: t.name()}, staleRelation)
 		}
 	case t.take("create"):
-		s.createRelation(t)
-	case t.take("drop table"), t.take("drop materialized view"), t.take("drop view"):
-		t.take("if exists")
+		s.createRelation(t, false)
+	case t.take("drop", "table"), t.take("drop", "materialized", "view"), t.take("drop", "view"),
+		t.take("drop", "index"):
+		t.take("concurrently")
+		t.take("if", "exists")
 		s.markRelations(t, staleRelation)
 	case t.take("truncate"):
 		t.take("table")
 		s.markRelations(t, staleRows)
-	case t.take("insert into"), t.take("delete from"), t.take("update"),
-		t.take("merge into"), t.take("refresh materialized view"):
+	case t.take("insert", "into"), t.take("delete", "from"), t.take("update"),
+		t.take("merge", "into"), t.take("refresh", "materialized", "view"):
 		t.take("concurrently")
 		t.take("only")
 		s.mark(t.relation(), staleRows)
@@ -136,16 +140,12 @@ func (s *waitState) recordChanges(stmt string) {
 				break
 			}
 		}
-	case opaqueCommand.MatchString(stmt):
+	case t.take("call"), t.take("do"), t.take("execute"):
 		s.mark(scriptRelation{}, staleRelation)
+	case t.take("select"):
+		s.queryChanges(t, false)
 	case t.take("with"):
-		// A data-changing CTE can have multiple targets.
-		for _, w := range t {
-			if w == "insert" || w == "update" || w == "delete" || w == "merge" {
-				s.mark(scriptRelation{}, staleRows)
-				break
-			}
-		}
+		s.queryChanges(t, true)
 	}
 }
 
@@ -160,21 +160,51 @@ func (s *waitState) markRelations(t scriptTokens, stale staleFacts) {
 	}
 }
 
-func (s *waitState) createRelation(t scriptTokens) {
-	t.take("or replace")
+func (s *waitState) queryChanges(t scriptTokens, with bool) {
+	for i, w := range t {
+		switch w {
+		case "into":
+			s.createRelation(t[i+1:], true)
+			return
+		case "insert", "update", "delete", "merge":
+			// A data-changing CTE can have multiple targets.
+			if with {
+				s.mark(scriptRelation{}, staleRows)
+				return
+			}
+		}
+	}
+}
+
+func (s *waitState) createRelation(t scriptTokens, selectInto bool) {
+	t.take("or", "replace")
 	t.take("local")
 	t.take("global")
-	t.take("temp")
-	t.take("temporary")
+	temp := t.take("temp") || t.take("temporary")
 	t.take("unlogged")
-	if t.take("table") || t.take("materialized view") || t.take("view") {
-		t.take("if not exists")
-		s.mark(t.relation(), staleRelation)
+	t.take("unique")
+	if t.take("index") {
+		t.take("concurrently")
+		t.take("if", "not", "exists")
+		index := t.name()
+		if t.take("on") {
+			t.take("only")
+			s.mark(scriptRelation{t.relation().schema, index}, staleRelation)
+		}
+		return
+	}
+	if t.take("table") || t.take("materialized", "view") || t.take("view") || selectInto {
+		t.take("if", "not", "exists")
+		rel := t.relation()
+		if temp {
+			rel.schema = "pg_temp"
+		}
+		s.mark(rel, staleRelation)
 	}
 }
 
 func (s *waitState) alterRelation(t scriptTokens) {
-	t.take("if exists")
+	t.take("if", "exists")
 	t.take("only")
 	t.take("(")
 	rel := t.relation()
@@ -183,15 +213,53 @@ func (s *waitState) alterRelation(t scriptTokens) {
 	switch {
 	case rel.table == "":
 		s.mark(scriptRelation{}, staleRelation)
-	case t.take("rename to"):
+	case t.take("rename", "to"):
 		s.mark(rel, staleRelation)
 		rel.table = t.name()
 		s.mark(rel, staleRelation)
-	case t.take("set schema"):
+	case t.take("set", "schema"):
 		s.mark(rel, staleRelation)
 		rel.schema = t.name()
 		s.mark(rel, staleRelation)
 	default:
-		s.mark(rel, staleColumns)
+		s.columnChanges(rel, t)
+	}
+}
+
+// A mixed operation can change more than one column. Only top-level commas
+// start another command. Leave an unfamiliar command conservative for this table.
+func (s *waitState) columnChanges(rel scriptRelation, t scriptTokens) {
+	depth := 0
+	for i, w := range t {
+		if i == 0 || depth == 0 && t[i-1] == "," {
+			s.columnChange(rel, t[i:])
+		}
+		switch w {
+		case "(":
+			depth++
+		case ")":
+			depth--
+		}
+	}
+}
+
+func (s *waitState) columnChange(rel scriptRelation, t scriptTokens) {
+	mark := func(name string) {
+		s.changes = append(s.changes, catalogDelta{rel, name, staleColumns})
+	}
+	switch {
+	case t.take("rename"):
+		t.take("column")
+		mark(t.name())
+		if t.take("to") {
+			mark(t.name())
+		}
+	case t.take("add"), t.take("alter"), t.take("drop"):
+		t.take("column")
+		t.take("if", "not", "exists")
+		t.take("if", "exists")
+		mark(t.name())
+	default:
+		mark("")
 	}
 }
