@@ -13,10 +13,10 @@ func TestClassifyDDLParseErrorIsLocking(t *testing.T) {
 		"CREATE VIEW app.v AS SELECT FROM WHERE",
 		"ALTER TABLE app.t ADD COLUMN c int int",
 	)
-	// The same shapes, well formed, stay additive.
+	// A well formed table alteration still takes ACCESS EXCLUSIVE.
+	requireClass(t, CapDDLLocking, "ALTER TABLE app.t ADD COLUMN c int")
 	requireClass(t, CapDDLAdditive,
 		"CREATE TABLE app.t (id int)",
 		"CREATE VIEW app.v AS SELECT 1 AS one",
-		"ALTER TABLE app.t ADD COLUMN c int",
 	)
 }

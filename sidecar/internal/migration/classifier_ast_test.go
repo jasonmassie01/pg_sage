@@ -57,29 +57,40 @@ func TestASTClassifierNamesTheTable(t *testing.T) {
 	}
 }
 
-// Boundary: the safe spellings of the same forms are known and clear.
+// Avoiding a rewrite can still require a table lock and explicit review.
 func TestASTClassifierSafeSpellings(t *testing.T) {
 	for _, tc := range []struct {
 		sql   string
 		major int
+		rule  string
 	}{
-		{"ALTER TABLE app.p DETACH PARTITION app.p1 CONCURRENTLY", 14},
-		{"ALTER TABLE app.p DETACH PARTITION app.p1 FINALIZE", 14},
-		{"ALTER TABLE app.t ADD CONSTRAINT c_nn NOT NULL c NOT VALID", 18},
-		{"ALTER TABLE app.t ADD CONSTRAINT ck CHECK (v > 0) NOT VALID", 14},
-		{"ALTER TABLE app.t ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES app.p (id) NOT VALID", 14},
-		{"ALTER TABLE app.t VALIDATE CONSTRAINT ck", 14},
-		{"ALTER TABLE app.t ADD COLUMN c int NOT NULL DEFAULT 0", 14},
-		{"CREATE INDEX CONCURRENTLY i ON app.t (c) WHERE c IS NOT NULL", 14},
-		{"VACUUM (VERBOSE) app.t", 14},
-		{"ANALYZE app.t", 14},
-		{"REINDEX TABLE CONCURRENTLY app.t", 14},
-		{"SET search_path = app", 14},
+		{"ALTER TABLE app.p DETACH PARTITION app.p1 CONCURRENTLY", 14, "ddl_alter_maintenance_lock"},
+		{"ALTER TABLE app.p DETACH PARTITION app.p1 FINALIZE", 14, "ddl_alter_maintenance_lock"},
+		{"ALTER TABLE app.t ADD CONSTRAINT c_nn NOT NULL c NOT VALID", 18, "ddl_alter_table_lock"},
+		{"ALTER TABLE app.t ADD CONSTRAINT ck CHECK (v > 0) NOT VALID", 14, "ddl_alter_table_lock"},
+		{"ALTER TABLE app.t ADD CONSTRAINT fk FOREIGN KEY (a) " +
+			"REFERENCES app.p (id) NOT VALID", 14, "ddl_alter_writer_lock"},
+		{"ALTER TABLE app.t VALIDATE CONSTRAINT ck", 14, "ddl_validate_constraint"},
+		{"ALTER TABLE app.t ADD COLUMN c int NOT NULL DEFAULT 0", 14, "ddl_alter_table_lock"},
+		{"CREATE INDEX CONCURRENTLY i ON app.t (c) WHERE c IS NOT NULL", 14, ""},
+		{"VACUUM (VERBOSE) app.t", 14, ""},
+		{"ANALYZE app.t", 14, ""},
+		{"REINDEX TABLE CONCURRENTLY app.t", 14, ""},
+		{"SET search_path = app", 14, ""},
 	} {
 		st := astClassify(tc.sql, tc.major*10000).Statements[0]
-		if st.Status != StatementKnown || len(st.Classifications) != 0 {
-			t.Fatalf("%q on PG %d: %v %s, want known and clear",
-				tc.sql, tc.major, ruleIDs(st.Classifications), st.Status)
+		if st.Status != StatementKnown {
+			t.Fatalf("%q on PG %d: unexpected status %s", tc.sql, tc.major, st.Status)
+		}
+		if tc.rule == "" {
+			if len(st.Classifications) != 0 {
+				t.Errorf("%q unexpected hazards: %v", tc.sql, ruleIDs(st.Classifications))
+			}
+			continue
+		}
+		ids := hazardRules(st.Classifications)
+		if len(ids) != 1 || ids[0] != tc.rule || st.Classifications[0].RequiresRewrite {
+			t.Errorf("%q got %+v, want only lock rule %s", tc.sql, st, tc.rule)
 		}
 	}
 }

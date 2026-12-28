@@ -71,7 +71,7 @@ func TestSchemaIntentsClassifyTheirSQL(t *testing.T) {
 	cases := map[string]Capability{
 		"":                                    CapDDLDestructive, // unknown: worst case
 		"CREATE TABLE app.t (id int)":         CapDDLAdditive,
-		"ALTER TABLE app.t ADD COLUMN c text": CapDDLAdditive,
+		"ALTER TABLE app.t ADD COLUMN c text": CapDDLLocking,
 		"CREATE INDEX CONCURRENTLY i ON app.t (c)":      CapDDLAdditive,
 		"CREATE INDEX i ON app.t (c)":                   CapDDLLocking,
 		"ALTER TABLE app.t ALTER COLUMN c SET NOT NULL": CapDDLLocking,
@@ -153,26 +153,28 @@ func TestClassifyDDLAllowlistStaysAdditive(t *testing.T) {
 		"create index concurrently if not exists i on app.t using btree (lower(c))",
 		"CREATE TABLE app.t (id int)",
 		"CREATE TABLE IF NOT EXISTS app.unique_users (id bigint, note text)",
-		"ALTER TABLE app.t ADD COLUMN c int",
-		"ALTER TABLE app.t ADD COLUMN renamed_at timestamptz",
-		"ALTER TABLE IF EXISTS ONLY app.t ADD COLUMN IF NOT EXISTS c varchar(20)",
-		"ALTER TABLE app.t ADD COLUMN a numeric(10, 2), ADD COLUMN b text[]",
-		"ALTER TABLE app.t ADD c timestamp with time zone",
 		"CREATE VIEW app.v AS SELECT id FROM app.t",
 		"CREATE OR REPLACE VIEW app.v AS SELECT id FROM app.t",
 		"CREATE SCHEMA app2",
 		"CREATE SCHEMA IF NOT EXISTS app2 AUTHORIZATION owner_role",
 		"COMMENT ON TABLE app.t IS 'rename this later; it has a trigger'",
 		"CREATE SEQUENCE app.s START 10",
-		"SET lock_timeout = '5s'; ALTER TABLE app.t ADD COLUMN c int",
 		"BEGIN; SET LOCAL statement_timeout = 5000; CREATE TABLE app.t (id int); COMMIT",
+	)
+	requireClass(t, CapDDLLocking,
+		"ALTER TABLE app.t ADD COLUMN c int",
+		"ALTER TABLE app.t ADD COLUMN renamed_at timestamptz",
+		"ALTER TABLE IF EXISTS ONLY app.t ADD COLUMN IF NOT EXISTS c varchar(20)",
+		"ALTER TABLE app.t ADD COLUMN a numeric(10, 2), ADD COLUMN b text[]",
+		"ALTER TABLE app.t ADD c timestamp with time zone",
+		"SET lock_timeout = '5s'; ALTER TABLE app.t ADD COLUMN c int",
 	)
 }
 
 // ADD COLUMN ... DEFAULT: a constant or a stable default is metadata-only
-// on PG 11+; a volatile one rewrites every row.
+// on PG 11+. A volatile default also rewrites every row. Both take a lock.
 func TestClassifyDDLAddColumnDefaultBoundary(t *testing.T) {
-	requireClass(t, CapDDLAdditive,
+	requireClass(t, CapDDLLocking,
 		"ALTER TABLE app.t ADD COLUMN c int DEFAULT 0",
 		"ALTER TABLE app.t ADD COLUMN c timestamptz DEFAULT now()",
 		"ALTER TABLE app.t ADD COLUMN c timestamptz DEFAULT current_timestamp",
@@ -198,7 +200,7 @@ func TestClassifyDDLAddColumnDefaultBoundary(t *testing.T) {
 // Only the stable functions themselves pass: a quoted or schema-qualified
 // call can name any function, so it is not proven stable.
 func TestClassifyDDLAddColumnDefaultCallSpelling(t *testing.T) {
-	requireClass(t, CapDDLAdditive,
+	requireClass(t, CapDDLLocking,
 		"ALTER TABLE app.t ADD COLUMN c timestamptz DEFAULT pg_catalog.now()",
 		"ALTER TABLE app.t ADD COLUMN c timestamptz DEFAULT now() + interval '1 day'",
 	)

@@ -27,9 +27,11 @@ func TestASTTreeNotNullConstraintVersion(t *testing.T) {
 		if c.ColumnName != "c" {
 			t.Fatalf("column %q, want c", c.ColumnName)
 		}
-		if found, known := m.statement(nn(true)); !known || len(found) != 0 {
-			t.Fatalf("PG %d NOT VALID: rules %v known %v, want safe", major, ruleIDs(found), known)
+		found, known = m.statement(nn(true))
+		if !known {
+			t.Fatalf("PG %d NOT VALID form unrecognized", major)
 		}
+		requireOneRule(t, found, "ddl_alter_table_lock", lockAccessExclusive)
 	}
 }
 
@@ -47,8 +49,14 @@ func TestASTTreeAddConstraintForms(t *testing.T) {
 		"CHECK NOT VALID":    {Contype: pg_query.ConstrType_CONSTR_CHECK, SkipValidation: true},
 		"UNIQUE USING INDEX": {Contype: pg_query.ConstrType_CONSTR_UNIQUE, Indexname: "u_idx"},
 	} {
-		if found, known := add(c); !known || len(found) != 0 {
-			t.Fatalf("%s: rules %v known %v, want safe", name, ruleIDs(found), known)
+		found, known := add(c)
+		if !known {
+			t.Fatalf("%s unrecognized", name)
+		}
+		if name == "FK NOT VALID" {
+			requireOneRule(t, found, "ddl_alter_writer_lock", lockShareRowExclusive)
+		} else {
+			requireOneRule(t, found, "ddl_alter_table_lock", lockAccessExclusive)
 		}
 	}
 	if _, known := add(&pg_query.Constraint{Contype: pg_query.ConstrType_CONSTR_DEFAULT}); known {
@@ -161,8 +169,13 @@ func TestNotNullConstraintText(t *testing.T) {
 		found[0].SchemaName != "app" || found[0].TableName != "T" || found[0].ColumnName != "Col" {
 		t.Fatalf("PG 18: %+v ok %v", found, ok)
 	}
-	if found, ok := notNullConstraintText(stmt+" NOT VALID", 18); !ok || len(found) != 0 {
-		t.Fatalf("NOT VALID: %+v ok %v, want known safe", found, ok)
+	found, ok = notNullConstraintText(stmt+" NOT VALID", 18)
+	if !ok {
+		t.Fatal("NOT VALID form unrecognized")
+	}
+	c := requireOneRule(t, found, "ddl_alter_table_lock", lockAccessExclusive)
+	if c.TableName != "T" || c.SchemaName != "app" || c.RequiresRewrite {
+		t.Fatalf("expected app.T lock without a rewrite, got %+v", c)
 	}
 	if _, ok := notNullConstraintText(stmt, 17); ok {
 		t.Fatal("PG 17 accepts the NOT NULL constraint form")

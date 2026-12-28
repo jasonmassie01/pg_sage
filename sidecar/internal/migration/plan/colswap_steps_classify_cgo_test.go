@@ -14,20 +14,28 @@ import (
 // pure functions of the facts.
 
 // swapStepRules is every column-swap step and the DDL rules the parse
-// tree must find in it (none: a metadata-only form it proves safe).
+// tree must find in it. A fast catalog change can still block readers.
 var swapStepRules = map[string][]string{
-	"set_lock_timeout": nil, "set_plan_cache_mode": nil, "add_column": nil,
+	"set_lock_timeout":     nil,
+	"set_plan_cache_mode":  nil,
+	"add_column":           {"ddl_alter_table_lock"},
 	"create_sync_function": nil, "create_sync_trigger": {"ddl_create_trigger"},
-	"add_not_null_proof": nil, "validate_not_null_proof": nil,
-	"build_unique_index": nil, "begin": nil, "lock_tables": {"ddl_lock_table"},
-	"drop_referencing_fk": nil, "drop_primary_key": nil,
-	"drop_sync_trigger": {"ddl_drop_trigger"}, "drop_old_default": nil,
-	"drop_old_not_null": nil, "rename_old_column": {"ddl_rename"},
+	"add_not_null_proof":      {"ddl_alter_table_lock"},
+	"validate_not_null_proof": {"ddl_validate_constraint"},
+	"build_unique_index":      nil, "begin": nil, "lock_tables": {"ddl_lock_table"},
+	"drop_referencing_fk": {"ddl_alter_table_lock"},
+	"drop_primary_key":    {"ddl_alter_table_lock"},
+	"drop_sync_trigger":   {"ddl_drop_trigger"},
+	"drop_old_default":    {"ddl_alter_table_lock"},
+	"drop_old_not_null":   {"ddl_alter_table_lock"}, "rename_old_column": {"ddl_rename"},
 	"rename_new_column": {"ddl_rename"}, "set_not_null": {"ddl_set_not_null"},
-	"drop_not_null_proof": nil, "attach_primary_key": nil, "set_default": nil,
-	"move_sequence": nil, "add_referencing_fk": nil, "commit": nil,
-	"validate_referencing_fk": nil, "drop_sync_function": {"ddl_drop_function"},
-	"drop_old_column": {"ddl_drop_column"},
+	"drop_not_null_proof": {"ddl_alter_table_lock"},
+	"attach_primary_key":  {"ddl_alter_table_lock"},
+	"set_default":         {"ddl_alter_table_lock"},
+	"move_sequence":       nil, "add_referencing_fk": {"ddl_alter_writer_lock"}, "commit": nil,
+	"validate_referencing_fk": {"ddl_validate_constraint"},
+	"drop_sync_function":      {"ddl_drop_function"},
+	"drop_old_column":         {"ddl_drop_column"},
 }
 
 // CHECK-02 (migration-09b) as a table: every step the planner emits
