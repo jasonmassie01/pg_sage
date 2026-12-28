@@ -104,9 +104,7 @@ func buildPostUpgrade(in postUpgradeInput) postUpgradeDraft {
 			return !t.NeedsRefresh
 		})
 	}
-	if in.Brief != nil {
-		d.addTextReviews(in.Brief.CollationReindex)
-	}
+	d.addBoundaryReviews(in)
 	d.addAnalyze(in, shares)
 	d.addReindexes(in, shares)
 	d.finish()

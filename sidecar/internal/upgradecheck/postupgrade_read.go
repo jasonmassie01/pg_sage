@@ -109,13 +109,13 @@ func readChangedIndexes(ctx context.Context, tx pgx.Tx, major int) ([]LiveIndex,
 	})
 }
 
-// loadBrief is the stored brief of database to newMajor, else its latest
-// to any target; nil when none is stored.
+// loadBrief reads only the chosen target. A different major can skip
+// entire text-processing boundaries and require different maintenance.
 func loadBrief(ctx context.Context, tx pgx.Tx, database string, newMajor int) (*Brief,
 	error) {
 	var doc []byte
 	err := tx.QueryRow(ctx, storeTag+`SELECT brief FROM sage.upgrade_briefs
-		WHERE database = $1 ORDER BY (target_major = $2) DESC, built_at DESC, id DESC
+		WHERE database = $1 AND target_major = $2 ORDER BY built_at DESC, id DESC
 		LIMIT 1`, database, newMajor).Scan(&doc)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -128,6 +128,18 @@ func loadBrief(ctx context.Context, tx pgx.Tx, database string, newMajor int) (*
 		return nil, fmt.Errorf("decode the stored upgrade brief: %w", err)
 	}
 	return &b, nil
+}
+
+// Older briefs could lack a source major. Preserve their live-verified
+// drift candidates only for targets preceding either text boundary.
+func (b Brief) matchesMove(database string, ch VersionChange) bool {
+	if b.Database != database || b.Target.Major != ch.NewMajor() {
+		return false
+	}
+	if b.Source.Major == 0 {
+		return ch.NewMajor() < ftsProviderMajor
+	}
+	return b.Source.Major == majorOf(ch.Old)
 }
 
 // liveTopQueries are the busiest statements since the upgrade, the
@@ -167,6 +179,9 @@ func (p *PostUpgrade) read(ctx context.Context, database string, ch VersionChang
 	}
 	if in.Brief, err = loadBrief(ctx, tx, database, ch.NewMajor()); err != nil {
 		return in, fmt.Errorf("post-upgrade plan: %w", err)
+	}
+	if in.Brief != nil && !in.Brief.matchesMove(database, ch) {
+		in.Brief = nil
 	}
 	if in.Tables, err = readLiveTables(ctx, tx, live/10000); err != nil {
 		return in, fmt.Errorf("post-upgrade plan: %w", err)

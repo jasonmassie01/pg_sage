@@ -5,6 +5,22 @@ import (
 	"strconv"
 )
 
+func (d *postUpgradeDraft) addBoundaryReviews(in postUpgradeInput) {
+	src, dst := majorOf(in.Change.Old), in.Change.NewMajor()
+	b := in.Brief
+	exact := b != nil && b.Source.Major == src && b.Target.Major == dst
+	changes := textBoundary(src, dst)
+	if changes != "" && (!exact || !b.CollationReindex.InventoryComplete) {
+		d.Operator = append(d.Operator, fmt.Sprintf(
+			"The text inventory for PostgreSQL %d to %d is incomplete. "+
+				"Check search indexes, stored values and text expressions before relying "+
+				"on results. %s", src, dst, changes))
+	}
+	if exact || (changes == "" && b != nil) {
+		d.addTextReviews(b.CollationReindex)
+	}
+}
+
 // A library version can remain unchanged while the search semantics change.
 // Preserve named checks in the durable manual finding even when the live
 // drift query returns nothing. A dependency is never an executable command.
