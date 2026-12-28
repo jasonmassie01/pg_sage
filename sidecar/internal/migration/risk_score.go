@@ -42,7 +42,8 @@ func rewriteWeight(risk *DDLRisk) float64 {
 		"ddl_attach_partition_no_check", "ddl_alter_type_rewrite", "ddl_rename",
 		"ddl_detach_partition_not_concurrent", "ddl_drop_index_not_concurrent",
 		"ddl_drop_trigger", "ddl_drop_function", "ddl_alter_table_lock",
-		"ddl_alter_writer_lock", "ddl_alter_maintenance_lock":
+		"ddl_alter_writer_lock", "ddl_alter_maintenance_lock", "ddl_alter_sequence",
+		"ddl_replace_view":
 		return 0.2
 	default:
 		return 0.6

@@ -33,6 +33,18 @@ func Catalog() []Rule {
 func alterLockRules() []Rule {
 	return []Rule{
 		{
+			ID: "ddl_replace_view", LockLevel: "ACCESS EXCLUSIVE",
+			Description: "Replacing an existing view can stop reads and writes through it.",
+			SafeAltTemplate: "Check for long transactions using the view. Bound the lock " +
+				"wait and commit promptly.",
+		},
+		{
+			ID: "ddl_alter_sequence", LockLevel: "SHARE ROW EXCLUSIVE",
+			Description: "Changing a sequence can block inserts that need the next value.",
+			SafeAltTemplate: "Limit the wait. Keep the transaction short and retry when " +
+				"inserts are quiet.",
+		},
+		{
 			ID: "ddl_alter_table_lock", LockLevel: "ACCESS EXCLUSIVE",
 			Description: "Even a short table change can queue reads and writes " +
 				"while it waits for an exclusive lock.",

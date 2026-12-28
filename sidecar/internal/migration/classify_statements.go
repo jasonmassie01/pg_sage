@@ -165,8 +165,15 @@ var regexRules = NewRegexClassifier()
 
 // regexStatement is the degraded classifier: the regex rules, with the
 // additive allowlist as the only proof of a safe form (migration-04a).
-func regexStatement(stmt string, _ int) ([]DDLClassification, bool) {
+func regexStatement(stmt string, version int) ([]DDLClassification, bool) {
 	found := regexRules.classifyStatement(stmt)
+	if len(found) == 1 && (found[0].RuleID == "ddl_alter_sequence" ||
+		found[0].RuleID == "ddl_replace_view") {
+		return found, false
+	}
+	if portableView(stmt, serverMajor(version)) {
+		return nil, !reLockingKeyword.MatchString(stmt)
+	}
 	if reDropTable.MatchString(stmt) && hasTopLevelComma(stmt) {
 		return found, false
 	}

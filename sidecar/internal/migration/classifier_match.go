@@ -7,6 +7,32 @@ import (
 	"github.com/pg-sage/sidecar/internal/sqlident"
 )
 
+// Preserve the lock floor even if a portable build cannot check the body.
+func (rc *RegexClassifier) changedObject(sql string) (DDLClassification, bool) {
+	t := scriptWords(sql)
+	var id string
+	switch {
+	case t.take("alter", "sequence"):
+		t.take("if", "exists")
+		id = "ddl_alter_sequence"
+	case t.take("create", "or", "replace"):
+		if !t.take("temporary") {
+			t.take("temp")
+		}
+		t.take("recursive")
+		if t.take("view") {
+			id = "ddl_replace_view"
+		}
+	}
+	if id == "" {
+		return DDLClassification{}, false
+	}
+	c := newClassification(rc.ruleByID(id), sql)
+	rel := t.relation()
+	c.SchemaName, c.TableName = rel.schema, rel.table
+	return c, true
+}
+
 // matchIndexRules checks CREATE INDEX without CONCURRENTLY.
 func (rc *RegexClassifier) matchIndexRules(sql string) []DDLClassification {
 	if reCreateIndexConcurrently.MatchString(sql) {

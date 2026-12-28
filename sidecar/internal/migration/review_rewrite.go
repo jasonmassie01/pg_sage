@@ -64,6 +64,9 @@ func guardedRewrite(sr StatementReview, risks []*DDLRisk, note string) (string, 
 		return "", note
 	}
 	for _, r := range risks {
+		if r.RuleID == "ddl_replace_view" {
+			return "", joinNote(note, "Bound the wait before replacing the view.")
+		}
 		if strings.HasPrefix(r.RuleID, "ddl_repack") {
 			return "", joinNote(note, "Rehearse the rebuild and confirm it separately.")
 		}

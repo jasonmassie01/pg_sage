@@ -55,7 +55,8 @@ func fillTableFromAlter(sql string, c *DDLClassification) {
 
 // Reuse the same commands for log input and the server activity query.
 // Word boundaries use \b in Go and \y in PostgreSQL.
-const watchedDDL = `(ALTER|CREATE\s+(UNIQUE\s+)?INDEX|DROP|REINDEX|VACUUM|REFRESH|CLUSTER|REPACK)`
+const watchedDDL = `(ALTER|CREATE\s+(UNIQUE\s+)?INDEX|DROP|REINDEX|VACUUM|REFRESH|CLUSTER|` +
+	`CREATE\s+OR\s+REPLACE\s+((TEMP|TEMPORARY)\s+)?(RECURSIVE\s+)?VIEW|REPACK)`
 
 var ddlLead = regexp.MustCompile(`(?i)^` + watchedDDL + `\b`)
 

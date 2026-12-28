@@ -30,6 +30,9 @@ func (rc *RegexClassifier) Classify(sql string, version int) []DDLClassification
 }
 
 func (rc *RegexClassifier) classifyStatement(sql string) []DDLClassification {
+	if c, ok := rc.changedObject(sql); ok {
+		return []DDLClassification{c}
+	}
 	var results []DDLClassification
 	results = append(results, rc.matchIndexRules(sql)...)
 	if reAlterTable.MatchString(sql) {

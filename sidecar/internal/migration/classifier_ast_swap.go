@@ -25,7 +25,8 @@ func (m astMapper) swapForm(n *pg_query.Node) ([]DDLClassification, bool) {
 		f := s.CreateFunctionStmt
 		return nil, !f.GetReplace() && !f.GetIsProcedure()
 	case *pg_query.Node_AlterSeqStmt:
-		return nil, sequenceOptionsSafe(s.AlterSeqStmt.GetOptions())
+		c := m.rule("ddl_alter_sequence", s.AlterSeqStmt.GetSequence())
+		return []DDLClassification{c}, sequenceOptionsKnown(s.AlterSeqStmt.GetOptions())
 	}
 	return nil, false
 }
@@ -59,9 +60,9 @@ func (m astMapper) dropTrigger(s *pg_query.DropStmt) []DDLClassification {
 	return []DDLClassification{c}
 }
 
-// sequenceOptionsSafe: AS and OWNED BY change neither the values a live
-// default hands out nor its position; RESTART, INCREMENT and the rest do.
-func sequenceOptionsSafe(opts []*pg_query.Node) bool {
+// AS and OWNED BY preserve the sequence position but block consumers.
+// Changes to the values themselves also need manual review.
+func sequenceOptionsKnown(opts []*pg_query.Node) bool {
 	if len(opts) == 0 {
 		return false
 	}

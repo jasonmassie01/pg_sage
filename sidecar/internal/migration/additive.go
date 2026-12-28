@@ -18,7 +18,7 @@ var ErrUntokenizable = errors.New("migration: SQL ends inside an unterminated " 
 // no lock beyond the brief catalog update the allowlisted forms take:
 //
 //   - CREATE INDEX CONCURRENTLY, CREATE TABLE (not AS, PARTITION OF or
-//     INHERITS), CREATE [OR REPLACE] VIEW, CREATE SCHEMA (without
+//     INHERITS), CREATE VIEW, CREATE SCHEMA (without
 //     embedded statements), COMMENT ON, CREATE SEQUENCE;
 //   - ALTER TABLE whose every subcommand is ADD [COLUMN] name type, with
 //     a built-in type and at most a constant or stable DEFAULT;
@@ -63,7 +63,7 @@ var (
 		`|COMMIT(?:\s+(?:WORK|TRANSACTION))?)$`)
 
 	reAdditiveCreate = regexp.MustCompile(
-		`(?i)^(?:CREATE\s+(?:OR\s+REPLACE\s+)?VIEW|COMMENT\s+ON|CREATE\s+SEQUENCE)\s`)
+		`(?i)^(?:COMMENT\s+ON|CREATE\s+SEQUENCE)\s`)
 
 	reCreateTable = regexp.MustCompile(`(?i)^CREATE\s+TABLE\s`)
 	// reCreateTableLocks: PARTITION OF takes ACCESS EXCLUSIVE on the
@@ -80,6 +80,20 @@ var (
 		`(?:ONLY\s+)?` + qualifiedRE + `\s+(.+)$`)
 )
 
+// Without a parser, accept a projection from one relation or one subquery.
+// A FROM subquery required an alias before PostgreSQL 16.
+const viewField = `(?:\*|[0-9]+|` + identRE + `)(?: AS ` + identRE + `)?`
+const viewSelect = `SELECT ` + viewField + `(?: *, *` + viewField + `)*`
+
+var simpleView = regexp.MustCompile(`(?i)^CREATE VIEW ` + qualifiedRE + ` AS ` +
+	viewSelect + `(?: FROM (?:` + qualifiedRE + `|(\( *` + viewSelect +
+	` *\)))( (?:AS )?` + identRE + `)?)?$`)
+
+func portableView(stmt string, major int) bool {
+	m := simpleView.FindStringSubmatch(stmt)
+	return m != nil && (m[5] == "" || m[6] != "" || major >= 16)
+}
+
 // provenAdditive reports whether one sanitized, collapsed statement is on
 // the additive allowlist.
 func provenAdditive(stmt string) bool {
@@ -87,7 +101,8 @@ func provenAdditive(stmt string) bool {
 	case reLockingKeyword.MatchString(stmt):
 		return false
 	case reNeutralStatement.MatchString(stmt), reCreateIndexConcurrently.MatchString(stmt),
-		reAdditiveCreate.MatchString(stmt), reCreateSchema.MatchString(stmt):
+		reAdditiveCreate.MatchString(stmt), reCreateSchema.MatchString(stmt),
+		portableView(stmt, 14):
 		return true
 	case reCreateTable.MatchString(stmt):
 		return !reCreateTableLocks.MatchString(stmt)
