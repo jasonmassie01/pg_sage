@@ -3,6 +3,7 @@ package analyzer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -79,6 +80,10 @@ func (a *Analyzer) finalizeCycle(
 	a.findings = published
 	a.mu.Unlock()
 	a.recordRecommendations(ctx, published, evaluated)
+	if err := a.refreshHeldSubscriptionNames(ctx); err != nil {
+		a.logFn("ERROR", "analyzer: %v", err)
+		upsertErr = errors.Join(upsertErr, err)
+	}
 	a.resolveCleared(ctx, published, evaluated)
 	a.resolveDisabled(ctx)
 	a.logFn("INFO", "analyzer cycle: %d findings", len(published))
