@@ -18,21 +18,24 @@ import (
 // Unlogged and temporary tables are not replicated; extension-owned
 // tables are the extension's.
 var identitySQL = Tag + `SELECT pg_catalog.format('%I.%I', n.nspname, c.relname),
-  CASE c.relreplident WHEN 'd' THEN 'default' WHEN 'i' THEN 'missing index'
-       ELSE 'nothing' END,
+  CASE WHEN c.relreplident = 'i' THEN 'missing index'
+       WHEN c.relreplident = 'n' THEN 'nothing'
+       WHEN EXISTS (SELECT FROM pg_catalog.pg_index k
+          WHERE k.indrelid = c.oid AND k.indisprimary AND NOT k.indimmediate)
+         THEN 'deferrable primary key'
+       ELSE 'default' END,
   count(*) OVER ()
 FROM pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relkind IN ('r', 'p') AND c.relpersistence = 'p'
   AND n.nspname NOT IN ('pg_catalog', 'information_schema')
   AND n.nspname !~ '^pg_(toast|temp_)'
-  AND (c.relreplident = 'n' OR (c.relreplident = 'd'
-    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k
-      WHERE k.conrelid = c.oid AND k.contype = 'p'))
-    OR (c.relreplident = 'i' AND NOT EXISTS (
-      SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid = c.oid
-        AND i.indisreplident AND i.indisvalid AND i.indisready AND i.indislive
-        AND i.indisunique AND i.indimmediate AND i.indpred IS NULL AND i.indexprs IS NULL)))
+  AND (c.relreplident = 'n' OR (c.relreplident IN ('d','i') AND NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid = c.oid
+      AND ((c.relreplident = 'd' AND i.indisprimary)
+        OR (c.relreplident = 'i' AND i.indisreplident))
+      AND i.indisvalid AND i.indisready AND i.indislive AND i.indisunique
+      AND i.indimmediate AND i.indpred IS NULL AND i.indexprs IS NULL)))
   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
     WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid
       AND d.deptype = 'e')
@@ -65,8 +68,8 @@ func checkIdentity(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 }
 
 const identityAdvice = "Check for REPLICA IDENTITY NOTHING or a missing identity index. " +
-	"Select DEFAULT with a primary key, USING INDEX with a valid unique non-null " +
-	"index, or FULL."
+	"DEFAULT requires a valid nondeferrable primary key. Alternatives include " +
+	"USING INDEX with an immediate, unique non-null key or FULL."
 
 // U3: this database's logical slots and subscriptions (each fleet member
 // reports its own; slots of databases pg_sage does not monitor are not
