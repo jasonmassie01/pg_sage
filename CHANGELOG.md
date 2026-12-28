@@ -16,6 +16,9 @@
 
 - The configuration reference said that turning `trust.tier3_safe` off makes safe changes
   wait for approval. It holds them: they neither run nor ask.
+- The migration check called `ALTER TABLE ... ADD COLUMN ... NOT NULL` without a default
+  safe. PostgreSQL rejects it on any table that has rows. The check now says so, calls it
+  risky when the table has rows, and shows how to add the column without failing.
 
 ## v2.7.1 — Fixes for new installs
 
