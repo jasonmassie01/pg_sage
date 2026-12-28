@@ -118,6 +118,9 @@ func (a *Analyzer) persistFindings(ctx context.Context, findings []Finding) (
 		a.dispatchCriticalFindings(ctx, a.notifiableCritical(res, time.Now()))
 	}
 	a.dispatchFindingAlerts(ctx, res)
+	if changes != nil && changes.notify && !changes.superseded && changes.loadErr == nil {
+		upsertErr = errors.Join(upsertErr, a.relaySubscriptions(ctx, false))
+	}
 	a.dispatchRewriteFindings(ctx, res.Opened)
 
 	// Operator-suppressed identities are never published to the executor,

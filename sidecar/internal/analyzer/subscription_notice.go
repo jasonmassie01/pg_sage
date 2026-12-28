@@ -1,0 +1,110 @@
+package analyzer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/pg-sage/sidecar/internal/notify"
+)
+
+// Called inside the same transaction as the upsert and counter advance.
+// The partial unique index on open findings makes a missing source an error.
+func (p *subscriptionChanges) recordOpen(ctx context.Context, tx pgx.Tx,
+	findings []Finding, changes []upsertOutcome) error {
+	if !p.notify {
+		return nil
+	}
+	var keys []string
+	for i, outcome := range changes {
+		switch outcome {
+		case outcomeOpened, outcomeReopened, outcomeEscalated:
+			keys = append(keys, findings[i].ObjectIdentifier)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	tag, err := tx.Exec(ctx, `/* pg_sage analyzer */
+	    INSERT INTO sage.subscription_notice
+	        (database_name, category, object_identifier, finding_id, finding_created_at,
+	         title, severity, closing)
+	    SELECT $1, category, object_identifier, id, created_at, title, severity, false
+	    FROM sage.findings WHERE category=$2 AND object_identifier=ANY($3::text[])
+	      AND status='open' ORDER BY id`, p.database, findings[0].Category, keys)
+	if err != nil {
+		return fmt.Errorf("record opening of subscription alert: %w", err)
+	}
+	if tag.RowsAffected() != int64(len(keys)) {
+		return errors.New("subscription alert source changed while saving")
+	}
+	return nil
+}
+
+type subscriptionNotice struct {
+	id, attempt, findingID int64
+	created                time.Time
+	f                      Finding
+	closing, retired       bool
+	accepted               []int32
+	status                 string
+}
+
+func (n subscriptionNotice) event(a *Analyzer) notify.Event {
+	f := n.f
+	var e notify.Event
+	if n.closing {
+		e = notify.FindingResolvedEvent(f.Title, a.databaseName, f.Category,
+			f.ObjectIdentifier, f.Severity)
+		e = ClearedFinding{Retired: n.retired, ObjectIdentifier: f.ObjectIdentifier}.closureEvent(e)
+	} else {
+		e = a.findingEvent(f)
+	}
+	e.Data["finding_id"] = strconv.FormatInt(n.findingID, 10)
+	e.Data["finding_created_at"] = n.created.UTC().Format(time.RFC3339Nano)
+	e.SkipChannels = make(map[int]bool, len(n.accepted))
+	for _, id := range n.accepted {
+		e.SkipChannels[int(id)] = true
+	}
+	return e
+}
+
+type noticeSubmitter interface {
+	SubmitWithOutcomes(context.Context, notify.Event) (notify.DispatchResult,
+		[]notify.ChannelOutcome, error)
+}
+
+func (n *subscriptionNotice) schedule(ctx context.Context, a *Analyzer) error {
+	if !n.closing && n.status != "open" {
+		// Cancellation takes priority over a late page. A closing notice
+		// has its own durable row, even after the finding ages out.
+		return nil
+	}
+	e := n.event(a)
+	d, ok := a.dispatcher.(noticeSubmitter)
+	if !ok {
+		return a.dispatcher.Dispatch(ctx, e)
+	}
+	result, outcomes, err := d.SubmitWithOutcomes(ctx, e)
+	for _, o := range outcomes {
+		switch o.Status {
+		case notify.OutcomeSent, notify.OutcomeQueued, notify.OutcomeHeld, notify.OutcomeMuted:
+			if !e.SkipChannels[o.ChannelID] {
+				n.accepted = append(n.accepted, int32(o.ChannelID))
+				e.SkipChannels[o.ChannelID] = true
+			}
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if result.Refused+result.Failed > 0 {
+		return fmt.Errorf("subscription alert refused on %d routes, failed on %d",
+			result.Refused, result.Failed)
+	}
+	return nil
+}

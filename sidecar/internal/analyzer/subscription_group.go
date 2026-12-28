@@ -54,7 +54,10 @@ func (p *subscriptionChanges) saveGroup(ctx context.Context, pool *pgxpool.Pool,
 		return 0
 	}
 	err := p.transaction(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return g.write(ctx, tx, ev)
+		if err := g.write(ctx, tx, ev); err != nil {
+			return err
+		}
+		return p.recordOpen(ctx, tx, g.alerts, g.outcomes)
 	})
 	if err != nil {
 		p.rejected = map[string]error{}

@@ -27,21 +27,25 @@ func (a *Analyzer) closeSubscriptions(ctx context.Context, evidence subscription
 			return nil
 		}
 		var err error
-		closed, err = evidence.close(ctx, tx)
+		closed, err = evidence.close(ctx, tx, changes)
 		return err
 	})
 	if err != nil {
 		return fmt.Errorf("reconcile subscription evidence: %w", err)
 	}
+	if changes.notify && len(closed) > 0 {
+		return a.relaySubscriptions(ctx, true)
+	}
 	if !a.alertsFindings() {
 		a.dispatchResolvedCritical(ctx, closed)
 	}
-	a.dispatchFindingResolved(ctx, closed)
 	return nil
 }
 
-func (p subscriptionEvidence) close(ctx context.Context, tx pgx.Tx) ([]ClearedFinding, error) {
-	rows, err := tx.Query(ctx, closeSubscriptionsSQL, p.observed, p.verified, p.held)
+func (p subscriptionEvidence) close(ctx context.Context, tx pgx.Tx,
+	changes *subscriptionChanges) ([]ClearedFinding, error) {
+	rows, err := tx.Query(ctx, closeSubscriptionsSQL, p.observed, p.verified, p.held,
+		changes.database, changes.notify)
 	if err != nil {
 		return nil, fmt.Errorf("close subscription findings: %w", err)
 	}
@@ -64,6 +68,7 @@ func (p subscriptionEvidence) close(ctx context.Context, tx pgx.Tx) ([]ClearedFi
 const retiredSubscription = `NOT COALESCE(($1::jsonb -> f.category) ? f.object_identifier,false)`
 
 const closeSubscriptionsSQL = `/* pg_sage analyzer */
+WITH closed AS (
     UPDATE sage.findings AS f SET status='resolved', resolved_at=now(),
         detail=CASE WHEN ` + retiredSubscription + ` THEN
             f.detail || '{"resolution":"identity_retired"}'::jsonb ELSE f.detail END
@@ -71,7 +76,16 @@ const closeSubscriptionsSQL = `/* pg_sage analyzer */
       AND $1::jsonb ? f.category
       AND NOT COALESCE(($2::jsonb -> f.category) ? f.object_identifier,false)
       AND NOT COALESCE(($3::jsonb -> f.category) ? f.object_identifier,false)
-    RETURNING f.category, f.object_identifier, f.severity, f.title, ` + retiredSubscription
+    RETURNING f.id, f.created_at, f.category, f.object_identifier, f.severity, f.title,
+              ` + retiredSubscription + ` AS retired
+), saved AS (
+    INSERT INTO sage.subscription_notice
+        (database_name, category, object_identifier, finding_id, finding_created_at,
+         title, severity, closing, retired)
+    SELECT $4, category, object_identifier, id, created_at, title, severity, true, retired
+    FROM closed WHERE $5
+)
+SELECT category, object_identifier, severity, title, retired FROM closed`
 
 // A failure on one identity cannot make a committed peer unverified.
 // Keep the failed identity out of resolution and strip its proposed action

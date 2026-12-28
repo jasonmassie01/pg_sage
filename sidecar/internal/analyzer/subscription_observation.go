@@ -17,6 +17,8 @@ import (
 // Only the cycle goroutine owns these changes. No connection spans a cycle.
 type subscriptionChanges struct {
 	subscriptionInventory
+	database    string
+	notify      bool
 	quietFailed bool
 	changed     map[string]subscriptionObservation
 	retired     []uint32
@@ -136,7 +138,10 @@ func (p *subscriptionChanges) upsert(ctx context.Context, pool *pgxpool.Pool,
 		}
 		var err error
 		outcome, err = upsertOne(ctx, tx, f, ev)
-		return err
+		if err != nil {
+			return err
+		}
+		return p.recordOpen(ctx, tx, []Finding{f}, []upsertOutcome{outcome})
 	})
 	return outcome, err
 }

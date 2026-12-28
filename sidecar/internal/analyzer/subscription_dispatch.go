@@ -1,0 +1,94 @@
+package analyzer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// One transition per identity. A second worker may recover an abandoned
+// lease, but cannot overtake it. Use only the source server's clock.
+const claimNoticesSQL = `/* pg_sage analyzer */
+WITH ready AS (
+    SELECT n.id FROM sage.subscription_notice n
+    WHERE n.database_name=$1 AND (NOT $2 OR n.closing)
+      AND n.available_at<=statement_timestamp()
+      AND NOT EXISTS (
+        SELECT FROM sage.subscription_notice prior
+        WHERE prior.database_name=n.database_name AND prior.category=n.category
+          AND prior.object_identifier=n.object_identifier AND prior.id<n.id)
+    ORDER BY n.available_at,n.id LIMIT 32 FOR UPDATE SKIP LOCKED
+), leased AS (
+    UPDATE sage.subscription_notice n
+    SET available_at=statement_timestamp()+interval '30 seconds',attempt=n.attempt+1
+    FROM ready WHERE n.id=ready.id RETURNING n.*
+)
+SELECT n.id,n.attempt,n.finding_id,n.finding_created_at,n.category,n.object_identifier,
+       n.title,n.severity,n.closing,n.retired,n.accepted_channels,
+       COALESCE(f.status,''),COALESCE(f.object_type,''),COALESCE(f.detail,'{}'::jsonb)
+FROM leased n LEFT JOIN sage.findings f ON f.id=n.finding_id AND f.created_at=n.finding_created_at
+    AND f.category=n.category AND f.object_identifier=n.object_identifier
+ORDER BY n.id`
+
+func readNotice(r pgx.CollectableRow) (subscriptionNotice, error) {
+	var n subscriptionNotice
+	f := &n.f
+	err := r.Scan(&n.id, &n.attempt, &n.findingID, &n.created, &f.Category, &f.ObjectIdentifier,
+		&f.Title, &f.Severity, &n.closing, &n.retired, &n.accepted, &n.status, &f.ObjectType, &f.Detail)
+	return n, err
+}
+
+// Run only after commit. Never hold a source connection across a dispatch.
+// A stopped process leaves a lease. An explicit refusal releases it for the
+// next pass and saves which channels have already made a decision.
+func (a *Analyzer) relaySubscriptions(parent context.Context, closing bool) error {
+	if a.pool == nil || !a.alertsFindings() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(parent, min(a.subscriptionLimit(), 5*time.Second))
+	defer cancel()
+	rows, err := a.pool.Query(ctx, claimNoticesSQL, a.databaseName, closing)
+	if err != nil {
+		return fmt.Errorf("claim subscription notices: %w", err)
+	}
+	pending, err := pgx.CollectRows(rows, readNotice)
+	if err != nil {
+		return fmt.Errorf("load subscription notices: %w", err)
+	}
+	var failures []error
+	for _, n := range pending {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(errors.Join(failures...), err)
+		}
+		attempt := n.schedule(ctx, a)
+		err = n.finish(ctx, a, attempt != nil)
+		if attempt != nil || err != nil {
+			failures = append(failures, fmt.Errorf("route subscription notice %d: %w",
+				n.id, errors.Join(attempt, err)))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func (n subscriptionNotice) finish(ctx context.Context, a *Analyzer, retry bool) error {
+	query := `/* pg_sage analyzer */ DELETE FROM sage.subscription_notice
+	    WHERE id=$1 AND attempt=$2`
+	args := []any{n.id, n.attempt}
+	if retry {
+		query = `/* pg_sage analyzer */ UPDATE sage.subscription_notice
+		    SET accepted_channels=COALESCE($3::integer[],'{}'),available_at=statement_timestamp()
+		    WHERE id=$1 AND attempt=$2`
+		args = append(args, n.accepted)
+	}
+	tag, err := a.pool.Exec(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("record routing result: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("subscription notice lease changed")
+	}
+	return nil
+}

@@ -339,5 +339,6 @@ func trancheSevenMigrations() []namedStep {
 		{"ddlChangeCountsIndexes", ledgerIndexBlock("", changeCountsIndexes)},
 		{"ddlSubscriptionObservation", ddlSubscriptionObservation},
 		{"ddlSubscriptionInventory", ddlSubscriptionInventory},
+		{"ddlSubscriptionNotice", ddlSubscriptionNotice},
 	}
 }

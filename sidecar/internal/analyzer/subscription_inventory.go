@@ -45,7 +45,7 @@ func (a *Analyzer) prepareSubscriptions(ctx context.Context, cur *collector.Snap
 	limit := a.subscriptionLimit()
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	p := &subscriptionChanges{remaining: limit}
+	p := &subscriptionChanges{remaining: limit, database: a.databaseName, notify: a.alertsFindings()}
 	p.collectedAt = cur.CollectedAt.Truncate(time.Microsecond)
 	e.subscriptions = p
 	err := a.catalog().QueryRow(ctx, `/* pg_sage analyzer */

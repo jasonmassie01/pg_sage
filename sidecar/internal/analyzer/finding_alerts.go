@@ -2,8 +2,8 @@ package analyzer
 
 import (
 	"context"
-	"github.com/pg-sage/sidecar/internal/card"
 
+	"github.com/pg-sage/sidecar/internal/card"
 	"github.com/pg-sage/sidecar/internal/notify"
 )
 
@@ -26,21 +26,30 @@ func (a *Analyzer) dispatchFindingAlerts(ctx context.Context, res UpsertResult) 
 	}
 	for _, list := range [][]Finding{res.Opened, res.Reopened, res.Escalated} {
 		for _, f := range list {
-			detail, _ := SubscriptionReport(f.Category, f.Detail)
-			view := card.FromFact(card.Fact{
-				ID:           card.FindingID(a.databaseName, f.Category, f.ObjectType, f.ObjectIdentifier, f.RuleID),
-				DatabaseName: a.databaseName, Title: f.Title, Severity: f.Severity, Category: f.Category,
-				Object: f.ObjectIdentifier, Detail: detail,
-			})
-			evt := notify.FindingOpenedEvent(view.Title, view.Effect, a.databaseName,
-				f.Category, f.ObjectIdentifier, f.Severity)
-			evt.Card = &view
+			if subscriptionCategory(f.Category) && a.eval != nil &&
+				a.eval.subscriptions != nil && a.eval.subscriptions.notify {
+				continue // The source transaction queued this transition.
+			}
+			evt := a.findingEvent(f)
 			if err := a.dispatcher.Dispatch(ctx, evt); err != nil {
 				a.logFn("ERROR", "finding alert dispatch %s/%s: %v",
 					f.Category, f.ObjectIdentifier, err)
 			}
 		}
 	}
+}
+
+func (a *Analyzer) findingEvent(f Finding) notify.Event {
+	detail, _ := SubscriptionReport(f.Category, f.Detail)
+	view := card.FromFact(card.Fact{
+		ID:           card.FindingID(a.databaseName, f.Category, f.ObjectType, f.ObjectIdentifier, f.RuleID),
+		DatabaseName: a.databaseName, Title: f.Title, Severity: f.Severity, Category: f.Category,
+		Object: f.ObjectIdentifier, Detail: detail,
+	})
+	evt := notify.FindingOpenedEvent(view.Title, view.Effect, a.databaseName,
+		f.Category, f.ObjectIdentifier, f.Severity)
+	evt.Card = &view
+	return evt
 }
 
 // closureEvent retains the original routing, deduplication and resolve
