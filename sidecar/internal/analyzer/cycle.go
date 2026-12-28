@@ -395,7 +395,27 @@ func (a *Analyzer) runLateChecks(ctx context.Context) []Finding {
 
 // A shared monitor can run again before a separate "last evaluated" read.
 // Prefer the categories returned with the findings from this exact call.
-func detectEvaluated(ctx context.Context, d SupplementalDetector) ([]Finding, []string, error) {
+func detectEvaluated(ctx context.Context, d SupplementalDetector, eval *cycleEval) (
+	[]Finding, []string, error) {
+	if scoped, ok := d.(interface {
+		DetectObserved(context.Context) ([]Finding, map[string][]string, error)
+	}); ok {
+		findings, observed, err := scoped.DetectObserved(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		var evaluated []string
+		for category, ids := range observed {
+			eval.observeIdentities(category, ids...)
+			evaluated = append(evaluated, category)
+		}
+		for _, f := range findings {
+			if _, complete := observed[f.Category]; !complete {
+				eval.fail(f.Category)
+			}
+		}
+		return findings, evaluated, nil
+	}
 	if paired, ok := d.(interface {
 		DetectEvaluated(context.Context) ([]Finding, []string, error)
 	}); ok {
@@ -416,7 +436,7 @@ func detectEvaluated(ctx context.Context, d SupplementalDetector) ([]Finding, []
 func (a *Analyzer) runSupplementalDetectors(ctx context.Context) []Finding {
 	var out []Finding
 	for _, detector := range a.detectors {
-		findings, evaluated, err := detectEvaluated(ctx, detector)
+		findings, evaluated, err := detectEvaluated(ctx, detector, a.eval)
 		if err != nil {
 			a.logFn("WARN", "analyzer: supplemental detector: %v", err)
 			continue
