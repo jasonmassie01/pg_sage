@@ -8,7 +8,7 @@
 # database that is not created by this script.
 #
 # Usage:
-#   full-surface-fixture.sh <pg-major>   start the fixture (PostgreSQL 14-18)
+#   full-surface-fixture.sh <pg-major>   start the fixture (PostgreSQL 14-19)
 #   full-surface-fixture.sh keyless      start a second, metadata server with
 #                                        no encryption key (needs a running
 #                                        fixture and PG_SAGE_ADMIN_PASS)
@@ -21,7 +21,7 @@
 #   PG_SAGE_E2E_METRICS_PORT  fixture metrics port       (9189)
 #   PG_SAGE_E2E_KEYLESS_PORT  keyless server API port    (8087)
 #   PG_SAGE_E2E_KEYLESS_METRICS_PORT  its metrics port   (9190)
-#   PG_SAGE_E2E_IMAGE         PostgreSQL image (the mirrored CI image)
+#   PG_SAGE_E2E_IMAGE         mirror on 14-18, required local sha256 image ID on 19
 #   PG_SAGE_E2E_WORKDIR       binaries, configs and logs (${RUNNER_TEMP:-/tmp}/pg_sage_e2e)
 #   PG_SAGE_E2E_DRY_RUN=1     validate the inputs and stop before changing anything
 #
@@ -65,9 +65,13 @@ check_port() {
 # ports, the container name, and that the name is free.
 validate_inputs() {
   local major=$1
-  if ! [[ $major =~ ^(14|15|16|17|18)$ ]]; then
-    echo "full-surface-fixture: PostgreSQL major must be one of 14 15 16 17 18," \
+  if ! [[ $major =~ ^(14|15|16|17|18|19)$ ]]; then
+    echo "full-surface-fixture: PostgreSQL major must be one of 14 15 16 17 18 19," \
       "got '$major'" >&2
+    exit 2
+  fi
+  if [[ $major == 19 && ! ${PG_SAGE_E2E_IMAGE:-} =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "PG_SAGE_E2E_IMAGE must be a local image ID from scripts/ci/pg19/Dockerfile" >&2
     exit 2
   fi
   check_port PG_SAGE_E2E_PG_PORT "$pg_port"
@@ -95,9 +99,13 @@ psql_in() {
 }
 
 start_postgres() {
-  local major=$1
-  local image=${PG_SAGE_E2E_IMAGE:-ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg$major-r2}
-  docker run -d --name "$container" -e POSTGRES_PASSWORD=postgres \
+  local major=$1 image=${PG_SAGE_E2E_IMAGE:-} pull=()
+  if [[ $major == 19 ]]; then
+    pull=(--pull=never)
+  elif [[ -z $image ]]; then
+    image="ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg$major-r2"
+  fi
+  docker run -d "${pull[@]}" --name "$container" -e POSTGRES_PASSWORD=postgres \
     -p "127.0.0.1:$pg_port:5432" "$image" >/dev/null
   local ready=0
   for _ in $(seq 1 60); do
@@ -109,6 +117,9 @@ start_postgres() {
   # CI's image has the test server baked in (ci-03b); a PG_SAGE_E2E_IMAGE must
   # too (scripts/ci/images/Dockerfile.pg), or the check names what is missing.
   bash "$root/scripts/ci/verify-test-postgres.sh" "$container" "$major" >/dev/null
+  if [[ $major == 19 ]]; then
+    bash "$root/scripts/ci/pg19/verify-vector.sh" "$container" >/dev/null
+  fi
   psql_in -c "CREATE DATABASE e2e_meta" -c "CREATE DATABASE e2e_standalone"
   local entry
   for entry in "${targets[@]}"; do

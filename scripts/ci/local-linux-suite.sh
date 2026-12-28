@@ -28,6 +28,7 @@
 #   GO_ROOT_VOLUME         Docker volume holding such a tree, used the same way
 #                          instead of GO_ROOT (default: none; never created)
 #   PG_IMAGE_<N>           server image (default improve-pg:<N>, postgres:15)
+#   PG_IMAGE_19            required for 19, a local sha256 ID built from pg19/Dockerfile
 #   LOCAL_SUITE_PREFIX     container name prefix (must start with improve-)
 #   LOCAL_SUITE_GOCACHE    Go build cache volume (default improve-ci-gocache)
 #   LOCAL_SUITE_GO_MEMORY  Go container memory cap (default 6g)
@@ -62,7 +63,7 @@ set -uo pipefail
 readonly SUITE_CMD="go test ./... -race -cover -tags=integration -count=1 \
   -timeout 2400s -p 3 -parallel 6 -json"
 readonly E2E_CMD='go test ./e2e -cover -tags=e2e -count=1 -timeout 900s -json'
-readonly VALID_MAJORS="14 15 16 17 18"
+readonly VALID_MAJORS="14 15 16 17 18 19"
 readonly DEFAULT_MAJORS="14 15 17"
 readonly TEST_URL='postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable'
 
@@ -111,6 +112,7 @@ abs_path() {
 pg_image() {
   local var="PG_IMAGE_$1" def="improve-pg:$1"
   [ "$1" = 15 ] && def=postgres:15
+  [ "$1" = 19 ] && def=
   echo "${!var-$def}"
 }
 
@@ -125,7 +127,7 @@ parse_args() {
   [ $# -gt 0 ] || set -- $DEFAULT_MAJORS
   local m
   for m in "$@"; do
-    [[ " $VALID_MAJORS " == *" $m "* ]] ||
+    [[ $m =~ ^[0-9]{2}$ && " $VALID_MAJORS " == *" $m "* ]] ||
       die 2 "unknown PostgreSQL major '$m': want one of $VALID_MAJORS"
     [[ " ${MAJORS[*]-} " == *" $m "* ]] && die 2 "PostgreSQL major $m is given twice"
     MAJORS+=("$m")
@@ -161,7 +163,12 @@ validate_env() {
   validate_packages
   check_image_name GO_IMAGE "$GO_IMAGE"
   local m
-  for m in "${MAJORS[@]}"; do check_image_name "PG_IMAGE_$m" "$(pg_image "$m")"; done
+  for m in "${MAJORS[@]}"; do
+    if [[ $m == 19 && ! ${PG_IMAGE_19:-} =~ ^sha256:[0-9a-f]{64}$ ]]; then
+      die 2 "PG_IMAGE_19 must be a local image ID from scripts/ci/pg19/Dockerfile"
+    fi
+    check_image_name "PG_IMAGE_$m" "$(pg_image "$m")"
+  done
   REV_SHA=$(git -C "$repo" rev-parse --verify --quiet "$REV^{commit}") ||
     die 2 "LOCAL_SUITE_REV '$REV' is not a commit in $repo"
 }
