@@ -102,6 +102,7 @@ type reading struct {
 	cond     bool
 	at       time.Time
 	evidence string
+	buffer   bool // PG19 buffer contention belongs to the existing LWLock detector family.
 }
 
 // NewReactiveDetector samples database through runner; logFn may be nil.
@@ -293,9 +294,10 @@ func (d *ReactiveDetector) pollLWLock(ctx context.Context) (reading, bool) {
 	} else {
 		d.hot = 0
 	}
-	return reading{cond: d.hot >= d.cfg.LWLockPolls, at: res.ObservedAt,
-		evidence: fmt.Sprintf("%d backends waiting on LWLock %s (%s) for %d consecutive "+
-			"polls (threshold %d in %d)", peak, event, class, d.hot, d.cfg.LWLockWaiters,
+	typ, _, _ := causal.ContentionEvent(event)
+	return reading{cond: d.hot >= d.cfg.LWLockPolls, at: res.ObservedAt, buffer: typ == "Buffer",
+		evidence: fmt.Sprintf("%d backends waiting (%s), leading event %s %s, %d consecutive "+
+			"polls (threshold %d in %d)", peak, class, typ, event, d.hot, d.cfg.LWLockWaiters,
 			d.cfg.LWLockPolls)}, true
 }
 
@@ -307,7 +309,7 @@ func lwlockPeak(gs []probes.WaitGroup) (int64, causal.NodeID, string) {
 	var peak int64
 	var class causal.NodeID
 	for _, g := range gs {
-		if id, ok := causal.LWLockClass(g.Event); ok && g.Type == "LWLock" {
+		if typ, id, ok := causal.ContentionEvent(g.Event); ok && g.Type == typ {
 			classes[id] += g.Backends
 			events[g.Event] += g.Backends
 			if classes[id] > peak {
@@ -317,7 +319,7 @@ func lwlockPeak(gs []probes.WaitGroup) (int64, causal.NodeID, string) {
 	}
 	event, top := "", int64(-1)
 	for name, n := range events {
-		if id, _ := causal.LWLockClass(name); id == class &&
+		if _, id, _ := causal.ContentionEvent(name); id == class &&
 			(n > top || (n == top && name < event)) {
 			event, top = name, n
 		}

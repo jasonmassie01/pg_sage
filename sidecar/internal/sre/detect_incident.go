@@ -96,7 +96,11 @@ func (d *ReactiveDetector) trigger(ctx context.Context, kind TriggerKind, e *epi
 		d.record(ctx, kind, e, rd)
 	}
 	if e.incident.ID == "" {
-		return d.legacyTrigger(kind, e)
+		tr := d.legacyTrigger(kind, e)
+		if rd.buffer {
+			tr.Subject = "Buffer contention"
+		}
+		return tr
 	}
 	return incidentTrigger(cases.SourceIncident{ID: e.incident.ID,
 		DatabaseName: e.incident.Database, SignalIDs: e.incident.SignalIDs,
@@ -105,10 +109,14 @@ func (d *ReactiveDetector) trigger(ctx context.Context, kind TriggerKind, e *epi
 
 func (d *ReactiveDetector) record(ctx context.Context, kind TriggerKind, e *episode,
 	rd reading) {
+	summary := detectorSummaries[kind]
+	if rd.buffer {
+		summary = "Backends are waiting for access to shared buffers"
+	}
 	inc, err := d.sink.RecordEpisode(ctx, Episode{Kind: kind, Database: d.database,
 		Signal: detectorSignals[kind], Related: relatedSignals(kind), Start: e.start,
 		ObservedAt: rd.at, IncidentID: e.incident.ID, Severity: detectorSeverity,
-		Summary: detectorSummaries[kind], Evidence: rd.evidence})
+		Summary: summary, Evidence: rd.evidence})
 	if err != nil {
 		d.notices.Log(d.logFn, fmt.Sprintf("episode/%s/%v", kind, err), "WARN",
 			"sre: db %q: recording the %s episode as an incident: %v; the investigation "+

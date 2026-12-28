@@ -25,7 +25,7 @@ const (
 
 // waitClasses are the pg_stat_activity wait_event_type classes sampled,
 // each every cycle (zero included) so a quiet hour is part of the bucket.
-var waitClasses = []string{"Activity", "BufferPin", "Client", "Extension", "IO", "IPC",
+var waitClasses = []string{"Activity", "Buffer", "BufferPin", "Client", "Extension", "IO", "IPC",
 	"Lock", "LWLock", "Timeout"}
 
 // cycleSamples are one cycle's samples, with each statement's share of

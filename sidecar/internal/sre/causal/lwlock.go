@@ -22,7 +22,7 @@ const (
 	lwActiveShare = 4 // the peak is at least a quarter of active backends
 )
 
-// lwlockClasses maps wait event names (PostgreSQL 14 to 18, including
+// lwlockClasses maps LWLock event names (PostgreSQL 14 to 19, including
 // the older lower-case and *ControlLock names) to their class.
 var lwlockClasses = map[string]NodeID{
 	"LockManager": LockManagerContention, "lock_manager": LockManagerContention,
@@ -48,6 +48,18 @@ func LWLockClass(event string) (NodeID, bool) {
 	return id, ok
 }
 
+// ContentionEvent returns the expected wait type and class. PG19 reports
+// buffer content locks under Buffer. BufferCleanup is a pin wait and must
+// never contribute to a content-lock diagnosis.
+func ContentionEvent(name string) (string, NodeID, bool) {
+	switch name {
+	case "BufferShared", "BufferExclusive", "BufferShareExclusive":
+		return "Buffer", BufferContention, true
+	}
+	id, ok := LWLockClass(name)
+	return "LWLock", id, ok
+}
+
 var lwlockOrder = []NodeID{LockManagerContention, SubtransSLRUContention,
 	MultiXactSLRUContention, WALWriteContention, BufferContention}
 
@@ -56,7 +68,7 @@ type lwSample struct {
 	ev     string
 	active int64
 	class  map[NodeID]int64
-	events map[string]int64 // every LWLock event's waiters
+	events map[string]int64 // LWLocks and PG19 buffer content waits
 	query  map[NodeID]map[int64]int64
 }
 
@@ -65,11 +77,11 @@ func newLWSample(o Observation, gs []probes.WaitGroup) lwSample {
 		query: map[NodeID]map[int64]int64{}}
 	for _, g := range gs {
 		s.active = max(s.active, g.ActiveBackends)
-		if g.Type != "LWLock" {
+		typ, id, ok := ContentionEvent(g.Event)
+		if g.Type != typ {
 			continue
 		}
 		s.events[g.Event] += g.Backends
-		id, ok := LWLockClass(g.Event)
 		if !ok {
 			continue
 		}
@@ -131,7 +143,7 @@ func tallyClass(id NodeID, ss []lwSample) lwTally {
 		t.total += n
 		for e, c := range s.events {
 			t.all += c
-			if cls, ok := LWLockClass(e); ok && cls == id {
+			if _, cls, ok := ContentionEvent(e); ok && cls == id {
 				events[e] += c
 			}
 		}
@@ -151,25 +163,26 @@ func tallyClass(id NodeID, ss []lwSample) lwTally {
 }
 
 func scoreLWClass(id NodeID, ss []lwSample, span float64) Hypothesis {
-	h := newHypothesis(id, "LWLock waits")
+	h := newHypothesis(id, "Contention waits")
 	if len(ss) < lwMinSamples {
 		return h
 	}
 	last := ss[len(ss)-1].ev
 	t := tallyClass(id, ss)
 	if t.total == 0 {
-		h.contradict(last, fmt.Sprintf("no backend waited on its LWLocks in %d samples "+
+		h.contradict(last, fmt.Sprintf("no backend waited on this class in %d samples "+
 			"over %s s", len(ss), fv(span)))
 		return h
 	}
-	h.Subject = "LWLock " + probes.FormatValue(t.event)
+	typ, _, _ := ContentionEvent(t.event)
+	h.Subject = typ + " " + probes.FormatValue(t.event)
 	if t.hot < (len(ss)+1)/2 {
 		return h
 	}
-	h.add(0.4, last, fmt.Sprintf("at least %d backends waited on LWLock %s in %d of %d "+
-		"samples (peak %d)", lwMinWaiters, probes.FormatValue(t.event), t.hot, len(ss), t.peak))
+	h.add(0.4, last, fmt.Sprintf("at least %d backends waited on this class in %d of %d "+
+		"samples (peak %d, leading event %s)", lwMinWaiters, t.hot, len(ss), t.peak, h.Subject))
 	if t.total*2 >= t.all {
-		h.add(0.2, last, fmt.Sprintf("it accounts for %s%% of the LWLock waits sampled",
+		h.add(0.2, last, fmt.Sprintf("it accounts for %s%% of the sampled contention waits",
 			pct(float64(t.total)/float64(t.all))))
 	}
 	if t.peakActive > 0 && t.peak*lwActiveShare >= t.peakActive {
@@ -202,7 +215,7 @@ func lwObserved(ss []lwSample, span float64) []Fact {
 		waiting = max(waiting, w)
 	}
 	text := fmt.Sprintf("%d samples over %s s: at most %d active backends, at most %d "+
-		"waiting on LWLocks", len(ss), fv(span), peak, waiting)
+		"waiting for lightweight locks or buffer access", len(ss), fv(span), peak, waiting)
 	if top := topEvents(events, 3); top != "" {
 		text += "; most waited: " + top
 	}

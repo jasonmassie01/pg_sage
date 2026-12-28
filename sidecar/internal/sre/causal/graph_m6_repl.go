@@ -111,7 +111,7 @@ var lwlockNodes = []Node{
 	{ID: BufferContention, Family: FamilyLWLock, Label: "buffer contention",
 		Mechanism: "Backends queue on the same hot buffer pages or on buffer mapping " +
 			"when shared_buffers churns.",
-		Predicted:  "sustained LWLock BufferContent/BufferMapping waits",
+		Predicted:  "sustained waits for buffer content locks or buffer mapping",
 		Refutation: string(probes.LWLockWaits), Confounders: "a sequential scan storm",
 		OperatorStep: "Attribute the waits to the query: spread hot inserts or updates " +
 			"(right-most index pages), and check shared_buffers against the working set."},
