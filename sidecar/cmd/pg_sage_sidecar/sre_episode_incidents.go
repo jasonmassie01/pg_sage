@@ -41,6 +41,12 @@ func newEpisodeIncidents(eng *rca.Engine, pool *pgxpool.Pool,
 		retry: episodePersistRetry}
 }
 
+// ObserveWaitPoll conveys whether the detector positively observed cooling.
+// It performs no persistence and does not manufacture a fresh incident.
+func (s *episodeIncidents) ObserveWaitPoll(quiet bool) {
+	s.eng.ObserveWaitPoll(quiet)
+}
+
 // RecordEpisode implements sre.EpisodeSink.
 func (s *episodeIncidents) RecordEpisode(ctx context.Context, ep sre.Episode) (
 	sre.EpisodeIncident, error) {
@@ -51,7 +57,9 @@ func (s *episodeIncidents) RecordEpisode(ctx context.Context, ep sre.Episode) (
 		Related: ep.Related, Severity: ep.Severity, RootCause: ep.Summary,
 		Evidence: ep.Evidence, ObservedAt: ep.ObservedAt, IncidentID: ep.IncidentID})
 	if !ok {
-		return sre.EpisodeIncident{}, nil
+		// A linked incident that has ended cannot trigger more investigations
+		// until the detector observes recovery and a genuinely new episode.
+		return sre.EpisodeIncident{Closed: ep.IncidentID != ""}, nil
 	}
 	select {
 	case s.wake <- struct{}{}:

@@ -31,6 +31,9 @@ type Episode struct {
 // EpisodeIncident is the incident an episode belongs to, as the Cases
 // projection identifies it.
 type EpisodeIncident struct {
+	// Closed is an explicit acknowledgement that the linked incident ended.
+	// An unavailable store cannot establish this.
+	Closed    bool
 	ID        string
 	Database  string
 	SignalIDs []string
@@ -44,6 +47,12 @@ type EpisodeIncident struct {
 // was recorded.
 type EpisodeSink interface {
 	RecordEpisode(ctx context.Context, ep Episode) (EpisodeIncident, error)
+}
+
+// The RCA engine ages incidents on a different clock. Report every wait
+// poll, including failures and requalification, without inventing an episode.
+type waitPollSink interface {
+	ObserveWaitPoll(quiet bool)
 }
 
 // detectorSeverity is an episode's incident severity. The detector's
@@ -91,20 +100,23 @@ func (d *ReactiveDetector) WithIncidents(sink EpisodeSink) *ReactiveDetector {
 // own trigger before that (the investigation never waits for the
 // incident store).
 func (d *ReactiveDetector) trigger(ctx context.Context, kind TriggerKind, e *episode,
-	rd reading) Trigger {
-	if d.sink != nil {
+	rd reading) (Trigger, bool) {
+	if d.sink != nil && !e.incident.Closed {
 		d.record(ctx, kind, e, rd)
+	}
+	if e.incident.Closed {
+		return Trigger{}, false
 	}
 	if e.incident.ID == "" {
 		tr := d.legacyTrigger(kind, e)
 		if rd.buffer {
 			tr.Subject = "Buffer contention"
 		}
-		return tr
+		return tr, true
 	}
 	return incidentTrigger(cases.SourceIncident{ID: e.incident.ID,
 		DatabaseName: e.incident.Database, SignalIDs: e.incident.SignalIDs,
-		Source: e.incident.Source}, kind)
+		Source: e.incident.Source}, kind), true
 }
 
 func (d *ReactiveDetector) record(ctx context.Context, kind TriggerKind, e *episode,
@@ -122,7 +134,9 @@ func (d *ReactiveDetector) record(ctx context.Context, kind TriggerKind, e *epis
 			"sre: db %q: recording the %s episode as an incident: %v; the investigation "+
 				"still starts", d.database, kind, err)
 	}
-	if e.incident.ID == "" && inc.ID != "" {
+	if err == nil && inc.Closed {
+		e.incident.Closed = true
+	} else if e.incident.ID == "" && inc.ID != "" {
 		e.incident = inc
 	}
 }

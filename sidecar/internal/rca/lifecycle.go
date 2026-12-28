@@ -191,7 +191,7 @@ func (e *Engine) autoResolve(firedIDs map[string]bool) {
 		if e.trackFor(inc.ID).fastWatch {
 			continue
 		}
-		if anyFired(inc.SignalIDs, firedIDs) {
+		if anyFired(inc.SignalIDs, firedIDs) || e.waitHeld(inc, e.clock()) {
 			delete(e.clearCounts, inc.ID)
 			continue
 		}

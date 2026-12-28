@@ -3,6 +3,8 @@ package rca
 import (
 	"context"
 	"time"
+
+	"github.com/pg-sage/sidecar/internal/signalid"
 )
 
 // Sage SRE M6 reactive detector episodes. The detector samples checkpoint
@@ -139,6 +141,25 @@ func (e *Engine) relatedOpen(ep Episode) (Incident, bool) {
 		return Incident{}, false
 	}
 	return *best, true
+}
+
+// ObserveWaitPoll separates detector and analyzer cadence. Only an observed
+// quiet poll releases the hold. If polling stops altogether the ordinary stale
+// window still applies. A missing sample never refreshes incident evidence.
+func (e *Engine) ObserveWaitPoll(quiet bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if quiet {
+		e.waitHoldUntil = time.Time{}
+		return
+	}
+	e.waitHoldUntil = e.clock().Add(e.cfg.StaleAfter())
+}
+
+// Caller holds e.mu. Never extend a hold to another incident family.
+func (e *Engine) waitHeld(inc *Incident, now time.Time) bool {
+	return now.Before(e.waitHoldUntil) &&
+		containsSignal(inc.SignalIDs, signalid.SRELWLockContention)
 }
 
 // markFired keeps an observed signal firing until the next analyzer

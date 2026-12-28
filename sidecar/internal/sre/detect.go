@@ -139,6 +139,11 @@ func (d *ReactiveDetector) Triggers(ctx context.Context) ([]Trigger, error) {
 	}{{TriggerCheckpoint, d.pollCheckpoint}, {TriggerTempFiles, d.pollTemp},
 		{TriggerLWLock, d.pollLWLock}} {
 		rd, ok := f.poll(ctx)
+		if f.kind == TriggerLWLock {
+			if sink, watch := d.sink.(waitPollSink); watch {
+				sink.ObserveWaitPoll(ok && !rd.warming && !rd.cond)
+			}
+		}
 		if !ok {
 			continue
 		}
@@ -171,7 +176,7 @@ func (d *ReactiveDetector) step(ctx context.Context, kind TriggerKind,
 		}
 		*e = episode{active: true, start: rd.at, fired: rd.at}
 	}
-	return d.trigger(ctx, kind, e, rd), true
+	return d.trigger(ctx, kind, e, rd)
 }
 
 // legacyTrigger is an episode's trigger without an incident: its own

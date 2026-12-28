@@ -133,6 +133,8 @@ type Engine struct {
 	// fastFired records signals the lock-chain fast path observed since
 	// the last analyzer cycle; that cycle treats them as still firing.
 	fastFired map[string]bool
+	// Last wait poll still required positive cooling evidence.
+	waitHoldUntil time.Time
 	// backendLookup lists live backends for backend-subject incidents;
 	// nil uses the incident store (tests inject one).
 	backendLookup BackendLookup
