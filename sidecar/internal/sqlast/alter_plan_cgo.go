@@ -8,8 +8,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	pg_query "github.com/pganalyze/pg_query_go/v6"
-	"github.com/pganalyze/pg_query_go/v6/parser"
+	pg_query "github.com/pganalyze/pg_query_go/v18"
+	"github.com/pganalyze/pg_query_go/v18/parser"
 )
 
 // ParsePlannableAlter reads the one ALTER TABLE clause the online-migration
@@ -52,7 +52,7 @@ func ParsePlannableAlter(sql string) (PlannableAlter, error) {
 // singleAlterCommand requires exactly one ALTER TABLE statement with one
 // command, on a table not qualified by a database name.
 func singleAlterCommand(sql string) (*pg_query.AlterTableCmd, *pg_query.RangeVar, error) {
-	tree, err := pg_query.Parse(sql)
+	tree, err := pg_query.Parse(sql, pg_query.ParseDefault)
 	if err != nil {
 		return nil, nil, syntaxError(sql, err)
 	}

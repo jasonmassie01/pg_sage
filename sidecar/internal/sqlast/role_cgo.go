@@ -3,7 +3,7 @@
 package sqlast
 
 import (
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/pganalyze/pg_query_go/v18"
 )
 
 // checkRoleSetting allows ALTER ROLE <one role> IN DATABASE <database>

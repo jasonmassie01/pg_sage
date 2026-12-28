@@ -5,7 +5,7 @@ package sqlast
 import (
 	"strings"
 
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/pganalyze/pg_query_go/v18"
 )
 
 // statisticsKinds are the kinds the statistics verifier judges.

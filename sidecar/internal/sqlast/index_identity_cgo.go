@@ -3,7 +3,7 @@
 package sqlast
 
 import (
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/pganalyze/pg_query_go/v18"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -21,7 +21,7 @@ func IndexIdentity(sql string) (schema, table, name string, conditional, ok bool
 }
 
 func oneIndex(sql string) *pg_query.IndexStmt {
-	parsed, err := pg_query.Parse(sql)
+	parsed, err := pg_query.Parse(sql, pg_query.ParseDefault)
 	if err != nil || len(parsed.GetStmts()) != 1 {
 		return nil
 	}

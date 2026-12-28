@@ -3,7 +3,7 @@ package migration
 import (
 	"testing"
 
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/pganalyze/pg_query_go/v18"
 )
 
 // These tests drive the parse-tree mapping with hand-built trees, so they

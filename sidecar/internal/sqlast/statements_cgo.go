@@ -3,14 +3,14 @@
 package sqlast
 
 import (
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/pganalyze/pg_query_go/v18"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 // InspectStatements parses a script of one or more statements and
 // describes each one. A parse error is wrapped in ErrRejected.
 func InspectStatements(sql string) ([]Statement, error) {
-	result, err := pg_query.Parse(sql)
+	result, err := pg_query.Parse(sql, pg_query.ParseDefault)
 	if err != nil {
 		return nil, reject("parse error: %v", err)
 	}

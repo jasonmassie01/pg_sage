@@ -5,7 +5,7 @@ package sqlast
 import (
 	"sort"
 
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/pganalyze/pg_query_go/v18"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
@@ -15,7 +15,7 @@ import (
 // must fingerprint like the original (deparse fidelity), or the statement
 // is rejected: a statement the deparser would change is not run.
 func InspectBrokeredRead(sql string) (BrokeredRead, error) {
-	tree, err := pg_query.Parse(sql)
+	tree, err := pg_query.Parse(sql, pg_query.ParseDefault)
 	if err != nil {
 		return BrokeredRead{}, reject("parse error: %v", err)
 	}
@@ -47,12 +47,17 @@ func InspectBrokeredRead(sql string) (BrokeredRead, error) {
 	return describeBrokered(canonical, q)
 }
 
+// Preserve the PG17 identities used by saved brokered reads.
+func readFingerprint(sql string) (string, error) {
+	return pg_query.Fingerprint(sql, pg_query.ParseDefault, pg_query.FingerprintRangeVarPG17Compat)
+}
+
 func sameFingerprint(original, canonical string) error {
-	before, err := pg_query.Fingerprint(original)
+	before, err := readFingerprint(original)
 	if err != nil {
 		return reject("cannot fingerprint the statement: %v", err)
 	}
-	after, err := pg_query.Fingerprint(canonical)
+	after, err := readFingerprint(canonical)
 	if err != nil || after != before {
 		return reject("the statement does not survive deparsing unchanged")
 	}
@@ -62,12 +67,12 @@ func sameFingerprint(original, canonical string) error {
 // describeBrokered re-parses the canonical text and lists its parameters
 // and column references.
 func describeBrokered(canonical string, q ReadQuery) (BrokeredRead, error) {
-	tree, err := pg_query.Parse(canonical)
+	tree, err := pg_query.Parse(canonical, pg_query.ParseDefault)
 	if err != nil {
 		return BrokeredRead{}, reject("parse error in the canonical form: %v", err)
 	}
 	root := tree.GetStmts()[0].GetStmt()
-	fp, err := pg_query.Fingerprint(canonical)
+	fp, err := readFingerprint(canonical)
 	if err != nil {
 		return BrokeredRead{}, reject("cannot fingerprint the statement: %v", err)
 	}
