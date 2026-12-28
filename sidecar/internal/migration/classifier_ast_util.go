@@ -1,14 +1,11 @@
 package migration
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
 
 	pg_query "github.com/pganalyze/pg_query_go/v18"
 	"google.golang.org/protobuf/reflect/protoreflect"
-
-	"github.com/pg-sage/sidecar/internal/sqlident"
 )
 
 // lockRank orders lock levels; an unknown level ranks lowest.
@@ -189,30 +186,4 @@ func walkMessages(msg protoreflect.Message, visit func(protoreflect.Message) boo
 		return keep
 	})
 	return keep
-}
-
-// reNotNullConstraint is PG 18's ALTER TABLE t ADD CONSTRAINT n NOT NULL
-// col [NO INHERIT] [NOT VALID], which the PG 17 grammar of the bundled
-// parser cannot read.
-var reNotNullConstraint = regexp.MustCompile(`(?i)^ALTER TABLE (?:IF EXISTS )?(?:ONLY )?` +
-	qualifiedRE + ` ADD CONSTRAINT ` + identRE + ` NOT NULL (` + identRE + `)` +
-	`(?: NO INHERIT)?( NOT VALID)?(?: NO INHERIT)?$`)
-
-// notNullConstraintText classifies the PG 18 NOT NULL constraint form
-// from its text when the parser rejected it. ok is false for any other
-// text, and before PG 18 (where the server rejects it too).
-func notNullConstraintText(stmt string, major int) ([]DDLClassification, bool) {
-	m := reNotNullConstraint.FindStringSubmatch(stmt)
-	if m == nil {
-		return nil, false
-	}
-	am := astMapper{stmt: stmt, major: major}
-	found, ok := am.notNullConstraint(m[4] != "", []string{sqlident.Unquote(m[3])})
-	for i := range found {
-		if m[1] != "" {
-			found[i].SchemaName = sqlident.Unquote(m[1])
-		}
-		found[i].TableName = sqlident.Unquote(m[2])
-	}
-	return found, ok
 }

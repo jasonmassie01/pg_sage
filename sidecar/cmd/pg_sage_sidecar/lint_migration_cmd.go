@@ -36,7 +36,7 @@ var lintReadTimeouts = catalogread.Timeouts{Statement: 2 * time.Second, Lock: ti
 const lintConnectTimeout = 10 * time.Second
 
 const lintMigrationUsage = `usage: pg_sage lint-migration --file x.sql [--static]
-           [--pg-version 14-18] [--row-threshold N] [--format json|github|sarif]
+           [--pg-version 14-19] [--row-threshold N] [--format json|github|sarif]
 The monitored database's DSN comes from SAGE_LINT_DATABASE_URL (or
 SAGE_LINT_DATABASE_URL_FILE); --static reads no database. Exit codes:
 0 safe, 1 review, 2 risky, 3 tool error.`
@@ -56,7 +56,7 @@ func parseLintMigrationArgs(args []string, getenv func(string) string) (
 	fs.StringVar(&a.file, "file", "", "the migration file to review")
 	fs.StringVar(&a.format, "format", "json", "json, github or sarif")
 	fs.BoolVar(&a.static, "static", false, "read no database: intrinsic hazards only")
-	fs.IntVar(&a.pgVersion, "pg-version", 0, "server major (14-18); 0 reads the server's")
+	fs.IntVar(&a.pgVersion, "pg-version", 0, "server major (14-19); 0 reads the server's")
 	fs.Int64Var(&a.rowThreshold, "row-threshold", 0, "migration.ddl_row_threshold")
 	if err := fs.Parse(args); err != nil {
 		return a, err

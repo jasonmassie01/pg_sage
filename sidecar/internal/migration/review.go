@@ -41,7 +41,7 @@ const oldestSupportedVersion = 140000
 
 // ReviewOptions configure one review.
 type ReviewOptions struct {
-	// PGVersion is a major (14-18) or a server_version_num; 0 reads the
+	// PGVersion is a major (14-19) or a server_version_num; 0 reads the
 	// server's (static: the oldest supported major).
 	PGVersion int
 	// RowThreshold is migration.ddl_row_threshold; 0 is the default.
@@ -146,6 +146,13 @@ func Review(ctx context.Context, q catalogread.Querier, sql string,
 		rep.Statements = append(rep.Statements, sr)
 	}
 	finishReport(&rep, cls)
+	if serverMajor(version) == 14 {
+		note := "PostgreSQL 14 is past community support. Plan an upgrade."
+		if q == nil && o.PGVersion == 0 {
+			note = "Static review assumes PostgreSQL 14. " + note
+		}
+		rep.Notes = append(rep.Notes, note)
+	}
 	if err := errors.Join(errs...); err != nil {
 		return rep, fmt.Errorf("%w: %v", ErrCatalogUnavailable, err)
 	}
@@ -173,12 +180,12 @@ func reviewVersion(ctx context.Context, q catalogread.Querier, requested int) (i
 // Supported server majors.
 const (
 	minSupportedMajor = 14
-	maxSupportedMajor = 18
+	maxSupportedMajor = 19
 )
 
 // NormalizePGVersion maps a requested version to server_version_num: a
-// major from 14 to 18 is scaled by 10000, a server_version_num from 140000
-// to 189999 passes, and anything else wraps ErrInvalidMigration.
+// major from 14 to 19 is scaled by 10000, a server_version_num from 140000
+// to 199999 passes, and anything else wraps ErrInvalidMigration.
 func NormalizePGVersion(v int) (int, error) {
 	switch {
 	case v >= minSupportedMajor && v <= maxSupportedMajor:

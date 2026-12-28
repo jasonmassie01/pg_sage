@@ -59,6 +59,11 @@ func guardedRewrite(sr StatementReview, risks []*DDLRisk, note string) (string, 
 	if sr.Status == StatementUnrecognized || (len(risks) == 0 && !sr.LockTimeoutMissing) {
 		return "", note
 	}
+	for _, r := range risks {
+		if r.RuleID == "ddl_constraint_disabled" || r.RuleID == "ddl_constraint_enforce" {
+			return "", joinNote(note, "Review the constraint and existing values before changing it.")
+		}
+	}
 	if strings.Contains(sr.Statement, redactedLiteral) {
 		return "", joinNote(note, "No guarded rewrite: the statement holds a string "+
 			"literal, which lint redacts; apply the safe alternative by hand.")

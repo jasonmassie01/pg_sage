@@ -11,7 +11,7 @@ import (
 const parserAvailable = true
 
 // parseStatement parses one sanitized statement with PostgreSQL's own
-// grammar (libpg_query, PG 17).
+// grammar (libpg_query, PG 18).
 func parseStatement(stmt string) (*pg_query.ParseResult, error) {
 	return pg_query.Parse(stmt, pg_query.ParseDefault)
 }

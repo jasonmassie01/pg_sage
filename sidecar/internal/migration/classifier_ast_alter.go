@@ -33,7 +33,6 @@ var alterMetadataLocks = map[pg_query.AlterTableType]string{
 	pg_query.AlterTableType_AT_DropNotNull:             lockAccessExclusive,
 	pg_query.AlterTableType_AT_ColumnDefault:           lockAccessExclusive,
 	pg_query.AlterTableType_AT_DropConstraint:          lockAccessExclusive,
-	pg_query.AlterTableType_AT_AlterConstraint:         lockAccessExclusive,
 	pg_query.AlterTableType_AT_ChangeOwner:             lockAccessExclusive,
 	pg_query.AlterTableType_AT_SetStorage:              lockAccessExclusive,
 	pg_query.AlterTableType_AT_SetCompression:          lockAccessExclusive,
@@ -122,6 +121,8 @@ func (m astMapper) alterCmd(cmd *pg_query.AlterTableCmd) ([]DDLClassification, s
 		return nil, lock, true
 	}
 	switch sub {
+	case pg_query.AlterTableType_AT_AlterConstraint:
+		return m.alterConstraint(cmd.GetDef().GetAtalterConstraint())
 	case pg_query.AlterTableType_AT_ValidateConstraint:
 		c := m.rule("ddl_validate_constraint", nil)
 		return []DDLClassification{c}, c.LockLevel, true
@@ -181,7 +182,11 @@ func (m astMapper) addColumn(def *pg_query.ColumnDef) ([]DDLClassification, bool
 	if volatileExpr(def.GetRawDefault()) {
 		add("ddl_add_column_volatile_default")
 	}
-	for _, n := range def.GetConstraints() {
+	constraints := def.GetConstraints()
+	for i, n := range constraints {
+		if i+1 < len(constraints) && disablesColumnCheck(constraints[i+1]) {
+			continue
+		}
 		id, ok := m.columnConstraintRule(n.GetConstraint())
 		known = known && ok
 		if id != "" {
@@ -205,7 +210,16 @@ func (m astMapper) columnConstraintRule(c *pg_query.Constraint) (string, bool) {
 			return "ddl_add_column_volatile_default", true
 		}
 		return "", true
-	case pg_query.ConstrType_CONSTR_IDENTITY, pg_query.ConstrType_CONSTR_GENERATED:
+	case pg_query.ConstrType_CONSTR_ATTR_NOT_ENFORCED:
+		return "ddl_constraint_disabled", m.major >= 18
+	case pg_query.ConstrType_CONSTR_ATTR_ENFORCED:
+		return "", m.major >= 18
+	case pg_query.ConstrType_CONSTR_GENERATED:
+		if c.GetGeneratedKind() == "v" {
+			return "", m.major >= 18
+		}
+		fallthrough
+	case pg_query.ConstrType_CONSTR_IDENTITY:
 		return "ddl_add_column_volatile_default", true
 	case pg_query.ConstrType_CONSTR_CHECK:
 		return "ddl_constraint_not_valid", true
@@ -226,6 +240,15 @@ func (m astMapper) columnConstraintRule(c *pg_query.Constraint) (string, bool) {
 // existing index instead of building one.
 func (m astMapper) addConstraint(c *pg_query.Constraint) ([]DDLClassification, string, bool) {
 	one := func(id string) []DDLClassification { return []DDLClassification{m.rule(id, nil)} }
+	if disabledConstraint(c) && m.hasEnforcementClause() {
+		lock := lockAccessExclusive
+		if c.GetContype() == pg_query.ConstrType_CONSTR_FOREIGN {
+			lock = lockShareRowExclusive
+		}
+		result := one("ddl_constraint_disabled")
+		result[0].LockLevel = lock
+		return result, lock, m.major >= 18
+	}
 	switch c.GetContype() {
 	case pg_query.ConstrType_CONSTR_CHECK:
 		if c.GetSkipValidation() {

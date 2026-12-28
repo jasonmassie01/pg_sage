@@ -9,8 +9,8 @@ import (
 	"github.com/pg-sage/sidecar/internal/migration"
 )
 
-// LintRequest is migration SQL to lint. PGVersion is a major (14-18) or a
-// server_version_num (140000-189999); 0 means the server's.
+// LintRequest is migration SQL to lint. PGVersion is a major (14-19) or a
+// server_version_num (140000-199999); 0 means the server's.
 type LintRequest struct {
 	SQL       string `json:"sql"`
 	PGVersion int    `json:"pg_version,omitempty"`

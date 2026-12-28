@@ -13,24 +13,20 @@ func astStatement(stmt string, version int) ([]DDLClassification, bool) {
 	major := serverMajor(version)
 	tree, err := parseStatement(stmt)
 	if err != nil || len(tree.GetStmts()) != 1 {
-		if found, ok := notNullConstraintText(stmt, major); ok {
-			return found, true
-		}
 		return regexRules.classifyStatement(stmt), false
 	}
 	m := astMapper{stmt: stmt, major: major}
-	found, known := m.statement(tree.GetStmts()[0].GetStmt())
+	root := tree.GetStmts()[0].GetStmt()
+	found, known := m.statement(root)
+	known = known && m.grammarAllowed(root)
 	if !known {
 		return mergeRules(found, regexRules.classifyStatement(stmt)), false
 	}
 	return found, true
 }
 
-// parserGrammar is the grammar of the bundled parser (pg_query_go v6,
-// libpg_query): a statement only a newer server accepts, such as a PG 18
-// VIRTUAL generated column, is refused as a syntax error, so the note
-// names the grammar.
-const parserGrammar = "PostgreSQL 17"
+// The native parser supplies grammar errors. PG19 additions are review-only.
+const parserGrammar = "PostgreSQL 18"
 
 // parseRefusal is the SQL parser's error for one sanitized statement, the
 // one astStatement saw ("" when it parses, or when the build has no
@@ -104,7 +100,7 @@ func (m astMapper) statement(n *pg_query.Node) ([]DDLClassification, bool) {
 	case *pg_query.Node_RenameStmt:
 		return m.rename(s.RenameStmt)
 	case *pg_query.Node_CreateStmt:
-		return nil, createTableKnown(s.CreateStmt)
+		return m.createTable(s.CreateStmt)
 	case *pg_query.Node_CreateSchemaStmt:
 		return nil, len(s.CreateSchemaStmt.GetSchemaElts()) == 0
 	case *pg_query.Node_LockStmt, *pg_query.Node_CreateFunctionStmt,
