@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // The collector can fail before producing even a partial snapshot. Do
@@ -11,12 +13,21 @@ import (
 func (a *Analyzer) holdSubscriptionCycle(ctx context.Context, cause error) error {
 	a.anomalies.interruptWaitRuns()
 	a.holdCachedSubscriptions()
-	if a.pool != nil {
-		if err := newSubscriptionEvidence().withdrawUnverified(ctx, a); err != nil {
-			return errors.Join(cause, err)
-		}
+	if a.pool == nil || a.eval == nil {
+		return cause
 	}
-	return cause
+	p := newSubscriptionEvidence()
+	if latest := a.eval.subscriptions; latest != nil {
+		// A stale collector cannot withdraw another writer's newer evidence.
+		latest.remaining = a.subscriptionLimit()
+		err := latest.transaction(ctx, a.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return p.withdrawUnverified(ctx, tx)
+		})
+		return errors.Join(cause, err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, a.subscriptionLimit())
+	defer cancel()
+	return errors.Join(cause, p.withdrawUnverified(ctx, a.pool))
 }
 
 // Previously returned readings may share their detail maps. Replace the
@@ -25,18 +36,7 @@ func (a *Analyzer) holdCachedSubscriptions() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for i := range a.findings {
-		f := &a.findings[i]
-		view, advice := SubscriptionReport(f.Category, f.Detail)
-		if advice == "" {
-			continue
-		}
-		if view == nil {
-			view = map[string]any{}
-		}
-		view["evidence_pending"] = true
-		f.Detail, f.Title = view, "Subscription (last observation)"
-		f.Recommendation = pendingSubscriptionAdvice
-		f.RecommendedSQL, f.RollbackSQL = "", ""
+		pendingSubscription(&a.findings[i])
 	}
 }
 
@@ -45,6 +45,7 @@ func (a *Analyzer) holdCachedSubscriptions() {
 // A known inventory may be empty. An absent one proves nothing.
 type subscriptionEvidence struct {
 	names    map[string]string
+	observed map[string]map[string]bool
 	verified map[string]map[string]bool
 	held     map[string]map[string]bool
 }
@@ -52,24 +53,30 @@ type subscriptionEvidence struct {
 func newSubscriptionEvidence() subscriptionEvidence {
 	return subscriptionEvidence{
 		names:    map[string]string{},
+		observed: map[string]map[string]bool{},
 		verified: map[string]map[string]bool{},
 		held:     map[string]map[string]bool{},
 	}
 }
 
 func (a *Analyzer) reconcileSubscriptions(ctx context.Context, published []Finding,
-	evaluated map[string]bool, persisted bool) error {
+	evaluated map[string]bool, publishable bool) error {
 	if a.pool == nil || (!a.eval.touched("subscription_errors") &&
 		!a.eval.touched("subscription_lag")) {
 		return nil
 	}
 	p := newSubscriptionEvidence()
 	cur := a.lastAnalyzed
-	if persisted && cur != nil && cur.CollectedAt.Equal(a.eval.evidenceAt()) &&
+	if publishable && cur != nil && cur.CollectedAt.Equal(a.eval.evidenceAt()) &&
 		hasSubscriptions(cur, nil) {
 		p.observe(a, evaluated, published)
 	}
-	err := p.withdrawUnverified(ctx, a)
+	if a.eval.subscriptions != nil {
+		return a.closeSubscriptions(ctx, p, evaluated)
+	}
+	ctx, cancel := context.WithTimeout(ctx, a.subscriptionLimit())
+	defer cancel()
+	err := p.withdrawUnverified(ctx, a.pool)
 	// A missing inventory or a failed update cannot certify recovery.
 	for _, cat := range []string{"subscription_errors", "subscription_lag"} {
 		if _, observed := p.held[cat]; !observed || err != nil {
@@ -81,24 +88,28 @@ func (a *Analyzer) reconcileSubscriptions(ctx context.Context, published []Findi
 
 func (p subscriptionEvidence) observe(a *Analyzer, evaluated map[string]bool, findings []Finding) {
 	subs := a.lastAnalyzed.Subscriptions
-	ids := make([]string, 0, len(subs))
 	for _, s := range subs {
-		key := subscriptionKey(s)
-		ids = append(ids, key)
-		p.names[key] = s.Name
+		p.names[subscriptionKey(s)] = s.Name
 	}
 	for _, cat := range []string{"subscription_errors", "subscription_lag"} {
 		if !evaluated[cat] {
 			continue
 		}
-		a.eval.observeIdentities(cat, ids...)
-		// A name-only alert may predate OID-aware monitoring. Do not close
-		// it on the first undecided OID reading. Keep the histories separate.
+		ids := make([]string, 0, len(subs))
 		for _, s := range subs {
-			if s.OID != 0 && a.eval.kept(cat)[subscriptionKey(s)] {
+			// A pause ends lag monitoring without proving recovery.
+			if cat == "subscription_lag" && !s.Enabled {
+				continue
+			}
+			key := subscriptionKey(s)
+			ids = append(ids, key)
+			// Keep a legacy alert open on an undecided first OID reading.
+			if s.OID != 0 && a.eval.kept(cat)[key] {
 				a.eval.keep(cat, "subscription:"+s.Name)
 			}
 		}
+		a.eval.observeIdentities(cat, ids...)
+		p.observed[cat] = a.eval.observedIdentities(cat)
 		p.held[cat] = a.eval.kept(cat)
 		p.verified[cat] = map[string]bool{}
 	}
@@ -114,8 +125,8 @@ func (p subscriptionEvidence) observe(a *Analyzer, evaluated map[string]bool, fi
 // The statement leaves observation metadata and operator status untouched.
 // On a gap it removes stale commands even if the last name did not change.
 // A repeated gap with no new information does not rewrite the same rows.
-func (p subscriptionEvidence) withdrawUnverified(ctx context.Context, a *Analyzer) error {
-	if _, err := a.pool.Exec(ctx, withdrawSubscriptionSQL, p.names, p.verified, p.held); err != nil {
+func (p subscriptionEvidence) withdrawUnverified(ctx context.Context, db findingDB) error {
+	if _, err := db.Exec(ctx, withdrawSubscriptionSQL, p.names, p.verified, p.held); err != nil {
 		return fmt.Errorf("withdraw unverified subscription advice: %w", err)
 	}
 	return nil

@@ -71,8 +71,7 @@ func (a *Analyzer) finalizeCycle(
 	ctx context.Context, findings []Finding, evaluated map[string]bool,
 ) error {
 	published, upsertErr, err := a.persistFindings(ctx, findings)
-	persisted := upsertErr == nil && err == nil
-	if e := a.reconcileSubscriptions(ctx, published, evaluated, persisted); e != nil {
+	if e := a.reconcileSubscriptions(ctx, published, evaluated, err == nil); e != nil {
 		a.logFn("ERROR", "analyzer: %v", e)
 		upsertErr = errors.Join(upsertErr, e)
 	}
@@ -124,6 +123,7 @@ func (a *Analyzer) persistFindings(ctx context.Context, findings []Finding) (
 	// the API or recommendations (G2-B01), whether or not the upsert
 	// reached them.
 	published, filterErr = withoutActiveSuppressions(ctx, a.suppressionReader(), findings)
+	a.holdFailedSubscriptions(res.Failed, published)
 	return published, upsertErr, filterErr
 }
 
