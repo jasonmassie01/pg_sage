@@ -53,7 +53,7 @@ function SubscriberState({ enabled }) {
 }
 
 function needsSettings(result) {
-  return result.target.major >= 19 && result.settings?.status !== 'pass'
+  return result.settings?.status !== 'pass'
 }
 
 function settingRisk(row, blocked) {
@@ -119,6 +119,9 @@ function Blockers({ result }) {
       : <Missing section={section} name="upgrade blockers" />}
     {Array.isArray(checks) && checks.map(key => {
       if (key === 'U6' && result.settings) return null
+      if (key === 'U2' && rows(result.extension_path).length) {
+        return <p key={key}>Confirm extension compatibility on the intended deployment.</p>
+      }
       if (key === 'U3' && rows(result.slot_plan).length) return null
       if (key === 'U5' && hasTextReview(result.collation_reindex)) {
         return <p key={key}>Verify the text dependencies below before proceeding.</p>
@@ -150,12 +153,33 @@ function TextReview({ plan }) {
   </section>
 }
 
+function hasDrift(plan) {
+  return plan?.drift_total > 0 || (Array.isArray(plan?.drift) && plan.drift.length > 0)
+}
+
+function CollationChanges({ plan }) {
+  if (!hasDrift(plan)) return null
+  const entries = Array.isArray(plan.drift) ? plan.drift : []
+  return <section className="space-y-2">
+    <h4 className="font-semibold">Changed collation versions</h4>
+    {entries.length < plan.drift_total &&
+      <p>Showing {entries.length} of {plan.drift_total}. Check the remaining collations too.</p>}
+    <ul>{entries.map(d =>
+      <li key={d.kind + '/' + d.name} className="break-words">
+        <strong>{d.name}</strong> · {d.kind} · recorded {d.recorded} · actual {d.actual}
+      </li>)}</ul>
+    <p>Verify all dependent objects before recording a new version.</p>
+  </section>
+}
+
 function TextRisks({ plan }) {
   const indexes = rows(plan)
   const columns = Array.isArray(plan?.stored) ? plan.stored : []
   return <>
-    <Missing section={plan} name="text and collation risks" />
-    {plan?.state === 'known' && plan.reason && <p>{plan.reason}</p>}
+    {plan?.inventory_complete || plan?.state === 'known'
+      ? plan.reason && <p>{plan.reason}</p>
+      : <Missing section={plan} name="text and collation risks" />}
+    <CollationChanges plan={plan} />
     {indexes.length > 0 && <h4 className="font-semibold">Indexes to check</h4>}
     {(plan?.at_least || indexes.length < plan?.total) &&
       <p>Showing {indexes.length} of {plan.at_least && 'at least '}{plan.total} indexes.
@@ -183,6 +207,7 @@ function Care({ result }) {
     <h3 className="font-semibold">What needs care</h3>
     <Settings result={result} />
     <Missing section={ext} name="extensions" />
+    {ext?.state === 'known' && rows(ext).length > 0 && ext.reason && <p>{ext.reason}</p>}
     {rows(ext).map(e => <p key={e.extension}>
       <strong>{e.extension}</strong> {e.installed_version} · {e.path}
       {e.blocker && ' · Blocks this upgrade'}</p>)}
@@ -190,7 +215,7 @@ function Care({ result }) {
     <TextRisks plan={indexes} />
     {result.query_time_share && <Missing section={result.query_time_share} name="query time" />}
     {!needsSettings(result) && !rows(ext).length && !rows(tools).length && !rows(indexes).length &&
-      !indexes?.stored?.length && !hasTextReview(indexes) &&
+      !indexes?.stored?.length && !hasTextReview(indexes) && !hasDrift(indexes) &&
       <p>No specific objects were listed.</p>}
   </div>
 }
@@ -213,7 +238,7 @@ function Steps({ result }) {
     <ol className="list-decimal pl-5 space-y-2">{result.checklist.map(step =>
       <li key={step.order}>
         <strong>{step.step === 'post_upgrade' ? 'Afterwards' : step.title}</strong>
-        {' · '}{step.owner === 'operator' ? 'You' : step.owner}
+        {' · '}{step.step === 'post_upgrade' || step.owner === 'operator' ? 'You' : step.owner}
         <p>{stepDetail(result, step)}</p>
       </li>)}</ol>
   </div>
