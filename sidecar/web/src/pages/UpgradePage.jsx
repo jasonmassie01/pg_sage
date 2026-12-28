@@ -29,6 +29,23 @@ function Missing({ section, name }) {
     section?.reason || 'This part of the check did not return a result.'}</p>
 }
 
+function Replication({ result }) {
+  const plan = result.slot_plan
+  const entries = rows(plan)
+  if (!entries.length) return <Missing section={plan} name="synchronization tools" />
+  const listed = rows(result.blockers).some(b => b.check === 'U3' && b.reason === plan.reason)
+  return <>
+    {plan.state !== 'known' && !listed && <p>{plan.reason ||
+      'Some replication prerequisites could not be verified.'}</p>}
+    {plan.sqlstate === '42501' &&
+      <p>pg_sage lacks permission to inspect all replication settings.</p>}
+    {entries.length < plan.total &&
+      <p>Showing {entries.length} of {plan.total} known slots and subscriptions.</p>}
+    {entries.map((s, i) => <p key={i}><strong>{s.name}</strong>
+      {s.plugin && ' · ' + s.plugin} · {s.consumer} · {s.step}</p>)}
+  </>
+}
+
 function needsSettings(result) {
   return result.target.major >= 19 && result.settings?.status !== 'pass'
 }
@@ -56,7 +73,7 @@ function Settings({ result }) {
     {!rows(result.blockers).some(b => b.check === 'U6' && b.reason === c.reason) &&
       <p>{c.reason}</p>}
     {c.sqlstate === '42501' &&
-      <p>pg_sage lacks permission to inspect all settings. Check the server files manually.</p>}
+      <p>pg_sage lacks permission to inspect all settings. Verify the missing sources manually.</p>}
     {evidence.length < c.total && <p>Showing {evidence.length} of {c.total} settings.</p>}
     {evidence.length > 0 && <ul className="space-y-2">
       {evidence.map((row, i) => <li key={i} className="break-words">
@@ -72,6 +89,7 @@ function Blockers({ result }) {
   const section = result.blockers
   const checks = section?.unknown_checks ?? []
   const confirmed = !result.target_availability && !result.settings?.sqlstate &&
+    !result.settings?.incomplete &&
     (!needsSettings(result) || result.settings?.status === 'warn') &&
     section?.state === 'known' && Array.isArray(section.items) &&
     !section.items.length && Array.isArray(checks) && !checks.length &&
@@ -84,8 +102,11 @@ function Blockers({ result }) {
       : <p>Nothing found that blocks it.</p>)}
     {rows(section).map(b => <p key={b.check}><strong>{b.title}</strong> {b.reason}</p>)}
     <Missing section={section} name="upgrade blockers" />
-    {Array.isArray(checks) && checks.map(key => key !== 'U6' || !result.settings
-      ? <p key={key}>Not checked: {key}</p> : null)}
+    {Array.isArray(checks) && checks.map(key => {
+      if (key === 'U6' && result.settings) return null
+      if (key === 'U3' && rows(result.slot_plan).length) return null
+      return <p key={key}>Not checked: {key}</p>
+    })}
     {!confirmed && !rows(section).length && <p>Review incomplete checks before proceeding.</p>}
   </div>
 }
@@ -99,9 +120,7 @@ function Care({ result }) {
     {rows(ext).map(e => <p key={e.extension}>
       <strong>{e.extension}</strong> {e.installed_version} · {e.path}
       {e.blocker && ' · Blocks this upgrade'}</p>)}
-    <Missing section={tools} name="synchronization tools" />
-    {rows(tools).map((s, i) => <p key={i}><strong>{s.name}</strong>
-      {s.plugin && ' · ' + s.plugin} · {s.consumer} · {s.step}</p>)}
+    <Replication result={result} />
     <Missing section={indexes} name="indexes using text sorting" />
     {rows(indexes).map((i, n) => <p key={n}><strong>{i.index}</strong> {i.reason}</p>)}
     {indexes?.skipped?.map(name => <p key={name}>Not checked: {name}</p>)}
@@ -191,6 +210,7 @@ function Report({ database, others }) {
         </label>}
       </div>
       {result.store_error && <p role="status">Could not save this report. Results are shown below.</p>}
+      <p>These checks cover {database}. Check every database on this server before upgrading.</p>
       {result.target_availability && <p role="status">{result.target_availability}</p>}
       <Blockers result={result} /><Care result={result} /><Steps result={result} />
     </>}
