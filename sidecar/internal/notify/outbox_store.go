@@ -18,6 +18,7 @@ type OutboxEntry struct {
 	Payload       []byte
 	Attempts      int
 	NextAttemptAt time.Time
+	claimedUntil  time.Time
 	// Status is pending, sending (claimed), sent, failed or cancelled.
 	Status    string
 	LastError string
@@ -41,6 +42,8 @@ type ScheduleStep struct {
 	CancelPending bool
 	// A subscription trigger can wait across several repeat intervals.
 	subscriptionRepeat bool
+	// Return this leased trigger to the queue under the same lock as a close.
+	subscriptionHold *OutboxEntry
 }
 
 // Advance the repeat clock without counting or queuing a second page.

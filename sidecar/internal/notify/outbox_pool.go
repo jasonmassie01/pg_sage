@@ -112,6 +112,16 @@ func scanState(row pgx.Row) (*NotifyState, error) {
 }
 
 func applyStep(ctx context.Context, tx pgx.Tx, key StateKey, step ScheduleStep) error {
+	if held := step.subscriptionHold; held != nil {
+		_, err := tx.Exec(ctx, `/* pg_sage */ UPDATE sage.notification_outbox
+			SET status=$2, next_attempt_at=$3, last_error=NULLIF($4,''), claimed_until=NULL
+			WHERE id=$1 AND status='sending' AND claimed_until=$5`,
+			held.ID, held.Status, held.NextAttemptAt, held.LastError, held.claimedUntil)
+		if err != nil {
+			return fmt.Errorf("return held subscription alert: %w", err)
+		}
+		return nil
+	}
 	if step.CancelPending {
 		if _, err := tx.Exec(ctx, `/* pg_sage */ UPDATE sage.notification_outbox
 			SET status = 'cancelled'

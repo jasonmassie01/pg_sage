@@ -25,8 +25,7 @@ func (d *Dispatcher) attempt(ctx context.Context, e OutboxEntry, now time.Time) 
 	}
 	evt, hold := d.subscriptionDelivery(ctx, e, evt)
 	if hold != "" {
-		reason := "Check the database registration and the latest subscription reading."
-		return d.holdDelivery(ctx, e, hold, reason)
+		return hold
 	}
 	evt = d.forDelivery(*ch, evt)
 	evt, revoke := d.withCardToken(ctx, *ch, evt)

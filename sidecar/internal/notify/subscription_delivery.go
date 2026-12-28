@@ -99,41 +99,26 @@ func (d *Dispatcher) subscriptionDelivery(ctx context.Context, row OutboxEntry, 
 	}
 	if subscriptionOID(object) == 0 || row.Database == "" || row.Database != eventDatabase(e) ||
 		row.Event != e.Type || row.DedupKey != key || e.DedupKey != key {
-		return Event{}, "cancelled"
-	}
-	hold := "pending"
-	if e.Data["reminder"] == true {
-		hold = "cancelled"
+		return Event{}, d.holdDelivery(ctx, row, "cancelled", "")
 	}
 	v, _ := d.subscriptionSources.Load(row.Database)
-	src, ok := v.(*subscriptionSource)
-	if !ok || src.ctx.Err() != nil {
-		return Event{}, hold
+	src, _ := v.(*subscriptionSource)
+	status := "pending"
+	var r SubscriptionReading
+	if src != nil && src.ctx.Err() == nil {
+		var err error
+		r, err = ReadSubscription(ctx, src.pool, category, object, e.Severity)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			status = "cancelled"
+		case err == nil && r.Verified:
+			status = ""
+		}
 	}
-	r, err := ReadSubscription(ctx, src.pool, category, object, e.Severity)
-	current, _ := d.subscriptionSources.Load(row.Database)
-	if ctx.Err() != nil || current != src || src.ctx.Err() != nil {
-		return Event{}, hold
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Event{}, "cancelled"
-	}
-	if err != nil && row.Attempts == 0 && hold == "pending" && e.Severity == "critical" {
-		return previousSubscriptionAlert(e, category, object), ""
-	}
-	if err != nil || !r.Verified {
-		return Event{}, hold
+	if outcome := d.guardSubscription(ctx, row, e, src, status); outcome != "" {
+		return Event{}, outcome
 	}
 	return r.alert(e, category, object), ""
-}
-
-func previousSubscriptionAlert(e Event, category, object string) Event {
-	const title = "A subscription error was observed"
-	const detail = "Current status is unverified. Check the database connection and subscriber log."
-	evt := FindingOpenedEvent(title, detail, eventDatabase(e), category, object, e.Severity)
-	evt.Type, evt.DedupKey = e.Type, e.DedupKey
-	evt.Data["evidence_pending"] = true
-	return evt
 }
 
 func (r SubscriptionReading) alert(e Event, category, object string) Event {
