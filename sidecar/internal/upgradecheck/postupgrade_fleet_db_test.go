@@ -22,7 +22,7 @@ func registeredWorker(t *testing.T, d liveDB, id *int) *upgradeEngine {
 
 func scopedUpgrade(t *testing.T, d liveDB, u *upgradeEngine, id *int) changeplan.Plan {
 	t.Helper()
-	ev := fakeEvents{events: []changefeed.Event{versionEventOf(upgradeEventID)}}
+	ev := fakeEvents{events: []changefeed.Event{versionEventOf(d.upgradeEventID())}}
 	producer := newProducer(t, d, ev, nil, nil)
 	producer.opts.DatabaseID = id
 	out, err := producer.Tick(d.ctx)

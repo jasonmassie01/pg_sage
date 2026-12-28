@@ -12,7 +12,7 @@ import (
 // timeout and restart. These cases exercise catalog changes after review.
 func proposeUpgrade(t *testing.T, d liveDB, u *upgradeEngine) changeplan.Plan {
 	t.Helper()
-	ev := fakeEvents{events: []changefeed.Event{versionEventOf(upgradeEventID)}}
+	ev := fakeEvents{events: []changefeed.Event{versionEventOf(d.upgradeEventID())}}
 	res, err := newProducer(t, d, ev, nil, nil).Tick(d.ctx)
 	if err != nil || len(res.Planned) != 1 {
 		t.Fatalf("proposal %+v: %v", res, err)
@@ -71,7 +71,7 @@ func TestPostUpgradeDB_OnlyBoundRelationsWithoutLegacyInheritanceCanRun(t *testi
 		"CREATE TABLE public.events (i int) PARTITION BY LIST(i)",
 		"CREATE TABLE public.leaf PARTITION OF public.events FOR VALUES IN (1)",
 		"CREATE MATERIALIZED VIEW public.viewonly AS SELECT 1")
-	ev := fakeEvents{events: []changefeed.Event{versionEventOf(upgradeEventID)}}
+	ev := fakeEvents{events: []changefeed.Event{versionEventOf(d.upgradeEventID())}}
 	res, err := newProducer(t, d, ev, nil, nil).Tick(d.ctx)
 	if err != nil || len(res.Planned) != 1 || !strings.Contains(strings.Join(res.Operator, " "),
 		"public.notes") {

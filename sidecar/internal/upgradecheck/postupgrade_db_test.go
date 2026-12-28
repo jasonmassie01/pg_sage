@@ -28,7 +28,12 @@ func (f fakeEvents) Recent(context.Context, time.Duration, int) ([]changefeed.Ev
 	return f.events, f.err
 }
 
-const upgradeEventID = "version:major:140010->170002@2026-11-02T03:04:00Z"
+// Preserve the 14 to 17 case on PG17. On every other server the event,
+// stored move and replay key must describe that server's actual major.
+func (d liveDB) upgradeEventID() string {
+	return fmt.Sprintf("version:major:%d->%d@2026-11-02T03:04:00Z",
+		min(14, d.major-1)*10000+10, d.major*10000+2)
+}
 
 // Once the server has been upgraded, the second boot and recovery have
 // to work even at the newest supported version. No future target is needed.
@@ -47,7 +52,7 @@ func postUpgradeStore(t *testing.T) liveDB {
 func postUpgradeFixture(t *testing.T, extraTables ...string) liveDB {
 	t.Helper()
 	d := postUpgradeStore(t)
-	prepareUpgradeFixture(t, d, 0, 17, extraTables...)
+	prepareUpgradeFixture(t, d, min(14, d.major-1), d.major, extraTables...)
 	return d
 }
 
@@ -135,7 +140,7 @@ func countRows(t *testing.T, d liveDB, sql string, args ...any) int {
 
 func postUpgradePlans(t *testing.T, d liveDB) int {
 	return countRows(t, d, `SELECT count(*) FROM sage.plan WHERE origin_ref = $1`,
-		"post_upgrade:"+d.name+":170002")
+		fmt.Sprintf("post_upgrade:%s:%d", d.name, d.major*10000+2))
 }
 
 func openPostUpgradeFindings(t *testing.T, d liveDB) int {
@@ -145,7 +150,7 @@ func openPostUpgradeFindings(t *testing.T, d liveDB) int {
 
 func TestPostUpgradeDB_MajorChangeProposesOneTwoPhasePlanOnce(t *testing.T) {
 	d := postUpgradeFixture(t)
-	ev := fakeEvents{events: []changefeed.Event{versionEventOf(upgradeEventID)}}
+	ev := fakeEvents{events: []changefeed.Event{versionEventOf(d.upgradeEventID())}}
 	p := newProducer(t, d, ev, nil, nil)
 	res, err := p.Tick(d.ctx)
 	if err != nil || len(res.Planned) != 1 {
@@ -204,8 +209,8 @@ func TestPostUpgradeDB_MinorChangeProposesNothing(t *testing.T) {
 // sidecars, see two change events of the same upgrade at once.
 func TestPostUpgradeDB_TwoChangeEventsAndEightProducersMakeOnePlan(t *testing.T) {
 	d := postUpgradeFixture(t)
-	ev := fakeEvents{events: []changefeed.Event{versionEventOf(upgradeEventID),
-		versionEventOf("version:major:140010->170002@2026-11-02T03:09:00Z")}}
+	ev := fakeEvents{events: []changefeed.Event{versionEventOf(d.upgradeEventID()),
+		versionEventOf(strings.Replace(d.upgradeEventID(), "03:04", "03:09", 1))}}
 	const n = 8
 	var wg sync.WaitGroup
 	planned := make(chan int, n)
@@ -249,7 +254,7 @@ func (f failingPlans) Create(context.Context, changeplan.Plan,
 
 func TestPostUpgradeDB_PlanStoreFailureIsLoggedAndRetriedNextCycle(t *testing.T) {
 	d := postUpgradeFixture(t)
-	ev := fakeEvents{events: []changefeed.Event{versionEventOf(upgradeEventID)}}
+	ev := fakeEvents{events: []changefeed.Event{versionEventOf(d.upgradeEventID())}}
 	log := &logLines{}
 	down := errors.New("plan store down")
 	res, err := newProducer(t, d, ev, failingPlans{err: down}, log).Tick(d.ctx)

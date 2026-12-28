@@ -131,7 +131,7 @@ func filenode(t *testing.T, d liveDB, index string) int64 {
 func TestPostUpgradeDB_ProposedApprovedStepOneVerifiedThenStepTwo(t *testing.T) {
 	d := postUpgradeFixture(t)
 	u := newUpgradeEngine(t, d)
-	ev := fakeEvents{events: []changefeed.Event{versionEventOf(upgradeEventID)}}
+	ev := fakeEvents{events: []changefeed.Event{versionEventOf(d.upgradeEventID())}}
 	res, err := newProducer(t, d, ev, nil, nil).Tick(d.ctx)
 	if err != nil || len(res.Planned) != 1 {
 		t.Fatalf("Tick = %+v, %v", res, err)
@@ -179,7 +179,7 @@ func TestPostUpgradeDB_AnalyzeWithResetCountersIsKeptAndThePlanMovesOn(t *testin
 	d.exec(t, "ANALYZE public.notes, public.orders") // the counters as after pg_upgrade
 	waitModifiedAtMost(t, d, "public.notes", 0)      // PG14's collector reports it late
 	u := newUpgradeEngine(t, d)
-	ev := fakeEvents{events: []changefeed.Event{versionEventOf(upgradeEventID)}}
+	ev := fakeEvents{events: []changefeed.Event{versionEventOf(d.upgradeEventID())}}
 	res, err := newProducer(t, d, ev, nil, nil).Tick(d.ctx)
 	if err != nil || len(res.Planned) != 1 {
 		t.Fatalf("Tick = %+v, %v", res, err)
