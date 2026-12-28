@@ -65,8 +65,7 @@ const subscriptionRowCap = 200
 
 const subscriptionsWhere = `
  WHERE sub.subdbid = (SELECT oid FROM pg_database WHERE datname = current_database())
- ORDER BY sub.subname
- LIMIT 201`
+ ORDER BY sub.subname`
 
 // Read the PG18+ conflict counters by name (NULL before PG18).
 const subscriptionsConflicts = `,
@@ -81,6 +80,10 @@ const subscriptionsStatsJoin = `
 // subscriptionsSQL is the statement for server_version_num version: before
 // PG15 there is no pg_stat_subscription_stats, so it is not named.
 func subscriptionsSQL(version int) string {
+	return subscriptionCatalogSQL(version) + "\n LIMIT 201"
+}
+
+func subscriptionCatalogSQL(version int) string {
 	worker := " AND st.relid IS NULL AND (to_jsonb(st) ->> 'leader_pid') IS NULL"
 	stats := ", NULL::int8, NULL::int8, NULL::int8, NULL::int8, NULL::timestamptz, NULL::jsonb"
 	join := ""
@@ -98,24 +101,63 @@ func subscriptionsSQL(version int) string {
 		subscriptionsWorkerEnd + join + subscriptionsWhere
 }
 
-// collectSubscriptions reads this database's subscriptions; none is an
-// empty, non-nil slice.
+// The common case needs one bounded statement. On overflow, discard the
+// prefix. Stream the complete inventory in pages on a single read-only
+// statement snapshot. Both attempts share one elapsed-time budget.
 func (c *Collector) collectSubscriptions(ctx context.Context) ([]SubscriptionInfo, error) {
-	rows, err := c.catalogQuery(ctx, subscriptionsSQL(c.Capabilities().PGVersionNum))
+	r := c.reader(c.pool)
+	if r.Timeouts.Statement > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, r.Timeouts.Statement)
+		defer cancel()
+	}
+	version := c.Capabilities().PGVersionNum
+	rows, err := r.Query(ctx, subscriptionsSQL(version))
 	if err != nil {
 		return nil, err
 	}
-	return scanSubscriptionRows(rows)
+	subs, err := scanSubscriptionRows(rows)
+	if err != errSubscriptionOverflow {
+		return subs, err
+	}
+	rows, err = r.Query(ctx, subscriptionCatalogSQL(version))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	subs = []SubscriptionInfo{}
+	for {
+		n := len(subs)
+		subs, err = scanSubscriptionPage(rows, subs)
+		if err != nil {
+			return nil, err
+		}
+		if len(subs)-n < subscriptionRowCap {
+			return subs, nil
+		}
+	}
 }
+
+var errSubscriptionOverflow = fmt.Errorf("subscriptions: more than %d rows, incomplete catalog",
+	subscriptionRowCap)
 
 func scanSubscriptionRows(rows pgx.Rows) ([]SubscriptionInfo, error) {
 	defer rows.Close()
-	subs := []SubscriptionInfo{}
-	for rows.Next() {
-		if len(subs) == subscriptionRowCap {
-			return nil, fmt.Errorf("subscriptions: more than %d rows, incomplete catalog",
-				subscriptionRowCap)
-		}
+	subs, err := scanSubscriptionPage(rows, []SubscriptionInfo{})
+	if err != nil {
+		return nil, err
+	}
+	if len(subs) == subscriptionRowCap && rows.Next() {
+		return nil, errSubscriptionOverflow
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return subs, nil
+}
+
+func scanSubscriptionPage(rows pgx.Rows, subs []SubscriptionInfo) ([]SubscriptionInfo, error) {
+	for i := 0; i < subscriptionRowCap && rows.Next(); i++ {
 		var s SubscriptionInfo
 		if err := rows.Scan(&s.OID, &s.Name, &s.Enabled, &s.WorkerPID, &s.ReceivedLSN,
 			&s.LatestEndLSN, &s.LatestEndTime, &s.LastMsgReceiptTime, &s.ReadAt,
