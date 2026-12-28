@@ -36,19 +36,20 @@ func concurrentIndexSQL(sql, fallback string) string {
 // ADD PRIMARY KEY / UNIQUE that builds an index inline.
 func (rc *RegexClassifier) matchConstraintRules(sql string) []DDLClassification {
 	var results []DDLClassification
-	hasNotValid := reNotValid.MatchString(sql)
+	shape := maskIdentifierWords(sql)
+	hasNotValid := reNotValid.MatchString(shape)
 	add := func(id string) {
 		c := newClassification(rc.ruleByID(id), sql)
 		fillTableFromAlter(sql, &c)
 		results = append(results, c)
 	}
-	if reAddCheckConstraint.MatchString(sql) && !hasNotValid {
+	if reAddCheckConstraint.MatchString(shape) && !hasNotValid {
 		add("ddl_constraint_not_valid")
 	}
-	if reAddFK.MatchString(sql) && !hasNotValid {
+	if reAddFK.MatchString(shape) && !hasNotValid {
 		add("ddl_fk_not_valid")
 	}
-	if reAddKey.MatchString(sql) && !reKeyUsingIndex.MatchString(sql) {
+	if reAddKey.MatchString(shape) && !reKeyUsingIndex.MatchString(shape) {
 		add("ddl_add_key_builds_index")
 	}
 	return results

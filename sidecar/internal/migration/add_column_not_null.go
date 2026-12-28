@@ -123,12 +123,13 @@ var (
 // NOT NULL proof that needs it stay comments.
 func nullableFirstRewrite(stmt string) string {
 	m := reRewriteAddNotNull.FindStringSubmatch(stmt)
-	if m == nil || reColumnOption.MatchString(m[4]) {
+	if m == nil || m[2] != "" || !isColumnIdent(m[3]) || strings.ContainsAny(stmt, "\r\n") ||
+		reColumnOption.MatchString(m[4]) || !reBuiltinType.MatchString(m[4]) {
 		return ""
 	}
 	table, col := m[1], m[3]
 	proof := notNullRewrite("ALTER TABLE " + table + " ALTER COLUMN " + col + " SET NOT NULL")
-	return "ALTER TABLE " + table + " ADD COLUMN " + m[2] + col + " " + m[4] + ";\n" +
+	return "ALTER TABLE " + table + " ADD COLUMN " + col + " " + m[4] + ";\n" +
 		"-- Fill the existing rows in batches:\n" +
 		"-- UPDATE " + table + " SET " + col + " = <value> WHERE " + col +
 		" IS NULL AND <key range>;\n" +

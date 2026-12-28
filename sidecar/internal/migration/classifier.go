@@ -64,14 +64,15 @@ var reDropNotNull = regexp.MustCompile(
 // syntax unknown. Only the parser can apply a weaker lock to a mixed change.
 func (rc *RegexClassifier) metadataLock(sql string) []DDLClassification {
 	id := "ddl_alter_table_lock"
+	shape := maskIdentifierWords(sql)
 	switch {
-	case reNotValid.MatchString(sql) && reAddFK.MatchString(sql):
+	case reNotValid.MatchString(shape) && reAddFK.MatchString(shape):
 		if !hasTopLevelComma(sql) {
 			id = "ddl_alter_writer_lock"
 		}
-	case reDropNotNull.MatchString(sql), reKeyUsingIndex.MatchString(sql),
-		reNotValid.MatchString(sql) && reAddCheckConstraint.MatchString(sql),
-		reAddColumnDefault.MatchString(sql), provenAdditive(sql):
+	case reDropNotNull.MatchString(shape), reKeyUsingIndex.MatchString(shape),
+		reNotValid.MatchString(shape) && reAddCheckConstraint.MatchString(shape),
+		reAddColumnDefault.MatchString(shape), provenAdditive(shape):
 	default:
 		return nil
 	}
@@ -112,5 +113,25 @@ func collapseOutsideNames(s string, space *regexp.Regexp) string {
 		out.WriteString(space.ReplaceAllString(s[:i], " "))
 		out.WriteString(s[i:end])
 		s = s[end:]
+	}
+}
+
+// Hide keywords inside delimited names when matching SQL structure. Keep the
+// original text for catalog identity, the exact statement and any advice.
+func maskIdentifierWords(sql string) string {
+	if !strings.Contains(sql, `"`) {
+		return sql
+	}
+	var out strings.Builder
+	for {
+		i := strings.IndexByte(sql, '"')
+		if i < 0 {
+			out.WriteString(sql)
+			return out.String()
+		}
+		end, _ := skipIdentifier(sql, i)
+		out.WriteString(sql[:i])
+		out.WriteString(`"name"`)
+		sql = sql[end:]
 	}
 }

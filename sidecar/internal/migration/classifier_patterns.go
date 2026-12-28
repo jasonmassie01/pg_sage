@@ -8,10 +8,10 @@ import (
 )
 
 // identRE matches one SQL identifier: "quoted ""x""" or bare_word.
-const identRE = `(?:"(?:[^"]|"")+"|[\w$]+)`
+const identRE = `(?:"(?:[^"]|"")+"|[\w$\x{80}-\x{10ffff}]+)`
 
 // qualifiedRE captures (schema)?(name) with two groups.
-const qualifiedRE = `(?:(` + identRE + `)\.)?(` + identRE + `)`
+const qualifiedRE = `(?:(` + identRE + `)\s*\.\s*)?(` + identRE + `)`
 
 // Compiled patterns — each used by the corresponding match* method.
 var (

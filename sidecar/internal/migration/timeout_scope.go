@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/pg-sage/sidecar/internal/sqlident"
 )
 
 // A green lock annotation needs a positive, representable PostgreSQL wait.
@@ -14,7 +16,9 @@ var (
 		`(?:\s+lock_timeout|\s*"lock_timeout")\s*(?:=|TO\b)\s*` +
 		`(?:([0-9]+)|'([0-9]+)\s*(ms|s|min|h|d)?')$`)
 	timeoutChange = regexp.MustCompile(`(?i)^(?:(?:SET(?:\s+(?:LOCAL|SESSION))?|RESET)` +
-		`(?:\s+lock_timeout\b|\s*"lock_timeout")|(?:RESET|DISCARD)\s+ALL\b)`)
+		`(?:\s+lock_timeout\b|\s*"lock_timeout"))`)
+	resetAll   = regexp.MustCompile(`(?i)^(?:RESET|DISCARD)\s+ALL$`)
+	localSet   = regexp.MustCompile(`(?i)^SET\s+LOCAL\b`)
 	changePath = regexp.MustCompile(`(?i)^(?:SET(?:\s+(?:LOCAL|SESSION))?|RESET)` +
 		`(?:\s+(?:search_path|schema|role|session\s+authorization)\b|\s*"search_path")`)
 	callConfig    = regexp.MustCompile(`(?i)\bset_config"?\s*\(`)
@@ -24,8 +28,7 @@ var (
 		`("(?:[^"]|"")+"|[\pL\pM\pN_$]+)$`)
 	tempTable = regexp.MustCompile(`(?i)^CREATE\s+(?:(?:LOCAL|GLOBAL)\s+)?` +
 		`TEMP(?:ORARY)?\s+TABLE\b`)
-	catalogChange = regexp.MustCompile(`(?i)^(?:CREATE|ALTER|DROP|TRUNCATE|CALL|DO|EXECUTE)\b`)
-	timeoutUnit   = map[string]int64{
+	timeoutUnit = map[string]int64{
 		"": 1, "ms": 1, "s": 1000, "min": 60000, "h": 3600000, "d": 86400000,
 	}
 )
@@ -40,6 +43,7 @@ func positiveTimeout(match []string) bool {
 }
 
 type waitState struct {
+	changes                  []catalogDelta
 	session, active          bool
 	pathChanged, sessionPath bool
 }
@@ -60,15 +64,17 @@ type timeoutScope struct {
 // names refer to the most recent entry. Opaque commands can change session state.
 func (s *timeoutScope) observe(stmt, raw string) {
 	switch {
+	case resetAll.MatchString(stmt):
+		s.clearSettings()
 	case timeoutChange.MatchString(stmt):
-		s.set(raw)
+		s.set(stmt, raw)
 	case changePath.MatchString(stmt), tempTable.MatchString(stmt):
-		if !strings.HasPrefix(strings.ToUpper(stmt), "SET LOCAL") {
+		if !localSet.MatchString(stmt) {
 			s.sessionPath = true
 		}
 		s.pathChanged = true
 	case opaqueCommand.MatchString(stmt), callConfig.MatchString(stmt):
-		s.waitState = uncertainScope()
+		s.clearSettings()
 	case s.inTransaction && saveCommand.MatchString(stmt):
 		s.savepoint(saveCommand.FindStringSubmatch(stmt))
 	default:
@@ -89,7 +95,7 @@ func (s *timeoutScope) transaction(stmt string) {
 	case "ABORT", "ROLLBACK":
 		if strings.Contains(strings.ToUpper(stmt), " TO") {
 			// Never treat a partially understood rollback-to as transaction end.
-			s.waitState = uncertainScope()
+			s.clearSettings()
 			return
 		}
 		if s.inTransaction {
@@ -99,7 +105,7 @@ func (s *timeoutScope) transaction(stmt string) {
 		if !strings.HasPrefix(strings.ToUpper(stmt), "PREPARE TRANSACTION ") {
 			return
 		}
-		s.waitState = uncertainScope()
+		s.clearSettings()
 	default:
 		return
 	}
@@ -108,12 +114,7 @@ func (s *timeoutScope) transaction(stmt string) {
 }
 
 func (s *timeoutScope) savepoint(m []string) {
-	name := m[2]
-	if name[0] != '"' {
-		name = strings.ToLower(name)
-	} else {
-		name = strings.ReplaceAll(name[1:len(name)-1], `""`, `"`)
-	}
+	name := scriptIdentifier(m[2])
 	if strings.EqualFold(m[1], "SAVEPOINT") {
 		s.saves = append(s.saves, waitSavepoint{name, s.waitState})
 		return
@@ -130,11 +131,26 @@ func (s *timeoutScope) savepoint(m []string) {
 		}
 		return
 	}
-	s.waitState = uncertainScope()
+	s.clearSettings()
 }
 
-func uncertainScope() waitState {
-	return waitState{pathChanged: true, sessionPath: true}
+func (s *timeoutScope) clearSettings() {
+	s.session, s.active = false, false
+	s.pathChanged, s.sessionPath = true, true
+}
+
+// PostgreSQL folds ASCII only, then clips identifiers at a UTF-8 boundary.
+func scriptIdentifier(token string) string {
+	name := sqlident.Unquote(token)
+	if len(name) <= 63 {
+		return name
+	}
+	for i := 63; i > 0; i-- {
+		if name[i]&0xc0 != 0x80 {
+			return name[:i]
+		}
+	}
+	return ""
 }
 
 // A comment separates tokens, even with no space on either side. Read the
@@ -156,11 +172,16 @@ func timeoutSQL(raw string) string {
 	return strings.TrimSpace(clean.String())
 }
 
-func (s *timeoutScope) set(raw string) {
-	match := timeoutAssignment.FindStringSubmatch(timeoutSQL(raw))
-	bounded := positiveTimeout(match)
-	if match != nil && strings.EqualFold(match[1], "LOCAL") {
-		s.active = bounded && s.inTransaction
+func (s *timeoutScope) set(stmt, raw string) {
+	bounded := positiveTimeout(timeoutAssignment.FindStringSubmatch(timeoutSQL(raw)))
+	if strings.HasSuffix(strings.ToUpper(stmt), " FROM CURRENT") {
+		bounded = s.active
+	}
+	// DEFAULT and unproven values change only the active value of SET LOCAL.
+	if localSet.MatchString(stmt) {
+		if s.inTransaction {
+			s.active = bounded
+		}
 		return
 	}
 	s.session, s.active = bounded, bounded
@@ -178,8 +199,10 @@ func walkClassifiedSQL(sql string, visit func(string, waitState)) bool {
 		clean.Reset()
 		if stmt != "" {
 			stmt = collapseWhitespace(stmt)
-			scope.observe(matchWhitespace(stmt), sql[start:end])
+			normalized := matchWhitespace(stmt)
+			scope.observe(normalized, sql[start:end])
 			visit(stmt, scope.waitState)
+			scope.recordChanges(normalized)
 		}
 	}
 	for i := 0; i < len(sql); {

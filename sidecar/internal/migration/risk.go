@@ -3,7 +3,6 @@ package migration
 import (
 	"context"
 	"errors"
-	"regexp"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -93,6 +92,9 @@ func (ra *RiskAssessor) Assess(
 		risk.NameAmbiguous = true
 		risk.noteReadErr(errors.New("schema context changed in this batch. " +
 			"Qualify each table with its schema to check it"))
+	} else if c.stale&staleRows != 0 {
+		// A successful pre-script lookup would describe the wrong table or row set.
+		risk.Description = joinNote(risk.Description, c.adviceNote)
 	} else if ra.live() {
 		at := time.Now().UTC()
 		if c.TableName != "" && c.SchemaName == "" {
@@ -120,21 +122,16 @@ func (ra *RiskAssessor) Assess(
 	return risk, nil
 }
 
-var reConditionalColumn = regexp.MustCompile(`(?i)^ADD\s+(?:COLUMN\s+)?IF\s+NOT\s+EXISTS\s+`)
-
 // IF NOT EXISTS still locks the table. Only downgrade the certain row failure
 // when this exact column is present now, on the resolved relation.
 func (ra *RiskAssessor) refineConditionalAdd(ctx context.Context, c DDLClassification, r *DDLRisk) {
-	if c.priorCatalogChange || c.RuleID != ruleAddColumnNotNull ||
-		c.ColumnName == "" || r.SchemaName == "" {
-		return
-	}
-	m := reAlterTableRest.FindStringSubmatch(c.Statement)
-	if m == nil || hasTopLevelComma(m[3]) || !reConditionalColumn.MatchString(m[3]) {
+	if !c.conditional || c.stale&staleColumns != 0 || c.RuleID != ruleAddColumnNotNull ||
+		c.ColumnName == "" || r.SchemaName == "" || hasTopLevelComma(c.Statement) {
 		return
 	}
 	var colType string
-	err := ra.catalog().QueryRow(ctx, columnTypeSQL, r.SchemaName, r.TableName, c.ColumnName).Scan(&colType)
+	row := ra.catalog().QueryRow(ctx, columnTypeSQL, r.SchemaName, r.TableName, c.ColumnName)
+	err := row.Scan(&colType)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return
 	}
