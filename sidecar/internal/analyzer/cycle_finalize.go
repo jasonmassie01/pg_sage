@@ -22,7 +22,8 @@ func (a *Analyzer) dispatchCriticalFindings(
 		if f.Severity != "critical" {
 			continue
 		}
-		detail, _ := json.Marshal(f.Detail)
+		view, _ := SubscriptionReport(f.Category, f.Detail)
+		detail, _ := json.Marshal(view)
 		event := notify.FindingCriticalEvent(f.Title, string(detail),
 			a.databaseName, f.Category, f.ObjectIdentifier)
 		if err := a.dispatcher.Dispatch(ctx, event); err != nil {

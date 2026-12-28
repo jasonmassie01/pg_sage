@@ -379,6 +379,10 @@ const findingStatusSQL = `/* pg_sage */ UPDATE sage.findings SET
         THEN (COALESCE(detail,'{}'::jsonb) - 'manual_sql' - 'approval_required') ||
              '{"evidence_pending":true}'::jsonb
         ELSE detail END,
+    recommended_sql = CASE WHEN category IN ('subscription_errors','subscription_lag')
+        THEN NULL ELSE recommended_sql END,
+    rollback_sql = CASE WHEN category IN ('subscription_errors','subscription_lag')
+        THEN NULL ELSE rollback_sql END,
     title = CASE WHEN category IN ('subscription_errors','subscription_lag') AND $1 = 'open'
         THEN 'Subscription needs a fresh reading' ELSE title END,
     recommendation = CASE WHEN category IN ('subscription_errors','subscription_lag')

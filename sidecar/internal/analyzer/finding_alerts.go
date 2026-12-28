@@ -26,10 +26,11 @@ func (a *Analyzer) dispatchFindingAlerts(ctx context.Context, res UpsertResult) 
 	}
 	for _, list := range [][]Finding{res.Opened, res.Reopened, res.Escalated} {
 		for _, f := range list {
+			detail, _ := SubscriptionReport(f.Category, f.Detail)
 			view := card.FromFact(card.Fact{
 				ID:           card.FindingID(a.databaseName, f.Category, f.ObjectType, f.ObjectIdentifier, f.RuleID),
 				DatabaseName: a.databaseName, Title: f.Title, Severity: f.Severity, Category: f.Category,
-				Object: f.ObjectIdentifier, Detail: f.Detail,
+				Object: f.ObjectIdentifier, Detail: detail,
 			})
 			evt := notify.FindingOpenedEvent(view.Title, view.Effect, a.databaseName,
 				f.Category, f.ObjectIdentifier, f.Severity)
