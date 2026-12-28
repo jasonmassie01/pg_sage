@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -79,7 +80,7 @@ func wholeMonths(from, now time.Time) int {
 func dbaHours(b Brief) HoursEstimate {
 	ext := 0
 	for _, e := range b.ExtensionPath.Items {
-		if !strings.HasPrefix(e.Path, "carried") {
+		if e.Blocker || !slices.Contains(e.TargetVersions, e.InstalledVersion) {
 			ext++
 		}
 	}
@@ -220,8 +221,9 @@ func postUpgradeDetail(b Brief) string {
 		stats = "ANALYZE every database (pg_upgrade to 18 carries most statistics, not " +
 			"extended statistics)"
 	}
-	return stats + "; run the reindex steps; ALTER EXTENSION ... UPDATE where the path " +
-		"says so; REFRESH COLLATION VERSION once rebuilt (drill-02c)"
+	return stats + ". Follow the verified maintenance plan. Apply only extension " +
+		"changes rehearsed on a copy. Refresh collation versions after rebuilding " +
+		"and validating the affected indexes."
 }
 
 // briefHash is the sha256 of the brief's content without its build time,

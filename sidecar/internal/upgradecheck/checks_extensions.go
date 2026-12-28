@@ -53,10 +53,55 @@ func checkExtensions(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 		return Check{Status: Pass, Rows: []Row{},
 			Reason: "no extensions beyond plpgsql are installed"}, nil
 	}
-	if f.available == nil {
-		return unverifiedExtensions(f.installed, f.availableWhy), nil
+	installed := f.installed
+	var refused extension
+	for i, e := range installed {
+		if azureRefuses(in.target, e.name) {
+			refused = e
+			installed = slices.Delete(slices.Clone(installed), i, i+1)
+			break
+		}
 	}
-	return compareExtensions(f.installed, f.available), nil
+	var c Check
+	if f.available == nil {
+		c = unverifiedExtensions(installed, f.availableWhy)
+	} else {
+		c = compareExtensions(installed, f.available)
+	}
+	if refused.name != "" {
+		c = withProviderRefusal(c, refused, f.available)
+	}
+	return c, nil
+}
+
+func azureRefuses(t Target, name string) bool {
+	return name == "hypopg" && t.Provider == providerAzure && t.Method == PGUpgrade
+}
+
+const azureRefusal = "Azure's in-place upgrade precheck refuses hypopg. Verify " +
+	"dependencies and rehearse removal and restoration before scheduling the upgrade."
+
+// Provider refusal is independent of the member's extension catalog. Keep
+// this row ahead of the sample cap and count the installed extension once.
+func withProviderRefusal(c Check, e extension, available map[string][]string) Check {
+	row := Row{"extension": e.name, "installed_version": e.version, "policy": azureRefusal}
+	switch {
+	case available == nil:
+		c.Incomplete = true
+		row["target"] = "not checked"
+	case len(available[e.name]) == 0:
+		row["target"] = "not available"
+	default:
+		row["target"] = "offers " + strings.Join(available[e.name], ", ")
+	}
+	if c.Status == Pass {
+		c.Reason = azureRefusal
+	} else {
+		c.Reason = azureRefusal + " " + c.Reason
+	}
+	c.Status, c.Total = Block, c.Total+1
+	c.Rows = append([]Row{row}, c.Rows[:min(len(c.Rows), MaxRows-1)]...)
+	return c
 }
 
 func readInstalled(ctx context.Context, q pgx.Tx) ([]extension, error) {
@@ -125,21 +170,21 @@ func unverifiedExtensions(installed []extension, why string) Check {
 }
 
 // compareExtensions blocks on an extension the target does not offer and
-// warns on one whose installed version it does not offer (the upgrade
-// then needs ALTER EXTENSION ... UPDATE along an update path).
+// distinguishes a version mismatch from proof of an update path.
 func compareExtensions(installed []extension, available map[string][]string) Check {
 	out := Check{Status: Pass, Rows: []Row{},
 		Reason: "the target offers every installed extension at its installed version"}
 	for _, e := range installed {
-		versions, ok := available[e.name]
+		versions := available[e.name]
 		var row Row
 		switch {
-		case !ok:
+		case len(versions) == 0:
 			out.Status = worst(out.Status, Block)
 			row = Row{"extension": e.name, "installed_version": e.version,
 				"target": "not available"}
 		case !slices.Contains(versions, e.version):
 			out.Status = worst(out.Status, Warn)
+			out.Incomplete = true
 			row = Row{"extension": e.name, "installed_version": e.version,
 				"target": "offers " + strings.Join(versions, ", ")}
 		default:
@@ -150,13 +195,18 @@ func compareExtensions(installed []extension, available map[string][]string) Che
 			out.Rows = append(out.Rows, row)
 		}
 	}
-	switch out.Status {
-	case Block:
-		out.Reason = "the target does not offer some installed extensions: install " +
-			"them on the target (or drop them) before upgrading"
-	case Warn:
-		out.Reason = "the target offers these extensions only at other versions: plan " +
-			"ALTER EXTENSION ... UPDATE after the upgrade and check the update path"
+	if out.Status == Block {
+		out.Reason = "The target lacks installed extensions. Confirm compatibility and " +
+			"arrange installation before upgrading."
+	}
+	if out.Incomplete {
+		guidance := "Verify a supported update path before considering ALTER EXTENSION. " +
+			"Available versions alone cannot establish the sequence or timing."
+		if out.Status == Block {
+			out.Reason += " " + guidance
+		} else {
+			out.Reason = guidance
+		}
 	}
 	return out
 }

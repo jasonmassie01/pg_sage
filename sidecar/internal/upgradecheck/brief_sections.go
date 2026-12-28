@@ -82,7 +82,7 @@ func blockerSection(rep Report, ext ExtensionSection, gaps ...string) BlockerSec
 			out.Unknown = append(out.Unknown, spec.id)
 		}
 		if spec.id == "U2" {
-			c = extensionBlocker(rep, ext, c)
+			c = extensionBlocker(ext, c)
 		}
 		if c.Status == Block {
 			out.Items = append(out.Items, Blocker{Check: spec.id, Title: c.Title,
@@ -105,34 +105,22 @@ func blockerSection(rep Report, ext ExtensionSection, gaps ...string) BlockerSec
 	return out
 }
 
-func extensionBlocker(rep Report, ext ExtensionSection, c Check) Check {
+func extensionBlocker(ext ExtensionSection, c Check) Check {
 	var refused []string
-	azure := hypoPGBlocksInPlace(rep, ext)
 	for _, e := range ext.Items {
-		if e.Blocker || (azure && e.Extension == "hypopg") {
+		if e.Blocker {
 			refused = append(refused, e.Extension)
 		}
 	}
-	if len(refused) == 0 || (c.Status == Block && c.Reason != "" && !azure) {
+	if len(refused) == 0 {
 		return c
+	}
+	if c.Status != Block || c.Reason == "" {
+		c.Reason = "Check the extension paths below before upgrading."
 	}
 	c.Status, c.Total = Block, len(refused)
 	c.Title = "Resolve extension requirements for " + named(refused)
-	c.Reason = "Check the extension paths below before upgrading."
-	if azure {
-		c.Reason += " Azure's in-place precheck refuses hypopg. Drop it before " +
-			"the upgrade and create it again afterwards."
-	}
 	return c
-}
-
-func hypoPGBlocksInPlace(rep Report, ext ExtensionSection) bool {
-	if rep.Target.Provider != providerAzure || rep.Target.Method != PGUpgrade {
-		return false
-	}
-	return slices.ContainsFunc(ext.Items, func(e ExtensionStep) bool {
-		return e.Extension == "hypopg"
-	})
 }
 
 func extensionSection(rep Report, f briefFacts) ExtensionSection {
@@ -148,37 +136,40 @@ func extensionSection(rep Report, f briefFacts) ExtensionSection {
 		return out
 	case f.available == nil:
 		out.Section = Section{State: SectionUnknown, Reason: f.availableWhy}
-		for _, e := range f.installed {
-			out.Items = append(out.Items, ExtensionStep{Extension: e.name,
-				InstalledVersion: e.version, Path: "unknown"})
-		}
-		return out
+	default:
+		out.Section = Section{State: SectionKnown, Reason: "read from target_database " +
+			rep.TargetDatabase}
 	}
-	out.Section = Section{State: SectionKnown, Reason: "read from target_database " +
-		rep.TargetDatabase}
 	for _, e := range f.installed {
-		out.Items = append(out.Items, extensionStep(e, f.available[e.name], rep))
+		item := extensionStep(e, f.available, rep.Target)
+		if !item.Blocker && f.available != nil && !slices.Contains(item.TargetVersions, e.version) {
+			out.Section = Section{State: SectionUnknown,
+				Reason: "Verify each missing update path on a disposable copy."}
+		}
+		out.Items = append(out.Items, item)
 	}
 	return out
 }
 
-func extensionStep(e extension, versions []string, rep Report) ExtensionStep {
-	step := ExtensionStep{Extension: e.name, InstalledVersion: e.version,
-		TargetVersions: append([]string{}, versions...)}
+func extensionStep(e extension, available map[string][]string, target Target) ExtensionStep {
+	step := ExtensionStep{Extension: e.name, InstalledVersion: e.version}
+	versions := available[e.name]
+	if available != nil {
+		step.TargetVersions = append([]string{}, versions...)
+	}
 	switch {
+	case azureRefuses(target, e.name):
+		step.Blocker, step.Path = true, azureRefusal
+	case available == nil:
+		step.Path = "unknown"
 	case len(versions) == 0:
 		step.Blocker = true
-		step.Path = "not offered by the target: install it there first, or drop it"
+		step.Path = "Version not offered by the target. Check compatibility and installation."
 	case slices.Contains(versions, e.version):
-		step.Path = "carried: the target offers " + e.version
+		step.Path = "The target lists the installed version " + e.version + "."
 	default:
-		step.Path = "update after the upgrade: ALTER EXTENSION " + e.name +
-			" UPDATE (the target offers " + strings.Join(versions, ", ") + ")"
-	}
-	if e.name == "hypopg" && rep.Target.Provider == providerAzure &&
-		rep.Target.Method == PGUpgrade {
-		step.Blocker = true
-		step.Path = "drop before Azure's in-place upgrade and re-create after"
+		step.Path = "Verify a supported update path and its timing on a copy. " +
+			"Target versions: " + strings.Join(versions, ", ") + "."
 	}
 	return step
 }
