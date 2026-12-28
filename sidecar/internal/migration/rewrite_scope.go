@@ -141,8 +141,12 @@ func (s waitState) changedDependency(t scriptTokens) bool {
 	if len(s.changes) == 0 {
 		return false
 	}
+	mask := staleColumns
+	if t.containsClause("index") {
+		mask |= staleIndexes
+	}
 	for _, rel := range t.dependencies() {
-		if rel.table == "" || s.changed(rel, "")&staleColumns != 0 {
+		if rel.table == "" || s.changed(rel, "")&mask != 0 {
 			return true
 		}
 	}

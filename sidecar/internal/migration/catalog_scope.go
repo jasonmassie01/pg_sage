@@ -70,6 +70,7 @@ type staleFacts uint8
 const (
 	staleColumns staleFacts = 1 << iota
 	staleRows
+	staleIndexes
 	staleRelation = staleColumns | staleRows
 )
 
@@ -218,9 +219,20 @@ func (s *waitState) alterRelation(t scriptTokens) {
 		rel.table = t.name()
 		s.mark(rel, staleRelation)
 	case t.take("set", "schema"):
+		// Moving a table also moves the indexes whose names we cannot
+		// infer from this statement. Keep table evidence separate.
 		s.mark(rel, staleRelation)
+		s.mark(scriptRelation{schema: rel.schema}, staleIndexes)
 		rel.schema = t.name()
 		s.mark(rel, staleRelation)
+		s.mark(scriptRelation{schema: rel.schema}, staleIndexes)
+	case t.take("rename", "constraint"):
+		// Constraint-backed indexes take their constraint's new name.
+		s.mark(scriptRelation{rel.schema, t.name()}, staleIndexes)
+		if t.take("to") {
+			s.mark(scriptRelation{rel.schema, t.name()}, staleIndexes)
+		}
+		s.mark(rel, staleColumns)
 	default:
 		s.columnChanges(rel, t)
 	}

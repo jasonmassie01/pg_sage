@@ -33,23 +33,24 @@ WHERE  n.nspname = $1 AND c.relname = $2 AND a.attname = $3
 // (varchar(n) -> varchar(m >= n), varchar -> text, G7-B35). It reads the
 // column's current type through q (a bounded catalog read). A column that
 // does not exist yet is left alone; a failed read is returned and the
-// change stays a rewrite.
+// change stays a rewrite. An unqualified target is unresolved at this stage.
+// Never borrow the column type from another schema.
 func refineAlterType(ctx context.Context, q catalogread.Querier, c *DDLClassification) error {
 	if c.unknownPath || c.stale&staleColumns != 0 || c.RuleID != "ddl_alter_type_rewrite" ||
-		q == nil || c.adviceNote != "" ||
+		q == nil || c.adviceNote != "" || c.SchemaName == "" ||
 		c.TableName == "" || c.ColumnName == "" || c.TargetType == "" {
 		return nil
 	}
 	var current string
 	err := q.QueryRow(ctx, columnTypeSQL,
-		schemaOrPublic(c.SchemaName), c.TableName, c.ColumnName,
+		c.SchemaName, c.TableName, c.ColumnName,
 	).Scan(&current)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("column type lookup for %s.%s.%s failed: %w",
-			schemaOrPublic(c.SchemaName), c.TableName, c.ColumnName, err)
+			c.SchemaName, c.TableName, c.ColumnName, err)
 	}
 	if isBinaryCoercibleChange(current, c.TargetType) {
 		c.RequiresRewrite = false
