@@ -48,12 +48,14 @@ type upgradeBriefDeps struct {
 // why it could not be stored (the brief is still returned).
 type upgradeBriefView struct {
 	upgradecheck.Brief
-	RequestedDatabase string    `json:"requested_database"`
-	NewestMajor       int       `json:"newest_major"`
-	BriefID           int64     `json:"brief_id"`
-	Stored            bool      `json:"stored"`
-	StoredAt          time.Time `json:"stored_at"`
-	StoreError        string    `json:"store_error,omitempty"`
+	RequestedDatabase  string    `json:"requested_database"`
+	NewestMajor        int       `json:"newest_major"`
+	CommunityMajor     int       `json:"community_major"`
+	NewestOfferedMajor int       `json:"newest_offered_major,omitempty"`
+	BriefID            int64     `json:"brief_id"`
+	Stored             bool      `json:"stored"`
+	StoredAt           time.Time `json:"stored_at"`
+	StoreError         string    `json:"store_error,omitempty"`
 }
 
 func registerUpgradeBriefRoutes(mux *http.ServeMux, mgr *fleet.DatabaseManager,
@@ -218,7 +220,9 @@ func (d upgradeBriefDeps) view(ctx context.Context, pool *pgxpool.Pool, database
 		return upgradeBriefView{}, err
 	}
 	view.RequestedDatabase = database
-	view.NewestMajor = upgradecheck.DefaultTargetMajor(opts.NewestOfferedMajor)
+	view.CommunityMajor = upgradecheck.DefaultTargetMajor(0)
+	view.NewestOfferedMajor = max(opts.NewestOfferedMajor, 0)
+	view.NewestMajor = upgradecheck.DefaultTargetMajor(view.NewestOfferedMajor)
 	return view, nil
 }
 
