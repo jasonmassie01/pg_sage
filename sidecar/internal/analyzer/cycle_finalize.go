@@ -71,20 +71,21 @@ func (a *Analyzer) finalizeCycle(
 	ctx context.Context, findings []Finding, evaluated map[string]bool,
 ) error {
 	published, upsertErr, err := a.persistFindings(ctx, findings)
+	persisted := upsertErr == nil && err == nil
+	if e := a.reconcileSubscriptions(ctx, published, evaluated, persisted); e != nil {
+		a.logFn("ERROR", "analyzer: %v", e)
+		upsertErr = errors.Join(upsertErr, e)
+	}
 	if err != nil {
 		a.logFn("ERROR", "analyzer: %v; keeping the previous %d findings, "+
 			"skipping recommendations and resolving nothing this cycle",
 			err, len(a.LatestFindings()))
-		return fmt.Errorf("filter suppressed findings: %w", err)
+		return errors.Join(upsertErr, fmt.Errorf("filter suppressed findings: %w", err))
 	}
 	a.mu.Lock()
 	a.findings = published
 	a.mu.Unlock()
 	a.recordRecommendations(ctx, published, evaluated)
-	if err := a.reconcileSubscriptionNames(ctx); err != nil {
-		a.logFn("ERROR", "analyzer: %v", err)
-		upsertErr = errors.Join(upsertErr, err)
-	}
 	a.resolveCleared(ctx, published, evaluated)
 	a.resolveDisabled(ctx)
 	a.logFn("INFO", "analyzer cycle: %d findings", len(published))

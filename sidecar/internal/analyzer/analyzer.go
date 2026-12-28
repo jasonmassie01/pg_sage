@@ -111,8 +111,6 @@ type Analyzer struct {
 	// cycle has already consumed; only touched by the cycle goroutine.
 	lastAnalyzed   *collector.Snapshot
 	lastAnalyzedAt time.Time
-	// Last complete subscription name map reconciled in this analyzer loop.
-	subscriptionNames map[string]string
 	// recs holds the durable recommendations each cycle proposes; nil
 	// without a database. policyVersion reads the standing-policy
 	// version recorded on new revisions (nil records none).
