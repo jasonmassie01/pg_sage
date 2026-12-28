@@ -137,9 +137,18 @@ func (m astMapper) createIndex(s *pg_query.IndexStmt) []DDLClassification {
 func (m astMapper) drop(s *pg_query.DropStmt) ([]DDLClassification, bool) {
 	switch s.GetRemoveType() {
 	case pg_query.ObjectType_OBJECT_TABLE:
-		c := m.rule("ddl_drop_table", nil)
-		c.SchemaName, c.TableName = dropTarget(s)
-		return []DDLClassification{c}, true
+		// Each table needs separate live evidence. Bound the number of probes
+		// for one statement and keep larger lists in manual review.
+		if len(s.GetObjects()) > 8 {
+			return nil, false
+		}
+		var found []DDLClassification
+		for _, obj := range s.GetObjects() {
+			c := m.rule("ddl_drop_table", nil)
+			c.SchemaName, c.TableName = dropTarget(obj)
+			found = append(found, c)
+		}
+		return found, len(found) > 0
 	case pg_query.ObjectType_OBJECT_INDEX:
 		if !s.GetConcurrent() {
 			return []DDLClassification{m.rule("ddl_drop_index_not_concurrent", nil)}, true
@@ -152,13 +161,9 @@ func (m astMapper) drop(s *pg_query.DropStmt) ([]DDLClassification, bool) {
 	return nil, false
 }
 
-// dropTarget is the (schema, name) of a DROP statement's first object.
-func dropTarget(s *pg_query.DropStmt) (string, string) {
-	objs := s.GetObjects()
-	if len(objs) == 0 {
-		return "", ""
-	}
-	names := stringItems(objs[0].GetList().GetItems())
+// dropTarget is the (schema, name) of one object in a DROP statement.
+func dropTarget(obj *pg_query.Node) (string, string) {
+	names := stringItems(obj.GetList().GetItems())
 	switch len(names) {
 	case 0:
 		return "", ""

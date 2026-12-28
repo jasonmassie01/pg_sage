@@ -55,6 +55,9 @@ func (rc *RegexClassifier) matchConstraintRules(sql string) []DDLClassification 
 	if reAddFK.MatchString(shape) && !hasNotValid && !disabled {
 		add("ddl_fk_not_valid")
 	}
+	if reAddKey.MatchString(shape) && words.containsClause("primary", "key", "using", "index") {
+		add("ddl_primary_key_null_scan")
+	}
 	if reAddKey.MatchString(shape) && !reKeyUsingIndex.MatchString(shape) {
 		if words.containsClause("without", "overlaps") {
 			add("ddl_temporal_key")

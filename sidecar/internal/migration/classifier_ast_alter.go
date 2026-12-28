@@ -268,6 +268,9 @@ func (m astMapper) addConstraint(c *pg_query.Constraint) ([]DDLClassification, s
 			return one("ddl_temporal_key"), lockAccessExclusive, m.major >= 18
 		}
 		if c.GetIndexname() != "" {
+			if c.GetContype() == pg_query.ConstrType_CONSTR_PRIMARY {
+				return one("ddl_primary_key_null_scan"), lockAccessExclusive, true
+			}
 			return nil, lockAccessExclusive, true
 		}
 		return one("ddl_add_key_builds_index"), lockAccessExclusive, true

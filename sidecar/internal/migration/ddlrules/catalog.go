@@ -93,6 +93,13 @@ func schemaRules() []Rule {
 			SafeAltTemplate: "Add CHECK matching partition bound on child before ATTACH",
 		},
 		{
+			ID: "ddl_primary_key_null_scan", LockLevel: "ACCESS EXCLUSIVE",
+			Description: "Attaching a primary key can require a full table scan under an " +
+				"exclusive lock unless every key column is already proven non-null.",
+			SafeAltTemplate: "Verify NOT NULL on each key column. Validate missing checks " +
+				"before attaching the index.",
+		},
+		{
 			ID: "ddl_add_key_builds_index", LockLevel: "ACCESS EXCLUSIVE",
 			Description: "ADD PRIMARY KEY/UNIQUE builds an index while holding " +
 				"ACCESS EXCLUSIVE",

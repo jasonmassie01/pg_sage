@@ -1,8 +1,6 @@
 package migration
 
 import (
-	"slices"
-
 	pg "github.com/pganalyze/pg_query_go/v18"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -12,6 +10,10 @@ import (
 func (m astMapper) grammarAllowed(root *pg.Node) bool {
 	if m.major >= 18 {
 		return true
+	}
+	// The parse tree cannot distinguish explicit NULLS DISTINCT from omission.
+	if m.major < 15 && scriptWords(m.stmt).containsClause("nulls", "distinct") {
+		return false
 	}
 	return walkMessages(root.ProtoReflect(), func(msg protoreflect.Message) bool {
 		switch c := msg.Interface().(type) {
@@ -40,7 +42,33 @@ func (m astMapper) grammarAllowed(root *pg.Node) bool {
 }
 
 func (m astMapper) hasEnforcementClause() bool {
-	return slices.Contains(scriptWords(m.stmt), "enforced")
+	// ENFORCED is also a legal identifier. A CHECK predicate can even say
+	// "NOT enforced" when the column is a boolean.
+	words := scriptWords(m.stmt)
+	for i := 0; i < len(words); i++ {
+		if words[i] == "check" && i+1 < len(words) && words[i+1] == "(" {
+			depth := 1
+			i++
+			for depth > 0 && i+1 < len(words) {
+				i++
+				switch words[i] {
+				case "(":
+					depth++
+				case ")":
+					depth--
+				}
+			}
+			continue
+		}
+		if words[i] == "enforced" && i > 0 {
+			switch words[i-1] {
+			case "constraint", "references", "(", ",", ".":
+				continue
+			}
+			return true
+		}
+	}
+	return false
 }
 
 func disabledConstraint(c *pg.Constraint) bool {
