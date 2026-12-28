@@ -52,6 +52,7 @@ type LiveTable struct {
 type LiveIndex struct {
 	DatabaseOID, OID, Node uint32
 	Index, Table           string
+	PlainTextKey           string
 	CanMaintain            bool
 }
 
@@ -381,6 +382,9 @@ func (d *postUpgradeDraft) addReindexes(in postUpgradeInput, shares []TableShare
 		delete(live, item.Index) // a duplicate brief entry cannot schedule a second rebuild
 		sql := "REINDEX INDEX CONCURRENTLY " + ix.Index
 		switch {
+		case item.PlainTextKey != "" && item.PlainTextKey != ix.PlainTextKey:
+			d.Operator = append(d.Operator, "Check "+strconv.Quote(item.Index)+
+				" because its definition changed. "+verifyIndexResults)
 		case ix.OID == 0 || ix.Node == 0 || ix.DatabaseOID == 0 ||
 			(item.Table != "" && item.Table != ix.Table):
 			d.Operator = append(d.Operator, sql+". Review the current index and its table first")

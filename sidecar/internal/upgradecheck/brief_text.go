@@ -25,8 +25,12 @@ func textReviewAdvice(kind string) string {
 // Incomplete inventories may hide overlap with a text risk.
 func (re ReindexSection) manualIndex(item ReindexStep) bool {
 	if item.Action != ReindexAction || item.Table == "" || re.AtLeast ||
-		re.Total > len(re.Items) || re.ReviewTotal > len(re.Review) ||
-		(re.State != SectionKnown && !re.InventoryComplete) {
+		re.Total > len(re.Items) || re.SQLState != "" {
+		return true
+	}
+	hidden := re.ReviewTotal > len(re.Review)
+	proven := hidden && item.PlainTextKey != "" && len(item.Collations) == 1
+	if !proven && (hidden || re.State != SectionKnown && !re.InventoryComplete) {
 		return true
 	}
 	return slices.ContainsFunc(re.Review, func(candidate TextReview) bool {

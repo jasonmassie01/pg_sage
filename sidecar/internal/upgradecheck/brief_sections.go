@@ -300,10 +300,19 @@ func reindexSection(rep Report, f briefFacts) ReindexSection {
 	boundary := textBoundary(rep.SourceMajor, rep.Target.Major)
 	out.mergeTextRisks(f, u5, boundary)
 	out.addDrift(u5)
-	out.InventoryComplete = f.reindexErr == nil && !u5.inventoryGap &&
+	readOK := f.reindexErr == nil && !u5.inventoryGap &&
 		u5.SQLState == "" && (u5.Status == Warn || u5.Status == Pass) &&
-		(!u5.Incomplete || out.ReviewTotal > 0) && u5.Total <= len(u5.Rows) &&
+		(!u5.Incomplete || out.ReviewTotal > 0) &&
 		out.Total <= len(out.Items) && !out.AtLeast
+	out.InventoryComplete = readOK && u5.Total <= len(u5.Rows)
+	// Narrow exception for a truncated review sample only. Failed catalog
+	// reads and hidden drift or search indexes still require manual review.
+	missed := out.ReviewTotal - len(out.Review)
+	if !readOK || missed <= 0 || missed != u5.Total-len(u5.Rows) {
+		for i := range out.Items {
+			out.Items[i].PlainTextKey = ""
+		}
+	}
 	if (out.StoredTotal > 0 || u5.Totals["index"] > 0) && !strings.Contains(out.Reason, boundary) {
 		out.Reason += " " + boundary
 	}

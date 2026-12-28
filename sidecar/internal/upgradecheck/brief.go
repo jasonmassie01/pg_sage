@@ -129,11 +129,12 @@ const verifyTextIndex = "verify_text_index"
 
 // ReindexStep distinguishes a proposed rebuild from an operator comparison.
 type ReindexStep struct {
-	Action     string   `json:"action"`
-	Index      string   `json:"index"`
-	Table      string   `json:"table,omitempty"`
-	Collations []string `json:"collations,omitempty"`
-	Reason     string   `json:"reason"`
+	Action       string   `json:"action"`
+	Index        string   `json:"index"`
+	Table        string   `json:"table,omitempty"`
+	Collations   []string `json:"collations,omitempty"`
+	PlainTextKey string   `json:"plain_text_key,omitempty"`
+	Reason       string   `json:"reason"`
 }
 
 // StoredTextStep is a data validation task, separate from index maintenance.

@@ -93,18 +93,19 @@ func readLiveTables(ctx context.Context, tx pgx.Tx, major int) ([]LiveTable, err
 // readChangedIndexes is the brief's reindex query on the upgraded server,
 // with the role's right to rebuild each index.
 func readChangedIndexes(ctx context.Context, tx pgx.Tx, major int) ([]LiveIndex, error) {
-	rows, err := tx.Query(ctx, Tag+`SELECT x.idx, x.tbl,
+	rows, err := tx.Query(ctx, Tag+`SELECT x.idx, x.tbl, x.plain_key,
         (SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database()),
         c.oid, c.relfilenode, `+
 		maintainExpr(major, "pg_catalog.to_regclass(x.tbl)", false)+`
-		FROM (`+reindexSQL(major)+`) AS x(idx, tbl, colls, total)
+		FROM (`+reindexSQL(major)+`) AS x(idx, tbl, colls, plain_key, total)
 		JOIN pg_catalog.pg_class c ON c.oid=pg_catalog.to_regclass(x.idx)`, maxLiveTables)
 	if err != nil {
 		return nil, fmt.Errorf("read the indexes whose collation version differs: %w", err)
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (LiveIndex, error) {
 		var ix LiveIndex
-		err := r.Scan(&ix.Index, &ix.Table, &ix.DatabaseOID, &ix.OID, &ix.Node, &ix.CanMaintain)
+		err := r.Scan(&ix.Index, &ix.Table, &ix.PlainTextKey,
+			&ix.DatabaseOID, &ix.OID, &ix.Node, &ix.CanMaintain)
 		return ix, err
 	})
 }

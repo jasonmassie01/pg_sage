@@ -35,13 +35,27 @@ type briefFacts struct {
 	sharesErr   error
 }
 
+// A single ordinary text key has no expression, predicate or stored computation
+// to compare across a text boundary. Recheck its column and collation at cutover.
+// Keep every other shape in the inventory even when its proof is unavailable.
+const plainTextKeySQL = `COALESCE(pg_catalog.min(
+    pg_catalog.format('%I COLLATE %I.%I', a.attname, cn.nspname, co.collname)
+  ) FILTER (WHERE i.indnatts = 1 AND i.indnkeyatts = 1
+    AND i.indisvalid AND i.indisready AND i.indislive AND NOT i.indisexclusion
+    AND i.indexprs IS NULL AND i.indpred IS NULL AND a.attgenerated = ''
+    AND a.attnum > 0 AND NOT a.attisdropped AND a.atttypid = 'pg_catalog.text'::regtype
+    AND a.attcollation = co.oid AND am.amname = 'btree' AND oc.opcmethod = am.oid
+    AND oc.opcdefault AND oc.opcname = 'text_ops' AND oc.opcnamespace = 'pg_catalog'::regnamespace
+    AND tc.relkind = 'r' AND ic.relkind = 'i' AND NOT tc.relispartition
+    AND tc.relpersistence = 'p' AND n.nspname !~ '^pg_temp_'), '')`
+
 // reindexSQL: indexes with a key whose collation's recorded version
 // differs from the library's (the U5 collation rows), as table and index.
 // $1 is the row limit.
 const reindexSQLHead = Tag + `SELECT pg_catalog.format('%I.%I', n.nspname, ic.relname),
   pg_catalog.format('%I.%I', tn.nspname, tc.relname),
   pg_catalog.string_agg(DISTINCT co.collname::text, ',' ORDER BY co.collname::text),
-  count(*) OVER ()
+  ` + plainTextKeySQL + `, count(*) OVER ()
 FROM pg_catalog.pg_index i
 JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
 JOIN pg_catalog.pg_namespace n ON n.oid = ic.relnamespace
@@ -49,6 +63,10 @@ JOIN pg_catalog.pg_class tc ON tc.oid = i.indrelid
 JOIN pg_catalog.pg_namespace tn ON tn.oid = tc.relnamespace
 JOIN pg_catalog.unnest(i.indcollation::oid[]) AS k(coll) ON true
 JOIN pg_catalog.pg_collation co ON co.oid = k.coll
+JOIN pg_catalog.pg_namespace cn ON cn.oid = co.collnamespace
+LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = tc.oid AND a.attnum = i.indkey[0]
+LEFT JOIN pg_catalog.pg_opclass oc ON oc.oid = i.indclass[0]
+LEFT JOIN pg_catalog.pg_am am ON am.oid = ic.relam
 WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_toast'
   AND ((co.collversion IS NOT NULL
         AND co.collversion IS DISTINCT FROM pg_catalog.pg_collation_actual_version(co.oid))`
@@ -115,7 +133,8 @@ func readBriefFacts(ctx context.Context, tx pgx.Tx, in input) briefFacts {
 		})
 	}
 	f.reindexErr = catalogread.InSavepoint(ctx, tx, func(sp pgx.Tx) error {
-		rows, total, err := collect(ctx, sp, []string{"index", "table", "collations"},
+		rows, total, err := collect(ctx, sp, []string{
+			"index", "table", "collations", "plain_key"},
 			reindexSQL(in.src.major))
 		if err != nil {
 			return err
@@ -123,7 +142,7 @@ func readBriefFacts(ctx context.Context, tx pgx.Tx, in input) briefFacts {
 		f.reindexTotal = total
 		for _, r := range rows {
 			f.reindex = append(f.reindex, ReindexStep{Action: ReindexAction,
-				Index: r["index"], Table: r["table"],
+				Index: r["index"], Table: r["table"], PlainTextKey: r["plain_key"],
 				Collations: strings.Split(r["collations"], ","),
 				Reason: "the collation's recorded version differs from the library's: " +
 					"keys may sort differently"})
