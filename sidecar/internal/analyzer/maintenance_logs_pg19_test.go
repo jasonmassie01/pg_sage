@@ -113,3 +113,32 @@ func TestPG19SettingsLogPartialRead(t *testing.T) {
 		t.Errorf("unavailable settings leaked into advice: %+v %+v", v, a)
 	}
 }
+
+// A table's -1 inherits the server threshold. A server's -1 disables duration logging.
+func TestPG19SettingsTableLogOverrides(t *testing.T) {
+	snap := maintenanceSnapshot19("190000", "-1", "41")
+	tab := &snap.Tables[0]
+	tab.Reloptions = []string{logVacuum19 + "=15", logAnalyze19 + "=-1", "fillfactor=90"}
+	v, a := maintenancePair19(t, snap)
+	if !strings.Contains(v.Recommendation, "15 ms") || strings.Contains(v.Recommendation, "off") ||
+		!strings.Contains(a.Recommendation, "41 ms") || strings.Contains(a.Recommendation, "off") {
+		t.Errorf("PG19 table overrides/inheritance: %q, %q", v.Recommendation, a.Recommendation)
+	}
+	tab.Reloptions = []string{logAnalyze19 + "=nonsense", logVacuum19 + "=0"}
+	v, a = maintenancePair19(t, snap)
+	if strings.Contains(a.Recommendation, "log_") || !strings.Contains(v.Recommendation, "all") {
+		t.Errorf("invalid table evidence: %q, %q", v.Recommendation, a.Recommendation)
+	}
+	snap.ConfigData.PGSettings[0].Setting = "180002"
+	tab.Reloptions = []string{logVacuum19 + "=42"}
+	v, a = maintenancePair19(t, snap)
+	if !strings.Contains(v.Recommendation, "42 ms") || !strings.Contains(a.Recommendation, "42 ms") ||
+		strings.Contains(a.Recommendation, logAnalyze19) {
+		t.Errorf("PG18 shared table threshold: %q, %q", v.Recommendation, a.Recommendation)
+	}
+	tab.Reloptions = []string{logVacuum19 + "=42", logVacuum19 + "=0"}
+	v, a = maintenancePair19(t, snap)
+	if strings.Contains(v.Recommendation+a.Recommendation, "log_") {
+		t.Errorf("duplicate thresholds: %q, %q", v.Recommendation, a.Recommendation)
+	}
+}
