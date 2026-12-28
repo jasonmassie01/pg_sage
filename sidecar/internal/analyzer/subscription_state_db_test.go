@@ -31,6 +31,13 @@ func TestSignalStateSubscriptionHistory(t *testing.T) {
 		"rename during incomplete read":  checkSignalRename,
 		"legacy name only":               checkSignalLegacy,
 		"lag clears during collection":   checkSignalLagRecovery,
+		"evidence gaps":                  checkSignalEvidenceGaps,
+		"evidence unchanged name":        checkSignalEvidenceSameName,
+		"evidence restart":               checkSignalEvidenceRestart,
+		"evidence lag":                   checkSignalEvidenceLag,
+		"evidence legacy upgrade":        checkSignalEvidenceUpgrade,
+		"evidence unreadable upgrade":    checkSignalEvidenceUnknownUpgrade,
+		"evidence critical notices":      checkSignalEvidenceCritical,
 	}
 	for name, check := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -84,8 +91,12 @@ type signalHistory struct {
 
 func (h *signalHistory) step(t *testing.T, s ...collector.SubscriptionInfo) []Finding {
 	t.Helper()
+	return h.feed(t, subSnap(h.at, s...))
+}
+
+func (h *signalHistory) feed(t *testing.T, cur *collector.Snapshot) []Finding {
+	t.Helper()
 	a := h.a
-	cur := subSnap(h.at, s...)
 	if !a.claimFreshSnapshot(cur) {
 		t.Fatal("unexpected stale fixture")
 	}

@@ -33,6 +33,9 @@ func (p *signalWaitProbe) Run(_ context.Context, id probes.ID, _ probes.Args) pr
 	r.Rows = []probes.Row{{"wait_event_type": "LWLock", "wait_event": "WALWrite",
 		"query_id": nil, "in_current_database": true, "backends": int64(8),
 		"active_backends": int64(10)}}
+	if p.state == "malformed" {
+		delete(r.Rows[0], "wait_event_type")
+	}
 	return r
 }
 
@@ -125,7 +128,7 @@ func openWaitIncident(t *testing.T, w waitIncidentTrial) string {
 }
 
 func TestSignalLifecycleWaitIncident(t *testing.T) {
-	for _, state := range []string{"clipped", "failed"} {
+	for _, state := range []string{"clipped", "failed", "malformed"} {
 		t.Run(state, func(t *testing.T) {
 			w := waitTrial(t)
 			id := openWaitIncident(t, w)
