@@ -2,6 +2,7 @@ package collector
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,6 +13,7 @@ import (
 // pg_stat_subscription (market-13). The connection string column, which
 // holds the publisher's credentials, is never read.
 type SubscriptionInfo struct {
+	OID     uint32 `json:"oid,omitempty"`
 	Name    string `json:"name"`
 	Enabled bool   `json:"enabled"`
 	// WorkerPID is the apply worker's pid; nil when no worker runs.
@@ -39,7 +41,7 @@ type SubscriptionInfo struct {
 // pg_subscription columns are read: the connection string column is not
 // readable by normal roles and holds credentials.
 const subscriptionsSelect = sageTag + `
-SELECT sub.subname, sub.subenabled, w.pid, w.received_lsn::text,
+SELECT sub.oid, sub.subname, sub.subenabled, w.pid, w.received_lsn::text,
        w.latest_end_lsn::text, w.latest_end_time, w.last_msg_receipt_time`
 
 const subscriptionsFrom = `
@@ -54,10 +56,14 @@ const subscriptionsWorkerEnd = `
         ORDER BY st.pid NULLS LAST
         LIMIT 1) w ON true`
 
+// One extra row distinguishes a complete reading from an overflowing catalog.
+// Partial output could falsely clear a still-open finding outside the cap.
+const subscriptionRowCap = 200
+
 const subscriptionsWhere = `
  WHERE sub.subdbid = (SELECT oid FROM pg_database WHERE datname = current_database())
  ORDER BY sub.subname
- LIMIT 200`
+ LIMIT 201`
 
 // Read the PG18+ conflict counters by name (NULL before PG18).
 const subscriptionsConflicts = `,
@@ -103,8 +109,12 @@ func scanSubscriptionRows(rows pgx.Rows) ([]SubscriptionInfo, error) {
 	defer rows.Close()
 	subs := []SubscriptionInfo{}
 	for rows.Next() {
+		if len(subs) == subscriptionRowCap {
+			return nil, fmt.Errorf("subscriptions: more than %d rows, incomplete catalog",
+				subscriptionRowCap)
+		}
 		var s SubscriptionInfo
-		if err := rows.Scan(&s.Name, &s.Enabled, &s.WorkerPID, &s.ReceivedLSN,
+		if err := rows.Scan(&s.OID, &s.Name, &s.Enabled, &s.WorkerPID, &s.ReceivedLSN,
 			&s.LatestEndLSN, &s.LatestEndTime, &s.LastMsgReceiptTime,
 			&s.ApplyErrorCount, &s.SyncErrorCount, &s.SyncTableErrorCount, &s.SyncSeqErrorCount,
 			&s.StatsReset, &s.Conflicts); err != nil {
