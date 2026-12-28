@@ -229,10 +229,13 @@ func StandbyStates(res Result) (StandbyState, error) {
 		ServerStartedAt:    timeField(r, "server_started_at")}, nil
 }
 
-// WaitGroups decodes an lwlock_waits sample; no rows means no backend
-// was active.
+// WaitGroups decodes a complete lwlock_waits sample. Only a complete
+// sample can establish that no backend was active.
 func WaitGroups(res Result) ([]WaitGroup, error) {
 	rows, err := rowsFor(res, LWLockWaits)
+	if err == nil && res.Truncated {
+		return nil, fmt.Errorf("lwlock_waits: truncated sample, class totals unavailable")
+	}
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}

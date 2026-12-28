@@ -100,26 +100,41 @@ func newLWSample(o Observation, gs []probes.WaitGroup) lwSample {
 func DiagnoseLWLock(obs []Observation) Diagnosis {
 	ser, missing := usableSeries(obs, probes.LWLockWaits)
 	var ss []lwSample
+	var first, last Observation
+	var truncated bool
 	for _, o := range ser {
+		if o.Result.Truncated {
+			truncated = true
+			continue
+		}
 		gs, err := probes.WaitGroups(o.Result)
 		if err != nil {
 			missing = append(missing, Missing{ProbeID: probes.LWLockWaits,
 				Reason: "unreadable_sample"})
 			continue
 		}
+		if len(ss) == 0 {
+			first = o
+		}
+		last = o
 		ss = append(ss, newLWSample(o, gs))
 	}
 	if len(ss) > 0 && len(ss) < lwMinSamples {
 		missing = append(missing, Missing{ProbeID: probes.LWLockWaits,
 			Reason: "too_few_samples"})
 	}
-	span := 0.0
-	if len(ser) > 1 {
-		span = spanSeconds(ser[0], ser[len(ser)-1])
+	span := spanSeconds(first, last)
+	scored := ss
+	if truncated {
+		// Report the complete observations. The missing groups could
+		// change the winner or conceal an otherwise absent class.
+		missing = append(missing, Missing{ProbeID: probes.LWLockWaits,
+			Reason: "truncated_sample"})
+		scored = nil
 	}
 	hs := make([]Hypothesis, 0, len(lwlockOrder))
 	for _, id := range lwlockOrder {
-		hs = append(hs, scoreLWClass(id, ss, span))
+		hs = append(hs, scoreLWClass(id, scored, span))
 	}
 	d := rank(FamilyLWLock, hs)
 	d.Missing = missing
@@ -215,7 +230,7 @@ func lwObserved(ss []lwSample, span float64) []Fact {
 		waiting = max(waiting, w)
 	}
 	text := fmt.Sprintf("%d samples over %s s: at most %d active backends, at most %d "+
-		"waiting for lightweight locks or buffer access", len(ss), fv(span), peak, waiting)
+		"waiting for lightweight locks or buffer content locks", len(ss), fv(span), peak, waiting)
 	if top := topEvents(events, 3); top != "" {
 		text += "; most waited: " + top
 	}
