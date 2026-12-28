@@ -10,18 +10,19 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pg-sage/sidecar/internal/collector"
-	"github.com/pg-sage/sidecar/internal/config"
 )
 
 // Each cycle starts with committed counters. A failed insert, an interrupted
 // cycle and a restart therefore all retry against the same predecessor.
 // Only the cycle goroutine owns these changes. No connection spans a cycle.
 type subscriptionChanges struct {
-	changed   map[string]subscriptionObservation
-	retired   []uint32
-	loadErr   error
-	remaining time.Duration
-	rejected  map[string]error
+	subscriptionInventory
+	quietFailed bool
+	changed     map[string]subscriptionObservation
+	retired     []uint32
+	loadErr     error
+	remaining   time.Duration
+	rejected    map[string]error
 }
 
 type subscriptionObservation struct {
@@ -33,30 +34,6 @@ type subscriptionObservation struct {
 	At              time.Time  `json:"observed_at"`
 	Previous        time.Time  `json:"previous_at,omitzero"`
 	requiresFinding bool
-}
-
-func (a *Analyzer) prepareSubscriptions(ctx context.Context, cur *collector.Snapshot) {
-	if a.pool == nil || !hasSubscriptions(cur, nil) {
-		return
-	}
-	e := a.cyclePack()
-	if e.disabled["subscription_errors"] || e.disabledRules["subscription_errors"] {
-		return
-	}
-	prior, err := a.subscriptionObservations(ctx)
-	if err != nil {
-		e.subscriptions = &subscriptionChanges{loadErr: err}
-	} else {
-		e.subscriptions = a.extras.compareSubscriptions(cur, prior)
-	}
-	if e.subscriptions.loadErr != nil {
-		e.missing("subscription history unavailable", "subscription_errors")
-		return
-	}
-	e.subscriptions.remaining = a.catalog().Timeouts.Statement
-	if e.subscriptions.remaining <= 0 {
-		e.subscriptions.remaining = config.DefaultQueryTimeoutMs * time.Millisecond
-	}
 }
 
 func (a *Analyzer) subscriptionObservations(ctx context.Context) (
@@ -94,8 +71,8 @@ func (r subscriptionObservation) counts() subscriptionCounts {
 // A missing counter keeps its predecessor. A missing identity in a complete
 // catalog retires it. Name-only snapshots cannot inherit an OID's counters.
 func (e *RuleExtras) compareSubscriptions(cur *collector.Snapshot,
-	prior map[uint32]subscriptionObservation) *subscriptionChanges {
-	p := &subscriptionChanges{changed: map[string]subscriptionObservation{}}
+	prior map[uint32]subscriptionObservation, p *subscriptionChanges) {
+	p.changed = map[string]subscriptionObservation{}
 	seen := make(map[string]subscriptionCounts, len(cur.Subscriptions))
 	for _, s := range cur.Subscriptions {
 		key := subscriptionKey(s)
@@ -120,7 +97,7 @@ func (e *RuleExtras) compareSubscriptions(cur *collector.Snapshot,
 		}
 		if known && !at.Truncate(time.Microsecond).After(last.At) {
 			p.loadErr = fmt.Errorf("stale subscription reading for %s", key)
-			return p
+			return
 		}
 		delta, reset := c.since(seen[key])
 		if !known || reset || delta.total() > 0 {
@@ -133,7 +110,6 @@ func (e *RuleExtras) compareSubscriptions(cur *collector.Snapshot,
 	for oid := range prior {
 		p.retired = append(p.retired, oid)
 	}
-	return p
 }
 
 // A changed counter that generated a finding is acknowledged inside that
@@ -141,27 +117,26 @@ func (e *RuleExtras) compareSubscriptions(cur *collector.Snapshot,
 // when the write fails. Suppression decisions use that same transaction.
 func (p *subscriptionChanges) upsert(ctx context.Context, pool *pgxpool.Pool,
 	f Finding, ev Evidence) (upsertOutcome, error) {
-	if p == nil || f.Category != "subscription_errors" {
+	if p == nil || !subscriptionCategory(f.Category) {
 		return upsertOne(ctx, pool, f, ev)
 	}
 	r, changed := p.changed[f.ObjectIdentifier]
-	if !changed {
-		return upsertOne(ctx, pool, f, ev)
-	}
-	delete(p.changed, f.ObjectIdentifier)
-	if err := p.rejected[f.ObjectIdentifier]; err != nil {
-		return outcomeSkipped, err
+	if f.Category == "subscription_errors" {
+		delete(p.changed, f.ObjectIdentifier)
+		if err := p.rejected[f.ObjectIdentifier]; err != nil {
+			return outcomeSkipped, err
+		}
 	}
 	var outcome upsertOutcome
-	err := p.boundedWrite(ctx, func(ctx context.Context) error {
-		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			err := acknowledgeSubscriptions(ctx, tx, []subscriptionObservation{r})
-			if err != nil {
+	err := p.transaction(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if changed && f.Category == "subscription_errors" {
+			if err := acknowledgeSubscriptions(ctx, tx, []subscriptionObservation{r}); err != nil {
 				return err
 			}
-			outcome, err = upsertOne(ctx, tx, f, ev)
-			return err
-		})
+		}
+		var err error
+		outcome, err = upsertOne(ctx, tx, f, ev)
+		return err
 	})
 	return outcome, err
 }
@@ -178,9 +153,9 @@ func (p *subscriptionChanges) finish(ctx context.Context, pool *pgxpool.Pool) er
 	if len(p.retired) == 0 && len(p.changed) == 0 {
 		return nil
 	}
-	return p.boundedWrite(ctx, func(ctx context.Context) error {
-		return p.saveQuiet(ctx, pool)
-	})
+	err := p.transaction(ctx, pool, p.saveQuiet)
+	p.quietFailed = err != nil
+	return err
 }
 
 var errSubscriptionBudget = errors.New("subscription write budget exhausted")
@@ -205,7 +180,7 @@ func (p *subscriptionChanges) boundedWrite(ctx context.Context,
 	return err
 }
 
-func (p *subscriptionChanges) saveQuiet(ctx context.Context, pool *pgxpool.Pool) error {
+func (p *subscriptionChanges) saveQuiet(ctx context.Context, pool pgx.Tx) error {
 	if len(p.retired) != 0 {
 		_, err := pool.Exec(ctx, `/* pg_sage analyzer */
 		    DELETE FROM sage.subscription_observation

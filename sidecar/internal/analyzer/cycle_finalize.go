@@ -102,11 +102,8 @@ func (a *Analyzer) persistFindings(ctx context.Context, findings []Finding) (
 	published []Finding, upsertErr, filterErr error) {
 	findings = bindOrdinarySignals(a.databaseName, findings)
 	var changes *subscriptionChanges
-	if e := a.eval; e != nil && e.subscriptions != nil {
-		if e.subscriptions.loadErr != nil || (e.ok["subscription_errors"] &&
-			!e.hasFailed("subscription_errors")) {
-			changes = e.subscriptions
-		}
+	if a.eval != nil {
+		changes = a.eval.subscriptions
 	}
 	res, upsertErr := upsertFindingsObserved(ctx, a.pool, findings, a.cycleEvidence(), changes)
 	if upsertErr != nil {

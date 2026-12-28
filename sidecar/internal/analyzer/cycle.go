@@ -157,7 +157,7 @@ func (a *Analyzer) runSnapshotRules(
 		if a.ruleDisabled(rule) {
 			continue // resolved as rule_disabled, not failed (market-11)
 		}
-		if rule.Name == "subscription_errors" && a.eval.hasFailed(rule.Name) {
+		if subscriptionCategory(rule.Name) && a.eval.hasFailed(rule.Name) {
 			continue
 		}
 		if rule.Name == "checkpoint_pressure" && a.extras != nil {
