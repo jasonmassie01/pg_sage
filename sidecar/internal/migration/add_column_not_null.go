@@ -111,8 +111,8 @@ func raiseCertainFailure(risk *DDLRisk) {
 
 var (
 	reRewriteAddNotNull = regexp.MustCompile(
-		`(?i)^ALTER\s+TABLE\s+(.+?)\s+ADD\s+(?:COLUMN\s+)?(IF\s+NOT\s+EXISTS\s+)?` +
-			`("[^"]+"|[^\s"]+)\s+(.+?)\s+NOT\s+NULL$`)
+		rewriteTable + `ADD\s+(?:COLUMN\s+)?(IF\s+NOT\s+EXISTS\s+)?(` +
+			identRE + `)\s+(.+?)\s+NOT\s+NULL$`)
 	// reColumnOption is a column option the rewrite does not carry over.
 	reColumnOption = regexp.MustCompile(`(?i)\b(?:NULL|DEFAULT|CONSTRAINT|PRIMARY|UNIQUE|` +
 		`REFERENCES|CHECK|GENERATED|COLLATE|STORAGE|COMPRESSION)\b`)

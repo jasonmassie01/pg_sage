@@ -61,6 +61,9 @@ func finishReport(rep *Report, cls Classification) {
 		}
 	}
 	if cls.Untokenizable {
+		for i := range rep.Statements {
+			rep.Statements[i].GuardedRewrite = ""
+		}
 		rep.Verdict = worstVerdict(rep.Verdict, VerdictReview)
 		rep.Notes = append(rep.Notes, "The SQL could not be tokenized: it ends inside a "+
 			"literal, quoted identifier, dollar-quoted body or comment, which can hide "+
@@ -109,6 +112,8 @@ func (r Report) ExitCode() int {
 // same tokens as scanDDL, so a ';' in a literal, comment or quoted
 // identifier does not split.
 func statementLines(sql string, want int) []int {
+	// Match the scanner and count CRLF as a single source line.
+	sql = strings.ReplaceAll(strings.ReplaceAll(sql, "\r\n", "\n"), "\r", "\n")
 	lines := make([]int, want)
 	var found []int
 	start := -1

@@ -8,6 +8,11 @@ import (
 // guardLockTimeout is the suggested limit on each lock wait. It cannot bound lock hold time.
 const guardLockTimeout = "SET lock_timeout = '500ms';"
 
+// Restrict transformations to a complete identifier and an optional schema.
+// A keyword in a quoted name must never become the start of a subcommand.
+const rewriteTable = `(?i)^ALTER\s+TABLE\s+((?:IF\s+EXISTS\s+)?(?:ONLY\s+)?` +
+	identRE + `(?:\s*\.\s*` + identRE + `)?)\s+`
+
 // Statement shapes the guarded rewrite transforms. Each works on a
 // sanitized, whitespace-collapsed statement.
 var (
@@ -18,14 +23,11 @@ var (
 	reRewriteDropIndex = regexp.MustCompile(`(?i)^(DROP\s+INDEX)\s+`)
 	reRewriteDetach    = regexp.MustCompile(`(?i)\sDETACH\s+PARTITION\s+\S+$`)
 	reRewriteAddCons   = regexp.MustCompile(
-		`(?i)^ALTER\s+TABLE\s+(.+?)\s+ADD\s+CONSTRAINT\s+("[^"]+"|[^\s"]+)\s+` +
-			`(?:CHECK|FOREIGN\s+KEY)\b`)
+		rewriteTable + `ADD\s+CONSTRAINT\s+(` + identRE + `)\s+(?:CHECK|FOREIGN\s+KEY)\b`)
 	reRewriteNotNull = regexp.MustCompile(
-		`(?i)^ALTER\s+TABLE\s+(.+?)\s+ALTER\s+(?:COLUMN\s+)?("[^"]+"|[^\s"]+)\s+` +
-			`SET\s+NOT\s+NULL$`)
+		rewriteTable + `ALTER\s+(?:COLUMN\s+)?(` + identRE + `)\s+SET\s+NOT\s+NULL$`)
 	reRewriteAddCol = regexp.MustCompile(
-		`(?i)^ALTER\s+TABLE\s+(.+?)\s+ADD\s+(?:COLUMN\s+)?("[^"]+"|[^\s"]+)\s+(.+?)\s+` +
-			`DEFAULT\s+(.+)$`)
+		rewriteTable + `ADD\s+(?:COLUMN\s+)?(` + identRE + `)\s+(.+?)\s+DEFAULT\s+(.+)$`)
 	// reAddColExtra is a column definition the split rewrite does not
 	// carry over safely: a constraint, generated column, collation, or
 	// several subcommands.
@@ -42,7 +44,7 @@ var (
 // string literal is not rewritten: lint redacts literals, and a rewrite
 // with a redacted literal would not run.
 func guardedRewrite(sr StatementReview, risks []*DDLRisk, note string) (string, string) {
-	if len(risks) == 0 && !sr.LockTimeoutMissing {
+	if sr.Status == StatementUnrecognized || (len(risks) == 0 && !sr.LockTimeoutMissing) {
 		return "", note
 	}
 	if strings.Contains(sr.Statement, redactedLiteral) {
