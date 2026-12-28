@@ -79,18 +79,7 @@ func TestBriefDB_HappyPathFixture(t *testing.T) {
 		re.Items[0].Action != ReindexAction {
 		t.Fatalf("reindex = %+v, want public.docs_title on en-US-x-icu", re)
 	}
-	sp := b.SlotPlan
-	if sp.State != SectionKnown || len(sp.Items) != 1 || sp.Items[0].Name != slot ||
-		sp.Items[0].Consumer != "debezium" || sp.Items[0].Plugin != "test_decoding" {
-		t.Fatalf("slot plan = %+v, want %s owned by debezium", sp, slot)
-	}
-	wantStep := "drop and recreate after"
-	if d.major >= 17 {
-		wantStep = "carried by pg_upgrade"
-	}
-	if !strings.Contains(sp.Items[0].Step, wantStep) {
-		t.Fatalf("PG%d slot step %q, want %q", d.major, sp.Items[0].Step, wantStep)
-	}
+	assertBriefSlot(t, b.SlotPlan, slot, d.major, major)
 	pos := map[string]int{}
 	for _, s := range b.Checklist {
 		pos[s.Step] = s.Order
@@ -104,6 +93,32 @@ func TestBriefDB_HappyPathFixture(t *testing.T) {
 		if det := stepIndex(t, b, step).Detail; !strings.Contains(det, name) {
 			t.Fatalf("%s detail %q does not name %s", step, det, name)
 		}
+	}
+}
+
+func assertBriefSlot(t *testing.T, sp SlotSection, slot string, source, target int) {
+	t.Helper()
+	if len(sp.Items) != 1 || sp.Total != 1 || sp.Items[0].Name != slot ||
+		sp.Items[0].Consumer != "debezium" || sp.Items[0].Plugin != "test_decoding" {
+		t.Fatalf("slot plan = %+v, want %s owned by debezium", sp, slot)
+	}
+	step := sp.Items[0].Step
+	if source >= 17 && target >= 19 {
+		// A target extension catalog cannot establish slot capacity or plugin trust.
+		if sp.State != SectionUnknown || !strings.Contains(sp.Reason, "max_replication_slots") ||
+			!strings.Contains(sp.Reason, "output_plugin_libraries") ||
+			!strings.Contains(step, "replica") || !strings.Contains(step, "output_plugin_libraries") ||
+			strings.Contains(step, "carried by pg_upgrade") {
+			t.Fatalf("PG%d to PG%d must confirm slot prerequisites: %+v", source, target, sp)
+		}
+		return
+	}
+	wantStep := "drop and recreate after"
+	if source >= 17 {
+		wantStep = "carried by pg_upgrade"
+	}
+	if sp.State != SectionKnown || !strings.Contains(step, wantStep) {
+		t.Fatalf("PG%d slot plan %+v, want known with step %q", source, sp, wantStep)
 	}
 }
 
