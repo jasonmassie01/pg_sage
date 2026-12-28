@@ -20,6 +20,11 @@ func (d *Dispatcher) installZone() *time.Location {
 // Complete the outgoing copy at send time. A quiet-hours hold, a policy
 // change or a retry must not leave the previous delivery time on the event.
 func (d *Dispatcher) forDelivery(ch Channel, e Event) Event {
+	// A pending close from an older build can already contain the old
+	// combined message that incorrectly described retirement as recovery.
+	if e.identityRetired() {
+		e = RetireFindingEvent(e)
+	}
 	zone := d.installZone()
 	e = d.linkForDelivery(ch, e, zone)
 	if ch.QuietTZ != "" {

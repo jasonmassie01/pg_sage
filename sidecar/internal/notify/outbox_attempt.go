@@ -158,7 +158,9 @@ func reminderStep(p AlertPolicy, cur *NotifyState, now time.Time) ScheduleStep {
 	}
 	next := p.Apply(cur, evt, dec)
 	next.Key = cur.Key
-	return ScheduleStep{State: next, Entry: &OutboxEntry{Database: cur.Key.Database,
+	category, _ := evt.Data["category"].(string)
+	entry := &OutboxEntry{Database: cur.Key.Database,
 		DedupKey: cur.Key.DedupKey, ChannelID: cur.Key.ChannelID, Event: evt.Type,
-		Payload: payload, NextAttemptAt: dec.At, Status: "pending"}}
+		Payload: payload, NextAttemptAt: dec.At, Status: "pending"}
+	return ScheduleStep{State: next, Entry: entry, subscriptionRepeat: SubscriptionCategory(category)}
 }

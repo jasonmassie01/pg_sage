@@ -39,6 +39,15 @@ type ScheduleStep struct {
 	State         *NotifyState
 	Entry         *OutboxEntry
 	CancelPending bool
+	// A subscription trigger can wait across several repeat intervals.
+	subscriptionRepeat bool
+}
+
+// Advance the repeat clock without counting or queuing a second page.
+// The existing opening will carry the latest evidence when it can send.
+func (s *ScheduleStep) skipRepeat() {
+	s.Entry = nil
+	s.State.Reminders--
 }
 
 // OutboxStore keeps the outbox and the per-channel alert state. In fleet

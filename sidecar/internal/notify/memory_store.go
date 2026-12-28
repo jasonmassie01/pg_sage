@@ -167,6 +167,15 @@ func (m *MemoryStore) Schedule(
 		cur = &st
 	}
 	step := fn(cur)
+	if step.subscriptionRepeat {
+		for _, e := range m.outbox {
+			if (e.Status == "pending" || e.Status == "sending") && e.ChannelID == key.ChannelID &&
+				e.Database == key.Database && e.DedupKey == key.DedupKey {
+				step.skipRepeat()
+				break
+			}
+		}
+	}
 	if step.CancelPending || step.Closing {
 		combined := false
 		for i, e := range m.outbox {
