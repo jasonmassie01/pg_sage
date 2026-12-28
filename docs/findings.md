@@ -438,6 +438,11 @@ Query regression: 20.0ms now vs 2.0ms hourly median (+900%)
 
 Detects workload that is far above its usual value for this hour of the week ("slower than usual").
 
+`wait_sessions` counts only sessions captured in the lock graph. It cannot establish
+that every backend is free of waits. When the collector drops graph rows at its limit,
+pg_sage withholds the wait counts from training and leaves open wait alerts in place.
+Other complete workload measurements still contribute.
+
 **Severity:** warning; critical at `baseline.z_critical`
 
 **What it detects:** Every cycle, pg_sage folds what it already collected into one of 168 hour-of-week buckets (Monday 00:00 is bucket 0, in `baseline.timezone`, by the local wall clock across daylight-saving shifts) of `sage.baseline_samples`, one mean per database, metric, key, week and bucket. The metrics are each statement's interval mean (`query_mean_ms`, the same interval and `analyzer.slow_query_min_calls` floor as `slow_query`, for at most `baseline.max_query_keys` statements, the largest interval time first; needs `pg_stat_statements`), active and total backends (`active_backends`, `total_backends`), the cluster's WAL bytes per second (`wal_bytes_per_s`) and the lock-graph sessions per wait class (`wait_sessions`). No new query reaches the monitored database. A value is scored against the same bucket in the previous `baseline.weeks` weeks with a robust z, (value - median) / (1.4826 x MAD), the MAD floored at 5% of the median. A bucket with data from fewer than 3 weeks is learning and never fires. The value must also rise over the median by an absolute floor: `baseline.min_delta_ms` for statements, 5 sessions for backends, 1 MiB/s for WAL, 3 sessions for a wait class. A warning needs z at or above `baseline.z_warning` (default 4) for 2 consecutive cycles; critical needs `baseline.z_critical` (default 6), and for a statement at least 10% of the interval's DB time. An open finding resolves after 2 consecutive normal cycles; a cycle without a verdict (an idle statement, a learning bucket) keeps it open, a statement no longer in `pg_stat_statements` resolves, and when the baseline cannot be read the category is not evaluated and open findings stay open. A `pg_stat_statements` reset or a statement evicted and re-entered adds nothing to its bucket. In fleet mode every database keeps its own baselines. Detection is deterministic and uses no LLM; the fixed-threshold rules stay in place. A critical anomaly starts one Sage SRE investigation per episode (trigger `workload_anomaly`, idempotency key `anomaly:<metric>:<key>:<episode_start>`), which triages the lock, connection and plan mechanisms read-only. The detail carries `metric`, `key`, `how`, `observed`, `baseline_median`, `mad`, `z`, `weeks`, `method` (`hour_of_week_mad`) and `episode_start`, and for a statement `queryid`, `query` and `db_time_share`.
@@ -911,7 +916,22 @@ pg_sage compares each subscription in the current database with its last complet
 The first reading after a restart establishes the baseline for an enabled subscription.
 Unreadable counters keep an existing finding open. After a statistics reset, only errors
 since the reset count. pg_sage compares readings by subscription OID, so renaming one
-cannot transfer its error counts to another. Findings use `subscription:<name>`.
+cannot transfer its error counts to another.
+
+**Alert identity and upgrades**
+
+Both subscription findings use `subscription-oid:<oid>` within the monitored database.
+Use `detail.subscription` for the current display name and `detail.subscription_oid`
+for its catalog identity. A rename keeps the same alert and suppression. Recreating
+a subscription with the old name gives the replacement its own history. If the name
+changes while the evidence is incomplete, pg_sage retires stale manual advice from
+the held alert. Wait for a complete reading before considering a change.
+
+Older snapshots without an OID retain the legacy key `subscription:<name>`.
+Historical alerts stay in the database. A complete catalog reading with OIDs can
+close a legacy alert and open a new one under its measured identity. A name alone
+cannot prove continuity. Review name-based routing and suppressions when upgrading.
+Reapply a suppression only after confirming the replacement's identity.
 
 If a database has over 200 subscriptions, pg_sage marks the subscription reading
 unavailable. Existing alerts stay open. New error and lag checks resume when the
@@ -945,7 +965,9 @@ An enabled subscription has an old message timestamp or a missing apply worker.
 or the apply worker was absent in two consecutive snapshots. The setting accepts
 0 to 10080 minutes. Its default is 5 and 0 selects the default.
 
-pg_sage checks `pg_stat_subscription.last_msg_receipt_time` on the subscriber.
+pg_sage compares `pg_stat_subscription.last_msg_receipt_time` with the subscriber
+clock at the time it reads that row (`detail.read_at`). A message arriving during
+collection can clear a warning.
 When unavailable, it uses the publisher's keepalive timestamp, `latest_end_time`.
 Recent progress in the received WAL position suppresses a stale timestamp warning.
 Clock skew can distort the age. A timestamp alone cannot prove lost acknowledgments
@@ -954,7 +976,7 @@ or show how far replication has fallen behind.
 PostgreSQL 19 sequence synchronization workers are excluded from the apply worker check.
 See [subscription errors](#subscription_errors) for disabled subscriptions.
 
-**Identity:** `subscription:<name>`.
+The [subscription alert identity and upgrade notes](#subscription_errors) also apply here.
 
 **Detail** includes `enabled`, `worker_running` and available timestamps and WAL positions.
 A timestamp warning includes the age in `lag_seconds` and the clock field in `lag_source`.
