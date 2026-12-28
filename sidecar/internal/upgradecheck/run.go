@@ -23,6 +23,9 @@ type Options struct {
 	TargetDB *pgxpool.Pool
 	// TargetDatabase names TargetDB in the report.
 	TargetDatabase string
+	// TargetProvider is the selected comparison member's reported platform.
+	// It cannot establish the deployment's actual capabilities.
+	TargetProvider string
 	// Now is the clock of U7; nil is time.Now.
 	Now func() time.Time
 	// inTx, when set (tests), runs inside the run's transaction after the

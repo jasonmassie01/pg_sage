@@ -94,6 +94,7 @@ type BlockerSection struct {
 type ExtensionStep struct {
 	Extension        string   `json:"extension"`
 	InstalledVersion string   `json:"installed_version"`
+	ActiveVersion    string   `json:"active_version,omitempty"`
 	TargetVersions   []string `json:"target_versions"`
 	Path             string   `json:"path"`
 	Blocker          bool     `json:"blocker"`
@@ -103,6 +104,7 @@ type ExtensionStep struct {
 type ExtensionSection struct {
 	Section
 	Items []ExtensionStep `json:"items"`
+	Total int             `json:"total"`
 }
 
 // SlotStep is one logical slot's or subscription's plan.

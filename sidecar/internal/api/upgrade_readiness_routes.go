@@ -176,6 +176,7 @@ func upgradeReadinessHandler(d upgradeReadinessDeps) http.Handler {
 				deny(w, err.Error(), targetDatabaseStatus(err))
 				return
 			}
+			opts.TargetProvider = d.provider(req.targetDatabase)
 		}
 		select {
 		case d.slots <- struct{}{}:

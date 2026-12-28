@@ -60,6 +60,7 @@ func (u upgradeReadinessMCP) UpgradeReadiness(ctx context.Context,
 			return nil, fmt.Errorf("target_database %q has no connection pool",
 				req.TargetDatabase)
 		}
+		opts.TargetProvider = u.provider(req.TargetDatabase)
 	}
 	target := upgradecheck.Target{Major: req.TargetMajor, Method: req.Method,
 		Provider: u.provider(name)}

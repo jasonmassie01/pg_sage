@@ -192,6 +192,9 @@ func upgradeBriefHandler(d upgradeBriefDeps) http.Handler {
 		// The facts read counts against the slot and the budget, like the run.
 		opts := d.options(ctx, req.database, pool)
 		opts.TargetDB, opts.TargetDatabase = member, req.targetDatabase
+		if member != nil {
+			opts.TargetProvider = d.provider(req.targetDatabase)
+		}
 		view, err := d.view(ctx, pool, req.database, req.target, opts)
 		if err != nil {
 			writeUpgradeReadiness(w, upgradecheck.Report{}, err)

@@ -16,8 +16,11 @@ import (
 // read-only transaction: each read under its own savepoint, so one that
 // fails leaves only its section unknown.
 type briefFacts struct {
-	installed    []extension
-	installedErr error
+	installed      []extension
+	installedErr   error
+	installedTotal int
+	comparison     string
+	active         map[string]string
 	// available is the target member's versions per extension; nil is
 	// unknown, with availableWhy.
 	available    map[string][]string
@@ -140,8 +143,9 @@ func targetVersions(ctx context.Context, in input, installed []extension) (
 			"PostgreSQL " + strconv.Itoa(in.target.Major) + "; pg_sage does not guess " +
 			"what the target ships"
 	}
+	active := map[string]string{}
 	available, major, err := readAvailable(ctx, in.opts.TargetDB, in.opts.timeout(),
-		installed)
+		installed, active)
 	if err != nil {
 		return nil, "the target database could not be read: " + err.Error()
 	}
@@ -149,5 +153,28 @@ func targetVersions(ctx context.Context, in input, installed []extension) (
 		return nil, fmt.Sprintf("target_database %s runs PostgreSQL %d, not the target %d",
 			in.opts.TargetDatabase, major, in.target.Major)
 	}
+	if in.opts.brief != nil && (in.target.Method == Logical || in.target.Method == BlueGreen) {
+		in.opts.brief.active = active
+	}
 	return available, ""
+}
+
+// A monitored member is comparison evidence. A matching major and provider
+// still cannot establish what the planned deployment will actually ship.
+func memberScope(in input) string {
+	scope := "Comparison only. Verify extension availability on the actual deployment."
+	switch {
+	case in.opts.TargetProvider == "":
+		return scope + " The comparison provider is unverified."
+	case in.target.Provider != "" && in.opts.TargetProvider != in.target.Provider:
+		return scope + " The source reports " + in.target.Provider +
+			" and the comparison member reports " + in.opts.TargetProvider + "."
+	default:
+		return scope + " The comparison member reports " + in.opts.TargetProvider + "."
+	}
+}
+
+func (f *briefFacts) inventoryLimit() string {
+	return fmt.Sprintf("Only %d of %d source extensions were inspected. "+
+		"Verify the remaining extensions.", len(f.installed), f.installedTotal)
 }

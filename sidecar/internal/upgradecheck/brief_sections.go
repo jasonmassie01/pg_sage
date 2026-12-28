@@ -124,7 +124,7 @@ func extensionBlocker(ext ExtensionSection, c Check) Check {
 }
 
 func extensionSection(rep Report, f briefFacts) ExtensionSection {
-	out := ExtensionSection{Items: []ExtensionStep{}}
+	out := ExtensionSection{Items: []ExtensionStep{}, Total: max(f.installedTotal, len(f.installed))}
 	switch {
 	case f.installedErr != nil:
 		out.Section = unknownSection("the installed extensions could not be read",
@@ -142,11 +142,28 @@ func extensionSection(rep Report, f briefFacts) ExtensionSection {
 	}
 	for _, e := range f.installed {
 		item := extensionStep(e, f.available, rep.Target)
-		if !item.Blocker && f.available != nil && !slices.Contains(item.TargetVersions, e.version) {
+		item.ActiveVersion = f.active[e.name]
+		if len(item.TargetVersions) == 0 && f.comparison != "" && !azureRefuses(rep.Target, e.name) {
+			item.Blocker = false
+			item.Path = "Missing on the comparison member. Verify deployment availability."
+		}
+		if item.ActiveVersion != "" && item.ActiveVersion != e.version {
+			item.Path = "Reconcile the member's active version " + item.ActiveVersion +
+				" with source version " + e.version + " on a copy."
+			out.Section = Section{State: SectionUnknown, Reason: "Verify active extension versions."}
+		} else if !item.Blocker && f.available != nil &&
+			!slices.Contains(item.TargetVersions, e.version) {
 			out.Section = Section{State: SectionUnknown,
 				Reason: "Verify each missing update path on a disposable copy."}
 		}
 		out.Items = append(out.Items, item)
+	}
+	if f.comparison != "" {
+		out.Reason += " " + f.comparison
+	}
+	if f.installedTotal > len(f.installed) {
+		out.State = SectionUnknown
+		out.Reason += " " + f.inventoryLimit()
 	}
 	return out
 }
@@ -166,7 +183,7 @@ func extensionStep(e extension, available map[string][]string, target Target) Ex
 		step.Blocker = true
 		step.Path = "Version not offered by the target. Check compatibility and installation."
 	case slices.Contains(versions, e.version):
-		step.Path = "The target lists the installed version " + e.version + "."
+		step.Path = "The member lists source version " + e.version + "."
 	default:
 		step.Path = "Verify a supported update path and its timing on a copy. " +
 			"Target versions: " + strings.Join(versions, ", ") + "."

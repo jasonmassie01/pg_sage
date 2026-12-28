@@ -12,31 +12,38 @@ import (
 	"github.com/pg-sage/sidecar/internal/catalogread"
 )
 
-// maxExtensions bounds the installed extensions compared; a database has
-// far fewer.
+// Bound the comparison while retaining the true count and policy evidence.
 const maxExtensions = 1000
 
 // U2: installed extensions against the target's available versions.
 // plpgsql ships with every major, so it is not compared.
-var installedSQL = Tag + `SELECT e.extname::text, e.extversion::text
+var installedSQL = Tag + `SELECT e.extname::text, e.extversion::text, count(*) OVER ()
 FROM pg_catalog.pg_extension e
 WHERE e.extname <> 'plpgsql'
-ORDER BY 1
+ORDER BY (e.extname = 'hypopg') DESC, e.extname
 LIMIT $1`
 
 var targetMajorSQL = Tag + `SELECT current_setting('server_version_num')::int`
 
-var availableSQL = Tag + `SELECT v.name::text, array_agg(v.version::text ORDER BY v.version)
-FROM pg_catalog.pg_available_extension_versions v
-WHERE v.name = ANY($1)
-GROUP BY v.name`
+// Keep the installed version even if the extension's control file is gone.
+var availableSQL = Tag + `SELECT x.name,
+    array_agg(v.version::text ORDER BY v.version) FILTER (WHERE v.version IS NOT NULL),
+    coalesce(a.extversion::text, '')
+FROM pg_catalog.unnest($1::text[]) AS x(name)
+LEFT JOIN pg_catalog.pg_available_extension_versions v ON v.name::text = x.name
+LEFT JOIN pg_catalog.pg_extension a ON a.extname::text = x.name
+GROUP BY x.name, a.extversion`
 
 type extension struct{ name, version string }
 
 func (f *briefFacts) compareOnTarget(ctx context.Context, q pgx.Tx, in input) error {
-	f.installed, f.installedErr = readInstalled(ctx, q)
+	f.installed, f.installedTotal, f.installedErr = readInstalled(ctx, q)
 	if f.installedErr == nil && len(f.installed) > 0 {
+		in.opts.brief = f
 		f.available, f.availableWhy = targetVersions(ctx, in, f.installed)
+		if f.available != nil && in.target.Major > in.src.major {
+			f.comparison = memberScope(in)
+		}
 	}
 	return f.installedErr
 }
@@ -65,8 +72,21 @@ func checkExtensions(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 	var c Check
 	if f.available == nil {
 		c = unverifiedExtensions(installed, f.availableWhy)
+	} else if len(f.active) > 0 {
+		c = compareMember(installed, f.available, f.active)
 	} else {
 		c = compareExtensions(installed, f.available)
+	}
+	if f.comparison != "" {
+		// Absence on a comparison member cannot prove a deployment refusal.
+		if c.Status == Block {
+			c.Status = Warn
+		}
+		c.gap(f.comparison, nil)
+	}
+	if omitted := f.installedTotal - len(f.installed); omitted > 0 {
+		c.gap(f.inventoryLimit(), nil)
+		c.Total += omitted
 	}
 	if refused.name != "" {
 		c = withProviderRefusal(c, refused, f.available)
@@ -104,27 +124,28 @@ func withProviderRefusal(c Check, e extension, available map[string][]string) Ch
 	return c
 }
 
-func readInstalled(ctx context.Context, q pgx.Tx) ([]extension, error) {
+func readInstalled(ctx context.Context, q pgx.Tx) ([]extension, int, error) {
 	rows, err := q.Query(ctx, installedSQL, maxExtensions)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	var out []extension
+	var total int
 	for rows.Next() {
 		var e extension
-		if err := rows.Scan(&e.name, &e.version); err != nil {
-			return nil, err
+		if err := rows.Scan(&e.name, &e.version, &total); err != nil {
+			return nil, 0, err
 		}
 		out = append(out, e)
 	}
-	return out, rows.Err()
+	return out, total, rows.Err()
 }
 
 // readAvailable reads the target member's major and the versions it
 // offers of each installed extension, in its own read-only snapshot.
 func readAvailable(ctx context.Context, db *pgxpool.Pool, timeout time.Duration,
-	installed []extension) (map[string][]string, int, error) {
+	installed []extension, active map[string]string) (map[string][]string, int, error) {
 	tx, err := catalogread.BeginSnapshot(ctx, db, Tag, timeout)
 	if err != nil {
 		return nil, 0, err
@@ -145,12 +166,15 @@ func readAvailable(ctx context.Context, db *pgxpool.Pool, timeout time.Duration,
 	defer rows.Close()
 	out := map[string][]string{}
 	for rows.Next() {
-		var name string
+		var name, current string
 		var versions []string
-		if err := rows.Scan(&name, &versions); err != nil {
+		if err := rows.Scan(&name, &versions, &current); err != nil {
 			return nil, 0, err
 		}
 		out[name] = versions
+		if current != "" {
+			active[name] = current
+		}
 	}
 	return out, versionNum / 10000, rows.Err()
 }
@@ -172,12 +196,24 @@ func unverifiedExtensions(installed []extension, why string) Check {
 // compareExtensions blocks on an extension the target does not offer and
 // distinguishes a version mismatch from proof of an update path.
 func compareExtensions(installed []extension, available map[string][]string) Check {
+	return compareMember(installed, available, nil)
+}
+
+func compareMember(installed []extension, available map[string][]string,
+	active map[string]string) Check {
 	out := Check{Status: Pass, Rows: []Row{},
-		Reason: "the target offers every installed extension at its installed version"}
+		Reason: "The member lists every installed source version."}
+	activeMismatch := false
 	for _, e := range installed {
 		versions := available[e.name]
 		var row Row
 		switch {
+		case active[e.name] != "" && active[e.name] != e.version:
+			activeMismatch = true
+			out.Status = worst(out.Status, Warn)
+			out.Incomplete = true
+			row = Row{"extension": e.name, "installed_version": e.version,
+				"active_version": active[e.name], "target": "offers " + strings.Join(versions, ", ")}
 		case len(versions) == 0:
 			out.Status = worst(out.Status, Block)
 			row = Row{"extension": e.name, "installed_version": e.version,
@@ -195,9 +231,13 @@ func compareExtensions(installed []extension, available map[string][]string) Che
 			out.Rows = append(out.Rows, row)
 		}
 	}
+	return extensionAdvice(out, activeMismatch)
+}
+
+func extensionAdvice(out Check, activeMismatch bool) Check {
 	if out.Status == Block {
-		out.Reason = "The target lacks installed extensions. Confirm compatibility and " +
-			"arrange installation before upgrading."
+		out.Reason = "The member lacks installed source extensions. Confirm availability " +
+			"before upgrading."
 	}
 	if out.Incomplete {
 		guidance := "Verify a supported update path before considering ALTER EXTENSION. " +
@@ -207,6 +247,9 @@ func compareExtensions(installed []extension, available map[string][]string) Che
 		} else {
 			out.Reason = guidance
 		}
+	}
+	if activeMismatch {
+		out.Reason += " Reconcile active extension versions on the subscriber."
 	}
 	return out
 }

@@ -122,8 +122,7 @@ func checklist(b Brief) []ChecklistStep {
 		{Step: "resolve_blockers", Title: "Resolve the blockers", Owner: "operator",
 			Detail: blockerDetail(b.Blockers)},
 		{Step: "extension_path", Title: "Prepare each extension's path", Owner: "operator",
-			Detail: sectionDetail(b.ExtensionPath.Section, extensionNames(b),
-				"no extensions beyond plpgsql")},
+			Detail: extensionDetail(b)},
 		{Step: "reindex_plan", Title: "Check stored search data and plan index rebuilds",
 			Owner: "pg_sage", Detail: reindexDetail(b.CollationReindex)},
 		{Step: "slot_plan", Title: "Plan each logical slot and subscription",
@@ -171,6 +170,15 @@ func blockerDetail(s BlockerSection) string {
 		return named(parts)
 	}
 	return NoBlockersFound
+}
+
+func extensionDetail(b Brief) string {
+	section := b.ExtensionPath
+	detail := sectionDetail(section.Section, extensionNames(b), "no extensions beyond plpgsql")
+	if section.State == SectionKnown && len(section.Items) > 0 && section.Reason != "" {
+		detail += ". " + section.Reason
+	}
+	return detail
 }
 
 func extensionNames(b Brief) []string {
