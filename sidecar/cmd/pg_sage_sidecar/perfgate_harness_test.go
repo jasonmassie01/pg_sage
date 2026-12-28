@@ -6,7 +6,6 @@ import (
 	"bufio"
 	"context"
 	"fmt"
-	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -174,60 +173,4 @@ func callPerfEndpoint(router http.Handler, session, path string) (int, time.Dura
 	start := time.Now()
 	router.ServeHTTP(w, req)
 	return w.Code, time.Since(start)
-}
-
-// startPerfWorkload runs a light application workload on the hot tables
-// so the collector, query store and analyzer have live statements to
-// process. Its statements carry perfgate.WorkloadTag and are excluded.
-func startPerfWorkload(t *testing.T, dsn string, hot []string) func() {
-	t.Helper()
-	pc, err := pgxpool.ParseConfig(dsn)
-	if err != nil {
-		t.Fatalf("workload dsn: %v", err)
-	}
-	pc.MaxConns = 2
-	pc.ConnConfig.RuntimeParams["application_name"] = "perfgate_workload"
-	wp, err := pgxpool.NewWithConfig(context.Background(), pc)
-	if err != nil {
-		t.Fatalf("workload pool: %v", err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		runPerfWorkload(ctx, t, wp, hot)
-	}()
-	var once sync.Once
-	stop := func() {
-		once.Do(func() { cancel(); <-done; wp.Close() })
-	}
-	t.Cleanup(stop)
-	return stop
-}
-
-func runPerfWorkload(ctx context.Context, t *testing.T, wp *pgxpool.Pool, hot []string) {
-	tag := "/* " + perfgate.WorkloadTag + " */ "
-	shapes := []string{
-		tag + "SELECT count(*) FROM %s WHERE tenant_id = $1",
-		tag + "SELECT id, payload FROM %s WHERE created_at > now() - interval '1 hour' " +
-			"AND tenant_id = $1 ORDER BY created_at DESC LIMIT 10",
-		tag + "UPDATE %s SET payload = md5(random()::text) WHERE id = $1",
-		tag + "INSERT INTO %s (tenant_id, payload) VALUES ($1, 'w')",
-	}
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-		table := hot[rand.IntN(len(hot))]
-		shape := shapes[rand.IntN(len(shapes))]
-		_, err := wp.Exec(ctx, fmt.Sprintf(shape, table), rand.IntN(100)+1)
-		if err != nil && ctx.Err() == nil {
-			t.Errorf("workload statement on %s: %v", table, err)
-			return
-		}
-	}
 }

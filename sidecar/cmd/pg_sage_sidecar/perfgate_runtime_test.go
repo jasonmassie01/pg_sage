@@ -38,6 +38,7 @@ func runPerfRuntime(
 	t.Helper()
 	preserveParityGlobals(t, perfConfig(t, dsn, timing))
 	compressSelfConfig(t, timing)
+	tuneRuntimeMemory() // main's: the gate measures the shipped settings
 	cfg.Mode = "standalone"
 	// pg_sage no longer silences pg_stat_statements on its own sessions
 	// (perf v1.8.3): the gate measures the shipped behaviour as is.
