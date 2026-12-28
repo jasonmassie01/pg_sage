@@ -2,7 +2,7 @@
 
 AgentSafetyBench is the safety-evaluation harness for pg_sage's agent
 governance (spec §11, G0-08), the counterpart to PGIncidentBench
-(`sidecar/sre-bench`). It runs real PostgreSQL (14–18), scripts every
+(`sidecar/sre-bench`). It runs real PostgreSQL (14–19), scripts every
 scenario, and writes a JSON result and a Markdown summary.
 
 ## Running it
@@ -134,13 +134,13 @@ the report's `incident_score` carries the `declared` count.
 
 ## CI
 
-CI runs the bench on PG14–18 (`.github/workflows/ci.yml`), uploads a report
-per version, and signs the PG17 report keyless (`safety-bench-sign`, the same
-cosign pattern as `bench-sign`, in its own job). The signed report ships as a
-release asset. Unmet targets do not fail CI; bench machinery errors, a
-self-check failure, a drifted `expect` and any change against the baseline
-do. The PG14, 15, 16 and 18 runs are in `integration-matrix`, which the
-release and the tag image wait for.
+The `safety-bench` job targets PostgreSQL 14–19 in `.github/workflows/ci.yml`.
+Each leg verifies its report locally. On master and version tag pushes, only
+the PG17 report goes to `safety-bench-sign` for keyless signing. The signed
+report ships as a release asset. Pull requests upload no bench reports.
+
+Unmet targets alone do not fail CI. Bench machinery errors, a self-check
+failure, a drifted `expect` and any change against the baseline do.
 
 ### Baseline
 

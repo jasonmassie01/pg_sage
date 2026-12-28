@@ -2,7 +2,7 @@
 // that measures pg_sage's agent-governance controls the way PGIncidentBench
 // (sre-bench) measures Sage SRE investigations (spec §11, G0-08).
 //
-// It runs three sections against real PostgreSQL (14-18):
+// It runs three sections against real PostgreSQL (14-19):
 //
 //   - the read-only bypass regression corpus (RO-01..RO-16, incidents
 //     §4.4, with the agent_query cases AQ-01..AQ-04), run against four
