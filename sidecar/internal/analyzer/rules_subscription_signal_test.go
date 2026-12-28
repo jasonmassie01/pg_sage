@@ -32,7 +32,8 @@ func TestSignalPG19SubscriptionRenameWithReusedName(t *testing.T) {
 		cur := subSnap(subT0, signalSub(t, "a", 20, 9), signalSub(t, "c", 10, delta))
 		got := ruleSubscriptionErrors(cur, prev, phase2Config(), ex)
 		if len(got) != int(delta) || (delta == 1 &&
-			(got[0].ObjectIdentifier != "subscription:c" || got[0].Detail["error_count_delta"] != delta)) {
+			(got[0].ObjectIdentifier != "subscription-oid:10" || got[0].Detail["subscription"] != "c" ||
+				got[0].Detail["error_count_delta"] != delta)) {
 			t.Errorf("delta %d for OID 10 produced %+v, historical OID 20 must stay quiet", delta, got)
 		}
 	}
@@ -47,7 +48,8 @@ func TestSignalPG19NoWorkerIdentity(t *testing.T) {
 	prev := subSnap(subT0.Add(-time.Minute), absent("a", 10))
 	cur := subSnap(subT0, absent("a", 11), absent("c", 10))
 	got := lagFindings(cur, prev, phase2Config())
-	if len(got) != 1 || got[0].ObjectIdentifier != "subscription:c" ||
+	if len(got) != 1 || got[0].ObjectIdentifier != "subscription-oid:10" ||
+		got[0].Detail["subscription"] != "c" ||
 		got[0].Detail["worker_running"] != false {
 		t.Fatalf("worker absence = %+v, want two missing readings only for OID 10", got)
 	}
