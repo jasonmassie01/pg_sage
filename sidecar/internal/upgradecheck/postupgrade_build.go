@@ -50,21 +50,23 @@ type LiveTable struct {
 // LiveIndex is an index whose collation's recorded version differs from
 // the library's now, and whether pg_sage's role may rebuild it.
 type LiveIndex struct {
-	DatabaseOID, OID, Node uint32
-	Index, Table           string
-	PlainTextKey           string
-	CanMaintain            bool
+	DatabaseOID, OID, Node  uint32
+	Index, Table            string
+	PlainTextKey, Collation string
+	Total                   int // count before the live inventory cap
+	CanMaintain             bool
 }
 
 // postUpgradeInput is what one plan is built from.
 type postUpgradeInput struct {
-	Database   string
-	DatabaseID *int
-	Change     VersionChange
-	Brief      *Brief // the stored pre-upgrade brief; nil when none
-	Tables     []LiveTable
-	Reindex    []LiveIndex
-	Fallback   []int64 // the live top statements, when the brief names none
+	Database        string
+	DatabaseID      *int
+	Change          VersionChange
+	MismatchedMajor int    // nonzero when the event cannot describe this server
+	Brief           *Brief // the stored pre-upgrade brief; nil when none
+	Tables          []LiveTable
+	Reindex         []LiveIndex
+	Fallback        []int64 // the live top statements, when the brief names none
 	// MaxTableBytes is the executor's ANALYZE size bound
 	// (tuner.analyze_max_table_mb); 0 is none.
 	MaxTableBytes int64
@@ -106,8 +108,10 @@ func buildPostUpgrade(in postUpgradeInput) postUpgradeDraft {
 		})
 	}
 	d.addBoundaryReviews(in)
-	d.addAnalyze(in, shares)
-	d.addReindexes(in, shares)
+	if in.MismatchedMajor == 0 {
+		d.addAnalyze(in, shares)
+		d.addReindexes(in, shares)
+	}
 	d.finish()
 	d.Plan.Goal = upgradeGoal(major, d.Plan)
 	return d
@@ -360,8 +364,9 @@ func (d *postUpgradeDraft) finish() {
 // addReindexes adds a reindex step for each brief-listed index whose
 // collation version still differs, in brief order, within the step bound.
 func (d *postUpgradeDraft) addReindexes(in postUpgradeInput, shares []TableShare) {
-	if in.Brief == nil {
-		return
+	var re ReindexSection
+	if in.Brief != nil {
+		re = in.Brief.CollationReindex
 	}
 	budget := changeplan.MaxSteps
 	if n := d.Plan.RefreshCount(); n >= changeplan.MaxSteps {
@@ -371,23 +376,17 @@ func (d *postUpgradeDraft) addReindexes(in postUpgradeInput, shares []TableShare
 	for _, ix := range in.Reindex {
 		live[ix.Index] = ix
 	}
-	for _, item := range in.Brief.CollationReindex.Items {
-		if in.Brief.CollationReindex.manualIndex(item) {
+	for _, item := range re.Items {
+		ix, ok := live[item.Index]
+		delete(live, item.Index)
+		if !ok || re.manualIndex(item) {
 			continue
 		}
-		ix, ok := live[item.Index]
-		if !ok {
-			continue // its collation no longer differs, or the index is gone
-		}
-		delete(live, item.Index) // a duplicate brief entry cannot schedule a second rebuild
 		sql := "REINDEX INDEX CONCURRENTLY " + ix.Index
 		switch {
-		case item.PlainTextKey != "" && item.PlainTextKey != ix.PlainTextKey:
+		case !ix.matches(item):
 			d.Operator = append(d.Operator, "Check "+strconv.Quote(item.Index)+
-				" because its definition changed. "+verifyIndexResults)
-		case ix.OID == 0 || ix.Node == 0 || ix.DatabaseOID == 0 ||
-			(item.Table != "" && item.Table != ix.Table):
-			d.Operator = append(d.Operator, sql+". Review the current index and its table first")
+				". Its current definition could not be verified. "+verifyIndexResults)
 		case utf8.RuneCountInString(ix.Index) > maxScopeNameRunes:
 			d.Operator = append(d.Operator, sql+": past the plan's object name bound")
 		case !ix.CanMaintain:
@@ -400,6 +399,16 @@ func (d *postUpgradeDraft) addReindexes(in postUpgradeInput, shares []TableShare
 			d.addReindex(in, ix, sql, reindexTargets(shares, ix, in.Fallback))
 		}
 	}
+	d.addLiveReviews(in.Reindex, live)
+}
+
+// Even legacy advice needs a proven ordinary key on the same table. Compare
+// every available source field before pinning the live physical identity.
+func (ix LiveIndex) matches(item ReindexStep) bool {
+	return ix.DatabaseOID != 0 && ix.OID != 0 && ix.Node != 0 && ix.Table == item.Table &&
+		ix.PlainTextKey != "" && (item.PlainTextKey == "" || ix.PlainTextKey == item.PlainTextKey) &&
+		(len(item.Collations) == 0 || len(item.Collations) == 1 &&
+			item.Collations[0] != "" && ix.Collation == item.Collations[0])
 }
 
 // reindexTargets are the statements on the index's table, else the

@@ -44,7 +44,8 @@ SELECT $1, 'warning', 'database', $2, $3, $4, $5, '', '', 'open', now(), 1
 WHERE NOT EXISTS (SELECT FROM sage.findings
     WHERE category=$1 AND object_identifier=$2 AND status<>'open')
 ON CONFLICT (category, object_identifier) WHERE status='open' DO UPDATE
-    SET detail=EXCLUDED.detail, recommendation=EXCLUDED.recommendation, last_seen=now()
+    SET title=EXCLUDED.title, detail=EXCLUDED.detail,
+        recommendation=EXCLUDED.recommendation, last_seen=now()
 WHERE (f.detail - 'change') IS DISTINCT FROM (EXCLUDED.detail - 'change')`
 
 func recordUpgradeReview(ctx context.Context, conn *pgxpool.Conn, in postUpgradeInput,
@@ -80,6 +81,9 @@ func recordUpgradeReview(ctx context.Context, conn *pgxpool.Conn, in postUpgrade
 		"planned_steps": len(d.Plan.Steps)}
 	title := fmt.Sprintf("Review remaining maintenance after upgrading to PostgreSQL %d",
 		in.Change.NewMajor())
+	if in.MismatchedMajor != 0 {
+		title = "Confirm the current PostgreSQL version before planning maintenance"
+	}
 	_, err := conn.Exec(ctx, manualReviewSQL, manualUpgradeCategory, id, title, detail,
 		"At discovery, these checks needed an operator. "+advice)
 	if err != nil {

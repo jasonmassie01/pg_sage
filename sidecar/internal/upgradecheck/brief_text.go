@@ -21,16 +21,21 @@ func textReviewAdvice(kind string) string {
 	}
 }
 
-// Legacy text-only recommendations had no table or collation evidence.
-// Incomplete inventories may hide overlap with a text risk.
+// New briefs explicitly mark unsupported shapes for review. Historical
+// entries without key evidence need a complete inventory and an independent
+// live proof. No missing sample can turn a dependency into a rebuild.
 func (re ReindexSection) manualIndex(item ReindexStep) bool {
-	if item.Action != ReindexAction || item.Table == "" || re.AtLeast ||
-		re.Total > len(re.Items) || re.SQLState != "" {
+	if item.Action != ReindexAction || item.Index == "" || item.Table == "" ||
+		re.SQLState != "" || (re.State != SectionKnown && re.State != SectionUnknown) {
 		return true
 	}
-	hidden := re.ReviewTotal > len(re.Review)
-	proven := hidden && item.PlainTextKey != "" && len(item.Collations) == 1
-	if !proven && (hidden || re.State != SectionKnown && !re.InventoryComplete) {
+	if item.PlainTextKey == "" {
+		if re.AtLeast || re.Total > len(re.Items) || re.ReviewTotal > len(re.Review) ||
+			re.DriftTotal > len(re.Drift) || re.StoredTotal > len(re.Stored) ||
+			(re.State != SectionKnown && !re.InventoryComplete) {
+			return true
+		}
+	} else if len(item.Collations) != 1 || item.Collations[0] == "" {
 		return true
 	}
 	return slices.ContainsFunc(re.Review, func(candidate TextReview) bool {

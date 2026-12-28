@@ -35,15 +35,20 @@ type briefFacts struct {
 	sharesErr   error
 }
 
-// A single ordinary text key has no expression, predicate or stored computation
+// An ordinary text or varchar key has no expression, predicate or stored computation
 // to compare across a text boundary. Recheck its column and collation at cutover.
 // Keep every other shape in the inventory even when its proof is unavailable.
 const plainTextKeySQL = `COALESCE(pg_catalog.min(
-    pg_catalog.format('%I COLLATE %I.%I', a.attname, cn.nspname, co.collname)
+    pg_catalog.format('%I COLLATE %I.%I%s%s%s', a.attname, cn.nspname, co.collname,
+      CASE WHEN a.atttypid = 'pg_catalog.varchar'::regtype THEN
+        ' ' || pg_catalog.format_type(a.atttypid, a.atttypmod) END,
+      CASE WHEN i.indisunique THEN ' UNIQUE' END,
+      CASE WHEN i.indoption[0] <> 0 THEN ' flags=' || i.indoption[0] END)
   ) FILTER (WHERE i.indnatts = 1 AND i.indnkeyatts = 1
     AND i.indisvalid AND i.indisready AND i.indislive AND NOT i.indisexclusion
     AND i.indexprs IS NULL AND i.indpred IS NULL AND a.attgenerated = ''
-    AND a.attnum > 0 AND NOT a.attisdropped AND a.atttypid = 'pg_catalog.text'::regtype
+    AND a.attnum > 0 AND NOT a.attisdropped
+    AND a.atttypid IN ('pg_catalog.text'::regtype, 'pg_catalog.varchar'::regtype)
     AND a.attcollation = co.oid AND am.amname = 'btree' AND oc.opcmethod = am.oid
     AND oc.opcdefault AND oc.opcname = 'text_ops' AND oc.opcnamespace = 'pg_catalog'::regnamespace
     AND tc.relkind = 'r' AND ic.relkind = 'i' AND NOT tc.relispartition
@@ -141,9 +146,15 @@ func readBriefFacts(ctx context.Context, tx pgx.Tx, in input) briefFacts {
 		}
 		f.reindexTotal = total
 		for _, r := range rows {
-			f.reindex = append(f.reindex, ReindexStep{Action: ReindexAction,
+			action := verifyTextIndex
+			collations := strings.Split(r["collations"], ",")
+			if r["plain_key"] != "" {
+				action = ReindexAction
+				collations = []string{r["collations"]} // one identifier, possibly containing commas
+			}
+			f.reindex = append(f.reindex, ReindexStep{Action: action,
 				Index: r["index"], Table: r["table"], PlainTextKey: r["plain_key"],
-				Collations: strings.Split(r["collations"], ","),
+				Collations: collations,
 				Reason: "the collation's recorded version differs from the library's: " +
 					"keys may sort differently"})
 		}

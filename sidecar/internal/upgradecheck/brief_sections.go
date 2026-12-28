@@ -302,15 +302,14 @@ func reindexSection(rep Report, f briefFacts) ReindexSection {
 	out.addDrift(u5)
 	readOK := f.reindexErr == nil && !u5.inventoryGap &&
 		u5.SQLState == "" && (u5.Status == Warn || u5.Status == Pass) &&
-		(!u5.Incomplete || out.ReviewTotal > 0) &&
+		(!u5.Incomplete || out.ReviewTotal > 0)
+	out.InventoryComplete = readOK && u5.Total <= len(u5.Rows) &&
 		out.Total <= len(out.Items) && !out.AtLeast
-	out.InventoryComplete = readOK && u5.Total <= len(u5.Rows)
-	// Narrow exception for a truncated review sample only. Failed catalog
-	// reads and hidden drift or search indexes still require manual review.
-	missed := out.ReviewTotal - len(out.Review)
-	if !readOK || missed <= 0 || missed != u5.Total-len(u5.Rows) {
+	// A sample cap cannot invalidate the independent key proof. A failed
+	// catalog read does leave the scope uncertain, even for a visible key.
+	if !readOK {
 		for i := range out.Items {
-			out.Items[i].PlainTextKey = ""
+			out.Items[i].Action = verifyTextIndex
 		}
 	}
 	if (out.StoredTotal > 0 || u5.Totals["index"] > 0) && !strings.Contains(out.Reason, boundary) {

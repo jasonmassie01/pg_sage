@@ -93,18 +93,19 @@ func readLiveTables(ctx context.Context, tx pgx.Tx, major int) ([]LiveTable, err
 // readChangedIndexes is the brief's reindex query on the upgraded server,
 // with the role's right to rebuild each index.
 func readChangedIndexes(ctx context.Context, tx pgx.Tx, major int) ([]LiveIndex, error) {
-	rows, err := tx.Query(ctx, Tag+`SELECT x.idx, x.tbl, x.plain_key,
+	rows, err := tx.Query(ctx, Tag+`SELECT x.idx, x.tbl, x.plain_key, x.colls, x.total,
         (SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database()),
         c.oid, c.relfilenode, `+
 		maintainExpr(major, "pg_catalog.to_regclass(x.tbl)", false)+`
 		FROM (`+reindexSQL(major)+`) AS x(idx, tbl, colls, plain_key, total)
-		JOIN pg_catalog.pg_class c ON c.oid=pg_catalog.to_regclass(x.idx)`, maxLiveTables)
+		JOIN pg_catalog.pg_class c ON c.oid=pg_catalog.to_regclass(x.idx)
+		ORDER BY x.idx`, maxLiveTables)
 	if err != nil {
 		return nil, fmt.Errorf("read the indexes whose collation version differs: %w", err)
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (LiveIndex, error) {
 		var ix LiveIndex
-		err := r.Scan(&ix.Index, &ix.Table, &ix.PlainTextKey,
+		err := r.Scan(&ix.Index, &ix.Table, &ix.PlainTextKey, &ix.Collation, &ix.Total,
 			&ix.DatabaseOID, &ix.OID, &ix.Node, &ix.CanMaintain)
 		return ix, err
 	})
@@ -183,6 +184,12 @@ func (p *PostUpgrade) read(ctx context.Context, database string, ch VersionChang
 	}
 	if in.Brief != nil && !in.Brief.matchesMove(database, ch) {
 		in.Brief = nil
+	}
+	// Ignore patch drift. A second upgrade or rollback invalidates the
+	// earlier cutover's maintenance policy and its object evidence.
+	if majorOf(live) != ch.NewMajor() {
+		in.MismatchedMajor = majorOf(live)
+		return in, nil
 	}
 	if in.Tables, err = readLiveTables(ctx, tx, live/10000); err != nil {
 		return in, fmt.Errorf("post-upgrade plan: %w", err)
