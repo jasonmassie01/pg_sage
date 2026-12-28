@@ -57,8 +57,12 @@ func TestASTStatementWithoutParserFailsClosed(t *testing.T) {
 	if ids := ruleIDs(found); len(ids) != 1 || ids[0] != "ddl_set_not_null" {
 		t.Fatalf("regex floor lost: %v", ids)
 	}
-	found, known = astStatement("ALTER TABLE app.t ADD CONSTRAINT c_nn NOT NULL c", 180000)
-	if !known || len(found) != 1 || found[0].RuleID != "ddl_not_null_constraint_scan" {
-		t.Fatalf("PG 18 NOT NULL text form: %v known %v", ruleIDs(found), known)
+	const sql = "ALTER TABLE app.t ADD CONSTRAINT c_nn NOT NULL c"
+	if _, known = astStatement(sql, 180000); known {
+		t.Fatal("no parse tree exists for the PG18 constraint")
+	}
+	st := readerSafetyLast(t, sql, 18)
+	if st.Status != StatementUnrecognized || st.Verdict == VerdictSafe || st.GuardedRewrite != "" {
+		t.Fatalf("unproven constraint must stay with the reviewer: %+v", st)
 	}
 }
