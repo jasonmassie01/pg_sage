@@ -3,44 +3,46 @@ package analyzer
 import (
 	"context"
 	"fmt"
+	"maps"
 )
 
-// Held findings get no upsert. If the same subscription was renamed, old
-// name-based advice could now target another object. Keep history, severity,
-// timestamps and occurrence count intact. A fresh finding replaces this notice.
-func (a *Analyzer) refreshHeldSubscriptionNames(ctx context.Context) error {
+// Held and suppressed findings bypass the upsert. Keep their history, severity,
+// suppression, timestamps and occurrence counts. Invalidate name-based commands
+// after a rename or deletion. Fresh evidence can replace the notice via upsert.
+func (a *Analyzer) reconcileSubscriptionNames(ctx context.Context) error {
 	cur := a.lastAnalyzed
 	if cur == nil || a.pool == nil || !hasSubscriptions(cur, nil) ||
 		!cur.CollectedAt.Equal(a.eval.evidenceAt()) {
 		return nil
 	}
-	heldErrors := a.eval.kept("subscription_errors")
-	heldLag := a.eval.kept("subscription_lag")
-	if len(heldErrors) == 0 && len(heldLag) == 0 {
-		return nil
-	}
-	names := map[string]string{}
+	names := make(map[string]string, len(cur.Subscriptions))
 	for _, s := range cur.Subscriptions {
-		key := subscriptionKey(s)
-		if s.OID != 0 && (heldErrors[key] || heldLag[key]) {
-			names[key] = s.Name
+		if s.OID != 0 {
+			names[subscriptionKey(s)] = s.Name
 		}
 	}
-	if len(names) == 0 {
+	if a.subscriptionNames != nil && maps.Equal(a.subscriptionNames, names) {
 		return nil
 	}
-	_, err := a.pool.Exec(ctx, `/* pg_sage analyzer */
-        UPDATE sage.findings AS f
-           SET title = 'Subscription ' || n.value || ' needs a fresh reading',
-               detail = (f.detail - 'manual_sql' - 'approval_required') ||
-                        jsonb_build_object('subscription', n.value, 'evidence_pending', true),
-               recommendation = 'Check the renamed subscription after the next complete reading.'
-          FROM jsonb_each_text($1::jsonb) AS n
-         WHERE f.category IN ('subscription_errors','subscription_lag')
-           AND f.status = 'open' AND f.object_identifier = n.key
-           AND f.detail->>'subscription' IS DISTINCT FROM n.value`, names)
-	if err != nil {
-		return fmt.Errorf("update names on held subscription findings: %w", err)
+	if _, err := a.pool.Exec(ctx, reconcileSubscriptionNamesSQL, names); err != nil {
+		return fmt.Errorf("retire unverified subscription advice: %w", err)
 	}
+	a.subscriptionNames = names
 	return nil
 }
+
+// The first complete read after startup also clears legacy suppressed commands.
+// Historical names survive deletion as last-known metadata only.
+const reconcileSubscriptionNamesSQL = `/* pg_sage analyzer */
+    UPDATE sage.findings AS f
+       SET title = COALESCE('Subscription ' || ($1::jsonb ->> f.object_identifier),
+                            'Subscription') || ' needs a fresh reading',
+           detail = (f.detail - 'manual_sql' - 'approval_required') ||
+               jsonb_build_object('evidence_pending', true, 'subscription',
+                   COALESCE($1::jsonb ->> f.object_identifier, f.detail->>'subscription')),
+           recommendation = 'Check the subscription after the next complete reading.'
+     WHERE f.category IN ('subscription_errors','subscription_lag')
+       AND f.status IN ('open','suppressed')
+       AND ((f.status='suppressed' AND (f.detail ? 'manual_sql' OR f.detail ? 'approval_required'))
+            OR ($1::jsonb ? f.object_identifier AND
+                f.detail->>'subscription' IS DISTINCT FROM ($1::jsonb ->> f.object_identifier)))`

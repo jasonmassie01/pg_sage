@@ -80,7 +80,7 @@ func (a *Analyzer) finalizeCycle(
 	a.findings = published
 	a.mu.Unlock()
 	a.recordRecommendations(ctx, published, evaluated)
-	if err := a.refreshHeldSubscriptionNames(ctx); err != nil {
+	if err := a.reconcileSubscriptionNames(ctx); err != nil {
 		a.logFn("ERROR", "analyzer: %v", err)
 		upsertErr = errors.Join(upsertErr, err)
 	}
