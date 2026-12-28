@@ -28,6 +28,7 @@ type Episode struct {
 	RootCause string
 	// Evidence is the measurement against the detector's threshold.
 	Evidence   string
+	WaitClass  string
 	ObservedAt time.Time
 	// IncidentID is the incident the episode was recorded as; empty on
 	// the episode's first observation.
@@ -67,6 +68,10 @@ func episodeIncident(ep Episode, database string) Incident {
 		[]ChainLink{{Order: 1, Signal: ep.Signal, Description: detectorDescription,
 			Evidence: ep.Evidence}}, nil, "", "")
 	inc.DatabaseName = database
+	if ep.Signal == signalid.SRELWLockContention && ep.WaitClass != "" {
+		inc.liveEvidence = true
+		inc.CausalChain[0].WaitClass = ep.WaitClass
+	}
 	return inc
 }
 

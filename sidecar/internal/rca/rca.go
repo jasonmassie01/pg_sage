@@ -58,6 +58,10 @@ type ChainLink struct {
 	Signal      string `json:"signal"`
 	Description string `json:"description"`
 	Evidence    string `json:"evidence"`
+	// One investigation per confirmed change of wait class. Old rows
+	// and unrelated signals retain the original incident-only key.
+	WaitClass    string `json:"wait_class,omitempty"`
+	WaitRevision int64  `json:"wait_revision,omitempty"`
 	// Blocker is the structured backend identity behind a lock-chain
 	// link (pid + backend_start + query identity).
 	Blocker *BlockerIdentity `json:"blocker,omitempty"`

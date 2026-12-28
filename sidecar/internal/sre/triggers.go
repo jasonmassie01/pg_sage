@@ -17,8 +17,8 @@ import (
 // PGTriggerSource is the RCA trigger adapter (AI-SRE-SPEC §5): it reads
 // committed triggers from a monitored database's sage schema. Open
 // incidents whose signals map to an investigation family, and open
-// plan_regression findings, each start at most one investigation (their
-// idempotency key is the incident or finding id). Case ids match the
+// plan_regression findings, normally use one investigation per ID.
+// A sustained change of wait class gets a fresh key. Case ids match the
 // Cases projection, so the Cases panel links the investigation.
 type PGTriggerSource struct {
 	pool     *pgxpool.Pool
@@ -74,7 +74,8 @@ func (s *PGTriggerSource) Triggers(ctx context.Context) ([]Trigger, error) {
 
 func (s *PGTriggerSource) incidentTriggers(ctx context.Context) ([]Trigger, error) {
 	rows, err := s.pool.Query(ctx, `SELECT id::text, signal_ids, source,
-		    COALESCE(database_name, '')
+		    COALESCE(database_name, ''), COALESCE(causal_chain->0->>'wait_class', ''),
+		    COALESCE(causal_chain->0->>'wait_revision', '0')
 		FROM sage.incidents
 		WHERE resolved_at IS NULL AND (database_name IS NULL OR database_name = $1)
 		ORDER BY detected_at, id LIMIT $2`, s.database, triggerBatch)
@@ -85,12 +86,20 @@ func (s *PGTriggerSource) incidentTriggers(ctx context.Context) ([]Trigger, erro
 	var out []Trigger
 	for rows.Next() {
 		var inc cases.SourceIncident
+		var wait EpisodeIncident
+		var revision string
 		if err := rows.Scan(&inc.ID, &inc.SignalIDs, &inc.Source,
-			&inc.DatabaseName); err != nil {
+			&inc.DatabaseName, &wait.WaitClass, &revision); err != nil {
 			return nil, err
 		}
 		if kind, ok := incidentKind(inc.SignalIDs); ok {
-			out = append(out, incidentTrigger(inc, kind))
+			if kind == TriggerLWLock && wait.WaitClass != "" {
+				wait.WaitRevision, err = strconv.ParseInt(revision, 10, 64)
+				if err != nil || wait.WaitRevision < 0 {
+					return nil, fmt.Errorf("invalid wait revision on incident %s", inc.ID)
+				}
+			}
+			out = append(out, wait.waitTrigger(incidentTrigger(inc, kind)))
 		}
 	}
 	return out, rows.Err()

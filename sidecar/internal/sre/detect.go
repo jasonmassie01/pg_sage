@@ -99,11 +99,11 @@ type episode struct {
 // reading is one family's poll: whether its condition holds, when it was
 // observed and what was measured against the threshold.
 type reading struct {
-	warming  bool // a hot sample in a new streak cannot establish recovery
-	cond     bool
-	at       time.Time
-	evidence string
-	buffer   bool // PG19 buffer contention belongs to the existing LWLock detector family.
+	warming   bool // a hot sample in a new streak cannot establish recovery
+	cond      bool
+	at        time.Time
+	evidence  string
+	waitClass causal.NodeID
 }
 
 // NewReactiveDetector samples database through runner; logFn may be nil.
@@ -302,7 +302,7 @@ func (d *ReactiveDetector) pollLWLock(ctx context.Context) (reading, bool) {
 		return reading{at: res.ObservedAt, warming: len(d.hot) > 0}, true
 	}
 	typ, _, _ := causal.ContentionEvent(event)
-	return reading{cond: true, at: res.ObservedAt, buffer: typ == "Buffer",
+	return reading{cond: true, at: res.ObservedAt, waitClass: class,
 		evidence: fmt.Sprintf("%d backends waiting (%s), leading event %s %s, %d consecutive "+
 			"polls (threshold %d in %d)", peak, class, typ, event, d.hot[class],
 			d.cfg.LWLockWaiters, d.cfg.LWLockPolls)}, true
