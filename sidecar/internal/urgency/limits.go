@@ -204,8 +204,10 @@ func (s Support) judge(at time.Time) result {
 	switch {
 	case s.Ends.IsZero():
 		return unknown("pg_sage does not know when support for this version ends.")
-	case !at.Before(s.Ends):
+	case !at.Before(s.Ends.AddDate(0, 0, 1)):
 		return plan(ThisMonth, "This version of Postgres gets no more fixes.")
+	case !at.Before(s.Ends):
+		return plan(ThisMonth, "Support for this version of Postgres ends today.")
 	case s.Ends.Sub(at) <= supportWindow:
 		return plan("", "This version of Postgres soon gets no more fixes.").until(s.Ends)
 	}
