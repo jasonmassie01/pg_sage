@@ -155,14 +155,17 @@ func blockerDetail(s BlockerSection) string {
 	for _, bl := range s.Items {
 		parts = append(parts, bl.Check+": "+bl.Title+" ("+strconv.Itoa(bl.Total)+")")
 	}
-	out := NoBlockersFound
-	if len(parts) > 0 {
-		out = named(parts)
-	}
 	if len(s.Unknown) > 0 {
-		out += "; could not tell: " + strings.Join(s.Unknown, ", ")
+		out := "Checks incomplete. Verify " + strings.Join(s.Unknown, ", ")
+		if len(parts) > 0 {
+			out += ". Resolve " + named(parts)
+		}
+		return out
 	}
-	return out
+	if len(parts) > 0 {
+		return named(parts)
+	}
+	return NoBlockersFound
 }
 
 func extensionNames(b Brief) []string {

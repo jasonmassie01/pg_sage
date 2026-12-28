@@ -88,7 +88,12 @@ func blockerSection(rep Report, ext ExtensionSection) BlockerSection {
 		out.Summary = strconv.Itoa(n) + " blockers"
 	}
 	if len(out.Unknown) > 0 {
-		out.Reason += "; these checks could not tell: " + strings.Join(out.Unknown, ", ")
+		out.State = SectionUnknown
+		out.Reason = "Unverified checks include " + strings.Join(out.Unknown, ", ") + "."
+		out.Summary = "Checks incomplete"
+		if len(out.Items) > 0 {
+			out.Summary += ". Confirmed blockers: " + strconv.Itoa(len(out.Items))
+		}
 	}
 	return out
 }
@@ -163,10 +168,14 @@ func slotSection(rep Report, opts BriefOptions) SlotSection {
 		s := SlotStep{Kind: r["kind"], Plugin: r["plugin"]}
 		if s.Kind == "subscription" {
 			s.Name, s.Consumer = r["subscription"], "this database (subscriber)"
+			if enabled, err := strconv.ParseBool(r["enabled"]); err == nil {
+				s.Enabled = &enabled
+			}
+			s.Step = subscriberStep(rep, s.Enabled)
 		} else {
 			s.Name, s.Consumer = r["slot"], slotConsumer(r["slot"], opts)
+			s.Step = slotPlanStep(rep)
 		}
-		s.Step = slotPlanStep(rep, s.Kind)
 		out.Items = append(out.Items, s)
 	}
 	return out
@@ -194,19 +203,37 @@ func slotConsumer(slot string, opts BriefOptions) string {
 	return "unknown: no confirmed slot_consumer fact names it"
 }
 
-func slotPlanStep(rep Report, kind string) string {
+func subscriberStep(rep Report, enabled *bool) string {
+	var preparation string
+	switch {
+	case rep.Target.Method != PGUpgrade:
+		preparation = "Preserve the upstream publisher unless its move is confirmed. " +
+			"Verify synchronization on the new subscriber."
+	case rep.SourceMajor < 17:
+		preparation = "Plan to refresh or recreate this subscription. " +
+			"pg_upgrade does not keep table sync state from this source."
+	case rep.Target.Major >= 19:
+		preparation = "Verify table sync states, the subscription's replication origin " +
+			"and origin capacity on the target."
+	default:
+		preparation = "Check the subscription state carried by pg_upgrade."
+	}
+	switch {
+	case enabled == nil:
+		return preparation + " Verify the intended enabled state before cutover."
+	case !*enabled:
+		return "Disabled. Keep it disabled. " + preparation
+	default:
+		return "Enabled. " + preparation + " Confirm replication resumes after cutover."
+	}
+}
+
+func slotPlanStep(rep Report) string {
 	src := "PostgreSQL " + strconv.Itoa(rep.SourceMajor)
 	switch {
-	case rep.Target.Method != PGUpgrade && kind == "subscription":
-		return "repoint the subscription at the new primary at switchover"
 	case rep.Target.Method != PGUpgrade:
-		return "recreate the slot on the new primary at switchover and repoint the " +
+		return "recreate the slot on the new primary at switchover and redirect the " +
 			"consumer (it may re-snapshot)"
-	case rep.SourceMajor >= 17 && kind == "subscription" && rep.Target.Major >= 19:
-		return "Verify table sync states, this subscription's replication origin and " +
-			"origin capacity on the target. Confirm replication resumes after cutover."
-	case rep.SourceMajor >= 17 && kind == "subscription":
-		return "carried by pg_upgrade from " + src + ": check it is enabled after"
 	case rep.SourceMajor >= 17 && rep.Target.Major >= 19:
 		return "Drain WAL and verify the consumer resumes after pg_upgrade. " +
 			"Check wal_level (replica or logical) and verify that the target has " +
@@ -214,9 +241,6 @@ func slotPlanStep(rep Report, kind string) string {
 	case rep.SourceMajor >= 17:
 		return "carried by pg_upgrade from " + src + " once it has consumed all WAL " +
 			"(the new cluster needs wal_level=logical): check the consumer resumes"
-	case kind == "subscription":
-		return "refresh or recreate the subscription after the upgrade: pg_upgrade from " +
-			src + " does not keep its table sync state"
 	}
 	return "drop and recreate after, consumer re-snapshots: drain the consumer, drop " +
 		"the slot before pg_upgrade (it does not carry slots from " + src + ") and " +

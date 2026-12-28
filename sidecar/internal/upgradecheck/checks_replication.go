@@ -96,7 +96,8 @@ func checkReplication(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 		out.Status, out.Reason = replicationVerdict(in, nSlots, nSubs)
 	}
 	if out.Total > 0 && in.target.Method != PGUpgrade && (slotErr != nil || subErr != nil) {
-		out.Reason = "Recreate known logical slots and repoint subscriptions at switchover."
+		out.Reason = "Recreate known logical slots. Preserve each subscription's " +
+			"enabled state and upstream publisher unless a move is confirmed."
 	}
 	if slotErr != nil {
 		out.gap("Could not check logical slots in this database.", slotErr)
@@ -137,8 +138,9 @@ func replicationVerdict(in input, nSlots, nSubs int) (Status, string) {
 	src := "PostgreSQL " + strconv.Itoa(in.src.major)
 	if in.target.Method != PGUpgrade {
 		return Warn, fmt.Sprintf("%d logical slots and %d subscriptions: a %s upgrade "+
-			"does not move them; recreate the slots on the new primary and repoint "+
-			"consumers and subscriptions at switchover.", nSlots, nSubs, in.target.Method)
+			"does not move them. Plan to recreate the slots on the new primary and redirect "+
+			"their consumers at switchover. Preserve each subscription's enabled state "+
+			"and upstream publisher unless a move is confirmed.", nSlots, nSubs, in.target.Method)
 	}
 	if in.src.major >= 17 && in.src.major < 19 && in.target.Major >= 19 {
 		return Unknown, replication19Prerequisites(nSlots, nSubs)

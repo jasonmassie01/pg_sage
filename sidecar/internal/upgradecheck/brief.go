@@ -110,6 +110,7 @@ type SlotStep struct {
 	Kind     string `json:"kind"`
 	Name     string `json:"name"`
 	Plugin   string `json:"plugin,omitempty"`
+	Enabled  *bool  `json:"enabled,omitempty"`
 	Consumer string `json:"consumer"`
 	Step     string `json:"step"`
 }
