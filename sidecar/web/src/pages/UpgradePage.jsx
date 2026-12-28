@@ -94,7 +94,8 @@ function Settings({ result }) {
 function blockersCleared(result) {
   const section = result.blockers
   const checks = section?.unknown_checks ?? []
-  return !result.target_availability && !result.settings?.sqlstate &&
+  return !hasTextReview(result.collation_reindex) &&
+    !result.target_availability && !result.settings?.sqlstate &&
     !result.settings?.incomplete &&
     (!needsSettings(result) || result.settings?.status === 'warn') &&
     section?.state === 'known' && Array.isArray(section.items) &&
@@ -119,11 +120,34 @@ function Blockers({ result }) {
     {Array.isArray(checks) && checks.map(key => {
       if (key === 'U6' && result.settings) return null
       if (key === 'U3' && rows(result.slot_plan).length) return null
+      if (key === 'U5' && hasTextReview(result.collation_reindex)) {
+        return <p key={key}>Verify the text dependencies below before proceeding.</p>
+      }
       return <p key={key}>Not checked: {key}</p>
     })}
     {!confirmed && !rows(section).length && section?.state !== 'unknown' &&
       <p>Review incomplete checks before proceeding.</p>}
   </div>
+}
+
+function hasTextReview(plan) {
+  return plan?.review_total > 0 || (Array.isArray(plan?.review) && plan.review.length > 0)
+}
+
+function TextReview({ plan }) {
+  if (!hasTextReview(plan)) return null
+  const review = Array.isArray(plan.review) ? plan.review : []
+  return <section className="space-y-2">
+    <h4 className="font-semibold">Text dependencies to verify on a copy</h4>
+    <p>These objects use text. Check their results before deciding whether to rebuild.</p>
+    {review.length < plan.review_total &&
+      <p>Showing {review.length} of {plan.review_total}. Check the remaining objects too.</p>}
+    <ul className="space-y-2">{review.map(item =>
+      <li key={item.kind + '/' + item.name} className="break-words">
+        <strong>{item.name}</strong> · {item.kind}
+        <p>{item.reason}</p>
+      </li>)}</ul>
+  </section>
 }
 
 function TextRisks({ plan }) {
@@ -136,7 +160,9 @@ function TextRisks({ plan }) {
     {(plan?.at_least || indexes.length < plan?.total) &&
       <p>Showing {indexes.length} of {plan.at_least && 'at least '}{plan.total} indexes.
         Review the full index list before cutover.</p>}
-    {indexes.map(i => <p key={i.index}><strong>{i.index}</strong> {i.reason}</p>)}
+    {indexes.map(i => <p key={i.index}><strong>{i.index}</strong> {i.reason}
+      {i.action === 'verify_text_index' && ' Compare indexed results with a heap scan.'}
+    </p>)}
     {columns.length > 0 && <section>
       <h4 className="font-semibold">Stored search values</h4>
       {columns.length < plan.stored_total &&
@@ -146,6 +172,7 @@ function TextRisks({ plan }) {
       </li>)}</ul>
       {[...new Set(columns.map(v => v.reason))].map(reason => <p key={reason}>{reason}</p>)}
     </section>}
+    <TextReview plan={plan} />
     {plan?.skipped?.map(name => <p key={name}>Does not apply here · {name}</p>)}
   </>
 }
@@ -163,7 +190,8 @@ function Care({ result }) {
     <TextRisks plan={indexes} />
     {result.query_time_share && <Missing section={result.query_time_share} name="query time" />}
     {!needsSettings(result) && !rows(ext).length && !rows(tools).length && !rows(indexes).length &&
-      !indexes?.stored?.length && <p>No specific objects were listed.</p>}
+      !indexes?.stored?.length && !hasTextReview(indexes) &&
+      <p>No specific objects were listed.</p>}
   </div>
 }
 
