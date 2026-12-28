@@ -77,6 +77,7 @@ func (a *Analyzer) finalizeCycle(
 		upsertErr = errors.Join(upsertErr, e)
 	}
 	if err != nil {
+		a.holdCachedSubscriptions()
 		a.logFn("ERROR", "analyzer: %v; keeping the previous %d findings, "+
 			"skipping recommendations and resolving nothing this cycle",
 			err, len(a.LatestFindings()))

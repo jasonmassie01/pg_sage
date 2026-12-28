@@ -26,11 +26,11 @@ func (a *Analyzer) cycle(ctx context.Context) error {
 	latest, adjacent := a.collector.SnapshotPair()
 	if latest == nil {
 		a.logFn("DEBUG", "analyzer: no snapshot yet, skipping")
-		return errNoSnapshot
+		return a.holdSubscriptionCycle(ctx, errNoSnapshot)
 	}
 	current, previous := a.analysisWindow(latest)
 	if current == nil {
-		return errStaleSnapshot
+		return a.holdSubscriptionCycle(ctx, errStaleSnapshot)
 	}
 	near := a.rcaBaseline(adjacent)
 	excluded := a.excludeFactSchemas(ctx, current, previous, near)

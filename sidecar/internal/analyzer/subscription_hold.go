@@ -2,8 +2,42 @@ package analyzer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
+
+// The collector can fail before producing even a partial snapshot. Do
+// not count a cycle, publish a new finding, or hide the original error.
+func (a *Analyzer) holdSubscriptionCycle(ctx context.Context, cause error) error {
+	a.holdCachedSubscriptions()
+	if a.pool != nil {
+		if err := newSubscriptionEvidence().withdrawUnverified(ctx, a); err != nil {
+			return errors.Join(cause, err)
+		}
+	}
+	return cause
+}
+
+// Previously returned readings may share their detail maps. Replace the
+// cached detail with a private copy instead of mutating a reader's data.
+func (a *Analyzer) holdCachedSubscriptions() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for i := range a.findings {
+		f := &a.findings[i]
+		view, advice := SubscriptionReport(f.Category, f.Detail)
+		if advice == "" {
+			continue
+		}
+		if view == nil {
+			view = map[string]any{}
+		}
+		view["evidence_pending"] = true
+		f.Detail, f.Title = view, "Subscription (last observation)"
+		f.Recommendation = pendingSubscriptionAdvice
+		f.RecommendedSQL, f.RollbackSQL = "", ""
+	}
+}
 
 // The inventory, the open findings and the undecided identities are three
 // different sets. Only an emitted, verified finding can retain action text.

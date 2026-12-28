@@ -2,6 +2,9 @@ package analyzer
 
 import "maps"
 
+const pendingSubscriptionAdvice = "Wait for a complete reading. " +
+	"Check when the subscriber was last reachable."
+
 // SubscriptionReport projects a reading for later display or delivery. The
 // subscription may already have been replaced by the time a reader sees it.
 // Never replay a name-based command. Keep the measured failure and next check.
@@ -17,7 +20,7 @@ func SubscriptionReport(category string, detail map[string]any) (map[string]any,
 	case view["resolution"] == "identity_retired":
 		return view, "The monitored identity changed. Check the current subscription separately."
 	case view["evidence_pending"] == true:
-		return view, "Wait for a complete reading. Check when the subscriber was last reachable."
+		return view, pendingSubscriptionAdvice
 	case category == "subscription_lag":
 		return view, "Check the apply worker, the publisher connection and the last message time."
 	default:
