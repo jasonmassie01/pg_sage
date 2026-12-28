@@ -80,7 +80,7 @@ func TestUpgradeReadiness_InvalidInputIs400(t *testing.T) {
 		"":                                      "target_major is required",
 		"target_major=":                         "target_major is required",
 		"target_major=eighteen":                 "must be an integer",
-		"target_major=19":                       "newer than pg_sage knows",
+		"target_major=20":                       "newer than pg_sage knows",
 		"target_major=0":                        "positive major",
 		"target_major=18&method=dump":           "method",
 		"target_major=18&database=a%3Bb":        "database",

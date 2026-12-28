@@ -17,10 +17,10 @@ func day(s string) time.Time {
 	return t
 }
 
-// Every major from 13 to 18 has an end-of-life date that parses (moved
+// Every major from 13 to 19 has an end-of-life date that parses (moved
 // here from agentposture with the table).
 func TestPostgresEOLTable(t *testing.T) {
-	for major := 13; major <= 18; major++ {
+	for major := 13; major <= 19; major++ {
 		d, ok := EOLDate(major)
 		if !ok {
 			t.Fatalf("no end-of-life date for PostgreSQL %d", major)
@@ -35,8 +35,8 @@ func TestPostgresEOLTable(t *testing.T) {
 	if _, ok := EOLDate(12); ok {
 		t.Fatal("PG12 is older than the table and must not be listed")
 	}
-	if OldestKnownMajor() != 13 || NewestKnownMajor() != 18 {
-		t.Fatalf("known majors = %d..%d, want 13..18", OldestKnownMajor(), NewestKnownMajor())
+	if OldestKnownMajor() != 13 || NewestKnownMajor() != 19 {
+		t.Fatalf("known majors = %d..%d, want 13..19", OldestKnownMajor(), NewestKnownMajor())
 	}
 }
 
@@ -52,8 +52,9 @@ func TestSupport_ProvidersAndUnknowns(t *testing.T) {
 		{RDS, 14, "2027-02-28", "PostgreSQLReleaseNotes", true},
 		{Aurora, 15, "2028-02-29", "AuroraPostgreSQLReleaseNotes", true},
 		{RDS, 18, "2031-02-28", "PostgreSQLReleaseNotes", true},
-		{RDS, 10, "", "", false},         // older than the dated table
-		{Community, 19, "", "", false},   // newer than the table
+		{RDS, 10, "", "", false}, // older than the dated table
+		{Community, 19, "2031-11-19", "postgresql.org", true},
+		{Community, 20, "", "", false},   // newer than the table
 		{"cloud-sql", 16, "", "", false}, // no dated table for the provider
 		{"", 16, "", "", false},          // undetected provider
 		{"unknown", 16, "", "", false},
@@ -93,7 +94,8 @@ func TestNearEOL_Boundaries(t *testing.T) {
 		{14, "2026-11-13", true},  // past end of life
 		{12, "2020-01-01", true},  // older than the table: past end of life
 		{18, "2026-11-12", false},
-		{19, "2040-01-01", false}, // newer than the table: unknown
+		{19, "2040-01-01", true},
+		{20, "2040-01-01", false}, // newer than the table: unknown
 		{0, "2026-11-12", false},
 		{-1, "2026-11-12", false},
 	}

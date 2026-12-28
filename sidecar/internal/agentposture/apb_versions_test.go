@@ -131,7 +131,10 @@ func TestEOLFinding_VersionsOutsideTheTable(t *testing.T) {
 	if f, ok := eolFinding(120020, day("2026-10-09")); !ok || f.Object != "PostgreSQL 12" {
 		t.Fatalf("PG12 (before the table) must be reported as past end of life: %+v %v", f, ok)
 	}
-	if _, ok := eolFinding(190000, day("2026-10-09")); ok {
+	if f, ok := eolFinding(190000, day("2031-11-20")); !ok || f.Object != "PostgreSQL 19" {
+		t.Fatalf("PG19 after its published end must have an EOL finding: %+v %v", f, ok)
+	}
+	if _, ok := eolFinding(200000, day("2040-01-01")); ok {
 		t.Fatal("a major newer than the table has no known end of life")
 	}
 	if _, ok := eolFinding(0, day("2026-10-09")); ok {

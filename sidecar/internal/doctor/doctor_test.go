@@ -115,7 +115,7 @@ func TestRunUnreachableHostIsOneFail(t *testing.T) {
 	}
 }
 
-// Boundary: PostgreSQL 13 fails, 14 through 18 pass, a newer major warns.
+// Boundary: PostgreSQL 13 fails, 14 through 19 pass, a newer major warns.
 func TestVersionStatusBoundaries(t *testing.T) {
 	cases := []struct {
 		num  int
@@ -127,7 +127,9 @@ func TestVersionStatusBoundaries(t *testing.T) {
 		{140000, StatusPass, ""},
 		{170004, StatusPass, ""},
 		{189999, StatusPass, ""},
-		{190000, StatusWarn, "14 to 18"},
+		{190000, StatusPass, ""},
+		{199999, StatusPass, ""},
+		{200000, StatusWarn, "14 to 19"},
 		{0, StatusUnknown, "could not read"},
 	}
 	for _, tc := range cases {

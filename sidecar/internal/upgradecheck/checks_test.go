@@ -27,10 +27,11 @@ func TestTargetValidate(t *testing.T) {
 		ok     bool
 	}{
 		{"next major", Target{Major: 15}, 14, true},
-		{"newest known", Target{Major: 18, Method: BlueGreen}, 14, true},
+		{"previous major", Target{Major: 18, Method: BlueGreen}, 14, true},
+		{"newest known", Target{Major: 19, Method: BlueGreen}, 14, true},
 		{"same major", Target{Major: 16}, 16, false},
 		{"older major", Target{Major: 15}, 16, false},
-		{"newer than known", Target{Major: 19}, 17, false},
+		{"newer than known", Target{Major: 20}, 17, false},
 		{"zero", Target{}, 14, false},
 		{"negative", Target{Major: -18}, 14, false},
 		{"unknown method", Target{Major: 18, Method: "dump_restore"}, 14, false},
@@ -48,8 +49,8 @@ func TestTargetValidate(t *testing.T) {
 	if got := (Target{Major: 18}).Normalized().Method; got != PGUpgrade {
 		t.Fatalf("default method = %q, want pg_upgrade", got)
 	}
-	err := Target{Major: 19}.ValidateStatic()
-	if err == nil || !strings.Contains(err.Error(), "up to 18") {
+	err := Target{Major: 20}.ValidateStatic()
+	if err == nil || !strings.Contains(err.Error(), "up to 19") {
 		t.Fatalf("too-new target error = %v, want it to name the newest known major", err)
 	}
 }
