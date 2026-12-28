@@ -3,9 +3,12 @@
 package migration
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/pg-sage/sidecar/internal/config"
 )
 
 // No shared state. The real client wait and rollback are checked by the lock lab.
@@ -56,6 +59,59 @@ func TestLockGuardUncertainWait(t *testing.T) {
 		if err != nil || strings.Contains(string(raw), "unverified") ||
 			!s.LockTimeoutMissing || s.Verdict == VerdictSafe {
 			t.Errorf("ineffective wait went unnoticed or leaked a value: %+v, %v", r, err)
+		}
+	}
+}
+
+func TestLockGuardAdvisor(t *testing.T) {
+	a := NewAdvisor(nil, &config.MigrationConfig{Enabled: true},
+		190000, "db", func(string, string, ...any) {}, nil)
+	for _, tt := range []struct {
+		prefix  string
+		missing bool
+	}{
+		{"SET lock_timeout = '500ms';", false},
+		{"SET lock_timeout = '0';", true},
+		{"SET lock_timeout = 1; RESET ALL;", true},
+	} {
+		inc, risk, err := a.AnalyzeRisk(context.Background(), tt.prefix+" VACUUM FULL public.users")
+		if err != nil || inc == nil || risk == nil || risk.RuleID != "ddl_vacuum_full" {
+			t.Fatalf("unclassified: %+v, %v", risk, err)
+		}
+		annotated := false
+		for _, link := range inc.CausalChain {
+			annotated = annotated || link.Signal == lockTimeoutRuleID
+		}
+		if annotated != tt.missing {
+			t.Errorf("%s missing wait bound = %t, want %t", tt.prefix, annotated, tt.missing)
+		}
+	}
+}
+
+func TestLockGuardKeepsExactIdentifier(t *testing.T) {
+	const ddl = `ALTER TABLE "My  data"."tax  rates" ADD COLUMN "local  tax" numeric`
+	r := mustReview(t, nil, ddl, ReviewOptions{})
+	s := r.Statements[0]
+	if s.Verdict != VerdictReview || !strings.HasSuffix(s.GuardedRewrite, "\n"+ddl+";") {
+		t.Fatalf("guard must apply to the exact object reviewed: %+v", s)
+	}
+}
+
+func TestLockGuardRegexFallback(t *testing.T) {
+	rc := NewRegexClassifier()
+	for _, tt := range []struct {
+		sub, rule, level string
+	}{
+		{"ADD COLUMN v text", "ddl_alter_table_lock", "ACCESS EXCLUSIVE"},
+		{"ALTER v DROP NOT NULL", "ddl_alter_table_lock", "ACCESS EXCLUSIVE"},
+		{"ADD CHECK (id > 0) NOT VALID", "ddl_alter_table_lock", "ACCESS EXCLUSIVE"},
+		{"ADD FOREIGN KEY (id) REFERENCES u NOT VALID", "ddl_alter_writer_lock", "SHARE ROW EXCLUSIVE"},
+		{"ADD UNIQUE USING INDEX uq", "ddl_alter_table_lock", "ACCESS EXCLUSIVE"},
+	} {
+		cs := rc.Classify("ALTER TABLE app.t "+tt.sub, 190000)
+		c := findRule(cs, tt.rule)
+		if c == nil || c.LockLevel != tt.level || c.TableName != "t" || c.SchemaName != "app" {
+			t.Errorf("degraded lock classification for %q: %+v", tt.sub, cs)
 		}
 	}
 }
