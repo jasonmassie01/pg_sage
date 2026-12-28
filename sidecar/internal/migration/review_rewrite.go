@@ -37,6 +37,18 @@ var (
 	reCascade     = regexp.MustCompile(`(?i)\sCASCADE$`)
 )
 
+// A copied statement runs in a different session. Do not depend on a search
+// path change or turn a conditional ADD into an unconditional ALTER or UPDATE.
+func rewriteContextKnown(st ClassifiedStatement) bool {
+	for _, c := range st.Classifications {
+		if c.unknownPath {
+			return false
+		}
+	}
+	m := reAlterTableRest.FindStringSubmatch(st.Statement)
+	return m == nil || !reConditionalColumn.MatchString(m[3])
+}
+
 // guardedRewrite returns the statement's deterministic safer form and the
 // statement note: SET lock_timeout when the annotation fired, then the
 // first rule rewrite that applies (CONCURRENTLY, NOT VALID + VALIDATE, the

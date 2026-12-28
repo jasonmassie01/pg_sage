@@ -125,7 +125,8 @@ var reConditionalColumn = regexp.MustCompile(`(?i)^ADD\s+(?:COLUMN\s+)?IF\s+NOT\
 // IF NOT EXISTS still locks the table. Only downgrade the certain row failure
 // when this exact column is present now, on the resolved relation.
 func (ra *RiskAssessor) refineConditionalAdd(ctx context.Context, c DDLClassification, r *DDLRisk) {
-	if c.RuleID != ruleAddColumnNotNull || c.ColumnName == "" || r.SchemaName == "" {
+	if c.priorCatalogChange || c.RuleID != ruleAddColumnNotNull ||
+		c.ColumnName == "" || r.SchemaName == "" {
 		return
 	}
 	m := reAlterTableRest.FindStringSubmatch(c.Statement)

@@ -110,6 +110,7 @@ type statementClassifier func(stmt string, version int) ([]DDLClassification, bo
 // sql and adds the batch's lock_timeout annotation.
 func classifyText(sql string, version int, one statementClassifier) Classification {
 	res := Classification{Degraded: !parserAvailable}
+	changed := false
 	res.Untokenizable = !walkClassifiedSQL(sql, func(stmt string, scope waitState) {
 		cs := ClassifiedStatement{Statement: stmt, Status: StatementKnown}
 		found, known := one(matchWhitespace(stmt), version)
@@ -122,12 +123,21 @@ func classifyText(sql string, version int, one statementClassifier) Classificati
 		for i := range found {
 			found[i].Statement = stmt
 			found[i].statementNumber = len(res.Statements) + 1
+			found[i].priorCatalogChange = changed
 			found[i].unknownPath = scope.pathChanged && found[i].SchemaName == "" &&
 				found[i].TableName != ""
 		}
+		changed = changed || catalogChange.MatchString(stmt)
 		cs.Classifications = found
 		res.Statements = append(res.Statements, cs)
 	})
+	for _, st := range res.Statements {
+		for i, c := range st.Classifications {
+			if res.Untokenizable || st.Status == StatementUnrecognized || c.unknownPath {
+				st.Classifications[i].SafeAlternative = ""
+			}
+		}
+	}
 	return res
 }
 
@@ -155,6 +165,13 @@ func regexStatement(stmt string, _ int) ([]DDLClassification, bool) {
 	if reAlterTable.MatchString(stmt) && hasTopLevelComma(stmt) {
 		// A rule covering one clause cannot establish the meaning of all.
 		return found, provenAdditive(stmt)
+	}
+	for _, c := range found {
+		if c.RuleID == ruleAddColumnNotNull {
+			// A domain or unconsumed clause has no proven nullable rewrite.
+			m := reRewriteAddNotNull.FindStringSubmatch(stmt)
+			return found, m != nil && reBuiltinType.MatchString(m[4])
+		}
 	}
 	return found, len(found) > 0 || provenAdditive(stmt)
 }

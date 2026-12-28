@@ -20,9 +20,12 @@ var (
 	callConfig    = regexp.MustCompile(`(?i)\bset_config"?\s*\(`)
 	opaqueCommand = regexp.MustCompile(`(?i)^(?:CALL|DO|EXECUTE)\b`)
 	saveCommand   = regexp.MustCompile(`(?i)^(SAVEPOINT|RELEASE(?:\s+SAVEPOINT)?|` +
-		`ROLLBACK(?:\s+(?:WORK|TRANSACTION))?\s+TO(?:\s+SAVEPOINT)?)\s+` +
-		`(` + identRE + `)$`)
-	timeoutUnit = map[string]int64{
+		`ROLLBACK(?:\s+(?:WORK|TRANSACTION))?\s+TO(?:\s+SAVEPOINT)?)\s*` +
+		`("(?:[^"]|"")+"|[\pL\pM\pN_$]+)$`)
+	tempTable = regexp.MustCompile(`(?i)^CREATE\s+(?:(?:LOCAL|GLOBAL)\s+)?` +
+		`TEMP(?:ORARY)?\s+TABLE\b`)
+	catalogChange = regexp.MustCompile(`(?i)^(?:CREATE|ALTER|DROP|TRUNCATE|CALL|DO|EXECUTE)\b`)
+	timeoutUnit   = map[string]int64{
 		"": 1, "ms": 1, "s": 1000, "min": 60000, "h": 3600000, "d": 86400000,
 	}
 )
@@ -37,8 +40,8 @@ func positiveTimeout(match []string) bool {
 }
 
 type waitState struct {
-	session, active bool
-	pathChanged     bool
+	session, active          bool
+	pathChanged, sessionPath bool
 }
 
 type waitSavepoint struct {
@@ -59,10 +62,13 @@ func (s *timeoutScope) observe(stmt, raw string) {
 	switch {
 	case timeoutChange.MatchString(stmt):
 		s.set(raw)
-	case changePath.MatchString(stmt):
+	case changePath.MatchString(stmt), tempTable.MatchString(stmt):
+		if !strings.HasPrefix(strings.ToUpper(stmt), "SET LOCAL") {
+			s.sessionPath = true
+		}
 		s.pathChanged = true
 	case opaqueCommand.MatchString(stmt), callConfig.MatchString(stmt):
-		s.waitState = waitState{pathChanged: true}
+		s.waitState = uncertainScope()
 	case s.inTransaction && saveCommand.MatchString(stmt):
 		s.savepoint(saveCommand.FindStringSubmatch(stmt))
 	default:
@@ -79,14 +85,21 @@ func (s *timeoutScope) transaction(stmt string) {
 		}
 		return
 	case "COMMIT", "END":
-		s.active = s.session
+		s.active, s.pathChanged = s.session, s.sessionPath
 	case "ABORT", "ROLLBACK":
+		if strings.Contains(strings.ToUpper(stmt), " TO") {
+			// Never treat a partially understood rollback-to as transaction end.
+			s.waitState = uncertainScope()
+			return
+		}
 		if s.inTransaction {
 			s.waitState = s.before
 		}
 	case "PREPARE":
-		// May end a transaction. Do not assume protection after this point.
-		s.waitState = waitState{pathChanged: true}
+		if !strings.HasPrefix(strings.ToUpper(stmt), "PREPARE TRANSACTION ") {
+			return
+		}
+		s.waitState = uncertainScope()
 	default:
 		return
 	}
@@ -117,7 +130,11 @@ func (s *timeoutScope) savepoint(m []string) {
 		}
 		return
 	}
-	s.waitState = waitState{pathChanged: true}
+	s.waitState = uncertainScope()
+}
+
+func uncertainScope() waitState {
+	return waitState{pathChanged: true, sessionPath: true}
 }
 
 // A comment separates tokens, even with no space on either side. Read the
