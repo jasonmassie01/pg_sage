@@ -82,32 +82,55 @@ ORDER BY 1
 LIMIT $1`
 
 func checkReplication(ctx context.Context, q pgx.Tx, in input) (Check, error) {
-	slots, nSlots, err := collect(ctx, q, []string{"slot", "plugin", "database"}, slotsSQL)
-	if err != nil {
-		return Check{}, err
-	}
-	subs, nSubs, err := collect(ctx, q, []string{"subscription", "enabled"},
+	slots, nSlots, slotErr := readPart(ctx, q, []string{"slot", "plugin", "database"}, slotsSQL)
+	subs, nSubs, subErr := readPart(ctx, q, []string{"subscription", "enabled"},
 		subscriptionsSQL)
-	if err != nil {
-		return Check{}, err
-	}
-	out := Check{Total: nSlots + nSubs, Status: Pass,
-		Reason: "no logical slots or subscriptions"}
 	for _, r := range slots {
 		r["kind"] = "slot"
-		out.Rows = append(out.Rows, r)
 	}
 	for _, r := range subs {
 		r["kind"] = "subscription"
-		if len(out.Rows) < MaxRows {
-			out.Rows = append(out.Rows, r)
-		}
 	}
-	if out.Total == 0 {
-		return out, nil
+	out := Check{Total: nSlots + nSubs, Status: Pass, Rows: sampleSources(slots, subs)}
+	if out.Total > 0 {
+		out.Status, out.Reason = replicationVerdict(in, nSlots, nSubs)
 	}
-	out.Status, out.Reason = replicationVerdict(in, nSlots, nSubs)
+	if out.Total > 0 && in.target.Method != PGUpgrade && (slotErr != nil || subErr != nil) {
+		out.Reason = "Recreate known logical slots and repoint subscriptions at switchover."
+	}
+	if slotErr != nil {
+		out.gap("Could not check logical slots in this database.", slotErr)
+	}
+	if subErr != nil {
+		out.gap("Could not check subscriptions in this database.", subErr)
+	}
+	if out.Total == 0 && !out.Incomplete {
+		out.Reason = "no logical slots or subscriptions"
+	}
 	return out, nil
+}
+
+// A local inventory cannot prove cluster-wide destination capacity or
+// replication state. A subscriber need not have a local logical slot.
+func replication19Prerequisites(nSlots, nSubs int) string {
+	var needs string
+	if nSlots > 0 {
+		needs = fmt.Sprintf("Before pg_upgrade, verify that all logical slots (%d here) "+
+			"are usable and drained. On the destination, confirm "+
+			"wal_level is replica or logical, max_replication_slots covers the whole "+
+			"source cluster, no permanent logical slots exist, and each output plugin "+
+			"is installed and trusted in output_plugin_libraries.", nSlots)
+	}
+	if nSubs > 0 {
+		if needs != "" {
+			needs += " "
+		}
+		needs += fmt.Sprintf("For each subscription (%d here), check pg_subscription_rel "+
+			"for table states i or r and pg_replication_origin for its origin. Verify "+
+			"that max_active_replication_origins on the target covers "+
+			"every subscription on the source cluster.", nSubs)
+	}
+	return needs
 }
 
 func replicationVerdict(in input, nSlots, nSubs int) (Status, string) {
@@ -117,12 +140,8 @@ func replicationVerdict(in input, nSlots, nSubs int) (Status, string) {
 			"does not move them; recreate the slots on the new primary and repoint "+
 			"consumers and subscriptions at switchover.", nSlots, nSubs, in.target.Method)
 	}
-	if in.src.major >= 17 && in.src.major < 19 && in.target.Major >= 19 && nSlots > 0 {
-		return Unknown, fmt.Sprintf("Found %d logical slots here. Before pg_upgrade, verify "+
-			"all source slots are usable and drained. On the destination, confirm "+
-			"wal_level is replica or logical, max_replication_slots covers the whole "+
-			"source cluster, no permanent logical slots exist, and each output plugin "+
-			"is installed and trusted in output_plugin_libraries.", nSlots)
+	if in.src.major >= 17 && in.src.major < 19 && in.target.Major >= 19 {
+		return Unknown, replication19Prerequisites(nSlots, nSubs)
 	}
 	if in.src.major >= 17 {
 		return Pass, fmt.Sprintf("pg_upgrade from %s carries logical slots and "+

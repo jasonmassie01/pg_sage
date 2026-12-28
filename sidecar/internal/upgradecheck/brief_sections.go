@@ -67,11 +67,11 @@ func unknownSection(why string, err error) Section {
 func blockerSection(rep Report, ext ExtensionSection) BlockerSection {
 	out := BlockerSection{Section: Section{State: SectionKnown}, Items: []Blocker{}}
 	for _, c := range rep.Checks {
-		switch c.Status {
-		case Block:
+		if c.Status == Block {
 			out.Items = append(out.Items, Blocker{Check: c.ID, Title: c.Title,
 				Reason: c.Reason, Total: c.Total})
-		case Unknown:
+		}
+		if c.Status == Unknown || c.Incomplete {
 			out.Unknown = append(out.Unknown, c.ID)
 		}
 	}
@@ -153,7 +153,7 @@ func extensionStep(e extension, versions []string, rep Report) ExtensionStep {
 func slotSection(rep Report, opts BriefOptions) SlotSection {
 	out := SlotSection{Items: []SlotStep{}}
 	u3, ok := rep.Check("U3")
-	if !ok || u3.Status == Unknown {
+	if !ok || u3.Status == Unknown || u3.Incomplete {
 		out.Section = Section{State: SectionUnknown, Reason: u3.Reason, SQLState: u3.SQLState}
 	} else {
 		out.Section = Section{State: SectionKnown, Reason: u3.Reason}
@@ -202,6 +202,9 @@ func slotPlanStep(rep Report, kind string) string {
 	case rep.Target.Method != PGUpgrade:
 		return "recreate the slot on the new primary at switchover and repoint the " +
 			"consumer (it may re-snapshot)"
+	case rep.SourceMajor >= 17 && kind == "subscription" && rep.Target.Major >= 19:
+		return "Verify table sync states, this subscription's replication origin and " +
+			"origin capacity on the target. Confirm replication resumes after cutover."
 	case rep.SourceMajor >= 17 && kind == "subscription":
 		return "carried by pg_upgrade from " + src + ": check it is enabled after"
 	case rep.SourceMajor >= 17 && rep.Target.Major >= 19:

@@ -41,6 +41,9 @@ func finding(r Report, c Check) analyzer.Finding {
 		"rows": rows, "total": c.Total, "source_major": r.SourceMajor,
 		"target_major": r.Target.Major, "method": r.Target.Method,
 		"provider": r.Target.Provider}
+	if c.Incomplete {
+		detail["incomplete"] = true
+	}
 	if c.SQLState != "" {
 		detail["sqlstate"] = c.SQLState
 	}
