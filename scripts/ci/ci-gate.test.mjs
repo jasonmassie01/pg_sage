@@ -129,7 +129,8 @@ test('green workflow with skipped proof steps cannot certify a release', () => {
     for (const step of job.steps) {
       for (const result of ['skipped', 'failure', 'cancelled', undefined]) {
         const bad = structuredClone(jobs);
-        bad.find(j => j.name === job.name).steps.find(s => s.name === step.name).conclusion = result;
+        const changed = bad.find(j => j.name === job.name);
+        changed.steps.find(s => s.name === step.name).conclusion = result;
         assert.throws(() => requireJobs(bad), /Missing .* proof/, job.name + ': ' + step.name);
       }
     }
