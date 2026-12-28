@@ -912,11 +912,15 @@ A subscriber reports errors while applying transactions or synchronizing objects
 The subscription might also have been disabled by its operator. Check the subscriber log
 before drawing conclusions about why it stopped.
 
-pg_sage compares each subscription in the current database with its last complete reading.
-The first reading after a restart establishes the baseline for an enabled subscription.
+Each database saves the last acknowledged counters by subscription OID in
+`sage.subscription_observation`. A restart resumes from that reading. When an enabled
+subscription has no saved reading, its first sample establishes a baseline. A new error
+and its counters commit together. If the finding write fails, pg_sage retries the delta
+on the next complete reading without counting successful writes for other OIDs twice.
+
 Unreadable counters keep an existing finding open. After a statistics reset, only errors
-since the reset count. pg_sage compares readings by subscription OID, so renaming one
-cannot transfer its error counts to another.
+since the reset count. Resetting counters while the subscription remains disabled leaves
+its existing alert open. An intentionally paused subscription with no errors stays quiet.
 
 **Alert identity and upgrades**
 
@@ -941,9 +945,14 @@ key and its row records `status=resolved` and `detail.resolution=identity_retire
 Recovery remains unverified. A separate alert may describe a replacement. A normal
 recovery requires a complete reading of the same identity.
 
-If a database has over 200 subscriptions, pg_sage marks the subscription reading
-unavailable. Existing alerts stay open. New error and lag checks resume when the
-catalog fits within the limit.
+Queued alerts recheck the original database, subscription OID and name, current finding
+and suppression before delivery. A gap pauses a new alert and skips reminders. If the
+database cannot be read, a first critical alert may report the earlier observation
+without the subscription name or SQL.
+
+Above 200 subscriptions, pg_sage discards the initial partial list and streams the full
+catalog in groups of 200 under one time budget. A timeout leaves existing alerts open
+until the next complete reading.
 
 - PostgreSQL 14 lacks these counters. This finding is unavailable on 14.
 - PostgreSQL 15–18 report `apply_error_count` and `sync_error_count` (table sync).
