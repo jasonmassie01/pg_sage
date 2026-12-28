@@ -208,3 +208,28 @@ func TestRepoAllowlistPG15GatedRulesWithNoSkips(t *testing.T) {
 		}
 	}
 }
+
+func TestUpgradeFixtureSkipScope(t *testing.T) {
+	t.Parallel()
+	rules := repoRules(t)
+	const reason = "this fixture requires a source older than 18"
+	const wrong = "no known major above it to plan an upgrade to"
+	for _, c := range []struct {
+		pkg, name, text string
+		fixed           bool
+	}{
+		{"internal/upgradecheck", "TestRun_HappyPathFixture", reason, true},
+		{"internal/api", "TestUpgradeBriefMCP_LiveFactsRatesAndDeltaStore", reason, true},
+		{"internal/upgradecheck", "TestRun_HappyPathFixture", wrong, false},
+		{"internal/api", "TestUpgradeBriefMCP_LiveFactsRatesAndDeltaStore", wrong, false},
+		{"internal/upgradecheck", "TestPG19EvidenceSlotAndSubscriber", reason, false},
+	} {
+		stream := skipStream(t, c.pkg, c.name, c.text)
+		for _, pg := range allMajors {
+			report := checkRepoAt(t, rules, pg, stream)
+			if (len(report.Allowed) == 1) != (pg >= 18 && c.fixed) {
+				t.Errorf("%s %q on PG%d allowed=%v", c.name, c.text, pg, report.Allowed)
+			}
+		}
+	}
+}

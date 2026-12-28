@@ -240,7 +240,9 @@ var versionSpecificClaims = map[string]string{
 	"docs/sage-sre-permissions-and-data-flow.md|PG14-16": "pg_stat_bgwriter before 17",
 	"docs/hint-verification.md|PG14-16":                  "pg_hint_plan 1.7 builds",
 	"docs/managed-clouds.md|PostgreSQL 14 to 16":         "no MAINTAIN privilege before 17",
-	"docs/agent-safety-bench.md|PG14, 15, 16 and 18":     "the integration-matrix legs",
+	"docs/agent-safety-bench.md|PG14, 15, 16, 18 and 19": "the integration-matrix legs",
+	"docs/azure.md|PostgreSQL 14–18":                     "live test dated 2026-09-27",
+	"docs/configuration.md|PostgreSQL 14-18":             "historical logwatch corpus before PG19",
 	"docs/azure.md|PostgreSQL 11–13":                     "majors Azure offers, unsupported",
 }
 
