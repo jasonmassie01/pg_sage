@@ -11,12 +11,12 @@ import (
 
 // No concurrent access tests: normalizeServerVersion is a pure function.
 
-// Boundary (migration-12): a bare major from 14 to 18 is scaled to
-// server_version_num; server_version_num from 140000 to 189999 passes.
+// Boundary (migration-12): a bare major from 14 to 19 is scaled to
+// server_version_num; server_version_num from 140000 to 199999 passes.
 func TestNormalizeServerVersionAcceptsSupportedForms(t *testing.T) {
 	cases := map[int]int{
-		14: 140000, 15: 150000, 18: 180000,
-		140000: 140000, 170004: 170004, 189999: 189999,
+		14: 140000, 15: 150000, 18: 180000, 19: 190000,
+		140000: 140000, 170004: 170004, 189999: 189999, 190000: 190000, 199999: 199999,
 	}
 	for in, want := range cases {
 		got, err := normalizeServerVersion(in)
@@ -30,7 +30,7 @@ func TestNormalizeServerVersionAcceptsSupportedForms(t *testing.T) {
 // request whose message names both forms.
 func TestNormalizeServerVersionRejectsUnsupported(t *testing.T) {
 	for _, in := range []int{
-		-1, 1, 9, 13, 19, 100, 139999, 130000, 190000, 1999999,
+		-1, 1, 9, 13, 20, 100, 139999, 130000, 200000, 1999999,
 	} {
 		got, err := normalizeServerVersion(in)
 		if err == nil {
@@ -41,7 +41,7 @@ func TestNormalizeServerVersionRejectsUnsupported(t *testing.T) {
 			t.Errorf("normalizeServerVersion(%d) error %v is not ErrInvalid", in, err)
 		}
 		msg := err.Error()
-		if !strings.Contains(msg, "14 to 18") || !strings.Contains(msg, "140000 to 189999") {
+		if !strings.Contains(msg, "14 to 19") || !strings.Contains(msg, "140000 to 199999") {
 			t.Errorf("normalizeServerVersion(%d) error %q does not name the accepted forms",
 				in, msg)
 		}

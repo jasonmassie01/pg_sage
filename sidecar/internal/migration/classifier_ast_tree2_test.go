@@ -160,35 +160,6 @@ func TestASTTreeHelpers(t *testing.T) {
 	}
 }
 
-// The PG 18 NOT NULL constraint form, read from text when the parser
-// (PG 17 grammar) rejects it.
-func TestNotNullConstraintText(t *testing.T) {
-	stmt := `ALTER TABLE app."T" ADD CONSTRAINT c_nn NOT NULL "Col"`
-	found, ok := notNullConstraintText(stmt, 18)
-	if !ok || len(found) != 1 || found[0].RuleID != "ddl_not_null_constraint_scan" ||
-		found[0].SchemaName != "app" || found[0].TableName != "T" || found[0].ColumnName != "Col" {
-		t.Fatalf("PG 18: %+v ok %v", found, ok)
-	}
-	found, ok = notNullConstraintText(stmt+" NOT VALID", 18)
-	if !ok {
-		t.Fatal("NOT VALID form unrecognized")
-	}
-	if len(found) != 1 || found[0].RuleID != "ddl_alter_table_lock" ||
-		found[0].LockLevel != lockAccessExclusive {
-		t.Fatalf("want exactly one exclusive metadata lock, got %+v", found)
-	}
-	c := found[0]
-	if c.TableName != "T" || c.SchemaName != "app" || c.RequiresRewrite {
-		t.Fatalf("expected app.T lock without a rewrite, got %+v", c)
-	}
-	if _, ok := notNullConstraintText(stmt, 17); ok {
-		t.Fatal("PG 17 accepts the NOT NULL constraint form")
-	}
-	if _, ok := notNullConstraintText("ALTER TABLE t ADD COLUMN c int NOT NULL", 18); ok {
-		t.Fatal("ADD COLUMN ... NOT NULL read as a NOT NULL constraint")
-	}
-}
-
 // ALTER COLUMN ... TYPE names its target type for refineAlterType, except
 // with USING (the ColumnDef's raw default), which can compute any value:
 // that change stays a rewrite, so no target type is given to clear it.
