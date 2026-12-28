@@ -79,6 +79,13 @@ func proposeTx(
 	if err != nil {
 		return ProposeResult{}, err
 	}
+	if (p.Category == "unused_index" || p.Category == "duplicate_index") &&
+		ActionType(p.ForwardSQL) == "drop_index" {
+		res, err := guardIndexObservation(ctx, tx, p, latest, source)
+		if err != nil || res.Outcome != "" {
+			return res, err
+		}
+	}
 	hash := ContentHash(p)
 	// A terminal record remains immutable. On fresh analyzer evidence a
 	// timed-out failure may start a new, unapproved proposal. A rollback

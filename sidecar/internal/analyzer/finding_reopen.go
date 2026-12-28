@@ -112,7 +112,10 @@ func openOrReopen(
 		case afterActionStale:
 			return outcomeSkipped, nil
 		case afterActionReopen:
-			return reopenAfterAction(ctx, pool, f, last)
+			// Another drop needs a fresh review, even if it has the same SQL.
+			if !dropProposalCategories[f.Category] {
+				return reopenAfterAction(ctx, pool, f, last)
+			}
 		}
 	}
 	detailJSON, err := findingDetailJSON(f)
