@@ -83,7 +83,8 @@ func (m astMapper) alterTable(s *pg_query.AlterTableStmt) ([]DDLClassification, 
 	if s.GetObjtype() != pg_query.ObjectType_OBJECT_TABLE {
 		rv = nil
 	}
-	if known && len(found) == 0 && lock != "" {
+	// A second, unrecognized clause cannot erase a known sibling's lock.
+	if (known || len(s.GetCmds()) > 1) && len(found) == 0 && lock != "" {
 		found = append(found, m.rule(metadataRule(lock), rv))
 	}
 	for i := range found {

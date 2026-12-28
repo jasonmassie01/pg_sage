@@ -3,7 +3,10 @@ package migration
 import (
 	"context"
 	"errors"
+	"regexp"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -97,6 +100,7 @@ func (ra *RiskAssessor) Assess(
 			ra.resolveTableSchema(ctx, risk, c.SessionRole)
 		}
 		if c.TableName != "" && !risk.NameAmbiguous {
+			ra.refineConditionalAdd(ctx, c, risk)
 			ra.fetchTableStats(ctx, risk)
 			ra.fetchPendingLocks(ctx, risk)
 		}
@@ -115,4 +119,31 @@ func (ra *RiskAssessor) Assess(
 	raiseCertainFailure(risk)
 	risk.EstimatedLockMs = estimateLockDuration(risk)
 	return risk, nil
+}
+
+var reConditionalColumn = regexp.MustCompile(`(?i)^ADD\s+(?:COLUMN\s+)?IF\s+NOT\s+EXISTS\s+`)
+
+// IF NOT EXISTS still locks the table. Only downgrade the certain row failure
+// when this exact column is present now, on the resolved relation.
+func (ra *RiskAssessor) refineConditionalAdd(ctx context.Context, c DDLClassification, r *DDLRisk) {
+	if c.RuleID != ruleAddColumnNotNull || c.ColumnName == "" || r.SchemaName == "" {
+		return
+	}
+	m := reAlterTableRest.FindStringSubmatch(c.Statement)
+	if m == nil || hasTopLevelComma(m[3]) || !reConditionalColumn.MatchString(m[3]) {
+		return
+	}
+	var colType string
+	err := ra.catalog().QueryRow(ctx, columnTypeSQL, r.SchemaName, r.TableName, c.ColumnName).Scan(&colType)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return
+	}
+	if err != nil {
+		r.noteReadErr(err)
+		return
+	}
+	r.RuleID = "ddl_alter_table_lock"
+	r.Description = "This column already exists. The conditional addition still needs " +
+		"an exclusive lock."
+	r.SafeAlternative = "Check the existing definition before deciding whether a change is needed."
 }

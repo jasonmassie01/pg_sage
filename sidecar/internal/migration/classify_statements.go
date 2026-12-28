@@ -151,6 +151,10 @@ var regexRules = NewRegexClassifier()
 // additive allowlist as the only proof of a safe form (migration-04a).
 func regexStatement(stmt string, _ int) ([]DDLClassification, bool) {
 	found := regexRules.classifyStatement(stmt)
+	if reAlterTable.MatchString(stmt) && hasTopLevelComma(stmt) {
+		// A rule covering one clause cannot establish the meaning of all.
+		return found, provenAdditive(stmt)
+	}
 	return found, len(found) > 0 || provenAdditive(stmt)
 }
 

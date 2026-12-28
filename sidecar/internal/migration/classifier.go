@@ -42,6 +42,18 @@ func (rc *RegexClassifier) classifyStatement(sql string) []DDLClassification {
 	}
 	results = append(results, rc.matchDropRules(sql)...)
 	results = append(results, rc.matchMaintenanceRules(sql)...)
+	if reAlterTable.MatchString(sql) && hasTopLevelComma(sql) {
+		// An ADD can take ACCESS EXCLUSIVE even when the only matched rule
+		// is a foreign key. Do not inherit the weakest subcommand's lock.
+		if len(results) == 0 {
+			c := newClassification(rc.ruleByID("ddl_alter_table_lock"), sql)
+			fillTableFromAlter(sql, &c)
+			results = append(results, c)
+		}
+		for i := range results {
+			results[i].LockLevel = lockAccessExclusive
+		}
+	}
 	return results
 }
 
