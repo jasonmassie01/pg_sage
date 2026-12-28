@@ -72,8 +72,20 @@ var versionSQL = Tag + `SELECT current_setting('server_version_num')::int`
 
 // Detect runs the case when it is due and returns its findings.
 func (m *Monitor) Detect(ctx context.Context) ([]analyzer.Finding, error) {
+	findings, _, err := m.DetectEvaluated(ctx)
+	return findings, err
+}
+
+// DetectEvaluated returns the coverage of this run, even if a second caller
+// checks the daily timer before the first consumes its findings.
+func (m *Monitor) DetectEvaluated(ctx context.Context) ([]analyzer.Finding, []string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	findings, err := m.detectLocked(ctx)
+	return findings, append([]string(nil), m.evaluated...), err
+}
+
+func (m *Monitor) detectLocked(ctx context.Context) ([]analyzer.Finding, error) {
 	m.evaluated = nil
 	if m.pool == nil {
 		return nil, ErrNoPool
