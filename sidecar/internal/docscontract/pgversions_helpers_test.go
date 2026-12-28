@@ -242,7 +242,7 @@ var versionSpecificClaims = map[string]string{
 	"docs/managed-clouds.md|PostgreSQL 14 to 16":         "no MAINTAIN privilege before 17",
 	"docs/agent-safety-bench.md|PG14, 15, 16, 18 and 19": "the integration-matrix legs",
 	"docs/azure.md|PostgreSQL 14–18":                     "live test dated 2026-09-27",
-	"docs/configuration.md|PostgreSQL 14-18":             "historical logwatch corpus before PG19",
+	"docs/configuration.md|PostgreSQL 14-18":             "32-bit member offsets and historical log records",
 	"docs/azure.md|PostgreSQL 11–13":                     "majors Azure offers, unsupported",
 }
 

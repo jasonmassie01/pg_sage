@@ -1127,7 +1127,7 @@ crash that dropped them), or whose catalog row pg_sage may not read (SQLSTATE 42
 is unscored at the horizon with that reason; it is never an error of the pass and never
 counted. The reads are bounded catalog and statistics reads (`pg_class`, `pg_stat_user_tables`,
 `pg_stat_database`, `pg_statistic_ext`, visible to `pg_monitor`) on each database's own pool,
-on PostgreSQL 14 to 18.
+on PostgreSQL 14 to 19.
 
 Verdicts map by the family's rule: `improved` is correct (hygiene: a `neutral` that held is
 correct too), `regressed` or an operator's rollback is incorrect, a tuning `neutral` is
@@ -2422,7 +2422,7 @@ and the catalog, never from evidence or an LLM.
   change re-queued after a rejection has its own decision and its approval
   card keeps the gate's reason and tier. A park that stays parked stays one
   episode. Rows written before the upgrade gain `candidate_key` at their next
-  repeat. Per database; PostgreSQL 14 to 18 behave the same.
+  repeat. Per database; PostgreSQL 14 to 19 use the same rule.
 
 #### Retention contracts
 
@@ -3070,7 +3070,7 @@ which resets the age, so below that setting the XID runway is bounded by freezin
 fast transactions consume XIDs: a busy, healthy cluster opens no wraparound finding. The
 XID (multixact) trend is projected only once the cluster's oldest age is at or past
 `autovacuum_freeze_max_age` (`autovacuum_multixact_freeze_max_age`), read with
-`current_setting` (postmaster-level on PostgreSQL 14-18; managed providers expose it the same
+`current_setting` (postmaster-level on PostgreSQL 14-19; managed providers expose it the same
 way). Past it, the projection uses the net age slope (the age's own trend, freezing included)
 when it is known and rising, else the consumption rate; the finding's detail records
 `freeze_max_age`, `age`, `gate`, `projection_basis` (`net_age_slope` or `consumption_rate`),
@@ -3082,8 +3082,11 @@ cluster below the setting resolves on its first measured tick.
 
 #### Multixact member space
 
-Multixact members (the transactions that share a row lock: `SELECT ... FOR SHARE` or
-`FOR KEY SHARE`, foreign key checks) live in a 32-bit offset space of their own, which fills
+PostgreSQL 19 uses 64-bit MultiXact member offsets. The legacy member-space calculation
+below is for earlier versions. Do not use it to schedule an intervention on a 19 server.
+
+On older versions, MultiXact members track transactions that share a row lock. Examples
+include foreign key checks and `SELECT ... FOR SHARE`. Their 32-bit offset space fills
 independently of the multixact age above. On PostgreSQL 14-18 autovacuum starts freezing
 multixacts aggressively once half of it (2^31 members) is in use, whatever
 `autovacuum_multixact_freeze_max_age` says, and PostgreSQL refuses new multixacts when it
@@ -4001,7 +4004,7 @@ detection (`migration.log_detection`) reads the same watcher and stays opt-in. T
 override API takes `true`, `false` or `auto`, and `GET /api/v1/deployment/status` reports
 `readers.logwatch_mode`.
 
-**Requirements.** PostgreSQL 14-18. The server must write log files pg_sage can parse:
+**Requirements.** PostgreSQL 14-19. The server must write log files pg_sage can parse:
 
 | Setting | Needed value | Why |
 |---|---|---|
@@ -4475,7 +4478,7 @@ measured `rollup_bytes` (with `history.store: meta`, its share of the store's ta
 Each clean verification stores a checkpoint in `sage.audit_chain_checkpoint`
 of the monitored database: the position and hash of the head it reached.
 The table keeps the newest 100 checkpoints per chain, plus the newest full
-one. It needs no superuser and behaves the same on PostgreSQL 14-18 and on
+one. It needs no superuser and behaves the same on PostgreSQL 14-19 and on
 managed providers.
 
 - **incremental**: verifies only the links after the newest checkpoint, and
@@ -4603,7 +4606,7 @@ stubs sent) and `lanes`: per source and chain, `cursor`, `head`, `lag`
 (head minus cursor at the last attempt), `state` (`ok`, `failing`,
 `poisoned`, `regressed`), `consecutive_failures` and `last_error`. A lane
 with an empty `chain` is a source whose chains could not be listed (an
-unreachable database). PostgreSQL 14-18 behave the same.
+unreachable database). PostgreSQL 14-19 use the same rule.
 
 ### SIEM transport security
 

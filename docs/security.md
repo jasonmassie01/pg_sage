@@ -19,7 +19,7 @@ row-level security and holds every agent role, so startup logs a warning and the
 posture check raises AP-14 ([agent governance](agent-governance.md)). On managed
 services, `rds_superuser`, `cloudsqlsuperuser`, `azure_pg_admin` and the like are
 admin roles to run these grants from, not roles to run pg_sage as. The grants are
-the same on PostgreSQL 14 to 18.
+the same on PostgreSQL 14 to 19.
 
 ```sql
 CREATE USER sage_agent WITH PASSWORD 'YOUR_PASSWORD';
@@ -1773,7 +1773,7 @@ checkpoint events with `GET /api/v1/audit/evidence/key`. See
 [Signed checkpoints and pruning](configuration.md#signed-checkpoints-and-pruning).
 
 The canonical text a link hashes is pinned by golden hashes in CI on
-PostgreSQL 14-18 and under non-default `TimeZone`, `DateStyle`,
+PostgreSQL 14-19 and under non-default `TimeZone`, `DateStyle`,
 `extra_float_digits`, `IntervalStyle` and `bytea_output`, and the types of
 the hashed columns are pinned per payload version: a change to either
 needs a new payload version, never a silent rehash of the trail.

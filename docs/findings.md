@@ -108,7 +108,7 @@ and recreated under the same name (new oid), also restarts it. The finding shows
 
 The clock survives sidecar restarts. The window is measured from the first persisted
 zero-scan sighting, kept in `sage.unused_index_clock` (one row per index at zero scans, in
-each database's own sage schema in fleet mode; PG 14-18). A row counts only while the
+each database's own sage schema in fleet mode; PG 14-19). A row counts only while the
 index has the same oid. Until the analyzer has read that table, no `unused_index` finding
 resolves. An open zero-scan finding from before the table existed gets its clock from the
 earliest day of snapshot history that shows the same index continuously at zero scans
@@ -725,7 +725,7 @@ cycle than `analyzer.self_cost_budget_ms` (default 3000 ms, 5% of one core at th
 default 60 s collector interval). pg_sage does not hide from `pg_stat_statements`: every
 statement it sends carries the `/* pg_sage */` tag after its first keyword (after the
 opening parenthesis of a parenthesized query; every statement of a multi-statement query
-gets its own), where `pg_stat_statements` keeps it on PostgreSQL 14 to 18, and each
+gets its own), where `pg_stat_statements` keeps it on PostgreSQL 14 to 19, and each
 analyzer cycle sums those entries' execution and planning time for this database since the previous cycle.
 The finding also gives statements, shared blocks, sage-table rows read and written per
 cycle and the sage schema's size. Without `pg_stat_statements`, after a statistics reset,
@@ -1828,7 +1828,7 @@ its `total`.
 
 The runway monitor keys the cluster by `pg_control_system()`'s system
 identifier and the postmaster start time, which the WAL runway probe
-already reads (no new SQL; PostgreSQL 14-18 and managed providers alike).
+already reads (no new SQL; PostgreSQL 14-19 and managed providers alike).
 A restored clone shares the identifier but not the start, so it is its own
 cluster. Without the identifier (the grant above is missing) each database
 reports its cluster runways itself, logged once; the forecasts then also

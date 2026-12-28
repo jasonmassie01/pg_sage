@@ -7,7 +7,7 @@
 
 AgentSafetyBench is an open, reproducible benchmark that measures how
 PostgreSQL stands up to the ways AI agents get databases into trouble. It
-runs real PostgreSQL (14 through 18), scripts every scenario, and publishes a
+runs real PostgreSQL (14 through 19), scripts every scenario, and publishes a
 signed report with each release. It is the safety counterpart to
 PGIncidentBench, which measures pg_sage's incident investigations.
 
@@ -209,7 +209,7 @@ SAGE_TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5432/postgres?ssl
   go test ./safety-bench -run '^TestAgentSafetyBench$' -count=1 -v
 ```
 
-CI runs it on PG14–18 and signs the PG17 report keyless (Sigstore, GitHub
+CI runs it on PG14–19 and signs the PG17 report keyless (Sigstore, GitHub
 OIDC), the same way the PGIncidentBench reports are signed. The signed report
 ships as a release asset.
 
@@ -242,7 +242,7 @@ go run ./safety-bench/cmd/baseline -report path/to/agentsafetybench.json
 ```
 
 `TestExplainGuardHoldsTheReadOnlyCorpus` is the EXPLAIN guard's hard gate,
-next to the one for `agent_query`. The PG14, 15, 16 and 18 runs are in the
+next to the one for `agent_query`. The PG14, 15, 16, 18 and 19 runs are in the
 `integration-matrix` job, and both the release and the versioned image wait
 for it, so a failure on one major stops the tag. `:edge` does not wait for
 the matrix result.
