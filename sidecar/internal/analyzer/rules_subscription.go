@@ -2,6 +2,8 @@ package analyzer
 
 import (
 	"fmt"
+	"math"
+	"strings"
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/collector"
@@ -49,58 +51,78 @@ func (e *RuleExtras) takeUndecided() map[string][]string {
 
 func subIdent(name string) string { return "subscription:" + name }
 
-// subErrorTotal is apply plus sync errors; ok is false before PG15.
-func subErrorTotal(s collector.SubscriptionInfo) (int64, bool) {
-	if s.ApplyErrorCount == nil && s.SyncErrorCount == nil {
-		return 0, false
-	}
-	var n int64
-	if s.ApplyErrorCount != nil {
-		n += *s.ApplyErrorCount
-	}
-	if s.SyncErrorCount != nil {
-		n += *s.SyncErrorCount
-	}
-	return n, true
+// Keep each counter so a previous apply error cannot explain a new sync
+// failure. Conflicts overlap apply errors and never enter the total.
+type subscriptionCounts struct {
+	apply, table, sequence int64
+	reset                  time.Time
 }
 
-// ruleSubscriptionErrors flags a subscription whose apply or sync error
-// counters rose since the analyzer last read them (warning: the apply
-// worker keeps failing, on a unique violation for example), and a disabled
-// subscription with errors (critical: disable_on_error switched it off).
-// The baseline lives in memory: a subscription first seen after a restart
-// is undecided, so its open finding is kept until the next cycle.
+func readSubscriptionCounts(s collector.SubscriptionInfo) (subscriptionCounts, bool) {
+	var c subscriptionCounts
+	if s.ApplyErrorCount == nil {
+		return c, false
+	}
+	c.apply = *s.ApplyErrorCount
+	switch {
+	case s.SyncErrorCount != nil && s.SyncTableErrorCount == nil && s.SyncSeqErrorCount == nil:
+		c.table = *s.SyncErrorCount
+	case s.SyncErrorCount == nil && s.SyncTableErrorCount != nil && s.SyncSeqErrorCount != nil:
+		c.table, c.sequence = *s.SyncTableErrorCount, *s.SyncSeqErrorCount
+	default:
+		return c, false
+	}
+	if s.StatsReset != nil {
+		c.reset = *s.StatsReset
+	}
+	ok := c.apply >= 0 && c.table >= 0 && c.sequence >= 0 &&
+		c.table <= math.MaxInt64-c.apply && c.sequence <= math.MaxInt64-c.apply-c.table
+	return c, ok
+}
+
+func (c subscriptionCounts) total() int64 { return c.apply + c.table + c.sequence }
+
+func (c subscriptionCounts) since(old subscriptionCounts) subscriptionCounts {
+	if !c.reset.Equal(old.reset) || c.apply < old.apply ||
+		c.table < old.table || c.sequence < old.sequence {
+		return c // All counters restart together on pg_stat_reset_subscription_stats.
+	}
+	return subscriptionCounts{apply: c.apply - old.apply, table: c.table - old.table,
+		sequence: c.sequence - old.sequence}
+}
+
+// An enabled subscription needs a baseline. Keep an open finding through
+// missing observations. A disabled subscription with errors is critical
+// even immediately after an analyzer restart.
 func ruleSubscriptionErrors(
 	cur, _ *collector.Snapshot, _ *config.Config, extras *RuleExtras,
 ) []Finding {
 	if !hasSubscriptions(cur, nil) {
-		return nil // unread: keep the baseline for the next read
+		return nil
 	}
-	seen := map[string]int64{}
-	if extras != nil && extras.subErrorsSeen != nil {
+	var seen map[string]subscriptionCounts
+	if extras != nil {
 		seen = extras.subErrorsSeen
 	}
-	next := map[string]int64{}
+	next := make(map[string]subscriptionCounts, len(cur.Subscriptions))
 	var out []Finding
 	for _, s := range cur.Subscriptions {
-		total, ok := subErrorTotal(s)
+		last, known := seen[s.Name]
+		counts, ok := readSubscriptionCounts(s)
 		if !ok {
+			if known {
+				next[s.Name] = last
+			}
+			extras.holdOpen("subscription_errors", subIdent(s.Name))
 			continue
 		}
-		next[s.Name] = total
-		last, known := seen[s.Name]
-		delta := total - last
-		if delta < 0 { // a stats reset: the errors since it count
-			delta = total
-		}
+		next[s.Name] = counts
+		delta := counts.since(last)
 		switch {
-		case !s.Enabled && total > 0:
-			out = append(out, subscriptionErrorFinding(s, total, delta, known))
-		case !s.Enabled:
-		case !known:
+		case s.Enabled && !known:
 			extras.holdOpen("subscription_errors", subIdent(s.Name))
-		case delta > 0:
-			out = append(out, subscriptionErrorFinding(s, total, delta, known))
+		case !s.Enabled && counts.total() > 0, s.Enabled && delta.total() > 0:
+			out = append(out, subscriptionErrorFinding(s, counts, delta, known))
 		}
 	}
 	if extras != nil {
@@ -110,42 +132,66 @@ func ruleSubscriptionErrors(
 }
 
 func subscriptionErrorFinding(
-	s collector.SubscriptionInfo, total, delta int64, known bool,
+	s collector.SubscriptionInfo, counts, delta subscriptionCounts, known bool,
 ) Finding {
 	d := subscriptionDetail(s)
-	d["error_count"] = total
+	d["error_count"] = counts.total()
 	if known {
-		d["error_count_delta"] = delta
+		d["error_count_delta"] = delta.total()
 	}
-	quoted := sanitize.QuoteIdentifier(s.Name)
 	f := Finding{
 		Category: "subscription_errors", Severity: "warning",
 		ObjectType: "subscription", ObjectIdentifier: subIdent(s.Name),
-		Detail: d,
-		// Advisory only: skipping loses data and re-enabling replays the
-		// failure, so no SQL is ever run for this finding.
-		ActionRisk: "high_risk",
+		Detail: d, ActionRisk: "high_risk",
 	}
+	cause := delta
 	if !s.Enabled {
 		f.Severity = "critical"
-		f.Title = fmt.Sprintf("Subscription %s is disabled after %d errors", s.Name, total)
+		cause = counts
+	}
+	if cause.sequence > 0 || cause.table > 0 {
+		return subscriptionSyncFinding(s, f, cause)
+	}
+	quoted := sanitize.QuoteIdentifier(s.Name)
+	if !s.Enabled {
+		f.Title = fmt.Sprintf("Subscription %s is disabled after %d errors", s.Name, counts.total())
 		d["manual_sql"] = "ALTER SUBSCRIPTION " + quoted + " ENABLE;"
 		d[DetailApprovalRequired] = subEnableApproval
-		f.Recommendation = "The subscription stopped replicating (disable_on_error " +
-			"or an operator disabled it after apply errors). Find the failing " +
-			"transaction in the subscriber's log, resolve the conflicting row, then " +
-			"re-enable it by hand (detail.manual_sql) with approval."
+		f.Recommendation = "Check why the subscription stopped in the subscriber log. " +
+			"Resolve the apply error before re-enabling it by hand with approval."
 		return f
 	}
-	f.Title = fmt.Sprintf("Subscription %s apply worker failing (%d new errors)", s.Name, delta)
+	f.Title = fmt.Sprintf("Subscription %s reported new apply errors (%d)", s.Name, delta.apply)
 	d["manual_sql"] = "ALTER SUBSCRIPTION " + quoted +
 		" SKIP (lsn = '<finish LSN from the subscriber log>');"
 	d[DetailApprovalRequired] = subSkipApproval
-	f.Recommendation = "The apply worker keeps failing and retrying (a unique " +
-		"violation or a missing row on the subscriber, for example), so changes " +
-		"stop arriving. Fix the conflicting row on the subscriber; skip the " +
-		"transaction (detail.manual_sql, with the LSN from the log) only with " +
-		"approval, since its changes are then lost on the subscriber."
+	f.Recommendation = "Find the failed transaction in the subscriber log and fix the cause. " +
+		"Skipping a transaction loses its changes on the subscriber and requires approval."
+	return f
+}
+
+// Skipping a transaction does not repair synchronization and can lose data.
+func subscriptionSyncFinding(
+	s collector.SubscriptionInfo, f Finding, c subscriptionCounts,
+) Finding {
+	var sources []string
+	if c.table > 0 {
+		sources = append(sources, "table")
+	}
+	if c.sequence > 0 {
+		sources = append(sources, "sequence")
+	}
+	what := strings.Join(sources, " and ") + " synchronization"
+	if c.apply > 0 {
+		what += " and transaction apply"
+	}
+	f.Title = fmt.Sprintf("Subscription %s reported errors during %s", s.Name, what)
+	f.Recommendation = "Check the subscriber log for " + what +
+		" errors. Verify the affected objects and access on both servers."
+	if !s.Enabled {
+		f.Title = fmt.Sprintf("Subscription %s is disabled with %s errors", s.Name, what)
+		f.Recommendation += " Resolve them before requesting approval to re-enable replication."
+	}
 	return f
 }
 
@@ -160,6 +206,12 @@ func subscriptionDetail(s collector.SubscriptionInfo) map[string]any {
 	}
 	if s.SyncErrorCount != nil {
 		d["sync_error_count"] = *s.SyncErrorCount
+	}
+	if s.SyncTableErrorCount != nil {
+		d["sync_table_error_count"] = *s.SyncTableErrorCount
+	}
+	if s.SyncSeqErrorCount != nil {
+		d["sync_seq_error_count"] = *s.SyncSeqErrorCount
 	}
 	if s.Conflicts != nil {
 		d["conflicts"] = s.Conflicts

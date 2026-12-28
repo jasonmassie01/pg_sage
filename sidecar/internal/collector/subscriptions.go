@@ -20,10 +20,13 @@ type SubscriptionInfo struct {
 	LatestEndLSN       *string    `json:"latest_end_lsn,omitempty"`
 	LatestEndTime      *time.Time `json:"latest_end_time,omitempty"`
 	LastMsgReceiptTime *time.Time `json:"last_msg_receipt_time,omitempty"`
-	// ApplyErrorCount and SyncErrorCount come from
-	// pg_stat_subscription_stats (PG15+); nil before.
-	ApplyErrorCount *int64 `json:"apply_error_count,omitempty"`
-	SyncErrorCount  *int64 `json:"sync_error_count,omitempty"`
+	// PG15–18 report table synchronization under the original name.
+	// PG19 has distinct table and sequence counters. PG14 has none.
+	ApplyErrorCount     *int64     `json:"apply_error_count,omitempty"`
+	SyncErrorCount      *int64     `json:"sync_error_count,omitempty"`
+	SyncTableErrorCount *int64     `json:"sync_table_error_count,omitempty"`
+	SyncSeqErrorCount   *int64     `json:"sync_seq_error_count,omitempty"`
+	StatsReset          *time.Time `json:"stats_reset,omitempty"`
 	// Conflicts are the PG18+ confl_* counters by column name; nil before.
 	Conflicts map[string]int64 `json:"conflicts,omitempty"`
 }
@@ -31,7 +34,8 @@ type SubscriptionInfo struct {
 // The subscriptions statement reads this database's subscriptions (fleet
 // mode: one row set per database, through subdbid) and each one's leader
 // apply worker: relid IS NULL leaves out table synchronization workers, a
-// NULL leader_pid (PG16+, read by name) parallel apply workers. Only named
+// NULL leader_pid (PG16+, read by name) parallel apply workers. PG19
+// identifies the apply worker explicitly by worker_type. Only named
 // pg_subscription columns are read: the connection string column is not
 // readable by normal roles and holds credentials.
 const subscriptionsSelect = sageTag + `
@@ -44,8 +48,9 @@ const subscriptionsFrom = `
        SELECT st.pid, st.received_lsn, st.latest_end_lsn, st.latest_end_time,
               st.last_msg_receipt_time
          FROM pg_stat_subscription st
-        WHERE st.subid = sub.oid AND st.relid IS NULL
-          AND (to_jsonb(st) ->> 'leader_pid') IS NULL
+        WHERE st.subid = sub.oid`
+
+const subscriptionsWorkerEnd = `
         ORDER BY st.pid NULLS LAST
         LIMIT 1) w ON true`
 
@@ -54,10 +59,9 @@ const subscriptionsWhere = `
  ORDER BY sub.subname
  LIMIT 200`
 
-// subscriptionsStatsCols reads the PG15+ error counters, and the PG18
-// conflict counters by name through to_jsonb (NULL before PG18).
-const subscriptionsStatsCols = `,
-       ss.apply_error_count, ss.sync_error_count,
+// Read the PG18+ conflict counters by name (NULL before PG18).
+const subscriptionsConflicts = `,
+       ss.stats_reset,
        (SELECT jsonb_object_agg(e.key, e.value)
           FROM jsonb_each(to_jsonb(ss)) e
          WHERE e.key LIKE 'confl\_%') AS conflicts`
@@ -68,12 +72,21 @@ const subscriptionsStatsJoin = `
 // subscriptionsSQL is the statement for server_version_num version: before
 // PG15 there is no pg_stat_subscription_stats, so it is not named.
 func subscriptionsSQL(version int) string {
-	if version < 150000 {
-		return subscriptionsSelect + `,
-       NULL::int8, NULL::int8, NULL::jsonb` + subscriptionsFrom + subscriptionsWhere
+	worker := " AND st.relid IS NULL AND (to_jsonb(st) ->> 'leader_pid') IS NULL"
+	stats := ", NULL::int8, NULL::int8, NULL::int8, NULL::int8, NULL::timestamptz, NULL::jsonb"
+	join := ""
+	if version >= 150000 {
+		syncCols := "ss.sync_error_count, NULL::int8, NULL::int8"
+		if version >= 190000 {
+			// A sequence worker also has NULL relid and leader_pid.
+			worker = " AND st.worker_type = 'apply'"
+			syncCols = "NULL::int8, ss.sync_table_error_count, ss.sync_seq_error_count"
+		}
+		stats = ", ss.apply_error_count, " + syncCols + subscriptionsConflicts
+		join = subscriptionsStatsJoin
 	}
-	return subscriptionsSelect + subscriptionsStatsCols + subscriptionsFrom +
-		subscriptionsStatsJoin + subscriptionsWhere
+	return subscriptionsSelect + stats + subscriptionsFrom + worker +
+		subscriptionsWorkerEnd + join + subscriptionsWhere
 }
 
 // collectSubscriptions reads this database's subscriptions; none is an
@@ -93,7 +106,8 @@ func scanSubscriptionRows(rows pgx.Rows) ([]SubscriptionInfo, error) {
 		var s SubscriptionInfo
 		if err := rows.Scan(&s.Name, &s.Enabled, &s.WorkerPID, &s.ReceivedLSN,
 			&s.LatestEndLSN, &s.LatestEndTime, &s.LastMsgReceiptTime,
-			&s.ApplyErrorCount, &s.SyncErrorCount, &s.Conflicts); err != nil {
+			&s.ApplyErrorCount, &s.SyncErrorCount, &s.SyncTableErrorCount, &s.SyncSeqErrorCount,
+			&s.StatsReset, &s.Conflicts); err != nil {
 			return nil, err
 		}
 		subs = append(subs, s)
