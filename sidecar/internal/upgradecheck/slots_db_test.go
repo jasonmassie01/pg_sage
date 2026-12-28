@@ -30,6 +30,9 @@ func TestUpgradeSlotScopeAndRelease(t *testing.T) {
 			t.Fatal("the upgrade check did not return the fixture slot")
 		}
 		tx, in = currentCatalog(t, other)
+		// Keep the method fixed. A new logical deployment also needs
+		// destination checks, independent of sibling slot ownership.
+		in.target.Method = PGUpgrade
 		hidden, err := checkReplication(other.ctx, tx, in)
 		if err != nil || hidden.Status != Pass || hidden.Total != 0 || len(hidden.Rows) != 0 {
 			t.Fatalf("unexpected sibling replication report: %+v, err=%v", hidden, err)
