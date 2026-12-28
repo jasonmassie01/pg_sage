@@ -84,6 +84,13 @@ func (a *Analyzer) runWorkloadAnomaly(ctx context.Context,
 	findings, kept := a.scoreAnomalies(cs, hist, cur.CollectedAt)
 	a.eval.evaluated(CategoryWorkloadAnomaly)
 	a.eval.keep(CategoryWorkloadAnomaly, kept...)
+	if !completeWaitGraph(cur) {
+		// A restart forgets in-memory episodes. Preserve even those wait alerts
+		// on disk that this process has not observed yet.
+		for _, class := range waitClasses {
+			a.eval.keep(CategoryWorkloadAnomaly, MetricWaitSessions+":"+class)
+		}
+	}
 	if err := a.baselines.Accumulate(ctx, a.databaseName, w, cur.CollectedAt,
 		cs.samples); err != nil {
 		a.logFn("WARN", "analyzer: workload_anomaly could not fold %d samples into "+
