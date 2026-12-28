@@ -31,6 +31,7 @@ type subscriptionObservation struct {
 	Sequence        int64      `json:"sequences"`
 	Reset           *time.Time `json:"reset_at"`
 	At              time.Time  `json:"observed_at"`
+	Previous        time.Time  `json:"previous_at,omitzero"`
 	requiresFinding bool
 }
 
@@ -125,7 +126,7 @@ func (e *RuleExtras) compareSubscriptions(cur *collector.Snapshot,
 		if !known || reset || delta.total() > 0 {
 			p.changed[key] = subscriptionObservation{OID: s.OID, Apply: c.apply,
 				Tables: c.table, Sequence: c.sequence, Reset: s.StatsReset, At: at,
-				requiresFinding: c.alert(s.Enabled, known, delta)}
+				Previous: last.At, requiresFinding: c.alert(s.Enabled, known, delta)}
 		}
 	}
 	e.subErrorsSeen = seen
@@ -228,23 +229,41 @@ func (p *subscriptionChanges) saveQuiet(ctx context.Context, pool *pgxpool.Pool)
 	return acknowledgeSubscriptions(ctx, pool, batch)
 }
 
+// A newer sample can still carry a stale delta. Compare the exact
+// predecessor inside the write. Never recreate a retired row from an old
+// measurement, or accept an insert over a concurrently enrolled identity.
+// Lock matching OIDs in order before advancing any existing counters.
 func acknowledgeSubscriptions(ctx context.Context, db findingDB,
 	batch []subscriptionObservation) error {
-	tag, err := db.Exec(ctx, `/* pg_sage analyzer */
-	    INSERT INTO sage.subscription_observation AS prior
-	        (subscription_oid, apply_count, table_count, sequence_count, stats_reset, observed_at)
-	    SELECT oid, apply, tables, sequences, reset_at, observed_at
-	    FROM jsonb_to_recordset($1::jsonb) AS r(oid oid, apply bigint, tables bigint,
-	        sequences bigint, reset_at timestamptz, observed_at timestamptz)
-	    ON CONFLICT (subscription_oid) DO UPDATE
-	    SET apply_count=EXCLUDED.apply_count, table_count=EXCLUDED.table_count,
-	        sequence_count=EXCLUDED.sequence_count, stats_reset=EXCLUDED.stats_reset,
-	        observed_at=EXCLUDED.observed_at
-	    WHERE prior.observed_at < EXCLUDED.observed_at`, batch)
+	var accepted int
+	err := db.QueryRow(ctx, `/* pg_sage analyzer */
+	    WITH incoming AS (
+	        SELECT * FROM jsonb_to_recordset($1::jsonb) AS r(
+	            oid oid, apply bigint, tables bigint, sequences bigint,
+	            reset_at timestamptz, observed_at timestamptz, previous_at timestamptz)
+	    ), enrolled AS (
+	        INSERT INTO sage.subscription_observation
+	            (subscription_oid,apply_count,table_count,sequence_count,stats_reset,observed_at)
+	        SELECT oid,apply,tables,sequences,reset_at,observed_at
+	        FROM incoming WHERE previous_at IS NULL ORDER BY oid
+	        ON CONFLICT (subscription_oid) DO NOTHING RETURNING 1
+	    ), current_rows AS (
+	        SELECT r.* FROM incoming r JOIN sage.subscription_observation p
+	            ON p.subscription_oid=r.oid AND p.observed_at=r.previous_at
+	        WHERE r.observed_at>p.observed_at ORDER BY r.oid FOR UPDATE OF p
+	    ), advanced AS (
+	        UPDATE sage.subscription_observation AS p
+	        SET apply_count=r.apply, table_count=r.tables, sequence_count=r.sequences,
+	            stats_reset=r.reset_at, observed_at=r.observed_at
+	        FROM current_rows r WHERE p.subscription_oid=r.oid AND p.observed_at=r.previous_at
+	        RETURNING 1
+	    )
+	    SELECT (SELECT count(*) FROM enrolled) + (SELECT count(*) FROM advanced)`,
+		batch).Scan(&accepted)
 	if err != nil {
 		return fmt.Errorf("acknowledge subscription counters: %w", err)
 	}
-	if tag.RowsAffected() != int64(len(batch)) {
+	if accepted != len(batch) {
 		return fmt.Errorf("subscription reading superseded by another analyzer")
 	}
 	return nil

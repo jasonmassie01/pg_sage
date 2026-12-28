@@ -1,11 +1,9 @@
 package analyzer
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -43,10 +41,6 @@ func (p *subscriptionChanges) openingGroup(findings []Finding) *subscriptionGrou
 	}
 	g.alerts = findings[:len(g.readings)]
 	g.outcomes = make([]upsertOutcome, len(g.alerts))
-	// Concurrent analyzers must lock the same OIDs in the same order.
-	slices.SortFunc(g.readings, func(a, b subscriptionObservation) int {
-		return cmp.Compare(a.OID, b.OID)
-	})
 	return g
 }
 
