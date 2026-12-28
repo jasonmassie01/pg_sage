@@ -3,6 +3,7 @@ package analyzer
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,6 +51,15 @@ func (e *RuleExtras) takeUndecided() map[string][]string {
 }
 
 func subIdent(name string) string { return "subscription:" + name }
+
+// Names are mutable. Older snapshots without an OID can only match by
+// name against another legacy snapshot. Never bridge those two namespaces.
+func subscriptionKey(s collector.SubscriptionInfo) string {
+	if s.OID == 0 {
+		return "name:" + s.Name
+	}
+	return "oid:" + strconv.FormatUint(uint64(s.OID), 10)
+}
 
 // Keep each counter so a previous apply error cannot explain a new sync
 // failure. Conflicts overlap apply errors and never enter the total.
@@ -107,16 +117,17 @@ func ruleSubscriptionErrors(
 	next := make(map[string]subscriptionCounts, len(cur.Subscriptions))
 	var out []Finding
 	for _, s := range cur.Subscriptions {
-		last, known := seen[s.Name]
+		key := subscriptionKey(s)
+		last, known := seen[key]
 		counts, ok := readSubscriptionCounts(s)
 		if !ok {
 			if known {
-				next[s.Name] = last
+				next[key] = last
 			}
 			extras.holdOpen("subscription_errors", subIdent(s.Name))
 			continue
 		}
-		next[s.Name] = counts
+		next[key] = counts
 		delta := counts.since(last)
 		switch {
 		case s.Enabled && !known:
@@ -216,6 +227,9 @@ func subscriptionDetail(s collector.SubscriptionInfo) map[string]any {
 	if s.Conflicts != nil {
 		d["conflicts"] = s.Conflicts
 	}
+	if s.LastMsgReceiptTime != nil {
+		d["last_msg_receipt_time"] = s.LastMsgReceiptTime.UTC().Format(time.RFC3339)
+	}
 	if s.LatestEndLSN != nil {
 		d["latest_end_lsn"] = *s.LatestEndLSN
 	}
@@ -233,16 +247,21 @@ func subscriptionLagLimit(cfg *config.Config) time.Duration {
 	return time.Duration(m) * time.Minute
 }
 
-// ruleSubscriptionLag flags an enabled subscription whose last report to
-// its publisher (latest_end_time) is older than subscription_lag_minutes,
-// or which had no apply worker in this and the previous snapshot (a failed
-// worker is restarted within seconds, so one snapshot without one is not
-// evidence). An undecided subscription keeps its open finding.
+// Measure recent receipt on the subscriber. The publisher's keepalive
+// clock is a fallback only. Neither timestamp proves missing acknowledgements.
 func ruleSubscriptionLag(
 	cur, prev *collector.Snapshot, cfg *config.Config, extras *RuleExtras,
 ) []Finding {
 	if !hasSubscriptions(cur, nil) {
 		return nil
+	}
+	previous := map[string]collector.SubscriptionInfo{}
+	var elapsed time.Duration
+	if prev != nil && hasSubscriptions(prev, nil) {
+		elapsed = cur.CollectedAt.Sub(prev.CollectedAt)
+		for _, s := range prev.Subscriptions {
+			previous[subscriptionKey(s)] = s
+		}
 	}
 	limit := subscriptionLagLimit(cfg)
 	var out []Finding
@@ -250,42 +269,56 @@ func ruleSubscriptionLag(
 		if !s.Enabled {
 			continue // subscription_errors owns a disabled subscription
 		}
+		old := previous[subscriptionKey(s)]
+		stamp, source := s.LastMsgReceiptTime, "last_msg_receipt_time"
+		if stamp == nil {
+			stamp, source = s.LatestEndTime, "latest_end_time"
+		}
 		switch {
-		case s.WorkerPID == nil && workerGoneBefore(prev, s.Name):
-			out = append(out, subscriptionLagFinding(s, 0, false))
-		case s.WorkerPID == nil || s.LatestEndTime == nil:
+		case s.WorkerPID == nil && old.Enabled && old.WorkerPID == nil:
+			out = append(out, subscriptionLagFinding(s, 0, ""))
+		case s.WorkerPID == nil || stamp == nil || stamp.After(cur.CollectedAt):
 			extras.holdOpen("subscription_lag", subIdent(s.Name))
-		case cur.CollectedAt.Sub(*s.LatestEndTime) >= limit:
-			out = append(out, subscriptionLagFinding(s,
-				cur.CollectedAt.Sub(*s.LatestEndTime), true))
+		case cur.CollectedAt.Sub(*stamp) >= limit:
+			if elapsed > 0 && elapsed < limit && subscriptionAdvanced(old, s) {
+				continue
+			}
+			out = append(out, subscriptionLagFinding(s, cur.CollectedAt.Sub(*stamp), source))
 		}
 	}
 	return out
 }
 
-// workerGoneBefore reports whether prev read the subscription enabled and
-// without an apply worker.
-func workerGoneBefore(prev *collector.Snapshot, name string) bool {
-	if prev == nil || !hasSubscriptions(prev, nil) {
+// Only valid progress on the same subscription can supersede a stale clock.
+// PostgreSQL prints each LSN as two hexadecimal 32-bit words, without padding.
+func subscriptionAdvanced(old, cur collector.SubscriptionInfo) bool {
+	if !old.Enabled || old.WorkerPID == nil || old.ReceivedLSN == nil || cur.ReceivedLSN == nil {
 		return false
 	}
-	for _, s := range prev.Subscriptions {
-		if s.Name == name {
-			return s.Enabled && s.WorkerPID == nil
-		}
+	before, ok1 := subscriptionLSN(*old.ReceivedLSN)
+	after, ok2 := subscriptionLSN(*cur.ReceivedLSN)
+	return ok1 && ok2 && after > before
+}
+
+func subscriptionLSN(s string) (uint64, bool) {
+	hi, lo, ok := strings.Cut(s, "/")
+	if !ok || len(hi) > 8 || len(lo) > 8 {
+		return 0, false
 	}
-	return false
+	h, errH := strconv.ParseUint(hi, 16, 32)
+	l, errL := strconv.ParseUint(lo, 16, 32)
+	return h<<32 | l, errH == nil && errL == nil
 }
 
 func subscriptionLagFinding(s collector.SubscriptionInfo, lag time.Duration,
-	worker bool) Finding {
+	source string) Finding {
 	d := subscriptionDetail(s)
 	f := Finding{
 		Category: "subscription_lag", Severity: "warning",
 		ObjectType: "subscription", ObjectIdentifier: subIdent(s.Name),
 		Detail: d, ActionRisk: "moderate",
 	}
-	if !worker {
+	if source == "" {
 		f.Title = fmt.Sprintf("Subscription %s is enabled but has no apply worker", s.Name)
 		f.Recommendation = "No apply worker ran in two consecutive snapshots. Check " +
 			"the subscriber's log for worker failures, max_logical_replication_workers " +
@@ -293,10 +326,15 @@ func subscriptionLagFinding(s collector.SubscriptionInfo, lag time.Duration,
 		return f
 	}
 	d["lag_seconds"] = lag.Seconds()
-	f.Title = fmt.Sprintf("Subscription %s last reported to its publisher %s ago",
-		s.Name, lag.Round(time.Second))
-	f.Recommendation = "The subscriber has not confirmed WAL to its publisher " +
-		"recently: check the network path, the publisher's walsender, and the " +
-		"apply worker's progress in the subscriber's log."
+	d["lag_source"] = source
+	if source == "last_msg_receipt_time" {
+		f.Title = fmt.Sprintf("Subscription %s last received a message %s ago",
+			s.Name, lag.Round(time.Second))
+	} else {
+		f.Title = fmt.Sprintf("Subscription %s has a publisher keepalive timestamp %s old",
+			s.Name, lag.Round(time.Second))
+	}
+	f.Recommendation = "Compare the publisher and subscriber clocks and check the " +
+		"network path, the publisher's walsender and the apply worker's progress."
 	return f
 }
