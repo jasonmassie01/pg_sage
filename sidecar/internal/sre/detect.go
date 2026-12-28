@@ -99,6 +99,7 @@ type episode struct {
 // reading is one family's poll: whether its condition holds, when it was
 // observed and what was measured against the threshold.
 type reading struct {
+	warming  bool // a hot sample in a new streak cannot establish recovery
 	cond     bool
 	at       time.Time
 	evidence string
@@ -152,6 +153,9 @@ func (d *ReactiveDetector) Triggers(ctx context.Context) ([]Trigger, error) {
 // episode is open. A new episode inside the cooldown is suppressed.
 func (d *ReactiveDetector) step(ctx context.Context, kind TriggerKind,
 	rd reading) (Trigger, bool) {
+	if rd.warming {
+		return Trigger{}, false
+	}
 	e := d.state[kind]
 	if e == nil {
 		e = &episode{}
@@ -290,7 +294,7 @@ func (d *ReactiveDetector) pollLWLock(ctx context.Context) (reading, bool) {
 	}
 	peak, class, event := lwlockPeak(d.sustainedWaits(gs))
 	if peak == 0 {
-		return reading{at: res.ObservedAt}, true
+		return reading{at: res.ObservedAt, warming: len(d.hot) > 0}, true
 	}
 	typ, _, _ := causal.ContentionEvent(event)
 	return reading{cond: true, at: res.ObservedAt, buffer: typ == "Buffer",
