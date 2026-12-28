@@ -141,6 +141,9 @@ type Check struct {
 	SQLState string `json:"sqlstate,omitempty"`
 	// Incomplete flags a gap alongside any risks that were positively observed.
 	Incomplete bool `json:"incomplete,omitempty"`
+	// The live brief composer separates missing catalog evidence from
+	// a complete list of objects whose behavior remains unverified.
+	inventoryGap bool
 	// Skipped names the arms that do not apply here, with why.
 	Skipped []string `json:"skipped,omitempty"`
 }

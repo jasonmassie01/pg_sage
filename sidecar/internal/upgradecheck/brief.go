@@ -150,18 +150,29 @@ type TextReview struct {
 	Reason string `json:"reason"`
 }
 
+// CollationDrift preserves version evidence even without an associated index.
+type CollationDrift struct {
+	Kind     string `json:"kind"`
+	Name     string `json:"name"`
+	Recorded string `json:"recorded"`
+	Actual   string `json:"actual"`
+}
+
 // ReindexSection separates rebuilding keys from validating stored search data.
 // AtLeast marks a lower bound when two capped index inventories may overlap.
 type ReindexSection struct {
 	Section
-	Items       []ReindexStep    `json:"items"`
-	Total       int              `json:"total"`
-	AtLeast     bool             `json:"at_least,omitempty"`
-	Stored      []StoredTextStep `json:"stored,omitempty"`
-	StoredTotal int              `json:"stored_total,omitempty"`
-	Review      []TextReview     `json:"review,omitempty"`
-	ReviewTotal int              `json:"review_total,omitempty"`
-	Skipped     []string         `json:"skipped,omitempty"`
+	Items             []ReindexStep    `json:"items"`
+	Total             int              `json:"total"`
+	AtLeast           bool             `json:"at_least,omitempty"`
+	InventoryComplete bool             `json:"inventory_complete,omitempty"`
+	Drift             []CollationDrift `json:"drift,omitempty"`
+	DriftTotal        int              `json:"drift_total,omitempty"`
+	Stored            []StoredTextStep `json:"stored,omitempty"`
+	StoredTotal       int              `json:"stored_total,omitempty"`
+	Review            []TextReview     `json:"review,omitempty"`
+	ReviewTotal       int              `json:"review_total,omitempty"`
+	Skipped           []string         `json:"skipped,omitempty"`
 }
 
 // HoursEstimate is the DBA work the plan needs, an estimate with its

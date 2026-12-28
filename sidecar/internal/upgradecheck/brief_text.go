@@ -1,6 +1,9 @@
 package upgradecheck
 
-import "slices"
+import (
+	"fmt"
+	"slices"
+)
 
 const verifyIndexResults = "Compare indexed results with a heap scan on the upgraded copy. " +
 	"Include rows omitted by partial predicates. Rehearse repairs and verify again."
@@ -21,11 +24,60 @@ func textReviewAdvice(kind string) string {
 // Legacy text-only recommendations had no table or collation evidence.
 // Incomplete inventories may hide overlap with a text risk.
 func (re ReindexSection) manualIndex(item ReindexStep) bool {
-	return item.Action != ReindexAction || item.Table == "" ||
-		re.AtLeast || re.State != SectionKnown
+	if item.Action != ReindexAction || item.Table == "" || re.AtLeast ||
+		re.Total > len(re.Items) || re.ReviewTotal > len(re.Review) ||
+		(re.State != SectionKnown && !re.InventoryComplete) {
+		return true
+	}
+	return slices.ContainsFunc(re.Review, func(candidate TextReview) bool {
+		return candidate.Name == item.Index
+	})
 }
 
 func (re ReindexSection) needsOperator() bool {
-	return re.StoredTotal > 0 || re.ReviewTotal > 0 || re.AtLeast || re.Total > len(re.Items) ||
-		re.State == SectionUnknown || slices.ContainsFunc(re.Items, re.manualIndex)
+	return re.DriftTotal > 0 || re.StoredTotal > 0 || re.ReviewTotal > 0 ||
+		re.AtLeast || re.Total > len(re.Items) || re.State == SectionUnknown ||
+		slices.ContainsFunc(re.Items, re.manualIndex)
 }
+
+// Use a qualified collation name to distinguish different schemas. Keep the
+// original raw name alongside it in U5 for compatibility with earlier reports.
+func (re *ReindexSection) addDrift(c Check) {
+	for _, r := range c.Rows {
+		if r["kind"] != "collation" && r["kind"] != "database" {
+			continue
+		}
+		name := r["qualified"]
+		if name == "" {
+			name = r["name"]
+		}
+		actual := r["actual"]
+		if actual == "" {
+			actual = "unavailable"
+		}
+		re.Drift = append(re.Drift, CollationDrift{Kind: r["kind"], Name: name,
+			Recorded: r["recorded"], Actual: actual})
+	}
+	re.DriftTotal = max(len(re.Drift), c.Totals["database"]+c.Totals["collation"])
+}
+
+func (d CollationDrift) description() string {
+	return fmt.Sprintf("%s %s (recorded %s, actual %s)", d.Kind, d.Name, d.Recorded, d.Actual)
+}
+
+func (re ReindexSection) driftDetail() string {
+	var names []string
+	for _, d := range re.Drift {
+		names = append(names, d.description())
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	count := "Check the changed collation."
+	if re.DriftTotal > 1 {
+		count = fmt.Sprintf("Check %d collation discrepancies.", re.DriftTotal)
+	}
+	return count + " " + named(names) + ". " + collationReview
+}
+
+const collationReview = "Verify all dependent objects before recording a new version."

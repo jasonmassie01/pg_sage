@@ -9,9 +9,13 @@ import (
 // Preserve named checks in the durable manual finding even when the live
 // drift query returns nothing. A dependency is never an executable command.
 func (d *postUpgradeDraft) addTextReviews(re ReindexSection) {
-	if re.State == SectionUnknown {
+	if re.State == SectionUnknown && !re.InventoryComplete {
 		d.Operator = append(d.Operator, "The saved text and collation checks were incomplete. "+
 			"Review the current definitions and validate the affected results.")
+	}
+	for _, drift := range re.Drift {
+		d.Operator = append(d.Operator, "Check "+strconv.Quote(drift.description())+
+			". "+collationReview)
 	}
 	for _, value := range re.Stored {
 		d.Operator = append(d.Operator, "Check "+strconv.Quote(value.Column)+". "+storedGuidance)
@@ -26,6 +30,7 @@ func (d *postUpgradeDraft) addTextReviews(re ReindexSection) {
 				verifyIndexResults)
 		}
 	}
+	d.reviewTail("collation discrepancies", len(re.Drift), re.DriftTotal, false)
 	d.reviewTail("stored values", len(re.Stored), re.StoredTotal, false)
 	d.reviewTail("text dependencies", len(re.Review), re.ReviewTotal, false)
 	d.reviewTail("indexes", len(re.Items), re.Total, re.AtLeast)

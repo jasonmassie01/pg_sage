@@ -206,7 +206,10 @@ func reindexDetail(re ReindexSection) string {
 	for _, v := range re.Stored {
 		columns = append(columns, v.Column)
 	}
-	detail := sectionDetail(re.Section, indexes, "no indexes to reindex")
+	detail := sectionDetail(re.Section, indexes, "No index rebuilds identified")
+	if drift := re.driftDetail(); drift != "" {
+		detail += ". " + drift
+	}
 	if manual {
 		detail += ". " + verifyIndexResults
 	}

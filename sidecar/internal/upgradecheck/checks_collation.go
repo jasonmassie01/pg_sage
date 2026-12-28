@@ -20,11 +20,13 @@ WHERE d.datname = current_database() AND d.datcollversion IS NOT NULL
 LIMIT $1`
 
 var icuCollationSQL = Tag + `SELECT c.collname::text, c.collversion::text,
-  pg_catalog.pg_collation_actual_version(c.oid)::text, count(*) OVER ()
+  pg_catalog.pg_collation_actual_version(c.oid)::text,
+  pg_catalog.format('%I.%I', n.nspname, c.collname), count(*) OVER ()
 FROM pg_catalog.pg_collation c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.collnamespace
 WHERE c.collprovider = 'i' AND c.collversion IS NOT NULL
   AND c.collversion IS DISTINCT FROM pg_catalog.pg_collation_actual_version(c.oid)
-ORDER BY 1
+ORDER BY 4
 LIMIT $1`
 
 // Match a direct dependency on one of the extension's actual functions.
@@ -110,7 +112,8 @@ func checkCollations(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 	}{
 		{"database", dbCollationArm(in), []string{"name", "recorded", "actual"},
 			dbCollationSQL, nil},
-		{"collation", "", []string{"name", "recorded", "actual"}, icuCollationSQL, nil},
+		{"collation", "", []string{"name", "recorded", "actual", "qualified"},
+			icuCollationSQL, nil},
 		{"index", ftsIndexArm(in), []string{"name", "access_method"}, ftsIndexSQL,
 			[]any{in.target.Major >= 19}},
 		{"stored", ftsIndexArm(in), []string{"name", "storage"}, storedTextSQL,
@@ -136,6 +139,11 @@ func checkCollations(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 		groups = append(groups, rows)
 	}
 	out.Rows = sampleSources(groups...)
+	return textVerdict(out, in), nil
+}
+
+func textVerdict(out Check, in input) Check {
+	out.inventoryGap = out.Incomplete
 	out.Incomplete = out.Incomplete || out.Totals["review"] > 0
 	if out.Total > 0 {
 		out.Status = Warn
@@ -146,7 +154,7 @@ func checkCollations(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 			out.Reason += " Check indirect and application-maintained text separately."
 		}
 	}
-	return out, nil
+	return out
 }
 
 func collationGuidance(c Check, in input) string {

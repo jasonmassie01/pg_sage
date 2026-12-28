@@ -299,6 +299,11 @@ func reindexSection(rep Report, f briefFacts) ReindexSection {
 	}
 	boundary := textBoundary(rep.SourceMajor, rep.Target.Major)
 	out.mergeTextRisks(f, u5, boundary)
+	out.addDrift(u5)
+	out.InventoryComplete = f.reindexErr == nil && !u5.inventoryGap &&
+		u5.SQLState == "" && (u5.Status == Warn || u5.Status == Pass) &&
+		(!u5.Incomplete || out.ReviewTotal > 0) && u5.Total <= len(u5.Rows) &&
+		out.Total <= len(out.Items) && !out.AtLeast
 	if (out.StoredTotal > 0 || u5.Totals["index"] > 0) && !strings.Contains(out.Reason, boundary) {
 		out.Reason += " " + boundary
 	}
