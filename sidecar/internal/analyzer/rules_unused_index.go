@@ -43,7 +43,7 @@ func ruleUnusedIndexes(
 		f := unusedIndexFinding(idx, ident, ev.unlogged, days)
 		f.Detail["observed_days"] = days
 		f.Detail["unused_since"] = since.UTC().Format(time.RFC3339)
-		if epoch := ev.indexEpoch(idx); !epoch.IsZero() {
+		if epoch := indexEpoch(idx, ev.epoch); !epoch.IsZero() {
 			f.Detail["stats_epoch"] = epoch.UTC().Format(time.RFC3339)
 		}
 		findings = append(findings, WithStandbyGate(f, ev.standbyRisk))
@@ -94,11 +94,11 @@ func newUnusedEval(
 }
 
 // Database-wide evidence can be sampled before a single-index reset.
-func (ev *unusedEval) indexEpoch(idx collector.IndexStats) time.Time {
-	if idx.StatsReset != nil && idx.StatsReset.After(ev.epoch) {
+func indexEpoch(idx collector.IndexStats, epoch time.Time) time.Time {
+	if idx.StatsReset != nil && idx.StatsReset.After(epoch) {
 		return *idx.StatsReset
 	}
-	return ev.epoch
+	return epoch
 }
 
 // evaluate reports whether idx has been unused for the whole window, and
@@ -122,7 +122,7 @@ func (ev *unusedEval) evaluate(idx collector.IndexStats) (time.Time, bool) {
 	if indexIsOnlyFKSupport(idx, ev.byTable, ev.fkRequirements) {
 		return time.Time{}, false
 	}
-	since := unusedClock(ev.extras, idx, ident, ev.prev[ident], ev.indexEpoch(idx), ev.now)
+	since := unusedClock(ev.extras, idx, ident, ev.prev[ident], indexEpoch(idx, ev.epoch), ev.now)
 	// For an attached leaf a drop affects the whole parent. Apply the
 	// size floor once, to the sum of the children.
 	tiny := idx.ParentIndexOID == 0 && idx.IndexBytes < 10<<20
@@ -204,15 +204,17 @@ func unusedSince(
 	if !seen || newObject || decreased {
 		since = now
 	}
+	// Keep a positive reset observation in the persisted clock. A subsequent
+	// reading without an object timestamp must not revive older evidence.
+	if epoch.After(since) {
+		since = epoch
+	}
 	extras.FirstSeen[ident] = since
 	if extras.zeroScanSeen != nil {
 		extras.zeroScanSeen[ident] = true
 	}
 	if idx.IndexRelID != 0 {
 		extras.IndexOID[ident] = idx.IndexRelID
-	}
-	if epoch.After(since) {
-		return epoch // re-read every cycle; a reset is never forgotten
 	}
 	return since
 }
