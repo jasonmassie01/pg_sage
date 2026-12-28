@@ -174,3 +174,29 @@ func TestSignalSixthLegacyEpisode(t *testing.T) {
 		t.Error("new episode lost its own trigger")
 	}
 }
+
+func TestSignalSixthLegacyNameOnly(t *testing.T) {
+	fx, sink := legacySubscription(t, &subscriptionFault{})
+	id := insertAlertFinding(t, fx.pool, "critical", "legacy-stop")
+	_, err := fx.pool.Exec(t.Context(), `UPDATE sage.findings
+		SET category='subscription_errors',object_type='subscription',
+		    object_identifier='subscription:astra_hold',status='suppressed'
+		WHERE id=$1`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.evaluate(t, 2)
+	if sink.sentFor(fx.finding) != 0 {
+		t.Fatal("legacy engine bypassed an ambiguous operator silence")
+	}
+	_, err = fx.pool.Exec(t.Context(), `UPDATE sage.findings
+		SET suppressed_until=now()-interval '1 minute' WHERE id=$1`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.evaluate(t, 2)
+	if sink.sentFor(fx.finding) != 1 {
+		t.Fatal("expired silence blocked a verified reading")
+	}
+	wantStatuses(t, "verified", channelStatuses(t, fx.pool, fx.finding, sink.Name()), "sent")
+}
