@@ -10,8 +10,8 @@ import (
 // per database: what blocks the upgrade, each extension's path, each
 // logical slot's plan, the indexes to reindex, what waiting costs at the
 // operator's rates, and an ordered checklist. It is read-only like the
-// checks: the reindex steps are future executor steps and the upgrade
-// itself stays with the operator.
+// checks. Only confirmed collation drift can produce a rebuild proposal.
+// The operator verifies text changes and runs the upgrade.
 
 // Support states of a major on its provider.
 const (
@@ -122,7 +122,10 @@ type SlotSection struct {
 	Total int        `json:"total"`
 }
 
-// ReindexStep is one index to rebuild, a future executor step.
+// verifyTextIndex is a comparison on an upgraded copy, never an executor action.
+const verifyTextIndex = "verify_text_index"
+
+// ReindexStep distinguishes a proposed rebuild from an operator comparison.
 type ReindexStep struct {
 	Action     string   `json:"action"`
 	Index      string   `json:"index"`
@@ -138,6 +141,13 @@ type StoredTextStep struct {
 	Reason  string `json:"reason"`
 }
 
+// TextReview records a dependency whose semantics cannot be proven from catalogs.
+type TextReview struct {
+	Name   string `json:"name"`
+	Kind   string `json:"kind"`
+	Reason string `json:"reason"`
+}
+
 // ReindexSection separates rebuilding keys from validating stored search data.
 // AtLeast marks a lower bound when two capped index inventories may overlap.
 type ReindexSection struct {
@@ -147,6 +157,8 @@ type ReindexSection struct {
 	AtLeast     bool             `json:"at_least,omitempty"`
 	Stored      []StoredTextStep `json:"stored,omitempty"`
 	StoredTotal int              `json:"stored_total,omitempty"`
+	Review      []TextReview     `json:"review,omitempty"`
+	ReviewTotal int              `json:"review_total,omitempty"`
 	Skipped     []string         `json:"skipped,omitempty"`
 }
 

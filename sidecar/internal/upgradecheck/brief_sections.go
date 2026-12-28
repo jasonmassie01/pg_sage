@@ -282,7 +282,7 @@ func reindexSection(rep Report, f briefFacts) ReindexSection {
 	}
 	boundary := textBoundary(rep.SourceMajor, rep.Target.Major)
 	out.mergeTextRisks(f, u5, boundary)
-	if out.StoredTotal > 0 || u5.Totals["index"] > 0 {
+	if (out.StoredTotal > 0 || u5.Totals["index"] > 0) && !strings.Contains(out.Reason, boundary) {
 		out.Reason += " " + boundary
 	}
 	return out
@@ -298,6 +298,10 @@ func (out *ReindexSection) mergeTextRisks(f briefFacts, u5 Check, boundary strin
 	for _, r := range u5.Rows {
 		name := r["name"]
 		switch r["kind"] {
+		case "review":
+			kind := r["object_type"]
+			out.Review = append(out.Review, TextReview{Name: name, Kind: kind,
+				Reason: textReviewAdvice(kind)})
 		case "stored":
 			out.Stored = append(out.Stored, StoredTextStep{Column: name, Storage: r["storage"],
 				Reason: storedGuidance})
@@ -305,17 +309,19 @@ func (out *ReindexSection) mergeTextRisks(f briefFacts, u5 Check, boundary strin
 			indexRows++
 			if pos, ok := seen[name]; ok {
 				if pos < len(f.reindex) {
+					out.Items[pos].Action = verifyTextIndex
 					out.Items[pos].Reason += ". " + boundary
 				}
 				continue
 			}
 			seen[name] = len(out.Items)
 			if len(out.Items) < MaxRows {
-				out.Items = append(out.Items, ReindexStep{Action: ReindexAction,
+				out.Items = append(out.Items, ReindexStep{Action: verifyTextIndex,
 					Index: name, Reason: boundary})
 			}
 		}
 	}
+	out.ReviewTotal = max(u5.Totals["review"], len(out.Review))
 	out.StoredTotal = max(u5.Totals["stored"], len(out.Stored))
 	drift, text := max(f.reindexTotal, len(f.reindex)), max(u5.Totals["index"], indexRows)
 	out.Total = max(len(seen), drift, text)

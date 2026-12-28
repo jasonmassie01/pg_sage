@@ -138,9 +138,10 @@ func checklist(b Brief) []ChecklistStep {
 		{Step: "post_upgrade", Title: "After the upgrade", Owner: "pg_sage",
 			Detail: postUpgradeDetail(b)},
 	}
-	if re := b.CollationReindex; re.StoredTotal > 0 || re.AtLeast || re.Total > len(re.Items) {
-		// Recomputing application data and identifying omitted indexes need an owner.
+	if b.CollationReindex.needsOperator() {
 		steps[2].Owner = "operator"
+		steps[6].Owner = "operator"
+		steps[6].Detail += " Repeat the text and index checks from step 3 after cutover."
 	}
 	if b.Settings != nil && b.Settings.Status != Pass {
 		steps[0].Detail += ". " + b.Settings.Reason
@@ -181,14 +182,26 @@ func extensionNames(b Brief) []string {
 }
 
 func reindexDetail(re ReindexSection) string {
-	var indexes, columns []string
+	var indexes, columns, review []string
+	manual := false
 	for _, r := range re.Items {
-		indexes = append(indexes, r.Action+" "+r.Index)
+		if re.manualIndex(r) {
+			indexes = append(indexes, "verify "+r.Index)
+			manual = true
+		} else {
+			indexes = append(indexes, r.Action+" "+r.Index)
+		}
+	}
+	for _, item := range re.Review {
+		review = append(review, item.Kind+" "+item.Name)
 	}
 	for _, v := range re.Stored {
 		columns = append(columns, v.Column)
 	}
 	detail := sectionDetail(re.Section, indexes, "no indexes to reindex")
+	if manual {
+		detail += ". " + verifyIndexResults
+	}
 	if re.Total > len(indexes) || re.AtLeast {
 		count := strconv.Itoa(re.Total)
 		if re.AtLeast {
@@ -199,6 +212,13 @@ func reindexDetail(re ReindexSection) string {
 	if re.StoredTotal > 0 {
 		detail += ". Stored search columns (" + strconv.Itoa(re.StoredTotal) + "): " +
 			named(columns) + ". " + storedGuidance
+	}
+	if re.ReviewTotal > 0 {
+		detail += ". Verify " + strconv.Itoa(re.ReviewTotal) + " text dependencies on a copy. " +
+			named(review)
+		if re.ReviewTotal > len(review) {
+			detail += ". Inventory the remaining expressions before proceeding."
+		}
 	}
 	return detail
 }
