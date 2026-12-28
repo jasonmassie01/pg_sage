@@ -1709,11 +1709,15 @@ informational findings without SQL.
   reload. On managed services, check the provider's parameter controls.
 * On 19, a minimum above the maximum produces one finding naming both sources.
   The pool cannot reach that minimum. Keep it at or below the intended maximum.
-  Equal limits are valid. An unavailable setting or pending method change leaves
-  the conflict open until the next complete reading.
+  Equal limits are valid.
 * From 18, `effective_io_concurrency` and `maintenance_io_concurrency` default to
   16. A nondefault value at or below the former defaults of 1 and 10 respectively
   may be left over from an upgrade and restrict read-ahead.
+
+An I/O finding stays open until a complete review confirms the issue has cleared.
+On 18 and 19 the advisor needs the method and both concurrency settings. It also
+needs both worker limits on 19 in worker mode. Missing, duplicate, invalid or
+pending readings defer the review. The tuning packet omits uncertain I/O values.
 
 The snapshot also reads `io_combine_limit` from 17 and maintenance concurrency on
 all supported versions. The tuning packet shows the applicable worker limits with
@@ -4013,7 +4017,7 @@ logging. Detection reads only `pg_settings` with a timeout.
 
 When a configuration snapshot is available, existing table bloat and stale statistics
 findings can explain an explicit duration threshold and point to the table's last
-automatic run. PostgreSQL 14–18 use `log_autovacuum_min_duration` for both operations.
+automatic run. Before PostgreSQL 19, both operations used `log_autovacuum_min_duration`.
 PostgreSQL 19 uses that setting for vacuum and `log_autoanalyze_min_duration` for
 analyze. A positive value is the minimum duration in milliseconds. Zero logs every
 run. At server level, -1 disables duration logging. A table option of -1 inherits the

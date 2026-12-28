@@ -30,29 +30,39 @@ const pg18IOConcurrencyDefault = 16
 var databaseSources = map[string]bool{"database": true, "database user": true}
 
 // ioSettingsCycle runs the check for one advisor cycle. The category is
-// evaluated (its stale findings may resolve) only when the settings were
-// read and the server's major is known. The I/O settings belong to the
+// eligible for resolution on an evaluation or any finding, so withhold both
+// signals until every active check is complete. I/O settings belong to the
 // whole instance (advisors-08), so a database that leaves its instance
 // settings to an owner reports only the values set for it alone.
 func (a *Advisor) ioSettingsCycle(snap *collector.Snapshot, own ownership,
 ) ([]analyzer.Finding, bool) {
-	if a.pgMajor <= 0 || snap == nil || !snap.Available("config_data") ||
+	if a.pgMajor < 14 || a.pgMajor > 19 || snap == nil || !snap.Available("config_data") ||
 		snap.ConfigData == nil || len(snap.ConfigData.PGSettings) == 0 {
 		return nil, false
 	}
-	major := snap.ConfigData.SettingsMajor()
-	if major != a.pgMajor && (major != 0 || a.pgMajor == 19) {
+	cd := snap.ConfigData
+	major := cd.SettingsMajor()
+	if major == 0 && a.pgMajor < 19 && cd.LegacyIOSettings() {
+		major = a.pgMajor
+	}
+	if major != a.pgMajor {
 		return nil, false
 	}
-	out := ioSettingsFindings(snap.ConfigData, a.pgMajor)
-	if a.pgMajor == 19 {
-		conflict, complete := workerLimits(snap.ConfigData)
-		if !complete {
+	if major < 18 {
+		return nil, true
+	}
+	for name := range ioPre18Defaults {
+		if _, ok := cd.ObservedIO(name); !ok {
 			return nil, false
 		}
-		if conflict != nil {
-			out = append(out, *conflict)
-		}
+	}
+	conflict, complete := workerLimits(cd, major)
+	if !complete {
+		return nil, false
+	}
+	out := ioSettingsFindings(cd, major)
+	if conflict != nil {
+		out = append(out, *conflict)
 	}
 	if !own.defers() {
 		return out, true
@@ -147,15 +157,12 @@ func ioFinding(s collector.PGSetting, pgMajor int, title, rec string) analyzer.F
 	}
 }
 
-// workerLimits reads a matching PG19 snapshot. Inactive workers have no
-// limits to check. Missing or stale evidence cannot clear a prior conflict.
-func workerLimits(cd *collector.ConfigSnapshot) (*analyzer.Finding, bool) {
-	method, ok := cd.ObservedSetting("io_method")
-	if !ok || method.Context != "postmaster" || method.Unit != "" {
-		return nil, false
-	}
-	if method.Setting != "worker" {
-		return nil, method.Setting == "sync" || method.Setting == "io_uring"
+// workerLimits requires a known method on both majors. Only PG19 worker
+// mode has a minimum and maximum to compare.
+func workerLimits(cd *collector.ConfigSnapshot, major int) (*analyzer.Finding, bool) {
+	method, ok := cd.ObservedIO("io_method")
+	if !ok || major != 19 || method.Setting != "worker" {
+		return nil, ok
 	}
 	low, minWorkers, minOK := cd.AdvisoryLimit("io_min_workers", 19)
 	high, maxWorkers, maxOK := cd.AdvisoryLimit("io_max_workers", 19)

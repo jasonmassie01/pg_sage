@@ -265,22 +265,19 @@ func writeSettings(p *packetBuilder, cur *collector.Snapshot) {
 func packetSetting(cd *collector.ConfigSnapshot, name string, major int,
 ) (collector.PGSetting, bool) {
 	switch name {
-	case "io_method":
-		if major != 0 && major < 18 {
-			return collector.PGSetting{}, false
-		}
-	case "io_workers", "io_min_workers", "io_max_workers",
-		"log_autovacuum_min_duration", "log_autoanalyze_min_duration":
-		if name == "io_workers" && major == 0 {
-			for _, row := range cd.PGSettings {
-				switch row.Name {
-				case "server_version_num", "io_min_workers", "io_max_workers",
-					"log_autoanalyze_min_duration":
-					return collector.PGSetting{}, false
-				}
-			}
+	case "io_method", "io_workers", "effective_io_concurrency", "maintenance_io_concurrency":
+		if major == 0 && cd.LegacyIOSettings() {
 			major = 18
 		}
+		if major < 14 || major > 19 || name == "io_method" && major < 18 {
+			return collector.PGSetting{}, false
+		}
+		if name != "io_workers" {
+			return cd.ObservedIO(name)
+		}
+		fallthrough
+	case "io_min_workers", "io_max_workers", "log_autovacuum_min_duration",
+		"log_autoanalyze_min_duration":
 		row, _, ok := cd.AdvisoryLimit(name, major)
 		return row, ok
 	}
