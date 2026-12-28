@@ -90,13 +90,13 @@ func readSubscriptionCounts(s collector.SubscriptionInfo) (subscriptionCounts, b
 
 func (c subscriptionCounts) total() int64 { return c.apply + c.table + c.sequence }
 
-func (c subscriptionCounts) since(old subscriptionCounts) subscriptionCounts {
+func (c subscriptionCounts) since(old subscriptionCounts) (subscriptionCounts, bool) {
 	if !c.reset.Equal(old.reset) || c.apply < old.apply ||
 		c.table < old.table || c.sequence < old.sequence {
-		return c // All counters restart together on pg_stat_reset_subscription_stats.
+		return c, true // All counters restart together on pg_stat_reset_subscription_stats.
 	}
 	return subscriptionCounts{apply: c.apply - old.apply, table: c.table - old.table,
-		sequence: c.sequence - old.sequence}
+		sequence: c.sequence - old.sequence}, false
 }
 
 // An enabled subscription needs a baseline. Keep an open finding through
@@ -126,12 +126,12 @@ func ruleSubscriptionErrors(
 			continue
 		}
 		next[key] = counts
-		delta := counts.since(last)
+		delta, reset := counts.since(last)
 		switch {
 		case s.Enabled && !known:
 			extras.holdOpen("subscription_errors", key)
 		case !s.Enabled && counts.total() > 0, s.Enabled && delta.total() > 0:
-			out = append(out, subscriptionErrorFinding(s, counts, delta, known))
+			out = append(out, subscriptionErrorFinding(s, counts, delta, known, reset))
 		}
 	}
 	if extras != nil {
@@ -141,12 +141,20 @@ func ruleSubscriptionErrors(
 }
 
 func subscriptionErrorFinding(
-	s collector.SubscriptionInfo, counts, delta subscriptionCounts, known bool,
+	s collector.SubscriptionInfo, counts, delta subscriptionCounts, known, reset bool,
 ) Finding {
 	d := subscriptionDetail(s)
 	d["error_count"] = counts.total()
 	if known {
 		d["error_count_delta"] = delta.total()
+		d["counters_reset"] = reset
+		d["apply_error_count_delta"] = delta.apply
+		if s.SyncErrorCount != nil {
+			d["sync_error_count_delta"] = delta.table
+		} else {
+			d["sync_table_error_count_delta"] = delta.table
+			d["sync_seq_error_count_delta"] = delta.sequence
+		}
 	}
 	f := Finding{
 		Category: "subscription_errors", Severity: "warning",
@@ -227,6 +235,9 @@ func subscriptionDetail(s collector.SubscriptionInfo) map[string]any {
 	}
 	if s.SyncSeqErrorCount != nil {
 		d["sync_seq_error_count"] = *s.SyncSeqErrorCount
+	}
+	if s.StatsReset != nil {
+		d["stats_reset"] = s.StatsReset.UTC().Format(time.RFC3339Nano)
 	}
 	if s.Conflicts != nil {
 		d["conflicts"] = s.Conflicts
