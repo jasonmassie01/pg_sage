@@ -51,7 +51,13 @@ func FindingFromIncident(
 	}
 	// Never persist observed literals (G7-B01): they carry passwords,
 	// connection strings and business data.
-	originalSQL = sanitizeDDL(originalSQL)
+	originalSQL, single := singleStatement(originalSQL)
+	if !single {
+		// A caller may supply an incident independently of the advisor.
+		withoutSQL := *incident
+		withoutSQL.RecommendedSQL = ""
+		incident = &withoutSQL
+	}
 	ruleID := ruleIDFromIncident(incident)
 	object := objectFromIncident(incident)
 	detail := detailFromIncident(pid, originalSQL, incident)
@@ -157,11 +163,17 @@ func normalizeMigrationSQL(sql string) string {
 	return strings.Join(strings.Fields(strings.ToLower(sql)), " ")
 }
 
+// Neither the source nor the alternative may contain hidden statements.
+func singleStatement(sql string) (string, bool) {
+	clean, closed := scanDDL(sql)
+	return clean, closed && len(splitStatements(clean)) == 1
+}
+
 // executableSafeSQL keeps sql only when it is one statement of a kind the
 // executor runs alone; the prefix alone let a batch through (migration-10).
 func executableSafeSQL(sql string) string {
-	trimmed := strings.TrimSpace(sql)
-	if len(splitStatements(sanitizeDDL(trimmed))) != 1 {
+	trimmed := trimSQL(sql)
+	if _, single := singleStatement(trimmed); !single {
 		return ""
 	}
 	upper := strings.ToUpper(trimmed)

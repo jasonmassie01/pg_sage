@@ -132,6 +132,10 @@ func (a *Advisor) AnalyzeSessionRisk(
 	if highest == nil || highest.RiskScore <= incidentThreshold {
 		return nil, nil, nil
 	}
+	// The highest-risk statement explains a batch but cannot replace it.
+	if _, single := singleStatement(sql); !single {
+		highest.SafeAlternative = ""
+	}
 	incident := a.buildIncident(highest)
 	if lockTimeout != nil && highest.LockLevel == "ACCESS EXCLUSIVE" {
 		incident.CausalChain = append(incident.CausalChain, rca.ChainLink{
