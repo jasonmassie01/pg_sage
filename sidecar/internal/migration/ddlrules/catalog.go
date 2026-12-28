@@ -89,6 +89,14 @@ func columnRules() []Rule {
 				"GENERATED ... STORED) rewrites the whole table",
 			SafeAltTemplate: "Add nullable, backfill in batches, then add constraint",
 		},
+		{
+			ID: "ddl_add_column_not_null_no_default", LockLevel: "ACCESS EXCLUSIVE",
+			Description: "ADD COLUMN ... NOT NULL without a DEFAULT fails on a table that " +
+				"has rows: they would hold no value (only a type with its own default, " +
+				"such as some domains, can fill them)",
+			SafeAltTemplate: "Give the column a constant DEFAULT, or add it nullable, " +
+				"fill it in batches, then SET NOT NULL",
+		},
 	}
 }
 

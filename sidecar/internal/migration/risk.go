@@ -107,6 +107,7 @@ func (ra *RiskAssessor) Assess(
 
 	risk.RiskScore = computeRiskScore(risk)
 	capSmallIdleTable(risk, ra.rowThreshold)
+	raiseCertainFailure(risk)
 	risk.EstimatedLockMs = estimateLockDuration(risk)
 	return risk, nil
 }

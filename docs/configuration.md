@@ -799,7 +799,7 @@ these settings follow: pg_sage's own database time, blocks and rows per hour aga
 |---|---|---|
 | `trust.level` | `observation` | Autonomy ceiling: `observation`, `advisory`, `autonomous`. The trust ledger decides each class's level; this is the most it may use, never a grant |
 | `trust.maintenance_window` | (none) | When autonomous MODERATE actions may run; see [Maintenance windows](#maintenance-windows). Unset or `never` closes the window. Live |
-| `trust.tier3_safe` | `true` | Operator switch for unattended SAFE actions the ledger has earned; off caps them at approval. Live: turning it off stops the next unattended SAFE action |
+| `trust.tier3_safe` | `true` | Operator switch for SAFE actions that would run unattended. Off holds them: pg_sage neither runs them nor asks for approval. Live: turning it off stops the next unattended SAFE action |
 | `trust.tier3_moderate` | `false` | Operator switch for unattended MODERATE actions the ledger has earned; off caps them at approval. Live |
 | `trust.rollback_cooldown_days` | `7` | Days a rolled-back finding is not re-applied. Live, `1`-`1073741824` (0 would turn the anti-flap cooldown off) |
 | `trust.cascade_cooldown_cycles` | `3` | Collector cycles an object rests after an action before the next one. Live for the executor's cascade guard; the tuner's re-tune cooldown for a query keeps its startup value until the database's runtime is rebuilt. A negative value is rejected |

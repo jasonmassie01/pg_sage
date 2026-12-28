@@ -82,14 +82,22 @@ func (rc *RegexClassifier) matchAlterColumnRules(sql string) []DDLClassification
 
 // matchAddColumnRules checks ADD COLUMN with a volatile default or a
 // generated/serial/identity column. A constant DEFAULT is a catalog-only
-// change on PostgreSQL 11+, so it is not flagged.
+// change on PostgreSQL 11+, so it is not flagged. NOT NULL with nothing
+// to fill the column is: it fails on a table with rows.
 func (rc *RegexClassifier) matchAddColumnRules(sql string) []DDLClassification {
-	if !addColumnRewrites(sql) {
-		return nil
+	var results []DDLClassification
+	if addColumnRewrites(sql) {
+		c := newClassification(rc.ruleByID("ddl_add_column_volatile_default"), sql)
+		fillTableFromAlter(sql, &c)
+		results = append(results, c)
 	}
-	c := newClassification(rc.ruleByID("ddl_add_column_volatile_default"), sql)
-	fillTableFromAlter(sql, &c)
-	return []DDLClassification{c}
+	if col := unfilledNotNullColumn(sql); col != "" {
+		c := newClassification(rc.ruleByID(ruleAddColumnNotNull), sql)
+		fillTableFromAlter(sql, &c)
+		c.ColumnName = col
+		results = append(results, c)
+	}
+	return results
 }
 
 // addColumnRewrites reports whether any ADD COLUMN clause rewrites the

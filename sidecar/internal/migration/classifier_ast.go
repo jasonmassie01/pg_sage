@@ -66,6 +66,9 @@ func (m astMapper) atLeast(major int) bool { return m.major == 0 || m.major >= m
 type astMapper struct {
 	stmt  string
 	major int
+	// hasRows: the ALTER is of a table, not a view, index or foreign table
+	// (a foreign table takes a NOT NULL column without checking its rows).
+	hasRows bool
 }
 
 // rule builds a classification of the mapper's statement.
