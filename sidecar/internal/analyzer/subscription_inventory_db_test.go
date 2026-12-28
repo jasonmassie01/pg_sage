@@ -108,6 +108,34 @@ func latestInventoryEvidence(t *testing.T, h *signalHistory, oid uint32, want in
 	return body
 }
 
+// The inventory revision belongs to one monitored database, even when
+// the catalog is empty. Restart and bootstrap preserve the latest clock.
+func TestSignalInventorySingleRow(t *testing.T) {
+	h := newInventoryHistory(t)
+	ctx, pool := context.Background(), h.a.pool
+	s := signalCritical(t, 70)
+	stageInventory(t, h, 1, s).commit(t)
+	stageInventory(t, h, 2).commit(t)
+	if err := schema.Bootstrap(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	var revision int64
+	var at time.Time
+	err := pool.QueryRow(ctx, `SELECT count(*),min(revision),max(observed_at)
+	    FROM sage.subscription_inventory`).Scan(&n, &revision, &at)
+	if err != nil || n != 1 || revision < 2 || !at.Equal(subT0.Add(2*time.Second)) {
+		t.Fatalf("inventory lost: rows=%d revision=%d at=%v err=%v", n, revision, at, err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO sage.subscription_inventory
+	    (singleton,revision,observed_at) VALUES(false,1,now())`); err == nil {
+		t.Fatal("inventory admitted a second row")
+	}
+	if _, err := pool.Exec(ctx, "UPDATE sage.subscription_inventory SET revision=-1"); err == nil {
+		t.Fatal("inventory accepted an invalid revision")
+	}
+}
+
 func TestSignalInventoryQuietOvertaken(t *testing.T) {
 	for _, phase := range []string{"before save", "before reconciliation", "counter gap"} {
 		t.Run(phase, func(t *testing.T) {
