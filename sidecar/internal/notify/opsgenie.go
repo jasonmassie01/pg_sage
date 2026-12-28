@@ -88,8 +88,12 @@ func (s *OpsgenieSender) Send(ctx context.Context, ch Channel, evt Event) error 
 
 func opsgenieRequest(base, alias string, evt Event) (string, any) {
 	if evt.Resolve {
+		note := "Resolved by pg_sage: " + evt.Subject
+		if evt.identityRetired() {
+			note = evt.Subject + "\n" + evt.Body
+		}
 		return base + "/v2/alerts/" + url.PathEscape(alias) + "/close?identifierType=alias",
-			opsgenieClose{Source: "pg_sage", Note: "Resolved by pg_sage: " + evt.Subject}
+			opsgenieClose{Source: "pg_sage", Note: note}
 	}
 	details := map[string]string{"event": evt.Type, "severity": evt.Severity}
 	for k, v := range evt.Data {

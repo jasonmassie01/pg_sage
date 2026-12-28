@@ -135,11 +135,14 @@ func cutRunes(s string, n int) string {
 }
 
 func teamsMessageFor(ch Channel, evt Event, text string) teamsMessage {
-	title, color := evt.Subject, teamsColor(evt.Severity)
-	if evt.Resolve {
+	title, color, kind := evt.Subject, teamsColor(evt.Severity), evt.Type
+	switch {
+	case evt.identityRetired():
+		color, kind = "Default", "Alert retired"
+	case evt.Resolve:
 		title, color = "Resolved: "+evt.Subject, "Good"
 	}
-	facts := []teamsFact{{"Severity", evt.Severity}, {"Event", evt.Type}}
+	facts := []teamsFact{{"Severity", evt.Severity}, {"Event", kind}}
 	if db, ok := evt.Data["database"]; ok {
 		facts = append(facts, teamsFact{"Database", fmt.Sprintf("%v", db)})
 	}

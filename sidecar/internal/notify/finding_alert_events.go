@@ -20,6 +20,12 @@ func FindingOpenedEvent(title, detail, database, category, object, severity stri
 	}
 }
 
+// A transport close stops paging on the old key. Only an observed recovery
+// warrants a positive status or a claim that the issue ended.
+func (e Event) identityRetired() bool {
+	return e.Resolve && e.Data["resolution"] == "identity_retired"
+}
+
 // FindingResolvedEvent closes the finding_opened alert of the same finding.
 func FindingResolvedEvent(title, database, category, object, severity string) Event {
 	evt := FindingOpenedEvent(title, "no longer detected", database, category, object,
