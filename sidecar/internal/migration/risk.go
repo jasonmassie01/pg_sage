@@ -2,6 +2,7 @@ package migration
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -86,7 +87,11 @@ func (ra *RiskAssessor) Assess(
 		Description:     c.Description,
 	}
 
-	if ra.live() {
+	if ra.live() && c.unknownPath {
+		risk.NameAmbiguous = true
+		risk.noteReadErr(errors.New("schema context changed in this batch. " +
+			"Qualify each table with its schema to check it"))
+	} else if ra.live() {
 		at := time.Now().UTC()
 		if c.TableName != "" && c.SchemaName == "" {
 			ra.resolveTableSchema(ctx, risk, c.SessionRole)

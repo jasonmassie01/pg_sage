@@ -152,17 +152,26 @@ func (a *Advisor) assessHighest(
 	ctx context.Context, classifications []DDLClassification,
 ) (*DDLRisk, *DDLClassification) {
 	refine := func(c *DDLClassification) { a.refineAlterType(ctx, c) }
-	risks, lockTimeout, err := scoreClassifications(ctx, a.assessor, classifications, refine)
-	if err != nil {
-		a.logFn("warn", "migration: %v", err)
-	}
 	var highest *DDLRisk
-	for _, risk := range risks {
-		if highest == nil || risk.RiskScore > highest.RiskScore {
-			highest = risk
+	var annotation *DDLClassification
+	for len(classifications) > 0 {
+		end := 1
+		for end < len(classifications) &&
+			classifications[end].statementNumber == classifications[0].statementNumber {
+			end++
 		}
+		risks, warning, err := scoreClassifications(ctx, a.assessor, classifications[:end], refine)
+		if err != nil {
+			a.logFn("warn", "migration: %v", err)
+		}
+		for _, risk := range risks {
+			if highest == nil || risk.RiskScore > highest.RiskScore {
+				highest, annotation = risk, warning
+			}
+		}
+		classifications = classifications[end:]
 	}
-	return highest, lockTimeout
+	return highest, annotation
 }
 
 // buildIncident converts a DDLRisk into an rca.Incident whose

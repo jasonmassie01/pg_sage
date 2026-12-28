@@ -50,8 +50,11 @@ func (ra *RiskAssessor) resolveTableSchema(
 	}
 	path, err := ra.roleSearchPath(ctx, role)
 	if err != nil {
+		risk.noteReadErr(err)
+		risk.NameAmbiguous = true
 		ra.logFn("debug", "migration: search_path lookup failed for role %q: %v",
 			role, err)
+		return
 	}
 	if path == nil {
 		path = defaultSearchPath

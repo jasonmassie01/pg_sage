@@ -35,7 +35,7 @@ WHERE  n.nspname = $1 AND c.relname = $2 AND a.attname = $3
 // does not exist yet is left alone; a failed read is returned and the
 // change stays a rewrite.
 func refineAlterType(ctx context.Context, q catalogread.Querier, c *DDLClassification) error {
-	if c.RuleID != "ddl_alter_type_rewrite" || q == nil ||
+	if c.unknownPath || c.RuleID != "ddl_alter_type_rewrite" || q == nil ||
 		c.TableName == "" || c.ColumnName == "" || c.TargetType == "" {
 		return nil
 	}

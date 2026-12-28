@@ -110,14 +110,19 @@ type statementClassifier func(stmt string, version int) ([]DDLClassification, bo
 // sql and adds the batch's lock_timeout annotation.
 func classifyText(sql string, version int, one statementClassifier) Classification {
 	res := Classification{Degraded: !parserAvailable}
-	res.Untokenizable = !walkClassifiedSQL(sql, func(stmt string, lockTimeoutSet bool) {
+	res.Untokenizable = !walkClassifiedSQL(sql, func(stmt string, scope waitState) {
 		cs := ClassifiedStatement{Statement: stmt, Status: StatementKnown}
 		found, known := one(stmt, version)
 		if !known {
 			cs.Status = StatementUnrecognized
 		}
-		if !lockTimeoutSet {
+		if !scope.active {
 			found = append(found, lockTimeoutAnnotation(stmt, found)...)
+		}
+		for i := range found {
+			found[i].statementNumber = len(res.Statements) + 1
+			found[i].unknownPath = scope.pathChanged && found[i].SchemaName == "" &&
+				found[i].TableName != ""
 		}
 		cs.Classifications = found
 		res.Statements = append(res.Statements, cs)

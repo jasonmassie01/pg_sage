@@ -10,10 +10,18 @@ import (
 // Restrict accepted values to literal integer milliseconds or quoted integer
 // durations. Anything less certain keeps the warning. Never return the raw SQL.
 var (
-	timeoutAssignment = regexp.MustCompile(`(?i)^SET\s+(?:(LOCAL|SESSION)\s+)?` +
-		`"?lock_timeout"?\s*(?:=|TO\b)\s*(?:([0-9]+)|'([0-9]+)\s*(ms|s|min|h|d)?')$`)
-	timeoutChange = regexp.MustCompile(`(?i)^(?:SET\s+(?:(?:LOCAL|SESSION)\s+)?` +
-		`"?lock_timeout\b|RESET\s+(?:"?lock_timeout\b|ALL\b)|DISCARD\s+ALL\b)`)
+	timeoutAssignment = regexp.MustCompile(`(?i)^SET(?:\s+(LOCAL|SESSION))?` +
+		`(?:\s+lock_timeout|\s*"lock_timeout")\s*(?:=|TO\b)\s*` +
+		`(?:([0-9]+)|'([0-9]+)\s*(ms|s|min|h|d)?')$`)
+	timeoutChange = regexp.MustCompile(`(?i)^(?:(?:SET(?:\s+(?:LOCAL|SESSION))?|RESET)` +
+		`(?:\s+lock_timeout\b|\s*"lock_timeout")|(?:RESET|DISCARD)\s+ALL\b)`)
+	changePath = regexp.MustCompile(`(?i)^(?:SET(?:\s+(?:LOCAL|SESSION))?|RESET)` +
+		`(?:\s+(?:search_path|schema|role|session\s+authorization)\b|\s*"search_path")`)
+	callConfig    = regexp.MustCompile(`(?i)\bset_config"?\s*\(`)
+	opaqueCommand = regexp.MustCompile(`(?i)^(?:CALL|DO|EXECUTE)\b`)
+	saveCommand   = regexp.MustCompile(`(?i)^(SAVEPOINT|RELEASE(?:\s+SAVEPOINT)?|` +
+		`ROLLBACK(?:\s+(?:WORK|TRANSACTION))?\s+TO(?:\s+SAVEPOINT)?)\s+` +
+		`(` + identRE + `)$`)
 	timeoutUnit = map[string]int64{
 		"": 1, "ms": 1, "s": 1000, "min": 60000, "h": 3600000, "d": 86400000,
 	}
@@ -28,33 +36,88 @@ func positiveTimeout(match []string) bool {
 	return known && err == nil && n > 0 && n*scale <= 2147483647
 }
 
-// Only claim a local setting inside a transaction. On an ambiguous transition
-// forget protection instead of assuming a prior wait bound is still effective.
-type timeoutScope struct {
-	inTransaction   bool
+type waitState struct {
 	session, active bool
+	pathChanged     bool
 }
 
+type waitSavepoint struct {
+	name  string
+	state waitState
+}
+
+type timeoutScope struct {
+	waitState
+	before        waitState
+	inTransaction bool
+	saves         []waitSavepoint
+}
+
+// A SET is transactional, SET LOCAL ends at commit, and duplicate savepoint
+// names refer to the most recent entry. Opaque commands can change session state.
 func (s *timeoutScope) observe(stmt, raw string) {
-	fields := strings.Fields(stmt)
-	if len(fields) == 0 {
+	switch {
+	case timeoutChange.MatchString(stmt):
+		s.set(raw)
+	case changePath.MatchString(stmt):
+		s.pathChanged = true
+	case opaqueCommand.MatchString(stmt), callConfig.MatchString(stmt):
+		s.waitState = waitState{pathChanged: true}
+	case s.inTransaction && saveCommand.MatchString(stmt):
+		s.savepoint(saveCommand.FindStringSubmatch(stmt))
+	default:
+		s.transaction(stmt)
+	}
+}
+
+func (s *timeoutScope) transaction(stmt string) {
+	word, _, _ := strings.Cut(stmt, " ")
+	switch strings.ToUpper(word) {
+	case "BEGIN", "START":
+		if !s.inTransaction {
+			s.inTransaction, s.before = true, s.waitState
+		}
+		return
+	case "COMMIT", "END":
+		s.active = s.session
+	case "ABORT", "ROLLBACK":
+		if s.inTransaction {
+			s.waitState = s.before
+		}
+	case "PREPARE":
+		// May end a transaction. Do not assume protection after this point.
+		s.waitState = waitState{pathChanged: true}
+	default:
 		return
 	}
-	switch strings.ToUpper(fields[0]) {
-	case "BEGIN", "START":
-		s.inTransaction = true
-	case "COMMIT", "END":
-		s.inTransaction = false
-		s.active = s.session
-	case "ABORT", "ROLLBACK", "PREPARE":
-		*s = timeoutScope{}
-	default:
-		if timeoutChange.MatchString(stmt) {
-			s.set(raw)
-		} else if strings.Contains(strings.ToLower(stmt), "set_config") {
-			s.active, s.session = false, false
-		}
+	s.inTransaction = strings.HasSuffix(strings.ToUpper(stmt), " AND CHAIN")
+	s.before, s.saves = s.waitState, nil
+}
+
+func (s *timeoutScope) savepoint(m []string) {
+	name := m[2]
+	if name[0] != '"' {
+		name = strings.ToLower(name)
+	} else {
+		name = strings.ReplaceAll(name[1:len(name)-1], `""`, `"`)
 	}
+	if strings.EqualFold(m[1], "SAVEPOINT") {
+		s.saves = append(s.saves, waitSavepoint{name, s.waitState})
+		return
+	}
+	for i := len(s.saves) - 1; i >= 0; i-- {
+		if s.saves[i].name != name {
+			continue
+		}
+		if strings.HasPrefix(strings.ToUpper(m[1]), "ROLLBACK") {
+			s.waitState = s.saves[i].state
+			s.saves = s.saves[:i+1]
+		} else {
+			s.saves = s.saves[:i]
+		}
+		return
+	}
+	s.waitState = waitState{pathChanged: true}
 }
 
 // A comment separates tokens, even with no space on either side. Read the
@@ -88,7 +151,7 @@ func (s *timeoutScope) set(raw string) {
 
 // Walk the same SQL tokens used for redaction. The original span is consulted
 // only for timeout scope, because both '0' and '1s' become the same placeholder.
-func walkClassifiedSQL(sql string, visit func(string, bool)) bool {
+func walkClassifiedSQL(sql string, visit func(string, waitState)) bool {
 	var clean strings.Builder
 	var scope timeoutScope
 	closed := true
@@ -99,7 +162,7 @@ func walkClassifiedSQL(sql string, visit func(string, bool)) bool {
 		if stmt != "" {
 			stmt = collapseWhitespace(stmt)
 			scope.observe(stmt, sql[start:end])
-			visit(stmt, scope.active)
+			visit(stmt, scope.waitState)
 		}
 	}
 	for i := 0; i < len(sql); {

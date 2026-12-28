@@ -10,6 +10,9 @@ import (
 // DDLClassification is the result of classifying a DDL statement against
 // the rule catalog. Each matched rule produces one classification.
 type DDLClassification struct {
+	// Statement associations are private to a batch and its catalog reads.
+	statementNumber int
+	unknownPath     bool
 	RuleID          string
 	Statement       string
 	LockLevel       string // ACCESS EXCLUSIVE, SHARE ROW EXCLUSIVE, SHARE, SHARE UPDATE EXCLUSIVE
@@ -40,7 +43,10 @@ type SQLParser interface {
 // DDLRisk is the risk assessment for a single classified DDL statement,
 // enriched with live database metrics.
 type DDLRisk struct {
-	Statement       string
+	Statement string
+	// Statement associations are private to a batch and its catalog reads.
+	statementNumber int
+	unknownPath     bool
 	RuleID          string
 	LockLevel       string
 	RequiresRewrite bool
