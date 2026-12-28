@@ -29,8 +29,9 @@ func TestPG19TruthLimitedBrief(t *testing.T) {
 	}
 	t.Cleanup(pool.Close)
 	if d.major >= 19 {
-		d.pool = pool
-		tx, in := proofInput(t, d)
+		restricted := d
+		restricted.pool = pool
+		tx, in := proofInput(t, restricted)
 		c, err := runOne(d.ctx, tx, check{"U6", "Settings", checkSettings}, in)
 		if err != nil || c.Status != Unknown || c.SQLState != "42501" {
 			t.Fatalf("PG19 catalog control: %+v err=%v", c, err)
