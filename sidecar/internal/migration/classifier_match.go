@@ -38,19 +38,28 @@ func (rc *RegexClassifier) matchConstraintRules(sql string) []DDLClassification 
 	var results []DDLClassification
 	shape := maskIdentifierWords(sql)
 	hasNotValid := reNotValid.MatchString(shape)
+	words := scriptWords(shape)
+	disabled := words.containsClause("not", "enforced")
 	add := func(id string) {
 		c := newClassification(rc.ruleByID(id), sql)
 		fillTableFromAlter(sql, &c)
 		results = append(results, c)
 	}
-	if reAddCheckConstraint.MatchString(shape) && !hasNotValid {
+	if disabled {
+		add("ddl_constraint_disabled")
+	}
+	if reAddCheckConstraint.MatchString(shape) && !hasNotValid && !disabled {
 		add("ddl_constraint_not_valid")
 	}
-	if reAddFK.MatchString(shape) && !hasNotValid {
+	if reAddFK.MatchString(shape) && !hasNotValid && !disabled {
 		add("ddl_fk_not_valid")
 	}
 	if reAddKey.MatchString(shape) && !reKeyUsingIndex.MatchString(shape) {
-		add("ddl_add_key_builds_index")
+		if words.containsClause("without", "overlaps") {
+			add("ddl_temporal_key")
+		} else {
+			add("ddl_add_key_builds_index")
+		}
 	}
 	return results
 }
@@ -222,4 +231,34 @@ func (rc *RegexClassifier) matchAttachPartition(
 	c := newClassification(r, sql)
 	fillTableFromAlter(sql, &c)
 	return []DDLClassification{c}
+}
+
+// Grammar-dependent options must not inherit a positive decision just because
+// the beginning of a statement also matches a simpler, older form.
+func needsParsedOptions(stmt string) bool {
+	words := scriptWords(stmt)
+	if words.take("reindex", "(") {
+		return true
+	}
+	if !words.take("create") && !words.take("alter") {
+		return false
+	}
+	return words.containsClause("generated", "always", "as", "(") ||
+		words.containsClause("enforced") || words.containsClause("without", "overlaps") ||
+		words.containsClause("nulls", "not", "distinct")
+}
+
+func hasReindexOptions(stmt string) bool {
+	words := scriptWords(stmt)
+	return words.take("reindex", "(")
+}
+
+func (t scriptTokens) containsClause(clause ...string) bool {
+	for i := range t {
+		rest := t[i:]
+		if rest.take(clause...) {
+			return true
+		}
+	}
+	return false
 }

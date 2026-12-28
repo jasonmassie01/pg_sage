@@ -1,7 +1,7 @@
 package migration
 
 import (
-	"strings"
+	"slices"
 
 	pg "github.com/pganalyze/pg_query_go/v18"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -18,6 +18,9 @@ func (m astMapper) grammarAllowed(root *pg.Node) bool {
 		case *pg.ATAlterConstraint:
 			return !c.GetAlterEnforceability() && !c.GetAlterInheritability()
 		case *pg.Constraint:
+			if m.major < 15 && c.GetNullsNotDistinct() {
+				return false
+			}
 			switch c.GetContype() {
 			case pg.ConstrType_CONSTR_GENERATED:
 				return c.GetGeneratedKind() != "v"
@@ -35,7 +38,7 @@ func (m astMapper) grammarAllowed(root *pg.Node) bool {
 }
 
 func (m astMapper) hasEnforcementClause() bool {
-	return strings.Contains(strings.ToUpper(m.stmt), "ENFORCED")
+	return slices.Contains(scriptWords(m.stmt), "enforced")
 }
 
 func disabledConstraint(c *pg.Constraint) bool {

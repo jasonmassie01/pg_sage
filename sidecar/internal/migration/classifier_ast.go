@@ -95,7 +95,7 @@ func (m astMapper) statement(n *pg_query.Node) ([]DDLClassification, bool) {
 	case *pg_query.Node_DropStmt:
 		return m.drop(s.DropStmt)
 	case *pg_query.Node_ReindexStmt:
-		return m.reindex(s.ReindexStmt), true
+		return m.reindex(s.ReindexStmt)
 	case *pg_query.Node_VacuumStmt:
 		return m.vacuum(s.VacuumStmt), true
 	case *pg_query.Node_ClusterStmt:
@@ -168,20 +168,22 @@ func dropTarget(s *pg_query.DropStmt) (string, string) {
 	return names[len(names)-2], names[len(names)-1]
 }
 
-func (m astMapper) reindex(s *pg_query.ReindexStmt) []DDLClassification {
-	if defOption(s.GetParams(), "concurrently") {
-		return nil
+func (m astMapper) reindex(s *pg_query.ReindexStmt) ([]DDLClassification, bool) {
+	concurrent, known := defOption(s.GetParams(), "concurrently")
+	if known && concurrent {
+		return nil, true
 	}
 	rv := s.GetRelation()
 	if s.GetKind() != pg_query.ReindexObjectType_REINDEX_OBJECT_TABLE {
 		rv = nil
 	}
-	return []DDLClassification{m.rule("ddl_reindex_not_concurrent", rv)}
+	return []DDLClassification{m.rule("ddl_reindex_not_concurrent", rv)}, known
 }
 
 // vacuum flags VACUUM FULL; ANALYZE and a plain VACUUM are safe forms.
 func (m astMapper) vacuum(s *pg_query.VacuumStmt) []DDLClassification {
-	if !s.GetIsVacuumcmd() || !defOption(s.GetOptions(), "full") {
+	full, known := defOption(s.GetOptions(), "full")
+	if !s.GetIsVacuumcmd() || (known && !full) {
 		return nil
 	}
 	var rv *pg_query.RangeVar

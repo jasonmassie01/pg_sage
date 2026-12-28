@@ -133,7 +133,8 @@ func classifyText(sql string, version int, one statementClassifier) Classificati
 		for i, c := range st.Classifications {
 			// The mixed ADD warning is generic guidance. Even when another
 			// clause is unproven it can still explain how to fill existing rows.
-			prose := c.RuleID == ruleAddColumnNotNull && hasTopLevelComma(st.Statement)
+			prose := c.RuleID == "ddl_temporal_key" ||
+				(c.RuleID == ruleAddColumnNotNull && hasTopLevelComma(st.Statement))
 			if res.Untokenizable || c.adviceNote != "" || st.Status == StatementUnrecognized && !prose {
 				st.Classifications[i].SafeAlternative = ""
 			}
@@ -163,6 +164,9 @@ var regexRules = NewRegexClassifier()
 // additive allowlist as the only proof of a safe form (migration-04a).
 func regexStatement(stmt string, _ int) ([]DDLClassification, bool) {
 	found := regexRules.classifyStatement(stmt)
+	if needsParsedOptions(stmt) {
+		return found, false
+	}
 	if reAlterTable.MatchString(stmt) && hasTopLevelComma(stmt) {
 		// A rule covering one clause cannot establish the meaning of all.
 		return found, provenAdditive(stmt)

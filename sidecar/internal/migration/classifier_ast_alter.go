@@ -224,6 +224,9 @@ func (m astMapper) columnConstraintRule(c *pg_query.Constraint) (string, bool) {
 	case pg_query.ConstrType_CONSTR_CHECK:
 		return "ddl_constraint_not_valid", true
 	case pg_query.ConstrType_CONSTR_PRIMARY, pg_query.ConstrType_CONSTR_UNIQUE:
+		if c.GetWithoutOverlaps() {
+			return "ddl_temporal_key", m.major >= 18
+		}
 		return "ddl_add_key_builds_index", true
 	case pg_query.ConstrType_CONSTR_FOREIGN:
 		return "ddl_fk_not_valid", true
@@ -261,6 +264,9 @@ func (m astMapper) addConstraint(c *pg_query.Constraint) ([]DDLClassification, s
 		}
 		return one("ddl_fk_not_valid"), lockShareRowExclusive, true
 	case pg_query.ConstrType_CONSTR_PRIMARY, pg_query.ConstrType_CONSTR_UNIQUE:
+		if c.GetWithoutOverlaps() {
+			return one("ddl_temporal_key"), lockAccessExclusive, m.major >= 18
+		}
 		if c.GetIndexname() != "" {
 			return nil, lockAccessExclusive, true
 		}

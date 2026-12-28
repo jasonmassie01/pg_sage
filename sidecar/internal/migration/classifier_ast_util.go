@@ -49,34 +49,44 @@ func stringItems(items []*pg_query.Node) []string {
 	return out
 }
 
-// defOption reports whether the option list sets name to true, as
-// PostgreSQL's defGetBoolean reads it: no argument means true.
-func defOption(opts []*pg_query.Node, name string) bool {
+// Read a Boolean only when one unambiguous option proves its value.
+// A redacted string and a duplicate option do not prove a lighter lock.
+func defOption(opts []*pg_query.Node, name string) (bool, bool) {
+	seen, enabled := false, false
 	for _, n := range opts {
 		d := n.GetDefElem()
 		if d == nil || !strings.EqualFold(d.GetDefname(), name) {
 			continue
 		}
-		return defBoolean(d.GetArg())
+		if seen {
+			return false, false
+		}
+		enabled, seen = defBoolean(d.GetArg())
+		if !seen {
+			return false, false
+		}
 	}
-	return false
+	return enabled, true
 }
 
-func defBoolean(arg *pg_query.Node) bool {
+func defBoolean(arg *pg_query.Node) (bool, bool) {
 	switch {
 	case arg == nil:
-		return true
+		return true, true
 	case arg.GetBoolean() != nil:
-		return arg.GetBoolean().GetBoolval()
+		return arg.GetBoolean().GetBoolval(), true
 	case arg.GetInteger() != nil:
-		return arg.GetInteger().GetIval() != 0
+		i := arg.GetInteger().GetIval()
+		return i == 1, i == 0 || i == 1
 	case arg.GetString_() != nil:
 		switch strings.ToLower(arg.GetString_().GetSval()) {
 		case "false", "off", "no", "0":
-			return false
+			return false, true
+		case "true", "on", "yes", "1":
+			return true, true
 		}
 	}
-	return true
+	return false, false
 }
 
 // typeNames is a type's name without the pg_catalog prefix the parser

@@ -62,6 +62,15 @@ func guardedRewrite(sr StatementReview, risks []*DDLRisk, note string) (string, 
 		if strings.HasPrefix(r.RuleID, "ddl_repack") {
 			return "", joinNote(note, "Rehearse the rebuild and confirm it separately.")
 		}
+		if !sr.LockTimeoutMissing && r.LockLevel == lockAccessExclusive {
+			return "", joinNote(note, "Keep the earlier lock timeout in the same session.")
+		}
+		if r.RuleID == "ddl_temporal_key" {
+			return "", joinNote(note, "Keep the WITHOUT OVERLAPS range check intact.")
+		}
+		if r.RuleID == "ddl_reindex_not_concurrent" && hasReindexOptions(sr.Statement) {
+			return "", joinNote(note, "Verify the REINDEX options before changing concurrency.")
+		}
 		if r.RuleID == "ddl_constraint_disabled" || r.RuleID == "ddl_constraint_enforce" {
 			return "", joinNote(note, "Review the constraint and existing values before changing it.")
 		}
