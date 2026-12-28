@@ -38,7 +38,9 @@ func TestReadConfigSettings_IOSettingsByVersion(t *testing.T) {
 		"effective_io_concurrency":   true,
 		"io_combine_limit":           major >= 17,
 		"io_method":                  major >= 18,
-		"io_workers":                 major >= 18,
+		"io_workers":                 major == 18,
+		"io_min_workers":             major >= 19,
+		"io_max_workers":             major >= 19,
 	}
 	for name, present := range want {
 		s, ok := got[name]
