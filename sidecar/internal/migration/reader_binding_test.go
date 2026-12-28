@@ -111,3 +111,50 @@ func TestReaderBindingImplicitIndexes(t *testing.T) {
 		}
 	}
 }
+
+func TestReaderBindingVersionedIndex(t *testing.T) {
+	t.Parallel()
+	const sql = "CREATE UNIQUE INDEX CONCURRENTLY uq ON app.t(id) NULLS NOT DISTINCT"
+	st := readerSafetyLast(t, sql, 14)
+	if st.Status != StatementUnrecognized || st.Verdict == VerdictSafe || st.GuardedRewrite != "" {
+		t.Errorf("PG14 accepted a PG15+ index: %+v", st)
+	}
+	if parserAvailable && readerSafetyLast(t, sql, 15).Verdict != VerdictSafe {
+		t.Error("PG15 lost support for a concurrent unique index")
+	}
+}
+
+func TestReaderBindingExpression(t *testing.T) {
+	t.Parallel()
+	const rename = "ALTER TABLE app.t RENAME COLUMN x TO old_x;" +
+		"ALTER TABLE app.t RENAME COLUMN y TO x;"
+	const change = "ALTER TABLE app.t ALTER COLUMN z TYPE bigint USING x"
+	st := readerSafetyLast(t, rename+change, 19)
+	if st.GuardedRewrite != "" || st.Note == "" || st.Verdict == VerdictSafe {
+		t.Errorf("referenced column changed identity before USING: %+v", st)
+	}
+}
+
+func TestReaderBindingNonASCIIName(t *testing.T) {
+	t.Parallel()
+	for _, sql := range []string{"ALTER TABLE app.t DROP COLUMN obsolete\u00a0",
+		"ALTER TABLE app.t DROP CONSTRAINT old\u00a0", "DROP TABLE app.old\u00a0",
+		"DROP INDEX app.ix\u2007"} {
+		st := readerSafetyLast(t, sql+" ;", 19)
+		if st.Statement != sql || (st.GuardedRewrite != "" &&
+			!strings.Contains(st.GuardedRewrite, strings.TrimPrefix(sql, "DROP INDEX "))) {
+			t.Errorf("identifier changed from %q to %q, proposed %q", sql, st.Statement,
+				st.GuardedRewrite)
+		}
+	}
+}
+
+func TestReaderBindingDomain(t *testing.T) {
+	t.Parallel()
+	st := scopeReview(t, &statsQuerier{rows: 20000}, "ALTER TABLE app.t ADD qty app.qty")
+	if st.Status != StatementUnrecognized || st.Verdict != VerdictRisky ||
+		!st.LockTimeoutMissing || len(st.Hazards) != 1 || st.GuardedRewrite != "" ||
+		st.Hazards[0].LockLevel != lockAccessExclusive {
+		t.Errorf("lock evidence lost on unknown domain: %+v", st)
+	}
+}
