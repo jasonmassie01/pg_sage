@@ -105,6 +105,9 @@ func checkReplication(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 		// cluster-wide slot prerequisites were met for this destination.
 		if out.Status == Pass {
 			out.Status = Unknown
+			if nSlots > 0 {
+				out.Reason += " " + pluginTrustCheck
+			}
 		}
 	}
 	if out.Total > 0 && in.target.Method != PGUpgrade && (slotErr != nil || subErr != nil) {
@@ -122,6 +125,10 @@ func checkReplication(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 	}
 	return out, nil
 }
+
+// Some earlier patch releases may lack this target setting.
+const pluginTrustCheck = "Verify plugin trust in output_plugin_libraries if available " +
+	"on the destination."
 
 // A local inventory cannot prove cluster-wide destination capacity or
 // replication state. A subscriber need not have a local logical slot.
@@ -144,7 +151,7 @@ func replicationPrerequisites(target, nSlots, nSubs int) string {
 			needs += " "
 		}
 		capacity := "the target's replication origin capacity"
-		if target >= 19 {
+		if target >= 18 {
 			capacity = "max_active_replication_origins on the target"
 		}
 		needs += fmt.Sprintf("For each subscription (%d here), check pg_subscription_rel "+

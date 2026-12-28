@@ -267,7 +267,7 @@ func slotPlanStep(rep Report) string {
 	case rep.SourceMajor >= 17:
 		return "Drain WAL and verify the slot is usable. Confirm wal_level=logical, " +
 			"plugin availability and max_replication_slots on the destination. " +
-			"Verify the consumer resumes after pg_upgrade."
+			pluginTrustCheck + " Verify the consumer resumes after pg_upgrade."
 	}
 	return "drop and recreate after, consumer re-snapshots: drain the consumer, drop " +
 		"the slot before pg_upgrade (it does not carry slots from " + src + ") and " +
