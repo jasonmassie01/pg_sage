@@ -23,12 +23,14 @@ func TestSignalStateSubscriptionHistory(t *testing.T) {
 	}
 	t.Run("live subscription read clock", func(t *testing.T) { checkSignalClock(t, f) })
 	tests := map[string]func(*testing.T, *signalHistory){
-		"new healthy object":            checkSignalReplacement,
-		"new critical object":           checkSignalCritical,
-		"suppressed object":             checkSignalSuppression,
-		"rename during incomplete read": checkSignalRename,
-		"legacy name only":              checkSignalLegacy,
-		"lag clears during collection":  checkSignalLagRecovery,
+		"new healthy object":             checkSignalReplacement,
+		"suppressed simultaneous rename": checkSuppressedRename,
+		"suppressed deletion":            checkSuppressedDeletion,
+		"new critical object":            checkSignalCritical,
+		"suppressed object":              checkSignalSuppression,
+		"rename during incomplete read":  checkSignalRename,
+		"legacy name only":               checkSignalLegacy,
+		"lag clears during collection":   checkSignalLagRecovery,
 	}
 	for name, check := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -80,10 +82,10 @@ type signalHistory struct {
 	prev *collector.Snapshot
 }
 
-func (h *signalHistory) step(t *testing.T, s collector.SubscriptionInfo) []Finding {
+func (h *signalHistory) step(t *testing.T, s ...collector.SubscriptionInfo) []Finding {
 	t.Helper()
 	a := h.a
-	cur := subSnap(h.at, s)
+	cur := subSnap(h.at, s...)
 	if !a.claimFreshSnapshot(cur) {
 		t.Fatal("unexpected stale fixture")
 	}
