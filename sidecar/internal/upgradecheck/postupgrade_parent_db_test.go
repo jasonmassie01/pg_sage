@@ -11,7 +11,8 @@ import (
 // Match the event to the live server to exercise both variants on the
 // supported database matrix. The original brief ranks the parent first.
 func TestPostUpgradeDB_ParentRunsLastOnItsVersion(t *testing.T) {
-	d := postUpgradeFixture(t, "public.events", "public.leaf")
+	d := postUpgradeStore(t)
+	prepareUpgradeFixture(t, d, d.major, "public.events", "public.leaf")
 	d.exec(t, "CREATE TABLE public.events (k int) PARTITION BY LIST(k)",
 		"CREATE TABLE public.leaf PARTITION OF public.events FOR VALUES IN (1) "+
 			"WITH (autovacuum_enabled = false)",

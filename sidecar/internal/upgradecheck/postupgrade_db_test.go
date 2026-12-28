@@ -47,6 +47,12 @@ func postUpgradeStore(t *testing.T) liveDB {
 func postUpgradeFixture(t *testing.T, extraTables ...string) liveDB {
 	t.Helper()
 	d := postUpgradeStore(t)
+	prepareUpgradeFixture(t, d, 17, extraTables...)
+	return d
+}
+
+func prepareUpgradeFixture(t *testing.T, d liveDB, major int, extraTables ...string) {
+	t.Helper()
 	d.exec(t, `CREATE TABLE public.notes (id int PRIMARY KEY, a text COLLATE "en-US-x-icu")
 		WITH (autovacuum_enabled = false)`,
 		"INSERT INTO public.notes SELECT g, 'n' || g FROM generate_series(1, 500) g",
@@ -55,7 +61,7 @@ func postUpgradeFixture(t *testing.T, extraTables ...string) liveDB {
 		 SELECT g AS id FROM generate_series(1, 2000) g`,
 		`UPDATE pg_catalog.pg_collation SET collversion = '0.0'
 		 WHERE collname = 'en-US-x-icu'`)
-	b := Brief{Database: d.name, Target: BriefVersion{Major: 17}, Method: PGUpgrade,
+	b := Brief{Database: d.name, Target: BriefVersion{Major: major}, Method: PGUpgrade,
 		QueryTime: QueryTimeSection{Section: Section{State: SectionKnown}, Total: 2,
 			Items: []TableShare{
 				{Table: "public.notes", Share: 0.7, QueryIDs: []int64{11}},
@@ -74,7 +80,6 @@ func postUpgradeFixture(t *testing.T, extraTables ...string) liveDB {
 	if _, err := StoreBrief(d.ctx, d.pool, b); err != nil {
 		t.Fatalf("store the pre-upgrade brief: %v", err)
 	}
-	return d
 }
 
 // logLines collects the producer's log.
