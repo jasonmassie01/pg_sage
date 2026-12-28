@@ -131,6 +131,7 @@ function TextRisks({ plan }) {
   const columns = Array.isArray(plan?.stored) ? plan.stored : []
   return <>
     <Missing section={plan} name="text and collation risks" />
+    {plan?.state === 'known' && plan.reason && <p>{plan.reason}</p>}
     {indexes.length > 0 && <h4 className="font-semibold">Indexes to check</h4>}
     {(plan?.at_least || indexes.length < plan?.total) &&
       <p>Showing {indexes.length} of {plan.at_least && 'at least '}{plan.total} indexes.

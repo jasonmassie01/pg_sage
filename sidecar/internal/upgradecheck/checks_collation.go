@@ -27,6 +27,18 @@ WHERE c.collprovider = 'i' AND c.collversion IS NOT NULL
 ORDER BY 1
 LIMIT $1`
 
+// Match a direct dependency on one of the extension's actual functions.
+// The dependent object is an index or a stored generation expression.
+const phoneticDependencySQL = `
+    SELECT 1 FROM pg_catalog.pg_depend d
+    JOIN pg_catalog.pg_proc p ON d.refclassid = 'pg_catalog.pg_proc'::regclass
+      AND d.refobjid = p.oid
+    JOIN pg_catalog.pg_depend m ON m.classid = d.refclassid AND m.objid = p.oid
+      AND m.deptype = 'e' AND m.refclassid = 'pg_catalog.pg_extension'::regclass
+    JOIN pg_catalog.pg_extension e ON e.oid = m.refobjid
+    WHERE e.extname = 'fuzzystrmatch' AND p.proname IN ('dmetaphone', 'dmetaphone_alt',
+        'metaphone', 'soundex', 'difference', 'daitch_mokotoff')`
+
 // The operator class's input type identifies a tsvector key. Its storage
 // type may be text or gtsvector. indkey=0 denotes an expression. Also
 // check the extension membership of referenced functions and opclasses
@@ -54,15 +66,8 @@ WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
     WHERE oc.opcintype = 'pg_catalog.tsvector'::pg_catalog.regtype
       AND i.indkey[k.n] = 0))
   OR ($2::boolean AND EXISTS (
-    SELECT 1 FROM pg_catalog.pg_depend d
-    JOIN pg_catalog.pg_proc p ON d.refclassid = 'pg_catalog.pg_proc'::regclass
-      AND d.refobjid = p.oid
-    JOIN pg_catalog.pg_depend m ON m.classid = d.refclassid AND m.objid = p.oid
-      AND m.deptype = 'e' AND m.refclassid = 'pg_catalog.pg_extension'::regclass
-    JOIN pg_catalog.pg_extension e ON e.oid = m.refobjid
-    WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = i.indexrelid
-      AND e.extname = 'fuzzystrmatch' AND p.proname IN ('dmetaphone', 'dmetaphone_alt',
-        'metaphone', 'soundex', 'difference', 'daitch_mokotoff'))))
+` + phoneticDependencySQL + `
+      AND d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = i.indexrelid)))
 ORDER BY 1
 LIMIT $1`
 
@@ -76,7 +81,13 @@ FROM pg_catalog.pg_attribute a
 JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relkind IN ('r', 'm') AND a.attnum > 0 AND NOT a.attisdropped
-  AND a.atttypid = 'pg_catalog.tsvector'::pg_catalog.regtype AND a.attgenerated <> 'v'
+  AND a.attgenerated <> 'v'
+  AND (a.atttypid = 'pg_catalog.tsvector'::pg_catalog.regtype
+    OR ($2::boolean AND a.attgenerated = 's' AND EXISTS (
+      SELECT 1 FROM pg_catalog.pg_attrdef ad
+      WHERE ad.adrelid = a.attrelid AND ad.adnum = a.attnum
+        AND EXISTS (` + phoneticDependencySQL + `
+          AND d.classid = 'pg_catalog.pg_attrdef'::regclass AND d.objid = ad.oid))))
   AND n.nspname NOT IN ('pg_catalog', 'information_schema')
   AND n.nspname !~ '^pg_(toast|temp_)'
 ORDER BY 1
@@ -98,7 +109,8 @@ func checkCollations(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 		{"collation", "", []string{"name", "recorded", "actual"}, icuCollationSQL, nil},
 		{"index", ftsIndexArm(in), []string{"name", "access_method"}, ftsIndexSQL,
 			[]any{in.target.Major >= 19}},
-		{"stored", ftsIndexArm(in), []string{"name", "storage"}, storedTextSQL, nil},
+		{"stored", ftsIndexArm(in), []string{"name", "storage"}, storedTextSQL,
+			[]any{in.target.Major >= 19}},
 	}
 	for _, arm := range arms {
 		if arm.skip != "" {
