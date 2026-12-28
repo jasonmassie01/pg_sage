@@ -173,7 +173,11 @@ func TestNotNullConstraintText(t *testing.T) {
 	if !ok {
 		t.Fatal("NOT VALID form unrecognized")
 	}
-	c := requireOneRule(t, found, "ddl_alter_table_lock", lockAccessExclusive)
+	if len(found) != 1 || found[0].RuleID != "ddl_alter_table_lock" ||
+		found[0].LockLevel != lockAccessExclusive {
+		t.Fatalf("want exactly one exclusive metadata lock, got %+v", found)
+	}
+	c := found[0]
 	if c.TableName != "T" || c.SchemaName != "app" || c.RequiresRewrite {
 		t.Fatalf("expected app.T lock without a rewrite, got %+v", c)
 	}
