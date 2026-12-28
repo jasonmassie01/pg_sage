@@ -42,8 +42,14 @@ function Replication({ result }) {
     {entries.length < plan.total &&
       <p>Showing {entries.length} of {plan.total} known slots and subscriptions.</p>}
     {entries.map((s, i) => <p key={i}><strong>{s.name}</strong>
+      {s.kind === 'subscription' && <SubscriberState enabled={s.enabled} />}
       {s.plugin && ' · ' + s.plugin} · {s.consumer} · {s.step}</p>)}
   </>
+}
+
+function SubscriberState({ enabled }) {
+  if (typeof enabled !== 'boolean') return ' · Verify subscription state'
+  return enabled ? ' · Enabled subscription' : ' · Disabled subscription'
 }
 
 function needsSettings(result) {
@@ -85,30 +91,62 @@ function Settings({ result }) {
   </section>
 }
 
-function Blockers({ result }) {
+function blockersCleared(result) {
   const section = result.blockers
   const checks = section?.unknown_checks ?? []
-  const confirmed = !result.target_availability && !result.settings?.sqlstate &&
+  return !result.target_availability && !result.settings?.sqlstate &&
     !result.settings?.incomplete &&
     (!needsSettings(result) || result.settings?.status === 'warn') &&
     section?.state === 'known' && Array.isArray(section.items) &&
     !section.items.length && Array.isArray(checks) && !checks.length &&
     [result.extension_path, result.slot_plan, result.collation_reindex]
       .every(s => s?.state === 'known') && !rows(result.extension_path).some(e => e.blocker)
+}
+
+function Blockers({ result }) {
+  const section = result.blockers
+  const checks = section?.unknown_checks ?? []
+  const confirmed = blockersCleared(result)
   return <div className="rounded border p-4 space-y-2">
     <h3 className="font-semibold">What blocks it</h3>
     {confirmed && (needsSettings(result)
       ? <p>No confirmed blockers. Review the settings before copying them.</p>
       : <p>Nothing found that blocks it.</p>)}
     {rows(section).map(b => <p key={b.check}><strong>{b.title}</strong> {b.reason}</p>)}
-    <Missing section={section} name="upgrade blockers" />
+    {section?.state === 'unknown'
+      ? <p>Checks incomplete. {section.reason}</p>
+      : <Missing section={section} name="upgrade blockers" />}
     {Array.isArray(checks) && checks.map(key => {
       if (key === 'U6' && result.settings) return null
       if (key === 'U3' && rows(result.slot_plan).length) return null
       return <p key={key}>Not checked: {key}</p>
     })}
-    {!confirmed && !rows(section).length && <p>Review incomplete checks before proceeding.</p>}
+    {!confirmed && !rows(section).length && section?.state !== 'unknown' &&
+      <p>Review incomplete checks before proceeding.</p>}
   </div>
+}
+
+function TextRisks({ plan }) {
+  const indexes = rows(plan)
+  const columns = Array.isArray(plan?.stored) ? plan.stored : []
+  return <>
+    <Missing section={plan} name="text and collation risks" />
+    {indexes.length > 0 && <h4 className="font-semibold">Indexes to check</h4>}
+    {(plan?.at_least || indexes.length < plan?.total) &&
+      <p>Showing {indexes.length} of {plan.at_least && 'at least '}{plan.total} indexes.
+        Review the full index list before cutover.</p>}
+    {indexes.map(i => <p key={i.index}><strong>{i.index}</strong> {i.reason}</p>)}
+    {columns.length > 0 && <section>
+      <h4 className="font-semibold">Stored search values</h4>
+      {columns.length < plan.stored_total &&
+        <p>Showing {columns.length} of {plan.stored_total} columns.</p>}
+      <ul>{columns.map(v => <li key={v.column}>
+        <strong>{v.column}</strong>{v.storage && ' · ' + v.storage}
+      </li>)}</ul>
+      {[...new Set(columns.map(v => v.reason))].map(reason => <p key={reason}>{reason}</p>)}
+    </section>}
+    {plan?.skipped?.map(name => <p key={name}>Does not apply here · {name}</p>)}
+  </>
 }
 
 function Care({ result }) {
@@ -121,13 +159,21 @@ function Care({ result }) {
       <strong>{e.extension}</strong> {e.installed_version} · {e.path}
       {e.blocker && ' · Blocks this upgrade'}</p>)}
     <Replication result={result} />
-    <Missing section={indexes} name="indexes using text sorting" />
-    {rows(indexes).map((i, n) => <p key={n}><strong>{i.index}</strong> {i.reason}</p>)}
-    {indexes?.skipped?.map(name => <p key={name}>Not checked: {name}</p>)}
+    <TextRisks plan={indexes} />
     {result.query_time_share && <Missing section={result.query_time_share} name="query time" />}
     {!needsSettings(result) && !rows(ext).length && !rows(tools).length && !rows(indexes).length &&
-      <p>No specific objects were listed.</p>}
+      !indexes?.stored?.length && <p>No specific objects were listed.</p>}
   </div>
+}
+
+// A stored checklist can predate the structured incomplete-check fields.
+// Only repeat its clean summary when all of the current evidence agrees.
+function stepDetail(result, step) {
+  if (step.step === 'resolve_blockers' && !blockersCleared(result) &&
+    /no blockers found/i.test(step.detail)) {
+    return 'Check the unresolved items above before continuing.'
+  }
+  return step.detail
 }
 
 function Steps({ result }) {
@@ -138,7 +184,8 @@ function Steps({ result }) {
     <ol className="list-decimal pl-5 space-y-2">{result.checklist.map(step =>
       <li key={step.order}>
         <strong>{step.step === 'post_upgrade' ? 'Afterwards' : step.title}</strong>
-        {' · '}{step.owner === 'operator' ? 'You' : step.owner}<p>{step.detail}</p>
+        {' · '}{step.owner === 'operator' ? 'You' : step.owner}
+        <p>{stepDetail(result, step)}</p>
       </li>)}</ol>
   </div>
 }
@@ -177,6 +224,18 @@ function useBrief(database, major, target) {
   return { result: b }
 }
 
+function CurrentVersion({ result, database }) {
+  const { newest_offered_major: offered, community_major: community } = result
+  if (offered > 0 && offered < community) {
+    return <p>Your provider offers upgrades through Postgres {offered}.
+      The newest community release known to pg_sage is Postgres {community}.</p>
+  }
+  if (result.source.major > result.newest_major) {
+    return <p>This version is newer than pg_sage can assess. No upgrade checks ran.</p>
+  }
+  return <p>{database} runs the newest version that pg_sage knows.</p>
+}
+
 function Report({ database, others }) {
   const [major, setMajor] = useState('')
   const [target, setTarget] = useState('')
@@ -184,7 +243,9 @@ function Report({ database, others }) {
   if (error) return <p role="alert">{error}{' '}
     <button type="button" className="underline" onClick={() => refetch()}>Retry</button>
     {' '}<button type="button" className="underline"
-      onClick={() => { if (!major && !target) refetch(); setMajor(''); setTarget('') }}>Reset choices</button>
+      onClick={() => { if (!major && !target) refetch(); setMajor(''); setTarget('') }}>
+      Reset choices
+    </button>
   </p>
   if (!result) return <p role="status">Checking {database}…</p>
   const newest = result.newest_major
@@ -192,7 +253,7 @@ function Report({ database, others }) {
   const versions = Array.from({ length: Math.max(0, Math.min(count, 20)) }, (_, i) => newest - i)
   return <>
     <Support source={result.source} database={database} />
-    {count <= 0 ? <p>{database} runs the newest version that pg_sage knows.</p> : <>
+    {count <= 0 ? <CurrentVersion result={result} database={database} /> : <>
       <div className="flex flex-wrap items-center gap-4">
         <label>Target version
           <select className="ml-2 border rounded p-2" aria-label="Target version"
@@ -209,7 +270,8 @@ function Report({ database, others }) {
           </select>
         </label>}
       </div>
-      {result.store_error && <p role="status">Could not save this report. Results are shown below.</p>}
+      {result.store_error &&
+        <p role="status">Could not save this report. Results are shown below.</p>}
       <p>These checks cover {database}. Check every database on this server before upgrading.</p>
       {result.target_availability && <p role="status">{result.target_availability}</p>}
       <Blockers result={result} /><Care result={result} /><Steps result={result} />
