@@ -901,27 +901,46 @@ SELECT pg_drop_replication_slot('old_subscriber');
 
 ### subscription_errors
 
-Detects a logical replication subscriber whose apply or table synchronization workers keep failing.
+A subscriber reports errors while applying transactions or synchronizing objects.
 
-**Severity:** warning (the error counters rose since the analyzer last read them), or critical (the subscription is disabled and has errors, as `disable_on_error` leaves it)
+**Warning** means a counter rose. **Critical** means a disabled subscription has errors.
+The subscription might also have been disabled by its operator. Check the subscriber log
+before drawing conclusions about why it stopped.
 
-**What it detects:** On a subscriber, an apply worker that fails on a unique violation or a missing row exits and is restarted every few seconds, so changes stop arriving while the subscription still looks enabled. pg_sage reads `apply_error_count` and `sync_error_count` from `pg_stat_subscription_stats` (PostgreSQL 15 and later; PostgreSQL 14 has no error counters, so this category never fires there) for this database's subscriptions (`pg_subscription.subdbid`, so fleet mode reads one set per database). The comparison is with the counters the previous analyzer cycle read, kept in memory: after a restart the first cycle only records them, and an open finding stays open. A stats reset counts the errors since the reset. On PostgreSQL 18 the conflict counters (`confl_*`) are added to the detail.
+pg_sage compares each subscription in the current database with its last complete reading.
+The first reading after a restart establishes the baseline for an enabled subscription.
+Unreadable counters keep an existing finding open. After a statistics reset, only errors
+since the reset count. The subscription has identity `subscription:<name>`.
 
-**Identity:** `subscription:<name>`.
+- PostgreSQL 14 lacks these counters. This finding is unavailable on 14.
+- PostgreSQL 15–18 report `apply_error_count` and `sync_error_count` (table sync).
+- PostgreSQL 19 reports `apply_error_count`, `sync_table_error_count` and
+  `sync_seq_error_count`. One sequence worker error can involve several sequences.
+- From PostgreSQL 18, `conflicts` adds context. A conflict may already be counted as
+  an apply error, so pg_sage excludes conflict subtotals from `error_count`.
 
-**Detail:** `enabled`, `worker_running`, `apply_error_count`, `sync_error_count`, `error_count`, `error_count_delta`, `conflicts` (PostgreSQL 18), `latest_end_lsn`, `latest_end_time`, `manual_sql` and `approval_required`.
+**Detail** also includes `enabled`, `worker_running`, `error_count_delta` when known,
+`latest_end_lsn` and `latest_end_time` when reported.
 
-**Recommended action:** Find the failing transaction in the subscriber's log and fix the conflicting row on the subscriber. The finding is `high_risk` and carries no executable SQL: `detail.manual_sql` holds `ALTER SUBSCRIPTION ... SKIP (lsn = '...')` with a placeholder for the finish LSN from the log (skipping loses that transaction's changes on the subscriber), or `ALTER SUBSCRIPTION ... ENABLE` for a disabled subscription. pg_sage never runs subscription DDL.
+**What to do**
+For synchronization failures, check the affected objects and permissions on both servers.
+For apply failures, identify the failed transaction and repair its cause. pg_sage never
+runs subscription DDL. Apply-only findings can include `manual_sql` and
+`approval_required` for a disabled subscription's `ENABLE` or an enabled subscription's
+`SKIP`. Skipping a transaction loses its changes on the subscriber. These manual actions
+require approval. A synchronization failure has no skip template.
 
 ---
 
 ### subscription_lag
 
-Detects an enabled subscription that stopped reporting to its publisher.
+An enabled subscription stopped reporting to its publisher.
 
-**Severity:** warning
-
-**What it detects:** An enabled subscription whose apply worker last reported to the publisher (`pg_stat_subscription.latest_end_time`, refreshed by keepalives even when the publisher is idle) at least `analyzer.subscription_lag_minutes` (default 5) ago, or that had no apply worker in two consecutive snapshots (the launcher restarts a failed worker within seconds, so one snapshot without one is not evidence). A disabled subscription is left to `subscription_errors`.
+**Warning** means the apply worker has missed its reporting deadline
+(`analyzer.subscription_lag_minutes`, default 5) or has been absent for two consecutive
+snapshots. Keepalives refresh `pg_stat_subscription.latest_end_time` on idle publishers.
+PostgreSQL 19 sequence synchronization workers are excluded from the apply worker check.
+See [subscription errors](#subscription_errors) for disabled subscriptions.
 
 **Identity:** `subscription:<name>`.
 
