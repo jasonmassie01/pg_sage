@@ -20,6 +20,10 @@ func readUnique(sql string, tokens []*pg_query.ScanToken, con *pg_query.Constrai
 			"plan it by hand", ErrNotPlannable,
 			strings.TrimPrefix(con.GetContype().String(), "CONSTR_"))
 	}
+	if con.GetWithoutOverlaps() {
+		return fmt.Errorf("%w: WITHOUT OVERLAPS requires a range exclusion; "+
+			"an ordinary unique index would allow overlaps", ErrNotPlannable)
+	}
 	if con.GetConname() == "" {
 		return fmt.Errorf("%w: ADD UNIQUE needs a constraint name to name its index; "+
 			"write ADD CONSTRAINT name UNIQUE (...)", ErrNotPlannable)

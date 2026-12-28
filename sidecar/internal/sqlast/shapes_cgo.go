@@ -135,9 +135,10 @@ func checkAddedConstraint(constraint *pg_query.Constraint) error {
 	case constraint == nil:
 		return reject("ALTER TABLE ADD needs a constraint")
 	case constraint.GetContype() == pg_query.ConstrType_CONSTR_UNIQUE &&
-		constraint.GetIndexname() != "":
+		constraint.GetIndexname() != "" && !constraint.GetWithoutOverlaps():
 		return nil
 	case constraint.GetContype() == pg_query.ConstrType_CONSTR_CHECK &&
+		constraint.GetIsEnforced() && !constraint.GetIsNoInherit() &&
 		constraint.GetSkipValidation() && isNotNullTest(constraint.GetRawExpr()):
 		return nil
 	default:
