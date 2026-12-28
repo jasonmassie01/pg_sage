@@ -157,7 +157,8 @@ func (a *Analyzer) resolveCleared(
 		for ident := range a.eval.kept(cat) {
 			idents[ident] = true
 		}
-		cleared, err := ResolveClearedFindings(ctx, a.pool, idents, cat)
+		cleared, err := resolveClearedFindings(ctx, a.pool, idents, cat,
+			a.eval.observedIdentities(cat))
 		// Findings resolved before an error still get their resolve.
 		if !a.alertsFindings() {
 			a.dispatchResolvedCritical(ctx, cleared)
@@ -191,7 +192,7 @@ func (a *Analyzer) dispatchResolvedCritical(
 		event := notify.ResolvedEvent(notify.FindingCriticalEvent(c.Title,
 			"no longer detected", a.databaseName, c.Category,
 			c.ObjectIdentifier))
-		if err := a.dispatcher.Dispatch(ctx, event); err != nil {
+		if err := a.dispatcher.Dispatch(ctx, c.closureEvent(event)); err != nil {
 			a.logFn("ERROR", "critical finding resolve dispatch %s/%s: %v",
 				c.Category, c.ObjectIdentifier, err)
 		}

@@ -16,6 +16,9 @@ type cycleEval struct {
 	// not yet evidence (an unused_index clock that restarted without
 	// evidence after a sidecar restart, rules-04).
 	keepOpen map[string]map[string]bool
+	// Only an authoritative identity inventory distinguishes a recovered
+	// object from one that left the scope of a producer.
+	observed map[string]map[string]bool
 	// collectedAt is when this cycle's snapshot was collected: the
 	// evidence time findings are judged by after an action (rules-06).
 	collectedAt time.Time
@@ -68,6 +71,31 @@ func (e *cycleEval) kept(category string) map[string]bool {
 		return nil
 	}
 	return e.keepOpen[category]
+}
+
+// observeIdentities registers a complete inventory, including healthy
+// objects. A producer with incomplete coverage must fail the category.
+// An empty inventory is affirmative. A missing inventory opts out.
+func (e *cycleEval) observeIdentities(category string, ids ...string) {
+	if e == nil {
+		return
+	}
+	if e.observed == nil {
+		e.observed = map[string]map[string]bool{}
+	}
+	if e.observed[category] == nil {
+		e.observed[category] = map[string]bool{}
+	}
+	for _, id := range ids {
+		e.observed[category][id] = true
+	}
+}
+
+func (e *cycleEval) observedIdentities(category string) map[string]bool {
+	if e == nil {
+		return nil
+	}
+	return e.observed[category]
 }
 
 // touched reports whether this cycle marked category in any way.

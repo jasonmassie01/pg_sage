@@ -42,6 +42,19 @@ func (a *Analyzer) dispatchFindingAlerts(ctx context.Context, res UpsertResult) 
 	}
 }
 
+// closureEvent retains the original routing, deduplication and resolve
+// contract. A retired key closes its page without asserting recovery.
+func (c ClearedFinding) closureEvent(evt notify.Event) notify.Event {
+	if c.Retired {
+		evt.Subject = "Retired alert for " + c.ObjectIdentifier
+		evt.Body = "The monitored identity changed. Recovery remains unverified."
+		evt.Data["title"] = evt.Subject
+		evt.Data["detail"] = evt.Body
+		evt.Data["resolution"] = "identity_retired"
+	}
+	return evt
+}
+
 // dispatchFindingResolved sends finding_resolved for every cleared
 // finding; the alert state sends it only to channels that were alerted.
 func (a *Analyzer) dispatchFindingResolved(ctx context.Context, cleared []ClearedFinding) {
@@ -51,7 +64,7 @@ func (a *Analyzer) dispatchFindingResolved(ctx context.Context, cleared []Cleare
 	for _, c := range cleared {
 		evt := notify.FindingResolvedEvent(c.Title, a.databaseName, c.Category,
 			c.ObjectIdentifier, c.Severity)
-		if err := a.dispatcher.Dispatch(ctx, evt); err != nil {
+		if err := a.dispatcher.Dispatch(ctx, c.closureEvent(evt)); err != nil {
 			a.logFn("ERROR", "finding resolve dispatch %s/%s: %v",
 				c.Category, c.ObjectIdentifier, err)
 		}
