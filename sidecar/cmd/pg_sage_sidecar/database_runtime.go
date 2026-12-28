@@ -290,7 +290,8 @@ func newDatabaseRuntime(
 	rt.initCloudTelemetry()
 	rt.resolveLLM()
 	rt.dispatcher = sharedNotifyDispatcher(spec.ControlPool)
-	rt.dispatcher.BindSubscriptionFindings(rt.ctx, spec.Name, spec.Pool)
+	rt.dispatcher.BindSubscriptionSource(rt.ctx, spec.Name, spec.Pool,
+		max(rt.cfg.Collector.Interval(), rt.cfg.Analyzer.Interval()))
 	rt.registerFactCards()
 	rt.registerPlanCards()
 	rt.ha = newInstanceHAMonitor(spec.Pool, spec.ControlPool, spec.Name,

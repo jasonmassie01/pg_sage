@@ -55,6 +55,7 @@ type AlertFinding struct {
 // ManagerConfig holds alerting configuration passed from the caller.
 type ManagerConfig struct {
 	CheckIntervalSeconds int
+	SubscriptionCadence  time.Duration
 	CooldownMinutes      int
 	// RepeatMinutes is alerting.repeat_minutes; a missing severity takes
 	// its default (alerting-07).

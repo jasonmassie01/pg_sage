@@ -14,17 +14,26 @@ import (
 )
 
 type subscriptionSource struct {
-	ctx  context.Context
-	pool *pgxpool.Pool
+	ctx     context.Context
+	pool    *pgxpool.Pool
+	cadence time.Duration
 }
 
 // BindSubscriptionFindings associates a fleet name with the monitored read
 // pool. A departing runtime cannot unregister a replacement under that name.
 func (d *Dispatcher) BindSubscriptionFindings(ctx context.Context, db string, pool *pgxpool.Pool) {
+	d.BindSubscriptionSource(ctx, db, pool, 0)
+}
+
+// BindSubscriptionSource uses the slower of collection and analysis for
+// freshness. Without a configured interval the default upper bound applies.
+func (d *Dispatcher) BindSubscriptionSource(
+	ctx context.Context, db string, pool *pgxpool.Pool, cadence time.Duration,
+) {
 	if d == nil || d.outbox == nil || ctx == nil || ctx.Err() != nil || db == "" || pool == nil {
 		return
 	}
-	src := &subscriptionSource{ctx: ctx, pool: pool}
+	src := &subscriptionSource{ctx: ctx, pool: pool, cadence: cadence}
 	d.subscriptionSources.Store(db, src)
 	context.AfterFunc(ctx, func() { d.subscriptionSources.CompareAndDelete(db, src) })
 }
@@ -37,14 +46,39 @@ func SubscriptionCategory(category string) bool {
 // Only project the current display fields. Neither catalog connection data
 // nor the finding's historical SQL or recommendation belong in a page.
 const subscriptionAlertSQL = `/* pg_sage */
-SELECT s.subname, f.title, COALESCE(f.rule_id,''),
+SELECT s.subname, f.title, COALESCE(f.rule_id,''), f.id, f.created_at, f.last_seen,
+       clock_timestamp(), CASE WHEN f.detail ? 'read_at'
+            THEN COALESCE(f.detail->>'read_at','') END,
        (COALESCE(f.detail->'evidence_pending','false'::jsonb) = 'false'::jsonb
+         AND COALESCE(f.detail->'legacy_suppression_review','false'::jsonb) = 'false'::jsonb
+         AND NOT EXISTS (SELECT 1 FROM sage.findings h
+             WHERE h.category=$1 AND h.object_identifier='subscription:'||s.subname::text
+               AND h.status='suppressed'
+               AND (h.suppressed_until IS NULL OR h.suppressed_until > now()))
          AND f.detail->>'subscription' = s.subname::text
          AND f.detail->'subscription_oid' = to_jsonb(s.oid::bigint)
-         AND COALESCE(f.detail->'enabled', to_jsonb(s.subenabled)) = to_jsonb(s.subenabled)) IS TRUE
+         AND COALESCE(f.detail->'enabled', to_jsonb(s.subenabled)) = to_jsonb(s.subenabled)
+         AND CASE
+           WHEN f.category <> 'subscription_lag' THEN true
+           WHEN NOT s.subenabled THEN false
+           WHEN f.detail->'worker_running' = 'false'::jsonb THEN w.pid IS NULL
+           WHEN f.detail->'worker_running' = 'true'::jsonb THEN w.pid IS NOT NULL
+             AND f.detail->>'lag_source' = w.source
+             AND f.detail->>w.source =
+                 to_char(w.stamp AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"')
+           ELSE false END) IS TRUE
   FROM sage.findings f
   JOIN pg_catalog.pg_subscription s ON s.oid=$3
    AND s.subdbid=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database())
+  LEFT JOIN LATERAL (
+      SELECT st.pid, COALESCE(st.last_msg_receipt_time,st.latest_end_time) AS stamp,
+             CASE WHEN st.last_msg_receipt_time IS NULL THEN 'latest_end_time'
+                  ELSE 'last_msg_receipt_time' END AS source
+        FROM pg_catalog.pg_stat_subscription st
+       WHERE f.category='subscription_lag' AND st.subid=s.oid
+         AND COALESCE(to_jsonb(st)->>'worker_type','apply')='apply'
+         AND to_jsonb(st)->>'relid' IS NULL AND to_jsonb(st)->>'leader_pid' IS NULL
+       ORDER BY st.pid NULLS LAST LIMIT 1) w ON true
  WHERE f.category=$1 AND f.object_identifier=$2 AND f.status='open'
    AND f.object_type='subscription' AND f.severity=$4
    AND NOT EXISTS (SELECT 1 FROM sage.findings h
@@ -63,13 +97,16 @@ func subscriptionOID(object string) uint32 {
 // SubscriptionReading identifies an open finding on the original subscriber.
 // A false Verified means the catalog and the latest finding do not yet agree.
 type SubscriptionReading struct {
-	Name, Title, Rule string
-	Verified          bool
+	Name, Title, Rule   string
+	ID                  int64
+	CreatedAt, LastSeen time.Time
+	Verified            bool
 }
 
 // ReadSubscription checks the exact database-local OID, independent of the
 // control store. Missing and suppressed rows return pgx.ErrNoRows.
 func ReadSubscription(ctx context.Context, pool *pgxpool.Pool, category, object, severity string,
+	cadence time.Duration,
 ) (SubscriptionReading, error) {
 	oid := subscriptionOID(object)
 	if pool == nil || oid == 0 || !SubscriptionCategory(category) {
@@ -78,9 +115,44 @@ func ReadSubscription(ctx context.Context, pool *pgxpool.Pool, category, object,
 	qctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
 	var r SubscriptionReading
+	var now time.Time
+	var stamp *string
 	err := pool.QueryRow(qctx, subscriptionAlertSQL, category, object, oid, severity).
-		Scan(&r.Name, &r.Title, &r.Rule, &r.Verified)
+		Scan(&r.Name, &r.Title, &r.Rule, &r.ID, &r.CreatedAt, &r.LastSeen,
+			&now, &stamp, &r.Verified)
+	r.Verified = err == nil && r.Verified && recentSubscription(now, r.LastSeen, stamp, cadence)
 	return r, err
+}
+
+// Both clocks come from the subscriber, never the control store or the host.
+// Older observations use last_seen alone. An explicit bad read_at is a gap.
+func recentSubscription(now, seen time.Time, stamp *string, cadence time.Duration) bool {
+	if cadence <= 0 || cadence > 10*time.Minute {
+		cadence = 10 * time.Minute
+	}
+	cutoff := now.Add(-2 * cadence)
+	if !seen.After(cutoff) || seen.After(now) {
+		return false
+	}
+	if stamp == nil {
+		return true
+	}
+	at, err := time.Parse(time.RFC3339Nano, *stamp)
+	return err == nil && at.After(cutoff) && !at.After(now)
+}
+
+// Keep the original deduplication key. Replay can also supply the precise
+// source episode. Do not round an int64 finding ID through a JSON number.
+func (r SubscriptionReading) matches(e Event) bool {
+	if id, ok := e.Data["finding_id"]; ok && id != strconv.FormatInt(r.ID, 10) {
+		return false
+	}
+	if created, ok := e.Data["finding_created_at"]; ok {
+		raw, _ := created.(string)
+		at, err := time.Parse(time.RFC3339Nano, raw)
+		return err == nil && at.Equal(r.CreatedAt)
+	}
+	return true
 }
 
 // Recheck after claiming, including on retries and quiet-hour releases. An
@@ -107,9 +179,9 @@ func (d *Dispatcher) subscriptionDelivery(ctx context.Context, row OutboxEntry, 
 	var r SubscriptionReading
 	if src != nil && src.ctx.Err() == nil {
 		var err error
-		r, err = ReadSubscription(ctx, src.pool, category, object, e.Severity)
+		r, err = ReadSubscription(ctx, src.pool, category, object, e.Severity, src.cadence)
 		switch {
-		case errors.Is(err, pgx.ErrNoRows):
+		case errors.Is(err, pgx.ErrNoRows), err == nil && !r.matches(e):
 			status = "cancelled"
 		case err == nil && r.Verified:
 			status = ""

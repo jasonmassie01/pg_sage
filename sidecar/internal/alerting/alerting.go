@@ -220,11 +220,12 @@ func (m *Manager) dispatchGroup(
 			continue
 		}
 		if notify.SubscriptionCategory(f.Category) {
-			r, err := notify.ReadSubscription(ctx, m.pool, f.Category, f.ObjectIdentifier, sev)
+			r, err := notify.ReadSubscription(ctx, m.pool, f.Category, f.ObjectIdentifier,
+				sev, m.mcfg.SubscriptionCadence)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				m.logFn("WARN", "Could not recheck subscription finding %d. Check access.", f.ID)
 			}
-			if err != nil || !r.Verified {
+			if err != nil || !r.Verified || r.ID != f.ID || !r.CreatedAt.Equal(f.FirstSeen) {
 				continue
 			}
 			f.Title = r.Title
