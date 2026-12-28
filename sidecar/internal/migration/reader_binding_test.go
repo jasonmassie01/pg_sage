@@ -106,7 +106,12 @@ func TestReaderBindingImplicitIndexes(t *testing.T) {
 	}
 	for _, prefix := range []string{"", "BEGIN;" + relocate + "ROLLBACK;"} {
 		st := readerSafetyLast(t, prefix+"DROP INDEX app.ix", 19)
-		if !strings.Contains(st.GuardedRewrite, "DROP INDEX CONCURRENTLY app.ix") {
+		if !parserAvailable {
+			if st.Status != StatementUnrecognized || st.GuardedRewrite != "" ||
+				st.Verdict == VerdictSafe {
+				t.Errorf("portable reader cannot prove a DROP INDEX rewrite: %+v", st)
+			}
+		} else if !strings.Contains(st.GuardedRewrite, "DROP INDEX CONCURRENTLY app.ix") {
 			t.Errorf("missing stable control: %+v", st)
 		}
 	}
