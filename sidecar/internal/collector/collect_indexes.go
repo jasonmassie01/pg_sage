@@ -123,7 +123,7 @@ func (c *Collector) readIndexPage(
 			&idx.IdxScan, &idx.IdxTupRead, &idx.IdxTupFetch,
 			&idx.IndexBytes,
 			&idx.IsUnique, &idx.IsPrimary, &idx.IsValid,
-			&idx.IndexType, &idx.IndexRelID, &idx.LastIdxScan, &version,
+			&idx.IndexType, &idx.IndexRelID, &idx.LastIdxScan, &idx.StatsReset, &version,
 			&idx.ParentIndexOID, &facts.Names, &facts.Keys,
 			&facts.Options, &facts.Classes, &facts.Collations,
 			&facts.Predicate, &facts.Expressions, &facts.ReplicaIdentity,

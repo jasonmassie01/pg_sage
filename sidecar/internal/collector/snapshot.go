@@ -217,6 +217,9 @@ type IndexStats struct {
 	// LastIdxScan is pg_stat_user_indexes.last_idx_scan (PG16+): when the
 	// index was last scanned. Nil before PG16 or when never scanned.
 	LastIdxScan *time.Time `json:"last_idx_scan,omitempty"`
+	// StatsReset is the individual index epoch on PG19+. A missing value
+	// never overrides the database or postmaster epoch.
+	StatsReset *time.Time `json:"stats_reset,omitempty"`
 	// ParentIndexOID is the partitioned index this index is attached to
 	// (pg_inherits); 0 for a standalone index. PostgreSQL refuses to drop
 	// an attached index on its own.

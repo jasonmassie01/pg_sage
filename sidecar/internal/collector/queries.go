@@ -224,9 +224,9 @@ SELECT s.schemaname, s.relname, s.indexrelname,
        ic.relpages::int8 * current_setting('block_size')::int8 AS index_bytes,
        ix.indisunique, ix.indisprimary, ix.indisvalid,
        COALESCE(am.amname, 'unknown') AS index_type, s.indexrelid,
-       -- last_idx_scan exists from PG16; read it by name so older servers
+       -- Read last_idx_scan (16+) and stats_reset (19+) by name so older servers
        -- (and a mis-detected version) return NULL instead of failing.
-       (to_jsonb(s) ->> 'last_idx_scan')::timestamptz AS last_idx_scan,
+       activity.last_idx_scan, activity.stats_reset,
        ic.xmin::text || ':' || ic.relfilenode::text || ':' ||
          tc.xmin::text || ':' || n.xmin::text AS def_version,
        -- the partitioned index this one is attached to (rules-03)
@@ -253,6 +253,8 @@ SELECT s.schemaname, s.relname, s.indexrelname,
   JOIN pg_class tc ON tc.oid = s.relid
   JOIN pg_namespace n ON n.oid = tc.relnamespace
   JOIN pg_am am ON am.oid = ic.relam
+  CROSS JOIN LATERAL pg_catalog.jsonb_to_record(to_jsonb(s))
+    AS activity(last_idx_scan timestamptz, stats_reset timestamptz)
  WHERE s.schemaname NOT IN ('sage', 'pg_catalog', 'information_schema', 'google_ml')
    AND ` + notTempRel("ic") + ` AND ` + notTempRel("tc") + `
    AND s.indexrelid > $1

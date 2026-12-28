@@ -24,20 +24,21 @@ type unusedEvidence struct {
 	lastScan *time.Time
 }
 
-// unusedEvidenceSQL reads, for one "schema.index", the index's scans and
-// the relation stats epoch: the later of pg_stat_database.stats_reset
-// (moved by every pg_stat_reset*) and the postmaster start.
+// Read the live count, last scan and individual reset in one pass. Older
+// servers lack the newer columns. A missing database row leaves the epoch
+// unknown regardless of how old a surviving scan appears.
 const unusedEvidenceSQL = `/* pg_sage executor */ SELECT
-  (SELECT count(*) FROM pg_stat_all_indexes s
-    WHERE s.schemaname || '.' || s.indexrelname = $1),
-  (SELECT COALESCE(max(s.idx_scan), 0) FROM pg_stat_all_indexes s
-    WHERE s.schemaname || '.' || s.indexrelname = $1),
-  (SELECT GREATEST(COALESCE(d.stats_reset, '-infinity'::timestamptz),
-                   pg_postmaster_start_time())
-     FROM pg_stat_database d WHERE d.datname = current_database()),
-  -- last_idx_scan exists from PG16; read by name so older servers get NULL.
-  (SELECT max((to_jsonb(s) ->> 'last_idx_scan')::timestamptz) FROM pg_stat_all_indexes s
-    WHERE s.schemaname || '.' || s.indexrelname = $1)`
+  x.matches, x.scans,
+  (SELECT GREATEST(d.stats_reset, pg_postmaster_start_time(), x.reset_at)
+     FROM pg_catalog.pg_stat_database d WHERE d.datname = current_database()),
+  x.last_scan
+FROM (
+  SELECT count(*) AS matches, COALESCE(max(s.idx_scan), 0) AS scans,
+         max((to_jsonb(s) ->> 'stats_reset')::timestamptz) AS reset_at,
+         max((to_jsonb(s) ->> 'last_idx_scan')::timestamptz) AS last_scan
+  FROM pg_catalog.pg_stat_all_indexes s
+  WHERE s.schemaname || '.' || s.indexrelname = $1
+) x`
 
 type rowQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -68,15 +69,13 @@ func (u unusedEvidence) broken(now time.Time, window time.Duration) string {
 		return "index not found"
 	case u.matches > 1:
 		return "index name is ambiguous"
-	case u.scans > 0 && u.lastScan != nil && now.Sub(*u.lastScan) >= window:
-		return "" // last scanned a full window ago: durable unused evidence
-	case u.scans > 0:
+	case u.scans > 0 && (u.lastScan == nil || now.Sub(*u.lastScan) < window):
 		return fmt.Sprintf("index was scanned (%d scans)", u.scans)
 	case u.epoch.IsZero():
 		return "statistics epoch unknown"
 	case now.Sub(u.epoch) < window:
 		return fmt.Sprintf("statistics reset at %s, inside the %d-day unused window "+
-			"(the zero-scan count restarts at the reset)",
+			"(observation must restart at the reset)",
 			u.epoch.UTC().Format(time.RFC3339), int(window/(24*time.Hour)))
 	}
 	return ""
