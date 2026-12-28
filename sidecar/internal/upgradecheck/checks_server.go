@@ -78,15 +78,6 @@ var removedSettings = []removedSetting{
 		"even when its value is on."},
 }
 
-// settingsSQL reads pg_settings.source, not pg_file_settings: managed
-// providers hide the latter.
-var settingsSQL = Tag + `SELECT s.name::text, s.setting::text, s.source::text,
-  count(*) OVER ()
-FROM pg_catalog.pg_settings s
-WHERE s.name = ANY($2) AND s.source NOT IN ('default', 'override')
-ORDER BY 1
-LIMIT $1`
-
 // U6: non-default settings the target no longer accepts.
 func checkSettings(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 	notes := map[string]string{}
@@ -98,29 +89,14 @@ func checkSettings(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 		}
 	}
 	if in.src.major < 19 && in.target.Major >= 19 {
-		return settingsFor19(ctx, q, in, names, notes)
+		notes[stringMode] = "PostgreSQL 19 requires this setting to be on. Test string " +
+			"literals with it enabled, then reset the override."
+		names = append(names, stringMode)
 	}
-	out := Check{Status: Pass, Rows: []Row{}}
 	if len(names) == 0 {
-		out.Reason = fmt.Sprintf("pg_sage knows of no setting removed between "+
+		reason := fmt.Sprintf("pg_sage knows of no setting removed between "+
 			"PostgreSQL %d and %d", in.src.major, in.target.Major)
-		return out, nil
+		return Check{Status: Pass, Rows: []Row{}, Reason: reason}, nil
 	}
-	rows, total, err := collect(ctx, q, []string{"name", "setting", "source"}, settingsSQL,
-		names)
-	if err != nil {
-		return Check{}, err
-	}
-	out.Rows, out.Total = rows, total
-	out.Reason = "no removed or renamed setting is set"
-	for _, r := range rows {
-		r["change"] = notes[r["name"]]
-	}
-	if total > 0 {
-		out.Status = Warn
-		out.Reason = "these settings are set but the target does not accept them: remove " +
-			"or rename them in the configuration (and ALTER SYSTEM/DATABASE/ROLE ... RESET) " +
-			"before the new server starts"
-	}
-	return out, nil
+	return settingSources(ctx, q, in, names, notes), nil
 }

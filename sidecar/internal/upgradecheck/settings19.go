@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -14,10 +15,10 @@ import (
 // Role and database defaults are shared. Include only this database and
 // global roles. A routine belongs to the connected database. Query them
 // separately so a permission gap in one does not hide the other.
-const stored19Start = Tag + `WITH stored(raw, source, subject) AS (
+const storedSettingsStart = Tag + `WITH stored(raw, source, subject) AS (
 `
 
-const roleSettings19SQL = stored19Start + ` SELECT v.raw,
+const roleSettingsSQL = storedSettingsStart + ` SELECT v.raw,
         CASE WHEN s.setrole = 0 THEN 'database'
              WHEN s.setdatabase = 0 THEN 'role' ELSE 'role in database' END,
         CASE WHEN s.setrole = 0 THEN pg_catalog.quote_ident(d.datname)
@@ -27,19 +28,19 @@ const roleSettings19SQL = stored19Start + ` SELECT v.raw,
  LEFT JOIN pg_catalog.pg_database d ON d.oid = s.setdatabase
  LEFT JOIN pg_catalog.pg_roles r ON r.oid = s.setrole
  CROSS JOIN LATERAL pg_catalog.unnest(s.setconfig) v(raw)
- WHERE s.setdatabase = 0 OR d.datname = pg_catalog.current_database()` + stored19End
+ WHERE s.setdatabase = 0 OR d.datname = pg_catalog.current_database()` + storedSettingsEnd
 
-const routineSettings19SQL = stored19Start + ` SELECT v.raw, 'routine',
+const routineSettingsSQL = storedSettingsStart + ` SELECT v.raw, 'routine',
         pg_catalog.format('%I.%I(%s)', n.nspname, p.proname,
         pg_catalog.pg_get_function_identity_arguments(p.oid))
  FROM pg_catalog.pg_proc p
  JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
  CROSS JOIN LATERAL pg_catalog.unnest(p.proconfig) v(raw)
- WHERE p.proconfig IS NOT NULL` + stored19End
+ WHERE p.proconfig IS NOT NULL` + storedSettingsEnd
 
 // Return one example of each incompatible setting before filling the
 // sample. Each read is limited to the small, version-specific name list.
-const stored19End = `
+const storedSettingsEnd = `
 ), settings(name, value, source, subject) AS (
  SELECT pg_catalog.lower(pg_catalog.split_part(raw, '=', 1)),
         pg_catalog.split_part(raw, '=', 2), source, subject
@@ -55,7 +56,7 @@ ORDER BY pg_catalog.row_number() OVER (PARTITION BY name ORDER BY source, subjec
          name, source, subject, value
 LIMIT $1`
 
-const effective19SQL = Tag + `SELECT s.name, s.setting, s.source, 'server', count(*) OVER ()
+const effectiveSettingsSQL = Tag + `SELECT s.name, s.setting, s.source, 'server', count(*) OVER ()
  FROM pg_catalog.pg_settings s
  WHERE s.name = ANY($2::text[]) AND s.source NOT IN ('default', 'override')
  ORDER BY s.name LIMIT $1`
@@ -74,34 +75,34 @@ const fileSettings19SQL = Tag + `SELECT
  coalesce(pg_catalog.bool_or(error IS NOT NULL), false)
 FROM pg_catalog.pg_file_settings`
 
-func settingsFor19(ctx context.Context, q pgx.Tx, in input, names []string,
-	notes map[string]string) (Check, error) {
-	notes[stringMode] = "PostgreSQL 19 requires this setting to be on. Test string " +
-		"literals with it enabled, then reset the override."
-	names = append(names, stringMode)
+func settingSources(ctx context.Context, q pgx.Tx, in input, names []string,
+	notes map[string]string) Check {
 	out := Check{Status: Pass}
 	cols := []string{"name", "setting", "source", "object"}
-	files := readFiles19(ctx, q, names, &out)
-	roles, nr, roleErr := readPart(ctx, q, cols, roleSettings19SQL, names)
+	var files []Row
+	if in.target.Major >= 19 {
+		files = readFiles19(ctx, q, names, &out)
+	}
+	roles, nr, roleErr := readPart(ctx, q, cols, roleSettingsSQL, names)
 	if roleErr != nil {
 		out.gap("Could not check role and database defaults.", roleErr)
 	}
-	routines, nf, routineErr := readPart(ctx, q, cols, routineSettings19SQL, names)
+	routines, nf, routineErr := readPart(ctx, q, cols, routineSettingsSQL, names)
 	if routineErr != nil {
 		out.gap("Could not check routine defaults.", routineErr)
 	}
-	active, _, activeErr := readPart(ctx, q, cols, effective19SQL, names)
+	active, _, activeErr := readPart(ctx, q, cols, effectiveSettingsSQL, names)
 	if activeErr != nil {
 		out.gap("Could not check effective settings or startup options.", activeErr)
 	}
 	effective := effectiveRisks(active, files, roleErr == nil, &out)
 	out.Total = nr + nf + len(files) + len(effective)
 	if out.Total > 0 {
-		settings19Verdict(&out, in.target, notes, roles, routines, files, effective)
+		settingVerdict(&out, in.target, notes, roles, routines, files, effective)
 	} else if out.Status == Pass {
 		out.Reason = "No incompatible settings found for this database or its global roles."
 	}
-	return out, nil
+	return out
 }
 
 func readFiles19(ctx context.Context, q pgx.Tx, names []string, out *Check) []Row {
@@ -159,7 +160,7 @@ func effectiveRisks(active, files []Row, haveRoles bool, out *Check) []Row {
 
 // Each probe lists its distinct names first. Summarize all four independent
 // samples before imposing the final cross-source cap.
-func settings19Verdict(out *Check, target Target, notes map[string]string, groups ...[]Row) {
+func settingVerdict(out *Check, target Target, notes map[string]string, groups ...[]Row) {
 	issues := make(map[string]bool)
 	var restore, startup bool
 	for _, group := range groups {
@@ -176,8 +177,11 @@ func settings19Verdict(out *Check, target Target, notes map[string]string, group
 	}
 	out.Rows = sampleSources(groups...)
 	out.Status = Warn
-	detail := "Review incompatible settings before transferring them to PostgreSQL 19."
-	if target.Method == PGUpgrade && restore {
+	detail := "Review incompatible settings before transferring them to PostgreSQL " +
+		strconv.Itoa(target.Major) + "."
+	// Earlier renamed settings warrant review. Restore failures were
+	// demonstrated for the PostgreSQL 19 boundary.
+	if target.Major >= 19 && target.Method == PGUpgrade && restore {
 		out.Status = Block
 		detail = "Stored settings can stop pg_upgrade during restore even if its check succeeds."
 	}
