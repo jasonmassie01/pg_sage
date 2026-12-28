@@ -1,6 +1,7 @@
 package migration
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/pg-sage/sidecar/internal/sqlident"
