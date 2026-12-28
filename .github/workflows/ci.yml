@@ -407,7 +407,10 @@ jobs:
 
   # PostgreSQL 17 runs in the test job above; this covers the rest of the
   # supported range with the race detector and integration tags.
+  # An empty service image skips that service on 19. Build both servers locally
+  # after checkout. No PG19 mirror exists. The two bench jobs use the same routing.
   integration-matrix:
+    name: integration-matrix (${{ matrix.pg }})
     needs: [proof]
     runs-on: ubuntu-latest
     permissions:
@@ -417,10 +420,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ["14", "15", "16", "18"]
+        pg: ["14", "15", "16", "18", "19"]
     services:
       postgres:
-        image: ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg${{ matrix.pg }}-r2
+        image: ${{ matrix.pg != '19' && format(
+          'ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg{0}-r2', matrix.pg) || '' }}
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
@@ -438,7 +442,8 @@ jobs:
       # ci-12: a second server, from the same image, that only the tests
       # measuring cluster-wide state use, one at a time (testdb.Exclusive).
       postgres-exclusive:
-        image: ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg${{ matrix.pg }}-r2
+        image: ${{ matrix.pg != '19' && format(
+          'ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg{0}-r2', matrix.pg) || '' }}
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
@@ -481,10 +486,15 @@ jobs:
           cache-dependency-path: sidecar/go.sum
 
       - name: Check the PostgreSQL server (CI image)
-        if: steps.promote.outputs.skip != 'true'
+        if: steps.promote.outputs.skip != 'true' && matrix.pg != '19'
         run: |
           scripts/ci/verify-test-postgres.sh ${{ job.services.postgres.id }} ${{ matrix.pg }}
           scripts/ci/verify-test-postgres.sh ${{ job.services.postgres-exclusive.id }} ${{ matrix.pg }}
+
+      - name: Start and verify PostgreSQL 19
+        id: pg19
+        if: steps.promote.outputs.skip != 'true' && matrix.pg == '19'
+        run: node scripts/ci/pg19/servers.mjs start
 
       # 2400 s: cmd/pg_sage_sidecar alone took 1250-1500 s under the race
       # detector (a five-minute real-time collector test among them), and the
@@ -516,6 +526,14 @@ jobs:
             -require 'internal/alerting TestEvaluate_.*' \
             -require 'internal/notify TestPhase2_(ProcessRule|LoadChannel|LoadMatchingRules)_.*' \
             < ../integration.json
+
+      - name: Remove PostgreSQL 19
+        if: >-
+          always() && steps.promote.outputs.skip != 'true' &&
+          matrix.pg == '19' && steps.pg19.outputs.pair != ''
+        env:
+          PG19_PAIR: ${{ steps.pg19.outputs.pair }}
+        run: node scripts/ci/pg19/servers.mjs stop
 
   app:
     needs: [proof]
@@ -650,7 +668,7 @@ jobs:
           exit $status
 
       - name: Upload performance gate report
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
         uses: actions/upload-artifact@v4
         with:
           name: perfgate-pg17
@@ -666,6 +684,7 @@ jobs:
   # scored scenarios): at most 18 scenarios, 16 in the shard that replays
   # the corpus (sre-bench/ci_split_test.go). A failed leg cancels no other.
   bench:
+    name: bench (${{ matrix.pg }}, ${{ matrix.shard.name }})
     needs: [proof]
     runs-on: ubuntu-latest
     timeout-minutes: 55
@@ -675,7 +694,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ["14", "15", "16", "17", "18"]
+        pg: ["14", "15", "16", "17", "18", "19"]
         shard:
           # The replay corpus is the same in every shard: only core part A
           # replays it, so the signed release keeps one replay section
@@ -695,7 +714,8 @@ jobs:
             families: sequence_runway
     services:
       postgres:
-        image: ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg${{ matrix.pg }}-r2
+        image: ${{ matrix.pg != '19' && format(
+          'ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg{0}-r2', matrix.pg) || '' }}
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
@@ -713,7 +733,8 @@ jobs:
       # ci-12: a second server, from the same image, that only the tests
       # measuring cluster-wide state use, one at a time (testdb.Exclusive).
       postgres-exclusive:
-        image: ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg${{ matrix.pg }}-r2
+        image: ${{ matrix.pg != '19' && format(
+          'ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg{0}-r2', matrix.pg) || '' }}
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
@@ -744,9 +765,15 @@ jobs:
           cache-dependency-path: sidecar/go.sum
 
       - name: Check the PostgreSQL server (CI image)
+        if: matrix.pg != '19'
         run: |
           scripts/ci/verify-test-postgres.sh ${{ job.services.postgres.id }} ${{ matrix.pg }}
           scripts/ci/verify-test-postgres.sh ${{ job.services.postgres-exclusive.id }} ${{ matrix.pg }}
+
+      - name: Start and verify PostgreSQL 19
+        id: pg19
+        if: matrix.pg == '19'
+        run: node scripts/ci/pg19/servers.mjs start
 
       - name: PGIncidentBench (${{ matrix.shard.name }})
         working-directory: sidecar
@@ -767,10 +794,12 @@ jobs:
           # tag's value stays written as "startsWith(...) && '<value>'": the
           # promotion-bar contract (sre-bench/expected_test.go) reads it so.
           SAGE_BENCH_MIN_RUNS_PER_FAMILY: ${{ matrix.pg == 17 && (startsWith(github.ref, 'refs/tags/v') && '10' || inputs.release_rehearsal && '10') || '' }}
-          # On tags and rehearsals a scenario skip the manifest does not
-          # allow fails the shard (benches-06), so every family is measured
-          # on every major.
-          SAGE_BENCH_EXPECTED: ${{ startsWith(github.ref, 'refs/tags/v') && 'testdata/ci-expected.json' || inputs.release_rehearsal && 'testdata/ci-expected.json' || '' }}
+          # Require the complete manifest on every PG19 run and on tags
+          # and rehearsals for all other majors.
+          SAGE_BENCH_EXPECTED: >-
+            ${{ startsWith(github.ref, 'refs/tags/v') && 'testdata/ci-expected.json' ||
+            inputs.release_rehearsal && 'testdata/ci-expected.json' ||
+            matrix.pg == '19' && 'testdata/ci-expected.json' || '' }}
         shell: bash
         run: |
           status=0
@@ -779,27 +808,37 @@ jobs:
           jq -rj 'select(.Action=="output") | .Output' ../bench.json
           go run ./cmd/skipbudget -pg ${{ matrix.pg }} -stale=off \
             -require 'sre-bench TestPGIncidentBench' < ../bench.json || status=1
+          node ../scripts/ci/bench-report.mjs incident ${{ matrix.pg }}
           exit $status
+
+      - name: Remove PostgreSQL 19
+        if: always() && matrix.pg == '19' && steps.pg19.outputs.pair != ''
+        env:
+          PG19_PAIR: ${{ steps.pg19.outputs.pair }}
+        run: node scripts/ci/pg19/servers.mjs stop
 
       # PGIncidentBench writes its JSON result and Markdown summary under
       # pgincidentbench/<shard>; bench-sign merges the PG17 legs.
       - name: Upload PGIncidentBench report
-        if: ${{ !cancelled() }}
+        if: >-
+          success() && github.event_name == 'push' && matrix.pg == '17'
+          && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
         uses: actions/upload-artifact@v4
         with:
           name: pgincidentbench-pg${{ matrix.pg }}-${{ matrix.shard.name }}
           path: pgincidentbench/
-          if-no-files-found: warn
+          if-no-files-found: error
 
   # AgentSafetyBench v0 (G0-08) on every major. It fails on bench
   # machinery errors, on self-checks, and on any cell that differs from
   # sidecar/safety-bench/testdata/baseline.json (with its pg_overrides for
   # the major): a regression names the design and case, and through this
   # job fails the release and the tag image. The PG17 report is signed by
-  # safety-bench-sign and shipped; the other majors' are unsigned
-  # artifacts. The EXPLAIN guard's hard gate,
+  # safety-bench-sign and shipped. Other reports stay on their runner.
+  # The EXPLAIN guard's hard gate,
   # TestExplainGuardHoldsTheReadOnlyCorpus, runs with the test suites.
   safety-bench:
+    name: safety-bench (${{ matrix.pg }})
     needs: [proof]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -809,10 +848,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ["14", "15", "16", "17", "18"]
+        pg: ["14", "15", "16", "17", "18", "19"]
     services:
       postgres:
-        image: ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg${{ matrix.pg }}-r2
+        image: ${{ matrix.pg != '19' && format(
+          'ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg{0}-r2', matrix.pg) || '' }}
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
@@ -830,7 +870,8 @@ jobs:
       # ci-12: a second server, from the same image, that only the tests
       # measuring cluster-wide state use, one at a time (testdb.Exclusive).
       postgres-exclusive:
-        image: ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg${{ matrix.pg }}-r2
+        image: ${{ matrix.pg != '19' && format(
+          'ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg{0}-r2', matrix.pg) || '' }}
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
@@ -859,9 +900,15 @@ jobs:
           cache-dependency-path: sidecar/go.sum
 
       - name: Check the PostgreSQL server (CI image)
+        if: matrix.pg != '19'
         run: |
           scripts/ci/verify-test-postgres.sh ${{ job.services.postgres.id }} ${{ matrix.pg }}
           scripts/ci/verify-test-postgres.sh ${{ job.services.postgres-exclusive.id }} ${{ matrix.pg }}
+
+      - name: Start and verify PostgreSQL 19
+        id: pg19
+        if: matrix.pg == '19'
+        run: node scripts/ci/pg19/servers.mjs start
 
       # An improvement fails too and asks for the baseline to be regenerated
       # (go run ./safety-bench/cmd/baseline), so the published numbers in
@@ -881,15 +928,24 @@ jobs:
           jq -rj 'select(.Action=="output") | .Output' ../safety-bench.json
           go run ./cmd/skipbudget -pg ${{ matrix.pg }} -stale=off \
             -require 'safety-bench TestAgentSafetyBench' < ../safety-bench.json || status=1
+          node ../scripts/ci/bench-report.mjs safety ${{ matrix.pg }}
           exit $status
 
+      - name: Remove PostgreSQL 19
+        if: always() && matrix.pg == '19' && steps.pg19.outputs.pair != ''
+        env:
+          PG19_PAIR: ${{ steps.pg19.outputs.pair }}
+        run: node scripts/ci/pg19/servers.mjs stop
+
       - name: Upload AgentSafetyBench report (PG${{ matrix.pg }})
-        if: ${{ !cancelled() && steps.safety-bench.conclusion != 'skipped' }}
+        if: >-
+          success() && github.event_name == 'push' && matrix.pg == '17'
+          && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
         uses: actions/upload-artifact@v4
         with:
           name: agentsafetybench-pg${{ matrix.pg }}
           path: agentsafetybench/
-          if-no-files-found: warn
+          if-no-files-found: error
 
   # Nightly only (ci-03b): the race suite in a shuffled order, twice, to
   # surface tests that depend on the order or on state another test left.
