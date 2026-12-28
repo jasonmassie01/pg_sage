@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -136,9 +137,20 @@ func assertBriefExtension(t *testing.T, b Brief, cross bool, major int) {
 		t.Fatalf("extension path = %+v, want vector", e)
 	}
 	if cross {
-		if e.State != SectionKnown || len(e.Items[0].TargetVersions) == 0 {
-			t.Fatalf("PG%d member: extension path = %+v, want vector's target versions",
-				major, e)
+		item := e.Items[0]
+		if len(item.TargetVersions) == 0 || item.Blocker {
+			t.Fatalf("PG%d member: missing vector catalog evidence: %+v", major, e)
+		}
+		if slices.Contains(item.TargetVersions, item.InstalledVersion) {
+			if e.State != SectionKnown {
+				t.Fatalf("PG%d member: missing exact catalog match: %+v", major, e)
+			}
+			return
+		}
+		// An alternate version alone cannot establish a usable upgrade path.
+		if e.State != SectionUnknown || !slices.Contains(b.Blockers.Unknown, "U2") ||
+			!strings.Contains(strings.ToLower(item.Path), "update path") {
+			t.Fatalf("PG%d member: unproven path treated as known: %+v", major, e)
 		}
 		return
 	}
