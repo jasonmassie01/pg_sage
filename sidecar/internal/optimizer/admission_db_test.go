@@ -72,9 +72,18 @@ func tableCounters(t *testing.T, pool *pgxpool.Pool, table string,
 }
 
 // A table loaded by COPY and then read by key many tuples at a time is
-// not oltp_write: each index scan fetches 100 tuples. The old ratio (rows
+// not oltp_write: each index scan returns 100 entries. The old ratio (rows
 // written over scans plus rows written) read it as 96% writes.
 func TestTableContext_CopyLoadedKeyReadTableIsNotOLTPWrite(t *testing.T) {
+	checkLoadedReads(t, false)
+}
+
+func TestTableContext_VacuumedKeyReads(t *testing.T) {
+	checkLoadedReads(t, true)
+}
+
+func checkLoadedReads(t *testing.T, vacuum bool) {
+	t.Helper()
 	pool := admitDBPool(t)
 	ctx := context.Background()
 	if _, err := pool.Exec(ctx, `CREATE TABLE admit_gate.events (id int, k int,
@@ -89,6 +98,11 @@ func TestTableContext_CopyLoadedKeyReadTableIsNotOLTPWrite(t *testing.T) {
 		[]string{"id", "k", "payload"}, pgx.CopyFromRows(rows)); err != nil {
 		t.Fatalf("copy: %v", err)
 	}
+	if vacuum {
+		if _, err := pool.Exec(ctx, `VACUUM admit_gate.events`); err != nil {
+			t.Fatalf("vacuum before reads: %v", err)
+		}
+	}
 	if _, err := pool.Exec(ctx, `ANALYZE admit_gate.events;
 		SET enable_seqscan = off; SET enable_bitmapscan = off;
 		DO $$ BEGIN FOR i IN 1..2000 LOOP
@@ -98,15 +112,35 @@ func TestTableContext_CopyLoadedKeyReadTableIsNotOLTPWrite(t *testing.T) {
 		t.Fatalf("key reads: %v", err)
 	}
 	ts := tableCounters(t, pool, "events", func(ts collector.TableStats) bool {
-		return ts.NTupIns >= 50000 && ts.IdxTupFetch >= 200000
+		return ts.NTupIns >= 50000 && ts.IdxScan >= 2000
 	})
-	snap := &collector.Snapshot{Tables: []collector.TableStats{ts}}
+	checkReadCounters(t, pool, ts, vacuum)
+}
+
+func checkReadCounters(t *testing.T, pool *pgxpool.Pool, ts collector.TableStats, vacuum bool) {
+	t.Helper()
+	ctx := context.Background()
+	idx := collector.IndexStats{SchemaName: ts.SchemaName, RelName: ts.RelName, IsValid: true}
+	err := pool.QueryRow(ctx, `SELECT indexrelid, indexrelname, idx_scan,
+		idx_tup_read, idx_tup_fetch FROM pg_stat_user_indexes
+		WHERE schemaname = $1 AND relname = $2 AND indexrelname = 'events_k'`,
+		ts.SchemaName, ts.RelName).Scan(&idx.IndexRelID, &idx.IndexRelName,
+		&idx.IdxScan, &idx.IdxTupRead, &idx.IdxTupFetch)
+	if err != nil || idx.IdxScan < 2000 || idx.IdxTupRead < 200000 {
+		t.Fatalf("index work %+v, want 2000 scans returning 200000 entries: %v", idx, err)
+	}
+	if vacuum && ts.IdxTupFetch != 0 {
+		t.Fatalf("expected index-only reads after vacuum, fetched %d tuples", ts.IdxTupFetch)
+	}
+	snap := &collector.Snapshot{
+		Tables: []collector.TableStats{ts}, Indexes: []collector.IndexStats{idx},
+	}
 	tc, ok, err := New(pool, admissionConfig(), admitNoLog).TableContext(ctx, snap,
 		"admit_gate.events")
 	if err != nil || !ok {
 		t.Fatalf("context: ok %v err %v", ok, err)
 	}
-	if tc.Workload == "oltp_write" || tc.WriteRate > 30 || !tc.ColumnsKnown {
+	if tc.Workload != "oltp_read" || tc.WriteRate > 30 || !tc.ColumnsKnown || !tc.WriteRateKnown {
 		t.Fatalf("counters %+v: write rate %.1f%% workload %q columns known %t, want "+
 			"read-mostly with columns", ts, tc.WriteRate, tc.Workload, tc.ColumnsKnown)
 	}
