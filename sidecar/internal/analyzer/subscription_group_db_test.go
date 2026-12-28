@@ -115,6 +115,34 @@ func TestSignalContinuityObservationGroup(t *testing.T) {
 	}
 }
 
+// The writer with the later collection time read its predecessor before
+// the first writer committed. A newer clock alone cannot prove a new error.
+func TestSignalContinuityObservationGroupStalePredecessor(t *testing.T) {
+	h, subs := groupedSignalFixture(t)
+	first := prepareGroupWriter(t, h, subs)
+	h.at = h.at.Add(time.Second)
+	later := prepareGroupWriter(t, h, subs)
+	if x := first(); x.err != nil || x.pages != 4 {
+		t.Fatalf("first write failed: %+v", x)
+	}
+	y := later()
+	if y.pages != 0 || (y.err != nil && !strings.Contains(y.err.Error(), "superseded")) {
+		t.Errorf("unexpected response to the stale predecessor: %+v", y)
+	}
+	for _, s := range subs {
+		assertSignalDelta(t, h, subscriptionKey(s), "apply_error_count_delta", 1, 1, "open")
+	}
+	// A real increase on the next complete read still counts once.
+	h.at = h.at.Add(time.Minute)
+	for i := range subs {
+		subs[i].ApplyErrorCount = i64(2)
+	}
+	h.readCounters(t, subs...)
+	for _, s := range subs {
+		assertSignalDelta(t, h, subscriptionKey(s), "apply_error_count_delta", 1, 2, "open")
+	}
+}
+
 // A sequence survives rollback. Replaying the rejected row inside the
 // same call would hide the failure. Retry it only on the next reading.
 func TestSignalContinuityObservationGroupRollback(t *testing.T) {
