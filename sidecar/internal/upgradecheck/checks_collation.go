@@ -44,15 +44,15 @@ const phoneticDependencySQL = `
 // check the extension membership of referenced functions and opclasses
 // so an unrelated same-named user object is not an upgrade instruction.
 // $2 enables the additional PostgreSQL 19 character classification probes.
-var ftsIndexSQL = Tag + `SELECT pg_catalog.format('%I.%I', n.nspname, ic.relname),
-  am.amname::text, count(*) OVER ()
-FROM pg_catalog.pg_index i
+const textIndexFrom = `FROM pg_catalog.pg_index i
 JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
 JOIN pg_catalog.pg_namespace n ON n.oid = ic.relnamespace
 JOIN pg_catalog.pg_am am ON am.oid = ic.relam
 WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
   AND n.nspname !~ '^pg_(toast|temp_)'
-  AND (EXISTS (
+`
+
+const knownTextIndex = `(EXISTS (
     SELECT 1 FROM pg_catalog.pg_opclass oc
     JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_opclass'::regclass
       AND d.objid = oc.oid AND d.deptype = 'e'
@@ -67,7 +67,11 @@ WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
       AND i.indkey[k.n] = 0))
   OR ($2::boolean AND EXISTS (
 ` + phoneticDependencySQL + `
-      AND d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = i.indexrelid)))
+      AND d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = i.indexrelid)))`
+
+var ftsIndexSQL = Tag + `SELECT pg_catalog.format('%I.%I', n.nspname, ic.relname),
+  am.amname::text, count(*) OVER ()
+` + textIndexFrom + `  AND ` + knownTextIndex + `
 ORDER BY 1
 LIMIT $1`
 
@@ -111,6 +115,8 @@ func checkCollations(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 			[]any{in.target.Major >= 19}},
 		{"stored", ftsIndexArm(in), []string{"name", "storage"}, storedTextSQL,
 			[]any{in.target.Major >= 19}},
+		{"review", ftsIndexArm(in), []string{"name", "object_type"}, textReviewSQL,
+			[]any{in.target.Major >= 19}},
 	}
 	for _, arm := range arms {
 		if arm.skip != "" {
@@ -130,11 +136,15 @@ func checkCollations(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 		groups = append(groups, rows)
 	}
 	out.Rows = sampleSources(groups...)
+	out.Incomplete = out.Incomplete || out.Totals["review"] > 0
 	if out.Total > 0 {
 		out.Status = Warn
 		out.Reason = strings.TrimSpace(collationGuidance(out, in) + " " + out.Reason)
 	} else if !out.Incomplete {
-		out.Reason = "No collation version mismatch or affected text objects found."
+		out.Reason = "No matches in the inspected collation and text catalogs."
+		if ftsIndexArm(in) == "" {
+			out.Reason += " Check indirect and application-maintained text separately."
+		}
 	}
 	return out, nil
 }
@@ -145,7 +155,7 @@ func collationGuidance(c Check, in input) string {
 		advice = append(advice, "Collation versions differ. Rebuild dependent indexes "+
 			"before recording the new version with REFRESH VERSION.")
 	}
-	if c.Totals["index"]+c.Totals["stored"] > 0 {
+	if c.Totals["index"]+c.Totals["stored"]+c.Totals["review"] > 0 {
 		advice = append(advice, textBoundary(in.src.major, in.target.Major))
 	}
 	if c.Totals["stored"] > 0 {
@@ -154,6 +164,10 @@ func collationGuidance(c Check, in input) string {
 	if c.Totals["index"] > 0 {
 		advice = append(advice, "Rehearse REINDEX for affected indexes. Compare indexed "+
 			"results with a heap scan on the upgraded copy before cutover.")
+	}
+	if c.Totals["review"] > 0 {
+		advice = append(advice, "Some expressions use text inputs. Verify their results on "+
+			"an upgraded copy. Catalog dependencies alone cannot establish their behavior.")
 	}
 	return strings.Join(advice, " ")
 }
