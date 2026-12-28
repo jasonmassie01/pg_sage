@@ -1693,37 +1693,33 @@ snapshot with the earliest `system` or `tables` snapshot inside the window, read
 Checkpoints and WAL are cluster-wide: in fleet mode the WAL review runs once per
 instance, from the database that owns the instance settings. Bloat is per database.
 
-### PostgreSQL 18 I/O settings
+### I/O settings on PostgreSQL 18 and 19
 
-The config snapshot reads `io_method`, `io_workers`, `io_combine_limit` and
-`maintenance_io_concurrency` beside `effective_io_concurrency`. A server returns only the
-names it has: `maintenance_io_concurrency` exists on every supported version,
-`io_combine_limit` from PostgreSQL 17, `io_method` and `io_workers` from 18. The tuning
-agent's case packet lists `maintenance_io_concurrency`, `io_method` and `io_workers` with
-their source and context, as context only.
+The advisor checks [I/O settings](findings.md#io_settings) on each review with a
+configuration snapshot and a known server version. The check calls no model. It needs
+the advisor enabled and its model available for snapshot collection. It reports
+informational findings without SQL.
 
-These settings are documented for advice, never proposed as SQL: none is in the executor's
-allowlist, so no new write path is added. `io_method` (sync, worker or io_uring; io_uring
-needs a Linux build with liburing) needs a restart; `io_workers` (used only with
-`io_method = worker`) is reloadable.
+* PostgreSQL 18 introduced `io_method`. A nondefault `sync` switches off asynchronous
+  I/O. Changing the method requires a restart. The default is `worker`. The
+  `io_uring` alternative needs a Linux build with liburing.
+* PostgreSQL 18 uses `io_workers` (default 3). PostgreSQL 19 uses `io_min_workers`
+  (default 2) and `io_max_workers` (default 8). Each accepts 1 through 32. Only
+  `io_method = worker` uses these limits. Configuration file changes take effect on
+  reload. On managed services, check the provider's parameter controls.
+* On 19, a minimum above the maximum produces one finding naming both sources.
+  The pool cannot reach that minimum. Keep it at or below the intended maximum.
+  Equal limits are valid. An unavailable setting or pending method change leaves
+  the conflict open until the next complete reading.
+* From 18, `effective_io_concurrency` and `maintenance_io_concurrency` default to
+  16. A nondefault value at or below the former defaults of 1 and 10 respectively
+  may be left over from an upgrade and restrict read-ahead.
 
-On PostgreSQL 18 and later the advisor runs a deterministic check every cycle. It makes no
-model call, but it runs inside the advisor, which starts only when `advisor.enabled` is on
-and an LLM is configured; it keeps running if the LLM is switched off later. It reports an
-[`io_settings`](findings.md#io_settings) `info` finding, without SQL, when a configuration
-carried from an older server undoes 18's asynchronous I/O:
-
-- `effective_io_concurrency` at or below 1, or `maintenance_io_concurrency` at or below
-  10, from a source other than `default`: the value overrides 18's new default of 16 and
-  switches off most of the read-ahead that asynchronous I/O adds;
-- `io_method = sync` from a source other than `default`: asynchronous I/O is off.
-
-The finding names the setting's source; on a managed service change it in the
-provider's parameter settings. Nothing is reported before PostgreSQL 18 or while the
-server version is unknown. In fleet mode the instance-wide values are reported once per
-instance, from the database that owns the instance settings; a value set for one database
-alone (source `database` or `database user`, from `ALTER DATABASE` or `ALTER ROLE ... IN
-DATABASE`) is reported by that database, as `database:<setting>` with `scope = database`.
+The snapshot also reads `io_combine_limit` from 17 and maintenance concurrency on
+all supported versions. The tuning packet shows the applicable worker limits with
+their source and context. The advisor never proposes SQL for these limits. In a
+fleet the instance owner reports shared findings. Overrides from `database` or
+`database user` are reported by the affected database with `scope = database`.
 
 ### LLM provider errors and the circuit breaker
 
@@ -4012,8 +4008,20 @@ override API takes `true`, `false` or `auto`, and `GET /api/v1/deployment/status
 | `log_temp_files` | `>= 0`, e.g. `'10MB'` | without it `log_temp_file_created` never fires |
 | `log_min_duration_statement` | `>= 0` | only with `logwatch.slow_query_enabled`, for `log_slow_query` |
 
-`log_lock_waits` and `log_autovacuum_min_duration` feed no signal today; leaving them off
-loses nothing. Detection only reads `pg_settings` (read-only, bounded by a timeout).
+The log watcher does not require `log_lock_waits` or automatic maintenance duration
+logging. Detection reads only `pg_settings` with a timeout.
+
+When a configuration snapshot is available, existing table bloat and stale statistics
+findings can explain an explicit duration threshold and point to the table's last
+automatic run. PostgreSQL 14–18 use `log_autovacuum_min_duration` for both operations.
+PostgreSQL 19 uses that setting for vacuum and `log_autoanalyze_min_duration` for
+analyze. A positive value is the minimum duration in milliseconds. Zero logs every
+run. At server level, -1 disables duration logging. A table option of -1 inherits the
+server value. A table override of zero or more takes precedence.
+
+These settings add context only. They never trigger a finding, change a maintenance
+action or grant permission to configure logging. Missing log lines cannot establish
+whether a job ran.
 
 | Key | Default | Meaning |
 |---|---|---|

@@ -60,6 +60,7 @@ func ruleStaleStatisticsAt(
 		return nil
 	}
 	w := newStaleWindow(cfg, now)
+	logging := maintenanceLogging(current, true)
 	var findings []Finding
 	for _, t := range current.Tables {
 		rows, known := t.Rows()
@@ -71,6 +72,7 @@ func ruleStaleStatisticsAt(
 				continue
 			}
 			f := staleTableFinding(t, true, w.staleDays)
+			f.Recommendation += logging.guidance(t)
 			applyPriority(&f, now, urgency.MissingStatistics{Rows: rows})
 			f.Title = "No planner statistics for " + f.ObjectIdentifier
 			f.Detail["statistics"] = "absent"
@@ -91,7 +93,9 @@ func ruleStaleStatisticsAt(
 		if !neverAnalyzed && !stale {
 			continue
 		}
-		findings = append(findings, staleTableFinding(t, neverAnalyzed, w.staleDays))
+		f := staleTableFinding(t, neverAnalyzed, w.staleDays)
+		f.Recommendation += logging.guidance(t)
+		findings = append(findings, f)
 	}
 	return append(findings, staleParentFindings(current, w)...)
 }

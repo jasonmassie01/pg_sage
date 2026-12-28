@@ -10,9 +10,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/pgconf"
 )
 
-// ioSettingsCategory is the deterministic PostgreSQL 18 I/O settings check
-// (market-15). It is advice only: no finding carries SQL, and none of the
-// I/O settings it names is executable.
+// The deterministic I/O check is advice only. No finding carries SQL.
 const ioSettingsCategory = "io_settings"
 
 // ioPre18Defaults are the stock values before PostgreSQL 18 of the I/O
@@ -38,11 +36,24 @@ var databaseSources = map[string]bool{"database": true, "database user": true}
 // settings to an owner reports only the values set for it alone.
 func (a *Advisor) ioSettingsCycle(snap *collector.Snapshot, own ownership,
 ) ([]analyzer.Finding, bool) {
-	if a.pgMajor <= 0 || snap.ConfigData == nil ||
-		len(snap.ConfigData.PGSettings) == 0 {
+	if a.pgMajor <= 0 || snap == nil || !snap.Available("config_data") ||
+		snap.ConfigData == nil || len(snap.ConfigData.PGSettings) == 0 {
+		return nil, false
+	}
+	major := snap.ConfigData.SettingsMajor()
+	if major != a.pgMajor && (major != 0 || a.pgMajor == 19) {
 		return nil, false
 	}
 	out := ioSettingsFindings(snap.ConfigData, a.pgMajor)
+	if a.pgMajor == 19 {
+		conflict, complete := workerLimits(snap.ConfigData)
+		if !complete {
+			return nil, false
+		}
+		if conflict != nil {
+			out = append(out, *conflict)
+		}
+	}
 	if !own.defers() {
 		return out, true
 	}
@@ -134,6 +145,40 @@ func ioFinding(s collector.PGSetting, pgMajor int, title, rec string) analyzer.F
 		},
 		Recommendation: rec,
 	}
+}
+
+// workerLimits reads a matching PG19 snapshot. Inactive workers have no
+// limits to check. Missing or stale evidence cannot clear a prior conflict.
+func workerLimits(cd *collector.ConfigSnapshot) (*analyzer.Finding, bool) {
+	method, ok := cd.ObservedSetting("io_method")
+	if !ok || method.Context != "postmaster" || method.Unit != "" {
+		return nil, false
+	}
+	if method.Setting != "worker" {
+		return nil, method.Setting == "sync" || method.Setting == "io_uring"
+	}
+	low, minWorkers, minOK := cd.AdvisoryLimit("io_min_workers", 19)
+	high, maxWorkers, maxOK := cd.AdvisoryLimit("io_max_workers", 19)
+	if !minOK || !maxOK {
+		return nil, false
+	}
+	if minWorkers <= maxWorkers {
+		return nil, true
+	}
+	title := fmt.Sprintf("io_min_workers = %d exceeds the io_max_workers cap of %d",
+		minWorkers, maxWorkers)
+	rec := fmt.Sprintf("The worker pool cannot reach its minimum. Check io_min_workers "+
+		"(%s) and io_max_workers (%s). Keep the minimum at or below the intended cap. "+
+		"Changes in the configuration file take effect on reload. On a managed service, "+
+		"check the provider's parameters.", low.Source, high.Source)
+	if low.Source == "command line" || high.Source == "command line" {
+		rec += " A command line override requires changing the startup options and restarting."
+	}
+	f := ioFinding(low, 19, title, rec)
+	f.Detail["io_max_workers"] = high.Setting
+	f.Detail["max_source"] = high.Source
+	f.Detail["io_method"] = method.Setting
+	return &f, true
 }
 
 // ioDocNote is the documented version note for the setting on pgMajor: the
