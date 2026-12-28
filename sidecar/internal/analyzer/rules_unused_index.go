@@ -204,17 +204,19 @@ func unusedSince(
 	if !seen || newObject || decreased {
 		since = now
 	}
-	// Keep a positive reset observation in the persisted clock. A subsequent
-	// reading without an object timestamp must not revive older evidence.
-	if epoch.After(since) {
-		since = epoch
-	}
+	// A missing future object timestamp must not revive pre-reset evidence.
+	// Only the object stamp is durable here. The live database bound can
+	// include the current time as a fail-closed fallback on a failed read.
+	since = indexEpoch(idx, since)
 	extras.FirstSeen[ident] = since
 	if extras.zeroScanSeen != nil {
 		extras.zeroScanSeen[ident] = true
 	}
 	if idx.IndexRelID != 0 {
 		extras.IndexOID[ident] = idx.IndexRelID
+	}
+	if epoch.After(since) {
+		return epoch
 	}
 	return since
 }
