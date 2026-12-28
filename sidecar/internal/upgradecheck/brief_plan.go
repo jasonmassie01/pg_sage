@@ -138,6 +138,12 @@ func checklist(b Brief) []ChecklistStep {
 		{Step: "post_upgrade", Title: "After the upgrade", Owner: "pg_sage",
 			Detail: postUpgradeDetail(b)},
 	}
+	if b.Settings != nil && b.Settings.Status != Pass {
+		steps[0].Detail += ". " + b.Settings.Reason
+	}
+	if b.TargetAvailability != "" {
+		steps[0].Detail += " " + b.TargetAvailability
+	}
 	for i := range steps {
 		steps[i].Order = i + 1
 	}

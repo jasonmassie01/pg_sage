@@ -183,6 +183,10 @@ type Brief struct {
 	ExtensionPath    ExtensionSection `json:"extension_path"`
 	SlotPlan         SlotSection      `json:"slot_plan"`
 	CollationReindex ReindexSection   `json:"collation_reindex"`
+	// Settings preserves the PG19 source identities and conditional startup risks.
+	Settings *Check `json:"settings,omitempty"`
+	// TargetAvailability flags exploratory choices with no reported provider limit.
+	TargetAvailability string `json:"target_availability,omitempty"`
 	// QueryTime orders the post-upgrade ANALYZE (drill-02c).
 	QueryTime     QueryTimeSection `json:"query_time_share"`
 	CostOfWaiting CostOfWaiting    `json:"cost_of_waiting"`

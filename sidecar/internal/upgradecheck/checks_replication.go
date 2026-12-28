@@ -117,6 +117,13 @@ func replicationVerdict(in input, nSlots, nSubs int) (Status, string) {
 			"does not move them; recreate the slots on the new primary and repoint "+
 			"consumers and subscriptions at switchover.", nSlots, nSubs, in.target.Method)
 	}
+	if in.src.major >= 17 && in.src.major < 19 && in.target.Major >= 19 && nSlots > 0 {
+		return Unknown, fmt.Sprintf("Found %d logical slots here. Before pg_upgrade, verify "+
+			"all source slots are usable and drained. On the destination, confirm "+
+			"wal_level is replica or logical, max_replication_slots covers the whole "+
+			"source cluster, no permanent logical slots exist, and each output plugin "+
+			"is installed and trusted in output_plugin_libraries.", nSlots)
+	}
 	if in.src.major >= 17 {
 		return Pass, fmt.Sprintf("pg_upgrade from %s carries logical slots and "+
 			"subscription state when the slots have consumed all WAL and the new cluster "+

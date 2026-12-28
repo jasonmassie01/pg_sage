@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/pg-sage/sidecar/internal/pgversion"
 )
 
 // providerAzure is the cloud_environment value of Azure Database for
@@ -24,6 +26,15 @@ func newBrief(rep Report, f briefFacts, opts BriefOptions) Brief {
 			Support: supportState(provider, rep.SourceMajor, now)},
 		Target: BriefVersion{Major: rep.Target.Major,
 			Support: supportState(provider, rep.Target.Major, now)}}
+	if rep.Target.Major >= 19 {
+		if c, ok := rep.Check("U6"); ok {
+			b.Settings = &c
+		}
+		if opts.NewestOfferedMajor <= 0 && provider != "" && provider != pgversion.Community {
+			b.TargetAvailability = "Confirm that your provider offers PostgreSQL " +
+				strconv.Itoa(b.Target.Major) + " for this database before planning a cutover."
+		}
+	}
 	b.ExtensionPath = extensionSection(rep, f)
 	b.Blockers = blockerSection(rep, b.ExtensionPath)
 	b.SlotPlan = slotSection(rep, opts)
@@ -144,9 +155,9 @@ func slotSection(rep Report, opts BriefOptions) SlotSection {
 	u3, ok := rep.Check("U3")
 	if !ok || u3.Status == Unknown {
 		out.Section = Section{State: SectionUnknown, Reason: u3.Reason, SQLState: u3.SQLState}
-		return out
+	} else {
+		out.Section = Section{State: SectionKnown, Reason: u3.Reason}
 	}
-	out.Section = Section{State: SectionKnown, Reason: u3.Reason}
 	out.Total = u3.Total
 	for _, r := range u3.Rows {
 		s := SlotStep{Kind: r["kind"], Plugin: r["plugin"]}
@@ -193,6 +204,10 @@ func slotPlanStep(rep Report, kind string) string {
 			"consumer (it may re-snapshot)"
 	case rep.SourceMajor >= 17 && kind == "subscription":
 		return "carried by pg_upgrade from " + src + ": check it is enabled after"
+	case rep.SourceMajor >= 17 && rep.Target.Major >= 19:
+		return "Drain WAL and verify the consumer resumes after pg_upgrade. " +
+			"Check wal_level (replica or logical) and verify that the target has " +
+			"the plugin installed and trusted in output_plugin_libraries."
 	case rep.SourceMajor >= 17:
 		return "carried by pg_upgrade from " + src + " once it has consumed all WAL " +
 			"(the new cluster needs wal_level=logical): check the consumer resumes"
