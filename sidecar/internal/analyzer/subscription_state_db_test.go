@@ -32,6 +32,7 @@ func TestSignalStateSubscriptionHistory(t *testing.T) {
 		"legacy name only":               checkSignalLegacy,
 		"lag clears during collection":   checkSignalLagRecovery,
 		"evidence gaps":                  checkSignalEvidenceGaps,
+		"evidence no snapshot":           checkSignalEvidenceNoSnapshot,
 		"evidence unchanged name":        checkSignalEvidenceSameName,
 		"evidence restart":               checkSignalEvidenceRestart,
 		"evidence lag":                   checkSignalEvidenceLag,

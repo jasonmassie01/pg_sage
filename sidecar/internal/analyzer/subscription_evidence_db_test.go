@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +63,29 @@ func assertSignalHold(t *testing.T, h *signalHistory, f Finding, before signalSt
 		t.Fatalf("hold changed history or paged: %+v => %+v %v", before, after, h.d.events)
 	}
 	checkSignalHistoryRow(t, h, before, "open", true, false)
+}
+
+// A failed collector can supply no snapshot at all. This exits the
+// analyzer before the normal rule and persistence phases.
+func checkSignalEvidenceNoSnapshot(t *testing.T, h *signalHistory) {
+	s := signalCritical(t, 10)
+	f := h.open(t, s)
+	stamp := signalStampOf(t, h, f)
+	h.a.collector = collector.New(h.a.pool, h.a.cfg, 190000, noopLog)
+	for range 2 {
+		if err := h.a.cycle(context.Background()); !errors.Is(err, errNoSnapshot) {
+			t.Fatalf("cycle result: %v", err)
+		}
+		assertSignalHold(t, h, f, stamp)
+		got := h.a.LatestFindings()
+		if len(got) != 1 || got[0].ObjectIdentifier != f.ObjectIdentifier ||
+			got[0].Detail["manual_sql"] != nil || got[0].Detail["evidence_pending"] != true {
+			t.Errorf("cached advice from a blind cycle: %+v", got)
+		}
+	}
+	s.Enabled, s.WorkerPID, s.LatestEndTime = true, i32(44), timePtr(h.at)
+	h.step(t, s)
+	assertSignalRecovery(t, h, stamp)
 }
 
 func checkSignalEvidenceGaps(t *testing.T, h *signalHistory) {
