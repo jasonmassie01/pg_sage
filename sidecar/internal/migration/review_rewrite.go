@@ -39,7 +39,12 @@ var (
 
 // A copied statement runs in a different session. Do not depend on a search
 // path change or turn a conditional ADD into an unconditional ALTER or UPDATE.
-func rewriteContextNote(st ClassifiedStatement) string {
+func rewriteAdviceNote(st ClassifiedStatement, risks []*DDLRisk) string {
+	for _, r := range risks {
+		if r.NameAmbiguous {
+			return "Qualify the target with its schema before copying this change."
+		}
+	}
 	for _, c := range st.Classifications {
 		if c.adviceNote != "" {
 			return c.adviceNote
@@ -202,6 +207,9 @@ func notNullRewrite(stmt string) string {
 	table, col := m[1], m[2]
 	name := reIdentUnsafe.ReplaceAllString(strings.ToLower(strings.Trim(col, `"`)), "_") +
 		"_not_null"
+	if len(name) > 63 || name[0] >= '0' && name[0] <= '9' {
+		return ""
+	}
 	return "ALTER TABLE " + table + " ADD CONSTRAINT " + name + " CHECK (" + col +
 		" IS NOT NULL) NOT VALID;\n" +
 		"ALTER TABLE " + table + " VALIDATE CONSTRAINT " + name + ";\n" +

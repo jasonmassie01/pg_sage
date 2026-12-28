@@ -77,6 +77,8 @@ func (s waitState) applyContext(stmt string, words scriptTokens, found []DDLClas
 		note = "The schema context changed. Qualify every dependent name before copying this SQL."
 	case s.changedDependency(words):
 		note = "An earlier step changed a referenced object. Recheck it before copying this SQL."
+	case s.active:
+		note = "Keep the earlier lock timeout in the same session."
 	}
 	for i := range found {
 		c := &found[i]

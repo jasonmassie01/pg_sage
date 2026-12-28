@@ -115,6 +115,9 @@ func (ra *RiskAssessor) Assess(
 		}
 	}
 
+	if risk.NameAmbiguous {
+		risk.SafeAlternative = "Name the target schema and recheck this change."
+	}
 	risk.RiskScore = computeRiskScore(risk)
 	capSmallIdleTable(risk, ra.rowThreshold)
 	raiseCertainFailure(risk)

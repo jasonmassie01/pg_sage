@@ -241,7 +241,7 @@ func reviewStatement(ctx context.Context, ra *RiskAssessor, st ClassifiedStateme
 				msg + "."
 		}
 	}
-	if note := rewriteContextNote(st); note != "" {
+	if note := rewriteAdviceNote(st, risks); note != "" {
 		sr.Note = joinNote(sr.Note, note)
 		return sr, errors.Join(errs...)
 	}

@@ -26,7 +26,7 @@ func (rc *RegexClassifier) matchIndexRules(sql string) []DDLClassification {
 // (redacted to '***', e.g. in a partial-index predicate) the rewrite
 // would not be the same index, so the prose fallback is returned.
 func concurrentIndexSQL(sql, fallback string) string {
-	if strings.Contains(sql, redactedLiteral) {
+	if strings.Contains(sql, redactedLiteral) || !reCreateIndexPrefix.MatchString(sql) {
 		return fallback
 	}
 	return reCreateIndexPrefix.ReplaceAllString(
