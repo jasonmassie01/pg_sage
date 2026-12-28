@@ -33,3 +33,11 @@ func TestReaderSafetyQuotedEnforcement(t *testing.T) {
 		t.Errorf("quoted name confused with syntax: %+v", st)
 	}
 }
+
+func TestReaderSafetyProvenReindex(t *testing.T) {
+	t.Parallel()
+	st := readerSafetyLast(t, "REINDEX TABLE CONCURRENTLY app.t", 19)
+	if st.Verdict != VerdictSafe || st.GuardedRewrite != "" {
+		t.Errorf("known concurrent reindex lost: %+v", st)
+	}
+}

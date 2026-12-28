@@ -93,8 +93,4 @@ func TestReaderSafetyRedactedOption(t *testing.T) {
 			t.Errorf("unknown or conflicting lock option: %+v", st)
 		}
 	}
-	st := readerSafetyLast(t, "REINDEX TABLE CONCURRENTLY app.t", 19)
-	if st.Verdict != VerdictSafe || st.GuardedRewrite != "" {
-		t.Errorf("known concurrent reindex lost: %+v", st)
-	}
 }
