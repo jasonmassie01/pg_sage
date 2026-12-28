@@ -77,7 +77,7 @@ var (
 		`(?:` + identRE + `(?:\s+AUTHORIZATION\s+` + identRE + `)?` +
 		`|AUTHORIZATION\s+` + identRE + `)$`)
 
-	reAlterTableRest = regexp.MustCompile(`(?i)^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?` +
+	reAlterTableRest = regexp.MustCompile(`(?is)^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?` +
 		`(?:ONLY\s+)?` + qualifiedRE + `\s+(.+)$`)
 )
 

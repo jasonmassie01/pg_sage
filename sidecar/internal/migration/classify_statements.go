@@ -110,10 +110,10 @@ type statementClassifier func(stmt string, version int) ([]DDLClassification, bo
 // sql and adds the batch's lock_timeout annotation.
 func classifyText(sql string, version int, one statementClassifier) Classification {
 	res := Classification{Degraded: !parserAvailable}
-	changed := false
-	res.Untokenizable = !walkClassifiedSQL(sql, func(stmt string, scope waitState) {
+	visit := func(stmt string, scope waitState, words scriptTokens) {
 		cs := ClassifiedStatement{Statement: stmt, Status: StatementKnown}
-		found, known := one(matchWhitespace(stmt), version)
+		normalized := matchWhitespace(stmt)
+		found, known := one(normalized, version)
 		if !known {
 			cs.Status = StatementUnrecognized
 		}
@@ -123,17 +123,18 @@ func classifyText(sql string, version int, one statementClassifier) Classificati
 		for i := range found {
 			found[i].Statement = stmt
 			found[i].statementNumber = len(res.Statements) + 1
-			found[i].priorCatalogChange = changed
-			found[i].unknownPath = scope.pathChanged && found[i].SchemaName == "" &&
-				found[i].TableName != ""
 		}
-		changed = changed || catalogChange.MatchString(stmt)
+		scope.applyContext(normalized, words, found)
 		cs.Classifications = found
 		res.Statements = append(res.Statements, cs)
-	})
+	}
+	res.Untokenizable = !walkClassifiedSQL(sql, visit)
 	for _, st := range res.Statements {
 		for i, c := range st.Classifications {
-			if res.Untokenizable || st.Status == StatementUnrecognized || c.unknownPath {
+			// The mixed ADD warning is generic guidance. Even when another
+			// clause is unproven it can still explain how to fill existing rows.
+			prose := c.RuleID == ruleAddColumnNotNull && hasTopLevelComma(st.Statement)
+			if res.Untokenizable || c.adviceNote != "" || st.Status == StatementUnrecognized && !prose {
 				st.Classifications[i].SafeAlternative = ""
 			}
 		}
@@ -167,6 +168,11 @@ func regexStatement(stmt string, _ int) ([]DDLClassification, bool) {
 		return found, provenAdditive(stmt)
 	}
 	for _, c := range found {
+		if c.RuleID == "ddl_alter_table_lock" &&
+			reAddColumnDefault.MatchString(maskIdentifierWords(stmt)) {
+			// Evidence of a lock alone cannot prove the meaning of a default.
+			return found, provenAdditive(stmt)
+		}
 		if c.RuleID == ruleAddColumnNotNull {
 			// A domain or unconsumed clause has no proven nullable rewrite.
 			m := reRewriteAddNotNull.FindStringSubmatch(stmt)

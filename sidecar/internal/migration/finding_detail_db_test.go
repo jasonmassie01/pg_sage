@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,10 +41,30 @@ func TestFindingDetail_VacuumFullMeasuredOnRealServer(t *testing.T) {
 	detail := roundTrip(t, finding.Detail)
 	assertMeasuredVacuumFull(t, detail, schema)
 	report := projectPreflight(t, finding, detail)
+	assertVacuumPreflight(t, report)
+}
+
+// The backend's wait limit was never measured. An estimate of lock duration
+// must survive the round trip without supplying a value for that separate check.
+func assertVacuumPreflight(t *testing.T, report *cases.DDLPreflightReport) {
+	t.Helper()
+	want := map[string]bool{
+		"lock_level": true, "rewrite": true, "activity": true, "pending_locks": true,
+		"replica_lag": true, "table_size": true, "lock_timeout": true,
+	}
 	for _, check := range report.Checks {
-		if check.Status == "unknown" {
-			t.Errorf("preflight check %s is unknown: %s", check.Name, check.Detail)
+		delete(want, check.Name)
+		if check.Name == "lock_timeout" {
+			if check.Status != "unknown" || !strings.Contains(check.Detail, "wait limit") ||
+				!strings.Contains(check.Detail, "migration connection") {
+				t.Errorf("unmeasured wait needs a specific check: %+v", check)
+			}
+		} else if check.Status != "pass" && check.Status != "warn" {
+			t.Errorf("expected measurement for %s: %+v", check.Name, check)
 		}
+	}
+	if len(want) != 0 || report.EstimatedLockMs <= 0 || report.PendingLocks < 1 {
+		t.Errorf("missing checks %v or measured evidence: %+v", want, report)
 	}
 }
 

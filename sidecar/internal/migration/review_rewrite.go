@@ -39,14 +39,13 @@ var (
 
 // A copied statement runs in a different session. Do not depend on a search
 // path change or turn a conditional ADD into an unconditional ALTER or UPDATE.
-func rewriteContextKnown(st ClassifiedStatement) bool {
+func rewriteContextNote(st ClassifiedStatement) string {
 	for _, c := range st.Classifications {
-		if c.unknownPath {
-			return false
+		if c.adviceNote != "" {
+			return c.adviceNote
 		}
 	}
-	m := reAlterTableRest.FindStringSubmatch(st.Statement)
-	return m == nil || !reConditionalColumn.MatchString(m[3])
+	return ""
 }
 
 // guardedRewrite returns the statement's deterministic safer form and the
@@ -206,7 +205,9 @@ func notNullRewrite(stmt string) string {
 // existing rows to batches.
 func splitAddColumn(stmt string) string {
 	m := reRewriteAddCol.FindStringSubmatch(stmt)
-	if m == nil || reAddColExtra.MatchString(m[3]) || reAddColExtra.MatchString(m[4]) {
+	if m == nil || !isColumnIdent(m[2]) || !reBuiltinType.MatchString(m[3]) ||
+		strings.ContainsAny(stmt, "\r\n") || reAddColExtra.MatchString(m[3]) ||
+		reAddColExtra.MatchString(m[4]) {
 		return ""
 	}
 	table, col, typ, def := m[1], m[2], m[3], m[4]

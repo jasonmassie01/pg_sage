@@ -6,7 +6,7 @@ import (
 )
 
 var (
-	reAddColumnDef = regexp.MustCompile(`(?i)^ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?` +
+	reAddColumnDef = regexp.MustCompile(`(?is)^ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?` +
 		`(` + identRE + `)\s+(.+)$`)
 
 	// reBuiltinType is a built-in scalar type with optional modifiers,

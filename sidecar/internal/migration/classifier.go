@@ -64,14 +64,15 @@ var reDropNotNull = regexp.MustCompile(
 // syntax unknown. Only the parser can apply a weaker lock to a mixed change.
 func (rc *RegexClassifier) metadataLock(sql string) []DDLClassification {
 	id := "ddl_alter_table_lock"
+	shape := maskIdentifierWords(sql)
 	switch {
-	case reNotValid.MatchString(sql) && reAddFK.MatchString(sql):
+	case reNotValid.MatchString(shape) && reAddFK.MatchString(shape):
 		if !hasTopLevelComma(sql) {
 			id = "ddl_alter_writer_lock"
 		}
-	case reDropNotNull.MatchString(sql), reKeyUsingIndex.MatchString(sql),
-		reNotValid.MatchString(sql) && reAddCheckConstraint.MatchString(sql),
-		reAddColumnDefault.MatchString(sql), provenAdditive(sql):
+	case reDropNotNull.MatchString(shape), reKeyUsingIndex.MatchString(shape),
+		reNotValid.MatchString(shape) && reAddCheckConstraint.MatchString(shape),
+		reAddColumnDefault.MatchString(shape), provenAdditive(shape):
 	default:
 		return nil
 	}
@@ -113,4 +114,46 @@ func collapseOutsideNames(s string, space *regexp.Regexp) string {
 		out.WriteString(s[i:end])
 		s = s[end:]
 	}
+}
+
+// Hide words inside delimited names while retaining original byte offsets.
+// Captured table and column names must come from the unmodified statement.
+func maskIdentifierWords(sql string) string {
+	if !strings.Contains(sql, `"`) {
+		return sql
+	}
+	shape := []byte(sql)
+	for i := 0; i < len(sql); i++ {
+		if sql[i] != '"' {
+			continue
+		}
+		end, closed := skipIdentifier(sql, i)
+		for j := i + 1; j < end-1; j++ {
+			shape[j] = '_'
+		}
+		if !closed {
+			break
+		}
+		i = end - 1
+	}
+	return string(shape)
+}
+
+// Find the structural match before resolving quoted identifiers or expressions.
+func structuralMatch(re *regexp.Regexp, sql string) []string {
+	if !strings.Contains(sql, `"`) {
+		return re.FindStringSubmatch(sql)
+	}
+	pairs := re.FindStringSubmatchIndex(maskIdentifierWords(sql))
+	if pairs == nil {
+		return nil
+	}
+	fields := make([]string, len(pairs)/2)
+	for i := range fields {
+		start, end := pairs[2*i], pairs[2*i+1]
+		if start >= 0 {
+			fields[i] = sql[start:end]
+		}
+	}
+	return fields
 }

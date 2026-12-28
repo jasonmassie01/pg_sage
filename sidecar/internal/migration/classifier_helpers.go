@@ -33,7 +33,7 @@ func newClassification(r ruleDefinition, sql string) DDLClassification {
 // fillTarget copies the (schema, name) groups of re's first match into
 // c. Bare keywords (e.g. VACUUM FULL with no table) are ignored.
 func fillTarget(re *regexp.Regexp, sql string, c *DDLClassification) {
-	m := re.FindStringSubmatch(sql)
+	m := structuralMatch(re, sql)
 	if len(m) < 3 || !isColumnIdent(m[len(m)-1]) {
 		return
 	}

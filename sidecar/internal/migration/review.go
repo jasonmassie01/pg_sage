@@ -242,8 +242,8 @@ func reviewStatement(ctx context.Context, ra *RiskAssessor, st ClassifiedStateme
 				msg + "."
 		}
 	}
-	if !rewriteContextKnown(st) {
-		sr.Note = joinNote(sr.Note, "Check the target and existing definition before changing it.")
+	if note := rewriteContextNote(st); note != "" {
+		sr.Note = joinNote(sr.Note, note)
 		return sr, errors.Join(errs...)
 	}
 	sr.GuardedRewrite, sr.Note = guardedRewrite(sr, risks, sr.Note)
