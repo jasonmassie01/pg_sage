@@ -148,3 +148,46 @@ func TestPG19SubscriptionMissingCountersKeepPriorSignal(t *testing.T) {
 		t.Fatalf("baseline lost across a missing stats row: %+v", got)
 	}
 }
+
+func TestPG19SubscriptionEqualAfterStatsReset(t *testing.T) {
+	ex := &RuleExtras{}
+	for i, day := range []int{12, 12, 13} {
+		s := pg19Sub(t, 0, 0, 1)
+		stamp := fmt.Sprintf(`{"stats_reset":"2026-12-%dT03:04:05Z"}`, day)
+		if err := json.Unmarshal([]byte(stamp), &s); err != nil {
+			t.Fatal(err)
+		}
+		got := pg19SubFindings(ex, s)
+		if i < 2 {
+			if len(got) != 0 {
+				t.Fatalf("same epoch, no new errors: %+v", got)
+			}
+			continue
+		}
+		if len(got) != 1 || got[0].Detail["error_count_delta"] != int64(1) {
+			t.Fatalf("same count in a new epoch needs a fresh warning: %+v", got)
+		}
+	}
+}
+
+func TestPG19SubscriptionInvalidCountersCannotAuthorizeAdvice(t *testing.T) {
+	for _, data := range []string{
+		`{"apply_error_count":9,"sync_seq_error_count":1}`,
+		`{"apply_error_count":9,"sync_table_error_count":-1,"sync_seq_error_count":2}`,
+		`{"apply_error_count":9223372036854775807,"sync_error_count":1}`,
+	} {
+		s := collector.SubscriptionInfo{Name: "inventory", Enabled: true}
+		if err := json.Unmarshal([]byte(data), &s); err != nil {
+			t.Fatal(err)
+		}
+		ex := &RuleExtras{}
+		pg19SubFindings(ex, pg19Sub(t, 0, 0, 0))
+		ex.takeUndecided()
+		if got := pg19SubFindings(ex, s); len(got) != 0 {
+			t.Errorf("invalid counters %s produced advice: %+v", data, got)
+		}
+		if held := ex.takeUndecided()["subscription_errors"]; len(held) != 1 {
+			t.Errorf("unreliable counters %s should keep prior finding open", data)
+		}
+	}
+}
