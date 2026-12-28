@@ -11,7 +11,7 @@ import (
 // LWLock contention family: lwlock_waits samples of active backends,
 // classified by the LWLock they wait on. A class is supported when at
 // least lwMinWaiters backends wait on it in at least half of the samples
-// (sustained, not transient); one nobody waited on in any sample is
+// over two or more distinct instants. A class absent from a complete series is
 // ruled out. Waits on LWLocks no node models are reported, not forced
 // into a class.
 
@@ -96,40 +96,32 @@ func newLWSample(o Observation, gs []probes.WaitGroup) lwSample {
 	return s
 }
 
-// DiagnoseLWLock scores the LWLock contention hypotheses.
+// DiagnoseLWLock requires a complete series of distinct observations before
+// scoring or excluding a class. Include usable facts even when the gaps prevent a verdict.
 func DiagnoseLWLock(obs []Observation) Diagnosis {
 	ser, missing := usableSeries(obs, probes.LWLockWaits)
 	var ss []lwSample
 	var first, last Observation
-	var truncated bool
+	seen := map[string]bool{}
 	for _, o := range ser {
-		if o.Result.Truncated {
-			truncated = true
-			continue
-		}
-		gs, err := probes.WaitGroups(o.Result)
-		if err != nil {
-			missing = append(missing, Missing{ProbeID: probes.LWLockWaits,
-				Reason: "unreadable_sample"})
+		gs, reason := waitReading(o, last, seen)
+		if reason != "" {
+			missing = append(missing, Missing{ProbeID: probes.LWLockWaits, Reason: reason})
 			continue
 		}
 		if len(ss) == 0 {
 			first = o
 		}
 		last = o
+		seen[o.EvidenceID] = true
 		ss = append(ss, newLWSample(o, gs))
 	}
 	if len(ss) > 0 && len(ss) < lwMinSamples {
-		missing = append(missing, Missing{ProbeID: probes.LWLockWaits,
-			Reason: "too_few_samples"})
+		missing = append(missing, Missing{ProbeID: probes.LWLockWaits, Reason: "too_few_samples"})
 	}
 	span := spanSeconds(first, last)
 	scored := ss
-	if truncated {
-		// Report the complete observations. The missing groups could
-		// change the winner or conceal an otherwise absent class.
-		missing = append(missing, Missing{ProbeID: probes.LWLockWaits,
-			Reason: "truncated_sample"})
+	if len(missing) > 0 {
 		scored = nil
 	}
 	hs := make([]Hypothesis, 0, len(lwlockOrder))
@@ -138,15 +130,31 @@ func DiagnoseLWLock(obs []Observation) Diagnosis {
 	}
 	d := rank(FamilyLWLock, hs)
 	d.Missing = missing
-	d.Observed = lwObserved(ss, span)
+	d.Observed = lwObserved(ss)
 	return d
+}
+
+func waitReading(o, last Observation, seen map[string]bool) ([]probes.WaitGroup, string) {
+	switch {
+	case o.Result.Truncated:
+		return nil, "truncated_sample"
+	case o.EvidenceID == "" || o.Result.ObservedAt.IsZero():
+		return nil, "unreadable_sample"
+	case seen[o.EvidenceID] || o.Result.ObservedAt.Equal(last.Result.ObservedAt):
+		return nil, "duplicate_sample"
+	}
+	gs, err := probes.WaitGroups(o.Result)
+	if err != nil {
+		return nil, "unreadable_sample"
+	}
+	return gs, ""
 }
 
 // lwTally is one class's waits across the samples.
 type lwTally struct {
 	total, peak, peakActive, all int64
 	hot                          int
-	event                        string
+	event, peakEv                string
 	qid, qidWaits                int64
 }
 
@@ -168,8 +176,8 @@ func tallyClass(id NodeID, ss []lwSample) lwTally {
 		if n >= lwMinWaiters {
 			t.hot++
 		}
-		if n > t.peak {
-			t.peak, t.peakActive = n, s.active
+		if n >= t.peak {
+			t.peak, t.peakActive, t.peakEv = n, s.active, s.ev
 		}
 	}
 	t.event, _ = topKey(events)
@@ -182,59 +190,77 @@ func scoreLWClass(id NodeID, ss []lwSample, span float64) Hypothesis {
 	if len(ss) < lwMinSamples {
 		return h
 	}
-	last := ss[len(ss)-1].ev
 	t := tallyClass(id, ss)
 	if t.total == 0 {
-		h.contradict(last, fmt.Sprintf("no backend waited on this class in %d samples "+
-			"over %s s", len(ss), fv(span)))
+		for _, s := range ss {
+			h.contradict(s.ev, "no backend waited on this class in this sample")
+		}
 		return h
 	}
 	typ, _, _ := ContentionEvent(t.event)
 	h.Subject = typ + " " + probes.FormatValue(t.event)
-	if t.hot < (len(ss)+1)/2 {
+	if t.hot < lwMinSamples || t.hot < (len(ss)+1)/2 {
 		return h
 	}
-	h.add(0.4, last, fmt.Sprintf("at least %d backends waited on this class in %d of %d "+
-		"samples (peak %d, leading event %s)", lwMinWaiters, t.hot, len(ss), t.peak, h.Subject))
+	h.add(0.4, t.peakEv, fmt.Sprintf("at least %d backends waited on this class in %d of %d "+
+		"samples over %s s (peak %d)", lwMinWaiters, t.hot, len(ss), fv(span), t.peak))
+	queryRef := addWaitEvidence(&h, id, ss, t)
 	if t.total*2 >= t.all {
-		h.add(0.2, last, fmt.Sprintf("it accounts for %s%% of the sampled contention waits",
+		h.add(0.2, t.peakEv, fmt.Sprintf("it accounts for %s%% of the sampled contention waits",
 			pct(float64(t.total)/float64(t.all))))
 	}
 	if t.peakActive > 0 && t.peak*lwActiveShare >= t.peakActive {
-		h.add(0.1, last, fmt.Sprintf("the peak is %d of %d active backends", t.peak,
+		h.add(0.1, t.peakEv, fmt.Sprintf("the peak is %d of %d active backends", t.peak,
 			t.peakActive))
 	}
 	if t.qidWaits > 0 && t.qidWaits*2 >= t.total {
 		h.Subject = fmt.Sprintf("queryid %d", t.qid)
-		h.add(0.1, last, fmt.Sprintf("queryid %d accounts for %d of the %d waits", t.qid,
-			t.qidWaits, t.total))
+		h.add(0.1, queryRef, fmt.Sprintf("queryid %d accounts for %d of the %d sampled waits",
+			t.qid, t.qidWaits, t.total))
 	}
 	return h
 }
 
-// lwObserved summarizes the samples: peak activity and the most waited
-// LWLock events, modeled or not.
-func lwObserved(ss []lwSample, span float64) []Fact {
-	if len(ss) == 0 {
-		return nil
-	}
-	var peak, waiting int64
-	events := map[string]int64{}
+// Keep the supporting observations visible without adding confidence.
+// The aggregate query share cites its largest measured contribution.
+func addWaitEvidence(h *Hypothesis, id NodeID, ss []lwSample, t lwTally) string {
+	var ref string
+	var best int64
 	for _, s := range ss {
-		peak = max(peak, s.active)
-		var w int64
-		for e, c := range s.events {
-			events[e] += c
-			w += c
+		n := s.class[id]
+		if n == 0 {
+			continue
 		}
-		waiting = max(waiting, w)
+		text := fmt.Sprintf("%d backends waited on this class", n)
+		if count := s.events[t.event]; count > 0 {
+			text += fmt.Sprintf(", %d on %s", count, h.Subject)
+		}
+		if count := s.query[id][t.qid]; count > 0 {
+			text += fmt.Sprintf(", %d for queryid %d", count, t.qid)
+			if count > best {
+				best, ref = count, s.ev
+			}
+		}
+		h.add(0, s.ev, text)
 	}
-	text := fmt.Sprintf("%d samples over %s s: at most %d active backends, at most %d "+
-		"waiting for lightweight locks or buffer content locks", len(ss), fv(span), peak, waiting)
-	if top := topEvents(events, 3); top != "" {
-		text += "; most waited: " + top
+	return ref
+}
+
+func lwObserved(ss []lwSample) []Fact {
+	var facts []Fact
+	for _, s := range ss {
+		var waiting int64
+		for _, c := range s.events {
+			waiting += c
+		}
+		text := fmt.Sprintf("%d active backends, %d waiting for lightweight locks "+
+			"or buffer content locks", s.active, waiting)
+		if top := topEvents(s.events, 3); top != "" {
+			text += ", most waited: " + top
+		}
+		facts = append(facts, Fact{EvidenceID: s.ev, Text: text})
 	}
-	return []Fact{{EvidenceID: ss[len(ss)-1].ev, Text: text}}
+	return facts
 }
 
 func topEvents(events map[string]int64, n int) string {
