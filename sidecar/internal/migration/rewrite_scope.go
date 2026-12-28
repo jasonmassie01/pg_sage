@@ -88,7 +88,9 @@ func (s waitState) applyContext(stmt string, words scriptTokens, found []DDLClas
 		c.unknownPath = c.SchemaName == "" && (s.pathChanged || s.tempShadow(c.TableName))
 		target := scriptRelation{c.SchemaName, c.TableName}
 		c.stale = s.changed(target, c.ColumnName)
-		if s.changed(target, "")&staleColumns != 0 {
+		// An empty column covers all referenced columns (e.g. an index).
+		// A known single-column type still has usable, scoped evidence.
+		if c.stale&staleColumns != 0 {
 			c.adviceNote = "An earlier step changed this table. Verify column names and " +
 				"definitions before copying this change."
 		}
