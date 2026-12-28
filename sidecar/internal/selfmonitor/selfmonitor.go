@@ -80,7 +80,7 @@ func IsFinding(f FindingFields) bool {
 	if IsQueryText(f.RecommendedSQL) || IsQueryText(f.RollbackSQL) {
 		return true
 	}
-	return detailHasSelfQuery(f.Detail)
+	return detailHasSelfQuery(f)
 }
 
 // sqlSpaceChars are the ASCII characters strings.TrimSpace removes, as a
@@ -119,7 +119,8 @@ func sqlJSONTextExpr(key string) string {
 		`coalesce(detail->>'` + key + `', '') ~* '` + QueryTextSQLRegex + `')`
 }
 
-func detailHasSelfQuery(detail map[string]any) bool {
+func detailHasSelfQuery(f FindingFields) bool {
+	detail := f.Detail
 	if len(detail) == 0 {
 		return false
 	}
@@ -131,17 +132,24 @@ func detailHasSelfQuery(detail map[string]any) bool {
 			return true
 		}
 	}
-	b, err := json.Marshal(withoutExplanations(detail))
+	b, err := json.Marshal(withoutExplanations(f))
 	if err != nil {
 		return false
 	}
 	return strings.Contains(strings.ToLower(string(b)), ApplicationName)
 }
 
-// withoutExplanations is a copy of detail without its
-// ExplanationDetailKeys.
-func withoutExplanations(detail map[string]any) map[string]any {
-	out := maps.Clone(detail)
+// Only scan the copy. A server upgrade check records operator guidance
+// and catalog identities, including user-defined names that can contain
+// pg_sage. Neither is a workload statement. The explicit SQL, object,
+// query and title checks above still apply.
+func withoutExplanations(f FindingFields) map[string]any {
+	out := maps.Clone(f.Detail)
+	if f.Category == "upgrade_readiness" && f.ObjectType == "server" &&
+		f.RecommendedSQL == "" && f.RollbackSQL == "" {
+		delete(out, "reason")
+		delete(out, "rows")
+	}
 	for _, key := range ExplanationDetailKeys {
 		delete(out, key)
 	}
