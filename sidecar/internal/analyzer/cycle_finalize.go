@@ -167,8 +167,7 @@ func (a *Analyzer) resolveCleared(
 		for ident := range a.eval.kept(cat) {
 			idents[ident] = true
 		}
-		cleared, err := resolveClearedFindings(ctx, a.pool, idents, cat,
-			a.eval.observedIdentities(cat))
+		cleared, err := a.resolveCategory(ctx, cat, idents)
 		// Findings resolved before an error still get their resolve.
 		if !a.alertsFindings() {
 			a.dispatchResolvedCritical(ctx, cleared)

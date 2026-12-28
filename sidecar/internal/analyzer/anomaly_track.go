@@ -1,9 +1,6 @@
 package analyzer
 
-import (
-	"context"
-	"time"
-)
+import "time"
 
 // anomalyState is one series' run of anomalous and normal cycles.
 type anomalyState struct {
@@ -74,40 +71,4 @@ func (t anomalyTracker) interruptWaitRuns() {
 	for _, class := range waitClasses {
 		t.unjudged(MetricWaitSessions + ":" + class)
 	}
-}
-
-// Restore just the bounded set of wait identities. Starting from an open
-// row, require two new normal observations even if the old process had one.
-func (a *Analyzer) loadWaitEpisodes(ctx context.Context) error {
-	if a.pool == nil || a.waitEpisodesLoaded {
-		return nil
-	}
-	ids := make([]string, 0, len(waitClasses))
-	for _, class := range waitClasses {
-		ids = append(ids, MetricWaitSessions+":"+class)
-	}
-	rows, err := a.catalog().Query(ctx, `/* pg_sage analyzer */
-	    SELECT object_identifier, COALESCE(detail->>'episode_start',''), created_at
-	    FROM sage.findings WHERE category=$1 AND status='open'
-	    AND object_identifier=ANY($2::text[])`, CategoryWorkloadAnomaly, ids)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var ident, stamp string
-		var at time.Time
-		if err := rows.Scan(&ident, &stamp, &at); err != nil {
-			return err
-		}
-		if episode, err := time.Parse(time.RFC3339, stamp); err == nil {
-			at = episode
-		}
-		a.anomalies[ident] = &anomalyState{open: true, episode: at}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	a.waitEpisodesLoaded = true
-	return nil
 }
