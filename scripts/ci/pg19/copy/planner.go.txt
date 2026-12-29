@@ -208,6 +208,18 @@ func compare(ctx context.Context, owner, reader session) (comparison, error) {
 	if err := owner.confirm(ctx); err != nil {
 		return comparison{}, err
 	}
+	for _, view := range []struct {
+		s   session
+		own bool
+	}{{owner, true}, {reader, false}} {
+		got, err := view.s.tempOID(ctx, view.own)
+		if err != nil {
+			return comparison{}, err
+		}
+		if got != oid {
+			return comparison{}, errors.New("temporary function changed while planning")
+		}
+	}
 	return comparison{own, other, owner.id.pid, reader.id.pid}, nil
 }
 

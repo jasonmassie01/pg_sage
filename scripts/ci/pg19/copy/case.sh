@@ -102,7 +102,15 @@ sql() {
 seed() {
     sql 56078 postgres -c 'CREATE DATABASE astra_notes'
     sql 56078 astra_notes -f - <<'SQL'
-CREATE FUNCTION public.measure() RETURNS integer LANGUAGE sql AS 'SELECT 137';
+CREATE FUNCTION public.measure() RETURNS TABLE(
+    answer integer, mode text, escape_val text, parallel_val text, mem text
+) LANGUAGE sql AS $$
+    SELECT 137, current_setting('standard_conforming_strings', true),
+           current_setting('escape_string_warning', true),
+           coalesce(current_setting('debug_parallel_query', true),
+                    current_setting('force_parallel_mode', true)),
+           (SELECT setting FROM pg_settings WHERE name='work_mem')
+$$;
 CREATE TABLE public.sample(k integer PRIMARY KEY, v text NOT NULL);
 INSERT INTO public.sample
     SELECT k, repeat('x', k % 7) || k::text FROM generate_series(1,128) AS g(k);
@@ -121,21 +129,39 @@ SQL
     esac
 }
 
+routine() {
+    local values
+    if ! values=$(sql "$1" astra_notes -f - <<'SQL'
+SELECT json_build_object(
+    'answer', m.answer, 'inside', json_build_object('mem', m.mem, 'mode', m.mode,
+        'escape', m.escape_val, 'parallel', m.parallel_val))
+FROM public.measure() m;
+SQL
+    ); then
+        echo 'routine call failed' >&2
+        values=
+    fi
+    # Keep independent table evidence if a routine call fails or returns no row.
+    if [[ -z $values || $values == *$'\n'* ]]; then
+        values='{"answer":null,"inside":null}'
+    fi
+    printf '%s' "$values"
+}
+
 snapshot() {
-    local key=$1 port=$2 version=$3 dir=$4 id=$5 result
+    local key=$1 port=$2 version=$3 dir=$4 id=$5 result called
     result=$(sql "$port" astra_notes -v port="$port" -v major="$version" -v dir="$dir" \
         -v socket="$socket" -v id="$id" -f - <<'SQL'
 SELECT json_build_object(
     'id', ctl.system_identifier::text,
     'version', current_setting('server_version_num')::int,
     'db', current_database(), 'rows', a.n, 'digest', a.digest,
-    'answer', public.measure(),
     'temp', (SELECT count(*) FROM pg_proc WHERE proname = 'measure'
              AND (pronamespace = pg_my_temp_schema() OR pg_is_other_temp_schema(pronamespace))),
     'dat', ARRAY(SELECT unnest(setconfig) FROM pg_db_role_setting
                  WHERE setdatabase = d.oid AND setrole = 0 ORDER BY 1),
     'fn', COALESCE((SELECT proconfig FROM pg_proc
-                    WHERE oid = 'public.measure()'::regprocedure), ARRAY[]::text[]),
+                    WHERE oid = to_regprocedure('public.measure()')), ARRAY[]::text[]),
     'mode', current_setting('standard_conforming_strings', true),
     'escape', current_setting('escape_string_warning', true),
     'parallel', COALESCE(current_setting('debug_parallel_query', true),
@@ -158,7 +184,13 @@ WHERE ctl.system_identifier::text = :'id' AND d.datname = current_database()
 SQL
     )
     [[ -n $result ]] || fail "unexpected cluster or configuration at $key"
+    called=$(routine "$port")
+    result="${result%\}},${called#\{}"
     emit "$key" "$result"
+    case $key in
+        before) original=$result ;;
+        between) [[ $result == "$original" ]] || fail 'source changed after precheck' ;;
+    esac
 }
 
 probe() {
@@ -295,6 +327,9 @@ fallback=1
 stop "$old" "$src"
 phase check 'Clusters are compatible' --check
 stop "$new" "$dst"
+stop "$old" "$src"
+start "$old" "$src"
+snapshot between 56078 "$major" "$src" "$old_id"
 stop "$old" "$src"
 phase copy 'Upgrade Complete'
 if ((phase_rc == 0)); then
