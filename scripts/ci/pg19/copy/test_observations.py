@@ -176,6 +176,62 @@ class Measurement(unittest.TestCase):
         data["target"].update(dat=["work_mem=8MB"], mem="8192")
         self.assertEqual(evaluate(18, case, PIN, data)["issues"], [])
 
+    def test_effective_value_survives(self):
+        for name, field in (("debug_parallel_query", "parallel"),
+                            ("standard_conforming_strings", "mode")):
+            data = healthy()
+            for k in ("before", "observed", "fallback", "target"):
+                data[k]["dat"] = [name + "=on"]
+                data[k][field] = "on"
+            case = ("database", name, "on")
+            self.assertEqual(evaluate(18, case, PIN, data)["issues"], [])
+            data["target"][field] = "off"
+            self.assertIn("transfer_changed", evaluate(18, case, PIN, data)["issues"])
+
+    def test_unrelated_error_in_same_command(self):
+        data = restored_failure()
+        data["copy_error"] = ('ERROR: unrecognized configuration parameter "other"' +
+                              ' Command was: CREATE FUNCTION public.measure() SET ' + NAME)
+        with self.assertRaises(ValueError):
+            evaluate(18, FAULT, PIN, data)
+
+    def test_wrong_restore_operation(self):
+        data = restored_failure()
+        data["copy_error"] = ('ERROR: unrecognized configuration parameter "' + NAME +
+                              '" Command was: CREATE FUNCTION public.different()')
+        with self.assertRaises(ValueError):
+            evaluate(18, FAULT, PIN, data)
+
+    def test_duplicate_json_fields(self):
+        with self.assertRaises(ValueError):
+            parse(lines(healthy()).replace('"rows": 128,', '"rows": 127, "rows": 128,'))
+
+    def test_source_mutated_between_plans(self):
+        data = healthy()
+        data["observed"]["mem"] = "0"
+        with self.assertRaises(ValueError):
+            evaluate(18, PLAIN, PIN, data)
+
+    def test_invalid_timing_type(self):
+        data = healthy()
+        data["release"]["elapsed_ns"] = True
+        with self.assertRaises(ValueError):
+            evaluate(18, PLAIN, PIN, data)
+
+    def test_clean_step_does_not_prove_all_risks_absent(self):
+        data = healthy()
+        data["candidate"]["check"].update(incomplete=True)
+        result = evaluate(18, PLAIN, PIN, data)
+        self.assertTrue(result["uncertain"])
+        self.assertIn("brief_disagrees", result["issues"])
+
+    def test_logically_impossible_positive(self):
+        data = restored_failure()
+        data["candidate"]["check"]["status"] = "pass"
+        result = evaluate(18, FAULT, PIN, data)
+        self.assertIn("missed_restore", result["issues"])
+        self.assertIn("wrong_setting_evidence", result["issues"])
+
     def test_identity_and_brief_matter(self):
         data = restored_failure()
         data["candidate"]["check"]["rows"][0]["object"] = "public.other()"
