@@ -92,7 +92,7 @@ func (d *Dispatcher) guardOpening(ctx context.Context, row OutboxEntry, e Event,
 		start, active := openingStart(cur, row, e)
 		// An upgrade warning has no subscription sample or per-sample expiry.
 		if active && upgradeOpening(e) {
-			return ScheduleStep{}
+			return d.guardUpgradeClaim(ctx, row, src, &status, now)
 		}
 		current, _ := d.subscriptionSources.Load(row.Database)
 		if src == nil || current != src || src.ctx.Err() != nil || ctx.Err() != nil {
