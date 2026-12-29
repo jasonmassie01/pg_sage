@@ -147,16 +147,18 @@ func checklist(b Brief) []ChecklistStep {
 func blockerDetail(s BlockerSection) string {
 	parts := make([]string, 0, len(s.Items))
 	for _, bl := range s.Items {
-		parts = append(parts, bl.Check+": "+bl.Title+" ("+strconv.Itoa(bl.Total)+")")
-	}
-	out := NoBlockersFound
-	if len(parts) > 0 {
-		out = named(parts)
+		parts = append(parts, bl.Check+" "+bl.Title+" ("+strconv.Itoa(bl.Total)+")")
 	}
 	if len(s.Unknown) > 0 {
-		out += "; could not tell: " + strings.Join(s.Unknown, ", ")
+		if len(parts) == 0 {
+			return s.Reason
+		}
+		return s.Reason + " Resolve " + strings.Join(parts, ", ") + "."
 	}
-	return out
+	if len(parts) > 0 {
+		return named(parts)
+	}
+	return NoBlockersFound
 }
 
 func extensionNames(b Brief) []string {
