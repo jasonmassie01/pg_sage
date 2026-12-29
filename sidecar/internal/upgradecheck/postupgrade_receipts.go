@@ -19,10 +19,12 @@ func (p *PostUpgrade) pendingReceipts(ctx context.Context) ([]changefeed.Event, 
 	defer cancel()
 	rows, err := p.opts.Pool.Query(ctx, Tag+`SELECT DISTINCT
         coalesce(detail#>>'{pending_review,detail,change}', detail->>'change')
-        FROM sage.findings
-        WHERE action_log_id IS NULL AND recommended_sql='' AND detail ? 'change' AND (
-            (category=$1 AND status='pending_proposal')
-            OR (category=$2 AND status='open' AND detail->>'operator_only'='true'
+        FROM sage.findings f
+        WHERE action_log_id IS NULL AND detail ? 'change' AND (
+            (category=$1 AND status='pending_proposal' AND recommended_sql='')
+            OR (category=$1 AND `+orphanedCitation+`)
+            OR (category=$2 AND status='open' AND recommended_sql=''
+                AND detail->>'operator_only'='true'
                 AND (detail ? 'pending_review' OR detail->>'awaiting_proposal'='true'))
         )`, PostUpgradeCategory, manualUpgradeCategory)
 	if err != nil {
@@ -39,12 +41,42 @@ func (p *PostUpgrade) pendingReceipts(ctx context.Context) ([]changefeed.Event, 
 	return events, nil
 }
 
-// The database/version lock excludes another producer. Never discard a
-// published finding, an owner decision or a draft cited by a committed plan.
+// 2.7.1 published suggestions before storing the plan. Retain historical
+// rows. Only retire the producer's exact generated identities and statements
+// when no step, queue entry, action or user decision depends on the finding.
+const orphanedCitation = `
+    f.status='open' AND f.acted_on_at IS NULL AND f.action_log_id IS NULL
+    AND f.rollback_sql='' AND f.suppressed_until IS NULL AND (
+        (f.object_type='table'
+         AND f.recommended_sql IN ('ANALYZE '||(f.detail->>'table'),
+                                   'ANALYZE ONLY '||(f.detail->>'table'))
+         AND f.object_identifier='analyze '||(f.detail->>'table')||' '||
+             substring(f.detail->>'change' FROM '->([0-9]+)@')||'/'||
+             (f.detail->>'analyze_dbid')||'/'||(f.detail->>'analyze_relid')||'/'||
+             (f.detail->>'analyze_node'))
+        OR (f.object_type='index' AND starts_with(f.recommended_sql,'REINDEX INDEX CONCURRENTLY ')
+         AND f.object_identifier='reindex '||
+             substr(f.recommended_sql,length('REINDEX INDEX CONCURRENTLY ')+1)||' '||
+             substring(f.detail->>'change' FROM '->([0-9]+)@')||'/'||
+             (f.detail#>>'{upgrade_index,database_oid}')||'/'||
+             (f.detail#>>'{upgrade_index,relation_oid}')||'/'||
+             (f.detail#>>'{upgrade_index,relfilenode}'))
+    )
+    AND NOT EXISTS (SELECT FROM sage.plan_step s WHERE s.finding_id=f.id)
+    AND NOT EXISTS (SELECT FROM sage.action_queue q WHERE q.finding_id=f.id)
+    AND NOT EXISTS (SELECT FROM sage.action_log a WHERE a.finding_id=f.id)`
+
+// The database/version lock excludes another producer. Delete only private,
+// SQL-free drafts. Preserve the history of all previously visible suggestions.
 func discardUnlinkedDrafts(ctx context.Context, conn *pgxpool.Conn, ch VersionChange) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	_, err := conn.Exec(ctx, Tag+`DELETE FROM sage.findings f
+	_, err := conn.Exec(ctx, Tag+`WITH retired AS (
+        UPDATE sage.findings f SET status='resolved', resolved_at=now(), recommended_sql='',
+            detail=detail || jsonb_build_object('resolved_reason','proposal_not_stored',
+                'resolution','identity_retired')
+        WHERE category=$1 AND detail->>'change'=$2 AND `+orphanedCitation+`
+    ) DELETE FROM sage.findings f
         WHERE f.category=$1 AND f.status='pending_proposal' AND f.detail->>'change'=$2
           AND f.recommended_sql='' AND f.action_log_id IS NULL
           AND NOT EXISTS (SELECT FROM sage.plan_step s WHERE s.finding_id=f.id)`,
