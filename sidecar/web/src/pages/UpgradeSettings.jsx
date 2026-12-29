@@ -44,3 +44,25 @@ export function UpgradeSettings({ check }) {
     </ul>}
   </div>
 }
+
+export function UpgradeTables({ check }) {
+  if (!check) return null
+  const { reason, status, rows, total, incomplete } = check
+  if (status === 'pass') return <p>{reason}</p>
+  const count = rows?.length ?? 0
+  return <div className="rounded border p-4 space-y-3 [overflow-wrap:anywhere]">
+    <h3 className="font-semibold">Tables to check</h3>
+    {(incomplete || status === 'unknown') &&
+      <p className="text-[var(--yellow)]">The table check is incomplete.</p>}
+    {status !== 'block' && <p>{reason}</p>}
+    {total > count && <p>Showing {count} of {total} tables. Check the rest before copying.</p>}
+    {count > 0 && <ul className="space-y-2">
+      {rows.map(row => <li key={row.table} className="border-t border-[var(--border)] pt-2">
+        <bdi className="font-mono" style={literal}>{row.table}</bdi>
+        {' · '}{row.replica_identity === 'default'
+          ? 'DEFAULT · No primary key'
+          : 'NOTHING · Row identity disabled'}
+      </li>)}
+    </ul>}
+  </div>
+}
