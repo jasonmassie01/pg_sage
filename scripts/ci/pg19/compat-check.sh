@@ -21,8 +21,12 @@ cleanup() {
     [[ $id =~ ^[0-9a-f]{64}$ ]]
     owner=$(docker container inspect --format '{{ index .Config.Labels "astra.run" }}' "$id")
     [[ $owner == "$name" ]]
-    docker container stop -t 20 "$id"
-    docker container rm "$id"
+    if ! docker container stop -t 20 "$id"; then
+      echo "Normal stop failed for this job's disposable cluster, removing by verified ID" >&2
+      docker container rm --force "$id"
+    else
+      docker container rm "$id"
+    fi
   fi
   if [[ -s "$dir/image" ]]; then
     id=$(<"$dir/image")
@@ -66,6 +70,7 @@ inspect_server() {
   sql=$(<scripts/ci/pg19/vector.sql)
   stamp=$("${psql[@]}" -c "$sql")
   echo "CHECK server $stamp"
+  verify_endpoint "$1" "${stamp##*|}"
   if (( major == 19 )); then
     [[ $stamp =~ ^1\.0\.0\|1\.0\.0\|off\|[0-9]+$ ]]
   else
@@ -95,6 +100,24 @@ inspect_server() {
     18) [[ $workers == io_workers ]] ;;
     *) [[ $workers == absent ]] ;;
   esac
+}
+
+verify_endpoint() {
+  local active root type entry host
+  local -a direct=(docker exec "$1" psql -qAtX -v ON_ERROR_STOP=1 -U postgres -d postgres)
+  active=$("${direct[@]}" -c 'SHOW data_directory')
+  [[ $active == "$data" || $active == "$data/"* ]]
+  root=$(docker container inspect --format '{{json .HostConfig.Tmpfs}}' "$1")
+  jq -e --arg path "$data" 'keys == [$path] and .[$path] == "rw,size=768m"' <<<"$root"
+  type=$(docker exec "$1" stat -f -c %T "$active")
+  [[ "$type" == tmpfs ]]
+  echo "CHECK data $active $type"
+  entry="SELECT system_identifier, current_setting('server_version_num')::int / 10000
+      FROM pg_control_system()"
+  host=$(PGPASSWORD="$POSTGRES_PASSWORD" PGCONNECT_TIMEOUT=8 \
+    psql -qAtX -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$port" -U postgres -d postgres -c "$entry")
+  [[ "$host" == "$2|$major" ]]
+  echo "CHECK loopback $host"
 }
 
 start_sample() {
@@ -131,7 +154,11 @@ select_cases() {
   else
     cp "$all" "$dir/names"
   fi
-  echo "CHECK selected $(wc -l < "$dir/names")"
+  local children=scripts/ci/pg19/compat.children
+  [[ $(wc -l < "$children") -eq 14 ]]
+  LC_ALL=C sort -cu "$children"
+  LC_ALL=C sort "$dir/names" "$children" > "$dir/expected"
+  echo "CHECK selected $(wc -l < "$dir/names") parents, $(wc -l < "$children") children"
 }
 
 sample() {
@@ -147,11 +174,16 @@ sample() {
   if grep -nE '\b(SKIP|TODO|PENDING)\b|"Action":"skip"' "$dir/events.log"; then
     status=1
   fi
-  jq -r 'select(.Action=="pass" and .Test and (.Test|contains("/")|not)) | .Test' \
-    "$dir/events.log" | LC_ALL=C sort > "$dir/actual"
-  if ! diff -u "$dir/names" "$dir/actual"; then status=1; fi
+  local event
+  for event in run pass; do
+    jq -r --arg event "$event" 'select(.Action==$event and .Test) | .Test' \
+      "$dir/events.log" | LC_ALL=C sort > "$dir/actual"
+    if ! diff -u "$dir/expected" "$dir/actual"; then status=1; fi
+  done
   if ! jq -se 'all(.[]; .Action != "fail" and .Action != "skip") and
-      ([.[] | select(.Action == "pass" and (.Test|not))] | length == 2)' \
+      ([.[] | select(.Action == "pass" and (.Test|not)) | .Package] | sort ==
+      ["github.com/pg-sage/sidecar/internal/collector",
+       "github.com/pg-sage/sidecar/internal/pgversion"])' \
       "$dir/events.log" >/dev/null; then status=1; fi
   go tool cover -func="$dir/cover.out"
   return "$status"
