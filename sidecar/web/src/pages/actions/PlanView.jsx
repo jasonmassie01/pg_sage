@@ -167,7 +167,18 @@ function lastVoidedApproval({ approvals, plan, plan_hash: hash }) {
   return time(last.decided_at) <= time(last.voided_at) ? last : null
 }
 
+function retiredUpgrade({ plan, database }) {
+  const prefix = `post_upgrade:${database}:`
+  return plan.status === 'voided' && plan.origin === 'generator' &&
+    typeof plan.origin_ref === 'string' && plan.origin_ref.startsWith(prefix) &&
+    /^\d+$/.test(plan.origin_ref.slice(prefix.length)) &&
+    !sortedSteps(plan).some(step => step.runtime?.action_log_id)
+}
+
 function voidExplanation(detail) {
+  if (retiredUpgrade(detail)) {
+    return 'Check the upgraded database again before planning maintenance. This proposal is closed.'
+  }
   const approval = lastVoidedApproval(detail)
   if (!approval) return null
   const { plan, database } = detail
@@ -303,12 +314,17 @@ function Stages({ detail, steps, outcomes, canReview, stepApproval, observation,
       operatorReady={operatorReady}
       onApproveStep={stepApprovable(detail, s, cov.get(s.ordinal), canReview)
         ? stepApproval.approve : null} />)
-  return <ul data-testid="plan-stages" className="space-y-2"
+  const stages = <ul data-testid="plan-stages" className="space-y-2"
     style={steps.length > 4 ? { maxHeight: '70vh', overflowY: 'auto' } : undefined}>
     {phase > 0 && <RefreshPhase key={detail.plan_hash} items={steps.slice(0, phase)}
       rows={rows} />}
     {rows(steps.slice(phase))}
   </ul>
+  if (!retiredUpgrade(detail)) return stages
+  return <details>
+    <summary className="cursor-pointer text-sm">View original stages</summary>
+    {stages}
+  </details>
 }
 
 // Decisions refetch immediately. Keep the fast cadence while a stage can
