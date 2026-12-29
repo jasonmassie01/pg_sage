@@ -1,0 +1,406 @@
+package upgradecheck
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/pg-sage/sidecar/internal/catalogread"
+)
+
+// This pair is serial. The independent reader test covers concurrent pools.
+// A real hstore row must reach PostgreSQL's integer conversion in the savepoint.
+const gapMarker = "type_read_probe_"
+
+type gapRead struct {
+	peer  *inventoryTrace
+	calls int
+}
+
+type gapTx struct {
+	pgx.Tx
+	read *gapRead
+}
+
+func (x gapTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	sp, err := x.Tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return gapTx{sp, x.read}, nil
+}
+
+func (x gapTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if sql != requiredTypesSQL {
+		return x.Tx.Query(ctx, sql, args...)
+	}
+	x.read.calls++
+	if x.read.peer.versions.Load() != 1 || len(args) != 1 || x.read.calls != 1 {
+		return nil, errors.New("expected one type inventory after one peer read")
+	}
+	query := "SELECT ($2::text || q.name)::int::text FROM (" + requiredTypesSQL + ") q(name)"
+	return x.Tx.Query(ctx, query, args[0], gapMarker)
+}
+
+func gapControl(t *testing.T, src, dst liveDB) []string {
+	t.Helper()
+	var version, color string
+	err := src.pool.QueryRow(src.ctx, `SELECT extversion, tag->'color'
+        FROM pg_catalog.pg_extension CROSS JOIN attrs WHERE extname='hstore' AND id=1`).
+		Scan(&version, &color)
+	if err != nil || version == "" || color != "blue" {
+		t.Fatalf("source hstore %q color %q: %v", version, color, err)
+	}
+	const packages = `SELECT installed_version IS NULL, default_version,
+        ARRAY(SELECT version::text FROM pg_catalog.pg_available_extension_versions
+            WHERE name=$1 ORDER BY version)
+        FROM pg_catalog.pg_available_extensions WHERE name=$1`
+	var offers []string
+	for _, name := range []string{"astra_patch", "hstore"} {
+		var empty bool
+		var def string
+		err = dst.pool.QueryRow(dst.ctx, packages, name).Scan(&empty, &def, &offers)
+		patch := name == "astra_patch"
+		if err != nil || !empty || (patch && (def != "2.0" || len(offers) != 0)) ||
+			(!patch && (def != version || !slices.Contains(offers, version))) {
+			t.Fatalf("PG19 %s default %q offers %v: %v", name, def, offers, err)
+		}
+	}
+	return offers
+}
+
+func TestPG19PairedTypeEvidenceGap(t *testing.T) {
+	src, dst := variantMembers(t)
+	src.exec(t, "CREATE EXTENSION hstore", "CREATE TABLE attrs(id int PRIMARY KEY, tag hstore)",
+		"INSERT INTO attrs VALUES (1, hstore('color','blue'))")
+	offers := gapControl(t, src, dst)
+	trace := new(inventoryTrace)
+	src = tracedInventory(t, src, trace, nil)
+	dst = tracedInventory(t, dst, trace, nil)
+	target := Target{Major: 19, Provider: "self-managed", Method: Logical}
+	opts := Options{TargetDB: dst.pool, TargetDatabase: dst.name, Now: func() time.Time {
+		return time.Date(2026, 12, 29, 15, 0, 0, 0, time.UTC)
+	}}
+	for _, blocked := range []bool{false, true} {
+		if blocked {
+			src.exec(t, "CREATE EXTENSION astra_patch VERSION '1.0'")
+		}
+		before := gapHealthy(t, src, target, opts, trace, blocked)
+		r, b := gapSnapshot(t, src, input{target: target, opts: opts}, trace)
+		gapCheck(t, r, b, offers, blocked)
+		row := saved19First(t, src, b)
+		after := gapHealthy(t, src, target, opts, trace, blocked)
+		if before.Hash != after.Hash || after.Hash == b.Hash {
+			t.Errorf("block=%t: expected original hash only after recovery", blocked)
+		}
+		saved19Check(t, src, row, b)
+	}
+	if n := briefRows(t, src); n != 6 || !slices.Equal(offers, gapControl(t, src, dst)) {
+		t.Errorf("expected six history rows and unchanged catalog evidence, got %d", n)
+	}
+}
+
+func gapHealthy(t *testing.T, src liveDB, target Target, opts Options,
+	trace *inventoryTrace, blocked bool) Brief {
+	t.Helper()
+	r, err := Run(src.ctx, src.pool, target, opts)
+	if err != nil {
+		t.Fatalf("public readiness: %v", err)
+	}
+	trace.check(t, 1, 1)
+	b, err := BuildBrief(src.ctx, src.pool, target, BriefOptions{Options: opts})
+	if err != nil {
+		t.Fatalf("public plan: %v", err)
+	}
+	trace.check(t, 1, 1)
+	u := mustCheck(t, r, "U2")
+	status, count := Warn, 1
+	if blocked {
+		status, count = Block, 2
+		gapPatch(t, u, b)
+	}
+	item, row := variantItem(t, u, b, "hstore")
+	if u.Status != status || u.Total != count || u.Incomplete || u.SQLState != "" ||
+		b.ExtensionPath.State != SectionKnown || b.ExtensionPath.SQLState != "" ||
+		slices.Contains(b.Blockers.Unknown, "U2") || item.Blocker ||
+		!strings.Contains(row, "type") || !strings.Contains(item.Path, "type") ||
+		b.Hash != briefHash(b) {
+		t.Errorf("healthy source lost type evidence, block=%t, U2=%s, total=%d",
+			blocked, u.Status, u.Total)
+	}
+	saved19First(t, src, b)
+	return b
+}
+
+// Use the production readers, checks and plan builder in the same real snapshot.
+// The wrapper is confined to this transaction and follows nested savepoints.
+func gapSnapshot(t *testing.T, src liveDB, in input, trace *inventoryTrace) (Report, Brief) {
+	t.Helper()
+	ctx := src.ctx
+	tx, err := catalogread.BeginSnapshot(ctx, src.pool, Tag, in.opts.timeout())
+	if err != nil {
+		t.Fatalf("open source snapshot: %v", err)
+	}
+	defer func() {
+		if err := tx.Rollback(ctx); err != nil {
+			t.Errorf("close source snapshot: %v", err)
+		}
+	}()
+	in.src, err = readSource(ctx, tx)
+	if err != nil || in.src.database != src.name || in.src.major != src.major {
+		t.Fatalf("unexpected source for type read: %v", err)
+	}
+	in.now = in.opts.now()
+	probe := &gapRead{peer: trace}
+	wrapped := gapTx{tx, probe}
+	f := readBriefFacts(ctx, wrapped, in)
+	var pgErr *pgconn.PgError
+	if probe.calls != 1 || !errors.As(f.typeErr, &pgErr) || pgErr.Code != "22P02" ||
+		!strings.Contains(pgErr.Message, gapMarker+"hstore") || f.installedErr != nil ||
+		f.reindexErr != nil || len(f.offers) != len(f.installed) {
+		t.Fatal("expected one hstore conversion error isolated by the type savepoint")
+	}
+	in.opts.brief = &f
+	r := Report{Database: src.name, SourceMajor: src.major, SourceVersionNum: in.src.versionNum,
+		Target: in.target, TargetDatabase: in.opts.TargetDatabase, CheckedAt: in.now}
+	for _, spec := range checks() {
+		c, err := runOne(ctx, wrapped, spec, in)
+		if err != nil {
+			t.Fatalf("%s failed after the isolated type read: %v", spec.id, err)
+		}
+		r.Checks = append(r.Checks, c)
+	}
+	trace.check(t, 1, 1)
+	gapDirect(t, ctx, wrapped, in, mustCheck(t, r, "U2"))
+	return r, newBrief(r, f, BriefOptions{Options: in.opts})
+}
+
+// Compare the non-prefetched U2 path and prove the snapshot is still usable.
+func gapDirect(t *testing.T, ctx context.Context, tx gapTx, in input, want Check) {
+	t.Helper()
+	in.opts.brief = nil
+	tx.read.calls = 0
+	c, err := checkExtensions(ctx, tx, in)
+	c.ID, c.Title = want.ID, want.Title
+	tx.read.peer.check(t, 1, 1)
+	if err != nil || tx.read.calls != 1 || !reflect.DeepEqual(c, want) {
+		t.Error("direct and prefetched U2 results differ after the same source error")
+	}
+	var color string
+	err = tx.QueryRow(ctx, "SELECT tag->'color' FROM attrs WHERE id=1").Scan(&color)
+	if err != nil || color != "blue" {
+		t.Fatalf("read source row in the same transaction after type failure: %v", err)
+	}
+}
+
+func gapPatch(t *testing.T, u Check, b Brief) {
+	t.Helper()
+	item, row := variantItem(t, u, b, "astra_patch")
+	if !item.Blocker || item.InstalledVersion != "1.0" || item.TargetVersions == nil ||
+		len(item.TargetVersions) != 0 || !strings.Contains(item.Path, "no fresh install") ||
+		!strings.Contains(row, "no fresh install") {
+		t.Error("an update-only package must retain its fresh installation blocker")
+	}
+}
+
+func gapCheck(t *testing.T, r Report, b Brief, offers []string, blocked bool) {
+	t.Helper()
+	mixed19Findings(t, r)
+	u, path := mustCheck(t, r, "U2"), b.ExtensionPath
+	status, total := Unknown, 0
+	if blocked {
+		status, total = Block, 1
+		gapPatch(t, u, b)
+	}
+	if u.Status != status || !u.Incomplete || u.SQLState != "22P02" ||
+		u.Total != total || len(u.Rows) != total || !strings.Contains(u.Reason, "type") ||
+		path.State != SectionUnknown || path.SQLState != "22P02" ||
+		len(path.Items) != total+1 || !strings.Contains(path.Reason, "type") ||
+		b.Blockers.State != SectionUnknown ||
+		!slices.Contains(b.Blockers.Unknown, "U2") || b.Hash != briefHash(b) ||
+		!strings.Contains(stepIndex(t, b, "extension_path").Detail, path.Reason) ||
+		!strings.Contains(stepIndex(t, b, "resolve_blockers").Detail, "U2") {
+		t.Errorf("lost incomplete type evidence, block=%t, U2=%s, total=%d, SQLSTATE=%s",
+			blocked, u.Status, u.Total, u.SQLState)
+	}
+	n := 0
+	for _, bl := range b.Blockers.Items {
+		if bl.Check == "U2" {
+			n++
+			if bl.Total != total {
+				t.Error("wrong saved U2 total after type error")
+			}
+		}
+	}
+	if n != total {
+		t.Errorf("want %d confirmed U2 groups, got %d", total, n)
+	}
+	i := slices.IndexFunc(path.Items, func(e ExtensionStep) bool {
+		return e.Extension == "hstore"
+	})
+	if i < 0 || path.Items[i].Blocker || !slices.Equal(path.Items[i].TargetVersions, offers) ||
+		azureAbsent.MatchString(path.Items[i].Path) ||
+		strings.Contains(path.Items[i].Path, "column needs") {
+		t.Error("the observed hstore offer was lost or unobserved use was asserted")
+	}
+	doc, err := json.Marshal([]any{r, Findings(r), b})
+	if err != nil || strings.Contains(string(doc), gapMarker) {
+		t.Fatal("expected report, findings and plan without raw server diagnostics")
+	}
+}
+
+// A review and a blocker on one name must not produce two counts.
+// Only synthetic values are used here. The paired test checks the actual catalogs.
+func TestPG19MixedExtensionBlockerCount(t *testing.T) {
+	t.Parallel()
+	target := Target{Major: 19, Method: PGUpgrade, Provider: "self-managed"}
+	var full string
+	for _, tc := range []struct{ n, blocks, reviews int }{
+		{0, 0, 0}, {2, 0, 2}, {1, 1, 0}, {3, 1, 2}, {50, 2, 48}, {52, 1, 51},
+		{1000, 2, 52}, {1001, 2, 52}, {1000, 2, 52},
+	} {
+		f := limitFacts(tc.n)
+		gapRoutes(&f, tc.reviews)
+		start := min(1000, tc.n) - tc.blocks
+		for _, e := range f.installed[start:min(1000, tc.n)] {
+			delete(f.available, e.name)
+		}
+		c, b := azureView(t, 18, target, f)
+		gapCounts(t, c, b, tc.blocks, tc.reviews, tc.n > 1000)
+		for i, item := range b.ExtensionPath.Items {
+			missing := item.TargetVersions != nil && azureAbsent.MatchString(item.Path)
+			if item.Blocker != (i >= start) || missing != (i >= start) ||
+				(i < tc.reviews && !strings.Contains(item.Path, "1.0--2.0")) {
+				t.Fatalf("n=%d lost evidence at %d: %+v", tc.n, i+1, item)
+			}
+		}
+		switch tc.n {
+		case 1000:
+			if full != "" && b.Hash != full {
+				t.Error("the same complete observation changed hash after overflow")
+			}
+			full = b.Hash
+		case 1001:
+			limitReason(t, "U2", c.Reason)
+			limitReason(t, "saved plan", b.ExtensionPath.Reason)
+			if b.Hash == full || strings.Contains(fmt.Sprint(b), "trial_1001") {
+				t.Error("overflow must affect completeness only")
+			}
+		}
+	}
+	gapProvider(t)
+}
+
+// Put review items first so the 50-row display cannot be used to count all issues.
+func gapRoutes(f *briefFacts, count int) {
+	f.offers = map[string]extensionOffer{}
+	for _, e := range f.installed[:count] {
+		f.available[e.name] = []string{"1.0", "1.5", "2.0"}
+		f.offers[e.name] = extensionOffer{
+			preferred: "2.0", pair: true, linked: true, path: "1.0--2.0",
+		}
+	}
+}
+
+func gapProvider(t *testing.T) {
+	t.Helper()
+	f := azureFacts("hypopg ltree vector")
+	gapRoutes(&f, 3)
+	dst := azureTarget(19)
+	c, b := azureView(t, 18, dst, f)
+	gapCounts(t, c, b, 1, 2, false)
+	route := f.offers["hypopg"]
+	route.path = "1.0--1.5--2.0"
+	f.offers["hypopg"] = route
+	u, changed := azureView(t, 18, dst, f)
+	gapCounts(t, u, changed, 1, 2, false)
+	left, right := b.ExtensionPath.Items[0], changed.ExtensionPath.Items[0]
+	if !left.Blocker || !right.Blocker || !strings.Contains(left.Path, "1.0--2.0") ||
+		!strings.Contains(right.Path, route.path) || !azureWord.MatchString(right.Path) ||
+		b.Hash == changed.Hash {
+		t.Error("provider restriction lost an observed route in the saved content")
+	}
+	f.available, f.offers, f.availableWhy = nil, nil, "no target_database was named"
+	c, unknown := azureView(t, 18, dst, f)
+	gapCounts(t, c, unknown, 1, 2, true)
+	if unknown.Hash == changed.Hash ||
+		!strings.Contains(unknown.ExtensionPath.Reason, f.availableWhy) {
+		t.Error("an unread peer retained a known plan")
+	}
+	for _, item := range unknown.ExtensionPath.Items {
+		if item.TargetVersions != nil || item.Blocker != (item.Extension == "hypopg") ||
+			azureAbsent.MatchString(item.Path) || strings.Contains(item.Path, "--") {
+			t.Errorf("unread peer invented an offer for %s", item.Extension)
+		}
+	}
+	dst.Provider = "self-managed"
+	u, unknown = azureView(t, 18, dst, f)
+	if u.Status != Unknown || u.Total != 3 || len(unknown.Blockers.Items) != 0 ||
+		!slices.Contains(unknown.Blockers.Unknown, "U2") {
+		t.Errorf("unread peer alone invented a blocker: %s", u.Status)
+	}
+}
+
+func gapCounts(t *testing.T, u Check, b Brief, blocks, reviews int, partial bool) {
+	t.Helper()
+	total, status, state := blocks+reviews, Pass, SectionKnown
+	if reviews > 0 {
+		status = Warn
+	}
+	if blocks > 0 {
+		status = Block
+	}
+	if partial {
+		state = SectionUnknown
+	}
+	if u.Total != total || u.Status != status || u.Incomplete != partial ||
+		len(u.Rows) != min(50, total) || b.ExtensionPath.State != state ||
+		b.Blockers.State != state || slices.Contains(b.Blockers.Unknown, "U2") != partial {
+		t.Errorf("want %d blocked + %d reviews, partial=%t, got %s total=%d incomplete=%t",
+			blocks, reviews, partial, u.Status, u.Total, u.Incomplete)
+	}
+	first := stepIndex(t, b, "resolve_blockers")
+	if blocks == 0 {
+		if len(b.Blockers.Items) != 0 || first.Detail != NoBlockersFound {
+			t.Errorf("invented a blocker with %d reviews: %q", reviews, first.Detail)
+		}
+		return
+	}
+	items := b.Blockers.Items
+	if len(items) != 1 || items[0].Check != "U2" || items[0].Total != total ||
+		first.Order != 1 || first.Owner != "operator" ||
+		!strings.Contains(first.Detail, "U2") {
+		t.Errorf("lost grouped U2 total %d or operator step: %q", total, first.Detail)
+	}
+	if reviews > 0 {
+		gapLabels(t, strings.ToLower(first.Detail), blocks, reviews)
+	}
+}
+
+// Accept several natural phrasings. A bare parenthesized U2 total is ambiguous.
+func gapLabels(t *testing.T, detail string, blocks, reviews int) {
+	t.Helper()
+	block := `\b%d (confirmed |extensions? |are )*block(ed|ers?|s)?\b`
+	review := `\b%d ((others?|more|additional|extensions?|for|to|needs?|requires?|further|` +
+		`remaining|also|manual|version|package) )*reviews?\b`
+	matches := func(pattern string, n int) bool {
+		return regexp.MustCompile(fmt.Sprintf(pattern, n)).MatchString(detail)
+	}
+	hasBlock := matches(block, blocks) ||
+		matches(`\b(blockers?|blocked extensions?):? %d\b`, blocks)
+	hasReview := matches(review, reviews) || matches(`\breviews?:? %d\b`, reviews)
+	if !hasBlock || !hasReview || matches(block, blocks+reviews) {
+		t.Errorf("resolve_blockers should distinguish %d blocked and %d for review, got %q",
+			blocks, reviews, detail)
+	}
+}
