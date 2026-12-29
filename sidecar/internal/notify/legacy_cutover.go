@@ -38,7 +38,7 @@ SELECT finding_id, dedup_key, severity, title, category, object, resolved, retir
     SELECT DISTINCT ON (a.finding_id) a.finding_id, a.dedup_key, a.sent_at, a.id,
            f.severity, f.title, f.category,
            COALESCE(f.object_identifier, '') AS object, f.status = 'resolved' AS resolved,
-           COALESCE(f.detail->>'resolution'='identity_retired', false) AS retired
+           COALESCE(f.detail->>'resolution' IN ('identity_retired','rule_disabled'),false) AS retired
       FROM sage.alert_log a
       JOIN sage.findings f ON f.id = a.finding_id
      WHERE a.channel = $1 AND a.status = 'sent'
@@ -50,6 +50,10 @@ SELECT finding_id, dedup_key, severity, title, category, object, resolved, retir
    AND (SELECT count(*) FROM sage.alert_log e
          WHERE e.finding_id = t.finding_id AND e.channel = $1
            AND e.status = 'resolve_error' AND (e.sent_at, e.id) > (t.sent_at, t.id)) < $2
+   AND NOT EXISTS (SELECT FROM sage.alert_log n
+       WHERE t.category IN ('subscription_errors','subscription_lag') AND t.resolved
+         AND n.channel=$1 AND n.dedup_key=t.dedup_key AND n.status='sent'
+         AND n.finding_id>t.finding_id)
  ORDER BY resolved DESC, finding_id
  LIMIT $3`
 

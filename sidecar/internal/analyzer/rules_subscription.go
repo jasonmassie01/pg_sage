@@ -128,8 +128,8 @@ func ruleSubscriptionErrors(
 		next[key] = counts
 		delta, reset := counts.since(last)
 		switch {
-		case (s.Enabled && !known) || (!s.Enabled && counts.total() == 0):
-			// Clearing counters cannot prove a stopped worker recovered.
+		case (s.Enabled && !known) || (counts.total() == 0 && (!s.Enabled || reset)):
+			// A reset can erase earlier errors on either kind of worker.
 			extras.holdOpen("subscription_errors", key)
 		case counts.alert(s.Enabled, known, delta):
 			out = append(out, subscriptionErrorFinding(s, counts, delta, known, reset))
