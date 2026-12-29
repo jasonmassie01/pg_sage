@@ -117,7 +117,9 @@ func (p AlertPolicy) Apply(st *NotifyState, evt Event, d Decision) *NotifyState 
 		next.Open, next.ResolvedAt = false, d.At
 		return &next
 	}
-	if !next.Open {
+	// An escalation can replace a deferred warning before its first delivery.
+	// Keep the original start only if the earlier alert was already due.
+	if !next.Open || (d.CancelPending && d.At.Before(next.FirstSentAt)) {
 		next.FirstSentAt, next.Reminders = d.At, 0
 	}
 	if d.Reminder {
