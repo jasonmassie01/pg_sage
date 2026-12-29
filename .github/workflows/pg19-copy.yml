@@ -1,4 +1,4 @@
-name: PostgreSQL 19 text search copies
+name: PostgreSQL 19 conflict reads
 
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Compare application searches on disposable copies
+      - name: Compare statement results and lock behavior in disposable pairs
         shell: bash
         env:
           PG_MAJOR: ${{ matrix.pg }}
