@@ -105,8 +105,10 @@ func (d *Dispatcher) guardOpening(ctx context.Context, row OutboxEntry, e Event,
 		case e.Data["reminder"] != true && !now.Before(start.Add(24*time.Hour)):
 			status = "cancelled"
 			row.LastError = "Opening expired. Check the latest subscription reading."
+		case status == "" && queuedSubscription(row):
+			return confirmSubscription(row, &status)
 		case status == "":
-			return confirmOpening(row, &status)
+			return ScheduleStep{}
 		case e.Data["reminder"] == true:
 			status = "cancelled"
 		default:
@@ -129,22 +131,36 @@ func (d *Dispatcher) guardOpening(ctx context.Context, row OutboxEntry, e Event,
 	return status
 }
 
-// A lookup error precedes transport. Only the live lease may write that
-// result. A displaced retry keeps its budget on the same interrupted row.
-func (d *Dispatcher) finishOpeningLookup(ctx context.Context, row OutboxEntry,
+// Only a live lease may return a lookup error or send a stamped closure.
+// A closure can still be owed on a closed or replaced route. Successful
+// openings have a later guard after reading the current subscriber.
+func (d *Dispatcher) checkSubscriptionLookup(ctx context.Context, row OutboxEntry,
 	e Event, cause error) string {
+	if subscriptionClosure(e) {
+		if _, stamped := subscriptionStamp(e); !stamped {
+			return ""
+		}
+	} else if cause == nil || !queuedSubscription(row) {
+		return ""
+	}
 	key := StateKey{Database: row.Database, DedupKey: row.DedupKey, ChannelID: row.ChannelID}
-	o := attemptOutcome(row, d.clock(), cause)
+	at := d.clock()
+	row.Status = ""
 	_, err := d.outbox.Schedule(ctx, key, func(cur *NotifyState) ScheduleStep {
 		if !row.claimedUntil.IsZero() && !d.clock().Before(row.claimedUntil) {
 			row.Status = "cancelled"
 			return ScheduleStep{}
 		}
-		_, active := subscriptionStart(cur, row, e)
+		if cause == nil {
+			return confirmSubscription(row, &row.Status)
+		}
+		o := attemptOutcome(row, at, cause)
 		row.Status, row.Attempts = o.Status, o.Attempts
 		row.NextAttemptAt, row.LastError = o.NextAttemptAt, o.LastError
-		if row.Status == "pending" && !active {
-			row.Status = "cancelled"
+		if !e.Resolve && row.Status == "pending" {
+			if _, active := subscriptionStart(cur, row, e); !active {
+				row.Status = "cancelled"
+			}
 		}
 		return ScheduleStep{returnClaim: &row}
 	})

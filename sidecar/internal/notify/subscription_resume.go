@@ -82,26 +82,23 @@ func (m *MemoryStore) prepareResumption(e *OutboxEntry) (int, error) {
 
 // A result for an older lease may have completed the original or resumed
 // row. Check before transport, while scheduling still holds the route.
-type openingClaim struct {
+type subscriptionClaim struct {
 	id     int64
 	until  time.Time
 	status *string
 }
 
-func confirmOpening(row OutboxEntry, status *string) ScheduleStep {
-	if !queuedSubscription(row) {
-		return ScheduleStep{}
-	}
-	return ScheduleStep{confirm: &openingClaim{row.ID, row.claimedUntil, status}}
+func confirmSubscription(row OutboxEntry, status *string) ScheduleStep {
+	return ScheduleStep{confirm: &subscriptionClaim{row.ID, row.claimedUntil, status}}
 }
 
-func (c *openingClaim) check(ctx context.Context, tx pgx.Tx) error {
+func (c *subscriptionClaim) check(ctx context.Context, tx pgx.Tx) error {
 	var active bool
 	err := tx.QueryRow(ctx, `/* pg_sage */
 		SELECT status='sending' AND claimed_until IS NOT DISTINCT FROM $2::timestamptz
 		FROM sage.notification_outbox WHERE id=$1 FOR UPDATE`, c.id, c.until).Scan(&active)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("check subscription opening %d: %w", c.id, err)
+		return fmt.Errorf("check subscription notice %d: %w", c.id, err)
 	}
 	if !active {
 		*c.status = "cancelled"
@@ -109,7 +106,7 @@ func (c *openingClaim) check(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-func (c *openingClaim) checkMemory(m *MemoryStore) {
+func (c *subscriptionClaim) checkMemory(m *MemoryStore) {
 	for _, e := range m.outbox {
 		if e.ID == c.id && e.Status == "sending" {
 			return

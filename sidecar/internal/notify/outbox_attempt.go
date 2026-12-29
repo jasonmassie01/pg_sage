@@ -14,10 +14,10 @@ const reminderScanLimit = 100
 // pending (a retryable failure with attempts left) or failed.
 func (d *Dispatcher) attempt(ctx context.Context, e OutboxEntry, now time.Time) string {
 	evt, ch, sender, err := d.entryTarget(ctx, e)
+	if status := d.checkSubscriptionLookup(ctx, e, evt, err); status != "" {
+		return status
+	}
 	if err != nil {
-		if queuedSubscription(e) {
-			return d.finishOpeningLookup(ctx, e, evt, err)
-		}
 		return d.finish(ctx, e, now, err)
 	}
 	if recoveryPage(evt) {

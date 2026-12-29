@@ -49,8 +49,8 @@ type ScheduleStep struct {
 	subscriptionRepeat bool
 	// Return this leased trigger to the queue under the same lock as a close.
 	returnClaim *OutboxEntry
-	// A prior worker may have completed a claimed opening before transport.
-	confirm *openingClaim
+	// A prior worker may have completed this notice before transport.
+	confirm *subscriptionClaim
 }
 
 // Advance the repeat clock without counting or queuing a second page.
