@@ -23,14 +23,17 @@ type Options struct {
 	TargetDB *pgxpool.Pool
 	// TargetDatabase names TargetDB in the report.
 	TargetDatabase string
+	// TargetProvider is the selected comparison member's reported platform.
+	// It cannot establish the deployment's actual capabilities.
+	TargetProvider string
 	// Now is the clock of U7; nil is time.Now.
 	Now func() time.Time
 	// inTx, when set (tests), runs inside the run's transaction after the
 	// checks.
 	inTx func(context.Context, pgx.Tx)
-	// brief, when set (BuildBrief), reads the brief's facts inside the
-	// run's transaction after the checks.
-	brief func(context.Context, pgx.Tx, input)
+	// BuildBrief owns this destination for one run. U2 fills the comparison
+	// once and the remaining facts are read on the same source snapshot.
+	brief *briefFacts
 }
 
 func (o Options) timeout() time.Duration {
@@ -106,6 +109,11 @@ func Run(ctx context.Context, pool *pgxpool.Pool, t Target, opts Options) (Repor
 		return Report{}, err
 	}
 	if err := t.Validate(src.major); err != nil {
+		if src.major >= t.Major {
+			v := BriefVersion{Major: src.major, VersionNum: src.versionNum,
+				Support: supportState(t.Provider, src.major, opts.now())}
+			return Report{}, &AtTargetError{error: err, Database: src.database, Version: v}
+		}
 		return Report{}, err
 	}
 	in := input{src: src, target: t, opts: opts, now: opts.now()}
@@ -123,7 +131,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool, t Target, opts Options) (Repor
 		rep.Checks = append(rep.Checks, got)
 	}
 	if opts.brief != nil {
-		opts.brief(ctx, tx, in)
+		*opts.brief = readBriefFacts(ctx, tx, in)
 	}
 	if opts.inTx != nil {
 		opts.inTx(ctx, tx)

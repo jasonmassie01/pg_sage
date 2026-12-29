@@ -72,7 +72,7 @@ func eolResult(major int, now time.Time) CheckResult {
 		return unknown("setting: end-of-life date " + date + " does not parse")
 	}
 	switch {
-	case !now.Before(end):
+	case !now.Before(end.AddDate(0, 0, 1)):
 		return CheckResult{Status: StatusFail, Evidence: ev,
 			Reason: fmt.Sprintf("PostgreSQL %d reached end of life on %s", major, date)}
 	case pgversion.NearEOL(major, now):

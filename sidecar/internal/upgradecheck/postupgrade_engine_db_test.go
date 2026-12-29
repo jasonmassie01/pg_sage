@@ -131,7 +131,7 @@ func filenode(t *testing.T, d liveDB, index string) int64 {
 func TestPostUpgradeDB_ProposedApprovedStepOneVerifiedThenStepTwo(t *testing.T) {
 	d := postUpgradeFixture(t)
 	u := newUpgradeEngine(t, d)
-	ev := fakeEvents{events: []changefeed.Event{versionEventOf(upgradeEventID)}}
+	ev := fakeEvents{events: []changefeed.Event{versionEventOf(d.upgradeEventID())}}
 	res, err := newProducer(t, d, ev, nil, nil).Tick(d.ctx)
 	if err != nil || len(res.Planned) != 1 {
 		t.Fatalf("Tick = %+v, %v", res, err)
@@ -175,16 +175,18 @@ func TestPostUpgradeDB_ProposedApprovedStepOneVerifiedThenStepTwo(t *testing.T) 
 // ANALYZE step is kept and the plan moves on to the reindex.
 func TestPostUpgradeDB_AnalyzeWithResetCountersIsKeptAndThePlanMovesOn(t *testing.T) {
 	d := postUpgradeFixture(t)
-	waitModified(t, d, "public.notes", 500)          // the inserts reached the statistics
-	d.exec(t, "ANALYZE public.notes, public.orders") // the counters as after pg_upgrade
-	waitModifiedAtMost(t, d, "public.notes", 0)      // PG14's collector reports it late
+	waitModified(t, d, "public.notes", 500)
 	u := newUpgradeEngine(t, d)
-	ev := fakeEvents{events: []changefeed.Event{versionEventOf(upgradeEventID)}}
+	ev := fakeEvents{events: []changefeed.Event{versionEventOf(d.upgradeEventID())}}
 	res, err := newProducer(t, d, ev, nil, nil).Tick(d.ctx)
 	if err != nil || len(res.Planned) != 1 {
 		t.Fatalf("Tick = %+v, %v", res, err)
 	}
 	id := res.Planned[0]
+	// A measured table on PG18+ needs no proposal. Reset after planning to
+	// exercise the executor's response to the same zero counters on every major.
+	d.exec(t, "ANALYZE public.notes, public.orders")
+	waitModifiedAtMost(t, d, "public.notes", 0)
 	if _, err := u.store.Approve(d.ctx, id, u.plan(t, id).PlanHash, 7); err != nil {
 		t.Fatalf("approve: %v", err)
 	}

@@ -393,6 +393,21 @@ func (a *Analyzer) runLateChecks(ctx context.Context) []Finding {
 	return append(out, a.runSupplementalDetectors(ctx)...)
 }
 
+// A shared monitor can run again before a separate "last evaluated" read.
+// Prefer the categories returned with the findings from this exact call.
+func detectEvaluated(ctx context.Context, d SupplementalDetector) ([]Finding, []string, error) {
+	if paired, ok := d.(interface {
+		DetectEvaluated(context.Context) ([]Finding, []string, error)
+	}); ok {
+		return paired.DetectEvaluated(ctx)
+	}
+	findings, err := d.Detect(ctx)
+	if r, ok := d.(EvaluatedCategoryReporter); err == nil && ok {
+		return findings, r.LastEvaluatedCategories(), nil
+	}
+	return findings, nil, err
+}
+
 // runSupplementalDetectors runs the attached detectors. A detector that
 // reports the categories its run evaluated (EvaluatedCategoryReporter, as
 // the agent posture monitor does) lets their cleared findings resolve; a
@@ -401,14 +416,12 @@ func (a *Analyzer) runLateChecks(ctx context.Context) []Finding {
 func (a *Analyzer) runSupplementalDetectors(ctx context.Context) []Finding {
 	var out []Finding
 	for _, detector := range a.detectors {
-		findings, err := detector.Detect(ctx)
+		findings, evaluated, err := detectEvaluated(ctx, detector)
 		if err != nil {
 			a.logFn("WARN", "analyzer: supplemental detector: %v", err)
 			continue
 		}
-		if r, ok := detector.(EvaluatedCategoryReporter); ok {
-			a.eval.evaluated(r.LastEvaluatedCategories()...)
-		}
+		a.eval.evaluated(evaluated...)
 		if r, ok := detector.(IncompleteCategoryReporter); ok {
 			a.eval.fail(r.LastIncompleteCategories()...)
 		}

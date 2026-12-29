@@ -115,8 +115,11 @@ func TestPostUpgradeBuild_ExactPlanLimit(t *testing.T) {
 		}
 		d := buildPostUpgrade(in)
 		checkStatistics(t, d, want, 0)
-		if len(d.Operator) != 0 || d.Plan.RefreshCount() != n {
-			t.Fatalf("unexpected overflow report for %d tables: %v", n, d.Operator)
+		// The unrelated live index has no saved brief. It must be the only
+		// manual work, even when the statistics phase passes 50 tables.
+		if len(d.Operator) != 1 || !strings.Contains(d.Operator[0], "public.notes_a") ||
+			strings.Contains(d.Operator[0], "REINDEX") || d.Plan.RefreshCount() != n {
+			t.Fatalf("unexpected operator scope for %d tables: %v", n, d.Operator)
 		}
 	}
 }

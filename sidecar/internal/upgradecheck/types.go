@@ -135,8 +135,15 @@ type Check struct {
 	// Rows are at most MaxRows; Total counts every matching row.
 	Rows  []Row `json:"rows"`
 	Total int   `json:"total"`
+	// Totals preserves per-kind counts when several samples share a row cap.
+	Totals map[string]int `json:"totals,omitempty"`
 	// SQLState is the error code of a check that could not read.
 	SQLState string `json:"sqlstate,omitempty"`
+	// Incomplete flags a gap alongside any risks that were positively observed.
+	Incomplete bool `json:"incomplete,omitempty"`
+	// The live brief composer separates missing catalog evidence from
+	// a complete list of objects whose behavior remains unverified.
+	inventoryGap bool
 	// Skipped names the arms that do not apply here, with why.
 	Skipped []string `json:"skipped,omitempty"`
 }

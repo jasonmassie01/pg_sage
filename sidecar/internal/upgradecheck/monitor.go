@@ -35,9 +35,8 @@ type MonitorOptions struct {
 // Monitor runs the readiness case in the analyzer (an
 // analyzer.SupplementalDetector): once a day, and only for a member whose
 // major is at or near end of life. Between runs it reports nothing and
-// evaluates nothing, so open findings stay; a completed run (also one
-// that finds the member no longer due) evaluates the category, so a fixed
-// check's finding resolves.
+// evaluates nothing. DetectObserved distinguishes an actual target check
+// from the daily decision to defer it, which cannot prove a recovery.
 type Monitor struct {
 	pool      *pgxpool.Pool
 	opts      MonitorOptions
@@ -72,15 +71,38 @@ var versionSQL = Tag + `SELECT current_setting('server_version_num')::int`
 
 // Detect runs the case when it is due and returns its findings.
 func (m *Monitor) Detect(ctx context.Context) ([]analyzer.Finding, error) {
+	findings, _, err := m.DetectEvaluated(ctx)
+	return findings, err
+}
+
+// DetectEvaluated returns the coverage of this run, even if a second caller
+// checks the daily timer before the first consumes its findings.
+func (m *Monitor) DetectEvaluated(ctx context.Context) ([]analyzer.Finding, []string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	findings, _, err := m.detectLocked(ctx)
+	return findings, append([]string(nil), m.evaluated...), err
+}
+
+// DetectObserved pairs findings with all identities of the targeted run,
+// including passing checks. A missing category is no observation. A present
+// category with no identities means the upgrade no longer applies.
+func (m *Monitor) DetectObserved(ctx context.Context) (
+	[]analyzer.Finding, map[string][]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.detectLocked(ctx)
+}
+
+func (m *Monitor) detectLocked(ctx context.Context) (
+	[]analyzer.Finding, map[string][]string, error) {
 	m.evaluated = nil
 	if m.pool == nil {
-		return nil, ErrNoPool
+		return nil, nil, ErrNoPool
 	}
 	now := m.opts.Now()
 	if !m.lastRun.IsZero() && now.Sub(m.lastRun) < monitorInterval {
-		return nil, nil
+		return nil, nil, nil
 	}
 	m.attempted = now
 	timeout := m.opts.StatementTimeout
@@ -91,21 +113,31 @@ func (m *Monitor) Detect(ctx context.Context) ([]analyzer.Finding, error) {
 	reader := catalogread.New(m.pool, catalogread.Timeouts{Statement: timeout,
 		Lock: time.Second})
 	if err := reader.QueryRow(ctx, versionSQL).Scan(&versionNum); err != nil {
-		return nil, fmt.Errorf("upgrade readiness: read the server version: %w", err)
+		return nil, nil, fmt.Errorf("upgrade readiness: read the server version: %w", err)
 	}
 	major := versionNum / 10000
-	if !m.opts.Due(major, now) || major >= m.opts.TargetMajor {
+	due := m.opts.Due(major, now)
+	if !due || major >= m.opts.TargetMajor {
 		m.lastRun, m.evaluated = now, []string{Category}
-		return nil, nil
+		// A live server at the target has no remaining upgrade identities,
+		// even when it is years away from its own end of life.
+		if major < m.opts.TargetMajor {
+			return nil, nil, nil
+		}
+		return nil, map[string][]string{Category: {}}, nil
 	}
 	rep, err := Run(ctx, m.pool, Target{Major: m.opts.TargetMajor, Method: PGUpgrade,
 		Provider: m.opts.Provider()}, Options{StatementTimeout: timeout,
 		Now: func() time.Time { return now }})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	m.lastRun, m.evaluated = now, []string{Category}
-	return Findings(rep), nil
+	observed := make([]string, 0, len(rep.Checks))
+	for _, c := range rep.Checks {
+		observed = append(observed, checkIdentityKey(rep, c.ID))
+	}
+	return Findings(rep), map[string][]string{Category: observed}, nil
 }
 
 // LastEvaluatedCategories are the categories the latest Detect evaluated

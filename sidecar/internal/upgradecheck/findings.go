@@ -22,13 +22,16 @@ func Findings(r Report) []analyzer.Finding {
 	return out
 }
 
+func checkIdentityKey(r Report, id string) string {
+	return fmt.Sprintf("PostgreSQL %d to %d via %s: %s", r.SourceMajor, r.Target.Major,
+		r.Target.Method, id)
+}
+
 func finding(r Report, c Check) analyzer.Finding {
 	sev := "info"
 	if c.Status == Block {
 		sev = "warning"
 	}
-	upgrade := fmt.Sprintf("PostgreSQL %d to %d via %s", r.SourceMajor, r.Target.Major,
-		r.Target.Method)
 	rows := make([]any, len(c.Rows))
 	for i, row := range c.Rows {
 		m := make(map[string]any, len(row))
@@ -41,6 +44,9 @@ func finding(r Report, c Check) analyzer.Finding {
 		"rows": rows, "total": c.Total, "source_major": r.SourceMajor,
 		"target_major": r.Target.Major, "method": r.Target.Method,
 		"provider": r.Target.Provider}
+	if c.Incomplete {
+		detail["incomplete"] = true
+	}
 	if c.SQLState != "" {
 		detail["sqlstate"] = c.SQLState
 	}
@@ -48,7 +54,7 @@ func finding(r Report, c Check) analyzer.Finding {
 		detail["skipped"] = c.Skipped
 	}
 	return analyzer.Finding{Category: Category, Severity: sev, ObjectType: "server",
-		ObjectIdentifier: upgrade + ": " + c.ID,
+		ObjectIdentifier: checkIdentityKey(r, c.ID),
 		Title: fmt.Sprintf("Upgrade to PostgreSQL %d: %s (%s)", r.Target.Major, c.Title,
 			c.Status),
 		Detail: detail, Recommendation: c.Reason}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -79,7 +80,7 @@ func wholeMonths(from, now time.Time) int {
 func dbaHours(b Brief) HoursEstimate {
 	ext := 0
 	for _, e := range b.ExtensionPath.Items {
-		if !strings.HasPrefix(e.Path, "carried") {
+		if e.Blocker || !slices.Contains(e.TargetVersions, e.InstalledVersion) {
 			ext++
 		}
 	}
@@ -121,11 +122,9 @@ func checklist(b Brief) []ChecklistStep {
 		{Step: "resolve_blockers", Title: "Resolve the blockers", Owner: "operator",
 			Detail: blockerDetail(b.Blockers)},
 		{Step: "extension_path", Title: "Prepare each extension's path", Owner: "operator",
-			Detail: sectionDetail(b.ExtensionPath.Section, extensionNames(b),
-				"no extensions beyond plpgsql")},
-		{Step: "reindex_plan", Title: "Plan the collation reindex", Owner: "pg_sage",
-			Detail: sectionDetail(b.CollationReindex.Section, reindexNames(b),
-				"no indexes to reindex")},
+			Detail: extensionDetail(b)},
+		{Step: "reindex_plan", Title: "Check stored search data and plan index rebuilds",
+			Owner: "pg_sage", Detail: reindexDetail(b.CollationReindex)},
 		{Step: "slot_plan", Title: "Plan each logical slot and subscription",
 			Owner: "operator", Detail: sectionDetail(b.SlotPlan.Section, slotNames(b),
 				"no logical slots or subscriptions")},
@@ -135,8 +134,18 @@ func checklist(b Brief) []ChecklistStep {
 			Detail: fmt.Sprintf("the upgrade itself stays with the operator: run %s to "+
 				"PostgreSQL %d in a window; pg_sage does not run it", b.Method,
 				b.Target.Major)},
-		{Step: "post_upgrade", Title: "After the upgrade", Owner: "pg_sage",
+		{Step: "post_upgrade", Title: "After the upgrade", Owner: "operator",
 			Detail: postUpgradeDetail(b)},
+	}
+	if b.CollationReindex.needsOperator() {
+		steps[2].Owner = "operator"
+		steps[6].Detail += " Repeat the text and index checks from step 3 after cutover."
+	}
+	if b.Settings != nil && b.Settings.Status != Pass {
+		steps[0].Detail += ". " + b.Settings.Reason
+	}
+	if b.TargetAvailability != "" {
+		steps[0].Detail += " " + b.TargetAvailability
 	}
 	for i := range steps {
 		steps[i].Order = i + 1
@@ -149,14 +158,26 @@ func blockerDetail(s BlockerSection) string {
 	for _, bl := range s.Items {
 		parts = append(parts, bl.Check+": "+bl.Title+" ("+strconv.Itoa(bl.Total)+")")
 	}
-	out := NoBlockersFound
-	if len(parts) > 0 {
-		out = named(parts)
-	}
 	if len(s.Unknown) > 0 {
-		out += "; could not tell: " + strings.Join(s.Unknown, ", ")
+		out := "Checks incomplete. Verify " + strings.Join(s.Unknown, ", ")
+		if len(parts) > 0 {
+			out += ". Resolve " + named(parts)
+		}
+		return out
 	}
-	return out
+	if len(parts) > 0 {
+		return named(parts)
+	}
+	return NoBlockersFound
+}
+
+func extensionDetail(b Brief) string {
+	section := b.ExtensionPath
+	detail := sectionDetail(section.Section, extensionNames(b), "no extensions beyond plpgsql")
+	if section.State == SectionKnown && len(section.Items) > 0 && section.Reason != "" {
+		detail += ". " + section.Reason
+	}
+	return detail
 }
 
 func extensionNames(b Brief) []string {
@@ -167,12 +188,49 @@ func extensionNames(b Brief) []string {
 	return out
 }
 
-func reindexNames(b Brief) []string {
-	var out []string
-	for _, r := range b.CollationReindex.Items {
-		out = append(out, r.Action+" "+r.Index)
+func reindexDetail(re ReindexSection) string {
+	var indexes, columns, review []string
+	manual := false
+	for _, r := range re.Items {
+		if re.manualIndex(r) {
+			indexes = append(indexes, "verify "+r.Index)
+			manual = true
+		} else {
+			indexes = append(indexes, r.Action+" "+r.Index)
+		}
 	}
-	return out
+	for _, item := range re.Review {
+		review = append(review, item.Kind+" "+item.Name)
+	}
+	for _, v := range re.Stored {
+		columns = append(columns, v.Column)
+	}
+	detail := sectionDetail(re.Section, indexes, "No index rebuilds identified")
+	if drift := re.driftDetail(); drift != "" {
+		detail += ". " + drift
+	}
+	if manual {
+		detail += ". " + verifyIndexResults
+	}
+	if re.Total > len(indexes) || re.AtLeast {
+		count := strconv.Itoa(re.Total)
+		if re.AtLeast {
+			count = "at least " + count
+		}
+		detail += ". Inventory the full set of " + count + " indexes before proceeding"
+	}
+	if re.StoredTotal > 0 {
+		detail += ". Stored search columns (" + strconv.Itoa(re.StoredTotal) + "): " +
+			named(columns) + ". " + storedGuidance
+	}
+	if re.ReviewTotal > 0 {
+		detail += ". Verify " + strconv.Itoa(re.ReviewTotal) + " text dependencies on a copy. " +
+			named(review)
+		if re.ReviewTotal > len(review) {
+			detail += ". Inventory the remaining expressions before proceeding."
+		}
+	}
+	return detail
 }
 
 func slotNames(b Brief) []string {
@@ -184,13 +242,18 @@ func slotNames(b Brief) []string {
 }
 
 func postUpgradeDetail(b Brief) string {
-	stats := "ANALYZE every database: statistics are not carried before PostgreSQL 18"
-	if b.Target.Major >= 18 && b.Method == PGUpgrade {
-		stats = "ANALYZE every database (pg_upgrade to 18 carries most statistics, not " +
-			"extended statistics)"
+	stats := "Run ANALYZE in every upgraded database"
+	if b.Method == PGUpgrade && b.Target.Major >= 19 {
+		stats = "Follow the analysis commands printed by pg_upgrade. First run " +
+			"vacuumdb --all --analyze-in-stages --missing-stats-only, then " +
+			"vacuumdb --all --analyze-only"
+	} else if b.Method == PGUpgrade && b.Target.Major == 18 {
+		stats = "Run ANALYZE in each database for missing and extended statistics. " +
+			"Check whether pg_upgrade transferred the other statistics"
 	}
-	return stats + "; run the reindex steps; ALTER EXTENSION ... UPDATE where the path " +
-		"says so; REFRESH COLLATION VERSION once rebuilt (drill-02c)"
+	return stats + ". pg_sage can propose maintenance for individual objects. " +
+		"You own the cluster-wide work. Apply only extension changes rehearsed on " +
+		"a copy. Refresh collation versions after validating the affected indexes."
 }
 
 // briefHash is the sha256 of the brief's content without its build time,

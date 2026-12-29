@@ -103,14 +103,14 @@ func addMeasuredTables(t *testing.T, d liveDB) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	b, err := loadBrief(d.ctx, tx, d.name, 17)
+	b, err := loadBrief(d.ctx, tx, d.name, d.major)
 	if err != nil || b == nil {
 		t.Fatalf("read test brief: %v", err)
 	}
 	for i := range 8 {
 		table := fmt.Sprintf("more%d", i)
 		name := pgx.Identifier{"public", table}.Sanitize()
-		sql := "CREATE TABLE " + name + " (i int) WITH (autovacuum_enabled=false)"
+		sql := "CREATE TABLE " + name + " WITH (autovacuum_enabled=false) AS SELECT 1 AS i"
 		if _, err = tx.Exec(d.ctx, sql); err != nil {
 			t.Fatal(err)
 		}
@@ -142,10 +142,13 @@ func TestPostUpgradeDB_WeakOrNegativeEvidenceNeverFreesDependents(t *testing.T) 
 		t.Run(name, func(t *testing.T) {
 			d := postUpgradeFixture(t)
 			waitModified(t, d, "public.notes", 500)
-			d.exec(t, "ANALYZE public.notes")
-			waitModifiedAtMost(t, d, "public.notes", 0)
 			u := newUpgradeEngine(t, d)
 			p := proposeUpgrade(t, d, u)
+			if len(p.Steps) != 3 || p.RefreshCount() != 2 {
+				t.Fatalf("expected two statistics steps and one rebuild, got %+v", p.Steps)
+			}
+			d.exec(t, "ANALYZE public.notes")
+			waitModifiedAtMost(t, d, "public.notes", 0)
 			if _, err := u.store.Approve(d.ctx, p.ID, p.PlanHash, 7); err != nil {
 				t.Fatal(err)
 			}

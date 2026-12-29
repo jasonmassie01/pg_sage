@@ -52,9 +52,18 @@ func upgradeTools() []Tool {
 func (s *Server) callUpgradeTool(ctx context.Context, _ string,
 	raw json.RawMessage) (any, *rpcError) {
 	var req UpgradeReadinessRequest
-	if !decodeStrict(raw, &req) {
+	// Keep presence separate from integer zero. JSON null also decodes as zero.
+	args := struct {
+		*UpgradeReadinessRequest
+		Major json.RawMessage `json:"target_major"`
+	}{UpgradeReadinessRequest: &req}
+	if !decodeStrict(raw, &args) {
 		return nil, failure(codeInvalidParams, "invalid arguments: upgrade_readiness takes "+
 			"target_major, method, target_database and brief")
+	}
+	if len(args.Major) > 0 &&
+		(json.Unmarshal(args.Major, &req.TargetMajor) != nil || req.TargetMajor <= 0) {
+		return nil, failure(codeInvalidParams, "target_major must be a positive integer")
 	}
 	target := upgradecheck.Target{Major: req.TargetMajor, Method: req.Method}
 	if req.Brief && req.TargetMajor == 0 {

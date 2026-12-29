@@ -33,9 +33,9 @@ func TestUpgradeReadinessMCP_Resolution(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), `"missing" has no connection pool`) {
 		t.Fatalf("unknown database = %v, want a no-pool error", err)
 	}
-	_, err = u.UpgradeReadiness(onApp, mcp.UpgradeReadinessRequest{TargetMajor: 19})
+	_, err = u.UpgradeReadiness(onApp, mcp.UpgradeReadinessRequest{TargetMajor: 20})
 	if !errors.Is(err, upgradecheck.ErrInvalidTarget) {
-		t.Fatalf("target 19 = %v, want ErrInvalidTarget before any connection", err)
+		t.Fatalf("target 20 = %v, want ErrInvalidTarget before any connection", err)
 	}
 }
 

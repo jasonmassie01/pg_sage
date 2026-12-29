@@ -9,11 +9,12 @@ import (
 
 // These reads can widen a single request to a whole database or fleet when
 // an identifier disappears. Check the original keys before bindDatabase turns
-// the arguments into a map. Legacy get_ledger filter:null means no filter.
+// the arguments into a map. Duplicate upgrade arguments can silently switch
+// the stored target. Legacy get_ledger filter:null means no filter.
 func checkHandoffArguments(tool string, raw json.RawMessage) *rpcError {
 	switch tool {
 	case toolGetRequestStatus, toolWaitForDecision, toolGetInbox, toolGetOutcomes,
-		toolWhyNot, "get_ledger":
+		toolWhyNot, "get_ledger", "upgrade_readiness":
 		if !unambiguousFields(raw, tool == "get_ledger") {
 			return failure(codeInvalidParams, "invalid arguments: supply each lowercase "+
 				"field once and omit unused fields")

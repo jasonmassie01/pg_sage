@@ -17,7 +17,8 @@ func TestPostUpgradeDB_LargeRefreshRestartsWithoutReplaying(t *testing.T) {
 	d := postUpgradeFixture(t, append(tables, "public.items")...)
 	d.exec(t, `DO $body$ BEGIN
 		FOR i IN 1..120 LOOP
-			EXECUTE format('CREATE TABLE public.%I (id int)', 'inventory_' || i);
+			EXECUTE format('CREATE TABLE public.%I WITH (autovacuum_enabled=false)
+                AS SELECT 1 AS id', 'inventory_' || i);
 		END LOOP;
 	END $body$`, "CREATE MATERIALIZED VIEW public.items AS SELECT 1 AS id")
 	u := newUpgradeEngine(t, d)

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -47,12 +48,14 @@ type upgradeBriefDeps struct {
 // why it could not be stored (the brief is still returned).
 type upgradeBriefView struct {
 	upgradecheck.Brief
-	RequestedDatabase string    `json:"requested_database"`
-	NewestMajor       int       `json:"newest_major"`
-	BriefID           int64     `json:"brief_id"`
-	Stored            bool      `json:"stored"`
-	StoredAt          time.Time `json:"stored_at"`
-	StoreError        string    `json:"store_error,omitempty"`
+	RequestedDatabase  string    `json:"requested_database"`
+	NewestMajor        int       `json:"newest_major"`
+	CommunityMajor     int       `json:"community_major"`
+	NewestOfferedMajor int       `json:"newest_offered_major,omitempty"`
+	BriefID            int64     `json:"brief_id"`
+	Stored             bool      `json:"stored"`
+	StoredAt           time.Time `json:"stored_at"`
+	StoreError         string    `json:"store_error,omitempty"`
 }
 
 func registerUpgradeBriefRoutes(mux *http.ServeMux, mgr *fleet.DatabaseManager,
@@ -75,11 +78,12 @@ func UpgradeBriefMCP(ctx context.Context, cfg *config.Config, database string,
 	pool *pgxpool.Pool, target upgradecheck.Target, run upgradecheck.Options) (any, error) {
 	opts := upgradeBriefOptions(ctx, cfg, database, pool)
 	opts.Options = run
-	brief, err := upgradecheck.BuildBrief(ctx, pool, target, opts)
+	d := upgradeBriefDeps{build: upgradecheck.BuildBrief, store: upgradecheck.StoreBrief}
+	view, err := d.view(ctx, pool, database, target, opts)
 	if err != nil {
 		return nil, err
 	}
-	return storeUpgradeBrief(ctx, upgradecheck.StoreBrief, pool, brief), nil
+	return view, nil
 }
 
 // upgradeBriefOptions are database's confirmed slot consumers (read from
@@ -123,11 +127,9 @@ func slotConsumers(ctx context.Context, pool *pgxpool.Pool) (map[string]string, 
 
 // parseUpgradeBrief reads the path and query; target_major is optional.
 func parseUpgradeBrief(r *http.Request) (upgradeReadinessQuery, error) {
-	q := r.URL.Query()
-	for _, key := range []string{"target_major", "target_database", "method"} {
-		if len(q[key]) > 1 {
-			return upgradeReadinessQuery{}, fmt.Errorf("specify %s only once", key)
-		}
+	q, err := upgradeQuery(r)
+	if err != nil {
+		return upgradeReadinessQuery{}, err
 	}
 	out := upgradeReadinessQuery{database: r.PathValue("db"),
 		targetDatabase: q.Get("target_database")}
@@ -141,7 +143,7 @@ func parseUpgradeBrief(r *http.Request) (upgradeReadinessQuery, error) {
 	out.target = upgradecheck.Target{Method: q.Get("method")}.Normalized()
 	check := out.target
 	check.Major = upgradecheck.DefaultTargetMajor(0)
-	if raw := q.Get("target_major"); raw != "" {
+	if raw := q.Get("target_major"); q.Has("target_major") {
 		major, err := strconv.Atoi(raw)
 		if err != nil {
 			return out, fmt.Errorf("%w: target_major must be an integer major such as "+
@@ -190,16 +192,41 @@ func upgradeBriefHandler(d upgradeBriefDeps) http.Handler {
 		// The facts read counts against the slot and the budget, like the run.
 		opts := d.options(ctx, req.database, pool)
 		opts.TargetDB, opts.TargetDatabase = member, req.targetDatabase
-		brief, err := d.build(ctx, pool, req.target, opts)
+		if member != nil {
+			opts.TargetProvider = d.provider(req.targetDatabase)
+		}
+		view, err := d.view(ctx, pool, req.database, req.target, opts)
 		if err != nil {
 			writeUpgradeReadiness(w, upgradecheck.Report{}, err)
 			return
 		}
-		view := storeUpgradeBrief(ctx, d.store, pool, brief)
-		view.RequestedDatabase = req.database
-		view.NewestMajor = upgradecheck.DefaultTargetMajor(opts.NewestOfferedMajor)
 		writeJSONStatus(w, http.StatusOK, view)
 	})
+}
+
+// view shows the current version when the server meets or exceeds the offered ceiling.
+// Explicit requests must still move forward. Do not store an empty plan.
+func (d upgradeBriefDeps) view(ctx context.Context, pool *pgxpool.Pool, database string,
+	target upgradecheck.Target, opts upgradecheck.BriefOptions) (upgradeBriefView, error) {
+	brief, err := d.build(ctx, pool, target, opts)
+	var view upgradeBriefView
+	var current *upgradecheck.AtTargetError
+	switch {
+	case err == nil:
+		view = storeUpgradeBrief(ctx, d.store, pool, brief)
+	case target.Major == 0 && opts.TargetDatabase == "" && errors.As(err, &current):
+		view.Database = current.Database
+		view.Provider = target.Provider
+		view.Source = current.Version
+		view.Target = current.Version
+	default:
+		return upgradeBriefView{}, err
+	}
+	view.RequestedDatabase = database
+	view.CommunityMajor = upgradecheck.DefaultTargetMajor(0)
+	view.NewestOfferedMajor = max(opts.NewestOfferedMajor, 0)
+	view.NewestMajor = upgradecheck.DefaultTargetMajor(view.NewestOfferedMajor)
+	return view, nil
 }
 
 // storeUpgradeBrief stores brief when it changed; a failed store still

@@ -46,8 +46,10 @@ func TestPostUpgradeDB_ManualTransferCheckIsVisibleOnce(t *testing.T) {
 // The handoff survives even when the generated plan can cover another table.
 func TestPostUpgradeDB_PartialPlanIdentifiesManualWork(t *testing.T) {
 	d := postUpgradeFixture(t)
-	d.exec(t, "CREATE TABLE public.events (k int) PARTITION BY LIST(k)")
-	ev := fakeEvents{events: []changefeed.Event{versionEventOf(upgradeEventID)}}
+	d.exec(t, "CREATE TABLE public.events (k int) PARTITION BY LIST(k)",
+		"CREATE TABLE public.bucket PARTITION OF public.events FOR VALUES IN (1)",
+		"INSERT INTO public.events VALUES (1)")
+	ev := fakeEvents{events: []changefeed.Event{versionEventOf(d.upgradeEventID())}}
 	p := newProducer(t, d, ev, nil, nil)
 	out, err := p.Tick(d.ctx)
 	if err != nil || len(out.Planned) != 1 || len(out.Operator) == 0 {
@@ -58,7 +60,7 @@ func TestPostUpgradeDB_PartialPlanIdentifiesManualWork(t *testing.T) {
         AND f.detail->>'operator_only'='true' AND f.detail->>'change'=$1
         AND f.recommendation LIKE '%no target queries%' AND f.recommendation LIKE '%public.events%'
         AND NOT EXISTS (SELECT FROM sage.plan_step s WHERE s.finding_id=f.id)`,
-		upgradeEventID); n != 1 {
+		d.upgradeEventID()); n != 1 {
 		t.Fatalf("expected separate actionable guidance on public.events: %d", n)
 	}
 	if openPostUpgradeFindings(t, d) != 3 || postUpgradePlans(t, d) != 1 {
@@ -97,7 +99,7 @@ func (s oldUpgradeStore) Create(ctx context.Context, p changeplan.Plan, r change
 func TestPostUpgradeDB_PreIdentityApprovalsCannotDispatch(t *testing.T) {
 	d := postUpgradeFixture(t)
 	u := newUpgradeEngine(t, d)
-	ev := fakeEvents{events: []changefeed.Event{versionEventOf(upgradeEventID)}}
+	ev := fakeEvents{events: []changefeed.Event{versionEventOf(d.upgradeEventID())}}
 	out, err := newProducer(t, d, ev, oldUpgradeStore{u.store}, nil).Tick(d.ctx)
 	if err != nil || len(out.Planned) != 1 {
 		t.Fatalf("legacy proposal %+v %v", out, err)

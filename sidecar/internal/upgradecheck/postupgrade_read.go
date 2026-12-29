@@ -93,29 +93,31 @@ func readLiveTables(ctx context.Context, tx pgx.Tx, major int) ([]LiveTable, err
 // readChangedIndexes is the brief's reindex query on the upgraded server,
 // with the role's right to rebuild each index.
 func readChangedIndexes(ctx context.Context, tx pgx.Tx, major int) ([]LiveIndex, error) {
-	rows, err := tx.Query(ctx, Tag+`SELECT x.idx, x.tbl,
+	rows, err := tx.Query(ctx, Tag+`SELECT x.idx, x.tbl, x.plain_key, x.colls, x.total,
         (SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database()),
         c.oid, c.relfilenode, `+
 		maintainExpr(major, "pg_catalog.to_regclass(x.tbl)", false)+`
-		FROM (`+reindexSQL(major)+`) AS x(idx, tbl, colls, total)
-		JOIN pg_catalog.pg_class c ON c.oid=pg_catalog.to_regclass(x.idx)`, maxLiveTables)
+		FROM (`+reindexSQL(major)+`) AS x(idx, tbl, colls, plain_key, total)
+		JOIN pg_catalog.pg_class c ON c.oid=pg_catalog.to_regclass(x.idx)
+		ORDER BY x.idx`, maxLiveTables)
 	if err != nil {
 		return nil, fmt.Errorf("read the indexes whose collation version differs: %w", err)
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (LiveIndex, error) {
 		var ix LiveIndex
-		err := r.Scan(&ix.Index, &ix.Table, &ix.DatabaseOID, &ix.OID, &ix.Node, &ix.CanMaintain)
+		err := r.Scan(&ix.Index, &ix.Table, &ix.PlainTextKey, &ix.Collation, &ix.Total,
+			&ix.DatabaseOID, &ix.OID, &ix.Node, &ix.CanMaintain)
 		return ix, err
 	})
 }
 
-// loadBrief is the stored brief of database to newMajor, else its latest
-// to any target; nil when none is stored.
+// loadBrief reads only the chosen target. A different major can skip
+// entire text-processing boundaries and require different maintenance.
 func loadBrief(ctx context.Context, tx pgx.Tx, database string, newMajor int) (*Brief,
 	error) {
 	var doc []byte
 	err := tx.QueryRow(ctx, storeTag+`SELECT brief FROM sage.upgrade_briefs
-		WHERE database = $1 ORDER BY (target_major = $2) DESC, built_at DESC, id DESC
+		WHERE database = $1 AND target_major = $2 ORDER BY built_at DESC, id DESC
 		LIMIT 1`, database, newMajor).Scan(&doc)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -128,6 +130,18 @@ func loadBrief(ctx context.Context, tx pgx.Tx, database string, newMajor int) (*
 		return nil, fmt.Errorf("decode the stored upgrade brief: %w", err)
 	}
 	return &b, nil
+}
+
+// Older briefs could lack a source major. Preserve their live-verified
+// drift candidates only for targets preceding either text boundary.
+func (b Brief) matchesMove(database string, ch VersionChange) bool {
+	if b.Database != database || b.Target.Major != ch.NewMajor() {
+		return false
+	}
+	if b.Source.Major == 0 {
+		return ch.NewMajor() < ftsProviderMajor
+	}
+	return b.Source.Major == majorOf(ch.Old)
 }
 
 // liveTopQueries are the busiest statements since the upgrade, the
@@ -161,36 +175,64 @@ func (p *PostUpgrade) read(ctx context.Context, database string, ch VersionChang
 		return in, fmt.Errorf("post-upgrade plan: begin the read: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	var live int
-	if err := tx.QueryRow(ctx, versionSQL).Scan(&live); err != nil {
-		return in, fmt.Errorf("post-upgrade plan: read the server version: %w", err)
+	live, err := readSource(ctx, tx)
+	if err != nil {
+		return in, fmt.Errorf("post-upgrade plan: %w", err)
 	}
 	if in.Brief, err = loadBrief(ctx, tx, database, ch.NewMajor()); err != nil {
 		return in, fmt.Errorf("post-upgrade plan: %w", err)
 	}
-	if in.Tables, err = readLiveTables(ctx, tx, live/10000); err != nil {
+	if in.Brief != nil && !in.Brief.matchesMove(database, ch) {
+		in.Brief = nil
+	}
+	// Ignore patch drift. A second upgrade or rollback invalidates the
+	// earlier cutover's maintenance policy and its object evidence.
+	if live.major != ch.NewMajor() {
+		in.MismatchedMajor = live.major
+		return in, nil
+	}
+	if in.Tables, err = readLiveTables(ctx, tx, live.major); err != nil {
 		return in, fmt.Errorf("post-upgrade plan: %w", err)
 	}
-	if in.Reindex, err = readChangedIndexes(ctx, tx, live/10000); err != nil {
+	if in.Reindex, err = readChangedIndexes(ctx, tx, live.major); err != nil {
 		return in, fmt.Errorf("post-upgrade plan: %w", err)
+	}
+	if in.LiveText, err = destinationText(ctx, tx, live, ch); err != nil {
+		return in, fmt.Errorf("post-upgrade plan: check current text dependencies: %w", err)
 	}
 	in.Fallback = liveTopQueries(ctx, tx)
 	return in, nil
+}
+
+// Use the target database's provider and current objects, but the actual
+// movement between majors. Keep these observations separate from the saved
+// brief. Only the brief and the matching live key can justify a proposal.
+func destinationText(ctx context.Context, tx pgx.Tx, live source, ch VersionChange) (
+	*ReindexSection, error) {
+	old, target := majorOf(ch.Old), Target{Major: live.major}
+	if textBoundary(old, target.Major) == "" || live.locProvider == "c" {
+		return nil, nil
+	}
+	live.major, live.versionNum = old, ch.Old
+	in := input{src: live, target: target}
+	u5, err := runOne(ctx, tx, check{"U5", "Text", checkCollations}, in)
+	if err != nil {
+		return nil, err
+	}
+	rep := Report{SourceMajor: old, Target: target, Checks: []Check{u5}}
+	risks := reindexSection(rep, briefFacts{})
+	return &risks, nil
 }
 
 const raiseFindingSQL = `/* pg_sage post_upgrade_finding */
 INSERT INTO sage.findings AS f (category, severity, object_type, object_identifier, title,
     detail, recommendation, recommended_sql, rollback_sql, status, last_seen,
     occurrence_count)
-VALUES ($1, 'warning', $2, $3, $4, $5, $6, $7, '', 'open', now(), 1)
-ON CONFLICT (category, object_identifier) WHERE status = 'open' DO UPDATE SET
-    title = EXCLUDED.title, detail = EXCLUDED.detail,
-    recommendation = EXCLUDED.recommendation, recommended_sql = EXCLUDED.recommended_sql,
-    last_seen = now(), occurrence_count = f.occurrence_count + 1
+VALUES ($1, 'warning', $2, $3, $4, $5, $6, '', '', 'pending_proposal', now(), 1)
 RETURNING id`
 
-// raiseFinding opens (or refreshes) the finding a step cites, in pg_sage's
-// own sage.findings, under bounded timeouts.
+// The plan store verifies the citation on its own connection. Keep the draft
+// closed and without SQL until that store has committed the corresponding step.
 func raiseFinding(ctx context.Context, conn *pgxpool.Conn, f postUpgradeFinding) (int64,
 	error) {
 	detail, err := json.Marshal(f.Detail)
@@ -209,7 +251,7 @@ func raiseFinding(ctx context.Context, conn *pgxpool.Conn, f postUpgradeFinding)
 	}
 	if err == nil {
 		err = tx.QueryRow(ctx, raiseFindingSQL, PostUpgradeCategory, f.ObjectType, f.Ident,
-			f.Title, detail, f.Recommendation, f.SQL).Scan(&id)
+			f.Title, detail, f.Recommendation).Scan(&id)
 	}
 	if err == nil {
 		err = tx.Commit(ctx)
