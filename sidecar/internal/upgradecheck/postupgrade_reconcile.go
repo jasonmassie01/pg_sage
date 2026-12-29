@@ -66,6 +66,12 @@ func receiptState(ctx context.Context, tx pgx.Tx, database string, ch VersionCha
 				return false, false, fmt.Errorf("check proposed upgrade targets: %w", err)
 			}
 		}
+		if !publish {
+			err = changeplan.WithdrawStaleUpgrade(ctx, tx, id, ch.New)
+			if err != nil {
+				return false, false, fmt.Errorf("withdraw changed upgrade proposal: %w", err)
+			}
+		}
 	}
 	return publish, false, nil
 }

@@ -238,21 +238,25 @@ func (s *Store) Void(ctx context.Context, planID int64, reason string) error {
 		if !editable(p.Status) && p.Status != StatusHalted {
 			return fmt.Errorf("%w: plan %d is %s", ErrNotEditable, planID, p.Status)
 		}
-		if err := voidAll(ctx, tx, planID, reason); err != nil {
-			return err
-		}
-		if err := setPlan(ctx, tx, planID, StatusVoided, p.PlanHash); err != nil {
-			return err
-		}
-		_, err = AppendEvent(ctx, tx, Event{PlanID: planID, Kind: EventVoided,
-			PlanHash: p.PlanHash, Actor: actorOf(ctx),
-			Detail: map[string]any{"reason": reason, "from_status": string(p.Status)}})
-		return err
+		return voidLocked(ctx, tx, p, reason)
 	})
 	if err != nil {
 		return fmt.Errorf("changeplan: void plan %d: %w", planID, err)
 	}
 	return nil
+}
+
+func voidLocked(ctx context.Context, tx pgx.Tx, p Plan, reason string) error {
+	if err := voidAll(ctx, tx, p.ID, reason); err != nil {
+		return err
+	}
+	if err := setPlan(ctx, tx, p.ID, StatusVoided, p.PlanHash); err != nil {
+		return err
+	}
+	_, err := AppendEvent(ctx, tx, Event{PlanID: p.ID, Kind: EventVoided,
+		PlanHash: p.PlanHash, Actor: actorOf(ctx),
+		Detail: map[string]any{"reason": reason, "from_status": string(p.Status)}})
+	return err
 }
 
 // Verify recomputes plan planID's hash from its stored rows and returns
