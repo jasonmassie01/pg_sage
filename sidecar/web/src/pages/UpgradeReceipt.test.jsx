@@ -113,3 +113,82 @@ it('R11 refuses a clean check alongside a conflicting settings blocker', async (
   const item = { check: 'U6', title: 'Settings', reason: 'Restore failed.', total: 1 }
   await inconsistent(clean, { ...known, items: [item] })
 })
+
+function quotedNames() {
+  const title = 'Settings the target removed or renamed'
+  const reason = 'Stored settings can stop pg_upgrade during restore even if its check succeeds. ' +
+    'Remove or replace escape_string_warning at the listed sources, then rehearse on a copy.'
+  const change = 'removed in PostgreSQL 19. Reset the setting even when its value is on.'
+  const routine = { source: 'routine', name: 'escape_string_warning', change }
+  const known = { state: 'known', items: [] }
+  const rows = [
+    { ...routine, object: 'public."Ship  Order"()', setting: 'off' },
+    { ...routine, object: 'public."Ship Order"()', setting: 'on' },
+  ]
+
+  return {
+    requested_database: 'shop', database: 'shop', method: 'pg_upgrade',
+    source: { major: 18, version_num: 180002 }, target: { major: 19 }, newest_major: 19,
+    settings: { id: 'U6', title, status: 'block', reason, total: 2, rows },
+    blockers: {
+      state: 'known', summary: '1 blocker',
+      reason: 'every check that blocks the upgrade, from this run',
+      items: [{ check: 'U6', title, reason, total: 2 }],
+    },
+    extension_path: known, slot_plan: known, collation_reindex: known, query_time_share: known,
+    checklist: [{
+      order: 1, step: 'resolve_blockers', title: 'Resolve the blockers', owner: 'operator',
+      detail: 'U6 ' + title + ' (2)',
+    }],
+    brief_id: 0, stored: false, stored_at: '0001-01-01T00:00:00Z',
+    store_error: 'store upgrade brief of shop: commit: unexpected EOF',
+  }
+}
+
+const plan = quotedNames()
+
+// A save can be uncertain even when the server returns a complete plan.
+async function showNames(extra = {}) {
+  const response = {
+    ...plan, ...extra,
+  }
+  const fetch = vi.fn(async () => Response.json(response))
+  vi.stubGlobal('fetch', fetch)
+  render(<UpgradePage database="shop" databases={[{ name: 'shop' }]} />)
+  await screen.findByText(/(?:retry|steps)/i)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(fetch.mock.calls[0][0]).toBe('/api/v1/databases/shop/upgrade-brief?method=pg_upgrade')
+}
+
+it('R12 preserves both quoted routine names with their own values', async () => {
+  await showNames()
+  for (const { object, setting } of plan.settings.rows) {
+    const subject = screen.getByText(object, { normalizer: s => s })
+    const item = subject.closest('li')
+    expect(item).toBeVisible()
+    const fields = item.textContent.replace(plan.settings.rows[0].change, '')
+    expect(fields.match(/\b(?:on|off)\b/g)).toEqual([setting])
+    expect(getComputedStyle(subject).whiteSpace).toMatch(/^(pre-wrap|break-spaces)$/)
+  }
+})
+
+it('R13 keeps both findings after an uncertain commit', async () => {
+  await showNames()
+  expect(screen.getByRole('status')).toHaveTextContent(/could not confirm whether/i)
+  expect(document.body).not.toHaveTextContent(/unexpected EOF|saved as|reused|could not save/i)
+  expect(document.body).toHaveTextContent(plan.settings.reason)
+  expect(document.body).toHaveTextContent('U6 ' + plan.settings.title + ' (2)')
+})
+
+it('R14 refuses a clean checklist alongside confirmed settings blockers', async () => {
+  await showNames({ checklist: [{ ...plan.checklist[0], detail: 'no blockers found' }] })
+  expect(screen.getByRole('alert')).toHaveTextContent(/setting/i)
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
+  expect(document.body).not.toHaveTextContent(clear)
+})
+
+it('R15 refuses a clean settings summary that omits the known blockers', async () => {
+  await showNames({ blockers: { ...plan.blockers, summary: 'no blockers found' } })
+  expect(screen.getByRole('alert')).toHaveTextContent(/setting/i)
+  expect(document.body).not.toHaveTextContent(clear)
+})
