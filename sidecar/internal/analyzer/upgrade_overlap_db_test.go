@@ -92,12 +92,16 @@ func TestUpgradeClosureQuietReminder(t *testing.T) {
 	r.retire(t, r.source)
 	r.checkRefusal(t)
 	r.routes(t, 2, 1)
+	// A failed lookup leaves the reminder due. Once readable, the channel
+	// schedules it before the analyzer retries its refused retirement.
+	r.drain(t, 0)
+	r.waiting(t, 0, 0, 1)
+	r.store.refuse = 0
 	got, err := r.d.DrainOutbox(t.Context())
 	if err != nil || got != (notify.DrainResult{Reminders: 1}) {
 		t.Fatalf("expected one deferred reminder: %+v %v", got, err)
 	}
 	r.waiting(t, 1, 1, 1)
-	r.store.refuse = 0
 	r.source.a.ResumeSubscriptionNotices(t.Context())
 	checkNoticeCount(t, r.source, 0)
 	r.routes(t, 2, 0)
