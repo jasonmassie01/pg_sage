@@ -62,8 +62,9 @@ type postUpgradeInput struct {
 	Database        string
 	DatabaseID      *int
 	Change          VersionChange
-	MismatchedMajor int    // nonzero when the event cannot describe this server
-	Brief           *Brief // the stored pre-upgrade brief; nil when none
+	MismatchedMajor int             // nonzero when the event cannot describe this server
+	Brief           *Brief          // the stored pre-upgrade brief; nil when none
+	LiveText        *ReindexSection // destination dependencies, never a source of steps
 	Tables          []LiveTable
 	Reindex         []LiveIndex
 	Fallback        []int64 // the live top statements, when the brief names none

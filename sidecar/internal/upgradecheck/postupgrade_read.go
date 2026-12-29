@@ -175,9 +175,9 @@ func (p *PostUpgrade) read(ctx context.Context, database string, ch VersionChang
 		return in, fmt.Errorf("post-upgrade plan: begin the read: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	var live int
-	if err := tx.QueryRow(ctx, versionSQL).Scan(&live); err != nil {
-		return in, fmt.Errorf("post-upgrade plan: read the server version: %w", err)
+	live, err := readSource(ctx, tx)
+	if err != nil {
+		return in, fmt.Errorf("post-upgrade plan: %w", err)
 	}
 	if in.Brief, err = loadBrief(ctx, tx, database, ch.NewMajor()); err != nil {
 		return in, fmt.Errorf("post-upgrade plan: %w", err)
@@ -187,18 +187,41 @@ func (p *PostUpgrade) read(ctx context.Context, database string, ch VersionChang
 	}
 	// Ignore patch drift. A second upgrade or rollback invalidates the
 	// earlier cutover's maintenance policy and its object evidence.
-	if majorOf(live) != ch.NewMajor() {
-		in.MismatchedMajor = majorOf(live)
+	if live.major != ch.NewMajor() {
+		in.MismatchedMajor = live.major
 		return in, nil
 	}
-	if in.Tables, err = readLiveTables(ctx, tx, live/10000); err != nil {
+	if in.Tables, err = readLiveTables(ctx, tx, live.major); err != nil {
 		return in, fmt.Errorf("post-upgrade plan: %w", err)
 	}
-	if in.Reindex, err = readChangedIndexes(ctx, tx, live/10000); err != nil {
+	if in.Reindex, err = readChangedIndexes(ctx, tx, live.major); err != nil {
 		return in, fmt.Errorf("post-upgrade plan: %w", err)
+	}
+	if in.LiveText, err = destinationText(ctx, tx, live, ch); err != nil {
+		return in, fmt.Errorf("post-upgrade plan: check current text dependencies: %w", err)
 	}
 	in.Fallback = liveTopQueries(ctx, tx)
 	return in, nil
+}
+
+// Use the target database's provider and current objects, but the actual
+// movement between majors. Keep these observations separate from the saved
+// brief. Only the brief and the matching live key can justify a proposal.
+func destinationText(ctx context.Context, tx pgx.Tx, live source, ch VersionChange) (
+	*ReindexSection, error) {
+	old, target := majorOf(ch.Old), Target{Major: live.major}
+	if textBoundary(old, target.Major) == "" || live.locProvider == "c" {
+		return nil, nil
+	}
+	live.major, live.versionNum = old, ch.Old
+	in := input{src: live, target: target}
+	u5, err := runOne(ctx, tx, check{"U5", "Text", checkCollations}, in)
+	if err != nil {
+		return nil, err
+	}
+	rep := Report{SourceMajor: old, Target: target, Checks: []Check{u5}}
+	risks := reindexSection(rep, briefFacts{})
+	return &risks, nil
 }
 
 const raiseFindingSQL = `/* pg_sage post_upgrade_finding */

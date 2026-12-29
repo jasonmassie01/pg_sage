@@ -15,7 +15,8 @@ func (d *postUpgradeDraft) addBoundaryReviews(in postUpgradeInput) {
 	}
 	exact := b != nil && b.Source.Major == src && b.Target.Major == dst
 	changes := textBoundary(src, dst)
-	if changes != "" && (!exact || !b.CollationReindex.InventoryComplete) {
+	currentGap := in.LiveText != nil && !in.LiveText.InventoryComplete
+	if changes != "" && (!exact || !b.CollationReindex.InventoryComplete || currentGap) {
 		d.Operator = append(d.Operator, fmt.Sprintf(
 			"The text inventory for PostgreSQL %d to %d is incomplete. "+
 				"Check search indexes, stored values and text expressions before relying "+
@@ -24,6 +25,20 @@ func (d *postUpgradeDraft) addBoundaryReviews(in postUpgradeInput) {
 	if exact || (changes == "" && b != nil) {
 		d.addTextReviews(b.CollationReindex, in.MismatchedMajor != 0)
 	}
+	if in.LiveText != nil {
+		var now postUpgradeDraft
+		now.addTextReviews(*in.LiveText, true)
+		seen := make(map[string]bool, len(d.Operator))
+		for _, work := range d.Operator {
+			seen[work] = true
+		}
+		for _, work := range now.Operator {
+			if !seen[work] {
+				d.Operator = append(d.Operator, work)
+				seen[work] = true
+			}
+		}
+	}
 }
 
 // A library version can remain unchanged while the search semantics change.
@@ -31,7 +46,7 @@ func (d *postUpgradeDraft) addBoundaryReviews(in postUpgradeInput) {
 // drift query returns nothing. A dependency is never an executable command.
 func (d *postUpgradeDraft) addTextReviews(re ReindexSection, stale bool) {
 	if re.State == SectionUnknown && !re.InventoryComplete {
-		d.Operator = append(d.Operator, "The saved text and collation checks were incomplete. "+
+		d.Operator = append(d.Operator, "The text and collation checks were incomplete. "+
 			"Review the current definitions and validate the affected results.")
 	}
 	for _, drift := range re.Drift {
@@ -91,6 +106,6 @@ func (d *postUpgradeDraft) reviewTail(kind string, shown, total int, atLeast boo
 	if atLeast {
 		qualifier = "at least "
 	}
-	d.Operator = append(d.Operator, fmt.Sprintf("The saved brief named %d of %s%d %s. "+
+	d.Operator = append(d.Operator, fmt.Sprintf("The check named %d of %s%d %s. "+
 		"Inventory and verify the remaining objects.", shown, qualifier, total, kind))
 }
