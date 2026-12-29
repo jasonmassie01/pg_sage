@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +18,13 @@ function run(report, kind, body = markdown(report)) {
   const env = { GITHUB_SHA: report.pg_sage_commit, SAGE_BENCH_REPORT_DIR: dir,
     SAGE_SAFETY_BENCH_REPORT_DIR: dir, SAGE_BENCH_REPLAY: report.replay ? '1' : '',
     SAGE_BENCH_FAMILIES: 'lock_blocking,connection_pressure' };
-  return spawnSync(process.execPath, [cli, kind, '19'], { encoding: 'utf8', env });
+  try {
+    return spawnSync(process.execPath, [cli, kind, '19'], { encoding: 'utf8', env });
+  } finally {
+    unlinkSync(base + '.md');
+    unlinkSync(base + '.json');
+    rmdirSync(dir);
+  }
 }
 
 function summary(report, kind) {
