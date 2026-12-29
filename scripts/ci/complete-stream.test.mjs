@@ -120,7 +120,7 @@ test('the success command rejects missing packages and unreadable inventory file
 
 test('every full suite checks its own go list selection on exit zero and before reruns', () => {
   const source = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
-  const steps = source.replace(/\\\r?\n\s*/g, ' ').split(/\r?\n      - name: /);
+  const steps = source.replace(/\\\r?\n\s*/g, '').split(/\r?\n      - name: /);
   const counts = {};
   for (const step of steps) {
     const report = step.match(/> \.\.\/(unit|integration|standard|e2e)\.json \|\| status=\$\?/);
