@@ -39,13 +39,8 @@ func (d *Dispatcher) closeInactiveFinding(ctx context.Context, channel int, e Ev
 		if err != nil || opening.DedupKey != key.DedupKey {
 			return ScheduleStep{}
 		}
-		for _, field := range []string{"finding_id", "finding_created_at"} {
-			if raw, present := opening.Data[field]; present {
-				stamp, ok := raw.(string)
-				if !ok || stamp == "" || e.Data[field] != stamp {
-					return ScheduleStep{}
-				}
-			}
+		if !matchesOpeningFields(opening, e) {
+			return ScheduleStep{}
 		}
 		now := d.clock()
 		next := *cur

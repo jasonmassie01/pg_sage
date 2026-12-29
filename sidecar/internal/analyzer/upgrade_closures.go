@@ -62,7 +62,7 @@ func (a *Analyzer) closeUpgradeFindings(ctx context.Context, active map[string]b
 			pending = true
 			continue
 		}
-		result = errors.Join(result, a.dispatcher.Dispatch(ctx, n.event(a)))
+		result = errors.Join(result, a.dispatchDirect(ctx, n.event(a)))
 	}
 	if pending {
 		result = errors.Join(result, a.relaySubscriptions(ctx, nil))

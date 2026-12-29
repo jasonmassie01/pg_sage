@@ -31,7 +31,7 @@ func (a *Analyzer) dispatchFindingAlerts(ctx context.Context, res UpsertResult) 
 				continue // The source transaction queued this transition.
 			}
 			evt := a.findingEvent(f)
-			if err := a.dispatcher.Dispatch(ctx, evt); err != nil {
+			if err := a.dispatchDirect(ctx, evt); err != nil {
 				a.logFn("ERROR", "finding alert dispatch %s/%s: %v",
 					f.Category, f.ObjectIdentifier, err)
 			}
@@ -74,7 +74,7 @@ func (a *Analyzer) dispatchFindingResolved(ctx context.Context, cleared []Cleare
 	for _, c := range cleared {
 		evt := notify.FindingResolvedEvent(c.Title, a.databaseName, c.Category,
 			c.ObjectIdentifier, c.Severity)
-		if err := a.dispatcher.Dispatch(ctx, c.closureEvent(evt)); err != nil {
+		if err := a.dispatchDirect(ctx, c.closureEvent(evt)); err != nil {
 			a.logFn("ERROR", "finding resolve dispatch %s/%s: %v",
 				c.Category, c.ObjectIdentifier, err)
 		}

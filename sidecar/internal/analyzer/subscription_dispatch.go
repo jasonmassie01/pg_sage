@@ -140,6 +140,7 @@ func (a *Analyzer) ResumeSubscriptionNotices(ctx context.Context) {
 	if err := a.relaySubscriptions(ctx, current); err != nil && ctx.Err() == nil {
 		a.logFn("ERROR", "relay subscription notices for %q at activation: %v", a.databaseName, err)
 	}
+	a.resumeDirect(ctx)
 }
 
 func (n subscriptionNotice) finish(ctx context.Context, a *Analyzer, retry bool) error {

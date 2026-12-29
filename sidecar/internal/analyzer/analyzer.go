@@ -107,6 +107,9 @@ type Analyzer struct {
 	// Held under cycleMu until the version-checked retirement commits.
 	// A restart gets a fresh read from the daily monitor.
 	deferredSource int
+	// Direct alerts earned before this analyzer owns its alias. Protected
+	// by cycleMu across ordinary reviews, out-of-cycle reviews and activation.
+	deferredAlerts []notify.Event
 	// suppressions overrides the source of the publish-time suppression
 	// filter; nil reads the pool. Tests set it to inject a failure.
 	suppressions rowsQuerier

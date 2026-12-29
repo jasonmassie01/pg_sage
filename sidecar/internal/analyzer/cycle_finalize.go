@@ -26,7 +26,7 @@ func (a *Analyzer) dispatchCriticalFindings(
 		detail, _ := json.Marshal(view)
 		event := notify.FindingCriticalEvent(f.Title, string(detail),
 			a.databaseName, f.Category, f.ObjectIdentifier)
-		if err := a.dispatcher.Dispatch(ctx, event); err != nil {
+		if err := a.dispatchDirect(ctx, event); err != nil {
 			a.logFn("ERROR",
 				"critical finding dispatch: %v", err)
 		}
@@ -55,7 +55,7 @@ func (a *Analyzer) dispatchRewriteFindings(
 			f.Title, query, rewrite, rationale,
 			a.databaseName,
 		)
-		if err := a.dispatcher.Dispatch(ctx, event); err != nil {
+		if err := a.dispatchDirect(ctx, event); err != nil {
 			a.logFn("ERROR",
 				"rewrite finding dispatch: %v", err)
 		}
@@ -121,6 +121,7 @@ func (a *Analyzer) persistFindings(ctx context.Context, findings []Finding) (
 	if !a.alertsFindings() {
 		a.dispatchCriticalFindings(ctx, a.notifiableCritical(res, time.Now()))
 	}
+	a.resumeDirect(ctx)
 	a.dispatchFindingAlerts(ctx, res)
 	if changes != nil && changes.notify {
 		upsertErr = errors.Join(upsertErr, a.relaySubscriptions(ctx, res.subscriptions))
@@ -215,7 +216,7 @@ func (a *Analyzer) dispatchResolvedCritical(
 		event := notify.ResolvedEvent(notify.FindingCriticalEvent(c.Title,
 			"no longer detected", a.databaseName, c.Category,
 			c.ObjectIdentifier))
-		if err := a.dispatcher.Dispatch(ctx, c.closureEvent(event)); err != nil {
+		if err := a.dispatchDirect(ctx, c.closureEvent(event)); err != nil {
 			a.logFn("ERROR", "critical finding resolve dispatch %s/%s: %v",
 				c.Category, c.ObjectIdentifier, err)
 		}
