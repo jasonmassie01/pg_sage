@@ -13,6 +13,7 @@ type indexBuild struct {
 	scriptRelation
 	name                             string
 	keys                             []string
+	nkeys                            int // keys[:nkeys] excludes INCLUDE payload
 	concurrent, complete, expression bool
 }
 
@@ -42,6 +43,7 @@ func (t scriptTokens) indexBuild() *indexBuild {
 	if b.table == "" || !b.columns(&t, false) {
 		return b
 	}
+	b.nkeys = len(b.keys)
 	if t.take("include") && !b.columns(&t, true) {
 		return b
 	}
@@ -94,20 +96,17 @@ func (b *indexBuild) columns(t *scriptTokens, include bool) bool {
 
 // Only a direct, unconditional CREATE TABLE can supply positive local evidence.
 // Inheritance, partitioning, LIKE, AS and unfamiliar forms require a fresh check.
-func declaredColumns(t scriptTokens) map[string]bool {
+func declaredColumns(t scriptTokens) map[string]string {
 	if !t.take("(") {
 		return nil
 	}
-	names := make(map[string]bool)
+	types := make(map[string]string)
 	for {
 		name := t.indexIdent()
-		if name == "" || names[name] || len(t) == 0 {
+		if name == "" || types[name] != "" || len(t) == 0 || !reBuiltinType.MatchString(t[0]) {
 			return nil
 		}
-		names[name] = true
-		if !reBuiltinType.MatchString(t[0]) {
-			return nil
-		}
+		types[name] = t[0]
 		t = t[1:]
 		if !t.take(",") {
 			break
@@ -116,7 +115,7 @@ func declaredColumns(t scriptTokens) map[string]bool {
 	if !t.take(")") || len(t) != 0 {
 		return nil
 	}
-	return names
+	return types
 }
 
 // A successful script-local proof supersedes the pre-migration catalog.
@@ -146,9 +145,14 @@ func (s waitState) indexTarget(t scriptTokens) (*indexBuild, string) {
 		if d.scriptRelation != b.scriptRelation || !b.complete || b.expression || d.columns == nil {
 			return nil, "Check the table and index columns after the preceding change."
 		}
-		for _, key := range b.keys {
-			if !d.columns[key] {
+		for pos, key := range b.keys {
+			if d.columns[key] == "" {
 				return nil, "An index column is absent from the earlier table definition."
+			}
+			// Of the simple built-ins accepted by declaredColumns, json
+			// lacks a default B-tree class. jsonb has one.
+			if pos < b.nkeys && d.columns[key] == "json" {
+				return nil, "The json type has no default btree operator class."
 			}
 		}
 		return nil, ""
@@ -158,11 +162,23 @@ func (s waitState) indexTarget(t scriptTokens) (*indexBuild, string) {
 
 // Use the same row for the existence, kind, column and size checks. Keep
 // catalog predicates parameterized, with exact case-sensitive name matching.
+// Require an exact default B-tree class or one unambiguous implicit binary
+// match (such as varchar to text). More complex resolution needs review.
 const indexStatsSQL = tableStatsSQL + `
   AND c.relkind IN ('r', 'm') AND c.relpersistence <> 't'
   AND $3::text[] <@ ARRAY (
       SELECT a.attname::text FROM pg_catalog.pg_attribute a
-      WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped)
+      WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+        AND a.attname::text = ANY ($3::text[])
+        AND (a.attname::text <> ALL ($5::text[]) OR (
+          SELECT count(*) = 1 OR count(*) FILTER (WHERE op.opcintype = a.atttypid) = 1
+          FROM pg_catalog.pg_opclass op
+          JOIN pg_catalog.pg_am am ON am.oid = op.opcmethod
+          WHERE am.amname = 'btree' AND op.opcdefault
+            AND (op.opcintype = a.atttypid OR EXISTS (
+              SELECT 1 FROM pg_catalog.pg_cast x
+              WHERE x.castsource = a.atttypid AND x.casttarget = op.opcintype
+                AND x.castmethod = 'b' AND x.castcontext = 'i')))))
   AND NOT EXISTS (
       SELECT 1 FROM pg_catalog.pg_class other
       WHERE other.relnamespace = c.relnamespace AND other.relname = $4)`
@@ -174,11 +190,12 @@ func (ra *RiskAssessor) checkIndex(ctx context.Context, b *indexBuild, r *DDLRis
 	if b.schema == "" {
 		return "Qualify the target with its schema before checking the index.", nil
 	}
-	row := ra.catalog().QueryRow(ctx, indexStatsSQL, b.table, b.schema, b.keys, b.name)
+	row := ra.catalog().QueryRow(ctx, indexStatsSQL, b.table, b.schema, b.keys, b.name,
+		b.keys[:b.nkeys])
 	err := row.Scan(&r.EstimatedRows, &r.TableSizeBytes)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "Check the table, columns and index name. A partitioned parent cannot be " +
-			"indexed concurrently.", nil
+		return "Check the table, columns, default btree operator classes and index name. " +
+			"A partitioned parent cannot be indexed concurrently.", nil
 	}
 	if err != nil {
 		return "The index target could not be checked. Retry the catalog read.", err

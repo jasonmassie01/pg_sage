@@ -81,7 +81,7 @@ type catalogDelta struct {
 	scriptRelation
 	column  string
 	stale   staleFacts
-	columns map[string]bool
+	columns map[string]string
 }
 
 func (d catalogDelta) matches(rel scriptRelation) bool {
