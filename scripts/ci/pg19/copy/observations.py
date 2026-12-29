@@ -81,13 +81,16 @@ def expected(case):
 
 def effective(row, case):
     scope, name, value = case
-    if scope in ("none", "temp"):
-        return True
-    field = {MODE: "mode", ESCAPE: "escape", "work_mem": "mem"}.get(name, "parallel")
-    wanted = "8192" if name == "work_mem" else value
-    if scope == "database" and row[field] != wanted:
-        return False
-    return row["inside"][field] == wanted
+    session = dict(mode="on", escape="on", mem="4096", parallel="off")
+    if row["version"] // 10000 == 19:
+        session["escape"] = None
+    inside = session.copy()
+    if scope not in ("none", "temp"):
+        field = {MODE: "mode", ESCAPE: "escape", "work_mem": "mem"}.get(name, "parallel")
+        inside[field] = "8192" if name == "work_mem" else value
+        if scope == "database":
+            session[field] = inside[field]
+    return session == {k: row[k] for k in SETTINGS} and row["inside"] == inside
 
 
 def source_check(data, case, major):
@@ -143,14 +146,14 @@ def matching_command(sql, case):
     scope, setting, value = case
     stmt = " ".join(sql.split())
     if scope == "database":
-        ddl = r'ALTER DATABASE "?astra_notes"? '
+        ddl = r'ALTER DATABASE "astra_notes" '
         end = r';'
     else:
-        ddl = (r'(?:CREATE|ALTER) FUNCTION "?public"?\."?measure"?\(\) '
-               r'(?:RETURNS (?:integer|TABLE\([a-zA-Z_, "]+\)) LANGUAGE "?sql"? )?')
+        ddl = (r'(?:CREATE|ALTER) FUNCTION "public"\."measure"\(\) '
+               r'(?:RETURNS (?:integer|TABLE\([a-zA-Z_, "]+\)) LANGUAGE "sql" )?')
         end = r'(?: AS .+)?;'
-    clause = rf'SET "?{re.escape(setting)}"? (?:TO|=) \x27{re.escape(value)}\x27'
-    return re.fullmatch(ddl + clause + end, stmt, re.IGNORECASE) is not None
+    clause = rf'SET "{re.escape(setting)}" (?:TO|=) \x27{re.escape(value)}\x27'
+    return re.fullmatch(ddl + clause + end, stmt) is not None
 
 
 def phase(data, case, name):
@@ -168,11 +171,8 @@ def phase(data, case, name):
     message, _, sql = detail.partition(" Command was:")
     strings_off = (name == "copy" and setting == MODE and case[2] == "off" and
                    message == "ERROR: non-standard string literals are not supported")
-    named = re.search(r"\b(?:ERROR|FATAL)\b", message) and re.search(
-        rf"\b{re.escape(setting)}\b", message)
-    require(named or strings_off, "failure does not name the planted setting")
-    require(re.search(r"parameter|invalid value|not supported|cannot be|unrecognized",
-                      message, re.I), "no setting rejection diagnostic")
+    named = message == f'ERROR: unrecognized configuration parameter "{setting}"'
+    require(named or strings_off, "wrong setting or unsupported rejection diagnostic")
     if name == "copy":
         require(matching_command(sql, case), "missing or mismatched restore command")
     return False
@@ -209,7 +209,9 @@ def inspect_report(plan, case, refused, changed):
 
 def setting_result(plan):
     brief = plan["blockers"]
-    return (plan["check"], [b for b in brief["items"] if b["check"] == "U6"],
+    check = plan["check"]
+    return (check["status"], check["total"], check["rows"], check.get("incomplete", False),
+            check.get("sqlstate"), [b.get("total") for b in brief["items"] if b["check"] == "U6"],
             "U6" in brief.get("unknown_checks", []))
 
 
