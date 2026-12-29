@@ -34,10 +34,11 @@ func TestDeliveryJoinReopenAfterPromotion(t *testing.T) {
 				next := ordinaryJoinOpening("return", severity)
 				f.submit(t, next)
 				if severity == "critical" {
-					requireReturnDrain(t, f, DrainResult{Sent: 1}, 2)
+					requirePromptPair(t, f)
+				} else {
+					requireReturnDrain(t, f, DrainResult{Sent: 1}, 3)
 				}
 				checkJoinRecovery(t, f, close)
-				requireReturnDrain(t, f, DrainResult{Sent: 1}, 3)
 				got := f.sink.calls[2].Event
 				if got.Resolve || got.Severity != severity || got.Subject != next.Subject {
 					t.Fatalf("wrong reopening after recovery: %+v", got)
@@ -46,4 +47,18 @@ func TestDeliveryJoinReopenAfterPromotion(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Memory can drain both rows in order. PostgreSQL claims the oldest
+// row per key. Neither path should require the clock to move again.
+func requirePromptPair(t *testing.T, f *subscriptionCatalog) {
+	t.Helper()
+	got, err := f.d.DrainOutbox(t.Context())
+	if err != nil || got != (DrainResult{Sent: 1}) && got != (DrainResult{Sent: 2}) {
+		t.Fatalf("expected recovery before urgent alert: %+v, %v", got, err)
+	}
+	if len(f.sink.calls) != 1+got.Sent {
+		t.Fatalf("got %d calls, expected %d", len(f.sink.calls), 1+got.Sent)
+	}
+	requireReturnDrain(t, f, DrainResult{Sent: 2 - got.Sent}, 3)
 }
