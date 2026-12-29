@@ -24,7 +24,8 @@ const priceSpan = 24*time.Hour + querystore.AnchorLookback
 var priceOpeningSQL = `/* pg_sage optimizer */
 WITH samples AS MATERIALIZED (
     SELECT s.collected_at AS at, (s.data->>'wal_read_at')::timestamptz AS finish,
-           (s.data->>'relation_stats_epoch')::timestamptz AS epoch,
+           CASE WHEN (s.data->'relation_continuity'->>'at')::timestamptz = s.collected_at
+                THEN (s.data->>'relation_stats_epoch')::timestamptz END AS epoch,
            coalesce((s.data->>'is_replica')::boolean,false) AS replica
       FROM sage.snapshots s
      WHERE {db:s} AND s.category = 'system' AND s.collected_at BETWEEN $1 AND $2
@@ -162,7 +163,8 @@ func (tc *TableContext) takeDailyCounters(delta *collector.Snapshot, cutoff time
 			continue
 		}
 		d := baseContext(delta, ts, nil, tc.IsPartitioned)
-		if d.writeSince.IsZero() || d.writeSince.After(cutoff) || d.writeDays < 1 {
+		if d.writeSince.After(cutoff) || d.writeDays < 1 ||
+			!tc.source.ObservedSince(ts.RelID, d.writeSince) {
 			return false
 		}
 		tc.inserts, tc.updates, tc.hot = d.inserts, d.updates, d.hot

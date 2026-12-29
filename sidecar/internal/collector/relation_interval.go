@@ -66,9 +66,16 @@ func (t TableStats) Activity(entries float64) (TableStats, float64, time.Duratio
 // leave newer index and database readings beside old heap counts. Never use
 // that mixed snapshot as either endpoint, even if counters have regrown.
 func (s *Snapshot) ObserveRelations(prev *Snapshot) {
-	if s == nil || len(s.Tables) == 0 {
+	if s == nil {
 		return
 	}
+	mark := s.rememberContinuity(prev)
+	if !s.observeCounters(prev, mark) {
+		mark.blockAll()
+	}
+}
+
+func (s *Snapshot) observeCounters(prev *Snapshot, mark *relationContinuity) bool {
 	windows := make([]relationWindow, len(s.Tables))
 	for i := range s.Tables {
 		s.Tables[i].window = &windows[i]
@@ -76,9 +83,10 @@ func (s *Snapshot) ObserveRelations(prev *Snapshot) {
 	open, close := s.relationBounds()
 	if !s.Available("tables") || !s.Available("indexes") || !s.Available("system") ||
 		!s.Available("partitions") || close.Before(open) || !s.relationEpochValid() {
-		return
+		return false
 	}
 	if prev != nil && !s.continuesRelations(prev, open) {
+		mark.blockAll()
 		prev = nil
 	}
 	byName := make(map[[2]string]*TableStats, len(s.Tables))
@@ -87,13 +95,13 @@ func (s *Snapshot) ObserveRelations(prev *Snapshot) {
 		t := &s.Tables[i]
 		key := [2]string{t.SchemaName, t.RelName}
 		if byName[key] != nil || byID[t.RelID] != nil {
-			return // the catalog yielded two versions of an object
+			return false // the catalog yielded two versions of an object
 		}
 		byName[key], byID[t.RelID] = t, t
 		slices.Sort(t.pageIndexes)
 	}
 	if !s.observeIndexes(prev, byName) {
-		return
+		return false
 	}
 	groups := s.relationGroups(byName)
 	if prev != nil {
@@ -108,7 +116,11 @@ func (s *Snapshot) ObserveRelations(prev *Snapshot) {
 	for i := range s.Tables {
 		t := &s.Tables[i]
 		t.window.advance(t, open, close)
+		if prev != nil && t.window.elapsed <= 0 {
+			mark.block(t.RelID, mark.At)
+		}
 	}
+	return true
 }
 
 // Server timestamps and the collector clock can differ. Only matching

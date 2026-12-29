@@ -305,6 +305,8 @@ type SystemStats struct {
 	// stats_reset (moved by pg_stat_reset() and by every single-relation
 	// reset) and the postmaster start. Zero when unknown (legacy rows).
 	RelationStatsEpoch time.Time `json:"relation_stats_epoch,omitzero"`
+	// Small history of breaks in the optimizer's relation observations.
+	RelationContinuity *relationContinuity `json:"relation_continuity,omitempty"`
 	// Lifetime pg_stat_database counters of this database (collection-06),
 	// accumulated since RelationStatsEpoch; zero on legacy rows.
 	BlksHit      int64 `json:"blks_hit"`

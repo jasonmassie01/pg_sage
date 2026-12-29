@@ -302,6 +302,9 @@ func (c *Collector) collect(ctx context.Context) (*Snapshot, error) {
 	snap.System.StatStatements = c.collectStatStatementsUsage(usage,
 		snap.System.StatStatementsMax)
 
+	if c.LatestSnapshot() == nil {
+		c.restoreContinuity(ctx, snap)
+	}
 	c.markSystemInterval(snap)
 	c.markStatsReset(snap)
 	return snap, nil
