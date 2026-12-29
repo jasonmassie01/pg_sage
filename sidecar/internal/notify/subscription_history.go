@@ -77,7 +77,7 @@ func (s *ScheduleStep) checkFindingHistory(cur *NotifyState,
 
 // Keep the pending trigger cancellation, but never combine an unseen
 // escalation with a recovery for an opening the recipient did receive.
-// A replacement that already closed keeps its own state.
+// An unrelated replacement keeps its current state, open or closed.
 func (s *ScheduleStep) acceptRecovery() {
 	s.Entry, s.Closing = s.recovery, false
 	if s.State != nil {

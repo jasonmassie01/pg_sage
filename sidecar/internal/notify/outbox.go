@@ -130,7 +130,7 @@ func scheduleStep(
 ) ScheduleStep {
 	var step ScheduleStep
 	if dec.Suppressed && cur != nil && evt.Resolve && evt.Type == "finding_resolved" &&
-		(dec.CancelPending || !cur.Open && checkCancelledRoute(evt)) {
+		(dec.CancelPending || stampedRecovery(evt)) {
 		entry.NextAttemptAt = p.at(evt.Severity, now).At
 		step.recovery = &entry
 	}
