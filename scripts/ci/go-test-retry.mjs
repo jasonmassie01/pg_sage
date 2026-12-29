@@ -38,6 +38,9 @@ const keptLines = 200; // of each test's output; the excerpt needs the tail
 // disorder matches output that shows the test binary did not run to its
 // own orderly end, or that the failure is a data race.
 const disorder = [
+  [/^\s*test fixture cleanup failed:/m, 'a fixture cleanup failure'],
+  [/^\s*signal:\s+\S+/m, 'an interrupted test binary'],
+  [/^\s*exit status (?!1\s*$)\d+/m, 'an abnormal test exit'],
   [/test timed out after /, 'a timeout'],
   [/^\s*panic: /, 'a panic'],
   [/^fatal error: /, 'a fatal error'],
