@@ -396,8 +396,9 @@ func (d *postUpgradeDraft) addReindexes(in postUpgradeInput, shares []TableShare
 			d.Operator = append(d.Operator, sql+": pg_sage's role does not own "+ix.Table+
 				"; run it as its owner")
 		case len(d.Plan.Steps) >= budget:
-			d.Operator = append(d.Operator, sql+": past the plan's "+
-				strconv.Itoa(changeplan.MaxSteps)+" steps; run it after the plan")
+			d.Operator = append(d.Operator, "Check "+strconv.Quote(ix.Index)+
+				" separately. It exceeds the "+strconv.Itoa(changeplan.MaxSteps)+
+				"-step limit. "+verifyIndexResults)
 		default:
 			d.addReindex(in, ix, sql, reindexTargets(shares, ix, in.Fallback))
 		}

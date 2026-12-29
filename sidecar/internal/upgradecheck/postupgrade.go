@@ -189,7 +189,7 @@ func (p *PostUpgrade) ensure(ctx context.Context, ch VersionChange,
 		return settleUpgradeReview(ctx, conn, database, ch, id)
 	}
 	if !onFeed {
-		return nil
+		return settleUpgradeReview(ctx, conn, database, ch, 0)
 	}
 	return p.propose(ctx, conn, database, ch, res)
 }

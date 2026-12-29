@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -111,11 +112,35 @@ func settleUpgradeReview(ctx context.Context, conn *pgxpool.Conn, database strin
 	ch VersionChange, id int64) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, err := conn.Exec(ctx, Tag+`WITH citations AS (
+	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		var publish bool
+		if id != 0 {
+			const current = `SELECT status='proposed'
+                AND current_setting('server_version_num')::int/10000=$3
+                FROM sage.plan WHERE id=$1 AND origin='generator' AND origin_ref=$2 FOR UPDATE`
+			if err := tx.QueryRow(ctx, Tag+current, id, originRef(database, ch.New),
+				ch.NewMajor()).Scan(&publish); err != nil {
+				return fmt.Errorf("check proposal status: %w", err)
+			}
+		}
+		sql := retainUpgradeWork
+		if publish {
+			sql = publishUpgradeWork
+		}
+		_, err := tx.Exec(ctx, Tag+sql, manualUpgradeCategory, reviewIdentifier(ch), id,
+			PostUpgradeCategory)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("settle manual upgrade review for plan %d: %w", id, err)
+	}
+	return nil
+}
+
+const publishUpgradeWork = `WITH citations AS (
         UPDATE sage.findings f SET status='open', recommended_sql=s.proposed_sql
-        FROM sage.plan_step s JOIN sage.plan p ON s.plan_id=p.id
-        WHERE p.id=$3 AND p.origin='generator' AND p.origin_ref=$4 AND f.id=s.finding_id
-          AND f.status='pending_proposal' AND f.category=$5 AND f.recommended_sql=''
+        FROM sage.plan_step s WHERE s.plan_id=$3 AND f.id=s.finding_id
+          AND f.status='pending_proposal' AND f.category=$4 AND f.recommended_sql=''
           AND f.action_log_id IS NULL
     ) UPDATE sage.findings SET
         status=CASE WHEN detail ? 'pending_review' THEN 'open' ELSE 'resolved' END,
@@ -131,12 +156,27 @@ func settleUpgradeReview(ctx context.Context, conn *pgxpool.Conn, database strin
           AND detail->>'operator_only'='true' AND recommended_sql=''
           AND (detail->>'awaiting_proposal'='true'
              OR detail#>>'{pending_review,detail,operator_only}'='true')
-          AND action_log_id IS NULL AND EXISTS (SELECT FROM sage.plan
-          WHERE id=$3 AND origin='generator' AND origin_ref=$4)`,
-		manualUpgradeCategory, reviewIdentifier(ch), id,
-		originRef(database, ch.New), PostUpgradeCategory)
-	if err != nil {
-		return fmt.Errorf("supersede manual upgrade review with plan %d: %w", id, err)
-	}
-	return nil
-}
+          AND action_log_id IS NULL`
+
+// A rejected or obsolete plan has no new SQL to offer. If storage never
+// finished, the earlier exclusions and any newly discovered manual work
+// must both survive. Preserve their display order and drop exact repeats.
+const retainUpgradeWork = `WITH retired AS (
+        UPDATE sage.findings f SET status='resolved', resolved_at=now(),
+            detail=detail || '{"resolved_reason":"proposal_inactive"}'::jsonb
+        FROM sage.plan_step s WHERE s.plan_id=$3 AND f.id=s.finding_id
+          AND f.status='pending_proposal' AND f.category=$4 AND f.recommended_sql=''
+          AND f.action_log_id IS NULL
+    ) UPDATE sage.findings f SET
+        detail=(detail - 'pending_review' - 'awaiting_proposal' - 'proposal_id') ||
+            jsonb_build_object('planned_steps',0,'work',coalesce((
+                SELECT jsonb_agg(item ORDER BY first_seen) FROM (
+                    SELECT item,min(pos) AS first_seen FROM jsonb_array_elements(
+                        coalesce(f.detail->'work','[]'::jsonb) ||
+                        coalesce(f.detail#>'{pending_review,detail,work}','[]'::jsonb)
+                    ) WITH ORDINALITY AS items(item,pos) GROUP BY item
+                ) work), '[]'::jsonb))
+        WHERE category=$1 AND object_identifier=$2 AND status='open'
+          AND detail->>'operator_only'='true' AND recommended_sql=''
+          AND (detail ? 'pending_review' OR detail->>'awaiting_proposal'='true')
+          AND action_log_id IS NULL`

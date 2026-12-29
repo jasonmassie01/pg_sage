@@ -17,15 +17,13 @@ import (
 func (p *PostUpgrade) pendingReceipts(ctx context.Context) ([]changefeed.Event, error) {
 	ctx, cancel := context.WithTimeout(ctx, p.opts.StatementTimeout)
 	defer cancel()
-	rows, err := p.opts.Pool.Query(ctx, Tag+`SELECT DISTINCT detail->>'change'
+	rows, err := p.opts.Pool.Query(ctx, Tag+`SELECT DISTINCT
+        coalesce(detail#>>'{pending_review,detail,change}', detail->>'change')
         FROM sage.findings
         WHERE action_log_id IS NULL AND recommended_sql='' AND detail ? 'change' AND (
             (category=$1 AND status='pending_proposal')
             OR (category=$2 AND status='open' AND detail->>'operator_only'='true'
-                AND (detail ? 'pending_review' OR detail->>'awaiting_proposal'='true')
-                AND EXISTS (SELECT FROM sage.plan p WHERE p.origin='generator'
-                    AND p.origin_ref='post_upgrade:' || current_database() || ':' ||
-                        substring(object_identifier FROM '^manual upgrade review ([0-9]+)$')))
+                AND (detail ? 'pending_review' OR detail->>'awaiting_proposal'='true'))
         )`, PostUpgradeCategory, manualUpgradeCategory)
 	if err != nil {
 		return nil, fmt.Errorf("post-upgrade plan: read pending receipts: %w", err)
