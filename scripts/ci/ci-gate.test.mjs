@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { select, requireGreen, p90, requireRelease, requireJobs } from './ci-gate.mjs';
-import { findProof } from './promote-check.mjs';
+import { findProof, provesJob } from './promote-check.mjs';
 
 test('only a closed allowlist can avoid the full gate', () => {
   const docs = select(['README.md', 'docs/a/b.md', 'mkdocs.yml']);
@@ -90,8 +90,10 @@ function evidence() {
   for (const pg of majors) {
     const before = pg === 19 ? [setup] : ['Check the PostgreSQL server (CI image)'];
     const after = pg === 19 ? [cleanup] : [];
+    const e2e = pg === 19 ? ['Sidecar end-to-end tests'] : [];
+    const coverage = pg === 19 ? ['Coverage floors'] : [];
     if (pg !== 17) jobs.push(passed('integration-matrix (' + pg + ')',
-      ...before, race, 'Skip budget', ...after));
+      ...before, race, ...e2e, 'Skip budget', ...coverage, ...after));
     jobs.push(passed('safety-bench (' + pg + ')', ...before, 'AgentSafetyBench', ...after));
     for (const shard of shards) {
       jobs.push(passed('bench (' + pg + ', ' + shard + ')', ...before,
@@ -169,4 +171,47 @@ test('a tag may reuse only complete same-major PG19 integration evidence', async
   for (const step of good.steps) {
     assert.equal(await prove([{ ...good, steps: good.steps.filter(s => s !== step) }]), '');
   }
+});
+
+test('PG19 proof and promotion agree on each missing, duplicate or failed check', () => {
+  const jobs = evidence();
+  const name = 'integration-matrix (19)';
+  const good = jobs.find(j => j.name === name);
+  const others = jobs.filter(j => j !== good);
+  const reject = (steps, expected) => {
+    const change = { ...good, steps };
+    assert.throws(() => requireJobs([...others, change]), error =>
+      error.message.includes(name + ' ' + expected + ' proof'));
+    assert.equal(provesJob(change, name, race), false, expected);
+  };
+  for (const steps of [[], undefined, null]) reject(steps, setup);
+  for (const item of good.steps) {
+    const rest = good.steps.filter(s => s !== item);
+    reject(rest, item.name);
+    reject([...good.steps, item], item.name);
+    for (const conclusion of ['failure', 'cancelled', 'skipped', '', null]) {
+      reject([...rest, { ...item, conclusion }], item.name);
+    }
+  }
+  const withoutRace = good.steps.filter(s => s.name !== race);
+  assert.equal(provesJob({ ...good, steps: withoutRace }, name, 'Coverage floors'), false);
+  assert.equal(provesJob(passed('integration-matrix (18)', race),
+    'integration-matrix (18)', race), true);
+});
+
+test('concurrent tag lookups keep partial PG19 jobs separate', async () => {
+  const job = 'integration-matrix (19)';
+  const good = evidence().find(j => j.name === job);
+  const prove = async (sha, omitted) => {
+    const steps = good.steps.filter(s => s.name !== omitted);
+    const fetchImpl = async url => ({ ok: true, json: async () =>
+      url.includes('/jobs?') ? { jobs: [{ ...good, steps }] } : {
+        workflow_runs: [{ id: 42, event: 'push', head_sha: sha, html_url: sha }],
+      } });
+    return findProof({ api: 'api', repo: 'owner/repo', sha, runId: 43,
+      job, step: race, fetchImpl });
+  };
+  const proofs = await Promise.all([prove('complete'), prove('no-e2e', 'Sidecar end-to-end tests'),
+    prove('no-floor', 'Coverage floors')]);
+  assert.deepEqual(proofs, ['complete', '', '']);
 });
