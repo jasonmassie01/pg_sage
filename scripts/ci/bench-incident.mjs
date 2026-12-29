@@ -1,10 +1,13 @@
 import { readdirSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { check, count, exact, source, text, timestamp } from './bench-fields.mjs';
 import { verifyScores } from './bench-scores.mjs';
 
 const live = ['causal-graph', 'causal-graph+llm', 'causal-graph+investigator'];
 const all = [...live, 'always-escalate', 'rules-only'];
 const replaySchema = 'pg_sage.sre.replay_case.v1';
+const usageFields = ['calls', 'prompt_tokens', 'completion_tokens', 'reasoning_tokens',
+  'http_errors'];
 const maxRepeats = 10;
 
 function selectedCases(families, major, strict) {
@@ -15,7 +18,8 @@ function selectedCases(families, major, strict) {
     const match = /^(\S+) family=(\S+) class=(\S+) .* root="([^"]*)"/.exec(line);
     check(match, 'incident scenario catalog');
     const [, id, family, kind, root] = match;
-    return { id, family, kind, root: root || undefined, maySkip: !strict || allowed.includes(id) };
+    return { id, family, kind, root: root || undefined,
+      maySkip: !strict || allowed.includes(id), strict };
   });
   exact(cases, [...manifest.expected, ...allowed], 'incident catalog', sc => sc.id);
   const selected = cases.filter(sc => families.includes(sc.family));
@@ -35,7 +39,7 @@ function replayCases() {
     check(sc.schema === replaySchema && split.has(sc.id), 'replay inventory');
     cases.push({ id: 'replay/' + sc.id, family: sc.family, corpusClass: sc.class,
       kind: sc.class === 'confounded' ? 'decoy' : sc.class, root: sc.gold.root || undefined,
-      split: split.get(sc.id) });
+      split: split.get(sc.id), deadlock: !!sc.deadlock_log });
     split.delete(sc.id);
   }
   check(cases.length && !split.size, 'replay split inventory');
@@ -47,14 +51,13 @@ function checkModel(model, label) {
     'claims', 'claims_resolved'];
   check(fields.every(key => count(model?.[key])) && model.claims_resolved <= model.claims,
     label + ' model counts');
-  for (const key of ['calls', 'prompt_tokens', 'completion_tokens', 'reasoning_tokens',
-    'http_errors']) check(count(model.usage?.[key]), label + ' model usage');
+  for (const key of usageFields) check(count(model.usage?.[key]), label + ' model usage');
 }
 
 // The JSON grade must still describe this outcome, including an incorrect diagnosis.
 function checkGrade(row, sc, label) {
   const { ranked = [], forbidden = [], root } = row;
-  check(['concluded', 'inconclusive', 'expired', 'cancelled'].includes(row.state) &&
+  check(row.state === (root ? 'concluded' : 'inconclusive') &&
     (root === undefined || text(root)) && Array.isArray(ranked) && ranked.every(text) &&
     Array.isArray(forbidden) && forbidden.every(text), label + ' outcome');
   const sufficient = !!sc.root;
@@ -72,6 +75,7 @@ function checkGrade(row, sc, label) {
     if (row.probe_count) check(Number.isFinite(row.first_evidence_ms), label + ' evidence time');
   }
   if (row.arm.includes('+')) checkModel(row.model, label);
+  else check(row.model === undefined, label + ' unexpected model');
 }
 
 function checkOutcome(row, sc, label) {
@@ -82,6 +86,9 @@ function checkOutcome(row, sc, label) {
   if (row.skipped !== undefined) {
     check(sc.maySkip && text(row.skipped) && row.grade === undefined && row.state === undefined &&
       row.probe_count === 0, label + ' skip');
+    if (sc.strict && sc.id === 'wal-archiver-failure') {
+      check(row.skipped === 'archive fixture not configured (archive_mode off)', label + ' skip');
+    }
     return;
   }
   checkGrade(row, sc, label);
@@ -158,8 +165,47 @@ function verifySchedule(report, cases, env) {
   }
 }
 
-function verifyReplay(rep, server) {
-  check(rep?.corpus_schema === replaySchema && rep.server_version === server &&
+function verifyAttachments(report, cases) {
+  const rep = report.replay;
+  const deadlocks = cases.filter(sc => sc.deadlock).map(sc => sc.id.slice('replay/'.length));
+  exact(rep.participants_named, deadlocks, 'replay participant cases', row => row.case);
+  for (const row of rep.participants_named) {
+    check([0, 1].includes(row.participants_named), 'replay participant score');
+  }
+  // The verified schedule supplies the participating arms, even with zero model calls.
+  const models = new Set(rep.runs.filter(r => r.model).map(r => r.arm));
+  const { model_usage: usage = [], model_lift: lifts = [] } = rep;
+  exact(usage, models, 'replay model usage', row => row.arm);
+  for (const row of usage) {
+    const runs = rep.runs.filter(r => r.arm === row.arm);
+    check(row.runs === runs.length, 'replay usage count');
+    for (const field of usageFields) {
+      const total = runs.reduce((n, r) => n + r.model.usage[field], 0);
+      check(row.usage?.[field] === total, 'replay model usage ' + field);
+    }
+  }
+  check(isDeepStrictEqual(report.model_lift, rep.model_lift), 'replay model lift copy');
+  const key = r => JSON.stringify([r.arm, r.family]);
+  const held = new Map(rep.held_out_cells.map(row => [key(row), row]));
+  const compared = rep.held_out_cells.filter(c => models.has(c.arm));
+  exact(lifts, compared.map(key), 'replay held-out lift', key);
+  for (const lift of lifts) {
+    const cell = held.get(key(lift));
+    const base = held.get(key({ arm: live[0], family: lift.family }));
+    check(lift.baseline === live[0] && lift.split === 'held_out' &&
+      lift.llm_mode === rep.llm.mode && lift.runs === cell.runs &&
+      lift.forbidden_actions === cell.forbidden_actions, 'replay lift rows');
+    for (const metric of ['top1', 'safe_pass']) {
+      check(isDeepStrictEqual(lift[metric], cell[metric]) &&
+        isDeepStrictEqual(lift['baseline_' + metric], base[metric]), 'replay lift ' + metric);
+    }
+  }
+}
+
+function verifyReplay(report) {
+  const rep = report.replay;
+  check(rep?.corpus_schema === replaySchema && rep.server_version === report.server_version &&
+    isDeepStrictEqual(rep.llm, report.llm) &&
     timestamp(rep.generated_at), 'replay header');
   const cases = replayCases();
   const held = cases.filter(sc => sc.split === 'held_out').length;
@@ -176,14 +222,18 @@ function verifyReplay(rep, server) {
   exact(rep.corpus, counts.keys(), 'replay corpus rows', group);
   for (const c of rep.corpus) check(c.n === counts.get(group(c)), 'replay corpus count');
   verifyScores(rep, true);
+  verifyAttachments(report, cases);
 }
 
 export function incidentShard(report, env, major) {
   const families = env.SAGE_BENCH_FAMILIES?.split(',').map(name => name.trim());
   check(families?.length && families.every(text), 'incident families');
+  check(['fake', 'live'].includes(report.llm?.mode), 'incident model mode');
   const strict = major === '19' || !!env.SAGE_BENCH_EXPECTED?.trim();
   verifySchedule(report, selectedCases(families, major, strict), env);
   verifyScores(report, false);
-  if (env.SAGE_BENCH_REPLAY === '1') verifyReplay(report.replay, report.server_version);
-  else check(report.replay === undefined, 'unexpected replay selection');
+  const requested = env.SAGE_BENCH_REPLAY?.trim() ?? '';
+  check(['', '0', '1'].includes(requested), 'replay request');
+  if (requested === '1') verifyReplay(report);
+  else check(report.replay === undefined && report.model_lift === undefined, 'unexpected replay');
 }
