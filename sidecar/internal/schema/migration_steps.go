@@ -341,5 +341,6 @@ func trancheSevenMigrations() []namedStep {
 		{"ddlSubscriptionInventory", ddlSubscriptionInventory},
 		{"ddlSubscriptionNotice", ddlSubscriptionNotice},
 		{"ddlSubscriptionReadAt", ddlSubscriptionReadAt},
+		{"ddlUpgradeRetirementNotice", ddlUpgradeRetirementNotice},
 	}
 }

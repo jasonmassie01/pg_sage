@@ -16,7 +16,7 @@ type observedDetector interface {
 
 // The source must come from the same call as the inventory. A concurrent
 // timer check must not replace it or turn a skipped day into a successful read.
-func (e *cycleEval) detectObserved(ctx context.Context, d observedDetector) (
+func (a *Analyzer) detectObserved(ctx context.Context, d observedDetector) (
 	[]Finding, map[string][]string, error) {
 	upgrade, ok := d.(interface {
 		DetectUpgrade(context.Context) ([]Finding, map[string][]string, int, error)
@@ -25,8 +25,11 @@ func (e *cycleEval) detectObserved(ctx context.Context, d observedDetector) (
 		return d.DetectObserved(ctx)
 	}
 	f, observed, major, err := upgrade.DetectUpgrade(ctx)
-	if err == nil && e != nil {
-		e.deferredSource = major
+	switch {
+	case err != nil, observed != nil:
+		a.deferredSource = 0
+	case major > 0:
+		a.deferredSource = major
 	}
 	return f, observed, err
 }
@@ -34,7 +37,9 @@ func (e *cycleEval) detectObserved(ctx context.Context, d observedDetector) (
 // Check the version again in the same statement as the transition. Only exact
 // daily monitor keys with matching typed detail can leave the prior scope.
 // A peer that already closed or suppressed a row gets the only notification.
-const retireSourcesSQL = `/* pg_sage analyzer */ UPDATE sage.findings f
+const retireSourcesSQL = `/* pg_sage analyzer */
+WITH closed AS (
+ UPDATE sage.findings f
  SET status='resolved', resolved_at=now(), detail=detail || '{"resolution":"identity_retired"}'
  FROM generate_series(14, $1::int-1) AS src(n),
       generate_series(src.n+1, $2::int) AS dst(n)
@@ -45,13 +50,21 @@ const retireSourcesSQL = `/* pg_sage analyzer */ UPDATE sage.findings f
    AND f.detail->>'check' IN ('U1','U2','U3','U4','U5','U6','U7')
    AND f.object_identifier=format('PostgreSQL %s to %s via pg_upgrade: %s',
                                   src.n, dst.n, f.detail->>'check')
- RETURNING f.category, f.object_identifier, f.severity, f.title`
+ RETURNING f.id, f.created_at, f.category, f.object_identifier, f.severity, f.title
+), saved AS (
+ INSERT INTO sage.subscription_notice
+     (database_name, category, object_identifier, finding_id, finding_created_at,
+      title, severity, closing, retired)
+ SELECT $3, category, object_identifier, id, created_at, title, severity, true, true
+ FROM closed WHERE $4
+)
+SELECT category, object_identifier, severity, title FROM closed`
 
 func (a *Analyzer) retirePreviousSources(ctx context.Context) error {
 	const category = "upgrade_readiness"
 	e := a.eval
 	newest := pgversion.NewestKnownMajor()
-	if e == nil || e.deferredSource <= 14 || e.deferredSource > newest ||
+	if e == nil || a.deferredSource <= 14 || a.deferredSource > newest ||
 		e.touched(category) || e.held[category] {
 		return nil
 	}
@@ -61,7 +74,9 @@ func (a *Analyzer) retirePreviousSources(ctx context.Context) error {
 	}
 	bounded, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	rows, err := a.pool.Query(bounded, retireSourcesSQL, e.deferredSource, newest)
+	queue := a.alertsFindings()
+	rows, err := a.pool.Query(bounded, retireSourcesSQL, a.deferredSource, newest,
+		a.databaseName, queue)
 	if err != nil {
 		return fmt.Errorf("retire prior upgrade findings: %w", err)
 	}
@@ -73,9 +88,11 @@ func (a *Analyzer) retirePreviousSources(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("read retired upgrade findings: %w", err)
 	}
-	if !a.alertsFindings() {
+	a.deferredSource = 0
+	if !queue {
 		a.dispatchResolvedCritical(ctx, closed)
+	} else if len(closed) > 0 {
+		return a.relaySubscriptions(ctx, nil)
 	}
-	a.dispatchFindingResolved(ctx, closed)
 	return nil
 }

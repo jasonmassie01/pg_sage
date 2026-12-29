@@ -22,3 +22,21 @@ CREATE TABLE IF NOT EXISTS sage.subscription_notice (
 CREATE INDEX IF NOT EXISTS subscription_notice_order ON sage.subscription_notice
     (database_name, category, object_identifier, id);
 `
+
+// Use the existing leased queue for neutral upgrade closures. Upgrade
+// openings are still handled by the ordinary finding dispatcher.
+const ddlUpgradeRetirementNotice = `
+SET LOCAL lock_timeout = '1s';
+DO $$
+BEGIN
+ IF NOT EXISTS (SELECT FROM pg_constraint
+     WHERE conrelid='sage.subscription_notice'::regclass
+       AND conname='subscription_notice_kind_v2') THEN
+  ALTER TABLE sage.subscription_notice
+   DROP CONSTRAINT subscription_notice_category_check,
+   ADD CONSTRAINT subscription_notice_kind_v2 CHECK (
+     category IN ('subscription_errors','subscription_lag')
+     OR (category='upgrade_readiness' AND closing AND retired));
+ END IF;
+END $$;
+`

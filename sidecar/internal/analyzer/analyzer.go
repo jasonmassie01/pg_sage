@@ -104,6 +104,9 @@ type Analyzer struct {
 	// eval tracks evaluated categories for the running cycle; only
 	// touched by the cycle goroutine.
 	eval *cycleEval
+	// Held under cycleMu until the version-checked retirement commits.
+	// A restart gets a fresh read from the daily monitor.
+	deferredSource int
 	// suppressions overrides the source of the publish-time suppression
 	// filter; nil reads the pool. Tests set it to inject a failure.
 	suppressions rowsQuerier

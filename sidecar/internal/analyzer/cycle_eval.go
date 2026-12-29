@@ -19,9 +19,6 @@ type cycleEval struct {
 	// Only an authoritative identity inventory distinguishes a recovered
 	// object from one that left the scope of a producer.
 	observed map[string]map[string]bool
-	// A successful version read can retire earlier sources even when
-	// checking the current source is deferred. Zero means no such read.
-	deferredSource int
 	// collectedAt is when this cycle's snapshot was collected: the
 	// evidence time findings are judged by after an action (rules-06).
 	collectedAt   time.Time
