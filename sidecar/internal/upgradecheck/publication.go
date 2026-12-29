@@ -36,16 +36,20 @@ const publicationMembers = ` AS sends_stored
   UNION ALL
   SELECT l.leaf, c.oid, c.relnamespace, c.relispartition, l.depth + 1
   FROM lineage l
-  JOIN pg_catalog.pg_inherits i ON l.child AND i.inhrelid = l.member
+  -- Publisher ancestry stops as soon as phase one of a detach commits.
+  JOIN pg_catalog.pg_inherits i ON l.child AND i.inhrelid = l.member AND NOT i.inhdetachpending
   JOIN pg_catalog.pg_class c ON c.oid = i.inhparent
 ), effective AS (
   SELECT DISTINCT ON (l.leaf, p.oid) l.leaf, p.pubupdate, p.pubdelete, p.sends_stored,
     (p.pubviaroot OR l.depth = 0) AND r.prattrs IS NOT NULL AS listed
-  FROM lineage l CROSS JOIN writing p
+  FROM (
+    SELECT leaf, member, ns, depth, max(depth) OVER (PARTITION BY leaf) AS top_depth
+    FROM lineage
+  ) l CROSS JOIN writing p
   LEFT JOIN pg_catalog.pg_publication_rel r ON r.prpubid = p.oid AND r.prrelid = l.member
   LEFT JOIN pg_catalog.pg_publication_namespace s ON s.pnpubid = p.oid AND s.pnnspid = l.ns
   -- An all-tables publication may exclude the top table on PG19.
-  WHERE (p.puballtables AND NOT l.child AND r.prrelid IS NULL)
+  WHERE (p.puballtables AND l.depth = l.top_depth AND r.prrelid IS NULL)
     OR (NOT p.puballtables AND (r.prrelid IS NOT NULL OR s.pnnspid IS NOT NULL))
   ORDER BY l.leaf, p.oid, CASE WHEN p.pubviaroot THEN -l.depth ELSE l.depth END
 )`
