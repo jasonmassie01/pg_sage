@@ -137,6 +137,8 @@ type Check struct {
 	Total int   `json:"total"`
 	// SQLState is the error code of a check that could not read.
 	SQLState string `json:"sqlstate,omitempty"`
+	// Incomplete flags a gap alongside any risks that were positively observed.
+	Incomplete bool `json:"incomplete,omitempty"`
 	// Skipped names the arms that do not apply here, with why.
 	Skipped []string `json:"skipped,omitempty"`
 }
