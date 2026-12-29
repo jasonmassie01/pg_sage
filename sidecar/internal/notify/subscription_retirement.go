@@ -11,6 +11,13 @@ func subscriptionClosure(e Event) bool {
 		(e.Type == "finding_resolved" || e.Type == "finding_critical")
 }
 
+// A retired upgrade path must stop reminders even if its channel is paused.
+// The subscription evidence checks still apply only to replication findings.
+func closeWhileInactive(e Event) bool {
+	return subscriptionClosure(e) || (e.Type == "finding_resolved" &&
+		e.Data["category"] == "upgrade_readiness" && e.identityRetired())
+}
+
 // A cancelled trigger did not tell anyone about the opening. Do not use
 // its scheduled delivery time for the next episode's cooldown.
 func cancelSubscriptionOpening(cur *NotifyState, now time.Time) *NotifyState {
@@ -22,7 +29,7 @@ func cancelSubscriptionOpening(cur *NotifyState, now time.Time) *NotifyState {
 
 // A disabled channel still owns its state. Retire it locally, with no send
 // and no new recipient. An old closure cannot retire a replacement episode.
-func (d *Dispatcher) closeInactiveSubscription(ctx context.Context, channel int, e Event) error {
+func (d *Dispatcher) closeInactiveFinding(ctx context.Context, channel int, e Event) error {
 	key := StateKey{Database: eventDatabase(e), DedupKey: EventDedupKey(e), ChannelID: channel}
 	_, err := d.outbox.Schedule(ctx, key, func(cur *NotifyState) ScheduleStep {
 		if cur == nil || !cur.Open {
