@@ -21,3 +21,10 @@ npm run test -- --maxWorkers=2 --reporter=json --outputFile="$result" \
 echo "CHECK screen lint=$lint tests=$tests"
 node ../../scripts/ci/pg19/operator-report.mjs "$result"
 (( tests == 0 && lint == 0 ))
+
+# Exercise the route selected by the checked-in entry and compare it with a fresh build.
+bundle=../../scripts/ci/pg19/upgrade_bundle.mjs
+sha256sum "$bundle"
+NODE_ENV=production node --experimental-vm-modules "$bundle" tracked
+npm run build
+NODE_ENV=production node --experimental-vm-modules "$bundle" rebuilt
