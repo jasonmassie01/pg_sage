@@ -37,18 +37,18 @@ func (f weeklyForecast) matchingCycles(h History, s verify.Series, ids []int64) 
 }
 
 // A change inside one job can precede the action or follow it by days.
-// Check each complete recurrence on its own, with the same robust scale
-// and confirmation rule as the live verifier. This can only veto a verdict.
+// Check complete recurrences and the readings nearest the gap before the
+// mechanism read. These checks can only withhold a comparison.
 func (f weeklyForecast) withinJobBreak(data weeklyEvidence) string {
 	n := int(f.end.Sub(f.start) / f.cycle)
 	for _, metric := range []string{"blocks", "time"} {
 		for _, id := range f.step.Targets {
-			if interrupted(data, []int64{id}, metric, n) {
-				return fmt.Sprintf("query %d changed %s per call during a weekly run", id, metric)
+			if why := weeklyInterruption(data, []int64{id}, metric, n); why != "" {
+				return fmt.Sprintf("query %d %s per call %s", id, metric, why)
 			}
 		}
-		if interrupted(data, f.step.Controls, metric, n) {
-			return "control median changed " + metric + " per call during a weekly run"
+		if why := weeklyInterruption(data, f.step.Controls, metric, n); why != "" {
+			return "control median " + metric + " per call " + why
 		}
 	}
 	return ""
@@ -56,7 +56,7 @@ func (f weeklyForecast) withinJobBreak(data weeklyEvidence) string {
 
 // Centre each query on its own reference cost before taking the control
 // median. An expensive but stable control should not outweigh its peers.
-func interrupted(data weeklyEvidence, ids []int64, metric string, n int) bool {
+func weeklyInterruption(data weeklyEvidence, ids []int64, metric string, n int) string {
 	base := make([]float64, len(ids))
 	for i, id := range ids {
 		c := weeklyPerCall(data.pre[id])
@@ -65,7 +65,7 @@ func interrupted(data weeklyEvidence, ids []int64, metric string, n int) bool {
 			base[i] = c.ms
 		}
 		if !(base[i] > 0) || math.IsInf(base[i], 0) {
-			return true
+			return "has no usable reference"
 		}
 	}
 	pre := weeklyLevels(data.pre, ids, base, metric)
@@ -80,7 +80,7 @@ func interrupted(data weeklyEvidence, ids []int64, metric string, n int) bool {
 	for at := 0; at < len(residuals); at += n {
 		run := residuals[at : at+n]
 		if !stableResiduals(run) {
-			return true
+			return "varied within a reference run"
 		}
 	}
 	changed := func(run []verify.Point) bool {
@@ -88,7 +88,7 @@ func interrupted(data weeklyEvidence, ids []int64, metric string, n int) bool {
 	}
 	for start := 0; start < len(pre); start += n {
 		if changed(pre[start : start+n]) {
-			return true
+			return "shifted within a reference run"
 		}
 	}
 	post := weeklyLevels(data.post, ids, base, metric)
@@ -96,7 +96,52 @@ func interrupted(data weeklyEvidence, ids []int64, metric string, n int) bool {
 	for i, p := range post {
 		sample[i] = p.V
 	}
-	return !stableResiduals(sample) || changed(post)
+	if !stableResiduals(slices.Clone(sample)) || changed(post) {
+		return "changed within the next run"
+	}
+	return weeklyEdgeShape(history, sample)
+}
+
+// A blended reading can be too small for a material change alarm. Compare
+// each edge to its own run with that reading held out of both center and
+// variation. This only checks consistency with observed fluctuations.
+func weeklyEdgeShape(history, next []float64) string {
+	n := len(next)
+	start := len(history) - n
+	older := weeklyVariation(history[:start], n)
+	prior := history[start:]
+	outside := func(edge float64, rest []float64) bool {
+		variation := max(older, weeklyVariation(rest, n))
+		delta := math.Abs(edge - weeklyLogMedian(slices.Clone(rest)))
+		// Ignore roundoff at the same precision used for the verdict.
+		return weeklyPct(math.Exp(delta-verify.CusumConfirmZ*variation)) > 0
+	}
+	if outside(prior[n-1], prior[:n-1]) {
+		return "at the last prior reading differs from the rest of that run"
+	}
+	if outside(next[0], next[1:]) {
+		return "at the first new reading differs from the rest of that run"
+	}
+	return ""
+}
+
+// Use successive log differences within runs only. They retain alternating
+// noise even when the median absolute deviation is zero. A complete slot
+// has at least three readings, leaving at least one difference per side.
+func weeklyVariation(values []float64, width int) float64 {
+	diffs := make([]float64, 0, len(values))
+	for i := 1; i < len(values); i++ {
+		if i%width != 0 {
+			diffs = append(diffs, math.Abs(values[i]-values[i-1]))
+		}
+	}
+	return weeklyLogMedian(diffs)
+}
+
+// Values are already in log space. Sort scratch data only.
+func weeklyLogMedian(values []float64) float64 {
+	slices.Sort(values)
+	return (values[len(values)/2] + values[(len(values)-1)/2]) / 2
 }
 
 // Subtract a job's median log cost. A single cycle at a different level
@@ -132,9 +177,7 @@ func weeklyLevels(s verify.Series, ids []int64, base []float64, metric string) [
 			}
 			values[k] = math.Log(value) - math.Log(float64(b.Calls)) - math.Log(base[k])
 		}
-		slices.Sort(values)
-		m := len(ids) / 2
-		points[i] = verify.Point{At: at.Start, V: (values[m] + values[(len(ids)-1)/2]) / 2}
+		points[i] = verify.Point{At: at.Start, V: weeklyLogMedian(values)}
 	}
 	return points
 }

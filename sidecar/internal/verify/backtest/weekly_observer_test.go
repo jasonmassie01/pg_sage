@@ -273,33 +273,69 @@ func (f weeklyForecast) checkWorkload(data weeklyEvidence, d trialDecision) stri
 		return ""
 	}
 	for i, at := range f.previous {
-		ref := func(id int64) weeklyCost {
-			return weeklyPerCall(data.pre[id][i*d.PostBuckets : (i+1)*d.PostBuckets])
-		}
-		var before, after weeklyCost
-		for _, id := range f.step.Targets {
-			pre, post, w := ref(id), weeklyPerCall(data.post[id]), f.weights[id]
-			before.blocks += w * pre.blocks
-			before.ms += w * pre.ms
-			after.blocks += w * post.blocks
-			after.ms += w * post.ms
-		}
-		raw := weeklyCost{after.blocks / before.blocks, after.ms / before.ms}
+		raw, relative := f.weeklyRatios(data, i*d.PostBuckets, d.PostBuckets)
 		if !raw.confirms(d) {
 			return fmt.Sprintf("target work per call disagrees with %s vs %s", d.Outcome, at)
 		}
-		var blocks, ms []float64
-		for _, id := range f.step.Controls {
-			pre, post := ref(id), weeklyPerCall(data.post[id])
-			blocks = append(blocks, post.blocks/pre.blocks)
-			ms = append(ms, post.ms/pre.ms)
-		}
-		relative := weeklyCost{raw.blocks / weeklyMedian(blocks), raw.ms / weeklyMedian(ms)}
 		if !relative.confirms(d) {
 			return fmt.Sprintf("adjusted work per call disagrees with %s vs %s", d.Outcome, at)
 		}
 	}
-	return ""
+	// Compare the two closest active readings after scaling this arm. A
+	// silent gap cannot establish the cause or exact timing of the change.
+	raw, relative := f.weeklyRatios(data, d.RefBuckets-1, 1)
+	if why := raw.boundaryConflict(d, "target"); why != "" {
+		return why
+	}
+	return relative.boundaryConflict(d, "adjusted")
+}
+
+// Compare equal numbers of readings at the reference offset and the start
+// of the next job. Whole jobs and boundary readings use the same weights.
+func (f weeklyForecast) weeklyRatios(data weeklyEvidence, start, count int) (
+	weeklyCost, weeklyCost) {
+	costs := func(id int64) (weeklyCost, weeklyCost) {
+		pre := weeklyPerCall(data.pre[id][start : start+count])
+		return pre, weeklyPerCall(data.post[id][:count])
+	}
+	var before, after weeklyCost
+	for _, id := range f.step.Targets {
+		pre, post := costs(id)
+		w := f.weights[id]
+		before.blocks += w * pre.blocks
+		before.ms += w * pre.ms
+		after.blocks += w * post.blocks
+		after.ms += w * post.ms
+	}
+	raw := weeklyCost{after.blocks / before.blocks, after.ms / before.ms}
+	var blocks, ms []float64
+	for _, id := range f.step.Controls {
+		pre, post := costs(id)
+		blocks = append(blocks, post.blocks/pre.blocks)
+		ms = append(ms, post.ms/pre.ms)
+	}
+	return raw, weeklyCost{raw.blocks / weeklyMedian(blocks), raw.ms / weeklyMedian(ms)}
+}
+
+func weeklyPct(ratio float64) float64 {
+	return math.Round((ratio-1)*100*1e6) / 1e6
+}
+
+// Require strict direction on the decisive metric. The whole-job checks
+// above retain the materiality thresholds and time guardrail.
+func (ratio weeklyCost) boundaryConflict(d trialDecision, basis string) string {
+	metric, r := "blocks", ratio.blocks
+	if d.Reason == verify.ReasonV2TimeGuardrail {
+		metric, r = "time", ratio.ms
+	}
+	pct := weeklyPct(r)
+	agrees := d.Outcome == verify.OutcomeImproved && pct < 0 ||
+		d.Outcome == verify.OutcomeRegressed && pct > 0
+	if r > 0 && !math.IsInf(pct, 0) && agrees {
+		return ""
+	}
+	return fmt.Sprintf("%s %s per call at the weekly boundary (%+.6f%%) disagrees with %s",
+		basis, metric, pct, d.Outcome)
 }
 
 // Use JudgeV2's rounding and its inclusive gain and strict regression bars.
@@ -308,8 +344,7 @@ func (ratio weeklyCost) confirms(d trialDecision) bool {
 		math.IsInf(ratio.blocks, 0) || math.IsInf(ratio.ms, 0) {
 		return false
 	}
-	pct := func(r float64) float64 { return math.Round((r-1)*100*1e6) / 1e6 }
-	blocks, ms := pct(ratio.blocks), pct(ratio.ms)
+	blocks, ms := weeklyPct(ratio.blocks), weeklyPct(ratio.ms)
 	if d.Outcome == verify.OutcomeImproved {
 		return blocks <= -placeboCriterion.MinGainPct && ms <= placeboCriterion.RegressPct
 	}
