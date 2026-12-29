@@ -172,7 +172,7 @@ SQL
 
 select_cases() {
   local all=scripts/ci/pg19/targets.names
-  [[ $(wc -l < "$all") -eq 85 ]]
+  [[ $(wc -l < "$all") -eq 93 ]]
   LC_ALL=C sort -cu "$all"
   if grep -nEv '^(all|before18|icu) Test[A-Za-z0-9_]+$' "$all"; then return 1; fi
   awk -v pg="$major" '
@@ -184,9 +184,9 @@ select_cases() {
     { print "CHECK excluded by version " $0 > "/dev/stderr" }
   ' "$all" | LC_ALL=C sort > "$dir/names"
   LC_ALL=C sort -cu "$dir/names"
-  local expected=75
-  if (( major < 18 )); then expected=85; fi
-  if (( major == 14 )); then expected=84; fi
+  local expected=83
+  if (( major < 18 )); then expected=93; fi
+  if (( major == 14 )); then expected=92; fi
   [[ $(wc -l < "$dir/names") -eq $expected ]]
   echo "CHECK selected $expected upgrade and calendar cases"
 }
