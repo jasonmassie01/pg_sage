@@ -24,8 +24,7 @@ func (d *Dispatcher) attempt(ctx context.Context, e OutboxEntry, now time.Time) 
 		}
 	}
 	if upgradeOpening(evt) {
-		src, check := d.upgradeStatus(ctx, e, evt)
-		if status := d.guardOpening(ctx, e, evt, src, check); status != "" {
+		if status := d.upgradeDelivery(ctx, e, evt); status != "" {
 			return status
 		}
 	}

@@ -76,9 +76,9 @@ func openingStart(cur *NotifyState, row OutboxEntry, e Event) (time.Time, bool) 
 	return at, err == nil
 }
 
-// Do the monitored read before taking this lock. A close either cancels a
-// pending entry or closes the state first. A held claim can never slip back
-// into the queue in between. No database connection spans a transport send.
+// The subscription read precedes this lock. Upgrade delivery checks its
+// finding after releasing the lock and returns here only to give back a
+// claim. No database connection spans another store's read or a send.
 func (d *Dispatcher) guardOpening(ctx context.Context, row OutboxEntry, e Event,
 	src *subscriptionSource, status string,
 ) string {

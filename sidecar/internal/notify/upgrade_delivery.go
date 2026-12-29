@@ -5,9 +5,33 @@ import (
 	"time"
 )
 
-// A source retirement can commit while its control route is still open.
-// Check the stamped finding before taking the channel lock. Old warnings
-// without a creation instant can only be checked against the route.
+// A retirement can commit while the worker waits for its control route.
+// Release the route lock before reading the monitored database. Only a
+// held or cancelled claim needs another transaction to record its result.
+func (d *Dispatcher) upgradeDelivery(ctx context.Context, row OutboxEntry, e Event) string {
+	if status := d.guardOpening(ctx, row, e, nil, ""); status != "" {
+		return status
+	}
+	src, status := d.upgradeStatus(ctx, row, e)
+	if src != nil && !d.currentUpgradeSource(ctx, row.Database, src) {
+		status = "pending"
+	}
+	if status != "" {
+		return d.guardOpening(ctx, row, e, src, status)
+	}
+	if !row.claimedUntil.IsZero() && !d.clock().Before(row.claimedUntil) {
+		return "cancelled" // The next lease owns this entry.
+	}
+	return ""
+}
+
+func (d *Dispatcher) currentUpgradeSource(ctx context.Context, db string,
+	src *subscriptionSource) bool {
+	current, _ := d.subscriptionSources.Load(db)
+	return current == src && src.ctx.Err() == nil && ctx.Err() == nil
+}
+
+// Old warnings without a creation instant can only be checked against the route.
 func (d *Dispatcher) upgradeStatus(ctx context.Context, row OutboxEntry,
 	e Event) (*subscriptionSource, string) {
 	if _, stamped := e.Data["finding_created_at"]; !stamped {
@@ -44,11 +68,8 @@ func (d *Dispatcher) upgradeStatus(ctx context.Context, row OutboxEntry,
 // the claimed warning. The route remains eligible for the owed retirement.
 func (d *Dispatcher) guardUpgradeClaim(ctx context.Context, row OutboxEntry,
 	src *subscriptionSource, status *string, now time.Time) ScheduleStep {
-	if src != nil {
-		current, _ := d.subscriptionSources.Load(row.Database)
-		if current != src || src.ctx.Err() != nil || ctx.Err() != nil {
-			*status = "pending"
-		}
+	if src != nil && !d.currentUpgradeSource(ctx, row.Database, src) {
+		*status = "pending"
 	}
 	if *status == "" {
 		return ScheduleStep{}
