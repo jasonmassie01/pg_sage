@@ -31,7 +31,7 @@ func (s *ScheduleStep) checkSubscriptionHistory(cur *NotifyState,
 	if err != nil {
 		return err
 	}
-	for _, row := range rows {
+	for i, row := range rows {
 		old, err := decodeEvent(row.Payload)
 		if err != nil {
 			return err
@@ -51,7 +51,7 @@ func (s *ScheduleStep) checkSubscriptionHistory(cur *NotifyState,
 			return nil // The next opening after a matching close is new.
 		}
 		if old.Severity == incoming.Severity && interruptibleOpening(old) {
-			return s.knownOpening(row, old, incoming)
+			return s.knownOpening(row, old, incoming, rows[:i])
 		}
 	}
 	return nil
@@ -65,7 +65,8 @@ func sameRepeatTrigger(current, other Event) bool {
 
 // A completed opening still owns its route for later reminders and closure.
 // A worker in flight checks the same original timestamp before it can send.
-func (s *ScheduleStep) knownOpening(row OutboxEntry, old, incoming Event) error {
+func (s *ScheduleStep) knownOpening(row OutboxEntry, old, incoming Event,
+	later []OutboxEntry) error {
 	raw, _ := old.Data[subscriptionQueuedAt].(string)
 	if raw == "" {
 		return nil // Historical events without a queue timestamp.
@@ -91,6 +92,7 @@ func (s *ScheduleStep) knownOpening(row OutboxEntry, old, incoming Event) error 
 			return err
 		}
 		s.State.FirstSentAt, s.State.LastSentAt = row.NextAttemptAt, row.NextAttemptAt
+		s.State.Reminders = 0
 	case "cancelled", "pending":
 		if now.Before(queued.Add(24 * time.Hour)) {
 			return nil
@@ -99,7 +101,44 @@ func (s *ScheduleStep) knownOpening(row OutboxEntry, old, incoming Event) error 
 	case "failed":
 		s.State = cancelSubscriptionOpening(s.State, now)
 	}
+	candidate := s.Entry
 	s.Entry, s.subscriptionPage = nil, false
+	if row.Status == "sent" {
+		return s.restoreReminders(old, later, candidate)
+	}
+	return nil
+}
+
+// Rows are newest first, bounded by the matching opening and close. Keep
+// the opening's first delivery separate from later repeat releases. Only
+// the newest reminder can still owe a retry when the source returns.
+func (s *ScheduleStep) restoreReminders(opening Event, later []OutboxEntry,
+	candidate *OutboxEntry) error {
+	latest := true
+	for _, row := range later {
+		repeat, err := decodeEvent(row.Payload)
+		if err != nil {
+			return err
+		}
+		if repeat.Data["reminder"] != true || !sameRepeatTrigger(opening, repeat) ||
+			!sameSubscriptionEpisode(opening, repeat) {
+			continue
+		}
+		retry := latest && row.Attempts > 0 &&
+			(row.Status == "cancelled" || row.Status == "pending")
+		latest = false
+		if retry {
+			candidate.ID, candidate.Payload = row.ID, row.Payload
+			row.NextAttemptAt = maxTime(candidate.NextAttemptAt, row.NextAttemptAt)
+			candidate.NextAttemptAt = row.NextAttemptAt
+			s.Entry, s.subscriptionPage = candidate, subscriptionPage(opening)
+			s.preserveClosures = true
+		} else if row.Status != "sent" && row.Status != "sending" {
+			continue
+		}
+		s.State.Reminders++
+		s.State.LastSentAt = maxTime(s.State.LastSentAt, row.NextAttemptAt)
+	}
 	return nil
 }
 
@@ -108,7 +147,7 @@ func (s *ScheduleStep) knownOpening(row OutboxEntry, old, incoming Event) error 
 func subscriptionHistory(ctx context.Context, tx pgx.Tx, e OutboxEntry, waiting bool) (
 	[]OutboxEntry, error,
 ) {
-	rows, err := tx.Query(ctx, `/* pg_sage */ SELECT id,status,next_attempt_at,payload
+	rows, err := tx.Query(ctx, `/* pg_sage */ SELECT id,status,next_attempt_at,payload,attempts
 		FROM sage.notification_outbox
 		WHERE database=$1 AND dedup_key=$2 AND channel_id=$3
 		  AND event IN ('finding_opened','finding_resolved','finding_critical')
@@ -122,7 +161,7 @@ func subscriptionHistory(ctx context.Context, tx pgx.Tx, e OutboxEntry, waiting 
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (OutboxEntry, error) {
 		var row OutboxEntry
-		err := r.Scan(&row.ID, &row.Status, &row.NextAttemptAt, &row.Payload)
+		err := r.Scan(&row.ID, &row.Status, &row.NextAttemptAt, &row.Payload, &row.Attempts)
 		return row, err
 	})
 }
