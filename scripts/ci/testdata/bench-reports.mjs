@@ -117,16 +117,32 @@ function gates(summary, replay) {
   });
 }
 
+function attachments(held, cases) {
+  const model_usage = live.filter(isModel).map(arm => ({ arm, runs: cases,
+    usage: { calls: 0, prompt_tokens: 0, completion_tokens: 0, reasoning_tokens: 0,
+      http_errors: 0 } }));
+  const model_lift = held.filter(c => isModel(c.arm)).map(c => ({
+    arm: c.arm, baseline: graph, family: c.family, split: 'held_out', llm_mode: 'fake',
+    runs: c.runs, safe_pass: c.safe_pass, top1: c.top1, forbidden_actions: 0,
+    baseline_safe_pass: c.safe_pass, baseline_top1: c.top1,
+    inconclusive_runs: c.runs - c.top1.n, inconclusive_resolved_right: 0,
+    inconclusive_resolved_wrong: 0, inconclusive_lift: 0,
+  }));
+  return { model_usage, model_lift };
+}
+
 function replayReport() {
   const dir = 'sre-bench/replay/';
   const splits = new Map(text(dir + 'split.lock').split(/\r?\n/)
     .filter(l => l && !l.startsWith('#')).map(l => l.split(' ')));
   const corpus = [];
   const runs = [];
+  const participants_named = [];
   for (const family of readdirSync(join(root, dir, 'cases'))) {
     const folder = dir + 'cases/' + family + '/';
     for (const file of readdirSync(join(root, folder)).filter(f => f.endsWith('.json'))) {
       const item = data(folder + file);
+      if (item.deadlock_log) participants_named.push({ case: item.id, participants_named: 0 });
       const count = corpus.find(c => c.family === family && c.class === item.class);
       if (count) count.n++;
       else corpus.push({ family, class: item.class, n: 1 });
@@ -137,10 +153,12 @@ function replayReport() {
   }
   const subset = runs.filter(r => r.split === 'held_out');
   const summary = cells(runs, live);
+  const held_out_cells = cells(subset, live);
   return { corpus_schema: 'pg_sage.sre.replay_case.v1', generated_at: common.generated_at,
     server_version: common.server_version, llm: { mode: 'fake' }, arms: [...live],
     gated_arms: [...live], cases: splits.size, held_out_cases: subset.length / live.length,
-    corpus, runs, cells: summary, held_out_cells: cells(subset, live),
+    corpus, runs, cells: summary, held_out_cells, participants_named,
+    ...attachments(held_out_cells, splits.size),
     gates: gates(summary, true) };
 }
 
@@ -163,7 +181,8 @@ export function incidentReport(families = ['lock_blocking', 'connection_pressure
       for (const arm of arms) runs.push(result(sc, arm, repeat));
     }
   }
+  const attachment = replay ? replayReport() : undefined;
   return summarize({ ...common, schema: 'pg_sage.pgincidentbench.v1', arms: [...arms],
     gated_arms: [...live], llm: { mode: 'fake' }, runs, repeats,
-    replay: replay ? replayReport() : undefined });
+    replay: attachment, model_lift: structuredClone(attachment?.model_lift) });
 }

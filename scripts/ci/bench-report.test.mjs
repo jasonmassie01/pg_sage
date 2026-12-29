@@ -31,8 +31,8 @@ test('read JSON and Markdown for the requested bench, server, commit and family 
     ['json', 'md'].map(ext => join(env.SAGE_SAFETY_BENCH_REPORT_DIR, 'agentsafetybench.' + ext)));
   for (const major of ['14', '15', '16', '17', '18', '19']) {
     const server = 'PostgreSQL ' + major + '.1 on Linux';
-    verify('incident', { ...incident, server_version: server, replay: undefined },
-      { SAGE_BENCH_REPLAY: '' }, major);
+    verify('incident', { ...incident, server_version: server, replay: undefined,
+      model_lift: undefined }, { SAGE_BENCH_REPLAY: '' }, major);
   }
 });
 
