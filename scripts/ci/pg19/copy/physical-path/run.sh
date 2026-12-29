@@ -144,6 +144,16 @@ phase() {
 inspect_script() {
     local file=$root/copy/update_extensions.sql sum line
     [[ -s $file && -f $file && ! -L $file ]] || fail 'missing update script'
+    # Record only the syntax of the three known fixtures before grading it.
+    # Generated text is never used as input to psql or to the shell.
+    awk '
+        length($0) < 100 && $0 ~ /^[a-zA-Z0-9_" ;\\]+$/ &&
+            $0 ~ /astra_(path|link|island|abort)/ {
+                print "PATH layout", NR, $0
+                next
+            }
+        { print "PATH layout", NR, "other record length", length($0) }
+    ' "$file"
     # Literal allowlist, read only. Feed no generated text to psql or a shell.
     awk '
         NR == 1 && $0 == "\\connect astra_path" { connected=1; next }
