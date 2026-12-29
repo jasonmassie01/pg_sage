@@ -44,7 +44,9 @@ INSERT INTO sage.findings AS f(category, severity, object_type, object_identifie
     detail, recommendation, recommended_sql, rollback_sql, status, last_seen, occurrence_count)
 SELECT $1, 'warning', 'database', $2, $3, $4, $5, '', '', 'open', now(), 1
 WHERE NOT EXISTS (SELECT FROM sage.findings
-    WHERE category=$1 AND object_identifier=$2 AND status<>'open')`
+    WHERE category=$1 AND object_identifier=$2 AND status<>'open'
+      AND (status<>'resolved' OR detail->>'resolved_reason'
+          IS DISTINCT FROM 'superseded_by_proposal'))`
 
 const manualReviewSQL = manualReviewInsert + `
 ON CONFLICT (category, object_identifier) WHERE status='open' DO UPDATE

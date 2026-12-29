@@ -8,6 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const checkUpgrade = "Check the upgraded database before replacing this proposal."
+
 // WithdrawStaleUpgrade records an obsolete generated proposal in the caller's
 // receipt transaction. The plan, rather than a possibly incomplete finding,
 // supplies the identities. A decision or edit by a person ends our authority.
@@ -17,9 +19,11 @@ func WithdrawStaleUpgrade(ctx context.Context, tx pgx.Tx, id int64, version int)
 		return err
 	}
 	n := len(p.Steps)
-	if p.Status != StatusProposed || !p.hasUpgradeSource() || n == 0 ||
-		len(p.Scope.UpgradeTargets) != n || PlanHash(p) != p.PlanHash {
+	if p.Status != StatusProposed || !p.hasUpgradeSource() || p.PauseReason != "" {
 		return nil
+	}
+	if n == 0 || len(p.Scope.UpgradeTargets) != n || PlanHash(p) != p.PlanHash {
+		return setPause(ctx, tx, p, checkUpgrade)
 	}
 	ids := make([]uint32, n)
 	nodes := make([]uint32, n)
@@ -29,7 +33,7 @@ func WithdrawStaleUpgrade(ctx context.Context, tx pgx.Tx, id int64, version int)
 		u := p.Scope.UpgradeTargets[i]
 		name, ok := upgradeObject(s, u.Parent, version)
 		if !u.Valid() || u.Database != db || s.Ordinal != i+1 || !ok {
-			return nil
+			return setPause(ctx, tx, p, checkUpgrade)
 		}
 		ids[i], nodes[i], names[i] = u.Relation, u.Node, name
 	}
@@ -40,7 +44,7 @@ func WithdrawStaleUpgrade(ctx context.Context, tx pgx.Tx, id int64, version int)
 		return fmt.Errorf("read original proposal targets: %w", err)
 	}
 	if !changed {
-		return nil
+		return setPause(ctx, tx, p, checkUpgrade)
 	}
 	return voidLocked(WithActor(ctx, p.CreatedBy), tx, p, "upgrade_target_changed")
 }

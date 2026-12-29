@@ -45,6 +45,7 @@ func receiptState(ctx context.Context, tx pgx.Tx, database string, ch VersionCha
 		return false, false, nil
 	}
 	const lock = `SELECT status, current_setting('server_version_num')::int/10000=$3
+            AND pause_reason=''
         FROM sage.plan WHERE id=$1 AND origin='generator' AND origin_ref=$2 FOR UPDATE`
 	var status changeplan.Status
 	var matching bool
@@ -87,6 +88,8 @@ const withdrawSteps = `WITH inactive AS (
       AND NOT EXISTS (SELECT FROM sage.action_log a WHERE a.finding_id=f.id)
     RETURNING coalesce(f.detail->>'table',f.object_identifier) AS name
     ) SELECT DISTINCT name FROM inactive WHERE EXISTS (
+        SELECT FROM sage.plan WHERE id=$1 AND status='proposed' AND pause_reason<>''
+    ) OR EXISTS (
         SELECT FROM sage.plan_event WHERE plan_id=$1 AND kind='voided'
           AND detail->>'reason'='upgrade_target_changed'
     ) ORDER BY name`
@@ -202,6 +205,13 @@ func (d *postUpgradeDraft) checkExistingWork(ctx context.Context, conn *pgxpool.
 	}
 	d.Operator = append([]string{"Review the existing finding for " + strconv.Quote(conflict) +
 		" before planning more maintenance."}, d.Operator...)
+	for i, finding := range d.Findings {
+		if finding.Ident != conflict {
+			name := d.Plan.Scope.Objects[i]
+			d.Operator = append(d.Operator, "Review the unfinished maintenance for "+
+				strconv.Quote(name)+".")
+		}
+	}
 	d.Findings, d.Plan.Steps = nil, nil
 	return nil
 }

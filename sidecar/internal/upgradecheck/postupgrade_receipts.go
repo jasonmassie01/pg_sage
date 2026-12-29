@@ -23,11 +23,13 @@ func (p *PostUpgrade) pendingReceipts(ctx context.Context) ([]changefeed.Event, 
         WHERE action_log_id IS NULL AND detail ? 'change' AND (
             (category=$1 AND status='pending_proposal' AND recommended_sql='')
             OR (category=$1 AND (`+orphanedCitation+`))
-            OR (category=$1 AND f.status='open' AND f.acted_on_at IS NULL AND EXISTS (
+            OR (category=$1 AND f.acted_on_at IS NULL AND EXISTS (
                 SELECT FROM sage.plan_step s JOIN sage.plan p ON p.id=s.plan_id
                 WHERE s.finding_id=f.id AND p.origin='generator' AND (
-                    p.status IN ('rejected','cancelled','voided','completed','reverted')
-                    OR (p.status='proposed' AND NOT (`+currentStep+`)))))
+                    (f.status='open' AND p.status IN
+                        ('rejected','cancelled','voided','completed','reverted'))
+                    OR (p.status='proposed' AND p.pause_reason=''
+                        AND NOT (`+currentStep+`)))))
             OR (category=$2 AND status='open' AND recommended_sql=''
                 AND detail->>'operator_only'='true'
                 AND `+unsettledReview+` AND (NOT (detail ? 'proposal_id')
