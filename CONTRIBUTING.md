@@ -193,9 +193,10 @@ host clock.
 
 On a machine without cgo (Windows, for example), `scripts/ci/local-linux-suite.sh
 <out-dir> [majors...]` runs the test job's suite command on Linux, with cgo and
-`-race`, once per PostgreSQL major (default 14, 15 and 17; PostgreSQL 17 also
-runs the e2e step). Then it runs the skip budget (and, on PostgreSQL 17, the
-coverage floors) and writes `<out-dir>/summary.md`, which lists every failure,
+`-race`, once per PostgreSQL major (default 14, 15 and 17). On PostgreSQL 17
+and 19, full runs also execute the tagged end-to-end suite. Both majors check
+coverage floors even on scoped runs. Every major runs the skip budget.
+The runner writes `<out-dir>/summary.md`, which lists every failure,
 data race, UNLISTED skip and package under its floor.
 It uses local images only and never pulls one. `GO_IMAGE` needs gcc and a
 race runtime that links. The default, `golang:1.27.5-alpine3.24`, has no gcc,

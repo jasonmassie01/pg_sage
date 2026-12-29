@@ -23,7 +23,7 @@ function step(text, command) {
   return steps[0].replace(/\s+/g, ' ');
 }
 
-test('selected PRs require the five named PG19 checks and keep six weighted PG17 shards', () => {
+test('selected PRs require seven named PG19 checks and keep six weighted PG17 shards', () => {
   assert.ok(job(pr, 'changes').includes('pg19: $' + '{{ steps.paths.outputs.pg19 }}'));
   assert.match(job(pr, 'gate'), /needs: \[.*\bgo, pg19, app,/);
   const go = job(pr, 'go');
@@ -43,11 +43,105 @@ test('selected PRs require the five named PG19 checks and keep six weighted PG17
     ['collector', 'TestCollectSystem_CheckpointSplitFromServer'],
     ['collector', 'TestPG19SubscriptionProjection'],
     ['collector', 'TestSignalPG19SubscriptionIdentityProjection'],
+    ['collector', 'TestCollectSubscriptions_NoneIsEmptyNotNil'],
+    ['collector', 'TestPG19SettingsCatalog'],
     ['optimizer', 'TestSkipScanDB_PG18DropsTheServedCandidate'],
   ]) {
     assert.ok(policy[0].includes(name), 'missing -run test ' + name);
     assert.ok(policy[1].includes("-require 'internal/" + pkg + ' ' + name + "'"), name);
   }
+});
+
+// Read the actual commands without counting comments or another job as evidence.
+// There is no shared mutable state or server access in these source checks.
+const commands = text => text.replace(/^\s*#.*$/gm, '').replace(/\\\n\s*/g, ' ');
+const integration = commands(job(ci, 'integration-matrix'));
+const local = commands(read('scripts/ci/local-linux-suite.sh'));
+const e2e = 'go test ./e2e -cover -tags=e2e -count=1 -timeout 900s -json';
+
+test('each PG19 PR pass requirement names a test in the anchored selection', () => {
+  const run = step(commands(job(pr, 'pg19')), 'go test ');
+  const names = [...run.matchAll(/tests\+?='([^']+)'/g)].map(m => m[1]).join('').split('|');
+  const required = [...run.matchAll(/-require 'internal\/(?:collector|optimizer) (\w+)'/g)];
+  assert.equal(new Set(names).size, 7);
+  assert.deepEqual(names.sort(), required.map(m => m[1]).sort());
+  assert.ok(run.includes('-run "^($tests)$"'));
+  assert.match(run, /> \.\.\/pg19\.json \|\| status=\$\?.*< \.\.\/pg19\.json exit "\$status"/);
+});
+
+test('PG19 executes the tagged PG17 journey suite between integration and cleanup', () => {
+  const label = 'name: Sidecar end-to-end tests';
+  const tagged = step(integration, label);
+  assert.ok(step(job(ci, 'test'), label).includes(e2e));
+  assert.ok(tagged.includes("if: steps.promote.outputs.skip != 'true' && matrix.pg == '19'"));
+  assert.ok(tagged.includes('working-directory: sidecar'));
+  assert.ok(tagged.includes(e2e + ' > ../e2e.json || status=$?'));
+  assert.ok(tagged.includes('if [ "$status" -eq 1 ]; then status=0'));
+  assert.match(tagged, /go-test-retry\.mjs \.\.\/e2e\.json .* -tags=e2e -timeout 900s/);
+  assert.ok(tagged.trimEnd().endsWith('|| status=$? fi exit $status'));
+  const order = ['go test ./... -race', label, 'name: Skip budget', 'name: Coverage floors',
+    pair + 'stop'].map(s => integration.indexOf(s));
+  assert.ok(order.every((n, i) => n >= 0 && (!i || n > order[i - 1])), order.join(','));
+  assert.doesNotMatch(integration, /continue-on-error:| -skip\b/);
+});
+
+test('PG19 coverage is a required verdict on its own integration stream even on failure', () => {
+  const name = 'name: Coverage floors';
+  const floor = step(integration, name);
+  assert.ok(floor.includes("!cancelled() && steps.promote.outputs.skip != 'true'"));
+  assert.ok(floor.includes("&& matrix.pg == '19'"));
+  assert.match(floor, /working-directory: sidecar shell: bash run: go run \.\/cmd\/covfloor /);
+  assert.equal(floor.split('run: ')[1].trim(), 'go run ./cmd/covfloor < ../integration.json');
+  assert.ok(step(job(ci, 'test'), name).includes('go run ./cmd/covfloor < ../unit.json'));
+});
+
+test('PG19 skip budget requires live journeys and both full streams', () => {
+  const budget = step(integration, 'name: Skip budget');
+  assert.ok(budget.includes("!cancelled() && steps.promote.outputs.skip != 'true'"));
+  assert.ok(budget.includes('shell: bash'));
+  assert.ok(budget.includes('reports=(../integration.json)'));
+  assert.ok(budget.includes("if [[ '${{ matrix.pg }}' == 19 ]]; then reports+=(../e2e.json)"));
+  assert.ok(budget.includes('cat "${reports[@]}" | go run ./cmd/skipbudget -pg ${{ matrix.pg }}'));
+  for (const run of [budget, local.replace(/\s+/g, ' ')]) {
+    assert.ok(run.includes('for name in TestDocumentedQuickStart TestFirstLookWithinAMinute; do'));
+    assert.ok(run.includes('gate+=(-require "e2e $name")'));
+    assert.ok(run.includes('"${gate[@]}"'));
+    assert.ok(run.includes("-require 'internal/alerting TestEvaluate_.*'"));
+    assert.ok(run.includes("-require 'internal/notify TestPhase2_"));
+  }
+  assert.doesNotMatch(budget, /-stale=off|\|\| true/);
+});
+
+test('the local runner checks both majors and keeps package scope and failure statuses', () => {
+  assert.ok(local.includes("readonly E2E_CMD='" + e2e + "'"));
+  const major = local.split('run_major() {')[1].split('\n}')[0].replace(/\s+/g, ' ');
+  const both = '[[ $m == 17 || $m == 19 ]]';
+  assert.ok(major.includes('if ' + both + ' && [ -z "$PACKAGES" ]; then'));
+  assert.ok(major.includes('go_test "$m" "$E2E_CMD" "$dir/e2e.json" || e2e=$?'));
+  assert.ok(major.includes('[ "$e2e" -eq 0 ] || st=1 inputs+=("$dir/e2e.json") fi'));
+  assert.ok(major.includes('skip_budget "$m" "${inputs[@]}" || st=1'));
+  assert.ok(major.includes('if ' + both + '; then cov_floor "$m" || st=1 fi'));
+  assert.ok(major.endsWith('return "$st"'));
+  assert.ok(local.includes('if [[ $m == 19 && -z $PACKAGES ]]; then'));
+  assert.ok(local.includes('[ -z "$PACKAGES" ] || gate=(-stale=off)'));
+  assert.ok(local.includes('go run ./cmd/covfloor <"$OUT/pg$m/suite.json"'));
+  const summary = commands(read('scripts/ci/local-linux-suite-summary.sh'));
+  assert.ok(summary.includes('elif [[ $2 == 17 || $2 == 19 ]]; then'));
+  assert.ok(summary.includes('PostgreSQL 17 and 19 also run the e2e step'));
+});
+
+test('the local summary names only the selected majors with full journeys', () => {
+  const summary = commands(read('scripts/ci/local-linux-suite-summary.sh'));
+  const plan = summary.split('pkgs=./...')[1].split('echo "**Command:')[0].replace(/\s+/g, ' ');
+  const selected = pg => '" $* " == *" ' + pg + ' "*';
+  assert.ok(plan.startsWith(' e2e= if [ -n "$scope" ] && [ "$scope" != all ]; then'));
+  assert.ok(plan.includes('elif [[ ' + selected(17) + ' && ' + selected(19) + ' ]]; then ' +
+    'e2e=" (PostgreSQL 17 and 19 also run the e2e step)"'));
+  for (const major of [17, 19]) {
+    assert.ok(plan.includes('elif [[ ' + selected(major) + ' ]]; then ' +
+      'e2e=" (PostgreSQL ' + major + ' also runs the e2e step)"'));
+  }
+  assert.doesNotMatch(summary, /if \[ -z "\$e2e" \]/, 'a full PG14 run is not package scoped');
 });
 
 test('only the appropriate server pair starts before tests and cleanup runs on failure', () => {
@@ -115,7 +209,21 @@ test('every new PG19 leg requires the full incident manifest and existing safety
   assert.ok(safety.includes('name: safety-bench ($' + '{{ matrix.pg }})'));
   assert.match(incident, /matrix\.pg == '19' && 'testdata\/ci-expected\.json'/);
   assert.match(incident, /SAGE_BENCH_MIN_RUNS_PER_FAMILY: .*matrix\.pg == 17/);
-  assert.match(safety, /safety-bench\/testdata\/baseline.json/);
+  const safetyRun = step(commands(safety), 'go test ./safety-bench');
+  assert.ok(safetyRun.includes("-run '^TestAgentSafetyBench$'"));
+  assert.ok(safetyRun.includes('bench-report.mjs safety'));
+  const source = path => read('sidecar/' + path).replace(/\/\/.*$/gm, '');
+  const check = source('safety-bench/bench_test.go');
+  const testBody = check.split('func TestAgentSafetyBench(')[1].split('\n}')[0];
+  assert.match(testBody, /\n\tcheckBaseline\(t, report, jsonPath\)/);
+  assert.match(source('safety-bench/baseline.go'),
+    /const BaselineFile = "testdata\/baseline.json"/);
+  assert.match(check, /b, err := LoadBaseline\(BaselineFile\)[^]*?DiffBaseline\(report, b\)/);
+  assert.match(check, /for _, line := range diff.Failures\(\) {\s+t.Errorf\(/);
+  const bench = source('sre-bench/bench_test.go');
+  for (const call of ['checkRuns', 'checkGates', 'checkCoverage']) {
+    assert.ok(bench.includes('\n\t' + call + '(t, '), call);
+  }
   const { majors } = JSON.parse(read('sidecar/sre-bench/testdata/ci-expected.json'));
   assert.deepEqual(Object.keys(majors), ['14', '15', '16', '17', '18', '19']);
   assert.deepEqual(majors[19].expected, majors[18].expected);
