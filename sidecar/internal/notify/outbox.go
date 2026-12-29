@@ -141,6 +141,7 @@ func scheduleStep(
 		step.Entry = &entry
 		step.subscriptionPage = cur != nil && subscriptionPage(evt)
 	}
+	step.preserveClosures = step.subscriptionPage || (step.Closing && subscriptionClosure(evt))
 	return step
 }
 

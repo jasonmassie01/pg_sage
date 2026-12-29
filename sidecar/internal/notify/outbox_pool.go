@@ -129,7 +129,7 @@ func applyStep(ctx context.Context, tx pgx.Tx, key StateKey, step ScheduleStep) 
 			SET status = 'cancelled'
 			WHERE database = $1 AND dedup_key = $2 AND channel_id = $3
 			  AND status = 'pending' AND (NOT $4::boolean OR event <> 'finding_resolved')`,
-			key.Database, key.DedupKey, key.ChannelID, step.subscriptionPage); err != nil {
+			key.Database, key.DedupKey, key.ChannelID, step.preserveClosures); err != nil {
 			return fmt.Errorf("cancel pending notifications: %w", err)
 		}
 	}
