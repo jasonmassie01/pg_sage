@@ -75,9 +75,16 @@ func lintFindings(rep migration.Report) []lintFinding {
 			out = append(out, lintFinding{"statement_review", st.Verdict, st.Note, line})
 		}
 	}
-	if len(out) == 0 && rep.Verdict == migration.VerdictReview {
-		out = append(out, lintFinding{"migration_review", rep.Verdict,
-			strings.Join(rep.Notes, " "), 1})
+	return withInputWarning(out, rep)
+}
+
+func withInputWarning(out []lintFinding, rep migration.Report) []lintFinding {
+	warning := rep.InputWarning
+	if warning == "" && len(out) == 0 && rep.Verdict == migration.VerdictReview {
+		warning = strings.Join(rep.Notes, " ")
+	}
+	if warning != "" {
+		out = append(out, lintFinding{"migration_review", migration.VerdictReview, warning, 1})
 	}
 	return out
 }

@@ -61,6 +61,8 @@ type Report struct {
 	RowThreshold int64             `json:"row_threshold"`
 	Statements   []StatementReview `json:"statements"`
 	Notes        []string          `json:"notes,omitempty"`
+	// InputWarning is also present in Notes. Keep the existing JSON contract.
+	InputWarning string `json:"-"`
 }
 
 // StatementReview is one statement of the migration.

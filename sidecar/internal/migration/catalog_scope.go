@@ -74,14 +74,17 @@ const (
 	staleRelation = staleColumns | staleRows
 )
 
-// Changes are appended only after reading a statement. Transaction and savepoint
-// snapshots retain the previous length. Rollback discards the suffix, including
-// changes to both sides of a rename. A blank component can match any such name.
+// Savepoints retain a prefix of the slice. Once a statement is recorded, its
+// deltas are immutable. A refresh keeps the last node so it can follow previous
+// even if rollback reuses the slice. A blank component matches any such name.
 type catalogDelta struct {
 	scriptRelation
-	column  string
-	stale   staleFacts
-	columns map[string]string
+	column    string
+	stale     staleFacts
+	columns   map[string]string
+	previous  *catalogDelta
+	renamedTo string
+	keepsKey  bool
 }
 
 func (d catalogDelta) matches(rel scriptRelation) bool {
@@ -106,16 +109,26 @@ func (s waitState) changed(rel scriptRelation, column string) staleFacts {
 	return stale
 }
 
-func (s *waitState) mark(rel scriptRelation, stale staleFacts) {
-	s.changes = append(s.changes, catalogDelta{scriptRelation: rel, stale: stale})
+func (s waitState) lastChange() *catalogDelta {
+	if len(s.changes) == 0 {
+		return nil
+	}
+	return s.changes[len(s.changes)-1]
 }
 
-func (s *waitState) recordChanges(t scriptTokens) {
+func (s *waitState) mark(rel scriptRelation, stale staleFacts) *catalogDelta {
+	d := &catalogDelta{scriptRelation: rel, stale: stale, previous: s.lastChange()}
+	s.changes = append(s.changes, d)
+	return d
+}
+
+func (s *waitState) recordChanges(stmt string, t scriptTokens) {
 	switch {
-	case t.take("alter", "table"), t.take("alter", "materialized", "view"), t.take("alter", "view"),
-		t.take("alter", "index"):
-		s.alterRelation(t)
-	case t.take("alter", "schema"), t.take("drop", "schema"):
+	case t.take("alter", "table"), t.take("alter", "materialized", "view"), t.take("alter", "view"):
+		s.alterRelation(t, false)
+	case t.take("alter", "index"):
+		s.alterRelation(t, true)
+	case t.take("alter", "schema"):
 		t.take("if", "exists")
 		s.mark(scriptRelation{schema: t.name()}, staleRelation)
 		if t.take("rename", "to") {
@@ -123,11 +136,11 @@ func (s *waitState) recordChanges(t scriptTokens) {
 		}
 	case t.take("create"):
 		s.createRelation(t, false)
+	case t.take("drop", "schema"):
+		s.dropNames(stmt, t, true)
 	case t.take("drop", "table"), t.take("drop", "materialized", "view"), t.take("drop", "view"),
 		t.take("drop", "index"):
-		t.take("concurrently")
-		t.take("if", "exists")
-		s.markRelations(t, staleRelation)
+		s.dropNames(stmt, t, false)
 	case t.take("truncate"):
 		t.take("table")
 		s.markRelations(t, staleRows)
@@ -150,6 +163,39 @@ func (s *waitState) recordChanges(t scriptTokens) {
 		s.queryChanges(t, false)
 	case t.take("with"):
 		s.queryChanges(t, true)
+	}
+}
+
+// A Unicode escape can span multiple tokens. Read the entire parsed list so
+// that a name in another schema cannot hide a later target after the comma.
+func (s *waitState) dropNames(stmt string, t scriptTokens, schemas bool) {
+	if t.containsClause("u", "&") || parserAvailable && t.containsClause(",") {
+		tree, err := parseStatement(stmt)
+		if err != nil || len(tree.GetStmts()) != 1 {
+			s.mark(scriptRelation{}, staleRelation)
+			return
+		}
+		for _, obj := range tree.GetStmts()[0].GetStmt().GetDropStmt().GetObjects() {
+			if schemas {
+				s.mark(scriptRelation{schema: obj.GetString_().GetSval()}, staleRelation)
+			} else {
+				schema, table := dropTarget(obj)
+				s.mark(scriptRelation{schema, table}, staleRelation)
+			}
+		}
+		return
+	}
+	t.take("concurrently")
+	t.take("if", "exists")
+	if !schemas {
+		s.markRelations(t, staleRelation)
+		return
+	}
+	for {
+		s.mark(scriptRelation{schema: t.name()}, staleRelation)
+		if !t.take(",") {
+			return
+		}
 	}
 }
 
@@ -189,11 +235,13 @@ func (s *waitState) createRelation(t scriptTokens, selectInto bool) {
 	t.take("unique")
 	if t.take("index") {
 		t.take("concurrently")
-		t.take("if", "not", "exists")
+		conditional := t.take("if", "not", "exists")
 		index := t.name()
 		if t.take("on") {
 			t.take("only")
-			s.mark(scriptRelation{t.relation().schema, index}, staleRelation)
+			// A conditional build cannot replace an existing qualifying key.
+			name := scriptRelation{t.relation().schema, index}
+			s.mark(name, staleRelation).keepsKey = conditional
 		}
 		return
 	}
@@ -204,14 +252,14 @@ func (s *waitState) createRelation(t scriptTokens, selectInto bool) {
 		if temp {
 			rel.schema = "pg_temp"
 		}
-		s.mark(rel, staleRelation)
+		d := s.mark(rel, staleRelation)
 		if table && !conditional && !temp && !selectInto {
-			s.changes[len(s.changes)-1].columns = declaredColumns(t)
+			d.columns = declaredColumns(t)
 		}
 	}
 }
 
-func (s *waitState) alterRelation(t scriptTokens) {
+func (s *waitState) alterRelation(t scriptTokens, index bool) {
 	t.take("if", "exists")
 	t.take("only")
 	t.take("(")
@@ -222,9 +270,13 @@ func (s *waitState) alterRelation(t scriptTokens) {
 	case rel.table == "":
 		s.mark(scriptRelation{}, staleRelation)
 	case t.take("rename", "to"):
-		s.mark(rel, staleRelation)
+		old := s.mark(rel, staleRelation)
 		rel.table = t.name()
-		s.mark(rel, staleRelation)
+		next := s.mark(rel, staleRelation)
+		if index && rel.table != "" && len(t) == 0 {
+			old.renamedTo = rel.table
+			next.keepsKey = true
+		}
 	case t.take("set", "schema"):
 		// Moving a table also moves the indexes whose names we cannot
 		// infer from this statement. Keep table evidence separate.
@@ -264,7 +316,7 @@ func (s *waitState) columnChanges(rel scriptRelation, t scriptTokens) {
 
 func (s *waitState) columnChange(rel scriptRelation, t scriptTokens) {
 	mark := func(name string) {
-		s.changes = append(s.changes, catalogDelta{rel, name, staleColumns, nil})
+		s.mark(rel, staleColumns).column = name
 	}
 	switch {
 	case t.take("rename"):

@@ -5,6 +5,7 @@ import "context"
 type refreshRelation struct {
 	scriptRelation
 	database string
+	changes  *catalogDelta
 }
 
 // Let the grammar decode Unicode escapes, including those in schema names.
@@ -16,8 +17,10 @@ func (t scriptTokens) refreshName(stmt string) refreshRelation {
 			return refreshRelation{}
 		}
 		r := tree.GetStmts()[0].GetStmt().GetRefreshMatViewStmt().GetRelation()
-		return refreshRelation{scriptRelation{r.GetSchemaname(), r.GetRelname()},
-			r.GetCatalogname()}
+		return refreshRelation{
+			scriptRelation: scriptRelation{r.GetSchemaname(), r.GetRelname()},
+			database:       r.GetCatalogname(),
+		}
 	}
 	var rel refreshRelation
 	rel.table = t.name()
@@ -68,7 +71,31 @@ func (s waitState) refreshTarget(stmt string, t scriptTokens) (*refreshRelation,
 	if s.changed(rel.scriptRelation, "") != 0 {
 		return &rel, "Recheck the view and its unique index after the preceding change."
 	}
+	rel.changes = s.lastChange()
 	return &rel, ""
+}
+
+// Trace losses back to the original catalog names only for this probe. A
+// qualified rename frees the old name, so a later drop of that name cannot
+// affect the renamed key. An unqualified rename may refer to another schema.
+func (rel refreshRelation) lostKeys() []string {
+	lost := make(map[string]bool)
+	for d := rel.changes; d != nil; d = d.previous {
+		if d.keepsKey || d.stale&(staleColumns|staleIndexes) == 0 ||
+			!d.matches(scriptRelation{schema: rel.schema}) {
+			continue
+		}
+		if d.renamedTo == "" || lost[d.renamedTo] {
+			lost[d.table] = true
+		} else if d.schema != "" {
+			delete(lost, d.table)
+		}
+	}
+	names := make([]string, 0, len(lost))
+	for name := range lost {
+		names = append(names, name)
+	}
+	return names
 }
 
 // PostgreSQL needs an immediate unique B-tree index of ordinary columns
@@ -82,6 +109,7 @@ SELECT $3::text = '' OR $3 = pg_catalog.current_database()::text, EXISTS (
     JOIN pg_catalog.pg_am am ON am.oid = idx.relam
     WHERE n.nspname = $1 AND v.relname = $2 AND v.relkind = 'm'
       AND v.relispopulated AND am.amname = 'btree'
+      AND idx.relname::text <> ALL (coalesce($4::text[], '{}'::text[]))
       AND i.indisunique AND i.indisvalid AND i.indisready AND i.indimmediate
       AND i.indpred IS NULL AND i.indexprs IS NULL
       AND i.indnatts > 0 AND 0 < ALL (i.indkey))`
@@ -99,7 +127,7 @@ func (ra *RiskAssessor) checkTarget(ctx context.Context, st ClassifiedStatement)
 	}
 	var current, ok bool
 	err := ra.catalog().QueryRow(ctx, canRefreshSQL, rel.schema, rel.table,
-		rel.database).Scan(&current, &ok)
+		rel.database, rel.lostKeys()).Scan(&current, &ok)
 	if err != nil {
 		return "The view could not be checked. Retry the catalog read.", err
 	}

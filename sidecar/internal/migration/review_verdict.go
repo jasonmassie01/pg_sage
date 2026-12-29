@@ -65,9 +65,10 @@ func finishReport(rep *Report, cls Classification) {
 			rep.Statements[i].GuardedRewrite = ""
 		}
 		rep.Verdict = worstVerdict(rep.Verdict, VerdictReview)
-		rep.Notes = append(rep.Notes, "The SQL could not be tokenized: it ends inside a "+
-			"literal, quoted identifier, dollar-quoted body or comment, which can hide "+
-			"statements. Review it.")
+		rep.InputWarning = "The SQL could not be tokenized because it ends inside a " +
+			"literal, quoted identifier, dollar-quoted body or comment. Check for hidden " +
+			"statements before running it."
+		rep.Notes = append(rep.Notes, rep.InputWarning)
 	}
 	if n := cls.Unrecognized(); n > 0 {
 		rep.Notes = append(rep.Notes, unrecognizedNote(n, cls.Degraded))
