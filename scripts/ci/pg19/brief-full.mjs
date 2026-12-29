@@ -1,4 +1,5 @@
 import { chromium } from '@playwright/test'
+import { captureGuide } from './brief-guide.mjs'
 
 const major = Number(process.argv[2])
 const origin = 'http://127.0.0.1:56043'
@@ -227,6 +228,7 @@ async function observe(page, b, expected, width) {
   await displayedPlan(page, b, expected, physical)
   const risk = await displayedTable(page, b.replica_identity, expected, physical)
   const value = await displayedSetting(page, b.settings, physical)
+  await captureGuide(page, step, width)
   audit.Readings.push([b.brief_id, width, b.replica_identity.status, risk, b.settings.status,
     value].join('-'))
 }

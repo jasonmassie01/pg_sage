@@ -1,4 +1,5 @@
 import { chromium } from '@playwright/test'
+import { captureGuide } from './brief-guide.mjs'
 
 const major = Number(process.argv[2])
 const origin = 'http://127.0.0.1:56043'
@@ -363,6 +364,7 @@ async function observe(page) {
       checkPaths(kind, target, shown)
       const screen = await settingsEvidence(page, plan, shown, width)
       await publicationEvidence(page, plan, shown, width, screen)
+      await captureGuide(page, step, width)
     }
     requireValue(apiCalls === step && !audit.pageErrors, 'unexpected-traffic')
     audit.views++

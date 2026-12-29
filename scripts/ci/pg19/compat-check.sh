@@ -292,6 +292,11 @@ build_brief_page() {
   cp "$files/brief_full_test.go.txt" "$full"
   cp "$files/brief_full_writes_test.go.txt" "$writes"
   cp "$files/brief-full.mjs" sidecar/web/
+  local guide=sidecar/internal/api/brief_guide_test.go
+  [[ ! -e "$guide" && ! -L "$guide" ]]
+  [[ ! -e sidecar/web/brief-guide.mjs && ! -L sidecar/web/brief-guide.mjs ]]
+  cp "$files/brief_guide_test.go.txt" "$guide"
+  cp "$files/brief-guide.mjs" sidecar/web/
   mkdir sidecar/web/brief-view sidecar/web/brief-capture
   cp "$files/brief-index.html" sidecar/web/brief-view/index.html
   cp "$files/brief-entry.jsx" sidecar/web/brief-view/entry.jsx

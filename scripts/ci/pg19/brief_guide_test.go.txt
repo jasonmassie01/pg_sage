@@ -1,0 +1,388 @@
+//go:build linux
+
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"testing"
+
+	uc "github.com/pg-sage/sidecar/internal/upgradecheck"
+)
+
+// An independent copy contract. Freeze before running either application revision.
+const guideOld = "Upgrade a copy. Rehearse each planned extension change, " +
+	"refresh statistics and compare your ten most used queries before proceeding."
+
+const guideExtra = " Compare pg_column_compression on stored, non-NULL column values. " +
+	"Check old values, INSERT ... SELECT copies and regenerated values. " +
+	"Copied values can retain their compression. A NULL result means uncompressed. " +
+	"Small values and EXTERNAL storage can explain it. For new input, check column " +
+	"overrides and run SHOW default_toast_compression in the writing session. " +
+	"PostgreSQL 19 defaults to lz4 when available, otherwise pglz."
+
+const guideScope = "These are instructions. pg_sage will not perform the upgrade."
+
+var guideKeywords = regexp.MustCompile(
+	"(?i)pg_column_compression|default_toast_compression|compress\\w*|lz4|pglz|\\bTOAST\\b")
+
+var guideSteps = [...]string{"resolve_blockers", "extension_path", "reindex_plan",
+	"slot_plan", "rehearsal", "cutover", "post_upgrade"}
+
+var guideTitles = [...]string{"Resolve the blockers", "Prepare each extension's path",
+	"Plan the collation reindex", "Plan each logical slot and subscription",
+	"Try the upgrade on a copy first", "Cut over", "After the upgrade"}
+
+type guideRow struct {
+	Header, Detail     string
+	Left, Right, Lines int
+	Visible            bool
+}
+
+type guideScreen struct {
+	Viewport          int
+	Scope             string
+	Receipts, Outside []string
+	Rows              []guideRow
+}
+
+func guidePlan(steps []uc.ChecklistStep, method string) string {
+	if len(steps) != len(guideSteps) {
+		return "count"
+	}
+	for i, s := range steps {
+		owner := "operator"
+		if i == 2 || i == 6 {
+			owner = "pg_sage"
+		}
+		if s.Order != i+1 || s.Step != guideSteps[i] || s.Title != guideTitles[i] ||
+			s.Owner != owner || strings.TrimSpace(s.Detail) == "" {
+			return fmt.Sprintf("step-%d", i+1)
+		}
+		if i != 4 && guideKeywords.MatchString(s.Detail) {
+			return "misplaced"
+		}
+	}
+	rehearsal := guideOld
+	stats := "ANALYZE every database. Check extension versions against the rehearsal. " +
+		"Run the reindex steps before REFRESH COLLATION VERSION."
+	if method == uc.PGUpgrade {
+		rehearsal += guideExtra
+		stats = "pg_upgrade normally carries most optimizer statistics to PostgreSQL 19. " +
+			"Check for gaps and " + stats
+	}
+	if steps[4].Detail != rehearsal {
+		return "rehearsal"
+	}
+	cutover := "the upgrade itself stays with the operator: run " + method +
+		" to PostgreSQL 19 in a window; pg_sage does not run it"
+	if steps[5].Detail != cutover || steps[6].Detail != stats {
+		return "handoff"
+	}
+	return ""
+}
+
+func guideView(s guideScreen, steps []uc.ChecklistStep, id, width int) string {
+	if s.Viewport != width || s.Scope != guideScope || len(s.Rows) != len(guideSteps) ||
+		len(steps) != len(s.Rows) || len(s.Receipts) != 1 ||
+		s.Receipts[0] != fmt.Sprintf("Saved as revision %d.", id) {
+		return "layout-or-revision"
+	}
+	if s.Outside == nil || len(s.Outside) != 0 {
+		return "stale"
+	}
+	for i, row := range s.Rows {
+		step := steps[i]
+		title, owner := step.Title, step.Owner
+		if owner == "operator" {
+			owner = "You"
+		}
+		if step.Step == "post_upgrade" {
+			title = "Afterwards"
+		}
+		if row.Header != title+" · "+owner || row.Detail != step.Detail {
+			return fmt.Sprintf("content-%d", i+1)
+		}
+		if !row.Visible || row.Lines < 1 || row.Left < -1 ||
+			row.Right <= row.Left || row.Right > width+1 {
+			return fmt.Sprintf("clipped-%d", i+1)
+		}
+	}
+	if width == 390 && s.Rows[4].Lines < 2 {
+		return "nowrap"
+	}
+	return ""
+}
+
+func guideRead(root *os.Root, id, width int) (guideScreen, error) {
+	var screen guideScreen
+	name := fmt.Sprintf("guide-%d-%d.json", id, width)
+	info, err := root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 8192 {
+		return screen, fmt.Errorf("invalid guide capture %d/%d: %T", id, width, err)
+	}
+	file, err := root.Open(name)
+	if err != nil {
+		return screen, err
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, 8193))
+	closed := file.Close()
+	if err != nil || closed != nil || int64(len(raw)) != info.Size() {
+		return screen, fmt.Errorf("guide read %d/%d: %T/%T", id, width, err, closed)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&screen) != nil || dec.Decode(new(json.RawMessage)) != io.EOF {
+		return screen, fmt.Errorf("malformed guide capture %d/%d", id, width)
+	}
+	return screen, nil
+}
+
+type guideAudit struct {
+	t        *testing.T
+	texts    map[string]int
+	major    int
+	problems int
+	physical int
+	screens  int
+}
+
+// A single dictionary per job preserves the actual text of all three sources.
+// No hashes, credentials, DOM dump or client logs enter these receipts.
+func (g *guideAudit) emit(v interface{}) {
+	data, err := json.Marshal(v)
+	if err != nil || len(data) > 896 {
+		g.t.Fatalf("invalid guide receipt size %d: %T", len(data), err)
+	}
+	g.t.Logf("BRIEFPAGE_GUIDE %s", data)
+}
+
+func (g *guideAudit) ref(text string) int {
+	if id, ok := g.texts[text]; ok {
+		return id
+	}
+	id := len(g.texts) + 1
+	g.texts[text] = id
+	g.emit(struct {
+		Kind string
+		ID   int
+		Text string
+	}{"text", id, text})
+	return id
+}
+
+func (g *guideAudit) plan(kind string, id int, method string, steps []uc.ChecklistStep) {
+	var orders, titles, details []int
+	var names, owners []string
+	for _, s := range steps {
+		orders = append(orders, s.Order)
+		names = append(names, s.Step)
+		owners = append(owners, s.Owner)
+		titles = append(titles, g.ref(s.Title))
+		details = append(details, g.ref(s.Detail))
+	}
+	issue := guidePlan(steps, method)
+	if issue != "" {
+		g.problems++
+	}
+	g.emit(struct {
+		Kind, Method, Issue     string
+		Revision                int
+		Orders, Titles, Details []int
+		Names, Owners           []string
+	}{kind, method, issue, id, orders, titles, details, names, owners})
+}
+
+func (g *guideAudit) screen(s guideScreen, id, width int, api []uc.ChecklistStep) int {
+	issue := guideView(s, api, id, width)
+	want := guideOld
+	if fullKey(id-1, g.major)[0] == uc.PGUpgrade {
+		want += guideExtra
+	}
+	advice := len(s.Rows) == 7 && s.Rows[4].Visible && s.Rows[4].Detail == want
+	if issue != "" || !advice {
+		g.problems++
+	}
+	var headers, details, lines, left, right []int
+	var visible []bool
+	for _, row := range s.Rows {
+		headers = append(headers, g.ref(row.Header))
+		details = append(details, g.ref(row.Detail))
+		lines = append(lines, row.Lines)
+		left = append(left, row.Left)
+		right = append(right, row.Right)
+		visible = append(visible, row.Visible)
+	}
+	g.emit(struct {
+		Kind, Issue               string
+		AdviceOK                  bool
+		Revision, Width, Viewport int
+		Scope                     int
+		Receipts, Outside         []string
+		Headers, Details, Lines   []int
+		Left, Right               []int
+		Visible                   []bool
+	}{"screen", issue, advice, id, width, s.Viewport, g.ref(s.Scope),
+		s.Receipts, s.Outside, headers, details, lines, left, right, visible})
+	g.screens++
+	if len(lines) == len(guideSteps) {
+		return lines[4]
+	}
+	return 0
+}
+
+// Compare JSONB to the actual response bytes, then read the saved checklist itself.
+// This runs after the original history and stability checks. Nothing is written.
+func (g *guideAudit) revision(src opDatabase, root *os.Root, wire []byte, id int) {
+	var view upgradeBriefView
+	key := fullKey(id-1, src.major)
+	if json.Unmarshal(wire, &view) != nil || view.BriefID != int64(id) ||
+		view.Method != key[0] || view.TargetDatabase != key[1] ||
+		view.Source.Major != src.major || view.Target.Major != 19 || !view.Stored {
+		g.t.Fatalf("invalid guide API identity at revision %d", id)
+	}
+	if view.Method == uc.PGUpgrade {
+		g.physical++
+	}
+	g.plan("api", id, view.Method, view.Checklist)
+	const query = `SELECT brief->'checklist', (brief->'checklist') = ($4::jsonb->'checklist')
+        FROM sage.upgrade_briefs WHERE database=$1 AND target_major=$2 AND id=$3`
+	var raw []byte
+	var exact bool
+	row := src.pool.QueryRow(src.ctx, query, src.name, 19, view.BriefID, string(wire))
+	var saved []uc.ChecklistStep
+	if err := row.Scan(&raw, &exact); err != nil || json.Unmarshal(raw, &saved) != nil {
+		g.t.Fatalf("invalid guide history at revision %d: %T", id, err)
+	}
+	g.plan("saved", id, view.Method, saved)
+	mobile, wide := g.width(root, id, 390, view.Checklist), g.width(root, id, 1280, view.Checklist)
+	typed := reflect.DeepEqual(saved, view.Checklist)
+	if !typed || !exact || mobile <= wide {
+		g.problems++
+	}
+	g.emit(struct {
+		Kind, Method, Peer    string
+		Revision, PG, Target  int
+		JSONEqual, TypedEqual bool
+		MoreLinesAt390        bool
+	}{"compare", view.Method, view.TargetDatabase, id, src.major, 19, exact, typed, mobile > wide})
+}
+
+func (g *guideAudit) width(root *os.Root, id, width int, api []uc.ChecklistStep) int {
+	screen, err := guideRead(root, id, width)
+	if err != nil {
+		g.t.Fatalf("missing guide screen at %d/%d: %T", id, width, err)
+	}
+	return g.screen(screen, id, width, api)
+}
+
+func (f *fullWalk) guide(t *testing.T) {
+	src := f.old.src
+	g := guideAudit{t: t, major: src.major, texts: make(map[string]int)}
+	records := append(append([][]byte{}, f.old.raw...), f.wire...)
+	if len(records) != 20 || len(f.old.raw) != 7 || src.major < 14 || src.major > 18 {
+		t.Fatalf("incomplete guide source PG%d, %d records", src.major, len(records))
+	}
+	dir := filepath.Join(filepath.Dir(os.Getenv("ASTRA_PAGE_DRIVER")), "brief-capture")
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("open guide captures: %T", err)
+	}
+	defer func() {
+		if err := root.Close(); err != nil {
+			t.Errorf("close guide captures: %T", err)
+		}
+	}()
+	guideControls(t)
+	for i, wire := range records {
+		g.revision(src, root, wire, i+1)
+	}
+	g.emit(struct {
+		Kind                                 string
+		PG, Plans, Physical, Screens, Issues int
+	}{"summary", src.major, len(records), g.physical, g.screens, g.problems})
+	if g.physical != 7 || g.screens != 40 || g.problems != 0 {
+		t.Errorf("invalid guide evidence: %d physical, %d views, %d issues",
+			g.physical, g.screens, g.problems)
+	}
+}
+
+// Synthetic checks of the reader only. Never alter a live page or a captured case.
+// The parent test owns the serial database history. A parallel writer would change the cases.
+func guideControls(t *testing.T) {
+	steps := make([]uc.ChecklistStep, len(guideSteps))
+	rows := make([]guideRow, len(guideSteps))
+	for i := range steps {
+		owner, label, title := "operator", "You", guideTitles[i]
+		if i == 2 || i == 6 {
+			owner, label = "pg_sage", "pg_sage"
+		}
+		if i == 6 {
+			title = "Afterwards"
+		}
+		steps[i] = uc.ChecklistStep{Order: i + 1, Step: guideSteps[i], Owner: owner,
+			Title: guideTitles[i], Detail: "sample"}
+		rows[i] = guideRow{Header: title + " · " + label, Visible: true, Lines: 3,
+			Left: 50, Right: 340}
+	}
+	steps[4].Detail = guideOld + guideExtra
+	steps[5].Detail = "the upgrade itself stays with the operator: run pg_upgrade " +
+		"to PostgreSQL 19 in a window; pg_sage does not run it"
+	steps[6].Detail = "pg_upgrade normally carries most optimizer statistics to PostgreSQL 19. " +
+		"Check for gaps and ANALYZE every database. Check extension versions against " +
+		"the rehearsal. Run the reindex steps before REFRESH COLLATION VERSION."
+	for i := range rows {
+		rows[i].Detail = steps[i].Detail
+	}
+	screen := guideScreen{Viewport: 390, Scope: guideScope, Rows: rows,
+		Receipts: []string{"Saved as revision 1."}, Outside: []string{}}
+	if guidePlan(steps, uc.PGUpgrade) != "" || guideView(screen, steps, 1, 390) != "" {
+		t.Fatal("guide control rejected valid input")
+	}
+	guideFaults(t, steps, screen)
+}
+
+func guideFaults(t *testing.T, steps []uc.ChecklistStep, screen guideScreen) {
+	check := func(ok bool, name string) {
+		if !ok {
+			t.Errorf("guide reader accepted invalid control %s", name)
+		}
+	}
+	good := steps[4].Detail
+	for _, edit := range [][2]string{
+		{"can retain", "always lose"}, {"uncompressed", "compressed"},
+		{"non-NULL", "NULL"}, {"writing session", "maintenance session"},
+		{"lz4 when available, otherwise pglz", "pglz when available, otherwise lz4"},
+		{"EXTERNAL", "EXTENDED"}, {"regenerated", "copied"}, {"refresh statistics", ""},
+	} {
+		steps[4].Detail = strings.Replace(good, edit[0], edit[1], 1)
+		check(guidePlan(steps, uc.PGUpgrade) == "rehearsal", edit[0])
+	}
+	steps[4].Detail = good
+	for _, method := range []string{uc.Logical, uc.BlueGreen} {
+		check(guidePlan(steps, method) == "rehearsal", method)
+	}
+	check(guidePlan(nil, uc.PGUpgrade) == "count", "empty")
+	check(guideView(screen, steps, 2, 390) == "layout-or-revision", "revision")
+	screen.Outside = []string{"lz4"}
+	check(guideView(screen, steps, 1, 390) == "stale", "stale")
+	screen.Outside = []string{}
+	row := &screen.Rows[4]
+	row.Detail = guideOld
+	check(guideView(screen, steps, 1, 390) == "content-5", "DOM-only")
+	row.Detail, row.Lines = good, 1
+	check(guideView(screen, steps, 1, 390) == "nowrap", "one line")
+	row.Lines, row.Right = 4, 392
+	check(guideView(screen, steps, 1, 390) == "clipped-5", "overflow")
+	row.Right, row.Visible = 340, false
+	check(guideView(screen, steps, 1, 390) == "clipped-5", "hidden")
+	steps[5].Owner = "pg_sage"
+	check(guidePlan(steps, uc.PGUpgrade) == "step-6", "operator")
+}

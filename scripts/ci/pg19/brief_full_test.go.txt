@@ -408,6 +408,7 @@ func bpRunFull(t *testing.T, p *bpTraffic, dst opDatabase, c opCatalog, before s
 		t.Fatal("FULL request still active after browser shutdown")
 	}
 	defer f.mu.Unlock()
+	defer f.guide(t)
 	defer f.emit(t)
 	f.record(err)
 	f.record(f.history(t))
