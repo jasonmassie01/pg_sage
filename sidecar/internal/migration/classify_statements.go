@@ -30,7 +30,7 @@ type ClassifiedStatement struct {
 	Classifications []DDLClassification
 	reviewNote      string
 	indexTarget     *indexBuild
-	refreshTarget   *scriptRelation
+	refreshTarget   *refreshRelation
 }
 
 // Classification is the result of ClassifyStatements for a SQL text.
@@ -113,7 +113,7 @@ type statementClassifier func(stmt string, version int) ([]DDLClassification, bo
 // sql and adds the batch's lock_timeout annotation.
 func classifyText(sql string, version int, one statementClassifier) Classification {
 	res := Classification{Degraded: !parserAvailable}
-	visit := func(stmt string, scope waitState, words scriptTokens, inTx bool) {
+	visit := func(stmt string, scope waitState, words scriptTokens, inTx bool) *refreshRelation {
 		cs := ClassifiedStatement{Statement: stmt, Status: StatementKnown}
 		normalized := matchWhitespace(stmt)
 		found, known := one(normalized, version)
@@ -127,7 +127,7 @@ func classifyText(sql string, version int, one statementClassifier) Classificati
 			found[i].Statement = stmt
 			found[i].statementNumber = len(res.Statements) + 1
 		}
-		cs.refreshTarget, cs.reviewNote = scope.refreshTarget(words)
+		cs.refreshTarget, cs.reviewNote = scope.refreshTarget(normalized, words)
 		cs.reviewNote = joinNote(cs.reviewNote, scope.transactionNote(words, found, inTx))
 		if known && cs.reviewNote == "" {
 			cs.indexTarget, cs.reviewNote = scope.indexTarget(words)
@@ -135,6 +135,7 @@ func classifyText(sql string, version int, one statementClassifier) Classificati
 		scope.applyContext(normalized, words, found)
 		cs.Classifications = found
 		res.Statements = append(res.Statements, cs)
+		return cs.refreshTarget
 	}
 	res.Untokenizable = !walkClassifiedSQL(sql, visit)
 	for _, st := range res.Statements {
@@ -181,6 +182,11 @@ func regexStatement(stmt string, version int) ([]DDLClassification, bool) {
 		return nil, !reLockingKeyword.MatchString(stmt)
 	}
 	words := scriptWords(stmt)
+	if len(found) == 0 {
+		if locks := words.portableLockEvidence(stmt); len(locks) != 0 {
+			return locks, false
+		}
+	}
 	if words.take("create", "sequence") {
 		return found, provenAdditive(stmt) && validSequenceOptions(stmt)
 	}

@@ -17,6 +17,7 @@ type DDLClassification struct {
 	conditional     bool
 	stale           staleFacts
 	adviceNote      string
+	otherLocks      *additionalLocks
 	RuleID          string
 	Statement       string
 	LockLevel       string // ACCESS EXCLUSIVE, SHARE ROW EXCLUSIVE, SHARE, SHARE UPDATE EXCLUSIVE
