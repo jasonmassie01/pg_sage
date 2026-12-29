@@ -21,6 +21,7 @@ var errInventorySuperseded = errors.New("subscription inventory superseded by an
 // The subscriber clock remains authoritative for counters and receipt age.
 type subscriptionInventory struct {
 	collectedAt time.Time
+	readAt      *time.Time
 	revision    int64
 	committed   bool
 	superseded  bool
@@ -47,6 +48,13 @@ func (a *Analyzer) prepareSubscriptions(ctx context.Context, cur *collector.Snap
 	defer cancel()
 	p := &subscriptionChanges{remaining: limit, database: a.databaseName, notify: a.alertsFindings()}
 	p.collectedAt = cur.CollectedAt.Truncate(time.Microsecond)
+	// A collector that started later may have read earlier. Compare source
+	// clocks separately, even when the counter totals did not change.
+	for _, s := range cur.Subscriptions {
+		if s.ReadAt != nil && (p.readAt == nil || s.ReadAt.Before(*p.readAt)) {
+			p.readAt = s.ReadAt
+		}
+	}
 	e.subscriptions = p
 	err := a.catalog().QueryRow(ctx, `/* pg_sage analyzer */
 	    SELECT COALESCE((SELECT revision FROM sage.subscription_inventory WHERE singleton),0)`).
@@ -103,15 +111,17 @@ func (p *subscriptionInventory) advance(ctx context.Context, tx pgx.Tx) error {
 	var row pgx.Row
 	if p.revision == 0 {
 		row = tx.QueryRow(ctx, `/* pg_sage analyzer */
-		    INSERT INTO sage.subscription_inventory(singleton, observed_at, revision)
-		    VALUES(true,$1,1) ON CONFLICT (singleton) DO NOTHING RETURNING revision`,
-			p.collectedAt)
+		    INSERT INTO sage.subscription_inventory(singleton, observed_at, revision, read_at)
+		    VALUES(true,$1,1,$2) ON CONFLICT (singleton) DO NOTHING RETURNING revision`,
+			p.collectedAt, p.readAt)
 	} else {
 		row = tx.QueryRow(ctx, `/* pg_sage analyzer */
-		    UPDATE sage.subscription_inventory SET observed_at=$1, revision=revision+1
-		    WHERE singleton AND revision=$2 AND
-		      (observed_at<$1 OR ($3 AND observed_at=$1)) RETURNING revision`,
-			p.collectedAt, p.revision, p.committed)
+		    UPDATE sage.subscription_inventory SET observed_at=$1, revision=revision+1,
+		      read_at=COALESCE($4::timestamptz, read_at)
+		    WHERE singleton AND revision=$2
+		      AND (observed_at<$1 OR ($3 AND observed_at=$1))
+		      AND ($4 IS NULL OR read_at IS NULL OR read_at<$4 OR ($3 AND read_at=$4))
+		    RETURNING revision`, p.collectedAt, p.revision, p.committed, p.readAt)
 	}
 	var next int64
 	if err := row.Scan(&next); errors.Is(err, pgx.ErrNoRows) {
