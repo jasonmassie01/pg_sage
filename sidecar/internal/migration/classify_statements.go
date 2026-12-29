@@ -183,6 +183,9 @@ func regexStatement(stmt string, version int) ([]DDLClassification, bool) {
 		return nil, !reLockingKeyword.MatchString(stmt)
 	}
 	words := scriptWords(stmt)
+	if words.take("create", "sequence") {
+		return found, provenAdditive(stmt) && validSequenceOptions(stmt)
+	}
 	if b := words.indexBuild(); b != nil {
 		if serverMajor(version) < 15 && words.containsClause("nulls", "distinct") {
 			return found, false

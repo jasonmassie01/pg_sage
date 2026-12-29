@@ -119,8 +119,9 @@ func (m astMapper) statement(n *pg_query.Node) ([]DDLClassification, bool) {
 			return []DDLClassification{m.rule("ddl_replace_view", s.ViewStmt.GetView())}, true
 		}
 		return nil, true
-	case *pg_query.Node_VariableSetStmt, *pg_query.Node_TransactionStmt,
-		*pg_query.Node_CommentStmt, *pg_query.Node_CreateSeqStmt:
+	case *pg_query.Node_CreateSeqStmt:
+		return nil, validSequenceOptions(m.stmt)
+	case *pg_query.Node_VariableSetStmt, *pg_query.Node_TransactionStmt, *pg_query.Node_CommentStmt:
 		return nil, true
 	}
 	return nil, false
