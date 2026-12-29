@@ -141,10 +141,17 @@ func (d *Dispatcher) queueReminders(ctx context.Context, now time.Time) (int, er
 	queued := 0
 	for _, st := range due {
 		p := windows[st.Key.ChannelID]
-		if p == nil {
+		if p == nil && st.Severity != "critical" {
 			continue
 		}
 		ok, err := d.outbox.Schedule(ctx, st.Key, func(cur *NotifyState) ScheduleStep {
+			// Critical alerts bypass quiet hours and retain their delivery retry.
+			if cur != nil && cur.Severity == "critical" {
+				return reminderStep(policy, cur, now)
+			}
+			if p == nil {
+				return ScheduleStep{} // Severity changed while waiting for the lock.
+			}
 			return reminderStep(*p, cur, now)
 		})
 		if err != nil {
@@ -171,7 +178,7 @@ func (d *Dispatcher) reminderPolicies(ctx context.Context, due []NotifyState) ma
 	policies := make(map[int]*AlertPolicy)
 	for _, st := range due {
 		id := st.Key.ChannelID
-		if _, seen := policies[id]; seen {
+		if _, seen := policies[id]; seen || st.Severity == "critical" {
 			continue
 		}
 		ch, err := d.loadChannel(ctx, id)
