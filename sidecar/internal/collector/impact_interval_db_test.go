@@ -131,3 +131,44 @@ func sameImpactReset(a, b *time.Time) bool {
 	}
 	return a.Equal(*b)
 }
+
+// Exercise the publication path with actual wall time. A regrown counter
+// after reset is not the delta, nor is it a permanent reason to stop.
+func TestImpactIntervalPublishedCounters(t *testing.T) {
+	pool, c := resetEvidencePool(t)
+	var last time.Time
+	check := func(first, count int, total, delta int64, valid bool) {
+		t.Helper()
+		tag, err := pool.Exec(t.Context(), `INSERT INTO public.ev_t
+			SELECT g, g FROM generate_series($1::int,$2::int) g`, first, first+count-1)
+		if err != nil || tag.RowsAffected() != int64(count) {
+			t.Fatalf("insert %d rows: %v, %v", count, tag, err)
+		}
+		if err := testdb.FlushIdleSessions(t.Context(), pool); err != nil {
+			t.Fatal(err)
+		}
+		snap := collectAndPublish(t, c)
+		for _, ts := range snap.Tables {
+			if ts.SchemaName != "public" || ts.RelName != "ev_t" {
+				continue
+			}
+			activity, _, elapsed := ts.Activity(0)
+			var want time.Duration
+			if valid {
+				want = snap.CollectedAt.Sub(last)
+			}
+			if ts.NTupIns != total || activity.NTupIns != delta || elapsed != want {
+				t.Fatalf("published total %d, delta %d, elapsed %s, want %d, %d, %s",
+					ts.NTupIns, activity.NTupIns, elapsed, total, delta, want)
+			}
+			last = snap.CollectedAt
+			return
+		}
+		t.Fatalf("ev_t missing after collection, tables available %t", snap.Available("tables"))
+	}
+	check(1, 10, 10, 0, false)
+	check(11, 5, 15, 5, true)
+	impactReset(t, pool, "public.ev_t", liveEpoch(t, pool))
+	check(16, 30, 30, 0, false)
+	check(46, 7, 37, 7, true)
+}
