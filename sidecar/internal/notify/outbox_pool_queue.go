@@ -121,7 +121,7 @@ func (s *PoolStore) FinishAttempt(ctx context.Context, id int64, o AttemptOutcom
 // DueReminders lists, oldest first, the open alert states last delivered
 // at or before their severity's cutoff; severities without one are skipped.
 func (s *PoolStore) DueReminders(
-	ctx context.Context, cutoffs map[string]time.Time, limit int,
+	ctx context.Context, cutoffs map[string]time.Time, limit int, after ...ReminderCursor,
 ) ([]NotifyState, error) {
 	if s.pool == nil {
 		return nil, fmt.Errorf("list due reminders: notification pool is nil")
@@ -136,12 +136,20 @@ func (s *PoolStore) DueReminders(
 	}
 	qctx, cancel := s.withTimeout(ctx)
 	defer cancel()
-	rows, err := s.pool.Query(qctx, `/* pg_sage */ SELECT `+stateColumns+`
+	const order = `last_sent_at, channel_id, database COLLATE "C", dedup_key COLLATE "C"`
+	const due = `/* pg_sage */ SELECT ` + stateColumns + `
 		FROM sage.notification_state
 		JOIN unnest($1::text[], $2::timestamptz[]) AS c(sev, cutoff)
 		  ON severity = c.sev AND last_sent_at <= c.cutoff
-		WHERE open
-		ORDER BY last_sent_at LIMIT $3`, sevs, ats, limit)
+		WHERE open`
+	args := []any{sevs, ats, limit}
+	page := due
+	if len(after) != 0 {
+		c := after[0]
+		page += " AND (" + order + ") > ($4,$5,$6,$7)"
+		args = append(args, c.At, c.Key.ChannelID, c.Key.Database, c.Key.DedupKey)
+	}
+	rows, err := s.pool.Query(qctx, page+" ORDER BY "+order+" LIMIT $3", args...)
 	if err != nil {
 		return nil, fmt.Errorf("list due reminders: %w", err)
 	}

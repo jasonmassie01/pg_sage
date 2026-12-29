@@ -133,11 +133,17 @@ func (d *Dispatcher) queueReminders(ctx context.Context, now time.Time) (int, er
 	if len(cutoffs) == 0 {
 		return 0, nil
 	}
-	due, err := d.outbox.DueReminders(ctx, cutoffs, reminderScanLimit)
+	cursor := d.reminderAfter.Load()
+	var after []ReminderCursor
+	if cursor != nil {
+		after = []ReminderCursor{*cursor}
+	}
+	due, err := d.outbox.DueReminders(ctx, cutoffs, reminderScanLimit, after...)
 	if err != nil {
 		return 0, fmt.Errorf("list due reminders: %w", err)
 	}
-	windows := d.reminderPolicies(ctx, due)
+	windows, next := d.reminderPolicies(ctx, due)
+	d.reminderAfter.CompareAndSwap(cursor, next)
 	queued := 0
 	for _, st := range due {
 		p := windows[st.Key.ChannelID]
@@ -169,17 +175,25 @@ func (d *Dispatcher) queueReminders(ctx context.Context, now time.Time) (int, er
 // Read the current quiet hours once per recipient, outside the schedule
 // lock. Bound the whole lookup pass so unavailable channels cannot hold
 // up unrelated outbox entries indefinitely. Leave unread reminders due.
-func (d *Dispatcher) reminderPolicies(ctx context.Context, due []NotifyState) map[int]*AlertPolicy {
+func (d *Dispatcher) reminderPolicies(ctx context.Context, due []NotifyState) (
+	map[int]*AlertPolicy, *ReminderCursor,
+) {
 	if len(due) == 0 {
-		return nil
+		return nil, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	policies := make(map[int]*AlertPolicy)
-	for _, st := range due {
+	for i, st := range due {
 		id := st.Key.ChannelID
 		if _, seen := policies[id]; seen || st.Severity == "critical" {
 			continue
+		}
+		// Save the last attempted row. A slow recipient must not get the
+		// entire budget again on every pass before the next one is tried.
+		if i > 0 && ctx.Err() != nil {
+			last := reminderPosition(due[i-1])
+			return policies, &last
 		}
 		ch, err := d.loadChannel(ctx, id)
 		if err != nil || ch == nil || ch.ID != id {
@@ -190,7 +204,11 @@ func (d *Dispatcher) reminderPolicies(ctx context.Context, due []NotifyState) ma
 		p := d.policyFor(*ch)
 		policies[id] = &p
 	}
-	return policies
+	if len(due) == reminderScanLimit {
+		last := reminderPosition(due[len(due)-1])
+		return policies, &last
+	}
+	return policies, nil
 }
 
 // reminderStep re-checks the state under the schedule lock and queues the

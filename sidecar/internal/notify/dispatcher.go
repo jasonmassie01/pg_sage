@@ -32,9 +32,11 @@ type Dispatcher struct {
 	plans PlanTokenIssuer
 	// outbox queues rule deliveries for DrainOutbox; nil delivers at
 	// once (alerting-06). policy governs finding alerts in the outbox.
-	outbox   OutboxStore
-	policyMu sync.RWMutex
-	policy   *AlertPolicy
+	// Resume after a full page or an interrupted lookup pass.
+	reminderAfter atomic.Pointer[ReminderCursor]
+	outbox        OutboxStore
+	policyMu      sync.RWMutex
+	policy        *AlertPolicy
 	// askWindow batches Ask-class deliveries per database (ux-09a); 0
 	// sends each alone. Guarded by policyMu.
 	askWindow time.Duration

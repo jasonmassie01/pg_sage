@@ -78,6 +78,30 @@ func (s *ScheduleStep) skipRepeat() {
 	s.State.Reminders--
 }
 
+// ReminderCursor identifies one row in delivery order, without keeping
+// the alert payload or treating an unread recipient as notified.
+type ReminderCursor struct {
+	At  time.Time
+	Key StateKey
+}
+
+func reminderPosition(st NotifyState) ReminderCursor {
+	return ReminderCursor{At: st.LastSentAt, Key: st.Key}
+}
+
+func (c ReminderCursor) before(d ReminderCursor) bool {
+	switch {
+	case !c.At.Equal(d.At):
+		return c.At.Before(d.At)
+	case c.Key.ChannelID != d.Key.ChannelID:
+		return c.Key.ChannelID < d.Key.ChannelID
+	case c.Key.Database != d.Key.Database:
+		return c.Key.Database < d.Key.Database
+	default:
+		return c.Key.DedupKey < d.Key.DedupKey
+	}
+}
+
 // OutboxStore keeps the outbox and the per-channel alert state. In fleet
 // and meta-DB mode it is the control pool, like the rules (alerting-06).
 type OutboxStore interface {
@@ -94,9 +118,10 @@ type OutboxStore interface {
 	FinishAttempt(ctx context.Context, id int64, o AttemptOutcome) error
 	// DueReminders lists, oldest first, the open states whose severity has
 	// a cutoff and that were last delivered at or before it. A severity
-	// without a cutoff never reminds, so its states are not listed.
+	// without a cutoff never reminds. An optional cursor resumes after
+	// the last examined state, breaking ties by channel, database and key.
 	DueReminders(ctx context.Context, cutoffs map[string]time.Time,
-		limit int) ([]NotifyState, error)
+		limit int, after ...ReminderCursor) ([]NotifyState, error)
 	// PurgeOutbox deletes finished entries and closed states older than before.
 	PurgeOutbox(ctx context.Context, before time.Time) error
 }

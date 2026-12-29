@@ -323,18 +323,21 @@ func (m *MemoryStore) FinishAttempt(_ context.Context, id int64, o AttemptOutcom
 // DueReminders lists, oldest first, the open states past their
 // severity's cutoff, like the pool store.
 func (m *MemoryStore) DueReminders(
-	_ context.Context, cutoffs map[string]time.Time, limit int,
+	_ context.Context, cutoffs map[string]time.Time, limit int, after ...ReminderCursor,
 ) ([]NotifyState, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []NotifyState
 	for _, st := range m.states {
 		cutoff, ok := cutoffs[st.Severity]
-		if st.Open && ok && !st.LastSentAt.After(cutoff) {
+		if st.Open && ok && !st.LastSentAt.After(cutoff) &&
+			(len(after) == 0 || after[0].before(reminderPosition(st))) {
 			out = append(out, st)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].LastSentAt.Before(out[j].LastSentAt) })
+	sort.Slice(out, func(i, j int) bool {
+		return reminderPosition(out[i]).before(reminderPosition(out[j]))
+	})
 	if len(out) > limit {
 		out = out[:limit]
 	}
