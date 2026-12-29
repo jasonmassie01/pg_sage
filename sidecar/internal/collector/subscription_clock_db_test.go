@@ -1,9 +1,18 @@
 package collector
 
 import (
+	"context"
 	"testing"
 	"time"
 )
+
+// Existing projection tests examine the rows in the snapshot without the
+// new statement metadata. Keep their view of an empty slice unchanged.
+func (c *Collector) collectSubscriptions(ctx context.Context) ([]SubscriptionInfo, error) {
+	var s Snapshot
+	err := c.subscriptionSnapshot(ctx, &s)
+	return s.Subscriptions, err
+}
 
 // Keep one timestamp even when no subscriptions exist. The collector must
 // remove the empty-row marker before exposing the inventory to the analyzer.
@@ -33,7 +42,8 @@ func TestSignalInventorySourceClock(t *testing.T) {
 	c := New(p, testConfig(), v, noopLog)
 	s := &Snapshot{}
 	if err := c.replicationHealthSteps()[0].run(t.Context(), s); err != nil ||
-		s.Subscriptions == nil || len(s.Subscriptions) != 0 {
+		s.Subscriptions == nil || len(s.Subscriptions) != 0 ||
+		s.SubscriptionsReadAt == nil || s.SubscriptionsReadAt.Before(before) {
 		t.Fatalf("empty inventory marker escaped to the analyzer: %+v %v", s.Subscriptions, err)
 	}
 }

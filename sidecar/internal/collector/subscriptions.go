@@ -43,12 +43,15 @@ type SubscriptionInfo struct {
 // pg_subscription columns are read: the connection string column is not
 // readable by normal roles and holds credentials.
 const subscriptionsSelect = sageTag + `
-SELECT sub.oid, sub.subname, sub.subenabled, w.pid, w.received_lsn::text,
+SELECT coalesce(sub.oid,0::oid), coalesce(sub.subname,''), coalesce(sub.subenabled,false),
+       w.pid, w.received_lsn::text,
        w.latest_end_lsn::text, w.latest_end_time, w.last_msg_receipt_time,
-       clock_timestamp() AS read_at`
+       observation.read_at`
 
 const subscriptionsFrom = `
-  FROM pg_subscription sub
+  FROM (SELECT statement_timestamp() AS read_at) observation
+  LEFT JOIN pg_subscription sub
+    ON sub.subdbid = (SELECT oid FROM pg_database WHERE datname = current_database())
   LEFT JOIN LATERAL (
        SELECT st.pid, st.received_lsn, st.latest_end_lsn, st.latest_end_time,
               st.last_msg_receipt_time
@@ -62,10 +65,6 @@ const subscriptionsWorkerEnd = `
 // One extra row distinguishes a complete reading from an overflowing catalog.
 // Partial output could falsely clear a still-open finding outside the cap.
 const subscriptionRowCap = 200
-
-const subscriptionsWhere = `
- WHERE sub.subdbid = (SELECT oid FROM pg_database WHERE datname = current_database())
- ORDER BY sub.subname`
 
 // Read the PG18+ conflict counters by name (NULL before PG18).
 const subscriptionsConflicts = `,
@@ -98,13 +97,31 @@ func subscriptionCatalogSQL(version int) string {
 		join = subscriptionsStatsJoin
 	}
 	return subscriptionsSelect + stats + subscriptionsFrom + worker +
-		subscriptionsWorkerEnd + join + subscriptionsWhere
+		subscriptionsWorkerEnd + join + "\n ORDER BY sub.subname"
+}
+
+// The outer join preserves the source time on an empty catalog. OID zero
+// cannot identify a real subscription. Never publish it as an observed row.
+func (c *Collector) subscriptionSnapshot(ctx context.Context, s *Snapshot) error {
+	rows, err := c.subscriptionRows(ctx)
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 || rows[0].ReadAt == nil {
+		return fmt.Errorf("subscriptions: no subscriber timestamp")
+	}
+	s.SubscriptionsReadAt = rows[0].ReadAt
+	if len(rows) == 1 && rows[0].OID == 0 {
+		rows = rows[:0]
+	}
+	s.Subscriptions = rows
+	return nil
 }
 
 // The common case needs one bounded statement. On overflow, discard the
 // prefix. Stream the complete inventory in pages on a single read-only
 // statement snapshot. Both attempts share one elapsed-time budget.
-func (c *Collector) collectSubscriptions(ctx context.Context) ([]SubscriptionInfo, error) {
+func (c *Collector) subscriptionRows(ctx context.Context) ([]SubscriptionInfo, error) {
 	r := c.reader(c.pool)
 	if r.Timeouts.Statement > 0 {
 		var cancel context.CancelFunc
@@ -177,11 +194,8 @@ func scanSubscriptionPage(rows pgx.Rows, subs []SubscriptionInfo) ([]Subscriptio
 // cycle, the CDC heartbeats only when some are configured. They run after
 // the replication read, whose slot list places each heartbeat.
 func (c *Collector) replicationHealthSteps() []catalogStep {
-	steps := []catalogStep{{name: "subscriptions",
-		run: func(ctx context.Context, s *Snapshot) (err error) {
-			s.Subscriptions, err = c.collectSubscriptions(ctx)
-			return err
-		}, reset: func(s *Snapshot) { s.Subscriptions = nil }}}
+	steps := []catalogStep{{name: "subscriptions", run: c.subscriptionSnapshot,
+		reset: func(s *Snapshot) { s.Subscriptions, s.SubscriptionsReadAt = nil, nil }}}
 	if len(c.heartbeats()) > 0 {
 		steps = append(steps, catalogStep{name: "cdc_heartbeats",
 			run: func(ctx context.Context, s *Snapshot) error {
