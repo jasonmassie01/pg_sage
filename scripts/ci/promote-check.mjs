@@ -22,6 +22,7 @@
 // A matching tag missing --require-file returns 1. Bad usage returns 2.
 import { appendFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { integrationSteps } from './ci-gate.mjs';
 
 export const workflowFile = 'ci.yml';
 const maxRuns = 20;
@@ -54,10 +55,16 @@ export function isCandidate(run, sha, runId) {
     run.event !== 'pull_request' && run.event !== 'pull_request_target';
 }
 
-// provesJob: the job succeeded and so did its test step.
+// A successful job must include each of the PostgreSQL checks its leg runs.
 export function provesJob(job, name, step) {
-  return job?.name === name && job.conclusion === 'success' &&
-    (job.steps ?? []).some((s) => s.name === step && s.conclusion === 'success');
+  if (job?.name !== name || job.conclusion !== 'success' || !Array.isArray(job.steps)) {
+    return false;
+  }
+  const required = integrationSteps(name) ?? [step];
+  return required.includes(step) && required.every(label => {
+    const matches = job.steps?.filter(s => s.name === label);
+    return matches?.length === 1 && matches[0].conclusion === 'success';
+  });
 }
 
 async function getJSON(fetchImpl, url, token) {
@@ -86,7 +93,7 @@ async function workflowProof(file, { api, repo, sha, runId, job, step, token, fe
   for (const run of runs.slice(0, maxRuns)) {
     for (let page = 1; page <= maxJobPages; page += 1) {
       const got = await getJSON(fetchImpl,
-        `${base}/runs/${run.id}/jobs?filter=all&per_page=100&page=${page}`, token);
+        `${base}/runs/${run.id}/jobs?filter=latest&per_page=100&page=${page}`, token);
       const jobs = got.jobs ?? [];
       const proof = jobs.find((j) => provesJob(j, job, step));
       if (proof) return proof.html_url || `${run.html_url}`;

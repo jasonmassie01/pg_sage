@@ -67,13 +67,15 @@ loopback_scram() {
 # published), waits for TCP, switches loopback to scram-sha-256 and creates
 # pg_stat_statements in postgres, as CI's image has it.
 run_server() {
-  local srv=$1 img=$2 ready= i
+  local srv=$1 img=$2 ready= i pgdata=/var/lib/postgresql/data/pgdata
+  [[ $srv == *-pg19 ]] && pgdata=/var/lib/postgresql/19/docker
   shift 2
   server_flags "$img"
   claim "$srv"
-  dk 180 run -d --rm --name "$srv" --label pg_sage.improve=1 --label "$RUN_LABEL=$RUN_ID" \
+  dk 180 run -d --rm --pull=never --name "$srv" --label pg_sage.improve=1 \
+    --label "$RUN_LABEL=$RUN_ID" \
     --oom-score-adj=500 --cpu-shares=256 --cpus=2 -e POSTGRES_PASSWORD=postgres \
-    --shm-size=256m -e PGDATA=/var/lib/postgresql/data/pgdata "$@" \
+    --shm-size=256m -e "PGDATA=$pgdata" "$@" \
     "$img" postgres "${SERVER_FLAGS[@]}" "${SERVER_EXTRA[@]}" >/dev/null ||
     die 5 "server $srv ($img) did not start"
   for i in $(seq 1 90); do
@@ -93,8 +95,9 @@ run_server() {
 # start_server <major>: the suite's server, by default with its data
 # directory in memory (LOCAL_SUITE_PG_TMPFS) under LOCAL_SUITE_PG_MEMORY.
 start_server() {
-  local data=()
-  [ "$PG_TMPFS" = off ] || data=(--tmpfs "/var/lib/postgresql/data:rw,size=$PG_TMPFS")
+  local data=() root=/var/lib/postgresql/data
+  [[ $1 == 19 ]] && root=/var/lib/postgresql/19
+  [ "$PG_TMPFS" = off ] || data=(--tmpfs "$root:rw,size=$PG_TMPFS")
   run_server "${PREFIX}pg$1" "$(pg_image "$1")" \
     --memory="$PG_MEMORY" --memory-swap="$PG_MEMORY" "${data[@]}"
 }
@@ -125,10 +128,29 @@ start_pss_small() {
   [ "$max" = 100 ] || die 5 "$srv runs pg_stat_statements.max=$max, want 100"
 }
 
-# check_server <major>: records what the suite's server cannot cover; never
-# fatal.
+# The local PG19 image has no mirror. Both servers must satisfy the same contract
+# as the hosted build before the suite may touch them.
+require_pg19_pair() {
+  local dir=$1 srv stamp first= scripts=$OUT/stage/scripts/ci
+  for srv in "${PREFIX}pg19" "${PREFIX}exclusive-pg19"; do
+    bash "$scripts/verify-test-postgres.sh" "$srv" 19 >>"$dir/server-check.txt" 2>&1 ||
+      die 5 "PG19 verification failed for $srv, see $dir/server-check.txt"
+    stamp=$(bash "$scripts/pg19/verify-vector.sh" "$srv") ||
+      die 5 "vector verification failed for $srv"
+    [[ -n $stamp && $stamp != "$first" ]] || die 5 "PG19 needs two distinct clusters"
+    echo "$srv $stamp" >>"$dir/server-check.txt"
+    first=$stamp
+  done
+  echo "server_check=0" >>"$dir/status.txt"
+}
+
+# Older images can lack extensions. Record their actual coverage as before.
 check_server() {
   local m=$1 srv=${PREFIX}pg$1 dir=$OUT/pg$1 st=0
+  if [[ $m == 19 ]]; then
+    require_pg19_pair "$dir"
+    return
+  fi
   bash "$OUT/stage/scripts/ci/verify-test-postgres.sh" "$srv" "$m" \
     >"$dir/server-check.txt" 2>&1 || st=$?
   if ! psql_srv "$srv" -c BEGIN -c "CREATE EXTENSION vector" -c ROLLBACK >/dev/null 2>&1; then

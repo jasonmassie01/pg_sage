@@ -193,9 +193,10 @@ host clock.
 
 On a machine without cgo (Windows, for example), `scripts/ci/local-linux-suite.sh
 <out-dir> [majors...]` runs the test job's suite command on Linux, with cgo and
-`-race`, once per PostgreSQL major (default 14, 15 and 17; PostgreSQL 17 also
-runs the e2e step). Then it runs the skip budget (and, on PostgreSQL 17, the
-coverage floors) and writes `<out-dir>/summary.md`, which lists every failure,
+`-race`, once per PostgreSQL major (default 14, 15 and 17). On PostgreSQL 17
+and 19, full runs also execute the tagged end-to-end suite. Both majors check
+coverage floors even on scoped runs. Every major runs the skip budget.
+The runner writes `<out-dir>/summary.md`, which lists every failure,
 data race, UNLISTED skip and package under its floor.
 It uses local images only and never pulls one. `GO_IMAGE` needs gcc and a
 race runtime that links. The default, `golang:1.27.5-alpine3.24`, has no gcc,
@@ -405,6 +406,16 @@ workflow in `ci.yml` to preserve its signing identity.
    job summary. A repeated failure, timeout, panic, race or build error
    blocks the step. Quarantine entries are reported separately and prevent
    release starting with version 3.
+
+   PostgreSQL 19 must pass `TestDocumentedQuickStart` and
+   `TestFirstLookWithinAMinute` on the first attempt. A retry helps diagnose
+   a delay. It cannot replace a first visit or its elapsed time. The skip
+   budget reads the original results for both journeys.
+
+   The incident benchmark logs counts across all arms, including comparison
+   baselines. Its thresholds apply to the gated arms. A `not_evaluated` result
+   has no pass credit. A failed job can still log counts if its saved report
+   validates. Raw PG17 signing inputs remain separate from these diagnostics.
 
 ## Code of Conduct
 

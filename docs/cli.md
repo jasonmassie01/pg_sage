@@ -347,7 +347,7 @@ pg_sage doctor --pg-url "postgres://sage_agent:YOUR_PASSWORD@db.example.com:5432
 ```
 
 With the binary it is `pg_sage doctor --pg-url "..."`. It checks the connection, the
-PostgreSQL version (14 to 18), the role's grants (each missing one with its exact
+PostgreSQL version (14 to 19), the role's grants (each missing one with its exact
 `GRANT`), `pg_stat_statements` and HypoPG, the provider, query text visibility, the
 meta database's schema and the clock skew between this host and the server. Add
 `--config sage.yaml` to also probe the model key, `--send-test` to send one test alert

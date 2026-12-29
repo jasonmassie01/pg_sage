@@ -65,10 +65,16 @@ ordinary columns covering all rows. Use a plain refresh to populate a new view.
 | `risky` | 2 | A risk score of 0.7 or more, or a table of at least `migration.ddl_row_threshold` rows (default 10000) that the statement blocks for as long as the table is big: a scan or rewrite under SHARE or stronger, or an ACCESS EXCLUSIVE change with no `lock_timeout` |
 | (tool error) | 3 | Unreadable, empty or over-100 kB file, no connection, a catalog read that failed or timed out |
 
-Exit 3 means the gate could not complete the review. The native parser uses
-PostgreSQL 18 grammar with separate checks for selected PostgreSQL 19 forms such
-as `REPACK`. Parser errors identify the grammar version. Literals are redacted
-before parsing. Unknown forms require review even when the parser accepts them.
+Exit 3 stops the gate when it cannot measure the migration. The native reader uses
+PostgreSQL 18 grammar and recognizes selected PostgreSQL 19 forms for review, including
+`REPACK` and `ON CONFLICT DO SELECT`. Unknown forms require review even if they parse.
+Literals are masked before parsing. A masked option cannot prove that a rebuild runs concurrently.
+
+A small table can still block users. Check for long transactions before taking an exclusive
+lock. A lock timeout limits how long the change waits to acquire a lock. It does not limit
+how long the application waits while the change holds it. Use a separate statement timeout.
+Keep related statements in their intended order. If an earlier statement moved a table or
+renamed a column, verify the intended object before copying a suggested change.
 
 For generated columns, `SET EXPRESSION` is available from PostgreSQL 17. It takes
 `ACCESS EXCLUSIVE` and rewrites existing values for stored columns. PostgreSQL 18
@@ -206,12 +212,14 @@ credential at all.
 ## Managed providers
 
 The review needs only catalog reads, so it works on RDS, Aurora, Cloud SQL, AlloyDB,
-Azure and Lakebase with a read-only role. The reader accepts PostgreSQL targets
-14 through 19. Check version and feature availability with the provider.
+Azure and Lakebase with a read-only role that can see the required catalogs. The rules accept
+PostgreSQL 14-19. Check each provider's available versions and permissions before using the
+connected check.
 
 ## One engine
 
 The CLI, the endpoint, MCP `lint_migration` and the migration advisor score with one
-path. So `ALTER COLUMN v TYPE text` over `varchar(20)` reads "no rewrite" in all of
-them, `migration.ddl_row_threshold` applies everywhere, and a missing `lock_timeout` is an
-annotation everywhere, never a score of its own.
+path. Name the schema and table explicitly to check column types. A connected check can
+then recognize widening `varchar(20)` to `text` without a rewrite. An unqualified name or
+an unreadable type leaves the rewrite warning in place. The row threshold applies everywhere.
+A missing `lock_timeout` is a separate annotation.

@@ -23,7 +23,9 @@ const run = (id, event, extra = {}) => ({ id, event, head_sha: sha,
   html_url: `https://gh.test/runs/${id}`, ...extra });
 const job = (name, conclusion, stepConclusion, id = 1) => ({ name, conclusion,
   html_url: `https://gh.test/job/${id}`, steps: [{ name: 'Set up job', conclusion: 'success' },
-    { name: stepName, conclusion: stepConclusion }] });
+    { name: stepName, conclusion: stepConclusion },
+    ...['Check the PostgreSQL server (CI image)', 'Sidecar end-to-end tests',
+      'Skip budget', 'Coverage floors'].map(label => ({ name: label, conclusion: 'success' }))] });
 
 // fakeApi serves the runs list and each run's jobs, and records the URLs.
 function fakeApi(runs, jobsByRun, seen = []) {

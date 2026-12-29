@@ -55,9 +55,9 @@ type stream struct {
 	passed  map[string]bool // "pkg TopLevelTest"
 }
 
-// Check scans a `go test -json` stream. Non-JSON lines (build output) and
-// package-level events ("no test files") are ignored. A pg-qualified rule
-// needs opts.PG, so the check fails closed instead of guessing the major.
+// Check scans a `go test -json` stream. A required test must run and pass
+// in a finished package. Non-JSON lines and package skips do not consume
+// the skip budget. A pg-qualified rule needs opts.PG.
 func Check(r io.Reader, rules []Rule, opts Options) (Report, error) {
 	if opts.PG < 0 {
 		return Report{}, fmt.Errorf("server major %d: -pg must be positive", opts.PG)
@@ -85,14 +85,25 @@ func Check(r io.Reader, rules []Rule, opts Options) (Report, error) {
 
 func read(r io.Reader) (stream, error) {
 	s := stream{outputs: map[string][]string{}, passed: map[string]bool{}}
+	active := map[string]map[string]bool{}
+	// Older callers also submit bare results without any start or run events.
+	// CI separately requires the selected packages and their full lifecycles.
+	fragments := map[string]bool{}
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	for scanner.Scan() {
 		var e testEvent
-		if json.Unmarshal(scanner.Bytes(), &e) != nil || e.Test == "" {
+		if json.Unmarshal(scanner.Bytes(), &e) != nil {
 			continue
 		}
 		pkg := strings.TrimPrefix(e.Package, modulePrefix)
+		if e.Action == "start" || e.Action == "run" {
+			fragments = nil
+		}
+		s.recordResult(active, pkg, e)
+		if e.Test == "" {
+			continue
+		}
 		key := pkg + " " + e.Test
 		switch e.Action {
 		case "output":
@@ -100,13 +111,53 @@ func read(r io.Reader) (stream, error) {
 		case "skip":
 			s.skips = append(s.skips, Skip{Package: pkg, Test: e.Test})
 		case "pass":
-			s.passed[pkg+" "+topLevel(e.Test)] = true
+			if fragments != nil {
+				fragments[pkg+" "+topLevel(e.Test)] = true
+			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return stream{}, fmt.Errorf("read go test -json stream: %w", err)
 	}
+	if fragments != nil {
+		s.passed = fragments
+	}
 	return s, nil
+}
+
+// A test may pass in a package where a different test needs a retry. Wait
+// for either terminal result. A child never completes its parent.
+func (s stream) recordResult(active map[string]map[string]bool, pkg string, e testEvent) {
+	tests := active[pkg]
+	if e.Test == "" {
+		switch e.Action {
+		case "start":
+			active[pkg] = map[string]bool{}
+		case "pass", "fail":
+			for test, passed := range tests {
+				if passed {
+					s.passed[pkg+" "+test] = true
+				}
+			}
+			delete(active, pkg)
+		case "skip":
+			delete(active, pkg)
+		}
+		return
+	}
+	if tests == nil || strings.Contains(e.Test, "/") {
+		return
+	}
+	switch e.Action {
+	case "run":
+		tests[e.Test] = false
+	case "pass":
+		if _, ran := tests[e.Test]; ran {
+			tests[e.Test] = true
+		}
+	case "fail", "skip":
+		delete(tests, e.Test)
+	}
 }
 
 func (s stream) passedAny(req Requirement) bool {

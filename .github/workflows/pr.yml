@@ -23,6 +23,7 @@ jobs:
       browser: ${{ steps.paths.outputs.browser }}
       app: ${{ steps.paths.outputs.app }}
       go: ${{ steps.paths.outputs.go }}
+      pg19: ${{ steps.paths.outputs.pg19 }}
       windows: ${{ steps.paths.outputs.windows }}
       security: ${{ steps.paths.outputs.security }}
       quickstart: ${{ steps.paths.outputs.quickstart }}
@@ -59,9 +60,7 @@ jobs:
           pip install -r requirements-docs.txt
           mkdocs build --strict
       - uses: actions/setup-go@v5
-        with:
-          go-version-file: sidecar/go.mod
-          cache-dependency-path: sidecar/go.sum
+        with: {go-version-file: sidecar/go.mod, cache-dependency-path: sidecar/go.sum}
       - name: Keep behavior test exceptions from growing
         if: github.event_name == 'pull_request'
         env:
@@ -76,6 +75,7 @@ jobs:
         if: needs.changes.outputs.app == 'true'
         run: |
           node --test scripts/ci/*.test.mjs
+          bash scripts/ci/pg19-local-test.sh
           bash scripts/ci/line-limits_test.sh
           bash scripts/ci/line-limits.sh
           bash scripts/ci/ledger-append-only.sh "$(git describe --tags --abbrev=0 --match 'v*')"
@@ -165,17 +165,13 @@ jobs:
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: postgres
+        env: {POSTGRES_USER: postgres, POSTGRES_PASSWORD: postgres, POSTGRES_DB: postgres}
         options: >-
           --health-cmd "pg_isready -U postgres"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
-        ports:
-          - 5432:5432
+        ports: ["5432:5432"]
       # ci-12: a second server, from the same image, that only the tests
       # measuring cluster-wide state use, one at a time (testdb.Exclusive).
       postgres-exclusive:
@@ -183,17 +179,13 @@ jobs:
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: postgres
+        env: {POSTGRES_USER: postgres, POSTGRES_PASSWORD: postgres, POSTGRES_DB: postgres}
         options: >-
           --health-cmd "pg_isready -U postgres"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
-        ports:
-          - 5433:5432
+        ports: ["5433:5432"]
     env:
       SAGE_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
       SAGE_TEST_EXCLUSIVE_URL: postgres://postgres:postgres@127.0.0.1:5433/postgres?sslmode=disable
@@ -205,9 +197,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
-        with:
-          go-version-file: sidecar/go.mod
-          cache-dependency-path: sidecar/go.sum
+        with: {go-version-file: sidecar/go.mod, cache-dependency-path: sidecar/go.sum}
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -231,6 +221,51 @@ jobs:
           path: sidecar/weights-*.json
           retention-days: 7
 
+  pg19:
+    needs: [changes]
+    if: needs.changes.outputs.pg19 == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      SAGE_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+      SAGE_TEST_EXCLUSIVE_URL: postgres://postgres:postgres@127.0.0.1:5433/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version-file: sidecar/go.mod, cache-dependency-path: sidecar/go.sum}
+      - name: Start and verify PostgreSQL 19
+        id: pg19
+        run: node scripts/ci/pg19/servers.mjs start
+      - name: Require PostgreSQL 19 collector and planner checks
+        working-directory: sidecar
+        shell: bash
+        run: |
+          tests='TestPG19SubscriptionProjection|TestSignalPG19SubscriptionIdentityProjection'
+          tests+='|TestCollectSubscriptions_NoneIsEmptyNotNil|TestPG19SettingsCatalog'
+          tests+='|TestCapabilities_IOGateFollowsLiveVersion'
+          tests+='|TestCollectSystem_CheckpointSplitFromServer'
+          tests+='|TestSkipScanDB_PG18DropsTheServedCandidate'
+          status=0
+          go test ./internal/collector ./internal/optimizer -run "^($tests)$" \
+            -tags=integration -cover -count=1 -timeout 600s -json > ../pg19.json || status=$?
+          jq -rj 'select(.Action=="output") | .Output' ../pg19.json
+          go run ./cmd/skipbudget -pg 19 -stale=off \
+            -require 'internal/collector TestPG19SubscriptionProjection' \
+            -require 'internal/collector TestSignalPG19SubscriptionIdentityProjection' \
+            -require 'internal/collector TestCollectSubscriptions_NoneIsEmptyNotNil' \
+            -require 'internal/collector TestPG19SettingsCatalog' \
+            -require 'internal/collector TestCapabilities_IOGateFollowsLiveVersion' \
+            -require 'internal/collector TestCollectSystem_CheckpointSplitFromServer' \
+            -require 'internal/optimizer TestSkipScanDB_PG18DropsTheServedCandidate' < ../pg19.json
+          exit "$status"
+      - name: Remove PostgreSQL 19
+        if: always() && steps.pg19.outputs.pair != ''
+        env:
+          PG19_PAIR: ${{ steps.pg19.outputs.pair }}
+        run: node scripts/ci/pg19/servers.mjs stop
+
   app:
     needs: [changes]
     if: needs.changes.outputs.app == 'true'
@@ -247,9 +282,7 @@ jobs:
           fetch-depth: 0
 
       - uses: actions/setup-go@v5
-        with:
-          go-version-file: sidecar/go.mod
-          cache-dependency-path: sidecar/go.sum
+        with: {go-version-file: sidecar/go.mod, cache-dependency-path: sidecar/go.sum}
 
       - uses: actions/setup-node@v4
         with:
@@ -335,9 +368,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
-        with:
-          go-version-file: sidecar/go.mod
-          cache-dependency-path: sidecar/go.sum
+        with: {go-version-file: sidecar/go.mod, cache-dependency-path: sidecar/go.sum}
       - name: Locate PostgreSQL binaries on Linux
         if: runner.os == 'Linux'
         run: |
@@ -384,9 +415,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
-        with:
-          go-version-file: sidecar/go.mod
-          cache-dependency-path: sidecar/go.sum
+        with: {go-version-file: sidecar/go.mod, cache-dependency-path: sidecar/go.sum}
       - name: Exercise Windows ACLs
         working-directory: sidecar
         shell: pwsh
@@ -406,9 +435,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
-        with:
-          go-version-file: sidecar/go.mod
-          cache-dependency-path: sidecar/go.sum
+        with: {go-version-file: sidecar/go.mod, cache-dependency-path: sidecar/go.sum}
 
       - uses: actions/setup-node@v4
         with:
@@ -445,17 +472,13 @@ jobs:
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: postgres
+        env: {POSTGRES_USER: postgres, POSTGRES_PASSWORD: postgres, POSTGRES_DB: postgres}
         options: >-
           --health-cmd "pg_isready -U postgres"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
-        ports:
-          - 5432:5432
+        ports: ["5432:5432"]
     steps:
       - uses: actions/checkout@v4
       - name: Verify PostgreSQL before the downgrade and upgrade journey
@@ -464,7 +487,7 @@ jobs:
 
   gate:
     runs-on: ubuntu-24.04
-    needs: [changes, static, web, browser, go, app, security, quickstart, windows, previous]
+    needs: [changes, static, web, browser, go, pg19, app, security, quickstart, windows, previous]
     if: always()
     permissions:
       actions: read

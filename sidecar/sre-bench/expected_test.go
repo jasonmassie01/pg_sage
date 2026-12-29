@@ -102,7 +102,7 @@ func TestShippedManifestCoversEveryScenarioOnEveryMajor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for major := 14; major <= 18; major++ {
+	for major := 14; major <= 19; major++ {
 		want, err := m.For(major)
 		if err != nil {
 			t.Fatalf("PG%d: %v", major, err)

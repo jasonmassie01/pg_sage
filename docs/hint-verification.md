@@ -567,7 +567,7 @@ pg_sage's `CombineHints()` merges multiple prescriptions into a single hint stri
 Two slow-query causes that no hint fixes. The tuner reports them as informational
 `query_tuning` findings: no `hint_directive`, no `recommended_sql`, and no row in
 `sage.query_hints`. Both need an executed plan (EXPLAIN ANALYZE, for example from
-auto_explain); a plain EXPLAIN never yields them. PostgreSQL 14 to 18.
+auto_explain); a plain EXPLAIN never yields them. PostgreSQL 14 to 19.
 
 **`index_filter_inefficient`:** an Index Scan, Index Only Scan or Bitmap Heap Scan
 whose `Filter` discards at least 90% of the rows the index read, and at least

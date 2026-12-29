@@ -1,6 +1,6 @@
 # Architecture
 
-pg_sage is a Go sidecar that connects to any PostgreSQL 14-18 over the network. The former C extension was removed (see the `c-extension-final` tag).
+pg_sage is a Go sidecar that connects to any PostgreSQL 14-19 over the network. The former C extension was removed (see the `c-extension-final` tag).
 
 ## Why a Sidecar
 
