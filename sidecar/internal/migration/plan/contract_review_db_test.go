@@ -4,9 +4,11 @@ package plan
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pg-sage/sidecar/internal/testsupport/parsetree"
 )
@@ -78,8 +80,8 @@ func TestContractScriptIgnoringErrorsChangesNothing(t *testing.T) {
 	}
 }
 
-// A proof name with a backslash guards correctly when the operator's
-// session has standard_conforming_strings off.
+// A backslash in the proof name must survive the legacy string mode on
+// 14â€“18 and the only supported mode on 19. Exercise the same script on both.
 func TestContractScriptBackslashNameWithoutStandardStrings(t *testing.T) {
 	parsetree.Require(t)
 	pool := planDBPool(t)
@@ -105,17 +107,48 @@ func TestContractScriptBackslashNameWithoutStandardStrings(t *testing.T) {
 		t.Fatalf("acquire: %v", err)
 	}
 	defer conn.Release()
-	if _, err := conn.Exec(context.Background(),
-		`SET standard_conforming_strings = off; SET escape_string_warning = off`); err != nil {
-		t.Fatalf("set standard_conforming_strings: %v", err)
-	}
-	defer func() {
-		_, _ = conn.Exec(context.Background(), `RESET standard_conforming_strings`)
-	}()
+	reset := contractStringMode(t, conn)
+	defer reset()
 	if _, err := conn.Exec(context.Background(), script); err != nil {
 		t.Fatalf("script with a validated backslash proof: %v\n%s", err, script)
 	}
-	if columnNullable(t, pool) {
-		t.Fatal("the column is still nullable after the script ran")
+	if columnNullable(t, pool) || !proofConstraintExists(t, pool, proof) {
+		t.Fatal("contract must enforce NOT NULL and retain the caller’s proof")
+	}
+}
+
+func contractStringMode(t *testing.T, conn *pgxpool.Conn) func() {
+	t.Helper()
+	ctx := t.Context()
+	var version int
+	err := conn.QueryRow(ctx, `SELECT current_setting('server_version_num')::int`).Scan(&version)
+	if err != nil || version < 140000 {
+		t.Fatalf("unexpected server version %d: %v", version, err)
+	}
+	_, err = conn.Exec(ctx, `SET standard_conforming_strings = off`)
+	if version >= 190000 {
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "0A000" {
+			t.Fatalf("expected unsupported legacy string mode, got %v", err)
+		}
+		var standard, removed bool
+		err = conn.QueryRow(ctx, `SELECT current_setting('standard_conforming_strings')='on',
+			current_setting('escape_string_warning', true) IS NULL`).Scan(&standard, &removed)
+		if err != nil || !standard || !removed {
+			t.Fatalf("standard=%v warning removed=%v: %v", standard, removed, err)
+		}
+		return func() {}
+	}
+	if err != nil {
+		t.Fatalf("set standard_conforming_strings: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `SET escape_string_warning = off`); err != nil {
+		t.Fatalf("disable legacy string warnings: %v", err)
+	}
+	return func() {
+		if _, err := conn.Exec(context.Background(),
+			`RESET standard_conforming_strings; RESET escape_string_warning`); err != nil {
+			t.Errorf("restore legacy string settings: %v", err)
+		}
 	}
 }
