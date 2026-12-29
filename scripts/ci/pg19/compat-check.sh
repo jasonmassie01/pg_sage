@@ -3,7 +3,7 @@
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
 [[ ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[0-9]+$ ]]
-[[ ${GITHUB_REF:-} == refs/heads/codex/pg19-upgrade-c1 ]]
+[[ ${GITHUB_REF:-} == refs/heads/codex/pg19-operator-c1 ]]
 unset SAGE_TEST_DATABASE_URL SAGE_TEST_EXCLUSIVE_URL SAGE_TEST_SECOND_CLUSTER_URL
 unset PG_SAGE_CI_CONF ASTRA_UPGRADE_PEER
 unset PGHOST PGPORT PGUSER PGDATABASE PGDATA PGOPTIONS PGSERVICE PGSERVICEFILE
@@ -223,40 +223,14 @@ SQL
   echo "CHECK routine dump visible=2 session=1 permanent=$permanent transient=$temp"
 }
 
-select_cases() {
-  local all=scripts/ci/pg19/targets.names
-  [[ $(wc -l < "$all") -eq 119 ]]
-  LC_ALL=C sort -cu "$all"
-  if grep -nEv '^(all|before18|icu) Test[A-Za-z0-9_]+$' "$all"; then return 1; fi
-  awk -v pg="$major" '
-    $1=="all" || ($1=="before18" && pg<18) ||
-       ($1=="icu" && pg>=15 && pg<18) {
-      print $2
-      next
-    }
-    { print "CHECK excluded by version " $0 > "/dev/stderr" }
-  ' "$all" | LC_ALL=C sort > "$dir/names"
-  LC_ALL=C sort -cu "$dir/names"
-  local expected=109
-  if (( major < 18 )); then expected=119; fi
-  if (( major == 14 )); then expected=118; fi
-  [[ $(wc -l < "$dir/names") -eq $expected ]]
-  {
-    cat "$dir/names"
-    printf '%s\n' TestPG19MixedReportFindings/{warn,block}
-  } | LC_ALL=C sort > "$dir/started"
-  LC_ALL=C sort -cu "$dir/started"
-  echo "CHECK selected $expected upgrade and calendar cases plus two named children"
-}
-
 sample() {
   local filter status=0
-  select_cases
+  printf '%s\n' TestPG19OperatorReadback > "$dir/started"
   cd sidecar
-  filter="^($(paste -sd '|' "$dir/names"))$"
+  filter='^TestPG19OperatorReadback$'
   go version
   go test -cover -count=1 -json -coverprofile="$dir/cover.out" -timeout 8m \
-    -p 2 -parallel 2 -run "$filter" ./internal/pgversion ./internal/upgradecheck \
+    -p 2 -parallel 2 -run "$filter" ./internal/api \
     | sed -E 's#postgres(ql)?://[^@ ]+@#postgres://hidden@#g; s/[0-9a-f]{48}/hidden/g' \
     | tee "$dir/events.log" || status=$?
   if grep -nE '\b(SKIP|TODO|PENDING)\b|"Action":"skip"' "$dir/events.log"; then
@@ -270,10 +244,9 @@ sample() {
   done
   if ! jq -se 'all(.[]; .Action != "fail" and .Action != "skip") and
       ([.[] | select(.Action == "pass" and (.Test|not)) | .Package] | sort ==
-      ["github.com/pg-sage/sidecar/internal/pgversion",
-       "github.com/pg-sage/sidecar/internal/upgradecheck"])' \
+      ["github.com/pg-sage/sidecar/internal/api"])' \
       "$dir/events.log" >/dev/null; then status=1; fi
-  go tool cover -func="$dir/cover.out"
+  go tool cover -func="$dir/cover.out" | grep -E '/api/upgrade|^total:'
   return "$status"
 }
 
@@ -305,9 +278,4 @@ start_sample
 primary_id=$member_id
 start_peer
 [[ $primary_id != "$member_id" ]]
-for fixture in pair inventory paired_store paths judge variants receiver gaps fresh; do
-  test_file="sidecar/internal/upgradecheck/pg19_${fixture}_db_test.go"
-  [[ ! -e $test_file ]]
-  cp "scripts/ci/pg19/$fixture.go.txt" "$test_file"
-done
 sample

@@ -1,8 +1,8 @@
-name: PostgreSQL 19 upgrade planning
+name: PostgreSQL 19 operator checks
 
 on:
   push:
-    branches: [codex/pg19-upgrade-c1]
+    branches: [codex/pg19-operator-c1]
 
 permissions:
   contents: read
@@ -24,8 +24,22 @@ jobs:
         with:
           go-version-file: sidecar/go.mod
           cache: false
-      - name: Check upgrade planning and provider support on a temporary server
+      - name: Check stored upgrade briefs on a temporary pair
         shell: bash
         env:
           PG_MAJOR: ${{ matrix.pg }}
         run: bash scripts/ci/pg19/compat-check.sh
+
+  screen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check upgrade method, comparison and stale responses
+        shell: bash
+        run: bash scripts/ci/pg19/operator-screen.sh
