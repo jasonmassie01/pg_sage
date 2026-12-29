@@ -37,7 +37,8 @@ def restored_failure():
     del data["target"]
     data.update(copy_rc=1, copy_done=0,
                 copy_error='ERROR: unrecognized configuration parameter "' + NAME +
-                '" Command was: CREATE FUNCTION public.measure() RETURNS integer')
+                '" Command was: CREATE FUNCTION "public"."measure"() RETURNS integer ' +
+                'LANGUAGE "sql" SET "escape_string_warning" TO \'on\' AS $$SELECT 137$$;')
     for k in ("before", "observed", "fallback"):
         data[k]["fn"] = [NAME + "=on"]
     row = {"name": NAME, "setting": "on", "source": "routine",
