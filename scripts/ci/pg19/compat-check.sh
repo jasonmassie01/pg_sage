@@ -3,12 +3,12 @@
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
 [[ ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[0-9]+$ ]]
-[[ ${GITHUB_REF:-} == refs/heads/codex/pg19-compat-c1 ]]
+[[ ${GITHUB_REF:-} == refs/heads/codex/pg19-upgrade-c1 ]]
 unset SAGE_TEST_DATABASE_URL SAGE_TEST_EXCLUSIVE_URL SAGE_TEST_SECOND_CLUSTER_URL
 unset PG_SAGE_CI_CONF
 major=${PG_MAJOR:?choose a server major}
 [[ $major =~ ^1[4-9]$ ]]
-name="astra-compat-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-pg$major"
+name="astra-upgrade-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-pg$major"
 dir="$RUNNER_TEMP/$name"
 mkdir "$dir"
 label="astra.run=$name"
@@ -142,23 +142,23 @@ start_sample() {
 }
 
 select_cases() {
-  local all=scripts/ci/pg19/compat.names
-  [[ $(wc -l < "$all") -eq 159 ]]
+  local all=scripts/ci/pg19/targets.names
+  [[ $(wc -l < "$all") -eq 56 ]]
   LC_ALL=C sort -cu "$all"
-  if grep -nEv '^Test[A-Za-z0-9_]+$' "$all"; then return 1; fi
-  if (( major < 16 )); then
-    local newer='^(TestCollectIO|TestCapabilities_IOGateFollowsLiveVersion)$'
-    grep -vE "$newer" "$all" > "$dir/names"
-    [[ $(wc -l < "$dir/names") -eq 157 ]]
-    grep -E "$newer" "$all" | sed 's/^/CHECK excluded before PG16, needs pg_stat_io /'
-  else
-    cp "$all" "$dir/names"
-  fi
-  local children=scripts/ci/pg19/compat.children
-  [[ $(wc -l < "$children") -eq 14 ]]
-  LC_ALL=C sort -cu "$children"
-  LC_ALL=C sort "$dir/names" "$children" > "$dir/expected"
-  echo "CHECK selected $(wc -l < "$dir/names") parents, $(wc -l < "$children") children"
+  if grep -nEv '^(all|before18|icu) Test[A-Za-z0-9_]+$' "$all"; then return 1; fi
+  awk -v pg="$major" '
+    $1=="all" || ($1=="before18" && pg<18) || ($1=="icu" && pg>=15 && pg<18) {
+      print $2
+      next
+    }
+    { print "CHECK excluded by version " $0 > "/dev/stderr" }
+  ' "$all" | LC_ALL=C sort > "$dir/names"
+  LC_ALL=C sort -cu "$dir/names"
+  local expected=46
+  if (( major < 18 )); then expected=56; fi
+  if (( major == 14 )); then expected=55; fi
+  [[ $(wc -l < "$dir/names") -eq $expected ]]
+  echo "CHECK selected $expected upgrade and calendar cases"
 }
 
 sample() {
@@ -168,7 +168,7 @@ sample() {
   filter="^($(paste -sd '|' "$dir/names"))$"
   go version
   go test -cover -count=1 -json -coverprofile="$dir/cover.out" -timeout 8m \
-    -p 2 -parallel 2 -run "$filter" ./internal/pgversion ./internal/collector \
+    -p 2 -parallel 2 -run "$filter" ./internal/pgversion ./internal/upgradecheck \
     | sed -E 's#postgres(ql)?://[^@ ]+@#postgres://hidden@#g; s/[0-9a-f]{48}/hidden/g' \
     | tee "$dir/events.log" || status=$?
   if grep -nE '\b(SKIP|TODO|PENDING)\b|"Action":"skip"' "$dir/events.log"; then
@@ -178,12 +178,12 @@ sample() {
   for event in run pass; do
     jq -r --arg event "$event" 'select(.Action==$event and .Test) | .Test' \
       "$dir/events.log" | LC_ALL=C sort > "$dir/actual"
-    if ! diff -u "$dir/expected" "$dir/actual"; then status=1; fi
+    if ! diff -u "$dir/names" "$dir/actual"; then status=1; fi
   done
   if ! jq -se 'all(.[]; .Action != "fail" and .Action != "skip") and
       ([.[] | select(.Action == "pass" and (.Test|not)) | .Package] | sort ==
-      ["github.com/pg-sage/sidecar/internal/collector",
-       "github.com/pg-sage/sidecar/internal/pgversion"])' \
+      ["github.com/pg-sage/sidecar/internal/pgversion",
+       "github.com/pg-sage/sidecar/internal/upgradecheck"])' \
       "$dir/events.log" >/dev/null; then status=1; fi
   go tool cover -func="$dir/cover.out"
   return "$status"
