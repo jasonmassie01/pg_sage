@@ -49,6 +49,8 @@ const subscriptionAlertSQL = `/* pg_sage */
 SELECT s.subname, f.title, COALESCE(f.rule_id,''), f.id, f.created_at, f.last_seen,
        clock_timestamp(), CASE WHEN f.detail ? 'read_at'
             THEN COALESCE(f.detail->>'read_at','') END,
+       to_regclass('pg_catalog.pg_stat_subscription_stats') IS NOT NULL,
+       CASE WHEN f.detail ? 'stats_reset' THEN COALESCE(f.detail->>'stats_reset','') END,
        (COALESCE(f.detail->'evidence_pending','false'::jsonb) = 'false'::jsonb
          AND COALESCE(f.detail->'legacy_suppression_review','false'::jsonb) = 'false'::jsonb
          AND NOT EXISTS (SELECT 1 FROM sage.findings h
@@ -116,12 +118,47 @@ func ReadSubscription(ctx context.Context, pool *pgxpool.Pool, category, object,
 	defer cancel()
 	var r SubscriptionReading
 	var now time.Time
-	var stamp *string
+	var stamp, reset *string
+	var hasStats bool
 	err := pool.QueryRow(qctx, subscriptionAlertSQL, category, object, oid, severity).
 		Scan(&r.Name, &r.Title, &r.Rule, &r.ID, &r.CreatedAt, &r.LastSeen,
-			&now, &stamp, &r.Verified)
+			&now, &stamp, &hasStats, &reset, &r.Verified)
 	r.Verified = err == nil && r.Verified && recentSubscription(now, r.LastSeen, stamp, cadence)
+	if r.Verified && category == "subscription_errors" && hasStats {
+		r.Verified, err = sameSubscriptionEpoch(qctx, pool, oid, r.LastSeen, stamp, reset)
+	}
 	return r, err
+}
+
+// A reset between collection and delivery invalidates all previous deltas.
+// Keep missing statistics pending. PG14 has no such view and never parses this query.
+func sameSubscriptionEpoch(ctx context.Context, pool *pgxpool.Pool, oid uint32,
+	seen time.Time, stamp, reset *string,
+) (bool, error) {
+	const query = `/* pg_sage */ SELECT stats_reset
+        FROM pg_catalog.pg_stat_subscription_stats WHERE subid=$1`
+	var current *time.Time
+	err := pool.QueryRow(ctx, query, oid).Scan(&current)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || current == nil {
+		return err == nil && reset == nil, err
+	}
+	if stamp != nil {
+		seen, err = time.Parse(time.RFC3339Nano, *stamp)
+		if err != nil || reset == nil {
+			return false, nil
+		}
+	}
+	if current.After(seen) {
+		return false, nil
+	}
+	if reset == nil {
+		return true, nil // Legacy reading with only last_seen.
+	}
+	at, err := time.Parse(time.RFC3339Nano, *reset)
+	return err == nil && current.Equal(at), nil
 }
 
 // Both clocks come from the subscriber, never the control store or the host.
