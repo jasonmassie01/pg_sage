@@ -64,6 +64,7 @@ all TestPG19PlanSettingsVisibility
 all TestPG19PublicationBounds
 all TestPG19PublicationJudge
 all TestPG19PublicationOverlap
+all TestPG19PublicationPartition
 all TestPG19PublicationReadiness
 all TestPG19SavedBriefConcurrentStore
 all TestPG19SavedBriefInvalid
