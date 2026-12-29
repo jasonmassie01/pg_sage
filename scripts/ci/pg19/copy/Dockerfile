@@ -10,7 +10,7 @@ RUN set -eu; \
     /usr/lib/postgresql/19/bin/pg_upgrade --version; \
     /usr/lib/postgresql/"$SOURCE"/bin/postgres --version
 
-COPY row-lock-copy/ /opt/study/row-lock-copy/
+COPY copy-forms/ /opt/study/copy-forms/
 USER postgres
 WORKDIR /var/lib/postgresql
 ENTRYPOINT ["/usr/bin/sleep", "300"]

@@ -1,4 +1,4 @@
-name: PostgreSQL 19 conflict reads
+name: PostgreSQL 19 COPY input rules
 
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Compare statement results and lock behavior in disposable pairs
+      - name: Compare stored rows and reported input errors
         shell: bash
         env:
           PG_MAJOR: ${{ matrix.pg }}
