@@ -22,10 +22,19 @@ func (p *PostUpgrade) pendingReceipts(ctx context.Context) ([]changefeed.Event, 
         FROM sage.findings f
         WHERE action_log_id IS NULL AND detail ? 'change' AND (
             (category=$1 AND status='pending_proposal' AND recommended_sql='')
-            OR (category=$1 AND `+orphanedCitation+`)
+            OR (category=$1 AND (`+orphanedCitation+`))
+            OR (category=$1 AND f.status='open' AND f.acted_on_at IS NULL AND EXISTS (
+                SELECT FROM sage.plan_step s JOIN sage.plan p ON p.id=s.plan_id
+                WHERE s.finding_id=f.id AND p.origin='generator' AND (
+                    p.status IN ('rejected','cancelled','voided','completed','reverted')
+                    OR (p.status='proposed' AND NOT (`+currentStep+`)))))
             OR (category=$2 AND status='open' AND recommended_sql=''
                 AND detail->>'operator_only'='true'
-                AND (detail ? 'pending_review' OR detail->>'awaiting_proposal'='true'))
+                AND `+unsettledReview+` AND (NOT (detail ? 'proposal_id')
+                  OR detail ? 'pending_review' OR detail->>'awaiting_proposal'='true'
+                  OR NOT EXISTS (SELECT FROM sage.plan p
+                      WHERE p.id=(f.detail->>'proposal_id')::bigint
+                        AND p.status IN ('proposed','approved','running','halted'))))
         )`, PostUpgradeCategory, manualUpgradeCategory)
 	if err != nil {
 		return nil, fmt.Errorf("post-upgrade plan: read pending receipts: %w", err)
@@ -75,14 +84,21 @@ func discardUnlinkedDrafts(ctx context.Context, conn *pgxpool.Conn, ch VersionCh
         UPDATE sage.findings f SET status='resolved', resolved_at=now(), recommended_sql='',
             detail=detail || jsonb_build_object('resolved_reason','proposal_not_stored',
                 'resolution','identity_retired')
-        WHERE category=$1 AND detail->>'change'=$2 AND `+orphanedCitation+`
+        WHERE category=$1 AND `+sameDestination+` AND `+orphanedCitation+`
     ) DELETE FROM sage.findings f
-        WHERE f.category=$1 AND f.status='pending_proposal' AND f.detail->>'change'=$2
+        WHERE f.category=$1 AND f.status='pending_proposal' AND `+sameDestination+`
           AND f.recommended_sql='' AND f.action_log_id IS NULL
+          AND f.acted_on_at IS NULL
+          AND NOT EXISTS (SELECT FROM sage.action_queue q WHERE q.finding_id=f.id)
+          AND NOT EXISTS (SELECT FROM sage.action_log a WHERE a.finding_id=f.id)
           AND NOT EXISTS (SELECT FROM sage.plan_step s WHERE s.finding_id=f.id)`,
-		PostUpgradeCategory, ch.EventID)
+		PostUpgradeCategory, ch.New)
 	if err != nil {
 		return fmt.Errorf("post-upgrade plan: discard unlinked drafts: %w", err)
 	}
 	return nil
 }
+
+// The lock and plan identity use the new version, even for reordered events.
+const sameDestination = `substring(f.detail->>'change'
+    FROM '^version:major:[0-9]+->([0-9]+)@')=$2::int::text`

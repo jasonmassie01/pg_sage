@@ -79,11 +79,7 @@ func recordUpgradeReview(ctx context.Context, conn *pgxpool.Conn, in postUpgrade
 	}
 	reasons := append([]string{}, d.Skipped...)
 	reasons = append(reasons, d.Operator...)
-	lines := reasons[:min(3, total)]
-	advice := strings.Join(lines, " ")
-	if total > len(lines) {
-		advice += fmt.Sprintf(" Check the review details for %d more items.", total-len(lines))
-	}
+	advice := reviewAdvice(reasons)
 	detail := map[string]any{"operator_only": true, "change": in.Change.EventID,
 		"database": in.Database, "database_id": in.DatabaseID, "work": reasons,
 		"planned_steps": len(d.Plan.Steps)}
@@ -92,7 +88,6 @@ func recordUpgradeReview(ctx context.Context, conn *pgxpool.Conn, in postUpgrade
 	if in.MismatchedMajor != 0 {
 		title = "Confirm the current PostgreSQL version before planning maintenance"
 	}
-	advice = "At discovery, these checks needed an operator. " + advice
 	if len(d.Plan.Steps) != 0 {
 		// A first notice must also be truthful if the plan store is down.
 		detail["pending_review"] = map[string]any{
@@ -113,22 +108,15 @@ func settleUpgradeReview(ctx context.Context, conn *pgxpool.Conn, database strin
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		var publish bool
-		if id != 0 {
-			const current = `SELECT status='proposed'
-                AND current_setting('server_version_num')::int/10000=$3
-                FROM sage.plan WHERE id=$1 AND origin='generator' AND origin_ref=$2 FOR UPDATE`
-			if err := tx.QueryRow(ctx, Tag+current, id, originRef(database, ch.New),
-				ch.NewMajor()).Scan(&publish); err != nil {
-				return fmt.Errorf("check proposal status: %w", err)
-			}
+		publish, owned, err := receiptState(ctx, tx, database, ch, id)
+		if err != nil || owned {
+			return err
 		}
-		sql := retainUpgradeWork
-		if publish {
-			sql = publishUpgradeWork
+		if !publish {
+			return retainUpgradeWork(ctx, tx, ch, id)
 		}
-		_, err := tx.Exec(ctx, Tag+sql, manualUpgradeCategory, reviewIdentifier(ch), id,
-			PostUpgradeCategory)
+		_, err = tx.Exec(ctx, Tag+publishUpgradeWork, manualUpgradeCategory, reviewIdentifier(ch),
+			id, PostUpgradeCategory)
 		return err
 	})
 	if err != nil {
@@ -156,27 +144,4 @@ const publishUpgradeWork = `WITH citations AS (
           AND detail->>'operator_only'='true' AND recommended_sql=''
           AND (detail->>'awaiting_proposal'='true'
              OR detail#>>'{pending_review,detail,operator_only}'='true')
-          AND action_log_id IS NULL`
-
-// A rejected or obsolete plan has no new SQL to offer. If storage never
-// finished, the earlier exclusions and any newly discovered manual work
-// must both survive. Preserve their display order and drop exact repeats.
-const retainUpgradeWork = `WITH retired AS (
-        UPDATE sage.findings f SET status='resolved', resolved_at=now(),
-            detail=detail || '{"resolved_reason":"proposal_inactive"}'::jsonb
-        FROM sage.plan_step s WHERE s.plan_id=$3 AND f.id=s.finding_id
-          AND f.status='pending_proposal' AND f.category=$4 AND f.recommended_sql=''
-          AND f.action_log_id IS NULL
-    ) UPDATE sage.findings f SET
-        detail=(detail - 'pending_review' - 'awaiting_proposal' - 'proposal_id') ||
-            jsonb_build_object('planned_steps',0,'work',coalesce((
-                SELECT jsonb_agg(item ORDER BY first_seen) FROM (
-                    SELECT item,min(pos) AS first_seen FROM jsonb_array_elements(
-                        coalesce(f.detail->'work','[]'::jsonb) ||
-                        coalesce(f.detail#>'{pending_review,detail,work}','[]'::jsonb)
-                    ) WITH ORDINALITY AS items(item,pos) GROUP BY item
-                ) work), '[]'::jsonb))
-        WHERE category=$1 AND object_identifier=$2 AND status='open'
-          AND detail->>'operator_only'='true' AND recommended_sql=''
-          AND (detail ? 'pending_review' OR detail->>'awaiting_proposal'='true')
           AND action_log_id IS NULL`

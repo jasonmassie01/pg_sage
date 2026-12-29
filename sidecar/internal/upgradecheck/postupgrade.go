@@ -215,6 +215,9 @@ func (p *PostUpgrade) propose(ctx context.Context, conn *pgxpool.Conn, database 
 		return err
 	}
 	d := buildPostUpgrade(in)
+	if err := d.checkExistingWork(ctx, conn); err != nil {
+		return err
+	}
 	res.Operator = append(res.Operator, d.Operator...)
 	res.Skipped = append(res.Skipped, d.Skipped...)
 	if err := recordUpgradeReview(ctx, conn, in, d); err != nil {
