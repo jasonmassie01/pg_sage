@@ -123,7 +123,7 @@ func (f weeklyForecast) read(ctx context.Context, h History) (weeklyEvidence, st
 	if w.EpochBreak {
 		return empty, verify.ReasonEpochBreak, nil
 	}
-	if !completeCycles(w.Series, ids, from, f.end, f.cycle) {
+	if !completeCycles(w.Series, ids, from, f.end, f.cycle) || !f.matchingCycles(h, w.Series, ids) {
 		return empty, "incomplete or invalid counter history", nil
 	}
 	data := weeklyEvidence{pre: f.references(w.Series, from, ids), post: verify.Series{}}
@@ -155,7 +155,7 @@ func (f weeklyForecast) support(data weeklyEvidence, history verify.Series) stri
 			}
 		}
 	}
-	return ""
+	return f.withinJobBreak(data)
 }
 
 func activeReadings(bs []verify.Bucket) bool {
