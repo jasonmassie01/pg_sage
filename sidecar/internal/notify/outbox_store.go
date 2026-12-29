@@ -46,6 +46,8 @@ type ScheduleStep struct {
 	Entry   *OutboxEntry
 	// Cancel replaceable triggers. An accepted finding_resolved is always owed.
 	CancelPending bool
+	// An otherwise silent withdrawal may still owe an earlier recipient a close.
+	recovery *OutboxEntry
 	// Bring an unsent closure forward to this subscription page's deadline.
 	subscriptionPage bool
 	// A subscription trigger can wait across several repeat intervals.

@@ -11,11 +11,19 @@ import (
 
 // Keep the channel/key pairing after rules change. No reader may introduce
 // a new recipient on a close, even when the severity changed in between.
-type openRoutes interface {
-	OpenChannels(context.Context, string, string) ([]int, bool, error)
+type recoveryRoutes interface {
+	recoveryChannels(context.Context, Event) ([]int, bool, error)
 }
 
-func (s *PoolStore) OpenChannels(ctx context.Context, db, key string) ([]int, bool, error) {
+// Cancelling an unsent escalation or a replacement can clear both times
+// on an earlier recipient's route. Only a stamped recovery can ask for a
+// second look. The route lock still has to establish a matching receipt.
+func checkCancelledRoute(e Event) bool {
+	_, stamped := subscriptionStamp(e)
+	return stamped && e.Type == "finding_resolved" && subscriptionClosure(e)
+}
+
+func (s *PoolStore) recoveryChannels(ctx context.Context, e Event) ([]int, bool, error) {
 	if s.pool == nil {
 		return nil, false, errors.New("notification pool is unavailable")
 	}
@@ -24,14 +32,17 @@ func (s *PoolStore) OpenChannels(ctx context.Context, db, key string) ([]int, bo
 	var ids []int
 	var known bool
 	err := s.pool.QueryRow(ctx, `/* pg_sage */
- SELECT array_agg(channel_id ORDER BY channel_id) FILTER (WHERE open), count(*) > 0
- FROM sage.notification_state WHERE database=$1 AND dedup_key=$2`, db, key).Scan(&ids, &known)
+ SELECT array_agg(channel_id ORDER BY channel_id) FILTER (
+     WHERE open OR ($3 AND first_sent_at IS NULL AND last_sent_at IS NULL)), count(*) > 0
+ FROM sage.notification_state WHERE database=$1 AND dedup_key=$2`,
+		eventDatabase(e), EventDedupKey(e), checkCancelledRoute(e)).Scan(&ids, &known)
 	return ids, known, err
 }
 
-func (m *MemoryStore) OpenChannels(_ context.Context, db, key string) ([]int, bool, error) {
+func (m *MemoryStore) recoveryChannels(_ context.Context, e Event) ([]int, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	db, key, cancelled := eventDatabase(e), EventDedupKey(e), checkCancelledRoute(e)
 	var channels []int
 	var known bool
 	for k, st := range m.states {
@@ -39,7 +50,7 @@ func (m *MemoryStore) OpenChannels(_ context.Context, db, key string) ([]int, bo
 			continue
 		}
 		known = true
-		if st.Open {
+		if st.Open || cancelled && st.FirstSentAt.IsZero() && st.LastSentAt.IsZero() {
 			channels = append(channels, k.ChannelID)
 		}
 	}
@@ -52,8 +63,8 @@ func tracked(e Event) bool {
 }
 
 func (d *Dispatcher) transitionRoutes(ctx context.Context, e Event) ([]Rule, error) {
-	if routes, ok := d.outbox.(openRoutes); ok && e.Resolve && tracked(e) {
-		ids, known, err := routes.OpenChannels(ctx, eventDatabase(e), EventDedupKey(e))
+	if routes, ok := d.outbox.(recoveryRoutes); ok && e.Resolve && tracked(e) {
+		ids, known, err := routes.recoveryChannels(ctx, e)
 		if err != nil {
 			return nil, err
 		}
