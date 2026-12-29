@@ -37,14 +37,13 @@ type AttemptOutcome struct {
 // channel's next state (nil leaves it), the entry to queue (nil: none)
 // and whether the key's pending entries are cancelled first.
 type ScheduleStep struct {
-	Closing       bool
-	State         *NotifyState
-	Entry         *OutboxEntry
+	Closing bool
+	State   *NotifyState
+	Entry   *OutboxEntry
+	// Cancel replaceable triggers. An accepted finding_resolved is always owed.
 	CancelPending bool
 	// Bring an unsent closure forward to this subscription page's deadline.
 	subscriptionPage bool
-	// Cancelling an unseen warning cannot withdraw an older episode's closure.
-	preserveClosures bool
 	// A subscription trigger can wait across several repeat intervals.
 	subscriptionRepeat bool
 	// Return this leased trigger to the queue under the same lock as a close.

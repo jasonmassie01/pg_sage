@@ -144,8 +144,6 @@ func scheduleStep(
 		step.Entry = &entry
 		step.subscriptionPage = cur != nil && subscriptionPage(evt)
 	}
-	step.preserveClosures = dec.newEpisode || step.subscriptionPage ||
-		(step.Closing && (evt.Type == "finding_resolved" || subscriptionClosure(evt)))
 	return step
 }
 

@@ -25,7 +25,7 @@ func (s *ScheduleStep) closeSubscription(cur *NotifyState,
 	if !interruptibleOpening(Event(state.storedEvent)) {
 		return nil
 	}
-	s.CancelPending, s.preserveClosures = true, true
+	s.CancelPending = true
 	// The close can itself be deferred. Use the next review's clock
 	// to exclude expired openings, never a future release time.
 	own, err := state.interruptPending(pending, time.Time{}, true)

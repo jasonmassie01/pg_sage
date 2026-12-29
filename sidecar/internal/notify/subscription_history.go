@@ -132,7 +132,6 @@ func (s *ScheduleStep) restoreReminders(opening Event, later []OutboxEntry,
 			row.NextAttemptAt = maxTime(candidate.NextAttemptAt, row.NextAttemptAt)
 			candidate.NextAttemptAt = row.NextAttemptAt
 			s.Entry, s.subscriptionPage = candidate, subscriptionPage(opening)
-			s.preserveClosures = true
 		} else if row.Status != "sent" && row.Status != "sending" {
 			continue
 		}

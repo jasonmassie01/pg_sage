@@ -67,8 +67,8 @@ func (s *ScheduleStep) carrySubscriptions(cur *NotifyState,
 		return s.closeSubscription(cur, pending)
 	}
 	if cur == nil || s.State == nil || s.Entry == nil || s.subscriptionRepeat ||
-		s.Entry.Event != "finding_opened" || !(s.CancelPending && s.preserveClosures) &&
-		!bytes.Contains(cur.Payload, []byte(`"interrupted_subscriptions"`)) {
+		!queuedSubscription(*s.Entry) ||
+		!s.CancelPending && !bytes.Contains(cur.Payload, []byte(`"interrupted_subscriptions"`)) {
 		return nil
 	}
 	e, err := decodeEvent(s.Entry.Payload)
@@ -219,7 +219,7 @@ func (s *ScheduleStep) cancelSubscriptions(ctx context.Context, tx pgx.Tx, key S
 	const q = `WITH cancelled AS (` + cancelPendingSQL + `
 		RETURNING id,event,payload)
 		SELECT id,payload FROM cancelled WHERE event='finding_opened'`
-	rows, err := tx.Query(ctx, q, key.Database, key.DedupKey, key.ChannelID, s.preserveClosures)
+	rows, err := tx.Query(ctx, q, key.Database, key.DedupKey, key.ChannelID)
 	if err != nil {
 		return nil, err
 	}

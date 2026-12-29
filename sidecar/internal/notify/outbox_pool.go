@@ -110,7 +110,7 @@ func scanState(row pgx.Row) (*NotifyState, error) {
 const cancelPendingSQL = `/* pg_sage */ UPDATE sage.notification_outbox
 	SET status = 'cancelled'
 	WHERE database = $1 AND dedup_key = $2 AND channel_id = $3
-	  AND status = 'pending' AND (NOT $4::boolean OR event <> 'finding_resolved')`
+	  AND status = 'pending' AND event <> 'finding_resolved'`
 
 func applyStep(ctx context.Context, tx pgx.Tx, key StateKey, step ScheduleStep) error {
 	if step.confirm != nil {
@@ -132,7 +132,7 @@ func applyStep(ctx context.Context, tx pgx.Tx, key StateKey, step ScheduleStep) 
 	}
 	if step.CancelPending {
 		if _, err := tx.Exec(ctx, cancelPendingSQL,
-			key.Database, key.DedupKey, key.ChannelID, step.preserveClosures); err != nil {
+			key.Database, key.DedupKey, key.ChannelID); err != nil {
 			return fmt.Errorf("cancel pending notifications: %w", err)
 		}
 	}

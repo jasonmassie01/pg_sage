@@ -175,7 +175,6 @@ func reminderStep(p AlertPolicy, cur *NotifyState, now time.Time) ScheduleStep {
 	entry := &OutboxEntry{Database: cur.Key.Database,
 		DedupKey: cur.Key.DedupKey, ChannelID: cur.Key.ChannelID, Event: evt.Type,
 		Payload: payload, NextAttemptAt: dec.At, Status: "pending"}
-	page := subscriptionPage(evt)
 	return ScheduleStep{State: next, Entry: entry, subscriptionRepeat: SubscriptionCategory(category),
-		subscriptionPage: page, preserveClosures: page}
+		subscriptionPage: subscriptionPage(evt)}
 }
