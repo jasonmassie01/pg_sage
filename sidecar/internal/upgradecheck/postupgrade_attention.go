@@ -111,7 +111,13 @@ func settleUpgradeReview(ctx context.Context, conn *pgxpool.Conn, database strin
 	ch VersionChange, id int64) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, err := conn.Exec(ctx, Tag+`UPDATE sage.findings SET
+	_, err := conn.Exec(ctx, Tag+`WITH citations AS (
+        UPDATE sage.findings f SET status='open', recommended_sql=s.proposed_sql
+        FROM sage.plan_step s JOIN sage.plan p ON s.plan_id=p.id
+        WHERE p.id=$3 AND p.origin='generator' AND p.origin_ref=$4 AND f.id=s.finding_id
+          AND f.status='pending_proposal' AND f.category=$5 AND f.recommended_sql=''
+          AND f.action_log_id IS NULL
+    ) UPDATE sage.findings SET
         status=CASE WHEN detail ? 'pending_review' THEN 'open' ELSE 'resolved' END,
         resolved_at=CASE WHEN detail ? 'pending_review' THEN NULL ELSE now() END,
         title=coalesce(detail#>>'{pending_review,title}',title),
@@ -128,7 +134,7 @@ func settleUpgradeReview(ctx context.Context, conn *pgxpool.Conn, database strin
           AND action_log_id IS NULL AND EXISTS (SELECT FROM sage.plan
           WHERE id=$3 AND origin='generator' AND origin_ref=$4)`,
 		manualUpgradeCategory, reviewIdentifier(ch), id,
-		originRef(database, ch.New))
+		originRef(database, ch.New), PostUpgradeCategory)
 	if err != nil {
 		return fmt.Errorf("supersede manual upgrade review with plan %d: %w", id, err)
 	}

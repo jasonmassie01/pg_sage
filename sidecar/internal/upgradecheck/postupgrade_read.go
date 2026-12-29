@@ -228,15 +228,11 @@ const raiseFindingSQL = `/* pg_sage post_upgrade_finding */
 INSERT INTO sage.findings AS f (category, severity, object_type, object_identifier, title,
     detail, recommendation, recommended_sql, rollback_sql, status, last_seen,
     occurrence_count)
-VALUES ($1, 'warning', $2, $3, $4, $5, $6, $7, '', 'open', now(), 1)
-ON CONFLICT (category, object_identifier) WHERE status = 'open' DO UPDATE SET
-    title = EXCLUDED.title, detail = EXCLUDED.detail,
-    recommendation = EXCLUDED.recommendation, recommended_sql = EXCLUDED.recommended_sql,
-    last_seen = now(), occurrence_count = f.occurrence_count + 1
+VALUES ($1, 'warning', $2, $3, $4, $5, $6, '', '', 'pending_proposal', now(), 1)
 RETURNING id`
 
-// raiseFinding opens (or refreshes) the finding a step cites, in pg_sage's
-// own sage.findings, under bounded timeouts.
+// The plan store verifies the citation on its own connection. Keep the draft
+// closed and without SQL until that store has committed the corresponding step.
 func raiseFinding(ctx context.Context, conn *pgxpool.Conn, f postUpgradeFinding) (int64,
 	error) {
 	detail, err := json.Marshal(f.Detail)
@@ -255,7 +251,7 @@ func raiseFinding(ctx context.Context, conn *pgxpool.Conn, f postUpgradeFinding)
 	}
 	if err == nil {
 		err = tx.QueryRow(ctx, raiseFindingSQL, PostUpgradeCategory, f.ObjectType, f.Ident,
-			f.Title, detail, f.Recommendation, f.SQL).Scan(&id)
+			f.Title, detail, f.Recommendation).Scan(&id)
 	}
 	if err == nil {
 		err = tx.Commit(ctx)
