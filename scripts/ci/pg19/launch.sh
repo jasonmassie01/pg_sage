@@ -33,7 +33,16 @@ trial() {
       stop_server
       return 1
     fi
-    line=$(grep -F -- "${arg%%=*}" "$log" | grep -E '(FATAL|ERROR):' | head -n1)
+    if ! line=$(grep -F -- "${arg%%=*}" "$log" | grep -Em1 '(FATAL|ERROR):'); then
+      awk -v label="$label" '
+        /standard_conforming_strings|escape_string_warning|FATAL:|ERROR:/ {
+          print "CHECK diagnostic", label, $0
+        }
+      ' "$log"
+      echo "CHECK unresolved $label"
+      failed=1
+      return
+    fi
     [[ -n $arg && -n $line ]]
     echo "CHECK launch $label refused $line"
     [[ $expected == refused ]] || failed=1
