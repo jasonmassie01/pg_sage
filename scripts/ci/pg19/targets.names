@@ -54,6 +54,7 @@ all TestPG19PairedPeerRecovery
 all TestPG19PairedReadiness
 all TestPG19PairedReceiverJudge
 all TestPG19PairedReceiverType
+all TestPG19PairedSchemaLocation
 all TestPG19PairedSingleInventory
 all TestPG19PairedTypeEvidenceGap
 all TestPG19PairedVectorHistory

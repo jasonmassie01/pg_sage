@@ -1,0 +1,405 @@
+package upgradecheck
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+const (
+	locSource = `Atlas "North" Lab`
+	locCase   = `atlas "North" Lab`
+	locOther  = `Atlas "South" Lab`
+)
+
+type locReceipt struct {
+	PG, Phase, ReadOnly, Total, Rollbacks int
+	ID                                    int64
+	Method, Source, Peer, Version         string
+	Unchanged, Mapped                     string
+	Want, Got                             Status
+	Path, Detail, Reason, Hash            string
+	Rows                                  []Row
+	Stored, Complete                      bool
+	Errors                                []string
+}
+
+func (j *locReceipt) check(ok bool, issue string) {
+	if !ok {
+		j.Errors = append(j.Errors, issue)
+	}
+}
+
+func (j *locReceipt) emit(t *testing.T) {
+	j.check(j.Complete && j.Rollbacks == 2 && j.ReadOnly == 2 && j.ID > 0, "incomplete")
+	line, err := json.Marshal(j)
+	if err != nil {
+		t.Fatalf("encode schema receipt: %T", err)
+	}
+	t.Logf("SCHEMALOCATION %s", line)
+	if len(j.Errors) > 0 {
+		t.Fail()
+	}
+}
+
+// Only the type's qualified identifier differs between retained and mapped DDL.
+func locDDL(schema string) string {
+	return "CREATE TABLE public.loc_events (id integer, payload " +
+		pgx.Identifier{schema, "hstore"}.Sanitize() + ")"
+}
+
+func locSetup(t *testing.T, src, dst liveDB) {
+	t.Helper()
+	for _, d := range []liveDB{src, dst} {
+		for _, name := range []string{locSource, locCase, locOther} {
+			d.exec(t, "CREATE SCHEMA "+pgx.Identifier{name}.Sanitize())
+		}
+		d.exec(t, "CREATE EXTENSION hstore WITH SCHEMA "+pgx.Identifier{locSource}.Sanitize())
+	}
+	src.exec(t, locDDL(locSource), "ALTER TABLE public.loc_events REPLICA IDENTITY FULL",
+		"INSERT INTO public.loc_events VALUES (312, 'flag=>green')",
+		"CREATE SCHEMA sage", `CREATE TABLE sage.upgrade_briefs (
+  id bigserial, database text NOT NULL, target_major int NOT NULL,
+  built_at timestamptz NOT NULL DEFAULT now(), brief jsonb NOT NULL, hash text NOT NULL)`,
+		"ALTER TABLE sage.upgrade_briefs REPLICA IDENTITY FULL")
+}
+
+// Require matching installed defaults and a real extension member in that namespace.
+func locStock(t *testing.T, d liveDB, schema string, app bool) (string, []string) {
+	t.Helper()
+	const q = `SELECT e.extversion, n.nspname,
+  ARRAY(SELECT version FROM pg_available_extension_versions WHERE name=e.extname ORDER BY version),
+  to_regclass('public.loc_events') IS NOT NULL
+  FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace
+  JOIN pg_available_extensions a ON a.name=e.extname AND a.default_version=e.extversion
+  JOIN pg_type t ON t.typnamespace=n.oid AND t.typname='hstore'
+  JOIN pg_depend m ON m.objid=t.oid AND m.classid='pg_type'::regclass
+    AND m.refobjid=e.oid AND m.refclassid='pg_extension'::regclass AND m.deptype='e'
+  WHERE e.extname='hstore' AND e.extrelocatable
+    AND NOT EXISTS (SELECT FROM pg_extension WHERE extname NOT IN ('plpgsql','hstore'))`
+	var version, name string
+	var versions []string
+	var table bool
+	err := d.pool.QueryRow(d.ctx, q).Scan(&version, &name, &versions, &table)
+	if err != nil || name != schema || version == "" || table != app ||
+		!slices.Contains(versions, version) {
+		t.Fatalf("PG%d hstore %s in %q expected %q, table=%t: %T",
+			d.major, version, name, schema, table, err)
+	}
+	return version, versions
+}
+
+const locRead = `SELECT count(*), min(id), min(payload::text),
+  (SELECT n.nspname FROM pg_attribute a JOIN pg_type t ON t.oid=a.atttypid
+   JOIN pg_namespace n ON n.oid=t.typnamespace
+   WHERE a.attrelid='public.loc_events'::regclass AND a.attname='payload'
+     AND NOT a.attisdropped AND t.typname='hstore')
+  FROM public.loc_events`
+
+func locRow(t *testing.T, row pgx.Row, schema string) {
+	t.Helper()
+	var n, id int
+	var payload, name string
+	err := row.Scan(&n, &id, &payload, &name)
+	if err != nil || n != 1 || id != 312 || payload != `"flag"=>"green"` || name != schema {
+		t.Fatalf("expected one exact %q hstore row, got %d/%d %q in %q: %T",
+			schema, n, id, payload, name, err)
+	}
+}
+
+func locExport(t *testing.T, d liveDB) []byte {
+	t.Helper()
+	conn, err := d.pool.Acquire(d.ctx)
+	if err != nil {
+		t.Fatalf("acquire PG%d source: %T", d.major, err)
+	}
+	defer conn.Release()
+	locRow(t, conn.QueryRow(d.ctx, locRead), locSource)
+	var raw bytes.Buffer
+	const q = "COPY public.loc_events (id, payload) TO STDOUT WITH (FORMAT text)"
+	tag, err := conn.Conn().PgConn().CopyTo(d.ctx, &raw, q)
+	if err != nil || tag.RowsAffected() != 1 || raw.Len() == 0 {
+		t.Fatalf("PG%d copy out %v: %T", d.major, tag, err)
+	}
+	return raw.Bytes()
+}
+
+// Both schemas exist even when empty. Only undefined type at CREATE TABLE
+// counts as the reproduced fault. A mapped replay must load the actual source row.
+func (j *locReceipt) replay(t *testing.T, d liveDB, schema string, raw []byte) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(d.ctx, 6*time.Second)
+	defer cancel()
+	tx, err := d.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin PG19 copy: %T", err)
+	}
+	defer func() {
+		cleanup, done := context.WithTimeout(d.ctx, 3*time.Second)
+		defer done()
+		if err := tx.Rollback(cleanup); err != nil {
+			t.Fatalf("rollback PG19 copy: %T", err)
+		}
+		j.Rollbacks++
+		locStock(t, d, j.Peer, false)
+	}()
+	if _, err = tx.Exec(ctx, locDDL(schema)); err != nil {
+		var pg *pgconn.PgError
+		if errors.As(err, &pg) && pg.Code == "42704" && strings.Contains(pg.Message, "hstore") {
+			return pg.Code
+		}
+		t.Fatalf("PG19 table for %q: %T", schema, err)
+	}
+	const q = "COPY public.loc_events (id, payload) FROM STDIN WITH (FORMAT text)"
+	tag, err := tx.Conn().PgConn().CopyFrom(ctx, bytes.NewReader(raw), q)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("PG19 copy in %v: %T", tag, err)
+	}
+	locRow(t, tx.QueryRow(ctx, locRead), schema)
+	return "ok"
+}
+
+// Accept display identifiers, SQL identifiers and quoted strings. Preserve case.
+func locNames(s, name string) bool {
+	return strings.Contains(s, name) ||
+		strings.Contains(s, strings.ReplaceAll(name, `"`, `""`)) ||
+		strings.Contains(s, strconv.Quote(name))
+}
+
+func locHas(text string, choices ...string) bool {
+	for _, word := range choices {
+		if strings.Contains(text, word) {
+			return true
+		}
+	}
+	return false
+}
+
+func (j *locReceipt) advice(label, text string) {
+	s := strings.ToLower(text)
+	j.check(locNames(text, j.Source) && locNames(text, j.Peer), label+" schema names")
+	for _, other := range []string{locCase, locOther} {
+		j.check(other == j.Peer || !locNames(text, other), label+" stale schema")
+	}
+	j.check(locHas(s, "schema", "namespace"), label+" location")
+	j.check(locHas(s, "verify", "check", "confirm", "review", "rehears", "test",
+		"validate", "compare", "ensure"), label+" verification")
+	j.check(locHas(s, "before", "prior", "first", "pre-copy", "ahead of") &&
+		locHas(s, "copy", "copied", "transfer", "replicat", "load", "replay", "restor"),
+		label+" timing")
+	j.check(!locHas(s, "drop extension", "alter extension", "carried:", "update path",
+		"not offered", "not available", "no fresh installation"), label+" misleading action")
+}
+
+func (j *locReceipt) finding(r Report, want int) {
+	n := 0
+	for _, f := range Findings(r) {
+		if f.Detail["check"] != "U2" {
+			continue
+		}
+		n++
+		expected, er := json.Marshal(j.Rows)
+		found, ef := json.Marshal(f.Detail["rows"])
+		j.check(er == nil && ef == nil && bytes.Equal(expected, found) &&
+			f.Severity == "info" && f.Recommendation == j.Reason &&
+			f.Detail["status"] == string(Warn) && f.Detail["total"] == 1, "finding evidence")
+	}
+	j.check(n == want, "finding count")
+}
+
+func (j *locReceipt) report(r Report) {
+	u, ok := r.Check("U2")
+	j.Got, j.Total, j.Reason, j.Rows = u.Status, u.Total, u.Reason, u.Rows
+	n := 0
+	if j.Want == Warn {
+		n = 1
+	}
+	j.check(ok && j.Got == j.Want && j.Total == n && len(j.Rows) == n &&
+		!u.Incomplete && u.SQLState == "" && u.Reason != "" && len(u.Skipped) == 0,
+		"U2 verdict")
+	if j.Want == Warn {
+		j.check(len(j.Rows) == 1, "missing schema evidence")
+		for _, row := range j.Rows {
+			j.check(row["extension"] == "hstore" && row["installed_version"] == j.Version,
+				"U2 package")
+			j.advice("U2", row["plan"])
+		}
+	}
+	j.finding(r, n)
+}
+
+func (j *locReceipt) plan(b Brief, offers []string) {
+	e := b.ExtensionPath
+	j.Hash = b.Hash
+	j.check(len(b.Hash) == 64 && b.Hash == briefHash(b), "brief identity")
+	j.check(e.State == SectionKnown && e.SQLState == "" && len(e.Items) == 1 &&
+		!slices.Contains(b.Blockers.Unknown, "U2"), "extension inventory")
+	for _, blocker := range b.Blockers.Items {
+		j.check(blocker.Check != "U2", "false U2 blocker")
+	}
+	for _, item := range e.Items {
+		j.Path = item.Path
+		j.check(item.Extension == "hstore" && item.InstalledVersion == j.Version &&
+			!item.Blocker && slices.Equal(item.TargetVersions, offers) && j.Path != "",
+			"brief package")
+	}
+	var order, cut, count int
+	for _, step := range b.Checklist {
+		switch step.Step {
+		case "extension_path":
+			count++
+			order, j.Detail = step.Order, step.Detail
+			j.check(step.Owner == "operator" && strings.Contains(j.Detail, "hstore"),
+				"checklist package")
+		case "cutover":
+			cut = step.Order
+		case "resolve_blockers":
+			j.check(!strings.Contains(step.Detail, "U2"), "false checklist blocker")
+		}
+	}
+	j.check(count == 1 && order > 0 && order < cut, "checklist sequence")
+	if j.Want == Warn {
+		j.advice("brief", j.Path)
+		j.advice("checklist", j.Detail)
+	} else if j.Method == PGUpgrade && j.Peer != j.Source {
+		j.check(!locNames(j.Reason+j.Path+j.Detail, j.Peer), "in-place peer location")
+	}
+}
+
+func (j *locReceipt) read(t *testing.T, src, dst liveDB, offers []string) Brief {
+	t.Helper()
+	target := Target{Major: 19, Method: j.Method, Provider: "self-managed"}
+	opts := Options{TargetDB: dst.pool, TargetDatabase: dst.name, StatementTimeout: 4 * time.Second,
+		Now: func() time.Time { return time.Date(2026, 12, 29, 19, 30, 0, 0, time.UTC) }}
+	opts.inTx = func(ctx context.Context, tx pgx.Tx) {
+		var mode string
+		if err := tx.QueryRow(ctx, "SHOW transaction_read_only").Scan(&mode); err == nil &&
+			mode == "on" {
+			j.ReadOnly++
+		} else {
+			j.check(false, "read-only snapshot")
+		}
+	}
+	r, er := Run(src.ctx, src.pool, target, opts)
+	b, eb := BuildBrief(src.ctx, src.pool, target, BriefOptions{Options: opts})
+	if er != nil || eb != nil {
+		t.Fatalf("PG%d %s phase %d report %T brief %T", j.PG, j.Method, j.Phase, er, eb)
+	}
+	j.check(r.Database == src.name && r.SourceMajor == src.major && r.Target == target &&
+		r.TargetDatabase == dst.name && b.Database == src.name && b.Source.Major == j.PG &&
+		b.Source.VersionNum == r.SourceVersionNum && b.Method == j.Method && b.Target.Major == 19 &&
+		b.TargetDatabase == dst.name && b.Provider == target.Provider &&
+		r.CheckedAt.Equal(opts.Now()) && b.BuiltAt.Equal(opts.Now()), "comparison identity")
+	j.report(r)
+	j.plan(b, offers)
+	return b
+}
+
+type locHistory struct {
+	saved []Brief
+	ids   []int64
+	run   []locReceipt
+}
+
+func (h *locHistory) record(t *testing.T, d liveDB, j *locReceipt, b Brief) {
+	t.Helper()
+	row, err := StoreBrief(d.ctx, d.pool, b)
+	if err != nil {
+		t.Fatalf("store %s phase %d: %T", j.Method, j.Phase, err)
+	}
+	j.ID, j.Stored = row.ID, row.Stored
+	j.check(row.Hash == b.Hash && !row.BuiltAt.IsZero(), "store evidence")
+	j.check(row.Stored == (j.Method != PGUpgrade || j.Phase == 0), "history delta")
+	if row.Stored {
+		j.check(len(h.ids) == 0 || row.ID > h.ids[len(h.ids)-1], "history order")
+		h.ids = append(h.ids, row.ID)
+		h.saved = append(h.saved, b)
+	}
+	if j.Phase > 0 {
+		first := h.run[0]
+		switch {
+		case j.Method == PGUpgrade:
+			j.check(j.ID == first.ID && j.Hash == first.Hash && j.Reason == first.Reason &&
+				j.Path == first.Path && j.Detail == first.Detail, "in-place changed")
+		case j.Phase == 3:
+			j.check(j.Hash == first.Hash && j.ID > first.ID, "recovery")
+		default:
+			for _, old := range h.run {
+				j.check(j.ID > old.ID && j.Hash != old.Hash && j.Path != old.Path &&
+					j.Detail != old.Detail, "schema-only transition")
+			}
+		}
+	}
+	h.run = append(h.run, *j)
+	var n int
+	err = d.pool.QueryRow(d.ctx, "SELECT count(*) FROM sage.upgrade_briefs").Scan(&n)
+	j.check(err == nil && n == len(h.saved), "history count")
+	const q = `SELECT brief, hash FROM sage.upgrade_briefs
+  WHERE database=$1 AND target_major=19 AND id=$2`
+	for i, old := range h.saved {
+		var got Brief
+		var hash string
+		err = d.pool.QueryRow(d.ctx, q, d.name, h.ids[i]).Scan(&got, &hash)
+		j.check(err == nil && hash == old.Hash && reflect.DeepEqual(got, old), "stored plan")
+	}
+}
+
+func (j *locReceipt) exercise(t *testing.T, src, dst liveDB, h *locHistory, raw []byte) {
+	t.Helper()
+	defer j.emit(t)
+	if j.Phase > 0 {
+		dst.exec(t, "ALTER EXTENSION hstore SET SCHEMA "+pgx.Identifier{j.Peer}.Sanitize())
+	}
+	version, _ := locStock(t, src, j.Source, true)
+	peer, offers := locStock(t, dst, j.Peer, false)
+	if version != peer {
+		t.Fatalf("PG%d hstore %q differs from PG19 %q", src.major, version, peer)
+	}
+	j.Version = version
+	j.Want = Pass
+	unchanged := "ok"
+	if j.Peer != j.Source {
+		unchanged = "42704"
+		if j.Method != PGUpgrade {
+			j.Want = Warn
+		}
+	}
+	j.Unchanged = j.replay(t, dst, j.Source, raw)
+	j.Mapped = j.replay(t, dst, j.Peer, raw)
+	j.check(j.Unchanged == unchanged && j.Mapped == "ok", "receiver rehearsal")
+	b := j.read(t, src, dst, offers)
+	h.record(t, src, j, b)
+	after, _ := locStock(t, src, j.Source, true)
+	dest, versions := locStock(t, dst, j.Peer, false)
+	j.check(after == version && dest == version && slices.Equal(versions, offers),
+		"changed catalog")
+	j.check(bytes.Equal(raw, locExport(t, src)), "changed source row")
+	j.Complete = true
+}
+
+// Hosted with pair.go.txt. Serial by design: only the PG19 member's location
+// moves between consecutive reports. Independent readers are covered separately.
+func TestPG19PairedSchemaLocation(t *testing.T) {
+	src, dst := paired19Databases(t)
+	locSetup(t, src, dst)
+	raw := locExport(t, src)
+	var history locHistory
+	for _, method := range []string{Logical, BlueGreen, PGUpgrade} {
+		history.run = nil
+		for phase, name := range []string{locSource, locCase, locOther, locSource} {
+			j := locReceipt{PG: src.major, Method: method, Phase: phase,
+				Source: locSource, Peer: name, Errors: []string{}}
+			j.exercise(t, src, dst, &history, raw)
+		}
+	}
+}
