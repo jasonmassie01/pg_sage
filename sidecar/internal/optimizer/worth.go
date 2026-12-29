@@ -128,10 +128,12 @@ func (w Worth) Rejection() string {
 
 const usableHoursSQL = `/* pg_sage optimizer */ SELECT c.hour FROM sage.query_rollup_coverage c
  WHERE {db:c} AND c.hour >= $1 AND c.hour < $2 AND c.epoch_breaks=0
-   AND c.snapshots > 0 AND c.epoch_source='recorded'`
+   AND c.snapshots > 0 AND c.epoch_source='recorded'
+   AND ((c.sampled_queryids > 0 AND c.sampled_exec_ms > 0)
+        OR (c.sampled_exec_ms = 0 AND c.db_exec_ms = 0))`
 
-// Include genuinely observed idle hours. Gaps and epoch breaks cannot
-// satisfy the full-day requirement, even when one statement survived.
+// A query ID can survive an hour with unchanged counters. When sampled
+// execution time is zero, only a measured database zero establishes idle.
 func (o *Optimizer) history(ctx context.Context, queries []QueryInfo, now time.Time) (
 	verify.Series, int, error) {
 	end := now.UTC().Truncate(time.Hour)
