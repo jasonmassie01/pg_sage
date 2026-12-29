@@ -114,6 +114,22 @@ func sectionDetail(s Section, names []string, none string) string {
 	return named(names)
 }
 
+// A stored datum can keep its compression even when inserted into a new row.
+const compressionCheck19 = "Compare pg_column_compression on old values, INSERT ... SELECT " +
+	"copies and regenerated values. Copied values can retain their compression. " +
+	"Small values may stay uncompressed. Check column overrides and " +
+	"default_toast_compression for newly compressed values. " +
+	"PostgreSQL 19 defaults to lz4 when available, otherwise pglz."
+
+func rehearsalDetail(b Brief) string {
+	const base = "Upgrade the copy, refresh its statistics, and compare your ten most used queries."
+	if b.Method != PGUpgrade || b.Target.Major != 19 ||
+		b.Source.Major < 14 || b.Source.Major > 18 {
+		return base
+	}
+	return base + " " + compressionCheck19
+}
+
 // checklist is the ordered plan: blockers, extensions, reindex, slots,
 // rehearsal, the operator's cutover, then the post-upgrade steps.
 func checklist(b Brief) []ChecklistStep {
@@ -130,7 +146,7 @@ func checklist(b Brief) []ChecklistStep {
 			Owner: "operator", Detail: sectionDetail(b.SlotPlan.Section, slotNames(b),
 				"no logical slots or subscriptions")},
 		{Step: "rehearsal", Title: "Try the upgrade on a copy first", Owner: "operator",
-			Detail: "Upgrade the copy, refresh its statistics, and compare your ten most used queries."},
+			Detail: rehearsalDetail(b)},
 		{Step: "cutover", Title: "Cut over", Owner: "operator",
 			Detail: fmt.Sprintf("the upgrade itself stays with the operator: run %s to "+
 				"PostgreSQL %d in a window; pg_sage does not run it", b.Method,
