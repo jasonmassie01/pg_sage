@@ -444,6 +444,33 @@ class Measurement(unittest.TestCase):
         with self.assertRaises(ValueError):
             evaluate(18, FAULT, PIN, data)
 
+    def test_effective_values_independent_of_stored_key(self):
+        for k in ("mem", "mode", "escape", "parallel"):
+            data = memory_routine()
+            data["target"][k] = "8192" if k == "mem" else "wrong"
+            result = evaluate(18, ("routine", "work_mem", "8MB"), PIN, data)
+            self.assertIn("transfer_changed", result["issues"])
+            data = healthy()
+            data["target"]["inside"][k] = "wrong"
+            self.assertIn("transfer_changed", evaluate(18, PLAIN, PIN, data)["issues"])
+
+    def test_exact_diagnostic_and_quoted_names(self):
+        for bad in (lambda x: x.replace('"' + NAME + '"', '"other.' + NAME + '"', 1),
+                    lambda x: x.replace('"measure"', '"MEASURE"'),
+                    lambda x: x.replace('"public"', '"PUBLIC"')):
+            data = restored_failure()
+            data["copy_error"] = bad(data["copy_error"])
+            with self.assertRaises(ValueError):
+                evaluate(18, FAULT, PIN, data)
+
+    def test_temporary_wording_has_no_effect(self):
+        data = healthy()
+        trial = data["candidate"]
+        data["temporary"] = dict(owner_pid=5, reader_pid=6, own=copy.deepcopy(trial),
+                                 other=copy.deepcopy(trial))
+        data["temporary"]["own"]["check"]["reason"] = "The settings were checked."
+        self.assertEqual(evaluate(18, ("temp", NAME, "on"), PIN, data)["issues"], [])
+
 
 def memory_routine():
     data = healthy()
