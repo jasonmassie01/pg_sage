@@ -167,16 +167,17 @@ function lastVoidedApproval({ approvals, plan, plan_hash: hash }) {
   return time(last.decided_at) <= time(last.voided_at) ? last : null
 }
 
-function retiredUpgrade({ plan, database }) {
+function inactiveUpgrade({ plan, database }) {
   const prefix = `post_upgrade:${database}:`
-  return plan.status === 'voided' && plan.origin === 'generator' &&
+  const held = plan.status === 'proposed' && Boolean(plan.pause_reason)
+  return (plan.status === 'voided' || held) && plan.origin === 'generator' &&
     typeof plan.origin_ref === 'string' && plan.origin_ref.startsWith(prefix) &&
     /^\d+$/.test(plan.origin_ref.slice(prefix.length)) &&
     !sortedSteps(plan).some(step => step.runtime?.action_log_id)
 }
 
 function voidExplanation(detail) {
-  if (retiredUpgrade(detail)) {
+  if (inactiveUpgrade(detail) && detail.plan.status === 'voided') {
     return 'Check the upgraded database again before planning maintenance. This proposal is closed.'
   }
   const approval = lastVoidedApproval(detail)
@@ -320,7 +321,7 @@ function Stages({ detail, steps, outcomes, canReview, stepApproval, observation,
       rows={rows} />}
     {rows(steps.slice(phase))}
   </ul>
-  if (!retiredUpgrade(detail)) return stages
+  if (!inactiveUpgrade(detail)) return stages
   return <details>
     <summary className="cursor-pointer text-sm">View original stages</summary>
     {stages}
@@ -359,6 +360,7 @@ function BoundPlan({ detail, plan, paused, canReview, pollMs, observation }) {
   const refresh = useDecisionRefresh(plan.refetch)
   const stepApproval = useStepApproval(detail, refresh, lock)
   const steps = sortedSteps(detail.plan)
+  const inactive = inactiveUpgrade(detail)
   const issue = expiry || planBlocker(detail, steps)
   const rules = issue || voided(detail) ? [] : detail.coverage
   const cov = new Map(rules.map(c => [c.ordinal, c]))
@@ -381,12 +383,12 @@ function BoundPlan({ detail, plan, paused, canReview, pollMs, observation }) {
       Outcome refresh unavailable. Any measurements shown are from the last successful read.
     </p>}
     <Stages detail={detail} steps={steps} outcomes={outcomes} gates={gates} cov={cov}
-      canReview={canReview && !blocked && !stale}
+      canReview={canReview && !blocked && !stale && !inactive}
       stepApproval={stepApproval} observation={observation} />
     {canReview && stepApproval.error && <p role="alert" className="text-sm"
       style={{ color: 'var(--red)' }}>{stepApproval.error}</p>}
     <PlanApproval detail={detail} database={detail.database} canReview={canReview}
-      blocked={stale || !!blocked} observation={observation} lock={lock}
+      blocked={stale || !!blocked || inactive} observation={observation} lock={lock}
       onDecided={refresh} onChanged={refresh} />
     {canReview && <PlanDecisions detail={detail} refetch={refresh} stale={stale}
       blocked={!!blocked} database={detail.database} lock={lock} />}
