@@ -189,7 +189,8 @@ func (i extensionIssue) verdict(method string) (Status, string) {
 	case i&missingFiles != 0:
 		return Warn, "Verify missing package files and schema compatibility before copying."
 	case i&differentSchema != 0:
-		return Warn, "Extension schemas differ. Verify qualified names before copying."
+		return Warn, "Extension schemas differ. " +
+			"Verify qualified names and version compatibility before copying."
 	case method != PGUpgrade:
 		return Warn, "Check the receiver's schema and prepare compatible versions before copying."
 	case i&noDefault != 0:

@@ -135,7 +135,7 @@ func (c *extensionChoice) describe(method string, o extensionOffer, known bool, 
 		}
 		c.Path += ". The source uses schema " + pgx.Identifier{o.sourceSchema}.Sanitize() +
 			" and the receiver uses " + pgx.Identifier{o.peerSchema}.Sanitize() +
-			". Verify qualified names before copying"
+			". Verify qualified names and version compatibility before copying"
 		c.detail = c.Path
 	}
 }
