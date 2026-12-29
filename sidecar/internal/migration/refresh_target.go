@@ -4,7 +4,8 @@ import "context"
 
 type refreshRelation struct {
 	scriptRelation
-	database string
+	database     string
+	changedNames []string
 }
 
 // Let the grammar decode Unicode escapes, including those in schema names.
@@ -16,8 +17,10 @@ func (t scriptTokens) refreshName(stmt string) refreshRelation {
 			return refreshRelation{}
 		}
 		r := tree.GetStmts()[0].GetStmt().GetRefreshMatViewStmt().GetRelation()
-		return refreshRelation{scriptRelation{r.GetSchemaname(), r.GetRelname()},
-			r.GetCatalogname()}
+		return refreshRelation{
+			scriptRelation: scriptRelation{r.GetSchemaname(), r.GetRelname()},
+			database:       r.GetCatalogname(),
+		}
 	}
 	var rel refreshRelation
 	rel.table = t.name()
@@ -68,6 +71,13 @@ func (s waitState) refreshTarget(stmt string, t scriptTokens) (*refreshRelation,
 	if s.changed(rel.scriptRelation, "") != 0 {
 		return &rel, "Recheck the view and its unique index after the preceding change."
 	}
+	// Keep a snapshot of affected names. A rollback can reuse the underlying
+	// change list before the connected review reads the original catalog.
+	for _, d := range s.changes {
+		if d.matches(scriptRelation{schema: rel.schema}) && d.stale&(staleColumns|staleIndexes) != 0 {
+			rel.changedNames = append(rel.changedNames, d.table)
+		}
+	}
 	return &rel, ""
 }
 
@@ -82,6 +92,7 @@ SELECT $3::text = '' OR $3 = pg_catalog.current_database()::text, EXISTS (
     JOIN pg_catalog.pg_am am ON am.oid = idx.relam
     WHERE n.nspname = $1 AND v.relname = $2 AND v.relkind = 'm'
       AND v.relispopulated AND am.amname = 'btree'
+      AND idx.relname::text <> ALL (coalesce($4::text[], '{}'::text[]))
       AND i.indisunique AND i.indisvalid AND i.indisready AND i.indimmediate
       AND i.indpred IS NULL AND i.indexprs IS NULL
       AND i.indnatts > 0 AND 0 < ALL (i.indkey))`
@@ -99,7 +110,7 @@ func (ra *RiskAssessor) checkTarget(ctx context.Context, st ClassifiedStatement)
 	}
 	var current, ok bool
 	err := ra.catalog().QueryRow(ctx, canRefreshSQL, rel.schema, rel.table,
-		rel.database).Scan(&current, &ok)
+		rel.database, rel.changedNames).Scan(&current, &ok)
 	if err != nil {
 		return "The view could not be checked. Retry the catalog read.", err
 	}
