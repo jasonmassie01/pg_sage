@@ -17,7 +17,7 @@ import { PlanResults } from './PlanResults'
 import { PlanStageRow } from './PlanStageRow'
 import { QueryIDLinks } from '../../components/review/QueryIDLink'
 import {
-  PLAN_STATUS, exactQueryIDs, expectedText, haltSummary, originText, postPlanDecision,
+  exactQueryIDs, expectedText, haltSummary, originText, planStatusText, postPlanDecision,
   priorStepNumbers, receiptDigest, sortedSteps, stagesText,
 } from './plans'
 
@@ -125,7 +125,7 @@ function PlanHeader({ detail, steps, id, database, blocked, outcomes }) {
       <span className="text-sm font-semibold" style={{ color: 'var(--accent)' }}>
         <bdi>{detail.database}</bdi> · Plan #{p.id}</span>
       <span className="text-[13px] rounded px-2 font-medium"
-        style={{ background: 'var(--bg-hover)' }}>{PLAN_STATUS[p.status] || p.status}</span>
+        style={{ background: 'var(--bg-hover)' }}>{planStatusText(p)}</span>
       <PlanRisk steps={steps} />
     </div>
     <h3 className="text-base sm:text-lg font-semibold leading-tight">{p.goal}</h3>
@@ -372,7 +372,7 @@ function BoundPlan({ detail, plan, paused, canReview, pollMs, observation }) {
     {plan.error && <ErrorBanner message={`The plan could not be refreshed: ${plan.error}`}
       onRetry={plan.refetch} />}
     <PlanHeader detail={detail} steps={steps} id={detail.plan.id} database={detail.database}
-      outcomes={outcomes} blocked={blocked} />
+      outcomes={outcomes} blocked={blocked || inactive} />
     {(voided(detail) || detail.plan.status === 'voided') && <p data-testid="plan-voided"
       role="status" className="text-sm" style={{ color: 'var(--yellow)' }}>
       {voidExplanation(detail) || 'Check the latest plan and stage results before acting.'}

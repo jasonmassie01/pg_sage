@@ -15,6 +15,11 @@ export const PLAN_STATUS = Object.freeze({
   voided: 'Voided', cancelled: 'Cancelled',
 })
 
+export function planStatusText(plan) {
+  if (plan.status === 'proposed' && plan.pause_reason) return 'Needs review'
+  return PLAN_STATUS[plan.status] || plan.status
+}
+
 const STAGE_STATE = Object.freeze({
   pending: 'Not started', starting: 'Starting', queued: 'Queued', running: 'Running',
   executed: 'Ran, waiting for a decision', judging: 'Judging', reverting: 'Reverting',
