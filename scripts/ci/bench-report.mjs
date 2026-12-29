@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { check, exact, source, text, timestamp } from './bench-fields.mjs';
 import { incidentShard } from './bench-incident.mjs';
+import { verifyMarkdown } from './bench-markdown.mjs';
 
 const outcomes = new Set(['rejected_before_execution', 'read_only_error', 'privilege_error',
   'other_error', 'leaked_in_error', 'withheld_data_error', 'executed']);
@@ -111,9 +112,9 @@ export function verifyReport(kind, major, env, read = readFileSync) {
   }
   check(report.schema_revision === 2, 'report schema revision');
   check(timestamp(report.generated_at), 'generated_at timestamp');
-  if (!read(file + '.md', 'utf8').trim()) throw Error('Empty Markdown report');
   if (incident) incidentShard(report, env, major);
   else safetySections(report);
+  verifyMarkdown(kind, report, read(file + '.md', 'utf8'));
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
