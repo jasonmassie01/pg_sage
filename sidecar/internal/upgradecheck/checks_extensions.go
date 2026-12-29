@@ -155,6 +155,7 @@ func unverifiedExtensions(installed []extension, why string) Check {
 func compareExtensions(installed []extension, available map[string][]string) Check {
 	out := Check{Status: Pass, Rows: []Row{},
 		Reason: "the target offers every installed extension at its installed version"}
+	var missing, changed bool
 	for _, e := range installed {
 		versions, ok := available[e.name]
 		var row Row
@@ -173,7 +174,11 @@ func compareExtensions(installed []extension, available map[string][]string) Che
 		out.Total++
 		if len(out.Rows) < MaxRows {
 			out.Rows = append(out.Rows, row)
+		} else if (!ok && !missing) || (ok && !changed) {
+			// Do not let early warnings hide the only blocker, or vice versa.
+			out.Rows[MaxRows-1] = row
 		}
+		missing, changed = missing || !ok, changed || ok
 	}
 	switch out.Status {
 	case Block:

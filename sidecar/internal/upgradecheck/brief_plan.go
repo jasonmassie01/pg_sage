@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -161,10 +162,29 @@ func blockerDetail(s BlockerSection) string {
 	return NoBlockersFound
 }
 
+// On a short checklist, show one example of each problem before filling
+// the list with routine entries. Keep the saved inventory in catalog order.
 func extensionNames(b Brief) []string {
-	var out []string
-	for _, e := range b.ExtensionPath.Items {
-		out = append(out, e.Extension+" "+e.InstalledVersion+": "+e.Path)
+	items := b.ExtensionPath.Items
+	out := make([]string, len(items))
+	var blocked, changed bool
+	next := 0
+	for i, e := range items {
+		out[i] = e.Extension + " " + e.InstalledVersion + ": " + e.Path
+		if len(items) <= maxNamed {
+			continue
+		}
+		switch {
+		case e.Blocker && !blocked:
+			blocked = true
+		case !e.Blocker && !changed && len(e.TargetVersions) > 0 &&
+			!slices.Contains(e.TargetVersions, e.InstalledVersion):
+			changed = true
+		default:
+			continue
+		}
+		out[next], out[i] = out[i], out[next]
+		next++
 	}
 	return out
 }
