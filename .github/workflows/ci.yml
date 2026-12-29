@@ -140,8 +140,11 @@ jobs:
         shell: bash
         run: |
           status=0
+          go list -f '{{.ImportPath}} {{len .TestGoFiles}} {{len .XTestGoFiles}}' \
+            ./... > ../standard.packages || exit 1
           go test -cover -count=1 -p 3 -json -timeout 5400s ./... > ../standard.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../standard.json
+          node ../scripts/ci/go-test-stream.mjs ../standard.json ../standard.packages || status=1
           go run ./cmd/covfloor < ../standard.json || status=1
           go run ./cmd/skipbudget -pg 17 \
             -require 'internal/alerting TestEvaluate_.*' \
@@ -360,13 +363,20 @@ jobs:
         working-directory: sidecar
         run: |
           status=0
+          go list -race -tags=integration \
+            -f '{{.ImportPath}} {{len .TestGoFiles}} {{len .XTestGoFiles}}' \
+            ./... > ../unit.packages || exit 1
           go test ./... -race -cover -tags=integration -count=1 -timeout 2400s \
             -p 3 -parallel 6 -json \
             > ../unit.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../unit.json
+          if [ "$status" -eq 0 ]; then
+            node ../scripts/ci/go-test-stream.mjs ../unit.json ../unit.packages || exit 1
+          fi
           if [ "$status" -eq 1 ]; then
             status=0
             node ../scripts/ci/go-test-retry.mjs ../unit.json --label 'unit and integration' \
+              --packages ../unit.packages \
               --quarantine .flaky-quarantine -- -race -tags=integration -timeout 1200s || status=$?
           fi
           exit $status
@@ -376,11 +386,17 @@ jobs:
         working-directory: sidecar
         run: |
           status=0
+          go list -tags=e2e -f '{{.ImportPath}} {{len .TestGoFiles}} {{len .XTestGoFiles}}' \
+            ./e2e > ../e2e.packages || exit 1
           go test ./e2e -cover -tags=e2e -count=1 -timeout 900s -json > ../e2e.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../e2e.json
+          if [ "$status" -eq 0 ]; then
+            node ../scripts/ci/go-test-stream.mjs ../e2e.json ../e2e.packages || exit 1
+          fi
           if [ "$status" -eq 1 ]; then
             status=0
             node ../scripts/ci/go-test-retry.mjs ../e2e.json --label 'sidecar e2e' \
+              --packages ../e2e.packages \
               --quarantine .flaky-quarantine -- -tags=e2e -timeout 900s || status=$?
           fi
           exit $status
@@ -506,13 +522,21 @@ jobs:
         working-directory: sidecar
         run: |
           status=0
+          go list -race -tags=integration \
+            -f '{{.ImportPath}} {{len .TestGoFiles}} {{len .XTestGoFiles}}' \
+            ./... > ../integration.packages || exit 1
           go test ./... -race -cover -tags=integration -count=1 -timeout 2400s \
             -p 3 -parallel 6 -json \
             > ../integration.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../integration.json
+          if [ "$status" -eq 0 ]; then
+            node ../scripts/ci/go-test-stream.mjs ../integration.json ../integration.packages \
+              || exit 1
+          fi
           if [ "$status" -eq 1 ]; then
             status=0
             node ../scripts/ci/go-test-retry.mjs ../integration.json \
+              --packages ../integration.packages \
               --label 'integration PG${{ matrix.pg }}' --quarantine .flaky-quarantine \
               -- -race -tags=integration -timeout 1200s || status=$?
           fi
@@ -523,11 +547,17 @@ jobs:
         working-directory: sidecar
         run: |
           status=0
+          go list -tags=e2e -f '{{.ImportPath}} {{len .TestGoFiles}} {{len .XTestGoFiles}}' \
+            ./e2e > ../e2e.packages || exit 1
           go test ./e2e -cover -tags=e2e -count=1 -timeout 900s -json > ../e2e.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../e2e.json
+          if [ "$status" -eq 0 ]; then
+            node ../scripts/ci/go-test-stream.mjs ../e2e.json ../e2e.packages || exit 1
+          fi
           if [ "$status" -eq 1 ]; then
             status=0
             node ../scripts/ci/go-test-retry.mjs ../e2e.json --label 'sidecar e2e PG19' \
+              --packages ../e2e.packages \
               --quarantine .flaky-quarantine -- -tags=e2e -timeout 900s || status=$?
           fi
           exit $status
