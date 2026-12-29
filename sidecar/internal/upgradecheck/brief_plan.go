@@ -119,7 +119,7 @@ func sectionDetail(s Section, names []string, none string) string {
 func checklist(b Brief, choices []extensionChoice) []ChecklistStep {
 	steps := []ChecklistStep{
 		{Step: "resolve_blockers", Title: "Resolve the blockers", Owner: "operator",
-			Detail: blockerDetail(b.Blockers)},
+			Detail: blockerDetail(b.Blockers, choices)},
 		{Step: "extension_path", Title: "Prepare each extension's path", Owner: "operator",
 			Detail: sectionDetail(b.ExtensionPath.Section, extensionNames(choices),
 				"no extensions beyond plpgsql")},
@@ -145,10 +145,29 @@ func checklist(b Brief, choices []extensionChoice) []ChecklistStep {
 	return steps
 }
 
-func blockerDetail(s BlockerSection) string {
+// U2 groups by the most serious finding. Count names in the full inventory,
+// since the limited examples can omit blockers or show one issue per name.
+func blockerCount(bl Blocker, choices []extensionChoice) string {
+	if bl.Check != "U2" {
+		return strconv.Itoa(bl.Total)
+	}
+	blocked := 0
+	for _, item := range choices {
+		if item.Blocker {
+			blocked++
+		}
+	}
+	if blocked == 0 || blocked >= bl.Total {
+		return strconv.Itoa(bl.Total)
+	}
+	return fmt.Sprintf("%d blocked, %d more to review", blocked, bl.Total-blocked)
+}
+
+func blockerDetail(s BlockerSection, choices []extensionChoice) string {
 	parts := make([]string, 0, len(s.Items))
 	for _, bl := range s.Items {
-		parts = append(parts, bl.Check+" "+bl.Title+" ("+strconv.Itoa(bl.Total)+")")
+		count := blockerCount(bl, choices)
+		parts = append(parts, bl.Check+" "+bl.Title+" ("+count+")")
 	}
 	if len(s.Unknown) > 0 {
 		if len(parts) == 0 {
