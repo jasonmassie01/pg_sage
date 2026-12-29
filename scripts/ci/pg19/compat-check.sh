@@ -348,7 +348,7 @@ handoff_probes() {
     ./node_modules/.bin/vitest run --reporter=json --outputFile="$dir/ui.json" \
       src/pages/UpgradeHandoff.test.jsx src/pages/UpgradeMethods.test.jsx \
       src/pages/UpgradeChoiceRefresh.test.jsx src/pages/UpgradeHandoffVersions.test.jsx \
-      src/pages/UpgradeInventory.test.jsx
+      src/pages/UpgradeInventory.test.jsx src/pages/UpgradeColdHistory.test.jsx
   ) || status=$?
   echo "CHECK component status=$status"
   if (( status != 0 )); then web_result=1; fi

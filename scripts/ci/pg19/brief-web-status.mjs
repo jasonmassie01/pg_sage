@@ -10,8 +10,8 @@ let failed = 0
 
 for (const suite of results.testResults) {
   const file = basename(suite.name)
-  const allowed = /^Upgrade(Handoff(Versions)?|Inventory|Methods|ChoiceRefresh)\.test\.jsx$/
-  if (!allowed.test(file) || file in counts) {
+  const match = /^Upgrade(Handoff(Versions)?|ColdHistory|Inventory|Methods|ChoiceRefresh)\.test\.jsx$/
+  if (!match.test(file) || file in counts) {
     throw new Error('Unexpected test file')
   }
   counts[file] = suite.assertionResults.length
@@ -33,7 +33,8 @@ const summary = {
 console.log('UPGRADE_SUMMARY ' + JSON.stringify(summary))
 if (counts['UpgradeHandoff.test.jsx'] !== 78 || counts['UpgradeHandoffVersions.test.jsx'] !== 24 ||
   counts['UpgradeMethods.test.jsx'] !== 31 || counts['UpgradeChoiceRefresh.test.jsx'] !== 6 ||
-  counts['UpgradeInventory.test.jsx'] !== 32 || Object.keys(counts).length !== 5 ||
+  counts['UpgradeInventory.test.jsx'] !== 32 || counts['UpgradeColdHistory.test.jsx'] !== 23 ||
+  Object.keys(counts).length !== 6 ||
   !results.success || labels.size !== summary.total || summary.passed !== summary.total ||
   summary.skipped !== 0 || summary.failed !== 0 || summary.todo !== 0 || failed) {
   process.exitCode = 1
