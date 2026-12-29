@@ -128,7 +128,7 @@ func classifyText(sql string, version int, one statementClassifier) Classificati
 		}
 		cs.reviewNote = scope.transactionNote(words, found, inTx)
 		if known && cs.reviewNote == "" {
-			cs.indexTarget, cs.reviewNote = scope.concurrentTarget(words)
+			cs.indexTarget, cs.reviewNote = scope.indexTarget(words)
 		}
 		scope.applyContext(normalized, words, found)
 		cs.Classifications = found
@@ -178,7 +178,11 @@ func regexStatement(stmt string, version int) ([]DDLClassification, bool) {
 	if portableView(stmt, serverMajor(version)) {
 		return nil, !reLockingKeyword.MatchString(stmt)
 	}
-	if b := scriptWords(stmt).indexBuild(); b != nil {
+	words := scriptWords(stmt)
+	if b := words.indexBuild(); b != nil {
+		if serverMajor(version) < 15 && words.containsClause("nulls", "distinct") {
+			return found, false
+		}
 		return found, b.complete && !needsParsedOptions(stmt) &&
 			(!b.concurrent || !reLockingKeyword.MatchString(stmt))
 	}

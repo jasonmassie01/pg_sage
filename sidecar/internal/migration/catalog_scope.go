@@ -198,7 +198,7 @@ func (s *waitState) createRelation(t scriptTokens, selectInto bool) {
 		return
 	}
 	table := t.take("table")
-	if table || t.take("materialized", "view") || t.take("view") || selectInto {
+	if table || t.take("materialized", "view") || t.take("view") || t.take("sequence") || selectInto {
 		conditional := t.take("if", "not", "exists")
 		rel := t.relation()
 		if temp {

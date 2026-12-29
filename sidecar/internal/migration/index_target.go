@@ -121,9 +121,18 @@ func declaredColumns(t scriptTokens) map[string]bool {
 
 // A successful script-local proof supersedes the pre-migration catalog.
 // Rollback already restores the list of preceding catalog changes.
-func (s waitState) concurrentTarget(t scriptTokens) (*indexBuild, string) {
+func (s waitState) indexTarget(t scriptTokens) (*indexBuild, string) {
 	b := t.indexBuild()
-	if b == nil || !b.concurrent {
+	if b == nil {
+		return nil, ""
+	}
+	// Tables, views, sequences and indexes share one namespace. An earlier
+	// statement may already have taken the name, even in a connected review.
+	name := scriptRelation{b.schema, b.name}
+	if b.name != "" && (b.name == b.table || s.changed(name, "")&(staleColumns|staleIndexes) != 0) {
+		return nil, "Check the index name. It may already be in use in this schema."
+	}
+	if !b.concurrent {
 		return nil, ""
 	}
 	if b.schema == "" && (s.pathChanged || s.tempShadow(b.table)) {
