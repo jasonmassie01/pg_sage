@@ -374,6 +374,8 @@ it('drops a disappeared comparison member while a saved list is pending', async 
   cleared()
   page.rerender(view('shop', ['shop', 'warehouse']))
   expect(old.init.signal.aborted).toBe(true)
+  expect(page.queue).toHaveLength(0)
+  pick(peer, '')
   const current = page.take(saved)
   await old.reply({ ...list, target_database: 'candidate' })
   cleared()
@@ -400,7 +402,6 @@ it.each(['implicit list', 'detail'])('discards a late %s on database change', as
   expect(document.body).not.toHaveTextContent(row.stored_at)
   expect(document.body).not.toHaveTextContent(checklist[6].detail)
 })
-
 const entries = Array.from({ length: 11 }, (_, i) => ({
   ...row, id: String(11 - i), stored_at: i === 10 ? '2024-02-29T23:59:59Z' : row.stored_at,
 }))
