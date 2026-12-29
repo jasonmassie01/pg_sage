@@ -164,11 +164,11 @@ func measureTypes(t *testing.T, d liveDB, phase string, nested bool) string {
 
 func measureServerCost(t *testing.T, d liveDB) {
 	t.Helper()
-	const sql = `SELECT count(*), sum(calls)::int, sum(rows)::int,
-       sum(total_exec_time)/sum(calls), max(max_exec_time), sum(total_exec_time)
-       FROM pg_stat_statements
-       WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database())
-         AND strpos(query, $1::text) > 0`
+	// PostgreSQL 18 and later strip the leading comment.
+	const join = "FROM supplied s JOIN type_edges c ON c.child = s.id"
+	if !strings.Contains(requiredTypesSQL, join) {
+		t.Fatal("missing dependency traversal in the type lookup")
+	}
 	b := perfgate.DefaultBudgets()
 	r := typeCostStats{
 		Major: d.major, MeanLimit: b.StatementMeanMs, MaxLimit: b.CatalogStatementMaxMs,
@@ -177,7 +177,7 @@ func measureServerCost(t *testing.T, d liveDB) {
 	if !found || !strings.HasPrefix(header, Tag) || len(header) <= len(Tag) {
 		t.Fatal("no identifiable type lookup")
 	}
-	err := d.pool.QueryRow(d.ctx, sql, header).Scan(
+	err := d.pool.QueryRow(d.ctx, costQuery, strings.TrimPrefix(header, Tag), header, join).Scan(
 		&r.Identities, &r.Calls, &r.Rows, &r.Mean, &r.Maximum, &r.Total)
 	if err != nil {
 		t.Fatalf("measure pg_stat_statements on this database: %v", err)
@@ -209,3 +209,13 @@ func TestPG19TypeLookupAtScale(t *testing.T) {
 	}
 	measureServerCost(t, d)
 }
+
+const costQuery = `SELECT count(*), sum(calls)::int, sum(rows)::int,
+       sum(total_exec_time)/NULLIF(sum(calls), 0), max(max_exec_time), sum(total_exec_time)
+       FROM pg_stat_statements
+       WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database())
+         AND userid=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=current_user)
+         AND toplevel
+         AND (starts_with(query, $1::text) OR starts_with(query, $2::text))
+         AND strpos(query, $3::text) > 0
+       HAVING count(*) > 0`
