@@ -30,7 +30,7 @@ var swapStepRules = map[string][]string{
 	"drop_old_not_null":   {"ddl_alter_table_lock"}, "rename_old_column": {"ddl_rename"},
 	"rename_new_column": {"ddl_rename"}, "set_not_null": {"ddl_set_not_null"},
 	"drop_not_null_proof": {"ddl_alter_table_lock"},
-	"attach_primary_key":  {"ddl_alter_table_lock"},
+	"attach_primary_key":  {"ddl_primary_key_null_scan"},
 	"set_default":         {"ddl_alter_table_lock"},
 	"move_sequence":       {"ddl_alter_sequence"},
 	"add_referencing_fk":  {"ddl_alter_writer_lock"}, "commit": nil,
