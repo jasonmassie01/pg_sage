@@ -11,10 +11,16 @@ import (
 
 // One transition per identity. A second worker may recover an abandoned
 // lease, but cannot overtake it. Use only the source server's clock.
+// During a restart the previous finding may still say open until the new
+// reading is reconciled. Only a successful write this cycle can confirm it.
+// Allow dead sources through for cancellation so a close can follow them.
 const claimNoticesSQL = `/* pg_sage analyzer */
 WITH ready AS (
     SELECT n.id FROM sage.subscription_notice n
-    WHERE n.database_name=$1 AND (NOT $2 OR n.closing)
+    WHERE n.database_name=$1
+      AND (n.closing OR ($2::jsonb -> n.category) ? n.object_identifier
+          OR NOT EXISTS (SELECT FROM sage.findings f WHERE f.id=n.finding_id
+              AND f.created_at=n.finding_created_at AND f.status='open'))
       AND n.available_at<=statement_timestamp()
       AND NOT EXISTS (
         SELECT FROM sage.subscription_notice prior
@@ -44,13 +50,13 @@ func readNotice(r pgx.CollectableRow) (subscriptionNotice, error) {
 // Run only after commit. Never hold a source connection across a dispatch.
 // A stopped process leaves a lease. An explicit refusal releases it for the
 // next pass and saves which channels have already made a decision.
-func (a *Analyzer) relaySubscriptions(parent context.Context, closing bool) error {
+func (a *Analyzer) relaySubscriptions(parent context.Context, current map[string][]string) error {
 	if a.pool == nil || !a.alertsFindings() {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(parent, min(a.subscriptionLimit(), 5*time.Second))
 	defer cancel()
-	rows, err := a.pool.Query(ctx, claimNoticesSQL, a.databaseName, closing)
+	rows, err := a.pool.Query(ctx, claimNoticesSQL, a.databaseName, current)
 	if err != nil {
 		return fmt.Errorf("claim subscription notices: %w", err)
 	}

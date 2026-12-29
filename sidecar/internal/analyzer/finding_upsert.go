@@ -33,6 +33,8 @@ type UpsertResult struct {
 	Reopened []Finding
 	// Failed holds findings that could not be persisted this call.
 	Failed []Finding
+	// A pending subscription opening needs fresh, committed evidence to retry.
+	subscriptions map[string][]string
 }
 
 // IsSuppressed reports whether f's identity was suppressed.
@@ -46,6 +48,12 @@ func (r UpsertResult) IsSuppressed(f Finding) bool {
 }
 
 func (r *UpsertResult) record(outcome upsertOutcome, f Finding) {
+	if subscriptionCategory(f.Category) && outcome != outcomeSkipped && outcome != outcomeSuppressed {
+		if r.subscriptions == nil {
+			r.subscriptions = make(map[string][]string)
+		}
+		r.subscriptions[f.Category] = append(r.subscriptions[f.Category], f.ObjectIdentifier)
+	}
 	switch outcome {
 	case outcomeOpened:
 		r.Opened = append(r.Opened, f)

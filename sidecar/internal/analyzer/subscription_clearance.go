@@ -34,7 +34,7 @@ func (a *Analyzer) closeSubscriptions(ctx context.Context, evidence subscription
 		return fmt.Errorf("reconcile subscription evidence: %w", err)
 	}
 	if changes.notify && len(closed) > 0 {
-		return a.relaySubscriptions(ctx, true)
+		return a.relaySubscriptions(ctx, nil)
 	}
 	if !a.alertsFindings() {
 		a.dispatchResolvedCritical(ctx, closed)

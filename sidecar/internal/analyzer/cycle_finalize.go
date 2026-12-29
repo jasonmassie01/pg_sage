@@ -119,7 +119,7 @@ func (a *Analyzer) persistFindings(ctx context.Context, findings []Finding) (
 	}
 	a.dispatchFindingAlerts(ctx, res)
 	if changes != nil && changes.notify && !changes.superseded && changes.loadErr == nil {
-		upsertErr = errors.Join(upsertErr, a.relaySubscriptions(ctx, false))
+		upsertErr = errors.Join(upsertErr, a.relaySubscriptions(ctx, res.subscriptions))
 	}
 	a.dispatchRewriteFindings(ctx, res.Opened)
 
