@@ -103,9 +103,6 @@ func buildPostUpgrade(in postUpgradeInput) postUpgradeDraft {
 			". PostgreSQL 18+ pg_upgrade normally transfers most planner statistics. "+
 			"Check the upgrade method and --no-statistics. Run ANALYZE for missing or "+
 			"extended statistics. Check extension statistics separately.")
-		in.Tables = slices.DeleteFunc(slices.Clone(in.Tables), func(t LiveTable) bool {
-			return !t.NeedsRefresh
-		})
 	}
 	d.addBoundaryReviews(in)
 	if in.MismatchedMajor == 0 {
@@ -235,6 +232,11 @@ func (d *postUpgradeDraft) eligibleTables(in postUpgradeInput) []LiveTable {
 	var kept []LiveTable
 	var over, unsupported []string
 	for _, t := range tables {
+		// Keep the sentinel until after reporting the catalog limit. It
+		// describes the input, including rows with transferred statistics.
+		if in.Change.NewMajor() >= 18 && !t.NeedsRefresh {
+			continue
+		}
 		switch {
 		case t.Unsupported || t.OID == 0 || (t.Node == 0) != t.Parent || t.DatabaseOID == 0 || t.Bytes < 0 ||
 			t.Name == "" || utf8.RuneCountInString(t.Name) > maxScopeNameRunes:
