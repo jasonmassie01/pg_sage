@@ -49,7 +49,7 @@ const disorder = [
 
 function newPackage(started) {
   return { started, passed: false, failed: false, failedBuild: false, binaryFailLine: false,
-    disorder: '', tests: new Map(), skipped: false, conflict: '' };
+    disorder: '', tests: new Map(), skipped: false, noTests: false, conflict: '' };
 }
 
 function testOf(pkg, name) {
@@ -63,6 +63,11 @@ function testOf(pkg, name) {
 
 function observeOutput(pkg, ev) {
   const line = ev.Output ?? '';
+  // A *_test.go file can contain helpers alone. Use Go's package summary,
+  // since the warning by itself does not establish a completed result.
+  if (!ev.Test && line.startsWith(`ok  \t${ev.Package}\t`)) {
+    pkg.noTests = line.trimEnd().endsWith(' [no tests to run]');
+  }
   if (line.trim() === 'FAIL') pkg.binaryFailLine = true;
   if (line.includes('[build failed]') || line.includes('[setup failed]')) pkg.failedBuild = true;
   for (const [pattern, what] of disorder) {
@@ -212,6 +217,9 @@ function checkInventory(packages, inventory) {
     else if (!pkg.started) blocked.push(`${path}: missing package start`);
     else if (hasTests && pkg.skipped) blocked.push(`${path}: skipped package with test files`);
     else if (!hasTests && pkg.tests.size) blocked.push(`${path}: test absent from inventory`);
+    else if (hasTests && pkg.passed && !pkg.tests.size && !pkg.noTests) {
+      blocked.push(`${path}: no test run or explicit [no tests to run] package result`);
+    }
   }
   for (const path of packages.keys()) {
     if (!expected.has(path)) blocked.push(`unexpected package: ${path}`);
