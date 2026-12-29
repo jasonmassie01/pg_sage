@@ -22,6 +22,7 @@ var errInventorySuperseded = errors.New("subscription inventory superseded by an
 type subscriptionInventory struct {
 	collectedAt time.Time
 	readAt      *time.Time
+	unavailable bool
 	revision    int64
 	committed   bool
 	superseded  bool
@@ -48,6 +49,7 @@ func (a *Analyzer) prepareSubscriptions(ctx context.Context, cur *collector.Snap
 	defer cancel()
 	p := &subscriptionChanges{remaining: limit, database: a.databaseName, notify: a.alertsFindings()}
 	p.collectedAt = cur.CollectedAt.Truncate(time.Microsecond)
+	p.unavailable = !hasSubscriptions(cur, nil)
 	p.readAt = cur.SubscriptionsReadAt
 	// A collector that started later may have read earlier. Compare source
 	// clocks separately, even when the counter totals did not change.
@@ -66,7 +68,7 @@ func (a *Analyzer) prepareSubscriptions(ctx context.Context, cur *collector.Snap
 		return
 	}
 	if e.disabled["subscription_errors"] || e.disabledRules["subscription_errors"] ||
-		!hasSubscriptions(cur, nil) {
+		p.unavailable {
 		return
 	}
 	prior, err := a.subscriptionObservations(ctx)
@@ -116,13 +118,16 @@ func (p *subscriptionInventory) advance(ctx context.Context, tx pgx.Tx) error {
 		    VALUES(true,$1,1,$2) ON CONFLICT (singleton) DO NOTHING RETURNING revision`,
 			p.collectedAt, p.readAt)
 	} else {
+		// A failed read may withdraw advice without moving the subscriber
+		// clock. An unstamped empty list still cannot retire a stamped row.
 		row = tx.QueryRow(ctx, `/* pg_sage analyzer */
 		    UPDATE sage.subscription_inventory SET observed_at=$1, revision=revision+1,
 		      read_at=COALESCE($4::timestamptz, read_at)
 		    WHERE singleton AND revision=$2
 		      AND (observed_at<$1 OR ($3 AND observed_at=$1))
-		      AND (read_at IS NULL OR read_at<$4::timestamptz OR ($3 AND read_at=$4))
-		    RETURNING revision`, p.collectedAt, p.revision, p.committed, p.readAt)
+		      AND (read_at IS NULL OR read_at<$4::timestamptz OR ($3 AND read_at=$4)
+		           OR ($5 AND $4 IS NULL))
+		    RETURNING revision`, p.collectedAt, p.revision, p.committed, p.readAt, p.unavailable)
 	}
 	var next int64
 	if err := row.Scan(&next); errors.Is(err, pgx.ErrNoRows) {
