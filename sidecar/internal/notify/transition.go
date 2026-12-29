@@ -168,10 +168,9 @@ func combineClose(ctx context.Context, tx pgx.Tx, key StateKey, step *ScheduleSt
 		}
 		return nil
 	}
-	if !step.Closing {
-		return nil
-	}
-	if step.Entry == nil {
+	// History may accept a recovery for an earlier delivery. That skips
+	// combination, but the unsent promotion still loses its cooldown.
+	if !step.Closing || step.Entry == nil {
 		if step.CancelPending && step.restoreCooldown {
 			return restoreReceipt(ctx, tx, key, step)
 		}
