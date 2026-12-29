@@ -19,6 +19,7 @@ func TestPG19PairedVectorHistory(t *testing.T) {
 	src, dst := paired19Databases(t)
 	local := pairedVectorCatalog(t, src, "0.8.2")
 	offered := pairedVectorCatalog(t, dst, "1.0.0")
+	path := pairedVectorScripts(t, dst)
 	if slices.Equal(local, offered) {
 		t.Fatalf("PG%d and PG19 offer identical vector lists: %v", src.major, local)
 	}
@@ -50,7 +51,7 @@ func TestPG19PairedVectorHistory(t *testing.T) {
 	} {
 		now := time.Date(2026, 12, 29, 8, i, 0, 0, time.UTC)
 		p.opts.Now = func() time.Time { return now }
-		b := pairedVectorBrief(t, src, p.opts, offered, p.why)
+		b := pairedVectorBrief(t, src, p.opts, offered, path, p.why)
 		plans = append(plans, b)
 		rows = append(rows, saved19First(t, src, b))
 		t.Logf("PG%d phase %d member=%q path=%s summary=%s row=%d",
@@ -79,7 +80,24 @@ func pairedVectorCatalog(t *testing.T, d liveDB, want string) []string {
 	return versions
 }
 
-func pairedVectorBrief(t *testing.T, src liveDB, opts Options, offered []string, why string) Brief {
+// Offered versions establish fresh installation choices only. Verify the
+// actual script chain independently. A path can include a downgrade.
+func pairedVectorScripts(t *testing.T, dst liveDB) string {
+	t.Helper()
+	const q = `SELECT p.path FROM pg_catalog.pg_extension_update_paths('vector') p
+        JOIN pg_catalog.pg_available_extensions a ON p.target = a.default_version
+        WHERE a.name='vector' AND p.source='0.8.2'`
+	var path string
+	err := dst.pool.QueryRow(dst.ctx, q).Scan(&path)
+	if err != nil || !strings.HasPrefix(path, "0.8.2--") || !strings.HasSuffix(path, "--1.0.0") {
+		t.Fatalf("actual PG19 vector update path %q, want 0.8.2 through 1.0.0: %v", path, err)
+	}
+	t.Logf("VECTOR path=%s", path)
+	return path
+}
+
+func pairedVectorBrief(t *testing.T, src liveDB, opts Options, offered []string,
+	path, why string) Brief {
 	t.Helper()
 	target := Target{Major: 19, Method: PGUpgrade, Provider: pgversion.Community}
 	r, err := Run(src.ctx, src.pool, target, opts)
@@ -99,7 +117,7 @@ func pairedVectorBrief(t *testing.T, src liveDB, opts Options, offered []string,
 	}
 	pairedVectorSupport(t, mustCheck(t, r, "U7"), b)
 	pairedVectorPlan(t, src, r, b)
-	pairedVectorPath(t, mustCheck(t, r, "U2"), b, offered, why)
+	pairedVectorPath(t, mustCheck(t, r, "U2"), b, offered, path, why)
 	return b
 }
 
@@ -174,7 +192,8 @@ func pairedVectorPlan(t *testing.T, src liveDB, r Report, b Brief) {
 	mixed19Plan(t, b, want, first)
 }
 
-func pairedVectorPath(t *testing.T, u Check, b Brief, versions []string, why string) {
+func pairedVectorPath(t *testing.T, u Check, b Brief, versions []string,
+	path, why string) {
 	t.Helper()
 	e := b.ExtensionPath
 	if len(e.Items) != 1 || e.SQLState != "" || u.SQLState != "" || u.Incomplete ||
@@ -195,17 +214,12 @@ func pairedVectorPath(t *testing.T, u Check, b Brief, versions []string, why str
 			t.Fatalf("expected versions from %s, got %+v", b.TargetDatabase, e)
 		}
 		item.TargetVersions = versions
-		if slices.Contains(versions, item.InstalledVersion) {
-			status, rows = Pass, []Row{}
-			reason = "offers every installed extension at its installed version"
-			item.Path = "carried: the target offers 0.8.2"
-		} else {
-			status = Warn
-			reason = "ALTER EXTENSION ... UPDATE"
-			row["target"] = "offers " + strings.Join(versions, ", ")
-			item.Path = "update after the upgrade: ALTER EXTENSION vector UPDATE " +
-				"(the target " + row["target"] + ")"
-		}
+		// The independent read above established a different 1.0.0 default.
+		status, reason = Warn, "rehearse"
+		row["target"] = "offers " + strings.Join(versions, ", ")
+		item.Path = "update path " + path + " found. " +
+			"Check direction and rehearse on a copy first"
+		row["plan"] = item.Path
 	}
 	if u.Status != status || u.Total != len(rows) || !reflect.DeepEqual(u.Rows, rows) ||
 		!reflect.DeepEqual(e.Items[0], item) || !strings.Contains(u.Reason, reason) {
