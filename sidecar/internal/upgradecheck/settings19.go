@@ -192,6 +192,11 @@ func effectiveRisks(active, files []Row, haveRoles bool, out *Check) []Row {
 			if slices.ContainsFunc(files, func(f Row) bool { return f["name"] == name }) {
 				continue
 			}
+			if name == lockCapacity {
+				r["setting"] = ""
+				out.gap("The active lock setting has no confirmed file entry. "+
+					"Check the settings planned for the next start.", nil)
+			}
 		case "user", "database user", "database":
 			if haveRoles {
 				continue
