@@ -1,7 +1,12 @@
 """Evidence checks on synthetic records only. No server or shared state."""
 import copy
+import io
 import json
 import unittest
+from contextlib import redirect_stdout
+from unittest.mock import patch
+
+import summarize
 
 from observations import cases, evaluate, parse
 
@@ -18,6 +23,8 @@ def healthy():
                digest=ROWS, answer=137, temp=0, dat=[], fn=[], mode="on", escape="on",
                parallel="off", mem="4096")
     new = dict(old, id="7300000000000000012", version=190000, escape=None)
+    for sample in (old, new):
+        sample["inside"] = {k: sample[k] for k in ("mode", "escape", "parallel", "mem")}
     release = dict(pin=RELEASE, cluster=old["id"], version=old["version"],
                    database=old["db"], elapsed_ns=100, rejected=True, brief_rejected=True,
                    check=dict(id="", status="", rows=None, total=0),
@@ -27,7 +34,8 @@ def healthy():
                  check=check, blockers=dict(items=[], state="known"), target=19,
                  provider="self-managed", method="pg_upgrade", checklist_steps=7)
     return dict(old_id=old["id"], new_id=new["id"], before=old, observed=copy.deepcopy(old),
-                fallback=copy.deepcopy(old), target=new, release=release, candidate=trial,
+                between=copy.deepcopy(old), fallback=copy.deepcopy(old), target=new,
+                release=release, candidate=trial,
                 check_ms=650, copy_ms=2000, check_rc=0, copy_rc=0, check_done=1,
                 copy_done=1, check_error="", copy_error="")
 
@@ -39,7 +47,7 @@ def restored_failure():
                 copy_error='ERROR: unrecognized configuration parameter "' + NAME +
                 '" Command was: CREATE FUNCTION "public"."measure"() RETURNS integer ' +
                 'LANGUAGE "sql" SET "escape_string_warning" TO \'on\' AS $$SELECT 137$$;')
-    for k in ("before", "observed", "fallback"):
+    for k in ("before", "observed", "between", "fallback"):
         data[k]["fn"] = [NAME + "=on"]
     row = {"name": NAME, "setting": "on", "source": "routine",
            "object": "public.measure()", "change": "reset before restore"}
@@ -169,21 +177,24 @@ class Measurement(unittest.TestCase):
 
     def test_lost_setting(self):
         data = healthy()
-        for key in ("before", "observed", "fallback"):
+        for key in ("before", "observed", "between", "fallback"):
             data[key].update(dat=["work_mem=8MB"], mem="8192")
+            data[key]["inside"]["mem"] = "8192"
         case = ("database", "work_mem", "8MB")
         result = evaluate(18, case, PIN, data)
         self.assertIn("transfer_changed", result["issues"])
         data["target"].update(dat=["work_mem=8MB"], mem="8192")
+        data["target"]["inside"]["mem"] = "8192"
         self.assertEqual(evaluate(18, case, PIN, data)["issues"], [])
 
     def test_effective_value_survives(self):
         for name, field in (("debug_parallel_query", "parallel"),
                             ("standard_conforming_strings", "mode")):
             data = healthy()
-            for k in ("before", "observed", "fallback", "target"):
+            for k in ("before", "observed", "between", "fallback", "target"):
                 data[k]["dat"] = [name + "=on"]
                 data[k][field] = "on"
+                data[k]["inside"][field] = "on"
             case = ("database", name, "on")
             self.assertEqual(evaluate(18, case, PIN, data)["issues"], [])
             data["target"][field] = "off"
@@ -240,6 +251,180 @@ class Measurement(unittest.TestCase):
         issues = evaluate(18, FAULT, PIN, data)["issues"]
         self.assertIn("wrong_setting_evidence", issues)
         self.assertIn("brief_disagrees", issues)
+
+    def test_clean_warning_without_evidence(self):
+        data = healthy()
+        data["candidate"]["check"]["status"] = "warn"
+        result = evaluate(18, PLAIN, PIN, data)
+        self.assertEqual(result["issues"], ["wrong_setting_evidence"])
+        self.assertNotIn("false_block", result["issues"])
+
+    def test_uncertain_without_evidence_is_preserved(self):
+        data = healthy()
+        data["candidate"]["check"].update(status="unknown", incomplete=True)
+        data["candidate"]["blockers"]["unknown_checks"] = ["U6"]
+        result = evaluate(18, PLAIN, PIN, data)
+        self.assertTrue(result["uncertain"])
+        self.assertEqual(result["issues"], [])
+
+    def test_resumed_after_precheck(self):
+        for prop, bad in (("digest", "0" * 64), ("id", "0"), ("rows", 127), ("temp", 1),
+                          ("dat", ["work_mem=128MB"]), ("answer", 133), ("mem", "0")):
+            data = healthy()
+            data["between"][prop] = bad
+            with self.assertRaises(ValueError, msg=prop):
+                evaluate(18, PLAIN, PIN, data)
+        data = healthy()
+        del data["between"]
+        with self.assertRaises(ValueError):
+            evaluate(18, PLAIN, PIN, data)
+
+    def test_inside_source_body(self):
+        data = memory_routine()
+        for key in ("before", "observed", "between", "fallback"):
+            data[key]["inside"]["mem"] = "4096"
+        with self.assertRaises(ValueError):
+            evaluate(18, ("routine", "work_mem", "8MB"), PIN, data)
+
+    def test_inside_target_body(self):
+        data = memory_routine()
+        case = ("routine", "work_mem", "8MB")
+        self.assertEqual(evaluate(18, case, PIN, data)["issues"], [])
+        data["target"]["inside"]["mem"] = "4096"
+        result = evaluate(18, case, PIN, data)
+        self.assertEqual(result["issues"], ["transfer_changed"])
+        self.assertEqual(result["outcome"], "copied")
+        self.assertTrue(result["fallback"])
+        del data["target"]["inside"]
+        with self.assertRaises(ValueError):
+            evaluate(18, case, PIN, data)
+
+    def test_database_default_reaches_the_body(self):
+        data = healthy()
+        case = ("database", "work_mem", "8MB")
+        for key in ("before", "observed", "between", "fallback", "target"):
+            data[key].update(mem="8192", dat=["work_mem=8MB"])
+            data[key]["inside"]["mem"] = "8192"
+        data["target"]["inside"]["mem"] = "4096"
+        self.assertIn("transfer_changed", evaluate(18, case, PIN, data)["issues"])
+
+    def test_lost_setting_is_not_a_false_block(self):
+        for status in ("pass", "warn", "block"):
+            data = restored_failure()
+            data["target"] = healthy()["target"]
+            data.update(copy_rc=0, copy_done=1, copy_error="")
+            if status == "pass":
+                data["candidate"] = healthy()["candidate"]
+            if status == "warn":
+                data["candidate"]["blockers"]["items"] = []
+                data["candidate"]["check"]["status"] = status
+            result = evaluate(18, FAULT, PIN, data)
+            self.assertEqual(result["outcome"], "copied")
+            self.assertIn("transfer_changed", result["issues"])
+            self.assertNotIn("false_block", result["issues"])
+            self.assertEqual("copy_completed_despite_block" in result["issues"], status == "block")
+
+    def test_wrong_setting_same_restore_statement(self):
+        for scope, sql in (("routine", 'CREATE FUNCTION "public"."measure"() RETURNS integer'),
+                           ("database", 'ALTER DATABASE "astra_notes"')):
+            for clause in ("", ' SET "work_mem" TO \'8MB\'',
+                           ' SET "escape_string_warning" TO \'off\'',
+                           ' SET "escape_string_warning" TO \'on_extra\'',
+                           ' SET "escape_string_warning" TO \'on',
+                           "; SELECT 'SET escape_string_warning TO on'",
+                           " AS $$SELECT 'SET escape_string_warning TO on'$$"):
+                data = bad_restore(scope, sql + clause + ";")
+                with self.assertRaises(ValueError, msg=f"{scope} {clause}"):
+                    evaluate(18, (scope, NAME, "on"), PIN, data)
+
+    def test_matching_database_restore(self):
+        op = 'ALTER DATABASE "astra_notes" SET "escape_string_warning" TO \'on\';'
+        data = bad_restore("database", op)
+        result = evaluate(18, ("database", NAME, "on"), PIN, data)
+        self.assertEqual(result["outcome"], "restore_refused")
+        self.assertEqual(result["issues"], [])
+        self.assertEqual(result["precheck"], "compatible")
+
+    def test_invalid_nested_records(self):
+        for key, field, bad in (("candidate", "check", None), ("release", "blockers", 0),
+                                ("candidate", "blockers", {}), ("candidate", "check", [])):
+            data = healthy()
+            data[key][field] = bad
+            with self.assertRaises(ValueError):
+                evaluate(18, PLAIN, PIN, data)
+            self.assert_ungraded_once(lines(data))
+        for field, sub, bad in (("blockers", "items", [None]), ("check", "rows", [3]),
+                                ("check", "incomplete", 0), ("check", "status", []),
+                                ("check", "total", -1), ("blockers", "unknown_checks", "U6")):
+            data = healthy()
+            data["candidate"][field][sub] = bad
+            with self.assertRaises(ValueError):
+                evaluate(18, PLAIN, PIN, data)
+            self.assert_ungraded_once(lines(data))
+
+    def test_summary_codes(self):
+        self.assert_ungraded_once("OBS before={")
+        data = healthy()
+        code, record = self.summarize(lines(data))
+        self.assertEqual(code, 0)
+        self.assertEqual(record["values"], data)
+        self.assertEqual(record["grade"]["issues"], [])
+        data["candidate"] = restored_failure()["candidate"]
+        code, record = self.summarize(lines(data))
+        self.assertEqual(code, 1)
+        self.assertIn("false_block", record["grade"]["issues"])
+
+    def assert_ungraded_once(self, sample):
+        code, record = self.summarize(sample)
+        self.assertEqual(code, 2)
+        self.assertTrue(record["ungraded"])
+        self.assertNotIn("grade", record)
+        self.assertTrue("raw" in record or "values" in record)
+
+    def summarize(self, data):
+        buf = io.StringIO()
+        with patch("sys.stdin", io.StringIO(data)), redirect_stdout(buf):
+            with patch("sys.argv", ["summarize", "18", "0", PIN]):
+                code = summarize.main()
+        output = buf.getvalue().splitlines()
+        self.assertEqual(len(output), 1)
+        self.assertTrue(output[0].startswith("RECORD "))
+        record = json.loads(output[0][7:])
+        self.assertEqual((record["source"], record["index"], record["pin"]), (18, 0, PIN))
+        return code, record
+
+    def test_unrelated_brief_difference_is_not_a_temporary_setting(self):
+        data = healthy()
+        trial = data["candidate"]
+        pair = dict(owner_pid=5, reader_pid=6, own=copy.deepcopy(trial),
+                    other=copy.deepcopy(trial))
+        pair["other"]["blockers"].update(items=[dict(check="U2")], unknown_checks=["U7"])
+        data["temporary"] = pair
+        result = evaluate(18, ("temp", NAME, "on"), PIN, data)
+        self.assertNotIn("transient_risk", result["issues"])
+        pair["other"]["blockers"]["unknown_checks"].append("U6")
+        result = evaluate(18, ("temp", NAME, "on"), PIN, data)
+        self.assertIn("transient_risk", result["issues"])
+
+
+def memory_routine():
+    data = healthy()
+    for key in ("before", "observed", "between", "fallback", "target"):
+        data[key]["fn"] = ["work_mem=8MB"]
+        data[key]["inside"]["mem"] = "8192"
+    return data
+
+
+def bad_restore(scope, statement):
+    data = restored_failure()
+    data["copy_error"] = data["copy_error"].partition("Command was:")[0]
+    data["copy_error"] += "Command was: " + statement
+    if scope == "database":
+        for key in ("before", "observed", "between", "fallback"):
+            data[key].update(dat=[NAME + "=on"], fn=[])
+        point = data["candidate"]["check"]["rows"][0]
+        point.update(source="database", object="astra_notes")
+    return data
 
 
 if __name__ == "__main__":
