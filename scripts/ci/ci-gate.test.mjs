@@ -85,7 +85,9 @@ function evidence() {
   const jobs = ['lint', 'security', 'container-health', 'helm-chart', 'alert-rules',
     'test-arm64', 'web-e2e-full', 'agent-servers', 'perfgate', 'windows-key-files']
     .map(name => passed(name));
-  jobs.push(passed('test', 'Unit and integration tests (race detector)'));
+  jobs.push(passed('test', 'Check the PostgreSQL server (CI image)',
+    'Unit and integration tests (race detector)', 'Sidecar end-to-end tests',
+    'Skip budget', 'Coverage floors'));
   jobs.push(passed('app', 'Run wired checks and both first-hour journeys'));
   for (const pg of majors) {
     const before = pg === 19 ? [setup] : ['Check the PostgreSQL server (CI image)'];
@@ -196,6 +198,9 @@ test('PG19 proof and promotion agree on each missing, duplicate or failed check'
   const withoutRace = good.steps.filter(s => s.name !== race);
   assert.equal(provesJob({ ...good, steps: withoutRace }, name, 'Coverage floors'), false);
   assert.equal(provesJob(passed('integration-matrix (18)', race),
+    'integration-matrix (18)', race), false);
+  assert.equal(provesJob(passed('integration-matrix (18)',
+    'Check the PostgreSQL server (CI image)', race, 'Skip budget'),
     'integration-matrix (18)', race), true);
 });
 
