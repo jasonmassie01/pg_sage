@@ -134,9 +134,21 @@ func readUpdatePaths(ctx context.Context, tx pgx.Tx, installed []extension,
 	return nil
 }
 
-// Prepare installations that supply a column type, including domains
-// and arrays. An offered package alone cannot supply that type.
-var requiredTypesSQL = Tag + `WITH RECURSIVE supplied(name, id) AS (
+// Trace column types through domains, arrays, composite fields and ranges.
+// UNION visits each extension/type pair once even when paths converge.
+var requiredTypesSQL = Tag + `WITH RECURSIVE type_edges(child, parent) AS (
+    SELECT typbasetype, oid FROM pg_catalog.pg_type WHERE typbasetype <> 0
+    UNION ALL
+    SELECT typelem, oid FROM pg_catalog.pg_type WHERE typelem <> 0
+    UNION ALL
+    SELECT a.atttypid, c.reltype
+    FROM pg_catalog.pg_class c JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+    WHERE c.reltype <> 0 AND a.attnum > 0 AND NOT a.attisdropped
+    UNION ALL
+    SELECT rngsubtype, rngtypid FROM pg_catalog.pg_range
+    UNION ALL
+    SELECT rngtypid, rngmultitypid FROM pg_catalog.pg_range
+), supplied(name, id) AS (
     SELECT e.extname, m.objid
     FROM pg_catalog.pg_extension e
     JOIN pg_catalog.pg_depend m ON m.refobjid = e.oid
@@ -144,8 +156,8 @@ var requiredTypesSQL = Tag + `WITH RECURSIVE supplied(name, id) AS (
       AND m.classid = 'pg_catalog.pg_type'::regclass AND m.deptype = 'e'
       AND e.extname::text = ANY($1::text[])
     UNION
-    SELECT s.name, t.oid
-    FROM supplied s JOIN pg_catalog.pg_type t ON t.typbasetype = s.id OR t.typelem = s.id
+    SELECT s.name, c.parent
+    FROM supplied s JOIN type_edges c ON c.child = s.id
 )
 SELECT DISTINCT s.name::text
 FROM supplied s JOIN pg_catalog.pg_attribute a ON a.atttypid = s.id
