@@ -1,0 +1,213 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func (s *study) runCase(ctx context.Context) error {
+	if err := s.source.initialize(ctx); err != nil {
+		return err
+	}
+	if err := s.target.initialize(ctx); err != nil {
+		return err
+	}
+	if s.source.id == s.target.id {
+		return s.source.distrust()
+	}
+	s.stage = "seed"
+	if err := s.source.start(ctx); err != nil {
+		return err
+	}
+	if err := s.source.seed(ctx); err != nil {
+		return err
+	}
+	s.stage = "source"
+	if err := s.source.truth(ctx, "baseline"); err != nil {
+		return err
+	}
+	if _, err := s.source.observe(ctx, "planner-input"); err != nil {
+		return err
+	}
+	if err := s.plans(ctx); err != nil {
+		return err
+	}
+	if err := s.source.load(ctx); err != nil {
+		return err
+	}
+	if err := s.source.stop(ctx); err != nil {
+		return err
+	}
+	return s.transfer(ctx)
+}
+
+func (s *study) transfer(ctx context.Context) error {
+	if err := s.native(ctx, "check"); err != nil {
+		return err
+	}
+	s.stage = "between"
+	if err := s.source.start(ctx); err != nil {
+		return err
+	}
+	if err := s.source.truth(ctx, "between"); err != nil {
+		return err
+	}
+	if _, err := s.source.observe(ctx, "between"); err != nil {
+		return err
+	}
+	if err := s.source.stop(ctx); err != nil {
+		return err
+	}
+	if err := s.native(ctx, "copy"); err != nil {
+		return err
+	}
+	for i, stage := range []string{"first", "second", "return"} {
+		s.stage = stage
+		if i != 0 {
+			if err := s.target.configure(ctx, !s.target.file); err != nil {
+				return err
+			}
+		}
+		if err := s.target.start(ctx); err != nil {
+			return err
+		}
+		if err := s.target.truth(ctx, "opened"); err != nil {
+			return err
+		}
+		if err := s.target.load(ctx); err != nil {
+			return err
+		}
+		if err := s.target.stop(ctx); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func (s *study) native(ctx context.Context, stage string) error {
+	s.stage = stage
+	if err := s.target.start(ctx); err != nil {
+		return err
+	}
+	if err := s.target.blank(ctx); err != nil {
+		return err
+	}
+	if err := s.target.stop(ctx); err != nil {
+		return err
+	}
+	for _, c := range []*cluster{s.source, s.target} {
+		if err := c.control(ctx); err != nil {
+			return err
+		}
+		if err := c.staged(ctx); err != nil {
+			return err
+		}
+	}
+	dir := root + "/" + stage
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return err
+	}
+	args := []string{"--copy", "--retain", "-b", s.source.bin, "-B", s.target.bin,
+		"-d", s.source.path, "-D", s.target.path, "--socketdir=" + socket, "-p", "56078",
+		"-P", "56079", "-j", "1"}
+	marker, limit := "Upgrade Complete", 40
+	if stage == "check" {
+		marker, limit = "Clusters are compatible", 25
+		args = append(args, "--check")
+	}
+	begin := micros()
+	output, err := s.target.tool(ctx, dir, "pg_upgrade", limit, args...)
+	hits := strings.Count(string(output), marker)
+	v := map[string]any{"source": s.source.id, "target": s.target.id,
+		"marker": marker, "count": hits, "setting": s.target.expected(),
+		"mentions": strings.Count(strings.ToLower(string(output)), "max_locks_per_transaction")}
+	if hits != 1 {
+		err = errors.Join(err, observationFailed)
+	}
+	err = s.record("native", "pair", begin, v, err)
+	for _, c := range []*cluster{s.source, s.target} {
+		if c.uncertain() {
+			break
+		}
+		err = errors.Join(err, c.control(ctx))
+	}
+	return err
+}
+
+func (s *study) rollback(ctx context.Context) error {
+	if !s.trusted {
+		return unsafeState
+	}
+	for _, c := range []*cluster{s.target, s.source} {
+		if err := c.stop(ctx); err != nil {
+			return err
+		}
+	}
+	if !s.prepared {
+		return observationFailed
+	}
+	if err := s.source.start(ctx); err != nil {
+		return err
+	}
+	err := s.source.truth(ctx, "fallback")
+	if err == nil {
+		_, err = s.source.observe(ctx, "fallback")
+	}
+	return errors.Join(err, s.source.stop(ctx))
+}
+
+func (s *study) finish(cause error) int {
+	last, window := s.stage, s.window
+	s.stage, s.window, s.recovering = "fallback", "", true
+	ctx, cancel := context.WithTimeout(context.Background(), 54*time.Second)
+	defer cancel()
+	begin := micros()
+	note := map[string]any{"last": last, "cell": window, "trusted": s.trusted,
+		"prepared": s.prepared, "advice_mismatch": s.mismatch}
+	saved := s.record("recovery", "pair", begin, note, cause)
+	recovery := s.rollback(ctx)
+	status, code := "ok", 0
+	if s.mismatch {
+		status, code = "mismatch", 20
+	}
+	if saved != nil || recovery != nil || !s.trusted || s.overflow || ctx.Err() != nil {
+		status, code = "failed", 1
+	}
+	payload := map[string]any{"status": status, "fallback": recovery == nil,
+		"trusted": s.trusted, "overflow": s.overflow, "last": last,
+		"source": s.source.id, "target": s.target.id}
+	if err := s.record("finish", "pair", begin, payload, recovery); err != nil {
+		return 1
+	}
+	return code
+}
+
+func (s *study) execute() int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	work, cancel := context.WithDeadline(ctx, origin.Add(140*time.Second))
+	defer cancel()
+	s.trusted = true
+	data := map[string]any{"major": s.source.major, "target": 19, "arm": s.arm,
+		"run": s.run, "attempt": s.attempt, "candidate": s.pin, "prior": prior, "release": release,
+		"readonly_root": true, "offline": true, "tmpfs": true}
+	if err := s.record("begin", "pair", 0, data, nil); err != nil {
+		return 1
+	}
+	return s.finish(s.runCase(work))
+}
+
+func main() {
+	s, err := parseCase(os.Args[1:])
+	if err != nil || isolate() != nil {
+		fmt.Fprintln(os.Stderr, "lock pilot environment rejected")
+		os.Exit(1)
+	}
+	os.Exit(s.execute())
+}

@@ -1,0 +1,156 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const heapCount = 96
+
+func heapName(n int) string { return fmt.Sprintf("t%03d", n) }
+
+func heapRef(n int) string {
+	return pgx.Identifier{"bench", heapName(n)}.Sanitize()
+}
+
+func (c *cluster) seed(ctx context.Context) error {
+	begin := micros()
+	err := c.using(ctx, "postgres", true, func(q *pgx.Conn) error {
+		_, e := q.Exec(ctx, "CREATE DATABASE astra_notes TEMPLATE template0")
+		return e
+	})
+	if err != nil {
+		return err
+	}
+	err = c.using(ctx, labDB, true, func(q *pgx.Conn) error {
+		return pgx.BeginFunc(ctx, q, func(tx pgx.Tx) error {
+			if _, e := tx.Exec(ctx, "CREATE SCHEMA bench"); e != nil {
+				return e
+			}
+			for n := 1; n <= heapCount; n++ {
+				ref := heapRef(n)
+				if _, e := tx.Exec(ctx, "CREATE TABLE "+ref+" (k integer)"); e != nil {
+					return e
+				}
+				tag, e := tx.Exec(ctx, "INSERT INTO "+ref+" (k) VALUES ($1)", n)
+				if e != nil {
+					return e
+				}
+				if tag.RowsAffected() != 1 {
+					return observationFailed
+				}
+			}
+			return nil
+		})
+	})
+	c.lab.prepared = err == nil
+	return c.lab.record("seed", c.side, begin, map[string]int{"heaps": heapCount}, err)
+}
+
+const heapSQL = `SELECT r.relname,r.oid,r.relkind='r' AND r.relpersistence='p'
+   AND r.relnatts=1 AND NOT r.relispartition AND NOT r.relhasindex AND NOT r.relhassubclass
+   AND NOT r.relhastriggers AND a.attname='k' AND NOT a.attisdropped AND NOT a.atthasdef
+   AND NOT a.attnotnull AND a.atttypid='pg_catalog.int4'::regtype
+   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint v WHERE v.conrelid=r.oid)
+   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits b WHERE b.inhrelid=r.oid)
+   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid=r.oid)
+   FROM pg_catalog.pg_class r JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace
+   LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=r.oid AND a.attnum=1
+   WHERE n.nspname='bench' ORDER BY r.relname COLLATE "C"`
+
+type fixture struct {
+	Label    string   `json:"label"`
+	Database uint32   `json:"database"`
+	Items    [][5]any `json:"items"`
+	Count    int      `json:"count"`
+	Sum      int      `json:"sum"`
+	Digest   string   `json:"sha256"`
+}
+
+func (c *cluster) mapping(ctx context.Context, q *pgx.Conn) error {
+	rows, err := q.Query(ctx, heapSQL)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var ids []uint32
+	for rows.Next() {
+		var name string
+		var oid uint32
+		var valid bool
+		if e := rows.Scan(&name, &oid, &valid); e != nil {
+			return e
+		}
+		if !valid || oid == 0 || name != heapName(len(ids)+1) || slices.Contains(ids, oid) {
+			return observationFailed
+		}
+		ids = append(ids, oid)
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	if len(ids) != heapCount || (c.oids != nil && !slices.Equal(ids, c.oids)) {
+		return observationFailed
+	}
+	c.oids = ids
+	return nil
+}
+
+func (c *cluster) truth(ctx context.Context, label string) error {
+	begin := micros()
+	v := fixture{Label: label}
+	err := c.using(ctx, labDB, false, func(q *pgx.Conn) error {
+		v.Database = c.database
+		if err := c.mapping(ctx, q); err != nil {
+			return err
+		}
+		stream := make([]string, 0, heapCount)
+		for i, oid := range c.oids {
+			n := i + 1
+			var count, k int
+			sql := "SELECT count(*)::int,min(k) FROM " + heapRef(n)
+			err := q.QueryRow(ctx, sql).Scan(&count, &k)
+			if err != nil {
+				return err
+			}
+			v.Items = append(v.Items, [5]any{heapName(n), oid, true, count, k})
+			if count != 1 || k != n {
+				return observationFailed
+			}
+			v.Count += count
+			v.Sum += k
+			stream = append(stream, fmt.Sprintf("%s=%d", heapName(n), k))
+		}
+		v.Digest = fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(stream, "\n"))))
+		if v.Count != heapCount || v.Sum != 4656 {
+			return observationFailed
+		}
+		return nil
+	})
+	return c.lab.record("truth", c.side, begin, v, err)
+}
+
+func (c *cluster) blank(ctx context.Context) error {
+	begin := micros()
+	var names, ext string
+	err := c.using(ctx, "postgres", false, func(q *pgx.Conn) error {
+		const sql = `SELECT (SELECT string_agg(datname,',' ORDER BY datname)
+            FROM pg_catalog.pg_database),(SELECT string_agg(extname,',' ORDER BY extname)
+            FROM pg_catalog.pg_extension)`
+		if e := q.QueryRow(ctx, sql).Scan(&names, &ext); e != nil {
+			return e
+		}
+		if names != "postgres,template0,template1" || ext != "plpgsql" {
+			return errors.New("target not empty")
+		}
+		return nil
+	})
+	return c.lab.record("blank", c.side, begin,
+		map[string]string{"dbs": names, "extensions": ext}, err)
+}

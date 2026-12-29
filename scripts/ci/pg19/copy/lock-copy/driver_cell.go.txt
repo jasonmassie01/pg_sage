@@ -1,0 +1,346 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type cellRecord struct {
+	Size     int           `json:"size"`
+	Readers  []*cellReader `json:"readers"`
+	Observer [4]int64      `json:"observer"`
+	Locks    []cellSample  `json:"locks"`
+	Stats    [][8]any      `json:"stats"`
+	Gone     [3]int64      `json:"gone"`
+	Closed   [2]int64      `json:"closed"`
+}
+
+type cellReader struct {
+	Session   [4]int64 `json:"session"`
+	Begin     [2]int64 `json:"begin"`
+	Ready     [2]int64 `json:"ready"`
+	ReadOnly  bool     `json:"read_only"`
+	Isolation string   `json:"isolation"`
+	Statement int      `json:"statement_ms"`
+	Lock      int      `json:"lock_ms"`
+	Parallel  int      `json:"parallel"`
+	Reads     [][7]any `json:"reads"`
+	Rollback  [2]int64 `json:"rollback"`
+	Closed    [2]int64 `json:"closed"`
+
+	client *session
+	active bool
+}
+
+type cellRun struct {
+	*cluster
+	out      cellRecord
+	oids     []uint32
+	observer *session
+}
+
+func (c *cluster) cell(ctx context.Context, oids []uint32, n, readers int) (any, error) {
+	if c.uncertain() || c.major < 14 || c.major > 19 || !validCell(oids, n, readers) {
+		return nil, errors.New("cell inputs or cluster identity")
+	}
+	run := &cellRun{cluster: c, oids: oids}
+	run.out.Size = n
+	run.out.Stats = make([][8]any, 0, 4)
+	err := run.measure(ctx, readers)
+	if err != nil {
+		err = errors.Join(err, run.cleanup(ctx))
+	}
+	for _, a := range run.out.Readers {
+		a.client = nil
+	}
+	return run.out, err
+}
+
+func validCell(oids []uint32, n, readers int) bool {
+	single := readers == 1 && (n == 16 || n == 96)
+	if len(oids) != 96 || !(single || readers == 2 && n == 96) {
+		return false
+	}
+	seen := make(map[uint32]bool, 96)
+	for _, oid := range oids {
+		if oid == 0 || seen[oid] {
+			return false
+		}
+		seen[oid] = true
+	}
+	return true
+}
+
+func (r *cellRun) measure(ctx context.Context, count int) error {
+	for i := 0; i <= count; i++ {
+		if err := r.open(ctx); err != nil {
+			return fmt.Errorf("cell connect: %w", err)
+		}
+	}
+	budget := 3 * time.Second
+	if err := r.statsPair(ctx, "b1", "b2", &budget); err != nil {
+		return fmt.Errorf("baseline counters: %w", err)
+	}
+	if err := r.barrier(ctx); err != nil {
+		return fmt.Errorf("cell barrier: %w", err)
+	}
+	for i := count - 1; i >= 0; i-- {
+		a := r.out.Readers[i]
+		if err := cellClose(ctx, a.client, &a.Closed); err != nil {
+			return fmt.Errorf("reader close: %w", err)
+		}
+	}
+	if err := r.gone(ctx); err != nil {
+		return fmt.Errorf("reader departure: %w", err)
+	}
+	if err := r.statsPair(ctx, "a1", "a2", &budget); err != nil {
+		return fmt.Errorf("post counters: %w", err)
+	}
+	return cellClose(ctx, r.observer, &r.out.Closed)
+}
+
+func (r *cellRun) open(parent context.Context) error {
+	begin := micros()
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	s, err := r.connect(ctx, "astra_notes")
+	if err != nil {
+		return err
+	}
+	if s == nil || s.conn == nil {
+		return r.distrust()
+	}
+	identity := [4]int64{int64(s.pid), s.started, s.span[0], s.span[1]}
+	if r.observer == nil {
+		r.observer = s
+		r.out.Observer = identity
+	} else {
+		a := &cellReader{Session: identity, client: s}
+		r.out.Readers = append(r.out.Readers, a)
+		if s.pid == r.observer.pid || s.database != r.observer.database {
+			return r.distrust()
+		}
+		if len(r.out.Readers) == 2 && s.pid == r.out.Readers[0].client.pid {
+			return r.distrust()
+		}
+	}
+	if s.pid <= 0 || s.started <= 0 || s.database == 0 || r.uncertain() ||
+		s.conn.IsClosed() || s.conn.PgConn().PID() != uint32(s.pid) {
+		return r.distrust()
+	}
+	if s.span[0] < begin || s.span[1] > micros() {
+		return errors.New("connection timing outside call")
+	}
+	return cellElapsed(ctx, s.span, 3*time.Second)
+}
+
+func (r *cellRun) barrier(parent context.Context) error {
+	const limit = 1500 * time.Millisecond
+	ctx, cancel := context.WithTimeout(parent, limit)
+	defer cancel()
+	if err := r.snapshot(ctx, "base"); err != nil {
+		return err
+	}
+	for _, a := range r.out.Readers {
+		if err := a.run(ctx, r.out.Size); err != nil {
+			return err
+		}
+	}
+	for _, name := range []string{"one", "two"} {
+		if err := r.snapshot(ctx, name); err != nil {
+			return err
+		}
+	}
+	for i := len(r.out.Readers) - 1; i >= 0; i-- {
+		if err := r.out.Readers[i].rollback(ctx); err != nil {
+			return fmt.Errorf("rollback: %w", err)
+		}
+		name := "empty"
+		if i == 1 {
+			name = "left"
+		}
+		if err := r.snapshot(ctx, name); err != nil {
+			return err
+		}
+	}
+	samples := r.out.Locks
+	span := [2]int64{samples[0].Time[0], samples[len(samples)-1].Time[1]}
+	return cellElapsed(ctx, span, limit)
+}
+
+const cellReadySQL = `
+SELECT current_setting('transaction_read_only')::boolean,
+       current_setting('transaction_isolation'),
+       (extract(epoch FROM current_setting('statement_timeout')::interval) * 1000)::int,
+       (extract(epoch FROM current_setting('lock_timeout')::interval) * 1000)::int,
+       current_setting('max_parallel_workers_per_gather')::int`
+
+func (a *cellReader) run(ctx context.Context, n int) error {
+	err := cellCall(ctx, &a.Begin, func(ctx context.Context) error {
+		const start = "BEGIN ISOLATION LEVEL READ COMMITTED, READ ONLY"
+		tag, err := a.client.conn.Exec(ctx, start)
+		if err != nil {
+			return err
+		}
+		a.active = true
+		if tag.String() != "BEGIN" || a.client.conn.PgConn().TxStatus() != 'T' {
+			return errors.New("reader transaction missing")
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("reader begin: %w", err)
+	}
+	err = cellCall(ctx, &a.Ready, func(ctx context.Context) error {
+		return a.client.conn.QueryRow(ctx, cellReadySQL).Scan(
+			&a.ReadOnly, &a.Isolation, &a.Statement, &a.Lock, &a.Parallel)
+	})
+	if err != nil {
+		return fmt.Errorf("reader state: %w", err)
+	}
+	if !a.ReadOnly || a.Isolation != "read committed" ||
+		a.Statement != 500 || a.Lock != 100 || a.Parallel != 0 {
+		return errors.New("reader settings changed")
+	}
+	for ordinal := 1; ordinal <= n; ordinal++ {
+		if err := a.read(ctx, ordinal); err != nil {
+			return fmt.Errorf("fixture read: %w", err)
+		}
+	}
+	return nil
+}
+
+func (a *cellReader) read(ctx context.Context, ordinal int) error {
+	heap := pgx.Identifier{"bench", fmt.Sprintf("t%03d", ordinal)}.Sanitize()
+	var span [2]int64
+	var k *int32
+	count := 0
+	err := cellCall(ctx, &span, func(ctx context.Context) error {
+		rows, err := a.client.conn.Query(ctx, "SELECT k FROM "+heap, pgx.QueryExecModeExec)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			count++
+			if err := rows.Scan(&k); err != nil {
+				return err
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if count != 1 || k == nil || int(*k) != ordinal {
+			return errors.New("unexpected fixture count or value")
+		}
+		return nil
+	})
+	state, class := cellReadError(err)
+	entry := [7]any{ordinal, count, k, span[0], span[1], state, class}
+	a.Reads = append(a.Reads, entry)
+	return err
+}
+
+func cellReadError(err error) (string, string) {
+	var dbErr interface{ SQLState() string }
+	switch {
+	case err == nil:
+		return "", ""
+	case errors.As(err, &dbErr):
+		return dbErr.SQLState(), "postgres"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "", "timeout"
+	case errors.Is(err, context.Canceled):
+		return "", "cancelled"
+	default:
+		return "", "read"
+	}
+}
+
+func (a *cellReader) rollback(ctx context.Context) error {
+	// Keep the original attempt if a trusted failure requires a cleanup rollback.
+	var span [2]int64
+	err := cellCall(ctx, &span, func(ctx context.Context) error {
+		tag, err := a.client.conn.Exec(ctx, "ROLLBACK")
+		if err != nil {
+			return err
+		}
+		if tag.String() != "ROLLBACK" || a.client.conn.PgConn().TxStatus() != 'I' {
+			return errors.New("reader rollback unconfirmed")
+		}
+		a.active = false
+		return nil
+	})
+	if a.Rollback[1] == 0 {
+		a.Rollback = span
+	}
+	return err
+}
+
+func (r *cellRun) cleanup(parent context.Context) error {
+	ctx, cancel := context.WithTimeout(parent, 500*time.Millisecond)
+	defer cancel()
+	var failures error
+	for i := len(r.out.Readers) - 1; i >= 0; i-- {
+		a := r.out.Readers[i]
+		if a.active && !r.uncertain() && !a.client.conn.IsClosed() && ctx.Err() == nil {
+			failures = errors.Join(failures, a.rollback(ctx))
+		}
+		failures = errors.Join(failures, r.dispose(ctx, a.client, &a.Closed))
+	}
+	return errors.Join(failures, r.dispose(ctx, r.observer, &r.out.Closed))
+}
+
+func (r *cellRun) dispose(ctx context.Context, s *session, span *[2]int64) error {
+	if s == nil || s.conn.IsClosed() {
+		return nil
+	}
+	var failure error
+	if !r.uncertain() && ctx.Err() == nil {
+		failure = cellClose(ctx, s, span)
+		if s.conn.IsClosed() {
+			return failure
+		}
+	}
+	span[0] = micros()
+	err := s.conn.PgConn().Conn().Close()
+	span[1] = micros()
+	return errors.Join(failure, err)
+}
+
+func cellClose(ctx context.Context, s *session, span *[2]int64) error {
+	if s.conn.IsClosed() {
+		return errors.New("session closed early")
+	}
+	return cellCall(ctx, span, s.conn.Close)
+}
+
+func cellCall(parent context.Context, span *[2]int64, f func(context.Context) error) error {
+	const limit = 500 * time.Millisecond
+	ctx, cancel := context.WithTimeout(parent, limit)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	span[0] = micros()
+	err := f(ctx)
+	span[1] = micros()
+	if err != nil {
+		return err
+	}
+	return cellElapsed(ctx, *span, limit)
+}
+
+func cellElapsed(ctx context.Context, span [2]int64, limit time.Duration) error {
+	if span[0] < 0 || span[1] <= span[0] {
+		return errors.New("missing positive cell timing")
+	}
+	if span[1]-span[0] > limit.Microseconds() {
+		return context.DeadlineExceeded
+	}
+	return ctx.Err()
+}

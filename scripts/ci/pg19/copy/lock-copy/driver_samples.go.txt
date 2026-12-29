@@ -1,0 +1,236 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type cellSample struct {
+	Name    string     `json:"name"`
+	Time    [2]int64   `json:"time"`
+	Clients [][2]int64 `json:"clients"`
+	Rows    [][6]any   `json:"rows"`
+}
+
+// Restrict identities to enrolled readers. Include every holder or waiter on
+// the 96 fixture heaps, even during a 16-table control or after rollback.
+const cellSnapshotSQL = `
+SELECT pid, backend_start, db, rel, mode, granted, fastpath
+FROM (
+    SELECT pid, backend_start, datid AS db, 0::oid AS rel,
+           ''::text AS mode, false AS granted, false AS fastpath
+    FROM pg_catalog.pg_stat_activity
+    WHERE datid = $1 AND pid = ANY($2::integer[])
+    UNION ALL
+    SELECT pid, NULL::timestamptz, database, relation, mode, granted, fastpath
+    FROM pg_catalog.pg_locks
+    WHERE database = $1 AND relation = ANY($3::oid[]) AND locktype = $4
+) AS snapshot
+ORDER BY array_position($2::integer[], pid), array_position($3::oid[], rel)`
+
+func (r *cellRun) readerPIDs() []int32 {
+	ids := make([]int32, len(r.out.Readers))
+	for i, a := range r.out.Readers {
+		ids[i] = a.client.pid
+	}
+	return ids
+}
+
+func (r *cellRun) snapshot(ctx context.Context, name string) error {
+	s := cellSample{Name: name, Rows: make([][6]any, 0)}
+	err := cellCall(ctx, &s.Time, func(ctx context.Context) error {
+		return r.sampleLocks(ctx, &s)
+	})
+	r.out.Locks = append(r.out.Locks, s)
+	if err != nil {
+		return fmt.Errorf("lock observation: %w", err)
+	}
+	return r.checkLocks(s)
+}
+
+func (r *cellRun) sampleLocks(ctx context.Context, s *cellSample) error {
+	db := r.observer.database
+	rows, err := r.observer.conn.Query(ctx, cellSnapshotSQL, db, r.readerPIDs(),
+		r.oids, "relation")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pid int32
+		var start *time.Time
+		var database, oid uint32
+		var mode string
+		var granted, fast bool
+		err := rows.Scan(&pid, &start, &database, &oid, &mode, &granted, &fast)
+		if err != nil {
+			return err
+		}
+		if oid == 0 {
+			if start == nil || database != db {
+				return r.distrust()
+			}
+			s.Clients = append(s.Clients, [2]int64{int64(pid), start.UnixMicro()})
+			continue
+		}
+		s.Rows = append(s.Rows, [6]any{database, pid, oid, mode, granted, fast})
+	}
+	return rows.Err()
+}
+
+func (r *cellRun) checkLocks(s cellSample) error {
+	if len(s.Clients) != len(r.out.Readers) {
+		return r.distrust()
+	}
+	expected := 0
+	for i, a := range r.out.Readers {
+		if s.Clients[i] != [2]int64{int64(a.client.pid), a.client.started} {
+			return r.distrust()
+		}
+		if a.active {
+			expected += r.out.Size
+		}
+	}
+	if len(s.Rows) != expected {
+		return errors.New("unexpected fixture lock count")
+	}
+	for i, row := range s.Rows {
+		a := r.out.Readers[i/r.out.Size]
+		if !a.active || row[0] != r.observer.database || row[1] != a.client.pid ||
+			row[2] != r.oids[i%r.out.Size] ||
+			row[3] != "AccessShareLock" || row[4] != true {
+			return errors.New("unexpected fixture lock or waiter")
+		}
+		if s.Name == "two" || s.Name == "left" {
+			prev := r.out.Locks[len(r.out.Locks)-2].Rows
+			if i >= len(prev) || row != prev[i] {
+				return errors.New("parked fixture lock changed")
+			}
+		}
+	}
+	return nil
+}
+
+func (r *cellRun) gone(ctx context.Context) error {
+	// A clean client close sends Terminate before the backend leaves the activity view.
+	// Give both owned backends time to exit, then make one independent observation.
+	if err := cellPause(ctx, 20*time.Millisecond); err != nil {
+		return err
+	}
+	const sql = `
+SELECT count(*) FROM pg_catalog.pg_stat_activity
+WHERE datid = $1 AND pid = ANY($2::integer[])`
+	var span [2]int64
+	var remaining int64
+	err := cellCall(ctx, &span, func(ctx context.Context) error {
+		return r.observer.conn.QueryRow(ctx, sql, r.observer.database, r.readerPIDs()).
+			Scan(&remaining)
+	})
+	r.out.Gone = [3]int64{span[0], span[1], remaining}
+	if err != nil {
+		return err
+	}
+	if remaining != 0 {
+		return errors.New("reader departure unconfirmed")
+	}
+	return nil
+}
+
+func (r *cellRun) statsPair(ctx context.Context, first, last string, budget *time.Duration) error {
+	if r.major != 19 {
+		return nil
+	}
+	begin := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, *budget)
+	defer cancel()
+	if err := r.stat(ctx, first); err != nil {
+		return err
+	}
+	if err := cellPause(ctx, 1100*time.Millisecond); err != nil {
+		return err
+	}
+	if err := r.stat(ctx, last); err != nil {
+		return err
+	}
+	*budget -= time.Since(begin)
+	if *budget < 0 {
+		return context.DeadlineExceeded
+	}
+	return ctx.Err()
+}
+
+// Report only an aggregate for other client backends. No conclusions are drawn
+// from this cluster-wide counter in the driver. Keep the raw pairs for grading.
+const cellStatsSQL = `
+SELECT fastpath_exceeded, waits, wait_time::double precision, stats_reset,
+       (SELECT count(*) FROM pg_catalog.pg_stat_activity
+        WHERE backend_type = $2 AND pid <> ALL($3::integer[]))
+FROM pg_catalog.pg_stat_lock
+WHERE locktype = $1`
+
+func (r *cellRun) stat(ctx context.Context, name string) error {
+	ids := []int32{r.observer.pid}
+	if name == "b1" || name == "b2" {
+		ids = append(ids, r.readerPIDs()...)
+	}
+	var span [2]int64
+	var exceeded, waits *int64
+	var others int64
+	var elapsed *float64
+	var reset *time.Time
+	err := cellCall(ctx, &span, func(ctx context.Context) error {
+		rows, err := r.observer.conn.Query(ctx, cellStatsSQL, "relation",
+			"client backend", ids)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		if !rows.Next() {
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			return pgx.ErrNoRows
+		}
+		err = rows.Scan(&exceeded, &waits, &elapsed, &reset, &others)
+		if err != nil {
+			return err
+		}
+		if rows.Next() {
+			return errors.New("duplicate relation statistic")
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return err
+	}
+	if elapsed != nil && (math.IsInf(*elapsed, 0) || math.IsNaN(*elapsed)) {
+		return errors.New("nonfinite lock wait time")
+	}
+	var resetMicros any
+	if reset != nil {
+		resetMicros = reset.UnixMicro()
+	}
+	entry := [8]any{name, span[0], span[1], exceeded, waits, elapsed, resetMicros, others}
+	r.out.Stats = append(r.out.Stats, entry)
+	if exceeded != nil && *exceeded < 0 || waits != nil && *waits < 0 ||
+		elapsed != nil && *elapsed < 0 || others < 0 {
+		return errors.New("negative lock statistic")
+	}
+	return nil
+}
+
+func cellPause(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}

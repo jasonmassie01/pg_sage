@@ -1,0 +1,199 @@
+package main
+
+import (
+	"context"
+	"reflect"
+	"strconv"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type lockConfig struct {
+	Value   int      `json:"value"`
+	Boot    int      `json:"boot"`
+	Source  string   `json:"source"`
+	Context string   `json:"context"`
+	Pending bool     `json:"pending"`
+	Entries int      `json:"entries"`
+	Applied int      `json:"applied"`
+	Errors  int      `json:"errors"`
+	Files   []string `json:"files"`
+}
+
+const configSQL = `WITH f AS (
+    SELECT name,setting,applied,error FROM pg_catalog.pg_file_settings
+)
+SELECT setting::int,boot_val::int,source,context,pending_restart,
+    (SELECT count(*)::int FROM f WHERE name=$1),
+    (SELECT count(*)::int FROM f WHERE name=$1 AND applied),
+    (SELECT count(*)::int FROM f WHERE error IS NOT NULL),
+    ARRAY(SELECT setting FROM f WHERE name=$1)
+    FROM pg_catalog.pg_settings WHERE name=$1`
+
+func (c *cluster) settings(ctx context.Context, q *pgx.Conn) error {
+	begin := micros()
+	var v lockConfig
+	err := q.QueryRow(ctx, configSQL, "max_locks_per_transaction").Scan(&v.Value, &v.Boot,
+		&v.Source, &v.Context, &v.Pending, &v.Entries, &v.Applied, &v.Errors, &v.Files)
+	boot := 64
+	if c.major == 19 {
+		boot = 128
+	}
+	want := lockConfig{Value: c.expected(), Boot: boot, Source: "default", Context: "postmaster",
+		Files: []string{}}
+	if c.file {
+		want.Source = "configuration file"
+		want.Files = []string{"64"}
+		want.Entries, want.Applied = 1, 1
+	}
+	if err == nil && !reflect.DeepEqual(v, want) {
+		err = observationFailed
+	}
+	return c.lab.record("config", c.side, begin, v, err)
+}
+
+type allocation struct {
+	Name      string `json:"name"`
+	Size      int64  `json:"size"`
+	Allocated int64  `json:"allocated"`
+}
+
+type processSizing struct {
+	Label    string               `json:"label"`
+	Settings map[string][2]string `json:"settings"`
+	Hashes   []allocation         `json:"hashes"`
+}
+
+func (v *processSizing) inspect(ctx context.Context, q *pgx.Conn, major int) error {
+	wanted := map[string]string{
+		"shared_buffers": "2048", "max_connections": "40", "max_prepared_transactions": "0",
+		"max_worker_processes": "8", "max_wal_senders": "10", "autovacuum_max_workers": "3",
+		"max_parallel_workers_per_gather": "0", "autovacuum": "off", "track_counts": "on",
+	}
+	names := []string{"autovacuum_worker_slots"}
+	for key := range wanted {
+		names = append(names, key)
+	}
+	const sql = `SELECT name,setting,coalesce(unit,'') FROM pg_catalog.pg_settings
+        WHERE name=ANY($1::text[]) ORDER BY name`
+	rows, err := q.Query(ctx, sql, names)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, setting, unit string
+		if err := rows.Scan(&key, &setting, &unit); err != nil {
+			return err
+		}
+		if _, ok := v.Settings[key]; ok {
+			return observationFailed
+		}
+		v.Settings[key] = [2]string{setting, unit}
+		if key == "autovacuum_worker_slots" {
+			if n, e := strconv.Atoi(setting); e != nil || n < 3 {
+				return observationFailed
+			}
+		} else if wanted[key] != setting {
+			return observationFailed
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for key := range wanted {
+		if _, ok := v.Settings[key]; !ok {
+			return observationFailed
+		}
+	}
+	_, slots := v.Settings["autovacuum_worker_slots"]
+	if (major == 19 && !slots) || v.Settings["shared_buffers"][1] != "8kB" {
+		return observationFailed
+	}
+	return nil
+}
+
+func (v *processSizing) reservations(ctx context.Context, q *pgx.Conn) error {
+	const sql = `SELECT name,size,allocated_size FROM pg_catalog.pg_shmem_allocations
+        WHERE name IN ('LOCK hash','PROCLOCK hash') ORDER BY name COLLATE "C"`
+	rows, err := q.Query(ctx, sql)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var a allocation
+		if e := rows.Scan(&a.Name, &a.Size, &a.Allocated); e != nil {
+			return e
+		}
+		v.Hashes = append(v.Hashes, a)
+		if a.Size <= 0 || a.Allocated < a.Size {
+			return observationFailed
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(v.Hashes) != 2 || v.Hashes[0].Name != "LOCK hash" ||
+		v.Hashes[1].Name != "PROCLOCK hash" {
+		return observationFailed
+	}
+	return nil
+}
+
+func (c *cluster) observe(ctx context.Context, label string) (processSizing, error) {
+	v := processSizing{Label: label, Settings: map[string][2]string{}, Hashes: []allocation{}}
+	begin := micros()
+	err := c.using(ctx, labDB, false, func(q *pgx.Conn) error {
+		if err := c.settings(ctx, q); err != nil {
+			return err
+		}
+		if err := v.inspect(ctx, q, c.major); err != nil {
+			return err
+		}
+		if c.major == 19 {
+			return v.reservations(ctx, q)
+		}
+		return nil
+	})
+	return v, c.lab.record("sizing", c.side, begin, v, err)
+}
+
+func (c *cluster) load(ctx context.Context) error {
+	before, err := c.observe(ctx, "before")
+	if err != nil {
+		return err
+	}
+	for _, test := range []struct {
+		label string
+		n, w  int
+	}{
+		{"small", 16, 1}, {"one", 96, 1}, {"two", 96, 2},
+	} {
+		c.lab.window = test.label
+		if err := c.truth(ctx, "before-cell"); err != nil {
+			return err
+		}
+		begin := micros()
+		out, err := c.cell(ctx, c.oids, test.n, test.w)
+		if out == nil {
+			out = map[string]bool{"incomplete": true}
+		}
+		if err = c.lab.record("cell", c.side, begin, out, err); err != nil {
+			return err
+		}
+		if err = c.truth(ctx, "after-cell"); err != nil {
+			return err
+		}
+		c.lab.window = ""
+	}
+	after, err := c.observe(ctx, "after")
+	if err != nil {
+		return err
+	}
+	after.Label = before.Label
+	if !reflect.DeepEqual(before, after) {
+		return observationFailed
+	}
+	return nil
+}

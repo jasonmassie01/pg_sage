@@ -1,0 +1,195 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const release = "956ad67325442f3e8d7f98cd8a4fb750517a5dbe"
+const prior = "2d1a39a6b203f391069429c5c5b6619121a8eb86"
+
+type totals struct {
+	Hit   int `json:"hit"`
+	Total int `json:"total"`
+}
+
+type planRun struct {
+	Fingerprint string            `json:"binary"`
+	Child       result            `json:"process"`
+	Data        json.RawMessage   `json:"data"`
+	Coverage    map[string]totals `json:"coverage"`
+	Records     []string          `json:"records"`
+	Markers     int               `json:"markers"`
+}
+
+func digest(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	_, err = io.Copy(h, f)
+	return fmt.Sprintf("%x", h.Sum(nil)), errors.Join(err, f.Close())
+}
+
+func (p *planRun) coverage(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	if !sc.Scan() || sc.Text() != "mode: atomic" {
+		return observationFailed
+	}
+	p.Coverage = make(map[string]totals)
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) != 3 {
+			return observationFailed
+		}
+		name := filepath.Base(filepath.Dir(fields[0]))
+		if name != "upgradecheck" && name != "pgversion" {
+			return observationFailed
+		}
+		count, e := strconv.Atoi(fields[1])
+		times, te := strconv.ParseUint(fields[2], 10, 64)
+		if e != nil || te != nil || count < 0 {
+			return observationFailed
+		}
+		v := p.Coverage[name]
+		v.Total += count
+		if times > 0 {
+			v.Hit += count
+		}
+		p.Coverage[name] = v
+	}
+	if err = sc.Err(); err != nil {
+		return err
+	}
+	if p.Coverage["upgradecheck"].Total <= 0 || p.Coverage["pgversion"].Total <= 0 {
+		return observationFailed
+	}
+	return nil
+}
+
+func (p *planRun) parse(data []byte) error {
+	p.Markers = len(regexp.MustCompile(`\b(SKIP|TODO|PENDING)\b`).FindAll(data, -1))
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		text := string(line)
+		switch {
+		case strings.HasPrefix(text, "PLANNER "):
+			raw := bytes.TrimPrefix(line, []byte("PLANNER "))
+			if p.Data != nil || !json.Valid(raw) {
+				return observationFailed
+			}
+			p.Data = json.RawMessage(raw)
+		case text == "=== RUN   TestLockPlanner", text == "PASS", text == "FAIL",
+			strings.HasPrefix(text, "--- PASS: TestLockPlanner ("),
+			strings.HasPrefix(text, "--- FAIL: TestLockPlanner ("),
+			strings.HasPrefix(text, "coverage: "):
+			if len(text) > 400 {
+				return observationFailed
+			}
+			p.Records = append(p.Records, text)
+		}
+	}
+	if p.Markers != 0 || p.Child.Clipped || len(p.Records) != 4 || len(p.Data) == 0 ||
+		p.Records[0] != "=== RUN   TestLockPlanner" ||
+		!strings.HasPrefix(p.Records[3], "coverage: ") {
+		return observationFailed
+	}
+	return nil
+}
+
+func (p *planRun) check(c *cluster, role, pin string) error {
+	var h struct {
+		Technical, Arm, Cluster, Role, Pin string
+		Major                              int
+		Issues                             []string
+		Session                            struct {
+			Postmaster int64  `json:"postmaster_start_us"`
+			OID        uint32 `json:"db_oid"`
+		}
+	}
+	if err := json.Unmarshal(p.Data, &h); err != nil {
+		return c.distrust()
+	}
+	if h.Technical != "" || h.Role != role || h.Pin != pin || h.Major != c.major ||
+		h.Arm != c.lab.arm || h.Cluster != c.id || h.Issues == nil ||
+		h.Session.Postmaster != c.postmaster || h.Session.OID != c.database {
+		return c.distrust()
+	}
+	want, status := 0, "PASS"
+	if role != "prior" && len(h.Issues) != 0 {
+		want, status = 1, "FAIL"
+	}
+	if p.Child.Exit != want || p.Records[2] != status ||
+		!strings.HasPrefix(p.Records[1], "--- "+status+": TestLockPlanner (") {
+		return observationFailed
+	}
+	if want != 0 {
+		c.lab.mismatch = true
+	}
+	return nil
+}
+
+func (c *cluster) planner(parent context.Context, role, pin string) error {
+	if c.uncertain() || c != c.lab.source || !c.running {
+		return c.distrust()
+	}
+	dir := root + "/plan-" + role
+	binary := "/opt/study/" + role + ".test"
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return err
+	}
+	fp, err := digest(binary)
+	if err != nil {
+		return err
+	}
+	env := []string{"LOCK_MAJOR=" + strconv.Itoa(c.major), "LOCK_ARM=" + c.lab.arm,
+		"LOCK_CLUSTER=" + c.id, "LOCK_PIN=" + pin, "LOCK_ROLE=" + role, "GOCOVERDIR=" + dir}
+	profile := dir + "/profile"
+	args := []string{"-test.run", "^TestLockPlanner$", "-test.v", "-test.count=1",
+		"-test.timeout=10s", "-test.gocoverdir=" + dir, "-test.coverprofile=" + profile}
+	begin := micros()
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	b, r, e := child(ctx, dir, binary, env, args)
+	p := planRun{Fingerprint: fp, Child: r}
+	err = p.parse(b)
+	if err != nil || ctx.Err() != nil || (e != nil && (r.Exit != 1 || r.Signal)) {
+		err = errors.Join(err, e, c.distrust())
+	} else {
+		err = p.check(c, role, pin)
+	}
+	err = errors.Join(err, p.coverage(profile))
+	return c.lab.record("planner", role, begin, p, err)
+}
+
+func (s *study) plans(ctx context.Context) error {
+	for _, pair := range [][2]string{{"release", release}, {"prior", prior}, {"candidate", s.pin}} {
+		if err := s.source.truth(ctx, "before-"+pair[0]); err != nil {
+			return err
+		}
+		if err := s.source.planner(ctx, pair[0], pair[1]); err != nil {
+			return err
+		}
+		if err := s.source.truth(ctx, "after-"+pair[0]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
