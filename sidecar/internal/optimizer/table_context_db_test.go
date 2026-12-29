@@ -278,11 +278,15 @@ func TestAdmit_SearchPathStatementsVerifyAppIndex(t *testing.T) {
 	if _, err := pool.Exec(ctx, "VACUUM ANALYZE app.orders"); err != nil {
 		t.Fatalf("vacuum fixture: %v", err)
 	}
+	before := fixtureCounters(t, pool, "app", "orders")
 	q := spWorkload(t, pool)
-	snap := &collector.Snapshot{Queries: []collector.QueryStats{q},
-		Tables: []collector.TableStats{{SchemaName: "app", RelName: "orders",
-			NLiveTup: 200000, SeqScan: 20, SeqTupRead: 4000000}}}
+	snap := fixtureCounters(t, pool, "app", "orders")
+	snap.Queries = []collector.QueryStats{q}
 	dayOfQueries(t, pool, snap, q.QueryID)
+	delta := observeFixtureDay(t, before, snap)
+	if delta.SeqScan < 20 || delta.SeqTupRead < 4000000 || delta.NTupIns != 0 {
+		t.Fatalf("expected the 20 full scans without the initial load: %+v", delta)
+	}
 	o := New(pool, admissionConfig(), admitNoLog)
 	tc, ok, err := o.TableContext(ctx, snap, "app.orders")
 	if err != nil || !ok || len(tc.Queries) != 1 || tc.Queries[0].QueryID != q.QueryID {
