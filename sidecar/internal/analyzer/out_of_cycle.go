@@ -83,7 +83,7 @@ func (a *Analyzer) publishOutOfCycle(ctx context.Context, run OutOfCycle) error 
 	}
 	a.mergeOutOfCycle(published, own)
 	a.recordRecommendations(ctx, published, resolvable)
-	a.resolveCleared(ctx, published, resolvable)
+	upsertErr = errors.Join(upsertErr, a.resolveCleared(ctx, published, resolvable))
 	a.logFn("INFO", "analyzer: out-of-cycle run: %d findings in %d categories",
 		len(published), len(resolvable))
 	return upsertErr

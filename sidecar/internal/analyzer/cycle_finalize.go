@@ -86,7 +86,7 @@ func (a *Analyzer) finalizeCycle(
 	a.findings = published
 	a.mu.Unlock()
 	a.recordRecommendations(ctx, published, evaluated)
-	a.resolveCleared(ctx, published, evaluated)
+	upsertErr = errors.Join(upsertErr, a.resolveCleared(ctx, published, evaluated))
 	if err := a.retirePreviousSources(ctx); err != nil {
 		a.logFn("ERROR", "analyzer: %v", err)
 		upsertErr = errors.Join(upsertErr, err)
@@ -158,7 +158,8 @@ func (a *Analyzer) suppressionReader() rowsQuerier {
 // open row for them is resolved too.
 func (a *Analyzer) resolveCleared(
 	ctx context.Context, findings []Finding, evaluated map[string]bool,
-) {
+) error {
+	var upgradeErr error
 	activeByCategory := make(map[string]map[string]bool, len(evaluated))
 	for cat := range evaluated {
 		activeByCategory[cat] = make(map[string]bool)
@@ -172,6 +173,13 @@ func (a *Analyzer) resolveCleared(
 		for ident := range a.eval.kept(cat) {
 			idents[ident] = true
 		}
+		if cat == upgradeReadiness && a.alertsFindings() {
+			upgradeErr = a.closeUpgradeFindings(ctx, idents)
+			if upgradeErr != nil {
+				a.logFn("ERROR", "analyzer: resolve cleared %s: %v", cat, upgradeErr)
+			}
+			continue
+		}
 		cleared, err := a.resolveCategory(ctx, cat, idents)
 		// Findings resolved before an error still get their resolve.
 		if !a.alertsFindings() {
@@ -182,6 +190,7 @@ func (a *Analyzer) resolveCleared(
 			a.logFn("ERROR", "analyzer: resolve cleared %s: %v", cat, err)
 		}
 	}
+	return upgradeErr
 }
 
 // dispatchResolvedCritical sends the PagerDuty resolve for each cleared
