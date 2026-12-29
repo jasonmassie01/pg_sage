@@ -118,3 +118,69 @@ func TestImpactIntervalMixedLeafAges(t *testing.T) {
 		t.Fatalf("only the last hour is shared by both leaves: %+v", got)
 	}
 }
+
+// An index cannot have two owners. Neither order of rows may give the
+// apparent first owner a usable price or seed the next period.
+func TestImpactIntervalDuplicateOwner(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		prev, mixed, after := impactSnap(0), impactSnap(time.Hour), impactSnap(2*time.Hour)
+		mixed.Tables[0].NTupIns += 100
+		after.Tables[0].NTupIns += 200
+		mixed.Tables = append(mixed.Tables, collector.TableStats{
+			SchemaName: "app", RelName: "other", RelID: 20})
+		duplicate := mixed.Indexes[0]
+		duplicate.RelName = "other"
+		mixed.Indexes = append(mixed.Indexes, duplicate)
+		if reverse {
+			mixed.Indexes[0], mixed.Indexes[1] = mixed.Indexes[1], mixed.Indexes[0]
+		}
+		prev.ObserveRelations(nil)
+		mixed.ObserveRelations(prev)
+		requireImpactHold(t, impactContext(mixed))
+		after.ObserveRelations(mixed)
+		requireImpactHold(t, impactContext(after))
+	}
+}
+
+// Each leaf's counters fit int64. Their sum may not. A wrapped read
+// denominator or write count cannot qualify a partitioned recommendation.
+func TestImpactIntervalLeafOverflow(t *testing.T) {
+	for _, field := range []string{"read", "write", "hot"} {
+		t.Run(field, func(t *testing.T) {
+			t.Parallel()
+			before, after := impactSnap(0), impactSnap(time.Hour)
+			for _, s := range []*collector.Snapshot{before, after} {
+				s.Tables = []collector.TableStats{
+					{SchemaName: "app", RelName: "p", RelID: 50, Relkind: "p"},
+					{SchemaName: "app", RelName: "a", RelID: 51, NLiveTup: 5},
+					{SchemaName: "app", RelName: "b", RelID: 52, NLiveTup: 10},
+				}
+				s.Indexes = nil
+				s.Partitions = []collector.PartitionInfo{
+					{ParentSchema: "app", ParentTable: "p", ChildSchema: "app", ChildTable: "a"},
+					{ParentSchema: "app", ParentTable: "p", ChildSchema: "app", ChildTable: "b"},
+				}
+			}
+			for i, n := range []int64{math.MaxInt64, 1} {
+				row := &after.Tables[i+1]
+				row.SeqScan, row.NTupIns = 1, 1
+				switch field {
+				case "read":
+					row.SeqTupRead = n
+				case "write":
+					row.NTupIns = n
+				case "hot":
+					row.NTupUpd, row.NTupHotUpd = n, n
+				}
+			}
+			before.ObserveRelations(nil)
+			after.ObserveRelations(before)
+			tc := impactContext(after)
+			if tc.LiveTuples != 15 || tc.WriteRateKnown {
+				t.Errorf("need accurate size but unknown rate, rows %d, rate %g",
+					tc.LiveTuples, tc.WriteRate)
+			}
+			requireImpactHold(t, tc)
+		})
+	}
+}
