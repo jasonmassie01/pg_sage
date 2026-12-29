@@ -423,3 +423,67 @@ func TestUpgradeClosureNewerEpisode(t *testing.T) {
 	}
 	assertUpgradeEpisode(t, a, recovery)
 }
+
+// Restore a failed channel and run the outbox before the next analyzer
+// review. The source already retired its warning, but the control route
+// remains open. The channel is still owed its neutral retirement.
+func TestUpgradeClosureBeforeRetry(t *testing.T) {
+	for _, mode := range []string{"reminder", "queued_opening"} {
+		t.Run(mode, func(t *testing.T) {
+			r := newUpgradeDelivery(t, false)
+			ctx, a := t.Context(), r.source.a
+			upgradeReview(a)
+			if err := a.finalizeCycle(ctx, []Finding{r.old}, nil); err != nil {
+				t.Fatal(err)
+			}
+			want := notify.DrainResult{Cancelled: 1}
+			if mode == "reminder" {
+				r.drain(t, 1)
+				r.ageWarnings(t)
+				got, err := r.d.DrainOutbox(ctx)
+				if err != nil || got != (notify.DrainResult{Sent: 1, Reminders: 1}) {
+					t.Fatalf("current warning did not repeat: %+v %v", got, err)
+				}
+				r.ageWarnings(t)
+				want.Reminders = 1
+			}
+			before := len(r.sink.calls)
+			const q = `SELECT id FROM sage.notification_channels WHERE name='first'`
+			if err := r.control.QueryRow(ctx, q).Scan(&r.store.refuse); err != nil {
+				t.Fatal(err)
+			}
+			upgradeReview(a)
+			a.eval.observeIdentities(upgradeCategory)
+			err := a.finalizeCycle(ctx, nil, map[string]bool{upgradeCategory: true})
+			if err == nil || !strings.Contains(err.Error(), "refused on 1") {
+				t.Fatalf("expected a failed route: %v", err)
+			}
+			checkNoticeCount(t, r.source, 1)
+			r.routes(t, 1, 1)
+			r.store.refuse = 0
+			got, err := r.d.DrainOutbox(ctx)
+			if err != nil || got != want || len(r.sink.calls) != before {
+				t.Fatalf("obsolete warning escaped before retry: %+v %v", got, err)
+			}
+			r.finishRetry(t, before)
+		})
+	}
+}
+
+func (r *upgradeDelivery) finishRetry(t *testing.T, before int) {
+	t.Helper()
+	a := r.source.a
+	upgradeReview(a)
+	if err := a.finalizeCycle(t.Context(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	checkNoticeCount(t, r.source, 0)
+	r.routes(t, 1, 0)
+	r.drain(t, 1)
+	r.drain(t, 0)
+	e := r.sink.calls[before]
+	if !e.Resolve || e.Data["resolution"] != notify.IdentityRetired ||
+		e.Data["object"] != r.old.ObjectIdentifier {
+		t.Fatal("successful retry lost the neutral retirement")
+	}
+}
