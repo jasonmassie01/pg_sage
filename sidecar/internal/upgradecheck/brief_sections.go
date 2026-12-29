@@ -55,13 +55,15 @@ func unknownSection(why string, err error) Section {
 
 func blockerSection(rep Report, ext ExtensionSection) BlockerSection {
 	out := BlockerSection{Section: Section{State: SectionKnown}, Items: []Blocker{}}
+	var missing []string
 	for _, c := range rep.Checks {
-		switch c.Status {
-		case Block:
+		if c.Status == Block {
 			out.Items = append(out.Items, Blocker{Check: c.ID, Title: c.Title,
 				Reason: c.Reason, Total: c.Total})
-		case Unknown:
+		}
+		if c.Status == Unknown || c.Incomplete {
 			out.Unknown = append(out.Unknown, c.ID)
+			missing = append(missing, strings.TrimSpace(c.ID+" "+c.Title))
 		}
 	}
 	if hypoPGBlocksInPlace(rep, ext) {
@@ -74,10 +76,15 @@ func blockerSection(rep Report, ext ExtensionSection) BlockerSection {
 	out.Summary = NoBlockersFound
 	out.Reason = "every check that blocks the upgrade, from this run"
 	if n := len(out.Items); n > 0 {
-		out.Summary = strconv.Itoa(n) + " blockers"
+		out.Summary = plural(n, "blocker")
 	}
 	if len(out.Unknown) > 0 {
-		out.Reason += "; these checks could not tell: " + strings.Join(out.Unknown, ", ")
+		out.State = SectionUnknown
+		out.Reason = "Verify " + strings.Join(missing, ", ") + " before upgrading."
+		out.Summary = "Checks incomplete"
+		if n := len(out.Items); n > 0 {
+			out.Summary += " with " + plural(n, "confirmed blocker")
+		}
 	}
 	return out
 }
