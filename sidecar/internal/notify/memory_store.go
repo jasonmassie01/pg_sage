@@ -181,20 +181,8 @@ func (m *MemoryStore) Schedule(
 			}
 		}
 	}
-	if step.CancelPending || step.Closing {
-		combined := false
-		for i, e := range m.outbox {
-			if e.Status == "pending" && e.ChannelID == key.ChannelID &&
-				e.Database == key.Database && e.DedupKey == key.DedupKey {
-				if step.Closing && step.Entry != nil && !combined {
-					if err := combinedClose(&step); err != nil {
-						return false, err
-					}
-					combined = true
-				}
-				m.outbox[i].Status = "cancelled"
-			}
-		}
+	if err := m.updatePending(key, &step); err != nil {
+		return false, err
 	}
 	if step.State != nil {
 		m.states[key] = *step.State
@@ -203,6 +191,35 @@ func (m *MemoryStore) Schedule(
 		m.appendEntry(*step.Entry)
 	}
 	return step.Entry != nil, nil
+}
+
+func (m *MemoryStore) updatePending(key StateKey, step *ScheduleStep) error {
+	if !step.subscriptionPage && !step.CancelPending && !step.Closing {
+		return nil
+	}
+	combined := false
+	for i, e := range m.outbox {
+		if e.Status != "pending" || e.ChannelID != key.ChannelID ||
+			e.Database != key.Database || e.DedupKey != key.DedupKey {
+			continue
+		}
+		if step.subscriptionPage && e.Event == "finding_resolved" {
+			if e.Attempts == 0 && e.NextAttemptAt.After(step.Entry.NextAttemptAt) {
+				m.outbox[i].NextAttemptAt = step.Entry.NextAttemptAt
+			}
+			continue
+		}
+		if step.Closing && step.Entry != nil && !combined {
+			if err := combinedClose(step); err != nil {
+				return err
+			}
+			combined = true
+		}
+		if step.CancelPending || step.Closing {
+			m.outbox[i].Status = "cancelled"
+		}
+	}
+	return nil
 }
 
 func (m *MemoryStore) returnSubscription(held OutboxEntry) error {
@@ -241,9 +258,20 @@ func (m *MemoryStore) ClaimDue(_ context.Context, now time.Time, limit int) ([]O
 		return nil, m.FailClaim
 	}
 	var out []OutboxEntry
+	// Keep the same per-route ordering as PostgreSQL across a leased close
+	// or a close waiting for transport backoff.
+	closing := map[StateKey]bool{}
 	for i, e := range m.outbox {
 		if len(out) >= limit {
 			break
+		}
+		key := StateKey{Database: e.Database, DedupKey: e.DedupKey, ChannelID: e.ChannelID}
+		if closing[key] {
+			continue
+		}
+		if e.Event == "finding_resolved" && (e.Status == "pending" || e.Status == "sending") {
+			evt, err := decodeEvent(e.Payload)
+			closing[key] = err == nil && subscriptionClosure(evt)
 		}
 		if e.Status == "pending" && !e.NextAttemptAt.After(now) {
 			m.outbox[i].Status = "sending"

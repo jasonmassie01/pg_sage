@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 
 	"github.com/jackc/pgx/v5"
@@ -136,6 +137,19 @@ func combinedClose(step *ScheduleStep) error {
 }
 
 func combineClose(ctx context.Context, tx pgx.Tx, key StateKey, step *ScheduleStep) error {
+	// The worker takes only the oldest entry on this key. A page must not
+	// wait for quiet hours, overtake a close, or shorten a transport retry.
+	if step.subscriptionPage {
+		_, err := tx.Exec(ctx, `/* pg_sage */ UPDATE sage.notification_outbox
+		    SET next_attempt_at=$4
+		    WHERE database=$1 AND dedup_key=$2 AND channel_id=$3 AND status='pending'
+		      AND event='finding_resolved' AND attempts=0 AND next_attempt_at>$4`,
+			key.Database, key.DedupKey, key.ChannelID, step.Entry.NextAttemptAt)
+		if err != nil {
+			return fmt.Errorf("schedule subscription closure before page: %w", err)
+		}
+		return nil
+	}
 	if !step.Closing || step.Entry == nil {
 		return nil
 	}
