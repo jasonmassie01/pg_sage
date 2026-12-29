@@ -181,14 +181,16 @@ select_cases() {
   cat > "$dir/names" <<'NAMES'
 TestPG19CommunityWarningWindow
 TestPG19CommunityWindowAndProviderLimits
+TestPG19StartupJudgeLegacy
+TestPG19StartupJudgeOrdinary
 TestPG19StartupLegacy
 TestPG19StartupOrdinary
 TestPG19WarningBeforeReconnect
 NAMES
   LC_ALL=C sort -cu "$dir/names"
-  [[ $(wc -l < "$dir/names") -eq 5 ]]
+  [[ $(wc -l < "$dir/names") -eq 7 ]]
   cp "$dir/names" "$dir/started"
-  echo "CHECK five startup and version controls"
+  echo "CHECK seven startup and version controls"
 }
 
 sample() {
@@ -253,7 +255,7 @@ fi
 primary_id=$member_id
 start_peer
 [[ $primary_id != "$member_id" ]]
-for fixture in pair startup; do
+for fixture in pair startup independent; do
   test_file="sidecar/internal/upgradecheck/pg19_${fixture}_db_test.go"
   [[ ! -e $test_file ]]
   cp "scripts/ci/pg19/$fixture.go.txt" "$test_file"

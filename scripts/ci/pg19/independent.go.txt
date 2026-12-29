@@ -1,0 +1,361 @@
+package upgradecheck
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"math/rand/v2"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/pg-sage/sidecar/internal/testdb"
+)
+
+// Drawn 2026-12-29 after verifying freeze c25b0c50d898ded6627178bfa88e1e14ebc3b3fe.
+// Per launch and source, four paths x seven reads plus the initial control.
+// PG14-18 x two launches = 290 report/brief pairs, 200 incomplete, 120 blocks.
+// Fail on any mismatched observation, skipped path or broken session.
+const sjSeed = 718623591
+
+func TestPG19StartupJudgeLegacy(t *testing.T) {
+	sjTrial(t, paired19URL, "56042", true)
+}
+
+func TestPG19StartupJudgeOrdinary(t *testing.T) {
+	sjTrial(t, testdb.EnvName, "56041", false)
+}
+
+type sjSetting struct {
+	name, value string
+}
+
+type sjValue struct {
+	source, setting string
+}
+
+type sjView struct {
+	mode, warning sjValue
+	stored        string
+}
+
+func (v sjView) with(s sjSetting, source string) sjView {
+	if s.name == db19Mode {
+		v.mode = sjValue{source, s.value}
+	} else {
+		v.warning = sjValue{source, s.value}
+	}
+	return v
+}
+
+type sjLaunch struct {
+	base   sjView
+	legacy bool
+	writer int32
+	counts sjTally
+}
+
+type sjTally struct {
+	pass, warn, unknown, block, incomplete, partialBlocks int
+}
+
+func (v *sjTally) record(c Check) {
+	switch c.Status {
+	case Pass:
+		v.pass++
+	case Warn:
+		v.warn++
+	case Unknown:
+		v.unknown++
+	case Block:
+		v.block++
+		if c.Incomplete {
+			v.partialBlocks++
+		}
+	}
+	if c.Incomplete {
+		v.incomplete++
+	}
+}
+
+func (r sjLaunch) finish(t *testing.T) {
+	t.Helper()
+	want := sjTally{pass: 5, unknown: 12, block: 12, incomplete: 20, partialBlocks: 8}
+	if r.legacy {
+		want.pass, want.unknown, want.warn = 0, 0, 17
+	}
+	if r.counts != want {
+		t.Fatalf("wrong judge totals %+v want %+v", r.counts, want)
+	}
+	t.Logf("judge finished paths=4 observations=29 snapshots=58 totals=%+v", r.counts)
+}
+
+func sjTrial(t *testing.T, env, port string, legacy bool) {
+	t.Helper()
+	if testdb.FixtureTemplate() != "template0" {
+		t.Fatal("requires an isolated hosted startup pair")
+	}
+	url := strings.TrimSpace(os.Getenv(env))
+	paired19Endpoint(t, url, port)
+	d := pg19Session(t, newDBOn(t, url, ""))
+	if d.major < 14 || d.major > 18 || strconv.Itoa(d.major) != os.Getenv("PG_MAJOR") {
+		t.Fatalf("unexpected startup source PG%d", d.major)
+	}
+	stream := uint64(d.major * 2)
+	launch := sjValue{"default", "on"}
+	if legacy {
+		stream++
+		launch = sjValue{"command line", "off"}
+	}
+	run := sjLaunch{base: sjView{launch, launch, ""}, legacy: legacy, writer: liveSession(t, d)}
+	t.Logf("judge PG%d cluster=%s legacy=%t seed=%d stream=%d",
+		d.major, paired19Stamp(t, d), legacy, sjSeed, stream)
+	run.read(t, d, run.writer, "initial", run.base, run.visible(db19Mode, db19Warning))
+	rng := rand.New(rand.NewPCG(sjSeed, stream))
+	faults := []sjSetting{
+		{db19Mode, "on"}, {db19Mode, "off"}, {db19Warning, "on"}, {db19Warning, "off"},
+	}
+	for _, idx := range rng.Perm(len(faults)) {
+		first := faults[idx]
+		next := sjSetting{db19Mode, "off"}
+		if first.name == db19Mode {
+			next = sjSetting{db19Warning, []string{"on", "off"}[rng.IntN(2)]}
+		}
+		run.path(t, d, first, next, rng.IntN(2) == 1, rng.IntN(2) == 1)
+	}
+	run.finish(t)
+}
+
+// Limit changes to the generated database and two fixed boolean options.
+func sjAlter(t *testing.T, d liveDB, s sjSetting, reset, all bool) {
+	t.Helper()
+	prefix := "ALTER DATABASE " + pgx.Identifier{d.name}.Sanitize() + " "
+	if reset && all {
+		d.exec(t, prefix+"RESET ALL")
+		return
+	}
+	if s.name != db19Mode && s.name != db19Warning || s.value != "off" && s.value != "on" {
+		t.Fatalf("unexpected judge setting %+v", s)
+	}
+	if reset {
+		d.exec(t, prefix+"RESET "+s.name)
+		return
+	}
+	d.exec(t, prefix+"SET "+s.name+" TO "+s.value)
+}
+
+type sjRow struct {
+	name, value, source, object string
+}
+
+type sjWant struct {
+	status Status
+	gaps   []string
+	rows   []sjRow
+}
+
+// The two known launch commands are independent of what pg_sage reports.
+func (r sjLaunch) visible(names ...string) sjWant {
+	w := sjWant{status: Pass}
+	if r.legacy {
+		for _, k := range names {
+			w.status = Warn
+			w.rows = append(w.rows, sjRow{k, "off", "command line", "server"})
+		}
+	}
+	return w
+}
+
+func (w sjWant) hidden(names ...string) sjWant {
+	w.gaps = names
+	if w.status == Pass {
+		w.status = Unknown
+	}
+	return w
+}
+
+func (w sjWant) blocked(d liveDB, s sjSetting) sjWant {
+	w.status = Block
+	w.rows = append(w.rows, sjRow{s.name, s.value, "database", d.name})
+	return w
+}
+
+// The writer changes future defaults while two distinct readers stay connected.
+// New connections see only the second default, then neither, in the same database.
+func (r *sjLaunch) path(t *testing.T, d liveDB, a, b sjSetting, allA, allB bool) {
+	t.Helper()
+	t.Logf("judge first=%+v second=%+v reset_all=%t,%t", a, b, allA, allB)
+	sjAlter(t, d, a, false, false)
+	left := pg19Session(t, d)
+	lp := liveSession(t, left)
+	sjAlter(t, d, a, true, allA)
+	old := r.base.with(a, "database")
+	hidden := r.visible(b.name).hidden(a.name)
+	r.read(t, left, lp, "first removed", old, hidden)
+
+	sjAlter(t, d, b, false, false)
+	mixed, current := old, r.base.with(b, "database")
+	mixed.stored = b.name + "=" + b.value
+	current.stored = mixed.stored
+	both := hidden.blocked(d, b)
+	r.read(t, left, lp, "second added", mixed, both)
+	right := pg19Session(t, d)
+	rp := liveSession(t, right)
+	if lp == rp || lp == r.writer || rp == r.writer {
+		t.Fatal("expected three distinct sessions")
+	}
+	r.read(t, right, rp, "second inherited", current, r.visible(a.name).blocked(d, b))
+
+	left.exec(t, "SET standard_conforming_strings TO on")
+	overlay := mixed.with(sjSetting{db19Mode, "on"}, "session")
+	if a.name == db19Warning {
+		both = r.visible().hidden(a.name, b.name).blocked(d, b)
+	}
+	r.read(t, left, lp, "session override", overlay, both)
+	sjAlter(t, d, b, true, allB)
+	left.exec(t, "RESET standard_conforming_strings")
+	r.read(t, left, lp, "session reset", old, hidden)
+	current.stored = ""
+	r.read(t, right, rp, "second removed", current, r.visible(a.name).hidden(b.name))
+	left.pool.Reset()
+	newPID := liveSession(t, left)
+	if newPID == lp || newPID == rp || newPID == r.writer || liveSession(t, d) != r.writer {
+		t.Fatal("lost writer or failed to reconnect independently")
+	}
+	r.read(t, left, newPID, "new connection", r.base, r.visible(db19Mode, db19Warning))
+}
+
+// Inspect only these two settings. Require exact stored names AND values,
+// including a surviving blocker when this connection never inherited it.
+const sjState = `SELECT pg_backend_pid(), current_database(),
+ a.source, a.setting, b.source, b.setting,
+ coalesce((SELECT string_agg(v, ',' ORDER BY v)
+   FROM pg_catalog.pg_db_role_setting s
+   JOIN pg_catalog.pg_database d ON d.oid = s.setdatabase
+   CROSS JOIN LATERAL pg_catalog.unnest(s.setconfig) cfg(v)
+   WHERE d.datname = current_database() AND s.setrole = 0
+     AND split_part(v, '=', 1) IN ($1, $2)), '')
+ FROM pg_catalog.pg_settings a, pg_catalog.pg_settings b
+ WHERE a.name = $1 AND b.name = $2`
+
+func (r *sjLaunch) read(t *testing.T, d liveDB, pid int32, stage string,
+	want sjView, verdict sjWant) {
+	t.Helper()
+	calls := 0
+	opts := Options{inTx: func(ctx context.Context, tx pgx.Tx) {
+		calls++
+		var db string
+		var observed int32
+		var v sjView
+		err := tx.QueryRow(ctx, sjState, db19Mode, db19Warning).Scan(&observed, &db,
+			&v.mode.source, &v.mode.setting, &v.warning.source, &v.warning.setting, &v.stored)
+		if err != nil || observed != pid || db != d.name || v != want {
+			t.Fatalf("%s snapshot %d pid=%d db=%s state=%+v want pid=%d db=%s state=%+v err=%v",
+				stage, calls, observed, db, v, pid, d.name, want, err)
+		}
+	}}
+	target := Target{Major: 19, Method: PGUpgrade, Provider: "self-managed"}
+	rep, err := Run(d.ctx, d.pool, target, opts)
+	if err != nil || calls != 1 || rep.SourceMajor != d.major || rep.Target != target ||
+		rep.Database != d.name {
+		t.Fatalf("%s wrong report identity or snapshot count %d: %v", stage, calls, err)
+	}
+	c := mustCheck(t, rep, "U6")
+	t.Logf("judge stage=%q pid=%d observed=%+v status=%s total=%d incomplete=%t",
+		stage, pid, want, c.Status, c.Total, c.Incomplete)
+	sjCheck(t, c, verdict)
+	sjFinding(t, rep, c)
+	b, err := BuildBrief(d.ctx, d.pool, target, BriefOptions{Options: opts})
+	if err != nil || calls != 2 || b.Database != d.name || b.Source.Major != d.major ||
+		b.Target.Major != 19 || b.Method != PGUpgrade || liveSession(t, d) != pid {
+		t.Fatalf("%s wrong brief identity or snapshot count %d: %v", stage, calls, err)
+	}
+	sjBrief(t, b, c)
+	r.counts.record(c)
+}
+
+func sjCheck(t *testing.T, c Check, w sjWant) {
+	t.Helper()
+	if c.Status != w.status || c.Total != len(w.rows) || c.Total != len(c.Rows) ||
+		c.Incomplete != (len(w.gaps) > 0) || c.SQLState != "" || len(c.Skipped) > 0 ||
+		c.Reason == "" || strings.Contains(c.Reason, "restore") != (w.status == Block) {
+		t.Fatalf("want %+v got %+v", w, c)
+	}
+	for _, k := range w.gaps {
+		if !strings.Contains(c.Reason, k) || !strings.Contains(c.Reason, "startup") {
+			t.Fatalf("hidden %s has no startup guidance: %q", k, c.Reason)
+		}
+	}
+	for _, row := range w.rows {
+		if !strings.Contains(c.Reason, row.name) || !slices.ContainsFunc(c.Rows, func(g Row) bool {
+			got := sjRow{g["name"], g["setting"], g["source"], g["object"]}
+			return got == row && strings.Contains(g["change"], "19")
+		}) {
+			t.Fatalf("missing or misattributed evidence %+v in %+v", row, c)
+		}
+	}
+}
+
+func sjFinding(t *testing.T, r Report, c Check) {
+	t.Helper()
+	severity := "info"
+	if c.Status == Block {
+		severity = "warning"
+	}
+	n := 0
+	for _, f := range Findings(r) {
+		m := f.Detail
+		if m["check"] != "U6" {
+			continue
+		}
+		n++
+		got, e1 := json.Marshal(m["rows"])
+		want, e2 := json.Marshal(c.Rows)
+		if e1 != nil || e2 != nil || !bytes.Equal(got, want) || m["status"] != string(c.Status) ||
+			m["total"] != c.Total || m["reason"] != c.Reason || m["source_major"] != r.SourceMajor ||
+			m["target_major"] != 19 || m["method"] != PGUpgrade ||
+			(m["incomplete"] == true) != c.Incomplete ||
+			f.Severity != severity || f.Recommendation != c.Reason || f.RecommendedSQL != "" ||
+			f.RollbackSQL != "" {
+			t.Fatalf("U6 finding mismatch for %+v, rows=%s errors=%v,%v", c, got, e1, e2)
+		}
+	}
+	if n > 1 || (n == 0) != (c.Status == Pass) {
+		t.Fatalf("got %d U6 findings for %s", n, c.Status)
+	}
+}
+
+func sjBrief(t *testing.T, b Brief, c Check) {
+	t.Helper()
+	s := b.Blockers
+	blocks, gaps := 0, 0
+	for _, x := range s.Items {
+		if x.Check == "U6" {
+			blocks++
+			if x.Title != c.Title || x.Total != c.Total || x.Reason != c.Reason {
+				t.Fatalf("U6 brief blocker %+v differs from %+v", x, c)
+			}
+		}
+	}
+	for _, id := range s.Unknown {
+		if id == "U6" {
+			gaps++
+		}
+	}
+	if blocks > 1 || gaps > 1 || (blocks == 1) != (c.Status == Block) ||
+		(gaps == 1) != c.Incomplete || strings.Contains(s.Reason, "U6") != c.Incomplete {
+		t.Fatalf("U6 brief items=%d gaps=%d reason=%q for %+v", blocks, gaps, s.Reason, c)
+	}
+	if c.Incomplete && (s.State != SectionUnknown || s.Summary == NoBlockersFound) {
+		t.Fatalf("brief clears an incomplete read: %q %q", s.State, s.Summary)
+	}
+	step := stepIndex(t, b, "resolve_blockers")
+	if step.Order != 1 || step.Owner != "operator" ||
+		strings.Contains(step.Detail, "U6") != (blocks+gaps > 0) {
+		t.Fatalf("first checklist step %+v disagrees with %+v", step, c)
+	}
+}
