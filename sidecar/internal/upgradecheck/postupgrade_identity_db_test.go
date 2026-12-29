@@ -70,6 +70,7 @@ func TestPostUpgradeDB_OnlyBoundRelationsWithoutLegacyInheritanceCanRun(t *testi
 	d.exec(t, "CREATE TABLE public.child () INHERITS (public.notes)",
 		"CREATE TABLE public.events (i int) PARTITION BY LIST(i)",
 		"CREATE TABLE public.leaf PARTITION OF public.events FOR VALUES IN (1)",
+		"INSERT INTO public.events VALUES (1)",
 		"CREATE MATERIALIZED VIEW public.viewonly AS SELECT 1")
 	ev := fakeEvents{events: []changefeed.Event{versionEventOf(d.upgradeEventID())}}
 	res, err := newProducer(t, d, ev, nil, nil).Tick(d.ctx)
@@ -81,10 +82,19 @@ func TestPostUpgradeDB_OnlyBoundRelationsWithoutLegacyInheritanceCanRun(t *testi
 	if len(p.Steps) == 0 || p.Steps[0].ProposedSQL != "ANALYZE public.orders" {
 		t.Fatalf("wrong first eligible target %+v", p.Steps)
 	}
-	if p.RefreshCount() != 4 || p.Steps[3].ProposedSQL != "ANALYZE public.events" ||
+	parent := "ANALYZE public.events"
+	if d.major >= 18 {
+		parent = "ANALYZE ONLY public.events"
+	}
+	if p.RefreshCount() != 4 || p.Steps[3].ProposedSQL != parent ||
 		!p.Scope.UpgradeTargets[3].Parent {
 		t.Fatalf("want four refresh targets with the partitioned parent last: %+v", p.Steps)
 	}
+	checkBoundRefresh(t, d, p, parent)
+}
+
+func checkBoundRefresh(t *testing.T, d liveDB, p changeplan.Plan, parent string) {
+	t.Helper()
 	seen := map[string]bool{}
 	for _, s := range p.Steps {
 		if s.ActionType != "analyze_table" {
@@ -98,14 +108,15 @@ func TestPostUpgradeDB_OnlyBoundRelationsWithoutLegacyInheritanceCanRun(t *testi
 				(SELECT FROM pg_inherits WHERE inhparent=c.oid)))
 			FROM sage.findings f, pg_class c, pg_database d
 			WHERE f.id=$1 AND c.oid=to_regclass($2) AND d.datname=current_database()`,
-			s.FindingID, strings.TrimPrefix(s.ProposedSQL, "ANALYZE ")).Scan(&matches)
+			s.FindingID, strings.TrimPrefix(strings.TrimPrefix(
+				s.ProposedSQL, "ANALYZE "), "ONLY ")).Scan(&matches)
 		if err != nil || !matches {
 			t.Fatalf("mismatched action %q %v", s.ProposedSQL, err)
 		}
 		seen[s.ProposedSQL] = true
 	}
-	for _, name := range []string{"events", "leaf", "viewonly"} {
-		if !seen["ANALYZE public."+name] {
+	for _, name := range []string{parent, "ANALYZE public.leaf", "ANALYZE public.viewonly"} {
+		if !seen[name] {
 			t.Errorf("missing reviewed refresh for %s", name)
 		}
 	}

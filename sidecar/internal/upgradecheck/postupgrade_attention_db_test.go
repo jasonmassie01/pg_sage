@@ -46,7 +46,9 @@ func TestPostUpgradeDB_ManualTransferCheckIsVisibleOnce(t *testing.T) {
 // The handoff survives even when the generated plan can cover another table.
 func TestPostUpgradeDB_PartialPlanIdentifiesManualWork(t *testing.T) {
 	d := postUpgradeFixture(t)
-	d.exec(t, "CREATE TABLE public.events (k int) PARTITION BY LIST(k)")
+	d.exec(t, "CREATE TABLE public.events (k int) PARTITION BY LIST(k)",
+		"CREATE TABLE public.bucket PARTITION OF public.events FOR VALUES IN (1)",
+		"INSERT INTO public.events VALUES (1)")
 	ev := fakeEvents{events: []changefeed.Event{versionEventOf(d.upgradeEventID())}}
 	p := newProducer(t, d, ev, nil, nil)
 	out, err := p.Tick(d.ctx)
