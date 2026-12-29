@@ -72,6 +72,39 @@ test('a terminal failure without a run cannot trigger a retry', () => {
   assert.match(result.blocked.join('\n'), /TestA.*run/);
 });
 
+test('another retry cannot cover an inconsistent child result', () => {
+  const child = [row('run', 'a', 'TestA/c'), row('fail', 'a', 'TestA/c')];
+  const failed = [row('run', 'a', 'TestB'), row('fail', 'a', 'TestB'), ...bad.slice(3)];
+  for (const parent of [[run, ...child, done], [run, done, ...child], [...child, run, done]]) {
+    const result = retryFailures(text(a, parent, failed), { inventory: 'a 1 0\n' },
+      () => assert.fail('a successful rerun of TestB cannot prove TestA/c passed'));
+    assert.match(result.blocked.join('\n'), /TestA\/c.*parent/);
+  }
+});
+
+test('the retry CLI reads the same inventory even for a quarantined failure', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'inventory-'));
+  const cli = fileURLToPath(new URL('./go-test-retry.mjs', import.meta.url));
+  const args = [cli, 'report', '--packages', 'packages', '--quarantine', 'quarantine'];
+  const check = () => spawnSync(process.execPath, args,
+    { cwd: dir, encoding: 'utf8', env: { PATH: dir } });
+  writeFileSync(join(dir, 'quarantine'), 'a TestA\n');
+  writeFileSync(join(dir, 'packages'), inventory);
+  writeFileSync(join(dir, 'report'), text(bad, second));
+  try {
+    const ok = check();
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.match(ok.stdout, /1 quarantined/);
+    writeFileSync(join(dir, 'report'), text(bad));
+    const short = check();
+    assert.equal(short.status, 1);
+    assert.match(short.stdout, /missing package: b/);
+  } finally {
+    for (const file of ['report', 'packages', 'quarantine']) unlinkSync(join(dir, file));
+    rmdirSync(dir);
+  }
+});
+
 test('a retry must include only the selected package, its start, run and terminal passes', () => {
   for (const again of [[a, done, end], [run, done, end], [...good, ...second]]) {
     const result = retryFailures(text(bad, second), { inventory }, () => text(again));
