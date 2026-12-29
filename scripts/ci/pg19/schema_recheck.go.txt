@@ -1,0 +1,446 @@
+package upgradecheck
+
+import (
+	"context"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/pg-sage/sidecar/internal/catalogread"
+)
+
+const (
+	srHome = `Parcel  "East`
+	srAway = `Parcel "West`
+)
+
+// Hosted only. Use the runner's two disposable databases. Keep the transitions
+// serial since they move the same hstore installation between two namespaces.
+func TestPG19SchemaRecheck(t *testing.T) {
+	src, dst := paired19Databases(t)
+	for _, d := range []liveDB{src, dst} {
+		d.exec(t, `CREATE SCHEMA "Parcel  ""East"`, `CREATE SCHEMA "Parcel ""West"`)
+	}
+	src.exec(t, `CREATE EXTENSION hstore WITH SCHEMA "Parcel  ""East" VERSION '1.7'`,
+		`CREATE TABLE marks(id int PRIMARY KEY, attrs "Parcel  ""East".hstore)`)
+	dst.exec(t, `CREATE EXTENSION hstore WITH SCHEMA "Parcel  ""East" VERSION '1.8'`)
+	srPaired(t, src, dst, "1.7", srHome)
+	dst.exec(t, `ALTER EXTENSION hstore SET SCHEMA "Parcel ""West"`)
+	srPaired(t, src, dst, "1.7", srAway)
+	srReadGaps(t, src, dst, true)
+	src.exec(t, `ALTER EXTENSION hstore UPDATE TO '1.8'`)
+	srPaired(t, src, dst, "1.8", srAway)
+	srReadGaps(t, src, dst, false)
+	srBounds(t, src, dst)
+	moved := srLive(t, src, dst, PGUpgrade)
+	dst.exec(t, `ALTER EXTENSION hstore SET SCHEMA "Parcel  ""East"`)
+	srPaired(t, src, dst, "1.8", srHome)
+	restored := srLive(t, src, dst, "")
+	if !reflect.DeepEqual(moved.u, restored.u) ||
+		!reflect.DeepEqual(moved.b.ExtensionPath, restored.b.ExtensionPath) ||
+		stepIndex(t, moved.b, "extension_path") != stepIndex(t, restored.b, "extension_path") {
+		t.Error("receiver relocation changed the in-place comparison")
+	}
+	dst.exec(t, `ALTER EXTENSION hstore SET SCHEMA "Parcel ""West"`)
+	src.exec(t, `CREATE EXTENSION astra_link VERSION '1.0'`,
+		`CREATE EXTENSION astra_patch VERSION '1.0'`,
+		`CREATE EXTENSION citext WITH SCHEMA "Parcel  ""East" VERSION '1.6'`)
+	dst.exec(t, `CREATE EXTENSION astra_link VERSION '2.0'`,
+		`CREATE EXTENSION citext WITH SCHEMA "Parcel ""West" VERSION '1.6'`)
+	srMixed(t, src, dst)
+}
+
+func srCatalog(t *testing.T, d liveDB, ver, schema string) {
+	t.Helper()
+	const q = `SELECT e.extversion, n.nspname
+FROM pg_catalog.pg_extension e
+JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+JOIN pg_catalog.pg_type tp ON tp.typnamespace = n.oid AND tp.typname = 'hstore'
+WHERE e.extname = 'hstore'`
+	var version, location string
+	err := d.pool.QueryRow(d.ctx, q).Scan(&version, &location)
+	if err != nil || version != ver || location != schema {
+		t.Fatalf("PG%d hstore %s in %q, expected %s in %q: %v",
+			d.major, version, location, ver, schema, err)
+	}
+}
+
+type srView struct {
+	u Check
+	b Brief
+}
+
+func srLive(t *testing.T, src, dst liveDB, method string) srView {
+	t.Helper()
+	target := Target{Major: 19, Method: method}
+	opts := Options{TargetDB: dst.pool, TargetDatabase: dst.name}
+	r, err := Run(src.ctx, src.pool, target, opts)
+	if err != nil {
+		t.Fatalf("%s readiness: %v", method, err)
+	}
+	b, err := BuildBrief(src.ctx, src.pool, target, BriefOptions{Options: opts})
+	if err != nil {
+		t.Fatalf("%s brief: %v", method, err)
+	}
+	return srView{mustCheck(t, r, "U2"), b}
+}
+
+func (v srView) state(t *testing.T, want Status, total, size int, gap bool, code string) {
+	t.Helper()
+	u, p := v.u, v.b.ExtensionPath
+	if u.Status != want || u.Total != total || len(u.Rows) != min(50, total) ||
+		u.Incomplete != gap || u.SQLState != code {
+		t.Errorf("%s U2 %s total=%d rows=%d gap=%t state=%q, want %s/%d/%t/%q",
+			v.b.Method, u.Status, u.Total, len(u.Rows), u.Incomplete, u.SQLState,
+			want, total, gap, code)
+	}
+	state := SectionKnown
+	if gap {
+		state = SectionUnknown
+	}
+	if p.State != state || p.SQLState != code || len(p.Items) != size ||
+		slices.Contains(v.b.Blockers.Unknown, "U2") != gap ||
+		hasCheckBlocker(v.b, "U2") != (want == Block) {
+		t.Errorf("%s inconsistent brief: items=%d state=%s code=%q unknown=%v U2 block=%t",
+			v.b.Method, len(p.Items), p.State, p.SQLState, v.b.Blockers.Unknown,
+			hasCheckBlocker(v.b, "U2"))
+	}
+}
+
+func srReview(s string) bool {
+	text := strings.ToLower(s)
+	has := func(cues ...string) bool {
+		return slices.ContainsFunc(cues, func(c string) bool {
+			return strings.Contains(text, c)
+		})
+	}
+	return has("version", "release", "compatib") &&
+		has("check", "verify", "validat", "review", "compare", "match", "align", "confirm",
+			"ensure", "test", "rehears", "prepare", "assess", "reconcil", "require", "support")
+}
+
+func (v srView) evidence(t *testing.T, name string, moved, versionRisk bool) {
+	t.Helper()
+	row := slices.IndexFunc(v.u.Rows, func(r Row) bool { return r["extension"] == name })
+	items := v.b.ExtensionPath.Items
+	idx := slices.IndexFunc(items, func(e ExtensionStep) bool { return e.Extension == name })
+	if row < 0 || idx < 0 {
+		t.Errorf("%s %s missing from U2 or brief, row=%d item=%d", v.b.Method, name, row, idx)
+		return
+	}
+	r, e := v.u.Rows[row], items[idx]
+	if e.Blocker || e.InstalledVersion == "" || e.InstalledVersion != r["installed_version"] {
+		t.Errorf("%s %s lost version or incorrectly blocked: %+v / %+v", v.b.Method, name, e, r)
+	}
+	plan := stepIndex(t, v.b, "extension_path").Detail
+	if !strings.Contains(plan, name+" "+e.InstalledVersion) {
+		t.Errorf("%s checklist lost %s %s", v.b.Method, name, e.InstalledVersion)
+	}
+	if name == "astra_link" && e.InstalledVersion != "1.0" {
+		t.Errorf("independent version mismatch lost source 1.0: %+v", e)
+	}
+	if name == "hstore" && (e.InstalledVersion == "1.7") != versionRisk {
+		t.Errorf("wrong hstore version %s for versionRisk=%t", e.InstalledVersion, versionRisk)
+	}
+	for surface, text := range map[string]string{
+		"U2": r["plan"], "inventory": e.Path, "checklist": plan,
+	} {
+		if moved {
+			srLocations(t, surface, text)
+		}
+		if name == "hstore" && !strings.Contains(text, "1.8") {
+			t.Errorf("%s %s lost the installed receiver version: %s", v.b.Method, surface, text)
+		}
+		if name == "astra_link" && !strings.Contains(text, "2.0") {
+			t.Errorf("%s %s lost receiver 2.0: %s", v.b.Method, surface, text)
+		}
+		if versionRisk && !srReview(text) {
+			t.Errorf("%s %s lost version verification (moved=%t): %s", v.b.Method, surface,
+				moved, text)
+		}
+	}
+	v.finding(t, row)
+}
+
+func srLocations(t *testing.T, surface, text string) {
+	t.Helper()
+	for _, q := range []string{`"Parcel  ""East"`, `"Parcel ""West"`} {
+		if !strings.Contains(text, q) {
+			t.Errorf("%s missing exact schema %s in %s", surface, q, text)
+		}
+	}
+}
+
+func (v srView) finding(t *testing.T, row int) {
+	t.Helper()
+	f := Findings(Report{Target: Target{Major: 19, Method: v.b.Method}, Checks: []Check{v.u}})
+	if len(f) != 1 || f[0].Detail["status"] != string(v.u.Status) ||
+		f[0].Detail["total"] != v.u.Total || (f[0].Detail["incomplete"] == true) != v.u.Incomplete {
+		t.Error("U2 finding lost status, count or completeness")
+		return
+	}
+	rows, ok := f[0].Detail["rows"].([]any)
+	if !ok || len(rows) != len(v.u.Rows) {
+		t.Errorf("U2 finding rows=%d, want %d", len(rows), len(v.u.Rows))
+		return
+	}
+	r, ok := rows[row].(map[string]any)
+	if !ok || r["extension"] != v.u.Rows[row]["extension"] || r["plan"] != v.u.Rows[row]["plan"] {
+		t.Errorf("U2 finding lost the evidence plan at row %d", row)
+	}
+}
+
+func srPaired(t *testing.T, src, dst liveDB, version, schema string) {
+	t.Helper()
+	srCatalog(t, src, version, srHome)
+	srCatalog(t, dst, "1.8", schema)
+	for _, method := range []string{Logical, BlueGreen} {
+		v := srLive(t, src, dst, method)
+		moved, changed := schema != srHome, version != "1.8"
+		if changed && !srReview(v.u.Reason) {
+			t.Errorf("%s U2 lost version guidance (moved=%t): %s", method, moved, v.u.Reason)
+		}
+		if moved || changed {
+			v.state(t, Warn, 1, 1, false, "")
+			v.evidence(t, "hstore", moved, changed)
+		} else {
+			v.state(t, Pass, 0, 1, false, "")
+		}
+		if !moved {
+			srAbsent(t, v)
+		}
+	}
+	if schema == srAway && version == "1.8" {
+		for _, method := range []string{PGUpgrade, ""} {
+			v := srLive(t, src, dst, method)
+			srAbsent(t, v)
+			if v.u.Status == Block || v.u.Incomplete || len(v.b.ExtensionPath.Items) != 1 {
+				t.Errorf("in-place comparison unexpectedly blocked or incomplete: %+v", v.u)
+			}
+		}
+	}
+}
+
+func srAbsent(t *testing.T, v srView) {
+	t.Helper()
+	parts := []string{v.u.Reason, stepIndex(t, v.b, "extension_path").Detail}
+	for _, row := range v.u.Rows {
+		parts = append(parts, row["plan"])
+	}
+	for _, e := range v.b.ExtensionPath.Items {
+		parts = append(parts, e.Path)
+	}
+	if strings.Contains(strings.Join(parts, "\n"), "West") {
+		t.Errorf("%s unexpected receiver location in %v", v.b.Method, parts)
+	}
+}
+
+// Substitute only a source relation or a selected read. PostgreSQL handles
+// the real catalog projection, ordering, cutoff, errors and savepoint rollback.
+// The receiver and all successful location lookups keep their normal queries.
+type srFault struct {
+	prefix, tail int
+	failSchema   bool
+	failType     bool
+	omitHstore   bool
+	schemaReads  int
+	typeReads    int
+}
+
+type srTx struct {
+	pgx.Tx
+	f *srFault
+}
+
+func (s srTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := s.Tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return srTx{Tx: tx, f: s.f}, nil
+}
+
+const srInput = `WITH sr_input AS (
+  SELECT extname, extversion FROM pg_catalog.pg_extension
+  UNION ALL
+  SELECT ('edge_' || lpad(i::text, 4, '0'))::name, '1.0'::text
+    FROM pg_catalog.generate_series($2::integer, 1, -1) AS g(i)
+  UNION ALL
+  SELECT 'zz_after'::name, '1.0'::text WHERE $3::integer > 0
+)
+`
+
+func (s srTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	f := s.f
+	switch {
+	case sql == installedSQL && f.prefix > 0:
+		stmt := srInput + strings.Replace(sql, "pg_catalog.pg_extension", "sr_input", 1)
+		return s.Tx.Query(ctx, stmt, append(args, f.prefix, f.tail)...)
+	case sql == requiredTypesSQL:
+		f.typeReads++
+		if f.failType {
+			return s.Tx.Query(ctx, Tag+`SELECT 1 / 0`)
+		}
+	case strings.Contains(sql, "e.extnamespace") && strings.Contains(sql, "n.nspname"):
+		f.schemaReads++
+		if f.failSchema {
+			return s.Tx.Query(ctx, Tag+`SELECT 1 / 0`)
+		}
+		if f.omitHstore {
+			names := slices.Clone(args[0].([]string))
+			args = []any{slices.DeleteFunc(names, func(n string) bool { return n == "hstore" })}
+		}
+	}
+	return s.Tx.Query(ctx, sql, args...)
+}
+
+// Check the plain U2 read and the facts shared with the brief independently.
+// This wrapper has no global changes. A successful SELECT after each injected
+// server error also verifies that the containing transaction survived.
+func srTrial(t *testing.T, src, dst liveDB, method string, f srFault) srView {
+	t.Helper()
+	tx, err := catalogread.BeginSnapshot(src.ctx, src.pool, Tag, DefaultStatementTimeout)
+	if err != nil {
+		t.Fatalf("start source read: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	in := input{src: source{major: src.major}, target: Target{Major: 19, Method: method},
+		opts: Options{TargetDB: dst.pool, TargetDatabase: dst.name}}
+	s := srTx{Tx: tx, f: &f}
+	one := check{"U2", "Extensions available on the target", checkExtensions}
+	u, err := runOne(src.ctx, s, one, in)
+	if err != nil {
+		t.Fatalf("direct U2: %v", err)
+	}
+	facts := readBriefFacts(src.ctx, s, in)
+	in.opts.brief = &facts
+	shared, err := runOne(src.ctx, s, one, in)
+	if err != nil || !reflect.DeepEqual(u, shared) {
+		t.Fatalf("direct and shared U2 disagree: %s/%s: %v", u.Reason, shared.Reason, err)
+	}
+	var ok bool
+	if err := tx.QueryRow(src.ctx, "SELECT true").Scan(&ok); err != nil || !ok {
+		t.Fatalf("source snapshot unusable after read: %v", err)
+	}
+	if f.schemaReads != 2 || (f.failType && f.typeReads != 2) {
+		t.Errorf("expected two schema reads and each requested fault, got schema=%d type=%d",
+			f.schemaReads, f.typeReads)
+	}
+	r := Report{Database: src.name, SourceMajor: src.major, Target: in.target,
+		TargetDatabase: dst.name, Checks: []Check{shared}}
+	return srView{u, newBrief(r, facts, BriefOptions{})}
+}
+
+func srGapWords(t *testing.T, v srView, both bool) {
+	t.Helper()
+	for _, text := range []string{v.u.Reason, v.b.ExtensionPath.Reason,
+		stepIndex(t, v.b, "extension_path").Detail} {
+		lower := strings.ToLower(text)
+		if !strings.Contains(lower, "schema") || (both && !strings.Contains(lower, "type")) ||
+			strings.Contains(lower, "division by zero") {
+			t.Errorf("incomplete comparison did not explain the missing reads: %s", text)
+		}
+	}
+}
+
+func srReadGaps(t *testing.T, src, dst liveDB, changed bool) {
+	t.Helper()
+	for _, method := range []string{Logical, BlueGreen} {
+		v := srTrial(t, src, dst, method, srFault{failSchema: true})
+		if changed {
+			v.state(t, Warn, 1, 1, true, "22012")
+			v.evidence(t, "hstore", false, true)
+		} else {
+			v.state(t, Unknown, 0, 1, true, "22012")
+		}
+		srAbsent(t, v)
+		srGapWords(t, v, false)
+		recovered := srTrial(t, src, dst, method, srFault{})
+		recovered.state(t, Warn, 1, 1, false, "")
+		recovered.evidence(t, "hstore", true, changed)
+		if recovered.b.Hash == "" || recovered.b.Hash == v.b.Hash {
+			t.Errorf("%s recovery did not change the brief", method)
+		}
+	}
+}
+
+func srBounds(t *testing.T, src, dst liveDB) {
+	t.Helper()
+	for _, tail := range []int{0, 1} {
+		v := srTrial(t, src, dst, Logical, srFault{prefix: 999, tail: tail})
+		v.state(t, Block, 1000, 1000, tail == 1, "")
+		v.evidence(t, "hstore", true, false)
+		p := v.b.ExtensionPath
+		if len(p.Items) != 1000 || p.Items[999].Extension != "hstore" ||
+			p.Items[0].Extension != "edge_0001" || !p.Items[0].Blocker {
+			t.Fatalf("tail=%d changed full inventory order, count or blocker", tail)
+		}
+		plan := stepIndex(t, v.b, "extension_path").Detail
+		if strings.Count(plan, "edge_") != 9 || !strings.Contains(plan, "990 more") ||
+			strings.Contains(plan, "zz_after") {
+			t.Errorf("tail=%d expected ten examples including late hstore: %s", tail, plan)
+		}
+		seen := map[string]bool{}
+		for _, r := range v.u.Rows {
+			name := r["extension"]
+			if seen[name] || (name != "hstore" && !strings.HasPrefix(name, "edge_")) {
+				t.Errorf("tail=%d repeated or out-of-bounds row %q", tail, name)
+			}
+			seen[name] = true
+		}
+		if tail == 1 {
+			limitReason(t, "U2", v.u.Reason)
+			limitReason(t, "brief", p.Reason)
+		}
+	}
+}
+
+func srMixed(t *testing.T, src, dst liveDB) {
+	t.Helper()
+	for _, method := range []string{Logical, BlueGreen} {
+		missing := srTrial(t, src, dst, method, srFault{omitHstore: true})
+		missing.state(t, Block, 3, 4, true, "")
+		srGapWords(t, missing, false)
+		missing.evidence(t, "citext", true, false)
+		srBlocked(t, missing)
+		both := srTrial(t, src, dst, method, srFault{failSchema: true, failType: true})
+		both.state(t, Block, 2, 4, true, "22012")
+		srGapWords(t, both, true)
+		srAbsent(t, both)
+		srBlocked(t, both)
+		types := srTrial(t, src, dst, method, srFault{failType: true})
+		types.state(t, Block, 4, 4, true, "22012")
+		types.evidence(t, "hstore", true, false)
+		types.evidence(t, "citext", true, false)
+		srBlocked(t, types)
+		recovered := srLive(t, src, dst, method)
+		recovered.state(t, Block, 4, 4, false, "")
+		recovered.evidence(t, "hstore", true, false)
+		recovered.evidence(t, "citext", true, false)
+		srBlocked(t, recovered)
+	}
+}
+
+func srBlocked(t *testing.T, v srView) {
+	t.Helper()
+	v.evidence(t, "astra_link", false, true)
+	blocked := 0
+	for _, item := range v.b.ExtensionPath.Items {
+		if item.Blocker {
+			blocked++
+			if item.Extension != "astra_patch" || len(item.TargetVersions) != 0 {
+				t.Errorf("expected only update-only astra_patch to block: %+v", item)
+			}
+		}
+	}
+	has := slices.ContainsFunc(v.u.Rows, func(r Row) bool {
+		return r["extension"] == "astra_patch" && r["installed_version"] == "1.0" &&
+			strings.Contains(strings.ToLower(r["target"]), "install")
+	})
+	if blocked != 1 || !has {
+		t.Errorf("lost independent blocker, blocked=%d evidence=%t", blocked, has)
+	}
+}
