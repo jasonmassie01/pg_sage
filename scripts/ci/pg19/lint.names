@@ -13,6 +13,7 @@ TestLintMigrationCLIJSON
 TestLintMigrationCLISARIFFormat
 TestPG19ConflictCLI
 TestPG19ConflictLint
+TestPG19CopyAdviceJudge
 TestPG19CopyInputReview
 TestPG19ReadAdviceJudge
 TestReportExitCodes
