@@ -1,0 +1,254 @@
+// Compile this driver inside the sidecar module for each public revision.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pg-sage/sidecar/internal/upgradecheck"
+)
+
+var pin string
+
+const (
+	socketDSN = "host=/var/lib/postgresql/astra/socket port=56078 user=postgres " +
+		"dbname=astra_notes sslmode=disable connect_timeout=3"
+	provider = "self-managed"
+)
+
+type result struct {
+	Pin            string                      `json:"pin"`
+	Cluster        string                      `json:"cluster"`
+	Version        int                         `json:"version"`
+	Database       string                      `json:"database"`
+	Rejected       bool                        `json:"rejected"`
+	BriefRejected  bool                        `json:"brief_rejected"`
+	ElapsedNS      int64                       `json:"elapsed_ns"`
+	Check          upgradecheck.Check          `json:"check"`
+	Blockers       upgradecheck.BlockerSection `json:"blockers"`
+	ChecklistSteps int                         `json:"checklist_steps"`
+	Target         int                         `json:"target"`
+	Method         string                      `json:"method"`
+	Provider       string                      `json:"provider"`
+}
+
+type comparison struct {
+	Own       result `json:"own"`
+	Other     result `json:"other"`
+	OwnerPID  int    `json:"owner_pid"`
+	ReaderPID int    `json:"reader_pid"`
+}
+
+type identity struct {
+	cluster  string
+	version  int
+	database string
+	pid      int
+}
+
+type session struct {
+	pool *pgxpool.Pool
+	id   identity
+}
+
+func identify(ctx context.Context, pool *pgxpool.Pool) (identity, error) {
+	const sql = `SELECT system_identifier::text, current_setting('server_version_num')::int,
+		current_database(), pg_backend_pid(), current_user = 'postgres'
+		AND inet_client_addr() IS NULL AND inet_server_addr() IS NULL
+		AND current_setting('port') = '56078' FROM pg_catalog.pg_control_system()`
+	var id identity
+	var local bool
+	err := pool.QueryRow(ctx, sql).Scan(&id.cluster, &id.version, &id.database, &id.pid, &local)
+	if err != nil {
+		return identity{}, fmt.Errorf("read source identity: %w", err)
+	}
+	if !local || id.database != "astra_notes" || id.pid <= 0 || id.cluster == "" {
+		return identity{}, errors.New("unexpected source connection")
+	}
+	if id.version < 140000 || id.version >= 190000 {
+		return identity{}, fmt.Errorf("expected PG14–18 source, got %d", id.version)
+	}
+	return id, nil
+}
+
+func openSession(ctx context.Context) (session, error) {
+	cfg, err := pgxpool.ParseConfig(socketDSN)
+	if err != nil {
+		return session{}, fmt.Errorf("parse fixture socket: %w", err)
+	}
+	cfg.MaxConns = 1
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return session{}, fmt.Errorf("open fixture pool: %w", err)
+	}
+	id, err := identify(ctx, pool)
+	if err != nil {
+		pool.Close()
+		return session{}, err
+	}
+	return session{pool, id}, nil
+}
+
+func (s session) confirm(ctx context.Context) error {
+	got, err := identify(ctx, s.pool)
+	if err != nil {
+		return err
+	}
+	if got != s.id {
+		return errors.New("source or backend changed during measurement")
+	}
+	return nil
+}
+
+func (s session) plan(ctx context.Context) (result, error) {
+	out := result{Pin: pin, Cluster: s.id.cluster, Version: s.id.version,
+		Database: s.id.database}
+	target := upgradecheck.Target{Major: 19, Method: upgradecheck.PGUpgrade, Provider: provider}
+	start := time.Now()
+	rep, err := upgradecheck.Run(ctx, s.pool, target, upgradecheck.Options{})
+	out.Rejected = errors.Is(err, upgradecheck.ErrInvalidTarget)
+	if err != nil && !out.Rejected {
+		return result{}, fmt.Errorf("run upgrade checks: %w", err)
+	}
+	// A release without 19 in its calendar must explicitly refuse that target.
+	request := upgradecheck.Target{Provider: provider}
+	if out.Rejected {
+		request = target
+	}
+	b, err := upgradecheck.BuildBrief(ctx, s.pool, request, upgradecheck.BriefOptions{})
+	out.ElapsedNS = time.Since(start).Nanoseconds()
+	out.BriefRejected = errors.Is(err, upgradecheck.ErrInvalidTarget)
+	if err != nil && !out.BriefRejected {
+		return result{}, fmt.Errorf("build upgrade brief: %w", err)
+	}
+	if err := s.confirm(ctx); err != nil {
+		return result{}, err
+	}
+	if out.Rejected || out.BriefRejected {
+		if !out.Rejected || !out.BriefRejected ||
+			!reflect.DeepEqual(rep, upgradecheck.Report{}) ||
+			!reflect.DeepEqual(b, upgradecheck.Brief{}) {
+			return result{}, errors.New("inconsistent target refusal or partial report")
+		}
+		return out, nil
+	}
+	if rep.Target != target || rep.SourceVersionNum != out.Version ||
+		rep.Database != out.Database ||
+		rep.SourceMajor != out.Version/10000 || b.Source.Major != rep.SourceMajor ||
+		b.Database != out.Database || b.Source.VersionNum != out.Version ||
+		b.Target.Major != 19 || b.Method != target.Method || b.Provider != provider {
+		return result{}, errors.New("report or brief does not match the source and target")
+	}
+	var ok bool
+	if out.Check, ok = rep.Check("U6"); !ok {
+		return result{}, errors.New("report omitted U6")
+	}
+	out.Blockers, out.ChecklistSteps = b.Blockers, len(b.Checklist)
+	out.Target, out.Method, out.Provider = b.Target.Major, b.Method, b.Provider
+	return out, nil
+}
+
+func (s session) tempOID(ctx context.Context, owner bool) (uint32, error) {
+	const sql = `SELECT pg_backend_pid(), count(*) OVER (), p.oid,
+		p.pronamespace = pg_my_temp_schema(), pg_is_other_temp_schema(p.pronamespace),
+		p.proconfig = ARRAY['escape_string_warning=on']::text[]
+	FROM pg_catalog.pg_proc AS p
+	WHERE p.proname = 'measure' AND p.pronargs = 0 AND p.prokind = 'f'
+	  AND (p.pronamespace = pg_my_temp_schema() OR pg_is_other_temp_schema(p.pronamespace))`
+	var pid, count int
+	var oid uint32
+	var own, other, configured bool
+	err := s.pool.QueryRow(ctx, sql).Scan(&pid, &count, &oid, &own, &other, &configured)
+	if err != nil {
+		return 0, fmt.Errorf("inspect temporary function: %w", err)
+	}
+	if pid != s.id.pid || count != 1 || oid == 0 || !configured ||
+		own == other || own != owner {
+		return 0, errors.New("unexpected temporary function, setting or session")
+	}
+	return oid, nil
+}
+
+func compare(ctx context.Context, owner, reader session) (comparison, error) {
+	if owner.id.pid == reader.id.pid || owner.id.cluster != reader.id.cluster ||
+		owner.id.version != reader.id.version {
+		return comparison{}, errors.New("expected two distinct backends on the same source")
+	}
+	const sql = `CREATE FUNCTION pg_temp.measure() RETURNS int LANGUAGE sql
+		SET escape_string_warning TO on AS 'SELECT 5'`
+	if _, err := owner.pool.Exec(ctx, sql); err != nil {
+		return comparison{}, fmt.Errorf("create temporary function: %w", err)
+	}
+	oid, err := owner.tempOID(ctx, true)
+	if err != nil {
+		return comparison{}, err
+	}
+	seen, err := reader.tempOID(ctx, false)
+	if err != nil {
+		return comparison{}, err
+	}
+	if seen != oid {
+		return comparison{}, errors.New("sessions saw different temporary functions")
+	}
+	own, err := owner.plan(ctx)
+	if err != nil {
+		return comparison{}, fmt.Errorf("measure creating session: %w", err)
+	}
+	other, err := reader.plan(ctx)
+	if err != nil {
+		return comparison{}, fmt.Errorf("measure second session: %w", err)
+	}
+	if err := owner.confirm(ctx); err != nil {
+		return comparison{}, err
+	}
+	return comparison{own, other, owner.id.pid, reader.id.pid}, nil
+}
+
+func probe(ctx context.Context, args []string) error {
+	if pin == "" {
+		return errors.New("supply revision with -ldflags -X=main.pin=...")
+	}
+	if len(args) > 1 || len(args) == 1 && args[0] != "temp" {
+		return errors.New("usage: planner [temp]")
+	}
+	first, err := openSession(ctx)
+	if err != nil {
+		return err
+	}
+	defer first.pool.Close()
+	enc := json.NewEncoder(os.Stdout)
+	if len(args) == 0 {
+		out, err := first.plan(ctx)
+		if err != nil {
+			return err
+		}
+		return enc.Encode(out)
+	}
+	second, err := openSession(ctx)
+	if err != nil {
+		return err
+	}
+	defer second.pool.Close()
+	pair, err := compare(ctx, first, second)
+	if err != nil {
+		return err
+	}
+	return enc.Encode(pair)
+}
+
+func main() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	err := probe(ctx, os.Args[1:])
+	cancel()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "planner:", err)
+		os.Exit(1)
+	}
+}
