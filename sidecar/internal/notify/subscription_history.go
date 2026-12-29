@@ -63,8 +63,7 @@ func (s *ScheduleStep) checkFindingHistory(cur *NotifyState,
 		}
 		if s.recovery != nil {
 			if row.Status == "sent" && old.Type == "finding_opened" {
-				s.acceptRecovery()
-				return nil
+				return s.acceptRecovery(incoming, rows)
 			}
 			continue
 		}
@@ -78,11 +77,31 @@ func (s *ScheduleStep) checkFindingHistory(cur *NotifyState,
 // Keep the pending trigger cancellation, but never combine an unseen
 // escalation with a recovery for an opening the recipient did receive.
 // An unrelated replacement keeps its current state, open or closed.
-func (s *ScheduleStep) acceptRecovery() {
+func (s *ScheduleStep) acceptRecovery(e Event, rows []OutboxEntry) error {
 	s.Entry, s.Closing = s.recovery, false
 	if s.State != nil {
 		s.State.ResolvedAt = s.Entry.NextAttemptAt
+		return nil
 	}
+	if !subscriptionClosure(e) || s.Entry.Status != "pending" {
+		return nil
+	}
+	// The page may have arrived first. Release this new close and earlier
+	// quiet closes by its deadline, without changing any transport backoff.
+	for _, row := range rows {
+		if row.Status != "pending" || !row.NextAttemptAt.Before(s.Entry.NextAttemptAt) {
+			continue
+		}
+		page, err := decodeEvent(row.Payload)
+		if err != nil {
+			return err
+		}
+		if subscriptionPage(page) {
+			s.Entry.NextAttemptAt = row.NextAttemptAt
+			s.subscriptionPage = true
+		}
+	}
+	return nil
 }
 
 func sameRepeatTrigger(current, other Event) bool {
@@ -179,10 +198,13 @@ func findingHistory(ctx context.Context, tx pgx.Tx, e OutboxEntry, waiting bool)
 		WHERE database=$1 AND dedup_key=$2 AND channel_id=$3
 		  AND event IN ('finding_opened','finding_resolved','finding_critical')
 		  AND (NOT $4::boolean OR status IN ('pending','sending'))
-		  AND (payload #>> '{data,finding_id}') IS NOT DISTINCT FROM
-		      ($5::jsonb #>> '{data,finding_id}')
+		  AND ((payload #>> '{data,finding_id}') IS NOT DISTINCT FROM
+		       ($5::jsonb #>> '{data,finding_id}')
+		       OR ($6 AND status='pending' AND event='finding_opened'
+		           AND payload->'data' ? 'subscription_queued_at'))
 		ORDER BY id DESC FOR UPDATE`,
-		e.Database, e.DedupKey, e.ChannelID, waiting, string(e.Payload))
+		e.Database, e.DedupKey, e.ChannelID, waiting, string(e.Payload),
+		e.Event == "finding_resolved" && e.Status == "pending")
 	if err != nil {
 		return nil, err
 	}
@@ -209,18 +231,22 @@ func (m *MemoryStore) findingHistory(e OutboxEntry, waiting bool) ([]OutboxEntry
 	return rows, nil
 }
 
-// Reactivation moves a row behind existing closures. Among pending triggers
-// choose by release time and ID, as the PostgreSQL claim query does.
+// A pending or leased closure precedes even a trigger enqueued before
+// that closure. Otherwise use release time and ID, as PostgreSQL does.
 func (m *MemoryStore) earliestOpenings() map[StateKey]int {
 	first := make(map[StateKey]int)
 	for i, e := range m.outbox {
+		key := StateKey{Database: e.Database, DedupKey: e.DedupKey, ChannelID: e.ChannelID}
+		if e.Event == "finding_resolved" && (e.Status == "pending" || e.Status == "sending") {
+			first[key] = i
+			continue
+		}
 		if e.Status != "pending" || !queuedSubscription(e) {
 			continue
 		}
-		key := StateKey{Database: e.Database, DedupKey: e.DedupKey, ChannelID: e.ChannelID}
 		if j, ok := first[key]; ok {
 			earlier := m.outbox[j]
-			if e.NextAttemptAt.After(earlier.NextAttemptAt) ||
+			if earlier.Event == "finding_resolved" || e.NextAttemptAt.After(earlier.NextAttemptAt) ||
 				e.NextAttemptAt.Equal(earlier.NextAttemptAt) && e.ID > earlier.ID {
 				continue
 			}
