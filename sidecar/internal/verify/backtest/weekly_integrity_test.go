@@ -79,9 +79,8 @@ func interrupted(data weeklyEvidence, ids []int64, metric string, n int) bool {
 	residuals := slices.Clone(history)
 	for at := 0; at < len(residuals); at += n {
 		run := residuals[at : at+n]
-		center := baseline.Robust(run, 0).Median
-		for i := range run {
-			run[i] -= center
+		if !stableResiduals(run) {
+			return true
 		}
 	}
 	changed := func(run []verify.Point) bool {
@@ -92,7 +91,33 @@ func interrupted(data weeklyEvidence, ids []int64, metric string, n int) bool {
 			return true
 		}
 	}
-	return changed(weeklyLevels(data.post, ids, base, metric))
+	post := weeklyLevels(data.post, ids, base, metric)
+	sample := make([]float64, len(post))
+	for i, p := range post {
+		sample[i] = p.V
+	}
+	return !stableResiduals(sample) || changed(post)
+}
+
+// Subtract a job's median log cost. A single cycle at a different level
+// may be too short for a change alarm. If the cycle and the median could
+// already show a material change in either order, there is no stable
+// level to attribute to the action. This can only withhold a comparison.
+func stableResiduals(values []float64) bool {
+	ref := baseline.Robust(values, 0)
+	if !ref.OK || ref.N != len(values) {
+		return false
+	}
+	for i := range values {
+		values[i] -= ref.Median
+		delta := math.Abs(values[i])
+		gain := math.Round(-math.Expm1(-delta)*100*1e6) / 1e6
+		rise := math.Round(math.Expm1(delta)*100*1e6) / 1e6
+		if gain >= placeboCriterion.MinGainPct || rise > placeboCriterion.RegressPct {
+			return false
+		}
+	}
+	return true
 }
 
 func weeklyLevels(s verify.Series, ids []int64, base []float64, metric string) []verify.Point {
