@@ -40,3 +40,25 @@ BEGIN
  END IF;
 END $$;
 `
+
+// Keep the name checked by ddlUpgradeRetirementNotice on a catalog replay.
+// Only the old rule depends on retired. The separate constraint requiring
+// retired notices to be closures still applies to every category.
+const ddlUpgradeRecoveryNotice = `
+SET LOCAL lock_timeout = '1s';
+DO $$
+BEGIN
+ IF EXISTS (
+   SELECT FROM pg_catalog.pg_constraint c
+   JOIN pg_catalog.pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=ANY(c.conkey)
+   WHERE c.conrelid='sage.subscription_notice'::regclass
+     AND c.conname='subscription_notice_kind_v2' AND c.contype='c'
+     AND a.attname='retired') THEN
+  ALTER TABLE sage.subscription_notice
+   DROP CONSTRAINT subscription_notice_kind_v2,
+   ADD CONSTRAINT subscription_notice_kind_v2 CHECK (
+     category IN ('subscription_errors','subscription_lag')
+     OR (category='upgrade_readiness' AND closing));
+ END IF;
+END $$;
+`
