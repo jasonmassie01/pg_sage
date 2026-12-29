@@ -76,11 +76,6 @@ func baseContext(snap *collector.Snapshot, ts collector.TableStats, queries []Qu
 			ts.SchemaName+"."+ts.RelName)
 	}
 	tc.RelPages = ts.RelPages
-	tc.inserts, tc.updates, tc.hot = ts.NTupIns, ts.NTupUpd, ts.NTupHotUpd
-	epoch := snap.System.RelationStatsEpoch
-	if !epoch.IsZero() && snap.CollectedAt.After(epoch) {
-		tc.writeDays = snap.CollectedAt.Sub(epoch).Hours() / 24
-	}
 	if isParent {
 		tc.addPartitions(snap)
 	} else {
@@ -89,7 +84,8 @@ func baseContext(snap *collector.Snapshot, ts collector.TableStats, queries []Qu
 			entries = 0
 		}
 		tc.Indexes = indexes
-		tc.setActivity(ts, extraIndexWork(ts, entries))
+		activity, read, elapsed := ts.Activity(entries)
+		tc.setActivity(activity, extraIndexWork(activity, read), elapsed)
 	}
 	return tc
 }

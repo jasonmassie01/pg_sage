@@ -39,6 +39,7 @@ func (c *Collector) markSystemInterval(snap *Snapshot) {
 	c.mu.RLock()
 	prev := c.latest
 	c.mu.RUnlock()
+	snap.ObserveRelations(prev)
 	snap.System.Interval = IntervalBetween(prev, snap)
 	markDeadlocks(prev, snap)
 }

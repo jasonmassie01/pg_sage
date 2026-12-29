@@ -61,7 +61,7 @@ func (o *Optimizer) weigh(ctx context.Context, rec Recommendation, tc TableConte
 // A reset or a short observation window cannot establish a write price.
 // Existing indexes pay for each hot update displaced by the new index.
 func (tc TableContext) writePrice(columns []string, spec IndexSpec, c plannerCosts) float64 {
-	if tc.writeDays < 1.0/24 || tc.inserts < 0 || tc.updates < 0 ||
+	if tc.writeDays < minimumWriteDays || tc.inserts < 0 || tc.updates < 0 ||
 		tc.hot < 0 || tc.hot > tc.updates {
 		return -1
 	}
@@ -103,7 +103,10 @@ func (o *Optimizer) applyWorth(ctx context.Context, r Recommendation, tc TableCo
 		r.WhatIf, r.Validated = WhatIfUnverified, false
 		r.WhatIfReason = "Less than a day of measured workload. Review the proposed index."
 	}
-	if why := w.Rejection(); why != "" {
+	// A missing window belongs at the write-impact gate. Keep the plan
+	// evidence for review if this is the only missing input.
+	deferPrice := tc.writeDays < minimumWriteDays && r.WhatIf == WhatIfVerified
+	if why := w.Rejection(); why != "" && !(deferPrice && why == unknownWriteCost) {
 		// Preserve the measured rejection when the per-statement evidence
 		// agrees. Memory and the review packet need the original threshold.
 		if r.WhatIf == WhatIfRejected && len(w.Beneficiaries) == 0 && w.HoursSeen >= 24 {

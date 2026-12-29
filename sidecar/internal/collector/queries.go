@@ -140,7 +140,18 @@ const queryStatsWithWALAndPlanTimeSQL = queryStatsSelect + queryStatsWALColumns 
 // the rows changed since the last analyze, and autovacuum_analyze_threshold
 // + autovacuum_analyze_scale_factor x reltuples (a never-counted -1 as 0),
 // each taken from the table's reloptions when set there (rules-10).
-var tableStatsSQL = sageTag + `
+var tableStatsSQL = tableStatsSelect + `, NULL::timestamptz, NULL::timestamptz` +
+	tableStatsFrom + tableStatsFilter
+
+// A heap reset leaves index fetches intact and vice versa. Read both
+// reset times alongside those counters without grouping the whole catalog.
+var tableStatsSQL19 = tableStatsSelect +
+	`, pg_catalog.pg_stat_get_stat_reset_time(c.oid), ix.index_reset` +
+	tableStatsFrom +
+	`, max(pg_catalog.pg_stat_get_stat_reset_time(i.indexrelid)) AS index_reset` +
+	tableStatsFilter
+
+const tableStatsSelect = sageTag + `
 SELECT n.nspname, c.relname,
        pg_stat_get_numscans(c.oid), pg_stat_get_tuples_returned(c.oid),
        COALESCE(ix.idx_scan, 0),
@@ -169,7 +180,9 @@ SELECT n.nspname, c.relname,
            * GREATEST(c.reltuples, 0)::float8 AS analyze_threshold,
        c.reloptions, c.oid, c.reltuples::float8, c.relpages,
        has_table_privilege(c.oid,'SELECT'),
-       CASE WHEN c.relkind IN ('r','p') THEN row_security_active(c.oid) ELSE false END
+       CASE WHEN c.relkind IN ('r','p') THEN row_security_active(c.oid) ELSE false END`
+
+const tableStatsFrom = `
   FROM pg_class c
   JOIN pg_namespace n ON n.oid = c.relnamespace
   LEFT JOIN pg_class t ON t.oid = c.reltoastrelid
@@ -182,7 +195,9 @@ SELECT n.nspname, c.relname,
   LEFT JOIN LATERAL (
        SELECT sum(pg_stat_get_numscans(i.indexrelid))::int8 AS idx_scan,
               sum(pg_stat_get_tuples_fetched(i.indexrelid))::int8 AS idx_tup_fetch,
-              sum(ic.relpages)::int8 AS pages
+              sum(ic.relpages)::int8 AS pages`
+
+var tableStatsFilter = `
          FROM pg_index i
          JOIN pg_class ic ON ic.oid = i.indexrelid
         WHERE i.indrelid = c.oid) ix ON true

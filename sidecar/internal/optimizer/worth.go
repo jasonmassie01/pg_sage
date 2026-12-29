@@ -98,6 +98,8 @@ func groupIDs(q QueryInfo) []int64 {
 	return []int64{q.QueryID}
 }
 
+const unknownWriteCost = "Write cost is unknown until the next complete counter window."
+
 func (w Worth) Rejection() string {
 	if w.HoursSeen < 1 {
 		return "Less than one complete hour of workload history."
@@ -115,7 +117,7 @@ func (w Worth) Rejection() string {
 		return fmt.Sprintf("Saves %.0f s a day, 60 needed.", w.SavedMsPerDay/1000)
 	}
 	if w.WriteMsPerDay < 0 || math.IsNaN(w.WriteMsPerDay) {
-		return "Write cost is unknown until the next complete counter window."
+		return unknownWriteCost
 	}
 	if w.SavedMsPerDay < 2*w.WriteMsPerDay {
 		return fmt.Sprintf("Saves %.0f s a day. Extra writes cost about %.0f s a day.",

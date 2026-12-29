@@ -118,6 +118,9 @@ type QueryStats struct {
 
 // TableStats mirrors pg_stat_user_tables + size info.
 type TableStats struct {
+	window           *relationWindow
+	StatsReset       *time.Time `json:"stats_reset,omitempty"`
+	IndexStatsReset  *time.Time `json:"index_stats_reset,omitempty"`
 	RelTuples        float64    `json:"-"`
 	RelPages         int64      `json:"-"`
 	StatsState       string     `json:"-"`

@@ -1,5 +1,9 @@
 package optimizer
 
+import "fmt"
+
+const minimumWriteDays = 1.0 / 24
+
 // Admission gates that need the what-if's measurement (indexes-02). The
 // tuning agent sends no improvement estimate, so judging write impact
 // before HypoPG compared 0% with the minimum and refused every candidate
@@ -12,7 +16,7 @@ package optimizer
 // same minimum, so a write-impact rejection lapses once the table is no
 // longer write-heavy.
 func (o *Optimizer) minImprovePct(tc TableContext) float64 {
-	if o.validator.writeHeavy(tc) {
+	if tc.writeDays < minimumWriteDays || o.validator.writeHeavy(tc) {
 		return max(o.cfg.HypoPGMinImprovePct, o.validator.writeImpactThreshold())
 	}
 	return o.cfg.HypoPGMinImprovePct
@@ -24,6 +28,18 @@ func (o *Optimizer) minImprovePct(tc TableContext) float64 {
 // improvement on a write-heavy table is unmeasured.
 func (o *Optimizer) gateWriteImpact(rec Recommendation, tc TableContext,
 ) (Recommendation, bool) {
+	if tc.writeDays < minimumWriteDays && rec.WhatIf == WhatIfVerified {
+		rec.Validated = false
+		rec.WhatIf, rec.WhatIfReason = WhatIfUnverified, unknownWriteCost
+		if minPct := o.minImprovePct(tc); rec.EstimatedImprovementPct < minPct {
+			rec.WhatIf = WhatIfRejected
+			rec.WhatIfReason = fmt.Sprintf(
+				"Improvement %.1f%% is below the %.1f%% minimum while the write window is incomplete.",
+				rec.EstimatedImprovementPct, minPct)
+			return rec, true
+		}
+		return rec, false
+	}
 	if !o.validator.writeHeavy(tc) {
 		return rec, false
 	}

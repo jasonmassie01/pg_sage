@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -59,7 +60,7 @@ func skipSchema(schema string) bool {
 // activity, i.e. whether WriteRate is evidence rather than a default
 // zero (G3-B23).
 func writeRateKnown(ts collector.TableStats) bool {
-	return ts.SeqScan+ts.IdxScan+ts.NTupIns+ts.NTupUpd+ts.NTupDel > 0
+	return ts.SeqScan > 0 || ts.IdxScan > 0 || ts.NTupIns > 0 || ts.NTupUpd > 0 || ts.NTupDel > 0
 }
 
 // computeWriteRate is the percentage of index-maintaining writes among
@@ -83,11 +84,15 @@ func rateWithEntries(ts collector.TableStats, extra float64) float64 {
 // Index scans can return entries without touching the heap. Heap visits and
 // entries overlap, so only charge the excess. Entries can also include dead
 // versions and bitmap candidates. Never let this estimate relax write protection.
-func (tc *TableContext) setActivity(ts collector.TableStats, extra float64) {
+func (tc *TableContext) setActivity(ts collector.TableStats, extra float64, elapsed time.Duration) {
+	tc.inserts, tc.updates, tc.hot = ts.NTupIns, ts.NTupUpd, ts.NTupHotUpd
 	tc.heapWriteRate = computeWriteRate(ts)
 	tc.WriteRate = rateWithEntries(ts, extra)
 	tc.WriteRateKnown = writeRateKnown(ts)
-	tc.Workload = classifyWorkload(tc.WriteRate, tc.LiveTuples)
+	if tc.WriteRateKnown {
+		tc.Workload = classifyWorkload(tc.WriteRate, tc.LiveTuples)
+		tc.writeDays = elapsed.Hours() / 24
+	}
 }
 
 type seenIndexes map[uint32]bool

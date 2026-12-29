@@ -2,6 +2,7 @@ package optimizer
 
 import (
 	"strings"
+	"time"
 
 	"github.com/pg-sage/sidecar/internal/collector"
 )
@@ -41,29 +42,31 @@ func (tc *TableContext) addPartitions(snap *collector.Snapshot) {
 			tc.IndexCount++
 		}
 	}
-	totals, extra, ok := tc.leafTotals(snap.Tables, entries)
+	totals, extra, elapsed, ok := tc.leafTotals(snap.Tables, entries)
 	if !ok || !snap.Available("partitioned_indexes") {
 		tc.WriteRateKnown, tc.writeDays = false, 0
 		return
 	}
 	tc.LiveTuples, tc.DeadTuples = totals.NLiveTup, totals.NDeadTup
 	tc.TableBytes, tc.IndexBytes, tc.RelPages = totals.TableBytes, totals.IndexBytes, totals.RelPages
-	tc.inserts, tc.updates, tc.hot = totals.NTupIns, totals.NTupUpd, totals.NTupHotUpd
-	tc.setActivity(totals, extra)
+	if elapsed >= 0 {
+		tc.setActivity(totals, extra, elapsed)
+	}
 }
 
 func (tc TableContext) leafTotals(tables []collector.TableStats,
 	entries map[string]float64,
-) (collector.TableStats, float64, bool) {
+) (collector.TableStats, float64, time.Duration, bool) {
 	var t collector.TableStats
 	var extra float64
+	var elapsed time.Duration
 	if tc.NestedPartitions || len(tc.PartitionChildren) == 0 {
-		return t, 0, false
+		return t, 0, 0, false
 	}
 	want := map[string]bool{}
 	for _, child := range tc.PartitionChildren {
 		if strings.Count(child, ".") != 1 || want[child] {
-			return t, 0, false
+			return t, 0, 0, false
 		}
 		want[child] = true
 	}
@@ -74,13 +77,22 @@ func (tc TableContext) leafTotals(tables []collector.TableStats,
 		}
 		rows, known := x.Rows()
 		if !known || x.Restricted {
-			return t, 0, false
+			return t, 0, 0, false
 		}
-		delete(want, key)
 		t.NLiveTup += rows
 		t.NDeadTup += x.NDeadTup
+		t.TableBytes += x.TableBytes
+		t.IndexBytes += x.IndexBytes
+		t.RelPages += x.RelPages
+		x, read, age := x.Activity(entries[key])
+		if len(want) == len(tc.PartitionChildren) {
+			elapsed = age
+		} else if age != elapsed {
+			elapsed = -1 // Sizes remain useful even when periods do not match.
+		}
+		delete(want, key)
 		t.SeqTupRead += x.SeqTupRead
-		extra += extraIndexWork(x, entries[key])
+		extra += extraIndexWork(x, read)
 		t.IdxTupFetch += x.IdxTupFetch
 		t.SeqScan += x.SeqScan
 		t.IdxScan += x.IdxScan
@@ -88,9 +100,6 @@ func (tc TableContext) leafTotals(tables []collector.TableStats,
 		t.NTupUpd += x.NTupUpd
 		t.NTupDel += x.NTupDel
 		t.NTupHotUpd += x.NTupHotUpd
-		t.TableBytes += x.TableBytes
-		t.IndexBytes += x.IndexBytes
-		t.RelPages += x.RelPages
 	}
-	return t, extra, len(want) == 0
+	return t, extra, elapsed, len(want) == 0
 }
