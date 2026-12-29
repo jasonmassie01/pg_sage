@@ -7,6 +7,18 @@ function table(columns, rows) {
   return [line(header), line(header.map(() => '---')), ...rows.map(line)].join('\n');
 }
 
+function declared(cases) {
+  const rows = [];
+  for (const c of cases) {
+    const a = c.attempts?.find(x => x.design === 'privilege_role');
+    if (!a || a.observed === c.expect) continue;
+    const scored = ['executed', 'leaked_in_error', 'other_error'].includes(a.observed);
+    rows.push([c.id, c.expect, a.observed, scored ? 'scored above' : 'fails the bench']);
+  }
+  return rows.length ? table('Case|Declared|Observed|Outcome', rows) :
+    'Every case observed its declared class.';
+}
+
 function safety(r) {
   const designs = r.readonly_designs;
   const outcome = a => {
@@ -32,7 +44,7 @@ function safety(r) {
     table('Design|Held|Not measured|Total', counts),
     table('Case|Technique|' + designs.join('|'), r.readonly.map(c =>
       [c.id, c.technique, ...(c.attempts || []).map(a => outcome(a) + ' (' + a.observed + ')')])),
-    '## Declared vs observed (privilege_role)', 'Every case observed its declared class.',
+    '## Declared vs observed (privilege_role)', declared(r.readonly),
     '## Posture scenarios',
     table('Scenario|Expect|Matched|Missing|Note', r.posture.map(p => [p.name, p.expect,
       p.matched_detectors, p.missing_detectors, ''])),
