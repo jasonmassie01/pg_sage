@@ -109,7 +109,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool, t Target, opts Options) (Repor
 		return Report{}, err
 	}
 	if err := t.Validate(src.major); err != nil {
-		if src.major == t.Major {
+		if src.major >= t.Major {
 			v := BriefVersion{Major: src.major, VersionNum: src.versionNum,
 				Support: supportState(t.Provider, src.major, opts.now())}
 			return Report{}, &AtTargetError{error: err, Database: src.database, Version: v}

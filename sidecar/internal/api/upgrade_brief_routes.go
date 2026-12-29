@@ -204,8 +204,8 @@ func upgradeBriefHandler(d upgradeBriefDeps) http.Handler {
 	})
 }
 
-// view shows the current version when an automatic choice reaches the ceiling.
-// An explicit same-major request is still invalid. Do not store an empty plan.
+// view shows the current version when the server meets or exceeds the offered ceiling.
+// Explicit requests must still move forward. Do not store an empty plan.
 func (d upgradeBriefDeps) view(ctx context.Context, pool *pgxpool.Pool, database string,
 	target upgradecheck.Target, opts upgradecheck.BriefOptions) (upgradeBriefView, error) {
 	brief, err := d.build(ctx, pool, target, opts)
