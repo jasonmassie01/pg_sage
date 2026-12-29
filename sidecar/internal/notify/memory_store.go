@@ -203,8 +203,9 @@ func (m *MemoryStore) updatePending(key StateKey, step *ScheduleStep) error {
 			e.Database != key.Database || e.DedupKey != key.DedupKey {
 			continue
 		}
-		if step.subscriptionPage && e.Event == "finding_resolved" {
-			if e.Attempts == 0 && e.NextAttemptAt.After(step.Entry.NextAttemptAt) {
+		if step.preserveClosures && e.Event == "finding_resolved" {
+			if step.subscriptionPage && e.Attempts == 0 &&
+				e.NextAttemptAt.After(step.Entry.NextAttemptAt) {
 				m.outbox[i].NextAttemptAt = step.Entry.NextAttemptAt
 			}
 			continue
