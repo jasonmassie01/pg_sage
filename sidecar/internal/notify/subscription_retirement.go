@@ -18,15 +18,21 @@ func closeWhileInactive(e Event) bool {
 		e.Data["category"] == "upgrade_readiness" && e.identityRetired())
 }
 
-// Only the currently open legacy upgrade route can match by ID alone.
-// A supplied creation stamp, even if malformed, must never be ignored.
+// An older upgrade route can have just an ID or neither field. Only
+// retirement of the current check can close it without any identity.
+// Never ignore a supplied creation stamp, even if malformed.
 func matchesInactiveStamp(opening, close Event) bool {
 	if stamp, valid := subscriptionStamp(opening); valid {
 		return stamp.matches(close)
 	}
-	_, created := opening.Data["finding_created_at"]
-	return !created && upgradeOpening(opening) && opening.Data["finding_id"] != nil &&
-		matchesOpeningFields(opening, close)
+	if _, created := opening.Data["finding_created_at"]; created || !upgradeOpening(opening) {
+		return false
+	}
+	if _, identified := opening.Data["finding_id"]; identified {
+		return matchesOpeningFields(opening, close)
+	}
+	return close.identityRetired() && close.Data["category"] == "upgrade_readiness" &&
+		opening.Data["object"] == close.Data["object"]
 }
 
 // A cancelled trigger did not tell anyone about the opening. Do not use
