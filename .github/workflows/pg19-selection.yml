@@ -37,11 +37,13 @@ jobs:
           [[ $RUNNER_ENVIRONMENT == github-hosted && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
           npm ci --no-audit --no-fund
           ./node_modules/.bin/eslint src/pages/UpgradePage.jsx src/pages/UpgradeHandoff.jsx \
-            src/routes.js src/routeRender.jsx
+            src/routes.js src/routeRender.jsx src/App.jsx src/pages/DatabasePage.jsx \
+            src/lib/upgradeHistory.js
           status=0
           ./node_modules/.bin/vitest run --reporter=json --outputFile="$RUNNER_TEMP/page.json" \
             --coverage --coverage.reportOnFailure \
             --coverage.include=src/routeRender.jsx \
+            --coverage.include=src/lib/upgradeHistory.js \
             --coverage.include=src/pages/UpgradePage.jsx \
             --coverage.include=src/pages/UpgradeHandoff.jsx \
             src/pages/UpgradeHandoff.test.jsx src/pages/UpgradeHandoffVersions.test.jsx \

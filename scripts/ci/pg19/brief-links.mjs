@@ -30,7 +30,9 @@ for (const suite of data.testResults) {
 const coverage = {}
 for (const [path, summary] of Object.entries(read('coverage/coverage-summary.json'))) {
   const file = basename(path)
-  if (/^(UpgradePage|UpgradeHandoff|routeRender)\.jsx$/.test(file)) coverage[file] = summary
+  if (/^(UpgradePage|UpgradeHandoff|routeRender)\.jsx$/.test(file) || file === 'upgradeHistory.js') {
+    coverage[file] = summary
+  }
 }
 const result = {
   passed: data.numPassedTests, failed: data.numFailedTests,
@@ -39,4 +41,4 @@ const result = {
 console.log('LINK_SUMMARY ' + JSON.stringify(result))
 if (!data.success || expected.size || names.size !== 225 || !valid ||
     result.passed !== 225 || result.total !== 225 || result.skipped || result.todo ||
-    result.failed || Object.keys(coverage).length !== 3) process.exitCode = 1
+    result.failed || Object.keys(coverage).length !== 4) process.exitCode = 1
