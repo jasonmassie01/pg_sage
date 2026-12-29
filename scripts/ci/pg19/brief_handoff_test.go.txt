@@ -1,0 +1,203 @@
+//go:build linux
+
+package api
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/pg-sage/sidecar/internal/testdb"
+	uc "github.com/pg-sage/sidecar/internal/upgradecheck"
+)
+
+const hPath = "/api/v1/databases/shop/upgrade-brief?"
+const hQuery = "view=handoff&method=pg_upgrade"
+const hMax = "9223372036854775807"
+
+type hPair struct {
+	primary        int
+	src, dst, peer opDatabase
+	old, now       http.Handler
+}
+
+// Keep the actual database name identical across two independently verified clusters.
+func hOpen(t *testing.T) hPair {
+	t.Helper()
+	primary, src, peer := opDatabases(t)
+	key, port := "ASTRA_UPGRADE_PEER", "56042"
+	if primary == 19 {
+		key, port = testdb.EnvName, "56041"
+	}
+	other := opConnect(t, src.ctx, opEndpoint(t, key, port))
+	if other.major != 19 || other.id != peer.id || other.id == src.id {
+		t.Fatal("expected the second, fresh PG19 cluster")
+	}
+	dst := other.fresh(t, src.ctx, opSource)
+	opSeed(t, src)
+	return hPair{primary, src, dst, peer, bpHandler(src, peer), bpHandler(dst, peer)}
+}
+
+func hSchema(t *testing.T, dst opDatabase) {
+	t.Helper()
+	for _, sql := range []string{
+		"CREATE SCHEMA sage",
+		`CREATE TABLE sage.upgrade_briefs(
+           id bigserial PRIMARY KEY, database text NOT NULL, target_major integer NOT NULL,
+           built_at timestamptz NOT NULL DEFAULT now(), brief jsonb NOT NULL, hash text NOT NULL)`,
+	} {
+		if _, err := dst.pool.Exec(dst.ctx, sql); err != nil {
+			t.Fatalf("prepare handoff target: %T", err)
+		}
+	}
+}
+
+func hGet(ctx context.Context, handler http.Handler, query string) *httptest.ResponseRecorder {
+	r := httptest.NewRequestWithContext(ctx, http.MethodGet, hPath+query, nil)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	return w
+}
+
+func (p hPair) store(t *testing.T, query string) upgradeBriefView {
+	t.Helper()
+	w := hGet(p.src.ctx, p.old, query)
+	var got upgradeBriefView
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || !got.Stored ||
+		got.RequestedDatabase != "shop" || got.Database != opSource ||
+		got.Source.Major != p.src.major || got.Target.Major != 19 || len(got.Checklist) != 7 {
+		t.Fatalf("invalid source report, HTTP %d", w.Code)
+	}
+	return got
+}
+
+type hEntry struct {
+	ID     string    `json:"id"`
+	At     time.Time `json:"stored_at"`
+	Source int       `json:"source_major"`
+	Target int       `json:"target_major"`
+	Hash   string    `json:"hash"`
+}
+
+type hPage struct {
+	Alias     string             `json:"requested_database"`
+	Database  string             `json:"database"`
+	Current   int                `json:"current_major"`
+	Newest    int                `json:"newest_major"`
+	Method    string             `json:"method"`
+	Peer      string             `json:"target_database"`
+	Revisions []hEntry           `json:"revisions"`
+	More      bool               `json:"more"`
+	Steps     []uc.ChecklistStep `json:"checklist"`
+}
+
+func (p hPair) expected(major int, method, peer string) hPage {
+	return hPage{"shop", opSource, major, 19, method, peer, []hEntry{}, false, nil}
+}
+
+func hCheck(w *httptest.ResponseRecorder, want hPage) bool {
+	var got hPage
+	d := json.NewDecoder(bytes.NewReader(w.Body.Bytes()))
+	d.DisallowUnknownFields()
+	if w.Code != 200 || w.Header().Get("Cache-Control") != "private, no-store" ||
+		d.Decode(&got) != nil || d.Decode(new(json.RawMessage)) != io.EOF ||
+		!reflect.DeepEqual(got, want) {
+		return false
+	}
+	var data map[string]json.RawMessage
+	if json.Unmarshal(w.Body.Bytes(), &data) != nil {
+		return false
+	}
+	count := 8
+	if want.Steps != nil {
+		count++
+	}
+	_, has := data["checklist"]
+	return len(data) == count && has == (want.Steps != nil)
+}
+
+// Carry the persisted row, not the wire response. No inference about native file transfer.
+func (p hPair) copyRow(id int64) (hEntry, error) {
+	const read = `SELECT built_at,hash,brief FROM sage.upgrade_briefs
+          WHERE id=$1 AND database=current_database() AND target_major=19`
+	var at time.Time
+	var digest string
+	var payload []byte
+	err := p.src.pool.QueryRow(p.src.ctx, read, id).Scan(&at, &digest, &payload)
+	if err != nil {
+		return hEntry{}, err
+	}
+	const insert = `INSERT INTO sage.upgrade_briefs(id,database,target_major,built_at,hash,brief)
+           VALUES ($1,current_database(),19,$2,$3,$4::jsonb)`
+	_, err = p.dst.pool.Exec(p.dst.ctx, insert, id, at, digest, payload)
+	return hEntry{strconv.FormatInt(id, 10), at.UTC(), p.src.major, 19, digest}, err
+}
+
+func (p hPair) distractions() error {
+	const insert = `INSERT INTO sage.upgrade_briefs(id,database,target_major,built_at,hash,brief)
+        VALUES (201,current_database(),18,now()+interval '1 hour',repeat('a',64),'{}'),
+               (202,'shop',19,now()+interval '2 hours',repeat('b',64),'{}')`
+	_, err := p.dst.pool.Exec(p.dst.ctx, insert)
+	return err
+}
+
+func hStamp(t *testing.T, d opDatabase) string {
+	t.Helper()
+	const sql = `SELECT coalesce(jsonb_agg(to_jsonb(b) ORDER BY id)::text, '[]')
+        FROM sage.upgrade_briefs b`
+	var data string
+	if err := d.pool.QueryRow(d.ctx, sql).Scan(&data); err != nil {
+		t.Fatalf("record revision bytes: %T", err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(data)))
+}
+
+func hIdentity(t *testing.T, p hPair) {
+	t.Helper()
+	for _, db := range []opDatabase{p.src, p.dst, p.peer} {
+		if got := opStamp(t, db.pool.QueryRow(db.ctx, opIdentitySQL)); got != db.opIdentity {
+			t.Fatal("paired identity changed")
+		}
+	}
+}
+
+type hAudit struct {
+	Primary, Source int
+	Old, New        string
+	Checks, Pass    int
+	Failures        []string
+}
+
+func hAuditFor(p hPair) hAudit {
+	return hAudit{Primary: p.primary, Source: p.src.major, Old: p.src.id, New: p.dst.id,
+		Failures: []string{}}
+}
+
+func (a *hAudit) check(name string, ok bool) {
+	a.Checks++
+	if !ok {
+		a.Failures = append(a.Failures, name)
+		return
+	}
+	a.Pass++
+}
+
+func (a *hAudit) emit(t *testing.T, label string) {
+	data, err := json.Marshal(a)
+	if err != nil {
+		t.Fatalf("encode scope: %T", err)
+	}
+	t.Logf("HANDOFF_%s %s", label, data)
+	if a.Checks == 0 || a.Checks != a.Pass {
+		t.Errorf("%s matched %d/%d", label, a.Pass, a.Checks)
+	}
+}
