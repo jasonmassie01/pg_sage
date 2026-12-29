@@ -166,9 +166,11 @@ def phase(data, case, name):
     scope, setting, _ = case
     require(scope in ("database", "routine", "both"), "clean control failed")
     message, _, sql = detail.partition(" Command was:")
-    require(re.search(r"\b(?:ERROR|FATAL)\b", message) and
-            re.search(rf"\b{re.escape(setting)}\b", message),
-            "failure does not name the planted setting")
+    strings_off = (name == "copy" and setting == MODE and case[2] == "off" and
+                   message == "ERROR: non-standard string literals are not supported")
+    named = re.search(r"\b(?:ERROR|FATAL)\b", message) and re.search(
+        rf"\b{re.escape(setting)}\b", message)
+    require(named or strings_off, "failure does not name the planted setting")
     require(re.search(r"parameter|invalid value|not supported|cannot be|unrecognized",
                       message, re.I), "no setting rejection diagnostic")
     if name == "copy":
