@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -132,6 +133,23 @@ func sameImpactReset(a, b *time.Time) bool {
 	return a.Equal(*b)
 }
 
+// The test supplies the two actual wall-time readings around the table
+// step. Neither uses the timestamp the collector assigns to the cycle.
+func timedPublication(t *testing.T, c *Collector) (*Snapshot, time.Time, time.Time) {
+	t.Helper()
+	begin := time.Now()
+	clock := begin
+	c.now = func() time.Time { return clock }
+	c.overrideStep("tables", func(ctx context.Context, s *Snapshot) error {
+		var err error
+		s.Tables, err = c.collectTables(ctx)
+		clock = time.Now()
+		return err
+	})
+	snap := collectAndPublish(t, c)
+	return snap, begin, clock
+}
+
 // Exercise the publication path with actual wall time. A regrown counter
 // after reset is not the delta, nor is it a permanent reason to stop.
 func TestImpactIntervalPublishedCounters(t *testing.T) {
@@ -147,7 +165,7 @@ func TestImpactIntervalPublishedCounters(t *testing.T) {
 		if err := testdb.FlushIdleSessions(t.Context(), pool); err != nil {
 			t.Fatal(err)
 		}
-		snap := collectAndPublish(t, c)
+		snap, opened, closed := timedPublication(t, c)
 		for _, ts := range snap.Tables {
 			if ts.SchemaName != "public" || ts.RelName != "ev_t" {
 				continue
@@ -155,13 +173,13 @@ func TestImpactIntervalPublishedCounters(t *testing.T) {
 			activity, _, elapsed := ts.Activity(0)
 			var want time.Duration
 			if valid {
-				want = snap.CollectedAt.Sub(last)
+				want = opened.Sub(last)
 			}
 			if ts.NTupIns != total || activity.NTupIns != delta || elapsed != want {
 				t.Fatalf("published total %d, delta %d, elapsed %s, want %d, %d, %s",
 					ts.NTupIns, activity.NTupIns, elapsed, total, delta, want)
 			}
-			last = snap.CollectedAt
+			last = closed
 			return
 		}
 		t.Fatalf("ev_t missing after collection, tables available %t", snap.Available("tables"))
