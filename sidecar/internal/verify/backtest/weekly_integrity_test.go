@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/pg-sage/sidecar/internal/baseline"
 	"github.com/pg-sage/sidecar/internal/verify"
 )
 
@@ -16,12 +17,15 @@ func (f weeklyForecast) matchingCycles(h History, s verify.Series, ids []int64) 
 	if !ok {
 		return false
 	}
+	// Each delta spans the cycle ending at its label. The very first
+	// one also needs exactly one preceding snapshot one cycle earlier.
+	left := f.previous[0].Add(-f.cycle)
 	for _, id := range ids {
-		raw := in(src.Intervals(id), f.previous[0], f.end)
-		if len(raw) != len(s[id]) {
+		raw := in(src.Intervals(id), left, f.end)
+		if len(raw) != len(s[id])+1 || !raw[0].To.Equal(left) {
 			return false
 		}
-		for i, iv := range raw {
+		for i, iv := range raw[1:] {
 			b := s[id][i]
 			if !iv.To.Equal(b.Start) || iv.Calls != b.Calls || iv.Rows != b.Rows ||
 				float64(iv.Blocks) != b.Blocks || iv.Ms != b.TotalMs {
@@ -69,12 +73,26 @@ func interrupted(data weeklyEvidence, ids []int64, metric string, n int) bool {
 	for i, p := range pre {
 		history[i] = p.V
 	}
+	// A job can be stable throughout each week but have different costs
+	// across weeks. Keep the original scan and use within-job variation
+	// as a second noise estimate so between-week changes cannot mask a step.
+	residuals := slices.Clone(history)
+	for at := 0; at < len(residuals); at += n {
+		run := residuals[at : at+n]
+		center := baseline.Robust(run, 0).Median
+		for i := range run {
+			run[i] -= center
+		}
+	}
+	changed := func(run []verify.Point) bool {
+		return levelBreak(run, history) || levelBreak(run, residuals)
+	}
 	for start := 0; start < len(pre); start += n {
-		if levelBreak(pre[start:start+n], history) {
+		if changed(pre[start : start+n]) {
 			return true
 		}
 	}
-	return levelBreak(weeklyLevels(data.post, ids, base, metric), history)
+	return changed(weeklyLevels(data.post, ids, base, metric))
 }
 
 func weeklyLevels(s verify.Series, ids []int64, base []float64, metric string) []verify.Point {
@@ -96,11 +114,29 @@ func weeklyLevels(s verify.Series, ids []int64, base []float64, metric string) [
 	return points
 }
 
-// With two equal halves both CUSUM passes can start at the first
-// reading. The odd prefix breaks this tie, as in the original post scan.
+// Keep the original full and prefix scans. A transition can trigger alarms
+// from both ends without either scan locating an interior cut. For a full
+// alarm also compare the two fixed halves using the same median shift test
+// as verify.levelShift. This veto cannot select a new estimation window.
 func levelBreak(points []verify.Point, history []float64) bool {
 	cp := verify.ScanChangepoint(points, history)
 	n := len(points) - 1
-	return !cp.Scanned || cp.Fired || (len(points)%2 == 0 && n >= verify.MinCusumBuckets &&
-		verify.ScanChangepoint(points[:n], history).Fired)
+	if !cp.Scanned || cp.Fired || (len(points)%2 == 0 && n >= verify.MinCusumBuckets &&
+		verify.ScanChangepoint(points[:n], history).Fired) {
+		return true
+	}
+	half := len(points) / 2
+	if cp.Stat <= verify.CusumH || half < verify.MinCusumBuckets {
+		return false
+	}
+	center := func(run []verify.Point) float64 {
+		x := make([]float64, len(run))
+		for i, p := range run {
+			x[i] = p.V
+		}
+		return baseline.Robust(x, 0).Median
+	}
+	shift := center(points[len(points)-half:]) - center(points[:half])
+	se := 1.2533 * cp.Scale * math.Sqrt(2/float64(half))
+	return math.Abs(shift/se) >= verify.CusumConfirmZ
 }
