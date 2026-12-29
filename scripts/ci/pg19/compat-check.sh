@@ -3,7 +3,7 @@
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
 [[ ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[0-9]+$ ]]
-[[ ${GITHUB_REF:-} == refs/heads/codex/pg19-operator-c1 ]]
+[[ ${GITHUB_REF:-} == refs/heads/codex/pg19-journey-c1 ]]
 unset SAGE_TEST_DATABASE_URL SAGE_TEST_EXCLUSIVE_URL SAGE_TEST_SECOND_CLUSTER_URL
 unset PG_SAGE_CI_CONF ASTRA_UPGRADE_PEER
 unset PGHOST PGPORT PGUSER PGDATABASE PGDATA PGOPTIONS PGSERVICE PGSERVICEFILE
@@ -225,9 +225,9 @@ SQL
 
 sample() {
   local filter status=0
-  printf '%s\n' TestPG19OperatorReadback > "$dir/started"
+  printf '%s\n' TestPG19BriefPage > "$dir/started"
   cd sidecar
-  filter='^TestPG19OperatorReadback$'
+  filter='^TestPG19BriefPage$'
   go version
   go test -cover -count=1 -json -coverprofile="$dir/cover.out" -timeout 8m \
     -p 2 -parallel 2 -run "$filter" ./internal/api \
@@ -246,6 +246,7 @@ sample() {
       ([.[] | select(.Action == "pass" and (.Test|not)) | .Package] | sort ==
       ["github.com/pg-sage/sidecar/internal/api"])' \
       "$dir/events.log" >/dev/null; then status=1; fi
+  show_layout
   go tool cover -func="$dir/cover.out" | grep -E '/api/upgrade|^total:'
   return "$status"
 }
@@ -273,6 +274,46 @@ retire_pair() {
   exit "$rc"
 }
 
+build_brief_page() {
+  local overlay=sidecar/internal/api/brief_page_test.go
+  local files=scripts/ci/pg19
+  [[ ! -e "$overlay" && ! -e sidecar/web/brief-view && ! -e sidecar/web/brief-capture ]]
+  [[ ! -e sidecar/web/brief-driver.mjs && ! -e sidecar/web/brief-build.mjs ]]
+  ASTRA_BROWSER_BIN=$(command -v google-chrome)
+  export ASTRA_BROWSER_BIN
+  "$ASTRA_BROWSER_BIN" --version
+  cp "$files/brief_page_test.go.txt" "$overlay"
+  mkdir sidecar/web/brief-view sidecar/web/brief-capture
+  cp "$files/brief-index.html" sidecar/web/brief-view/index.html
+  cp "$files/brief-entry.jsx" sidecar/web/brief-view/entry.jsx
+  cp "$files"/brief-{driver,build}.mjs sidecar/web/
+  export ASTRA_PAGE_DIR="$dir/render"
+  export ASTRA_PAGE_DRIVER="$PWD/sidecar/web/brief-driver.mjs"
+  [[ ! -e "$ASTRA_PAGE_DIR" ]]
+  (
+    cd sidecar/web
+    node --version
+    sha256sum package-lock.json src/pages/UpgradePage.jsx brief-driver.mjs
+    npm ci --no-audit --no-fund
+    ./node_modules/.bin/eslint src/pages/UpgradePage.jsx brief-view/entry.jsx
+    node brief-build.mjs
+    [[ -s "$ASTRA_PAGE_DIR/index.html" ]]
+  )
+}
+
+show_layout() {
+  local width file
+  if (( major != 18 )); then return 0; fi
+  for width in 390 1280; do
+    file="web/brief-capture/$width.jpg"
+    if [[ -s "$file" && $(stat -c %s "$file") -le 350000 ]]; then
+      sha256sum "$file"
+      base64 -w 2048 "$file" | sed "s/^/LAYOUT $width /"
+    fi
+  done
+}
+
+build_brief_page
 trap retire_pair EXIT
 start_sample
 primary_id=$member_id

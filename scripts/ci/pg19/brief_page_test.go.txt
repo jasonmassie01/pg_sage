@@ -1,0 +1,439 @@
+//go:build linux
+
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	uc "github.com/pg-sage/sidecar/internal/upgradecheck"
+)
+
+const bpAddress = "127.0.0.1:56043"
+
+type bpChoice struct{ method, peer string }
+
+var bpChoices = [...]bpChoice{
+	{uc.PGUpgrade, ""},
+	{uc.PGUpgrade, "peer19"},
+	{uc.Logical, "peer19"},
+	{uc.BlueGreen, "peer19"},
+	{uc.Logical, "peer19"},
+	{uc.Logical, "wrong"},
+	{uc.Logical, "peer19"},
+}
+
+type bpBrowser struct {
+	Browser            string   `json:"browser"`
+	Version            string   `json:"version"`
+	Major              int      `json:"major"`
+	Views              int      `json:"views"`
+	Mixed              int      `json:"mixed"`
+	Unknown            int      `json:"unknown"`
+	Warn               int      `json:"warn"`
+	PageErrors         int      `json:"pageErrors"`
+	HorizontalOverflow int      `json:"horizontalOverflow"`
+	Methods            []string `json:"methods"`
+}
+
+type bpStep struct {
+	Method, Peer, Alias, Database string
+	Major, Newest, Target         int
+	U2                            uc.Status
+	Total, Blocked                int
+	Unknown, TypeWarning, Split   bool
+	Saved                         int64
+	Stored                        bool
+	Hash                          string
+	Matched                       bool
+}
+
+type bpEvidence struct {
+	Primary, PG            int
+	SourceID, PeerID       string
+	Empty, Prepared, Value string
+	History                int
+	Unchanged, PeerClean   bool
+	Steps                  []bpStep
+	Browser                bpBrowser
+}
+
+// The fleet aliases point only at the two empty-template fixtures. Every
+// brief uses the application's real facts, readiness, clock and persistence.
+func bpHandler(src, dst opDatabase) http.Handler {
+	d := upgradeBriefDeps{
+		pool: func(name string) (*pgxpool.Pool, error) {
+			if name != "shop" {
+				return nil, errLintNoDatabase
+			}
+			return src.pool, nil
+		},
+		member: func(name string) (*pgxpool.Pool, error) {
+			switch name {
+			case "peer19":
+				return dst.pool, nil
+			case "wrong":
+				return src.pool, nil
+			default:
+				return nil, errUnknownTargetDatabase
+			}
+		},
+		provider: func(string) string { return "self-managed" },
+		options: func(ctx context.Context, name string, pool *pgxpool.Pool) uc.BriefOptions {
+			return upgradeBriefOptions(ctx, nil, name, pool)
+		},
+		build: uc.BuildBrief, store: uc.StoreBrief,
+		slots: make(chan struct{}, upgradeReadinessSlots),
+	}
+	mux := http.NewServeMux()
+	mux.Handle("GET "+upgradeBriefPath, upgradeBriefHandler(d))
+	return mux
+}
+
+func (q bpChoice) accepts(r *http.Request) bool {
+	want := url.Values{"method": {q.method}}
+	if q.peer != "" {
+		want.Set("target_database", q.peer)
+	}
+	got, err := url.ParseQuery(r.URL.RawQuery)
+	return err == nil && r.Method == http.MethodGet && r.ContentLength == 0 &&
+		r.URL.EscapedPath() == "/api/v1/databases/shop/upgrade-brief" &&
+		reflect.DeepEqual(got, want)
+}
+
+type bpTraffic struct {
+	t           *testing.T
+	static, api http.Handler
+	mu          sync.Mutex
+	views       []upgradeBriefView
+}
+
+// Record only the typed wire response. Reject overlapping reads, extra calls,
+// failed stores and requests that silently pin the default target version.
+func (p *bpTraffic) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !strings.HasPrefix(r.URL.Path, "/api/") {
+		p.static.ServeHTTP(w, r)
+		return
+	}
+	if !p.mu.TryLock() {
+		p.t.Error("overlapping browser API calls")
+		http.Error(w, "overlap", http.StatusConflict)
+		return
+	}
+	defer p.mu.Unlock()
+	i := len(p.views)
+	if i >= len(bpChoices) || !bpChoices[i].accepts(r) {
+		p.t.Errorf("unexpected browser API request at step %d", i+1)
+		http.Error(w, "unexpected request", http.StatusBadRequest)
+		return
+	}
+	rec := httptest.NewRecorder()
+	started := time.Now()
+	p.api.ServeHTTP(rec, r)
+	var v upgradeBriefView
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &v) != nil ||
+		v.BuiltAt.Before(started) || v.BuiltAt.After(time.Now()) ||
+		!v.Stored || v.BriefID != int64(i+1) || v.StoreError != "" || v.StoredAt.IsZero() {
+		p.t.Errorf("invalid browser response or failed save at step %d (HTTP %d)", i+1, rec.Code)
+		http.Error(w, "invalid response", http.StatusInternalServerError)
+		return
+	}
+	p.views = append(p.views, v)
+	for k, values := range rec.Header() {
+		w.Header()[k] = values
+	}
+	w.WriteHeader(rec.Code)
+	if _, err := w.Write(rec.Body.Bytes()); err != nil {
+		p.t.Errorf("transmit browser response at step %d: %T", i+1, err)
+	}
+}
+
+func bpStatic(t *testing.T) http.Handler {
+	t.Helper()
+	temp, dir := os.Getenv("RUNNER_TEMP"), os.Getenv("ASTRA_PAGE_DIR")
+	if os.Getenv("GITHUB_ACTIONS") != "true" || !filepath.IsAbs(temp) || !filepath.IsAbs(dir) {
+		t.Fatal("expected a hosted job and absolute scratch directories")
+	}
+	base, err := filepath.EvalSymlinks(temp)
+	page, pageErr := filepath.EvalSymlinks(dir)
+	rel, relErr := filepath.Rel(base, page)
+	if err != nil || pageErr != nil || relErr != nil || rel == "." || !filepath.IsLocal(rel) {
+		t.Fatal("expected a dedicated page directory under the job's temporary directory")
+	}
+	root, err := os.OpenRoot(page)
+	if err != nil {
+		t.Fatalf("open static page directory: %T", err)
+	}
+	t.Cleanup(func() {
+		if err := root.Close(); err != nil {
+			t.Errorf("close static page directory: %T", err)
+		}
+	})
+	index, err := root.Stat("index.html")
+	if err != nil || !index.Mode().IsRegular() || index.Size() == 0 {
+		t.Fatal("missing built page entry point")
+	}
+	return http.FileServerFS(root.FS())
+}
+
+type bpOutput struct{ buf bytes.Buffer }
+
+func (o *bpOutput) Write(p []byte) (int, error) {
+	if o.buf.Len()+len(p) > 2048 {
+		return 0, errors.New("excess browser output")
+	}
+	return o.buf.Write(p)
+}
+
+func bpCommand(t *testing.T, ctx context.Context, major int) *exec.Cmd {
+	t.Helper()
+	driver, bin := os.Getenv("ASTRA_PAGE_DRIVER"), os.Getenv("ASTRA_BROWSER_BIN")
+	if !filepath.IsAbs(driver) || filepath.Ext(driver) != ".mjs" || !filepath.IsAbs(bin) {
+		t.Fatal("expected the absolute page driver and browser paths")
+	}
+	home := t.TempDir()
+	cmd := exec.CommandContext(ctx, "node", driver, strconv.Itoa(major), bin)
+	cmd.Dir = home
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home,
+		"TMPDIR=" + home, "LANG=C.UTF-8", "CI=true"}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	cmd.WaitDelay = 4 * time.Second
+	return cmd
+}
+
+func bpDecode(t *testing.T, line string, major int) bpBrowser {
+	t.Helper()
+	got := bpBrowser{PageErrors: -1, HorizontalOverflow: -1}
+	line = strings.TrimSuffix(line, "\n")
+	dec := json.NewDecoder(strings.NewReader(line))
+	dec.DisallowUnknownFields()
+	version := regexp.MustCompile(`^[1-9][0-9]{0,3}(\.[0-9]{1,8}){3}$`)
+	if strings.ContainsAny(line, "\r\n") || dec.Decode(&got) != nil ||
+		dec.Decode(new(json.RawMessage)) != io.EOF || got.Browser != "chromium" ||
+		!version.MatchString(got.Version) || got.Major != major || got.Views != len(bpChoices) ||
+		got.Mixed != 4 || got.Unknown != 2 || got.Warn != 1 || got.PageErrors != 0 ||
+		got.HorizontalOverflow != 0 || len(got.Methods) != len(bpChoices) {
+		t.Fatal("missing or invalid browser observations")
+	}
+	for i, q := range bpChoices {
+		if got.Methods[i] != q.method {
+			t.Fatalf("unexpected browser method at step %d", i+1)
+		}
+	}
+	return got
+}
+
+func (p *bpTraffic) drive(t *testing.T, src opDatabase) bpBrowser {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(src.ctx, 100*time.Second)
+	defer cancel()
+	cmd := bpCommand(t, ctx, src.major)
+	var out, diag bpOutput
+	cmd.Stdout, cmd.Stderr = &out, &diag
+	listener, err := net.Listen("tcp4", bpAddress)
+	if err != nil {
+		t.Fatalf("paired page listener must be available on %s: %T", bpAddress, err)
+	}
+	server := &http.Server{
+		Handler: p, BaseContext: func(net.Listener) context.Context { return ctx },
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+		WriteTimeout: upgradeReadinessBudget + 5*time.Second, IdleTimeout: 10 * time.Second,
+		ErrorLog: log.New(io.Discard, "", 0),
+	}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(listener) }()
+	runErr := cmd.Run()
+	shutdown, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	if err := server.Shutdown(shutdown); err != nil {
+		if closeErr := server.Close(); closeErr != nil {
+			t.Errorf("force close page listener: %T", closeErr)
+		}
+		t.Fatalf("drain browser requests: %T", err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, http.ErrServerClosed) {
+			t.Fatalf("serve paired page: %T", err)
+		}
+	case <-shutdown.Done():
+		t.Fatal("page listener did not stop")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if runErr != nil || ctx.Err() != nil || len(p.views) != len(bpChoices) || t.Failed() {
+		hint := regexp.MustCompile(`^BRIEFPAGE_DRIVER step=[0-7] check=[A-Za-z0-9_-]{1,40}$`)
+		t.Fatalf("browser failed after %d responses (%T) %s", len(p.views), runErr,
+			hint.FindString(strings.TrimSpace(diag.buf.String())))
+	}
+	return bpDecode(t, out.buf.String(), src.major)
+}
+
+// A missing peer has no target inventory. No empty list can stand in for
+// an unread target, and the checklist must disclose the gap.
+func bpMissing(t *testing.T, r uc.Report, b opView, c opCatalog) opEvidence {
+	t.Helper()
+	u, ok := r.Check("U2")
+	path := b.ExtensionPath
+	e := opEvidence{U2: u.Status, Total: u.Total, Unknown: slices.Contains(b.Blockers.Unknown, "U2")}
+	e.require(ok && u.Status == uc.Unknown && u.Total == 2 && len(u.Rows) == 2 &&
+		!u.Incomplete && u.SQLState == "" && u.Title != "", "initial-verdict")
+	e.require(e.Unknown && b.Blockers.State == uc.SectionUnknown && path.SQLState == "" &&
+		path.State == uc.SectionUnknown && strings.HasPrefix(path.Reason, "no target_database") &&
+		strings.Contains(u.Reason, path.Reason), "initial-reason")
+	e.checkGroup(b, u, false)
+	if len(u.Rows) != 2 || len(path.Items) != 2 || len(b.Checklist) != 7 {
+		t.Fatal("incomplete initial extension inventory or checklist")
+	}
+	first, next := b.Checklist[0], b.Checklist[1]
+	e.require(first.Step == "resolve_blockers" && strings.Count(first.Detail, "U2") == 1 &&
+		!strings.Contains(first.Detail, uc.NoBlockersFound) && next.Step == "extension_path" &&
+		strings.Contains(next.Detail, path.Reason), "initial-checklist")
+	for i, name := range []string{"astra_patch", "hstore"} {
+		item, row := path.Items[i], u.Rows[i]
+		version := []string{"1.0", c.version}[i]
+		e.require(item.Extension == name && item.InstalledVersion == version &&
+			item.TargetVersions == nil && !item.Blocker && item.Path == "unknown" &&
+			row["extension"] == name && row["installed_version"] == version &&
+			row["target"] == "" && row["plan"] == "" &&
+			strings.Count(next.Detail, name+" "+version+": unknown") == 1, "initial-inventory")
+	}
+	return e
+}
+
+// Compare the wire plan to an independent live readiness run. A warning
+// is visible in the report even though it has no row in the brief's blockers.
+func bpInspect(t *testing.T, s opTrial, q bpChoice, v upgradeBriefView) bpStep {
+	t.Helper()
+	src := s.src
+	target := uc.Target{Method: q.method, Major: 19, Provider: "self-managed"}
+	opts := uc.Options{TargetDatabase: q.peer}
+	switch q.peer {
+	case "peer19":
+		opts.TargetDB = s.dst.pool
+	case "wrong":
+		opts.TargetDB = src.pool
+	}
+	ctx, cancel := context.WithTimeout(src.ctx, upgradeReadinessBudget)
+	defer cancel()
+	r, err := uc.Run(ctx, src.pool, target, opts)
+	if err != nil || r.Target != target || r.Database != src.name || r.SourceMajor != src.major ||
+		r.SourceVersionNum != v.Source.VersionNum || r.TargetDatabase != q.peer ||
+		v.Source.Major != src.major || v.Target.Major != 19 || v.NewestMajor != 19 ||
+		v.Database != src.name || v.RequestedDatabase != "shop" || v.TargetDatabase != q.peer ||
+		v.Method != q.method || v.Provider != target.Provider || v.BuiltAt.IsZero() {
+		t.Fatalf("readiness or wire identity mismatch for %s/%s: %T", q.method, q.peer, err)
+	}
+	b := opView{Brief: v.Brief, ID: v.BriefID, Stored: &v.Stored, StoredAt: v.StoredAt}
+	e := opEvidence{PG: src.major, Method: q.method, Phase: q.peer}
+	if q.peer == "" {
+		e = bpMissing(t, r, b, s.catalog)
+	} else {
+		e.inspect(r, b, s.catalog)
+	}
+	if len(e.Errors) != 0 {
+		t.Fatalf("unexpected U2 evidence at row %d: %v", b.ID, e.Errors)
+	}
+	matched := src.matches(t, b)
+	if !matched {
+		t.Fatalf("stored typed brief differs at row %d", b.ID)
+	}
+	return bpStep{
+		Method: v.Method, Peer: v.TargetDatabase, Alias: v.RequestedDatabase,
+		Database: v.Database, Major: v.Source.Major, Newest: v.NewestMajor,
+		Target: v.Target.Major, U2: e.U2, Total: e.Total, Blocked: e.Blocked,
+		Unknown: e.Unknown, TypeWarning: e.TypeWarning, Split: e.Split,
+		Saved: v.BriefID, Stored: v.Stored, Hash: v.Hash, Matched: matched,
+	}
+}
+
+func bpHistory(t *testing.T, s opTrial, views []upgradeBriefView, e *bpEvidence) {
+	t.Helper()
+	const count = "SELECT count(*) FROM sage.upgrade_briefs"
+	err := s.src.pool.QueryRow(s.src.ctx, count).Scan(&e.History)
+	if err != nil || e.History != len(bpChoices) {
+		t.Fatalf("expected seven saved plans, found %d: %T", e.History, err)
+	}
+	for i, view := range views {
+		digest, err := hex.DecodeString(view.Hash)
+		if err != nil || len(digest) != 32 || view.Hash != strings.ToLower(view.Hash) {
+			t.Fatalf("invalid saved hash at step %d", i+1)
+		}
+		for j, prior := range views[:i] {
+			if (view.Hash == prior.Hash) != (bpChoices[i] == bpChoices[j]) {
+				t.Fatalf("unexpected hash relationship at steps %d and %d", j+1, i+1)
+			}
+		}
+		e.Steps = append(e.Steps, bpInspect(t, s, bpChoices[i], view))
+	}
+}
+
+func bpRow(t *testing.T, src opDatabase) string {
+	t.Helper()
+	const q = "SELECT xmin::text || '/' || ctid::text FROM public.rx_data WHERE k = $1"
+	var tag string
+	if err := src.pool.QueryRow(src.ctx, q, 19).Scan(&tag); err != nil || tag == "" {
+		t.Fatalf("identify live source tuple: %T", err)
+	}
+	return tag
+}
+
+// One serial browser history. TestBriefDB_ConcurrentStoreKeepsOneRow covers
+// concurrent stores. The first and sixth reads cover absent and wrong-major peers.
+func TestPG19BriefPage(t *testing.T) {
+	static := bpStatic(t)
+	primary, src, dst := opDatabases(t)
+	opSeed(t, src)
+	c := opCatalogRead(t, src, dst)
+	before := bpRow(t, src)
+	e := bpEvidence{Primary: primary, PG: src.major, SourceID: src.id,
+		PeerID: dst.id, Value: c.value.color}
+	e.Empty = opReplay(t, dst, c.value, false)
+	c.unchanged(t, src, dst)
+	e.Prepared = opReplay(t, dst, c.value, true)
+	c.unchanged(t, src, dst)
+	p := bpTraffic{t: t, static: static, api: bpHandler(src, dst)}
+	e.Browser = p.drive(t, src)
+	bpHistory(t, opTrial{src: src, dst: dst, catalog: c}, p.views, &e)
+	c.unchanged(t, src, dst)
+	if bpRow(t, src) != before || opStamp(t, src.pool.QueryRow(src.ctx, opIdentitySQL)) !=
+		src.opIdentity || opStamp(t, dst.pool.QueryRow(dst.ctx, opIdentitySQL)) != dst.opIdentity {
+		t.Fatal("source tuple or paired server identity changed")
+	}
+	e.Unchanged, e.PeerClean = true, true
+	data, err := json.Marshal(e)
+	if err != nil || t.Failed() {
+		t.Fatal("incomplete paired page evidence")
+	}
+	t.Logf("BRIEFPAGE %s", data)
+}
