@@ -19,7 +19,8 @@ func admitAll(t *testing.T, w whatIfValidator, recs []Recommendation) (
 		opt.whatIf = w
 	}
 	tc := sampleTableContext()
-	tc.WriteRateKnown = true
+	// The positive control assumes a full day of measured activity.
+	tc.WriteRateKnown, tc.writeDays = true, 1
 	var accepted []Recommendation
 	rejected := 0
 	for _, rec := range recs {
