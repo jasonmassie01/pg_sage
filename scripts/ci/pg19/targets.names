@@ -65,6 +65,7 @@ all TestPG19SettingEvidenceSources
 all TestPG19SettingTransferModes
 all TestPG19SettingsSampleIdentities
 all TestPG19TemporaryRoutineScope
+all TestPG19TypeLookupAtScale
 all TestPG19UpgradeMonitorScopeAndTransitions
 all TestPG19UpgradePublishedSupportOnly
 all TestPG19UpgradeSettingsLimitAndCancellation

@@ -3,7 +3,7 @@
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
 [[ ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[0-9]+$ ]]
-[[ ${GITHUB_REF:-} == refs/heads/codex/pg19-upgrade-c1 ]]
+[[ ${GITHUB_REF:-} == refs/heads/codex/pg19-catalog-c1 ]]
 unset SAGE_TEST_DATABASE_URL SAGE_TEST_EXCLUSIVE_URL SAGE_TEST_SECOND_CLUSTER_URL
 unset PG_SAGE_CI_CONF ASTRA_UPGRADE_PEER
 unset PGHOST PGPORT PGUSER PGDATABASE PGDATA PGOPTIONS PGSERVICE PGSERVICEFILE
@@ -162,7 +162,7 @@ verify_endpoint() {
   active=$("${direct[@]}" -c 'SHOW data_directory')
   [[ $active == "$data" || $active == "$data/"* ]]
   root=$(docker container inspect --format '{{json .HostConfig.Tmpfs}}' "$1")
-  jq -e --arg path "$data" 'keys == [$path] and .[$path] == "rw,size=768m"' <<<"$root"
+  jq -e --arg path "$data" 'keys == [$path] and .[$path] == "rw,size=3072m"' <<<"$root"
   type=$(docker exec "$1" stat -f -c %T "$active")
   [[ "$type" == tmpfs ]]
   echo "CHECK data $active $type"
@@ -181,7 +181,7 @@ start_sample() {
   export POSTGRES_PASSWORD
   docker create --cidfile "$dir/container" --pull=never --name "$name" \
     --label "$label" -p "127.0.0.1:$port:5432" -e POSTGRES_PASSWORD \
-    --shm-size=256m --tmpfs "$data:rw,size=768m" "$image"
+    --shm-size=256m --tmpfs "$data:rw,size=3072m" "$image"
   id=$(<"$dir/container")
   [[ $id =~ ^[0-9a-f]{64}$ ]]
   mounts=$(docker container inspect --format '{{json .Mounts}}' "$id")
@@ -225,7 +225,7 @@ SQL
 
 select_cases() {
   local all=scripts/ci/pg19/targets.names
-  [[ $(wc -l < "$all") -eq 119 ]]
+  [[ $(wc -l < "$all") -eq 120 ]]
   LC_ALL=C sort -cu "$all"
   if grep -nEv '^(all|before18|icu) Test[A-Za-z0-9_]+$' "$all"; then return 1; fi
   awk -v pg="$major" '
@@ -237,9 +237,9 @@ select_cases() {
     { print "CHECK excluded by version " $0 > "/dev/stderr" }
   ' "$all" | LC_ALL=C sort > "$dir/names"
   LC_ALL=C sort -cu "$dir/names"
-  local expected=109
-  if (( major < 18 )); then expected=119; fi
-  if (( major == 14 )); then expected=118; fi
+  local expected=110
+  if (( major < 18 )); then expected=120; fi
+  if (( major == 14 )); then expected=119; fi
   [[ $(wc -l < "$dir/names") -eq $expected ]]
   {
     cat "$dir/names"
@@ -305,7 +305,7 @@ start_sample
 primary_id=$member_id
 start_peer
 [[ $primary_id != "$member_id" ]]
-for fixture in pair inventory paired_store paths judge variants receiver gaps fresh; do
+for fixture in pair inventory paired_store paths judge variants receiver gaps fresh type_cost; do
   test_file="sidecar/internal/upgradecheck/pg19_${fixture}_db_test.go"
   [[ ! -e $test_file ]]
   cp "scripts/ci/pg19/$fixture.go.txt" "$test_file"

@@ -1,8 +1,8 @@
-name: PostgreSQL 19 upgrade planning
+name: PostgreSQL 19 catalog cost
 
 on:
   push:
-    branches: [codex/pg19-upgrade-c1]
+    branches: [codex/pg19-catalog-c1]
 
 permissions:
   contents: read
@@ -24,7 +24,7 @@ jobs:
         with:
           go-version-file: sidecar/go.mod
           cache: false
-      - name: Check upgrade planning and provider support on a temporary server
+      - name: Check upgrade advice with a scaled source catalog
         shell: bash
         env:
           PG_MAJOR: ${{ matrix.pg }}
