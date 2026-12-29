@@ -12,6 +12,41 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  advice:
+    if: >-
+      github.repository == 'jasonmassie01/pg_sage' &&
+      github.event.repository.visibility == 'public' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          sparse-checkout: sidecar
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache: false
+      - name: Check mixed setting advice with synthetic rows only
+        shell: bash
+        working-directory: sidecar
+        run: |
+          set -euo pipefail
+          [[ $RUNNER_ENVIRONMENT == github-hosted && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          unset PGHOST PGPORT PGUSER PGDATABASE PGDATA PGOPTIONS PGSERVICE PGSERVICEFILE
+          unset SAGE_TEST_DATABASE_URL SAGE_TEST_SECOND_CLUSTER_URL SAGE_TEST_EXCLUSIVE_URL
+          out=$RUNNER_TEMP/advice
+          result=0
+          go test -count=1 -json -cover -coverprofile="$out.cover" -timeout 2m -p 2 \
+            -run '^TestLockSetting(Explicit|Mixed|Partial|Bound)$' \
+            ./internal/upgradecheck | tee "$out.json" || result=$?
+          if grep -E 'SKIP|TODO|PENDING' "$out.json"; then result=1; fi
+          if [[ -s "$out.cover" ]]; then
+            go tool cover -func="$out.cover" | grep -E 'settingVerdict|effectiveRisks|^total:'
+          fi
+          echo "ADVICE status=$result"
+          exit "$result"
   pilot:
     if: >-
       github.repository == 'jasonmassie01/pg_sage' &&
