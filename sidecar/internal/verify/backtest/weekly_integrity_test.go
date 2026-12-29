@@ -122,7 +122,72 @@ func weeklyEdgeShape(history, next []float64) string {
 	if outside(next[0], next[1:]) {
 		return "at the first new reading differs from the rest of that run"
 	}
+	return weeklyMixedEdge(history, next)
+}
+
+// A persistent shift can mix calls at either side of a silent gap, in
+// at most one observation. Hold both out. Compare prices in linear units
+// so the price of a mixed bucket is the call-weighted price of its parts.
+// This additional veto cannot resolve two separate changes on the same
+// noisy stream. Keep the break, absolute variation and direction checks.
+func weeklyMixedEdge(history, next []float64) string {
+	n := len(next)
+	k := len(history) - n
+	if n < 3 || k < 0 || k%n != 0 {
+		return "has incomplete runs at the weekly boundary"
+	}
+	var low, high float64
+	for i := 0; i < k; i += n {
+		older := weeklyInterior(history[i : i+n])
+		low, high = min(low, older.low), max(high, older.high)
+	}
+	prior := weeklyInterior(history[k : len(history)-1])
+	post := weeklyInterior(next[1:])
+	a := prior.outside(history[len(history)-1], low, high)
+	b := post.outside(next[0], low, high)
+	if a && (!b || prior.spread == 0) {
+		return "at the last prior reading differs from that run's price range"
+	}
+	if b && (!a || post.spread == 0) {
+		return "at the first new reading differs from that run's price range"
+	}
 	return ""
+}
+
+type weeklyRange struct {
+	origin, center, spread float64
+	low, high              float64
+}
+
+// Compare a job to its own level and variation. Older jobs supply only
+// the shape of fluctuations, never their magnitude. Normalize on the
+// first interior price to avoid large units dominating the calculation.
+func weeklyInterior(logPrices []float64) weeklyRange {
+	r := weeklyRange{origin: logPrices[0]}
+	low, high, ss := 1.0, 1.0, 0.0
+	for i, v := range logPrices {
+		price := math.Exp(v - r.origin)
+		low, high = min(low, price), max(high, price)
+		delta := price - r.center
+		r.center += delta / float64(i+1)
+		ss += delta * (price - r.center)
+	}
+	r.spread = math.Sqrt(ss / float64(len(logPrices)))
+	if r.spread > 0 {
+		r.low = (low - r.center) / r.spread
+		r.high = (high - r.center) / r.spread
+	}
+	return r
+}
+
+func (r weeklyRange) outside(edge, low, high float64) bool {
+	price := math.Exp(edge - r.origin)
+	bottom := r.center + r.spread*min(low, r.low)
+	top := r.center + r.spread*max(high, r.high)
+	if !(top > 0 && price > 0) || math.IsInf(price, 0) || math.IsInf(top, 0) {
+		return true
+	}
+	return (bottom > 0 && weeklyPct(price/bottom) < 0) || weeklyPct(price/top) > 0
 }
 
 // Use successive log differences within runs only. They retain alternating
