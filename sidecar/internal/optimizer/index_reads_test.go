@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pg-sage/sidecar/internal/collector"
 )
@@ -59,9 +60,24 @@ func TestIndexWorkPerTable(t *testing.T) {
 
 func TestIndexWorkPreservesImpactGate(t *testing.T) {
 	o := New(nil, admissionConfig(), admitNoLog)
-	ts := collector.TableStats{SchemaName: "app", RelName: "ev", NTupIns: 50, IdxScan: 5}
-	snap := &collector.Snapshot{Indexes: []collector.IndexStats{indexActivity("ev", 5, 200)}}
-	tc := baseContext(snap, ts, nil, false)
+	// Both cases start with the same empty, newly indexed table.
+	start := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	ts := collector.TableStats{SchemaName: "app", RelName: "ev", RelID: 8}
+	idx := indexActivity("ev", 5, 0)
+	idx.IdxScan = 0
+	prev := &collector.Snapshot{CollectedAt: start, Tables: []collector.TableStats{ts},
+		Indexes: []collector.IndexStats{idx}}
+	prev.System.RelationStatsEpoch = start
+	prev.ObserveRelations(nil)
+	ts.NTupIns, ts.IdxScan = 50, 5
+	measure := func(totals collector.TableStats) TableContext {
+		snap := &collector.Snapshot{CollectedAt: start.Add(time.Hour), System: prev.System,
+			Tables:  []collector.TableStats{totals},
+			Indexes: []collector.IndexStats{indexActivity("ev", 5, 200)}}
+		snap.ObserveRelations(prev)
+		return baseContext(snap, snap.Tables[0], nil, false)
+	}
+	tc := measure(ts)
 	if tc.WriteRate != 20 || tc.Workload != "oltp_read" || o.minImprovePct(tc) != 15 {
 		t.Errorf("rate %v label %q minimum %v", tc.WriteRate, tc.Workload, o.minImprovePct(tc))
 	}
@@ -76,7 +92,7 @@ func TestIndexWorkPreservesImpactGate(t *testing.T) {
 		t.Fatalf("exactly at floor: %+v refused %t", got, refused)
 	}
 	ts.IdxTupFetch = 200
-	tc = baseContext(snap, ts, nil, false)
+	tc = measure(ts)
 	if got := o.minImprovePct(tc); got != 10 {
 		t.Errorf("enough heap reads: floor %v, want 10", got)
 	}
