@@ -149,8 +149,10 @@ func scheduleStep(
 			next.Payload = entry.Payload
 		}
 		step.State = next
+		// A different upgrade episode exits before applying the decision.
+		// A matching one needs the same receipt clock as an ordinary finding.
 		step.restoreCooldown = step.Closing && evt.Type == "finding_resolved" &&
-			!subscriptionClosure(evt) && !stampedRecovery(evt)
+			!subscriptionClosure(evt)
 	}
 	if !dec.Suppressed {
 		entry.NextAttemptAt = dec.At
