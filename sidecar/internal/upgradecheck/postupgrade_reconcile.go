@@ -153,7 +153,9 @@ func (d *postUpgradeDraft) checkExistingWork(ctx context.Context, conn *pgxpool.
 		keys[i] = f.Ident
 	}
 	const checked = `SELECT object_identifier FROM sage.findings WHERE category=$1
-        AND status='open' AND object_identifier=ANY($2::text[]) ORDER BY id LIMIT 1`
+        AND object_identifier=ANY($2::text[]) AND (status='open' OR
+            (status='suppressed' AND (suppressed_until IS NULL OR suppressed_until>now())))
+        ORDER BY id LIMIT 1`
 	var conflict string
 	err := conn.QueryRow(ctx, Tag+checked, PostUpgradeCategory, keys).Scan(&conflict)
 	if errors.Is(err, pgx.ErrNoRows) {

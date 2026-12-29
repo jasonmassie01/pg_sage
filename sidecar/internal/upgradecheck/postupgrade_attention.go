@@ -68,7 +68,7 @@ func recordUpgradeReview(ctx context.Context, conn *pgxpool.Conn, in postUpgrade
 		}
 		// Only a durable proposal can supersede the earlier manual handoff.
 		_, err := conn.Exec(ctx, Tag+`UPDATE sage.findings SET
-            detail=(detail - 'pending_review') || '{"awaiting_proposal":true}'::jsonb
+            detail=detail || '{"awaiting_proposal":true}'::jsonb
             WHERE category=$1 AND object_identifier=$2 AND status='open'
             AND detail->>'operator_only'='true'`,
 			manualUpgradeCategory, id)
@@ -109,14 +109,14 @@ func settleUpgradeReview(ctx context.Context, conn *pgxpool.Conn, database strin
 	defer cancel()
 	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		publish, owned, err := receiptState(ctx, tx, database, ch, id)
-		if err != nil || owned {
+		if err != nil {
 			return err
 		}
-		if !publish {
+		if !publish && !owned {
 			return retainUpgradeWork(ctx, tx, ch, id)
 		}
 		_, err = tx.Exec(ctx, Tag+publishUpgradeWork, manualUpgradeCategory, reviewIdentifier(ch),
-			id, PostUpgradeCategory)
+			id, PostUpgradeCategory, owned)
 		return err
 	})
 	if err != nil {
@@ -125,20 +125,29 @@ func settleUpgradeReview(ctx context.Context, conn *pgxpool.Conn, database strin
 	return nil
 }
 
+// A plan already accepted by the owner needs a receipt, never a second
+// suggestion to perform the same work independently of the plan engine.
 const publishUpgradeWork = `WITH citations AS (
-        UPDATE sage.findings f SET status='open', recommended_sql=s.proposed_sql
+        UPDATE sage.findings f SET
+            status=CASE WHEN $5 THEN 'resolved' ELSE 'open' END,
+            recommended_sql=CASE WHEN $5 THEN '' ELSE s.proposed_sql END,
+            resolved_at=CASE WHEN $5 THEN now() ELSE NULL END,
+            detail=CASE WHEN $5 THEN f.detail || '{"resolved_reason":"handled_in_plan"}'::jsonb
+                ELSE f.detail END
         FROM sage.plan_step s WHERE s.plan_id=$3 AND f.id=s.finding_id
           AND f.status='pending_proposal' AND f.category=$4 AND f.recommended_sql=''
-          AND f.action_log_id IS NULL
+          AND f.action_log_id IS NULL AND f.acted_on_at IS NULL
     ) UPDATE sage.findings SET
-        status=CASE WHEN detail ? 'pending_review' THEN 'open' ELSE 'resolved' END,
-        resolved_at=CASE WHEN detail ? 'pending_review' THEN NULL ELSE now() END,
-        title=coalesce(detail#>>'{pending_review,title}',title),
-        recommendation=coalesce(detail#>>'{pending_review,recommendation}',recommendation),
-        detail=CASE WHEN detail ? 'pending_review'
-            THEN detail#>'{pending_review,detail}'
-            ELSE (detail - 'awaiting_proposal') ||
+        status=CASE WHEN detail ? 'awaiting_proposal' THEN 'resolved' ELSE 'open' END,
+        resolved_at=CASE WHEN detail ? 'awaiting_proposal' THEN now() ELSE NULL END,
+        title=CASE WHEN detail ? 'awaiting_proposal' THEN title
+            ELSE detail#>>'{pending_review,title}' END,
+        recommendation=CASE WHEN detail ? 'awaiting_proposal' THEN recommendation
+            ELSE detail#>>'{pending_review,recommendation}' END,
+        detail=CASE WHEN detail ? 'awaiting_proposal'
+            THEN (detail - 'awaiting_proposal' - 'pending_review') ||
                 jsonb_build_object('resolved_reason','superseded_by_proposal')
+            ELSE detail#>'{pending_review,detail}'
             END || jsonb_build_object('proposal_id',$3::bigint)
         WHERE category=$1 AND object_identifier=$2 AND status='open'
           AND detail->>'operator_only'='true' AND recommended_sql=''
