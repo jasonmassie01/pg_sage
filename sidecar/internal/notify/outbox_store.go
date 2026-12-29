@@ -57,6 +57,7 @@ type ScheduleStep struct {
 // The existing opening will carry the latest evidence when it can send.
 func (s *ScheduleStep) skipRepeat() {
 	s.Entry = nil
+	s.subscriptionPage = false
 	s.State.Reminders--
 }
 

@@ -69,7 +69,8 @@ func (p AlertPolicy) decideResolve(st *NotifyState, evt Event, now time.Time) De
 		return p.at(evt.Severity, now)
 	case !st.Open:
 		return suppressed("already resolved")
-	case st.LastSentAt.After(now):
+	// A future release for a repeat must not hide the earlier opening.
+	case st.LastSentAt.After(now) && (st.Reminders == 0 || st.FirstSentAt.After(now)):
 		return Decision{Suppressed: true, CancelPending: true, At: now,
 			Reason: "resolved before the deferred alert was delivered"}
 	}

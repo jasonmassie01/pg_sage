@@ -120,6 +120,9 @@ func (d *Dispatcher) Wake() {
 // The opening delivery was still waiting when the condition cleared.
 // Tell both facts, and cancel the old delivery in the same transaction.
 func combinedClose(step *ScheduleStep) error {
+	if step.State != nil && step.State.Reminders > 0 {
+		return nil // Cancelling a reminder does not make the original alert unseen.
+	}
 	evt, err := decodeEvent(step.Entry.Payload)
 	if err != nil {
 		return err
