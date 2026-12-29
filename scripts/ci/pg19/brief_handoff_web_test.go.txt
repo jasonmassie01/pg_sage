@@ -40,7 +40,11 @@ type hHit struct {
 }
 
 func (h *hTraffic) route(r *http.Request) string {
-	if r.Method != "GET" || r.URL.EscapedPath() != "/api/v1/databases/shop/upgrade-brief" {
+	path := hPath
+	if r.URL.Query().Has("view") {
+		path = hSaved
+	}
+	if r.Method != "GET" || r.URL.EscapedPath() != path {
 		return "unexpected"
 	}
 	want := []string{"method=pg_upgrade", hQuery, hQuery + "&revision=1",

@@ -4,6 +4,7 @@ import { chromium } from '@playwright/test'
 const major = Number(process.argv[2])
 const origin = 'http://127.0.0.1:56043'
 const api = '/api/v1/databases/shop/upgrade-brief'
+const saved = api + '/history'
 const physical = 'pg_upgrade'
 const database = 'astra_operator_source'
 const openLabel = 'Open saved checklist'
@@ -42,7 +43,8 @@ function check(ok, code) {
 
 function query(request) {
   const url = new URL(request.url())
-  if (url.pathname !== api || request.method() !== 'GET' || request.postData() !== null) {
+  const path = url.searchParams.has('view') ? saved : api
+  if (url.pathname !== path || request.method() !== 'GET' || request.postData() !== null) {
     return 'unexpected'
   }
   const q = url.searchParams
@@ -70,7 +72,7 @@ async function watch(context) {
   await context.route('**/*', route => {
     const request = route.request()
     const url = new URL(request.url())
-    const app = url.pathname === '/' || url.pathname === api || url.pathname.startsWith('/assets/')
+    const app = ['/', api, saved].includes(url.pathname) || url.pathname.startsWith('/assets/')
     if (url.origin === origin && app && request.method() === 'GET') return route.continue()
     audit.blocked++
     return route.abort()

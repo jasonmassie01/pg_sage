@@ -72,7 +72,8 @@ function planner() {
     expect(queue).toHaveLength(1)
     const call = queue.shift()
     const [path, query, ...extra] = call.url.split('?')
-    expect(path).toBe('/api/v1/databases/' + alias + '/upgrade-brief')
+    const live = '/api/v1/databases/' + alias + '/upgrade-brief'
+    expect(path).toBe(params.view ? live + '/history' : live)
     expect(extra).toHaveLength(0)
     const expected = Object.entries({ method: 'pg_upgrade', ...params })
     expect([...new URLSearchParams(query)].sort()).toEqual(expected.sort())

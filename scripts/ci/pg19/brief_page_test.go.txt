@@ -112,6 +112,13 @@ func bpHandler(src, dst opDatabase) http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.Handle("GET "+upgradeBriefPath, upgradeBriefHandler(d))
+	// Mirror a saved lookup only when this build actually registers that path.
+	registered := http.NewServeMux()
+	registerUpgradeBriefRoutes(registered, nil, nil)
+	_, pattern := registered.Handler(httptest.NewRequest("GET", hSaved, nil))
+	if pattern == "GET "+upgradeBriefPath+"/history" {
+		mux.Handle(pattern, upgradeBriefHandler(d))
+	}
 	return mux
 }
 

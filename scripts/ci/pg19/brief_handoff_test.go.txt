@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,7 +21,8 @@ import (
 	uc "github.com/pg-sage/sidecar/internal/upgradecheck"
 )
 
-const hPath = "/api/v1/databases/shop/upgrade-brief?"
+const hPath = "/api/v1/databases/shop/upgrade-brief"
+const hSaved = hPath + "/history"
 const hQuery = "view=handoff&method=pg_upgrade"
 const hMax = "9223372036854775807"
 
@@ -62,7 +64,16 @@ func hSchema(t *testing.T, dst opDatabase) {
 }
 
 func hGet(ctx context.Context, handler http.Handler, query string) *httptest.ResponseRecorder {
-	r := httptest.NewRequestWithContext(ctx, http.MethodGet, hPath+query, nil)
+	path := hPath
+	if strings.HasPrefix(query, "view=") || strings.HasPrefix(query, "revision=") {
+		path = hSaved
+	}
+	return hRequest(ctx, handler, path, query)
+}
+
+func hRequest(ctx context.Context, handler http.Handler,
+	path, query string) *httptest.ResponseRecorder {
+	r := httptest.NewRequestWithContext(ctx, http.MethodGet, path+"?"+query, nil)
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, r)
 	return w
