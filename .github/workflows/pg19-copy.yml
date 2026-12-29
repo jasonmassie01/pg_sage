@@ -1,0 +1,37 @@
+name: PostgreSQL 19 copy checks
+
+on:
+  push:
+    branches: [codex/pg19-copy-c1]
+
+permissions:
+  contents: read
+
+jobs:
+  copy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        pg: [18]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 956ad67325442f3e8d7f98cd8a4fb750517a5dbe
+          path: release-source
+          persist-credentials: false
+          sparse-checkout: sidecar
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache: false
+      - name: Check database and routine defaults on disposable copies
+        shell: bash
+        env:
+          PG_MAJOR: ${{ matrix.pg }}
+        run: bash scripts/ci/pg19/copy/run.sh
