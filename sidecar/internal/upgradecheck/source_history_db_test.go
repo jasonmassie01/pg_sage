@@ -116,18 +116,14 @@ func runHistoryCycles(t *testing.T, d liveDB, sink *historySink, peers int, read
 	ctx, cancel := context.WithTimeout(d.ctx, 30*time.Second)
 	var wg sync.WaitGroup
 	defer func() { cancel(); wg.Wait() }()
-	var running []*analyzer.Analyzer
+	var running []*historyCycle
 	for range peers {
 		cfg := config.DefaultConfig()
 		cfg.Collector.IntervalSeconds, cfg.Analyzer.IntervalSeconds = 3600, 3600
 		cfg.Safety.CPUCeilingPct = 100
-		log := func(level, msg string, _ ...any) {
-			if level == "ERROR" {
-				t.Log(msg)
-			}
-		}
-		c := collector.New(d.pool, cfg, version, log)
-		a := analyzer.New(d.pool, cfg, c, nil, nil, nil, nil, log)
+		h := &historyCycle{t: t, superseded: make(chan struct{}, 1)}
+		c := collector.New(d.pool, cfg, version, h.record)
+		a := analyzer.New(d.pool, cfg, c, nil, nil, nil, nil, h.record)
 		a.WithDatabaseName(d.name)
 		a.WithDispatcher(sink)
 		source := d.pool
@@ -137,15 +133,46 @@ func runHistoryCycles(t *testing.T, d liveDB, sink *historySink, peers int, read
 		m := NewMonitor(source, MonitorOptions{TargetMajor: max(19, d.major+1),
 			Due: func(int, time.Time) bool { return false }})
 		a.WithSupplementalDetector(m)
-		running = append(running, a)
+		h.a = a
+		running = append(running, h)
 		wg.Go(func() { c.Run(ctx) })
 		wg.Go(func() { a.Run(ctx) })
 	}
-	for _, a := range running {
+	for _, h := range running {
 		select {
-		case <-a.ReviewReady():
+		case <-h.a.ReviewReady():
+		case <-h.superseded:
+			if err := h.a.CheckAgain(ctx); err != nil {
+				t.Fatalf("follow-up cycle failed: %T", err)
+			}
 		case <-ctx.Done():
 			t.Fatalf("analyzer did not finish deferred cycle: %v", ctx.Err())
 		}
 	}
+}
+
+// The losing subscription inventory cannot emit ReviewReady. Ask that peer
+// for a new collection. All peer runs must succeed within the original deadline.
+type historyCycle struct {
+	t          *testing.T
+	a          *analyzer.Analyzer
+	superseded chan struct{}
+}
+
+func (h *historyCycle) record(level, msg string, args ...any) {
+	if level != "ERROR" {
+		return
+	}
+	for _, arg := range args {
+		e, ok := arg.(error)
+		if ok && strings.Contains(e.Error(), "superseded by another analyzer") {
+			h.t.Log("competing subscription inventory, require a new analysis")
+			select {
+			case h.superseded <- struct{}{}:
+			default:
+			}
+			return
+		}
+	}
+	h.t.Errorf("unexpected analyzer error at %s", msg)
 }
