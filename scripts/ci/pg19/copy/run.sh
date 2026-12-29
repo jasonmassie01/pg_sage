@@ -8,7 +8,7 @@ unset PGHOST PGPORT PGUSER PGDATABASE PGDATA PGOPTIONS PGSERVICE PGSERVICEFILE
 unset SAGE_TEST_DATABASE_URL SAGE_TEST_SECOND_CLUSTER_URL SAGE_TEST_EXCLUSIVE_URL
 readonly major=${PG_MAJOR:?missing source major}
 [[ $major =~ ^1[4-8]$ ]]
-readonly name="astra-path-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-pg$major"
+readonly name="astra-text-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-pg$major"
 readonly base=$PWD/scripts/ci/pg19/copy
 readonly dir="$RUNNER_TEMP/$name" label="astra.run=$name"
 readonly candidate=${GITHUB_SHA:?missing commit}
@@ -49,7 +49,7 @@ cleanup() {
 
 prepare() {
     cp "$base/Dockerfile" "$dir/image/"
-    cp -R "$base/physical-variant" "$dir/image/"
+    cp -R "$base/text-copy" "$dir/image/"
     docker build --pull --load --progress=plain --label "$label" --iidfile "$dir/iid" \
         --build-arg SOURCE="$major" "$dir/image"
     image=$(<"$dir/iid")
@@ -81,10 +81,10 @@ trial() {
     local index=$1 folder="$dir/trial-$1" result=0
     mkdir "$folder"
     launch "$index" "$folder"
-    echo "CHECK begin PG$major variant trial $index"
+    echo "CHECK begin PG$major text trial $index"
     timeout --kill-after=15 210 docker exec "$id" \
-        bash /opt/study/physical-variant/run.sh "$major" || result=$?
-    echo "CHECK end PG$major variant trial $index rc=$result"
+        bash /opt/study/text-copy/run.sh "$major" || result=$?
+    echo "CHECK end PG$major text trial $index rc=$result"
     retire
     if (( result != 0 )); then status=1; fi
 }

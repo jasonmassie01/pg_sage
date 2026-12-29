@@ -1,4 +1,4 @@
-name: PostgreSQL 19 extension transfers
+name: PostgreSQL 19 text search copies
 
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Compare extension transfer and update on disposable copies
+      - name: Compare application searches on disposable copies
         shell: bash
         env:
           PG_MAJOR: ${{ matrix.pg }}
