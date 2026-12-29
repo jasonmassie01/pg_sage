@@ -66,6 +66,7 @@ cleanup() {
 
 prepare() {
     cd "$base"
+    bash test-restore.sh "$dir/transcripts"
     python3 -B -m unittest -v test_observations 2>&1 | tee "$dir/controls"
     if grep -Eiw 'SKIP|TODO|PENDING|skipped|expected failures' "$dir/controls"; then exit 3; fi
     python3 -B -c 'from observations import cases; import sys
