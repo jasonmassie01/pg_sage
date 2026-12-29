@@ -26,6 +26,9 @@ func newBrief(rep Report, f briefFacts, opts BriefOptions) Brief {
 	choices := f.choices(rep.SourceMajor, rep.Target)
 	b.ExtensionPath = extensionSection(rep, f, choices)
 	b.Blockers = blockerSection(rep, choices)
+	if settings, ok := rep.Check("U6"); ok {
+		b.Settings = &settings
+	}
 	b.SlotPlan = slotSection(rep, opts)
 	b.CollationReindex = reindexSection(rep, f)
 	b.QueryTime = queryTimeSection(f)
