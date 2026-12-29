@@ -105,7 +105,9 @@ func (m astMapper) repack(c reviewCursor) ([]DDLClassification, bool) {
 		if len(c) != 0 && !(c.take("USING") && c.take("INDEX") && len(c) == 0) {
 			return nil, false
 		}
-		return []DDLClassification{m.rule("ddl_repack_database", nil)}, true
+		rule := m.rule("ddl_repack_database", nil)
+		rule.topLevelOnly = true
+		return []DDLClassification{rule}, true
 	}
 	name, ok := c.name()
 	if !ok {
@@ -125,7 +127,9 @@ func (m astMapper) repack(c reviewCursor) ([]DDLClassification, bool) {
 	if options["CONCURRENTLY"] {
 		id = "ddl_repack_concurrent"
 	}
-	return []DDLClassification{m.rule(id, rv)}, true
+	rule := m.rule(id, rv)
+	rule.topLevelOnly = options["CONCURRENTLY"] || options["ANALYZE"]
+	return []DDLClassification{rule}, true
 }
 
 func repackOptions(c *reviewCursor) (map[string]bool, bool) {
@@ -135,13 +139,14 @@ func repackOptions(c *reviewCursor) (map[string]bool, bool) {
 	}
 	for {
 		key := c.peek()
-		switch key {
-		case "VERBOSE", "ANALYZE", "CONCURRENTLY":
-			if _, used := opts[key]; used {
-				return nil, false
-			}
-			c.take(key)
-		default:
+		if key != "VERBOSE" && key != "ANALYZE" && key != "ANALYSE" && key != "CONCURRENTLY" {
+			return nil, false
+		}
+		c.take(key)
+		if key == "ANALYSE" {
+			key = "ANALYZE"
+		}
+		if _, used := opts[key]; used {
 			return nil, false
 		}
 		switch {

@@ -52,8 +52,6 @@ func (t scriptTokens) mustRunOutsideTransaction() bool {
 			t.take("schema") || t.take("system")
 	case t.take("alter", "table"):
 		return t.containsClause("detach", "partition") && t.containsClause("concurrently")
-	case t.take("repack"):
-		return t.take("(") && t.containsClause("concurrently")
 	}
 	return false
 }
@@ -72,6 +70,10 @@ func (s waitState) transactionNote(t scriptTokens, found []DDLClassification, in
 		return "Run this command outside the transaction block."
 	}
 	for _, c := range found {
+		// The grammar knows the target and whether an option was enabled.
+		if c.topLevelOnly {
+			return "Run this command outside the transaction block."
+		}
 		switch c.RuleID {
 		case "ddl_constraint_not_valid", "ddl_fk_not_valid", "ddl_set_not_null",
 			ruleAddColumnNotNull:

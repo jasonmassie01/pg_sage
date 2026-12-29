@@ -13,6 +13,7 @@ type DDLClassification struct {
 	// Statement associations are private to a batch and its catalog reads.
 	statementNumber int
 	unknownPath     bool
+	topLevelOnly    bool
 	conditional     bool
 	stale           staleFacts
 	adviceNote      string
