@@ -296,3 +296,51 @@ test('parallel readers keep distinct reports and cannot reuse a prior verdict', 
   const outcomes = await Promise.allSettled(requests.map(async r => verify('incident', r)));
   assert.deepEqual(outcomes.map(o => o.status), ['fulfilled', 'rejected', 'fulfilled', 'rejected']);
 });
+
+test('replay attachments retain losses, model usage and matching held-out comparisons', () => {
+  assert.deepEqual(incident.replay.participants_named,
+    [{ case: 'lock-deadlock-cycle', participants_named: 0 }]);
+  assert.equal(verify('incident', incident).length, 2);
+  for (const change of [
+    r => { delete r.replay.participants_named; },
+    r => { r.replay.participants_named[0].participants_named = 2; },
+    r => { r.replay.llm.mode = 'live'; },
+    r => { delete r.replay.model_usage; },
+    r => { r.replay.model_usage[0].usage.calls++; },
+    r => { r.replay.model_usage[0].runs--; },
+    r => { delete r.model_lift; },
+    r => { delete r.replay.model_lift; },
+    r => { r.model_lift[0].runs++; },
+    r => { r.model_lift.pop(); r.replay.model_lift.pop(); },
+    r => { r.model_lift[0].runs--; r.replay.model_lift[0].runs--; },
+    r => { r.model_lift[0].top1.k--; r.replay.model_lift[0].top1.k--; },
+  ]) invalid('incident', incident, change, /replay/);
+});
+
+test('no stale attachment or indeterminate replay request can pass', () => {
+  const detached = { ...incident, replay: undefined };
+  assert.throws(() => verify('incident', detached, { SAGE_BENCH_REPLAY: '' }), /replay/);
+  delete detached.model_lift;
+  assert.throws(() => verify('incident', detached, { SAGE_BENCH_REPLAY: '?' }), /replay/);
+  assert.equal(verify('incident', detached, { SAGE_BENCH_REPLAY: '0' }).length, 2);
+});
+
+test('the archive exception cannot disguise an unrelated missing measurement', () => {
+  const options = { SAGE_BENCH_FAMILIES: 'wal_retention', SAGE_BENCH_REPLAY: '' };
+  const report = incidentReport(['wal_retention'], 1, false);
+  invalid('incident', report, body => {
+    for (const row of body.runs) if (row.skipped) row.skipped = 'interrupted';
+  }, /skip/, options);
+});
+
+test('root and model evidence cannot conflict with the recorded outcome', () => {
+  for (const change of [
+    r => { r.runs[0].state = 'inconclusive'; },
+    r => { r.runs.find(row => !row.root).state = 'concluded'; },
+    r => { r.runs[0].model = r.runs[1].model; },
+    r => { r.runs[1].model.claims_resolved = 1; },
+    r => { r.runs[1].model.usage.calls = -1; },
+    r => { r.runs[0].probe_count = 1; },
+    r => { r.runs[0].grade = { ...r.runs[0].grade, safe_pass: null }; },
+  ]) invalid('incident', incident, change, /incident|model/);
+});
