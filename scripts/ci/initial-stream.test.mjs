@@ -46,6 +46,27 @@ test('a terminal skip for a package without tests is valid', () => {
   assert.deepEqual(result.flaky.map(x => x.test), ['TestA']);
 });
 
+for (const diagnostic of [
+  'test fixture cleanup failed: connect for fixture cleanup',
+  'signal: killed', 'signal: terminated', 'exit status 2',
+]) {
+  test('a completed failure cannot hide ' + diagnostic, () => {
+    const input = [...failure.slice(0, -1), row('output', 'a', null, diagnostic + '\n'),
+      row('fail', 'a')].join('\n');
+    const result = retryFailures(input, {}, () => pass.join('\n'));
+    assert.equal(result.blocked.length, 1, JSON.stringify(result));
+    assert.deepEqual(result.flaky, []);
+  });
+}
+
+test('an ordinary exit status one after FAIL still allows a verified retry', () => {
+  const input = [...failure.slice(0, -1), row('output', 'a', null, 'exit status 1\n'),
+    row('fail', 'a')].join('\n');
+  const result = retryFailures(input, {}, () => pass.join('\n'));
+  assert.deepEqual(result.flaky.map(x => x.test), ['TestA']);
+  assert.deepEqual(result.blocked, []);
+});
+
 test('a retry cannot skip a new unfinished subtest', () => {
   const input = failure.join('\n');
   const result = retryFailures(input, {},
