@@ -199,6 +199,12 @@ func (d *Dispatcher) reminderPolicies(ctx context.Context, due []NotifyState) (
 		if err != nil || ch == nil || ch.ID != id {
 			d.logFn("WARN", "reminder for channel %d deferred until its hours can be read", id)
 			policies[id] = nil
+			// The lookup may have started just before another recipient
+			// exhausted the budget. Give it one full turn at the front.
+			if i > 0 && ctx.Err() != nil {
+				last := reminderPosition(due[i-1])
+				return policies, &last
+			}
 			continue
 		}
 		p := d.policyFor(*ch)
