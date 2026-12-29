@@ -125,6 +125,11 @@ type DatabaseInstance struct {
 	// EmergencyStop does not call Cancel because monitoring should
 	// continue and Resume must not need to rebuild goroutines.
 	Cancel context.CancelFunc
+	// Notification ownership changes at acceptance, even if the old
+	// executor needs time to finish. Both callbacks are local, idempotent
+	// and never wait for workers or reenter the fleet manager.
+	StartAlerts func()
+	StopAlerts  context.CancelFunc
 	// Workers tracks every goroutine owned by this instance. Lifecycle
 	// teardown waits for the group after cancellation and executor
 	// shutdown, without retaining the manager lock.

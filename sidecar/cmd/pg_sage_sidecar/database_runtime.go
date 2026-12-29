@@ -67,6 +67,9 @@ type databaseRuntimeSpec struct {
 	// Parent bounds every worker; removing the database cancels only this
 	// runtime.
 	Parent context.Context
+	// A managed member waits for acceptance before taking over the queue
+	// and legacy polling. Standalone mode starts immediately.
+	AlertsReady chan struct{}
 	// RequireChecks refuses a database whose prerequisite checks fail;
 	// otherwise it is monitored degraded, with capability flags off.
 	RequireChecks bool
@@ -98,6 +101,10 @@ type databaseRuntime struct {
 	dispatcher *notify.Dispatcher
 	rca        *rca.Engine
 	rcaAdapter *rcaAdapter
+	// Alert ownership can end while the executor is still draining.
+	alertCtx    context.Context
+	startAlerts func()
+	stopAlerts  context.CancelFunc
 	// lockObs is the latest lock-chain observation, shared by the RCA fast
 	// path, the analyzer cycle and the migration detector (migration-05);
 	// nil without RCA.
@@ -199,6 +206,9 @@ func buildDatabaseRuntime(
 	if err != nil {
 		return nil, fmt.Errorf("database runtime %q: %w", spec.Name, err)
 	}
+	if !spec.Shared {
+		spec.AlertsReady = make(chan struct{})
+	}
 	rt := newDatabaseRuntime(spec, checks)
 	rt.pools = pools
 	rt.startHA()
@@ -290,8 +300,7 @@ func newDatabaseRuntime(
 	rt.initCloudTelemetry()
 	rt.resolveLLM()
 	rt.dispatcher = sharedNotifyDispatcher(spec.ControlPool)
-	rt.dispatcher.BindSubscriptionSource(rt.ctx, spec.Name, spec.Pool,
-		max(rt.cfg.Collector.Interval(), rt.cfg.Analyzer.Interval()))
+	rt.prepareAlerts()
 	rt.registerFactCards()
 	rt.registerPlanCards()
 	rt.ha = newInstanceHAMonitor(spec.Pool, spec.ControlPool, spec.Name,
@@ -382,6 +391,7 @@ func (rt *databaseRuntime) instance() *fleet.DatabaseInstance {
 		Actions:        rt.sreActions,
 		LogSource:      rt.logSourceStatus,
 		Cancel:         rt.cancel, Workers: rt.workers,
+		StartAlerts: rt.startAlerts, StopAlerts: rt.stopAlerts,
 		ExecutorShutdown: rt.executor.Shutdown,
 		// Removal and replacement let in-flight actions finish first.
 		Quiesce:            rt.executor.Quiesce,

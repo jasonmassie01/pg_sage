@@ -127,6 +127,9 @@ func (d *Dispatcher) enqueue(ctx context.Context, ch Channel, evt Event, res *Di
 func scheduleStep(
 	p AlertPolicy, cur *NotifyState, evt Event, dec Decision, key StateKey, entry OutboxEntry,
 ) ScheduleStep {
+	if dec.Suppressed && !dec.CancelPending {
+		return ScheduleStep{}
+	}
 	step := ScheduleStep{CancelPending: dec.CancelPending,
 		Closing: evt.Resolve && cur != nil && cur.Open}
 	if next := p.Apply(cur, evt, dec); next != cur {
@@ -141,7 +144,8 @@ func scheduleStep(
 		step.Entry = &entry
 		step.subscriptionPage = cur != nil && subscriptionPage(evt)
 	}
-	step.preserveClosures = step.subscriptionPage || (step.Closing && subscriptionClosure(evt))
+	step.preserveClosures = dec.newEpisode || step.subscriptionPage ||
+		(step.Closing && subscriptionClosure(evt))
 	return step
 }
 

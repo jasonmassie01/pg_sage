@@ -28,12 +28,17 @@ type Decision struct {
 	// alert resolved before it was ever delivered.
 	CancelPending bool
 	Reason        string
+	// Start the new finding's reminder clock independently of its predecessor.
+	newEpisode bool
 }
 
 func suppressed(reason string) Decision { return Decision{Suppressed: true, Reason: reason} }
 
 // Decide classifies evt against the channel's state st (nil: none).
 func (p AlertPolicy) Decide(st *NotifyState, evt Event, now time.Time) Decision {
+	if d, changed := p.subscriptionChange(st, evt, now); changed {
+		return d
+	}
 	if evt.Resolve {
 		return p.decideResolve(st, evt, now)
 	}
@@ -113,7 +118,7 @@ func (p AlertPolicy) Apply(st *NotifyState, evt Event, d Decision) *NotifyState 
 		return st
 	}
 	next := NotifyState{}
-	if st != nil {
+	if st != nil && !d.newEpisode {
 		next = *st
 	}
 	if evt.Resolve {

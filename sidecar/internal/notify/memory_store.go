@@ -167,19 +167,25 @@ func (m *MemoryStore) Schedule(
 		cur = &st
 	}
 	step := fn(cur)
+	if step.confirm != nil {
+		step.confirm.checkMemory(m)
+		return false, nil
+	}
+	pending := func() ([]OutboxEntry, error) { return m.pendingSubscriptions(key) }
+	if err := step.carrySubscriptions(cur, pending); err != nil {
+		return false, fmt.Errorf("preserve interrupted subscription openings: %w", err)
+	}
 	if held := step.returnClaim; held != nil {
 		if err := m.returnClaim(*held); err != nil {
 			return false, err
 		}
 	}
-	if step.subscriptionRepeat {
-		for _, e := range m.outbox {
-			if (e.Status == "pending" || e.Status == "sending") && e.ChannelID == key.ChannelID &&
-				e.Database == key.Database && e.DedupKey == key.DedupKey {
-				step.skipRepeat()
-				break
-			}
-		}
+	if step.subscriptionRepeat && m.activeOn(key) {
+		step.skipRepeat()
+	}
+	pos, err := m.prepareResumption(step.Entry)
+	if err != nil {
+		return false, err
 	}
 	if err := m.updatePending(key, &step); err != nil {
 		return false, err
@@ -187,10 +193,23 @@ func (m *MemoryStore) Schedule(
 	if step.State != nil {
 		m.states[key] = *step.State
 	}
-	if step.Entry != nil {
+	if pos >= 0 {
+		copy(m.outbox[pos:], m.outbox[pos+1:])
+		m.outbox[len(m.outbox)-1] = *step.Entry
+	} else if step.Entry != nil {
 		m.appendEntry(*step.Entry)
 	}
 	return step.Entry != nil, nil
+}
+
+func (m *MemoryStore) activeOn(key StateKey) bool {
+	for _, e := range m.outbox {
+		if (e.Status == "pending" || e.Status == "sending") && e.ChannelID == key.ChannelID &&
+			e.Database == key.Database && e.DedupKey == key.DedupKey {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *MemoryStore) updatePending(key StateKey, step *ScheduleStep) error {
@@ -289,6 +308,16 @@ func (m *MemoryStore) FinishAttempt(_ context.Context, id int64, o AttemptOutcom
 	for i := range m.outbox {
 		if m.outbox[i].ID == id {
 			e := &m.outbox[i]
+			if queuedSubscription(*e) {
+				if !reconcileSubscription(*e, &o) {
+					return nil
+				}
+				if e.Status == "cancelled" && o.Status != "cancelled" {
+					if err := m.clearInterruptedReceipt(*e); err != nil {
+						return err
+					}
+				}
+			}
 			e.Status, e.Attempts, e.NextAttemptAt, e.LastError =
 				o.Status, o.Attempts, o.NextAttemptAt, o.LastError
 			return nil

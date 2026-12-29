@@ -50,6 +50,7 @@ VALUES ($1, $2, $3, $4, $5, $6)`
 // (status 'error' / 'deferred') and the finding is re-read from there
 // on later cycles (bounded attempts within a 24h window).
 type Manager struct {
+	cadence   func() time.Duration
 	pool      *pgxpool.Pool
 	mcfg      ManagerConfig
 	routes    map[string][]Channel
@@ -90,6 +91,12 @@ func New(
 
 // Throttle returns the underlying throttle (for testing).
 func (m *Manager) Throttle() *Throttle { return m.throttle }
+
+// WithSubscriptionCadence binds the member's live intervals before Run.
+// Managers without a live binding use the fixed cadence in ManagerConfig.
+func (m *Manager) WithSubscriptionCadence(current func() time.Duration) {
+	m.cadence = current
+}
 
 // Run starts the alert evaluation loop.
 func (m *Manager) Run(ctx context.Context) {
@@ -249,8 +256,12 @@ func (m *Manager) dispatchGroup(
 func (m *Manager) verifySubscription(ctx context.Context, f *AlertFinding,
 	key string, decision Decision,
 ) (bool, error) {
-	r, err := notify.ReadSubscription(ctx, m.pool, f.Category, f.ObjectIdentifier,
-		f.Severity, m.mcfg.SubscriptionCadence)
+	cadence := m.cadence
+	if cadence == nil {
+		cadence = func() time.Duration { return m.mcfg.SubscriptionCadence }
+	}
+	r, err := notify.ReadCurrentSubscription(ctx, m.pool, f.Category, f.ObjectIdentifier,
+		f.Severity, cadence)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return false, nil

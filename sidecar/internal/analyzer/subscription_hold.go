@@ -33,6 +33,9 @@ func (a *Analyzer) holdSubscriptionCycle(ctx context.Context, cause error) error
 // Previously returned readings may share their detail maps. Replace the
 // cached detail with a private copy instead of mutating a reader's data.
 func (a *Analyzer) holdCachedSubscriptions() {
+	if a.eval != nil && a.eval.subscriptions != nil {
+		clear(a.eval.subscriptions.deferred)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for i := range a.findings {

@@ -4,7 +4,20 @@ import (
 	"context"
 	"maps"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// SubscriptionOwner returns the lifetime of the published reader for this
+// exact pool. An alias may already have a replacement on another database.
+func (d *Dispatcher) SubscriptionOwner(db string, pool *pgxpool.Pool) (context.Context, bool) {
+	v, _ := d.subscriptionSources.Load(db)
+	src, _ := v.(*subscriptionSource)
+	if src == nil || src.pool != pool || src.ctx.Err() != nil {
+		return nil, false
+	}
+	return src.ctx, true
+}
 
 // The state and its trigger keep the same stamp through retries, reminders
 // and restarts. A later opening on the same key gets a different stamp.
@@ -50,11 +63,17 @@ func openingStart(cur *NotifyState, row OutboxEntry, e Event) (time.Time, bool) 
 		stamped && !valid || active.Data[field] != stamp {
 		return time.Time{}, false
 	}
+	// Two claims can share a clock tick across an alias change.
+	if !sameSubscriptionEpisode(active, e) {
+		return time.Time{}, false
+	}
 	if !stamped {
 		return cur.FirstSentAt, true
 	}
 	at, err := time.Parse(time.RFC3339Nano, raw)
-	return maxTime(cur.FirstSentAt, at), err == nil
+	// The queue stamp owns the 24-hour lifetime. FirstSentAt is the
+	// policy's scheduled release, which can move on a return.
+	return at, err == nil
 }
 
 // Do the monitored read before taking this lock. A close either cancels a
@@ -87,7 +106,7 @@ func (d *Dispatcher) guardOpening(ctx context.Context, row OutboxEntry, e Event,
 			status = "cancelled"
 			row.LastError = "Opening expired. Check the latest subscription reading."
 		case status == "":
-			return ScheduleStep{}
+			return confirmResumedClaim(row, &status)
 		case e.Data["reminder"] == true:
 			status = "cancelled"
 		default:

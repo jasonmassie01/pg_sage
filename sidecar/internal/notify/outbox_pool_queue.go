@@ -14,10 +14,10 @@ type execer interface {
 
 func insertEntry(ctx context.Context, db execer, e OutboxEntry) error {
 	if _, err := db.Exec(ctx, `/* pg_sage */ INSERT INTO sage.notification_outbox
-		(database, dedup_key, channel_id, event, payload, next_attempt_at)
-		VALUES ($1, $2, $3, $4, $5, $6)`,
+		(database, dedup_key, channel_id, event, payload, next_attempt_at, attempts)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 		e.Database, e.DedupKey, e.ChannelID, e.Event, string(e.Payload),
-		e.NextAttemptAt); err != nil {
+		e.NextAttemptAt, e.Attempts); err != nil {
 		return fmt.Errorf("queue %s notification for channel %d: %w", e.Event, e.ChannelID, err)
 	}
 	return nil
@@ -33,6 +33,30 @@ func (s *PoolStore) Enqueue(ctx context.Context, e OutboxEntry) error {
 	return insertEntry(qctx, s.pool, e)
 }
 
+// A resumed opening keeps its original id but rejoins the back of its route.
+// Existing closures retain FIFO order, including those waiting on a retry.
+const claimDueSQL = `/* pg_sage */ UPDATE sage.notification_outbox o
+		SET status = 'sending', claimed_until = $1::timestamptz + $3::interval
+		WHERE o.id IN (
+		    SELECT n.id FROM sage.notification_outbox n
+		     WHERE ((n.status = 'pending' AND n.next_attempt_at <= $1)
+		        OR (n.status = 'sending' AND n.claimed_until <= $1))
+		      AND NOT EXISTS (SELECT 1 FROM sage.notification_outbox prior
+		        WHERE prior.channel_id=n.channel_id
+		          AND prior.status IN ('pending','sending')
+		          AND ((prior.database=n.database AND prior.dedup_key=n.dedup_key
+		            AND (prior.status='pending' AND prior.event='finding_opened'
+		                 AND prior.payload ? 'subscription_resumed', prior.id)
+		              < (n.status='pending' AND n.event='finding_opened'
+		                 AND n.payload ? 'subscription_resumed', n.id))
+		            OR (prior.id<n.id AND prior.event='summary'
+		                AND n.event IN ('finding_resolved','incident_resolved'))))
+		     ORDER BY next_attempt_at, id
+		     LIMIT $2
+		     FOR UPDATE SKIP LOCKED)
+		RETURNING o.id, o.database, o.dedup_key, o.channel_id, o.event, o.payload,
+		          o.attempts, o.next_attempt_at, COALESCE(o.last_error, ''), o.claimed_until`
+
 // ClaimDue leases due entries with SKIP LOCKED, so sidecars sharing the
 // control database never claim the same entry; an entry whose lease ran
 // out (its claimer died) is due again.
@@ -44,23 +68,7 @@ func (s *PoolStore) ClaimDue(
 	}
 	qctx, cancel := s.withTimeout(ctx)
 	defer cancel()
-	rows, err := s.pool.Query(qctx, `/* pg_sage */ UPDATE sage.notification_outbox o
-		SET status = 'sending', claimed_until = $1::timestamptz + $3::interval
-		WHERE o.id IN (
-		    SELECT n.id FROM sage.notification_outbox n
-		     WHERE ((n.status = 'pending' AND n.next_attempt_at <= $1)
-		        OR (n.status = 'sending' AND n.claimed_until <= $1))
-		      AND NOT EXISTS (SELECT 1 FROM sage.notification_outbox prior
-		        WHERE prior.id < n.id AND prior.channel_id=n.channel_id
-		          AND prior.status IN ('pending','sending')
-		          AND ((prior.database=n.database AND prior.dedup_key=n.dedup_key)
-		            OR (prior.event='summary' AND n.event IN ('finding_resolved','incident_resolved'))))
-		     ORDER BY next_attempt_at, id
-		     LIMIT $2
-		     FOR UPDATE SKIP LOCKED)
-		RETURNING o.id, o.database, o.dedup_key, o.channel_id, o.event, o.payload,
-		          o.attempts, o.next_attempt_at, COALESCE(o.last_error, ''), o.claimed_until`,
-		now, limit, outboxLease.String())
+	rows, err := s.pool.Query(qctx, claimDueSQL, now, limit, outboxLease.String())
 	if err != nil {
 		return nil, fmt.Errorf("claim notifications: %w", err)
 	}
@@ -80,6 +88,11 @@ func (s *PoolStore) ClaimDue(
 	return out, nil
 }
 
+const finishAttemptSQL = `/* pg_sage */ UPDATE sage.notification_outbox
+	SET status = $2, attempts = $3, next_attempt_at = $4,
+	    last_error = NULLIF($5, ''), claimed_until = NULL
+	WHERE id = $1`
+
 // FinishAttempt records one attempt's outcome and releases the lease.
 func (s *PoolStore) FinishAttempt(ctx context.Context, id int64, o AttemptOutcome) error {
 	if s.pool == nil {
@@ -87,15 +100,17 @@ func (s *PoolStore) FinishAttempt(ctx context.Context, id int64, o AttemptOutcom
 	}
 	qctx, cancel := s.withTimeout(ctx)
 	defer cancel()
-	tag, err := s.pool.Exec(qctx, `/* pg_sage */ UPDATE sage.notification_outbox
-		SET status = $2, attempts = $3, next_attempt_at = $4,
-		    last_error = NULLIF($5, ''), claimed_until = NULL
-		WHERE id = $1`, id, o.Status, o.Attempts, o.NextAttemptAt, o.LastError)
+	// A delayed subscription receipt can arrive after a new lease cancelled
+	// the entry. Reconcile that case under the channel lock. Never undo a send.
+	const ordinary = finishAttemptSQL + ` AND (event <> 'finding_opened'
+		OR NOT COALESCE(payload->'data' ? 'subscription_queued_at',false)
+		OR (status='sending' AND ($2<>'pending' OR NOT (payload ? 'subscription_resumed'))))`
+	tag, err := s.pool.Exec(qctx, ordinary, id, o.Status, o.Attempts, o.NextAttemptAt, o.LastError)
 	if err != nil {
 		return fmt.Errorf("finish notification %d: %w", id, err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("finish notification %d: entry not found", id)
+		return s.finishLateReceipt(qctx, id, o)
 	}
 	return nil
 }

@@ -14,11 +14,14 @@ import (
 
 // Each cycle starts with committed counters. A failed insert, an interrupted
 // cycle and a restart therefore all retry against the same predecessor.
-// Only the cycle goroutine owns these changes. No connection spans a cycle.
+// The cycle lock protects these changes. No connection spans a cycle.
 type subscriptionChanges struct {
 	subscriptionInventory
-	database    string
-	notify      bool
+	database string
+	notify   bool
+	// deferred holds this cycle's verified identities until publication.
+	// An empty map allows only closures and cancellations.
+	deferred    map[string][]string
 	quietFailed bool
 	changed     map[string]subscriptionObservation
 	retired     []uint32

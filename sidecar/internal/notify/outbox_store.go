@@ -48,6 +48,8 @@ type ScheduleStep struct {
 	subscriptionRepeat bool
 	// Return this leased trigger to the queue under the same lock as a close.
 	returnClaim *OutboxEntry
+	// A prior worker may have completed the same row after resumption.
+	confirm *openingClaim
 }
 
 // Advance the repeat clock without counting or queuing a second page.
@@ -102,6 +104,8 @@ type storedEvent struct {
 	RefID        string         `json:"ref_id,omitempty"`
 	SkipChannels map[int]bool   `json:"-"`
 	OnlyChannels map[int]bool   `json:"-"`
+	// Match the transient fields on Event, which are never serialized.
+	returningSubscription bool
 }
 
 func encodeEvent(e Event) ([]byte, error) {

@@ -145,6 +145,65 @@ func notificationTargetPolicy() notify.TargetPolicy {
 	return configTargetPolicy(cfg)
 }
 
+func (rt *databaseRuntime) prepareAlerts() {
+	rt.alertCtx = rt.ctx
+	bind := func() {
+		rt.dispatcher.BindSubscriptionMonitor(rt.alertCtx, rt.spec.Name, rt.spec.Pool,
+			rt.subscriptionCadence())
+	}
+	if rt.spec.AlertsReady == nil {
+		bind()
+		return
+	}
+	rt.alertCtx, rt.stopAlerts = context.WithCancel(rt.ctx)
+	rt.startAlerts = sync.OnceFunc(func() {
+		bind()
+		close(rt.spec.AlertsReady)
+	})
+}
+
+// Prepare the worker with the rest of its generation so it retains its
+// initial watermark. A rejected generation exits without polling.
+func (rt *databaseRuntime) startAlertWorker(run func(context.Context)) {
+	rt.start(func() {
+		ctx := rt.ctx
+		if ready := rt.spec.AlertsReady; ready != nil {
+			ctx = rt.alertCtx
+			select {
+			case <-ctx.Done():
+				return
+			case <-ready:
+			}
+		}
+		if ctx.Err() == nil {
+			run(ctx)
+		}
+	})
+}
+
+// Read the same active settings as this member's collector and analyzer.
+// Either interval can be pinned, inherited or locally derived. A pending
+// alert can survive a change to the slower of the two.
+func (rt *databaseRuntime) subscriptionCadence() func() time.Duration {
+	base := rt.cfg
+	if base == nil {
+		return nil
+	}
+	load := configController.MonitorSource(base, rt.spec.Config)
+	return func() time.Duration {
+		var c *config.Config
+		if load != nil {
+			c = load()
+		}
+		if c == nil {
+			config.RLockForHotReload()
+			defer config.RUnlockForHotReload()
+			c = base
+		}
+		return max(c.Collector.Interval(), c.Analyzer.Interval())
+	}
+}
+
 // newInstanceAlertManager builds the alerting manager for one monitored
 // database, or nil when alerting is disabled. Fleet and meta instances were
 // silently never alerted (G7-B09). name is stamped on every alert, so
@@ -162,7 +221,6 @@ func newInstanceAlertManager(pool *pgxpool.Pool, name string) *alerting.Manager 
 	routes := buildAlertRoutes(cfg, logStructuredWrapper)
 	m := alerting.New(pool, alerting.ManagerConfig{
 		CheckIntervalSeconds: cfg.Alerting.CheckIntervalSeconds,
-		SubscriptionCadence:  max(cfg.Collector.Interval(), cfg.Analyzer.Interval()),
 		CooldownMinutes:      cfg.Alerting.CooldownMinutes,
 		RepeatMinutes:        cfg.Alerting.RepeatMinutes,
 		QuietHoursStart:      cfg.Alerting.QuietHoursStart,

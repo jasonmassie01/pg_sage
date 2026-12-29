@@ -57,6 +57,10 @@ func (s *PoolStore) Schedule(
 			step.skipRepeat()
 		}
 	}
+	pending := func() ([]OutboxEntry, error) { return step.cancelSubscriptions(qctx, tx, key) }
+	if err := step.carrySubscriptions(cur, pending); err != nil {
+		return false, fmt.Errorf("preserve interrupted subscription openings: %w", err)
+	}
 	if err := combineClose(qctx, tx, key, &step); err != nil {
 		return false, err
 	}
@@ -111,7 +115,15 @@ func scanState(row pgx.Row) (*NotifyState, error) {
 	return &st, nil
 }
 
+const cancelPendingSQL = `/* pg_sage */ UPDATE sage.notification_outbox
+	SET status = 'cancelled'
+	WHERE database = $1 AND dedup_key = $2 AND channel_id = $3
+	  AND status = 'pending' AND (NOT $4::boolean OR event <> 'finding_resolved')`
+
 func applyStep(ctx context.Context, tx pgx.Tx, key StateKey, step ScheduleStep) error {
+	if step.confirm != nil {
+		return step.confirm.check(ctx, tx)
+	}
 	if held := step.returnClaim; held != nil {
 		tag, err := tx.Exec(ctx, `/* pg_sage */ UPDATE sage.notification_outbox
 			SET status=$2, next_attempt_at=$3, last_error=NULLIF($4,''), claimed_until=NULL
@@ -125,10 +137,7 @@ func applyStep(ctx context.Context, tx pgx.Tx, key StateKey, step ScheduleStep) 
 		}
 	}
 	if step.CancelPending {
-		if _, err := tx.Exec(ctx, `/* pg_sage */ UPDATE sage.notification_outbox
-			SET status = 'cancelled'
-			WHERE database = $1 AND dedup_key = $2 AND channel_id = $3
-			  AND status = 'pending' AND (NOT $4::boolean OR event <> 'finding_resolved')`,
+		if _, err := tx.Exec(ctx, cancelPendingSQL,
 			key.Database, key.DedupKey, key.ChannelID, step.preserveClosures); err != nil {
 			return fmt.Errorf("cancel pending notifications: %w", err)
 		}
@@ -149,6 +158,9 @@ func applyStep(ctx context.Context, tx pgx.Tx, key StateKey, step ScheduleStep) 
 		}
 	}
 	if step.Entry != nil {
+		if step.Entry.ID != 0 && resumedOpening(*step.Entry) {
+			return reactivateOpening(ctx, tx, *step.Entry)
+		}
 		return insertEntry(ctx, tx, *step.Entry)
 	}
 	return nil

@@ -61,6 +61,8 @@ type Event struct {
 	SkipChannels map[int]bool `json:"-"`
 	// OnlyChannels restricts one handoff to routes ready for the next transition.
 	OnlyChannels map[int]bool `json:"-"`
+	// A replay must still be owed under the channel lock.
+	returningSubscription bool
 }
 
 // Incident routes must be complete so RCA can retry transient failures.

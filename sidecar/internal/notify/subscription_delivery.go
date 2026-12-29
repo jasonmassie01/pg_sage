@@ -16,7 +16,7 @@ import (
 type subscriptionSource struct {
 	ctx     context.Context
 	pool    *pgxpool.Pool
-	cadence time.Duration
+	cadence func() time.Duration
 }
 
 // BindSubscriptionFindings associates a fleet name with the monitored read
@@ -30,8 +30,19 @@ func (d *Dispatcher) BindSubscriptionFindings(ctx context.Context, db string, po
 func (d *Dispatcher) BindSubscriptionSource(
 	ctx context.Context, db string, pool *pgxpool.Pool, cadence time.Duration,
 ) {
+	d.BindSubscriptionMonitor(ctx, db, pool, func() time.Duration { return cadence })
+}
+
+// BindSubscriptionMonitor samples this database's cadence on each delivery
+// check. A schedule change leaves the source identity and its leases intact.
+func (d *Dispatcher) BindSubscriptionMonitor(
+	ctx context.Context, db string, pool *pgxpool.Pool, cadence func() time.Duration,
+) {
 	if d == nil || d.outbox == nil || ctx == nil || ctx.Err() != nil || db == "" || pool == nil {
 		return
+	}
+	if cadence == nil {
+		cadence = func() time.Duration { return 0 }
 	}
 	src := &subscriptionSource{ctx: ctx, pool: pool, cadence: cadence}
 	d.subscriptionSources.Store(db, src)
@@ -111,6 +122,15 @@ type SubscriptionReading struct {
 func ReadSubscription(ctx context.Context, pool *pgxpool.Pool, category, object, severity string,
 	cadence time.Duration,
 ) (SubscriptionReading, error) {
+	return ReadCurrentSubscription(ctx, pool, category, object, severity,
+		func() time.Duration { return cadence })
+}
+
+// ReadCurrentSubscription samples the active window after both subscriber
+// queries. A settings change can take effect while either query is running.
+func ReadCurrentSubscription(ctx context.Context, pool *pgxpool.Pool,
+	category, object, severity string, cadence func() time.Duration,
+) (SubscriptionReading, error) {
 	oid := subscriptionOID(object)
 	if pool == nil || oid == 0 || !SubscriptionCategory(category) {
 		return SubscriptionReading{}, pgx.ErrNoRows
@@ -124,10 +144,15 @@ func ReadSubscription(ctx context.Context, pool *pgxpool.Pool, category, object,
 	err := pool.QueryRow(qctx, subscriptionAlertSQL, category, object, oid, severity).
 		Scan(&r.Name, &r.Title, &r.Rule, &r.ID, &r.CreatedAt, &r.LastSeen,
 			&now, &stamp, &hasStats, &reset, &r.Verified)
-	r.Verified = err == nil && r.Verified && recentSubscription(now, r.LastSeen, stamp, cadence)
+	r.Verified = err == nil && r.Verified
 	if r.Verified && category == "subscription_errors" && hasStats {
 		r.Verified, err = sameSubscriptionEpoch(qctx, pool, oid, r.LastSeen, stamp, reset)
 	}
+	var interval time.Duration
+	if cadence != nil {
+		interval = cadence()
+	}
+	r.Verified = r.Verified && recentSubscription(now, r.LastSeen, stamp, interval)
 	return r, err
 }
 
@@ -218,7 +243,7 @@ func (d *Dispatcher) subscriptionDelivery(ctx context.Context, row OutboxEntry, 
 	var r SubscriptionReading
 	if src != nil && src.ctx.Err() == nil {
 		var err error
-		r, err = ReadSubscription(ctx, src.pool, category, object, e.Severity, src.cadence)
+		r, err = ReadCurrentSubscription(ctx, src.pool, category, object, e.Severity, src.cadence)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows), err == nil && !r.matches(e):
 			status = "cancelled"

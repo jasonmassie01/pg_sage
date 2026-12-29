@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/pg-sage/sidecar/internal/notify"
 )
 
 // Each channel can advance once it accepted the preceding transition.
@@ -62,6 +64,18 @@ func (a *Analyzer) relaySubscriptions(parent context.Context, current map[string
 	}
 	ctx, cancel := context.WithTimeout(parent, min(a.subscriptionLimit(), 5*time.Second))
 	defer cancel()
+	d, shared := a.dispatcher.(*notify.Dispatcher)
+	if shared {
+		owner, active := d.SubscriptionOwner(a.databaseName, a.pool)
+		if !active {
+			// Keep both openings and closures durable on the source until
+			// this member owns the alias in the shared dispatcher.
+			a.deferSubscriptionNotices(current)
+			return nil
+		}
+		stop := context.AfterFunc(owner, cancel)
+		defer stop()
+	}
 	rows, err := a.pool.Query(ctx, claimNoticesSQL, a.databaseName, current)
 	if err != nil {
 		return fmt.Errorf("claim subscription notices: %w", err)
@@ -84,7 +98,45 @@ func (a *Analyzer) relaySubscriptions(parent context.Context, current map[string
 				n.id, errors.Join(attempt, err)))
 		}
 	}
+	if shared {
+		failures = append(failures, d.ResumeSubscriptionOpenings(ctx, a.databaseName, a.pool, current))
+	}
 	return errors.Join(failures...)
+}
+
+// A close can request a second pass with no opening identities. Preserve
+// the openings this same cycle already verified for the first pass.
+func (a *Analyzer) deferSubscriptionNotices(current map[string][]string) {
+	if a.eval == nil || a.eval.subscriptions == nil {
+		return
+	}
+	p := a.eval.subscriptions
+	if current != nil {
+		p.deferred = current
+	} else if p.deferred == nil {
+		p.deferred = make(map[string][]string)
+	}
+}
+
+// ResumeSubscriptionNotices runs once at acceptance. A newer review
+// replaces the entire evaluation, including the set of eligible openings.
+func (a *Analyzer) ResumeSubscriptionNotices(ctx context.Context) {
+	if err := a.cycleMu.lockCtx(ctx); err != nil {
+		return // This generation stopped while waiting for a review.
+	}
+	defer a.cycleMu.Unlock()
+	if a.eval == nil || a.eval.subscriptions == nil {
+		return
+	}
+	p := a.eval.subscriptions
+	if p.deferred == nil || p.superseded || p.loadErr != nil {
+		return
+	}
+	current := p.deferred
+	p.deferred = nil
+	if err := a.relaySubscriptions(ctx, current); err != nil && ctx.Err() == nil {
+		a.logFn("ERROR", "relay subscription notices for %q at activation: %v", a.databaseName, err)
+	}
 }
 
 func (n subscriptionNotice) finish(ctx context.Context, a *Analyzer, retry bool) error {

@@ -53,6 +53,14 @@ type PreparedReconfiguration interface {
 	Drain(context.Context) error
 }
 
+// PublicationHooks transfer ownership only after all commits have succeeded.
+// Both methods run under applyMu and must do no I/O or wait for workers.
+// A later Apply can overlap Drain but cannot interleave this transfer.
+type PublicationHooks interface {
+	BeforePublish()
+	AfterPublish()
+}
+
 // WarningReporter is optionally implemented by a PreparedReconfiguration
 // whose commit succeeded but deliberately left part of the request
 // unapplied (e.g. a global trust raise that must not escalate per-database
@@ -269,7 +277,7 @@ func (c *ConfigController) applyLocked(
 		c.applyMu.Unlock()
 		return commitFailedResult(result, ownerNames, err), nil
 	}
-	c.active.Store(snapshotPointer(effective))
+	c.publishPrepared(effective, prepared)
 	result.ActiveGeneration = desiredGeneration
 	for _, name := range ownerNames {
 		result.ComponentStatus[name] = "applied"
@@ -280,6 +288,21 @@ func (c *ConfigController) applyLocked(
 		result.Warnings = append(result.Warnings, err.Error())
 	}
 	return result, nil
+}
+
+func (c *ConfigController) publishPrepared(active ConfigSnapshot, prepared []preparedOwner) {
+	next := snapshotPointer(active)
+	var hooks []PublicationHooks
+	for _, owner := range prepared {
+		if h, ok := owner.change.(PublicationHooks); ok {
+			h.BeforePublish()
+			hooks = append(hooks, h)
+		}
+	}
+	c.active.Store(next)
+	for _, h := range hooks {
+		h.AfterPublish()
+	}
 }
 
 // publishUnchangedLocked persists a revision whose fields all equal the

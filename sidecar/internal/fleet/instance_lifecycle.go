@@ -126,6 +126,26 @@ func (m *DatabaseManager) ReplaceInstanceIfCurrent(
 	return awaitInstanceTeardown(ctx, old)
 }
 
+// ActivateAlerts publishes only the installed generation. A competing build
+// cannot take over a name after losing its place in the registry.
+func (m *DatabaseManager) ActivateAlerts(inst *DatabaseInstance) {
+	if inst == nil || inst.StartAlerts == nil {
+		return
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.instances[inst.Name] == inst {
+		inst.StartAlerts()
+	}
+}
+
+// RetireAlerts leaves the generation's executor and its action context live.
+func (inst *DatabaseInstance) RetireAlerts() {
+	if inst != nil && inst.StopAlerts != nil {
+		inst.StopAlerts()
+	}
+}
+
 // commitReplacement publishes candidate in old's place and returns the
 // runtimes whose durable stop must now be written (an inherited stop, or
 // the fleet latch).
@@ -207,6 +227,7 @@ func startInstanceTeardown(inst *DatabaseInstance) <-chan struct{} {
 }
 
 func runInstanceTeardown(inst *DatabaseInstance, done chan struct{}) {
+	inst.RetireAlerts()
 	release, drainErr := drainInstanceActions(inst)
 	if inst.Cancel != nil {
 		inst.Cancel()
