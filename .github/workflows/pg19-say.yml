@@ -76,7 +76,8 @@ jobs:
           ./node_modules/.bin/eslint src/pages/UpgradeSettingsCheck.js src/pages/UpgradeSettings.jsx
           status=0
           ./node_modules/.bin/vitest run --reporter=json --outputFile="$RUNNER_TEMP/page.json" \
-            --coverage --coverage.include=src/pages/UpgradeSettingsCheck.js \
+            --coverage --coverage.reportOnFailure \
+            --coverage.include=src/pages/UpgradeSettingsCheck.js \
             --coverage.include=src/pages/UpgradePage.jsx \
             --coverage.include=src/pages/UpgradeSettings.jsx \
             src/pages/UpgradeLockAdvice.test.jsx src/pages/UpgradeMethods.test.jsx || status=$?
