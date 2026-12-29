@@ -62,6 +62,13 @@ func (a *Analyzer) relaySubscriptions(parent context.Context, current map[string
 	if a.pool == nil || !a.alertsFindings() {
 		return nil
 	}
+	// A failed review cannot authorize openings, including those deferred
+	// before a peer won the revision. Committed closures still have proof.
+	if a.eval != nil {
+		if p := a.eval.subscriptions; p != nil && (p.superseded || p.loadErr != nil) {
+			current = nil
+		}
+	}
 	ctx, cancel := context.WithTimeout(parent, min(a.subscriptionLimit(), 5*time.Second))
 	defer cancel()
 	d, shared := a.dispatcher.(*notify.Dispatcher)
@@ -76,6 +83,11 @@ func (a *Analyzer) relaySubscriptions(parent context.Context, current map[string
 		stop := context.AfterFunc(owner, cancel)
 		defer stop()
 	}
+	return a.routeNotices(ctx, current, d)
+}
+
+func (a *Analyzer) routeNotices(ctx context.Context, current map[string][]string,
+	d *notify.Dispatcher) error {
 	rows, err := a.pool.Query(ctx, claimNoticesSQL, a.databaseName, current)
 	if err != nil {
 		return fmt.Errorf("claim subscription notices: %w", err)
@@ -98,7 +110,7 @@ func (a *Analyzer) relaySubscriptions(parent context.Context, current map[string
 				n.id, errors.Join(attempt, err)))
 		}
 	}
-	if shared {
+	if d != nil && len(current) != 0 {
 		failures = append(failures, d.ResumeSubscriptionOpenings(ctx, a.databaseName, a.pool, current))
 	}
 	return errors.Join(failures...)
@@ -107,14 +119,8 @@ func (a *Analyzer) relaySubscriptions(parent context.Context, current map[string
 // A close can request a second pass with no opening identities. Preserve
 // the openings this same cycle already verified for the first pass.
 func (a *Analyzer) deferSubscriptionNotices(current map[string][]string) {
-	if a.eval == nil || a.eval.subscriptions == nil {
-		return
-	}
-	p := a.eval.subscriptions
-	if current != nil {
-		p.deferred = current
-	} else if p.deferred == nil {
-		p.deferred = make(map[string][]string)
+	if current != nil && a.eval != nil && a.eval.subscriptions != nil {
+		a.eval.subscriptions.deferred = current
 	}
 }
 
@@ -125,15 +131,12 @@ func (a *Analyzer) ResumeSubscriptionNotices(ctx context.Context) {
 		return // This generation stopped while waiting for a review.
 	}
 	defer a.cycleMu.Unlock()
-	if a.eval == nil || a.eval.subscriptions == nil {
-		return
+	// The previous process can owe closures even before the first snapshot.
+	var current map[string][]string
+	if a.eval != nil && a.eval.subscriptions != nil {
+		current = a.eval.subscriptions.deferred
+		a.eval.subscriptions.deferred = nil
 	}
-	p := a.eval.subscriptions
-	if p.deferred == nil || p.superseded || p.loadErr != nil {
-		return
-	}
-	current := p.deferred
-	p.deferred = nil
 	if err := a.relaySubscriptions(ctx, current); err != nil && ctx.Err() == nil {
 		a.logFn("ERROR", "relay subscription notices for %q at activation: %v", a.databaseName, err)
 	}

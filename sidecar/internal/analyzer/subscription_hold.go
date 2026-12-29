@@ -13,6 +13,9 @@ import (
 func (a *Analyzer) holdSubscriptionCycle(ctx context.Context, cause error) error {
 	a.anomalies.interruptWaitRuns()
 	a.holdCachedSubscriptions()
+	if err := a.relaySubscriptions(ctx, nil); err != nil {
+		cause = errors.Join(cause, err)
+	}
 	if a.pool == nil || a.eval == nil {
 		return cause
 	}
