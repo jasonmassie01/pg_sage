@@ -372,7 +372,7 @@ func buildPartitionChildSet(
 ) map[string]bool {
 	children := make(map[string]bool)
 	for _, p := range snap.Partitions {
-		key := p.ChildSchema + "." + p.ChildTable
+		key := partitionKey(p.ChildSchema, p.ChildTable)
 		children[key] = true
 	}
 	return children
@@ -385,7 +385,7 @@ func buildPartitionParentSet(
 ) map[string]bool {
 	parents := make(map[string]bool)
 	for _, p := range snap.Partitions {
-		key := p.ParentSchema + "." + p.ParentTable
+		key := partitionKey(p.ParentSchema, p.ParentTable)
 		parents[key] = true
 	}
 	return parents
@@ -406,8 +406,8 @@ func mergeChildQueries(
 	}
 	merged := append([]QueryInfo{}, parentQueries...)
 	for _, p := range snap.Partitions {
-		childKey := p.ChildSchema + "." + p.ChildTable
-		pk := p.ParentSchema + "." + p.ParentTable
+		childKey := partitionKey(p.ChildSchema, p.ChildTable)
+		pk := partitionKey(p.ParentSchema, p.ParentTable)
 		if pk != parentKey || !childSet[childKey] {
 			continue
 		}

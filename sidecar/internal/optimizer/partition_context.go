@@ -23,7 +23,7 @@ func (tc *TableContext) addPartitions(snap *collector.Snapshot) {
 	}
 	seen := seenIndexes{}
 	for _, i := range snap.Indexes {
-		key := i.SchemaName + "." + i.RelName
+		key := partitionKey(i.SchemaName, i.RelName)
 		if leaf, ok := work[key]; ok && snap.Available("indexes") && i.IsValid {
 			leaf.entries += seen.entries(i)
 			leaf.indexes++
@@ -77,7 +77,7 @@ func (tc *TableContext) leafTotals(tables []collector.TableStats,
 		}
 	}
 	for _, x := range tables {
-		key := x.SchemaName + "." + x.RelName
+		key := partitionKey(x.SchemaName, x.RelName)
 		leaf, needed := work[key]
 		if !needed {
 			continue

@@ -39,7 +39,7 @@ func (o *Optimizer) TableContext(
 	if !ok || skipSchema(ts.SchemaName) || ts.Restricted {
 		return TableContext{}, false, nil
 	}
-	key := ts.SchemaName + "." + ts.RelName
+	key := partitionKey(ts.SchemaName, ts.RelName)
 	tableQueries := groupQueriesByTable(snap)
 	rel := workload.Relation{Schema: ts.SchemaName, Name: ts.RelName}
 	queries := tableQueries[rel]
@@ -74,7 +74,7 @@ func baseContext(snap *collector.Snapshot, ts collector.TableStats, queries []Qu
 	}
 	if isParent {
 		tc.PartitionChildren, tc.NestedPartitions = partitionChildren(snap,
-			ts.SchemaName+"."+ts.RelName)
+			partitionKey(ts.SchemaName, ts.RelName))
 	}
 	tc.RelPages = ts.RelPages
 	if isParent {
