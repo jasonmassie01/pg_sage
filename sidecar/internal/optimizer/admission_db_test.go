@@ -190,7 +190,7 @@ func TestAdmit_NonHOTUpdateHeavyTableIsVerified(t *testing.T) {
 		TotalExecTime: 20000,
 		Query:         "SELECT id FROM admit_gate.items WHERE category = $1"}}
 	dayOfQueries(t, pool, snap, 7)
-	delta := observeFixtureDay(t, before, snap)
+	delta := pricedFixtureDay(t, pool, before, snap)
 	if delta.NTupIns != ts.NTupIns || delta.NTupUpd != ts.NTupUpd {
 		t.Fatalf("delta %+v lost writes from %+v", delta, ts)
 	}

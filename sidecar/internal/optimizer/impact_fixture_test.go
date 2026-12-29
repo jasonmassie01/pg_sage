@@ -51,6 +51,20 @@ func fixtureCounters(t *testing.T, pool *pgxpool.Pool, schema, rel string) *coll
 	return s
 }
 
+// A rollup pair can start before its credited hour. At the two-hour
+// lookback and at the day's start, each fixture has the same setup counters.
+// A new observer must be able to use those compatible stored measurements.
+func pricedFixtureDay(t *testing.T, pool *pgxpool.Pool,
+	before, after *collector.Snapshot) collector.TableStats {
+	t.Helper()
+	end := after.CollectedAt.UTC().Truncate(time.Hour)
+	earlier := *before
+	storeDayOpening(t, pool, &earlier, end)
+	after.CollectedAt = end
+	after.System.RelationStatsEpoch = earlier.System.RelationStatsEpoch
+	return observeFixtureDay(t, before, after)
+}
+
 // Use the same simulated day as the 24 hourly workload buckets. The time
 // is simulated even for tests that read both counter samples from PostgreSQL.
 func observeFixtureDay(t *testing.T, before, after *collector.Snapshot) collector.TableStats {
@@ -108,7 +122,7 @@ func modelFixtureScans(t *testing.T, pool *pgxpool.Pool, snap *collector.Snapsho
 	closing.SeqTupRead += model.SeqTupRead
 	snap.Tables[0] = closing
 	snap.Indexes = append([]collector.IndexStats(nil), before.Indexes...)
-	delta := observeFixtureDay(t, before, snap)
+	delta := pricedFixtureDay(t, pool, before, snap)
 	if delta.SeqScan != model.SeqScan || delta.SeqTupRead != model.SeqTupRead ||
 		delta.NTupIns != 0 || delta.NTupUpd != 0 || delta.NTupDel != 0 {
 		t.Fatalf("interval lost modelled reads or included setup writes: %+v", delta)

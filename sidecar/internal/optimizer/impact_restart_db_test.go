@@ -14,9 +14,8 @@ import (
 // The collector reads the WAL position after table pages on a primary.
 // Two known adjoining database epochs bracket the older reading. Store
 // actual catalog identities and counters through the existing history writer.
-func storeDecisionOpening(t *testing.T, pool *pgxpool.Pool, end time.Time) uint32 {
+func storeDayOpening(t *testing.T, pool *pgxpool.Pool, s *collector.Snapshot, end time.Time) {
 	t.Helper()
-	s := fixtureCounters(t, pool, "public", "orders")
 	s.System.RelationStatsEpoch = end.Add(-72 * time.Hour)
 	writer := snapstore.NewWriter()
 	for _, offset := range []time.Duration{-time.Minute, 0} {
@@ -41,6 +40,12 @@ func storeDecisionOpening(t *testing.T, pool *pgxpool.Pool, end time.Time) uint3
 			t.Fatalf("store baseline at %s: %v", at, err)
 		}
 	}
+}
+
+func storeDecisionOpening(t *testing.T, pool *pgxpool.Pool, end time.Time) uint32 {
+	t.Helper()
+	s := fixtureCounters(t, pool, "public", "orders")
+	storeDayOpening(t, pool, s, end)
 	return s.Tables[0].RelID
 }
 

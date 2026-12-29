@@ -283,7 +283,7 @@ func TestAdmit_SearchPathStatementsVerifyAppIndex(t *testing.T) {
 	snap := fixtureCounters(t, pool, "app", "orders")
 	snap.Queries = []collector.QueryStats{q}
 	dayOfQueries(t, pool, snap, q.QueryID)
-	delta := observeFixtureDay(t, before, snap)
+	delta := pricedFixtureDay(t, pool, before, snap)
 	if delta.SeqScan < 20 || delta.SeqTupRead < 4000000 || delta.NTupIns != 0 {
 		t.Fatalf("expected the 20 full scans without the initial load: %+v", delta)
 	}
