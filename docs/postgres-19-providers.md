@@ -2,22 +2,25 @@
 
 Start with the exact instance and major. A service can offer PostgreSQL 19 in one
 region, restrict extensions in another and have a different upgrade window for an
-existing database. The installation guide lists the versions verified with pg_sage.
+existing database. The installation guide distinguishes supported versions from
+those verified with pg_sage.
 PostgreSQL 14 remains compatible but is [past community support][support].
 
 ## Check the instance
 
 Open psql with startup files disabled (`-X`) on a disposable copy of the intended
 instance. Use the same deployment settings you expect on the service. Start with a
-fresh connection, outside any transaction. Run [the read-only inventory](../scripts/check-postgres19.sql)
-from the repository root.
+fresh connection, outside any transaction. From the repository root run the
+[read-only inventory](../scripts/check-postgres19.sql).
 
 ```psql
 \i scripts/check-postgres19.sql
 ```
 
-It stops on an earlier major, a development build or a failed query. On a released
-19 build, expect one JSON result and a rollback. Read it as follows.
+It stops on an earlier major, a development build or a failed query. On error,
+disconnect before retrying. The session can have an aborted transaction and
+`ON_ERROR_STOP` remains enabled. On a released 19 build, expect one JSON result
+and a rollback.
 
 - Confirm `version_num` is in the 190000 range. `read_only_probe` describes the check
   itself. A standby or a read-only default needs investigation before maintenance.
@@ -31,9 +34,16 @@ It stops on an earlier major, a development build or a failed query. On a releas
 - A failure or missing value leaves that capability unknown. Keep the report
   with the instance version and date. Repeat after each service upgrade.
 
-No command loads a module, alters settings or changes a table. A successful read
-cannot qualify a provider. A [native rebuild][repack] needs MAINTAIN on the target,
-a suitable replica identity, enough space, and a measured final lock window.
+The check uses `SET LOCAL` for timeouts and the search path during its transaction.
+It leaves data, server settings and installed extensions unchanged. A successful
+read cannot qualify a provider.
+
+Both [native rebuilds][repack] need `MAINTAIN` and spare disk space. Plain `REPACK`
+holds an `ACCESS EXCLUSIVE` lock throughout. `REPACK (CONCURRENTLY)` requires a
+primary key or an index-based replica identity and a replication slot. Measure
+its final exclusive lock window. Transactions using an older snapshot from before
+the rebuild began can see an empty table once it commits.
+
 Confirm the provider's slot policy and the available maintenance window. Review
 [plan advice][coreplan] and [saved advice][storeplan] separately. Keep changes
 off until a disposable rehearsal has measured cost and recovery.

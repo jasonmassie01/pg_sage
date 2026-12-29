@@ -323,8 +323,8 @@ You should see findings for any detected issues (duplicate indexes, unused index
 
 ## Supported Platforms
 
-For preview status, module availability and a read-only rehearsal on the intended
-instance, see [PostgreSQL 19 by provider](postgres-19-providers.md).
+For preview status, module availability and an inventory on a disposable copy,
+see [PostgreSQL 19 by provider](postgres-19-providers.md).
 
 | Platform | PG Versions | Status |
 |----------|-------------|--------|
