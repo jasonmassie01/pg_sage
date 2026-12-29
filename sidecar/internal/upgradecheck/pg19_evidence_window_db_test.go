@@ -74,8 +74,18 @@ func checkStoredWarning(t *testing.T, d liveDB, pid int32, source string, blocke
 		db19Evidence(t, u, db19Issue{db19Warning, "on", "database", d.name})
 		return
 	}
-	if u.Status != Pass || u.Total != 0 || len(u.Rows) != 0 {
+	if u.Total != 0 || len(u.Rows) != 0 {
 		t.Fatalf("cleared default still in upgrade report with session source %s: %+v", source, u)
+	}
+	// A backend that inherited the cleared default cannot distinguish
+	// the clean launch from one that still supplies the removed option.
+	if source == "database" {
+		if u.Status != Unknown || !u.Incomplete || !strings.Contains(u.Reason, db19Warning) ||
+			!strings.Contains(u.Reason, "startup") || u.SQLState != "" {
+			t.Fatalf("retained default obscures the startup value: %+v", u)
+		}
+	} else if u.Status != Pass || u.Incomplete {
+		t.Fatalf("fresh default session should clear the warning: %+v", u)
 	}
 }
 
