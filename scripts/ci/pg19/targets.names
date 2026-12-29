@@ -61,6 +61,7 @@ all TestPG19PairedTypeEvidenceGap
 all TestPG19PairedVectorHistory
 all TestPG19PartialBriefChecklist
 all TestPG19PlanSettingsVisibility
+all TestPG19PublicationBounds
 all TestPG19PublicationJudge
 all TestPG19PublicationReadiness
 all TestPG19SavedBriefConcurrentStore
