@@ -17,6 +17,10 @@ import (
 	"github.com/pg-sage/sidecar/internal/upgradecheck"
 )
 
+// With view=handoff and method, this path reads the on-server history of
+// the current major. A revision selects the original steps. It never
+// creates a new report or determines which upgrade was actually run.
+//
 // GET /api/v1/databases/{db}/upgrade-brief?target_major=&method=
 // &target_database= (drill-02a) builds the database's upgrade brief from
 // one read-only readiness run and stores it in the database's sage schema
@@ -155,6 +159,11 @@ func parseUpgradeBrief(r *http.Request) (upgradeReadinessQuery, error) {
 func upgradeBriefHandler(d upgradeBriefDeps) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
+		saved, err := parseSavedView(r)
+		if err != nil {
+			deny(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		req, err := parseUpgradeBrief(r)
 		if err != nil {
 			deny(w, err.Error(), http.StatusBadRequest)
@@ -187,19 +196,28 @@ func upgradeBriefHandler(d upgradeBriefDeps) http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), upgradeReadinessBudget)
 		defer cancel()
-		// The facts read counts against the slot and the budget, like the run.
-		opts := d.options(ctx, req.database, pool)
-		opts.TargetDB, opts.TargetDatabase = member, req.targetDatabase
-		brief, err := d.build(ctx, pool, req.target, opts)
-		if err != nil {
-			writeUpgradeReadiness(w, upgradecheck.Report{}, err)
+		if saved.enabled {
+			saved.respond(ctx, w, pool, req)
 			return
 		}
-		view := storeUpgradeBrief(ctx, d.store, pool, brief)
-		view.RequestedDatabase = req.database
-		view.NewestMajor = upgradecheck.DefaultTargetMajor(opts.NewestOfferedMajor)
-		writeJSONStatus(w, http.StatusOK, view)
+		d.live(ctx, w, req, pool, member)
 	})
+}
+
+func (d upgradeBriefDeps) live(ctx context.Context, w http.ResponseWriter,
+	req upgradeReadinessQuery, pool, member *pgxpool.Pool) {
+	// The facts read counts against the slot and the budget, like the run.
+	opts := d.options(ctx, req.database, pool)
+	opts.TargetDB, opts.TargetDatabase = member, req.targetDatabase
+	brief, err := d.build(ctx, pool, req.target, opts)
+	if err != nil {
+		writeUpgradeReadiness(w, upgradecheck.Report{}, err)
+		return
+	}
+	view := storeUpgradeBrief(ctx, d.store, pool, brief)
+	view.RequestedDatabase = req.database
+	view.NewestMajor = upgradecheck.DefaultTargetMajor(opts.NewestOfferedMajor)
+	writeJSONStatus(w, http.StatusOK, view)
 }
 
 // storeUpgradeBrief stores brief when it changed; a failed store still
