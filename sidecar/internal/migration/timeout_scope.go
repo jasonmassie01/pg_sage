@@ -16,10 +16,7 @@ var (
 		`(?:\s+lock_timeout|\s*"lock_timeout")\s*(?:=|TO\b)\s*` +
 		`(?:([0-9]+)|'([0-9]+)\s*(ms|s|min|h|d)?')$`)
 	opaqueCommand = regexp.MustCompile(`(?i)^(?:CALL|DO|EXECUTE)\b`)
-	saveCommand   = regexp.MustCompile(`(?i)^(SAVEPOINT|RELEASE(?:\s+SAVEPOINT)?|` +
-		`ROLLBACK(?:\s+(?:WORK|TRANSACTION))?\s+TO(?:\s+SAVEPOINT)?)\s*` +
-		`("(?:[^"]|"")+"|[\pL\pM\pN_$]+)$`)
-	timeoutUnit = map[string]int64{
+	timeoutUnit   = map[string]int64{
 		"": 1, "ms": 1, "s": 1000, "min": 60000, "h": 3600000, "d": 86400000,
 	}
 )
@@ -60,12 +57,8 @@ func (s *timeoutScope) observe(stmt, raw string, t scriptTokens) {
 		return
 	case opaqueCommand.MatchString(stmt), t.configCall():
 		s.clearSettings()
-	case s.inTransaction && saveCommand.MatchString(stmt):
-		s.savepoint(saveCommand.FindStringSubmatch(stmt))
-	case s.inTransaction && (t.take("savepoint") || t.take("release")):
-		// A different spelling can shadow or release an earlier savepoint.
-		s.saves = nil
-		s.clearSettings()
+	case s.inTransaction && s.savepoint(t):
+		return
 	default:
 		s.transaction(stmt)
 	}
@@ -209,26 +202,55 @@ func (s *timeoutScope) transaction(stmt string) {
 	}
 }
 
-func (s *timeoutScope) savepoint(m []string) {
-	name := scriptIdentifier(m[2])
-	if strings.EqualFold(m[1], "SAVEPOINT") {
+// Consume complete keywords. ROLLBACK TO savepointa must restore savepointa,
+// even when a savepoint called a exists in the same transaction.
+func (s *timeoutScope) savepoint(t scriptTokens) bool {
+	var create, rollback bool
+	switch {
+	case t.take("savepoint"):
+		create = true
+	case t.take("release"):
+		t.take("savepoint")
+	case t.take("rollback"):
+		if !t.take("work") {
+			t.take("transaction")
+		}
+		if !t.take("to") {
+			return false
+		}
+		rollback = true
+		t.take("savepoint")
+	default:
+		return false
+	}
+	name := t.name()
+	if name == "" || len(t) != 0 {
+		s.saves = nil
+		s.clearSettings()
+		if rollback {
+			s.mark(scriptRelation{}, staleRelation)
+		}
+		return true
+	}
+	if create {
 		s.saves = append(s.saves, waitSavepoint{name, s.waitState})
-		return
+		return true
 	}
 	for i := len(s.saves) - 1; i >= 0; i-- {
 		if s.saves[i].name != name {
 			continue
 		}
-		if strings.HasPrefix(strings.ToUpper(m[1]), "ROLLBACK") {
+		if rollback {
 			s.waitState = s.saves[i].state
 			s.saves = s.saves[:i+1]
 		} else {
 			s.saves = s.saves[:i]
 		}
-		return
+		return true
 	}
 	s.saves = nil
 	s.clearSettings()
+	return true
 }
 
 func (s *timeoutScope) clearSettings() {
