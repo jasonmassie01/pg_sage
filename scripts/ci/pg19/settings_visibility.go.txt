@@ -1,0 +1,304 @@
+package upgradecheck
+
+import (
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+// Use the public JSON shape so an older plan can be evaluated without a
+// compile-time dependency on its new section. An absent section is not a pass.
+type visibleSettingsPlan struct {
+	Settings *Check `json:"settings"`
+}
+
+type visibleSettingsEntry struct {
+	label string
+	plan  Brief
+	check Check
+	row   StoredBrief
+}
+
+// One connection must retain an inherited default until the deliberate
+// reconnect. TestPG19SavedBriefConcurrentStore covers competing writers.
+func TestPG19PlanSettingsVisibility(t *testing.T) {
+	d := saved19DB(t)
+	if d.major == 19 {
+		db19Refusal(t, d)
+		if n := briefRows(t, d); n != 0 {
+			t.Fatalf("same-major refusal left %d saved plans", n)
+		}
+		return
+	}
+	if d.major < 14 || d.major > 18 {
+		t.Fatalf("unexpected source PG%d", d.major)
+	}
+	d = pg19Session(t, d)
+	d.exec(t, `CREATE FUNCTION public.plan_probe(integer) RETURNS integer
+		LANGUAGE sql SET standard_conforming_strings TO on AS 'SELECT $1'`)
+	var history []visibleSettingsEntry
+	for _, method := range []string{PGUpgrade, Logical} {
+		target := Target{Major: 19, Method: method, Provider: "self-managed"}
+		risk := Warn
+		if method == PGUpgrade {
+			risk = Block
+		}
+		visibleSettingsStartup(t, target, risk)
+		entries := visibleSettingsChanges(t, d, target, risk)
+		history = append(history, entries...)
+	}
+	d.exec(t, "DROP FUNCTION public.plan_probe(integer)")
+	if n := briefRows(t, d); n != len(history) {
+		t.Errorf("saved %d plans, want %d distinct revisions", n, len(history))
+	}
+	for _, entry := range history {
+		entry.readBack(t, d)
+	}
+}
+
+// The first edits preserve the count, setting name and verdict. Only the
+// value, then only the source and object, distinguish these plans.
+func visibleSettingsChanges(t *testing.T, d liveDB, target Target,
+	risk Status) []visibleSettingsEntry {
+	t.Helper()
+	const fn = "public.plan_probe(integer)"
+	const alter = "ALTER FUNCTION " + fn + " "
+	db := "ALTER DATABASE " + pgx.Identifier{d.name}.Sanitize() + " "
+	var entries []visibleSettingsEntry
+	record := func(label string, status Status, gap bool, want ...db19Issue) {
+		t.Helper()
+		e := visibleSettingsBuild(t, d, target, label, status, gap, want...)
+		e.save(t, d, entries)
+		entries = append(entries, e)
+	}
+	record("clean", Pass, false)
+	routine := db19Issue{db19Warning, "on", "routine", fn}
+	d.exec(t, alter+"SET escape_string_warning TO on")
+	record("routine", risk, false, routine)
+	d.exec(t, alter+"SET escape_string_warning TO off")
+	routine.value = "off"
+	record("value", risk, false, routine)
+	d.exec(t, alter+"RESET escape_string_warning", db+"SET escape_string_warning TO off")
+	database := db19Issue{db19Warning, "off", "database", d.name}
+	record("source", risk, false, database)
+	d.exec(t, alter+"SET standard_conforming_strings TO off")
+	mode := db19Issue{db19Mode, "off", "routine", fn}
+	record("both", risk, false, database, mode)
+	if d.major < 18 {
+		earlier := target
+		earlier.Major = 18
+		visibleSettingsBuild(t, d, earlier, "PG18", Pass, false)
+	}
+	db19Visible(t, d, db19Warning, "off")
+	pid := liveSession(t, d)
+	repeat := visibleSettingsBuild(t, d, target, "repeat", risk, false, database, mode)
+	repeat.sameRow(t, d, entries[len(entries)-1])
+	d.exec(t, db+"RESET escape_string_warning")
+	record("partial", risk, true, mode)
+	d.exec(t, alter+"SET standard_conforming_strings TO on")
+	record("unverified", Unknown, true)
+	if liveSession(t, d) != pid {
+		t.Fatal("reader changed before the planned reconnect")
+	}
+	d.pool.Reset()
+	record("clean again", Pass, false)
+	return entries
+}
+
+func visibleSettingsBuild(t *testing.T, d liveDB, target Target, label string,
+	status Status, gap bool, want ...db19Issue) visibleSettingsEntry {
+	t.Helper()
+	label = target.Method + "/" + label
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	opts := Options{Now: func() time.Time { return now }}
+	r, err := Run(d.ctx, d.pool, target, opts)
+	if err != nil || r.Database != d.name || r.SourceMajor != d.major || r.Target != target {
+		t.Fatalf("%s: invalid PG%d to %d readiness result: %v", label, d.major, target.Major, err)
+	}
+	c := mustCheck(t, r, "U6")
+	if c.Status != status || c.Incomplete != gap || c.SQLState != "" ||
+		c.Total != len(want) || len(c.Rows) != len(want) || c.Title == "" || c.Reason == "" {
+		t.Fatalf("%s: U6 %s partial=%t total=%d, want %s partial=%t total=%d",
+			label, c.Status, c.Incomplete, c.Total, status, gap, len(want))
+	}
+	for _, issue := range want {
+		visibleSettingsIssue(t, label, c, issue)
+	}
+	if gap && !strings.Contains(c.Reason, db19Warning) {
+		t.Fatalf("%s: missing inherited setting name", label)
+	}
+	b, err := BuildBrief(d.ctx, d.pool, target, BriefOptions{Options: opts})
+	if err != nil || b.Database != d.name || b.Source.Major != d.major ||
+		b.Target.Major != target.Major || b.Method != target.Method || b.Provider != target.Provider ||
+		b.Hash == "" || b.Hash != briefHash(b) || !b.BuiltAt.Equal(now) {
+		t.Fatalf("%s: invalid PG%d to %d brief: %v", label, d.major, target.Major, err)
+	}
+	e := visibleSettingsEntry{label: label, plan: b, check: c}
+	e.inspect(t)
+	return e
+}
+
+func visibleSettingsIssue(t *testing.T, label string, c Check, want db19Issue) {
+	t.Helper()
+	n := 0
+	for _, r := range c.Rows {
+		got := db19Issue{r["name"], r["setting"], r["source"], r["object"]}
+		if got == want && strings.TrimSpace(r["change"]) != "" {
+			n++
+		}
+	}
+	if n != 1 || !strings.Contains(c.Reason, want.name) {
+		t.Fatalf("%s: expected one named %s setting from %s with advice, got %d",
+			label, want.name, want.source, n)
+	}
+}
+
+func (e visibleSettingsEntry) inspect(t *testing.T) {
+	t.Helper()
+	doc, err := json.Marshal(e.plan)
+	if err != nil {
+		t.Fatalf("%s: encode brief: %v", e.label, err)
+	}
+	e.project(t, "brief", doc)
+	c := e.check
+	blocks, gaps := 0, 0
+	for _, item := range e.plan.Blockers.Items {
+		if item.Check == "U6" {
+			blocks++
+			if item.Total != c.Total || item.Title != c.Title || item.Reason != c.Reason {
+				t.Errorf("%s: blocker differs from readiness", e.label)
+			}
+		}
+	}
+	for _, id := range e.plan.Blockers.Unknown {
+		if id == "U6" {
+			gaps++
+		}
+	}
+	if blocks > 1 || (blocks == 1) != (c.Status == Block) ||
+		gaps > 1 || (gaps == 1) != (c.Status == Unknown || c.Incomplete) {
+		t.Errorf("%s: U6 blockers=%d gaps=%d for %s partial=%t",
+			e.label, blocks, gaps, c.Status, c.Incomplete)
+	}
+	if gaps > 0 && (e.plan.Blockers.State != SectionUnknown ||
+		e.plan.Blockers.Summary == NoBlockersFound) {
+		t.Errorf("%s: missing evidence presented as complete", e.label)
+	}
+}
+
+func (e visibleSettingsEntry) project(t *testing.T, origin string, doc []byte) {
+	t.Helper()
+	var view visibleSettingsPlan
+	if err := json.Unmarshal(doc, &view); err != nil {
+		t.Fatalf("%s: decode %s: %v", e.label, origin, err)
+	}
+	if view.Settings == nil {
+		t.Errorf("%s: %s omitted U6 %s partial=%t total=%d",
+			e.label, origin, e.check.Status, e.check.Incomplete, e.check.Total)
+	} else if !reflect.DeepEqual(*view.Settings, e.check) {
+		t.Errorf("%s: %s changed U6 evidence, expected %s partial=%t with %d of %d rows",
+			e.label, origin, e.check.Status, e.check.Incomplete, len(e.check.Rows), e.check.Total)
+	}
+}
+
+func (e *visibleSettingsEntry) save(t *testing.T, d liveDB, history []visibleSettingsEntry) {
+	t.Helper()
+	row, err := StoreBrief(d.ctx, d.pool, e.plan)
+	if err != nil || row.ID <= 0 || row.Hash != e.plan.Hash || row.BuiltAt.IsZero() {
+		t.Fatalf("%s: invalid saved result: %v", e.label, err)
+	}
+	e.row = row
+	if !row.Stored || (len(history) > 0 && row.ID <= history[len(history)-1].row.ID) {
+		t.Errorf("%s: changed settings did not create a new revision", e.label)
+	}
+	for _, prev := range history {
+		same := reflect.DeepEqual(prev.check, e.check)
+		if (row.Hash == prev.row.Hash) != same {
+			t.Errorf("%s and %s: unexpected hash relationship for equal U6=%t",
+				prev.label, e.label, same)
+		}
+	}
+}
+
+func (e visibleSettingsEntry) sameRow(t *testing.T, d liveDB, previous visibleSettingsEntry) {
+	t.Helper()
+	row, err := StoreBrief(d.ctx, d.pool, e.plan)
+	if err != nil || row.Stored || row.ID != previous.row.ID ||
+		row.Hash != previous.row.Hash || row.Hash != e.plan.Hash ||
+		!row.BuiltAt.Equal(previous.row.BuiltAt) || !reflect.DeepEqual(e.check, previous.check) {
+		t.Errorf("%s: unchanged evidence did not reuse its revision: %v", e.label, err)
+	}
+}
+
+// Inspect each saved document by ID after recovery, including historical rows.
+func (e visibleSettingsEntry) readBack(t *testing.T, d liveDB) {
+	t.Helper()
+	const query = `SELECT brief, hash, built_at FROM sage.upgrade_briefs
+		WHERE id = $1 AND database = $2 AND target_major = $3`
+	var doc []byte
+	var hash string
+	var stamp time.Time
+	err := d.pool.QueryRow(d.ctx, query, e.row.ID, d.name, e.plan.Target.Major).
+		Scan(&doc, &hash, &stamp)
+	if err != nil || hash != e.plan.Hash || !stamp.Equal(e.row.BuiltAt) {
+		t.Fatalf("%s: wrong stored revision: %v", e.label, err)
+	}
+	var b Brief
+	if err := json.Unmarshal(doc, &b); err != nil || b.Hash != hash || briefHash(b) != hash ||
+		b.Method != e.plan.Method || b.Database != d.name || b.Target.Major != e.plan.Target.Major {
+		t.Errorf("%s: changed stored content: %v", e.label, err)
+	}
+	e.project(t, "saved plan", doc)
+}
+
+// Model configuration evidence with the same blank value as readFiles19.
+// Exercise startup alone, then mixed with a restore risk beyond the sample cap.
+// This value-only case does not change startup files or run an upgrade.
+func visibleSettingsStartup(t *testing.T, target Target, risk Status) {
+	t.Helper()
+	const workers = "io_workers"
+	notes := map[string]string{workers: "io_min_workers", db19Warning: "RESET"}
+	files := []Row{{"name": workers, "source": "configuration file",
+		"object": "server", "setting": ""}}
+	var routines []Row
+	for _, n := range []int{0, MaxRows} {
+		for i := 0; i < n; i++ {
+			routines = append(routines, Row{"source": "routine", "name": db19Warning,
+				"setting": "on", "object": fmt.Sprintf("public.sample_%02d()", i)})
+		}
+		c := Check{ID: "U6", Title: "Settings", Total: n + 1}
+		settingVerdict(&c, target, notes, nil, routines, files)
+		status := Warn
+		if n > 0 {
+			status = risk
+		}
+		label := fmt.Sprintf("%s/startup/%d", target.Method, n)
+		if c.Status != status || c.Incomplete || c.Total != n+1 || len(c.Rows) != min(n+1, MaxRows) {
+			t.Fatalf("%s: incorrect startup or restore verdict", label)
+		}
+		visibleSettingsIssue(t, label, c, db19Issue{workers, "", "configuration file", "server"})
+		for i := 0; i < len(c.Rows)-1; i++ {
+			obj := fmt.Sprintf("public.sample_%02d()", i)
+			visibleSettingsIssue(t, label, c, db19Issue{db19Warning, "on", "routine", obj})
+		}
+		r := Report{Database: "example", SourceMajor: 18, SourceVersionNum: 180001,
+			Target: target, CheckedAt: briefNow, Checks: []Check{c}}
+		e := visibleSettingsEntry{label: label, plan: newBrief(r, briefFacts{}, BriefOptions{}),
+			check: c}
+		e.inspect(t)
+		c.gap("Incomplete sample.", &pgconn.PgError{Code: "22012"})
+		if c.Status != status || !c.Incomplete || c.SQLState != "22012" {
+			t.Fatalf("%s: data error hid confirmed evidence", label)
+		}
+		r.Checks[0] = c
+		e = visibleSettingsEntry{label: label + "/partial",
+			plan: newBrief(r, briefFacts{}, BriefOptions{}), check: c}
+		e.inspect(t)
+	}
+}

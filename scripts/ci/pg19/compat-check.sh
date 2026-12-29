@@ -239,9 +239,9 @@ select_cases() {
     { print "CHECK excluded by version " $0 > "/dev/stderr" }
   ' "$all" | LC_ALL=C sort > "$dir/names"
   LC_ALL=C sort -cu "$dir/names"
-  local expected=111
-  if (( major < 18 )); then expected=121; fi
-  if (( major == 14 )); then expected=120; fi
+  local expected=112
+  if (( major < 18 )); then expected=122; fi
+  if (( major == 14 )); then expected=121; fi
   [[ $(wc -l < "$dir/names") -eq $expected ]]
   {
     cat "$dir/names"
@@ -308,7 +308,8 @@ primary_id=$member_id
 start_peer
 [[ $primary_id != "$member_id" ]]
 for fixture in pair inventory paired_store paths judge variants receiver gaps fresh matching \
-  catalog_reuse; do
+  catalog_reuse \
+  settings_visibility; do
   test_file="sidecar/internal/upgradecheck/pg19_${fixture}_db_test.go"
   [[ ! -e $test_file ]]
   cp "scripts/ci/pg19/$fixture.go.txt" "$test_file"
