@@ -199,10 +199,21 @@ func TestSubscriptionErrors_ConflictingRowOnRealSubscriber(t *testing.T) {
 	if s == nil || s.Enabled || s.ApplyErrorCount == nil || *s.ApplyErrorCount < 1 {
 		t.Fatalf("after the conflict: %+v, want disabled with apply errors", s)
 	}
-	got := findingFor(ruleSubscriptionErrors(after, before, phase2Config(), ex),
-		"subscription:"+f.subName)
+	verifyLiveSubscriptionFinding(t, f, ruleSubscriptionErrors(after, before, phase2Config(), ex))
+}
+
+func verifyLiveSubscriptionFinding(t *testing.T, f *subscriberFixture, findings []Finding) {
+	t.Helper()
+	var oid uint32
+	err := f.sub.QueryRow(context.Background(),
+		"SELECT oid FROM pg_subscription WHERE subname=$1", f.subName).Scan(&oid)
+	if err != nil || oid == 0 {
+		t.Fatalf("subscription identity: oid=%d, err=%v", oid, err)
+	}
+	got := findingFor(findings, fmt.Sprintf("subscription-oid:%d", oid))
 	if got == nil || got.Category != "subscription_errors" || got.Severity != "critical" ||
-		got.RecommendedSQL != "" || got.ActionRisk != "high_risk" {
+		got.RecommendedSQL != "" || got.ActionRisk != "high_risk" ||
+		got.Detail["subscription"] != f.subName || got.Detail["subscription_oid"] != oid {
 		t.Fatalf("finding = %+v, want a critical advisory subscription_errors", got)
 	}
 	if sql, _ := got.Detail["manual_sql"].(string); !strings.Contains(sql, "ENABLE") {

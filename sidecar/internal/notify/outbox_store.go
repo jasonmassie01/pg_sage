@@ -18,6 +18,7 @@ type OutboxEntry struct {
 	Payload       []byte
 	Attempts      int
 	NextAttemptAt time.Time
+	claimedUntil  time.Time
 	// Status is pending, sending (claimed), sent, failed or cancelled.
 	Status    string
 	LastError string
@@ -39,6 +40,21 @@ type ScheduleStep struct {
 	State         *NotifyState
 	Entry         *OutboxEntry
 	CancelPending bool
+	// Bring an unsent closure forward to this subscription page's deadline.
+	subscriptionPage bool
+	// Cancelling an unseen warning cannot withdraw an older episode's closure.
+	preserveClosures bool
+	// A subscription trigger can wait across several repeat intervals.
+	subscriptionRepeat bool
+	// Return this leased trigger to the queue under the same lock as a close.
+	subscriptionHold *OutboxEntry
+}
+
+// Advance the repeat clock without counting or queuing a second page.
+// The existing opening will carry the latest evidence when it can send.
+func (s *ScheduleStep) skipRepeat() {
+	s.Entry = nil
+	s.State.Reminders--
 }
 
 // OutboxStore keeps the outbox and the per-channel alert state. In fleet
@@ -85,6 +101,7 @@ type storedEvent struct {
 	Resolve      bool           `json:"resolve,omitempty"`
 	RefID        string         `json:"ref_id,omitempty"`
 	SkipChannels map[int]bool   `json:"-"`
+	OnlyChannels map[int]bool   `json:"-"`
 }
 
 func encodeEvent(e Event) ([]byte, error) {

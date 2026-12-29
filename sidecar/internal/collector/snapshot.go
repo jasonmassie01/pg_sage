@@ -64,6 +64,8 @@ type Snapshot struct {
 	// Subscriptions are this database's logical replication subscriptions
 	// (market-13): empty when there are none, nil when not read.
 	Subscriptions []SubscriptionInfo `json:"subscriptions,omitempty"`
+	// Subscriber clock for the entire statement, including an empty catalog.
+	SubscriptionsReadAt *time.Time `json:"-"`
 	// CDCHeartbeats are this cycle's replication.cdc_heartbeats readings
 	// for the logical slots of this database. Not persisted.
 	CDCHeartbeats []CDCHeartbeatReading `json:"-"`

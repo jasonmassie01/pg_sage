@@ -438,6 +438,11 @@ Query regression: 20.0ms now vs 2.0ms hourly median (+900%)
 
 Detects workload that is far above its usual value for this hour of the week ("slower than usual").
 
+`wait_sessions` counts only sessions captured in the lock graph. It cannot establish
+that every backend is free of waits. When the collector drops graph rows at its limit,
+pg_sage withholds the wait counts from training and leaves open wait alerts in place.
+Other complete workload measurements still contribute.
+
 **Severity:** warning; critical at `baseline.z_critical`
 
 **What it detects:** Every cycle, pg_sage folds what it already collected into one of 168 hour-of-week buckets (Monday 00:00 is bucket 0, in `baseline.timezone`, by the local wall clock across daylight-saving shifts) of `sage.baseline_samples`, one mean per database, metric, key, week and bucket. The metrics are each statement's interval mean (`query_mean_ms`, the same interval and `analyzer.slow_query_min_calls` floor as `slow_query`, for at most `baseline.max_query_keys` statements, the largest interval time first; needs `pg_stat_statements`), active and total backends (`active_backends`, `total_backends`), the cluster's WAL bytes per second (`wal_bytes_per_s`) and the lock-graph sessions per wait class (`wait_sessions`). No new query reaches the monitored database. A value is scored against the same bucket in the previous `baseline.weeks` weeks with a robust z, (value - median) / (1.4826 x MAD), the MAD floored at 5% of the median. A bucket with data from fewer than 3 weeks is learning and never fires. The value must also rise over the median by an absolute floor: `baseline.min_delta_ms` for statements, 5 sessions for backends, 1 MiB/s for WAL, 3 sessions for a wait class. A warning needs z at or above `baseline.z_warning` (default 4) for 2 consecutive cycles; critical needs `baseline.z_critical` (default 6), and for a statement at least 10% of the interval's DB time. An open finding resolves after 2 consecutive normal cycles; a cycle without a verdict (an idle statement, a learning bucket) keeps it open, a statement no longer in `pg_stat_statements` resolves, and when the baseline cannot be read the category is not evaluated and open findings stay open. A `pg_stat_statements` reset or a statement evicted and re-entered adds nothing to its bucket. In fleet mode every database keeps its own baselines. Detection is deterministic and uses no LLM; the fixed-threshold rules stay in place. A critical anomaly starts one Sage SRE investigation per episode (trigger `workload_anomaly`, idempotency key `anomaly:<metric>:<key>:<episode_start>`), which triages the lock, connection and plan mechanisms read-only. The detail carries `metric`, `key`, `how`, `observed`, `baseline_median`, `mad`, `z`, `weeks`, `method` (`hour_of_week_mad`) and `episode_start`, and for a statement `queryid`, `query` and `db_time_share`.
@@ -901,31 +906,124 @@ SELECT pg_drop_replication_slot('old_subscriber');
 
 ### subscription_errors
 
-Detects a logical replication subscriber whose apply or table synchronization workers keep failing.
+A subscriber reports errors while applying transactions or synchronizing objects.
 
-**Severity:** warning (the error counters rose since the analyzer last read them), or critical (the subscription is disabled and has errors, as `disable_on_error` leaves it)
+**Warning** means a counter rose. **Critical** means a disabled subscription has errors.
+The subscription might also have been disabled by its operator. Check the subscriber log
+before drawing conclusions about why it stopped.
 
-**What it detects:** On a subscriber, an apply worker that fails on a unique violation or a missing row exits and is restarted every few seconds, so changes stop arriving while the subscription still looks enabled. pg_sage reads `apply_error_count` and `sync_error_count` from `pg_stat_subscription_stats` (PostgreSQL 15 and later; PostgreSQL 14 has no error counters, so this category never fires there) for this database's subscriptions (`pg_subscription.subdbid`, so fleet mode reads one set per database). The comparison is with the counters the previous analyzer cycle read, kept in memory: after a restart the first cycle only records them, and an open finding stays open. A stats reset counts the errors since the reset. On PostgreSQL 18 the conflict counters (`confl_*`) are added to the detail.
+Each database saves the last acknowledged counters by subscription OID in
+`sage.subscription_observation`. A restart resumes from that reading. When an enabled
+subscription has no saved reading, its first sample establishes a baseline. A new error
+and its counters commit together. If the finding write fails, pg_sage retries the delta
+on the next complete reading without counting successful writes for other OIDs twice.
 
-**Identity:** `subscription:<name>`.
+A database also saves the latest inventory time and revision in
+`sage.subscription_inventory`. Older readings cannot undo a newer observation,
+including when a subscription has disappeared. If collector clocks disagree,
+check time synchronization and wait for a later sample before trusting a recovery.
 
-**Detail:** `enabled`, `worker_running`, `apply_error_count`, `sync_error_count`, `error_count`, `error_count_delta`, `conflicts` (PostgreSQL 18), `latest_end_lsn`, `latest_end_time`, `manual_sql` and `approval_required`.
+Unreadable counters keep an existing finding open. After a statistics reset, only errors
+since the reset count. Resetting counters while the subscription remains disabled leaves
+its existing alert open. An intentionally paused subscription with no errors stays quiet.
 
-**Recommended action:** Find the failing transaction in the subscriber's log and fix the conflicting row on the subscriber. The finding is `high_risk` and carries no executable SQL: `detail.manual_sql` holds `ALTER SUBSCRIPTION ... SKIP (lsn = '...')` with a placeholder for the finish LSN from the log (skipping loses that transaction's changes on the subscriber), or `ALTER SUBSCRIPTION ... ENABLE` for a disabled subscription. pg_sage never runs subscription DDL.
+**Alert identity and upgrades**
+
+Both subscription findings use `subscription-oid:<oid>` within the monitored database.
+Use `detail.subscription` for the current display name and `detail.subscription_oid`
+for its catalog identity. A rename keeps the same alert and suppression. Recreating
+a subscription with the old name gives the replacement its own history.
+
+When `detail.evidence_pending` is true, the name and counters describe an earlier
+observation. A missing catalog, unreadable counters or an unconfirmed baseline can
+leave an alert open. pg_sage withdraws any prior command, including when an alert
+is suppressed or restored. Wait for a complete reading before considering a change.
+
+Older snapshots without an OID retain the legacy key `subscription:<name>`.
+An open legacy alert stays open while a reading for the same name is undecided.
+Once pg_sage can evaluate that subscription, it tracks the measured OID separately.
+An active name-based suppression for the same category holds the page for review.
+The new OID has its own visible finding. When `detail.legacy_suppression_review` is
+true, pg_sage needs a fresh reading to confirm the hold can end.
+
+**Review an old suppression after an upgrade**
+
+1. Compare the current database, name and OID in `pg_subscription` with the finding
+   and the original reason for the suppression. A reused name can belong to a new
+   subscription.
+2. To keep the current subscription quiet, suppress its OID finding first.
+   To allow alerts for the current subscription, leave its finding open.
+3. Unsuppress the old name-based finding once you know which subscription it covered.
+   Check the next complete reading. A rename or expired suppression also needs a
+   complete reading before pg_sage can lift the review hold.
+
+**Retired** means the old identity left monitoring. The old page closes on its own
+key and its row records `status=resolved` and `detail.resolution=identity_retired`.
+Recovery remains unverified. A separate alert may describe a replacement.
+Disabling a subscription retires its lag warning because progress can no longer be
+measured. Its error alert is evaluated separately. A normal recovery requires a
+complete reading of the same identity.
+
+Queued alerts recheck the original database, subscription OID and name, current finding
+and suppression before delivery. A new alert waits up to 24 hours for a verified
+reading. Its age must be less than twice the longer of the collection and analysis
+intervals, capped at 20 minutes. If pg_sage cannot verify the reading, it skips
+reminders. Closing an existing page does not depend on access to the source database.
+
+Above 200 subscriptions, pg_sage discards the initial partial list and streams the full
+catalog in groups of 200 under one time budget. A timeout leaves existing alerts open
+until the next complete reading.
+
+- PostgreSQL 14 lacks these counters. This finding is unavailable on 14.
+- PostgreSQL 15–18 report `apply_error_count` and `sync_error_count` (table sync).
+- PostgreSQL 19 reports `apply_error_count`, `sync_table_error_count` and
+  `sync_seq_error_count`. One sequence worker error can involve several sequences.
+- From PostgreSQL 18, `conflicts` adds context. A conflict may already be counted as
+  an apply error, so pg_sage excludes conflict subtotals from `error_count`.
+
+**Detail** includes `enabled`, `worker_running` and, when reported, `latest_end_lsn`,
+`latest_end_time` and the last statistics reset time (`stats_reset`). With a baseline,
+`error_count_delta` gives the total number of new errors. Each measured counter
+also has a delta, such as `sync_seq_error_count_delta` on PostgreSQL 19.
+`counters_reset` is true if the reset timestamp changed or a counter decreased.
+In that case each delta is the count since the reset, even if the total stayed the same.
+
+**What to do**
+For synchronization failures, check the affected objects and permissions on both servers.
+For apply failures, identify the failed transaction and repair its cause. pg_sage never
+runs subscription DDL. The findings API and alert notifications withhold reusable
+commands because the name could refer to a different subscription by the time you
+read them. A current apply-only record in `sage.findings` can include `detail.manual_sql`
+and `detail.approval_required` for compatibility. Confirm the live subscription OID,
+name and state before acting. Re-enabling retries the failure. Skipping a transaction
+loses its changes on the subscriber. Both actions require approval. A synchronization
+failure has no skip template.
 
 ---
 
 ### subscription_lag
 
-Detects an enabled subscription that stopped reporting to its publisher.
+An enabled subscription has an old message timestamp or a missing apply worker.
 
-**Severity:** warning
+**Warning** means the message age has reached `analyzer.subscription_lag_minutes`
+or the apply worker was absent in two consecutive snapshots. The setting accepts
+0 to 10080 minutes. Its default is 5 and 0 selects the default.
 
-**What it detects:** An enabled subscription whose apply worker last reported to the publisher (`pg_stat_subscription.latest_end_time`, refreshed by keepalives even when the publisher is idle) at least `analyzer.subscription_lag_minutes` (default 5) ago, or that had no apply worker in two consecutive snapshots (the launcher restarts a failed worker within seconds, so one snapshot without one is not evidence). A disabled subscription is left to `subscription_errors`.
+pg_sage compares `pg_stat_subscription.last_msg_receipt_time` with the subscriber
+clock at the time it reads that row (`detail.read_at`). A message arriving during
+collection can clear a warning.
+When unavailable, it uses the publisher's keepalive timestamp, `latest_end_time`.
+Recent progress in the received WAL position suppresses a stale timestamp warning.
+Clock skew can distort the age. A timestamp alone cannot prove lost acknowledgments
+or show how far replication has fallen behind.
 
-**Identity:** `subscription:<name>`.
+PostgreSQL 19 sequence synchronization workers are excluded from the apply worker check.
+See [subscription errors](#subscription_errors) for disabled subscriptions.
 
-**Detail:** `enabled`, `worker_running`, `lag_seconds` (when a worker reports), `latest_end_lsn`, `latest_end_time`.
+The [subscription alert identity and upgrade notes](#subscription_errors) also apply here.
+
+**Detail** includes `enabled`, `worker_running` and available timestamps and WAL positions.
+A timestamp warning includes the age in `lag_seconds` and the clock field in `lag_source`.
 
 **Recommended action:** Check the network path to the publisher, the publisher's walsender, `max_logical_replication_workers` and `max_worker_processes`, and the subscriber's log. Advisory only.
 

@@ -3,6 +3,8 @@ package rca
 import (
 	"context"
 	"time"
+
+	"github.com/pg-sage/sidecar/internal/signalid"
 )
 
 // Sage SRE M6 reactive detector episodes. The detector samples checkpoint
@@ -26,6 +28,7 @@ type Episode struct {
 	RootCause string
 	// Evidence is the measurement against the detector's threshold.
 	Evidence   string
+	WaitClass  string
 	ObservedAt time.Time
 	// IncidentID is the incident the episode was recorded as; empty on
 	// the episode's first observation.
@@ -43,6 +46,9 @@ const detectorDescription = "Sage SRE reactive detector episode"
 // which also notifies.
 func (e *Engine) ObserveEpisode(ctx context.Context, ep Episode) (Incident, bool) {
 	if e == nil || !validEpisode(ep) {
+		return Incident{}, false
+	}
+	if ep.Signal == signalid.SRELWLockContention && !e.waitRowsReady(ctx) {
 		return Incident{}, false
 	}
 	e.syncResolved(ctx)
@@ -65,6 +71,10 @@ func episodeIncident(ep Episode, database string) Incident {
 		[]ChainLink{{Order: 1, Signal: ep.Signal, Description: detectorDescription,
 			Evidence: ep.Evidence}}, nil, "", "")
 	inc.DatabaseName = database
+	if ep.Signal == signalid.SRELWLockContention && ep.WaitClass != "" {
+		inc.liveEvidence = true
+		inc.CausalChain[0].WaitClass = ep.WaitClass
+	}
 	return inc
 }
 
@@ -90,19 +100,25 @@ func (e *Engine) refreshEpisode(ep Episode) (Incident, bool) {
 	return Incident{}, false
 }
 
-// openEpisode records an episode's first observation: its own open
-// incident counts one more occurrence, else an open related incident of
-// at least its severity is linked, else a new incident opens. Caller
-// holds e.mu.
+// openEpisode links a related incident, refreshes an existing one or opens
+// a new one. Losing the detector's local link on restart does not prove a
+// new wait episode. Only observed cooling justifies another occurrence
+// within the deduplication window. Caller holds e.mu.
 func (e *Engine) openEpisode(ep Episode) (Incident, bool) {
 	fresh := episodeIncident(ep, e.databaseName)
 	key := identityString(&fresh)
-	if _, own := e.openByIdentity(key); !own {
+	existing, own := e.openByIdentity(key)
+	if !own {
 		if rel, ok := e.relatedOpen(ep); ok {
 			return rel, true
 		}
 	}
-	e.merge(&fresh, true)
+	count := true
+	if ep.Signal == signalid.SRELWLockContention {
+		count = e.waitCooled && ep.ObservedAt.After(existing.LastDetectedAt)
+		e.waitCooled = false
+	}
+	e.merge(&fresh, count)
 	e.markFired(ep.Signal)
 	return e.openByIdentity(key)
 }
@@ -139,6 +155,26 @@ func (e *Engine) relatedOpen(ep Episode) (Incident, bool) {
 		return Incident{}, false
 	}
 	return *best, true
+}
+
+// ObserveWaitPoll separates detector and analyzer cadence. Only an observed
+// quiet poll releases the hold. If polling stops altogether the ordinary stale
+// window still applies. A missing sample never refreshes incident evidence.
+func (e *Engine) ObserveWaitPoll(quiet bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if quiet {
+		e.waitCooled = true
+		e.waitHoldUntil = time.Time{}
+		return
+	}
+	e.waitHoldUntil = e.clock().Add(e.cfg.StaleAfter())
+}
+
+// Caller holds e.mu. Never extend a hold to another incident family.
+func (e *Engine) waitHeld(inc *Incident, now time.Time) bool {
+	return now.Before(e.waitHoldUntil) &&
+		containsSignal(inc.SignalIDs, signalid.SRELWLockContention)
 }
 
 // markFired keeps an observed signal firing until the next analyzer

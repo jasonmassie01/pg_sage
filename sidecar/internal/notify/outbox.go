@@ -78,7 +78,7 @@ func (d *Dispatcher) clock() time.Time {
 func (d *Dispatcher) enqueue(ctx context.Context, ch Channel, evt Event, res *DispatchResult) {
 	now := d.clock()
 	key := StateKey{Database: eventDatabase(evt), DedupKey: EventDedupKey(evt), ChannelID: ch.ID}
-	payload, err := encodeEvent(evt)
+	payload, err := encodeEvent(subscriptionQueueEvent(evt, now))
 	if err != nil {
 		d.logFn("ERROR", "channel %d: %v", ch.ID, err)
 		res.Refused++
@@ -127,7 +127,8 @@ func (d *Dispatcher) enqueue(ctx context.Context, ch Channel, evt Event, res *Di
 func scheduleStep(
 	p AlertPolicy, cur *NotifyState, evt Event, dec Decision, key StateKey, entry OutboxEntry,
 ) ScheduleStep {
-	step := ScheduleStep{CancelPending: dec.CancelPending, Closing: evt.Resolve && cur != nil && cur.Open}
+	step := ScheduleStep{CancelPending: dec.CancelPending,
+		Closing: evt.Resolve && cur != nil && cur.Open}
 	if next := p.Apply(cur, evt, dec); next != cur {
 		next.Key = key
 		if !evt.Resolve && !dec.Reminder {
@@ -138,7 +139,9 @@ func scheduleStep(
 	if !dec.Suppressed {
 		entry.NextAttemptAt = dec.At
 		step.Entry = &entry
+		step.subscriptionPage = cur != nil && subscriptionPage(evt)
 	}
+	step.preserveClosures = step.subscriptionPage || (step.Closing && subscriptionClosure(evt))
 	return step
 }
 

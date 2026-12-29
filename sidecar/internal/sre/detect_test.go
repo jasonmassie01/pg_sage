@@ -257,9 +257,11 @@ func TestDetector_TempGrowthBoundary(t *testing.T) {
 func TestDetector_LWLockNeedsConsecutivePolls(t *testing.T) {
 	r := newSeqRunner().add(lwPoll(0, "WALWrite", 8), lwPoll(15*time.Second, "WALWrite", 7),
 		lwPoll(30*time.Second, "WALWrite", 8), lwPoll(45*time.Second, "LockManager", 9),
-		lwPoll(60*time.Second, "WALWrite", 12))
+		lwPoll(60*time.Second, "WALWrite", 12), lwPoll(75*time.Second, "WALWrite", 8),
+		lwPoll(90*time.Second, "WALWrite", 8))
 	d, _ := newDetector(t, r)
-	for i := 0; i < 4; i++ {
+	// The lock manager spike breaks the WAL streak at 45 seconds.
+	for i := 0; i < 6; i++ {
 		if got := poll(t, d); len(got) != 0 {
 			t.Fatalf("poll %d fired %+v without 3 consecutive hot polls", i+1, got)
 		}

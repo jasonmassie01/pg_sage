@@ -80,6 +80,9 @@ func (s *SlackChannel) buildPayload(
 		severityEmoji(alert.Severity), databaseLabel(alert.Database),
 		len(alert.Findings), alert.Severity)
 	switch {
+	case alert.Resolved && len(alert.Findings) == 1 &&
+		alert.Findings[0].Resolution == notify.IdentityRetired:
+		header = "pg_sage" + databaseLabel(alert.Database) + ": alert retired"
 	case alert.Resolved:
 		header = fmt.Sprintf("pg_sage%s: resolved %d finding(s)",
 			databaseLabel(alert.Database), len(alert.Findings))

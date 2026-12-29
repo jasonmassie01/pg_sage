@@ -6,9 +6,8 @@ import (
 	"strings"
 )
 
-// DefaultSubscriptionLagMinutes is how stale a subscription's last report to
-// its publisher (pg_stat_subscription.latest_end_time) may be before the
-// analyzer raises subscription_lag (market-13).
+// DefaultSubscriptionLagMinutes is the message age in minutes that
+// triggers a subscription_lag warning.
 const DefaultSubscriptionLagMinutes = 5
 
 // DefaultCDCStallMinutes is how long an active logical slot's

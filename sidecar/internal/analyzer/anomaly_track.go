@@ -13,7 +13,7 @@ type anomalyState struct {
 // anomalyTracker remembers, per finding identity, the cycles that open
 // and resolve a workload_anomaly: two consecutive anomalous cycles open
 // it, two consecutive normal ones resolve it. Only touched by the cycle
-// goroutine; it starts empty after a restart.
+// goroutine. Open wait episodes are restored without assuming any calm.
 type anomalyTracker map[string]*anomalyState
 
 // Anomaly hysteresis: cycles to open and to resolve a finding.
@@ -59,8 +59,16 @@ func (t anomalyTracker) judged(ident string, anomalous bool,
 func (t anomalyTracker) unjudged(ident string) (keep bool) {
 	st := t[ident]
 	if st != nil && st.open {
+		st.calm, st.streak = 0, 0
 		return true
 	}
 	delete(t, ident)
 	return false
+}
+
+// An unread cycle interrupts the run of consecutive normal observations.
+func (t anomalyTracker) interruptWaitRuns() {
+	for _, class := range waitClasses {
+		t.unjudged(MetricWaitSessions + ":" + class)
+	}
 }

@@ -103,6 +103,9 @@ func (p AlertPolicy) at(severity string, t time.Time) Decision {
 func (p AlertPolicy) Apply(st *NotifyState, evt Event, d Decision) *NotifyState {
 	if d.Suppressed {
 		if d.CancelPending && st != nil {
+			if subscriptionClosure(evt) && st.FirstSentAt.After(d.At) {
+				return cancelSubscriptionOpening(st, d.At)
+			}
 			next := *st
 			next.Open, next.ResolvedAt = false, d.At
 			return &next
@@ -117,7 +120,9 @@ func (p AlertPolicy) Apply(st *NotifyState, evt Event, d Decision) *NotifyState 
 		next.Open, next.ResolvedAt = false, d.At
 		return &next
 	}
-	if !next.Open {
+	// An escalation can replace a deferred warning before its first delivery.
+	// Keep the original start only if the earlier alert was already due.
+	if !next.Open || (d.CancelPending && d.At.Before(next.FirstSentAt)) {
 		next.FirstSentAt, next.Reminders = d.At, 0
 	}
 	if d.Reminder {
@@ -136,14 +141,17 @@ func reminderEvent(st NotifyState, now time.Time) (Event, error) {
 	if err != nil {
 		return Event{}, fmt.Errorf("reminder for %s: %w", st.Key.DedupKey, err)
 	}
-	openFor := now.Sub(st.FirstSentAt).Round(time.Minute)
+	return asReminder(evt, now.Sub(st.FirstSentAt).Round(time.Minute)), nil
+}
+
+func asReminder(evt Event, openFor time.Duration) Event {
 	evt.Subject = fmt.Sprintf("Still open for %s: %s", openFor, evt.Subject)
 	if evt.Data == nil {
 		evt.Data = map[string]any{}
 	}
 	evt.Data["reminder"] = true
 	evt.Data["open_for_seconds"] = int64(openFor.Seconds())
-	return evt, nil
+	return evt
 }
 
 // severityRank orders severities, higher is more severe.

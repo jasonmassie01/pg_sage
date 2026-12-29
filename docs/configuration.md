@@ -617,7 +617,7 @@ variable or flag still ends the start. A settings save goes through the same che
 | `collector.interval_seconds` | `60` | Seconds between snapshot collections |
 | `analyzer.interval_seconds` | `600` | Seconds between analysis cycles |
 | `analyzer.inactive_slot_min_minutes` | `5` | Report a replication slot (`inactive_slot`) once it has been inactive this many minutes. A slot whose `wal_status` is `extended`, `unreserved` or `lost` is reported at once. `0` uses the default. Settable through the configuration API without a restart (`1`-`10080` there). `0`-`10080` |
-| `analyzer.subscription_lag_minutes` | `5` | Raise `subscription_lag` when an enabled subscription's last report to its publisher (`pg_stat_subscription.latest_end_time`) is this many minutes old, or when it had no apply worker in two consecutive snapshots. `0` uses the default. Restart to change. `0`-`10080` |
+| `analyzer.subscription_lag_minutes` | `5` | [Message age](findings.md#subscription_lag) |
 | `analyzer.cdc_stall_minutes` | `10` | Raise `cdc_consumer_stalled` when WAL advanced but an active logical slot's `confirmed_flush_lsn` did not move for this many minutes. The clock is in memory: a restart only delays a finding. `0` uses the default. Restart to change. `0`-`10080` |
 | `replication.cdc_heartbeats` | empty | CDC heartbeat tables, `[{slot, table, column, max_age_minutes}]`. For an entry whose `slot` is a logical slot of the monitored database, pg_sage runs one read-only `SELECT max(column)::timestamptz FROM table` per collector cycle under a 2-second statement timeout and raises `cdc_heartbeat_stale` when the newest value is at least `max_age_minutes` (`1`-`10080`) old or the table is empty. `table` is `table` or `schema.table` and `column` a plain identifier (letters, digits, `_`, `$`), folded to lower case as PostgreSQL folds an unquoted name; anything else, or a second entry for one slot, is refused at startup. Empty runs nothing. Restart to change |
 | `analyzer.unused_index_window_days` | `7` | Days an index must show no scans before it is reported unused (the evidence for a drop). `1`-`1073741824`; `0` is rejected, because it would report every eligible index unused |
@@ -2687,11 +2687,18 @@ explosions**, **replication lag** and **LWLock contention**. Their triggers are 
 incidents for "checkpoints are occurring too frequently", temp files, replication conflicts and
 replication lag (`replication_lag_increasing`), plus a deterministic detector that samples the
 database once per trigger poll (only while `sre.automatic_start` is on). The detector opens one
-episode at a time per family, with conservative default thresholds (`sre.detectors.*`, below):
-3 or more requested checkpoints within 5 minutes that outnumber timed ones; 1 GiB of temp
-files in this database within 5 minutes; or 8 or more backends waiting on one modeled LWLock
-in 3 consecutive polls. A new episode of a family waits 30 minutes after the previous one
-started.
+episode at a time per family. The default thresholds are under `sre.detectors.*`.
+A checkpoint storm needs at least 3 requested checkpoints in 5 minutes, outnumbering timed
+checkpoints. A temp-file episode needs 1 GiB of writes in this database in 5 minutes.
+Contention needs 8 or more backends waiting on one modeled wait class in 3 consecutive
+complete polls. This includes PostgreSQL 19 Buffer waits. A new episode in the same family
+waits 30 minutes after the previous one started.
+
+If a wait poll fails, contains an incomplete row or leaves data unread at the row limit,
+pg_sage starts counting consecutive polls again. While gaps or high readings continue, the wait
+incident stays open. Its evidence timestamp advances only with a confirmed observation.
+A complete poll below the threshold allows resolution. If polling stops entirely, the hold
+expires after `rca.stale_after_hours`. An operator can still resolve the incident at any time.
 
 Each episode is an incident, like an RCA incident: a `warning` row in `sage.incidents`
 (signal `sre_checkpoint_storm`, `sre_temp_file_explosion` or `sre_lwlock_contention`) with the

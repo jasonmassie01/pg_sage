@@ -100,6 +100,15 @@ func normalizeActionRisk(risk string) string {
 
 // withFindingRisk adds findingRiskFields to a finding row and returns it.
 func withFindingRisk(row map[string]any, recommendedSQL string, detail any) map[string]any {
+	// Lists and details must be safe even before the first analyzer cycle
+	// after an upgrade. A stored subscription name can be reused at any time.
+	category, _ := row["category"].(string)
+	fields, _ := detail.(map[string]any)
+	if view, advice := analyzer.SubscriptionReport(category, fields); advice != "" {
+		row["detail"], row["recommendation"] = view, advice
+		row["recommended_sql"], row["rollback_sql"] = "", ""
+		recommendedSQL, detail = "", view
+	}
 	maps.Copy(row, findingRiskFields(recommendedSQL, detail))
 	return row
 }

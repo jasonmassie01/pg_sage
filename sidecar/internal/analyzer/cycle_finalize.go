@@ -3,6 +3,7 @@ package analyzer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -21,7 +22,8 @@ func (a *Analyzer) dispatchCriticalFindings(
 		if f.Severity != "critical" {
 			continue
 		}
-		detail, _ := json.Marshal(f.Detail)
+		view, _ := SubscriptionReport(f.Category, f.Detail)
+		detail, _ := json.Marshal(view)
 		event := notify.FindingCriticalEvent(f.Title, string(detail),
 			a.databaseName, f.Category, f.ObjectIdentifier)
 		if err := a.dispatcher.Dispatch(ctx, event); err != nil {
@@ -69,11 +71,16 @@ func (a *Analyzer) finalizeCycle(
 	ctx context.Context, findings []Finding, evaluated map[string]bool,
 ) error {
 	published, upsertErr, err := a.persistFindings(ctx, findings)
+	if e := a.reconcileSubscriptions(ctx, published, evaluated, err == nil); e != nil {
+		a.logFn("ERROR", "analyzer: %v", e)
+		upsertErr = errors.Join(upsertErr, e)
+	}
 	if err != nil {
+		a.holdCachedSubscriptions()
 		a.logFn("ERROR", "analyzer: %v; keeping the previous %d findings, "+
 			"skipping recommendations and resolving nothing this cycle",
 			err, len(a.LatestFindings()))
-		return fmt.Errorf("filter suppressed findings: %w", err)
+		return errors.Join(upsertErr, fmt.Errorf("filter suppressed findings: %w", err))
 	}
 	a.mu.Lock()
 	a.findings = published
@@ -93,7 +100,12 @@ func (a *Analyzer) finalizeCycle(
 func (a *Analyzer) persistFindings(ctx context.Context, findings []Finding) (
 	published []Finding, upsertErr, filterErr error) {
 	findings = bindOrdinarySignals(a.databaseName, findings)
-	res, upsertErr := UpsertFindingsObserved(ctx, a.pool, findings, a.cycleEvidence())
+	a.markLegacySuppressions(ctx, findings)
+	var changes *subscriptionChanges
+	if a.eval != nil {
+		changes = a.eval.subscriptions
+	}
+	res, upsertErr := upsertFindingsObserved(ctx, a.pool, findings, a.cycleEvidence(), changes)
 	if upsertErr != nil {
 		a.logFn("ERROR", "analyzer: %d of %d findings not persisted: %v",
 			len(res.Failed), len(findings), upsertErr)
@@ -106,12 +118,16 @@ func (a *Analyzer) persistFindings(ctx context.Context, findings []Finding) (
 		a.dispatchCriticalFindings(ctx, a.notifiableCritical(res, time.Now()))
 	}
 	a.dispatchFindingAlerts(ctx, res)
+	if changes != nil && changes.notify && !changes.superseded && changes.loadErr == nil {
+		upsertErr = errors.Join(upsertErr, a.relaySubscriptions(ctx, res.subscriptions))
+	}
 	a.dispatchRewriteFindings(ctx, res.Opened)
 
 	// Operator-suppressed identities are never published to the executor,
 	// the API or recommendations (G2-B01), whether or not the upsert
 	// reached them.
 	published, filterErr = withoutActiveSuppressions(ctx, a.suppressionReader(), findings)
+	a.holdFailedSubscriptions(res.Failed, published)
 	return published, upsertErr, filterErr
 }
 
@@ -152,7 +168,7 @@ func (a *Analyzer) resolveCleared(
 		for ident := range a.eval.kept(cat) {
 			idents[ident] = true
 		}
-		cleared, err := ResolveClearedFindings(ctx, a.pool, idents, cat)
+		cleared, err := a.resolveCategory(ctx, cat, idents)
 		// Findings resolved before an error still get their resolve.
 		if !a.alertsFindings() {
 			a.dispatchResolvedCritical(ctx, cleared)
@@ -186,7 +202,7 @@ func (a *Analyzer) dispatchResolvedCritical(
 		event := notify.ResolvedEvent(notify.FindingCriticalEvent(c.Title,
 			"no longer detected", a.databaseName, c.Category,
 			c.ObjectIdentifier))
-		if err := a.dispatcher.Dispatch(ctx, event); err != nil {
+		if err := a.dispatcher.Dispatch(ctx, c.closureEvent(event)); err != nil {
 			a.logFn("ERROR", "critical finding resolve dispatch %s/%s: %v",
 				c.Category, c.ObjectIdentifier, err)
 		}

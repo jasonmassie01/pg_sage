@@ -147,6 +147,7 @@ type Analyzer struct {
 	// the cycle goroutine.
 	baselines BaselineStore
 	anomalies anomalyTracker
+	waitRows  map[string]waitRow
 	seasonal  map[int64]baseline.Score
 
 	// indexFloor is the deterministic index floor (WithIndexFloor, indexes-12);

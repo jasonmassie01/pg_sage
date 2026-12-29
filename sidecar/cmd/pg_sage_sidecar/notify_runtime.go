@@ -162,6 +162,7 @@ func newInstanceAlertManager(pool *pgxpool.Pool, name string) *alerting.Manager 
 	routes := buildAlertRoutes(cfg, logStructuredWrapper)
 	m := alerting.New(pool, alerting.ManagerConfig{
 		CheckIntervalSeconds: cfg.Alerting.CheckIntervalSeconds,
+		SubscriptionCadence:  max(cfg.Collector.Interval(), cfg.Analyzer.Interval()),
 		CooldownMinutes:      cfg.Alerting.CooldownMinutes,
 		RepeatMinutes:        cfg.Alerting.RepeatMinutes,
 		QuietHoursStart:      cfg.Alerting.QuietHoursStart,

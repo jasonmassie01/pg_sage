@@ -189,10 +189,19 @@ func TestCleanupBatchDropsTwoHundredSchemasWithinDefaultLockLimits(t *testing.T)
 	pool, _ := livePool(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
-	var locks int
-	if err := pool.QueryRow(ctx, `SELECT current_setting('max_locks_per_transaction')::int`).
-		Scan(&locks); err != nil || locks > 64 {
-		t.Fatalf("max_locks_per_transaction %d (%v): the test needs the default 64", locks, err)
+	// PG19 doubled the default to keep the same capacity under its new lock accounting.
+	var locks, boot, version int
+	if err := pool.QueryRow(ctx, `SELECT setting::int, boot_val::int,
+		current_setting('server_version_num')::int FROM pg_catalog.pg_settings
+		WHERE name = 'max_locks_per_transaction'`).Scan(&locks, &boot, &version); err != nil {
+		t.Fatalf("read lock budget: %v", err)
+	}
+	limit := 64
+	if version >= 190000 {
+		limit = 128
+	}
+	if locks > min(boot, limit) {
+		t.Fatalf("max_locks_per_transaction %d exceeds default budget %d", locks, min(boot, limit))
 	}
 	prefix := uniqueName("test_bulk_") + "_"
 	names := make([]string, 200)

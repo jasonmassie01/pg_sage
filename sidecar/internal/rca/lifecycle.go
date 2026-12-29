@@ -125,6 +125,18 @@ func refreshOpen(existing, inc *Incident) {
 	existing.LogOccurrences = mergeLogOccurrences(existing.LogOccurrences,
 		inc.LogOccurrences)
 	if inc.liveEvidence && len(inc.CausalChain) > 0 {
+		if next := &inc.CausalChain[0]; next.WaitClass != "" {
+			if inc.DetectedAt.Before(existing.LastDetectedAt) {
+				return // An older sample cannot replace a newer cause.
+			}
+			if len(existing.CausalChain) > 0 {
+				prev := existing.CausalChain[0]
+				next.WaitRevision = prev.WaitRevision
+				if prev.WaitClass != next.WaitClass {
+					next.WaitRevision++
+				}
+			}
+		}
 		existing.CausalChain = inc.CausalChain
 		existing.RootCause = inc.RootCause
 		// The proposal follows the root cause it answers (rca-01).
@@ -191,7 +203,7 @@ func (e *Engine) autoResolve(firedIDs map[string]bool) {
 		if e.trackFor(inc.ID).fastWatch {
 			continue
 		}
-		if anyFired(inc.SignalIDs, firedIDs) {
+		if anyFired(inc.SignalIDs, firedIDs) || e.waitHeld(inc, e.clock()) {
 			delete(e.clearCounts, inc.ID)
 			continue
 		}

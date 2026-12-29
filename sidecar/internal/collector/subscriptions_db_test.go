@@ -36,7 +36,7 @@ func TestSubscriptionsSQL_VersionGateAndNoCredentials(t *testing.T) {
 		}
 		for _, want := range []string{"pg_stat_subscription", "pg_subscription",
 			"subdbid = (SELECT oid FROM pg_database WHERE datname = current_database())",
-			"LIMIT 200", sageTag} {
+			"LIMIT 201", sageTag} { // one overflow sentinel after 200 subscriptions
 			if !strings.Contains(sql, want) {
 				t.Errorf("PG %d: SQL lacks %q", tc.version, want)
 			}

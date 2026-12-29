@@ -59,7 +59,7 @@ func (s *PoolStore) ClaimDue(
 		     LIMIT $2
 		     FOR UPDATE SKIP LOCKED)
 		RETURNING o.id, o.database, o.dedup_key, o.channel_id, o.event, o.payload,
-		          o.attempts, o.next_attempt_at, COALESCE(o.last_error, '')`,
+		          o.attempts, o.next_attempt_at, COALESCE(o.last_error, ''), o.claimed_until`,
 		now, limit, outboxLease.String())
 	if err != nil {
 		return nil, fmt.Errorf("claim notifications: %w", err)
@@ -69,7 +69,7 @@ func (s *PoolStore) ClaimDue(
 	for rows.Next() {
 		e := OutboxEntry{Status: "sending"}
 		if err := rows.Scan(&e.ID, &e.Database, &e.DedupKey, &e.ChannelID, &e.Event,
-			&e.Payload, &e.Attempts, &e.NextAttemptAt, &e.LastError); err != nil {
+			&e.Payload, &e.Attempts, &e.NextAttemptAt, &e.LastError, &e.claimedUntil); err != nil {
 			return nil, fmt.Errorf("scan claimed notification: %w", err)
 		}
 		out = append(out, e)
@@ -152,7 +152,7 @@ func (s *PoolStore) PurgeOutbox(ctx context.Context, before time.Time) error {
 		return fmt.Errorf("purge notification outbox: %w", err)
 	}
 	if _, err := s.pool.Exec(qctx, `/* pg_sage */ DELETE FROM sage.notification_state
-		WHERE NOT open AND last_sent_at < $1
+		WHERE NOT open AND COALESCE(last_sent_at,resolved_at) < $1
 		  AND (resolved_at IS NULL OR resolved_at < $1)`, before); err != nil {
 		return fmt.Errorf("purge notification state: %w", err)
 	}

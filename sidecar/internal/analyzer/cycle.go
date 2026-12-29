@@ -26,11 +26,11 @@ func (a *Analyzer) cycle(ctx context.Context) error {
 	latest, adjacent := a.collector.SnapshotPair()
 	if latest == nil {
 		a.logFn("DEBUG", "analyzer: no snapshot yet, skipping")
-		return errNoSnapshot
+		return a.holdSubscriptionCycle(ctx, errNoSnapshot)
 	}
 	current, previous := a.analysisWindow(latest)
 	if current == nil {
-		return errStaleSnapshot
+		return a.holdSubscriptionCycle(ctx, errStaleSnapshot)
 	}
 	near := a.rcaBaseline(adjacent)
 	excluded := a.excludeFactSchemas(ctx, current, previous, near)
@@ -124,6 +124,7 @@ func (a *Analyzer) loadCycleInputs(ctx context.Context, current *collector.Snaps
 	a.loadCycleCatalogState(ctx)
 	a.loadExtensionState(ctx)
 	a.prepareUnusedClock(ctx, current)
+	a.prepareSubscriptions(ctx, current)
 }
 
 // claimFreshSnapshot reports whether latest is newer than the snapshot the
@@ -155,6 +156,9 @@ func (a *Analyzer) runSnapshotRules(
 	for _, rule := range AllRules {
 		if a.ruleDisabled(rule) {
 			continue // resolved as rule_disabled, not failed (market-11)
+		}
+		if subscriptionCategory(rule.Name) && a.eval.hasFailed(rule.Name) {
+			continue
 		}
 		if rule.Name == "checkpoint_pressure" && a.extras != nil {
 			out = append(out, a.checkpointEvidence(current)...)
