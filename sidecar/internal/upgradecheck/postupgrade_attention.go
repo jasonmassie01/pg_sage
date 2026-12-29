@@ -3,6 +3,7 @@ package upgradecheck
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -35,8 +36,8 @@ func reviewIdentifier(ch VersionChange) string {
 
 // Use the plan's database/version identity even if event delivery is reordered.
 // Serialize under the producer's per-version lock. A replay never reopens a
-// person's prior decision. A changed exclusion list replaces the open advice
-// without escalating the same upgrade into another occurrence.
+// person's prior decision. When a proposal is pending, preserve the earlier
+// advice until its replacement can cite a plan saved by the independent store.
 const manualReviewSQL = `/* pg_sage upgrade_review */
 INSERT INTO sage.findings AS f(category, severity, object_type, object_identifier, title,
     detail, recommendation, recommended_sql, rollback_sql, status, last_seen, occurrence_count)
@@ -44,8 +45,14 @@ SELECT $1, 'warning', 'database', $2, $3, $4, $5, '', '', 'open', now(), 1
 WHERE NOT EXISTS (SELECT FROM sage.findings
     WHERE category=$1 AND object_identifier=$2 AND status<>'open')
 ON CONFLICT (category, object_identifier) WHERE status='open' DO UPDATE
-    SET title=EXCLUDED.title, detail=EXCLUDED.detail,
-        recommendation=EXCLUDED.recommendation, last_seen=now()
+    SET title=CASE WHEN EXCLUDED.detail ? 'pending_review' THEN f.title ELSE EXCLUDED.title END,
+        recommendation=CASE WHEN EXCLUDED.detail ? 'pending_review' THEN f.recommendation
+            ELSE EXCLUDED.recommendation END,
+        detail=CASE WHEN EXCLUDED.detail ? 'pending_review'
+            THEN (f.detail - 'awaiting_proposal') ||
+                jsonb_build_object('pending_review',EXCLUDED.detail->'pending_review')
+            ELSE EXCLUDED.detail END,
+        last_seen=now()
 WHERE (f.detail - 'change') IS DISTINCT FROM (EXCLUDED.detail - 'change')`
 
 func recordUpgradeReview(ctx context.Context, conn *pgxpool.Conn, in postUpgradeInput,
@@ -60,7 +67,7 @@ func recordUpgradeReview(ctx context.Context, conn *pgxpool.Conn, in postUpgrade
 		}
 		// Only a durable proposal can supersede the earlier manual handoff.
 		_, err := conn.Exec(ctx, Tag+`UPDATE sage.findings SET
-            detail=detail || '{"awaiting_proposal":true}'::jsonb
+            detail=(detail - 'pending_review') || '{"awaiting_proposal":true}'::jsonb
             WHERE category=$1 AND object_identifier=$2 AND status='open'
             AND detail->>'operator_only'='true'`,
 			manualUpgradeCategory, id)
@@ -84,8 +91,14 @@ func recordUpgradeReview(ctx context.Context, conn *pgxpool.Conn, in postUpgrade
 	if in.MismatchedMajor != 0 {
 		title = "Confirm the current PostgreSQL version before planning maintenance"
 	}
-	_, err := conn.Exec(ctx, manualReviewSQL, manualUpgradeCategory, id, title, detail,
-		"At discovery, these checks needed an operator. "+advice)
+	advice = "At discovery, these checks needed an operator. " + advice
+	if len(d.Plan.Steps) != 0 {
+		// A first notice must also be truthful if the plan store is down.
+		detail["pending_review"] = map[string]any{
+			"title": title, "recommendation": advice, "detail": maps.Clone(detail)}
+		detail["planned_steps"] = 0
+	}
+	_, err := conn.Exec(ctx, manualReviewSQL, manualUpgradeCategory, id, title, detail, advice)
 	if err != nil {
 		return fmt.Errorf("record manual upgrade review: %w", err)
 	}
@@ -98,12 +111,20 @@ func settleUpgradeReview(ctx context.Context, conn *pgxpool.Conn, database strin
 	ch VersionChange, id int64) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, err := conn.Exec(ctx, Tag+`UPDATE sage.findings SET status='resolved',resolved_at=now(),
-        detail=(detail - 'awaiting_proposal') || jsonb_build_object(
-          'resolved_reason','superseded_by_proposal','proposal_id',$3::bigint)
+	_, err := conn.Exec(ctx, Tag+`UPDATE sage.findings SET
+        status=CASE WHEN detail ? 'pending_review' THEN 'open' ELSE 'resolved' END,
+        resolved_at=CASE WHEN detail ? 'pending_review' THEN NULL ELSE now() END,
+        title=coalesce(detail#>>'{pending_review,title}',title),
+        recommendation=coalesce(detail#>>'{pending_review,recommendation}',recommendation),
+        detail=CASE WHEN detail ? 'pending_review'
+            THEN detail#>'{pending_review,detail}'
+            ELSE (detail - 'awaiting_proposal') ||
+                jsonb_build_object('resolved_reason','superseded_by_proposal')
+            END || jsonb_build_object('proposal_id',$3::bigint)
         WHERE category=$1 AND object_identifier=$2 AND status='open'
-          AND detail->>'operator_only'='true'
-          AND detail->>'awaiting_proposal'='true' AND recommended_sql=''
+          AND detail->>'operator_only'='true' AND recommended_sql=''
+          AND (detail->>'awaiting_proposal'='true'
+             OR detail#>>'{pending_review,detail,operator_only}'='true')
           AND action_log_id IS NULL AND EXISTS (SELECT FROM sage.plan
           WHERE id=$3 AND origin='generator' AND origin_ref=$4)`,
 		manualUpgradeCategory, reviewIdentifier(ch), id,
