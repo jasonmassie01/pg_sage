@@ -6,7 +6,7 @@ learning and its look-alike priors, leader election between sidecars, the
 fleet LLM budget split, the health score, and the three fleet routes. For a
 hands-on run, start with the [quickstart](quickstart.md) then [discover databases](#discover-databases-automatically).
 
-PostgreSQL 14 to 18 are supported, for monitored databases and for the
+The CI matrix covers PostgreSQL 14 to 19 for monitored databases and the
 control database alike.
 
 ## Modes and the control database

@@ -40,26 +40,29 @@ rewrite with a redacted literal would not run); apply the safe alternative by ha
 | `risky` | 2 | A risk score of 0.7 or more, or a table of at least `migration.ddl_row_threshold` rows (default 10000) that the statement blocks for as long as the table is big: a scan or rewrite under SHARE or stronger, or an ACCESS EXCLUSIVE change with no `lock_timeout` |
 | (tool error) | 3 | Unreadable, empty or over-100 kB file, no connection, a catalog read that failed or timed out |
 
-Exit 3 is never a verdict: a gate that cannot measure the migration fails, it does not
-read as "review". When the SQL parser refuses a statement, its note ends with the parser's
-own message, for example `The SQL parser (PostgreSQL 17 grammar) refused it: syntax error at
-end of input.` Literals are redacted before the parse, so the message never holds one. The
-parser has the PostgreSQL 17 grammar, so syntax only PostgreSQL 18 accepts (a `VIRTUAL`
-generated column, for one) is refused and reads as review. Below the row threshold a
-metadata-only ACCESS EXCLUSIVE change is review, not risky.
+Exit 3 stops the gate when it cannot measure the migration. The native reader uses
+PostgreSQL 18 grammar and recognizes selected PostgreSQL 19 forms for review, including
+`REPACK` and `ON CONFLICT DO SELECT`. An unsupported form still needs a person to review it.
+The parser sees masked literals. A masked option cannot prove that a rebuild runs concurrently.
+
+A small table can still block users. Check for long transactions before taking an exclusive
+lock. A lock timeout limits how long the change waits to acquire a lock. It does not limit
+how long the application waits while the change holds it. Use a separate statement timeout.
+Keep related statements in their intended order. If an earlier statement moved a table or
+renamed a column, verify the intended object before copying a suggested change.
 
 ### Static mode
 
 `--static` (and `"static": true` on the endpoint) reads no database. Sizes show as
 `unknown`, only the rules' intrinsic hazards are scored, and ACCESS EXCLUSIVE or a
 rewrite is never below review. Give `--pg-version` for version-dependent rules (for
-example a volatile `DEFAULT` on PostgreSQL 14-18); without it, a static review uses the
+example a volatile `DEFAULT` on PostgreSQL 14-19); without it, a static review uses the
 oldest supported major, 14, so no rule that bites on older servers is missed.
 
 ## The CLI
 
 ```text
-pg_sage lint-migration --file x.sql [--static] [--pg-version 14-18]
+pg_sage lint-migration --file x.sql [--static] [--pg-version 14-19]
     [--row-threshold N] [--format json|github|sarif]
 ```
 
@@ -180,12 +183,14 @@ credential at all.
 ## Managed providers
 
 The review needs only catalog reads, so it works on RDS, Aurora, Cloud SQL, AlloyDB,
-Azure and Lakebase with a read-only role. PostgreSQL 14-18 are covered by the
-version-aware rules.
+Azure and Lakebase where the required catalog views are visible. The rules accept
+PostgreSQL 14-19. Check each provider's available versions and permissions before using the
+connected check.
 
 ## One engine
 
 The CLI, the endpoint, MCP `lint_migration` and the migration advisor score with one
-path. So `ALTER COLUMN v TYPE text` over `varchar(20)` reads "no rewrite" in all of
-them, `migration.ddl_row_threshold` applies everywhere, and a missing `lock_timeout` is an
-annotation everywhere, never a score of its own.
+path. Name the schema and table explicitly to check column types. A connected check can
+then recognize widening `varchar(20)` to `text` without a rewrite. An unqualified name or
+an unreadable type leaves the rewrite warning in place. The row threshold applies everywhere.
+A missing `lock_timeout` is a separate annotation.

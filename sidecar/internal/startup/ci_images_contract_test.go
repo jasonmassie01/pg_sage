@@ -30,8 +30,9 @@ const (
 	ciVerify     = "scripts/ci/verify-test-postgres.sh"
 )
 
-// ciMajors are the PostgreSQL majors CI tests on.
-var ciMajors = []string{"14", "15", "16", "17", "18"}
+// PostgreSQL 19 is built locally. It must never be added to the automatic publisher.
+var mirrorMajors = []string{"14", "15", "16", "17", "18"}
+var ciMajors = []string{"14", "15", "16", "17", "18", "19"}
 
 var (
 	baseDigest  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -39,7 +40,7 @@ var (
 	// ciImageRef matches a pull of the CI image; group 1 is the major
 	// (literal or templated) and group 2 the revision suffix, if any.
 	ciImageRef = regexp.MustCompile(`pg_sage-ci-pgvector:0\.8\.2-pg` +
-		`([0-9]{2}|\$\{\{ matrix\.pg \}\}|\$major|\$\{major\})(-r[0-9]+)?`)
+		`([0-9]{2}|\{0\}|\$\{\{ matrix\.pg \}\}|\$major|\$\{major\})(-r[0-9]+)?`)
 )
 
 type imgBuildJob struct {
@@ -119,8 +120,8 @@ func TestCIImageBuildPinsEveryMajorByDigest(t *testing.T) {
 		}
 		seen[leg["base"]] = leg["pg"]
 	}
-	if !slices.Equal(majors, ciMajors) {
-		t.Errorf("image build majors %q, want %q", majors, ciMajors)
+	if !slices.Equal(majors, mirrorMajors) {
+		t.Errorf("image build majors %q, want %q", majors, mirrorMajors)
 	}
 	if ff := job.Strategy.FailFast; ff == nil || *ff {
 		t.Error("image build fail-fast is not false: one major's failure hides the others")
@@ -135,6 +136,25 @@ func TestCIImageBuildPinsEveryMajorByDigest(t *testing.T) {
 		"--build-arg PG_MAJOR=${{ matrix.pg }}", "--build-arg BASE_DIGEST=${{ matrix.base }}")
 	if build < 0 {
 		t.Error("no build step passes PG_MAJOR and BASE_DIGEST from the matrix")
+	}
+}
+
+func TestCIImagePinsRemainUnchangedForPublishedRevisions(t *testing.T) {
+	job := loadImageBuild(t)
+	if rev := ciImageRevision(t, job); rev != "r2" {
+		t.Fatalf("unexpected image revision %q", rev)
+	}
+	want := map[string]string{
+		"14": "882cdc8d13e4d13708581de5cab4ffb3690381385e9ce819a04610c2c2126702",
+		"15": "bd12d6788a617f4147d5a2ae0b56d07921398adabfe5a033bd3f50c245df55a1",
+		"16": "00ba258a66dac104fd5171074a0084462a64a1369d8513f3d0a634e2f24d15bc",
+		"17": "feb68f4f15446397d8cac7f4fe48fe4586de83160d1fc48b46283312d1a33966",
+		"18": "42e7f6b4e1eceb02ff14e3e6bc6108bbe259abbe83879dc1845d0da1ddeb555d",
+	}
+	for _, leg := range job.Strategy.Matrix.Include {
+		if leg["base"] != "sha256:"+want[leg["pg"]] {
+			t.Errorf("PG%s: unexpected base %s", leg["pg"], leg["base"])
+		}
 	}
 }
 
@@ -301,6 +321,9 @@ func TestEveryCIImagePullIsTheBakedRevision(t *testing.T) {
 		}
 		for _, m := range refs {
 			pulls++
+			if m[1] == "19" {
+				t.Errorf("%s pulls an unpublished PostgreSQL 19 image", name)
+			}
 			if m[2] != "-"+rev {
 				t.Errorf("%s pulls %s, want revision -%s", name, m[0], rev)
 			}
@@ -371,6 +394,12 @@ func TestEveryServiceIsVerifiedBeforeItsTests(t *testing.T) {
 			img := ciImageRef.FindStringSubmatch(job.Services.Postgres.Image)
 			if img == nil {
 				continue
+			}
+			if img[1] == "{0}" {
+				if expr(job.Services.Postgres.Image) != legacyMatrixImage {
+					t.Fatalf("%s: unexpected conditional image %s", name, job.Services.Postgres.Image)
+				}
+				img[1] = "${{ matrix.pg }}"
 			}
 			jobs++
 			verify, firstTest := -1, -1

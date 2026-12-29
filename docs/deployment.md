@@ -126,8 +126,8 @@ and the status or error, and `docker inspect` shows it under
 
 ## Cloud SQL (Google Cloud)
 
-Validated live on Cloud SQL majors 14 to 17; pg_sage itself is tested in CI on
-PostgreSQL 14-18 (CI matrix), and Cloud SQL 18 is not yet validated live. Zero code changes.
+Live Cloud SQL checks covered majors 14 to 17. The self-managed CI matrix includes
+PostgreSQL 14-19. Live Cloud SQL checks for 18 and 19 are still outstanding.
 
 ```yaml
 # config.yaml

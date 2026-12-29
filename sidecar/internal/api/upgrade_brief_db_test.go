@@ -40,7 +40,7 @@ func briefLivePool(t *testing.T, label string, bootstrap bool) (*pgxpool.Pool, s
 		t.Fatalf("database: %v", err)
 	}
 	if major >= 18 {
-		t.Skipf("PostgreSQL %d: no known major above it to plan an upgrade to", major)
+		t.Skipf("PostgreSQL %d: this fixture requires a source older than 18", major)
 	}
 	return pool, name
 }

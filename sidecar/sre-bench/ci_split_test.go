@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -174,8 +175,10 @@ func TestCISplit_ShardsCoverEveryFamilyOnce(t *testing.T) {
 	wf := readCIWorkflow(t)
 	all := allBenchFamilies()
 	legs := benchLegs(wf)
-	if got := sortedLegs(legs); len(got) != 5 {
-		t.Fatalf("bench legs by major %q, want PostgreSQL 14-18", got)
+	want := []string{"bench pg14", "bench pg15", "bench pg16",
+		"bench pg17", "bench pg18", "bench pg19"}
+	if got := sortedLegs(legs); !slices.Equal(got, want) {
+		t.Fatalf("bench legs by major %q, want %q", got, want)
 	}
 	for _, job := range sortedLegs(legs) {
 		steps := legs[job]

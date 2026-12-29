@@ -139,7 +139,7 @@ roles can be budgeted.
 **Managed providers.** RDS and Cloud SQL allow `ALTER ROLE` on roles the
 admin role created. When the server refuses for lack of privilege
 (SQLSTATE 42501), the action fails as refused with the server's message
-and nothing changes. PostgreSQL 14 to 18 behave the same.
+and nothing changes. PostgreSQL 14 to 19 use the same rule.
 
 ## Automatic revert
 

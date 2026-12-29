@@ -13,14 +13,14 @@ import (
 // No concurrent-access, state-transition or integration tests: these are
 // static checks over ci.yml and the Markdown pages.
 
-func TestPGVersionsCIMatrixIs14To18(t *testing.T) {
+func TestPGVersionsCIMatrixIs14To19(t *testing.T) {
 	path := filepath.Join(repoRoot(t), ".github", "workflows", "ci.yml")
 	majors, err := readCIMajors(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !equalInts(majors, []int{14, 15, 16, 17, 18}) {
-		t.Fatalf("CI tests PostgreSQL %v; the guides say 14-18, so update them "+
+	if !equalInts(majors, []int{14, 15, 16, 17, 18, 19}) {
+		t.Fatalf("CI tests PostgreSQL %v; the guides say 14-19, so update them "+
 			"and this pin together", majors)
 	}
 }
@@ -103,6 +103,7 @@ func TestPGVersionsCIMajorsParsesTheMatrix(t *testing.T) {
 		pg   string
 		want []int
 	}{
+		{`"14", "15", "16", "18", "19"`, []int{14, 15, 16, 17, 18, 19}},
 		{`"14", "15", "16", "18"`, []int{14, 15, 16, 17, 18}},
 		{`14, 15, 16, 17, 18`, []int{14, 15, 16, 17, 18}},
 		{`"16", "18"`, []int{16, 17, 18}},

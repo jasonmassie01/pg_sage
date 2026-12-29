@@ -476,7 +476,7 @@ and flags the grants, roles, policies and functions that let an agent do more th
 - a table the anonymous role can read with row-level security off;
 - a definer function anyone can call and hijack through `search_path`.
 
-Posture is on by default and needs no configuration. It works on any PostgreSQL 14–18,
+Posture is on by default and needs no configuration. It works on any PostgreSQL 14–19,
 self-managed or managed, and needs only pg_sage's usual `pg_monitor` role. Every fix it
 proposes is a SQL script for you to review and run. pg_sage never runs a posture fix
 itself: posture findings stop at autonomy level L1. The one exception is opt-in: with the
