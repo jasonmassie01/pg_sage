@@ -5,12 +5,13 @@ set -euo pipefail
 cd sidecar/web
 node --version
 npm --version
-sha256sum package-lock.json src/pages/{UpgradePage.jsx,UpgradeReceipt.test.jsx} \
+pages=(src/pages/{UpgradePage.jsx,UpgradeSettings.jsx,UpgradeSettingsCheck.js})
+sha256sum package-lock.json "${pages[@]}" src/pages/UpgradeReceipt.test.jsx \
   src/pages/{DatabaseChecks,UpgradeMethods,UpgradeChoiceRefresh,UpgradeSettingsReview}.test.jsx
 npm ci --no-audit --no-fund
 lint=0
 tests=0
-./node_modules/.bin/eslint src/pages/{UpgradePage.jsx,UpgradeReceipt.test.jsx} \
+./node_modules/.bin/eslint "${pages[@]}" src/pages/UpgradeReceipt.test.jsx \
   src/pages/{UpgradeMethods,UpgradeChoiceRefresh,UpgradeSettingsReview}.test.jsx || lint=$?
 result="$RUNNER_TEMP/operator-screen.json"
 [[ ! -e "$result" ]]
