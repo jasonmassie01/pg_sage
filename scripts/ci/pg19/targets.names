@@ -39,6 +39,7 @@ all TestPG19InventoryLimitBoundary
 all TestPG19InventoryLimitEvidence
 all TestPG19InventoryLimitReadError
 all TestPG19InventoryLimitSQL
+all TestPG19MatchingReceiver
 all TestPG19MixedExtensionBlockerCount
 all TestPG19MixedReportFindings
 all TestPG19MixedReportHistory

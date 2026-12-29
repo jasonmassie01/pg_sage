@@ -1,0 +1,444 @@
+package upgradecheck
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+const mrName = "astra_folio"
+const mrInstall = "CREATE EXTENSION astra_folio"
+
+type mrCase struct {
+	label, root, kind, column string
+	ddl                       []string
+	insert, shape             string
+	missing                   int // 1-based first DDL failure, or zero for an independent copy
+}
+
+// Use distinct schemas for identically named and shaped relations. One package
+// exports two row types, and its own archive also uses the view's row type.
+func mrCases() []mrCase {
+	const leaf = "public.astra_leaf"
+	const sheet = "public.astra_sheet"
+	const one = `{"id":%[1]d,"payload":{"n":%[1]d,"label":"note"}}`
+	const two = `{"id":%[1]d,"payload":{"n":%[1]d,"label":"note"},` +
+		`"other":[{"n":%[1]d,"label":"note"}]}`
+	const nested = `{"id":%[1]d,"payload":[{"bundle":[{"n":%[1]d,"label":"note"}]}]}`
+	const direct = "CREATE TABLE ms.events(id int, payload public.astra_leaf)"
+	const pair = `CREATE TABLE ms.events(id int,
+  payload public.astra_leaf, other public.astra_sheet[])`
+	const twin = "CREATE VIEW ms.astra_leaf AS SELECT 1::int AS n, 'note'::text AS label"
+	const local = "CREATE TABLE ms.events(id int, payload ms.astra_leaf)"
+	const insert = "INSERT INTO ms.events VALUES ($1, ROW($1::int,'note')::public.astra_leaf)"
+	const copyTwin = "INSERT INTO ms.events VALUES ($1, ROW($1::int,'note')::ms.astra_leaf)"
+	return []mrCase{
+		{"leaf", leaf, "v", leaf, []string{direct}, insert, one, 1},
+		{"nested_sheet", sheet, "r", "ms.packet[]", []string{
+			"CREATE TYPE ms.packet AS (bundle public.astra_sheet[])",
+			"CREATE TABLE ms.events(id int, payload ms.packet[])"},
+			`INSERT INTO ms.events VALUES ($1,
+     ARRAY[ROW(ARRAY[ROW($1::int,'note')::public.astra_sheet])::ms.packet])`, nested, 1},
+		{"two_roots", leaf, "v", leaf, []string{pair},
+			`INSERT INTO ms.events VALUES ($1, ROW($1::int,'note')::public.astra_leaf,
+     ARRAY[ROW($1::int,'note')::public.astra_sheet])`, two, 1},
+		{"local_leaf", "ms.astra_leaf", "v", "ms.astra_leaf",
+			[]string{twin, local}, copyTwin, one, 0},
+		{"retired_sheet", "ms.astra_sheet", "r", "ms.astra_sheet", []string{
+			"CREATE TABLE ms.astra_sheet(n int, label text)",
+			"ALTER TABLE ms.astra_sheet REPLICA IDENTITY FULL",
+			"CREATE TABLE ms.events(id int, payload ms.astra_sheet)"},
+			"INSERT INTO ms.events VALUES ($1, ROW($1::int,'note')::ms.astra_sheet)", one, 0},
+	}
+}
+
+type mrOwner struct {
+	Root, Kind               string
+	Relation, Type, Internal bool
+}
+
+type mrReceipt struct {
+	PG, Seed, Key                     int
+	Case, Method, Root, Column        string
+	PreparedVersion, EmptyValue, Hash string
+	ReadOnly                          int
+	Source, Default, Installed        string
+	FailedDDL, Reason                 string
+	Offers                            []string
+	Owners                            []mrOwner
+	Value, Empty, Prepared, Copied    string
+	Missing, FailedAt, Rollbacks      int
+	Want, Got                         Status
+	Expected, Total, Operators        int
+	Rows                              []Row
+	First, Path, Detail               string
+	Saved                             int64
+	Complete                          bool
+	Errors                            []string
+}
+
+func (m *mrReceipt) check(ok bool, label string) {
+	if !ok {
+		m.Errors = append(m.Errors, label)
+	}
+}
+
+func (m *mrReceipt) emit(t *testing.T) {
+	m.check(m.Complete && m.Saved > 0 && m.Rollbacks == 2 && m.Got != "", "incomplete")
+	line, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("%s receipt: %v", m.Case, err)
+	}
+	t.Logf("MATCHRECEIVER %s", line)
+	if len(m.Errors) != 0 {
+		t.Fail()
+	}
+}
+
+type mrPair struct {
+	src, dst liveDB
+	seed     int
+}
+
+// Identity is checked by both namespace and catalog. PG14 and later majors
+// can differ on direct type membership, so record it separately from pg_class.
+func mrStock(t *testing.T, row pgx.Row, root, kind string, member bool) mrOwner {
+	t.Helper()
+	var o mrOwner
+	err := row.Scan(&o.Root, &o.Kind, &o.Relation, &o.Type, &o.Internal)
+	if err != nil || o.Root != root || o.Kind != kind || o.Relation != member ||
+		(!member && o.Type) || !o.Internal {
+		t.Fatalf("expected %s (%s), member=%t, got %+v: %v", root, kind, member, o, err)
+	}
+	return o
+}
+
+const mrOwnerSQL = `WITH members AS (
+ SELECT d.classid, d.objid FROM pg_depend d JOIN pg_extension x ON x.oid=d.refobjid
+ WHERE d.refclassid='pg_extension'::regclass AND x.extname='astra_folio'
+ AND d.deptype='e' AND d.objsubid=0 AND d.refobjsubid=0
+)
+SELECT n.nspname||'.'||c.relname, c.relkind::text,
+ EXISTS(SELECT FROM members WHERE classid='pg_class'::regclass AND objid=c.oid),
+ EXISTS(SELECT FROM members WHERE classid='pg_type'::regclass AND objid=t.oid),
+ EXISTS(SELECT FROM pg_depend WHERE classid='pg_type'::regclass AND objid=t.oid
+  AND refclassid='pg_class'::regclass AND refobjid=c.oid AND deptype='i')
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+JOIN pg_type t ON t.oid=c.reltype AND t.typrelid=c.oid AND t.typnamespace=n.oid
+WHERE c.oid=to_regclass($1::text) AND t.oid=to_regtype($1::text)
+ AND t.typname=c.relname AND t.typtype='c'`
+
+const mrOfferSQL = `SELECT default_version, coalesce(installed_version,''),
+ ARRAY(SELECT version FROM pg_available_extension_versions WHERE name=$1 ORDER BY version)
+ FROM pg_available_extensions WHERE name=$1`
+
+func (m *mrReceipt) catalog(t *testing.T, p mrPair, f mrCase) {
+	t.Helper()
+	a, b := p.src, p.dst
+	const sql = `SELECT x.extversion FROM pg_extension x
+  JOIN pg_namespace n ON n.oid=x.extnamespace
+  JOIN pg_available_extensions a ON a.name=x.extname AND a.default_version=x.extversion
+  WHERE x.extname=$1 AND n.nspname='public'
+   AND NOT EXISTS(SELECT FROM pg_extension WHERE extname NOT IN ('plpgsql',$1))`
+	err := a.pool.QueryRow(a.ctx, sql, mrName).Scan(&m.Source)
+	if err != nil || m.Source != "1.0" {
+		t.Fatalf("%s unexpected source control %q: %v", m.Case, m.Source, err)
+	}
+	err = b.pool.QueryRow(b.ctx, mrOfferSQL, mrName).Scan(&m.Default, &m.Installed, &m.Offers)
+	if err != nil || m.Installed != "" || m.Default != "1.0" ||
+		!slices.Equal(m.Offers, []string{"1.0"}) {
+		t.Fatalf("%s require a fresh PG19 offer at 1.0: %v", m.Case, err)
+	}
+	for _, item := range []struct {
+		name, kind string
+		member     bool
+	}{
+		{"public.astra_leaf", "v", true}, {"public.astra_sheet", "r", true},
+		{"public.astra_archive", "r", true}, {"ms.events", "r", false},
+		{f.root, f.kind, f.missing != 0},
+	} {
+		if slices.ContainsFunc(m.Owners, func(o mrOwner) bool { return o.Root == item.name }) {
+			continue
+		}
+		row := a.pool.QueryRow(a.ctx, mrOwnerSQL, item.name)
+		m.Owners = append(m.Owners, mrStock(t, row, item.name, item.kind, item.member))
+	}
+}
+
+const mrData = `SELECT count(*), min(id), min(to_jsonb(e)::text),
+ bool_and(to_jsonb(e)=$1::text::jsonb) FROM ms.events e`
+
+func (m *mrReceipt) row(t *testing.T, row pgx.Row) string {
+	t.Helper()
+	var count, id int
+	var raw string
+	var exact bool
+	err := row.Scan(&count, &id, &raw, &exact)
+	if err != nil || count != 1 || id != m.Key || !exact || raw == "" {
+		t.Fatalf("%s expected one exact row with id %d, got %d/%d: %v",
+			m.Case, m.Key, count, id, err)
+	}
+	return raw
+}
+
+func (m *mrReceipt) load(t *testing.T, d liveDB, f mrCase) {
+	t.Helper()
+	d.exec(t, "CREATE SCHEMA ms")
+	d.exec(t, f.ddl...)
+	d.exec(t, "ALTER TABLE ms.events REPLICA IDENTITY FULL")
+	if f.label == "retired_sheet" {
+		d.exec(t, "ALTER TABLE ms.events ADD COLUMN retired public.astra_sheet[]",
+			"ALTER TABLE ms.events DROP COLUMN retired")
+	}
+	tag, err := d.pool.Exec(d.ctx, f.insert, pgx.QueryExecModeExec, m.Key)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("%s source insert %v: %v", m.Case, tag, err)
+	}
+	const query = `SELECT count(*) FILTER(WHERE attisdropped),
+  count(*) FILTER(WHERE attname='payload' AND atttypid=to_regtype($1::text)),
+  count(*) FILTER(WHERE attname='other' AND atttypid='public.astra_sheet[]'::regtype)
+  FROM pg_attribute WHERE attrelid='ms.events'::regclass AND attnum>0`
+	var dropped, payload, other int
+	err = d.pool.QueryRow(d.ctx, query, pgx.QueryExecModeExec, f.column).
+		Scan(&dropped, &payload, &other)
+	if err != nil || payload != 1 || dropped > 1 || other > 1 ||
+		(dropped == 1) != (f.label == "retired_sheet") ||
+		(other == 1) != (f.label == "two_roots") {
+		t.Fatalf("%s wrong column identity or retained history: %v", m.Case, err)
+	}
+	shape := fmt.Sprintf(f.shape, m.Key)
+	m.Value = m.row(t, d.pool.QueryRow(d.ctx, mrData, pgx.QueryExecModeExec, shape))
+}
+
+func mrClean(t *testing.T, d liveDB) {
+	t.Helper()
+	const sql = `SELECT to_regnamespace('ms') IS NULL
+  AND to_regclass('public.astra_leaf') IS NULL
+  AND to_regclass('public.astra_sheet') IS NULL
+  AND to_regclass('public.astra_archive') IS NULL
+  AND NOT EXISTS(SELECT FROM pg_extension WHERE extname<>'plpgsql')`
+	var ok bool
+	if err := d.pool.QueryRow(d.ctx, sql).Scan(&ok); err != nil || !ok {
+		t.Fatalf("unexpected PG19 state, clean=%t: %v", ok, err)
+	}
+}
+
+func (m *mrReceipt) replay(t *testing.T, d liveDB, f mrCase, prepare bool) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(d.ctx, 6*time.Second)
+	defer cancel()
+	tx, err := d.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("%s begin PG19 copy: %v", m.Case, err)
+	}
+	defer func() {
+		cleanup, done := context.WithTimeout(d.ctx, 3*time.Second)
+		defer done()
+		if err := tx.Rollback(cleanup); err != nil {
+			t.Fatalf("%s rollback: %v", m.Case, err)
+		}
+		m.Rollbacks++
+		mrClean(t, d)
+	}()
+	if prepare {
+		if _, err = tx.Exec(ctx, mrInstall); err != nil {
+			t.Fatalf("%s install offered version: %v", m.Case, err)
+		}
+		var version string
+		const q = "SELECT extversion FROM pg_extension WHERE extname=$1"
+		if err = tx.QueryRow(ctx, q, mrName).Scan(&version); err != nil || version != m.Default {
+			t.Fatalf("%s prepared version %q: %v", m.Case, version, err)
+		}
+		m.PreparedVersion = version
+		const leaf, sheet = "public.astra_leaf", "public.astra_sheet"
+		mrStock(t, tx.QueryRow(ctx, mrOwnerSQL, leaf), leaf, "v", true)
+		mrStock(t, tx.QueryRow(ctx, mrOwnerSQL, sheet), sheet, "r", true)
+	}
+	if _, err = tx.Exec(ctx, "CREATE SCHEMA ms"); err != nil {
+		t.Fatalf("%s create PG19 copy schema: %v", m.Case, err)
+	}
+	for i, sql := range f.ddl {
+		if _, err = tx.Exec(ctx, sql); err != nil {
+			var pg *pgconn.PgError
+			if !prepare && errors.As(err, &pg) && pg.Code == "42704" &&
+				strings.Contains(pg.Message, f.root) {
+				m.FailedDDL = sql
+				m.FailedAt = i + 1
+				return pg.Code
+			}
+			t.Fatalf("%s prepared=%t DDL %d: %v", m.Case, prepare, i+1, err)
+		}
+	}
+	return m.transfer(t, ctx, tx, f, prepare)
+}
+
+func (m *mrReceipt) transfer(t *testing.T, ctx context.Context, tx pgx.Tx,
+	f mrCase, prepare bool) string {
+	t.Helper()
+	if _, err := tx.Exec(ctx, "ALTER TABLE ms.events REPLICA IDENTITY FULL"); err != nil {
+		t.Fatalf("%s replay table identity: %v", m.Case, err)
+	}
+	mrStock(t, tx.QueryRow(ctx, mrOwnerSQL, f.root), f.root, f.kind, f.missing != 0)
+	const q = `INSERT INTO ms.events
+  SELECT * FROM jsonb_populate_record(NULL::ms.events,$1::text::jsonb)`
+	tag, err := tx.Exec(ctx, q, pgx.QueryExecModeExec, m.Value)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("%s PG19 insert %v: %v", m.Case, tag, err)
+	}
+	got := m.row(t, tx.QueryRow(ctx, mrData, pgx.QueryExecModeExec, m.Value))
+	m.check(got == m.Value, "receiver row")
+	if prepare {
+		m.Copied = got
+	} else {
+		m.EmptyValue = got
+	}
+	return "ok"
+}
+
+func (m *mrReceipt) score(t *testing.T, r Report, b Brief) {
+	t.Helper()
+	u, ok := r.Check("U2")
+	m.Got, m.Total, m.Rows, m.Reason = u.Status, u.Total, u.Rows, u.Reason
+	m.check(ok && m.Got == m.Want && m.Total == m.Expected && len(m.Rows) == m.Expected &&
+		!u.Incomplete && u.SQLState == "" && u.Reason != "" && len(u.Skipped) == 0, "U2 verdict")
+	m.check(b.ExtensionPath.State == SectionKnown && b.ExtensionPath.SQLState == "" &&
+		len(b.ExtensionPath.Items) == 1 && !slices.Contains(b.Blockers.Unknown, "U2"), "inventory")
+	for _, item := range b.Blockers.Items {
+		m.check(item.Check != "U2", "false blocker")
+	}
+	for _, item := range b.ExtensionPath.Items {
+		m.Path = item.Path
+		m.check(item.Extension == mrName && item.InstalledVersion == m.Source &&
+			!item.Blocker && slices.Equal(item.TargetVersions, m.Offers), "package and version")
+	}
+	for _, row := range m.Rows {
+		m.check(row["extension"] == mrName && row["installed_version"] == m.Source &&
+			row["plan"] == m.Path && strings.Contains(row["target"], m.Default), "specific row")
+	}
+	m.steps(b)
+	words := strings.ToLower(m.Path)
+	used := strings.Contains(words, "column") && strings.Contains(words, "type")
+	m.check(used == (m.Expected == 1) && strings.Contains(words, "install") &&
+		strings.Contains(words, "before") && strings.Contains(words, m.Default), "preparation")
+	m.check(!strings.Contains(strings.ToLower(fmt.Sprint(u, b.ExtensionPath)), "update"),
+		"unverified package update")
+	text := strings.ToLower(fmt.Sprint(u, b.ExtensionPath, b.Checklist))
+	for _, bad := range []string{"alter extension", "drop extension", "update path", "update to",
+		"run update", "upgrade extension", "downgrade", "carried:", "1.0--"} {
+		m.check(!strings.Contains(text, bad), "unverified "+bad)
+	}
+	mixed19Findings(t, r)
+}
+
+func (m *mrReceipt) steps(b Brief) {
+	names := []string{"resolve_blockers", "extension_path", "reindex_plan", "slot_plan",
+		"rehearsal", "cutover", "post_upgrade"}
+	m.check(len(b.Checklist) == len(names), "checklist length")
+	for i, s := range b.Checklist {
+		m.check(i < len(names) && names[i] == s.Step && s.Order == i+1, "checklist order")
+		if s.Owner == "operator" {
+			m.Operators++
+		}
+		worker := s.Step == "reindex_plan" || s.Step == "post_upgrade"
+		m.check(worker && s.Owner == "pg_sage" || !worker && s.Owner == "operator", "step owner")
+		switch s.Step {
+		case "resolve_blockers":
+			m.First = s.Detail
+		case "extension_path":
+			m.Detail = s.Detail
+		}
+	}
+	line := mrName + " " + m.Source + ": " + m.Path
+	m.check(m.Operators == 5 && m.First != "" && !strings.Contains(m.First, "U2") &&
+		strings.Count(m.Detail, mrName) == 1 && m.Detail == line, "operator counts")
+}
+
+func (m *mrReceipt) read(t *testing.T, p mrPair) {
+	t.Helper()
+	a, b := p.src, p.dst
+	target := Target{Major: 19, Provider: "self-managed", Method: m.Method}
+	opts := Options{TargetDB: b.pool, TargetDatabase: b.name, StatementTimeout: 4 * time.Second,
+		Now: func() time.Time { return time.Date(2026, 12, 29, 18, 18, 0, 0, time.UTC) }}
+	opts.inTx = func(ctx context.Context, tx pgx.Tx) {
+		var mode string
+		err := tx.QueryRow(ctx, "SHOW transaction_read_only").Scan(&mode)
+		if err == nil && mode == "on" {
+			m.ReadOnly++
+		} else {
+			m.check(false, "source transaction")
+		}
+	}
+	r, re := Run(a.ctx, a.pool, target, opts)
+	plan, be := BuildBrief(a.ctx, a.pool, target, BriefOptions{Options: opts})
+	if re != nil || be != nil {
+		t.Fatalf("%s reading report (%T) and plan (%T)", m.Case, re, be)
+	}
+	m.check(m.ReadOnly == 2 && r.Database == a.name && r.SourceMajor == a.major &&
+		r.Target == target && r.TargetDatabase == b.name && plan.Database == a.name &&
+		plan.Source.Major == a.major && plan.Method == m.Method && plan.Target.Major == 19 &&
+		plan.TargetDatabase == b.name && plan.Provider == target.Provider, "pair identity")
+	m.score(t, r, plan)
+	stored, err := StoreBrief(a.ctx, a.pool, plan)
+	m.Saved, m.Hash = stored.ID, stored.Hash
+	m.check(err == nil && stored.ID > 0 && stored.Hash == plan.Hash && len(plan.Hash) == 64, "save")
+	const query = `SELECT brief FROM sage.upgrade_briefs
+  WHERE database=$1 AND target_major=19 AND id=$2 AND hash=$3`
+	var got Brief
+	err = a.pool.QueryRow(a.ctx, query, a.name, m.Saved, plan.Hash).Scan(&got)
+	m.check(err == nil && reflect.DeepEqual(got, plan), "saved checklist")
+}
+
+func (p mrPair) run(t *testing.T, f mrCase, method string, n int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(p.src.ctx, 24*time.Second)
+	defer cancel()
+	p.src.ctx, p.dst.ctx = ctx, ctx
+	m := mrReceipt{PG: p.src.major, Seed: p.seed, Key: p.seed + n, Case: f.label, Method: method,
+		Root: f.root, Column: f.column, Missing: f.missing, Want: Pass, Errors: []string{}}
+	if f.missing != 0 {
+		m.Want, m.Expected = Warn, 1
+	}
+	defer m.emit(t)
+	m.load(t, p.src, f)
+	m.catalog(t, p, f)
+	mrClean(t, p.dst)
+	m.Empty = m.replay(t, p.dst, f, false)
+	m.Prepared = m.replay(t, p.dst, f, true)
+	m.check(m.Prepared == "ok" && m.FailedAt == m.Missing &&
+		((m.Empty == "42704" && m.Expected == 1) || (m.Empty == "ok" && m.Expected == 0)),
+		"first DDL")
+	m.read(t, p)
+	var after mrReceipt
+	after.catalog(t, p, f)
+	m.check(reflect.DeepEqual(after.Owners, m.Owners), "source ownership changed")
+	q := p.src.pool.QueryRow(ctx, mrData, pgx.QueryExecModeExec, m.Value)
+	m.check(m.row(t, q) == m.Value, "source row changed")
+	mrClean(t, p.dst)
+	p.src.exec(t, "DROP SCHEMA ms CASCADE")
+	m.Complete = true
+}
+
+// One isolated, serial pair. These fixtures replace the local schema between
+// observations. The hosted independent readers test covers simultaneous plans.
+func TestPG19MatchingReceiver(t *testing.T) {
+	src, dst := paired19Databases(t)
+	seeds := [...]int{573331039, 1161975731, 1797251498, 1348987912, 1005824568}
+	p := mrPair{src, dst, seeds[src.major-14]}
+	src.exec(t, mrInstall, "CREATE SCHEMA sage", `CREATE TABLE sage.upgrade_briefs(
+  id bigserial, database text NOT NULL, target_major int NOT NULL,
+  built_at timestamptz NOT NULL DEFAULT now(), brief jsonb NOT NULL, hash text NOT NULL)`,
+		"ALTER TABLE sage.upgrade_briefs REPLICA IDENTITY FULL")
+	for i, f := range mrCases() {
+		p.run(t, f, Logical, i*2)
+		p.run(t, f, BlueGreen, i*2+1)
+	}
+}
