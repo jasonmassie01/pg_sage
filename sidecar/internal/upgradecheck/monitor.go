@@ -80,7 +80,7 @@ func (m *Monitor) Detect(ctx context.Context) ([]analyzer.Finding, error) {
 func (m *Monitor) DetectEvaluated(ctx context.Context) ([]analyzer.Finding, []string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	findings, _, err := m.detectLocked(ctx)
+	findings, _, _, err := m.detectLocked(ctx)
 	return findings, append([]string(nil), m.evaluated...), err
 }
 
@@ -89,20 +89,28 @@ func (m *Monitor) DetectEvaluated(ctx context.Context) ([]analyzer.Finding, []st
 // category with no identities means the upgrade no longer applies.
 func (m *Monitor) DetectObserved(ctx context.Context) (
 	[]analyzer.Finding, map[string][]string, error) {
+	findings, observed, _, err := m.DetectUpgrade(ctx)
+	return findings, observed, err
+}
+
+// DetectUpgrade also reports a live source when the daily check is deferred.
+// It says nothing about blockers on that source. A timer skip carries no version.
+func (m *Monitor) DetectUpgrade(ctx context.Context) (
+	[]analyzer.Finding, map[string][]string, int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.detectLocked(ctx)
 }
 
 func (m *Monitor) detectLocked(ctx context.Context) (
-	[]analyzer.Finding, map[string][]string, error) {
+	[]analyzer.Finding, map[string][]string, int, error) {
 	m.evaluated = nil
 	if m.pool == nil {
-		return nil, nil, ErrNoPool
+		return nil, nil, 0, ErrNoPool
 	}
 	now := m.opts.Now()
 	if !m.lastRun.IsZero() && now.Sub(m.lastRun) < monitorInterval {
-		return nil, nil, nil
+		return nil, nil, 0, nil
 	}
 	m.attempted = now
 	timeout := m.opts.StatementTimeout
@@ -113,7 +121,7 @@ func (m *Monitor) detectLocked(ctx context.Context) (
 	reader := catalogread.New(m.pool, catalogread.Timeouts{Statement: timeout,
 		Lock: time.Second})
 	if err := reader.QueryRow(ctx, versionSQL).Scan(&versionNum); err != nil {
-		return nil, nil, fmt.Errorf("upgrade readiness: read the server version: %w", err)
+		return nil, nil, 0, fmt.Errorf("upgrade readiness: read the server version: %w", err)
 	}
 	major := versionNum / 10000
 	due := m.opts.Due(major, now)
@@ -122,22 +130,22 @@ func (m *Monitor) detectLocked(ctx context.Context) (
 		// A live server at the target has no remaining upgrade identities,
 		// even when it is years away from its own end of life.
 		if major < m.opts.TargetMajor {
-			return nil, nil, nil
+			return nil, nil, major, nil
 		}
-		return nil, map[string][]string{Category: {}}, nil
+		return nil, map[string][]string{Category: {}}, 0, nil
 	}
 	rep, err := Run(ctx, m.pool, Target{Major: m.opts.TargetMajor, Method: PGUpgrade,
 		Provider: m.opts.Provider()}, Options{StatementTimeout: timeout,
 		Now: func() time.Time { return now }})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	m.lastRun, m.evaluated = now, []string{Category}
 	observed := make([]string, 0, len(rep.Checks))
 	for _, c := range rep.Checks {
 		observed = append(observed, checkIdentityKey(rep, c.ID))
 	}
-	return Findings(rep), map[string][]string{Category: observed}, nil
+	return Findings(rep), map[string][]string{Category: observed}, 0, nil
 }
 
 // LastEvaluatedCategories are the categories the latest Detect evaluated

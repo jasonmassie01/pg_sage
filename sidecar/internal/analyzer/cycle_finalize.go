@@ -87,6 +87,10 @@ func (a *Analyzer) finalizeCycle(
 	a.mu.Unlock()
 	a.recordRecommendations(ctx, published, evaluated)
 	a.resolveCleared(ctx, published, evaluated)
+	if err := a.retirePreviousSources(ctx); err != nil {
+		a.logFn("ERROR", "analyzer: %v", err)
+		upsertErr = errors.Join(upsertErr, err)
+	}
 	a.resolveDisabled(ctx)
 	a.logFn("INFO", "analyzer cycle: %d findings", len(published))
 	return upsertErr

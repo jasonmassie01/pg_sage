@@ -397,10 +397,8 @@ func (a *Analyzer) runLateChecks(ctx context.Context) []Finding {
 // Prefer the categories returned with the findings from this exact call.
 func detectEvaluated(ctx context.Context, d SupplementalDetector, eval *cycleEval) (
 	[]Finding, []string, error) {
-	if scoped, ok := d.(interface {
-		DetectObserved(context.Context) ([]Finding, map[string][]string, error)
-	}); ok {
-		findings, observed, err := scoped.DetectObserved(ctx)
+	if scoped, ok := d.(observedDetector); ok {
+		findings, observed, err := eval.detectObserved(ctx, scoped)
 		if err != nil {
 			return nil, nil, err
 		}
