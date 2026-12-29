@@ -170,8 +170,9 @@ func maintenanceRules() []Rule {
 		{
 			ID: "ddl_refresh_not_concurrent", LockLevel: "ACCESS EXCLUSIVE",
 			RequiresRewrite: true,
-			Description:     "REFRESH MATERIALIZED VIEW without CONCURRENTLY blocks reads",
-			SafeAltTemplate: "REFRESH MATERIALIZED VIEW CONCURRENTLY (needs unique index)",
+			Description: "REFRESH MATERIALIZED VIEW without CONCURRENTLY blocks reads",
+			SafeAltTemplate: "Use CONCURRENTLY only on a populated view with a valid " +
+				"unique index on ordinary columns covering all rows.",
 		},
 		{
 			ID: "ddl_cluster", LockLevel: "ACCESS EXCLUSIVE",

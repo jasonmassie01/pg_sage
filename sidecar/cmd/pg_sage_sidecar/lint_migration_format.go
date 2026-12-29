@@ -37,6 +37,12 @@ func lintFindings(rep migration.Report) []lintFinding {
 	var out []lintFinding
 	for _, st := range rep.Statements {
 		line := max(st.Line, 1)
+		for _, a := range st.Annotations {
+			if a.LockLevel != "" {
+				msg := "On " + a.Table + ", " + a.Description + " " + a.SafeAlternative
+				out = append(out, lintFinding{a.RuleID, migration.VerdictSafe, msg, line})
+			}
+		}
 		for _, h := range st.Hazards {
 			msg := fmt.Sprintf("%s: %s (lock %s, table %s, size %s, risk %.2f).",
 				h.Verdict, h.Description, h.LockLevel, h.Table, h.Size, h.RiskScore)

@@ -73,7 +73,7 @@ type StatementReview struct {
 	// LockTimeoutMissing is the advisor's annotation: the statement takes
 	// ACCESS EXCLUSIVE and no earlier statement set lock_timeout.
 	LockTimeoutMissing bool `json:"lock_timeout_missing"`
-	// Annotations is advice that is not scored (the lock_timeout rule).
+	// Annotations holds unscored lock advice and wait-limit warnings.
 	Annotations []Annotation `json:"annotations,omitempty"`
 	Hazards     []Hazard     `json:"hazards"`
 	// GuardedRewrite is a deterministic safer form of the statement.
@@ -84,6 +84,7 @@ type StatementReview struct {
 // Annotation is a rule's advice that carries no score of its own.
 type Annotation struct {
 	RuleID          string `json:"rule_id"`
+	LockLevel       string `json:"lock_level,omitempty"`
 	Table           string `json:"table,omitempty"`
 	Description     string `json:"description"`
 	SafeAlternative string `json:"safe_alternative"`
@@ -209,8 +210,8 @@ func reviewLog(fn func(string, string, ...any)) func(string, string, ...any) {
 // known).
 func reviewStatement(ctx context.Context, ra *RiskAssessor, st ClassifiedStatement,
 	static bool) (StatementReview, error) {
-	sr := StatementReview{Statement: st.Statement, Status: st.Status,
-		Verdict: VerdictSafe, Hazards: []Hazard{}}
+	sr := StatementReview{Statement: st.Statement, Status: st.Status, Verdict: VerdictSafe,
+		Hazards: []Hazard{}, Annotations: refreshAnnotations(st.refreshTarget)}
 	var errs []error
 	refine := func(c *DDLClassification) {
 		if ra.live() {

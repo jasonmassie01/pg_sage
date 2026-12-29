@@ -143,7 +143,8 @@ func ruleRewrite(rule, stmt string) string {
 		return concurrently(reRewriteReindex, stmt, "")
 	case "ddl_refresh_not_concurrent":
 		return concurrently(reRewriteRefresh, stmt,
-			"-- CONCURRENTLY needs a unique index on the materialized view.")
+			"-- The view must be populated and have a valid unique index "+
+				"on ordinary columns covering all rows.")
 	case "ddl_drop_index_not_concurrent":
 		// DROP INDEX CONCURRENTLY takes one index and no CASCADE.
 		if hasTopLevelComma(stmt) || reCascade.MatchString(stmt) {

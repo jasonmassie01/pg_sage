@@ -2,6 +2,20 @@ package migration
 
 import "context"
 
+// A qualified, populated view may pass the gate. Its refresh still holds an
+// EXCLUSIVE lock, which can delay a second scheduled refresh until commit.
+func refreshAnnotations(rel *scriptRelation) []Annotation {
+	if rel == nil || rel.table == "" {
+		return nil
+	}
+	return []Annotation{{
+		RuleID: "ddl_refresh_concurrent", Table: qualifiedTable(rel.schema, rel.table),
+		LockLevel:       "EXCLUSIVE",
+		Description:     "EXCLUSIVE permits ordinary reads, but another refresh must wait.",
+		SafeAlternative: "Schedule one refresh at a time and bound the lock wait.",
+	}}
+}
+
 // A blocking refresh WITH NO DATA deliberately leaves the view unscannable.
 // Recommending CONCURRENTLY here would produce a statement PostgreSQL rejects.
 func (s waitState) refreshTarget(t scriptTokens) (*scriptRelation, string) {
