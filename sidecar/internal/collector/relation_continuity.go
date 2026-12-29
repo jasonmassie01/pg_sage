@@ -19,9 +19,10 @@ import (
 const maxRelationBreaks = 64
 
 type relationContinuity struct {
-	At      time.Time            `json:"at"`
-	Reset   time.Time            `json:"reset,omitzero"`
-	Changed map[uint32]time.Time `json:"changed,omitempty"`
+	At       time.Time            `json:"at"`
+	Reset    time.Time            `json:"reset,omitzero"`
+	Unpaired time.Time            `json:"unpaired,omitzero"`
+	Changed  map[uint32]time.Time `json:"changed,omitempty"`
 }
 
 // The daily query buckets can look back a pair before their first
@@ -43,7 +44,7 @@ func (s *Snapshot) rememberContinuity(prev *Snapshot) *relationContinuity {
 		}
 		return m
 	}
-	m.Reset = last.Reset
+	m.Reset, m.Unpaired = last.Reset, last.Unpaired
 	oldest := oldestPriceObservation(m.At)
 	for oid, when := range last.Changed {
 		if !when.Before(oldest) {
@@ -78,11 +79,11 @@ func (s *Snapshot) ObservedSince(oid uint32, start time.Time) bool {
 	m := s.System.RelationContinuity
 	return m != nil && oid != 0 && !start.IsZero() && start.Before(m.At) &&
 		m.At.UnixMicro() == s.CollectedAt.UnixMicro() &&
-		!m.Reset.After(start) && !m.Changed[oid].After(start)
+		!m.Reset.After(start) && !m.Unpaired.After(start) && !m.Changed[oid].After(start)
 }
 
-// One indexed lookup on startup. Load only the last small system field,
-// never the previous catalog or each intermediate collection.
+// Read the latest system marker first. Missing or invalid evidence
+// disqualifies the earlier period without loading any catalog documents.
 const lastContinuitySQL = `/* pg_sage collector */
 SELECT s.collected_at, CASE WHEN octet_length(s.data->>'relation_continuity') <= 4096
        THEN s.data->'relation_continuity' END
@@ -90,7 +91,9 @@ SELECT s.collected_at, CASE WHEN octet_length(s.data->>'relation_continuity') <=
  WHERE {db:s} AND s.category='system' AND s.collected_at >= $1
  ORDER BY s.collected_at DESC, s.id DESC LIMIT 1`
 
-func (c *Collector) restoreContinuity(ctx context.Context, s *Snapshot) {
+// Compare one prior observation for changes only. Prior counters must
+// never become live rates or alter the first publication's freshness.
+func (c *Collector) observeStartup(ctx context.Context, s *Snapshot) {
 	bound := catalogread.FromSafety(c.currentConfig().Safety).Statement
 	if bound <= 0 {
 		bound = catalogread.Default().Statement
@@ -98,12 +101,33 @@ func (c *Collector) restoreContinuity(ctx context.Context, s *Snapshot) {
 	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	store := histstore.Resolve(c.pool)
-	prior, err := priorContinuity(ctx, store, s.CollectedAt)
+	mark, err := priorContinuity(ctx, store, s.CollectedAt)
 	if err != nil {
 		c.logFn("WARN", "optimizer cannot resume the earlier counter period: %v", err)
-		prior = &relationContinuity{}
 	}
-	s.System.RelationContinuity = prior
+	if mark == nil {
+		s.ObserveRelations(nil)
+		s.System.RelationContinuity.blockAll()
+		return
+	}
+	last, err := priorRelations(ctx, store, mark, s.CollectedAt)
+	if err != nil {
+		c.logFn("WARN", "optimizer cannot compare the previous catalog: %v", err)
+		s.System.RelationContinuity = mark
+		s.ObserveRelations(nil)
+		m := s.System.RelationContinuity
+		m.Unpaired = m.At // retain the previous known changes, but reject older openings
+		return
+	}
+	s.ObserveRelations(last)
+	_, close := s.relationBounds()
+	for i := range s.Tables {
+		t := &s.Tables[i]
+		w := t.window
+		if w.elapsed > 0 {
+			w.start, w.next, w.elapsed = t.sample(close), relationStart{}, 0
+		}
+	}
 }
 
 func priorContinuity(ctx context.Context, store histstore.Store,
@@ -125,7 +149,7 @@ func priorContinuity(ctx context.Context, store histstore.Store,
 		return nil, fmt.Errorf("decode prior relation history: %w", err)
 	}
 	if !when.Equal(m.At) || !when.Before(at) || m.Reset.After(when) ||
-		len(m.Changed) > maxRelationBreaks {
+		m.Unpaired.After(when) || len(m.Changed) > maxRelationBreaks {
 		return nil, errors.New("inconsistent relation history marker")
 	}
 	for oid, t := range m.Changed {
