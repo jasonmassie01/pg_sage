@@ -130,6 +130,15 @@ func (w Worth) Rejection() string {
 	if len(w.Beneficiaries) == 0 {
 		return "No measured statement costs at least 10% less."
 	}
+	// Admission withholds the daily rate on partial history. A missing
+	// rate cannot establish that the daily savings are below the minimum.
+	if w.HoursSeen < 24 && (w.SavedMsPerDay == 0 || w.WriteMsPerDay < 0) {
+		reason := fmt.Sprintf("Only %d of 24 hours have observations.", w.HoursSeen)
+		if w.ObservedSavedMs > 0 {
+			reason += fmt.Sprintf(" Estimated savings over those hours are %.0f ms.", w.ObservedSavedMs)
+		}
+		return reason
+	}
 	significant := w.SavedMsPerDay >= 60000
 	for _, b := range w.Beneficiaries {
 		if b.CallsPerDay >= 10 && b.SavedMsPerDay/b.CallsPerDay >= 1000 {

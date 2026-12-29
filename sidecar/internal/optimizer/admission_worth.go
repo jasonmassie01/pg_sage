@@ -101,16 +101,15 @@ func (o *Optimizer) applyWorth(ctx context.Context, r Recommendation, tc TableCo
 		return r, false
 	}
 	r.Worth = w
+	why := w.Rejection()
 	deferPrice := w.WriteMsPerDay < 0 && r.WhatIf == WhatIfVerified
 	if w.HoursSeen < 24 && len(w.Beneficiaries) > 0 {
-		r.WhatIf, r.Validated = WhatIfUnverified, false
-		r.WhatIfReason = fmt.Sprintf("Only %d of 24 hours have observations. "+
-			"Estimated savings over those hours are %.0f ms.", w.HoursSeen, w.ObservedSavedMs)
+		r.WhatIf, r.Validated, r.WhatIfReason = WhatIfUnverified, false, why
 		return withBeneficiaries(r, w), false
 	}
 	// A missing window belongs at the write-impact gate. Keep the plan
 	// evidence for review if this is the only missing input.
-	if why := w.Rejection(); why != "" && !(deferPrice && why == unknownWriteCost) {
+	if why != "" && !(deferPrice && why == unknownWriteCost) {
 		// Preserve the measured rejection when the per-statement evidence
 		// agrees. Memory and the review packet need the original threshold.
 		if r.WhatIf == WhatIfRejected && len(w.Beneficiaries) == 0 && w.HoursSeen >= 24 {
