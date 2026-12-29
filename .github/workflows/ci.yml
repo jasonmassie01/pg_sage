@@ -573,6 +573,7 @@ jobs:
             -require 'internal/notify TestPhase2_(ProcessRule|LoadChannel|LoadMatchingRules)_.*')
           if [[ '${{ matrix.pg }}' == 19 ]]; then
             reports+=(../e2e.json)
+            # A first visit must pass on the first attempt, even after a diagnostic retry.
             for name in TestDocumentedQuickStart TestFirstLookWithinAMinute; do
               gate+=(-require "e2e $name")
             done

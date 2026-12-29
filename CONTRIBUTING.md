@@ -407,6 +407,16 @@ workflow in `ci.yml` to preserve its signing identity.
    blocks the step. Quarantine entries are reported separately and prevent
    release starting with version 3.
 
+   PostgreSQL 19 must pass `TestDocumentedQuickStart` and
+   `TestFirstLookWithinAMinute` on the first attempt. A retry helps diagnose
+   a delay. It cannot replace a first visit or its elapsed time. The skip
+   budget reads the original results for both journeys.
+
+   The incident benchmark logs counts across all arms, including comparison
+   baselines. Its thresholds apply to the gated arms. A `not_evaluated` result
+   has no pass credit. A failed job can still log counts if its saved report
+   validates. Raw PG17 signing inputs remain separate from these diagnostics.
+
 ## Code of Conduct
 
 Be respectful, be constructive, and optimize for making Postgres operations
