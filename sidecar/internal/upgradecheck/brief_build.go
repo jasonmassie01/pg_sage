@@ -25,6 +25,7 @@ type briefFacts struct {
 	offers       map[string]extensionOffer
 	pathErr      error
 	typeErr      error
+	schemaErr    error
 	reindex      []ReindexStep
 	reindexTotal int
 	reindexErr   error

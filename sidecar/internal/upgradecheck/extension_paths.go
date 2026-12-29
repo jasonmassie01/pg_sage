@@ -11,6 +11,7 @@ import (
 
 type extensionOffer struct {
 	preferred, receiver, path string
+	sourceSchema, peerSchema  string
 	pair, linked, required    bool
 	noControl                 bool
 }
@@ -20,13 +21,15 @@ type extensionOffer struct {
 var availableSQL = Tag + `SELECT x.name,
        coalesce(array_agg(v.version::text ORDER BY v.version)
          FILTER (WHERE v.version IS NOT NULL), ARRAY[]::text[]),
-       coalesce(a.default_version, ''), coalesce(e.extversion, ''), a.name IS NULL
+       coalesce(a.default_version, ''), coalesce(e.extversion, ''), a.name IS NULL,
+       coalesce(n.nspname::text, '')
 FROM pg_catalog.unnest($1::text[]) AS x(name)
 LEFT JOIN pg_catalog.pg_available_extensions a ON a.name::text = x.name
 LEFT JOIN pg_catalog.pg_extension e ON e.extname::text = x.name
+LEFT JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
 LEFT JOIN pg_catalog.pg_available_extension_versions v ON v.name = a.name
 WHERE a.name IS NOT NULL OR e.extname IS NOT NULL
-GROUP BY x.name, a.name, a.default_version, e.extversion`
+GROUP BY x.name, a.name, a.default_version, e.extversion, n.nspname`
 
 var pathSQL = Tag + `SELECT x.name, p.source IS NOT NULL, coalesce(p.path, '')
 FROM ROWS FROM (pg_catalog.unnest($1::text[]), pg_catalog.unnest($2::text[]),
@@ -80,12 +83,61 @@ func readOffers(ctx context.Context, tx pgx.Tx, installed []extension) (
 		var name string
 		var list []string
 		var o extensionOffer
-		if err := rows.Scan(&name, &list, &o.preferred, &o.receiver, &o.noControl); err != nil {
+		if err := rows.Scan(&name, &list, &o.preferred, &o.receiver, &o.noControl,
+			&o.peerSchema); err != nil {
 			return nil, nil, err
 		}
 		versions[name], offers[name] = list, o
 	}
 	return versions, offers, rows.Err()
+}
+
+// Only compare locations of already installed receivers. extnamespace is
+// the package's advertised schema, not proof of any individual type's location.
+var schemaSQL = Tag + `SELECT e.extname::text, n.nspname::text
+FROM pg_catalog.pg_extension e
+JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+WHERE e.extname::text = ANY($1::text[])`
+
+func (f *briefFacts) readSchemas(ctx context.Context, tx pgx.Tx) error {
+	var names []string
+	for _, e := range f.comparedExtensions() {
+		if f.offers[e.name].receiver != "" {
+			names = append(names, e.name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	locations := make(map[string]string, len(names))
+	err := catalogread.InSavepoint(ctx, tx, func(sp pgx.Tx) error {
+		rows, err := sp.Query(ctx, schemaSQL, names)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var name, schema string
+			if err := rows.Scan(&name, &schema); err != nil {
+				return err
+			}
+			locations[name] = schema
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		o := f.offers[name]
+		if locations[name] == "" || o.peerSchema == "" {
+			err = errors.New("missing extension schema")
+			continue
+		}
+		o.sourceSchema = locations[name]
+		f.offers[name] = o
+	}
+	return err
 }
 
 // A missing pair and a NULL path both preclude this particular update.

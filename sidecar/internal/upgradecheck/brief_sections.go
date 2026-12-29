@@ -110,6 +110,7 @@ func includeRestrictions(c Check, choices []extensionChoice) Check {
 
 func extensionSection(rep Report, f briefFacts, choices []extensionChoice) ExtensionSection {
 	out := ExtensionSection{Items: []ExtensionStep{}}
+	why, err := f.comparisonGap()
 	switch {
 	case f.installedErr != nil:
 		out.Section = unknownSection("the installed extensions could not be read",
@@ -121,10 +122,8 @@ func extensionSection(rep Report, f briefFacts, choices []extensionChoice) Exten
 		return out
 	case f.available == nil:
 		out.Section = Section{State: SectionUnknown, Reason: f.availableWhy}
-	case f.pathErr != nil:
-		out.Section = Section{State: SectionUnknown, Reason: pathGap, SQLState: sqlState(f.pathErr)}
-	case f.typeErr != nil:
-		out.Section = Section{State: SectionUnknown, Reason: typeGap, SQLState: sqlState(f.typeErr)}
+	case err != nil:
+		out.Section = Section{State: SectionUnknown, Reason: why, SQLState: sqlState(err)}
 	default:
 		out.Section = Section{State: SectionKnown, Reason: "read from target_database " +
 			rep.TargetDatabase}
