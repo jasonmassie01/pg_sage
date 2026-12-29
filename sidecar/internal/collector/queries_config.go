@@ -29,6 +29,7 @@ const configSettingsSQL = `/* pg_sage collector */
 		      'idle_in_transaction_session_timeout','statement_timeout',
 		      'tcp_keepalives_idle','tcp_keepalives_interval',
 		      'hash_mem_multiplier','io_method','io_workers','io_combine_limit',
+		      'io_min_workers','io_max_workers',
 		      'maintenance_io_concurrency')`
 
 // configReloptionsSQL lists the tables with per-table storage options
