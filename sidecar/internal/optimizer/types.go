@@ -65,6 +65,7 @@ type TableContext struct {
 	RelPages              int64
 	writeDays             float64
 	inserts, updates, hot int64
+	leafHOTEntries        float64 // existing physical entries displaced by HOT on each leaf
 	Schema                string
 	Table                 string
 	Columns               []ColumnInfo

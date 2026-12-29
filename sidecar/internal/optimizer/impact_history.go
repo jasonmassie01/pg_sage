@@ -166,6 +166,7 @@ func (tc *TableContext) takeDailyCounters(delta *collector.Snapshot, cutoff time
 			return false
 		}
 		tc.inserts, tc.updates, tc.hot = d.inserts, d.updates, d.hot
+		tc.leafHOTEntries = d.leafHOTEntries
 		return true
 	}
 	return false

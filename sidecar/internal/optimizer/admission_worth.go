@@ -72,16 +72,19 @@ func (tc TableContext) writePrice(_ []string, spec IndexSpec, c plannerCosts) fl
 	}
 	// Lifetime calls do not identify the rows touched in this period.
 	// Price every displaced HOT update unless the method preserves HOT.
-	q := 1.0
+	displaced := float64(tc.hot) * float64(tc.IndexCount)
+	if tc.IsPartitioned {
+		displaced = tc.leafHOTEntries
+	}
+	displaced += float64(tc.hot) // one more entry in the proposed index
 	if spec.Method == "brin" && tc.PGMajor >= 16 {
-		q = 0
+		displaced = 0
 	}
 	entryMs := .05
 	if tc.IndexBytes > 0 && tc.IndexBytes < c.shared {
 		entryMs = .005
 	}
-	entries := float64(tc.inserts) + float64(tc.updates-tc.hot) +
-		float64(tc.hot)*q*float64(1+tc.IndexCount)
+	entries := float64(tc.inserts) + float64(tc.updates-tc.hot) + displaced
 	return entries * entryMs / tc.writeDays
 }
 

@@ -7,20 +7,27 @@ import (
 	"github.com/pg-sage/sidecar/internal/collector"
 )
 
+type leafWork struct {
+	entries float64
+	indexes int
+}
+
 // A partitioned relation has no heap. Keep the parent's column statistics
 // and logical definitions, but price reads and writes on its leaves.
 func (tc *TableContext) addPartitions(snap *collector.Snapshot) {
 	tc.Indexes, tc.IndexCount = nil, 0
 	attached := map[uint32]IndexInfo{}
-	entries := make(map[string]float64, len(tc.PartitionChildren))
+	work := make(map[string]leafWork, len(tc.PartitionChildren))
 	for _, child := range tc.PartitionChildren {
-		entries[child] = 0
+		work[child] = leafWork{}
 	}
 	seen := seenIndexes{}
 	for _, i := range snap.Indexes {
 		key := i.SchemaName + "." + i.RelName
-		if _, ok := entries[key]; ok && snap.Available("indexes") {
-			entries[key] += seen.entries(i)
+		if leaf, ok := work[key]; ok && snap.Available("indexes") && i.IsValid {
+			leaf.entries += seen.entries(i)
+			leaf.indexes++
+			work[key] = leaf
 		}
 		if i.ParentIndexOID == 0 {
 			continue
@@ -42,7 +49,7 @@ func (tc *TableContext) addPartitions(snap *collector.Snapshot) {
 			tc.IndexCount++
 		}
 	}
-	totals, extra, elapsed, ok := tc.leafTotals(snap.Tables, entries)
+	totals, extra, elapsed, ok := tc.leafTotals(snap.Tables, work)
 	if !ok || !snap.Available("partitioned_indexes") {
 		tc.WriteRateKnown, tc.writeDays = false, 0
 		return
@@ -54,25 +61,25 @@ func (tc *TableContext) addPartitions(snap *collector.Snapshot) {
 	}
 }
 
-func (tc TableContext) leafTotals(tables []collector.TableStats,
-	entries map[string]float64,
+func (tc *TableContext) leafTotals(tables []collector.TableStats,
+	work map[string]leafWork,
 ) (collector.TableStats, float64, time.Duration, bool) {
+	tc.leafHOTEntries = 0
 	var t collector.TableStats
 	var extra float64
 	var elapsed time.Duration
-	if tc.NestedPartitions || len(tc.PartitionChildren) == 0 {
+	if tc.NestedPartitions || len(work) == 0 || len(work) != len(tc.PartitionChildren) {
 		return t, 0, 0, false
 	}
-	want := map[string]bool{}
-	for _, child := range tc.PartitionChildren {
-		if strings.Count(child, ".") != 1 || want[child] {
+	for child := range work {
+		if strings.Count(child, ".") != 1 {
 			return t, 0, 0, false
 		}
-		want[child] = true
 	}
 	for _, x := range tables {
 		key := x.SchemaName + "." + x.RelName
-		if !want[key] {
+		leaf, needed := work[key]
+		if !needed {
 			continue
 		}
 		rows, known := x.Rows()
@@ -84,19 +91,20 @@ func (tc TableContext) leafTotals(tables []collector.TableStats,
 		t.TableBytes += x.TableBytes
 		t.IndexBytes += x.IndexBytes
 		t.RelPages += x.RelPages
-		x, read, age := x.Activity(entries[key])
-		if len(want) == len(tc.PartitionChildren) {
+		x, read, age := x.Activity(leaf.entries)
+		tc.leafHOTEntries += float64(x.NTupHotUpd) * float64(leaf.indexes)
+		if len(work) == len(tc.PartitionChildren) {
 			elapsed = age
 		} else if age != elapsed {
 			elapsed = -1 // Sizes remain useful even when periods do not match.
 		}
-		delete(want, key)
+		delete(work, key)
 		if !addLeafActivity(&t, x) {
 			elapsed = -1
 		}
 		extra += extraIndexWork(x, read)
 	}
-	return t, extra, elapsed, len(want) == 0
+	return t, extra, elapsed, len(work) == 0
 }
 
 // Every observed delta is nonnegative. Check immediately after each leaf
