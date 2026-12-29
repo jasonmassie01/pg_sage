@@ -36,11 +36,23 @@ func (s *PoolStore) Enqueue(ctx context.Context, e OutboxEntry) error {
 // Keep closures and live leases first in FIFO order. A different opening's
 // transport retry can arrive after a return, so order pending subscription
 // triggers by release time before breaking ties with their original IDs.
+// A quiet closure can arrive while a page is leased. Only a pending page
+// due now advances an unattempted closure on its own route.
 const claimDueSQL = `/* pg_sage */ UPDATE sage.notification_outbox o
-		SET status = 'sending', claimed_until = $1::timestamptz + $3::interval
+		SET status = 'sending', claimed_until = $1::timestamptz + $3::interval,
+		    next_attempt_at = LEAST(o.next_attempt_at, $1)
 		WHERE o.id IN (
 		    SELECT n.id FROM sage.notification_outbox n
-		     WHERE ((n.status = 'pending' AND n.next_attempt_at <= $1)
+		    LEFT JOIN LATERAL (
+		        SELECT min(p.next_attempt_at) AS due FROM sage.notification_outbox p
+		        WHERE n.status='pending' AND n.event='finding_resolved'
+		          AND n.attempts=0 AND n.next_attempt_at>$1
+		          AND p.database=n.database AND p.dedup_key=n.dedup_key
+		          AND p.channel_id=n.channel_id AND p.status='pending' AND p.next_attempt_at<=$1
+		          AND p.event='finding_opened' AND p.payload->'data' ? 'subscription_queued_at'
+		          AND p.payload->>'severity'='critical'
+		    ) page ON true
+		     WHERE ((n.status = 'pending' AND LEAST(n.next_attempt_at, page.due) <= $1)
 		        OR (n.status = 'sending' AND n.claimed_until <= $1))
 		      AND NOT EXISTS (SELECT 1 FROM sage.notification_outbox prior
 		        WHERE prior.channel_id=n.channel_id
@@ -54,9 +66,9 @@ const claimDueSQL = `/* pg_sage */ UPDATE sage.notification_outbox o
 		                      THEN n.next_attempt_at ELSE '-infinity'::timestamptz END, n.id))
 		            OR (prior.id<n.id AND prior.event='summary'
 		                AND n.event IN ('finding_resolved','incident_resolved'))))
-		     ORDER BY next_attempt_at, id
+		     ORDER BY LEAST(n.next_attempt_at, page.due), n.id
 		     LIMIT $2
-		     FOR UPDATE SKIP LOCKED)
+		     FOR UPDATE OF n SKIP LOCKED)
 		RETURNING o.id, o.database, o.dedup_key, o.channel_id, o.event, o.payload,
 		          o.attempts, o.next_attempt_at, COALESCE(o.last_error, ''), o.claimed_until`
 
