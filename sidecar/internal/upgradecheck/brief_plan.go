@@ -114,11 +114,12 @@ func sectionDetail(s Section, names []string, none string) string {
 	return named(names)
 }
 
-// A stored datum can keep its compression even when inserted into a new row.
-const compressionCheck19 = "Compare pg_column_compression on old values, INSERT ... SELECT " +
-	"copies and regenerated values. Copied values can retain their compression. " +
-	"Small values may stay uncompressed. Check column overrides and " +
-	"default_toast_compression for newly compressed values. " +
+// Measure the stored column. Computing the same bytes again can lose compression.
+const compressionCheck19 = "Compare pg_column_compression on stored, non-NULL column values. " +
+	"Check old values, INSERT ... SELECT copies and regenerated values. " +
+	"Copied values can retain their compression. A NULL result means uncompressed. " +
+	"Small values and EXTERNAL storage can explain it. For new input, check column overrides " +
+	"and run SHOW default_toast_compression in the writing session. " +
 	"PostgreSQL 19 defaults to lz4 when available, otherwise pglz."
 
 func rehearsalDetail(b Brief) string {
