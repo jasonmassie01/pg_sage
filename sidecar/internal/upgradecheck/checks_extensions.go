@@ -3,6 +3,7 @@ package upgradecheck
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,8 +13,8 @@ import (
 	"github.com/pg-sage/sidecar/internal/catalogread"
 )
 
-// maxExtensions bounds the installed extensions compared; a database has
-// far fewer.
+// Compare a bounded prefix. One extra row distinguishes a full inventory
+// from a partial one without sending every name to the peer.
 const maxExtensions = 1000
 
 // U2: installed extensions against the target's available versions.
@@ -40,7 +41,7 @@ func (f *briefFacts) readExtensions(ctx context.Context, q pgx.Tx, in input) err
 	}
 	f.installed = installed
 	if len(installed) > 0 {
-		f.available, f.availableWhy = targetVersions(ctx, in, installed)
+		f.available, f.availableWhy = targetVersions(ctx, in, f.comparedExtensions())
 	}
 	return nil
 }
@@ -58,14 +59,33 @@ func checkExtensions(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 		return Check{Status: Pass, Rows: []Row{},
 			Reason: "no extensions beyond plpgsql are installed"}, nil
 	}
+	installed := f.comparedExtensions()
+	var c Check
 	if f.available == nil {
-		return unverifiedExtensions(f.installed, f.availableWhy), nil
+		c = unverifiedExtensions(installed, f.availableWhy)
+	} else {
+		c = compareExtensions(installed, f.available)
 	}
-	return compareExtensions(f.installed, f.available), nil
+	if len(f.installed) > maxExtensions {
+		if c.Status == Pass {
+			c.Reason = ""
+		}
+		c.gap(inventoryLimit(), nil)
+	}
+	return c, nil
+}
+
+func (f *briefFacts) comparedExtensions() []extension {
+	return f.installed[:min(len(f.installed), maxExtensions)]
+}
+
+func inventoryLimit() string {
+	return "The inventory stops at the first " + strconv.Itoa(maxExtensions) +
+		" extensions. Review the remaining extensions before upgrading."
 }
 
 func readInstalled(ctx context.Context, q pgx.Tx) ([]extension, error) {
-	rows, err := q.Query(ctx, installedSQL, maxExtensions)
+	rows, err := q.Query(ctx, installedSQL, maxExtensions+1)
 	if err != nil {
 		return nil, err
 	}

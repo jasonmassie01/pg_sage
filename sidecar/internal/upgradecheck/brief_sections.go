@@ -111,16 +111,20 @@ func extensionSection(rep Report, f briefFacts) ExtensionSection {
 		return out
 	case f.available == nil:
 		out.Section = Section{State: SectionUnknown, Reason: f.availableWhy}
-		for _, e := range f.installed {
-			out.Items = append(out.Items, ExtensionStep{Extension: e.name,
-				InstalledVersion: e.version, Path: "unknown"})
-		}
-		return out
+	default:
+		out.Section = Section{State: SectionKnown, Reason: "read from target_database " +
+			rep.TargetDatabase}
 	}
-	out.Section = Section{State: SectionKnown, Reason: "read from target_database " +
-		rep.TargetDatabase}
-	for _, e := range f.installed {
-		out.Items = append(out.Items, extensionStep(e, f.available[e.name], rep))
+	if len(f.installed) > maxExtensions {
+		out.State = SectionUnknown
+		out.Reason = strings.TrimSpace(out.Reason + ". " + inventoryLimit())
+	}
+	for _, e := range f.comparedExtensions() {
+		step := ExtensionStep{Extension: e.name, InstalledVersion: e.version, Path: "unknown"}
+		if f.available != nil {
+			step = extensionStep(e, f.available[e.name], rep)
+		}
+		out.Items = append(out.Items, step)
 	}
 	return out
 }
