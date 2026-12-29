@@ -22,6 +22,11 @@ func Catalog() []Rule {
 	rules = append(rules, maintenanceRules()...)
 	rules = append(rules, formRules()...)
 	rules = append(rules, swapFormRules()...)
+	rules = append(rules, Rule{
+		ID: "dml_conflict_select", LockLevel: "ROW EXCLUSIVE",
+		Description:     "ON CONFLICT DO SELECT can insert a new row.",
+		SafeAltTemplate: "Test both insert and conflict paths with concurrent writers",
+	})
 	return rules
 }
 
