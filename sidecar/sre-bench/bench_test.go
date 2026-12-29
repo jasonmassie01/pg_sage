@@ -205,9 +205,15 @@ func benchReplay(t *testing.T, ctx context.Context, env *Env, cfg RunConfig,
 			llm = l.Config
 		}
 	}
-	rep := BuildReplayReport(RunReplay(ctx, env, cases, arms), cases, ReplayMeta{
+	return replayEvidence(t, cases, arms, RunReplay(ctx, env, cases, arms), ReplayMeta{
 		Arms: names, Gated: names, LLM: llm, GeneratedAt: time.Now().UTC(),
 		ServerVersion: version})
+}
+
+func replayEvidence(t coverageReporter, cases []replay.Case, arms []LiveArm, rs []Result,
+	meta ReplayMeta) *ReplayReport {
+	t.Helper()
+	rep := BuildReplayReport(rs, cases, meta)
 	return &rep
 }
 
