@@ -271,11 +271,12 @@ func (m *MemoryStore) ClaimDue(_ context.Context, now time.Time, limit int) ([]O
 	// Keep the same per-route ordering as PostgreSQL across a leased close
 	// or a close waiting for transport backoff.
 	closing := map[StateKey]bool{}
-	first := m.earliestOpenings()
-	for i, e := range m.outbox {
+	first, pages := m.subscriptionOrder(now)
+	for i := range m.outbox {
 		if len(out) >= limit {
 			break
 		}
+		e := &m.outbox[i]
 		key := StateKey{Database: e.Database, DedupKey: e.DedupKey, ChannelID: e.ChannelID}
 		if closing[key] {
 			continue
@@ -283,13 +284,17 @@ func (m *MemoryStore) ClaimDue(_ context.Context, now time.Time, limit int) ([]O
 		if e.Event == "finding_resolved" && (e.Status == "pending" || e.Status == "sending") {
 			evt, err := decodeEvent(e.Payload)
 			closing[key] = err == nil && subscriptionClosure(evt)
+			if closing[key] && pages[key] && e.Status == "pending" && e.Attempts == 0 &&
+				e.NextAttemptAt.After(now) {
+				e.NextAttemptAt = now
+			}
 		}
 		if e.Status == "pending" && !e.NextAttemptAt.After(now) {
-			if queuedSubscription(e) && first[key] != i {
+			if queuedSubscription(*e) && first[key] != i {
 				continue
 			}
-			m.outbox[i].Status = "sending"
-			out = append(out, m.outbox[i])
+			e.Status = "sending"
+			out = append(out, *e)
 		}
 	}
 	return out, nil
