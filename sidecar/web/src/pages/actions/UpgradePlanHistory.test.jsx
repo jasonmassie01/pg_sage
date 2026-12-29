@@ -7,11 +7,12 @@ import { jsonResponse, planStep, proposedPlan } from './planTestData'
 // This isolated renderer never sends a decision or connects to a database.
 const sql = 'ANALYZE public.orders'
 
-function mount(status, origin = 'generator', originRef = 'post_upgrade:orders:190002') {
+function mount(status, origin = 'generator', originRef = 'post_upgrade:orders:190002', reason) {
   const step = planStep(70, 1, '', { action_type: 'analyze_table', proposed_sql: sql,
     expected_source: 'none', rollback_sql: '', metric: 'time_per_call' })
   const detail = proposedPlan({ steps: [step], plan: {
-    origin, origin_ref: originRef, status, goal: 'Refresh planner statistics after upgrade',
+    origin, origin_ref: originRef, status, pause_reason: reason,
+    goal: 'Refresh planner statistics after upgrade',
   } })
   const handler = vi.fn(async () => jsonResponse(detail))
   vi.stubGlobal('fetch', handler)
@@ -20,6 +21,19 @@ function mount(status, origin = 'generator', originRef = 'post_upgrade:orders:19
 }
 
 afterEach(() => vi.unstubAllGlobals())
+
+it('shows a held upgrade as history and keeps the owner’s rejection available', async () => {
+  const reason = 'Check the upgraded database before replacing this proposal.'
+  const requests = mount('proposed', 'generator', 'post_upgrade:orders:190002', reason)
+  expect(await screen.findByText(/check the upgraded database/i)).toBeVisible()
+  expect(screen.getByTestId('plan-stage-sql-1')).not.toBeVisible()
+  expect(screen.queryByTestId('plan-approval')).toBeNull()
+  expect(screen.queryByRole('button', { name: /approve/i })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Reject plan' })).toBeVisible()
+  fireEvent.click(screen.getByText('View original stages'))
+  expect(screen.getByTestId('plan-stage-sql-1')).toHaveTextContent(sql)
+  expect(requests.mock.calls.every(([, options]) => options?.method !== 'POST')).toBe(true)
+})
 
 it('keeps old upgrade SQL in history and gives a next step instead of approval', async () => {
   const requests = mount('voided')
