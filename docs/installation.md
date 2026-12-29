@@ -323,6 +323,11 @@ You should see findings for any detected issues (duplicate indexes, unused index
 
 ## Supported Platforms
 
+The self-managed CI matrix includes PostgreSQL 14 to 19. Managed services have their own
+version ranges and support dates. PostgreSQL 14 remains compatible with pg_sage, but
+[community support](https://www.postgresql.org/support/versioning/) ended on 2026-11-12.
+Plan an upgrade and check your provider's support dates.
+
 For preview status, module availability and an inventory on a disposable copy,
 see [PostgreSQL 19 by provider](postgres-19-providers.md).
 

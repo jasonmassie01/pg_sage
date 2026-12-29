@@ -42,10 +42,16 @@ func logDoctorCounts(ctx context.Context, pool *pgxpool.Pool, name string,
 	n := doctor.Count(checks)
 	msg := "db %q: doctor: %d pass, %d warn, %d fail, %d unknown (provider %s)"
 	args := []any{name, n.Pass, n.Warn, n.Fail, n.Unknown, r.Provider}
-	if len(failed) == 0 {
-		info("runtime", msg+"; pg_sage doctor --pg-url <dsn> lists each fix", args...)
-		return
+	write := info
+	if len(failed) > 0 {
+		write = warn
+		msg += "; failed: %s"
+		args = append(args, strings.Join(failed, ", "))
 	}
-	warn("runtime", msg+"; failed: %s; pg_sage doctor --pg-url <dsn> lists each fix",
-		append(args, strings.Join(failed, ", "))...)
+	msg += "; pg_sage doctor --pg-url <dsn> lists each fix"
+	if version, ok := r.Find(doctor.IDVersion); ok && version.SupportNotice != "" {
+		msg += ". %s"
+		args = append(args, version.SupportNotice)
+	}
+	write("runtime", msg, args...)
 }

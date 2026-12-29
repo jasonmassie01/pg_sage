@@ -55,6 +55,9 @@ type Check struct {
 	Status Status `json:"status"`
 	Detail string `json:"detail"`
 	Fix    string `json:"fix"`
+	// SupportNotice is the version advisory for startup, without server-supplied
+	// text. The CLI and setup page already receive the full advisory in Detail.
+	SupportNotice string `json:"-"`
 }
 
 // Counts is how many checks ended in each status.

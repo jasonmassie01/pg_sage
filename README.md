@@ -2,11 +2,17 @@
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8.svg)](https://go.dev)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-14%2B-336791.svg)](https://www.postgresql.org)
+[![PostgreSQL 14 to 19](https://img.shields.io/badge/PostgreSQL-14--19-336791.svg)][platforms]
 
 **pg_sage takes the first shift on your PostgreSQL databases.** It investigates slow
 queries, handles work allowed by your policy and brings exceptions to a person with the
 evidence, affected database and next step. The sidecar needs no pg_sage extension.
+
+The CI matrix includes PostgreSQL 14 to 19. PostgreSQL 19 qualification is in progress.
+PostgreSQL 14 remains compatible. Community support ended on 2026-11-12.
+Plan an upgrade and check [which versions your provider supports][platforms].
+
+[platforms]: docs/installation.md#supported-platforms
 
 ## Upgrading to 2.7
 

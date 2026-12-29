@@ -129,9 +129,11 @@ func versionCheck(num int, text string) Check {
 		c.Fix = "Plan an upgrade to a PostgreSQL major that still receives fixes."
 	case num/10000 == 14:
 		end, _ := pgversion.EOLDate(14)
+		notice := "Community support ended on " + end +
+			". Plan an upgrade and check your provider's support dates."
 		c.Status = StatusPass
-		c.Detail = "PostgreSQL " + text + " is compatible. Community support ended on " +
-			end + ". Plan an upgrade and check your provider's support dates."
+		c.Detail = "PostgreSQL " + text + " is compatible. " + notice
+		c.SupportNotice = "PostgreSQL 14 is compatible. " + notice
 	case num/10000 > newest:
 		c.Status = StatusWarn
 		c.Detail = fmt.Sprintf("PostgreSQL %s is newer than the versions pg_sage "+
