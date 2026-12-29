@@ -143,11 +143,12 @@ start_sample() {
 
 select_cases() {
   local all=scripts/ci/pg19/targets.names
-  [[ $(wc -l < "$all") -eq 56 ]]
+  [[ $(wc -l < "$all") -eq 59 ]]
   LC_ALL=C sort -cu "$all"
-  if grep -nEv '^(all|before18|icu) Test[A-Za-z0-9_]+$' "$all"; then return 1; fi
+  if grep -nEv '^(all|before18|before19|icu) Test[A-Za-z0-9_]+$' "$all"; then return 1; fi
   awk -v pg="$major" '
-    $1=="all" || ($1=="before18" && pg<18) || ($1=="icu" && pg>=15 && pg<18) {
+    $1=="all" || ($1=="before18" && pg<18) || ($1=="before19" && pg<19) ||
+       ($1=="icu" && pg>=15 && pg<18) {
       print $2
       next
     }
@@ -157,6 +158,7 @@ select_cases() {
   local expected=46
   if (( major < 18 )); then expected=56; fi
   if (( major == 14 )); then expected=55; fi
+  if (( major < 19 )); then expected=$((expected+3)); fi
   [[ $(wc -l < "$dir/names") -eq $expected ]]
   echo "CHECK selected $expected upgrade and calendar cases"
 }
