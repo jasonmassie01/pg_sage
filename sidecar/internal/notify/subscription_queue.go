@@ -87,7 +87,7 @@ func (d *Dispatcher) guardOpening(ctx context.Context, row OutboxEntry, e Event,
 	key := StateKey{Database: row.Database, DedupKey: row.DedupKey, ChannelID: row.ChannelID}
 	_, err := d.outbox.Schedule(ctx, key, func(cur *NotifyState) ScheduleStep {
 		now := d.clock()
-		if !row.claimedUntil.IsZero() && !now.Before(row.claimedUntil) {
+		if row.leaseExpired(now) {
 			status = "cancelled" // Another worker can now claim the lease.
 			return ScheduleStep{}
 		}
@@ -107,10 +107,8 @@ func (d *Dispatcher) guardOpening(ctx context.Context, row OutboxEntry, e Event,
 		case e.Data["reminder"] != true && !now.Before(start.Add(24*time.Hour)):
 			status = "cancelled"
 			row.LastError = "Opening expired. Check the latest subscription reading."
-		case status == "" && queuedSubscription(row):
-			return confirmSubscription(row, &status)
 		case status == "":
-			return ScheduleStep{}
+			return confirmClaim(row, &status)
 		case e.Data["reminder"] == true:
 			status = "cancelled"
 		default:
@@ -133,33 +131,33 @@ func (d *Dispatcher) guardOpening(ctx context.Context, row OutboxEntry, e Event,
 	return status
 }
 
-// Only a live lease may return a lookup error or send a stamped closure.
-// A closure can still be owed on a closed or replaced route. Successful
-// openings have a later guard after reading the current subscriber.
-func (d *Dispatcher) checkSubscriptionLookup(ctx context.Context, row OutboxEntry,
+// A batch or a channel lookup may outlive the lease. An owed recovery
+// belongs to its original row even when the route has closed or reopened.
+// Subscription and upgrade openings verify their claim at the route guard.
+func (d *Dispatcher) checkDeliveryLookup(ctx context.Context, row OutboxEntry,
 	e Event, cause error) string {
-	if subscriptionClosure(e) {
-		if _, stamped := subscriptionStamp(e); !stamped {
-			return ""
-		}
-	} else if cause == nil || !queuedSubscription(row) {
+	at := d.clock()
+	if row.leaseExpired(at) {
+		return "cancelled"
+	}
+	recovery := row.Event == "finding_resolved" || subscriptionClosure(e)
+	if !recovery && (cause == nil || !queuedSubscription(row)) {
 		return ""
 	}
 	key := StateKey{Database: row.Database, DedupKey: row.DedupKey, ChannelID: row.ChannelID}
-	at := d.clock()
 	row.Status = ""
 	_, err := d.outbox.Schedule(ctx, key, func(cur *NotifyState) ScheduleStep {
-		if !row.claimedUntil.IsZero() && !d.clock().Before(row.claimedUntil) {
+		if row.leaseExpired(d.clock()) {
 			row.Status = "cancelled"
 			return ScheduleStep{}
 		}
 		if cause == nil {
-			return confirmSubscription(row, &row.Status)
+			return confirmClaim(row, &row.Status)
 		}
 		o := attemptOutcome(row, at, cause)
 		row.Status, row.Attempts = o.Status, o.Attempts
 		row.NextAttemptAt, row.LastError = o.NextAttemptAt, o.LastError
-		if !e.Resolve && row.Status == "pending" {
+		if !recovery && row.Status == "pending" {
 			if _, active := openingStart(cur, row, e); !active {
 				row.Status = "cancelled"
 			}
@@ -167,11 +165,14 @@ func (d *Dispatcher) checkSubscriptionLookup(ctx context.Context, row OutboxEntr
 		return ScheduleStep{returnClaim: &row}
 	})
 	if err != nil {
-		d.logFn("ERROR", "record subscription lookup for alert %d: %v", row.ID, err)
+		d.logFn("ERROR", "record receiver lookup for alert %d: %v", row.ID, err)
 		return "failed"
 	}
+	if row.Status == "" && row.leaseExpired(d.clock()) {
+		return "cancelled"
+	}
 	if row.Status == "failed" {
-		d.logFn("ERROR", "subscription alert %d stopped after %d attempts: %s",
+		d.logFn("ERROR", "alert %d stopped after %d attempts: %s",
 			row.ID, row.Attempts, row.LastError)
 	}
 	return row.Status

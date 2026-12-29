@@ -24,6 +24,10 @@ type OutboxEntry struct {
 	LastError string
 }
 
+func (e OutboxEntry) leaseExpired(now time.Time) bool {
+	return !e.claimedUntil.IsZero() && !now.Before(e.claimedUntil)
+}
+
 // AttemptOutcome is what one delivery attempt leaves on its entry.
 type AttemptOutcome struct {
 	Status        string // sent, pending (retry) or failed
@@ -49,7 +53,7 @@ type ScheduleStep struct {
 	// Return this leased trigger to the queue under the same lock as a close.
 	returnClaim *OutboxEntry
 	// A prior worker may have completed this notice before transport.
-	confirm *subscriptionClaim
+	confirm *outboxClaim
 }
 
 // Advance the repeat clock without counting or queuing a second page.

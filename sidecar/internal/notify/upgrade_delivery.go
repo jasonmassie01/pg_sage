@@ -19,7 +19,7 @@ func (d *Dispatcher) upgradeDelivery(ctx context.Context, row OutboxEntry, e Eve
 	if status != "" {
 		return d.guardOpening(ctx, row, e, src, status)
 	}
-	if !row.claimedUntil.IsZero() && !d.clock().Before(row.claimedUntil) {
+	if row.leaseExpired(d.clock()) {
 		return "cancelled" // The next lease owns this entry.
 	}
 	return ""
@@ -72,7 +72,7 @@ func (d *Dispatcher) guardUpgradeClaim(ctx context.Context, row OutboxEntry,
 		*status = "pending"
 	}
 	if *status == "" {
-		return ScheduleStep{}
+		return confirmClaim(row, status)
 	}
 	row.Status, row.NextAttemptAt, row.LastError = *status, now, ""
 	if *status == "pending" {
