@@ -48,3 +48,38 @@ jobs:
           fi
           echo "ADVICE status=$result"
           exit "$result"
+
+  page:
+    if: >-
+      github.repository == 'jasonmassie01/pg_sage' &&
+      github.event.repository.visibility == 'public' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            sidecar/web
+            scripts/ci/pg19
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compare live reports with their mixed lock and setting evidence
+        shell: bash
+        working-directory: sidecar/web
+        run: |
+          set -euo pipefail
+          [[ $RUNNER_ENVIRONMENT == github-hosted && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          npm ci --no-audit --no-fund
+          ./node_modules/.bin/eslint src/pages/UpgradeSettingsCheck.js src/pages/UpgradeSettings.jsx
+          status=0
+          ./node_modules/.bin/vitest run --reporter=json --outputFile="$RUNNER_TEMP/page.json" \
+            --coverage --coverage.include=src/pages/UpgradeSettingsCheck.js \
+            --coverage.include=src/pages/UpgradePage.jsx \
+            --coverage.include=src/pages/UpgradeSettings.jsx \
+            src/pages/UpgradeLockAdvice.test.jsx src/pages/UpgradeMethods.test.jsx || status=$?
+          echo "SAY_COMPONENT status=$status"
+          node ../../scripts/ci/pg19/brief-advice.mjs "$RUNNER_TEMP/page.json" || status=1
+          exit "$status"
