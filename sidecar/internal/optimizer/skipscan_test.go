@@ -73,6 +73,7 @@ func (f *fakeGenericPlans) callCount() int {
 func skipTable() TableContext {
 	return TableContext{Schema: "public", Table: "t", PGMajor: 18, LiveTuples: 100000,
 		ColumnsKnown: true, IndexCount: 1, WriteRate: 5, Workload: "oltp_read",
+		WriteRateKnown: true, writeDays: 1, // The 5% rate is a premeasured day.
 		Columns: []ColumnInfo{{Name: "id", Type: "bigint"}, {Name: "tenant_id", Type: "integer"},
 			{Name: "created_at", Type: "timestamp with time zone"}, {Name: "note", Type: "text"}},
 		Indexes: []IndexInfo{{Name: skipIndexName, Definition: skipIndexDef, IsValid: true}},
