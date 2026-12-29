@@ -75,24 +75,40 @@ const orphanedCitation = `
     AND NOT EXISTS (SELECT FROM sage.action_queue q WHERE q.finding_id=f.id)
     AND NOT EXISTS (SELECT FROM sage.action_log a WHERE a.finding_id=f.id)`
 
-// The database/version lock excludes another producer. Delete only private,
-// SQL-free drafts. Preserve the history of all previously visible suggestions.
-func discardUnlinkedDrafts(ctx context.Context, conn *pgxpool.Conn, ch VersionChange) error {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	_, err := conn.Exec(ctx, Tag+`WITH retired AS (
+const clearUnlinked = `WITH retired AS (
         UPDATE sage.findings f SET status='resolved', resolved_at=now(), recommended_sql='',
             detail=detail || jsonb_build_object('resolved_reason','proposal_not_stored',
                 'resolution','identity_retired')
-        WHERE category=$1 AND `+sameDestination+` AND `+orphanedCitation+`
-    ) DELETE FROM sage.findings f
-        WHERE f.category=$1 AND f.status='pending_proposal' AND `+sameDestination+`
+        WHERE category=$1 AND ` + sameDestination + ` AND ` + orphanedCitation + `
+        RETURNING coalesce(f.detail->>'table',f.object_identifier) AS name
+    ), drafts AS (
+        DELETE FROM sage.findings f
+        WHERE f.category=$1 AND f.status='pending_proposal' AND ` + sameDestination + `
           AND f.recommended_sql='' AND f.action_log_id IS NULL
           AND f.acted_on_at IS NULL
           AND NOT EXISTS (SELECT FROM sage.action_queue q WHERE q.finding_id=f.id)
           AND NOT EXISTS (SELECT FROM sage.action_log a WHERE a.finding_id=f.id)
-          AND NOT EXISTS (SELECT FROM sage.plan_step s WHERE s.finding_id=f.id)`,
-		PostUpgradeCategory, ch.New)
+          AND NOT EXISTS (SELECT FROM sage.plan_step s WHERE s.finding_id=f.id)
+        RETURNING coalesce(f.detail->>'table',f.object_identifier) AS name
+    ) SELECT name FROM retired UNION SELECT name FROM drafts ORDER BY name`
+
+// Clearing an unlinked draft and leaving a next step are a single transaction.
+// If the producer stops here no further change-feed event may arrive.
+func discardUnlinkedDrafts(ctx context.Context, conn *pgxpool.Conn, database string,
+	ch VersionChange) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, Tag+clearUnlinked, PostUpgradeCategory, ch.New)
+		if err != nil {
+			return err
+		}
+		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || len(names) == 0 {
+			return err
+		}
+		return preserveChecks(ctx, tx, database, ch, names)
+	})
 	if err != nil {
 		return fmt.Errorf("post-upgrade plan: discard unlinked drafts: %w", err)
 	}

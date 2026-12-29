@@ -181,7 +181,7 @@ func (p *PostUpgrade) ensure(ctx context.Context, ch VersionChange,
 	if err != nil {
 		return err
 	}
-	if err := discardUnlinkedDrafts(ctx, conn, ch); err != nil {
+	if err := discardUnlinkedDrafts(ctx, conn, database, ch); err != nil {
 		return err
 	}
 	if id != 0 {

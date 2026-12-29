@@ -76,38 +76,68 @@ func receiptState(ctx context.Context, tx pgx.Tx, database string, ch VersionCha
 	return publish, false, nil
 }
 
-const withdrawSteps = `UPDATE sage.findings f SET status='resolved', resolved_at=now(),
+const withdrawSteps = `WITH inactive AS (
+    UPDATE sage.findings f SET status='resolved', resolved_at=now(),
     recommended_sql='', detail=detail || '{"resolved_reason":"proposal_inactive"}'::jsonb
     FROM sage.plan_step s WHERE s.plan_id=$1 AND f.id=s.finding_id AND f.category=$2
       AND ((f.status='pending_proposal' AND f.recommended_sql='')
         OR (f.status='open' AND f.recommended_sql=s.proposed_sql))
       AND f.acted_on_at IS NULL AND f.action_log_id IS NULL
       AND NOT EXISTS (SELECT FROM sage.action_queue q WHERE q.finding_id=f.id)
-      AND NOT EXISTS (SELECT FROM sage.action_log a WHERE a.finding_id=f.id)`
+      AND NOT EXISTS (SELECT FROM sage.action_log a WHERE a.finding_id=f.id)
+    RETURNING coalesce(f.detail->>'table',f.object_identifier) AS name
+    ) SELECT DISTINCT name FROM inactive WHERE EXISTS (
+        SELECT FROM sage.plan_event WHERE plan_id=$1 AND kind='voided'
+          AND detail->>'reason'='upgrade_target_changed'
+    ) ORDER BY name`
 
 const unsettledReview = `(detail ? 'pending_review' OR detail->>'awaiting_proposal'='true'
     OR detail->>'planned_steps' ~ '^[1-9][0-9]*$')`
 
-func retainUpgradeWork(ctx context.Context, tx pgx.Tx, ch VersionChange, id int64) error {
-	if _, err := tx.Exec(ctx, Tag+withdrawSteps, id, PostUpgradeCategory); err != nil {
+func retainUpgradeWork(ctx context.Context, tx pgx.Tx, database string,
+	ch VersionChange, id int64) error {
+	rows, err := tx.Query(ctx, Tag+withdrawSteps, id, PostUpgradeCategory)
+	if err != nil {
 		return fmt.Errorf("withdraw obsolete upgrade advice: %w", err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read unchecked upgrade targets: %w", err)
+	}
+	return preserveChecks(ctx, tx, database, ch, names)
+}
+
+func preserveChecks(ctx context.Context, tx pgx.Tx, database string,
+	ch VersionChange, names []string) error {
+	var missed []string
+	for _, name := range names {
+		missed = append(missed, "Review the unfinished maintenance for "+strconv.Quote(name)+".")
 	}
 	const read = `SELECT id,detail->'work',detail#>'{pending_review,detail,work}'
         FROM sage.findings WHERE category=$1 AND object_identifier=$2 AND status='open'
           AND detail->>'operator_only'='true' AND recommended_sql=''
-          AND action_log_id IS NULL AND acted_on_at IS NULL AND ` + unsettledReview + `
+          AND action_log_id IS NULL AND acted_on_at IS NULL AND ($3 OR ` + unsettledReview + `)
         FOR UPDATE`
 	var finding int64
 	var old, pending []string
-	err := tx.QueryRow(ctx, Tag+read, manualUpgradeCategory, reviewIdentifier(ch)).
+	key := reviewIdentifier(ch)
+	err := tx.QueryRow(ctx, Tag+read, manualUpgradeCategory, key, len(missed) > 0).
 		Scan(&finding, &old, &pending)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		if len(missed) == 0 {
+			return nil
+		}
+		detail := map[string]any{"operator_only": true, "change": ch.EventID,
+			"database": database, "planned_steps": 0, "work": missed}
+		_, err = tx.Exec(ctx, manualReviewInsert+" ON CONFLICT DO NOTHING",
+			manualUpgradeCategory, key, "Review unfinished upgrade maintenance", detail,
+			reviewAdvice(missed))
+		return err
 	}
 	if err != nil {
 		return fmt.Errorf("read earlier manual upgrade review: %w", err)
 	}
-	work := remainingChecks(old, pending)
+	work := remainingChecks(old, append(pending, missed...))
 	const write = `UPDATE sage.findings SET recommendation=$2,
         detail=(detail - 'pending_review' - 'awaiting_proposal' - 'proposal_id') ||
             jsonb_build_object('planned_steps',0,'work',$3::text[])

@@ -39,12 +39,14 @@ func reviewIdentifier(ch VersionChange) string {
 // Serialize under the producer's per-version lock. A replay never reopens a
 // person's prior decision. When a proposal is pending, preserve the earlier
 // advice until its replacement can cite a plan saved by the independent store.
-const manualReviewSQL = `/* pg_sage upgrade_review */
+const manualReviewInsert = `/* pg_sage upgrade_review */
 INSERT INTO sage.findings AS f(category, severity, object_type, object_identifier, title,
     detail, recommendation, recommended_sql, rollback_sql, status, last_seen, occurrence_count)
 SELECT $1, 'warning', 'database', $2, $3, $4, $5, '', '', 'open', now(), 1
 WHERE NOT EXISTS (SELECT FROM sage.findings
-    WHERE category=$1 AND object_identifier=$2 AND status<>'open')
+    WHERE category=$1 AND object_identifier=$2 AND status<>'open')`
+
+const manualReviewSQL = manualReviewInsert + `
 ON CONFLICT (category, object_identifier) WHERE status='open' DO UPDATE
     SET title=CASE WHEN EXCLUDED.detail ? 'pending_review' THEN f.title ELSE EXCLUDED.title END,
         recommendation=CASE WHEN EXCLUDED.detail ? 'pending_review' THEN f.recommendation
@@ -113,7 +115,7 @@ func settleUpgradeReview(ctx context.Context, conn *pgxpool.Conn, database strin
 			return err
 		}
 		if !publish && !owned {
-			return retainUpgradeWork(ctx, tx, ch, id)
+			return retainUpgradeWork(ctx, tx, database, ch, id)
 		}
 		_, err = tx.Exec(ctx, Tag+publishUpgradeWork, manualUpgradeCategory, reviewIdentifier(ch),
 			id, PostUpgradeCategory, owned)
