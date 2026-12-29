@@ -78,12 +78,38 @@ func openingStart(cur *NotifyState, row OutboxEntry, e Event) (time.Time, bool) 
 	return at, err == nil
 }
 
-// The subscription read precedes this lock. Upgrade delivery checks its
-// finding after releasing the lock and returns here only to give back a
-// claim. No database connection spans another store's read or a send.
+func (d *Dispatcher) currentOpeningSource(ctx context.Context, db string,
+	src *subscriptionSource) bool {
+	current, _ := d.subscriptionSources.Load(db)
+	return src != nil && current == src && src.ctx.Err() == nil && ctx.Err() == nil
+}
+
+// The source read finishes outside the route lock. Re-enter the control
+// store only to return a held or cancelled claim. A successful read must
+// still belong to the current binding and the original delivery window.
+func (d *Dispatcher) finishOpeningRead(ctx context.Context, row OutboxEntry, e Event,
+	src *subscriptionSource, status string, expires time.Time,
+) string {
+	now := d.clock()
+	if row.leaseExpired(now) {
+		return "cancelled" // The next lease owns this entry.
+	}
+	if src != nil && !d.currentOpeningSource(ctx, row.Database, src) {
+		status = "pending"
+	}
+	if status == "" && (expires.IsZero() || now.Before(expires)) {
+		return ""
+	}
+	_, outcome := d.guardOpening(ctx, row, e, src, status)
+	return outcome
+}
+
+// Check the route and claim before the final source read. Only a first
+// subscription opening has a 24-hour lifetime, including on older routes
+// where the start time is known only under this lock.
 func (d *Dispatcher) guardOpening(ctx context.Context, row OutboxEntry, e Event,
 	src *subscriptionSource, status string,
-) string {
+) (expires time.Time, outcome string) {
 	key := StateKey{Database: row.Database, DedupKey: row.DedupKey, ChannelID: row.ChannelID}
 	_, err := d.outbox.Schedule(ctx, key, func(cur *NotifyState) ScheduleStep {
 		now := d.clock()
@@ -92,19 +118,20 @@ func (d *Dispatcher) guardOpening(ctx context.Context, row OutboxEntry, e Event,
 			return ScheduleStep{}
 		}
 		start, active := openingStart(cur, row, e)
-		// An upgrade warning has no subscription sample or per-sample expiry.
 		if active && upgradeOpening(e) {
 			return d.guardUpgradeClaim(ctx, row, src, &status, now)
 		}
-		current, _ := d.subscriptionSources.Load(row.Database)
-		if src == nil || current != src || src.ctx.Err() != nil || ctx.Err() != nil {
+		if !d.currentOpeningSource(ctx, row.Database, src) {
 			status = "pending"
+		}
+		if e.Data["reminder"] != true {
+			expires = start.Add(24 * time.Hour)
 		}
 		row.LastError = ""
 		switch {
 		case !active, status == "cancelled":
 			status = "cancelled"
-		case e.Data["reminder"] != true && !now.Before(start.Add(24*time.Hour)):
+		case !expires.IsZero() && !now.Before(expires):
 			status = "cancelled"
 			row.LastError = "Opening expired. Check the latest subscription reading."
 		case status == "":
@@ -126,9 +153,9 @@ func (d *Dispatcher) guardOpening(ctx context.Context, row OutboxEntry, e Event,
 	})
 	if err != nil {
 		d.logFn("ERROR", "verify alert %d against its open route: %v", row.ID, err)
-		return "failed"
+		return expires, "failed"
 	}
-	return status
+	return expires, status
 }
 
 // A batch or a channel lookup may outlive the lease. An owed recovery

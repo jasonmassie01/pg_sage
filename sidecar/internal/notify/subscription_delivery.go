@@ -239,22 +239,35 @@ func (d *Dispatcher) subscriptionDelivery(ctx context.Context, row OutboxEntry, 
 	}
 	v, _ := d.subscriptionSources.Load(row.Database)
 	src, _ := v.(*subscriptionSource)
-	status := "pending"
-	var r SubscriptionReading
-	if src != nil && src.ctx.Err() == nil {
-		var err error
-		r, err = ReadCurrentSubscription(ctx, src.pool, category, object, e.Severity, src.cadence)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows), err == nil && !r.matches(e):
-			status = "cancelled"
-		case err == nil && r.Verified:
-			status = ""
-		}
+	// Hold an observed gap even if fresh evidence arrives during the lock
+	// wait. A healthy first sample cannot authorize a later transport.
+	_, status := src.subscriptionStatus(ctx, e, category, object)
+	expires, outcome := d.guardOpening(ctx, row, e, src, status)
+	if outcome != "" {
+		return Event{}, outcome
 	}
-	if outcome := d.guardOpening(ctx, row, e, src, status); outcome != "" {
+	r, status := src.subscriptionStatus(ctx, e, category, object)
+	if outcome := d.finishOpeningRead(ctx, row, e, src, status, expires); outcome != "" {
 		return Event{}, outcome
 	}
 	return r.alert(e, category, object), ""
+}
+
+func (src *subscriptionSource) subscriptionStatus(ctx context.Context, e Event,
+	category, object string,
+) (SubscriptionReading, string) {
+	if src == nil || src.ctx.Err() != nil {
+		return SubscriptionReading{}, "pending"
+	}
+	r, err := ReadCurrentSubscription(ctx, src.pool, category, object, e.Severity, src.cadence)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows), err == nil && !r.matches(e):
+		return r, "cancelled"
+	case err != nil || !r.Verified:
+		return r, "pending"
+	default:
+		return r, ""
+	}
 }
 
 func (r SubscriptionReading) alert(e Event, category, object string) Event {

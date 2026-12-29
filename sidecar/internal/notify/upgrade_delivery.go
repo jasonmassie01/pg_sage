@@ -9,26 +9,12 @@ import (
 // Release the route lock before reading the monitored database. Only a
 // held or cancelled claim needs another transaction to record its result.
 func (d *Dispatcher) upgradeDelivery(ctx context.Context, row OutboxEntry, e Event) string {
-	if status := d.guardOpening(ctx, row, e, nil, ""); status != "" {
+	expires, status := d.guardOpening(ctx, row, e, nil, "")
+	if status != "" {
 		return status
 	}
 	src, status := d.upgradeStatus(ctx, row, e)
-	if src != nil && !d.currentUpgradeSource(ctx, row.Database, src) {
-		status = "pending"
-	}
-	if status != "" {
-		return d.guardOpening(ctx, row, e, src, status)
-	}
-	if row.leaseExpired(d.clock()) {
-		return "cancelled" // The next lease owns this entry.
-	}
-	return ""
-}
-
-func (d *Dispatcher) currentUpgradeSource(ctx context.Context, db string,
-	src *subscriptionSource) bool {
-	current, _ := d.subscriptionSources.Load(db)
-	return current == src && src.ctx.Err() == nil && ctx.Err() == nil
+	return d.finishOpeningRead(ctx, row, e, src, status, expires)
 }
 
 // Old warnings without a creation instant can only be checked against the route.
@@ -68,7 +54,7 @@ func (d *Dispatcher) upgradeStatus(ctx context.Context, row OutboxEntry,
 // the claimed warning. The route remains eligible for the owed retirement.
 func (d *Dispatcher) guardUpgradeClaim(ctx context.Context, row OutboxEntry,
 	src *subscriptionSource, status *string, now time.Time) ScheduleStep {
-	if src != nil && !d.currentUpgradeSource(ctx, row.Database, src) {
+	if src != nil && !d.currentOpeningSource(ctx, row.Database, src) {
 		*status = "pending"
 	}
 	if *status == "" {
