@@ -133,3 +133,29 @@ func TestImpactIntervalUnknownActivity(t *testing.T) {
 		}
 	}
 }
+
+// sumIntervals also retains pairs whose counters never moved. An old,
+// unchanged query ID alone does not establish that the database was idle.
+func TestImpactIntervalUnchangedPairs(t *testing.T) {
+	pool := floorDatabase(t, false)
+	end := decisionHour(t, pool)
+	snap := decisionSnapshot(t, pool, end, 26*time.Hour, 0, false)
+	other := end.Add(-5 * time.Hour)
+	changeDecisionRows(t, pool, 1, `UPDATE sage.query_rollup_hourly
+		SET calls=0, exec_ms=0, rows=0, shared_blks_hit=0, shared_blks_read=0
+		WHERE queryid=11 AND pairs=3 AND hour=$1`, other)
+	changeDecisionRows(t, pool, 1, `UPDATE sage.query_rollup_coverage
+		SET sampled_exec_ms=0, db_exec_ms=5000 WHERE sampled_queryids=1 AND hour=$1`, other)
+	missed := decisionAdmission(t, pool, snap).Rec
+	if missed.Validated || missed.WhatIf == WhatIfVerified ||
+		missed.Worth == nil || missed.Worth.HoursSeen != 23 {
+		t.Errorf("unchanged pairs masked 5,000 ms of unmeasured work: %+v", missed.Worth)
+	}
+	changeDecisionRows(t, pool, 1, `UPDATE sage.query_rollup_coverage
+		SET db_exec_ms=0 WHERE hour=$1`, other)
+	quiet := decisionAdmission(t, pool, snap).Rec
+	if !quiet.Validated || quiet.WhatIf != WhatIfVerified || quiet.Worth == nil ||
+		quiet.Worth.HoursSeen != 24 || quiet.Worth.SavedMsPerDay != 276000 {
+		t.Fatalf("lost quiet hour or changed the 23 active hours: %+v", quiet.Worth)
+	}
+}
