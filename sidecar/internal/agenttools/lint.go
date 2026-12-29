@@ -98,8 +98,9 @@ func lintResultOf(rep migration.Report) LintResult {
 		}
 		for _, a := range st.Annotations {
 			res.Statements = append(res.Statements, LintItem{Statement: st.Statement,
-				RuleID: a.RuleID, Table: a.Table, SafeAlternative: a.SafeAlternative,
-				Description: a.Description, StatementIndex: st.Index, Annotation: true})
+				RuleID: a.RuleID, LockLevel: a.LockLevel, Table: a.Table,
+				SafeAlternative: a.SafeAlternative, Description: a.Description,
+				StatementIndex: st.Index, Annotation: true})
 		}
 	}
 	return res
