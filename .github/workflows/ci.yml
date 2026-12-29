@@ -407,6 +407,7 @@ jobs:
 
   # PostgreSQL 17 runs in the test job above; this covers the rest of the
   # supported range with the race detector and integration tags.
+  # PostgreSQL 19 also runs the tagged journeys and checks the same coverage floors.
   # An empty service image skips that service on 19. Build both servers locally
   # after checkout. No PG19 mirror exists. The two bench jobs use the same routing.
   integration-matrix:
@@ -517,15 +518,42 @@ jobs:
           fi
           exit $status
 
+      - name: Sidecar end-to-end tests
+        if: steps.promote.outputs.skip != 'true' && matrix.pg == '19'
+        working-directory: sidecar
+        run: |
+          status=0
+          go test ./e2e -cover -tags=e2e -count=1 -timeout 900s -json > ../e2e.json || status=$?
+          jq -rj 'select(.Action=="output") | .Output' ../e2e.json
+          if [ "$status" -eq 1 ]; then
+            status=0
+            node ../scripts/ci/go-test-retry.mjs ../e2e.json --label 'sidecar e2e PG19' \
+              --quarantine .flaky-quarantine -- -tags=e2e -timeout 900s || status=$?
+          fi
+          exit $status
+
       - name: Skip budget
         if: ${{ !cancelled() && steps.promote.outputs.skip != 'true' }}
         working-directory: sidecar
         shell: bash
         run: |
-          go run ./cmd/skipbudget -pg ${{ matrix.pg }} \
-            -require 'internal/alerting TestEvaluate_.*' \
-            -require 'internal/notify TestPhase2_(ProcessRule|LoadChannel|LoadMatchingRules)_.*' \
-            < ../integration.json
+          reports=(../integration.json)
+          gate=(
+            -require 'internal/alerting TestEvaluate_.*'
+            -require 'internal/notify TestPhase2_(ProcessRule|LoadChannel|LoadMatchingRules)_.*')
+          if [[ '${{ matrix.pg }}' == 19 ]]; then
+            reports+=(../e2e.json)
+            for name in TestDocumentedQuickStart TestFirstLookWithinAMinute; do
+              gate+=(-require "e2e $name")
+            done
+          fi
+          cat "${reports[@]}" | go run ./cmd/skipbudget -pg ${{ matrix.pg }} "${gate[@]}"
+
+      - name: Coverage floors
+        if: ${{ !cancelled() && steps.promote.outputs.skip != 'true' && matrix.pg == '19' }}
+        working-directory: sidecar
+        shell: bash
+        run: go run ./cmd/covfloor < ../integration.json
 
       - name: Remove PostgreSQL 19
         if: >-

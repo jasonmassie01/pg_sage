@@ -243,6 +243,7 @@ jobs:
         shell: bash
         run: |
           tests='TestPG19SubscriptionProjection|TestSignalPG19SubscriptionIdentityProjection'
+          tests+='|TestCollectSubscriptions_NoneIsEmptyNotNil|TestPG19SettingsCatalog'
           tests+='|TestCapabilities_IOGateFollowsLiveVersion'
           tests+='|TestCollectSystem_CheckpointSplitFromServer'
           tests+='|TestSkipScanDB_PG18DropsTheServedCandidate'
@@ -253,6 +254,8 @@ jobs:
           go run ./cmd/skipbudget -pg 19 -stale=off \
             -require 'internal/collector TestPG19SubscriptionProjection' \
             -require 'internal/collector TestSignalPG19SubscriptionIdentityProjection' \
+            -require 'internal/collector TestCollectSubscriptions_NoneIsEmptyNotNil' \
+            -require 'internal/collector TestPG19SettingsCatalog' \
             -require 'internal/collector TestCapabilities_IOGateFollowsLiveVersion' \
             -require 'internal/collector TestCollectSystem_CheckpointSplitFromServer' \
             -require 'internal/optimizer TestSkipScanDB_PG18DropsTheServedCandidate' < ../pg19.json

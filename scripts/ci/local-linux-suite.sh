@@ -6,7 +6,7 @@
 # local-linux-suite-server.sh). It records what the suite's server cannot
 # cover (verify-test-postgres.sh), runs the test job's
 # go test command in a Go container on the servers' network, then the skip
-# budget (and, on PG17, the coverage floors of cmd/covfloor, ci-20), and
+# budget (and, on PG17 and PG19, the coverage floors of cmd/covfloor, ci-20), and
 # writes <out-dir>/summary.md.
 #
 # Usage: local-linux-suite.sh <out-dir> [majors...]   (default majors 14 15 17)
@@ -387,10 +387,15 @@ go_test() {
 # agent-servers job it runs -stale=off, and it drops the -require lines,
 # whose packages it may not have run.
 skip_budget() {
-  local m=$1 st=0 gate=(
+  local m=$1 st=0 name gate=(
     -require 'internal/alerting TestEvaluate_.*'
     -require 'internal/notify TestPhase2_(ProcessRule|LoadChannel|LoadMatchingRules)_.*')
   shift
+  if [[ $m == 19 && -z $PACKAGES ]]; then
+    for name in TestDocumentedQuickStart TestFirstLookWithinAMinute; do
+      gate+=(-require "e2e $name")
+    done
+  fi
   [ -z "$PACKAGES" ] || gate=(-stale=off)
   (cd "$OUT/stage/sidecar" && cat "$@" | GOFLAGS=-mod=vendor GOPROXY=off \
     go run ./cmd/skipbudget -pg "$m" "${gate[@]}") \
@@ -399,7 +404,7 @@ skip_budget() {
   return "$st"
 }
 
-# cov_floor <major>: CI's coverage floors (ci.yml: test job, ci-20) on the
+# cov_floor <major>: CI's coverage floors (test and PG19 integration jobs) on the
 # suite stream.
 cov_floor() {
   local m=$1 st=0
@@ -427,7 +432,7 @@ run_major() {
   go_test "$m" "$(suite_cmd)" "$dir/suite.json" || st=$?
   echo "suite=$st" >>"$dir/status.txt"
   inputs=("$dir/suite.json")
-  if [ "$m" = 17 ] && [ -z "$PACKAGES" ]; then
+  if [[ $m == 17 || $m == 19 ]] && [ -z "$PACKAGES" ]; then
     local e2e=0
     go_test "$m" "$E2E_CMD" "$dir/e2e.json" || e2e=$?
     echo "e2e=$e2e" >>"$dir/status.txt"
@@ -435,7 +440,7 @@ run_major() {
     inputs+=("$dir/e2e.json")
   fi
   skip_budget "$m" "${inputs[@]}" || st=1
-  if [ "$m" = 17 ]; then
+  if [[ $m == 17 || $m == 19 ]]; then
     cov_floor "$m" || st=1
   fi
   cleanup

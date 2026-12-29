@@ -58,6 +58,12 @@ export function requireRelease(tag, comprehension, runs, sha) {
   return true;
 }
 
+// Release evidence and tag promotion must agree on what a complete PG19 run proves.
+export const pg19IntegrationSteps = Object.freeze([
+  'Start and verify PostgreSQL 19', 'Integration tests (race detector)',
+  'Sidecar end-to-end tests', 'Skip budget', 'Coverage floors', 'Remove PostgreSQL 19',
+]);
+
 // Count identities and their actual steps. A green wrapper can have skipped its work.
 function expectedLegs() {
   const legs = new Map();
@@ -65,7 +71,8 @@ function expectedLegs() {
   for (const pg of [14, 15, 16, 17, 18, 19]) {
     const server = pg === 19 ? ['Start and verify PostgreSQL 19', 'Remove PostgreSQL 19'] :
       ['Check the PostgreSQL server (CI image)'];
-    if (pg !== 17) legs.set('integration-matrix (' + pg + ')',
+    if (pg === 19) legs.set('integration-matrix (19)', pg19IntegrationSteps);
+    else if (pg !== 17) legs.set('integration-matrix (' + pg + ')',
       [...server, 'Integration tests (race detector)', 'Skip budget']);
     legs.set('safety-bench (' + pg + ')', [...server, 'AgentSafetyBench']);
     for (const shard of shards) {

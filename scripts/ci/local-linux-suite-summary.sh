@@ -140,12 +140,12 @@ skips() {
 }
 
 # floors <covfloor.txt> <major>: packages under their coverage floor (ci-20;
-# the runner gates on PostgreSQL 17 only, as CI's test job does).
+# the runner gates on PostgreSQL 17 and 19).
 floors() {
   if [ -f "$1" ]; then
     section "Coverage floors (cmd/covfloor)" \
       "$(tail -1 "$1"; grep -E '^  (BELOW|FAILED) ' "$1" | sed 's/^  /- /')"
-  elif [ "$2" = 17 ]; then
+  elif [[ $2 == 17 || $2 == 19 ]]; then
     section "Coverage floors (cmd/covfloor)" "no covfloor.txt: the floors gate did not run"
   fi
 }
@@ -161,7 +161,7 @@ read -r _ TOT_P TOT_F TOT_S < <(tail -1 <<<"$body")
   echo
   scope=
   [ ! -f "$out/run.txt" ] || scope=$(sed -n 's/^pss_small=[01] packages=//p' "$out/run.txt")
-  pkgs=./... e2e=" (PostgreSQL 17 also runs the e2e step)"
+  pkgs=./... e2e=" (PostgreSQL 17 and 19 also run the e2e step)"
   if [ -n "$scope" ] && [ "$scope" != all ]; then pkgs=$scope e2e=; fi
   echo "**Command:** \`go test $pkgs -race -cover -tags=integration -count=1" \
     "-timeout 2400s -p 3 -parallel 6 -json\`$e2e"

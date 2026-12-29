@@ -22,6 +22,7 @@
 // A matching tag missing --require-file returns 1. Bad usage returns 2.
 import { appendFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { pg19IntegrationSteps } from './ci-gate.mjs';
 
 export const workflowFile = 'ci.yml';
 const maxRuns = 20;
@@ -57,11 +58,8 @@ export function isCandidate(run, sha, runId) {
 // provesJob: the job succeeded and so did its test step.
 export function provesJob(job, name, step) {
   if (job?.name !== name || job.conclusion !== 'success') return false;
-  const required = [step];
-  if (name === 'integration-matrix (19)') {
-    required.push('Start and verify PostgreSQL 19', 'Skip budget', 'Remove PostgreSQL 19');
-  }
-  return required.every(label => {
+  const required = name === 'integration-matrix (19)' ? pg19IntegrationSteps : [step];
+  return required.includes(step) && required.every(label => {
     const matches = job.steps?.filter(s => s.name === label);
     return matches?.length === 1 && matches[0].conclusion === 'success';
   });
