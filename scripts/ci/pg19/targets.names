@@ -28,6 +28,7 @@ all TestPG19CommunityWindowAndProviderLimits
 all TestPG19DailySettingEvidence
 all TestPG19DatabaseSettings
 all TestPG19IndependentCatalogEvidence
+all TestPG19InventoryExamples
 all TestPG19InventoryLimitBoundary
 all TestPG19InventoryLimitEvidence
 all TestPG19InventoryLimitReadError
