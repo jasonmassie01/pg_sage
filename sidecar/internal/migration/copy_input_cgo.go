@@ -48,7 +48,7 @@ func copyInput(stmt string, major int) (DDLClassification, bool) {
 type copyOptions struct {
 	mode   string
 	silent bool
-	limit  int32
+	limit  int64
 }
 
 func (o *copyOptions) take(key string, arg *pg.Node, major int) bool {
@@ -63,8 +63,9 @@ func (o *copyOptions) take(key string, arg *pg.Node, major int) bool {
 		o.silent = value == "silent"
 		return value == "verbose" || (major >= 18 && o.silent)
 	case "reject_limit":
-		o.limit = arg.GetInteger().GetIval()
-		return major >= 18 && o.limit > 0
+		var ok bool
+		o.limit, ok = copyLimit(arg)
+		return major >= 18 && ok
 	case "header":
 		if n := arg.GetInteger(); n != nil {
 			return n.GetIval() >= 0 && (major == 19 || n.GetIval() <= 1)
@@ -72,6 +73,16 @@ func (o *copyOptions) take(key string, arg *pg.Node, major int) bool {
 		return arg == nil || arg.GetBoolean() != nil || value == "true" || value == "false"
 	}
 	return false
+}
+
+// The parser stores integers outside int32 as decimal text in a Float
+// node. Parsing that text directly keeps every digit of a bigint limit.
+func copyLimit(arg *pg.Node) (int64, bool) {
+	if n := arg.GetInteger(); n != nil {
+		return int64(n.GetIval()), n.GetIval() > 0
+	}
+	value, err := strconv.ParseInt(arg.GetFloat().GetFval(), 10, 64)
+	return value, err == nil && value > 0
 }
 
 func (o copyOptions) effect() string {
@@ -83,7 +94,7 @@ func (o copyOptions) effect() string {
 		text += " LOG_VERBOSITY SILENT suppresses conversion notices."
 	}
 	if o.limit > 0 {
-		n := strconv.Itoa(int(o.limit))
+		n := strconv.FormatInt(o.limit, 10)
 		end := " rows are rejected."
 		if o.limit == 1 {
 			end = " row is rejected."
