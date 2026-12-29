@@ -141,7 +141,10 @@ func runOne(ctx context.Context, tx pgx.Tx, c check, in input) (Check, error) {
 	if err != nil {
 		return Check{}, err
 	}
-	got.ID, got.Title = c.id, c.title
+	got.ID = c.id
+	if got.Title == "" {
+		got.Title = c.title
+	}
 	if got.Rows == nil {
 		got.Rows = []Row{}
 	}
