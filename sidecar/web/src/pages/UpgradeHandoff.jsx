@@ -23,7 +23,10 @@ function Revision({ item }) {
 function SavedList({ data, select }) {
   if (!data.revisions.length) return <p>No matching saved checklist.</p>
   return <>
-    <p>Choose a revision to inspect.{data.more && ' Only the ten newest are shown.'}</p>
+    <p>
+      Choose a revision to inspect. pg_sage checks its contents when you open it.
+      {data.more && ' Only the ten newest are shown.'}
+    </p>
     <ul className="space-y-3">{data.revisions.map(item =>
       <li className="border rounded p-3 space-y-2" key={item.id}>
         <Revision item={item} />
@@ -57,7 +60,7 @@ function useHandoff({ base, database, choices, read }, selected) {
   const params = new URLSearchParams({ view: 'handoff', method: choices.method })
   if (choices.target) params.set('target_database', choices.target)
   if (selected) params.set('revision', selected.item.id)
-  const { data, loading, error } = useAPI(base + '?' + params, 0, read)
+  const { data, loading, error } = useAPI(base + '/history?' + params, 0, read)
   if (loading || error) return { loading, error }
   if (!validHandoff(data, database, choices, selected)) {
     return { error: selected

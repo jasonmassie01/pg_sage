@@ -55,10 +55,15 @@ function validList({ revisions, more, current_major }) {
   return true
 }
 
+function validOwner({ step, owner }) {
+  if (step === 'post_upgrade') return owner === 'pg_sage' || owner === 'operator'
+  return owner === (step === 'reindex_plan' ? 'pg_sage' : 'operator')
+}
+
 function validSteps(items) {
   return Array.isArray(items) && items.length === steps.length &&
     items.every((item, i) => exact(item, fields) && item.order === i + 1 &&
-      item.step === steps[i] && item.owner === (i === 2 || i === 6 ? 'pg_sage' : 'operator') &&
+      item.step === steps[i] && validOwner(item) &&
       text(item.title) && text(item.detail)) &&
     new TextEncoder().encode(JSON.stringify(items)).length <= 128 * 1024
 }
