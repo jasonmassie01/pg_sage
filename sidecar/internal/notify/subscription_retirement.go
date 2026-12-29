@@ -18,6 +18,17 @@ func closeWhileInactive(e Event) bool {
 		e.Data["category"] == "upgrade_readiness" && e.identityRetired())
 }
 
+// Only the currently open legacy upgrade route can match by ID alone.
+// A supplied creation stamp, even if malformed, must never be ignored.
+func matchesInactiveStamp(opening, close Event) bool {
+	if stamp, valid := subscriptionStamp(opening); valid {
+		return stamp.matches(close)
+	}
+	_, created := opening.Data["finding_created_at"]
+	return !created && upgradeOpening(opening) && opening.Data["finding_id"] != nil &&
+		matchesOpeningFields(opening, close)
+}
+
 // A cancelled trigger did not tell anyone about the opening. Do not use
 // its scheduled delivery time for the next episode's cooldown.
 func cancelSubscriptionOpening(cur *NotifyState, now time.Time) *NotifyState {
@@ -56,8 +67,7 @@ func (d *Dispatcher) closeInactiveFinding(ctx context.Context, channel int, e Ev
 			return step
 		}
 		if receipt != nil {
-			old, valid := subscriptionStamp(opening)
-			if !valid || !old.matches(e) {
+			if !matchesInactiveStamp(opening, e) {
 				return step
 			}
 		} else if !matchesOpeningFields(opening, e) {
