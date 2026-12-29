@@ -2,12 +2,12 @@
 
 package agentask
 
-import pg "github.com/pganalyze/pg_query_go/v6"
+import pg "github.com/pganalyze/pg_query_go/v18"
 
 // Read only the fields that can be reconstructed without expressions or
 // arbitrary clauses. Refuse syntax we cannot preserve.
 func Parse(sql string) (Index, error) {
-	tree, err := pg.Parse(sql)
+	tree, err := pg.Parse(sql, pg.ParseDefault)
 	if err != nil || len(tree.GetStmts()) != 1 {
 		return Index{}, invalid("Give one CREATE INDEX statement.")
 	}

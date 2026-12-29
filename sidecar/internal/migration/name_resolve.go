@@ -37,21 +37,31 @@ var defaultSearchPath = []string{"$user", "public"}
 // DDL role's search_path, then public, then a unique relname. Several
 // matches mark the name ambiguous (stats unknown). With no setting the
 // server default ("$user", public) applies. A failed candidate read
-// leaves the name unresolved, which falls back to public.
+// must keep the binding unresolved.
 func (ra *RiskAssessor) resolveTableSchema(
 	ctx context.Context, risk *DDLRisk, role string,
 ) {
 	candidates, err := ra.candidateSchemas(ctx, risk.TableName)
 	if err != nil {
 		risk.noteReadErr(err)
+		risk.NameAmbiguous = true
 		ra.logFn("debug", "migration: schema lookup failed for %s: %v",
 			risk.TableName, err)
 		return
 	}
+	// With no executing role, "$user" can refer to any matching schema.
+	// Even the presence of a public table cannot settle that question.
+	if role == "" && len(candidates) > 1 {
+		risk.NameAmbiguous = true
+		return
+	}
 	path, err := ra.roleSearchPath(ctx, role)
 	if err != nil {
+		risk.noteReadErr(err)
+		risk.NameAmbiguous = true
 		ra.logFn("debug", "migration: search_path lookup failed for role %q: %v",
 			role, err)
+		return
 	}
 	if path == nil {
 		path = defaultSearchPath

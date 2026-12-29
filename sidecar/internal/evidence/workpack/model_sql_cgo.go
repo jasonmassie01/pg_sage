@@ -5,7 +5,7 @@ package workpack
 import (
 	"strings"
 
-	pg "github.com/pganalyze/pg_query_go/v6"
+	pg "github.com/pganalyze/pg_query_go/v18"
 )
 
 // SQL may name dropped columns or objects outside a capped schema section.
@@ -59,7 +59,7 @@ func dmlSyntax(s string, tokens []*pg.ScanToken) map[*pg.ScanToken]string {
 	default:
 		return nil
 	}
-	tree, err := pg.Parse(s)
+	tree, err := pg.Parse(s, pg.ParseDefault)
 	if err != nil || len(tree.GetStmts()) != 1 {
 		return nil
 	}

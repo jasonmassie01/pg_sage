@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/pganalyze/pg_query_go/v18"
 
 	"github.com/pg-sage/sidecar/internal/sqlident"
 )
@@ -111,8 +111,8 @@ func raiseCertainFailure(risk *DDLRisk) {
 
 var (
 	reRewriteAddNotNull = regexp.MustCompile(
-		`(?i)^ALTER\s+TABLE\s+(.+?)\s+ADD\s+(?:COLUMN\s+)?(IF\s+NOT\s+EXISTS\s+)?` +
-			`("[^"]+"|[^\s"]+)\s+(.+?)\s+NOT\s+NULL$`)
+		rewriteTable + `ADD\s+(?:COLUMN\s+)?(IF\s+NOT\s+EXISTS\s+)?(` +
+			identRE + `)\s+(.+?)\s+NOT\s+NULL$`)
 	// reColumnOption is a column option the rewrite does not carry over.
 	reColumnOption = regexp.MustCompile(`(?i)\b(?:NULL|DEFAULT|CONSTRAINT|PRIMARY|UNIQUE|` +
 		`REFERENCES|CHECK|GENERATED|COLLATE|STORAGE|COMPRESSION)\b`)
@@ -123,12 +123,13 @@ var (
 // NOT NULL proof that needs it stay comments.
 func nullableFirstRewrite(stmt string) string {
 	m := reRewriteAddNotNull.FindStringSubmatch(stmt)
-	if m == nil || reColumnOption.MatchString(m[4]) {
+	if m == nil || m[2] != "" || !isColumnIdent(m[3]) || strings.ContainsAny(stmt, "\r\n") ||
+		reColumnOption.MatchString(m[4]) || !reBuiltinType.MatchString(m[4]) {
 		return ""
 	}
 	table, col := m[1], m[3]
 	proof := notNullRewrite("ALTER TABLE " + table + " ALTER COLUMN " + col + " SET NOT NULL")
-	return "ALTER TABLE " + table + " ADD COLUMN " + m[2] + col + " " + m[4] + ";\n" +
+	return "ALTER TABLE " + table + " ADD COLUMN " + col + " " + m[4] + ";\n" +
 		"-- Fill the existing rows in batches:\n" +
 		"-- UPDATE " + table + " SET " + col + " = <value> WHERE " + col +
 		" IS NULL AND <key range>;\n" +

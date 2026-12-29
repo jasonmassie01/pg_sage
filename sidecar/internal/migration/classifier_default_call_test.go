@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/pganalyze/pg_query_go/v18"
 )
 
 // env-cgo-b: the ADD COLUMN ... DEFAULT rewrite rule must read the

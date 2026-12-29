@@ -118,8 +118,8 @@ func (a *Advisor) AnalyzeSession(
 func (a *Advisor) AnalyzeSessionRisk(
 	ctx context.Context, sql, role string, pid int,
 ) (*rca.Incident, *DDLRisk, error) {
-	clean := sanitizeDDL(sql)
-	classifications := a.classifier.Classify(clean, a.pgVersion)
+	// Classify redacts every statement and inspects timeout literals in place.
+	classifications := a.classifier.Classify(sql, a.pgVersion)
 	if len(classifications) == 0 {
 		return nil, nil, nil
 	}
@@ -131,6 +131,10 @@ func (a *Advisor) AnalyzeSessionRisk(
 	highest, lockTimeout := a.assessHighest(ctx, classifications)
 	if highest == nil || highest.RiskScore <= incidentThreshold {
 		return nil, nil, nil
+	}
+	// The highest-risk statement explains a batch but cannot replace it.
+	if _, single := singleStatement(sql); !single {
+		highest.SafeAlternative = ""
 	}
 	incident := a.buildIncident(highest)
 	if lockTimeout != nil && highest.LockLevel == "ACCESS EXCLUSIVE" {
@@ -152,17 +156,26 @@ func (a *Advisor) assessHighest(
 	ctx context.Context, classifications []DDLClassification,
 ) (*DDLRisk, *DDLClassification) {
 	refine := func(c *DDLClassification) { a.refineAlterType(ctx, c) }
-	risks, lockTimeout, err := scoreClassifications(ctx, a.assessor, classifications, refine)
-	if err != nil {
-		a.logFn("warn", "migration: %v", err)
-	}
 	var highest *DDLRisk
-	for _, risk := range risks {
-		if highest == nil || risk.RiskScore > highest.RiskScore {
-			highest = risk
+	var annotation *DDLClassification
+	for len(classifications) > 0 {
+		end := 1
+		for end < len(classifications) &&
+			classifications[end].statementNumber == classifications[0].statementNumber {
+			end++
 		}
+		risks, warning, err := scoreClassifications(ctx, a.assessor, classifications[:end], refine)
+		if err != nil {
+			a.logFn("warn", "migration: %v", err)
+		}
+		for _, risk := range risks {
+			if highest == nil || risk.RiskScore > highest.RiskScore {
+				highest, annotation = risk, warning
+			}
+		}
+		classifications = classifications[end:]
 	}
-	return highest, lockTimeout
+	return highest, annotation
 }
 
 // buildIncident converts a DDLRisk into an rca.Incident whose
@@ -206,10 +219,7 @@ func buildCausalChain(risk *DDLRisk) []rca.ChainLink {
 			Order:       2,
 			Signal:      "lock_analysis",
 			Description: fmt.Sprintf("Requires %s lock", risk.LockLevel),
-			Evidence: fmt.Sprintf(
-				"table_size=%d rows=%d active_queries=%d",
-				risk.TableSizeBytes, risk.EstimatedRows,
-				risk.ActiveQueries),
+			Evidence:    lockEvidence(risk),
 		},
 	}
 	if risk.SafeAlternative != "" {
@@ -247,4 +257,16 @@ func truncateSQL(sql string, maxLen int) string {
 		return s
 	}
 	return s[:maxLen] + "..."
+}
+
+// A missing measurement must not look like a known empty, idle table.
+func lockEvidence(risk *DDLRisk) string {
+	size := "table_size=unknown rows=unknown"
+	if risk.StatsKnown || risk.EstimatedRows > 0 || risk.TableSizeBytes > 0 {
+		size = fmt.Sprintf("table_size=%d rows=%d", risk.TableSizeBytes, risk.EstimatedRows)
+	}
+	if !risk.Measured.Activity && risk.ActiveQueries == 0 {
+		return size + " active_queries=unknown"
+	}
+	return fmt.Sprintf("%s active_queries=%d", size, risk.ActiveQueries)
 }

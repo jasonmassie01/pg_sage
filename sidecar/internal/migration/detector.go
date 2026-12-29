@@ -102,7 +102,7 @@ WHERE  state = 'active'
   AND  datname = current_database()
   AND  COALESCE(application_name, '') NOT ILIKE '%pg_sage%'
   AND  query ~* '^\s*(/\*.*?\*/\s*|--[^\n]*\n\s*)*` +
-	`(ALTER|CREATE\s+(UNIQUE\s+)?INDEX|DROP|REINDEX|VACUUM|REFRESH|CLUSTER)\y'`
+	watchedDDL + `\y'`
 
 // queryActivity reads the in-flight DDL; a row that fails to scan is
 // logged and skipped.

@@ -3,7 +3,6 @@ package migration
 import (
 	"errors"
 	"regexp"
-	"strings"
 )
 
 // ErrUntokenizable is SQL text that ends inside a literal, a quoted
@@ -19,7 +18,7 @@ var ErrUntokenizable = errors.New("migration: SQL ends inside an unterminated " 
 // no lock beyond the brief catalog update the allowlisted forms take:
 //
 //   - CREATE INDEX CONCURRENTLY, CREATE TABLE (not AS, PARTITION OF or
-//     INHERITS), CREATE [OR REPLACE] VIEW, CREATE SCHEMA (without
+//     INHERITS), CREATE VIEW, CREATE SCHEMA (without
 //     embedded statements), COMMENT ON, CREATE SEQUENCE;
 //   - ALTER TABLE whose every subcommand is ADD [COLUMN] name type, with
 //     a built-in type and at most a constant or stable DEFAULT;
@@ -39,7 +38,7 @@ func UnprovenStatements(sql string) ([]string, error) {
 	var out []string
 	for _, stmt := range splitStatements(clean) {
 		stmt = collapseWhitespace(stmt)
-		if !provenAdditive(pgWhitespace.ReplaceAllString(stmt, " ")) {
+		if !provenAdditive(matchWhitespace(stmt)) {
 			out = append(out, stmt)
 		}
 	}
@@ -64,7 +63,7 @@ var (
 		`|COMMIT(?:\s+(?:WORK|TRANSACTION))?)$`)
 
 	reAdditiveCreate = regexp.MustCompile(
-		`(?i)^(?:CREATE\s+(?:OR\s+REPLACE\s+)?VIEW|COMMENT\s+ON|CREATE\s+SEQUENCE)\s`)
+		`(?i)^(?:COMMENT\s+ON|CREATE\s+SEQUENCE)\s`)
 
 	reCreateTable = regexp.MustCompile(`(?i)^CREATE\s+TABLE\s`)
 	// reCreateTableLocks: PARTITION OF takes ACCESS EXCLUSIVE on the
@@ -77,9 +76,23 @@ var (
 		`(?:` + identRE + `(?:\s+AUTHORIZATION\s+` + identRE + `)?` +
 		`|AUTHORIZATION\s+` + identRE + `)$`)
 
-	reAlterTableRest = regexp.MustCompile(`(?i)^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?` +
+	reAlterTableRest = regexp.MustCompile(`(?is)^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?` +
 		`(?:ONLY\s+)?` + qualifiedRE + `\s+(.+)$`)
 )
+
+// Without a parser, accept a projection from one relation or one subquery.
+// A FROM subquery required an alias before PostgreSQL 16.
+const viewField = `(?:\*|[0-9]+|` + identRE + `)(?: AS ` + identRE + `)?`
+const viewSelect = `SELECT ` + viewField + `(?: *, *` + viewField + `)*`
+
+var simpleView = regexp.MustCompile(`(?i)^CREATE VIEW ` + qualifiedRE + ` AS ` +
+	viewSelect + `(?: FROM (?:` + qualifiedRE + `|(\( *` + viewSelect +
+	` *\)))( (?:AS )?` + identRE + `)?)?$`)
+
+func portableView(stmt string, major int) bool {
+	m := simpleView.FindStringSubmatch(stmt)
+	return m != nil && (m[5] == "" || m[6] != "" || major >= 16)
+}
 
 // provenAdditive reports whether one sanitized, collapsed statement is on
 // the additive allowlist.
@@ -87,11 +100,15 @@ func provenAdditive(stmt string) bool {
 	switch {
 	case reLockingKeyword.MatchString(stmt):
 		return false
-	case reNeutralStatement.MatchString(stmt), reCreateIndexConcurrently.MatchString(stmt),
-		reAdditiveCreate.MatchString(stmt), reCreateSchema.MatchString(stmt):
+	case reNeutralStatement.MatchString(stmt),
+		reAdditiveCreate.MatchString(stmt), reCreateSchema.MatchString(stmt),
+		portableView(stmt, 14):
 		return true
 	case reCreateTable.MatchString(stmt):
 		return !reCreateTableLocks.MatchString(stmt)
+	}
+	if b := scriptWords(stmt).indexBuild(); b != nil {
+		return b.concurrent && b.complete
 	}
 	m := reAlterTableRest.FindStringSubmatch(stmt)
 	if m == nil {
@@ -121,10 +138,10 @@ func splitTopLevel(s string) []string {
 			depth--
 		case ',':
 			if depth == 0 {
-				out = append(out, strings.TrimSpace(s[start:i]))
+				out = append(out, trimSQL(s[start:i]))
 				start = i + 1
 			}
 		}
 	}
-	return append(out, strings.TrimSpace(s[start:]))
+	return append(out, trimSQL(s[start:]))
 }

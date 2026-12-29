@@ -1,6 +1,7 @@
 package cases
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -19,7 +20,6 @@ const (
 var measurementKeys = map[string][]string{
 	"activity": {"active_queries"}, "pending_locks": {"pending_locks"},
 	"replica_lag": {"replication_lag"}, "table_size": {"table_size_bytes"},
-	"lock_timeout": {"lock_timeout_ms", "estimated_lock_ms"},
 }
 
 func ddlPreflightFromFinding(f SourceFinding) *DDLPreflightReport {
@@ -40,11 +40,10 @@ func ddlPreflightFromFinding(f SourceFinding) *DDLPreflightReport {
 		ActiveQueries:   int(detailInt64(d, "active_queries", 0)),
 		PendingLocks:    int(detailInt64(d, "pending_locks", 0)),
 		ReplicationLag:  detailFloat(d, "replication_lag", 0),
-		EstimatedLockMs: detailInt64(d, "lock_timeout_ms",
-			detailInt64(d, "estimated_lock_ms", 0)),
-		MeasuredAt: measuredAtFromDetail(d),
+		EstimatedLockMs: detailInt64(d, "estimated_lock_ms", 0),
+		MeasuredAt:      measuredAtFromDetail(d),
 	}
-	report.Checks = ddlPreflightChecks(report)
+	report.Checks = append(ddlPreflightChecks(report), waitLimitCheck(d, report.MeasuredAt != ""))
 	applyLockEvidence(report, lockSource, rewriteSource)
 	applyMeasurementEvidence(report, d)
 	return report
@@ -183,24 +182,43 @@ func applyMeasurementEvidence(report *DDLPreflightReport, d map[string]any) {
 		case check.Name == "table_size" && report.TableSizeBytes == 0:
 			check.Status, check.Detail = "pass", "0 bytes"
 		}
-		check.Detail += evidenceSuffix(check.Name, d, report.MeasuredAt != "")
+		if report.MeasuredAt != "" {
+			check.Detail += " (measured at detection)"
+		}
 	}
 }
 
-// evidenceSuffix says where a live check's value came from. A lock_timeout
-// check read only from estimated_lock_ms rests on the advisor's heuristic
-// lock-hold estimate, which is never a measurement.
-func evidenceSuffix(name string, d map[string]any, atDetection bool) string {
-	estimate := name == "lock_timeout" && !measuredIn(d, []string{"lock_timeout_ms"})
-	switch {
-	case estimate && atDetection:
-		return " (estimated at detection)"
-	case estimate:
-		return " (estimated)"
-	case atDetection:
-		return " (measured at detection)"
+// A duration estimate cannot establish a session's wait limit. Accept only
+// a measured, whole PostgreSQL millisecond value in the supported range.
+func waitLimitCheck(d map[string]any, atDetection bool) PreflightCheck {
+	c := PreflightCheck{Name: "lock_timeout", Status: "unknown",
+		Detail: "Check the lock wait limit on the migration connection."}
+	if _, ok := d["lock_timeout_ms"]; ok {
+		wait := detailFloat(d, "lock_timeout_ms", math.NaN())
+		if math.IsNaN(wait) || wait < 0 || wait > math.MaxInt32 || wait != math.Trunc(wait) {
+			return c
+		}
+		c.Status = checkStatus(wait > 0)
+		c.Detail = fmt.Sprintf("%.0fms", wait)
+		if wait == 0 {
+			c.Detail = "0ms disables the lock wait limit."
+		}
+		if atDetection {
+			c.Detail += " (measured at detection)"
+		}
+		return c
 	}
-	return ""
+	if hold := detailInt64(d, "estimated_lock_ms", -1); hold > 0 {
+		c.Detail += fmt.Sprintf(" Expected lock duration %dms", hold)
+		if atDetection {
+			c.Detail += " (estimated at detection)"
+		} else {
+			c.Detail += " (estimated)"
+		}
+	} else if hold == 0 {
+		c.Status = "warn"
+	}
+	return c
 }
 
 func measuredIn(d map[string]any, keys []string) bool {

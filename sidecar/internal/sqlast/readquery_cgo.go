@@ -5,14 +5,14 @@ package sqlast
 import (
 	"sort"
 
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/pganalyze/pg_query_go/v18"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 // InspectReadQuery parses exactly one SELECT (including WITH, VALUES and
 // TABLE forms) and lists what executing it could invoke.
 func InspectReadQuery(sql string) (ReadQuery, error) {
-	result, err := pg_query.Parse(sql)
+	result, err := pg_query.Parse(sql, pg_query.ParseDefault)
 	if err != nil {
 		return ReadQuery{}, reject("parse error: %v", err)
 	}

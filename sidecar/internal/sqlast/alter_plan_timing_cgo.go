@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/pganalyze/pg_query_go/v18"
 )
 
 // timingClauses are the constraint timing clauses ADD CONSTRAINT ...

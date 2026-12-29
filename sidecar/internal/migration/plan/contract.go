@@ -67,7 +67,7 @@ func StepLock(ctx context.Context, step Step) string {
 		strongest = lockAccessExclusive
 	}
 	res, err := migration.ClassifyStatements(ctx, nil, step.SQL, 0)
-	if err != nil || res.Untokenizable {
+	if err != nil || res.Untokenizable || len(res.Statements) == 0 || res.Unrecognized() > 0 {
 		return lockAccessExclusive
 	}
 	for _, c := range res.All() {

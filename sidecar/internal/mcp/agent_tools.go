@@ -58,7 +58,7 @@ func agentTools() []Tool {
 		{Name: "lint_migration",
 			InputSchema: schema(`"sql":{"type":"string","minLength":1,"maxLength":100000},`+
 				`"pg_version":{"type":"integer","minimum":0,"description":"a major `+
-				`(14-18) or a server_version_num (140000-189999); 0 or absent reads `+
+				`(14-19) or a server_version_num (140000-199999); 0 or absent reads `+
 				`the server's"}`, `["sql"]`)},
 		{Name: "query_sources",
 			InputSchema: schema(`"query_id":`+queryIDSchema+`,"sample_seconds":`+

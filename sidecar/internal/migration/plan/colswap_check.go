@@ -139,6 +139,9 @@ func checkSwapPrimaryKey(f SwapFacts) error {
 	}
 	k := f.PrimaryKey
 	switch {
+	case !f.Column.NotNull:
+		return fmt.Errorf("primary key %s conflicts with a column missing NOT NULL. "+
+			"Read the column and key again before planning the swap", k.Constraint)
 	case k.Deferrable:
 		return fmt.Errorf("primary key %s is deferrable; plan it by hand", k.Constraint)
 	case k.Include:

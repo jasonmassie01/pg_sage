@@ -3,7 +3,7 @@ package migration
 import (
 	"testing"
 
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/pganalyze/pg_query_go/v18"
 )
 
 // These tests drive the parse-tree mapping with hand-built trees, so they
@@ -128,10 +128,10 @@ func TestASTTreeDetachPartition(t *testing.T) {
 	requireOneRule(t, found, "ddl_detach_partition_not_concurrent", lockAccessExclusive)
 	found, known = astMapper{stmt: "stmt", major: 14}.statement(alterStmt(
 		cmd(pg_query.AlterTableType_AT_DetachPartition, part(true))))
-	if !known || len(found) != 0 {
-		t.Fatalf("DETACH CONCURRENTLY on PG 14: rules %v known %v, want safe",
-			ruleIDs(found), known)
+	if !known {
+		t.Fatal("DETACH CONCURRENTLY on PG 14 unrecognized")
 	}
+	requireOneRule(t, found, "ddl_alter_maintenance_lock", lockShareUpdateExclusive)
 }
 
 // State: an inline UNIQUE, REFERENCES or CHECK on ADD COLUMN builds an
@@ -168,9 +168,10 @@ func TestASTTreeAddColumnSafeAndUnknownTypes(t *testing.T) {
 		&pg_query.Constraint{Contype: pg_query.ConstrType_CONSTR_DEFAULT,
 			RawExpr: pg_query.MakeAConstStrNode("x", 0)})
 	found, known := testMapper.statement(addColumnStmt(safe))
-	if !known || len(found) != 0 {
+	if !known {
 		t.Fatalf("ADD COLUMN text NOT NULL DEFAULT 'x': rules %v known %v", ruleIDs(found), known)
 	}
+	requireOneRule(t, found, "ddl_alter_table_lock", lockAccessExclusive)
 	domain := columnDefNode(typeName("app", "positive_int"))
 	found, known = testMapper.statement(addColumnStmt(domain))
 	if known || len(found) != 0 {

@@ -1,14 +1,11 @@
 package migration
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
 
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/pganalyze/pg_query_go/v18"
 	"google.golang.org/protobuf/reflect/protoreflect"
-
-	"github.com/pg-sage/sidecar/internal/sqlident"
 )
 
 // lockRank orders lock levels; an unknown level ranks lowest.
@@ -52,34 +49,44 @@ func stringItems(items []*pg_query.Node) []string {
 	return out
 }
 
-// defOption reports whether the option list sets name to true, as
-// PostgreSQL's defGetBoolean reads it: no argument means true.
-func defOption(opts []*pg_query.Node, name string) bool {
+// Read a Boolean only when one unambiguous option proves its value.
+// A redacted string and a duplicate option do not prove a lighter lock.
+func defOption(opts []*pg_query.Node, name string) (bool, bool) {
+	seen, enabled := false, false
 	for _, n := range opts {
 		d := n.GetDefElem()
 		if d == nil || !strings.EqualFold(d.GetDefname(), name) {
 			continue
 		}
-		return defBoolean(d.GetArg())
+		if seen {
+			return false, false
+		}
+		enabled, seen = defBoolean(d.GetArg())
+		if !seen {
+			return false, false
+		}
 	}
-	return false
+	return enabled, true
 }
 
-func defBoolean(arg *pg_query.Node) bool {
+func defBoolean(arg *pg_query.Node) (bool, bool) {
 	switch {
 	case arg == nil:
-		return true
+		return true, true
 	case arg.GetBoolean() != nil:
-		return arg.GetBoolean().GetBoolval()
+		return arg.GetBoolean().GetBoolval(), true
 	case arg.GetInteger() != nil:
-		return arg.GetInteger().GetIval() != 0
+		i := arg.GetInteger().GetIval()
+		return i == 1, i == 0 || i == 1
 	case arg.GetString_() != nil:
 		switch strings.ToLower(arg.GetString_().GetSval()) {
 		case "false", "off", "no", "0":
-			return false
+			return false, true
+		case "true", "on", "yes", "1":
+			return true, true
 		}
 	}
-	return true
+	return false, false
 }
 
 // typeNames is a type's name without the pg_catalog prefix the parser
@@ -189,30 +196,4 @@ func walkMessages(msg protoreflect.Message, visit func(protoreflect.Message) boo
 		return keep
 	})
 	return keep
-}
-
-// reNotNullConstraint is PG 18's ALTER TABLE t ADD CONSTRAINT n NOT NULL
-// col [NO INHERIT] [NOT VALID], which the PG 17 grammar of the bundled
-// parser cannot read.
-var reNotNullConstraint = regexp.MustCompile(`(?i)^ALTER TABLE (?:IF EXISTS )?(?:ONLY )?` +
-	qualifiedRE + ` ADD CONSTRAINT ` + identRE + ` NOT NULL (` + identRE + `)` +
-	`(?: NO INHERIT)?( NOT VALID)?(?: NO INHERIT)?$`)
-
-// notNullConstraintText classifies the PG 18 NOT NULL constraint form
-// from its text when the parser rejected it. ok is false for any other
-// text, and before PG 18 (where the server rejects it too).
-func notNullConstraintText(stmt string, major int) ([]DDLClassification, bool) {
-	m := reNotNullConstraint.FindStringSubmatch(stmt)
-	if m == nil {
-		return nil, false
-	}
-	am := astMapper{stmt: stmt, major: major}
-	found, ok := am.notNullConstraint(m[4] != "", []string{sqlident.Unquote(m[3])})
-	for i := range found {
-		if m[1] != "" {
-			found[i].SchemaName = sqlident.Unquote(m[1])
-		}
-		found[i].TableName = sqlident.Unquote(m[2])
-	}
-	return found, ok
 }

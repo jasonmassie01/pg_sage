@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log"
-	"regexp"
 	"sync"
 
 	"github.com/pg-sage/sidecar/internal/catalogread"
@@ -29,6 +28,9 @@ type ClassifiedStatement struct {
 	Statement       string
 	Status          StatementStatus
 	Classifications []DDLClassification
+	reviewNote      string
+	indexTarget     *indexBuild
+	refreshTarget   *scriptRelation
 }
 
 // Classification is the result of ClassifyStatements for a SQL text.
@@ -107,34 +109,45 @@ func (statementParser) Classify(sql string, version int) []DDLClassification {
 // rules it matched, and whether the statement is known.
 type statementClassifier func(stmt string, version int) ([]DDLClassification, bool)
 
-// reBatchLockTimeout is a statement that sets this session's lock_timeout,
-// which covers every later statement of the batch.
-var reBatchLockTimeout = regexp.MustCompile(
-	`(?i)^SET\s+(?:LOCAL\s+|SESSION\s+)?lock_timeout\b`)
-
 // classifyText applies one statement classifier to every statement of
 // sql and adds the batch's lock_timeout annotation.
 func classifyText(sql string, version int, one statementClassifier) Classification {
-	clean, closed := scanDDL(sql)
-	res := Classification{Untokenizable: !closed, Degraded: !parserAvailable}
-	lockTimeoutSet := false
-	for _, stmt := range splitStatements(clean) {
-		stmt = collapseWhitespace(stmt)
+	res := Classification{Degraded: !parserAvailable}
+	visit := func(stmt string, scope waitState, words scriptTokens, inTx bool) {
 		cs := ClassifiedStatement{Statement: stmt, Status: StatementKnown}
-		if reBatchLockTimeout.MatchString(stmt) {
-			lockTimeoutSet = true
-			res.Statements = append(res.Statements, cs)
-			continue
-		}
-		found, known := one(stmt, version)
+		normalized := matchWhitespace(stmt)
+		found, known := one(normalized, version)
 		if !known {
 			cs.Status = StatementUnrecognized
 		}
-		if !lockTimeoutSet {
+		if !scope.active {
 			found = append(found, lockTimeoutAnnotation(stmt, found)...)
 		}
+		for i := range found {
+			found[i].Statement = stmt
+			found[i].statementNumber = len(res.Statements) + 1
+		}
+		cs.refreshTarget, cs.reviewNote = scope.refreshTarget(words)
+		cs.reviewNote = joinNote(cs.reviewNote, scope.transactionNote(words, found, inTx))
+		if known && cs.reviewNote == "" {
+			cs.indexTarget, cs.reviewNote = scope.indexTarget(words)
+		}
+		scope.applyContext(normalized, words, found)
 		cs.Classifications = found
 		res.Statements = append(res.Statements, cs)
+	}
+	res.Untokenizable = !walkClassifiedSQL(sql, visit)
+	for _, st := range res.Statements {
+		for i, c := range st.Classifications {
+			// The mixed ADD warning is generic guidance. Even when another
+			// clause is unproven it can still explain how to fill existing rows.
+			prose := c.RuleID == "ddl_temporal_key" ||
+				(c.RuleID == ruleAddColumnNotNull && hasTopLevelComma(st.Statement))
+			if res.Untokenizable || st.reviewNote != "" || c.adviceNote != "" ||
+				st.Status == StatementUnrecognized && !prose {
+				st.Classifications[i].SafeAlternative = ""
+			}
+		}
 	}
 	return res
 }
@@ -158,9 +171,49 @@ var regexRules = NewRegexClassifier()
 
 // regexStatement is the degraded classifier: the regex rules, with the
 // additive allowlist as the only proof of a safe form (migration-04a).
-func regexStatement(stmt string, _ int) ([]DDLClassification, bool) {
+func regexStatement(stmt string, version int) ([]DDLClassification, bool) {
 	found := regexRules.classifyStatement(stmt)
-	return found, len(found) > 0 || provenAdditive(pgWhitespace.ReplaceAllString(stmt, " "))
+	if len(found) == 1 && (found[0].RuleID == "ddl_alter_sequence" ||
+		found[0].RuleID == "ddl_replace_view") {
+		return found, false
+	}
+	if portableView(stmt, serverMajor(version)) {
+		return nil, !reLockingKeyword.MatchString(stmt)
+	}
+	words := scriptWords(stmt)
+	if words.take("create", "sequence") {
+		return found, provenAdditive(stmt) && validSequenceOptions(stmt)
+	}
+	if b := words.indexBuild(); b != nil {
+		if serverMajor(version) < 15 && words.containsClause("nulls", "distinct") {
+			return found, false
+		}
+		return found, b.complete && !needsParsedOptions(stmt) &&
+			(!b.concurrent || !reLockingKeyword.MatchString(stmt))
+	}
+	if reDropTable.MatchString(stmt) && hasTopLevelComma(stmt) {
+		return found, false
+	}
+	if needsParsedOptions(stmt) || addUnknownType(stmt) {
+		return found, false
+	}
+	if reAlterTable.MatchString(stmt) && hasTopLevelComma(stmt) {
+		// A rule covering one clause cannot establish the meaning of all.
+		return found, provenAdditive(stmt)
+	}
+	for _, c := range found {
+		if c.RuleID == "ddl_alter_table_lock" &&
+			reAddColumnDefault.MatchString(maskIdentifierWords(stmt)) {
+			// Evidence of a lock alone cannot prove the meaning of a default.
+			return found, provenAdditive(stmt)
+		}
+		if c.RuleID == ruleAddColumnNotNull {
+			// A domain or unconsumed clause has no proven nullable rewrite.
+			m := reRewriteAddNotNull.FindStringSubmatch(stmt)
+			return found, m != nil && reBuiltinType.MatchString(m[4])
+		}
+	}
+	return found, len(found) > 0 || provenAdditive(stmt)
 }
 
 // defaultStatementClassifier is the parse-tree classifier when the build

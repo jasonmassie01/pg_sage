@@ -59,11 +59,21 @@ func (a *Advisor) queueEnrichment(
 	a.enricher.enqueue(job)
 }
 
-// fallbackEligible reports whether the LLM fallback may assess clean: a
-// model is on, no rule classified it, and its shape may leave the host.
+// Preserve the redacted second opinion for low-risk metadata changes. Any
+// specific deterministic rule still takes priority over the advisory model.
 func (a *Advisor) fallbackEligible(clean string) bool {
-	return a.llmClient != nil && a.llmClient.IsEnabled() && llmEgressAllowed(clean) &&
-		len(a.classifier.Classify(clean, a.pgVersion)) == 0
+	if a.llmClient == nil || !a.llmClient.IsEnabled() || !llmEgressAllowed(clean) {
+		return false
+	}
+	for _, c := range a.classifier.Classify(clean, a.pgVersion) {
+		switch c.RuleID {
+		case "ddl_alter_table_lock", "ddl_alter_writer_lock", "ddl_alter_maintenance_lock",
+			lockTimeoutRuleID:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // runEnrichJob does one detection's model work and records the result.

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/pg-sage/sidecar/internal/catalogread"
 )
@@ -41,7 +40,7 @@ const oldestSupportedVersion = 140000
 
 // ReviewOptions configure one review.
 type ReviewOptions struct {
-	// PGVersion is a major (14-18) or a server_version_num; 0 reads the
+	// PGVersion is a major (14-19) or a server_version_num; 0 reads the
 	// server's (static: the oldest supported major).
 	PGVersion int
 	// RowThreshold is migration.ddl_row_threshold; 0 is the default.
@@ -74,7 +73,7 @@ type StatementReview struct {
 	// LockTimeoutMissing is the advisor's annotation: the statement takes
 	// ACCESS EXCLUSIVE and no earlier statement set lock_timeout.
 	LockTimeoutMissing bool `json:"lock_timeout_missing"`
-	// Annotations is advice that is not scored (the lock_timeout rule).
+	// Annotations holds unscored lock advice and wait-limit warnings.
 	Annotations []Annotation `json:"annotations,omitempty"`
 	Hazards     []Hazard     `json:"hazards"`
 	// GuardedRewrite is a deterministic safer form of the statement.
@@ -85,6 +84,7 @@ type StatementReview struct {
 // Annotation is a rule's advice that carries no score of its own.
 type Annotation struct {
 	RuleID          string `json:"rule_id"`
+	LockLevel       string `json:"lock_level,omitempty"`
 	Table           string `json:"table,omitempty"`
 	Description     string `json:"description"`
 	SafeAlternative string `json:"safe_alternative"`
@@ -115,7 +115,7 @@ type Hazard struct {
 // wrapping ErrCatalogUnavailable.
 func Review(ctx context.Context, q catalogread.Querier, sql string,
 	o ReviewOptions) (Report, error) {
-	if strings.TrimSpace(sql) == "" {
+	if trimSQL(sql) == "" {
 		return Report{}, fmt.Errorf("%w: the migration is empty", ErrInvalidMigration)
 	}
 	if len(sql) > MaxReviewBytes {
@@ -146,6 +146,13 @@ func Review(ctx context.Context, q catalogread.Querier, sql string,
 		rep.Statements = append(rep.Statements, sr)
 	}
 	finishReport(&rep, cls)
+	if serverMajor(version) == 14 {
+		note := "PostgreSQL 14 is past community support. Plan an upgrade."
+		if q == nil && o.PGVersion == 0 {
+			note = "Static review assumes PostgreSQL 14. " + note
+		}
+		rep.Notes = append(rep.Notes, note)
+	}
 	if err := errors.Join(errs...); err != nil {
 		return rep, fmt.Errorf("%w: %v", ErrCatalogUnavailable, err)
 	}
@@ -173,12 +180,12 @@ func reviewVersion(ctx context.Context, q catalogread.Querier, requested int) (i
 // Supported server majors.
 const (
 	minSupportedMajor = 14
-	maxSupportedMajor = 18
+	maxSupportedMajor = 19
 )
 
 // NormalizePGVersion maps a requested version to server_version_num: a
-// major from 14 to 18 is scaled by 10000, a server_version_num from 140000
-// to 189999 passes, and anything else wraps ErrInvalidMigration.
+// major from 14 to 19 is scaled by 10000, a server_version_num from 140000
+// to 199999 passes, and anything else wraps ErrInvalidMigration.
 func NormalizePGVersion(v int) (int, error) {
 	switch {
 	case v >= minSupportedMajor && v <= maxSupportedMajor:
@@ -203,8 +210,8 @@ func reviewLog(fn func(string, string, ...any)) func(string, string, ...any) {
 // known).
 func reviewStatement(ctx context.Context, ra *RiskAssessor, st ClassifiedStatement,
 	static bool) (StatementReview, error) {
-	sr := StatementReview{Statement: st.Statement, Status: st.Status,
-		Verdict: VerdictSafe, Hazards: []Hazard{}}
+	sr := StatementReview{Statement: st.Statement, Status: st.Status, Verdict: VerdictSafe,
+		Hazards: []Hazard{}, Annotations: refreshAnnotations(st.refreshTarget)}
 	var errs []error
 	refine := func(c *DDLClassification) {
 		if ra.live() {
@@ -228,15 +235,32 @@ func reviewStatement(ctx context.Context, ra *RiskAssessor, st ClassifiedStateme
 	}
 	if st.Status == StatementUnrecognized {
 		sr.Verdict = worstVerdict(sr.Verdict, VerdictReview)
-		sr.Note = "No DDL safety rule matches this statement and it is not a known " +
-			"safe form: unrecognized DDL is not proven safe."
-		if msg := parseRefusal(st.Statement); msg != "" {
-			sr.Note += " The SQL parser (" + parserGrammar + " grammar) refused it: " +
-				msg + "."
-		}
+		sr.Note = unrecognizedStatementNote(st.Statement, len(sr.Hazards))
 	}
-	sr.GuardedRewrite, sr.Note = guardedRewrite(sr, risks, sr.Note)
+	if !static && st.reviewNote == "" && st.Status == StatementKnown {
+		st.reviewNote, err = ra.checkTarget(ctx, st)
+		errs = append(errs, err)
+	}
+	if st.reviewNote != "" {
+		sr.Verdict = worstVerdict(sr.Verdict, VerdictReview)
+	}
+	sr.Note = joinNote(sr.Note, rewriteAdviceNote(st, risks))
+	if sr.Note == "" {
+		sr.GuardedRewrite, sr.Note = guardedRewrite(sr, risks)
+	}
 	return sr, errors.Join(errs...)
+}
+
+func unrecognizedStatementNote(stmt string, hazards int) string {
+	const unknown = "No DDL safety rule matches this statement and it is not a known " +
+		"safe form: unrecognized DDL is not proven safe."
+	if msg := parseRefusal(stmt); msg != "" {
+		return unknown + " The SQL parser (" + parserGrammar + " grammar) refused it: " + msg + "."
+	}
+	if hazards != 0 {
+		return "The reader identified risks but has not proven the whole statement safe."
+	}
+	return unknown
 }
 
 // scoreClassifications assesses every classification except the

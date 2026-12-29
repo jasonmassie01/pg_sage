@@ -2,7 +2,7 @@
 
 package sqlast
 
-import pg_query "github.com/pganalyze/pg_query_go/v6"
+import pg_query "github.com/pganalyze/pg_query_go/v18"
 
 // publicTablePrivileges are the privileges an exposure GRANT or REVOKE may
 // name (fleetpol-02b).

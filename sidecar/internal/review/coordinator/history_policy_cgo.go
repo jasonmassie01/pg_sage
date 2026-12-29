@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	pg "github.com/pganalyze/pg_query_go/v6"
+	pg "github.com/pganalyze/pg_query_go/v18"
 
 	"github.com/pg-sage/sidecar/internal/agentloop"
 	"github.com/pg-sage/sidecar/internal/sqlast"
@@ -27,7 +27,7 @@ func parseHistorySQL(sql string) (historyQuery, error) {
 	if err != nil || len(r.Query.Relations) != 1 || r.Params != 0 {
 		return historyQuery{}, agentloop.ErrInvalidArgs
 	}
-	tree, err := pg.Parse(r.Canonical)
+	tree, err := pg.Parse(r.Canonical, pg.ParseDefault)
 	if err != nil || len(tree.GetStmts()) != 1 {
 		return historyQuery{}, agentloop.ErrInvalidArgs
 	}

@@ -3,7 +3,7 @@ package migration
 import (
 	"testing"
 
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/pganalyze/pg_query_go/v18"
 )
 
 // PG 18's ADD CONSTRAINT n NOT NULL col: unrecognized before 18 (the
@@ -27,9 +27,11 @@ func TestASTTreeNotNullConstraintVersion(t *testing.T) {
 		if c.ColumnName != "c" {
 			t.Fatalf("column %q, want c", c.ColumnName)
 		}
-		if found, known := m.statement(nn(true)); !known || len(found) != 0 {
-			t.Fatalf("PG %d NOT VALID: rules %v known %v, want safe", major, ruleIDs(found), known)
+		found, known = m.statement(nn(true))
+		if !known {
+			t.Fatalf("PG %d NOT VALID form unrecognized", major)
 		}
+		requireOneRule(t, found, "ddl_alter_table_lock", lockAccessExclusive)
 	}
 }
 
@@ -47,8 +49,14 @@ func TestASTTreeAddConstraintForms(t *testing.T) {
 		"CHECK NOT VALID":    {Contype: pg_query.ConstrType_CONSTR_CHECK, SkipValidation: true},
 		"UNIQUE USING INDEX": {Contype: pg_query.ConstrType_CONSTR_UNIQUE, Indexname: "u_idx"},
 	} {
-		if found, known := add(c); !known || len(found) != 0 {
-			t.Fatalf("%s: rules %v known %v, want safe", name, ruleIDs(found), known)
+		found, known := add(c)
+		if !known {
+			t.Fatalf("%s unrecognized", name)
+		}
+		if name == "FK NOT VALID" {
+			requireOneRule(t, found, "ddl_alter_writer_lock", lockShareRowExclusive)
+		} else {
+			requireOneRule(t, found, "ddl_alter_table_lock", lockAccessExclusive)
 		}
 	}
 	if _, known := add(&pg_query.Constraint{Contype: pg_query.ConstrType_CONSTR_DEFAULT}); known {
@@ -149,26 +157,6 @@ func TestASTTreeHelpers(t *testing.T) {
 		if got := serverMajor(v); got != want {
 			t.Fatalf("serverMajor(%d) = %d, want %d", v, got, want)
 		}
-	}
-}
-
-// The PG 18 NOT NULL constraint form, read from text when the parser
-// (PG 17 grammar) rejects it.
-func TestNotNullConstraintText(t *testing.T) {
-	stmt := `ALTER TABLE app."T" ADD CONSTRAINT c_nn NOT NULL "Col"`
-	found, ok := notNullConstraintText(stmt, 18)
-	if !ok || len(found) != 1 || found[0].RuleID != "ddl_not_null_constraint_scan" ||
-		found[0].SchemaName != "app" || found[0].TableName != "T" || found[0].ColumnName != "Col" {
-		t.Fatalf("PG 18: %+v ok %v", found, ok)
-	}
-	if found, ok := notNullConstraintText(stmt+" NOT VALID", 18); !ok || len(found) != 0 {
-		t.Fatalf("NOT VALID: %+v ok %v, want known safe", found, ok)
-	}
-	if _, ok := notNullConstraintText(stmt, 17); ok {
-		t.Fatal("PG 17 accepts the NOT NULL constraint form")
-	}
-	if _, ok := notNullConstraintText("ALTER TABLE t ADD COLUMN c int NOT NULL", 18); ok {
-		t.Fatal("ADD COLUMN ... NOT NULL read as a NOT NULL constraint")
 	}
 }
 

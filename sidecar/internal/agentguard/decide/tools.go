@@ -150,20 +150,13 @@ func ClassifyDDL(sql string) Capability {
 	return classifiedCapability(sql)
 }
 
-// classifiedCapability is locking when the migration classifier flags a
-// lock or rewrite in sql or does not recognize one of its statements, and
-// additive otherwise. It reads no catalog, so ClassifyStatements cannot
-// fail here.
+// A known command can still be invalid in its transaction or against a
+// table declared earlier in the file. Require the same verdict as offline lint.
 func classifiedCapability(sql string) Capability {
-	classified, err := migration.ClassifyStatements(context.Background(), nil, sql,
-		oldestSupportedPG)
-	if err != nil || classified.Untokenizable || classified.Unrecognized() > 0 {
+	report, err := migration.Review(context.Background(), nil, sql,
+		migration.ReviewOptions{Static: true, PGVersion: oldestSupportedPG})
+	if err != nil || report.Verdict != migration.VerdictSafe {
 		return CapDDLLocking
-	}
-	for _, c := range classified.All() {
-		if c.RuleID != "ddl_missing_lock_timeout" {
-			return CapDDLLocking
-		}
 	}
 	return CapDDLAdditive
 }

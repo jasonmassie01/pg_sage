@@ -93,7 +93,7 @@ func newColumnSteps(f SwapFacts, req SwapRequest, n swapNames) []SwapStep {
 	}
 	s := swapStep("move_sequence", fmt.Sprintf("ALTER SEQUENCE %s%s OWNED BY %s.%s",
 		n.sequence, as, n.table, n.column))
-	s.LockLevel = "ACCESS SHARE"
+	s.LockLevel = "SHARE ROW EXCLUSIVE"
 	return append(steps, s)
 }
 

@@ -3,7 +3,7 @@
 package migration
 
 import (
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/pganalyze/pg_query_go/v18"
 
 	"github.com/pg-sage/sidecar/internal/sqlast"
 )
@@ -17,4 +17,9 @@ const parserAvailable = false
 // statement as unparsed, which is unrecognized (fail closed).
 func parseStatement(string) (*pg_query.ParseResult, error) {
 	return nil, sqlast.ErrUnavailable
+}
+
+// Extended syntax requires native token boundaries and tree validation.
+func (astMapper) reviewExtension() ([]DDLClassification, bool) {
+	return nil, false
 }
