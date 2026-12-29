@@ -237,6 +237,10 @@ func reviewStatement(ctx context.Context, ra *RiskAssessor, st ClassifiedStateme
 		sr.Verdict = worstVerdict(sr.Verdict, VerdictReview)
 		sr.Note = unrecognizedStatementNote(st.Statement, len(sr.Hazards))
 	}
+	if rel := st.refreshTarget; rel != nil && rel.database != "" &&
+		(static || st.Status != StatementKnown) {
+		st.reviewNote = joinNote(st.reviewNote, "Verify the named database is the current one.")
+	}
 	if !static && st.reviewNote == "" && st.Status == StatementKnown {
 		st.reviewNote, err = ra.checkTarget(ctx, st)
 		errs = append(errs, err)

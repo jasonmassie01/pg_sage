@@ -59,7 +59,7 @@ func (t scriptTokens) mustRunOutsideTransaction() bool {
 func (s waitState) transactionNote(t scriptTokens, found []DDLClassification, inTx bool) string {
 	if s.readOnly && len(t) > 0 {
 		switch t[0] {
-		case "create", "alter", "drop", "comment", "grant", "revoke", "truncate":
+		case "create", "alter", "drop", "comment", "grant", "revoke", "truncate", "refresh":
 			return "This change needs a read-write transaction. The script selected read-only mode."
 		}
 	}

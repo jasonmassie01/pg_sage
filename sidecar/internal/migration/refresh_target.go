@@ -2,14 +2,47 @@ package migration
 
 import "context"
 
+type refreshRelation struct {
+	scriptRelation
+	database string
+}
+
+// Let the grammar decode Unicode escapes, including those in schema names.
+// A portable build cannot reliably decode them from redacted SQL.
+func (t scriptTokens) refreshName(stmt string) refreshRelation {
+	if t.containsClause("u", "&") {
+		tree, err := parseStatement(stmt)
+		if err != nil || len(tree.GetStmts()) != 1 {
+			return refreshRelation{}
+		}
+		r := tree.GetStmts()[0].GetStmt().GetRefreshMatViewStmt().GetRelation()
+		return refreshRelation{scriptRelation{r.GetSchemaname(), r.GetRelname()},
+			r.GetCatalogname()}
+	}
+	var rel refreshRelation
+	rel.table = t.name()
+	if t.take(".") {
+		rel.schema, rel.table = rel.table, t.name()
+	}
+	if t.take(".") {
+		rel.database, rel.schema, rel.table = rel.schema, rel.table, t.name()
+	}
+	t.take("with", "data")
+	if len(t) != 0 {
+		return refreshRelation{}
+	}
+	return rel
+}
+
 // A qualified, populated view may pass the gate. Its refresh still holds an
 // EXCLUSIVE lock, which can delay a second scheduled refresh until commit.
-func refreshAnnotations(rel *scriptRelation) []Annotation {
-	if rel == nil || rel.table == "" {
+func refreshAnnotations(rel *refreshRelation) []Annotation {
+	if rel == nil {
 		return nil
 	}
+	table := qualifiedTable(rel.schema, rel.table)
 	return []Annotation{{
-		RuleID: "ddl_refresh_concurrent", Table: qualifiedTable(rel.schema, rel.table),
+		RuleID: "ddl_refresh_concurrent", Table: qualifiedTable(rel.database, table),
 		LockLevel:       "EXCLUSIVE",
 		Description:     "EXCLUSIVE permits ordinary reads, but another refresh must wait.",
 		SafeAlternative: "Schedule one refresh at a time and bound the lock wait.",
@@ -18,7 +51,7 @@ func refreshAnnotations(rel *scriptRelation) []Annotation {
 
 // A blocking refresh WITH NO DATA deliberately leaves the view unscannable.
 // Recommending CONCURRENTLY here would produce a statement PostgreSQL rejects.
-func (s waitState) refreshTarget(t scriptTokens) (*scriptRelation, string) {
+func (s waitState) refreshTarget(stmt string, t scriptTokens) (*refreshRelation, string) {
 	if !t.take("refresh", "materialized", "view") {
 		return nil, ""
 	}
@@ -28,8 +61,11 @@ func (s waitState) refreshTarget(t scriptTokens) (*scriptRelation, string) {
 	if !t.take("concurrently") {
 		return nil, ""
 	}
-	rel := t.relation()
-	if s.changed(rel, "") != 0 {
+	rel := t.refreshName(stmt)
+	if rel.table == "" {
+		return &rel, "The refresh target is unclear. Verify the schema and view name."
+	}
+	if s.changed(rel.scriptRelation, "") != 0 {
 		return &rel, "Recheck the view and its unique index after the preceding change."
 	}
 	return &rel, ""
@@ -38,7 +74,7 @@ func (s waitState) refreshTarget(t scriptTokens) (*scriptRelation, string) {
 // PostgreSQL needs an immediate unique B-tree index of ordinary columns
 // covering all rows. A matching index alone cannot populate an empty view.
 const canRefreshSQL = `
-SELECT EXISTS (
+SELECT $3::text = '' OR $3 = pg_catalog.current_database()::text, EXISTS (
     SELECT 1 FROM pg_catalog.pg_class v
     JOIN pg_catalog.pg_namespace n ON n.oid = v.relnamespace
     JOIN pg_catalog.pg_index i ON i.indrelid = v.oid
@@ -61,10 +97,14 @@ func (ra *RiskAssessor) checkTarget(ctx context.Context, st ClassifiedStatement)
 	if rel.schema == "" {
 		return "Qualify the materialized view with its schema before checking the refresh.", nil
 	}
-	var ok bool
-	err := ra.catalog().QueryRow(ctx, canRefreshSQL, rel.schema, rel.table).Scan(&ok)
+	var current, ok bool
+	err := ra.catalog().QueryRow(ctx, canRefreshSQL, rel.schema, rel.table,
+		rel.database).Scan(&current, &ok)
 	if err != nil {
 		return "The view could not be checked. Retry the catalog read.", err
+	}
+	if !current {
+		return "The refresh names a different database. Verify the target connection.", nil
 	}
 	if !ok {
 		return "Verify the view is populated and has a valid unique index on ordinary " +

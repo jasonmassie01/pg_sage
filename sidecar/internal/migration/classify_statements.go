@@ -30,7 +30,7 @@ type ClassifiedStatement struct {
 	Classifications []DDLClassification
 	reviewNote      string
 	indexTarget     *indexBuild
-	refreshTarget   *scriptRelation
+	refreshTarget   *refreshRelation
 }
 
 // Classification is the result of ClassifyStatements for a SQL text.
@@ -127,7 +127,7 @@ func classifyText(sql string, version int, one statementClassifier) Classificati
 			found[i].Statement = stmt
 			found[i].statementNumber = len(res.Statements) + 1
 		}
-		cs.refreshTarget, cs.reviewNote = scope.refreshTarget(words)
+		cs.refreshTarget, cs.reviewNote = scope.refreshTarget(normalized, words)
 		cs.reviewNote = joinNote(cs.reviewNote, scope.transactionNote(words, found, inTx))
 		if known && cs.reviewNote == "" {
 			cs.indexTarget, cs.reviewNote = scope.indexTarget(words)
