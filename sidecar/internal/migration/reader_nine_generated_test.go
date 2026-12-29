@@ -59,7 +59,8 @@ func TestReaderNineLiveGenerated(t *testing.T) {
 	want := "u"
 	_, err = pool.Exec(ctx, "CREATE UNLOGGED SEQUENCE app.s")
 	if version < 150000 {
-		requireNineRejected(t, err, "42601")
+		// PG14 parses the persistence option but DefineSequence rejects it.
+		requireNineRejected(t, err, "0A000")
 		mustExecAll(t, ctx, pool, "CREATE SEQUENCE app.s")
 		want = "p"
 	} else if err != nil {
