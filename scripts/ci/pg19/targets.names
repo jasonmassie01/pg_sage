@@ -40,6 +40,7 @@ all TestPG19InventoryLimitSQL
 all TestPG19MixedReportFindings
 all TestPG19MixedReportHistory
 all TestPG19MixedSettingEvidence
+all TestPG19PairedExtensionJudge
 all TestPG19PairedExtensionPaths
 all TestPG19PairedIndependentReaders
 all TestPG19PairedPeerRecovery

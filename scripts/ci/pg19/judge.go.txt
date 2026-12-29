@@ -1,0 +1,463 @@
+package upgradecheck
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type ejPackage struct {
+	name, one, two, helper string
+}
+
+type ejFact struct {
+	Name, Source, Receiver string
+	Linked                 bool
+}
+
+type ejResult struct {
+	PG, Seed     int
+	Case, Method string
+	Want, Got    Status
+	Total        int
+	Plans        []string
+	Saved        int64
+	Errors       []string
+}
+
+func (j *ejResult) require(ok bool, reason string) {
+	if !ok {
+		j.Errors = append(j.Errors, reason)
+	}
+}
+
+func (j *ejResult) emit(t *testing.T) {
+	j.require(j.Got != "" && j.Want != "", "unscored")
+	line, err := json.Marshal(j)
+	if err != nil {
+		t.Fatalf("encode judge outcome: %v", err)
+	}
+	t.Logf("EXTJUDGE %s", line)
+	if len(j.Errors) != 0 {
+		t.Fail()
+	}
+}
+
+type ejSeries struct {
+	src, dst  liveDB
+	seed      int
+	packages  []ejPackage
+	receivers map[string]string
+	history   []Brief
+	keys      []StoredBrief
+}
+
+func ejPackages(seed int) []ejPackage {
+	items := []ejPackage{
+		{"astra_abort", "CREATE EXTENSION astra_abort VERSION '1.0'",
+			"CREATE EXTENSION astra_abort VERSION '2.0'",
+			"SELECT public.astra_abort_value()"},
+		{"astra_island", "CREATE EXTENSION astra_island VERSION '1.0'",
+			"CREATE EXTENSION astra_island VERSION '2.0'",
+			"SELECT public.astra_island_value()"},
+		{"astra_link", "CREATE EXTENSION astra_link VERSION '1.0'",
+			"CREATE EXTENSION astra_link VERSION '2.0'",
+			"SELECT public.astra_link_value()"},
+	}
+	if seed&1 != 0 {
+		items[0], items[2] = items[2], items[0]
+	}
+	if seed&2 != 0 {
+		items[1], items[2] = items[2], items[1]
+	}
+	return items
+}
+
+// Serial by design. The same pair changes between consecutive snapshots.
+func TestPG19PairedExtensionJudge(t *testing.T) {
+	src, dst := paired19Databases(t)
+	seeds := [...]int{1672035097, 1093941745, 1563673872, 2041980308, 1360495542}
+	seed := seeds[src.major-14]
+	flags := seed ^ (seed >> 16)
+	s := ejSeries{src: src, dst: dst, seed: seed, packages: ejPackages(flags),
+		receivers: make(map[string]string)}
+	src.exec(t, "CREATE SCHEMA sage", `CREATE TABLE sage.upgrade_briefs (
+		id bigserial PRIMARY KEY, database text NOT NULL, target_major integer NOT NULL,
+		built_at timestamptz NOT NULL DEFAULT now(),
+		brief jsonb NOT NULL, hash text NOT NULL)`)
+	peer := Options{TargetDB: dst.pool, TargetDatabase: dst.name}
+	s.check(t, "empty", Logical, Options{}, 0, false)
+	current, first, second := s.packages[0], s.packages[1], s.packages[2]
+	src.exec(t, current.two)
+	s.check(t, "carry", PGUpgrade, peer, 1, false)
+	s.check(t, "clean", Logical, peer, 1, false)
+	dst.exec(t, current.one)
+	s.receivers[current.name] = "1.0"
+	s.check(t, "older", Logical, peer, 1, false)
+	s.check(t, "sample", PGUpgrade, peer, 1, false)
+	src.exec(t, first.one)
+	s.check(t, "single", PGUpgrade, peer, 2, false)
+	src.exec(t, second.one)
+	s.check(t, "both", PGUpgrade, peer, 3, false)
+	s.check(t, "fresh", Logical, peer, 3, false)
+	if flags&4 != 0 {
+		first, second = second, first
+	}
+	dst.exec(t, first.two)
+	s.receivers[first.name] = "2.0"
+	s.check(t, "mixed", Logical, peer, 3, false)
+	s.check(t, "blue", BlueGreen, peer, 3, false)
+	dst.exec(t, second.one)
+	s.receivers[second.name] = "1.0"
+	s.check(t, "matching", Logical, peer, 3, false)
+	s.check(t, "missing", Logical, Options{}, 3, true)
+	old := Options{TargetDB: src.pool, TargetDatabase: src.name}
+	s.check(t, "wrong", PGUpgrade, old, 3, true)
+	s.check(t, "recover", Logical, peer, 3, true)
+	s.check(t, "default", "", peer, 3, false)
+	s.verifyHistory(t)
+}
+
+func ejInstalled(t *testing.T, d liveDB, item ejPackage) string {
+	t.Helper()
+	const q = `SELECT coalesce((SELECT extversion FROM pg_catalog.pg_extension
+		WHERE extname = $1),'')`
+	var v string
+	if err := d.pool.QueryRow(d.ctx, q, item.name).Scan(&v); err != nil {
+		t.Fatalf("PG%d %s installed version: %v", d.major, item.name, err)
+	}
+	if v != "" {
+		var n int
+		err := d.pool.QueryRow(d.ctx, item.helper).Scan(&n)
+		if err != nil || !((v == "1.0" && n == 1) || (v == "2.0" && n == 2)) {
+			t.Fatalf("PG%d %s %q helper returned %d: %v", d.major, item.name, v, n, err)
+		}
+	}
+	return v
+}
+
+func (s *ejSeries) catalog(t *testing.T, count int) []ejFact {
+	t.Helper()
+	const q = `SELECT a.default_version, ARRAY(SELECT version::text
+		FROM pg_catalog.pg_available_extension_versions WHERE name = $1 ORDER BY version),
+		p.path FROM pg_catalog.pg_available_extensions a
+		CROSS JOIN LATERAL pg_catalog.pg_extension_update_paths(a.name) p
+		WHERE a.name = $1 AND p.source = '1.0' AND p.target = '2.0'`
+	var facts []ejFact
+	for i, pkg := range s.packages {
+		source := ejInstalled(t, s.src, pkg)
+		receiver := ejInstalled(t, s.dst, pkg)
+		if receiver != s.receivers[pkg.name] {
+			t.Fatalf("PG19 %s receiver %q, expected %q",
+				pkg.name, receiver, s.receivers[pkg.name])
+		}
+		expected := ""
+		if i < count {
+			expected = []string{"2.0", "1.0", "1.0"}[i]
+		}
+		if source != expected {
+			t.Fatalf("%s source version %q, expected %q", pkg.name, source, expected)
+		}
+		if source == "" {
+			continue
+		}
+		var def string
+		var offers []string
+		var path *string
+		err := s.dst.pool.QueryRow(s.dst.ctx, q, pkg.name).Scan(&def, &offers, &path)
+		if err != nil || def != "2.0" || !slices.Equal(offers, []string{"1.0", "2.0"}) ||
+			(path == nil) != (pkg.name == "astra_island") ||
+			(path != nil && *path != "1.0--2.0") {
+			t.Fatalf("PG19 %s default, versions or path pair: %v", pkg.name, err)
+		}
+		facts = append(facts, ejFact{pkg.name, source, receiver, path != nil})
+	}
+	return facts
+}
+
+func (f ejFact) expectation(physical, known bool) (string, bool) {
+	switch {
+	case !known:
+		return "unknown", true
+	case physical && f.Source == "2.0":
+		return "carry", false
+	case physical && f.Linked:
+		return "scripts", true
+	case physical:
+		return "disconnected", true
+	case f.Receiver == "":
+		return "prepare", f.Source != "2.0"
+	default:
+		return "existing", f.Source != f.Receiver
+	}
+}
+
+// Classify these controlled fixtures by meaning and bind advice to the observed version.
+func ejAdvice(kind, raw string, f ejFact) bool {
+	text := strings.ToLower(raw)
+	has := func(word string) bool { return strings.Contains(text, word) }
+	if has("drop extension") || has("alter extension") || has("safe to update") {
+		return false
+	}
+	switch kind {
+	case "unknown":
+		return has("unknown") && !has("1.0") && !has("2.0") &&
+			!has("carried") && !has("install") && !has("update")
+	case "carry":
+		return has("carried") && has("2.0") && !has("1.0")
+	case "scripts":
+		return has("path") && has("2.0") && has("found") && has("rehears") &&
+			!has("no update") && !has("not found") && !has("unknown")
+	case "disconnected":
+		return has("no update path") && has("2.0") && !has("found") && !has("unknown")
+	case "prepare":
+		return has("install") && has("defaults to 2.0") && !has("target has") &&
+			!has("carried") && !has("update")
+	case "existing":
+		return has("target has "+f.Receiver) && has("schema") && !has("install") &&
+			!has("carried") && !has("update") && !has("default")
+	}
+	return false
+}
+
+func (j *ejResult) extensions(facts []ejFact, u Check, b Brief, known bool, plan string) {
+	rows := make(map[string]Row)
+	for _, row := range u.Rows {
+		rows[row["extension"]] = row
+	}
+	steps := make(map[string]ExtensionStep)
+	for _, item := range b.ExtensionPath.Items {
+		steps[item.Extension] = item
+	}
+	j.require(len(steps) == len(facts) && len(b.ExtensionPath.Items) == len(facts), "inventory")
+	n := 0
+	for _, f := range facts {
+		kind, issue := f.expectation(j.Method == PGUpgrade, known)
+		j.Plans = append(j.Plans, f.Name+"="+f.Source+"/"+f.Receiver+"/"+kind)
+		step, row := steps[f.Name], rows[f.Name]
+		got := step.InstalledVersion == f.Source && !step.Blocker &&
+			ejAdvice(kind, step.Path, f)
+		j.require(got, f.Name+".advice="+step.Path)
+		line := f.Name + " " + f.Source + ": " + step.Path
+		j.require(strings.Count(plan, line) == 1, f.Name+".checklist")
+		if known {
+			offers := []string{"1.0", "2.0"}
+			j.require(slices.Equal(step.TargetVersions, offers), f.Name+".offers")
+		} else {
+			j.require(len(step.TargetVersions) == 0, f.Name+".stale")
+		}
+		if !issue {
+			j.require(row == nil, f.Name+".spurious")
+			continue
+		}
+		n++
+		j.require(row["installed_version"] == f.Source, f.Name+".report")
+		if known {
+			ok := ejAdvice(kind, row["plan"], f)
+			j.require(ok && row["target"] == "offers 1.0, 2.0",
+				f.Name+".observed="+row["plan"])
+		} else {
+			j.require(len(row) == 2 && row["target"] == "" && row["plan"] == "",
+				f.Name+".stale-row")
+		}
+	}
+	j.Want = Pass
+	if n > 0 {
+		j.Want = Warn
+		if !known {
+			j.Want = Unknown
+		}
+	}
+	j.require(u.Total == n && len(rows) == n && len(u.Rows) == n, "U2.count")
+}
+
+func (j *ejResult) findings(r Report) {
+	seen := make(map[string]int)
+	for _, f := range Findings(r) {
+		id, ok := f.Detail["check"].(string)
+		c, found := r.Check(id)
+		seen[id]++
+		wantRows, err := json.Marshal(c.Rows)
+		rows, encodeErr := json.Marshal(f.Detail["rows"])
+		sev := "info"
+		if c.Status == Block {
+			sev = "warning"
+		}
+		j.require(ok && found && f.Category == Category && f.Severity == sev &&
+			f.RecommendedSQL == "" && f.RollbackSQL == "" &&
+			f.Detail["total"] == c.Total && f.Detail["status"] == string(c.Status) &&
+			f.Detail["reason"] == c.Reason && f.Recommendation == c.Reason &&
+			f.Detail["source_major"] == j.PG && f.Detail["target_major"] == 19 &&
+			f.Detail["method"] == j.Method &&
+			(f.Detail["incomplete"] == true) == c.Incomplete &&
+			err == nil && encodeErr == nil && string(rows) == string(wantRows),
+			id+".finding")
+	}
+	for _, c := range r.Checks {
+		want := 1
+		if c.Status == Pass {
+			want = 0
+		}
+		j.require(seen[c.ID] == want, c.ID+".findings")
+	}
+}
+
+func (j *ejResult) blockers(r Report, b Brief, expired, off bool) {
+	u4, _ := r.Check("U4")
+	u7, _ := r.Check("U7")
+	sums, support := Pass, Pass
+	if off {
+		sums = Warn
+		if j.Method == PGUpgrade {
+			sums = Block
+		}
+	}
+	if expired {
+		support = Block
+	}
+	j.require(u4.Status == sums && u7.Status == support && u7.Total == 2, "other-status")
+	var unknown, blocks, got []string
+	for _, c := range r.Checks {
+		if c.Status == Unknown || c.Incomplete {
+			unknown = append(unknown, c.ID)
+		}
+		if c.Status == Block {
+			blocks = append(blocks, c.ID)
+		}
+	}
+	for _, item := range b.Blockers.Items {
+		got = append(got, item.Check)
+	}
+	j.require(slices.Equal(blocks, got) &&
+		slices.Equal(unknown, b.Blockers.Unknown), "blockers")
+	j.require((b.Blockers.State == SectionUnknown) == (len(unknown) != 0), "blocker-state")
+	if len(b.Checklist) == 0 {
+		j.require(false, "no-checklist")
+		return
+	}
+	first := b.Checklist[0]
+	j.require(first.Step == "resolve_blockers" && first.Owner == "operator", "first-step")
+	for _, id := range []string{"U2", "U4", "U7"} {
+		needed := slices.Contains(blocks, id) || slices.Contains(unknown, id)
+		j.require(strings.Contains(first.Detail, id) == needed, id+".first")
+	}
+}
+
+func (j *ejResult) inspect(r Report, b Brief, facts []ejFact, known, expired, off bool) {
+	u, ok := r.Check("U2")
+	j.Got, j.Total = u.Status, u.Total
+	var plan, cut, rehearse ChecklistStep
+	for _, step := range b.Checklist {
+		switch step.Step {
+		case "extension_path":
+			plan = step
+		case "cutover":
+			cut = step
+		case "rehearsal":
+			rehearse = step
+		}
+	}
+	j.require(plan.Owner == "operator" && plan.Order > 1 && plan.Order < rehearse.Order &&
+		rehearse.Order < cut.Order && cut.Owner == "operator", "steps")
+	j.extensions(facts, u, b, known, plan.Detail)
+	j.require(ok && u.Status == j.Want && u.SQLState == "" && u.Reason != "" &&
+		!u.Incomplete && len(r.Checks) == 7, "U2.verdict")
+	e := b.ExtensionPath
+	if j.Want == Unknown {
+		j.require(e.State == SectionUnknown && e.Reason != "" &&
+			strings.Contains(u.Reason, e.Reason) &&
+			strings.Contains(plan.Detail, e.Reason) &&
+			strings.Contains(b.Blockers.Summary, "incomplete"), "unknown")
+	} else {
+		j.require(e.State == SectionKnown && e.SQLState == "", "known")
+	}
+	if j.Method != PGUpgrade {
+		text := strings.ToLower(plan.Detail + " " + u.Reason)
+		j.require(!strings.Contains(text, "alter extension") &&
+			!strings.Contains(text, "carried"), "physical-advice")
+	}
+	j.findings(r)
+	j.blockers(r, b, expired, off)
+}
+
+func (s *ejSeries) check(t *testing.T, label, method string, opts Options, count int, late bool) {
+	t.Helper()
+	target := Target{Major: 19, Provider: "self-managed", Method: method}
+	if method == "" {
+		method = PGUpgrade
+	}
+	j := ejResult{PG: s.src.major, Seed: s.seed, Case: label,
+		Method: method, Errors: []string{}}
+	defer j.emit(t)
+	when := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	if late {
+		when = time.Date(2031, 11, 20, 0, 0, 0, 0, time.UTC)
+	}
+	opts.Now = func() time.Time { return when }
+	reads := 0
+	opts.inTx = func(ctx context.Context, tx pgx.Tx) {
+		var mode string
+		err := tx.QueryRow(ctx, "SHOW transaction_read_only").Scan(&mode)
+		j.require(err == nil && mode == "on", "writable")
+		reads++
+	}
+	facts := s.catalog(t, count)
+	r, runErr := Run(s.src.ctx, s.src.pool, target, opts)
+	b, briefErr := BuildBrief(s.src.ctx, s.src.pool, target, BriefOptions{Options: opts})
+	j.require(reads == 2 && runErr == nil && briefErr == nil, "read")
+	j.require(slices.Equal(facts, s.catalog(t, count)), "changed")
+	if runErr != nil || briefErr != nil {
+		t.Errorf("%s readiness error=%T brief error=%T", label, runErr, briefErr)
+		return
+	}
+	j.require(r.Database == s.src.name && r.SourceMajor == j.PG && r.Target.Method == method &&
+		r.Target.Major == 19 && r.TargetDatabase == opts.TargetDatabase &&
+		r.CheckedAt.Equal(when) && b.BuiltAt.Equal(when) &&
+		b.Database == s.src.name && b.Source.Major == j.PG && b.Target.Major == 19 &&
+		b.Method == method && b.TargetDatabase == opts.TargetDatabase,
+		"identity")
+	j.inspect(r, b, facts, opts.TargetDB == s.dst.pool, late, checksumsOff(t, s.src))
+	s.save(t, &j, b)
+}
+
+func (s *ejSeries) save(t *testing.T, j *ejResult, b Brief) {
+	t.Helper()
+	row, err := StoreBrief(s.src.ctx, s.src.pool, b)
+	j.Saved = row.ID
+	j.require(err == nil && row.Stored && row.ID > 0 && row.Hash == b.Hash &&
+		len(b.Hash) == 64, "store")
+	if err != nil {
+		t.Errorf("%s store error=%T", j.Case, err)
+		return
+	}
+	var actual Brief
+	const q = `SELECT brief FROM sage.upgrade_briefs
+		WHERE id = $1 AND database = $2 AND target_major = 19 AND hash = $3`
+	err = s.src.pool.QueryRow(s.src.ctx, q, row.ID, s.src.name, b.Hash).Scan(&actual)
+	j.require(err == nil && reflect.DeepEqual(actual, b), "saved-checklist")
+	s.history = append(s.history, b)
+	s.keys = append(s.keys, row)
+}
+
+func (s *ejSeries) verifyHistory(t *testing.T) {
+	t.Helper()
+	var rows int
+	const q = "SELECT count(*) FROM sage.upgrade_briefs"
+	err := s.src.pool.QueryRow(s.src.ctx, q).Scan(&rows)
+	if err != nil || rows != 15 || len(s.history) != rows {
+		t.Fatalf("expected 15 saved revisions, got %d: %v", rows, err)
+	}
+	for i, row := range s.keys {
+		saved19Check(t, s.src, row, s.history[i])
+	}
+	// Changing a sample's installations must not change the physical route.
+	if s.history[1].Hash != s.history[4].Hash || s.history[6].Hash != s.history[14].Hash {
+		t.Error("physical plan drifted when only the sample's receiver changed")
+	}
+}

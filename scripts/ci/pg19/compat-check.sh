@@ -209,7 +209,7 @@ SQL
 
 select_cases() {
   local all=scripts/ci/pg19/targets.names
-  [[ $(wc -l < "$all") -eq 110 ]]
+  [[ $(wc -l < "$all") -eq 111 ]]
   LC_ALL=C sort -cu "$all"
   if grep -nEv '^(all|before18|icu) Test[A-Za-z0-9_]+$' "$all"; then return 1; fi
   awk -v pg="$major" '
@@ -221,9 +221,9 @@ select_cases() {
     { print "CHECK excluded by version " $0 > "/dev/stderr" }
   ' "$all" | LC_ALL=C sort > "$dir/names"
   LC_ALL=C sort -cu "$dir/names"
-  local expected=100
-  if (( major < 18 )); then expected=110; fi
-  if (( major == 14 )); then expected=109; fi
+  local expected=101
+  if (( major < 18 )); then expected=111; fi
+  if (( major == 14 )); then expected=110; fi
   [[ $(wc -l < "$dir/names") -eq $expected ]]
   {
     cat "$dir/names"
@@ -289,7 +289,7 @@ start_sample
 primary_id=$member_id
 start_peer
 [[ $primary_id != "$member_id" ]]
-for fixture in pair inventory paired_store paths; do
+for fixture in pair inventory paired_store paths judge; do
   test_file="sidecar/internal/upgradecheck/pg19_${fixture}_db_test.go"
   [[ ! -e $test_file ]]
   cp "scripts/ci/pg19/$fixture.go.txt" "$test_file"
