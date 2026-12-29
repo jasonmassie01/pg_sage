@@ -6,7 +6,9 @@ cd sidecar/web
 node --version
 npm --version
 pages=(src/pages/{UpgradePage.jsx,UpgradeSettings.jsx,UpgradeSettingsCheck.js})
-evidence=(src/pages/{UpgradeReceipt,UpgradePublication,UpgradeTableJudge}.test.jsx)
+evidence=(
+  src/pages/{UpgradeReceipt,UpgradePublication,UpgradeTableJudge,UpgradePublishedColumns}.test.jsx
+)
 sha256sum package-lock.json "${pages[@]}" "${evidence[@]}" \
   src/pages/{DatabaseChecks,UpgradeMethods,UpgradeChoiceRefresh,UpgradeSettingsReview}.test.jsx
 npm ci --no-audit --no-fund
