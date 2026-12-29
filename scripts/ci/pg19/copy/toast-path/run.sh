@@ -33,6 +33,38 @@ clean() {
     env -i PATH="$PATH" LC_ALL=C HOME="$root" "$@"
 }
 
+guide_coverage() {
+    awk -v stage="$1" '
+        NR == 1 { if ($0 != "mode: atomic") exit 2; next }
+        NF != 3 || $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/ { exit 2 }
+        {
+            n=split($1, parts, "/")
+            pkg=parts[n-1]
+            if (pkg != "upgradecheck" && pkg != "pgversion") exit 2
+            total[pkg]+=$2
+            if ($3>0) hit[pkg]+=$2
+        }
+        END {
+            if (!total["upgradecheck"] || !total["pgversion"]) exit 2
+            for (pkg in total)
+                printf "GUIDE coverage %s %s hits=%d total=%d\n",stage,pkg,hit[pkg]+0,total[pkg]
+        }
+    ' "$2"
+}
+
+guide() {
+    local stage=$1 dir="$root/guide-$1" rc=0 checks=0
+    mkdir "$dir"
+    echo "GUIDE begin $stage PG$major source=$old_id sha=$fingerprint"
+    clean env TRIAL_CONTAINER=offline-copy TRIAL_SOURCE="$old_id" TRIAL_MAJOR="$major" \
+        TRIAL_STAGE="$stage" GOCOVERDIR="$dir" /opt/study/guide.test \
+        -test.v -test.count=1 -test.run '^TestCompressionGuide$' -test.timeout=25s \
+        -test.gocoverdir="$dir" -test.coverprofile="$dir/profile" >"$dir/log" 2>&1 || rc=$?
+    sed 's/^/GUIDELOG /' "$dir/log"
+    guide_coverage "$stage" "$dir/profile" || checks=$?
+    echo "GUIDE end $stage rc=$rc checks=$checks"
+}
+
 init() {
     local -a opts=()
     if [[ $1 != /usr/lib/postgresql/14/bin ]]; then opts+=(--locale-provider=libc); fi
@@ -129,6 +161,7 @@ finish() {
             start "$old" "$src"
             mismatches=0
             observe fallback src astra_path base
+            guide fallback
             exit "$mismatches"
         )
         if (($? != 0)); then status=1; fi
@@ -140,7 +173,9 @@ finish() {
     exit "$status"
 }
 
-[[ $# == 1 && $1 =~ ^1[4-8]$ ]] || fail 'expected one source major, PG14 through PG18'
+[[ $# == 2 && $1 =~ ^1[4-8]$ && $2 =~ ^[0-9a-f]{64}$ ]] || fail 'source major and binary'
+readonly fingerprint=$2
+[[ $(sha256sum /opt/study/guide.test | cut -d ' ' -f 1) == "$2" ]] || fail 'wrong binary'
 readonly major=$1 old=/usr/lib/postgresql/$1/bin new=/usr/lib/postgresql/19/bin
 isolation
 source "$base/checks.sh"
@@ -161,6 +196,7 @@ sql src postgres -c 'CREATE DATABASE astra_path TEMPLATE template0'
 sql src astra_path -f "$base/sample.sql"
 observe before src astra_path base
 fallback=1
+guide before
 observe source-stock src astra_path stock
 observe source-reset src astra_path base
 stop "$old" "$src"
@@ -170,6 +206,7 @@ stop "$new" "$dst"
 phase check 'Clusters are compatible' --check
 start "$old" "$src"
 observe between src astra_path base
+guide between
 stop "$old" "$src"
 start "$new" "$dst"
 blank between

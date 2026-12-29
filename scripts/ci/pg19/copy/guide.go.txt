@@ -1,0 +1,190 @@
+// This focused test is compiled on the hosted worker and runs only in the
+// isolated physical trial. The caller creates its own source on a private socket.
+package guide
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	u "github.com/pg-sage/sidecar/internal/upgradecheck"
+)
+
+type request struct {
+	Name   string
+	Target int
+	Method string
+}
+
+type observation struct {
+	Request  request
+	ID       string
+	Stage    string
+	Major    int
+	Database string
+	Source   int
+	Target   int
+	Provider string
+	Method   string
+	Hash     string
+	Steps    []u.ChecklistStep
+	Outcome  string
+}
+
+const original = "Upgrade the copy, refresh its statistics, and compare your ten most used queries."
+
+func inspectAdvice(s string) []string {
+	var missing []string
+	text := strings.ToLower(s)
+	for _, phrase := range []string{
+		"pg_column_compression", "old", "insert", "select", "regenerat",
+		"retain", "small", "uncompressed", "column", "override", "default_toast_compression",
+		"postgresql 19", "lz4", "available", "pglz",
+	} {
+		if !strings.Contains(text, phrase) {
+			missing = append(missing, phrase)
+		}
+	}
+	return missing
+}
+
+func verify(t *testing.T, row observation) {
+	t.Helper()
+	method := row.Request.Method
+	if method == "" {
+		method = u.PGUpgrade
+	}
+	if row.Source != row.Major || row.Target != row.Request.Target ||
+		row.Database != "astra_path" || row.Provider != "self-managed" ||
+		row.Method != method || !regexp.MustCompile("^[0-9a-f]{64}$").MatchString(row.Hash) {
+		t.Errorf("unexpected plan metadata for %s", row.Request.Name)
+	}
+	if len(row.Steps) != 7 {
+		t.Errorf("got %d steps, want seven", len(row.Steps))
+		return
+	}
+	step, next := row.Steps[4], row.Steps[5]
+	if step.Step != "rehearsal" || step.Order != 5 || step.Owner != "operator" ||
+		step.Title != "Try the upgrade on a copy first" || next.Step != "cutover" ||
+		next.Order != 6 || next.Owner != "operator" ||
+		!strings.Contains(next.Detail, "pg_sage does not run it") {
+		t.Errorf("unexpected rehearsal or cutover for %s", row.Request.Name)
+	}
+	if !strings.HasPrefix(step.Detail, original) {
+		t.Errorf("lost existing advice for %s", row.Request.Name)
+	}
+	if row.Target != 19 || method != u.PGUpgrade {
+		if step.Detail != original {
+			t.Errorf("changed control plan for %s", row.Request.Name)
+		}
+		return
+	}
+	if absent := inspectAdvice(step.Detail); len(absent) != 0 {
+		t.Errorf("missing advice for %s [%s]", row.Request.Name, strings.Join(absent, ","))
+	}
+}
+
+const guard = `SELECT system_identifier::text, current_setting('server_version_num')::int/10000,
+current_database()='astra_path' AND current_setting('port')='56078'
+AND current_setting('data_directory')='/var/lib/postgresql/astra-path/source'
+AND current_setting('unix_socket_directories')='/var/lib/postgresql/astra-path/socket'
+AND inet_server_addr() IS NULL AND current_setting('transaction_read_only')='on'
+FROM pg_catalog.pg_control_system()`
+
+func openSource(t *testing.T, ctx context.Context) (*pgxpool.Pool, observation) {
+	t.Helper()
+	id, stage := os.Getenv("TRIAL_SOURCE"), os.Getenv("TRIAL_STAGE")
+	major, err := strconv.Atoi(os.Getenv("TRIAL_MAJOR"))
+	if err != nil || major < 14 || major > 18 ||
+		!regexp.MustCompile("^[1-9][0-9]{17,18}$").MatchString(id) ||
+		(stage != "before" && stage != "between" && stage != "fallback") ||
+		os.Getenv("TRIAL_CONTAINER") != "offline-copy" {
+		t.Fatal("missing offline source identity")
+	}
+	const local = "host=/var/lib/postgresql/astra-path/socket port=56078 user=postgres " +
+		"dbname=astra_path sslmode=disable default_transaction_read_only=on pool_max_conns=2"
+	pool, err := pgxpool.New(ctx, local)
+	if err != nil {
+		t.Fatalf("create trial pool: %T", err)
+	}
+	t.Cleanup(pool.Close)
+	row := observation{Stage: stage}
+	var right bool
+	err = pool.QueryRow(ctx, guard).Scan(&row.ID, &row.Major, &right)
+	if err != nil || row.ID != id || row.Major != major || !right {
+		t.Fatalf("source does not match launched offline trial: %T", err)
+	}
+	return pool, row
+}
+
+func read(ctx context.Context, pool *pgxpool.Pool, row observation, q request) observation {
+	row.Request = q
+	target := u.Target{Major: q.Target, Method: q.Method, Provider: "self-managed"}
+	b, err := u.BuildBrief(ctx, pool, target, u.BriefOptions{})
+	row.Outcome = "plan"
+	if err != nil {
+		row.Outcome = fmt.Sprintf("error %T", err)
+		if errors.Is(err, u.ErrInvalidTarget) && reflect.DeepEqual(b, u.Brief{}) {
+			row.Outcome = "invalid"
+		}
+	}
+	row.Database, row.Provider, row.Source = b.Database, b.Provider, b.Source.Major
+	row.Target, row.Method, row.Hash, row.Steps = b.Target.Major, b.Method, b.Hash, b.Checklist
+	return row
+}
+
+func receipt(t *testing.T, row observation) {
+	t.Helper()
+	data, err := json.Marshal(row)
+	if err != nil {
+		t.Fatalf("encode observation: %v", err)
+	}
+	fmt.Printf("GUIDEDATA %s\n", data)
+	if row.Request.Target <= row.Major || row.Request.Target > 19 {
+		if row.Outcome != "invalid" {
+			t.Errorf("expected invalid target for %s", row.Request.Name)
+		}
+		return
+	}
+	if row.Outcome != "plan" {
+		t.Errorf("unexpected result for %s: %s", row.Request.Name, row.Outcome)
+		return
+	}
+	verify(t, row)
+}
+
+func TestCompressionGuide(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+	defer cancel()
+	pool, row := openSource(t, ctx)
+	if b, err := u.BuildBrief(ctx, nil, u.Target{}, u.BriefOptions{}); !errors.Is(err, u.ErrNoPool) ||
+		!reflect.DeepEqual(b, u.Brief{}) {
+		t.Fatal("nil pool must return no advice and ErrNoPool")
+	}
+	first := make(chan observation, 1)
+	go func() {
+		first <- read(ctx, pool, row, request{"physical", 19, u.PGUpgrade})
+	}()
+	second := read(ctx, pool, row, request{"default", 19, ""})
+	physical := <-first
+	receipt(t, physical)
+	receipt(t, second)
+	if physical.Hash != second.Hash || !reflect.DeepEqual(physical.Steps, second.Steps) {
+		t.Error("simultaneous physical and default checklists differ")
+	}
+	for _, q := range []request{
+		{"logical", 19, u.Logical}, {"blue", 19, u.BlueGreen}, {"prior", 18, u.PGUpgrade},
+		{"future", 20, u.PGUpgrade},
+	} {
+		receipt(t, read(ctx, pool, row, q))
+	}
+}

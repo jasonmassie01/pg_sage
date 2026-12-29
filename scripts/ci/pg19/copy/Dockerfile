@@ -11,6 +11,7 @@ RUN set -eu; \
     /usr/lib/postgresql/"$SOURCE"/bin/postgres --version
 
 COPY toast-path/ /opt/study/toast-path/
+COPY guide.test /opt/study/guide.test
 USER postgres
 WORKDIR /var/lib/postgresql
 ENTRYPOINT ["/usr/bin/sleep", "300"]

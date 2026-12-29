@@ -47,6 +47,37 @@ cleanup() {
     echo "CHECK cleanup $name complete"
 }
 
+compile_guide() {
+    local src packages=github.com/pg-sage/sidecar/internal
+    pushd sidecar >/dev/null
+    src=$(mktemp -d guide-XXXXXXXX)
+    cp "$base/guide.go.txt" "$src/guide_test.go"
+    go version
+    go test -c -trimpath -p 2 -cover -covermode=atomic -count=1 \
+        -coverpkg="$packages/upgradecheck,$packages/pgversion" \
+        -o "$dir/image/guide.test" "./$src"
+    popd >/dev/null
+    fingerprint=$(sha256sum "$dir/image/guide.test" | cut -d ' ' -f 1)
+    [[ $fingerprint =~ ^[0-9a-f]{64}$ ]]
+    echo "GUIDE build $candidate $fingerprint"
+}
+
+score_guide() {
+    local file=$1 stage
+    for stage in before between fallback; do
+        if [[ $(grep -Fxc "GUIDE end $stage rc=0 checks=0" "$file") != 1 ]]; then
+            guide_status=1
+        fi
+    done
+    if [[ $(grep -c '^GUIDELOG === RUN   TestCompressionGuide$' "$file") != 3 ||
+        $(grep -c '^GUIDELOG --- PASS: TestCompressionGuide (' "$file") != 3 ||
+        $(grep -c '^GUIDELOG GUIDEDATA ' "$file") != 18 ||
+        $(grep -c '^GUIDE coverage ' "$file") != 6 ]] ||
+        grep -Eq '^GUIDELOG .*(SKIP|TODO|PENDING)' "$file"; then
+        guide_status=1
+    fi
+}
+
 prepare() {
     cp "$base/Dockerfile" "$dir/image/"
     cp -R "$base/toast-path" "$dir/image/"
@@ -83,7 +114,9 @@ trial() {
     launch "$index" "$folder"
     echo "CHECK begin PG$major toast trial $index"
     timeout --kill-after=15 210 docker exec "$id" \
-        bash /opt/study/toast-path/run.sh "$major" || result=$?
+        bash /opt/study/toast-path/run.sh "$major" "$fingerprint" \
+        | tee "$folder/trial.log" || result=$?
+    score_guide "$folder/trial.log"
     echo "CHECK end PG$major toast trial $index rc=$result"
     retire
     if (( result != 0 )); then status=1; fi
@@ -91,9 +124,13 @@ trial() {
 
 trap cleanup EXIT
 echo "CHECK commit $candidate"
+compile_guide
 prepare
 status=0
+guide_status=0
 trial 1
 trial 2
 echo "CHECK both trials finished PG$major status=$status"
+echo "GUIDE summary PG$major status=$guide_status"
+if (( guide_status )); then exit 1; fi
 exit "$status"
