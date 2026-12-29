@@ -83,9 +83,7 @@ func BuildBrief(ctx context.Context, pool *pgxpool.Pool, t Target, opts BriefOpt
 	}
 	var facts briefFacts
 	run := opts.Options
-	run.brief = func(ctx context.Context, tx pgx.Tx, in input) {
-		facts = readBriefFacts(ctx, tx, in)
-	}
+	run.brief = &facts
 	rep, err := Run(ctx, pool, t, run)
 	if err != nil {
 		return Brief{}, err
@@ -99,13 +97,8 @@ func BuildBrief(ctx context.Context, pool *pgxpool.Pool, t Target, opts BriefOpt
 func readBriefFacts(ctx context.Context, tx pgx.Tx, in input) briefFacts {
 	var f briefFacts
 	f.installedErr = catalogread.InSavepoint(ctx, tx, func(sp pgx.Tx) error {
-		var err error
-		f.installed, err = readInstalled(ctx, sp)
-		return err
+		return f.readExtensions(ctx, sp, in)
 	})
-	if f.installedErr == nil && len(f.installed) > 0 {
-		f.available, f.availableWhy = targetVersions(ctx, in, f.installed)
-	}
 	f.reindexErr = catalogread.InSavepoint(ctx, tx, func(sp pgx.Tx) error {
 		rows, total, err := collect(ctx, sp, []string{"index", "table", "collations"},
 			reindexSQL(in.src.major))
@@ -126,8 +119,8 @@ func readBriefFacts(ctx context.Context, tx pgx.Tx, in input) briefFacts {
 	return f
 }
 
-// targetVersions reads what the target member offers, as U2 does; nil
-// with the reason when there is no member or it is not at the target.
+// targetVersions reports why a missing, unreadable or wrong-major
+// member cannot verify the installed extensions.
 func targetVersions(ctx context.Context, in input, installed []extension) (
 	map[string][]string, string) {
 	if in.opts.TargetDB == nil {
