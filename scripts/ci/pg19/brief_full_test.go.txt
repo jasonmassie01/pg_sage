@@ -1,0 +1,415 @@
+//go:build linux
+
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	uc "github.com/pg-sage/sidecar/internal/upgradecheck"
+)
+
+const fullViews = 13
+
+type fullPlan struct {
+	Event, Phase, Method, Peer      string
+	Alias, Database, StoredDatabase string
+	Major, Target                   int
+	Saved                           int64
+	Stored, Matched                 bool
+	Hash                            [2]string
+	U1, U2, U6                      uc.Status
+	Total                           int
+	Legacy, Table, Mode, Cause      string
+	Setting                         string
+	Readings                        []string
+}
+
+type fullBrowser struct {
+	Browser, Version   string
+	Views, PageErrors  int
+	HorizontalOverflow int
+	Readings           []string
+}
+
+type fullSummary struct {
+	Event                          string
+	Primary, PG                    int
+	SourceID, PeerID               string
+	Browser, Version               string
+	Views, Readings, PageErrors    int
+	HorizontalOverflow             int
+	Prior, History, Rechecked      int
+	Unchanged, PeerClean, Complete bool
+	Errors                         []string
+}
+
+type fullWalk struct {
+	old    *bpTraffic
+	dst    opDatabase
+	mu     sync.Mutex
+	writes []fullWrites
+	plans  []fullPlan
+	views  []upgradeBriefView
+	wire   [][]byte
+	end    fullSummary
+}
+
+func fullChoice(i int) (bpChoice, int) {
+	if i == 0 {
+		return bpChoice{uc.PGUpgrade, ""}, 0
+	}
+	method := [...]string{uc.PGUpgrade, uc.Logical, uc.BlueGreen}[(i-1)%3]
+	return bpChoice{method, "peer19"}, (i - 1) / 3
+}
+
+func (f *fullWalk) record(err error) {
+	if err != nil {
+		f.end.Errors = append(f.end.Errors, err.Error())
+	}
+}
+
+// Only the test changes the publication, before asking the unchanged handler to read it.
+// Preserve an unexpected successful response for the browser to inspect on a failing run.
+func (f *fullWalk) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !strings.HasPrefix(r.URL.Path, "/api/") {
+		f.old.static.ServeHTTP(w, r)
+		return
+	}
+	if !f.mu.TryLock() {
+		f.old.t.Error("overlapping FULL browser requests")
+		http.Error(w, "overlap", http.StatusConflict)
+		return
+	}
+	defer f.mu.Unlock()
+	i := len(f.views)
+	q, phase := fullChoice(i)
+	if i >= fullViews || !q.accepts(r) {
+		f.record(errors.New("unexpected-request"))
+		http.Error(w, "unexpected request", http.StatusBadRequest)
+		return
+	}
+	if len(f.writes) == phase {
+		e := fullWrites{Event: "writes", Phase: fullPhases[phase]}
+		err := e.probe(r.Context(), f.old.src, phase)
+		f.writes = append(f.writes, e)
+		if err != nil {
+			f.record(err)
+			http.Error(w, "publisher probe", http.StatusInternalServerError)
+			return
+		}
+	}
+	rec := httptest.NewRecorder()
+	start := time.Now()
+	f.old.api.ServeHTTP(rec, r)
+	if err := f.capture(r.Context(), q, phase, rec, start); err != nil {
+		f.record(err)
+		http.Error(w, "invalid report", http.StatusInternalServerError)
+		return
+	}
+	for key, values := range rec.Header() {
+		w.Header()[key] = values
+	}
+	w.WriteHeader(rec.Code)
+	if _, err := w.Write(rec.Body.Bytes()); err != nil {
+		f.record(fmt.Errorf("transmit-%T", err))
+	}
+}
+
+var fullDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+func (f *fullWalk) capture(ctx context.Context, q bpChoice, phase int,
+	rec *httptest.ResponseRecorder, start time.Time) error {
+	var v upgradeBriefView
+	n := len(f.views) + len(bpChoices) + 1
+	src := f.old.src
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &v) != nil ||
+		v.BuiltAt.Before(start) || v.BuiltAt.After(time.Now()) || v.StoreError != "" ||
+		!v.Stored || v.StoredAt.IsZero() || v.BriefID != int64(n) || !fullDigest.MatchString(v.Hash) ||
+		v.RequestedDatabase != "shop" || v.Database != src.name || v.TargetDatabase != q.peer ||
+		v.Source.Major != src.major || v.Target.Major != 19 || v.NewestMajor != 19 ||
+		v.Method != q.method || v.Provider != "self-managed" {
+		return fmt.Errorf("report-%d-http-%d", n, rec.Code)
+	}
+	opts := uc.Options{TargetDatabase: q.peer}
+	if q.peer != "" {
+		opts.TargetDB = f.dst.pool
+	}
+	target := uc.Target{Method: q.method, Major: 19, Provider: v.Provider}
+	report, err := uc.Run(ctx, src.pool, target, opts)
+	if err != nil || report.Target != target || report.TargetDatabase != q.peer ||
+		report.Database != src.name || report.SourceMajor != src.major ||
+		report.SourceVersionNum != v.Source.VersionNum {
+		return fmt.Errorf("readiness-%d-%T", n, err)
+	}
+	p := fullPlan{Event: "plan", Phase: fullPhases[phase], Method: v.Method,
+		Peer: v.TargetDatabase, Saved: v.BriefID, Stored: v.Stored,
+		Alias: v.RequestedDatabase, Database: v.Database, Major: v.Source.Major,
+		Target: v.Target.Major,
+		Hash:   [2]string{v.Hash[:32], v.Hash[32:]}}
+	f.record(p.compare(report, v, phase))
+	f.plans = append(f.plans, p)
+	f.views = append(f.views, v)
+	f.wire = append(f.wire, rec.Body.Bytes())
+	return nil
+}
+
+func (p *fullPlan) compare(r uc.Report, v upgradeBriefView, phase int) error {
+	u, hasU := r.Check("U1")
+	ext, hasExt := r.Check("U2")
+	s, hasS := r.Check("U6")
+	p.U1, p.U2, p.U6, p.Total = u.Status, ext.Status, s.Status, u.Total
+	if !hasU || !hasExt || !hasS || !reflect.DeepEqual(v.ReplicaIdentity, &u) ||
+		!reflect.DeepEqual(v.Settings, &s) || u.Incomplete || s.Incomplete ||
+		u.SQLState != "" || s.SQLState != "" || len(s.Rows) != 1 || s.Total != 1 {
+		return fmt.Errorf("wire-readiness-%d", p.Saved)
+	}
+	p.Setting = s.Rows[0]["setting"]
+	for _, row := range u.Rows {
+		switch row["replica_identity"] {
+		case "default":
+			p.Legacy = row["table"]
+		case "full":
+			p.Table, p.Mode, p.Cause = row["table"], "full", row["cause"]
+		}
+	}
+	wantU, wantExt, wantS := uc.Block, uc.Block, uc.Warn
+	if v.Method == uc.PGUpgrade {
+		wantU, wantExt, wantS = uc.Warn, uc.Warn, uc.Block
+	}
+	if v.TargetDatabase == "" {
+		wantExt = uc.Unknown
+	}
+	wantTotal, table, mode, cause := 1, "", "", ""
+	if fullColumns(r.SourceMajor, phase) != "" {
+		wantTotal, table, mode = 2, fullTable, "full"
+		cause = fullOps[phase] + " can fail with an explicit publication column list."
+	}
+	if p.U1 != wantU || p.U2 != wantExt || p.U6 != wantS || p.Total != wantTotal ||
+		len(u.Rows) != wantTotal || p.Legacy != "sage.facts" || p.Table != table ||
+		p.Mode != mode || p.Cause != cause || p.Setting != "on" {
+		return fmt.Errorf("plan-evidence-%d", p.Saved)
+	}
+	return nil
+}
+
+// The inherited database deadline caps both walks at three minutes. Leave ten
+// seconds for history checks. Keep the original subprocess and output bounds.
+func (f *fullWalk) drive(t *testing.T, version string) error {
+	src := f.old.src
+	end, ok := src.ctx.Deadline()
+	if !ok {
+		return errors.New("missing-pair-deadline")
+	}
+	ctx, cancel := context.WithDeadline(src.ctx, end.Add(-10*time.Second))
+	defer cancel()
+	cmd := bpCommand(t, ctx, src.major)
+	cmd.Args[1] = filepath.Join(filepath.Dir(cmd.Args[1]), "brief-full.mjs")
+	var out, diag bpOutput
+	cmd.Stdout, cmd.Stderr = &out, &diag
+	listener, err := net.Listen("tcp4", bpAddress)
+	if err != nil {
+		return fmt.Errorf("listener-%T", err)
+	}
+	server := &http.Server{
+		Handler: f, BaseContext: func(net.Listener) context.Context { return ctx },
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+		WriteTimeout: upgradeReadinessBudget + 5*time.Second, IdleTimeout: 10 * time.Second,
+		ErrorLog: log.New(io.Discard, "", 0),
+	}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(listener) }()
+	runErr := cmd.Run()
+	shutdown, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	if err := server.Shutdown(shutdown); err != nil {
+		return fmt.Errorf("shutdown-%T-close-%T", err, server.Close())
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("serve-%T", err)
+		}
+	case <-shutdown.Done():
+		return errors.New("shutdown-timeout")
+	}
+	if runErr != nil || ctx.Err() != nil {
+		pattern := `^step=[0-9]{1,2} check=[A-Za-z0-9_-]{1,40}$`
+		hint := regexp.MustCompile(pattern).FindString(strings.TrimSpace(diag.buf.String()))
+		return fmt.Errorf("driver-%T %s", runErr, hint)
+	}
+	return f.decode(out.buf.String(), version)
+}
+
+func (f *fullWalk) decode(line, version string) error {
+	s := fullBrowser{PageErrors: -1, HorizontalOverflow: -1}
+	line = strings.TrimSuffix(line, "\n")
+	dec := json.NewDecoder(strings.NewReader(line))
+	dec.DisallowUnknownFields()
+	if strings.ContainsAny(line, "\r\n") || dec.Decode(&s) != nil ||
+		dec.Decode(new(json.RawMessage)) != io.EOF {
+		return errors.New("driver-format")
+	}
+	f.end.Browser, f.end.Version = s.Browser, s.Version
+	f.end.Views, f.end.Readings = s.Views, len(s.Readings)
+	f.end.PageErrors, f.end.HorizontalOverflow = s.PageErrors, s.HorizontalOverflow
+	if s.Browser != "chromium" || s.Version != version || s.PageErrors != 0 ||
+		s.HorizontalOverflow != 0 || s.Views != fullViews || len(s.Readings) != 2*fullViews ||
+		len(f.plans) != fullViews || len(f.writes) != len(fullPhases) {
+		return errors.New("browser-summary")
+	}
+	for i, p := range f.plans {
+		_, phase := fullChoice(i)
+		risk := "ok"
+		if fullColumns(f.end.PG, phase) != "" {
+			risk = [...]string{"U", "D", "UD"}[phase]
+		}
+		for j, width := range []int{390, 1280} {
+			want := fmt.Sprintf("%d-%d-%s-%s-%s-on", p.Saved, width, p.U1, risk, p.U6)
+			if s.Readings[2*i+j] != want {
+				return fmt.Errorf("screen-%d-%d", p.Saved, width)
+			}
+		}
+		f.plans[i].Readings = s.Readings[2*i : 2*i+2]
+	}
+	return nil
+}
+
+func fullKey(i, major int) [4]string {
+	if i < len(bpChoices) {
+		value := "on"
+		if i == 0 {
+			value = "off"
+		}
+		q := bpChoices[i]
+		return [4]string{q.method, q.peer, value, ""}
+	}
+	q, phase := fullChoice(i - len(bpChoices))
+	risk := ""
+	if fullColumns(major, phase) != "" {
+		risk = fullOps[phase]
+	}
+	return [4]string{q.method, q.peer, "on", risk}
+}
+
+// After recovery, compare all twenty typed briefs and the original raw U1/U6 fields.
+// An operation-only change must affect history even though the row count did not move.
+func (f *fullWalk) history(t *testing.T) error {
+	src := f.old.src
+	var views []upgradeBriefView
+	views = append(append(views, f.old.views...), f.views...)
+	var wire [][]byte
+	wire = append(append(wire, f.old.raw...), f.wire...)
+	const count = "SELECT count(*) FROM sage.upgrade_briefs"
+	err := src.pool.QueryRow(src.ctx, count).Scan(&f.end.History)
+	if err != nil || f.end.History != len(views) || len(wire) != len(views) {
+		return fmt.Errorf("history-count-%T", err)
+	}
+	const query = `SELECT brief->'replica_identity' = $3::jsonb->'replica_identity'
+        AND brief->'settings' = $3::jsonb->'settings', brief->>'database'
+        FROM sage.upgrade_briefs WHERE database=$1 AND target_major=19 AND id=$2`
+	for i, v := range views {
+		var same bool
+		var database string
+		row := src.pool.QueryRow(src.ctx, query, src.name, v.BriefID, string(wire[i]))
+		err := row.Scan(&same, &database)
+		b := opView{Brief: v.Brief, ID: v.BriefID, Stored: &v.Stored, StoredAt: v.StoredAt}
+		if err != nil || !same || database != src.name || !src.matches(t, b) {
+			return fmt.Errorf("saved-content-%d-%T", v.BriefID, err)
+		}
+		for j, earlier := range views[:i] {
+			equal := fullKey(i, src.major) == fullKey(j, src.major)
+			if (earlier.Hash == v.Hash) != equal {
+				return fmt.Errorf("hash-%d-%d", earlier.BriefID, v.BriefID)
+			}
+		}
+		if i >= f.end.Prior {
+			f.plans[i-f.end.Prior].StoredDatabase = database
+			f.plans[i-f.end.Prior].Matched = true
+		}
+		f.end.Rechecked++
+	}
+	return nil
+}
+
+func (f *fullWalk) stable(t *testing.T, catalog opCatalog, before string) {
+	src, dst := f.old.src, f.dst
+	catalog.unchanged(t, src, dst)
+	const clean = `SELECT to_regclass('public."Parcel  Ledger"') IS NULL
+        AND to_regprocedure('public.walk_probe(integer)') IS NULL
+        AND NOT EXISTS (SELECT FROM pg_publication WHERE pubname='walk_changes')`
+	err := dst.pool.QueryRow(dst.ctx, clean).Scan(&f.end.PeerClean)
+	if err != nil || !f.end.PeerClean {
+		f.record(fmt.Errorf("receiver-%T", err))
+	}
+	f.end.Unchanged = bpRow(t, src) == before &&
+		opStamp(t, src.pool.QueryRow(src.ctx, opIdentitySQL)) == src.opIdentity &&
+		opStamp(t, dst.pool.QueryRow(dst.ctx, opIdentitySQL)) == dst.opIdentity
+	if !f.end.Unchanged {
+		f.record(errors.New("source-or-pair-changed"))
+	}
+}
+
+func fullEmit(t *testing.T, value any) {
+	data, err := json.Marshal(value)
+	if err != nil || len(data) > 896 {
+		t.Fatalf("invalid FULL receipt size %d: %T", len(data), err)
+	}
+	t.Logf("BRIEFPAGE_FULL %s", data)
+}
+
+func (f *fullWalk) emit(t *testing.T) {
+	for _, w := range f.writes {
+		fullEmit(t, w)
+		for _, p := range f.plans {
+			if p.Phase == w.Phase {
+				fullEmit(t, p)
+			}
+		}
+	}
+	s := &f.end
+	s.Complete = !t.Failed() && len(s.Errors) == 0 && s.Unchanged && s.PeerClean &&
+		s.Views == fullViews && s.Prior == len(bpChoices) && s.Rechecked == s.Prior+fullViews
+	if !s.Complete && len(s.Errors) == 0 {
+		s.Errors = append(s.Errors, "incomplete-walk")
+	}
+	fullEmit(t, s)
+	if !s.Complete {
+		t.Error("incomplete FULL browser evidence")
+	}
+}
+
+// Serial by design. A parallel writer would invalidate the ordered revision oracle.
+// The original seven choices already cover a missing and a wrong-major peer.
+func bpRunFull(t *testing.T, p *bpTraffic, dst opDatabase, c opCatalog, before string,
+	earlier bpEvidence) {
+	f := fullWalk{old: p, dst: dst, end: fullSummary{Event: "summary", Primary: earlier.Primary,
+		PG: p.src.major, SourceID: p.src.id, PeerID: dst.id, Prior: len(p.views), Errors: []string{},
+		PageErrors: -1, HorizontalOverflow: -1}}
+	err := fullSeed(p.src)
+	if err == nil {
+		err = f.drive(t, earlier.Browser.Version)
+	}
+	if !f.mu.TryLock() {
+		t.Fatal("FULL request still active after browser shutdown")
+	}
+	defer f.mu.Unlock()
+	defer f.emit(t)
+	f.record(err)
+	f.record(f.history(t))
+	f.stable(t, c, before)
+}

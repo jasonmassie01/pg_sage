@@ -286,6 +286,12 @@ build_brief_page() {
   [[ ! -e "$tables" ]]
   cp "$files/brief_publication_test.go.txt" "$tables"
   cp "$files/brief_page_test.go.txt" "$overlay"
+  local full=sidecar/internal/api/brief_full_test.go
+  local writes=sidecar/internal/api/brief_full_writes_test.go
+  [[ ! -e "$full" && ! -e "$writes" && ! -e sidecar/web/brief-full.mjs ]]
+  cp "$files/brief_full_test.go.txt" "$full"
+  cp "$files/brief_full_writes_test.go.txt" "$writes"
+  cp "$files/brief-full.mjs" sidecar/web/
   mkdir sidecar/web/brief-view sidecar/web/brief-capture
   cp "$files/brief-index.html" sidecar/web/brief-view/index.html
   cp "$files/brief-entry.jsx" sidecar/web/brief-view/entry.jsx

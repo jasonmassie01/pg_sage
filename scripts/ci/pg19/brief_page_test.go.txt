@@ -483,4 +483,5 @@ func TestPG19BriefPage(t *testing.T) {
 	}
 	t.Logf("BRIEFPAGE %s", data)
 	t.Logf("BRIEFPAGE_U1 %s", readings)
+	bpRunFull(t, &p, dst, c, before, e)
 }

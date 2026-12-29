@@ -1,0 +1,159 @@
+//go:build linux
+
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+const fullTable = `public."Parcel  Ledger"`
+
+var fullPhases = [...]string{"update", "delete", "both", "restored"}
+var fullOps = [...]string{"UPDATE", "DELETE", "UPDATE and DELETE", "UPDATE and DELETE"}
+
+type fullWrite struct {
+	Op, Code   string
+	Affected   int64
+	Rows       string
+	ColumnList bool
+}
+
+type fullWrites struct {
+	Event, Phase, Table string
+	Full                bool
+	Publish, Columns    string
+	Writes              []fullWrite
+}
+
+func fullSeed(src opDatabase) error {
+	for _, stmt := range []string{
+		`CREATE TABLE public."Parcel  Ledger" (batch int NOT NULL, amount int NOT NULL)`,
+		`ALTER TABLE public."Parcel  Ledger" REPLICA IDENTITY FULL`,
+		`CREATE PUBLICATION walk_changes FOR TABLE public."Parcel  Ledger"
+             WITH (publish = 'update')`,
+	} {
+		if _, err := src.pool.Exec(src.ctx, stmt); err != nil {
+			return fmt.Errorf("seed-%T", err)
+		}
+	}
+	if src.major >= 15 {
+		const list = `ALTER PUBLICATION walk_changes SET TABLE public."Parcel  Ledger"
+            (batch, amount)`
+		if _, err := src.pool.Exec(src.ctx, list); err != nil {
+			return fmt.Errorf("list-%T", err)
+		}
+	}
+	return nil
+}
+
+func fullColumns(major, phase int) string {
+	if major >= 15 && phase != 3 {
+		return "1 2"
+	}
+	return ""
+}
+
+// Inspect the real membership and the columns, including an explicit list of both.
+// Only PG15 and later have the membership column vector.
+func (e *fullWrites) setup(ctx context.Context, src opDatabase, phase int) error {
+	change := [...]string{"",
+		`ALTER PUBLICATION walk_changes SET (publish = 'delete')`,
+		`ALTER PUBLICATION walk_changes SET (publish = 'update, delete')`,
+		`ALTER PUBLICATION walk_changes SET TABLE public."Parcel  Ledger"`,
+	}
+	if phase != 0 {
+		if _, err := src.pool.Exec(ctx, change[phase]); err != nil {
+			return fmt.Errorf("publication-change-%T", err)
+		}
+	}
+	const query = `SELECT format('%I.%I', n.nspname, c.relname),
+        c.relreplident='f' AND c.relkind='r' AND c.relpersistence='p' AND NOT c.relispartition,
+        concat_ws(' and ', CASE WHEN p.pubupdate THEN 'UPDATE' END,
+            CASE WHEN p.pubdelete THEN 'DELETE' END)
+      FROM pg_publication p JOIN pg_publication_rel r ON r.prpubid=p.oid
+      JOIN pg_class c ON c.oid=r.prrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE p.pubname='walk_changes' AND NOT p.puballtables AND NOT p.pubinsert
+        AND NOT p.pubtruncate AND c.oid=to_regclass($1)`
+	err := src.pool.QueryRow(ctx, query, fullTable).Scan(&e.Table, &e.Full, &e.Publish)
+	if src.major >= 15 && err == nil {
+		const cols = `SELECT coalesce(r.prattrs::text,'')
+            FROM pg_publication_rel r JOIN pg_publication p ON p.oid=r.prpubid
+            WHERE p.pubname='walk_changes' AND r.prrelid=to_regclass($1)`
+		err = src.pool.QueryRow(ctx, cols, fullTable).Scan(&e.Columns)
+	}
+	if err != nil || e.Table != fullTable || !e.Full || e.Publish != fullOps[phase] ||
+		e.Columns != fullColumns(src.major, phase) {
+		return fmt.Errorf("publication-state-%T", err)
+	}
+	return nil
+}
+
+func (w *fullWrite) execute(ctx context.Context, src opDatabase, stmt string, args ...any) error {
+	tag, err := src.pool.Exec(ctx, stmt, args...)
+	w.Code, w.Affected = "ok", tag.RowsAffected()
+	if err != nil {
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) {
+			return fmt.Errorf("write-%T", err)
+		}
+		w.Code = pg.Code
+		detail := strings.ToLower(pg.Message + " " + pg.Detail)
+		w.ColumnList = strings.Contains(detail, "column list") &&
+			strings.Contains(detail, "replica identity")
+	}
+	const rows = `SELECT coalesce(string_agg(batch::text || '=' || amount::text, ','
+        ORDER BY batch, amount), '') FROM public."Parcel  Ledger"`
+	if err := src.pool.QueryRow(ctx, rows).Scan(&w.Rows); err != nil {
+		return fmt.Errorf("read-rows-%T", err)
+	}
+	return nil
+}
+
+// Keep rejected rows in place for the next phase. Recovery must change and then
+// remove those same rows. Each statement commits separately on the disposable source.
+func (e *fullWrites) probe(ctx context.Context, src opDatabase, phase int) error {
+	if err := e.setup(ctx, src, phase); err != nil {
+		return err
+	}
+	rows := [4][3]string{
+		{"1=10", "1=10", ""},
+		{"2=10", "2=11", "2=11"},
+		{"2=11,3=10", "2=11,3=10", "2=11,3=10"},
+		{"2=11,3=10,4=10", "2=12,3=11,4=11", ""},
+	}
+	counts := [4][3]int64{{1, 0, 1}, {1, 1, 0}, {1, 0, 0}, {1, 3, 3}}
+	if src.major == 14 {
+		rows[phase] = [3]string{fmt.Sprintf("%d=10", phase+1), fmt.Sprintf("%d=11", phase+1), ""}
+		counts[phase] = [3]int64{1, 1, 1}
+	}
+	for i, stmt := range []string{
+		`INSERT INTO public."Parcel  Ledger" VALUES ($1, 10)`,
+		`UPDATE public."Parcel  Ledger" SET amount = amount + 1`,
+		`DELETE FROM public."Parcel  Ledger"`,
+	} {
+		op := []string{"INSERT", "UPDATE", "DELETE"}[i]
+		var args []any
+		if i == 0 {
+			args = append(args, phase+1)
+		}
+		w := fullWrite{Op: op}
+		err := w.execute(ctx, src, stmt, args...)
+		e.Writes = append(e.Writes, w)
+		if err != nil {
+			return err
+		}
+		want := fullWrite{Op: op, Code: "ok", Rows: rows[phase][i], Affected: counts[phase][i]}
+		if want.Affected == 0 {
+			want.Code, want.ColumnList = "42P10", true
+		}
+		if w != want {
+			return fmt.Errorf("unexpected-%s-%s", e.Phase, op)
+		}
+	}
+	return nil
+}
