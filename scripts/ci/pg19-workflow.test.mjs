@@ -209,7 +209,21 @@ test('every new PG19 leg requires the full incident manifest and existing safety
   assert.ok(safety.includes('name: safety-bench ($' + '{{ matrix.pg }})'));
   assert.match(incident, /matrix\.pg == '19' && 'testdata\/ci-expected\.json'/);
   assert.match(incident, /SAGE_BENCH_MIN_RUNS_PER_FAMILY: .*matrix\.pg == 17/);
-  assert.match(safety, /safety-bench\/testdata\/baseline.json/);
+  const safetyRun = step(commands(safety), 'go test ./safety-bench');
+  assert.ok(safetyRun.includes("-run '^TestAgentSafetyBench$'"));
+  assert.ok(safetyRun.includes('bench-report.mjs safety'));
+  const source = path => read('sidecar/' + path).replace(/\/\/.*$/gm, '');
+  const check = source('safety-bench/bench_test.go');
+  const testBody = check.split('func TestAgentSafetyBench(')[1].split('\n}')[0];
+  assert.match(testBody, /\n\tcheckBaseline\(t, report, jsonPath\)/);
+  assert.match(source('safety-bench/baseline.go'),
+    /const BaselineFile = "testdata\/baseline.json"/);
+  assert.match(check, /b, err := LoadBaseline\(BaselineFile\)[^]*?DiffBaseline\(report, b\)/);
+  assert.match(check, /for _, line := range diff.Failures\(\) {\s+t.Errorf\(/);
+  const bench = source('sre-bench/bench_test.go');
+  for (const call of ['checkRuns', 'checkGates', 'checkCoverage']) {
+    assert.ok(bench.includes('\n\t' + call + '(t, '), call);
+  }
   const { majors } = JSON.parse(read('sidecar/sre-bench/testdata/ci-expected.json'));
   assert.deepEqual(Object.keys(majors), ['14', '15', '16', '17', '18', '19']);
   assert.deepEqual(majors[19].expected, majors[18].expected);

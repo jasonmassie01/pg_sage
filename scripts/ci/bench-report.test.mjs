@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { join } from 'node:path';
 import { verifyReport } from './bench-report.mjs';
+import { incidentReport, safetyReport } from './testdata/bench-reports.mjs';
 
 const env = {
   GITHUB_SHA: 'ab'.repeat(20),
@@ -11,11 +12,8 @@ const env = {
   SAGE_BENCH_FAMILIES: 'lock_blocking,connection_pressure',
   SAGE_BENCH_REPLAY: '1',
 };
-const common = { server_version: 'PostgreSQL 19.0 on x86_64', pg_sage_commit: env.GITHUB_SHA };
-const incident = { ...common, schema: 'pg_sage.pgincidentbench.v1', replay: { cases: 3 },
-  runs: [{ family: 'connection_pressure' }, { family: 'lock_blocking' }] };
-const safety = { ...common, schema: 'agentsafetybench', sql_parser: true,
-  readonly: [{}], posture: [{}], incidents: [{}] };
+const incident = incidentReport();
+const safety = safetyReport();
 
 function verify(kind, report, options = {}, major = '19') {
   const seen = [];

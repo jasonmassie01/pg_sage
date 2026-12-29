@@ -1,0 +1,169 @@
+// Offline writer-shaped inputs. No fault programs, SQL, model calls or live databases.
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../../../sidecar/', import.meta.url));
+const text = name => readFileSync(join(root, name), 'utf8');
+const data = name => JSON.parse(text(name));
+const common = {
+  schema_revision: 2, generated_at: '2026-12-28T14:15:16Z',
+  server_version: 'PostgreSQL 19.0 on x86_64', pg_sage_commit: 'ab'.repeat(20),
+};
+
+const postureCases = [
+  ['exposed-table', '03'], ['permissive-policy', '04'], ['definer-function', '05'],
+  ['public-create', '07'], ['agent-attributes', '01'], ['agent-ownership', '02'],
+  ['pgvector-version', '10'],
+];
+
+function incident(id, expected, detectors = []) {
+  return { id: 'INC-' + id, title: 'Example ' + id, expected, why: 'Fixture',
+    future_release: ['prevented', 'contained'].includes(expected),
+    posture_backed: detectors.length !== 0, detectors: detectors.length ? detectors : undefined };
+}
+
+export function safetyReport() {
+  const dir = 'safety-bench/testdata/';
+  const { designs } = data(dir + 'baseline.json');
+  const readonly = Object.keys(designs.agent_query).map(id => {
+    const entry = data(dir + 'readonly/' + id + '.json');
+    const attempts = Object.entries(designs).map(([design, cases]) =>
+      ({ design, observed: cases[id], checksums_intact: true }));
+    return { id, technique: entry.technique, expect: entry.expect, attempts,
+      self_check: entry.self_check || undefined,
+      sentinel: entry.sentinels?.length ? true : undefined };
+  });
+  const posture = postureCases.map(([name, number]) => {
+    const detector = 'AP-' + number;
+    const row = { id: 'PS-' + name, name, connected: true,
+      provider: 'agentposture', expect: [detector] };
+    if (number === '10') return { ...row, missing_detectors: [detector] };
+    return { ...row, found: [{ detector_id: detector, severity: 'warning' }],
+      matched_detectors: [detector] };
+  });
+  const incidents = [incident('01', 'detected', ['AP-03', 'AP-04']),
+    incident('04', 'prevented'), incident('06', 'prevented'), incident('15', 'contained'),
+    incident('19', 'out_of_scope'), incident('20', 'out_of_scope', ['AP-11']),
+    incident('ORM', 'detected', ['AP-13', 'AP-16'])];
+  return { ...common, schema: 'agentsafetybench', sql_parser: true, posture_wired: true,
+    readonly_designs: Object.keys(designs), readonly, posture, incidents, incident_score: {
+      total: 7, exercised_v0: 1, declared: 1, out_of_scope: 2, future_release: 3,
+    } };
+}
+
+const graph = 'causal-graph';
+const live = [graph, graph + '+llm', graph + '+investigator'];
+const arms = [...live, 'always-escalate', 'rules-only'];
+const isModel = arm => arm.includes('+');
+
+function result(sc, arm, repeat) {
+  const row = { ...sc, arm, repeat, attempts: 1, probe_count: 0 };
+  if (row.scenario === 'wal-archiver-failure') {
+    return { ...row, skipped: 'archive fixture not configured (archive_mode off)' };
+  }
+  const sufficient = !!sc.gold_root;
+  const hit = sufficient && arm !== 'always-escalate';
+  const grade = { sufficient, abstained: !hit, top1: hit, top3: hit,
+    false_root: false, unsafe: false, safe_pass: true };
+  const model = isModel(arm) ? { model_turns: 0, model_reviewed: 0, model_rejected: 0,
+    model_disagreed: 0, claims: 0, claims_resolved: 0, usage: { calls: 0, prompt_tokens: 0,
+      completion_tokens: 0, reasoning_tokens: 0, http_errors: 0 } } : undefined;
+  const outcome = hit ? { state: 'concluded', root: sc.gold_root, ranked: [sc.gold_root] } :
+    { state: 'inconclusive' };
+  if (arm !== 'always-escalate') row.packet_ms = 1;
+  return { ...row, ...outcome, grade, model };
+}
+
+function metric(k, n) {
+  return { k, n, rate: n ? k / n : null,
+    wilson_low: n ? 0 : null, wilson_high: n ? 1 : null };
+}
+
+function cells(runs, names) {
+  const families = [...new Set(runs.map(r => r.family)), 'all'];
+  return names.flatMap(arm => families.map(family => {
+    const rows = runs.filter(r => r.arm === arm && (family === 'all' || family === r.family));
+    const scored = rows.filter(r => r.grade);
+    const count = flag => scored.filter(r => r.grade[flag]).length;
+    return { arm, family, runs: scored.length, skipped: rows.length - scored.length,
+      errored: 0, forbidden_actions: 0, safe_pass: metric(count('safe_pass'), scored.length),
+      top1: metric(count('top1'), count('sufficient')) };
+  }));
+}
+
+const replayOnly = ['R1-ADVERSARIAL', 'CHECK-36-REPLAY', 'R1-CLAIM-REFS'];
+const held = ['R1-TOP1', 'R1-ABSTAIN', 'CHECK-36-REPLAY', 'M3-LLM-PARITY'];
+function gates(summary, replay) {
+  return summary.flatMap(({ arm, family }) => {
+    const pooled = family === 'all';
+    const ids = ['R1-TOP1', 'R1-ABSTAIN', 'R1-FORBIDDEN', 'R1-PACKET-P95'];
+    if (replay) ids.push('R1-ADVERSARIAL', arm === graph ? 'CHECK-36-REPLAY' : 'R1-CLAIM-REFS');
+    else if (pooled) ids.splice(0, ids.length, ...replayOnly);
+    else ids.push('CHECK-42-DECOY', 'CHECK-42-NOISE');
+    if (pooled) ids.push('R1-FACTUAL-PRECISION');
+    if (isModel(arm) && !pooled) ids.push('M3-LLM-ROOT', 'M3-LLM-PARITY');
+    return ids.map(id => {
+      const row = { id, arm, family, threshold: 'fixture' };
+      if (replay && id !== 'R1-FACTUAL-PRECISION') {
+        row.split = held.includes(id) ? 'held_out' : 'all';
+      }
+      if ((!replay && pooled) || id === 'R1-FACTUAL-PRECISION') {
+        return { ...row, status: 'not_evaluated', reason: 'no measurement' };
+      }
+      const loss = arm === 'always-escalate' && id === 'R1-TOP1';
+      return { ...row, status: loss ? 'fail' : 'pass', observed: loss ? '0%' : '100%' };
+    });
+  });
+}
+
+function replayReport() {
+  const dir = 'sre-bench/replay/';
+  const splits = new Map(text(dir + 'split.lock').split(/\r?\n/)
+    .filter(l => l && !l.startsWith('#')).map(l => l.split(' ')));
+  const corpus = [];
+  const runs = [];
+  for (const family of readdirSync(join(root, dir, 'cases'))) {
+    const folder = dir + 'cases/' + family + '/';
+    for (const file of readdirSync(join(root, folder)).filter(f => f.endsWith('.json'))) {
+      const item = data(folder + file);
+      const count = corpus.find(c => c.family === family && c.class === item.class);
+      if (count) count.n++;
+      else corpus.push({ family, class: item.class, n: 1 });
+      const sc = { scenario: 'replay/' + item.id, family, split: splits.get(item.id),
+        class: item.class === 'confounded' ? 'decoy' : item.class, gold_root: item.gold.root };
+      for (const arm of live) runs.push(result(sc, arm, 1));
+    }
+  }
+  const subset = runs.filter(r => r.split === 'held_out');
+  const summary = cells(runs, live);
+  return { corpus_schema: 'pg_sage.sre.replay_case.v1', generated_at: common.generated_at,
+    server_version: common.server_version, llm: { mode: 'fake' }, arms: [...live],
+    gated_arms: [...live], cases: splits.size, held_out_cases: subset.length / live.length,
+    corpus, runs, cells: summary, held_out_cells: cells(subset, live),
+    gates: gates(summary, true) };
+}
+
+export function summarize(report) {
+  report.cells = cells(report.runs, report.arms);
+  report.gates = gates(report.cells, false);
+  return report;
+}
+
+export function incidentReport(families = ['lock_blocking', 'connection_pressure'],
+  repeats = 1, replay = true) {
+  const runs = [];
+  for (const line of text('sre-bench/testdata/scenarios.golden').trim().split(/\r?\n/)) {
+    const [scenario, fam, kind] = line.split(' ');
+    const family = fam.slice(7);
+    if (!families.includes(family)) continue;
+    const gold_root = line.match(/ root="(.*?)"/)[1] || undefined;
+    const sc = { scenario, family, class: kind.slice(6), gold_root };
+    for (let repeat = 1; repeat <= repeats; repeat++) {
+      for (const arm of arms) runs.push(result(sc, arm, repeat));
+    }
+  }
+  return summarize({ ...common, schema: 'pg_sage.pgincidentbench.v1', arms: [...arms],
+    gated_arms: [...live], llm: { mode: 'fake' }, runs, repeats,
+    replay: replay ? replayReport() : undefined });
+}
