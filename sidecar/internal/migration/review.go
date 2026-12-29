@@ -134,7 +134,7 @@ func Review(ctx context.Context, q catalogread.Querier, sql string,
 		threshold = defaultDDLRowThreshold
 	}
 	cls, _ := ClassifyStatements(ctx, nil, sql, version) // no catalog: no error
-	reviewConflictReads(&cls, version)
+	reviewDataChanges(&cls, version)
 	ra := newQuerierAssessor(q, threshold, reviewLog(o.Log))
 	rep := Report{Static: q == nil, PGVersion: version, RowThreshold: threshold,
 		Statements: []StatementReview{}}

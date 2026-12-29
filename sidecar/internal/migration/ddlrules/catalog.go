@@ -27,6 +27,12 @@ func Catalog() []Rule {
 		Description:     "ON CONFLICT DO SELECT can insert a new row.",
 		SafeAltTemplate: "Test both insert and conflict paths with concurrent writers",
 	})
+	rules = append(rules, Rule{
+		ID: "copy_input", LockLevel: "ROW EXCLUSIVE",
+		Description: "A missing field or a constraint violation can still stop the load.",
+		SafeAltTemplate: "Load a staging table first. Check header lines, rejected rows, " +
+			"null counts and constraints against the input.",
+	})
 	return rules
 }
 

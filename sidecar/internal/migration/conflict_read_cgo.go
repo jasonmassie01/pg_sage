@@ -9,8 +9,9 @@ import (
 )
 
 // This adds advice only. Leave uncertain input on the original review path.
-func reviewConflictReads(batch *Classification, version int) {
-	if serverMajor(version) != 19 || batch.Untokenizable {
+func reviewDataChanges(batch *Classification, version int) {
+	major := serverMajor(version)
+	if major < 17 || major > 19 || batch.Untokenizable || batch.Degraded {
 		return
 	}
 	for i := range batch.Statements {
@@ -18,7 +19,10 @@ func reviewConflictReads(batch *Classification, version int) {
 		if st.Status != StatementUnrecognized || len(st.Classifications) > 0 {
 			continue
 		}
-		action, ok := conflictRead(st.Statement)
+		action, ok := copyInput(st.Statement, major)
+		if !ok && major == 19 {
+			action, ok = conflictRead(st.Statement)
+		}
 		if !ok {
 			continue
 		}
