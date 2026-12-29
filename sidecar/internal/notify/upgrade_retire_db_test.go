@@ -90,3 +90,48 @@ func TestUpgradeRetirementGeneration(t *testing.T) {
 		t.Fatalf("exact generation was not silently closed: %+v", got)
 	}
 }
+
+// Simulate a worker dying after a reminder was leased. The replacement must
+// check the route again, including when the channel was paused in between.
+func TestUpgradeRetirementLeasedReminder(t *testing.T) {
+	for _, retire := range []bool{false, true} {
+		t.Run(map[bool]string{false: "current", true: "retired"}[retire], func(t *testing.T) {
+			o, seq := newOutboxDB(t, 200, 200)
+			d, ctx := o.dispatcher(t), t.Context()
+			opening, closed := upgradePair("U5")
+			if got, err := d.Submit(ctx, opening); err != nil || got.Enqueued != 1 {
+				t.Fatalf("submit opening: %+v, %v", got, err)
+			}
+			if got, err := d.DrainOutbox(ctx); err != nil || got.Sent != 1 {
+				t.Fatalf("send opening: %+v, %v", got, err)
+			}
+			o.clock.Advance(2 * time.Hour)
+			if n, err := d.queueReminders(ctx, o.clock.Now()); err != nil || n != 1 {
+				t.Fatalf("wanted one repeat, got %d: %v", n, err)
+			}
+			rows, err := o.store.ClaimDue(ctx, o.clock.Now(), 1)
+			if err != nil || len(rows) != 1 || rows[0].DedupKey != opening.DedupKey {
+				t.Fatalf("leased reminder: %d rows, %v", len(rows), err)
+			}
+			setUpgradeChannel(t, o, false)
+			want, sends := DrainResult{Sent: 1}, 2
+			if retire {
+				submitQuietRetirement(t, o.dispatcher(t), closed)
+				want, sends = DrainResult{Cancelled: 1}, 1
+			}
+			setUpgradeChannel(t, o, true)
+			o.clock.Advance(outboxLease + time.Second)
+			if got, err := o.dispatcher(t).DrainOutbox(ctx); err != nil || got != want {
+				t.Errorf("recovered %+v, want %+v: %v", got, want, err)
+			}
+			if hits, ok := seq.counts(); hits != sends || ok != sends {
+				t.Errorf("expected %d deliveries, got %d hits, %d accepted", sends, hits, ok)
+			}
+			const busy = "SELECT count(*) FROM sage.notification_outbox WHERE channel_id=$1" +
+				" AND status IN ('pending','sending')"
+			if n := o.count(t, busy); n != 0 {
+				t.Fatalf("left %d entries waiting", n)
+			}
+		})
+	}
+}
