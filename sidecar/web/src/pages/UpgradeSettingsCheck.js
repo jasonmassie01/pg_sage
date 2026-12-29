@@ -41,10 +41,30 @@ function validTable(row) {
   return text(row?.table) && ['default', 'nothing'].includes(row.replica_identity)
 }
 
+// The first step lists check IDs, even on older plans without table details.
+// Treat U1 as a whole word so another check such as U10 cannot match.
+function tableSummaryMatches({ blockers, checklist }) {
+  const blocked = Array.isArray(blockers?.items) &&
+    blockers.items.some(item => item?.check === 'U1')
+  const unresolved = Array.isArray(blockers?.unknown_checks) &&
+    blockers.unknown_checks.includes('U1')
+  const risk = blocked || unresolved
+  if (risk && blockers.summary === 'no blockers found') return false
+  if (!Array.isArray(checklist)) return !checklist
+  return checklist.every(step => {
+    if (step?.step !== 'resolve_blockers') return true
+    if (!text(step.detail)) return false
+    return risk ? step.detail !== 'no blockers found' : !/\bU1\b/.test(step.detail)
+  })
+}
+
 export function consistentTables(result) {
   const check = result.replica_identity
+  if (!tableSummaryMatches(result)) return false
   if (!consistentCheck(result, check, 'U1', validTable)) return false
   if (!check?.total) return true
+  const names = new Set(check.rows.map(row => row.table))
+  if (names.size !== check.rows.length) return false
   const inPlace = !result.method || result.method === 'pg_upgrade'
   return check.status === (inPlace ? 'warn' : 'block')
 }
