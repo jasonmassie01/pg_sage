@@ -18,6 +18,7 @@ const choices = [
 const audit = {
   browser: 'chromium', version: '', major, views: 0, mixed: 0, unknown: 0, warn: 0,
   pageErrors: 0, horizontalOverflow: 0, methods: [], readings: [],
+  publications: [],
 }
 let step = 0
 let stage = 'setup'
@@ -147,9 +148,61 @@ function routineCheck(b) {
   return row
 }
 
+function publicationAdvice(reason, physical) {
+  requireValue(typeof reason === 'string' && /\b1 table\b/i.test(reason) &&
+    !/\b1 table (have|lack|are)\b/i.test(reason), 'u1-count')
+  const text = reason.toLowerCase()
+  const sentences = text.split(/[.!?]\s+/)
+  const risk = sentences.some(s => /\bupdates?\b/.test(s) && /\bdeletes?\b/.test(s) &&
+    /fail|reject|error|refus|block/.test(s))
+  requireValue(risk && text.includes('replica identity') && text.includes('publish'), 'u1-writes')
+  const inserts = sentences.some(s => /\binserts?\b/.test(s) &&
+    /succeed|work|possible|allow|accept|continue|go through/.test(s))
+  const denial = /\binserts?\s+(cannot|can't|never|will not|can not|do(es)? not|must fail)\b/
+  requireValue(inserts && !denial.test(text), 'u1-inserts')
+  const precheck = /\b(stop|fail|block)\w* ((at|in|during) )?(its |the )?pre[- ]?checks?/
+  requireValue(!precheck.test(text) && !text.includes('would stop at them'), 'u1-precheck')
+  requireValue(/\b(full|primary key)\b/.test(text) && /copy|clone|rehears/.test(text) &&
+    /verify|test|rehears|check|confirm|validat/.test(text), 'u1-remedy')
+  if (physical) {
+    requireValue(text.includes('pg_upgrade') &&
+      /cop(y|ies)|carr(y|ies)|in.place|physical|proceed/.test(text), 'u1-physical')
+  }
+}
+
+// The source fixture gives rx_data and upgrade_briefs keys. Only sage.facts lacks one.
+// Its identity and count are independent of the extension comparison, even at step 6.
+function publicationCheck(b) {
+  const c = b.replica_identity
+  const physical = b.method === inPlace
+  requireValue(c?.id === 'U1' && c.status === (physical ? 'warn' : 'block'), 'u1-verdict')
+  requireValue(c.title === 'Tables without a primary key or replica identity' &&
+    c.total === 1 && Array.isArray(c.rows) && c.rows.length === 1 &&
+    (c.incomplete === undefined || c.incomplete === false) &&
+    (c.sqlstate === undefined || c.sqlstate === '') && !c.skipped?.length, 'u1-coverage')
+  const [row] = c.rows
+  requireValue(row?.table === 'sage.facts' && row.replica_identity === 'default', 'u1-source')
+  publicationAdvice(c.reason, physical)
+  const blocks = b.blockers.items.filter(item => item.check === 'U1')
+  requireValue(blocks.length === Number(!physical) &&
+    !(b.blockers.unknown_checks ?? []).includes('U1'), 'u1-class')
+  if (!physical) {
+    const [item] = blocks
+    requireValue(item.title === c.title && item.reason === c.reason &&
+      item.total === c.total, 'u1-blocker')
+  }
+  const first = b.checklist?.[0]
+  requireValue(b.checklist?.length === 7 && first?.step === 'resolve_blockers' &&
+    first.order === 1 && first.owner === 'operator', 'u1-steps')
+  const label = 'U1 ' + c.title + ' (1)'
+  requireValue((first.detail.match(/\bU1\b/g) ?? []).length === blocks.length &&
+    first.detail.includes(label) === !physical, 'u1-first')
+  return { c, row, label, physical }
+}
+
 // Walk real text nodes so a tooltip, a closed disclosure or a clipped row cannot stand in
 // for readable evidence. The page itself can scroll vertically.
-function visibleGroups() {
+function visibleGroups(root = document.body) {
   const groups = []
   function inside(rect, element) {
     if (rect.left < -1 || rect.right > document.documentElement.clientWidth + 1) return false
@@ -179,7 +232,7 @@ function visibleGroups() {
     if (text) groups.push(text)
     return text
   }
-  return { all: read(document.body), groups }
+  return { all: read(root), groups }
 }
 
 async function settingsEvidence(page, b, shown, width) {
@@ -210,6 +263,52 @@ async function settingsEvidence(page, b, shown, width) {
       text.replaceAll('1 more to review', ''))), 'u6-visible-warning')
   }
   audit.readings.push([b.brief_id, width, c.status, values[0]].join('-'))
+  return { all, groups }
+}
+
+function publicationRow(screen, check) {
+  const { c, row, physical } = check
+  const { all, groups } = screen
+  requireValue(all.split(row.table).length === 2, 'u1-table-count')
+  const qualified = /(?<![\p{L}\p{N}_$".])sage\.facts(?![\p{L}\p{N}_$".])/u
+  const unrelated = /Plan an upgrade|What blocks it|pg_sage will not perform|walk_probe|astra_patch/
+  const local = groups.filter(text => qualified.test(text) && !unrelated.test(text))
+  // A generic title, reason or an unrelated default control is not a row explanation.
+  const fields = local.map(text => text.replaceAll(c.reason, '').replaceAll(c.title, ''))
+  const missing = /(no|without|missing|lacks?) (a )?primary key|primary key (is )?(absent|missing)/i
+  const pair = fields.find(text => qualified.test(text) && /\bdefault\b/i.test(text) &&
+    missing.test(text) && !/\bnothing\b/i.test(text))
+  requireValue(pair, 'u1-visible-mode')
+  const contrary = physical ? /\b(blocker|blocked|blocks this upgrade)\b/i : /\bwarn(ing)?\b/i
+  requireValue(!fields.some(text => contrary.test(text)), 'u1-visible-conflict')
+  if (physical) {
+    const warning = /\b(warn(?:ing)?|review|needs attention|caution)\b/i
+    requireValue(local.some(text => text.includes(c.reason) && warning.test(text)),
+      'u1-visible-warning')
+  }
+  return [pair.match(qualified)[0], pair.match(/\bdefault\b/i)[0].toLowerCase()]
+}
+
+async function publicationEvidence(page, b, shown, width, screen) {
+  stage = 'u1-browser'
+  const check = publicationCheck(b)
+  const { c, label, physical } = check
+  const { all } = screen
+  requireValue(all.includes(c.reason), 'u1-visible-advice')
+  const [table, mode] = publicationRow(screen, check)
+  const blockers = await section(page, 'What blocks it').evaluate(visibleGroups)
+  const first = await section(page, 'Steps').getByRole('listitem').first().evaluate(visibleGroups)
+  requireValue(blockers.all.split(c.reason).length === (physical ? 1 : 2) &&
+    shown.blockers.includes(c.reason) === !physical, 'u1-visible-blocker')
+  if (physical) {
+    requireValue(!blockers.all.includes(c.title) && !/\bU1\b/.test(blockers.all), 'u1-old-block')
+  }
+  requireValue(shown.first.includes(b.checklist[0].detail) &&
+    first.all.includes(label) === !physical &&
+    (shown.text.match(/\bU1\b/g) ?? []).length === Number(!physical), 'u1-visible-first')
+  requireValue(!/not checked: U1\b|verify U1\b|no blockers found|nothing found that blocks it/i
+    .test(all), 'u1-stale')
+  audit.publications.push([b.brief_id, width, c.status, table, mode].join('-'))
 }
 
 async function checkLayout(page, width) {
@@ -262,7 +361,8 @@ async function observe(page) {
       const header = page.getByRole('heading', { name: 'Plan an upgrade of shop' })
       requireValue(await header.isVisible() && !await page.getByRole('alert').count(), 'shown')
       checkPaths(kind, target, shown)
-      await settingsEvidence(page, plan, shown, width)
+      const screen = await settingsEvidence(page, plan, shown, width)
+      await publicationEvidence(page, plan, shown, width, screen)
     }
     requireValue(apiCalls === step && !audit.pageErrors, 'unexpected-traffic')
     audit.views++
@@ -282,7 +382,9 @@ async function run() {
   } finally {
     await browser.close()
   }
-  process.stdout.write(JSON.stringify(audit) + '\n')
+  const output = JSON.stringify(audit) + '\n'
+  requireValue(Buffer.byteLength(output) <= 2048, 'audit-size')
+  process.stdout.write(output)
 }
 
 try {

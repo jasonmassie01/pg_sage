@@ -1,0 +1,70 @@
+//go:build linux
+
+package api
+
+import (
+	"encoding/json"
+	"reflect"
+	"strconv"
+	"testing"
+
+	uc "github.com/pg-sage/sidecar/internal/upgradecheck"
+)
+
+func (p *bpTraffic) verifySettings(t *testing.T, r uc.Report, id int64) {
+	t.Helper()
+	c, ok := r.Check("U6")
+	var wire struct {
+		Settings uc.Check `json:"settings"`
+	}
+	var saved uc.Check
+	const q = `SELECT brief->'settings' FROM sage.upgrade_briefs
+        WHERE database=$1 AND target_major=19 AND id=$2`
+	err := p.src.pool.QueryRow(p.src.ctx, q, p.src.name, id).Scan(&saved)
+	if !ok || err != nil || json.Unmarshal(p.raw[id-1], &wire) != nil ||
+		!reflect.DeepEqual(wire.Settings, c) || !reflect.DeepEqual(saved, c) {
+		t.Fatalf("U6 readiness, wire and history differ at row %d: %T", id, err)
+	}
+}
+
+func (p *bpTraffic) verifyTables(t *testing.T, r uc.Report, id int64) {
+	t.Helper()
+	c, ok := r.Check("U1")
+	var wire struct {
+		Tables uc.Check `json:"replica_identity"`
+	}
+	var saved uc.Check
+	const q = `SELECT brief->'replica_identity' FROM sage.upgrade_briefs
+        WHERE database=$1 AND target_major=19 AND id=$2`
+	err := p.src.pool.QueryRow(p.src.ctx, q, p.src.name, id).Scan(&saved)
+	if !ok || err != nil || json.Unmarshal(p.raw[id-1], &wire) != nil ||
+		!reflect.DeepEqual(wire.Tables, c) || !reflect.DeepEqual(saved, c) {
+		t.Fatalf("U1 readiness, wire and history differ at row %d: %T", id, err)
+	}
+}
+
+func (b *bpBrowser) takePublications(t *testing.T) []byte {
+	t.Helper()
+	if len(b.Publications) != 2*len(bpChoices) {
+		t.Fatal("missing table readings")
+	}
+	for i, q := range bpChoices {
+		status := "block"
+		if q.method == uc.PGUpgrade {
+			status = "warn"
+		}
+		for j, width := range []string{"390", "1280"} {
+			want := strconv.Itoa(i+1) + "-" + width + "-" + status + "-sage.facts-default"
+			if b.Publications[2*i+j] != want {
+				t.Fatalf("unexpected table reading at step %d", i+1)
+			}
+		}
+	}
+	data, err := json.Marshal(b.Publications)
+	if err != nil {
+		t.Fatalf("encode table readings: %T", err)
+	}
+	// Keep the original browser record intact and report the table observations separately.
+	b.Publications = nil
+	return data
+}

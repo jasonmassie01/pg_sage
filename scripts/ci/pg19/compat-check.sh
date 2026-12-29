@@ -282,6 +282,9 @@ build_brief_page() {
   ASTRA_BROWSER_BIN=$(command -v google-chrome)
   export ASTRA_BROWSER_BIN
   "$ASTRA_BROWSER_BIN" --version
+  local tables=sidecar/internal/api/brief_publication_test.go
+  [[ ! -e "$tables" ]]
+  cp "$files/brief_publication_test.go.txt" "$tables"
   cp "$files/brief_page_test.go.txt" "$overlay"
   mkdir sidecar/web/brief-view sidecar/web/brief-capture
   cp "$files/brief-index.html" sidecar/web/brief-view/index.html

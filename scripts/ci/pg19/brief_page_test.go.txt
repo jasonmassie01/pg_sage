@@ -58,6 +58,7 @@ type bpBrowser struct {
 	HorizontalOverflow int      `json:"horizontalOverflow"`
 	Methods            []string `json:"methods"`
 	Readings           []string `json:"readings"`
+	Publications       []string `json:"publications,omitempty"`
 }
 
 type bpStep struct {
@@ -392,6 +393,7 @@ func (p *bpTraffic) inspect(t *testing.T, s opTrial, q bpChoice, v upgradeBriefV
 		t.Fatalf("unexpected U2 evidence at row %d: %v", b.ID, e.Errors)
 	}
 	p.verifySettings(t, r, b.ID)
+	p.verifyTables(t, r, b.ID)
 	matched := src.matches(t, b)
 	if !matched {
 		t.Fatalf("stored typed brief differs at row %d", b.ID)
@@ -402,22 +404,6 @@ func (p *bpTraffic) inspect(t *testing.T, s opTrial, q bpChoice, v upgradeBriefV
 		Target: v.Target.Major, U2: e.U2, Total: e.Total, Blocked: e.Blocked,
 		Unknown: e.Unknown, TypeWarning: e.TypeWarning, Split: e.Split,
 		Saved: v.BriefID, Stored: v.Stored, Hash: v.Hash, Matched: matched,
-	}
-}
-
-func (p *bpTraffic) verifySettings(t *testing.T, r uc.Report, id int64) {
-	t.Helper()
-	c, ok := r.Check("U6")
-	var wire struct {
-		Settings uc.Check `json:"settings"`
-	}
-	var saved uc.Check
-	const q = `SELECT brief->'settings' FROM sage.upgrade_briefs
-        WHERE database=$1 AND target_major=19 AND id=$2`
-	err := p.src.pool.QueryRow(p.src.ctx, q, p.src.name, id).Scan(&saved)
-	if !ok || err != nil || json.Unmarshal(p.raw[id-1], &wire) != nil ||
-		!reflect.DeepEqual(wire.Settings, c) || !reflect.DeepEqual(saved, c) {
-		t.Fatalf("U6 readiness, wire and history differ at row %d: %T", id, err)
 	}
 }
 
@@ -490,9 +476,11 @@ func TestPG19BriefPage(t *testing.T) {
 		t.Fatal("source tuple or paired server identity changed")
 	}
 	e.Unchanged, e.PeerClean = true, true
+	readings := e.Browser.takePublications(t)
 	data, err := json.Marshal(e)
 	if err != nil || t.Failed() {
 		t.Fatal("incomplete paired page evidence")
 	}
 	t.Logf("BRIEFPAGE %s", data)
+	t.Logf("BRIEFPAGE_U1 %s", readings)
 }
