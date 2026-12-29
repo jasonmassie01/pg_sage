@@ -140,18 +140,37 @@ func TestLintMigrationUnrecognizedDDLIsReview(t *testing.T) {
 	require.Equal(t, "p", persistence, "linting ran SET UNLOGGED")
 }
 
-// The allowlist keeps plain additive DDL safe on a real table.
+// Creating an independent table is additive. Adding a column to an existing
+// table takes ACCESS EXCLUSIVE even with a constant, non-rewriting default.
 func TestLintMigrationAllowlistedDDLIsSafe(t *testing.T) {
 	f := newFixture(t)
 	table := lintTable(f)
-	sql := "SET lock_timeout = '5s'; CREATE TABLE " + f.q("n") + " (id int); " +
-		"ALTER TABLE " + table + " ADD COLUMN c int DEFAULT 0"
-	res, err := New(f.pool, Options{}).LintMigration(f.ctx, LintRequest{SQL: sql})
+	create := "SET lock_timeout = '5s'; CREATE TABLE " + f.q("n") + " (id int); "
+	tools := New(f.pool, Options{})
+	res, err := tools.LintMigration(f.ctx, LintRequest{SQL: create})
 	require.NoError(t, err)
 	require.Len(t, res.Statements, 0)
 	require.Equal(t, "safe", res.Verdict)
 	require.NotContains(t, res.Note, "allowlist")
 	require.False(t, f.relationExists(f.q("n")), "linting created the table")
+
+	sql := create + "ALTER TABLE " + table + " ADD COLUMN c int DEFAULT 0"
+	res, err = tools.LintMigration(f.ctx, LintRequest{SQL: sql})
+	require.NoError(t, err)
+	require.Len(t, res.Statements, 1)
+	require.Equal(t, "review", res.Verdict)
+	item := res.Statements[0]
+	require.Equal(t, 3, item.StatementIndex)
+	require.Equal(t, "ddl_alter_table_lock", item.RuleID)
+	require.Equal(t, "ACCESS EXCLUSIVE", item.LockLevel)
+	require.Equal(t, table, item.Table)
+	require.False(t, item.RequiresRewrite)
+	require.NotContains(t, res.Note, "allowlist")
+	require.False(t, f.relationExists(f.q("n")), "linting created the table")
+	var added bool
+	f.scalar(&added, `SELECT EXISTS (SELECT FROM pg_attribute
+		WHERE attrelid=$1::regclass AND attname='c')`, table)
+	require.False(t, added, "linting altered the existing table")
 }
 
 // Linting is text analysis only: a destructive migration is never run.
