@@ -21,6 +21,10 @@ func storeDayOpening(t *testing.T, pool *pgxpool.Pool, s *collector.Snapshot, en
 	for _, offset := range []time.Duration{-time.Minute, 0} {
 		s.System.WALReadAt = end.Add(-26*time.Hour + offset)
 		at := s.System.WALReadAt.Add(-time.Second)
+		// Publish the same current-format evidence as a live collector.
+		// TestImpactIntervalLegacyOpening removes it for the legacy control.
+		s.CollectedAt = at
+		s.ObserveRelations(nil)
 		payload := map[string]any{"system": s.System}
 		if offset == 0 {
 			payload["tables"] = s.Tables
