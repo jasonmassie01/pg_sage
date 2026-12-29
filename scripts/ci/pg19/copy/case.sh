@@ -287,8 +287,8 @@ emit old_id "$old_id"
 emit new_id "$new_id"
 start "$old" "$src"
 seed
-measure
 fallback=1
+measure
 stop "$old" "$src"
 phase check 'Clusters are compatible' --check
 stop "$new" "$dst"

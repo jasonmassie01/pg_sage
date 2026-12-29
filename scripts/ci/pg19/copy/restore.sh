@@ -1,37 +1,40 @@
 #!/usr/bin/env bash
-# Prefer the first diagnostic naming this setting and its matching restore command.
-# Server logs can have the same error with STATEMENT instead of Command was.
+# The first restore error in the one referenced log determines the failed operation.
 diagnostic() {
-    shopt -s globstar nullglob
-    awk -v guc="$setting" '
-        function save(    text, rank) {
-            if (!err) return
-            text = err (sql ? " Command was: " sql : "")
-            gsub(/[[:space:]]+/, " ", text)
-            rank = 1 + kind + (guc != "none" && index(text, guc) ? 4 : 0)
-            if (rank > best) {
-                best = rank
-                selected = substr(text, 1, 1500)
-            }
-            sql = err = ""
-            kind = lines = 0
+    local dir="$1" ref path
+    ref=$(awk -F'"' '
+        /^Restoring database schemas in the new cluster/ { phase=1 }
+        /^\*failure\*/ { failures++; failed=phase }
+        /^Consult the last few lines of "/ {
+            refs++
+            if (failed && NF == 3 && $3 == " for") file=$2
         }
-        FNR == 1 { save() }
-        match($0, /(ERROR|FATAL):/) {
-            save()
-            err = substr($0, RSTART)
+        END { if (refs == 1 && failures == 1) print file }
+    ' "$dir/run.log")
+    if [[ $ref != "$dst/pg_upgrade_output.d/"* ]]; then return 0; fi
+    path=${ref#"$dst/pg_upgrade_output.d/"}
+    local name='^[0-9]{8}T[0-9]{6}\.[0-9]+/log/pg_upgrade_dump_[0-9]+\.log$'
+    if [[ ! $path =~ $name || ! -f $dir/logs/$path ]]; then return 0; fi
+    awk '
+        /^pg_restore: (error|fatal):/ {
+            if (error || !match($0, /could not execute query: ERROR:/)) exit
+            error = substr($0, RSTART + RLENGTH - 6)
             next
         }
-        err && /Command was:|STATEMENT:/ {
-            kind = /Command was:/ ? 2 : 1
-            sub(/^.*(Command was:|STATEMENT:)/, "")
-            lines = 12
+        error && !count {
+            if (!/^Command was: /) exit
+            sub(/^Command was: /, "")
         }
-        err && lines > 0 {
+        error {
             sql = sql " " $0
-            lines--
-            if (/;[[:space:]]*$/ && !/pg_catalog\.binary_upgrade_/) save()
+            if (++count > 12 || length(sql) > 1500) exit
+            if (/;[[:space:]]*$/) {
+                line = error " Command was:" sql
+                gsub(/[[:space:]]+/, " ", line)
+                sub(/ $/, "", line)
+                if (length(line) <= 1500) print line
+                exit
+            }
         }
-        END { save(); print selected }
-    ' "$1"/**/*.log
+    ' "$dir/logs/$path"
 }
