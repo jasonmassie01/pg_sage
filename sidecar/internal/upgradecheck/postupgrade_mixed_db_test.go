@@ -91,3 +91,40 @@ func requireRemainingReview(t *testing.T, d liveDB) {
 		t.Fatalf("expected only the remaining work after replay, got %d", n)
 	}
 }
+
+// Start with no saved guidance. Proposed work is not durable while the store
+// is down. A different owner limit on retry must replace the pending scope.
+// TestPostUpgradeDB_TwoChangeEventsAndEightProducersMakeOnePlan exercises the
+// shared producer lock. This test controls the sequence of failures instead.
+func TestPostUpgradeDB_MixedReviewFirstWriteAndChangedScope(t *testing.T) {
+	d := postUpgradeFixture(t)
+	d.exec(t, "DROP INDEX public.notes_a",
+		"CREATE TABLE public.untracked WITH (autovacuum_enabled=false) AS SELECT 1 AS k")
+	ev := fakeEvents{events: []changefeed.Event{versionEventOf(d.upgradeEventID())}}
+	down := errors.New("store unavailable")
+	out, err := newProducer(t, d, ev, failingPlans{err: down}, nil).Tick(d.ctx)
+	if !errors.Is(err, down) || len(out.Planned) != 0 || postUpgradePlans(t, d) != 0 {
+		t.Fatalf("failed store recorded a proposal: %+v %v", out, err)
+	}
+	if countRows(t, d, mixedReview+` AND detail->>'planned_steps'='0'
+        AND NOT (detail ? 'proposal_id')
+        AND detail->>'work' LIKE '%no target queries%'`, d.upgradeEventID()) != 1 {
+		t.Fatal("manual work missing or an uncommitted proposal presented as stored")
+	}
+	limited := newProducer(t, d, ev, nil, nil)
+	limited.opts.MaxTableBytes = 1
+	out, err = limited.Tick(d.ctx)
+	if err != nil || len(out.Planned) != 0 || postUpgradePlans(t, d) != 0 {
+		t.Fatalf("size exclusions: %+v %v", out, err)
+	}
+	requireUnplannedReview(t, d)
+	out, err = newProducer(t, d, ev, nil, nil).Tick(d.ctx)
+	if err != nil || len(out.Planned) != 1 || postUpgradePlans(t, d) != 1 {
+		t.Fatalf("want one proposal %+v %v", out, err)
+	}
+	requireRemainingReview(t, d)
+	if countRows(t, d, mixedReview+` AND (detail->>'proposal_id')::bigint=$2
+        AND NOT (detail ? 'awaiting_proposal')`, d.upgradeEventID(), out.Planned[0]) != 1 {
+		t.Fatal("remaining work has no receipt for the actual plan")
+	}
+}
