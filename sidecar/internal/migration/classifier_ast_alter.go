@@ -69,6 +69,7 @@ var alterRuleIDs = map[pg_query.AlterTableType]string{
 func (m astMapper) alterTable(s *pg_query.AlterTableStmt) ([]DDLClassification, bool) {
 	var found []DDLClassification
 	known, lock, typeChanges := true, "", 0
+	m.hasRows = s.GetObjtype() == pg_query.ObjectType_OBJECT_TABLE
 	for _, n := range s.GetCmds() {
 		cmd := n.GetAlterTableCmd()
 		if cmd.GetSubtype() == pg_query.AlterTableType_AT_AlterColumnType {
@@ -145,7 +146,8 @@ func (m astMapper) alterCmd(cmd *pg_query.AlterTableCmd) ([]DDLClassification, s
 
 // addColumn maps ADD COLUMN: a volatile default, serial, identity or a
 // stored generated column rewrites; an inline key, check or reference
-// builds an index or scans. Only a built-in type is a known safe form: a
+// builds an index or scans; NOT NULL with nothing to fill it fails on a
+// table with rows. Only a built-in type is a known safe form: a
 // domain can carry a CHECK, which makes ADD COLUMN rewrite.
 func (m astMapper) addColumn(def *pg_query.ColumnDef) ([]DDLClassification, bool) {
 	if def == nil {
@@ -167,6 +169,11 @@ func (m astMapper) addColumn(def *pg_query.ColumnDef) ([]DDLClassification, bool
 		if id != "" {
 			add(id)
 		}
+	}
+	if m.hasRows && addsUnfilledNotNull(def) {
+		c := m.rule(ruleAddColumnNotNull, nil)
+		c.ColumnName = def.GetColname()
+		found = append(found, c)
 	}
 	return found, known
 }

@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Storing a snapshot costs less CPU on large databases. The encoder compared every field
+  of every table and index with the previous snapshot up to three times; it now compares
+  only elements that changed, once. What it stores is the same byte for byte.
+- pg_sage uses more memory and less CPU. On a test database with 5,000 tables and
+  15,000 indexes, peak memory went from about 410 MB to 540 MB, and the CPU spent on freeing
+  memory halved. In a container with a memory limit, pg_sage aims to keep its heap under
+  80% of it. Set `GOGC=100` to go back.
+
+### Fixed
+
+- The configuration reference said that turning `trust.tier3_safe` off makes safe changes
+  wait for approval. It holds them: they neither run nor ask.
+- The migration check called `ALTER TABLE ... ADD COLUMN ... NOT NULL` without a default
+  safe. PostgreSQL rejects it on any table that has rows. The check now says so, calls it
+  risky when the table has rows, and shows how to add the column without failing.
+
 ## v2.7.1 — Fixes for new installs
 
 "Do safe things and tell me" now does the safe things, and every issue says what it is

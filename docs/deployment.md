@@ -299,6 +299,21 @@ replica without fixing anything.
 
 ---
 
+## Memory
+
+pg_sage lets its heap grow to three times what it is using before it frees memory. Go's
+default is twice. On a test database with 5,000 tables and 15,000 indexes that took peak
+memory from about 410 MB to 540 MB and halved the CPU spent on freeing memory. A small
+database needs much less.
+
+In a container with a memory limit, pg_sage frees memory more often as its heap nears 80% of
+the limit, so it does not grow into it. Two of Go's own environment variables override this:
+
+| Variable | Default in pg_sage | Effect |
+|---|---|---|
+| `GOGC` | `200` | How far the heap may grow, in percent, before memory is freed. `100` uses less memory and more CPU |
+| `GOMEMLIMIT` | 80% of the container's limit | The heap size to stay under, such as `400MiB`. It is a target, not a hard limit |
+
 ## First Admin and API Authentication
 
 The dashboard and `/api/v1/*` endpoints are session-authenticated in v1. The

@@ -114,6 +114,7 @@ func main() {
 	// sigCh is package-level so the /restart endpoint can trigger shutdown.
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	loadStartupConfigOrExit()
+	tuneRuntimeMemory()
 	bindAPIOrExit()
 	setHistoryProcessMode() // history_store_wiring.go
 
