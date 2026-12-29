@@ -208,8 +208,13 @@ func (m *MemoryStore) updatePending(key StateKey, step *ScheduleStep) error {
 	}
 	combined := false
 	for i, e := range m.outbox {
-		if e.Status != "pending" || e.ChannelID != key.ChannelID ||
-			e.Database != key.Database || e.DedupKey != key.DedupKey {
+		if e.ChannelID != key.ChannelID || e.Database != key.Database || e.DedupKey != key.DedupKey {
+			continue
+		}
+		if step.restoreCooldown && e.Status == "sent" && e.Event == "finding_opened" {
+			step.State.LastSentAt = maxTime(step.State.LastSentAt, e.NextAttemptAt)
+		}
+		if e.Status != "pending" {
 			continue
 		}
 		if e.Event == "finding_resolved" {

@@ -145,11 +145,22 @@ func scheduleStep(
 			next.Payload = entry.Payload
 		}
 		step.State = next
+		if step.Closing && cur.LastSentAt.After(now) && evt.Type == "finding_resolved" &&
+			!subscriptionClosure(evt) && !stampedRecovery(evt) {
+			// The pending opening or repeat will be cancelled. Preserve a
+			// real prior cooldown even when an intervening warning was silent.
+			step.restoreCooldown = true
+			if next.FirstSentAt.After(now) {
+				next.FirstSentAt = time.Time{}
+			}
+			next.LastSentAt = next.FirstSentAt
+		}
 	}
 	if !dec.Suppressed {
 		entry.NextAttemptAt = dec.At
 		step.Entry = &entry
-		step.subscriptionPage = cur != nil && subscriptionPage(evt)
+		step.subscriptionPage = cur != nil && !evt.Resolve && evt.Severity == "critical" &&
+			(evt.Type == "finding_opened" || evt.Type == "finding_critical")
 	}
 	return step
 }

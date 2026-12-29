@@ -60,7 +60,9 @@ type ScheduleStep struct {
 	CancelPending bool
 	// An otherwise silent withdrawal may still owe an earlier recipient a close.
 	recovery *OutboxEntry
-	// Bring an unsent closure forward to this subscription page's deadline.
+	// A cancelled future send is not evidence for the next cooldown.
+	restoreCooldown bool
+	// Bring an unsent closure forward to this page's deadline.
 	subscriptionPage bool
 	// A subscription trigger can wait across several repeat intervals.
 	subscriptionRepeat bool

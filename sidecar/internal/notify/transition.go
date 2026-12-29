@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -154,6 +155,18 @@ func combinedClose(step *ScheduleStep) error {
 }
 
 func combineClose(ctx context.Context, tx pgx.Tx, key StateKey, step *ScheduleStep) error {
+	if step.restoreCooldown {
+		const q = `/* pg_sage */ SELECT max(next_attempt_at) FROM sage.notification_outbox
+		    WHERE database=$1 AND dedup_key=$2 AND channel_id=$3
+		      AND status='sent' AND event='finding_opened'`
+		var sent *time.Time
+		if err := tx.QueryRow(ctx, q, key.Database, key.DedupKey, key.ChannelID).Scan(&sent); err != nil {
+			return fmt.Errorf("read previous delivery before closing a deferred finding: %w", err)
+		}
+		if sent != nil {
+			step.State.LastSentAt = maxTime(step.State.LastSentAt, *sent)
+		}
+	}
 	// The worker takes only the oldest entry on this key. A page must not
 	// wait for quiet hours, overtake a close, or shorten a transport retry.
 	if step.subscriptionPage {
@@ -163,7 +176,7 @@ func combineClose(ctx context.Context, tx pgx.Tx, key StateKey, step *ScheduleSt
 		      AND event='finding_resolved' AND attempts=0 AND next_attempt_at>$4`,
 			key.Database, key.DedupKey, key.ChannelID, step.Entry.NextAttemptAt)
 		if err != nil {
-			return fmt.Errorf("schedule subscription closure before page: %w", err)
+			return fmt.Errorf("schedule recovery before page: %w", err)
 		}
 		return nil
 	}
