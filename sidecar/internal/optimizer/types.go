@@ -1,6 +1,11 @@
 package optimizer
 
-import "github.com/pg-sage/sidecar/internal/verify"
+import (
+	"time"
+
+	"github.com/pg-sage/sidecar/internal/collector"
+	"github.com/pg-sage/sidecar/internal/verify"
+)
 
 // Recommendation is a validated index recommendation from the optimizer.
 type Recommendation struct {
@@ -55,6 +60,8 @@ type IndexRef struct {
 // TableContext holds a table's enriched data: what the tuning agent's tools
 // show and what admission validates and measures a candidate against.
 type TableContext struct {
+	source                *collector.Snapshot
+	writeSince            time.Time
 	RelPages              int64
 	writeDays             float64
 	inserts, updates, hot int64

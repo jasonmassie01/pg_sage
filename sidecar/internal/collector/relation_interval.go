@@ -29,6 +29,15 @@ func (t TableStats) sample(at time.Time) relationStart {
 		t.SeqScan, t.IdxScan, t.SeqTupRead, t.IdxTupFetch, t.window.entries}
 }
 
+// ActivityStart is the latest possible opening time of the active interval.
+// An unknown or incomplete first sample has no such bound.
+func (t TableStats) ActivityStart() time.Time {
+	if t.window == nil || t.window.elapsed <= 0 {
+		return time.Time{}
+	}
+	return t.window.start.at.UTC()
+}
+
 // Activity returns a copy with interval counters, corresponding index entries
 // and elapsed time. A legacy snapshot has display totals only and cannot price
 // writes. A broken live observation has neither an interval nor a write rate.

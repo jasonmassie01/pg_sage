@@ -24,6 +24,7 @@ import (
 // Optimizer admits index candidates with plan-aware, HypoPG-validated
 // evidence.
 type Optimizer struct {
+	daily     priceCache
 	pool      *pgxpool.Pool
 	cfg       *config.OptimizerConfig
 	validator *Validator

@@ -28,10 +28,12 @@ func (o *Optimizer) minImprovePct(tc TableContext) float64 {
 // improvement on a write-heavy table is unmeasured.
 func (o *Optimizer) gateWriteImpact(rec Recommendation, tc TableContext,
 ) (Recommendation, bool) {
-	if tc.writeDays < minimumWriteDays && rec.WhatIf == WhatIfVerified {
+	missing := tc.writeDays < minimumWriteDays || rec.Worth != nil && rec.Worth.WriteMsPerDay < 0
+	if missing && rec.WhatIf == WhatIfVerified {
 		rec.Validated = false
 		rec.WhatIf, rec.WhatIfReason = WhatIfUnverified, unknownWriteCost
-		if minPct := o.minImprovePct(tc); rec.EstimatedImprovementPct < minPct {
+		minPct := max(o.cfg.HypoPGMinImprovePct, o.validator.writeImpactThreshold())
+		if rec.EstimatedImprovementPct < minPct {
 			rec.WhatIf = WhatIfRejected
 			rec.WhatIfReason = fmt.Sprintf(
 				"Improvement %.1f%% is below the %.1f%% minimum while the write window is incomplete.",

@@ -60,6 +60,7 @@ func baseContext(snap *collector.Snapshot, ts collector.TableStats, queries []Qu
 	isParent bool) TableContext {
 	rows, _ := ts.Rows()
 	tc := TableContext{
+		source: snap, writeSince: ts.ActivityStart(),
 		Schema:         ts.SchemaName,
 		Table:          ts.RelName,
 		LiveTuples:     rows,

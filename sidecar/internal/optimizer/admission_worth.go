@@ -54,7 +54,10 @@ func (o *Optimizer) weigh(ctx context.Context, rec Recommendation, tc TableConte
 	w.Roles = watchRoles(tc.Queries, w.Beneficiaries)
 	w.Columns, w.MeasuredAt, w.Basis = columns, now, basis
 	w.NotPlanned, w.SizeBytes = res.UnplannedQueryIDs, res.SizeBytes
-	w.WriteMsPerDay = tc.writePrice(columns, spec, costs)
+	w.WriteMsPerDay = -1
+	if hours == 24 {
+		w.WriteMsPerDay = o.dayPrice(ctx, tc, spec, costs, now.UTC().Truncate(time.Hour))
+	}
 	return &w, nil
 }
 
@@ -93,13 +96,13 @@ func (o *Optimizer) applyWorth(ctx context.Context, r Recommendation, tc TableCo
 		return r, false
 	}
 	r.Worth = w
+	deferPrice := w.WriteMsPerDay < 0 && r.WhatIf == WhatIfVerified
 	if w.HoursSeen < 24 && r.Validated {
 		r.WhatIf, r.Validated = WhatIfUnverified, false
 		r.WhatIfReason = "Less than a day of measured workload. Review the proposed index."
 	}
 	// A missing window belongs at the write-impact gate. Keep the plan
 	// evidence for review if this is the only missing input.
-	deferPrice := tc.writeDays < minimumWriteDays && r.WhatIf == WhatIfVerified
 	if why := w.Rejection(); why != "" && !(deferPrice && why == unknownWriteCost) {
 		// Preserve the measured rejection when the per-statement evidence
 		// agrees. Memory and the review packet need the original threshold.
