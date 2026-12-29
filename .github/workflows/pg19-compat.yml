@@ -1,0 +1,24 @@
+name: PostgreSQL 19 compatibility sample
+
+on:
+  push:
+    branches: [codex/pg19-compat-c1]
+
+permissions:
+  contents: read
+
+jobs:
+  sample:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache: false
+      - name: Check a temporary PostgreSQL 19 server and the support calendar
+        shell: bash
+        run: bash scripts/ci/pg19/compat-check.sh
