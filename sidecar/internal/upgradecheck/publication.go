@@ -60,7 +60,9 @@ const publicationFailures = `, causes AS (
   FROM effective e
   CROSS JOIN LATERAL (VALUES
     (e.listed, 'an explicit publication column list'),
-    (NOT e.sends_stored AND EXISTS (SELECT FROM pg_catalog.pg_attribute a
+    -- With a list the server rejects FULL at the list check. The list may
+    -- itself include the generated column, regardless of the default policy.
+    (NOT e.listed AND NOT e.sends_stored AND EXISTS (SELECT FROM pg_catalog.pg_attribute a
       WHERE a.attrelid = e.leaf AND NOT a.attisdropped AND a.attgenerated = 's'),
       'an unpublished stored generated column'),
     (e.sends_stored IS NOT NULL AND EXISTS (SELECT FROM pg_catalog.pg_attribute a
