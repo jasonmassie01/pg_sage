@@ -17,7 +17,7 @@ const choices = [
 
 const audit = {
   browser: 'chromium', version: '', major, views: 0, mixed: 0, unknown: 0, warn: 0,
-  pageErrors: 0, horizontalOverflow: 0, methods: [],
+  pageErrors: 0, horizontalOverflow: 0, methods: [], readings: [],
 }
 let step = 0
 let stage = 'setup'
@@ -123,6 +123,95 @@ function checkPaths(kind, target, shown) {
   requireValue(!blockers.includes('Nothing found that blocks it.'), 'unknown-clear')
 }
 
+function routineCheck(b) {
+  const c = b.settings
+  const restore = b.method === inPlace
+  const change = 'removed in PostgreSQL 19. Reset the setting even when its value is on.'
+  requireValue(c?.id === 'U6' && c.status === (restore ? 'block' : 'warn'), 'u6-verdict')
+  requireValue(c.title === 'Settings the target removed or renamed' &&
+    c.total === 1 && c.rows?.length === 1 && !c.sqlstate && !c.incomplete, 'u6-coverage')
+  const [row] = c.rows
+  requireValue(row.name === 'escape_string_warning' && row.source === 'routine' &&
+    row.object === 'public.walk_probe(integer)', 'u6-source')
+  requireValue(row.setting === (step === 1 ? 'off' : 'on') && row.change === change, 'u6-value')
+  const risk = restore ? 'during restore' : 'Review incompatible settings'
+  requireValue(c.reason.includes(risk) && c.reason.includes(row.name), 'u6-reason')
+  const blocks = b.blockers.items.filter(item => item.check === 'U6')
+  requireValue(blocks.length === Number(restore) &&
+    !(b.blockers.unknown_checks ?? []).includes('U6'), 'u6-class')
+  if (restore) {
+    const [item] = blocks
+    requireValue(item.title === c.title && item.total === c.total &&
+      item.reason === c.reason, 'u6-blocker')
+  }
+  return row
+}
+
+// Walk real text nodes so a tooltip, a closed disclosure or a clipped row cannot stand in
+// for readable evidence. The page itself can scroll vertically.
+function visibleGroups() {
+  const groups = []
+  function inside(rect, element) {
+    if (rect.left < -1 || rect.right > document.documentElement.clientWidth + 1) return false
+    for (let el = element; el && el !== document.body; el = el.parentElement) {
+      const style = getComputedStyle(el)
+      const box = el.getBoundingClientRect()
+      if (style.overflowX !== 'visible' &&
+          (rect.left < box.left - 1 || rect.right > box.right + 1)) return false
+      if (style.overflowY !== 'visible' &&
+          (rect.top < box.top - 1 || rect.bottom > box.bottom + 1)) return false
+    }
+    return rect.width > 0 && rect.height > 0
+  }
+  function read(node) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const el = node.parentElement
+      if (!node.data.trim() ||
+          !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return ''
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      const rects = Array.from(range.getClientRects()).filter(rect => rect.width > 0)
+      if (!rects.length || !rects.every(rect => inside(rect, el))) return ''
+      return node.data
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return ''
+    const text = Array.from(node.childNodes, read).join(' ').replace(/\s+/g, ' ').trim()
+    if (text) groups.push(text)
+    return text
+  }
+  return { all: read(document.body), groups }
+}
+
+async function settingsEvidence(page, b, shown, width) {
+  stage = 'u6-browser'
+  const { name, source, object, setting, change } = routineCheck(b)
+  const { all, groups } = await page.evaluate(visibleGroups)
+  const saves = all.replace(/(\d) \./g, '$1.').match(/Saved as revision \d+\./g) ?? []
+  requireValue(saves.length === 1 && saves[0] === 'Saved as revision ' + b.brief_id + '.' &&
+    !all.includes('Could not save this report'), 'save-receipt')
+  const c = b.settings
+  const restore = b.method === inPlace
+  requireValue(all.split(object).length === 2, 'u6-routine-count')
+  const local = groups.filter(text => text.includes(object) &&
+    !/Plan an upgrade|What blocks it|pg_sage will not perform/.test(text))
+  const group = local.find(text => text.includes(name) && text.includes(change) &&
+    text.toLowerCase().includes(source))
+  requireValue(group, 'u6-advice')
+  // The advice and rehearsal sentence both contain "on". Neither is the observed value.
+  const fields = group.replaceAll(c.reason, '').replaceAll(change, '')
+  const values = fields.match(/\b(?:off|on)\b/g) ?? []
+  requireValue(values.length === 1 && values[0] === setting, 'u6-visible-value')
+  requireValue(shown.first.includes('U6 ' + c.title + ' (1)') === restore &&
+    shown.blockers.includes(c.reason) === restore, 'u6-visible-status')
+  requireValue(!/not checked: U6|verify U6|prevent startup|no incompatible settings/i.test(all) &&
+    all.includes('during restore') === restore, 'u6-stale')
+  if (!restore) {
+    requireValue(local.some(text => /\b(?:warn(?:ing)?|review|needs attention)\b/i.test(
+      text.replaceAll('1 more to review', ''))), 'u6-visible-warning')
+  }
+  audit.readings.push([b.brief_id, width, c.status, values[0]].join('-'))
+}
+
 async function checkLayout(page, width) {
   stage = 'layout'
   await page.setViewportSize({ width, height: 850 })
@@ -139,7 +228,10 @@ async function checkLayout(page, width) {
   })
   if (step === 3 && major === 18) {
     const file = new URL('./brief-capture/' + width + '.jpg', import.meta.url)
-    await page.screenshot({ path: file.pathname, quality: 86, type: 'jpeg' })
+    const image = await page.screenshot({
+      path: file.pathname, quality: 86, type: 'jpeg', fullPage: true,
+    })
+    requireValue(image.length > 0 && image.length <= 350000, 'capture-size')
   }
   if (overflow) {
     audit.horizontalOverflow += overflow
@@ -170,6 +262,7 @@ async function observe(page) {
       const header = page.getByRole('heading', { name: 'Plan an upgrade of shop' })
       requireValue(await header.isVisible() && !await page.getByRole('alert').count(), 'shown')
       checkPaths(kind, target, shown)
+      await settingsEvidence(page, plan, shown, width)
     }
     requireValue(apiCalls === step && !audit.pageErrors, 'unexpected-traffic')
     audit.views++

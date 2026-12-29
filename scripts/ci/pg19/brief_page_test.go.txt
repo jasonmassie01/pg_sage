@@ -57,6 +57,7 @@ type bpBrowser struct {
 	PageErrors         int      `json:"pageErrors"`
 	HorizontalOverflow int      `json:"horizontalOverflow"`
 	Methods            []string `json:"methods"`
+	Readings           []string `json:"readings"`
 }
 
 type bpStep struct {
@@ -129,9 +130,12 @@ type bpTraffic struct {
 	static, api http.Handler
 	mu          sync.Mutex
 	views       []upgradeBriefView
+	raw         [][]byte
+	src         opDatabase
+	first       uc.Report
 }
 
-// Record only the typed wire response. Reject overlapping reads, extra calls,
+// Keep each original response for comparison. Reject overlapping reads, extra calls,
 // failed stores and requests that silently pin the default target version.
 func (p *bpTraffic) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !strings.HasPrefix(r.URL.Path, "/api/") {
@@ -150,6 +154,15 @@ func (p *bpTraffic) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unexpected request", http.StatusBadRequest)
 		return
 	}
+	// Change just the source value before the first peer comparison.
+	if i == 1 {
+		const alter = "ALTER FUNCTION public.walk_probe(integer) SET escape_string_warning TO on"
+		if _, err := p.src.pool.Exec(r.Context(), alter); err != nil {
+			p.t.Errorf("change routine value before step 2: %T", err)
+			http.Error(w, "fixture change", http.StatusInternalServerError)
+			return
+		}
+	}
 	rec := httptest.NewRecorder()
 	started := time.Now()
 	p.api.ServeHTTP(rec, r)
@@ -162,6 +175,7 @@ func (p *bpTraffic) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.views = append(p.views, v)
+	p.raw = append(p.raw, rec.Body.Bytes())
 	for k, values := range rec.Header() {
 		w.Header()[k] = values
 	}
@@ -242,10 +256,19 @@ func bpDecode(t *testing.T, line string, major int) bpBrowser {
 		dec.Decode(new(json.RawMessage)) != io.EOF || got.Browser != "chromium" ||
 		!version.MatchString(got.Version) || got.Major != major || got.Views != len(bpChoices) ||
 		got.Mixed != 4 || got.Unknown != 2 || got.Warn != 1 || got.PageErrors != 0 ||
-		got.HorizontalOverflow != 0 || len(got.Methods) != len(bpChoices) {
+		got.HorizontalOverflow != 0 || len(got.Methods) != len(bpChoices) ||
+		len(got.Readings) != 2*len(bpChoices) {
 		t.Fatal("missing or invalid browser observations")
 	}
+	states := [...]string{"block-off", "block-on", "warn-on", "warn-on",
+		"warn-on", "warn-on", "warn-on"}
 	for i, q := range bpChoices {
+		for j, width := range []string{"390", "1280"} {
+			want := strconv.Itoa(i+1) + "-" + width + "-" + states[i]
+			if got.Readings[2*i+j] != want {
+				t.Fatalf("unexpected settings reading at step %d", i+1)
+			}
+		}
 		if got.Methods[i] != q.method {
 			t.Fatalf("unexpected browser method at step %d", i+1)
 		}
@@ -333,7 +356,7 @@ func bpMissing(t *testing.T, r uc.Report, b opView, c opCatalog) opEvidence {
 
 // Compare the wire plan to an independent live readiness run. A warning
 // is visible in the report even though it has no row in the brief's blockers.
-func bpInspect(t *testing.T, s opTrial, q bpChoice, v upgradeBriefView) bpStep {
+func (p *bpTraffic) inspect(t *testing.T, s opTrial, q bpChoice, v upgradeBriefView) bpStep {
 	t.Helper()
 	src := s.src
 	target := uc.Target{Method: q.method, Major: 19, Provider: "self-managed"}
@@ -346,7 +369,11 @@ func bpInspect(t *testing.T, s opTrial, q bpChoice, v upgradeBriefView) bpStep {
 	}
 	ctx, cancel := context.WithTimeout(src.ctx, upgradeReadinessBudget)
 	defer cancel()
-	r, err := uc.Run(ctx, src.pool, target, opts)
+	r := p.first
+	var err error
+	if v.BriefID != 1 {
+		r, err = uc.Run(ctx, src.pool, target, opts)
+	}
 	if err != nil || r.Target != target || r.Database != src.name || r.SourceMajor != src.major ||
 		r.SourceVersionNum != v.Source.VersionNum || r.TargetDatabase != q.peer ||
 		v.Source.Major != src.major || v.Target.Major != 19 || v.NewestMajor != 19 ||
@@ -364,6 +391,7 @@ func bpInspect(t *testing.T, s opTrial, q bpChoice, v upgradeBriefView) bpStep {
 	if len(e.Errors) != 0 {
 		t.Fatalf("unexpected U2 evidence at row %d: %v", b.ID, e.Errors)
 	}
+	p.verifySettings(t, r, b.ID)
 	matched := src.matches(t, b)
 	if !matched {
 		t.Fatalf("stored typed brief differs at row %d", b.ID)
@@ -377,24 +405,40 @@ func bpInspect(t *testing.T, s opTrial, q bpChoice, v upgradeBriefView) bpStep {
 	}
 }
 
-func bpHistory(t *testing.T, s opTrial, views []upgradeBriefView, e *bpEvidence) {
+func (p *bpTraffic) verifySettings(t *testing.T, r uc.Report, id int64) {
+	t.Helper()
+	c, ok := r.Check("U6")
+	var wire struct {
+		Settings uc.Check `json:"settings"`
+	}
+	var saved uc.Check
+	const q = `SELECT brief->'settings' FROM sage.upgrade_briefs
+        WHERE database=$1 AND target_major=19 AND id=$2`
+	err := p.src.pool.QueryRow(p.src.ctx, q, p.src.name, id).Scan(&saved)
+	if !ok || err != nil || json.Unmarshal(p.raw[id-1], &wire) != nil ||
+		!reflect.DeepEqual(wire.Settings, c) || !reflect.DeepEqual(saved, c) {
+		t.Fatalf("U6 readiness, wire and history differ at row %d: %T", id, err)
+	}
+}
+
+func (p *bpTraffic) history(t *testing.T, s opTrial, e *bpEvidence) {
 	t.Helper()
 	const count = "SELECT count(*) FROM sage.upgrade_briefs"
 	err := s.src.pool.QueryRow(s.src.ctx, count).Scan(&e.History)
 	if err != nil || e.History != len(bpChoices) {
 		t.Fatalf("expected seven saved plans, found %d: %T", e.History, err)
 	}
-	for i, view := range views {
+	for i, view := range p.views {
 		digest, err := hex.DecodeString(view.Hash)
 		if err != nil || len(digest) != 32 || view.Hash != strings.ToLower(view.Hash) {
 			t.Fatalf("invalid saved hash at step %d", i+1)
 		}
-		for j, prior := range views[:i] {
+		for j, prior := range p.views[:i] {
 			if (view.Hash == prior.Hash) != (bpChoices[i] == bpChoices[j]) {
 				t.Fatalf("unexpected hash relationship at steps %d and %d", j+1, i+1)
 			}
 		}
-		e.Steps = append(e.Steps, bpInspect(t, s, bpChoices[i], view))
+		e.Steps = append(e.Steps, p.inspect(t, s, bpChoices[i], view))
 	}
 }
 
@@ -422,9 +466,24 @@ func TestPG19BriefPage(t *testing.T) {
 	c.unchanged(t, src, dst)
 	e.Prepared = opReplay(t, dst, c.value, true)
 	c.unchanged(t, src, dst)
-	p := bpTraffic{t: t, static: static, api: bpHandler(src, dst)}
+	const create = `CREATE FUNCTION public.walk_probe(integer) RETURNS integer
+        LANGUAGE sql SET escape_string_warning TO off AS 'SELECT $1'`
+	if _, err := src.pool.Exec(src.ctx, create); err != nil {
+		t.Fatalf("seed source routine: %T", err)
+	}
+	target := uc.Target{Method: uc.PGUpgrade, Major: 19, Provider: "self-managed"}
+	first, err := uc.Run(src.ctx, src.pool, target, uc.Options{})
+	if err != nil {
+		t.Fatalf("read initial readiness: %T", err)
+	}
+	p := bpTraffic{t: t, static: static, api: bpHandler(src, dst), src: src, first: first}
 	e.Browser = p.drive(t, src)
-	bpHistory(t, opTrial{src: src, dst: dst, catalog: c}, p.views, &e)
+	p.history(t, opTrial{src: src, dst: dst, catalog: c}, &e)
+	const absent = "SELECT to_regprocedure('public.walk_probe(integer)') IS NULL"
+	var clean bool
+	if err := dst.pool.QueryRow(dst.ctx, absent).Scan(&clean); err != nil || !clean {
+		t.Fatalf("unexpected receiver routine: %T", err)
+	}
 	c.unchanged(t, src, dst)
 	if bpRow(t, src) != before || opStamp(t, src.pool.QueryRow(src.ctx, opIdentitySQL)) !=
 		src.opIdentity || opStamp(t, dst.pool.QueryRow(dst.ctx, opIdentitySQL)) != dst.opIdentity {
