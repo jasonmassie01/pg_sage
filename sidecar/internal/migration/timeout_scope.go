@@ -272,7 +272,7 @@ func timeoutSQL(raw string) string {
 // Walk the same SQL tokens used for redaction. The original span is consulted
 // only for timeout scope, because both '0' and '1s' become the same placeholder.
 func walkClassifiedSQL(sql string,
-	visit func(string, waitState, scriptTokens, bool),
+	visit func(string, waitState, scriptTokens, bool) *refreshRelation,
 ) bool {
 	var clean strings.Builder
 	var scope timeoutScope
@@ -286,8 +286,14 @@ func walkClassifiedSQL(sql string,
 			normalized := matchWhitespace(stmt)
 			words := scriptWords(normalized)
 			scope.observe(normalized, sql[start:end], words)
-			visit(stmt, scope.waitState, words, scope.inTransaction)
-			scope.recordChanges(words)
+			// Reuse an exact target. The generic name reader would treat a
+			// database qualifier or Unicode escape as a change to many views.
+			refresh := visit(stmt, scope.waitState, words, scope.inTransaction)
+			if refresh != nil && refresh.table != "" {
+				scope.mark(refresh.scriptRelation, staleRows)
+			} else {
+				scope.recordChanges(words)
+			}
 		}
 	}
 	for i := 0; i < len(sql); {

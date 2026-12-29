@@ -113,7 +113,7 @@ type statementClassifier func(stmt string, version int) ([]DDLClassification, bo
 // sql and adds the batch's lock_timeout annotation.
 func classifyText(sql string, version int, one statementClassifier) Classification {
 	res := Classification{Degraded: !parserAvailable}
-	visit := func(stmt string, scope waitState, words scriptTokens, inTx bool) {
+	visit := func(stmt string, scope waitState, words scriptTokens, inTx bool) *refreshRelation {
 		cs := ClassifiedStatement{Statement: stmt, Status: StatementKnown}
 		normalized := matchWhitespace(stmt)
 		found, known := one(normalized, version)
@@ -135,6 +135,7 @@ func classifyText(sql string, version int, one statementClassifier) Classificati
 		scope.applyContext(normalized, words, found)
 		cs.Classifications = found
 		res.Statements = append(res.Statements, cs)
+		return cs.refreshTarget
 	}
 	res.Untokenizable = !walkClassifiedSQL(sql, visit)
 	for _, st := range res.Statements {
