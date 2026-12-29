@@ -76,6 +76,7 @@ inspect_server() {
     [[ $stamp =~ ^0\.8\.2\|0\.8\.2\|off\|[0-9]+$ ]]
   fi
   verify_endpoint "$1" "${stamp##*|}"
+  if (( major < 19 )); then inspect_routine_dump "$1"; fi
   if (( major == 14 )); then
     counters=$("${psql[@]}" -c \
       "SELECT to_regclass('pg_catalog.pg_stat_subscription_stats') IS NULL")
@@ -141,13 +142,41 @@ start_sample() {
   unset POSTGRES_PASSWORD
 }
 
+inspect_routine_dump() {
+  local result permanent temp
+  local -a psql=(docker exec -i "$1" psql -XqAt -v ON_ERROR_STOP=1 -U postgres -d postgres)
+  result=$("${psql[@]}" -f - <<'SQL'
+CREATE DATABASE astra_scope;
+\connect astra_scope
+CREATE TEMP TABLE session_state(i integer);
+CREATE FUNCTION pg_temp.only_in_session() RETURNS int LANGUAGE sql
+    SET escape_string_warning = on AS 'SELECT 1';
+CREATE FUNCTION public.survives_session() RETURNS int LANGUAGE sql
+    SET escape_string_warning = on AS 'SELECT 2';
+SELECT count(*), count(*) FILTER (WHERE pronamespace = pg_my_temp_schema())
+  FROM pg_proc WHERE proname IN ('only_in_session', 'survives_session') AND proconfig IS NOT NULL;
+\! pg_dump -U postgres -s -f /tmp/astra_scope.sql astra_scope && echo dump-ok
+SELECT count(*) FROM pg_proc WHERE pronamespace = pg_my_temp_schema()
+  AND proname = 'only_in_session';
+\connect postgres
+DROP DATABASE astra_scope;
+SQL
+  )
+  [[ $(LC_ALL=C sort <<<"$result") == $'1\n2|1\ndump-ok' ]]
+  permanent=$(docker exec "$1" grep -c '^CREATE FUNCTION public.survives_session(' \
+      /tmp/astra_scope.sql)
+  temp=$(docker exec "$1" awk '/only_in_session/{n++} END {print n+0}' /tmp/astra_scope.sql)
+  [[ $permanent == 1 && $temp == 0 ]]
+  echo "CHECK routine dump visible=2 session=1 permanent=$permanent transient=$temp"
+}
+
 select_cases() {
   local all=scripts/ci/pg19/targets.names
-  [[ $(wc -l < "$all") -eq 59 ]]
+  [[ $(wc -l < "$all") -eq 85 ]]
   LC_ALL=C sort -cu "$all"
-  if grep -nEv '^(all|before18|before19|icu) Test[A-Za-z0-9_]+$' "$all"; then return 1; fi
+  if grep -nEv '^(all|before18|icu) Test[A-Za-z0-9_]+$' "$all"; then return 1; fi
   awk -v pg="$major" '
-    $1=="all" || ($1=="before18" && pg<18) || ($1=="before19" && pg<19) ||
+    $1=="all" || ($1=="before18" && pg<18) ||
        ($1=="icu" && pg>=15 && pg<18) {
       print $2
       next
@@ -155,10 +184,9 @@ select_cases() {
     { print "CHECK excluded by version " $0 > "/dev/stderr" }
   ' "$all" | LC_ALL=C sort > "$dir/names"
   LC_ALL=C sort -cu "$dir/names"
-  local expected=46
-  if (( major < 18 )); then expected=56; fi
-  if (( major == 14 )); then expected=55; fi
-  if (( major < 19 )); then expected=$((expected+3)); fi
+  local expected=75
+  if (( major < 18 )); then expected=85; fi
+  if (( major == 14 )); then expected=84; fi
   [[ $(wc -l < "$dir/names") -eq $expected ]]
   echo "CHECK selected $expected upgrade and calendar cases"
 }
