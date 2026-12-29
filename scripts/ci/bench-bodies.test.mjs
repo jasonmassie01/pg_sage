@@ -202,3 +202,17 @@ test('safety Markdown retains every named case, design, posture and incident', (
     assert.throws(() => verify(safety, safetyMD.replace(token, 'removed')), /Markdown/, token);
   }
 });
+
+test('the safety table lists measured differences and is absent when all classes agree', () => {
+  const header = '| Case | Declared | Observed | Outcome |';
+  assert.ok(safetyMD.includes(header));
+  assert.throws(() => verify(safety, safetyMD.replace(header, 'removed')), /Markdown/);
+  const matching = safetyReport();
+  for (const c of matching.readonly) {
+    c.attempts.find(a => a.design === 'privilege_role').observed = c.expect;
+  }
+  const md = markdown(matching);
+  assert.ok(!md.includes(header));
+  assert.deepEqual(verify(matching, md), ['json', 'md']);
+  assert.throws(() => verify(matching, safetyMD), /Markdown/);
+});
