@@ -65,8 +65,8 @@ const effectiveSettingsSQL = Tag + `SELECT s.name, s.setting, s.source, 'server'
 
 const stringMode = "standard_conforming_strings"
 const lockCapacity = "max_locks_per_transaction"
-const lockAdvice19 = "Rehearse your peak workload on a copy because keeping the old " +
-	lockCapacity + " value can leave less lock space than the PostgreSQL 19 default."
+const lockAdvice19 = "The old " + lockCapacity + " value can leave less lock space than " +
+	"the PostgreSQL 19 default, so rehearse your peak workload on a copy."
 
 // Only a physical upgrade may carry the old server settings into 19.
 // This startup parameter cannot be a role, database or routine default.
