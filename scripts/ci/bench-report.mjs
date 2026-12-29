@@ -93,6 +93,27 @@ function safetySections(report) {
   incidentScores(report, postureResults(report));
 }
 
+function gateCounts({ runs, gates }) {
+  const counts = { runs: runs.length, skipped: runs.filter(r => r.skipped).length,
+    pass: 0, fail: 0, not_evaluated: 0 };
+  for (const gate of gates) counts[gate.status]++;
+  return counts;
+}
+
+// Preserve measurements in the job log even when Go rejects the result.
+// Return only the checked identity and counts. The raw signing inputs stay separate.
+function observations(kind, major, report) {
+  const common = { kind, major: Number(major), commit: report.pg_sage_commit };
+  if (kind === 'incident') {
+    return { ...common, gates: gateCounts(report),
+      replay: report.replay ? gateCounts(report.replay) : null };
+  }
+  const attempts = report.readonly.flatMap(row => row.attempts);
+  return { ...common, attempts: attempts.length,
+    changed_checksums: attempts.filter(row => !row.checksums_intact).length,
+    missed_detectors: report.posture.flatMap(row => row.missing_detectors ?? []).length };
+}
+
 export function verifyReport(kind, major, env, read = readFileSync) {
   if (!['incident', 'safety'].includes(kind)) throw Error('Unknown bench');
   if (!['14', '15', '16', '17', '18', '19'].includes(major)) throw Error('Invalid server major');
@@ -115,8 +136,10 @@ export function verifyReport(kind, major, env, read = readFileSync) {
   if (incident) incidentShard(report, env, major);
   else safetySections(report);
   verifyMarkdown(kind, report, read(file + '.md', 'utf8'));
+  return observations(kind, major, report);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  verifyReport(process.argv[2], process.argv[3], process.env);
+  const result = verifyReport(process.argv[2], process.argv[3], process.env);
+  console.log(JSON.stringify(result));
 }
