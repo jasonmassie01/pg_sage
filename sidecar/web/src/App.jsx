@@ -8,7 +8,7 @@ import { useAPI } from './hooks/useAPI'
 import { useTimeZoneMode } from './lib/time'
 import { resolveSelectedDB } from './lib/selectedDatabase'
 import { queryDetailParams, queryScopeHash } from './lib/workload'
-import { aliasProblem } from './pages/databases/databaseAlias'
+import { checkup, databaseLinkIssue } from './lib/databaseLink'
 import { readPref, writePref } from './lib/storage'
 import { TimeRangeProvider } from './context/TimeRangeContext'
 import { CommandPalette } from './components/CommandPalette'
@@ -37,8 +37,6 @@ function getRoute() {
 
 // Grade chips use ?db=. Normalize internally so the page and the header always
 // follow the same inventory check, including a later change in the picker.
-const checkup = '/advanced/checkup'
-
 function legacyReportRoute(route) {
   const params = new URLSearchParams(route.slice(checkup.length + 1))
   if (params.has('run') || params.has('section') || !params.has('database')) return route
@@ -63,38 +61,6 @@ function scopedReviewRoute(route) {
   }
   params.delete('db')
   return checkup + '?' + params.toString()
-}
-
-// The normal picker intentionally chooses a sole database on first visit.
-// A named link must never borrow it for a read receipt or a decision.
-function databaseLinkIssue(route, fleet, selected) {
-  const [path] = route.split('?')
-  const params = new URLSearchParams(route.slice(path.length + 1))
-  const issueLink = path === '/issues' && params.has('id')
-  const changeLink = ['/changes', '/agents'].includes(path) &&
-    (params.has('database') || params.has('db'))
-  const scoped = ['/', checkup, '/ledger', '/database', '/autonomy'].includes(path)
-  if (!issueLink && !changeLink && !scoped) return null
-  if (params.has('db')) return 'invalid' // Only Review accepts and normalizes this shorthand.
-  const names = params.getAll('database')
-  const [db] = names
-  const review = path === checkup
-  // Inbox has its own startup delay and read-only fallback on an inventory outage.
-  if (!names.length && (path === '/' || !selected || selected === 'all')) return null
-  if (review && db && !fleet.data) return null // Review shows the initial inventory error.
-  if (fleet.error || fleet.stale) return 'offline'
-  if (fleet.loading || !fleet.data) return 'loading'
-  if (!names.length) return null
-  // Review rejects invalid record pins with its own explanation.
-  if (review && params.has('run') && !db) return null
-  if (names.length !== 1 || aliasProblem(db)) return 'invalid'
-  const rows = fleet.data.databases
-  if (rows === null) return 'missing'
-  if (!Array.isArray(rows) || rows.some(row => typeof row?.name !== 'string' || !row.name)) {
-    return 'offline'
-  }
-  if (rows.filter(row => row.name === db).length === 1) return null
-  return review && params.has('run') ? 'pin' : 'missing'
 }
 
 function PlatformSignInError({ mode, onReload }) {
