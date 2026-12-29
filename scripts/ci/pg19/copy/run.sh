@@ -74,7 +74,7 @@ for i, case in enumerate(cases(int(sys.argv[1]))): print(i, *case)' "$major" >"$
     go version
     build "$root/release-source" release "$release"
     build "$root" candidate "$candidate"
-    cp "$base/case.sh" "$base/Dockerfile" "$dir/image/"
+    cp "$base/case.sh" "$base/restore.sh" "$base/Dockerfile" "$dir/image/"
     docker build --pull --load --progress=plain --label "$label" --iidfile "$dir/iid" \
         --build-arg SOURCE="$major" "$dir/image"
     image=$(<"$dir/iid")
