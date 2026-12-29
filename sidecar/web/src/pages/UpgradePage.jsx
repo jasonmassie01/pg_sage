@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { useAPI } from '../hooks/useAPI'
 import { apiGet } from '../lib/api'
 import { aliasProblem } from './databases/databaseAlias'
+import { PlanReceipt, UpgradeSettings } from './UpgradeSettings'
+import { consistentSettings } from './UpgradeSettingsCheck'
 
 const rows = section => Array.isArray(section?.items) ? section.items : []
 
@@ -123,6 +125,9 @@ function useBrief(database, choices) {
   if (!matches(data, database, choices)) {
     return { error: 'The result did not match your upgrade choices.', refetch }
   }
+  if (!consistentSettings(data)) {
+    return { error: 'The settings check does not match this plan. Check again.', refetch }
+  }
   return { result: data }
 }
 
@@ -186,10 +191,11 @@ function SelectedPlan({ database, choices, change }) {
         {' '}<button type="button" className="underline" onClick={reset}>Reset choices</button>
       </p> : !result && <p role="status">Checking {database}…</p>}
       {result && !current && <>
-        {result.store_error && <p role="status">
-          Could not save this report. Results are shown below.
-        </p>}
-        <Blockers result={result} /><Care result={result} /><Steps result={result} />
+        <PlanReceipt result={result} />
+        <Blockers result={result} />
+        <UpgradeSettings check={result.settings} />
+        <Care result={result} />
+        <Steps result={result} />
       </>}
     </div>
   </>
