@@ -59,6 +59,35 @@ test('only the matching package summary can establish that no tests were runnabl
   }
 });
 
+// Go 1.27.5 linux/amd64, go test -cover -count=1 -json ./... with one
+// helper_test.go defining a helper and no runnable tests. All event fields retained.
+test('a helper-only package is complete without claiming a single test pass', () => {
+  const Package = 'local.invalid/outputfixture';
+  const captured = [
+    { Time: '2026-12-29T01:59:18.234156612Z', Action: 'start', Package },
+    { Time: '2026-12-29T01:59:18.236611164Z', Action: 'output', Package,
+      Output: 'testing: warning: no tests to run\n' },
+    { Time: '2026-12-29T01:59:18.236762684Z', Action: 'output', Package,
+      Output: 'PASS\n', OutputType: 'frame' },
+    { Time: '2026-12-29T01:59:18.23677189Z', Action: 'output', Package,
+      Output: 'coverage: 0.0% of statements\n' },
+    { Time: '2026-12-29T01:59:18.238074528Z', Action: 'output', Package,
+      Output: 'ok  \tlocal.invalid/outputfixture\t0.003s\tcoverage: 0.0% of statements ' +
+        '[no tests to run]\n' },
+    { Time: '2026-12-29T01:59:18.238112836Z', Action: 'pass', Package, Elapsed: 0.004 },
+  ].map(event => JSON.stringify(event));
+  const selection = Package + ' 1 0\n';
+  const report = parseStream(text(captured));
+  assert.equal(report.packages.get(Package).tests.size, 0);
+  assert.deepEqual(triage(report, { inventory: selection, success: true }).blocked, []);
+  const retry = retryFailures(text(bad, captured), { inventory: 'a 1 0\n' + selection },
+    () => text(good));
+  assert.deepEqual(retry.blocked, []);
+  assert.deepEqual(retry.flaky.map(t => t.test), ['TestA']);
+  const stripped = captured.filter(line => !line.includes('[no tests to run]'));
+  assert.match(successful(stripped, selection).join('\n'), /no test run/);
+});
+
 test('complete reports allow interleaving, package skips without tests and real test skips', () => {
   const rows = [a, run, ...second, row('skip', 'a', 'TestA'), end];
   assert.deepEqual(successful(rows, inventory), []);
