@@ -98,3 +98,79 @@ func dottedOpening(t *testing.T, pool *pgxpool.Pool, end time.Time) *collector.S
 	}
 	return s
 }
+
+// The leaves are valid PostgreSQL relations and have distinct query
+// activity and credible individual prices. A flat plan still requires a
+// child key with just one separator, so never price or plan either group.
+func TestImpactIntervalDottedLeaves(t *testing.T) {
+	pool := floorDatabase(t, false)
+	end := time.Now().UTC().Truncate(time.Hour)
+	first := dottedLeaves(t, pool, end)
+	first.ObserveRelations(nil)
+	live := nextPriceSample(first, end)
+	live.Tables[1].NTupIns += 1000
+	live.Tables[3].NTupIns += 4000000
+	live.Queries = []collector.QueryStats{
+		{QueryID: 511, Query: `SELECT id FROM "sales.eu".a WHERE id=$1`,
+			Calls: 40, MeanExecTime: 10, TotalExecTime: 400},
+		{QueryID: 512, Query: `SELECT max(id) FROM sales."eu.a" WHERE id<$1`,
+			Calls: 50, MeanExecTime: 20, TotalExecTime: 1000},
+	}
+	live.ObserveRelations(first)
+	o := floorOptimizer(pool)
+	spec := IndexSpec{Name: "by_id", Keys: "id", Method: "btree"}
+	for i, want := range []struct {
+		name, child string
+		query       int64
+		price       float64
+	}{
+		{"one", `"sales.eu"."a"`, 511, 50},
+		{"two", `"sales"."eu.a"`, 512, 200000},
+	} {
+		leaf := baseContext(live, live.Tables[2*i+1], nil, false)
+		cost := o.dayPrice(t.Context(), leaf, spec, plannerCosts{}, end)
+		if !leaf.WriteRateKnown || cost != want.price {
+			t.Fatalf("individual leaf %s needs a measurable %g ms, got %g", want.child, want.price, cost)
+		}
+		tc, ok, err := o.TableContext(t.Context(), live, "public."+want.name)
+		if err != nil || !ok || !tc.IsPartitioned || tc.NestedPartitions ||
+			len(tc.PartitionChildren) != 1 || tc.PartitionChildren[0] != want.child ||
+			len(tc.Queries) != 1 || tc.Queries[0].QueryID != want.query {
+			t.Fatalf("parent %s: children %v, queries %v, %v", want.name, tc.PartitionChildren,
+				tc.Queries, err)
+		}
+		price := o.dayPrice(t.Context(), tc, spec, plannerCosts{}, end)
+		plan := PartitionPlan(live, "public", want.name, spec)
+		if tc.WriteRateKnown || tc.writeDays != 0 || price != -1 || plan != nil {
+			t.Errorf("group with %s got price %g or plan %v", want.child, price, plan)
+		}
+	}
+}
+
+func dottedLeaves(t *testing.T, pool *pgxpool.Pool, end time.Time) *collector.Snapshot {
+	t.Helper()
+	priceFixtureSQL(t, pool, `CREATE SCHEMA "sales.eu";
+		CREATE SCHEMA sales;
+		CREATE TABLE public.one (id int) PARTITION BY RANGE(id);
+		CREATE TABLE public.two (id int) PARTITION BY RANGE(id);
+		CREATE TABLE "sales.eu".a PARTITION OF public.one DEFAULT;
+		CREATE TABLE sales."eu.a" PARTITION OF public.two DEFAULT;
+		INSERT INTO public.one VALUES (1); INSERT INTO public.two VALUES (2);
+		ANALYZE "sales.eu".a; ANALYZE sales."eu.a"`)
+	s := &collector.Snapshot{CollectedAt: end.Add(-priceSpan),
+		System: collector.SystemStats{RelationStatsEpoch: end.Add(-72 * time.Hour)}}
+	for _, row := range [][3]string{{"one", "sales.eu", "a"}, {"two", "sales", "eu.a"}} {
+		leaf := fixtureCounters(t, pool, row[1], row[2]).Tables[0]
+		parent := collector.TableStats{SchemaName: "public", RelName: row[0], Relkind: "p"}
+		err := pool.QueryRow(t.Context(), `SELECT i.inhparent FROM pg_inherits i
+			JOIN pg_class c ON i.inhparent=c.oid WHERE i.inhrelid=$1 AND c.relname=$2`,
+			leaf.RelID, row[0]).Scan(&parent.RelID)
+		if err != nil || parent.RelID == 0 {
+			t.Fatalf("missing parent for %v: %v", row, err)
+		}
+		s.Tables = append(s.Tables, parent, leaf)
+		s.Partitions = append(s.Partitions, collector.PartitionInfo{
+			ParentSchema: "public", ParentTable: row[0], ChildSchema: row[1], ChildTable: row[2]})
+	}
+	return s
+}
