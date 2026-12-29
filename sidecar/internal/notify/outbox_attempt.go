@@ -137,10 +137,15 @@ func (d *Dispatcher) queueReminders(ctx context.Context, now time.Time) (int, er
 	if err != nil {
 		return 0, fmt.Errorf("list due reminders: %w", err)
 	}
+	windows := d.reminderPolicies(ctx, due)
 	queued := 0
 	for _, st := range due {
+		p := windows[st.Key.ChannelID]
+		if p == nil {
+			continue
+		}
 		ok, err := d.outbox.Schedule(ctx, st.Key, func(cur *NotifyState) ScheduleStep {
-			return reminderStep(policy, cur, now)
+			return reminderStep(*p, cur, now)
 		})
 		if err != nil {
 			d.logFn("ERROR", "reminder for %s on channel %d: %v", st.Key.DedupKey,
@@ -152,6 +157,33 @@ func (d *Dispatcher) queueReminders(ctx context.Context, now time.Time) (int, er
 		}
 	}
 	return queued, nil
+}
+
+// Read the current quiet hours once per recipient, outside the schedule
+// lock. Bound the whole lookup pass so unavailable channels cannot hold
+// up unrelated outbox entries indefinitely. Leave unread reminders due.
+func (d *Dispatcher) reminderPolicies(ctx context.Context, due []NotifyState) map[int]*AlertPolicy {
+	if len(due) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	policies := make(map[int]*AlertPolicy)
+	for _, st := range due {
+		id := st.Key.ChannelID
+		if _, seen := policies[id]; seen {
+			continue
+		}
+		ch, err := d.loadChannel(ctx, id)
+		if err != nil || ch == nil || ch.ID != id {
+			d.logFn("WARN", "reminder for channel %d deferred until its hours can be read", id)
+			policies[id] = nil
+			continue
+		}
+		p := d.policyFor(*ch)
+		policies[id] = &p
+	}
+	return policies
 }
 
 // reminderStep re-checks the state under the schedule lock and queues the
