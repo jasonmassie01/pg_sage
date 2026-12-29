@@ -180,7 +180,7 @@ SQL
 
 select_cases() {
   local all=scripts/ci/pg19/targets.names
-  [[ $(wc -l < "$all") -eq 100 ]]
+  [[ $(wc -l < "$all") -eq 104 ]]
   LC_ALL=C sort -cu "$all"
   if grep -nEv '^(all|before18|icu) Test[A-Za-z0-9_]+$' "$all"; then return 1; fi
   awk -v pg="$major" '
@@ -192,9 +192,9 @@ select_cases() {
     { print "CHECK excluded by version " $0 > "/dev/stderr" }
   ' "$all" | LC_ALL=C sort > "$dir/names"
   LC_ALL=C sort -cu "$dir/names"
-  local expected=90
-  if (( major < 18 )); then expected=100; fi
-  if (( major == 14 )); then expected=99; fi
+  local expected=94
+  if (( major < 18 )); then expected=104; fi
+  if (( major == 14 )); then expected=103; fi
   [[ $(wc -l < "$dir/names") -eq $expected ]]
   {
     cat "$dir/names"
