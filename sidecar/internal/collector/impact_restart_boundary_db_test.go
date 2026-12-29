@@ -185,3 +185,49 @@ func TestImpactIntervalRestartIncomplete(t *testing.T) {
 		}
 	}
 }
+
+// A complete last sample (including compact deltas) preserves the stable
+// relation. A corrupt or excessively large last sample must suspend it,
+// even when an earlier complete sample remains available.
+func TestImpactIntervalRestartEvidence(t *testing.T) {
+	p, fresh := boundarySetup(t)
+	damaged := []struct{ name, sql string }{
+		{"no system", `DELETE FROM sage.snapshots
+            WHERE collected_at=$1 AND category='system'`},
+		{"ambiguous", `INSERT INTO sage.snapshots (collected_at,category,data,base_id)
+            SELECT collected_at,category,data,base_id FROM sage.snapshots
+            WHERE collected_at=$1 AND category='indexes'`},
+		{"oversized", `UPDATE sage.snapshots SET base_id=NULL,
+            data=(SELECT jsonb_agg(NULL::int) FROM generate_series(1,65537))
+            WHERE collected_at=$1 AND category='partitions'`},
+		{"invalid", `UPDATE sage.snapshots SET base_id=NULL,
+            data='{"missing":"expected an array"}'::jsonb
+            WHERE collected_at=$1 AND category='indexes'`},
+	}
+	for _, damage := range damaged {
+		p.Switch(t, histstore.ModeMonitored)
+		c := fresh()
+		start := boundarySample(t, c, 5, time.Time{})
+		boundaryPersist(t, c, start)
+		last := collectAndPublish(t, c)
+		boundaryPersist(t, c, last)
+		id := boundaryTable(t, start, "stable").RelID
+		var compact bool
+		err := p.Monitored.QueryRow(t.Context(), `SELECT EXISTS (
+            SELECT 1 FROM sage.snapshots WHERE collected_at=$1 AND base_id IS NOT NULL
+            AND category IN ('tables','indexes','partitions'))`, last.CollectedAt).Scan(&compact)
+		if err != nil || !compact {
+			t.Fatalf("need a delta for the second observation: %t, %v", compact, err)
+		}
+		if !boundarySample(t, fresh(), 6, time.Time{}).ObservedSince(id, start.System.WALReadAt) {
+			t.Fatalf("unchanged table lost during recovery of a compact observation")
+		}
+		tag, err := p.Monitored.Exec(t.Context(), damage.sql, last.CollectedAt)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("arrange %s: %v, %v", damage.name, tag, err)
+		}
+		if boundarySample(t, fresh(), 7, time.Time{}).ObservedSince(id, start.System.WALReadAt) {
+			t.Errorf("trusted %s evidence across restart", damage.name)
+		}
+	}
+}
