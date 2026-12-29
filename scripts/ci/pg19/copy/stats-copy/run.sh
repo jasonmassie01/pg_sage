@@ -112,6 +112,8 @@ phase() {
         --socketdir="$socket" -p 56078 -P 56079 -j 1 "$@" >run.log 2>&1 || status=$?
     elapsed=$(( $(date +%s%3N) - begin ))
     echo "STATS phase PG$major $mode $label rc=$status ms=$elapsed"
+    echo "STATS raw PG$major $mode $label bytes=$(wc -c <run.log)"
+    base64 -w 2048 run.log | sed "s/^/STATSLOG|$major|$mode|$label|/"
     if ((status != 0)) || ! grep -Fq "$marker" run.log; then
         tail -c 1500 run.log >&2
         fail "$label did not finish"
