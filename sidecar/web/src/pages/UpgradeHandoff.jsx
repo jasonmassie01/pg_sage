@@ -97,7 +97,7 @@ export function UpgradeHandoff(props) {
     {error && <p role="alert">{error}</p>}
     {error && <p>Use your offline copy if you cannot open the saved steps here.</p>}
     {data && <SavedPlan data={data} select={select} />}
-    {(selected || error) && <button type="button" className="underline" onClick={refresh}>
+    {!loading && <button type="button" className="underline" onClick={refresh}>
       Refresh list
     </button>}
   </section>

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useAPI } from '../hooks/useAPI'
 import { apiGet } from '../lib/api'
+import { savedUpgradeLink, savedUpgradeRequest } from '../lib/upgradeHistory'
 import { aliasProblem } from './databases/databaseAlias'
 import { UpgradeHandoff, UpgradeSteps } from './UpgradeHandoff'
 import { PlanReceipt, UpgradeSettings, UpgradeTables } from './UpgradeSettings'
@@ -145,11 +146,11 @@ function registration(member) {
   return member && [member.registration_key, member.id, member.database_id]
 }
 
-function ChooseReport({ setHistory }) {
+function ChooseReport({ setHistory, navigate }) {
   return <div className="space-y-2">
     <p>The database changed. Choose what to open for this database.</p>
     <div className="flex flex-wrap gap-4">
-      <button type="button" className="underline" onClick={() => setHistory(true)}>
+      <button type="button" className="underline" onClick={navigate || (() => setHistory(true))}>
         Open saved checklist
       </button>
       <button type="button" className="underline" onClick={() => setHistory(false)}>
@@ -159,14 +160,15 @@ function ChooseReport({ setHistory }) {
   </div>
 }
 
-function Report({ source, members, paused, savedOnly }) {
-  const [choices, change] = useState(defaults)
+function Report({ source, members, paused, savedOnly, initial, openSaved }) {
+  const [choices, change] = useState(initial)
   const [attempt, setAttempt] = useState(0)
   const [history, setHistory] = useState(savedOnly || (paused ? null : false))
   // Keep intent across interrupted inventory polls, never the old result.
   if (!source) return null
-  if (history === null) return <ChooseReport setHistory={setHistory} />
   const database = source.name
+  const navigate = openSaved && (() => openSaved(savedUpgradeLink(database, choices)))
+  if (history === null) return <ChooseReport setHistory={setHistory} navigate={navigate} />
   const others = members.map(m => m.name).filter(name => name !== database)
   const { method, major, target } = choices
   const peer = members.find(m => m.name === target && target !== database)
@@ -175,9 +177,7 @@ function Report({ source, members, paused, savedOnly }) {
     change({ ...choices, target: '' })
     return null
   }
-  // Keep the controls mounted. Each choice gets its own request state,
-  // even when the user immediately returns to a previously loaded plan.
-  // A retry starts empty too, so the last error cannot mask an active request.
+  // Remount only the request on a new choice, retry or registration.
   const request = JSON.stringify([
     database, method, major, target, attempt, registration(source), registration(peer),
   ])
@@ -203,12 +203,12 @@ function Report({ source, members, paused, savedOnly }) {
     {missing ? <p className="w-full">
       Comparison {target} is unavailable. Use the offline copy or choose another comparison.
     </p> : <SelectedPlan key={request} database={database} choices={choices} change={change}
-      history={history} setHistory={savedOnly ? undefined : setHistory}
+      navigate={navigate} history={history} setHistory={savedOnly ? undefined : setHistory}
       retry={() => setAttempt(n => n + 1)} />}
   </div>
 }
 
-function SelectedPlan({ database, choices, change, retry, history, setHistory }) {
+function SelectedPlan({ database, choices, change, retry, history, setHistory, navigate }) {
   const { result, error, errorStatus, base } = useBrief(database, choices, history)
   const implicit = !choices.major && !choices.target && choices.method === defaults.method
   function reset() {
@@ -229,7 +229,7 @@ function SelectedPlan({ database, choices, change, retry, history, setHistory })
     {' '}<button type="button" className="underline" onClick={reset}>Reset choices</button>
   </p>
   const live = <LivePlan database={database} result={result} choices={choices} change={change}
-    failure={failure} open={open} />
+    failure={failure} open={navigate || open} />
   if (history || (implicit && errorStatus === 400)) {
     return <UpgradeHandoff base={base} database={database} choices={choices} read={readBrief}
       fallback={history ? null : live} confirm={setHistory} refresh={retry}
@@ -283,16 +283,29 @@ function usePlanScope(source, members) {
   return next
 }
 
-export function UpgradePage({ database, databases = [], savedOnly = false, linked = '' }) {
+function ChooseSavedSource({ selected }) {
+  return <div className="space-y-2">
+    <p>Choose a database to read its saved steps or use your offline copy.</p>
+    {selected && <a className="inline-flex items-center min-h-11 underline"
+      href={savedUpgradeLink(selected.name)}>Open saved checklists for {selected.name}</a>}
+  </div>
+}
+
+export function UpgradePage({ database, databases = [], savedOnly = false, route, openSaved }) {
   const members = databases.filter(d => !aliasProblem(d?.name))
-  const source = members.find(m => m.name === database && (!linked || linked === database))
+  const matches = members.filter(m => m.name === database)
+  const selected = matches.length === 1 ? matches[0] : null
+  const request = savedOnly && savedUpgradeRequest(route)
+  const source = !savedOnly || request?.database === database ? selected : null
   const scope = usePlanScope(source, members)
   const action = savedOnly ? 'Saved checklists for' : 'Plan an upgrade of'
+  const initial = request?.choices || defaults
+  const key = savedOnly ? JSON.stringify(initial) : 'plan-' + scope.name
   return <section className="space-y-4 text-sm max-w-3xl min-w-0 [overflow-wrap:anywhere]">
     {source ? <h2 className="text-xl font-semibold">{action} {database}</h2>
-      : savedOnly ? <p>Choose a database to read its saved steps or use your offline copy.</p>
+      : savedOnly ? <ChooseSavedSource selected={selected} />
         : <p>Choose a database to plan an upgrade.</p>}
-    <Report key={savedOnly ? 'history' : 'plan-' + scope.name} savedOnly={savedOnly}
+    <Report key={key} savedOnly={savedOnly} initial={initial} openSaved={openSaved}
       source={source} members={members} paused={scope.paused} />
   </section>
 }

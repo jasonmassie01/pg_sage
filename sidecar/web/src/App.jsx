@@ -333,6 +333,7 @@ export default function App({ reloadPage = () => window.location.reload() }) {
     route, database: effectiveDB, user, authMode, fleetQuery, fleetData, fleetLoading,
     databases, databaseInventory, inventoryError, refetchFleet, selectDatabase, linkIssue,
     setSelectedDB, selectedDatabase, linkedCase, scopeTag,
+    openSavedUpgrade: link => window.location.replace(link),
     // Do not infer fleet intent from singleton resolution or an unrecognized link.
     defaultInbox: route === '/' && selectedDB === 'all' && !authDegraded,
   })
