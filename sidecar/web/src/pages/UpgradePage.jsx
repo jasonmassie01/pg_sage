@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useAPI } from '../hooks/useAPI'
 import { apiGet } from '../lib/api'
 import { aliasProblem } from './databases/databaseAlias'
+import { UpgradeHandoff, UpgradeSteps } from './UpgradeHandoff'
 import { PlanReceipt, UpgradeSettings, UpgradeTables } from './UpgradeSettings'
 import { consistentSettings, consistentTables } from './UpgradeSettingsCheck'
 
@@ -75,12 +76,7 @@ function Steps({ result }) {
   return <div className="rounded border p-4 space-y-2">
     <h3 className="font-semibold">Steps</h3>
     <p>These are instructions. pg_sage will not perform the upgrade.</p>
-    <ol className="list-decimal pl-5 space-y-2">{result.checklist.map(step =>
-      <li key={step.order}>
-        <strong>{step.step === 'post_upgrade' ? 'Afterwards' : step.title}</strong>
-        {' · '}{step.owner === 'operator' ? 'You' : step.owner}{' '}
-        <p>{step.detail}</p>
-      </li>)}</ol>
+    <UpgradeSteps items={result.checklist} />
   </div>
 }
 
@@ -90,7 +86,7 @@ async function readBrief(url, { signal }) {
   signal.addEventListener('abort', abort, { once: true })
   const timer = setTimeout(abort, 30000)
   try {
-    return await apiGet(url, { signal: controller.signal })
+    return await apiGet(url, { signal: controller.signal, cache: 'no-store' })
   } catch (error) {
     if (!signal.aborted && controller.signal.aborted) {
       throw new Error('The check did not finish. Try again.')
@@ -118,14 +114,15 @@ function matches(b, database, { method, major, target }) {
   return b.method === method
 }
 
-function useBrief(database, choices) {
+function useBrief(database, choices, history) {
   const { method, major, target } = choices
   const params = new URLSearchParams({ method })
   if (major) params.set('target_major', major)
   if (target) params.set('target_database', target)
   const base = '/api/v1/databases/' + encodeURIComponent(database) + '/upgrade-brief'
-  const { data, loading, error } = useAPI(base + '?' + params, 0, readBrief)
-  if (loading || error) return { error }
+  const url = history ? null : base + '?' + params
+  const { data, loading, error, errorStatus } = useAPI(url, 0, readBrief)
+  if (history || loading || error) return { base, error, errorStatus }
   if (!matches(data, database, choices)) {
     return { error: 'The result did not match your upgrade choices.' }
   }
@@ -147,6 +144,7 @@ function Versions({ result }) {
 function Report({ database, others }) {
   const [choices, change] = useState(defaults)
   const [attempt, setAttempt] = useState(0)
+  const [history, setHistory] = useState(false)
   const { method, major, target } = choices
   if (target && !others.includes(target)) {
     change({ ...choices, target: '' })
@@ -156,52 +154,78 @@ function Report({ database, others }) {
   // even when the user immediately returns to a previously loaded plan.
   // A retry starts empty too, so the last error cannot mask an active request.
   const request = JSON.stringify([method, major, target, attempt])
+  const field = 'flex flex-wrap items-center gap-2 min-w-0 max-w-full'
   return <div className="flex flex-wrap items-center gap-4">
-    <label>Upgrade method
-      <select className="ml-2 border rounded p-2" value={method}
+    <label className={field}>Upgrade method
+      <select className="border rounded p-2 max-w-full" value={method}
         onChange={e => change({ ...choices, method: e.target.value })}>
         <option value="pg_upgrade">In place (pg_upgrade)</option>
         <option value="logical">Logical replication</option>
         <option value="blue_green">Blue/green</option>
       </select>
     </label>
-    {others.length > 0 && <label>Compare extensions with a database at that version
-      <select className="ml-2 border rounded p-2" value={target}
+    {others.length > 0 && <label className={field}>
+      Compare extensions with a database at that version
+      <select className="border rounded p-2 max-w-full" value={target}
         onChange={e => change({ ...choices, target: e.target.value })}>
         <option value="">No comparison</option>
         {others.map(name => <option key={name}>{name}</option>)}
       </select>
     </label>}
     <SelectedPlan key={request} database={database} choices={choices} change={change}
-      retry={() => setAttempt(n => n + 1)} />
+      history={history} setHistory={setHistory} retry={() => setAttempt(n => n + 1)} />
   </div>
 }
 
-function SelectedPlan({ database, choices, change, retry }) {
-  const { result, error } = useBrief(database, choices)
-  const { major } = choices
+function SelectedPlan({ database, choices, change, retry, history, setHistory }) {
+  const { result, error, errorStatus, base } = useBrief(database, choices, history)
+  const implicit = !choices.major && !choices.target && choices.method === defaults.method
   function reset() {
-    if (!choices.major && !choices.target && choices.method === defaults.method) retry()
+    if (implicit) retry()
     else change(defaults)
   }
+  function open() {
+    if (choices.major) change({ ...choices, major: '' })
+    setHistory(true)
+    retry()
+  }
+  function recheck() {
+    setHistory(false)
+    retry()
+  }
+  const failure = error && <p role="alert">{error}{' '}
+    <button type="button" className="underline" onClick={retry}>Retry</button>
+    {' '}<button type="button" className="underline" onClick={reset}>Reset choices</button>
+  </p>
+  const live = <LivePlan database={database} result={result} choices={choices} change={change}
+    failure={failure} open={open} />
+  if (history || (implicit && errorStatus === 400)) {
+    return <UpgradeHandoff base={base} database={database} choices={choices} read={readBrief}
+      fallback={history ? null : live} confirm={setHistory} recheck={recheck} refresh={retry} />
+  }
+  return live
+}
+
+function LivePlan({ database, result, choices, change, failure, open }) {
   const current = result && result.newest_major <= result.source.major
   return <>
     {result && !current && <label>Target version
       <select className="ml-2 border rounded p-2" aria-label="Target version"
-        value={major || result.target.major}
+        value={choices.major || result.target.major}
         onChange={e => change({ ...choices, major: e.target.value, target: '' })}>
         <Versions result={result} />
       </select>
     </label>}
-    <div className="w-full space-y-4">
+    {(result || failure) && <button type="button" className="underline" onClick={open}>
+      Open saved checklist
+    </button>}
+    <div className="w-full min-w-0 space-y-4">
       {result && <Support source={result.source} database={database} />}
       {current && <p>{database} runs the newest version that pg_sage knows.</p>}
-      {error ? <p role="alert">{error}{' '}
-        <button type="button" className="underline" onClick={retry}>Retry</button>
-        {' '}<button type="button" className="underline" onClick={reset}>Reset choices</button>
-      </p> : !result && <p role="status">Checking {database}…</p>}
+      {failure || (!result && <p role="status">Checking {database}…</p>)}
       {result && !current && <>
         <PlanReceipt result={result} />
+        <p>Keep an offline copy of this checklist before the upgrade.</p>
         <Blockers result={result} />
         <UpgradeTables check={result.replica_identity} />
         <UpgradeSettings check={result.settings} />
@@ -215,7 +239,7 @@ function SelectedPlan({ database, choices, change, retry }) {
 export function UpgradePage({ database, databases = [] }) {
   const names = databases.map(d => d.name).filter(n => !aliasProblem(n))
   if (!names.includes(database)) return <p>Choose a database to plan an upgrade.</p>
-  return <section className="space-y-4 text-sm max-w-3xl">
+  return <section className="space-y-4 text-sm max-w-3xl min-w-0 [overflow-wrap:anywhere]">
     <h2 className="text-xl font-semibold">Plan an upgrade of {database}</h2>
     <Report key={database} database={database} others={names.filter(n => n !== database)} />
   </section>
