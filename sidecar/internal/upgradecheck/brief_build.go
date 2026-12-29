@@ -22,6 +22,8 @@ type briefFacts struct {
 	// unknown, with availableWhy.
 	available    map[string][]string
 	availableWhy string
+	offers       map[string]extensionOffer
+	pathErr      error
 	reindex      []ReindexStep
 	reindexTotal int
 	reindexErr   error
@@ -128,8 +130,7 @@ func targetVersions(ctx context.Context, in input, installed []extension) (
 			"PostgreSQL " + strconv.Itoa(in.target.Major) + "; pg_sage does not guess " +
 			"what the target ships"
 	}
-	available, major, err := readAvailable(ctx, in.opts.TargetDB, in.opts.timeout(),
-		installed)
+	available, major, err := readAvailable(ctx, in, installed)
 	if err != nil {
 		return nil, "the target database could not be read: " + err.Error()
 	}

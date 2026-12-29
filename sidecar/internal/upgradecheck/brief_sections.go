@@ -10,8 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// providerAzure is the cloud_environment value of Azure Database for
-// PostgreSQL, whose in-place upgrade precheck refuses hypopg (R4 §2.1).
+// providerAzure identifies Azure Database for PostgreSQL.
 const providerAzure = "azure"
 
 // newBrief composes the brief from one run and the facts read with it.
@@ -24,13 +23,14 @@ func newBrief(rep Report, f briefFacts, opts BriefOptions) Brief {
 			Support: supportState(provider, rep.SourceMajor, now)},
 		Target: BriefVersion{Major: rep.Target.Major,
 			Support: supportState(provider, rep.Target.Major, now)}}
-	b.ExtensionPath = extensionSection(rep, f)
-	b.Blockers = blockerSection(rep, b.ExtensionPath)
+	choices := f.choices(rep.SourceMajor, rep.Target)
+	b.ExtensionPath = extensionSection(rep, f, choices)
+	b.Blockers = blockerSection(rep, choices)
 	b.SlotPlan = slotSection(rep, opts)
 	b.CollationReindex = reindexSection(rep, f)
 	b.QueryTime = queryTimeSection(f)
 	b.CostOfWaiting = costOfWaiting(b, opts.Rate)
-	b.Checklist = checklist(b)
+	b.Checklist = checklist(b, choices)
 	b.Hash = briefHash(b)
 	return b
 }
@@ -53,10 +53,13 @@ func unknownSection(why string, err error) Section {
 	return s
 }
 
-func blockerSection(rep Report, ext ExtensionSection) BlockerSection {
+func blockerSection(rep Report, choices []extensionChoice) BlockerSection {
 	out := BlockerSection{Section: Section{State: SectionKnown}, Items: []Blocker{}}
 	var missing []string
 	for _, c := range rep.Checks {
+		if c.ID == "U2" {
+			c = includeRestrictions(c, choices)
+		}
 		if c.Status == Block {
 			out.Items = append(out.Items, Blocker{Check: c.ID, Title: c.Title,
 				Reason: c.Reason, Total: c.Total})
@@ -65,13 +68,6 @@ func blockerSection(rep Report, ext ExtensionSection) BlockerSection {
 			out.Unknown = append(out.Unknown, c.ID)
 			missing = append(missing, strings.TrimSpace(c.ID+" "+c.Title))
 		}
-	}
-	if hypoPGBlocksInPlace(rep, ext) {
-		out.Items = append(out.Items, Blocker{Check: "U2",
-			Title: "hypopg blocks Azure's in-place upgrade", Total: 1,
-			Reason: "Azure's major-version upgrade precheck refuses hypopg: DROP " +
-				"EXTENSION hypopg before the upgrade and CREATE EXTENSION hypopg after " +
-				"(it holds no data)"})
 	}
 	out.Summary = NoBlockersFound
 	out.Reason = "every check that blocks the upgrade, from this run"
@@ -89,16 +85,27 @@ func blockerSection(rep Report, ext ExtensionSection) BlockerSection {
 	return out
 }
 
-func hypoPGBlocksInPlace(rep Report, ext ExtensionSection) bool {
-	if rep.Target.Provider != providerAzure || rep.Target.Method != PGUpgrade {
-		return false
+// A provider restriction still matters when the peer version is unknown.
+// Keep one U2 blocker and give the operator names in the first step.
+func includeRestrictions(c Check, choices []extensionChoice) Check {
+	var names []string
+	for _, item := range choices {
+		if item.issues&restricted != 0 {
+			names = append(names, item.Extension)
+		}
 	}
-	return slices.ContainsFunc(ext.Items, func(e ExtensionStep) bool {
-		return e.Extension == "hypopg"
-	})
+	if len(names) == 0 {
+		return c
+	}
+	c.Title = "Azure in-place upgrade restrictions for " + named(names)
+	if c.Status != Block {
+		c.Incomplete = c.Incomplete || c.Status == Unknown
+		c.Status, c.Total, c.Reason = Block, len(names), azureReason
+	}
+	return c
 }
 
-func extensionSection(rep Report, f briefFacts) ExtensionSection {
+func extensionSection(rep Report, f briefFacts, choices []extensionChoice) ExtensionSection {
 	out := ExtensionSection{Items: []ExtensionStep{}}
 	switch {
 	case f.installedErr != nil:
@@ -111,6 +118,8 @@ func extensionSection(rep Report, f briefFacts) ExtensionSection {
 		return out
 	case f.available == nil:
 		out.Section = Section{State: SectionUnknown, Reason: f.availableWhy}
+	case f.pathErr != nil:
+		out.Section = Section{State: SectionUnknown, Reason: pathGap, SQLState: sqlState(f.pathErr)}
 	default:
 		out.Section = Section{State: SectionKnown, Reason: "read from target_database " +
 			rep.TargetDatabase}
@@ -119,35 +128,10 @@ func extensionSection(rep Report, f briefFacts) ExtensionSection {
 		out.State = SectionUnknown
 		out.Reason = strings.TrimSpace(out.Reason + ". " + inventoryLimit())
 	}
-	for _, e := range f.comparedExtensions() {
-		step := ExtensionStep{Extension: e.name, InstalledVersion: e.version, Path: "unknown"}
-		if f.available != nil {
-			step = extensionStep(e, f.available[e.name], rep)
-		}
-		out.Items = append(out.Items, step)
+	for _, item := range choices {
+		out.Items = append(out.Items, item.ExtensionStep)
 	}
 	return out
-}
-
-func extensionStep(e extension, versions []string, rep Report) ExtensionStep {
-	step := ExtensionStep{Extension: e.name, InstalledVersion: e.version,
-		TargetVersions: append([]string{}, versions...)}
-	switch {
-	case len(versions) == 0:
-		step.Blocker = true
-		step.Path = "not offered by the target: install it there first, or drop it"
-	case slices.Contains(versions, e.version):
-		step.Path = "carried: the target offers " + e.version
-	default:
-		step.Path = "update after the upgrade: ALTER EXTENSION " + e.name +
-			" UPDATE (the target offers " + strings.Join(versions, ", ") + ")"
-	}
-	if e.name == "hypopg" && rep.Target.Provider == providerAzure &&
-		rep.Target.Method == PGUpgrade {
-		step.Blocker = true
-		step.Path = "drop before Azure's in-place upgrade and re-create after"
-	}
-	return step
 }
 
 func slotSection(rep Report, opts BriefOptions) SlotSection {

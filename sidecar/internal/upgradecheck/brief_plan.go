@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -117,12 +116,12 @@ func sectionDetail(s Section, names []string, none string) string {
 
 // checklist is the ordered plan: blockers, extensions, reindex, slots,
 // rehearsal, the operator's cutover, then the post-upgrade steps.
-func checklist(b Brief) []ChecklistStep {
+func checklist(b Brief, choices []extensionChoice) []ChecklistStep {
 	steps := []ChecklistStep{
 		{Step: "resolve_blockers", Title: "Resolve the blockers", Owner: "operator",
 			Detail: blockerDetail(b.Blockers)},
 		{Step: "extension_path", Title: "Prepare each extension's path", Owner: "operator",
-			Detail: sectionDetail(b.ExtensionPath.Section, extensionNames(b),
+			Detail: sectionDetail(b.ExtensionPath.Section, extensionNames(choices),
 				"no extensions beyond plpgsql")},
 		{Step: "reindex_plan", Title: "Plan the collation reindex", Owner: "pg_sage",
 			Detail: sectionDetail(b.CollationReindex.Section, reindexNames(b),
@@ -131,7 +130,8 @@ func checklist(b Brief) []ChecklistStep {
 			Owner: "operator", Detail: sectionDetail(b.SlotPlan.Section, slotNames(b),
 				"no logical slots or subscriptions")},
 		{Step: "rehearsal", Title: "Try the upgrade on a copy first", Owner: "operator",
-			Detail: "Upgrade the copy, refresh its statistics, and compare your ten most used queries."},
+			Detail: "Upgrade a copy. Rehearse each planned extension change, refresh statistics " +
+				"and compare your ten most used queries before proceeding."},
 		{Step: "cutover", Title: "Cut over", Owner: "operator",
 			Detail: fmt.Sprintf("the upgrade itself stays with the operator: run %s to "+
 				"PostgreSQL %d in a window; pg_sage does not run it", b.Method,
@@ -164,27 +164,10 @@ func blockerDetail(s BlockerSection) string {
 
 // On a short checklist, show one example of each problem before filling
 // the list with routine entries. Keep the saved inventory in catalog order.
-func extensionNames(b Brief) []string {
-	items := b.ExtensionPath.Items
+func extensionNames(items []extensionChoice) []string {
 	out := make([]string, len(items))
-	var blocked, changed bool
-	next := 0
-	for i, e := range items {
+	for i, e := range examples(items, maxNamed) {
 		out[i] = e.Extension + " " + e.InstalledVersion + ": " + e.Path
-		if len(items) <= maxNamed {
-			continue
-		}
-		switch {
-		case e.Blocker && !blocked:
-			blocked = true
-		case !e.Blocker && !changed && len(e.TargetVersions) > 0 &&
-			!slices.Contains(e.TargetVersions, e.InstalledVersion):
-			changed = true
-		default:
-			continue
-		}
-		out[next], out[i] = out[i], out[next]
-		next++
 	}
 	return out
 }
@@ -206,13 +189,13 @@ func slotNames(b Brief) []string {
 }
 
 func postUpgradeDetail(b Brief) string {
-	stats := "ANALYZE every database: statistics are not carried before PostgreSQL 18"
+	stats := "ANALYZE every database."
 	if b.Target.Major >= 18 && b.Method == PGUpgrade {
-		stats = "ANALYZE every database (pg_upgrade to 18 carries most statistics, not " +
-			"extended statistics)"
+		stats = "pg_upgrade normally carries most optimizer statistics to PostgreSQL " +
+			strconv.Itoa(b.Target.Major) + ". Check for gaps and ANALYZE every database."
 	}
-	return stats + "; run the reindex steps; ALTER EXTENSION ... UPDATE where the path " +
-		"says so; REFRESH COLLATION VERSION once rebuilt (drill-02c)"
+	return stats + " Check extension versions against the rehearsal. " +
+		"Run the reindex steps before REFRESH COLLATION VERSION."
 }
 
 // briefHash is the sha256 of the brief's content without its build time,
