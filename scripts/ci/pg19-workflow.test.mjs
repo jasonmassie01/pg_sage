@@ -130,6 +130,20 @@ test('the local runner checks both majors and keeps package scope and failure st
   assert.ok(summary.includes('PostgreSQL 17 and 19 also run the e2e step'));
 });
 
+test('the local summary names only the selected majors with full journeys', () => {
+  const summary = commands(read('scripts/ci/local-linux-suite-summary.sh'));
+  const plan = summary.split('pkgs=./...')[1].split('echo "**Command:')[0].replace(/\s+/g, ' ');
+  const selected = pg => '" $* " == *" ' + pg + ' "*';
+  assert.ok(plan.startsWith(' e2e= if [ -n "$scope" ] && [ "$scope" != all ]; then'));
+  assert.ok(plan.includes('elif [[ ' + selected(17) + ' && ' + selected(19) + ' ]]; then ' +
+    'e2e=" (PostgreSQL 17 and 19 also run the e2e step)"'));
+  for (const major of [17, 19]) {
+    assert.ok(plan.includes('elif [[ ' + selected(major) + ' ]]; then ' +
+      'e2e=" (PostgreSQL ' + major + ' also runs the e2e step)"'));
+  }
+  assert.doesNotMatch(summary, /if \[ -z "\$e2e" \]/, 'a full PG14 run is not package scoped');
+});
+
 test('only the appropriate server pair starts before tests and cleanup runs on failure', () => {
   for (const name of ['pg19', ...full]) {
     const body = job(name === 'pg19' ? pr : ci, name);
