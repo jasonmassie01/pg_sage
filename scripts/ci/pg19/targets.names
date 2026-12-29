@@ -48,6 +48,7 @@ all TestPG19PairedPackageStates
 all TestPG19PairedPathInterruption
 all TestPG19PairedPeerRecovery
 all TestPG19PairedReadiness
+all TestPG19PairedReceiverJudge
 all TestPG19PairedReceiverType
 all TestPG19PairedSingleInventory
 all TestPG19PairedVectorHistory

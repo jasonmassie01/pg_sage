@@ -1,0 +1,415 @@
+package upgradecheck
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math/rand"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+type rxFixture struct {
+	name   string
+	ddl    []string
+	insert string
+	needs  bool
+}
+
+func rxFixtures() []rxFixture {
+	const base = "CREATE TABLE rx.data(k int PRIMARY KEY, payload public.hstore)"
+	const array = "CREATE DOMAIN rx.tags AS public.hstore[]"
+	const tag = "INSERT INTO rx.data VALUES ($1, 'flag=>green')"
+	const tags = "INSERT INTO rx.data VALUES ($1, ARRAY['flag=>green'::public.hstore])"
+	const span = `CREATE TYPE rx.span AS RANGE
+		(subtype = public.hstore, multirange_type_name = rx.spans)`
+	return []rxFixture{
+		{"direct", []string{base}, tag, true},
+		{"dropped", []string{
+			"CREATE TABLE rx.data(k int PRIMARY KEY, payload text)"}, tag, false},
+		{"homonym", []string{"CREATE DOMAIN rx.hstore AS text",
+			"CREATE TABLE rx.data(k int PRIMARY KEY, payload rx.hstore[])"},
+			"INSERT INTO rx.data VALUES ($1, ARRAY['green'::rx.hstore])", false},
+		{"domain_array", []string{array, "CREATE DOMAIN rx.series AS rx.tags",
+			`CREATE TABLE rx.data(k int PRIMARY KEY, payload rx.series)
+				PARTITION BY RANGE(k)`,
+			"CREATE TABLE rx.shard PARTITION OF rx.data DEFAULT"}, tags, true},
+		{"array_domain", []string{array,
+			"CREATE TABLE rx.data(k int PRIMARY KEY, payload rx.tags[])"},
+			`INSERT INTO rx.data VALUES
+				($1, ARRAY[ARRAY['flag=>green'::public.hstore]::rx.tags])`, true},
+		{"composite", []string{array, "CREATE TYPE rx.box AS (data rx.tags)",
+			"CREATE DOMAIN rx.boxes AS rx.box[]",
+			"CREATE TABLE rx.data(k int PRIMARY KEY, payload rx.boxes)"},
+			`INSERT INTO rx.data VALUES
+				($1, ARRAY[ROW(ARRAY['flag=>green'::public.hstore]
+				::rx.tags)::rx.box])`, true},
+		{"range", []string{span,
+			"CREATE TABLE rx.data(k int PRIMARY KEY, payload rx.span)"},
+			"INSERT INTO rx.data VALUES ($1, rx.span('k=>a','k=>z'))", true},
+		{"multirange", []string{span,
+			"CREATE TABLE rx.data(k int PRIMARY KEY, payload rx.spans)"},
+			"INSERT INTO rx.data VALUES ($1, rx.spans(rx.span('k=>a','k=>z')))", true},
+	}
+}
+
+type rxData struct {
+	n, key int
+	value  string
+}
+
+func rxSnapshot(t *testing.T, d liveDB, tx pgx.Tx) rxData {
+	t.Helper()
+	const q = "SELECT count(*), min(k), min(payload::text) FROM rx.data"
+	var data rxData
+	var row pgx.Row
+	if tx == nil {
+		row = d.pool.QueryRow(d.ctx, q)
+	} else {
+		row = tx.QueryRow(d.ctx, q)
+	}
+	err := row.Scan(&data.n, &data.key, &data.value)
+	if err != nil || data.n != 1 || data.value == "" {
+		t.Fatalf("PG%d replay data %+v: %v", d.major, data, err)
+	}
+	return data
+}
+
+// Try exactly the retained source schema and value. Roll back every peer probe.
+// The dropped field belongs only to source history, never to its replay.
+func rxReplay(t *testing.T, d liveDB, f rxFixture, before rxData, install bool) string {
+	t.Helper()
+	tx, err := d.pool.Begin(d.ctx)
+	if err != nil {
+		t.Fatalf("begin receiver rehearsal: %v", err)
+	}
+	defer func() {
+		if err := tx.Rollback(d.ctx); err != nil {
+			t.Fatalf("rollback receiver rehearsal: %v", err)
+		}
+	}()
+	if install {
+		if _, err = tx.Exec(d.ctx, "CREATE EXTENSION hstore"); err != nil {
+			t.Fatalf("prepare receiver rehearsal: %v", err)
+		}
+	}
+	for _, sql := range append([]string{"CREATE SCHEMA rx"}, f.ddl...) {
+		if _, err = tx.Exec(d.ctx, sql); err != nil {
+			var pg *pgconn.PgError
+			if !install && errors.As(err, &pg) && pg.Code == "42704" &&
+				strings.Contains(pg.Message, "hstore") {
+				return pg.Code
+			}
+			t.Fatalf("%s replay DDL: %v", f.name, err)
+		}
+	}
+	if _, err = tx.Exec(d.ctx, f.insert, before.key); err != nil {
+		t.Fatalf("%s replay insert: %v", f.name, err)
+	}
+	if got := rxSnapshot(t, d, tx); got != before {
+		t.Fatalf("%s receiver %+v differs from source %+v", f.name, got, before)
+	}
+	return "ok"
+}
+
+type rxTrial struct {
+	src, dst liveDB
+	seed     int
+}
+
+func (s rxTrial) load(t *testing.T, f rxFixture) rxData {
+	t.Helper()
+	s.src.exec(t, "CREATE SCHEMA rx")
+	s.src.exec(t, f.ddl...)
+	if f.name == "dropped" {
+		s.src.exec(t, "ALTER TABLE rx.data ADD COLUMN old public.hstore[]",
+			"ALTER TABLE rx.data DROP COLUMN old")
+	}
+	if _, err := s.src.pool.Exec(s.src.ctx, f.insert, s.seed); err != nil {
+		t.Fatalf("%s source insert: %v", f.name, err)
+	}
+	got := rxSnapshot(t, s.src, nil)
+	if got.key != s.seed {
+		t.Fatalf("%s source key %d, want %d", f.name, got.key, s.seed)
+	}
+	return got
+}
+
+type rxScore struct {
+	PG, Seed        int
+	Case, Method    string
+	Empty, Prepared string
+	Want, Got       Status
+	Total           int
+	Saved           int64
+	Path            string
+	Complete        bool
+	Errors          []string
+}
+
+func (j *rxScore) require(ok bool, why string) {
+	if !ok {
+		j.Errors = append(j.Errors, why)
+	}
+}
+
+func (j *rxScore) emit(t *testing.T) {
+	j.require(j.Complete && j.Got != "" && j.Want != "" && j.Saved > 0, "unscored")
+	line, err := json.Marshal(j)
+	if err != nil {
+		t.Fatalf("encode receiver result: %v", err)
+	}
+	t.Logf("RECEIVERJUDGE %s", line)
+	if len(j.Errors) != 0 {
+		t.Fail()
+	}
+}
+
+type rxCatalog struct {
+	names, versions, offers []string
+	hstore                  string
+	present                 bool
+	issues                  int
+}
+
+func (s rxTrial) catalog(t *testing.T, long, prepared bool) rxCatalog {
+	t.Helper()
+	const source = `SELECT array_agg(extname::text ORDER BY extname::text),
+		array_agg(extversion ORDER BY extname::text)
+		FROM pg_extension WHERE extname <> 'plpgsql'`
+	const peer = `SELECT default_version, coalesce(installed_version, ''),
+		ARRAY(SELECT version::text FROM pg_available_extension_versions
+			WHERE name = $1 ORDER BY version)
+		FROM pg_available_extensions WHERE name = $1`
+	var c rxCatalog
+	n := 1
+	if long {
+		n = 11
+	}
+	err := s.src.pool.QueryRow(s.src.ctx, source).Scan(&c.names, &c.versions)
+	if err != nil || len(c.names) != n || c.names[n-1] != "hstore" {
+		t.Fatalf("source inventory %v, wanted hstore last at %d: %v", c.names, n, err)
+	}
+	for i, name := range c.names {
+		var def, installed string
+		var versions []string
+		err := s.dst.pool.QueryRow(s.dst.ctx, peer, name).Scan(&def, &installed, &versions)
+		if err != nil || def == "" || !slices.Contains(versions, def) ||
+			(installed != "") != (prepared && name == "hstore") {
+			t.Fatalf("PG19 %s installed %q default %q offers %v: %v", name, installed,
+				def, versions, err)
+		}
+		if name == "hstore" {
+			c.hstore, c.offers, c.present = c.versions[i], versions, installed != ""
+			if c.hstore != def || (prepared && installed != def) {
+				t.Fatalf("hstore mismatch %q / %q / %q", c.hstore, def, installed)
+			}
+		} else if def != c.versions[i] {
+			c.issues++
+		}
+	}
+	return c
+}
+
+func (j *rxScore) evidence(c rxCatalog, u Check, b Brief, unknown, need bool) {
+	e := b.ExtensionPath
+	j.require(len(e.Items) == len(c.names), "inventory-size")
+	for i, step := range e.Items {
+		j.require(i < len(c.names) && step.Extension == c.names[i] &&
+			step.InstalledVersion == c.versions[i] && !step.Blocker, "inventory-order")
+		if step.Extension != "hstore" {
+			continue
+		}
+		j.Path = step.Path
+		j.require(unknown && len(step.TargetVersions) == 0 ||
+			!unknown && slices.Equal(step.TargetVersions, c.offers), "fresh-versions")
+	}
+	text := strings.ToLower(j.Path)
+	typeClaim := strings.Contains(text, "type") && strings.Contains(text, "column")
+	j.require(typeClaim == need && j.Path != "", "type-evidence")
+	j.require(!strings.Contains(text, "alter extension") &&
+		!strings.Contains(text, "drop extension"), "unexpected-operation")
+	switch {
+	case unknown:
+		j.require(strings.Contains(text, "unknown") && !strings.Contains(text, c.hstore) &&
+			e.Reason != "" && strings.Contains(u.Reason, e.Reason), "stale-peer")
+	case j.Method == PGUpgrade:
+		j.require(strings.Contains(text, "carried") && strings.Contains(text, c.hstore),
+			"physical-carry")
+	case c.present:
+		j.require(strings.Contains(text, "has "+c.hstore) &&
+			!strings.Contains(text, "prepar"), "prepared-peer")
+	default:
+		j.require(strings.Contains(text, "install") && strings.Contains(text, "before") &&
+			strings.Contains(text, c.hstore) && !strings.Contains(text, "carried"),
+			"fresh-preparation")
+	}
+	j.require((unknown && e.State == SectionUnknown) || (!unknown && e.State == SectionKnown),
+		"evidence-state")
+}
+
+func (j *rxScore) inspect(c rxCatalog, r Report, b Brief, need, unknown bool) {
+	u, ok := r.Check("U2")
+	j.Got, j.Total = u.Status, u.Total
+	j.Want = Pass
+	n := c.issues
+	if unknown {
+		j.Want, n = Unknown, len(c.names)
+	} else if need {
+		j.Want, n = Warn, n+1
+	}
+	j.require(ok && j.Want == j.Got && !u.Incomplete && u.SQLState == "" &&
+		u.Reason != "" && u.Total == n && len(u.Rows) == n, "U2-verdict")
+	j.evidence(c, u, b, unknown, need)
+	found := 0
+	for _, row := range u.Rows {
+		if row["extension"] != "hstore" {
+			continue
+		}
+		found++
+		j.require(row["installed_version"] == c.hstore, "source-version")
+		if unknown {
+			j.require(row["plan"] == "" && row["target"] == "", "stale-report")
+		} else {
+			j.require(row["plan"] == j.Path &&
+				strings.Contains(row["target"], c.hstore), "report-plan")
+		}
+	}
+	j.require(found == 1 && (need || unknown) || found == 0 && !need && !unknown,
+		"hstore-row")
+	j.require(slices.Contains(b.Blockers.Unknown, "U2") == unknown, "unknown-blocker")
+	for _, item := range b.Blockers.Items {
+		j.require(item.Check != "U2", "false-blocker")
+	}
+	j.checklist(b, c, unknown)
+}
+
+func (j *rxScore) checklist(b Brief, c rxCatalog, unknown bool) {
+	var plan, cut, first ChecklistStep
+	for _, step := range b.Checklist {
+		switch step.Step {
+		case "extension_path":
+			plan = step
+		case "cutover":
+			cut = step
+		case "resolve_blockers":
+			first = step
+		}
+	}
+	line := "hstore " + c.hstore + ": " + j.Path
+	j.require(first.Order == 1 && strings.Contains(first.Detail, "U2") == unknown &&
+		plan.Owner == "operator" && plan.Order > 1 && plan.Order < cut.Order &&
+		cut.Owner == "operator", "operator-order")
+	j.require(strings.Count(plan.Detail, line) == 1, "checklist-evidence")
+	if len(c.names) == 11 {
+		j.require(strings.Contains(plan.Detail, "1 more"), "overflow")
+	}
+}
+
+func (j *rxScore) save(d liveDB, b Brief) {
+	row, err := StoreBrief(d.ctx, d.pool, b)
+	j.Saved = row.ID
+	j.require(err == nil && row.ID > 0 && row.Hash == b.Hash, "store")
+	const q = `SELECT brief FROM sage.upgrade_briefs
+		WHERE id = $1 AND database = $2 AND target_major = 19 AND hash = $3`
+	var stored Brief
+	err = d.pool.QueryRow(d.ctx, q, row.ID, d.name, b.Hash).Scan(&stored)
+	j.require(err == nil && reflect.DeepEqual(b, stored), "stored-checklist")
+}
+
+func (s rxTrial) observe(t *testing.T, j *rxScore, c rxCatalog, need bool) {
+	t.Helper()
+	target := Target{Major: 19, Method: j.Method, Provider: "self-managed"}
+	opts := Options{TargetDB: s.dst.pool, TargetDatabase: s.dst.name}
+	switch j.Case {
+	case "absent":
+		opts = Options{}
+	case "wrong":
+		opts = Options{TargetDB: s.src.pool, TargetDatabase: s.src.name}
+	}
+	unknown := opts.TargetDB != s.dst.pool
+	opts.Now = func() time.Time { return time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC) }
+	reads := 0
+	opts.inTx = func(ctx context.Context, tx pgx.Tx) {
+		var mode string
+		err := tx.QueryRow(ctx, "SHOW transaction_read_only").Scan(&mode)
+		j.require(err == nil && mode == "on", "writable")
+		reads++
+	}
+	d := s.src
+	r, re := Run(d.ctx, d.pool, target, opts)
+	b, be := BuildBrief(d.ctx, d.pool, target, BriefOptions{Options: opts})
+	j.require(reads == 2 && re == nil && be == nil, "read")
+	if re != nil || be != nil {
+		t.Errorf("%s report error %T brief error %T", j.Case, re, be)
+		return
+	}
+	j.require(r.Database == d.name && r.SourceMajor == d.major && r.Target == target &&
+		b.Database == d.name && b.Source.Major == d.major && b.Target.Major == 19 &&
+		b.Method == j.Method && b.TargetDatabase == opts.TargetDatabase &&
+		r.TargetDatabase == opts.TargetDatabase, "identity")
+	j.inspect(c, r, b, need && !unknown && j.Method != PGUpgrade && !c.present, unknown)
+	j.save(d, b)
+}
+
+func (s rxTrial) check(t *testing.T, f rxFixture, label, method string) {
+	t.Helper()
+	j := rxScore{PG: s.src.major, Seed: s.seed, Case: label, Method: method, Errors: []string{}}
+	defer j.emit(t)
+	before := s.load(t, f)
+	long, prepared := label == "overflow", label == "prepared"
+	c := s.catalog(t, long, prepared)
+	if prepared {
+		j.Empty = "already-installed"
+		j.Prepared = rxReplay(t, s.dst, f, before, false)
+	} else {
+		j.Empty = rxReplay(t, s.dst, f, before, false)
+		j.Prepared = rxReplay(t, s.dst, f, before, true)
+		j.require((j.Empty == "42704") == f.needs, "unexpected-replay")
+	}
+	j.require(j.Prepared == "ok", "prepared-replay")
+	s.observe(t, &j, c, f.needs)
+	j.require(before == rxSnapshot(t, s.src, nil), "changed-row")
+	j.require(reflect.DeepEqual(c, s.catalog(t, long, prepared)), "changed-catalog")
+	s.src.exec(t, "DROP SCHEMA rx CASCADE")
+	j.Complete = true
+}
+
+// One ordered sequence per source. Shared fixtures change between observations,
+// so these checks run serially. The hosted independent readers test covers concurrency.
+func TestPG19PairedReceiverJudge(t *testing.T) {
+	src, dst := paired19Databases(t)
+	seeds := [...]int{356091187, 2100597826, 798157771, 1376323704, 184393260}
+	s := rxTrial{src: src, dst: dst, seed: seeds[src.major-14]}
+	src.exec(t, "CREATE EXTENSION hstore", "CREATE SCHEMA sage",
+		`CREATE TABLE sage.upgrade_briefs (
+		id bigserial PRIMARY KEY, database text NOT NULL, target_major integer NOT NULL,
+		built_at timestamptz NOT NULL DEFAULT now(),
+		brief jsonb NOT NULL, hash text NOT NULL)`)
+	rng := rand.New(rand.NewSource(int64(s.seed)))
+	fixtures := rxFixtures()
+	for _, i := range rng.Perm(len(fixtures)) {
+		method := []string{Logical, BlueGreen}[rng.Intn(2)]
+		s.check(t, fixtures[i], fixtures[i].name, method)
+	}
+	direct := fixtures[0]
+	s.check(t, direct, "absent", Logical)
+	s.check(t, direct, "wrong", BlueGreen)
+	s.check(t, direct, "recovered", Logical)
+	s.check(t, direct, "physical", PGUpgrade)
+	dst.exec(t, "CREATE EXTENSION hstore")
+	s.check(t, direct, "prepared", Logical)
+	dst.exec(t, "DROP EXTENSION hstore")
+	src.exec(t, "CREATE EXTENSION amcheck", "CREATE EXTENSION bloom",
+		"CREATE EXTENSION btree_gin", "CREATE EXTENSION btree_gist",
+		"CREATE EXTENSION citext", "CREATE EXTENSION cube",
+		"CREATE EXTENSION dict_int", "CREATE EXTENSION dict_xsyn",
+		"CREATE EXTENSION earthdistance", "CREATE EXTENSION fuzzystrmatch")
+	s.check(t, fixtures[4], "overflow", BlueGreen)
+}
