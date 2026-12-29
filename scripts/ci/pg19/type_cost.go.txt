@@ -1,0 +1,211 @@
+package upgradecheck
+
+import (
+	"context"
+	"encoding/json"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/pg-sage/sidecar/internal/catalogread"
+	"github.com/pg-sage/sidecar/internal/testsupport/perfgate"
+)
+
+type catalogSize struct {
+	Major, Schemas, Tables, Indexes, Sequences int
+	Bytes, BuildMS                             int64
+}
+
+type typeCostRead struct {
+	Major, Round        int
+	Phase, Mode, Digest string
+	ClientUS            int64
+	Actual              []string
+}
+
+type typeCostStats struct {
+	Major, Identities, Calls, Rows int
+	Mean, Maximum, Total           float64
+	MeanLimit, MaxLimit            float64
+}
+
+func costLog(t *testing.T, kind string, payload any) {
+	t.Helper()
+	data, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("encode %s measurement: %v", kind, err)
+	}
+	t.Logf("TYPECOST %s %s", kind, data)
+}
+
+func measureSize(t *testing.T, d liveDB, started time.Time) {
+	t.Helper()
+	const size = `SELECT count(DISTINCT n.oid),
+        count(*) FILTER (WHERE c.relkind='r'), count(*) FILTER (WHERE c.relkind='i'),
+        count(*) FILTER (WHERE c.relkind='S'), pg_database_size(current_database())
+      FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid
+      WHERE n.nspname ~ '^perf_(app|clone)_[0-9]{3}$'`
+	r := catalogSize{Major: d.major, BuildMS: time.Since(started).Milliseconds()}
+	err := d.pool.QueryRow(d.ctx, size).Scan(
+		&r.Schemas, &r.Tables, &r.Indexes, &r.Sequences, &r.Bytes)
+	if err != nil {
+		t.Fatalf("count scaled objects: %v", err)
+	}
+	costLog(t, "size", r)
+	if r.Schemas != 100 || r.Tables != 5000 || r.Indexes != 15000 ||
+		r.Sequences != 5000 || r.Bytes <= 0 || r.BuildMS <= 0 {
+		t.Fatalf("unexpected catalog: %+v", r)
+	}
+}
+
+func buildTypeFixture(t *testing.T, d liveDB) {
+	t.Helper()
+	d.exec(t, "CREATE EXTENSION pg_stat_statements", "CREATE EXTENSION hstore",
+		"CREATE EXTENSION tablefunc", "CREATE EXTENSION pg_buffercache")
+	started := time.Now()
+	if err := perfgate.BuildCatalog(d.ctx, d.pool, perfgate.LargeScale()); err != nil {
+		t.Fatalf("build 5000-table catalog: %v", err)
+	}
+	measureSize(t, d, started)
+	d.exec(t, `CREATE TYPE public.cost_item AS
+        (flags public.hstore[], sample public.pg_buffercache)`,
+		`INSERT INTO perf_app_059.t_2999 (tenant_id, payload) VALUES (27,'sample')`)
+}
+
+func typeCostDigest(t *testing.T, d liveDB, nested bool) string {
+	t.Helper()
+	const sql = `SELECT count(*), md5(string_agg(to_jsonb(x)::text, ',' ORDER BY id)),
+        bool_and(tenant_id=27 AND payload = 'sample' AND (
+          CASE WHEN $1::bool THEN
+            to_jsonb(x)#>>'{evidence,0,flags,0,key}' = 'kept' AND
+            to_jsonb(x)#>>'{evidence,0,sample,bufferid}' = '27'
+          ELSE NOT (to_jsonb(x) ? 'evidence') END))
+        FROM perf_app_059.t_2999 x`
+	var n int
+	var digest string
+	var matched bool
+	err := d.pool.QueryRow(d.ctx, sql, nested).Scan(&n, &digest, &matched)
+	if err != nil || n != 1 || len(digest) != 32 || !matched {
+		t.Fatalf("row check nested=%v rows=%d matched=%v: %v", nested, n, matched, err)
+	}
+	return digest
+}
+
+func typeCostReadOnce(t *testing.T, d liveDB, tx pgx.Tx, r *typeCostRead) {
+	t.Helper()
+	const modeSetting = "SELECT set_config('plan_cache_mode', $1, true)"
+	var chosen string
+	err := tx.QueryRow(d.ctx, modeSetting, r.Mode).Scan(&chosen)
+	if err != nil || chosen != r.Mode {
+		t.Fatalf("choose %s plan, got %s: %v", r.Mode, chosen, err)
+	}
+	installed, err := readInstalled(d.ctx, tx)
+	if err != nil {
+		t.Fatalf("read source packages: %v", err)
+	}
+	facts := briefFacts{installed: installed, offers: map[string]extensionOffer{
+		"hstore": {}, "pg_buffercache": {}, "tablefunc": {},
+	}}
+	started := time.Now()
+	err = facts.readRequiredTypes(d.ctx, tx)
+	r.ClientUS = time.Since(started).Microseconds()
+	if err != nil {
+		t.Fatalf("read required types in %s/%d (%s): %v", r.Phase, r.Round, r.Mode, err)
+	}
+	r.Actual = []string{}
+	for name, offer := range facts.offers {
+		if offer.required {
+			r.Actual = append(r.Actual, name)
+		}
+	}
+	sort.Strings(r.Actual)
+}
+
+func measureTypes(t *testing.T, d liveDB, phase string, nested bool) string {
+	t.Helper()
+	digest := typeCostDigest(t, d, nested)
+	want := ""
+	if nested {
+		want = "hstore,pg_buffercache"
+	}
+	for i := range 6 {
+		mode := "auto"
+		if i%2 != 0 {
+			mode = "force_generic_plan"
+		}
+		r := typeCostRead{Major: d.major, Phase: phase, Mode: mode, Round: i + 1, Digest: digest}
+		func() {
+			tx, err := catalogread.BeginSnapshot(d.ctx, d.pool, Tag, DefaultStatementTimeout)
+			if err != nil {
+				t.Fatalf("start %s snapshot: %v", phase, err)
+			}
+			defer func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				if err := tx.Rollback(ctx); err != nil {
+					t.Errorf("rollback %s snapshot: %v", phase, err)
+				}
+			}()
+			typeCostReadOnce(t, d, tx, &r)
+		}()
+		costLog(t, "read", r)
+		if strings.Join(r.Actual, ",") != want || r.ClientUS <= 0 {
+			t.Errorf("expected %q, positive time: %+v", want, r)
+		}
+	}
+	if after := typeCostDigest(t, d, nested); after != digest {
+		t.Fatalf("row changed in %s: %s to %s", phase, digest, after)
+	}
+	return digest
+}
+
+func measureServerCost(t *testing.T, d liveDB) {
+	t.Helper()
+	const sql = `SELECT count(*), sum(calls)::int, sum(rows)::int,
+       sum(total_exec_time)/sum(calls), max(max_exec_time), sum(total_exec_time)
+       FROM pg_stat_statements
+       WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database())
+         AND strpos(query, $1::text) > 0`
+	b := perfgate.DefaultBudgets()
+	r := typeCostStats{
+		Major: d.major, MeanLimit: b.StatementMeanMs, MaxLimit: b.CatalogStatementMaxMs,
+	}
+	header, _, found := strings.Cut(requiredTypesSQL, "\n")
+	if !found || !strings.HasPrefix(header, Tag) || len(header) <= len(Tag) {
+		t.Fatal("no identifiable type lookup")
+	}
+	err := d.pool.QueryRow(d.ctx, sql, header).Scan(
+		&r.Identities, &r.Calls, &r.Rows, &r.Mean, &r.Maximum, &r.Total)
+	if err != nil {
+		t.Fatalf("measure pg_stat_statements on this database: %v", err)
+	}
+	costLog(t, "server", r)
+	if r.Identities != 1 || r.Calls != 18 || r.Rows != 12 || r.Total <= 0 ||
+		r.Mean <= 0 || r.Maximum < r.Mean || r.Mean > r.MeanLimit || r.Maximum > r.MaxLimit {
+		t.Errorf("require one query, 18 calls, 12 rows within gate budgets: %+v", r)
+	}
+}
+
+// Serial because the application field is added and then retired on this database.
+// Separate paired tests cover interrupted reads, mixed defaults and concurrent readers.
+func TestPG19TypeLookupAtScale(t *testing.T) {
+	d := newDB(t, "")
+	buildTypeFixture(t, d)
+	before := measureTypes(t, d, "baseline", false)
+	d.exec(t, "ALTER TABLE perf_app_059.t_2999 ADD COLUMN evidence public.cost_item[]",
+		`UPDATE perf_app_059.t_2999 SET evidence=ARRAY[ROW(
+           ARRAY[public.hstore('key','kept')],
+           jsonb_populate_record(NULL::public.pg_buffercache, '{"bufferid":27}'::jsonb)
+          )::public.cost_item]`)
+	if during := measureTypes(t, d, "nested", true); during == before {
+		t.Error("adding the nested value did not change the row")
+	}
+	d.exec(t, "ALTER TABLE perf_app_059.t_2999 DROP COLUMN evidence")
+	if after := measureTypes(t, d, "removed", false); after != before {
+		t.Error("removing the nested field did not restore the original row")
+	}
+	measureServerCost(t, d)
+}
