@@ -28,6 +28,10 @@ func repeatedBench() benchPlan {
 }
 
 func TestIncidentCoverageRejectsMissingWork(t *testing.T) {
+	b := repeatedBench()
+	ctx, env := liveEnv(t)
+	results := b.run(ctx, env)
+	requireScoredAttempts(t, results)
 	for _, tc := range []struct {
 		name string
 		want string
@@ -57,13 +61,21 @@ func TestIncidentCoverageRejectsMissingWork(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			b := repeatedBench()
-			rs := b.run(t.Context(), &Env{})
+			rs := append([]Result(nil), results...)
 			if len(rs) != 16 || rs[2].Arm != ArmRulesOnly || rs[15].Arm != "second" {
 				t.Fatalf("bad setup: got %d results", len(rs))
 			}
 			wantCoverageError(t, t.Context(), b, tc.edit(rs), tc.want)
 		})
+	}
+}
+
+func requireScoredAttempts(t *testing.T, rs []Result) {
+	t.Helper()
+	for _, r := range rs {
+		if !scored(r) {
+			t.Fatalf("%s %s failed: %v, skip %q", r.Scenario.ID, r.Arm, r.Err, r.Skipped)
+		}
 	}
 }
 
@@ -78,7 +90,9 @@ func wantCoverageError(t *testing.T, ctx context.Context, b benchPlan, rs []Resu
 
 func TestIncidentCoverageRejectsEmptyPlansAndDeadlines(t *testing.T) {
 	b := repeatedBench()
-	rs := b.run(t.Context(), &Env{})
+	live, env := liveEnv(t)
+	rs := b.run(live, env)
+	requireScoredAttempts(t, rs)
 	ctx, cancel := context.WithDeadline(t.Context(), time.Unix(1, 0))
 	defer cancel()
 	wantCoverageError(t, ctx, b, rs, context.DeadlineExceeded.Error())
@@ -93,12 +107,13 @@ func TestIncidentCoverageRejectsEmptyPlansAndDeadlines(t *testing.T) {
 
 func TestIncidentCoverageKeepsExplicitSkipsAndTopUps(t *testing.T) {
 	b := repeatedBench()
-	ctx := t.Context()
-	rs := b.run(ctx, &Env{})
+	ctx, env := liveEnv(t)
+	rs := b.run(ctx, env)
 	cfg := b.cfg
 	cfg.FirstRepeat, cfg.Repeats = 4, 1
-	extra := Run(ctx, &Env{}, b.selected[:1], cfg)
+	extra := Run(ctx, env, b.selected[:1], cfg)
 	rs = append(rs, extra...)
+	requireScoredAttempts(t, rs)
 	rs[15].Skipped = "archive fixture unavailable"
 	checkCoverage(t, ctx, b, nil, nil, rs)
 	var got coverageErrors
@@ -107,7 +122,8 @@ func TestIncidentCoverageKeepsExplicitSkipsAndTopUps(t *testing.T) {
 		t.Fatalf("manifest must still enforce explicit skips: %q", got)
 	}
 	b.cfg.FirstRepeat, b.cfg.Repeats = 0, 0
-	rs = b.run(ctx, &Env{})
+	rs = b.run(ctx, env)
+	requireScoredAttempts(t, rs)
 	if len(rs) != 8 || rs[0].Repeat != 1 {
 		t.Fatalf("default pass: %d results", len(rs))
 	}
