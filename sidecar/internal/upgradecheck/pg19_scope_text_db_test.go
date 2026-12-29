@@ -64,6 +64,14 @@ func TestPG19ScopeDisjointTextReview(t *testing.T) {
 	id := fmt.Sprintf("version:major:%d->190000@2026-11-02T03:04:00Z", b.Source.VersionNum)
 	ev := fakeEvents{events: []changefeed.Event{versionEventOf(id)}}
 	res, err := newProducer(t, d, ev, nil, nil).Tick(d.ctx)
+	if d.major < 19 {
+		want := fmt.Sprintf("This server runs PostgreSQL %d", d.major)
+		if err != nil || len(res.Planned) != 0 || postUpgradePlans(t, d) != 0 ||
+			!strings.Contains(strings.Join(res.Operator, " "), want) {
+			t.Fatalf("accepted a future cutover on PG%d: %+v err=%v", d.major, res, err)
+		}
+		res, err = matchedDriftReview(t, d, b)
+	}
 	if err != nil || len(res.Planned) != 1 {
 		t.Fatalf("lost unrelated drift proposal: %+v err=%v", res, err)
 	}
@@ -78,6 +86,25 @@ func TestPG19ScopeDisjointTextReview(t *testing.T) {
         WHERE proposed_sql LIKE '%predicate_text%'`) != 0 {
 		t.Errorf("expected only the verified change, got %d matching proposals", n)
 	}
+}
+
+// Keep the catalog, independent key, text review and workload evidence from
+// this server. Supply a second, synthetic move ending on the actual destination.
+func matchedDriftReview(t *testing.T, d liveDB, b Brief) (PostUpgradeResult, error) {
+	t.Helper()
+	event := versionEventOf(d.upgradeEventID())
+	ch, ok := VersionChangeOf(event)
+	if !ok || ch.NewMajor() != d.major {
+		t.Fatalf("invalid local event: %+v", event)
+	}
+	b.Source = BriefVersion{Major: majorOf(ch.Old), VersionNum: ch.Old}
+	b.Target = BriefVersion{Major: d.major, VersionNum: ch.New}
+	b.Hash = briefHash(b)
+	if s, err := StoreBrief(d.ctx, d.pool, b); err != nil || !s.Stored || s.ID == 0 {
+		t.Fatalf("save matched brief: %+v err=%v", s, err)
+	}
+	ev := fakeEvents{events: []changefeed.Event{event}}
+	return newProducer(t, d, ev, nil, nil).Tick(d.ctx)
 }
 
 // Event injection, real saved brief and review storage. Never run a proposal.

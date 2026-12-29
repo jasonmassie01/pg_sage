@@ -155,6 +155,13 @@ func TestPG19EvidenceMonitorScope(t *testing.T) {
 	for _, wait := range []time.Duration{time.Hour, 25 * time.Hour} {
 		now, due = now.Add(wait), false
 		f, observed, err = detector.DetectObserved(d.ctx)
+		if d.major >= 19 && wait >= monitorInterval {
+			ids, seen := observed[Category]
+			if err != nil || len(f) != 0 || !seen || len(ids) != 0 || len(observed) != 1 {
+				t.Errorf("observed target must retire stale identities: %+v %v %v", f, observed, err)
+			}
+			continue
+		}
 		if err != nil || len(observed) != 0 || len(f) != 0 {
 			t.Errorf("not evaluated at %s: %+v %v %v", now, f, observed, err)
 		}
