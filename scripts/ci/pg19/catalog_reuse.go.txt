@@ -1,0 +1,105 @@
+package upgradecheck
+
+import (
+	"math/rand"
+	"slices"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Deliberately serial. Hold one backend and reuse the prepared query across
+// conflicting catalog states. TestPG19PairedTypeEvidenceGap covers a failed read.
+func TestPG19PairedCatalogReuse(t *testing.T) {
+	src, dst := paired19Databases(t)
+	// Drawn after the product freeze. Shuffle relation kinds by server major.
+	seeds := [...]int64{574, 417, 240, 335, 441, 572}
+	for _, d := range []liveDB{src, dst} {
+		seed := seeds[d.major-14]
+		t.Logf("PG%d relation order seed %d", d.major, seed)
+		checkCatalogReuse(t, d, seed)
+	}
+}
+
+func checkCatalogReuse(t *testing.T, d liveDB, seed int64) {
+	t.Helper()
+	tx, err := d.pool.Begin(d.ctx)
+	if err != nil {
+		t.Fatalf("PG%d begin type control: %v", d.major, err)
+	}
+	defer func() {
+		if err := tx.Rollback(d.ctx); err != nil {
+			t.Errorf("PG%d rollback type control: %v", d.major, err)
+		}
+	}()
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := tx.Exec(d.ctx, sql); err != nil {
+			t.Fatalf("PG%d %s: %v", d.major, sql, err)
+		}
+	}
+	read := func(names []string, want ...string) {
+		t.Helper()
+		rows, err := tx.Query(d.ctx, requiredTypesSQL, pgx.QueryExecModeCacheStatement, names)
+		if err != nil {
+			t.Fatalf("PG%d request %v: %v", d.major, names, err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		slices.Sort(got)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("PG%d request %v got %v want %v: %v", d.major, names, got, want, err)
+		}
+	}
+	catalogStates(t, seed, exec, read)
+	const sql = `SELECT coalesce(max(generic_plans),0)
+        FROM pg_catalog.pg_prepared_statements WHERE statement = $1`
+	var count int64
+	err = tx.QueryRow(d.ctx, sql, requiredTypesSQL).Scan(&count)
+	if err != nil || count != 26 {
+		t.Fatalf("PG%d expected 26 generic executions, got %d: %v", d.major, count, err)
+	}
+}
+
+func catalogStates(t *testing.T, seed int64, exec func(string), read func([]string, ...string)) {
+	t.Helper()
+	exec("SET LOCAL plan_cache_mode = force_generic_plan")
+	exec("CREATE EXTENSION hstore")
+	exec("CREATE EXTENSION pg_buffercache")
+	exec("CREATE SCHEMA ct")
+	exec("CREATE TYPE ct.band AS RANGE (subtype=public.hstore, multirange_type_name=ct.bands)")
+	exec("CREATE DOMAIN ct.tags AS ct.bands[]")
+	exec("CREATE TEMP TABLE ephemeral (x ct.tags, y public.pg_buffercache)")
+	exec("CREATE VIEW ct.v AS SELECT NULL::ct.tags x, NULL::public.pg_buffercache y")
+	exec("CREATE TABLE public.owned (x ct.tags, y public.pg_buffercache)")
+	exec("ALTER EXTENSION pg_buffercache ADD TABLE public.owned")
+	exec("CREATE FOREIGN DATA WRAPPER ct_fdw NO HANDLER NO VALIDATOR")
+	exec("CREATE SERVER ct_server FOREIGN DATA WRAPPER ct_fdw")
+	cases := []string{
+		"CREATE UNLOGGED TABLE ct.sink (p ct.bundle)",
+		"CREATE TABLE ct.sink (k int, p ct.bundle) PARTITION BY RANGE (k)",
+		"CREATE MATERIALIZED VIEW ct.sink AS SELECT NULL::ct.bundle AS p",
+		"CREATE FOREIGN TABLE ct.sink (p ct.bundle) SERVER ct_server",
+	}
+	rng := rand.New(rand.NewSource(seed))
+	rng.Shuffle(len(cases), func(i, j int) { cases[i], cases[j] = cases[j], cases[i] })
+	names := []string{"pg_buffercache", "hstore", "hstore", "absent"}
+	read(names)
+	for _, ddl := range cases {
+		t.Log(ddl)
+		exec("SAVEPOINT empty_catalog")
+		exec("CREATE TYPE ct.bundle AS (a ct.tags, b public.pg_buffercache[])")
+		exec(ddl)
+		read(names, "hstore", "pg_buffercache")
+		read([]string{"pg_buffercache"}, "pg_buffercache")
+		read([]string{})
+		read(nil)
+		exec("ROLLBACK TO empty_catalog")
+		read(names)
+		exec("CREATE TYPE ct.bundle AS (a ct.tags, b text[])")
+		exec(ddl)
+		read(names, "hstore")
+		exec("ROLLBACK TO empty_catalog")
+		exec("RELEASE empty_catalog")
+	}
+	read(names)
+}
