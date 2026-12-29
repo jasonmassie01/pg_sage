@@ -20,6 +20,8 @@ const (
 
 // Require four documents at exactly the marker's timestamp. A fifth row,
 // or a newer partial publication without a system marker, is ambiguous.
+// A surviving query sample can be the only evidence of a later cycle
+// whose whole snapshot write failed. Check the same registered store.
 // Check the full row or delta's item count before expanding it. Limit the
 // combined expanded text sent to Go, including any keyframe contents.
 var priorRelationsSQL = `/* pg_sage collector */
@@ -28,6 +30,8 @@ WITH latest AS MATERIALIZED (
       FROM sage.snapshots s
      WHERE {db:s} AND s.collected_at >= $1
        AND s.category IN ('system','tables','indexes','partitions')
+       AND NOT EXISTS (SELECT 1 FROM sage.query_store q
+                        WHERE {db:q} AND q.captured_at > $1)
      LIMIT 5
 ), docs AS MATERIALIZED (
     SELECT s.category, CASE WHEN s.collected_at = $1 AND pg_column_size(s.data) <= $2::int

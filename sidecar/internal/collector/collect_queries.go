@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/pg-sage/sidecar/internal/querystore"
 	"github.com/pg-sage/sidecar/internal/selfmonitor"
@@ -20,7 +19,7 @@ func (c *Collector) recordQueryStore(ctx context.Context, snap *Snapshot) {
 	if len(snap.Queries) == 0 {
 		return
 	}
-	c.ensurePartitions(ctx, time.Now())
+	c.ensurePartitions(ctx, snap.CollectedAt)
 	samples := make([]querystore.Sample, 0, len(snap.Queries))
 	for _, q := range snap.Queries {
 		if q.QueryID == 0 {
