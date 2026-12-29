@@ -150,6 +150,7 @@ func TestAdmit_PatternOpsBesidePlainBtreeIsMeasured(t *testing.T) {
 	}
 	snap := opclassFixture(t, pool)
 	dayOfQueries(t, pool, snap, 1)
+	modelFixtureScans(t, pool, snap)
 	o := New(pool, &config.OptimizerConfig{HypoPGMinImprovePct: 10, MaxIndexesPerTable: 10,
 		MaxNewPerTable: 3}, noopLog2)
 	tc := opclassDBContext(t, o, snap)
