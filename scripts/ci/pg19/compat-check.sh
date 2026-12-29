@@ -312,7 +312,8 @@ build_brief_page() {
     sha256sum package-lock.json src/pages/UpgradePage.jsx brief-driver.mjs
     npm ci --no-audit --no-fund
     ./node_modules/.bin/eslint src/pages/UpgradePage.jsx brief-view/entry.jsx \
-      src/pages/UpgradeHandoff.jsx src/pages/UpgradeHandoffCheck.js src/routeRender.jsx
+      src/pages/UpgradeHandoff.jsx src/pages/UpgradeHandoffCheck.js src/routeRender.jsx \
+      src/pages/DatabasePage.jsx src/routes.js
     node brief-build.mjs
     [[ -s "$ASTRA_PAGE_DIR/index.html" ]]
   )

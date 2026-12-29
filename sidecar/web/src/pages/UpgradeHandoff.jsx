@@ -85,7 +85,9 @@ export function UpgradeHandoff(props) {
   return <section className="w-full min-w-0 space-y-3 [overflow-wrap:anywhere]">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="font-semibold">Saved upgrade checklists</h3>
-      <button type="button" className="underline" onClick={recheck}>Check again</button>
+      {recheck && <button type="button" className="underline" onClick={recheck}>
+        Check again
+      </button>}
     </div>
     <p className="rounded border p-3">
       <strong>Historical only.</strong> A saved checklist cannot prove what ran.
@@ -93,6 +95,7 @@ export function UpgradeHandoff(props) {
     </p>
     {loading && <p role="status">Looking for saved steps…</p>}
     {error && <p role="alert">{error}</p>}
+    {error && <p>Use your offline copy if you cannot open the saved steps here.</p>}
     {data && <SavedPlan data={data} select={select} />}
     {(selected || error) && <button type="button" className="underline" onClick={refresh}>
       Refresh list

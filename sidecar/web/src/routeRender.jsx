@@ -210,6 +210,9 @@ export const RENDERERS = Object.freeze({
   ),
   upgrade: ctx => <UpgradePage database={ctx.database}
     databases={ctx.inventoryError ? [] : ctx.databaseInventory} />,
+  upgradeHistory: ctx => <UpgradePage savedOnly database={ctx.database}
+    linked={routeParam(ctx.route, 'database')}
+    databases={ctx.inventoryError ? [] : ctx.databaseInventory} />,
   migration: ctx => <MigrationPage key={ctx.database} database={ctx.database}
     databases={ctx.inventoryError ? [] : ctx.databaseInventory} />,
   inventory: ctx => <Inventory fleet={ctx.fleetQuery} admin={ctx.user?.role === 'admin'} />,

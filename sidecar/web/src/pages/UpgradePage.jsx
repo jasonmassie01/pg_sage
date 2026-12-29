@@ -159,10 +159,10 @@ function ChooseReport({ setHistory }) {
   </div>
 }
 
-function Report({ source, members, paused }) {
+function Report({ source, members, paused, savedOnly }) {
   const [choices, change] = useState(defaults)
   const [attempt, setAttempt] = useState(0)
-  const [history, setHistory] = useState(paused ? null : false)
+  const [history, setHistory] = useState(savedOnly || (paused ? null : false))
   // Keep intent across interrupted inventory polls, never the old result.
   if (!source) return null
   if (history === null) return <ChooseReport setHistory={setHistory} />
@@ -179,7 +179,7 @@ function Report({ source, members, paused }) {
   // even when the user immediately returns to a previously loaded plan.
   // A retry starts empty too, so the last error cannot mask an active request.
   const request = JSON.stringify([
-    method, major, target, attempt, registration(source), registration(peer),
+    database, method, major, target, attempt, registration(source), registration(peer),
   ])
   const field = 'flex flex-wrap items-center gap-2 min-w-0 max-w-full'
   return <div className="flex flex-wrap items-center gap-4">
@@ -203,7 +203,8 @@ function Report({ source, members, paused }) {
     {missing ? <p className="w-full">
       Comparison {target} is unavailable. Use the offline copy or choose another comparison.
     </p> : <SelectedPlan key={request} database={database} choices={choices} change={change}
-      history={history} setHistory={setHistory} retry={() => setAttempt(n => n + 1)} />}
+      history={history} setHistory={savedOnly ? undefined : setHistory}
+      retry={() => setAttempt(n => n + 1)} />}
   </div>
 }
 
@@ -231,7 +232,8 @@ function SelectedPlan({ database, choices, change, retry, history, setHistory })
     failure={failure} open={open} />
   if (history || (implicit && errorStatus === 400)) {
     return <UpgradeHandoff base={base} database={database} choices={choices} read={readBrief}
-      fallback={history ? null : live} confirm={setHistory} recheck={recheck} refresh={retry} />
+      fallback={history ? null : live} confirm={setHistory} refresh={retry}
+      recheck={setHistory && recheck} />
   }
   return live
 }
@@ -266,19 +268,31 @@ function LivePlan({ database, result, choices, change, failure, open }) {
   </>
 }
 
-export function UpgradePage({ database, databases = [] }) {
+function usePlanScope(source, members) {
+  const [scope, setScope] = useState({ name: '', names: [], paused: false })
+  if (!source) return scope
+  const name = source.name
+  const names = members.map(member => member.name)
+  const same = names.length === scope.names.length && names.every((n, i) => n === scope.names[i])
+  if (scope.name === name && same) return scope
+  // A picker switch between visible members can start a check. An automatic
+  // singleton or a returning member needs an explicit choice first.
+  const lost = scope.name !== '' && (!names.includes(scope.name) || !scope.names.includes(name))
+  const next = { name, names, paused: scope.name === name ? scope.paused : lost }
+  setScope(next)
+  return next
+}
+
+export function UpgradePage({ database, databases = [], savedOnly = false, linked = '' }) {
   const members = databases.filter(d => !aliasProblem(d?.name))
-  const source = members.find(m => m.name === database)
-  const [scope, setScope] = useState({ name: '', paused: false })
-  if (source && scope.name !== database) {
-    // Losing a member can cause the picker to select the sole survivor.
-    const lost = scope.name !== '' && !members.some(m => m.name === scope.name)
-    setScope({ name: database, paused: lost })
-    return null
-  }
+  const source = members.find(m => m.name === database && (!linked || linked === database))
+  const scope = usePlanScope(source, members)
+  const action = savedOnly ? 'Saved checklists for' : 'Plan an upgrade of'
   return <section className="space-y-4 text-sm max-w-3xl min-w-0 [overflow-wrap:anywhere]">
-    {source ? <h2 className="text-xl font-semibold">Plan an upgrade of {database}</h2>
-      : <p>Choose a database to plan an upgrade.</p>}
-    <Report key={scope.name} source={source} members={members} paused={scope.paused} />
+    {source ? <h2 className="text-xl font-semibold">{action} {database}</h2>
+      : savedOnly ? <p>Choose a database to read its saved steps or use your offline copy.</p>
+        : <p>Choose a database to plan an upgrade.</p>}
+    <Report key={savedOnly ? 'history' : 'plan-' + scope.name} savedOnly={savedOnly}
+      source={source} members={members} paused={scope.paused} />
   </section>
 }
