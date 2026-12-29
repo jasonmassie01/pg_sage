@@ -1,5 +1,8 @@
 # Managed clouds: RDS, Aurora, Cloud SQL, AlloyDB and Azure
 
+Before an upgrade, check [PostgreSQL 19 by provider](postgres-19-providers.md)
+for the service's current limits and an inventory you can run on a disposable copy.
+
 pg_sage reads the host telemetry that PostgreSQL cannot see on a managed service, and
 turns setting changes that SQL cannot make into proposals with the exact provider command.
 
