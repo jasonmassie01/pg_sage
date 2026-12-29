@@ -17,6 +17,7 @@ type interruptedSubscription struct {
 	Created  time.Time `json:"created"`
 	Severity string    `json:"severity"`
 	Queued   time.Time `json:"queued"`
+	Reminder bool      `json:"reminder,omitempty"`
 }
 
 type subscriptionState struct {
@@ -108,6 +109,11 @@ func (s *ScheduleStep) resumeSubscription(next subscriptionState, now time.Time)
 			keep = append(keep, v)
 			continue
 		}
+		if v.Reminder {
+			// The opening was delivered. Let its receipt restore the actual
+			// reminder row, including the retry deadline and attempt count.
+			continue
+		}
 		e.Data[subscriptionQueuedAt] = v.Queued.UTC().Format(time.RFC3339Nano)
 		payload, err := encodeEvent(e)
 		if err != nil {
@@ -146,7 +152,7 @@ func (s *subscriptionState) interruptPending(pending func() ([]OutboxEntry, erro
 				continue // A close or escalation retires the earlier trigger.
 			}
 		}
-		s.remember(row.ID, e, now)
+		s.remember(row, e, now)
 	}
 	return own, nil
 }
@@ -180,7 +186,7 @@ func (s *ScheduleStep) interruptClaim(cur *NotifyState, row OutboxEntry) error {
 	if s.State != nil {
 		at = s.State.ResolvedAt
 	}
-	state.remember(row.ID, e, at)
+	state.remember(row, e, at)
 	if len(state.Interrupted) == before {
 		return nil
 	}
@@ -193,11 +199,12 @@ func (s *ScheduleStep) interruptClaim(cur *NotifyState, row OutboxEntry) error {
 	return err
 }
 
-func (s *subscriptionState) remember(id int64, e Event, now time.Time) {
+func (s *subscriptionState) remember(row OutboxEntry, e Event, now time.Time) {
+	retry := row.Attempts > 0 && e.Data["reminder"] == true && subscriptionPage(e)
 	r, ok := subscriptionStamp(e)
 	raw, _ := e.Data[subscriptionQueuedAt].(string)
 	at, err := time.Parse(time.RFC3339Nano, raw)
-	if !ok || !interruptibleOpening(e) || err != nil ||
+	if !ok || (!interruptibleOpening(e) && !retry) || err != nil ||
 		!now.Before(at.Add(24*time.Hour)) {
 		return
 	}
@@ -207,7 +214,8 @@ func (s *subscriptionState) remember(id int64, e Event, now time.Time) {
 		}
 	}
 	s.Interrupted = append(s.Interrupted, interruptedSubscription{
-		OutboxID: id, ID: r.ID, Created: r.CreatedAt, Severity: e.Severity, Queued: at,
+		OutboxID: row.ID, ID: r.ID, Created: r.CreatedAt, Severity: e.Severity,
+		Queued: at, Reminder: retry,
 	})
 }
 
@@ -217,8 +225,8 @@ func (s *ScheduleStep) cancelSubscriptions(ctx context.Context, tx pgx.Tx, key S
 	[]OutboxEntry, error,
 ) {
 	const q = `WITH cancelled AS (` + cancelPendingSQL + `
-		RETURNING id,event,payload)
-		SELECT id,payload FROM cancelled WHERE event='finding_opened'`
+		RETURNING id,event,payload,attempts)
+		SELECT id,payload,attempts FROM cancelled WHERE event='finding_opened'`
 	rows, err := tx.Query(ctx, q, key.Database, key.DedupKey, key.ChannelID)
 	if err != nil {
 		return nil, err
@@ -226,7 +234,7 @@ func (s *ScheduleStep) cancelSubscriptions(ctx context.Context, tx pgx.Tx, key S
 	s.CancelPending = false // applyStep must not cancel rows a second time.
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (OutboxEntry, error) {
 		var row OutboxEntry
-		err := r.Scan(&row.ID, &row.Payload)
+		err := r.Scan(&row.ID, &row.Payload, &row.Attempts)
 		return row, err
 	})
 }
