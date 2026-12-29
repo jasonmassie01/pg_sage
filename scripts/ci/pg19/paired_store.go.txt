@@ -1,0 +1,223 @@
+package upgradecheck
+
+import (
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pg-sage/sidecar/internal/pgversion"
+)
+
+// Hosted with pair.go.txt only. These are ordered revisions of one database.
+// TestPG19SavedBriefConcurrentStore covers simultaneous writers separately.
+func TestPG19PairedVectorHistory(t *testing.T) {
+	src, dst := paired19Databases(t)
+	local := pairedVectorCatalog(t, src, "0.8.2")
+	offered := pairedVectorCatalog(t, dst, "1.0.0")
+	if slices.Equal(local, offered) {
+		t.Fatalf("PG%d and PG19 offer identical vector lists: %v", src.major, local)
+	}
+	// saved19DB always creates a new primary database. Here the source can be
+	// the PG18 peer. Create just the columns the store uses on that same source.
+	src.exec(t, "CREATE SCHEMA sage", `CREATE TABLE sage.upgrade_briefs (
+		id bigserial PRIMARY KEY, database text NOT NULL, target_major integer NOT NULL,
+		built_at timestamptz NOT NULL DEFAULT now(),
+		brief jsonb NOT NULL, hash text NOT NULL)`)
+	old, err := pgxpool.NewWithConfig(src.ctx, src.cfg.Copy())
+	if err != nil {
+		t.Fatalf("open a separate PG%d reader: %v", src.major, err)
+	}
+	defer old.Close()
+	verified := Options{TargetDB: dst.pool, TargetDatabase: dst.name}
+	wrong := Options{TargetDB: old, TargetDatabase: src.name}
+	mismatch := "target_database " + src.name + " runs PostgreSQL " +
+		strconv.Itoa(src.major) + ", not the target 19"
+	var plans []Brief
+	var rows []StoredBrief
+	for i, p := range []struct {
+		opts Options
+		why  string
+	}{
+		{verified, ""},
+		{Options{}, "no target_database was named"},
+		{wrong, mismatch},
+		{verified, ""},
+	} {
+		now := time.Date(2026, 12, 29, 8, i, 0, 0, time.UTC)
+		p.opts.Now = func() time.Time { return now }
+		b := pairedVectorBrief(t, src, p.opts, offered, p.why)
+		plans = append(plans, b)
+		rows = append(rows, saved19First(t, src, b))
+		t.Logf("PG%d phase %d member=%q path=%s summary=%s row=%d",
+			src.major, i, b.TargetDatabase, b.ExtensionPath.Items[0].Path,
+			b.Blockers.Summary, rows[i].ID)
+	}
+	mixed19History(t, src, plans, rows)
+}
+
+func pairedVectorCatalog(t *testing.T, d liveDB, want string) []string {
+	t.Helper()
+	d.exec(t, "CREATE EXTENSION vector")
+	const q = `SELECT e.extversion, a.default_version,
+		ARRAY(SELECT version::text FROM pg_catalog.pg_available_extension_versions
+			WHERE name = $1 ORDER BY version)
+		FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_available_extensions a
+			ON a.name = e.extname WHERE e.extname = $1`
+	var installed, def string
+	var versions []string
+	err := d.pool.QueryRow(d.ctx, q, "vector").Scan(&installed, &def, &versions)
+	if err != nil || installed != want || def != want || !slices.Contains(versions, want) {
+		t.Fatalf("PG%d vector %q default %q versions %v, want %s: %v",
+			d.major, installed, def, versions, want, err)
+	}
+	t.Logf("PG%d vector installed=%s offered=%v", d.major, installed, versions)
+	return versions
+}
+
+func pairedVectorBrief(t *testing.T, src liveDB, opts Options, offered []string, why string) Brief {
+	t.Helper()
+	target := Target{Major: 19, Method: PGUpgrade, Provider: pgversion.Community}
+	r, err := Run(src.ctx, src.pool, target, opts)
+	if err != nil || r.Database != src.name || r.SourceMajor != src.major ||
+		r.SourceVersionNum/10000 != src.major || r.Target != target || len(r.Checks) != 7 ||
+		r.TargetDatabase != opts.TargetDatabase || !r.CheckedAt.Equal(opts.Now()) {
+		t.Fatalf("PG%d to 19 via %q: %+v, %v", src.major, opts.TargetDatabase, r, err)
+	}
+	mixed19Findings(t, r)
+	b, err := BuildBrief(src.ctx, src.pool, target, BriefOptions{Options: opts})
+	if err != nil || b.Database != src.name || b.Source.Major != src.major ||
+		b.Source.VersionNum != r.SourceVersionNum || b.Target.Major != 19 ||
+		b.Method != PGUpgrade || b.Provider != target.Provider ||
+		b.TargetDatabase != r.TargetDatabase ||
+		!b.BuiltAt.Equal(r.CheckedAt) || b.Hash == "" || b.Hash != briefHash(b) {
+		t.Fatalf("PG%d to 19 brief via %q: %+v, %v", src.major, opts.TargetDatabase, b, err)
+	}
+	pairedVectorSupport(t, mustCheck(t, r, "U7"), b)
+	pairedVectorPlan(t, src, r, b)
+	pairedVectorPath(t, mustCheck(t, r, "U2"), b, offered, why)
+	return b
+}
+
+func pairedVectorSupport(t *testing.T, u Check, b Brief) {
+	t.Helper()
+	if u.Status != Pass || u.Total != 2 || len(u.Rows) != 2 || u.Incomplete ||
+		u.SQLState != "" || !strings.Contains(u.Reason, "2031-11-19") {
+		t.Fatalf("expected two community dates and a supported PG19 target: %+v", u)
+	}
+	for i, v := range []BriefVersion{b.Source, b.Target} {
+		side := []string{"source", "target"}[i]
+		w, ok := pgversion.Support(pgversion.Community, v.Major)
+		row := u.Rows[i]
+		status := SupportSupported
+		if v.Major == 14 {
+			status = SupportEnded
+		}
+		want := SupportState{Provider: pgversion.Community, Major: v.Major,
+			Ends: w.End, Source: w.Source, Status: status}
+		if !ok || w.End == "" || w.Source == "" || w.Read == "" || v.Support != want ||
+			row["provider"] != want.Provider || row["side"] != side ||
+			row["major"] != strconv.Itoa(v.Major) || row["support_ends"] != w.End ||
+			row["source"] != w.Source || row["read"] != w.Read {
+			t.Fatalf("PG%d %s support: U7 %v, brief %+v, want %+v", v.Major, side,
+				row, v.Support, want)
+		}
+	}
+}
+
+func pairedVectorPlan(t *testing.T, src liveDB, r Report, b Brief) {
+	t.Helper()
+	for _, id := range []string{"U1", "U3", "U5", "U6"} {
+		u := mustCheck(t, r, id)
+		if u.Status != Pass || u.Total != 0 || len(u.Rows) != 0 ||
+			u.Incomplete || u.SQLState != "" {
+			t.Fatalf("unexpected %s on empty source with vector: %+v", id, u)
+		}
+	}
+	u4 := mustCheck(t, r, "U4")
+	sums, status := "on", Pass
+	if checksumsOff(t, src) {
+		sums, status = "off", Block
+	}
+	if u4.Status != status || u4.Total != 1 || len(u4.Rows) != 1 ||
+		u4.Rows[0]["data_checksums"] != sums || u4.Title == "" || u4.Reason == "" ||
+		u4.Incomplete || u4.SQLState != "" {
+		t.Fatalf("source checksums %s, got %+v", sums, u4)
+	}
+	if b.QueryTime.State != SectionUnknown || b.QueryTime.SQLState != "" ||
+		b.QueryTime.Total != 0 || len(b.QueryTime.Items) != 0 ||
+		!strings.Contains(b.QueryTime.Reason, "pg_stat_statements is not installed") ||
+		b.SlotPlan.State != SectionKnown || b.SlotPlan.Total != 0 ||
+		len(b.SlotPlan.Items) != 0 ||
+		b.CollationReindex.State != SectionKnown || b.CollationReindex.Total != 0 ||
+		len(b.CollationReindex.Items) != 0 || b.CostOfWaiting.Status != CostNotApplicable ||
+		b.Rehearsal != nil {
+		t.Fatalf("unexpected sections on a self-managed source with vector: %+v", b)
+	}
+	if mustCheck(t, r, "U2").Status != Unknown {
+		mixed19GeneratedPlan(t, b, u4, mustCheck(t, r, "U6"))
+		return
+	}
+	const verify = "Verify U2 Extensions available on the target before upgrading."
+	want := BlockerSection{Section: Section{State: SectionUnknown, Reason: verify},
+		Summary: "Checks incomplete", Unknown: []string{"U2"}, Items: []Blocker{}}
+	first := verify
+	if status == Block {
+		want.Summary += " with 1 confirmed blocker"
+		want.Items = append(want.Items, Blocker{"U4", u4.Title, u4.Reason, 1})
+		first += " Resolve U4 " + u4.Title + " (1)."
+	}
+	mixed19Plan(t, b, want, first)
+}
+
+func pairedVectorPath(t *testing.T, u Check, b Brief, versions []string, why string) {
+	t.Helper()
+	e := b.ExtensionPath
+	if len(e.Items) != 1 || e.SQLState != "" || u.SQLState != "" || u.Incomplete ||
+		u.Title != "Extensions available on the target" || u.Reason == "" {
+		t.Fatalf("expected one vector path and a U2 decision, got %+v and %+v", e, u)
+	}
+	row := Row{"extension": "vector", "installed_version": "0.8.2"}
+	item := ExtensionStep{Extension: "vector", InstalledVersion: "0.8.2", Path: "unknown"}
+	status, rows, reason := Unknown, []Row{row}, why
+	if why != "" {
+		if e.State != SectionUnknown || !strings.Contains(e.Reason, why) ||
+			!strings.Contains(u.Reason, e.Reason) {
+			t.Fatalf("missing explanation %q: %+v and %+v", why, u, e)
+		}
+	} else {
+		if e.State != SectionKnown ||
+			e.Reason != "read from target_database "+b.TargetDatabase {
+			t.Fatalf("expected versions from %s, got %+v", b.TargetDatabase, e)
+		}
+		item.TargetVersions = versions
+		if slices.Contains(versions, item.InstalledVersion) {
+			status, rows = Pass, []Row{}
+			reason = "offers every installed extension at its installed version"
+			item.Path = "carried: the target offers 0.8.2"
+		} else {
+			status = Warn
+			reason = "ALTER EXTENSION ... UPDATE"
+			row["target"] = "offers " + strings.Join(versions, ", ")
+			item.Path = "update after the upgrade: ALTER EXTENSION vector UPDATE " +
+				"(the target " + row["target"] + ")"
+		}
+	}
+	if u.Status != status || u.Total != len(rows) || !reflect.DeepEqual(u.Rows, rows) ||
+		!reflect.DeepEqual(e.Items[0], item) || !strings.Contains(u.Reason, reason) {
+		t.Fatalf("U2 %+v and %+v, want %s %v and %+v", u, e.Items[0], status, rows, item)
+	}
+	detail := "vector 0.8.2: " + item.Path
+	if why != "" {
+		detail = "unknown: " + e.Reason + " (" + detail + ")"
+	}
+	step, cut := stepIndex(t, b, "extension_path"), stepIndex(t, b, "cutover")
+	if step.Detail != detail ||
+		!strings.Contains(cut.Detail, "run pg_upgrade to PostgreSQL 19") {
+		t.Fatalf("expected %q and operator cutover to 19: %+v and %+v", detail, step, cut)
+	}
+}

@@ -1,0 +1,183 @@
+package upgradecheck
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// The tracer counts real reads. It never changes results. A separate startup
+// hook simulates an unavailable peer on one connection attempt only.
+type inventoryTrace struct {
+	installed atomic.Int32
+	version   atomic.Int32
+	versions  atomic.Int32
+}
+
+func (r *inventoryTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn,
+	data pgx.TraceQueryStartData) context.Context {
+	switch data.SQL {
+	case installedSQL:
+		r.installed.Add(1)
+	case targetMajorSQL:
+		r.version.Add(1)
+	case availableSQL:
+		r.versions.Add(1)
+	}
+	return ctx
+}
+
+func (*inventoryTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *inventoryTrace) check(t *testing.T, src, dst int32) {
+	t.Helper()
+	got := [3]int32{r.installed.Swap(0), r.version.Swap(0), r.versions.Swap(0)}
+	if got != [3]int32{src, dst, dst} {
+		t.Errorf("read counts for [installed major available] = %v, want [%d %d %d]",
+			got, src, dst, dst)
+	}
+}
+
+func tracedInventory(t *testing.T, d liveDB, trace *inventoryTrace, first *atomic.Int32) liveDB {
+	t.Helper()
+	cfg := d.cfg.Copy()
+	cfg.ConnConfig.Tracer = trace
+	cfg.MaxConns = 2
+	if first != nil {
+		cfg.BeforeConnect = func(context.Context, *pgx.ConnConfig) error {
+			if first.Add(1) == 1 {
+				return errors.New("test peer unavailable for this observation")
+			}
+			return nil
+		}
+	}
+	pool, err := pgxpool.NewWithConfig(d.ctx, cfg)
+	if err != nil {
+		t.Fatalf("new PG%d inventory reader: %v", d.major, err)
+	}
+	t.Cleanup(pool.Close)
+	d.pool = pool
+	return d
+}
+
+func TestPG19PairedSingleInventory(t *testing.T) {
+	src, dst := paired19Databases(t)
+	trace := new(inventoryTrace)
+	src = tracedInventory(t, src, trace, nil)
+	dst = tracedInventory(t, dst, trace, nil)
+	target := Target{Major: 19, Method: PGUpgrade, Provider: "self-managed"}
+	opts := Options{TargetDB: dst.pool, TargetDatabase: dst.name}
+	b, err := BuildBrief(src.ctx, src.pool, target, BriefOptions{Options: opts})
+	if err != nil || b.ExtensionPath.State != SectionKnown || len(b.ExtensionPath.Items) != 0 ||
+		slices.Contains(b.Blockers.Unknown, "U2") {
+		t.Fatalf("expected a known empty inventory, got %+v: %v", b.ExtensionPath, err)
+	}
+	trace.check(t, 1, 0)
+
+	src.exec(t, "CREATE EXTENSION pg_trgm")
+	installed, offered := paired19Versions(t, src, dst)
+	r, err := Run(src.ctx, src.pool, target, opts)
+	if err != nil || r.TargetDatabase != dst.name || r.Database != src.name {
+		t.Fatalf("read extension readiness: %+v, %v", r, err)
+	}
+	trace.check(t, 1, 1)
+	b, err = BuildBrief(src.ctx, src.pool, target, BriefOptions{Options: opts})
+	if err != nil || b.Database != src.name || b.TargetDatabase != dst.name {
+		t.Fatalf("expected a report on the same members: %+v, %v", b, err)
+	}
+	paired19Extension(t, mustCheck(t, r, "U2"), b, installed, offered)
+	trace.check(t, 1, 1)
+
+	src.exec(t, "DROP EXTENSION pg_trgm")
+	b, err = BuildBrief(src.ctx, src.pool, target, BriefOptions{Options: opts})
+	if err != nil || b.ExtensionPath.State != SectionKnown || len(b.ExtensionPath.Items) != 0 ||
+		slices.Contains(b.Blockers.Unknown, "U2") {
+		t.Fatalf("stale inventory after removal: %+v, %v", b.ExtensionPath, err)
+	}
+	trace.check(t, 1, 0)
+}
+
+func TestPG19PairedPeerRecovery(t *testing.T) {
+	src, dst := paired19Databases(t)
+	src.exec(t, "CREATE EXTENSION pg_trgm")
+	installed, offered := paired19Versions(t, src, dst)
+	var attempts atomic.Int32
+	trace := new(inventoryTrace)
+	src = tracedInventory(t, src, trace, nil)
+	dst = tracedInventory(t, dst, trace, &attempts)
+	opts := Options{TargetDB: dst.pool, TargetDatabase: dst.name}
+	target := Target{Major: 19, Method: PGUpgrade, Provider: "self-managed"}
+	first, err := BuildBrief(src.ctx, src.pool, target, BriefOptions{Options: opts})
+	if err != nil {
+		t.Fatalf("lost source evidence during an unavailable peer: %v", err)
+	}
+	path := first.ExtensionPath
+	step := stepIndex(t, first, "extension_path")
+	if attempts.Load() != 1 || !slices.Contains(first.Blockers.Unknown, "U2") ||
+		path.State != SectionUnknown || len(path.Items) != 1 ||
+		path.Items[0].Extension != "pg_trgm" || path.Items[0].InstalledVersion != installed ||
+		path.Items[0].Path != "unknown" || len(path.Items[0].TargetVersions) != 0 ||
+		!strings.Contains(path.Reason, "test peer unavailable") ||
+		!strings.Contains(step.Detail, path.Reason) ||
+		!strings.Contains(first.Checklist[0].Detail, "U2") {
+		t.Errorf("one missing peer observation, got attempts=%d blockers=%+v path=%+v step=%+v",
+			attempts.Load(), first.Blockers, path, step)
+	}
+	trace.check(t, 1, 0)
+	next, err := BuildBrief(src.ctx, src.pool, target, BriefOptions{Options: opts})
+	if err != nil || next.Hash == first.Hash || attempts.Load() != 2 {
+		t.Errorf("recovery attempts=%d hash changed=%v err=%v",
+			attempts.Load(), next.Hash != first.Hash, err)
+	}
+	trace.check(t, 1, 1)
+	r, err := Run(src.ctx, src.pool, target, opts)
+	if err != nil {
+		t.Fatalf("read recovered extension report: %v", err)
+	}
+	paired19Extension(t, mustCheck(t, r, "U2"), next, installed, offered)
+	trace.check(t, 1, 1)
+}
+
+func TestPG19PairedIndependentReaders(t *testing.T) {
+	src, dst := paired19Databases(t)
+	src.exec(t, "CREATE EXTENSION pg_trgm")
+	trace := new(inventoryTrace)
+	src = tracedInventory(t, src, trace, nil)
+	dst = tracedInventory(t, dst, trace, nil)
+	type result struct {
+		peer  bool
+		brief Brief
+		err   error
+	}
+	ch := make(chan result, 2)
+	for _, opts := range []Options{{}, {TargetDB: dst.pool, TargetDatabase: dst.name}} {
+		go func() {
+			target := Target{Major: 19, Method: PGUpgrade, Provider: "self-managed"}
+			b, err := BuildBrief(src.ctx, src.pool, target, BriefOptions{Options: opts})
+			ch <- result{opts.TargetDB != nil, b, err}
+		}()
+	}
+	a, b := <-ch, <-ch
+	if a.peer == b.peer {
+		t.Fatal("expected one call with and one without an extension peer")
+	}
+	for _, answer := range []result{a, b} {
+		brief := answer.brief
+		path := brief.ExtensionPath
+		if answer.err != nil || len(path.Items) != 1 || path.Items[0].Extension != "pg_trgm" ||
+			(path.State == SectionKnown) != answer.peer ||
+			(brief.TargetDatabase == dst.name) != answer.peer ||
+			slices.Contains(brief.Blockers.Unknown, "U2") == answer.peer ||
+			(len(path.Items[0].TargetVersions) > 0) != answer.peer {
+			t.Fatalf("peer=%v member=%s path=%+v error=%v",
+				answer.peer, brief.TargetDatabase, path, answer.err)
+		}
+	}
+	trace.check(t, 2, 1)
+}

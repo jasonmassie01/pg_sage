@@ -31,7 +31,11 @@ all TestPG19IndependentCatalogEvidence
 all TestPG19MixedReportFindings
 all TestPG19MixedReportHistory
 all TestPG19MixedSettingEvidence
+all TestPG19PairedIndependentReaders
+all TestPG19PairedPeerRecovery
 all TestPG19PairedReadiness
+all TestPG19PairedSingleInventory
+all TestPG19PairedVectorHistory
 all TestPG19PartialBriefChecklist
 all TestPG19SavedBriefConcurrentStore
 all TestPG19SavedBriefInvalid
