@@ -146,6 +146,23 @@ func checkReadCounters(t *testing.T, pool *pgxpool.Pool, ts collector.TableStats
 	}
 }
 
+func emptyItems(t *testing.T, pool *pgxpool.Pool) *collector.Snapshot {
+	t.Helper()
+	// In admit_gate, so the schema's cleanup drops it: later tests expect
+	// the database without HypoPG unless they install it themselves.
+	if _, err := pool.Exec(t.Context(), `CREATE EXTENSION IF NOT EXISTS hypopg WITH SCHEMA admit_gate;
+		CREATE TABLE admit_gate.items (id int PRIMARY KEY, category int, v int)
+			WITH (fillfactor = 100);
+		CREATE INDEX items_v ON admit_gate.items (v)`); err != nil {
+		t.Fatalf("create write fixture: %v", err)
+	}
+	before := fixtureCounters(t, pool, "admit_gate", "items")
+	if before.Tables[0].NTupIns != 0 || len(before.Indexes) != 2 {
+		t.Fatalf("expected empty items and two indexes: %+v", before.Tables[0])
+	}
+	return before
+}
+
 // A table whose writes are inserts and non-HOT updates (the updated column
 // is indexed) is write-heavy, and its candidate is measured by HypoPG and
 // verified instead of refused as "write-heavy with low estimated
@@ -156,18 +173,7 @@ func TestAdmit_NonHOTUpdateHeavyTableIsVerified(t *testing.T) {
 	if !hypopgInstallable(t, pool) {
 		t.Skip("HypoPG server extension unavailable; write-heavy what-if not verified")
 	}
-	// In admit_gate, so the schema's cleanup drops it: later tests expect
-	// the database without HypoPG unless they install it themselves.
-	if _, err := pool.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS hypopg WITH SCHEMA admit_gate;
-		CREATE TABLE admit_gate.items (id int PRIMARY KEY, category int, v int)
-			WITH (fillfactor = 100);
-		CREATE INDEX items_v ON admit_gate.items (v)`); err != nil {
-		t.Fatalf("create write fixture: %v", err)
-	}
-	before := fixtureCounters(t, pool, "admit_gate", "items")
-	if before.Tables[0].NTupIns != 0 || len(before.Indexes) != 2 {
-		t.Fatalf("expected empty items and two indexes: %+v", before.Tables[0])
-	}
+	before := emptyItems(t, pool)
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO admit_gate.items SELECT g, g % 10000, 0 FROM generate_series(1, 200000) g;
 		ANALYZE admit_gate.items;
