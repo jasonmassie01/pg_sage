@@ -6,18 +6,22 @@ cd sidecar/web
 node --version
 npm --version
 pages=(src/pages/{UpgradePage.jsx,UpgradeSettings.jsx,UpgradeSettingsCheck.js})
-sha256sum package-lock.json "${pages[@]}" src/pages/UpgradeReceipt.test.jsx \
+publication=src/pages/UpgradePublication.test.jsx
+sha256sum package-lock.json "${pages[@]}" "$publication" \
+    src/pages/UpgradeReceipt.test.jsx \
   src/pages/{DatabaseChecks,UpgradeMethods,UpgradeChoiceRefresh,UpgradeSettingsReview}.test.jsx
 npm ci --no-audit --no-fund
 lint=0
 tests=0
-./node_modules/.bin/eslint "${pages[@]}" src/pages/UpgradeReceipt.test.jsx \
+./node_modules/.bin/eslint "${pages[@]}" "$publication" \
+    src/pages/UpgradeReceipt.test.jsx \
   src/pages/{UpgradeMethods,UpgradeChoiceRefresh,UpgradeSettingsReview}.test.jsx || lint=$?
 result="$RUNNER_TEMP/operator-screen.json"
 [[ ! -e "$result" ]]
 npm run test -- --maxWorkers=2 --reporter=json --outputFile="$result" \
   src/pages/{DatabaseChecks,UpgradeMethods,UpgradeChoiceRefresh,UpgradeSettingsReview}.test.jsx \
-  src/pages/UpgradeReceipt.test.jsx || tests=$?
+  "$publication" \
+    src/pages/UpgradeReceipt.test.jsx || tests=$?
 echo "CHECK screen lint=$lint tests=$tests"
 node ../../scripts/ci/pg19/operator-report.mjs "$result"
 (( tests == 0 && lint == 0 ))
