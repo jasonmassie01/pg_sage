@@ -28,6 +28,18 @@ func (e OutboxEntry) leaseExpired(now time.Time) bool {
 	return !e.claimedUntil.IsZero() && !now.Before(e.claimedUntil)
 }
 
+// An inactive receiver can acknowledge a close locally. Record that
+// decision as terminal in the same transaction, never as pending work.
+func (e *OutboxEntry) insertStatus() string {
+	if e == nil {
+		return ""
+	}
+	if e.Event == "finding_resolved" && e.Status == "cancelled" {
+		return "cancelled"
+	}
+	return "pending"
+}
+
 // AttemptOutcome is what one delivery attempt leaves on its entry.
 type AttemptOutcome struct {
 	Status        string // sent, pending (retry) or failed

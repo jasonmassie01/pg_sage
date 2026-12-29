@@ -62,7 +62,7 @@ func (s *PoolStore) Schedule(
 	if err := tx.Commit(qctx); err != nil {
 		return false, fmt.Errorf("schedule notification: commit: %w", err)
 	}
-	return step.Entry != nil, nil
+	return step.Entry.insertStatus() == "pending", nil
 }
 
 func lockState(ctx context.Context, tx pgx.Tx, key StateKey) error {
