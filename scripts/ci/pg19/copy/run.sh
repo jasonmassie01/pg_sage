@@ -25,7 +25,9 @@ build() {
     cd "$checkout/sidecar"
     src=$(mktemp -d planner-XXXXXXXX)
     cp "$base/planner.go.txt" "$src/main.go"
-    go build -trimpath -p 2 -cover -coverpkg="$packages/upgradecheck,$packages/pgversion" \
+    # Explicitly select main for the hooks that write GOCOVERDIR at exit.
+    go build -trimpath -p 2 -cover \
+        -coverpkg="$packages/upgradecheck,$packages/pgversion,./$src" \
         -ldflags="-X=main.pin=$revision" -o "$dir/image/$binary" "./$src"
     cd "$root"
     echo "CHECK build $binary $revision"
