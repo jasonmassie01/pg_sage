@@ -101,12 +101,22 @@ launch() {
 }
 
 collect_profiles() {
-    local dest="$1" program
+    local dest="$1" scope="$2" program expected meta counters
     for program in release candidate; do
         mkdir "$dest/$program"
         # Read the runner's in-memory profiles from the live mount namespace.
         docker exec "$id" tar -C "/tmp/$program" -cf - . | tar -C "$dest/$program" -xf -
-        compgen -G "$dest/$program/covcounters.*" >/dev/null
+        expected=1
+        if [[ $program == candidate && ( $scope == temp || $scope == both ) ]]; then
+            expected=2
+        fi
+        meta=$(find "$dest/$program" -type f -name 'covmeta.*' -size +0c | wc -l)
+        counters=$(find "$dest/$program" -type f -name 'covcounters.*' -size +0c | wc -l)
+        echo "CHECK profile $program metadata=$meta counters=$counters want=$expected"
+        if ((meta != 1 || counters != expected)); then
+            echo "CHECK incomplete profile $program"
+            exit 5
+        fi
     done
 }
 
@@ -120,7 +130,7 @@ trial() {
     python3 -B "$base/summarize.py" "$major" "$i" "$candidate" \
         <"$folder/observations" || score=$?
     echo "CHECK result $i case=$exit_case score=$score"
-    if ((exit_case == 0)); then collect_profiles "$folder"; fi
+    if ((exit_case == 0)); then collect_profiles "$folder" "$1"; fi
     retire
     if ((exit_case != 0)); then exit 2; fi
     if ((score > 0)); then status=1; fi
@@ -128,13 +138,16 @@ trial() {
 }
 
 coverage() {
-    local program paths
+    local program paths pkg
     for program in release candidate; do
         paths=$(printf '%s,' "$dir"/trial-*/"$program")
         echo "CHECK profiles $program"
         go tool covdata percent -i="${paths%,}"
         go tool covdata func -i="${paths%,}" >"$dir/$program.txt"
         grep '^total:' "$dir/$program.txt"
+        for pkg in upgradecheck pgversion; do
+            grep -q -F "/internal/$pkg/" "$dir/$program.txt"
+        done
     done
 }
 
