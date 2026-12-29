@@ -120,13 +120,13 @@ start_sample() {
 
 select_cases() {
   local all=scripts/ci/pg19/compat.names
-  [[ $(wc -l < "$all") -eq 158 ]]
+  [[ $(wc -l < "$all") -eq 159 ]]
   LC_ALL=C sort -cu "$all"
   if grep -nEv '^Test[A-Za-z0-9_]+$' "$all"; then return 1; fi
   if (( major < 16 )); then
     local newer='^(TestCollectIO|TestCapabilities_IOGateFollowsLiveVersion)$'
     grep -vE "$newer" "$all" > "$dir/names"
-    [[ $(wc -l < "$dir/names") -eq 156 ]]
+    [[ $(wc -l < "$dir/names") -eq 157 ]]
     grep -E "$newer" "$all" | sed 's/^/CHECK excluded before PG16, needs pg_stat_io /'
   else
     cp "$all" "$dir/names"
