@@ -8,7 +8,7 @@ unset PGHOST PGPORT PGUSER PGDATABASE PGDATA PGOPTIONS PGSERVICE PGSERVICEFILE
 unset SAGE_TEST_DATABASE_URL SAGE_TEST_SECOND_CLUSTER_URL SAGE_TEST_EXCLUSIVE_URL
 readonly major=${PG_MAJOR:?missing source major}
 [[ $major =~ ^1[4-8]$ ]]
-readonly name="astra-forms-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-pg$major"
+readonly name="astra-toast-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-pg$major"
 readonly base=$PWD/scripts/ci/pg19/copy
 readonly dir="$RUNNER_TEMP/$name" label="astra.run=$name"
 readonly candidate=${GITHUB_SHA:?missing commit}
@@ -49,7 +49,7 @@ cleanup() {
 
 prepare() {
     cp "$base/Dockerfile" "$dir/image/"
-    cp -R "$base/copy-forms" "$dir/image/"
+    cp -R "$base/toast-path" "$dir/image/"
     docker build --pull --load --progress=plain --label "$label" --iidfile "$dir/iid" \
         --build-arg SOURCE="$major" "$dir/image"
     image=$(<"$dir/iid")
@@ -81,10 +81,10 @@ trial() {
     local index=$1 folder="$dir/trial-$1" result=0
     mkdir "$folder"
     launch "$index" "$folder"
-    echo "CHECK begin PG$major forms trial $index"
+    echo "CHECK begin PG$major toast trial $index"
     timeout --kill-after=15 210 docker exec "$id" \
-        bash /opt/study/copy-forms/run.sh "$major" || result=$?
-    echo "CHECK end PG$major forms trial $index rc=$result"
+        bash /opt/study/toast-path/run.sh "$major" || result=$?
+    echo "CHECK end PG$major toast trial $index rc=$result"
     retire
     if (( result != 0 )); then status=1; fi
 }
