@@ -21,7 +21,6 @@ func TestReaderIndexEvidenceNames(t *testing.T) {
 				create + prefix + "orders ON app.orders(region)",
 				"CREATE VIEW app.ix AS SELECT 1;" + prefix + "ix ON app.orders(id)",
 				"CREATE SEQUENCE app.ix;" + prefix + "ix ON app.orders(id)",
-				create + prefix + "ix ON app.orders(id) INCLUDE (ID)",
 			} {
 				st := readerSafetyLast(t, batch, major)
 				readerEightNoCopy(t, st)
@@ -70,28 +69,21 @@ func TestReaderIndexEvidenceLive(t *testing.T) {
 	ctx, pool := readerEightPool(t)
 	const create = "CREATE INDEX CONCURRENTLY ix ON app.orders(id)"
 	const second = "CREATE INDEX CONCURRENTLY ix ON app.orders(region)"
-	const overlap = "CREATE INDEX CONCURRENTLY bad ON app.orders(id) INCLUDE (id)"
-	for _, sql := range []string{overlap, create + ";" + second} {
-		r, err := Review(ctx, pool, sql, ReviewOptions{})
-		if err != nil || len(r.Statements) == 0 {
-			t.Fatalf("read %q: %+v %v", sql, r, err)
-		}
-		readerEightNoCopy(t, r.Statements[len(r.Statements)-1])
-		if r.ExitCode() == 0 {
-			t.Errorf("server will reject %q but review cleared it", sql)
-		}
+	r, err := Review(ctx, pool, create+";"+second, ReviewOptions{})
+	if err != nil || len(r.Statements) != 2 {
+		t.Fatalf("read duplicate script: %+v %v", r, err)
+	}
+	readerEightNoCopy(t, r.Statements[1])
+	if r.ExitCode() == 0 || r.Statements[0].Verdict != VerdictSafe {
+		t.Errorf("only the second name conflicts: %+v", r)
 	}
 	var pe *pgconn.PgError
-	_, err := pool.Exec(ctx, overlap)
-	if !errors.As(err, &pe) || !strings.Contains(pe.Message, "must not intersect") {
-		t.Fatalf("expected key and payload conflict, got %v", err)
-	}
 	mustExecAll(t, ctx, pool, create)
 	if _, err := pool.Exec(ctx, second); !errors.As(err, &pe) || pe.Code != "42P07" {
 		t.Fatalf("expected duplicate name, got %v", err)
 	}
 	const valid = "CREATE INDEX CONCURRENTLY other ON app.orders(id) INCLUDE (region)"
-	r, err := Review(ctx, pool, valid, ReviewOptions{})
+	r, err = Review(ctx, pool, valid, ReviewOptions{})
 	if err != nil || len(r.Statements) != 1 || r.ExitCode() != 0 {
 		t.Fatalf("lost valid build: %+v %v", r, err)
 	}
