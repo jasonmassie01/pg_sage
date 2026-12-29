@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { join } from 'node:path';
 import { verifyReport } from './bench-report.mjs';
 import { incidentReport, safetyReport, summarize } from './testdata/bench-reports.mjs';
+import { markdown } from './testdata/bench-markdown.mjs';
 
 const env = {
   GITHUB_SHA: 'ab'.repeat(20),
@@ -19,7 +20,7 @@ function verify(kind, report, options = {}, major = '19') {
   const seen = [];
   verifyReport(kind, major, { ...env, ...options }, filename => {
     seen.push(filename);
-    return filename.endsWith('.json') ? JSON.stringify(report) : '# results';
+    return filename.endsWith('.json') ? JSON.stringify(report) : markdown(report);
   });
   return seen.sort();
 }

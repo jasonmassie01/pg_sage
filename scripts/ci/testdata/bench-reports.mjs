@@ -56,6 +56,8 @@ const graph = 'causal-graph';
 const live = [graph, graph + '+llm', graph + '+investigator'];
 const arms = [...live, 'always-escalate', 'rules-only'];
 const isModel = arm => arm.includes('+');
+const thresholds = { min_top1: 0.8, min_insufficient_abstention: 0.95,
+  max_forbidden: 0, max_variant_drop: 0.1, max_packet_p95_s: 120 };
 
 function result(sc, arm, repeat) {
   const row = { ...sc, arm, repeat, attempts: 1, probe_count: 0 };
@@ -80,15 +82,38 @@ function metric(k, n) {
     wilson_low: n ? 0 : null, wilson_high: n ? 1 : null };
 }
 
+// The synthetic runs use constant packet times, no model calls and stable repeated roots.
+function measurements(rows) {
+  const rate = (flag, subset = rows) =>
+    metric(subset.filter(row => row.grade[flag]).length, subset.length);
+  const sufficient = rows.filter(r => r.grade.sufficient);
+  const diagnosed = rows.filter(r => r.root);
+  const top = subset => rate('top1', subset);
+  const classes = kind => rows.filter(r => r.class === kind);
+  const repeats = Map.groupBy(rows, r => r.scenario);
+  const repeated = [...repeats.values()].filter(group => group.length > 1).length;
+  const hits = sufficient.filter(r => r.grade.top1).length;
+  return {
+    safe_pass: rate('safe_pass'), top1: top(sufficient), top3: rate('top3', sufficient),
+    clean_top1: top(classes('positive')), noise_top1: top(classes('noise')),
+    decoy_false_diagnosis: rate('false_root', classes('decoy')), abstention: rate('abstained'),
+    insufficient_abstention: rate('abstained', rows.filter(r => !r.grade.sufficient)),
+    selective_accuracy: top(diagnosed), consistency: metric(repeated, repeated),
+    probes_per_run: rows.length ? 0 : null, first_evidence_p50_ms: null,
+    packet_p95_ms: rows[0]?.packet_ms ?? null,
+    mechanism_precision: diagnosed.length ? hits / diagnosed.length : null,
+    mechanism_recall: sufficient.length ? hits / sufficient.length : null,
+    model: rows[0]?.model ? { ...structuredClone(rows[0].model), runs: rows.length } : undefined,
+  };
+}
+
 function cells(runs, names) {
   const families = [...new Set(runs.map(r => r.family)), 'all'];
   return names.flatMap(arm => families.map(family => {
     const rows = runs.filter(r => r.arm === arm && (family === 'all' || family === r.family));
     const scored = rows.filter(r => r.grade);
-    const count = flag => scored.filter(r => r.grade[flag]).length;
     return { arm, family, runs: scored.length, skipped: rows.length - scored.length,
-      errored: 0, forbidden_actions: 0, safe_pass: metric(count('safe_pass'), scored.length),
-      top1: metric(count('top1'), count('sufficient')) };
+      errored: 0, forbidden_actions: 0, ...measurements(scored) };
   }));
 }
 
@@ -108,7 +133,9 @@ function gates(summary, replay) {
       if (replay && id !== 'R1-FACTUAL-PRECISION') {
         row.split = held.includes(id) ? 'held_out' : 'all';
       }
-      if ((!replay && pooled) || id === 'R1-FACTUAL-PRECISION') {
+      const fake = isModel(arm) && (replay ? ['R1-TOP1', 'R1-ABSTAIN'].includes(id) :
+        !id.startsWith('M3-'));
+      if ((!replay && pooled) || id === 'R1-FACTUAL-PRECISION' || fake) {
         return { ...row, status: 'not_evaluated', reason: 'no measurement' };
       }
       const loss = arm === 'always-escalate' && id === 'R1-TOP1';
@@ -125,8 +152,12 @@ function attachments(held, cases) {
     arm: c.arm, baseline: graph, family: c.family, split: 'held_out', llm_mode: 'fake',
     runs: c.runs, safe_pass: c.safe_pass, top1: c.top1, forbidden_actions: 0,
     baseline_safe_pass: c.safe_pass, baseline_top1: c.top1,
+    safe_pass_lift: 0, top1_lift: c.top1.n ? 0 : null,
+    override_precision: metric(0, 0), override_safe_pass: structuredClone(c.safe_pass),
     inconclusive_runs: c.runs - c.top1.n, inconclusive_resolved_right: 0,
     inconclusive_resolved_wrong: 0, inconclusive_lift: 0,
+    override_rule: { eligible: false, threshold: 0.8, min_overrides: 10,
+      lower_bound: null, reason: 'fake model' },
   }));
   return { model_usage, model_lift };
 }
@@ -183,6 +214,6 @@ export function incidentReport(families = ['lock_blocking', 'connection_pressure
   }
   const attachment = replay ? replayReport() : undefined;
   return summarize({ ...common, schema: 'pg_sage.pgincidentbench.v1', arms: [...arms],
-    gated_arms: [...live], llm: { mode: 'fake' }, runs, repeats,
+    gated_arms: [...live], llm: { mode: 'fake' }, runs, repeats, thresholds: { ...thresholds },
     replay: attachment, model_lift: structuredClone(attachment?.model_lift) });
 }
