@@ -127,10 +127,8 @@ func classifyText(sql string, version int, one statementClassifier) Classificati
 			found[i].Statement = stmt
 			found[i].statementNumber = len(res.Statements) + 1
 		}
-		cs.reviewNote = scope.transactionNote(words, found, inTx)
-		if cs.reviewNote == "" {
-			cs.refreshTarget, cs.reviewNote = scope.refreshTarget(words)
-		}
+		cs.refreshTarget, cs.reviewNote = scope.refreshTarget(words)
+		cs.reviewNote = joinNote(cs.reviewNote, scope.transactionNote(words, found, inTx))
 		if known && cs.reviewNote == "" {
 			cs.indexTarget, cs.reviewNote = scope.indexTarget(words)
 		}

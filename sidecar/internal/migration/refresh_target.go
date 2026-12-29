@@ -30,7 +30,7 @@ func (s waitState) refreshTarget(t scriptTokens) (*scriptRelation, string) {
 	}
 	rel := t.relation()
 	if s.changed(rel, "") != 0 {
-		return nil, "Recheck the view and its unique index after the preceding change."
+		return &rel, "Recheck the view and its unique index after the preceding change."
 	}
 	return &rel, ""
 }

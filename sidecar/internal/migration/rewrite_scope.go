@@ -119,17 +119,20 @@ func (s waitState) applyContext(stmt string, words scriptTokens, found []DDLClas
 	}
 	conditional := words.conditionalAdd()
 	note := ""
-	switch {
-	case strings.ContainsAny(stmt, "\r\n"):
-		note = "A name spans lines. Keep it out of backfill comments and review the SQL by hand."
-	case conditional:
-		note = "Check whether the column already exists before changing it or filling rows."
-	case s.pathChanged && !independentNames(stmt):
-		note = "The schema context changed. Qualify every dependent name before copying this SQL."
-	case s.changedDependency(words):
-		note = "An earlier step changed a referenced object. Recheck it before copying this SQL."
-	case s.active:
+	if s.active {
 		note = "Keep the earlier lock timeout in the same session."
+	}
+	if strings.ContainsAny(stmt, "\r\n") {
+		note = joinNote(note, "A name spans lines. Review the SQL by hand.")
+	}
+	if conditional {
+		note = joinNote(note, "Check whether the column exists before changing it or filling rows.")
+	}
+	if s.pathChanged && !independentNames(stmt) {
+		note = joinNote(note, "The schema context changed. Qualify every dependent name.")
+	}
+	if s.changedDependency(words) {
+		note = joinNote(note, "An earlier step changed a referenced object. Recheck it.")
 	}
 	for i := range found {
 		c := &found[i]
@@ -144,12 +147,12 @@ func (s waitState) applyContext(stmt string, words scriptTokens, found []DDLClas
 		// An empty column covers all referenced columns (e.g. an index).
 		// A known single-column type still has usable, scoped evidence.
 		if c.stale&staleColumns != 0 {
-			c.adviceNote = "An earlier step changed this table. Verify column names and " +
-				"definitions before copying this change."
+			c.adviceNote = joinNote(c.adviceNote, "Recheck column names and definitions after "+
+				"the earlier table change.")
 		}
 		if c.stale&staleRows != 0 {
-			c.adviceNote = "An earlier change can alter this table or its rows. " +
-				"Recheck the size and target after that step."
+			c.adviceNote = joinNote(c.adviceNote, "Recheck the size and target after the earlier "+
+				"change to this table or its rows.")
 		}
 	}
 }

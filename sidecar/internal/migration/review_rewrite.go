@@ -37,72 +37,56 @@ var (
 	reCascade     = regexp.MustCompile(`(?i)\sCASCADE$`)
 )
 
-// A copied statement runs in a different session. Do not depend on a search
-// path change or turn a conditional ADD into an unconditional ALTER or UPDATE.
+// Collect independent reasons to withhold a rewrite before deciding whether
+// to render SQL. A session warning must not hide a rule's prerequisites.
 func rewriteAdviceNote(st ClassifiedStatement, risks []*DDLRisk) string {
-	for _, r := range risks {
-		if r.indexNote != "" {
-			return r.indexNote
-		}
-		if r.NameAmbiguous {
-			return "Qualify the target with its schema before copying this change."
-		}
-	}
+	note := st.reviewNote
 	for _, c := range st.Classifications {
-		if c.adviceNote != "" {
-			return c.adviceNote
+		note = joinNote(note, c.adviceNote)
+	}
+	if len(risks) > 0 && scriptWords(st.Statement).containsClause("generated", "always", "as", "(") {
+		note = joinNote(note, "Verify source types and use only immutable generation expressions.")
+	}
+	for _, r := range risks {
+		note = joinNote(note, r.indexNote)
+		if r.NameAmbiguous {
+			note = joinNote(note, "Qualify the target with its schema before copying this change.")
+		}
+		switch {
+		case r.RuleID == "ddl_replace_view":
+			note = joinNote(note, "Bound the wait before replacing the view.")
+		case strings.HasPrefix(r.RuleID, "ddl_repack"):
+			note = joinNote(note, "Rehearse the rebuild and confirm it separately.")
+		case r.RuleID == "ddl_temporal_key":
+			note = joinNote(note, "Keep the WITHOUT OVERLAPS range check intact.")
+		case r.RuleID == "ddl_reindex_not_concurrent" && hasReindexOptions(st.Statement):
+			note = joinNote(note, "Verify the REINDEX options before changing concurrency.")
+		case r.RuleID == "ddl_constraint_disabled" || r.RuleID == "ddl_constraint_enforce":
+			note = joinNote(note, "Review the constraint and existing values before changing it.")
 		}
 	}
-	return ""
+	if len(risks) > 0 && strings.Contains(st.Statement, redactedLiteral) {
+		note = joinNote(note, "A string literal was redacted. Review the original SQL by hand.")
+	}
+	return note
 }
 
-// guardedRewrite returns the statement's deterministic safer form and the
-// statement note: SET lock_timeout when the annotation fired, then the
-// first rule rewrite that applies (CONCURRENTLY, NOT VALID + VALIDATE, the
-// SET NOT NULL check, or an ADD COLUMN split or made nullable). A statement holding a
-// string literal is not rewritten: lint redacts literals, and a rewrite
-// with a redacted literal would not run.
-func guardedRewrite(sr StatementReview, risks []*DDLRisk, note string) (string, string) {
-	if len(risks) > 0 && scriptWords(sr.Statement).containsClause("generated", "always", "as", "(") {
-		return "", joinNote(note, "Verify source types and use only immutable generation expressions.")
-	}
-	if sr.Status == StatementUnrecognized || (len(risks) == 0 && !sr.LockTimeoutMissing) {
-		return "", note
-	}
-	for _, r := range risks {
-		if r.RuleID == "ddl_replace_view" {
-			return "", joinNote(note, "Bound the wait before replacing the view.")
-		}
-		if strings.HasPrefix(r.RuleID, "ddl_repack") {
-			return "", joinNote(note, "Rehearse the rebuild and confirm it separately.")
-		}
-		if !sr.LockTimeoutMissing && r.LockLevel == lockAccessExclusive {
-			return "", joinNote(note, "Keep the earlier lock timeout in the same session.")
-		}
-		if r.RuleID == "ddl_temporal_key" {
-			return "", joinNote(note, "Keep the WITHOUT OVERLAPS range check intact.")
-		}
-		if r.RuleID == "ddl_reindex_not_concurrent" && hasReindexOptions(sr.Statement) {
-			return "", joinNote(note, "Verify the REINDEX options before changing concurrency.")
-		}
-		if r.RuleID == "ddl_constraint_disabled" || r.RuleID == "ddl_constraint_enforce" {
-			return "", joinNote(note, "Review the constraint and existing values before changing it.")
-		}
-	}
-	if strings.Contains(sr.Statement, redactedLiteral) {
-		return "", joinNote(note, "No guarded rewrite: the statement holds a string "+
-			"literal, which lint redacts; apply the safe alternative by hand.")
+// Only render verified statements with no outstanding review notes.
+func guardedRewrite(sr StatementReview, risks []*DDLRisk) (string, string) {
+	if sr.Status == StatementUnrecognized || len(risks) == 0 {
+		return "", ""
 	}
 	body, validate := firstRewrite(sr.Statement, risks)
 	if body == "" && !sr.LockTimeoutMissing {
-		return "", note
+		return "", ""
 	}
 	if body == "" {
 		body = sr.Statement + ";"
 	}
+	var note string
 	if validate {
-		note = joinNote(note, "Run each statement separately with autocommit. "+
-			"Commit the added constraint before validation to release the stronger lock.")
+		note = "Run each statement separately with autocommit. " +
+			"Commit the added constraint before validation to release the stronger lock."
 		body = "-- Commit each statement separately before running the next one.\n" + body
 	}
 	if sr.LockTimeoutMissing {
@@ -129,6 +113,9 @@ func firstRewrite(stmt string, risks []*DDLRisk) (body string, validate bool) {
 }
 
 func joinNote(note, more string) string {
+	if more == "" || strings.Contains(note, more) {
+		return note
+	}
 	if note == "" {
 		return more
 	}
