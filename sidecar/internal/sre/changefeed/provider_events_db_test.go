@@ -134,7 +134,13 @@ func TestProviderEvent_DBInjectedChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	cur := int(f.state(t, "server_version")["num"].(float64))
-	f.setState(t, "server_version", `{"num":`+strconv.Itoa(cur-1)+
+	// On major.0, cur-1 is a different major. Exercise a one-patch
+	// change within this major even when the server is its first release.
+	previous := cur - 1
+	if cur%10000 == 0 {
+		previous = cur + 1
+	}
+	f.setState(t, "server_version", `{"num":`+strconv.Itoa(previous)+
 		`,"start":"2020-01-01T00:00:00Z"}`)
 	f.setState(t, "server_host", `{"addr":"192.0.2.1","system_id":"1"}`)
 	f.operatorChange(t, at.Add(-9*time.Minute-59*time.Second))
