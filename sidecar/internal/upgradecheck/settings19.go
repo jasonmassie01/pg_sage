@@ -97,6 +97,9 @@ func settingSources(ctx context.Context, q pgx.Tx, in input, names []string,
 	if activeErr != nil {
 		out.gap("Could not check effective settings or startup options.", activeErr)
 	}
+	if in.target.Major >= 19 && roleErr == nil {
+		checkInheritedSettings(active, roles, &out)
+	}
 	effective := effectiveRisks(active, files, roleErr == nil, &out)
 	out.Total = nr + nf + len(files) + len(effective)
 	if out.Total > 0 {
@@ -126,6 +129,36 @@ func readFiles19(ctx context.Context, q pgx.Tx, names []string, out *Check) []Ro
 			"object": "server"})
 	}
 	return rows
+}
+
+// Clearing a stored default does not change the setting a pooled session
+// inherited. Do not mistake the stale value for a restore blocker or use
+// it to clear the server's launch options. Only a database-wide default
+// can be matched here without knowing which role supplied the value.
+func checkInheritedSettings(active, stored []Row, out *Check) {
+	var hidden []string
+	for _, r := range active {
+		name := r["name"]
+		if name == stringMode && r["setting"] == "on" {
+			continue // effectiveRisks also handles this for session and client values.
+		}
+		switch r["source"] {
+		case "database":
+			if slices.ContainsFunc(stored, func(s Row) bool {
+				return s["source"] == "database" && s["name"] == name
+			}) {
+				continue
+			}
+		case "user", "database user":
+		default:
+			continue
+		}
+		hidden = append(hidden, name)
+	}
+	if len(hidden) > 0 {
+		out.gap("This connection inherited "+strings.Join(hidden, ", ")+
+			". Check the server startup options and repeat on a fresh connection.", nil)
+	}
 }
 
 // A database or session default can shadow a postmaster -c option. File
