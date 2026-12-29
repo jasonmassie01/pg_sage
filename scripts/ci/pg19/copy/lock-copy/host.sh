@@ -9,7 +9,7 @@ umask 077
 [[ ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]{0,19}$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[1-9][0-9]{0,4}$ ]]
 [[ ${GITHUB_SHA:-} =~ ^[0-9a-f]{40}$ ]]
 [[ ${PG_MAJOR:-} =~ ^1[4-8]$ && ${LOCK_ARM:-} =~ ^(clean|carry)$ ]]
-[[ $PG_MAJOR == 18 && $LOCK_ARM == clean ]] # Pilot only.
+[[ $PG_MAJOR == 18 ]] # First pair only.
 unset PGHOST PGPORT PGUSER PGDATABASE PGDATA PGOPTIONS PGSERVICE PGSERVICEFILE
 unset SAGE_TEST_DATABASE_URL SAGE_TEST_SECOND_CLUSTER_URL SAGE_TEST_EXCLUSIVE_URL
 readonly release=956ad67325442f3e8d7f98cd8a4fb750517a5dbe

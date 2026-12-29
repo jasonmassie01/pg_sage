@@ -46,9 +46,9 @@ jobs:
         with:
           go-version-file: candidate/sidecar/go.mod
           cache: false
-      - name: Exercise the clean PG18 source on a fresh copy
+      - name: Exercise the carried PG18 setting on a fresh copy
         shell: bash
         env:
           PG_MAJOR: '18'
-          LOCK_ARM: clean
+          LOCK_ARM: carry
         run: exec bash candidate/scripts/ci/pg19/copy/lock-copy/host.sh
