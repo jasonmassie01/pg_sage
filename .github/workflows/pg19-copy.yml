@@ -1,8 +1,8 @@
-name: PostgreSQL 19 copy checks
+name: PostgreSQL 19 extension transfers
 
 on:
   push:
-    branches: [codex/pg19-copy-c1]
+    branches: [codex/pg19-extension-c1]
 
 permissions:
   contents: read
@@ -20,17 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          ref: 956ad67325442f3e8d7f98cd8a4fb750517a5dbe
-          path: release-source
-          persist-credentials: false
-          sparse-checkout: sidecar
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: sidecar/go.mod
-          cache: false
-      - name: Check database and routine defaults on disposable copies
+      - name: Compare extension transfer and update on disposable copies
         shell: bash
         env:
           PG_MAJOR: ${{ matrix.pg }}

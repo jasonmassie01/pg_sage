@@ -10,7 +10,8 @@ RUN set -eu; \
     /usr/lib/postgresql/19/bin/pg_upgrade --version; \
     /usr/lib/postgresql/"$SOURCE"/bin/postgres --version
 
-COPY case.sh restore.sh release candidate /opt/study/
+COPY physical-path/ /opt/study/physical-path/
+RUN bash /opt/study/physical-path/stage.sh "$SOURCE"
 USER postgres
 WORKDIR /var/lib/postgresql
 ENTRYPOINT ["/usr/bin/sleep", "300"]
