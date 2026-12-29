@@ -2,8 +2,8 @@ import { useState } from 'react'
 import { useAPI } from '../hooks/useAPI'
 import { apiGet } from '../lib/api'
 import { aliasProblem } from './databases/databaseAlias'
-import { PlanReceipt, UpgradeSettings } from './UpgradeSettings'
-import { consistentSettings } from './UpgradeSettingsCheck'
+import { PlanReceipt, UpgradeSettings, UpgradeTables } from './UpgradeSettings'
+import { consistentSettings, consistentTables } from './UpgradeSettingsCheck'
 
 const rows = section => Array.isArray(section?.items) ? section.items : []
 
@@ -41,7 +41,10 @@ function Blockers({ result }) {
   return <div className="rounded border p-4 space-y-2">
     <h3 className="font-semibold">What blocks it</h3>
     {confirmed && <p>Nothing found that blocks it.</p>}
-    {rows(section).map(b => <p key={b.check}><strong>{b.title}</strong> {b.reason}</p>)}
+    {rows(section).map(b => <div key={b.check} className="[overflow-wrap:anywhere]">
+      <strong>{b.title}</strong>{' '}
+      <p>{b.reason}</p>
+    </div>)}
     <Missing section={section} name="upgrade blockers" />
     {Array.isArray(checks) && checks.map(key => <p key={key}>Not checked: {key}</p>)}
     {!confirmed && !rows(section).length && <p>Review incomplete checks before proceeding.</p>}
@@ -75,7 +78,8 @@ function Steps({ result }) {
     <ol className="list-decimal pl-5 space-y-2">{result.checklist.map(step =>
       <li key={step.order}>
         <strong>{step.step === 'post_upgrade' ? 'Afterwards' : step.title}</strong>
-        {' · '}{step.owner === 'operator' ? 'You' : step.owner}<p>{step.detail}</p>
+        {' · '}{step.owner === 'operator' ? 'You' : step.owner}{' '}
+        <p>{step.detail}</p>
       </li>)}</ol>
   </div>
 }
@@ -127,6 +131,9 @@ function useBrief(database, choices) {
   }
   if (!consistentSettings(data)) {
     return { error: 'The settings check does not match this plan. Check again.', refetch }
+  }
+  if (!consistentTables(data)) {
+    return { error: 'The table check does not match this plan. Check again.', refetch }
   }
   return { result: data }
 }
@@ -193,6 +200,7 @@ function SelectedPlan({ database, choices, change }) {
       {result && !current && <>
         <PlanReceipt result={result} />
         <Blockers result={result} />
+        <UpgradeTables check={result.replica_identity} />
         <UpgradeSettings check={result.settings} />
         <Care result={result} />
         <Steps result={result} />
