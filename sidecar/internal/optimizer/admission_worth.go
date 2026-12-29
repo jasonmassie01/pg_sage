@@ -60,20 +60,14 @@ func (o *Optimizer) weigh(ctx context.Context, rec Recommendation, tc TableConte
 
 // A reset or a short observation window cannot establish a write price.
 // Existing indexes pay for each hot update displaced by the new index.
-func (tc TableContext) writePrice(columns []string, spec IndexSpec, c plannerCosts) float64 {
+func (tc TableContext) writePrice(_ []string, spec IndexSpec, c plannerCosts) float64 {
 	if tc.writeDays < minimumWriteDays || tc.inserts < 0 || tc.updates < 0 ||
 		tc.hot < 0 || tc.hot > tc.updates {
 		return -1
 	}
-	q := ChangedFraction(tc.Queries, columns)
-	if spec.Where != "" {
-		q = 1
-	}
-	for _, col := range columns {
-		if !floorColumnExists(tc, col) {
-			q = 1
-		}
-	}
+	// Lifetime calls do not identify the rows touched in this period.
+	// Price every displaced HOT update unless the method preserves HOT.
+	q := 1.0
 	if spec.Method == "brin" && tc.PGMajor >= 16 {
 		q = 0
 	}

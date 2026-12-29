@@ -127,14 +127,15 @@ func (w Worth) Rejection() string {
 }
 
 const usableHoursSQL = `/* pg_sage optimizer */ SELECT c.hour FROM sage.query_rollup_coverage c
- WHERE {db:c} AND c.hour >= $1 AND c.hour < $2 AND c.epoch_breaks=0`
+ WHERE {db:c} AND c.hour >= $1 AND c.hour < $2 AND c.epoch_breaks=0
+   AND c.snapshots > 0 AND c.epoch_source='recorded'`
 
-// Empty hours count toward the denominator. Hours with an epoch break
-// supply neither time nor executions, even if one individual statement survived.
+// Include genuinely observed idle hours. Gaps and epoch breaks cannot
+// satisfy the full-day requirement, even when one statement survived.
 func (o *Optimizer) history(ctx context.Context, queries []QueryInfo, now time.Time) (
 	verify.Series, int, error) {
 	end := now.UTC().Truncate(time.Hour)
-	start := end.Add(-7 * 24 * time.Hour)
+	start := end.Add(-24 * time.Hour)
 	rows, err := histstore.Resolve(o.pool).Query(ctx, usableHoursSQL, start, end)
 	if err != nil {
 		return nil, 0, fmt.Errorf("read complete hours: %w", err)
