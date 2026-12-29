@@ -119,7 +119,9 @@ func (m *Monitor) detectLocked(ctx context.Context) (
 	due := m.opts.Due(major, now)
 	if !due || major >= m.opts.TargetMajor {
 		m.lastRun, m.evaluated = now, []string{Category}
-		if !due {
+		// A live server at the target has no remaining upgrade identities,
+		// even when it is years away from its own end of life.
+		if major < m.opts.TargetMajor {
 			return nil, nil, nil
 		}
 		return nil, map[string][]string{Category: {}}, nil
