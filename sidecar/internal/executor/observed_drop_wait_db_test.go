@@ -10,6 +10,8 @@ import (
 
 // Independent maintenance can proceed after every client-side check. Wait
 // for the actual drop backend to queue on our lock before reusing the name.
+// The server looks the name up again once it has the lock: only the approved
+// index may go, whatever its old name leads to by then.
 func TestObservedDropServerWait(t *testing.T) {
 	f := agedIndex(t)
 	mustExec(t, f.pool, t.Context(), "CREATE INDEX spare ON public.orders(code)")
@@ -43,7 +45,7 @@ func TestObservedDropServerWait(t *testing.T) {
 	case <-time.After(6 * time.Second):
 		t.Fatalf("lock test was not entered: %v", err)
 	}
-	if action > 0 || err == nil || !stillUsable(t, f, original, "public.idx_prior") ||
+	if action <= 0 || err != nil || indexOIDExists(t, f, original) ||
 		!stillUsable(t, f, other, "public.idx_b") {
 		t.Fatalf("server changed an unapproved index, original=%d other=%d action=%d err=%v",
 			original, other, action, err)
@@ -73,12 +75,22 @@ func swapWhileWaiting(parent context.Context, tx pgx.Tx) error {
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
-	_, err := tx.Exec(ctx, `ALTER INDEX public.idx_b RENAME TO idx_prior;
+	_, err := tx.Exec(ctx, `ALTER INDEX IF EXISTS public.idx_b RENAME TO idx_prior;
         ALTER INDEX public.spare RENAME TO idx_b`)
 	if err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func indexOIDExists(t *testing.T, f twinFixture, oid int64) bool {
+	t.Helper()
+	var ok bool
+	if err := f.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT FROM pg_catalog.pg_class
+		WHERE oid = $1::bigint::oid)`, oid).Scan(&ok); err != nil {
+		t.Fatal(err)
+	}
+	return ok
 }
 
 func stillUsable(t *testing.T, f twinFixture, oid int64, name string) bool {

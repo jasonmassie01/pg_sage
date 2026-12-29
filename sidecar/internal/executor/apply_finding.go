@@ -31,6 +31,9 @@ func (e *Executor) RunCycle(ctx context.Context, isReplica bool) {
 		if _, err := e.RecoverChanges(ctx); err != nil {
 			e.logFn("executor", "reconcile approved changes: %v", err)
 		}
+		if err := e.resumeParkedIndexes(ctx); err != nil {
+			e.logFn("executor", "restore index names: %v", err)
+		}
 		if err := e.ResumeIndexReplaces(ctx); err != nil {
 			e.logFn("executor", "resume index replacements: %v", err)
 		}

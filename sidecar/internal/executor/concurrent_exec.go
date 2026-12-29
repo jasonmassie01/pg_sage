@@ -30,7 +30,8 @@ func (e *Executor) execConcurrentDDL(
 	if isWatchedVacuum(sql) {
 		return e.execVacuumWatched(ctx, sql, state, opts...)
 	}
-	if drop := indexDropFrom(ctx); drop != nil {
+	drop := indexDropFrom(ctx)
+	if drop != nil {
 		opts = append(opts, drop.option())
 	}
 	run := e.remnantRunFor(sql, opts...)
@@ -39,5 +40,5 @@ func (e *Executor) execConcurrentDDL(
 	}
 	cleanup, err := run.exec(ctx, sql)
 	recordRemnantCleanup(state, cleanup)
-	return err
+	return drop.unpark(ctx, err)
 }

@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Approving "drop this unused index" can no longer remove a different index.** The finding
+  named the index but did not record which one pg_sage had watched. When a migration renamed
+  that index and gave its name to a new one, an approval of the old finding dropped the new
+  one. The finding now records the database, table and index OIDs, and the drop is refused
+  when any of them is missing or different. When the index behind a name changes, the finding
+  closes, its open approvals are withdrawn and a new finding starts.
+- An index that takes over the name while the drop runs is safe too. pg_sage renames the
+  approved index to `pg_sage_drop_<oid>`, checks that it renamed the right one, and only then
+  drops it. A drop that fails or is stopped gives the index its name back, also after a crash.
+
+After the upgrade, open approvals for unused indexes are withdrawn once. pg_sage asks again
+after its next analysis. Dropping an index now needs ownership of the index, through its table;
+owning only the schema is no longer enough.
+
 ## v2.7.1 — Fixes for new installs
 
 "Do safe things and tell me" now does the safe things, and every issue says what it is
