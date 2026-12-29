@@ -1,0 +1,53 @@
+name: PostgreSQL saved checklist links
+
+on:
+  push:
+    branches: [codex/pg19-selection-c1]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pg19-history-links
+  cancel-in-progress: false
+
+jobs:
+  page:
+    if: >-
+      github.repository == 'jasonmassie01/pg_sage' &&
+      github.event.repository.visibility == 'public' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            sidecar/web
+            scripts/ci/pg19
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check named history links, selection changes and reloads
+        shell: bash
+        working-directory: sidecar/web
+        run: |
+          set -euo pipefail
+          [[ $RUNNER_ENVIRONMENT == github-hosted && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          npm ci --no-audit --no-fund
+          ./node_modules/.bin/eslint src/pages/UpgradePage.jsx src/pages/UpgradeHandoff.jsx \
+            src/routes.js src/routeRender.jsx
+          status=0
+          ./node_modules/.bin/vitest run --reporter=json --outputFile="$RUNNER_TEMP/page.json" \
+            --coverage --coverage.reportOnFailure \
+            --coverage.include=src/routeRender.jsx \
+            --coverage.include=src/pages/UpgradePage.jsx \
+            --coverage.include=src/pages/UpgradeHandoff.jsx \
+            src/pages/UpgradeHandoff.test.jsx src/pages/UpgradeHandoffVersions.test.jsx \
+            src/pages/UpgradeMethods.test.jsx src/pages/UpgradeChoiceRefresh.test.jsx \
+            src/pages/UpgradeInventory.test.jsx src/pages/UpgradeColdHistory.test.jsx \
+            src/pages/UpgradeSavedLink.test.jsx src/pages/UpgradeHistoryNav.test.jsx || status=$?
+          echo "LINK_COMPONENT status=$status"
+          node ../../scripts/ci/pg19/brief-links.mjs "$RUNNER_TEMP/page.json" || status=1
+          exit "$status"
