@@ -1,0 +1,405 @@
+package upgradecheck
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+type frCase struct {
+	label, pkg, root, install, release string
+	decl                               []string
+	insert                             string
+	needs                              bool
+}
+
+func frFixtures() []frCase {
+	const install = "CREATE EXTENSION pg_buffercache"
+	const release = "DROP EXTENSION pg_buffercache"
+	const root = "public.pg_buffercache"
+	const value = `jsonb_populate_record(NULL::public.pg_buffercache,
+        jsonb_build_object('bufferid', $1::int))`
+	const prefix = "INSERT INTO fr.events VALUES ($1, ARRAY[ROW(ARRAY["
+	const suffix = "::fr.atom])::fr.box]::fr.payload)"
+	const box = "CREATE TYPE fr.box AS (samples fr.atom[])"
+	const payload = "CREATE DOMAIN fr.payload AS fr.box[]"
+	const named = "public.tablefunc_crosstab_2"
+	nested := []string{"CREATE DOMAIN fr.atom AS public.pg_buffercache", box, payload}
+	return []frCase{
+		{"named_record", "tablefunc", named, "CREATE EXTENSION tablefunc",
+			"DROP EXTENSION tablefunc",
+			[]string{"CREATE DOMAIN fr.atom AS public.tablefunc_crosstab_2", box, payload},
+			prefix + "ROW('left',$1::int::text,'right')::public.tablefunc_crosstab_2" +
+				suffix, true},
+		{"band_set", "hstore", "public.hstore", "CREATE EXTENSION hstore",
+			"DROP EXTENSION hstore",
+			[]string{`CREATE TYPE fr.band AS RANGE
+                (subtype=public.hstore, multirange_type_name=fr.bands)`,
+				"CREATE DOMAIN fr.atom AS fr.bands", box, payload},
+			prefix + "fr.bands(fr.band('k=>a','k=>z'))" + suffix, true},
+		{"view_row", "pg_buffercache", root, install, release,
+			[]string{"CREATE DOMAIN fr.payload AS public.pg_buffercache"},
+			"INSERT INTO fr.events VALUES ($1, " + value + "::fr.payload)", true},
+		{"nested_view", "pg_buffercache", root, install, release, nested,
+			prefix + value + suffix, true},
+		{"local_view", "pg_buffercache", root, install, release,
+			[]string{"CREATE VIEW fr.pg_buffercache AS SELECT 0::int AS bufferid",
+				"CREATE DOMAIN fr.atom AS fr.pg_buffercache", box, payload},
+			prefix + "ROW($1::int)::fr.pg_buffercache" + suffix, false},
+	}
+}
+
+type frItem struct {
+	Name, Version, Default   string
+	Offers                   []string
+	Required, Blocked, Issue bool
+}
+
+type frEvidence struct {
+	PG, Seed, Key                        int
+	Case, Method, Kind                   string
+	TypeMember, RelationMember, Internal bool
+	Empty, Prepared, Value               string
+	Items                                []frItem
+	Want, Got                            Status
+	Expected, Total                      int
+	Rows                                 []Row
+	Path, First                          string
+	Saved                                int64
+	Complete                             bool
+	Errors                               []string
+}
+
+func (e *frEvidence) assert(ok bool, reason string) {
+	if !ok {
+		e.Errors = append(e.Errors, reason)
+	}
+}
+
+func (e *frEvidence) emit(t *testing.T) {
+	e.assert(e.Complete && e.Saved > 0 && e.Got != "" && e.Want != "", "unscored")
+	data, err := json.Marshal(e)
+	if err != nil {
+		t.Fatalf("encode %s: %v", e.Case, err)
+	}
+	t.Logf("FRESHRECEIVER %s", data)
+	if len(e.Errors) > 0 {
+		t.Fail()
+	}
+}
+
+// Trace the single known supplier, independently of the planner's graph traversal.
+func (e *frEvidence) owner(t *testing.T, d liveDB, f frCase) {
+	t.Helper()
+	const sql = `SELECT coalesce(c.relkind::text,''),
+        EXISTS (SELECT FROM pg_depend WHERE classid='pg_type'::regclass
+            AND objid=t.oid AND refclassid='pg_extension'::regclass
+            AND refobjid=x.oid AND deptype='e'),
+        EXISTS (SELECT FROM pg_depend WHERE classid='pg_class'::regclass
+            AND objid=c.oid AND refclassid='pg_extension'::regclass
+            AND refobjid=x.oid AND deptype='e'),
+        EXISTS (SELECT FROM pg_depend WHERE classid='pg_type'::regclass
+            AND objid=t.oid AND refclassid='pg_class'::regclass
+            AND refobjid=c.oid AND deptype='i')
+        FROM pg_type t LEFT JOIN pg_class c ON c.oid=t.typrelid
+        CROSS JOIN pg_extension x WHERE x.extname=$1 AND t.oid=to_regtype($2)`
+	err := d.pool.QueryRow(d.ctx, sql, f.pkg, f.root).Scan(&e.Kind, &e.TypeMember,
+		&e.RelationMember, &e.Internal)
+	if err != nil || !(e.TypeMember || e.RelationMember) {
+		t.Fatalf("%s source ownership %s: %v", e.Case, f.root, err)
+	}
+	if f.pkg == "pg_buffercache" {
+		e.assert(e.Kind == "v" && e.RelationMember, "expected an extension view")
+	}
+}
+
+type frPair struct {
+	src, dst liveDB
+	seed     int
+}
+
+func (p frPair) catalog(t *testing.T, f frCase, extra int) []frItem {
+	t.Helper()
+	const source = "SELECT extversion FROM pg_extension WHERE extname=$1"
+	const peer = `SELECT installed_version IS NULL, default_version,
+        ARRAY(SELECT version::text FROM pg_available_extension_versions
+            WHERE name=$1 ORDER BY version)
+        FROM pg_available_extensions WHERE name=$1`
+	names := []string{f.pkg, "astra_patch", "astra_down"}[:extra+1]
+	var items []frItem
+	for _, name := range names {
+		i := frItem{Name: name, Required: name == f.pkg && f.needs}
+		if err := p.src.pool.QueryRow(p.src.ctx, source, name).Scan(&i.Version); err != nil {
+			t.Fatalf("source %s: %v", name, err)
+		}
+		var empty bool
+		err := p.dst.pool.QueryRow(p.dst.ctx, peer, name).Scan(&empty, &i.Default, &i.Offers)
+		i.Blocked = len(i.Offers) == 0
+		if err != nil || !empty || i.Version == "" || i.Default == "" ||
+			i.Blocked != (name == "astra_patch") ||
+			(!i.Blocked && !slices.Contains(i.Offers, i.Default)) {
+			t.Fatalf("PG19 %s fresh=%t default=%q offers=%v: %v",
+				name, empty, i.Default, i.Offers, err)
+		}
+		i.Issue = i.Blocked || i.Required || i.Default != i.Version
+		items = append(items, i)
+	}
+	return items
+}
+
+func (f frCase) schema() []string {
+	ddl := append([]string{"CREATE SCHEMA fr"}, f.decl...)
+	return append(ddl, "CREATE TABLE fr.events (id int PRIMARY KEY, payload fr.payload)")
+}
+
+const frData = `SELECT count(*), min(id), min(jsonb_strip_nulls(to_jsonb(r))::text)
+    FROM fr.events r WHERE payload IS DISTINCT FROM NULL`
+
+func (e *frEvidence) snapshot(t *testing.T, row pgx.Row) string {
+	t.Helper()
+	var n, id int
+	var data string
+	if err := row.Scan(&n, &id, &data); err != nil || n != 1 || id != e.Key ||
+		!strings.Contains(data, "\"payload\"") {
+		t.Fatalf("%s source/copy n=%d id=%d data=%q: %v", e.Case, n, id, data, err)
+	}
+	return data
+}
+
+// Replay only the retained columns. Named fields tolerate new nullable view attributes.
+// The view is used as a SQL type only. Its query is never executed.
+func (e *frEvidence) replay(t *testing.T, d liveDB, f frCase, prepare bool) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(d.ctx, 12*time.Second)
+	defer cancel()
+	tx, err := d.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin %s rehearsal: %v", e.Case, err)
+	}
+	defer func() {
+		cleanup, done := context.WithTimeout(d.ctx, 5*time.Second)
+		defer done()
+		if err := tx.Rollback(cleanup); err != nil {
+			t.Fatalf("%s rollback: %v", e.Case, err)
+		}
+	}()
+	if prepare {
+		if _, err := tx.Exec(ctx, f.install); err != nil {
+			t.Fatalf("%s prepare %s: %v", e.Case, f.pkg, err)
+		}
+	}
+	for _, sql := range f.schema() {
+		if _, err := tx.Exec(ctx, sql); err != nil {
+			var pg *pgconn.PgError
+			if !prepare && errors.As(err, &pg) && pg.Code == "42704" &&
+				strings.Contains(pg.Message, f.root) {
+				return pg.Code
+			}
+			t.Fatalf("%s receiver schema: %v", e.Case, err)
+		}
+	}
+	const copyRow = `INSERT INTO fr.events
+        SELECT * FROM jsonb_populate_record(NULL::fr.events, $1::text::jsonb)`
+	if _, err := tx.Exec(ctx, copyRow, pgx.QueryExecModeExec, e.Value); err != nil {
+		t.Fatalf("%s receiver insert: %v", e.Case, err)
+	}
+	e.assert(e.snapshot(t, tx.QueryRow(ctx, frData)) == e.Value, "changed copied value")
+	return "ok"
+}
+
+// Match every reported row to both its source version and the plan the operator sees.
+func (e *frEvidence) extension(i frItem, b Brief, checklist string) {
+	var step ExtensionStep
+	count := 0
+	for _, s := range b.ExtensionPath.Items {
+		if s.Extension == i.Name {
+			count++
+			step = s
+		}
+	}
+	key := i.Name + "."
+	e.assert(count == 1 && step.InstalledVersion == i.Version &&
+		step.Blocker == i.Blocked && slices.Equal(step.TargetVersions, i.Offers), key+"offer")
+	words := strings.ToLower(step.Path)
+	typed := strings.Contains(words, "type") && strings.Contains(words, "column")
+	e.assert(typed == i.Required, key+"column")
+	e.assert(strings.Contains(words, "install") && strings.Contains(words, "before") &&
+		!strings.Contains(words, "carried"), key+"preparation")
+	line := i.Name + " " + i.Version + ": " + step.Path
+	e.assert(strings.Count(checklist, line) == 1, key+"checklist")
+	if i.Name == e.Items[0].Name {
+		e.Path = step.Path
+	}
+	found := 0
+	for _, row := range e.Rows {
+		if row["extension"] != i.Name {
+			continue
+		}
+		found++
+		e.assert(row["installed_version"] == i.Version &&
+			row["plan"] == step.Path && row["target"] != "", key+"report")
+	}
+	e.assert((i.Issue && found == 1) || (!i.Issue && found == 0), key+"count")
+}
+
+func (e *frEvidence) inspect(r Report, b Brief) {
+	u, ok := r.Check("U2")
+	e.Got, e.Total, e.Rows = u.Status, u.Total, u.Rows
+	blocks := 0
+	for _, i := range e.Items {
+		if i.Blocked {
+			blocks++
+		}
+		if i.Issue {
+			e.Expected++
+		}
+	}
+	e.Want = Pass
+	if blocks > 0 {
+		e.Want = Block
+	} else if e.Expected > 0 {
+		e.Want = Warn
+	}
+	e.assert(ok && e.Got == e.Want && e.Total == e.Expected && len(e.Rows) == e.Expected &&
+		!u.Incomplete && u.SQLState == "" && u.Reason != "", "U2.verdict")
+	e.assert(len(b.ExtensionPath.Items) == len(e.Items) &&
+		b.ExtensionPath.State == SectionKnown &&
+		!slices.Contains(b.Blockers.Unknown, "U2"), "U2.inventory")
+	if len(b.Checklist) < 2 {
+		e.assert(false, "short checklist")
+		return
+	}
+	first, next := b.Checklist[0], b.Checklist[1]
+	e.First = first.Detail
+	e.assert(first.Step == "resolve_blockers" && first.Owner == "operator" &&
+		first.Order == 1 && next.Step == "extension_path" && next.Owner == "operator" &&
+		next.Order == 2, "operator.order")
+	for _, i := range e.Items {
+		e.extension(i, b, next.Detail)
+	}
+	e.blockers(u, b, blocks)
+}
+
+func (e *frEvidence) blockers(u Check, b Brief, blocks int) {
+	n := 0
+	for _, v := range b.Blockers.Items {
+		if v.Check == "U2" {
+			n++
+			e.assert(v.Total == e.Expected && v.Title == u.Title &&
+				v.Reason == u.Reason, "U2.group")
+		}
+	}
+	if blocks == 0 {
+		e.assert(n == 0 && !strings.Contains(e.First, "U2"), "U2.false-block")
+		return
+	}
+	count := strconv.Itoa(blocks)
+	if reviews := e.Expected - blocks; reviews > 0 {
+		count = fmt.Sprintf("%d blocked, %d more to review", blocks, reviews)
+	}
+	e.assert(n == 1 && strings.Count(e.First, "U2") == 1 &&
+		strings.Contains(e.First, "U2 "+u.Title+" ("+count+")"), "U2.split")
+}
+
+func (e *frEvidence) observe(t *testing.T, p frPair) {
+	t.Helper()
+	d := p.src
+	target := Target{Major: 19, Provider: "self-managed", Method: e.Method}
+	opts := Options{TargetDB: p.dst.pool, TargetDatabase: p.dst.name, Now: func() time.Time {
+		return time.Date(2026, 12, 29, 15, 0, 0, 0, time.UTC)
+	}}
+	r, re := Run(d.ctx, d.pool, target, opts)
+	b, be := BuildBrief(d.ctx, d.pool, target, BriefOptions{Options: opts})
+	if re != nil || be != nil {
+		t.Errorf("%s report error=%T brief error=%T", e.Case, re, be)
+		return
+	}
+	e.assert(r.Target == target && r.Database == d.name && r.SourceMajor == d.major &&
+		r.TargetDatabase == p.dst.name && b.Source.Major == d.major && b.Database == d.name &&
+		b.TargetDatabase == p.dst.name && b.Method == e.Method && b.Target.Major == 19,
+		"source and receiver pair")
+	e.inspect(r, b)
+	saved, err := StoreBrief(d.ctx, d.pool, b)
+	e.Saved = saved.ID
+	e.assert(err == nil && saved.ID > 0 && saved.Hash == b.Hash && len(b.Hash) == 64, "save")
+	const q = `SELECT brief FROM sage.upgrade_briefs
+        WHERE id=$1 AND database=$2 AND target_major=19 AND hash=$3`
+	var actual Brief
+	err = d.pool.QueryRow(d.ctx, q, saved.ID, d.name, b.Hash).Scan(&actual)
+	e.assert(err == nil && reflect.DeepEqual(b, actual), "saved operator plan")
+}
+
+func (p frPair) clean(t *testing.T) {
+	t.Helper()
+	const sql = `SELECT to_regnamespace('fr') IS NULL AND NOT EXISTS
+        (SELECT FROM pg_extension WHERE extname <> 'plpgsql')`
+	var clean bool
+	if err := p.dst.pool.QueryRow(p.dst.ctx, sql).Scan(&clean); err != nil || !clean {
+		t.Fatalf("receiver state after rollback clean=%t: %v", clean, err)
+	}
+}
+
+func (p frPair) run(t *testing.T, f frCase, ordinal, extra int) {
+	t.Helper()
+	salts := [...]int{267488712, 152058405, 28155284}
+	key := (p.seed ^ salts[ordinal%len(salts)]) + ordinal
+	method := []string{Logical, BlueGreen}[(p.seed+salts[2]+ordinal)%2]
+	e := frEvidence{PG: p.src.major, Seed: p.seed, Key: key, Case: f.label,
+		Method: method, Errors: []string{}}
+	defer e.emit(t)
+	d := p.src
+	d.exec(t, f.install)
+	d.exec(t, f.schema()...)
+	if _, err := d.pool.Exec(d.ctx, f.insert, pgx.QueryExecModeExec, key); err != nil {
+		t.Fatalf("%s source insert: %v", e.Case, err)
+	}
+	e.owner(t, d, f)
+	e.Items = p.catalog(t, f, extra)
+	e.Value = e.snapshot(t, d.pool.QueryRow(d.ctx, frData))
+	p.clean(t)
+	e.Empty = e.replay(t, p.dst, f, false)
+	p.clean(t)
+	e.Prepared = e.replay(t, p.dst, f, true)
+	p.clean(t)
+	e.assert((e.Empty == "42704") == f.needs && e.Prepared == "ok", "replay outcome")
+	e.observe(t, p)
+	e.assert(e.Value == e.snapshot(t, d.pool.QueryRow(d.ctx, frData)), "source changed")
+	e.assert(reflect.DeepEqual(e.Items, p.catalog(t, f, extra)), "catalog changed")
+	p.clean(t)
+	d.exec(t, "DROP SCHEMA fr CASCADE", f.release)
+	e.Complete = true
+}
+
+// Each case changes the designated disposable pair. These transitions must run serially.
+func TestPG19FreshReceiver(t *testing.T) {
+	src, dst := paired19Databases(t)
+	seeds := [...]int{152978974, 124293307, 128536617, 27090474, 267690204}
+	p := frPair{src, dst, seeds[src.major-14]}
+	src.exec(t, "CREATE SCHEMA sage", `CREATE TABLE sage.upgrade_briefs (
+        id bigserial PRIMARY KEY, database text NOT NULL, target_major integer NOT NULL,
+        built_at timestamptz NOT NULL DEFAULT now(), brief jsonb NOT NULL, hash text NOT NULL)`)
+	cases := frFixtures()
+	for i, f := range cases {
+		p.run(t, f, i, 0)
+	}
+	src.exec(t, "CREATE EXTENSION astra_patch VERSION '1.0'")
+	mixed := cases[3]
+	mixed.label = "mixed_view"
+	p.run(t, mixed, 5, 1)
+	src.exec(t, "CREATE EXTENSION astra_down VERSION '2.0'")
+	mixed.label = "mixed_default"
+	p.run(t, mixed, 6, 2)
+	control := cases[1]
+	control.label = "mixed_range"
+	p.run(t, control, 7, 2)
+}
