@@ -6,7 +6,9 @@ set -euo pipefail
 [[ ${GITHUB_REF:-} == refs/heads/codex/pg19-compat-c1 ]]
 unset SAGE_TEST_DATABASE_URL SAGE_TEST_EXCLUSIVE_URL SAGE_TEST_SECOND_CLUSTER_URL
 unset PG_SAGE_CI_CONF
-name="astra-compat-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+major=${PG_MAJOR:?choose a server major}
+[[ $major =~ ^1[4-9]$ ]]
+name="astra-compat-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-pg$major"
 dir="$RUNNER_TEMP/$name"
 mkdir "$dir"
 label="astra.run=$name"
@@ -37,63 +39,121 @@ cleanup() {
   echo "CHECK cleanup $name complete"
 }
 
-start_sample() {
-  docker build --pull --load --progress=plain --label "$label" --iidfile "$dir/image" \
-    -f scripts/ci/pg19/Dockerfile scripts/ci/images
-  local image id binding volumes
-  image=$(<"$dir/image")
+prepare_image() {
+  local ref volumes
+  data=/var/lib/postgresql
+  if (( major == 19 )); then
+    docker build --pull --load --progress=plain --label "$label" --iidfile "$dir/image" \
+      -f scripts/ci/pg19/Dockerfile scripts/ci/images
+    image=$(<"$dir/image")
+  else
+    if (( major < 18 )); then data+=/data; fi
+    ref="ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg${major}-r2"
+    docker pull "$ref"
+    image=$(docker image inspect --format '{{.Id}}' "$ref")
+    docker image inspect --format 'CHECK mirror {{json .RepoDigests}}' "$ref"
+  fi
   [[ $image =~ ^sha256:[0-9a-f]{64}$ ]]
   volumes=$(docker image inspect --format '{{json .Config.Volumes}}' "$image")
-  jq -e 'keys == ["/var/lib/postgresql"]' <<<"$volumes"
+  jq -e --arg path "$data" 'keys == [$path]' <<<"$volumes"
+  echo "CHECK image $image"
+}
+
+inspect_server() {
+  local sql stamp counters workers
+  local -a psql=(docker exec "$1" psql -qAtX -v ON_ERROR_STOP=1 -U postgres -d postgres)
+  bash scripts/ci/verify-test-postgres.sh "$1" "$major"
+  sql=$(<scripts/ci/pg19/vector.sql)
+  stamp=$("${psql[@]}" -c "$sql")
+  echo "CHECK server $stamp"
+  if (( major == 19 )); then
+    [[ $stamp =~ ^1\.0\.0\|1\.0\.0\|off\|[0-9]+$ ]]
+  else
+    [[ $stamp =~ ^0\.8\.2\|0\.8\.2\|off\|[0-9]+$ ]]
+  fi
+  if (( major == 14 )); then
+    counters=$("${psql[@]}" -c \
+      "SELECT to_regclass('pg_catalog.pg_stat_subscription_stats') IS NULL")
+    [[ $counters == t ]]
+    counters=absent
+  else
+    counters=$("${psql[@]}" -c "SELECT string_agg(attname, ',' ORDER BY attname)
+      FROM pg_attribute WHERE attrelid='pg_stat_subscription_stats'::regclass
+        AND attname IN ('sync_error_count','sync_table_error_count','sync_seq_error_count')")
+    if (( major == 19 )); then
+      [[ "$counters" == sync_seq_error_count,sync_table_error_count ]]
+    else
+      [[ "$counters" == sync_error_count ]]
+    fi
+  fi
+  echo "CHECK pg_stat_subscription_stats $counters"
+  workers=$("${psql[@]}" -c "SELECT coalesce(string_agg(name, ',' ORDER BY name), 'absent')
+    FROM pg_settings WHERE name IN ('io_workers', 'io_min_workers', 'io_max_workers')")
+  echo "CHECK worker names $workers"
+  case "$major" in
+    19) [[ $workers == io_max_workers,io_min_workers ]] ;;
+    18) [[ $workers == io_workers ]] ;;
+    *) [[ $workers == absent ]] ;;
+  esac
+}
+
+start_sample() {
+  local id binding mounts
+  prepare_image
   POSTGRES_PASSWORD=$(openssl rand -hex 24)
   export POSTGRES_PASSWORD
   docker create --cidfile "$dir/container" --pull=never --name "$name" \
     --label "$label" -p "127.0.0.1:$port:5432" -e POSTGRES_PASSWORD \
-    --shm-size=256m --tmpfs /var/lib/postgresql:rw,size=768m "$image"
+    --shm-size=256m --tmpfs "$data:rw,size=768m" "$image"
   id=$(<"$dir/container")
   [[ $id =~ ^[0-9a-f]{64}$ ]]
+  mounts=$(docker container inspect --format '{{json .Mounts}}' "$id")
+  jq -e 'all(.[]; .Type == "tmpfs")' <<<"$mounts"
   docker start "$id"
   binding=$(docker port "$id" 5432/tcp)
   [[ "$binding" == "127.0.0.1:$port" ]]
-  bash scripts/ci/verify-test-postgres.sh "$id" 19
-  local sql stamp counters
-  sql=$(<scripts/ci/pg19/vector.sql)
-  local -a psql=(docker exec "$id" psql -qAtX -v ON_ERROR_STOP=1 -U postgres -d postgres)
-  stamp=$("${psql[@]}" -c "$sql")
-  [[ $stamp =~ ^1\.0\.0\|1\.0\.0\|off\|[0-9]+$ ]]
-  echo "CHECK server $stamp"
-  counters=$("${psql[@]}" -c "SELECT string_agg(attname, ',' ORDER BY attname)
-    FROM pg_attribute WHERE attrelid='pg_stat_subscription_stats'::regclass
-      AND attname IN ('sync_error_count','sync_table_error_count','sync_seq_error_count')")
-  [[ "$counters" == sync_seq_error_count,sync_table_error_count ]]
-  echo "CHECK pg_stat_subscription_stats $counters"
+  inspect_server "$id"
   SAGE_TEST_DATABASE_URL="postgres://postgres:$POSTGRES_PASSWORD@127.0.0.1:$port/postgres"
   export SAGE_TEST_DATABASE_URL="${SAGE_TEST_DATABASE_URL}?sslmode=disable"
   unset POSTGRES_PASSWORD
 }
 
+select_cases() {
+  local all=scripts/ci/pg19/compat.names
+  [[ $(wc -l < "$all") -eq 158 ]]
+  LC_ALL=C sort -cu "$all"
+  if grep -nEv '^Test[A-Za-z0-9_]+$' "$all"; then return 1; fi
+  if (( major < 16 )); then
+    local newer='^(TestCollectIO|TestCapabilities_IOGateFollowsLiveVersion)$'
+    grep -vE "$newer" "$all" > "$dir/names"
+    [[ $(wc -l < "$dir/names") -eq 156 ]]
+    grep -E "$newer" "$all" | sed 's/^/CHECK excluded before PG16, needs pg_stat_io /'
+  else
+    cp "$all" "$dir/names"
+  fi
+  echo "CHECK selected $(wc -l < "$dir/names")"
+}
+
 sample() {
-  local select status=0
+  local filter status=0
+  select_cases
   cd sidecar
-  select='^(TestPG19SubscriptionProjection|TestCollectSubscriptions_NoneIsEmptyNotNil'
-  select+='|TestPG19CommunityWindowAndProviderLimits|TestPG19CommunityWarningWindow'
-  select+='|TestPostgresEOLTable|TestSupport_ProvidersAndUnknowns'
-  select+='|TestWindowEndTime_BadDateIsZero|TestNearEOL_Boundaries)$'
+  filter="^($(paste -sd '|' "$dir/names"))$"
   go version
   go test -cover -count=1 -json -coverprofile="$dir/cover.out" -timeout 8m \
-    -p 2 -parallel 2 -run "$select" ./internal/pgversion ./internal/collector \
+    -p 2 -parallel 2 -run "$filter" ./internal/pgversion ./internal/collector \
     | sed -E 's#postgres(ql)?://[^@ ]+@#postgres://hidden@#g; s/[0-9a-f]{48}/hidden/g' \
     | tee "$dir/events.log" || status=$?
   if grep -nE '\b(SKIP|TODO|PENDING)\b|"Action":"skip"' "$dir/events.log"; then
     status=1
   fi
-  if ! jq -se --arg filter "$select" \
-    '[.[] | select(.Action=="pass" and .Test and (.Test | test($filter))) | .Test]
-     | unique | length == 8' "$dir/events.log" >/dev/null; then
-    echo "Did not see all eight expected pass events"
-    status=1
-  fi
-  go tool cover -func="$dir/cover.out" | grep -E '(pgversion/|subscriptions\.go|total:)'
+  jq -r 'select(.Action=="pass" and .Test and (.Test|contains("/")|not)) | .Test' \
+    "$dir/events.log" | LC_ALL=C sort > "$dir/actual"
+  if ! diff -u "$dir/names" "$dir/actual"; then status=1; fi
+  if ! jq -se 'all(.[]; .Action != "fail" and .Action != "skip") and
+      ([.[] | select(.Action == "pass" and (.Test|not))] | length == 2)' \
+      "$dir/events.log" >/dev/null; then status=1; fi
+  go tool cover -func="$dir/cover.out"
   return "$status"
 }
 

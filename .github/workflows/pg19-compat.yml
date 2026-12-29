@@ -11,6 +11,11 @@ jobs:
   sample:
     runs-on: ubuntu-24.04
     timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        pg: [19, 18, 17, 16, 15, 14]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,6 +24,8 @@ jobs:
         with:
           go-version-file: sidecar/go.mod
           cache: false
-      - name: Check a temporary PostgreSQL 19 server and the support calendar
+      - name: Check a temporary server, collector and support calendar
         shell: bash
+        env:
+          PG_MAJOR: ${{ matrix.pg }}
         run: bash scripts/ci/pg19/compat-check.sh
