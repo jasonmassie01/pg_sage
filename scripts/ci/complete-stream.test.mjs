@@ -21,9 +21,43 @@ const inventory = 'a 1 0\nb 0 1\n';
 const second = [b, row('run', 'b', 'TestB'), row('pass', 'b', 'TestB'), row('pass', 'b')];
 const skip = [b, row('output', 'b', '', '?  b [no test files]\n'), row('skip', 'b')];
 
+// Real Go 1.27 coverage stream. Drop only the named events, keeping the
+// package start, PASS, coverage, ok line and package pass byte for byte.
+const saved = new URL('../../sidecar/cmd/covfloor/testdata/go1.27-stream.json', import.meta.url);
+const covered = 'github.com/pg-sage/sidecar/covered';
+const full = readFileSync(saved, 'utf8').trimEnd().split(/\r?\n/)
+  .filter(line => JSON.parse(line).Package === covered);
+const empty = full.filter(line => !JSON.parse(line).Test);
+const coveredList = covered + ' 1 0\n';
+
 function successful(rows, inventory = 'a 1 0\n') {
   return triage(parseStream(text(rows)), { inventory, success: true }).blocked;
 }
+
+test('a package pass and coverage cannot stand in for all the lost test rows', () => {
+  assert.deepEqual(successful(full, coveredList), []);
+  assert.ok(empty.some(line => JSON.parse(line).Output?.includes('coverage: 66.7%')));
+  assert.match(successful(empty, coveredList).join('\n'), /covered.*no test run/);
+  assert.match(successful([a, end], 'a 0 1\n').join('\n'), /no test run/);
+});
+
+test('a stripped passing worker blocks retry without changing uninventoried reports', () => {
+  const input = text(bad, empty);
+  const first = triage(parseStream(input));
+  assert.deepEqual(first.blocked, []);
+  assert.deepEqual(first.rerun.map(group => group.pkg), ['a']);
+  const result = retryFailures(input, { inventory: 'a 1 0\n' + coveredList },
+    () => assert.fail('a retry would hide the stripped worker'));
+  assert.match(result.blocked.join('\n'), /covered.*no test run/);
+});
+
+test('only the matching package summary can establish that no tests were runnable', () => {
+  for (const output of ['testing: warning: no tests to run\n', '?   \ta\t[no test files]\n',
+    'ok  \tb\t0.003s [no tests to run]\n', 'log: [no tests to run]\n']) {
+    const reason = successful([a, row('output', 'a', '', output), end]);
+    assert.match(reason.join('\n'), /no test run/, output);
+  }
+});
 
 test('complete reports allow interleaving, package skips without tests and real test skips', () => {
   const rows = [a, run, ...second, row('skip', 'a', 'TestA'), end];
