@@ -124,16 +124,16 @@ function useBrief(database, choices) {
   if (major) params.set('target_major', major)
   if (target) params.set('target_database', target)
   const base = '/api/v1/databases/' + encodeURIComponent(database) + '/upgrade-brief'
-  const { data, loading, error, refetch } = useAPI(base + '?' + params, 0, readBrief)
-  if (loading || error) return { error, refetch }
+  const { data, loading, error } = useAPI(base + '?' + params, 0, readBrief)
+  if (loading || error) return { error }
   if (!matches(data, database, choices)) {
-    return { error: 'The result did not match your upgrade choices.', refetch }
+    return { error: 'The result did not match your upgrade choices.' }
   }
   if (!consistentSettings(data)) {
-    return { error: 'The settings check does not match this plan. Check again.', refetch }
+    return { error: 'The settings check does not match this plan. Check again.' }
   }
   if (!consistentTables(data)) {
-    return { error: 'The table check does not match this plan. Check again.', refetch }
+    return { error: 'The table check does not match this plan. Check again.' }
   }
   return { result: data }
 }
@@ -146,6 +146,7 @@ function Versions({ result }) {
 
 function Report({ database, others }) {
   const [choices, change] = useState(defaults)
+  const [attempt, setAttempt] = useState(0)
   const { method, major, target } = choices
   if (target && !others.includes(target)) {
     change({ ...choices, target: '' })
@@ -153,7 +154,8 @@ function Report({ database, others }) {
   }
   // Keep the controls mounted. Each choice gets its own request state,
   // even when the user immediately returns to a previously loaded plan.
-  const request = JSON.stringify([method, major, target])
+  // A retry starts empty too, so the last error cannot mask an active request.
+  const request = JSON.stringify([method, major, target, attempt])
   return <div className="flex flex-wrap items-center gap-4">
     <label>Upgrade method
       <select className="ml-2 border rounded p-2" value={method}
@@ -170,15 +172,16 @@ function Report({ database, others }) {
         {others.map(name => <option key={name}>{name}</option>)}
       </select>
     </label>}
-    <SelectedPlan key={request} database={database} choices={choices} change={change} />
+    <SelectedPlan key={request} database={database} choices={choices} change={change}
+      retry={() => setAttempt(n => n + 1)} />
   </div>
 }
 
-function SelectedPlan({ database, choices, change }) {
-  const { result, error, refetch } = useBrief(database, choices)
+function SelectedPlan({ database, choices, change, retry }) {
+  const { result, error } = useBrief(database, choices)
   const { major } = choices
   function reset() {
-    if (!choices.major && !choices.target && choices.method === defaults.method) refetch()
+    if (!choices.major && !choices.target && choices.method === defaults.method) retry()
     else change(defaults)
   }
   const current = result && result.newest_major <= result.source.major
@@ -194,7 +197,7 @@ function SelectedPlan({ database, choices, change }) {
       {result && <Support source={result.source} database={database} />}
       {current && <p>{database} runs the newest version that pg_sage knows.</p>}
       {error ? <p role="alert">{error}{' '}
-        <button type="button" className="underline" onClick={() => refetch()}>Retry</button>
+        <button type="button" className="underline" onClick={retry}>Retry</button>
         {' '}<button type="button" className="underline" onClick={reset}>Reset choices</button>
       </p> : !result && <p role="status">Checking {database}…</p>}
       {result && !current && <>
