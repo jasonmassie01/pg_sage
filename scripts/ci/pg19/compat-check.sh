@@ -64,18 +64,18 @@ prepare_image() {
 }
 
 inspect_server() {
-  local sql stamp counters workers
-  local -a psql=(docker exec "$1" psql -qAtX -v ON_ERROR_STOP=1 -U postgres -d postgres)
+  local stamp counters workers
+  local -a psql=(docker exec -i "$1" psql -qAtX -v ON_ERROR_STOP=1 -U postgres -d postgres)
   bash scripts/ci/verify-test-postgres.sh "$1" "$major"
-  sql=$(<scripts/ci/pg19/vector.sql)
-  stamp=$("${psql[@]}" -c "$sql")
+  # PG14 psql -c only prints the last result, which here is ROLLBACK.
+  stamp=$("${psql[@]}" -f - < scripts/ci/pg19/vector.sql)
   echo "CHECK server $stamp"
-  verify_endpoint "$1" "${stamp##*|}"
   if (( major == 19 )); then
     [[ $stamp =~ ^1\.0\.0\|1\.0\.0\|off\|[0-9]+$ ]]
   else
     [[ $stamp =~ ^0\.8\.2\|0\.8\.2\|off\|[0-9]+$ ]]
   fi
+  verify_endpoint "$1" "${stamp##*|}"
   if (( major == 14 )); then
     counters=$("${psql[@]}" -c \
       "SELECT to_regclass('pg_catalog.pg_stat_subscription_stats') IS NULL")
