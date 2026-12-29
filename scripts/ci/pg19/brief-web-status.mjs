@@ -4,13 +4,13 @@ import { basename } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 
 const results = JSON.parse(readFileSync(process.argv[2], 'utf8'))
+const match = /^Upgrade(Handoff(Versions)?|ColdHistory|Inventory|Methods|ChoiceRefresh)\.test\.jsx$/
 const counts = {}
 const labels = new Set()
 let failed = 0
 
 for (const suite of results.testResults) {
   const file = basename(suite.name)
-  const match = /^Upgrade(Handoff(Versions)?|ColdHistory|Inventory|Methods|ChoiceRefresh)\.test\.jsx$/
   if (!match.test(file) || file in counts) {
     throw new Error('Unexpected test file')
   }
