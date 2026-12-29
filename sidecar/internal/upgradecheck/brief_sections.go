@@ -26,6 +26,9 @@ func newBrief(rep Report, f briefFacts, opts BriefOptions) Brief {
 	choices := f.choices(rep.SourceMajor, rep.Target)
 	b.ExtensionPath = extensionSection(rep, f, choices)
 	b.Blockers = blockerSection(rep, choices)
+	if tables, ok := rep.Check("U1"); ok {
+		b.ReplicaIdentity = &tables
+	}
 	if settings, ok := rep.Check("U6"); ok {
 		b.Settings = &settings
 	}

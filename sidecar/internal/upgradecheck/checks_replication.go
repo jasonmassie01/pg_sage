@@ -39,25 +39,21 @@ func checkIdentity(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 		return Check{}, err
 	}
 	out := Check{Rows: rows, Total: total, Status: Pass,
-		Reason: "every replicated table has a replica identity logical replication " +
-			"can use"}
+		Reason: "No missing replica identity found on the tables checked."}
 	if total == 0 {
 		return out, nil
 	}
+	out.Status = Block
+	impact := "This plan needs to replicate updates and deletes."
 	if in.target.Method == PGUpgrade {
 		out.Status = Warn
-		out.Reason = fmt.Sprintf("%d tables have no replica identity logical replication "+
-			"can use (no primary key, or REPLICA IDENTITY NOTHING); pg_upgrade copies them "+
-			"as they are, but a blue/green or logical upgrade would stop at them. Add a "+
-			"primary key or set REPLICA IDENTITY.", total)
-		return out, nil
+		impact = "pg_upgrade can copy the data as is."
 	}
-	out.Status = Block
-	out.Reason = fmt.Sprintf("%d tables have no replica identity logical replication "+
-		"can use (no primary key, or REPLICA IDENTITY NOTHING); a %s "+
-		"upgrade replicates them logically and stops at its prechecks. Add a primary key, "+
-		"or set REPLICA IDENTITY USING INDEX (a unique, non-null index) or FULL.", total,
-		in.target.Method)
+	out.Reason = "No usable replica identity on " + plural(total, "table") + ". " + impact +
+		" If a publication includes UPDATE or DELETE, those writes can fail on the publisher " +
+		"even when INSERT succeeds. " +
+		"Check for a missing primary key or REPLICA IDENTITY NOTHING. " +
+		"Test a suitable row identity on a copy."
 	return out, nil
 }
 
