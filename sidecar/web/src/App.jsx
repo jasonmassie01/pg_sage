@@ -18,7 +18,7 @@ import { LiveEventsProvider } from './hooks/useLiveEvents'
 import { ToastProvider } from './components/Toast'
 import { signOut } from './pages/users/signOut'
 import { renderRoute } from './routeRender'
-import { canonicalRoute } from './routes'
+import { canonicalRoute, routeParameters } from './routes'
 import { ForcedPasswordChange } from './pages/users/ForcedPasswordChange'
 
 // getRoute returns the current hash route. An old path (an alias) is
@@ -143,7 +143,7 @@ export default function App({ reloadPage = () => window.location.reload() }) {
     refetch: refetchFleet, updatedAt: fleetUpdatedAt } = fleetQuery
 
   const linkIssue = databaseLinkIssue(route, fleetQuery, selectedDB)
-  const routeParams = new URLSearchParams(route.split('?')[1] || '')
+  const routeParams = routeParameters(route)
   const queryTarget = route.startsWith('/query?') ? queryDetailParams(route, null) : null
   // A rejected query must not change the database for the next task.
   const linkedDatabase = queryTarget
@@ -257,7 +257,7 @@ export default function App({ reloadPage = () => window.location.reload() }) {
     ? `${linkedDatabase} is not a database you can see. ${fallback}` : ''
   function scopeHash(tag, name) {
     if (routePath === '/query') return queryScopeHash(route, effectiveDB, name, tag)
-    const params = new URLSearchParams(route.split('?')[1] || '')
+    const params = new URLSearchParams(routeParams)
     // A record number in the previous database cannot identify one in the next.
     for (const key of ['database', 'db', 'tag', 'case', 'finding', 'investigation',
       'action', 'queue', 'plan', 'evidence']) params.delete(key)

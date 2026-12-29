@@ -1,12 +1,13 @@
 import { aliasProblem } from '../pages/databases/databaseAlias'
+import { splitRoute } from '../routes'
 
 export const checkup = '/advanced/checkup'
 
 // The normal picker intentionally chooses a sole database on first visit.
 // A named link must never borrow it for a read receipt or a decision.
 export function databaseLinkIssue(route, fleet, selected) {
-  const [path] = route.split('?')
-  const params = new URLSearchParams(route.slice(path.length + 1))
+  const { path, query } = splitRoute(route)
+  const params = new URLSearchParams(query)
   const issueLink = path === '/issues' && params.has('id')
   const changeLink = ['/changes', '/agents'].includes(path) &&
     (params.has('database') || params.has('db'))

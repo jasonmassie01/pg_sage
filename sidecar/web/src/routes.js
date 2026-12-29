@@ -190,7 +190,7 @@ export const routeHref = route => `#${route.path}`
 
 // splitRoute turns '#/cases?case=1', '/cases' or '' into its path ('/'
 // when empty) and its raw query.
-function splitRoute(route) {
+export function splitRoute(route) {
   const raw = String(route ?? '').replace(/^#/, '')
   const at = raw.indexOf('?')
   if (at < 0) return { path: raw || '/', query: '' }
@@ -222,9 +222,14 @@ export function canonicalRoute(route) {
   return joined ? `${match.path}?${joined}` : match.path
 }
 
+// Keep literal question marks in values and every field that follows.
+export function routeParameters(route) {
+  return new URLSearchParams(splitRoute(route).query)
+}
+
 // routeParam reads one query parameter of a hash route ('' when absent).
 export function routeParam(route, key) {
-  return new URLSearchParams(splitRoute(route).query).get(key) || ''
+  return routeParameters(route).get(key) || ''
 }
 
 // allowsRole reports whether the user's role may open the route.
