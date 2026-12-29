@@ -23,6 +23,10 @@ all TestNewBrief_HappyPathListsAllThreeInChecklistOrder
 all TestNewBrief_HypoPGOnAzureBlocksInPlace
 all TestNewBrief_IndexOnBothReindexListsIsListedOnce
 all TestNewBrief_NoBlockersStillHasAChecklist
+all TestPG19AzureExtensionEvidence
+all TestPG19AzureExtensionPaths
+all TestPG19AzureExtensionSamples
+all TestPG19AzureExtensionScope
 all TestPG19CommunityWarningWindow
 all TestPG19CommunityWindowAndProviderLimits
 all TestPG19DailySettingEvidence
@@ -36,6 +40,7 @@ all TestPG19InventoryLimitSQL
 all TestPG19MixedReportFindings
 all TestPG19MixedReportHistory
 all TestPG19MixedSettingEvidence
+all TestPG19PairedExtensionPaths
 all TestPG19PairedIndependentReaders
 all TestPG19PairedPeerRecovery
 all TestPG19PairedReadiness

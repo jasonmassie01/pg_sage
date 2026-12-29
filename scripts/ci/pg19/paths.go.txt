@@ -1,0 +1,329 @@
+package upgradecheck
+
+import (
+	"encoding/json"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pg-sage/sidecar/internal/pgversion"
+)
+
+var path19Names = []string{"astra_abort", "astra_island", "astra_link"}
+
+type path19Phase struct {
+	name, method string
+	opts         Options
+}
+
+type path19Observation struct {
+	phase  path19Phase
+	report Report
+	brief  Brief
+	saved  StoredBrief
+}
+
+// Hosted with pair.go.txt. Observe all five revisions before judging any advice.
+// TestPG19SavedBriefConcurrentStore covers concurrent writes separately.
+func TestPG19PairedExtensionPaths(t *testing.T) {
+	src, dst := paired19Databases(t)
+	src.exec(t, "CREATE EXTENSION astra_abort VERSION '1.0'",
+		"CREATE EXTENSION astra_island VERSION '1.0'",
+		"CREATE EXTENSION astra_link VERSION '1.0'",
+		"CREATE SCHEMA sage", `CREATE TABLE sage.upgrade_briefs (
+			id bigserial PRIMARY KEY, database text NOT NULL, target_major integer NOT NULL,
+			built_at timestamptz NOT NULL DEFAULT now(), brief jsonb NOT NULL, hash text NOT NULL)`)
+	path19Catalog(t, src, dst)
+	old, err := pgxpool.NewWithConfig(src.ctx, src.cfg.Copy())
+	if err != nil {
+		t.Fatalf("open independent PG%d reader: %v", src.major, err)
+	}
+	defer old.Close()
+	good := Options{TargetDB: dst.pool, TargetDatabase: dst.name}
+	wrong := Options{TargetDB: old, TargetDatabase: src.name}
+	phases := []path19Phase{
+		{"physical", PGUpgrade, good},
+		{"absent", PGUpgrade, Options{}},
+		{"wrong", PGUpgrade, wrong},
+		{"recovery", PGUpgrade, good},
+		{"logical", Logical, good},
+	}
+	var seen []path19Observation
+	for i, p := range phases {
+		when := time.Date(2026, 12, 29, 12, i, 0, 0, time.UTC)
+		p.opts.Now = func() time.Time { return when }
+		seen = append(seen, path19Observe(t, src, p))
+	}
+	path19Catalog(t, src, dst)
+	if n := briefRows(t, src); n != len(phases) || seen[0].brief.Hash != seen[3].brief.Hash {
+		t.Errorf("expected five stored plans with the initial content restored, rows=%d", n)
+	}
+	for _, obs := range seen {
+		path19Decision(t, src, obs)
+		mixed19Findings(t, obs.report)
+		saved19Check(t, src, obs.saved, obs.brief)
+	}
+}
+
+// A missing pair returns no row. Only an explicit null denotes the island here.
+func path19Catalog(t *testing.T, src, dst liveDB) {
+	t.Helper()
+	const origin = `SELECT extversion FROM pg_catalog.pg_extension WHERE extname = $1`
+	const peer = `SELECT a.default_version, a.installed_version IS NULL,
+		ARRAY(SELECT version::text FROM pg_catalog.pg_available_extension_versions
+			WHERE name = a.name ORDER BY version), p.path
+		FROM pg_catalog.pg_available_extensions a
+		JOIN LATERAL pg_catalog.pg_extension_update_paths(a.name) p
+			ON p.source = '1.0' AND p.target = '2.0'
+		WHERE a.name = $1`
+	for _, name := range path19Names {
+		var installed, def string
+		var fresh bool
+		var offered []string
+		var edge *string
+		err := src.pool.QueryRow(src.ctx, origin, name).Scan(&installed)
+		if err != nil || installed != "1.0" {
+			t.Fatalf("PG%d %s installed=%q: %v", src.major, name, installed, err)
+		}
+		err = dst.pool.QueryRow(dst.ctx, peer, name).Scan(&def, &fresh, &offered, &edge)
+		if err != nil || !fresh || def != "2.0" || !slices.Equal(offered, []string{"1.0", "2.0"}) {
+			t.Fatalf("PG19 %s fresh=%t default=%q versions=%v: %v", name, fresh, def, offered, err)
+		}
+		if (edge == nil) != (name == "astra_island") || (edge != nil && *edge != "1.0--2.0") {
+			t.Fatalf("PG19 %s expected a direct 1.0 to 2.0 path only for link and abort", name)
+		}
+	}
+	const values = `SELECT public.astra_abort_value(), public.astra_island_value(),
+		public.astra_link_value()`
+	var a, i, l int
+	err := src.pool.QueryRow(src.ctx, values).Scan(&a, &i, &l)
+	if err != nil || a != 1 || i != 1 || l != 1 {
+		t.Fatalf("source helper values %d %d %d, want 1 1 1: %v", a, i, l, err)
+	}
+}
+
+func path19Observe(t *testing.T, src liveDB, p path19Phase) path19Observation {
+	t.Helper()
+	target := Target{Major: 19, Method: p.method, Provider: pgversion.Community}
+	r, runErr := Run(src.ctx, src.pool, target, p.opts)
+	b, err := BuildBrief(src.ctx, src.pool, target, BriefOptions{Options: p.opts})
+	obs := path19Observation{phase: p, report: r, brief: b}
+	if runErr != nil || err != nil {
+		t.Errorf("%s readiness=%v brief=%v", p.name, runErr, err)
+		return obs
+	}
+	s, err := StoreBrief(src.ctx, src.pool, b)
+	if err != nil || !s.Stored || s.ID <= 0 || s.Hash != b.Hash {
+		t.Errorf("%s store returned %+v, %v", p.name, s, err)
+	}
+	obs.saved = s
+	var items [][3]string
+	for _, e := range b.ExtensionPath.Items {
+		items = append(items, [3]string{e.Extension, e.InstalledVersion, e.Path})
+	}
+	paths, err := json.Marshal(items)
+	if err != nil {
+		t.Errorf("%s encode paths: %v", p.name, err)
+	}
+	u, _ := r.Check("U2")
+	t.Logf("PATH phase=%s pg=%d source=%s peer=%s method=%s status=%s total=%d saved=%d paths=%s",
+		p.name, r.SourceMajor, r.Database, r.TargetDatabase, r.Target.Method, u.Status,
+		u.Total, s.ID, paths)
+	if r.Database != src.name || r.SourceMajor != src.major || r.Target != target ||
+		r.TargetDatabase != p.opts.TargetDatabase || !r.CheckedAt.Equal(p.opts.Now()) ||
+		b.Database != src.name || b.Source.Major != src.major || b.Target.Major != 19 ||
+		b.Method != p.method || b.TargetDatabase != p.opts.TargetDatabase ||
+		!b.BuiltAt.Equal(r.CheckedAt) || b.Hash == "" || b.Hash != briefHash(b) {
+		t.Errorf("%s expected PG%d %s to PG19 %s via %s, got %s to %s via %s",
+			p.name, src.major, src.name, p.opts.TargetDatabase, p.method,
+			b.Database, b.TargetDatabase, b.Method)
+	}
+	return obs
+}
+
+func path19Decision(t *testing.T, src liveDB, obs path19Observation) {
+	t.Helper()
+	p, b := obs.phase, obs.brief
+	u, e := mustCheck(t, obs.report, "U2"), b.ExtensionPath
+	unknown := p.name == "absent" || p.name == "wrong"
+	want, state := Warn, SectionKnown
+	if unknown {
+		want, state = Unknown, SectionUnknown
+	}
+	if u.Status != want || u.Total != 3 || len(u.Rows) != 3 || u.Reason == "" ||
+		e.State != state || len(e.Items) != 3 || e.Reason == "" ||
+		(!unknown && (u.Incomplete || u.SQLState != "" || e.SQLState != "")) {
+		t.Errorf("%s want %s with three distinct extensions, got %+v and %+v", p.name, want, u, e)
+	}
+	if p.name == "wrong" {
+		for _, why := range []string{u.Reason, e.Reason} {
+			if !strings.Contains(why, strconv.Itoa(src.major)) || !strings.Contains(why, "19") {
+				t.Errorf("wrong peer should explain the PG%d to PG19 mismatch: %q", src.major, why)
+			}
+		}
+	}
+	if slices.Contains(b.Blockers.Unknown, "U2") != unknown ||
+		slices.ContainsFunc(b.Blockers.Items, func(bl Blocker) bool { return bl.Check == "U2" }) {
+		t.Errorf("%s wrong U2 transfer decision: %+v", p.name, b.Blockers)
+	}
+	path19Finding(t, obs, u)
+	plan := stepIndex(t, b, "extension_path")
+	if plan.Owner != "operator" || plan.Order >= stepIndex(t, b, "cutover").Order {
+		t.Errorf("%s misplaced extension work: %+v", p.name, plan)
+	}
+	lines := []string{u.Reason, e.Reason}
+	for _, s := range b.Checklist {
+		lines = append(lines, s.Detail)
+	}
+	for _, line := range lines {
+		text := path19Words(line)
+		if strings.Contains(text, " drop extension ") ||
+			(p.method == Logical && path19InPlace.MatchString(text)) {
+			t.Errorf("%s inappropriate extension instruction: %q", p.name, line)
+		}
+	}
+	path19Extensions(t, p, u, e, plan.Detail, unknown)
+}
+
+func path19Finding(t *testing.T, obs path19Observation, u Check) {
+	t.Helper()
+	// mixed19Findings checks equality of every displayed row and the reason.
+	n := 0
+	for _, f := range Findings(obs.report) {
+		if f.Detail["check"] != "U2" {
+			continue
+		}
+		n++
+		if f.Category != Category || f.Severity != "info" || f.RecommendedSQL != "" ||
+			f.RollbackSQL != "" || f.Detail["method"] != obs.phase.method ||
+			f.Detail["source_major"] != obs.report.SourceMajor || f.Detail["target_major"] != 19 ||
+			f.Detail["total"] != 3 || f.Recommendation != u.Reason {
+			t.Errorf("%s unexpected U2 finding: %+v", obs.phase.name, f)
+		}
+	}
+	if n != 1 {
+		t.Errorf("%s expected one advisory U2 finding, got %d", obs.phase.name, n)
+	}
+}
+
+func path19Extensions(t *testing.T, p path19Phase, u Check, e ExtensionSection,
+	detail string, unknown bool) {
+	t.Helper()
+	rows := make(map[string]Row)
+	for _, row := range u.Rows {
+		rows[row["extension"]] = row
+	}
+	items := make(map[string]ExtensionStep)
+	for _, item := range e.Items {
+		items[item.Extension] = item
+	}
+	for _, name := range path19Names {
+		row, step := rows[name], items[name]
+		line := path19Line(detail, name)
+		if row["installed_version"] != "1.0" || step.InstalledVersion != "1.0" ||
+			step.Blocker || !strings.Contains(line, " 1.0 ") {
+			t.Errorf("%s %s lost source or blocked transfer: %v %+v %q",
+				p.name, name, row, step, line)
+		}
+		var fields []string
+		for key, value := range row {
+			if key != "extension" && key != "installed_version" {
+				fields = append(fields, value)
+			}
+		}
+		slices.Sort(fields)
+		evidence := strings.Join(fields, " ")
+		if unknown {
+			text := path19Words(evidence + " " + step.Path + " " + line)
+			if len(step.TargetVersions) != 0 || !path19Unknown.MatchString(line) ||
+				!path19Unknown.MatchString(path19Words(step.Path)) ||
+				strings.Contains(text, " 2.0 ") || path19InPlace.MatchString(text) {
+				t.Errorf("%s %s stale or invented target: %v %+v %q", p.name, name, row, step, line)
+			}
+			continue
+		}
+		if len(step.TargetVersions) != 2 || !slices.Contains(step.TargetVersions, "1.0") ||
+			!slices.Contains(step.TargetVersions, "2.0") {
+			t.Errorf("%s %s wrong installation inventory: %+v", p.name, name, step)
+		}
+		path19Advice(t, p, name, "U2", evidence, u.Reason)
+		path19Advice(t, p, name, "brief", step.Path, "")
+		path19Advice(t, p, name, "checklist", line, "")
+	}
+}
+
+// Compare complete version tokens and concepts. Preserve extension names, ignore
+// punctuation and whitespace, and recognize the native edge as script evidence.
+var (
+	path19Token   = regexp.MustCompile(`[a-z0-9_]+(\.[a-z0-9_]+)*`)
+	path19Edge    = regexp.MustCompile(`\b1\.0\s*(--|->|=>|→)\s*2\.0\b`)
+	path19Unknown = regexp.MustCompile(`\b(unknown|unchecked|unverified|not checked|` +
+		`not verified)\b`)
+	path19InPlace = regexp.MustCompile(`\b(alter extension|in place update|update after|` +
+		`post upgrade update|update in place|update the extension)\b`)
+	path19Install = regexp.MustCompile(`\b(install|installation|prepare|create|provision)\b`)
+	path19Route   = regexp.MustCompile(`\b(paths?|routes?|scripts?|edges?)\b`)
+	path19Wrong   = regexp.MustCompile(`\b(drop extension|(upgrade|transfer) (is )?blocked|` +
+		`cannot transfer|no rehearsal|rehearsal (unnecessary|not needed)|safe to update)\b`)
+	path19Missing = regexp.MustCompile(`\b(no|without)( [^ ]+){0,3} (path|route|script)s?\b|` +
+		`\b(missing|unavailable|unreachable|absent|disconnected|cannot update|not found|` +
+		`not available|not reachable|does not exist)\b`)
+	path19Rehearse = regexp.MustCompile(`\brehears|\bdry run\b|\b(test|try)\b.*` +
+		`\b(copy|clone|first|before|staging)\b`)
+)
+
+func path19Words(s string) string {
+	s = path19Edge.ReplaceAllString(strings.ToLower(s), "1.0 path 2.0")
+	return " " + strings.Join(path19Token.FindAllString(s, -1), " ") + " "
+}
+
+// Bind advice to this name even if the other two items appear in a different order.
+func path19Line(detail, name string) string {
+	words := strings.Fields(path19Words(detail))
+	i := slices.Index(words, name)
+	if i < 0 {
+		return ""
+	}
+	end := i + 1
+	for end < len(words) {
+		if words[end] != name && slices.Contains(path19Names, words[end]) {
+			break
+		}
+		end++
+	}
+	return " " + strings.Join(words[i:end], " ") + " "
+}
+
+func path19Advice(t *testing.T, p path19Phase, name, surface, raw, reason string) {
+	t.Helper()
+	text := path19Words(raw)
+	if !strings.Contains(text, " 2.0 ") || path19Wrong.MatchString(text) {
+		t.Errorf("%s %s %s expected a cautious plan to exact destination 2.0: %q",
+			p.name, name, surface, raw)
+	}
+	route := path19Route.MatchString(text)
+	missing := path19Missing.MatchString(text)
+	switch {
+	case p.method == Logical:
+		if !path19Install.MatchString(text) || path19InPlace.MatchString(text) ||
+			strings.Contains(text, " carried ") {
+			t.Errorf("logical %s %s expected fresh installation, got %q", name, surface, raw)
+		}
+	case name == "astra_island":
+		if !route || !missing || strings.Contains(text, " alter extension ") {
+			t.Errorf("%s %s %s expected unavailable update path, got %q",
+				p.name, name, surface, raw)
+		}
+	default:
+		if !route || missing || strings.Contains(text, " path unknown ") ||
+			!path19Rehearse.MatchString(text+path19Words(reason)) {
+			t.Errorf("%s %s %s expected discovered scripts requiring rehearsal, got %q",
+				p.name, name, surface, raw)
+		}
+	}
+}
