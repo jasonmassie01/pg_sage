@@ -150,3 +150,53 @@ func TestImpactIntervalEpochCrossesScan(t *testing.T) {
 		t.Errorf("fresh readings did not recover: delta %d over %v", delta.NTupIns, elapsed)
 	}
 }
+
+// Building an index leaves heap scan counters that can independently
+// reveal a reset. A newly created plain heap has no such secondary clue.
+func TestImpactIntervalPlainHeapCrossesScan(t *testing.T) {
+	pool, c := resetEvidencePool(t)
+	if _, err := pool.Exec(t.Context(), `CREATE TABLE public.plain_window (id int);
+		INSERT INTO public.plain_window SELECT g FROM generate_series(1,100) g`); err != nil {
+		t.Fatal(err)
+	}
+	clock := time.Now().UTC().Add(time.Minute)
+	c.now = func() time.Time { return clock }
+	reset := true
+	c.overrideStep("indexes", func(ctx context.Context, s *Snapshot) error {
+		s.CollectedAt = clock
+		if reset {
+			reset = false
+			impactReset(t, pool, "public.plain_window", liveEpoch(t, pool))
+		}
+		var err error
+		s.Indexes, err = c.collectIndexes(ctx)
+		return err
+	})
+	read := func() TableStats {
+		if err := testdb.FlushIdleSessions(t.Context(), pool); err != nil {
+			t.Fatal(err)
+		}
+		for _, ts := range collectAndPublish(t, c).Tables {
+			if ts.SchemaName == "public" && ts.RelName == "plain_window" {
+				return ts
+			}
+		}
+		t.Fatal("plain_window not collected")
+		return TableStats{}
+	}
+	first := read()
+	if first.SeqScan != 0 || first.NTupIns != 100 || !liveEpoch(t, pool).Before(clock) {
+		t.Fatalf("need 100 inserts and no scans before reset: %+v", first)
+	}
+	if _, err := pool.Exec(t.Context(), `INSERT INTO public.plain_window
+		SELECT g FROM generate_series(1,110) g`); err != nil {
+		t.Fatal(err)
+	}
+	clock = clock.Add(time.Hour)
+	second := read()
+	delta, _, elapsed := second.Activity(0)
+	if second.NTupIns != 110 || delta.NTupIns != 0 || elapsed != 0 {
+		t.Fatalf("mixed snapshot seeded price: total %d delta %d in %v",
+			second.NTupIns, delta.NTupIns, elapsed)
+	}
+}
