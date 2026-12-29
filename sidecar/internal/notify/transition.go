@@ -15,12 +15,16 @@ type recoveryRoutes interface {
 	recoveryChannels(context.Context, Event) ([]int, bool, error)
 }
 
-// Cancelling an unsent escalation or a replacement can clear both times
-// on an earlier recipient's route. Only a stamped recovery can ask for a
-// second look. The route lock still has to establish a matching receipt.
-func checkCancelledRoute(e Event) bool {
+// The current route can describe a different finding on the same alias.
+// Only a fully identified recovery can look beyond it. A sent receipt for
+// that exact finding and channel is still required under the route lock.
+func stampedRecovery(e Event) bool {
+	category, _ := e.Data["category"].(string)
+	object, _ := e.Data["object"].(string)
 	_, stamped := subscriptionStamp(e)
-	return stamped && e.Type == "finding_resolved" && subscriptionClosure(e)
+	return stamped && e.Resolve && e.Type == "finding_resolved" && object != "" &&
+		(SubscriptionCategory(category) || category == "upgrade_readiness") &&
+		e.DedupKey == findingAlertKey(eventDatabase(e), category, object)
 }
 
 func (s *PoolStore) recoveryChannels(ctx context.Context, e Event) ([]int, bool, error) {
@@ -32,17 +36,16 @@ func (s *PoolStore) recoveryChannels(ctx context.Context, e Event) ([]int, bool,
 	var ids []int
 	var known bool
 	err := s.pool.QueryRow(ctx, `/* pg_sage */
- SELECT array_agg(channel_id ORDER BY channel_id) FILTER (
-     WHERE open OR ($3 AND first_sent_at IS NULL AND last_sent_at IS NULL)), count(*) > 0
+ SELECT array_agg(channel_id ORDER BY channel_id) FILTER (WHERE open OR $3), count(*) > 0
  FROM sage.notification_state WHERE database=$1 AND dedup_key=$2`,
-		eventDatabase(e), EventDedupKey(e), checkCancelledRoute(e)).Scan(&ids, &known)
+		eventDatabase(e), EventDedupKey(e), stampedRecovery(e)).Scan(&ids, &known)
 	return ids, known, err
 }
 
 func (m *MemoryStore) recoveryChannels(_ context.Context, e Event) ([]int, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	db, key, cancelled := eventDatabase(e), EventDedupKey(e), checkCancelledRoute(e)
+	db, key, stamped := eventDatabase(e), EventDedupKey(e), stampedRecovery(e)
 	var channels []int
 	var known bool
 	for k, st := range m.states {
@@ -50,7 +53,7 @@ func (m *MemoryStore) recoveryChannels(_ context.Context, e Event) ([]int, bool,
 			continue
 		}
 		known = true
-		if st.Open || cancelled && st.FirstSentAt.IsZero() && st.LastSentAt.IsZero() {
+		if st.Open || stamped {
 			channels = append(channels, k.ChannelID)
 		}
 	}

@@ -14,10 +14,10 @@ type execer interface {
 
 func insertEntry(ctx context.Context, db execer, e OutboxEntry) error {
 	if _, err := db.Exec(ctx, `/* pg_sage */ INSERT INTO sage.notification_outbox
-		(database, dedup_key, channel_id, event, payload, next_attempt_at, attempts)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		(database, dedup_key, channel_id, event, payload, next_attempt_at, attempts, status)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
 		e.Database, e.DedupKey, e.ChannelID, e.Event, string(e.Payload),
-		e.NextAttemptAt, e.Attempts); err != nil {
+		e.NextAttemptAt, e.Attempts, e.insertStatus()); err != nil {
 		return fmt.Errorf("queue %s notification for channel %d: %w", e.Event, e.ChannelID, err)
 	}
 	return nil

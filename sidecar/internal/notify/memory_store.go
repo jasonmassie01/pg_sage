@@ -199,7 +199,7 @@ func (m *MemoryStore) Schedule(
 	} else if step.Entry != nil {
 		m.appendEntry(*step.Entry)
 	}
-	return step.Entry != nil, nil
+	return step.Entry.insertStatus() == "pending", nil
 }
 
 func (m *MemoryStore) updatePending(key StateKey, step *ScheduleStep) error {
@@ -256,7 +256,7 @@ func (m *MemoryStore) Enqueue(_ context.Context, e OutboxEntry) error {
 func (m *MemoryStore) appendEntry(e OutboxEntry) {
 	m.nextID++
 	e.ID = m.nextID
-	e.Status = "pending"
+	e.Status = e.insertStatus()
 	m.outbox = append(m.outbox, e)
 }
 

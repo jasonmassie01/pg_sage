@@ -11,10 +11,10 @@ func subscriptionClosure(e Event) bool {
 		(e.Type == "finding_resolved" || e.Type == "finding_critical")
 }
 
-// A retired upgrade path must stop reminders even if its channel is paused.
-// The subscription evidence checks still apply only to replication findings.
+// A matching recovery or retirement stops reminders on a paused channel.
+// Keep legacy upgrade retirements that predate the finding stamp.
 func closeWhileInactive(e Event) bool {
-	return subscriptionClosure(e) || (e.Type == "finding_resolved" &&
+	return subscriptionClosure(e) || stampedRecovery(e) || (e.Type == "finding_resolved" &&
 		e.Data["category"] == "upgrade_readiness" && e.identityRetired())
 }
 
@@ -31,21 +31,42 @@ func cancelSubscriptionOpening(cur *NotifyState, now time.Time) *NotifyState {
 // and no new recipient. An old closure cannot retire a replacement episode.
 func (d *Dispatcher) closeInactiveFinding(ctx context.Context, channel int, e Event) error {
 	key := StateKey{Database: eventDatabase(e), DedupKey: EventDedupKey(e), ChannelID: channel}
+	var receipt *OutboxEntry
+	if stampedRecovery(e) {
+		payload, err := encodeEvent(e)
+		if err != nil {
+			return err
+		}
+		// Receipt history admits this once, only for a previously sent
+		// opening. A newer episode still owns the current route.
+		receipt = &OutboxEntry{Database: key.Database, DedupKey: key.DedupKey,
+			ChannelID: channel, Event: e.Type, Payload: payload,
+			Status: "cancelled", NextAttemptAt: d.clock()}
+	}
 	_, err := d.outbox.Schedule(ctx, key, func(cur *NotifyState) ScheduleStep {
-		if cur == nil || !cur.Open {
+		if cur == nil {
 			return ScheduleStep{}
+		}
+		step := ScheduleStep{recovery: receipt}
+		if !cur.Open {
+			return step
 		}
 		opening, err := decodeEvent(cur.Payload)
 		if err != nil || opening.DedupKey != key.DedupKey {
-			return ScheduleStep{}
+			return step
 		}
-		if !matchesOpeningFields(opening, e) {
-			return ScheduleStep{}
+		if receipt != nil {
+			old, valid := subscriptionStamp(opening)
+			if !valid || !old.matches(e) {
+				return step
+			}
+		} else if !matchesOpeningFields(opening, e) {
+			return step
 		}
 		now := d.clock()
 		next := *cur
 		next.Open, next.ResolvedAt = false, now
-		step := ScheduleStep{State: &next, CancelPending: true}
+		step.State, step.CancelPending = &next, true
 		if cur.FirstSentAt.After(now) {
 			step.State = cancelSubscriptionOpening(cur, now)
 		}
