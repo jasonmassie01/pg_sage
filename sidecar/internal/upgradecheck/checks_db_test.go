@@ -399,8 +399,9 @@ func TestMonitor_FindingOpensAndResolves(t *testing.T) {
 	requireBelow18(t, d)
 	d.exec(t, "CREATE TABLE public.nopk (a int)")
 	clock := at("2026-11-12")
-	m := NewMonitor(d.pool, MonitorOptions{Provider: func() string { return "self-managed" },
-		Due: func(int, time.Time) bool { return true }, Now: func() time.Time { return clock }})
+	m := NewMonitor(d.pool, MonitorOptions{TargetMajor: 18,
+		Provider: func() string { return "self-managed" },
+		Due:      func(int, time.Time) bool { return true }, Now: func() time.Time { return clock }})
 	u1ID := "PostgreSQL " + strconv.Itoa(d.major) + " to 18 via pg_upgrade: U1"
 	found := detectIDs(t, d, m)
 	if found[u1ID] != "info" {
