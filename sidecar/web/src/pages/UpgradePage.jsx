@@ -96,55 +96,94 @@ async function readBrief(url, { signal }) {
   }
 }
 
-function useBrief(database, major, target) {
-  const params = new URLSearchParams()
+const defaults = { method: 'pg_upgrade', major: '', target: '' }
+const validMajor = n => Number.isSafeInteger(n) && n > 0
+
+function matches(b, database, { method, major, target }) {
+  if (b?.requested_database !== database || !validMajor(b.source?.major) ||
+      !validMajor(b.target?.major) || !validMajor(b.newest_major)) return false
+  const expected = major ? Number(major) : b.newest_major
+  if (b.target.major !== expected || (major && expected <= b.source.major) ||
+      expected > b.newest_major) return false
+  const peer = b.target_database === undefined ? '' : b.target_database
+  if (peer !== target) return false
+  // Older servers may omit the method for the default in-place plan.
+  if (b.method === undefined) return !target && !major && method === defaults.method
+  return b.method === method
+}
+
+function useBrief(database, choices) {
+  const { method, major, target } = choices
+  const params = new URLSearchParams({ method })
   if (major) params.set('target_major', major)
   if (target) params.set('target_database', target)
   const base = '/api/v1/databases/' + encodeURIComponent(database) + '/upgrade-brief'
-  const url = params.size ? base + '?' + params : base
-  const { data: b, loading, error, refetch } = useAPI(url, 0, readBrief)
+  const { data, loading, error, refetch } = useAPI(base + '?' + params, 0, readBrief)
   if (loading || error) return { error, refetch }
-  if (b?.requested_database !== database || !Number.isInteger(b.source?.major) ||
-    !Number.isInteger(b.target?.major) || !Number.isInteger(b.newest_major) ||
-    (major && b.target.major !== Number(major)) || (b.target_database || '') !== target) {
-    return { error: 'The result did not match this database or version.', refetch }
+  if (!matches(data, database, choices)) {
+    return { error: 'The result did not match your upgrade choices.', refetch }
   }
-  return { result: b }
+  return { result: data }
+}
+
+function Versions({ result }) {
+  const count = result.newest_major - result.source.major
+  const versions = Array.from({ length: Math.min(count, 20) }, (_, i) => result.newest_major - i)
+  return versions.map(n => <option key={n}>{n}</option>)
+}
+
+function Choices({ choices, change, others, result }) {
+  const { method, major, target } = choices
+  return <div className="flex flex-wrap items-center gap-4">
+    <label>Upgrade method
+      <select className="ml-2 border rounded p-2" value={method}
+        onChange={e => change({ ...choices, method: e.target.value })}>
+        <option value="pg_upgrade">In place (pg_upgrade)</option>
+        <option value="logical">Logical replication</option>
+        <option value="blue_green">Blue/green</option>
+      </select>
+    </label>
+    {result && <label>Target version
+      <select className="ml-2 border rounded p-2" aria-label="Target version"
+        value={major || result.target.major}
+        onChange={e => change({ ...choices, major: e.target.value, target: '' })}>
+        <Versions result={result} />
+      </select>
+    </label>}
+    {others.length > 0 && <label>Compare extensions with a database at that version
+      <select className="ml-2 border rounded p-2" value={target}
+        onChange={e => change({ ...choices, target: e.target.value })}>
+        <option value="">No comparison</option>
+        {others.map(name => <option key={name}>{name}</option>)}
+      </select>
+    </label>}
+  </div>
 }
 
 function Report({ database, others }) {
-  const [major, setMajor] = useState('')
-  const [target, setTarget] = useState('')
-  const { result, error, refetch } = useBrief(database, major, target)
-  if (error) return <p role="alert">{error}{' '}
-    <button type="button" className="underline" onClick={() => refetch()}>Retry</button>
-    {' '}<button type="button" className="underline"
-      onClick={() => { if (!major && !target) refetch(); setMajor(''); setTarget('') }}>Reset choices</button>
-  </p>
-  if (!result) return <p role="status">Checking {database}…</p>
-  const newest = result.newest_major
-  const count = newest - result.source.major
-  const versions = Array.from({ length: Math.max(0, Math.min(count, 20)) }, (_, i) => newest - i)
+  const [choices, change] = useState(defaults)
+  const { result, error, refetch } = useBrief(database, choices)
+  if (choices.target && !others.includes(choices.target)) {
+    change({ ...choices, target: '' })
+    return null
+  }
+  function reset() {
+    if (!choices.major && !choices.target && choices.method === defaults.method) refetch()
+    else change(defaults)
+  }
+  const current = result && result.newest_major <= result.source.major
   return <>
-    <Support source={result.source} database={database} />
-    {count <= 0 ? <p>{database} runs the newest version that pg_sage knows.</p> : <>
-      <div className="flex flex-wrap items-center gap-4">
-        <label>Target version
-          <select className="ml-2 border rounded p-2" aria-label="Target version"
-            value={major || result.target.major}
-            onChange={e => { setMajor(e.target.value); setTarget('') }}>
-            {versions.map(n => <option key={n}>{n}</option>)}
-          </select>
-        </label>
-        {others.length > 0 && <label>Compare extensions with a database at that version
-          <select className="ml-2 border rounded p-2" value={target}
-            onChange={e => setTarget(e.target.value)}>
-            <option value="">No comparison</option>
-            {others.map(name => <option key={name}>{name}</option>)}
-          </select>
-        </label>}
-      </div>
-      {result.store_error && <p role="status">Could not save this report. Results are shown below.</p>}
+    {result && <Support source={result.source} database={database} />}
+    {current && <p>{database} runs the newest version that pg_sage knows.</p>}
+    {!current && <Choices choices={choices} change={change} others={others} result={result} />}
+    {error ? <p role="alert">{error}{' '}
+      <button type="button" className="underline" onClick={() => refetch()}>Retry</button>
+      {' '}<button type="button" className="underline" onClick={reset}>Reset choices</button>
+    </p> : !result && <p role="status">Checking {database}…</p>}
+    {result && !current && <>
+      {result.store_error && <p role="status">
+        Could not save this report. Results are shown below.
+      </p>}
       <Blockers result={result} /><Care result={result} /><Steps result={result} />
     </>}
   </>
