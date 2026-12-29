@@ -162,7 +162,8 @@ func TestIndexDropApproval_UnusedIndexPassesTheRevisionCheck(t *testing.T) {
 	fx := newDropFixture(t, "CREATE INDEX total_idx ON public.orders (total)")
 	f := analyzer.Finding{Category: "unused_index", Severity: "warning", ObjectType: "index",
 		ObjectIdentifier: "public.total_idx", Title: "Unused index public.total_idx",
-		Detail: map[string]any{}, Recommendation: "Drop it.", ActionRisk: "safe",
+		Detail: fx.observedIndex(t, "public.total_idx"), Recommendation: "Drop it.",
+		ActionRisk:     "safe",
 		RecommendedSQL: analyzer.DropIndexSQL("public", "total_idx"),
 		RollbackSQL:    fx.definition(t, "public.total_idx") + ";"}
 	if err := analyzer.UpsertFindings(t.Context(), fx.pool, []analyzer.Finding{f}); err != nil {
@@ -178,6 +179,19 @@ func TestIndexDropApproval_UnusedIndexPassesTheRevisionCheck(t *testing.T) {
 	if fx.definition(t, "public.total_idx") == "" {
 		t.Fatal("the index was dropped without evidence")
 	}
+}
+
+// observedIndex is the identity the unused rule records with its evidence.
+func (fx *cardFixture) observedIndex(t *testing.T, index string) map[string]any {
+	t.Helper()
+	var database, table, oid int64
+	if err := fx.pool.QueryRow(t.Context(), `SELECT d.oid::bigint, i.indrelid::bigint,
+		i.indexrelid::bigint FROM pg_index i, pg_database d
+		WHERE i.indexrelid = $1::regclass AND d.datname = current_database()`, index).
+		Scan(&database, &table, &oid); err != nil {
+		t.Fatal(err)
+	}
+	return map[string]any{"database_oid": database, "table_oid": table, "drop_index_oid": oid}
 }
 
 // proposeQueued stores f's recommendation as the analyzer does and queues

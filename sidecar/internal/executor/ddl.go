@@ -63,9 +63,9 @@ func ExecConcurrently(
 	o := applyDDLOpts(opts)
 
 	err = withTopLevelSession(ctx, pool, run[0], timeout, o, func(conn pooledExecutor) error {
-		statement := func() error {
+		statement := func(text string) error {
 			reportBackendPID(conn, o)
-			if _, execErr := conn.Exec(ctx, run[0]); execErr != nil {
+			if _, execErr := conn.Exec(ctx, text); execErr != nil {
 				return wrapDDLError(execErr)
 			}
 			return nil
@@ -77,7 +77,7 @@ func ExecConcurrently(
 			}
 			return o.around(ctx, sess, statement)
 		}
-		return statement()
+		return statement(run[0])
 	})
 	return stoppedStatement(ctx, run[0], err)
 }
@@ -191,8 +191,9 @@ type ddlOpts struct {
 	before        func(context.Context, pgx.Tx) error
 	after         func(context.Context, pgx.Tx) error
 	// around runs a top-level statement: an index drop checks the catalog in
-	// the same session just before and after it (CHG-04).
-	around func(context.Context, topLevelSession, func() error) error
+	// the same session just before and after it (CHG-04) and runs it with the
+	// index's parked name.
+	around func(context.Context, topLevelSession, func(sql string) error) error
 	// onBackendPID receives the server process of a top-level statement
 	// just before it runs (the remnant tracker watches that build).
 	onBackendPID func(uint32)

@@ -118,7 +118,7 @@ func rollupFinding(pi collector.PartitionedIndex, t *rollupTally, windowDays int
 	ident := pi.SchemaName + "." + pi.IndexRelName
 	drop := "DROP INDEX " + sanitize.QuoteQualifiedName(pi.SchemaName, pi.IndexRelName) + ";"
 	usage := fmt.Sprintf("unused on %d of %d partitions", t.unused, t.total)
-	return Finding{
+	f := Finding{
 		Category:         "unused_index",
 		Severity:         "warning",
 		ObjectType:       "index",
@@ -146,4 +146,5 @@ func rollupFinding(pi collector.PartitionedIndex, t *rollupTally, windowDays int
 		// Advisory only: no SQL is ever run for this finding.
 		ActionRisk: "high_risk",
 	}
+	return withIndexIdentity(f, pi.IndexRelID, pi.TableOID, pi.DatabaseOID)
 }

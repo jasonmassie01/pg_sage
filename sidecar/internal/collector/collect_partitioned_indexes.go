@@ -21,7 +21,8 @@ SELECT n.nspname, tc.relname, ic.relname, ic.oid,
                  ON a.attrelid = ix.indrelid AND a.attnum = ix.indkey[k.i]
               ORDER BY k.i) AS key_columns,
        ix.indisvalid, ix.indisunique, ix.indisprimary,
-       ix.indpred IS NOT NULL AS partial, pg_catalog.pg_get_indexdef(ic.oid)
+       ix.indpred IS NOT NULL AS partial, pg_catalog.pg_get_indexdef(ic.oid),
+       ix.indrelid, (SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database())
   FROM pg_class ic
   JOIN pg_index ix ON ix.indexrelid = ic.oid
   JOIN pg_class tc ON tc.oid = ix.indrelid
@@ -64,7 +65,8 @@ func (c *Collector) readPartitionedIndexPage(
 		var pi PartitionedIndex
 		if err := rows.Scan(&pi.SchemaName, &pi.RelName, &pi.IndexRelName,
 			&pi.IndexRelID, &pi.ParentIndexOID, &pi.KeyColumns,
-			&pi.IsValid, &pi.IsUnique, &pi.IsPrimary, &pi.IsPartial, &pi.IndexDef); err != nil {
+			&pi.IsValid, &pi.IsUnique, &pi.IsPrimary, &pi.IsPartial, &pi.IndexDef,
+			&pi.TableOID, &pi.DatabaseOID); err != nil {
 			return nil, err
 		}
 		out = append(out, pi)

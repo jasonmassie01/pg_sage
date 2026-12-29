@@ -11,7 +11,7 @@ import (
 // week-long fixture. Only the evidence clock moves.
 func TestIndexDropUnused_RecoveryAndLateEvidence(t *testing.T) {
 	f := newIndexDropFixture(t, "CREATE INDEX idx_b ON public.orders (status)")
-	id := f.finding(t, "unused_index", "idx_b", "{}")
+	id := f.finding(t, "unused_index", "idx_b", observedIDs(t, f))
 	before := indexDef(t, t.Context(), f.pool, "idx_b")
 	late := false
 	f.e.unusedNow = func() time.Time {
@@ -31,7 +31,7 @@ func TestIndexDropUnused_RecoveryAndLateEvidence(t *testing.T) {
 	f.reset(t, "CREATE INDEX idx_b ON public.orders (status)")
 	late = false
 	f.e.indexDropHooks.beforeCheck = nil
-	id = f.finding(t, "unused_index", "idx_b", "{}")
+	id = f.finding(t, "unused_index", "idx_b", observedIDs(t, f))
 	action, err := f.approve(t, id, "idx_b")
 	if err != nil || action <= 0 || f.has(t, "idx_b") {
 		t.Fatalf("drop = %d %v", action, err)

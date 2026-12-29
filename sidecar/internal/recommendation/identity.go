@@ -110,6 +110,9 @@ func preconditions(p Proposal) map[string]any {
 		"index_fingerprint": IndexFingerprint(p.ForwardSQL),
 		"has_inverse":       strings.TrimSpace(p.InverseSQL) != "",
 	}
+	if action == "drop_index" && (p.Category == "unused_index" || p.Category == "duplicate_index") {
+		addIndexEvidence(pre, p.Evidence)
+	}
 	if oid, ok := p.Evidence["analyze_relid"]; ok && action == "analyze" {
 		pre["analyze_relid"] = oid
 	}

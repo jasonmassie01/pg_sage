@@ -342,7 +342,8 @@ Each row is `path#Func<TAB>class<TAB>note`. The classes are:
 The `out_of_gate` rows show where a change reaches the monitored database
 without an executor contract: the agent kill-switch fallback, the MCP
 online-migration applier (gated by the policy gate step by step), the
-config rollback monitor and the HypoPG what-if session.
+config rollback monitor, the HypoPG what-if session, and the rename that gives an
+index its own name back when its approved drop did not finish.
 
 **Contributor note: classifying a new sink.** If the census test reports
 `unclassified sink <path>#<Func>`, first try to route the write through a typed
@@ -2169,7 +2170,9 @@ running a script. Start by granting only the privileges needed for that work.
   that is `pg_maintain`, which covers VACUUM, ANALYZE, REINDEX and CLUSTER on every
   table without owning it.
 - Table ownership comes next, for what only an owner may do (CREATE and DROP INDEX,
-  ALTER TABLE storage settings). The guide lists each role that owns tables pg_sage
+  ALTER TABLE storage settings). A drop
+  [renames its index first](findings.md#unused_index), so owning only the schema is not
+  enough. The guide lists each role that owns tables pg_sage
   cannot act on, with its table count, up to 20 roles, and gives `GRANT <role> TO
   sage_agent;` for each. Tables that belong to an extension are not counted.
   Membership lets pg_sage do anything that owner can, DROP and TRUNCATE included; only

@@ -48,8 +48,8 @@ func ruleUnusedIndexes(
 		}
 		findings = append(findings, WithStandbyGate(f, ev.standbyRisk))
 	}
-	return append(findings,
-		rollup.findings(ev.now, ev.standbyRisk, reserved)...)
+	findings = append(findings, rollup.findings(ev.now, ev.standbyRisk, reserved)...)
+	return unambiguousDrops(current, findings)
 }
 
 // Protect both sides of a proposed replacement for this snapshot only.
@@ -97,7 +97,7 @@ func newUnusedEval(
 // since when, keeping its unused clock.
 func (ev *unusedEval) evaluate(idx collector.IndexStats) (time.Time, bool) {
 	ident := idx.SchemaName + "." + idx.IndexRelName
-	if scannedWithin(idx, ev.window, ev.now) {
+	if missingDropIdentity(idx) || scannedWithin(idx, ev.window, ev.now) {
 		// Used recently: restart the observation window so a later
 		// pg_stat_reset/crash does not look like weeks of disuse.
 		ev.extras.forgetUnused(ident)
@@ -247,7 +247,7 @@ func unusedIndexFinding(
 		detail["unlogged"] = true
 		rec += " (unlogged table — indexes lost on crash)"
 	}
-	return Finding{
+	f := Finding{
 		Category:         "unused_index",
 		Severity:         severity,
 		ObjectType:       "index",
@@ -259,4 +259,5 @@ func unusedIndexFinding(
 		RollbackSQL:      idx.IndexDef + ";",
 		ActionRisk:       "safe",
 	}
+	return withIndexIdentity(f, idx.IndexRelID, idx.TableOID, idx.DatabaseOID)
 }

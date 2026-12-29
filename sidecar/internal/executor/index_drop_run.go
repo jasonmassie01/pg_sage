@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/analyzer"
-	"github.com/pg-sage/sidecar/internal/store"
 )
 
 // dropCheckTimeout bounds the reads at a click and after a drop. The latter
@@ -25,6 +24,7 @@ type indexDrop struct {
 	// proven: the caller proved that keep does the work of drop.
 	unused bool
 	proven bool
+	parked bool   // the index may have its parked name (index_drop_park.go)
 	lost   string // why the dropped index must come back; "" when it need not
 }
 
@@ -32,8 +32,10 @@ type indexDrop struct {
 type indexDropHooks struct {
 	// beforeCheck runs in the drop's session before the last check.
 	beforeCheck func(context.Context) error
-	// beforeDrop runs between the last check and the statement.
+	// beforeDrop runs between the last check and the rename.
 	beforeDrop func(context.Context) error
+	// afterPark runs between the rename and the drop.
+	afterPark func(context.Context) error
 }
 
 type indexDropKey struct{}
@@ -75,6 +77,11 @@ func (e *Executor) planIndexDrop(ctx context.Context, sql, category string,
 	}
 	if d.drop, ok = factsOf(facts, oid); !ok {
 		return nil, gone
+	}
+	if d.unused {
+		if err := requireObserved(ctx, e.actionDB(), d.drop, detail); err != nil {
+			return nil, err
+		}
 	}
 	if d.keep, err = chooseKept(facts, d.drop, category, detail); err != nil {
 		return nil, err
@@ -146,11 +153,15 @@ func (d *indexDrop) undoOr(ctx context.Context, rollbackSQL string) (string, err
 	return def + ";", nil
 }
 
-// begin records the kept copy in state, the action's before_state, and
-// returns the context the drop runs in. A nil drop changes nothing.
+// begin records the index and the kept copy in state, the action's
+// before_state, and returns the context the drop runs in. A nil drop changes
+// nothing.
 func (d *indexDrop) begin(ctx context.Context, state map[string]any) context.Context {
 	if d == nil {
 		return ctx
+	}
+	if state != nil {
+		state[parkedStateKey] = d.drop.parked()
 	}
 	if d.keep.OID != 0 && state != nil {
 		state["kept_index"], state["kept_index_oid"] = d.keep.qualified(), int64(d.keep.OID)
@@ -163,28 +174,39 @@ func (d *indexDrop) option() DDLOption {
 	return func(o *ddlOpts) { o.around = d.around }
 }
 
-// around drops the index in its own session: it checks again, runs the drop
-// and reads the kept copy once more. The action's lease covers the table, so
-// no other index drop of pg_sage runs on it meanwhile.
-func (d *indexDrop) around(ctx context.Context, conn topLevelSession, run func() error) error {
-	if err := runHook(ctx, d.e.indexDropHooks.beforeCheck); err != nil {
-		return err
-	}
-	if err := d.recheck(ctx, conn); err != nil {
+// around drops the index in its own session: it checks again, parks the
+// index, drops it and reads the kept copy once more. The action's lease
+// covers the table, so no other index drop of pg_sage runs on it meanwhile.
+func (d *indexDrop) around(ctx context.Context, conn topLevelSession,
+	run func(sql string) error) error {
+	if err := d.checkAndPark(ctx, conn); err != nil {
 		var refusal *IndexDropRefusal
 		if errors.As(err, &refusal) {
 			refusal.Late = true
 		}
 		return err
 	}
-	if err := runHook(ctx, d.e.indexDropHooks.beforeDrop); err != nil {
+	if err := runHook(ctx, d.e.indexDropHooks.afterPark); err != nil {
 		return err
 	}
-	if err := run(); err != nil {
+	if err := run(d.drop.parked().dropSQL(d.statement)); err != nil {
 		return err
 	}
 	d.lost = d.keptLost(ctx, conn)
 	return nil
+}
+
+func (d *indexDrop) checkAndPark(ctx context.Context, conn topLevelSession) error {
+	if err := runHook(ctx, d.e.indexDropHooks.beforeCheck); err != nil {
+		return err
+	}
+	if err := d.recheck(ctx, conn); err != nil {
+		return err
+	}
+	if err := runHook(ctx, d.e.indexDropHooks.beforeDrop); err != nil {
+		return err
+	}
+	return d.park(ctx, conn)
 }
 
 // recheck repeats the check in the session that drops: the statement still
@@ -369,8 +391,8 @@ func (e *Executor) dropReplaced(ctx context.Context, rec *indexReplaceRecord,
 		return refuseDrop("The new index on %s is gone, so %s stays.", rec.Plan.Table,
 			old.quoted())
 	}
-	if err := ExecConcurrently(ctx, e.actionDB(), sql, e.ddlTimeout(),
-		e.lockOption(sql, decision), d.option()); err != nil {
+	if err := d.unpark(ctx, ExecConcurrently(ctx, e.actionDB(), sql, e.ddlTimeout(),
+		e.lockOption(sql, decision), d.option())); err != nil {
 		return err
 	}
 	if d.lost != "" {
@@ -391,29 +413,4 @@ func (e *Executor) indexDropRefused(ctx context.Context, f analyzer.Finding) boo
 	}
 	e.logFn("executor", "not dropping %s: %v", f.ObjectIdentifier, err)
 	return true
-}
-
-// CheckQueuedIndexDrop checks a pending index drop at the moment a person
-// approves it. Unavailable evidence must never count as permission to drop.
-func (e *Executor) CheckQueuedIndexDrop(ctx context.Context, a store.QueuedAction) error {
-	if a.Status != "pending" || a.RevertsActionID != nil ||
-		isRecoveryOrReplace(a) || !isDropActionSQL(a.ProposedSQL) {
-		return nil
-	}
-	if e == nil || e.pool == nil {
-		return errors.New("an index drop requires a live database check")
-	}
-	check, cancel := context.WithTimeout(ctx, dropCheckTimeout)
-	defer cancel()
-	var category, detail string
-	err := e.pool.QueryRow(check, `/* pg_sage executor */ SELECT category,
-		COALESCE(detail, '{}'::jsonb)::text FROM sage.findings WHERE id = $1`, a.FindingID).
-		Scan(&category, &detail)
-	if err == nil {
-		_, err = e.planIndexDrop(check, a.ProposedSQL, category, detailMap([]byte(detail)))
-	}
-	if err != nil && !errors.Is(err, ErrIndexDropRefused) {
-		return fmt.Errorf("check the index drop before approval: %w", err)
-	}
-	return err
 }

@@ -227,7 +227,8 @@ SELECT s.schemaname, s.relname, s.indexrelname,
        CASE WHEN ix.indisunique THEN
          COALESCE((to_jsonb(ix)->>'indnullsnotdistinct')::boolean,false) ELSE false END,
        ix.indisexclusion OR ix.indexrelid IN (
-           SELECT conindid FROM pg_constraint WHERE conindid <> 0)
+           SELECT conindid FROM pg_constraint WHERE conindid <> 0),
+       ix.indrelid, (SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database())
   FROM pg_stat_user_indexes s
   JOIN pg_index ix ON ix.indexrelid = s.indexrelid
   JOIN pg_class ic ON ic.oid = s.indexrelid

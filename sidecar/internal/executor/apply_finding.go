@@ -31,6 +31,9 @@ func (e *Executor) RunCycle(ctx context.Context, isReplica bool) {
 		if _, err := e.RecoverChanges(ctx); err != nil {
 			e.logFn("executor", "reconcile approved changes: %v", err)
 		}
+		if err := e.resumeParkedIndexes(ctx); err != nil {
+			e.logFn("executor", "restore index names: %v", err)
+		}
 		if err := e.ResumeIndexReplaces(ctx); err != nil {
 			e.logFn("executor", "resume index replacements: %v", err)
 		}
@@ -88,7 +91,7 @@ func (e *Executor) processFinding(
 		return
 	}
 	findingID := e.lookupFindingID(ctx, f)
-	if e.withheldBeforeGate(ctx, f, findingID) {
+	if e.withheldBeforeGate(ctx, f, findingID, cand) {
 		return
 	}
 	f, ok := e.gateFinding(ctx, f, findingID, cand)
@@ -167,7 +170,13 @@ func (e *Executor) gateFinding(
 // or a CREATE INDEX an existing index already covers.
 func (e *Executor) withheldBeforeGate(
 	ctx context.Context, f analyzer.Finding, findingID int64,
+	cand *recommendation.Candidate,
 ) bool {
+	// The same index name may have a new open finding since CheckFresh.
+	if f.Category == "unused_index" &&
+		(cand == nil || cand.FindingID == nil || *cand.FindingID != findingID) {
+		return true
+	}
 	return findingID <= 0 || e.exceedsMaxRetries(ctx, findingID) ||
 		e.exceedsOscillationLimit(ctx, f, findingID) ||
 		e.parkedWithhold(ctx, f, findingID) || e.skipCoveredCreate(ctx, f, findingID)

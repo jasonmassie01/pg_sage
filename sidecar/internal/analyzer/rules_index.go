@@ -170,7 +170,7 @@ func ruleDuplicateIndexes(
 	var order []tableKey
 	byTable := make(map[tableKey][]duplicateIndexCandidate)
 	for _, idx := range current.Indexes {
-		if isSystemSchema(idx.SchemaName) || !idx.IsValid {
+		if isSystemSchema(idx.SchemaName) || !idx.IsValid || missingDropIdentity(idx) {
 			continue
 		}
 		p := indexParts(idx)
@@ -198,7 +198,7 @@ func ruleDuplicateIndexes(
 			}
 		}
 	}
-	return append(findings, partitionCopies(current)...)
+	return unambiguousDrops(current, append(findings, partitionCopies(current)...))
 }
 
 // compareKeepRank orders a table's indexes by which of two equal copies
@@ -245,7 +245,7 @@ func appendSubset(out []Finding, seen map[string]bool, sub, sup duplicateIndexCa
 }
 
 func duplicateFinding(drop, keep duplicateIndexCandidate, dropIdent, keepIdent string) Finding {
-	return Finding{
+	f := Finding{
 		Category:         "duplicate_index",
 		Severity:         "critical",
 		ObjectType:       "index",
@@ -253,7 +253,6 @@ func duplicateFinding(drop, keep duplicateIndexCandidate, dropIdent, keepIdent s
 		Title:            fmt.Sprintf("Duplicate index %s (same as %s)", dropIdent, keepIdent),
 		Detail: map[string]any{
 			"drop_index":     dropIdent,
-			"drop_index_oid": int64(drop.info.IndexRelID),
 			"keep_index":     keepIdent,
 			"keep_index_oid": int64(keep.info.IndexRelID),
 			"drop_def":       drop.info.IndexDef,
@@ -264,6 +263,8 @@ func duplicateFinding(drop, keep duplicateIndexCandidate, dropIdent, keepIdent s
 		RollbackSQL:    drop.info.IndexDef + ";",
 		ActionRisk:     "safe",
 	}
+	idx := drop.info
+	return withIndexIdentity(f, idx.IndexRelID, idx.TableOID, idx.DatabaseOID)
 }
 
 func isConstraintBacked(idx collector.IndexStats) bool {
@@ -319,7 +320,7 @@ func subsetFinding(
 	sub, sup collector.IndexStats,
 	subIdent, supIdent string,
 ) Finding {
-	return Finding{
+	f := Finding{
 		Category:         "duplicate_index",
 		Severity:         "info",
 		ObjectType:       "index",
@@ -330,7 +331,6 @@ func subsetFinding(
 		Detail: map[string]any{
 			"subset_index":   subIdent,
 			"superset":       supIdent,
-			"drop_index_oid": int64(sub.IndexRelID),
 			"keep_index":     supIdent,
 			"keep_index_oid": int64(sup.IndexRelID),
 			"subset_def":     sub.IndexDef,
@@ -347,6 +347,7 @@ func subsetFinding(
 		// auto-executes — exact-duplicate drops stay auto (safe).
 		ActionRisk: "high_risk",
 	}
+	return withIndexIdentity(f, sub.IndexRelID, sub.TableOID, sub.DatabaseOID)
 }
 
 // dropIndexSQL builds the DROP statement with quoted identifiers so a

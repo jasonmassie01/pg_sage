@@ -119,6 +119,19 @@ it. Before an autonomous `DROP INDEX`, the executor re-checks
 live that the index still has zero scans and that no reset happened inside the window.
 If either check fails, it does not drop the index.
 
+The finding belongs to one index, not to its name. `detail` holds `database_oid`,
+`table_oid` and `drop_index_oid`, and a drop is refused when one of them is missing or is
+not what the name leads to now. An index that takes over the name gets a finding of its
+own, with a window and an approval of its own.
+
+`DROP INDEX CONCURRENTLY` finds its target by name and looks it up again after every lock
+wait. So pg_sage first renames the approved index to `pg_sage_drop_<oid>` in a transaction,
+checks the OID of what it renamed, and drops that name. The rename blocks neither reads nor
+writes. When the drop fails, times out or is stopped, the index gets its name back at once;
+after a crash, in the next cycle, once no emergency stop or "Watch only" is on. If another index has taken the name by then, the index
+keeps `pg_sage_drop_<oid>` and the log says so. The same steps apply to `duplicate_index`
+and to the old index of a replacement.
+
 **Example output:**
 
 ```

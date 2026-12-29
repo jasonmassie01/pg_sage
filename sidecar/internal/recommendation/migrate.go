@@ -154,12 +154,14 @@ func (s *Store) migrateQueue(
 
 // migrateQueued links one queue row to the revision of its exact SQL and
 // carries its approval over.
-func (s *Store) migrateQueued(
-	ctx context.Context, q legacyQueued, report *MigrationReport,
-) error {
+func (s *Store) migrateQueued(ctx context.Context, q legacyQueued, report *MigrationReport) error {
 	if !q.open {
 		report.Skipped++ // no open finding: it can never be approved or run
 		return nil
+	}
+	if q.proposal.Category == "unused_index" && ActionType(q.proposal.ForwardSQL) == "drop_index" {
+		report.Skipped++
+		return s.retireUnboundUnusedDrop(ctx, q)
 	}
 	if _, _, signal := backendguard.ParseSignal(q.proposal.ForwardSQL); signal {
 		report.Skipped++
@@ -169,6 +171,11 @@ func (s *Store) migrateQueued(
 		res, err := proposeTx(ctx, tx, q.proposal, SourceMigrated)
 		if err != nil {
 			return err
+		}
+		if q.proposal.Category == "duplicate_index" &&
+			(res.Outcome == OutcomeNoFinding || res.Outcome == OutcomeHeld) {
+			report.Skipped++
+			return nil
 		}
 		rec := res.Recommendation
 		if _, err := tx.Exec(ctx, `/* pg_sage */ UPDATE sage.action_queue
@@ -195,6 +202,24 @@ func (s *Store) migrateQueued(
 		}
 		return err
 	})
+}
+
+// An old unlinked approval contains no observation of its own. Never borrow
+// today's OIDs from the open finding. Leave typed, claimed and recovery cards
+// with their owners, including cards for a replacement with a DROP step.
+func (s *Store) retireUnboundUnusedDrop(ctx context.Context, q legacyQueued) error {
+	if !dropIndexPattern.MatchString(q.proposal.ForwardSQL) {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `/* pg_sage */ UPDATE sage.action_queue
+		SET status='superseded', reason='Review the latest unused-index observation.'
+		WHERE id=$1 AND proposed_sql=$2 AND recommendation_id IS NULL
+		  AND action_log_id IS NULL AND reverts_action_id IS NULL AND worker=''
+		  AND status IN ('pending','approved') AND COALESCE(content_hash,'')=''
+		  AND precondition_hash='' AND COALESCE(action_type,'') IN ('','drop_unused_index')
+		  AND (COALESCE(identity_key,'')='' OR starts_with(identity_key,'unused_index:'))`,
+		q.id, q.proposal.ForwardSQL)
+	return err
 }
 
 // An ordinary unbound decision would suppress a fresh proposal for the
