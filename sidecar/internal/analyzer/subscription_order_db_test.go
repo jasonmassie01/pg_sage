@@ -100,7 +100,7 @@ func TestSubscriptionRouteResetAfterSchedule(t *testing.T) {
 		t.Fatalf("expected a fresh reset after %v, got %v, err %v", read, reset, err)
 	}
 	_, d := r.restart(t)
-	r.drain(t, d, 0)
+	requireHeldReading(t, r, d)
 	if len(r.sink.calls) != 0 {
 		t.Fatal("opening arrived after its counters reset")
 	}

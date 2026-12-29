@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/collector"
+	"github.com/pg-sage/sidecar/internal/notify"
 )
 
 // A real disconnected subscription, two databases and the source and control
@@ -40,11 +41,11 @@ func TestSubscriptionRouteFreshCriticalAfterReset(t *testing.T) {
 		t.Fatalf("reset = %v, first read = %v, error = %v", r.sub.StatsReset, r.sub.ReadAt, err)
 	}
 	h, d := r.restart(t)
-	r.drain(t, d, 0)
+	requireHeldReading(t, r, d)
 	zero := r.sub
 	zero.ReadAt, zero.ApplyErrorCount = readRouteAt(t, h), i64(0)
 	stageInventory(t, h, 2, zero).commit(t)
-	r.drain(t, d, 0)
+	requireHeldReading(t, r, d)
 	if len(r.sink.calls) != 0 {
 		t.Fatalf("reset delivered stale evidence: %+v", r.sink.calls)
 	}
@@ -108,7 +109,28 @@ func TestSubscriptionRouteCatalogGapAfterReading(t *testing.T) {
 		if err != nil || !ok {
 			t.Errorf("catalog gap %d failed to hold advice and preserve baseline: %v", tick, err)
 		}
-		r.drain(t, d, 0)
+		requireHeldReading(t, r, d)
 	}
 	requireOneFreshPage(t, r)
+}
+
+// A held reading has no transport attempt. A timer retry is expected while
+// the original opening is waiting for fresh subscriber evidence.
+func requireHeldReading(t *testing.T, r *routeStores, d *notify.Dispatcher) {
+	t.Helper()
+	before := len(r.sink.calls)
+	mustExec(t, r.control, `UPDATE sage.notification_outbox SET next_attempt_at=now()
+		WHERE status='pending'`)
+	got, err := d.DrainOutbox(t.Context())
+	if err != nil || got.Retried != 1 || got.Sent+got.Cancelled+got.Failed != 0 ||
+		len(r.sink.calls) != before {
+		t.Fatalf("wanted exactly one held delivery, got %+v error %v", got, err)
+	}
+	var pending int
+	const check = `SELECT count(*) FROM sage.notification_outbox
+		WHERE status='pending' AND attempts=0 AND last_error<>'' AND next_attempt_at>now()`
+	err = r.control.QueryRow(t.Context(), check).Scan(&pending)
+	if err != nil || pending != 1 {
+		t.Fatalf("unexpected held deliveries with no send attempts: %d, %v", pending, err)
+	}
 }
