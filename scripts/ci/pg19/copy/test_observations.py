@@ -58,8 +58,8 @@ class Measurement(unittest.TestCase):
     def test_cases_are_complete(self):
         for pg in range(14, 19):
             entries = cases(pg)
-            self.assertEqual(len(set(entries)), 13)
-            self.assertEqual(len(entries), 13)
+            self.assertEqual(len(set(entries)), 15)
+            self.assertEqual(len(entries), 15)
             self.assertIn(PLAIN, entries)
             self.assertIn(("temp", NAME, "on"), entries)
             self.assertIn(("both", NAME, "on"), entries)
