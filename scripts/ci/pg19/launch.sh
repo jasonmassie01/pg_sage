@@ -18,7 +18,7 @@ stop_server() {
 
 trial() {
   local arg=$1 label=$2 expected=$3 id line
-  local log="$root/$label.log" args=$opts
+  local log="$root/$label.log" args=$opts why
   if [[ -n $arg ]]; then args+=" -c $arg"; fi
   if pg_ctl -D "$db" -w -t 20 -o "$args" -l "$log" start; then
     active=yes
@@ -33,7 +33,17 @@ trial() {
       stop_server
       return 1
     fi
-    if ! line=$(grep -F -- "${arg%%=*}" "$log" | grep -Em1 '(FATAL|ERROR):'); then
+    case "$arg" in
+      escape_string_warning=on|escape_string_warning=off)
+        why='unrecognized configuration parameter "escape_string_warning"' ;;
+      standard_conforming_strings=off)
+        why='non-standard string literals are not supported' ;;
+      *) echo "Unexpected launch failure $label"; return 1 ;;
+    esac
+    if ! line=$(awk -v msg="$why" '
+      /FATAL:/ { sub(/^.*FATAL: +/, ""); if ($0 == msg) { n++ } }
+      END { if (n != 1) exit 1; print "FATAL: " msg }
+    ' "$log"); then
       awk -v label="$label" '
         /standard_conforming_strings|escape_string_warning|FATAL:|ERROR:/ {
           print "CHECK diagnostic", label, $0
