@@ -16,9 +16,12 @@ limit messages cannot be provoked cheaply, so they are rendered from the
 server binary's own format strings into a captured record's skeleton and
 tagged source=format-string.
 
-Usage: python scripts/capture_logwatch_corpus.py [--majors 14,15,16,17,18]
+Usage: python scripts/capture_logwatch_corpus.py [--majors 14,15,16,17,18,19]
            [--image-template pgvector/pgvector:0.8.2-pg{major}]
            [--name-prefix pgsage-corpus]
+
+For the local PG19 build, use --majors 19 --image-template astra-ci:pg19.
+See docs/configuration.md for the image build and PG19 fixture provenance.
 
 Only containers named <name-prefix>-<major> are created and removed.
 
@@ -406,7 +409,7 @@ def serve(major: int, image: str, prefix: str, port: int, log_dir: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--majors", default="14,15,16,17,18")
+    parser.add_argument("--majors", default="14,15,16,17,18,19")
     parser.add_argument("--image-template",
                         default="pgvector/pgvector:0.8.2-pg{major}")
     parser.add_argument("--name-prefix", default="pgsage-corpus")

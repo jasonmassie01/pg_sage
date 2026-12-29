@@ -4165,10 +4165,30 @@ need the server process that really logs them (`backend_type` in csvlog and json
 it, a line with no user and no database counts as the postmaster's). Managed services whose
 logs arrive through a provider sink use the same classifier.
 
-The patterns are tested against the server's own log records for PostgreSQL 14-18, kept
-under `sidecar/internal/logwatch/testdata/`. To cover a new major, run
-`python scripts/capture_logwatch_corpus.py --majors <n>` (it needs Docker and a
-`pgvector/pgvector:<version>-pg<n>` image) and then `go test ./internal/logwatch/`.
+The classifier tests read CSV logs for PostgreSQL 14–19 and JSON logs for 15–19 from
+`sidecar/internal/logwatch/testdata/`. To run them offline, from `sidecar/` use
+`go test -cover -count=1 -run '^TestCorpus_' ./internal/logwatch`.
+
+For PostgreSQL 19.0, `source=captured` marks the original baseline, temporary file and
+statement timeout records in each format. The other PG19 records use `source=synthetic-pg18`.
+They combine the PG19 baseline layout with messages and process fields from the PG18
+fixtures, including client lookalikes, crashes, internal errors, corruption, checkpoint
+pressure, WAL and slot problems, program limits and wraparound. These cases check how the
+classifier responds to those inputs. Actual PG19 wording for these events remains unverified.
+
+Full recapture is optional and replaces the fixtures. The script provokes failures in
+disposable Docker containers and removes any container with the selected name. Use an
+isolated machine and an unused name prefix. It defaults to majors 14–19. To target just
+PG19 with the local CI image, build from the repository root and select its tag explicitly.
+
+```sh
+docker build -f scripts/ci/pg19/Dockerfile -t astra-ci:pg19 scripts/ci/images
+python scripts/capture_logwatch_corpus.py --majors 19 \
+  --image-template astra-ci:pg19 --name-prefix astra-logwatch
+```
+
+Review the source tags and rerun the offline tests after recapture. For each new major,
+update both the script's major list and `corpusMajors` in `classifier_corpus_test.go`.
 
 ### Alerting
 
