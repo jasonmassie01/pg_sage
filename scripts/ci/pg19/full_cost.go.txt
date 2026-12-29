@@ -30,7 +30,7 @@ BEGIN
     END IF;
   END LOOP;
 END;
-$`
+$$`
 
 func fullCostBatches(t *testing.T, d liveDB, members bool) {
 	t.Helper()
