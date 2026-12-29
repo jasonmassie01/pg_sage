@@ -106,7 +106,7 @@ type SubscriptionReading struct {
 }
 
 // ReadSubscription checks the exact database-local OID, independent of the
-// control store. Missing and suppressed rows return pgx.ErrNoRows.
+// control store. Missing, suppressed or reset episodes return pgx.ErrNoRows.
 func ReadSubscription(ctx context.Context, pool *pgxpool.Pool, category, object, severity string,
 	cadence time.Duration,
 ) (SubscriptionReading, error) {
@@ -147,17 +147,20 @@ func sameSubscriptionEpoch(ctx context.Context, pool *pgxpool.Pool, oid uint32,
 	}
 	if stamp != nil {
 		seen, err = time.Parse(time.RFC3339Nano, *stamp)
-		if err != nil || reset == nil {
+		if err != nil {
 			return false, nil
 		}
 	}
 	if current.After(seen) {
-		return false, nil
+		return false, pgx.ErrNoRows
 	}
 	if reset == nil {
-		return true, nil // Legacy reading with only last_seen.
+		return stamp == nil, nil // Legacy reading with only last_seen.
 	}
 	at, err := time.Parse(time.RFC3339Nano, *reset)
+	if err == nil && !current.Equal(at) {
+		return false, pgx.ErrNoRows
+	}
 	return err == nil && current.Equal(at), nil
 }
 

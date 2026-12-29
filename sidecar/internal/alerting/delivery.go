@@ -85,6 +85,12 @@ WHERE f.status = 'resolved'
   AND NOT EXISTS (SELECT 1 FROM sage.alert_log r
                    WHERE r.finding_id = f.id AND r.channel = s.channel
                      AND r.status = 'resolved')
+  AND NOT EXISTS (
+        SELECT FROM sage.findings newer
+        JOIN sage.alert_log a ON a.finding_id=newer.id
+        WHERE f.category IN ('subscription_errors','subscription_lag')
+          AND newer.category=f.category AND newer.object_identifier=f.object_identifier
+          AND newer.id>f.id AND a.channel=s.channel AND a.status='sent')
 ORDER BY f.id, s.channel`
 
 // resolveRow is one (finding, channel) row of resolvePendingQuery.
@@ -176,10 +182,13 @@ func (m *Manager) queryResolvePending(ctx context.Context) ([]resolveTarget, err
 		if r.finding, err = scanFindingRow(rows, &r.channel, &failures, &reason); err != nil {
 			return nil, err
 		}
-		if reason == notify.IdentityRetired {
-			r.finding.Resolution = reason
+		if reason == notify.IdentityRetired || reason == "rule_disabled" {
+			r.finding.Resolution = notify.IdentityRetired
 			r.finding.Title = "Alert retired. Recovery remains unverified."
 			r.finding.Recommendation = "The monitored identity changed. Check it separately."
+			if reason == "rule_disabled" {
+				r.finding.Recommendation = "The monitoring rule was disabled."
+			}
 		}
 		r.failures = int(failures)
 		out = append(out, r)
