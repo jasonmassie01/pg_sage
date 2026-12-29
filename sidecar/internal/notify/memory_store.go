@@ -311,8 +311,8 @@ func (m *MemoryStore) FinishAttempt(_ context.Context, id int64, o AttemptOutcom
 				if !reconcileSubscription(*e, &o) {
 					return nil
 				}
-				if e.Status == "cancelled" && o.Status != "cancelled" {
-					if err := m.clearInterruptedReceipt(*e); err != nil {
+				if e.Status == "cancelled" {
+					if err := m.applyInterruptedReceipt(*e, o); err != nil {
 						return err
 					}
 				}

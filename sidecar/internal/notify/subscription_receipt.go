@@ -11,9 +11,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Only a terminal receipt for this outbox ID discharges the corresponding
-// interruption. Other subscribers sharing its channel and key remain owed.
-func withoutInterruptedReceipt(cur *NotifyState, id int64) (*NotifyState, error) {
+// A reclaimed reminder can be cancelled before its first sender reports
+// a retryable failure. Record that interruption with the actual attempt.
+// A terminal receipt instead discharges only the matching outbox ID.
+func interruptedReceipt(cur *NotifyState, row OutboxEntry, o AttemptOutcome) (*NotifyState, error) {
 	if cur == nil || len(cur.Payload) == 0 {
 		return nil, nil
 	}
@@ -22,9 +23,24 @@ func withoutInterruptedReceipt(cur *NotifyState, id int64) (*NotifyState, error)
 		return nil, err
 	}
 	n := len(state.Interrupted)
-	state.Interrupted = slices.DeleteFunc(state.Interrupted, func(v interruptedSubscription) bool {
-		return v.OutboxID == id
-	})
+	if o.Status == "cancelled" {
+		if row.Attempts != 0 || o.Attempts == 0 {
+			return nil, nil
+		}
+		e, err := decodeEvent(row.Payload)
+		if err != nil {
+			return nil, err
+		}
+		if e.Data["reminder"] != true || sameSubscriptionEpisode(Event(state.storedEvent), e) {
+			return nil, nil
+		}
+		row.Attempts = o.Attempts
+		state.remember(row, e, time.Time{})
+	} else {
+		state.Interrupted = slices.DeleteFunc(state.Interrupted, func(v interruptedSubscription) bool {
+			return v.OutboxID == row.ID
+		})
+	}
 	if len(state.Interrupted) == n {
 		return nil, nil
 	}
@@ -35,12 +51,12 @@ func withoutInterruptedReceipt(cur *NotifyState, id int64) (*NotifyState, error)
 }
 
 // The store mutex already protects the matching receipt and route.
-func (m *MemoryStore) clearInterruptedReceipt(e OutboxEntry) error {
+func (m *MemoryStore) applyInterruptedReceipt(e OutboxEntry, o AttemptOutcome) error {
 	key := StateKey{Database: e.Database, DedupKey: e.DedupKey, ChannelID: e.ChannelID}
 	cur := m.states[key]
-	next, err := withoutInterruptedReceipt(&cur, e.ID)
+	next, err := interruptedReceipt(&cur, e, o)
 	if err != nil {
-		return fmt.Errorf("clear interrupted subscription %d: %w", e.ID, err)
+		return fmt.Errorf("update interrupted subscription %d: %w", e.ID, err)
 	}
 	if next != nil {
 		m.states[key] = *next
@@ -74,7 +90,7 @@ func reconcileSubscription(old OutboxEntry, o *AttemptOutcome) bool {
 // lock order. The opening could have resumed while we waited for that lock.
 func lockReceipt(ctx context.Context, tx pgx.Tx, id int64) (StateKey, OutboxEntry, error) {
 	var key StateKey
-	var old OutboxEntry
+	old := OutboxEntry{ID: id}
 	err := tx.QueryRow(ctx, `/* pg_sage */ SELECT database,dedup_key,channel_id
 		FROM sage.notification_outbox WHERE id=$1`, id).
 		Scan(&key.Database, &key.DedupKey, &key.ChannelID)
@@ -88,9 +104,9 @@ func lockReceipt(ctx context.Context, tx pgx.Tx, id int64) (StateKey, OutboxEntr
 		return key, old, err
 	}
 	var until *time.Time
-	err = tx.QueryRow(ctx, `/* pg_sage */ SELECT status,attempts,next_attempt_at,claimed_until
+	err = tx.QueryRow(ctx, `/* pg_sage */ SELECT status,attempts,next_attempt_at,claimed_until,payload
 		FROM sage.notification_outbox WHERE id=$1 FOR UPDATE`, id).
-		Scan(&old.Status, &old.Attempts, &old.NextAttemptAt, &until)
+		Scan(&old.Status, &old.Attempts, &old.NextAttemptAt, &until, &old.Payload)
 	if until != nil {
 		old.claimedUntil = *until
 	}
@@ -110,14 +126,14 @@ func (s *PoolStore) finishLateReceipt(ctx context.Context, id int64, o AttemptOu
 		if tag.RowsAffected() != 1 {
 			return errors.New("entry missing during acknowledgement")
 		}
-		if old.Status != "cancelled" || o.Status == "cancelled" {
+		if old.Status != "cancelled" {
 			return nil
 		}
 		cur, err := readState(ctx, tx, key)
 		if err != nil {
 			return err
 		}
-		next, err := withoutInterruptedReceipt(cur, id)
+		next, err := interruptedReceipt(cur, old, o)
 		if err != nil {
 			return err
 		}
