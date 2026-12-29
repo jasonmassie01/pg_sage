@@ -206,13 +206,14 @@ func (m *MemoryStore) updatePending(key StateKey, step *ScheduleStep) error {
 	if !step.subscriptionPage && !step.CancelPending && !step.Closing {
 		return nil
 	}
+	var last time.Time
 	combined := false
 	for i, e := range m.outbox {
 		if e.ChannelID != key.ChannelID || e.Database != key.Database || e.DedupKey != key.DedupKey {
 			continue
 		}
 		if step.restoreCooldown && e.Status == "sent" && e.Event == "finding_opened" {
-			step.State.LastSentAt = maxTime(step.State.LastSentAt, e.NextAttemptAt)
+			last = maxTime(last, e.NextAttemptAt)
 		}
 		if e.Status != "pending" {
 			continue
@@ -233,6 +234,9 @@ func (m *MemoryStore) updatePending(key StateKey, step *ScheduleStep) error {
 		if step.CancelPending || step.Closing {
 			m.outbox[i].Status = "cancelled"
 		}
+	}
+	if step.restoreCooldown && (combined || step.CancelPending) {
+		step.useReceipt(last)
 	}
 	return nil
 }

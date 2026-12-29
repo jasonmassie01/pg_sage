@@ -155,18 +155,6 @@ func combinedClose(step *ScheduleStep) error {
 }
 
 func combineClose(ctx context.Context, tx pgx.Tx, key StateKey, step *ScheduleStep) error {
-	if step.restoreCooldown {
-		const q = `/* pg_sage */ SELECT max(next_attempt_at) FROM sage.notification_outbox
-		    WHERE database=$1 AND dedup_key=$2 AND channel_id=$3
-		      AND status='sent' AND event='finding_opened'`
-		var sent *time.Time
-		if err := tx.QueryRow(ctx, q, key.Database, key.DedupKey, key.ChannelID).Scan(&sent); err != nil {
-			return fmt.Errorf("read previous delivery before closing a deferred finding: %w", err)
-		}
-		if sent != nil {
-			step.State.LastSentAt = maxTime(step.State.LastSentAt, *sent)
-		}
-	}
 	// The worker takes only the oldest entry on this key. A page must not
 	// wait for quiet hours, overtake a close, or shorten a transport retry.
 	if step.subscriptionPage {
@@ -180,7 +168,13 @@ func combineClose(ctx context.Context, tx pgx.Tx, key StateKey, step *ScheduleSt
 		}
 		return nil
 	}
-	if !step.Closing || step.Entry == nil {
+	if !step.Closing {
+		return nil
+	}
+	if step.Entry == nil {
+		if step.CancelPending && step.restoreCooldown {
+			return restoreReceipt(ctx, tx, key, step)
+		}
 		return nil
 	}
 	result, err := tx.Exec(ctx, `/* pg_sage */ UPDATE sage.notification_outbox
@@ -190,8 +184,41 @@ func combineClose(ctx context.Context, tx pgx.Tx, key StateKey, step *ScheduleSt
 	if err != nil {
 		return err
 	}
-	if result.RowsAffected() > 0 {
-		return combinedClose(step)
+	if result.RowsAffected() == 0 {
+		return nil
 	}
+	if step.restoreCooldown {
+		if err := restoreReceipt(ctx, tx, key, step); err != nil {
+			return err
+		}
+	}
+	return combinedClose(step)
+}
+
+// A worker can miss the scheduled release. Only a real delivery warrants
+// a cooldown once the route lock cancels the waiting warning or reminder.
+func restoreReceipt(ctx context.Context, tx pgx.Tx, key StateKey, step *ScheduleStep) error {
+	const q = `/* pg_sage */ SELECT max(next_attempt_at) FROM sage.notification_outbox
+	    WHERE database=$1 AND dedup_key=$2 AND channel_id=$3
+	      AND status='sent' AND event='finding_opened'`
+	var sent *time.Time
+	if err := tx.QueryRow(ctx, q, key.Database, key.DedupKey, key.ChannelID).Scan(&sent); err != nil {
+		return fmt.Errorf("read previous delivery before closing a deferred finding: %w", err)
+	}
+	var last time.Time
+	if sent != nil {
+		last = *sent
+	}
+	step.useReceipt(last)
 	return nil
+}
+
+func (s *ScheduleStep) useReceipt(last time.Time) {
+	if s.State.Reminders > 0 {
+		// The opening can be older than the receipt retention window.
+		last = maxTime(last, s.State.FirstSentAt)
+	} else {
+		s.State.FirstSentAt = time.Time{}
+	}
+	s.State.LastSentAt = last
 }
