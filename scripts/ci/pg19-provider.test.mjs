@@ -38,3 +38,14 @@ test("read-only rehearsal checks the current major before using the PG19 catalog
   }
   assert.match(sql.trimEnd(), /ROLLBACK;$/);
 });
+
+test("the inventory explains rebuild limits and the lifetime of its settings", () => {
+  const guide = read("docs/postgres-19-providers.md").replace(/\s+/g, " ");
+  assert.match(guide, /REPACK \(CONCURRENTLY\)/);
+  assert.match(guide, /ACCESS EXCLUSIVE/);
+  assert.match(guide, /older snapshot.*empty/i);
+  assert.match(guide, /SET LOCAL.*transaction/);
+  assert.match(guide, /error.*disconnect|disconnect.*error/i);
+  assert.doesNotMatch(guide, /No command loads a module, alters settings/);
+  assert.match(read("docs/installation.md"), /inventory on a disposable copy/);
+});
