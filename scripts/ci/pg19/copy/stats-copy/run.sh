@@ -136,6 +136,7 @@ finish() {
             start "$old" "$src"
             mismatches=0
             observe fallback src
+            plan fallback
             exit "$mismatches"
         )
         if (($? != 0)); then status=1; fi
@@ -147,7 +148,9 @@ finish() {
     exit "$status"
 }
 
-[[ $# == 2 && $1 =~ ^1[4-8]$ ]] || fail 'expected PG14 through PG18 and transfer mode'
+[[ $# == 3 && $1 =~ ^1[4-8]$ && $3 =~ ^[0-9a-f]{64}$ ]] || fail 'source major, mode and pin'
+readonly fingerprint=$3
+[[ $(sha256sum /opt/study/plan.test | cut -d ' ' -f 1) == "$3" ]] || fail 'wrong planner'
 readonly major=$1 old=/usr/lib/postgresql/$1/bin new=/usr/lib/postgresql/19/bin mode=$2
 case "$mode" in
     default) options=() ;;
@@ -157,6 +160,7 @@ esac
 isolation
 source "$base/checks.sh"
 source "$base/criteria.sh"
+source "$base/plan.sh"
 mkdir "$root"
 cd "$root"
 mkdir "$socket"
@@ -178,6 +182,7 @@ sql src postgres -c 'CREATE DATABASE stats_lab TEMPLATE template0'
 sql src stats_lab -f "$base/seed.sql"
 observe before src
 fallback=1
+plan before
 if ((mismatches)); then echo "STATS unqualified PG$major $mode baseline"; fi
 stop "$old" "$src"
 start "$new" "$dst"
@@ -186,6 +191,7 @@ stop "$new" "$dst"
 phase check 'Clusters are compatible' --check
 start "$old" "$src"
 observe between src
+plan between
 stop "$old" "$src"
 start "$new" "$dst"
 blank between

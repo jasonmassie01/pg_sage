@@ -47,12 +47,44 @@ cleanup() {
     echo "CHECK cleanup $name complete"
 }
 
+compile_plan() {
+    local src packages=github.com/pg-sage/sidecar/internal
+    pushd sidecar >/dev/null
+    src=$(mktemp -d plan-XXXXXXXX)
+    cp "$base/plan.go.txt" "$src/plan_test.go"
+    go version
+    go test -c -trimpath -p 2 -cover -covermode=atomic -count=1 \
+        -coverpkg="$packages/upgradecheck,$packages/pgversion" \
+        -o "$dir/image/plan.test" "./$src"
+    popd >/dev/null
+    fingerprint=$(sha256sum "$dir/image/plan.test" | cut -d ' ' -f 1)
+    [[ $fingerprint =~ ^[0-9a-f]{64}$ ]]
+    echo "PLAN build $candidate $fingerprint"
+}
+
+score_plan() {
+    local file=$1 stage
+    for stage in before between fallback; do
+        if [[ $(grep -Fxc "PLAN end $stage rc=0 checks=0" "$file") != 1 ]]; then
+            plan_status=1
+        fi
+    done
+    if [[ $(grep -c '^PLANLOG === RUN   TestUpgradeStatisticsPlan$' "$file") != 3 ||
+        $(grep -c '^PLANLOG --- PASS: TestUpgradeStatisticsPlan (' "$file") != 3 ||
+        $(grep -c '^PLANLOG PLAN DATA ' "$file") != 24 ||
+        $(grep -c '^PLAN coverage ' "$file") != 6 ]] ||
+        grep -Eq '^PLANLOG .*(SKIP|TODO|PENDING)' "$file"; then
+        plan_status=1
+    fi
+}
+
 prepare() {
     local file
     mkdir "$dir/image/stats-copy"
     for file in run.sh checks.sh criteria.sh guard.sql seed.sql snapshot.sql bytes.sql plans.sql; do
         cp "$base/$file" "$dir/image/stats-copy/"
     done
+    cp "$base/plan.sh" "$dir/image/stats-copy/"
     cat >"$dir/image/Dockerfile" <<'DOCKER'
 FROM pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
 
@@ -67,6 +99,7 @@ RUN set -eu; \
     /usr/lib/postgresql/"$SOURCE"/bin/postgres --version
 
 COPY stats-copy/ /opt/study/stats-copy/
+COPY plan.test /opt/study/plan.test
 USER postgres
 WORKDIR /var/lib/postgresql
 ENTRYPOINT ["/usr/bin/sleep", "300"]
@@ -105,7 +138,9 @@ trial() {
     launch "$mode" "$folder"
     echo "CHECK begin PG$major statistics trial $mode"
     timeout --kill-after=15 210 docker exec "$id" \
-        bash /opt/study/stats-copy/run.sh "$major" "$mode" || result=$?
+        bash /opt/study/stats-copy/run.sh "$major" "$mode" "$fingerprint" \
+        | tee "$folder/trial.log" || result=$?
+    score_plan "$folder/trial.log"
     echo "CHECK end PG$major statistics trial $mode rc=$result"
     retire
     if (( result != 0 )); then status=1; fi
@@ -113,9 +148,13 @@ trial() {
 
 trap cleanup EXIT
 echo "CHECK commit $candidate run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT"
+compile_plan
 prepare
 status=0
+plan_status=0
 trial default
 trial omitted
 echo "CHECK both trials finished PG$major status=$status"
+echo "PLAN summary PG$major status=$plan_status"
+if (( plan_status )); then exit 1; fi
 exit "$status"

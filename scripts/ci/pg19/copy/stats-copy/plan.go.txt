@@ -1,0 +1,216 @@
+// The launcher supplies observations from an isolated trial, never connection data.
+package trial
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	u "github.com/pg-sage/sidecar/internal/upgradecheck"
+)
+
+type request struct {
+	Name     string
+	Major    int
+	Method   string
+	Provider string
+}
+
+type reading struct {
+	Want     request
+	Source   int
+	Target   int
+	Method   string
+	Provider string
+	Database string
+	Outcome  string
+	Steps    []u.ChecklistStep
+	Hash     string
+}
+
+const checkSource = `SELECT
+    current_database()='stats_lab' AND current_setting('transaction_read_only')='on'
+    AND current_setting('port')='56078' AND current_setting('listen_addresses')=''
+    AND current_setting('unix_socket_directories')='/var/lib/postgresql/astra-stats/socket'
+    AND current_setting('data_directory')='/var/lib/postgresql/astra-stats/source'
+    AND inet_server_addr() IS NULL AND inet_client_addr() IS NULL,
+    system_identifier::text, current_setting('server_version_num')::int/10000
+    FROM pg_catalog.pg_control_system()`
+
+func openTrial(t *testing.T, ctx context.Context) (*pgxpool.Pool, int) {
+	t.Helper()
+	id := os.Getenv("SAMPLE_CLUSTER")
+	mode := os.Getenv("SAMPLE_TRANSFER")
+	stage := os.Getenv("SAMPLE_STAGE")
+	major, err := strconv.Atoi(os.Getenv("SAMPLE_SOURCE"))
+	if err != nil || major < 14 || major > 18 ||
+		!regexp.MustCompile("^[1-9][0-9]{18}$").MatchString(id) ||
+		(mode != "default" && mode != "omitted") ||
+		(stage != "before" && stage != "between" && stage != "fallback") {
+		t.Fatal("expected an offline source trial")
+	}
+	const socket = "host=/var/lib/postgresql/astra-stats/socket port=56078 user=postgres " +
+		"dbname=stats_lab sslmode=disable default_transaction_read_only=on pool_max_conns=2"
+	pool, err := pgxpool.New(ctx, socket)
+	if err != nil {
+		t.Fatalf("configure the private trial socket: %T", err)
+	}
+	t.Cleanup(pool.Close)
+	var local bool
+	var actual string
+	var pg int
+	err = pool.QueryRow(ctx, checkSource).Scan(&local, &actual, &pg)
+	if err != nil || !local || actual != id || pg != major {
+		t.Fatalf("source identity or read-only state changed: %T", err)
+	}
+	fmt.Printf("PLAN SOURCE PG%d %s %s %s\n", pg, mode, stage, actual)
+	return pool, pg
+}
+
+func readPlan(ctx context.Context, pool *pgxpool.Pool, q request) reading {
+	target := u.Target{Major: q.Major, Method: q.Method, Provider: q.Provider}
+	b, err := u.BuildBrief(ctx, pool, target, u.BriefOptions{})
+	r := reading{Want: q, Database: b.Database, Source: b.Source.Major, Target: b.Target.Major,
+		Method: b.Method, Provider: b.Provider, Steps: b.Checklist, Hash: b.Hash, Outcome: "plan"}
+	if err != nil {
+		r.Outcome = fmt.Sprintf("error %T", err)
+		if errors.Is(err, u.ErrInvalidTarget) && reflect.DeepEqual(b, u.Brief{}) {
+			r.Outcome = "invalid"
+		}
+	}
+	return r
+}
+
+func wantStats(r reading) string {
+	end := r.Steps[6]
+	words := end.Detail
+	if r.Target != 19 {
+		if strings.Contains(words, "--missing-stats-only") || !strings.Contains(words, "to 18") {
+			return "earlier target"
+		}
+		return ""
+	}
+	if end.Owner != "operator" {
+		return "operator"
+	}
+	for _, cue := range []string{"PostgreSQL 19", "estimated", "actual", "before switching traffic"} {
+		if !strings.Contains(words, cue) {
+			return cue
+		}
+	}
+	if strings.Contains(words, "PostgreSQL 18") || strings.Contains(words, "to 18") {
+		return "old destination"
+	}
+	if r.Method != u.PGUpgrade {
+		if !strings.Contains(words, "ANALYZE") || strings.Contains(words, "pg_upgrade") ||
+			strings.Contains(words, "vacuumdb") {
+			return "logical path"
+		}
+		return ""
+	}
+	if !strings.Contains(words, "stale") || !strings.Contains(words, "incomplete") {
+		return "transfer limits"
+	}
+	if r.Provider != "self-managed" {
+		if !strings.Contains(words, "provider") || strings.Contains(words, "vacuumdb") {
+			return "provider path"
+		}
+		return ""
+	}
+	return sequence(words)
+}
+
+func sequence(words string) string {
+	first := "vacuumdb --all --analyze-in-stages --missing-stats-only"
+	last := "vacuumdb --all --analyze-only"
+	seen := -1
+	for _, cue := range []string{"host and port", first, last, "estimated", "actual"} {
+		if strings.Count(words, cue) != 1 || strings.Index(words, cue) <= seen {
+			return "order " + cue
+		}
+		seen = strings.Index(words, cue)
+	}
+	if strings.Count(words, "vacuumdb") != 2 || !strings.Contains(words, "--no-statistics") ||
+		!strings.Contains(words, "first pass") {
+		return "both passes"
+	}
+	return ""
+}
+
+func inspect(t *testing.T, pg int, r reading) {
+	t.Helper()
+	body, err := json.Marshal(r)
+	if err != nil {
+		t.Fatalf("encode report: %v", err)
+	}
+	fmt.Printf("PLAN DATA %s\n", body)
+	q := r.Want
+	if q.Major <= pg || q.Major > 19 {
+		if r.Outcome != "invalid" {
+			t.Errorf("%s should refuse a wrong destination", q.Name)
+		}
+		return
+	}
+	method := q.Method
+	if method == "" {
+		method = u.PGUpgrade
+	}
+	if r.Outcome != "plan" || r.Source != pg || r.Target != q.Major ||
+		r.Method != method || r.Provider != q.Provider || r.Database != "stats_lab" ||
+		!regexp.MustCompile("^[0-9a-f]{64}$").MatchString(r.Hash) || len(r.Steps) != 7 {
+		t.Errorf("incomplete %s response", q.Name)
+		return
+	}
+	for i, name := range []string{"rehearsal", "cutover", "post_upgrade"} {
+		step := r.Steps[i+4]
+		if step.Step != name || step.Order != i+5 || (i < 2 && step.Owner != "operator") {
+			t.Errorf("unexpected %s position or owner", name)
+		}
+	}
+	isCopy := r.Target == 19 && method == u.PGUpgrade
+	if isCopy != strings.Contains(r.Steps[4].Detail, "pg_column_compression") ||
+		!strings.Contains(r.Steps[5].Detail, "pg_sage does not run it") {
+		t.Errorf("wrong %s rehearsal or cutover", q.Name)
+	}
+	if issue := wantStats(r); issue != "" {
+		t.Errorf("statistics %s: %s", q.Name, issue)
+	}
+}
+
+func TestUpgradeStatisticsPlan(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+	defer cancel()
+	pool, pg := openTrial(t, ctx)
+	if b, err := u.BuildBrief(ctx, nil, u.Target{}, u.BriefOptions{}); !errors.Is(err, u.ErrNoPool) ||
+		!reflect.DeepEqual(b, u.Brief{}) {
+		t.Fatal("expected no plan and ErrNoPool on missing input")
+	}
+	const self = "self-managed"
+	out := make(chan reading, 1)
+	go func() {
+		out <- readPlan(ctx, pool, request{"physical", 19, u.PGUpgrade, self})
+	}()
+	implicit := readPlan(ctx, pool, request{"default", 19, "", self})
+	explicit := <-out
+	inspect(t, pg, explicit)
+	inspect(t, pg, implicit)
+	if implicit.Hash != explicit.Hash || !reflect.DeepEqual(implicit.Steps, explicit.Steps) {
+		t.Error("inconsistent concurrent plans")
+	}
+	for _, q := range []request{
+		{"logical", 19, u.Logical, self}, {"blue", 19, u.BlueGreen, self},
+		{"managed", 19, u.PGUpgrade, "rds"}, {"unknown", 19, u.PGUpgrade, ""},
+		{"prior", 18, u.PGUpgrade, self}, {"future", 20, u.PGUpgrade, self},
+	} {
+		inspect(t, pg, readPlan(ctx, pool, q))
+	}
+}
