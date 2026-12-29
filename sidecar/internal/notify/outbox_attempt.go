@@ -15,6 +15,9 @@ const reminderScanLimit = 100
 func (d *Dispatcher) attempt(ctx context.Context, e OutboxEntry, now time.Time) string {
 	evt, ch, sender, err := d.entryTarget(ctx, e)
 	if err != nil {
+		if queuedSubscription(e) {
+			return d.finishOpeningLookup(ctx, e, evt, err)
+		}
 		return d.finish(ctx, e, now, err)
 	}
 	if recoveryPage(evt) {
@@ -79,10 +82,7 @@ func (d *Dispatcher) entryTarget(
 	return evt, ch, sender, nil
 }
 
-// finish writes the outcome of one attempt that ended with err.
-func (d *Dispatcher) finish(
-	ctx context.Context, e OutboxEntry, now time.Time, err error,
-) string {
+func attemptOutcome(e OutboxEntry, now time.Time, err error) AttemptOutcome {
 	o := AttemptOutcome{Status: "sent", Attempts: e.Attempts + 1, NextAttemptAt: now}
 	if err != nil {
 		o.LastError = RedactError(err).Error()
@@ -91,6 +91,14 @@ func (d *Dispatcher) finish(
 			o.Status, o.NextAttemptAt = "pending", now.Add(retryDelay(err, o.Attempts))
 		}
 	}
+	return o
+}
+
+// finish writes the outcome of one attempt that ended with err.
+func (d *Dispatcher) finish(
+	ctx context.Context, e OutboxEntry, now time.Time, err error,
+) string {
+	o := attemptOutcome(e, now, err)
 	if ferr := d.outbox.FinishAttempt(ctx, e.ID, o); ferr != nil {
 		d.logFn("ERROR", "notification outbox entry %d: record %s: %v", e.ID, o.Status, ferr)
 	}

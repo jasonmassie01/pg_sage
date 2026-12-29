@@ -22,7 +22,6 @@ type interruptedSubscription struct {
 type subscriptionState struct {
 	storedEvent
 	Interrupted []interruptedSubscription `json:"interrupted_subscriptions,omitempty"`
-	Resumed     bool                      `json:"subscription_resumed,omitempty"`
 }
 
 func (v interruptedSubscription) severity() string {
@@ -80,47 +79,76 @@ func (s *ScheduleStep) carrySubscriptions(cur *NotifyState,
 	if err := json.Unmarshal(cur.Payload, &old); err != nil {
 		return err
 	}
-	next := subscriptionState{storedEvent: storedEvent(e)}
+	next := subscriptionState{storedEvent: storedEvent(e), Interrupted: old.Interrupted}
 	queued, _ := e.Data["subscription_queued_at"].(string)
 	now, err := time.Parse(time.RFC3339Nano, queued)
 	if err != nil {
 		return err
 	}
-	for _, v := range old.Interrupted {
-		if !now.Before(v.Queued.Add(24 * time.Hour)) {
-			continue
-		}
-		if v.matches(e, now) {
-			if err := s.resumeSubscription(e, v); err != nil {
-				return err
-			}
-		} else {
-			next.Interrupted = append(next.Interrupted, v)
-		}
-	}
+	// An ordinary source replay can arrive before the return scan. Include
+	// matching pending attempts in the same decision as past interruptions.
 	if s.CancelPending && interruptibleOpening(Event(old.storedEvent)) {
-		if err := next.interruptPending(pending, now); err != nil {
+		if _, err := next.interruptPending(pending, now, false); err != nil {
 			return err
 		}
 	}
-	if len(next.Interrupted) > 0 {
-		s.State.Payload, err = json.Marshal(next)
+	return s.resumeSubscription(next, now)
+}
+
+// Match before inserting an ordinary replay. The original outbox row
+// remains authoritative for attempts, retry deadlines and terminal receipts.
+func (s *ScheduleStep) resumeSubscription(next subscriptionState, now time.Time) error {
+	e := Event(next.storedEvent)
+	keep := next.Interrupted[:0]
+	for _, v := range next.Interrupted {
+		if !now.Before(v.Queued.Add(24 * time.Hour)) {
+			continue
+		}
+		if !v.matches(e, now) {
+			keep = append(keep, v)
+			continue
+		}
+		e.Data["subscription_queued_at"] = v.Queued.UTC().Format(time.RFC3339Nano)
+		payload, err := encodeEvent(e)
+		if err != nil {
+			return err
+		}
+		s.Entry.ID = v.OutboxID
+		s.Entry.Payload, s.State.Payload = payload, payload
 	}
+	if len(keep) == 0 {
+		return nil
+	}
+	next.Interrupted = keep
+	payload, err := json.Marshal(next)
+	s.State.Payload = payload
 	return err
 }
 
 func (s *subscriptionState) interruptPending(pending func() ([]OutboxEntry, error),
-	now time.Time) error {
+	now time.Time, closing bool) (bool, error) {
 	rows, err := pending()
 	if err != nil {
-		return err
+		return false, err
 	}
+	var own bool
 	for _, row := range rows {
-		if err := s.interrupt(row, now, false); err != nil {
-			return err
+		if row.Payload == nil {
+			continue
 		}
+		e, err := decodeEvent(row.Payload)
+		if err != nil {
+			return false, err
+		}
+		if sameSubscriptionEpisode(Event(s.storedEvent), e) {
+			own = true
+			if closing || s.Severity != e.Severity {
+				continue // A close or escalation retires the earlier trigger.
+			}
+		}
+		s.remember(row.ID, e, now)
 	}
-	return nil
+	return own, nil
 }
 
 func queuedSubscription(row OutboxEntry) bool {
@@ -138,10 +166,15 @@ func (s *ScheduleStep) interruptClaim(cur *NotifyState, row OutboxEntry) error {
 	if err := json.Unmarshal(cur.Payload, &state); err != nil {
 		return err
 	}
-	before := len(state.Interrupted)
-	if err := state.interrupt(row, row.NextAttemptAt, s.State != nil); err != nil {
+	e, err := decodeEvent(row.Payload)
+	if err != nil {
 		return err
 	}
+	if s.State == nil && sameSubscriptionEpisode(Event(state.storedEvent), e) {
+		return nil // A concurrent close or escalation of this same finding wins.
+	}
+	before := len(state.Interrupted)
+	state.remember(row.ID, e, row.NextAttemptAt)
 	if len(state.Interrupted) == before {
 		return nil
 	}
@@ -154,47 +187,22 @@ func (s *ScheduleStep) interruptClaim(cur *NotifyState, row OutboxEntry) error {
 	return err
 }
 
-func (s *subscriptionState) interrupt(row OutboxEntry, now time.Time, active bool) error {
-	if row.Payload == nil {
-		return nil
-	}
-	e, err := decodeEvent(row.Payload)
-	if err != nil {
-		return err
-	}
+func (s *subscriptionState) remember(id int64, e Event, now time.Time) {
 	r, ok := subscriptionStamp(e)
 	raw, _ := e.Data["subscription_queued_at"].(string)
 	at, err := time.Parse(time.RFC3339Nano, raw)
 	if !ok || !interruptibleOpening(e) || err != nil ||
 		!now.Before(at.Add(24*time.Hour)) {
-		return nil
-	}
-	// A concurrent close or escalation of this same finding takes precedence.
-	if !active && sameSubscriptionEpisode(Event(s.storedEvent), e) {
-		return nil
+		return
 	}
 	for _, held := range s.Interrupted {
 		if held.matches(e, now) {
-			return nil
+			return
 		}
 	}
 	s.Interrupted = append(s.Interrupted, interruptedSubscription{
-		OutboxID: row.ID, ID: r.ID, Created: r.CreatedAt, Severity: e.Severity, Queued: at,
+		OutboxID: id, ID: r.ID, Created: r.CreatedAt, Severity: e.Severity, Queued: at,
 	})
-	return nil
-}
-
-// Reactivate the same outbox ID. Its row remains the only authority for
-// attempts, retry deadlines and terminal receipts across every return.
-func (s *ScheduleStep) resumeSubscription(e Event, v interruptedSubscription) error {
-	e.Data["subscription_queued_at"] = v.Queued.UTC().Format(time.RFC3339Nano)
-	payload, err := json.Marshal(subscriptionState{storedEvent: storedEvent(e), Resumed: true})
-	if err != nil {
-		return err
-	}
-	s.Entry.ID = v.OutboxID
-	s.Entry.Payload, s.State.Payload = payload, payload
-	return nil
 }
 
 // A failed transport can return an older trigger to pending while another

@@ -106,7 +106,7 @@ func (d *Dispatcher) guardOpening(ctx context.Context, row OutboxEntry, e Event,
 			status = "cancelled"
 			row.LastError = "Opening expired. Check the latest subscription reading."
 		case status == "":
-			return confirmResumedClaim(row, &status)
+			return confirmOpening(row, &status)
 		case e.Data["reminder"] == true:
 			status = "cancelled"
 		default:
@@ -127,4 +127,34 @@ func (d *Dispatcher) guardOpening(ctx context.Context, row OutboxEntry, e Event,
 		return "failed"
 	}
 	return status
+}
+
+// A lookup error precedes transport. Only the live lease may write that
+// result. A displaced retry keeps its budget on the same interrupted row.
+func (d *Dispatcher) finishOpeningLookup(ctx context.Context, row OutboxEntry,
+	e Event, cause error) string {
+	key := StateKey{Database: row.Database, DedupKey: row.DedupKey, ChannelID: row.ChannelID}
+	o := attemptOutcome(row, d.clock(), cause)
+	_, err := d.outbox.Schedule(ctx, key, func(cur *NotifyState) ScheduleStep {
+		if !row.claimedUntil.IsZero() && !d.clock().Before(row.claimedUntil) {
+			row.Status = "cancelled"
+			return ScheduleStep{}
+		}
+		_, active := subscriptionStart(cur, row, e)
+		row.Status, row.Attempts = o.Status, o.Attempts
+		row.NextAttemptAt, row.LastError = o.NextAttemptAt, o.LastError
+		if row.Status == "pending" && !active {
+			row.Status = "cancelled"
+		}
+		return ScheduleStep{returnClaim: &row}
+	})
+	if err != nil {
+		d.logFn("ERROR", "record subscription lookup for alert %d: %v", row.ID, err)
+		return "failed"
+	}
+	if row.Status == "failed" {
+		d.logFn("ERROR", "subscription alert %d stopped after %d attempts: %s",
+			row.ID, row.Attempts, row.LastError)
+	}
+	return row.Status
 }

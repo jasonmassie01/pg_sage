@@ -126,13 +126,15 @@ func applyStep(ctx context.Context, tx pgx.Tx, key StateKey, step ScheduleStep) 
 	}
 	if held := step.returnClaim; held != nil {
 		tag, err := tx.Exec(ctx, `/* pg_sage */ UPDATE sage.notification_outbox
-			SET status=$2, next_attempt_at=$3, last_error=NULLIF($4,''), claimed_until=NULL
+			SET status=$2, next_attempt_at=$3, last_error=NULLIF($4,''), claimed_until=NULL,
+			    attempts=$6
 			WHERE id=$1 AND status='sending' AND claimed_until=$5`,
-			held.ID, held.Status, held.NextAttemptAt, held.LastError, held.claimedUntil)
+			held.ID, held.Status, held.NextAttemptAt, held.LastError, held.claimedUntil, held.Attempts)
 		if err != nil {
 			return fmt.Errorf("return held alert: %w", err)
 		}
 		if tag.RowsAffected() == 0 {
+			held.Status = "cancelled"
 			return nil // The owner of a newer lease decides the channel state.
 		}
 	}
@@ -158,7 +160,7 @@ func applyStep(ctx context.Context, tx pgx.Tx, key StateKey, step ScheduleStep) 
 		}
 	}
 	if step.Entry != nil {
-		if step.Entry.ID != 0 && resumedOpening(*step.Entry) {
+		if step.Entry.ID != 0 && queuedSubscription(*step.Entry) {
 			return reactivateOpening(ctx, tx, *step.Entry)
 		}
 		return insertEntry(ctx, tx, *step.Entry)

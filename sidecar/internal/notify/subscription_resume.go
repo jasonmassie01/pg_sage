@@ -26,25 +26,11 @@ func (s *ScheduleStep) closeSubscription(cur *NotifyState,
 		return nil
 	}
 	s.CancelPending, s.preserveClosures = true, true
-	rows, err := pending()
+	// The close can itself be deferred. Use the next review's clock
+	// to exclude expired openings, never a future release time.
+	own, err := state.interruptPending(pending, time.Time{}, true)
 	if err != nil {
 		return err
-	}
-	var own bool
-	for _, row := range rows {
-		e, err := decodeEvent(row.Payload)
-		if err != nil {
-			return err
-		}
-		if sameSubscriptionEpisode(Event(state.storedEvent), e) {
-			own = true
-			continue
-		}
-		// The close can itself be deferred. Use the next review's clock
-		// to exclude expired openings, never a future release time.
-		if err := state.interrupt(row, time.Time{}, false); err != nil {
-			return err
-		}
 	}
 	if own && s.Closing && s.Entry != nil {
 		if err := combinedClose(s); err != nil {
@@ -54,11 +40,6 @@ func (s *ScheduleStep) closeSubscription(cur *NotifyState,
 	s.Closing = false // The opening and closure were reconciled together.
 	s.State.Payload, err = json.Marshal(state)
 	return err
-}
-
-func resumedOpening(row OutboxEntry) bool {
-	return row.Event == "finding_opened" &&
-		bytes.Contains(row.Payload, []byte(`"subscription_resumed"`))
 }
 
 // A new policy release replaces an evidence hold. A transport retry must
@@ -81,7 +62,7 @@ func reactivateOpening(ctx context.Context, tx pgx.Tx, e OutboxEntry) error {
 }
 
 func (m *MemoryStore) prepareResumption(e *OutboxEntry) (int, error) {
-	if e == nil || e.ID == 0 || !resumedOpening(*e) {
+	if e == nil || e.ID == 0 || !queuedSubscription(*e) {
 		return -1, nil
 	}
 	for i, old := range m.outbox {
@@ -99,16 +80,16 @@ func (m *MemoryStore) prepareResumption(e *OutboxEntry) (int, error) {
 	return -1, fmt.Errorf("subscription opening %d is no longer resumable", e.ID)
 }
 
-// A result for an older lease may have completed this row after the new
-// claim. Check before transport, while scheduling still holds the route.
+// A result for an older lease may have completed the original or resumed
+// row. Check before transport, while scheduling still holds the route.
 type openingClaim struct {
 	id     int64
 	until  time.Time
 	status *string
 }
 
-func confirmResumedClaim(row OutboxEntry, status *string) ScheduleStep {
-	if !resumedOpening(row) {
+func confirmOpening(row OutboxEntry, status *string) ScheduleStep {
+	if !queuedSubscription(row) {
 		return ScheduleStep{}
 	}
 	return ScheduleStep{confirm: &openingClaim{row.ID, row.claimedUntil, status}}
@@ -120,7 +101,7 @@ func (c *openingClaim) check(ctx context.Context, tx pgx.Tx) error {
 		SELECT status='sending' AND claimed_until IS NOT DISTINCT FROM $2::timestamptz
 		FROM sage.notification_outbox WHERE id=$1 FOR UPDATE`, c.id, c.until).Scan(&active)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("check resumed subscription opening %d: %w", c.id, err)
+		return fmt.Errorf("check subscription opening %d: %w", c.id, err)
 	}
 	if !active {
 		*c.status = "cancelled"

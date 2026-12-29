@@ -33,8 +33,9 @@ func (s *PoolStore) Enqueue(ctx context.Context, e OutboxEntry) error {
 	return insertEntry(qctx, s.pool, e)
 }
 
-// A resumed opening keeps its original id but rejoins the back of its route.
-// Existing closures retain FIFO order, including those waiting on a retry.
+// Keep closures and live leases first in FIFO order. A different opening's
+// transport retry can arrive after a return, so order pending subscription
+// triggers by release time before breaking ties with their original IDs.
 const claimDueSQL = `/* pg_sage */ UPDATE sage.notification_outbox o
 		SET status = 'sending', claimed_until = $1::timestamptz + $3::interval
 		WHERE o.id IN (
@@ -45,10 +46,12 @@ const claimDueSQL = `/* pg_sage */ UPDATE sage.notification_outbox o
 		        WHERE prior.channel_id=n.channel_id
 		          AND prior.status IN ('pending','sending')
 		          AND ((prior.database=n.database AND prior.dedup_key=n.dedup_key
-		            AND (prior.status='pending' AND prior.event='finding_opened'
-		                 AND prior.payload ? 'subscription_resumed', prior.id)
-		              < (n.status='pending' AND n.event='finding_opened'
-		                 AND n.payload ? 'subscription_resumed', n.id))
+		            AND (CASE WHEN prior.status='pending' AND prior.event='finding_opened'
+		                      AND prior.payload->'data' ? 'subscription_queued_at'
+		                      THEN prior.next_attempt_at ELSE '-infinity'::timestamptz END, prior.id)
+		              < (CASE WHEN n.status='pending' AND n.event='finding_opened'
+		                      AND n.payload->'data' ? 'subscription_queued_at'
+		                      THEN n.next_attempt_at ELSE '-infinity'::timestamptz END, n.id))
 		            OR (prior.id<n.id AND prior.event='summary'
 		                AND n.event IN ('finding_resolved','incident_resolved'))))
 		     ORDER BY next_attempt_at, id
@@ -104,7 +107,7 @@ func (s *PoolStore) FinishAttempt(ctx context.Context, id int64, o AttemptOutcom
 	// the entry. Reconcile that case under the channel lock. Never undo a send.
 	const ordinary = finishAttemptSQL + ` AND (event <> 'finding_opened'
 		OR NOT COALESCE(payload->'data' ? 'subscription_queued_at',false)
-		OR (status='sending' AND ($2<>'pending' OR NOT (payload ? 'subscription_resumed'))))`
+		OR (status='sending' AND $2<>'pending'))`
 	tag, err := s.pool.Exec(qctx, ordinary, id, o.Status, o.Attempts, o.NextAttemptAt, o.LastError)
 	if err != nil {
 		return fmt.Errorf("finish notification %d: %w", id, err)
