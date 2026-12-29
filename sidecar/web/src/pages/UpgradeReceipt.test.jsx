@@ -68,7 +68,9 @@ it('R02 identifies a matching revision without claiming another save', async () 
 
 it('R03 keeps the result after a failed save and never renders a receipt', async () => {
   await read({ store_error: 'fixture write unavailable' })
-  expect(screen.getByRole('status')).toHaveTextContent(/could not save/i)
+  const warning = screen.getByRole('status')
+  expect(warning).toHaveTextContent(/could not confirm whether this report was saved/i)
+  expect(warning).not.toHaveTextContent(/could not save|saved as|reused/i)
   expect(document.body).not.toHaveTextContent(/731|fixture write unavailable/)
   expect(document.body).toHaveTextContent(/no blockers found/i)
 })
