@@ -39,12 +39,13 @@ the binding's hash, never the table; the table name stays in the sidecar's
 
 ```sh
 cd sidecar
-SAGE_TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable' \
-  go test -count=1 -v -timeout 30m -run TestPGIncidentBench ./sre-bench/
+: "${SAGE_TEST_DATABASE_URL:?Export a URL for a disposable test cluster first}"
+SAGE_BENCH_RUN=1 go test -cover -count=1 -v -timeout 30m -run '^TestPGIncidentBench$' ./sre-bench/
 ```
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `SAGE_BENCH_RUN` | unset | Set to `1` to run the full benchmark on a disposable cluster. |
 | `SAGE_BENCH_REPEATS` | `1` | How many times each scenario runs (1 to 10). Run-to-run consistency needs at least 2. With both live arms, one repeat of every family takes about 25 minutes (PostgreSQL 17, Docker); the bench budgets 30 s per scenario and repeat. Raise `go test -timeout` accordingly, or split the run with `SAGE_BENCH_FAMILIES` as CI does. |
 | `SAGE_BENCH_MIN_RUNS_PER_FAMILY` | unset | Minimum scored top-1 runs for each gated family. |
 | `SAGE_BENCH_EXPECTED` | unset | Path to the required scenario manifest. |

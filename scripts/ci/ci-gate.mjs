@@ -58,22 +58,28 @@ export function requireRelease(tag, comprehension, runs, sha) {
   return true;
 }
 
-// Release evidence and tag promotion must agree on what a complete PG19 run proves.
-export const pg19IntegrationSteps = Object.freeze([
-  'Start and verify PostgreSQL 19', 'Integration tests (race detector)',
-  'Sidecar end-to-end tests', 'Skip budget', 'Coverage floors', 'Remove PostgreSQL 19',
-]);
+const ciServer = 'Check the PostgreSQL server (CI image)';
+const pg19Server = ['Start and verify PostgreSQL 19', 'Remove PostgreSQL 19'];
+
+// Historical proof and promotion must require the same checks on each major.
+export function integrationSteps(name) {
+  const full = name === 'test';
+  const major = /^integration-matrix \((14|15|16|18|19)\)$/.exec(name)?.[1];
+  if (!full && !major) return name.startsWith('integration-matrix') ? [] : undefined;
+  const race = full ? 'Unit and integration tests (race detector)' :
+    'Integration tests (race detector)';
+  const journeys = full || major === '19' ? ['Sidecar end-to-end tests', 'Coverage floors'] : [];
+  return [...(major === '19' ? pg19Server : [ciServer]), race, 'Skip budget', ...journeys];
+}
 
 // Count identities and their actual steps. A green wrapper can have skipped its work.
 function expectedLegs() {
   const legs = new Map();
   const shards = ['core-a', 'core-b', 'reactive-a', 'reactive-b', 'runway-a', 'runway-b'];
   for (const pg of [14, 15, 16, 17, 18, 19]) {
-    const server = pg === 19 ? ['Start and verify PostgreSQL 19', 'Remove PostgreSQL 19'] :
-      ['Check the PostgreSQL server (CI image)'];
-    if (pg === 19) legs.set('integration-matrix (19)', pg19IntegrationSteps);
-    else if (pg !== 17) legs.set('integration-matrix (' + pg + ')',
-      [...server, 'Integration tests (race detector)', 'Skip budget']);
+    const server = pg === 19 ? pg19Server : [ciServer];
+    const name = pg === 17 ? 'test' : 'integration-matrix (' + pg + ')';
+    legs.set(name, integrationSteps(name));
     legs.set('safety-bench (' + pg + ')', [...server, 'AgentSafetyBench']);
     for (const shard of shards) {
       legs.set('bench (' + pg + ', ' + shard + ')', [...server, 'PGIncidentBench (' + shard + ')']);
@@ -88,7 +94,6 @@ export function requireJobs(jobs) {
       ' proof. Run gh workflow run ci.yml --ref <tag or branch>');
   };
   const required = expectedLegs();
-  required.set('test', ['Unit and integration tests (race detector)']);
   required.set('app', ['Run wired checks and both first-hour journeys']);
   for (const name of ['lint', 'security', 'container-health', 'helm-chart', 'alert-rules',
     'test-arm64', 'web-e2e-full', 'agent-servers', 'perfgate', 'windows-key-files']) {
@@ -97,7 +102,7 @@ export function requireJobs(jobs) {
   for (const job of jobs) {
     const steps = required.get(job.name);
     if (!steps) {
-      if (/^(?:bench|safety-bench|integration-matrix)(?: |$)/.test(job.name)) {
+      if (/^(?:test|bench|safety-bench|integration-matrix)(?: |$)/.test(job.name)) {
         missing('unique matrix job ' + job.name);
       }
       continue;
