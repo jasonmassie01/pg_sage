@@ -36,7 +36,9 @@ const routineSettingsSQL = storedSettingsStart + ` SELECT v.raw, 'routine',
  FROM pg_catalog.pg_proc p
  JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
  CROSS JOIN LATERAL pg_catalog.unnest(p.proconfig) v(raw)
- WHERE p.proconfig IS NOT NULL` + storedSettingsEnd
+ WHERE p.proconfig IS NOT NULL
+   AND n.oid <> pg_catalog.pg_my_temp_schema()
+   AND NOT pg_catalog.pg_is_other_temp_schema(n.oid)` + storedSettingsEnd
 
 // Return one example of each incompatible setting before filling the
 // sample. Each read is limited to the small, version-specific name list.
