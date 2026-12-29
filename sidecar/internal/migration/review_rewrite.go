@@ -90,19 +90,14 @@ func guardedRewrite(sr StatementReview, risks []*DDLRisk, note string) (string, 
 		return "", joinNote(note, "No guarded rewrite: the statement holds a string "+
 			"literal, which lint redacts; apply the safe alternative by hand.")
 	}
-	body := ""
-	for _, r := range risks {
-		if body = ruleRewrite(r.RuleID, sr.Statement); body != "" {
-			break
-		}
-	}
+	body, validate := firstRewrite(sr.Statement, risks)
 	if body == "" && !sr.LockTimeoutMissing {
 		return "", note
 	}
 	if body == "" {
 		body = sr.Statement + ";"
 	}
-	if strings.Contains(body, " VALIDATE CONSTRAINT ") {
+	if validate {
 		note = joinNote(note, "Run each statement separately with autocommit. "+
 			"Commit the added constraint before validation to release the stronger lock.")
 		body = "-- Commit each statement separately before running the next one.\n" + body
@@ -111,6 +106,23 @@ func guardedRewrite(sr StatementReview, risks []*DDLRisk, note string) (string, 
 		body = guardLockTimeout + "\n" + body
 	}
 	return body, note
+}
+
+// Only an actual multi-phase rewrite needs separate commits. The same
+// words in a quoted identifier or a commented backfill are inert.
+func firstRewrite(stmt string, risks []*DDLRisk) (body string, validate bool) {
+	for _, r := range risks {
+		body = ruleRewrite(r.RuleID, stmt)
+		if body == "" {
+			continue
+		}
+		switch r.RuleID {
+		case "ddl_constraint_not_valid", "ddl_fk_not_valid", "ddl_set_not_null":
+			return body, true
+		}
+		return body, false
+	}
+	return "", false
 }
 
 func joinNote(note, more string) string {
