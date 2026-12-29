@@ -63,6 +63,7 @@ all TestPG19PartialBriefChecklist
 all TestPG19PlanSettingsVisibility
 all TestPG19PublicationBounds
 all TestPG19PublicationJudge
+all TestPG19PublicationListGenerated
 all TestPG19PublicationOverlap
 all TestPG19PublicationPartition
 all TestPG19PublicationReadiness
