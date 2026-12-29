@@ -225,9 +225,10 @@ SQL
 
 sample() {
   local filter status=0
-  printf '%s\n' TestPG19BriefPage > "$dir/started"
+  printf '%s\n' TestPG19BriefPage TestPG19HandoffBounds TestPG19HandoffRead \
+    TestPG19HandoffWeb > "$dir/started"
   cd sidecar
-  filter='^TestPG19BriefPage$'
+  filter='^TestPG19(BriefPage|HandoffBounds|HandoffRead|HandoffWeb)$'
   go version
   go test -cover -count=1 -json -coverprofile="$dir/cover.out" -timeout 8m \
     -p 2 -parallel 2 -run "$filter" ./internal/api \
@@ -248,6 +249,7 @@ sample() {
       "$dir/events.log" >/dev/null; then status=1; fi
   show_layout
   go tool cover -func="$dir/cover.out" | grep -E '/api/upgrade|^total:'
+  if (( web_result != 0 )); then status=1; fi
   return "$status"
 }
 
@@ -327,7 +329,32 @@ show_layout() {
   done
 }
 
+handoff_probes() {
+  local folder=scripts/ci/pg19 file source
+  for file in brief_handoff_test brief_handoff_read_test brief_handoff_web_test; do
+    source="sidecar/internal/api/$file.go"
+    [[ ! -e "$source" && ! -L "$source" ]]
+    cp "$folder/$file.go.txt" "$source"
+  done
+  source=sidecar/web/brief-handoff.mjs
+  [[ ! -e "$source" && ! -L "$source" ]]
+  cp "$folder/brief-handoff.mjs" "$source"
+  if (( major != 18 )); then return 0; fi
+  local status=0
+  (
+    cd sidecar/web
+    ./node_modules/.bin/vitest run --reporter=json --outputFile="$dir/ui.json" \
+      src/pages/UpgradeHandoff.test.jsx src/pages/UpgradeMethods.test.jsx \
+      src/pages/UpgradeChoiceRefresh.test.jsx
+  ) || status=$?
+  echo "CHECK component status=$status"
+  if (( status != 0 )); then web_result=1; fi
+  node "$folder/brief-web-status.mjs" "$dir/ui.json" || web_result=1
+}
+
 build_brief_page
+web_result=0
+handoff_probes
 trap retire_pair EXIT
 start_sample
 primary_id=$member_id
