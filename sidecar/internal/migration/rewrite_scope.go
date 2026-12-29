@@ -138,6 +138,13 @@ func (s waitState) applyContext(stmt string, words scriptTokens, found []DDLClas
 		c := &found[i]
 		c.conditional = conditional
 		c.adviceNote = note
+		if locks := c.otherLocks; locks != nil {
+			s.applyContext(stmt, words, locks.targets)
+			if locks.truncated {
+				c.adviceNote = joinNote(note, "Only the first 8 lock targets were checked. "+
+					"Review the remaining tables separately.")
+			}
+		}
 		if c.TableName == "" {
 			continue
 		}

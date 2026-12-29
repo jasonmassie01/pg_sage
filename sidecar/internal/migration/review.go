@@ -210,6 +210,9 @@ func reviewLog(fn func(string, string, ...any)) func(string, string, ...any) {
 // known).
 func reviewStatement(ctx context.Context, ra *RiskAssessor, st ClassifiedStatement,
 	static bool) (StatementReview, error) {
+	if cs := st.Classifications; len(cs) != 0 && cs[0].otherLocks != nil {
+		st.Classifications = append(cs[:len(cs):len(cs)], cs[0].otherLocks.targets...)
+	}
 	sr := StatementReview{Statement: st.Statement, Status: st.Status, Verdict: VerdictSafe,
 		Hazards: []Hazard{}, Annotations: refreshAnnotations(st.refreshTarget)}
 	var errs []error

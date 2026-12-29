@@ -181,6 +181,11 @@ func regexStatement(stmt string, version int) ([]DDLClassification, bool) {
 		return nil, !reLockingKeyword.MatchString(stmt)
 	}
 	words := scriptWords(stmt)
+	if len(found) == 0 {
+		if locks := words.portableLockEvidence(stmt); len(locks) != 0 {
+			return locks, false
+		}
+	}
 	if words.take("create", "sequence") {
 		return found, provenAdditive(stmt) && validSequenceOptions(stmt)
 	}

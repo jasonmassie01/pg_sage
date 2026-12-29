@@ -31,17 +31,19 @@ func (m astMapper) swapForm(n *pg_query.Node) ([]DDLClassification, bool) {
 	return nil, false
 }
 
-// lockTable names the first relation and reports the lock the statement
-// asks for; a mode outside PostgreSQL's eight is not known.
+// Preserve the single planner rule and retain the other targets for review.
 func (m astMapper) lockTable(s *pg_query.LockStmt) ([]DDLClassification, bool) {
 	mode, ok := lockModeNames[s.GetMode()]
 	rels := s.GetRelations()
 	if !ok || len(rels) == 0 {
 		return nil, false
 	}
-	c := m.rule("ddl_lock_table", rels[0].GetRangeVar())
-	c.LockLevel = mode
-	return []DDLClassification{c}, true
+	var targets []scriptRelation
+	for _, n := range rels[:min(len(rels), maxLockTargets+1)] {
+		r := n.GetRangeVar()
+		targets = append(targets, scriptRelation{r.GetSchemaname(), r.GetRelname()})
+	}
+	return explicitLock(m.stmt, targets, mode), true
 }
 
 // dropTrigger names the trigger's table: DROP TRIGGER t ON s.tab parses
