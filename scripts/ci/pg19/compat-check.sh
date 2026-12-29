@@ -3,19 +3,18 @@
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
 [[ ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[0-9]+$ ]]
-[[ ${GITHUB_REF:-} == refs/heads/codex/pg19-upgrade-c1 ]]
+[[ ${GITHUB_REF:-} == refs/heads/codex/pg19-startup-c1 ]]
 unset SAGE_TEST_DATABASE_URL SAGE_TEST_EXCLUSIVE_URL SAGE_TEST_SECOND_CLUSTER_URL
 unset PG_SAGE_CI_CONF ASTRA_UPGRADE_PEER
 unset PGHOST PGPORT PGUSER PGDATABASE PGDATA PGOPTIONS PGSERVICE PGSERVICEFILE
 major=${PG_MAJOR:?choose a server major}
 [[ $major =~ ^1[4-9]$ ]]
-name="astra-upgrade-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-pg$major"
+name="astra-startup-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-pg$major"
 dir="$RUNNER_TEMP/$name"
 mkdir "$dir"
 label="astra.run=$name"
 port=56041
-peer=19
-if (( major == 19 )); then peer=18; fi
+peer=$major
 peer_name="astra-pair-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-pg$peer"
 peer_dir="$dir/peer"
 mkdir "$peer_dir"
@@ -136,7 +135,7 @@ start_sample() {
   export POSTGRES_PASSWORD
   docker create --cidfile "$dir/container" --pull=never --name "$name" \
     --label "$label" -p "127.0.0.1:$port:5432" -e POSTGRES_PASSWORD \
-    --shm-size=256m --tmpfs "$data:rw,size=768m" "$image"
+    --shm-size=256m --tmpfs "$data:rw,size=768m" "$image" "$@"
   id=$(<"$dir/container")
   [[ $id =~ ^[0-9a-f]{64}$ ]]
   mounts=$(docker container inspect --format '{{json .Mounts}}' "$id")
@@ -179,29 +178,17 @@ SQL
 }
 
 select_cases() {
-  local all=scripts/ci/pg19/targets.names
-  [[ $(wc -l < "$all") -eq 100 ]]
-  LC_ALL=C sort -cu "$all"
-  if grep -nEv '^(all|before18|icu) Test[A-Za-z0-9_]+$' "$all"; then return 1; fi
-  awk -v pg="$major" '
-    $1=="all" || ($1=="before18" && pg<18) ||
-       ($1=="icu" && pg>=15 && pg<18) {
-      print $2
-      next
-    }
-    { print "CHECK excluded by version " $0 > "/dev/stderr" }
-  ' "$all" | LC_ALL=C sort > "$dir/names"
+  cat > "$dir/names" <<'NAMES'
+TestPG19CommunityWarningWindow
+TestPG19CommunityWindowAndProviderLimits
+TestPG19StartupLegacy
+TestPG19StartupOrdinary
+TestPG19WarningBeforeReconnect
+NAMES
   LC_ALL=C sort -cu "$dir/names"
-  local expected=90
-  if (( major < 18 )); then expected=100; fi
-  if (( major == 14 )); then expected=99; fi
-  [[ $(wc -l < "$dir/names") -eq $expected ]]
-  {
-    cat "$dir/names"
-    printf '%s\n' TestPG19MixedReportFindings/{warn,block}
-  } | LC_ALL=C sort > "$dir/started"
-  LC_ALL=C sort -cu "$dir/started"
-  echo "CHECK selected $expected upgrade and calendar cases plus two named children"
+  [[ $(wc -l < "$dir/names") -eq 5 ]]
+  cp "$dir/names" "$dir/started"
+  echo "CHECK five startup and version controls"
 }
 
 sample() {
@@ -235,7 +222,7 @@ sample() {
 start_peer() {
   local major="$peer" name="$peer_name" label="astra.run=$peer_name" port=56042
   local dir="$peer_dir" image data SAGE_TEST_DATABASE_URL
-  start_sample
+  start_sample postgres -c standard_conforming_strings=off -c escape_string_warning=off
   export ASTRA_UPGRADE_PEER="$SAGE_TEST_DATABASE_URL"
 }
 
@@ -250,17 +237,23 @@ retire_pair() {
   set +e
   (set -e; cleanup)
   if (( $? != 0 )); then rc=1; fi
-  (set -e; retire_peer)
-  if (( $? != 0 )); then rc=1; fi
+  if (( major != 19 )); then
+    (set -e; retire_peer)
+    if (( $? != 0 )); then rc=1; fi
+  fi
   exit "$rc"
 }
 
 trap retire_pair EXIT
 start_sample
+if (( major == 19 )); then
+  docker exec -i --user postgres "$(<"$dir/container")" bash -s < scripts/ci/pg19/launch.sh
+  exit
+fi
 primary_id=$member_id
 start_peer
 [[ $primary_id != "$member_id" ]]
-for fixture in pair inventory paired_store; do
+for fixture in pair startup; do
   test_file="sidecar/internal/upgradecheck/pg19_${fixture}_db_test.go"
   [[ ! -e $test_file ]]
   cp "scripts/ci/pg19/$fixture.go.txt" "$test_file"

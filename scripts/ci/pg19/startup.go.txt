@@ -1,0 +1,205 @@
+package upgradecheck
+
+import (
+	"context"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/pg-sage/sidecar/internal/testdb"
+)
+
+// These hosted fixtures start two servers of the same major. The second is
+// started with two legacy options. Never infer server launch state from a
+// target pool, an environment default or a session that inherited a setting.
+func TestPG19StartupOrdinary(t *testing.T) {
+	startupExperiment(t, testdb.EnvName, "56041", false)
+}
+
+func TestPG19StartupLegacy(t *testing.T) {
+	startupExperiment(t, paired19URL, "56042", true)
+}
+
+func startupExperiment(t *testing.T, env, port string, legacy bool) {
+	t.Helper()
+	if testdb.FixtureTemplate() != "template0" {
+		t.Fatal("requires the verified pair of test clusters")
+	}
+	base := strings.TrimSpace(os.Getenv(env))
+	paired19Endpoint(t, base, port)
+	a := pg19Session(t, newDBOn(t, base, ""))
+	b := pg19Session(t, newDBOn(t, base, ""))
+	id := paired19Stamp(t, a)
+	if a.major < 14 || a.major > 18 || strconv.Itoa(a.major) != os.Getenv("PG_MAJOR") ||
+		id != paired19Stamp(t, b) || a.name == b.name || a.major != b.major {
+		t.Fatal("expected two different databases on the chosen source")
+	}
+	t.Logf("startup PG%d id=%s legacy=%t db=%s other=%s", a.major, id, legacy, a.name, b.name)
+	for _, mode := range []string{"off", "on"} {
+		startupTransition(t, a, b, mode, legacy)
+	}
+}
+
+func startupTransition(t *testing.T, a, b liveDB, mode string, legacy bool) {
+	t.Helper()
+	plain := serverOrigin(legacy)
+	head := startupRead(t, a, "initial", plain)
+	alter := "ALTER DATABASE " + pgx.Identifier{a.name}.Sanitize() + " "
+	switch mode {
+	case "on":
+		a.exec(t, alter+"SET standard_conforming_strings TO on")
+	case "off":
+		a.exec(t, alter+"SET standard_conforming_strings TO off")
+	default:
+		t.Fatal("unsupported test setting")
+	}
+	a.exec(t, alter+"SET escape_string_warning TO on")
+	a.pool.Reset()
+	s := startupView{"database", mode, "on", 2}
+	pid := startupRead(t, a, "stored", s)
+	if pid == head {
+		t.Fatal("session did not change after resetting the pool")
+	}
+	other := startupRead(t, b, "unaffected", plain)
+	a.exec(t, alter+"RESET escape_string_warning",
+		alter+"RESET standard_conforming_strings")
+	s.stored = 0
+	if pid != startupRead(t, a, "stale", s) {
+		t.Fatal("lost the session with inherited defaults")
+	}
+	fresh := pg19Session(t, a)
+	fp := startupRead(t, fresh, "fresh", plain)
+	if fp == pid || fp == other || other == pid {
+		t.Fatal("expected distinct concurrent sessions")
+	}
+	if pid != startupRead(t, a, "retained", s) {
+		t.Fatal("observer changed the retained session")
+	}
+	a.pool.Reset()
+	if pid == startupRead(t, a, "reconnected", plain) {
+		t.Fatal("session retained after pool reset")
+	}
+}
+
+type startupView struct {
+	origin, mode, warning string
+	stored                int
+}
+
+func serverOrigin(legacy bool) startupView {
+	if legacy {
+		return startupView{"command line", "off", "off", 0}
+	}
+	return startupView{"default", "on", "on", 0}
+}
+
+// Read the evidence in exactly the same transaction as the report. No user
+// options, file paths or other parameter values are collected.
+const startupState = `SELECT pg_backend_pid(), a.source, a.setting, b.source, b.setting,
+  (SELECT count(*) FROM pg_catalog.pg_db_role_setting s
+     JOIN pg_catalog.pg_database d ON s.setdatabase = d.oid
+     CROSS JOIN LATERAL pg_catalog.unnest(s.setconfig) v
+    WHERE s.setrole = 0 AND d.datname = pg_catalog.current_database()
+      AND pg_catalog.split_part(v,'=',1) IN ($1, $2))
+ FROM pg_catalog.pg_settings a, pg_catalog.pg_settings b
+ WHERE a.name = $1 AND b.name = $2`
+
+func startupRead(t *testing.T, d liveDB, stage string, want startupView) int32 {
+	t.Helper()
+	var pid int32
+	var got startupView
+	var origin string
+	var err error
+	opts := Options{inTx: func(ctx context.Context, tx pgx.Tx) {
+		err = tx.QueryRow(ctx, startupState, db19Mode, db19Warning).
+			Scan(&pid, &got.origin, &got.mode, &origin, &got.warning, &got.stored)
+	}}
+	target := Target{Major: 19, Method: PGUpgrade, Provider: "self-managed"}
+	rep, runErr := Run(d.ctx, d.pool, target, opts)
+	if runErr != nil || err != nil || pid <= 0 || got != want || origin != want.origin {
+		t.Fatalf("%s got pid %d %+v warning source %s, want %+v. run=%v read=%v",
+			stage, pid, got, origin, want, runErr, err)
+	}
+	check := mustCheck(t, rep, "U6")
+	brief, err := BuildBrief(d.ctx, d.pool, target, BriefOptions{})
+	if err != nil || liveSession(t, d) != pid || brief.Database != d.name {
+		t.Fatalf("%s failed to read brief in the same session: %v", stage, err)
+	}
+	gap := slices.Contains(brief.Blockers.Unknown, "U6")
+	block := slices.ContainsFunc(brief.Blockers.Items, func(b Blocker) bool {
+		return b.Check == "U6"
+	})
+	t.Logf("read %s pid=%d observed=%+v gap=%t block=%t check=%+v",
+		stage, pid, got, gap, block, check)
+	if gap != check.Incomplete || block != (check.Status == Block) || check.SQLState != "" {
+		t.Errorf("%s check and brief disagree or read failed: %+v", stage, check)
+	}
+	startupFindings(t, rep, check)
+	startupExpectation(t, d, want, check)
+	return pid
+}
+
+func startupFindings(t *testing.T, rep Report, c Check) {
+	t.Helper()
+	total := 0
+	for _, f := range Findings(rep) {
+		if f.Detail["check"] != "U6" {
+			continue
+		}
+		total++
+		if f.Detail["status"] != string(c.Status) || f.Detail["total"] != c.Total ||
+			(f.Detail["incomplete"] == true) != c.Incomplete || f.Recommendation != c.Reason ||
+			f.RecommendedSQL != "" || f.RollbackSQL != "" {
+			t.Errorf("inconsistent settings finding for %s", c.Status)
+		}
+	}
+	if total > 1 || (total == 0) != (c.Status == Pass) {
+		t.Errorf("got %d U6 findings for %s", total, c.Status)
+	}
+}
+
+func startupExpectation(t *testing.T, d liveDB, s startupView, c Check) {
+	t.Helper()
+	if c.Total != len(c.Rows) {
+		t.Errorf("expected all observations within the sample, got %+v", c)
+	}
+	switch {
+	case s.stored == 2:
+		n := 1
+		db19Evidence(t, c, db19Issue{db19Warning, "on", "database", d.name})
+		if s.mode == "off" {
+			n++
+			db19Evidence(t, c, db19Issue{db19Mode, "off", "database", d.name})
+		}
+		if c.Status != Block || c.Total != n {
+			t.Errorf("expected %d database blockers, got %+v", n, c)
+		}
+	case s.origin == "database":
+		if c.Status != Unknown || !c.Incomplete || c.Total != 0 ||
+			!strings.Contains(c.Reason, db19Mode) || !strings.Contains(c.Reason, db19Warning) ||
+			!strings.Contains(c.Reason, "startup") {
+			t.Errorf("no stored defaults, both startup values hidden: %+v", c)
+		}
+	case s.origin == "command line":
+		if c.Status != Warn || c.Total != 2 || c.Incomplete ||
+			!strings.Contains(c.Reason, "startup") {
+			t.Errorf("expected two confirmed startup risks: %+v", c)
+		}
+		for _, k := range []string{db19Mode, db19Warning} {
+			if !strings.Contains(c.Reason, k) || !slices.ContainsFunc(c.Rows, func(r Row) bool {
+				return r["name"] == k && r["setting"] == "off" && r["source"] == s.origin &&
+					r["object"] == "server" && strings.Contains(r["change"], "19")
+			}) {
+				t.Errorf("missing startup evidence for %s: %+v", k, c)
+			}
+		}
+	default:
+		if c.Status != Pass || c.Total != 0 || c.Incomplete {
+			t.Errorf("clean launch and no conflicting settings: %+v", c)
+		}
+	}
+}

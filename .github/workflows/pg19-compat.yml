@@ -1,8 +1,8 @@
-name: PostgreSQL 19 upgrade planning
+name: PostgreSQL 19 startup observations
 
 on:
   push:
-    branches: [codex/pg19-upgrade-c1]
+    branches: [codex/pg19-startup-c1]
 
 permissions:
   contents: read
@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        pg: [18, 17, 19, 14, 15, 16]
+        pg: [19, 18, 14, 17, 15, 16]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,7 +24,7 @@ jobs:
         with:
           go-version-file: sidecar/go.mod
           cache: false
-      - name: Check upgrade planning and provider support on a temporary server
+      - name: Compare startup and stored settings on temporary servers
         shell: bash
         env:
           PG_MAJOR: ${{ matrix.pg }}
