@@ -33,6 +33,7 @@ all TestPG19CommunityWindowAndProviderLimits
 all TestPG19DailySettingEvidence
 all TestPG19DatabaseSettings
 all TestPG19FreshReceiver
+all TestPG19FullPublicationAtScale
 all TestPG19IndependentCatalogEvidence
 all TestPG19InventoryExamples
 all TestPG19InventoryLimitBoundary

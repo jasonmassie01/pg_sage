@@ -1,0 +1,299 @@
+package upgradecheck
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/pg-sage/sidecar/internal/catalogread"
+	"github.com/pg-sage/sidecar/internal/testsupport/perfgate"
+)
+
+// Bound the table locks held by each DDL transaction. Identifier input is generated
+// here and quoted by PostgreSQL. No external objects are needed.
+const fullCostBatch = `CREATE FUNCTION full_cost.batch(lo int, add_members bool)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+  tab text;
+BEGIN
+  FOR i IN lo..(lo+99) LOOP
+    tab := 't' || lpad(i::text, 4, '0');
+    IF add_members THEN
+      EXECUTE format('ALTER PUBLICATION cost_pub ADD TABLE full_cost.%I (n)', tab);
+    ELSE
+      EXECUTE format('CREATE TABLE full_cost.%I
+        (n int, g int GENERATED ALWAYS AS (n+1) STORED)', tab);
+      EXECUTE format('ALTER TABLE full_cost.%I REPLICA IDENTITY FULL', tab);
+    END IF;
+  END LOOP;
+END;
+$`
+
+func fullCostBatches(t *testing.T, d liveDB, members bool) {
+	t.Helper()
+	for lo := 1; lo <= 5000; lo += 100 {
+		_, err := d.pool.Exec(d.ctx, "SELECT full_cost.batch($1,$2)", lo, members)
+		if err != nil {
+			t.Fatalf("batch starting at %d, add members=%t: %v", lo, members, err)
+		}
+	}
+}
+
+func fullCostPublish(t *testing.T, d liveDB) {
+	t.Helper()
+	switch {
+	case d.major == 14:
+		d.exec(t, "CREATE PUBLICATION cost_pub FOR ALL TABLES WITH (publish='insert')")
+	case d.major < 18:
+		d.exec(t, "CREATE PUBLICATION cost_pub WITH (publish='insert')")
+		fullCostBatches(t, d, true)
+	default:
+		d.exec(t, `CREATE PUBLICATION cost_pub FOR TABLES IN SCHEMA full_cost
+			WITH (publish='insert', publish_generated_columns='none')`)
+	}
+}
+
+func fullCostCount(t *testing.T, d liveDB, name, query string, want int, args ...any) {
+	t.Helper()
+	var got int
+	err := d.pool.QueryRow(d.ctx, query, args...).Scan(&got)
+	if err != nil || got != want {
+		t.Fatalf("PG%d %s: got %d, want %d: %v", d.major, name, got, want, err)
+	}
+}
+
+func fullCostCatalog(t *testing.T, d liveDB, phase string) {
+	t.Helper()
+	fullCostCount(t, d, "ordinary FULL tables with stored columns", `SELECT count(*)
+		FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=2
+		WHERE c.relnamespace='full_cost'::regnamespace AND c.relkind='r'
+		  AND c.relpersistence='p' AND NOT c.relispartition AND c.relreplident='f'
+		  AND a.attgenerated='s' AND NOT a.attisdropped`, 5000)
+	fullCostCount(t, d, "sentinel count and checksum", `SELECT count(*) FROM
+		(SELECT count(*) AS nrows, sum(n::bigint*10000+g) AS checksum
+		 FROM full_cost.t5000) s WHERE nrows=1 AND checksum=170018`, 1)
+	if phase == "absent" {
+		fullCostCount(t, d, "no publication", "SELECT count(*) FROM pg_publication", 0)
+		return
+	}
+	writes := phase == "writes" || (phase == "restored" && d.major >= 18)
+	fullCostCount(t, d, "publication actions", `SELECT count(*) FROM pg_publication
+		WHERE pubname='cost_pub' AND puballtables=$1 AND pubupdate=$2
+		  AND pubdelete=$2 AND pubinsert<>$2 AND NOT pubtruncate`, 1, d.major == 14, writes)
+	switch {
+	case d.major >= 18:
+		fullCostCount(t, d, "schema and generated policy", `SELECT count(*)
+			FROM pg_publication_namespace s JOIN pg_publication p ON s.pnpubid=p.oid
+			WHERE p.pubname='cost_pub' AND s.pnnspid='full_cost'::regnamespace
+			  AND (p.pubgencols='s')=$1`, 1, phase == "restored")
+	case d.major >= 15:
+		fullCostCount(t, d, "explicit one-column lists", `SELECT count(*)
+			FROM pg_publication_rel r JOIN pg_publication p ON p.oid=r.prpubid
+			JOIN pg_class c ON c.oid=r.prrelid
+			WHERE p.pubname='cost_pub' AND c.relnamespace='full_cost'::regnamespace
+			  AND r.prattrs::text='1'`, 5000)
+	}
+}
+
+func fullCostVerify(t *testing.T, major int, phase string, got Check) {
+	t.Helper()
+	status, total, sample := Pass, 0, 0
+	if phase == "writes" && major >= 15 {
+		status, total, sample = Block, 5000, 50
+	}
+	if got.ID != "U1" || got.Status != status || got.Incomplete || got.SQLState != "" ||
+		got.Total != total || len(got.Rows) != sample || len(got.Skipped) != 0 {
+		t.Errorf("PG%d %s: want complete U1 %s %d/%d, got %s %s %d/%d gap=%t state=%q",
+			major, phase, status, sample, total, got.ID, got.Status, len(got.Rows), got.Total,
+			got.Incomplete, got.SQLState)
+		return
+	}
+	cause := "UPDATE and DELETE can fail with an explicit publication column list."
+	if major >= 18 {
+		cause = "UPDATE and DELETE can fail with an unpublished stored generated column."
+	}
+	for i, row := range got.Rows {
+		want := fmt.Sprintf("full_cost.t%04d", i+1)
+		if row["table"] != want || row["replica_identity"] != "full" || row["cause"] != cause {
+			t.Errorf("PG%d %s: want %s full %q, got %v", major, phase, want, cause, row)
+			return
+		}
+	}
+}
+
+type fullCostPair struct {
+	legacyUS, currentUS int64
+	total, sample       int
+}
+
+func fullCostRead(t *testing.T, d liveDB, tx pgx.Tx, in input, phase string,
+	legacy bool, pair *fullCostPair) {
+	t.Helper()
+	if legacy {
+		// Time the earlier catalog reader alone.
+		start := time.Now()
+		rows, n, err := collect(d.ctx, tx, []string{"table", "replica_identity"}, identitySQL)
+		pair.legacyUS = time.Since(start).Microseconds()
+		if err != nil || n != 0 || len(rows) != 0 {
+			t.Fatalf("legacy %s: got %d/%d rows, want zero: %v", phase, len(rows), n, err)
+		}
+		return
+	}
+	u1 := checks()[0]
+	start := time.Now()
+	got, err := runOne(d.ctx, tx, u1, in)
+	pair.currentUS = time.Since(start).Microseconds()
+	if err != nil {
+		t.Fatalf("read U1 %s: %v", phase, err)
+	}
+	pair.total, pair.sample = got.Total, len(got.Rows)
+	fullCostVerify(t, d.major, phase, got)
+}
+
+func fullCostCompare(t *testing.T, d liveDB, phase, mode string, first bool) fullCostPair {
+	t.Helper()
+	tx, err := catalogread.BeginSnapshot(d.ctx, d.pool, Tag, DefaultStatementTimeout)
+	if err != nil {
+		t.Fatalf("begin %s snapshot: %v", phase, err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := tx.Rollback(ctx); err != nil {
+			t.Errorf("rollback %s: %v", phase, err)
+		}
+	}()
+	var actual string
+	const config = "SELECT set_config('plan_cache_mode', $1, true)"
+	if err := tx.QueryRow(d.ctx, config, mode).Scan(&actual); err != nil || actual != mode {
+		t.Fatalf("wanted %s, got %s: %v", mode, actual, err)
+	}
+	src, err := readSource(d.ctx, tx)
+	if err != nil || src.major != d.major || src.database != d.name {
+		t.Fatalf("unexpected source on PG%d: %v", d.major, err)
+	}
+	// Direct U1 on every major, including PG19 without a newer upgrade target.
+	in := input{src: src, target: Target{Method: Logical}}
+	var pair fullCostPair
+	fullCostRead(t, d, tx, in, phase, first, &pair)
+	fullCostRead(t, d, tx, in, phase, !first, &pair)
+	if pair.legacyUS <= 0 || pair.currentUS <= 0 {
+		t.Fatalf("%s %s nonpositive client time: %+v", phase, mode, pair)
+	}
+	return pair
+}
+
+type fullCostStats struct {
+	Queries, Calls, Rows int
+	TotalMS, MaxMS       float64
+}
+
+func fullCostMeasure(t *testing.T, d liveDB, publication bool) fullCostStats {
+	t.Helper()
+	// Use SQL fragments without literals. Normalization may hide the tag and constants.
+	first, second := "FROM pg_catalog.pg_constraint k", "k.conrelid = c.oid"
+	if publication {
+		first, second = "FROM pg_catalog.pg_publication p", "JOIN pg_catalog.pg_publication_namespace"
+	}
+	const query = `SELECT count(*), coalesce(sum(calls),0)::bigint,
+		coalesce(sum(rows),0)::bigint, coalesce(sum(total_exec_time),0),
+		coalesce(max(max_exec_time),0)
+		FROM pg_stat_statements
+		WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database())
+		  AND userid=(SELECT oid FROM pg_roles WHERE rolname=current_user)
+		  AND toplevel AND strpos(query,$1)>0 AND strpos(query,$2)>0`
+	var s fullCostStats
+	err := d.pool.QueryRow(d.ctx, query, first, second).
+		Scan(&s.Queries, &s.Calls, &s.Rows, &s.TotalMS, &s.MaxMS)
+	if err != nil {
+		t.Fatalf("read pg_stat_statements for publication=%t: %v", publication, err)
+	}
+	return s
+}
+
+func fullCostDelta(t *testing.T, name string, before, after fullCostStats,
+	calls, rows int) string {
+	t.Helper()
+	if calls == 0 {
+		if before != (fullCostStats{}) || after != (fullCostStats{}) {
+			t.Errorf("%s should be absent, got %+v then %+v", name, before, after)
+		}
+		return "absent"
+	}
+	delta := after.TotalMS - before.TotalMS
+	mean := delta / float64(calls)
+	b := perfgate.DefaultBudgets()
+	maxMean, maxOne := min(100.0, b.StatementMeanMs), min(500.0, b.CatalogStatementMaxMs)
+	if before.Queries > 1 || after.Queries != 1 || after.Calls-before.Calls != calls ||
+		after.Rows-before.Rows != rows ||
+		after.MaxMS < before.MaxMS || !(mean > 0 && mean <= maxMean) ||
+		!(after.MaxMS > 0 && after.MaxMS <= maxOne) {
+		t.Errorf("%s want calls=%d rows=%d mean<=%.1f max<=%.1f ms, got %+v then %+v",
+			name, calls, rows, maxMean, maxOne, before, after)
+	}
+	return fmt.Sprintf("calls=%d rows=%d mean_ms=%.4f running_max_ms=%.4f",
+		after.Calls-before.Calls, after.Rows-before.Rows, mean, after.MaxMS)
+}
+
+func fullCostBlock(t *testing.T, d liveDB, phase, mode string) {
+	t.Helper()
+	const rounds = 4
+	var legacy, current [rounds]int64
+	var total, sample int
+	base, pub := fullCostMeasure(t, d, false), fullCostMeasure(t, d, true)
+	for i := range rounds {
+		pair := fullCostCompare(t, d, phase, mode, i%2 == 0)
+		legacy[i], current[i] = pair.legacyUS, pair.currentUS
+		total, sample = pair.total, pair.sample
+	}
+	calls, rows := 0, 0
+	if d.major >= 15 {
+		calls = rounds
+		if phase == "writes" {
+			rows = rounds * 50
+		}
+	}
+	read := fullCostDelta(t, "identity", base, fullCostMeasure(t, d, false), 2*rounds, 0)
+	added := fullCostDelta(t, "publication", pub, fullCostMeasure(t, d, true), calls, rows)
+	t.Logf("FULLCOST pg=%d phase=%s plan=%s n=%d sample=%d legacy_us=%v u1_us=%v "+
+		"identity={%s} publication={%s}", d.major, phase, mode, total, sample,
+		legacy, current, read, added)
+}
+
+// Serial on purpose. Concurrent readers would contaminate statement counts.
+// The same tables transition from no publication to compatible, risky and restored.
+func TestPG19FullPublicationAtScale(t *testing.T) {
+	d := newDB(t, "")
+	if d.major < 14 || d.major > 19 {
+		t.Fatalf("unexpected source PG%d", d.major)
+	}
+	started := time.Now()
+	d.exec(t, "CREATE EXTENSION pg_stat_statements", "CREATE SCHEMA full_cost", fullCostBatch)
+	fullCostBatches(t, d, false)
+	d.exec(t, "INSERT INTO full_cost.t5000(n) VALUES (17)")
+	t.Logf("FULLCOST pg=%d tables=5000 batch=100 build_ms=%d", d.major,
+		time.Since(started).Milliseconds())
+	for _, phase := range []string{"absent", "insert", "writes", "restored"} {
+		switch phase {
+		case "insert":
+			fullCostPublish(t, d)
+		case "writes":
+			d.exec(t, "ALTER PUBLICATION cost_pub SET (publish='update,delete')")
+		case "restored":
+			if d.major >= 18 {
+				d.exec(t, `ALTER PUBLICATION cost_pub
+					SET (publish='update,delete', publish_generated_columns='stored')`)
+			} else {
+				d.exec(t, "ALTER PUBLICATION cost_pub SET (publish='insert')")
+			}
+		}
+		fullCostCatalog(t, d, phase)
+		for _, mode := range []string{"auto", "force_generic_plan"} {
+			fullCostBlock(t, d, phase, mode)
+		}
+		fullCostCatalog(t, d, phase)
+	}
+}
