@@ -149,11 +149,15 @@ var requiredTypesSQL = Tag + `WITH RECURSIVE type_edges(child, parent) AS (
     UNION ALL
     SELECT rngtypid, rngmultitypid FROM pg_catalog.pg_range
 ), supplied(name, id) AS (
-    SELECT e.extname, m.objid
+    -- A relation may own its row type without direct type membership.
+    SELECT e.extname, coalesce(r.reltype, m.objid)
     FROM pg_catalog.pg_extension e
     JOIN pg_catalog.pg_depend m ON m.refobjid = e.oid
+    LEFT JOIN pg_catalog.pg_class r
+      ON m.classid = 'pg_catalog.pg_class'::regclass AND r.oid = m.objid
     WHERE m.refclassid = 'pg_catalog.pg_extension'::regclass
-      AND m.classid = 'pg_catalog.pg_type'::regclass AND m.deptype = 'e'
+      AND m.deptype = 'e' AND m.objsubid = 0
+      AND (m.classid = 'pg_catalog.pg_type'::regclass OR r.reltype <> 0)
       AND e.extname::text = ANY($1::text[])
     UNION
     SELECT s.name, c.parent
