@@ -17,9 +17,10 @@ import (
 	"github.com/pg-sage/sidecar/internal/upgradecheck"
 )
 
-// With view=handoff and method, this path reads the on-server history of
-// the current major. A revision selects the original steps. It never
-// creates a new report or determines which upgrade was actually run.
+// GET /api/v1/databases/{db}/upgrade-brief/history?view=handoff&method=
+// lists the current major's saved steps. A revision selects the original
+// instructions. A separate path keeps old servers from building a plan
+// when the client intended only to read history.
 //
 // GET /api/v1/databases/{db}/upgrade-brief?target_major=&method=
 // &target_database= (drill-02a) builds the database's upgrade brief from
@@ -32,6 +33,7 @@ import (
 // overlapping the fleet-mode "managed/{id}" routes.
 
 const upgradeBriefPath = "/api/v1/databases/{db}/upgrade-brief"
+const upgradeHistoryPath = upgradeBriefPath + "/history"
 
 type upgradeBriefDeps struct {
 	pool     func(database string) (*pgxpool.Pool, error)
@@ -69,7 +71,9 @@ func registerUpgradeBriefRoutes(mux *http.ServeMux, mgr *fleet.DatabaseManager,
 		},
 		build: upgradecheck.BuildBrief, store: upgradecheck.StoreBrief,
 		slots: make(chan struct{}, upgradeReadinessSlots)}
-	route(mux, "GET "+upgradeBriefPath, gateViewer, upgradeBriefHandler(deps))
+	handler := upgradeBriefHandler(deps)
+	route(mux, "GET "+upgradeBriefPath, gateViewer, handler)
+	route(mux, "GET "+upgradeHistoryPath, gateViewer, handler)
 }
 
 // UpgradeBriefMCP serves MCP upgrade_readiness with brief: true on

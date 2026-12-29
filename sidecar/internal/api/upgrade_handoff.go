@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -25,8 +26,16 @@ func parseSavedView(r *http.Request) (savedView, error) {
 	if err != nil {
 		return savedView{}, errors.New("invalid upgrade query")
 	}
-	if !q.Has("view") && !q.Has("revision") {
+	switch path.Base(r.URL.Path) {
+	case "upgrade-brief":
+		if q.Has("view") || q.Has("revision") {
+			return savedView{}, errors.New("use the history path for saved checklists")
+		}
 		return savedView{}, nil
+	case "history":
+		// Even an empty query here must not become a request for a new plan.
+	default:
+		return savedView{}, errors.New("unknown upgrade resource")
 	}
 	if q.Get("view") != "handoff" || q.Get("method") == "" {
 		return savedView{}, errors.New("saved checklists require view=handoff and an upgrade method")
