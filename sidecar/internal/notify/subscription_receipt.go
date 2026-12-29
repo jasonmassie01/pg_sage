@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -54,6 +55,12 @@ func reconcileSubscription(old OutboxEntry, o *AttemptOutcome) bool {
 		return false
 	}
 	if o.Status == "pending" {
+		// A delayed failure cannot release a different worker's live claim.
+		// An interrupted row without a live claim still needs its retry time.
+		if old.Status == "sending" && !o.claimedUntil.IsZero() &&
+			!o.claimedUntil.Equal(old.claimedUntil) {
+			return false
+		}
 		o.Attempts = max(old.Attempts, o.Attempts)
 		o.NextAttemptAt = maxTime(old.NextAttemptAt, o.NextAttemptAt)
 		if old.Status == "cancelled" {
@@ -80,9 +87,13 @@ func lockReceipt(ctx context.Context, tx pgx.Tx, id int64) (StateKey, OutboxEntr
 	if err := lockState(ctx, tx, key); err != nil {
 		return key, old, err
 	}
-	err = tx.QueryRow(ctx, `/* pg_sage */ SELECT status,attempts,next_attempt_at
+	var until *time.Time
+	err = tx.QueryRow(ctx, `/* pg_sage */ SELECT status,attempts,next_attempt_at,claimed_until
 		FROM sage.notification_outbox WHERE id=$1 FOR UPDATE`, id).
-		Scan(&old.Status, &old.Attempts, &old.NextAttemptAt)
+		Scan(&old.Status, &old.Attempts, &old.NextAttemptAt, &until)
+	if until != nil {
+		old.claimedUntil = *until
+	}
 	return key, old, err
 }
 

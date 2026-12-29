@@ -30,6 +30,7 @@ type AttemptOutcome struct {
 	Attempts      int
 	NextAttemptAt time.Time
 	LastError     string
+	claimedUntil  time.Time // lease that observed a retryable delivery failure
 }
 
 // ScheduleStep is what a schedule decision writes, atomically: the

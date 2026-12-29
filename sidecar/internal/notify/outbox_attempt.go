@@ -89,6 +89,7 @@ func attemptOutcome(e OutboxEntry, now time.Time, err error) AttemptOutcome {
 		o.Status = "failed"
 		if Retryable(err) && o.Attempts < outboxMaxAttempts {
 			o.Status, o.NextAttemptAt = "pending", now.Add(retryDelay(err, o.Attempts))
+			o.claimedUntil = e.claimedUntil
 		}
 	}
 	return o
