@@ -120,7 +120,8 @@ func (p *subscriptionInventory) advance(ctx context.Context, tx pgx.Tx) error {
 		      read_at=COALESCE($4::timestamptz, read_at)
 		    WHERE singleton AND revision=$2
 		      AND (observed_at<$1 OR ($3 AND observed_at=$1))
-		      AND ($4 IS NULL OR read_at IS NULL OR read_at<$4 OR ($3 AND read_at=$4))
+		      AND ($4::timestamptz IS NULL OR read_at IS NULL
+		           OR read_at<$4 OR ($3 AND read_at=$4))
 		    RETURNING revision`, p.collectedAt, p.revision, p.committed, p.readAt)
 	}
 	var next int64
