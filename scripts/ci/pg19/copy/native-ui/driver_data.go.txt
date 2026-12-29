@@ -1,0 +1,171 @@
+// Fixture preparation for one disposable source. No fixture statements run on PG19.
+package main
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"slices"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+const (
+	operatorData   = "public.rx_data"
+	operatorBriefs = "sage.upgrade_briefs"
+	operatorFacts  = "sage.facts"
+)
+
+type fixtureStep struct {
+	sql, object, tag string
+	rows             int64
+	args             []any
+}
+
+func operatorFixture() []fixtureStep {
+	return []fixtureStep{
+		{"CREATE DATABASE astra_operator_source TEMPLATE template0",
+			labDB, "CREATE DATABASE", 0, nil},
+		{"CREATE EXTENSION hstore", "hstore", "CREATE EXTENSION", 0, nil},
+		{"CREATE TABLE public.rx_data(k int PRIMARY KEY, payload public.hstore)",
+			operatorData, "CREATE TABLE", 0, nil},
+		{`INSERT INTO public.rx_data (k,payload) VALUES ($1,public.hstore($2::text,$3::text))`,
+			operatorData, "INSERT 0 1", 1, []any{19, "color", "blue"}},
+		{"CREATE SCHEMA sage", "sage", "CREATE SCHEMA", 0, nil},
+		{`CREATE TABLE sage.upgrade_briefs (
+			id bigserial PRIMARY KEY, database text NOT NULL, target_major integer NOT NULL,
+			built_at timestamptz NOT NULL DEFAULT now(), brief jsonb NOT NULL, hash text NOT NULL)`,
+			operatorBriefs, "CREATE TABLE", 0, nil},
+		{`CREATE TABLE sage.facts (
+			id bigint, fact_type text, subject_kind text, subject text, value jsonb, source text,
+			proposed_by text, evidence jsonb, rationale text, status text, decided_by text,
+			decided_at timestamptz, decision_note text, expires_at timestamptz, expired_reason text,
+			proposals int, created_at timestamptz, updated_at timestamptz,
+			last_verified_at timestamptz, missing_since timestamptz, expired_by text)`,
+			operatorFacts, "CREATE TABLE", 0, nil},
+	}
+}
+
+type fixtureCommand struct {
+	Tag    string `json:"tag"`
+	Object string `json:"object"`
+	Rows   int64  `json:"rows"`
+}
+
+type seedReceipt struct {
+	ID       string           `json:"id"`
+	Database string           `json:"database"`
+	Template string           `json:"template"`
+	Commands []fixtureCommand `json:"commands"`
+}
+
+func (r *seedReceipt) capture(step fixtureStep, tag pgconn.CommandTag, err error) error {
+	if tag.String() != "" {
+		command := fixtureCommand{tag.String(), step.object, tag.RowsAffected()}
+		r.Commands = append(r.Commands, command)
+	}
+	if err != nil {
+		return fmt.Errorf("fixture statement for %s: %w", step.object, err)
+	}
+	if tag.String() != step.tag || tag.RowsAffected() != step.rows {
+		return fmt.Errorf("fixture command tag for %s: %w", step.object, observationFailed)
+	}
+	return nil
+}
+
+const availableHstoreSQL = `SELECT default_version FROM pg_catalog.pg_available_extensions
+    WHERE name='hstore' AND installed_version IS NULL`
+
+var hstoreVersion = regexp.MustCompile(`^[0-9]+(\.[0-9]+)+$`)
+
+func (c *cluster) seed(ctx context.Context) error {
+	if c != c.lab.source || c.side != "source" || c.major < 14 || c.major > 18 ||
+		c.lab.stage != "seed" || c.lab.prepared || labDB != "astra_operator_source" {
+		return fmt.Errorf("unexpected fixture destination: %w", observationFailed)
+	}
+	begin := micros()
+	r := seedReceipt{ID: c.id, Database: labDB, Template: "template0"}
+	steps := operatorFixture()
+	var offer string
+	err := c.using(ctx, "postgres", true, func(q *pgx.Conn) error {
+		if err := q.QueryRow(ctx, availableHstoreSQL).Scan(&offer); err != nil {
+			return fmt.Errorf("source hstore availability: %w", err)
+		}
+		if !hstoreVersion.MatchString(offer) {
+			return fmt.Errorf("source hstore version: %w", observationFailed)
+		}
+		tag, err := q.Exec(ctx, steps[0].sql)
+		return r.capture(steps[0], tag, err)
+	})
+	if err == nil {
+		err = c.using(ctx, labDB, true, func(q *pgx.Conn) error {
+			err := pgx.BeginFunc(ctx, q, func(tx pgx.Tx) error {
+				for _, step := range steps[1:] {
+					tag, err := tx.Exec(ctx, step.sql, step.args...)
+					if err := r.capture(step, tag, err); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			if err == nil {
+				c.lab.prepared = true
+				c.lab.audit.sourceOffer = offer
+			}
+			return err
+		})
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	return c.lab.record("write", c.side, begin, r, err)
+}
+
+type blankReceipt struct {
+	ID         string   `json:"id"`
+	Databases  []string `json:"dbs"`
+	Extensions []string `json:"extensions"`
+	Available  string   `json:"hstore_available"`
+}
+
+const blankSQL = `SELECT
+    ARRAY(SELECT datname::text FROM pg_catalog.pg_database ORDER BY datname COLLATE "C"),
+    ARRAY(SELECT extname::text FROM pg_catalog.pg_extension ORDER BY extname COLLATE "C"),
+    (` + availableHstoreSQL + `),
+    NOT EXISTS (SELECT FROM pg_catalog.pg_namespace
+        WHERE nspname !~ '^pg_' AND nspname NOT IN ('public','information_schema'))
+    AND NOT EXISTS (SELECT FROM pg_catalog.pg_class WHERE relnamespace='public'::regnamespace)`
+
+func (c *cluster) blank(ctx context.Context) error {
+	a := &c.lab.audit
+	check := c.lab.stage == "check" && a.last == "stored" && a.blankStage == ""
+	copying := c.lab.stage == "copy" && a.last == "between" && a.blankStage == "check"
+	if c != c.lab.target || c.side != "target" || c.major != 19 || (!check && !copying) {
+		return fmt.Errorf("unexpected blank observation: %w", observationFailed)
+	}
+	begin := micros()
+	r := blankReceipt{ID: c.id}
+	err := c.using(ctx, "postgres", false, func(q *pgx.Conn) error {
+		var clean bool
+		err := q.QueryRow(ctx, blankSQL).Scan(&r.Databases, &r.Extensions, &r.Available, &clean)
+		if err != nil {
+			return fmt.Errorf("read blank target: %w", err)
+		}
+		if !clean || !slices.Equal(r.Databases, []string{"postgres", "template0", "template1"}) ||
+			!slices.Equal(r.Extensions, []string{"plpgsql"}) ||
+			!hstoreVersion.MatchString(r.Available) ||
+			(copying && r.Available != a.targetOffer) {
+			return fmt.Errorf("target inventory before %s: %w", c.lab.stage, observationFailed)
+		}
+		return nil
+	})
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err = c.lab.record("blank", c.side, begin, r, err); err == nil {
+		a.blankStage = c.lab.stage
+		a.targetOffer = r.Available
+	}
+	return err
+}

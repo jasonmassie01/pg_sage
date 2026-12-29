@@ -1,0 +1,440 @@
+// One validated connection and one repeatable read transaction per row observation.
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"math/big"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type snapshotIdentity struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	OID          uint32 `json:"oid"`
+	Version      int    `json:"version"`
+	PID          int32  `json:"pid"`
+	BackendStart int64  `json:"backend_start"`
+	Postmaster   int64  `json:"postmaster"`
+	ReadOnly     bool   `json:"read_only"`
+	Isolation    string `json:"isolation"`
+}
+
+type snapshotSequence struct {
+	Last   int64 `json:"last_value"`
+	Called bool  `json:"is_called"`
+}
+
+type snapshotTable struct {
+	Count  int64  `json:"count"`
+	Rows   string `json:"rows"`
+	Bytes  int    `json:"bytes"`
+	Digest string `json:"sha256"`
+}
+
+type rowSnapshot struct {
+	snapshotIdentity
+	Label      string                   `json:"label"`
+	Extensions map[string]string        `json:"extensions"`
+	Color      string                   `json:"color"`
+	Sequence   snapshotSequence         `json:"sequence"`
+	Tables     map[string]snapshotTable `json:"tables"`
+}
+
+// Owned by one study. Only a recorded, successful view advances the comparison point.
+type snapshotAudit struct {
+	sourceOffer, targetOffer, last string
+	blankStage                     string
+	seen                           []snapshotIdentity
+	stored                         map[string]any
+}
+
+func (c *cluster) acceptsView(label string) bool {
+	s := c.lab
+	if !s.prepared {
+		return false
+	}
+	if label == "fallback" {
+		return c == s.source && c.side == "source" && s.stage == label && s.audit.last != label
+	}
+	if label == "between" && s.audit.blankStage != "check" ||
+		label == "first" && s.audit.blankStage != "copy" {
+		return false
+	}
+	phases := map[string]struct{ stage, previous, side string }{
+		"baseline":      {"seed", "", "source"},
+		"stored":        {"preflight", "baseline", "source"},
+		"between":       {"between", "stored", "source"},
+		"first":         {"first", "between", "target"},
+		"restart":       {"restart", "first", "target"},
+		"saved":         {"saved", "restart", "target"},
+		"compatibility": {"compatibility", "saved", "target"},
+	}
+	p, ok := phases[label]
+	side := c == s.source && c.side == "source" || c == s.target && c.side == "target"
+	return ok && side && p.side == c.side && p.stage == s.stage && p.previous == s.audit.last
+}
+
+func (c *cluster) truth(ctx context.Context, label string) error {
+	if !c.acceptsView(label) {
+		return fmt.Errorf("unexpected snapshot phase: %w", observationFailed)
+	}
+	begin := micros()
+	v := rowSnapshot{Label: label, Tables: make(map[string]snapshotTable)}
+	err := c.using(ctx, labDB, false, func(q *pgx.Conn) error {
+		return c.readView(ctx, q, &v)
+	})
+	a := &c.lab.audit
+	var row map[string]any
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil {
+		row, err = a.compare(v)
+	}
+	if err = c.lab.record("snapshot", c.side, begin, v, err); err != nil {
+		return err
+	}
+	a.last = label
+	a.seen = append(a.seen, v.snapshotIdentity)
+	if label == "stored" {
+		a.stored = row
+	}
+	return nil
+}
+
+func (c *cluster) readView(ctx context.Context, q *pgx.Conn, v *rowSnapshot) error {
+	opts := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	tx, err := q.BeginTx(ctx, opts)
+	if err != nil {
+		return fmt.Errorf("begin snapshot: %w", err)
+	}
+	err = c.viewIdentity(ctx, tx, v)
+	if c.uncertain() {
+		// using closes the socket directly. Send no further command after identity loss.
+		return errors.Join(err, badIdentity)
+	}
+	if err == nil {
+		err = verifyOperatorSchema(ctx, tx)
+	}
+	if err == nil {
+		err = v.readTables(ctx, tx)
+	}
+	if err != nil {
+		return errors.Join(err, tx.Rollback(ctx))
+	}
+	return tx.Commit(ctx)
+}
+
+const snapshotIdentitySQL = `SELECT ctl.system_identifier::text,current_database(),d.oid,
+    current_setting('server_version_num')::int,a.pid,a.backend_start,pg_postmaster_start_time(),
+    current_setting('transaction_read_only')::boolean,current_setting('transaction_isolation'),
+    (SELECT jsonb_object_agg(extname,extversion) FROM pg_catalog.pg_extension)
+    FROM pg_catalog.pg_control_system() ctl
+    JOIN pg_catalog.pg_stat_activity a ON a.pid=pg_backend_pid()
+    JOIN pg_catalog.pg_database d ON d.oid=a.datid`
+
+func (c *cluster) viewIdentity(ctx context.Context, tx pgx.Tx, v *rowSnapshot) error {
+	var start, post time.Time
+	err := tx.QueryRow(ctx, snapshotIdentitySQL).Scan(&v.ID, &v.Name, &v.OID, &v.Version,
+		&v.PID, &start, &post, &v.ReadOnly, &v.Isolation, &v.Extensions)
+	if err != nil {
+		return fmt.Errorf("snapshot session: %w", err)
+	}
+	v.BackendStart, v.Postmaster = start.UnixMicro(), post.UnixMicro()
+	if v.ID != c.id || v.Name != labDB || v.OID != c.database || v.Version/10000 != c.major ||
+		v.Postmaster != c.postmaster || v.BackendStart < v.Postmaster ||
+		v.PID <= 0 || uint32(v.PID) != tx.Conn().PgConn().PID() ||
+		!v.ReadOnly || v.Isolation != "repeatable read" {
+		return c.distrust()
+	}
+	want := map[string]string{"plpgsql": "1.0", "hstore": c.lab.audit.sourceOffer}
+	if !maps.Equal(v.Extensions, want) {
+		return fmt.Errorf("operator extensions: %w", observationFailed)
+	}
+	return c.lab.audit.checkBackend(*v)
+}
+
+func (a *snapshotAudit) checkBackend(v rowSnapshot) error {
+	var previous int64
+	for _, prior := range a.seen {
+		if prior.ID != v.ID {
+			continue
+		}
+		if prior.Version != v.Version || prior.OID != v.OID ||
+			(prior.PID == v.PID && prior.BackendStart == v.BackendStart) {
+			return fmt.Errorf("snapshot database or reused backend: %w", observationFailed)
+		}
+		previous = prior.Postmaster
+	}
+	switch v.Label {
+	case "baseline", "between", "first", "restart", "fallback":
+		if v.Postmaster <= previous {
+			return fmt.Errorf("missing postmaster restart: %w", observationFailed)
+		}
+	default:
+		if v.Postmaster != previous {
+			return fmt.Errorf("unexpected postmaster restart: %w", observationFailed)
+		}
+	}
+	return nil
+}
+
+// Include every user table, even an empty one with no visible columns. The suffixes
+// ! and = denote NOT NULL and a column default. Check generated sequence ownership too.
+const operatorSchemaSQL = `SELECT n.nspname::text||'.'||r.relname::text,
+    r.relkind='r' AND r.relpersistence='p' AND NOT r.relispartition
+        AND NOT r.relhassubclass AND NOT r.relhastriggers,
+    coalesce((SELECT conkey FROM pg_catalog.pg_constraint
+        WHERE conrelid=r.oid AND contype='p'),ARRAY[]::smallint[]),
+    ARRAY(SELECT a.attname::text||':'||
+        CASE WHEN a.attisdropped OR a.attidentity<>'' OR a.attgenerated<>'' OR a.atttypmod <> -1
+              THEN '?'
+             WHEN t.typnamespace='pg_catalog'::regnamespace THEN t.typname::text
+             WHEN t.typnamespace='public'::regnamespace THEN 'public.'||t.typname::text
+             ELSE '?' END ||
+        CASE WHEN a.attnotnull THEN '!' ELSE '' END ||
+        CASE WHEN a.atthasdef THEN '='||pg_catalog.pg_get_expr(d.adbin,d.adrelid) ELSE '' END
+        FROM pg_catalog.pg_attribute a LEFT JOIN pg_catalog.pg_type t ON t.oid=a.atttypid
+        LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+        WHERE a.attrelid=r.oid AND a.attnum>0 ORDER BY a.attnum)
+    FROM pg_catalog.pg_class r JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace
+    WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema'
+        AND r.relkind IN ('r','p','m','f','v')`
+
+func verifyOperatorSchema(ctx context.Context, tx pgx.Tx) error {
+	expected := map[string]string{
+		operatorData: "k:int4!,payload:public.hstore",
+		operatorBriefs: "id:int8!=nextval('sage.upgrade_briefs_id_seq'::regclass)," +
+			"database:text!,target_major:int4!,built_at:timestamptz!=now(),brief:jsonb!,hash:text!",
+		operatorFacts: "id:int8,fact_type:text,subject_kind:text,subject:text,value:jsonb," +
+			"source:text,proposed_by:text,evidence:jsonb,rationale:text,status:text," +
+			"decided_by:text,decided_at:timestamptz,decision_note:text,expires_at:timestamptz," +
+			"expired_reason:text,proposals:int4,created_at:timestamptz,updated_at:timestamptz," +
+			"last_verified_at:timestamptz,missing_since:timestamptz,expired_by:text",
+	}
+	rows, err := tx.Query(ctx, operatorSchemaSQL)
+	if err != nil {
+		return fmt.Errorf("operator inventory: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		var ordinary bool
+		var primary []int16
+		var columns []string
+		if err := rows.Scan(&name, &ordinary, &primary, &columns); err != nil {
+			return fmt.Errorf("operator schema: %w", err)
+		}
+		want, known := expected[name]
+		key := []int16{1}
+		if name == operatorFacts {
+			key = nil
+		}
+		if !known || !ordinary || !slices.Equal(primary, key) ||
+			strings.Join(columns, ",") != want {
+			return fmt.Errorf("unexpected operator layout: %w", observationFailed)
+		}
+		delete(expected, name)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read operator catalog: %w", err)
+	}
+	if len(expected) != 0 {
+		return fmt.Errorf("missing operator table: %w", observationFailed)
+	}
+	return nil
+}
+
+// Sequences are outside MVCC. The supervisor holds application traffic at its barrier.
+// Sample both ends of the view and require the same exact observed state.
+const operatorSequenceSQL = `SELECT last_value,is_called FROM sage.upgrade_briefs_id_seq
+    WHERE pg_catalog.pg_get_serial_sequence('sage.upgrade_briefs','id')::regclass
+        ='sage.upgrade_briefs_id_seq'::regclass`
+
+const operatorColorSQL = `SELECT payload OPERATOR(public.->) $1::text
+    FROM public.rx_data WHERE k=$2`
+
+// Project every column. Only the row's SQL timestamptz is rendered in UTC. Nothing
+// inside the saved JSONB (including the independent build timestamp) is rewritten.
+const operatorBriefSQL = `SELECT count(*),coalesce(json_agg(
+    to_jsonb(t) || jsonb_build_object('built_at',
+        to_char(t.built_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))
+    ORDER BY t.id),'[]'::json)::text FROM sage.upgrade_briefs t`
+
+const operatorFactSQL = `SELECT count(*),coalesce(json_agg(t ORDER BY t.id),'[]'::json)::text
+    FROM sage.facts t`
+
+const operatorDataSQL = `SELECT count(*),coalesce(json_agg(
+    to_jsonb(t) || jsonb_build_object('payload',public.hstore_to_json(t.payload))
+    ORDER BY t.k),'[]'::json)::text FROM public.rx_data t`
+
+func (v *rowSnapshot) readTables(ctx context.Context, tx pgx.Tx) error {
+	s := &v.Sequence
+	if err := tx.QueryRow(ctx, operatorSequenceSQL).Scan(&s.Last, &s.Called); err != nil {
+		return fmt.Errorf("read brief sequence: %w", err)
+	}
+	if err := tx.QueryRow(ctx, operatorColorSQL, "color", 19).Scan(&v.Color); err != nil {
+		return fmt.Errorf("read hstore value: %w", err)
+	}
+	for _, table := range []struct{ name, sql string }{
+		{operatorFacts, operatorFactSQL},
+		{operatorBriefs, operatorBriefSQL},
+		{operatorData, operatorDataSQL},
+	} {
+		var t snapshotTable
+		if err := tx.QueryRow(ctx, table.sql).Scan(&t.Count, &t.Rows); err != nil {
+			return fmt.Errorf("read %s: %w", table.name, err)
+		}
+		t.Bytes = len(t.Rows)
+		t.Digest = fmt.Sprintf("%x", sha256.Sum256([]byte(t.Rows)))
+		v.Tables[table.name] = t
+	}
+	var end snapshotSequence
+	if err := tx.QueryRow(ctx, operatorSequenceSQL).Scan(&end.Last, &end.Called); err != nil {
+		return fmt.Errorf("recheck brief sequence: %w", err)
+	}
+	if end != v.Sequence {
+		return fmt.Errorf("sequence changed during observation: %w", observationFailed)
+	}
+	return nil
+}
+
+func (t snapshotTable) decode(count int) ([]map[string]any, error) {
+	if t.Count != int64(count) || t.Bytes > 65536 || !utf8.ValidString(t.Rows) ||
+		!json.Valid([]byte(t.Rows)) {
+		return nil, observationFailed
+	}
+	// Values come from JSONB, typed columns and unique hstore keys. The independent
+	// receipt reader additionally rejects duplicate keys in the serialized trace.
+	var rows []map[string]any
+	d := json.NewDecoder(strings.NewReader(t.Rows))
+	d.UseNumber()
+	if err := d.Decode(&rows); err != nil {
+		return nil, err
+	}
+	if rows == nil || len(rows) != count {
+		return nil, observationFailed
+	}
+	return rows, nil
+}
+
+func (a *snapshotAudit) compare(v rowSnapshot) (map[string]any, error) {
+	if v.Label == "fallback" && a.last == "" {
+		return nil, fmt.Errorf("no verified source baseline: %w", observationFailed)
+	}
+	empty := v.Label == "baseline" || v.Label == "fallback" && a.stored == nil
+	if v.Sequence.Last != 1 || v.Sequence.Called == empty || v.Color != "blue" {
+		return nil, fmt.Errorf("sequence or color mismatch: %w", observationFailed)
+	}
+	if _, err := v.Tables[operatorFacts].decode(0); err != nil {
+		return nil, fmt.Errorf("expected empty fact inventory: %w", err)
+	}
+	data, err := v.Tables[operatorData].decode(1)
+	if err != nil {
+		return nil, fmt.Errorf("hstore table: %w", err)
+	}
+	want := map[string]any{"k": json.Number("19"), "payload": map[string]any{"color": "blue"}}
+	if !sameRowValue(data[0], want) {
+		return nil, fmt.Errorf("hstore row changed: %w", observationFailed)
+	}
+	if empty {
+		_, err := v.Tables[operatorBriefs].decode(0)
+		if err != nil {
+			return nil, fmt.Errorf("unexpected or unconfirmed save: %w", err)
+		}
+		return nil, nil
+	}
+	rows, err := v.Tables[operatorBriefs].decode(1)
+	if err != nil {
+		return nil, fmt.Errorf("saved table: %w", err)
+	}
+	if v.Label == "stored" {
+		if len(a.seen) != 1 || !a.validSave(rows[0]) {
+			return nil, fmt.Errorf("invalid first stored row: %w", observationFailed)
+		}
+	} else if a.stored == nil || !sameRowValue(rows[0], a.stored) {
+		return nil, fmt.Errorf("saved revision changed: %w", observationFailed)
+	}
+	return rows[0], nil
+}
+
+var briefDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var briefUTC = regexp.MustCompile(`^[0-9]{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?Z$`)
+
+func validSnapshotTime(v any, maxLength int) bool {
+	s, ok := v.(string)
+	if !ok || len(s) > maxLength || !briefUTC.MatchString(s) {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339Nano, s)
+	return err == nil && t.Year() > 0
+}
+
+func (a *snapshotAudit) validSave(row map[string]any) bool {
+	doc, _ := row["brief"].(map[string]any)
+	hash, _ := row["hash"].(string)
+	if len(row) != 6 || row["id"] != json.Number("1") || row["database"] != labDB ||
+		row["target_major"] != json.Number("19") || !briefDigest.MatchString(hash) ||
+		!validSnapshotTime(row["built_at"], 27) || !validSnapshotTime(doc["built_at"], 30) ||
+		doc["hash"] != hash || doc["database"] != labDB || doc["method"] != "pg_upgrade" ||
+		doc["provider"] != "self-managed" {
+		return false
+	}
+	for _, key := range []string{"requested_database", "newest_major", "brief_id", "stored",
+		"stored_at", "store_error", "target_database"} {
+		if _, found := doc[key]; found {
+			return false
+		}
+	}
+	source, _ := doc["source"].(map[string]any)
+	target, _ := doc["target"].(map[string]any)
+	path, _ := doc["extension_path"].(map[string]any)
+	items, _ := path["items"].([]any)
+	if len(items) != 1 {
+		return false
+	}
+	item, _ := items[0].(map[string]any)
+	version := a.seen[0].Version
+	return source["major"] == json.Number(strconv.Itoa(version/10000)) &&
+		source["version_num"] == json.Number(strconv.Itoa(version)) &&
+		target["major"] == json.Number("19") && item["extension"] == "hstore" &&
+		item["installed_version"] == a.sourceOffer
+}
+
+// Preserve integer versus decimal types. For decimal formatting changes, compare
+// exact values without ever converting to float64.
+func sameRowValue(left, right any) bool {
+	switch a := left.(type) {
+	case map[string]any:
+		b, ok := right.(map[string]any)
+		return ok && maps.EqualFunc(a, b, sameRowValue)
+	case []any:
+		b, ok := right.([]any)
+		return ok && slices.EqualFunc(a, b, sameRowValue)
+	case json.Number:
+		b, ok := right.(json.Number)
+		if !ok || strings.ContainsAny(a.String(), ".eE") != strings.ContainsAny(b.String(), ".eE") {
+			return false
+		}
+		if a == b {
+			return true
+		}
+		x, xOK := new(big.Rat).SetString(a.String())
+		y, yOK := new(big.Rat).SetString(b.String())
+		return xOK && yOK && x.Cmp(y) == 0
+	default:
+		return left == right
+	}
+}

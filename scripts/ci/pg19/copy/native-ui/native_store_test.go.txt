@@ -1,0 +1,176 @@
+//go:build linux
+
+package api
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strings"
+	"sync"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	uc "github.com/pg-sage/sidecar/internal/upgradecheck"
+)
+
+type nativeCommand struct {
+	Tag    string `json:"tag"`
+	Object string `json:"object"`
+	Rows   int64  `json:"rows"`
+}
+
+type nativeWrite struct {
+	ID        string          `json:"id"`
+	Database  string          `json:"database"`
+	PID       int             `json:"pid"`
+	Commands  []nativeCommand `json:"commands"`
+	Committed bool            `json:"committed"`
+	Result    uc.StoredBrief  `json:"result"`
+}
+
+type nativeAudit struct {
+	mu       sync.Mutex
+	inflight int
+	invalid  bool
+	storing  bool
+	called   bool
+	sent     bool
+	backend  uint32
+	hash     string
+	commands []nativeCommand
+	commits  int
+	result   uc.StoredBrief
+}
+
+type nativeQueryKey struct{}
+
+// Recognize only the pinned store's tagged statement and its bound destination.
+// Keep no SQL, parameters, query error text or DSNs in the receipt.
+func (s *nativeAudit) TraceQueryStart(ctx context.Context, c *pgx.Conn,
+	q pgx.TraceQueryStartData) context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.inflight++
+	if s.backend == 0 {
+		s.backend = c.PgConn().PID()
+	}
+	if s.inflight != 1 || s.backend != c.PgConn().PID() {
+		s.invalid = true
+	}
+	const tag = "/* pg_sage upgrade_brief */ "
+	if !strings.HasPrefix(q.SQL, tag) {
+		return ctx
+	}
+	words := strings.Fields(strings.TrimPrefix(q.SQL, tag))
+	if len(words) < 3 || words[0] != "INSERT" || words[1] != "INTO" {
+		return ctx
+	}
+	if !s.storing || words[2] != "sage.upgrade_briefs" || len(q.Args) != 4 ||
+		q.Args[0] != opSource || q.Args[1] != 19 || q.Args[3] != s.hash {
+		s.invalid = true
+		return ctx
+	}
+	return context.WithValue(ctx, nativeQueryKey{}, words[2])
+}
+
+func (s *nativeAudit) TraceQueryEnd(ctx context.Context, c *pgx.Conn,
+	q pgx.TraceQueryEndData) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.inflight--
+	if s.inflight != 0 || s.backend != c.PgConn().PID() {
+		s.invalid = true
+	}
+	tag := q.CommandTag.String()
+	object, _ := ctx.Value(nativeQueryKey{}).(string)
+	if q.Err != nil && !errors.Is(q.Err, pgx.ErrNoRows) {
+		s.invalid = true
+	}
+	if object != "" && tag != "INSERT 0 1" {
+		s.invalid = true
+	}
+	verb, _, _ := strings.Cut(tag, " ")
+	switch verb {
+	case "SELECT", "SHOW", "SET", "BEGIN", "SAVEPOINT", "RELEASE", "ROLLBACK":
+		return
+	case "COMMIT":
+		if s.storing {
+			if len(s.commands) != 1 || s.commits != 0 || q.Err != nil ||
+				c.PgConn().TxStatus() != 'I' {
+				s.invalid = true
+			} else {
+				s.commits++
+			}
+		}
+		return
+	}
+	cmd := nativeCommand{tag, object, q.CommandTag.RowsAffected()}
+	s.commands = append(s.commands, cmd)
+	if !s.storing || len(s.commands) != 1 || c.PgConn().TxStatus() != 'T' ||
+		cmd != (nativeCommand{"INSERT 0 1", "sage.upgrade_briefs", 1}) {
+		s.invalid = true
+	}
+}
+
+func (a *nativeAPI) store(ctx context.Context, pool *pgxpool.Pool,
+	brief uc.Brief) (uc.StoredBrief, error) {
+	s := &a.audit
+	s.mu.Lock()
+	if a.expect.side != "source" || a.session.ReadOnly || pool != a.pool ||
+		brief.Database != a.session.Name || brief.Source.Major != a.expect.major ||
+		brief.Target.Major != 19 || brief.TargetDatabase != "" || brief.Method != uc.PGUpgrade ||
+		s.backend != uint32(a.session.PID) || s.invalid || s.called || s.inflight != 0 ||
+		len(s.commands) != 0 || ctx.Err() != nil {
+		s.invalid = true
+		s.mu.Unlock()
+		return uc.StoredBrief{}, errors.New("unexpected native store request")
+	}
+	s.called, s.storing, s.hash = true, true, brief.Hash
+	s.mu.Unlock()
+	got, err := uc.StoreBrief(ctx, pool, brief)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.storing, s.result = false, got
+	if err != nil || s.invalid || !got.Stored || got.ID != 1 ||
+		got.Hash != brief.Hash || got.BuiltAt.IsZero() ||
+		got.Rehearsal != nil || s.commits != 1 || len(s.commands) != 1 || s.inflight != 0 {
+		s.invalid = true
+		return got, errors.New("native brief persistence was not verified")
+	}
+	return got, nil
+}
+
+// Preserve observed mutations even when the trace will be rejected. A failed or
+// missing StoreBrief never substitutes a synthesized successful result.
+func (a *nativeAPI) recordWrites() error {
+	s := &a.audit
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.sent && (s.called || len(s.commands) > 0) {
+		w := nativeWrite{ID: a.session.ID, Database: a.session.Name, PID: os.Getpid(),
+			Commands: s.commands, Committed: s.commits == 1, Result: s.result}
+		if err := a.emit("write", w); err != nil {
+			return err
+		}
+		s.sent = true
+	}
+	if s.invalid || s.inflight != 0 || s.storing || s.backend != uint32(a.session.PID) ||
+		s.called != (a.expect.side == "source") {
+		return errors.New("native query or mutation trace failed")
+	}
+	return nil
+}
+
+func (s *nativeAudit) complete(source bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.invalid || s.inflight != 0 || s.storing || s.sent != source || s.called != source {
+		return false
+	}
+	if source {
+		return s.commits == 1 && len(s.commands) == 1 && s.result.Stored
+	}
+	return s.commits == 0 && len(s.commands) == 0
+}

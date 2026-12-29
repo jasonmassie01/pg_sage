@@ -1,0 +1,254 @@
+//go:build linux
+
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const nativeAddress = "127.0.0.1:56043"
+
+// This file is installed only in the dedicated binary. Reject inherited settings before
+// the package's TestMain can consume a test DSN. Never print environment data.
+func init() {
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		switch name {
+		case "PATH", "HOME", "LANG", "TZ", "TMPDIR":
+		default:
+			_, _ = io.WriteString(os.Stderr, "native API requires an isolated environment\n")
+			os.Exit(1)
+		}
+	}
+}
+
+type nativeCluster struct {
+	side       string
+	major      int
+	id         string
+	oid        uint32
+	postmaster int64
+	port       int
+}
+
+func nativeArguments() (nativeCluster, error) {
+	bad := errors.New("expected side, major, system ID, database OID and postmaster time")
+	args := flag.Args()
+	if len(args) != 5 || len(os.Args) < 7 || os.Args[len(os.Args)-6] != "--" {
+		return nativeCluster{}, bad
+	}
+	var n [4]uint64
+	for i, bits := range [...]int{8, 64, 32, 63} {
+		v, err := strconv.ParseUint(args[i+1], 10, bits)
+		if err != nil || v == 0 || strconv.FormatUint(v, 10) != args[i+1] {
+			return nativeCluster{}, bad
+		}
+		n[i] = v
+	}
+	c := nativeCluster{side: args[0], major: int(n[0]), id: args[2],
+		oid: uint32(n[2]), postmaster: int64(n[3])}
+	switch {
+	case c.side == "source" && c.major >= 14 && c.major <= 18:
+		c.port = 56078
+	case c.side == "target" && c.major == 19:
+		c.port = 56079
+	default:
+		return nativeCluster{}, bad
+	}
+	return c, nil
+}
+
+type nativeAPI struct {
+	expect  nativeCluster
+	born    time.Time
+	stop    context.CancelCauseFunc
+	out     *os.File
+	sending sync.Mutex
+	closing atomic.Bool
+	active  atomic.Int32
+	assets  map[string]nativeAsset
+	pool    *pgxpool.Pool
+	session nativeIdentity
+	audit   nativeAudit
+	serving sync.Mutex
+	served  int
+	totals  nativeCounts
+}
+
+func nativePipe() (*os.File, error) {
+	var stat syscall.Stat_t
+	if syscall.Fstat(3, &stat) != nil || stat.Mode&syscall.S_IFMT != syscall.S_IFIFO ||
+		syscall.SetNonblock(3, true) != nil {
+		return nil, errors.New("missing native evidence pipe")
+	}
+	out := os.NewFile(3, "native-events")
+	if out == nil {
+		return nil, errors.New("cannot open native evidence pipe")
+	}
+	return out, nil
+}
+
+func (a *nativeAPI) emit(kind string, payload any) error {
+	line, err := json.Marshal(map[string]any{"kind": kind, "payload": payload})
+	if err != nil || len(line)+1 > 65536 {
+		return errors.New("invalid or oversized native evidence")
+	}
+	line = append(line, '\n')
+	a.sending.Lock()
+	defer a.sending.Unlock()
+	if a.out.SetWriteDeadline(time.Now().Add(3*time.Second)) != nil {
+		return errors.New("native evidence pipe cannot enforce deadlines")
+	}
+	n, err := a.out.Write(line)
+	if err != nil || n != len(line) {
+		return errors.New("native evidence pipe write failed")
+	}
+	return nil
+}
+
+func TestNativeAPI(t *testing.T) {
+	started := time.Now()
+	cluster, err := nativeArguments()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// TestMain added disabled placeholders on its no-DSN branch. Remove them unread.
+	for _, name := range []string{"SAGE_TEST_DATABASE_URL", "SAGE_DATABASE_URL", "SAGE_TEST_DSN",
+		"PG_TEST_DSN", "PIPELINE_PG_URL", "HINT_TEST_DSN"} {
+		if os.Unsetenv(name) != nil {
+			t.Fatal("cannot clear package test placeholder")
+		}
+	}
+	out, err := nativePipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if out.Close() != nil {
+			t.Error("native evidence close failed")
+		}
+	}()
+	work, cancel := context.WithDeadline(context.Background(), started.Add(140*time.Second))
+	defer cancel()
+	ctx, stop := context.WithCancelCause(work)
+	defer stop(nil)
+	a := &nativeAPI{expect: cluster, born: started, stop: stop, out: out}
+	if err := a.run(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (a *nativeAPI) run(ctx context.Context) error {
+	assets, err := nativeAssets()
+	if err != nil {
+		return err
+	}
+	a.assets = assets
+	err = a.openPool(ctx)
+	if err == nil {
+		err = a.serve(ctx)
+	}
+	if a.pool != nil {
+		closed := make(chan struct{})
+		go func() { a.pool.Close(); close(closed) }()
+		select {
+		case <-closed:
+		case <-time.After(5 * time.Second):
+			return errors.New("native pool close timed out")
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	if !a.complete() {
+		return errors.New("incomplete native API observations")
+	}
+	return a.emit("barrier", map[string]string{"name": "DONE"})
+}
+
+// Read through EOF. A sixth byte, truncated command or open pipe never acknowledges STOP.
+func nativeStop() <-chan bool {
+	command := make(chan bool, 1)
+	go func() {
+		var data [6]byte
+		n, err := io.ReadFull(os.Stdin, data[:])
+		command <- err == io.ErrUnexpectedEOF && n == 5 && string(data[:5]) == "STOP\n"
+	}()
+	return command
+}
+
+func (a *nativeAPI) serve(ctx context.Context) error {
+	ln, err := net.Listen("tcp4", nativeAddress)
+	if err != nil {
+		return errors.New("native listener unavailable")
+	}
+	srv := &http.Server{
+		Handler: a, BaseContext: func(net.Listener) context.Context { return ctx },
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+		WriteTimeout: upgradeReadinessBudget + 5*time.Second, IdleTimeout: 10 * time.Second,
+		ErrorLog: log.New(io.Discard, "", 0),
+	}
+	ended := make(chan error, 1)
+	go func() {
+		err := srv.Serve(ln)
+		if !errors.Is(err, http.ErrServerClosed) {
+			a.stop(errors.New("native listener failed"))
+		}
+		ended <- err
+	}()
+	if err := a.emit("barrier", map[string]string{"name": "READY"}); err != nil {
+		a.stop(err)
+	}
+	select {
+	case valid := <-nativeStop():
+		if !valid {
+			a.stop(errors.New("expected one STOP command and EOF"))
+		}
+	case <-ctx.Done():
+	}
+	a.closing.Store(true)
+	if a.active.Load() != 0 {
+		a.stop(errors.New("native shutdown with outstanding requests"))
+	}
+	return a.drain(ctx, srv, ended)
+}
+
+func (a *nativeAPI) drain(ctx context.Context, srv *http.Server, ended <-chan error) error {
+	drain, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if srv.Shutdown(drain) != nil {
+		a.stop(errors.New("native HTTP drain failed"))
+		if srv.Close() != nil {
+			return errors.New("native listener close failed")
+		}
+	}
+	select {
+	case err := <-ended:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return errors.New("native server exit failed")
+		}
+	case <-drain.Done():
+		return errors.New("native listener exit timed out")
+	}
+	return context.Cause(ctx)
+}

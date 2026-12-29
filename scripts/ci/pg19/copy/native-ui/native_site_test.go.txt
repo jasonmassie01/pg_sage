@@ -1,0 +1,95 @@
+//go:build linux
+
+package api
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io/fs"
+	"mime"
+	"net/http"
+	"os"
+	"path"
+	"regexp"
+	"strings"
+)
+
+type nativeAsset struct {
+	data   []byte
+	digest string
+	mime   string
+}
+
+type nativeAssetEvent struct {
+	Path   string `json:"path"`
+	Status int    `json:"status"`
+	Bytes  int    `json:"bytes"`
+	SHA256 string `json:"sha256"`
+}
+
+func nativeDigest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
+
+func nativeAssets() (map[string]nativeAsset, error) {
+	root, err := os.OpenRoot("/opt/native/site")
+	if err != nil {
+		return nil, errors.New("cannot open native site")
+	}
+	defer root.Close()
+	file, err := os.Open("/opt/native/assets.sha256")
+	if err != nil {
+		return nil, errors.New("cannot open native asset manifest")
+	}
+	defer file.Close()
+	names := regexp.MustCompile(`^(index\.html|assets/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)$`)
+	scan := bufio.NewScanner(file)
+	assets := make(map[string]nativeAsset)
+	script := false
+	for scan.Scan() {
+		digest, name, ok := strings.Cut(scan.Text(), "  ")
+		if !ok || !names.MatchString(name) {
+			return nil, errors.New("invalid native manifest path")
+		}
+		url := "/" + name
+		if name == "index.html" {
+			url = "/"
+		}
+		if _, exists := assets[url]; exists {
+			return nil, errors.New("duplicate native asset")
+		}
+		info, err := root.Stat(name)
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return nil, errors.New("missing or invalid native asset")
+		}
+		data, err := fs.ReadFile(root.FS(), name)
+		if err != nil || nativeDigest(data) != digest {
+			return nil, errors.New("native asset digest mismatch")
+		}
+		kind := mime.TypeByExtension(path.Ext(name))
+		if kind == "" {
+			kind = "application/octet-stream"
+		}
+		assets[url] = nativeAsset{data, digest, kind}
+		script = script || strings.HasSuffix(name, ".js")
+	}
+	if scan.Err() != nil || assets["/"].data == nil || !script {
+		return nil, errors.New("incomplete native asset manifest")
+	}
+	return assets, nil
+}
+
+func (a *nativeAPI) asset(w http.ResponseWriter, r *http.Request, asset nativeAsset) error {
+	event := nativeAssetEvent{r.URL.EscapedPath(), http.StatusOK, len(asset.data), asset.digest}
+	if err := a.emit("asset", event); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", asset.mime)
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.WriteHeader(event.Status)
+	n, err := w.Write(asset.data)
+	if err != nil || n != event.Bytes {
+		return errors.New("incomplete native asset response")
+	}
+	return nil
+}

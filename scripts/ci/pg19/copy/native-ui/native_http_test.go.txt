@@ -1,0 +1,210 @@
+//go:build linux
+
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	uc "github.com/pg-sage/sidecar/internal/upgradecheck"
+)
+
+const (
+	nativePath    = "/api/v1/databases/shop/upgrade-brief"
+	nativeFresh   = nativePath + "?method=pg_upgrade"
+	nativeList    = nativePath + "/history?view=handoff&method=pg_upgrade"
+	nativeDetail  = nativeList + "&revision=1"
+	nativeLogical = nativePath + "/history?view=handoff&method=logical"
+)
+
+var nativeRequests = [...]string{
+	nativeFresh, nativeList, nativeDetail, nativeList, nativeDetail, nativeLogical,
+	nativeFresh, nativeList, nativeDetail, nativeLogical,
+}
+
+type nativeCounts struct {
+	Options int `json:"options"`
+	Build   int `json:"build"`
+	Store   int `json:"store"`
+}
+
+type nativeHTTP struct {
+	Call         int    `json:"call"`
+	Method       string `json:"method"`
+	Path         string `json:"path"`
+	Query        string `json:"query"`
+	RequestBytes int    `json:"request_bytes"`
+	Status       int    `json:"status"`
+	Cache        string `json:"cache_control"`
+	Bytes        int    `json:"bytes"`
+	SHA256       string `json:"sha256"`
+	Redirects    int    `json:"redirects"`
+	Body         string `json:"body"`
+	PID          int    `json:"pid"`
+	System       string `json:"system_id"`
+	nativeCounts
+}
+
+func (a *nativeAPI) handler(counts *nativeCounts) http.Handler {
+	deps := upgradeBriefDeps{
+		pool: func(name string) (*pgxpool.Pool, error) {
+			if name != "shop" {
+				return nil, errLintNoDatabase
+			}
+			return a.pool, nil
+		},
+		member: func(string) (*pgxpool.Pool, error) {
+			return nil, errUnknownTargetDatabase
+		},
+		provider: func(string) string { return "self-managed" },
+		options: func(ctx context.Context, name string, pool *pgxpool.Pool) uc.BriefOptions {
+			counts.Options++
+			return upgradeBriefOptions(ctx, nil, name, pool)
+		},
+		build: func(ctx context.Context, pool *pgxpool.Pool, target uc.Target,
+			opts uc.BriefOptions) (uc.Brief, error) {
+			counts.Build++
+			return uc.BuildBrief(ctx, pool, target, opts)
+		},
+		store: func(ctx context.Context, pool *pgxpool.Pool,
+			brief uc.Brief) (uc.StoredBrief, error) {
+			counts.Store++
+			return a.store(ctx, pool, brief)
+		},
+		slots: make(chan struct{}, upgradeReadinessSlots),
+	}
+	mux := http.NewServeMux()
+	handler := upgradeBriefHandler(deps)
+	mux.Handle("GET "+upgradeBriefPath, handler)
+	mux.Handle("GET "+upgradeHistoryPath, handler)
+	return mux
+}
+
+func (a *nativeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.active.Add(1)
+	defer a.active.Add(-1)
+	returned := false
+	defer func() {
+		if !returned {
+			a.stop(errors.New("native HTTP handler interrupted"))
+		}
+	}()
+	err := a.route(w, r)
+	returned = true
+	if err != nil {
+		a.stop(err)
+		http.Error(w, "native request failed", http.StatusBadRequest)
+	}
+}
+
+func (a *nativeAPI) route(w http.ResponseWriter, r *http.Request) error {
+	if a.closing.Load() || r.Context().Err() != nil || r.Host != nativeAddress ||
+		r.Method != http.MethodGet || r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
+		r.URL.IsAbs() || r.RequestURI != r.URL.RequestURI() {
+		return errors.New("unexpected native request")
+	}
+	data, err := io.ReadAll(io.LimitReader(r.Body, 1))
+	if err != nil || len(data) != 0 {
+		return errors.New("native GET must have an empty body")
+	}
+	if asset, ok := a.assets[r.RequestURI]; ok {
+		return a.asset(w, r, asset)
+	}
+	if !a.serving.TryLock() {
+		return errors.New("overlapping native API calls")
+	}
+	defer a.serving.Unlock()
+	call := a.served + 1
+	if a.expect.side == "target" {
+		call++
+	} else if call != 1 {
+		return errors.New("extra source request")
+	}
+	if call > len(nativeRequests) || r.RequestURI != nativeRequests[call-1] {
+		return errors.New("unexpected native API sequence")
+	}
+	return a.respond(w, r, call, len(data))
+}
+
+func (a *nativeAPI) respond(w http.ResponseWriter, r *http.Request, call, size int) error {
+	var counts nativeCounts
+	rec := httptest.NewRecorder()
+	a.handler(&counts).ServeHTTP(rec, r)
+	if err := a.recordWrites(); err != nil {
+		return err
+	}
+	reply := rec.Result()
+	defer reply.Body.Close()
+	body := rec.Body.Bytes()
+	item := nativeHTTP{
+		Call: call, Method: r.Method, Path: r.URL.EscapedPath(), Query: r.URL.RawQuery,
+		RequestBytes: size, Status: reply.StatusCode, Cache: reply.Header.Get("Cache-Control"),
+		Bytes: len(body), SHA256: nativeDigest(body), Body: string(body), PID: os.Getpid(),
+		System: a.session.ID, nativeCounts: counts,
+	}
+	if reply.StatusCode >= 300 && reply.StatusCode < 400 {
+		item.Redirects++
+	}
+	if !item.expected(body) || len(reply.Header.Values("Cache-Control")) != 1 ||
+		reply.Header.Get("Location") != "" || r.Context().Err() != nil {
+		return errors.New("unexpected native handler response")
+	}
+	if err := a.emit("http", item); err != nil {
+		return err
+	}
+	for key, values := range reply.Header {
+		w.Header()[key] = values
+	}
+	w.WriteHeader(item.Status)
+	n, err := w.Write(body)
+	if err != nil || n != item.Bytes {
+		return errors.New("incomplete native HTTP response")
+	}
+	a.served++
+	a.totals.Options += counts.Options
+	a.totals.Build += counts.Build
+	a.totals.Store += counts.Store
+	return nil
+}
+
+func (h nativeHTTP) expected(body []byte) bool {
+	if h.Cache != "private, no-store" || h.Redirects != 0 ||
+		!json.Valid(body) || !utf8.Valid(body) {
+		return false
+	}
+	switch h.Call {
+	case 1:
+		var view upgradeBriefView
+		return h.Status == 200 && h.nativeCounts == (nativeCounts{1, 1, 1}) &&
+			json.Unmarshal(body, &view) == nil && view.Stored && view.StoreError == "" &&
+			view.BriefID == 1 && view.Database == opSource && view.RequestedDatabase == "shop"
+	case 7:
+		const want = "invalid upgrade target: target_major 19 must be above the server's major 19"
+		var failure map[string]string
+		return h.Status == 400 && h.nativeCounts == (nativeCounts{1, 1, 0}) &&
+			json.Unmarshal(body, &failure) == nil && len(failure) == 1 && failure["error"] == want
+	default:
+		return h.Status == 200 && h.nativeCounts == (nativeCounts{}) &&
+			strings.HasSuffix(h.Path, "/history")
+	}
+}
+
+func (a *nativeAPI) complete() bool {
+	source := a.expect.side == "source"
+	if !a.audit.complete(source) {
+		return false
+	}
+	if source {
+		return a.served == 1 && a.totals == (nativeCounts{1, 1, 1})
+	}
+	return a.served == 9 && a.totals == (nativeCounts{1, 1, 0})
+}
