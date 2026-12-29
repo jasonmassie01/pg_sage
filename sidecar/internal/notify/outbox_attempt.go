@@ -23,6 +23,11 @@ func (d *Dispatcher) attempt(ctx context.Context, e OutboxEntry, now time.Time) 
 			return d.holdDelivery(ctx, e, status, reason)
 		}
 	}
+	if upgradeOpening(evt) {
+		if status := d.guardOpening(ctx, e, evt, nil, ""); status != "" {
+			return status
+		}
+	}
 	evt, hold := d.subscriptionDelivery(ctx, e, evt)
 	if hold != "" {
 		return hold

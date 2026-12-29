@@ -167,8 +167,8 @@ func (m *MemoryStore) Schedule(
 		cur = &st
 	}
 	step := fn(cur)
-	if held := step.subscriptionHold; held != nil {
-		if err := m.returnSubscription(*held); err != nil {
+	if held := step.returnClaim; held != nil {
+		if err := m.returnClaim(*held); err != nil {
 			return false, err
 		}
 	}
@@ -223,14 +223,14 @@ func (m *MemoryStore) updatePending(key StateKey, step *ScheduleStep) error {
 	return nil
 }
 
-func (m *MemoryStore) returnSubscription(held OutboxEntry) error {
+func (m *MemoryStore) returnClaim(held OutboxEntry) error {
 	for i, row := range m.outbox {
 		if row.ID == held.ID && row.Status == "sending" {
 			m.outbox[i] = held
 			return nil
 		}
 	}
-	return fmt.Errorf("subscription alert %d no longer claimed", held.ID)
+	return fmt.Errorf("alert %d no longer claimed", held.ID)
 }
 
 // Enqueue queues e.

@@ -226,7 +226,7 @@ func (d *Dispatcher) subscriptionDelivery(ctx context.Context, row OutboxEntry, 
 			status = ""
 		}
 	}
-	if outcome := d.guardSubscription(ctx, row, e, src, status); outcome != "" {
+	if outcome := d.guardOpening(ctx, row, e, src, status); outcome != "" {
 		return Event{}, outcome
 	}
 	return r.alert(e, category, object), ""

@@ -78,7 +78,7 @@ func (d *Dispatcher) clock() time.Time {
 func (d *Dispatcher) enqueue(ctx context.Context, ch Channel, evt Event, res *DispatchResult) {
 	now := d.clock()
 	key := StateKey{Database: eventDatabase(evt), DedupKey: EventDedupKey(evt), ChannelID: ch.ID}
-	payload, err := encodeEvent(subscriptionQueueEvent(evt, now))
+	payload, err := encodeEvent(stampOpening(evt, now))
 	if err != nil {
 		d.logFn("ERROR", "channel %d: %v", ch.ID, err)
 		res.Refused++
