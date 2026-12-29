@@ -200,22 +200,27 @@ func slotNames(b Brief) []string {
 
 func cutoverStep(b Brief) ChecklistStep {
 	step := ChecklistStep{Step: "cutover", Title: "Cut over", Owner: "operator"}
-	if b.Target.Major == 19 {
-		step.Title = "Upgrade in your maintenance window"
-		step.Detail = fmt.Sprintf("Use %s for PostgreSQL 19. You run the upgrade. "+
-			"pg_sage does not run it. Wait for the final checks before routing traffic "+
-			"to the new server.", b.Method)
+	if b.Target.Major != 19 {
+		step.Detail = fmt.Sprintf("the upgrade itself stays with the operator: run %s to "+
+			"PostgreSQL %d in a window; pg_sage does not run it", b.Method, b.Target.Major)
 		return step
 	}
-	step.Detail = fmt.Sprintf("the upgrade itself stays with the operator: run %s to "+
-		"PostgreSQL %d in a window; pg_sage does not run it", b.Method, b.Target.Major)
+	step.Title = "Upgrade in your maintenance window"
+	step.Detail = fmt.Sprintf("Save this plan and the rehearsed recovery procedure offline. "+
+		"Confirm the destination and method. You run the PostgreSQL 19 upgrade using %s. "+
+		"pg_sage does not run it. ", b.Method)
+	if b.Method == PGUpgrade && b.Provider == pgversion.Community {
+		step.Detail += "Time both passes on a copy and budget for them. " +
+			"For managed targets use the provider procedure instead. "
+	}
+	step.Detail += "Finish step 7 before promotion or routing traffic."
 	return step
 }
 
 func postUpgradeStep(b Brief) ChecklistStep {
 	step := ChecklistStep{Step: "post_upgrade", Title: "After the upgrade", Owner: "pg_sage"}
 	if b.Target.Major == 19 {
-		step.Title, step.Owner = "Check the new server before switching traffic", "operator"
+		step.Owner = "operator"
 		step.Detail = verifyTarget19(b)
 	} else {
 		step.Detail = postUpgradeDetail(b)
@@ -224,26 +229,27 @@ func postUpgradeStep(b Brief) ChecklistStep {
 }
 
 func verifyTarget19(b Brief) string {
-	const prepare = "Verify the PostgreSQL 19 host and port. " +
-		"Complete required rebuilds before REFRESH COLLATION VERSION. " +
-		"Check extension versions against the rehearsal. Run ALTER EXTENSION ... UPDATE " +
-		"only where the rehearsed path requires it. "
-	const verify = " Compare estimated and actual rows and timings for key queries " +
-		"on the copy before switching traffic. If results regress, pause and follow " +
-		"your rehearsed recovery plan."
+	const prepare = "Hold traffic off PostgreSQL 19. Verify the writer host and port. " +
+		"Finish required rebuilds before REFRESH COLLATION VERSION. " +
+		"Check extension versions against rehearsal. "
+	const verify = " Compare estimated and actual rows and times for key queries on the copy. " +
+		"Check plain EXPLAIN on the final target against rehearsal before switching traffic. " +
+		"On error, omission or regression, stop and use the recovery plan."
 	if b.Method != PGUpgrade {
-		return prepare + "Run ANALYZE in each target database." + verify
+		return prepare + "Wait for representative data. Follow your provider or deployment " +
+			"procedure for ANALYZE in each target database." + verify
 	}
-	const risk = "pg_upgrade can transfer stale or incomplete statistics. "
+	const risk = "pg_upgrade can carry stale or incomplete statistics. "
 	if b.Provider != pgversion.Community {
-		return prepare + risk + "Check your provider's instructions for refreshing " +
-			"statistics in every target database." + verify
+		return prepare + risk + "Confirm the target type and check the provider procedure " +
+			"for refreshing statistics in every database. Check for --no-statistics." + verify
 	}
-	return prepare + risk + "The --no-statistics option skips the transfer. " +
-		"Coordinate both passes once for the target cluster. Run " +
-		"vacuumdb --all --analyze-in-stages --missing-stats-only first. " +
-		"The first pass can miss stale estimates. Run vacuumdb --all --analyze-only " +
-		"next and allow time for a full refresh." + verify
+	return prepare + risk + "Check if --no-statistics skipped transfer. " +
+		"On a confirmed self-managed target only, verify the 19 client with --version. " +
+		"Replace HOST and PORT. Run once per cluster. Use " +
+		"vacuumdb --all --analyze-in-stages --missing-stats-only --host=HOST --port=PORT first. " +
+		"The first pass can miss stale estimates. Then run " +
+		"vacuumdb --all --analyze-only --host=HOST --port=PORT and check every database." + verify
 }
 
 func postUpgradeDetail(b Brief) string {
