@@ -42,15 +42,34 @@ func TestReaderNineSequence(t *testing.T) {
 
 func TestReaderNineLiveGenerated(t *testing.T) {
 	ctx, pool := readerEightPool(t)
-	_, err := pool.Exec(ctx, nineGenerated+"(random()) VIRTUAL)")
+	version, err := reviewVersion(ctx, pool, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kind := " VIRTUAL)"
+	if version < 180000 {
+		_, err := pool.Exec(ctx, nineGenerated+"(id + 1) VIRTUAL)")
+		requireNineRejected(t, err, "42601")
+		kind = " STORED)"
+	}
+	_, err = pool.Exec(ctx, nineGenerated+"(random())"+kind)
 	requireNineRejected(t, err, "42P17")
-	mustExecAll(t, ctx, pool, nineGenerated+"(id + 1) VIRTUAL)",
-		"INSERT INTO app.generated_values(id) VALUES(41)", "CREATE UNLOGGED SEQUENCE app.s")
+	mustExecAll(t, ctx, pool, nineGenerated+"(id + 1)"+kind,
+		"INSERT INTO app.generated_values(id) VALUES(41)")
+	want := "u"
+	_, err = pool.Exec(ctx, "CREATE UNLOGGED SEQUENCE app.s")
+	if version < 150000 {
+		requireNineRejected(t, err, "42601")
+		mustExecAll(t, ctx, pool, "CREATE SEQUENCE app.s")
+		want = "p"
+	} else if err != nil {
+		t.Fatal(err)
+	}
 	var n float64
 	var persistence string
 	err = pool.QueryRow(ctx, "SELECT n, relpersistence::text FROM app.generated_values "+
 		"CROSS JOIN pg_class WHERE oid='app.s'::regclass").Scan(&n, &persistence)
-	if err != nil || n != 42 || persistence != "u" {
+	if err != nil || n != 42 || persistence != want {
 		t.Fatalf("generated value %v persistence %q error %v", n, persistence, err)
 	}
 }
