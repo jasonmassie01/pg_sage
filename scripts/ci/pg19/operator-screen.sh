@@ -6,16 +6,17 @@ cd sidecar/web
 node --version
 npm --version
 sha256sum package-lock.json src/pages/UpgradePage.jsx \
-  src/pages/{DatabaseChecks.test.jsx,UpgradeMethods.test.jsx,UpgradeChoiceRefresh.test.jsx}
+  src/pages/{DatabaseChecks,UpgradeMethods,UpgradeChoiceRefresh,UpgradeSettingsReview}.test.jsx
 npm ci --no-audit --no-fund
 lint=0
 tests=0
 ./node_modules/.bin/eslint src/pages/UpgradePage.jsx \
-  src/pages/{UpgradeMethods,UpgradeChoiceRefresh}.test.jsx || lint=$?
+  src/pages/{UpgradeMethods,UpgradeChoiceRefresh,UpgradeSettingsReview}.test.jsx || lint=$?
 result="$RUNNER_TEMP/operator-screen.json"
 [[ ! -e "$result" ]]
 npm run test -- --maxWorkers=2 --reporter=json --outputFile="$result" \
-  src/pages/{DatabaseChecks,UpgradeMethods,UpgradeChoiceRefresh}.test.jsx || tests=$?
+  src/pages/{DatabaseChecks,UpgradeMethods,UpgradeChoiceRefresh,UpgradeSettingsReview}.test.jsx \
+  || tests=$?
 echo "CHECK screen lint=$lint tests=$tests"
 node ../../scripts/ci/pg19/operator-report.mjs "$result"
 (( tests == 0 && lint == 0 ))
