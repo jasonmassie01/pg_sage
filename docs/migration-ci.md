@@ -43,11 +43,19 @@ dedicated migration connection, limit total statement time, and commit promptly.
 Roll back an aborted transaction before retrying. A timeout never makes locking DDL
 automatically safe. With a connection pool, do not return a changed session to the pool.
 
+Commit the change that adds a constraint before validating it. Running both steps in
+one transaction can hold the stronger lock throughout the scan. A validation step shown
+in a backfill comment stays inactive until you fill the rows and run the proof yourself.
+
+Give indexes distinct names in their table's schema. A table, sequence or view can already
+occupy the name. A connected review checks simple index targets against the catalog.
+Even a valid concurrent build needs its own top-level command outside a transaction.
+
 ### Verdicts and exit codes
 
 | Verdict | Exit | Meaning |
 |---|---|---|
-| `safe` | 0 | Every statement is known and none locks or rewrites a table |
+| `safe` | 0 | No checked rule raised a concern. Rehearse against real data before deployment. |
 | `review` | 1 | A rule matched (any lock or rewrite is at least review), or a statement is unrecognized or does not parse: unrecognized DDL is not proven safe |
 | `risky` | 2 | A risk score of 0.7 or more, or a table of at least `migration.ddl_row_threshold` rows (default 10000) that the statement blocks for as long as the table is big: a scan or rewrite under SHARE or stronger, or an ACCESS EXCLUSIVE change with no `lock_timeout` |
 | (tool error) | 3 | Unreadable, empty or over-100 kB file, no connection, a catalog read that failed or timed out |
