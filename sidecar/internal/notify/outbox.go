@@ -129,8 +129,12 @@ func scheduleStep(
 	now time.Time,
 ) ScheduleStep {
 	var step ScheduleStep
+	// A newer active upgrade check supersedes the old scope. Retiring
+	// that scope is not evidence of recovery for the current check.
+	retired := cur != nil && cur.Open && evt.identityRetired() &&
+		evt.Data["category"] == "upgrade_readiness"
 	if dec.Suppressed && cur != nil && evt.Resolve && evt.Type == "finding_resolved" &&
-		(dec.CancelPending || stampedRecovery(evt)) {
+		(dec.CancelPending || !retired && stampedRecovery(evt)) {
 		entry.NextAttemptAt = p.at(evt.Severity, now).At
 		step.recovery = &entry
 	}
