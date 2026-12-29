@@ -278,7 +278,13 @@ func (c *Collector) collect(ctx context.Context) (*Snapshot, error) {
 	c.stmtTexts.observeEpoch(snap.StatsEpoch)
 	retries := 0
 	for _, step := range c.catalogSteps() {
+		if step.name == "tables" {
+			snap.relationOpen = c.clock()
+		}
 		err := c.runStep(ctx, step, snap, &retries)
+		if step.name == "tables" {
+			snap.relationClose = c.clock()
+		}
 		if err == nil {
 			continue
 		}

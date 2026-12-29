@@ -73,7 +73,7 @@ func (c *Collector) collectTableBatch(
 			&t.Relpersistence, &t.Relkind, &t.XIDAge, &t.MXIDAge,
 			&t.HeapBlksRead, &t.ModSinceAnalyze, &t.AnalyzeThreshold,
 			&t.Reloptions, &oid, &t.RelTuples, &t.RelPages, &t.Readable, &t.Restricted,
-			&t.StatsReset, &t.IndexStatsReset,
+			&t.pageEntries, &t.pageIndexes, &t.StatsReset, &t.IndexStatsReset,
 		); err != nil {
 			return nil, nil, err
 		}

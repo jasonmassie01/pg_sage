@@ -10,6 +10,9 @@ import (
 
 // Snapshot holds all stats collected in a single cycle.
 type Snapshot struct {
+	// Measured around the table keyset scan. Keep the monotonic clock for live intervals.
+	relationOpen, relationClose time.Time
+
 	Copies            *copies.Status `json:"-"`
 	CopyHistoryFailed bool           `json:"-"`
 	CollectedAt       time.Time
@@ -118,6 +121,8 @@ type QueryStats struct {
 
 // TableStats mirrors pg_stat_user_tables + size info.
 type TableStats struct {
+	pageEntries      int64
+	pageIndexes      []uint32
 	window           *relationWindow
 	StatsReset       *time.Time `json:"stats_reset,omitempty"`
 	IndexStatsReset  *time.Time `json:"index_stats_reset,omitempty"`

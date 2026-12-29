@@ -180,7 +180,8 @@ SELECT n.nspname, c.relname,
            * GREATEST(c.reltuples, 0)::float8 AS analyze_threshold,
        c.reloptions, c.oid, c.reltuples::float8, c.relpages,
        has_table_privilege(c.oid,'SELECT'),
-       CASE WHEN c.relkind IN ('r','p') THEN row_security_active(c.oid) ELSE false END`
+       CASE WHEN c.relkind IN ('r','p') THEN row_security_active(c.oid) ELSE false END,
+       COALESCE(ix.entries, 0), ix.oids`
 
 const tableStatsFrom = `
   FROM pg_class c
@@ -195,7 +196,9 @@ const tableStatsFrom = `
   LEFT JOIN LATERAL (
        SELECT sum(pg_stat_get_numscans(i.indexrelid))::int8 AS idx_scan,
               sum(pg_stat_get_tuples_fetched(i.indexrelid))::int8 AS idx_tup_fetch,
-              sum(ic.relpages)::int8 AS pages`
+              sum(ic.relpages)::int8 AS pages,
+              sum(pg_stat_get_tuples_returned(i.indexrelid))::int8 AS entries,
+              array_agg(i.indexrelid) AS oids`
 
 var tableStatsFilter = `
          FROM pg_index i

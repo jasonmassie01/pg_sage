@@ -2,6 +2,7 @@ package collector
 
 import (
 	"math"
+	"slices"
 	"time"
 )
 
@@ -12,6 +13,8 @@ type relationWindow struct {
 	elapsed         time.Duration
 	entries         int64
 	indexes         int
+	parent          uint32
+	children        int
 	broken, changed bool
 }
 
@@ -61,16 +64,17 @@ func (s *Snapshot) ObserveRelations(prev *Snapshot) {
 	for i := range s.Tables {
 		s.Tables[i].window = &windows[i]
 	}
+	open, close := s.relationBounds()
 	epoch := s.System.RelationStatsEpoch
 	if !s.Available("tables") || !s.Available("indexes") || !s.Available("system") ||
-		epoch.IsZero() || epoch.After(s.CollectedAt) {
+		!s.Available("partitions") || close.Before(open) || epoch.IsZero() ||
+		epoch.After(s.CollectedAt) {
 		return
 	}
-	if prev == nil || !s.CollectedAt.After(prev.CollectedAt) ||
-		!epoch.Equal(prev.System.RelationStatsEpoch) || s.System.IsReplica != prev.System.IsReplica {
+	if prev != nil && !s.continuesRelations(prev, open) {
 		prev = nil
 	}
-	byName := make(map[[2]string]*relationWindow, len(s.Tables))
+	byName := make(map[[2]string]*TableStats, len(s.Tables))
 	byID := make(map[uint32]*TableStats, len(s.Tables))
 	for i := range s.Tables {
 		t := &s.Tables[i]
@@ -78,26 +82,45 @@ func (s *Snapshot) ObserveRelations(prev *Snapshot) {
 		if byName[key] != nil || byID[t.RelID] != nil {
 			return // the catalog yielded two versions of an object
 		}
-		byName[key], byID[t.RelID] = t.window, t
+		byName[key], byID[t.RelID] = t, t
+		slices.Sort(t.pageIndexes)
 	}
 	if !s.observeIndexes(prev, byName) {
 		return
 	}
+	groups := s.relationGroups(byName)
 	if prev != nil {
 		for i := range prev.Tables {
 			old := &prev.Tables[i]
 			if t := byID[old.RelID]; t != nil {
-				t.window.resume(t, old, s.CollectedAt)
+				t.window.resume(t, old, open)
 			}
 		}
 	}
+	groups.align()
 	for i := range s.Tables {
 		t := &s.Tables[i]
-		t.window.advance(t, s.CollectedAt)
+		t.window.advance(t, open, close)
 	}
 }
 
-func (s *Snapshot) observeIndexes(prev *Snapshot, windows map[[2]string]*relationWindow) bool {
+func (s *Snapshot) continuesRelations(prev *Snapshot, open time.Time) bool {
+	_, last := prev.relationBounds()
+	return open.After(last) && s.CollectedAt.After(prev.CollectedAt) &&
+		s.System.RelationStatsEpoch.Equal(prev.System.RelationStatsEpoch) &&
+		s.System.IsReplica == prev.System.IsReplica
+}
+
+// A live collection supplies both bounds, including keyset paging and
+// retries. A direct pair of counter observations supplies point readings.
+func (s *Snapshot) relationBounds() (time.Time, time.Time) {
+	if s.relationOpen.IsZero() && s.relationClose.IsZero() {
+		return s.CollectedAt, s.CollectedAt
+	}
+	return s.relationOpen, s.relationClose
+}
+
+func (s *Snapshot) observeIndexes(prev *Snapshot, tables map[[2]string]*TableStats) bool {
 	prior := make(map[uint32]*IndexStats, len(s.Indexes))
 	if prev != nil {
 		for i := range prev.Indexes {
@@ -113,9 +136,13 @@ func (s *Snapshot) observeIndexes(prev *Snapshot, windows map[[2]string]*relatio
 			return false // ambiguous ownership, including the first apparent owner
 		}
 		prior[id] = nil
-		w := windows[[2]string{idx.SchemaName, idx.RelName}]
-		if w == nil {
+		t := tables[[2]string{idx.SchemaName, idx.RelName}]
+		if t == nil {
 			continue
+		}
+		w := t.window
+		if _, found := slices.BinarySearch(t.pageIndexes, id); !found && !s.relationOpen.IsZero() {
+			w.broken = true
 		}
 		if id == 0 || !idx.IsValid || idx.IdxScan < 0 ||
 			idx.IdxTupFetch < 0 || idx.IdxTupRead < idx.IdxTupFetch ||
@@ -132,7 +159,25 @@ func (s *Snapshot) observeIndexes(prev *Snapshot, windows map[[2]string]*relatio
 			w.changed = true
 		}
 	}
+	if !s.relationOpen.IsZero() {
+		s.usePageEntries()
+	}
 	return true
+}
+
+// The later index pages establish identity and detect regressions. Never
+// credit entries recorded after the heap reading to that heap's interval.
+func (s *Snapshot) usePageEntries() {
+	for i := range s.Tables {
+		t := &s.Tables[i]
+		w := t.window
+		if t.Relkind != "p" && (len(t.pageIndexes) != w.indexes ||
+			t.pageEntries < 0 || t.pageEntries > w.entries) {
+			w.broken = true
+		}
+		w.entries = t.pageEntries
+		t.pageIndexes = nil
+	}
 }
 
 func sameReset(a, b *time.Time) bool {
@@ -147,6 +192,7 @@ func sameReset(a, b *time.Time) bool {
 func (w *relationWindow) resume(t, old *TableStats, at time.Time) {
 	p := old.window
 	if w.changed || p == nil || p.start.at.IsZero() || p.indexes != w.indexes ||
+		p.parent != w.parent || p.children != w.children || w.entries < p.entries ||
 		t.SchemaName != old.SchemaName || t.RelName != old.RelName ||
 		!sameReset(t.StatsReset, old.StatsReset) ||
 		!sameReset(t.IndexStatsReset, old.IndexStatsReset) ||
@@ -162,21 +208,23 @@ func (w *relationWindow) resume(t, old *TableStats, at time.Time) {
 	}
 }
 
-func (w *relationWindow) advance(t *TableStats, at time.Time) {
+func (w *relationWindow) advance(t *TableStats, open, close time.Time) {
 	if w.broken || t.RelID == 0 || t.Restricted ||
 		t.NTupIns < 0 || t.NTupHotUpd < 0 || t.NTupUpd < t.NTupHotUpd || t.NTupDel < 0 ||
 		t.SeqScan < 0 || t.SeqTupRead < 0 || t.IdxScan < 0 || t.IdxTupFetch < 0 ||
 		(t.IdxScan > 0 || t.IdxTupFetch > 0) && w.indexes == 0 ||
-		t.StatsReset != nil && t.StatsReset.After(at) ||
-		t.IndexStatsReset != nil && t.IndexStatsReset.After(at) {
+		t.StatsReset != nil && t.StatsReset.After(close) ||
+		t.IndexStatsReset != nil && t.IndexStatsReset.After(close) {
 		*w = relationWindow{}
 		return
 	}
 	if w.start.at.IsZero() {
-		w.start = t.sample(at)
+		w.start = t.sample(close)
+		return
 	}
-	w.elapsed = at.Sub(w.start.at)
+	// The shortest exposure is first page close through last page open.
+	w.elapsed = open.Sub(w.start.at)
 	if w.elapsed >= time.Hour && w.next.at.IsZero() {
-		w.next = t.sample(at)
+		w.next = t.sample(close)
 	}
 }
