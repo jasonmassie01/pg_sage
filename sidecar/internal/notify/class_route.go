@@ -82,6 +82,10 @@ func (d *Dispatcher) matchingRules(ctx context.Context, event Event) ([]Rule, er
 		if event.incident() {
 			return nil, fmt.Errorf("load incident class rules: %w", err)
 		}
+		if d.outbox != nil && subscriptionPage(event) {
+			// The source retains the notice and skips confirmed channels on retry.
+			return rules, fmt.Errorf("load subscription page rules: %w", err)
+		}
 		if event.Type == EventDigestReady && len(rules) == 0 {
 			return nil, fmt.Errorf("load digest class rules: %w", err)
 		}

@@ -10,6 +10,12 @@ import (
 // and restarts. A later opening on the same key gets a different stamp.
 const subscriptionQueuedAt = "subscription_queued_at"
 
+func subscriptionPage(e Event) bool {
+	category, _ := e.Data["category"].(string)
+	return !e.Resolve && e.Type == "finding_opened" && e.Severity == "critical" &&
+		SubscriptionCategory(category)
+}
+
 func subscriptionQueueEvent(e Event, now time.Time) Event {
 	category, _ := e.Data["category"].(string)
 	if !e.Resolve && SubscriptionCategory(category) &&

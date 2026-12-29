@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 
 	"github.com/jackc/pgx/v5"
@@ -73,17 +74,22 @@ func (d *Dispatcher) transitionRoutes(ctx context.Context, e Event) ([]Rule, err
 		return rules, nil
 	}
 	rs, err := d.matchingRules(ctx, e)
-	if err != nil {
+	partial := d.outbox != nil && subscriptionPage(e)
+	if err != nil && !partial {
 		return nil, err
 	}
 	if e.Type == "finding_opened" && e.Severity == "critical" {
-		old, err := d.loadMatchingRules(ctx, "finding_critical")
-		if err != nil {
-			return nil, err
+		old, readErr := d.loadMatchingRules(ctx, "finding_critical")
+		if readErr != nil && !partial {
+			return nil, readErr
 		}
-		rs = append(rs, old...)
+		if readErr != nil {
+			err = errors.Join(err, readErr)
+		} else {
+			rs = append(rs, old...)
+		}
 	}
-	return distinctRoutes(rs, e.Severity), nil
+	return distinctRoutes(rs, e.Severity), err
 }
 
 func distinctRoutes(rs []Rule, severity string) []Rule {
@@ -131,6 +137,19 @@ func combinedClose(step *ScheduleStep) error {
 }
 
 func combineClose(ctx context.Context, tx pgx.Tx, key StateKey, step *ScheduleStep) error {
+	// The worker takes only the oldest entry on this key. A page must not
+	// wait for quiet hours, overtake a close, or shorten a transport retry.
+	if step.subscriptionPage {
+		_, err := tx.Exec(ctx, `/* pg_sage */ UPDATE sage.notification_outbox
+		    SET next_attempt_at=$4
+		    WHERE database=$1 AND dedup_key=$2 AND channel_id=$3 AND status='pending'
+		      AND event='finding_resolved' AND attempts=0 AND next_attempt_at>$4`,
+			key.Database, key.DedupKey, key.ChannelID, step.Entry.NextAttemptAt)
+		if err != nil {
+			return fmt.Errorf("schedule subscription closure before page: %w", err)
+		}
+		return nil
+	}
 	if !step.Closing || step.Entry == nil {
 		return nil
 	}

@@ -139,6 +139,7 @@ func scheduleStep(
 	if !dec.Suppressed {
 		entry.NextAttemptAt = dec.At
 		step.Entry = &entry
+		step.subscriptionPage = cur != nil && subscriptionPage(evt)
 	}
 	return step
 }

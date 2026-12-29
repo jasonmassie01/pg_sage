@@ -40,6 +40,8 @@ type ScheduleStep struct {
 	State         *NotifyState
 	Entry         *OutboxEntry
 	CancelPending bool
+	// Bring an unsent closure forward to this subscription page's deadline.
+	subscriptionPage bool
 	// A subscription trigger can wait across several repeat intervals.
 	subscriptionRepeat bool
 	// Return this leased trigger to the queue under the same lock as a close.
