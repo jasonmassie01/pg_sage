@@ -180,8 +180,8 @@ func (m *MemoryStore) Schedule(
 			return false, err
 		}
 	}
-	if step.subscriptionRepeat && m.activeOn(key) {
-		step.skipRepeat()
+	if err := step.checkSubscriptionHistory(cur, m.subscriptionHistory); err != nil {
+		return false, fmt.Errorf("check prior subscription delivery: %w", err)
 	}
 	pos, err := m.prepareResumption(step.Entry)
 	if err != nil {
@@ -200,16 +200,6 @@ func (m *MemoryStore) Schedule(
 		m.appendEntry(*step.Entry)
 	}
 	return step.Entry != nil, nil
-}
-
-func (m *MemoryStore) activeOn(key StateKey) bool {
-	for _, e := range m.outbox {
-		if (e.Status == "pending" || e.Status == "sending") && e.ChannelID == key.ChannelID &&
-			e.Database == key.Database && e.DedupKey == key.DedupKey {
-			return true
-		}
-	}
-	return false
 }
 
 func (m *MemoryStore) updatePending(key StateKey, step *ScheduleStep) error {
@@ -281,6 +271,7 @@ func (m *MemoryStore) ClaimDue(_ context.Context, now time.Time, limit int) ([]O
 	// Keep the same per-route ordering as PostgreSQL across a leased close
 	// or a close waiting for transport backoff.
 	closing := map[StateKey]bool{}
+	first := m.earliestOpenings()
 	for i, e := range m.outbox {
 		if len(out) >= limit {
 			break
@@ -294,6 +285,9 @@ func (m *MemoryStore) ClaimDue(_ context.Context, now time.Time, limit int) ([]O
 			closing[key] = err == nil && subscriptionClosure(evt)
 		}
 		if e.Status == "pending" && !e.NextAttemptAt.After(now) {
+			if queuedSubscription(e) && first[key] != i {
+				continue
+			}
 			m.outbox[i].Status = "sending"
 			out = append(out, m.outbox[i])
 		}

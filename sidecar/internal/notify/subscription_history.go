@@ -1,0 +1,165 @@
+package notify
+
+import (
+	"context"
+	"encoding/json"
+	"sort"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// A source can repeat an ordinary notice after the outbox accepted it.
+// Read this channel's retained history only when there is an existing
+// state and no interrupted row already selected. A reminder needs only
+// outstanding rows. The route lock spans the lookup and decision.
+func (s *ScheduleStep) checkSubscriptionHistory(cur *NotifyState,
+	prior func(OutboxEntry, bool) ([]OutboxEntry, error)) error {
+	if cur == nil || s.State == nil || s.Entry == nil || s.Entry.ID != 0 ||
+		!s.subscriptionRepeat && !queuedSubscription(*s.Entry) {
+		return nil
+	}
+	incoming, err := decodeEvent(s.Entry.Payload)
+	if err != nil {
+		return err
+	}
+	id, stamped := subscriptionStamp(incoming)
+	if !s.subscriptionRepeat && (!stamped || !interruptibleOpening(incoming)) {
+		return nil
+	}
+	rows, err := prior(*s.Entry, s.subscriptionRepeat)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		old, err := decodeEvent(row.Payload)
+		if err != nil {
+			return err
+		}
+		other, valid := subscriptionStamp(old)
+		if stamped != valid || id.ID != other.ID || !id.CreatedAt.Equal(other.CreatedAt) {
+			continue
+		}
+		if s.subscriptionRepeat {
+			if sameRepeatTrigger(incoming, old) {
+				s.skipRepeat()
+				return nil
+			}
+			continue
+		}
+		if old.Resolve {
+			return nil // The next opening after a matching close is new.
+		}
+		if old.Severity == incoming.Severity && interruptibleOpening(old) {
+			return s.knownOpening(row, old, incoming)
+		}
+	}
+	return nil
+}
+
+func sameRepeatTrigger(current, other Event) bool {
+	stamp, _ := current.Data[subscriptionQueuedAt].(string)
+	previous, _ := other.Data[subscriptionQueuedAt].(string)
+	return current.Type == other.Type && current.Severity == other.Severity && stamp == previous
+}
+
+// A completed opening still owns its route for later reminders and closure.
+// A worker in flight checks the same original timestamp before it can send.
+func (s *ScheduleStep) knownOpening(row OutboxEntry, old, incoming Event) error {
+	raw, _ := old.Data[subscriptionQueuedAt].(string)
+	if raw == "" {
+		return nil // Historical events without a queue timestamp.
+	}
+	queued, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return err
+	}
+	current, _ := incoming.Data[subscriptionQueuedAt].(string)
+	now, err := time.Parse(time.RFC3339Nano, current)
+	if err != nil {
+		return err
+	}
+	switch row.Status {
+	case "sent", "sending":
+		var state subscriptionState
+		if err := json.Unmarshal(s.State.Payload, &state); err != nil {
+			return err
+		}
+		state.Data[subscriptionQueuedAt] = raw
+		s.State.Payload, err = json.Marshal(state)
+		if err != nil {
+			return err
+		}
+		s.State.FirstSentAt, s.State.LastSentAt = row.NextAttemptAt, row.NextAttemptAt
+	case "cancelled", "pending":
+		if now.Before(queued.Add(24 * time.Hour)) {
+			return nil
+		}
+		s.State = cancelSubscriptionOpening(s.State, now)
+	case "failed":
+		s.State = cancelSubscriptionOpening(s.State, now)
+	}
+	s.Entry, s.subscriptionPage = nil, false
+	return nil
+}
+
+// Compare creation instants in Go so equivalent UTC offsets still match.
+// Match the finding ID as text to avoid rounding bigint values through JSON.
+func subscriptionHistory(ctx context.Context, tx pgx.Tx, e OutboxEntry, waiting bool) (
+	[]OutboxEntry, error,
+) {
+	rows, err := tx.Query(ctx, `/* pg_sage */ SELECT id,status,next_attempt_at,payload
+		FROM sage.notification_outbox
+		WHERE database=$1 AND dedup_key=$2 AND channel_id=$3
+		  AND event IN ('finding_opened','finding_resolved','finding_critical')
+		  AND (NOT $4::boolean OR status IN ('pending','sending'))
+		  AND (payload #>> '{data,finding_id}') IS NOT DISTINCT FROM
+		      ($5::jsonb #>> '{data,finding_id}')
+		ORDER BY id DESC FOR UPDATE`,
+		e.Database, e.DedupKey, e.ChannelID, waiting, string(e.Payload))
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (OutboxEntry, error) {
+		var row OutboxEntry
+		err := r.Scan(&row.ID, &row.Status, &row.NextAttemptAt, &row.Payload)
+		return row, err
+	})
+}
+
+func (m *MemoryStore) subscriptionHistory(e OutboxEntry, waiting bool) ([]OutboxEntry, error) {
+	var rows []OutboxEntry
+	for _, row := range m.outbox {
+		if row.ChannelID != e.ChannelID || row.Database != e.Database || row.DedupKey != e.DedupKey ||
+			waiting && row.Status != "pending" && row.Status != "sending" {
+			continue
+		}
+		switch row.Event {
+		case "finding_opened", "finding_resolved", "finding_critical":
+			rows = append(rows, row)
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].ID > rows[j].ID })
+	return rows, nil
+}
+
+// Reactivation moves a row behind existing closures. Among pending triggers
+// choose by release time and ID, as the PostgreSQL claim query does.
+func (m *MemoryStore) earliestOpenings() map[StateKey]int {
+	first := make(map[StateKey]int)
+	for i, e := range m.outbox {
+		if e.Status != "pending" || !queuedSubscription(e) {
+			continue
+		}
+		key := StateKey{Database: e.Database, DedupKey: e.DedupKey, ChannelID: e.ChannelID}
+		if j, ok := first[key]; ok {
+			earlier := m.outbox[j]
+			if e.NextAttemptAt.After(earlier.NextAttemptAt) ||
+				e.NextAttemptAt.Equal(earlier.NextAttemptAt) && e.ID > earlier.ID {
+				continue
+			}
+		}
+		first[key] = i
+	}
+	return first
+}

@@ -43,23 +43,15 @@ func (s *PoolStore) Schedule(
 		return false, err
 	}
 	step := fn(cur)
-	if step.subscriptionRepeat {
-		var waiting bool
-		err := tx.QueryRow(qctx, `/* pg_sage */ SELECT EXISTS (
-			SELECT FROM sage.notification_outbox
-			WHERE database=$1 AND dedup_key=$2 AND channel_id=$3
-			AND status IN ('pending','sending'))`,
-			key.Database, key.DedupKey, key.ChannelID).Scan(&waiting)
-		if err != nil {
-			return false, fmt.Errorf("check pending subscription page: %w", err)
-		}
-		if waiting {
-			step.skipRepeat()
-		}
-	}
 	pending := func() ([]OutboxEntry, error) { return step.cancelSubscriptions(qctx, tx, key) }
 	if err := step.carrySubscriptions(cur, pending); err != nil {
 		return false, fmt.Errorf("preserve interrupted subscription openings: %w", err)
+	}
+	prior := func(row OutboxEntry, waiting bool) ([]OutboxEntry, error) {
+		return subscriptionHistory(qctx, tx, row, waiting)
+	}
+	if err := step.checkSubscriptionHistory(cur, prior); err != nil {
+		return false, fmt.Errorf("check prior subscription delivery: %w", err)
 	}
 	if err := combineClose(qctx, tx, key, &step); err != nil {
 		return false, err

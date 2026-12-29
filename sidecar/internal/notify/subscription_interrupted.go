@@ -174,7 +174,13 @@ func (s *ScheduleStep) interruptClaim(cur *NotifyState, row OutboxEntry) error {
 		return nil // A concurrent close or escalation of this same finding wins.
 	}
 	before := len(state.Interrupted)
-	state.remember(row.ID, e, row.NextAttemptAt)
+	// A displaced lookup can owe backoff beyond expiry. The return scan
+	// decides eligibility against the observation clock, never that deadline.
+	at := time.Time{}
+	if s.State != nil {
+		at = s.State.ResolvedAt
+	}
+	state.remember(row.ID, e, at)
 	if len(state.Interrupted) == before {
 		return nil
 	}
