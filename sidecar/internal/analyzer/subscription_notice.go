@@ -30,13 +30,25 @@ func (p *subscriptionChanges) recordOpen(ctx context.Context, tx pgx.Tx,
 	if len(keys) == 0 {
 		return nil
 	}
+	// An escalation replaces the unscheduled warning for this exact
+	// generation. Leave active leases and earlier closures in order.
 	tag, err := tx.Exec(ctx, `/* pg_sage analyzer */
+	    WITH opening AS (
+	        SELECT category, object_identifier, id, created_at, title, severity
+	        FROM sage.findings WHERE category=$2 AND object_identifier=ANY($3::text[])
+	          AND status='open'
+	    ), replaced AS (
+	        DELETE FROM sage.subscription_notice n USING opening f
+	        WHERE n.database_name=$1 AND n.category=f.category
+	          AND n.object_identifier=f.object_identifier AND n.finding_id=f.id
+	          AND n.finding_created_at=f.created_at AND NOT n.closing
+	          AND n.severity<>f.severity AND n.available_at<=statement_timestamp()
+	    )
 	    INSERT INTO sage.subscription_notice
 	        (database_name, category, object_identifier, finding_id, finding_created_at,
 	         title, severity, closing)
 	    SELECT $1, category, object_identifier, id, created_at, title, severity, false
-	    FROM sage.findings WHERE category=$2 AND object_identifier=ANY($3::text[])
-	      AND status='open' ORDER BY id`, p.database, findings[0].Category, keys)
+	    FROM opening ORDER BY id`, p.database, findings[0].Category, keys)
 	if err != nil {
 		return fmt.Errorf("record opening of subscription alert: %w", err)
 	}

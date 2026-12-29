@@ -37,6 +37,7 @@ SELECT n.id,n.attempt,n.finding_id,n.finding_created_at,n.category,n.object_iden
        COALESCE(f.status,''),COALESCE(f.object_type,''),COALESCE(f.detail,'{}'::jsonb)
 FROM leased n LEFT JOIN sage.findings f ON f.id=n.finding_id AND f.created_at=n.finding_created_at
     AND f.category=n.category AND f.object_identifier=n.object_identifier
+    AND f.severity=n.severity
 ORDER BY n.id`
 
 func readNotice(r pgx.CollectableRow) (subscriptionNotice, error) {
