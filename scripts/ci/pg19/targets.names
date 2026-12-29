@@ -23,6 +23,7 @@ all TestNewBrief_HappyPathListsAllThreeInChecklistOrder
 all TestNewBrief_HypoPGOnAzureBlocksInPlace
 all TestNewBrief_IndexOnBothReindexListsIsListedOnce
 all TestNewBrief_NoBlockersStillHasAChecklist
+all TestPG19AzureBlockedRoutes
 all TestPG19AzureExtensionEvidence
 all TestPG19AzureExtensionPaths
 all TestPG19AzureExtensionSamples
@@ -43,8 +44,11 @@ all TestPG19MixedSettingEvidence
 all TestPG19PairedExtensionJudge
 all TestPG19PairedExtensionPaths
 all TestPG19PairedIndependentReaders
+all TestPG19PairedPackageStates
+all TestPG19PairedPathInterruption
 all TestPG19PairedPeerRecovery
 all TestPG19PairedReadiness
+all TestPG19PairedReceiverType
 all TestPG19PairedSingleInventory
 all TestPG19PairedVectorHistory
 all TestPG19PartialBriefChecklist

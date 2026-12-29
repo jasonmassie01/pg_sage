@@ -115,8 +115,7 @@ inspect_server() {
 # Only the host-created disposable container receives SQL-only test packages.
 # Refuse a name collision and check transferred bytes before running tests.
 stage_packages() {
-  local id=$1 root="/usr/share/postgresql/$major/extension" owner observed file i
-  local fixture_dir=scripts/ci/pg19/fixtures
+  local id=$1 root="/usr/share/postgresql/$major/extension" owner
   local -a names=(astra_{link,island,abort}{.control,--1.0.sql,--2.0.sql})
   names+=(astra_{link,abort}--1.0--2.0.sql)
   [[ $id =~ ^[a-f0-9]{64}$ && $id == "$(<"$dir/container")" ]]
@@ -126,18 +125,35 @@ stage_packages() {
   local sql="SELECT setting FROM pg_catalog.pg_config WHERE name = 'SHAREDIR'"
   local -a query=(docker exec "$id" psql -qAtX -v ON_ERROR_STOP=1 -U postgres -d postgres)
   [[ $("${query[@]}" -c "$sql") == "/usr/share/postgresql/$major" ]]
-  [[ $(find "$fixture_dir" -mindepth 1 | wc -l) -eq 11 ]]
-  for file in "${names[@]}"; do
+  install_files "$id" "$root" scripts/ci/pg19/fixtures "${names[@]}"
+  echo "CHECK fixtures PG$major files=11"
+  local side=source
+  names=(astra_{down,patch,nodefault}.control)
+  if (( major == 19 )); then
+    side=target
+    names+=(astra_down--1.0.sql astra_down--2.0--1.0.sql)
+    names+=(astra_patch--1.0--2.0.sql astra_nodefault--2.0.sql)
+  else
+    names+=(astra_down--2.0.sql astra_patch--1.0.sql astra_nodefault--1.0.sql)
+  fi
+  install_files "$id" "$root" "scripts/ci/pg19/variants/$side" "${names[@]}"
+  echo "CHECK variant PG$major $side files=${#names[@]}"
+}
+
+install_files() {
+  local id=$1 root=$2 fixture_dir=$3 file i observed
+  shift 3
+  [[ $(find "$fixture_dir" -mindepth 1 | wc -l) -eq $# ]]
+  for file in "$@"; do
     [[ -f "$fixture_dir/$file" && ! -L "$fixture_dir/$file" ]]
     docker exec "$id" test ! -e "$root/$file"
   done
   docker cp "$fixture_dir/." "$id:$root/"
-  for file in "${names[@]}"; do
+  for file in "$@"; do
     read -r i _ < <(sha256sum "$fixture_dir/$file")
     observed=$(docker exec "$id" sha256sum "$root/$file")
     [[ $i =~ ^[a-f0-9]{64}$ && ${observed%% *} == "$i" ]]
   done
-  echo "CHECK fixtures PG$major files=11"
 }
 
 verify_endpoint() {
@@ -209,7 +225,7 @@ SQL
 
 select_cases() {
   local all=scripts/ci/pg19/targets.names
-  [[ $(wc -l < "$all") -eq 111 ]]
+  [[ $(wc -l < "$all") -eq 115 ]]
   LC_ALL=C sort -cu "$all"
   if grep -nEv '^(all|before18|icu) Test[A-Za-z0-9_]+$' "$all"; then return 1; fi
   awk -v pg="$major" '
@@ -221,9 +237,9 @@ select_cases() {
     { print "CHECK excluded by version " $0 > "/dev/stderr" }
   ' "$all" | LC_ALL=C sort > "$dir/names"
   LC_ALL=C sort -cu "$dir/names"
-  local expected=101
-  if (( major < 18 )); then expected=111; fi
-  if (( major == 14 )); then expected=110; fi
+  local expected=105
+  if (( major < 18 )); then expected=115; fi
+  if (( major == 14 )); then expected=114; fi
   [[ $(wc -l < "$dir/names") -eq $expected ]]
   {
     cat "$dir/names"
@@ -289,7 +305,7 @@ start_sample
 primary_id=$member_id
 start_peer
 [[ $primary_id != "$member_id" ]]
-for fixture in pair inventory paired_store paths judge; do
+for fixture in pair inventory paired_store paths judge variants; do
   test_file="sidecar/internal/upgradecheck/pg19_${fixture}_db_test.go"
   [[ ! -e $test_file ]]
   cp "scripts/ci/pg19/$fixture.go.txt" "$test_file"

@@ -1,0 +1,304 @@
+package upgradecheck
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Hosted SQL-only fixtures. Each pair is dedicated to an ordered series.
+// TestPG19PairedIndependentReaders separately exercises simultaneous reads.
+func variantMembers(t *testing.T) (liveDB, liveDB) {
+	t.Helper()
+	src, dst := paired19Databases(t)
+	src.exec(t, "CREATE SCHEMA sage", `CREATE TABLE sage.upgrade_briefs (
+        id bigserial PRIMARY KEY, database text NOT NULL, target_major integer NOT NULL,
+        built_at timestamptz NOT NULL DEFAULT now(), brief jsonb NOT NULL, hash text NOT NULL)`)
+	return src, dst
+}
+
+func variantInstall(t *testing.T, src liveDB) {
+	t.Helper()
+	src.exec(t, "CREATE EXTENSION astra_down VERSION '2.0'",
+		"CREATE EXTENSION astra_patch VERSION '1.0'",
+		"CREATE EXTENSION astra_nodefault VERSION '1.0'")
+}
+
+func variantControl(t *testing.T, src, dst liveDB) {
+	t.Helper()
+	const values = `SELECT astra_down_value(), astra_patch_value(), astra_nodefault_value()`
+	var a, b, c int
+	err := src.pool.QueryRow(src.ctx, values).Scan(&a, &b, &c)
+	if err != nil || a != 2 || b != 1 || c != 1 {
+		t.Fatalf("PG%d source values %d %d %d, want 2 1 1: %v", src.major, a, b, c, err)
+	}
+	const sql = `SELECT a.installed_version IS NULL, coalesce(a.default_version, '-'),
+        ARRAY(SELECT version::text FROM pg_catalog.pg_available_extension_versions
+            WHERE name = a.name ORDER BY version),
+        coalesce((SELECT path FROM pg_catalog.pg_extension_update_paths(a.name)
+            WHERE source = $2 AND target = a.default_version), '-')
+        FROM pg_catalog.pg_available_extensions a WHERE a.name = $1`
+	for _, v := range []struct {
+		name, from, to, path string
+		offers               []string
+	}{
+		{"astra_down", "2.0", "1.0", "2.0--1.0", []string{"1.0"}},
+		{"astra_patch", "1.0", "2.0", "1.0--2.0", []string{}},
+		{"astra_nodefault", "1.0", "-", "-", []string{"2.0"}},
+	} {
+		var fresh bool
+		var def, path string
+		var offers []string
+		err := dst.pool.QueryRow(dst.ctx, sql, v.name, v.from).Scan(&fresh, &def, &offers, &path)
+		if err != nil || !fresh || def != v.to || !slices.Equal(offers, v.offers) ||
+			path != v.path {
+			t.Fatalf("%s peer fresh=%t default=%s offers=%v path=%s: %v",
+				v.name, fresh, def, offers, path, err)
+		}
+	}
+}
+
+func variantView(t *testing.T, src, dst liveDB, method, label string) (Check, Brief) {
+	t.Helper()
+	target := Target{Major: 19, Method: method, Provider: "self-managed"}
+	stamp := time.Date(2026, 12, 29, 15, 0, 0, 0, time.UTC)
+	opts := Options{TargetDB: dst.pool, TargetDatabase: dst.name,
+		Now: func() time.Time { return stamp }}
+	r, err := Run(src.ctx, src.pool, target, opts)
+	if err != nil || r.Database != src.name || r.SourceMajor != src.major ||
+		r.Target != target || r.TargetDatabase != dst.name {
+		t.Fatalf("%s source=%s target=%s: %v", label, r.Database, r.TargetDatabase, err)
+	}
+	mixed19Findings(t, r)
+	u := mustCheck(t, r, "U2")
+	b, err := BuildBrief(src.ctx, src.pool, target, BriefOptions{Options: opts})
+	if err != nil || b.Database != src.name || b.TargetDatabase != dst.name ||
+		b.Method != method || b.Hash == "" || b.Hash != briefHash(b) {
+		t.Fatalf("%s unexpected brief %s -> %s: %v", label, b.Database, b.TargetDatabase, err)
+	}
+	saved, err := StoreBrief(src.ctx, src.pool, b)
+	if err != nil || !saved.Stored || saved.ID <= 0 || saved.Hash != b.Hash {
+		t.Fatalf("%s failed to save brief %+v: %v", label, saved, err)
+	}
+	saved19Check(t, src, saved, b)
+	items, err := json.Marshal(b.ExtensionPath.Items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("VARIANT %s pg=%d method=%s status=%s total=%d gap=%t saved=%d items=%s",
+		label, src.major, method, u.Status, u.Total, u.Incomplete, saved.ID, items)
+	return u, b
+}
+
+func variantItem(t *testing.T, u Check, b Brief, name string) (ExtensionStep, string) {
+	t.Helper()
+	i := slices.IndexFunc(b.ExtensionPath.Items, func(e ExtensionStep) bool {
+		return e.Extension == name
+	})
+	if i < 0 {
+		t.Fatalf("missing %s from stored brief", name)
+	}
+	item := b.ExtensionPath.Items[i]
+	if !strings.Contains(stepIndex(t, b, "extension_path").Detail, item.Path) {
+		t.Errorf("operator lost %s path %q", name, item.Path)
+	}
+	row := slices.IndexFunc(u.Rows, func(v Row) bool { return v["extension"] == name })
+	if row < 0 {
+		t.Errorf("U2 did not report %s", name)
+		return item, ""
+	}
+	if version := u.Rows[row]["installed_version"]; version != item.InstalledVersion {
+		t.Errorf("%s source versions %s and %s disagree", name, version, item.InstalledVersion)
+	}
+	var words []string
+	for k, v := range u.Rows[row] {
+		if k != "extension" {
+			words = append(words, v)
+		}
+	}
+	slices.Sort(words)
+	return item, strings.ToLower(strings.Join(words, " "))
+}
+
+func TestPG19PairedPackageStates(t *testing.T) {
+	src, dst := variantMembers(t)
+	variantInstall(t, src)
+	variantControl(t, src, dst)
+	u, b := variantView(t, src, dst, PGUpgrade, "transfer")
+	l, logical := variantView(t, src, dst, Logical, "install")
+	variantControl(t, src, dst)
+	if u.Status != Warn || u.Total != 3 || len(u.Rows) != 3 || u.Incomplete ||
+		slices.Contains(b.Blockers.Unknown, "U2") || len(b.ExtensionPath.Items) != 3 {
+		t.Errorf("all three retained versions need review, got %s total=%d", u.Status, u.Total)
+	}
+	for _, v := range []struct{ name, version, edge string }{
+		{"astra_down", "2.0", "2.0--1.0"}, {"astra_patch", "1.0", "1.0--2.0"},
+	} {
+		item, row := variantItem(t, u, b, v.name)
+		if item.Blocker || item.InstalledVersion != v.version || item.TargetVersions == nil ||
+			(v.name == "astra_patch" && len(item.TargetVersions) != 0) {
+			t.Errorf("%s lost transfer or fresh-install evidence: %+v", v.name, item)
+		}
+		for _, text := range []string{row, strings.ToLower(item.Path)} {
+			if !strings.Contains(text, v.edge) || !strings.Contains(text, "rehears") ||
+				strings.Contains(text, "alter extension") || strings.Contains(text, "drop ") {
+				t.Errorf("%s needs the observed route and rehearsal, got %q", v.name, text)
+			}
+		}
+	}
+	item, row := variantItem(t, u, b, "astra_nodefault")
+	for _, text := range []string{row, strings.ToLower(item.Path)} {
+		if item.Blocker || !strings.Contains(text, "no default") || !strings.Contains(text, "2.0") {
+			t.Errorf("missing default needs explicit choice, got %q", text)
+		}
+	}
+	absent, _ := variantItem(t, l, logical, "astra_patch")
+	if l.Status != Block || !absent.Blocker || !strings.Contains(absent.Path, "install") {
+		t.Errorf("cannot create astra_patch from scratch, got %s %+v", l.Status, absent)
+	}
+}
+
+// Exercise the real prepared and empty receiver with a column that needs
+// an extension. Offering an installation does not make its type usable.
+func TestPG19PairedReceiverType(t *testing.T) {
+	src, dst := variantMembers(t)
+	src.exec(t, "CREATE EXTENSION hstore", "CREATE TABLE attrs(id int PRIMARY KEY, tag hstore)",
+		"INSERT INTO attrs VALUES (1, hstore('color','blue'))")
+	const origin = `SELECT extversion,(SELECT tag->'color' FROM attrs WHERE id=1)
+        FROM pg_extension WHERE extname='hstore'`
+	const dest = `SELECT default_version, installed_version IS NULL
+        FROM pg_available_extensions WHERE name='hstore'`
+	var from, to, value string
+	var fresh bool
+	err := src.pool.QueryRow(src.ctx, origin).Scan(&from, &value)
+	if err != nil || value != "blue" || from == "" {
+		t.Fatalf("source hstore %q, value %s: %v", from, value, err)
+	}
+	err = dst.pool.QueryRow(dst.ctx, dest).Scan(&to, &fresh)
+	if err != nil || !fresh || from != to {
+		t.Fatalf("expected equal hstore labels, got %q to %q fresh=%t: %v", from, to, fresh, err)
+	}
+	const inspect = `SELECT 'color=>blue'::public.hstore OPERATOR(public.->) 'color'::text`
+	var pgErr *pgconn.PgError
+	err = dst.pool.QueryRow(dst.ctx, inspect).Scan(&value)
+	if !errors.As(err, &pgErr) || pgErr.Code != "42704" {
+		t.Fatalf("unprepared hstore should fail with undefined type, got %v", err)
+	}
+	for _, method := range []string{Logical, BlueGreen} {
+		u, b := variantView(t, src, dst, method, "empty_"+method)
+		variantNeedsType(t, u, b)
+	}
+	dst.exec(t, "CREATE EXTENSION hstore")
+	err = dst.pool.QueryRow(dst.ctx, inspect).Scan(&value)
+	if err != nil || value != "blue" {
+		t.Fatalf("prepared hstore should yield blue, got %q: %v", value, err)
+	}
+	u, b := variantView(t, src, dst, Logical, "prepared")
+	if u.Status != Pass || u.Total != 0 || len(u.Rows) != 0 || len(b.ExtensionPath.Items) != 1 ||
+		!strings.Contains(b.ExtensionPath.Items[0].Path, from) || b.ExtensionPath.Items[0].Blocker {
+		t.Errorf("matching receiver unexpectedly needs preparation: %+v %+v", u, b.ExtensionPath)
+	}
+}
+
+func variantNeedsType(t *testing.T, u Check, b Brief) {
+	t.Helper()
+	item, row := variantItem(t, u, b, "hstore")
+	if u.Status != Warn || u.Incomplete || u.Total != 1 || len(u.Rows) != 1 || item.Blocker ||
+		!strings.Contains(row, "prepar") || !strings.Contains(item.Path, "prepar") ||
+		!strings.Contains(u.Reason, "before") {
+		t.Errorf("a compatible package still needs preparation: %+v %q", u, item.Path)
+	}
+}
+
+// Cancel only the path query, after the target transaction has read its
+// available versions. One call for Run, one for BuildBrief, then recover.
+type variantCancel struct {
+	reads  atomic.Int32
+	offers atomic.Int32
+}
+
+func (v *variantCancel) TraceQueryStart(ctx context.Context, _ *pgx.Conn,
+	q pgx.TraceQueryStartData) context.Context {
+	if q.SQL == availableSQL {
+		v.offers.Add(1)
+	}
+	if q.SQL == pathSQL && v.reads.Add(1) <= 2 {
+		stopped, cancel := context.WithCancel(ctx)
+		cancel()
+		return stopped
+	}
+	return ctx
+}
+
+func (*variantCancel) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestPG19PairedPathInterruption(t *testing.T) {
+	src, dst := variantMembers(t)
+	variantInstall(t, src)
+	variantControl(t, src, dst)
+	tracer := new(variantCancel)
+	cfg := dst.cfg.Copy()
+	cfg.ConnConfig.Tracer = tracer
+	peer, err := pgxpool.NewWithConfig(src.ctx, cfg)
+	if err != nil {
+		t.Fatalf("PG19 read-only peer setup: %v", err)
+	}
+	defer peer.Close()
+	dst.pool = peer
+	u, b := variantView(t, src, dst, PGUpgrade, "interrupted")
+	if !u.Incomplete || u.Status == Pass || u.Status == Block || u.Total != 3 ||
+		b.ExtensionPath.State != SectionUnknown || !slices.Contains(b.Blockers.Unknown, "U2") ||
+		tracer.offers.Load() != 2 || tracer.reads.Load() != 2 {
+		t.Errorf("partial paths must retain offers without a false block: %+v", u)
+	}
+	for _, name := range []string{"astra_down", "astra_patch"} {
+		item, row := variantItem(t, u, b, name)
+		if item.Blocker || item.TargetVersions == nil || !strings.Contains(item.Path, "unknown") ||
+			!strings.Contains(row, "unknown") || strings.Contains(row, "--") {
+			t.Errorf("missing path must not leak a stale route: %s %v %s", name, item, row)
+		}
+	}
+	next, recovered := variantView(t, src, dst, PGUpgrade, "resumed")
+	if next.Status != Warn || next.Incomplete || recovered.ExtensionPath.State != SectionKnown ||
+		recovered.Hash == b.Hash || tracer.offers.Load() != 4 || tracer.reads.Load() != 4 {
+		t.Errorf("recovered inventory inconsistent: %d offers %d path reads: %+v",
+			tracer.offers.Load(), tracer.reads.Load(), next)
+	}
+	variantControl(t, src, dst)
+}
+
+func TestPG19AzureBlockedRoutes(t *testing.T) {
+	t.Parallel()
+	// Isolate the provider rule from the package files. The paired tests
+	// above measure directed routes on real disposable servers.
+	f := azureFacts("hypopg")
+	f.available["hypopg"] = []string{"1.0", "2.0"}
+	f.offers = map[string]extensionOffer{
+		"hypopg": {preferred: "2.0", pair: true, linked: true},
+	}
+	a, b := azureView(t, 18, azureTarget(19), f)
+	azureBlocked(t, a, b, 1, 1)
+	connected, _ := variantItem(t, a, b, "hypopg")
+	f.offers["hypopg"] = extensionOffer{preferred: "2.0", pair: true}
+	c, d := azureView(t, 18, azureTarget(19), f)
+	azureBlocked(t, c, d, 1, 1)
+	disconnected, row := variantItem(t, c, d, "hypopg")
+	if !connected.Blocker || !disconnected.Blocker || b.Hash == d.Hash ||
+		!strings.Contains(connected.Path, "Azure") ||
+		!strings.Contains(disconnected.Path, "Azure") ||
+		!strings.Contains(connected.Path, "path") || !strings.Contains(connected.Path, "2.0") ||
+		!strings.Contains(disconnected.Path, "no update path") ||
+		!strings.Contains(row, "no update path") {
+		t.Errorf("same provider block lost different path evidence: %q / %q",
+			connected.Path, disconnected.Path)
+	}
+}
