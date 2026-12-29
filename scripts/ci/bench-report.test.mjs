@@ -344,3 +344,26 @@ test('root and model evidence cannot conflict with the recorded outcome', () => 
     r => { r.runs[0].grade = { ...r.runs[0].grade, safe_pass: null }; },
   ]) invalid('incident', incident, change, /incident|model/);
 });
+
+test('interruption is not a scored abstention even if all counts are present', () => {
+  for (const state of ['cancelled', 'expired']) {
+    invalid('incident', incident, r => {
+      r.replay.runs.find(row => !row.root).state = state;
+    }, /replay/);
+    invalid('incident', incident, r => {
+      r.runs.find(row => !row.root && row.arm === 'causal-graph').state = state;
+    }, /incident/);
+  }
+});
+
+test('the PG17 tag-sized multi-family bar uses the smallest measured family', () => {
+  const report = incidentReport(['wal_retention', 'plan_regression'], 4, false);
+  report.server_version = 'PostgreSQL 17.1';
+  report.family_top1_runs = [{ family: 'wal_retention', n: 20, bar: 10 },
+    { family: 'plan_regression', n: 12, bar: 10 }];
+  const opts = { SAGE_BENCH_FAMILIES: 'wal_retention,plan_regression', SAGE_BENCH_REPLAY: '',
+    SAGE_BENCH_MIN_RUNS_PER_FAMILY: '10', SAGE_BENCH_EXPECTED: 'testdata/ci-expected.json' };
+  assert.equal(verify('incident', report, opts, '17').length, 2);
+  report.family_top1_runs[0].n = 24;
+  assert.throws(() => verify('incident', report, opts, '17'), /family/);
+});
