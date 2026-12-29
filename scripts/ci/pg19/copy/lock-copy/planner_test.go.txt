@@ -1,0 +1,399 @@
+// One test process per pinned binary, source and arm. The launcher owns the 10 s cap.
+package trial
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	u "github.com/pg-sage/sidecar/internal/upgradecheck"
+)
+
+const (
+	releasePin  = "956ad67325442f3e8d7f98cd8a4fb750517a5dbe"
+	priorPin    = "2d1a39a6b203f391069429c5c5b6619121a8eb86"
+	lockName    = "max_locks_per_transaction"
+	fixedSocket = "host=/var/lib/postgresql/astra-lock/socket port=56078 user=postgres " +
+		"dbname=astra_notes sslmode=disable connect_timeout=3 pool_max_conns=1 " +
+		"default_transaction_read_only=on statement_timeout=500 lock_timeout=100"
+)
+
+type Trial struct {
+	Role    string `json:"role"`
+	Pin     string `json:"pin"`
+	Arm     string `json:"arm"`
+	Major   int    `json:"major"`
+	Cluster string `json:"cluster"`
+}
+
+type session struct {
+	PID        int    `json:"pid"`
+	Start      int64  `json:"backend_start_us"`
+	Postmaster int64  `json:"postmaster_start_us"`
+	Version    int    `json:"version"`
+	Database   string `json:"database"`
+	OID        uint32 `json:"db_oid"`
+	ReadOnly   bool   `json:"read_only"`
+	Value      string `json:"value"`
+	Source     string `json:"source"`
+}
+
+type call struct {
+	Begin    int64    `json:"begin_us"`
+	End      int64    `json:"end_us"`
+	Outcome  string   `json:"outcome"`
+	State    string   `json:"sqlstate,omitempty"`
+	Empty    bool     `json:"empty"`
+	Target   u.Target `json:"target"`
+	Database string   `json:"database"`
+	Source   int      `json:"source_major"`
+	Version  int      `json:"source_version_num"`
+}
+
+type finding struct {
+	Category   string         `json:"category"`
+	Severity   string         `json:"severity"`
+	Object     string         `json:"object_type"`
+	Identifier string         `json:"identifier"`
+	Title      string         `json:"title"`
+	Advice     string         `json:"recommendation"`
+	Detail     map[string]any `json:"detail"`
+	HasSQL     bool           `json:"has_sql"`
+}
+
+type observation struct {
+	Trial
+	Session   session          `json:"session"`
+	Request   u.Target         `json:"request"`
+	Run       call             `json:"run"`
+	Brief     call             `json:"brief"`
+	Check     u.Check          `json:"check"`
+	Count     int              `json:"check_count"`
+	Blockers  u.BlockerSection `json:"blockers"`
+	Findings  []finding        `json:"findings"`
+	Technical string           `json:"technical"`
+	Issues    []string         `json:"issues"`
+}
+
+func readTrial() (Trial, bool) {
+	x := Trial{Role: os.Getenv("LOCK_ROLE"), Pin: os.Getenv("LOCK_PIN"),
+		Arm: os.Getenv("LOCK_ARM"), Cluster: os.Getenv("LOCK_CLUSTER")}
+	major := os.Getenv("LOCK_MAJOR")
+	if (x.Arm != "clean" && x.Arm != "carry") || len(major) != 2 ||
+		!regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(x.Pin) {
+		return Trial{}, false
+	}
+	n, err := strconv.ParseUint(x.Cluster, 10, 64)
+	if err != nil || n == 0 || strconv.FormatUint(n, 10) != x.Cluster {
+		return Trial{}, false
+	}
+	x.Major, err = strconv.Atoi(major)
+	ok := x.Role == "candidate" || x.Role == "release" && x.Pin == releasePin ||
+		x.Role == "prior" && x.Pin == priorPin
+	return x, ok && err == nil && x.Major >= 14 && x.Major <= 18
+}
+
+const identitySQL = `SELECT a.pid, a.backend_start, pg_postmaster_start_time(),
+    current_setting('server_version_num')::int, current_database(), d.oid,
+    current_setting('transaction_read_only')='on', s.setting, s.source
+FROM pg_catalog.pg_control_system() ctl
+JOIN pg_catalog.pg_stat_activity a ON a.pid=pg_backend_pid()
+JOIN pg_catalog.pg_database d ON d.oid=a.datid
+JOIN pg_catalog.pg_settings s ON s.name='max_locks_per_transaction'
+WHERE ctl.system_identifier::text=$1 AND current_database()='astra_notes'
+  AND current_user='postgres' AND NOT pg_is_in_recovery()
+  AND current_setting('data_directory')='/var/lib/postgresql/astra-lock/source'
+  AND current_setting('unix_socket_directories')='/var/lib/postgresql/astra-lock/socket'
+  AND current_setting('listen_addresses')='' AND current_setting('port')='56078'
+  AND inet_client_addr() IS NULL AND inet_server_addr() IS NULL
+  AND current_setting('default_transaction_read_only')='on'
+  AND current_setting('data_checksums')='on'
+  AND s.context='postmaster' AND NOT s.pending_restart AND s.boot_val='64'`
+
+type queryer interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func (x Trial) identify(ctx context.Context, q queryer) (session, error) {
+	var s session
+	var started, postmaster time.Time
+	err := q.QueryRow(ctx, identitySQL, x.Cluster).Scan(&s.PID, &started, &postmaster,
+		&s.Version, &s.Database, &s.OID, &s.ReadOnly, &s.Value, &s.Source)
+	if err != nil {
+		return session{}, err
+	}
+	s.Start, s.Postmaster = started.UnixMicro(), postmaster.UnixMicro()
+	source := "default"
+	if x.Arm == "carry" {
+		source = "configuration file"
+	}
+	if s.PID <= 0 || s.Start <= 0 || s.Postmaster <= 0 || s.OID == 0 || !s.ReadOnly ||
+		s.Version/10000 != x.Major || s.Value != "64" || s.Source != source {
+		return session{}, errors.New("wrong source or setting")
+	}
+	return s, nil
+}
+
+func (x Trial) open(ctx context.Context) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(fixedSocket)
+	if err != nil {
+		return nil, err
+	}
+	var opened atomic.Bool
+	cfg.AfterConnect = func(c context.Context, conn *pgx.Conn) error {
+		if _, e := x.identify(c, conn); e != nil {
+			return e
+		}
+		if opened.Swap(true) {
+			return errors.New("unexpected replacement connection")
+		}
+		return nil
+	}
+	return pgxpool.NewWithConfig(ctx, cfg)
+}
+
+func (c *call) finish(origin time.Time, err error) {
+	c.End = time.Since(origin).Microseconds()
+	var db *pgconn.PgError
+	switch {
+	case err == nil:
+		c.Outcome = "ok"
+	case errors.Is(err, u.ErrInvalidTarget):
+		c.Outcome = "invalid_target"
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		c.Outcome = "timeout"
+	case errors.As(err, &db):
+		c.Outcome, c.State = "postgres_error", db.Code
+	default:
+		c.Outcome = "error"
+	}
+}
+
+func (o *observation) capture(r u.Report) {
+	o.Run.Empty = reflect.DeepEqual(r, u.Report{})
+	o.Run.Target, o.Run.Database = r.Target, r.Database
+	o.Run.Source, o.Run.Version = r.SourceMajor, r.SourceVersionNum
+	for _, c := range r.Checks {
+		if c.ID == "U6" {
+			o.Count++
+			o.Check = c
+		}
+	}
+	for _, f := range u.Findings(r) {
+		if f.Detail["check"] != "U6" && !strings.HasSuffix(f.ObjectIdentifier, ": U6") &&
+			!strings.Contains(f.Recommendation, lockName) {
+			continue
+		}
+		o.Findings = append(o.Findings, finding{
+			Category: f.Category, Severity: f.Severity, Object: f.ObjectType,
+			Identifier: f.ObjectIdentifier, Title: f.Title, Advice: f.Recommendation,
+			Detail: f.Detail, HasSQL: f.RecommendedSQL != "" || f.RollbackSQL != "",
+		})
+	}
+}
+
+func (o *observation) same(ctx context.Context, pool *pgxpool.Pool) bool {
+	s, err := o.identify(ctx, pool)
+	return err == nil && s == o.Session
+}
+
+func (o *observation) measure(ctx context.Context, origin time.Time) string {
+	pool, err := o.open(ctx)
+	if err != nil {
+		return "pool"
+	}
+	defer pool.Close()
+	o.Session, err = o.identify(ctx, pool)
+	if err != nil {
+		return "identity"
+	}
+	opts := u.Options{StatementTimeout: 500 * time.Millisecond}
+	o.Run.Begin = time.Since(origin).Microseconds()
+	r, err := u.Run(ctx, pool, o.Request, opts)
+	o.Run.finish(origin, err)
+	o.capture(r)
+	if err != nil && !errors.Is(err, u.ErrInvalidTarget) {
+		return "run"
+	}
+	if !o.same(ctx, pool) {
+		return "after_run"
+	}
+	o.Brief.Begin = time.Since(origin).Microseconds()
+	b, err := u.BuildBrief(ctx, pool, o.Request, u.BriefOptions{Options: opts})
+	o.Brief.finish(origin, err)
+	o.Brief.Empty = reflect.DeepEqual(b, u.Brief{})
+	o.Brief.Target = u.Target{Major: b.Target.Major, Method: b.Method, Provider: b.Provider}
+	o.Brief.Database = b.Database
+	o.Brief.Source, o.Brief.Version = b.Source.Major, b.Source.VersionNum
+	o.Blockers = b.Blockers
+	if err != nil && !errors.Is(err, u.ErrInvalidTarget) {
+		return "brief"
+	}
+	if !o.same(ctx, pool) {
+		return "after_brief"
+	}
+	return ""
+}
+
+func (o *observation) expect(ok bool, reason string) {
+	if !ok {
+		o.Issues = append(o.Issues, reason)
+	}
+}
+
+func (o *observation) scoped(c call) bool {
+	return c.Outcome == "ok" && !c.Empty && c.Target == o.Request &&
+		c.Database == o.Session.Database && c.Source == o.Major && c.Version == o.Session.Version
+}
+
+// The 2.7.1 Check struct predates the optional incomplete field.
+func complete(c u.Check) bool {
+	var v struct {
+		Incomplete bool `json:"incomplete"`
+	}
+	b, err := json.Marshal(c)
+	return err == nil && json.Unmarshal(b, &v) == nil && !v.Incomplete &&
+		c.SQLState == "" && len(c.Skipped) == 0
+}
+
+func (o *observation) grade() {
+	if o.Role == "release" {
+		o.expect(o.Run.Outcome == "invalid_target" && o.Run.Empty, "release_run")
+		o.expect(o.Brief.Outcome == "invalid_target" && o.Brief.Empty, "release_brief")
+		return
+	}
+	o.expect(o.scoped(o.Run), "run_scope")
+	o.expect(o.scoped(o.Brief), "brief_scope")
+	o.expect(o.Blockers.Items != nil && !slices.Contains(o.Blockers.Unknown, "U6") &&
+		!strings.Contains(o.Blockers.Reason, lockName),
+		"incomplete_brief")
+	for _, v := range o.Blockers.Items {
+		o.expect(v.Check != "U6" && !strings.Contains(v.Reason, lockName), "lock_blocker")
+	}
+	c := o.Check
+	o.expect(o.Count == 1 && c.ID == "U6" && complete(c) && c.Rows != nil, "incomplete_check")
+	if o.Arm == "clean" {
+		o.expect(c.Status == u.Pass && c.Total == 0 && len(c.Rows) == 0 &&
+			!strings.Contains(strings.ToLower(c.Reason+" "+c.Title), lockName), "false_alarm")
+		o.expect(len(o.Findings) == 0, "clean_finding")
+		return
+	}
+	o.expect(c.Status == u.Warn && c.Total == 1 && len(c.Rows) == 1, "missing_warning")
+	if len(c.Rows) == 1 {
+		o.advice(c, c.Rows[0])
+	}
+	o.expect(len(o.Findings) == 1, "finding_count")
+	if len(o.Findings) == 1 {
+		o.match(o.Findings[0])
+	}
+}
+
+func (o *observation) advice(c u.Check, r u.Row) {
+	_, present := r["setting"]
+	o.expect(r["name"] == lockName && r["source"] == "configuration file" &&
+		r["object"] == "server" && present && r["setting"] == "" && r["change"] != "",
+		"file_evidence")
+	title, reason := strings.ToLower(c.Title), strings.ToLower(c.Reason)
+	words := title + " " + reason + " " + strings.ToLower(r["change"])
+	o.expect(strings.Contains(title, "lock") && strings.Contains(reason, lockName),
+		"unnamed_setting")
+	o.expect(regexp.MustCompile(`capacity|budget|space|room`).MatchString(reason) &&
+		strings.Contains(reason, "19"), "capacity")
+	o.expect(strings.Contains(reason, "rehears") &&
+		regexp.MustCompile(`workload|queries|traffic|load`).MatchString(reason), "rehearsal")
+	reject := `(?i)\b(remov\w*|replac\w*|incompatible|doubl\w*|2x|x2|twice)\b|` +
+		`(fail|prevent|block|stop|cannot|won.t|can.t|refus\w*).{0,28}start|` +
+		`start\w*.{0,18}(fail|block)|\b(set|raise|increase)\b.{0,50}\b128\b`
+	o.expect(!regexp.MustCompile(reject).MatchString(words), "wrong_remedy")
+}
+
+func (o *observation) match(f finding) {
+	c := o.Check
+	id := fmt.Sprintf("PostgreSQL %d to 19 via pg_upgrade: U6", o.Major)
+	o.expect(!f.HasSQL && f.Category == u.Category && f.Severity == "info" &&
+		f.Identifier == id && f.Object == "server", "finding_scope")
+	o.expect(f.Advice == c.Reason && strings.Contains(f.Title, c.Title), "finding_advice")
+	detail := map[string]any{
+		"check": "U6", "status": "warn", "reason": c.Reason, "total": c.Total,
+		"source_major": o.Major, "target_major": 19, "method": u.PGUpgrade,
+		"provider": "self-managed", "rows": c.Rows,
+	}
+	got, err := json.Marshal(f.Detail)
+	want, e := json.Marshal(detail)
+	o.expect(err == nil && e == nil && string(got) == string(want), "finding_evidence")
+}
+
+// Suppress unexpected path-like text, SQL and multi-line diagnostics in a bad plan.
+// Only the lab projections above are serialized. Driver and connection errors stay local.
+func line(o observation) ([]byte, bool) {
+	data, err := json.Marshal(o)
+	if err != nil || len(data) > 65000 {
+		return nil, false
+	}
+	quoted := regexp.MustCompile(`"([^"\\]|\\.)*"`)
+	unsafe := regexp.MustCompile(`(?i)[/\\\x00-\x1f]|\b(select|alter|drop|create|truncate|` +
+		`grant|revoke|insert|delete|execute|vacuum|reindex)\b|` +
+		`\b(update .+ set |set [a-z0-9_.]+ *(=|to\b))`)
+	scrubbed := false
+	data = quoted.ReplaceAllFunc(data, func(b []byte) []byte {
+		var v string
+		if json.Unmarshal(b, &v) != nil || unsafe.MatchString(v) {
+			scrubbed = true
+			return []byte(`"[omitted]"`)
+		}
+		return b
+	})
+	if scrubbed && o.Technical == "" {
+		o.Technical = "unexpected_text"
+		return line(o)
+	}
+	return data, scrubbed
+}
+
+func TestLockPlanner(t *testing.T) {
+	origin := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
+	defer cancel()
+	o := observation{
+		Request: u.Target{Major: 19, Method: u.PGUpgrade, Provider: "self-managed"},
+		Issues:  []string{}, Findings: []finding{},
+		Run: call{Outcome: "not_run"}, Brief: call{Outcome: "not_run"},
+	}
+	if x, ok := readTrial(); ok {
+		o.Trial = x
+		o.Technical = o.measure(ctx, origin)
+		if o.Technical == "" {
+			o.grade()
+		}
+	} else {
+		o.Technical = "inputs"
+	}
+	data, redacted := line(o)
+	if len(data) == 0 {
+		data = []byte(`{"technical":"encoding"}`)
+		o.Technical = "encoding"
+	}
+	if _, err := fmt.Printf("PLANNER %s\n", data); err != nil {
+		t.Fatal("lock planner technical output failure")
+	}
+	if o.Technical != "" || redacted {
+		t.Fatal("lock planner technical failure")
+	}
+	if o.Role != "prior" && len(o.Issues) > 0 {
+		t.Fatal("lock planner advice mismatch")
+	}
+}
