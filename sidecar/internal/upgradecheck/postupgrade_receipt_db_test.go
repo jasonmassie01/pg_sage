@@ -115,3 +115,41 @@ func requireInactiveReceipt(t *testing.T, d liveDB) {
 	}
 	requireAnalyzeCount(t, d, "public.notes", 0)
 }
+
+// A legacy write may outlive the change feed. The old plan could also
+// have handed a step to the queue while the producer was unavailable.
+func TestCutoverLegacyRowsOffFeed(t *testing.T) {
+	d := postUpgradeFixture(t)
+	ev := fakeEvents{events: []changefeed.Event{versionEventOf(d.upgradeEventID())}}
+	down := errors.New("plan write failed")
+	producer := newProducer(t, d, ev, failingPlans{err: down}, nil)
+	if _, err := producer.Tick(d.ctx); !errors.Is(err, down) {
+		t.Fatalf("missing interruption: %v", err)
+	}
+	d.exec(t, `UPDATE sage.findings SET status='open',recommended_sql=CASE
+        WHEN object_type='table' THEN 'ANALYZE '||(detail->>'table')
+        ELSE 'REINDEX INDEX CONCURRENTLY public.notes_a' END
+        WHERE category='post_upgrade' AND status='pending_proposal'`,
+		`INSERT INTO sage.action_queue(finding_id,proposed_sql,action_risk)
+        SELECT id,recommended_sql,'low' FROM sage.findings WHERE category='post_upgrade'
+        AND object_type='table' AND detail->>'table'='public.orders'`)
+	if openPostUpgradeFindings(t, d) != 3 {
+		t.Fatal("expected two legacy table suggestions and one collation suggestion")
+	}
+	for range 2 {
+		r, err := newProducer(t, d, fakeEvents{}, nil, nil).Tick(d.ctx)
+		if err != nil || len(r.Planned) != 0 || postUpgradePlans(t, d) != 0 {
+			t.Fatalf("expired event produced work: %+v %v", r, err)
+		}
+		const old = `SELECT count(*) FROM sage.findings WHERE category='post_upgrade'
+            AND status='resolved' AND resolved_at IS NOT NULL AND recommended_sql=''
+            AND detail->>'resolved_reason'='proposal_not_stored'`
+		const queued = `SELECT count(*) FROM sage.findings f JOIN sage.action_queue q
+            ON q.finding_id=f.id WHERE f.category='post_upgrade' AND f.status='open'
+            AND f.recommended_sql=q.proposed_sql AND q.status='pending'`
+		if countRows(t, d, old) != 2 || countRows(t, d, queued) != 1 {
+			t.Errorf("unlinked work persisted or queued work changed")
+		}
+	}
+	requireAnalyzeCount(t, d, "public.notes", 0)
+}
