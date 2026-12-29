@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# One disposable cluster on the hosted runner, with no registry writes.
+# A disposable pair per hosted runner, with no registry writes.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
 [[ ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[0-9]+$ ]]
 [[ ${GITHUB_REF:-} == refs/heads/codex/pg19-upgrade-c1 ]]
 unset SAGE_TEST_DATABASE_URL SAGE_TEST_EXCLUSIVE_URL SAGE_TEST_SECOND_CLUSTER_URL
-unset PG_SAGE_CI_CONF
+unset PG_SAGE_CI_CONF ASTRA_UPGRADE_PEER
+unset PGHOST PGPORT PGUSER PGDATABASE PGDATA PGOPTIONS PGSERVICE PGSERVICEFILE
 major=${PG_MAJOR:?choose a server major}
 [[ $major =~ ^1[4-9]$ ]]
 name="astra-upgrade-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-pg$major"
@@ -13,6 +14,11 @@ dir="$RUNNER_TEMP/$name"
 mkdir "$dir"
 label="astra.run=$name"
 port=56041
+peer=19
+if (( major == 19 )); then peer=18; fi
+peer_name="astra-pair-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-pg$peer"
+peer_dir="$dir/peer"
+mkdir "$peer_dir"
 
 cleanup() {
   local id owner
@@ -76,6 +82,8 @@ inspect_server() {
     [[ $stamp =~ ^0\.8\.2\|0\.8\.2\|off\|[0-9]+$ ]]
   fi
   verify_endpoint "$1" "${stamp##*|}"
+  member_id=${stamp##*|}
+  echo "CHECK member $name port=$port id=$member_id major=$major"
   if (( major < 19 )); then inspect_routine_dump "$1"; fi
   if (( major == 14 )); then
     counters=$("${psql[@]}" -c \
@@ -172,7 +180,7 @@ SQL
 
 select_cases() {
   local all=scripts/ci/pg19/targets.names
-  [[ $(wc -l < "$all") -eq 93 ]]
+  [[ $(wc -l < "$all") -eq 96 ]]
   LC_ALL=C sort -cu "$all"
   if grep -nEv '^(all|before18|icu) Test[A-Za-z0-9_]+$' "$all"; then return 1; fi
   awk -v pg="$major" '
@@ -184,11 +192,16 @@ select_cases() {
     { print "CHECK excluded by version " $0 > "/dev/stderr" }
   ' "$all" | LC_ALL=C sort > "$dir/names"
   LC_ALL=C sort -cu "$dir/names"
-  local expected=83
-  if (( major < 18 )); then expected=93; fi
-  if (( major == 14 )); then expected=92; fi
+  local expected=86
+  if (( major < 18 )); then expected=96; fi
+  if (( major == 14 )); then expected=95; fi
   [[ $(wc -l < "$dir/names") -eq $expected ]]
-  echo "CHECK selected $expected upgrade and calendar cases"
+  {
+    cat "$dir/names"
+    printf '%s\n' TestPG19MixedReportFindings/{warn,block}
+  } | LC_ALL=C sort > "$dir/started"
+  LC_ALL=C sort -cu "$dir/started"
+  echo "CHECK selected $expected upgrade and calendar cases plus two named children"
 }
 
 sample() {
@@ -208,7 +221,7 @@ sample() {
   for event in run pass; do
     jq -r --arg event "$event" 'select(.Action==$event and .Test) | .Test' \
       "$dir/events.log" | LC_ALL=C sort > "$dir/actual"
-    if ! diff -u "$dir/names" "$dir/actual"; then status=1; fi
+    if ! diff -u "$dir/started" "$dir/actual"; then status=1; fi
   done
   if ! jq -se 'all(.[]; .Action != "fail" and .Action != "skip") and
       ([.[] | select(.Action == "pass" and (.Test|not)) | .Package] | sort ==
@@ -219,6 +232,35 @@ sample() {
   return "$status"
 }
 
-trap cleanup EXIT
+start_peer() {
+  local major="$peer" name="$peer_name" label="astra.run=$peer_name" port=56042
+  local dir="$peer_dir" image data SAGE_TEST_DATABASE_URL
+  start_sample
+  export ASTRA_UPGRADE_PEER="$SAGE_TEST_DATABASE_URL"
+}
+
+retire_peer() {
+  local dir="$peer_dir" name="$peer_name" label="astra.run=$peer_name"
+  cleanup
+}
+
+retire_pair() {
+  local rc=$?
+  trap - EXIT
+  set +e
+  (set -e; cleanup)
+  if (( $? != 0 )); then rc=1; fi
+  (set -e; retire_peer)
+  if (( $? != 0 )); then rc=1; fi
+  exit "$rc"
+}
+
+trap retire_pair EXIT
 start_sample
+primary_id=$member_id
+start_peer
+[[ $primary_id != "$member_id" ]]
+test_file=sidecar/internal/upgradecheck/pg19_pair_db_test.go
+[[ ! -e $test_file ]]
+cp scripts/ci/pg19/pair.go.txt "$test_file"
 sample

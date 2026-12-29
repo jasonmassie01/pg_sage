@@ -1,0 +1,213 @@
+package upgradecheck
+
+import (
+	"net/url"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pg-sage/sidecar/internal/testdb"
+)
+
+// This hosted test is installed only for a dedicated pair of disposable servers.
+// The transitions are serial because ALTER DATABASE affects subsequent sessions.
+func TestPG19PairedReadiness(t *testing.T) {
+	src, dst := paired19Databases(t)
+	db19Refusal(t, dst)
+	src.exec(t, "CREATE EXTENSION pg_trgm")
+	installed, offered := paired19Versions(t, src, dst)
+	paired19Controls(t, src, installed)
+	paired19Plan(t, src, dst, installed, offered, false)
+
+	alter := "ALTER DATABASE " + pgx.Identifier{src.name}.Sanitize() + " "
+	src.exec(t, alter+"SET standard_conforming_strings TO off")
+	db19Visible(t, src, db19Mode, "off")
+	paired19Plan(t, src, dst, installed, offered, true)
+
+	src.exec(t, alter+"RESET standard_conforming_strings")
+	src.pool.Reset()
+	paired19Plan(t, src, dst, installed, offered, false)
+}
+
+const paired19URL = "ASTRA_UPGRADE_PEER"
+
+func paired19Databases(t *testing.T) (liveDB, liveDB) {
+	t.Helper()
+	// With no designated server, TestMain substitutes a disabled URL.
+	if testdb.FixtureTemplate() != "template0" {
+		t.Fatalf("a disposable primary must be supplied via %s", testdb.EnvName)
+	}
+	primary := strings.TrimSpace(os.Getenv(testdb.EnvName))
+	peer := strings.TrimSpace(os.Getenv(paired19URL))
+	paired19Endpoint(t, primary, "56041")
+	paired19Endpoint(t, peer, "56042")
+	first, second := newDBOn(t, primary, ""), newDBOn(t, peer, "")
+	a, b := paired19Stamp(t, first), paired19Stamp(t, second)
+	if a == b || strconv.Itoa(first.major) != os.Getenv("PG_MAJOR") {
+		t.Fatal("expected separate clusters and a primary matching the selected major")
+	}
+	t.Logf("paired primary PG%d id=%s peer PG%d id=%s", first.major, a, second.major, b)
+	switch {
+	case first.major >= 14 && first.major <= 18 && second.major == 19:
+		return first, second
+	case first.major == 19 && second.major == 18:
+		return second, first
+	default:
+		t.Fatalf("got PG%d and PG%d, want 14-18 with 19 or 19 with 18",
+			first.major, second.major)
+		return liveDB{}, liveDB{}
+	}
+}
+
+func paired19Endpoint(t *testing.T, raw, port string) {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") ||
+		u.Hostname() != "127.0.0.1" || u.Port() != port || u.RawQuery != "sslmode=disable" {
+		t.Fatalf("supply both %s and %s with explicit hosts and ports",
+			testdb.EnvName, paired19URL)
+	}
+}
+
+func paired19Stamp(t *testing.T, d liveDB) string {
+	t.Helper()
+	var id, db string
+	const q = "SELECT system_identifier::text, current_database() FROM pg_control_system()"
+	if err := d.pool.QueryRow(d.ctx, q).Scan(&id, &db); err != nil || id == "" || db != d.name {
+		t.Fatalf("expected fresh database %s on PG%d, got %q: %v", d.name, d.major, db, err)
+	}
+	return id
+}
+
+func paired19Versions(t *testing.T, src, dst liveDB) (string, []string) {
+	t.Helper()
+	var installed string
+	const source = "SELECT extversion FROM pg_catalog.pg_extension WHERE extname = $1"
+	err := src.pool.QueryRow(src.ctx, source, "pg_trgm").Scan(&installed)
+	if err != nil || installed == "" {
+		t.Fatalf("read installed pg_trgm version on PG%d: %v", src.major, err)
+	}
+	var offered []string
+	const target = `SELECT ARRAY(SELECT version::text
+		FROM pg_catalog.pg_available_extension_versions WHERE name = $1 ORDER BY version)`
+	err = dst.pool.QueryRow(dst.ctx, target, "pg_trgm").Scan(&offered)
+	if err != nil || len(offered) == 0 {
+		t.Fatalf("PG19 must offer pg_trgm, got %v: %v", offered, err)
+	}
+	return installed, offered
+}
+
+// A missing member and an actual older member are both insufficient.
+// Use a separate pool for the older member's read during the source snapshot.
+func paired19Controls(t *testing.T, src liveDB, installed string) {
+	t.Helper()
+	paired19Unknown(t, src, installed, Options{}, "no target_database")
+	old, err := pgxpool.NewWithConfig(src.ctx, src.cfg.Copy())
+	if err != nil {
+		t.Fatalf("open independent pool on PG%d: %v", src.major, err)
+	}
+	defer old.Close()
+	opts := Options{TargetDB: old, TargetDatabase: src.name}
+	paired19Unknown(t, src, installed, opts, "not the target 19")
+}
+
+func paired19Unknown(t *testing.T, src liveDB, installed string, opts Options, why string) {
+	t.Helper()
+	rep, err := Run(src.ctx, src.pool, Target{Major: 19}, opts)
+	if err != nil {
+		t.Fatalf("readiness for %q: %v", why, err)
+	}
+	u := mustCheck(t, rep, "U2")
+	if u.Status != Unknown || u.Total != 1 || len(u.Rows) != 1 ||
+		!strings.Contains(u.Reason, why) ||
+		u.Rows[0]["extension"] != "pg_trgm" || u.Rows[0]["installed_version"] != installed {
+		t.Fatalf("U2 should list one unverified pg_trgm for %q, got %+v", why, u)
+	}
+	b, err := BuildBrief(src.ctx, src.pool, Target{}, BriefOptions{Options: opts})
+	e := b.ExtensionPath
+	if err != nil || e.State != SectionUnknown || len(e.Items) != 1 ||
+		!strings.Contains(e.Reason, why) ||
+		e.Items[0].Extension != "pg_trgm" || e.Items[0].InstalledVersion != installed ||
+		e.Items[0].Path != "unknown" || len(e.Items[0].TargetVersions) != 0 ||
+		!slices.Contains(b.Blockers.Unknown, "U2") {
+		t.Fatalf("brief should report unknown for %q, got %+v, %v", why, e, err)
+	}
+}
+
+func paired19Plan(t *testing.T, src, dst liveDB, installed string, offered []string, block bool) {
+	t.Helper()
+	opts := Options{TargetDB: dst.pool, TargetDatabase: dst.name}
+	target := Target{Major: 19, Method: PGUpgrade}
+	rep, err := Run(src.ctx, src.pool, target, opts)
+	if err != nil {
+		t.Fatalf("PG%d to 19 readiness: %v", src.major, err)
+	}
+	if rep.Database != src.name || rep.SourceMajor != src.major || rep.Target != target ||
+		rep.TargetDatabase != dst.name || rep.SourceVersionNum/10000 != src.major {
+		t.Fatalf("wrong readiness pair: %s PG%d to %s PG%d",
+			rep.Database, rep.SourceMajor, rep.TargetDatabase, rep.Target.Major)
+	}
+	b, err := BuildBrief(src.ctx, src.pool, Target{}, BriefOptions{Options: opts})
+	if err != nil || b.TargetDatabase != dst.name ||
+		b.Source.VersionNum != rep.SourceVersionNum {
+		t.Fatalf("default brief lost PG%d to 19 pair: target %q, source %d, error %v",
+			src.major, b.TargetDatabase, b.Source.VersionNum, err)
+	}
+	paired19Extension(t, mustCheck(t, rep, "U2"), b, installed, offered)
+	u := mustCheck(t, rep, "U6")
+	status, n := Pass, 0
+	if block {
+		status, n = Block, 1
+		db19Evidence(t, u, db19Issue{db19Mode, "off", "database", src.name})
+	}
+	if u.Status != status || u.Total != n || len(u.Rows) != n ||
+		u.Incomplete || u.SQLState != "" {
+		t.Fatalf("U6 should be %s with %d stored defaults, got %+v", status, n, u)
+	}
+	db19Brief(t, src, b, u)
+	first := stepIndex(t, b, "resolve_blockers")
+	if first.Order != 1 || first.Owner != "operator" ||
+		strings.Contains(first.Detail, "U6") != block {
+		t.Fatalf("first step with stored blocker=%t: %+v", block, first)
+	}
+}
+
+func paired19Extension(t *testing.T, u Check, b Brief, installed string, offered []string) {
+	t.Helper()
+	e := b.ExtensionPath
+	if e.State != SectionKnown || len(e.Items) != 1 ||
+		slices.Contains(b.Blockers.Unknown, "U2") {
+		t.Fatalf("expected a known extension path from the PG19 member, got %+v", e)
+	}
+	step := e.Items[0]
+	if step.Extension != "pg_trgm" || step.InstalledVersion != installed || step.Blocker ||
+		!slices.Equal(step.TargetVersions, offered) || u.Incomplete || u.SQLState != "" {
+		t.Fatalf("expected pg_trgm %s against PG19 %v, got %+v and %+v",
+			installed, offered, step, u)
+	}
+	if slices.Contains(offered, installed) {
+		if u.Status != Pass || u.Total != 0 || len(u.Rows) != 0 ||
+			!strings.Contains(step.Path, "carried") {
+			t.Fatalf("expected pg_trgm to carry over, got %+v and %+v", u, step)
+		}
+	} else if u.Status != Warn || u.Total != 1 || len(u.Rows) != 1 ||
+		u.Rows[0]["extension"] != "pg_trgm" ||
+		u.Rows[0]["installed_version"] != installed ||
+		!strings.Contains(step.Path, "ALTER EXTENSION pg_trgm UPDATE") {
+		t.Fatalf("expected a pg_trgm update path, got %+v and %+v", u, step)
+	}
+	plan := stepIndex(t, b, "extension_path")
+	cut := stepIndex(t, b, "cutover")
+	if plan.Order <= 1 || plan.Order >= cut.Order ||
+		!strings.Contains(plan.Detail, "pg_trgm") ||
+		!strings.Contains(plan.Detail, step.Path) || cut.Owner != "operator" ||
+		!strings.Contains(cut.Detail, "PostgreSQL 19") ||
+		!strings.Contains(cut.Detail, PGUpgrade) {
+		t.Fatalf("unexpected extension or cutover plan: %+v and %+v", plan, cut)
+	}
+}
