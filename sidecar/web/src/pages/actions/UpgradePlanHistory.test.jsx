@@ -22,6 +22,14 @@ function mount(status, origin = 'generator', originRef = 'post_upgrade:orders:19
 
 afterEach(() => vi.unstubAllGlobals())
 
+it('shows a pause in the header without instructions to approve a held stage', async () => {
+  mount('proposed', 'generator', 'post_upgrade:orders:190002', 'Check the upgraded database.')
+  const header = await screen.findByTestId('plan-header')
+  expect(header).not.toHaveTextContent(/awaiting approval|one stage to approve|own approval/i)
+  expect(header).toHaveTextContent('Needs review')
+  expect(header).toHaveTextContent('Check the upgraded database.')
+})
+
 it('shows a held upgrade as history and keeps the owner’s rejection available', async () => {
   const reason = 'Check the upgraded database before replacing this proposal.'
   const requests = mount('proposed', 'generator', 'post_upgrade:orders:190002', reason)
