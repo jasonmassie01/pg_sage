@@ -10,7 +10,7 @@ let failed = 0
 
 for (const suite of results.testResults) {
   const file = basename(suite.name)
-  const allowed = /^Upgrade(Handoff(Versions)?|Methods|ChoiceRefresh)\.test\.jsx$/
+  const allowed = /^Upgrade(Handoff(Versions)?|Inventory|Methods|ChoiceRefresh)\.test\.jsx$/
   if (!allowed.test(file) || file in counts) {
     throw new Error('Unexpected test file')
   }
@@ -33,7 +33,7 @@ const summary = {
 console.log('UPGRADE_SUMMARY ' + JSON.stringify(summary))
 if (counts['UpgradeHandoff.test.jsx'] !== 78 || counts['UpgradeHandoffVersions.test.jsx'] !== 24 ||
   counts['UpgradeMethods.test.jsx'] !== 31 || counts['UpgradeChoiceRefresh.test.jsx'] !== 6 ||
-  Object.keys(counts).length !== 4 ||
+  counts['UpgradeInventory.test.jsx'] !== 29 || Object.keys(counts).length !== 5 ||
   !results.success || labels.size !== summary.total || summary.passed !== summary.total ||
   summary.skipped !== 0 || summary.failed !== 0 || summary.todo !== 0 || failed) {
   process.exitCode = 1

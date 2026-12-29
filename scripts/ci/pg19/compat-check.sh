@@ -312,7 +312,7 @@ build_brief_page() {
     sha256sum package-lock.json src/pages/UpgradePage.jsx brief-driver.mjs
     npm ci --no-audit --no-fund
     ./node_modules/.bin/eslint src/pages/UpgradePage.jsx brief-view/entry.jsx \
-      src/pages/UpgradeHandoff.jsx src/pages/UpgradeHandoffCheck.js
+      src/pages/UpgradeHandoff.jsx src/pages/UpgradeHandoffCheck.js src/routeRender.jsx
     node brief-build.mjs
     [[ -s "$ASTRA_PAGE_DIR/index.html" ]]
   )
@@ -347,7 +347,8 @@ handoff_probes() {
     cd sidecar/web
     ./node_modules/.bin/vitest run --reporter=json --outputFile="$dir/ui.json" \
       src/pages/UpgradeHandoff.test.jsx src/pages/UpgradeMethods.test.jsx \
-      src/pages/UpgradeChoiceRefresh.test.jsx src/pages/UpgradeHandoffVersions.test.jsx
+      src/pages/UpgradeChoiceRefresh.test.jsx src/pages/UpgradeHandoffVersions.test.jsx \
+      src/pages/UpgradeInventory.test.jsx
   ) || status=$?
   echo "CHECK component status=$status"
   if (( status != 0 )); then web_result=1; fi
