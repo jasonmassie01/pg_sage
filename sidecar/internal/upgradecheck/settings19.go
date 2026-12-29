@@ -64,6 +64,17 @@ const effectiveSettingsSQL = Tag + `SELECT s.name, s.setting, s.source, 'server'
  ORDER BY s.name LIMIT $1`
 
 const stringMode = "standard_conforming_strings"
+const lockCapacity = "max_locks_per_transaction"
+
+// Only a physical upgrade may carry the old server settings into 19.
+// This startup parameter cannot be a role, database or routine default.
+func serverSettingNames(in input, names []string) []string {
+	if in.src.major >= 14 && in.src.major < 19 && in.target.Major == 19 &&
+		in.target.Method == PGUpgrade {
+		return append(slices.Clone(names), lockCapacity)
+	}
+	return names
+}
 
 // Read the current files independently of this session, including pending
 // changes. Count one server setting per name. Never return paths, arbitrary
@@ -81,9 +92,10 @@ func settingSources(ctx context.Context, q pgx.Tx, in input, names []string,
 	notes map[string]string) Check {
 	out := Check{Status: Pass}
 	cols := []string{"name", "setting", "source", "object"}
+	server := serverSettingNames(in, names)
 	var files []Row
 	if in.target.Major >= 19 {
-		files = readFiles19(ctx, q, names, &out)
+		files = readFiles19(ctx, q, server, &out)
 	}
 	roles, nr, roleErr := readPart(ctx, q, cols, roleSettingsSQL, names)
 	if roleErr != nil {
@@ -93,7 +105,7 @@ func settingSources(ctx context.Context, q pgx.Tx, in input, names []string,
 	if routineErr != nil {
 		out.gap("Could not check routine defaults.", routineErr)
 	}
-	active, _, activeErr := readPart(ctx, q, cols, effectiveSettingsSQL, names)
+	active, _, activeErr := readPart(ctx, q, cols, effectiveSettingsSQL, server)
 	if activeErr != nil {
 		out.gap("Could not check effective settings or startup options.", activeErr)
 	}
@@ -197,9 +209,14 @@ func effectiveRisks(active, files []Row, haveRoles bool, out *Check) []Row {
 // samples before imposing the final cross-source cap.
 func settingVerdict(out *Check, target Target, notes map[string]string, groups ...[]Row) {
 	issues := make(map[string]bool)
-	var restore, startup bool
+	var restore, startup, locks bool
 	for _, group := range groups {
 		for _, r := range group {
+			if r["name"] == lockCapacity {
+				locks = true
+				r["change"] = "Verify lock space with the planned server settings on a copy."
+				continue
+			}
 			issues[r["name"]] = true
 			r["change"] = notes[r["name"]]
 			switch r["source"] {
@@ -212,6 +229,15 @@ func settingVerdict(out *Check, target Target, notes map[string]string, groups .
 	}
 	out.Rows = sampleSources(groups...)
 	out.Status = Warn
+	if locks {
+		out.Title = "Settings and lock space on PostgreSQL 19"
+		advice := "The old " + lockCapacity + " value can leave less lock space on " +
+			"PostgreSQL 19. Before keeping it, rehearse your peak workload on a copy."
+		out.Reason = strings.TrimSpace(advice + " " + out.Reason)
+	}
+	if len(issues) == 0 {
+		return
+	}
 	detail := "Review incompatible settings before transferring them to PostgreSQL " +
 		strconv.Itoa(target.Major) + "."
 	// Earlier renamed settings warrant review. Restore failures were
