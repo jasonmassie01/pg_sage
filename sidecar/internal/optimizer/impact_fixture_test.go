@@ -90,3 +90,27 @@ func TestImpactIntervalRestartWithLiveCounters(t *testing.T) {
 	restarted.ObserveRelations(nil)
 	requireImpactHold(t, impactContext(restarted))
 }
+
+// The floor, operator class and memory fixtures supply synthetic sequential
+// scans, with no writes in the measured day. Add only their stated activity
+// to a real post-load observation. Preserve the original size and row estimates.
+func modelFixtureScans(t *testing.T, pool *pgxpool.Pool, snap *collector.Snapshot) {
+	t.Helper()
+	model := snap.Tables[0]
+	before := fixtureCounters(t, pool, model.SchemaName, model.RelName)
+	base := before.Tables[0]
+	if base.NTupIns < model.NLiveTup || model.SeqScan == 0 {
+		t.Fatalf("missing initial load or expected scans: %+v, %+v", base, model)
+	}
+	closing := base
+	closing.NLiveTup, closing.TableBytes = model.NLiveTup, model.TableBytes
+	closing.SeqScan += model.SeqScan
+	closing.SeqTupRead += model.SeqTupRead
+	snap.Tables[0] = closing
+	snap.Indexes = append([]collector.IndexStats(nil), before.Indexes...)
+	delta := observeFixtureDay(t, before, snap)
+	if delta.SeqScan != model.SeqScan || delta.SeqTupRead != model.SeqTupRead ||
+		delta.NTupIns != 0 || delta.NTupUpd != 0 || delta.NTupDel != 0 {
+		t.Fatalf("interval lost modelled reads or included setup writes: %+v", delta)
+	}
+}
