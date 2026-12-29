@@ -1,0 +1,19 @@
+-- First command in every connection. A wrong socket, cluster or package stops psql.
+SELECT ctl.system_identifier::text = :'expected_id'
+   AND current_database() = :'expected_db'
+   AND current_setting('server_version_num')::int / 10000 = :'major'::int
+   AND current_setting('port') = :'port' AND current_setting('data_directory') = :'data'
+   AND current_setting('unix_socket_directories') = :'socket'
+   AND current_setting('listen_addresses') = ''
+   AND inet_client_addr() IS NULL AND inet_server_addr() IS NULL
+   AND current_setting('data_checksums') = 'on' AND NOT pg_is_in_recovery()
+   AND pg_encoding_to_char(d.encoding) = 'UTF8' AND d.datcollate = 'C' AND d.datctype = 'C'
+   AND EXISTS (SELECT FROM pg_catalog.pg_config WHERE name = 'SHAREDIR'
+               AND setting = '/usr/share/postgresql/' || :'major') AS correct_pair
+FROM pg_catalog.pg_control_system() ctl CROSS JOIN pg_catalog.pg_database d
+WHERE d.datname = current_database()
+\gset
+\if :correct_pair
+\else
+    SELECT 'wrong physical-variant cluster, package or database'::integer;
+\endif

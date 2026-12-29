@@ -49,7 +49,7 @@ cleanup() {
 
 prepare() {
     cp "$base/Dockerfile" "$dir/image/"
-    cp -R "$base/physical-path" "$dir/image/"
+    cp -R "$base/physical-variant" "$dir/image/"
     docker build --pull --load --progress=plain --label "$label" --iidfile "$dir/iid" \
         --build-arg SOURCE="$major" "$dir/image"
     image=$(<"$dir/iid")
@@ -81,10 +81,10 @@ trial() {
     local index=$1 folder="$dir/trial-$1" result=0
     mkdir "$folder"
     launch "$index" "$folder"
-    echo "CHECK begin PG$major path trial $index"
+    echo "CHECK begin PG$major variant trial $index"
     timeout --kill-after=15 210 docker exec "$id" \
-        bash /opt/study/physical-path/run.sh "$major" || result=$?
-    echo "CHECK end PG$major path trial $index rc=$result"
+        bash /opt/study/physical-variant/run.sh "$major" || result=$?
+    echo "CHECK end PG$major variant trial $index rc=$result"
     retire
     if (( result != 0 )); then status=1; fi
 }

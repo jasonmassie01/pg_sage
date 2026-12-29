@@ -10,8 +10,8 @@ RUN set -eu; \
     /usr/lib/postgresql/19/bin/pg_upgrade --version; \
     /usr/lib/postgresql/"$SOURCE"/bin/postgres --version
 
-COPY physical-path/ /opt/study/physical-path/
-RUN bash /opt/study/physical-path/stage.sh "$SOURCE"
+COPY physical-variant/ /opt/study/physical-variant/
+RUN bash /opt/study/physical-variant/stage.sh "$SOURCE"
 USER postgres
 WORKDIR /var/lib/postgresql
 ENTRYPOINT ["/usr/bin/sleep", "300"]
