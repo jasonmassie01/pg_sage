@@ -37,8 +37,11 @@ internal/clone TestAlloyDBLive_ContractOnARealCluster|TestAuroraLive_ContractOnA
 # Live LLM calls: need a provider key and spend quota.
 internal/rca TestTier2Live_.* # live LLM, PG_SAGE_LIVE_LLM=1 opt-in
 internal/llm TestChat(WithTools)?Live_.* # live LLM, PG_SAGE_LIVE_LLM=1 opt-in
-e2e TestLLM.* pg>=17 pg<18 # live LLM, SAGE_LLM_API_KEY opt-in; only the PG17 test job runs ./e2e
-e2e TestTuningAgentLive pg>=17 pg<18 # live LLM, PG_SAGE_LIVE_LLM=1 and SAGE_LLM_API_KEY opt-in; only the PG17 test job runs ./e2e
+e2e TestLLM.* pg>=17 pg<18 # live LLM, SAGE_LLM_API_KEY opt-in
+e2e TestTuningAgentLive pg>=17 pg<18 # live LLM, PG_SAGE_LIVE_LLM=1 and SAGE_LLM_API_KEY opt-in
+# PG19 also runs ./e2e. Restrict live-model exclusions to the seven paid opt-outs.
+e2e TestLLM(BasicChat|BriefingGeneration|OptimizerIndexRecommendation|AdvisorVacuumRecommendation|MarkdownWrappedJSON|TokenBudgetTracking) pg>=19 pg<20 reason=/SAGE_LLM_API_KEY\snot\sset,\sskipping\slive\sLLM\stest$/ # live model key absent
+e2e TestTuningAgentLive pg>=19 pg<20 reason=/PG_SAGE_LIVE_LLM=1\snot\sset:\slive\sLLM\stests\sare\sopt-in$/ # paid tuning disabled
 
 # Servers no CI job provides; each test runs where its URL is set.
 cmd/pg_sage_sidecar TestLocalBenchRunCountsForTheFamilyItCovered|TestFleetInstanceOwner_TwoClustersTwoOwners|TestGameDayRefusesAFleetPoolAddedAfterStart reason=/SAGE_TEST_SECOND_CLUSTER_URL\snot\sset/ # needs a second PostgreSQL server
