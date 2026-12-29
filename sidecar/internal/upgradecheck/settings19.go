@@ -65,6 +65,8 @@ const effectiveSettingsSQL = Tag + `SELECT s.name, s.setting, s.source, 'server'
 
 const stringMode = "standard_conforming_strings"
 const lockCapacity = "max_locks_per_transaction"
+const lockAdvice19 = "Rehearse your peak workload on a copy because keeping the old " +
+	lockCapacity + " value can leave less lock space than the PostgreSQL 19 default."
 
 // Only a physical upgrade may carry the old server settings into 19.
 // This startup parameter cannot be a role, database or routine default.
@@ -214,11 +216,12 @@ func effectiveRisks(active, files []Row, haveRoles bool, out *Check) []Row {
 // samples before imposing the final cross-source cap.
 func settingVerdict(out *Check, target Target, notes map[string]string, groups ...[]Row) {
 	issues := make(map[string]bool)
-	var restore, startup, locks bool
+	var restore, startup bool
+	locks := 0
 	for _, group := range groups {
 		for _, r := range group {
 			if r["name"] == lockCapacity {
-				locks = true
+				locks++
 				r["change"] = "Verify lock space with the planned server settings on a copy."
 				continue
 			}
@@ -234,15 +237,21 @@ func settingVerdict(out *Check, target Target, notes map[string]string, groups .
 	}
 	out.Rows = sampleSources(groups...)
 	out.Status = Warn
-	if locks {
-		out.Title = "Settings and lock space on PostgreSQL 19"
-		advice := "The old " + lockCapacity + " value can leave less lock space on " +
-			"PostgreSQL 19. Before keeping it, rehearse your peak workload on a copy."
-		out.Reason = strings.TrimSpace(advice + " " + out.Reason)
+	if len(issues) > 0 {
+		explainSettings(out, target, issues, restore, startup)
 	}
-	if len(issues) == 0 {
+	if locks == 0 {
 		return
 	}
+	if out.Status == Block {
+		out.restore = &Blocker{Check: "U6", Title: "Stored settings to fix before restore",
+			Reason: out.Reason, Total: out.Total - locks}
+	}
+	out.Title = "Settings and lock space on PostgreSQL 19"
+	out.Reason = strings.TrimSpace(out.Reason + " " + lockAdvice19)
+}
+
+func explainSettings(out *Check, target Target, issues map[string]bool, restore, startup bool) {
 	detail := "Review incompatible settings before transferring them to PostgreSQL " +
 		strconv.Itoa(target.Major) + "."
 	// Earlier renamed settings warrant review. Restore failures were

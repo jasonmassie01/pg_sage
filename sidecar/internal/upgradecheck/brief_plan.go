@@ -129,7 +129,15 @@ func rehearsalDetail(b Brief) string {
 		b.Source.Major < 14 || b.Source.Major > 18 {
 		return base
 	}
-	return base + " " + compressionCheck19
+	detail := base + " " + compressionCheck19
+	if b.Settings != nil {
+		for _, row := range b.Settings.Rows {
+			if row["name"] == lockCapacity {
+				return detail + " " + lockAdvice19
+			}
+		}
+	}
+	return detail
 }
 
 // checklist is the ordered plan: blockers, extensions, reindex, slots,

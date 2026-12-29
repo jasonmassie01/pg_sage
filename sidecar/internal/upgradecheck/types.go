@@ -141,6 +141,9 @@ type Check struct {
 	Incomplete bool `json:"incomplete,omitempty"`
 	// Skipped names the arms that do not apply here, with why.
 	Skipped []string `json:"skipped,omitempty"`
+	// A mixed U6 has extra server advice in the raw report. Keep the
+	// restore remedy and its exact count for the brief built in this run.
+	restore *Blocker
 }
 
 // Report is one run's checks, in U1..U7 order.

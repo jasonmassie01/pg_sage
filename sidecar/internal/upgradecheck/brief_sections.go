@@ -30,6 +30,10 @@ func newBrief(rep Report, f briefFacts, opts BriefOptions) Brief {
 		b.ReplicaIdentity = &tables
 	}
 	if settings, ok := rep.Check("U6"); ok {
+		if action := settings.restore; action != nil {
+			settings.Title, settings.Reason = action.Title, action.Reason
+			settings.restore = nil
+		}
 		b.Settings = &settings
 	}
 	b.SlotPlan = slotSection(rep, opts)
@@ -67,8 +71,12 @@ func blockerSection(rep Report, choices []extensionChoice) BlockerSection {
 			c = includeRestrictions(c, choices)
 		}
 		if c.Status == Block {
-			out.Items = append(out.Items, Blocker{Check: c.ID, Title: c.Title,
-				Reason: c.Reason, Total: c.Total})
+			item := Blocker{Check: c.ID, Title: c.Title, Reason: c.Reason, Total: c.Total}
+			if c.restore != nil {
+				item = *c.restore
+				c.Title = item.Title
+			}
+			out.Items = append(out.Items, item)
 		}
 		if c.Status == Unknown || c.Incomplete {
 			out.Unknown = append(out.Unknown, c.ID)
