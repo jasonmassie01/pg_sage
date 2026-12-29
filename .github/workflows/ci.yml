@@ -364,7 +364,7 @@ jobs:
             -p 3 -parallel 6 -json \
             > ../unit.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../unit.json
-          if [ "$status" -ne 0 ]; then
+          if [ "$status" -eq 1 ]; then
             status=0
             node ../scripts/ci/go-test-retry.mjs ../unit.json --label 'unit and integration' \
               --quarantine .flaky-quarantine -- -race -tags=integration -timeout 1200s || status=$?
@@ -378,7 +378,7 @@ jobs:
           status=0
           go test ./e2e -cover -tags=e2e -count=1 -timeout 900s -json > ../e2e.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../e2e.json
-          if [ "$status" -ne 0 ]; then
+          if [ "$status" -eq 1 ]; then
             status=0
             node ../scripts/ci/go-test-retry.mjs ../e2e.json --label 'sidecar e2e' \
               --quarantine .flaky-quarantine -- -tags=e2e -timeout 900s || status=$?
@@ -509,7 +509,7 @@ jobs:
             -p 3 -parallel 6 -json \
             > ../integration.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../integration.json
-          if [ "$status" -ne 0 ]; then
+          if [ "$status" -eq 1 ]; then
             status=0
             node ../scripts/ci/go-test-retry.mjs ../integration.json \
               --label 'integration PG${{ matrix.pg }}' --quarantine .flaky-quarantine \

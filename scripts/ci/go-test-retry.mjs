@@ -46,7 +46,7 @@ const disorder = [
 
 function newPackage() {
   return { passed: false, failed: false, failedBuild: false, binaryFailLine: false, disorder: '',
-    tests: new Map() };
+    tests: new Map(), skipped: false, conflict: '' };
 }
 
 function testOf(pkg, name) {
@@ -98,7 +98,8 @@ export function parseStream(input) {
     let ev;
     try {
       ev = JSON.parse(raw);
-    } catch {
+    } catch (err) {
+      if (!(err instanceof SyntaxError)) throw err;
       malformed += 1;
       continue;
     }
@@ -106,36 +107,48 @@ export function parseStream(input) {
       malformed += 1;
       continue;
     }
-    if (!ev.Package) continue; // build-output and build-fail carry an ImportPath
-    if (!packages.has(ev.Package)) packages.set(ev.Package, newPackage());
-    const pkg = packages.get(ev.Package);
-    if (ev.Action === 'output') {
-      observeOutput(pkg, ev);
-    } else if (ev.Test) {
-      const t = testOf(pkg, ev.Test);
-      if (ev.Action === 'run') t.started = true;
-      if (['pass', 'fail', 'skip'].includes(ev.Action)) t.action = ev.Action;
-    } else if (ev.Action === 'pass') {
-      pkg.passed = true;
-    } else if (ev.Action === 'fail') {
-      pkg.failed = true;
-      if (ev.FailedBuild) pkg.failedBuild = true;
+    if (ev.Action === 'build-output') continue;
+    const name = ev.Action === 'build-fail' ? ev.ImportPath : ev.Package;
+    if (!name || typeof name !== 'string') {
+      malformed += 1;
+      continue;
     }
+    if (!packages.has(name)) packages.set(name, newPackage());
+    observeEvent(packages.get(name), ev);
   }
   return { packages, malformed };
 }
 
+function observeEvent(pkg, ev) {
+  if (pkg.passed || pkg.failed || pkg.skipped) pkg.conflict = 'events after package finished';
+  if (ev.Action === 'build-fail' || ev.FailedBuild) pkg.failedBuild = true;
+  if (ev.Action === 'output') return observeOutput(pkg, ev);
+  if (ev.Test) {
+    const t = testOf(pkg, ev.Test);
+    if (t.action || (ev.Action === 'run' && t.started)) {
+      pkg.conflict = `conflicting results for ${ev.Test}`;
+    }
+    if (ev.Action === 'run') t.started = true;
+    if (['pass', 'fail', 'skip'].includes(ev.Action)) t.action = ev.Action;
+  } else if (ev.Action === 'pass') pkg.passed = true;
+  else if (ev.Action === 'skip') pkg.skipped = true;
+  else if (ev.Action === 'fail') pkg.failed = true;
+}
+
 const topLevel = (name) => name.split('/')[0];
 
-// whyNotInOrder says why a failed package's named failures cannot be
-// trusted to be its only ones, or '' when the test binary finished in order.
+// Check every package. A second worker can stop halfway through a test
+// while the first reports an ordinary failure.
 function whyNotInOrder(pkg) {
   if (pkg.failedBuild) return 'the build failed';
-  if (pkg.disorder) return `the output shows ${pkg.disorder}`;
+  if (pkg.conflict) return pkg.conflict;
+  if (pkg.failed && pkg.disorder) return `the output shows ${pkg.disorder}`;
+  if (!pkg.passed && !pkg.skipped && !pkg.failed) return 'the package never finished';
   for (const [name, t] of pkg.tests) {
-    if (t.action === '') return `${name} never finished`;
+    if (!t.action && (pkg.failed || t.started)) return `${name} never finished`;
+    if (!pkg.failed && t.action === 'fail') return `${name} failed without a package failure`;
   }
-  if (!pkg.binaryFailLine) return 'the test binary did not print its own FAIL line';
+  if (pkg.failed && !pkg.binaryFailLine) return 'the test binary did not print its own FAIL line';
   return '';
 }
 
@@ -170,12 +183,12 @@ export function triage(stream, { maxTests = defaultMaxTests, quarantine = [] } =
   }
   let count = 0;
   for (const [path, pkg] of [...stream.packages].sort(([a], [b]) => a.localeCompare(b))) {
-    if (!pkg.failed) continue;
     const why = whyNotInOrder(pkg);
     if (why) {
       out.blocked.push(`${path}: ${why}`);
       continue;
     }
+    if (!pkg.failed) continue;
     const failed = failedTopLevel(pkg);
     if (failed.length === 0) {
       out.blocked.push(`${path}: the package failed without naming a failed test`);
@@ -203,7 +216,8 @@ export function triage(stream, { maxTests = defaultMaxTests, quarantine = [] } =
 // and each wanted test must have passed (a skip is not a pass).
 export function judgeRerun(stream, pkgPath, wanted) {
   const pkg = stream.packages.get(pkgPath);
-  const broken = stream.malformed > 0 || !pkg?.passed || pkg.failed || pkg.disorder;
+  const broken = stream.malformed > 0 || !pkg?.passed || pkg.failed || pkg.disorder ||
+    [...stream.packages.values()].some(p => whyNotInOrder(p) || p.failed);
   const passed = [];
   const failed = [];
   for (const test of wanted) {
@@ -277,7 +291,8 @@ function printOutput(text) {
     try {
       const ev = JSON.parse(raw);
       if (ev?.Action === 'output' && typeof ev.Output === 'string') process.stdout.write(ev.Output);
-    } catch {
+    } catch (err) {
+      if (!(err instanceof SyntaxError)) throw err;
       // parseStream counts the malformed line; nothing to print.
     }
   }
