@@ -104,7 +104,8 @@ collect_profiles() {
     local dest="$1" program
     for program in release candidate; do
         mkdir "$dest/$program"
-        docker cp "$id:/tmp/$program/." "$dest/$program/"
+        # Read the runner's in-memory profiles from the live mount namespace.
+        docker exec "$id" tar -C "/tmp/$program" -cf - . | tar -C "$dest/$program" -xf -
         compgen -G "$dest/$program/covcounters.*" >/dev/null
     done
 }
