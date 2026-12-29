@@ -138,7 +138,13 @@ func (a *Analyzer) resolveDisabled(ctx context.Context) {
 	}
 	for cat := range a.eval.disabled {
 		cleared, err := resolveDisabledCategory(ctx, a, cat, a.eval.disabledBy)
-		a.dispatchResolvedCritical(ctx, cleared)
+		if subscriptionCategory(cat) && a.alertsFindings() {
+			if err == nil {
+				err = a.relaySubscriptions(ctx, nil)
+			}
+		} else {
+			a.dispatchResolvedCritical(ctx, cleared)
+		}
 		if err != nil {
 			a.logFn("ERROR", "analyzer: resolve disabled rule %s: %v", cat, err)
 			continue
@@ -153,13 +159,28 @@ func (a *Analyzer) resolveDisabled(ctx context.Context) {
 func resolveDisabledCategory(
 	ctx context.Context, a *Analyzer, category, by string,
 ) ([]ClearedFinding, error) {
-	rows, err := a.pool.Query(ctx, `/* pg_sage analyzer */ UPDATE sage.findings
+	const closeRule = `UPDATE sage.findings
 		SET status = 'resolved', resolved_at = now(),
 		    detail = COALESCE(detail, '{}'::jsonb) ||
 		             jsonb_build_object('resolution', $2::text, 'disabled_by', $3::text)
 		WHERE category = $1 AND status = 'open'
-		RETURNING category, COALESCE(object_identifier, ''), severity, title`,
-		category, RuleDisabledResolution, by)
+		RETURNING category, COALESCE(object_identifier, '') AS object_identifier,
+		          severity, title`
+	query := `/* pg_sage analyzer */ ` + closeRule
+	args := []any{category, RuleDisabledResolution, by}
+	if subscriptionCategory(category) && a.alertsFindings() {
+		// Warnings use the same durable close as critical routes. Retiring
+		// an owner's disabled rule does not assert subscriber recovery.
+		query = `/* pg_sage analyzer */ WITH closed AS (` + closeRule + `, id, created_at),
+		    saved AS (INSERT INTO sage.subscription_notice
+		        (database_name,category,object_identifier,finding_id,finding_created_at,
+		         title,severity,closing,retired)
+		        SELECT $4,category,object_identifier,id,created_at,title,severity,true,true
+		        FROM closed)
+		    SELECT category,object_identifier,severity,title FROM closed`
+		args = append(args, a.databaseName)
+	}
+	rows, err := a.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("resolve open %s findings: %w", category, err)
 	}
