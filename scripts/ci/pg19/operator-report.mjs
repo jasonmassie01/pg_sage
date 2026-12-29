@@ -24,7 +24,7 @@ const counts = {
   todo: report.numTodoTests, total: report.numTotalTests, ok: report.success,
 }
 console.log('SCREEN_TOTAL ' + JSON.stringify(counts))
-if (counts.suites !== 2 || counts.total !== 35 || counts.passed !== counts.total ||
+if (counts.suites !== 3 || counts.total !== 41 || counts.passed !== counts.total ||
     counts.failed !== 0 || counts.pending !== 0 || counts.todo !== 0 || !counts.ok) {
   process.exitCode = 1
 }

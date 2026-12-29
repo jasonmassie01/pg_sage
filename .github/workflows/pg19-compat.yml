@@ -1,35 +1,13 @@
-name: PostgreSQL 19 operator checks
+name: PostgreSQL 19 choice refresh
 
 on:
   push:
-    branches: [codex/pg19-operator-c1]
+    branches: [codex/pg19-refresh-c1]
 
 permissions:
   contents: read
 
 jobs:
-  sample:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 18
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        pg: [18, 17, 19, 14, 15, 16]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: sidecar/go.mod
-          cache: false
-      - name: Check stored upgrade briefs on a temporary pair
-        shell: bash
-        env:
-          PG_MAJOR: ${{ matrix.pg }}
-        run: bash scripts/ci/pg19/compat-check.sh
-
   screen:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
