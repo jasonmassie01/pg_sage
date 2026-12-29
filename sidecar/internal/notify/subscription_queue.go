@@ -19,13 +19,15 @@ func (d *Dispatcher) SubscriptionOwner(db string, pool *pgxpool.Pool) (context.C
 	return src.ctx, true
 }
 
+const subscriptionQueuedAt = "subscription_queued_at"
+
 // The state and its trigger keep the same stamp through retries, reminders
 // and restarts. A later opening on the same key gets a different stamp.
 func openingStamp(e Event) string {
 	if upgradeOpening(e) {
 		return "upgrade_queued_at"
 	}
-	return "subscription_queued_at"
+	return subscriptionQueuedAt
 }
 
 func upgradeOpening(e Event) bool {
@@ -158,7 +160,7 @@ func (d *Dispatcher) checkSubscriptionLookup(ctx context.Context, row OutboxEntr
 		row.Status, row.Attempts = o.Status, o.Attempts
 		row.NextAttemptAt, row.LastError = o.NextAttemptAt, o.LastError
 		if !e.Resolve && row.Status == "pending" {
-			if _, active := subscriptionStart(cur, row, e); !active {
+			if _, active := openingStart(cur, row, e); !active {
 				row.Status = "cancelled"
 			}
 		}

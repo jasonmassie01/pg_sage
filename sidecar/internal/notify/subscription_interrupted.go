@@ -80,7 +80,7 @@ func (s *ScheduleStep) carrySubscriptions(cur *NotifyState,
 		return err
 	}
 	next := subscriptionState{storedEvent: storedEvent(e), Interrupted: old.Interrupted}
-	queued, _ := e.Data["subscription_queued_at"].(string)
+	queued, _ := e.Data[subscriptionQueuedAt].(string)
 	now, err := time.Parse(time.RFC3339Nano, queued)
 	if err != nil {
 		return err
@@ -108,7 +108,7 @@ func (s *ScheduleStep) resumeSubscription(next subscriptionState, now time.Time)
 			keep = append(keep, v)
 			continue
 		}
-		e.Data["subscription_queued_at"] = v.Queued.UTC().Format(time.RFC3339Nano)
+		e.Data[subscriptionQueuedAt] = v.Queued.UTC().Format(time.RFC3339Nano)
 		payload, err := encodeEvent(e)
 		if err != nil {
 			return err
@@ -195,7 +195,7 @@ func (s *ScheduleStep) interruptClaim(cur *NotifyState, row OutboxEntry) error {
 
 func (s *subscriptionState) remember(id int64, e Event, now time.Time) {
 	r, ok := subscriptionStamp(e)
-	raw, _ := e.Data["subscription_queued_at"].(string)
+	raw, _ := e.Data[subscriptionQueuedAt].(string)
 	at, err := time.Parse(time.RFC3339Nano, raw)
 	if !ok || !interruptibleOpening(e) || err != nil ||
 		!now.Before(at.Add(24*time.Hour)) {
