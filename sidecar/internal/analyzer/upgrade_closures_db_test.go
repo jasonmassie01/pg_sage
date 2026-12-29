@@ -356,3 +356,70 @@ func (r *upgradeDelivery) checkAccepted(t *testing.T, a *Analyzer) {
 		t.Fatal("expected one ordinary and one upgrade opening")
 	}
 }
+
+// An accepted runtime may still be waiting for its first snapshot.
+// Neither an empty first review nor an unavailable collector proves an opening.
+func TestUpgradeClosureBeforeSnapshot(t *testing.T) {
+	for _, mode := range []string{"activation", "no_snapshot"} {
+		t.Run(mode, func(t *testing.T) {
+			r := newUpgradeDelivery(t, false)
+			r.owedClosure(t)
+			a, ctx := r.source.a, t.Context()
+			a.eval = nil
+			if mode == "activation" {
+				a.ResumeSubscriptionNotices(ctx)
+			} else if err := a.holdSubscriptionCycle(ctx, errNoSnapshot); !errors.Is(err, errNoSnapshot) {
+				t.Fatalf("snapshot error lost: %v", err)
+			}
+			r.drain(t, 1)
+			r.checkOwed(t, 0)
+			r.routes(t, 1, 0)
+			assertSignalRetirement(t, r.sink.calls[0], r.sink.calls[1])
+		})
+	}
+}
+
+// A late retirement has the same display key as the new owner's check.
+// It must not close that generation, even when both databases used id 1.
+func TestUpgradeClosureNewerEpisode(t *testing.T) {
+	r := newUpgradeDelivery(t, false)
+	r.open(t, 1)
+	ctx, a := t.Context(), newInventoryHistory(t).a
+	a.WithDispatcher(r.d)
+	r.d.BindSubscriptionFindings(ctx, "orders", a.pool)
+	upgradeReview(a)
+	if err := a.finalizeCycle(ctx, []Finding{r.old}, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.drain(t, 1)
+	previous, next := r.sink.calls[0], r.sink.calls[1]
+	assertNoticeSource(t, &signalHistory{a: a}, next)
+	if previous.Data["finding_created_at"] == next.Data["finding_created_at"] {
+		t.Fatal("expected distinct finding episodes")
+	}
+	close := notify.FindingResolvedEvent(r.old.Title, "orders", upgradeCategory,
+		r.old.ObjectIdentifier, r.old.Severity)
+	close.Data["resolution"] = notify.IdentityRetired
+	for _, field := range []string{"finding_id", "finding_created_at"} {
+		close.Data[field] = previous.Data[field]
+	}
+	got, err := r.d.Submit(ctx, close)
+	if err != nil || got != (notify.DispatchResult{Suppressed: 1}) {
+		t.Fatalf("earlier generation displaced the current warning: %+v %v", got, err)
+	}
+	r.routes(t, 1, 1)
+	r.drain(t, 0)
+	upgradeReview(a)
+	a.eval.observeIdentities(upgradeCategory, r.old.ObjectIdentifier)
+	if err := a.finalizeCycle(ctx, nil, map[string]bool{upgradeCategory: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.drain(t, 1)
+	r.routes(t, 1, 0)
+	recovery := r.sink.calls[2]
+	if !recovery.Resolve || recovery.Data["resolution"] != nil ||
+		!strings.HasPrefix(recovery.Subject, "Resolved") {
+		t.Fatal("confirmed recovery was incorrectly retired")
+	}
+	assertUpgradeEpisode(t, a, recovery)
+}
