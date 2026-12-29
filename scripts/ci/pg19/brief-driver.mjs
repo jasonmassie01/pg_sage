@@ -76,6 +76,9 @@ function section(page, name) {
 async function evidence(page, b) {
   stage = 'visible-paths'
   const care = section(page, 'What needs care')
+  for (const title of ['What blocks it', 'What needs care', 'Steps']) {
+    requireValue(await section(page, title).isVisible(), 'hidden-section')
+  }
   for (const item of b.extension_path.items) {
     const row = care.locator('p').filter({ has: page.getByText(item.extension, { exact: true }) })
     requireValue(await row.count() === 1 && await row.isVisible(), 'path-missing')
@@ -107,6 +110,7 @@ function checkPaths(kind, target, shown) {
   }
   requireValue(!text.includes(issue) && !care.includes(row) && !care.includes(missing), 'stale')
   requireValue(!care.includes('Blocks this upgrade'), 'old-block')
+  requireValue(!blockers.includes('The receiver needs a package'), 'old-cause')
   if (kind === 'warn') {
     requireValue(!blockers.includes('Not checked: U2'), 'physical-unknown')
     requireValue(care.includes('carried:') && care.includes('1.0--2.0'), 'physical-paths')
@@ -122,6 +126,13 @@ function checkPaths(kind, target, shown) {
 async function checkLayout(page, width) {
   stage = 'layout'
   await page.setViewportSize({ width, height: 850 })
+  const styled = await choice(page, methodLabel).evaluate(input => {
+    const group = getComputedStyle(input.closest('label').parentElement)
+    const control = getComputedStyle(input)
+    return group.display === 'flex' && group.flexWrap === 'wrap' &&
+      parseFloat(group.gap) > 0 && parseFloat(control.paddingLeft) >= 8
+  })
+  requireValue(styled, 'missing-utilities')
   const overflow = await page.evaluate(() => {
     const area = document.documentElement
     return Math.max(0, area.scrollWidth - area.clientWidth)
@@ -151,13 +162,15 @@ async function observe(page) {
   for (const [i, [method, target, kind]] of choices.entries()) {
     step = i + 1
     const plan = await readPlan(page, i, method, target)
-    const shown = await evidence(page, plan)
-    requireValue(await page.getByText('shop runs Postgres ' + major + '.',
-      { exact: false }).isVisible(), 'shown-source')
-    const header = page.getByRole('heading', { name: 'Plan an upgrade of shop' })
-    requireValue(await header.isVisible() && !await page.getByRole('alert').count(), 'shown')
-    checkPaths(kind, target, shown)
-    for (const width of [390, 1280]) await checkLayout(page, width)
+    for (const width of [390, 1280]) {
+      await checkLayout(page, width)
+      const shown = await evidence(page, plan)
+      requireValue(await page.getByText('shop runs Postgres ' + major + '.',
+        { exact: false }).isVisible(), 'shown-source')
+      const header = page.getByRole('heading', { name: 'Plan an upgrade of shop' })
+      requireValue(await header.isVisible() && !await page.getByRole('alert').count(), 'shown')
+      checkPaths(kind, target, shown)
+    }
     requireValue(apiCalls === step && !audit.pageErrors, 'unexpected-traffic')
     audit.views++
     audit[kind]++
