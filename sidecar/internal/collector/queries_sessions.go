@@ -56,7 +56,8 @@ var idleInTxMaxColumn = `
 
 // systemCountersSQL is this database's lifetime counters the system
 // interval is differenced from (collection-06; all supported versions:
-// sessions is PG 14+, rca-03).
+// sessions is PG 14+, rca-03). This read follows all table and index
+// pages. Read the closing epoch here to avoid another round trip.
 const systemCountersSQL = `
   COALESCE((SELECT blks_hit FROM pg_stat_database
     WHERE datname = current_database()), 0) AS blks_hit,
@@ -70,6 +71,7 @@ const systemCountersSQL = `
     WHERE datname = current_database()), 0) AS temp_bytes,
   COALESCE((SELECT sessions FROM pg_stat_database
     WHERE datname = current_database()), 0) AS sessions,
+  (` + relationStatsEpochSelect + `) AS relation_stats_epoch,
 `
 
 // checkpointEpochSQL is the checkpoint counters' epoch over the view the
