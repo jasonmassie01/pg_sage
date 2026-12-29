@@ -136,7 +136,9 @@ func readUpdatePaths(ctx context.Context, tx pgx.Tx, installed []extension,
 
 // Trace column types through domains, arrays, composite fields and ranges.
 // UNION visits each extension/type pair once even when paths converge.
-var requiredTypesSQL = Tag + `WITH RECURSIVE type_edges(child, parent) AS (
+// Build catalog edges once. A deep column path can otherwise repeat the
+// same attribute join for each step through a composite or array.
+var requiredTypesSQL = Tag + `WITH RECURSIVE type_edges(child, parent) AS MATERIALIZED (
     SELECT typbasetype, oid FROM pg_catalog.pg_type WHERE typbasetype <> 0
     UNION ALL
     SELECT typelem, oid FROM pg_catalog.pg_type WHERE typelem <> 0
