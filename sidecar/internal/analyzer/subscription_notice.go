@@ -63,7 +63,7 @@ type subscriptionNotice struct {
 	created                time.Time
 	f                      Finding
 	closing, retired       bool
-	accepted               []int32
+	accepted, eligible     []int32
 	status                 string
 }
 
@@ -79,6 +79,12 @@ func (n subscriptionNotice) event(a *Analyzer) notify.Event {
 	}
 	e.Data["finding_id"] = strconv.FormatInt(n.findingID, 10)
 	e.Data["finding_created_at"] = n.created.UTC().Format(time.RFC3339Nano)
+	if len(n.eligible) > 0 {
+		e.OnlyChannels = make(map[int]bool, len(n.eligible))
+		for _, id := range n.eligible {
+			e.OnlyChannels[int(id)] = true
+		}
+	}
 	e.SkipChannels = make(map[int]bool, len(n.accepted))
 	for _, id := range n.accepted {
 		e.SkipChannels[int(id)] = true
@@ -95,6 +101,7 @@ func (n *subscriptionNotice) schedule(ctx context.Context, a *Analyzer) error {
 	if !n.closing && n.status != "open" {
 		// Cancellation takes priority over a late page. A closing notice
 		// has its own durable row, even after the finding ages out.
+		n.eligible = nil
 		return nil
 	}
 	e := n.event(a)

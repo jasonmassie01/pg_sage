@@ -59,6 +59,8 @@ type Event struct {
 	RefID string
 	// SkipChannels belongs to one in-memory retry, never to the outbox or its payload.
 	SkipChannels map[int]bool `json:"-"`
+	// OnlyChannels restricts one handoff to routes ready for the next transition.
+	OnlyChannels map[int]bool `json:"-"`
 }
 
 // Incident routes must be complete so RCA can retry transient failures.
