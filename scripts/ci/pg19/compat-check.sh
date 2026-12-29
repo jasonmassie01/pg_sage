@@ -226,9 +226,9 @@ SQL
 sample() {
   local filter status=0
   printf '%s\n' TestPG19BriefPage TestPG19HandoffBounds TestPG19HandoffRead \
-    TestPG19HandoffWeb > "$dir/started"
+    TestPG19HandoffStorage TestPG19HandoffVersions TestPG19HandoffWeb > "$dir/started"
   cd sidecar
-  filter='^TestPG19(BriefPage|HandoffBounds|HandoffRead|HandoffWeb)$'
+  filter='^TestPG19(BriefPage|Handoff(Bounds|Read|Storage|Versions|Web))$'
   go version
   go test -cover -count=1 -json -coverprofile="$dir/cover.out" -timeout 8m \
     -p 2 -parallel 2 -run "$filter" ./internal/api \
@@ -311,7 +311,8 @@ build_brief_page() {
     node --version
     sha256sum package-lock.json src/pages/UpgradePage.jsx brief-driver.mjs
     npm ci --no-audit --no-fund
-    ./node_modules/.bin/eslint src/pages/UpgradePage.jsx brief-view/entry.jsx
+    ./node_modules/.bin/eslint src/pages/UpgradePage.jsx brief-view/entry.jsx \
+      src/pages/UpgradeHandoff.jsx src/pages/UpgradeHandoffCheck.js
     node brief-build.mjs
     [[ -s "$ASTRA_PAGE_DIR/index.html" ]]
   )
@@ -331,7 +332,8 @@ show_layout() {
 
 handoff_probes() {
   local folder=scripts/ci/pg19 file source
-  for file in brief_handoff_test brief_handoff_read_test brief_handoff_web_test; do
+  for file in brief_handoff_test brief_handoff_read_test brief_handoff_web_test \
+    brief_handoff_storage_test brief_handoff_versions_test; do
     source="sidecar/internal/api/$file.go"
     [[ ! -e "$source" && ! -L "$source" ]]
     cp "$folder/$file.go.txt" "$source"
@@ -345,7 +347,7 @@ handoff_probes() {
     cd sidecar/web
     ./node_modules/.bin/vitest run --reporter=json --outputFile="$dir/ui.json" \
       src/pages/UpgradeHandoff.test.jsx src/pages/UpgradeMethods.test.jsx \
-      src/pages/UpgradeChoiceRefresh.test.jsx
+      src/pages/UpgradeChoiceRefresh.test.jsx src/pages/UpgradeHandoffVersions.test.jsx
   ) || status=$?
   echo "CHECK component status=$status"
   if (( status != 0 )); then web_result=1; fi

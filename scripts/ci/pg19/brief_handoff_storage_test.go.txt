@@ -1,0 +1,198 @@
+//go:build linux
+
+package api
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	uc "github.com/pg-sage/sidecar/internal/upgradecheck"
+)
+
+const hLimit = 131072
+
+// Build a matching digest independently, so that the structural and size
+// checks must work even for a plan originally saved with that content.
+func hDigest(t *testing.T, doc uc.Brief) string {
+	t.Helper()
+	doc.BuiltAt, doc.Hash = time.Time{}, ""
+	doc.QueryTime, doc.Rehearsal = uc.QueryTimeSection{}, nil
+	b, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("encode synthetic plan: %T", err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(b))
+}
+
+func (p hPair) replaceSecond(t *testing.T, doc uc.Brief) (int, int) {
+	t.Helper()
+	const sql = `UPDATE sage.upgrade_briefs SET brief=$1::jsonb,hash=$2 WHERE id=2
+        RETURNING octet_length((brief-'query_time_share'-'rehearsal')::text),
+        octet_length(brief::text)`
+	var core, full int
+	doc.Hash = hDigest(t, doc)
+	if err := p.dst.pool.QueryRow(p.dst.ctx, sql, doc, doc.Hash).Scan(&core, &full); err != nil {
+		t.Fatalf("size stored revision: %T", err)
+	}
+	return core, full
+}
+
+func hRevision(e hEntry, id int64) uc.ChecklistRevision {
+	return uc.ChecklistRevision{ID: id, StoredAt: e.At, Source: e.Source,
+		Target: e.Target, Hash: e.Hash}
+}
+
+func hExpected(items []uc.ChecklistRevision, steps []uc.ChecklistStep) uc.SavedChecklists {
+	return uc.SavedChecklists{Database: opSource, Method: uc.PGUpgrade,
+		Current: 19, Newest: 19, Revisions: items, Checklist: steps}
+}
+
+func (p hPair) has(id int64, want uc.SavedChecklists) bool {
+	page, err := uc.ReadChecklists(p.dst.ctx, p.dst.pool, uc.PGUpgrade, "", id)
+	return err == nil && reflect.DeepEqual(page, want)
+}
+
+func (p hPair) verifySecond(t *testing.T, a *hAudit, label string, entry hEntry,
+	first, second uc.Brief, allowed bool) {
+	t.Helper()
+	before := hSnapshot(t, p.dst)
+	one, two := hRevision(entry, 1), hRevision(entry, 2)
+	two.Hash = hDigest(t, second)
+	items := []uc.ChecklistRevision{two, one}
+	a.check(label+"-list", p.has(0, hExpected(items, nil)))
+	a.check(label+"-first", p.has(1, hExpected(items[1:], first.Checklist)))
+	page, err := uc.ReadChecklists(p.dst.ctx, p.dst.pool, uc.PGUpgrade, "", 2)
+	if allowed {
+		want := hExpected(items[:1], second.Checklist)
+		a.check(label+"-second", err == nil && reflect.DeepEqual(page, want))
+	} else {
+		empty := reflect.DeepEqual(page, uc.SavedChecklists{})
+		a.check(label+"-second", errors.Is(err, uc.ErrInvalidBrief) && empty)
+	}
+	a.check(label+"-stable", before == hSnapshot(t, p.dst))
+}
+
+func (p hPair) limits(t *testing.T, a *hAudit, e hEntry, b uc.Brief) {
+	t.Helper()
+	second := b
+	second.Checklist = append([]uc.ChecklistStep(nil), b.Checklist...)
+	second.Checklist[6].Owner = "operator"
+	core, full := p.replaceSecond(t, second)
+	if core <= 0 || core >= hLimit || full <= core {
+		t.Fatal("unexpected ordinary saved document size")
+	}
+	second.Checklist[6].Detail += strings.Repeat("x", hLimit-core)
+	exact, _ := p.replaceSecond(t, second)
+	a.check("at-cap", exact == hLimit)
+	p.verifySecond(t, a, "at", e, b, second, true)
+	second.Checklist[6].Detail += "x"
+	over, _ := p.replaceSecond(t, second)
+	a.check("over-cap", over == hLimit+1)
+	p.verifySecond(t, a, "over", e, b, second, false)
+	t.Logf("HANDOFF_SIZE base=%d full=%d exact=%d over=%d", core, full, exact, over)
+}
+
+func (p hPair) excluded(t *testing.T, a *hAudit, e hEntry, b uc.Brief) {
+	t.Helper()
+	for i, label := range []string{"share", "rehearsal"} {
+		other := b
+		if i == 0 {
+			other.QueryTime.Reason = strings.Repeat("q", hLimit)
+		} else {
+			other.Rehearsal = &uc.RehearsalReport{Note: strings.Repeat("r", hLimit)}
+		}
+		core, total := p.replaceSecond(t, other)
+		a.check(label+"-cap", hDigest(t, other) == b.Hash && core < hLimit && total > hLimit)
+		p.verifySecond(t, a, label, e, b, other, true)
+	}
+}
+
+func (p hPair) integrity(t *testing.T, a *hAudit, e hEntry, b uc.Brief) {
+	t.Helper()
+	for i, label := range []string{"missing", "cutover", "order", "unknown", "reindex"} {
+		wrong := b
+		wrong.Checklist = append([]uc.ChecklistStep(nil), b.Checklist...)
+		switch i {
+		case 0:
+			wrong.Checklist = wrong.Checklist[:6]
+		case 1:
+			wrong.Checklist[5].Owner = "pg_sage"
+		case 2:
+			wrong.Checklist[0].Order = 7
+		case 3:
+			wrong.Checklist[6].Owner = "unknown"
+		case 4:
+			wrong.Checklist[2].Owner = "operator"
+		}
+		p.replaceSecond(t, wrong)
+		p.verifySecond(t, a, label, e, b, wrong, false)
+	}
+}
+
+func (p hPair) sparse(t *testing.T, a *hAudit, e hEntry, b uc.Brief) {
+	t.Helper()
+	const setup = `INSERT INTO sage.upgrade_briefs(id,database,target_major,built_at,brief,hash)
+        SELECT n+2,database,target_major,built_at+interval '1 minute',brief,hash
+        FROM sage.upgrade_briefs b CROSS JOIN generate_series(1,2048) AS z(n) WHERE b.id=2`
+	tag, err := p.dst.pool.Exec(p.dst.ctx, setup)
+	if err != nil || tag.RowsAffected() != 2048 {
+		t.Fatalf("prepare sparse history: %T", err)
+	}
+	before := hSnapshot(t, p.dst)
+	item := []uc.ChecklistRevision{hRevision(e, 1)}
+	result := make(chan bool, 4)
+	start := time.Now()
+	for i := 0; i < 4; i++ {
+		go func() { result <- p.has(0, hExpected(item, nil)) }()
+	}
+	for i := 0; i < 4; i++ {
+		a.check("sparse-"+strconv.Itoa(i+1), <-result)
+	}
+	mid := time.Now()
+	a.check("sparse-id", p.has(1, hExpected(item, b.Checklist)))
+	last := time.Now()
+	out, err := uc.ReadChecklists(p.dst.ctx, p.dst.pool, uc.PGUpgrade, "peer19", 0)
+	want := hExpected([]uc.ChecklistRevision{}, nil)
+	want.Peer = "peer19"
+	a.check("sparse-empty", err == nil && reflect.DeepEqual(out, want))
+	end := time.Now()
+	a.check("sparse-stable", before == hSnapshot(t, p.dst))
+	t.Logf("HANDOFF_US four=%d chosen=%d empty=%d", mid.Sub(start).Microseconds(),
+		last.Sub(mid).Microseconds(), end.Sub(last).Microseconds())
+}
+
+func TestPG19HandoffStorage(t *testing.T) {
+	p := hOpen(t)
+	hSchema(t, p.dst)
+	a := hAuditFor(p)
+	const layout = `CREATE INDEX upgrade_briefs_latest ON sage.upgrade_briefs
+        (database, target_major, built_at DESC, id DESC)`
+	if _, err := p.dst.pool.Exec(p.dst.ctx, layout); err != nil {
+		t.Fatalf("prepare normal history layout: %T", err)
+	}
+	first := p.store(t, "method=pg_upgrade")
+	entry, err := p.copyRow(first.BriefID)
+	if err != nil || entry.ID != "1" || hDigest(t, first.Brief) != entry.Hash {
+		t.Fatalf("source plan or digest mismatch: %T", err)
+	}
+	const copySQL = `INSERT INTO sage.upgrade_briefs(id,database,target_major,built_at,brief,hash)
+        SELECT 2,database,target_major,built_at,brief,hash FROM sage.upgrade_briefs WHERE id=1`
+	if tag, err := p.dst.pool.Exec(p.dst.ctx, copySQL); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("prepare neighbor: %T", err)
+	}
+	p.limits(t, &a, entry, first.Brief)
+	p.excluded(t, &a, entry, first.Brief)
+	p.integrity(t, &a, entry, first.Brief)
+	other := p.store(t, "method=logical")
+	p.replaceSecond(t, other.Brief)
+	p.sparse(t, &a, entry, first.Brief)
+	hIdentity(t, p)
+	a.emit(t, "STORAGE")
+}

@@ -1,0 +1,80 @@
+//go:build linux
+
+package api
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+	"testing"
+
+	uc "github.com/pg-sage/sidecar/internal/upgradecheck"
+)
+
+// The released report route stores plans. A new client reaching a server
+// with only that route must not even refresh the existing row's query shares.
+func hSnapshot(t *testing.T, d opDatabase) string {
+	t.Helper()
+	const sql = `SELECT string_agg(id || ':' || xmin::text || ':' || ctid::text, ',' ORDER BY id)
+        FROM sage.upgrade_briefs`
+	var versions string
+	if err := d.pool.QueryRow(d.ctx, sql).Scan(&versions); err != nil || versions == "" {
+		t.Fatalf("read revision identities: %T", err)
+	}
+	return hStamp(t, d) + versions
+}
+
+func (p hPair) checkLegacy(t *testing.T, a *hAudit) {
+	t.Helper()
+	// The old mux has only a live route. Prove that it can save a plan,
+	// then demand an exact miss on the new path with that same handler.
+	legacy := http.NewServeMux()
+	legacy.Handle("GET "+upgradeBriefPath, p.old)
+	p.old = legacy
+	b := p.store(t, "method=pg_upgrade")
+	a.check("legacy-live", b.BriefID == 1 && b.Stored && len(b.Hash) == 64)
+	before := hSnapshot(t, p.src)
+	for i, q := range []string{hQuery, hQuery + "&revision=1", "view=handoff&method=logical"} {
+		w := hRequest(p.src.ctx, legacy, hSaved, q)
+		a.check("legacy-"+strconv.Itoa(i+1), w.Code == http.StatusNotFound &&
+			w.Body.String() == "404 page not found\n" && hSnapshot(t, p.src) == before)
+	}
+}
+
+func (p hPair) checkPrior(t *testing.T, a *hAudit) {
+	t.Helper()
+	before := hSnapshot(t, p.src)
+	// Replay every malformed request while a normal plan could succeed.
+	prior := p
+	prior.dst, prior.now = p.src, p.old
+	prior.invalidRequests(a)
+	more := []string{"", "method=pg_upgrade", "View=handoff&method=logical",
+		"method=logical&view=%zz", "view=handoff&method=logical&revision=%zz",
+		"view=handoff&method=logical&target_database="}
+	for i, q := range more {
+		w := hRequest(p.src.ctx, p.old, hSaved, q)
+		a.check("invalid-"+strconv.Itoa(i+1), hError(w, 400) && before == hSnapshot(t, p.src))
+	}
+	for i, q := range []string{hQuery, hQuery + "&revision=1", "revision=1"} {
+		w := hRequest(p.src.ctx, p.old, hPath, q)
+		a.check("flat-"+strconv.Itoa(i+1), hError(w, 400) && before == hSnapshot(t, p.src))
+	}
+	want := p.expected(p.src.major, uc.PGUpgrade, "")
+	a.check("eligible-empty", hCheck(hRequest(p.src.ctx, p.old, hSaved, hQuery), want))
+	a.check("wrong-major", hError(hRequest(p.src.ctx, p.old, hSaved, hQuery+"&revision=1"), 404))
+	ctx, cancel := context.WithCancel(p.src.ctx)
+	cancel()
+	a.check("prior-cancel", hError(hRequest(ctx, p.old, hSaved, hQuery), 503))
+	a.check("same-row", before == hSnapshot(t, p.src))
+}
+
+func TestPG19HandoffVersions(t *testing.T) {
+	p := hOpen(t)
+	a := hAuditFor(p)
+	p.checkLegacy(t, &a)
+	p.checkPrior(t, &a)
+	first := p.store(t, "method=logical")
+	a.check("second-live", first.BriefID == 2 && first.Method == "logical")
+	hIdentity(t, p)
+	a.emit(t, "VERSIONS")
+}
