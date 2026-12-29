@@ -106,7 +106,8 @@ type SubscriptionReading struct {
 }
 
 // ReadSubscription checks the exact database-local OID, independent of the
-// control store. Missing, suppressed or reset episodes return pgx.ErrNoRows.
+// control store. Missing or suppressed episodes return pgx.ErrNoRows.
+// A reset holds the opening until the analyzer refreshes or closes it.
 func ReadSubscription(ctx context.Context, pool *pgxpool.Pool, category, object, severity string,
 	cadence time.Duration,
 ) (SubscriptionReading, error) {
@@ -131,7 +132,8 @@ func ReadSubscription(ctx context.Context, pool *pgxpool.Pool, category, object,
 }
 
 // A reset between collection and delivery invalidates all previous deltas.
-// Keep missing statistics pending. PG14 has no such view and never parses this query.
+// Keep the same pending delivery. Cancelling it here could race the first
+// reading after the reset. PG14 has no such view and never parses this query.
 func sameSubscriptionEpoch(ctx context.Context, pool *pgxpool.Pool, oid uint32,
 	seen time.Time, stamp, reset *string,
 ) (bool, error) {
@@ -152,15 +154,12 @@ func sameSubscriptionEpoch(ctx context.Context, pool *pgxpool.Pool, oid uint32,
 		}
 	}
 	if current.After(seen) {
-		return false, pgx.ErrNoRows
+		return false, nil
 	}
 	if reset == nil {
 		return stamp == nil, nil // Legacy reading with only last_seen.
 	}
 	at, err := time.Parse(time.RFC3339Nano, *reset)
-	if err == nil && !current.Equal(at) {
-		return false, pgx.ErrNoRows
-	}
 	return err == nil && current.Equal(at), nil
 }
 

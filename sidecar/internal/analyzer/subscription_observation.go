@@ -21,7 +21,6 @@ type subscriptionChanges struct {
 	notify      bool
 	quietFailed bool
 	changed     map[string]subscriptionObservation
-	renew       map[string]bool
 	retired     []uint32
 	loadErr     error
 	remaining   time.Duration
@@ -103,15 +102,6 @@ func (e *RuleExtras) compareSubscriptions(cur *collector.Snapshot,
 			return
 		}
 		delta, reset := c.since(seen[key])
-		// A worker may have cancelled the previous delivery on observing
-		// a reset. Reoffer the first nonzero reading of this epoch once.
-		if p.notify && known && s.StatsReset != nil && c.total() > 0 &&
-			(reset || seen[key].total() == 0) {
-			if p.renew == nil {
-				p.renew = make(map[string]bool)
-			}
-			p.renew[key] = true
-		}
 		if !known || reset || delta.total() > 0 {
 			p.changed[key] = subscriptionObservation{OID: s.OID, Apply: c.apply,
 				Tables: c.table, Sequence: c.sequence, Reset: s.StatsReset, At: at,

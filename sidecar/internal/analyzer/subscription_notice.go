@@ -25,13 +25,6 @@ func (p *subscriptionChanges) recordOpen(ctx context.Context, tx pgx.Tx,
 		switch outcome {
 		case outcomeOpened, outcomeReopened, outcomeEscalated:
 			keys = append(keys, findings[i].ObjectIdentifier)
-		case outcomeUpdated:
-			// The control outbox suppresses channels that already received
-			// this episode. A cancelled opening has no such receipt.
-			f := findings[i]
-			if f.Category == "subscription_errors" && p.renew[f.ObjectIdentifier] {
-				keys = append(keys, f.ObjectIdentifier)
-			}
 		}
 	}
 	if len(keys) == 0 {
