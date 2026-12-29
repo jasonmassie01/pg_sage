@@ -2,6 +2,7 @@ package upgradecheck
 
 import (
 	"fmt"
+	"maps"
 
 	"github.com/pg-sage/sidecar/internal/analyzer"
 )
@@ -44,6 +45,9 @@ func finding(r Report, c Check) analyzer.Finding {
 		"rows": rows, "total": c.Total, "source_major": r.SourceMajor,
 		"target_major": r.Target.Major, "method": r.Target.Method,
 		"provider": r.Target.Provider}
+	if len(c.Totals) != 0 {
+		detail["totals"] = maps.Clone(c.Totals)
+	}
 	if c.Incomplete {
 		detail["incomplete"] = true
 	}
