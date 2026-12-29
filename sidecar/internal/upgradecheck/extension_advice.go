@@ -3,6 +3,8 @@ package upgradecheck
 import (
 	"slices"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // One name can have several independent problems. Keep each kind visible
@@ -20,6 +22,7 @@ const (
 	needsType
 	noInstallation
 	missingFiles
+	differentSchema
 	prepareReceiver // checklist only
 )
 
@@ -123,6 +126,17 @@ func (c *extensionChoice) describe(method string, o extensionOffer, known bool, 
 		c.detail = c.Path
 	default:
 		c.Path = "carried: the target offers " + c.InstalledVersion
+	}
+	if method != PGUpgrade && o.sourceSchema != "" && o.sourceSchema != o.peerSchema {
+		c.issues |= differentSchema
+		c.Path = "target has " + o.receiver
+		if o.noControl {
+			c.Path += " but lacks package files"
+		}
+		c.Path += ". The source uses schema " + pgx.Identifier{o.sourceSchema}.Sanitize() +
+			" and the receiver uses " + pgx.Identifier{o.peerSchema}.Sanitize() +
+			". Verify qualified names and version compatibility before copying"
+		c.detail = c.Path
 	}
 }
 

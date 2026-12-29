@@ -2,6 +2,7 @@ package upgradecheck
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 
@@ -35,6 +36,7 @@ func (f *briefFacts) readExtensions(ctx context.Context, q pgx.Tx, in input) err
 		f.available, f.availableWhy = targetVersions(ctx, in, f.comparedExtensions())
 		if in.target.Normalized().Method != PGUpgrade {
 			f.typeErr = f.readRequiredTypes(ctx, q)
+			f.schemaErr = f.readSchemas(ctx, q)
 		}
 	}
 	return nil
@@ -135,13 +137,12 @@ func (f *briefFacts) assessExtensions(src int, t Target) Check {
 		} else {
 			out.Status, out.Reason = Unknown, why
 		}
-	case f.pathErr != nil:
-		out.gap(pathGap, f.pathErr)
-	case f.typeErr != nil:
+	}
+	if why, err := f.comparisonGap(); err != nil {
 		if out.Status == Pass {
 			out.Reason = ""
 		}
-		out.gap(typeGap, f.typeErr)
+		out.gap(why, err)
 	}
 	return out
 }
@@ -149,6 +150,23 @@ func (f *briefFacts) assessExtensions(src int, t Target) Check {
 const pathGap = "Could not check the target update scripts. Retry before upgrading."
 
 const typeGap = "Could not check source column types. Verify the receiver before copying."
+
+const schemaGap = "Could not compare extension schemas. Check both databases before copying."
+
+func (f *briefFacts) comparisonGap() (string, error) {
+	switch {
+	case f.pathErr != nil:
+		return pathGap, f.pathErr
+	case f.typeErr != nil && f.schemaErr != nil:
+		return typeGap + " " + schemaGap, errors.Join(f.typeErr, f.schemaErr)
+	case f.typeErr != nil:
+		return typeGap, f.typeErr
+	case f.schemaErr != nil:
+		return schemaGap, f.schemaErr
+	default:
+		return "", nil
+	}
+}
 
 func (i extensionIssue) verdict(method string) (Status, string) {
 	var reasons []string
@@ -170,6 +188,9 @@ func (i extensionIssue) verdict(method string) (Status, string) {
 		return Pass, "the checked extension versions match"
 	case i&missingFiles != 0:
 		return Warn, "Verify missing package files and schema compatibility before copying."
+	case i&differentSchema != 0:
+		return Warn, "Extension schemas differ. " +
+			"Verify qualified names and version compatibility before copying."
 	case method != PGUpgrade:
 		return Warn, "Check the receiver's schema and prepare compatible versions before copying."
 	case i&noDefault != 0:
