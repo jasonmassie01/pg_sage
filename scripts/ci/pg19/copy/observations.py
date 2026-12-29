@@ -134,13 +134,16 @@ def phase(data, case, name):
         return True
     scope, setting, _ = case
     require(scope in ("database", "routine", "both"), "clean control failed")
-    require(setting in detail and re.search(r"\b(?:ERROR|FATAL)\b", detail),
+    message, _, sql = detail.partition(" Command was:")
+    require(re.search(r"\b(?:ERROR|FATAL)\b", message) and
+            re.search(rf"\b{re.escape(setting)}\b", message),
             "failure does not name the planted setting")
     require(re.search(r"parameter|invalid value|not supported|cannot be|unrecognized",
-                      detail, re.I), "no setting rejection diagnostic")
+                      message, re.I), "no setting rejection diagnostic")
     if name == "copy":
-        operation = r"ALTER DATABASE" if scope == "database" else r"(CREATE|ALTER) FUNCTION"
-        require(re.search(operation, detail, re.I), "missing restore operation")
+        operation = (r"\bALTER DATABASE astra_notes\b" if scope == "database" else
+                     r"\b(CREATE|ALTER) FUNCTION public\.measure\(\)")
+        require(re.search(operation, sql.replace('"', ''), re.I), "missing restore operation")
     return False
 
 
@@ -163,7 +166,8 @@ def inspect_report(plan, case, refused):
         scope, name, value = case
         database = scope == "database"
         row = check["rows"][0] if len(check["rows"]) == 1 else {}
-        if (check["total"] != 1 or scope not in ("routine", "database", "both") or
+        if (check["status"] not in ("warn", "block") or check["total"] != 1 or
+                scope not in ("routine", "database", "both") or
                 row.get("name") != name or row.get("setting") != value or
                 row.get("source") != ("database" if database else "routine") or
                 row.get("object") != ("astra_notes" if database else "public.measure()") or
