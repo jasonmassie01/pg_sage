@@ -13,6 +13,8 @@ TestLintMigrationCLIJSON
 TestLintMigrationCLISARIFFormat
 TestPG19ConflictCLI
 TestPG19ConflictLint
+TestPG19CopyInputReview
+TestPG19ReadAdviceJudge
 TestReportExitCodes
 TestReviewBinaryCoercibleTypeChange
 TestReviewCatalogFailureIsAnError

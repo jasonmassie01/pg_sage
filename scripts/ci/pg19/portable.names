@@ -5,6 +5,8 @@ TestFinishReportUntokenizableIsReview
 TestHazardVerdictScoreBoundary
 TestPG19ConflictCLI
 TestPG19ConflictLint
+TestPG19CopyInputReview
+TestPG19ReadAdviceJudge
 TestReportExitCodes
 TestReviewNoteWithoutParserNamesNoRefusal
 TestStatementLines

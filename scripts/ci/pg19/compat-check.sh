@@ -143,10 +143,10 @@ start_sample() {
 }
 
 select_cases() {
-  local all=scripts/ci/pg19/lint.names expected=33
+  local all=scripts/ci/pg19/lint.names expected=35
   if [[ $CGO_ENABLED == 0 ]]; then
     all=scripts/ci/pg19/portable.names
-    expected=10
+    expected=12
   fi
   [[ $(wc -l < "$all") -eq $expected ]]
   LC_ALL=C sort -cu "$all"
