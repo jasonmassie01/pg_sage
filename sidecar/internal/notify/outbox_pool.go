@@ -48,10 +48,10 @@ func (s *PoolStore) Schedule(
 		return false, fmt.Errorf("preserve interrupted subscription openings: %w", err)
 	}
 	prior := func(row OutboxEntry, waiting bool) ([]OutboxEntry, error) {
-		return subscriptionHistory(qctx, tx, row, waiting)
+		return findingHistory(qctx, tx, row, waiting)
 	}
-	if err := step.checkSubscriptionHistory(cur, prior); err != nil {
-		return false, fmt.Errorf("check prior subscription delivery: %w", err)
+	if err := step.checkFindingHistory(cur, prior); err != nil {
+		return false, fmt.Errorf("check prior finding delivery: %w", err)
 	}
 	if err := combineClose(qctx, tx, key, &step); err != nil {
 		return false, err

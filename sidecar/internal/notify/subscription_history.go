@@ -9,25 +9,36 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// A source can repeat an ordinary notice after the outbox accepted it.
-// Read this channel's retained history only when there is an existing
-// state and no interrupted row already selected. A reminder needs only
-// outstanding rows. The route lock spans the lookup and decision.
-func (s *ScheduleStep) checkSubscriptionHistory(cur *NotifyState,
-	prior func(OutboxEntry, bool) ([]OutboxEntry, error)) error {
+// A resumed opening already owns a specific outbox row. Only new
+// subscription attempts and a suppressed close need the history lookup.
+func (s *ScheduleStep) historyCandidate(cur *NotifyState) *OutboxEntry {
+	if s.recovery != nil {
+		return s.recovery
+	}
 	if cur == nil || s.State == nil || s.Entry == nil || s.Entry.ID != 0 ||
 		!s.subscriptionRepeat && !queuedSubscription(*s.Entry) {
 		return nil
 	}
-	incoming, err := decodeEvent(s.Entry.Payload)
+	return s.Entry
+}
+
+// The route lock spans the lookup and decision. A reminder needs only
+// outstanding rows. A close needs the last matching delivery or resolution.
+func (s *ScheduleStep) checkFindingHistory(cur *NotifyState,
+	prior func(OutboxEntry, bool) ([]OutboxEntry, error)) error {
+	entry := s.historyCandidate(cur)
+	if entry == nil {
+		return nil
+	}
+	incoming, err := decodeEvent(entry.Payload)
 	if err != nil {
 		return err
 	}
 	id, stamped := subscriptionStamp(incoming)
-	if !s.subscriptionRepeat && (!stamped || !interruptibleOpening(incoming)) {
+	if s.recovery == nil && !s.subscriptionRepeat && (!stamped || !interruptibleOpening(incoming)) {
 		return nil
 	}
-	rows, err := prior(*s.Entry, s.subscriptionRepeat)
+	rows, err := prior(*entry, s.subscriptionRepeat)
 	if err != nil {
 		return err
 	}
@@ -50,11 +61,28 @@ func (s *ScheduleStep) checkSubscriptionHistory(cur *NotifyState,
 		if old.Resolve {
 			return nil // The next opening after a matching close is new.
 		}
+		if s.recovery != nil {
+			if row.Status == "sent" && old.Type == "finding_opened" {
+				s.acceptRecovery()
+				return nil
+			}
+			continue
+		}
 		if old.Severity == incoming.Severity && interruptibleOpening(old) {
 			return s.knownOpening(row, old, incoming, rows[:i])
 		}
 	}
 	return nil
+}
+
+// Keep the pending trigger cancellation, but never combine an unseen
+// escalation with a recovery for an opening the recipient did receive.
+// A replacement that already closed keeps its own state.
+func (s *ScheduleStep) acceptRecovery() {
+	s.Entry, s.Closing = s.recovery, false
+	if s.State != nil {
+		s.State.ResolvedAt = s.Entry.NextAttemptAt
+	}
 }
 
 func sameRepeatTrigger(current, other Event) bool {
@@ -143,7 +171,7 @@ func (s *ScheduleStep) restoreReminders(opening Event, later []OutboxEntry,
 
 // Compare creation instants in Go so equivalent UTC offsets still match.
 // Match the finding ID as text to avoid rounding bigint values through JSON.
-func subscriptionHistory(ctx context.Context, tx pgx.Tx, e OutboxEntry, waiting bool) (
+func findingHistory(ctx context.Context, tx pgx.Tx, e OutboxEntry, waiting bool) (
 	[]OutboxEntry, error,
 ) {
 	rows, err := tx.Query(ctx, `/* pg_sage */ SELECT id,status,next_attempt_at,payload,attempts
@@ -165,7 +193,7 @@ func subscriptionHistory(ctx context.Context, tx pgx.Tx, e OutboxEntry, waiting 
 	})
 }
 
-func (m *MemoryStore) subscriptionHistory(e OutboxEntry, waiting bool) ([]OutboxEntry, error) {
+func (m *MemoryStore) findingHistory(e OutboxEntry, waiting bool) ([]OutboxEntry, error) {
 	var rows []OutboxEntry
 	for _, row := range m.outbox {
 		if row.ChannelID != e.ChannelID || row.Database != e.Database || row.DedupKey != e.DedupKey ||

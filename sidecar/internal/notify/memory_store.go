@@ -180,8 +180,8 @@ func (m *MemoryStore) Schedule(
 			return false, err
 		}
 	}
-	if err := step.checkSubscriptionHistory(cur, m.subscriptionHistory); err != nil {
-		return false, fmt.Errorf("check prior subscription delivery: %w", err)
+	if err := step.checkFindingHistory(cur, m.findingHistory); err != nil {
+		return false, fmt.Errorf("check prior finding delivery: %w", err)
 	}
 	pos, err := m.prepareResumption(step.Entry)
 	if err != nil {

@@ -108,7 +108,7 @@ func (d *Dispatcher) enqueue(ctx context.Context, ch Channel, evt Event, res *Di
 	}
 	queued, err := d.outbox.Schedule(ctx, key, func(cur *NotifyState) ScheduleStep {
 		dec = policy.Decide(cur, evt, now)
-		return scheduleStep(policy, cur, evt, dec, key, entry)
+		return scheduleStep(policy, cur, evt, dec, key, entry, now)
 	})
 	switch {
 	case err != nil:
@@ -126,12 +126,19 @@ func (d *Dispatcher) enqueue(ctx context.Context, ch Channel, evt Event, res *Di
 // scheduleStep turns a decision into the state and entry to write.
 func scheduleStep(
 	p AlertPolicy, cur *NotifyState, evt Event, dec Decision, key StateKey, entry OutboxEntry,
+	now time.Time,
 ) ScheduleStep {
-	if dec.Suppressed && !dec.CancelPending {
-		return ScheduleStep{}
+	var step ScheduleStep
+	if dec.Suppressed && cur != nil && evt.Resolve && evt.Type == "finding_resolved" &&
+		(dec.CancelPending || !cur.Open && checkCancelledRoute(evt)) {
+		entry.NextAttemptAt = p.at(evt.Severity, now).At
+		step.recovery = &entry
 	}
-	step := ScheduleStep{CancelPending: dec.CancelPending,
-		Closing: evt.Resolve && cur != nil && cur.Open}
+	if dec.Suppressed && !dec.CancelPending {
+		return step
+	}
+	step.CancelPending = dec.CancelPending
+	step.Closing = evt.Resolve && cur != nil && cur.Open
 	if next := p.Apply(cur, evt, dec); next != cur {
 		next.Key = key
 		if !evt.Resolve && !dec.Reminder {
