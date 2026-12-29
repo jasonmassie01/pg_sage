@@ -80,7 +80,9 @@ func (s *Snapshot) ObserveRelations(prev *Snapshot) {
 		}
 		byName[key], byID[t.RelID] = t.window, t
 	}
-	s.observeIndexes(prev, byName)
+	if !s.observeIndexes(prev, byName) {
+		return
+	}
 	if prev != nil {
 		for i := range prev.Tables {
 			old := &prev.Tables[i]
@@ -95,7 +97,7 @@ func (s *Snapshot) ObserveRelations(prev *Snapshot) {
 	}
 }
 
-func (s *Snapshot) observeIndexes(prev *Snapshot, windows map[[2]string]*relationWindow) {
+func (s *Snapshot) observeIndexes(prev *Snapshot, windows map[[2]string]*relationWindow) bool {
 	prior := make(map[uint32]*IndexStats, len(s.Indexes))
 	if prev != nil {
 		for i := range prev.Indexes {
@@ -105,15 +107,17 @@ func (s *Snapshot) observeIndexes(prev *Snapshot, windows map[[2]string]*relatio
 	}
 	for i := range s.Indexes {
 		idx := &s.Indexes[i]
-		key := [2]string{idx.SchemaName, idx.RelName}
-		w := windows[key]
+		id := idx.IndexRelID
+		old, known := prior[id]
+		if known && old == nil {
+			return false // ambiguous ownership, including the first apparent owner
+		}
+		prior[id] = nil
+		w := windows[[2]string{idx.SchemaName, idx.RelName}]
 		if w == nil {
 			continue
 		}
-		id := idx.IndexRelID
-		old, known := prior[id]
-		prior[id] = nil
-		if id == 0 || known && old == nil || !idx.IsValid || idx.IdxScan < 0 ||
+		if id == 0 || !idx.IsValid || idx.IdxScan < 0 ||
 			idx.IdxTupFetch < 0 || idx.IdxTupRead < idx.IdxTupFetch ||
 			idx.IdxTupRead > math.MaxInt64-w.entries {
 			w.broken = true
@@ -128,6 +132,7 @@ func (s *Snapshot) observeIndexes(prev *Snapshot, windows map[[2]string]*relatio
 			w.changed = true
 		}
 	}
+	return true
 }
 
 func sameReset(a, b *time.Time) bool {

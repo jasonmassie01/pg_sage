@@ -91,15 +91,25 @@ func (tc TableContext) leafTotals(tables []collector.TableStats,
 			elapsed = -1 // Sizes remain useful even when periods do not match.
 		}
 		delete(want, key)
-		t.SeqTupRead += x.SeqTupRead
+		if !addLeafActivity(&t, x) {
+			elapsed = -1
+		}
 		extra += extraIndexWork(x, read)
-		t.IdxTupFetch += x.IdxTupFetch
-		t.SeqScan += x.SeqScan
-		t.IdxScan += x.IdxScan
-		t.NTupIns += x.NTupIns
-		t.NTupUpd += x.NTupUpd
-		t.NTupDel += x.NTupDel
-		t.NTupHotUpd += x.NTupHotUpd
 	}
 	return t, extra, elapsed, len(want) == 0
+}
+
+// Every observed delta is nonnegative. Check immediately after each leaf
+// so overflow cannot be hidden by another addition. Keep the size totals.
+func addLeafActivity(t *collector.TableStats, x collector.TableStats) bool {
+	t.SeqTupRead += x.SeqTupRead
+	t.IdxTupFetch += x.IdxTupFetch
+	t.SeqScan += x.SeqScan
+	t.IdxScan += x.IdxScan
+	t.NTupIns += x.NTupIns
+	t.NTupUpd += x.NTupUpd
+	t.NTupDel += x.NTupDel
+	t.NTupHotUpd += x.NTupHotUpd
+	return t.SeqTupRead >= 0 && t.IdxTupFetch >= 0 && t.SeqScan >= 0 && t.IdxScan >= 0 &&
+		t.NTupIns >= 0 && t.NTupUpd >= 0 && t.NTupDel >= 0 && t.NTupHotUpd >= 0
 }
