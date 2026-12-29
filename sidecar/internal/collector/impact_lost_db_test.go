@@ -31,7 +31,9 @@ func historyPlacement(p *histfixture.Pair, mode histstore.Mode) *pgxpool.Pool {
 // partition boundary and have distinct sub-microsecond remainders.
 func TestImpactIntervalCaptureClock(t *testing.T) {
 	p, fresh := boundarySetup(t)
-	midnight := time.Now().UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+	// The initial history partition spans today and tomorrow. Exercise
+	// two real daily partitions beyond that cutover and bootstrap's horizon.
+	midnight := partition.DayStart(time.Now()).AddDate(0, 0, 8)
 	for _, mode := range histfixture.Modes() {
 		p.Switch(t, mode)
 		c, store := fresh(), histstore.Resolve(p.Monitored)
