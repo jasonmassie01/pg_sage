@@ -45,6 +45,12 @@ export function UpgradeSettings({ check }) {
   </div>
 }
 
+function tableRisk({ replica_identity: mode, cause }) {
+  if (mode === 'full') return 'FULL · ' + cause
+  if (mode === 'nothing') return 'NOTHING · Row identity disabled'
+  return 'DEFAULT · No primary key'
+}
+
 export function UpgradeTables({ check }) {
   if (!check) return null
   const { reason, status, rows, total, incomplete } = check
@@ -62,9 +68,7 @@ export function UpgradeTables({ check }) {
     {count > 0 && <ul className="space-y-2">
       {rows.map(row => <li key={row.table} className="border-t border-[var(--border)] pt-2">
         <bdi className="font-mono" style={literal}>{row.table}</bdi>
-        {' · '}{row.replica_identity === 'default'
-          ? 'DEFAULT · No primary key'
-          : 'NOTHING · Row identity disabled'}
+        {' · '}{tableRisk(row)}
       </li>)}
     </ul>}
   </div>
