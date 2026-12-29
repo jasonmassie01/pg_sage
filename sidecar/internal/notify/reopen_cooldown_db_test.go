@@ -62,3 +62,34 @@ func checkOtherRoute(t *testing.T, d *Dispatcher, o *outboxDB, seq *statusSeq) {
 		t.Fatalf("expected one unrelated closure still held until 07:00, got %d", n)
 	}
 }
+
+// Clearing a second, unsent warning must retain the actual first receipt.
+func TestQuietCriticalInterveningWarning(t *testing.T) {
+	o, seq := newOutboxDB(t, 200)
+	insertTestRule(t, o.pool, o.ch, "finding_resolved", "info", true)
+	d := o.dispatcher(t)
+	d.SetAlertPolicy(testPolicy(t, "22:00", "07:00"))
+	o.clock.now = jumpUTC(t, "12-01 21:55")
+	open := func(name, level string) Event {
+		return FindingOpenedEvent(name, "", "orders", "bloat", "public.t", level)
+	}
+	close := func(name string) Event {
+		return FindingResolvedEvent(name, "orders", "bloat", "public.t", "warning")
+	}
+	submitQuietChange(t, d, open("first", "warning"), false)
+	checkQuietDrain(t, d, 1)
+	o.clock.Advance(time.Minute)
+	submitQuietChange(t, d, close("first"), false)
+	checkQuietDrain(t, d, 1)
+	o.clock.Advance(5 * time.Minute)
+	submitQuietChange(t, d, open("second", "warning"), false)
+	submitQuietChange(t, d, close("second"), true)
+	submitQuietChange(t, d, open("urgent", "critical"), false)
+	o.clock.Advance(9*time.Minute - time.Microsecond)
+	checkQuietDrain(t, d, 0)
+	o.clock.Advance(time.Microsecond)
+	checkPageAfterQuiet(t, d, o, seq, true)
+	if hits, ok := seq.counts(); hits != 3 || ok != 3 {
+		t.Fatalf("expected first opening, first recovery and critical, got %d/%d", hits, ok)
+	}
+}
