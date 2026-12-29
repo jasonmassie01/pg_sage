@@ -7,7 +7,7 @@ function validRow(row) {
 
 // Older briefs omitted the check. A newer one must tell the same story
 // in the summary and the bounded details, especially before an all-clear.
-function consistentCheck({ blockers, checklist }, check, id, valid) {
+function consistentCheck({ blockers, checklist }, check, id, valid, advice = 0) {
   if (check === undefined) return true
   if (check?.id !== id || !text(check.reason)) return false
   const { status, total, incomplete = false, sqlstate, rows } = check
@@ -30,11 +30,33 @@ function consistentCheck({ blockers, checklist }, check, id, valid) {
     ))) return false
   }
   if (status !== 'block') return items.length === 0
-  return items.length === 1 && items[0].total === total && items[0].reason === check.reason
+  return items.length === 1 && total > advice && items[0].total === total - advice &&
+    items[0].reason === check.reason
+}
+
+const lockName = 'max_locks_per_transaction'
+
+function lockSource(row) {
+  if (row.object !== 'server') return false
+  if (row.source === 'configuration file') return row.setting === ''
+  return row.source === 'command line' && /^[1-9]\d*$/.test(row.setting)
 }
 
 export function consistentSettings(result) {
-  return consistentCheck(result, result.settings, 'U6', validRow)
+  const { settings, checklist, method, source, target } = result
+  const rows = Array.isArray(settings?.rows) ? settings.rows : []
+  const locks = rows.filter(row => row?.name === lockName)
+  if (!consistentCheck(result, settings, 'U6', validRow, locks.length)) return false
+  const steps = Array.isArray(checklist) ? checklist.filter(s => s?.step === 'rehearsal') : []
+  const named = steps.filter(s => text(s.detail) && s.detail.includes(lockName))
+  if (!locks.length) return named.length === 0
+  if (method !== 'pg_upgrade' || target?.major !== 19 ||
+      !Number.isInteger(source?.major) || source.major < 14 || source.major > 18) return false
+  // Two origins can refer to the same valid server setting. Keep one
+  // reminder in the saved steps and neither origin in the restore count.
+  if (steps.length !== 1 || named.length !== 1 || named[0].detail.split(lockName).length !== 2 ||
+      (settings.status === 'block' && settings.reason.includes(lockName))) return false
+  return locks.every(lockSource) && new Set(locks.map(row => row.source)).size === locks.length
 }
 
 function validTable(row) {
