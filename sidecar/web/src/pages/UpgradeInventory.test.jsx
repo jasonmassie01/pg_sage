@@ -465,3 +465,33 @@ it.each([
   }
   page.quiet()
 })
+
+it.each(['untouched', 'reading', 'recovered'])(
+  'waits when the original database returns after a singleton was %s', async state => {
+    const { page } = await historyAt('an open detail')
+    page.refresh([spare])
+    cleared()
+    page.quiet()
+    if (state !== 'untouched') {
+      await singleChoice(page, false)
+      click(revision(next))
+      const data = {
+        ...renewed, ...defaultPlan, requested_database: spare.name, database: 'stockroom',
+        target_database: '',
+      }
+      const copy = detail(data, 'Warehouse')
+      await page.take({ ...saved, ...defaultPlan, revision: next.id }, spare.name).reply(copy)
+      opened(page, copy)
+    }
+    if (state === 'recovered') lostInventory(page, [spare])
+    page.refresh([state === 'untouched' ? shop : replaced, peer, spare])
+    cleared()
+    page.quiet()
+    expect(screen.getByRole('heading', { name: /shop/i })).toBeVisible()
+    expect(document.body).not.toHaveTextContent('stockroom')
+    click(open)
+    await page.take({ ...saved, ...defaultPlan }).reply({
+      ...renewed, ...defaultPlan, target_database: '',
+    })
+    listed(page, { ...renewed, ...defaultPlan, target_database: '' })
+  })

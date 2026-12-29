@@ -33,7 +33,7 @@ const summary = {
 console.log('UPGRADE_SUMMARY ' + JSON.stringify(summary))
 if (counts['UpgradeHandoff.test.jsx'] !== 78 || counts['UpgradeHandoffVersions.test.jsx'] !== 24 ||
   counts['UpgradeMethods.test.jsx'] !== 31 || counts['UpgradeChoiceRefresh.test.jsx'] !== 6 ||
-  counts['UpgradeInventory.test.jsx'] !== 29 || Object.keys(counts).length !== 5 ||
+  counts['UpgradeInventory.test.jsx'] !== 32 || Object.keys(counts).length !== 5 ||
   !results.success || labels.size !== summary.total || summary.passed !== summary.total ||
   summary.skipped !== 0 || summary.failed !== 0 || summary.todo !== 0 || failed) {
   process.exitCode = 1
