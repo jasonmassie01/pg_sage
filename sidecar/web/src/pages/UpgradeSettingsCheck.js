@@ -38,7 +38,9 @@ export function consistentSettings(result) {
 }
 
 function validTable(row) {
-  return text(row?.table) && ['default', 'nothing'].includes(row.replica_identity)
+  if (!text(row?.table)) return false
+  if (row.replica_identity === 'full') return text(row.cause)
+  return ['default', 'nothing'].includes(row.replica_identity)
 }
 
 // The first step lists check IDs, even on older plans without table details.
