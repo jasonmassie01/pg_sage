@@ -1,0 +1,40 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+const read = (file) => readFileSync(new URL("../../" + file, import.meta.url), "utf8");
+
+// The local lab separately exercises the SQL on real majors 14 to 19.
+// These document links, fixed field names and ordering use no service or shared state.
+test("PG19 provider check is discoverable from installation and managed services", () => {
+  for (const file of ["installation", "managed-clouds"]) {
+    assert.match(read("docs/" + file + ".md"), /\]\(postgres-19-providers\.md\)/);
+  }
+  const doc = read("docs/postgres-19-providers.md");
+  assert.match(doc, /\]\(\.\.\/scripts\/check-postgres19\.sql\)/);
+  assert.match(doc, /not tested/i);
+  assert.match(doc, /14[^\n]+community support/i);
+  for (const name of [
+    "RDS", "Aurora", "Cloud SQL", "AlloyDB", "Azure", "Lakebase", "Neon", "Supabase",
+    "CloudNativePG",
+  ]) {
+    assert.ok(doc.includes(name), "missing " + name);
+  }
+  assert.ok(new Set(doc.match(/https:\/\/[^\s)]+/g)).size >= 9);
+});
+
+test("read-only rehearsal checks the current major before using the PG19 catalogs", () => {
+  const sql = read("scripts/check-postgres19.sql");
+  assert.match(sql, /\\set ON_ERROR_STOP on/);
+  assert.match(sql, /BEGIN READ ONLY;/);
+  assert.match(sql, /SET LOCAL statement_timeout/);
+  const gate = sql.indexOf("requires PostgreSQL 19");
+  assert.ok(gate > sql.indexOf("server_version_num") && gate >= 0);
+  for (const key of [
+    "pg_stat_progress_repack", "max_repack_replication_slots", "effective_wal_level",
+    "pg_plan_advice", "pg_stash_advice", "pg_is_in_recovery", "default_transaction_read_only",
+  ]) {
+    assert.ok(sql.indexOf(key) > gate, "missing or unguarded " + key);
+  }
+  assert.match(sql.trimEnd(), /ROLLBACK;$/);
+});
