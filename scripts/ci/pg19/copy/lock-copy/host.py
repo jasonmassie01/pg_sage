@@ -454,7 +454,7 @@ def main():
     require(env["GITHUB_EVENT_NAME"] == "push")
     require(env["GITHUB_REF"] == "refs/heads/codex/pg19-lock-c1")
     arm, major = env["LOCK_ARM"], env["PG_MAJOR"]
-    require(major == "18" and arm in ("clean", "carry"))
+    require(major in ("14", "15", "16", "17", "18") and arm in ("clean", "carry"))
     run, attempt = env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"]
     require(re.fullmatch("[1-9][0-9]{0,19}", run) and re.fullmatch("[1-9][0-9]{0,4}", attempt))
     candidate = env["GITHUB_SHA"]

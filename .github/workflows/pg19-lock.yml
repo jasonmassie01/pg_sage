@@ -48,6 +48,22 @@ jobs:
           echo "ADVICE status=$result"
           exit "$result"
   pilot:
+    name: 'pilot (${{ matrix.major }}, ${{ matrix.arm }})'
+    strategy:
+      fail-fast: true
+      max-parallel: 1
+      matrix:
+        include:
+          - {major: 18, arm: clean}
+          - {major: 18, arm: carry}
+          - {major: 14, arm: clean}
+          - {major: 14, arm: carry}
+          - {major: 17, arm: clean}
+          - {major: 17, arm: carry}
+          - {major: 15, arm: clean}
+          - {major: 15, arm: carry}
+          - {major: 16, arm: clean}
+          - {major: 16, arm: carry}
     if: >-
       github.repository == 'jasonmassie01/pg_sage' &&
       github.event.repository.visibility == 'public' && !github.event.deleted
@@ -81,9 +97,9 @@ jobs:
         with:
           go-version-file: candidate/sidecar/go.mod
           cache: false
-      - name: Exercise the carried PG18 setting on a fresh copy
+      - name: Compare settings and restore the source on a fresh copy
         shell: bash
         env:
-          PG_MAJOR: '18'
-          LOCK_ARM: carry
+          PG_MAJOR: ${{ matrix.major }}
+          LOCK_ARM: ${{ matrix.arm }}
         run: exec bash candidate/scripts/ci/pg19/copy/lock-copy/host.sh
