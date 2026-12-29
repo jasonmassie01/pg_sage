@@ -43,6 +43,8 @@ type Dispatcher struct {
 	muteFailures atomic.Int64
 	// recoverySources maps a database name to its current *recoverySource.
 	recoverySources sync.Map
+	// Each runtime owns the current read pool for its subscription alerts.
+	subscriptionSources sync.Map
 }
 
 // NewDispatcher creates a Dispatcher that reads rules and channels from
@@ -119,7 +121,8 @@ func (d *Dispatcher) SubmitWithOutcomes(
 	}
 	if d.reserve != nil && d.outbox != nil && !muted && res.Refused > 0 {
 		for i, out := range outs {
-			if out.Status == OutcomeRefused && d.reserve.QueueNotice(event, map[int]bool{out.ChannelID: true}) {
+			if out.Status == OutcomeRefused &&
+				d.reserve.QueueNotice(event, map[int]bool{out.ChannelID: true}) {
 				outs[i].Status, outs[i].Error = OutcomeQueued, ""
 				res.Refused--
 				res.Enqueued++

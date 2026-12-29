@@ -167,6 +167,18 @@ func (m *MemoryStore) Schedule(
 		cur = &st
 	}
 	step := fn(cur)
+	if held := step.subscriptionHold; held != nil {
+		return false, m.returnSubscription(*held)
+	}
+	if step.subscriptionRepeat {
+		for _, e := range m.outbox {
+			if (e.Status == "pending" || e.Status == "sending") && e.ChannelID == key.ChannelID &&
+				e.Database == key.Database && e.DedupKey == key.DedupKey {
+				step.skipRepeat()
+				break
+			}
+		}
+	}
 	if step.CancelPending || step.Closing {
 		combined := false
 		for i, e := range m.outbox {
@@ -189,6 +201,16 @@ func (m *MemoryStore) Schedule(
 		m.appendEntry(*step.Entry)
 	}
 	return step.Entry != nil, nil
+}
+
+func (m *MemoryStore) returnSubscription(held OutboxEntry) error {
+	for i, row := range m.outbox {
+		if row.ID == held.ID && row.Status == "sending" {
+			m.outbox[i] = held
+			return nil
+		}
+	}
+	return fmt.Errorf("subscription alert %d no longer claimed", held.ID)
 }
 
 // Enqueue queues e.

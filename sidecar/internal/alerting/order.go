@@ -2,6 +2,7 @@ package alerting
 
 import (
 	"context"
+	"errors"
 	"sort"
 )
 
@@ -47,12 +48,15 @@ func orderedSeverityGroups(findings []AlertFinding) []severityGroup {
 
 // dispatchFindings sends every routed finding, one severity group after
 // the other in orderedSeverityGroups order. Delivery stays serial.
-func (m *Manager) dispatchFindings(ctx context.Context, findings []AlertFinding) {
+func (m *Manager) dispatchFindings(ctx context.Context, findings []AlertFinding) error {
+	var result error
 	for _, g := range orderedSeverityGroups(findings) {
 		if channels, ok := m.routes[g.severity]; ok {
-			m.dispatchGroup(ctx, g.severity, g.findings, channels)
+			err := m.dispatchGroup(ctx, g.severity, g.findings, channels)
+			result = errors.Join(result, err)
 		}
 	}
+	return result
 }
 
 // orderResolveTargets puts resolve notifications in the same severity

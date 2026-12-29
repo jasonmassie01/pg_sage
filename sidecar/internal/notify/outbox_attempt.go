@@ -19,8 +19,13 @@ func (d *Dispatcher) attempt(ctx context.Context, e OutboxEntry, now time.Time) 
 	}
 	if recoveryPage(evt) {
 		if status := d.recoveryStatus(ctx, e, evt); status != "" {
-			return d.holdRecovery(ctx, e, status)
+			const reason = "waiting for the current database to confirm the failed rollback"
+			return d.holdDelivery(ctx, e, status, reason)
 		}
+	}
+	evt, hold := d.subscriptionDelivery(ctx, e, evt)
+	if hold != "" {
+		return hold
 	}
 	evt = d.forDelivery(*ch, evt)
 	evt, revoke := d.withCardToken(ctx, *ch, evt)
@@ -152,7 +157,9 @@ func reminderStep(p AlertPolicy, cur *NotifyState, now time.Time) ScheduleStep {
 	}
 	next := p.Apply(cur, evt, dec)
 	next.Key = cur.Key
-	return ScheduleStep{State: next, Entry: &OutboxEntry{Database: cur.Key.Database,
+	category, _ := evt.Data["category"].(string)
+	entry := &OutboxEntry{Database: cur.Key.Database,
 		DedupKey: cur.Key.DedupKey, ChannelID: cur.Key.ChannelID, Event: evt.Type,
-		Payload: payload, NextAttemptAt: dec.At, Status: "pending"}}
+		Payload: payload, NextAttemptAt: dec.At, Status: "pending"}
+	return ScheduleStep{State: next, Entry: entry, subscriptionRepeat: SubscriptionCategory(category)}
 }

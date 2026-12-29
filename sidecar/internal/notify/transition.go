@@ -118,6 +118,9 @@ func combinedClose(step *ScheduleStep) error {
 	if err != nil {
 		return err
 	}
+	if evt.identityRetired() {
+		return nil
+	}
 	evt.Body = "The issue ended before the earlier message could be delivered.\n" + evt.Body
 	payload, err := encodeEvent(evt)
 	if err != nil {
