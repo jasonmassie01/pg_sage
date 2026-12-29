@@ -17,6 +17,8 @@ func (m astMapper) grammarAllowed(root *pg.Node) bool {
 	}
 	return walkMessages(root.ProtoReflect(), func(msg protoreflect.Message) bool {
 		switch c := msg.Interface().(type) {
+		case *pg.CreateSeqStmt:
+			return m.major >= 15 || c.GetSequence().GetRelpersistence() != "u"
 		case *pg.RangeSubselect:
 			return m.major >= 16 || c.GetAlias() != nil
 		case *pg.IndexStmt:

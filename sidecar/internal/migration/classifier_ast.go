@@ -101,7 +101,7 @@ func (m astMapper) statement(n *pg_query.Node) ([]DDLClassification, bool) {
 	case *pg_query.Node_ClusterStmt:
 		return []DDLClassification{m.rule("ddl_cluster", s.ClusterStmt.GetRelation())}, true
 	case *pg_query.Node_RefreshMatViewStmt:
-		return m.refresh(s.RefreshMatViewStmt), true
+		return m.refresh(s.RefreshMatViewStmt)
 	case *pg_query.Node_CreateTrigStmt:
 		return []DDLClassification{
 			m.rule("ddl_create_trigger", s.CreateTrigStmt.GetRelation())}, true
@@ -203,11 +203,11 @@ func (m astMapper) vacuum(s *pg_query.VacuumStmt) []DDLClassification {
 	return []DDLClassification{m.rule("ddl_vacuum_full", rv)}
 }
 
-func (m astMapper) refresh(s *pg_query.RefreshMatViewStmt) []DDLClassification {
+func (m astMapper) refresh(s *pg_query.RefreshMatViewStmt) ([]DDLClassification, bool) {
 	if s.GetConcurrent() {
-		return nil
+		return nil, !s.GetSkipData()
 	}
-	return []DDLClassification{m.rule("ddl_refresh_not_concurrent", s.GetRelation())}
+	return []DDLClassification{m.rule("ddl_refresh_not_concurrent", s.GetRelation())}, true
 }
 
 // rename knows a relation rename (table, column, constraint, view,
@@ -241,15 +241,19 @@ func createTableKnown(s *pg_query.CreateStmt) bool {
 			return false
 		}
 	}
+	hasGenerated := false
 	for _, n := range s.GetTableElts() {
 		for _, cn := range n.GetColumnDef().GetConstraints() {
-			if cn.GetConstraint().GetContype() == pg_query.ConstrType_CONSTR_FOREIGN {
+			switch cn.GetConstraint().GetContype() {
+			case pg_query.ConstrType_CONSTR_FOREIGN:
 				return false
+			case pg_query.ConstrType_CONSTR_GENERATED:
+				hasGenerated = true
 			}
 		}
 		if con := n.GetConstraint(); con.GetContype() == pg_query.ConstrType_CONSTR_FOREIGN {
 			return false
 		}
 	}
-	return true
+	return !hasGenerated || generatedColumnsKnown(s)
 }

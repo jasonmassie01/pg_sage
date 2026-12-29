@@ -241,8 +241,8 @@ func reviewStatement(ctx context.Context, ra *RiskAssessor, st ClassifiedStateme
 				msg + "."
 		}
 	}
-	if !static && st.indexTarget != nil {
-		st.reviewNote, err = ra.checkIndex(ctx, st.indexTarget, &DDLRisk{})
+	if !static && st.reviewNote == "" && st.Status == StatementKnown {
+		st.reviewNote, err = ra.checkTarget(ctx, st)
 		errs = append(errs, err)
 	}
 	if st.reviewNote != "" {
