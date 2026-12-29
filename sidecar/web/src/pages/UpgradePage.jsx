@@ -132,8 +132,16 @@ function Versions({ result }) {
   return versions.map(n => <option key={n}>{n}</option>)
 }
 
-function Choices({ choices, change, others, result }) {
+function Report({ database, others }) {
+  const [choices, change] = useState(defaults)
   const { method, major, target } = choices
+  if (target && !others.includes(target)) {
+    change({ ...choices, target: '' })
+    return null
+  }
+  // Keep the controls mounted. Each choice gets its own request state,
+  // even when the user immediately returns to a previously loaded plan.
+  const request = JSON.stringify([method, major, target])
   return <div className="flex flex-wrap items-center gap-4">
     <label>Upgrade method
       <select className="ml-2 border rounded p-2" value={method}
@@ -143,13 +151,6 @@ function Choices({ choices, change, others, result }) {
         <option value="blue_green">Blue/green</option>
       </select>
     </label>
-    {result && <label>Target version
-      <select className="ml-2 border rounded p-2" aria-label="Target version"
-        value={major || result.target.major}
-        onChange={e => change({ ...choices, major: e.target.value, target: '' })}>
-        <Versions result={result} />
-      </select>
-    </label>}
     {others.length > 0 && <label>Compare extensions with a database at that version
       <select className="ml-2 border rounded p-2" value={target}
         onChange={e => change({ ...choices, target: e.target.value })}>
@@ -157,35 +158,40 @@ function Choices({ choices, change, others, result }) {
         {others.map(name => <option key={name}>{name}</option>)}
       </select>
     </label>}
+    <SelectedPlan key={request} database={database} choices={choices} change={change} />
   </div>
 }
 
-function Report({ database, others }) {
-  const [choices, change] = useState(defaults)
+function SelectedPlan({ database, choices, change }) {
   const { result, error, refetch } = useBrief(database, choices)
-  if (choices.target && !others.includes(choices.target)) {
-    change({ ...choices, target: '' })
-    return null
-  }
+  const { major } = choices
   function reset() {
     if (!choices.major && !choices.target && choices.method === defaults.method) refetch()
     else change(defaults)
   }
   const current = result && result.newest_major <= result.source.major
   return <>
-    {result && <Support source={result.source} database={database} />}
-    {current && <p>{database} runs the newest version that pg_sage knows.</p>}
-    {!current && <Choices choices={choices} change={change} others={others} result={result} />}
-    {error ? <p role="alert">{error}{' '}
-      <button type="button" className="underline" onClick={() => refetch()}>Retry</button>
-      {' '}<button type="button" className="underline" onClick={reset}>Reset choices</button>
-    </p> : !result && <p role="status">Checking {database}…</p>}
-    {result && !current && <>
-      {result.store_error && <p role="status">
-        Could not save this report. Results are shown below.
-      </p>}
-      <Blockers result={result} /><Care result={result} /><Steps result={result} />
-    </>}
+    {result && !current && <label>Target version
+      <select className="ml-2 border rounded p-2" aria-label="Target version"
+        value={major || result.target.major}
+        onChange={e => change({ ...choices, major: e.target.value, target: '' })}>
+        <Versions result={result} />
+      </select>
+    </label>}
+    <div className="w-full space-y-4">
+      {result && <Support source={result.source} database={database} />}
+      {current && <p>{database} runs the newest version that pg_sage knows.</p>}
+      {error ? <p role="alert">{error}{' '}
+        <button type="button" className="underline" onClick={() => refetch()}>Retry</button>
+        {' '}<button type="button" className="underline" onClick={reset}>Reset choices</button>
+      </p> : !result && <p role="status">Checking {database}…</p>}
+      {result && !current && <>
+        {result.store_error && <p role="status">
+          Could not save this report. Results are shown below.
+        </p>}
+        <Blockers result={result} /><Care result={result} /><Steps result={result} />
+      </>}
+    </div>
   </>
 }
 
