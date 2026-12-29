@@ -77,7 +77,11 @@ func (d *Dispatcher) guardSubscription(ctx context.Context, row OutboxEntry, e E
 		if status == "pending" {
 			row.NextAttemptAt = now.Add(30 * time.Second)
 		}
-		return ScheduleStep{subscriptionHold: &row}
+		step := ScheduleStep{subscriptionHold: &row}
+		if active && status == "cancelled" && e.Data["reminder"] != true {
+			step.State = cancelSubscriptionOpening(cur, now)
+		}
+		return step
 	})
 	if err != nil {
 		d.logFn("ERROR", "verify subscription alert %d against its open route: %v", row.ID, err)

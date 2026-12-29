@@ -144,6 +144,9 @@ func (d *Dispatcher) submitRule(
 	outs *[]ChannelOutcome,
 ) {
 	ch, sender, err := d.ruleTarget(ctx, rule, event)
+	if err == nil && ch == nil && d.outbox != nil && subscriptionClosure(event) {
+		err = d.closeInactiveSubscription(ctx, rule.ChannelID, event)
+	}
 	switch {
 	case err != nil:
 		d.logFn("ERROR", "rule %d dispatch: %v", rule.ID, err)

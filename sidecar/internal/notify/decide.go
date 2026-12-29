@@ -103,6 +103,9 @@ func (p AlertPolicy) at(severity string, t time.Time) Decision {
 func (p AlertPolicy) Apply(st *NotifyState, evt Event, d Decision) *NotifyState {
 	if d.Suppressed {
 		if d.CancelPending && st != nil {
+			if subscriptionClosure(evt) && st.FirstSentAt.After(d.At) {
+				return cancelSubscriptionOpening(st, d.At)
+			}
 			next := *st
 			next.Open, next.ResolvedAt = false, d.At
 			return &next

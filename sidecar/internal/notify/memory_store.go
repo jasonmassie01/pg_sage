@@ -168,7 +168,9 @@ func (m *MemoryStore) Schedule(
 	}
 	step := fn(cur)
 	if held := step.subscriptionHold; held != nil {
-		return false, m.returnSubscription(*held)
+		if err := m.returnSubscription(*held); err != nil {
+			return false, err
+		}
 	}
 	if step.subscriptionRepeat {
 		for _, e := range m.outbox {
