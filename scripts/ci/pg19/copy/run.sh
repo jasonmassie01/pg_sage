@@ -146,7 +146,7 @@ coverage() {
         echo "CHECK profiles $program"
         go tool covdata percent -i="${paths%,}"
         go tool covdata func -i="${paths%,}" >"$dir/$program.txt"
-        grep '^total:' "$dir/$program.txt"
+        grep -E '^total[[:space:]]+\(statements\)[[:space:]]+[.0-9]+%$' "$dir/$program.txt"
         for pkg in upgradecheck pgversion; do
             grep -q -F "/internal/$pkg/" "$dir/$program.txt"
         done
