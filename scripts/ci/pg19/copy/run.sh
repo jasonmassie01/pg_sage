@@ -117,6 +117,10 @@ trial() {
         bash /opt/study/toast-path/run.sh "$major" "$fingerprint" \
         | tee "$folder/trial.log" || result=$?
     score_guide "$folder/trial.log"
+    python3 -B -S "$base/stored_advice.py" "$major" <"$folder/trial.log" || stored_status=1
+    if [[ $(grep -c '^STORED|.*|status|0$' "$folder/trial.log") != 3 ]]; then
+        stored_status=1
+    fi
     echo "CHECK end PG$major toast trial $index rc=$result"
     retire
     if (( result != 0 )); then status=1; fi
@@ -128,9 +132,12 @@ compile_guide
 prepare
 status=0
 guide_status=0
+stored_status=0
 trial 1
 trial 2
 echo "CHECK both trials finished PG$major status=$status"
 echo "GUIDE summary PG$major status=$guide_status"
+echo "STORED summary PG$major status=$stored_status"
+if (( stored_status )); then exit 1; fi
 if (( guide_status )); then exit 1; fi
 exit "$status"

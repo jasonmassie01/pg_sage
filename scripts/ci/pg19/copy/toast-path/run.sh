@@ -33,6 +33,23 @@ clean() {
     env -i PATH="$PATH" LC_ALL=C HOME="$root" "$@"
 }
 
+storage() {
+    local stage=$1 side=$2 db=$3 cid=$old_id codec=pglz method got rc=0
+    local key="STORED|$major|$stage" file="$root/$stage.storage"
+    if [[ $side == dst ]]; then cid=$new_id; codec=lz4; fi
+    sql "$side" "$db" -f "$base/stored.sql" >"$file"
+    awk -v prefix="$key" -v cluster="$cid" -v database="$db" -v codec="$codec" \
+        -v ordinary="$file.ordinary" -v outside="$file.outside" \
+        -f "$base/stored.awk" "$file" || rc=$?
+    for method in ordinary outside; do
+        got=$(fingerprint <"$file.$method")
+        echo "$key|client|$method|20|$got"
+        if [[ $got != "$digest" ]]; then rc=1; fi
+    done
+    echo "$key|status|$rc"
+    if (( rc )); then mismatches=1; fi
+}
+
 guide_coverage() {
     awk -v stage="$1" '
         NR == 1 { if ($0 != "mode: atomic") exit 2; next }
@@ -199,6 +216,7 @@ fallback=1
 guide before
 observe source-stock src astra_path stock
 observe source-reset src astra_path base
+storage source src astra_path
 stop "$old" "$src"
 start "$new" "$dst"
 blank before
@@ -214,7 +232,9 @@ stop "$new" "$dst"
 phase copy 'Upgrade Complete'
 start "$new" "$dst"
 target_matrix carried astra_path
+storage carried dst astra_path
 sql dst postgres -c 'CREATE DATABASE astra_fresh TEMPLATE template0'
 sql dst astra_fresh -f "$base/sample.sql"
 target_matrix fresh astra_fresh
+storage fresh dst astra_fresh
 exit "$mismatches"
