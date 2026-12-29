@@ -173,6 +173,9 @@ type Brief struct {
 	ExtensionPath    ExtensionSection `json:"extension_path"`
 	SlotPlan         SlotSection      `json:"slot_plan"`
 	CollationReindex ReindexSection   `json:"collation_reindex"`
+	// Preserve the bounded settings evidence, including nonblocking warnings.
+	// Older saved briefs omit the check and retain their original hash.
+	Settings *Check `json:"settings,omitempty"`
 	// QueryTime orders the post-upgrade ANALYZE (drill-02c).
 	QueryTime     QueryTimeSection `json:"query_time_share"`
 	CostOfWaiting CostOfWaiting    `json:"cost_of_waiting"`
