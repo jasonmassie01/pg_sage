@@ -51,7 +51,10 @@ export function UpgradeTables({ check }) {
   if (status === 'pass') return <p>{reason}</p>
   const count = rows?.length ?? 0
   return <div className="rounded border p-4 space-y-3 [overflow-wrap:anywhere]">
-    <h3 className="font-semibold">Tables to check</h3>
+    <h3 className="font-semibold">
+      {status === 'warn' ? 'Replication warning'
+        : status === 'block' ? 'Tables blocking this plan' : 'Tables to check'}
+    </h3>
     {(incomplete || status === 'unknown') &&
       <p className="text-[var(--yellow)]">The table check is incomplete.</p>}
     {status !== 'block' && <p>{reason}</p>}
