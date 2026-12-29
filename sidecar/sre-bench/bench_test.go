@@ -265,6 +265,10 @@ type coverageReporter interface {
 func checkCoverage(t coverageReporter, ctx context.Context, b benchPlan, expected map[string]bool,
 	gates []GateResult, results []Result) {
 	t.Helper()
+	if err := ctx.Err(); err != nil {
+		t.Errorf("incident bench interrupted: %v", err)
+	}
+	b.checkSchedule(t, results)
 	for _, msg := range ExpectedSkips(expected, results) {
 		t.Errorf("%s (the manifest %s expects it scored)", msg, os.Getenv(EnvExpected))
 	}
