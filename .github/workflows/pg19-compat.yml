@@ -1,8 +1,8 @@
-name: PostgreSQL 19 compatibility sample
+name: PostgreSQL 19 migration checks
 
 on:
   push:
-    branches: [codex/pg19-compat-c1]
+    branches: [codex/pg19-lint-c1]
 
 permissions:
   contents: read
@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        pg: [19, 18, 17, 16, 15, 14]
+        pg: [19, 18, 17, 16, 15, 14, portable]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,8 +24,9 @@ jobs:
         with:
           go-version-file: sidecar/go.mod
           cache: false
-      - name: Check a temporary server, collector and support calendar
+      - name: Check a temporary server, migration review and CLI
         shell: bash
         env:
-          PG_MAJOR: ${{ matrix.pg }}
+          PG_MAJOR: ${{ matrix.pg == 'portable' && '19' || matrix.pg }}
+          CGO_ENABLED: ${{ matrix.pg == 'portable' && '0' || '1' }}
         run: bash scripts/ci/pg19/compat-check.sh

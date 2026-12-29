@@ -3,12 +3,13 @@
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
 [[ ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[0-9]+$ ]]
-[[ ${GITHUB_REF:-} == refs/heads/codex/pg19-compat-c1 ]]
+[[ ${GITHUB_REF:-} == refs/heads/codex/pg19-lint-c1 ]]
 unset SAGE_TEST_DATABASE_URL SAGE_TEST_EXCLUSIVE_URL SAGE_TEST_SECOND_CLUSTER_URL
 unset PG_SAGE_CI_CONF
 major=${PG_MAJOR:?choose a server major}
 [[ $major =~ ^1[4-9]$ ]]
-name="astra-compat-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-pg$major"
+[[ ${CGO_ENABLED:-} =~ ^[01]$ ]]
+name="astra-lint-$CGO_ENABLED-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-pg$major"
 dir="$RUNNER_TEMP/$name"
 mkdir "$dir"
 label="astra.run=$name"
@@ -142,33 +143,26 @@ start_sample() {
 }
 
 select_cases() {
-  local all=scripts/ci/pg19/compat.names
-  [[ $(wc -l < "$all") -eq 159 ]]
+  local all=scripts/ci/pg19/lint.names expected=33
+  if [[ $CGO_ENABLED == 0 ]]; then
+    all=scripts/ci/pg19/portable.names
+    expected=10
+  fi
+  [[ $(wc -l < "$all") -eq $expected ]]
   LC_ALL=C sort -cu "$all"
   if grep -nEv '^Test[A-Za-z0-9_]+$' "$all"; then return 1; fi
-  if (( major < 16 )); then
-    local newer='^(TestCollectIO|TestCapabilities_IOGateFollowsLiveVersion)$'
-    grep -vE "$newer" "$all" > "$dir/names"
-    [[ $(wc -l < "$dir/names") -eq 157 ]]
-    grep -E "$newer" "$all" | sed 's/^/CHECK excluded before PG16, needs pg_stat_io /'
-  else
-    cp "$all" "$dir/names"
-  fi
-  local children=scripts/ci/pg19/compat.children
-  [[ $(wc -l < "$children") -eq 14 ]]
-  LC_ALL=C sort -cu "$children"
-  LC_ALL=C sort "$dir/names" "$children" > "$dir/expected"
-  echo "CHECK selected $(wc -l < "$dir/names") parents, $(wc -l < "$children") children"
+  cp "$all" "$dir/expected"
+  echo "CHECK selected $expected tests cgo=$CGO_ENABLED"
 }
 
 sample() {
   local filter status=0
   select_cases
   cd sidecar
-  filter="^($(paste -sd '|' "$dir/names"))$"
+  filter="^($(paste -sd '|' "$dir/expected"))$"
   go version
   go test -cover -count=1 -json -coverprofile="$dir/cover.out" -timeout 8m \
-    -p 2 -parallel 2 -run "$filter" ./internal/pgversion ./internal/collector \
+    -p 2 -parallel 2 -run "$filter" ./internal/migration ./cmd/pg_sage_sidecar \
     | sed -E 's#postgres(ql)?://[^@ ]+@#postgres://hidden@#g; s/[0-9a-f]{48}/hidden/g' \
     | tee "$dir/events.log" || status=$?
   if grep -nE '\b(SKIP|TODO|PENDING)\b|"Action":"skip"' "$dir/events.log"; then
@@ -182,10 +176,16 @@ sample() {
   done
   if ! jq -se 'all(.[]; .Action != "fail" and .Action != "skip") and
       ([.[] | select(.Action == "pass" and (.Test|not)) | .Package] | sort ==
-      ["github.com/pg-sage/sidecar/internal/collector",
-       "github.com/pg-sage/sidecar/internal/pgversion"])' \
+      ["github.com/pg-sage/sidecar/cmd/pg_sage_sidecar",
+       "github.com/pg-sage/sidecar/internal/migration"])' \
       "$dir/events.log" >/dev/null; then status=1; fi
-  go tool cover -func="$dir/cover.out"
+  if [[ -s "$dir/cover.out" ]]; then
+    go tool cover -func="$dir/cover.out" \
+      | awk '/migration\/(review|conflict)|lint_migration|^total:/'
+  else
+    echo "Coverage profile missing" >&2
+    status=1
+  fi
   return "$status"
 }
 
