@@ -148,12 +148,8 @@ func checklist(b Brief) []ChecklistStep {
 				"no logical slots or subscriptions")},
 		{Step: "rehearsal", Title: "Try the upgrade on a copy first", Owner: "operator",
 			Detail: rehearsalDetail(b)},
-		{Step: "cutover", Title: "Cut over", Owner: "operator",
-			Detail: fmt.Sprintf("the upgrade itself stays with the operator: run %s to "+
-				"PostgreSQL %d in a window; pg_sage does not run it", b.Method,
-				b.Target.Major)},
-		{Step: "post_upgrade", Title: "After the upgrade", Owner: "pg_sage",
-			Detail: postUpgradeDetail(b)},
+		cutoverStep(b),
+		postUpgradeStep(b),
 	}
 	for i := range steps {
 		steps[i].Order = i + 1
@@ -200,6 +196,54 @@ func slotNames(b Brief) []string {
 		out = append(out, s.Kind+" "+s.Name+" ("+s.Consumer+"): "+s.Step)
 	}
 	return out
+}
+
+func cutoverStep(b Brief) ChecklistStep {
+	step := ChecklistStep{Step: "cutover", Title: "Cut over", Owner: "operator"}
+	if b.Target.Major == 19 {
+		step.Title = "Upgrade in your maintenance window"
+		step.Detail = fmt.Sprintf("Use %s for PostgreSQL 19. You run the upgrade. "+
+			"pg_sage does not run it. Wait for the final checks before routing traffic "+
+			"to the new server.", b.Method)
+		return step
+	}
+	step.Detail = fmt.Sprintf("the upgrade itself stays with the operator: run %s to "+
+		"PostgreSQL %d in a window; pg_sage does not run it", b.Method, b.Target.Major)
+	return step
+}
+
+func postUpgradeStep(b Brief) ChecklistStep {
+	step := ChecklistStep{Step: "post_upgrade", Title: "After the upgrade", Owner: "pg_sage"}
+	if b.Target.Major == 19 {
+		step.Title, step.Owner = "Check the new server before switching traffic", "operator"
+		step.Detail = verifyTarget19(b)
+	} else {
+		step.Detail = postUpgradeDetail(b)
+	}
+	return step
+}
+
+func verifyTarget19(b Brief) string {
+	const prepare = "Verify the PostgreSQL 19 host and port. " +
+		"Complete required rebuilds before REFRESH COLLATION VERSION. " +
+		"Check extension versions against the rehearsal. Run ALTER EXTENSION ... UPDATE " +
+		"only where the rehearsed path requires it. "
+	const verify = " Compare estimated and actual rows and timings for key queries " +
+		"on the copy before switching traffic. If results regress, pause and follow " +
+		"your rehearsed recovery plan."
+	if b.Method != PGUpgrade {
+		return prepare + "Run ANALYZE in each target database." + verify
+	}
+	const risk = "pg_upgrade can transfer stale or incomplete statistics. "
+	if b.Provider != pgversion.Community {
+		return prepare + risk + "Check your provider's instructions for refreshing " +
+			"statistics in every target database." + verify
+	}
+	return prepare + risk + "The --no-statistics option skips the transfer. " +
+		"Coordinate both passes once for the target cluster. Run " +
+		"vacuumdb --all --analyze-in-stages --missing-stats-only first. " +
+		"The first pass can miss stale estimates. Run vacuumdb --all --analyze-only " +
+		"next and allow time for a full refresh." + verify
 }
 
 func postUpgradeDetail(b Brief) string {
