@@ -1,0 +1,55 @@
+name: Weekly observation checks
+
+on:
+  push:
+    branches: [codex/weekly-observation-c1]
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache: false
+      - name: Compare the released replay and the offline observer
+        working-directory: sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset SAGE_TEST_DATABASE_URL SAGE_TEST_EXCLUSIVE_URL SAGE_TEST_SECOND_CLUSTER_URL
+          go version
+          dir="$RUNNER_TEMP/weekly"
+          mkdir "$dir"
+          select='^(TestWeekly|TestShadow|TestBacktest_|TestDraw_|TestPctAndWilson$'
+          select+='|TestGate_|TestRun_|TestMemory_|TestFixture_)'
+          status=0
+          go test -cover -count=1 -json -coverprofile="$dir/cover.out" \
+            -p 2 -parallel 2 -timeout 12m -run "$select" ./internal/verify/backtest \
+            | tee "$dir/events.log" || status=$?
+          if grep -nE '\b(SKIP|TODO|PENDING)\b|"Action":"skip"' "$dir/events.log"; then
+            status=1
+          fi
+          for test in TestShadowPublished TestWeeklyBoundaryPastChange TestWeeklyNullPastChange
+          do
+            if ! jq -e -s --arg t "$test" \
+                'any(.[]; .Test == $t and .Action == "pass")' "$dir/events.log" >/dev/null
+            then
+              echo "Missing pass for $test"
+              status=1
+            fi
+          done
+          if [[ -s "$dir/cover.out" ]]; then
+            go tool cover -func="$dir/cover.out"
+          else
+            echo "Missing coverage profile"
+            status=1
+          fi
+          exit "$status"
