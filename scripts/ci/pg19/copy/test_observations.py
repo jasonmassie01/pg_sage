@@ -407,6 +407,44 @@ class Measurement(unittest.TestCase):
         self.assertIn("transient_risk", result["issues"])
 
 
+    def test_specific_pg19_string_rejection(self):
+        mode = "standard_conforming_strings"
+        text = "ERROR: non-standard string literals are not supported"
+        commands = (
+            'ALTER DATABASE "astra_notes" SET "standard_conforming_strings" TO \'off\';',
+            'CREATE FUNCTION "public"."measure"() RETURNS integer LANGUAGE "sql" '
+            'SET "standard_conforming_strings" TO \'off\' AS $$SELECT 137$$;',
+        )
+        for scope, cmd in zip(("database", "routine"), commands):
+            case = scope, mode, "off"
+            data = bad_restore(scope, cmd)
+            for k in ("before", "observed", "between", "fallback"):
+                data[k]["dat" if scope == "database" else "fn"] = [mode + "=off"]
+                data[k]["inside"]["mode"] = "off"
+                if scope == "database":
+                    data[k]["mode"] = "off"
+            plan = data["candidate"]
+            plan["check"]["rows"][0].update(name=mode, setting="off")
+            plan["check"]["reason"] = "Reset " + mode
+            plan["blockers"]["items"][0]["reason"] = plan["check"]["reason"]
+            original = text + " Command was: " + cmd
+            data["copy_error"] = original
+            result = evaluate(18, case, PIN, data)
+            self.assertEqual(result["outcome"], "restore_refused")
+            self.assertEqual(result["issues"], [])
+            for bad in (original.replace(mode, NAME), original.replace("'off'", "'on'"),
+                        original.replace("literals", "records"), original[:-1],
+                        original.replace(text, "ERROR: unrecognized configuration parameter"),
+                        original.replace(text, text + " in a different statement")):
+                data["copy_error"] = bad
+                with self.assertRaises(ValueError, msg=bad):
+                    evaluate(18, case, PIN, data)
+        data = restored_failure()
+        data["copy_error"] = text + " Command was: " + data["copy_error"].split("Command was: ")[1]
+        with self.assertRaises(ValueError):
+            evaluate(18, FAULT, PIN, data)
+
+
 def memory_routine():
     data = healthy()
     for key in ("before", "observed", "between", "fallback", "target"):
