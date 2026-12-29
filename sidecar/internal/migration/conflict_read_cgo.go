@@ -53,7 +53,10 @@ func conflictRead(stmt string) (DDLClassification, bool) {
 		case pg.Token_DO:
 			if depth == 0 {
 				lock, tail := selectRead(tokens[i+1:])
-				return checkRead(stmt, int(token.GetStart()), lock, tail)
+				// DO can also be a projection alias in the source SELECT.
+				if tail != nil {
+					return checkRead(stmt, int(token.GetStart()), lock, tail)
+				}
 			}
 		}
 		if depth < 0 {
@@ -105,9 +108,6 @@ func selectRead(tokens []*pg.ScanToken) (string, *pg.ScanToken) {
 // the equivalent UPDATE grammar. Only the in-process parser sees this text.
 func checkRead(stmt string, start int, lock string, tail *pg.ScanToken) (DDLClassification, bool) {
 	var empty DDLClassification
-	if tail == nil {
-		return empty, false
-	}
 	end := int(tail.GetStart())
 	if start < 0 || end <= start || end >= len(stmt) {
 		return empty, false
