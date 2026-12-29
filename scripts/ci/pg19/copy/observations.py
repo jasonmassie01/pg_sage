@@ -8,7 +8,9 @@ MODE = "standard_conforming_strings"
 ESCAPE = "escape_string_warning"
 ROWS = "|".join(f"{i}:" + "x" * (i % 7) + str(i) for i in range(1, 129))
 DIGEST = hashlib.sha256(ROWS.encode("ascii")).hexdigest()
-OBJECTS = {"before", "observed", "target", "fallback", "candidate", "release", "temporary"}
+OBJECTS = {"before", "observed", "between", "target", "fallback",
+           "candidate", "release", "temporary"}
+SETTINGS = {"mode", "escape", "parallel", "mem"}
 NUMBERS = {f"{p}_{q}" for p in ("check", "copy") for q in ("ms", "rc", "done")}
 STRINGS = {"old_id", "new_id", "check_error", "copy_error"}
 REQUIRED = STRINGS | NUMBERS | (OBJECTS - {"target", "temporary"})
@@ -65,7 +67,9 @@ def snapshot(row, cluster, major):
     require(row.get("rows") == 128 and row.get("digest") == DIGEST, "row mismatch")
     require(row.get("answer") == 137, "wrong stored function result")
     require(all(isinstance(row.get(k), list) for k in ("dat", "fn")), "missing catalogs")
-    require({"mode", "escape", "parallel", "mem"} <= row.keys(), "effective settings absent")
+    require(SETTINGS <= row.keys(), "effective settings absent")
+    inside = row.get("inside")
+    require(isinstance(inside, dict) and SETTINGS <= inside.keys(), "missing in-body values")
 
 
 def expected(case):
@@ -77,12 +81,13 @@ def expected(case):
 
 def effective(row, case):
     scope, name, value = case
-    if scope != "database":
+    if scope in ("none", "temp"):
         return True
-    if name == "work_mem":
-        return row["mem"] == "8192"
-    what = {MODE: "mode", ESCAPE: "escape"}.get(name, "parallel")
-    return row[what] == value
+    field = {MODE: "mode", ESCAPE: "escape", "work_mem": "mem"}.get(name, "parallel")
+    wanted = "8192" if name == "work_mem" else value
+    if scope == "database" and row[field] != wanted:
+        return False
+    return row["inside"][field] == wanted
 
 
 def source_check(data, case, major):
@@ -92,12 +97,16 @@ def source_check(data, case, major):
     before = data["before"]
     snapshot(before, data["old_id"], major)
     require(expected(case) == (before["dat"], before["fn"]), "unexpected source definition")
-    require(effective(before, case), "unexpected effective database setting")
+    require(effective(before, case), "unexpected effective source setting")
+    require(data["between"] == before, "source changed during pg_upgrade --check")
     require(data["observed"] == before, "source changed during planning")
     require(data["fallback"] == before, "retained source did not recover")
 
 
 def identity(plan, pin, before, refused):
+    require(isinstance(plan, dict), "incomplete plan")
+    require(isinstance(plan.get("blockers"), dict) and isinstance(plan.get("check"), dict),
+            "missing check or blocker section")
     require(plan.get("pin") == pin, "incorrect planner pin")
     require(plan.get("cluster") == before["id"], "planner reached wrong source")
     require(plan.get("version") == before["version"], "planner saw wrong version")
@@ -115,11 +124,33 @@ def identity(plan, pin, before, refused):
             plan.get("provider") == "self-managed", "wrong target")
     require(plan.get("checklist_steps") == 7, "operator checklist missing")
     c = plan["check"]
-    require(c.get("id") == "U6" and c.get("status") in {"pass", "warn", "block", "unknown"},
+    require(c.get("id") == "U6" and c.get("status") in ("pass", "warn", "block", "unknown"),
             "missing setting verdict")
-    require(isinstance(c.get("rows"), list) and type(c.get("total")) is int,
+    require(isinstance(c.get("rows"), list) and type(c.get("total")) is int and
+            c["total"] >= 0 and all(isinstance(r, dict) for r in c["rows"]) and
+            isinstance(c.get("incomplete", False), bool) and isinstance(c.get("reason"), str),
             "unreadable setting evidence")
-    require(isinstance(plan["blockers"].get("items"), list), "missing brief")
+    items = plan["blockers"].get("items")
+    require(isinstance(items, list) and all(isinstance(i, dict) and
+            isinstance(i.get("check"), str) for i in items), "unreadable brief")
+    unknown = plan["blockers"].get("unknown_checks", [])
+    require(isinstance(unknown, list) and all(isinstance(i, str) for i in unknown),
+            "invalid unknown checks")
+
+
+def matching_command(sql, case):
+    """Recognize SET in this fixture's generated DDL, never arbitrary SQL."""
+    scope, setting, value = case
+    stmt = " ".join(sql.split())
+    if scope == "database":
+        ddl = r'ALTER DATABASE "?astra_notes"? '
+        end = r';'
+    else:
+        ddl = (r'(?:CREATE|ALTER) FUNCTION "?public"?\."?measure"?\(\) '
+               r'(?:RETURNS (?:integer|TABLE\([a-zA-Z_, "]+\)) LANGUAGE "?sql"? )?')
+        end = r'(?: AS .+)?;'
+    clause = rf'SET "?{re.escape(setting)}"? (?:TO|=) \x27{re.escape(value)}\x27'
+    return re.fullmatch(ddl + clause + end, stmt, re.IGNORECASE) is not None
 
 
 def phase(data, case, name):
@@ -141,13 +172,11 @@ def phase(data, case, name):
     require(re.search(r"parameter|invalid value|not supported|cannot be|unrecognized",
                       message, re.I), "no setting rejection diagnostic")
     if name == "copy":
-        operation = (r"\bALTER DATABASE astra_notes\b" if scope == "database" else
-                     r"\b(CREATE|ALTER) FUNCTION public\.measure\(\)")
-        require(re.search(operation, sql.replace('"', ''), re.I), "missing restore operation")
+        require(matching_command(sql, case), "missing or mismatched restore command")
     return False
 
 
-def inspect_report(plan, case, refused):
+def inspect_report(plan, case, refused, changed):
     check = plan["check"]
     blocked = check["status"] == "block"
     partial = check.get("incomplete", False) or check["status"] == "unknown"
@@ -157,12 +186,12 @@ def inspect_report(plan, case, refused):
     if refused and not blocked:
         issues.append("missed_restore")
     if not refused and blocked:
-        issues.append("false_block")
+        issues.append("copy_completed_despite_block" if changed else "false_block")
     if len(items) != int(blocked) or unknown != partial or any(
             e.get("total") != check["total"] or e.get("reason") != check.get("reason")
             for e in items):
         issues.append("brief_disagrees")
-    if blocked or check["total"] or check["rows"]:
+    if check["status"] in ("warn", "block") or check["total"] or check["rows"]:
         scope, name, value = case
         database = scope == "database"
         row = check["rows"][0] if len(check["rows"]) == 1 else {}
@@ -176,6 +205,12 @@ def inspect_report(plan, case, refused):
     return issues, partial
 
 
+def setting_result(plan):
+    brief = plan["blockers"]
+    return (plan["check"], [b for b in brief["items"] if b["check"] == "U6"],
+            "U6" in brief.get("unknown_checks", []))
+
+
 def check_transient(data, case, pin):
     require(("temporary" in data) == (case[0] in ("temp", "both")), "temporary evidence")
     if "temporary" not in data:
@@ -187,9 +222,9 @@ def check_transient(data, case, pin):
             and min(owner, other) > 0, "missing independent sessions")
     differs = False
     for source in ("own", "other"):
-        plan = sessions[source]
+        plan = sessions.get(source)
         identity(plan, pin, data["before"], False)
-        if any(plan[k] != data["candidate"][k] for k in ("check", "blockers")):
+        if setting_result(plan) != setting_result(data["candidate"]):
             differs = True
     return ["transient_risk"] if differs else []
 
@@ -203,13 +238,15 @@ def evaluate(major, case, pin, data):
     compatible = phase(data, case, "check")
     success = phase(data, case, "copy")
     require(("target" in data) == success, "target observation inconsistent with copy")
-    issues, uncertain = inspect_report(data["candidate"], case, not success)
-    issues += check_transient(data, case, pin)
+    changed = False
     if success:
         row = data["target"]
         snapshot(row, data["new_id"], 19)
-        if (row["dat"], row["fn"]) != expected(case) or not effective(row, case):
-            issues.append("transfer_changed")
+        changed = (row["dat"], row["fn"]) != expected(case) or not effective(row, case)
+    issues, uncertain = inspect_report(data["candidate"], case, not success, changed)
+    issues += check_transient(data, case, pin)
+    if changed:
+        issues.append("transfer_changed")
     return dict(outcome="copied" if success else "restore_refused",
                 candidate=data["candidate"]["check"]["status"],
                 precheck="compatible" if compatible else "refused",
