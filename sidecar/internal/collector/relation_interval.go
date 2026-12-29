@@ -74,10 +74,8 @@ func (s *Snapshot) ObserveRelations(prev *Snapshot) {
 		s.Tables[i].window = &windows[i]
 	}
 	open, close := s.relationBounds()
-	epoch := s.System.RelationStatsEpoch
 	if !s.Available("tables") || !s.Available("indexes") || !s.Available("system") ||
-		!s.Available("partitions") || close.Before(open) || epoch.IsZero() ||
-		epoch.After(s.CollectedAt) {
+		!s.Available("partitions") || close.Before(open) || !s.relationEpochValid() {
 		return
 	}
 	if prev != nil && !s.continuesRelations(prev, open) {
@@ -111,6 +109,19 @@ func (s *Snapshot) ObserveRelations(prev *Snapshot) {
 		t := &s.Tables[i]
 		t.window.advance(t, open, close)
 	}
+}
+
+// Server timestamps and the collector clock can differ. Only matching
+// server epochs before and after the live scan certify a usable endpoint.
+func (s *Snapshot) relationEpochValid() bool {
+	epoch := s.System.RelationStatsEpoch
+	if epoch.IsZero() {
+		return false
+	}
+	if s.relationOpen.IsZero() && s.relationClose.IsZero() {
+		return !epoch.After(s.CollectedAt)
+	}
+	return !s.relationOpen.IsZero() && epoch.Equal(s.relationEpochBefore)
 }
 
 func (s *Snapshot) continuesRelations(prev *Snapshot, open time.Time) bool {

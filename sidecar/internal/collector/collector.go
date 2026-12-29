@@ -279,6 +279,7 @@ func (c *Collector) collect(ctx context.Context) (*Snapshot, error) {
 	retries := 0
 	for _, step := range c.catalogSteps() {
 		if step.name == "tables" {
+			snap.relationEpochBefore = c.collectRelationStatsEpoch(withStep(ctx, step.name))
 			snap.relationOpen = c.clock()
 		}
 		err := c.runStep(ctx, step, snap, &retries)

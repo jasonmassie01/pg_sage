@@ -11,6 +11,7 @@ import (
 // Snapshot holds all stats collected in a single cycle.
 type Snapshot struct {
 	// Measured around the table keyset scan. Keep the monotonic clock for live intervals.
+	relationEpochBefore         time.Time
 	relationOpen, relationClose time.Time
 
 	Copies            *copies.Status `json:"-"`
