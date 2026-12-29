@@ -37,7 +37,7 @@ ON CONFLICT (id) DO NOTHING
 RETURNING COALESCE(n.previous_incident_id::text, ''),
     (SELECT p.resolved_at FROM sage.incidents p WHERE p.id = n.previous_incident_id),
     COALESCE((SELECT p.severity FROM sage.incidents p
-              WHERE p.id = n.previous_incident_id), '')`
+              WHERE p.id = n.previous_incident_id), ''), ` + waitVersionSQL
 
 const updateIncidentSQL = `/* pg_sage */
 UPDATE sage.incidents SET
@@ -57,7 +57,9 @@ UPDATE sage.incidents SET
     recommended_sql   = $13,
     rollback_sql      = $14,
     action_risk       = $15
-WHERE id = $1 AND resolved_at IS NULL`
+WHERE id = $1 AND resolved_at IS NULL
+    AND ($16::text IS NULL OR ` + waitVersionSQL + ` = $16)
+RETURNING ` + waitVersionSQL
 
 const readResolutionSQL = `/* pg_sage */
 SELECT resolved_at, COALESCE(resolved_by, ''),
@@ -74,6 +76,8 @@ type persistItem struct {
 // persistResult is what the database said about one incident.
 type persistResult struct {
 	id         string
+	version    string
+	peerWait   *Incident
 	inserted   bool
 	previousID string
 	resolved   bool // resolution is durable in the database
@@ -89,6 +93,7 @@ type persistResult struct {
 
 // insertedRow is what insertIncidentSQL returns.
 type insertedRow struct {
+	version        string
 	previousID     string
 	prevResolvedAt *time.Time
 	prevSeverity   string
@@ -127,7 +132,7 @@ func (e *Engine) persistIncidents(
 				"rca: persist incident %s: %w", it.inc.ID, err))
 			continue
 		}
-		if !r.gone && r.external == nil {
+		if !r.gone && r.external == nil && r.peerWait == nil {
 			r.fingerprint = e.persistedFingerprint(ctx, pool, &it.inc)
 		}
 		results = append(results, r)
@@ -176,6 +181,7 @@ func persistOne(
 		}
 		if inserted {
 			res.inserted = true
+			res.version = row.version
 			res.previousID = row.previousID
 			res.prevResolvedAt, res.prevSeverity = row.prevResolvedAt, row.prevSeverity
 			res.resolved = it.inc.ResolvedAt != nil
@@ -202,7 +208,7 @@ func insertIncident(
 		inc.ResolvedAt, inc.DatabaseName, inc.OccurrenceCount,
 		inc.EscalatedAt, identityKey(inc), inc.ResolvedBy,
 		inc.ResolutionReason, inc.PreviousIncidentID,
-	).Scan(&row.previousID, &row.prevResolvedAt, &row.prevSeverity)
+	).Scan(&row.previousID, &row.prevResolvedAt, &row.prevSeverity, &row.version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return row, false, nil // row already exists: update it instead
 	}
@@ -220,21 +226,22 @@ func updateIncident(
 	if err != nil {
 		return res, err
 	}
-	tag, err := pool.Exec(ctx, updateIncidentSQL,
+	token := waitPredecessor(inc)
+	err = pool.QueryRow(ctx, updateIncidentSQL,
 		inc.ID, inc.LastDetectedAt, inc.Severity, inc.RootCause,
 		chain, inc.OccurrenceCount,
 		inc.EscalatedAt, identityKey(inc), inc.DatabaseName,
 		inc.ResolvedAt, inc.ResolvedBy, inc.ResolutionReason,
-		inc.RecommendedSQL, inc.RollbackSQL, nilIfEmpty(inc.ActionRisk),
-	)
-	if err != nil {
-		return res, fmt.Errorf("update: %w", err)
-	}
-	if tag.RowsAffected() == 1 {
+		inc.RecommendedSQL, inc.RollbackSQL, nilIfEmpty(inc.ActionRisk), token,
+	).Scan(&res.version)
+	if err == nil {
 		res.resolved = inc.ResolvedAt != nil
 		return res, nil
 	}
-	// The row was resolved (or removed) outside the engine.
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return res, fmt.Errorf("update: %w", err)
+	}
+	// A peer may have refreshed the observed wait, resolved it or removed it.
 	ext := Incident{}
 	err = pool.QueryRow(ctx, readResolutionSQL, inc.ID).Scan(
 		&ext.ResolvedAt, &ext.ResolvedBy, &ext.ResolutionReason)
@@ -246,6 +253,9 @@ func updateIncident(
 		return res, fmt.Errorf("read resolution: %w", err)
 	}
 	if ext.ResolvedAt == nil {
+		if token != nil {
+			return readPeerWait(ctx, pool, res)
+		}
 		return res, fmt.Errorf("update matched no open row")
 	}
 	res.resolved = true

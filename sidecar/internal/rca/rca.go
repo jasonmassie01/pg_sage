@@ -50,6 +50,8 @@ type Incident struct {
 	// the current state (lock chains): merging one into an open incident
 	// refreshes that incident's evidence instead of keeping the first.
 	liveEvidence bool
+	// Exact stored wait evidence this writer observed, excluding narration.
+	waitVersion string
 }
 
 // ChainLink is one step in the causal chain leading to an incident.
@@ -138,7 +140,9 @@ type Engine struct {
 	// the last analyzer cycle; that cycle treats them as still firing.
 	fastFired map[string]bool
 	// Last wait poll still required positive cooling evidence.
-	waitHoldUntil time.Time
+	waitHoldUntil  time.Time
+	waitCooled     bool     // a quiet poll preceded the next qualified wait
+	invalidWaitIDs []string // open rows with unusable evidence, excluded from updates
 	// backendLookup lists live backends for backend-subject incidents;
 	// nil uses the incident store (tests inject one).
 	backendLookup BackendLookup

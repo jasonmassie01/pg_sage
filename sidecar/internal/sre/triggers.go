@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -23,6 +25,7 @@ import (
 type PGTriggerSource struct {
 	pool     *pgxpool.Pool
 	database string
+	badWait  sync.Once
 }
 
 // triggerBatch bounds the triggers read per poll and kind.
@@ -75,7 +78,7 @@ func (s *PGTriggerSource) Triggers(ctx context.Context) ([]Trigger, error) {
 func (s *PGTriggerSource) incidentTriggers(ctx context.Context) ([]Trigger, error) {
 	rows, err := s.pool.Query(ctx, `SELECT id::text, signal_ids, source,
 		    COALESCE(database_name, ''), COALESCE(causal_chain->0->>'wait_class', ''),
-		    COALESCE(causal_chain->0->>'wait_revision', '0')
+		    COALESCE((causal_chain->0->'wait_revision')::text, '0')
 		FROM sage.incidents
 		WHERE resolved_at IS NULL AND (database_name IS NULL OR database_name = $1)
 		ORDER BY detected_at, id LIMIT $2`, s.database, triggerBatch)
@@ -93,16 +96,27 @@ func (s *PGTriggerSource) incidentTriggers(ctx context.Context) ([]Trigger, erro
 			return nil, err
 		}
 		if kind, ok := incidentKind(inc.SignalIDs); ok {
-			if kind == TriggerLWLock && wait.WaitClass != "" {
-				wait.WaitRevision, err = strconv.ParseInt(revision, 10, 64)
-				if err != nil || wait.WaitRevision < 0 {
-					return nil, fmt.Errorf("invalid wait revision on incident %s", inc.ID)
+			if kind == TriggerLWLock {
+				wait.WaitRevision, ok = ParseWaitRevision(revision)
+				if !ok {
+					s.badWait.Do(func() {
+						slog.Warn("sre: skipping an invalid wait revision", "incident_id", inc.ID)
+					})
+					continue
 				}
 			}
 			out = append(out, wait.waitTrigger(incidentTrigger(inc, kind)))
 		}
 	}
 	return out, rows.Err()
+}
+
+// ParseWaitRevision reads a JSON integer exactly. The database projects a
+// missing legacy field as zero, preserving explicit null and quoted numbers
+// as distinct, invalid values. The trigger and RCA readers must agree.
+func ParseWaitRevision(raw string) (int64, bool) {
+	v, err := strconv.ParseInt(raw, 10, 64)
+	return v, err == nil && v >= 0 && raw == strconv.FormatInt(v, 10)
 }
 
 func incidentKind(signals []string) (TriggerKind, bool) {

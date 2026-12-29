@@ -64,7 +64,7 @@ func (a *Analyzer) runWorkloadAnomaly(ctx context.Context,
 	cfg := a.currentConfig().Baseline
 	if !cfg.Enabled {
 		a.anomalies = anomalyTracker{}
-		a.waitEpisodesLoaded = false
+		a.waitRows = nil
 		a.eval.evaluated(CategoryWorkloadAnomaly)
 		return nil
 	}
@@ -74,11 +74,13 @@ func (a *Analyzer) runWorkloadAnomaly(ctx context.Context,
 		return nil
 	}
 	if err := a.loadWaitEpisodes(ctx); err != nil {
-		a.logFn("ERROR", "analyzer: restore open wait anomalies: %v", err)
+		a.anomalies.interruptWaitRuns()
+		a.logFn("ERROR", "analyzer: read open wait anomalies: %v", err)
 		a.eval.fail(CategoryWorkloadAnomaly)
 		return nil
 	}
 	cs := workloadSamples(cur, prev, slowQueryMinCalls(a.currentConfig()), cfg.MaxQueryKeys)
+	cs.samples = a.freshWaitSamples(cs.samples, cur.CollectedAt)
 	w := baseline.Window{Loc: cfg.Location(), Weeks: cfg.Weeks}
 	hist, err := a.baselines.History(ctx, a.databaseName, w, cur.CollectedAt,
 		sampleKeys(cs.samples))
@@ -136,7 +138,7 @@ func (a *Analyzer) scoreAnomalies(cs cycleSamples, hist map[baseline.Key][]float
 			kept = append(kept, ident)
 		}
 		if emit {
-			findings = append(findings, anomalyFinding(s, score, level, episode, cs))
+			findings = append(findings, anomalyFinding(s, score, level, episode, at, cs))
 		}
 	}
 	return findings, append(kept, a.unseenAnomalies(cs, seen)...)
@@ -201,12 +203,15 @@ func anomalyLevel(s baseline.Score, floor, share float64, isQuery bool,
 
 // anomalyFinding is the workload_anomaly finding of sample s.
 func anomalyFinding(s baseline.Sample, score baseline.Score, level string,
-	episode time.Time, cs cycleSamples) Finding {
+	episode, at time.Time, cs cycleSamples) Finding {
 	detail := map[string]any{
 		"metric": s.Key.Metric, "key": s.Key.Key, "how": s.How,
 		"observed": score.Observed, "baseline_median": score.Median, "mad": score.MAD,
 		"z": score.Z, "weeks": score.Weeks, "method": baseline.Method,
 		"episode_start": episode.UTC().Format(time.RFC3339),
+	}
+	if s.Key.Metric == MetricWaitSessions {
+		detail["wait_observed_at"] = at.UTC().Format(time.RFC3339Nano)
 	}
 	if q, ok := cs.queries[s.Key]; ok {
 		detail["queryid"], detail["query"] = q.QueryID, q.Query
