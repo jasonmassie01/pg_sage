@@ -57,6 +57,8 @@ func (o *Optimizer) weigh(ctx context.Context, rec Recommendation, tc TableConte
 	w.WriteMsPerDay = -1
 	if hours == 24 {
 		w.WriteMsPerDay = o.dayPrice(ctx, tc, spec, costs, now.UTC().Truncate(time.Hour))
+	} else {
+		w.retainObservedBenefits()
 	}
 	return &w, nil
 }
@@ -97,9 +99,11 @@ func (o *Optimizer) applyWorth(ctx context.Context, r Recommendation, tc TableCo
 	}
 	r.Worth = w
 	deferPrice := w.WriteMsPerDay < 0 && r.WhatIf == WhatIfVerified
-	if w.HoursSeen < 24 && r.Validated {
+	if w.HoursSeen < 24 && len(w.Beneficiaries) > 0 {
 		r.WhatIf, r.Validated = WhatIfUnverified, false
-		r.WhatIfReason = "Less than a day of measured workload. Review the proposed index."
+		r.WhatIfReason = fmt.Sprintf("Only %d of 24 hours have observations. "+
+			"Estimated savings over those hours are %.0f ms.", w.HoursSeen, w.ObservedSavedMs)
+		return withBeneficiaries(r, w), false
 	}
 	// A missing window belongs at the write-impact gate. Keep the plan
 	// evidence for review if this is the only missing input.
@@ -112,13 +116,6 @@ func (o *Optimizer) applyWorth(ctx context.Context, r Recommendation, tc TableCo
 		r.WhatIf, r.WhatIfReason, r.Validated = WhatIfRejected, why, false
 		return r, true
 	}
-	r.AffectedQueryIDs = nil
-	var best float64
-	for _, b := range w.Beneficiaries {
-		r.AffectedQueryIDs = append(r.AffectedQueryIDs, b.QueryID)
-		best = max(best, min(95, 100*(1-b.CostAfter/b.CostBefore)))
-	}
-	r.EstimatedImprovementPct = best
 	if w.Basis == "estimate" {
 		r.WhatIfReason = "Estimate from a sequential scan. Verify the outcome after approval."
 		r.WhatIf, r.Validated = WhatIfUnverified, false
@@ -128,5 +125,16 @@ func (o *Optimizer) applyWorth(ctx context.Context, r Recommendation, tc TableCo
 		r.WhatIf, r.Validated = WhatIfUnverified, false
 		r.WhatIfReason = "Individual statements benefit. Review the workload before applying."
 	}
-	return r, false
+	return withBeneficiaries(r, w), false
+}
+
+func withBeneficiaries(r Recommendation, w *Worth) Recommendation {
+	r.AffectedQueryIDs = nil
+	var best float64
+	for _, b := range w.Beneficiaries {
+		r.AffectedQueryIDs = append(r.AffectedQueryIDs, b.QueryID)
+		best = max(best, min(95, 100*(1-b.CostAfter/b.CostBefore)))
+	}
+	r.EstimatedImprovementPct = best
+	return r
 }

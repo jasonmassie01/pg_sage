@@ -15,26 +15,29 @@ import (
 )
 
 type Beneficiary struct {
-	QueryID       int64   `json:"queryid"`
-	Kind          string  `json:"kind"`
-	CallsPerDay   float64 `json:"calls_per_day"`
-	MeanMs        float64 `json:"mean_ms"`
-	CostBefore    float64 `json:"cost_before"`
-	CostAfter     float64 `json:"cost_after"`
-	SavedMsPerDay float64 `json:"saved_ms_per_day"`
+	QueryID         int64   `json:"queryid"`
+	Kind            string  `json:"kind"`
+	CallsPerDay     float64 `json:"calls_per_day,omitempty"`
+	ObservedCalls   float64 `json:"observed_calls,omitempty"`
+	ObservedSavedMs float64 `json:"observed_saved_ms,omitempty"`
+	MeanMs          float64 `json:"mean_ms"`
+	CostBefore      float64 `json:"cost_before"`
+	CostAfter       float64 `json:"cost_after"`
+	SavedMsPerDay   float64 `json:"saved_ms_per_day,omitempty"`
 }
 
 type Worth struct {
-	Roles         map[int64]string `json:"roles,omitempty"`
-	MeasuredAt    time.Time        `json:"measured_at"`
-	HoursSeen     int              `json:"hours_seen"`
-	Basis         string           `json:"basis"`
-	Beneficiaries []Beneficiary    `json:"beneficiaries"`
-	SavedMsPerDay float64          `json:"saved_ms_per_day"`
-	WriteMsPerDay float64          `json:"write_ms_per_day"`
-	NotPlanned    []int64          `json:"not_planned,omitempty"`
-	Columns       []string         `json:"columns"`
-	SizeBytes     int64            `json:"size_bytes,omitempty"`
+	Roles           map[int64]string `json:"roles,omitempty"`
+	MeasuredAt      time.Time        `json:"measured_at"`
+	HoursSeen       int              `json:"hours_seen"`
+	Basis           string           `json:"basis"`
+	Beneficiaries   []Beneficiary    `json:"beneficiaries"`
+	SavedMsPerDay   float64          `json:"saved_ms_per_day,omitempty"`
+	ObservedSavedMs float64          `json:"observed_saved_ms,omitempty"`
+	WriteMsPerDay   float64          `json:"write_ms_per_day"`
+	NotPlanned      []int64          `json:"not_planned,omitempty"`
+	Columns         []string         `json:"columns"`
+	SizeBytes       int64            `json:"size_bytes,omitempty"`
 }
 
 type readCost struct {
@@ -78,17 +81,37 @@ func scoreReads(queries []QueryInfo, costs []readCost, history verify.Series, ho
 			if calls <= 0 || ms <= 0 || math.IsNaN(ms) || math.IsInf(ms, 0) {
 				continue
 			}
-			daily := calls * 24 / float64(hours)
-			saved := ms * 24 / float64(hours) * gain
-			w.Beneficiaries = append(w.Beneficiaries,
-				Beneficiary{id, kind, daily, ms / calls, c.before, c.after, saved})
-			w.SavedMsPerDay += saved
+			w.addBenefit(id, kind, calls, ms, gain, c)
 		}
 	}
 	slices.SortStableFunc(w.Beneficiaries, func(a, b Beneficiary) int {
 		return cmp.Compare(b.SavedMsPerDay, a.SavedMsPerDay)
 	})
 	return w
+}
+
+// Preserve the estimate for the actual observations before deriving the
+// daily rate. A partial rate is useful only as a projection.
+func (w *Worth) addBenefit(id int64, kind string, calls, ms, gain float64, c readCost) {
+	hours := float64(w.HoursSeen)
+	b := Beneficiary{QueryID: id, Kind: kind, MeanMs: ms / calls,
+		CostBefore: c.before, CostAfter: c.after,
+		CallsPerDay: calls * 24 / hours, SavedMsPerDay: ms * 24 / hours * gain}
+	if w.HoursSeen < 24 {
+		b.ObservedCalls, b.ObservedSavedMs = calls, ms*gain
+		w.ObservedSavedMs += b.ObservedSavedMs
+	}
+	w.Beneficiaries = append(w.Beneficiaries, b)
+	w.SavedMsPerDay += b.SavedMsPerDay
+}
+
+// Partial projections must not appear in a finding or drive prioritization.
+func (w *Worth) retainObservedBenefits() {
+	w.SavedMsPerDay = 0
+	for i := range w.Beneficiaries {
+		b := &w.Beneficiaries[i]
+		b.CallsPerDay, b.SavedMsPerDay = 0, 0
+	}
 }
 
 func groupIDs(q QueryInfo) []int64 {
