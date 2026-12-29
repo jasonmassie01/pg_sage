@@ -102,10 +102,12 @@ func (d *Dispatcher) SubmitWithOutcomes(
 	// recovery to the same local channels in addition to the live ones.
 	closing := event.Resolve && d.reserve.QueueNotice(event, event.OnlyChannels)
 	rules, err := d.transitionRoutes(ctx, event)
-	if err != nil {
+	if err != nil && len(rules) == 0 {
 		if closing || d.reserve.QueueNotice(event, event.OnlyChannels) {
 			res.Enqueued++
-			return res, nil, nil
+			if !subscriptionPage(event) {
+				return res, nil, nil
+			}
 		}
 		return res, nil, fmt.Errorf("loading rules: %w", err)
 	}
@@ -139,7 +141,8 @@ func (d *Dispatcher) SubmitWithOutcomes(
 		return res, outs, fmt.Errorf("incident submission failed for %d channels "+
 			"(%d refused, %d delivery errors)", res.Refused+res.Failed, res.Refused, res.Failed)
 	}
-	return res, outs, nil
+	// Keep partial receipts with the route error for the source's next attempt.
+	return res, outs, err
 }
 
 func (d *Dispatcher) submitRule(

@@ -73,17 +73,22 @@ func (d *Dispatcher) transitionRoutes(ctx context.Context, e Event) ([]Rule, err
 		return rules, nil
 	}
 	rs, err := d.matchingRules(ctx, e)
-	if err != nil {
+	partial := d.outbox != nil && subscriptionPage(e)
+	if err != nil && !partial {
 		return nil, err
 	}
 	if e.Type == "finding_opened" && e.Severity == "critical" {
-		old, err := d.loadMatchingRules(ctx, "finding_critical")
-		if err != nil {
-			return nil, err
+		old, readErr := d.loadMatchingRules(ctx, "finding_critical")
+		if readErr != nil && !partial {
+			return nil, readErr
 		}
-		rs = append(rs, old...)
+		if readErr != nil {
+			err = errors.Join(err, readErr)
+		} else {
+			rs = append(rs, old...)
+		}
 	}
-	return distinctRoutes(rs, e.Severity), nil
+	return distinctRoutes(rs, e.Severity), err
 }
 
 func distinctRoutes(rs []Rule, severity string) []Rule {
