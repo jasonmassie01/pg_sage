@@ -96,9 +96,15 @@ func (rc *RegexClassifier) matchConstraintRules(sql string) []DDLClassification 
 	return results
 }
 
-// matchAlterColumnRules checks SET NOT NULL and ALTER TYPE.
+// matchAlterColumnRules checks SET EXPRESSION, SET NOT NULL and ALTER TYPE.
 func (rc *RegexClassifier) matchAlterColumnRules(sql string) []DDLClassification {
 	var results []DDLClassification
+	if m := structuralMatch(reSetExpression, sql); m != nil && isColumnIdent(m[1]) {
+		c := newClassification(rc.ruleByID("ddl_set_expression"), sql)
+		fillTableFromAlter(sql, &c)
+		c.ColumnName = sqlident.Unquote(m[1])
+		results = append(results, c)
+	}
 	if m := structuralMatch(reSetNotNull, sql); m != nil && isColumnIdent(m[1]) {
 		c := newClassification(rc.ruleByID("ddl_set_not_null"), sql)
 		fillTableFromAlter(sql, &c)
@@ -276,6 +282,7 @@ func needsParsedOptions(stmt string) bool {
 		return false
 	}
 	return words.containsClause("generated", "always", "as", "(") ||
+		words.containsClause("set", "expression", "as", "(") ||
 		words.containsClause("enforced") || words.containsClause("without", "overlaps") ||
 		words.containsClause("nulls", "not", "distinct")
 }

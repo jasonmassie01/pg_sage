@@ -126,23 +126,21 @@ func (m astMapper) alterCmd(cmd *pg_query.AlterTableCmd) ([]DDLClassification, s
 	case pg_query.AlterTableType_AT_ValidateConstraint:
 		c := m.rule("ddl_validate_constraint", nil)
 		return []DDLClassification{c}, c.LockLevel, true
+	case pg_query.AlterTableType_AT_SetExpression:
+		if cmd.GetDef() == nil || !m.atLeast(17) {
+			return nil, lockAccessExclusive, false
+		}
+		c := m.rule("ddl_set_expression", nil)
+		c.ColumnName = cmd.GetName()
+		// The grammar cannot prove the target's generation kind or dependencies.
+		return []DDLClassification{c}, lockAccessExclusive, false
 	case pg_query.AlterTableType_AT_AddColumn:
 		hits, ok := m.addColumn(cmd.GetDef().GetColumnDef())
 		return hits, lockAccessExclusive, ok
 	case pg_query.AlterTableType_AT_AddConstraint:
 		return m.addConstraint(cmd.GetDef().GetConstraint())
 	case pg_query.AlterTableType_AT_AlterColumnType:
-		c := m.rule("ddl_alter_type_rewrite", nil)
-		c.ColumnName = cmd.GetName()
-		// A USING expression (the ColumnDef's raw default here) can compute
-		// any value, and a COLLATE clause that changes the collation
-		// rebuilds the column's indexes, so either stays a rewrite: no
-		// TargetType to refine.
-		def := cmd.GetDef().GetColumnDef()
-		if def.GetRawDefault() == nil && def.GetCollClause() == nil {
-			c.TargetType = typeText(def.GetTypeName())
-		}
-		return []DDLClassification{c}, lockAccessExclusive, true
+		return []DDLClassification{m.alterColumnType(cmd)}, lockAccessExclusive, true
 	case pg_query.AlterTableType_AT_SetNotNull:
 		c := m.rule("ddl_set_not_null", nil)
 		c.ColumnName = cmd.GetName()
@@ -161,6 +159,18 @@ func (m astMapper) alterCmd(cmd *pg_query.AlterTableCmd) ([]DDLClassification, s
 			lockAccessExclusive, true
 	}
 	return nil, lockAccessExclusive, false
+}
+
+// A USING expression can compute any value and a COLLATE change can rebuild
+// indexes. Keep those rewrites by omitting the target type used for refinement.
+func (m astMapper) alterColumnType(cmd *pg_query.AlterTableCmd) DDLClassification {
+	c := m.rule("ddl_alter_type_rewrite", nil)
+	c.ColumnName = cmd.GetName()
+	def := cmd.GetDef().GetColumnDef()
+	if def.GetRawDefault() == nil && def.GetCollClause() == nil {
+		c.TargetType = typeText(def.GetTypeName())
+	}
+	return c
 }
 
 // addColumn maps ADD COLUMN: a volatile default, serial, identity or a
@@ -187,7 +197,13 @@ func (m astMapper) addColumn(def *pg_query.ColumnDef) ([]DDLClassification, bool
 		if i+1 < len(constraints) && disablesColumnCheck(constraints[i+1]) {
 			continue
 		}
-		id, ok := m.columnConstraintRule(n.GetConstraint())
+		c := n.GetConstraint()
+		id, ok := m.columnConstraintRule(c)
+		if c.GetContype() == pg_query.ConstrType_CONSTR_GENERATED {
+			// Recognize simple shapes. Existing source types remain unverified.
+			source := func(name string) bool { return name != "" && name != def.GetColname() }
+			ok = ok && knownGeneration(c.GetRawExpr(), source)
+		}
 		known = known && ok
 		if id != "" {
 			add(id)

@@ -235,12 +235,7 @@ func reviewStatement(ctx context.Context, ra *RiskAssessor, st ClassifiedStateme
 	}
 	if st.Status == StatementUnrecognized {
 		sr.Verdict = worstVerdict(sr.Verdict, VerdictReview)
-		sr.Note = "No DDL safety rule matches this statement and it is not a known " +
-			"safe form: unrecognized DDL is not proven safe."
-		if msg := parseRefusal(st.Statement); msg != "" {
-			sr.Note += " The SQL parser (" + parserGrammar + " grammar) refused it: " +
-				msg + "."
-		}
+		sr.Note = unrecognizedStatementNote(st.Statement, len(sr.Hazards))
 	}
 	if !static && st.reviewNote == "" && st.Status == StatementKnown {
 		st.reviewNote, err = ra.checkTarget(ctx, st)
@@ -257,6 +252,18 @@ func reviewStatement(ctx context.Context, ra *RiskAssessor, st ClassifiedStateme
 	}
 	sr.GuardedRewrite, sr.Note = guardedRewrite(sr, risks, sr.Note)
 	return sr, errors.Join(errs...)
+}
+
+func unrecognizedStatementNote(stmt string, hazards int) string {
+	const unknown = "No DDL safety rule matches this statement and it is not a known " +
+		"safe form: unrecognized DDL is not proven safe."
+	if msg := parseRefusal(stmt); msg != "" {
+		return unknown + " The SQL parser (" + parserGrammar + " grammar) refused it: " + msg + "."
+	}
+	if hazards != 0 {
+		return "The reader identified risks but has not proven the whole statement safe."
+	}
+	return unknown
 }
 
 // scoreClassifications assesses every classification except the

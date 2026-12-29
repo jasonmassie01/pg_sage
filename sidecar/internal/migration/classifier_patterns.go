@@ -38,6 +38,8 @@ var (
 	// ALTER [COLUMN] x SET NOT NULL
 	reSetNotNull = regexp.MustCompile(
 		`(?i)\bALTER\s+(?:COLUMN\s+)?(` + identRE + `)\s+SET\s+NOT\s+NULL\b`)
+	reSetExpression = regexp.MustCompile(
+		`(?i)\bALTER\s+(?:COLUMN\s+)?(` + identRE + `)\s+SET\s+EXPRESSION\s+AS\s*\(`)
 
 	// ALTER [COLUMN] x [SET DATA] TYPE target
 	reAlterType = regexp.MustCompile(

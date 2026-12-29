@@ -63,6 +63,9 @@ func rewriteAdviceNote(st ClassifiedStatement, risks []*DDLRisk) string {
 // string literal is not rewritten: lint redacts literals, and a rewrite
 // with a redacted literal would not run.
 func guardedRewrite(sr StatementReview, risks []*DDLRisk, note string) (string, string) {
+	if len(risks) > 0 && scriptWords(sr.Statement).containsClause("generated", "always", "as", "(") {
+		return "", joinNote(note, "Verify source types and use only immutable generation expressions.")
+	}
 	if sr.Status == StatementUnrecognized || (len(risks) == 0 && !sr.LockTimeoutMissing) {
 		return "", note
 	}

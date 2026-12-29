@@ -130,6 +130,12 @@ func columnRules() []Rule {
 			SafeAltTemplate: "Add CHECK (col IS NOT NULL) NOT VALID, VALIDATE, then SET NOT NULL",
 		},
 		{
+			ID: "ddl_set_expression", LockLevel: "ACCESS EXCLUSIVE", RequiresRewrite: true,
+			Description: "From PostgreSQL 17, changing a stored generation expression " +
+				"rewrites existing rows. A virtual column has no stored values to rewrite.",
+			SafeAltTemplate: "Check the generation kind and expression before scheduling the change.",
+		},
+		{
 			ID: "ddl_alter_type_rewrite", LockLevel: "ACCESS EXCLUSIVE",
 			RequiresRewrite: true,
 			Description:     "Changing column type rewrites the entire table",

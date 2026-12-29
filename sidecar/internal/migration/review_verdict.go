@@ -85,8 +85,7 @@ func unrecognizedNote(n int, degraded bool) string {
 		known = "on the additive allowlist (this build has no SQL parser)"
 	}
 	if n == 1 {
-		return "1 statement is not " + known + " and matches no DDL safety rule: " +
-			"unrecognized DDL is not proven safe. Review it."
+		return "1 statement is not " + known + ". Review it because unrecognized DDL is not proven safe."
 	}
 	return fmt.Sprintf("%d statements are not %s and match no DDL safety rule: "+
 		"unrecognized DDL is not proven safe. Review them.", n, known)

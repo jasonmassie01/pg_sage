@@ -42,8 +42,9 @@ func generatedColumnsKnown(s *pg.CreateStmt) bool {
 			expressions = append(expressions, generated.GetRawExpr())
 		}
 	}
+	source := func(name string) bool { return sources[name] }
 	for _, expr := range expressions {
-		if !knownGeneration(expr, sources) {
+		if !knownGeneration(expr, source) {
 			return false
 		}
 	}
@@ -53,10 +54,10 @@ func generatedColumnsKnown(s *pg.CreateStmt) bool {
 // The default-expression allowlist also permits stable functions, which
 // cannot be used in generation expressions. Leave calls, casts, subqueries,
 // compound expressions and unfamiliar operators for review.
-func knownGeneration(expr *pg.Node, sources map[string]bool) bool {
+func knownGeneration(expr *pg.Node, source func(string) bool) bool {
 	column := func(n *pg.Node) bool {
 		fields := n.GetColumnRef().GetFields()
-		return len(fields) == 1 && sources[fields[0].GetString_().GetSval()]
+		return len(fields) == 1 && source(fields[0].GetString_().GetSval())
 	}
 	if column(expr) || expr.GetAConst().GetIval() != nil {
 		return true

@@ -73,7 +73,8 @@ func (rc *RegexClassifier) metadataLock(sql string) []DDLClassification {
 		if !hasTopLevelComma(sql) {
 			id = "ddl_alter_writer_lock"
 		}
-	case reDropNotNull.MatchString(shape), reKeyUsingIndex.MatchString(shape),
+	case scriptWords(sql).containsClause("generated", "always", "as", "("),
+		reDropNotNull.MatchString(shape), reKeyUsingIndex.MatchString(shape),
 		reNotValid.MatchString(shape) && reAddCheckConstraint.MatchString(shape),
 		reAddColumnDefault.MatchString(shape), provenAdditive(shape), addUnknownType(sql):
 	default:
