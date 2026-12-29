@@ -213,6 +213,22 @@ func benchReplay(t *testing.T, ctx context.Context, env *Env, cfg RunConfig,
 func replayEvidence(t coverageReporter, cases []replay.Case, arms []LiveArm, rs []Result,
 	meta ReplayMeta) *ReplayReport {
 	t.Helper()
+	b := benchPlan{cfg: RunConfig{Live: arms, Repeats: 1}}
+	for _, c := range cases {
+		b.selected = append(b.selected, ReplayScenario(c))
+	}
+	b.checkSchedule(t, rs)
+	for _, r := range rs {
+		if r.Repeat != 1 {
+			t.Errorf("replay %s %s: unexpected repeat %d", r.Scenario.ID, r.Arm, r.Repeat)
+		}
+		if r.Err != nil {
+			t.Errorf("replay %s %s failed: %v", r.Scenario.ID, r.Arm, r.Err)
+		}
+		if r.Skipped != "" {
+			t.Errorf("replay %s %s skipped: %s", r.Scenario.ID, r.Arm, r.Skipped)
+		}
+	}
 	rep := BuildReplayReport(rs, cases, meta)
 	return &rep
 }
