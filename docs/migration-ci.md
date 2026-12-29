@@ -51,35 +51,41 @@ Give indexes distinct names in their table's schema. A table, sequence or view c
 occupy the name. A connected review checks simple index targets against the catalog.
 Even a valid concurrent build needs its own top-level command outside a transaction.
 
+A concurrent materialized view refresh takes an `EXCLUSIVE` lock. Ordinary reads can
+continue, but a second refresh must wait. The lock appears as an informational
+annotation. The view must already be populated and have a valid unique index on
+ordinary columns covering all rows. Use a plain refresh to populate a new view.
+
 ### Verdicts and exit codes
 
 | Verdict | Exit | Meaning |
 |---|---|---|
 | `safe` | 0 | No checked rule raised a concern. Rehearse against real data before deployment. |
-| `review` | 1 | A rule matched (any lock or rewrite is at least review), or a statement is unrecognized or does not parse: unrecognized DDL is not proven safe |
+| `review` | 1 | A scored rule matched, or the reader could not verify a statement. |
 | `risky` | 2 | A risk score of 0.7 or more, or a table of at least `migration.ddl_row_threshold` rows (default 10000) that the statement blocks for as long as the table is big: a scan or rewrite under SHARE or stronger, or an ACCESS EXCLUSIVE change with no `lock_timeout` |
 | (tool error) | 3 | Unreadable, empty or over-100 kB file, no connection, a catalog read that failed or timed out |
 
-Exit 3 is never a verdict: a gate that cannot measure the migration fails, it does not
-read as "review". When the SQL parser refuses a statement, its note ends with the parser's
-own message, for example `The SQL parser (PostgreSQL 17 grammar) refused it: syntax error at
-end of input.` Literals are redacted before the parse, so the message never holds one. The
-parser has the PostgreSQL 17 grammar, so syntax only PostgreSQL 18 accepts (a `VIRTUAL`
-generated column, for one) is refused and reads as review. Below the row threshold a
-metadata-only ACCESS EXCLUSIVE change is review, not risky.
+Exit 3 means the gate could not complete the review. The native parser uses
+PostgreSQL 18 grammar with separate checks for selected PostgreSQL 19 forms such
+as `REPACK`. Parser errors identify the grammar version. Literals are redacted
+before parsing. Unknown forms require review even when the parser accepts them.
+
+For generated columns, `SET EXPRESSION` is available from PostgreSQL 17. It takes
+`ACCESS EXCLUSIVE` and rewrites existing values for stored columns. PostgreSQL 18
+added virtual columns, whose values are computed on read. If the column kind is
+unknown, plan for the stored case until you verify the definition.
 
 ### Static mode
 
 `--static` (and `"static": true` on the endpoint) reads no database. Sizes show as
 `unknown`, only the rules' intrinsic hazards are scored, and ACCESS EXCLUSIVE or a
-rewrite is never below review. Give `--pg-version` for version-dependent rules (for
-example a volatile `DEFAULT` on PostgreSQL 14-18); without it, a static review uses the
-oldest supported major, 14, so no rule that bites on older servers is missed.
+rewrite is never below review. Give `--pg-version` to check the target major.
+Static review defaults to PostgreSQL 14, the oldest supported major.
 
 ## The CLI
 
 ```text
-pg_sage lint-migration --file x.sql [--static] [--pg-version 14-18]
+pg_sage lint-migration --file x.sql [--static] [--pg-version 14-19]
     [--row-threshold N] [--format json|github|sarif]
 ```
 
@@ -200,8 +206,8 @@ credential at all.
 ## Managed providers
 
 The review needs only catalog reads, so it works on RDS, Aurora, Cloud SQL, AlloyDB,
-Azure and Lakebase with a read-only role. PostgreSQL 14-18 are covered by the
-version-aware rules.
+Azure and Lakebase with a read-only role. The reader accepts PostgreSQL targets
+14 through 19. Check version and feature availability with the provider.
 
 ## One engine
 
