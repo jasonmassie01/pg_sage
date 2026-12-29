@@ -9,41 +9,47 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// One transition per identity. A second worker may recover an abandoned
-// lease, but cannot overtake it. Use only the source server's clock.
+// Each channel can advance once it accepted the preceding transition.
+// With no predecessor, all matching routes are eligible. A leased row's
+// accepted list only grows, so the last predecessor covers all earlier ones.
 // During a restart the previous finding may still say open until the new
 // reading is reconciled. Only a successful write this cycle can confirm it.
 // Allow dead sources through for cancellation so a close can follow them.
 const claimNoticesSQL = `/* pg_sage analyzer */
 WITH ready AS (
-    SELECT n.id FROM sage.subscription_notice n
+    SELECT n.id, prior.accepted_channels AS eligible FROM sage.subscription_notice n
+    LEFT JOIN LATERAL (
+        SELECT p.accepted_channels FROM sage.subscription_notice p
+        WHERE p.database_name=n.database_name AND p.category=n.category
+          AND p.object_identifier=n.object_identifier AND p.id<n.id
+        ORDER BY p.id DESC LIMIT 1
+    ) prior ON true
     WHERE n.database_name=$1
       AND (n.closing OR ($2::jsonb -> n.category) ? n.object_identifier
           OR NOT EXISTS (SELECT FROM sage.findings f WHERE f.id=n.finding_id
               AND f.created_at=n.finding_created_at AND f.status='open'))
       AND n.available_at<=statement_timestamp()
-      AND NOT EXISTS (
-        SELECT FROM sage.subscription_notice prior
-        WHERE prior.database_name=n.database_name AND prior.category=n.category
-          AND prior.object_identifier=n.object_identifier AND prior.id<n.id)
-    ORDER BY n.available_at,n.id LIMIT 32 FOR UPDATE SKIP LOCKED
+      AND (prior.accepted_channels IS NULL OR NOT prior.accepted_channels <@ n.accepted_channels)
+    ORDER BY n.available_at,n.id LIMIT 32 FOR UPDATE OF n SKIP LOCKED
 ), leased AS (
     UPDATE sage.subscription_notice n
     SET available_at=statement_timestamp()+interval '30 seconds',attempt=n.attempt+1
-    FROM ready WHERE n.id=ready.id RETURNING n.*
+    FROM ready WHERE n.id=ready.id RETURNING n.*,ready.eligible
 )
 SELECT n.id,n.attempt,n.finding_id,n.finding_created_at,n.category,n.object_identifier,
-       n.title,n.severity,n.closing,n.retired,n.accepted_channels,
+       n.title,n.severity,n.closing,n.retired,n.accepted_channels,n.eligible,
        COALESCE(f.status,''),COALESCE(f.object_type,''),COALESCE(f.detail,'{}'::jsonb)
 FROM leased n LEFT JOIN sage.findings f ON f.id=n.finding_id AND f.created_at=n.finding_created_at
     AND f.category=n.category AND f.object_identifier=n.object_identifier
+    AND f.severity=n.severity
 ORDER BY n.id`
 
 func readNotice(r pgx.CollectableRow) (subscriptionNotice, error) {
 	var n subscriptionNotice
 	f := &n.f
 	err := r.Scan(&n.id, &n.attempt, &n.findingID, &n.created, &f.Category, &f.ObjectIdentifier,
-		&f.Title, &f.Severity, &n.closing, &n.retired, &n.accepted, &n.status, &f.ObjectType, &f.Detail)
+		&f.Title, &f.Severity, &n.closing, &n.retired, &n.accepted, &n.eligible,
+		&n.status, &f.ObjectType, &f.Detail)
 	return n, err
 }
 
@@ -70,7 +76,9 @@ func (a *Analyzer) relaySubscriptions(parent context.Context, current map[string
 			return errors.Join(errors.Join(failures...), err)
 		}
 		attempt := n.schedule(ctx, a)
-		err = n.finish(ctx, a, attempt != nil)
+		// A restricted pass cannot acknowledge routes still waiting on
+		// an earlier transition. Keep this notice for those owners.
+		err = n.finish(ctx, a, attempt != nil || len(n.eligible) > 0)
 		if attempt != nil || err != nil {
 			failures = append(failures, fmt.Errorf("route subscription notice %d: %w",
 				n.id, errors.Join(attempt, err)))

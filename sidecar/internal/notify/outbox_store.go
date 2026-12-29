@@ -97,6 +97,7 @@ type storedEvent struct {
 	Resolve      bool           `json:"resolve,omitempty"`
 	RefID        string         `json:"ref_id,omitempty"`
 	SkipChannels map[int]bool   `json:"-"`
+	OnlyChannels map[int]bool   `json:"-"`
 }
 
 func encodeEvent(e Event) ([]byte, error) {

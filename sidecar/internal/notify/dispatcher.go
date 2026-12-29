@@ -100,10 +100,10 @@ func (d *Dispatcher) SubmitWithOutcomes(
 	var res DispatchResult
 	// A locally sent opening has no row in the control outbox. Route its
 	// recovery to the same local channels in addition to the live ones.
-	closing := event.Resolve && d.reserve.QueueNotice(event, nil)
+	closing := event.Resolve && d.reserve.QueueNotice(event, event.OnlyChannels)
 	rules, err := d.transitionRoutes(ctx, event)
 	if err != nil {
-		if closing || d.reserve.QueueNotice(event, nil) {
+		if closing || d.reserve.QueueNotice(event, event.OnlyChannels) {
 			res.Enqueued++
 			return res, nil, nil
 		}
@@ -112,6 +112,9 @@ func (d *Dispatcher) SubmitWithOutcomes(
 	outs := make([]ChannelOutcome, 0, len(rules))
 	muted := len(rules) > 0 && !event.Resolve && d.muted(ctx, event)
 	for _, rule := range rules {
+		if event.OnlyChannels != nil && !event.OnlyChannels[rule.ChannelID] {
+			continue
+		}
 		if d.reserve != nil && d.reserve.exists(event, rule.ChannelID) {
 			continue
 		}
@@ -144,6 +147,9 @@ func (d *Dispatcher) submitRule(
 	outs *[]ChannelOutcome,
 ) {
 	ch, sender, err := d.ruleTarget(ctx, rule, event)
+	if err == nil && ch == nil && d.outbox != nil && subscriptionClosure(event) {
+		err = d.closeInactiveSubscription(ctx, rule.ChannelID, event)
+	}
 	switch {
 	case err != nil:
 		d.logFn("ERROR", "rule %d dispatch: %v", rule.ID, err)

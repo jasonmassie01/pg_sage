@@ -152,7 +152,7 @@ func (s *PoolStore) PurgeOutbox(ctx context.Context, before time.Time) error {
 		return fmt.Errorf("purge notification outbox: %w", err)
 	}
 	if _, err := s.pool.Exec(qctx, `/* pg_sage */ DELETE FROM sage.notification_state
-		WHERE NOT open AND last_sent_at < $1
+		WHERE NOT open AND COALESCE(last_sent_at,resolved_at) < $1
 		  AND (resolved_at IS NULL OR resolved_at < $1)`, before); err != nil {
 		return fmt.Errorf("purge notification state: %w", err)
 	}
