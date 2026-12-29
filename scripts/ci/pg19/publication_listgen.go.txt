@@ -24,11 +24,11 @@ func listGenCases(major int) []listGenPhase {
 	const base = "ALTER PUBLICATION lg SET TABLE public.totals (qty)"
 	return []listGenPhase{
 		{"implicit-none", start, "", "n", "qty", "GG"},
-		{"explicit-none", included, "1 2", "n", "qty,total", "CC"},
-		{"base-none", base, "1", "n", "qty", "CC"},
-		{"base-stored", stored, "1", "s", "qty", "CC"},
-		{"explicit-stored", included, "1 2", "s", "qty,total", "CC"},
-		{"explicit-reset", reset, "1 2", "n", "qty,total", "CC"},
+		{"explicit-none", included, "[1, 2]", "n", "qty,total", "CC"},
+		{"base-none", base, "[1]", "n", "qty", "CC"},
+		{"base-stored", stored, "[1]", "s", "qty", "CC"},
+		{"explicit-stored", included, "[1, 2]", "s", "qty,total", "CC"},
+		{"explicit-reset", reset, "[1, 2]", "n", "qty,total", "CC"},
 		{"implicit-reset", "ALTER PUBLICATION lg SET TABLE public.totals", "", "n", "qty", "GG"},
 		{"recovered", stored, "", "s", "qty,total", "--"},
 	}
