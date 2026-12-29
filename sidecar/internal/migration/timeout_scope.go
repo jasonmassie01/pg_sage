@@ -34,7 +34,7 @@ func positiveTimeout(match []string) bool {
 }
 
 type waitState struct {
-	changes                   []catalogDelta
+	changes                   []*catalogDelta
 	session, active           bool
 	pathChanged, sessionPath  bool
 	readOnly, defaultReadOnly bool
@@ -292,7 +292,7 @@ func walkClassifiedSQL(sql string,
 			if refresh != nil && refresh.table != "" {
 				scope.mark(refresh.scriptRelation, staleRows)
 			} else {
-				scope.recordChanges(words)
+				scope.recordChanges(normalized, words)
 			}
 		}
 	}

@@ -4,8 +4,8 @@ import "context"
 
 type refreshRelation struct {
 	scriptRelation
-	database     string
-	changedNames []string
+	database string
+	changes  *catalogDelta
 }
 
 // Let the grammar decode Unicode escapes, including those in schema names.
@@ -71,14 +71,31 @@ func (s waitState) refreshTarget(stmt string, t scriptTokens) (*refreshRelation,
 	if s.changed(rel.scriptRelation, "") != 0 {
 		return &rel, "Recheck the view and its unique index after the preceding change."
 	}
-	// Keep a snapshot of affected names. A rollback can reuse the underlying
-	// change list before the connected review reads the original catalog.
-	for _, d := range s.changes {
-		if d.matches(scriptRelation{schema: rel.schema}) && d.stale&(staleColumns|staleIndexes) != 0 {
-			rel.changedNames = append(rel.changedNames, d.table)
+	rel.changes = s.lastChange()
+	return &rel, ""
+}
+
+// Trace losses back to the original catalog names only for this probe. A
+// qualified rename frees the old name, so a later drop of that name cannot
+// affect the renamed key. An unqualified rename may refer to another schema.
+func (rel refreshRelation) lostKeys() []string {
+	lost := make(map[string]bool)
+	for d := rel.changes; d != nil; d = d.previous {
+		if d.keepsKey || d.stale&(staleColumns|staleIndexes) == 0 ||
+			!d.matches(scriptRelation{schema: rel.schema}) {
+			continue
+		}
+		if d.renamedTo == "" || lost[d.renamedTo] {
+			lost[d.table] = true
+		} else if d.schema != "" {
+			delete(lost, d.table)
 		}
 	}
-	return &rel, ""
+	names := make([]string, 0, len(lost))
+	for name := range lost {
+		names = append(names, name)
+	}
+	return names
 }
 
 // PostgreSQL needs an immediate unique B-tree index of ordinary columns
@@ -110,7 +127,7 @@ func (ra *RiskAssessor) checkTarget(ctx context.Context, st ClassifiedStatement)
 	}
 	var current, ok bool
 	err := ra.catalog().QueryRow(ctx, canRefreshSQL, rel.schema, rel.table,
-		rel.database, rel.changedNames).Scan(&current, &ok)
+		rel.database, rel.lostKeys()).Scan(&current, &ok)
 	if err != nil {
 		return "The view could not be checked. Retry the catalog read.", err
 	}
