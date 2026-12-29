@@ -55,10 +55,12 @@ func (s *timeoutScope) observe(stmt, raw string, t scriptTokens) {
 	switch {
 	case s.setting(t, raw):
 		return
-	case opaqueCommand.MatchString(stmt), t.configCall():
-		s.clearSettings()
+	// UESCAPE may be part of a savepoint name. Handle it before calls
+	// so that an unknown name cannot leave an older snapshot visible.
 	case s.inTransaction && s.savepoint(t):
 		return
+	case opaqueCommand.MatchString(stmt), t.configCall():
+		s.clearSettings()
 	default:
 		s.transaction(stmt)
 	}
@@ -210,7 +212,7 @@ func (s *timeoutScope) savepoint(t scriptTokens) bool {
 	case t.take("savepoint"):
 		create = true
 	case t.take("release"):
-		t.take("savepoint")
+		// RELEASE and ROLLBACK TO both allow the name savepoint.
 	case t.take("rollback"):
 		if !t.take("work") {
 			t.take("transaction")
@@ -219,18 +221,15 @@ func (s *timeoutScope) savepoint(t scriptTokens) bool {
 			return false
 		}
 		rollback = true
-		t.take("savepoint")
 	default:
 		return false
 	}
+	if !create && len(t) > 1 {
+		t.take("savepoint")
+	}
 	name := t.name()
 	if name == "" || len(t) != 0 {
-		s.saves = nil
-		s.clearSettings()
-		if rollback {
-			s.mark(scriptRelation{}, staleRelation)
-		}
-		return true
+		return s.unknownSavepoint(rollback)
 	}
 	if create {
 		s.saves = append(s.saves, waitSavepoint{name, s.waitState})
@@ -248,8 +247,15 @@ func (s *timeoutScope) savepoint(t scriptTokens) bool {
 		}
 		return true
 	}
+	return s.unknownSavepoint(rollback)
+}
+
+func (s *timeoutScope) unknownSavepoint(rollback bool) bool {
 	s.saves = nil
 	s.clearSettings()
+	if rollback {
+		s.mark(scriptRelation{}, staleRelation)
+	}
 	return true
 }
 
