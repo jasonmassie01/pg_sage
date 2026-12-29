@@ -80,12 +80,15 @@ attributes() {
 }
 
 objects() {
-    awk -F'|' -v state="$state" -v pg="$version" '
+    # PG14 creates the unsampled data row. Default transfer retains that empty
+    # row, so missing-only analysis leaves the object without a sample.
+    awk -F'|' -v state="$state" -v pg="$version" -v source="$major" '
         function expect(ok) {if (!ok) {print "unexpected object or pair", NR, $2, $3; bad=1}}
         function near(a,b) {return a>b-0.000001 && a<b+0.000001}
         function add(rel,n,p) {weights[rel "/" rel "_pair/{" n "," (10*n) "}"]=p}
         BEGIN {
-            filled=(state=="patched" || state=="fresh")
+            placeholder=(source==14 && state!="empty" && state!="fresh")
+            filled=(state=="fresh" || (state=="patched" && !placeholder))
             if (state!="empty") {
                 add("skew",1,(state=="fresh" ? 0.1 : 0.9))
                 add("skew",2,(state=="fresh" ? 0.9 : 0.1))
@@ -96,8 +99,9 @@ objects() {
         $1=="object" {
             want=(state!="empty" && ($2!="late" || filled))
             expr=($3 ~ /_expr$/)
-            expect($5==(!want ? "absent" : (pg==14 ? "derived" : "measured")))
-            expect($6==(want ? "t" : "f"))
+            present=(want || ($2=="late" && placeholder))
+            expect($5==(!present ? "absent" : (pg==14 ? "derived" : "measured")))
+            expect($6==(present ? "t" : "f"))
             expect($7==(expr ? "{e}" : "{d,f,m}"))
             expect(expr ? ($13!="~") : ($8=="2 3" && $13=="~"))
             expect(($9!="~")==(!expr && want) && ($10!="~")==(!expr && want))
