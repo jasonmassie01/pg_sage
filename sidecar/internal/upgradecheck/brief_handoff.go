@@ -91,13 +91,25 @@ func ReadChecklists(ctx context.Context, pool *pgxpool.Pool, method, peer string
 	return out, nil
 }
 
-const savedChecklistsSQL = storeTag + `SELECT id,built_at,hash,
-    CASE WHEN pg_catalog.octet_length(brief::text) <= $5 THEN brief END
+// List candidates by identity. Only opening the chosen revision verifies
+// its full content and step order. A missing step must not hide a neighbor.
+// As in briefHash, neither a rehearsal nor a moving share defines the plan.
+const savedChecklistsSQL = storeTag + `WITH saved AS MATERIALIZED (
+    SELECT id,built_at,hash,CASE WHEN $6::bigint=0 THEN
+        pg_catalog.jsonb_build_object(
+            'database', brief->'database', 'method', brief->'method',
+            'target_database', brief->'target_database', 'hash', brief->'hash',
+            'source', pg_catalog.jsonb_build_object('major', brief#>'{source,major}'),
+            'target', pg_catalog.jsonb_build_object('major', brief#>'{target,major}'))
+        ELSE brief - ARRAY['query_time_share','rehearsal'] END AS plan
     FROM sage.upgrade_briefs
     WHERE database=$1 AND target_major=$2 AND brief->>'method'=$3
       AND COALESCE(brief->>'target_database','')=$4
-      AND ($6::bigint=0 OR id=$6)
-    ORDER BY built_at DESC,id DESC LIMIT $7`
+      AND ($6=0 OR id=$6)
+    ORDER BY built_at DESC,id DESC LIMIT $7)
+SELECT id,built_at,hash,
+    CASE WHEN pg_catalog.octet_length(plan::text) <= $5 THEN plan END
+    FROM saved ORDER BY built_at DESC,id DESC`
 
 func (out *SavedChecklists) read(ctx context.Context, tx pgx.Tx, id int64) error {
 	rows, err := tx.Query(ctx, savedChecklistsSQL, out.Database, out.Current, out.Method, out.Peer,
@@ -131,7 +143,8 @@ func (out *SavedChecklists) read(ctx context.Context, tx pgx.Tx, id int64) error
 
 func (out *SavedChecklists) add(row ChecklistRevision, data []byte, id int64) error {
 	if row.ID <= 0 || row.StoredAt.Unix() <= 0 || row.StoredAt.UTC().Year() > 9999 ||
-		len(row.Hash) != 64 || len(data) > maxSavedPlanBytes {
+		len(row.Hash) != 64 || strings.Trim(row.Hash, "0123456789abcdef") != "" ||
+		len(data) > maxSavedPlanBytes {
 		return ErrInvalidBrief
 	}
 	var b Brief
@@ -142,14 +155,15 @@ func (out *SavedChecklists) add(row ChecklistRevision, data []byte, id int64) er
 	}
 	if b.Database != out.Database || b.Target.Major != out.Current || b.Method != out.Method ||
 		b.TargetDatabase != out.Peer || b.Source.Major < 14 || b.Source.Major >= out.Current ||
-		b.Hash != row.Hash || briefHash(b) != row.Hash || !orderedChecklist(b.Checklist) {
+		b.Hash != row.Hash {
 		return ErrInvalidBrief
 	}
 	row.StoredAt = row.StoredAt.UTC()
 	row.Source, row.Target = b.Source.Major, b.Target.Major
 	out.Revisions = append(out.Revisions, row)
 	if id > 0 {
-		if id != row.ID || len(out.Revisions) != 1 {
+		if id != row.ID || len(out.Revisions) != 1 || briefHash(b) != row.Hash ||
+			!orderedChecklist(b.Checklist) {
 			return ErrInvalidBrief
 		}
 		out.Checklist = b.Checklist
@@ -165,9 +179,22 @@ func orderedChecklist(steps []ChecklistStep) bool {
 	}
 	for i, s := range steps {
 		if s.Order != i+1 || s.Step != names[i] || strings.TrimSpace(s.Title) == "" ||
-			strings.TrimSpace(s.Detail) == "" || (s.Owner != "operator" && s.Owner != "pg_sage") {
+			strings.TrimSpace(s.Detail) == "" || !checklistOwner(s) {
 			return false
 		}
 	}
 	return true
+}
+
+func checklistOwner(s ChecklistStep) bool {
+	switch s.Step {
+	case "reindex_plan":
+		return s.Owner == "pg_sage"
+	case "post_upgrade":
+		// The final checks used to belong to pg_sage. New plans can
+		// require maintenance by the operator before those checks.
+		return s.Owner == "pg_sage" || s.Owner == "operator"
+	default:
+		return s.Owner == "operator"
+	}
 }
