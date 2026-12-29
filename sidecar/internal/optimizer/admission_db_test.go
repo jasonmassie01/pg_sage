@@ -161,7 +161,14 @@ func TestAdmit_NonHOTUpdateHeavyTableIsVerified(t *testing.T) {
 	if _, err := pool.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS hypopg WITH SCHEMA admit_gate;
 		CREATE TABLE admit_gate.items (id int PRIMARY KEY, category int, v int)
 			WITH (fillfactor = 100);
-		CREATE INDEX items_v ON admit_gate.items (v);
+		CREATE INDEX items_v ON admit_gate.items (v)`); err != nil {
+		t.Fatalf("create write fixture: %v", err)
+	}
+	before := fixtureCounters(t, pool, "admit_gate", "items")
+	if before.Tables[0].NTupIns != 0 || len(before.Indexes) != 2 {
+		t.Fatalf("expected empty items and two indexes: %+v", before.Tables[0])
+	}
+	if _, err := pool.Exec(ctx, `
 		INSERT INTO admit_gate.items SELECT g, g % 10000, 0 FROM generate_series(1, 200000) g;
 		ANALYZE admit_gate.items;
 		SET enable_seqscan = off;
@@ -172,11 +179,15 @@ func TestAdmit_NonHOTUpdateHeavyTableIsVerified(t *testing.T) {
 	ts := tableCounters(t, pool, "items", func(ts collector.TableStats) bool {
 		return ts.NTupIns >= 200000 && ts.NTupUpd >= 30000
 	})
-	snap := &collector.Snapshot{Tables: []collector.TableStats{ts},
-		Queries: []collector.QueryStats{{QueryID: 7, Calls: 1000, MeanExecTime: 20,
-			TotalExecTime: 20000,
-			Query:         "SELECT id FROM admit_gate.items WHERE category = $1"}}}
+	snap := fixtureCounters(t, pool, "admit_gate", "items")
+	snap.Queries = []collector.QueryStats{{QueryID: 7, Calls: 1000, MeanExecTime: 20,
+		TotalExecTime: 20000,
+		Query:         "SELECT id FROM admit_gate.items WHERE category = $1"}}
 	dayOfQueries(t, pool, snap, 7)
+	delta := observeFixtureDay(t, before, snap)
+	if delta.NTupIns != ts.NTupIns || delta.NTupUpd != ts.NTupUpd {
+		t.Fatalf("delta %+v lost writes from %+v", delta, ts)
+	}
 	o := New(pool, admissionConfig(), admitNoLog)
 	tc, ok, err := o.TableContext(ctx, snap, "admit_gate.items")
 	if err != nil || !ok {
