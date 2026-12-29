@@ -141,19 +141,46 @@ function Versions({ result }) {
   return versions.map(n => <option key={n}>{n}</option>)
 }
 
-function Report({ database, others }) {
+function registration(member) {
+  return member && [member.registration_key, member.id, member.database_id]
+}
+
+function ChooseReport({ setHistory }) {
+  return <div className="space-y-2">
+    <p>The database changed. Choose what to open for this database.</p>
+    <div className="flex flex-wrap gap-4">
+      <button type="button" className="underline" onClick={() => setHistory(true)}>
+        Open saved checklist
+      </button>
+      <button type="button" className="underline" onClick={() => setHistory(false)}>
+        Check again
+      </button>
+    </div>
+  </div>
+}
+
+function Report({ source, members, paused }) {
   const [choices, change] = useState(defaults)
   const [attempt, setAttempt] = useState(0)
-  const [history, setHistory] = useState(false)
+  const [history, setHistory] = useState(paused ? null : false)
+  // Keep intent across interrupted inventory polls, never the old result.
+  if (!source) return null
+  if (history === null) return <ChooseReport setHistory={setHistory} />
+  const database = source.name
+  const others = members.map(m => m.name).filter(name => name !== database)
   const { method, major, target } = choices
-  if (target && !others.includes(target)) {
+  const peer = members.find(m => m.name === target && target !== database)
+  const missing = target && !peer
+  if (missing && !history) {
     change({ ...choices, target: '' })
     return null
   }
   // Keep the controls mounted. Each choice gets its own request state,
   // even when the user immediately returns to a previously loaded plan.
   // A retry starts empty too, so the last error cannot mask an active request.
-  const request = JSON.stringify([method, major, target, attempt])
+  const request = JSON.stringify([
+    method, major, target, attempt, registration(source), registration(peer),
+  ])
   const field = 'flex flex-wrap items-center gap-2 min-w-0 max-w-full'
   return <div className="flex flex-wrap items-center gap-4">
     <label className={field}>Upgrade method
@@ -164,16 +191,19 @@ function Report({ database, others }) {
         <option value="blue_green">Blue/green</option>
       </select>
     </label>
-    {others.length > 0 && <label className={field}>
+    {(others.length > 0 || missing) && <label className={field}>
       Compare extensions with a database at that version
       <select className="border rounded p-2 max-w-full" value={target}
         onChange={e => change({ ...choices, target: e.target.value })}>
+        {missing && <option value={target} disabled>{target}</option>}
         <option value="">No comparison</option>
         {others.map(name => <option key={name}>{name}</option>)}
       </select>
     </label>}
-    <SelectedPlan key={request} database={database} choices={choices} change={change}
-      history={history} setHistory={setHistory} retry={() => setAttempt(n => n + 1)} />
+    {missing ? <p className="w-full">
+      Comparison {target} is unavailable. Use the offline copy or choose another comparison.
+    </p> : <SelectedPlan key={request} database={database} choices={choices} change={change}
+      history={history} setHistory={setHistory} retry={() => setAttempt(n => n + 1)} />}
   </div>
 }
 
@@ -237,10 +267,18 @@ function LivePlan({ database, result, choices, change, failure, open }) {
 }
 
 export function UpgradePage({ database, databases = [] }) {
-  const names = databases.map(d => d.name).filter(n => !aliasProblem(n))
-  if (!names.includes(database)) return <p>Choose a database to plan an upgrade.</p>
+  const members = databases.filter(d => !aliasProblem(d?.name))
+  const source = members.find(m => m.name === database)
+  const [scope, setScope] = useState({ name: '', paused: false })
+  if (source && scope.name !== database) {
+    // Losing a member can cause the picker to select the sole survivor.
+    const lost = scope.name !== '' && !members.some(m => m.name === scope.name)
+    setScope({ name: database, paused: lost })
+    return null
+  }
   return <section className="space-y-4 text-sm max-w-3xl min-w-0 [overflow-wrap:anywhere]">
-    <h2 className="text-xl font-semibold">Plan an upgrade of {database}</h2>
-    <Report key={database} database={database} others={names.filter(n => n !== database)} />
+    {source ? <h2 className="text-xl font-semibold">Plan an upgrade of {database}</h2>
+      : <p>Choose a database to plan an upgrade.</p>}
+    <Report key={scope.name} source={source} members={members} paused={scope.paused} />
   </section>
 }
