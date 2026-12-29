@@ -162,8 +162,9 @@ func (s waitState) indexTarget(t scriptTokens) (*indexBuild, string) {
 
 // Use the same row for the existence, kind, column and size checks. Keep
 // catalog predicates parameterized, with exact case-sensitive name matching.
-// Require an exact default B-tree class or one unambiguous implicit binary
-// match (such as varchar to text). More complex resolution needs review.
+// Follow GetDefaultOpClass for ordinary scalar columns. Match an exact class
+// or an implicit binary cast, resolving ties only with a single preferred
+// type in the source category (e.g. varchar to text).
 const indexStatsSQL = tableStatsSQL + `
   AND c.relkind IN ('r', 'm') AND c.relpersistence <> 't'
   AND $3::text[] <@ ARRAY (
@@ -172,9 +173,13 @@ const indexStatsSQL = tableStatsSQL + `
         AND a.attname::text = ANY ($3::text[])
         AND (a.attname::text <> ALL ($5::text[]) OR (
           SELECT count(*) = 1 OR count(*) FILTER (WHERE op.opcintype = a.atttypid) = 1
+              OR count(*) FILTER (WHERE dst.typispreferred
+                                  AND dst.typcategory = src.typcategory) = 1
           FROM pg_catalog.pg_opclass op
           JOIN pg_catalog.pg_am am ON am.oid = op.opcmethod
-          WHERE am.amname = 'btree' AND op.opcdefault
+          JOIN pg_catalog.pg_type dst ON dst.oid = op.opcintype
+          JOIN pg_catalog.pg_type src ON src.oid = a.atttypid
+          WHERE am.amname = 'btree' AND op.opcdefault AND src.typtype <> 'd'
             AND (op.opcintype = a.atttypid OR EXISTS (
               SELECT 1 FROM pg_catalog.pg_cast x
               WHERE x.castsource = a.atttypid AND x.casttarget = op.opcintype
