@@ -15,6 +15,9 @@ import (
 // TestPG19UpgradeMonitorScopeAndTransitions exercises concurrent readers.
 func TestPG19WarningBeforeReconnect(t *testing.T) {
 	d := newDB(t, "")
+	if current19Source(t, d) {
+		return
+	}
 	cfg := d.cfg.Copy()
 	cfg.MaxConns = 1
 	pool, err := pgxpool.NewWithConfig(d.ctx, cfg)
@@ -80,6 +83,9 @@ func checkStoredWarning(t *testing.T, d liveDB, pid int32, source string, blocke
 // distinguish real evidence from repeated rows.
 func TestPG19SettingsSampleIdentities(t *testing.T) {
 	d := newDB(t, "")
+	if current19Source(t, d) {
+		return
+	}
 	objects := map[string]bool{}
 	for i := 0; i <= MaxRows; i++ {
 		name := fmt.Sprintf("probe_%03d", i)
@@ -110,6 +116,9 @@ func TestPG19SettingsSampleIdentities(t *testing.T) {
 // Verify the content as well as daily deduplication.
 func TestPG19DailySettingEvidence(t *testing.T) {
 	d := newDB(t, "")
+	if current19Source(t, d) {
+		return
+	}
 	d.exec(t, `CREATE FUNCTION public.daily_probe() RETURNS int LANGUAGE sql
 		 SET escape_string_warning TO on AS 'SELECT 1'`)
 	now := at("2026-12-28")
@@ -153,4 +162,28 @@ func TestPG19DailySettingEvidence(t *testing.T) {
 	if got := detectIDs(t, d, m); got[id] != "" || len(m.LastEvaluatedCategories()) != 1 {
 		t.Fatalf("fixed routine did not clear its daily warning: %v", got)
 	}
+}
+
+// The former setting no longer exists on 19. Require the version boundary
+// even when these older-source cases are selected by the complete suite.
+func current19Source(t *testing.T, d liveDB) bool {
+	t.Helper()
+	if d.major < 19 {
+		return false
+	}
+	if d.major != 19 {
+		t.Fatalf("unknown source PG%d for the PG19 settings fixture", d.major)
+	}
+	const sql = "SELECT count(*) FROM pg_catalog.pg_settings WHERE name=$1"
+	var n int
+	if err := d.pool.QueryRow(d.ctx, sql, db19Warning).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("PG19 unexpected %s rows %d: %v", db19Warning, n, err)
+	}
+	db19Refusal(t, d)
+	m := NewMonitor(d.pool, MonitorOptions{Due: func(int, time.Time) bool { return true }})
+	got, err := m.Detect(d.ctx)
+	if err != nil || len(got) != 0 || len(m.LastEvaluatedCategories()) != 1 {
+		t.Fatalf("same-major monitor returned %d findings, %v", len(got), err)
+	}
+	return true
 }
