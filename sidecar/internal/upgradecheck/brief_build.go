@@ -24,6 +24,7 @@ type briefFacts struct {
 	availableWhy string
 	offers       map[string]extensionOffer
 	pathErr      error
+	typeErr      error
 	reindex      []ReindexStep
 	reindexTotal int
 	reindexErr   error

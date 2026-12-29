@@ -120,6 +120,8 @@ func extensionSection(rep Report, f briefFacts, choices []extensionChoice) Exten
 		out.Section = Section{State: SectionUnknown, Reason: f.availableWhy}
 	case f.pathErr != nil:
 		out.Section = Section{State: SectionUnknown, Reason: pathGap, SQLState: sqlState(f.pathErr)}
+	case f.typeErr != nil:
+		out.Section = Section{State: SectionUnknown, Reason: typeGap, SQLState: sqlState(f.typeErr)}
 	default:
 		out.Section = Section{State: SectionKnown, Reason: "read from target_database " +
 			rep.TargetDatabase}

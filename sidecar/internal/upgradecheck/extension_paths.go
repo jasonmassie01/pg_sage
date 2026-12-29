@@ -10,19 +10,25 @@ import (
 )
 
 type extensionOffer struct {
-	preferred, receiver, command string
-	pair, linked                 bool
+	preferred, receiver, path string
+	pair, linked, required    bool
+	noControl                 bool
 }
 
-var availableSQL = Tag + `SELECT v.name::text, array_agg(v.version::text ORDER BY v.version),
-       coalesce(a.default_version, ''), coalesce(a.installed_version, ''),
-       pg_catalog.format('ALTER EXTENSION %I UPDATE', v.name)
-FROM pg_catalog.pg_available_extension_versions v
-LEFT JOIN pg_catalog.pg_available_extensions a ON a.name = v.name
-WHERE v.name = ANY($1)
-GROUP BY v.name, a.default_version, a.installed_version`
+// A control can exist with only update scripts, or no default. A database
+// can also have an installed extension with no current package files.
+var availableSQL = Tag + `SELECT x.name,
+       coalesce(array_agg(v.version::text ORDER BY v.version)
+         FILTER (WHERE v.version IS NOT NULL), ARRAY[]::text[]),
+       coalesce(a.default_version, ''), coalesce(e.extversion, ''), a.name IS NULL
+FROM pg_catalog.unnest($1::text[]) AS x(name)
+LEFT JOIN pg_catalog.pg_available_extensions a ON a.name::text = x.name
+LEFT JOIN pg_catalog.pg_extension e ON e.extname::text = x.name
+LEFT JOIN pg_catalog.pg_available_extension_versions v ON v.name = a.name
+WHERE a.name IS NOT NULL OR e.extname IS NOT NULL
+GROUP BY x.name, a.name, a.default_version, e.extversion`
 
-var pathSQL = Tag + `SELECT x.name, p.source IS NOT NULL, p.path IS NOT NULL
+var pathSQL = Tag + `SELECT x.name, p.source IS NOT NULL, coalesce(p.path, '')
 FROM ROWS FROM (pg_catalog.unnest($1::text[]), pg_catalog.unnest($2::text[]),
                 pg_catalog.unnest($3::text[])) AS x(name, installed, preferred)
 LEFT JOIN LATERAL pg_catalog.pg_extension_update_paths(x.name) p
@@ -74,7 +80,7 @@ func readOffers(ctx context.Context, tx pgx.Tx, installed []extension) (
 		var name string
 		var list []string
 		var o extensionOffer
-		if err := rows.Scan(&name, &list, &o.preferred, &o.receiver, &o.command); err != nil {
+		if err := rows.Scan(&name, &list, &o.preferred, &o.receiver, &o.noControl); err != nil {
 			return nil, nil, err
 		}
 		versions[name], offers[name] = list, o
@@ -106,8 +112,9 @@ func readUpdatePaths(ctx context.Context, tx pgx.Tx, installed []extension,
 	seen := make(map[string]bool, len(names))
 	for rows.Next() {
 		var name string
-		var pair, linked bool
-		if err := rows.Scan(&name, &pair, &linked); err != nil {
+		var pair bool
+		var path string
+		if err := rows.Scan(&name, &pair, &path); err != nil {
 			return err
 		}
 		o, ok := offers[name]
@@ -115,7 +122,7 @@ func readUpdatePaths(ctx context.Context, tx pgx.Tx, installed []extension,
 			return errors.New("inconsistent extension path inventory")
 		}
 		seen[name] = true
-		o.pair, o.linked = pair, linked
+		o.pair, o.linked, o.path = pair, path != "", path
 		offers[name] = o
 	}
 	if err := rows.Err(); err != nil {
@@ -123,6 +130,60 @@ func readUpdatePaths(ctx context.Context, tx pgx.Tx, installed []extension,
 	}
 	if len(seen) != len(names) {
 		return errors.New("incomplete extension path inventory")
+	}
+	return nil
+}
+
+// Prepare installations that supply a column type, including domains
+// and arrays. An offered package alone cannot supply that type.
+var requiredTypesSQL = Tag + `WITH RECURSIVE supplied(name, id) AS (
+    SELECT e.extname, m.objid
+    FROM pg_catalog.pg_extension e
+    JOIN pg_catalog.pg_depend m ON m.refobjid = e.oid
+    WHERE m.refclassid = 'pg_catalog.pg_extension'::regclass
+      AND m.classid = 'pg_catalog.pg_type'::regclass AND m.deptype = 'e'
+      AND e.extname::text = ANY($1::text[])
+    UNION
+    SELECT s.name, t.oid
+    FROM supplied s JOIN pg_catalog.pg_type t ON t.typbasetype = s.id OR t.typelem = s.id
+)
+SELECT DISTINCT s.name::text
+FROM supplied s JOIN pg_catalog.pg_attribute a ON a.atttypid = s.id
+JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+WHERE a.attnum > 0 AND NOT a.attisdropped
+  AND c.relkind IN ('r','p','m','f') AND c.relpersistence <> 't'
+  AND NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_depend own
+    WHERE own.classid = 'pg_catalog.pg_class'::regclass AND own.objid = c.oid
+      AND own.refclassid = 'pg_catalog.pg_extension'::regclass AND own.deptype = 'e'
+  )`
+
+func (f *briefFacts) readRequiredTypes(ctx context.Context, tx pgx.Tx) error {
+	var names []string
+	for _, e := range f.comparedExtensions() {
+		if o, ok := f.offers[e.name]; ok && o.receiver == "" {
+			names = append(names, e.name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	var used []string
+	err := catalogread.InSavepoint(ctx, tx, func(sp pgx.Tx) error {
+		rows, err := sp.Query(ctx, requiredTypesSQL, names)
+		if err != nil {
+			return err
+		}
+		used, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	for _, name := range used {
+		o := f.offers[name]
+		o.required = true
+		f.offers[name] = o
 	}
 	return nil
 }

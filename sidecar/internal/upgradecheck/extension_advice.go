@@ -7,7 +7,7 @@ import (
 
 // One name can have several independent problems. Keep each kind visible
 // in the short checklist and in U2 without counting a package twice.
-type extensionIssue uint8
+type extensionIssue uint16
 
 const (
 	restricted extensionIssue = 1 << iota
@@ -16,12 +16,18 @@ const (
 	noUpdatePath
 	unchecked
 	foundPath
+	noDefault
+	needsType
+	noInstallation
+	missingFiles
+	prepareReceiver // checklist only
 )
 
 type extensionChoice struct {
 	ExtensionStep
-	issues extensionIssue
-	detail string
+	issues  extensionIssue
+	detail  string
+	prepare bool
 }
 
 // Microsoft Learn, Major version upgrades in Azure Database for PostgreSQL,
@@ -58,22 +64,20 @@ func (f *briefFacts) choices(src int, t Target) []extensionChoice {
 	for _, e := range f.comparedExtensions() {
 		c := extensionChoice{ExtensionStep: ExtensionStep{
 			Extension: e.name, InstalledVersion: e.version, Path: "unknown"}}
-		switch {
-		case f.available == nil:
+		if f.available == nil {
 			c.issues = unchecked
-		case len(f.available[e.name]) == 0:
-			c.issues = unavailable
-			c.Path = "not offered by the target. Verify package support before upgrading"
-		default:
-			c.TargetVersions = slices.Clone(f.available[e.name])
-			c.describe(t.Normalized().Method, f.offers[e.name], f.pathErr)
+		} else {
+			// Preserve observed absence as [] even in an incomplete inventory.
+			c.TargetVersions = append([]string{}, f.available[e.name]...)
+			o, known := f.offers[e.name]
+			c.describe(t.Normalized().Method, o, known, f.pathErr)
 		}
 		if azureRestriction(src, t, e.name) {
 			c.issues |= restricted
 			c.Path = "Azure blocks this in-place upgrade. Verify dependencies and retained " +
-				"state. " + c.peerEvidence()
+				"state. " + strings.TrimPrefix(c.Path, "carried: ")
 		}
-		c.Blocker = c.issues&(unavailable|restricted) != 0
+		c.Blocker = c.issues&(unavailable|restricted|noInstallation) != 0
 		out = append(out, c)
 	}
 	return out
@@ -81,50 +85,75 @@ func (f *briefFacts) choices(src int, t Target) []extensionChoice {
 
 func (c extensionChoice) peerEvidence() string {
 	if len(c.TargetVersions) == 0 {
-		return c.Path
+		return "The package has no fresh installation versions"
 	}
 	return "The target offers " + strings.Join(c.TargetVersions, ", ")
 }
 
-func (c *extensionChoice) describe(method string, o extensionOffer, pathErr error) {
-	if !slices.Contains(c.TargetVersions, c.InstalledVersion) {
-		c.issues |= changedVersion
-	}
-	if method != PGUpgrade {
-		c.receiver(o)
-		return
-	}
+func (c *extensionChoice) describe(method string, o extensionOffer, known bool, pathErr error) {
 	switch {
+	case !known && len(c.TargetVersions) == 0:
+		c.issues = unavailable
+		c.Path = "not offered by the target. Verify package support before upgrading"
+	case o.noControl:
+		c.issues = missingFiles
+		c.Path = "target has " + o.receiver +
+			" but lacks package files. Verify support on a copy"
+		if method == PGUpgrade {
+			c.issues |= unavailable
+		}
+		c.detail = c.Path
+	case method != PGUpgrade && o.receiver != "":
+		if o.receiver != c.InstalledVersion {
+			c.issues = changedVersion
+		}
+		c.Path = "target has " + o.receiver + ". Verify schema and version before copying"
+		c.detail = c.Path
+	case method != PGUpgrade:
+		c.receiver(o, known)
+	case known && o.preferred == "":
+		c.issues = noDefault
+		c.Path = c.peerEvidence() + " with no default. Check an explicit version on a copy"
+		c.detail = c.Path
 	case o.preferred != "" && o.preferred != c.InstalledVersion:
 		c.update(o, pathErr)
-	case c.issues&changedVersion != 0:
-		c.Path = c.peerEvidence() + ". Verify the update path on a copy first"
+	case !slices.Contains(c.TargetVersions, c.InstalledVersion):
+		c.issues = changedVersion
+		c.Path = c.peerEvidence() + ". Verify support for the retained version on a copy"
+		c.detail = c.Path
 	default:
 		c.Path = "carried: the target offers " + c.InstalledVersion
 	}
 }
 
-func (c *extensionChoice) receiver(o extensionOffer) {
-	if o.receiver != "" {
-		if o.receiver != c.InstalledVersion {
-			c.issues |= changedVersion
-		}
-		c.Path = "target has " + o.receiver + ". Verify schema and version before copying"
-	} else {
-		if o.preferred != "" && o.preferred != c.InstalledVersion {
-			c.issues |= changedVersion
-		}
-		c.Path = "prepare a compatible installation before copying. " + c.peerEvidence()
-		if o.preferred != "" {
-			c.Path += " and defaults to " + o.preferred
-		}
+func (c *extensionChoice) receiver(o extensionOffer, known bool) {
+	c.prepare = true
+	if o.required {
+		c.issues |= needsType
+	}
+	if !slices.Contains(c.TargetVersions, c.InstalledVersion) ||
+		(o.preferred != "" && o.preferred != c.InstalledVersion) {
+		c.issues |= changedVersion
+	}
+	c.Path = "prepare a compatible installation before copying. " + c.peerEvidence()
+	switch {
+	case len(c.TargetVersions) == 0:
+		c.issues |= noInstallation
+		c.Path = "no fresh installation available. Obtain a compatible package before copying"
+	case known && o.preferred == "":
+		c.issues |= noDefault
+		c.Path += " with no default. Choose a version explicitly"
+	case o.preferred != "":
+		c.Path += " and defaults to " + o.preferred
+	}
+	if o.required {
+		c.Path += ". A source column needs this extension's type"
 	}
 	c.detail = c.Path
 }
 
 func (c *extensionChoice) update(o extensionOffer, err error) {
-	different := c.issues&changedVersion != 0
-	c.issues |= changedVersion
+	c.issues = changedVersion
 	switch {
 	case err != nil:
 		c.issues |= unchecked
@@ -138,12 +167,11 @@ func (c *extensionChoice) update(o extensionOffer, err error) {
 		c.Path += ". Verify support for the retained version on a copy"
 	default:
 		c.issues |= foundPath
-		c.Path = "update path to " + o.preferred + " found. Rehearse it on a copy first"
-		if different && len(c.TargetVersions) == 1 && o.command != "" {
-			c.Path = "update after the upgrade: " + o.command +
-				" (the target offers " + o.preferred + ")"
-			return
+		route := o.path
+		if route == "" {
+			route = "to " + o.preferred
 		}
+		c.Path = "update path " + route + " found. Check direction and rehearse on a copy first"
 	}
 	c.detail = c.Path
 }
@@ -157,10 +185,14 @@ func examples(items []extensionChoice, limit int) []extensionChoice {
 	var seen extensionIssue
 	next := 0
 	for i, item := range items {
-		if item.issues&^seen == 0 {
+		kinds := item.issues
+		if item.prepare {
+			kinds |= prepareReceiver
+		}
+		if kinds&^seen == 0 {
 			continue
 		}
-		seen |= item.issues
+		seen |= kinds
 		out[next], out[i] = out[i], out[next]
 		next++
 	}

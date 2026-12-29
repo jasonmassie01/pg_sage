@@ -33,6 +33,9 @@ func (f *briefFacts) readExtensions(ctx context.Context, q pgx.Tx, in input) err
 	if len(installed) > 0 {
 		in.opts.brief = f
 		f.available, f.availableWhy = targetVersions(ctx, in, f.comparedExtensions())
+		if in.target.Normalized().Method != PGUpgrade {
+			f.typeErr = f.readRequiredTypes(ctx, q)
+		}
 	}
 	return nil
 }
@@ -134,11 +137,18 @@ func (f *briefFacts) assessExtensions(src int, t Target) Check {
 		}
 	case f.pathErr != nil:
 		out.gap(pathGap, f.pathErr)
+	case f.typeErr != nil:
+		if out.Status == Pass {
+			out.Reason = ""
+		}
+		out.gap(typeGap, f.typeErr)
 	}
 	return out
 }
 
 const pathGap = "Could not check the target update scripts. Retry before upgrading."
+
+const typeGap = "Could not check source column types. Verify the receiver before copying."
 
 func (i extensionIssue) verdict(method string) (Status, string) {
 	var reasons []string
@@ -149,23 +159,35 @@ func (i extensionIssue) verdict(method string) (Status, string) {
 		reasons = append(reasons, "The target does not offer some installed extensions. "+
 			"Verify package availability before upgrading.")
 	}
-	if i&(restricted|unavailable) != 0 {
+	if i&noInstallation != 0 {
+		reasons = append(reasons, "The receiver needs a package it can install before copying.")
+	}
+	if len(reasons) > 0 {
 		return Block, strings.Join(reasons, " ")
 	}
-	if i&changedVersion == 0 {
-		return Pass, "the target offers every installed extension at its installed version"
-	}
-	if method != PGUpgrade {
+	switch {
+	case i == 0:
+		return Pass, "the checked extension versions match"
+	case i&missingFiles != 0:
+		return Warn, "Verify missing package files and schema compatibility before copying."
+	case method != PGUpgrade:
 		return Warn, "Check the receiver's schema and prepare compatible versions before copying."
+	case i&noDefault != 0:
+		reasons = append(reasons, "Some packages have no default. Check explicit versions.")
 	}
 	if i&noUpdatePath != 0 {
-		return Warn, "Some defaults lack an update path. Confirm support for retained versions " +
-			"and rehearse the available scripts on a copy."
+		reasons = append(reasons, "Some defaults lack an update path. Check retained versions.")
 	}
 	if i&unchecked != 0 {
-		return Warn, "The default version differs from the installed version."
+		reasons = append(reasons, "The default version differs from the installed version.")
 	}
-	return Warn, "Check the proposed ALTER EXTENSION ... UPDATE path and rehearse it on a copy."
+	if len(reasons) != 0 {
+		return Warn, strings.Join(reasons, " ") + " Check direction and rehearse on a copy."
+	}
+	if i&foundPath != 0 {
+		return Warn, "Scripts can move backwards. Check direction and rehearse on a copy."
+	}
+	return Warn, "Verify the path before considering ALTER EXTENSION and rehearse on a copy."
 }
 
 const azureReason = "Azure lists an in-place upgrade restriction. Run Upgrade Validation " +
@@ -174,6 +196,8 @@ const azureReason = "Azure lists an in-place upgrade restriction. Run Upgrade Va
 func (c extensionChoice) row() Row {
 	r := Row{"extension": c.Extension, "installed_version": c.InstalledVersion}
 	switch {
+	case c.issues&noInstallation != 0:
+		r["target"] = "no fresh installation available"
 	case c.issues&unavailable != 0:
 		r["target"] = "not available"
 	case len(c.TargetVersions) > 0:
