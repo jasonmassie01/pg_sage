@@ -10,11 +10,13 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pg-sage/sidecar/internal/analyzer"
 	"github.com/pg-sage/sidecar/internal/collector"
 	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/facts"
 	"github.com/pg-sage/sidecar/internal/llm"
 	"github.com/pg-sage/sidecar/internal/optimizer"
+	"github.com/pg-sage/sidecar/internal/querystore"
 	"github.com/pg-sage/sidecar/internal/schema"
 	"github.com/pg-sage/sidecar/internal/testdb"
 	"github.com/pg-sage/sidecar/internal/verify"
@@ -128,15 +130,102 @@ func realAgent(t *testing.T, pool *pgxpool.Pool, model Model,
 		Now: func() time.Time { return t0 }}, logs.fn), logs
 }
 
+// Keep the five-minute query regression inside the day seeded by seedOrdersHours.
+// Model one scan per lookup after the load, including the first rollup's lookback.
+func dailyOrdersWorkload(t *testing.T, pool *pgxpool.Pool) realWorkload {
+	t.Helper()
+	w := ordersWorkload(t, pool)
+	base := w.prev.Tables[0]
+	base.NTupIns = base.NLiveTup
+	var end time.Time
+	var scans int64
+	err := pool.QueryRow(t.Context(), `SELECT to_regclass($1)::oid, to_regclass($2)::oid,
+		max(hour) + interval '1 hour', sum(calls)::bigint
+		FROM sage.query_rollup_hourly WHERE queryid = $3`,
+		w.schema+".orders", w.schema+".orders_pkey", w.queryID).
+		Scan(&base.RelID, &w.prev.Indexes[0].IndexRelID, &end, &scans)
+	if err != nil || scans != 24*480 {
+		t.Fatalf("read orders identities and daily lookups: %d scans, %v", scans, err)
+	}
+	w.cur.Indexes[0].IndexRelID = w.prev.Indexes[0].IndexRelID
+	w.cur.CollectedAt = end.UTC()
+	w.prev.CollectedAt = w.cur.CollectedAt.Add(-5 * time.Minute)
+	span := 24*time.Hour + querystore.AnchorLookback
+	start := snapAt(w.cur.CollectedAt.Add(-span), nil, []collector.TableStats{base}, w.prev.Indexes)
+	start.System.RelationStatsEpoch = start.CollectedAt
+	start.ObserveRelations(nil)
+	prev := start
+	for _, s := range []*collector.Snapshot{w.prev, w.cur} {
+		s.System.RelationStatsEpoch = start.CollectedAt
+		s.Tables[0] = base
+		s.Tables[0].SeqScan = scans - (w.cur.Queries[0].Calls - s.Queries[0].Calls)
+		s.Tables[0].SeqTupRead = s.Tables[0].SeqScan * base.NLiveTup
+		s.ObserveRelations(prev)
+		prev = s
+	}
+	delta, _, elapsed := w.cur.Tables[0].Activity(0)
+	if elapsed != span || delta.SeqScan != scans || delta.NTupIns != 0 {
+		t.Fatalf("expected %d scans since setup over %v, got %v: %+v", scans, span, elapsed, delta)
+	}
+	return w
+}
+
+func (w realWorkload) indexAgent(t *testing.T, pool *pgxpool.Pool, model Model,
+	opt *optimizer.Optimizer) (*Agent, *logSink) {
+	t.Helper()
+	a, logs := realAgent(t, pool, model, opt)
+	a.deps.Now = func() time.Time { return w.cur.CollectedAt }
+	return a, logs
+}
+
+// Replay the same proposal without the opening reading. The last five minutes
+// alone cannot verify an index or justify remembering a rejection.
+func (w realWorkload) shortOrderCase(t *testing.T, pool *pgxpool.Pool,
+	model *scriptedModel) (analyzer.TuningOutput, *logSink) {
+	t.Helper()
+	copySample := func(s *collector.Snapshot) *collector.Snapshot {
+		out := snapAt(s.CollectedAt, s.Queries, []collector.TableStats{s.Tables[0]}, s.Indexes)
+		out.System.RelationStatsEpoch = s.System.RelationStatsEpoch
+		return out
+	}
+	prev, cur := copySample(w.prev), copySample(w.cur)
+	prev.ObserveRelations(nil)
+	cur.ObserveRelations(prev)
+	if _, _, elapsed := cur.Tables[0].Activity(0); elapsed != 5*time.Minute {
+		t.Fatalf("expected five minutes of table observations, got %v", elapsed)
+	}
+	replay := &scriptedModel{turns: model.turns}
+	agent, logs := w.indexAgent(t, pool, replay, realOptimizer(t, pool))
+	out, err := agent.Tune(t.Context(), cur, prev)
+	if err != nil {
+		t.Fatalf("tune without opening counters: %v", err)
+	}
+	var rows int
+	err = pool.QueryRow(t.Context(), `SELECT count(*) FROM sage.optimizer_rejection
+		WHERE schema_name = $1`, w.schema).Scan(&rows)
+	if err != nil || rows != 0 {
+		t.Fatalf("missing opening counters: rejection memory rows = %d, %v", rows, err)
+	}
+	return out, logs
+}
+
 func TestAgentRealDB_VerifiedIndexWithRealHypoPG(t *testing.T) {
 	pool := tuningHistoryDB(t)
-	w := ordersWorkload(t, pool)
+	w := dailyOrdersWorkload(t, pool)
 	model := &scriptedModel{turns: []func([]llm.Message) (llm.ToolResult, error){
 		toolCall("explain", fmt.Sprintf(`{"queryid":%d}`, w.queryID)),
 		answer(fmt.Sprintf(`{"proposals":[{"type":"index_create","ddl":"CREATE INDEX `+
 			`CONCURRENTLY orders_customer_idx ON %s.orders (customer_id)",`+
 			`"evidence":["S1","R1"],"expected_change_pct":-50}]}`, w.schema))}}
-	agent, logs := realAgent(t, pool, model, realOptimizer(t, pool))
+	short, _ := w.shortOrderCase(t, pool, model)
+	held, ok := findingByCategory(short.Findings, optimizer.OptimizerCategory)
+	cost, _ := held.Detail["worth"].(*optimizer.Worth)
+	if !ok || held.Detail["what_if_verdict"] != optimizer.WhatIfUnverified ||
+		held.Detail["what_if_measured"] != 1 || held.Detail["hypopg_validated"] != false ||
+		cost == nil || cost.HoursSeen != 24 || cost.WriteMsPerDay != -1 {
+		t.Fatalf("expected measured plan with unknown writes, got %+v, worth %+v", held, cost)
+	}
+	agent, logs := w.indexAgent(t, pool, model, realOptimizer(t, pool))
 	out, err := agent.Tune(context.Background(), w.cur, w.prev)
 	if err != nil {
 		t.Fatalf("tune: %v", err)
@@ -145,7 +234,10 @@ func TestAgentRealDB_VerifiedIndexWithRealHypoPG(t *testing.T) {
 	if !ok {
 		t.Fatalf("findings = %+v logs %v", out.Findings, logs.lines)
 	}
-	if f.Detail["what_if_verdict"] != optimizer.WhatIfVerified {
+	cost, _ = f.Detail["worth"].(*optimizer.Worth)
+	if f.Detail["what_if_verdict"] != optimizer.WhatIfVerified ||
+		f.Detail["what_if_measured"] != 1 || f.Detail["hypopg_validated"] != true ||
+		cost == nil || cost.HoursSeen != 24 || cost.WriteMsPerDay != 0 {
 		t.Fatalf("HypoPG measured the index: %v", f.Detail)
 	}
 	pe, _ := f.Detail["predicted_effect"].(map[string]any)
@@ -169,7 +261,7 @@ func TestAgentRealDB_VerifiedIndexWithRealHypoPG(t *testing.T) {
 
 func TestAgentRealDB_RejectedIdeaIsRememberedAndNotRemeasured(t *testing.T) {
 	pool := tuningHistoryDB(t)
-	w := ordersWorkload(t, pool)
+	w := dailyOrdersWorkload(t, pool)
 	useless := fmt.Sprintf(`{"proposals":[{"type":"index_create","ddl":"CREATE INDEX `+
 		`CONCURRENTLY orders_created_idx ON %s.orders (created_at)","evidence":["S1"],`+
 		`"expected_change_pct":-30},{"type":"create_statistics","table":"%s.orders",`+
@@ -177,8 +269,12 @@ func TestAgentRealDB_RejectedIdeaIsRememberedAndNotRemeasured(t *testing.T) {
 		`"expected_change_pct":-20}]}`, w.schema, w.schema)
 	model := &scriptedModel{turns: []func([]llm.Message) (llm.ToolResult, error){
 		answer(useless), answer(useless)}}
+	_, shortLogs := w.shortOrderCase(t, pool, model)
+	if !shortLogs.contains(string(ReasonWhatIfRejected)) {
+		t.Fatalf("expected a measured rejection without memory: %v", shortLogs.lines)
+	}
 	opt := realOptimizer(t, pool)
-	agent, logs := realAgent(t, pool, model, opt)
+	agent, logs := w.indexAgent(t, pool, model, opt)
 	if _, err := agent.Tune(context.Background(), w.cur, w.prev); err != nil {
 		t.Fatalf("cycle 1: %v", err)
 	}
@@ -256,7 +352,8 @@ func seedOrdersHours(t *testing.T, pool *pgxpool.Pool, w realWorkload) {
 	w.prev.System.RelationStatsEpoch = w.cur.System.RelationStatsEpoch
 	tag, err := pool.Exec(t.Context(), `WITH history AS (
         INSERT INTO sage.query_rollup_coverage
-            (hour,sampled_exec_ms,sampled_queryids,epoch_breaks,dealloc_delta,snapshots,epoch_source)
+            (hour,sampled_exec_ms,sampled_queryids,epoch_breaks,
+             dealloc_delta,snapshots,epoch_source)
         SELECT date_trunc('hour',now(),'UTC')-h*interval '1 hour',60000,1,0,0,4,'recorded'
         FROM generate_series(1,24) h RETURNING hour)
         INSERT INTO sage.query_rollup_hourly
