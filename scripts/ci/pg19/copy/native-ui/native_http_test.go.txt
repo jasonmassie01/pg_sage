@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -191,7 +192,10 @@ func (h nativeHTTP) expected(body []byte) bool {
 		const want = "invalid upgrade target: target_major 19 must be above the server's major 19"
 		var failure map[string]string
 		return h.Status == 400 && h.nativeCounts == (nativeCounts{1, 1, 0}) &&
-			json.Unmarshal(body, &failure) == nil && len(failure) == 1 && failure["error"] == want
+			json.Unmarshal(body, &failure) == nil && len(failure) == 4 &&
+			failure["error"] == want && failure["code"] == "invalid_request" &&
+			failure["fix"] == "Change it and press Save again." &&
+			regexp.MustCompile("^[0-9a-f]{6}$").MatchString(failure["ref"])
 	default:
 		return h.Status == 200 && h.nativeCounts == (nativeCounts{}) &&
 			strings.HasSuffix(h.Path, "/history")
