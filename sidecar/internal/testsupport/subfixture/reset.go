@@ -1,4 +1,5 @@
-package testdb
+// Package subfixture prepares real logical replication counters in disposable test databases.
+package subfixture
 
 import (
 	"context"
@@ -98,8 +99,10 @@ func (s resetConflict) wait(ctx context.Context, query string, arg any) error {
 		if err := s.db.QueryRow(ctx, query, arg).Scan(&ready); err != nil || ready {
 			return err
 		}
-		if err := sleepCtx(ctx, 100*time.Millisecond); err != nil {
-			return err
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
 		}
 	}
 }
