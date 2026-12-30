@@ -39,6 +39,7 @@ var releaseTag = regexp.MustCompile(`^go1\.\d+$`)
 
 // vetStep matches a go vet invocation with -tags=list or -tags list.
 var vetStep = regexp.MustCompile(`go vet\s+-tags[=\s]([A-Za-z0-9_.,]+)`)
+var vetIndent = regexp.MustCompile(`(?m)^( *)go vet[ \t]+-tags[= \t]`)
 
 // CustomTags returns the sorted custom tags of one //go:build or
 // // +build line, excluding platform, release and toolchain tags.
@@ -128,6 +129,12 @@ func fileTags(path string) ([]string, error) {
 
 // VetTags returns the -tags list of the first go vet step in a workflow.
 func VetTags(workflow []byte) ([]string, error) {
+	// YAML removes the block's indentation. Bash then joins a backslash
+	// to the next line. Any additional space still ends the flag value.
+	if step := vetIndent.FindSubmatch(workflow); step != nil {
+		lf := bytes.ReplaceAll(workflow, []byte("\r\n"), []byte("\n"))
+		workflow = bytes.ReplaceAll(lf, []byte("\\\n"+string(step[1])), nil)
+	}
 	m := vetStep.FindSubmatch(workflow)
 	if m == nil {
 		return nil, fmt.Errorf("no tagged vet step (go vet -tags=...) in the CI workflow")
