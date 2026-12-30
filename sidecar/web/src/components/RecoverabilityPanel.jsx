@@ -122,6 +122,14 @@ function failureMessage({ latest, reason }) {
   return 'A restore failed. Check the drill log and test a fresh copy.'
 }
 
+function RestoreForecast({ estimate }) {
+  if (estimate?.samples !== 5) return null
+  const { seconds, explanation } = estimate
+  if (!Number.isFinite(seconds) || seconds <= 0) return null
+  if (typeof explanation !== 'string' || !explanation.trim()) return null
+  return <p className="text-sm">{explanation.trim()}</p>
+}
+
 function PanelBody({ data, database, stale }) {
   if ([data, data?.latest, data?.last_pass].some(row =>
     row?.database != null && row.database !== database)) {
@@ -156,6 +164,7 @@ function PanelBody({ data, database, stale }) {
         before relying on recovery.
       </p>}
       <LastDrill drill={shown} priorPass={priorPass} summary={summary} />
+      {status === STATUS.passed && <RestoreForecast estimate={data.next_restore} />}
       <IsolationLine isolation={data?.isolation} />
       {data?.next_full_copy_cost_label && (
         <div data-testid="recoverability-cost" className="text-xs" style={muted}>
