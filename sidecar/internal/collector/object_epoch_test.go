@@ -35,6 +35,11 @@ func TestObjectEpochCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertObjectResetRows(t, rows, stamp)
+}
+
+func assertObjectResetRows(t *testing.T, rows []IndexStats, stamp *time.Time) {
+	t.Helper()
 	found := map[string]bool{}
 	for _, row := range rows {
 		if row.RelName != "ev_t" {
