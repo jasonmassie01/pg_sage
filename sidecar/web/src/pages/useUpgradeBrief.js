@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useAPI } from '../hooks/useAPI'
 import { apiGet } from '../lib/api'
+import { publisherMatches } from './UpgradePublisherCheck'
 
 async function readBrief(url, { signal }) {
   const controller = new AbortController()
@@ -53,6 +54,9 @@ export function useUpgradeBrief(database, major, target, inventoryStale) {
   if (!versions || b.requested_database !== database || (!versions.length && (major || target)) ||
     (major && b.target.major !== Number(major)) || (b.target_database || '') !== target) {
     return { error: error || 'The result did not match this database or version.', refetch }
+  }
+  if (versions.length && !publisherMatches(b)) {
+    return { error: error || 'The publisher check does not match this plan. Check again.', refetch }
   }
   return { result: b, error, refetch, refreshing, versions }
 }

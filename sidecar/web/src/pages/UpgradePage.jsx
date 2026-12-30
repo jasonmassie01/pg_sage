@@ -1,28 +1,14 @@
 import { useState } from 'react'
 import { useUpgradeBrief } from './useUpgradeBrief'
+import { CopyHelp, CurrentVersion, Support } from './UpgradeVersion'
+import { UpgradePublisher } from './UpgradePublisher'
+import { publisherStep, reviewPublisher } from './UpgradePublisherCheck'
 import { aliasProblem } from './databases/databaseAlias'
 import { clusterStatus } from './upgradeCluster'
 import { objectStatus } from './upgradeObjects'
 import { settingsStatus } from './upgradeSettings'
 
 const rows = section => Array.isArray(section?.items) ? section.items : []
-
-function Support({ source, database }) {
-  const end = new Date(source.support?.ends)
-  const { status, provider } = source.support || {}
-  const version = source.major + (source.version_num ? '.' + source.version_num % 10000 : '')
-  let message = 'pg_sage does not know the end date for this host.'
-  if (Number.isFinite(end.getTime())) {
-    const date = end.toLocaleDateString('en-GB', {
-      day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC',
-    })
-    if (status === 'ended') message = ['rds', 'aurora'].includes(provider)
-      ? `Normal support ended on ${date}. Check your host’s extended support charges.`
-      : `Version ${source.major} has had no fixes since ${date}.`
-    if (status === 'supported') message = `Version ${source.major} gets fixes until ${date}.`
-  }
-  return <p>{database} runs Postgres {version}. {message}</p>
-}
 
 function Missing({ section, name }) {
   if (section?.state === 'known') return null
@@ -149,6 +135,10 @@ function blockersCleared(result, cluster, objects) {
 }
 
 function ClearSummary({ result, cluster }) {
+  if (reviewPublisher(result)) {
+    const review = needsSettings(result) ? 'publisher writes and settings' : 'publisher writes'
+    return <p>No confirmed blockers. Review {review} before copying.</p>
+  }
   if (cluster) return <p>{cluster.recheck ? 'Earlier' : 'The'} checks for
     {' '}{result.requested_database} found no blockers.
     {needsSettings(result) && ' Review the settings before copying them.'}</p>
@@ -212,6 +202,9 @@ function Blockers({ result, cluster, objects, clear, refetch }) {
     {Array.isArray(checks) && checks.map(key => {
       if (key === 'cluster_settings' || (objects && key === 'pg19_objects')) return null
       if (key === 'U6') return null
+      if (key === 'U1' && cluster && !result.replica_identity) {
+        return <p key={key}>Unverified checks include U1.</p>
+      }
       if (key === 'U2' && rows(result.extension_path).length) {
         return <p key={key}>Confirm extension compatibility on the intended deployment.</p>
       }
@@ -315,9 +308,11 @@ function ObjectEvidence({ objects, database }) {
 }
 
 function Care({ result, cluster, objects }) {
+  const gaps = result.blockers?.unknown_checks ?? []
   const { extension_path: ext, slot_plan: tools, collation_reindex: indexes } = result
   return <div className="rounded border p-4 space-y-2">
     <h3 className="font-semibold">What needs care</h3>
+    <UpgradePublisher check={result.replica_identity} />
     <Settings result={result} />
     <ObjectEvidence objects={objects} database={result.requested_database} />
     <Missing section={ext} name="extensions" />
@@ -328,7 +323,8 @@ function Care({ result, cluster, objects }) {
     <Replication result={result} />
     <TextRisks plan={indexes} />
     {result.query_time_share && <Missing section={result.query_time_share} name="query time" />}
-    {!objects && !needsSettings(result) &&
+    {Array.isArray(gaps) && !gaps.includes('U1') && !reviewPublisher(result) &&
+      !objects && !needsSettings(result) &&
       !rows(ext).length && !rows(tools).length && !rows(indexes).length &&
       !indexes?.stored?.length && !hasTextReview(indexes) && !hasDrift(indexes) &&
       <p>{cluster ? 'No local objects were listed for review.'
@@ -338,9 +334,19 @@ function Care({ result, cluster, objects }) {
 
 // A stored checklist can predate the structured incomplete-check fields.
 // Only repeat its clean summary when all of the current evidence agrees.
-function stepDetail(step, cluster, clear, settings) {
+function stepDetail(step, cluster, clear, result) {
   if (step.step !== 'resolve_blockers') return step.detail
+  const { settings, replica_identity: check, blockers } = result
+  if (reviewPublisher(result)) {
+    if (!cluster && !settings.incomplete) return publisherStep(step.detail, check)
+    const prior = settings.reason && step.detail.includes(settings.reason) ? settings.reason : ''
+    return publisherStep(prior, check)
+  }
   if (cluster || settings.incomplete) {
+    const gaps = blockers?.unknown_checks
+    if (!check && Array.isArray(gaps) && gaps.includes('U1')) {
+      return 'Verify U1. Resolve the issues above and run the checks again.'
+    }
     if (clear && cluster.recheck) {
       return 'Complete the missing checks before you rehearse on a full copy.'
     }
@@ -363,36 +369,10 @@ function Steps({ result, cluster, clear }) {
         <strong>{step.step === 'post_upgrade' ? 'Afterwards' : step.title}</strong>
         {' · '}{step.step === 'post_upgrade' || step.owner === 'operator' ? 'You' : step.owner}
         <p className="whitespace-pre-wrap break-words">
-          {stepDetail(step, cluster, clear, result.settings)}
+          {stepDetail(step, cluster, clear, result)}
         </p>
       </li>)}</ol>
   </div>
-}
-
-function CurrentVersion({ result, database }) {
-  const { newest_offered_major: offered, community_major: community } = result
-  if (offered > 0 && offered < community) {
-    return <p>Your provider offers upgrades through Postgres {offered}.
-      The newest community release known to pg_sage is Postgres {community}.</p>
-  }
-  if (result.source.major > result.newest_major) {
-    return <p>This version is newer than pg_sage can assess. No upgrade checks ran.</p>
-  }
-  return <p>{database} runs the newest version that pg_sage knows.</p>
-}
-
-function CopyHelp({ result }) {
-  const { provider, source, method } = result
-  if (provider !== 'self-managed' || method !== 'pg_upgrade' ||
-      source.major < 14 || source.major > 18) return null
-  return <details className="rounded border p-4 space-y-2 [overflow-wrap:anywhere]">
-    <summary className="cursor-pointer font-semibold">Check an isolated copy</summary>
-    <p>On the host running a stable source copy, use a private Unix socket with TCP disabled.
-      Keep applications disconnected. Start with <code>pg_sage upgrade-copy --help</code>.</p>
-    <p>Add <code>--runbook</code> to the read-only scan for shared settings, text risks
-      and rehearsal steps. Check role defaults separately. The scan does not run an upgrade.</p>
-    <p>Rehearse the full upgrade and test fallback before accepting new writes.</p>
-  </details>
 }
 
 function Results({ result: brief, refetch, stale }) {

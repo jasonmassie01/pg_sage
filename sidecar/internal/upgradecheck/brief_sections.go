@@ -26,6 +26,9 @@ func newBrief(rep Report, f briefFacts, opts BriefOptions) Brief {
 			Support: supportState(provider, rep.SourceMajor, now)},
 		Target: BriefVersion{Major: rep.Target.Major,
 			Support: supportState(provider, rep.Target.Major, now)}}
+	if c, ok := rep.Check("U1"); ok {
+		b.ReplicaIdentity = &c
+	}
 	if c, ok := rep.Check("U6"); ok {
 		b.Settings = &c
 	}

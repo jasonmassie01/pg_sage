@@ -10,8 +10,8 @@ import (
 
 // U1: a table logical replication cannot identify rows of. Blue/green and
 // logical upgrades replicate every table, and UPDATE/DELETE on such a
-// table fails on the publisher; pg_upgrade copies it as it is. REPLICA
-// IDENTITY FULL or USING INDEX identifies rows, so those tables pass;
+// table can fail on the publisher. pg_upgrade can still copy the rows.
+// A separate publication read checks for incompatible columns under FULL.
 // REPLICA IDENTITY NOTHING identifies none, even on a table with a
 // primary key. PostgreSQL can keep relreplident='i' even after its
 // selected index disappears. A different primary key does not take over.
@@ -43,28 +43,52 @@ ORDER BY 1
 LIMIT $1`
 
 func checkIdentity(ctx context.Context, q pgx.Tx, in input) (Check, error) {
-	rows, total, err := collect(ctx, q, []string{"table", "replica_identity"}, identitySQL)
-	if err != nil {
-		return Check{}, err
+	base, missing, baseErr := readPart(ctx, q, []string{"table", "replica_identity"}, identitySQL)
+	var published []Row
+	var affected int
+	var pubErr error
+	if in.src.major >= 15 {
+		cols := []string{"table", "replica_identity", "cause"}
+		published, affected, pubErr = readPart(ctx, q, cols, fullPublicationSQL(in.src.major))
 	}
-	out := Check{Rows: rows, Total: total, Status: Pass,
-		Reason: "every replicated table has a replica identity logical replication " +
-			"can use"}
-	if total == 0 {
-		return out, nil
+	out := Check{Rows: sampleSources(base, published), Total: missing + affected, Status: Pass}
+	if out.Total > 0 {
+		out.Status = Block
+		impact := "This plan needs to replicate updates and deletes."
+		if in.target.Method == PGUpgrade {
+			out.Status = Warn
+			impact = "pg_upgrade can copy the data as is."
+		}
+		if affected > 0 {
+			out.Title = "Publisher writes at risk"
+		}
+		out.Reason = publisherAdvice(missing, affected, impact)
 	}
-	if in.target.Method == PGUpgrade {
-		out.Status = Warn
-		out.Reason = fmt.Sprintf("%d tables have no replica identity logical replication "+
-			"can use. pg_upgrade copies them as they are, but a blue/green or logical "+
-			"upgrade would stop at them. "+identityAdvice, total)
-		return out, nil
+	if baseErr != nil {
+		out.gap("Could not check table identities. Verify them on a copy.", baseErr)
 	}
-	out.Status = Block
-	out.Reason = fmt.Sprintf("%d tables have no replica identity logical replication "+
-		"can use. A %s upgrade replicates them logically and stops at its prechecks. "+
-		identityAdvice, total, in.target.Method)
+	if pubErr != nil {
+		out.gap("Could not check FULL against publication columns. Review them on a copy.", pubErr)
+	}
+	if out.Status == Pass {
+		out.Reason = "No replica identity issue found on the tables checked."
+	}
 	return out, nil
+}
+
+func publisherAdvice(missing, affected int, impact string) string {
+	var reason string
+	if missing > 0 {
+		reason = "No usable replica identity on " + plural(missing, "table") + ". " +
+			identityAdvice + " "
+	}
+	if affected > 0 {
+		reason += "Publication columns conflict with FULL on " + plural(affected, "table") + ". " +
+			"Review the listed operations and which columns the receiver needs. "
+	}
+	return reason + impact +
+		" If a publication includes UPDATE or DELETE, those writes can fail on the publisher " +
+		"even when INSERT succeeds. Test the intended publication and row identity on a copy."
 }
 
 const identityAdvice = "Check for REPLICA IDENTITY NOTHING or a missing identity index. " +

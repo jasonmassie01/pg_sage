@@ -221,6 +221,8 @@ type Brief struct {
 	ExtensionPath    ExtensionSection `json:"extension_path"`
 	SlotPlan         SlotSection      `json:"slot_plan"`
 	CollationReindex ReindexSection   `json:"collation_reindex"`
+	// ReplicaIdentity preserves named publisher risks, including warnings.
+	ReplicaIdentity *Check `json:"replica_identity,omitempty"`
 	// Settings retains U6 evidence, including warnings on earlier targets.
 	Settings *Check `json:"settings,omitempty"`
 	// Preserve the object sample and read gaps across brief history.
