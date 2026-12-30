@@ -265,10 +265,14 @@ func TestCachePressureSharedAndExclusive(t *testing.T) {
 	isolated.measure(t, ctx)
 }
 GO
-run_program ./internal/collector collector -race -run '^TestCachePressureSharedAndExclusive$'
+checks='TestCachePressureSharedAndExclusive|TestCollectQueries_TextReadsFollowTheCache'
+checks+='|TestLatestSnapshot_ReadersDuringCycles'
+run_program ./internal/collector collector -race -run "^($checks)$"
 jq -r 'select(.Action=="output" and (.Output|contains("CACHE_RESULT "))) | .Output' \
   "$RUNNER_TEMP/collector.jsonl" | sed -E 's/^.*CACHE_RESULT /CACHE_RESULT /' |
   grep '^CACHE_RESULT ' || status=1
 jq -es 'any(.[]; .Action=="pass" and .Test=="TestCachePressureSharedAndExclusive")
+  and any(.[]; .Action=="pass" and .Test=="TestLatestSnapshot_ReadersDuringCycles")
+  and any(.[]; .Action=="pass" and .Test=="TestCollectQueries_TextReadsFollowTheCache")
   and all(.[]; .Action!="skip" and .Action!="fail")' "$out/collector.jsonl" >/dev/null || status=1
 exit "$status"
