@@ -17,12 +17,12 @@ import (
 const backlogSQL = `/* pg_sage */ WITH work AS (
  SELECT a.pid, (extract(epoch FROM a.query_start)*1000000)::bigint AS started,
         floor(extract(epoch FROM now()-a.query_start))::int AS seconds,
-        a.application_name, coalesce(a.query_id,0) AS statement_id
+        a.application_name, coalesce(a.query_id,0) AS statement_id,
+        a.wait_event_type IS NOT NULL AND a.wait_event_type <> 'IO' AS waiting
  FROM pg_catalog.pg_stat_activity a
  WHERE a.datname = current_database() AND a.backend_type = 'client backend'
    AND a.state = 'active' AND a.pid <> pg_backend_pid()
    AND a.query_start <= now() - interval '1 minute'
-   AND (a.wait_event_type IS NULL OR a.wait_event_type = 'IO')
    AND a.application_name !~* '(pg_sage|pg_dump|pg_basebackup|pg_restore|patroni)'
    AND a.query !~* '(?x)^\s*(CREATE\s+(UNIQUE\s+)?(INDEX|MATERIALIZED\s+VIEW)|REFRESH|VACUUM|
                        REINDEX|CLUSTER|COPY)\M'
@@ -48,11 +48,12 @@ const backlogSQL = `/* pg_sage */ WITH work AS (
 SELECT CASE WHEN EXISTS (SELECT FROM pg_catalog.pg_stat_activity
  WHERE datname = current_database() AND backend_type = 'client backend' AND state IS NULL)
  THEN -1 ELSE 0 END, 0::bigint, 0, '', '', CASE WHEN $1 AND NOT pg_is_in_recovery()
- THEN 0::bigint ELSE -1::bigint END, NULL::text, 0::bigint
-UNION ALL (SELECT pid, started, seconds, '', '', 0, application_name, statement_id
- FROM work WHERE NOT EXISTS (SELECT FROM blockers b WHERE b.pid = work.pid)
- ORDER BY started, pid LIMIT 101)
-UNION ALL SELECT 0, 0, 0, slot, coalesce(pos,''), coalesce(retained,-1), NULL, 0 FROM backlog`
+ THEN 0::bigint ELSE -1::bigint END, NULL::text, 0::bigint, false
+UNION ALL (SELECT pid, started, seconds, '', '', 0, application_name, statement_id,
+ waiting OR EXISTS (SELECT FROM blockers b WHERE b.pid = work.pid)
+ FROM work ORDER BY started, pid LIMIT 101)
+UNION ALL SELECT 0, 0, 0, slot, coalesce(pos,''), coalesce(retained,-1), NULL, 0, false
+ FROM backlog`
 
 type backlogSample struct {
 	pid, seconds      int
@@ -217,7 +218,7 @@ func readBacklog(ctx context.Context, pool *pgxpool.Pool, owner bool) ([]backlog
 	for rows.Next() {
 		var s backlogSample
 		if err := rows.Scan(&s.pid, &s.started, &s.seconds, &s.slot, &s.position,
-			&s.retained, &s.application, &s.queryID); err != nil {
+			&s.retained, &s.application, &s.queryID, &s.unknown); err != nil {
 			return nil, err
 		}
 		samples = append(samples, s)
@@ -231,7 +232,8 @@ func (w *BacklogWatch) group(rows []backlogSample, now time.Time) (BacklogBatch,
 		q, slot := w.observe(row, now)
 		switch {
 		case row.pid > 0:
-			// Losing history cannot prove a still-present statement has finished.
+			// A waiter or blocker is still present. Neither it nor a missing
+			// baseline counts as a completed statement.
 			q.Known = q.Active
 			queries.add(q)
 		case row.slot != "":
