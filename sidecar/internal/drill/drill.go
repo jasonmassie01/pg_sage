@@ -180,8 +180,7 @@ func (d Drill) Run(ctx context.Context) (Result, error) {
 // restoreAndCheck creates the clone, checks it and destroys it. The
 // destroy is deferred, so it runs whatever the checks do.
 func (d Drill) restoreAndCheck(ctx context.Context, res *Result) error {
-	src, err := readSource(ctx, d.Source, d.Budget.StatementTimeout,
-		d.ProviderName == clone.CommandAdapter)
+	src, err := d.readSource(ctx, res.RequestedAt)
 	if err != nil {
 		return err
 	}
@@ -251,8 +250,8 @@ func (d Drill) destroy(ctx context.Context, cl clone.Clone, receipt int64) {
 }
 
 // rpoSeconds is the recovery point minus the newest marker on the clone;
-// false when no marker was found. A marker after the recovery point (clock
-// skew) is 0.
+// false when no marker was found. A marker within a truncated recovery
+// second has a zero interval. readClone rejects larger clock discrepancies.
 func rpoSeconds(recoveryPoint, marker time.Time) (float64, bool) {
 	if marker.IsZero() || recoveryPoint.IsZero() {
 		return 0, false

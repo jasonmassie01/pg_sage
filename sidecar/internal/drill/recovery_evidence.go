@@ -48,10 +48,15 @@ func restoredDatabase(src, copy restoreOrigin) Invariant {
 	return inv
 }
 
-func backupAge(start, ready, point time.Time, limit time.Duration) Invariant {
+func backupLimit(limit time.Duration) time.Duration {
 	if limit == 0 {
-		limit = config.BackupConfig{}.MaxAge()
+		return config.BackupConfig{}.MaxAge()
 	}
+	return limit
+}
+
+func backupAge(start, ready, point time.Time, limit time.Duration) Invariant {
+	limit = backupLimit(limit)
 	inv := Invariant{Name: "backup_age", Status: StatusFail}
 	switch {
 	case start.IsZero() || ready.IsZero() || ready.Before(start) || limit < 0:

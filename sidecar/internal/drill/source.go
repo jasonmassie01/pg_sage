@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pg-sage/sidecar/internal/clone"
 )
 
 // The invariant queries. Every one is read-only and runs inside a READ
@@ -75,6 +77,7 @@ type sourceFacts struct {
 	// sageMarker: sage.snapshots lives in the source database, so its
 	// newest collected_at on the clone is the latest committed marker.
 	sageMarker bool
+	markerDue  *time.Time
 }
 
 // readOnly runs fn in a READ ONLY transaction bounded by timeout, in UTC
@@ -113,11 +116,10 @@ func scanTables(rows pgx.Rows) ([]tableInfo, error) {
 
 // readSource reads the source's 20 largest tables and whether the sage
 // schema lives there.
-func readSource(ctx context.Context, pool *pgxpool.Pool, timeout time.Duration, identify bool) (
-	sourceFacts, error) {
+func (d Drill) readSource(ctx context.Context, requested time.Time) (sourceFacts, error) {
 	var facts sourceFacts
-	err := readOnly(ctx, pool, timeout, func(tx pgx.Tx) error {
-		if identify {
+	err := readOnly(ctx, d.Source, d.Budget.StatementTimeout, func(tx pgx.Tx) error {
+		if d.ProviderName == clone.CommandAdapter {
 			origin, err := readOrigin(ctx, tx)
 			if err != nil {
 				return err
@@ -131,8 +133,21 @@ func readSource(ctx context.Context, pool *pgxpool.Pool, timeout time.Duration, 
 		if facts.tables, err = scanTables(rows); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `/* pg_sage restore_drill v1 */
+		err = tx.QueryRow(ctx, `/* pg_sage restore_drill v1 */
 			SELECT to_regclass('sage.snapshots') IS NOT NULL`).Scan(&facts.sageMarker)
+		if err != nil || !facts.sageMarker {
+			return err
+		}
+		// A quiet source may have no recent marker. Only require one we saw before
+		// the allowed recovery window. Operator queries still run on the clone only.
+		cutoff := requested.Add(-backupLimit(d.Invariants.MaxBackupAge))
+		err = tx.QueryRow(ctx, `/* pg_sage restore_drill v1 */
+			SELECT max(collected_at) FROM sage.snapshots WHERE collected_at <= $1`,
+			cutoff).Scan(&facts.markerDue)
+		if err != nil {
+			return fmt.Errorf("read source backup marker: %w", err)
+		}
+		return nil
 	})
 	if err != nil {
 		return sourceFacts{}, fmt.Errorf("read source catalog: %w", err)

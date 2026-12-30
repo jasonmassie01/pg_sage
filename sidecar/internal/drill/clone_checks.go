@@ -46,15 +46,7 @@ func readClone(ctx context.Context, pool *pgxpool.Pool, src sourceFacts, inv Inv
 		probeTables(ctx, tx, src, &facts)
 		sampleTables(ctx, tx, src, recoveryPoint, &facts)
 		readMarker(ctx, tx, src, inv, &facts)
-		if facts.markerStatus == StatusPass && facts.marker.After(recoveryPoint) {
-			facts.marker = time.Time{}
-			facts.markerStatus = StatusFail
-			facts.markerReason = "Check the restored marker against the backup clock."
-			if recoveryPoint.IsZero() {
-				facts.markerStatus = StatusUnknown
-				facts.markerReason = "No recovery point to compare with the marker."
-			}
-		}
+		facts.checkMarker(src.markerDue, recoveryPoint)
 		return nil
 	})
 	if err != nil {
@@ -193,5 +185,26 @@ func readMarker(ctx context.Context, tx pgx.Tx, src sourceFacts, inv Invariants,
 	default:
 		facts.marker, facts.markerStatus = at.UTC(), StatusPass
 		facts.markerReason = what + " " + at.UTC().Format(time.RFC3339)
+	}
+}
+
+// A command that reports whole seconds can truncate the marker's fractional second.
+func (f *cloneFacts) checkMarker(due *time.Time, point time.Time) {
+	if f.markerStatus == StatusFail {
+		return
+	}
+	switch {
+	case point.IsZero():
+		f.marker = time.Time{}
+		f.markerStatus = StatusUnknown
+		f.markerReason = "No recovery point to compare with the marker."
+	case f.marker.After(point) && !f.marker.Truncate(time.Second).Equal(point):
+		f.marker = time.Time{}
+		f.markerStatus = StatusFail
+		f.markerReason = "Check the restored marker against the backup clock."
+	case due != nil && f.marker.Before(*due):
+		f.markerStatus = StatusFail
+		f.markerReason = "The copy lacks a source marker due by " +
+			due.UTC().Format(time.RFC3339Nano) + ". Check the backup job and restore a fresh copy."
 	}
 }
