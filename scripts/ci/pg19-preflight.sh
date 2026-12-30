@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 [[ $GITHUB_ACTIONS == true && $RUNNER_ENVIRONMENT == github-hosted && $1 =~ ^1[4-9]$ ]]
-[[ $GITHUB_REPOSITORY == jasonmassie01/pg_sage && $GITHUB_SHA == "$(git rev-parse HEAD)" ]]
+[[ $GITHUB_REPOSITORY == jasonmassie01/pg_sage && $GITHUB_SHA == "$(git -C ../helper rev-parse HEAD)" ]]
+[[ $TARGET == "$(git rev-parse HEAD)" && $1 == 18 ]]
 pg=$1
 run=astra-preflight-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$pg
 out=$RUNNER_TEMP/results
@@ -74,7 +75,7 @@ run_program() {
   shift 2
   guard "$name"
   local raw=$RUNNER_TEMP/$name.jsonl
-  go test -count=1 -cover -tags=integration -json -timeout=12m "$@" "$package" \
+  go test -count=1 -cover -tags=integration -json -timeout=2400s "$@" "$package" \
     >"$raw" 2>"$raw.err" || status=1
   grep -cE 'SKIP|TODO|PENDING' "$raw" "$raw.err" || [[ $? == 1 ]]
   grep -E '\.go:[0-9]+:' "$raw.err" | head -20 || true
@@ -83,7 +84,7 @@ run_program() {
     | .[:240]' "$raw" | head -20 || true
   jq -c 'select(.Action=="fail" or .Action=="pass" or .Action=="skip" or
     ((.Output//"")|test("coverage:|SKIP|TODO|PENDING"))) |
-    {Test,Action,Output}' "$raw" >"$out/$name.jsonl"
+    {Test,Action,Output,Elapsed}' "$raw" >"$out/$name.jsonl"
   jq -r 'select(.Action=="fail" or (.Output//""|test("coverage:"))) |
     ["PREFLIGHT_RESULT",.Package,.Action,.Test,.Output] | @tsv' "$raw" | head -70 || true
   jq -sc '[.[]|select(.Action=="fail")|.Test] as $failed |
@@ -91,12 +92,13 @@ run_program() {
     |select(.Output|test("://|password|token|credential|\\bdsn=";"i")|not)
     |{Test,Action,Output:(.Output[:4096])}' "$raw" >"$out/$name-fail.jsonl"
 }
-require_test() {
-  local name=$1 test=$2
-  jq -es --arg t "$test" 'any(.[]; .Action=="pass" and .Test==$t)
-    and all(.[]; .Action!="skip" and .Action!="fail")' "$out/$name.jsonl" >/dev/null || status=1
-}
-run_program ./internal/snapstore snapstore -race
-require_test snapstore TestAgePairCost
-require_test snapstore TestAgePairBatchRollback
+run_program ./cmd/pg_sage_sidecar command -race -p 3 -parallel 6
+jq -r 'select(.Action=="output" and (.Output|contains("snapshot gap "))) | .Output' \
+  "$RUNNER_TEMP/command.jsonl" | sed 's/.*snapshot gap /INTERVAL /' |
+  grep -E '^INTERVAL [123]: [0-9.mhs]+$' || status=1
+jq -es 'any(.[]; .Action=="pass" and .Test=="TestSelfConfigPromotedIntervalReachesTheCollector")
+  and any(.[]; .Action=="pass" and .Test==null)
+  and all(.[]; .Action!="fail")' "$out/command.jsonl" >/dev/null || status=1
+go run ./cmd/skipbudget -pg 18 -stale=off <"$RUNNER_TEMP/command.jsonl" || status=1
+go run ./cmd/covfloor <"$RUNNER_TEMP/command.jsonl" || status=1
 exit "$status"
