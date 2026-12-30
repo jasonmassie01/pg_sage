@@ -194,7 +194,8 @@ function actionText(item, extensions) {
   return item.check + ' ' + item.title + ' (' + count + ')'
 }
 
-function resolutionEvidence(result, detail) {
+function resolutionEvidence(result, detail, full = false) {
+  if (full && result.blockers.state === 'unknown') detail = 'Checks incomplete. ' + detail
   const { pg19_objects: objects, cluster_settings: cluster, target_availability: provider } = result
   const missing = result.blockers.unknown_checks ?? []
   if (objects && (missing.includes('pg19_objects') || objects.totals?.database_oid > 0)) {
@@ -203,6 +204,12 @@ function resolutionEvidence(result, detail) {
     detail = 'Before pg_upgrade copies the data, replace affected btree_gist network indexes. ' +
       'First test native inet_ops with your queries and constraints on a copy. ' +
       'REINDEX cannot change the operator class. ' + detail
+  }
+  const settings = result.settings
+  const rows = settings?.rows ?? []
+  if (full && settings?.status === 'warn' && rows.some(startup) &&
+      !rows.some(row => row.name === lockName)) {
+    detail = detail.replace(/\.$/, '') + '. ' + settings.reason
   }
   if (cluster && (cluster.status !== 'pass' || missing.includes('cluster_settings'))) {
     detail = detail.replace(/\.$/, '') + '. ' + cluster.reason
@@ -221,9 +228,12 @@ function resolutionMatches(result) {
   if (item && settings && item.title !== settings.title) return false
   const actions = rows.map(row => actionText(row, items(extensions)))
   const first = checklist[0].detail
+  const matches = expected =>
+    matchesResolution(first, resolutionEvidence(result, expected, true)) ||
+    matchesResolution(first, resolutionEvidence(result, expected))
   if (blockers.state === 'known') {
     const expected = actions.join('; ') || 'no blockers found'
-    return !missing.length && matchesResolution(first, resolutionEvidence(result, expected))
+    return !missing.length && matches(expected)
   }
   if (blockers.state !== 'unknown' || !missing.length || !text(reason) ||
       !reason.startsWith('Verify ') || !reason.endsWith(' before upgrading.')) return false
@@ -240,7 +250,7 @@ function resolutionMatches(result) {
     if (!clause.some(term => term === 'U6' || term === 'U6 ' + settings.title)) return false
   }
   const expected = reason + (actions.length ? ' Resolve ' + actions.join(', ') + '.' : '')
-  return matchesResolution(first, resolutionEvidence(result, expected))
+  return matches(expected)
 }
 
 const defaults = ['role', 'database', 'role in database']

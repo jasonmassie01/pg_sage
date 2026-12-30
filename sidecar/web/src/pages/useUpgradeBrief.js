@@ -73,7 +73,7 @@ export function useUpgradeBrief(database, choices, history, inventoryStale) {
   if (versions.length && !consistentTables(b)) {
     return { error: error || 'The publisher table check does not match this plan. Check again.' }
   }
-  if (versions.length && !consistentSettings(b)) {
+  if (!consistentSettings(b)) {
     return { error: error || 'The settings check does not match this plan. Check again.' }
   }
   return { result: b, error, refetch, refreshing, versions }
