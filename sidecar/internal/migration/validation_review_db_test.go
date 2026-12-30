@@ -31,7 +31,8 @@ func validationOrders(t *testing.T) (*pgxpool.Pool, int) {
 	t.Helper()
 	pool, ctx := requireDB(t)
 	var version int
-	if err := pool.QueryRow(ctx, "SHOW server_version_num").Scan(&version); err != nil {
+	versionSQL := "SELECT current_setting('server_version_num')::int"
+	if err := pool.QueryRow(ctx, versionSQL).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
