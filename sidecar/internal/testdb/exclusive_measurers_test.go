@@ -108,6 +108,8 @@ var exclusiveMeasurers = []exclusiveMeasurer{
 		[]string{"newHideFixture", "hypopgSessionPool", "connectTestDB"}},
 	{"internal/sre", "TestStatementExplainer_RefusesWritesAndNeverRunsThem",
 		[]string{"liveStore"}},
+	{"internal/sre", "TestStatementExplainer_StaysFastWithManyLongStatements",
+		[]string{"liveStore"}},
 	{"internal/sre/probes", "TestCatalog_ReplicationProbesOnAPrimaryWithoutReplicas",
 		[]string{"livePool"}},
 	{"internal/sre/probes", "TestCatalog_WALRunwayReadsPositionAndSettings",

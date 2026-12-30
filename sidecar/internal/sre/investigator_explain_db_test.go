@@ -109,11 +109,17 @@ func TestStatementExplainer_ExplainsAReadStatementPlanOnly(t *testing.T) {
 	}
 }
 
-func TestStatementExplainer_RefusesWritesAndNeverRunsThem(t *testing.T) {
-	// The explainer rechecks the ID after the snapshot. Shared server eviction
-	// can turn this into an unknown-statement test before it sees the DELETE.
-	dsn := testdb.Exclusive(t, "keep the write statement visible between both pgss reads")
+// The explainer rechecks the ID on every call. Eviction by another database
+// after the snapshot would exercise the unknown-statement path instead.
+func explainSnapshotPool(t *testing.T) (*pgxpool.Pool, context.Context) {
+	t.Helper()
+	dsn := testdb.Exclusive(t, "keep the statement visible across pg_stat_statements reads")
 	_, pool, ctx := liveStoreOn(t, DefaultLimits(), dsn)
+	return pool, ctx
+}
+
+func TestStatementExplainer_RefusesWritesAndNeverRunsThem(t *testing.T) {
+	pool, ctx := explainSnapshotPool(t)
 	tbl := explainTable(t, ctx, pool)
 	id, texts := statementSnapshot(t, ctx, pool, "DELETE FROM "+tbl+" WHERE id = 999999",
 		"DELETE FROM "+tbl)

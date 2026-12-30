@@ -246,7 +246,7 @@ func explainerReads(t *testing.T, ctx context.Context, pool *pgxpool.Pool) []str
 }
 
 func TestStatementExplainer_StaysFastWithManyLongStatements(t *testing.T) {
-	_, pool, ctx := liveStore(t, DefaultLimits())
+	pool, ctx := explainSnapshotPool(t)
 	tbl := explainTable(t, ctx, pool)
 	fillStatements(t, ctx, pool, 3000)
 	id, texts := statementSnapshot(t, ctx, pool, "SELECT v FROM "+tbl+" WHERE id = $1",
