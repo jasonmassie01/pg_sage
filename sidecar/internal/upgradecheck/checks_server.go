@@ -156,6 +156,9 @@ type removedSetting struct {
 	note    string
 }
 
+const escapeWarningNote = "removed in PostgreSQL 19. Reset the setting " +
+	"even when its value is on."
+
 // removedSettings is from each major's release notes ("Migration to
 // Version N"), read 2026-11-12 and updated for 19 on 2026-12-28.
 var removedSettings = []removedSetting{
@@ -170,8 +173,7 @@ var removedSettings = []removedSetting{
 	{"db_user_namespace", 17, "removed in PostgreSQL 17"},
 	{"io_workers", 19, "removed in PostgreSQL 19. Remove it before startup and " +
 		"review io_min_workers and io_max_workers on the target."},
-	{"escape_string_warning", 19, "removed in PostgreSQL 19. Reset the setting " +
-		"even when its value is on."},
+	{"escape_string_warning", 19, escapeWarningNote},
 }
 
 // U6: non-default settings the target no longer accepts.

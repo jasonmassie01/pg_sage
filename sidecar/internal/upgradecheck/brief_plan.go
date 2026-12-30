@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/pg-sage/sidecar/internal/pgversion"
 )
@@ -147,12 +150,65 @@ func rehearsalDetail(b Brief) string {
 	return detail
 }
 
+const sourceReset = "Reset the escape_string_warning default on the source database, " +
+	"even if it is on."
+
+var simpleDatabase = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
+
+// A saved revision exposes its seven steps without the supporting rows.
+// Preserve the reason and every count. Name the reset only for a stored
+// database default confirmed on this source, including an explicit "on".
+func resolutionDetail(b Brief, choices []extensionChoice) string {
+	detail := blockerDetail(b.Blockers, choices)
+	c := b.Settings
+	if b.Method != PGUpgrade || b.Target.Major != 19 || b.Source.Major < 14 ||
+		b.Source.Major > 18 || c == nil || c.ID != "U6" || c.Status != Block ||
+		c.Total < 1 || !hasDatabaseWarning(c.Rows, b.Database) {
+		return detail
+	}
+	for _, item := range b.Blockers.Items {
+		if item.Check == c.ID && item.Total > 0 && item.Title == c.Title &&
+			item.Reason == c.Reason {
+			return strings.TrimSuffix(detail, ".") + ". " + sourceReset
+		}
+	}
+	return detail
+}
+
+// The catalog displays quote_ident(datname). An unquoted session label
+// or a name equal only after removing quotes cannot identify the database.
+func hasDatabaseWarning(rows []Row, database string) bool {
+	if strings.TrimSpace(database) == "" || strings.ContainsRune(database, 0) {
+		return false
+	}
+	quoted := pgx.Identifier{database}.Sanitize()
+	found := false
+	for _, row := range rows {
+		if row["source"] != "database" || row["name"] != "escape_string_warning" {
+			continue
+		}
+		name := row["object"]
+		if found || row["change"] != escapeWarningNote ||
+			name != quoted && (name != database || !simpleDatabase.MatchString(name)) {
+			return false
+		}
+		switch strings.ToLower(strings.TrimSpace(row["setting"])) {
+		case "0", "1", "on", "of", "off", "y", "ye", "yes", "n", "no",
+			"t", "tr", "tru", "true", "f", "fa", "fal", "fals", "false":
+			found = true
+		default:
+			return false
+		}
+	}
+	return found
+}
+
 // checklist is the ordered plan: blockers, extensions, reindex, slots,
 // rehearsal, the operator's cutover, then the post-upgrade steps.
 func checklist(b Brief, choices []extensionChoice) []ChecklistStep {
 	steps := []ChecklistStep{
 		{Step: "resolve_blockers", Title: "Resolve the blockers", Owner: "operator",
-			Detail: blockerDetail(b.Blockers, choices)},
+			Detail: resolutionDetail(b, choices)},
 		{Step: "extension_path", Title: "Prepare each extension's path", Owner: "operator",
 			Detail: sectionDetail(b.ExtensionPath.Section, extensionNames(choices),
 				"no extensions beyond plpgsql")},

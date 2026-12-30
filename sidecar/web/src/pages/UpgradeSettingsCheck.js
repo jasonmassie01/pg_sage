@@ -107,19 +107,51 @@ function inventoryNames(result, i) {
   return []
 }
 
-function namesLock(result, allowRehearsal) {
+function mentionedOutside(result, matches, position) {
   const steps = result.checklist
   return Array.isArray(steps) && steps.some((step, i) => {
-    if (text(step?.title) && includesLock(step.title)) return true
-    if ((i === 4 && allowRehearsal) || !text(step?.detail)) return false
+    if (text(step?.title) && matches(step.title)) return true
+    if (i === position || !text(step?.detail)) return false
     let detail = step.detail
-    if (!includesLock(detail)) return false
+    if (!matches(detail)) return false
     const names = inventoryNames(result, i).sort((a, b) => b.length - a.length)
     for (const name of names) {
-      if (includesLock(name)) detail = detail.replace(name, '')
+      if (matches(name)) detail = detail.replace(name, '')
     }
-    return includesLock(detail)
+    return matches(detail)
   })
+}
+
+const sourceReset = 'Reset the escape_string_warning default on the source database, ' +
+  'even if it is on.'
+const resetClaim = value => /\breset\s+(?:the\s+)?escape_string_warning\b/i.test(value)
+const resetNote = 'removed in PostgreSQL 19. Reset the setting even when its value is on.'
+const flags = [
+  '0', '1', 'on', 'of', 'off', 'y', 'ye', 'yes', 'n', 'no',
+  't', 'tr', 'tru', 'true', 'f', 'fa', 'fal', 'fals', 'false',
+]
+
+// The source name is the connected database. A fleet alias, role or
+// unquoted observation of the current connection cannot stand in for it.
+function supportsReset(result, rows, physical) {
+  const { method, database, settings, checklist } = result
+  if (!physical || method !== 'pg_upgrade' || !text(database) || database.includes('\0') ||
+      settings?.status !== 'block' || checklist[0].title !== 'Resolve the blockers') return false
+  const found = rows.filter(row =>
+    row.source === 'database' && row.name === 'escape_string_warning')
+  if (found.length !== 1) return false
+  const { object, setting, change } = found[0]
+  const quoted = '"' + database.replaceAll('"', '""') + '"'
+  const same = object === quoted || (object === database && /^[a-z_][a-z0-9_]*$/.test(object))
+  return same && change === resetNote && flags.includes(setting.trim().toLowerCase())
+}
+
+// Older checklists stop at the count. A new first step may add exactly
+// one action to that same text when the live evidence supports it.
+function matchesResolution(first, expected) {
+  if (resetClaim(expected)) return false
+  const suffix = expected.endsWith('.') ? ' ' : '. '
+  return first === expected || first === expected + suffix + sourceReset
 }
 
 const record = item => item !== null && typeof item === 'object' && !Array.isArray(item)
@@ -159,7 +191,7 @@ function resolutionMatches({ blockers, checklist, settings, extension_path: exte
   const actions = rows.map(row => actionText(row, items(extensions)))
   const first = checklist[0].detail
   if (blockers.state === 'known') {
-    return !missing.length && first === (actions.join('; ') || 'no blockers found')
+    return !missing.length && matchesResolution(first, actions.join('; ') || 'no blockers found')
   }
   if (blockers.state !== 'unknown' || !missing.length || !text(reason) ||
       !reason.startsWith('Verify ') || !reason.endsWith(' before upgrading.')) return false
@@ -169,7 +201,8 @@ function resolutionMatches({ blockers, checklist, settings, extension_path: exte
     const clause = reason.slice(7, -' before upgrading.'.length).split(', ')
     if (!clause.some(term => term === 'U6' || term === 'U6 ' + settings.title)) return false
   }
-  return first === reason + (actions.length ? ' Resolve ' + actions.join(', ') + '.' : '')
+  const expected = reason + (actions.length ? ' Resolve ' + actions.join(', ') + '.' : '')
+  return matchesResolution(first, expected)
 }
 
 const defaults = ['role', 'database', 'role in database']
@@ -257,7 +290,10 @@ export function consistentSettings(result) {
   if (!validInventory(result) ||
       !consistentCheck(result, settings, 'U6', validRow, advisory)) return false
   const hasLock = locks.length > 0
-  if (namesLock(result, hasLock)) return false
+  if (mentionedOutside(result, includesLock, hasLock ? 4 : -1) ||
+      mentionedOutside(result, resetClaim, 0)) return false
+  const first = checklist?.[0]?.detail
+  if (text(first) && resetClaim(first) && !supportsReset(result, rows, physical)) return false
   if (!physical) return !hasLock
   if (!settings) {
     if (!items(result.blockers).some(row => row.check === 'U6')) return true
