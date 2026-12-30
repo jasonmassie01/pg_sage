@@ -2,6 +2,7 @@ package firstlook
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -136,6 +137,7 @@ const sequenceIDsSQL = tag + `SELECT CASE WHEN EXISTS (
 ) THEN ARRAY(SELECT sq.seqrelid` + orderedSequences + `) END`
 
 const sequenceFields = `SELECT sq.seqrelid, sq.seqmin, sq.seqmax, sq.seqincrement, sq.seqcycle,
+  sc.relfilenode,
   n.nspname::text AS schema_name, sc.relname::text AS seq_name,
   pg_catalog.has_sequence_privilege(sq.seqrelid, 'SELECT,USAGE') AS readable`
 
@@ -151,12 +153,15 @@ const sequenceValue = `CASE WHEN p.readable
 
 const sequenceLimits = `,
   p.seqmin, p.seqmax, p.seqincrement, p.seqcycle AND NOT COALESCE(col.keyed,false),
-  p.readable, COALESCE(col.label, ''), COALESCE(pg_catalog.format_type(col.atttypid,NULL),'')
+  p.readable, COALESCE(col.label, ''), COALESCE(pg_catalog.format_type(col.atttypid,NULL),'')`
+
+const sequenceOwners = `
 FROM page p LEFT JOIN narrow_counter col ON col.seqid=p.seqrelid
 ORDER BY 1, 2, p.seqrelid`
 
 const sequencesSQL = tag + `WITH RECURSIVE page AS MATERIALIZED (
-` + sequenceFields + orderedSequences + sequenceBindings + sequenceValue + sequenceLimits
+` + sequenceFields + orderedSequences + sequenceBindings + sequenceValue +
+	sequenceLimits + sequenceOwners
 
 // The lateral limit keeps catalog lookups keyed by OID even on a fresh restore.
 const sequenceLookup = `
@@ -168,7 +173,8 @@ const sequenceLookup = `
 // Resolve every binding in the original snapshot before taking sequence locks.
 const sequencePageSQL = tag + `WITH RECURSIVE page AS MATERIALIZED (
   SELECT p.* FROM pg_catalog.unnest($1::oid[]) AS ids(id)` + sequenceLookup +
-	sequenceBindings + `NULL::bigint` + sequenceLimits
+	sequenceBindings + `NULL::bigint` + sequenceLimits + `, p.seqcycle, p.relfilenode` +
+	sequenceOwners
 
 // Only last values cross transactions. A missing row or a change of identity
 // or readability invalidates the page. Compare names exactly across collations.
@@ -180,9 +186,20 @@ const sequenceLastSQL = tag + `SELECT p.seqrelid, ` + sequenceValue + `
    AND p.seq_name COLLATE pg_catalog."C" = ids.name AND p.readable = ids.readable
  ORDER BY ids.pos`
 
+// The value statement's snapshot can predate an ALTER that finishes just
+// before the first sequence lock. Check again while the locks are still held.
+const sequenceVerifySQL = tag + `SELECT p.seqrelid, p.schema_name, p.seq_name, p.readable,
+  p.seqmin, p.seqmax, p.seqincrement, p.seqcycle, p.relfilenode
+  FROM pg_catalog.unnest($1::oid[]) WITH ORDINALITY AS ids(id, pos)` + sequenceLookup + `
+ ORDER BY ids.pos`
+
+var errSequenceChanged = errors.New("a sequence changed during first look")
+
 type sequenceRead struct {
 	Sequence
 	readable bool
+	rawCycle bool // Cycle in the report also accounts for unique keys.
+	fileNode uint32
 }
 
 func readSequencePages(ctx context.Context, tx pgx.Tx,
@@ -197,14 +214,18 @@ func readSequencePages(ctx context.Context, tx pgx.Tx,
 		return nil, err
 	}
 	for start := 0; start < len(ids); start += sequencePageSize {
-		if start > 0 && next != nil {
+		if next != nil {
 			tx, err = next()
 			if err != nil {
 				return nil, err
 			}
 		}
 		end := min(start+sequencePageSize, len(ids))
-		if err := readSequenceValues(ctx, tx, ids[start:end], frozen[start:end]); err != nil {
+		keys, page := ids[start:end], frozen[start:end]
+		if err := readSequenceValues(ctx, tx, keys, page); err != nil {
+			return nil, err
+		}
+		if err := verifySequencePage(ctx, tx, keys, page); err != nil {
 			return nil, err
 		}
 	}
@@ -244,11 +265,16 @@ func readSequencePage(ctx context.Context, tx pgx.Tx, ids []uint32) ([]sequenceR
 		return nil, fmt.Errorf("read sequences: %w", err)
 	}
 	defer rows.Close()
-	var out []sequenceRead
+	var s sequenceRead
+	fields := []any{&s.Schema, &s.Name, &s.LastValue, &s.Min, &s.Max, &s.Increment,
+		&s.Cycle, &s.readable, &s.OwnerColumn, &s.OwnerType}
+	if ids != nil {
+		fields = append(fields, &s.rawCycle, &s.fileNode)
+	}
+	out := make([]sequenceRead, 0, len(ids))
 	for rows.Next() {
-		var s sequenceRead
-		if err := rows.Scan(&s.Schema, &s.Name, &s.LastValue, &s.Min, &s.Max, &s.Increment,
-			&s.Cycle, &s.readable, &s.OwnerColumn, &s.OwnerType); err != nil {
+		s = sequenceRead{}
+		if err := rows.Scan(fields...); err != nil {
 			return nil, fmt.Errorf("scan sequence: %w", err)
 		}
 		out = append(out, s)
@@ -282,7 +308,7 @@ func readSequenceValues(ctx context.Context, tx pgx.Tx, ids []uint32, page []seq
 			return fmt.Errorf("scan sequence value: %w", err)
 		}
 		if i >= len(ids) || oid != ids[i] {
-			return fmt.Errorf("sequence identity or readability changed during first look")
+			return errSequenceChanged
 		}
 		page[i].LastValue = last
 		i++
@@ -291,7 +317,42 @@ func readSequenceValues(ctx context.Context, tx pgx.Tx, ids []uint32, page []seq
 		return fmt.Errorf("read sequence values: %w", err)
 	}
 	if i != len(ids) {
-		return fmt.Errorf("sequence identity or readability changed during first look")
+		return errSequenceChanged
+	}
+	return nil
+}
+
+func verifySequencePage(ctx context.Context, tx pgx.Tx, ids []uint32, page []sequenceRead) error {
+	rows, err := tx.Query(ctx, sequenceVerifySQL, ids)
+	if err != nil {
+		return fmt.Errorf("verify locked sequences: %w", err)
+	}
+	defer rows.Close()
+	var got sequenceRead
+	var oid uint32
+	fields := []any{&oid, &got.Schema, &got.Name, &got.readable, &got.Min,
+		&got.Max, &got.Increment, &got.rawCycle, &got.fileNode}
+	i := 0
+	for rows.Next() {
+		if err := rows.Scan(fields...); err != nil {
+			return fmt.Errorf("scan locked sequence: %w", err)
+		}
+		if i >= len(ids) || oid != ids[i] {
+			return errSequenceChanged
+		}
+		want := page[i]
+		if got.Schema != want.Schema || got.Name != want.Name || got.readable != want.readable ||
+			got.fileNode == 0 || got.fileNode != want.fileNode || got.rawCycle != want.rawCycle ||
+			got.Min != want.Min || got.Max != want.Max || got.Increment != want.Increment {
+			return errSequenceChanged
+		}
+		i++
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("verify locked sequences: %w", err)
+	}
+	if i != len(ids) {
+		return errSequenceChanged
 	}
 	return nil
 }
