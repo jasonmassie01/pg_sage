@@ -114,6 +114,14 @@ function StatusReason({ data }) {
   return <div className="text-sm" style={muted}>{data.reason}</div>
 }
 
+function failureMessage({ latest, reason }) {
+  if (latest?.passed === false && typeof latest.failure === 'string' && latest.failure.trim()) {
+    return `The newest restore drill failed. ${latest.failure}`
+  }
+  if (typeof reason === 'string' && reason.trim()) return reason
+  return 'A restore failed. Check the drill log and test a fresh copy.'
+}
+
 function PanelBody({ data, database, stale }) {
   if ([data, data?.latest, data?.last_pass].some(row =>
     row?.database != null && row.database !== database)) {
@@ -122,10 +130,10 @@ function PanelBody({ data, database, stale }) {
     </p>
   }
   const latest = data?.latest
-  const failed = latest?.passed === false
-  const priorPass = failed && data?.last_pass?.passed === true
-  const shown = priorPass ? data.last_pass : latest
   const status = displayStatus(data, database, stale)
+  const previous = data?.last_pass ?? latest
+  const priorPass = status === STATUS.failed && previous?.passed === true
+  const shown = priorPass ? previous : latest
   const summary = status === STATUS.passed && typeof latest.recovery_summary === 'string'
     ? latest.recovery_summary.trim() : ''
   return (
@@ -134,10 +142,10 @@ function PanelBody({ data, database, stale }) {
         <span data-testid="recoverability-status" className="text-sm font-medium"
           style={{ color: status.color }}>{status.label}</span>
       </div>
-      {latest && !latest.passed && (
+      {status === STATUS.failed && (
         <div role="alert" data-testid="recoverability-failure" className="text-sm rounded p-2"
           style={{ border: '1px solid var(--red)', color: 'var(--red)' }}>
-          The newest restore drill failed: {latest.failure || 'no failure recorded'}
+          {failureMessage(data)}
         </div>
       )}
       <StatusReason data={data || {}} />
