@@ -72,7 +72,8 @@ function inventoryRows(data, upgrading) {
 function usePlanLinkIssue(route, source, inventory, issue) {
   const [confirmed, setConfirmed] = useState(null)
   const key = route && JSON.stringify([route, source])
-  const retained = key && key === confirmed && ['offline', 'missing', 'loading'].includes(issue)
+  const interrupted = !inventory || ['offline', 'missing', 'loading'].includes(issue)
+  const retained = key && key === confirmed && interrupted && issue !== 'invalid'
   const visible = !issue && inventory?.some(row => row.name === source)
   const next = (visible || retained) ? key : null
   if (next !== confirmed) setConfirmed(next)
