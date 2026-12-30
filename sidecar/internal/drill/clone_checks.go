@@ -158,13 +158,12 @@ func sampleTables(ctx context.Context, tx pgx.Tx, src sourceFacts, recoveryPoint
 // operator's marker query, else none (RPO unknown).
 func readMarker(ctx context.Context, tx pgx.Tx, src sourceFacts, inv Invariants,
 	facts *cloneFacts) {
-	query, what := "", ""
+	var what string
 	switch {
 	case src.sageMarker:
-		query = `/* pg_sage restore_drill v1 */ SELECT max(collected_at) FROM sage.snapshots`
 		what = "sage.snapshots.collected_at"
 	case inv.MarkerQuery != "":
-		query, what = inv.MarkerQuery, "drill.marker_query"
+		what = "drill.marker_query"
 	default:
 		facts.markerStatus = StatusUnknown
 		facts.markerReason = "no marker: the sage schema is not in this database and " +
@@ -173,7 +172,10 @@ func readMarker(ctx context.Context, tx pgx.Tx, src sourceFacts, inv Invariants,
 	}
 	var at *time.Time
 	err := inSavepoint(ctx, tx, func(sp pgx.Tx) error {
-		return sp.QueryRow(ctx, query).Scan(&at)
+		if src.sageMarker {
+			return physicalMarker(ctx, sp, nil).Scan(&at)
+		}
+		return sp.QueryRow(ctx, inv.MarkerQuery).Scan(&at)
 	})
 	switch {
 	case err != nil:

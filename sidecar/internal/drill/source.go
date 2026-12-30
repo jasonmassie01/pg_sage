@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pg-sage/sidecar/internal/clone"
+	"github.com/pg-sage/sidecar/internal/histstore"
 )
 
 // The invariant queries. Every one is read-only and runs inside a READ
@@ -143,10 +144,7 @@ func (d Drill) readSource(ctx context.Context, requested time.Time) (sourceFacts
 		// A quiet source may have no recent marker. Only require one we saw before
 		// the allowed recovery window. Operator queries still run on the clone only.
 		cutoff := requested.Add(-backupLimit(d.Invariants.MaxBackupAge))
-		err = tx.QueryRow(ctx, `/* pg_sage restore_drill v1 */
-			SELECT max(collected_at) FROM sage.snapshots WHERE collected_at <= $1`,
-			cutoff).Scan(&facts.markerDue)
-		if err != nil {
+		if err := physicalMarker(ctx, tx, &cutoff).Scan(&facts.markerDue); err != nil {
 			return fmt.Errorf("read source backup marker: %w", err)
 		}
 		return nil
@@ -155,6 +153,15 @@ func (d Drill) readSource(ctx context.Context, requested time.Time) (sourceFacts
 		return sourceFacts{}, fmt.Errorf("read source catalog: %w", err)
 	}
 	return facts, nil
+}
+
+// physicalMarker measures the database being restored, even when telemetry goes
+// to a separate store. Bind to the source or clone transaction itself. A nil
+// cutoff reads the clone's newest marker.
+func physicalMarker(ctx context.Context, tx pgx.Tx, cutoff *time.Time) pgx.Row {
+	return histstore.NewMonitored(tx).QueryRow(ctx, `/* pg_sage restore_drill v1 */
+		SELECT max(s.collected_at) FROM sage.snapshots s
+		WHERE {db:s} AND s.collected_at <= COALESCE($1::timestamptz, 'infinity')`, cutoff)
 }
 
 // smallest is the n smallest of tables by row estimate (an unanalyzed
