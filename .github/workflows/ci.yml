@@ -73,7 +73,10 @@ jobs:
   # Keep an independent untagged run, including timing-sensitive database
   # fixtures, on the same SHA as the race matrix and the five native archives.
   standard:
-    if: github.event_name == 'workflow_dispatch' && inputs.release_rehearsal
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.release_rehearsal) ||
+      (github.event_name == 'pull_request' &&
+       contains(github.event.pull_request.labels.*.name, 'ci:full'))
     needs: [proof]
     runs-on: ubuntu-24.04
     permissions:
@@ -144,6 +147,8 @@ jobs:
             ./... > ../standard.packages || exit 1
           go test -cover -count=1 -p 3 -json -timeout 5400s ./... > ../standard.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../standard.json
+          node ../scripts/ci/first-attempt.mjs < ../standard.json \
+            ../standard.packages "$RUNNER_TEMP/first-standard.json" || status=1
           node ../scripts/ci/go-test-stream.mjs ../standard.json ../standard.packages || status=1
           go run ./cmd/covfloor < ../standard.json || status=1
           go run ./cmd/skipbudget -pg 17 \
@@ -151,6 +156,15 @@ jobs:
             -require 'internal/notify TestPhase2_(ProcessRule|LoadChannel|LoadMatchingRules)_.*' \
             < ../standard.json || status=1
           exit "$status"
+
+      - name: Save first attempts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-results-plain-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/first-*.json
+          if-no-files-found: error
+          retention-days: 3
 
   windows-key-files:
     needs: [proof]
@@ -370,6 +384,8 @@ jobs:
             -p 3 -parallel 6 -json \
             > ../unit.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../unit.json
+          node ../scripts/ci/first-attempt.mjs < ../unit.json \
+            ../unit.packages "$RUNNER_TEMP/first-unit.json" || exit 1
           if [ "$status" -eq 0 ]; then
             node ../scripts/ci/go-test-stream.mjs ../unit.json ../unit.packages || exit 1
           fi
@@ -390,6 +406,8 @@ jobs:
             ./e2e > ../e2e.packages || exit 1
           go test ./e2e -cover -tags=e2e -count=1 -timeout 900s -json > ../e2e.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../e2e.json
+          node ../scripts/ci/first-attempt.mjs < ../e2e.json \
+            ../e2e.packages "$RUNNER_TEMP/first-e2e.json" || exit 1
           if [ "$status" -eq 0 ]; then
             node ../scripts/ci/go-test-stream.mjs ../e2e.json ../e2e.packages || exit 1
           fi
@@ -420,6 +438,15 @@ jobs:
         working-directory: sidecar
         shell: bash
         run: go run ./cmd/covfloor < ../unit.json
+
+      - name: Save first attempts
+        if: ${{ !cancelled() && steps.promote.outputs.skip != 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-results-17-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/first-*.json
+          if-no-files-found: error
+          retention-days: 3
 
   # PostgreSQL 17 runs in the test job above; this covers the rest of the
   # supported range with the race detector and integration tags.
@@ -529,6 +556,8 @@ jobs:
             -p 3 -parallel 6 -json \
             > ../integration.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../integration.json
+          node ../scripts/ci/first-attempt.mjs < ../integration.json \
+            ../integration.packages "$RUNNER_TEMP/first-integration.json" || exit 1
           if [ "$status" -eq 0 ]; then
             node ../scripts/ci/go-test-stream.mjs ../integration.json ../integration.packages \
               || exit 1
@@ -551,6 +580,8 @@ jobs:
             ./e2e > ../e2e.packages || exit 1
           go test ./e2e -cover -tags=e2e -count=1 -timeout 900s -json > ../e2e.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../e2e.json
+          node ../scripts/ci/first-attempt.mjs < ../e2e.json \
+            ../e2e.packages "$RUNNER_TEMP/first-e2e.json" || exit 1
           if [ "$status" -eq 0 ]; then
             node ../scripts/ci/go-test-stream.mjs ../e2e.json ../e2e.packages || exit 1
           fi
@@ -585,6 +616,15 @@ jobs:
         working-directory: sidecar
         shell: bash
         run: go run ./cmd/covfloor < ../integration.json
+
+      - name: Save first attempts
+        if: ${{ !cancelled() && steps.promote.outputs.skip != 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-results-${{ matrix.pg }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/first-*.json
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Remove PostgreSQL 19
         if: >-
@@ -1473,7 +1513,7 @@ jobs:
 
       - name: Freeze deadline and policy tests (arm64)
         working-directory: sidecar
-        run: go test -count=1 ./internal/custodian/freeze/... ./internal/policy/...
+        run: go test -count=1 -v -cover ./internal/custodian/freeze/... ./internal/policy/...
 
   # Roadmap 1.1: sign this commit's PGIncidentBench reports keyless
   # (Sigstore, GitHub OIDC; no key to keep) for the image and the release.

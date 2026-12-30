@@ -49,7 +49,8 @@ const disorder = [
 
 function newPackage(started) {
   return { started, passed: false, failed: false, failedBuild: false, binaryFailLine: false,
-    disorder: '', tests: new Map(), skipped: false, noTests: false, conflict: '' };
+    markers: new Set(), disorder: '', tests: new Map(), skipped: false,
+    noTests: false, conflict: '' };
 }
 
 function testOf(pkg, name) {
@@ -63,6 +64,11 @@ function testOf(pkg, name) {
 
 function observeOutput(pkg, ev) {
   const line = ev.Output ?? '';
+  for (const label of line.match(/SKIP|TODO|PENDING/g) ?? []) pkg.markers.add(label);
+  if (!ev.Test) {
+    const result = line.match(/(?:^|\t)coverage: ([0-9]+(?:\.[0-9]+)?)% of statements/);
+    if (result) pkg.coverage = Number(result[1]);
+  }
   // A *_test.go file can contain helpers alone. Use Go's package summary,
   // since the warning by itself does not establish a completed result.
   if (!ev.Test && line.startsWith(`ok  \t${ev.Package}\t`)) {
