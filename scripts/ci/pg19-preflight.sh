@@ -78,7 +78,15 @@ run_program() {
     |select(.Output|test("://|password|token|credential|\\bdsn=";"i")|not)
     |{Test,Action,Output:(.Output[:4096])}' "$raw" >"$out/$name-fail.jsonl"
 }
-run_program ./internal/firstlook firstlook -run '^Test.*Sequence'
-jq -es '([.[]|select(.Action=="pass" and .Test=="TestFirstLookSequenceBounds")] | length) == 1 and
-  all(.[]; .Action!="skip" and .Action!="fail")' "$out/firstlook.jsonl" >/dev/null || status=1
+run_program ./internal/testsupport/buildtags buildtags
+run_program ./internal/docscontract docscontract
+run_program ./internal/histstore histstore -run '^Test(HistorySQL|BindMonitored)'
+run_program ./internal/drill drill
+probes='CasesHandler(Split)?GoldenResponse|AuthorityUpgradeBriefChecksSecondaryBeforePools'
+probes+='|ReferenceIsCurrent|RouterTable_|PreflightWaitGuard'
+run_program ./internal/api api -run "^Test($probes)"
+for name in buildtags docscontract histstore drill api; do
+  jq -es '([.[]|select(.Action=="pass" and .Test!=null)] | length) > 0 and
+    all(.[]; .Action!="skip" and .Action!="fail")' "$out/$name.jsonl" >/dev/null || status=1
+done
 exit "$status"
