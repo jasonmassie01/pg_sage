@@ -39,7 +39,11 @@ function consistentCheck({ blockers, checklist }, check, id, valid, advice = 0) 
 const lockName = 'max_locks_per_transaction'
 
 function lockSource(row) {
-  if (row.object !== 'server') return false
+  if (row.object !== 'server' ||
+      !['Verify lock capacity on a copy.',
+        'Verify lock space with the planned server settings on a copy.'].includes(row.change)) {
+    return false
+  }
   if (row.source === 'configuration file') return row.setting === ''
   return row.source === 'command line' && /^[1-9]\d*$/.test(row.setting)
 }
@@ -53,28 +57,62 @@ const reminders = [
   'With ' + lockName + ' in place, verify lock space on a copy at peak load.',
 ]
 
-function validRehearsal(checklist) {
-  if (!validSteps(checklist)) return false
-  const detail = checklist[4].detail
-  return reminders.some(sentence => detail.endsWith('. ' + sentence)) &&
-    detail.split(lockName).length === 2
+// A suffix alone also matches "Skip rehearsal" followed by the real reminder.
+// Match both shorter formats and the full rehearsal produced by brief_plan.go.
+const rehearsalTexts = [
+  'Upgrade a copy and compare pg_column_compression on stored values.',
+  'Upgrade a copy. Compare pg_column_compression on stored, non-NULL column values.',
+  'Upgrade a copy. Rehearse each planned extension change, refresh statistics and compare ' +
+    'your ten most used queries before proceeding. ' +
+    'Compare pg_column_compression on stored, non-NULL column values. ' +
+    'Check old values, INSERT ... SELECT copies and regenerated values. ' +
+    'Copied values can retain their compression. A NULL result means uncompressed. ' +
+    'Small values and EXTERNAL storage can explain it. For new input, check column overrides ' +
+    'and run SHOW default_toast_compression in the writing session. ' +
+    'PostgreSQL 19 defaults to lz4 when available, otherwise pglz.',
+]
+
+function validRehearsal(detail) {
+  return rehearsalTexts.some(base => reminders.some(sentence => detail === base + ' ' + sentence))
 }
 
-function namesLock(steps, allowRehearsal) {
-  return Array.isArray(steps) && steps.some((step, i) =>
-    (text(step?.title) && step.title.includes(lockName)) ||
-    ((!allowRehearsal || i !== 4) && text(step?.detail) && step.detail.includes(lockName)))
+// These three details can name real objects. Exclude only names and consumer
+// labels in their corresponding inventory entries, leaving any instructions.
+function inventoryPrefixes(result, i) {
+  const items = section => Array.isArray(section?.items) ? section.items : []
+  if (i === 1) return items(result.extension_path).map(item =>
+    item?.extension + ' ' + item?.installed_version + ': ')
+  if (i === 2) return items(result.collation_reindex).map(item =>
+    item?.action + ' ' + item?.index)
+  if (i === 3) return items(result.slot_plan).map(item =>
+    item?.kind + ' ' + item?.name + ' (' + item?.consumer + '): ')
+  return []
+}
+
+function namesLock(result, allowRehearsal) {
+  const steps = result.checklist
+  return Array.isArray(steps) && steps.some((step, i) => {
+    if (text(step?.title) && step.title.includes(lockName)) return true
+    if ((i === 4 && allowRehearsal) || !text(step?.detail)) return false
+    let detail = step.detail
+    if (!detail.includes(lockName)) return false
+    for (const prefix of inventoryPrefixes(result, i)) {
+      if (prefix.includes(lockName)) detail = detail.replace(prefix, '')
+    }
+    return detail.includes(lockName)
+  })
 }
 
 // Verify the U6 part without assuming another check's total is a single number.
 // U2, for example, can list both blocked and unverified extensions.
 function resolutionMatches({ blockers, checklist, settings }) {
   const item = blockers.items.find(row => row?.check === 'U6')
+  const partial = settings.status === 'unknown' || !!settings.incomplete
   let detail = checklist[0].detail
   if (blockers.state === 'unknown') {
     if (!text(blockers.reason) || !blockers.reason.startsWith('Verify ') ||
         !detail.startsWith(blockers.reason) ||
-        /\bU6\b/.test(blockers.reason) !== !!settings.incomplete) return false
+        /\bU6\b/.test(blockers.reason) !== partial) return false
     if (!blockers.items.length) return detail === blockers.reason
     const start = blockers.reason + ' Resolve '
     if (!detail.startsWith(start) || !detail.endsWith('.')) return false
@@ -91,6 +129,7 @@ const inherited = row => defaults.includes(row?.source) && row.object === 'curre
 const stored = row => row?.source === 'routine' ||
   (defaults.includes(row?.source) && !inherited(row))
 const startup = row => ['configuration file', 'command line'].includes(row?.source)
+const observation = row => !stored(row) && !startup(row)
 
 // The bounded effective and file groups fit in the first 50. Only stored
 // routines and defaults can run over. Preserve the full server total.
@@ -99,7 +138,7 @@ function physicalSettings(settings, rows, locks) {
   if (stale && !settings.incomplete) return false
   const blocked = settings.status === 'block'
   if (blocked !== rows.some(stored)) return false
-  if (!locks.length && !stale) return true
+  if (!locks.length && !rows.some(observation)) return true
   if (blocked) {
     const mixed = rows.some(row => row.name !== lockName && startup(row))
     const expected = mixed ? 'Incompatible settings to review before upgrade' :
@@ -115,16 +154,16 @@ export function consistentSettings(result) {
   const locks = rows.filter(row => row?.name === lockName)
   const physical = method === 'pg_upgrade' && target?.major === 19 &&
     Number.isInteger(source?.major) && source.major >= 14 && source.major <= 18
-  const separate = locks.length || rows.some(inherited)
-  const advisory = separate ? rows.filter(row =>
-    row?.name === lockName || (!stored(row) && !startup(row))).length : 0
+  const advisory = physical ? rows.filter(row =>
+    row?.name === lockName || observation(row)).length : 0
   if (!consistentCheck(result, settings, 'U6', validRow, advisory)) return false
-  if (physical && settings && !physicalSettings(settings, rows, locks)) return false
-  if (namesLock(checklist, locks.length > 0)) return false
+  if (namesLock(result, locks.length > 0)) return false
+  if (!physical || !settings) return !locks.length
+  if (!physicalSettings(settings, rows, locks) || !validSteps(checklist) ||
+      !resolutionMatches(result)) return false
   if (!locks.length) return true
-  return physical && locks.every(lockSource) &&
-    new Set(locks.map(row => row.source)).size === locks.length &&
-    validRehearsal(checklist) && resolutionMatches(result)
+  return locks.every(lockSource) && new Set(locks.map(row => row.source)).size === locks.length &&
+    validRehearsal(checklist[4].detail)
 }
 
 function validTable(row) {

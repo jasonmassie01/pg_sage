@@ -25,9 +25,9 @@ function Support({ source, database }) {
   return <p>{database} runs Postgres {version}. {message}</p>
 }
 
-function Missing({ section, name }) {
+function Missing({ section, name, partial = false }) {
   if (section?.state === 'known') return null
-  return <p>Not checked: {name}. {section?.sqlstate === '42501'
+  return <p>{partial ? 'Incomplete' : 'Not checked'}: {name}. {section?.sqlstate === '42501'
     ? 'pg_sage does not have permission to read these.' :
     section?.reason || 'This part of the check did not return a result.'}</p>
 }
@@ -35,6 +35,7 @@ function Missing({ section, name }) {
 function Blockers({ result }) {
   const section = result.blockers
   const checks = section?.unknown_checks ?? []
+  const partial = result.settings?.incomplete && result.settings.total > 0
   const confirmed = section?.state === 'known' && Array.isArray(section.items) &&
     !section.items.length && Array.isArray(checks) && !checks.length &&
     [result.extension_path, result.slot_plan, result.collation_reindex]
@@ -46,8 +47,10 @@ function Blockers({ result }) {
       <strong>{b.title}</strong>{' '}
       <p>{b.reason}</p>
     </div>)}
-    <Missing section={section} name="upgrade blockers" />
-    {Array.isArray(checks) && checks.map(key => <p key={key}>Not checked: {key}</p>)}
+    <Missing section={section} name="upgrade blockers" partial={partial} />
+    {Array.isArray(checks) && checks.map(key => <p key={key}>
+      {key === 'U6' && partial ? 'Incomplete' : 'Not checked'}: {key}
+    </p>)}
     {!confirmed && !rows(section).length && <p>Review incomplete checks before proceeding.</p>}
   </div>
 }
