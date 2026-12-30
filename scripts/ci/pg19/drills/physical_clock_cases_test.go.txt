@@ -1,0 +1,148 @@
+package drill
+
+import (
+	"context"
+	"math"
+	"net"
+	"os"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/pg-sage/sidecar/internal/clone"
+)
+
+// These checks only exercise the observer's rejection rules. The actual provider, concurrent
+// traffic, restored server, receipt lifecycle and teardown run in ForecastClient.
+func TestRecoveryEvidenceClockCases(t *testing.T) {
+	t.Run("endpoint", clockEndpointCases)
+	t.Run("order", clockOrderCases)
+	t.Run("startup", clockStartupCases)
+	t.Run("scoring", clockScoringCases)
+	t.Run("stopped", func(t *testing.T) {
+		ctx, stop := context.WithCancel(t.Context())
+		stop()
+		p := clientClock{ready: make(chan clone.Clone), done: make(chan struct{})}
+		p.observe(ctx, clockFacts{}, make(chan struct{}))
+		if p.fault != "handoff" || p.elapsed != 0 {
+			t.Fatal("cancellation before an endpoint fabricated a first read")
+		}
+		select {
+		case <-p.done:
+		default:
+			t.Fatal("cancelled observer did not release teardown")
+		}
+	})
+}
+
+func clockEndpointCases(t *testing.T) {
+	f := clockFacts{point: time.Unix(50, 0)}
+	cl := clone.Clone{DSN: clockDSN, ID: "astra-copy", CreatedFrom: f.point}
+	if !f.endpoint(cl) {
+		t.Fatal("exact advertised fixture endpoint rejected")
+	}
+	for _, dsn := range []string{
+		"", physicalSource, strings.Replace(clockDSN, "orders", "nearcopy", 1),
+		strings.Replace(clockDSN, "56079", "56078", 1), clockDSN + " dbname=nearcopy",
+	} {
+		bad := cl
+		bad.DSN = dsn
+		if f.endpoint(bad) {
+			t.Error("clock would accept another endpoint, including a sibling database")
+		}
+	}
+	cl.CreatedFrom = cl.CreatedFrom.Add(-time.Microsecond)
+	if f.endpoint(cl) {
+		t.Error("wrong backup recovery point accepted")
+	}
+	cl.CreatedFrom, cl.ID = f.point, ""
+	if f.endpoint(cl) {
+		t.Error("missing copy identity accepted")
+	}
+}
+
+func clockOrderCases(t *testing.T) {
+	src := clockOrder{
+		id: 1001, amount: 10010, created: time.Unix(10, 0), database: "orders",
+		oid: 42, system: "77", directory: clockRoot + "primary", marker: time.Unix(30, 0),
+	}
+	f := clockFacts{source: src, marker: time.Unix(20, 0)}
+	row := src
+	row.directory, row.marker = clockRoot+"restored", f.marker
+	if !f.matches(row) {
+		t.Fatal("correct first order rejected")
+	}
+	for name, change := range map[string]func(*clockOrder){
+		"sibling":   func(r *clockOrder) { r.database = "nearcopy" },
+		"oid":       func(r *clockOrder) { r.oid++ },
+		"system":    func(r *clockOrder) { r.system = "78" },
+		"directory": func(r *clockOrder) { r.directory = src.directory },
+		"startup":   func(r *clockOrder) { r.replaying = true },
+		"stale":     func(r *clockOrder) { r.marker = r.marker.Add(-time.Microsecond) },
+		"latest":    func(r *clockOrder) { r.marker = src.marker },
+		"order":     func(r *clockOrder) { r.id++ },
+		"amount":    func(r *clockOrder) { r.amount++ },
+		"created":   func(r *clockOrder) { r.created = r.created.Add(time.Microsecond) },
+	} {
+		bad := row
+		change(&bad)
+		if f.matches(bad) {
+			t.Errorf("accepted first read with incorrect %s", name)
+		}
+	}
+}
+
+func clockStartupCases(t *testing.T) {
+	for i, tc := range []struct {
+		err   error
+		retry bool
+	}{
+		{&pgconn.PgError{Code: "57P03"}, true},
+		{&net.OpError{Op: "dial", Net: "unix", Err: os.ErrNotExist}, true},
+		{&net.OpError{Op: "dial", Net: "unix", Err: syscall.ECONNREFUSED}, true},
+		{&net.OpError{Op: "read", Net: "unix", Err: syscall.ECONNREFUSED}, false},
+		{&pgconn.PgError{Code: "3D000"}, false},
+		{context.DeadlineExceeded, false},
+		{context.Canceled, false},
+		{nil, false},
+	} {
+		if clockStarting(tc.err) != tc.retry {
+			t.Errorf("startup retry classification failed at case %d", i)
+		}
+	}
+}
+
+func clockScoringCases(t *testing.T) {
+	const five = 5 * time.Second
+	for i, tc := range []struct {
+		forecast float64
+		elapsed  time.Duration
+		valid    bool
+		sign     int
+		hit      bool
+	}{
+		{4, five, true, -1, true},
+		{6, five, true, 1, true},
+		{4 - 1e-9, five, true, -1, false},
+		{6 + 1e-9, five, true, 1, false},
+		{5, five, true, 0, true},
+		{6, five, false, 1, false},
+		{5, 0, true, 0, false},
+		{0, five, true, 0, false},
+		{-5, five, true, 0, false},
+		{math.NaN(), five, true, 0, false},
+		{math.Inf(1), five, true, 0, false},
+	} {
+		signed, hit := clockScore(tc.forecast, tc.elapsed, tc.valid)
+		expected := 0.0
+		if tc.sign != 0 {
+			expected = (tc.forecast - 5) / 5
+		}
+		if hit != tc.hit || signed != expected {
+			t.Errorf("trial scoring case %d gave error %g and hit %t", i, signed, hit)
+		}
+	}
+}

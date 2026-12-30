@@ -7,7 +7,7 @@ import sys
 
 PREFIX = "github.com/pg-sage/sidecar/internal/"
 ROOT = "TestPhysicalRestore"
-SUMMARY = re.compile(r'^DRILL_(OPEN|STOP|RESULT|PEER|SETUP_FAIL) [0-9a-z_ .-]+$')
+SUMMARY = re.compile(r'^DRILL_(OPEN|STOP|RESULT|PEER|SETUP_FAIL|CLOCK|PREDICT) [0-9a-z_ .-]+$')
 TEST = re.compile(r'^Test[A-Za-z0-9_]+(?:/[a-zA-Z0-9_#%.,+=-]+)*$')
 
 
@@ -50,6 +50,11 @@ def main():
     check(sum(name.startswith(ROOT) for name in passed) == 10, "physical test count")
     check(sum(name.startswith("TestRecoveryEvidence") for name in passed) >= 9, "time checks")
     check(len(passed) >= 50, "missing focused cases")
+    for kind in ("CLOCK", "PREDICT"):
+        key = "DRILL_" + kind + " "
+        rows = [e.get("Output", "").strip() for e in events if key in e.get("Output", "")]
+        check([int(r.split()[1]) for r in rows] == list(range(1, 14)), "missing clock trial")
+        check(all(SUMMARY.fullmatch(r) for r in rows), "invalid clock trial")
     check(sum("DRILL_RESULT " in e.get("Output", "") for e in events) == 9, "drill count")
 
 

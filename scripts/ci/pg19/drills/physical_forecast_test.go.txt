@@ -1,0 +1,216 @@
+package drill
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/pg-sage/sidecar/internal/clone"
+)
+
+const (
+	clockTraining = 5
+	clockScored   = 8
+)
+
+type clockPrediction struct {
+	ids                [clockTraining]int64
+	samples            int
+	forecast, baseline float64
+	problem            string
+}
+
+type clockAttempt struct {
+	n                       int
+	pred                    clockPrediction
+	announced               bool
+	client                  *clientClock
+	result                  Result
+	valid, hit, baselineHit bool
+}
+
+func TestRecoveryEvidenceForecastClient(t *testing.T) {
+	control := controlPool(t)
+	source := openPool(t, physicalSource)
+	verified := make(map[int64]time.Duration)
+	hits, baselineHits := 0, 0
+	for n := 1; n <= clockTraining+clockScored; n++ {
+		a := clockAttempt{n: n, client: &clientClock{}}
+		t.Run(fmt.Sprintf("trial%02d", n), func(t *testing.T) {
+			// Also emit a miss if a fixture assertion aborts this subtest.
+			defer a.report(t)
+			c := restoreTrial{"clean", t.TempDir(), source, control}
+			a.measure(t, c, verified)
+		})
+		if a.valid {
+			verified[a.result.ID] = a.client.elapsed
+		}
+		if a.hit {
+			hits++
+		}
+		if a.baselineHit {
+			baselineHits++
+		}
+	}
+	clockInterval(t, "product", hits)
+	clockInterval(t, "baseline", baselineHits)
+}
+
+func clockInterval(t *testing.T, name string, hits int) {
+	const n, z = float64(clockScored), 1.959963984540054
+	p := float64(hits) / n
+	scale := 1 + z*z/n
+	mid := (p + z*z/(2*n)) / scale
+	width := z * math.Sqrt((p*(1-p)+z*z/(4*n))/n) / scale
+	t.Logf("%s practice %d/%d within 20%%, Wilson 95%% [%.4f, %.4f]",
+		name, hits, clockScored, max(0, mid-width), min(1, mid+width))
+}
+
+// Use the same five newest persisted rows for both forecasts. The observer never writes
+// client durations into history. A failed trial stays in the window instead of being replaced.
+func (a *clockAttempt) predict(t *testing.T, d Drill, verified map[int64]time.Duration) {
+	t.Helper()
+	if a.n <= clockTraining {
+		return
+	}
+	history, err := d.Store.History(t.Context(), d.Database, clockTraining)
+	if err != nil {
+		a.pred.problem = "forecast history unavailable"
+		return
+	}
+	var durations [clockTraining]time.Duration
+	for i, row := range history {
+		if i >= clockTraining || row.ID <= 0 || (i > 0 && row.ID >= history[i-1].ID) {
+			a.pred.problem = "unexpected order or size of persisted history"
+			return
+		}
+		a.pred.ids[i] = row.ID
+		durations[i] = verified[row.ID]
+	}
+	slices.Sort(durations[:])
+	if durations[0] > 0 {
+		a.pred.baseline = durations[clockTraining/2].Seconds()
+	}
+	p := PredictRecovery(history, time.Now())
+	if p == nil || !clockPositive(p.Seconds) || p.Samples != clockTraining ||
+		len(history) != clockTraining {
+		a.pred.problem = "missing or invalid five-sample product forecast"
+		return
+	}
+	a.pred.samples = p.Samples
+	a.pred.forecast = p.Seconds
+}
+
+func (a *clockAttempt) announce() {
+	p := a.pred
+	fmt.Printf("DRILL_PREDICT %d %d %s %d %d %d %d %d %s\n",
+		a.n, p.samples, clockNumber(p.forecast), p.ids[0], p.ids[1], p.ids[2],
+		p.ids[3], p.ids[4], clockNumber(p.baseline))
+	a.announced = true
+}
+
+func (a *clockAttempt) measure(t *testing.T, c restoreTrial, verified map[int64]time.Duration) {
+	t.Helper()
+	d := c.command(t)
+	a.predict(t, d, verified)
+	a.announce()
+	f := readClockFacts(t, c)
+	provider, ok := d.Provider.(*clone.ReceiptingProvider)
+	if !ok || provider == nil {
+		t.Fatal("physical restore must use the receipted command provider")
+	}
+	p := a.client
+	p.ReceiptingProvider = provider
+	p.ready = make(chan clone.Clone, 1)
+	p.done = make(chan struct{})
+	ctx, cancel := context.WithTimeout(t.Context(), d.Budget.MaxDuration)
+	defer cancel()
+	var err error
+	a.result, err = p.run(ctx, d, f)
+	if err != nil {
+		t.Error(err)
+	}
+	if p.fault != "" || p.timedOut || p.elapsed <= 0 || ctx.Err() != nil {
+		t.Errorf("first read failed at %q, timeout %t", p.fault, p.timedOut)
+	}
+	a.verify(t, c, f)
+}
+
+func (a *clockAttempt) verify(t *testing.T, c restoreTrial, f clockFacts) {
+	t.Helper()
+	r := a.result
+	for _, path := range []string{clockRoot + "claim", clockRoot + "restored", "/tmp/restored"} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Error("restore left a path behind or cleanup could not be verified")
+		}
+	}
+	var closed bool
+	err := c.control.QueryRow(t.Context(), `
+		SELECT status=$1 FROM sage.clone_instances
+		WHERE purpose='drill' AND id=$2 AND scope=$3`,
+		clone.StatusDestroyed, r.ReceiptID, "physical/"+t.Name()).Scan(&closed)
+	if err != nil || !closed || !a.client.destroyed || r.ReceiptID <= 0 {
+		t.Error("missing destruction or incorrect receipt for this trial")
+	}
+	if !r.Passed || r.Failure != "" || r.ID <= 0 || !clockPositive(seconds(r.RTOSeconds)) ||
+		r.Database != "shop" || r.Provider != clone.CommandAdapter || r.Kind != clone.KindFullCopy ||
+		!r.RecoveryPoint.Equal(f.point) || seconds(r.RPOSeconds) != f.point.Sub(f.marker).Seconds() {
+		t.Error("unverified recovery result, times or recovery point")
+	}
+	if !c.stored(t, r) {
+		t.Error("recovery result missing from persisted history")
+	}
+	if c.truth(t) != f.digest || readClockFacts(t, c) != f {
+		t.Error("restored checksum or surviving primary differs from initial evidence")
+	}
+	a.valid = !t.Failed()
+}
+
+func clockPositive(v float64) bool {
+	return v > 0 && !math.IsInf(v, 1)
+}
+
+func clockNumber(v float64) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return "0"
+	}
+	return strconv.FormatFloat(v, 'f', -1, 64)
+}
+
+func clockScore(predicted float64, elapsed time.Duration, valid bool) (float64, bool) {
+	if !clockPositive(predicted) || elapsed <= 0 {
+		return 0, false
+	}
+	observed := elapsed.Seconds()
+	signed := (predicted - observed) / observed
+	return signed, valid && math.Abs(signed) <= 0.20
+}
+
+func (a *clockAttempt) report(t *testing.T) {
+	t.Helper()
+	if !a.announced {
+		a.announce()
+	}
+	var delta, comparison float64
+	p := a.client
+	if a.n > clockTraining {
+		delta, a.hit = clockScore(a.pred.forecast, p.elapsed, a.valid)
+		comparison, a.baselineHit = clockScore(a.pred.baseline, p.elapsed, a.valid)
+	}
+	rto := max(0, seconds(a.result.RTOSeconds))
+	fmt.Printf("DRILL_CLOCK %d %d %t %d %d %s %s %t %s %t\n",
+		a.n, a.result.ID, a.valid, p.elapsed.Nanoseconds(), p.reads, clockNumber(rto),
+		clockNumber(delta), a.hit, clockNumber(comparison), a.baselineHit)
+	if a.n > clockTraining && !a.hit {
+		if a.pred.problem != "" {
+			t.Error(a.pred.problem)
+		}
+		t.Errorf("trial %d missed the required 20%% forecast bound", a.n)
+	}
+}

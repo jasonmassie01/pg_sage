@@ -1,0 +1,303 @@
+package drill
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/pg-sage/sidecar/internal/clone"
+)
+
+const (
+	clockRoot  = "/var/lib/postgresql/"
+	clockDSN   = "host=/tmp/restored port=56079 user=postgres dbname=orders sslmode=disable"
+	clockLimit = 5 * time.Second
+)
+
+// Order 1001 is identical in nearcopy. A matching application row alone proves too little.
+type clockOrder struct {
+	id, amount        int
+	created           time.Time
+	database          string
+	oid               uint32
+	system, directory string
+	replaying         bool
+	marker            time.Time
+}
+
+type clockFacts struct {
+	source        clockOrder
+	marker, point time.Time
+	digest        string
+}
+
+func readClockOrder(ctx context.Context, conn *pgx.Conn) (clockOrder, error) {
+	var row clockOrder
+	err := conn.QueryRow(ctx, `
+		SELECT o.id, o.amount, o.created_at, current_database()::text, d.oid,
+		       s.system_identifier::text, current_setting('data_directory'),
+		       pg_is_in_recovery(), (SELECT collected_at FROM sage.snapshots)
+		FROM app.orders o CROSS JOIN pg_database d CROSS JOIN pg_control_system() s
+		WHERE d.datname=current_database() AND o.id=$1`, 1001).
+		Scan(&row.id, &row.amount, &row.created, &row.database, &row.oid,
+			&row.system, &row.directory, &row.replaying, &row.marker)
+	return row, err
+}
+
+func (f clockFacts) matches(row clockOrder) bool {
+	src := f.source
+	return row.id == src.id && row.amount == src.amount && row.created.Equal(src.created) &&
+		row.database == "orders" && row.oid == src.oid && row.system == src.system &&
+		row.directory == clockRoot+"restored" && !row.replaying && row.marker.Equal(f.marker)
+}
+
+// Match the seed manifest's canonical representation on both server connections.
+func (f clockFacts) fullCopy(ctx context.Context, conn *pgx.Conn) bool {
+	var rows int
+	var digest string
+	opts := pgx.TxOptions{AccessMode: pgx.ReadOnly}
+	err := pgx.BeginTxFunc(ctx, conn, opts, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SET LOCAL TIME ZONE 'UTC'"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "SET LOCAL DateStyle = 'ISO, MDY'"); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `
+			SELECT count(*), md5(string_agg(row(id, amount, created_at)::text,
+			                                E'\n' ORDER BY id))
+			FROM app.orders`).Scan(&rows, &digest)
+	})
+	return err == nil && rows == 2003 && digest == f.digest
+}
+
+func readClockFacts(t *testing.T, c restoreTrial) clockFacts {
+	t.Helper()
+	file := func(name string) string {
+		b, err := os.ReadFile(clockRoot + name)
+		if err != nil {
+			t.Fatalf("missing fixture fact %s", name)
+		}
+		return strings.TrimSpace(string(b))
+	}
+	stamp := func(name string) time.Time {
+		at, err := time.Parse(time.RFC3339Nano, file(name))
+		if err != nil {
+			t.Fatalf("invalid fixture timestamp %s", name)
+		}
+		return at
+	}
+	f := clockFacts{marker: stamp("marker"), point: stamp("point")}
+	latest := stamp("latest")
+	var ok bool
+	f.digest, ok = strings.CutPrefix(file("source"), "2003 ")
+	if !ok || len(f.digest) != 32 || !f.marker.Before(f.point) || !f.point.Before(latest) {
+		t.Fatal("inconsistent initial count, checksum or marker sequence")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), clockLimit)
+	defer cancel()
+	conn, err := c.source.Acquire(ctx)
+	if err != nil {
+		t.Fatal("primary connection unavailable")
+	}
+	defer conn.Release()
+	row, err := readClockOrder(ctx, conn.Conn())
+	identity := strings.Fields(file("identity"))
+	prefix := fmt.Sprintf("base/%d/", row.oid)
+	created := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err != nil || row.id != 1001 || row.amount != 10010 || !row.created.Equal(created) ||
+		row.database != "orders" || row.oid == 0 || !strings.HasPrefix(file("relation"), prefix) ||
+		len(identity) != 2 || identity[1] != row.system || !row.marker.Equal(latest) ||
+		row.directory != clockRoot+"primary" || row.replaying || !f.fullCopy(ctx, conn.Conn()) {
+		t.Fatal("primary differs from the physical backup fixture")
+	}
+	f.source = row
+	return f
+}
+
+func (f clockFacts) endpoint(cl clone.Clone) bool {
+	return cl.DSN == clockDSN && cl.ID == "astra-copy" && cl.CreatedFrom.Equal(f.point)
+}
+
+func clockStarting(err error) bool {
+	var db *pgconn.PgError
+	if errors.As(err, &db) {
+		return db.Code == "57P03"
+	}
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial" && op.Net == "unix" &&
+		(errors.Is(op.Err, syscall.ECONNREFUSED) || errors.Is(op.Err, os.ErrNotExist))
+}
+
+func clockConnect(ctx context.Context, dsn string) (*pgx.Conn, error) {
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	cfg.DefaultQueryExecMode = pgx.QueryExecModeExec
+	cfg.RuntimeParams["default_transaction_read_only"] = "on"
+	for attempt := 1; ; attempt++ {
+		conn, err := pgx.ConnectConfig(ctx, cfg)
+		if err == nil || attempt >= 3 || ctx.Err() != nil || !clockStarting(err) {
+			return conn, err
+		}
+	}
+}
+
+type clientClock struct {
+	*clone.ReceiptingProvider
+	ready         chan clone.Clone
+	done          chan struct{}
+	start         time.Time
+	load          atomic.Int64
+	before, reads int64
+	elapsed       time.Duration
+	fault         string
+	timedOut      bool
+	destroyed     bool
+}
+
+// One buffered handoff, one real Create. ReceiptOf and SnapshotAge stay on the real provider.
+func (p *clientClock) Create(ctx context.Context, spec clone.CloneSpec) (clone.Clone, error) {
+	cl, err := p.ReceiptingProvider.Create(ctx, spec)
+	if err == nil {
+		p.ready <- cl
+	}
+	return cl, err
+}
+
+func (p *clientClock) Destroy(ctx context.Context, cl clone.Clone) error {
+	wait, cancel := context.WithTimeout(ctx, clockLimit)
+	defer cancel()
+	select {
+	case <-p.done:
+	case <-wait.Done():
+		p.timedOut = true
+	}
+	err := p.ReceiptingProvider.Destroy(ctx, cl)
+	p.destroyed = err == nil
+	return err
+}
+
+func (p *clientClock) observe(ctx context.Context, f clockFacts, armed chan struct{}) {
+	defer close(p.done)
+	close(armed)
+	var cl clone.Clone
+	select {
+	case cl = <-p.ready:
+	case <-ctx.Done():
+		p.fault = "handoff"
+		return
+	}
+	if !f.endpoint(cl) {
+		p.fault = "endpoint"
+		return
+	}
+	read, cancel := context.WithTimeout(ctx, clockLimit)
+	defer cancel()
+	conn, err := clockConnect(read, cl.DSN)
+	if err != nil {
+		p.fault = "connect"
+		return
+	}
+	defer conn.Close(read)
+	row, err := readClockOrder(read, conn)
+	elapsed := time.Since(p.start)
+	p.reads = p.load.Load() - p.before
+	if err != nil {
+		p.fault = "order"
+		return
+	}
+	p.elapsed = elapsed
+	switch {
+	case !f.matches(row):
+		p.fault = "identity or order"
+	case !f.fullCopy(read, conn):
+		p.fault = "count or checksum"
+	case read.Err() != nil:
+		p.fault = "deadline"
+	}
+}
+
+// Use a separate fixed primary connection. Require multiple complete reads during the clock.
+func (p *clientClock) traffic(ctx context.Context, conn *pgx.Conn, live chan bool) bool {
+	const query = "SELECT amount, created_at FROM app.orders WHERE id=$1"
+	created := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	for n := 0; ; n++ {
+		select {
+		case <-p.done:
+			return true
+		default:
+		}
+		id := n%2003 + 1
+		var amount int
+		var at time.Time
+		read, cancel := context.WithTimeout(ctx, clockLimit)
+		err := conn.QueryRow(read, query, id).Scan(&amount, &at)
+		cancel()
+		ok := err == nil && amount == id*10 && at.Equal(created)
+		if ok {
+			p.load.Add(1)
+		}
+		if n == 0 {
+			live <- ok
+		}
+		if !ok {
+			return false
+		}
+	}
+}
+
+func (p *clientClock) run(ctx context.Context, d Drill, f clockFacts) (Result, error) {
+	conn, err := d.Source.Acquire(ctx)
+	if err != nil {
+		return Result{}, errors.New("primary traffic connection failed")
+	}
+	defer conn.Release()
+	d.Provider = p
+	var r Result
+	var runErr error
+	calls := 0
+	s := Scheduler{History: d.Store, MaxConcurrent: 1}
+	target := Target{Database: d.Database, Enabled: true, Kind: d.Kind,
+		AllowFullCopy: true, Kinds: []clone.Kind{clone.KindFullCopy},
+		Run: func(ctx context.Context) {
+			r, runErr = d.Run(ctx)
+			calls++
+		}}
+	watch, stop := context.WithCancel(ctx)
+	armed := make(chan struct{})
+	live, finished := make(chan bool, 1), make(chan bool, 1)
+	go p.observe(watch, f, armed)
+	<-armed
+	go func() { finished <- p.traffic(ctx, conn.Conn(), live) }()
+	select {
+	case ok := <-live:
+		if ok {
+			p.before = p.load.Load()
+			p.start = time.Now()
+			err = s.StartNow(ctx, target)
+			s.Wait()
+		}
+	case <-p.done:
+	}
+	stop()
+	<-p.done
+	if !<-finished || p.reads < 2 {
+		return r, errors.New("missing or failed concurrent source traffic")
+	}
+	if err != nil || calls != 1 || len(s.Running()) != 0 || runErr != nil {
+		return r, errors.New("scheduler or physical restore failed")
+	}
+	return r, nil
+}
