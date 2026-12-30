@@ -1,0 +1,181 @@
+package upgradecheck
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Only on the one-use synthetic cluster. The writer never changes a real installation.
+// The original connection and new reader see different effective settings.
+func TestPG19ClusterCarry(t *testing.T) {
+	d := pg19Session(t, newDB(t, ""))
+	if d.major != 18 {
+		t.Fatalf("expected isolated PG18, got %d", d.major)
+	}
+	checkCarryCatalog(t, d, 0, 0, "default")
+	d.exec(t, "ALTER ROLE ALL SET work_mem TO '7777kB'")
+	checkCarryCatalog(t, d, 1, 0, "default")
+	checkCarryBrief(t, d, "writer", 1, 0)
+	reader := pg19Session(t, d)
+	if liveSession(t, reader) == liveSession(t, d) {
+		t.Fatal("expected a new session to inherit the global setting")
+	}
+	checkCarryCatalog(t, reader, 1, 0, "global")
+	checkCarryBrief(t, reader, "fresh", 1, 0)
+	d.exec(t, "ALTER ROLE ALL SET maintenance_work_mem TO '67891kB'",
+		"ALTER ROLE ALL SET idle_in_transaction_session_timeout TO '31001ms'",
+		"ALTER ROLE ALL SET escape_string_warning TO on")
+	checkCarryCatalog(t, reader, 4, 0, "global")
+	checkCarryBrief(t, reader, "mixed", 3, 0)
+	createCarryRoutines(t, d)
+	checkCarryCatalog(t, reader, 4, 60, "global")
+	checkCarryBrief(t, reader, "bounded", 3, 60)
+	d.exec(t, "ALTER ROLE ALL RESET work_mem",
+		"ALTER ROLE ALL RESET maintenance_work_mem",
+		"ALTER ROLE ALL RESET idle_in_transaction_session_timeout",
+		"ALTER ROLE ALL RESET escape_string_warning")
+	checkCarryCatalog(t, d, 0, 60, "default")
+	checkCarryBrief(t, d, "routines", 0, 60)
+}
+
+func createCarryRoutines(t *testing.T, d liveDB) {
+	t.Helper()
+	for i := 0; i < 60; i++ {
+		name := pgx.Identifier{"public", "carry_" + strconv.Itoa(i)}.Sanitize()
+		d.exec(t, "CREATE FUNCTION "+name+"() RETURNS int LANGUAGE sql "+
+			"SET standard_conforming_strings TO off AS 'SELECT 1'")
+	}
+}
+
+const carryTruthSQL = `SELECT current_database(), current_setting('port')='56078'
+        AND current_setting('unix_socket_directories')='/tmp/u6'
+        AND current_setting('listen_addresses')='' AND inet_server_addr() IS NULL
+        AND current_setting('data_directory')='/var/lib/postgresql/data',
+    (SELECT count(*) FROM pg_catalog.pg_db_role_setting),
+    (SELECT count(*) FROM pg_catalog.pg_db_role_setting s,
+        LATERAL pg_catalog.unnest(s.setconfig) c WHERE setdatabase=0 AND setrole=0),
+    (SELECT count(*) FROM pg_catalog.pg_db_role_setting s,
+        LATERAL pg_catalog.unnest(s.setconfig) c WHERE setdatabase=0 AND setrole=0 AND
+        c IN ('work_mem=7777kB', 'maintenance_work_mem=67891kB',
+              'idle_in_transaction_session_timeout=31001ms', 'escape_string_warning=on')),
+    (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace='public'::regnamespace
+        AND proconfig=ARRAY['standard_conforming_strings=off']),
+    source, setting FROM pg_catalog.pg_settings WHERE name='work_mem'`
+
+func checkCarryCatalog(t *testing.T, d liveDB, n, fn int, origin string) {
+	t.Helper()
+	var database, source, value string
+	var local bool
+	var rows, items, exact, routines int
+	err := d.pool.QueryRow(d.ctx, carryTruthSQL).Scan(&database, &local, &rows, &items, &exact,
+		&routines, &source, &value)
+	if err != nil || !local || database != d.name || rows != min(n, 1) || items != n || exact != n ||
+		routines != fn || origin != source || (origin == "global" && value != "7777") ||
+		(origin == "default" && value != "4096") {
+		t.Fatalf("unexpected facts: local %t, rows %d/%d/%d, routines %d, %s=%s: %v",
+			local, rows, items, exact, routines, source, value, err)
+	}
+	t.Logf("CARRY_FACT source=%s count=%d routines=%d", source, items, routines)
+}
+
+func checkCarryBrief(t *testing.T, d liveDB, phase string, globals, fn int) {
+	t.Helper()
+	pid := liveSession(t, d)
+	target := Target{Major: 19, Method: PGUpgrade}
+	b, err := BuildBrief(d.ctx, d.pool, target, BriefOptions{})
+	if err != nil || b.Settings == nil || b.Database != d.name || liveSession(t, d) != pid {
+		t.Fatalf("lost planner connection during %s: %v", phase, err)
+	}
+	encoded, err := json.Marshal(b)
+	if err != nil {
+		t.Fatalf("encode %s: %v", phase, err)
+	}
+	for _, raw := range []string{"maintenance_work_mem", "idle_in_transaction_session_timeout",
+		"7777kB", "67891kB", "31001ms"} {
+		if bytes.Contains(encoded, []byte(raw)) {
+			t.Errorf("%s: copied an unrelated configuration detail into the report", phase)
+		}
+	}
+	logCarrySample(t, phase, encoded, pid)
+	c := b.Settings
+	want := Warn
+	if fn > 0 {
+		want = Block
+	}
+	if c.Incomplete || c.Status != want || c.Total != globals+fn ||
+		len(c.Rows) != min(MaxRows, globals+fn) {
+		t.Errorf("%s: wrong verdict %s total %d shown %d", phase, c.Status, c.Total, len(c.Rows))
+	}
+	checkCarryRows(t, phase, c.Rows, globals, fn)
+	checkCarrySteps(t, b, phase, globals, fn)
+}
+
+func checkCarryRows(t *testing.T, phase string, rows []Row, globals, fn int) {
+	t.Helper()
+	seen := map[string]bool{}
+	routines := map[string]bool{}
+	for _, r := range rows {
+		name := r["name"]
+		if r["source"] == "routine" {
+			if name != stringMode || r["setting"] != "off" || routines[r["object"]] ||
+				!strings.HasPrefix(r["object"], "public.carry_") {
+				t.Errorf("%s: wrong or duplicate routine", phase)
+			}
+			routines[r["object"]] = true
+			continue
+		}
+		if r["source"] != "global" || r["object"] != "all roles and databases" || seen[name] ||
+			strings.TrimSpace(r["change"]) == "" || (name != db19Warning && r["setting"] != "") ||
+			(name == db19Warning && r["setting"] != "on") {
+			t.Errorf("%s: invalid or duplicate global finding", phase)
+		}
+		seen[name] = true
+	}
+	if len(seen) != globals || seen["work_mem"] != (globals > 0) ||
+		seen[db19Warning] != (globals == 3) ||
+		seen["other cluster defaults"] != (globals == 3) || len(routines) != min(fn, MaxRows-globals) {
+		t.Errorf("%s: got %d global groups and %d routines", phase, len(seen), len(routines))
+	}
+}
+
+func checkCarrySteps(t *testing.T, b Brief, phase string, globals, fn int) {
+	t.Helper()
+	count, actions := 0, 0
+	for _, it := range b.Blockers.Items {
+		if it.Check == "U6" {
+			count, actions = it.Total, actions+1
+			if !strings.Contains(it.Reason, "Remove or replace "+stringMode+" at ") ||
+				it.Reason != b.Settings.Reason {
+				t.Errorf("%s: removal advice lost its source", phase)
+			}
+		}
+	}
+	first := stepIndex(t, b, "resolve_blockers")
+	practice := stepIndex(t, b, "rehearsal")
+	reminded := strings.Contains(strings.ToLower(practice.Detail), "cluster-wide defaults")
+	if count != fn || actions != min(fn, 1) || strings.Contains(first.Detail, "U6") != (fn > 0) ||
+		(fn > 0 && !strings.Contains(first.Detail, "(60)")) || reminded != (globals > 0) ||
+		!strings.Contains(practice.Detail, "pg_column_compression") || practice.Owner != "operator" {
+		t.Errorf("%s: wrong restore count %d or rehearsal %t", phase, count, reminded)
+	}
+	t.Logf("CARRY_PLAN %s result=%s total=%d shown=%d actions=%d count=%d reminder=%t",
+		phase, b.Settings.Status, b.Settings.Total, len(b.Settings.Rows), actions, count, reminded)
+}
+
+func logCarrySample(t *testing.T, phase string, data []byte, pid int32) {
+	t.Helper()
+	if len(data) == 0 || len(data) > 128*1024 || pid <= 0 {
+		t.Fatalf("%s: missing or oversized sample", phase)
+	}
+	for offset := 0; offset < len(data); offset += 768 {
+		part := data[offset:min(offset+768, len(data))]
+		t.Logf("CARRY_BRIEF %s %d %d %d %s", phase, pid, offset, len(data),
+			base64.StdEncoding.EncodeToString(part))
+	}
+}
