@@ -28,7 +28,27 @@ const roleSettingsSQL = storedSettingsStart + ` SELECT v.raw,
  LEFT JOIN pg_catalog.pg_database d ON d.oid = s.setdatabase
  LEFT JOIN pg_catalog.pg_roles r ON r.oid = s.setrole
  CROSS JOIN LATERAL pg_catalog.unnest(s.setconfig) v(raw)
- WHERE s.setdatabase = 0 OR d.datname = pg_catalog.current_database()` + storedSettingsEnd
+ WHERE (s.setdatabase <> 0 OR s.setrole <> 0)
+   AND (s.setdatabase = 0 OR d.datname = pg_catalog.current_database())` +
+	clusterDefaultsSQL + storedSettingsEnd
+
+// Neither ID identifies an object for a cluster-wide default. A native
+// copy can omit the entire row. Check supported defaults too on the 19
+// physical path. Only the two known flags need their values. Collapse
+// unrecognized settings into one finding without returning names or values.
+const clusterDefaultsSQL = `
+ UNION ALL
+ SELECT DISTINCT CASE
+    WHEN k.name IN ('escape_string_warning', 'standard_conforming_strings') THEN
+        k.name || CASE WHEN pg_catalog.split_part(v.raw, '=', 2)::boolean
+                       THEN '=on' ELSE '=off' END
+    WHEN k.name = ANY($2::text[]) OR k.name = 'work_mem' THEN k.name
+    ELSE 'other cluster defaults' END,
+    'global', 'all roles and databases'
+ FROM pg_catalog.pg_db_role_setting s
+ CROSS JOIN LATERAL pg_catalog.unnest(s.setconfig) v(raw)
+ CROSS JOIN LATERAL (SELECT pg_catalog.lower(pg_catalog.split_part(v.raw, '=', 1))) k(name)
+ WHERE s.setdatabase = 0 AND s.setrole = 0 AND ($3::boolean OR k.name = ANY($2::text[]))`
 
 const routineSettingsSQL = storedSettingsStart + ` SELECT v.raw, 'routine',
         pg_catalog.format('%I.%I(%s)', n.nspname, p.proname,
@@ -40,8 +60,9 @@ const routineSettingsSQL = storedSettingsStart + ` SELECT v.raw, 'routine',
    AND n.oid <> pg_catalog.pg_my_temp_schema()
    AND NOT pg_catalog.pg_is_other_temp_schema(n.oid)` + storedSettingsEnd
 
-// Return one example of each incompatible setting before filling the
-// sample. Each read is limited to the small, version-specific name list.
+// Keep every global advisory visible. At most eleven fit in the first
+// rounds of the four-source sample. Preserve an example of each remaining
+// incompatible setting before filling the rest of the budget.
 const storedSettingsEnd = `
 ), settings(name, value, source, subject) AS (
  SELECT pg_catalog.lower(pg_catalog.split_part(raw, '=', 1)),
@@ -50,11 +71,13 @@ const storedSettingsEnd = `
 )
 SELECT name, value, source, subject, count(*) OVER ()
 FROM settings
-WHERE name = ANY($2::text[])
+WHERE (name = ANY($2::text[]) OR
+       (source = 'global' AND name IN ('work_mem', 'other cluster defaults')))
  AND (name <> 'standard_conforming_strings' OR
       pg_catalog.lower(pg_catalog.btrim(value)) NOT IN
           ('1', 'on', 'y', 'ye', 'yes', 't', 'tr', 'tru', 'true'))
-ORDER BY pg_catalog.row_number() OVER (PARTITION BY name ORDER BY source, subject, value),
+ORDER BY (source = 'global') DESC,
+         pg_catalog.row_number() OVER (PARTITION BY name ORDER BY source, subject, value),
          name, source, subject, value
 LIMIT $1`
 
@@ -102,7 +125,8 @@ func settingSources(ctx context.Context, q pgx.Tx, in input, names []string,
 	if in.target.Major >= 19 {
 		files = readFiles19(ctx, q, server, &out)
 	}
-	roles, nr, roleErr := readPart(ctx, q, cols, roleSettingsSQL, names)
+	physical19 := in.target.Major == 19 && in.target.Method == PGUpgrade
+	roles, nr, roleErr := readPart(ctx, q, cols, roleSettingsSQL, names, physical19)
 	if roleErr != nil {
 		out.gap("Could not check role and database defaults.", roleErr)
 	}
