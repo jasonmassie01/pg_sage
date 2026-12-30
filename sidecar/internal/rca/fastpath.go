@@ -42,14 +42,20 @@ func (e *Engine) ObserveLockChains(
 	}
 	var out []Incident
 	for _, inc := range lockGroups(sig) {
-		inc.DatabaseName = e.databaseName
-		e.observe(&inc)
-		e.markFired(sig.ID)
-		if open, ok := e.openByIdentity(identityString(&inc)); ok {
-			out = append(out, open)
-		}
+		out = e.recordLockIncident(out, inc)
 	}
 	return out
+}
+
+// Caller holds e.mu. Early notices and full findings share one incident per table.
+func (e *Engine) recordLockIncident(seen []Incident, inc Incident) []Incident {
+	inc.DatabaseName = e.databaseName
+	e.observe(&inc)
+	e.markFired(inc.SignalIDs[0])
+	if open, ok := e.openByIdentity(identityString(&inc)); ok {
+		return append(seen, open)
+	}
+	return seen
 }
 
 // LockChainProbe returns the current lock_chain findings for one
@@ -62,6 +68,7 @@ type LockChainTicker struct {
 	pool     *pgxpool.Pool
 	probe    LockChainProbe
 	waits    *analyzer.LockChainObserver
+	safeApps []string
 	interval time.Duration
 	logFn    func(string, string, ...any)
 
@@ -141,10 +148,11 @@ func (t *LockChainTicker) Run(ctx context.Context) {
 	}
 }
 
-// WatchWaits attaches the shared observer before Run starts. The timer only
-// requests a live check. The finding still needs a full minute of real wait.
-func (t *LockChainTicker) WatchWaits(o *analyzer.LockChainObserver) {
+// WatchWaits attaches the observer and copies the safe application patterns.
+// A notice can describe a pile-up early. A finding still requires a minute of waiting.
+func (t *LockChainTicker) WatchWaits(o *analyzer.LockChainObserver, ignoredApps ...string) {
 	t.waits = o
+	t.safeApps = pileupExclusions(ignoredApps)
 }
 
 func (t *LockChainTicker) extraCheck(last time.Time) time.Time {
@@ -205,6 +213,7 @@ func (t *LockChainTicker) Tick(run context.Context) error {
 	if t.probe == nil {
 		return errors.New("lock-chain probe not configured")
 	}
+	before, _ := t.waits.Sample()
 	findings, err := t.probe(ctx)
 	if err != nil {
 		if t.eng.observeLockSilence(nil, false) {
@@ -213,6 +222,7 @@ func (t *LockChainTicker) Tick(run context.Context) error {
 		return fmt.Errorf("lock-chain probe: %w", err)
 	}
 	seen := t.eng.ObserveLockChains(ctx, findings)
+	seen = t.withPileups(ctx, before, seen)
 	dirty := t.eng.observeLockSilence(seen, true)
 	if !dirty && len(seen) == 0 && !t.eng.HasPending() {
 		return nil
