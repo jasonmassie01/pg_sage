@@ -72,10 +72,14 @@ const rehearsalTexts = [
     'PostgreSQL 19 defaults to lz4 when available, otherwise pglz.',
 ]
 
-function validRehearsal({ title, detail }, requested) {
+const clusterReminder = 'Cluster-wide defaults can disappear during pg_upgrade. ' +
+  'Compare them on the copy before cutover.'
+
+function validRehearsal({ title, detail }, requested, cluster) {
   if (title !== 'Try the upgrade on a copy first') return false
-  if (!requested) return rehearsalTexts.includes(detail)
-  return rehearsalTexts.some(base => reminders.some(sentence => detail === base + ' ' + sentence))
+  const suffix = cluster ? ' ' + clusterReminder : ''
+  if (!requested) return rehearsalTexts.some(base => detail === base + suffix)
+  return rehearsalTexts.some(base => reminders.some(text => detail === base + ' ' + text + suffix))
 }
 
 const includesLock = text => text.toLowerCase().includes(lockName)
@@ -169,7 +173,8 @@ function resolutionMatches({ blockers, checklist, settings, extension_path: exte
 }
 
 const defaults = ['role', 'database', 'role in database']
-const inherited = row => defaults.includes(row?.source) && row.object === 'current connection'
+const inherited = row => (defaults.includes(row?.source) || row?.source === 'global') &&
+  row.object === 'current connection'
 const stored = row => row?.source === 'routine' ||
   (defaults.includes(row?.source) && !inherited(row))
 const startup = row => ['configuration file', 'command line'].includes(row?.source)
@@ -183,7 +188,30 @@ const connectionAdvice = [
   'Check the application settings for new connections before upgrading.',
 ]
 
+const clusterDefault = row => row?.source === 'global' && row.object === 'all roles and databases'
+const earlierNames = [
+  'stats_temp_directory', 'force_parallel_mode', 'vacuum_defer_cleanup_age',
+  'promote_trigger_file', 'old_snapshot_threshold', 'db_user_namespace',
+]
+
+function clusterEvidence({ name, change, setting }) {
+  if (name === 'work_mem' || name === 'other cluster defaults') {
+    return setting === '' &&
+      change === 'Compare this default on the copy. Reapply it only if needed and supported.'
+  }
+  if (name === 'escape_string_warning' || name === 'io_workers') {
+    return change === 'PostgreSQL 19 removed this setting. Do not reapply it on the copy.'
+  }
+  if (name === 'standard_conforming_strings') {
+    return change ===
+      'PostgreSQL 19 requires this setting to be on. Test string literals on the copy.'
+  }
+  return earlierNames.includes(name) && setting === '' &&
+    change === 'PostgreSQL 19 does not accept this name. Check the replacement on the copy.'
+}
+
 function supportedSource(row) {
+  if (clusterDefault(row)) return clusterEvidence(row)
   if (stored(row) || startup(row) || inherited(row)) return true
   if (!observedSources.includes(row.source) || row.object !== 'server') return false
   return !['client', 'session'].includes(row.source) || connectionAdvice.includes(row.change)
@@ -225,8 +253,10 @@ export function consistentSettings(result) {
   }
   if (hasLock && (method !== 'pg_upgrade' || !locks.every(lockSource) ||
       new Set(locks.map(row => row.source)).size !== locks.length)) return false
+  const globals = rows.filter(clusterDefault)
+  if (new Set(globals.map(row => row.name)).size !== globals.length) return false
   return physicalSettings(settings, rows, locks) && validSteps(checklist) &&
-    resolutionMatches(result) && validRehearsal(checklist[4], hasLock)
+    resolutionMatches(result) && validRehearsal(checklist[4], hasLock, globals.length > 0)
 }
 
 function validTable(row) {

@@ -63,6 +63,9 @@ const effectiveSettingsSQL = Tag + `SELECT s.name, s.setting, s.source, 'server'
  WHERE s.name = ANY($2::text[]) AND s.source NOT IN ('default', 'override')
  ORDER BY s.name LIMIT $1`
 
+const clusterSubject = "all roles and databases"
+const clusterAdvice19 = "Cluster-wide defaults can disappear during pg_upgrade. " +
+	"Compare them on the copy before cutover."
 const stringMode = "standard_conforming_strings"
 const lockCapacity = "max_locks_per_transaction"
 const lockAdvice19 = "The old " + lockCapacity + " value can leave less lock space than " +
@@ -147,8 +150,8 @@ func readFiles19(ctx context.Context, q pgx.Tx, names []string, out *Check) []Ro
 
 // Clearing a stored default does not change the setting a pooled session
 // inherited. Do not mistake the stale value for a restore blocker or use
-// it to clear the server's launch options. Only a database-wide default
-// can be matched here without knowing which role supplied the value.
+// it to clear the server's launch options. Database and cluster defaults
+// can be matched without knowing which role supplied the value.
 func checkInheritedSettings(active, stored []Row, out *Check) {
 	var hidden []string
 	for _, r := range active {
@@ -157,9 +160,9 @@ func checkInheritedSettings(active, stored []Row, out *Check) {
 			continue // effectiveRisks also handles this for session and client values.
 		}
 		switch r["source"] {
-		case "database":
+		case "database", "global":
 			if slices.ContainsFunc(stored, func(s Row) bool {
-				return s["source"] == "database" && s["name"] == name
+				return s["source"] == r["source"] && s["name"] == name
 			}) {
 				continue
 			}
@@ -200,12 +203,12 @@ func effectiveRisks(active, files []Row, haveRoles bool, out *Check) []Row {
 				out.gap("The active lock setting has no confirmed file entry. "+
 					"Check the settings planned for the next start.", nil)
 			}
-		case "user", "database user", "database":
+		case "user", "database user", "database", "global":
 			if haveRoles {
 				continue
 			}
 			r["source"] = map[string]string{"user": "role", "database user": "role in database",
-				"database": "database"}[source]
+				"database": "database", "global": "global"}[source]
 			r["object"] = "current connection"
 			out.defaultsUnread = true
 		}
@@ -217,10 +220,10 @@ func effectiveRisks(active, files []Row, haveRoles bool, out *Check) []Row {
 // The stored and effective reads have different meanings. A pooled value
 // survives a reset. It cannot establish that the default is still stored.
 type settingEvidence struct {
-	names               map[string]bool
-	connection          []string
-	restore, startup    bool
-	locks, observations int
+	names                     map[string]bool
+	connection                []string
+	restore, startup, cluster bool
+	locks, observations       int
 }
 
 func (e *settingEvidence) add(r Row, note string, defaultsUnread, physical19 bool) {
@@ -231,10 +234,16 @@ func (e *settingEvidence) add(r Row, note string, defaultsUnread, physical19 boo
 		return
 	}
 	switch source {
-	case "role", "role in database", "database":
+	case "role", "role in database", "database", "global":
 		if defaultsUnread {
 			e.observations++
 			r["change"] = "Repeat on a fresh connection before changing any stored default."
+			return
+		}
+		if source == "global" && physical19 {
+			e.cluster = true
+			e.observations++
+			r["change"] = clusterChange19(name)
 			return
 		}
 		e.restore = true
@@ -252,6 +261,19 @@ func (e *settingEvidence) add(r Row, note string, defaultsUnread, physical19 boo
 	}
 	e.names[name] = true
 	r["change"] = note
+}
+
+func clusterChange19(name string) string {
+	switch name {
+	case "work_mem", "other cluster defaults":
+		return "Compare this default on the copy. Reapply it only if needed and supported."
+	case "escape_string_warning", "io_workers":
+		return "PostgreSQL 19 removed this setting. Do not reapply it on the copy."
+	case stringMode:
+		return "PostgreSQL 19 requires this setting to be on. Test string literals on the copy."
+	default:
+		return "PostgreSQL 19 does not accept this name. Check the replacement on the copy."
+	}
 }
 
 // Server and effective names are bounded by the version-specific list.
@@ -274,11 +296,15 @@ func settingVerdict(out *Check, target Target, notes map[string]string, groups .
 		out.Reason = strings.TrimSpace(out.Reason + " Check how the application sets " +
 			names + " on new connections.")
 	}
+	if e.cluster {
+		out.Title = "Settings to check on PostgreSQL 19"
+		out.Reason = strings.TrimSpace(out.Reason + " " + clusterAdvice19)
+	}
 	if len(e.names) > 0 {
 		explainSettings(out, target, e)
 	}
-	// A session or client value cannot become persistent merely because
-	// the operator chose the default lock budget.
+	// Count only actions. A global default can disappear during an
+	// otherwise successful copy, even when the parameter still exists.
 	if out.Status == Block && (e.locks > 0 || e.observations > 0) {
 		title := "Stored settings to fix before restore"
 		if e.startup {
@@ -308,6 +334,12 @@ func explainSettings(out *Check, target Target, e settingEvidence) {
 	where := " at the listed sources"
 	if len(e.connection) > 0 {
 		where = " at the listed persistent sources"
+	}
+	if e.cluster {
+		where = " at the individual roles, databases or routines shown"
+		if e.startup {
+			where = " at the listed startup or individual stored sources"
+		}
 	}
 	detail += " Remove or replace " + strings.Join(slices.Sorted(maps.Keys(e.names)), ", ") +
 		where + ", then rehearse on a copy."
