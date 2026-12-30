@@ -18,69 +18,14 @@ jobs:
         with:
           go-version-file: sidecar/go.mod
           cache-dependency-path: sidecar/go.sum
-      - name: Measure catalog planning and reconstruction against fresh PostgreSQL 17
+      - name: Change the sequence consumer between pages against fresh PostgreSQL 17
         shell: bash
         run: bash scripts/ci/pg19-preflight.sh 17
       - name: Preserve first attempts
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: plans-17-${{ github.sha }}
+          name: seq-17-${{ github.sha }}
           path: ${{ runner.temp }}/results/
           if-no-files-found: error
           retention-days: 3
-
-
-  matched:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: sidecar/go.mod
-          cache-dependency-path: sidecar/go.sum
-      - name: Compare four measured pairs per package on one runner
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ $RUNNER_ENVIRONMENT == github-hosted ]]
-          [[ -z ${SAGE_TEST_DATABASE_URL:-} && -z ${SAGE_TEST_EXCLUSIVE_URL:-} ]]
-          unset PGHOST PGDATABASE PGSERVICE
-          before_fk=ad27ce6f31b4c14c3244b2f42244ec7dd30d0122
-          after_fk=0a77e087b9222109519678a9eab5718066efb8d9
-          before_plans=622c4fd938fd0106d620cf91a309ed2e80ce9ce9
-          after_plans=662fb937f5452f823630f3f06026b1b4efc42e83
-          guard() {
-            (( $(df -Pk . | awk 'END{print $4}') > 11000000 ))
-          }
-          pair() {
-            local pkg=$1 bench=$2 before=$3 after=$4 rev pos
-            git diff --quiet "$before" "$after" -- 'sidecar/*_test.go'
-            for pos in A B B A B A A B; do
-              rev=$before
-              if [[ $pos == B ]]; then rev=$after; fi
-              guard
-              git merge-base --is-ancestor "$rev" "$GITHUB_SHA"
-              git switch -q --detach "$rev"
-              local log="$RUNNER_TEMP/astra-$pkg.log" status=0
-              echo "RESULT $pkg $pos $rev"
-              (
-                cd sidecar
-                go test -count=1 -cover -run '^$' -bench "^Benchmark$bench$" \
-                  -benchmem -benchtime=500ms "./internal/$pkg"
-              ) >"$log" 2>&1 || status=$?
-              grep -cE 'SKIP|TODO|PENDING' "$log" || [[ $? == 1 ]]
-              grep -E '^Benchmark|^coverage:|^PASS|^FAIL|\.go:[0-9]+:|SKIP|TODO|PENDING' "$log"
-              grep -q "^Benchmark$bench/" "$log"
-              if (( status )); then return "$status"; fi
-            done
-          }
-          pair analyzer FKLookup "$before_fk" "$after_fk"
-          pair snapstore PlanRepeat "$before_plans" "$after_plans"
-          git switch -q --detach "$GITHUB_SHA"
