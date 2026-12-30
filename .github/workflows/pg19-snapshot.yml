@@ -19,7 +19,7 @@ jobs:
         with:
           go-version-file: sidecar/go.mod
           cache-dependency-path: sidecar/go.sum
-      - name: Compare complete first looks on eight fresh PostgreSQL 17 databases
+      - name: Measure complete first looks on eight fresh PostgreSQL 17 databases
         shell: bash
         run: bash scripts/ci/pg19-preflight.sh 17
       - name: Preserve first attempts

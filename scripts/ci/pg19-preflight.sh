@@ -10,9 +10,10 @@ guard() {
   local free
   free=$(df -Pk / | awk 'NR==2 {print $4}')
   echo "PREFLIGHT_DISK $1 $free"
-  [[ $free =~ ^[0-9]+$ && $free -ge 4194304 ]]
+  [[ $free =~ ^[0-9]+$ && $free -ge 12582912 ]]
 }
 names=()
+volumes=()
 cleanup() {
   local status=$? id
   trap - EXIT
@@ -20,6 +21,14 @@ cleanup() {
     if [[ $(docker inspect -f '{{index .Config.Labels "astra.owner"}}' "$id") == "$run" ]]
     then
       docker rm -fv "$id" >/dev/null || status=2
+    else
+      status=2
+    fi
+  done
+  for v in "${volumes[@]}"; do
+    owner=$(docker volume inspect -f '{{index .Labels "astra.owner"}}' "$v")
+    if [[ $owner == "$run" ]]; then
+      docker volume rm "$v" >/dev/null || status=2
     else
       status=2
     fi
@@ -43,8 +52,12 @@ else
 fi
 for port in 56051 56052; do
   guard "$port"
+  v="$run-$port-data"
+  if docker volume inspect "$v" >/dev/null 2>&1; then exit 2; fi
+  docker volume create --label "astra.owner=$run" "$v" >/dev/null
+  volumes+=("$v")
   id=$(docker run --pull=never --rm -d --name "$run-$port" --label "astra.owner=$run" \
-    --tmpfs "$data:rw,size=1536m,mode=1777" --shm-size=256m \
+    --mount "type=volume,src=$v,dst=$data" --shm-size=256m \
     -p "127.0.0.1:$port:5432" -e POSTGRES_HOST_AUTH_METHOD=trust "$run")
   names+=("$id")
   [[ $(docker port "$id" 5432/tcp) == "127.0.0.1:$port" ]]
@@ -83,7 +96,9 @@ git merge-base --is-ancestor "$base" HEAD
 prior=internal/firstlookprior
 test ! -e "$prior"
 mkdir "$prior"
-git archive "$base:sidecar/internal/firstlook" | tar -xf - -C "$prior"
+git -C .. archive "$base" sidecar/internal/firstlook | tar -xf - -C "$prior" --strip-components=3
+test -s "$prior/catalog.go"
+cmp "$prior/catalog.go" <(git show "$base:sidecar/internal/firstlook/catalog.go")
 file=cmd/pg_sage_sidecar/measure_sequence_db_test.go
 [[ ! -e $file && $pg = 17 ]]
 cat >"$file" <<'GO'
