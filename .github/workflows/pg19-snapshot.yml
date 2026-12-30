@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: [19]
+        pg: [19, 18, 17]
       max-parallel: 2
     name: target${{ matrix.pg }}
     runs-on: ubuntu-24.04
