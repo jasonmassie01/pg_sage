@@ -19,6 +19,9 @@ import (
 // Reverse creation order, one full unused page, then used rows on both sides
 // of a page boundary. Another schema reuses the very first sequence name.
 const sequenceBoundsFixture = `
+-- CreateDatabase may install pg_hint_plan with a sequence in hint_plan.hints.
+-- Keep page boundaries exact in this test's own disposable database.
+DROP EXTENSION IF EXISTS pg_hint_plan;
 CREATE SCHEMA a_bounds;
 CREATE SCHEMA b_bounds;
 CREATE SCHEMA sage;
