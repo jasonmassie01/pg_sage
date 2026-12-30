@@ -182,7 +182,8 @@ function actionText(item, extensions) {
 }
 
 function resolutionMatches({ blockers, checklist, settings, extension_path: extensions }) {
-  const { items: rows, reason, unknown_checks: missing = [] } = blockers
+  const { items: rows, reason } = blockers
+  const missing = blockers.unknown_checks ?? []
   if (!Array.isArray(rows) || rows.some(row => !identifier(row.check) || !text(row.title) ||
       !text(row.reason) || !Number.isSafeInteger(row.total) || row.total < 0)) return false
   if (new Set(rows.map(row => row.check)).size !== rows.length) return false
