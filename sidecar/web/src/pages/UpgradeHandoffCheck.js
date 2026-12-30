@@ -60,7 +60,7 @@ function validOwner({ step, owner }) {
   return owner === (step === 'reindex_plan' ? 'pg_sage' : 'operator')
 }
 
-function validSteps(items) {
+export function validSteps(items) {
   return Array.isArray(items) && items.length === steps.length &&
     items.every((item, i) => exact(item, fields) && item.order === i + 1 &&
       item.step === steps[i] && validOwner(item) &&
