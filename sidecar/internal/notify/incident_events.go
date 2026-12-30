@@ -119,7 +119,7 @@ func incidentGuidance(ids []string) string {
 	case has(signalid.LogConnectionRefused):
 		return "Postgres turned away new sessions. Check pool demand and slow down retries."
 	case has(signalid.ConnectionsHigh):
-		return "Little room remains for new sessions. Check pool use and idle transactions."
+		return "Postgres may refuse new sessions. Check pool use and idle transactions."
 	case has("slot_stalled"):
 		return "Retained WAL can fill storage. Check the consumer and its last confirmed position."
 	case has(signalid.LogReplicationSlotInactive):
