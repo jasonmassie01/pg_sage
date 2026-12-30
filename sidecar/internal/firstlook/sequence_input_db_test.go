@@ -2,6 +2,7 @@ package firstlook
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -78,6 +79,7 @@ func checkSequenceReport(t *testing.T, ctx context.Context, q *queryCapture,
 		t.Fatal("cannot inspect the report dependency input")
 	}
 	checkSequenceIDs(t, ctx, q, prefix, main, other, n)
+	checkReportPlan(t, ctx, q)
 	got := rawSequenceRows(t, ctx, q.Tx, q.text, main, other)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("report rows %v, want all ten columns of %v", got, want)
@@ -140,5 +142,42 @@ func TestSequenceReportRawLimit(t *testing.T) {
 	cancel()
 	if rows, err := readSequences(stop, tx); !errors.Is(err, context.Canceled) || rows != nil {
 		t.Fatalf("canceled read returned %v, err=%v", rows, err)
+	}
+}
+
+// Guard the filtered statement independently of the all-row comparison.
+func checkReportPlan(t *testing.T, ctx context.Context, q *queryCapture) {
+	t.Helper()
+	var raw []byte
+	err := q.Tx.QueryRow(ctx, "EXPLAIN (FORMAT JSON) "+q.text, maxSequenceRows).Scan(&raw)
+	if err != nil {
+		t.Fatalf("explain report: %v", err)
+	}
+	var plans []struct{ Plan planNode }
+	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("decode %d plans: %v", len(plans), err)
+	}
+	scans := dependScans(plans[0].Plan, nil)
+	if len(scans) != 2 {
+		t.Fatalf("want two dependency probes, got %d", len(scans))
+	}
+	for _, s := range scans {
+		if !strings.Contains(s.IndexCond, "objid = ") {
+			t.Errorf("unkeyed dependency probe: %s (%q)", s.NodeType, s.IndexCond)
+		}
+	}
+	counts := make(map[string]int)
+	var visit func(planNode)
+	visit = func(n planNode) {
+		counts[n.Relation]++
+		for _, child := range n.Plans {
+			visit(child)
+		}
+	}
+	visit(plans[0].Plan)
+	for _, rel := range []string{"pg_class", "pg_namespace"} {
+		if counts[rel] != 2 {
+			t.Errorf("want one sequence and one owner lookup in %s, got %d", rel, counts[rel])
+		}
 	}
 }
