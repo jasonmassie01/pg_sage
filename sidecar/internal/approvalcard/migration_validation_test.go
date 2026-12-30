@@ -8,7 +8,7 @@ import (
 func TestMigrationValidationReviewShowsActualLockAndLimit(t *testing.T) {
 	const sql = `ALTER TABLE "public"."g7_orders" VALIDATE CONSTRAINT "nn"`
 	a := queued(8, "alter_table", sql, "", "high")
-	a.ProposedVia = "migration_validation"
+	a.ProposedBy = "user:7"
 	a.PreconditionHash = strings.Repeat("a", 64)
 	a.IdentityKey = "validate_not_null:" + a.PreconditionHash
 	card := Assemble(Inputs{Action: a, Contract: contractOf(t, a)})
@@ -21,7 +21,7 @@ func TestMigrationValidationReviewShowsActualLockAndLimit(t *testing.T) {
 			t.Errorf("missing %q in %q", part, card.Risk.Lock)
 		}
 	}
-	a.ProposedVia, a.PreconditionHash, a.IdentityKey = "", "", ""
+	a.ProposedBy, a.PreconditionHash, a.IdentityKey = "", "", ""
 	other := Assemble(Inputs{Action: a, Contract: contractOf(t, a)})
 	if !strings.Contains(other.Risk.Lock, "ACCESS EXCLUSIVE") || other.CardHash == card.CardHash {
 		t.Fatalf("ordinary ALTER must retain its own risk and approval, got %+v", other)
