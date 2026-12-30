@@ -1,3 +1,5 @@
+//go:build pg19pair
+
 package api
 
 import (
