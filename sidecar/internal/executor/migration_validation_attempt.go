@@ -126,7 +126,7 @@ func (r *validationScan) authorized(e *Executor, w *validationWitness) DDLOption
 			if err := r.recheck(ctx, tx, e, w, false); err != nil {
 				return err
 			}
-			r.scanning = true
+			r.attempted, r.scanning = true, true
 			return nil
 		}
 		o.after = func(ctx context.Context, tx pgx.Tx) error {
@@ -157,19 +157,26 @@ func (r *validationScan) recheck(ctx context.Context, tx pgx.Tx, e *Executor,
 	if err := w.lock(ctx, tx, marked); err != nil {
 		return err
 	}
-	d := e.explainOperatorAction(ctx, r.target.SQL())
-	if !e.validationProvider() || d.Decision != PolicyDecisionExecute ||
-		e.validationBudget(r.target.SQL(), d) < r.limit {
+	d, err := e.currentValidationPolicy(ctx, r.target.SQL())
+	if err != nil {
+		return err
+	}
+	if e.validationBudget(r.target.SQL(), d) < r.limit {
 		return ErrValidationUnavailable
 	}
-	if err := e.stopRefusal(ctx); err != nil {
-		return err
+	switch state, _ := e.StopState(ctx); state {
+	case StopSet:
+		return ErrEmergencyStop
+	case StopUnknown:
+		return ErrStopUnknown
 	}
 	if err := r.checkWaiters(ctx, tx); err != nil {
 		return err
 	}
-	if run := runFromContext(ctx); run != nil && run.stopCause() != nil {
-		return &StoppedError{Cause: run.stopCause()}
+	if run := runFromContext(ctx); run != nil {
+		if cause := run.halt(); cause != nil {
+			return &StoppedError{Cause: cause}
+		}
 	}
 	a, _ := queuedValidation(ctx)
 	return decisionCurrent(a, a.DecidedBy, time.Now())
@@ -193,15 +200,21 @@ func (w *validationWitness) mark(ctx context.Context, tx pgx.Tx) error {
 
 type validationReceiptKey struct{}
 
-func validationReceiptContext(ctx context.Context, before map[string]any) (
-	context.Context, *time.Time) {
+func validationReceiptContext(ctx context.Context, before map[string]any, sql string) (
+	context.Context, *time.Time, string) {
 	a, ok := queuedValidation(ctx)
 	if !ok {
-		return ctx, nil
+		return ctx, nil, sql
+	}
+	// The intended operation lives on the attempt. The log must distinguish a
+	// refused precondition from an actual scan that PostgreSQL rolled back.
+	check, _ := before["validation_receipt"].(validationReceipt)
+	if !check.Attempted {
+		sql = ""
 	}
 	w, _ := before[witnessKey].(*validationWitness)
 	delete(before, witnessKey)
-	return context.WithValue(ctx, validationReceiptKey{}, w), a.DecidedAt
+	return context.WithValue(ctx, validationReceiptKey{}, w), a.DecidedAt, sql
 }
 
 func checkValidationReceipt(ctx context.Context, tx pgx.Tx, id int64, cause error) error {
