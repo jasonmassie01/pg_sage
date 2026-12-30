@@ -194,6 +194,9 @@ func (ts TableStats) IsUnlogged() bool {
 
 // IndexStats mirrors pg_stat_user_indexes + pg_indexes metadata.
 type IndexStats struct {
+	// Live parent IDs come from the same catalog page as IndexRelID.
+	DatabaseOID uint32 `json:"-"`
+	TableOID    uint32 `json:"-"`
 	// Live comparison evidence is not exported with persisted counters.
 	Facts        *catalogfacts.Index `json:"-"`
 	SchemaName   string              `json:"schemaname"`
@@ -223,6 +226,8 @@ type IndexStats struct {
 // PartitionedIndex is a partitioned (relkind I) index: an index on a
 // partitioned table, with no storage of its own and no statistics row.
 type PartitionedIndex struct {
+	DatabaseOID  uint32 `json:"-"`
+	TableOID     uint32 `json:"-"`
 	IndexDef     string `json:"indexdef,omitempty"`
 	SchemaName   string `json:"schemaname"`
 	RelName      string `json:"relname"`

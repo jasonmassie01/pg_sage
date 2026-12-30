@@ -9,12 +9,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pg-sage/sidecar/internal/recommendation"
 )
 
 // Both the existing pool and an observation transaction can write a finding.
 type findingDB interface {
-	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	findingWriter
 	QueryRow(context.Context, string, ...any) pgx.Row
+	Begin(context.Context) (pgx.Tx, error)
 }
 
 // UpsertResult reports what UpsertFindingsWithResult did with each
@@ -204,6 +207,9 @@ func upsertAttempt(
 	if !open.found {
 		return openOrReopen(ctx, pool, f, ev)
 	}
+	if open.changed {
+		return replaceIndexFinding(ctx, pool, open.id, f)
+	}
 	detailJSON, err := openDetailJSON(f, open)
 	if err != nil {
 		return outcomeSkipped, fmt.Errorf("marshal detail: %w", err)
@@ -220,6 +226,7 @@ func upsertAttempt(
 // openRow is the open finding row of an identity, if any.
 type openRow struct {
 	found    bool
+	changed  bool
 	id       string
 	severity string
 	// persistedAfter is the action the row was reopened after, or 0.
@@ -231,15 +238,21 @@ func lookupOpenFinding(
 ) (openRow, error) {
 	var r openRow
 	var persisted *int64
+	var old []byte
+	var forward, inverse string
+	indexDrop := dropProposalCategories[f.Category]
 	err := pool.QueryRow(ctx,
 		`/* pg_sage analyzer */ SELECT id, severity,
 		        CASE WHEN jsonb_typeof(detail->'persisted_after_action') = 'number'
 		              AND detail->>'persisted_after_action' ~ '^[0-9]{1,18}$'
-		             THEN (detail->>'persisted_after_action')::bigint END
+		             THEN (detail->>'persisted_after_action')::bigint END,
+		        CASE WHEN $3 THEN detail END,
+		        CASE WHEN $3 THEN COALESCE(recommended_sql, '') ELSE '' END,
+		        CASE WHEN $3 THEN COALESCE(rollback_sql, '') ELSE '' END
 		   FROM sage.findings
 		  WHERE category = $1 AND object_identifier = $2 AND status = 'open'`,
-		f.Category, f.ObjectIdentifier,
-	).Scan(&r.id, &r.severity, &persisted)
+		f.Category, f.ObjectIdentifier, indexDrop,
+	).Scan(&r.id, &r.severity, &persisted, &old, &forward, &inverse)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return openRow{}, nil
 	}
@@ -247,6 +260,8 @@ func lookupOpenFinding(
 		return openRow{}, err
 	}
 	r.found = true
+	r.changed = indexDrop && (forward != f.RecommendedSQL || inverse != f.RollbackSQL ||
+		!recommendation.SameIndexObservation(old, f.Detail))
 	if persisted != nil {
 		r.persistedAfter = *persisted
 	}
@@ -311,12 +326,46 @@ func refreshOpenFinding(
 	ctx context.Context, pool findingDB,
 	id string, f Finding, detailJSON []byte,
 ) error {
-	_, err := pool.Exec(ctx,
+	tag, err := pool.Exec(ctx,
 		`/* pg_sage analyzer */ UPDATE sage.findings SET `+findingRefreshSet+`
-		 WHERE id = $9`,
+		 WHERE id = $9 AND status = 'open'`,
 		append(refreshArgs(f, detailJSON), id)...,
 	)
+	if err == nil && tag.RowsAffected() != 1 {
+		return errUpsertRaced
+	}
 	return err
+}
+
+// A different observation cannot acquire a previous finding's approval.
+// Keep the retired row intact and commit both halves of the switch together.
+func replaceIndexFinding(
+	ctx context.Context, pool findingDB, id string, f Finding,
+) (upsertOutcome, error) {
+	detail, err := findingDetailJSON(f)
+	if err != nil {
+		return outcomeSkipped, fmt.Errorf("marshal replacement evidence: %w", err)
+	}
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `/* pg_sage analyzer */ UPDATE sage.findings
+			SET status='resolved', resolved_at=now()
+			WHERE id=$1 AND status='open'`, id)
+		if err != nil {
+			return fmt.Errorf("retire index finding %s: %w", id, err)
+		}
+		if tag.RowsAffected() != 1 {
+			return errUpsertRaced
+		}
+		return insertFinding(ctx, tx, f, detail)
+	})
+	if err != nil {
+		return outcomeSkipped, fmt.Errorf("replace index observation %s: %w", id, err)
+	}
+	return outcomeOpened, nil
+}
+
+type findingWriter interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }
 
 // insertFinding inserts a new open finding. rule_id/impact_score are
@@ -324,7 +373,7 @@ func refreshOpenFinding(
 // concurrent upserter that opened the identity first (idx_findings_dedup)
 // yields errUpsertRaced so the caller refreshes that row instead.
 func insertFinding(
-	ctx context.Context, pool findingDB, f Finding, detailJSON []byte,
+	ctx context.Context, pool findingWriter, f Finding, detailJSON []byte,
 ) error {
 	tag, err := pool.Exec(ctx, insertFindingSQL, insertFindingArgs(f, detailJSON)...)
 	if err != nil {

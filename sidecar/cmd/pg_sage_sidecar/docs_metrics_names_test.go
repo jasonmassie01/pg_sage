@@ -45,6 +45,7 @@ var docNonMetricTokens = map[string]bool{
 	"pg_sage_linux_arm64":   true,
 	"pg_sage_darwin_amd64":  true,
 	"pg_sage_data":          true, // named Docker volume
+	"pg_sage_drop_":         true, // an index while pg_sage drops it: pg_sage_drop_<oid>
 }
 
 // docTokenProblem says why token is not a registered metric name, or "".

@@ -19,6 +19,24 @@
 - The migration check called `ALTER TABLE ... ADD COLUMN ... NOT NULL` without a default
   safe. PostgreSQL rejects it on any table that has rows. The check now says so, calls it
   risky when the table has rows, and shows how to add the column without failing.
+- Reusing a database name no longer credits a new registration with earlier restore
+  drills. Self-managed drills now check the backup age, the expected write marker
+  and the selected database in a physical copy. Muting an alert keeps the failure
+  visible on Backups. After five comparable physical restores, the page can estimate
+  the time to restore a similar copy.
+- **Approving "drop this unused index" can no longer remove a different index.** The finding
+  named the index but did not record which one pg_sage had watched. When a migration renamed
+  that index and gave its name to a new one, an approval of the old finding dropped the new
+  one. The finding now records the database, table and index OIDs, and the drop is refused
+  when any of them is missing or different. When the index behind a name changes, the finding
+  closes, its open approvals are withdrawn and a new finding starts.
+- An index that takes over the name while the drop runs is safe too. pg_sage renames the
+  approved index to `pg_sage_drop_<oid>`, checks that it renamed the right one, and only then
+  drops it. A drop that fails or is stopped gives the index its name back, also after a crash.
+
+After the upgrade, open approvals for unused indexes are withdrawn once. pg_sage asks again
+after its next analysis. Dropping an index now needs ownership of the index, through its table;
+owning only the schema is no longer enough.
 
 ## v2.7.1 — Fixes for new installs
 

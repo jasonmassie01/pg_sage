@@ -75,7 +75,7 @@ func caseSourceFinding(c Case) *SourceFinding {
 func findingContentHash(head recommendation.FindingHead, f SourceFinding) string {
 	return recommendation.ContentHash(recommendation.Proposal{
 		DatabaseName: head.DatabaseName, Category: f.Category, Target: f.ObjectIdentifier,
-		ForwardSQL: f.RecommendedSQL, InverseSQL: f.RollbackSQL,
+		ForwardSQL: f.RecommendedSQL, InverseSQL: f.RollbackSQL, Evidence: f.Detail,
 	})
 }
 

@@ -104,17 +104,18 @@ func partitionCopyPlan(keep, drop collector.PartitionedIndex) Finding {
 	first := keep.SchemaName + "." + keep.IndexRelName
 	last := drop.SchemaName + "." + drop.IndexRelName
 	name := sanitize.QuoteQualifiedName(drop.SchemaName, drop.IndexRelName)
-	return Finding{
+	f := Finding{
 		Category: "duplicate_index", Severity: "info", ObjectType: "index", ObjectIdentifier: last,
 		Title:      "Partitioned index " + last + " duplicates " + first,
 		ActionRisk: "high_risk",
 		Recommendation: "Keep " + first + ". During a quiet window, review the locks and remove " +
 			last + " in a transaction. Dropping the parent locks every partition.",
 		Detail: map[string]any{
-			"drop_index": last, "drop_index_oid": int64(drop.IndexRelID), "drop_def": drop.IndexDef,
+			"drop_index": last, "drop_def": drop.IndexDef,
 			"keep_index": first, "keep_index_oid": int64(keep.IndexRelID), "keep_def": keep.IndexDef,
 			"partitioned_index": true, DetailApprovalRequired: rollupApproval,
 			"manual_sql": "SET LOCAL lock_timeout = '2s'; DROP INDEX " + name + ";",
 		},
 	}
+	return withIndexIdentity(f, drop.IndexRelID, drop.TableOID, drop.DatabaseOID)
 }

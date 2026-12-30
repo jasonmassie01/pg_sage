@@ -129,6 +129,7 @@ func (c *Collector) readIndexPage(
 			&facts.Predicate, &facts.Expressions, &facts.ReplicaIdentity,
 			&facts.Clustered, &facts.Unready, &facts.RelOptions,
 			&facts.Deferred, &facts.NullsNotDistinct, &facts.Protected,
+			&idx.TableOID, &idx.DatabaseOID,
 		); err != nil {
 			return nil, nil, err
 		}
