@@ -1,0 +1,190 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+)
+
+func (s *study) openAPI(parent context.Context, c *cluster) error {
+	if !c.running || c.id == "" || c.postmaster <= 0 || c.database == 0 ||
+		(s.api != nil && !s.api.reaped) {
+		return badIdentity
+	}
+	args := []string{"-test.run=^TestNativeAPI$", "-test.v", "-test.count=1", "-test.timeout=145s",
+		"-test.coverprofile=/tmp/" + c.side + ".cover", "--", c.side, strconv.Itoa(c.major), c.id,
+		fmt.Sprint(c.database), fmt.Sprint(c.postmaster)}
+	if err := s.launch(parent, c.side, "/opt/native/api.test", args); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	select {
+	case msg, open := <-s.api.stream:
+		if !open || msg.Kind != "session" {
+			return c.distrust()
+		}
+		var v identity
+		var err error
+		if json.Unmarshal(msg.Payload, &v) != nil || v.ID != c.id || v.Version/10000 != c.major ||
+			v.Postmaster != c.postmaster || v.OID != c.database || v.Port != c.port || !v.Local ||
+			!v.Primary || v.Name != labDB || v.ReadOnly != (c == s.target) {
+			err = c.distrust()
+		}
+		if err = s.record("api_session", c.side, micros(), msg.Payload, err); err != nil {
+			return err
+		}
+	case <-ctx.Done():
+		return errors.Join(c.distrust(), ctx.Err())
+	}
+	return s.ack(ctx, s.api, "READY")
+}
+
+func (s *study) barrier(a *actor, msg notice, name string) error {
+	var b map[string]string
+	if msg.Kind != "barrier" || json.Unmarshal(msg.Payload, &b) != nil ||
+		len(b) != 1 || b["name"] != name {
+		return observationFailed
+	}
+	return s.record(msg.Kind, a.who, micros(), msg.Payload, nil)
+}
+
+func (s *study) ack(ctx context.Context, a *actor, name string) error {
+	select {
+	case msg, open := <-a.stream:
+		if !open {
+			return observationFailed
+		}
+		return s.barrier(a, msg, name)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *study) closeAPI(parent context.Context) error {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	if err := s.command(s.api, "STOP"); err != nil {
+		return err
+	}
+	if err := s.ack(ctx, s.api, "DONE"); err != nil {
+		return err
+	}
+	return s.drain(parent, s.api)
+}
+
+func (s *study) served(msg notice, limit int) error {
+	var err error
+	switch msg.Kind {
+	case "write":
+		if s.stage != "preflight" || s.calls != 0 {
+			err = observationFailed
+		}
+	case "http":
+		var v struct{ Call, PID int }
+		s.calls++
+		if json.Unmarshal(msg.Payload, &v) != nil || v.Call != s.calls || v.Call > limit ||
+			v.PID != s.api.pid {
+			err = observationFailed
+		}
+	case "asset":
+	default:
+		return observationFailed
+	}
+	return s.record(msg.Kind, s.api.who, micros(), msg.Payload, err)
+}
+
+func (s *study) page(ctx context.Context, name string, last int) error {
+	client := s.browser.stream
+	for client != nil || s.calls != last {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case msg, open := <-s.api.stream:
+			if !open {
+				return observationFailed
+			}
+			if err := s.served(msg, last); err != nil {
+				return err
+			}
+		case msg, open := <-client:
+			if !open {
+				return observationFailed
+			}
+			switch msg.Kind {
+			case "fetch", "screen":
+				if err := s.record(msg.Kind, "browser", micros(), msg.Payload, nil); err != nil {
+					return err
+				}
+			case "barrier":
+				if err := s.barrier(s.browser, msg, name); err != nil {
+					return err
+				}
+				client = nil
+			default:
+				return observationFailed
+			}
+		}
+	}
+	return nil
+}
+
+func (s *study) preflight(ctx context.Context) error {
+	if err := s.openAPI(ctx, s.source); err != nil {
+		return err
+	}
+	if err := s.launch(ctx, "browser", "/opt/native/node",
+		[]string{"/opt/native/browser.mjs"}); err != nil {
+		return err
+	}
+	if err := s.page(ctx, "PAUSED", 1); err != nil {
+		return err
+	}
+	return s.closeAPI(ctx)
+}
+
+func (s *study) resume(ctx context.Context, name string) error {
+	select {
+	case <-s.browser.stream:
+		return observationFailed
+	case <-s.api.stream:
+		return observationFailed
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+		return s.command(s.browser, name)
+	}
+}
+
+func (s *study) handoff(ctx context.Context) error {
+	s.stage = "saved"
+	if err := s.openAPI(ctx, s.target); err != nil {
+		return err
+	}
+	if err := s.resume(ctx, "RESUME"); err != nil {
+		return err
+	}
+	if err := s.page(ctx, "SAVED", 6); err != nil {
+		return err
+	}
+	if err := s.target.truth(ctx, "saved"); err != nil {
+		return err
+	}
+	s.stage = "compatibility"
+	if err := s.resume(ctx, "CONTROL"); err != nil {
+		return err
+	}
+	if err := s.page(ctx, "DONE", 10); err != nil {
+		return err
+	}
+	if err := s.drain(ctx, s.browser); err != nil {
+		return err
+	}
+	if err := s.closeAPI(ctx); err != nil {
+		return err
+	}
+	return s.target.truth(ctx, "compatibility")
+}

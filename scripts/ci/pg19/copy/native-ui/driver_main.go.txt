@@ -1,0 +1,223 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func (s *study) runCase(ctx context.Context) error {
+	if err := s.source.initialize(ctx); err != nil {
+		return err
+	}
+	if err := s.target.initialize(ctx); err != nil {
+		return err
+	}
+	if s.source.id == s.target.id {
+		return s.source.distrust()
+	}
+	s.stage = "seed"
+	if err := s.source.start(ctx); err != nil {
+		return err
+	}
+	if err := s.source.seed(ctx); err != nil {
+		return err
+	}
+	if err := s.source.truth(ctx, "baseline"); err != nil {
+		return err
+	}
+	s.stage = "preflight"
+	if err := s.preflight(ctx); err != nil {
+		return err
+	}
+	if err := s.source.truth(ctx, "stored"); err != nil {
+		return err
+	}
+	if err := s.source.stop(ctx); err != nil {
+		return err
+	}
+	return s.transfer(ctx)
+}
+
+func (s *study) transfer(ctx context.Context) error {
+	if err := s.native(ctx, "check"); err != nil {
+		return err
+	}
+	s.stage = "between"
+	if err := s.source.start(ctx); err != nil {
+		return err
+	}
+	if err := s.source.truth(ctx, "between"); err != nil {
+		return err
+	}
+	if err := s.source.stop(ctx); err != nil {
+		return err
+	}
+	if err := s.native(ctx, "copy"); err != nil {
+		return err
+	}
+	for _, stage := range []string{"first", "restart"} {
+		s.stage = stage
+		if err := s.target.start(ctx); err != nil {
+			return err
+		}
+		if err := s.target.truth(ctx, stage); err != nil {
+			return err
+		}
+		if stage == "first" {
+			if err := s.target.stop(ctx); err != nil {
+				return err
+			}
+		}
+	}
+	return s.handoff(ctx)
+}
+
+func (s *study) native(ctx context.Context, stage string) error {
+	s.stage = stage
+	if err := s.target.start(ctx); err != nil {
+		return err
+	}
+	if err := s.target.blank(ctx); err != nil {
+		return err
+	}
+	if err := s.target.stop(ctx); err != nil {
+		return err
+	}
+	for _, c := range []*cluster{s.source, s.target} {
+		if err := c.control(ctx, "before"); err != nil {
+			return err
+		}
+	}
+	return s.upgrade(ctx, stage)
+}
+
+func (s *study) upgrade(ctx context.Context, stage string) error {
+	dir := root + "/" + stage
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return err
+	}
+	args := []string{"--copy", "--retain", "-b", s.source.bin, "-B", s.target.bin,
+		"-d", s.source.path, "-D", s.target.path, "--socketdir=" + socket, "-p", "56078",
+		"-P", "56079", "-j", "1"}
+	marker, limit := "Upgrade Complete", 40
+	if stage == "check" {
+		marker, limit = "Clusters are compatible", 25
+		args = append(args, "--check")
+	}
+	begin := micros()
+	output, err := s.target.tool(ctx, dir, "pg_upgrade", limit, args...)
+	chunks := 0
+	if len(output) <= 65536 {
+		for lenRest := output; len(lenRest) > 0; {
+			n := min(len(lenRest), 32768)
+			chunks++
+			data := base64.StdEncoding.EncodeToString(lenRest[:n])
+			payload := map[string]any{"part": chunks, "data": data}
+			err = errors.Join(err, s.record("native_output", "target", begin, payload, nil))
+			lenRest = lenRest[n:]
+		}
+	}
+	hits := strings.Count(string(output), marker)
+	v := map[string]any{"source": s.source.id, "target": s.target.id,
+		"marker": marker, "count": hits, "chunks": chunks}
+	if hits != 1 {
+		err = errors.Join(err, observationFailed)
+	}
+	err = s.record("native", "pair", begin, v, err)
+	for _, c := range []*cluster{s.source, s.target} {
+		if c.uncertain() {
+			break
+		}
+		err = errors.Join(err, c.control(ctx, "after"))
+	}
+	return err
+}
+
+func (s *study) rollback(ctx context.Context) error {
+	if !s.trusted {
+		return unsafeState
+	}
+	for _, c := range []*cluster{s.target, s.source} {
+		if err := c.stop(ctx); err != nil {
+			return err
+		}
+	}
+	if !s.prepared {
+		return observationFailed
+	}
+	if err := s.source.start(ctx); err != nil {
+		return err
+	}
+	err := s.source.truth(ctx, "fallback")
+	return errors.Join(err, s.source.stop(ctx))
+}
+
+func (s *study) finish(cause error) int {
+	last := s.stage
+	s.stage, s.window, s.recovering = "fallback", "", true
+	ctx, cancel := context.WithTimeout(context.Background(), 54*time.Second)
+	defer cancel()
+	begin := micros()
+	note := map[string]any{"last": last, "trusted": s.trusted,
+		"prepared": s.prepared}
+	saved := s.record("recovery", "pair", begin, note, cause)
+	closed := s.endActors(ctx)
+	reopened := s.rollback(ctx)
+	recovery := errors.Join(closed, reopened, s.memoryPeak())
+	status, code := "ok", 0
+
+	if saved != nil || recovery != nil || !s.trusted || s.overflow || ctx.Err() != nil {
+		status, code = "failed", 1
+	}
+	payload := map[string]any{"status": status, "fallback": reopened == nil,
+		"trusted": s.trusted, "overflow": s.overflow, "last": last,
+		"source": s.source.id, "target": s.target.id}
+	if err := s.record("finish", "pair", begin, payload, recovery); err != nil {
+		return 1
+	}
+	return code
+}
+
+func (s *study) execute() int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	work, cancel := context.WithDeadline(ctx, origin.Add(140*time.Second))
+	defer cancel()
+	s.trusted = true
+	data := map[string]any{"major": s.source.major, "target": 19, "arm": s.arm,
+		"run": s.run, "attempt": s.attempt, "candidate": s.pin,
+		"input": inputPin, "templates": templatePin, "schema": "native.v1",
+		"readonly_root": true, "offline": true, "tmpfs": true}
+	if err := s.record("begin", "pair", 0, data, nil); err != nil {
+		return 1
+	}
+	cause := s.runCase(work)
+	return s.finish(errors.Join(cause, work.Err()))
+}
+
+func main() {
+	s, err := parseCase(os.Args[1:])
+	if err != nil || isolate() != nil {
+		fmt.Fprintln(os.Stderr, "native trial environment rejected")
+		os.Exit(1)
+	}
+	os.Exit(s.execute())
+}
+
+func (s *study) memoryPeak() error {
+	begin := micros()
+	raw, err := os.ReadFile("/sys/fs/cgroup/memory.peak")
+	value, e := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
+	if value == 0 || value > 2<<30 {
+		err = errors.Join(err, observationFailed)
+	}
+	return s.record("memory", "pair", begin, map[string]uint64{"peak": value}, errors.Join(e, err))
+}

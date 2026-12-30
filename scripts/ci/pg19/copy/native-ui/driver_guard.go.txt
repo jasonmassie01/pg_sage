@@ -1,0 +1,99 @@
+package main
+
+import (
+	"bufio"
+	"errors"
+	"os"
+	"os/user"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+func parseCase(args []string) (*study, error) {
+	if len(args) != 5 || args[1] != "native" ||
+		!regexp.MustCompile("^[0-9a-f]{40}$").MatchString(args[2]) ||
+		!regexp.MustCompile("^[1-9][0-9]{0,19}$").MatchString(args[3]) ||
+		!regexp.MustCompile("^[1-9][0-9]{0,4}$").MatchString(args[4]) {
+		return nil, errors.New("case shape")
+	}
+	major, err := strconv.Atoi(args[0])
+	if err != nil || major < 14 || major > 18 || len(args[0]) != 2 {
+		return nil, errors.New("source major")
+	}
+	key := "pg" + args[0] + "-" + args[1] + "-" + args[3] + "-" + args[4]
+	s := &study{arm: args[1], pin: args[2], run: args[3], attempt: args[4],
+		key: key, stage: "setup"}
+	s.source = newCluster(s, major, "source", 56078)
+	s.target = newCluster(s, 19, "target", 56079)
+	return s, nil
+}
+
+func mounts() bool {
+	data, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return false
+	}
+	var ro, tmp, db bool
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 10 {
+			continue
+		}
+		switch fields[4] {
+		case "/":
+			ro = slices.Contains(strings.Split(fields[5], ","), "ro")
+		case "/tmp":
+			tmp = strings.Contains(line, " - tmpfs ")
+		case "/var/lib/postgresql":
+			db = strings.Contains(line, " - tmpfs ")
+		}
+	}
+	return ro && tmp && db
+}
+
+func offline() bool {
+	data, err := os.ReadFile("/proc/net/dev")
+	if err != nil {
+		return false
+	}
+	var found bool
+	lines := bufio.NewScanner(strings.NewReader(string(data)))
+	for lines.Scan() {
+		name, _, ok := strings.Cut(lines.Text(), ":")
+		if !ok {
+			continue
+		}
+		if strings.TrimSpace(name) != "lo" || found {
+			return false
+		}
+		found = true
+	}
+	return found && lines.Err() == nil
+}
+
+func isolate() error {
+	current, err := user.Current()
+	if err != nil || current.Username != "postgres" || os.Geteuid() == 0 {
+		return errors.New("user")
+	}
+	binary, err := os.Executable()
+	if err != nil || binary != "/opt/native/nativecase" {
+		return errors.New("driver")
+	}
+	cwd, err := os.Getwd()
+	if err != nil || cwd != filepath.Dir(root) || !mounts() || !offline() {
+		return errors.New("container isolation")
+	}
+	for _, key := range os.Environ() {
+		if strings.HasPrefix(key, "PG") || strings.HasPrefix(key, "SAGE_") {
+			return errors.New("inherited database parameters")
+		}
+	}
+	if err = os.Mkdir(root, 0700); err != nil {
+		return err
+	}
+	return os.Mkdir(socket, 0700)
+}

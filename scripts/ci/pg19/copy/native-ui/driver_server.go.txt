@@ -1,0 +1,189 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"time"
+)
+
+type cluster struct {
+	lab                  *study
+	major, port          int
+	side, path, bin, id  string
+	running              bool
+	postmaster, previous int64
+	database             uint32
+}
+
+func newCluster(s *study, major int, side string, port int) *cluster {
+	return &cluster{lab: s, major: major, port: port, side: side, path: root + "/" + side,
+		bin: fmt.Sprintf("/usr/lib/postgresql/%d/bin", major)}
+}
+
+type limitOutput struct {
+	buf  bytes.Buffer
+	lost bool
+}
+
+func (w *limitOutput) Write(p []byte) (int, error) {
+	if w.buf.Len()+len(p) > 1<<20 {
+		w.lost = true
+		return len(p), nil
+	}
+	return w.buf.Write(p)
+}
+
+type result struct {
+	Executable  string   `json:"executable"`
+	Cwd         string   `json:"cwd"`
+	Diagnostics []string `json:"diagnostics"`
+	Tool        string   `json:"tool"`
+	Argv        []string `json:"argv"`
+	Exit        int      `json:"exit"`
+	Signal      bool     `json:"signal"`
+	Bytes       int      `json:"bytes"`
+	Digest      string   `json:"sha256"`
+	Clipped     bool     `json:"clipped"`
+}
+
+func child(ctx context.Context, dir, program string, env, args []string) ([]byte, result, error) {
+	cmd := exec.CommandContext(ctx, program, args...)
+	cmd.Dir = dir
+	cmd.Env = append([]string{"LC_ALL=C", "PATH=/usr/bin:/bin", "HOME=" + root}, env...)
+	var w limitOutput
+	cmd.Stdout, cmd.Stderr = &w, &w
+	cmd.WaitDelay = time.Second
+	err := cmd.Run()
+	r := result{Executable: program, Cwd: dir, Diagnostics: []string{},
+		Tool: filepath.Base(program), Argv: args, Exit: -1, Clipped: w.lost,
+		Bytes: w.buf.Len(), Digest: fmt.Sprintf("%x", sha256.Sum256(w.buf.Bytes()))}
+	if cmd.ProcessState != nil {
+		r.Exit = cmd.ProcessState.ExitCode()
+		r.Signal = r.Exit < 0
+	}
+	if w.lost {
+		err = errors.Join(err, io.ErrShortBuffer)
+	}
+	if ctx.Err() != nil {
+		err = errors.Join(err, ctx.Err())
+	}
+	return w.buf.Bytes(), r, err
+}
+
+func (c *cluster) tool(parent context.Context, dir, name string, seconds int,
+	args ...string) ([]byte, error) {
+	if c.uncertain() {
+		return nil, badIdentity
+	}
+	begin := micros()
+	ctx, cancel := context.WithTimeout(parent, time.Duration(seconds)*time.Second)
+	defer cancel()
+	b, r, err := child(ctx, dir, c.bin+"/"+name, nil, args)
+	if name == "pg_upgrade" {
+		codes := regexp.MustCompile(`(?im)^[ \t]*(?:pg_[a-z]+: )?(error|fatal|panic|warning):`)
+		for _, m := range codes.FindAllSubmatch(b, 10) {
+			r.Diagnostics = append(r.Diagnostics, string(m[1]))
+		}
+		if len(b) > 65536 || len(r.Diagnostics) > 0 {
+			err = errors.Join(err, observationFailed)
+		}
+	}
+	if r.Signal || ctx.Err() != nil || r.Exit < 0 {
+		err = errors.Join(err, c.nativeDoubt())
+	}
+	return b, c.lab.record("tool", c.side, begin, r, err)
+}
+
+func (c *cluster) initialize(ctx context.Context) error {
+	args := []string{"-k", "--locale=C", "-E", "UTF8", "-D", c.path}
+	if c.major > 14 {
+		args = append(args, "--locale-provider=libc")
+	}
+	if _, err := c.tool(ctx, root, "initdb", 25, args...); err != nil {
+		return err
+	}
+	config := fmt.Sprintf(`listen_addresses = ''
+unix_socket_directories = '%s'
+port = %d
+shared_buffers = '16MB'
+max_connections = 40
+max_prepared_transactions = 0
+max_worker_processes = 8
+max_wal_senders = 10
+autovacuum = off
+autovacuum_max_workers = 3
+max_parallel_workers_per_gather = 0
+track_counts = on
+`, socket, c.port)
+	f, err := os.OpenFile(c.path+"/postgresql.conf", os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString("\n" + config)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return c.control(ctx, "stopped")
+}
+
+func (c *cluster) control(ctx context.Context, phase string) error {
+	begin := micros()
+	if _, err := os.Stat(c.path + "/postmaster.pid"); !os.IsNotExist(err) || c.running {
+		return c.nativeDoubt()
+	}
+	data, err := c.tool(ctx, root, "pg_controldata", 5, c.path)
+	if err != nil {
+		return errors.Join(err, c.distrust())
+	}
+	id := regexp.MustCompile(`(?m)^Database system identifier:\s*([1-9][0-9]+)\s*$`)
+	state := regexp.MustCompile(`(?m)^Database cluster state:\s*shut down\s*$`)
+	m := id.FindSubmatch(data)
+	if len(m) != 2 || !state.Match(data) || (c.id != "" && string(m[1]) != c.id) {
+		return c.distrust()
+	}
+	c.id = string(m[1])
+	stateData := map[string]any{"id": c.id, "stopped": true, "pid_absent": true, "phase": phase}
+	return c.lab.record("control", c.side, begin, stateData, nil)
+}
+
+func (c *cluster) start(ctx context.Context) error {
+	if err := c.control(ctx, "stopped"); err != nil {
+		return err
+	}
+	_, err := c.tool(ctx, root, "pg_ctl", 15, "-D", c.path, "-s", "-w", "-t", "13",
+		"-l", c.path+".log", "start")
+	if err != nil {
+		if _, e := os.Stat(c.path + "/postmaster.pid"); !os.IsNotExist(e) {
+			return errors.Join(err, c.nativeDoubt())
+		}
+		return err
+	}
+	c.running = true
+	return nil
+}
+
+func (c *cluster) stop(ctx context.Context) error {
+	if c.uncertain() {
+		return badIdentity
+	}
+	if !c.running {
+		return nil
+	}
+	if _, err := c.tool(ctx, root, "pg_ctl", 15, "-D", c.path, "-s", "-w", "-t", "13",
+		"-m", "fast", "stop"); err != nil {
+		return errors.Join(err, c.nativeDoubt())
+	}
+	c.running = false
+	if c.postmaster != 0 {
+		c.previous, c.postmaster = c.postmaster, 0
+	}
+	return c.control(ctx, "stopped")
+}

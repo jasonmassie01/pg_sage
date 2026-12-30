@@ -1,0 +1,136 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type session struct {
+	conn     *pgx.Conn
+	pid      int32
+	started  int64
+	database uint32
+	span     [2]int64
+}
+
+type identity struct {
+	ID         string   `json:"id"`
+	Version    int      `json:"version"`
+	Name       string   `json:"name"`
+	OID        uint32   `json:"oid"`
+	PID        int32    `json:"pid"`
+	Start      int64    `json:"backend_start"`
+	Postmaster int64    `json:"postmaster"`
+	Port       int      `json:"port"`
+	Local      bool     `json:"local"`
+	Primary    bool     `json:"primary"`
+	Checksums  string   `json:"checksums"`
+	Locale     string   `json:"locale"`
+	Encoding   string   `json:"encoding"`
+	ReadOnly   bool     `json:"read_only"`
+	Provider   string   `json:"provider"`
+	Span       [2]int64 `json:"span"`
+}
+
+func (c *cluster) openSession(parent context.Context, db string, write bool) (*session, error) {
+	if c.uncertain() || !c.running || (db != labDB && db != "postgres") ||
+		(write && (c != c.lab.source || c.lab.prepared || c.lab.stage != "seed")) {
+		return nil, c.distrust()
+	}
+	begin := micros()
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	mode := "on"
+	if write {
+		mode = "off"
+	}
+	dsn := fmt.Sprintf("host=%s port=%d dbname=%s user=postgres sslmode=disable "+
+		"passfile=/dev/null timezone=UTC default_transaction_read_only=%s "+
+		"max_parallel_workers_per_gather=0 "+
+		"connect_timeout=3 statement_timeout=500 lock_timeout=100", socket, c.port, db, mode)
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		return nil, c.lab.record("connect", c.side, begin, map[string]string{"database": db}, err)
+	}
+	who, err := c.identity(ctx, conn, db, !write)
+	who.Span = [2]int64{begin, micros()}
+	if err != nil || ctx.Err() != nil || who.Span[1]-begin > 3000000 {
+		err = errors.Join(err, c.distrust())
+	}
+	err = c.lab.record("session", c.side, begin, who, err)
+	if err != nil {
+		return nil, errors.Join(err, conn.PgConn().Conn().Close())
+	}
+	return &session{conn, who.PID, who.Start, who.OID, who.Span}, nil
+}
+
+const identitySQL = `SELECT ctl.system_identifier::text,current_setting('server_version_num')::int,
+    current_database(),d.oid,a.pid,a.backend_start,pg_postmaster_start_time(),
+    current_setting('port')::int,
+    current_user='postgres' AND current_setting('listen_addresses')=''
+      AND current_setting('unix_socket_directories')=$1 AND current_setting('data_directory')=$2
+      AND inet_server_addr() IS NULL AND inet_client_addr() IS NULL,
+    NOT pg_is_in_recovery(),current_setting('data_checksums'),d.datcollate,
+    current_setting('server_encoding'),current_setting('transaction_read_only')::boolean,
+    coalesce(to_jsonb(d)->>'datlocprovider','c')
+    FROM pg_catalog.pg_control_system() ctl
+    JOIN pg_catalog.pg_stat_activity a ON a.pid=pg_backend_pid()
+    JOIN pg_catalog.pg_database d ON d.oid=a.datid`
+
+func (c *cluster) identity(ctx context.Context, conn *pgx.Conn, db string, ro bool) (
+	identity, error,
+) {
+	var v identity
+	var started, post time.Time
+	err := conn.QueryRow(ctx, identitySQL, socket, c.path).Scan(&v.ID, &v.Version, &v.Name, &v.OID,
+		&v.PID, &started, &post, &v.Port, &v.Local, &v.Primary, &v.Checksums, &v.Locale,
+		&v.Encoding, &v.ReadOnly, &v.Provider)
+	if err != nil {
+		return v, err
+	}
+	v.Start, v.Postmaster = started.UnixMicro(), post.UnixMicro()
+	if !v.Local || !v.Primary || v.ID != c.id || v.Port != c.port || v.Version/10000 != c.major ||
+		v.Name != db || v.OID == 0 || v.PID <= 0 || v.Start < v.Postmaster || v.Checksums != "on" ||
+		v.Locale != "C" || v.Encoding != "UTF8" || v.ReadOnly != ro || v.Provider != "c" ||
+		v.Postmaster <= 0 || (c.postmaster != 0 && c.postmaster != v.Postmaster) {
+		return v, c.distrust()
+	}
+	if c.postmaster == 0 {
+		if v.Postmaster <= c.previous {
+			return v, c.distrust()
+		}
+		c.postmaster = v.Postmaster
+	}
+	if db == labDB {
+		if c.database != 0 && c.database != v.OID {
+			return v, c.distrust()
+		}
+		c.database = v.OID
+	}
+	return v, nil
+}
+
+func (c *cluster) using(ctx context.Context, name string, seed bool,
+	f func(*pgx.Conn) error) error {
+	s, err := c.openSession(ctx, name, seed)
+	if err != nil {
+		return err
+	}
+	result := f(s.conn)
+	begin := micros()
+	if c.uncertain() {
+		err = s.conn.PgConn().Conn().Close()
+	} else {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		err = s.conn.Close(closeCtx)
+	}
+	end := c.lab.record("close", strconv.Itoa(int(s.pid)), begin,
+		map[string]string{"side": c.side}, err)
+	return errors.Join(result, end)
+}

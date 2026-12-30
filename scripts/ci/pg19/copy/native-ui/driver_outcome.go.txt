@@ -1,0 +1,141 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+type completion struct {
+	Event    string            `json:"event"`
+	PID      int               `json:"pid"`
+	Exit     int               `json:"exit"`
+	Signal   bool              `json:"signal"`
+	Clipped  bool              `json:"clipped"`
+	Stdout   int               `json:"stdout"`
+	Stderr   int               `json:"stderr"`
+	Test     string            `json:"test"`
+	Runs     int               `json:"runs"`
+	Passed   int               `json:"passed"`
+	Skipped  int               `json:"skipped"`
+	Coverage map[string]totals `json:"coverage"`
+}
+type totals struct {
+	Hit   int `json:"hit"`
+	Total int `json:"total"`
+}
+
+func digest(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	_, err = io.Copy(h, f)
+	return fmt.Sprintf("%x", h.Sum(nil)), errors.Join(err, f.Close())
+}
+
+func (p *completion) coverage(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	if !sc.Scan() || sc.Text() != "mode: atomic" {
+		return observationFailed
+	}
+	p.Coverage = make(map[string]totals)
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) != 3 {
+			return observationFailed
+		}
+		name := filepath.Base(filepath.Dir(fields[0]))
+		if name != "upgradecheck" && name != "api" {
+			return observationFailed
+		}
+		count, e := strconv.Atoi(fields[1])
+		times, te := strconv.ParseUint(fields[2], 10, 64)
+		if e != nil || te != nil || count < 0 {
+			return observationFailed
+		}
+		v := p.Coverage[name]
+		v.Total += count
+		if times > 0 {
+			v.Hit += count
+		}
+		p.Coverage[name] = v
+	}
+	if err = sc.Err(); err != nil {
+		return err
+	}
+	if p.Coverage["upgradecheck"].Hit <= 0 || p.Coverage["api"].Hit <= 0 {
+		return observationFailed
+	}
+	return nil
+}
+
+const apiNotice = "testdb: SAGE_TEST_DATABASE_URL unset; database tests in internal/api will skip\n"
+
+func (a *actor) outcome() (completion, error) {
+	out, log := a.stdout.buf.Bytes(), a.stderr.buf.Bytes()
+	p := completion{Event: "exit", PID: a.pid, Exit: -1, Stdout: len(out), Stderr: len(log),
+		Clipped:  a.stdout.lost || a.stderr.lost || len(out) > 65536 || len(log) > 65536,
+		Coverage: map[string]totals{}}
+	if state := a.cmd.ProcessState; state != nil {
+		p.Exit = state.ExitCode()
+		p.Signal = p.Exit < 0
+	}
+	unfinished := regexp.MustCompile(`SKIP|TODO|PENDING`)
+	p.Skipped = len(unfinished.FindAll(out, -1)) + len(unfinished.FindAll(log, -1))
+	var err error
+	if a.who == "browser" {
+		if len(log)+len(out) != 0 {
+			err = observationFailed
+		}
+	} else {
+		p.Test = "TestNativeAPI"
+		p.Runs = bytes.Count(out, []byte("=== RUN   "))
+		p.Passed = bytes.Count(out, []byte("--- PASS: "))
+		err = p.coverage("/tmp/" + a.who + ".cover")
+		if string(log) != apiNotice || p.Runs != 1 || p.Passed != 1 ||
+			!bytes.Contains(out, []byte("=== RUN   TestNativeAPI\n")) ||
+			!bytes.Contains(out, []byte("--- PASS: TestNativeAPI (")) ||
+			!bytes.Contains(out, []byte("\nPASS\n")) ||
+			!bytes.Contains(out, []byte("\ncoverage: ")) {
+			err = errors.Join(err, observationFailed)
+		}
+	}
+	if p.Exit != 0 || p.Clipped || p.Skipped > 0 {
+		err = errors.Join(err, observationFailed)
+	}
+	return p, err
+}
+
+// Failure evidence is limited to the names of local test files, line numbers,
+// and this driver's own error categories. Do not include logs or query text.
+func (a *actor) failure() map[string]any {
+	invalid := regexp.MustCompile(`(?m)^[ \t]*(native_[a-z_]+_test\.go:[1-9]\d*):`)
+	var locations []string
+	for _, m := range invalid.FindAllSubmatch(a.stdout.buf.Bytes(), 4) {
+		locations = append(locations, string(m[1]))
+	}
+	browser := ""
+	if a.who == "browser" {
+		if m := regexp.MustCompile(`^native-browser ([a-z-]{1,64})\n$`).
+			FindSubmatch(a.stderr.buf.Bytes()); len(m) == 2 {
+			browser = string(m[1])
+		}
+	}
+	return map[string]any{"locations": locations, "browser": browser,
+		"known_notice": a.stderr.buf.String() == apiNotice}
+}

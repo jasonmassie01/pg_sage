@@ -1,0 +1,198 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"time"
+	"unicode/utf8"
+)
+
+type notice struct {
+	Kind    string          `json:"kind"`
+	Payload json.RawMessage `json:"payload"`
+}
+
+type actor struct {
+	who             string
+	pid             int
+	cmd             *exec.Cmd
+	stdin, receipts *os.File
+	stdout, stderr  limitOutput
+	stream          chan notice
+	done            chan struct{}
+	wait, pipe      error
+	stop            context.CancelFunc
+	started         int64
+	reaped          bool
+}
+
+func (a *actor) read(ctx context.Context) {
+	defer close(a.stream)
+	reader := bufio.NewReaderSize(a.receipts, 65536)
+	for {
+		b, err := reader.ReadSlice('\n')
+		if err == io.EOF && len(b) == 0 {
+			return
+		}
+		if err != nil || !utf8.Valid(b) || !json.Valid(b) {
+			a.pipe = observationFailed
+			return
+		}
+		var msg notice
+		d := json.NewDecoder(bytes.NewReader(b))
+		d.DisallowUnknownFields()
+		if d.Decode(&msg) != nil || len(msg.Payload) == 0 || msg.Payload[0] != '{' {
+			a.pipe = observationFailed
+			return
+		}
+		select {
+		case a.stream <- msg:
+		case <-ctx.Done():
+			a.pipe = ctx.Err()
+			return
+		}
+	}
+}
+
+func (a *actor) launch(ctx context.Context, program string, argv []string) error {
+	input, send, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	read, output, err := os.Pipe()
+	if err != nil {
+		return errors.Join(err, input.Close(), send.Close())
+	}
+	a.stdin, a.receipts = send, read
+	cmd := exec.CommandContext(ctx, program, argv...)
+	cmd.Dir = "/opt/native"
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "HOME=/tmp", "TZ=UTC", "TMPDIR=/tmp"}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, &a.stdout, &a.stderr
+	cmd.ExtraFiles = []*os.File{output}
+	cmd.WaitDelay = time.Second
+	if err = cmd.Start(); err != nil {
+		return errors.Join(err, input.Close(), send.Close(), read.Close(), output.Close())
+	}
+	a.cmd, a.pid = cmd, cmd.Process.Pid
+	watching, stop := context.WithCancel(ctx)
+	a.stop = stop
+	a.done = make(chan struct{})
+	a.stream = make(chan notice, 8)
+	go a.read(watching)
+	go func() { a.wait = cmd.Wait(); close(a.done) }()
+	return errors.Join(input.Close(), output.Close())
+}
+
+func (s *study) launch(ctx context.Context, who, program string, argv []string) error {
+	if !s.trusted || ctx.Err() != nil {
+		return unsafeState
+	}
+	a := &actor{who: who, started: micros()}
+	info, err := os.Stat(program)
+	if err != nil || !info.Mode().IsRegular() {
+		return observationFailed
+	}
+	hash, err := digest(program)
+	if err != nil {
+		return err
+	}
+	if who == "browser" {
+		s.browser = a
+	} else {
+		s.api = a
+	}
+	err = a.launch(ctx, program, argv)
+	data := map[string]any{"event": "start", "program": program, "argv": argv,
+		"bytes": info.Size(), "sha256": hash, "pid": a.pid}
+	return s.record("child", who, a.started, data, err)
+}
+
+func (s *study) command(a *actor, name string) error {
+	start := micros()
+	if a.stdin == nil {
+		return observationFailed
+	}
+	if err := a.stdin.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintln(a.stdin, name)
+	if name == "STOP" {
+		err = errors.Join(err, a.stdin.Close())
+		a.stdin = nil
+	}
+	return s.record("barrier", a.who, start, map[string]string{"name": name}, err)
+}
+
+func (s *study) reap(ctx context.Context, a *actor) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-a.done:
+	}
+	a.stop()
+	a.reaped = true
+	err := errors.Join(a.wait, a.receipts.Close())
+	if a.stdin != nil {
+		err = errors.Join(err, a.stdin.Close())
+		a.stdin = nil
+	}
+	result, problem := a.outcome()
+	err = errors.Join(err, problem)
+	if err != nil {
+		err = errors.Join(err, s.record("child_failure", a.who, a.started, a.failure(), err))
+	}
+	return s.record("child", a.who, a.started, result, err)
+}
+
+func (s *study) drain(ctx context.Context, a *actor) error {
+	sub, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	select {
+	case _, extra := <-a.stream:
+		if extra || a.pipe != nil {
+			return observationFailed
+		}
+	case <-sub.Done():
+		return sub.Err()
+	}
+	return s.reap(sub, a)
+}
+
+func (s *study) endActors(ctx context.Context) error {
+	var result error
+	for _, a := range []*actor{s.browser, s.api} {
+		if a == nil || a.cmd == nil || a.reaped {
+			continue
+		}
+		a.stop()
+		if a.stdin != nil {
+			result = errors.Join(result, a.stdin.Close())
+			a.stdin = nil
+		}
+		timeout := time.NewTimer(3 * time.Second)
+		select {
+		case <-a.done:
+		case <-timeout.C:
+			if err := a.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+				result = errors.Join(result, err)
+			}
+		case <-ctx.Done():
+			return errors.Join(result, ctx.Err())
+		}
+		timeout.Stop()
+		sub, cancel := context.WithTimeout(ctx, 3*time.Second)
+		result = errors.Join(result, s.reap(sub, a))
+		cancel()
+		if !a.reaped {
+			s.trusted = false
+		}
+	}
+	return result
+}

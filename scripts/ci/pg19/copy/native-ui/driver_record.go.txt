@@ -1,0 +1,117 @@
+// Private Unix sockets in a disposable, offline, ephemeral CI container only.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+const root = "/var/lib/postgresql/astra-native"
+const socket = root + "/socket"
+const labDB = "astra_operator_source"
+
+const inputPin = "8b9a260728fd00fc7dcc970fa99af1e421cad83d"
+const templatePin = "8e4b60ae935d954e66c458b88ce1663f1a264643"
+
+var origin = time.Now()
+var badIdentity = errors.New("unverified session")
+var observationFailed = errors.New("observation mismatch")
+var unsafeState = errors.New("unverified native state")
+
+func micros() int64 { return time.Since(origin).Microseconds() }
+
+type event struct {
+	Case    string `json:"case"`
+	Seq     int    `json:"seq"`
+	Kind    string `json:"kind"`
+	Stage   string `json:"stage"`
+	Cell    string `json:"cell"`
+	Session string `json:"session"`
+	Begin   int64  `json:"begin_us"`
+	End     int64  `json:"end_us"`
+	State   string `json:"sqlstate"`
+	Error   string `json:"error"`
+	Payload any    `json:"payload"`
+}
+
+type study struct {
+	arm, pin, run, attempt, key, stage, window string
+	source, target                             *cluster
+	seq, bytes                                 int
+	trusted, prepared, recovering              bool
+	overflow                                   bool
+	audit                                      snapshotAudit
+	api, browser                               *actor
+	calls                                      int
+	broken                                     error
+}
+
+func diagnosis(err error) (string, string) {
+	var pg *pgconn.PgError
+	switch {
+	case err == nil:
+		return "", ""
+	case errors.Is(err, badIdentity):
+		return "identity", ""
+	case errors.Is(err, unsafeState):
+		return "native_state", ""
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout", ""
+	case errors.Is(err, context.Canceled):
+		return "cancelled", ""
+	case errors.Is(err, observationFailed):
+		return "measurement", ""
+	case errors.As(err, &pg):
+		return "postgres", pg.Code
+	default:
+		return fmt.Sprintf("%T", err), ""
+	}
+}
+
+func (s *study) record(kind, who string, begin int64, value any, err error) error {
+	if s.broken != nil {
+		return errors.Join(err, s.broken)
+	}
+	code, state := diagnosis(err)
+	item := event{s.key, s.seq + 1, kind, s.stage, s.window, who,
+		begin, micros(), state, code, value}
+	data, e := json.Marshal(item)
+	if e != nil {
+		s.broken = e
+		return errors.Join(err, e)
+	}
+	limit := 2 << 20
+	if !s.recovering {
+		limit -= 128 << 10
+	}
+	if len(data)+1 > 64<<10 || s.bytes+len(data)+1 > limit {
+		s.overflow = true
+		return errors.Join(err, errors.New("record budget"))
+	}
+	n, e := os.Stdout.Write(append(data, '\n'))
+	if e != nil || n != len(data)+1 {
+		s.broken = errors.New("receipt transport")
+		return errors.Join(err, s.broken)
+	}
+	s.seq++
+	s.bytes += n
+	return err
+}
+
+func (c *cluster) uncertain() bool { return !c.lab.trusted }
+
+func (c *cluster) distrust() error {
+	c.lab.trusted = false
+	return badIdentity
+}
+
+func (c *cluster) nativeDoubt() error {
+	c.lab.trusted = false
+	return unsafeState
+}
