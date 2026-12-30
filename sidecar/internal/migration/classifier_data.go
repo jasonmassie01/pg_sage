@@ -3,6 +3,7 @@ package migration
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	pg "github.com/pganalyze/pg_query_go/v18"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -119,7 +120,7 @@ type copyOptions struct {
 func (o *copyOptions) valid(opts map[string]*pg.Node, major int, from, jsonOutput bool) bool {
 	format := "text"
 	if arg, ok := opts["format"]; ok {
-		format = strings.ToLower(arg.GetString_().GetSval())
+		format = strings.ToLower(asciiOption(arg.GetString_().GetSval()))
 		if format != "text" && format != "csv" && format != "binary" && format != "json" {
 			return false
 		}
@@ -156,8 +157,19 @@ func (o *copyOptions) valid(opts map[string]*pg.Node, major int, from, jsonOutpu
 	return o.mode == "ignore" || (o.limit == 0 && (o.verbosity == "" || o.mode == "set_null"))
 }
 
+// PostgreSQL option words and keywords are ASCII. Go also folds some
+// non-ASCII letters onto ASCII. Never use that wider comparison for SQL.
+func asciiOption(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return ""
+		}
+	}
+	return s
+}
+
 func (o *copyOptions) take(key string, arg *pg.Node, major int) bool {
-	value := strings.ToLower(arg.GetString_().GetSval())
+	value := strings.ToLower(asciiOption(arg.GetString_().GetSval()))
 	switch key {
 	case "on_error":
 		o.mode = value
@@ -222,7 +234,7 @@ func copyBoolean(arg *pg.Node) bool {
 	if n := arg.GetInteger(); n != nil {
 		return n.GetIval() == 0 || n.GetIval() == 1
 	}
-	switch strings.ToLower(arg.GetString_().GetSval()) {
+	switch strings.ToLower(asciiOption(arg.GetString_().GetSval())) {
 	case "on", "off", "true", "false", "yes", "no", "0", "1":
 		return true
 	}

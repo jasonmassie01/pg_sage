@@ -131,7 +131,8 @@ func checkConflictStatement(t *testing.T, st StatementReview, version int, lock 
 		h.LockLevel != "ROW EXCLUSIVE" || h.RequiresRewrite {
 		t.Errorf("%q: expected %q and review of app.items, got %+v", st.Statement, want, h)
 	}
-	checkDataEvidence(t, st, h, want, "Test both insert and conflict paths with concurrent writers")
+	checkDataEvidence(t, st, h, want, "Check the unique arbiter, SELECT rights and RETURNING result. "+
+		"Test both insert and conflict paths with concurrent writers before relying on row locks.")
 }
 
 // In both batches every statement after the first can see rows changed by
