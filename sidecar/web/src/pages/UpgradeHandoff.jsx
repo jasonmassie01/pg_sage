@@ -71,15 +71,15 @@ function useHandoff({ base, database, choices, read }, selected) {
 }
 
 export function UpgradeHandoff(props) {
-  const { fallback, confirm, recheck, refresh } = props
+  const { fallback, onMatch, recheck, refresh } = props
   const [selected, select] = useState(null)
   const { data, loading, error } = useHandoff(props, selected)
   // Only a matching list from the newest known major can explain an implicit 400.
   // Keep the same mounted list when switching the shared controls to history mode.
   const confirmed = data && data.current_major === data.newest_major
   useEffect(() => {
-    if (fallback && confirmed) confirm(true)
-  }, [fallback, confirmed, confirm])
+    if (fallback && confirmed) onMatch(true)
+  }, [fallback, confirmed, onMatch])
   if (fallback && loading) return <p role="status">Checking for saved steps…</p>
   if (fallback && !confirmed) return fallback
   return <section className="w-full min-w-0 space-y-3 [overflow-wrap:anywhere]">

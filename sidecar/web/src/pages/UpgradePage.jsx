@@ -5,7 +5,8 @@ import { UpgradeHandoff } from './UpgradeHandoff'
 import { PlanReceipt } from './UpgradeSettings.jsx'
 import { CurrentVersion, Support } from './UpgradeVersion'
 import { CheckButtons, UpgradeResults } from './UpgradeResults'
-import { defaults, readBrief, useUpgradeBrief } from './useUpgradeBrief'
+import { readBrief } from '../lib/upgradeBrief'
+import { defaults, useUpgradeBrief } from './useUpgradeBrief'
 
 function registration(member) {
   return member && [member.registration_key, member.id, member.database_id]
@@ -125,7 +126,7 @@ function SelectedPlan({ database, choices, change, retry, history, setHistory, n
     failure={failure} stale={stale} open={navigate || open} />
   if (history || (!stale && implicit && !result && errorStatus === 400)) {
     return <UpgradeHandoff base={base} database={database} choices={choices} read={readBrief}
-      fallback={history ? null : live} confirm={setHistory} refresh={retry}
+      fallback={history ? null : live} onMatch={setHistory} refresh={retry}
       recheck={setHistory && recheck} />
   }
   return live
@@ -147,7 +148,7 @@ function LivePlan({ database, brief, choices, change, failure, open, stale }) {
       Open saved checklist
     </button>}
     <div className="w-full min-w-0 space-y-4">
-      {refreshing && <p role="status">Checking {database} again. Earlier findings may be stale.</p>}
+      {refreshing && <p role="status">Checking {database} again. Earlier results may be stale.</p>}
       {result && !historical && <Support source={result.source} database={database} />}
       {current && !historical && <CurrentVersion result={result} database={database} />}
       {failure || (!result && <p role="status">Checking {database}…</p>)}
