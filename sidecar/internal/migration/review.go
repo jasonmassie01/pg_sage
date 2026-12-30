@@ -143,6 +143,9 @@ func Review(ctx context.Context, q catalogread.Querier, sql string,
 	var errs []error
 	for i, st := range cls.Statements {
 		sr, err := reviewStatement(ctx, ra, st, rep.Static)
+		if err == nil && len(cls.Statements) == 1 && !cls.Untokenizable {
+			err = ra.reviewValidation(ctx, st, &sr, version)
+		}
 		sr.Index, sr.Line = i+1, lines[i]
 		errs = append(errs, err)
 		rep.Statements = append(rep.Statements, sr)
