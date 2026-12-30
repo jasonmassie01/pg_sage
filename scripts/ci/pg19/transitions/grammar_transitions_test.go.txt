@@ -1,0 +1,248 @@
+package migration
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+// Each case measures a sequence in a single session. Concurrent DML would change the sample.
+// The external judge checks the exact steps and outcomes independently of migration review.
+const (
+	grammarSocket = "/tmp/grammar-transitions"
+	grammarLocal  = "host=" + grammarSocket + " port=56078 user=postgres dbname=postgres"
+	grammarTable  = "CREATE TEMP TABLE grammar_probe (id integer, v integer)"
+	grammarSeed   = "INSERT INTO pg_temp.grammar_probe VALUES (1, 7)"
+	grammarNN     = "ALTER TABLE pg_temp.grammar_probe ADD CONSTRAINT nn NOT NULL v"
+	grammarLater  = grammarNN + " NOT VALID"
+	grammarDouble = grammarNN + " NO INHERIT NOT VALID NO INHERIT"
+	grammarValid  = "ALTER TABLE pg_temp.grammar_probe VALIDATE CONSTRAINT nn"
+	grammarCheck  = "ALTER TABLE pg_temp.grammar_probe ADD CONSTRAINT guard CHECK (v > 0)"
+	grammarChange = "ALTER TABLE pg_temp.grammar_probe ALTER CONSTRAINT guard"
+)
+
+type grammarStep struct {
+	name string
+	sql  string
+}
+
+type grammarSeries struct {
+	name  string
+	steps []grammarStep
+}
+
+func grammarNamed(add string, dirty bool) []grammarStep {
+	seed := grammarSeed
+	if dirty {
+		seed = "INSERT INTO pg_temp.grammar_probe VALUES (1, 7), (2, NULL)"
+	}
+	return []grammarStep{
+		{"seed", seed},
+		{"add", add},
+		{"insert_null", "INSERT INTO pg_temp.grammar_probe VALUES (3, NULL)"},
+		{"insert_valid", "INSERT INTO pg_temp.grammar_probe VALUES (4, 8)"},
+		{"validate", grammarValid},
+		{"repair", "UPDATE pg_temp.grammar_probe SET v = 9 WHERE v IS NULL"},
+		{"revalidate", grammarValid},
+		{"final_null", "INSERT INTO pg_temp.grammar_probe VALUES (5, NULL)"},
+	}
+}
+
+func grammarChecks(toggle bool) []grammarStep {
+	steps := []grammarStep{{"seed", grammarSeed}}
+	change := grammarStep{"add_disabled", grammarCheck + " NOT ENFORCED"}
+	if toggle {
+		steps = append(steps, grammarStep{"add", grammarCheck})
+		change = grammarStep{"disable", grammarChange + " NOT ENFORCED"}
+	}
+	return append(steps,
+		grammarStep{"prior_negative", "INSERT INTO pg_temp.grammar_probe VALUES (2, -6)"},
+		change,
+		grammarStep{"insert_negative", "INSERT INTO pg_temp.grammar_probe VALUES (3, -1)"},
+		grammarStep{"enable", grammarChange + " ENFORCED"},
+		grammarStep{"repair", "UPDATE pg_temp.grammar_probe SET v = 8 WHERE v < 0"},
+		grammarStep{"retry", grammarChange + " ENFORCED"},
+		grammarStep{"final_negative", "INSERT INTO pg_temp.grammar_probe VALUES (4, -2)"},
+		grammarStep{"insert_valid", "INSERT INTO pg_temp.grammar_probe VALUES (5, 9)"},
+	)
+}
+
+func TestGrammarTransitions(t *testing.T) {
+	raw := os.Getenv("GRAMMAR_PG_MAJOR")
+	major, err := strconv.Atoi(raw)
+	if err != nil || major < 14 || major > 19 || raw != strconv.Itoa(major) {
+		t.Fatal("GRAMMAR_PG_MAJOR must be a decimal major from 14 through 19")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cfg, err := pgx.ParseConfig(grammarLocal)
+	if err != nil {
+		t.Fatal("invalid fixed grammar socket configuration")
+	}
+	if cfg.Host != grammarSocket || cfg.Port != 56078 || len(cfg.Fallbacks) != 0 {
+		t.Fatal("expected only the dedicated grammar socket")
+	}
+	cfg.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal("cannot open the dedicated grammar socket")
+	}
+	defer func() {
+		closeCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		if err := conn.Close(closeCtx); err != nil {
+			t.Errorf("close grammar connection: %v", err)
+		}
+	}()
+	server := grammarServer(t, ctx, conn, major)
+	for _, trial := range []grammarSeries{
+		{"nn_clean", grammarNamed(grammarNN, false)},
+		{"nn_dirty", grammarNamed(grammarNN, true)},
+		{"nn_later_clean", grammarNamed(grammarLater, false)},
+		{"nn_later_dirty", grammarNamed(grammarLater, true)},
+		{"nn_duplicate", grammarNamed(grammarDouble, false)},
+		{"check_toggle", grammarChecks(true)},
+		{"check_add", grammarChecks(false)},
+	} {
+		grammarObserve(t, ctx, conn, server, trial)
+	}
+}
+
+func grammarServer(t *testing.T, ctx context.Context, conn *pgx.Conn, major int) int {
+	t.Helper()
+	const query = `
+SELECT current_setting('server_version_num')::int,
+       current_database() = 'postgres' AND inet_server_addr() IS NULL
+       AND current_setting('port') = '56078'
+       AND current_setting('unix_socket_directories') = '/tmp/grammar-transitions',
+       NOT EXISTS (
+         SELECT FROM pg_catalog.pg_class c
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+       )`
+	var version int
+	var local, empty bool
+	if err := conn.QueryRow(ctx, query).Scan(&version, &local, &empty); err != nil {
+		t.Fatalf("read disposable server identity: %v", err)
+	}
+	if !local || !empty || version/10000 != major {
+		t.Fatal("expected an empty local grammar database on the requested major")
+	}
+	return version
+}
+
+type grammarSnapshot struct {
+	Rows        json.RawMessage `json:"rows"`
+	NotNull     bool            `json:"not_null"`
+	Constraints json.RawMessage `json:"constraints"`
+}
+
+func grammarRead(t *testing.T, ctx context.Context, tx pgx.Tx) grammarSnapshot {
+	t.Helper()
+	const query = `
+SELECT COALESCE((SELECT json_agg(json_build_array(id,v) ORDER BY id)
+                 FROM pg_temp.grammar_probe), '[]'::json)::text,
+       a.attnotnull,
+       COALESCE((SELECT json_agg(json_build_object(
+          'name', c.conname, 'kind', c.contype::text, 'validated', c.convalidated,
+          'enforced', (to_jsonb(c)->>'conenforced')::boolean) ORDER BY c.conname)
+          FROM pg_catalog.pg_constraint c WHERE c.conrelid = a.attrelid), '[]'::json)::text
+FROM pg_catalog.pg_attribute a
+WHERE a.attrelid = 'pg_temp.grammar_probe'::regclass AND a.attname = 'v'`
+	var rows, constraints string
+	var notNull bool
+	if err := tx.QueryRow(ctx, query).Scan(&rows, &notNull, &constraints); err != nil {
+		t.Fatalf("read grammar rows and constraints: %v", err)
+	}
+	return grammarSnapshot{json.RawMessage(rows), notNull, json.RawMessage(constraints)}
+}
+
+func grammarApply(
+	t *testing.T, ctx context.Context, tx pgx.Tx, step grammarStep,
+) (string, *int64) {
+	t.Helper()
+	point, err := tx.Begin(ctx)
+	if err != nil {
+		t.Fatalf("savepoint before %s: %v", step.name, err)
+	}
+	tag, err := point.Exec(ctx, step.sql)
+	if err == nil {
+		if err := point.Commit(ctx); err != nil {
+			t.Fatalf("release savepoint after %s: %v", step.name, err)
+		}
+		affected := tag.RowsAffected()
+		return "00000", &affected
+	}
+	var problem *pgconn.PgError
+	if !errors.As(err, &problem) || len(problem.Code) != 5 || problem.Code == "00000" {
+		t.Fatalf("missing SQLSTATE after %s: %v", step.name, err)
+	}
+	if err := point.Rollback(ctx); err != nil {
+		t.Fatalf("restore savepoint after %s: %v", step.name, err)
+	}
+	return problem.Code, nil
+}
+
+type grammarEvent struct {
+	Server   int             `json:"server"`
+	Case     string          `json:"case"`
+	Seq      int             `json:"seq"`
+	Step     string          `json:"step"`
+	SQL      string          `json:"sql"`
+	SQLState string          `json:"sqlstate"`
+	Affected *int64          `json:"affected"`
+	Before   grammarSnapshot `json:"before"`
+	After    grammarSnapshot `json:"after"`
+}
+
+func grammarObserve(
+	t *testing.T, ctx context.Context, conn *pgx.Conn, server int, trial grammarSeries,
+) {
+	t.Helper()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin %s: %v", trial.name, err)
+	}
+	defer grammarRestore(t, conn, tx, server, trial)
+	if _, err := tx.Exec(ctx, grammarTable); err != nil {
+		t.Fatalf("create %s fixture: %v", trial.name, err)
+	}
+	for i, step := range trial.steps {
+		event := grammarEvent{Server: server, Case: trial.name, Seq: i + 1, Step: step.name}
+		event.SQL = step.sql
+		event.Before = grammarRead(t, ctx, tx)
+		event.SQLState, event.Affected = grammarApply(t, ctx, tx, step)
+		event.After = grammarRead(t, ctx, tx)
+		body, err := json.Marshal(event)
+		if err != nil {
+			t.Fatalf("encode %s/%s: %v", trial.name, step.name, err)
+		}
+		t.Log("GRAMMAR_TRANSITION " + string(body))
+	}
+}
+
+func grammarRestore(t *testing.T, conn *pgx.Conn, tx pgx.Tx, server int, trial grammarSeries) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("roll back %s: %v", trial.name, err)
+	}
+	var gone bool
+	const probe = "SELECT pg_catalog.to_regclass('pg_temp.grammar_probe') IS NULL"
+	if err := conn.QueryRow(ctx, probe).Scan(&gone); err != nil {
+		t.Fatalf("verify rollback of %s: %v", trial.name, err)
+	}
+	if !gone || conn.PgConn().TxStatus() != 'I' {
+		t.Fatalf("fixture or transaction survived %s", trial.name)
+	}
+	t.Logf(`GRAMMAR_TRANSITION {"server":%d,"case":%q,"seq":%d,`+
+		`"step":"rollback","sqlstate":"00000","gone":true}`, server, trial.name, len(trial.steps)+1)
+}

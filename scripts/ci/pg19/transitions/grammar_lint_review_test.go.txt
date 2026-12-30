@@ -1,0 +1,108 @@
+package migration
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// The embedded event records native execution. AfterLint precedes that execution.
+type grammarLintRecord struct {
+	grammarEvent
+	AfterLint   grammarSnapshot `json:"after_lint"`
+	CatalogSame bool            `json:"catalog_same"`
+	Target      int             `json:"target"`
+	Outcome     string          `json:"outcome"`
+	ExitCode    int             `json:"exit_code"`
+	Parser      string          `json:"parser"`
+	Path        string          `json:"path"`
+	ParseError  string          `json:"parse_error"`
+	Error       string          `json:"error"`
+	Report      *Report         `json:"report"`
+}
+
+func grammarLintReview(
+	t *testing.T, ctx context.Context, tx pgx.Tx, event grammarEvent, target int,
+) grammarLintRecord {
+	t.Helper()
+	record := grammarLintRecord{Target: target, Parser: parserGrammar}
+	var report Report
+	var err error
+	if target == 0 {
+		report, err = Review(ctx, tx, event.SQL, ReviewOptions{})
+	} else {
+		opts := ReviewOptions{PGVersion: target, Static: true}
+		report, err = Review(ctx, nil, event.SQL, opts)
+	}
+	record.ExitCode = report.ExitCode()
+	if err != nil {
+		_, versionErr := NormalizePGVersion(target)
+		if target == 0 || !errors.Is(err, ErrInvalidMigration) || versionErr == nil ||
+			err.Error() != versionErr.Error() || len(report.Statements) != 0 {
+			t.Fatalf("review %s/%s target %d: %v", event.Case, event.Step, target, err)
+		}
+		record.Path, record.Outcome, record.Error = "not_run", "version_rejected", err.Error()
+		return record
+	}
+	want := event.Server
+	if target > 0 {
+		want = target
+		if target < 100 {
+			want *= 10000
+		}
+	}
+	if report.Static != (target != 0) || report.PGVersion != want || len(report.Statements) != 1 {
+		t.Fatalf("wrong mode, version or statement count for %s/%s target %d",
+			event.Case, event.Step, target)
+	}
+	st := report.Statements[0]
+	record.Report = &report
+	record.Outcome = grammarLintOutcome(t, report, st)
+	record.Path, record.ParseError = grammarLintPath(t, st, report.PGVersion)
+	return record
+}
+
+func grammarLintOutcome(t *testing.T, report Report, st StatementReview) string {
+	t.Helper()
+	if st.Index != 1 || st.Statement == "" || report.Verdict != st.Verdict {
+		t.Fatal("expected one nonempty statement with matching report and statement verdicts")
+	}
+	switch st.Status {
+	case StatementUnrecognized:
+		return "unrecognized"
+	case StatementKnown:
+		if len(st.Hazards) > 0 {
+			return "flagged"
+		}
+		if st.Verdict == VerdictSafe && len(st.Annotations) == 0 && st.Note == "" {
+			return "silent_pass"
+		}
+		return "advice"
+	default:
+		t.Fatalf("unexpected classification status %q", st.Status)
+		return ""
+	}
+}
+
+// Infer the pinned astStatement branch independently using its sanitized statement.
+// A parser refusal can still produce a text match or a regex hazard.
+func grammarLintPath(t *testing.T, st StatementReview, version int) (string, string) {
+	t.Helper()
+	tree, err := parseStatement(st.Statement)
+	if err != nil {
+		m := astMapper{stmt: st.Statement, major: serverMajor(version)}
+		if _, ok := m.reviewExtension(); ok {
+			return "extended_grammar", err.Error()
+		}
+		return "regex_after_refusal", err.Error()
+	}
+	if len(tree.GetStmts()) != 1 {
+		t.Fatal("the bundled parser did not produce one tree for one ALTER statement")
+	}
+	if st.Status == StatementUnrecognized {
+		return "unmapped", ""
+	}
+	return "ast", ""
+}
