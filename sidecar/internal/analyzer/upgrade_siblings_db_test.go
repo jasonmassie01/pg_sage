@@ -12,6 +12,7 @@ func TestPG19DailyScopeRetirement(t *testing.T) {
 	if err := q.QueryRow(t.Context(), version).Scan(&d.source); err != nil {
 		t.Fatal(err)
 	}
+	live := d.source // DetectUpgrade consumes the one daily observation.
 	old := objectIssue(14, 19, "cluster_settings")
 	keep := objectIssue(14, 18, "cluster_settings")
 	if err := UpsertFindings(t.Context(), q, []Finding{old, keep}); err != nil {
@@ -21,7 +22,7 @@ func TestPG19DailyScopeRetirement(t *testing.T) {
 	if err := deferredCycle(t, h, 1); err != nil {
 		t.Fatal(err)
 	}
-	verifyRetry(t, h, d.source, old.ObjectIdentifier)
+	verifyRetry(t, h, live, old.ObjectIdentifier)
 	if countFindingRows(t, q, upgradeCategory, keep.ObjectIdentifier, "open") != 1 {
 		t.Fatal("closed a setting for another target")
 	}
