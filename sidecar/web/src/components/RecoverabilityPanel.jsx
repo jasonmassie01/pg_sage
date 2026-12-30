@@ -26,11 +26,13 @@ function historyURL(database) {
 }
 
 // The API reads latest and last_pass separately. A drill can finish between those reads.
-function samePass(latest, shown, database) {
-  if (latest?.passed !== true || shown?.passed !== true) return false
-  if (latest.failure || shown.failure) return false
-  if (latest.database !== database || shown.database !== database) return false
-  if (!Number.isSafeInteger(latest.id) || latest.id <= 0 || latest.id !== shown.id) return false
+function samePass(latest, pass, database) {
+  if (latest?.passed !== true || pass?.passed !== true) return false
+  if (latest.failure || pass.failure) return false
+  if (latest.database !== database || pass.database !== database) return false
+  if (!Number.isSafeInteger(latest.id) || latest.id <= 0 || latest.id !== pass.id) return false
+  const other = pass.recovery_summary
+  if (other != null && other !== latest.recovery_summary) return false
   const times = [latest.requested_at, latest.finished_at]
   if (latest.recovery_point != null) times.push(latest.recovery_point)
   if (times.some(t => typeof t !== 'string' || !Number.isFinite(Date.parse(t)))) return false
@@ -39,15 +41,16 @@ function samePass(latest, shown, database) {
   if (durations.some(n => n != null && (!Number.isFinite(n) || n < 0))) return false
   return ['requested_at', 'finished_at', 'recovery_point', 'rto_seconds', 'rpo_seconds', 'kind',
     'provider', 'rpo_reason']
-    .every(key => latest[key] === shown[key])
+    .every(key => latest[key] === pass[key])
 }
 
-function displayStatus(data, database, shown, stale) {
+function displayStatus(data, database, stale) {
   if (data?.latest?.passed === false) return STATUS.failed
   if (typeof data?.status !== 'string' || !Object.hasOwn(STATUS, data.status)) return STATUS.unknown
   if (data.status !== 'passed') return STATUS[data.status]
   if (stale) return STATUS.stale
-  return data.database === database && samePass(data.latest, shown, database)
+  const pass = data.last_pass ?? data.latest
+  return data.database === database && samePass(data.latest, pass, database)
     ? STATUS.passed : STATUS.unknown
 }
 
@@ -121,8 +124,8 @@ function PanelBody({ data, database, stale }) {
   const latest = data?.latest
   const failed = latest?.passed === false
   const priorPass = failed && data?.last_pass?.passed === true
-  const shown = priorPass || data?.status === 'passed' ? data?.last_pass || latest : latest
-  const status = displayStatus(data, database, shown, stale)
+  const shown = priorPass ? data.last_pass : latest
+  const status = displayStatus(data, database, stale)
   const summary = status === STATUS.passed && typeof latest.recovery_summary === 'string'
     ? latest.recovery_summary.trim() : ''
   return (
