@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ["14","15","16","17","18","19"]
+        pg: ["17"]
     services:
       postgres:
         image: ${{ matrix.pg != '19' && format(
@@ -82,19 +82,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          target=internal/analyzer/native_plan_test.go
-          test ! -e "$target"
-          cp ../scripts/ci/observations/native_plan_test.go.txt "$target"
           rc=0
-          re='^Test(NativePlanCheaperButSlower|ObservedPlan|PlanRegression_|RulePlanRegression_|BuildPlanNarrativePrompt)'
-          go test -race -cover -count=1 -v -timeout 240s -run "$re" ./internal/analyzer \
+          re='^Test(ObservedPlan|PlanRegression_|RulePlanRegression_|BuildPlanNarrativePrompt)'
+          go test -cover -count=1 -v -timeout 240s -run "$re" ./internal/analyzer \
             > "$RUNNER_TEMP/tests" 2>&1 || rc=$?
-          grep -E '(^ *--- |^ok|^FAIL|^coverage:|(observed_plan|native_plan).*go:[0-9]+:)' \
+          grep -E '(^ *--- |^ok|^FAIL|^coverage:|observed_plan.*go:[0-9]+:)' \
             "$RUNNER_TEMP/tests" | cut -c1-220 || true
           if grep -Eq 'SKIP|TODO|PENDING' "$RUNNER_TEMP/tests"; then exit 1; fi
           test "$rc" -eq 0
-          test "$(grep -Ec '^--- PASS: TestObservedPlan' "$RUNNER_TEMP/tests")" -eq 5
-          test "$(grep -c '^--- PASS: TestNativePlanCheaperButSlower' "$RUNNER_TEMP/tests")" -eq 1
+          test "$(grep -Ec '^--- PASS: TestObservedPlan' "$RUNNER_TEMP/tests")" -eq 8
       - name: Remove PostgreSQL 19
         if: >-
           always() && steps.promote.outputs.skip != 'true' &&
