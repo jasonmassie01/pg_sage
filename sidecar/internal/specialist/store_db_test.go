@@ -16,7 +16,11 @@ import (
 
 func livePool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dsn := testdb.SkipUnlessLive(t)
+	return livePoolOn(t, testdb.SkipUnlessLive(t))
+}
+
+func livePoolOn(t *testing.T, dsn string) *pgxpool.Pool {
+	t.Helper()
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
