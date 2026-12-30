@@ -109,7 +109,7 @@ func (o *Optimizer) applyWorth(ctx context.Context, r Recommendation, tc TableCo
 	}
 	// A missing window belongs at the write-impact gate. Keep the plan
 	// evidence for review if this is the only missing input.
-	if why != "" && !(deferPrice && why == unknownWriteCost) {
+	if why != "" && (!deferPrice || why != unknownWriteCost) {
 		// Preserve the measured rejection when the per-statement evidence
 		// agrees. Memory and the review packet need the original threshold.
 		if r.WhatIf == WhatIfRejected && len(w.Beneficiaries) == 0 && w.HoursSeen >= 24 {
