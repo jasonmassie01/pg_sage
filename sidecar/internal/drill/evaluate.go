@@ -50,8 +50,11 @@ func evaluate(src sourceFacts, cl cloneFacts, exact exactFacts) []Invariant {
 			out = append(out, sampleInvariant(t, cl, exact))
 		}
 	}
-	return append(out, Invariant{Name: "marker", Status: cl.markerStatus,
-		Evidence: cl.markerReason})
+	marker := Invariant{Name: "marker", Status: cl.markerStatus, Evidence: cl.markerReason}
+	if cl.markerStatus == StatusPass && !cl.marker.IsZero() {
+		marker.MarkerAt = &cl.marker
+	}
+	return append(out, marker)
 }
 
 func catalogInvariant(t tableInfo, cl cloneFacts) Invariant {

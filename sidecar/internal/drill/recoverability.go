@@ -99,8 +99,10 @@ func Classify(database string, latest, lastPass *Result, unknownReason string,
 		if r.Reason == "" {
 			r.Reason = "the newest restore drill failed"
 		}
-	case lastPass != nil && !now.IsZero() && !lastPass.FinishedAt.After(now) &&
-		!lastPass.FinishedAt.Before(now.Add(-RecoverabilityWindow)):
+	case lastPass != nil && (now.IsZero() || lastPass.FinishedAt.After(now)):
+		r.Status = RecoverUnknown
+		r.Reason = "The restore finished after the report time. Refresh and check the clocks."
+	case lastPass != nil && !lastPass.FinishedAt.Before(now.Add(-RecoverabilityWindow)):
 		r.Status = RecoverPassed
 	case latest != nil:
 		r.Status = RecoverStale

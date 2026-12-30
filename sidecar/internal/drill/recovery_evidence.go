@@ -94,8 +94,14 @@ func (r Result) markerSummary() string {
 	if r.RPOSeconds == nil {
 		return "The drill took " + duration + " and the restored marker age is unknown."
 	}
-	age := r.RequestedAt.Truncate(time.Microsecond).Sub(r.RecoveryPoint.Truncate(time.Microsecond))
-	gap := age.Seconds() + *r.RPOSeconds
+	start := r.RequestedAt.Truncate(time.Microsecond)
+	gap := start.Sub(r.RecoveryPoint.Truncate(time.Microsecond)).Seconds() + *r.RPOSeconds
+	for _, check := range r.Invariants {
+		if check.Name == "marker" && check.Status == StatusPass && check.MarkerAt != nil {
+			gap = start.Sub(*check.MarkerAt).Seconds()
+			break
+		}
+	}
 	if gap < 0 {
 		return "The drill took " + duration + " and the latest marker followed the request."
 	}

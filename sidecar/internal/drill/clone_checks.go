@@ -184,7 +184,7 @@ func readMarker(ctx context.Context, tx pgx.Tx, src sourceFacts, inv Invariants,
 		facts.markerReason = what + " has no rows on the clone"
 	default:
 		facts.marker, facts.markerStatus = at.UTC(), StatusPass
-		facts.markerReason = what + " " + at.UTC().Format(time.RFC3339)
+		facts.markerReason = what + " " + at.UTC().Format(time.RFC3339Nano)
 	}
 }
 

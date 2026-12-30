@@ -58,6 +58,7 @@ func comparableRestore(first, r Result) bool {
 	}
 	t := *r.RTOSeconds
 	if t <= 0 || math.IsNaN(t) || math.IsInf(t, 0) ||
+		t < r.ReadyAt.Sub(r.RequestedAt).Seconds()-1e-6 ||
 		t > r.FinishedAt.Sub(r.RequestedAt).Seconds()+1e-6 {
 		return false
 	}
