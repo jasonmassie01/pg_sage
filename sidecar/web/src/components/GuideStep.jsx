@@ -5,6 +5,7 @@ const steps = {
     + 'You can skip AI and finish the checks without it.',
   upgrade: 'Choose a target Postgres version. Check each blocker and any missing evidence '
     + 'before arranging the upgrade with the owner.',
+  'upgrade-history': 'Choose a revision to inspect. Verify the server before using these steps.',
   migration: 'Pick the database and paste the SQL you plan to run. Check lock risks '
     + 'and review any suggested changes. The check does not run the migration.',
   inventory: 'Select the database that needs attention. Check when it last reported '

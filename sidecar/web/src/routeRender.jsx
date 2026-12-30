@@ -211,7 +211,7 @@ export const RENDERERS = Object.freeze({
   upgrade: ctx => <UpgradePage database={ctx.database} openSaved={ctx.openSavedUpgrade}
     databases={ctx.databaseInventory} inventoryError={ctx.inventoryError}
     retryInventory={ctx.refetchFleet} />,
-  upgradeHistory: ctx => <UpgradePage savedOnly database={ctx.database}
+  'upgrade-history': ctx => <UpgradePage savedOnly database={ctx.database}
     route={ctx.route} openSaved={ctx.openSavedUpgrade} replaceSaved={ctx.replaceSavedUpgrade}
     databases={ctx.inventoryError ? [] : ctx.databaseInventory} />,
   migration: ctx => <MigrationPage key={ctx.database} database={ctx.database}
