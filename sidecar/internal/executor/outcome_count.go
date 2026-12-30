@@ -130,6 +130,8 @@ func OutcomeClass(actionType, sql string) string {
 		return string(policy.ChangeAnalyze)
 	case "vacuum":
 		return string(policy.ChangeVacuum)
+	case validationKind:
+		return string(policy.ChangeSchemaChange)
 	case "alter":
 		return alterClass(sql)
 	}

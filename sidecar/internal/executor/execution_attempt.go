@@ -87,6 +87,11 @@ func (e *Executor) beginAttempt(
 		if err := lockQueuedEffect(ctx, tx); err != nil {
 			return err
 		}
+		if a, ok := queuedValidation(ctx); ok {
+			if err := lockValidationFinding(ctx, tx, a, state); err != nil {
+				return err
+			}
+		}
 		return tx.QueryRow(ctx, startAttemptSQL, e.databaseName, findingID, c.ID, c.Revision,
 			c.ContentHash, decisionID, c.Attempt, attemptIdentity(findingID), sql, inverse, raw,
 			exposureActionType(sql) != "", target.key()).Scan(&id)
@@ -209,7 +214,7 @@ func settleAttempt(ctx context.Context, tx pgx.Tx, attempt, action int64, execEr
 	}
 	if execErr != nil {
 		if a, ok := ctx.Value(approvedProposalKey{}).(store.QueuedAction); ok {
-			return store.FailChangeTx(ctx, tx, a.ID, action, fmt.Errorf("executing SQL: %w", execErr))
+			return failQueuedChange(ctx, tx, a, action, execErr)
 		}
 		return nil
 	}

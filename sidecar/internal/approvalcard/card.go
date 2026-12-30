@@ -103,6 +103,9 @@ type Origin struct {
 var originLabels = map[string]string{"ask_sage": "Ask Sage", "agent": "an agent"}
 
 func originOf(a store.QueuedAction) *Origin {
+	if executor.IsValidationProposal(a) {
+		return &Origin{Via: "migration_validation", By: a.ProposedBy, Label: "Check a migration"}
+	}
 	if a.ProposedVia == "" {
 		return nil
 	}

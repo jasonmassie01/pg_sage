@@ -22,6 +22,9 @@ func (e *Executor) runFindingSQLRecorded(
 	beforeState map[string]any,
 ) error {
 	sql := f.RecommendedSQL
+	if f.Category == validationKind || f.Detail["source"] == validationSource {
+		return ErrValidationUnavailable
+	}
 	if err := e.checkGUCValueSafety(ctx, sql); err != nil {
 		return err
 	}

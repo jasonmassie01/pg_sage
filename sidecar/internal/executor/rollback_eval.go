@@ -226,6 +226,15 @@ func finalizeActionVerification(
 	if pool == nil || actionID <= 0 {
 		return 0, nil
 	}
+	verificationID, err := writeActionVerification(ctx, pool, actionID, verdict, reason)
+	if err == nil && verificationID > 0 {
+		countActionVerdict(ctx, pool, actionID, verdict)
+	}
+	return verificationID, err
+}
+
+func writeActionVerification(ctx context.Context, pool rowQuerier, actionID int64,
+	verdict, reason string) (int64, error) {
 	var verificationID int64
 	err := pool.QueryRow(ctx, `WITH candidate AS (
 		SELECT decision_id FROM sage.action_log
@@ -252,9 +261,6 @@ func finalizeActionVerification(
 		actionID, verdict, reason).Scan(&verificationID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil
-	}
-	if err == nil {
-		countActionVerdict(ctx, pool, actionID, verdict)
 	}
 	return verificationID, err
 }

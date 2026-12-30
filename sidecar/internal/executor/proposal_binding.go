@@ -86,7 +86,7 @@ func (e *Executor) checkApprovedState(ctx context.Context, c *configChange) erro
 		return nil
 	}
 	if c == nil {
-		if pilotStep(a) || typedTargetSQL(a.ProposedSQL) {
+		if pilotStep(a) || IsValidationProposal(a) || typedTargetSQL(a.ProposedSQL) {
 			return nil
 		}
 		return errTargetChanged
@@ -179,8 +179,8 @@ func settleQueuedDecision(ctx context.Context, tx pgx.Tx, action int64) error {
 		return nil
 	}
 	verification := "pending"
-	if IsDropRestoreCard(a) || IsRevertCard(a) {
-		// The inverse has succeeded. Its source's verdict belongs on the forward card.
+	if IsDropRestoreCard(a) || IsRevertCard(a) || IsValidationProposal(a) {
+		// An inverse or an in-transaction catalog check has already succeeded.
 		verification = "verified"
 	} else if a.RollbackSQL != "" {
 		verification = "monitoring"
