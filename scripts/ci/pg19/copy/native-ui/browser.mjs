@@ -91,7 +91,9 @@ function loadAssets() {
   const site = '/opt/native/site'
   files.set('/', { type: 'document', hash: digest(readFileSync(site + '/index.html')) })
   for (const item of readdirSync(site + '/assets', { withFileTypes: true })) {
-    check(item.isFile() && /^[\w.-]+\.(js|css)$/.test(item.name), 'asset-name')
+    check(item.isFile() && /^[\w-][\w.-]*\.(js|css|jpg)$/.test(item.name), 'asset-name')
+    // Vite emits shared images for other routes. This page must never request them.
+    if (item.name.endsWith('.jpg')) continue
     const path = '/assets/' + item.name
     const type = path.endsWith('.css') ? 'stylesheet' : 'script'
     files.set(path, { type, hash: digest(readFileSync(site + path)) })
@@ -161,6 +163,7 @@ async function capture(tab, request) {
   check(request.frame() === tab.page.mainFrame() && request.method() === 'GET' &&
     request.postDataBuffer() === null && !request.redirectedFrom(), 'method')
   if (files.has(url.pathname)) return documentOrAsset(tab, request, url)
+  check(!url.pathname.startsWith('/assets/'), 'unreferenced-asset')
   const call = ++calls
   check(tab.loaded && !tab.api && request.resourceType() === 'fetch' &&
     call <= tab.window.last &&
