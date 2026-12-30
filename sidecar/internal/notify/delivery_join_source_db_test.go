@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/pg-sage/sidecar/internal/testdb"
 )
 
 // Claim the real opening, then hold the same control advisory lock used
@@ -18,6 +20,9 @@ func TestDeliveryJoinSourceWait(t *testing.T) {
 			f := leaseCatalog(t, "postgres")
 			if mode == "reset" && !joinHasCounters(t, f) {
 				return // PG14 has no statistics view. It exercises the other five cases.
+			}
+			if mode == "reset" {
+				testdb.PrimeSubscriptionReset(t, f.db, subscriptionOID(f.key))
 			}
 			f.change(t, `UPDATE sage.findings SET detail=detail ||
 				jsonb_build_object('read_at',clock_timestamp()) WHERE object_identifier=$1`)
