@@ -87,6 +87,7 @@ require_test() {
 run_program ./internal/migration review -run '^TestValidationReview'
 require_test review TestValidationReviewLive
 run_program ./internal/approvalcard card -run '^TestMigrationValidation'
+require_test card TestMigrationValidationReviewShowsActualLockAndLimit
 run_program ./internal/executor action -run '^TestMigrationValidation'
 require_test action TestMigrationValidationNeedsBoundApproval
 exit "$status"
