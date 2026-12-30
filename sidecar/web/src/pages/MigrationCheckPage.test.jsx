@@ -350,3 +350,49 @@ it('keeps the size warning when no separate measurement was confirmed', async ()
   expect(await screen.findByRole('listitem')).toHaveTextContent(/table size could not be checked/i)
   noProposal()
 })
+
+it.each([
+  [202, report], [200, { ...report, error: 'The catalog read failed.' }],
+])('rejects an incomplete or contradictory lint response %#', async (status, body) => {
+  const { send } = selectedMember()
+  send.mockResolvedValueOnce(Response.json(body, { status }))
+  check()
+  expect(await screen.findByRole('alert')).toHaveTextContent(/check|review|database/i)
+  noProposal()
+  expect(send).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  'SELECT 1', target + '; SELECT 1', row.statement, 'ALTER TABLE "sales" VALIDATE CONSTRAINT "x"',
+  target.replace('ledger', 'l'.repeat(64)), target.replace('ledger', 'a.b'),
+])('never offers an unrelated or noncanonical operation %#', async value => {
+  const { send } = start(withValidation({ target: value }))
+  expect(await screen.findByRole('listitem')).toHaveTextContent(row.note)
+  noProposal()
+  expect(send).toHaveBeenCalledTimes(1)
+})
+
+it('preserves case and the maximum identifier length in a canonical target', async () => {
+  const operation = 'ALTER TABLE "V1"."Ledger" VALIDATE CONSTRAINT "_' + 'A'.repeat(62) + '"'
+  const { send } = selectedMember()
+  const result = withValidation({ target: operation, column: 'Order_ID' })
+  result.statements[0].statement = operation
+  send.mockResolvedValueOnce(Response.json(result))
+  edit(operation)
+  check()
+  expect(await screen.findByRole('button', request)).toBeEnabled()
+  expect(screen.getByRole('listitem')).toHaveTextContent('"Order_ID"')
+  expect(JSON.parse(send.mock.calls[0][1].body)).toEqual({ database, sql: operation })
+})
+
+it.each([
+  { status: 'rejected' }, { status: 'executed' }, { executed: true }, { execution_started: true },
+  { ok: false }, { unexpected: true },
+])('withholds the link after an invalid or contradictory queue receipt %#', async fields => {
+  const { send, button } = await ready()
+  send.mockResolvedValueOnce(Response.json({ ...receipt, ...fields }, { status: 201 }))
+  fireEvent.click(button)
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Changes/i)
+  noProposal()
+  expect(send).toHaveBeenCalledTimes(2)
+})
