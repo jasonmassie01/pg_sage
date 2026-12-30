@@ -152,3 +152,31 @@ for (const [name, alter] of faults) {
     expect(consistentSettings(result)).toBe(false)
   })
 }
+
+it('R40 reads a null list like an omitted list for confirmed blockers', () => {
+  const result = plan()
+  result.blockers.unknown_checks = null
+  expect(consistentSettings(result)).toBe(true)
+})
+
+it('R41 refuses an incomplete plan with a null list of missing checks', () => {
+  const result = plan({ unknown: true })
+  result.blockers.unknown_checks = null
+  expect(consistentSettings(result)).toBe(false)
+})
+
+it('R42 refuses a string in place of a list of missing checks', () => {
+  for (const unknown of [false, true]) {
+    const result = plan({ unknown })
+    result.blockers.unknown_checks = 'U2'
+    expect(consistentSettings(result)).toBe(false)
+  }
+})
+
+it('R43 refuses an incomplete plan with an omitted or empty list', () => {
+  const result = plan({ unknown: true })
+  delete result.blockers.unknown_checks
+  expect(consistentSettings(result)).toBe(false)
+  result.blockers.unknown_checks = []
+  expect(consistentSettings(result)).toBe(false)
+})

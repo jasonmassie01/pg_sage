@@ -7,7 +7,7 @@ const data = read(process.argv[2])
 const expected = new Map([
   ['UpgradeLockAdvice.test.jsx', 28], ['UpgradeMethods.test.jsx', 31],
   ['UpgradeLockAction.test.jsx', 63], ['UpgradeSettingScope.test.jsx', 61],
-  ['UpgradeSourceAction.test.jsx', 39],
+  ['UpgradeSourceAction.test.jsx', 43],
 ])
 const names = new Set()
 const tags = new Set()
@@ -35,7 +35,7 @@ for (const suite of data.testResults) {
       tags.add(title.slice(0, 3))
     }
     if (file === 'UpgradeSourceAction.test.jsx') {
-      if (!/^R(0[1-9]|[1-3]\d) /.test(title)) valid = false
+      if (!/^R(0[1-9]|[1-3]\d|4[0-3]) /.test(title)) valid = false
       tags.add(title.slice(0, 3))
     }
     if (!title || names.has(title) || status !== 'passed') valid = false
@@ -53,6 +53,6 @@ const result = {
   skipped: data.numPendingTests, todo: data.numTodoTests, total: data.numTotalTests, coverage,
 }
 console.log('SAY_SUMMARY ' + JSON.stringify(result))
-if (!data.success || expected.size || tags.size !== 191 || names.size !== 222 || !valid ||
-    result.passed !== 222 || result.total !== 222 || result.skipped || result.todo ||
+if (!data.success || expected.size || tags.size !== 195 || names.size !== 226 || !valid ||
+    result.passed !== 226 || result.total !== 226 || result.skipped || result.todo ||
     result.failed || Object.keys(coverage).length !== 3) process.exitCode = 1
