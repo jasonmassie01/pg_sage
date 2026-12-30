@@ -174,6 +174,10 @@ function validInventory(result) {
     if (section?.items != null &&
         (!Array.isArray(section.items) || !section.items.every(record))) return false
   }
+  const ext = result.extension_path
+  if (ext?.state === 'known' && ext.total !== undefined && ext.total !== items(ext).length) {
+    return false
+  }
   const missing = result.blockers?.unknown_checks ?? []
   return Array.isArray(missing) && missing.every(identifier) &&
     new Set(missing).size === missing.length
@@ -336,6 +340,7 @@ export function consistentSettings(result) {
   const advisory = physical ? rows.filter(row =>
     row?.name === lockName || observation(row)).length : 0
   if (!validInventory(result)) return false
+  if (physical && settings?.status === 'warn' && rows.some(stored)) return false
   const hasLock = locks.length > 0
   if (mentionedOutside(result, includesLock, hasLock ? 4 : -1) ||
       mentionedOutside(result, resetClaim, 0)) return false

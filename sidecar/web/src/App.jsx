@@ -67,6 +67,18 @@ function inventoryRows(data, upgrading) {
   return rows
 }
 
+// Keep a confirmed plan mounted during a failed inventory poll. UpgradePage
+// disables the choices and withholds clearance until a fresh read succeeds.
+function usePlanLinkIssue(route, source, inventory, issue) {
+  const [confirmed, setConfirmed] = useState(null)
+  const key = route && JSON.stringify([route, source])
+  const retained = key && key === confirmed && ['offline', 'missing', 'loading'].includes(issue)
+  const visible = !issue && inventory?.some(row => row.name === source)
+  const next = (visible || retained) ? key : null
+  if (next !== confirmed) setConfirmed(next)
+  return retained ? null : issue
+}
+
 // A comparison must never become the upgrade source just because it is the last member.
 function upgradeScope(selected, linked, inventory) {
   const source = linked || selected
@@ -192,6 +204,8 @@ export default function App({ reloadPage = () => window.location.reload() }) {
   const upgrading = routePath === '/advanced/upgrade'
   const databaseInventory = inventoryRows(fleetData, upgrading)
   const linkedRows = upgrading ? databaseInventory : fleetData?.databases
+  const pageIssue = usePlanLinkIssue(upgrading && appUser ? route : null,
+    linkedDatabase || selectedDB, databaseInventory, linkIssue)
   // A visible linked database becomes the scope; a link to one the user
   // cannot see falls back to all databases (ux-10b).
   useEffect(() => {
@@ -335,7 +349,8 @@ export default function App({ reloadPage = () => window.location.reload() }) {
 
   const pageState = renderRoute(routePath, {
     route, database: effectiveDB, user, authMode, fleetQuery, fleetData, fleetLoading,
-    databases, databaseInventory, inventoryError, refetchFleet, selectDatabase, linkIssue,
+    databases, databaseInventory, inventoryError, refetchFleet, selectDatabase,
+    linkIssue: pageIssue,
     setSelectedDB, selectedDatabase, linkedCase, scopeTag,
     ...savedNavigation(setRoute),
     // Do not infer fleet intent from singleton resolution or an unrecognized link.
