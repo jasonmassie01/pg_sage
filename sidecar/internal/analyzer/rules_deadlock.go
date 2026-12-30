@@ -43,16 +43,24 @@ func longWorkThreshold(s *collector.Snapshot, id int64, cfg *config.Config) floa
 	return 7200
 }
 
-func ruleLongWork(s, _ *collector.Snapshot, cfg *config.Config, _ *RuleExtras) []Finding {
-	var out []Finding
+// LongWorkDue keeps the fast incident poll and the regular finding on the same clock.
+func LongWorkDue(s *collector.Snapshot, cfg *config.Config, w collector.LongWork) bool {
+	if w.PID <= 0 || w.Started.IsZero() || s == nil {
+		return false
+	}
 	var protected []string
 	if cfg != nil {
 		protected = append(protected, cfg.Runaway.SafePatterns...)
 		protected = append(protected, cfg.Analyzer.LockChain.SafePatterns...)
 	}
+	return !isSafeProcess(w.App, w.PID, 0, protected) &&
+		float64(w.Seconds) >= longWorkThreshold(s, w.QueryID, cfg)
+}
+
+func ruleLongWork(s, _ *collector.Snapshot, cfg *config.Config, _ *RuleExtras) []Finding {
+	var out []Finding
 	for _, w := range s.System.LongWork {
-		if w.PID <= 0 || w.Started.IsZero() || isSafeProcess(w.App, w.PID, 0, protected) ||
-			float64(w.Seconds) < longWorkThreshold(s, w.QueryID, cfg) {
+		if !LongWorkDue(s, cfg, w) {
 			continue
 		}
 		app := w.App
