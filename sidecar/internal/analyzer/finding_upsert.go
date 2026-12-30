@@ -385,7 +385,7 @@ func insertFinding(
 	return nil
 }
 
-const insertFindingSQL = `/* pg_sage analyzer */ INSERT INTO sage.findings
+const insertFindingSQL = `INSERT /* pg_sage analyzer */ INTO sage.findings
 		 (category, severity, object_type, object_identifier,
 		  title, detail, recommendation, recommended_sql,
 		  rollback_sql, status, last_seen, occurrence_count,

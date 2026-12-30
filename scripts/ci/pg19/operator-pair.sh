@@ -14,7 +14,12 @@ readonly port19=$((PG_MAJOR == 19 ? 56041 : 56042))
 readonly other=$((PG_MAJOR == 19 ? 56042 : 56041))
 readonly pkg=github.com/pg-sage/sidecar/internal/api test=TestPG19OperatorReadback
 readonly -a clean=(env -i HOME="$dir/home" PATH="$PATH" LC_ALL=C)
-readonly -a go=("${clean[@]}" GOENV=off GOWORK=off GOFLAGS=-mod=readonly go)
+# Keep the isolated HOME while using the runner caches restored by setup-go.
+build_cache=$(go env GOCACHE)
+module_cache=$(go env GOMODCACHE)
+[[ $build_cache == /* && $module_cache == /* ]]
+readonly -a go=("${clean[@]}" GOENV=off GOWORK=off GOFLAGS=-mod=readonly
+    GOCACHE="$build_cache" GOMODCACHE="$module_cache" go)
 readonly -a docker=(docker --host unix:///var/run/docker.sock)
 mkdir "$dir"
 mkdir "$dir/home"
