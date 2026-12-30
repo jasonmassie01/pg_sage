@@ -5,65 +5,69 @@ on:
     branches: [codex/pg19-snapshot-c2]
 
 jobs:
-  static:
-    runs-on: ubuntu-24.04
+  snapshot:
+    runs-on: ubuntu-latest
     timeout-minutes: 32
-    env:
-      BASE: 4a9ffd522659726de0dbf1b5e72134597793b4fe
+    defaults:
+      run:
+        shell: bash
+        working-directory: sidecar/web
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 0
-          ref: 6cc0b054d66336439d551b5a8a8210d2aed5cc39
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: sidecar/go.mod
-          cache: false
-      - name: Check the static gates hidden by the docs failure
-        shell: bash
+
+      - name: Install locked dependencies
+        id: install
+        run: npm ci >"$RUNNER_TEMP/install.log" 2>&1
+
+      - name: Run all dashboard tests with coverage
         run: |
-          set -euo pipefail
-          [[ $(git rev-parse HEAD) = 6cc0b054d66336439d551b5a8a8210d2aed5cc39 ]]
-          (( $(df -Pk . | awk 'END{print $4}') > 28000000 ))
-          status=0
-          run_check() {
-            local name=$1
-            shift
-            local rc=0 log="$RUNNER_TEMP/$name.log"
-            "$@" >"$log" 2>&1 || rc=$?
-            printf 'GATE %s code=%s markers=' "$name" "$rc"
-            grep -cE 'SKIP|TODO|PENDING' "$log" || [[ $? = 1 ]]
-            local counts='not ok |# (pass|tests|fail|skipped|todo) |coverage: '
-            grep -E "^($counts|--- (PASS|FAIL|SKIP): |  *--- (FAIL|SKIP): )" "$log" |
-              sed -E 's/^/GATE_STAT /' | tail -130 || true
-            if (( rc > 0 )); then
-              status=1
-              grep -ivE '://|password|credential|secret|token=|dsn=|private key' "$log" \
-                | cut -c1-230 | tail -60 | sed "s/^/GATE_FAIL $name /" || true
-            fi
-          }
-          run_check exceptions node scripts/ci/test-policy.mjs "$BASE"
-          run_check filelimits bash scripts/ci/line-limits.sh
-          run_check rules node --test --test-reporter=tap scripts/ci/*.test.mjs
-          run_check dry bash scripts/ci/pg19-local-test.sh
-          run_check lines bash scripts/ci/line-limits_test.sh
-          run_check ledger bash scripts/ci/ledger-append-only.sh \
-            "$(git describe --tags --abbrev=0 --match 'v*')"
-          run_check workflow go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.9 \
-            -shellcheck= -pyflakes=
-          run_check reachability python scripts/ci/reachability.py
-          cd sidecar
-          run_check testpolicy go test -v -count=1 -cover ./internal/testsupport/testpolicy
-          run_check vet go vet ./...
-          tags=integration,e2e,perfgate,providerlive,cloudlive,convertscale
-          tags+=,reviewbench,reviewinputs,wired
-          run_check tags go vet "-tags=$tags" ./...
-          run_check build go build ./...
-          exit "$status"
+          results="$RUNNER_TEMP/upgrade.json"
+          npm run test -- --coverage --maxWorkers=2 --reporter=json --outputFile="$results" \
+            >"$RUNNER_TEMP/vitest.log" 2>&1
+          jq -r '"DASHBOARD \(.numPassedTests) pass \(.numFailedTests) failed' "$results"
+          jq -e '.success and .numTotalTests > 0 and .numPassedTests == .numTotalTests' \
+            "$results" >/dev/null
+
+      - name: Lint dashboard
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run lint >"$RUNNER_TEMP/lint.txt" 2>&1
+
+      - name: Build production assets and check bundle
+        id: build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          npm run build >"$RUNNER_TEMP/build.log" 2>&1
+          npm run check:bundle >"$RUNNER_TEMP/bundle.log" 2>&1
+
+      - name: Package the embedded dashboard diff
+        id: package
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: .
+        run: bash scripts/ci/pg19-snapshot.sh >"$RUNNER_TEMP/package.log" 2>&1
+
+      - name: Upload asset patch and checksum
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pg19-dist-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/dist.patch.gz
+            ${{ runner.temp }}/dist.patch.gz.sha256
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Upload test and lint reports
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pg19-checks-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/upgrade.json
+            ${{ runner.temp }}/lint.txt
+          if-no-files-found: error
+          retention-days: 3
