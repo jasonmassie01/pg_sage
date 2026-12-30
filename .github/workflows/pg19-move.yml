@@ -1,0 +1,48 @@
+name: PostgreSQL 19 saved checklist transfer
+
+on:
+  push:
+    branches: [codex/pg19-move-c1]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pg19-move
+  cancel-in-progress: false
+
+jobs:
+  transfer:
+    name: 'transfer (${{ matrix.major }})'
+    strategy:
+      fail-fast: true
+      max-parallel: 1
+      matrix:
+        major: [18]
+    if: >-
+      github.repository == 'jasonmassie01/pg_sage' &&
+      github.event.repository.visibility == 'public' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the candidate
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: candidate
+          sparse-checkout: |
+            sidecar
+            scripts/ci/pg19
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: candidate/sidecar/go.mod
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Reopen a saved checklist across a native copy
+        shell: bash
+        env:
+          PG_MAJOR: ${{ matrix.major }}
+        run: bash candidate/scripts/ci/pg19/copy/native-ui/host.sh
