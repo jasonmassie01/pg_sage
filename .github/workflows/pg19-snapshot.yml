@@ -18,14 +18,14 @@ jobs:
         with:
           go-version-file: sidecar/go.mod
           cache-dependency-path: sidecar/go.sum
-      - name: Compare catalog work at 5,000 tables against fresh PostgreSQL 17
+      - name: Measure sequence reads against fresh PostgreSQL 17
         shell: bash
         run: bash scripts/ci/pg19-preflight.sh 17
       - name: Preserve first attempts
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: compare-17-${{ github.sha }}
+          name: seq-17-${{ github.sha }}
           path: ${{ runner.temp }}/results/
           if-no-files-found: error
           retention-days: 3
