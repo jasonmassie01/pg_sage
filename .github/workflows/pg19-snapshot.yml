@@ -5,33 +5,34 @@ on:
     branches: [codex/pg19-schema-tests-c2]
 
 jobs:
-  target:
-    strategy:
-      fail-fast: false
-      matrix:
-        pg: [19, 18, 17]
-      max-parallel: 3
-    name: target${{ matrix.pg }}
+  proposal:
     runs-on: ubuntu-24.04
-    timeout-minutes: 24
+    timeout-minutes: 8
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-node@v4
         with:
-          go-version-file: sidecar/go.mod
-          cache-dependency-path: sidecar/go.sum
-      - name: Check first proposals on isolated tables
-        shell: bash
-        run: bash scripts/ci/pg19-preflight.sh ${{ matrix.pg }}
-      - name: Preserve first attempts
+          node-version: '22'
+      - name: Measure the proposal in Check a migration
+        working-directory: sidecar/web
+        run: |
+          set -euo pipefail
+          [[ $RUNNER_ENVIRONMENT == github-hosted ]]
+          [[ $(df -Pk / | awk 'NR==2 {print $4}') -ge 20000000 ]]
+          npm ci --no-audit --no-fund
+          npx --no-install eslint src/pages/MigrationCheckPage{,.test}.jsx
+          npm run test -- src/pages/MigrationCheckPage.test.jsx src/pages/DatabaseChecks.test.jsx \
+            --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/dashboard.json"
+          jq -e '.numTotalTests > 0 and .numPendingTests == 0 and .numTodoTests == 0 and .success' \
+            "$RUNNER_TEMP/dashboard.json" >/dev/null
+      - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
         with:
-          name: validate-${{ matrix.pg }}-${{ github.sha }}
-          path: ${{ runner.temp }}/results/
+          name: proposal-${{ github.sha }}
+          path: ${{ runner.temp }}/dashboard.json
           if-no-files-found: error
           retention-days: 3
