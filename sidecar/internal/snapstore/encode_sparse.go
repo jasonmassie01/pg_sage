@@ -29,21 +29,57 @@ type pair struct {
 func pairUp(base, cur *catalog) ([]pair, error) {
 	texts := len(base.raw) == len(base.items) && len(cur.raw) == len(cur.items)
 	pairs := make([]pair, 0, len(cur.items))
+	var ages []fieldChange
 	for i, k := range cur.keys {
 		j, ok := base.pos[k]
 		if !ok {
 			continue
 		}
-		p := pair{base: j, cur: i}
-		if !texts || !bytes.Equal(base.raw[j], cur.raw[i]) {
-			var err error
-			if p.changes, err = changesOf(base.items[j], cur.items[i]); err != nil {
-				return nil, fmt.Errorf("element %q: %w", k, err)
+		pairs = append(pairs, pair{base: j, cur: i})
+		p := &pairs[len(pairs)-1]
+		if texts {
+			if bytes.Equal(base.raw[j], cur.raw[i]) {
+				continue
+			}
+			if change, ok := onlyAgeChange(base, cur, j, i); ok {
+				// Share storage in bounded batches, even if only a few tables aged.
+				if len(ages) == 0 {
+					ages = make([]fieldChange, min(128, len(cur.items)-i))
+				}
+				ages[0] = change
+				p.changes, ages = ages[:1:1], ages[1:]
+				continue
 			}
 		}
-		pairs = append(pairs, p)
+		var err error
+		if p.changes, err = changesOf(base.items[j], cur.items[i]); err != nil {
+			return nil, fmt.Errorf("element %q: %w", k, err)
+		}
 	}
 	return pairs, nil
+}
+
+// Most tables age without other changes. The key is only a hint. Both parsed values
+// must point to this exact spot in their rows. Nested keys, shadowed keys and maps
+// reused from another buffer can otherwise make a different change look like age.
+func onlyAgeChange(base, cur *catalog, j, i int) (fieldChange, bool) {
+	b, a := base.items[j]["xid_age"], cur.items[i]["xid_age"]
+	if bytes.Equal(b, a) || !isPlainInteger(b) || !isPlainInteger(a) {
+		return fieldChange{}, false
+	}
+	x, y := base.raw[j], cur.raw[i]
+	const key = `"xid_age":`
+	at := bytes.Index(x, []byte(key))
+	if at < 0 {
+		return fieldChange{}, false
+	}
+	start := at + len(key)
+	if len(x)-start < len(b) || len(y)-start < len(a) ||
+		&x[start] != &b[0] || &y[start] != &a[0] ||
+		!bytes.Equal(x[:start], y[:start]) || !bytes.Equal(x[start+len(b):], y[start+len(a):]) {
+		return fieldChange{}, false
+	}
+	return fieldChange{name: "xid_age", before: b, after: a, had: true}, true
 }
 
 // changesOf lists the fields of after that differ from before.
