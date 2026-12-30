@@ -194,7 +194,7 @@ function Filters({ choices, peers, missing, change }) {
   </>
 }
 
-function Report({ source, members, paused, savedOnly, initial, openSaved }) {
+function Report({ source, members, paused, savedOnly, initial, openSaved, replaceSaved }) {
   const [choices, change] = useState(initial)
   const [attempt, setAttempt] = useState(0)
   const [history, setHistory] = useState(savedOnly || (paused ? null : false))
@@ -216,7 +216,8 @@ function Report({ source, members, paused, savedOnly, initial, openSaved }) {
     database, method, major, target, attempt, registration(source), registration(peer),
   ])
   function choose(next) {
-    if (savedOnly && openSaved && !missing) openSaved(savedUpgradeLink(database, next))
+    const update = replaceSaved || (!missing && openSaved)
+    if (savedOnly && update) update(savedUpgradeLink(database, next))
     else change(next)
   }
   return <div className="flex flex-wrap items-center gap-4">
@@ -312,7 +313,9 @@ function ChooseSavedSource({ selected }) {
   </div>
 }
 
-export function UpgradePage({ database, databases = [], savedOnly = false, route, openSaved }) {
+export function UpgradePage({
+  database, databases = [], savedOnly = false, route, openSaved, replaceSaved,
+}) {
   const members = databases.filter(d => !aliasProblem(d?.name))
   const matches = members.filter(m => m.name === database)
   const selected = matches.length === 1 ? matches[0] : null
@@ -321,13 +324,13 @@ export function UpgradePage({ database, databases = [], savedOnly = false, route
   const scope = usePlanScope(source, members)
   const action = savedOnly ? 'Saved checklists for' : 'Plan an upgrade of'
   const initial = request?.choices || defaults
-  const savedKey = openSaved ? request : initial
+  const savedKey = openSaved || replaceSaved ? request : initial
   const key = savedOnly ? JSON.stringify(savedKey) : 'plan-' + scope.name
   return <section className="space-y-4 text-sm max-w-3xl min-w-0 [overflow-wrap:anywhere]">
     {source ? <h2 className="text-xl font-semibold">{action} {database}</h2>
       : savedOnly ? <ChooseSavedSource selected={selected} />
         : <p>Choose a database to plan an upgrade.</p>}
     <Report key={key} savedOnly={savedOnly} initial={initial} openSaved={openSaved}
-      source={source} members={members} paused={scope.paused} />
+      replaceSaved={replaceSaved} source={source} members={members} paused={scope.paused} />
   </section>
 }

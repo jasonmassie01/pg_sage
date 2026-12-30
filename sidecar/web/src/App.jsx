@@ -21,6 +21,16 @@ import { renderRoute } from './routeRender'
 import { canonicalRoute } from './routes'
 import { ForcedPasswordChange } from './pages/users/ForcedPasswordChange'
 
+function savedNavigation(setRoute) {
+  return {
+    openSavedUpgrade: link => window.location.replace(link),
+    replaceSavedUpgrade: link => withNavigation(() => {
+      window.history.replaceState(window.history.state, '', link)
+      setRoute(getRoute())
+    }),
+  }
+}
+
 // getRoute returns the current hash route. An old path (an alias) is
 // replaced in place by its new home, keeping the query, so Back skips it
 // (ux-11).
@@ -333,7 +343,7 @@ export default function App({ reloadPage = () => window.location.reload() }) {
     route, database: effectiveDB, user, authMode, fleetQuery, fleetData, fleetLoading,
     databases, databaseInventory, inventoryError, refetchFleet, selectDatabase, linkIssue,
     setSelectedDB, selectedDatabase, linkedCase, scopeTag,
-    openSavedUpgrade: link => window.location.replace(link),
+    ...savedNavigation(setRoute),
     // Do not infer fleet intent from singleton resolution or an unrecognized link.
     defaultInbox: route === '/' && selectedDB === 'all' && !authDegraded,
   })
