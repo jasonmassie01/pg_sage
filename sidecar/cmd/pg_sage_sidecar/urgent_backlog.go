@@ -24,6 +24,10 @@ func (rt *databaseRuntime) watchBacklog() {
 				continue
 			}
 			owner := rt.rca.ClusterOwner()
+			watch.Config = rt.cfg
+			if rt.collector != nil {
+				watch.Snapshot = rt.collector.LatestSnapshot()
+			}
 			query, slot, err := watch.Check(rt.ctx, rt.spec.Pool, owner)
 			if rt.ctx.Err() != nil {
 				return

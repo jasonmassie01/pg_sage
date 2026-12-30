@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pg-sage/sidecar/internal/analyzer"
+	"github.com/pg-sage/sidecar/internal/collector"
+	"github.com/pg-sage/sidecar/internal/config"
 )
 
 // A logical slot may pin its restart position even as its consumer advances.
@@ -17,9 +20,9 @@ const backlogSQL = `/* pg_sage */ WITH work AS (
  FROM pg_catalog.pg_stat_activity a
  WHERE a.datname = current_database() AND a.backend_type = 'client backend'
    AND a.state = 'active' AND a.pid <> pg_backend_pid()
-   AND a.query_start <= now() - interval '2 hours'
+   AND a.query_start <= now() - interval '1 minute'
    AND (a.wait_event_type IS NULL OR a.wait_event_type = 'IO')
-   AND a.application_name !~* '(pg_sage|pg_dump|pg_basebackup|patroni)'
+   AND a.application_name !~* '(pg_sage|pg_dump|pg_basebackup|pg_restore|patroni)'
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_stat_progress_copy p WHERE p.pid = a.pid)
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_stat_progress_create_index p WHERE p.pid = a.pid)
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_stat_progress_vacuum p WHERE p.pid = a.pid)
@@ -54,6 +57,27 @@ type backlogSample struct {
 // BacklogWatch belongs to one database's polling loop.
 type BacklogWatch struct {
 	previous map[string]backlogSample
+	Snapshot *collector.Snapshot
+	Config   *config.Config
+}
+
+// Match both the backend and statement start. Cached work supplies the history,
+// never the current age. The live probe alone can also run without a collector.
+func (w *BacklogWatch) due(row backlogSample, now time.Time) bool {
+	s := w.Snapshot
+	if s == nil {
+		return w.Config == nil && row.seconds >= 7200
+	}
+	if !s.System.LongWorkKnown || s.CollectedAt.After(now) || now.Sub(s.CollectedAt) > 2*time.Minute {
+		return false
+	}
+	for _, task := range s.System.LongWork {
+		if task.PID == row.pid && task.Started.UnixMicro() == row.started {
+			task.Seconds = row.seconds
+			return analyzer.LongWorkDue(s, w.Config, task)
+		}
+	}
+	return false
 }
 
 func (w *BacklogWatch) observe(s backlogSample, now time.Time) (MeasuredProblem, MeasuredProblem) {
@@ -71,7 +95,7 @@ func (w *BacklogWatch) observe(s backlogSample, now time.Time) (MeasuredProblem,
 		return q, slot
 	}
 	q.Known = s.pid == 0 && s.seconds == 0 || s.pid > 0 && s.seconds > 0
-	q.Active = q.Known && s.pid > 0 && s.seconds >= 7200
+	q.Active = q.Known && s.pid > 0 && w.due(s, now)
 	if s.slot != "" {
 		if w.previous == nil {
 			w.previous = make(map[string]backlogSample)
@@ -178,6 +202,8 @@ func (w *BacklogWatch) group(rows []backlogSample, now time.Time) (BacklogBatch,
 		q, slot := w.observe(row, now)
 		switch {
 		case row.pid > 0:
+			// Losing history cannot prove a still-present statement has finished.
+			q.Known = q.Active
 			queries.add(q)
 		case row.slot != "":
 			slots.add(slot)
