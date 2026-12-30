@@ -66,3 +66,38 @@ func TestOnCallHistoryDisappears(t *testing.T) {
 		}
 	}
 }
+
+// Missing duration history differs from missing application identity.
+// A configured watcher cannot rule out exclusions using a PID alone.
+func TestOnCallNoDurationHistory(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC()
+	start := now.Add(-2 * time.Hour).Truncate(time.Microsecond)
+	live := backlogSample{pid: 101, started: start.UnixMicro(), seconds: 7200}
+	w := BacklogWatch{Config: &config.Config{}}
+	check := func(want bool) {
+		t.Helper()
+		q, _ := w.group([]backlogSample{{}, live}, now)
+		if q.Active != want || len(q.bySubject) != 1 {
+			t.Fatalf("live work at %ds: %+v", live.seconds, q)
+		}
+	}
+	check(false)
+	s := quietSnapshot()
+	s.CollectedAt = now
+	s.System.LongWorkKnown = true
+	s.System.LongWork = []collector.LongWork{{PID: 101, Started: start, App: "warehouse"}}
+	w.Snapshot = s
+	check(true)
+	live.seconds--
+	check(false)
+	w.Config.Runaway.Enabled = true
+	w.Config.Runaway.Policies = []config.RunawayPolicy{{MaxDurationMinutes: 20}}
+	live.seconds = 1200
+	check(true)
+	live.seconds--
+	check(false)
+	w.Config.Analyzer.LockChain.SafePatterns = []string{"warehouse"}
+	live.seconds = 7300
+	check(false)
+}
