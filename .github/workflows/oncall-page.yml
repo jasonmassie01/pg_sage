@@ -90,7 +90,7 @@ jobs:
             "$RUNNER_TEMP/tests" | cut -c1-300 || true
           if grep -Eq 'SKIP|TODO|PENDING' "$RUNNER_TEMP/tests"; then exit 1; fi
           test "$rc" -eq 0
-          test "$(grep -Ec '^--- PASS: Test' "$RUNNER_TEMP/tests")" -eq 16
+          test "$(grep -Ec '^--- PASS: Test' "$RUNNER_TEMP/tests")" -eq 18
       - name: Remove PostgreSQL 19
         if: >-
           always() && steps.promote.outputs.skip != 'true' &&
