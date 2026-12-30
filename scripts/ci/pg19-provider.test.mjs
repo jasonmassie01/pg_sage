@@ -11,7 +11,11 @@ test("PG19 provider check is discoverable from installation and managed services
     assert.match(read("docs/" + file + ".md"), /\]\(postgres-19-providers\.md\)/);
   }
   const doc = read("docs/postgres-19-providers.md");
-  assert.match(doc, /\]\(\.\.\/scripts\/check-postgres19\.sql\)/);
+  const nav = read("mkdocs.yml");
+  assert.match(nav, /^ +- .+: postgres-19-providers\.md$/m);
+  assert.ok(doc.includes("[read-only inventory][sql]"));
+  const site = "https://github.com/jasonmassie01/pg_sage/blob/3970954cf8d/";
+  assert.ok(doc.split(/\r?\n/).includes("[sql]: " + site + "scripts/check-postgres19.sql"));
   assert.match(doc, /not tested/i);
   assert.match(doc, /14[^\n]+community support/i);
   for (const name of [
