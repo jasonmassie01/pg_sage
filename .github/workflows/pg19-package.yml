@@ -1,0 +1,51 @@
+name: PostgreSQL 19 compiled checklist page
+
+on:
+  push:
+    branches: [codex/pg19-pack-c1, codex/pg19-move-c1]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pg19-compiled-checklist
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: >-
+      github.repository == 'jasonmassie01/pg_sage' &&
+      github.event.repository.visibility == 'public' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            sidecar/web
+            sidecar/internal/api
+            scripts/ci/pg19
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compare the tracked module and the normal Vite output in isolation
+        working-directory: sidecar/web
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $RUNNER_ENVIRONMENT == github-hosted && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          check=../../scripts/ci/pg19/upgrade-package.mjs
+          printf 'PACKAGE_HEAD %s %s\n' "$GITHUB_SHA" "$(git rev-parse HEAD:sidecar/web)"
+          for file in "$check" package-lock.json ../internal/api/embed.go \
+              src/pages/{UpgradePage.jsx,UpgradeSettingsCheck.js,UpgradeSettings.jsx} \
+              src/pages/{UpgradeHandoff.jsx,UpgradeHandoffCheck.js} src/routeRender.jsx; do
+            printf 'PACKAGE_FILE %s %s\n' "${file##*/}" "$(sha256sum "$file" | cut -d' ' -f1)"
+          done
+          node --version
+          npm ci --no-audit --no-fund
+          NODE_ENV=production node --experimental-vm-modules "$check" tracked
+          npm run build
+          npm run check:bundle
+          NODE_ENV=production node --experimental-vm-modules "$check" rebuilt
