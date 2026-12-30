@@ -265,7 +265,9 @@ func settingVerdict(out *Check, target Target, notes map[string]string, groups .
 	if len(e.names) > 0 {
 		explainSettings(out, target, e.names, e.restore, e.startup)
 	}
-	if out.Status == Block && (e.locks > 0 || out.defaultsUnread) {
+	// A session or client value cannot become persistent merely because
+	// the operator chose the default lock budget.
+	if out.Status == Block && (e.locks > 0 || e.observations > 0) {
 		title := "Stored settings to fix before restore"
 		if e.startup {
 			title = "Incompatible settings to review before upgrade"
