@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pg-sage/sidecar/internal/sqlident"
 )
@@ -27,6 +28,10 @@ const validationSQL = `
  WHEN NOT coalesce((pg_catalog.to_jsonb(k)->>'conenforced')::bool, $4::int < 18)
    THEN 'disabled'
  WHEN NOT k.convalidated THEN k.contype::text
+ WHEN EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgrelid = t.oid AND tgdeferrable)
+   AND EXISTS (SELECT FROM pg_catalog.pg_locks WHERE pid = pg_backend_pid()
+     AND relation = t.oid AND locktype = 'relation' AND mode = 'RowExclusiveLock')
+   THEN 'deferred'
  WHEN EXISTS (SELECT FROM pg_catalog.pg_event_trigger
    WHERE evtenabled <> 'D' AND (evttags IS NULL OR 'ALTER TABLE' = ANY(evttags))
      AND evtevent IN ('ddl_command_start','ddl_command_end')) THEN 'trigger'
@@ -82,7 +87,7 @@ func (ra *RiskAssessor) reviewValidation(ctx context.Context, st ClassifiedState
 	// The pooled reader's own read-only transaction is not the caller's.
 	pinned := false
 	switch q.(type) {
-	case pgx.Tx, *pgx.Conn:
+	case pgx.Tx, *pgx.Conn, *pgxpool.Conn:
 		pinned = true
 	}
 	if !pinned && c.SchemaName == "pg_temp" {
@@ -144,6 +149,9 @@ func validationAdvice(state string) (string, string) {
 	case "c":
 		return "The CHECK constraint is unvalidated for existing rows.",
 			"Find rows where the check is false and repair them before validation."
+	case "deferred":
+		return "A write lock on this table may have pending deferred checks.",
+			"Finish the pending checks and recheck in a fresh transaction."
 	case "trigger":
 		return "An event trigger can run during ALTER TABLE.", "Review its effects first."
 	case "busy":
