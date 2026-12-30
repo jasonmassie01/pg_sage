@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/pg-sage/sidecar/internal/catalogread"
+	"github.com/pg-sage/sidecar/internal/selfmonitor"
 )
 
 // ScanCopy reads one operator-selected offline Unix socket. A physical
@@ -38,10 +39,10 @@ func (o CopyOptions) connect(ctx context.Context, database string) (*pgx.Conn, e
 	cfg.Fallbacks = nil
 	cfg.ConnectTimeout = 3 * time.Second
 	cfg.RuntimeParams = map[string]string{
-		"application_name":              "pg_sage upgrade-copy",
 		"default_transaction_read_only": "on",
 		"statement_timeout":             "5000",
 	}
+	selfmonitor.ConfigureConn(cfg)
 	return pgx.ConnectConfig(ctx, cfg)
 }
 
