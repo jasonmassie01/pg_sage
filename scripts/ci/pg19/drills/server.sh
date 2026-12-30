@@ -4,9 +4,10 @@ set -euo pipefail
 umask 077
 # shellcheck source=copy.sh
 source /opt/drills/copy.sh
-[[ $# == 3 && ( $3 == drill || $3 == api ) ]]
+[[ $# == 3 && ( $3 == drill || $3 == api || $3 == cmd ) ]]
 binary=/opt/drills/read.test
 if [[ $3 == api ]]; then binary=/opt/drills/api.test; fi
+if [[ $3 == cmd ]]; then binary=/opt/drills/schedule.test; fi
 readonly binary
 readonly primary=/var/lib/postgresql/primary primary_socket=/tmp/primary
 readonly -a primary_ctl=(pg_ctl -D "$primary" -t 20 -w)
@@ -172,6 +173,8 @@ readonly live='RunDB_(Happy|NoTables|Operator|Closed|CreateError|Destroy|Restore
 selection="^Test($basic|$states|$storage|$live)"
 if [[ $3 == api ]]; then
     selection='^TestRestore(Evidence|DrillRoutesDB_(LimitCaps|ConcurrentRequests|EachStatus))'
+elif [[ $3 == cmd ]]; then
+    selection='^TestRestore(EvidenceRegistration|DrillResults_)'
 fi
 SAGE_TEST_DATABASE_URL="$source_url&sslmode=disable" \
     SAGE_TEST_SECOND_CLUSTER_URL="$peer_url&sslmode=disable" \

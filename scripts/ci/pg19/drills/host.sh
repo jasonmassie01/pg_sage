@@ -55,7 +55,20 @@ observer() {
         return 1
     fi
     compile_api
+    compile_schedule
     cd "$GITHUB_WORKSPACE"
+}
+
+compile_schedule() {
+    local rc=0
+    timeout -k 5 420 "${tool[@]}" test -c -count=1 -cover -trimpath -p 2 \
+        -o "$job/build/schedule.test" ./cmd/pg_sage_sidecar >"$job/schedule.log" 2>&1 || rc=$?
+    markers "$job/schedule.log"
+    if (( rc )); then
+        awk '/[a-z_]+.go:[0-9]+:/ {print "DRILL_SCHEDULE_BUILD", substr($0,1,155)}' \
+            "$job/schedule.log" | sed -n '1,8p'
+        return 1
+    fi
 }
 
 compile_api() {
@@ -91,7 +104,7 @@ RUN set -eu; \
         test -x "/usr/lib/postgresql/$pg/bin/pg_ctl"; \
         "/usr/lib/postgresql/$pg/bin/postgres" --version; \
     done
-COPY --chmod=0555 read.test api.test server.sh copy.sh /opt/drills/
+COPY --chmod=0555 read.test api.test schedule.test server.sh copy.sh /opt/drills/
 USER postgres
 WORKDIR /var/lib/postgresql
 RECIPE
@@ -171,7 +184,7 @@ create() {
 observe() {
     local out=$job/$pg-$pkg.jsonl rc=0 fmt state
     timeout -k 4 250 "${tool[@]}" tool test2json -t \
-        -p "github.com/pg-sage/sidecar/internal/$pkg" \
+        -p "github.com/pg-sage/sidecar/$package" \
         docker --host unix:///var/run/docker.sock start -a "$id" \
         >"$out" 2>"$job/$pg.stderr" || rc=$?
     markers "$out" "$job/$pg.stderr"
@@ -191,9 +204,12 @@ observer
 build
 status=0
 for pg in 19 18 17 14 15 16; do
-    for pkg in drill api; do
-        exe=read
-        if [[ $pkg == api ]]; then exe=api; fi
+    for pkg in drill api cmd; do
+        case "$pkg" in
+            drill) exe=read; package=internal/drill ;;
+            api) exe=api; package=internal/api ;;
+            cmd) exe=schedule; package=cmd/pg_sage_sidecar ;;
+        esac
         read -r binary _ < <(sha256sum "$job/build/$exe.test")
         [[ $binary =~ ^[0-9a-f]{64}$ ]]
         echo "DRILL_BINARY $pg $pkg $binary"
