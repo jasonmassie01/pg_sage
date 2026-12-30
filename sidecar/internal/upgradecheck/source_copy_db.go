@@ -40,7 +40,6 @@ func (o CopyOptions) connect(ctx context.Context, database string) (*pgx.Conn, e
 	cfg.RuntimeParams = map[string]string{
 		"application_name":              "pg_sage upgrade-copy",
 		"default_transaction_read_only": "on",
-		"client_encoding":               "UTF8",
 		"statement_timeout":             "5000",
 	}
 	return pgx.ConnectConfig(ctx, cfg)
@@ -63,10 +62,16 @@ func (o CopyOptions) read(ctx context.Context, q copyRequest) (s copySnapshot, e
 		return s, err
 	}
 	defer func() { err = errors.Join(err, tx.Rollback(ctx)) }()
+	if err = setCopyEncoding(ctx, tx); err != nil {
+		return s, err
+	}
 	err = tx.QueryRow(ctx, copyIdentitySQL).Scan(&s.ID.System, &s.ID.Version, &s.ID.Started,
 		&s.DB.OID, &s.DB.Name, &s.DB.Allowed, &s.DB.Template)
 	if err != nil {
 		return s, err
+	}
+	if !catalogTextOK(tx, s.ID.System, s.DB.Name) {
+		return copySnapshot{}, errCatalogEncoding
 	}
 	if s.ID.Version/10000 != o.SourceMajor || s.DB.Name != q.DB.Name ||
 		(q.Expected != (copyServer{}) && (q.Expected != s.ID || q.DB != s.DB)) {
@@ -74,7 +79,10 @@ func (o CopyOptions) read(ctx context.Context, q copyRequest) (s copySnapshot, e
 	}
 	if q.Inventory {
 		s.Members, err = readCopyMembers(ctx, tx, o.SourceMajor)
-		if q.Runbook && err == nil && q.Expected == (copyServer{}) && s.valid(o) {
+		// A rejected name prevents traversal, but the opening snapshot
+		// can still identify a shared MULE blocker by OID alone.
+		if q.Runbook && q.Expected == (copyServer{}) &&
+			(s.valid(o) || errors.Is(err, errCatalogEncoding) && s.validIdentity(o)) {
 			s.Shared = readCopyShared(ctx, tx, o.SourceMajor)
 		}
 	} else {
@@ -100,7 +108,34 @@ const copyIdentitySQL = Tag + `SELECT ctl.system_identifier::text,
  AND NOT pg_catalog.pg_is_in_recovery()`
 
 func readCopyMembers(ctx context.Context, tx pgx.Tx, major int) ([]copyDB, error) {
-	const selectDB = Tag + `SELECT d.oid,d.datname,` + databaseOpen19SQL + `,d.datistemplate
+	// Keep the inventory reader on the original snapshot, including its
+	// stream error checks. The savepoint protects other work on that same
+	// connection if the server rejects a name during conversion.
+	var members []copyDB
+	err := catalogread.InSavepoint(ctx, tx, func(_ pgx.Tx) error {
+		var err error
+		members, err = scanCopyMembers(ctx, tx, major)
+		return err
+	})
+	if err != nil {
+		switch sqlState(err) {
+		case "22021", "22P05":
+			err = errors.Join(errCatalogEncoding, err)
+		}
+		return nil, err
+	}
+	return members, nil
+}
+
+// pg_database is shared. Converting a sibling's name through the opening
+// database can change the bytes needed to connect to it. Return an empty
+// sentinel for names outside the ASCII or end-to-end UTF8 paths.
+func scanCopyMembers(ctx context.Context, tx pgx.Tx, major int) ([]copyDB, error) {
+	const selectDB = Tag + `SELECT d.oid, CASE WHEN
+  (pg_catalog.current_setting('server_encoding')='UTF8'
+    AND d.encoding=pg_catalog.pg_char_to_encoding('UTF8'))
+  OR d.datname::text COLLATE "C" !~ '[^\x01-\x7f]'
+  THEN d.datname ELSE ''::name END, ` + databaseOpen19SQL + `,d.datistemplate
  FROM pg_catalog.pg_database d WHERE `
 	sql := selectDB + upgradeDatabaseSQL(major) + " ORDER BY d.oid LIMIT $1"
 	rows, err := tx.Query(ctx, sql, maxCopyDatabases+1)
@@ -109,10 +144,15 @@ func readCopyMembers(ctx context.Context, tx pgx.Tx, major int) ([]copyDB, error
 	}
 	defer rows.Close()
 	var dbs []copyDB
+	var unreadable bool
 	for rows.Next() {
 		var d copyDB
 		if err := rows.Scan(&d.OID, &d.Name, &d.Allowed, &d.Template); err != nil {
 			return nil, err
+		}
+		if d.Name == "" || !catalogTextOK(tx, d.Name) {
+			unreadable = true
+			continue
 		}
 		dbs = append(dbs, d)
 	}
@@ -120,6 +160,9 @@ func readCopyMembers(ctx context.Context, tx pgx.Tx, major int) ([]copyDB, error
 	// close the snapshot must not erase the fully consumed inventory.
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if unreadable {
+		return nil, errCatalogEncoding
 	}
 	return dbs, nil
 }

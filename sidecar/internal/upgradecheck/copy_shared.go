@@ -105,6 +105,9 @@ func copyStartupFiles(ctx context.Context, tx pgx.Tx, names []string, c *Check) 
 	err := catalogread.InSavepoint(ctx, tx, func(sp pgx.Tx) error {
 		return sp.QueryRow(ctx, copyFileSettingsSQL, names).Scan(&found, &malformed, &unreadable)
 	})
+	if err == nil && (!catalogTextOK(tx, found...) || !catalogTextOK(tx, unreadable...)) {
+		err = errCatalogEncoding
+	}
 	if err != nil || malformed {
 		c.gap("Review the server configuration files manually before transferring settings.", err)
 	}
@@ -188,7 +191,7 @@ func readCopyChecksums(ctx context.Context, tx pgx.Tx, c *Check) {
 	err := catalogread.InSavepoint(ctx, tx, func(sp pgx.Tx) error {
 		return sp.QueryRow(ctx, checksumsSQL).Scan(&mode)
 	})
-	if err != nil || mode != "on" && mode != "off" {
+	if err != nil || !catalogTextOK(tx, mode) || mode != "on" && mode != "off" {
 		c.gap("Verify the source data checksums before initializing the target.", err)
 		return
 	}

@@ -115,12 +115,19 @@ func sectionDetail(s Section, names []string, none string) string {
 	return named(names)
 }
 
+// Measure the stored column. Computing the same bytes again can lose compression.
+const compressionCheck19 = "Compare pg_column_compression on stored, non-NULL column values. " +
+	"Check old values, INSERT ... SELECT copies and regenerated values. " +
+	"Copied values can retain their compression. A NULL result means uncompressed. " +
+	"Small values and EXTERNAL storage can explain it. For new input, check column overrides " +
+	"and run SHOW default_toast_compression in the writing session. " +
+	"PostgreSQL 19 defaults to lz4 when available, otherwise pglz."
+
 func rehearsalChecks19() []string {
 	return []string{
 		"Time large queries on the copy and compare plans. " +
 			"Check whether JIT is available. PostgreSQL 19 defaults it to off.",
-		"Compare new TOAST values with copied rows. Existing values keep their compression. " +
-			"Unless overridden, new values use lz4 when available, otherwise pglz.",
+		compressionCheck19,
 		"If you use cost delay, time parallel VACUUM on the copy. " +
 			"Workers now share the cost limit with the leader.",
 	}

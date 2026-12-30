@@ -22,6 +22,14 @@ func readPart(ctx context.Context, tx pgx.Tx, cols []string, query string,
 	if err != nil {
 		return nil, 0, err
 	}
+	// Reject the whole observation before sampling or interpreting its fields.
+	for _, row := range rows {
+		for _, value := range row {
+			if !catalogTextOK(tx, value) {
+				return nil, 0, errCatalogEncoding
+			}
+		}
+	}
 	return rows, total, nil
 }
 

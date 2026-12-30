@@ -52,7 +52,7 @@ func buildRunbook(ctx context.Context, o CopyOptions, read readSnapshot) Runbook
 			q.Runbook = true
 			s, err := read(ctx, q)
 			switch {
-			case q.Inventory && q.Expected == (copyServer{}) && s.valid(o):
+			case q.Inventory && q.Expected == (copyServer{}) && s.validIdentity(o):
 				r.Shared = append(r.Shared, s.Shared...)
 				for _, c := range s.Shared {
 					if c.interrupted || c.SQLState == "57014" {
@@ -87,7 +87,8 @@ func missingText() Check {
 func readCopyText(ctx context.Context, tx pgx.Tx, db copyDB, id copyServer) (*Check, error) {
 	c := missingText()
 	src, err := readSource(ctx, tx)
-	if err != nil || src.database != db.Name || src.versionNum != id.Version {
+	if err != nil || !catalogTextOK(tx, src.database, src.locProvider) ||
+		src.database != db.Name || src.versionNum != id.Version {
 		c.SQLState = sqlState(err)
 		return &c, copyInterruption(err)
 	}

@@ -99,9 +99,15 @@ type CopyReport struct {
 	RehearsalChecks  []string       `json:"rehearsal_checks,omitempty"`
 }
 
+// Shared findings belong to the verified opening database. Traversal also
+// requires a complete, valid inventory that contains that same database.
+func (s copySnapshot) validIdentity(o CopyOptions) bool {
+	return s.ID.System != "" && s.ID.Started > 0 && s.ID.Version/10000 == o.SourceMajor &&
+		s.DB.Name == o.Database && s.DB.OID != 0 && s.DB.Allowed
+}
+
 func (s copySnapshot) valid(o CopyOptions) bool {
-	if s.ID.System == "" || s.ID.Started <= 0 || s.ID.Version/10000 != o.SourceMajor ||
-		s.DB.Name != o.Database || len(s.Members) == 0 || len(s.Members) > maxCopyDatabases {
+	if !s.validIdentity(o) || len(s.Members) == 0 || len(s.Members) > maxCopyDatabases {
 		return false
 	}
 	var last uint32
@@ -113,7 +119,7 @@ func (s copySnapshot) valid(o CopyOptions) bool {
 		seen[d.Name] = true
 		last = d.OID
 	}
-	return s.DB.Allowed && slices.Contains(s.Members, s.DB)
+	return slices.Contains(s.Members, s.DB)
 }
 
 func surveyCopy(ctx context.Context, o CopyOptions, read readSnapshot) CopyReport {
