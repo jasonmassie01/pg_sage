@@ -5,54 +5,11 @@ on:
     branches: [codex/pg19-snapshot-c2]
 
 jobs:
-  # Append under jobs in the branch-only pg19-snapshot workflow.
-  pg17-supplemental:
-    if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/codex/pg19-snapshot-c2'
+  target:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 22
     permissions:
       contents: read
-    env:
-      TARGET: 710bea7a4df80d9e28115298e9c6b5c4bf12e32f
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: helper
-          ref: ${{ github.sha }}
-          persist-credentials: false
-          sparse-checkout: scripts/ci/pg17-ci.sh
-          sparse-checkout-cone-mode: false
-      - uses: actions/checkout@v4
-        with:
-          path: candidate
-          ref: ${{ env.TARGET }}
-          persist-credentials: false
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: candidate/sidecar/go.mod
-          cache: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Run PG17 race and end-to-end suites independently of the frontend
-        working-directory: candidate
-        shell: bash
-        run: bash ../helper/scripts/ci/pg17-ci.sh
-      - name: Preserve first attempts, including failures
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: pg17-supplemental-${{ env.TARGET }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/first-unit.json
-            ${{ runner.temp }}/first-e2e.json
-          if-no-files-found: error
-          retention-days: 3
-
-  lint:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -61,27 +18,23 @@ jobs:
         with:
           go-version-file: sidecar/go.mod
           cache: false
-      - name: Check the Go tree without grouping similar issues
-        uses: golangci/golangci-lint-action@v9
-        with:
-          working-directory: sidecar
-          version: v2.14.0
-          args: --timeout 15m --max-issues-per-linter=0 --max-same-issues=0
-      - name: Run the affected command and parser checks
-        if: ${{ !cancelled() }}
+      - name: Run behavior, fixture declarations and inventory checks
         working-directory: sidecar
         shell: bash
         run: |
           set -euo pipefail
           (( $(df -Pk . | awk 'END{print $4}') > 8388608 ))
-          key='TestUpgradeCopy(Output|Runbook.*)|TestReader19Repack|TestReaderTenRepack'
-          key+='|TestSourceCopyDrift|TestImpactIntervalWorthWithoutStart'
+          key='TestBriefNeedsTargetValidation|TestUpgradeBrief_InvalidInputIs400'
+          key+='|TestCompareExtensions.*|TestUnverifiedExtensions_IsUnknownNeverPass'
+          key+='|TestPG19BoundsVersionDoesNotProveUpdatePath'
+          key+='|TestRepository|TestReadPolicy|TestReadTargets'
+          key+='|TestPolicyRejectsNewFilesAndExtraReads'
+          file="$RUNNER_TEMP/focused.txt"
           rc=0
-          go test -v -cover -count=1 -run "^($key)$" ./cmd/pg_sage_sidecar \
-            ./internal/migration ./internal/optimizer ./internal/upgradecheck \
-            > "$RUNNER_TEMP/focused.txt" 2>&1 || rc=$?
-          grep -E '(^--- |^coverage: |^ok[[:space:]]|^FAIL|^# |\.go:[0-9]+:)' \
-            "$RUNNER_TEMP/focused.txt" | cut -c1-220 || true
-          if grep -qE 'SKIP|TODO|PENDING' "$RUNNER_TEMP/focused.txt"; then exit 3; fi
-          test "$(grep -c '^--- PASS:' "$RUNNER_TEMP/focused.txt")" -ge 9
+          go test -v -cover -count=1 -run "^($key)$" ./internal/api \
+            ./internal/upgradecheck ./internal/testsupport/testpolicy >"$file" 2>&1 || rc=$?
+          grep -E '(^--- |^coverage: |^ok[[:space:]]|^FAIL|^# |\.go:[0-9]+:)' "$file" \
+            | cut -c1-220 || true
+          if grep -qE 'SKIP|TODO|PENDING' "$file"; then exit 3; fi
+          test "$(grep -Ec '^--- (PASS|FAIL):' "$file")" -ge 10
           exit "$rc"
