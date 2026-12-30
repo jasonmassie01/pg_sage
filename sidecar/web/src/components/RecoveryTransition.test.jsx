@@ -38,6 +38,64 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+async function openIdleHistory(first, next, report) {
+  const read = stubFetch({
+    [backupURL]: [{ json: first }, next],
+    [historyURL]: { json: report },
+  })
+  render(<BackupAnswer database="orders" />)
+  await advance(0)
+  expect(screen.getByText(first.text)).toBeVisible()
+  await advance(10000)
+  fireEvent.click(screen.getByText('Restore history and backup isolation'))
+  await advance(0)
+  return read
+}
+
+it('withdraws OK and the next test date while an unsaved failure is being confirmed', async () => {
+  const pending = Promise.withResolvers()
+  const report = { ...history, status: 'failed', reason: 'An unresolved restore failure is open.' }
+  await openIdleHistory(backup, () => pending.promise, report)
+  expect(status()).toHaveTextContent('Failed')
+  expect(screen.getByRole('alert')).toHaveTextContent(report.reason)
+  expect(screen.queryByText('OK')).toBeNull()
+  expect(screen.queryByText(backup.text)).toBeNull()
+  expect(screen.queryByText(/Next test by/)).toBeNull()
+  expect(screen.queryByText(summary)).toBeNull()
+  expect(screen.queryByText(history.next_restore.explanation)).toBeNull()
+  await act(async () => pending.resolve({ json: failure }))
+  expect(screen.getByText(failure.text)).toBeVisible()
+  expect(status()).toHaveTextContent('Failed')
+})
+
+it('rechecks an idle failure before accepting a newly passed drill and forecast', async () => {
+  const pending = Promise.withResolvers()
+  await openIdleHistory(failure, () => pending.promise, history)
+  expect(screen.getByText(failure.text)).toBeVisible()
+  expect(screen.queryByText('Passed')).toBeNull()
+  expect(screen.queryByText(history.next_restore.explanation)).toBeNull()
+  await act(async () => pending.resolve({ json: backup }))
+  expect(screen.queryByText(failure.text)).toBeNull()
+  expect(screen.getByText('OK')).toBeVisible()
+  expect(status()).toHaveTextContent('Passed')
+  expect(screen.getByText(history.next_restore.explanation)).toBeVisible()
+})
+
+it('keeps a newer failed drill above a conflicting pass without a retry loop', async () => {
+  const latest = { ...pass, id: 9, passed: false, failure: 'Missing rows on the restored copy.' }
+  const report = { ...history, latest, drills: [latest, pass] }
+  const read = await openIdleHistory(backup, { json: backup }, report)
+  expect(status()).toHaveTextContent('Failed')
+  expect(screen.getByRole('alert')).toHaveTextContent(latest.failure)
+  expect(screen.queryByText('OK')).toBeNull()
+  expect(screen.queryByText(history.next_restore.explanation)).toBeNull()
+  fireEvent.click(screen.getByText('Restore history and backup isolation'))
+  await advance(1000)
+  expect(screen.queryByText('OK')).toBeNull()
+  expect(screen.queryByText(/Next test by/)).toBeNull()
+  expect(read).toHaveBeenCalledTimes(3)
+})
+
 it('withdraws an expanded pass as soon as the faster backup read reports a failure', async () => {
   const next = {
     ...pass, id: 10, requested_at: '2026-11-15T12:15:10Z', finished_at: '2026-11-15T12:15:50Z',
