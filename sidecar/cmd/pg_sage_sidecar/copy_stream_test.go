@@ -5,8 +5,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/pg-sage/sidecar/internal/upgradecheck"
 )
 
 // No socket or shared state. Parsing and option validation both write to stderr.
