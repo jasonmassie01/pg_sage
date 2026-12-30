@@ -24,7 +24,7 @@ import (
 )
 
 const validTotal = "ALTER TABLE public.invoice VALIDATE CONSTRAINT total_due"
-const verifiedTotal = "PostgreSQL verified NOT NULL without changing any rows."
+const verifiedTotal = "PostgreSQL verified NOT NULL on the approved column."
 
 type validationSite struct {
 	mgr           *fleet.DatabaseManager
@@ -181,7 +181,7 @@ func TestValidationRequestRecordedResult(t *testing.T) {
 	c := completedValidation(t, ctx, as, id)
 	progress := changeProgressBody(id, c)
 	if progress["label"] != verifiedTotal || progress["result_text"] != verifiedTotal ||
-		progress["result_state"] != "helped" || c.Verification != "verified" {
+		progress["result_state"] != "not_measurable" || c.Verification != "verified" {
 		t.Errorf("verified receipt lost, got %v %v", progress["label"], progress["result_state"])
 	}
 	s.exec(t, `UPDATE sage.action_queue SET precondition_hash=repeat('0',64) WHERE id=$1`, id)
@@ -212,5 +212,64 @@ func completedValidation(t *testing.T, ctx context.Context,
 			t.Fatal("never received terminal validation")
 		case <-tick.C:
 		}
+	}
+}
+
+func TestValidationRequestScheduledOnAnotherRegistration(t *testing.T) {
+	s := newValidationSite(t)
+	proof := s.review(t, "ledger", validTotal)
+	if s.major < 18 {
+		return
+	}
+	id := s.propose(t, proof, 201)
+	as := store.NewActionStore(s.pool)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	a, err := as.GetByID(ctx, id)
+	if err != nil || a.Status != "pending" {
+		t.Fatalf("proposal %d err=%v", id, err)
+	}
+	ctx = store.WithExpectedProposal(ctx, a.ProposalRef())
+	expires := a.ExpiresAt.Add(time.Hour)
+	q, err := as.Schedule(ctx, id, 8, a.ProposedSQL, time.Now().Add(-time.Minute), &expires)
+	if err != nil || q.Status != "scheduled" {
+		t.Fatalf("schedule %d err=%v", id, err)
+	}
+	n := s.mgr.GetInstance("rehearsal").Executor.RunScheduledApprovals(ctx)
+	var untouched bool
+	err = s.pool.QueryRow(ctx, `SELECT NOT c.convalidated
+		AND NOT EXISTS (SELECT FROM sage.execution_attempt WHERE finding_id=$1)
+		AND NOT EXISTS (SELECT FROM sage.action_log WHERE finding_id=$1)
+		FROM pg_constraint c WHERE c.conrelid='public.invoice'::regclass
+		AND c.conname='total_due'`, a.FindingID).Scan(&untouched)
+	if err != nil || !untouched || n != 0 {
+		t.Fatalf("another registration claimed the job, ran=%d intact=%v err=%v", n, untouched, err)
+	}
+}
+
+func TestValidationRequestNullReceipt(t *testing.T) {
+	s := newValidationSite(t)
+	if s.major < 18 {
+		s.review(t, "ledger", validTotal)
+		return
+	}
+	s.exec(t, `ALTER TABLE public.invoice DROP CONSTRAINT total_due;
+		INSERT INTO public.invoice VALUES(3, NULL);
+		ALTER TABLE public.invoice ADD CONSTRAINT total_due NOT NULL due NOT VALID`)
+	id := s.propose(t, s.review(t, "ledger", validTotal), 201)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	as := store.NewActionStore(s.pool)
+	e := s.mgr.GetInstance("ledger").Executor
+	body, refusal := approveAndRun(ctx, as, e, id, 8)
+	if refusal != nil || body["status"] != "failed" || body["executed"] != false {
+		t.Errorf("lost rejection for %d status=%v", id, body["status"])
+	}
+	c, err := as.Change(ctx, id)
+	b := changeProgressBody(id, c)
+	if err != nil || c.Code != "validation_nulls" || c.ActionID == nil ||
+		b["label"] != "NOT NULL validation failed" || b["result_text"] != c.Detail ||
+		!strings.Contains(c.Detail, "owner") || b["run_state"] != "failed" {
+		t.Errorf("incorrect outcome, code=%q label=%v err=%v", c.Code, b["label"], err)
 	}
 }
