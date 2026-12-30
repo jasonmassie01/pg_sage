@@ -72,56 +72,100 @@ const rehearsalTexts = [
     'PostgreSQL 19 defaults to lz4 when available, otherwise pglz.',
 ]
 
-function validRehearsal(detail) {
+function validRehearsal({ title, detail }, requested) {
+  if (title !== 'Try the upgrade on a copy first') return false
+  if (!requested) return rehearsalTexts.includes(detail)
   return rehearsalTexts.some(base => reminders.some(sentence => detail === base + ' ' + sentence))
 }
 
-// These three details can name real objects. Exclude only names and consumer
-// labels in their corresponding inventory entries, leaving any instructions.
-function inventoryPrefixes(result, i) {
-  const items = section => Array.isArray(section?.items) ? section.items : []
-  if (i === 1) return items(result.extension_path).map(item =>
-    item?.extension + ' ' + item?.installed_version + ': ')
+const includesLock = text => text.toLowerCase().includes(lockName)
+const items = section => Array.isArray(section?.items) ? section.items : []
+
+// Use the typed inventory to distinguish an object or comparison member
+// from instructions. Never strip the whole step or an unmatched alias.
+function inventoryNames(result, i) {
+  if (i === 1) {
+    const names = items(result.extension_path).map(item =>
+      item.extension + ' ' + item.installed_version + ': ')
+    const alias = result.target_database
+    const section = result.extension_path
+    const prefix = 'target_database ' + alias + ' runs PostgreSQL '
+    if (text(alias) && section?.state === 'unknown' && text(section.reason) &&
+        section.reason.startsWith(prefix)) {
+      names.push('unknown: ' + prefix)
+    }
+    return names
+  }
   if (i === 2) return items(result.collation_reindex).map(item =>
-    item?.action + ' ' + item?.index)
+    item.action + ' ' + item.index)
   if (i === 3) return items(result.slot_plan).map(item =>
-    item?.kind + ' ' + item?.name + ' (' + item?.consumer + '): ')
+    item.kind + ' ' + item.name + ' (' + item.consumer + '): ')
   return []
 }
 
 function namesLock(result, allowRehearsal) {
   const steps = result.checklist
   return Array.isArray(steps) && steps.some((step, i) => {
-    if (text(step?.title) && step.title.includes(lockName)) return true
+    if (text(step?.title) && includesLock(step.title)) return true
     if ((i === 4 && allowRehearsal) || !text(step?.detail)) return false
     let detail = step.detail
-    if (!detail.includes(lockName)) return false
-    for (const prefix of inventoryPrefixes(result, i)) {
-      if (prefix.includes(lockName)) detail = detail.replace(prefix, '')
+    if (!includesLock(detail)) return false
+    const names = inventoryNames(result, i).sort((a, b) => b.length - a.length)
+    for (const name of names) {
+      if (includesLock(name)) detail = detail.replace(name, '')
     }
-    return detail.includes(lockName)
+    return includesLock(detail)
   })
 }
 
-// Verify the U6 part without assuming another check's total is a single number.
-// U2, for example, can list both blocked and unverified extensions.
-function resolutionMatches({ blockers, checklist, settings }) {
-  const item = blockers.items.find(row => row?.check === 'U6')
-  const partial = settings.status === 'unknown' || !!settings.incomplete
-  let detail = checklist[0].detail
-  if (blockers.state === 'unknown') {
-    if (!text(blockers.reason) || !blockers.reason.startsWith('Verify ') ||
-        !detail.startsWith(blockers.reason) ||
-        /\bU6\b/.test(blockers.reason) !== partial) return false
-    if (!blockers.items.length) return detail === blockers.reason
-    const start = blockers.reason + ' Resolve '
-    if (!detail.startsWith(start) || !detail.endsWith('.')) return false
-    detail = detail.slice(start.length, -1)
+const record = item => item !== null && typeof item === 'object' && !Array.isArray(item)
+const identifier = code => typeof code === 'string' && /^U[1-7]$/.test(code)
+
+function validInventory(result) {
+  for (const section of [result.blockers, result.slot_plan, result.extension_path,
+    result.collation_reindex]) {
+    if (section?.items != null &&
+        (!Array.isArray(section.items) || !section.items.every(record))) return false
   }
-  if (!item) return !/\bU6\b/.test(detail)
-  const action = 'U6 ' + settings.title + ' (' + item.total + ')'
-  return item.title === settings.title && detail.split(/; |, /).includes(action) &&
-    !/\bU6\b/.test(detail.replace(action, ''))
+  const missing = result.blockers?.unknown_checks ?? []
+  return Array.isArray(missing) && missing.every(identifier) &&
+    new Set(missing).size === missing.length
+}
+
+// Match every action, including U2's two-part count. An unrelated reset or
+// a different second action is not justified by a single correct U6 token.
+function actionText(item, extensions) {
+  let count = item.total
+  if (item.check === 'U2') {
+    const blocked = extensions.filter(row => row.blocker === true).length
+    if (blocked && blocked < count) {
+      count = blocked + ' blocked, ' + (count - blocked) + ' more to review'
+    }
+  }
+  return item.check + ' ' + item.title + ' (' + count + ')'
+}
+
+function resolutionMatches({ blockers, checklist, settings, extension_path: extensions }) {
+  const { items: rows, reason, unknown_checks: missing = [] } = blockers
+  if (!Array.isArray(rows) || rows.some(row => !identifier(row.check) || !text(row.title) ||
+      !text(row.reason) || !Number.isSafeInteger(row.total) || row.total < 0)) return false
+  if (new Set(rows.map(row => row.check)).size !== rows.length) return false
+  const item = rows.find(row => row.check === 'U6')
+  if (item && settings && item.title !== settings.title) return false
+  const actions = rows.map(row => actionText(row, items(extensions)))
+  const first = checklist[0].detail
+  if (blockers.state === 'known') {
+    return !missing.length && first === (actions.join('; ') || 'no blockers found')
+  }
+  if (blockers.state !== 'unknown' || !missing.length || !text(reason) ||
+      !reason.startsWith('Verify ') || !reason.endsWith(' before upgrading.')) return false
+  const codes = reason.match(/\bU[1-7]\b/g) ?? []
+  if (codes.join(',') !== missing.join(',')) return false
+  if (missing.includes('U6') && settings) {
+    const clause = reason.slice(7, -' before upgrading.'.length).split(', ')
+    if (!clause.some(term => term === 'U6' || term === 'U6 ' + settings.title)) return false
+  }
+  return first === reason + (actions.length ? ' Resolve ' + actions.join(', ') + '.' : '')
 }
 
 const defaults = ['role', 'database', 'role in database']
@@ -130,12 +174,26 @@ const stored = row => row?.source === 'routine' ||
   (defaults.includes(row?.source) && !inherited(row))
 const startup = row => ['configuration file', 'command line'].includes(row?.source)
 const observation = row => !stored(row) && !startup(row)
+const observedSources = [
+  'client', 'session', 'environment variable', 'global', 'interactive', 'test',
+]
+const connectionAdvice = [
+  'Check this session.',
+  'Verify the startup options.',
+  'Check the application settings for new connections before upgrading.',
+]
+
+function supportedSource(row) {
+  if (stored(row) || startup(row) || inherited(row)) return true
+  return observedSources.includes(row.source) && row.object === 'server' &&
+    connectionAdvice.includes(row.change)
+}
 
 // The bounded effective and file groups fit in the first 50. Only stored
 // routines and defaults can run over. Preserve the full server total.
 function physicalSettings(settings, rows, locks) {
   const stale = rows.some(inherited)
-  if (stale && !settings.incomplete) return false
+  if (!rows.every(supportedSource) || (stale && !settings.incomplete)) return false
   const blocked = settings.status === 'block'
   if (blocked !== rows.some(stored)) return false
   if (!locks.length && !rows.some(observation)) return true
@@ -152,18 +210,23 @@ export function consistentSettings(result) {
   const { settings, checklist, method, source, target } = result
   const rows = Array.isArray(settings?.rows) ? settings.rows : []
   const locks = rows.filter(row => row?.name === lockName)
-  const physical = method === 'pg_upgrade' && target?.major === 19 &&
+  const physical = (method === 'pg_upgrade' || method === undefined) && target?.major === 19 &&
     Number.isInteger(source?.major) && source.major >= 14 && source.major <= 18
   const advisory = physical ? rows.filter(row =>
     row?.name === lockName || observation(row)).length : 0
-  if (!consistentCheck(result, settings, 'U6', validRow, advisory)) return false
-  if (namesLock(result, locks.length > 0)) return false
-  if (!physical || !settings) return !locks.length
-  if (!physicalSettings(settings, rows, locks) || !validSteps(checklist) ||
-      !resolutionMatches(result)) return false
-  if (!locks.length) return true
-  return locks.every(lockSource) && new Set(locks.map(row => row.source)).size === locks.length &&
-    validRehearsal(checklist[4].detail)
+  if (!validInventory(result) ||
+      !consistentCheck(result, settings, 'U6', validRow, advisory)) return false
+  const hasLock = locks.length > 0
+  if (namesLock(result, hasLock)) return false
+  if (!physical) return !hasLock
+  if (!settings) {
+    if (!items(result.blockers).some(row => row.check === 'U6')) return true
+    return validSteps(checklist) && resolutionMatches(result)
+  }
+  if (hasLock && (method !== 'pg_upgrade' || !locks.every(lockSource) ||
+      new Set(locks.map(row => row.source)).size !== locks.length)) return false
+  return physicalSettings(settings, rows, locks) && validSteps(checklist) &&
+    resolutionMatches(result) && validRehearsal(checklist[4], hasLock)
 }
 
 function validTable(row) {
