@@ -337,3 +337,93 @@ describe('A forecast needs a current, consistent pass', () => {
     expect(panel()).not.toHaveTextContent(forecast.explanation)
   })
 })
+
+import { BackupAnswer } from './BackupAnswer'
+import { FleetRecoverabilityLine } from './RecoverabilityPanel'
+
+const backupURL = '/api/v1/databases/orders/backup'
+const backup = {
+  database: 'orders', version: 2, state: 'ok', text: 'A test restore worked.', running: false,
+}
+const problem = { ...backup, state: 'plan', text: 'The scheduled test restore failed.' }
+const offline = { status: 503, json: { error: 'Restore history offline' } }
+const card = () => screen.getByRole('region', { name: 'Backups for orders' })
+
+function expectReads(read, path, count) {
+  expect(read).toHaveBeenCalledTimes(count)
+  for (const [target, options] of read.mock.calls) {
+    expect(target).toBe(path)
+    expect(options?.method || 'GET').toBe('GET')
+  }
+}
+
+describe('Backup status while the card is open', () => {
+  it('picks up a scheduled failure after one idle minute and stops on close', async () => {
+    const read = stubFetch({ [backupURL]: [{ json: backup }, { json: problem }] })
+    const { unmount } = render(<BackupAnswer database="orders" />)
+    await advance(0)
+    expect(card()).toHaveTextContent(backup.text)
+    await advance(59999)
+    expectReads(read, backupURL, 1)
+    await advance(1)
+    expectReads(read, backupURL, 2)
+    expect(card()).toHaveTextContent(problem.text)
+    expect(card()).not.toHaveTextContent(backup.text)
+    unmount()
+    await advance(60000)
+    expectReads(read, backupURL, 2)
+  })
+
+  it('checks a running restore every five seconds without starting a test', async () => {
+    const running = { json: { ...backup, running: true } }
+    const read = stubFetch({ [backupURL]: [running, running, { json: problem }] })
+    render(<BackupAnswer database="orders" />)
+    await advance(0)
+    expect(screen.getByRole('status')).toHaveTextContent('Testing a restore')
+    await advance(4999)
+    expectReads(read, backupURL, 1)
+    await advance(1)
+    expectReads(read, backupURL, 2)
+    await advance(5000)
+    expectReads(read, backupURL, 3)
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(card()).toHaveTextContent(problem.text)
+  })
+
+  it('withdraws the old OK and its details while a refresh error persists', async () => {
+    const read = stubFetch({ [backupURL]: [{ json: backup }, offline, { json: problem }] })
+    render(<BackupAnswer database="orders" />)
+    await advance(0)
+    expect(card()).toHaveTextContent('OK')
+    expect(card()).toHaveTextContent(backup.text)
+    await advance(60000)
+    expect(screen.getByRole('alert')).toHaveTextContent(offline.json.error)
+    expect(card()).not.toHaveTextContent('OK')
+    expect(card()).not.toHaveTextContent(backup.text)
+    await advance(60000)
+    expectReads(read, backupURL, 3)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(card()).toHaveTextContent(problem.text)
+  })
+})
+
+describe('Fleet restore counts after a failed refresh', () => {
+  it('withdraws the previous count and median until a fresh read succeeds', async () => {
+    const path = '/api/v1/fleet/recoverability'
+    const before = { total: 2, passed: 2, window_days: 35, median_rto_seconds: 660 }
+    const after = { ...before, passed: 0, median_rto_seconds: null }
+    const read = stubFetch({ [path]: [{ json: before }, offline, { json: after }] })
+    render(<FleetRecoverabilityLine />)
+    await advance(0)
+    const line = () => screen.getByTestId('fleet-recoverability')
+    expect(line()).toHaveTextContent('2 of 2 databases passed')
+    expect(line()).toHaveTextContent('median RTO 11 min')
+    await advance(60000)
+    expectReads(read, path, 2)
+    expect(screen.queryByTestId('fleet-recoverability')).toBeNull()
+    await advance(60000)
+    expectReads(read, path, 3)
+    expect(line()).toHaveTextContent('0 of 2 databases passed')
+    expect(line()).not.toHaveTextContent('median RTO')
+  })
+})
