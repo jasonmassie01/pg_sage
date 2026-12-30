@@ -16,7 +16,8 @@ const validationSQL = `
 /* pg_sage */ SELECT CASE
  WHEN current_setting('server_version_num')::int / 10000 <> $4::int THEN 'version'
  WHEN pg_catalog.pg_is_in_recovery() OR current_setting('default_transaction_read_only')::bool
-   THEN 'readonly'
+   OR ($5::bool AND current_setting('transaction_read_only')::bool) THEN 'readonly'
+ WHEN $5::bool AND EXISTS (SELECT FROM pg_catalog.pg_cursors WHERE name <> '') THEN 'cursor'
  WHEN t.relkind <> 'r' OR t.relisshared OR n.nspname IN ('pg_catalog','information_schema')
    THEN 'kind'
  WHEN t.relispartition OR EXISTS (SELECT FROM pg_catalog.pg_inherits
@@ -32,7 +33,8 @@ const validationSQL = `
  WHEN EXISTS (SELECT FROM pg_catalog.pg_locks l WHERE l.relation = t.oid
    AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
    AND l.pid IS DISTINCT FROM pg_backend_pid()
-   AND l.mode NOT IN ('AccessShareLock','RowShareLock','RowExclusiveLock')) THEN 'busy'
+   AND l.locktype = 'relation' AND l.mode IN ('ShareUpdateExclusiveLock','ShareLock',
+     'ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock')) THEN 'busy'
  ELSE 'valid' END
 FROM pg_catalog.pg_class t JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
 LEFT JOIN pg_catalog.pg_constraint k ON k.conrelid = t.oid AND k.conname = $3
@@ -77,18 +79,20 @@ func (ra *RiskAssessor) reviewValidation(ctx context.Context, st ClassifiedState
 		return nil
 	}
 	q := ra.catalog()
-	if c.SchemaName == "pg_temp" {
-		switch q.(type) {
-		case pgx.Tx, *pgx.Conn:
-		default:
-			h.Description = "A temporary table belongs to one session."
-			h.SafeAlternative = "Check the constraint in the session that created the table."
-			return nil
-		}
+	// The pooled reader's own read-only transaction is not the caller's.
+	pinned := false
+	switch q.(type) {
+	case pgx.Tx, *pgx.Conn:
+		pinned = true
+	}
+	if !pinned && c.SchemaName == "pg_temp" {
+		h.Description = "A temporary table belongs to one session."
+		h.SafeAlternative = "Check the constraint in the session that created the table."
+		return nil
 	}
 	var state string
 	err := q.QueryRow(ctx, validationSQL, c.SchemaName, c.TableName, name,
-		serverMajor(version)).Scan(&state)
+		serverMajor(version), pinned).Scan(&state)
 	if errors.Is(err, pgx.ErrNoRows) {
 		state = "table"
 	} else if err != nil {
@@ -112,7 +116,9 @@ func validationAdvice(state string) (string, string) {
 	case "version":
 		return "The target version differs from the server.", "Check against the actual target."
 	case "readonly":
-		return "This server is read-only.", "Check the change on the writable primary."
+		return "The server or transaction is read-only.", "Recheck in a writable transaction."
+	case "cursor":
+		return "An open cursor may still use the table.", "Close the cursor and recheck."
 	case "kind":
 		return "The target is not an ordinary user table.", "Check the target relation type."
 	case "tree":
