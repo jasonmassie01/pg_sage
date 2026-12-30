@@ -196,6 +196,7 @@ func effectiveRisks(active, files []Row, haveRoles bool, out *Check) []Row {
 			}
 			if name == lockCapacity {
 				r["setting"] = ""
+				out.verifyLockFile = true
 				out.gap("The active lock setting has no confirmed file entry. "+
 					"Check the settings planned for the next start.", nil)
 			}
@@ -206,49 +207,76 @@ func effectiveRisks(active, files []Row, haveRoles bool, out *Check) []Row {
 			r["source"] = map[string]string{"user": "role", "database user": "role in database",
 				"database": "database"}[source]
 			r["object"] = "current connection"
+			out.defaultsUnread = true
 		}
 		risks = append(risks, r)
 	}
 	return risks
 }
 
-// Each probe lists its distinct names first. Summarize all four independent
-// samples before imposing the final cross-source cap.
+// The stored and effective reads have different meanings. A pooled value
+// survives a reset. It cannot establish that the default is still stored.
+type settingEvidence struct {
+	names               map[string]bool
+	restore, startup    bool
+	locks, observations int
+}
+
+func (e *settingEvidence) add(r Row, note string, defaultsUnread bool) {
+	name, source := r["name"], r["source"]
+	if name == lockCapacity {
+		e.locks++
+		r["change"] = "Verify lock space with the planned server settings on a copy."
+		return
+	}
+	switch source {
+	case "role", "role in database", "database":
+		if defaultsUnread {
+			e.observations++
+			r["change"] = "Repeat on a fresh connection before changing any stored default."
+			return
+		}
+		e.restore = true
+	case "routine":
+		e.restore = true
+	case "configuration file", "command line":
+		e.startup = true
+	default:
+		e.observations++
+	}
+	e.names[name] = true
+	r["change"] = note
+}
+
+// Server and effective names are bounded by the version-specific list.
+// Only the stored groups can exceed the sample. Preserve their exact counts.
 func settingVerdict(out *Check, target Target, notes map[string]string, groups ...[]Row) {
-	issues := make(map[string]bool)
-	var restore, startup bool
-	locks := 0
+	e := settingEvidence{names: make(map[string]bool)}
 	for _, group := range groups {
 		for _, r := range group {
-			if r["name"] == lockCapacity {
-				locks++
-				r["change"] = "Verify lock space with the planned server settings on a copy."
-				continue
-			}
-			issues[r["name"]] = true
-			r["change"] = notes[r["name"]]
-			switch r["source"] {
-			case "role", "role in database", "database", "routine":
-				restore = true
-			case "configuration file", "command line":
-				startup = true
-			}
+			e.add(r, notes[r["name"]], out.defaultsUnread)
 		}
 	}
 	out.Rows = sampleSources(groups...)
 	out.Status = Warn
-	if len(issues) > 0 {
-		explainSettings(out, target, issues, restore, startup)
+	if out.defaultsUnread {
+		out.Reason += " This connection may have old defaults. Repeat on a fresh connection."
 	}
-	if locks == 0 {
-		return
+	if len(e.names) > 0 {
+		explainSettings(out, target, e.names, e.restore, e.startup)
 	}
-	if out.Status == Block {
-		out.restore = &Blocker{Check: "U6", Title: "Stored settings to fix before restore",
-			Reason: out.Reason, Total: out.Total - locks}
+	if out.Status == Block && (e.locks > 0 || out.defaultsUnread) {
+		title := "Stored settings to fix before restore"
+		if e.startup {
+			title = "Incompatible settings to review before upgrade"
+		}
+		out.restore = &Blocker{Check: "U6", Title: title, Reason: out.Reason,
+			Total: out.Total - e.locks - e.observations}
 	}
-	out.Title = "Settings and lock space on PostgreSQL 19"
-	out.Reason = strings.TrimSpace(out.Reason + " " + lockAdvice19)
+	if e.locks > 0 {
+		out.Title = "Settings and lock space on PostgreSQL 19"
+		out.Reason = strings.TrimSpace(out.Reason + " " + lockAdvice19)
+	}
 }
 
 func explainSettings(out *Check, target Target, issues map[string]bool, restore, startup bool) {

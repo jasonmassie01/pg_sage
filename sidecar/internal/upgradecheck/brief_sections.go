@@ -34,6 +34,7 @@ func newBrief(rep Report, f briefFacts, opts BriefOptions) Brief {
 			settings.Title, settings.Reason = action.Title, action.Reason
 			settings.restore = nil
 		}
+		settings.defaultsUnread, settings.verifyLockFile = false, false
 		b.Settings = &settings
 	}
 	b.SlotPlan = slotSection(rep, opts)
@@ -81,6 +82,9 @@ func blockerSection(rep Report, choices []extensionChoice) BlockerSection {
 		if c.Status == Unknown || c.Incomplete {
 			out.Unknown = append(out.Unknown, c.ID)
 			missing = append(missing, strings.TrimSpace(c.ID+" "+c.Title))
+			if c.verifyLockFile {
+				missing = append(missing, "the active lock setting against the file for the next start")
+			}
 		}
 	}
 	out.Summary = NoBlockersFound
