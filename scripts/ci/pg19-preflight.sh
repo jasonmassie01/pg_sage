@@ -78,11 +78,19 @@ run_program() {
     |select(.Output|test("://|password|token|credential|\\bdsn=";"i")|not)
     |{Test,Action,Output:(.Output[:4096])}' "$raw" >"$out/$name-fail.jsonl"
 }
-run_program ./internal/autonomy autonomy -run '^Test(SchemaShapes|LoadSchemaShapes|FamilyDetector)'
+aa=(-run '^Test(SchemaShapes|LoadSchemaShapes|FamilyDetector)')
+fl=(-run '^Test(.*Sequence|FirstLook|Run_|Retry|IndexBuilds)')
+if [[ $pg == 17 ]]; then
+  aa=(-race)
+  fl=(-race)
+fi
+run_program ./internal/autonomy autonomy "${aa[@]}"
 jq -es 'any(.[]; .Action=="pass" and .Test=="TestSchemaShapesMatchTableStatistics")
   and any(.[]; .Action=="pass" and .Test=="TestSchemaShapesSingleCatalogPass")
   and all(.[]; .Action!="skip" and .Action!="fail")' "$out/autonomy.jsonl" >/dev/null || status=1
-run_program ./internal/firstlook firstlook -run '^Test(.*Sequence|FirstLook|Run_|Retry|IndexBuilds)'
-jq -es '([.[]|select(.Action=="pass" and .Test=="TestFirstLookSequenceBounds")] | length) == 1 and
+run_program ./internal/firstlook firstlook "${fl[@]}"
+jq -es '[.[] | select(.Action=="pass") | .Test] as $ok |
+  (["Bounds","Locks","RoleFailure","Parameters","PassSnapshot","Snapshot"] |
+    all(.[]; ("TestFirstLookSequence"+.) as $name | $ok | index($name) != null)) and
   all(.[]; .Action!="skip" and .Action!="fail")' "$out/firstlook.jsonl" >/dev/null || status=1
 exit "$status"
