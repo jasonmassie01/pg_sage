@@ -50,6 +50,27 @@ func TestEveryTagIsVetInCI(t *testing.T) {
 	}
 }
 
+// Pull requests and the full build must compile the same tagged suites.
+func TestFullBuildVetsPullRequestTags(t *testing.T) {
+	workflows := filepath.Join(moduleRoot(t), "..", ".github", "workflows")
+	read := func(file string) []string {
+		t.Helper()
+		ci, err := os.ReadFile(filepath.Join(workflows, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tags, err := VetTags(ci)
+		if err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		sort.Strings(tags)
+		return tags
+	}
+	if pr, full := read("pr.yml"), read("ci.yml"); !reflect.DeepEqual(pr, full) {
+		t.Fatalf("PR vet tags %v differ from full build %v", pr, full)
+	}
+}
+
 func TestCustomTagsBoundaries(t *testing.T) {
 	cases := []struct {
 		line string
