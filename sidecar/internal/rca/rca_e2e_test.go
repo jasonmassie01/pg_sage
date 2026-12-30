@@ -101,7 +101,7 @@ func TestAnalyzeE2E_AllLogSignals(t *testing.T) {
 			map[string]any{"message": "WAL removed"}},
 		{"log_autovacuum_cancel", "warning", "Autovacuum task cancelled",
 			map[string]any{"message": "cancelled"}},
-		{"log_replication_slot_inactive", "warning", "Replication slot accumulating WAL",
+		{"log_replication_slot_inactive", "warning", "PostgreSQL invalidated",
 			map[string]any{"message": "slot inactive"}},
 		{"log_authentication_failure", "warning", "Authentication failure",
 			map[string]any{"message": "auth failed"}},
@@ -215,7 +215,7 @@ func TestAnalyzeE2E_ReplicationSlotSQL(t *testing.T) {
 		Metrics: map[string]any{"message": "slot inactive"},
 	}
 	inc := requireOne(t, analyzeWithLogSignal(t, sig))
-	assertIncident(t, inc, "log_replication_slot_inactive", "warning", "Replication slot accumulating WAL")
+	assertIncident(t, inc, "log_replication_slot_inactive", "warning", "PostgreSQL invalidated")
 	if !strings.Contains(inc.RecommendedSQL, "pg_replication_slots") {
 		t.Errorf("RecommendedSQL = %q, want pg_replication_slots", inc.RecommendedSQL)
 	}

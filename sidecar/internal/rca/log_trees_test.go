@@ -137,7 +137,7 @@ func TestRunLogDecisionTrees_AllSignals(t *testing.T) {
 			metrics: map[string]any{
 				"message": `invalidating obsolete replication slot "s1"`},
 			wantSeverity:    "warning",
-			wantRootContain: "Replication slot accumulating WAL",
+			wantRootContain: "PostgreSQL invalidated",
 			wantSource:      "log_deterministic",
 		},
 		{
@@ -554,8 +554,8 @@ func TestLogTreeReplicationSlot_RecommendedSQL(t *testing.T) {
 		t.Errorf("RecommendedSQL = %q, want substring 'pg_replication_slots'",
 			inc.RecommendedSQL)
 	}
-	if !strings.Contains(inc.RootCause, "Replication slot accumulating WAL") {
-		t.Errorf("RootCause = %q, want substring 'Replication slot accumulating WAL'",
+	if !strings.Contains(inc.RootCause, "PostgreSQL invalidated") {
+		t.Errorf("RootCause = %q, want substring 'PostgreSQL invalidated'",
 			inc.RootCause)
 	}
 	// SQL now shows ALL slots (active + inactive), ordered by retention.
@@ -578,7 +578,7 @@ func TestLogTreeReplicationSlot_NoMessage(t *testing.T) {
 	}
 	// When message is absent, evidence falls back to root cause.
 	evidence := inc.CausalChain[0].Evidence
-	if !strings.Contains(evidence, "Replication slot accumulating WAL") {
+	if !strings.Contains(evidence, "PostgreSQL invalidated") {
 		t.Errorf("Evidence = %q, want fallback to root cause", evidence)
 	}
 }
