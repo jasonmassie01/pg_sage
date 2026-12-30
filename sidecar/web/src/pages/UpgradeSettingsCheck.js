@@ -180,7 +180,7 @@ const stored = row => row?.source === 'routine' ||
 const startup = row => ['configuration file', 'command line'].includes(row?.source)
 const observation = row => !stored(row) && !startup(row)
 const observedSources = [
-  'client', 'session', 'environment variable', 'global', 'interactive', 'test',
+  'client', 'session', 'environment variable', 'interactive', 'test',
 ]
 const connectionAdvice = [
   'Check this session.',
@@ -200,18 +200,30 @@ function clusterEvidence({ name, change, setting }) {
       change === 'Compare this default on the copy. Reapply it only if needed and supported.'
   }
   if (name === 'escape_string_warning' || name === 'io_workers') {
-    return change === 'PostgreSQL 19 removed this setting. Do not reapply it on the copy.'
+    const valid = name === 'io_workers' ? setting === '' : ['on', 'off'].includes(setting)
+    return valid && change === 'PostgreSQL 19 removed this setting. Do not reapply it on the copy.'
   }
   if (name === 'standard_conforming_strings') {
-    return change ===
+    return setting === 'off' && change ===
       'PostgreSQL 19 requires this setting to be on. Test string literals on the copy.'
   }
   return earlierNames.includes(name) && setting === '' &&
     change === 'PostgreSQL 19 does not accept this name. Check the replacement on the copy.'
 }
 
+// Old effective observations used server. A failed catalog read now
+// identifies the current connection. Neither implies a stored value.
+function observedCluster(row) {
+  if (row.object !== 'server' && !inherited(row)) return false
+  if (row.name === 'escape_string_warning') return ['on', 'off'].includes(row.setting)
+  if (row.name === 'standard_conforming_strings') return row.setting === 'off'
+  return row.name === 'force_parallel_mode' && ['on', 'off', 'regress'].includes(row.setting)
+}
+
 function supportedSource(row) {
-  if (clusterDefault(row)) return clusterEvidence(row)
+  if (row.source === 'global') {
+    return clusterDefault(row) ? clusterEvidence(row) : observedCluster(row)
+  }
   if (stored(row) || startup(row) || inherited(row)) return true
   if (!observedSources.includes(row.source) || row.object !== 'server') return false
   return !['client', 'session'].includes(row.source) || connectionAdvice.includes(row.change)
