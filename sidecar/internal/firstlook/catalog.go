@@ -134,23 +134,41 @@ func readXID(ctx context.Context, tx pgx.Tx) (XIDState, error) {
 // prefix of pg_depend_depender_index can compete with the keyed index.
 // Use narrow_counter's label directly to avoid joining the owner catalogs twice.
 // The last_value CASE matches pg_sequences on every major version.
-const sequencesSQL = tag + catalogfacts.CounterColumns + `SELECT n.nspname::text, sc.relname::text,
-  CASE WHEN pg_catalog.has_sequence_privilege(sc.oid, 'SELECT,USAGE')
-    THEN pg_catalog.pg_sequence_last_value(sc.oid::regclass) END,
-  sq.seqmin, sq.seqmax, sq.seqincrement, sq.seqcycle AND NOT COALESCE(col.keyed,false),
-  pg_catalog.has_sequence_privilege(sc.oid, 'SELECT,USAGE'),
-  COALESCE(col.label, ''),
-  COALESCE(pg_catalog.format_type(col.atttypid,NULL),'')
-FROM pg_catalog.pg_sequence sq
-JOIN pg_catalog.pg_class sc ON sc.oid = sq.seqrelid
-JOIN pg_catalog.pg_namespace n ON n.oid = sc.relnamespace
-LEFT JOIN narrow_counter col ON col.seqid=sq.seqrelid
-WHERE ` + userSchemas + `
-ORDER BY 1, 2
-LIMIT $1`
+// The cap applies to raw rows, including unused sequences. Read the value
+// once, before resolving dependencies. Unreadable values remain reportable.
+const sequenceSamples = tag + `WITH RECURSIVE selected AS MATERIALIZED (
+  SELECT n.nspname::text AS ns, sc.relname::text AS name, sq.seqrelid,
+    sq.seqmin, sq.seqmax, sq.seqincrement, sq.seqcycle,
+    pg_catalog.has_sequence_privilege(sq.seqrelid, 'SELECT,USAGE') AS readable
+  FROM pg_catalog.pg_sequence sq
+  JOIN pg_catalog.pg_class sc ON sc.oid = sq.seqrelid
+  JOIN pg_catalog.pg_namespace n ON n.oid = sc.relnamespace
+  WHERE ` + userSchemas + `
+  ORDER BY 1, 2 LIMIT $1
+), sampled AS MATERIALIZED (
+  SELECT s.*, CASE WHEN s.readable THEN
+    pg_catalog.pg_sequence_last_value(s.seqrelid::regclass) END AS last_value
+  FROM selected s
+), wanted AS (
+  SELECT * FROM sampled`
+
+const sequenceOwners = `
+), counter_input AS (
+  SELECT seqrelid FROM wanted
+)` + catalogfacts.CounterColumnsFromInput + `SELECT s.ns, s.name, s.last_value,
+  s.seqmin, s.seqmax, s.seqincrement, s.seqcycle AND NOT COALESCE(col.keyed,false),
+  s.readable, COALESCE(col.label, ''), COALESCE(pg_catalog.format_type(col.atttypid,NULL),'')
+FROM wanted s LEFT JOIN narrow_counter col ON col.seqid=s.seqrelid
+ORDER BY 1, 2`
+
+// Compare all raw columns with the legacy read, including never-used owners.
+const sequencesSQL = sequenceSamples + sequenceOwners
+
+const reportSequencesSQL = sequenceSamples +
+	` WHERE readable IS NOT TRUE OR last_value IS NOT NULL` + sequenceOwners
 
 func readSequences(ctx context.Context, tx pgx.Tx) ([]Sequence, error) {
-	rows, err := tx.Query(ctx, sequencesSQL, maxSequenceRows)
+	rows, err := tx.Query(ctx, reportSequencesSQL, maxSequenceRows)
 	if err != nil {
 		return nil, fmt.Errorf("read sequences: %w", err)
 	}
@@ -162,9 +180,6 @@ func readSequences(ctx context.Context, tx pgx.Tx) ([]Sequence, error) {
 		if err := rows.Scan(&s.Schema, &s.Name, &s.LastValue, &s.Min, &s.Max, &s.Increment,
 			&s.Cycle, &readable, &s.OwnerColumn, &s.OwnerType); err != nil {
 			return nil, fmt.Errorf("scan sequence: %w", err)
-		}
-		if readable && s.LastValue == nil {
-			continue // never used: nothing consumed
 		}
 		out = append(out, s)
 	}
