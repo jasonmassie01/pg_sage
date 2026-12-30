@@ -116,6 +116,7 @@ jobs:
   session:
     needs: catalog
     if: >-
+      always() && !cancelled() &&
       github.repository == 'jasonmassie01/pg_sage' &&
       github.event.repository.visibility == 'public' && !github.event.deleted
     runs-on: ubuntu-24.04
@@ -141,6 +142,7 @@ jobs:
   cluster:
     needs: session
     if: >-
+      always() && !cancelled() &&
       github.repository == 'jasonmassie01/pg_sage' &&
       github.event.repository.visibility == 'public' && !github.event.deleted
     runs-on: ubuntu-24.04
