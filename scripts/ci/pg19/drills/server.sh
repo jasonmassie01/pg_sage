@@ -4,7 +4,10 @@ set -euo pipefail
 umask 077
 # shellcheck source=copy.sh
 source /opt/drills/copy.sh
-readonly binary=/opt/drills/read.test
+[[ $# == 3 && ( $3 == drill || $3 == api ) ]]
+binary=/opt/drills/read.test
+if [[ $3 == api ]]; then binary=/opt/drills/api.test; fi
+readonly binary
 readonly primary=/var/lib/postgresql/primary primary_socket=/tmp/primary
 readonly -a primary_ctl=(pg_ctl -D "$primary" -t 20 -w)
 readonly utc_pattern='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$'
@@ -141,7 +144,7 @@ SQL
 
 phase=1 started=0
 trap setup_failed EXIT
-[[ $# == 2 && $1 =~ ^1[4-9]$ && $2 =~ ^[a-f0-9]{64}$ ]]
+[[ $# == 3 && $1 =~ ^1[4-9]$ && $2 =~ ^[a-f0-9]{64}$ ]]
 readonly pg=$1
 [[ $HOME == "$root" && $(stat -f -c %T "$root" /tmp) == $'tmpfs\ntmpfs' ]]
 [[ $(sha256sum "$binary") == "$2  $binary" ]]
@@ -166,9 +169,13 @@ readonly basic='PhysicalRestore$|RecoveryEvidence|WithinTolerance|RPO_|Passed_|R
 readonly states='Target_|Scheduler_|StartNow|Classify_|Summarize_|ResultJSON_|ValidHistory'
 readonly storage='HistoryDB_|LastPassedResultDB_|StoreDB_|ReportDB_|UnknownReasonDB_'
 readonly live='RunDB_(Happy|NoTables|Operator|Closed|CreateError|Destroy|RestoreCommandDrill)'
+selection="^Test($basic|$states|$storage|$live)"
+if [[ $3 == api ]]; then
+    selection='^TestRestore(Evidence|DrillRoutesDB_(LimitCaps|ConcurrentRequests|EachStatus))'
+fi
 SAGE_TEST_DATABASE_URL="$source_url&sslmode=disable" \
     SAGE_TEST_SECOND_CLUSTER_URL="$peer_url&sslmode=disable" \
-    "$binary" -test.run="^Test($basic|$states|$storage|$live)" -test.count=1 -test.v=test2json \
+    "$binary" -test.run="$selection" -test.count=1 -test.v=test2json \
     -test.parallel=1 -test.timeout=190s -test.coverprofile=/tmp/result.out || rc=$?
 [[ -s /tmp/result.out ]]
 phase=6

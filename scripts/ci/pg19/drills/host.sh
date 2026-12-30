@@ -54,17 +54,35 @@ observer() {
         echo "DRILL_BUILD_FAILURE $result"
         return 1
     fi
-    read -r binary _ < <(sha256sum "$job/build/read.test")
-    [[ $binary =~ ^[0-9a-f]{64}$ ]]
-    echo "DRILL_BINARY $binary"
+    compile_api
     cd "$GITHUB_WORKSPACE"
+}
+
+compile_api() {
+    local rc=0
+    timeout -k 5 420 "${tool[@]}" test -c -count=1 -cover -trimpath -p 2 \
+        -o "$job/build/api.test" ./internal/api >"$job/api.log" 2>&1 || rc=$?
+    markers "$job/api.log"
+    if (( rc )); then
+        awk '/[a-z_]+.go:[0-9]+:/ {print "DRILL_API_BUILD", substr($0,1,155)}' \
+            "$job/api.log" | sed -n '1,8p'
+        return 1
+    fi
+    timeout -k 5 270 "${tool[@]}" build -trimpath -p 2 -o "$job/sidecar" \
+        ./cmd/pg_sage_sidecar >"$job/main.log" 2>&1 || rc=$?
+    if (( rc )); then
+        awk '/[a-z_]+.go:[0-9]+:/ {print "DRILL_MAIN_BUILD", substr($0,1,154)}' \
+            "$job/main.log" | sed -n '1,8p'
+        return 1
+    fi
+    sha256sum "$job/sidecar" | awk '{print "DRILL_PROGRAM", $1}'
 }
 
 build() {
     cp "$kit/server.sh" "$kit/copy.sh" "$job/build/"
     printf 'FROM pgvector/pgvector:pg19@sha256:%s\n' "$digest" >"$job/build/Dockerfile"
     cat >>"$job/build/Dockerfile" <<'RECIPE'
-COPY --chmod=0555 read.test server.sh copy.sh /opt/drills/
+COPY --chmod=0555 read.test api.test server.sh copy.sh /opt/drills/
 USER postgres
 WORKDIR /var/lib/postgresql
 RECIPE
@@ -120,15 +138,15 @@ on_exit() {
 
 create() {
     local config mounts
-    name=$run-$pg
-    id=$(dock create --pull=never --name "$name" --label "$label" --cidfile "$job/$pg.cid" \
+    name=$run-$pg-$pkg
+    id=$(dock create --pull=never --name "$name" --label "$label" --cidfile "$job/$pg-$pkg.cid" \
         --network none --read-only --init --log-driver none --pids-limit 128 --memory=3072m \
         --tmpfs /var/lib/postgresql:rw,size=2048m,mode=1777 \
         --tmpfs /tmp:rw,size=512m,mode=1777 \
         --entrypoint /usr/bin/env "$image" -i HOME=/var/lib/postgresql LC_ALL=C \
         PATH="/usr/lib/postgresql/$pg/bin:/usr/bin:/bin" \
-        /bin/bash /opt/drills/server.sh "$pg" "$binary")
-    [[ $id == "$(<"$job/$pg.cid")" && $(containers) == "$id" ]]
+        /bin/bash /opt/drills/server.sh "$pg" "$binary" "$pkg")
+    [[ $id == "$(<"$job/$pg-$pkg.cid")" && $(containers) == "$id" ]]
     owned "$id"
     config=$(dock container inspect --format '{{json .HostConfig}}' "$id")
     jq -e '.NetworkMode=="none" and .ReadonlyRootfs and (.PublishAllPorts|not)
@@ -142,9 +160,9 @@ create() {
 }
 
 observe() {
-    local out=$job/$pg.jsonl rc=0 fmt state
+    local out=$job/$pg-$pkg.jsonl rc=0 fmt state
     timeout -k 4 250 "${tool[@]}" tool test2json -t \
-        -p github.com/pg-sage/sidecar/internal/drill \
+        -p "github.com/pg-sage/sidecar/internal/$pkg" \
         docker --host unix:///var/run/docker.sock start -a "$id" \
         >"$out" 2>"$job/$pg.stderr" || rc=$?
     markers "$out" "$job/$pg.stderr"
@@ -153,7 +171,7 @@ observe() {
     echo "DRILL_EXIT $pg $rc $state"
     [[ ( $rc == 0 || $rc == 1 ) && $state == "exited $rc false false" ]]
     retire "$id"
-    python3 -B -S "$kit/record.py" "$pg" "$binary" "$out" "$rc"
+    python3 -B -S "$kit/record.py" "$pg" "$binary" "$out" "$rc" "$pkg"
 }
 
 [[ -z $(containers) && -z $(dock image ls -aq --no-trunc --filter "label=$label") ]]
@@ -162,7 +180,14 @@ trap 'exit 130' INT TERM HUP
 observer
 build
 for pg in 19; do
-    create
-    observe
+    for pkg in drill api; do
+        exe=read
+        if [[ $pkg == api ]]; then exe=api; fi
+        read -r binary _ < <(sha256sum "$job/build/$exe.test")
+        [[ $binary =~ ^[0-9a-f]{64}$ ]]
+        echo "DRILL_BINARY $pg $pkg $binary"
+        create
+        observe
+    done
 done
 echo "DRILL_DONE $GITHUB_SHA"
