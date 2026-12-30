@@ -257,3 +257,83 @@ describe('An open restore failure without a saved drill', () => {
     expect(panel()).not.toHaveTextContent(summary)
   })
 })
+
+const forecast = {
+  seconds: 660,
+  samples: 5,
+  explanation: 'At a similar size, allow about 11 minutes for a restore based on ' +
+    'five recent drills.',
+}
+
+describe('Time to allow for the next restore', () => {
+  it('shows the server estimate separately from the actual last restore time', async () => {
+    const measured = { ...drill, rto_seconds: 480, finished_at: '2026-11-15T12:07:00Z' }
+    await load(history(measured, { next_restore: forecast }))
+    expect(screen.getByText(forecast.explanation)).toBeVisible()
+    expect(screen.getByTestId('recoverability-rto')).toHaveTextContent('RTO 8 min')
+    expect(screen.getByText(summary)).toBeVisible()
+  })
+
+  it('does not infer an estimate from a last pass when the server omits it', async () => {
+    await load(history())
+    expect(screen.getByTestId('recoverability-rto')).toHaveTextContent('RTO 11 min')
+    expect(panel()).not.toHaveTextContent(/allow about|recent drills|estimate|next restore/i)
+  })
+
+  it.each([
+    ['seconds', 0], ['seconds', -1], ['seconds', null], ['seconds', undefined], ['seconds', '660'],
+    ['samples', 4], ['samples', 6], ['samples', 5.1], ['samples', '5'], ['samples', undefined],
+    ['explanation', undefined], ['explanation', ''], ['explanation', '    '],
+    ['explanation', [forecast.explanation]], ['explanation', { text: forecast.explanation }],
+  ])('withholds an estimate when %s is %j', async (key, value) => {
+    await load(history(drill, { next_restore: { ...forecast, [key]: value } }))
+    expect(screen.getByText(summary)).toBeVisible()
+    expect(panel()).not.toHaveTextContent(/allow about|recent drills|estimate|next restore/i)
+  })
+
+  it('rejects a JSON number that overflows to infinity', async () => {
+    // JSON.stringify would silently turn Infinity into null.
+    const data = history(drill, { next_restore: { ...forecast, seconds: 'overflow' } })
+    const text = JSON.stringify(data).replace('"overflow"', '1e999')
+    stubFetch({ [url]: { text, headers: { 'content-type': 'application/json' } } })
+    render(<RecoverabilityPanel database="orders" />)
+    await advance(0)
+    expect(screen.getByText(summary)).toBeVisible()
+    expect(panel()).not.toHaveTextContent(forecast.explanation)
+  })
+})
+
+describe('A forecast needs a current, consistent pass', () => {
+  it('removes a previous estimate when a successful refresh has none', async () => {
+    await load(history(drill, { next_restore: forecast }), { json: history() })
+    expect(screen.getByText(forecast.explanation)).toBeVisible()
+    await advance(60000)
+    expect(screen.getByText(summary)).toBeVisible()
+    expect(panel()).not.toHaveTextContent(forecast.explanation)
+  })
+
+  it.each([
+    ['a stale history', { status: 'stale' }],
+    ['an open failure', { status: 'failed', reason: 'A restore failed.' }],
+    ['an unknown result', { status: 'unknown' }],
+    ['a newer failure', { latest: { ...drill, id: 9, passed: false } }],
+    ['a different pass', { last_pass: { ...drill, id: 7 } }],
+    ['conflicting summaries', { last_pass: { ...drill, recovery_summary: older } }],
+  ])('withdraws the estimate after %s', async (_, change) => {
+    const current = history(drill, { next_restore: forecast })
+    await load(current, { json: { ...current, ...change } })
+    expect(screen.getByText(forecast.explanation)).toBeVisible()
+    await advance(60000)
+    expect(screen.getByTestId('recoverability-status')).not.toHaveTextContent('Passed')
+    expect(panel()).not.toHaveTextContent(forecast.explanation)
+  })
+
+  it('withdraws the estimate if a refresh fails and the old result remains', async () => {
+    await load(history(drill, { next_restore: forecast }),
+      { status: 503, json: { error: 'History offline' } })
+    expect(screen.getByText(forecast.explanation)).toBeVisible()
+    await advance(60000)
+    expect(screen.getByTestId('query-stale')).toHaveTextContent('History offline')
+    expect(panel()).not.toHaveTextContent(forecast.explanation)
+  })
+})
