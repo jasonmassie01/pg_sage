@@ -14,10 +14,15 @@ const MAX_ACTIVE = 4
 // state or allow an earlier account's notification to survive navigation.
 export function ChangeProgress({ route, database, databases, user }) {
   if (!['admin', 'operator'].includes(user?.role) || !Array.isArray(databases)) return null
-  const allowed = databases.map(db => db?.name)
-    .filter(name => !aliasProblem(name) && (database === 'all' || name === database)).sort()
-  if (!allowed.length) return null
-  const key = JSON.stringify([route, database, allowed, user.id, user.user, user.role])
+  const allowed = new Map()
+  for (const db of databases) {
+    const name = db?.name
+    if (aliasProblem(name) || (database !== 'all' && name !== database)) continue
+    const registration = JSON.stringify([db.registration_key, db.id, db.database_id])
+    allowed.set(name, allowed.has(name) ? null : registration)
+  }
+  if (!allowed.size) return null
+  const key = JSON.stringify([route, database, user.id, user.user, user.role])
   return <ActiveChanges key={key} allowed={allowed} />
 }
 
@@ -26,17 +31,21 @@ function ActiveChanges({ allowed }) {
   useEffect(() => {
     function track({ detail }) {
       const { id, database } = detail ?? {}
-      if (!Number.isSafeInteger(id) || !queueID(id) || !allowed.includes(database)) return
-      const key = JSON.stringify([database, id])
+      const registration = allowed.get(database)
+      if (!registration || !Number.isSafeInteger(id) || !queueID(id)) return
+      const key = JSON.stringify([database, registration, id])
       setRows(old => old.some(row => row.key === key) ? old :
-        [{ database, id, key }, ...old].slice(0, MAX_ACTIVE))
+        [{ database, registration, id, key }, ...old].slice(0, MAX_ACTIVE))
     }
     window.addEventListener(progressEvent, track)
     return () => window.removeEventListener(progressEvent, track)
   }, [allowed])
-  if (!rows.length) return null
+  // Unmount stale polls and forget their receipts even if the old alias returns.
+  const active = rows.filter(row => allowed.get(row.database) === row.registration)
+  if (active.length !== rows.length) setRows(active)
+  if (!active.length) return null
   return <section aria-label="Approved changes" className="space-y-2 mb-4">
-    {rows.map(row => <ProgressRow key={row.key} target={row}
+    {active.map(row => <ProgressRow key={row.key} target={row}
       dismiss={() => setRows(list => list.filter(other => other.key !== row.key))} />)}
   </section>
 }
@@ -65,6 +74,10 @@ function failureLabel(code) {
       return 'Check the migration again because the validation target changed.'
     case 'validation_timeout':
       return 'Validation reached its time limit, so check the scan cost before trying again.'
+    case 'validation_held':
+      return 'Validation was held. Check free connections and policy before a new review.'
+    case 'validation_stopped':
+      return 'Validation stopped. Check the stop switch with the operator before a new review.'
     default:
       return 'Did not run. ' + failureHint(code)
   }
