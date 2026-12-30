@@ -273,7 +273,9 @@ func UnresolvedFailure(ctx context.Context, pool *pgxpool.Pool, database string)
 	var open bool
 	err := pool.QueryRow(ctx, `/* pg_sage restore_drill v1 */
 		SELECT EXISTS (SELECT 1 FROM sage.findings WHERE category = $1
-			AND object_identifier = $2 AND status = 'open')`, CategoryFailed,
+			AND object_identifier = $2
+			AND (status = 'open' OR (status = 'suppressed' AND resolved_at IS NULL)))`,
+		CategoryFailed,
 		objectID(database)).Scan(&open)
 	if err != nil {
 		return false, fmt.Errorf("check unresolved restore failures for %s: %w", database, err)

@@ -375,7 +375,10 @@ func updateFindingStatus(
 	id, fromStatus, toStatus string,
 ) error {
 	tag, err := pool.Exec(ctx,
-		`/* pg_sage */ UPDATE sage.findings SET status = $1
+		`/* pg_sage */ UPDATE sage.findings SET status = CASE
+			 WHEN category = 'restore_drill_failed' AND status = 'suppressed'
+			      AND resolved_at IS NOT NULL AND $1 = 'open' THEN 'resolved'
+			 ELSE $1 END
 		 WHERE id = $2 AND status = $3`,
 		toStatus, id, fromStatus,
 	)
