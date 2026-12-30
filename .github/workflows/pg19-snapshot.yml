@@ -18,15 +18,14 @@ jobs:
         with:
           go-version-file: sidecar/go.mod
           cache-dependency-path: sidecar/go.sum
-      - name: Measure the full and pull request vet lists
+      - name: Measure locks and check workflow tags against fresh PostgreSQL 17
         shell: bash
-        run: |
-          set -euo pipefail
-          (( $(df -Pk . | awk 'END{print $4}') > 4000000 ))
-          cd sidecar
-          status=0
-          log=$RUNNER_TEMP/list.txt
-          go test -count=1 -cover -v ./internal/testsupport/buildtags >"$log" 2>&1 || status=$?
-          grep -cE 'SKIP|TODO|PENDING' "$log" || [[ $? == 1 ]]
-          grep -E '^--- |coverage:|\.go:[0-9]+:|SKIP|TODO|PENDING' "$log" || true
-          exit "$status"
+        run: bash scripts/ci/pg19-preflight.sh 17
+      - name: Preserve first attempts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: locks-17-${{ github.sha }}
+          path: ${{ runner.temp }}/results/
+          if-no-files-found: error
+          retention-days: 3

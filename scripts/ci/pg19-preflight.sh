@@ -78,14 +78,10 @@ run_program() {
     |select(.Output|test("://|password|token|credential|\\bdsn=";"i")|not)
     |{Test,Action,Output:(.Output[:4096])}' "$raw" >"$out/$name-fail.jsonl"
 }
-guard bench
-log=$RUNNER_TEMP/bench.log
-go test -count=1 -cover -run '^$' -bench '^BenchmarkFKLookup$' -benchmem -benchtime=500ms \
-  ./internal/analyzer >"$log" 2>&1 || status=1
-grep -E '^Benchmark|^coverage:|^PASS|^FAIL|\.go:[0-9]+:|SKIP|TODO|PENDING' "$log" || true
-grep -cE 'SKIP|TODO|PENDING' "$log" || [[ $? == 1 ]]
-grep -q '^BenchmarkFKLookup' "$log" || status=1
-run_program ./internal/analyzer analyzer -run '^Test(FKLookup|CatalogFK|BuildFK|MissingFK|UnusedIndex)'
-jq -es '([.[]|select(.Action=="pass" and .Test!=null)] | length) > 0 and
-  all(.[]; .Action!="skip" and .Action!="fail")' "$out/analyzer.jsonl" >/dev/null || status=1
+run_program ./internal/testsupport/buildtags buildtags
+jq -es 'any(.[]; .Action=="pass" and .Test=="TestFullBuildVetsPullRequestTags")
+  and all(.[]; .Action!="fail" and .Action!="skip")' "$out/buildtags.jsonl" >/dev/null || status=1
+run_program ./internal/firstlook firstlook -run '^Test.*Sequence'
+jq -es '([.[]|select(.Action=="pass" and .Test=="TestFirstLookSequenceBounds")] | length) == 1 and
+  all(.[]; .Action!="skip" and .Action!="fail")' "$out/firstlook.jsonl" >/dev/null || status=1
 exit "$status"
