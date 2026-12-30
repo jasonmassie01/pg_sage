@@ -25,21 +25,58 @@ function historyURL(database) {
   return `/api/v1/databases/${encodeURIComponent(database)}/restore-drills?limit=20`
 }
 
-function LastDrill({ drill, priorPass }) {
+// The API reads latest and last_pass separately. A drill can finish between those reads.
+function samePass(latest, pass, database) {
+  if (latest?.passed !== true || pass?.passed !== true) return false
+  if (latest.failure || pass.failure) return false
+  if (latest.database !== database || pass.database !== database) return false
+  if (!Number.isSafeInteger(latest.id) || latest.id <= 0 || latest.id !== pass.id) return false
+  const other = pass.recovery_summary
+  if (other != null && other !== latest.recovery_summary) return false
+  const times = [latest.requested_at, latest.finished_at]
+  if (latest.recovery_point != null) times.push(latest.recovery_point)
+  if (times.some(t => typeof t !== 'string' || !Number.isFinite(Date.parse(t)))) return false
+  if (Date.parse(latest.requested_at) > Date.parse(latest.finished_at)) return false
+  const durations = [latest.rto_seconds, latest.rpo_seconds]
+  if (durations.some(n => n != null && (!Number.isFinite(n) || n < 0))) return false
+  return ['requested_at', 'finished_at', 'recovery_point', 'rto_seconds', 'rpo_seconds', 'kind',
+    'provider', 'rpo_reason']
+    .every(key => latest[key] === pass[key])
+}
+
+function displayStatus(data, database, stale) {
+  if (data?.latest?.passed === false) return STATUS.failed
+  if (typeof data?.status !== 'string' || !Object.hasOwn(STATUS, data.status)) return STATUS.unknown
+  if (data.status !== 'passed') return STATUS[data.status]
+  if (stale) return STATUS.stale
+  const pass = data.last_pass ?? data.latest
+  return data.database === database && samePass(data.latest, pass, database)
+    ? STATUS.passed : STATUS.unknown
+}
+
+function LastDrill({ drill, priorPass, summary }) {
   if (!drill) return null
+  const interval = formatDuration(drill.rpo_seconds)
+  const inline = Boolean(summary) || interval === '0 s'
   return (
     <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+      {summary && <p className="basis-full">{summary}</p>}
       <span data-testid="recoverability-last">
         {priorPass ? 'Last pass' : 'Last drill'} <TimeAgo timestamp={drill.finished_at} />
         {' '}({drill.passed ? 'passed' : 'failed'}, {drill.kind || 'unknown kind'} on
         {' '}{drill.provider || 'unknown provider'})
       </span>
-      <span data-testid="recoverability-rpo">
-        RPO {formatDuration(drill.rpo_seconds)}
+      <span data-testid="recoverability-rpo" title="Time from the marker to the backup point">
+        RPO {interval}
+        {inline && <span style={muted}> (time from the marker to the backup point)</span>}
         {drill.rpo_seconds == null && drill.rpo_reason
           ? <span style={muted}> ({drill.rpo_reason})</span> : null}
       </span>
       <span data-testid="recoverability-rto">RTO {formatDuration(drill.rto_seconds)}</span>
+      <p className="basis-full text-xs" style={muted}>
+        {!inline && 'RPO measures the time from the marked write to the backup point. '}
+        RPO cannot tell you whether any writes were lost.
+      </p>
     </div>
   )
 }
@@ -83,7 +120,23 @@ function StatusReason({ data }) {
   return <div className="text-sm" style={muted}>{data.reason}</div>
 }
 
-function PanelBody({ data, database }) {
+function failureMessage({ latest, reason }) {
+  if (latest?.passed === false && typeof latest.failure === 'string' && latest.failure.trim()) {
+    return `The newest restore drill failed. ${latest.failure}`
+  }
+  if (typeof reason === 'string' && reason.trim()) return reason
+  return 'A restore failed. Check the drill log and test a fresh copy.'
+}
+
+function RestoreForecast({ estimate }) {
+  if (estimate?.samples !== 5) return null
+  const { seconds, explanation } = estimate
+  if (!Number.isFinite(seconds) || seconds <= 0) return null
+  if (typeof explanation !== 'string' || !explanation.trim()) return null
+  return <p className="text-sm">{explanation.trim()}</p>
+}
+
+function PanelBody({ data, database, stale }) {
   if ([data, data?.latest, data?.last_pass].some(row =>
     row?.database != null && row.database !== database)) {
     return <p role="alert" className="text-sm">
@@ -91,20 +144,22 @@ function PanelBody({ data, database }) {
     </p>
   }
   const latest = data?.latest
-  const failed = latest?.passed === false
-  const status = failed ? STATUS.failed : STATUS[data?.status] || STATUS.unknown
-  const priorPass = Boolean(failed && data?.last_pass?.passed)
-  const shown = priorPass || data?.status === 'passed' ? data?.last_pass || latest : latest
+  const status = displayStatus(data, database, stale)
+  const previous = data?.last_pass ?? latest
+  const priorPass = status === STATUS.failed && previous?.passed === true
+  const shown = priorPass ? previous : latest
+  const summary = status === STATUS.passed && typeof latest.recovery_summary === 'string'
+    ? latest.recovery_summary.trim() : ''
   return (
     <div className="space-y-2">
       <div className="flex items-center gap-2">
         <span data-testid="recoverability-status" className="text-sm font-medium"
           style={{ color: status.color }}>{status.label}</span>
       </div>
-      {latest && !latest.passed && (
+      {status === STATUS.failed && (
         <div role="alert" data-testid="recoverability-failure" className="text-sm rounded p-2"
           style={{ border: '1px solid var(--red)', color: 'var(--red)' }}>
-          The newest restore drill failed: {latest.failure || 'no failure recorded'}
+          {failureMessage(data)}
         </div>
       )}
       <StatusReason data={data || {}} />
@@ -114,7 +169,8 @@ function PanelBody({ data, database }) {
         Resolve the latest failure and test a new copy
         before relying on recovery.
       </p>}
-      <LastDrill drill={shown} priorPass={priorPass} />
+      <LastDrill drill={shown} priorPass={priorPass} summary={summary} />
+      {status === STATUS.passed && <RestoreForecast estimate={data.next_restore} />}
       <IsolationLine isolation={data?.isolation} />
       {data?.next_full_copy_cost_label && (
         <div data-testid="recoverability-cost" className="text-xs" style={muted}>
@@ -126,15 +182,21 @@ function PanelBody({ data, database }) {
 }
 
 // RecoverabilityPanel is the database page's card for one database.
-export function RecoverabilityPanel({ database }) {
+export function RecoverabilityPanel({ database, restoreFailed = false }) {
   const query = useAPI(historyURL(database), 60000)
   if (!historyURL(database)) return null
+  const stale = query.stale || Boolean(query.error)
   return (
     <section data-testid="recoverability" className="rounded p-4 space-y-3"
       style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}>
       <h2 className="text-base font-semibold">Recoverability</h2>
       <QueryState query={query} skeleton={<LoadingSpinner />}>
-        {data => <PanelBody data={data} database={database} />}
+        {data => {
+          // The backup card can report a failure before the history read catches up.
+          const history = restoreFailed && data?.status !== 'failed'
+            ? { ...data, status: 'failed', reason: undefined } : data
+          return <PanelBody data={history} database={database} stale={stale} />
+        }}
       </QueryState>
     </section>
   )
@@ -143,7 +205,8 @@ export function RecoverabilityPanel({ database }) {
 // FleetRecoverabilityLine is the fleet overview's one line; it renders
 // nothing until a well-formed count arrives.
 export function FleetRecoverabilityLine() {
-  const { data } = useAPI('/api/v1/fleet/recoverability', 60000)
+  const { data, error, stale } = useAPI('/api/v1/fleet/recoverability', 60000)
+  if (error || stale) return null
   if (!Number.isInteger(data?.total) || !Number.isInteger(data?.passed)) return null
   const noun = data.total === 1 ? 'database' : 'databases'
   const days = Number.isInteger(data.window_days) ? data.window_days : 35
