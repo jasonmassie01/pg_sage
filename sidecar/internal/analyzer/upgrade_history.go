@@ -47,7 +47,8 @@ WITH closed AS (
    AND f.category='upgrade_readiness' AND f.status='open' AND f.object_type='server'
    AND f.detail @> jsonb_build_object('source_major', src.n, 'target_major', dst.n,
                                      'method', 'pg_upgrade')
-   AND f.detail->>'check' IN ('U1','U2','U3','U4','U5','U6','U7')
+   AND (f.detail->>'check' IN ('U1','U2','U3','U4','U5','U6','U7')
+        OR (dst.n = 19 AND f.detail->>'check' IN ('pg19_objects', 'cluster_settings')))
    AND f.object_identifier=format('PostgreSQL %s to %s via pg_upgrade: %s',
                                   src.n, dst.n, f.detail->>'check')
  RETURNING f.id, f.created_at, f.category, f.object_identifier, f.severity, f.title

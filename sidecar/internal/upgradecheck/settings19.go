@@ -30,13 +30,17 @@ const roleSettingsSQL = storedSettingsStart + ` SELECT v.raw,
  CROSS JOIN LATERAL pg_catalog.unnest(s.setconfig) v(raw)
  WHERE s.setdatabase = 0 OR d.datname = pg_catalog.current_database()` + storedSettingsEnd
 
+// Live sessions can leave visible pg_proc rows that disappear at disconnect.
+// Exclude our own and other sessions' temporary namespaces before sampling.
 const routineSettingsSQL = storedSettingsStart + ` SELECT v.raw, 'routine',
         pg_catalog.format('%I.%I(%s)', n.nspname, p.proname,
         pg_catalog.pg_get_function_identity_arguments(p.oid))
  FROM pg_catalog.pg_proc p
  JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
  CROSS JOIN LATERAL pg_catalog.unnest(p.proconfig) v(raw)
- WHERE p.proconfig IS NOT NULL` + storedSettingsEnd
+ WHERE p.proconfig IS NOT NULL
+   AND n.oid <> pg_catalog.pg_my_temp_schema()
+   AND NOT pg_catalog.pg_is_other_temp_schema(n.oid)` + storedSettingsEnd
 
 // Return one example of each incompatible setting before filling the
 // sample. Each read is limited to the small, version-specific name list.
@@ -48,13 +52,15 @@ const storedSettingsEnd = `
 )
 SELECT name, value, source, subject, count(*) OVER ()
 FROM settings
-WHERE name = ANY($2::text[])
- AND (name <> 'standard_conforming_strings' OR
-      pg_catalog.lower(pg_catalog.btrim(value)) NOT IN
-          ('1', 'on', 'y', 'ye', 'yes', 't', 'tr', 'tru', 'true'))
+WHERE ` + incompatibleSetting + `
 ORDER BY pg_catalog.row_number() OVER (PARTITION BY name ORDER BY source, subject, value),
          name, source, subject, value
 LIMIT $1`
+
+const incompatibleSetting = `name = ANY($2::text[])
+ AND (name <> 'standard_conforming_strings' OR
+      pg_catalog.lower(pg_catalog.btrim(value)) NOT IN
+          ('1', 'on', 'y', 'ye', 'yes', 't', 'tr', 'tru', 'true'))`
 
 const effectiveSettingsSQL = Tag + `SELECT s.name, s.setting, s.source, 'server', count(*) OVER ()
  FROM pg_catalog.pg_settings s
@@ -63,35 +69,54 @@ const effectiveSettingsSQL = Tag + `SELECT s.name, s.setting, s.source, 'server'
 
 const stringMode = "standard_conforming_strings"
 
+const lockSetting = "max_locks_per_transaction"
+const lockReview = "Copying " + lockSetting + " unchanged to PostgreSQL 19 can halve " +
+	"shared lock capacity. Review the target setting and rehearse peak workloads on a copy."
+
 // Read the current files independently of this session, including pending
 // changes. Count one server setting per name. Never return paths, arbitrary
 // file values or parser diagnostics from the privileged view.
-const fileSettings19SQL = Tag + `SELECT
- coalesce(pg_catalog.array_agg(DISTINCT pg_catalog.lower(name)) FILTER (
-   WHERE pg_catalog.lower(name) = ANY($1::text[])
-     AND (pg_catalog.lower(name) <> 'standard_conforming_strings' OR
+const fileSettings19Fields = Tag + `SELECT
+ coalesce(pg_catalog.array_agg(DISTINCT name) FILTER (
+   WHERE name = ANY($1::text[])
+     AND (name <> 'standard_conforming_strings' OR
           pg_catalog.lower(pg_catalog.btrim(setting)) NOT IN
              ('1', 'on', 'y', 'ye', 'yes', 't', 'tr', 'tru', 'true'))), '{}'::text[]),
- coalesce(pg_catalog.bool_or(error IS NOT NULL), false)
-FROM pg_catalog.pg_file_settings`
+ coalesce(pg_catalog.bool_or(error IS NOT NULL), false)`
+
+// Configuration names are ASCII tokens. Use one C-locale spelling for
+// matching, deduplication and missing-value checks in both file readers.
+const fileSettings19From = `
+FROM (SELECT pg_catalog.lower(name COLLATE pg_catalog."C") AS name, setting, error
+      FROM pg_catalog.pg_file_settings) AS file_settings`
+
+const fileSettings19SQL = fileSettings19Fields + fileSettings19From
 
 func settingSources(ctx context.Context, q pgx.Tx, in input, names []string,
 	notes map[string]string) Check {
 	out := Check{Status: Pass}
 	cols := []string{"name", "setting", "source", "object"}
+	// A startup option can pin even the old default of 64. Keep the name
+	// out of stored defaults and routines.
+	serverNames := names
+	if in.target.Method == PGUpgrade && in.target.Major == 19 &&
+		in.src.major >= 14 && in.src.major < 19 {
+		serverNames = append(serverNames, lockSetting)
+	}
 	var files []Row
 	if in.target.Major >= 19 {
-		files = readFiles19(ctx, q, names, &out)
+		files = readFiles19(ctx, q, serverNames, &out)
 	}
 	roles, nr, roleErr := readPart(ctx, q, cols, roleSettingsSQL, names)
 	if roleErr != nil {
 		out.gap("Could not check role and database defaults.", roleErr)
 	}
 	routines, nf, routineErr := readPart(ctx, q, cols, routineSettingsSQL, names)
+	out.routinesRead = routineErr == nil
 	if routineErr != nil {
 		out.gap("Could not check routine defaults.", routineErr)
 	}
-	active, _, activeErr := readPart(ctx, q, cols, effectiveSettingsSQL, names)
+	active, _, activeErr := readPart(ctx, q, cols, effectiveSettingsSQL, serverNames)
 	if activeErr != nil {
 		out.gap("Could not check effective settings or startup options.", activeErr)
 	}
@@ -162,9 +187,15 @@ func effectiveRisks(active, files []Row, haveRoles bool, out *Check) []Row {
 // samples before imposing the final cross-source cap.
 func settingVerdict(out *Check, target Target, notes map[string]string, groups ...[]Row) {
 	issues := make(map[string]bool)
-	var restore, startup bool
+	var restore, startup, locks bool
 	for _, group := range groups {
 		for _, r := range group {
+			if r["name"] == lockSetting {
+				// Still accepted at startup. Keep it out of the removal list.
+				r["change"] = lockReview
+				locks = true
+				continue
+			}
 			issues[r["name"]] = true
 			r["change"] = notes[r["name"]]
 			switch r["source"] {
@@ -177,6 +208,13 @@ func settingVerdict(out *Check, target Target, notes map[string]string, groups .
 	}
 	out.Rows = sampleSources(groups...)
 	out.Status = Warn
+	if locks {
+		out.Title = "Settings and lock capacity for PostgreSQL 19"
+		out.Reason = strings.TrimSpace(lockReview + " " + out.Reason)
+	}
+	if len(issues) == 0 {
+		return
+	}
 	detail := "Review incompatible settings before transferring them to PostgreSQL " +
 		strconv.Itoa(target.Major) + "."
 	// Earlier renamed settings warrant review. Restore failures were

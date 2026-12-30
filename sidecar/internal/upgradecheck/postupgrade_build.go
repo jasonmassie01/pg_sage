@@ -105,9 +105,14 @@ func buildPostUpgrade(in postUpgradeInput) postUpgradeDraft {
 			"Check the upgrade method and --no-statistics. Run ANALYZE for missing or "+
 			"extended statistics. Check extension statistics separately.")
 	}
-	d.addBoundaryReviews(in)
+	// Reserve room after the transfer and text reminders for the first
+	// table needing manual work. Keep every example in the full review.
+	textDetails := d.addBoundaryReviews(in)
 	if in.MismatchedMajor == 0 {
 		d.addAnalyze(in, shares)
+	}
+	d.Operator = append(d.Operator, textDetails...)
+	if in.MismatchedMajor == 0 {
 		d.addReindexes(in, shares)
 	}
 	d.finish()
@@ -227,8 +232,6 @@ func (d *postUpgradeDraft) eligibleTables(in postUpgradeInput) []LiveTable {
 	tables := in.Tables
 	if len(tables) > maxLiveTables {
 		tables = tables[:maxLiveTables]
-		d.Operator = append(d.Operator, vacuumdbText(in.Database,
-			"more than "+strconv.Itoa(maxLiveTables)+" tables. Check remaining schemas"))
 	}
 	var kept []LiveTable
 	var over, unsupported []string
@@ -295,6 +298,11 @@ func (d *postUpgradeDraft) addAnalyze(in postUpgradeInput, shares []TableShare) 
 	if len(missing) > 0 {
 		d.Operator = append(d.Operator, vacuumdbText(in.Database,
 			plural(len(missing), "table")+" with no target queries for verification"+reviewNames(missing)))
+	}
+	// Keep the catalog limit visible without displacing a named table.
+	if len(in.Tables) > maxLiveTables {
+		d.Operator = append(d.Operator, vacuumdbText(in.Database,
+			"more than "+strconv.Itoa(maxLiveTables)+" tables. Check remaining schemas"))
 	}
 }
 

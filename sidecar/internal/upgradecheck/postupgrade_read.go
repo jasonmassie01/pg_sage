@@ -209,12 +209,13 @@ func (p *PostUpgrade) read(ctx context.Context, database string, ch VersionChang
 // brief. Only the brief and the matching live key can justify a proposal.
 func destinationText(ctx context.Context, tx pgx.Tx, live source, ch VersionChange) (
 	*ReindexSection, error) {
-	old, target := majorOf(ch.Old), Target{Major: live.major}
-	if textBoundary(old, target.Major) == "" || live.locProvider == "c" {
+	old, target := majorOf(ch.Old), Target{Major: live.major, Method: PGUpgrade}
+	// The crossing starts at old. Keep versionNum for queries against the live catalog.
+	live.major = old
+	in := input{src: live, target: target}
+	if textBoundary(old, target.Major) == "" || (live.locProvider == "c" && !libcPhonetics(in)) {
 		return nil, nil
 	}
-	live.major, live.versionNum = old, ch.Old
-	in := input{src: live, target: target}
 	u5, err := runOne(ctx, tx, check{"U5", "Text", checkCollations}, in)
 	if err != nil {
 		return nil, err

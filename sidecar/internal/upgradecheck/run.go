@@ -1,9 +1,11 @@
 package upgradecheck
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -120,23 +122,38 @@ func Run(ctx context.Context, pool *pgxpool.Pool, t Target, opts Options) (Repor
 	rep := Report{Database: src.database, SourceVersionNum: src.versionNum,
 		SourceMajor: src.major, Target: t, TargetDatabase: opts.TargetDatabase,
 		CheckedAt: in.now.UTC()}
+	if err := rep.readChecks(ctx, tx, in); err != nil {
+		return Report{}, err
+	}
+	rep.ClusterSettings = clusterSettings(ctx, tx, in, rep)
+	if opts.brief != nil && ctx.Err() == nil {
+		*opts.brief = readBriefFacts(ctx, tx, in)
+	}
+	if opts.inTx != nil && ctx.Err() == nil {
+		opts.inTx(ctx, tx)
+	}
+	if err := ctx.Err(); err != nil {
+		return Report{}, fmt.Errorf("upgrade readiness: %w", err)
+	}
+	return rep, nil
+}
+
+func (rep *Report) readChecks(ctx context.Context, tx pgx.Tx, in input) error {
 	for _, c := range checks() {
 		got, err := runOne(ctx, tx, c, in)
 		if ctx.Err() != nil {
-			return Report{}, fmt.Errorf("upgrade readiness: %w", ctx.Err())
+			return fmt.Errorf("upgrade readiness: %w", ctx.Err())
 		}
 		if err != nil {
 			got = unknownFrom(c, err)
 		}
 		rep.Checks = append(rep.Checks, got)
 	}
-	if opts.brief != nil {
-		*opts.brief = readBriefFacts(ctx, tx, in)
+	rep.PG19Objects = objects19(ctx, tx, in)
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("upgrade readiness: %w", err)
 	}
-	if opts.inTx != nil {
-		opts.inTx(ctx, tx)
-	}
-	return rep, nil
+	return nil
 }
 
 func runOne(ctx context.Context, tx pgx.Tx, c check, in input) (Check, error) {
@@ -149,7 +166,7 @@ func runOne(ctx context.Context, tx pgx.Tx, c check, in input) (Check, error) {
 	if err != nil {
 		return Check{}, err
 	}
-	got.ID, got.Title = c.id, c.title
+	got.ID, got.Title = c.id, cmp.Or(got.Title, c.title)
 	if got.Rows == nil {
 		got.Rows = []Row{}
 	}
@@ -211,6 +228,9 @@ func collect(ctx context.Context, q pgx.Tx, cols []string, sql string,
 		if err := rows.Scan(append(dest, &n)...); err != nil {
 			return nil, 0, err
 		}
+		if n < 1 || n > math.MaxInt || len(out) >= MaxRows || total != 0 && total != int(n) {
+			return nil, 0, errors.New("inconsistent catalog row count")
+		}
 		total = int(n)
 		row := Row{}
 		for i, c := range cols {
@@ -222,5 +242,11 @@ func collect(ctx context.Context, q pgx.Tx, cols []string, sql string,
 		}
 		out = append(out, row)
 	}
-	return out, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if len(out) != min(total, MaxRows) {
+		return nil, 0, errors.New("catalog row count does not match the sample")
+	}
+	return out, total, nil
 }

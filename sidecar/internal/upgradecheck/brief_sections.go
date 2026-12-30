@@ -29,6 +29,8 @@ func newBrief(rep Report, f briefFacts, opts BriefOptions) Brief {
 	if c, ok := rep.Check("U6"); ok {
 		b.Settings = &c
 	}
+	b.PG19Objects = rep.PG19Objects
+	b.ClusterSettings = rep.ClusterSettings
 	if opts.NewestOfferedMajor <= 0 && provider != "" && provider != pgversion.Community {
 		b.TargetAvailability = "Confirm that your provider offers PostgreSQL " +
 			strconv.Itoa(b.Target.Major) + " for this database before planning a cutover."
@@ -46,7 +48,8 @@ func newBrief(rep Report, f briefFacts, opts BriefOptions) Brief {
 	b.Blockers = blockerSection(rep, b.ExtensionPath, gaps...)
 	b.QueryTime = queryTimeSection(f)
 	b.CostOfWaiting = costOfWaiting(b, opts.Rate)
-	b.Checklist = checklist(b)
+	u5, _ := rep.Check("U5")
+	b.Checklist = checklist(b, u5.textReminder(rep))
 	b.Hash = briefHash(b)
 	return b
 }
@@ -87,6 +90,8 @@ func blockerSection(rep Report, ext ExtensionSection, gaps ...string) BlockerSec
 				Reason: c.Reason, Total: c.Total})
 		}
 	}
+	rep.objectBlockers(&out)
+	rep.ClusterSettings.addTo(&out)
 	out.Summary = NoBlockersFound
 	out.Reason = "every check that blocks the upgrade, from this run"
 	if n := len(out.Items); n > 0 {
@@ -94,7 +99,7 @@ func blockerSection(rep Report, ext ExtensionSection, gaps ...string) BlockerSec
 	}
 	if len(out.Unknown) > 0 {
 		out.State = SectionUnknown
-		out.Reason = "Unverified checks include " + strings.Join(out.Unknown, ", ") + "."
+		out.Reason = "Unverified checks include " + unknownCheckNames(out.Unknown) + "."
 		out.Summary = "Checks incomplete"
 		if len(out.Items) > 0 {
 			out.Summary += ". Confirmed blockers: " + strconv.Itoa(len(out.Items))
@@ -298,7 +303,7 @@ func reindexSection(rep Report, f briefFacts) ReindexSection {
 			out.Section = Section{State: SectionUnknown, Reason: u5.Reason, SQLState: u5.SQLState}
 		}
 	}
-	boundary := textBoundary(rep.SourceMajor, rep.Target.Major)
+	boundary := u5.textChange(rep.SourceMajor, rep.Target.Major)
 	out.mergeTextRisks(f, u5, boundary)
 	out.addDrift(u5)
 	readOK := f.reindexErr == nil && !u5.inventoryGap &&
@@ -315,6 +320,9 @@ func reindexSection(rep Report, f briefFacts) ReindexSection {
 	}
 	if (out.StoredTotal > 0 || u5.Totals["index"] > 0) && !strings.Contains(out.Reason, boundary) {
 		out.Reason += " " + boundary
+	}
+	if u5.textReminder(rep) && !u5.Incomplete && u5.Status != Unknown {
+		out.Reason += " " + textScope
 	}
 	return out
 }

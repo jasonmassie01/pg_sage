@@ -30,8 +30,10 @@ func readPart(ctx context.Context, tx pgx.Tx, cols []string, query string,
 func (c *Check) gap(why string, err error) {
 	c.Incomplete = true
 	c.Status = worst(c.Status, Unknown)
+	state := sqlState(err)
+	c.interrupted = c.interrupted || copyInterruption(err) != nil
 	if c.SQLState == "" {
-		c.SQLState = sqlState(err)
+		c.SQLState = state
 	}
 	if c.Reason != "" {
 		c.Reason += " "

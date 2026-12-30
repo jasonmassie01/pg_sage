@@ -223,6 +223,10 @@ type Brief struct {
 	CollationReindex ReindexSection   `json:"collation_reindex"`
 	// Settings retains U6 evidence, including warnings on earlier targets.
 	Settings *Check `json:"settings,omitempty"`
+	// Preserve the object sample and read gaps across brief history.
+	PG19Objects *Check `json:"pg19_objects,omitempty"`
+	// ClusterSettings records sibling defaults and missing routine checks.
+	ClusterSettings *ClusterSettings `json:"cluster_settings,omitempty"`
 	// TargetAvailability flags exploratory choices with no reported provider limit.
 	TargetAvailability string `json:"target_availability,omitempty"`
 	// QueryTime orders the post-upgrade ANALYZE (drill-02c).

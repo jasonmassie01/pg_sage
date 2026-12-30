@@ -78,8 +78,8 @@ var removedSettings = []removedSetting{
 		"even when its value is on."},
 }
 
-// U6: non-default settings the target no longer accepts.
-func checkSettings(ctx context.Context, q pgx.Tx, in input) (Check, error) {
+// Local and sibling defaults cross the same version boundaries.
+func settingTargets(in input) ([]string, map[string]string) {
 	notes := map[string]string{}
 	var names []string
 	for _, r := range removedSettings {
@@ -93,6 +93,12 @@ func checkSettings(ctx context.Context, q pgx.Tx, in input) (Check, error) {
 			"literals with it enabled, then reset the override."
 		names = append(names, stringMode)
 	}
+	return names, notes
+}
+
+// U6 checks for incompatible settings and changes to lock capacity.
+func checkSettings(ctx context.Context, q pgx.Tx, in input) (Check, error) {
+	names, notes := settingTargets(in)
 	if len(names) == 0 {
 		reason := fmt.Sprintf("pg_sage knows of no setting removed between "+
 			"PostgreSQL %d and %d", in.src.major, in.target.Major)

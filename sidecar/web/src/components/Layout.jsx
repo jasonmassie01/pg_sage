@@ -227,7 +227,8 @@ export function Layout({
             <TimeZoneToggle />
             <DatabasePicker
               data-testid="database-picker"
-              periodic={activeRoute?.id === 'inbox' && periodicScope(user, fleetData, 1)}
+              periodic={activeRoute?.id === 'upgrade' ||
+                (activeRoute?.id === 'inbox' && periodicScope(user, fleetData, 1))}
               databases={databases}
               selected={selectedDB}
               selectedTag={selectedTag}

@@ -209,7 +209,8 @@ export const RENDERERS = Object.freeze({
       onSelectDatabase={ctx.selectDatabase} />
   ),
   upgrade: ctx => <UpgradePage key={ctx.database} database={ctx.database}
-    databases={ctx.inventoryError ? [] : ctx.databaseInventory} />,
+    databases={ctx.databaseInventory} inventoryError={ctx.inventoryError}
+    retryInventory={ctx.refetchFleet} />,
   migration: ctx => <MigrationPage key={ctx.database} database={ctx.database}
     databases={ctx.inventoryError ? [] : ctx.databaseInventory} />,
   inventory: ctx => <Inventory fleet={ctx.fleetQuery} admin={ctx.user?.role === 'admin'} />,

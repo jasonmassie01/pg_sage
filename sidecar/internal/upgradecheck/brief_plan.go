@@ -115,21 +115,41 @@ func sectionDetail(s Section, names []string, none string) string {
 	return named(names)
 }
 
+func rehearsalChecks19() []string {
+	return []string{
+		"Time large queries on the copy and compare plans. " +
+			"Check whether JIT is available. PostgreSQL 19 defaults it to off.",
+		"Compare new TOAST values with copied rows. Existing values keep their compression. " +
+			"Unless overridden, new values use lz4 when available, otherwise pglz.",
+		"If you use cost delay, time parallel VACUUM on the copy. " +
+			"Workers now share the cost limit with the leader.",
+	}
+}
+
+func rehearsalDetail(b Brief) string {
+	const first = "Upgrade the copy, refresh its statistics, and compare your ten most used queries."
+	if b.Method == PGUpgrade && b.Source.Major >= 14 && b.Source.Major <= 18 &&
+		b.Target.Major == 19 {
+		return first + " " + strings.Join(rehearsalChecks19(), " ")
+	}
+	return first
+}
+
 // checklist is the ordered plan: blockers, extensions, reindex, slots,
 // rehearsal, the operator's cutover, then the post-upgrade steps.
-func checklist(b Brief) []ChecklistStep {
+func checklist(b Brief, inspectedText bool) []ChecklistStep {
 	steps := []ChecklistStep{
 		{Step: "resolve_blockers", Title: "Resolve the blockers", Owner: "operator",
 			Detail: blockerDetail(b.Blockers)},
 		{Step: "extension_path", Title: "Prepare each extension's path", Owner: "operator",
 			Detail: extensionDetail(b)},
 		{Step: "reindex_plan", Title: "Check stored search data and plan index rebuilds",
-			Owner: "pg_sage", Detail: reindexDetail(b.CollationReindex)},
+			Owner: "pg_sage", Detail: reindexDetail(b.CollationReindex, emptyIndexDetail(b))},
 		{Step: "slot_plan", Title: "Plan each logical slot and subscription",
 			Owner: "operator", Detail: sectionDetail(b.SlotPlan.Section, slotNames(b),
 				"no logical slots or subscriptions")},
 		{Step: "rehearsal", Title: "Try the upgrade on a copy first", Owner: "operator",
-			Detail: "Upgrade the copy, refresh its statistics, and compare your ten most used queries."},
+			Detail: rehearsalDetail(b)},
 		{Step: "cutover", Title: "Cut over", Owner: "operator",
 			Detail: fmt.Sprintf("the upgrade itself stays with the operator: run %s to "+
 				"PostgreSQL %d in a window; pg_sage does not run it", b.Method,
@@ -137,12 +157,27 @@ func checklist(b Brief) []ChecklistStep {
 		{Step: "post_upgrade", Title: "After the upgrade", Owner: "operator",
 			Detail: postUpgradeDetail(b)},
 	}
-	if b.CollationReindex.needsOperator() {
+	re := b.CollationReindex
+	if re.State == SectionKnown && inspectedText {
+		steps[2].Detail = strings.TrimSuffix(steps[2].Detail, ".") + ". " + textScope
+	}
+	if re.needsOperator() || inspectedText {
 		steps[2].Owner = "operator"
 		steps[6].Detail += " Repeat the text and index checks from step 3 after cutover."
 	}
+	if c := b.PG19Objects; c != nil {
+		// Partial reads carry both the specific gaps and any confirmed actions.
+		if slices.Contains(b.Blockers.Unknown, objects19Key) || c.Totals[databaseOIDKind] > 0 {
+			steps[0].Detail = c.Reason + " " + steps[0].Detail
+		} else if c.Status == Block && c.Totals["btree_gist"] > 0 {
+			steps[0].Detail = network19Action + " " + steps[0].Detail
+		}
+	}
 	if b.Settings != nil && b.Settings.Status != Pass {
 		steps[0].Detail += ". " + b.Settings.Reason
+	}
+	if b.ClusterSettings != nil {
+		steps[0].Detail = strings.TrimSuffix(steps[0].Detail, ".") + ". " + b.ClusterSettings.Reason
 	}
 	if b.TargetAvailability != "" {
 		steps[0].Detail += " " + b.TargetAvailability
@@ -156,10 +191,23 @@ func checklist(b Brief) []ChecklistStep {
 func blockerDetail(s BlockerSection) string {
 	parts := make([]string, 0, len(s.Items))
 	for _, bl := range s.Items {
-		parts = append(parts, bl.Check+": "+bl.Title+" ("+strconv.Itoa(bl.Total)+")")
+		if bl.Check == objects19Key {
+			parts = append(parts, fmt.Sprintf("%s: %d (%s)", bl.Title, bl.Total, bl.Check))
+			continue
+		}
+		title := bl.Title
+		if bl.Check != clusterSettingsKey {
+			title = bl.Check + ": " + title
+		}
+		count := strconv.Itoa(bl.Total)
+		if bl.Check == "U6" && bl.Total > 1 {
+			// U6 can include advisory rows alongside a restore blocker.
+			count += " settings reviewed"
+		}
+		parts = append(parts, title+" ("+count+")")
 	}
 	if len(s.Unknown) > 0 {
-		out := "Checks incomplete. Verify " + strings.Join(s.Unknown, ", ")
+		out := "Checks incomplete. Verify " + unknownCheckNames(s.Unknown)
 		if len(parts) > 0 {
 			out += ". Resolve " + named(parts)
 		}
@@ -188,7 +236,20 @@ func extensionNames(b Brief) []string {
 	return out
 }
 
-func reindexDetail(re ReindexSection) string {
+func emptyIndexDetail(b Brief) string {
+	// Keep existing brief hashes outside the physical PostgreSQL 19 object check.
+	if b.PG19Objects == nil {
+		return "No index rebuilds identified"
+	}
+	for _, skip := range b.CollationReindex.Skipped {
+		if skip == stableTextProvider || strings.HasPrefix(skip, "index: ") {
+			return "The collation check found no indexes to rebuild"
+		}
+	}
+	return "The collation and text checks found no indexes to rebuild"
+}
+
+func reindexDetail(re ReindexSection, none string) string {
 	var indexes, columns, review []string
 	manual := false
 	for _, r := range re.Items {
@@ -205,7 +266,7 @@ func reindexDetail(re ReindexSection) string {
 	for _, v := range re.Stored {
 		columns = append(columns, v.Column)
 	}
-	detail := sectionDetail(re.Section, indexes, "No index rebuilds identified")
+	detail := strings.TrimSuffix(sectionDetail(re.Section, indexes, none), ".")
 	if drift := re.driftDetail(); drift != "" {
 		detail += ". " + drift
 	}

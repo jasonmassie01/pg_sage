@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- On an isolated PostgreSQL 14 through 18 copy, `upgrade-copy --runbook`
+  adds startup settings, shared objects and text risks to the database checks.
+  It prints rehearsal and fallback steps. The owner runs the upgrade.
+- The PostgreSQL 19 upgrade checklist and the read-only `upgrade-copy` command
+  now tell you how to compare query compilation, TOAST compression and parallel
+  vacuum on a rehearsal copy. An interrupted scan preserves the checks that
+  finished and names the ones that still need evidence.
+
 ### Changed
 
 - Storing a snapshot costs less CPU on large databases. The encoder compared every field
