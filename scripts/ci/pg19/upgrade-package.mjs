@@ -203,9 +203,23 @@ function fixture(id) {
   }
 }
 
+function scenario(id) {
+  const combined = id === 'P06' || id === 'P07'
+  const report = structuredClone(fixture(combined ? 'P02' : id))
+  if (combined) {
+    report.settings.rows.push({ ...globalRow })
+    report.settings.total++
+    report.settings.reason += ' ' + compare
+    report.blockers.items[0].reason = report.settings.reason
+    if (id === 'P06') report.checklist[4].detail += ' ' + compare
+  }
+  if (id === 'P08') report.store_error = 'synthetic storage fault'
+  return report
+}
+
 function render(id) {
   calls = 0
-  payload = fixture(id)
+  payload = scenario(id)
   if (phase === 'tracked') payload.store_error = 'synthetic storage fault'
   const element = React.createElement(UpgradePage, { database, databases: [{ name: database }] })
   const doc = JSDOM.fragment(renderToStaticMarkup(element))
@@ -215,7 +229,9 @@ function render(id) {
 }
 
 function check(id, rejected) {
+  const before = scenario(id)
   const doc = render(id)
+  assert.deepEqual(payload, before)
   const alert = doc.querySelector('[role=alert]')
   const visible = [...doc.querySelectorAll('li bdi')].map(n => n.closest('li'))
   const list = [...doc.querySelectorAll('ol > li')]
@@ -225,14 +241,26 @@ function check(id, rejected) {
   const conflict = Boolean(alert?.textContent.includes(mismatch))
   const retry = alert?.querySelector('button')?.textContent === 'Retry'
   const same = (x, y) => JSON.stringify(x) === JSON.stringify(y)
-  const expected = payload.settings.rows.map(r => [
+  const expected = before.settings.rows.map(r => [
     r.source + ' · ' + r.object, r.name + (r.setting ? ' = ' + r.setting : ''), r.change,
   ])
   const rowsMatch = same(fields, expected)
-  const stepsMatch = same(steps, payload.checklist.map(row => row.detail))
-  const good = rejected ? conflict && retry && !saved && !steps.length && !fields.length :
-    !alert && saved && rowsMatch && stepsMatch && steps.length === 7
-  const details = { id, rejected, conflict, retry, saved, fields, steps, rowsMatch, stepsMatch }
+  const stepsMatch = same(steps, before.checklist.map(row => row.detail))
+  const labels = list.map(li => li.firstElementChild?.textContent)
+  const labelsMatch = same(labels, before.checklist.map(row =>
+    row.step === 'post_upgrade' ? 'Afterwards' : row.title))
+  const uncertainSave = doc.querySelector('[role=status]')?.textContent === uncertain &&
+    !/saved as|reused|314|synthetic storage fault/i.test(doc.textContent)
+  const receipt = id === 'P08' ? uncertainSave : saved
+  const noAdvice = !doc.textContent.includes('Settings to review') &&
+    !doc.textContent.includes(reset) && !doc.textContent.includes(compare)
+  const good = rejected ? conflict && retry && !saved && !steps.length && !fields.length &&
+    noAdvice && !alert.querySelector('button').disabled :
+    !alert && receipt && rowsMatch && stepsMatch && labelsMatch && steps.length === 7
+  const details = {
+    id, rejected, conflict, retry, saved, fields, steps, rowsMatch, stepsMatch,
+    labelsMatch, uncertainSave, noAdvice,
+  }
   console.log('PACKAGE_CASE ' + JSON.stringify({ ...details, good }))
   return good
 }
@@ -245,8 +273,10 @@ if (phase === 'tracked') {
   console.log('CHECK-02 PASS tracked control exposed old wording and missing U6 rows')
 } else {
   assert.ok(!source.includes(previous))
-  const results = ['P01', 'P02', 'P03', 'P04', 'P05'].map((id, i) => check(id, i >= 3))
+  const names = ['P01', 'P02', 'P03', 'P04', 'P05', 'P06', 'P07', 'P08']
+  const results = names.map(id => check(id, ['P04', 'P05', 'P07'].includes(id)))
   const pass = results.filter(Boolean).length
-  console.log('PACKAGE_TOTAL ' + JSON.stringify({ pass, failures: 5 - pass, skipped: 0 }))
-  if (pass !== 5) process.exitCode = 1
+  const failures = names.length - pass
+  console.log('PACKAGE_TOTAL ' + JSON.stringify({ pass, failures, skipped: 0 }))
+  if (pass !== names.length) process.exitCode = 1
 }
