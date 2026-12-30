@@ -216,6 +216,8 @@ report() {
     grep -Ex 'U6 ready postgres \(PostgreSQL\) 18\.[0-9]+.* socket-only explicit-64' "$job/text"
     grep -Fx 'U6 database cleaned and stopped' "$job/text"
     grep -Ex 'coverage: [0-9]+(\.[0-9]+)?% of statements' "$job/text"
+    sha256sum "$job/events.jsonl" | awk '{print "U6 events", $1}'
+    sed 's/^/U6_EVENT /' "$job/events.jsonl"
     if [[ $rc == 1 ]]; then
         local line
         line=$(grep -E '\.go:[0-9]+:' "$job/text" | grep -v 'U6_TRACE ')
@@ -227,8 +229,6 @@ report() {
         echo "U6 RED cleared default classified block, SQLSTATE=57014, observations=2"
     fi
     printf 'U6 test=%s result=%s skipped=0\n' "$selected" "$outcome"
-    sha256sum "$job/events.jsonl" | awk '{print "U6 events", $1}'
-    sed 's/^/U6_EVENT /' "$job/events.jsonl"
 }
 
 for step in stage compile prepare create run_case report; do
