@@ -16,18 +16,24 @@ import (
 // Never copy statement text or count an idle session as running a query.
 const backlogSQL = `/* pg_sage */ WITH work AS (
  SELECT a.pid, (extract(epoch FROM a.query_start)*1000000)::bigint AS started,
-        floor(extract(epoch FROM now()-a.query_start))::int AS seconds
+        floor(extract(epoch FROM now()-a.query_start))::int AS seconds,
+        a.application_name, coalesce(a.query_id,0) AS statement_id
  FROM pg_catalog.pg_stat_activity a
  WHERE a.datname = current_database() AND a.backend_type = 'client backend'
    AND a.state = 'active' AND a.pid <> pg_backend_pid()
    AND a.query_start <= now() - interval '1 minute'
    AND (a.wait_event_type IS NULL OR a.wait_event_type = 'IO')
    AND a.application_name !~* '(pg_sage|pg_dump|pg_basebackup|pg_restore|patroni)'
+   AND a.query !~* '(?x)^\s*(CREATE\s+(UNIQUE\s+)?(INDEX|MATERIALIZED\s+VIEW)|REFRESH|VACUUM|
+                       REINDEX|CLUSTER|COPY)\M'
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_stat_progress_copy p WHERE p.pid = a.pid)
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_stat_progress_create_index p WHERE p.pid = a.pid)
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_stat_progress_vacuum p WHERE p.pid = a.pid)
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_stat_progress_cluster p WHERE p.pid = a.pid)
- ORDER BY a.query_start, a.pid LIMIT 101
+), blockers AS MATERIALIZED (
+ SELECT unnest(pg_catalog.pg_blocking_pids(pid)) AS pid
+ FROM pg_catalog.pg_stat_activity WHERE datname = current_database()
+   AND wait_event_type = 'Lock' AND EXISTS (SELECT FROM work)
 ), backlog AS (
  SELECT s.slot_name::text AS slot,
    CASE WHEN s.wal_status NOT IN ('lost','unreserved') THEN
@@ -42,14 +48,18 @@ const backlogSQL = `/* pg_sage */ WITH work AS (
 SELECT CASE WHEN EXISTS (SELECT FROM pg_catalog.pg_stat_activity
  WHERE datname = current_database() AND backend_type = 'client backend' AND state IS NULL)
  THEN -1 ELSE 0 END, 0::bigint, 0, '', '', CASE WHEN $1 AND NOT pg_is_in_recovery()
- THEN 0::bigint ELSE -1::bigint END
-UNION ALL SELECT pid, started, seconds, '', '', 0 FROM work
-UNION ALL SELECT 0, 0, 0, slot, coalesce(pos,''), coalesce(retained,-1) FROM backlog`
+ THEN 0::bigint ELSE -1::bigint END, NULL::text, 0::bigint
+UNION ALL (SELECT pid, started, seconds, '', '', 0, application_name, statement_id
+ FROM work WHERE NOT EXISTS (SELECT FROM blockers b WHERE b.pid = work.pid)
+ ORDER BY started, pid LIMIT 101)
+UNION ALL SELECT 0, 0, 0, slot, coalesce(pos,''), coalesce(retained,-1), NULL, 0 FROM backlog`
 
 type backlogSample struct {
 	pid, seconds      int
 	slot, position    string
 	started, retained int64
+	application       *string
+	queryID           int64
 	unknown           bool
 	at                time.Time
 }
@@ -61,10 +71,9 @@ type BacklogWatch struct {
 	Config   *config.Config
 }
 
-// Match both the backend and statement start. Cached work supplies the history,
-// never the current age. In configured operation a missing snapshot leaves
-// application exclusions unknown. A missing mean on a matched row is different.
-// LongWorkDue still applies the normal two-hour fallback to that row.
+// The live poll can identify a client before the collector lists its work.
+// Use the current application for exclusions. If it is unknown, require a
+// matching backend and start time from the recent observation.
 func (w *BacklogWatch) due(row backlogSample, now time.Time) bool {
 	s := w.Snapshot
 	if s == nil {
@@ -73,13 +82,31 @@ func (w *BacklogWatch) due(row backlogSample, now time.Time) bool {
 	if !s.System.LongWorkKnown || s.CollectedAt.After(now) || now.Sub(s.CollectedAt) > 2*time.Minute {
 		return false
 	}
-	for _, task := range s.System.LongWork {
-		if task.PID == row.pid && task.Started.UnixMicro() == row.started {
-			task.Seconds = row.seconds
-			return analyzer.LongWorkDue(s, w.Config, task)
+	if row.started <= 0 {
+		return false
+	}
+	task := collector.LongWork{PID: row.pid, Seconds: row.seconds, QueryID: row.queryID,
+		Started: time.UnixMicro(row.started)}
+	app := row.application
+	if app == nil || task.QueryID == 0 {
+		for _, recent := range s.System.LongWork {
+			if recent.PID != row.pid || recent.Started.UnixMicro() != row.started {
+				continue
+			}
+			if task.QueryID == 0 {
+				task.QueryID = recent.QueryID
+			}
+			if app == nil {
+				app = &recent.App
+			}
+			break
 		}
 	}
-	return false
+	if app == nil {
+		return false
+	}
+	task.App = *app
+	return analyzer.LongWorkDue(s, w.Config, task)
 }
 
 func (w *BacklogWatch) observe(s backlogSample, now time.Time) (MeasuredProblem, MeasuredProblem) {
@@ -190,7 +217,7 @@ func readBacklog(ctx context.Context, pool *pgxpool.Pool, owner bool) ([]backlog
 	for rows.Next() {
 		var s backlogSample
 		if err := rows.Scan(&s.pid, &s.started, &s.seconds, &s.slot, &s.position,
-			&s.retained); err != nil {
+			&s.retained, &s.application, &s.queryID); err != nil {
 			return nil, err
 		}
 		samples = append(samples, s)
