@@ -18,7 +18,8 @@ case "$profile" in
         ;;
     session)
         readonly fixture=pg19_session_counts_fixture_test.go
-        readonly selected='TestPG19(MixedSettingEvidence|SessionActionCount)'
+        readonly selected='TestPG19(Mixed(ReportHistory|SettingEvidence)|'\
+'Session(ActionCount|ScopeAdvice))'
         ;;
     *) exit 2 ;;
 esac
@@ -241,14 +242,15 @@ run_case() {
 
 session_events() {
     jq -se --arg pkg "$package" --arg state "$1" '
-      def cases: ["TestPG19MixedSettingEvidence","TestPG19SessionActionCount"];
+      def cases: ["TestPG19MixedReportHistory","TestPG19MixedSettingEvidence",
+                  "TestPG19SessionActionCount","TestPG19SessionScopeAdvice"];
       .[0].Action=="start" and .[0].Test==null and
       .[-1].Action==$state and .[-1].Test==null and
       all(.[]; .Package==$pkg and (.Test==null or (.Test as $t | cases | index($t)!=null))) and
       ([.[] | select(.Action=="run") | .Test] | sort) == cases and
       ([.[] | select(.Test!=null and (.Action=="pass" or .Action=="fail")) | .Test] | sort)
          == cases and
-      ([.[] | select(.Action!="output")] | length)==6 and
+      ([.[] | select(.Action!="output")] | length)==10 and
       (any(.[]; .Test!=null and .Action=="fail") == ($state=="fail"))
     ' "$job/events.jsonl" >/dev/null
 }

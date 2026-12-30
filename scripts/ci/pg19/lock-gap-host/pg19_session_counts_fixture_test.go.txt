@@ -81,3 +81,45 @@ func checkActionCount19(t *testing.T, b Brief, source string, pid int32, want in
 		t.Errorf("want %d persistent defaults to resolve, got %d in %d actions", want, count, actions)
 	}
 }
+
+// Two different names catch a count of one with an instruction to remove both.
+func TestPG19SessionScopeAdvice(t *testing.T) {
+	d := pg19Session(t, newDB(t, ""))
+	if d.major != 18 {
+		t.Fatalf("expected isolated PG18, got %d", d.major)
+	}
+	pid := liveSession(t, d)
+	d.exec(t, "SET escape_string_warning TO on",
+		"CREATE FUNCTION public.different() RETURNS int LANGUAGE sql "+
+			"SET standard_conforming_strings TO off AS 'SELECT 3'")
+	const facts = `SELECT pg_catalog.pg_backend_pid(), s.source, s.setting,
+		(SELECT count(*) FROM pg_catalog.pg_proc p WHERE p.proname='different'
+		 AND 'standard_conforming_strings=off'=ANY(p.proconfig))
+		FROM pg_catalog.pg_settings s WHERE s.name='escape_string_warning'`
+	var got int32
+	var source, value string
+	var n int
+	err := d.pool.QueryRow(d.ctx, facts).Scan(&got, &source, &value, &n)
+	if err != nil || pid != got || source != "session" || value != "on" || n != 1 {
+		t.Fatalf("expected one session and one stored setting: %v %d %s %s %d", err, got,
+			source, value, n)
+	}
+	target := Target{Major: 19, Method: PGUpgrade}
+	before, err := BuildBrief(d.ctx, d.pool, target, BriefOptions{})
+	if err != nil || before.Settings == nil || before.Settings.Total != 2 ||
+		before.Settings.Incomplete || before.Settings.Status != Block || before.Database != d.name {
+		t.Fatalf("unexpected mixed report: %v %+v", err, before.Settings)
+	}
+	db19Evidence(t, *before.Settings, db19Issue{stringMode, "off", "routine", "public.different()"})
+	t.Logf("SCOPE backend=%d source=%s routines=%d reason=%q", pid, source, n, before.Settings.Reason)
+	requireConnectionAdvice19(t, before, stringMode, db19Warning)
+	d.exec(t, "RESET escape_string_warning")
+	after, err := BuildBrief(d.ctx, d.pool, target, BriefOptions{})
+	if err != nil || after.Settings == nil || after.Settings.Total != 1 ||
+		after.Settings.Status != Block || after.Settings.Incomplete ||
+		!strings.Contains(after.Settings.Reason, stringMode) ||
+		strings.Contains(after.Settings.Reason, db19Warning) || liveSession(t, d) != pid {
+		t.Fatalf("stale diagnosis after RESET: %v %+v", err, after.Settings)
+	}
+	t.Logf("SCOPE backend=%d source=default routines=1 reason=%q", pid, after.Settings.Reason)
+}
