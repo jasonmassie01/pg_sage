@@ -3,6 +3,7 @@ package firstlook
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -115,48 +116,88 @@ func readXID(ctx context.Context, tx pgx.Tx) (XIDState, error) {
 	return x, rows.Err()
 }
 
-// sequencesSQL reads every user sequence with the column it feeds: the
-// column that owns it (serial, identity, OWNED BY) or any column whose
-// DEFAULT calls nextval() on it. When several columns use one sequence the
-// narrowest integer type caps it, so each sequence stays one row.
-// last_value is NULL when the role may not read the sequence, and also
-// when it was never used; the privilege column tells the two apart.
-//
-// The plan must not depend on catalog statistics: a freshly restored or
-// migrated database has not analyzed pg_depend yet, and the earlier read
-// (through pg_sequences, matching names) then read pg_depend by classid
-// alone for every sequence: 11-14 s at 5,000 sequences. So the read starts
-// at pg_sequence and joins by OID, without a relkind filter whose stale
-// estimate is zero rows, and each pg_depend lookup is keyed by the
-// sequence: (classid, objid) for the owning column and (refclassid,
-// refobjid) for DEFAULTs. The attrdef side compares classid to the
-// tableoid of pg_attrdef instead of a constant, so no constant-classid
-// prefix of pg_depend_depender_index can compete with the keyed index.
-// Use narrow_counter's label directly to avoid joining the owner catalogs twice.
-// The last_value CASE matches pg_sequences on every major version.
-const sequencesSQL = tag + catalogfacts.CounterColumns + `SELECT n.nspname::text, sc.relname::text,
-  CASE WHEN pg_catalog.has_sequence_privilege(sc.oid, 'SELECT,USAGE')
-    THEN pg_catalog.pg_sequence_last_value(sc.oid::regclass) END,
-  sq.seqmin, sq.seqmax, sq.seqincrement, sq.seqcycle AND NOT COALESCE(col.keyed,false),
-  pg_catalog.has_sequence_privilege(sc.oid, 'SELECT,USAGE'),
-  COALESCE(col.label, ''),
-  COALESCE(pg_catalog.format_type(col.atttypid,NULL),'')
+const sequencePageSize = 1000
+
+const sequenceFrom = `
 FROM pg_catalog.pg_sequence sq
 JOIN pg_catalog.pg_class sc ON sc.oid = sq.seqrelid
 JOIN pg_catalog.pg_namespace n ON n.oid = sc.relnamespace
-LEFT JOIN narrow_counter col ON col.seqid=sq.seqrelid
-WHERE ` + userSchemas + `
-ORDER BY 1, 2
+WHERE ` + userSchemas
+
+const orderedSequences = sequenceFrom + `
+ORDER BY n.nspname::text, sc.relname::text, sq.seqrelid
 LIMIT $1`
 
+// NULL means even the unfiltered catalog fits in one statement. Otherwise
+// select the bounded OID list once in report order, including never-used rows.
+// The OID breaks collation ties without a name cursor or repeated full sorts.
+const sequenceIDsSQL = tag + `SELECT CASE WHEN EXISTS (
+  SELECT 1 FROM pg_catalog.pg_sequence LIMIT 1 OFFSET $2
+) THEN ARRAY(SELECT sq.seqrelid` + orderedSequences + `) END`
+
+const sequenceFields = `SELECT sq.seqrelid, sq.seqmin, sq.seqmax, sq.seqincrement, sq.seqcycle,
+  n.nspname::text AS schema_name, sc.relname::text AS seq_name,
+  pg_catalog.has_sequence_privilege(sq.seqrelid, 'SELECT,USAGE') AS readable`
+
+// Restrict both dependency probes to this page before resolving the narrowest
+// column. Keep the raw owner even for unreadable and never-used sequences.
+const sequenceValues = `
+), counter_input AS (
+  SELECT seqrelid FROM page
+)` + catalogfacts.CounterColumnsFromInput + `SELECT p.schema_name, p.seq_name,
+  CASE WHEN p.readable THEN pg_catalog.pg_sequence_last_value(p.seqrelid::regclass) END,
+  p.seqmin, p.seqmax, p.seqincrement, p.seqcycle AND NOT COALESCE(col.keyed,false),
+  p.readable, COALESCE(col.label, ''), COALESCE(pg_catalog.format_type(col.atttypid,NULL),'')
+FROM page p LEFT JOIN narrow_counter col ON col.seqid=p.seqrelid
+ORDER BY 1, 2, p.seqrelid`
+
+const sequencesSQL = tag + `WITH RECURSIVE page AS MATERIALIZED (
+` + sequenceFields + orderedSequences + sequenceValues
+
+// The lateral limit keeps catalog lookups keyed by OID even on a fresh restore.
+const sequencePageSQL = tag + `WITH RECURSIVE page AS MATERIALIZED (
+  SELECT p.* FROM pg_catalog.unnest($1::oid[]) AS ids(id)
+  CROSS JOIN LATERAL (
+    ` + sequenceFields + sequenceFrom + `
+    AND sq.seqrelid = ids.id LIMIT 1
+  ) p` + sequenceValues
+
 func readSequences(ctx context.Context, tx pgx.Tx) ([]Sequence, error) {
-	rows, err := tx.Query(ctx, sequencesSQL, maxSequenceRows)
+	var ids []uint32
+	row := tx.QueryRow(ctx, sequenceIDsSQL, maxSequenceRows, sequencePageSize)
+	if err := row.Scan(&ids); err != nil {
+		return nil, fmt.Errorf("list sequence IDs: %w", err)
+	}
+	if ids == nil {
+		return readSequencePage(ctx, tx, nil)
+	}
+	var out []Sequence
+	for page := range slices.Chunk(ids, sequencePageSize) {
+		got, err := readSequencePage(ctx, tx, page)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, got...)
+	}
+	return out, nil
+}
+
+func readSequencePage(ctx context.Context, tx pgx.Tx, ids []uint32) ([]Sequence, error) {
+	var rows pgx.Rows
+	var err error
+	if ids == nil {
+		rows, err = tx.Query(ctx, sequencesSQL, sequencePageSize)
+	} else {
+		rows, err = tx.Query(ctx, sequencePageSQL, ids)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read sequences: %w", err)
 	}
 	defer rows.Close()
 	var out []Sequence
+	seen := 0
 	for rows.Next() {
+		seen++
 		var s Sequence
 		var readable bool
 		if err := rows.Scan(&s.Schema, &s.Name, &s.LastValue, &s.Min, &s.Max, &s.Increment,
@@ -170,6 +211,9 @@ func readSequences(ctx context.Context, tx pgx.Tx) ([]Sequence, error) {
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read sequences: %w", err)
+	}
+	if ids != nil && seen != len(ids) {
+		return nil, fmt.Errorf("read %d of %d selected sequences", seen, len(ids))
 	}
 	return out, nil
 }
