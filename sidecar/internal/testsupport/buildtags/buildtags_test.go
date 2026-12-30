@@ -50,6 +50,27 @@ func TestEveryTagIsVetInCI(t *testing.T) {
 	}
 }
 
+// Pull requests and the full build must compile the same tagged suites.
+func TestFullBuildVetsPullRequestTags(t *testing.T) {
+	workflows := filepath.Join(moduleRoot(t), "..", ".github", "workflows")
+	read := func(file string) []string {
+		t.Helper()
+		ci, err := os.ReadFile(filepath.Join(workflows, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tags, err := VetTags(ci)
+		if err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		sort.Strings(tags)
+		return tags
+	}
+	if pr, full := read("pr.yml"), read("ci.yml"); !reflect.DeepEqual(pr, full) {
+		t.Fatalf("PR vet tags %v differ from full build %v", pr, full)
+	}
+}
+
 func TestCustomTagsBoundaries(t *testing.T) {
 	cases := []struct {
 		line string
@@ -108,6 +129,25 @@ func TestVetTagsParsesStep(t *testing.T) {
 	want := []string{"integration", "e2e", "perfgate"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("VetTags = %v, want %v", got, want)
+	}
+}
+
+// The YAML block removes the command's indentation before the shell
+// joins the lines. Extra spaces make the tail a separate argument.
+func TestVetTagsContinuedList(t *testing.T) {
+	for _, nl := range []string{"\n", "\r\n"} {
+		cmd := "    run: |" + nl + "      go vet -tags=integration,e2e,\\"
+		for _, indent := range []string{"      ", "        "} {
+			step := cmd + nl + indent + "pg19pair,perfgate ./..." + nl
+			got, err := VetTags([]byte(step))
+			want := []string{"integration", "e2e"}
+			if indent == "      " {
+				want = append(want, "pg19pair", "perfgate")
+			}
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("VetTags(%q) = %v, %v, want %v", step, got, err, want)
+			}
+		}
 	}
 }
 

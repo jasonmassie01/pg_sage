@@ -381,10 +381,9 @@ jobs:
       - name: Go vet (tagged suites, compile only)
         if: steps.promote.outputs.skip != 'true'
         working-directory: sidecar
-        run: >-
-         go vet
-         -tags=integration,e2e,perfgate,providerlive,cloudlive,convertscale,reviewbench,reviewinputs
-         ./...
+        run: |
+          go vet -tags=integration,e2e,perfgate,providerlive,cloudlive,convertscale,\
+          reviewbench,reviewinputs,wired,pg19pair ./...
 
       - name: Databricks Apps packaging tests
         if: steps.promote.outputs.skip != 'true'

@@ -4178,9 +4178,10 @@ classifier responds to those inputs. Actual PG19 wording for these events remain
 
 Full recapture is optional and replaces the fixtures. The script provokes failures in
 disposable Docker containers and removes any container with the selected name. Use an
-isolated machine and an unused name prefix. The default images use pgvector 0.8.2 for
-PostgreSQL 14–18 and 1.0.0 for 19. To target only PostgreSQL 19 with the local CI
-image, build from the repository root and select its tag explicitly.
+isolated machine and an unused name prefix. The default images cover PostgreSQL 14–19.
+They use pgvector 1.0.0 on 19 and 0.8.2 on the earlier majors. To target only
+PostgreSQL 19 with the local CI image, build from the repository root and select
+its tag explicitly.
 
 ```sh
 docker build -f scripts/ci/pg19/Dockerfile -t pg-sage-ci:pg19 scripts/ci/images

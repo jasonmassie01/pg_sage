@@ -721,6 +721,7 @@ The access column gives the minimum route gate. Self-authenticating routes check
 | `GET /api/v1/databases/{db}/runbooks/{id}/runs` | viewer | database:path:db | List executions of a runbook |
 | `GET /api/v1/databases/{db}/runbooks/{id}` | viewer | database:path:db | Read the selected runbook |
 | `GET /api/v1/databases/{db}/runbooks` | viewer | database:path:db | List saved runbooks |
+| `GET /api/v1/databases/{db}/upgrade-brief/history` | viewer | database:path:db | List or open saved upgrade checklists |
 | `GET /api/v1/databases/{db}/upgrade-brief` | viewer | database:path:db | Plan an upgrade from recorded database evidence |
 | `GET /api/v1/databases/{db}/workload-packs/{sha}/evidence/{id...}` | viewer | database:path:db | Read evidence attached to a workload pack |
 | `GET /api/v1/databases/{db}/workload-packs/{sha}/export` | admin | admin-only | Export a workload pack |
