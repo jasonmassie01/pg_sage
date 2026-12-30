@@ -389,3 +389,92 @@ it('T24 refuses an uppercase lock reset after the restore action', () => {
   data.checklist[0].detail += '; Reset ' + setting.toUpperCase()
   expect(consistentSettings(data)).toBe(false)
 })
+
+// The name is public. The value does not belong in the saved report.
+const transferNote = 'Cluster-wide defaults can disappear during pg_upgrade. ' +
+  'Compare them on the copy before cutover.'
+const cluster = {
+  source: 'global', object: 'all roles and databases', name: 'work_mem', setting: '',
+  change: 'Compare this default on the copy. Reapply it only if needed and supported.',
+}
+
+function withCluster(sample = cluster, advice = false) {
+  const data = plan({ sample, advice })
+  data.checklist[4].detail += ' ' + transferNote
+  return data
+}
+
+function warningOnly() {
+  const data = withCluster()
+  data.settings = {
+    ...data.settings, status: 'warn', reason: transferNote, rows: [cluster], total: 1,
+  }
+  data.blockers = { state: 'known', items: [], summary: 'no blockers found' }
+  data.checklist[0].detail = 'no blockers found'
+  return data
+}
+
+it('G01 shows a lost cluster default without a restore action', async () => {
+  const list = await show(warningOnly())
+  expect(list[0]).not.toHaveTextContent('U6')
+  expect(screen.getByText('all roles and databases')).toBeVisible()
+  expect(screen.getByText('work_mem')).toBeVisible()
+  expect(screen.getByText(cluster.change)).toBeVisible()
+  expect(list[4]).toHaveTextContent(transferNote)
+})
+
+it('G02 keeps both rehearsals and one real blocker', async () => {
+  const list = await show(withCluster(cluster, true))
+  expect(list[0]).toHaveTextContent('U6 ' + title + ' (1)')
+  expect(list[4]).toHaveTextContent(reminder + ' ' + transferNote)
+})
+
+it('G03 keeps a bounded group of other cluster defaults', () => {
+  expect(consistentSettings(withCluster({ ...cluster, name: 'other cluster defaults' }))).toBe(true)
+})
+
+it('G04 accepts a removed cluster setting without reapplying it', () => {
+  const sample = {
+    ...cluster, name: 'escape_string_warning', setting: 'on',
+    change: 'PostgreSQL 19 removed this setting. Do not reapply it on the copy.',
+  }
+  expect(consistentSettings(withCluster(sample))).toBe(true)
+})
+
+it('G05 refuses a global row without a subject', () => {
+  expect(consistentSettings(withCluster({ ...cluster, object: '' }))).toBe(false)
+})
+
+it('G06 refuses a cluster default masquerading as a specific database', () => {
+  expect(consistentSettings(withCluster({ ...cluster, object: 'storefront' }))).toBe(false)
+})
+
+it('G07 refuses to echo an arbitrary setting value', () => {
+  expect(consistentSettings(withCluster({ ...cluster, setting: '7777kB' }))).toBe(false)
+})
+
+it('G08 refuses unexpected configuration names', () => {
+  expect(consistentSettings(withCluster({ ...cluster, name: 'custom.option' }))).toBe(false)
+})
+
+it('G09 refuses removal instructions for a supported default', () => {
+  expect(consistentSettings(withCluster({ ...cluster, change: routine.change }))).toBe(false)
+})
+
+it('G10 refuses to omit the transfer warning beside a real blocker', () => {
+  expect(consistentSettings(plan({ sample: cluster }))).toBe(false)
+})
+
+it('G11 refuses a second finding for the same cluster default', () => {
+  const data = withCluster()
+  data.settings.rows.push({ ...cluster })
+  data.settings.total++
+  expect(consistentSettings(data)).toBe(false)
+})
+
+it('G12 refuses counting the lost global default as a second blocker', () => {
+  const data = withCluster()
+  data.blockers.items[0].total++
+  data.checklist[0].detail = 'U6 ' + title + ' (2)'
+  expect(consistentSettings(data)).toBe(false)
+})
