@@ -37,6 +37,14 @@ func TestDedicatedOwnerScope(t *testing.T) {
 		}
 	}
 	f.role = "agent"
+	for version, want := range map[int]bool{0: false, 130023: false, 140000: true,
+		180006: true, 190000: true, 199999: true, 200000: false} {
+		f.version = version
+		if _, ok := eligibleIndexOwner(indexOfferSQL, target, f); ok != want {
+			t.Errorf("version %d eligible = %v, want %v", version, ok, want)
+		}
+	}
+	f.version = 170000
 	for _, bad := range []effectTarget{{}, {Kind: "index", TableOID: 12345},
 		{Kind: "index", TableOID: 12345, DatabaseOID: 777, Present: true}} {
 		if _, ok := eligibleIndexOwner(indexOfferSQL, bad, f); ok {

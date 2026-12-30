@@ -17,10 +17,17 @@ var ownerName = regexp.MustCompile(`^[A-Za-z_][A-Za-z_0-9]{0,62}$`)
 var ownerBuild = regexp.MustCompile(`(?i)^CREATE\s+INDEX\s+CONCURRENTLY\s+` +
 	`(?:IF\s+NOT\s+EXISTS\s+)?"?[a-z_][a-z_0-9]*"?\s+ON\s+"?public"?\s*\.`)
 
+// The transfer script is reviewed and tested on these majors only. Role
+// membership rules change between majors, so a new one is added by hand.
+const (
+	ownerTransferMinVersion   = 140000
+	ownerTransferUntilVersion = 200000
+)
+
 func eligibleIndexOwner(sql string, t effectTarget, f accessFacts) (string, bool) {
 	if t.Kind != "index" || t.TableOID == 0 || t.DatabaseOID == 0 || t.Present ||
-		f.version < 140000 || f.version >= 190000 || !f.unsafeOwner || f.owns || f.member ||
-		f.schema != "public" || f.owner == f.role {
+		f.version < ownerTransferMinVersion || f.version >= ownerTransferUntilVersion ||
+		!f.unsafeOwner || f.owns || f.member || f.schema != "public" || f.owner == f.role {
 		return "", false
 	}
 	sql = strings.TrimSuffix(strings.TrimSpace(sql), ";")
