@@ -107,3 +107,35 @@ func validationReview(t *testing.T, q catalogread.Querier, sql, why string) {
 		t.Fatalf("%q needs reason %q and a next step: %+v", sql, why, h)
 	}
 }
+
+// A session's search path can resolve a bare name. Re-resolve it on each
+// call and never reuse that result through an unpinned analysis reader.
+func TestValidationCatalogVisible(t *testing.T) {
+	ctx, q, _ := reviewFixture(t)
+	pool, _ := requireDB(t)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readerEightRollback(t, ctx, tx)
+	const setup = `
+		CREATE SCHEMA shadow;
+		CREATE TABLE shadow.t (id int);
+		ALTER TABLE shadow.t ADD CONSTRAINT positive CHECK (id > 10) NOT VALID;
+		INSERT INTO shadow.t VALUES (11);
+		SET LOCAL search_path = review_db, shadow;`
+	if _, err := tx.Exec(ctx, setup+addValidCheck); err != nil {
+		t.Fatal(err)
+	}
+	const bare = "ALTER TABLE t VALIDATE CONSTRAINT positive"
+	validationSafe(t, tx, bare)
+	if _, err := tx.Exec(ctx, "SET LOCAL search_path = shadow, review_db"); err != nil {
+		t.Fatal(err)
+	}
+	validationReview(t, tx, bare, "existing")
+	if _, err := tx.Exec(ctx, bare); err != nil {
+		t.Fatal(err)
+	}
+	validationSafe(t, tx, bare)
+	validationReview(t, q, bare, "schema")
+}
