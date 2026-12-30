@@ -78,10 +78,10 @@ func (d drillReads) clock() time.Time {
 func (d drillReads) store(inst *fleet.DatabaseInstance) *drill.Store {
 	if d.results != nil {
 		if p := d.results(inst.Name); p != nil {
-			return drill.NewStore(p)
+			return drill.RegisteredStore(p, inst.DatabaseID)
 		}
 	}
-	return drill.NewStore(inst.Pool)
+	return drill.RegisteredStore(inst.Pool, inst.DatabaseID)
 }
 
 func (d drillReads) cloneProvider() string {

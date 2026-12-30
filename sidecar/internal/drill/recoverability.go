@@ -169,7 +169,8 @@ func (s *Store) History(ctx context.Context, database string, limit int) ([]Resu
 	}
 	rows, err := s.pool.Query(ctx, `/* pg_sage restore_drill v1 */
 		SELECT `+historyColumns+` FROM sage.restore_drills WHERE database_name = $1
-		ORDER BY requested_at DESC, id DESC LIMIT $2`, database, limit)
+		AND ($3::int IS NULL OR coalesce(database_id, 0) = $3)
+		ORDER BY requested_at DESC, id DESC LIMIT $2`, database, limit, s.registration)
 	if err != nil {
 		return nil, fmt.Errorf("read the restore drills of %s: %w", database, err)
 	}
@@ -191,7 +192,8 @@ func (s *Store) LastPassedResult(ctx context.Context, database string) (*Result,
 	rows, err := s.pool.Query(ctx, `/* pg_sage restore_drill v1 */
 		SELECT `+historyColumns+` FROM sage.restore_drills
 		WHERE database_name = $1 AND passed
-		ORDER BY finished_at DESC, id DESC LIMIT 1`, database)
+		AND ($2::int IS NULL OR coalesce(database_id, 0) = $2)
+		ORDER BY finished_at DESC, id DESC LIMIT 1`, database, s.registration)
 	if err == nil {
 		var r Result
 		r, err = pgx.CollectExactlyOneRow(rows, scanResult)

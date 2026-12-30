@@ -75,14 +75,26 @@ func failedSummary(invs []Invariant) string {
 }
 
 // Store keeps drill results in the control database.
-type Store struct{ pool *pgxpool.Pool }
+type Store struct {
+	pool         *pgxpool.Pool
+	registration *int
+}
 
 // NewStore is the store on pool; a nil pool refuses every call (ErrNoStore).
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
+// RegisteredStore reads one registration at a shared control database. Untagged
+// standalone history belongs only to ID zero. Keep NewStore for writes and audit.
+func RegisteredStore(pool *pgxpool.Pool, id int) *Store {
+	return &Store{pool: pool, registration: &id}
+}
+
 func (s *Store) usable() error {
 	if s == nil || s.pool == nil {
 		return ErrNoStore
+	}
+	if s.registration != nil && *s.registration < 0 {
+		return errors.New("restore drill registration cannot be negative")
 	}
 	return nil
 }
@@ -136,7 +148,9 @@ func (s *Store) LastPassed(ctx context.Context, database string) (time.Time, err
 	var at *time.Time
 	err := s.pool.QueryRow(ctx, `/* pg_sage restore_drill v1 */
 		SELECT max(finished_at) FROM sage.restore_drills
-		WHERE database_name = $1 AND passed`, database).Scan(&at)
+		WHERE database_name = $1 AND passed
+		AND ($2::int IS NULL OR coalesce(database_id, 0) = $2)`,
+		database, s.registration).Scan(&at)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("read the last passed restore drill of %s: %w",
 			database, err)
@@ -161,7 +175,9 @@ func (s *Store) LastAttempt(ctx context.Context, database string) (Attempt, bool
 	var a Attempt
 	err := s.pool.QueryRow(ctx, `/* pg_sage restore_drill v1 */
 		SELECT requested_at, passed FROM sage.restore_drills WHERE database_name = $1
-		ORDER BY requested_at DESC, id DESC LIMIT 1`, database).Scan(&a.RequestedAt, &a.Passed)
+		AND ($2::int IS NULL OR coalesce(database_id, 0) = $2)
+		ORDER BY requested_at DESC, id DESC LIMIT 1`,
+		database, s.registration).Scan(&a.RequestedAt, &a.Passed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Attempt{}, false, nil
 	}

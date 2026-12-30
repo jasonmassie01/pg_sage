@@ -177,7 +177,7 @@ func restoreDrillTargets(ctx context.Context, c *config.Config,
 				err.Error())
 			continue
 		}
-		history[inst.name] = drill.NewStore(inst.results)
+		history[inst.name] = drill.RegisteredStore(inst.results, inst.id)
 		targets = append(targets, t)
 	}
 	return targets, history
