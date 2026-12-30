@@ -75,6 +75,8 @@ type Invariants struct {
 	// policy document's drill.marker_query), run on the clone only; ""
 	// when the sage schema is the marker or there is none.
 	MarkerQuery string
+	// MaxBackupAge uses the owner's backup.max_age_hours. Zero selects its default.
+	MaxBackupAge time.Duration
 }
 
 // Drill is one restore drill of one database.
@@ -90,6 +92,7 @@ type Drill struct {
 	// Provider is a receipted provider (NewReceiptedProvider).
 	Provider     clone.Provider
 	ProviderName string
+	CommandScope string
 	Kind         clone.Kind
 	CostLabel    string
 	Invariants   Invariants
@@ -163,16 +166,22 @@ func (d Drill) Run(ctx context.Context) (Result, error) {
 	defer recCancel()
 	id, err := d.Store.Record(recCtx, res)
 	if err != nil {
+		res.Passed = false
+		if res.Failure != "" {
+			res.Failure += ". "
+		}
+		res.Failure += "Could not record the restore result. Check the history store and retry."
 		return res, errors.Join(stepErr, err)
 	}
 	res.ID = id
+	res.RecoverySummary = res.summary()
 	return res, stepErr
 }
 
 // restoreAndCheck creates the clone, checks it and destroys it. The
 // destroy is deferred, so it runs whatever the checks do.
 func (d Drill) restoreAndCheck(ctx context.Context, res *Result) error {
-	src, err := readSource(ctx, d.Source, d.Budget.StatementTimeout)
+	src, err := d.readSource(ctx, res.RequestedAt)
 	if err != nil {
 		return err
 	}
@@ -187,8 +196,8 @@ func (d Drill) restoreAndCheck(ctx context.Context, res *Result) error {
 	ready := d.now()
 	res.ReadyAt = &ready
 	res.RecoveryPoint = cl.CreatedFrom.UTC()
-	if cl.CreatedFrom.IsZero() {
-		res.RecoveryPoint = res.RequestedAt
+	res.Invariants = []Invariant{
+		backupAge(res.RequestedAt, ready, res.RecoveryPoint, d.Invariants.MaxBackupAge),
 	}
 	return d.checkClone(ctx, cl, src, res)
 }
@@ -218,7 +227,7 @@ func (d Drill) checkClone(ctx context.Context, cl clone.Clone, src sourceFacts,
 	if err != nil {
 		return err
 	}
-	res.Invariants = evaluate(src, facts, exact)
+	res.Invariants = append(res.Invariants, evaluate(src, facts, exact)...)
 	done := d.now()
 	rto := math.Max(0, done.Sub(res.RequestedAt).Seconds())
 	res.RTOSeconds = &rto
@@ -242,8 +251,8 @@ func (d Drill) destroy(ctx context.Context, cl clone.Clone, receipt int64) {
 }
 
 // rpoSeconds is the recovery point minus the newest marker on the clone;
-// false when no marker was found. A marker after the recovery point (clock
-// skew) is 0.
+// false when no marker was found. A marker within a truncated recovery
+// second has a zero interval. readClone rejects larger clock discrepancies.
 func rpoSeconds(recoveryPoint, marker time.Time) (float64, bool) {
 	if marker.IsZero() || recoveryPoint.IsZero() {
 		return 0, false

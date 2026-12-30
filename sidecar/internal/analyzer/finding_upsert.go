@@ -91,11 +91,22 @@ func UpsertFindings(ctx context.Context, pool *pgxpool.Pool, findings []Finding)
 func UpsertSystemFindings(ctx context.Context, pool *pgxpool.Pool,
 	findings []Finding) error {
 	for _, f := range findings {
-		if _, err := upsertOne(ctx, pool, f, Evidence{}); err != nil {
+		if _, err := UpsertSystemFinding(ctx, pool, f); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// UpsertSystemFinding returns the paging outcome for one operational event.
+// Database names and provider errors can contain the name of this product.
+func UpsertSystemFinding(ctx context.Context, pool *pgxpool.Pool, f Finding) (UpsertResult, error) {
+	var result UpsertResult
+	outcome, err := upsertOne(ctx, pool, f, Evidence{})
+	if err == nil {
+		result.record(outcome, f)
+	}
+	return result, err
 }
 
 // UpsertFindingsWithResult is UpsertFindingsObserved with an unknown

@@ -374,7 +374,8 @@ const findingDetailSQL = `/* pg_sage */SELECT id, created_at, last_seen,
 // the status update itself so no API reader can see it between restoration and
 // the next verified analysis. Preserve the old counters and object identity.
 const findingStatusSQL = `/* pg_sage */ UPDATE sage.findings SET
-    status = $1,
+    status = CASE WHEN category = 'restore_drill_failed' AND status = 'suppressed'
+        AND resolved_at IS NOT NULL AND $1 = 'open' THEN 'resolved' ELSE $1 END,
     detail = CASE WHEN category IN ('subscription_errors','subscription_lag')
         THEN (COALESCE(detail,'{}'::jsonb) - 'manual_sql' - 'approval_required') ||
              '{"evidence_pending":true}'::jsonb

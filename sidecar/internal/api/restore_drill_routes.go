@@ -78,10 +78,10 @@ func (d drillReads) clock() time.Time {
 func (d drillReads) store(inst *fleet.DatabaseInstance) *drill.Store {
 	if d.results != nil {
 		if p := d.results(inst.Name); p != nil {
-			return drill.NewStore(p)
+			return drill.RegisteredStore(p, inst.DatabaseID)
 		}
 	}
-	return drill.NewStore(inst.Pool)
+	return drill.RegisteredStore(inst.Pool, inst.DatabaseID)
 }
 
 func (d drillReads) cloneProvider() string {
@@ -90,6 +90,9 @@ func (d drillReads) cloneProvider() string {
 	}
 	config.RLockForHotReload()
 	defer config.RUnlockForHotReload()
+	if d.cfg.Drill.Command.Configured() {
+		return clone.CommandAdapter
+	}
 	return d.cfg.Clone.Provider
 }
 
@@ -108,6 +111,18 @@ func (d drillReads) unknownReason(ctx context.Context, inst *fleet.DatabaseInsta
 	return "", nil
 }
 
+func (d drillReads) commandScope() string {
+	if d.cfg == nil {
+		return ""
+	}
+	config.RLockForHotReload()
+	defer config.RUnlockForHotReload()
+	if !d.cfg.Drill.Command.Configured() {
+		return ""
+	}
+	return clone.CommandScope(d.cfg.Drill.Command.RestoreArgv)
+}
+
 var errDrillNotConnected = errors.New("not connected")
 
 // read is inst's newest limit drills and its recoverability at now.
@@ -117,11 +132,19 @@ func (d drillReads) read(ctx context.Context, inst *fleet.DatabaseInstance, limi
 		return nil, drill.Recoverability{}, errDrillNotConnected
 	}
 	store := d.store(inst)
-	history, err := store.History(ctx, inst.Name, limit)
+	if err := drill.ValidHistoryLimit(limit); err != nil {
+		return nil, drill.Recoverability{}, err
+	}
+	history, err := store.History(ctx, inst.Name, max(limit, drill.RecoverySamples))
 	if err != nil {
 		return nil, drill.Recoverability{}, err
 	}
 	lastPass, err := store.LastPassedResult(ctx, inst.Name)
+	if err != nil {
+		return nil, drill.Recoverability{}, err
+	}
+	history, lastPass, comparable, err := drill.CurrentSeries(ctx, inst.Pool, d.commandScope(),
+		history, lastPass)
 	if err != nil {
 		return nil, drill.Recoverability{}, err
 	}
@@ -132,7 +155,24 @@ func (d drillReads) read(ctx context.Context, inst *fleet.DatabaseInstance, limi
 	} else if reason, err = d.unknownReason(ctx, inst); err != nil {
 		return nil, drill.Recoverability{}, err
 	}
-	return history, drill.Classify(inst.Name, latest, lastPass, reason, now), nil
+	rec := drill.Classify(inst.Name, latest, lastPass, reason, now)
+	if rec.Status != drill.RecoverFailed {
+		open, failure, err := drill.FailureBoundary(ctx, inst.Pool, inst.Name, inst.DatabaseID)
+		if err != nil {
+			return nil, drill.Recoverability{}, err
+		}
+		if open {
+			rec.Status = drill.RecoverFailed
+			rec.Advice = ""
+			rec.Reason = "An unresolved restore failure is open. " +
+				"Check the drill log and test a fresh copy."
+		} else if comparable && rec.Status == drill.RecoverPassed && latest != nil && lastPass != nil &&
+			latest.ID == lastPass.ID && len(history) >= drill.RecoverySamples &&
+			(failure == nil || history[drill.RecoverySamples-1].RequestedAt.After(*failure)) {
+			rec.NextRestore = drill.PredictRecovery(history, now)
+		}
+	}
+	return history[:min(len(history), limit)], rec, nil
 }
 
 // drillIsolation is drill-01b's backup isolation evidence for the panel.

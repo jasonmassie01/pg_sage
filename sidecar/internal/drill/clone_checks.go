@@ -15,6 +15,7 @@ import (
 // each probe runs in its own savepoint so one failure does not hide the
 // others.
 type cloneFacts struct {
+	origin       restoreOrigin
 	tables       map[string]tableInfo
 	readable     map[string]error
 	counts       map[string]int64
@@ -32,12 +33,20 @@ func readClone(ctx context.Context, pool *pgxpool.Pool, src sourceFacts, inv Inv
 	facts := cloneFacts{tables: map[string]tableInfo{}, readable: map[string]error{},
 		counts: map[string]int64{}, sums: map[string]sample{}}
 	err := readOnly(ctx, pool, timeout, func(tx pgx.Tx) error {
+		if src.origin != nil {
+			origin, err := readOrigin(ctx, tx)
+			if err != nil {
+				return err
+			}
+			facts.origin = origin
+		}
 		if err := readCloneCatalog(ctx, tx, src, &facts); err != nil {
 			return err
 		}
 		probeTables(ctx, tx, src, &facts)
 		sampleTables(ctx, tx, src, recoveryPoint, &facts)
 		readMarker(ctx, tx, src, inv, &facts)
+		facts.checkMarker(src.markerDue, recoveryPoint)
 		return nil
 	})
 	if err != nil {
@@ -175,6 +184,27 @@ func readMarker(ctx context.Context, tx pgx.Tx, src sourceFacts, inv Invariants,
 		facts.markerReason = what + " has no rows on the clone"
 	default:
 		facts.marker, facts.markerStatus = at.UTC(), StatusPass
-		facts.markerReason = what + " " + at.UTC().Format(time.RFC3339)
+		facts.markerReason = what + " " + at.UTC().Format(time.RFC3339Nano)
+	}
+}
+
+// A command that reports whole seconds can truncate the marker's fractional second.
+func (f *cloneFacts) checkMarker(due *time.Time, point time.Time) {
+	if f.markerStatus == StatusFail {
+		return
+	}
+	switch {
+	case point.IsZero():
+		f.marker = time.Time{}
+		f.markerStatus = StatusUnknown
+		f.markerReason = "No recovery point to compare with the marker."
+	case f.marker.After(point) && !f.marker.Truncate(time.Second).Equal(point):
+		f.marker = time.Time{}
+		f.markerStatus = StatusFail
+		f.markerReason = "Check the restored marker against the backup clock."
+	case due != nil && f.marker.Before(*due):
+		f.markerStatus = StatusFail
+		f.markerReason = "The copy lacks a source marker due by " +
+			due.UTC().Format(time.RFC3339Nano) + ". Check the backup job and restore a fresh copy."
 	}
 }

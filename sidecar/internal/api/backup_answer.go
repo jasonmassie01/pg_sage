@@ -13,6 +13,7 @@ import (
 
 	"github.com/pg-sage/sidecar/internal/backup"
 	"github.com/pg-sage/sidecar/internal/config"
+	"github.com/pg-sage/sidecar/internal/drill"
 	"github.com/pg-sage/sidecar/internal/earned"
 	"github.com/pg-sage/sidecar/internal/fleet"
 	"github.com/pg-sage/sidecar/internal/permission"
@@ -200,7 +201,7 @@ func (d drillReads) backupView(ctx context.Context, reg cardRegistration,
 	}
 	_, status, err := d.read(ctx, inst, 1, now)
 	in.Offline = err != nil
-	in.Failed = status.Latest != nil && !status.Latest.Passed
+	in.Failed = status.Status == drill.RecoverFailed
 	if status.LastPass != nil {
 		in.LastPass = status.LastPass.FinishedAt
 	}

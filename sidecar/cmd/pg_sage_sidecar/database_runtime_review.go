@@ -207,10 +207,10 @@ type reviewDrills struct{ spec databaseRuntimeSpec }
 func (d reviewDrills) store() *drill.Store {
 	if f := reviewDrillPools.Load(); f != nil && *f != nil {
 		if p := (*f)(d.spec.Name); p != nil {
-			return drill.NewStore(p)
+			return drill.RegisteredStore(p, d.spec.DatabaseID)
 		}
 	}
-	return drill.NewStore(d.spec.Pool)
+	return drill.RegisteredStore(d.spec.Pool, d.spec.DatabaseID)
 }
 
 func (d reviewDrills) LastPassedResult(ctx context.Context, database string) (
