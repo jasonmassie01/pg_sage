@@ -256,6 +256,9 @@ func (r *manualRun) settle(ctx context.Context, beforeState map[string]any,
 	if execErr != nil {
 		return 0, fmt.Errorf("executing SQL: %w", execErr)
 	}
+	if _, ok := queuedValidation(ctx); ok {
+		return actionID, nil
+	}
 	e.recordExposureRemediation(ctx, actionID, beforeState)
 	e.recordPrediction(ctx, actionID, beforeState)
 	return actionID, nil
@@ -267,6 +270,9 @@ func (r *manualRun) verify(ctx context.Context, actionID int64) error {
 		return nil
 	}
 	r.executor.notifyPostDDL(ctx, r.sql)
+	if _, ok := queuedValidation(ctx); ok {
+		return nil // The locked catalog check settled with the action receipt.
+	}
 	if err := r.drop.lostCopy(actionID, r.rollbackSQL); err != nil {
 		return err
 	}
@@ -342,6 +348,9 @@ func (e *Executor) runManualSQL(
 	findingDetail json.RawMessage, approvedBy *int, decision ActionPolicyDecision,
 	beforeState map[string]any,
 ) error {
+	if a, ok := queuedValidation(ctx); ok {
+		return e.executeValidation(ctx, a, beforeState, decision)
+	}
 	if _, _, isSignal := parseBackendSignal(sql); isSignal {
 		return e.executeApprovedBackendSignal(ctx, sql, findingDetail, approvedBy)
 	}
@@ -437,11 +446,8 @@ func (f manualFinding) operation(fallback string) string {
 	return fallback // Typed exposure remediations have no legacy SQL.
 }
 
-func (e *Executor) verifyManualFinding(
-	ctx context.Context,
-	findingID int,
-	sql string,
-) (manualFinding, error) {
+func (e *Executor) verifyManualFinding(ctx context.Context, findingID int,
+	sql string) (manualFinding, error) {
 	if exposureActionType(sql) != "" {
 		f, _, err := e.exposureManualFinding(ctx, findingID, sql)
 		return f, err
@@ -469,6 +475,9 @@ func (e *Executor) verifyManualFinding(
 		return manualFinding{}, ErrFindingUndo
 	}
 	if err := validateSREStatisticsFinding(ctx, f.category, f.detail, sql); err != nil {
+		return manualFinding{}, err
+	}
+	if err := e.checkValidationFinding(ctx, findingID, sql, savedUndo, f); err != nil {
 		return manualFinding{}, err
 	}
 	if recommendedSQL == nil || *recommendedSQL == "" || *recommendedSQL != sql {

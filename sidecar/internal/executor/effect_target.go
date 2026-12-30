@@ -233,6 +233,9 @@ func readStatisticsTarget(ctx context.Context, pool *pgxpool.Pool, sql string) (
 
 func (e *Executor) captureEffectTarget(ctx context.Context, sql string,
 	before map[string]any) error {
+	if a, ok := queuedValidation(ctx); ok {
+		return captureValidation(ctx, e.pool, a, before)
+	}
 	target, err := readEffectTarget(ctx, e.pool, sql)
 	if err != nil {
 		return err

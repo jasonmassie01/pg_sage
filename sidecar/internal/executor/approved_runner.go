@@ -173,5 +173,8 @@ func (e *Executor) RunApprovedAction(ctx context.Context, action store.QueuedAct
 	ctx = e.withQueueLadderOf(withProposalOrigin(ctx, action), action.ID)
 	id, err := e.ExecuteManual(ctx, action.FindingID, action.ProposedSQL,
 		action.RollbackSQL, &approvedBy)
+	if err == nil && IsValidationProposal(action) {
+		return ApprovedRun{ActionLogID: id, VerificationStatus: "verified"}, nil
+	}
 	return ApprovedRun{ActionLogID: id}, err
 }

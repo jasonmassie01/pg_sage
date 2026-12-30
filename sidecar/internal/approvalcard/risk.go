@@ -96,6 +96,11 @@ func riskOf(in Inputs, c Card) Risk {
 		r.Guardrails = appendUnique(r.Guardrails, in.Contract.Guardrails...)
 		r.PostChecks = append(r.PostChecks, in.Contract.PostChecks...)
 	}
+	if executor.IsValidationProposal(in.Action) {
+		r.Lock = "SHARE UPDATE EXCLUSIVE during a table scan. The heap must be at most " +
+			"16 MiB at the start. Conflicting work can queue for up to 1.2 seconds."
+		r.PostChecks = []string{"Verify the same column and NOT NULL constraint before commit."}
+	}
 	r.BlastRadius = blastRadius(c)
 	return r
 }

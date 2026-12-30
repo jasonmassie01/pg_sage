@@ -268,6 +268,9 @@ type proposalOriginKey struct{}
 // withProposalOrigin carries an approved item's origin to the decision
 // its approval records.
 func withProposalOrigin(ctx context.Context, a store.QueuedAction) context.Context {
+	if IsValidationProposal(a) {
+		a.ProposedVia = validationSource
+	}
 	if a.ProposedVia == "" {
 		return ctx
 	}
