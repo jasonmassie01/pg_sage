@@ -122,6 +122,13 @@ function shell(input, delay, reader) {
 
 function isolated(spec) {
   if (spec.startsWith('./rolldown-runtime-')) return moduleFor(spec)
+  if (phase === 'rebuilt' && /^\.\/upgradeHistory-[\w-]+\.js$/.test(spec)) {
+    // Vite extracted the shared route helpers. Link their real bytes in the
+    // isolated graph, without initializing the application entry module.
+    const body = assets.get(spec).text
+    console.log('ASSET', phase, spec, digest(body))
+    return new SourceTextModule(body, { context, identifier: spec })
+  }
   const runtime = { ...React, ...require('react/jsx-runtime') }
   let adapter
   if (spec === entry) adapter = shell
