@@ -77,19 +77,19 @@ jobs:
         if: matrix.pg == '19'
         run: node scripts/ci/pg19/servers.mjs start
 
-      - name: Check for a single early lock page
+      - name: Check query and slot backlog
         working-directory: sidecar
         shell: bash
         run: |
           set -euo pipefail
           rc=0
-          go test -cover -count=1 -v -timeout 240s -run '^TestLockNoticeDB_' \
+          go test -cover -count=1 -v -timeout 240s -run '^TestOnCallBacklog' \
             ./internal/rca > "$RUNNER_TEMP/tests" 2>&1 || rc=$?
           grep -E '(^ *--- |^ok|^FAIL|^coverage:|(_test|urgent|pileup).*go:[0-9]+:)' \
             "$RUNNER_TEMP/tests" | cut -c1-300 || true
           if grep -Eq 'SKIP|TODO|PENDING' "$RUNNER_TEMP/tests"; then exit 1; fi
           test "$rc" -eq 0
-          test "$(grep -c '^--- PASS: TestLockNoticeDB_' "$RUNNER_TEMP/tests")" -ge 2
+          test "$(grep -c '^--- PASS: TestOnCall' "$RUNNER_TEMP/tests")" -ge 2
       - name: Remove PostgreSQL 19
         if: >-
           always() && steps.promote.outputs.skip != 'true' &&
