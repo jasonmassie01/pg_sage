@@ -37,6 +37,8 @@ var (
 	reCascade     = regexp.MustCompile(`(?i)\sCASCADE$`)
 )
 
+const qualifyTargetNote = "Qualify the target with its schema before copying this change."
+
 // Collect independent reasons to withhold a rewrite before deciding whether
 // to render SQL. A session warning must not hide a rule's prerequisites.
 func rewriteAdviceNote(st ClassifiedStatement, risks []*DDLRisk) string {
@@ -50,7 +52,7 @@ func rewriteAdviceNote(st ClassifiedStatement, risks []*DDLRisk) string {
 	for _, r := range risks {
 		note = joinNote(note, r.indexNote)
 		if r.NameAmbiguous {
-			note = joinNote(note, "Qualify the target with its schema before copying this change.")
+			note = joinNote(note, qualifyTargetNote)
 		}
 		switch {
 		case r.RuleID == "ddl_replace_view":

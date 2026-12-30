@@ -76,7 +76,8 @@ func validationName(st ClassifiedStatement) string {
 
 func (ra *RiskAssessor) reviewValidation(ctx context.Context, st ClassifiedStatement,
 	s *StatementReview, version int) error {
-	if !ra.live() || !parserAvailable || s.Status != StatementKnown || s.Note != "" ||
+	if !ra.live() || !parserAvailable || s.Status != StatementKnown ||
+		(s.Note != "" && s.Note != qualifyTargetNote) ||
 		s.GuardedRewrite != "" || version < 140000 || version >= 200000 ||
 		len(st.Classifications) != 1 || len(s.Hazards) != 1 ||
 		s.Hazards[0].RuleID != "ddl_validate_constraint" || s.Verdict != VerdictReview {
