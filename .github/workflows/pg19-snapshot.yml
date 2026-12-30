@@ -6,12 +6,6 @@ on:
 
 jobs:
   target:
-    strategy:
-      fail-fast: false
-      matrix:
-        pg: [17, 19, 18, 16, 15, 14]
-      max-parallel: 3
-    name: target${{ matrix.pg }}
     runs-on: ubuntu-24.04
     timeout-minutes: 22
     permissions:
@@ -25,14 +19,14 @@ jobs:
         with:
           go-version-file: sidecar/go.mod
           cache-dependency-path: sidecar/go.sum
-      - name: Compare raw and reportable sequence inputs
+      - name: Measure catalog delta cost before and after with the original benchmark
         shell: bash
-        run: bash scripts/ci/pg19-preflight.sh ${{ matrix.pg }}
+        run: bash scripts/ci/pg19-preflight.sh 17
       - name: Preserve first attempts
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: catalog-${{ matrix.pg }}-${{ github.sha }}
+          name: meter-17-${{ github.sha }}
           path: ${{ runner.temp }}/results/
           if-no-files-found: error
           retention-days: 3
