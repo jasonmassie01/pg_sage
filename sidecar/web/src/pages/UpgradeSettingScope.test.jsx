@@ -478,3 +478,23 @@ it('G12 refuses counting the lost global default as a second blocker', () => {
   data.checklist[0].detail = 'U6 ' + title + ' (2)'
   expect(consistentSettings(data)).toBe(false)
 })
+
+// The historical effective row and the newer catalog row have different shapes.
+const removed = 'PostgreSQL 19 removed this setting. Do not reapply it on the copy.'
+const required = 'PostgreSQL 19 requires this setting to be on. Test string literals on the copy.'
+const legacy = { ...transient, source: 'global' }
+for (const [id, name, setting, change] of [
+  ['G13', 'escape_string_warning', '37 kB', removed],
+  ['G14', 'io_workers', '4', removed],
+  ['G15', 'standard_conforming_strings', 'on', required],
+]) {
+  it(id + ' refuses a contradictory global value for ' + name, () => {
+    expect(consistentSettings(withCluster({ ...cluster, name, setting, change }))).toBe(false)
+  })
+}
+it('G16 refuses an unknown name in an older global row', () => {
+  expect(consistentSettings(plan({ sample: { ...legacy, name: 'extra.option' } }))).toBe(false)
+})
+it('G17 accepts the original effective flag on a server', () => {
+  expect(consistentSettings(plan({ sample: legacy }))).toBe(true)
+})
