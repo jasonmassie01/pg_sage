@@ -174,3 +174,47 @@ describe('Live changes to recovery evidence', () => {
     expect(panel()).not.toHaveTextContent(summary)
   })
 })
+
+describe('Conflicting and overlapping restore histories', () => {
+  // This request started first but finished last, so it can be the newest pass by finish time.
+  const first = {
+    ...drill, id: 9, provider: 'aurora_restore', recovery_summary: older,
+    requested_at: '2026-11-15T11:44:00Z', finished_at: '2026-11-15T12:12:00Z',
+    recovery_point: '2026-11-15T11:39:00Z', rto_seconds: 1680, rpo_seconds: 60,
+  }
+
+  it('withholds a pass when two copies of the same drill disagree on marker age', async () => {
+    await load(history(drill, { last_pass: { ...drill, recovery_summary: older } }))
+    expect(screen.getByTestId('recoverability-status')).toHaveTextContent('Unknown')
+    expect(panel()).not.toHaveTextContent(summary)
+    expect(panel()).not.toHaveTextContent(older)
+  })
+
+  it.each(['passed', 'stale'])('uses the newest request for Last drill when %s', async status => {
+    if (status === 'stale') vi.setSystemTime(new Date('2027-01-01T12:15:00Z'))
+    await load(history(drill, { status, last_pass: first, drills: [drill, first] }))
+    const badge = status === 'stale' ? 'Stale' : 'Unknown'
+    expect(screen.getByTestId('recoverability-status')).toHaveTextContent(badge)
+    expect(screen.getByTestId('recoverability-last')).toHaveTextContent(/Last drill.*rds_restore/)
+    expect(screen.getByTestId('recoverability-rto')).toHaveTextContent('RTO 11 min')
+    expect(rpo()).toHaveTextContent('RPO 4 min')
+    expect(panel()).not.toHaveTextContent('aurora_restore')
+    expect(panel()).not.toHaveTextContent(summary)
+    expect(panel()).not.toHaveTextContent(older)
+  })
+
+  it('keeps the newest failure above a stale pass and marks its figures as history', async () => {
+    vi.setSystemTime(new Date('2027-01-01T12:15:00Z'))
+    const failed = { ...drill, passed: false, failure: 'The restored copy is missing rows.' }
+    await load(history(failed, { status: 'stale', last_pass: first, drills: [failed, first] }))
+    expect(screen.getByTestId('recoverability-status')).toHaveTextContent('Failed')
+    expect(screen.getByRole('alert')).toHaveTextContent(failed.failure)
+    const prior = screen.getByTestId('recoverability-last')
+    expect(prior).toHaveTextContent(/Last pass.*aurora_restore/)
+    expect(prior).not.toHaveTextContent('Last drill')
+    expect(screen.getByTestId('recoverability-rto')).toHaveTextContent('RTO 28 min')
+    expect(rpo()).toHaveTextContent('RPO 1 min')
+    expect(panel()).not.toHaveTextContent(summary)
+    expect(panel()).not.toHaveTextContent(older)
+  })
+})
