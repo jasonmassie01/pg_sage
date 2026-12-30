@@ -218,3 +218,42 @@ describe('Conflicting and overlapping restore histories', () => {
     expect(panel()).not.toHaveTextContent(older)
   })
 })
+
+describe('An open restore failure without a saved drill', () => {
+  const reason = 'An unresolved restore failure is open. Check the drill log and test a fresh copy.'
+
+  it('shows the failure and next step even with no saved history', async () => {
+    await load(history(null, { status: 'failed', reason, last_pass: null, drills: [] }))
+    expect(screen.getByTestId('recoverability-status')).toHaveTextContent('Failed')
+    expect(screen.getByRole('alert')).toBeVisible()
+    expect(screen.getByRole('alert')).toHaveTextContent(reason)
+    expect(screen.queryByTestId('recoverability-last')).toBeNull()
+    expect(screen.queryByTestId('recoverability-rto')).toBeNull()
+    expect(screen.queryByTestId('recoverability-rpo')).toBeNull()
+    expect(panel()).not.toHaveTextContent(summary)
+  })
+
+  it('marks the last saved success as history after an unsaved failure', async () => {
+    await load(history(), { json: history(drill, { status: 'failed', reason }) })
+    expect(screen.getByText(summary)).toBeVisible()
+    await advance(60000)
+    expect(screen.getByTestId('recoverability-status')).toHaveTextContent('Failed')
+    expect(screen.getByRole('alert')).toHaveTextContent(reason)
+    expect(screen.getByTestId('recoverability-last')).toHaveTextContent('Last pass')
+    expect(panel()).not.toHaveTextContent('Last drill')
+    expect(screen.getByTestId('recoverability-rto')).toHaveTextContent('RTO 11 min')
+    expect(rpo()).toHaveTextContent('RPO 4 min')
+    expect(panel()).not.toHaveTextContent(summary)
+  })
+
+  it('keeps the specific cause when the latest failed drill was saved', async () => {
+    const failed = { ...drill, id: 10, passed: false, failure: 'The backup was incomplete.' }
+    await load(history(failed, {
+      status: 'failed', reason, last_pass: drill, drills: [failed, drill],
+    }))
+    expect(screen.getByTestId('recoverability-status')).toHaveTextContent('Failed')
+    expect(screen.getByRole('alert')).toHaveTextContent(failed.failure)
+    expect(screen.getByTestId('recoverability-last')).toHaveTextContent('Last pass')
+    expect(panel()).not.toHaveTextContent(summary)
+  })
+})
