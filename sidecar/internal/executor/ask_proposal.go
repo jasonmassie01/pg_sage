@@ -183,6 +183,9 @@ func (e *Executor) proposableFinding(ctx context.Context, id int64) (proposableF
 // typedProposal requires a typed action contract and a rollback, unless
 // the contract needs none.
 func typedProposal(id int64, f proposableFinding) (FindingProposal, ActionContract, error) {
+	if requiresValidation(f.category, f.detail, f.sql) {
+		return FindingProposal{}, ActionContract{}, ErrNotProposable
+	}
 	actionType := ActionTypeForSQL(f.sql)
 	contract, ok := ContractForActionType(actionType)
 	if actionType == "" || !ok {

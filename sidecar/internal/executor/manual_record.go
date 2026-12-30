@@ -13,6 +13,7 @@ func (e *Executor) recordManualAction(
 	ctx context.Context, findingID int, sql, rollbackSQL string, beforeState map[string]any,
 	execErr error, approvedBy *int, decisionID int64, claim *recommendation.Claim,
 ) (int64, error) {
+	ctx, decidedAt := validationReceiptContext(ctx, beforeState)
 	kind, outcome, after, err := manualResult(ctx, sql, beforeState, execErr)
 	if err != nil {
 		return 0, err
@@ -32,13 +33,13 @@ func (e *Executor) recordManualAction(
 				  before_state, outcome, approved_by, approved_at, decision_id, database_id,
 				  rollback_reason, after_state, measured_at)
 				 VALUES ($1, $2, $3, $4, $5, $6, $7::int,
-				  CASE WHEN $7::int IS NOT NULL THEN now() ELSE NULL END,
+				  CASE WHEN $7::int IS NOT NULL THEN COALESCE($12::timestamptz,now()) END,
 				  NULLIF($8::bigint, 0), $9::bigint, NULLIF($10, ''), $11::jsonb,
 				  CASE WHEN $11::jsonb IS NOT NULL THEN now() END)
 				 RETURNING id`,
 				kind, findingID, sql,
 				store.NilIfEmpty(rollbackSQL), beforeJSON, outcome,
-				approvedBy, decisionID, e.databaseIDValue(), reason, after,
+				approvedBy, decisionID, e.databaseIDValue(), reason, after, decidedAt,
 			).Scan(&id)
 			if err == nil && kind == validationKind {
 				err = recordValidationCheck(ctx, q, id, outcome, reason)

@@ -80,7 +80,7 @@ func (e *Executor) handOffForApproval(
 	ctx context.Context, proposal CustodianProposal, err error,
 ) bool {
 	var withheld *WithheldError
-	if !errors.As(err, &withheld) ||
+	if requiresValidation("", nil, proposal.SQL) || !errors.As(err, &withheld) ||
 		withheld.Decision.Decision != PolicyDecisionQueueApproval ||
 		(withheld.Decision.BlockedReason != string(policy.ReasonAutonomyHandoff) &&
 			(e.permissions == nil ||
