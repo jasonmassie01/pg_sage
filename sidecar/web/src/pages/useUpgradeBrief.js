@@ -1,15 +1,17 @@
 import { useEffect, useState } from 'react'
 import { useAPI } from '../hooks/useAPI'
 import { apiGet } from '../lib/api'
-import { publisherMatches } from './UpgradePublisherCheck'
+import { consistentSettings, consistentTables } from './UpgradeSettingsCheck'
 
-async function readBrief(url, { signal }) {
+export const defaults = { method: 'pg_upgrade', major: '', target: '' }
+
+export async function readBrief(url, { signal }) {
   const controller = new AbortController()
   const abort = () => controller.abort()
   signal.addEventListener('abort', abort, { once: true })
   const timer = setTimeout(abort, 30000)
   try {
-    return await apiGet(url, { signal: controller.signal })
+    return await apiGet(url, { signal: controller.signal, cache: 'no-store' })
   } catch (error) {
     if (!signal.aborted && controller.signal.aborted) {
       throw new Error('The check did not finish. Try again.')
@@ -33,13 +35,27 @@ function selectableVersions({ source, target, newest_major: newest }) {
   return options.includes(target.major) ? options : null
 }
 
-export function useUpgradeBrief(database, major, target, inventoryStale) {
-  const params = new URLSearchParams()
+function matches(b, versions, database, { method, major, target }) {
+  if (!versions || b.requested_database !== database) return false
+  if (!versions.length && (major || target)) return false
+  const expected = major ? Number(major) : Math.max(b.newest_major, b.source.major)
+  if (b.target.major !== expected) return false
+  const peer = b.target_database === undefined ? '' : b.target_database
+  if (peer !== target) return false
+  // The server only fills in the current version when no upgrade plan exists.
+  if (!versions.length && (b.method === '' || b.method === undefined)) return true
+  if (b.method === undefined) return !target && !major && method === defaults.method
+  return b.method === method
+}
+
+export function useUpgradeBrief(database, choices, history, inventoryStale) {
+  const { method, major, target } = choices
+  const params = new URLSearchParams({ method })
   if (major) params.set('target_major', major)
   if (target) params.set('target_database', target)
   const base = '/api/v1/databases/' + encodeURIComponent(database) + '/upgrade-brief'
-  const url = params.size ? base + '?' + params : base
-  const { data: b, loading, error, stale, refetch } = useAPI(url, 0, readBrief)
+  const url = history ? null : base + '?' + params
+  const { data: b, loading, error, errorStatus, stale, refetch } = useAPI(url, 0, readBrief)
   // A recovered list proves membership only. Keep earlier evidence historical until
   // a fresh brief replaces it. A failed brief already offers a deliberate retry.
   const [previous, setPrevious] = useState()
@@ -49,14 +65,16 @@ export function useUpgradeBrief(database, major, target, inventoryStale) {
   useEffect(() => {
     if (refreshing) refetch()
   }, [refreshing, refetch])
-  if (loading || (error && !stale)) return { error, refetch }
+  if (history || loading || (error && !stale)) return { base, error, errorStatus, refetch }
   const versions = b && selectableVersions(b)
-  if (!versions || b.requested_database !== database || (!versions.length && (major || target)) ||
-    (major && b.target.major !== Number(major)) || (b.target_database || '') !== target) {
-    return { error: error || 'The result did not match this database or version.', refetch }
+  if (!matches(b, versions, database, choices)) {
+    return { error: error || 'The result did not match your database, method or version.' }
   }
-  if (versions.length && !publisherMatches(b)) {
-    return { error: error || 'The publisher check does not match this plan. Check again.', refetch }
+  if (versions.length && !consistentTables(b)) {
+    return { error: error || 'The publisher table check does not match this plan. Check again.' }
+  }
+  if (versions.length && !consistentSettings(b)) {
+    return { error: error || 'The settings check does not match this plan. Check again.' }
   }
   return { result: b, error, refetch, refreshing, versions }
 }

@@ -1,482 +1,216 @@
 import { useState } from 'react'
-import { useUpgradeBrief } from './useUpgradeBrief'
-import { CopyHelp, CurrentVersion, Support } from './UpgradeVersion'
-import { UpgradePublisher } from './UpgradePublisher'
-import { publisherStep, reviewPublisher } from './UpgradePublisherCheck'
+import { savedUpgradeLink, savedUpgradeRequest } from '../lib/upgradeHistory'
 import { aliasProblem } from './databases/databaseAlias'
-import { clusterStatus } from './upgradeCluster'
-import { objectStatus } from './upgradeObjects'
-import { settingsStatus } from './upgradeSettings'
+import { UpgradeHandoff } from './UpgradeHandoff'
+import { PlanReceipt } from './UpgradeSettings.jsx'
+import { CurrentVersion, Support } from './UpgradeVersion'
+import { CheckButtons, UpgradeResults } from './UpgradeResults'
+import { defaults, readBrief, useUpgradeBrief } from './useUpgradeBrief'
 
-const rows = section => Array.isArray(section?.items) ? section.items : []
-
-function Missing({ section, name }) {
-  if (section?.state === 'known') return null
-  return <p>Not checked: {name}. {section?.sqlstate === '42501'
-    ? 'pg_sage does not have permission to read these.' :
-    section?.reason || 'This part of the check did not return a result.'}</p>
+function registration(member) {
+  return member && [member.registration_key, member.id, member.database_id]
 }
 
-function Replication({ result }) {
-  const plan = result.slot_plan
-  const entries = rows(plan)
-  if (!entries.length) return <Missing section={plan} name="synchronization tools" />
-  const listed = rows(result.blockers).some(b => b.check === 'U3' && b.reason === plan.reason)
-  return <>
-    {plan.state !== 'known' && !listed && <p>{plan.reason ||
-      'Some replication prerequisites could not be verified.'}</p>}
-    {plan.sqlstate === '42501' &&
-      <p>pg_sage lacks permission to inspect all replication settings.</p>}
-    {entries.length < plan.total &&
-      <p>Showing {entries.length} of {plan.total} known slots and subscriptions.</p>}
-    {entries.map((s, i) => <p key={i}><strong>{s.name}</strong>
-      {s.kind === 'subscription' && <SubscriberState enabled={s.enabled} />}
-      {s.plugin && ' · ' + s.plugin} · {s.consumer} · {s.step}</p>)}
-  </>
-}
-
-function SubscriberState({ enabled }) {
-  if (typeof enabled !== 'boolean') return ' · Verify subscription state'
-  return enabled ? ' · Enabled subscription' : ' · Disabled subscription'
-}
-
-function needsSettings(result) {
-  return result.settings.status !== 'pass'
-}
-
-const lockSetting = 'max_locks_per_transaction'
-
-function settingRisk(row, blocked) {
-  if (row.name === lockSetting) return 'Check shared lock capacity'
-  if (['configuration file', 'command line'].includes(row.source)) {
-    return 'Startup risk if copied'
-  }
-  if (blocked && ['role', 'role in database', 'routine', 'database'].includes(row.source)) {
-    return 'Blocks restore'
-  }
-  return 'Review before transferring'
-}
-
-function Settings({ result }) {
-  if (!needsSettings(result)) return null
-  const c = result.settings
-  const evidence = c.rows
-  const blocked = c.status === 'block'
-  const summaries = rows(result.blockers).filter(b => b?.check === 'U6').map(b => b.reason)
-  const showReason = c.reason && !summaries.includes(c.reason) &&
-    !evidence.some(r => r.change === c.reason)
-  if (showReason) summaries.push(c.reason)
-  const lockAdvice = new Set()
-  function advice(row) {
-    const risk = settingRisk(row, blocked)
-    if (row.name === lockSetting) {
-      if (lockAdvice.has(row.change)) return null
-      lockAdvice.add(row.change)
-      if (summaries.some(s => typeof s === 'string' && s.includes(row.change))) return <p>{risk}</p>
-    }
-    return <p>{risk}{row.change && ' · ' + row.change}</p>
-  }
-  const heading = blocked ? 'Settings to fix before pg_upgrade' : c.status === 'warn'
-    ? 'Settings to review before copying' : 'Settings to verify'
-  return <section className="space-y-2">
-    <h4 className="font-semibold">{heading}</h4>
-    {showReason && <p>{c.reason}</p>}
-    {!c.reason && !evidence.length && !c.total &&
-      <p>Review the startup configuration and stored defaults.</p>}
-    {c.sqlstate === '42501' &&
-      <p>pg_sage lacks permission to inspect all settings. Verify the missing sources manually.</p>}
-    {c.total > 0 && !evidence.length &&
-      <p>{c.total} reported {c.total === 1 ? 'setting' : 'settings'}. No sample available.</p>}
-    {evidence.length > 0 && evidence.length < c.total &&
-      <p>Showing {evidence.length} of {c.total} settings.</p>}
-    {evidence.length > 0 && <ul className="space-y-2">
-      {evidence.map((row, i) => <li key={i} className="break-words">
-        <strong>{row.name}{row.setting && ' = ' + row.setting}</strong>
-        {row.source && ' · ' + row.source}
-        {row.object && row.object !== 'server' && ' · ' + row.object}
-        {advice(row)}
-      </li>)}
-    </ul>}
-  </section>
-}
-
-function defaultBlocker(total) {
-  if (total === null) return 'The upgrade is blocked by database defaults elsewhere on the server.'
-  if (total === 1) return 'A default in another database blocks this upgrade.'
-  return `${total} incompatible defaults in other databases block this upgrade.`
-}
-
-function ClusterSettings({ cluster }) {
-  const { blocked, groups, confirmedTotal, routines, checkDefaults } = cluster
-  return <section aria-label="Settings across the server"
-    className="space-y-2 [overflow-wrap:anywhere]">
-    <h3 className="font-semibold">Settings across the server</h3>
-    {blocked && <p><strong>{defaultBlocker(confirmedTotal)}</strong></p>}
-    {groups.length > 0 && confirmedTotal === null &&
-      <p>Verify these reported defaults before upgrading.</p>}
-    {groups.length > 0 && <ul>{groups.map(({ name, count }) =>
-      <li key={name}><code>{name}</code> × {count}</li>)}</ul>}
-    {routines ? <p>{routines}</p> : <p>Could not verify settings across the server.
-      Check each database before upgrading.</p>}
-    {checkDefaults && <p>Check the defaults in each database too.</p>}
-  </section>
-}
-
-function blockersCleared(result, cluster, objects) {
-  if (objects && !objects.pass) return false
-  const section = result.blockers
-  const checks = section?.unknown_checks ?? []
-  return (!cluster || cluster.pass) && !hasTextReview(result.collation_reindex) &&
-    !result.target_availability && ['pass', 'warn'].includes(result.settings.status) &&
-    section?.state === 'known' && Array.isArray(section.items) &&
-    !section.items.length && Array.isArray(checks) && !checks.length &&
-    [result.extension_path, result.slot_plan, result.collation_reindex]
-      .every(s => s?.state === 'known') && !rows(result.extension_path).some(e => e.blocker)
-}
-
-function ClearSummary({ result, cluster }) {
-  if (reviewPublisher(result)) {
-    const review = needsSettings(result) ? 'publisher writes and settings' : 'publisher writes'
-    return <p>No confirmed blockers. Review {review} before copying.</p>
-  }
-  if (cluster) return <p>{cluster.recheck ? 'Earlier' : 'The'} checks for
-    {' '}{result.requested_database} found no blockers.
-    {needsSettings(result) && ' Review the settings before copying them.'}</p>
-  return needsSettings(result)
-    ? <p>No confirmed blockers. Review the settings before copying them.</p>
-    : <p>Nothing found that blocks it.</p>
-}
-
-function CheckButtons({ refetch, retry, reset, locked }) {
-  const [checking, setChecking] = useState(false)
-  const label = retry ? 'Retry' : 'Run a new check'
-  function run() {
-    setChecking(true)
-    return refetch().finally(() => setChecking(false))
-  }
-  return <>
-    <button type="button" className="underline" disabled={checking} onClick={run}>
-      {checking ? 'Checking…' : label}
-    </button>
-    {retry && <button type="button" className="ml-2 underline" disabled={checking || locked}
-      onClick={reset || run}>Reset choices</button>}
-  </>
-}
-
-function Recheck({ refetch, cluster, objects, settings }) {
-  const checks = []
-  if (cluster?.databaseStates) checks.push('database connection states')
-  if (cluster?.databaseOID && !objects?.oidFailure) checks.push('conflicts with postgres at OID 5')
-  return <p>
-    {settings && 'The settings check is incomplete. '}
-    {checks.length > 0 && <>This report does not confirm checks for {checks.join(' or ')}.{' '}</>}
-    {refetch && <CheckButtons refetch={refetch} />}</p>
-}
-
-function Blockers({ result, cluster, objects, clear, refetch }) {
-  const section = result.blockers
-  const checks = section?.unknown_checks ?? []
-  const items = rows(section).filter(b => b && b.check !== 'cluster_settings' &&
-    (!objects || b.check !== 'pg19_objects'))
-  const coverage = cluster && <ClusterSettings cluster={cluster} />
-  const localFirst = cluster && !cluster.pass && (items.length > 0 || objects?.blocked)
-  return <div className="rounded border p-4 space-y-2">
-    {!localFirst && coverage}
-    <h3 className="font-semibold">What blocks it</h3>
-    {clear && <ClearSummary result={result} cluster={cluster} />}
-    {items.map(b => <p key={b.check}><strong>{b.title}</strong> {b.reason}</p>)}
-    {objects?.blocked &&
-      <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-        <strong>Objects that block PostgreSQL 19</strong> {objects.reason}</p>}
-    {localFirst && coverage}
-    {cluster?.blocked && <p>Fix the incompatible defaults before running pg_upgrade.</p>}
-    {objects?.incomplete && <p>The PostgreSQL 19 object check is incomplete.
-      {' '}{objects.gap || 'Verify the objects on a full copy.'}</p>}
-    {(cluster?.recheck || result.settings.incomplete) &&
-      <Recheck refetch={refetch} cluster={cluster} objects={objects}
-        settings={result.settings.incomplete} />}
-    {section?.state === 'unknown'
-      ? <p>Checks incomplete.{!cluster && !result.settings.incomplete &&
-        section.reason && ' ' + section.reason}</p>
-      : <Missing section={section} name="upgrade blockers" />}
-    {Array.isArray(checks) && checks.map(key => {
-      if (key === 'cluster_settings' || (objects && key === 'pg19_objects')) return null
-      if (key === 'U6') return null
-      if (key === 'U1' && cluster && !result.replica_identity) {
-        return <p key={key}>Unverified checks include U1.</p>
-      }
-      if (key === 'U2' && rows(result.extension_path).length) {
-        return <p key={key}>Confirm extension compatibility on the intended deployment.</p>
-      }
-      if (key === 'U3' && rows(result.slot_plan).length) return null
-      if (key === 'U5' && hasTextReview(result.collation_reindex)) {
-        return <p key={key}>Verify the text dependencies below before proceeding.</p>
-      }
-      return <p key={key}>Not checked: {key}</p>
-    })}
-    {!clear && !result.settings.incomplete && !cluster?.blocked && (!objects || objects.pass) &&
-      !items.length && section?.state !== 'unknown' &&
-      <p>Review incomplete checks before proceeding.</p>}
+function ChooseReport({ setHistory, navigate }) {
+  return <div className="space-y-2">
+    <p>The database changed. Choose what to open for this database.</p>
+    <div className="flex flex-wrap gap-4">
+      <button type="button" className="underline" onClick={navigate || (() => setHistory(true))}>
+        Open saved checklist
+      </button>
+      <button type="button" className="underline" onClick={() => setHistory(false)}>
+        Check again
+      </button>
+    </div>
   </div>
 }
 
-function hasTextReview(plan) {
-  return plan?.review_total > 0 || (Array.isArray(plan?.review) && plan.review.length > 0)
+function comparisons(members, database) {
+  const unique = new Map()
+  for (const member of members) {
+    if (member.name === database) continue
+    unique.set(member.name, unique.has(member.name) ? null : member)
+  }
+  return unique
 }
 
-function TextReview({ plan }) {
-  if (!hasTextReview(plan)) return null
-  const review = Array.isArray(plan.review) ? plan.review : []
-  return <section className="space-y-2">
-    <h4 className="font-semibold">Text dependencies to verify on a copy</h4>
-    <p>These objects use text. Check their results before deciding whether to rebuild.</p>
-    {review.length < plan.review_total &&
-      <p>Showing {review.length} of {plan.review_total}. Check the remaining objects too.</p>}
-    <ul className="space-y-2">{review.map(item =>
-      <li key={item.kind + '/' + item.name} className="break-words">
-        <strong>{item.name}</strong> · {item.kind}
-        <p>{item.reason}</p>
-      </li>)}</ul>
-  </section>
-}
-
-function hasDrift(plan) {
-  return plan?.drift_total > 0 || (Array.isArray(plan?.drift) && plan.drift.length > 0)
-}
-
-function CollationChanges({ plan }) {
-  if (!hasDrift(plan)) return null
-  const entries = Array.isArray(plan.drift) ? plan.drift : []
-  return <section className="space-y-2">
-    <h4 className="font-semibold">Changed collation versions</h4>
-    {entries.length < plan.drift_total &&
-      <p>Showing {entries.length} of {plan.drift_total}. Check the remaining collations too.</p>}
-    <ul>{entries.map(d =>
-      <li key={d.kind + '/' + d.name} className="whitespace-pre-wrap break-words">
-        <strong>{d.name}</strong> · {d.kind} · recorded {d.recorded || 'unavailable'} ·
-        {' '}actual {d.actual || 'unavailable'}
-      </li>)}</ul>
-    <p>Verify all dependent objects before recording a new version.</p>
-  </section>
-}
-
-function TextRisks({ plan }) {
-  const indexes = rows(plan)
-  const columns = Array.isArray(plan?.stored) ? plan.stored : []
+function Filters({ choices, peers, missing, change, stale }) {
+  const { method, target } = choices
+  const others = Array.from(peers.values()).filter(Boolean).map(member => member.name)
+  const field = 'flex flex-wrap items-center gap-2 min-w-0 max-w-full'
   return <>
-    {plan?.inventory_complete || plan?.state === 'known'
-      ? plan.reason && <p>{plan.reason}</p>
-      : <Missing section={plan} name="text and collation risks" />}
-    <CollationChanges plan={plan} />
-    {indexes.length > 0 && <h4 className="font-semibold">Indexes to check</h4>}
-    {(plan?.at_least || indexes.length < plan?.total) &&
-      <p>Showing {indexes.length} of {plan.at_least && 'at least '}{plan.total} indexes.
-        Review the full index list before cutover.</p>}
-    {indexes.map(i => <p key={i.index}><strong>{i.index}</strong> {i.reason}
-      {i.action === 'verify_text_index' && ' Compare indexed results with a heap scan.'}
-    </p>)}
-    {columns.length > 0 && <section>
-      <h4 className="font-semibold">Stored search values</h4>
-      {columns.length < plan.stored_total &&
-        <p>Showing {columns.length} of {plan.stored_total} columns.</p>}
-      <ul>{columns.map(v => <li key={v.column}>
-        <strong>{v.column}</strong>{v.storage && ' · ' + v.storage}
-      </li>)}</ul>
-      {[...new Set(columns.map(v => v.reason))].map(reason => <p key={reason}>{reason}</p>)}
-    </section>}
-    <TextReview plan={plan} />
-    {plan?.skipped?.map(name => <p key={name}>Does not apply here · {name}</p>)}
+    <label className={field}>Upgrade method
+      <select className="border rounded p-2 max-w-full" value={method} disabled={stale}
+        onChange={e => change({ ...choices, method: e.target.value })}>
+        <option value="pg_upgrade">In place (pg_upgrade)</option>
+        <option value="logical">Logical replication</option>
+        <option value="blue_green">Blue/green</option>
+      </select>
+    </label>
+    {(others.length > 0 || missing) && <label className={field}>
+      Compare extensions with a database at that version
+      <select className="border rounded p-2 max-w-full" value={target} disabled={stale}
+        onChange={e => change({ ...choices, target: e.target.value })}>
+        {missing && <option value={target} disabled>{target}</option>}
+        <option value="">No comparison</option>
+        {others.map(name => <option key={name}>{name}</option>)}
+      </select>
+    </label>}
   </>
 }
 
-function ObjectEvidence({ objects, database }) {
-  if (!objects) return null
-  const { groups, shown, total } = objects
-  return <section aria-label="PostgreSQL 19 objects" className="space-y-2 [overflow-wrap:anywhere]">
-    <h4 className="font-semibold">PostgreSQL 19 objects</h4>
-    <p>pg_sage checks casts and btree_gist indexes in {database} only.
-      Check them in each source database.</p>
-    {total > shown && <p>{shown > 0 ? `Showing ${shown} of ${total} reported objects.`
-      : `${total} reported ${total === 1 ? 'object' : 'objects'}. No sample available.`}
-      {' '}Review the full list before upgrading.</p>}
-    {groups.map(({ label, count, names }) => <div key={label}>
-      <strong>{label}{count !== null && ` (${count})`}</strong>
-      {names.length > 0 && <ul>{names.map((name, i) =>
-        <li key={i}><code className="whitespace-pre-wrap">{name}</code></li>)}</ul>}
-    </div>)}
-  </section>
-}
-
-function Care({ result, cluster, objects }) {
-  const gaps = result.blockers?.unknown_checks ?? []
-  const { extension_path: ext, slot_plan: tools, collation_reindex: indexes } = result
-  return <div className="rounded border p-4 space-y-2">
-    <h3 className="font-semibold">What needs care</h3>
-    <UpgradePublisher check={result.replica_identity} />
-    <Settings result={result} />
-    <ObjectEvidence objects={objects} database={result.requested_database} />
-    <Missing section={ext} name="extensions" />
-    {ext?.state === 'known' && rows(ext).length > 0 && ext.reason && <p>{ext.reason}</p>}
-    {rows(ext).map(e => <p key={e.extension}>
-      <strong>{e.extension}</strong> {e.installed_version} · {e.path}
-      {e.blocker && ' · Blocks this upgrade'}</p>)}
-    <Replication result={result} />
-    <TextRisks plan={indexes} />
-    {result.query_time_share && <Missing section={result.query_time_share} name="query time" />}
-    {Array.isArray(gaps) && !gaps.includes('U1') && !reviewPublisher(result) &&
-      !objects && !needsSettings(result) &&
-      !rows(ext).length && !rows(tools).length && !rows(indexes).length &&
-      !indexes?.stored?.length && !hasTextReview(indexes) && !hasDrift(indexes) &&
-      <p>{cluster ? 'No local objects were listed for review.'
-        : 'No specific objects were listed.'}</p>}
-  </div>
-}
-
-// A stored checklist can predate the structured incomplete-check fields.
-// Only repeat its clean summary when all of the current evidence agrees.
-function stepDetail(step, cluster, clear, result) {
-  if (step.step !== 'resolve_blockers') return step.detail
-  const { settings, replica_identity: check, blockers } = result
-  if (reviewPublisher(result)) {
-    if (!cluster && !settings.incomplete) return publisherStep(step.detail, check)
-    const prior = settings.reason && step.detail.includes(settings.reason) ? settings.reason : ''
-    return publisherStep(prior, check)
-  }
-  if (cluster || settings.incomplete) {
-    const gaps = blockers?.unknown_checks
-    if (!check && Array.isArray(gaps) && gaps.includes('U1')) {
-      return 'Verify U1. Resolve the issues above and run the checks again.'
-    }
-    if (clear && cluster.recheck) {
-      return 'Complete the missing checks before you rehearse on a full copy.'
-    }
-    if (clear) return 'Rehearse the upgrade on a full copy.'
-    return 'Resolve the issues above and run the checks again.'
-  }
-  if (!clear && /no blockers found/i.test(step.detail)) {
-    return 'Check the unresolved items above before continuing.'
-  }
-  return step.detail
-}
-
-function Steps({ result, cluster, clear }) {
-  if (!result.checklist?.length) return <p>The upgrade steps were not returned.</p>
-  return <div className="rounded border p-4 space-y-2">
-    <h3 className="font-semibold">Steps</h3>
-    <p>These are instructions. pg_sage will not perform the upgrade.</p>
-    <ol className="list-decimal pl-5 space-y-2">{result.checklist.map(step =>
-      <li key={step.order}>
-        <strong>{step.step === 'post_upgrade' ? 'Afterwards' : step.title}</strong>
-        {' · '}{step.step === 'post_upgrade' || step.owner === 'operator' ? 'You' : step.owner}
-        <p className="whitespace-pre-wrap break-words">
-          {stepDetail(step, cluster, clear, result)}
-        </p>
-      </li>)}</ol>
-  </div>
-}
-
-function Results({ result: brief, refetch, stale }) {
-  const result = { ...brief, settings: settingsStatus(brief) }
-  const cluster = clusterStatus(result)
-  const objects = cluster && objectStatus(result)
-  const clear = blockersCleared(result, cluster, objects)
-  if (stale && clear) return null
-  return <>
-    {cluster
-      ? <p>pg_upgrade moves every database on this server.
-        This report starts with {result.requested_database}.</p>
-      : <p>These checks cover {result.requested_database}.
-        Check every database on this server before upgrading.</p>}
-    {!stale && result.target_availability && <p role="status">{result.target_availability}</p>}
-    <Blockers result={result} cluster={cluster} objects={objects} clear={clear}
-      refetch={stale ? null : refetch} />
-    {!stale && cluster && !cluster.pass && <CopyHelp result={result} />}
-    <Care result={result} cluster={cluster} objects={objects} />
-    {!stale && <Steps result={result} cluster={cluster} clear={clear} />}
-  </>
-}
-
-const defaults = { major: '', target: '' }
-
-function Report({ database, others, major, target, select, stale }) {
-  const { result, error, refetch, refreshing, versions } =
-    useUpgradeBrief(database, major, target, stale)
-  const alert = error && <p role="alert">{error}{' '}
-    {target && <>Comparing with {target}. </>}
-    {result && <strong>Previous results for {database} (PostgreSQL {result.source.major} to
-      {' '}{result.target.major}) are out of date. </strong>}
-    <CheckButtons refetch={refetch} retry locked={stale}
-      reset={(major || target) && (() => select(defaults))} />
-  </p>
-  if (!result) return alert || <p role="status">Checking {database}…</p>
-  const historical = stale || refreshing || Boolean(error)
-  return <>
-    {refreshing ? <p role="status">Checking {database} again. Earlier findings may be stale.</p>
-      : alert || (!stale && <Support source={result.source} database={database} />)}
-    {!versions.length ? !historical && <CurrentVersion result={result} database={database} /> : <>
-      <div className="flex flex-wrap items-center gap-4">
-        <label>Target version
-          <select className="ml-2 border rounded p-2" aria-label="Target version"
-            value={major || result.target.major} disabled={stale}
-            onChange={e => select({ major: e.target.value, target: '' })}>
-            {versions.map(n => <option key={n}>{n}</option>)}
-          </select>
-        </label>
-        {others.length > 0 && <label>Compare extensions with a database at that version
-          <select className="ml-2 border rounded p-2" value={target} disabled={stale}
-            onChange={e => select({ major: String(result.target.major), target: e.target.value })}>
-            <option value="">No comparison</option>
-            {others.map(name => <option key={name}>{name}</option>)}
-          </select>
-        </label>}
-      </div>
-      {!historical && result.store_error &&
-        <p role="status">Could not save this report. Results are shown below.</p>}
-      <Results result={result} refetch={refetch} stale={historical} />
-    </>}
-  </>
-}
-
-function Selection({ database, members, stale }) {
-  const [choice, select] = useState(defaults)
-  const { major, target, removed } = choice
-  const others = [...members.keys()].filter(name => name !== database)
-  // Retire the old request even if the alias later reappears in a different fleet poll.
-  if (target && !others.includes(target)) {
-    select({ major, removed: target })
+function Report({ source, members, paused, savedOnly, initial, openSaved, replaceSaved, stale }) {
+  const [choices, change] = useState(initial)
+  const [attempt, setAttempt] = useState(0)
+  const [history, setHistory] = useState(savedOnly || (paused ? null : false))
+  // Retain saved filters across interrupted polls but discard the selected revision.
+  if (!source || (stale && history !== false)) return null
+  const database = source.name
+  const navigate = openSaved && (() => openSaved(savedUpgradeLink(database, choices)))
+  if (history === null) return <ChooseReport setHistory={setHistory} navigate={navigate} />
+  const peers = comparisons(members, database)
+  const { method, major, target, removed } = choices
+  const peer = peers.get(target)
+  const missing = target && !peer
+  if (missing && !history && !peers.has(target)) {
+    change({ method, major, target: '', removed: method === defaults.method && target })
     return null
   }
   if (removed) return <p role="alert">{removed} is no longer available for comparison.{' '}
     <button type="button" className="underline" disabled={stale}
-      onClick={() => select({ major, target: '' })}>Check without comparison</button></p>
-  // Replacing either member invalidates the old brief, even under the same alias.
-  const identity = JSON.stringify([members.get(database), members.get(target)])
-  return <Report key={identity} database={database} others={others} stale={stale}
-    major={major} target={target} select={select} />
+      onClick={() => change({ method, major, target: '' })}>Check without comparison</button></p>
+  // Remount only the request on a new choice, retry or registration.
+  const request = JSON.stringify([
+    database, method, major, target, attempt, registration(source), registration(peer),
+  ])
+  function choose(next) {
+    const update = replaceSaved || (!missing && openSaved)
+    if (savedOnly && update) update(savedUpgradeLink(database, next))
+    else change(next)
+  }
+  return <div className="flex flex-wrap items-center gap-4">
+    <Filters choices={choices} peers={peers} missing={missing} change={choose} stale={stale} />
+    {missing ? <p className="w-full">
+      Comparison {target} is unavailable. Use the offline copy or choose another comparison.
+    </p> : <SelectedPlan key={request} database={database} choices={choices} change={change}
+      navigate={navigate} history={history} setHistory={savedOnly ? undefined : setHistory}
+      stale={stale} retry={() => setAttempt(n => n + 1)} />}
+  </div>
 }
 
-function Inventory({ database, databases, inventoryError, retryInventory }) {
+function SelectedPlan({ database, choices, change, retry, history, setHistory, navigate, stale }) {
+  const brief = useUpgradeBrief(database, choices, history, stale)
+  const { result, error, errorStatus, base, refetch } = brief
+  const implicit = !choices.major && !choices.target && choices.method === defaults.method
+  function reset() {
+    if (implicit) return result ? refetch() : retry()
+    change(defaults)
+  }
+  function open() {
+    if (choices.major) change({ ...choices, major: '' })
+    setHistory(true)
+    retry()
+  }
+  function recheck() {
+    setHistory(false)
+    retry()
+  }
+  const failure = error && <p role="alert">{error}{' '}
+    {choices.target && <>Comparing with {choices.target}. </>}
+    {result && <strong>Previous results for {database} (PostgreSQL {result.source.major} to
+      {' '}{result.target.major}) are out of date. </strong>}
+    <CheckButtons refetch={result ? refetch : retry} retry locked={stale} reset={reset} />
+  </p>
+  const live = <LivePlan database={database} brief={brief} choices={choices} change={change}
+    failure={failure} stale={stale} open={navigate || open} />
+  if (history || (!stale && implicit && !result && errorStatus === 400)) {
+    return <UpgradeHandoff base={base} database={database} choices={choices} read={readBrief}
+      fallback={history ? null : live} confirm={setHistory} refresh={retry}
+      recheck={setHistory && recheck} />
+  }
+  return live
+}
+
+function LivePlan({ database, brief, choices, change, failure, open, stale }) {
+  const { result, versions, refreshing, refetch } = brief
+  const historical = stale || refreshing || Boolean(failure)
+  const current = result && !versions.length
+  return <>
+    {result && !current && <label>Target version
+      <select className="ml-2 border rounded p-2" aria-label="Target version"
+        value={choices.major || result.target.major} disabled={stale}
+        onChange={e => change({ ...choices, major: e.target.value, target: '' })}>
+        {versions.map(n => <option key={n}>{n}</option>)}
+      </select>
+    </label>}
+    {(result || failure) && !stale && <button type="button" className="underline" onClick={open}>
+      Open saved checklist
+    </button>}
+    <div className="w-full min-w-0 space-y-4">
+      {refreshing && <p role="status">Checking {database} again. Earlier findings may be stale.</p>}
+      {result && !historical && <Support source={result.source} database={database} />}
+      {current && !historical && <CurrentVersion result={result} database={database} />}
+      {failure || (!result && <p role="status">Checking {database}…</p>)}
+      {result && !current && <>
+        {!historical && <PlanReceipt result={result} />}
+        {!historical && <p>Keep an offline copy of this checklist before the upgrade.</p>}
+        <UpgradeResults result={result} refetch={refetch} stale={historical} />
+      </>}
+    </div>
+  </>
+}
+
+function usePlanScope(source, members) {
+  const [scope, setScope] = useState({ name: '', names: [], paused: false })
+  if (!source) return scope
+  const name = source.name
+  const names = members.map(member => member.name)
+  const same = names.length === scope.names.length && names.every((n, i) => n === scope.names[i])
+  if (scope.name === name && same) return scope
+  // A picker switch between visible members can start a check. An automatic
+  // singleton or a returning member needs an explicit choice first.
+  const lost = scope.name !== '' && (!names.includes(scope.name) || !scope.names.includes(name))
+  const next = { name, names, paused: scope.name === name ? scope.paused : lost }
+  setScope(next)
+  return next
+}
+
+function ChooseSavedSource({ selected }) {
+  return <div className="space-y-2">
+    <p>Choose a database to read its saved steps or use your offline copy.</p>
+    {selected && <a className="inline-flex items-center min-h-11 underline"
+      href={savedUpgradeLink(selected.name)}>Open saved checklists for {selected.name}</a>}
+  </div>
+}
+
+export function UpgradePage({
+  database, databases, savedOnly = false, route, openSaved, replaceSaved,
+  inventoryError, retryInventory,
+}) {
   const [confirmed, setConfirmed] = useState()
   const stale = Boolean(inventoryError)
-  if (!stale && confirmed !== databases) setConfirmed(databases)
-  const rows = stale ? confirmed : databases
-  const members = new Map()
-  for (const row of rows || []) {
-    if (!aliasProblem(row?.name)) {
-      members.set(row.name, [row.id ?? row.database_id, row.registration_key])
-    }
+  if (!stale && (confirmed?.rows !== databases || confirmed?.database !== database)) {
+    setConfirmed({ database, rows: databases })
   }
-  const notice = stale && <p role="status">Database inventory unavailable.{' '}
-    {retryInventory && <button type="button" className="underline"
-      onClick={() => retryInventory()}>Refresh database list</button>}</p>
-  if (!members.has(database)) return notice || <p>Choose a database to plan an upgrade.</p>
-  return <section className="space-y-4 text-sm max-w-3xl">
-    <h2 className="text-xl font-semibold">Plan an upgrade of {database}</h2>
-    {notice}
-    <Selection database={database} members={members} stale={stale} />
+  const retained = confirmed?.database === database ? confirmed?.rows : null
+  const members = ((stale ? retained : databases) || []).filter(d => !aliasProblem(d?.name))
+  const matches = members.filter(m => m.name === database)
+  const selected = matches.length === 1 ? matches[0] : null
+  const request = savedOnly && savedUpgradeRequest(route)
+  const source = !savedOnly || request?.database === database ? selected : null
+  const scope = usePlanScope(source, members)
+  const action = savedOnly ? 'Saved checklists for' : 'Plan an upgrade of'
+  const initial = request?.choices || defaults
+  const savedKey = openSaved || replaceSaved ? request : initial
+  const key = savedOnly ? JSON.stringify(savedKey) : 'plan-' + scope.name
+  return <section className="space-y-4 text-sm max-w-3xl min-w-0 [overflow-wrap:anywhere]">
+    {stale && <p role="status">Database inventory unavailable.{' '}
+      {retryInventory && <button type="button" className="underline"
+        onClick={() => retryInventory()}>Refresh database list</button>}</p>}
+    {source ? <h2 className="text-xl font-semibold">{action} {database}</h2>
+      : savedOnly ? <ChooseSavedSource selected={selected} />
+        : <p>Choose a database to plan an upgrade.</p>}
+    <Report key={key} savedOnly={savedOnly} initial={initial} openSaved={openSaved} stale={stale}
+      replaceSaved={replaceSaved} source={source} members={members} paused={scope.paused} />
   </section>
-}
-
-export function UpgradePage(props) {
-  return <Inventory key={props.database} {...props} />
 }

@@ -1,3 +1,4 @@
+import { savedUpgradeLink } from '../lib/upgradeHistory'
 import { lazy, Suspense, useMemo } from 'react'
 import { CopyHandoff } from '../components/CopyHandoff'
 import { useAPI } from '../hooks/useAPI'
@@ -101,8 +102,12 @@ function DatabaseContent({ db, user, databaseId, fleetQuery }) {
   return (
     <div className="space-y-6">
       <DatabaseSummary database={db} fleetQuery={fleetQuery} />
-      <a href={'#/advanced/upgrade?database=' + encodeURIComponent(db)}
-        className="underline inline-flex items-center min-h-11 text-sm">Plan an upgrade</a>
+      <div className="flex flex-wrap items-center gap-x-5 text-sm">
+        <a href={'#/advanced/upgrade?database=' + encodeURIComponent(db)}
+          className="underline inline-flex items-center min-h-11">Plan an upgrade</a>
+        <a href={savedUpgradeLink(db)}
+          className="underline inline-flex items-center min-h-11">Saved upgrade checklists</a>
+      </div>
       <GovernedBy databaseId={databaseId} />
       <Suspense fallback={<Skeleton height={192} data-testid="fleet-health-chart-loading" />}>
         <FleetHealthChart database={db} />

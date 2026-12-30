@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/pg-sage/sidecar/internal/pgversion"
 )
@@ -134,22 +137,104 @@ func rehearsalChecks19() []string {
 }
 
 func rehearsalDetail(b Brief) string {
-	const first = "Upgrade the copy, refresh its statistics, and compare your ten most used queries."
-	if b.Method == PGUpgrade && b.Source.Major >= 14 && b.Source.Major <= 18 &&
-		b.Target.Major == 19 {
-		return first + " " + strings.Join(rehearsalChecks19(), " ")
+	const base = "Upgrade a copy. Rehearse each planned extension change, " +
+		"refresh statistics and compare your ten most used queries before proceeding."
+	if b.Method != PGUpgrade || b.Target.Major != 19 ||
+		b.Source.Major < 14 || b.Source.Major > 18 {
+		return base
 	}
-	return first
+	detail := base + " " + strings.Join(rehearsalChecks19(), " ")
+	if b.Settings == nil {
+		return detail
+	}
+	var lock, cluster bool
+	for _, row := range b.Settings.Rows {
+		lock = lock || row["name"] == lockCapacity
+		cluster = cluster || (row["source"] == "global" && row["object"] == clusterSubject)
+	}
+	if lock {
+		detail += " " + lockAdvice19
+	}
+	if cluster {
+		detail += " " + clusterAdvice19
+	}
+	return detail
+}
+
+const sourceReset = "Reset the escape_string_warning default on the source database, " +
+	"even if it is on."
+
+var simpleDatabase = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
+
+// A saved revision exposes its seven steps without the supporting rows.
+// Preserve the reason and every count. Name the reset only for a stored
+// database default confirmed on this source, including an explicit "on".
+func resolutionDetail(b Brief, choices []extensionChoice) string {
+	detail := blockerDetail(b.Blockers, choices)
+	if c := b.PG19Objects; c != nil {
+		if slices.Contains(b.Blockers.Unknown, objects19Key) || c.Totals[databaseOIDKind] > 0 {
+			detail = c.Reason + " " + detail
+		} else if c.Status == Block && c.Totals["btree_gist"] > 0 {
+			detail = network19Action + " " + detail
+		}
+	}
+	if c := b.ClusterSettings; c != nil && (c.Status != Pass || !c.complete()) {
+		detail = strings.TrimSuffix(detail, ".") + ". " + c.Reason
+	}
+	if b.TargetAvailability != "" {
+		detail += " " + b.TargetAvailability
+	}
+	c := b.Settings
+	if b.Method != PGUpgrade || b.Target.Major != 19 || b.Source.Major < 14 ||
+		b.Source.Major > 18 || c == nil || c.ID != "U6" || c.Status != Block ||
+		c.Total < 1 || !hasDatabaseWarning(c.Rows, b.Database) {
+		return detail
+	}
+	for _, item := range b.Blockers.Items {
+		if item.Check == c.ID && item.Total > 0 && item.Title == c.Title &&
+			item.Reason == c.Reason {
+			return strings.TrimSuffix(detail, ".") + ". " + sourceReset
+		}
+	}
+	return detail
+}
+
+// The catalog displays quote_ident(datname). An unquoted session label
+// or a name equal only after removing quotes cannot identify the database.
+func hasDatabaseWarning(rows []Row, database string) bool {
+	if strings.TrimSpace(database) == "" || strings.ContainsRune(database, 0) {
+		return false
+	}
+	quoted := pgx.Identifier{database}.Sanitize()
+	found := false
+	for _, row := range rows {
+		if row["source"] != "database" || row["name"] != "escape_string_warning" {
+			continue
+		}
+		name := row["object"]
+		if found || row["change"] != escapeWarningNote ||
+			name != quoted && (name != database || !simpleDatabase.MatchString(name)) {
+			return false
+		}
+		switch strings.ToLower(strings.TrimSpace(row["setting"])) {
+		case "0", "1", "on", "of", "off", "y", "ye", "yes", "n", "no",
+			"t", "tr", "tru", "true", "f", "fa", "fal", "fals", "false":
+			found = true
+		default:
+			return false
+		}
+	}
+	return found
 }
 
 // checklist is the ordered plan: blockers, extensions, reindex, slots,
 // rehearsal, the operator's cutover, then the post-upgrade steps.
-func checklist(b Brief, inspectedText bool) []ChecklistStep {
+func checklist(b Brief, choices []extensionChoice) []ChecklistStep {
 	steps := []ChecklistStep{
 		{Step: "resolve_blockers", Title: "Resolve the blockers", Owner: "operator",
-			Detail: blockerDetail(b.Blockers)},
+			Detail: resolutionDetail(b, choices)},
 		{Step: "extension_path", Title: "Prepare each extension's path", Owner: "operator",
-			Detail: extensionDetail(b)},
+			Detail: extensionDetail(b, choices)},
 		{Step: "reindex_plan", Title: "Check stored search data and plan index rebuilds",
 			Owner: "pg_sage", Detail: reindexDetail(b.CollationReindex, emptyIndexDetail(b))},
 		{Step: "slot_plan", Title: "Plan each logical slot and subscription",
@@ -164,38 +249,43 @@ func checklist(b Brief, inspectedText bool) []ChecklistStep {
 		{Step: "post_upgrade", Title: "After the upgrade", Owner: "operator",
 			Detail: postUpgradeDetail(b)},
 	}
-	re := b.CollationReindex
-	if re.State == SectionKnown && inspectedText {
-		steps[2].Detail = strings.TrimSuffix(steps[2].Detail, ".") + ". " + textScope
-	}
-	if re.needsOperator() || inspectedText {
-		steps[2].Owner = "operator"
-		steps[6].Detail += " Repeat the text and index checks from step 3 after cutover."
-	}
-	if c := b.PG19Objects; c != nil {
-		// Partial reads carry both the specific gaps and any confirmed actions.
-		if slices.Contains(b.Blockers.Unknown, objects19Key) || c.Totals[databaseOIDKind] > 0 {
-			steps[0].Detail = c.Reason + " " + steps[0].Detail
-		} else if c.Status == Block && c.Totals["btree_gist"] > 0 {
-			steps[0].Detail = network19Action + " " + steps[0].Detail
-		}
-	}
-	if b.Settings != nil && b.Settings.Status != Pass {
-		steps[0].Detail += ". " + b.Settings.Reason
-	}
-	if b.ClusterSettings != nil {
-		steps[0].Detail = strings.TrimSuffix(steps[0].Detail, ".") + ". " + b.ClusterSettings.Reason
-	}
-	if b.TargetAvailability != "" {
-		steps[0].Detail += " " + b.TargetAvailability
-	}
 	for i := range steps {
 		steps[i].Order = i + 1
 	}
 	return steps
 }
 
-func blockerDetail(s BlockerSection) string {
+func (b *Brief) planTextReview(inspected bool) {
+	re := b.CollationReindex
+	steps := b.Checklist
+	if re.State == SectionKnown && inspected {
+		steps[2].Detail = strings.TrimSuffix(steps[2].Detail, ".") + ". " + textScope
+	}
+	if re.needsOperator() || inspected {
+		steps[2].Owner = "operator"
+		steps[6].Detail += " Repeat the text and index checks from step 3 after cutover."
+	}
+}
+
+// U2 groups by the most serious finding. Count names in the full inventory,
+// since the limited examples can omit blockers or show one issue per name.
+func blockerCount(bl Blocker, choices []extensionChoice) string {
+	if bl.Check != "U2" {
+		return strconv.Itoa(bl.Total)
+	}
+	blocked := 0
+	for _, item := range choices {
+		if item.Blocker {
+			blocked++
+		}
+	}
+	if blocked == 0 || blocked >= bl.Total {
+		return strconv.Itoa(bl.Total)
+	}
+	return fmt.Sprintf("%d blocked, %d more to review", blocked, bl.Total-blocked)
+}
+
+func blockerDetail(s BlockerSection, choices []extensionChoice) string {
 	parts := make([]string, 0, len(s.Items))
 	for _, bl := range s.Items {
 		if bl.Check == objects19Key {
@@ -204,21 +294,15 @@ func blockerDetail(s BlockerSection) string {
 		}
 		title := bl.Title
 		if bl.Check != clusterSettingsKey {
-			title = bl.Check + ": " + title
+			title = bl.Check + " " + title
 		}
-		count := strconv.Itoa(bl.Total)
-		if bl.Check == "U6" && bl.Total > 1 {
-			// U6 can include advisory rows alongside a restore blocker.
-			count += " settings reviewed"
-		}
-		parts = append(parts, title+" ("+count+")")
+		parts = append(parts, title+" ("+blockerCount(bl, choices)+")")
 	}
 	if len(s.Unknown) > 0 {
-		out := "Checks incomplete. Verify " + unknownCheckNames(s.Unknown)
-		if len(parts) > 0 {
-			out += ". Resolve " + named(parts)
+		if len(parts) == 0 {
+			return s.Reason
 		}
-		return out
+		return s.Reason + " Resolve " + strings.Join(parts, ", ") + "."
 	}
 	if len(parts) > 0 {
 		return named(parts)
@@ -226,19 +310,21 @@ func blockerDetail(s BlockerSection) string {
 	return NoBlockersFound
 }
 
-func extensionDetail(b Brief) string {
+func extensionDetail(b Brief, choices []extensionChoice) string {
 	section := b.ExtensionPath
-	detail := sectionDetail(section.Section, extensionNames(b), "no extensions beyond plpgsql")
+	detail := sectionDetail(section.Section, extensionNames(choices), "no extensions beyond plpgsql")
 	if section.State == SectionKnown && len(section.Items) > 0 && section.Reason != "" {
 		detail += ". " + section.Reason
 	}
 	return detail
 }
 
-func extensionNames(b Brief) []string {
-	var out []string
-	for _, e := range b.ExtensionPath.Items {
-		out = append(out, e.Extension+" "+e.InstalledVersion+": "+e.Path)
+// On a short checklist, show one example of each problem before filling
+// the list with routine entries. Keep the saved inventory in catalog order.
+func extensionNames(items []extensionChoice) []string {
+	out := make([]string, len(items))
+	for i, e := range examples(items, maxNamed) {
+		out[i] = e.Extension + " " + e.InstalledVersion + ": " + e.Path
 	}
 	return out
 }

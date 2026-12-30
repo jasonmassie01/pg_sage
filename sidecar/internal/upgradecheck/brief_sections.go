@@ -29,8 +29,13 @@ func newBrief(rep Report, f briefFacts, opts BriefOptions) Brief {
 	if c, ok := rep.Check("U1"); ok {
 		b.ReplicaIdentity = &c
 	}
-	if c, ok := rep.Check("U6"); ok {
-		b.Settings = &c
+	if settings, ok := rep.Check("U6"); ok {
+		if action := settings.restore; action != nil {
+			settings.Title, settings.Reason = action.Title, action.Reason
+			settings.restore = nil
+		}
+		settings.defaultsUnread, settings.verifyLockFile = false, false
+		b.Settings = &settings
 	}
 	b.PG19Objects = rep.PG19Objects
 	b.ClusterSettings = rep.ClusterSettings
@@ -38,7 +43,8 @@ func newBrief(rep Report, f briefFacts, opts BriefOptions) Brief {
 		b.TargetAvailability = "Confirm that your provider offers PostgreSQL " +
 			strconv.Itoa(b.Target.Major) + " for this database before planning a cutover."
 	}
-	b.ExtensionPath = extensionSection(rep, f)
+	choices := f.choices(rep.SourceMajor, rep.Target)
+	b.ExtensionPath = extensionSection(rep, f, choices)
 	b.SlotPlan = slotSection(rep, opts)
 	b.CollationReindex = reindexSection(rep, f)
 	var gaps []string
@@ -52,7 +58,8 @@ func newBrief(rep Report, f briefFacts, opts BriefOptions) Brief {
 	b.QueryTime = queryTimeSection(f)
 	b.CostOfWaiting = costOfWaiting(b, opts.Rate)
 	u5, _ := rep.Check("U5")
-	b.Checklist = checklist(b, u5.textReminder(rep))
+	b.Checklist = checklist(b, choices)
+	b.planTextReview(u5.textReminder(rep))
 	b.Hash = briefHash(b)
 	return b
 }
@@ -86,11 +93,14 @@ func blockerSection(rep Report, ext ExtensionSection, gaps ...string) BlockerSec
 			out.Unknown = append(out.Unknown, spec.id)
 		}
 		if spec.id == "U2" {
-			c = extensionBlocker(ext, c)
+			c = extensionBlocker(rep, ext, c)
 		}
 		if c.Status == Block {
-			out.Items = append(out.Items, Blocker{Check: spec.id, Title: c.Title,
-				Reason: c.Reason, Total: c.Total})
+			item := Blocker{Check: spec.id, Title: c.Title, Reason: c.Reason, Total: c.Total}
+			if c.restore != nil {
+				item = *c.restore
+			}
+			out.Items = append(out.Items, item)
 		}
 	}
 	rep.objectBlockers(&out)
@@ -98,106 +108,66 @@ func blockerSection(rep Report, ext ExtensionSection, gaps ...string) BlockerSec
 	out.Summary = NoBlockersFound
 	out.Reason = "every check that blocks the upgrade, from this run"
 	if n := len(out.Items); n > 0 {
-		out.Summary = strconv.Itoa(n) + " blockers"
+		out.Summary = plural(n, "blocker")
 	}
 	if len(out.Unknown) > 0 {
 		out.State = SectionUnknown
-		out.Reason = "Unverified checks include " + unknownCheckNames(out.Unknown) + "."
+		out.Reason = verificationReason(rep, out.Unknown)
 		out.Summary = "Checks incomplete"
-		if len(out.Items) > 0 {
-			out.Summary += ". Confirmed blockers: " + strconv.Itoa(len(out.Items))
+		if n := len(out.Items); n > 0 {
+			out.Summary += " with " + plural(n, "confirmed blocker")
 		}
 	}
 	return out
 }
 
-func extensionBlocker(ext ExtensionSection, c Check) Check {
-	var refused []string
+func verificationReason(rep Report, keys []string) string {
+	var missing []string
+	for _, key := range keys {
+		c, ok := rep.Check(key)
+		if !ok {
+			missing = append(missing, unknownCheckNames([]string{key}))
+			continue
+		}
+		title := c.Title
+		if c.restore != nil {
+			title = c.restore.Title
+		}
+		missing = append(missing, strings.TrimSpace(key+" "+title))
+		if c.verifyLockFile {
+			missing = append(missing, "the active lock setting against the file for the next start")
+		}
+	}
+	return "Verify " + strings.Join(missing, ", ") + " before upgrading."
+}
+
+func extensionBlocker(rep Report, ext ExtensionSection, c Check) Check {
+	var refused, restricted []string
 	for _, e := range ext.Items {
 		if e.Blocker {
 			refused = append(refused, e.Extension)
+			if azureRestriction(rep.SourceMajor, rep.Target, e.Extension) {
+				restricted = append(restricted, e.Extension)
+			}
 		}
 	}
-	if len(refused) == 0 {
+	if len(restricted) > 0 {
+		c.Title = "Azure in-place upgrade restrictions for " + named(restricted)
+		if c.Status != Block {
+			c.Incomplete = c.Incomplete || c.Status == Unknown
+			c.Status, c.Total, c.Reason = Block, len(restricted), azureReason
+		}
+		return c
+	}
+	if len(refused) == 0 || (c.Status == Block && c.Total > 0 && c.Reason != "") {
 		return c
 	}
 	if c.Status != Block || c.Reason == "" {
 		c.Reason = "Check the extension paths below before upgrading."
 	}
-	c.Status, c.Total = Block, len(refused)
+	c.Status, c.Total = Block, max(c.Total, len(refused))
 	c.Title = "Resolve extension requirements for " + named(refused)
 	return c
-}
-
-func extensionSection(rep Report, f briefFacts) ExtensionSection {
-	out := ExtensionSection{Items: []ExtensionStep{}, Total: max(f.installedTotal, len(f.installed))}
-	switch {
-	case f.installedErr != nil:
-		out.Section = unknownSection("the installed extensions could not be read",
-			f.installedErr)
-		return out
-	case len(f.installed) == 0 && f.availableWhy != "":
-		out.Section = Section{State: SectionUnknown, Reason: f.availableWhy}
-		return out
-	case len(f.installed) == 0:
-		out.Section = Section{State: SectionKnown,
-			Reason: "no extensions beyond plpgsql are installed"}
-		return out
-	case f.available == nil:
-		out.Section = Section{State: SectionUnknown, Reason: f.availableWhy}
-	default:
-		out.Section = Section{State: SectionKnown, Reason: "read from target_database " +
-			rep.TargetDatabase}
-	}
-	for _, e := range f.installed {
-		item := extensionStep(e, f.available, rep.Target)
-		item.ActiveVersion = f.active[e.name]
-		if len(item.TargetVersions) == 0 && f.comparison != "" && !azureRefuses(rep.Target, e.name) {
-			item.Blocker = false
-			item.Path = "Missing on the comparison member. Verify deployment availability."
-		}
-		if item.ActiveVersion != "" && item.ActiveVersion != e.version {
-			item.Path = "Reconcile the member's active version " + item.ActiveVersion +
-				" with source version " + e.version + " on a copy."
-			out.Section = Section{State: SectionUnknown, Reason: "Verify active extension versions."}
-		} else if !item.Blocker && f.available != nil &&
-			!slices.Contains(item.TargetVersions, e.version) {
-			out.Section = Section{State: SectionUnknown,
-				Reason: "Verify each missing update path on a disposable copy."}
-		}
-		out.Items = append(out.Items, item)
-	}
-	if f.comparison != "" {
-		out.Reason += " " + f.comparison
-	}
-	if f.installedTotal > len(f.installed) {
-		out.State = SectionUnknown
-		out.Reason += " " + f.inventoryLimit()
-	}
-	return out
-}
-
-func extensionStep(e extension, available map[string][]string, target Target) ExtensionStep {
-	step := ExtensionStep{Extension: e.name, InstalledVersion: e.version}
-	versions := available[e.name]
-	if available != nil {
-		step.TargetVersions = append([]string{}, versions...)
-	}
-	switch {
-	case azureRefuses(target, e.name):
-		step.Blocker, step.Path = true, azureRefusal
-	case available == nil:
-		step.Path = "unknown"
-	case len(versions) == 0:
-		step.Blocker = true
-		step.Path = "Version not offered by the target. Check compatibility and installation."
-	case slices.Contains(versions, e.version):
-		step.Path = "The member lists source version " + e.version + "."
-	default:
-		step.Path = "Verify a supported update path and its timing on a copy. " +
-			"Target versions: " + strings.Join(versions, ", ") + "."
-	}
-	return step
 }
 
 func slotSection(rep Report, opts BriefOptions) SlotSection {
