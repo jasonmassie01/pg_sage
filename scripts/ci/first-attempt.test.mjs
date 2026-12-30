@@ -88,3 +88,55 @@ for (const [name, reports] of [
     assert.ok(!part.includes('continue-on-error'))
   })
 }
+
+test('a terminal test without its run can never count as passed', () => {
+  const result = report([row('start', 'a'), row('pass', 'a', 'TestX'), row('pass', 'a')])
+  const { a } = JSON.parse(result.stdout)
+  assert.equal(a.state, 'incomplete')
+  assert.equal(a.passed, 0)
+  assert.deepEqual(a.unfinished, ['TestX'])
+})
+
+test('every summary checks its package list and writes only a complete file', async () => {
+  const fs = await import('node:fs')
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const dir = fs.mkdtempSync(join(tmpdir(), 'first-attempt-'))
+  const packages = join(dir, 'packages')
+  const output = join(dir, 'first-unit.json')
+  const check = input => spawnSync(process.execPath, [file('first-attempt.mjs'), packages, output],
+    { encoding: 'utf8', input })
+  const read = () => JSON.parse(readFileSync(output, 'utf8'))
+  const stream = [row('start', 'a'), row('run', 'a', 'TestX'),
+    row('pass', 'a', 'TestX'), row('pass', 'a')].join('\n')
+  try {
+    fs.writeFileSync(packages, 'a 1 0\nb 1 0\n')
+    assert.equal(check('{').status, 1)
+    assert.deepEqual(fs.readdirSync(dir), ['packages'])
+    assert.equal(check(stream).status, 0)
+    assert.equal(read().verifiedFirstPass, false)
+    assert.equal(read().packages.a.passed, 1)
+    fs.unlinkSync(output)
+    fs.writeFileSync(packages, 'a 1 0\n')
+    assert.equal(check(stream).status, 0)
+    assert.equal(read().verifiedFirstPass, true)
+  } finally {
+    for (const path of [output, packages]) if (fs.existsSync(path)) fs.unlinkSync(path)
+    fs.rmdirSync(dir)
+  }
+})
+
+test('the reporter uses each inventory and keeps all standard diagnostics', () => {
+  for (const key of ['standard', 'unit', 'integration', 'e2e']) {
+    const run = 'first-attempt.mjs < ../' + key + '.json'
+    const lines = ci.split(run).slice(1)
+    assert.equal(lines.length, key === 'e2e' ? 2 : 1)
+    for (const text of lines) {
+      const command = text.split('\n').slice(0, 2).join(' ')
+      assert.ok(command.includes('../' + key + '.packages'))
+      assert.ok(command.includes('"$RUNNER_TEMP/first-' + key + '.json"'))
+      assert.ok(!command.includes('>'))
+      if (key === 'standard') assert.ok(command.includes('|| status=1'))
+    }
+  }
+})
