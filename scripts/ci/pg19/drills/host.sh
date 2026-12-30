@@ -44,6 +44,8 @@ observer() {
         cmp "$f" "$dest"
         sha256sum "$dest" | awk '{print "DRILL_INPUT", $1, $2}'
     done
+    path_observer scheduled_path_test.go cmd/pg_sage_sidecar
+    path_observer reported_path_test.go internal/api
     "${tool[@]}" version
     timeout -k 5 480 "${tool[@]}" test -c -count=1 -cover -trimpath -p 2 \
         -o "$job/build/read.test" ./internal/drill >"$job/go.log" 2>&1 || result=$?
@@ -92,7 +94,7 @@ compile_api() {
 }
 
 build() {
-    cp "$kit/server.sh" "$kit/copy.sh" "$job/build/"
+    cp "$kit/server.sh" "$kit/copy.sh" "$kit/serve-path.sh" "$job/build/"
     printf 'FROM pgvector/pgvector:pg19@sha256:%s\n' "$digest" >"$job/build/Dockerfile"
     cat >>"$job/build/Dockerfile" <<'RECIPE'
 RUN set -eu; \
@@ -104,7 +106,8 @@ RUN set -eu; \
         test -x "/usr/lib/postgresql/$pg/bin/pg_ctl"; \
         "/usr/lib/postgresql/$pg/bin/postgres" --version; \
     done
-COPY --chmod=0555 read.test api.test schedule.test server.sh copy.sh /opt/drills/
+COPY --chmod=0555 read.test api.test schedule.test /opt/drills/
+COPY --chmod=0555 server.sh copy.sh serve-path.sh /opt/drills/
 USER postgres
 WORKDIR /var/lib/postgresql
 RECIPE
@@ -197,6 +200,63 @@ observe() {
     python3 -B -S "$kit/record.py" "$pg" "$binary" "$out" "$rc" "$pkg" || status=1
 }
 
+path_observer() {
+    local src=$kit/$1.txt target=$2/$1
+    [[ -f $src && ! -L $src && ! -e $target ]]
+    cp -- "$src" "$target"
+    cmp "$src" "$target"
+    sha256sum "$target" | awk '{print "DRILL_INPUT", $1, $2}'
+}
+
+check_path() {
+    local capture=$job/path.stdout rc=0 state
+    pg=19
+    pkg=path
+    binary=$(cd "$job/build" && sha256sum schedule.test api.test serve-path.sh |
+        sha256sum | cut -d ' ' -f 1)
+    [[ $binary =~ ^[a-f0-9]{64}$ && ! -e $capture ]]
+    echo "DRILL_BINARY $pg $pkg $binary"
+    create
+    timeout -k 4 240 "${localdocker[@]}" start -a "$id" \
+        >"$capture" 2>"$job/path.stderr" || rc=$?
+    markers "$capture" "$job/path.stderr"
+    state=$(dock container inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")
+    echo "DRILL_PATH_EXIT $rc $state"
+    retire "$id"
+    if (( rc != 0 )); then
+        grep -E '^DRILL_(PATH_(FAIL|CHECK)|SETUP_FAIL|SCHEDULED|PATH_PASS|COVER) ' \
+            "$capture" "$job/path.stderr" | cut -c1-212 | sed -E 's/^[^:]*://'
+        return 1
+    fi
+    [[ $state == "exited 0" ]]
+    grep -E '^DRILL_(SCHEDULED|PATH_PASS|COVER|OPEN|STOP) ' "$capture"
+    sha256sum "$capture" | awk '{print "DRILL_PATH_CAPTURE", $1}'
+    render_report "$capture"
+}
+
+render_report() {
+    local rc=0 out=$job/page.json log=$job/page.log
+    cd sidecar/web
+    path_observer HostedReportPath.test.jsx src/components
+    timeout -k 5 150 "${isolated[@]}" npm ci --no-fund --no-audit >"$log" 2>&1
+    timeout -k 5 105 "${isolated[@]}" ASTRA_DRILL_CAPTURE="$1" \
+        ./node_modules/.bin/vitest run src/components/HostedReportPath.test.jsx \
+        --reporter=json --outputFile="$out" --maxWorkers=1 --minWorkers=1 >>"$log" 2>&1 || rc=$?
+    if [[ ! -s $out ]]; then
+        echo "DRILL_WEB_ABORT $rc"
+        return 1
+    fi
+    jq -er '.testResults[].assertionResults[] |
+        "DRILL_WEB " + .status + " " + .fullName' "$out"
+    jq -er '.testResults[].assertionResults[] | select(.status=="failed") |
+        .failureMessages[] | split("\n") | .[0:3][] | "DRILL_WEB_ERROR " + .[0:110]' \
+        "$out" || [[ $rc == 0 ]]
+    jq -e '.numPendingTests==0 and .numTodoTests==0 and
+        .numTotalTests==2 and .numPassedTests==2' "$out" >/dev/null
+    [[ $rc == 0 ]]
+    cd "$GITHUB_WORKSPACE"
+}
+
 [[ -z $(containers) && -z $(dock image ls -aq --no-trunc --filter "label=$label") ]]
 trap on_exit EXIT
 trap 'exit 130' INT TERM HUP
@@ -217,5 +277,7 @@ for pg in 19 18 17 14 15 16; do
         observe
     done
 done
+echo "DRILL_MATRIX_DONE $GITHUB_SHA $status"
+check_path
 echo "DRILL_DONE $GITHUB_SHA"
 exit "$status"

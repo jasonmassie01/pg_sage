@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 # shellcheck source=copy.sh
 source /opt/drills/copy.sh
-[[ $# == 3 && ( $3 == drill || $3 == api || $3 == cmd ) ]]
+[[ $# == 3 && ( $3 == drill || $3 == api || $3 == cmd || $3 == path ) ]]
 binary=/opt/drills/read.test
 if [[ $3 == api ]]; then binary=/opt/drills/api.test; fi
 if [[ $3 == cmd ]]; then binary=/opt/drills/schedule.test; fi
@@ -148,7 +148,12 @@ trap setup_failed EXIT
 [[ $# == 3 && $1 =~ ^1[4-9]$ && $2 =~ ^[a-f0-9]{64}$ ]]
 readonly pg=$1
 [[ $HOME == "$root" && $(stat -f -c %T "$root" /tmp) == $'tmpfs\ntmpfs' ]]
-[[ $(sha256sum "$binary") == "$2  $binary" ]]
+if [[ $3 == path ]]; then
+    [[ $(cd /opt/drills && sha256sum schedule.test api.test serve-path.sh |
+        sha256sum | cut -d ' ' -f 1) == "$2" ]]
+else
+    [[ $(sha256sum "$binary") == "$2  $binary" ]]
+fi
 [[ ! -e $primary && ! -L $primary && ! -e $primary_socket && ! -L $primary_socket ]]
 [[ ! -e $backup && ! -L $backup && ! -e /tmp/result.out ]]
 no_copy
@@ -161,6 +166,11 @@ take_backup
 read -r count digest <"$root/source"
 [[ $count == 2003 && $digest =~ ^[a-f0-9]{32}$ ]]
 printf 'DRILL_OPEN %s %s %s\n' "$version" "$cluster" "$digest"
+if [[ $3 == path ]]; then
+    # shellcheck source=serve-path.sh
+    source /opt/drills/serve-path.sh
+    exit 1
+fi
 phase=5
 start_peer
 rc=0
