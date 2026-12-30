@@ -163,12 +163,10 @@ const sequencesSQL = tag + `WITH RECURSIVE page AS MATERIALIZED (
 ` + sequenceFields + orderedSequences + sequenceBindings + sequenceValue +
 	sequenceLimits + sequenceOwners
 
-// The lateral limit keeps catalog lookups keyed by OID even on a fresh restore.
+// Each catalog row is unique by OID. Let PostgreSQL join all selected IDs
+// together instead of repeating the schema and sequence scan for every ID.
 const sequenceLookup = `
-  CROSS JOIN LATERAL (
-    ` + sequenceFields + sequenceFrom + `
-    AND sq.seqrelid = ids.id LIMIT 1
-  ) p`
+  JOIN (` + sequenceFields + sequenceFrom + `) p ON p.seqrelid = ids.id`
 
 // Resolve every binding in the original snapshot before taking sequence locks.
 const sequencePageSQL = tag + `WITH RECURSIVE page AS MATERIALIZED (
