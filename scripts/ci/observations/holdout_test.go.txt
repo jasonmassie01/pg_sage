@@ -1,0 +1,349 @@
+package migration
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+type holdoutCase struct {
+	table, constraint, catalog, state, setup, sql string
+}
+
+// All SQL is constant. Names for catalog lookups are separate bound parameters.
+const (
+	hoR      = "ALTER TABLE ho_store.receipts "
+	hoP      = "ALTER TABLE ho_store.payouts "
+	hoQ      = "ALTER TABLE ho_store.\"Returns\" "
+	hoS      = "ALTER TABLE ho_spare.receipts "
+	hoA      = "ADD CONSTRAINT "
+	hoV      = "VALIDATE CONSTRAINT "
+	hoF      = " FOREIGN KEY (account_id) REFERENCES ho_store.accounts(id)"
+	hoB      = " FOREIGN KEY (original_id) REFERENCES ho_store.invoices(id) NOT VALID"
+	hoD      = " NOT VALID"
+	hoReturn = `ho_store."Returns"`
+)
+
+var holdoutCases = [6][6]holdoutCase{
+	{ // 14
+		{"ho_store.receipts", "paid_total", "c1", "00000",
+			hoR + hoA + "paid_total CHECK (amount >= 0)",
+			hoR + hoV + "paid_total"},
+		{"ho_store.payouts", "billing_account", "f1", "00000",
+			hoP + hoA + "billing_account" + hoF,
+			"ALTER TABLE payouts VALIDATE CONSTRAINT billing_account"},
+		{hoReturn, "return cap", "c0", "00000",
+			hoQ + hoA + `"return cap" CHECK (amount <= 5000) NOT VALID`,
+			hoQ + hoV + `"return cap"`},
+		{"ho_store.payouts", "positive_net", "c0", "23514",
+			hoP + hoA + "positive_net CHECK (amount > 0)" + hoD,
+			hoP + hoV + "positive_net"},
+		{"ho_store.receipts", "imported_invoice", "f0", "23503",
+			hoR + hoA + "imported_invoice" + hoB,
+			hoR + hoV + "imported_invoice"},
+		{"ho_store.receipts", "previous_batch", "-", "42704",
+			hoS + hoA + "previous_batch CHECK (id > 0)",
+			"ALTER TABLE receipts VALIDATE CONSTRAINT previous_batch"},
+	},
+	{ // 15
+		{hoReturn, "RMA.reason", "c1", "00000",
+			hoQ + hoA + `"RMA.reason" CHECK (reason IS NULL OR length(reason) > 0)`,
+			hoQ + hoV + `"RMA.reason"`},
+		{"ho_store.receipts", "settlement", "f1", "00000",
+			hoR + hoA + "settlement" + hoF + " DEFERRABLE INITIALLY IMMEDIATE",
+			hoR + hoV + "SETTLEMENT"},
+		{"ho_store.payouts", "merchant_ref", "f0", "00000",
+			hoP + hoA + "merchant_ref" + hoF + hoD,
+			hoP + hoV + "merchant_ref"},
+		{hoReturn, "return_reason", "c0", "23514",
+			hoQ + hoA + "return_reason CHECK (reason IS NOT NULL)" + hoD,
+			`ALTER TABLE "Returns" VALIDATE CONSTRAINT return_reason`},
+		{"ho_store.payouts", "source doc", "f0", "23503",
+			hoP + hoA + `"source doc"` + hoB,
+			hoP + hoV + `"source doc"`},
+		{"ho_store.receipts", "DailyCap", "-", "42704",
+			hoR + hoA + "dailycap CHECK (amount <= 250)",
+			hoR + hoV + `"DailyCap"`},
+	},
+	{ // 16
+		{"ho_store.payouts", "known_currency", "c1", "00000",
+			hoP + hoA + "known_currency CHECK (currency IN ('USD', 'CAD'))",
+			"alter table ho_store.payouts validate constraint known_currency;"},
+		{hoReturn, "return_origin", "f1", "00000",
+			hoQ + hoA + "return_origin" + hoF + " ON DELETE RESTRICT",
+			hoQ + hoV + "return_origin"},
+		{"ho_store.receipts", "partial_line", "c0", "00000",
+			hoR + hoA + "partial_line CHECK (reason IS NULL OR amount > 0)" + hoD,
+			hoR + hoV + "partial_line"},
+		{"ho_store.receipts", "single_currency", "c0", "23514",
+			hoR + hoA + "single_currency CHECK (currency = 'CAD')" + hoD,
+			"ALTER TABLE ONLY ho_store.receipts VALIDATE CONSTRAINT single_currency"},
+		{hoReturn, "legacy_invoice", "f0", "23503",
+			hoQ + hoA + "legacy_invoice" + hoB,
+			hoQ + hoV + "legacy_invoice"},
+		{"ho_store.payouts", "reconcile", "-", "42704",
+			hoR + hoA + "reconcile CHECK (account_id > 0)",
+			hoP + hoV + "reconcile"},
+	},
+	{ // 17
+		{"ho_spare.receipts", "retired_items", "c1", "00000",
+			hoS + hoA + "retired_items CHECK (amount BETWEEN 0 AND 50)",
+			hoS + hoV + "retired_items"},
+		{"ho_store.payouts", "Funding Account", "f1", "00000",
+			hoP + hoA + `"Funding Account"` + hoF + " ON UPDATE CASCADE",
+			hoP + hoV + `"Funding Account"`},
+		{hoReturn, "credit_account", "f0", "00000",
+			hoQ + hoA + "credit_account" + hoF + hoD,
+			hoQ + hoV + "credit_account"},
+		{"ho_store.receipts", "paid_in_full", "c0", "23514",
+			hoR + hoA + "paid_in_full CHECK (amount > 0 OR reason IS NOT NULL)" + hoD,
+			hoR + hoV + "paid_in_full"},
+		{"ho_spare.receipts", "staging_source", "f0", "23503",
+			hoS + hoA + "staging_source" + hoB,
+			hoS + hoV + "staging_source"},
+		{hoReturn, "archived", "-", "42704",
+			hoQ + hoA + "archived_v2 CHECK (id > 0)",
+			hoQ + hoV + "archived"},
+	},
+	{ // 18
+		{"ho_store.receipts", "currency_present", "n1", "00000",
+			hoR + hoA + "currency_present NOT NULL currency",
+			hoR + hoV + "currency_present"},
+		{"ho_store.payouts", "min-size", "c1", "00000",
+			hoP + hoA + `"min-size" CHECK (length(currency) = 3)`,
+			hoP + hoV + `"min-size"`},
+		{hoReturn, "return_account_ref", "n0", "00000",
+			hoQ + hoA + "return_account_ref NOT NULL account_id" + hoD,
+			hoQ + hoV + "return_account_ref"},
+		{"ho_store.payouts", "memo_required", "n0", "23502",
+			hoP + hoA + "memo_required NOT NULL reason" + hoD,
+			hoP + hoV + "memo_required"},
+		{"ho_store.receipts", "invoice_link", "f0", "23503",
+			hoR + hoA + "invoice_link" + hoB,
+			"ALTER TABLE receipts VALIDATE CONSTRAINT invoice_link;"},
+		{"ho_spare.receipts", "arch_currency", "-", "42704",
+			hoR + hoA + "arch_currency NOT NULL currency",
+			hoS + hoV + "arch_currency"},
+	},
+	{ // 19
+		{hoReturn, "Amount required", "n1", "00000",
+			hoQ + hoA + `"Amount required" NOT NULL amount`,
+			hoQ + hoV + `"Amount required"`},
+		{"ho_spare.receipts", "import_link", "f1", "00000",
+			hoS + hoA + "import_link" + hoF,
+			hoS + hoV + "import_link"},
+		{"ho_store.payouts", "nonnegative_batch", "c0", "00000",
+			hoP + hoA + "nonnegative_batch CHECK (amount >= 0 AND id > 0)" + hoD,
+			hoP + hoV + "nonnegative_batch"},
+		{"ho_store.receipts", "invoice_note", "n0", "23502",
+			hoR + hoA + "invoice_note NOT NULL reason" + hoD,
+			hoR + hoV + "invoice_note"},
+		{hoReturn, "return_value", "c0", "23514",
+			hoQ + hoA + "return_value CHECK (currency <> 'USD' OR amount > 30)" + hoD,
+			hoQ + hoV + "return_value"},
+		{"ho_store.payouts", "fees_current", "-", "42704",
+			hoP + hoA + "fees_previous CHECK (amount >= 0)",
+			"ALTER TABLE payouts VALIDATE CONSTRAINT fees_current;"},
+	},
+}
+
+const holdoutSetup = `
+CREATE SCHEMA ho_store;
+CREATE SCHEMA ho_spare;
+SET LOCAL search_path TO ho_store, ho_spare, pg_catalog;
+SET LOCAL lock_timeout = '750ms';
+SET LOCAL statement_timeout = '3s';
+CREATE TABLE accounts (id integer PRIMARY KEY);
+CREATE TABLE invoices (id integer PRIMARY KEY);
+INSERT INTO accounts VALUES (10), (20);
+INSERT INTO invoices VALUES (51);
+CREATE TABLE receipts (
+    id integer PRIMARY KEY,
+    account_id integer, original_id integer, amount numeric, currency text, reason text
+);
+INSERT INTO receipts VALUES (1, 10, 51, 25, 'USD', 'exchange'), (2, 20, 52, 0, 'CAD', NULL);
+CREATE TABLE payouts (LIKE receipts);
+CREATE TABLE "Returns" (LIKE receipts);
+CREATE TABLE ho_spare.receipts (LIKE receipts);
+INSERT INTO payouts SELECT * FROM receipts;
+INSERT INTO "Returns" SELECT * FROM receipts;
+INSERT INTO ho_spare.receipts SELECT * FROM receipts;`
+
+const holdoutSnapshot = `
+WITH ns AS (
+  SELECT oid FROM pg_namespace WHERE nspname IN ('ho_store','ho_spare')
+), rel AS (
+  SELECT c.* FROM pg_class c WHERE c.relnamespace IN (SELECT oid FROM ns)
+)
+SELECT jsonb_build_array(
+  ARRAY(SELECT to_jsonb(c) FROM rel c ORDER BY c.oid),
+  ARRAY(SELECT to_jsonb(a) FROM pg_attribute a WHERE a.attrelid IN (SELECT oid FROM rel)
+        ORDER BY a.attrelid, a.attnum),
+  ARRAY(SELECT to_jsonb(k) FROM pg_constraint k WHERE k.connamespace IN (SELECT oid FROM ns)
+        ORDER BY k.oid),
+  ARRAY(SELECT to_jsonb(i) FROM pg_index i WHERE i.indrelid IN (SELECT oid FROM rel)
+        ORDER BY i.indexrelid),
+  ARRAY(SELECT to_jsonb(t) FROM pg_trigger t WHERE t.tgrelid IN (SELECT oid FROM rel)
+        ORDER BY t.oid),
+  ARRAY(SELECT to_jsonb(r) FROM ho_store.receipts r ORDER BY r.id),
+  ARRAY(SELECT to_jsonb(r) FROM ho_spare.receipts r ORDER BY r.id),
+  ARRAY(SELECT to_jsonb(r) FROM ho_store.payouts r ORDER BY r.id),
+  ARRAY(SELECT to_jsonb(r) FROM ho_store."Returns" r ORDER BY r.id),
+  ARRAY(SELECT id FROM ho_store.accounts ORDER BY id),
+  ARRAY(SELECT id FROM ho_store.invoices ORDER BY id),
+  current_setting('search_path'), current_setting('statement_timeout'),
+  current_setting('lock_timeout')
+)::text,
+COALESCE((SELECT contype::text || CASE WHEN convalidated THEN '1' ELSE '0' END
+          FROM pg_constraint WHERE conrelid=$1::text::regclass AND conname=$2::name), '-')`
+
+type holdoutWitness struct {
+	snapshot, catalog string
+}
+
+type holdoutScore struct {
+	ID         string `json:"id"`
+	Server     int    `json:"server"`
+	Catalog    string `json:"catalog"`
+	Native     string `json:"native"`
+	Verdict    string `json:"verdict"`
+	Known      bool   `json:"known"`
+	Hazards    int    `json:"hazards"`
+	SideEffect bool   `json:"side_effect"`
+	FalseSafe  bool   `json:"false_safe"`
+	Unproven   bool   `json:"unproven"`
+	Needless   bool   `json:"needless"`
+	GoodClear  bool   `json:"good_clear"`
+	Warning    bool   `json:"warning"`
+}
+
+func holdoutCode(t *testing.T, phase string, err error) string {
+	t.Helper()
+	if err == nil {
+		return "00000"
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code
+	}
+	t.Fatalf("%s failed with %T", phase, err)
+	return ""
+}
+
+func holdoutCheck(t *testing.T, phase string, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("%s failed with SQLSTATE %s", phase, holdoutCode(t, phase, err))
+	}
+}
+
+func holdoutSQL(t *testing.T, ctx context.Context, tx pgx.Tx, sql string) {
+	t.Helper()
+	_, err := tx.Exec(ctx, sql)
+	holdoutCheck(t, "fixture or savepoint", err)
+}
+
+func (c holdoutCase) read(t *testing.T, ctx context.Context, tx pgx.Tx) holdoutWitness {
+	t.Helper()
+	var w holdoutWitness
+	row := tx.QueryRow(ctx, holdoutSnapshot, c.table, c.constraint)
+	holdoutCheck(t, "catalog snapshot", row.Scan(&w.snapshot, &w.catalog))
+	return w
+}
+
+func (c holdoutCase) native(t *testing.T, ctx context.Context, tx pgx.Tx) string {
+	t.Helper()
+	holdoutSQL(t, ctx, tx, "SAVEPOINT native_trial")
+	_, err := tx.Exec(ctx, c.sql)
+	state := holdoutCode(t, "native validation", err)
+	if state != c.state {
+		t.Fatalf("native validation returned SQLSTATE %s, expected %s", state, c.state)
+	}
+	if err == nil {
+		got := c.read(t, ctx, tx).catalog
+		if got != c.catalog[:1]+"1" {
+			t.Fatalf("successful validation left catalog %q", got)
+		}
+	}
+	holdoutSQL(t, ctx, tx, "ROLLBACK TO native_trial")
+	return state
+}
+
+func (c holdoutCase) observe(t *testing.T, ctx context.Context, tx pgx.Tx, s *holdoutScore) {
+	t.Helper()
+	holdoutSQL(t, ctx, tx, holdoutSetup)
+	holdoutSQL(t, ctx, tx, c.setup)
+	before := c.read(t, ctx, tx)
+	if before.catalog != c.catalog {
+		t.Fatalf("%s wrong catalog state %q, expected %q", s.ID, before.catalog, c.catalog)
+	}
+	s.Catalog = before.catalog
+	holdoutSQL(t, ctx, tx, "SAVEPOINT advice")
+	rep, err := Review(ctx, tx, c.sql, ReviewOptions{})
+	holdoutCheck(t, "connected review", err)
+	if rep.Static || rep.PGVersion != s.Server || len(rep.Statements) != 1 {
+		t.Fatalf("%s wrong mode, server or statement count", s.ID)
+	}
+	st, v := rep.Statements[0], rep.Verdict
+	if st.Index != 1 || st.Verdict != v ||
+		(v != VerdictSafe && v != VerdictReview && v != VerdictRisky) {
+		t.Fatalf("%s malformed verdict", s.ID)
+	}
+	s.Known, s.Hazards, s.Verdict = st.Status == StatementKnown, len(st.Hazards), rep.Verdict
+	s.SideEffect = before != c.read(t, ctx, tx)
+	holdoutSQL(t, ctx, tx, "ROLLBACK TO advice")
+	if before != c.read(t, ctx, tx) {
+		t.Fatalf("%s failed to restore pre-review state", s.ID)
+	}
+	s.Native = c.native(t, ctx, tx)
+	if before != c.read(t, ctx, tx) {
+		t.Fatalf("%s failed to restore native state", s.ID)
+	}
+	safe, accepted := s.Verdict == VerdictSafe, s.Native == "00000"
+	proven := accepted && len(s.Catalog) == 2 && s.Catalog[1] == '1'
+	s.FalseSafe = safe && !accepted
+	s.Unproven = safe && accepted && !proven
+	s.Needless = !safe && proven
+	s.GoodClear = safe && proven && s.Known && !s.SideEffect
+	s.Warning = !safe && accepted
+}
+
+// Each major gets a disjoint set. Serial cases intentionally share fixture names.
+// No concurrent test is needed for this read-only, single-session comparison.
+func TestCatalogHoldout(t *testing.T) {
+	pool, ctx := requireDB(t)
+	var version int
+	err := pool.QueryRow(ctx, "SELECT current_setting('server_version_num')::int").Scan(&version)
+	holdoutCheck(t, "server version", err)
+	major := version / 10000
+	if major < 14 || major > 19 {
+		t.Fatalf("unexpected server version %d", version)
+	}
+	const clean = `SELECT to_regnamespace('ho_store') IS NULL
+		AND to_regnamespace('ho_spare') IS NULL`
+	for i, c := range holdoutCases[major-14] {
+		s := holdoutScore{ID: fmt.Sprintf("%d-%02d", major, i+1), Server: version}
+		func() {
+			tx, err := pool.Begin(ctx)
+			holdoutCheck(t, "begin", err)
+			defer func() { holdoutCheck(t, "outer rollback", tx.Rollback(ctx)) }()
+			c.observe(t, ctx, tx, &s)
+		}()
+		var gone bool
+		holdoutCheck(t, "schema rollback", pool.QueryRow(ctx, clean).Scan(&gone))
+		if !gone {
+			t.Fatalf("%s fixture still present after rollback", s.ID)
+		}
+		data, err := json.Marshal(s)
+		if err != nil {
+			t.Fatalf("encode %s outcome: %v", s.ID, err)
+		}
+		t.Logf("CATALOG_HOLDOUT %s", data)
+	}
+	t.Logf("CATALOG_COMPLETE %d 6", version)
+}
