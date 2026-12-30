@@ -201,7 +201,11 @@ function visible(data, count) {
     expect(panel).toHaveTextContent(item.reason)
   }
   for (const check of missing) {
-    expect(within(panel).getByText('Not checked: ' + check)).toBeVisible()
+    // A partial settings result can already have confirmed evidence.
+    const partial = check === 'U6' && data.settings.incomplete && data.settings.total > 0
+    const prefix = partial ? 'Incomplete: ' : 'Not checked: '
+    expect(within(panel).getByText(prefix + check)).toBeVisible()
+    if (partial) expect(panel).not.toHaveTextContent('Not checked: U6')
   }
   if (!items.some(item => item.check === 'U6')) {
     expect(within(panel).queryByText(storedTitle)).toBeNull()

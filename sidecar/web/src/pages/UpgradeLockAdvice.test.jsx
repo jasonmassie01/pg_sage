@@ -164,7 +164,11 @@ async function accepted(data, count = 1) {
     expect(panel).toHaveTextContent(item.reason)
     expect(group('Steps')).toHaveTextContent('(' + item.total + ')')
   }
-  if (data.settings.incomplete) expect(panel).toHaveTextContent('Not checked: U6')
+  if (data.settings.incomplete) {
+    expect(data.settings.total).toBeGreaterThan(0)
+    expect(panel).toHaveTextContent('Incomplete: U6')
+    expect(panel).not.toHaveTextContent('Not checked: U6')
+  }
   if (item || data.settings.incomplete) expect(document.body).not.toHaveTextContent(/no blockers/i)
   else expect(panel).toHaveTextContent(/nothing found that blocks it/i)
   expect(panel).not.toHaveTextContent(lock)
