@@ -27,9 +27,8 @@ func NewLLMPlanNarrator(
 
 const planNarrativeSystem = `You are a PostgreSQL performance expert. A query's ` +
 	`plan or runtime changed. Keep estimates distinct from timings. Explain ` +
-	`the most likely cause(s) of the plan change (e.g. stale statistics, data growth, ` +
-	`a dropped or newly-created index, a parameter change, or a planner cost ` +
-	`mis-estimate) and the single best next step. Be specific to the evidence given. ` +
+	`the observed difference and the single best next check. Label possible causes as ` +
+	`uncertain. Do not infer a plan change or measured slowdown without evidence. ` +
 	`No markdown. Output only the explanation. ` + llm.UntrustedDataRule
 
 // Narrate enriches each plan_regression finding with an LLM narrative in
@@ -83,6 +82,9 @@ func buildPlanNarrativePrompt(f Finding) string {
 	if ratio := planDetailFloat(d, "cost_ratio"); ratio > 0 {
 		fmt.Fprintf(&b, "Estimated cost ratio: %.1fx (from %.0f to %.0f)\n",
 			ratio, planDetailFloat(d, "previous_cost"), planDetailFloat(d, "current_cost"))
+	}
+	if changed, ok := d["plan_changed"].(bool); ok && !changed {
+		b.WriteString("Plan shape stayed the same.\n")
 	}
 	if nc := planDetailStrings(d, "node_changes"); len(nc) > 0 {
 		fmt.Fprintf(&b, "Plan node changes:\n%s\n",
