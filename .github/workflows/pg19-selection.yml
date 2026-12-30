@@ -55,3 +55,31 @@ jobs:
           echo "LINK_COMPONENT status=$status"
           node ../../scripts/ci/pg19/brief-links.mjs "$RUNNER_TEMP/page.json" || status=1
           exit "$status"
+
+  address:
+    if: >-
+      github.repository == 'jasonmassie01/pg_sage' &&
+      github.event.repository.visibility == 'public' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: candidate
+          sparse-checkout: |
+            sidecar/web
+            scripts/ci/pg19
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 8a649c66f94b6d1bc0e949c3984781f1597f5b65
+          path: control
+          sparse-checkout: sidecar/web
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run the old shell and the candidate through the same Chromium actions
+        shell: bash
+        run: bash candidate/scripts/ci/pg19/address-browser/host.sh
