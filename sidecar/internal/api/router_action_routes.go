@@ -15,6 +15,12 @@ func registerActionRoutes(
 	deps *ActionDeps, mgr *fleet.DatabaseManager,
 ) {
 	registerPendingActionRoutes(mux, deps)
+	target := deps.Fleet
+	if target == nil {
+		target = mgr
+	}
+	routeDB(mux, "POST "+validationPath, gateOperator, bodyDatabase,
+		validationHandler(liveValidation(target)))
 
 	switch {
 	case deps.Store != nil && deps.Executor != nil:
