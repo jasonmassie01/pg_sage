@@ -25,10 +25,37 @@ function historyURL(database) {
   return `/api/v1/databases/${encodeURIComponent(database)}/restore-drills?limit=20`
 }
 
-function LastDrill({ drill, priorPass }) {
+// The API reads latest and last_pass separately. A drill can finish between those reads.
+function samePass(latest, shown, database) {
+  if (latest?.passed !== true || shown?.passed !== true) return false
+  if (latest.failure || shown.failure) return false
+  if (latest.database !== database || shown.database !== database) return false
+  if (!Number.isSafeInteger(latest.id) || latest.id <= 0 || latest.id !== shown.id) return false
+  const times = [latest.requested_at, latest.finished_at]
+  if (latest.recovery_point != null) times.push(latest.recovery_point)
+  if (times.some(t => typeof t !== 'string' || !Number.isFinite(Date.parse(t)))) return false
+  if (Date.parse(latest.requested_at) > Date.parse(latest.finished_at)) return false
+  const durations = [latest.rto_seconds, latest.rpo_seconds]
+  if (durations.some(n => n != null && (!Number.isFinite(n) || n < 0))) return false
+  return ['requested_at', 'finished_at', 'recovery_point', 'rto_seconds', 'rpo_seconds', 'kind',
+    'provider', 'rpo_reason']
+    .every(key => latest[key] === shown[key])
+}
+
+function displayStatus(data, database, shown, stale) {
+  if (data?.latest?.passed === false) return STATUS.failed
+  if (typeof data?.status !== 'string' || !Object.hasOwn(STATUS, data.status)) return STATUS.unknown
+  if (data.status !== 'passed') return STATUS[data.status]
+  if (stale) return STATUS.stale
+  return data.database === database && samePass(data.latest, shown, database)
+    ? STATUS.passed : STATUS.unknown
+}
+
+function LastDrill({ drill, priorPass, summary }) {
   if (!drill) return null
   return (
     <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+      {summary && <p className="basis-full">{summary}</p>}
       <span data-testid="recoverability-last">
         {priorPass ? 'Last pass' : 'Last drill'} <TimeAgo timestamp={drill.finished_at} />
         {' '}({drill.passed ? 'passed' : 'failed'}, {drill.kind || 'unknown kind'} on
@@ -36,6 +63,7 @@ function LastDrill({ drill, priorPass }) {
       </span>
       <span data-testid="recoverability-rpo">
         RPO {formatDuration(drill.rpo_seconds)}
+        {summary && <span style={muted}> (time from the write marker to the backup)</span>}
         {drill.rpo_seconds == null && drill.rpo_reason
           ? <span style={muted}> ({drill.rpo_reason})</span> : null}
       </span>
@@ -83,7 +111,7 @@ function StatusReason({ data }) {
   return <div className="text-sm" style={muted}>{data.reason}</div>
 }
 
-function PanelBody({ data, database }) {
+function PanelBody({ data, database, stale }) {
   if ([data, data?.latest, data?.last_pass].some(row =>
     row?.database != null && row.database !== database)) {
     return <p role="alert" className="text-sm">
@@ -92,9 +120,11 @@ function PanelBody({ data, database }) {
   }
   const latest = data?.latest
   const failed = latest?.passed === false
-  const status = failed ? STATUS.failed : STATUS[data?.status] || STATUS.unknown
-  const priorPass = Boolean(failed && data?.last_pass?.passed)
+  const priorPass = failed && data?.last_pass?.passed === true
   const shown = priorPass || data?.status === 'passed' ? data?.last_pass || latest : latest
+  const status = displayStatus(data, database, shown, stale)
+  const summary = status === STATUS.passed && typeof latest.recovery_summary === 'string'
+    ? latest.recovery_summary.trim() : ''
   return (
     <div className="space-y-2">
       <div className="flex items-center gap-2">
@@ -114,7 +144,7 @@ function PanelBody({ data, database }) {
         Resolve the latest failure and test a new copy
         before relying on recovery.
       </p>}
-      <LastDrill drill={shown} priorPass={priorPass} />
+      <LastDrill drill={shown} priorPass={priorPass} summary={summary} />
       <IsolationLine isolation={data?.isolation} />
       {data?.next_full_copy_cost_label && (
         <div data-testid="recoverability-cost" className="text-xs" style={muted}>
@@ -129,12 +159,13 @@ function PanelBody({ data, database }) {
 export function RecoverabilityPanel({ database }) {
   const query = useAPI(historyURL(database), 60000)
   if (!historyURL(database)) return null
+  const stale = query.stale || Boolean(query.error)
   return (
     <section data-testid="recoverability" className="rounded p-4 space-y-3"
       style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}>
       <h2 className="text-base font-semibold">Recoverability</h2>
       <QueryState query={query} skeleton={<LoadingSpinner />}>
-        {data => <PanelBody data={data} database={database} />}
+        {data => <PanelBody data={data} database={database} stale={stale} />}
       </QueryState>
     </section>
   )
