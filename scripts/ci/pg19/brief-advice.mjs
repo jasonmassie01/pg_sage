@@ -4,7 +4,10 @@ import { stripVTControlCharacters } from 'node:util'
 
 const read = path => JSON.parse(readFileSync(path, 'utf8'))
 const data = read(process.argv[2])
-const expected = new Map([['UpgradeLockAdvice.test.jsx', 28], ['UpgradeMethods.test.jsx', 31]])
+const expected = new Map([
+  ['UpgradeLockAdvice.test.jsx', 28], ['UpgradeMethods.test.jsx', 31],
+  ['UpgradeLockAction.test.jsx', 63],
+])
 const names = new Set()
 const tags = new Set()
 let valid = true
@@ -19,6 +22,10 @@ for (const suite of data.testResults) {
     console.log('SAY_UI ' + JSON.stringify({ file, title, status, issue }))
     if (file === 'UpgradeLockAdvice.test.jsx') {
       if (!/^L(0[1-9]|1[0-9]|2[0-8]) /.test(title)) valid = false
+      tags.add(title.slice(0, 3))
+    }
+    if (file === 'UpgradeLockAction.test.jsx') {
+      if (!/^(A[0-2]\d|M(0[1-9]|1[0-9]|2[0-4])|C0[1-6]|B0[1-3]) /.test(title)) valid = false
       tags.add(title.slice(0, 3))
     }
     if (!title || names.has(title) || status !== 'passed') valid = false
@@ -36,6 +43,6 @@ const result = {
   skipped: data.numPendingTests, todo: data.numTodoTests, total: data.numTotalTests, coverage,
 }
 console.log('SAY_SUMMARY ' + JSON.stringify(result))
-if (!data.success || expected.size || tags.size !== 28 || names.size !== 59 || !valid ||
-    result.passed !== 59 || result.total !== 59 || result.skipped || result.todo ||
+if (!data.success || expected.size || tags.size !== 91 || names.size !== 122 || !valid ||
+    result.passed !== 122 || result.total !== 122 || result.skipped || result.todo ||
     result.failed || Object.keys(coverage).length !== 3) process.exitCode = 1

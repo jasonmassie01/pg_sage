@@ -39,7 +39,7 @@ jobs:
           out=$RUNNER_TEMP/advice
           result=0
           go test -count=1 -json -cover -coverprofile="$out.cover" -timeout 2m -p 2 \
-            -run '^Test(LockSetting|PG19LockBrief|NewBrief_|BriefHash_)' \
+            -run '^Test(LockSetting|PG19LockBrief|PG19LockGap|NewBrief_|BriefHash_)' \
             ./internal/upgradecheck | tee "$out.json" || result=$?
           if grep -E 'SKIP|TODO|PENDING' "$out.json"; then result=1; fi
           if [[ -s "$out.cover" ]]; then
@@ -80,7 +80,8 @@ jobs:
             --coverage.include=src/pages/UpgradeSettingsCheck.js \
             --coverage.include=src/pages/UpgradePage.jsx \
             --coverage.include=src/pages/UpgradeSettings.jsx \
-            src/pages/UpgradeLockAdvice.test.jsx src/pages/UpgradeMethods.test.jsx || status=$?
+            src/pages/UpgradeLockAdvice.test.jsx src/pages/UpgradeMethods.test.jsx \
+            src/pages/UpgradeLockAction.test.jsx || status=$?
           echo "SAY_COMPONENT status=$status"
           node ../../scripts/ci/pg19/brief-advice.mjs "$RUNNER_TEMP/page.json" || status=1
           exit "$status"
