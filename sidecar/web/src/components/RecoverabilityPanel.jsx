@@ -194,7 +194,8 @@ export function RecoverabilityPanel({ database }) {
 // FleetRecoverabilityLine is the fleet overview's one line; it renders
 // nothing until a well-formed count arrives.
 export function FleetRecoverabilityLine() {
-  const { data } = useAPI('/api/v1/fleet/recoverability', 60000)
+  const { data, error, stale } = useAPI('/api/v1/fleet/recoverability', 60000)
+  if (error || stale) return null
   if (!Number.isInteger(data?.total) || !Number.isInteger(data?.passed)) return null
   const noun = data.total === 1 ? 'database' : 'databases'
   const days = Number.isInteger(data.window_days) ? data.window_days : 35

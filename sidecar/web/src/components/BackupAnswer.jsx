@@ -152,9 +152,9 @@ function useBackup(database) {
   const [receipt, record] = useState(null)
   const current = data => receipt && receipt.basis === data ? receipt.row : data
   const url = '/api/v1/databases/' + encodeURIComponent(database) + '/backup'
-  const query = useAPI(url, data => current(data)?.running ? 5000 : 0, uncachedGet)
+  const query = useAPI(url, data => current(data)?.running ? 5000 : 60000, uncachedGet)
   const result = current(query.data)
-  const row = validAnswer(result, database) ? result : null
+  const row = !query.error && !query.stale && validAnswer(result, database) ? result : null
   const update = saved => record({ basis: query.data, row: saved })
   const [error, fail] = useState('')
   const [busy, mark] = useState(false)
