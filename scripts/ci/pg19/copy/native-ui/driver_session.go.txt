@@ -37,11 +37,52 @@ type identity struct {
 	Span       [2]int64 `json:"span"`
 }
 
-func (c *cluster) openSession(parent context.Context, db string, write bool) (*session, error) {
+func (c *cluster) mixedSource() bool {
+	return c == c.lab.source && c.side == "source" && c.lab.arm == "native" &&
+		c.major >= 14 && c.major <= 18 && c.port == 56078 && c.path == root+"/source" &&
+		labDB == "astra_operator_source"
+}
+
+// Consume one attempt before connecting. A failed or ambiguous write is never retried.
+func (c *cluster) claimDefault(op string) bool {
+	s := c.lab
+	a := &s.audit
+	if !c.mixedSource() || !s.prepared || s.recovering || s.broken != nil || s.overflow ||
+		c.database == 0 || c.id == "" || c.postmaster <= 0 || c.previous != 0 ||
+		a.blankStage != "" || !hstoreVersion.MatchString(a.sourceOffer) {
+		return false
+	}
+	switch op {
+	case "set":
+		if s.stage != "seed" || c.defaultAttempt != "" || c.planted != nil ||
+			s.calls != 0 || s.api != nil || a.last != "" || a.stored != nil || len(a.seen) != 0 {
+			return false
+		}
+	case "reset":
+		api := s.api
+		if s.stage != "preflight" || c.defaultAttempt != "set" || c.planted == nil ||
+			c.planted.ID != c.id || c.planted.OID != c.database || s.calls != 1 ||
+			api == nil || api.who != "source" || !api.reaped || api.wait != nil ||
+			api.cmd == nil || api.cmd.ProcessState == nil || !api.cmd.ProcessState.Success() ||
+			a.last != "stored" || len(a.seen) != 2 || a.stored == nil || !a.validSave(a.stored) {
+			return false
+		}
+	default:
+		return false
+	}
+	c.defaultAttempt = op
+	return true
+}
+
+func (c *cluster) openSession(parent context.Context, db string, seed bool, op string) (
+	*session, error,
+) {
 	if c.uncertain() || !c.running || (db != labDB && db != "postgres") ||
-		(write && (c != c.lab.source || c.lab.prepared || c.lab.stage != "seed")) {
+		(seed && (c != c.lab.source || c.lab.prepared || c.lab.stage != "seed" || op != "")) ||
+		(op != "" && (db != labDB || !c.claimDefault(op))) {
 		return nil, c.distrust()
 	}
+	write := seed || op != ""
 	begin := micros()
 	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
@@ -117,11 +158,15 @@ func (c *cluster) identity(ctx context.Context, conn *pgx.Conn, db string, ro bo
 
 func (c *cluster) using(ctx context.Context, name string, seed bool,
 	f func(*pgx.Conn) error) error {
-	s, err := c.openSession(ctx, name, seed)
+	s, err := c.openSession(ctx, name, seed, "")
 	if err != nil {
 		return err
 	}
-	result := f(s.conn)
+	return c.closeSession(s, f(s.conn))
+}
+
+func (c *cluster) closeSession(s *session, result error) error {
+	var err error
 	begin := micros()
 	if c.uncertain() {
 		err = s.conn.PgConn().Conn().Close()

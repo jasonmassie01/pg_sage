@@ -30,6 +30,9 @@ func (s *study) runCase(ctx context.Context) error {
 	if err := s.source.seed(ctx); err != nil {
 		return err
 	}
+	if err := s.source.changeDefault(ctx, "set"); err != nil {
+		return err
+	}
 	if err := s.source.truth(ctx, "baseline"); err != nil {
 		return err
 	}
@@ -38,6 +41,9 @@ func (s *study) runCase(ctx context.Context) error {
 		return err
 	}
 	if err := s.source.truth(ctx, "stored"); err != nil {
+		return err
+	}
+	if err := s.source.changeDefault(ctx, "reset"); err != nil {
 		return err
 	}
 	if err := s.source.stop(ctx); err != nil {

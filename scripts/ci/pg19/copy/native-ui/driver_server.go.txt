@@ -21,6 +21,8 @@ type cluster struct {
 	running              bool
 	postmaster, previous int64
 	database             uint32
+	defaultAttempt       string
+	planted              *defaultReceipt
 }
 
 func newCluster(s *study, major int, side string, port int) *cluster {
@@ -123,6 +125,12 @@ autovacuum_max_workers = 3
 max_parallel_workers_per_gather = 0
 track_counts = on
 `, socket, c.port)
+	if c == c.lab.source {
+		if !c.mixedSource() {
+			return c.distrust()
+		}
+		config += "max_locks_per_transaction = 96\n"
+	}
 	f, err := os.OpenFile(c.path+"/postgresql.conf", os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		return err

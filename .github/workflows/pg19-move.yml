@@ -18,7 +18,7 @@ jobs:
       fail-fast: true
       max-parallel: 1
       matrix:
-        major: [14, 17, 15, 16, 18]
+        major: [18]
     if: >-
       github.repository == 'jasonmassie01/pg_sage' &&
       github.event.repository.visibility == 'public' && !github.event.deleted

@@ -3,9 +3,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -120,6 +122,113 @@ func (c *cluster) seed(ctx context.Context) error {
 		err = ctx.Err()
 	}
 	return c.lab.record("write", c.side, begin, r, err)
+}
+
+type defaultReading struct {
+	PID        int32  `json:"pid"`
+	Count      int64  `json:"count"`
+	Source     string `json:"source"`
+	Value      string `json:"value"`
+	LockSource string `json:"lock_source"`
+	LockValue  string `json:"lock_value"`
+}
+
+type defaultReceipt struct {
+	ID       string         `json:"id"`
+	Database string         `json:"database"`
+	OID      uint32         `json:"oid"`
+	Op       string         `json:"op"`
+	Tag      string         `json:"tag"`
+	Rows     int64          `json:"rows"`
+	Before   defaultReading `json:"before"`
+	After    defaultReading `json:"after"`
+}
+
+// Count every stored row for this database and reject additional settings in the same row.
+const readDefaultSQL = `SELECT pg_catalog.pg_backend_pid(), d.n, d.exact,
+    e.source, e.setting, l.source, l.setting
+    FROM pg_catalog.pg_settings e CROSS JOIN pg_catalog.pg_settings l
+    CROSS JOIN (
+        SELECT count(*) AS n, count(*) = count(*) FILTER (
+            WHERE setrole = 0 AND setconfig = ARRAY['escape_string_warning=on']
+        ) AS exact
+        FROM pg_catalog.pg_db_role_setting WHERE setdatabase = $1
+    ) d
+    WHERE e.name = 'escape_string_warning' AND l.name = 'max_locks_per_transaction'`
+
+func (c *cluster) readDefault(ctx context.Context, q *pgx.Conn, r *defaultReading,
+	planted bool) error {
+	var exact bool
+	err := q.QueryRow(ctx, readDefaultSQL, c.database).Scan(&r.PID, &r.Count, &exact,
+		&r.Source, &r.Value, &r.LockSource, &r.LockValue)
+	if err != nil {
+		return fmt.Errorf("read source settings: %w", err)
+	}
+	if r.PID <= 0 || uint32(r.PID) != q.PgConn().PID() {
+		return c.distrust()
+	}
+	if p := c.planted; p != nil && (p.Before.PID == r.PID || p.After.PID == r.PID) {
+		return fmt.Errorf("reused setting session: %w", observationFailed)
+	}
+	count, source := int64(0), "default"
+	if planted {
+		count, source = 1, "database"
+	}
+	if !exact || r.Count != count || r.Source != source || r.Value != "on" ||
+		r.LockSource != "configuration file" || r.LockValue != "96" {
+		return fmt.Errorf("unexpected source settings: %w", observationFailed)
+	}
+	return nil
+}
+
+const setWarningSQL = "ALTER DATABASE astra_operator_source SET escape_string_warning TO on"
+const resetWarningSQL = "ALTER DATABASE astra_operator_source RESET escape_string_warning"
+
+func (c *cluster) writeDefault(parent context.Context, r *defaultReceipt) error {
+	if r.Op != "set" && r.Op != "reset" {
+		return fmt.Errorf("unknown fixture operation: %w", observationFailed)
+	}
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	s, err := c.openSession(ctx, labDB, false, r.Op)
+	if err != nil {
+		return err
+	}
+	err = c.readDefault(ctx, s.conn, &r.Before, r.Op == "reset")
+	if err == nil {
+		var tag pgconn.CommandTag
+		if r.Op == "set" {
+			tag, err = s.conn.Exec(ctx, setWarningSQL)
+		} else {
+			tag, err = s.conn.Exec(ctx, resetWarningSQL)
+		}
+		r.Tag, r.Rows = tag.String(), tag.RowsAffected()
+		if err == nil && (r.Tag != "ALTER DATABASE" || r.Rows != 0) {
+			err = fmt.Errorf("unexpected default command tag: %w", observationFailed)
+		}
+	}
+	return errors.Join(c.closeSession(s, err), ctx.Err())
+}
+
+func (c *cluster) changeDefault(parent context.Context, op string) error {
+	begin := micros()
+	r := defaultReceipt{ID: c.id, Database: labDB, OID: c.database, Op: op}
+	err := c.writeDefault(parent, &r)
+	if err == nil {
+		ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+		defer cancel()
+		err = c.using(ctx, labDB, false, func(q *pgx.Conn) error {
+			return c.readDefault(ctx, q, &r.After, op == "set")
+		})
+		err = errors.Join(err, ctx.Err())
+		if err == nil && r.After.PID == r.Before.PID {
+			err = fmt.Errorf("missing fresh settings connection: %w", observationFailed)
+		}
+	}
+	if err = c.lab.record("write", c.side, begin, r, err); err == nil && op == "set" {
+		c.planted = &r
+	}
+	return err
 }
 
 type blankReceipt struct {
