@@ -130,12 +130,19 @@ func rehearsalDetail(b Brief) string {
 		return base
 	}
 	detail := base + " " + compressionCheck19
-	if b.Settings != nil {
-		for _, row := range b.Settings.Rows {
-			if row["name"] == lockCapacity {
-				return detail + " " + lockAdvice19
-			}
-		}
+	if b.Settings == nil {
+		return detail
+	}
+	var lock, cluster bool
+	for _, row := range b.Settings.Rows {
+		lock = lock || row["name"] == lockCapacity
+		cluster = cluster || (row["source"] == "global" && row["object"] == clusterSubject)
+	}
+	if lock {
+		detail += " " + lockAdvice19
+	}
+	if cluster {
+		detail += " " + clusterAdvice19
 	}
 	return detail
 }
