@@ -25,6 +25,10 @@ case "$profile" in
         readonly fixture=pg19_cluster_default_fixture_test.go
         readonly selected=TestPG19ClusterDefault
         ;;
+    carry)
+        readonly fixture=pg19_cluster_carry_fixture_test.go
+        readonly selected=TestPG19ClusterCarry
+        ;;
     *) exit 2 ;;
 esac
 readonly name=astra-u6-pg18-$profile-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT
@@ -132,7 +136,7 @@ server() {
     local expect="18||56078|64|$source|$data|0"
     [[ $("${query[@]}" -c "$sql") == "$expect" ]]
     local empty='SELECT count(*) FROM pg_catalog.pg_db_role_setting'
-    if [[ $3 == cluster ]]; then [[ $("${query[@]}" -c "$empty") == 0 ]]; fi
+    if [[ $3 == cluster || $3 == carry ]]; then [[ $("${query[@]}" -c "$empty") == 0 ]]; fi
     check_files "$sock"
     echo "U6 ready $(postgres --version) socket-only $mode"
     SAGE_TEST_DATABASE_URL="$dsn&sslmode=disable&connect_timeout=3" \
@@ -140,7 +144,7 @@ server() {
         -test.timeout=45s -test.coverprofile=/tmp/cover.out || rc=$?
     [[ $rc == 0 || $rc == 1 ]]
     [[ -s /tmp/cover.out && $("${query[@]}" -c "$sql") == "$expect" ]]
-    if [[ $3 == cluster ]]; then [[ $("${query[@]}" -c "$empty") == 0 ]]; fi
+    if [[ $3 == cluster || $3 == carry ]]; then [[ $("${query[@]}" -c "$empty") == 0 ]]; fi
     "${ctl[@]}" -m fast stop >/dev/null
     echo "U6 database cleaned and stopped"
     return "$rc"

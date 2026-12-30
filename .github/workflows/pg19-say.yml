@@ -163,6 +163,32 @@ jobs:
           set -euo pipefail
           bash scripts/ci/pg19/lock-gap-host/host.sh cluster
 
+  carry:
+    needs: cluster
+    if: >-
+      always() && !cancelled() &&
+      github.repository == 'jasonmassie01/pg_sage' &&
+      github.event.repository.visibility == 'public' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            sidecar
+            scripts/ci/pg19/lock-gap-host
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache: false
+      - name: Keep lost cluster defaults visible beside a long list of routines
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/ci/pg19/lock-gap-host/host.sh carry
+
   defaults:
     if: >-
       github.repository == 'jasonmassie01/pg_sage' &&
