@@ -52,11 +52,36 @@ async function review(database, sql, signal) {
   return { ...result, reviewedSQL: sql }
 }
 
-// Check only the server's display format. The proposal endpoint parses the original SQL.
-const identifier = '"[A-Za-z_][A-Za-z0-9_]{0,62}"'
+// Compare the narrow display form only. The server parses and rechecks the original SQL.
+const identifier = '"([A-Za-z_][A-Za-z0-9_]{0,62})"'
 const operation = new RegExp(
   '^ALTER TABLE ' + identifier + '\\.' + identifier + ' VALIDATE CONSTRAINT ' + identifier + '$',
 )
+const displayWords = text => text.match(/"[^"]*"|[A-Za-z_][A-Za-z0-9_]*|[^ \t\r\n\f]/g) ?? []
+
+function matchesDisplay(text, expected) {
+  if (typeof text !== 'string') return false
+  const words = displayWords(text)
+  if (words.at(-1) === ';') words.pop()
+  return words.length === expected.length && words.every((word, i) => {
+    if (word === expected[i]) return true
+    // Quoted names are exact. Only unquoted ASCII words may fold case.
+    if (!/^[A-Za-z_]/.test(word)) return false
+    return word.toUpperCase() === expected[i] || '"' + word.toLowerCase() + '"' === expected[i]
+  })
+}
+
+function consistentTarget(row, sql, target) {
+  if (typeof target !== 'string' || !Array.isArray(row.hazards) || row.hazards.length !== 1) {
+    return false
+  }
+  const [hazard] = row.hazards
+  const names = operation.exec(target)
+  if (!names || hazard?.rule_id !== 'ddl_validate_constraint') return false
+  if (hazard.table !== undefined && hazard.table !== names[1] + '.' + names[2]) return false
+  const display = displayWords(target)
+  return matchesDisplay(row.statement, display) && matchesDisplay(sql, display)
+}
 
 function pendingValidation(report, database, sql) {
   if (!database || report?.requested_database !== database || report.reviewedSQL !== sql ||
@@ -65,7 +90,7 @@ function pendingValidation(report, database, sql) {
   const [row] = report.statements
   const v = row.validation
   if (row.index !== 1 || row.status !== 'known' || v?.state !== 'pending' ||
-      typeof v.target !== 'string' || !operation.test(v.target) ||
+      !consistentTarget(row, sql, v.target) ||
       typeof v.column !== 'string' || !v.column.trim() ||
       !Number.isInteger(v.bytes) || v.bytes < 0 || v.bytes > 16 * 1024 * 1024 ||
       typeof v.proof !== 'string' || !/^[a-f0-9]{64}$/.test(v.proof)) return null
