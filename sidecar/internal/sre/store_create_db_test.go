@@ -20,7 +20,13 @@ import (
 
 func liveStore(t *testing.T, limits Limits) (*PostgresStore, *pgxpool.Pool, context.Context) {
 	t.Helper()
-	dsn := testdb.SkipUnlessLive(t)
+	return liveStoreOn(t, limits, testdb.SkipUnlessLive(t))
+}
+
+func liveStoreOn(t *testing.T, limits Limits, dsn string) (
+	*PostgresStore, *pgxpool.Pool, context.Context,
+) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	t.Cleanup(cancel)
 	pool, err := pgxpool.New(ctx, dsn)

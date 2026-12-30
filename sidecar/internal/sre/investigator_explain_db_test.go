@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pg-sage/sidecar/internal/sre/probes"
+	"github.com/pg-sage/sidecar/internal/testdb"
 )
 
 // The investigator's safe EXPLAIN (roadmap 2.1): the model names a
@@ -109,7 +110,10 @@ func TestStatementExplainer_ExplainsAReadStatementPlanOnly(t *testing.T) {
 }
 
 func TestStatementExplainer_RefusesWritesAndNeverRunsThem(t *testing.T) {
-	_, pool, ctx := liveStore(t, DefaultLimits())
+	// The explainer rechecks the ID after the snapshot. Shared server eviction
+	// can turn this into an unknown-statement test before it sees the DELETE.
+	dsn := testdb.Exclusive(t, "keep the write statement visible between both pgss reads")
+	_, pool, ctx := liveStoreOn(t, DefaultLimits(), dsn)
 	tbl := explainTable(t, ctx, pool)
 	id, texts := statementSnapshot(t, ctx, pool, "DELETE FROM "+tbl+" WHERE id = 999999",
 		"DELETE FROM "+tbl)

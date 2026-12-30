@@ -101,6 +101,8 @@ var exclusiveMeasurers = []exclusiveMeasurer{
 		[]string{"requireDB"}},
 	{"internal/optimizer", "TestHypoPGReplacementRejectsGuardedRegression",
 		[]string{"newHideFixture", "hypopgSessionPool", "connectTestDB"}},
+	{"internal/sre", "TestStatementExplainer_RefusesWritesAndNeverRunsThem",
+		[]string{"liveStore"}},
 	{"internal/sre/probes", "TestCatalog_ReplicationProbesOnAPrimaryWithoutReplicas",
 		[]string{"livePool"}},
 	{"internal/sre/probes", "TestCatalog_WALRunwayReadsPositionAndSettings",
