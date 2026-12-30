@@ -62,7 +62,9 @@ type BacklogWatch struct {
 }
 
 // Match both the backend and statement start. Cached work supplies the history,
-// never the current age. The live probe alone can also run without a collector.
+// never the current age. In configured operation a missing snapshot leaves
+// application exclusions unknown. A missing mean on a matched row is different.
+// LongWorkDue still applies the normal two-hour fallback to that row.
 func (w *BacklogWatch) due(row backlogSample, now time.Time) bool {
 	s := w.Snapshot
 	if s == nil {
