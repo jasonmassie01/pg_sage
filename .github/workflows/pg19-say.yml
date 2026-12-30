@@ -81,7 +81,8 @@ jobs:
             --coverage.include=src/pages/UpgradePage.jsx \
             --coverage.include=src/pages/UpgradeSettings.jsx \
             src/pages/UpgradeLockAdvice.test.jsx src/pages/UpgradeMethods.test.jsx \
-            src/pages/UpgradeLockAction.test.jsx || status=$?
+            src/pages/UpgradeLockAction.test.jsx src/pages/UpgradeSettingScope.test.jsx \
+            || status=$?
           echo "SAY_COMPONENT status=$status"
           node ../../scripts/ci/pg19/brief-advice.mjs "$RUNNER_TEMP/page.json" || status=1
           exit "$status"
