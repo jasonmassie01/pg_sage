@@ -88,7 +88,7 @@ func TestPG19LockBudgetOverrides(t *testing.T) {
 		{"default", "64", []string{testLockName}, "configuration file", ""},
 		{"configuration file", "64", []string{testLockName, testLockName},
 			"configuration file", ""},
-		{"configuration file", "256", nil, "configuration file", "256"},
+		{"configuration file", "256", nil, "configuration file", ""},
 		{"command line", "64", nil, "command line", "64"},
 		{"command line", "128", nil, "command line", "128"},
 		{"command line", "512", nil, "command line", "512"},
@@ -96,13 +96,18 @@ func TestPG19LockBudgetOverrides(t *testing.T) {
 		t.Run(tc.source+tc.value, func(t *testing.T) {
 			q := lockProjection{Tx: tx, source: tc.source, value: tc.value, files: tc.files}
 			c := lockCheck(t, q, 18, Target{Major: 19})
-			if c.Status != Warn || c.Incomplete || c.Total != 1 || len(c.Rows) != 1 {
+			missing := tc.source == "configuration file" && len(tc.files) == 0
+			if c.Status != Warn || c.Incomplete != missing || c.Total != 1 || len(c.Rows) != 1 {
 				t.Fatalf("one explicit override warrants a review: %+v", c)
 			}
 			r := c.Rows[0]
 			if r["name"] != testLockName || r["source"] != tc.want || r["object"] != "server" ||
 				r["setting"] != tc.shown || !strings.Contains(r["change"], "capacity") {
 				t.Errorf("wrong source, file redaction or capacity explanation: %+v", r)
+			}
+			if missing && (!strings.Contains(c.Reason, "next start") ||
+				strings.Contains(c.Reason, tc.value)) {
+				t.Errorf("expected redacted next-start verification: %+v", c)
 			}
 			checkLockAdvice(t, c)
 		})
@@ -126,9 +131,10 @@ func checkLockAdvice(t *testing.T, c Check) {
 	b, stored, _ := reviewBrief(t, c, "self-managed")
 	if stored.Status != Warn || len(stored.Rows) != 1 || !maps.Equal(stored.Rows[0], c.Rows[0]) ||
 		len(b.Blockers.Items) != 0 || len(b.Checklist) == 0 ||
-		!strings.Contains(b.Checklist[0].Detail, c.Reason) {
+		stored.Reason != c.Reason || stored.Incomplete != c.Incomplete {
 		t.Errorf("lost advisory evidence in the brief: %+v", stored)
 	}
+	requireLockRehearsal(t, b)
 	f := Findings(truthReport(c, PGUpgrade))
 	if len(f) != 1 || f[0].Severity != "info" || f[0].Recommendation != c.Reason ||
 		f[0].RecommendedSQL != "" || f[0].RollbackSQL != "" {

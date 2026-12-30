@@ -283,7 +283,7 @@ func azureView(t *testing.T, src int, target Target, f briefFacts) (Check, Brief
 		t.Fatal("the report is missing U2")
 	}
 	azureFinding(t, r, c)
-	doc, err := json.Marshal(newBrief(r, f, BriefOptions{}))
+	doc, err := json.Marshal(newBrief(r, f, BriefOptions{NewestOfferedMajor: target.Major}))
 	if err != nil {
 		t.Fatalf("encode the brief for storage: %v", err)
 	}
