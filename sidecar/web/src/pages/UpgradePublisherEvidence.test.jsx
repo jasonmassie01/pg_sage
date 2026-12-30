@@ -1,10 +1,11 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { UpgradePage } from './UpgradePage'
+import { verified19 } from './upgradeEvidence.fixture'
 
 const known = { state: 'known', items: [], total: 0 }
 const clear = 'no blockers found'
-const assurance = /no blockers found|nothing found that blocks it|no specific objects were listed/i
+const assurance = /no blockers|nothing found that blocks it|no specific objects were listed/i
 const publisher = /publisher|published|publication|replica identity|replicated writes/i
 const oldTitle = 'Tables without a primary key or replica identity'
 const pass = {
@@ -102,6 +103,10 @@ function report(check) {
   }
 }
 
+function observed(check) {
+  return { ...verified19, ...report(check) }
+}
+
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
@@ -119,7 +124,7 @@ function openPage() {
   function take(database = 'shop') {
     expect(pending).toHaveLength(1)
     const { url, init, resolve } = pending.shift()
-    expect(url).toBe('/api/v1/databases/' + database + '/upgrade-brief')
+    expect(url).toBe('/api/v1/databases/' + database + '/upgrade-brief?method=pg_upgrade')
     expect(init?.method ?? 'GET').toBe('GET')
     return async body => {
       await act(async () => { resolve(Response.json(body)) })
@@ -158,7 +163,7 @@ function rowFor(row) {
   return entry
 }
 
-function publisherReview(check) {
+function publisherReview(check, setting, rehearsal = 'Compare your ten most used queries.') {
   expect(care()).toHaveTextContent(check.reason)
   expect(care()).toHaveTextContent(/pg_upgrade/i)
   expect(blockers()).not.toHaveTextContent(check.reason)
@@ -168,18 +173,27 @@ function publisherReview(check) {
   expect(list[0]).toHaveTextContent(publisher)
   expect(list[0]).toHaveTextContent(/review|verify|rehearse|test|check/i)
   expect(list[0]).toHaveTextContent(/You/)
-  expect(list[4]).toHaveTextContent('Compare your ten most used queries.')
+  expect(list[4]).toHaveTextContent(rehearsal)
   expect(list[6]).toHaveTextContent('Refresh statistics in every upgraded database.')
+  if (check.incomplete) {
+    expect(list[0]).toHaveTextContent('Verify the publisher checks on a copy before proceeding.')
+    return
+  }
+  expect(list[0]).toHaveTextContent('Test the affected publisher writes on a copy before cutover.')
+  if (setting === 'block') return
+  const review = setting === 'warn' ? 'publisher writes and settings' : 'publisher writes'
+  const summary = 'No confirmed blockers. Review ' + review + ' before copying.'
+  expect(blockers()).toHaveTextContent(summary)
 }
 
 it('shows a sole FULL risk even when the saved blocker summary and first step are clean',
   async () => {
     const check = warning([update])
-    await show(report(check))
+    await show(observed(check))
     publisherReview(check)
     expect(blockers()).toHaveTextContent(/review|warn|care|check.*writ/i)
     expect(blockers()).not.toHaveTextContent(/incomplete|unverified|blocks this upgrade/i)
-    expect(care()).not.toHaveTextContent(/blocks (this upgrade|pg_upgrade)|no primary key/i)
+    expect(care()).not.toHaveTextContent(/blocks (this upgrade|pg_upgrade)|primary key/i)
     expect(rowFor(update)).not.toHaveTextContent(/stored generated|virtual generated/i)
   })
 
@@ -188,7 +202,7 @@ it('keeps quoted names and distinct FULL operations together under the right sch
     ...update, table: 'billing.invoices', cause: update.cause + ' ' + removal.cause,
   }
   const check = warning([update, removal, both, overlap])
-  await show(report(check))
+  await show(observed(check))
   publisherReview(check)
   for (const row of check.rows) {
     const item = rowFor(row)
@@ -213,9 +227,9 @@ it('keeps quoted names and distinct FULL operations together under the right sch
 
 it('keeps an ordinary table warning on a source without publication column lists', async () => {
   const check = warning([disabled])
-  await show({ ...report(check), source: { major: 14, version_num: 140025 } })
+  await show({ ...observed(check), source: { major: 14, version_num: 140025 } })
   publisherReview(check)
-  expect(rowFor(disabled)).not.toHaveTextContent(/no primary key|missing primary key/i)
+  expect(rowFor(disabled)).not.toHaveTextContent(/primary key/i)
   expect(care()).not.toHaveTextContent(/explicit publication column list|generated column/i)
   expect(blockers()).not.toHaveTextContent(/incomplete|unverified/i)
 })
@@ -224,10 +238,11 @@ it('distinguishes every ordinary identity mode without borrowing a FULL cause', 
   const missing = { table: 'warehouse.orders', replica_identity: 'missing index' }
   const deferred = { table: 'billing.orders', replica_identity: 'deferrable primary key' }
   const check = warning([ordinary, update, disabled, missing, deferred])
-  await show(report(check))
+  await show(observed(check))
   publisherReview(check)
-  expect(rowFor(ordinary)).toHaveTextContent(/primary key/i)
-  expect(rowFor(disabled)).not.toHaveTextContent(/no primary key|missing primary key/i)
+  expect(rowFor(ordinary)).toHaveTextContent(/default.*no usable primary key/i)
+  expect(rowFor(disabled)).toHaveTextContent(/nothing.*row identity disabled/i)
+  expect(rowFor(disabled)).not.toHaveTextContent(/primary key/i)
   for (const row of [ordinary, disabled, missing, deferred]) {
     expect(rowFor(row)).not.toHaveTextContent(update.cause)
   }
@@ -239,7 +254,7 @@ it('reports the bounded sample, including a FULL risk among 49 ordinary rows', a
     ...ordinary, table: 'sales.batch_' + String(n).padStart(2, '0'),
   }))
   const check = warning([rows[0], update, ...rows.slice(1)], 51)
-  await show(report(check))
+  await show(observed(check))
   publisherReview(check)
   expect(care()).toHaveTextContent(/\b50 of 51\b/i)
   const seen = care().textContent.match(/sales\.batch_\d+/g) ?? []
@@ -283,16 +298,21 @@ it('shows an unknown catalog check even without an incomplete flag or SQLSTATE',
   expect(document.body).not.toHaveTextContent(assurance)
 })
 
-it('preserves a separate restore blocker and its named routine beside a warning', async () => {
-  const check = warning([removal])
-  const body = report(check)
-  body.settings = settings
+function restore() {
+  const body = report(warning([removal]))
+  body.settings = { ...settings }
   body.blockers = { state: 'known', summary: '1 blockers', items: [{
     check: 'U6', title: settings.title, reason: settings.reason, total: 1,
   }] }
   body.checklist = plan('U6: ' + settings.title + ' (1). ' + settings.reason)
+  return body
+}
+
+it('preserves a separate restore blocker and its named routine beside a warning', async () => {
+  const body = { ...verified19, ...restore() }
+  delete body.settings.title
   await show(body)
-  publisherReview(check)
+  publisherReview(body.replica_identity, 'block')
   rowFor(removal)
   expect(blockers()).toHaveTextContent(settings.reason)
   expect(care()).toHaveTextContent('public.stamp()')
@@ -300,30 +320,72 @@ it('preserves a separate restore blocker and its named routine beside a warning'
   expect(steps()[0]).toHaveTextContent(settings.reason)
 })
 
-it('keeps the setting review after removing a stale clean preface to the first step', async () => {
-  const check = warning([both])
-  const body = report(check)
+function startup() {
+  const body = report(warning([both]))
   const reason = 'Copying this setting can prevent startup.'
   body.settings = { ...settings, status: 'warn', reason, rows: [{
     name: 'io_workers', setting: '3', object: 'server',
     source: 'configuration file', change: 'Remove it before copying.',
   }] }
   body.checklist = plan(clear + '. ' + reason)
+  return body
+}
+
+it('keeps the setting review after removing a stale clean preface to the first step', async () => {
+  const body = { ...verified19, ...startup() }
+  delete body.settings.title
   await show(body)
-  publisherReview(check)
+  publisherReview(body.replica_identity, 'warn')
   rowFor(both)
   expect(care()).toHaveTextContent('io_workers')
   expect(care()).toHaveTextContent('Remove it before copying.')
-  expect(steps()[0]).toHaveTextContent(reason)
+  expect(steps()[0]).toHaveTextContent(body.settings.reason)
 })
 
+const settingsCases = [
+  ['restore', restore, 'U6 ' + settings.title + ' (1)', removal],
+  ['startup', startup, clear, both],
+]
+
+it.each(settingsCases)('rejects a titled %s check with stale advice', async (_, make) => {
+  const body = make()
+  await openPage().take()(body)
+  expect(screen.getByRole('alert')).toHaveTextContent(/settings check/i)
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
+  expect(document.body).not.toHaveTextContent(body.checklist[0].detail)
+  expect(document.body).not.toHaveTextContent(assurance)
+})
+
+it.each(settingsCases)('keeps titled %s advice beside the publisher review',
+  async (_, make, action, row) => {
+    const body = { ...verified19, ...make() }
+    body.checklist[0].detail = action
+    const practice = 'Upgrade a copy. Compare pg_column_compression on stored, ' +
+      'non-NULL column values.'
+    body.checklist[4].detail = practice
+    await show(body)
+    publisherReview(body.replica_identity, body.settings.status, practice)
+    rowFor(row)
+    const blocked = body.settings.status === 'block'
+    expect(blocked ? blockers() : care()).toHaveTextContent(body.settings.reason)
+    expect(care()).toHaveTextContent(body.settings.rows[0].change)
+    if (blocked) expect(steps()[0]).toHaveTextContent(action)
+  })
+
+function scopedPass() {
+  expect(blockers()).toHaveTextContent('The checks for shop found no blockers.')
+  expect(steps()[0]).toHaveTextContent('Rehearse the upgrade on a full copy.')
+  expect(steps()[0]).not.toHaveTextContent(clear)
+}
+
 it('preserves a clean historical response with neither the new field nor a method', async () => {
-  const body = report()
+  const body = observed()
   delete body.method
   await show(body)
-  expect(blockers()).toHaveTextContent(/nothing found that blocks it/i)
-  expect(care()).toHaveTextContent(/no specific objects were listed/i)
-  expect(steps()[0]).toHaveTextContent(clear)
+  scopedPass()
+  expect(care()).toHaveTextContent('pg_sage checks casts and btree_gist indexes in shop only.')
+  expect(within(care()).queryAllByRole('listitem')).toHaveLength(0)
+  expect(within(care()).queryAllByRole('row')).toHaveLength(0)
   expect(document.body).not.toHaveTextContent(pass.reason)
 })
 
@@ -405,10 +467,10 @@ it('retries the original request and replaces contradictory evidence with a clea
     const page = openPage()
     await page.take()(report({ ...one, total: 0 }))
     fireEvent.click(recheck())
-    await page.take()(report(pass))
+    await page.take()(observed(pass))
     expect(screen.queryByRole('alert')).toBeNull()
-    expect(blockers()).toHaveTextContent(/nothing found that blocks it/i)
-    expect(steps()[0]).toHaveTextContent(clear)
+    scopedPass()
+    expect(care()).toHaveTextContent(pass.reason)
     expect(document.body).not.toHaveTextContent(update.cause)
   })
 
@@ -416,9 +478,12 @@ it('keeps the new database warning after the prior database finishes late', asyn
   const page = openPage()
   const late = page.take()
   page.switchTo('warehouse')
+  expect(document.body).toHaveTextContent('The database changed.')
+  expect(screen.queryByRole('status')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
   const next = warning([removal])
   await page.take('warehouse')({
-    ...report(next), requested_database: 'warehouse', database: 'warehouse',
+    ...observed(next), requested_database: 'warehouse', database: 'warehouse',
   })
   rowFor(removal)
   await late(report(one))
