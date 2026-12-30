@@ -185,8 +185,8 @@ const connectionAdvice = [
 
 function supportedSource(row) {
   if (stored(row) || startup(row) || inherited(row)) return true
-  return observedSources.includes(row.source) && row.object === 'server' &&
-    connectionAdvice.includes(row.change)
+  if (!observedSources.includes(row.source) || row.object !== 'server') return false
+  return !['client', 'session'].includes(row.source) || connectionAdvice.includes(row.change)
 }
 
 // The bounded effective and file groups fit in the first 50. Only stored
