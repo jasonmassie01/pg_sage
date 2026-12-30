@@ -1,0 +1,186 @@
+package migration
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Reuse only the synthetic inputs and fixture helpers from grammar_transitions_test.go.
+// No parallel writes: each review must see the exact preceding native state in this session.
+func TestGrammarLintTransitions(t *testing.T) {
+	if !parserAvailable {
+		t.Fatal("the paired observation requires the bundled parser")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	conn, server := grammarLintOpen(t, ctx)
+	total := 0
+	for _, trial := range []grammarSeries{
+		{"nn_clean", grammarNamed(grammarNN, false)},
+		{"nn_dirty", grammarNamed(grammarNN, true)},
+		{"nn_later_clean", grammarNamed(grammarLater, false)},
+		{"nn_later_dirty", grammarNamed(grammarLater, true)},
+		{"nn_duplicate", grammarNamed(grammarDouble, false)},
+		{"check_toggle", grammarChecks(true)},
+		{"check_add", grammarChecks(false)},
+	} {
+		total += grammarLintTrial(t, ctx, conn, server, trial)
+	}
+	if total != 176 {
+		t.Fatalf("expected 22 DDL steps at eight targets, observed %d records", total)
+	}
+}
+
+func grammarLintOpen(t *testing.T, ctx context.Context) (*pgx.Conn, int) {
+	t.Helper()
+	raw := os.Getenv("GRAMMAR_PG_MAJOR")
+	major, err := strconv.Atoi(raw)
+	if err != nil || major < 14 || major > 19 || raw != strconv.Itoa(major) {
+		t.Fatal("GRAMMAR_PG_MAJOR must be an exact decimal major from 14 through 19")
+	}
+	cfg, err := pgx.ParseConfig(grammarLocal)
+	if err != nil {
+		t.Fatal("invalid fixed grammar socket configuration")
+	}
+	if cfg.Host != grammarSocket || cfg.Port != 56078 || len(cfg.Fallbacks) != 0 ||
+		cfg.Database != "postgres" || cfg.User != "postgres" {
+		t.Fatal("expected only the dedicated grammar socket and empty postgres database")
+	}
+	cfg.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal("cannot open the dedicated grammar socket")
+	}
+	t.Cleanup(func() {
+		closeCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		if err := conn.Close(closeCtx); err != nil {
+			t.Errorf("close paired grammar session: %v", err)
+		}
+	})
+	return conn, grammarServer(t, ctx, conn, major)
+}
+
+func grammarLintTrial(
+	t *testing.T, ctx context.Context, conn *pgx.Conn, server int, trial grammarSeries,
+) int {
+	t.Helper()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin paired %s: %v", trial.name, err)
+	}
+	defer grammarLintRestore(t, conn, tx, server, trial)
+	if _, err := tx.Exec(ctx, grammarTable); err != nil {
+		t.Fatalf("create paired %s fixture: %v", trial.name, err)
+	}
+	count := 0
+	for i, step := range trial.steps {
+		if !strings.HasPrefix(step.sql, "ALTER TABLE ") {
+			grammarLintDML(t, ctx, tx, step)
+			continue
+		}
+		event := grammarEvent{
+			Server: server, Case: trial.name, Seq: i + 1, Step: step.name, SQL: step.sql,
+		}
+		count += grammarLintStep(t, ctx, tx, event)
+	}
+	return count
+}
+
+func grammarLintDML(t *testing.T, ctx context.Context, tx pgx.Tx, step grammarStep) {
+	t.Helper()
+	state, _ := grammarApply(t, ctx, tx, step)
+	if state == "00000" {
+		return
+	}
+	switch step.name {
+	case "insert_null", "final_null":
+		if state == "23502" {
+			return
+		}
+	case "prior_negative", "insert_negative", "final_negative":
+		if state == "23514" {
+			return
+		}
+	}
+	t.Fatalf("unexpected synthetic DML failure at %s: %s", step.name, state)
+}
+
+func grammarLintStep(t *testing.T, ctx context.Context, tx pgx.Tx, event grammarEvent) int {
+	t.Helper()
+	event.Before = grammarRead(t, ctx, tx)
+	catalog := grammarLintCatalog(t, ctx, tx)
+	var records []grammarLintRecord
+	for _, target := range [...]int{14, 15, 16, 17, 18, 19, 190000, 0} {
+		record := grammarLintReview(t, ctx, tx, event, target)
+		record.AfterLint = grammarRead(t, ctx, tx)
+		record.CatalogSame = catalog == grammarLintCatalog(t, ctx, tx)
+		if !record.CatalogSame || !reflect.DeepEqual(event.Before, record.AfterLint) {
+			t.Fatalf("lint changed %s/%s at target %d", event.Case, event.Step, target)
+		}
+		records = append(records, record)
+	}
+	// Only the independent fixture driver advances the state, once per fixed input.
+	step := grammarStep{event.Step, event.SQL}
+	event.SQLState, event.Affected = grammarApply(t, ctx, tx, step)
+	event.After = grammarRead(t, ctx, tx)
+	if event.SQLState != "00000" && !reflect.DeepEqual(event.Before, event.After) {
+		t.Fatalf("failed DDL changed %s/%s after savepoint rollback", event.Case, event.Step)
+	}
+	for _, record := range records {
+		record.grammarEvent = event
+		body, err := json.Marshal(record)
+		if err != nil {
+			t.Fatalf("encode paired %s/%s: %v", event.Case, event.Step, err)
+		}
+		t.Log("GRAMMAR_LINT " + string(body))
+	}
+	return len(records)
+}
+
+func grammarLintCatalog(t *testing.T, ctx context.Context, tx pgx.Tx) string {
+	t.Helper()
+	const query = `
+SELECT jsonb_build_array(
+    to_jsonb(r),
+    (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.attnum)
+       FROM pg_catalog.pg_attribute a WHERE a.attrelid = r.oid),
+    (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.oid)
+       FROM pg_catalog.pg_constraint c WHERE c.conrelid = r.oid)
+)::text
+FROM pg_catalog.pg_class r WHERE r.oid = 'pg_temp.grammar_probe'::regclass`
+	var catalog string
+	if err := tx.QueryRow(ctx, query).Scan(&catalog); err != nil {
+		t.Fatalf("read paired fixture catalog: %v", err)
+	}
+	return catalog
+}
+
+func grammarLintRestore(
+	t *testing.T, conn *pgx.Conn, tx pgx.Tx, server int, trial grammarSeries,
+) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("roll back paired %s: %v", trial.name, err)
+	}
+	var gone bool
+	const probe = "SELECT pg_catalog.to_regclass('pg_temp.grammar_probe') IS NULL"
+	if err := conn.QueryRow(ctx, probe).Scan(&gone); err != nil {
+		t.Fatalf("check paired rollback of %s: %v", trial.name, err)
+	}
+	if !gone || conn.PgConn().TxStatus() != 'I' {
+		t.Fatalf("fixture or open transaction survived paired %s", trial.name)
+	}
+	t.Logf(`GRAMMAR_LINT {"server":%d,"case":%q,"seq":%d,`+
+		`"step":"rollback","sqlstate":"00000","gone":true}`, server, trial.name, len(trial.steps)+1)
+}
