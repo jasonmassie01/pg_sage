@@ -65,6 +65,7 @@ internal/analyzer/rules_plan_flip.go#buildPlanFlipFinding:write.RecommendedSQL:1
 internal/analyzer/rules_stale_statistics.go#staleTableFinding:write.RecommendedSQL:1	produce
 internal/analyzer/rules_unused_index.go#unusedIndexFinding:write.RecommendedSQL:1	produce
 internal/analyzer/rules_vacuum.go#ruleTableBloat:write.RecommendedSQL:1	produce
+internal/analyzer/subscription_clearance.go#pendingSubscription:clear.RecommendedSQL:1	suppress
 internal/api/agent_fix.go#resolveAction:write.ProposedSQL:1	forward
 internal/api/approval_pr_view.go#withApprovalPRNotes:write.ProposedSQL:1	forward
 internal/api/cases_handlers.go#projectFindingRows:write.RecommendedSQL:1	forward
@@ -154,6 +155,7 @@ internal/mcp/sre_action_tools.go#ProductionBackend.ProposeAction:call.ProposeAct
 internal/mcp/sre_action_tools.go#Server.callSREActionTool:call.ProposeAction:1	submit
 internal/mcp/sre_maintenance_tools.go#ProductionBackend.ProposeStatistics:call.ProposeStatistics:1	submit
 internal/migration/advisor.go#Advisor.buildIncident:write.RecommendedSQL:1	advice
+internal/migration/finding.go#FindingFromIncident:clear.RecommendedSQL:1	suppress
 internal/migration/finding.go#FindingFromIncident:write.RecommendedSQL:1	forward
 internal/pressure/enforce.go#Enforcer.proposeFor:call.Propose:1	submit
 internal/rca/helpers.go#buildIncident:write.RecommendedSQL:1	forward
