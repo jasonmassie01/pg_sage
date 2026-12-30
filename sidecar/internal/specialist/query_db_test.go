@@ -54,7 +54,7 @@ func hashOf(text string) string {
 }
 
 func TestResolveQueryHash_FindsTheStatement(t *testing.T) {
-	pool := livePool(t)
+	pool := livePoolOn(t, testdb.Exclusive(t, "keep the statement while resolving its query ID"))
 	ctx := context.Background()
 	if _, err := pool.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS pg_stat_statements`); err != nil {
 		t.Fatalf("pg_stat_statements: %v", err)
@@ -73,7 +73,8 @@ func TestResolveQueryHash_FindsTheStatement(t *testing.T) {
 	var qid int64
 	var text string
 	if err := pool.QueryRow(ctx, `SELECT queryid, query FROM pg_stat_statements
-		WHERE query LIKE 'SELECT count(*) FROM specmap_hash_probe%' LIMIT 1`).Scan(&qid,
+		WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database())
+		  AND query LIKE 'SELECT count(*) FROM specmap_hash_probe%' LIMIT 1`).Scan(&qid,
 		&text); err != nil {
 		t.Fatalf("the statement is not in pg_stat_statements: %v", err)
 	}
