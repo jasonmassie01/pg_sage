@@ -101,3 +101,41 @@ func TestOnCallNoDurationHistory(t *testing.T) {
 	live.seconds = 7300
 	check(false)
 }
+
+// A fresh activity row can identify work absent from an earlier collector batch.
+// Never infer an app, the current age or a duration from the PID alone.
+func TestOnCallCurrentClient(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC()
+	s := quietSnapshot()
+	s.CollectedAt = now.Add(-10 * time.Second)
+	s.System.LongWorkKnown = true
+	s.Queries = []collector.QueryStats{{QueryID: 39, Calls: 12, MeanExecTime: 241}}
+	cfg := &config.Config{}
+	cfg.Analyzer.LockChain.SafePatterns = []string{"nightly"}
+	w := BacklogWatch{Snapshot: s, Config: cfg}
+	app := "report"
+	row := backlogSample{pid: 731, started: now.Add(-time.Hour).UnixMicro(),
+		seconds: 1800, application: &app, queryID: 39}
+	check := func(want bool) {
+		t.Helper()
+		q, _ := w.group([]backlogSample{{}, row}, now)
+		if q.Active != want || len(q.bySubject) != 1 {
+			t.Fatalf("client duration %ds, want active=%t", row.seconds, want)
+		}
+	}
+	check(true)
+	row.queryID++
+	check(false)
+	row.seconds = 7200
+	check(true)
+	app = "Nightly Report"
+	check(false)
+	app = ""
+	check(true)
+	row.application = nil
+	check(false)
+	row.application = &app
+	row.started = 0
+	check(false)
+}
