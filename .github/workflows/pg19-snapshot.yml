@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: [15]
+        pg: [15, 19]
       max-parallel: 3
     name: target${{ matrix.pg }}
     runs-on: ubuntu-24.04
@@ -24,7 +24,7 @@ jobs:
         with:
           go-version-file: sidecar/go.mod
           cache-dependency-path: sidecar/go.sum
-      - name: Check CI fixtures and observe actual subscription resets
+      - name: Compare statement retention in shared and isolated databases
         shell: bash
         run: bash scripts/ci/pg19-preflight.sh ${{ matrix.pg }}
       - name: Preserve first attempts
