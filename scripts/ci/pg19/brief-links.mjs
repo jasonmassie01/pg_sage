@@ -9,6 +9,7 @@ const expected = new Map([
   ['UpgradeMethods.test.jsx', 31], ['UpgradeChoiceRefresh.test.jsx', 6],
   ['UpgradeInventory.test.jsx', 32], ['UpgradeColdHistory.test.jsx', 23],
   ['UpgradeSavedLink.test.jsx', 19], ['UpgradeHistoryNav.test.jsx', 12],
+  ['UpgradeSavedFilters.test.jsx', 26],
 ])
 const names = new Set()
 let valid = true
@@ -39,6 +40,6 @@ const result = {
   skipped: data.numPendingTests, todo: data.numTodoTests, total: data.numTotalTests, coverage,
 }
 console.log('LINK_SUMMARY ' + JSON.stringify(result))
-if (!data.success || expected.size || names.size !== 225 || !valid ||
-    result.passed !== 225 || result.total !== 225 || result.skipped || result.todo ||
+if (!data.success || expected.size || names.size !== 251 || !valid ||
+    result.passed !== 251 || result.total !== 251 || result.skipped || result.todo ||
     result.failed || Object.keys(coverage).length !== 4) process.exitCode = 1
