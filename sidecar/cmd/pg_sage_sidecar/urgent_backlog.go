@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/rca"
@@ -31,9 +32,14 @@ func (rt *databaseRuntime) watchBacklog() {
 				logWarn("reach", "Query and slot progress unavailable. Retrying the catalog read.")
 			}
 			failed = err != nil
-			rt.recordUrgent(query)
-			if owner && rt.rca.ClusterOwner() {
-				rt.recordUrgent(slot)
+			if !currentFleetLeader().IsLeader() {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(rt.ctx, 3*time.Second)
+			err = rt.rca.RecordBacklog(ctx, rt.spec.Pool, query, slot, owner)
+			cancel()
+			if err != nil && rt.ctx.Err() == nil {
+				logWarn("reach", "Could not record query and slot progress. Retrying.")
 			}
 		}
 	}
