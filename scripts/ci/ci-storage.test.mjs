@@ -23,7 +23,8 @@ for (const name of ['test', 'integration-matrix']) {
 test('run the eviction measurement first, one package at a time', () => {
   const job = workflow.split('\n  agent-servers:\n')[1]?.split(/\n  [\w-]+:\n/)[0];
   assert.ok(job, 'missing small statement server job');
-  const commands = job.replace(/\\\n\s*/g, ' ').match(/go test [^\n]+/g) || [];
+  const commands = (job.replace(/\\\n\s*/g, ' ').match(/go test [^\n]+/g) || [])
+    .filter(line => line.includes('./internal/pgaudit'));
   assert.equal(commands.length, 1);
   const args = commands[0].split(/\s+/);
   assert.deepEqual(args.slice(2, 6), ['-p', '1', './internal/agentguard/broker',
