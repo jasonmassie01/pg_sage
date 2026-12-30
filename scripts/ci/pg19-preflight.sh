@@ -75,12 +75,16 @@ run_program() {
     |select(.Output|test("://|password|token|credential|\\bdsn=";"i")|not)
     |{Test,Action,Output:(.Output[:4096])}' "$raw" >"$out/$name-fail.jsonl"
 }
-run_program ./internal/optimizer optimizer -run '^TestImpactIntervalWorthWithoutStart$'
-run_program ./internal/migration migration -run '^TestReader(19|Ten)Repack$'
-run_program ./internal/upgradecheck upgrade -run '^TestSourceCopyDrift$'
-run_program ./cmd/pg_sage_sidecar command -run '^TestUpgradeCopy'
-for f in "$out"/{optimizer,migration,upgrade,command}.jsonl; do
+run_program ./internal/drill drill
+run_program ./internal/retention retention -run '^TestRetention(Exemptions|Rules)_'
+run_program ./internal/selfmonitor selfmonitor -run '^TestPoolCensus'
+run_program ./internal/startup startup -run '^TestEverySetupGoHasCacheDependencyPath$'
+run_program ./internal/producercontract producers -run '^TestProducerInventory$'
+run_program ./internal/api api -run '^Test(BriefNeedsTargetValidation|UpgradeBrief_)'
+run_program ./internal/notify notify -run '^Test(SubscriptionChannel|SignalSixthCadence)'
+run_program ./cmd/pg_sage_sidecar command -run '^TestSubscriptionCadence'
+for name in drill retention selfmonitor startup producers api notify command; do
   jq -es '([.[]|select(.Action=="pass" and .Test!=null)] | length) > 0 and
-    all(.[]; .Action!="skip" and .Action!="fail")' "$f" >/dev/null || status=1
+    all(.[]; .Action!="skip" and .Action!="fail")' "$out/$name.jsonl" >/dev/null || status=1
 done
 exit "$status"
