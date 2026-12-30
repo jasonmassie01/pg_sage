@@ -37,8 +37,10 @@ const compare = { name: /compare extensions/i }
 const retry = { name: 'Retry' }
 const fleetButton = { name: /(?:refresh|retry).*(?:inventory|database list)/i }
 const standalone = { name: /without (?:a )?comparison/i }
-const source = '/api/v1/databases/shop/upgrade-brief'
-const compared = source + '?target_major=19&target_database=copy'
+const source = '/api/v1/databases/shop/upgrade-brief?method=pg_upgrade'
+const other = '/api/v1/databases/other/upgrade-brief?method=pg_upgrade'
+const pinned = source + '&target_major=19'
+const compared = pinned + '&target_database=copy'
 
 function routed(fields) {
   const route = '/advanced/upgrade'
@@ -49,6 +51,7 @@ function routed(fields) {
 
 async function openComparison() {
   const request = vi.fn()
+    .mockResolvedValueOnce(Response.json(clean))
     .mockResolvedValueOnce(Response.json({ ...clean, target: { major: 18 } }))
     .mockResolvedValueOnce(Response.json(clean))
     .mockResolvedValueOnce(Response.json(conflict))
@@ -57,11 +60,18 @@ async function openComparison() {
   const refetchFleet = vi.fn()
   const { rerender } = render(routed({ refetchFleet }))
   const version = await screen.findByLabelText('Target version', {}, { timeout: 4000 })
-  fireEvent.change(version, { target: { value: '19' } })
+  expect(version).toHaveValue('19')
+  fireEvent.change(version, { target: { value: '18' } })
+  const earlier = await screen.findByLabelText('Target version')
+  expect(earlier).toHaveValue('18')
+  fireEvent.change(earlier, { target: { value: '19' } })
+  expect(await screen.findByLabelText('Target version')).toHaveValue('19')
   fireEvent.change(await screen.findByRole('combobox', compare), { target: { value: 'copy' } })
   fireEvent.click(await screen.findByRole('button', { name: 'Run a new check' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('Brief interrupted')
-  expect(request.mock.calls[3][0]).toBe(compared)
+  expect(request.mock.calls.map(([url]) => url)).toEqual([
+    source, source + '&target_major=18', pinned, compared, compared,
+  ])
   return { request, refetchFleet, update: fields => rerender(routed({ refetchFleet, ...fields })) }
 }
 
@@ -90,11 +100,11 @@ it.each([
     request.mockResolvedValueOnce(Response.json(clean))
     update({ databaseInventory })
     expectRemoved()
-    expect(request).toHaveBeenCalledTimes(4)
+    expect(request).toHaveBeenCalledTimes(5)
     fireEvent.click(screen.getByRole('button', standalone))
     expect(await screen.findByLabelText('Target version')).toHaveValue('19')
-    expect(request).toHaveBeenCalledTimes(5)
-    expect(request.mock.calls[4][0]).toBe(source + '?target_major=19')
+    expect(request).toHaveBeenCalledTimes(6)
+    expect(request.mock.calls[5][0]).toBe(pinned)
     if (databaseInventory.length > 1) {
       expect(screen.getByRole('combobox', compare)).toHaveValue('')
     } else {
@@ -108,14 +118,14 @@ it('drops a late response after removal even if the alias later returns', async 
   let finish
   request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
   fireEvent.click(screen.getByRole('button', retry))
-  const signal = request.mock.calls[4][1].signal
+  const signal = request.mock.calls[5][1].signal
   update({ databaseInventory: [fleet[0]] })
   expect(signal.aborted).toBe(true)
   expectRemoved()
   update({ databaseInventory: fleet })
   await act(async () => finish(Response.json(conflict)))
   expectRemoved()
-  expect(request).toHaveBeenCalledTimes(5)
+  expect(request).toHaveBeenCalledTimes(6)
 })
 
 it.each([
@@ -131,7 +141,7 @@ it.each([
     expect(document.body).toHaveTextContent(/(?:database list|inventory).*(?:stale|unavailable)/i)
     fireEvent.click(screen.getByRole('button', fleetButton))
     expect(refetchFleet).toHaveBeenCalledTimes(1)
-    expect(request).toHaveBeenCalledTimes(4)
+    expect(request).toHaveBeenCalledTimes(5)
     update({ databaseInventory: [fleet[1], fleet[0]] })
     expectRetained()
     expect(screen.getByRole('combobox', compare)).toBeEnabled()
@@ -139,7 +149,7 @@ it.each([
     request.mockResolvedValueOnce(Response.json({ ...clean, target_database: 'copy' }))
     fireEvent.click(screen.getByRole('button', retry))
     await screen.findByText(/the checks for shop found no blockers/i)
-    expect(request.mock.calls[4][0]).toBe(compared)
+    expect(request.mock.calls[5][0]).toBe(compared)
     expect(document.body).not.toHaveTextContent(/original_database|brief interrupted/i)
   })
 
@@ -150,7 +160,7 @@ it('invalidates an unavailable comparison only when a successful refresh confirm
     expectRetained()
     update({ databaseInventory: [fleet[0]] })
     expectRemoved()
-    expect(request).toHaveBeenCalledTimes(4)
+    expect(request).toHaveBeenCalledTimes(5)
   })
 
 it('labels the previous comparison and closes it when the source disappears', async () => {
@@ -160,7 +170,7 @@ it('labels the previous comparison and closes it when the source disappears', as
   expect(screen.queryByRole('button', retry)).toBeNull()
   expect(screen.queryByLabelText('Target version')).toBeNull()
   expect(document.body).not.toHaveTextContent(/original_database|brief interrupted/i)
-  expect(request).toHaveBeenCalledTimes(4)
+  expect(request).toHaveBeenCalledTimes(5)
 })
 
 it('waits for the first valid inventory before opening a selected source', async () => {
@@ -183,11 +193,11 @@ it('cannot open another source on the strength of stale inventory', async () => 
   expect(document.body).not.toHaveTextContent(/original_database|brief interrupted|shop/i)
   expect(screen.queryByLabelText('Target version')).toBeNull()
   expect(screen.getByRole('button', fleetButton)).toBeEnabled()
-  expect(request).toHaveBeenCalledTimes(4)
+  expect(request).toHaveBeenCalledTimes(5)
   request.mockResolvedValueOnce(Response.json({ ...clean, requested_database: 'other' }))
   update({ database: 'other' })
   expect(await screen.findByRole('combobox', compare)).toHaveValue('')
-  expect(request.mock.calls[4][0]).toBe('/api/v1/databases/other/upgrade-brief')
+  expect(request.mock.calls[5][0]).toBe(other)
   expect(document.body).not.toHaveTextContent(/original_database|brief interrupted/i)
 })
 
@@ -198,7 +208,7 @@ it('forgets removed comparison state when changing the source', async () => {
   request.mockResolvedValueOnce(Response.json({ ...clean, requested_database: 'other' }))
   update({ database: 'other' })
   expect(await screen.findByRole('combobox', compare)).toHaveValue('')
-  expect(request.mock.calls[4][0]).toBe('/api/v1/databases/other/upgrade-brief')
+  expect(request.mock.calls[5][0]).toBe(other)
   expect(screen.queryByRole('button', standalone)).toBeNull()
   expect(document.body).not.toHaveTextContent(/original_database|brief interrupted/i)
 })

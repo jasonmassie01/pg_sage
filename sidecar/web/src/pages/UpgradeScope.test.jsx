@@ -1,24 +1,47 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { UpgradePage } from './UpgradePage'
 
 afterEach(() => vi.unstubAllGlobals())
 
 const clear = { state: 'known', items: [] }
 
-function show(changes) {
-  const brief = {
-    requested_database: 'shop', newest_major: 19, source: { major: 14 }, target: { major: 16 },
-    blockers: clear, extension_path: clear, slot_plan: clear, collation_reindex: clear,
-    settings: { status: 'pass' }, ...changes,
-  }
-  vi.stubGlobal('fetch', async () => Response.json(brief))
+const brief = {
+  requested_database: 'shop', newest_major: 19, source: { major: 14 }, target: { major: 19 },
+  blockers: clear, extension_path: clear, slot_plan: clear, collation_reindex: clear,
+  settings: { status: 'pass' },
+}
+
+async function show(changes) {
+  const request = vi.fn().mockResolvedValueOnce(Response.json({ ...brief, ...changes }))
+  vi.stubGlobal('fetch', request)
   render(<UpgradePage database="shop" databases={[{ name: 'shop' }, { name: 'member' }]} />)
-  return screen.findByLabelText('Target version')
+  expect(await screen.findByLabelText('Target version')).toHaveValue('19')
+  return request
+}
+
+async function showEarlier(changes) {
+  const request = await show({})
+  const older = { ...brief, method: 'pg_upgrade', target: { major: 16 } }
+  if (changes.target_database) request.mockResolvedValueOnce(Response.json(older))
+  request.mockResolvedValueOnce(Response.json({ ...older, ...changes }))
+  fireEvent.change(screen.getByLabelText('Target version'), { target: { value: '16' } })
+  expect(await screen.findByLabelText('Target version')).toHaveValue('16')
+  const base = '/api/v1/databases/shop/upgrade-brief?method=pg_upgrade'
+  const selected = base + '&target_major=16'
+  const expected = [base, selected]
+  if (changes.target_database) {
+    const peer = screen.getByRole('combobox', { name: /compare extensions/i })
+    fireEvent.change(peer, { target: { value: 'member' } })
+    expect(await screen.findByLabelText('Target version')).toHaveValue('16')
+    expect(peer).toHaveValue('member')
+    expected.push(selected + '&target_database=member')
+  }
+  expect(request.mock.calls.map(([url]) => url)).toEqual(expected)
 }
 
 it('keeps startup warnings visible for selected targets below 19', async () => {
-  await show({
+  await showEarlier({
     settings: {
       status: 'warn', total: 1, reason: 'Check startup settings.',
       rows: [{ name: 'stats_temp_directory', source: 'configuration file',
@@ -32,7 +55,7 @@ it('keeps startup warnings visible for selected targets below 19', async () => {
 })
 
 it('shows named version drift even when the rebuild list is empty', async () => {
-  await show({
+  await showEarlier({
     collation_reindex: {
       ...clear, total: 0, drift_total: 7,
       drift: [{ kind: 'collation', name: 'public.no_keys', recorded: '0.0', actual: '153.99' }],
@@ -45,7 +68,8 @@ it('shows named version drift even when the rebuild list is empty', async () => 
 })
 
 it('distinguishes a member comparison from actual deployment evidence', async () => {
-  await show({
+  await showEarlier({
+    target_database: 'member',
     blockers: { ...clear, state: 'unknown', unknown_checks: ['U2'] },
     extension_path: {
       state: 'known', reason: 'Comparison only. Verify the actual deployment.',

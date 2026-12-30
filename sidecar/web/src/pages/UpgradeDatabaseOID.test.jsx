@@ -191,7 +191,8 @@ it('waits for a single fresh OID read before restoring the rehearsal step', asyn
   expect(button).toBeDisabled()
   fireEvent.click(button)
   expect(request).toHaveBeenCalledTimes(2)
-  expect(request.mock.calls[1][0]).toBe('/api/v1/databases/shop/upgrade-brief')
+  const url = '/api/v1/databases/shop/upgrade-brief?method=pg_upgrade'
+  expect(request.mock.calls.map(([path]) => path)).toEqual([url, url])
   expect(document.body).not.toHaveTextContent(/rehearse the upgrade on a full copy/i)
   await act(async () => finish(Response.json({ ...base, pg19_objects: current })))
   expect(screen.queryByRole('button', retry)).toBeNull()

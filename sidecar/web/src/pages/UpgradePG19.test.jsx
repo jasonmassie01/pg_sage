@@ -17,7 +17,7 @@ async function report(settings, other = {}) {
   vi.stubGlobal('fetch', fetch)
   render(<UpgradePage database="shop" databases={[{ name: 'shop' }]} />)
   expect(await screen.findByLabelText('Target version')).toHaveValue('19')
-  expect(fetch.mock.calls[0][0]).toBe('/api/v1/databases/shop/upgrade-brief')
+  expect(fetch.mock.calls[0][0]).toBe('/api/v1/databases/shop/upgrade-brief?method=pg_upgrade')
 }
 
 it('shows a copied startup risk without calling it a confirmed blocker', async () => {
