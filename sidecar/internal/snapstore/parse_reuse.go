@@ -18,17 +18,24 @@ var textSeed = maphash.MakeSeed()
 // cannot express (not an array, not objects, a missing or duplicate
 // identity) is errNotEncodable.
 func parseCatalog(data []byte, fields []string, prev *catalog) (*catalog, error) {
+	// Writer retains the backing bytes under Row's immutability contract.
+	if prev != nil && len(prev.input) > 0 && bytes.Equal(data, prev.input) {
+		return prev, nil
+	}
 	raw, err := splitArray(data)
 	if err != nil {
 		return nil, err
 	}
 	c := &catalog{keys: make([]string, len(raw)), pos: make(map[string]int, len(raw)),
 		items: make([]map[string]json.RawMessage, len(raw)), raw: raw,
-		byText: make(map[uint64][]int, len(raw))}
+		byText: make(map[uint64]int, len(raw))}
+	if len(raw) > 0 {
+		c.input = data
+	}
 	hint := 0
 	for i, text := range raw {
 		h := maphash.Bytes(textSeed, text)
-		c.byText[h] = append(c.byText[h], i)
+		c.byText[h] = i
 		item, k := prev.reuse(h, text)
 		if item == nil {
 			var err error
@@ -48,11 +55,9 @@ func parseCatalog(data []byte, fields []string, prev *catalog) (*catalog, error)
 // reuse returns c's parse and identity of an element with exactly text (h
 // its hash), nil when c has none.
 func (c *catalog) reuse(h uint64, text []byte) (map[string]json.RawMessage, string) {
-	if c == nil || c.byText == nil {
-		return nil, ""
-	}
-	for _, j := range c.byText[h] {
-		if bytes.Equal(c.raw[j], text) {
+	// A collision is just a cache miss. Fall back to parsing the element.
+	if c != nil {
+		if j, ok := c.byText[h]; ok && bytes.Equal(c.raw[j], text) {
 			return c.items[j], c.keys[j]
 		}
 	}
