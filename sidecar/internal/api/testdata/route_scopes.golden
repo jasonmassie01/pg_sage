@@ -204,6 +204,7 @@ bare POST /api/v1/databases/{db}/review/runs/{id}/resume gate:admin scope:-
 bare GET /api/v1/databases/{db}/review/scorecard gate:viewer scope:database:path:db
 bare POST /api/v1/databases/{db}/review/gate/{id}/approve gate:admin scope:-
 bare GET /api/v1/databases/{db}/upgrade-brief gate:viewer scope:database:path:db
+bare GET /api/v1/databases/{db}/upgrade-brief/history gate:viewer scope:database:path:db
 bare GET /api/v1/databases/{db}/pressure gate:viewer scope:database:path:db
 bare GET /api/v1/databases/{db}/pressure-jobs gate:viewer scope:database:path:db
 bare POST /api/v1/databases/{db}/pressure-jobs gate:operator scope:database:path:db
@@ -542,6 +543,7 @@ standalone POST /api/v1/databases/{db}/review/runs/{id}/resume gate:admin scope:
 standalone GET /api/v1/databases/{db}/review/scorecard gate:viewer scope:database:path:db
 standalone POST /api/v1/databases/{db}/review/gate/{id}/approve gate:admin scope:-
 standalone GET /api/v1/databases/{db}/upgrade-brief gate:viewer scope:database:path:db
+standalone GET /api/v1/databases/{db}/upgrade-brief/history gate:viewer scope:database:path:db
 standalone GET /api/v1/databases/{db}/pressure gate:viewer scope:database:path:db
 standalone GET /api/v1/databases/{db}/pressure-jobs gate:viewer scope:database:path:db
 standalone POST /api/v1/databases/{db}/pressure-jobs gate:operator scope:database:path:db
@@ -866,6 +868,7 @@ fleet-readonly POST /api/v1/databases/{db}/review/runs/{id}/resume gate:admin sc
 fleet-readonly GET /api/v1/databases/{db}/review/scorecard gate:viewer scope:database:path:db
 fleet-readonly POST /api/v1/databases/{db}/review/gate/{id}/approve gate:admin scope:-
 fleet-readonly GET /api/v1/databases/{db}/upgrade-brief gate:viewer scope:database:path:db
+fleet-readonly GET /api/v1/databases/{db}/upgrade-brief/history gate:viewer scope:database:path:db
 fleet-readonly GET /api/v1/databases/{db}/pressure gate:viewer scope:database:path:db
 fleet-readonly GET /api/v1/databases/{db}/pressure-jobs gate:viewer scope:database:path:db
 fleet-readonly POST /api/v1/databases/{db}/pressure-jobs gate:operator scope:database:path:db
@@ -1085,6 +1088,7 @@ store-only-actions POST /api/v1/databases/{db}/review/runs/{id}/resume gate:admi
 store-only-actions GET /api/v1/databases/{db}/review/scorecard gate:viewer scope:database:path:db
 store-only-actions POST /api/v1/databases/{db}/review/gate/{id}/approve gate:admin scope:-
 store-only-actions GET /api/v1/databases/{db}/upgrade-brief gate:viewer scope:database:path:db
+store-only-actions GET /api/v1/databases/{db}/upgrade-brief/history gate:viewer scope:database:path:db
 store-only-actions GET /api/v1/databases/{db}/pressure gate:viewer scope:database:path:db
 store-only-actions GET /api/v1/databases/{db}/pressure-jobs gate:viewer scope:database:path:db
 store-only-actions POST /api/v1/databases/{db}/pressure-jobs gate:operator scope:database:path:db
@@ -1426,6 +1430,7 @@ optional POST /api/v1/databases/{db}/review/runs/{id}/resume gate:admin scope:-
 optional GET /api/v1/databases/{db}/review/scorecard gate:viewer scope:database:path:db
 optional POST /api/v1/databases/{db}/review/gate/{id}/approve gate:admin scope:-
 optional GET /api/v1/databases/{db}/upgrade-brief gate:viewer scope:database:path:db
+optional GET /api/v1/databases/{db}/upgrade-brief/history gate:viewer scope:database:path:db
 optional GET /api/v1/databases/{db}/pressure gate:viewer scope:database:path:db
 optional GET /api/v1/databases/{db}/pressure-jobs gate:viewer scope:database:path:db
 optional POST /api/v1/databases/{db}/pressure-jobs gate:operator scope:database:path:db
@@ -1710,6 +1715,7 @@ databricks-app POST /api/v1/databases/{db}/review/runs/{id}/resume gate:admin sc
 databricks-app GET /api/v1/databases/{db}/review/scorecard gate:viewer scope:database:path:db
 databricks-app POST /api/v1/databases/{db}/review/gate/{id}/approve gate:admin scope:-
 databricks-app GET /api/v1/databases/{db}/upgrade-brief gate:viewer scope:database:path:db
+databricks-app GET /api/v1/databases/{db}/upgrade-brief/history gate:viewer scope:database:path:db
 databricks-app GET /api/v1/databases/{db}/pressure gate:viewer scope:database:path:db
 databricks-app GET /api/v1/databases/{db}/pressure-jobs gate:viewer scope:database:path:db
 databricks-app POST /api/v1/databases/{db}/pressure-jobs gate:operator scope:database:path:db
