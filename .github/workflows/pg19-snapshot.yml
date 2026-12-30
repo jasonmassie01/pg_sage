@@ -5,28 +5,45 @@ on:
     branches: [codex/pg19-snapshot-c2]
 
 jobs:
-  target:
+  pg19-supplemental:
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/codex/pg19-snapshot-c2'
     runs-on: ubuntu-24.04
-    timeout-minutes: 22
+    timeout-minutes: 42
     permissions:
       contents: read
+    env:
+      TARGET: 710bea7a4df80d9e28115298e9c6b5c4bf12e32f
     steps:
       - uses: actions/checkout@v4
         with:
+          path: helper
+          ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 0
+          sparse-checkout: scripts/ci/pg19-preflight.sh
+          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+          ref: ${{ env.TARGET }}
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version-file: sidecar/go.mod
-          cache-dependency-path: sidecar/go.sum
-      - name: Compare full first looks on eight fresh PostgreSQL 17 databases
+          go-version-file: candidate/sidecar/go.mod
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run PostgreSQL 19 end-to-end on the first integration revision
+        working-directory: candidate
         shell: bash
-        run: bash scripts/ci/pg19-preflight.sh 17
-      - name: Preserve first attempts
+        run: bash ../helper/scripts/ci/pg19-preflight.sh
+      - name: Preserve first attempts, including failures
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: seqcost-17-${{ github.sha }}
-          path: ${{ runner.temp }}/results/
+          name: pg19-supplemental-${{ env.TARGET }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/first-e2e.json
           if-no-files-found: error
           retention-days: 3
