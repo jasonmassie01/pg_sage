@@ -71,3 +71,29 @@ jobs:
             ${{ runner.temp }}/lint.txt
           if-no-files-found: error
           retention-days: 3
+
+  program:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [17, 19]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache: false
+      - name: Run focused live tests
+        run: bash scripts/ci/pg19-preflight.sh ${{ matrix.pg }}
+      - name: Upload the focused results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pg19-preflight-${{ matrix.pg }}-${{ github.sha }}
+          path: ${{ runner.temp }}/results/*.jsonl
+          if-no-files-found: error
+          retention-days: 3
