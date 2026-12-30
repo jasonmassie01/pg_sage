@@ -67,8 +67,10 @@ func TestPG19ReceiverScope(t *testing.T) {
 				t.Fatalf("lost observed receiver requirements on %s: %+v", method, c)
 			}
 			if !comparison {
+				u2, _ := r.Check("U2")
+				group := Blocker{Check: "U2", Title: u2.Title, Reason: c.Reason, Total: 2}
 				if c.Status != Block || c.Incomplete || len(b.Blockers.Items) != 1 ||
-					b.Blockers.Items[0].Total != 2 || !b.ExtensionPath.Items[0].Blocker ||
+					b.Blockers.Items[0] != group || !b.ExtensionPath.Items[0].Blocker ||
 					!strings.Contains(b.Checklist[0].Detail, "1 blocked, 1 more to review") {
 					t.Errorf("lost the actual installation blocker on %s: %+v", method, b.Blockers)
 				}

@@ -111,59 +111,49 @@ func (e *opEvidence) inspect(r uc.Report, b opView, c opCatalog) {
 	e.U2, e.Total = u.Status, u.Total
 	wrong := e.Phase == "wrong"
 	mixed := !wrong && e.Method != uc.PGUpgrade
-	status, count, state := uc.Block, 2, uc.SectionKnown
+	status, count, state := uc.Warn, 2, uc.SectionKnown
 	if wrong {
 		status, state = uc.Unknown, uc.SectionUnknown
 	} else if !mixed {
-		status, count = uc.Warn, 1
+		count = 1
 	}
 	e.require(ok && e.U2 == status && e.Total == count && len(u.Rows) == count &&
-		!u.Incomplete && u.SQLState == "" && u.Reason != "" && u.Title != "", "U2-verdict")
+		u.Incomplete == !wrong && u.SQLState == "" && u.Reason != "" && u.Title != "", "U2-verdict")
 	e.Unknown = slices.Contains(b.Blockers.Unknown, "U2")
 	path := b.ExtensionPath
-	e.require(e.Unknown == wrong && path.State == state && len(path.Items) == 2 &&
+	e.require(e.Unknown && path.State == state && len(path.Items) == 2 &&
 		path.SQLState == "", "U2-inventory")
 	if wrong {
 		why := fmt.Sprintf("PostgreSQL %d, not the target 19", e.PG)
 		e.require(strings.Contains(u.Reason, why) && strings.Contains(path.Reason, why) &&
 			b.Blockers.State == uc.SectionUnknown, "wrong-major")
 	}
-	e.checkGroup(b, u, mixed)
+	// The member proves what failed on that member. Its packages cannot
+	// establish what the actual deployment offers.
+	e.require(b.Blockers.State == uc.SectionUnknown && !slices.ContainsFunc(b.Blockers.Items,
+		func(item uc.Blocker) bool { return item.Check == "U2" }), "U2-group-count")
+	if !wrong {
+		e.require(strings.Contains(u.Reason, "Comparison only.") &&
+			strings.Contains(path.Reason, "actual deployment"), "deployment-scope")
+	}
 	if len(b.Checklist) < 2 {
 		e.require(false, "missing-steps")
 		return
 	}
-	e.checkSteps(b, u, mixed)
+	e.checkSteps(b, u)
 	e.checkItem(b, u, "astra_patch", "1.0", []string{})
 	e.checkItem(b, u, "hstore", c.version, c.offers)
 	e.checkAdvice(mixed, wrong)
 }
 
-func (e *opEvidence) checkGroup(b opView, u uc.Check, mixed bool) {
-	groups := 0
-	for _, group := range b.Blockers.Items {
-		if group.Check == "U2" {
-			groups++
-			e.require(group.Total == 2 && group.Title == u.Title && group.Reason == u.Reason,
-				"U2-group")
-		}
-	}
-	e.require((mixed && groups == 1) || (!mixed && groups == 0), "U2-group-count")
-}
-
-func (e *opEvidence) checkSteps(b opView, u uc.Check, mixed bool) {
+func (e *opEvidence) checkSteps(b opView, u uc.Check) {
 	first, next := b.Checklist[0], b.Checklist[1]
 	e.require(first.Order == 1 && first.Owner == "operator" && first.Step == "resolve_blockers" &&
 		next.Order == 2 && next.Owner == "operator" && next.Step == "extension_path", "steps")
 	split := "U2 " + u.Title + " (1 blocked, 1 more to review)"
 	e.Split = strings.Count(first.Detail, split) == 1
-	e.require(e.Split == mixed, "split")
-	if mixed || e.Phase == "wrong" {
-		e.require(strings.Count(first.Detail, "U2") == 1 &&
-			!strings.Contains(strings.ToLower(first.Detail), uc.NoBlockersFound), "resolution")
-	} else {
-		e.require(!strings.Contains(first.Detail, "U2"), "physical-resolution")
-	}
+	e.require(!e.Split && strings.Count(first.Detail, "U2") == 1 &&
+		!strings.Contains(strings.ToLower(first.Detail), uc.NoBlockersFound), "resolution")
 	cutover := 0
 	for _, step := range b.Checklist {
 		if step.Step == "cutover" {
@@ -189,11 +179,11 @@ func (e *opEvidence) checkItem(b opView, u uc.Check, name, version string, offer
 	}
 	wrong := e.Phase == "wrong"
 	patch := name == "astra_patch"
-	blocked := patch && !wrong && e.Method != uc.PGUpgrade
+	missingInstall := patch && !wrong && e.Method != uc.PGUpgrade
 	if wrong {
 		offered = nil
 	}
-	e.require(seen == 1 && item.Blocker == blocked && item.InstalledVersion == version &&
+	e.require(seen == 1 && !item.Blocker && item.InstalledVersion == version &&
 		reflect.DeepEqual(item.TargetVersions, offered), name+"-inventory")
 	line := name + " " + version + ": " + item.Path
 	e.require(strings.Count(b.Checklist[1].Detail, line) == 1, name+"-step")
@@ -211,7 +201,7 @@ func (e *opEvidence) checkItem(b opView, u uc.Check, name, version string, offer
 				e.require(row["target"] == "" && row["plan"] == "", name+"-stale")
 			} else {
 				e.require(row["plan"] == item.Path, name+"-plan")
-				if blocked {
+				if missingInstall {
 					e.require(row["target"] == "no fresh installation available", "patch-target")
 				} else if !patch {
 					e.require(row["target"] == "offers "+strings.Join(offered, ", "), "offers")
@@ -228,7 +218,7 @@ func (e *opEvidence) checkAdvice(mixed, wrong bool) {
 	e.require(e.TypeWarning == mixed, "type-warning")
 	switch {
 	case mixed:
-		e.require(e.Blocked == 1 && strings.Contains(e.Patch, "no fresh installation") &&
+		e.require(e.Blocked == 0 && strings.Contains(e.Patch, "no fresh installation") &&
 			strings.Contains(e.Hstore, "prepare a compatible installation before copying") &&
 			!strings.Contains(e.Hstore, "carried"), "receiver-advice")
 	case wrong:
