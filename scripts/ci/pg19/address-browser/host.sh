@@ -43,7 +43,7 @@ exercise() (
     git diff --exit-code -- src/App.jsx
     node brief-build.mjs >"$job/$role.build"
     timeout -k 5 100 node address-browser.mjs "$chrome" >"$out" 2>&1 || code=$?
-    grep '^ADDRESS_' "$out"
+    grep -E '^(ADDRESS_|OPTION_TRACE )' "$out"
     printf 'ADDRESS_RESULT %s %s\n' "$role" "$code"
     if grep -Eq 'SKIP|TODO|PENDING' "$out"; then return 1; fi
     if [[ $role == control ]]; then

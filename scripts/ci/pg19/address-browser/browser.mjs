@@ -176,7 +176,7 @@ async function visible(run, view) {
       selectDisabled: el.closest('select').disabled,
     }))
     const locatorDisabled = await picked.isDisabled()
-    console.log('ADDRESS_OPTION ' + JSON.stringify({ ...state, locatorDisabled }))
+    console.log('OPTION_TRACE ' + JSON.stringify({ ...state, locatorDisabled }))
     assert.ok(await choose(page, peerLabel).locator('option:checked').isDisabled(), 'blocked-peer')
   } else {
     const peer = target ? 'Compared with ' + target : 'No comparison'
