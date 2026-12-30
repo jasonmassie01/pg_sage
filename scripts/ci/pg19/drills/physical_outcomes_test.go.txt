@@ -1,0 +1,130 @@
+package drill
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pg-sage/sidecar/internal/clone"
+)
+
+// Read history by drill ID. A simulated late request can sort ahead of an actual later run.
+func (c restoreTrial) stored(t *testing.T, r Result) bool {
+	t.Helper()
+	list, err := NewStore(c.control).History(t.Context(), r.Database, 100)
+	if err != nil {
+		t.Fatalf("read history: %v", err)
+	}
+	for _, h := range list {
+		if h.ID == r.ID && h.ID > 0 {
+			if h.Passed != r.Passed || h.Failure != r.Failure ||
+				h.ReceiptID != r.ReceiptID || h.Provider != clone.CommandAdapter ||
+				seconds(h.RPOSeconds) != seconds(r.RPOSeconds) ||
+				seconds(h.RTOSeconds) != seconds(r.RTOSeconds) {
+				t.Fatal("result contradicts persisted history")
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func seconds(x *float64) float64 {
+	if x == nil {
+		return -1
+	}
+	return *x
+}
+
+func (c restoreTrial) receipt(t *testing.T) string {
+	t.Helper()
+	var status string
+	err := c.control.QueryRow(t.Context(), `SELECT status FROM sage.clone_instances
+		WHERE purpose='drill' ORDER BY id DESC LIMIT 1`).Scan(&status)
+	if err != nil {
+		t.Fatalf("read receipt: %v", err)
+	}
+	return status
+}
+
+func (c restoreTrial) observe(t *testing.T) {
+	t.Helper()
+	d := c.command(t)
+	before := c.openFailures(t)
+	begin := time.Now()
+	r, err := c.run(t, d)
+	took := time.Since(begin).Seconds()
+	if errors.Is(err, ErrDeferred) {
+		t.Fatal("unexpected provider deferral")
+	}
+	for phase := 1; phase <= 8; phase++ {
+		if strings.Contains(r.Failure, fmt.Sprintf("DRILL_COPY_FAIL %02d", phase)) {
+			t.Errorf("fixture phase %d failed", phase)
+		}
+	}
+	digest := c.truth(t)
+	stored := c.stored(t, r)
+	if report := ReportResult(t.Context(), c.control, nil, r); report != nil {
+		t.Fatalf("report finding: %v", report)
+	}
+	open, state := c.openFailures(t), c.receipt(t)
+	pointAge := -1.0
+	if !r.RecoveryPoint.IsZero() {
+		pointAge = r.RequestedAt.Sub(r.RecoveryPoint).Seconds()
+	}
+	fmt.Printf("DRILL_RESULT %s %s %t %t %t %d %d %s %.6f %.6f %.6f %.6f %d\n",
+		c.caseName, digest, r.Passed, err != nil, stored, before, open, state,
+		seconds(r.RPOSeconds), pointAge, seconds(r.RTOSeconds), took, r.ID)
+	wantPass := c.caseName == "clean"
+	if r.Passed != wantPass || (open == 0) != wantPass || open > 1 {
+		t.Errorf("decision passed=%t and open=%d, expected success=%t", r.Passed, open, wantPass)
+	}
+	if stored != (c.caseName != "history") || stored != (r.ID > 0) {
+		t.Error("unexpected result persistence")
+	}
+	c.check(t, r, err, before, state)
+}
+
+func (c restoreTrial) check(t *testing.T, r Result, err error, before int, state string) {
+	t.Helper()
+	reason := strings.ToLower(r.Failure)
+	wantReceipt := clone.StatusDestroyed
+	switch c.caseName {
+	case "wal", "damage", "stop":
+		wantReceipt = clone.StatusFailed
+		// An empty reply after exit 0 does not prove that no copy exists.
+		if c.caseName == "stop" {
+			wantReceipt = clone.StatusCreateUncertain
+		}
+		clue := map[string]string{"wal": "missing wal", "damage": "damaged file",
+			"stop": "stdout"}[c.caseName]
+		if err == nil || !strings.Contains(reason, clue) || r.RTOSeconds != nil {
+			t.Errorf("command failure did not identify %s", c.caseName)
+		}
+	case "history":
+		if err == nil || !strings.Contains(err.Error(), "record restore drill") ||
+			before != 1 || !strings.Contains(reason, "record") {
+			t.Error("missing failed history write or lost prior finding")
+		}
+	case "clean":
+		if err != nil || r.Failure != "" || seconds(r.RTOSeconds) <= 0 ||
+			seconds(r.RPOSeconds) < 0 || r.ReceiptID <= 0 {
+			t.Error("healthy copy missing times or receipt")
+		}
+	case "near", "far":
+		if err != nil || !strings.Contains(reason, "sample") &&
+			!strings.Contains(reason, "database") && !strings.Contains(reason, "content") {
+			t.Error("no content or database discrepancy in the recorded reason")
+		}
+	case "stale":
+		if err != nil || r.RequestedAt.Sub(r.RecoveryPoint) < 48*time.Hour ||
+			!strings.Contains(reason, "old") && !strings.Contains(reason, "age") {
+			t.Error("the recorded verdict did not explain the age of the restored point")
+		}
+	}
+	if state != wantReceipt {
+		t.Errorf("receipt %s, want %s", state, wantReceipt)
+	}
+}

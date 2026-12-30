@@ -1,0 +1,146 @@
+package drill
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pg-sage/sidecar/internal/clone"
+)
+
+// One physical restore at a time. The scheduler owns the worker. The observer only
+// looks at truth after the worker finishes. All pools are local to this test process.
+const physicalSource = "host=/tmp/primary port=56078 user=postgres dbname=orders sslmode=disable"
+
+type restoreTrial struct {
+	caseName string
+	dir      string
+	source   *pgxpool.Pool
+	control  *pgxpool.Pool
+}
+
+func TestPhysicalRestore(t *testing.T) {
+	control := controlPool(t)
+	source := openPool(t, physicalSource)
+	for _, name := range []string{
+		"clean", "near", "far", "wal", "damage", "stale", "stop", "history", "clean",
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := restoreTrial{name, t.TempDir(), source, control}
+			c.observe(t)
+		})
+	}
+}
+
+func (c restoreTrial) command(t *testing.T) Drill {
+	t.Helper()
+	const script = "/opt/drills/copy.sh"
+	cmd, err := clone.NewCommandProvider(clone.CommandConfig{
+		RestoreArgv: []string{"/bin/bash", script, "restore", c.caseName},
+		DestroyArgv: []string{"/bin/bash", script, "destroy"},
+		WorkDir:     c.dir, SourceDSN: physicalSource, Database: "shop",
+		MaxDuration: time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("configure command: %v", err)
+	}
+	budget := Budget{MaxDuration: time.Minute, StatementTimeout: 5 * time.Second}
+	p, err := NewReceiptedProvider(cmd, clone.NewReceiptStore(c.control), ProviderConfig{
+		Adapter: clone.CommandAdapter, Scope: "physical/" + t.Name(),
+		Deployment: func(context.Context) (string, error) { return testDeployment, nil },
+		Budget:     budget, AllowFullCopy: true, MaxCreatesPerHour: 60,
+	})
+	if err != nil {
+		t.Fatalf("configure receipts: %v", err)
+	}
+	d := Drill{Database: "shop", Source: c.source, Provider: p,
+		ProviderName: clone.CommandAdapter, Kind: clone.KindFullCopy, Budget: budget,
+		Store: NewStore(c.control)}
+	switch c.caseName {
+	case "stale":
+		d.Now = func() time.Time { return time.Now().Add(48 * time.Hour) }
+	case "history":
+		sink, err := pgxpool.NewWithConfig(t.Context(), c.control.Config())
+		if err != nil {
+			t.Fatalf("result writer: %v", err)
+		}
+		sink.Close()
+		d.Store = NewStore(sink)
+	}
+	return d
+}
+
+func (c restoreTrial) run(t *testing.T, d Drill) (Result, error) {
+	t.Helper()
+	s := Scheduler{History: NewStore(c.control), MaxConcurrent: 1}
+	var r Result
+	var runErr error
+	n := 0
+	target := Target{Database: d.Database, Enabled: true, Kind: clone.KindFullCopy,
+		AllowFullCopy: true, Kinds: []clone.Kind{clone.KindFullCopy},
+		Run: func(ctx context.Context) {
+			r, runErr = d.Run(ctx)
+			n++
+		}}
+	ctx := t.Context()
+	if c.caseName == "clean" && !strings.Contains(t.Name(), "#") {
+		names := s.Pass(ctx, []Target{target})
+		if len(names) != 1 || names[0] != d.Database {
+			t.Fatalf("first scheduled run missing: %v", names)
+		}
+	} else if err := s.StartNow(ctx, target); err != nil {
+		t.Fatalf("start restore: %v", err)
+	}
+	s.Wait()
+	if n != 1 || len(s.Running()) != 0 {
+		t.Fatalf("worker count %d, running %d", n, len(s.Running()))
+	}
+	return r, runErr
+}
+
+func (c restoreTrial) truth(t *testing.T) string {
+	t.Helper()
+	read := func(file string) string {
+		b, err := os.ReadFile(filepath.Join(c.dir, file))
+		if err != nil {
+			t.Fatalf("fixture %s: %v", file, err)
+		}
+		return strings.TrimSpace(string(b))
+	}
+	line := read("truth")
+	var name, digest string
+	var rows int
+	if n, err := fmt.Sscan(line, &name, &rows, &digest); err != nil || n != 3 ||
+		name != c.caseName || read("destroyed") != "ok" {
+		t.Fatal("invalid fixture observation or incomplete cleanup")
+	}
+	switch name {
+	case "wal", "damage", "stop":
+		if rows != 0 || digest != "none" {
+			t.Fatal("unexpected readable copy")
+		}
+	default:
+		if rows != 2003 || len(digest) != 32 {
+			t.Fatal("restored rows not independently verified")
+		}
+	}
+	return digest
+}
+
+func (c restoreTrial) openFailures(t *testing.T) int {
+	t.Helper()
+	var count int
+	err := c.control.QueryRow(t.Context(), `SELECT count(*) FROM sage.findings
+		WHERE category=$1 AND object_identifier=$2 AND status='open'`,
+		CategoryFailed, objectID("shop")).Scan(&count)
+	if err != nil {
+		t.Fatalf("read findings: %v", err)
+	}
+	return count
+}

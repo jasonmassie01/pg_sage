@@ -1,0 +1,35 @@
+name: PostgreSQL physical restore drills
+
+on:
+  push:
+    branches: [codex/pg19-drills-c2]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pg19-physical-drills
+  cancel-in-progress: false
+
+jobs:
+  drills:
+    if: >-
+      github.repository == 'jasonmassie01/pg_sage' &&
+      github.event.repository.visibility == 'public' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            sidecar
+            scripts/ci/pg19/drills
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache: false
+      - name: Compare restored databases with the source
+        shell: bash
+        run: bash scripts/ci/pg19/drills/host.sh
