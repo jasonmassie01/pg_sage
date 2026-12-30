@@ -1,0 +1,164 @@
+package upgradecheck
+
+import (
+	"context"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Dedicated, empty, disposable hosted PG18 only. Run this case alone.
+// The lock is cluster-wide. No parallel tests, background clients or new sessions
+// during the lock. Start the source with -c max_locks_per_transaction=64 only.
+// This uses existing package fixtures and does not require the offline draft.
+func TestPG19ClearedDefaultDuringCatalogTimeout(t *testing.T) {
+	writer := newDB(t, "")
+	if writer.major != 18 {
+		t.Fatalf("expected dedicated PG18 source, got PG%d", writer.major)
+	}
+	alter := "ALTER DATABASE " + pgx.Identifier{writer.name}.Sanitize() + " "
+	writer.exec(t, alter+"SET escape_string_warning TO on")
+	requireDefaultCount19(t, writer, 1)
+	reader := pg19Session(t, writer)
+	reader.exec(t, "SET lock_timeout = '0'")
+	pid := liveSession(t, reader)
+	before := readInherited19(t, reader, pid, "database")
+	u := mustCheck(t, before, "U6")
+	if u.Status != Block || u.Incomplete || u.Total != 2 || len(u.Rows) != 2 {
+		t.Fatalf("expected a stored default beside the lock observation: %+v", u)
+	}
+	db19Evidence(t, u, db19Issue{db19Warning, "on", "database", writer.name})
+
+	writer.exec(t, alter+"RESET escape_string_warning")
+	requireDefaultCount19(t, writer, 0)
+	cleared := mustCheck(t, readInherited19(t, reader, pid, "database"), "U6")
+	requireLockOnly19(t, cleared, true)
+	partial := readWithDefaultsLocked19(t, writer, reader, pid)
+	requireDefaultCount19(t, writer, 0)
+	resumed := mustCheck(t, readInherited19(t, reader, pid, "database"), "U6")
+	if !reflect.DeepEqual(cleared, resumed) {
+		t.Errorf("changed after rollback on the same backend: %+v / %+v", cleared, resumed)
+	}
+	reader.pool.Reset()
+	next := liveSession(t, reader)
+	if next == pid {
+		t.Fatal("a fresh reader must replace the backend with the inherited default")
+	}
+	fresh := mustCheck(t, readInherited19(t, reader, next, "default"), "U6")
+	requireLockOnly19(t, fresh, false)
+	requireTimeoutEvidence19(t, partial)
+}
+
+// Count directly in the catalog, independently of the producer's SQL and predicates.
+func requireDefaultCount19(t *testing.T, d liveDB, want int) {
+	t.Helper()
+	const sql = `SELECT count(*)
+		FROM pg_catalog.pg_db_role_setting s
+		CROSS JOIN LATERAL pg_catalog.unnest(s.setconfig) AS cfg(value)
+		WHERE s.setrole = 0 AND s.setdatabase = (
+			SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database()
+		) AND pg_catalog.split_part(cfg.value, '=', 1) = $1`
+	var n int
+	if err := d.pool.QueryRow(d.ctx, sql, db19Warning).Scan(&n); err != nil || n != want {
+		t.Fatalf("database default count %d, want %d: %v", n, want, err)
+	}
+	t.Logf("U6_TRACE catalog count=%d", n)
+}
+
+func readInherited19(t *testing.T, d liveDB, pid int32, origin string) Report {
+	t.Helper()
+	var actual int32
+	var value, source string
+	var observation error
+	opts := Options{StatementTimeout: 500 * time.Millisecond,
+		inTx: func(ctx context.Context, tx pgx.Tx) {
+			const sql = `SELECT pg_backend_pid(), setting, source
+				FROM pg_catalog.pg_settings WHERE name = $1`
+			observation = tx.QueryRow(ctx, sql, db19Warning).Scan(&actual, &value, &source)
+		}}
+	target := Target{Major: 19, Method: PGUpgrade, Provider: "self-managed"}
+	r, err := Run(d.ctx, d.pool, target, opts)
+	if err != nil || observation != nil || r.Database != d.name || actual != pid ||
+		source != origin || value != "on" {
+		t.Fatalf("run %v, observation %v, backend %d/%d, value %q, origin %q/%q",
+			err, observation, actual, pid, value, source, origin)
+	}
+	u := mustCheck(t, r, "U6")
+	if !slices.ContainsFunc(u.Rows, func(row Row) bool {
+		return row["name"] == briefLockName && row["source"] == "command line" &&
+			row["object"] == "server" && row["setting"] == "64" && row["change"] != ""
+	}) {
+		t.Fatalf("missing explicit command line lock observation: %+v", u)
+	}
+	checkLockWarning(t, u)
+	t.Logf("U6_TRACE backend=%d source=%s result=%s incomplete=%t rows=%d state=%q",
+		actual, source, u.Status, u.Incomplete, u.Total, u.SQLState)
+	return r
+}
+
+func readWithDefaultsLocked19(t *testing.T, writer, reader liveDB, pid int32) Report {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(writer.ctx, 4*time.Second)
+	defer cancel()
+	tx, err := writer.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin catalog holder: %v", err)
+	}
+	defer func() {
+		done, stop := context.WithTimeout(context.Background(), 2*time.Second)
+		defer stop()
+		if err := tx.Rollback(done); err != nil {
+			t.Errorf("release catalog holder: %v", err)
+		}
+	}()
+	if _, err := tx.Exec(ctx, "SET LOCAL idle_in_transaction_session_timeout = '5s'"); err != nil {
+		t.Fatalf("bound the catalog holder: %v", err)
+	}
+	const lock = "LOCK TABLE pg_catalog.pg_db_role_setting IN ACCESS EXCLUSIVE MODE NOWAIT"
+	if _, err := tx.Exec(ctx, lock); err != nil {
+		t.Fatalf("lock the isolated source's defaults before reading: %v", err)
+	}
+	// The lock is already granted. Only the defaults probe should reach the
+	// 500 ms server statement timeout. A client timeout would abort the entire run.
+	reader.ctx = ctx
+	return readInherited19(t, reader, pid, "database")
+}
+
+func requireLockOnly19(t *testing.T, u Check, stale bool) {
+	t.Helper()
+	if u.Status != Warn || u.Total != 1 || len(u.Rows) != 1 || u.Incomplete != stale ||
+		u.SQLState != "" || strings.Contains(u.Reason, "fresh connection") != stale ||
+		strings.Contains(u.Reason, db19Warning) != stale {
+		t.Fatalf("expected lock advice and inherited gap=%t: %+v", stale, u)
+	}
+}
+
+func requireTimeoutEvidence19(t *testing.T, r Report) {
+	t.Helper()
+	u := mustCheck(t, r, "U6")
+	if !u.Incomplete || u.SQLState != "57014" || u.Total != 2 || len(u.Rows) != 2 ||
+		!strings.Contains(u.Reason, "Could not check role and database defaults.") ||
+		strings.Contains(u.Reason, "Could not check routine defaults.") ||
+		strings.Contains(u.Reason, "Could not check effective settings") ||
+		!slices.ContainsFunc(u.Rows, func(row Row) bool {
+			return row["name"] == db19Warning && row["setting"] == "on" &&
+				row["source"] == "database" && row["object"] == "current connection"
+		}) {
+		t.Fatalf("expected a defaults timeout beside two surviving observations: %+v", u)
+	}
+	checkU6Finding(t, r, u)
+	b := newBrief(r, briefFacts{}, BriefOptions{})
+	requireLockRehearsal(t, b)
+	if u.Status != Warn || b.Settings == nil || b.Settings.Status != Warn ||
+		!b.Settings.Incomplete || b.Settings.SQLState != "57014" || b.Settings.Total != 2 ||
+		!slices.Contains(b.Blockers.Unknown, "U6") || b.Blockers.State != SectionUnknown ||
+		slices.ContainsFunc(b.Blockers.Items, func(item Blocker) bool {
+			return item.Check == "U6"
+		}) {
+		t.Errorf("the cleared default cannot confirm a restore blocker: %+v / %+v", u, b.Blockers)
+	}
+}
