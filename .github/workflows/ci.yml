@@ -78,7 +78,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: sidecar/go.mod
-          cache: false
+          cache-dependency-path: sidecar/go.sum
       - name: Check operator readback on an isolated PostgreSQL pair
         shell: bash
         env:
