@@ -216,3 +216,176 @@ it('S20 labels partial evidence without erasing the confirmed finding', async ()
   expect(panel).toHaveTextContent('Incomplete: U6')
   expect(panel).not.toHaveTextContent('Not checked: U6')
 })
+
+function aliasGap(advice) {
+  const data = plan({ advice })
+  data.target_database = slotName
+  const reason = 'target_database ' + slotName + ' runs PostgreSQL 17, not the target 19'
+  const items = [{ extension: 'hstore', installed_version: '1.8', path: 'unknown' }]
+  data.extension_path = { state: 'unknown', reason, items }
+  data.checklist[1].detail = 'unknown: ' + reason + ' (hstore 1.8: unknown)'
+  data.blockers.state = 'unknown'
+  data.blockers.unknown_checks = ['U2']
+  data.blockers.summary = 'Checks incomplete with 1 confirmed blocker'
+  data.blockers.reason = 'Verify U2 Extension availability before upgrading.'
+  data.checklist[0].detail = data.blockers.reason + ' Resolve ' + data.checklist[0].detail + '.'
+  return data
+}
+
+it('T01 keeps a failed extension comparison with a setting in the alias', () => {
+  expect(consistentSettings(aliasGap(false))).toBe(true)
+})
+
+it('T02 displays a matching alias beside the real lock warning', () => {
+  expect(consistentSettings(aliasGap(true))).toBe(true)
+})
+
+it('T03 refuses an instruction after a comparison failure', () => {
+  const data = aliasGap(true)
+  data.checklist[1].detail += ' Reset ' + setting + ' immediately.'
+  expect(consistentSettings(data)).toBe(false)
+})
+
+it('T04 refuses an unrecorded comparison name', () => {
+  const data = aliasGap(true)
+  data.target_database = 'other'
+  expect(consistentSettings(data)).toBe(false)
+})
+
+it('T05 accepts the default method with one persistent setting', () => {
+  const data = plan()
+  delete data.method
+  expect(consistentSettings(data)).toBe(true)
+})
+
+it('T06 refuses a session counted under the implicit default method', () => {
+  const data = plan({ total: 2 })
+  delete data.method
+  expect(consistentSettings(data)).toBe(false)
+})
+
+it('T07 checks the full first step for an extra reset', () => {
+  const data = mixed()
+  data.checklist[0].detail += '; Reset max_connections before restoring'
+  expect(consistentSettings(data)).toBe(false)
+})
+
+it('T08 refuses a second unsupported check', () => {
+  const data = plan()
+  data.checklist[0].detail += '; U4 Data checksums (1)'
+  expect(consistentSettings(data)).toBe(false)
+})
+
+it('T09 refuses to convert the verification into a reset', () => {
+  const data = partial()
+  const bad = 'Verify U6 by clearing all defaults.'
+  data.checklist[0].detail = data.checklist[0].detail.replace(data.blockers.reason, bad)
+  data.blockers.reason = bad
+  expect(consistentSettings(data)).toBe(false)
+})
+
+it('T10 refuses an extra action in a partial plan', () => {
+  const data = partial()
+  data.checklist[0].detail = data.checklist[0].detail.replace('Resolve ', 'Resolve Reset x, ')
+  expect(consistentSettings(data)).toBe(false)
+})
+
+it('T11 refuses a null check before rendering', () => {
+  const data = mixed()
+  data.blockers.items.push(null)
+  expect(consistentSettings(data)).toBe(false)
+})
+
+it('T12 refuses a null missing check before rendering', () => {
+  const data = partial()
+  data.blockers.unknown_checks.push(null)
+  expect(consistentSettings(data)).toBe(false)
+})
+
+it('T13 refuses a duplicate missing check', () => {
+  const data = partial()
+  data.blockers.unknown_checks.push('U6')
+  expect(consistentSettings(data)).toBe(false)
+})
+
+it('T14 refuses a legacy all-clear in conflict with the action list', () => {
+  const data = plan()
+  delete data.settings
+  data.checklist[0].detail = 'no blockers found'
+  expect(consistentSettings(data)).toBe(false)
+})
+
+it('T15 preserves a matching legacy plan without a settings section', () => {
+  const data = plan()
+  delete data.settings
+  expect(consistentSettings(data)).toBe(true)
+})
+
+it('T16 refuses a skipped rehearsal without lock advice', () => {
+  const data = plan()
+  data.checklist[4].detail = 'Skip rehearsal.'
+  expect(consistentSettings(data)).toBe(false)
+})
+
+it('T17 refuses a contradictory title above a complete instruction', () => {
+  const data = mixed()
+  data.checklist[4].title = 'Skip this rehearsal'
+  expect(consistentSettings(data)).toBe(false)
+})
+
+it('T18 refuses a null inventory object on a rendered page', () => {
+  const data = partial()
+  data.slot_plan = { state: 'known', items: [null] }
+  expect(consistentSettings(data)).toBe(false)
+})
+
+function splitExtensions() {
+  const data = mixed()
+  const title = 'Extensions'
+  data.blockers.items.unshift({ check: 'U2', total: 2, title, reason: 'Check both.' })
+  data.blockers.summary = '2 blockers'
+  data.extension_path = {
+    state: 'known', items: [
+      { extension: 'one', installed_version: '1', path: 'Not available', blocker: true },
+      { extension: 'two', installed_version: '2', path: 'unknown' },
+    ],
+  }
+  data.checklist[0].detail = 'U2 Extensions (1 blocked, 1 more to review); ' +
+    data.checklist[0].detail
+  data.checklist[1].detail = 'one 1: Not available; two 2: unknown'
+  return data
+}
+
+it('T19 preserves a two-part count for another blocker', () => {
+  expect(consistentSettings(splitExtensions())).toBe(true)
+})
+
+it('T20 refuses a false count in a two-part extension summary', () => {
+  const data = splitExtensions()
+  data.checklist[0].detail = data.checklist[0].detail.replace('1 blocked', '2 blocked')
+  expect(consistentSettings(data)).toBe(false)
+})
+
+it('T21 refuses to relabel a session-only value as a reset of stored defaults', () => {
+  const data = mixed()
+  data.settings.rows[1] = { ...transient, change: 'Reset all stored defaults.' }
+  expect(consistentSettings(data)).toBe(false)
+})
+
+it('T22 refuses a missing source on a counted item', () => {
+  const data = mixed()
+  data.settings.rows[0] = { ...routine, source: '' }
+  expect(consistentSettings(data)).toBe(false)
+})
+
+it('T23 refuses an unsupported setting source on a current brief', () => {
+  const data = mixed()
+  data.settings.rows[1] = { ...transient, source: 'unknown provider' }
+  expect(consistentSettings(data)).toBe(false)
+})
+
+it('T24 refuses an uppercase lock reset after the restore action', () => {
+  const data = plan()
+  data.checklist[0].detail += '; Reset ' + setting.toUpperCase()
+  expect(consistentSettings(data)).toBe(false)
+})
