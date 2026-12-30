@@ -208,3 +208,9 @@ func checkUnreadableSequencePages(t *testing.T, ctx context.Context, tx pgx.Tx) 
 		t.Errorf("monitor bindings at boundaries: %+v, %+v, %+v", got[0], got[1000], got[1999])
 	}
 }
+
+// readSequences keeps a caller-owned snapshot open. A first-look pass owns
+// its transactions and supplies a fresh one for each subsequent page.
+func readSequences(ctx context.Context, tx pgx.Tx) ([]Sequence, error) {
+	return readSequencePages(ctx, tx, nil)
+}
