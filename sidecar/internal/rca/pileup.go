@@ -27,8 +27,9 @@ func (t *LockChainTicker) earlyPileup(q analyzer.LockChain, at time.Time) bool {
 	age := at.Sub(q.OldestWaitSince)
 	if q.OnlyAdvisory || q.Protected || q.RootBlockerPID <= 0 || q.TotalBlocked < 3 ||
 		q.OldestWaitSince.IsZero() || age < 30*time.Second || age >= urgency.LockWaitThreshold ||
-		q.TotalRelations != 1 || len(q.LockedRelations) != 1 || q.LockedRelation == "" ||
-		q.LockedRelations[0] != q.LockedRelation {
+		q.TotalRelations != len(q.LockedRelations) || q.TotalRelations > 1 ||
+		(q.TotalRelations == 0 && q.LockedRelation != "") ||
+		(q.TotalRelations == 1 && q.LockedRelations[0] != q.LockedRelation) {
 		return false
 	}
 	app := strings.ToLower(q.RootBlockerApp)
@@ -74,12 +75,19 @@ func (t *LockChainTicker) withPileups(
 // Describe the queue only. The regular one-minute finding supplies blocker evidence.
 func pileupNotice(q analyzer.LockChain, at time.Time) Incident {
 	const signal = signalid.LockContention
-	cause := fmt.Sprintf("A lock on %s is holding up %d sessions.", q.LockedRelation, q.TotalBlocked)
+	cause := fmt.Sprintf("A lock queue is holding up %d sessions.", q.TotalBlocked)
+	var objects []string
+	// A transaction-ID wait need not identify a relation. Even a named
+	// queue can include other sessions waiting on the transaction itself.
+	if q.LockedRelation != "" {
+		objects = []string{q.LockedRelation}
+		cause += " The queue includes " + q.LockedRelation + "."
+	}
 	link := ChainLink{Order: 1, Signal: signal, Description: "Lock queue",
 		Evidence: fmt.Sprintf("%d blocked, oldest wait %s", q.TotalBlocked,
 			at.Sub(q.OldestWaitSince).Truncate(time.Second))}
 	inc := buildIncident(at, "critical", []string{signal}, cause, []ChainLink{link},
-		[]string{q.LockedRelation}, "", "")
+		objects, "", "")
 	inc.liveEvidence = true
 	return inc
 }
