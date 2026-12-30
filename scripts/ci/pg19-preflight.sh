@@ -65,6 +65,9 @@ run_program() {
     >"$raw" 2>"$raw.err" || status=1
   grep -cE 'SKIP|TODO|PENDING' "$raw" "$raw.err" || [[ $? == 1 ]]
   grep -E '\.go:[0-9]+:' "$raw.err" | head -20 || true
+  jq -r 'select(.Action=="build-output") | .Output
+    |select(test("\\.go:[0-9]+:")) |select(test("://|password|token|credential|dsn=";"i")|not)
+    | .[:240]' "$raw" | head -20 || true
   jq -c 'select(.Action=="fail" or .Action=="pass" or .Action=="skip" or
     ((.Output//"")|test("coverage:|SKIP|TODO|PENDING"))) |
     {Test,Action,Output}' "$raw" >"$out/$name.jsonl"
@@ -75,15 +78,15 @@ run_program() {
     |select(.Output|test("://|password|token|credential|\\bdsn=";"i")|not)
     |{Test,Action,Output:(.Output[:4096])}' "$raw" >"$out/$name-fail.jsonl"
 }
-run_program ./internal/drill drill
-run_program ./internal/retention retention -run '^TestRetention(Exemptions|Rules)_'
-run_program ./internal/selfmonitor selfmonitor -run '^TestPoolCensus'
-run_program ./internal/startup startup -run '^TestEverySetupGoHasCacheDependencyPath$'
-run_program ./internal/producercontract producers -run '^TestProducerInventory$'
+run_program ./cmd/pg_sage_sidecar command \
+  -run '^Test(UpgradeCopy|AlertingOwner_|SubscriptionCadence)'
 run_program ./internal/api api -run '^Test(BriefNeedsTargetValidation|UpgradeBrief_)'
-run_program ./internal/notify notify -run '^Test(SubscriptionChannel|SignalSixthCadence)'
-run_program ./cmd/pg_sage_sidecar command -run '^TestSubscriptionCadence'
-for name in drill retention selfmonitor startup producers api notify command; do
+run_program ./internal/selfcost selfcost -run '^TestBatch'
+run_program ./internal/analyzer analyzer -run '^TestIndexFloorDB_'
+tests='MeasuredRejections_|Admit_LoweredMinimum|Admit_WriteImpact'
+tests+='|ImpactIntervalWorthWithoutStart|Floor_HypoPG'
+run_program ./internal/optimizer optimizer -run "^Test($tests)"
+for name in command api selfcost analyzer optimizer; do
   jq -es '([.[]|select(.Action=="pass" and .Test!=null)] | length) > 0 and
     all(.[]; .Action!="skip" and .Action!="fail")' "$out/$name.jsonl" >/dev/null || status=1
 done
