@@ -43,8 +43,8 @@ func ruleUnusedIndexes(
 		f := unusedIndexFinding(idx, ident, ev.unlogged, days)
 		f.Detail["observed_days"] = days
 		f.Detail["unused_since"] = since.UTC().Format(time.RFC3339)
-		if !ev.epoch.IsZero() {
-			f.Detail["stats_epoch"] = ev.epoch.UTC().Format(time.RFC3339)
+		if epoch := indexEpoch(idx, ev.epoch); !epoch.IsZero() {
+			f.Detail["stats_epoch"] = epoch.UTC().Format(time.RFC3339)
 		}
 		findings = append(findings, WithStandbyGate(f, ev.standbyRisk))
 	}
@@ -93,6 +93,14 @@ func newUnusedEval(
 	}
 }
 
+// Database-wide evidence can be sampled before a single-index reset.
+func indexEpoch(idx collector.IndexStats, epoch time.Time) time.Time {
+	if idx.StatsReset != nil && idx.StatsReset.After(epoch) {
+		return *idx.StatsReset
+	}
+	return epoch
+}
+
 // evaluate reports whether idx has been unused for the whole window, and
 // since when, keeping its unused clock.
 func (ev *unusedEval) evaluate(idx collector.IndexStats) (time.Time, bool) {
@@ -114,7 +122,7 @@ func (ev *unusedEval) evaluate(idx collector.IndexStats) (time.Time, bool) {
 	if indexIsOnlyFKSupport(idx, ev.byTable, ev.fkRequirements) {
 		return time.Time{}, false
 	}
-	since := unusedClock(ev.extras, idx, ident, ev.prev[ident], ev.epoch, ev.now)
+	since := unusedClock(ev.extras, idx, ident, ev.prev[ident], indexEpoch(idx, ev.epoch), ev.now)
 	// For an attached leaf a drop affects the whole parent. Apply the
 	// size floor once, to the sum of the children.
 	tiny := idx.ParentIndexOID == 0 && idx.IndexBytes < 10<<20
@@ -136,9 +144,9 @@ func scannedWithin(idx collector.IndexStats, window time.Duration, now time.Time
 
 // unusedClock is when the index's unused window starts. An index that was
 // scanned, but last longer ago than the window, is unused since that scan:
-// last_idx_scan is reset with the counters, so a non-null value is always
-// after the stats epoch and needs no in-memory clock. Zero-scan indexes
-// use the reset-aware clock.
+// the last scan and all available reset times bound the window. An unrelated
+// reset or restart can be newer than the surviving scan. Zero-scan indexes
+// also require a continuous observation history.
 func unusedClock(
 	extras *RuleExtras, idx collector.IndexStats, ident string,
 	prev collector.IndexStats, epoch, now time.Time,
@@ -196,6 +204,10 @@ func unusedSince(
 	if !seen || newObject || decreased {
 		since = now
 	}
+	// A missing future object timestamp must not revive pre-reset evidence.
+	// Only the object stamp is durable here. The live database bound can
+	// include the current time as a fail-closed fallback on a failed read.
+	since = indexEpoch(idx, since)
 	extras.FirstSeen[ident] = since
 	if extras.zeroScanSeen != nil {
 		extras.zeroScanSeen[ident] = true
@@ -204,7 +216,7 @@ func unusedSince(
 		extras.IndexOID[ident] = idx.IndexRelID
 	}
 	if epoch.After(since) {
-		return epoch // re-read every cycle; a reset is never forgotten
+		return epoch
 	}
 	return since
 }
