@@ -1,3 +1,4 @@
+import { useEffect, useLayoutEffect } from 'react'
 import { useAPI } from '../hooks/useAPI'
 import { QueryState } from './QueryState'
 import { LoadingSpinner } from './LoadingSpinner'
@@ -45,6 +46,8 @@ function samePass(latest, pass, database) {
 }
 
 function displayStatus(data, database, stale) {
+  if ([data, data?.latest, data?.last_pass].some(row =>
+    row?.database != null && row.database !== database)) return null
   if (data?.latest?.passed === false) return STATUS.failed
   if (typeof data?.status !== 'string' || !Object.hasOwn(STATUS, data.status)) return STATUS.unknown
   if (data.status !== 'passed') return STATUS[data.status]
@@ -66,9 +69,9 @@ function LastDrill({ drill, priorPass, summary }) {
         {' '}({drill.passed ? 'passed' : 'failed'}, {drill.kind || 'unknown kind'} on
         {' '}{drill.provider || 'unknown provider'})
       </span>
-      <span data-testid="recoverability-rpo" title="Time from the marker to the backup point">
+      <span data-testid="recoverability-rpo" title="Time from the write marker to the backup">
         RPO {interval}
-        {inline && <span style={muted}> (time from the marker to the backup point)</span>}
+        {inline && <span style={muted}> (time from the write marker to the backup)</span>}
         {drill.rpo_seconds == null && drill.rpo_reason
           ? <span style={muted}> ({drill.rpo_reason})</span> : null}
       </span>
@@ -136,15 +139,13 @@ function RestoreForecast({ estimate }) {
   return <p className="text-sm">{explanation.trim()}</p>
 }
 
-function PanelBody({ data, database, stale }) {
-  if ([data, data?.latest, data?.last_pass].some(row =>
-    row?.database != null && row.database !== database)) {
+function PanelBody({ data, status }) {
+  if (!status) {
     return <p role="alert" className="text-sm">
       Restore history unavailable. It identifies a different database.
     </p>
   }
   const latest = data?.latest
-  const status = displayStatus(data, database, stale)
   const previous = data?.last_pass ?? latest
   const priorPass = status === STATUS.failed && previous?.passed === true
   const shown = priorPass ? previous : latest
@@ -182,20 +183,35 @@ function PanelBody({ data, database, stale }) {
 }
 
 // RecoverabilityPanel is the database page's card for one database.
-export function RecoverabilityPanel({ database, restoreFailed = false }) {
+export function RecoverabilityPanel({ database, backup, recheck, setConflict }) {
   const query = useAPI(historyURL(database), 60000)
-  if (!historyURL(database)) return null
   const stale = query.stale || Boolean(query.error)
+  const status = displayStatus(query.data, database, stale)
+  const failed = backup?.issue === 'test_restore_failed'
+  const claimsPass = backup?.state === 'ok' || backup?.issue === 'restore_test_due'
+  const conflict = claimsPass && status === STATUS.failed
+  // Withdraw this particular answer before paint, even if the user then closes history.
+  useLayoutEffect(() => {
+    if (status === STATUS.failed || status === STATUS.passed) {
+      setConflict?.(conflict ? backup : null)
+    }
+  }, [backup, conflict, setConflict, status])
+  // Recheck once per conflicting history read, never on each new copy of the same answer.
+  useEffect(() => {
+    if (!stale && (conflict || (failed && status === STATUS.passed))) recheck?.()
+  }, [conflict, failed, query.data, recheck, stale, status])
+  if (!historyURL(database)) return null
   return (
     <section data-testid="recoverability" className="rounded p-4 space-y-3"
       style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}>
       <h2 className="text-base font-semibold">Recoverability</h2>
       <QueryState query={query} skeleton={<LoadingSpinner />}>
         {data => {
-          // The backup card can report a failure before the history read catches up.
-          const history = restoreFailed && data?.status !== 'failed'
-            ? { ...data, status: 'failed', reason: undefined } : data
-          return <PanelBody data={history} database={database} stale={stale} />
+          if (failed && status && status !== STATUS.failed) {
+            return <PanelBody data={{ ...data, status: 'failed', reason: undefined }}
+              status={STATUS.failed} />
+          }
+          return <PanelBody data={data} status={status} />
         }}
       </QueryState>
     </section>

@@ -117,21 +117,8 @@ function DiskSize({ row, save, busy }) {
   </details>
 }
 
-function RestoreSteps({ row, save, estimate, busy, editable, recheck }) {
+function RestoreSteps({ row, save, estimate, busy, editable, recheck, setConflict }) {
   const [history, open] = useState(false)
-  const restoreFailed = row.issue === 'test_restore_failed'
-  const wasRunning = useRef(row.running)
-  useEffect(() => {
-    const finished = wasRunning.current && !row.running
-    wasRunning.current = row.running
-    if (!finished || !history || !restoreFailed) return
-    // A final five-second poll can move the next idle read past the history refresh.
-    // Recheck once at that refresh unless the card already read in the last five seconds.
-    const id = setTimeout(() => {
-      if (!document.hidden) recheck({ since: Date.now() - 5000 })
-    }, 60000)
-    return () => clearTimeout(id)
-  }, [history, restoreFailed, row.running, recheck])
   return <div className="space-y-2">
     {editable && row.can_test && !row.running && <>
       {estimate && <p role="alert">A full copy can incur charges. {estimate}</p>}
@@ -156,8 +143,8 @@ function RestoreSteps({ row, save, estimate, busy, editable, recheck }) {
     </details>
     <details onToggle={e => open(e.currentTarget.open)}>
       <summary>Restore history and backup isolation</summary>
-      {history && <RecoverabilityPanel key={String(restoreFailed)}
-        database={row.database} restoreFailed={restoreFailed} />}
+      {history && <RecoverabilityPanel key={row.issue} database={row.database}
+        backup={row} recheck={recheck} setConflict={setConflict} />}
     </details>
   </div>
 }
@@ -232,6 +219,7 @@ function saveBackup(row, { update, fail, mark, quote, message, remember, lock })
 function BackupView({ database, canEdit }) {
   const state = useBackup(database)
   const { row, busy, save, estimate, saved, undo } = state
+  const [conflict, setConflict] = useState(null)
   const editable = Boolean(canEdit && row?.can_edit && row.registration_key && !state.error)
   return <section aria-label={'Backups for ' + database} className="space-y-3 text-sm">
     <h3 className="font-semibold text-base">Backups · {database}</h3>
@@ -239,12 +227,16 @@ function BackupView({ database, canEdit }) {
       disabled={busy} onClick={state.refresh}>Refresh details</button></div>}
     {!row && !state.error && <p>Checking backup details…</p>}
     {row && <>
-      <strong>{label[row.state]}</strong>
-      <p>{row.text}</p>
+      {conflict === row ? <strong>Restore history shows a failure. Check the drill log.</strong>
+        : <>
+          <strong>{label[row.state]}</strong>
+          <p>{row.text}</p>
+          {row.next_test_by && <p>Next test by {row.next_test_by}</p>}
+        </>}
       {row.hint && <p>{row.hint}</p>}
-      {row.next_test_by && <p>Next test by {row.next_test_by}</p>}
       {row.seen?.last_good && <p>Latest backup point from host · {row.seen.last_good}</p>}
-      <RestoreSteps {...{ row, busy, save, estimate, editable }} recheck={state.recheck} />
+      <RestoreSteps {...{ row, busy, save, estimate, editable, setConflict }}
+        recheck={state.recheck} />
       {editable && <>
         <Questions key={'answer' + row.version} row={row} busy={busy || row.running} save={save} />
         {saved && <p role="status">{saved} {undo && <button className={button} type="button"
