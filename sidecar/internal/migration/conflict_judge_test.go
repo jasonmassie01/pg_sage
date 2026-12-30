@@ -78,7 +78,7 @@ func raControls() []raCase {
 	const tail = " ON CONFLICT (k) DO SELECT FOR SHARE RETURNING qty"
 	return []raCase{
 		{"quoted", `INSERT INTO "bench"."sweets" AS held VALUES (1,161)` + tail,
-			raUncertain, "FOR SHARE", false, []int{7}, raBaseline},
+			raRead, "FOR SHARE", false, []int{7}, raBaseline},
 		{"cte", "WITH src AS (SELECT 161 AS q) " + head +
 			"SELECT 1,q FROM src WHERE true" + tail,
 			raUncertain, "FOR SHARE", false, []int{7}, raBaseline},
@@ -232,6 +232,10 @@ func (r *raReceipt) review(ctx context.Context, c *pgx.Conn, tc raCase, base raS
 	if len(rep.Statements) != 1 {
 		return
 	}
+	r.checkVerdict(rep, tc)
+}
+
+func (r *raReceipt) checkVerdict(rep Report, tc raCase) {
 	st := rep.Statements[0]
 	r.Status = st.Status
 	r.Rewrite = st.GuardedRewrite != ""
@@ -244,6 +248,14 @@ func (r *raReceipt) review(ctx context.Context, c *pgx.Conn, tc raCase, base raS
 		r.require(rep.Verdict == VerdictReview && rep.ExitCode() == 1, "report")
 		r.require(st.Verdict == VerdictReview, "statement")
 	}
+	if tc.name == "unfinished" {
+		r.require(incompleteDataReview(rep, conflictReviewID, "bench.sweets"), "incomplete")
+		return
+	}
+	if tc.name == "nothing" && r.Parser {
+		r.checkNothing(rep, st)
+		return
+	}
 	if r.Version/10000 == 19 && r.Parser && tc.kind == raRead {
 		r.require(st.Status == StatementKnown && len(st.Hazards) == 1, "missing_warning")
 		if len(st.Hazards) == 1 {
@@ -255,6 +267,21 @@ func (r *raReceipt) review(ctx context.Context, c *pgx.Conn, tc raCase, base raS
 		r.require(st.Status == StatementUnrecognized, "uncertain")
 	}
 	r.require(len(st.Hazards) == 0 && len(st.Annotations) == 0, "unexpected_warning")
+}
+
+func (r *raReceipt) checkNothing(rep Report, st StatementReview) {
+	r.require(rep.Verdict == VerdictReview && rep.ExitCode() == 1, "nothing_report")
+	r.require(st.Verdict == VerdictReview && st.Status == StatementKnown, "nothing_statement")
+	r.require(len(st.Hazards) == 1 && len(st.Annotations) == 0, "nothing_hazard")
+	if len(st.Hazards) != 1 {
+		return
+	}
+	h := st.Hazards[0]
+	r.require(h.RuleID == "dml_conflict_nothing" && h.Verdict == VerdictReview, "nothing_rule")
+	r.require(h.Table == "bench.sweets" && h.SizeKnown && h.LiveRows == 1, "nothing_target")
+	r.require(h.LockLevel == "ROW EXCLUSIVE" && !h.RequiresRewrite, "nothing_lock")
+	r.require(h.Description == "A conflicting row is skipped and will be absent from RETURNING.",
+		"nothing_description")
 }
 
 func (r *raReceipt) warning(tc raCase, h Hazard) {

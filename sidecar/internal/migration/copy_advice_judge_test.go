@@ -22,6 +22,7 @@ const (
 	caNull    = "ON_ERROR SET_NULL can replace invalid fields with NULL and keep the row."
 	caQuiet   = " LOG_VERBOSITY SILENT suppresses conversion notices."
 	caCaveat  = " A missing field or a constraint violation can still stop the load."
+	caStop    = "Loading rows can change data, skip input or replace bad values with nulls."
 	caCSV     = "1,bad,wrong\n2,42,5\n3,6,bad\n"
 	caSeed    = "0=7/8"
 	caKept    = caSeed + ",2=42/5"
@@ -60,7 +61,7 @@ func caCases() []caCase {
 		{"missing_field", ignore, 17, "22P04", caIgnore, "4,11\n", "", 0},
 		{"required_field", null, 19, "23502", caNull, "bad,11,2\n", "", 0},
 		{"quoted", "ON_ERROR 'ignore', FORMAT csv", 17, caOK, "", caCSV, caKept, 1},
-		{"stop", "ON_ERROR stop, FORMAT csv", 17, "22P02", "", caCSV, "", 0},
+		{"stop", "ON_ERROR stop, FORMAT csv", 17, "22P02", caStop, caCSV, "", 0},
 		{"null_limit", null + limit + "8", 19, "22023", "", caCSV, "", 0},
 		{"zero", ignore + limit + "0", 18, "22023", "", caCSV, "", 0},
 		{"overflow", ignore + limit + "9223372036854775808",
@@ -245,7 +246,11 @@ func (r *caReceipt) warning(tc caCase, h Hazard) {
 	r.require(r.Target == "trial.goods" && h.SizeKnown, "target")
 	r.require(h.LiveRows == 1 && h.TableSizeBytes > 0, "stats")
 	r.require(h.LockLevel == "ROW EXCLUSIVE" && !h.RequiresRewrite, "lock")
-	r.require(r.Advice == tc.effect+caCaveat, "effect")
+	want := tc.effect + caCaveat
+	if tc.effect == caStop {
+		want = caStop
+	}
+	r.require(r.Advice == want, "effect")
 	guidance := []string{"staging table", "rejected rows", "null counts", "constraints"}
 	for _, phrase := range guidance {
 		r.require(strings.Contains(h.SafeAlternative, phrase), "guidance_"+phrase)

@@ -128,11 +128,59 @@ func checkConflictStatement(t *testing.T, st StatementReview, version int, lock 
 	}
 	h := st.Hazards[0]
 	if h.RuleID != conflictReviewID || h.Verdict != VerdictReview || h.Table != "app.items" ||
-		h.LockLevel != "ROW EXCLUSIVE" || !h.SizeKnown || h.LiveRows != 1 || h.RequiresRewrite ||
-		h.Description != want ||
-		h.SafeAlternative != "Test both insert and conflict paths with concurrent writers" {
+		h.LockLevel != "ROW EXCLUSIVE" || h.RequiresRewrite {
 		t.Errorf("%q: expected %q and review of app.items, got %+v", st.Statement, want, h)
 	}
+	checkDataEvidence(t, st, h, want, "Test both insert and conflict paths with concurrent writers")
+}
+
+// In both batches every statement after the first can see rows changed by
+// a previous statement. Never reuse measurements taken before those writes.
+func checkDataEvidence(t *testing.T, st StatementReview, h Hazard, want, alternative string) {
+	t.Helper()
+	const recheck = "Recheck the size and target after the earlier change to this table or its rows."
+	if st.Index > 1 {
+		want += " " + recheck
+		alternative = ""
+		if h.SizeKnown || h.Size != "unknown" || h.LiveRows != 0 || h.TableSizeBytes != 0 ||
+			!strings.Contains(st.Note, recheck) {
+			t.Errorf("stale table measurements after a write: %+v", st)
+		}
+	} else if !h.SizeKnown || h.LiveRows != 1 || h.TableSizeBytes <= 0 {
+		t.Errorf("missing live table measurements: %+v", h)
+	}
+	if h.Description != want || h.SafeAlternative != alternative {
+		t.Errorf("%q: expected %q and %q, got %+v", st.Statement, want, alternative, h)
+	}
+}
+
+// An unfinished comment does not erase the hazard on the visible prefix.
+// Keep the input warning and withhold specific advice, including any rewrite.
+func incompleteDataReview(rep Report, rule, table string) bool {
+	if rep.InputWarning == "" || rep.Verdict != VerdictReview || rep.ExitCode() != 1 ||
+		len(rep.Statements) != 1 {
+		return false
+	}
+	st := rep.Statements[0]
+	if st.Verdict != VerdictReview || st.GuardedRewrite != "" || st.LockTimeoutMissing ||
+		len(st.Annotations) != 0 {
+		return false
+	}
+	minimum, description := 170000, caStop
+	if rule == conflictReviewID {
+		minimum = 190000
+		description = "A missing row is inserted. On a conflict the existing row may be locked."
+	}
+	if !parserAvailable || rep.PGVersion < minimum {
+		return st.Status == StatementUnrecognized && len(st.Hazards) == 0
+	}
+	if st.Status != StatementKnown || len(st.Hazards) != 1 {
+		return false
+	}
+	h := st.Hazards[0]
+	return h.RuleID == rule && h.Verdict == VerdictReview && h.LockLevel == "ROW EXCLUSIVE" &&
+		h.Table == table && h.SizeKnown && h.LiveRows == 1 && h.TableSizeBytes > 0 &&
+		!h.RequiresRewrite && h.SafeAlternative == "" && h.Description == description
 }
 
 func checkConflictBatch(t *testing.T, q catalogread.Reader, version int) {
@@ -171,6 +219,12 @@ func checkConflictControls(t *testing.T, q catalogread.Reader, version int) {
 		rep := readConflictReview(t, q, version, sql)
 		if len(rep.Statements) != 1 || rep.Verdict != VerdictReview || rep.ExitCode() != 1 {
 			t.Errorf("malformed %q should require review: %+v", sql, rep)
+			continue
+		}
+		if strings.HasSuffix(sql, "/*") {
+			if !incompleteDataReview(rep, conflictReviewID, "app.items") {
+				t.Errorf("unfinished comment needs review of the visible conflict: %+v", rep)
+			}
 			continue
 		}
 		checkUnsupportedConflict(t, rep.Statements[0])

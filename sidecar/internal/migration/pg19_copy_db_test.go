@@ -182,14 +182,10 @@ func (q *copyReviewCatalog) checkStatement(st StatementReview, minimum int, effe
 	}
 	h := st.Hazards[0]
 	if h.RuleID != "copy_input" || h.Table != "app.items" || h.LockLevel != "ROW EXCLUSIVE" ||
-		h.RequiresRewrite || h.Verdict != VerdictReview || !q.statsRead ||
-		!h.SizeKnown || h.LiveRows != 1 || h.TableSizeBytes <= 0 {
+		h.RequiresRewrite || h.Verdict != VerdictReview || (st.Index == 1 && !q.statsRead) {
 		q.t.Errorf("expected analyzed app.items and a row exclusive input hazard: %+v", h)
 	}
-	if h.Description != effect+copyReviewStop || h.SafeAlternative != copyReviewAdvice {
-		q.t.Errorf("review of %q: want %q with staging guidance, got %+v",
-			st.Statement, effect+copyReviewStop, h)
-	}
+	checkDataEvidence(q.t, st, h, effect+copyReviewStop, copyReviewAdvice)
 }
 
 func (q *copyReviewCatalog) checkBatch() {
@@ -197,6 +193,9 @@ func (q *copyReviewCatalog) checkBatch() {
 		COPY app.items FROM STDIN WITH (ON_ERROR ignore, REJECT_LIMIT 1);
 		COPY app.items FROM STDIN WITH (ON_ERROR /* conversion */ IgNoRe);`
 	rep := q.review(sql, 3)
+	if q.statsRead != (parserAvailable && q.version >= 190000) {
+		q.t.Errorf("only the PG19 first statement can use the initial row count: %+v", rep)
+	}
 	if rep.Verdict != VerdictReview || rep.ExitCode() != 1 {
 		q.t.Errorf("expected review of the COPY batch, got %+v", rep)
 	}
@@ -240,7 +239,10 @@ func (q *copyReviewCatalog) checkRefusals() {
 		q.check(copyReviewStart+opts+");", 0, "")
 	}
 	q.check(copyReviewStart+"ON_ERROR ignore", 0, "")
-	q.check(copyReviewStart+"ON_ERROR ignore) /*", 0, "")
+	rep := q.review(copyReviewStart+"ON_ERROR ignore) /*", 1)
+	if !incompleteDataReview(rep, "copy_input", "app.items") {
+		q.t.Errorf("unfinished comment needs review of the visible COPY: %+v", rep)
+	}
 	q.check(copyReviewStart+"ON_ERROR set_null) WHERE id > 0", 0, "")
 	q.check("COPY app.items TO STDOUT WITH (ON_ERROR ignore)", 0, "")
 }
