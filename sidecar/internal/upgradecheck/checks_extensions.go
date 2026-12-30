@@ -105,25 +105,6 @@ func readInstalled(ctx context.Context, q pgx.Tx) ([]extension, int, error) {
 	return out[:min(len(out), maxExtensions)], total, nil
 }
 
-// Version-only comparisons treat an observed empty inventory as no offers.
-func compareExtensions(installed []extension, available map[string][]string) Check {
-	if available == nil {
-		available = map[string][]string{}
-	}
-	f := briefFacts{installed: installed, available: available}
-	out := f.assessExtensions(0, Target{})
-	// An offered version alone does not establish a safe update path.
-	if out.Status == Warn {
-		out.Incomplete = true
-	}
-	return out
-}
-
-func unverifiedExtensions(installed []extension, why string) Check {
-	f := briefFacts{installed: installed, availableWhy: why}
-	return f.assessExtensions(0, Target{})
-}
-
 func (f *briefFacts) assessExtensions(src int, t Target) Check {
 	out := Check{Status: Pass, Rows: []Row{}}
 	var issues extensionIssue

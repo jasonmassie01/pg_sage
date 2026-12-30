@@ -256,12 +256,15 @@ func (m *Manager) dispatchGroup(
 func (m *Manager) verifySubscription(ctx context.Context, f *AlertFinding,
 	key string, decision Decision,
 ) (bool, error) {
-	cadence := m.cadence
-	if cadence == nil {
-		cadence = func() time.Duration { return m.mcfg.SubscriptionCadence }
+	var r notify.SubscriptionReading
+	var err error
+	if m.cadence == nil {
+		r, err = notify.ReadSubscription(ctx, m.pool, f.Category, f.ObjectIdentifier,
+			f.Severity, m.mcfg.SubscriptionCadence)
+	} else {
+		r, err = notify.ReadCurrentSubscription(ctx, m.pool, f.Category, f.ObjectIdentifier,
+			f.Severity, m.cadence)
 	}
-	r, err := notify.ReadCurrentSubscription(ctx, m.pool, f.Category, f.ObjectIdentifier,
-		f.Severity, cadence)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return false, nil
