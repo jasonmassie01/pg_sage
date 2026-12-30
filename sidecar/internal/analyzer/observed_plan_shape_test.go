@@ -68,3 +68,33 @@ func TestObservedPlanSameShapeNarration(t *testing.T) {
 		t.Fatalf("narration lacks evidence for unchanged shape: %s", buildPlanNarrativePrompt(f))
 	}
 }
+
+// The independent cost ratio survives an unreadable plan. A statement about
+// new spills requires two readable, comparable plans.
+func TestObservedPlanUnknownSpill(t *testing.T) {
+	t.Parallel()
+	for _, mixed := range []bool{false, true} {
+		p := observedPair()
+		p.PreviousTime, p.CurrentTime = 0, 0
+		p.PreviousPlan, p.CurrentPlan = []byte("{"), diskSortPlan(t)
+		if mixed {
+			p.PreviousPlan = dayPlan("20261106", "800")
+			p.Roots = dayRoots{missing: "events_p20261106"}
+		}
+		p.CurrentCost = 1400
+		if len(rulePlanRegression([]planPair{p})) != 0 {
+			t.Errorf("mixed=%v: unknown prior spill triggered a structural warning", mixed)
+		}
+		p.CurrentCost = 2400
+		f := observedFinding(t, p)
+		for _, k := range []string{"plan_changed", "new_disk_spills", "node_changes"} {
+			if _, present := f.Detail[k]; present {
+				t.Errorf("mixed=%v: unsupported comparison %q", mixed, k)
+			}
+		}
+		prompt := buildPlanNarrativePrompt(f)
+		if strings.Contains(prompt, "New disk spills") || !strings.Contains(prompt, "unknown") {
+			t.Errorf("mixed=%v: missing comparison not identified", mixed)
+		}
+	}
+}
