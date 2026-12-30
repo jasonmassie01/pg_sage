@@ -86,6 +86,9 @@ server() {
     chmod 500 "$bin"
     mkdir "$sock"
     initdb -D "$data" -E UTF8 --locale=C > /tmp/init.log 2>&1
+    # The base image supplies a listener in the file. Match the empty startup value
+    # in the new cluster as well, so it cannot cause an unrelated settings error.
+    printf "\nlisten_addresses = ''\n" >>"$data/postgresql.conf"
     "${ctl[@]}" -l /tmp/pg.log -o "-h '' -k $sock -p 56078 -c max_locks_per_transaction=64" \
         start >/dev/null
     [[ -S $sock/.s.PGSQL.56078 ]]
@@ -103,6 +106,7 @@ server() {
     local observed
     observed=$("${query[@]}" -c "$probe")
     printf 'U6_FILE %s\n' "$observed"
+    [[ $observed =~ ^[1-9][0-9]*\|0\| ]]
     echo "U6 ready $(postgres --version) socket-only explicit-64"
     SAGE_TEST_DATABASE_URL="$dsn&sslmode=disable&connect_timeout=3" \
         "$bin" -test.run="^$2$" -test.v=test2json -test.count=1 -test.parallel=1 \
