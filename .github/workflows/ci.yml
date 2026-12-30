@@ -235,7 +235,9 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: postgres
+          PGDATA: /pg-sage-ci/data
         options: >-
+          --tmpfs /pg-sage-ci:rw,size=3g
           --health-cmd "pg_isready -U postgres"
           --health-interval 10s
           --health-timeout 5s
@@ -502,7 +504,9 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: postgres
+          PGDATA: /pg-sage-ci/data
         options: >-
+          --tmpfs /pg-sage-ci:rw,size=3g
           --health-cmd "pg_isready -U postgres"
           --health-interval 10s
           --health-timeout 5s
