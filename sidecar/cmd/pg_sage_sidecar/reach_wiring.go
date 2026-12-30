@@ -109,6 +109,7 @@ func (rt *databaseRuntime) startReach() {
 	}
 	if rt.rca != nil {
 		rt.start(rt.watchCopyWaits)
+		rt.start(rt.watchBacklog)
 	}
 	// Login ownership is fixed for this registration. Never follow a process
 	// pool replacement from a retired worker that is still draining.
