@@ -55,6 +55,21 @@ function failureHint(code) {
   }
 }
 
+function failureLabel(code) {
+  switch (code) {
+    case 'validation_nulls':
+      return 'Ask the data owner to supply correct values for existing NULLs before trying again.'
+    case 'validation_busy':
+      return 'Retry validation when the table is no longer busy.'
+    case 'validation_changed':
+      return 'Check the migration again because the validation target changed.'
+    case 'validation_timeout':
+      return 'Validation reached its time limit, so check the scan cost before trying again.'
+    default:
+      return 'Did not run. ' + failureHint(code)
+  }
+}
+
 function observed(data, target) {
   if (data?.database !== target.database || data.id !== target.id || data.queue_id !== target.id) {
     return uncertain
@@ -62,7 +77,7 @@ function observed(data, target) {
   const action = localID(data.action_log_id)
   if (data.status === 'failed' && data.run_state === 'failed' &&
     data.ok === false && data.executed === false) {
-    return { label: 'Did not run. ' + failureHint(data.failure?.code),
+    return { label: failureLabel(data.failure?.code),
       error: true, action, tab: 'executed' }
   }
   if (data.ok !== true || data.error || data.failure != null) return uncertain
