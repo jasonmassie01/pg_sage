@@ -6,6 +6,11 @@ on:
 
 jobs:
   target:
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [17, 19]
+    name: ${{ matrix.pg == 17 && 'target' || 'target19' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 22
     permissions:
@@ -18,14 +23,43 @@ jobs:
         with:
           go-version-file: sidecar/go.mod
           cache-dependency-path: sidecar/go.sum
-      - name: Check the runner contracts against fresh PostgreSQL 17
+      - name: Measure sequence reads against fresh PostgreSQL
         shell: bash
-        run: bash scripts/ci/pg19-preflight.sh 17
+        run: bash scripts/ci/pg19-preflight.sh ${{ matrix.pg }}
       - name: Preserve first attempts
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: contracts-17-${{ github.sha }}
+          name: seq-${{ matrix.pg }}-${{ github.sha }}
           path: ${{ runner.temp }}/results/
           if-no-files-found: error
           retention-days: 3
+
+
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: perfgate-large
+          github-token: ${{ github.token }}
+          run-id: 52695778258
+          path: evidence
+      - name: Rank existing steady CPU samples
+        working-directory: evidence/profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          (( $(df -Pk . | awk 'END{print $4}') > 4194304 ))
+          before=a763100c619f4125d548df8faf5b8cbe694d16534b46ee343ee8e7b182c6ce17
+          after=4ea6682737da8a6a5ab89f6e26e5c4c24f3c3d10236ab0c7a2fef742da28ef7e
+          echo "$before  steady-before-api.pprof" | sha256sum -c -
+          echo "$after  steady-after-api.pprof" | sha256sum -c -
+          for mode in cum flat; do
+            echo "PROFILE_MODE $mode"
+            go tool pprof -top "-$mode" -nodecount=140 -nodefraction=0 steady-*.pprof
+          done
