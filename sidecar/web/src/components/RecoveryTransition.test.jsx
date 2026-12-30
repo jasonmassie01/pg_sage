@@ -47,7 +47,7 @@ async function openIdleHistory(first, next, report) {
   await advance(0)
   expect(screen.getByText(first.text)).toBeVisible()
   await advance(10000)
-  fireEvent.click(screen.getByText('Restore history and backup isolation'))
+  fireEvent.click(screen.getByText(/^Restore history\b/i, { selector: 'summary' }))
   await advance(0)
   return read
 }
@@ -89,7 +89,7 @@ it('keeps a newer failed drill above a conflicting pass without a retry loop', a
   expect(screen.getByRole('alert')).toHaveTextContent(latest.failure)
   expect(screen.queryByText('OK')).toBeNull()
   expect(screen.queryByText(history.next_restore.explanation)).toBeNull()
-  fireEvent.click(screen.getByText('Restore history and backup isolation'))
+  fireEvent.click(screen.getByText(/^Restore history\b/i, { selector: 'summary' }))
   await advance(1000)
   expect(screen.queryByText('OK')).toBeNull()
   expect(screen.queryByText(/Next test by/)).toBeNull()
