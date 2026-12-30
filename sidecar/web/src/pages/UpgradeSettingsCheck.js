@@ -1,3 +1,5 @@
+import { validSteps } from './UpgradeHandoffCheck'
+
 const text = value => typeof value === 'string' && value.trim() !== ''
 
 function validRow(row) {
@@ -7,7 +9,7 @@ function validRow(row) {
 
 // Older briefs omitted the check. A newer one must tell the same story
 // in the summary and the bounded details, especially before an all-clear.
-function consistentCheck({ blockers, checklist }, check, id, valid) {
+function consistentCheck({ blockers, checklist }, check, id, valid, advice = 0) {
   if (check === undefined) return true
   if (check?.id !== id || !text(check.reason)) return false
   const { status, total, incomplete = false, sqlstate, rows } = check
@@ -30,11 +32,201 @@ function consistentCheck({ blockers, checklist }, check, id, valid) {
     ))) return false
   }
   if (status !== 'block') return items.length === 0
-  return items.length === 1 && items[0].total === total && items[0].reason === check.reason
+  return items.length === 1 && total > advice && items[0].total === total - advice &&
+    items[0].reason === check.reason
+}
+
+const lockName = 'max_locks_per_transaction'
+
+function lockSource(row) {
+  if (row.object !== 'server' ||
+      !['Verify lock capacity on a copy.',
+        'Verify lock space with the planned server settings on a copy.'].includes(row.change)) {
+    return false
+  }
+  if (row.source === 'configuration file') return row.setting === ''
+  return row.source === 'command line' && /^[1-9]\d*$/.test(row.setting)
+}
+
+// Accept only the rehearsal sentences in supported checklist formats.
+// A name alone can also appear in a reset or a negated instruction.
+const reminders = [
+  'The old ' + lockName + ' value can leave less lock space than the PostgreSQL 19 default, ' +
+    'so rehearse your peak workload on a copy.',
+  'If retaining ' + lockName + ', test lock capacity under peak workload on the copy.',
+  'With ' + lockName + ' in place, verify lock space on a copy at peak load.',
+]
+
+// A suffix alone also matches "Skip rehearsal" followed by the real reminder.
+// Match both shorter formats and the full rehearsal produced by brief_plan.go.
+const rehearsalTexts = [
+  'Upgrade a copy and compare pg_column_compression on stored values.',
+  'Upgrade a copy. Compare pg_column_compression on stored, non-NULL column values.',
+  'Upgrade a copy. Rehearse each planned extension change, refresh statistics and compare ' +
+    'your ten most used queries before proceeding. ' +
+    'Compare pg_column_compression on stored, non-NULL column values. ' +
+    'Check old values, INSERT ... SELECT copies and regenerated values. ' +
+    'Copied values can retain their compression. A NULL result means uncompressed. ' +
+    'Small values and EXTERNAL storage can explain it. For new input, check column overrides ' +
+    'and run SHOW default_toast_compression in the writing session. ' +
+    'PostgreSQL 19 defaults to lz4 when available, otherwise pglz.',
+]
+
+function validRehearsal({ title, detail }, requested) {
+  if (title !== 'Try the upgrade on a copy first') return false
+  if (!requested) return rehearsalTexts.includes(detail)
+  return rehearsalTexts.some(base => reminders.some(sentence => detail === base + ' ' + sentence))
+}
+
+const includesLock = text => text.toLowerCase().includes(lockName)
+const items = section => Array.isArray(section?.items) ? section.items : []
+
+// Use the typed inventory to distinguish an object or comparison member
+// from instructions. Never strip the whole step or an unmatched alias.
+function inventoryNames(result, i) {
+  if (i === 1) {
+    const names = items(result.extension_path).map(item =>
+      item.extension + ' ' + item.installed_version + ': ')
+    const alias = result.target_database
+    const section = result.extension_path
+    const prefix = 'target_database ' + alias + ' runs PostgreSQL '
+    if (text(alias) && section?.state === 'unknown' && text(section.reason) &&
+        section.reason.startsWith(prefix)) {
+      names.push('unknown: ' + prefix)
+    }
+    return names
+  }
+  if (i === 2) return items(result.collation_reindex).map(item =>
+    item.action + ' ' + item.index)
+  if (i === 3) return items(result.slot_plan).map(item =>
+    item.kind + ' ' + item.name + ' (' + item.consumer + '): ')
+  return []
+}
+
+function namesLock(result, allowRehearsal) {
+  const steps = result.checklist
+  return Array.isArray(steps) && steps.some((step, i) => {
+    if (text(step?.title) && includesLock(step.title)) return true
+    if ((i === 4 && allowRehearsal) || !text(step?.detail)) return false
+    let detail = step.detail
+    if (!includesLock(detail)) return false
+    const names = inventoryNames(result, i).sort((a, b) => b.length - a.length)
+    for (const name of names) {
+      if (includesLock(name)) detail = detail.replace(name, '')
+    }
+    return includesLock(detail)
+  })
+}
+
+const record = item => item !== null && typeof item === 'object' && !Array.isArray(item)
+const identifier = code => typeof code === 'string' && /^U[1-7]$/.test(code)
+
+function validInventory(result) {
+  for (const section of [result.blockers, result.slot_plan, result.extension_path,
+    result.collation_reindex]) {
+    if (section?.items != null &&
+        (!Array.isArray(section.items) || !section.items.every(record))) return false
+  }
+  const missing = result.blockers?.unknown_checks ?? []
+  return Array.isArray(missing) && missing.every(identifier) &&
+    new Set(missing).size === missing.length
+}
+
+// Match every action, including U2's two-part count. An unrelated reset or
+// a different second action is not justified by a single correct U6 token.
+function actionText(item, extensions) {
+  let count = item.total
+  if (item.check === 'U2') {
+    const blocked = extensions.filter(row => row.blocker === true).length
+    if (blocked && blocked < count) {
+      count = blocked + ' blocked, ' + (count - blocked) + ' more to review'
+    }
+  }
+  return item.check + ' ' + item.title + ' (' + count + ')'
+}
+
+function resolutionMatches({ blockers, checklist, settings, extension_path: extensions }) {
+  const { items: rows, reason, unknown_checks: missing = [] } = blockers
+  if (!Array.isArray(rows) || rows.some(row => !identifier(row.check) || !text(row.title) ||
+      !text(row.reason) || !Number.isSafeInteger(row.total) || row.total < 0)) return false
+  if (new Set(rows.map(row => row.check)).size !== rows.length) return false
+  const item = rows.find(row => row.check === 'U6')
+  if (item && settings && item.title !== settings.title) return false
+  const actions = rows.map(row => actionText(row, items(extensions)))
+  const first = checklist[0].detail
+  if (blockers.state === 'known') {
+    return !missing.length && first === (actions.join('; ') || 'no blockers found')
+  }
+  if (blockers.state !== 'unknown' || !missing.length || !text(reason) ||
+      !reason.startsWith('Verify ') || !reason.endsWith(' before upgrading.')) return false
+  const codes = reason.match(/\bU[1-7]\b/g) ?? []
+  if (codes.join(',') !== missing.join(',')) return false
+  if (missing.includes('U6') && settings) {
+    const clause = reason.slice(7, -' before upgrading.'.length).split(', ')
+    if (!clause.some(term => term === 'U6' || term === 'U6 ' + settings.title)) return false
+  }
+  return first === reason + (actions.length ? ' Resolve ' + actions.join(', ') + '.' : '')
+}
+
+const defaults = ['role', 'database', 'role in database']
+const inherited = row => defaults.includes(row?.source) && row.object === 'current connection'
+const stored = row => row?.source === 'routine' ||
+  (defaults.includes(row?.source) && !inherited(row))
+const startup = row => ['configuration file', 'command line'].includes(row?.source)
+const observation = row => !stored(row) && !startup(row)
+const observedSources = [
+  'client', 'session', 'environment variable', 'global', 'interactive', 'test',
+]
+const connectionAdvice = [
+  'Check this session.',
+  'Verify the startup options.',
+  'Check the application settings for new connections before upgrading.',
+]
+
+function supportedSource(row) {
+  if (stored(row) || startup(row) || inherited(row)) return true
+  if (!observedSources.includes(row.source) || row.object !== 'server') return false
+  return !['client', 'session'].includes(row.source) || connectionAdvice.includes(row.change)
+}
+
+// The bounded effective and file groups fit in the first 50. Only stored
+// routines and defaults can run over. Preserve the full server total.
+function physicalSettings(settings, rows, locks) {
+  const stale = rows.some(inherited)
+  if (!rows.every(supportedSource) || (stale && !settings.incomplete)) return false
+  const blocked = settings.status === 'block'
+  if (blocked !== rows.some(stored)) return false
+  if (!locks.length && !rows.some(observation)) return true
+  if (blocked) {
+    const mixed = rows.some(row => row.name !== lockName && startup(row))
+    const expected = mixed ? 'Incompatible settings to review before upgrade' :
+      'Stored settings to fix before restore'
+    if (settings.title !== expected || settings.reason.includes(lockName)) return false
+  }
+  return true
 }
 
 export function consistentSettings(result) {
-  return consistentCheck(result, result.settings, 'U6', validRow)
+  const { settings, checklist, method, source, target } = result
+  const rows = Array.isArray(settings?.rows) ? settings.rows : []
+  const locks = rows.filter(row => row?.name === lockName)
+  const physical = (method === 'pg_upgrade' || method === undefined) && target?.major === 19 &&
+    Number.isInteger(source?.major) && source.major >= 14 && source.major <= 18
+  const advisory = physical ? rows.filter(row =>
+    row?.name === lockName || observation(row)).length : 0
+  if (!validInventory(result) ||
+      !consistentCheck(result, settings, 'U6', validRow, advisory)) return false
+  const hasLock = locks.length > 0
+  if (namesLock(result, hasLock)) return false
+  if (!physical) return !hasLock
+  if (!settings) {
+    if (!items(result.blockers).some(row => row.check === 'U6')) return true
+    return validSteps(checklist) && resolutionMatches(result)
+  }
+  if (hasLock && (method !== 'pg_upgrade' || !locks.every(lockSource) ||
+      new Set(locks.map(row => row.source)).size !== locks.length)) return false
+  return physicalSettings(settings, rows, locks) && validSteps(checklist) &&
+    resolutionMatches(result) && validRehearsal(checklist[4], hasLock)
 }
 
 function validTable(row) {

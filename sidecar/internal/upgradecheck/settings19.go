@@ -64,6 +64,19 @@ const effectiveSettingsSQL = Tag + `SELECT s.name, s.setting, s.source, 'server'
  ORDER BY s.name LIMIT $1`
 
 const stringMode = "standard_conforming_strings"
+const lockCapacity = "max_locks_per_transaction"
+const lockAdvice19 = "The old " + lockCapacity + " value can leave less lock space than " +
+	"the PostgreSQL 19 default, so rehearse your peak workload on a copy."
+
+// Only a physical upgrade may carry the old server settings into 19.
+// This startup parameter cannot be a role, database or routine default.
+func serverSettingNames(in input, names []string) []string {
+	if in.src.major >= 14 && in.src.major < 19 && in.target.Major == 19 &&
+		in.target.Method == PGUpgrade {
+		return append(slices.Clone(names), lockCapacity)
+	}
+	return names
+}
 
 // Read the current files independently of this session, including pending
 // changes. Count one server setting per name. Never return paths, arbitrary
@@ -81,9 +94,10 @@ func settingSources(ctx context.Context, q pgx.Tx, in input, names []string,
 	notes map[string]string) Check {
 	out := Check{Status: Pass}
 	cols := []string{"name", "setting", "source", "object"}
+	server := serverSettingNames(in, names)
 	var files []Row
 	if in.target.Major >= 19 {
-		files = readFiles19(ctx, q, names, &out)
+		files = readFiles19(ctx, q, server, &out)
 	}
 	roles, nr, roleErr := readPart(ctx, q, cols, roleSettingsSQL, names)
 	if roleErr != nil {
@@ -93,7 +107,7 @@ func settingSources(ctx context.Context, q pgx.Tx, in input, names []string,
 	if routineErr != nil {
 		out.gap("Could not check routine defaults.", routineErr)
 	}
-	active, _, activeErr := readPart(ctx, q, cols, effectiveSettingsSQL, names)
+	active, _, activeErr := readPart(ctx, q, cols, effectiveSettingsSQL, server)
 	if activeErr != nil {
 		out.gap("Could not check effective settings or startup options.", activeErr)
 	}
@@ -180,6 +194,12 @@ func effectiveRisks(active, files []Row, haveRoles bool, out *Check) []Row {
 			if slices.ContainsFunc(files, func(f Row) bool { return f["name"] == name }) {
 				continue
 			}
+			if name == lockCapacity {
+				r["setting"] = ""
+				out.verifyLockFile = true
+				out.gap("The active lock setting has no confirmed file entry. "+
+					"Check the settings planned for the next start.", nil)
+			}
 		case "user", "database user", "database":
 			if haveRoles {
 				continue
@@ -187,43 +207,109 @@ func effectiveRisks(active, files []Row, haveRoles bool, out *Check) []Row {
 			r["source"] = map[string]string{"user": "role", "database user": "role in database",
 				"database": "database"}[source]
 			r["object"] = "current connection"
+			out.defaultsUnread = true
 		}
 		risks = append(risks, r)
 	}
 	return risks
 }
 
-// Each probe lists its distinct names first. Summarize all four independent
-// samples before imposing the final cross-source cap.
+// The stored and effective reads have different meanings. A pooled value
+// survives a reset. It cannot establish that the default is still stored.
+type settingEvidence struct {
+	names               map[string]bool
+	connection          []string
+	restore, startup    bool
+	locks, observations int
+}
+
+func (e *settingEvidence) add(r Row, note string, defaultsUnread, physical19 bool) {
+	name, source := r["name"], r["source"]
+	if name == lockCapacity {
+		e.locks++
+		r["change"] = "Verify lock space with the planned server settings on a copy."
+		return
+	}
+	switch source {
+	case "role", "role in database", "database":
+		if defaultsUnread {
+			e.observations++
+			r["change"] = "Repeat on a fresh connection before changing any stored default."
+			return
+		}
+		e.restore = true
+	case "routine":
+		e.restore = true
+	case "configuration file", "command line":
+		e.startup = true
+	default:
+		e.observations++
+		if physical19 && (source == "session" || source == "client") {
+			e.connection = append(e.connection, name)
+			r["change"] = "Check the application settings for new connections before upgrading."
+			return
+		}
+	}
+	e.names[name] = true
+	r["change"] = note
+}
+
+// Server and effective names are bounded by the version-specific list.
+// Only the stored groups can exceed the sample. Preserve their exact counts.
 func settingVerdict(out *Check, target Target, notes map[string]string, groups ...[]Row) {
-	issues := make(map[string]bool)
-	var restore, startup bool
+	e := settingEvidence{names: make(map[string]bool)}
+	physical19 := target.Major == 19 && target.Method == PGUpgrade
 	for _, group := range groups {
 		for _, r := range group {
-			issues[r["name"]] = true
-			r["change"] = notes[r["name"]]
-			switch r["source"] {
-			case "role", "role in database", "database", "routine":
-				restore = true
-			case "configuration file", "command line":
-				startup = true
-			}
+			e.add(r, notes[r["name"]], out.defaultsUnread, physical19)
 		}
 	}
 	out.Rows = sampleSources(groups...)
 	out.Status = Warn
+	if out.defaultsUnread {
+		out.Reason += " This connection may have old defaults. Repeat on a fresh connection."
+	}
+	if len(e.connection) > 0 {
+		names := strings.Join(e.connection, ", ")
+		out.Reason = strings.TrimSpace(out.Reason + " Check how the application sets " +
+			names + " on new connections.")
+	}
+	if len(e.names) > 0 {
+		explainSettings(out, target, e)
+	}
+	// A session or client value cannot become persistent merely because
+	// the operator chose the default lock budget.
+	if out.Status == Block && (e.locks > 0 || e.observations > 0) {
+		title := "Stored settings to fix before restore"
+		if e.startup {
+			title = "Incompatible settings to review before upgrade"
+		}
+		out.restore = &Blocker{Check: "U6", Title: title, Reason: out.Reason,
+			Total: out.Total - e.locks - e.observations}
+	}
+	if e.locks > 0 {
+		out.Title = "Settings and lock space on PostgreSQL 19"
+		out.Reason = strings.TrimSpace(out.Reason + " " + lockAdvice19)
+	}
+}
+
+func explainSettings(out *Check, target Target, e settingEvidence) {
 	detail := "Review incompatible settings before transferring them to PostgreSQL " +
 		strconv.Itoa(target.Major) + "."
 	// Earlier renamed settings warrant review. Restore failures were
 	// demonstrated for the PostgreSQL 19 boundary.
-	if target.Major >= 19 && target.Method == PGUpgrade && restore {
+	if target.Major >= 19 && target.Method == PGUpgrade && e.restore {
 		out.Status = Block
 		detail = "Stored settings can stop pg_upgrade during restore even if its check succeeds."
 	}
-	if startup {
+	if e.startup {
 		detail += " Copying the old configuration can prevent startup."
 	}
-	detail += " Remove or replace " + strings.Join(slices.Sorted(maps.Keys(issues)), ", ") +
-		" at the listed sources, then rehearse on a copy."
+	where := " at the listed sources"
+	if len(e.connection) > 0 {
+		where = " at the listed persistent sources"
+	}
+	detail += " Remove or replace " + strings.Join(slices.Sorted(maps.Keys(e.names)), ", ") +
+		where + ", then rehearse on a copy."
 	out.Reason = strings.TrimSpace(detail + " " + out.Reason)
 }
