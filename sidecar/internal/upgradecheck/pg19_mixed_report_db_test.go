@@ -28,7 +28,7 @@ func TestPG19MixedReportFindings(t *testing.T) {
 			}
 			r := Report{Database: "example", SourceMajor: 18, SourceVersionNum: 180007,
 				Target: Target{Major: 19, Method: PGUpgrade}, Checks: []Check{
-					{ID: "U3", Status: Pass},
+					{ID: "U1", Status: Pass}, {ID: "U2", Status: Pass}, {ID: "U3", Status: Pass},
 					{ID: "U4", Title: "Checksums", Status: Block, Total: 1,
 						Reason: "Mismatch.",
 						Rows:   []Row{{"data_checksums": "off"}}},
@@ -51,7 +51,7 @@ func TestPG19MixedReportFindings(t *testing.T) {
 				resolve = " Resolve U4 Checksums (1), U6 Settings (2)."
 			}
 			b := newBrief(r, briefFacts{}, BriefOptions{})
-			mixed19Plan(t, b, want, want.Reason+resolve)
+			mixed19Plan(t, b, want, "Checks incomplete. "+want.Reason+resolve, false)
 		})
 	}
 }
@@ -100,7 +100,7 @@ func mixed19Findings(t *testing.T, r Report) {
 	}
 }
 
-func mixed19Plan(t *testing.T, b Brief, want BlockerSection, first string) {
+func mixed19Plan(t *testing.T, b Brief, want BlockerSection, first string, manual bool) {
 	t.Helper()
 	if !reflect.DeepEqual(b.Blockers, want) {
 		t.Fatalf("blockers %+v, want %+v", b.Blockers, want)
@@ -112,7 +112,7 @@ func mixed19Plan(t *testing.T, b Brief, want BlockerSection, first string) {
 	}
 	for i, s := range b.Checklist {
 		owner := "operator"
-		if steps[i] == "reindex_plan" || steps[i] == "post_upgrade" {
+		if steps[i] == "reindex_plan" && !manual {
 			owner = "pg_sage"
 		}
 		if s.Order != i+1 || s.Step != steps[i] || s.Owner != owner ||
@@ -261,12 +261,12 @@ func mixed19GeneratedPlan(t *testing.T, b Brief, u4, u6 Check) {
 			"Checks incomplete with 1 confirmed blocker",
 			"Checks incomplete with 2 confirmed blockers"}[n]
 		want.Reason = "Verify U6 " + label + " before upgrading."
-		first = want.Reason
+		first = "Checks incomplete. " + want.Reason
 		if n > 0 {
 			first += " Resolve " + strings.Join(names, ", ") + "."
 		}
 	}
-	mixed19Plan(t, b, want, first)
+	mixed19Plan(t, b, want, first, true)
 }
 
 // Reread every row by ID after recovery. The first and last plans have

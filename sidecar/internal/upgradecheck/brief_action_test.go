@@ -85,15 +85,16 @@ func TestBriefActionMixedSettings(t *testing.T) {
 		c := Check{ID: "U6", Total: total}
 		settingVerdict(&c, Target{Major: 19, Method: PGUpgrade}, nil, stored, []Row{lock})
 		b, settings, _ := reviewBrief(t, c, "self-managed")
-		if len(b.Blockers.Items) != 1 || b.Blockers.Items[0].Total != total ||
+		if len(b.Blockers.Items) != 1 || b.Blockers.Items[0].Total != total-1 ||
 			settings.Status != Block || settings.Total != total ||
 			len(settings.Rows) != min(total, MaxRows) || !slices.ContainsFunc(settings.Rows,
 			func(r Row) bool { return r["name"] == lockSetting && r["change"] == lockReview }) {
 			t.Fatalf("lost mixed evidence: %+v", settings)
 		}
 		first := stepIndex(t, b, "resolve_blockers").Detail
-		if !strings.Contains(first, fmt.Sprintf("%d settings reviewed", total)) ||
-			!strings.Contains(first, "restore") || !strings.Contains(first, "capacity") {
+		requireLockRehearsal(t, b)
+		if !strings.Contains(first, fmt.Sprintf("(%d)", total-1)) ||
+			!strings.Contains(first, "restore") || strings.Contains(first, "capacity") {
 			t.Errorf("distinguish settings reviewed from restore failures: %s", first)
 		}
 	}

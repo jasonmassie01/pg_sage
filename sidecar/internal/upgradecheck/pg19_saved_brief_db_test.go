@@ -274,7 +274,8 @@ func TestPG19SavedBriefSelection(t *testing.T) {
 		saved19Seed(t, d, tx, sampleBrief(d.name, 19), 1)
 		other := saved19Seed(t, d, tx, sampleBrief("reports", 19), 4)
 		saved19Read(t, d, tx, d.name, 19, &b19)
-		saved19Read(t, d, tx, d.name, 17, &b18)
+		saved19Read(t, d, tx, d.name, 17, nil)
+		saved19Read(t, d, tx, d.name, 18, &b18)
 		saved19Read(t, d, tx, "reports", 19, &other)
 		saved19Read(t, d, tx, "missing", 19, nil)
 
