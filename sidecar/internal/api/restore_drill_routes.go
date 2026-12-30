@@ -111,6 +111,18 @@ func (d drillReads) unknownReason(ctx context.Context, inst *fleet.DatabaseInsta
 	return "", nil
 }
 
+func (d drillReads) commandScope() string {
+	if d.cfg == nil {
+		return ""
+	}
+	config.RLockForHotReload()
+	defer config.RUnlockForHotReload()
+	if !d.cfg.Drill.Command.Configured() {
+		return ""
+	}
+	return clone.CommandScope(d.cfg.Drill.Command.RestoreArgv)
+}
+
 var errDrillNotConnected = errors.New("not connected")
 
 // read is inst's newest limit drills and its recoverability at now.
@@ -128,6 +140,11 @@ func (d drillReads) read(ctx context.Context, inst *fleet.DatabaseInstance, limi
 		return nil, drill.Recoverability{}, err
 	}
 	lastPass, err := store.LastPassedResult(ctx, inst.Name)
+	if err != nil {
+		return nil, drill.Recoverability{}, err
+	}
+	history, lastPass, comparable, err := drill.CurrentSeries(ctx, inst.Pool, d.commandScope(),
+		history, lastPass)
 	if err != nil {
 		return nil, drill.Recoverability{}, err
 	}
@@ -149,7 +166,7 @@ func (d drillReads) read(ctx context.Context, inst *fleet.DatabaseInstance, limi
 			rec.Advice = ""
 			rec.Reason = "An unresolved restore failure is open. " +
 				"Check the drill log and test a fresh copy."
-		} else if rec.Status == drill.RecoverPassed && latest != nil && lastPass != nil &&
+		} else if comparable && rec.Status == drill.RecoverPassed && latest != nil && lastPass != nil &&
 			latest.ID == lastPass.ID && len(history) >= drill.RecoverySamples &&
 			(failure == nil || history[drill.RecoverySamples-1].RequestedAt.After(*failure)) {
 			rec.NextRestore = drill.PredictRecovery(history, now)

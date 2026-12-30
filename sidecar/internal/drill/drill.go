@@ -92,6 +92,7 @@ type Drill struct {
 	// Provider is a receipted provider (NewReceiptedProvider).
 	Provider     clone.Provider
 	ProviderName string
+	CommandScope string
 	Kind         clone.Kind
 	CostLabel    string
 	Invariants   Invariants

@@ -88,11 +88,12 @@ func (r drillRun) run(ctx context.Context) {
 	}
 	d := drill.Drill{Database: r.inst.name, DatabaseID: r.inst.id, Source: r.inst.pool,
 		Provider: provider, ProviderName: r.adapterName, Kind: r.capability.Kind,
-		CostLabel:  r.capability.Estimate(drill.ReceiptTTL(budget), rate).Label,
-		Invariants: drill.Invariants{MarkerQuery: r.doc.MarkerQuery, MaxBackupAge: maxBackupAge},
-		Budget:     budget,
-		Store:      drill.NewStore(results),
-		Logf:       func(format string, args ...any) { logInfo("drill", format, args...) }}
+		CommandScope: r.scope,
+		CostLabel:    r.capability.Estimate(drill.ReceiptTTL(budget), rate).Label,
+		Invariants:   drill.Invariants{MarkerQuery: r.doc.MarkerQuery, MaxBackupAge: maxBackupAge},
+		Budget:       budget,
+		Store:        drill.NewStore(results),
+		Logf:         func(format string, args ...any) { logInfo("drill", format, args...) }}
 	res, err := d.Run(ctx)
 	switch {
 	case errors.Is(err, drill.ErrDeferred):

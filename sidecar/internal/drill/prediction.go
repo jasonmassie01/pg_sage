@@ -47,7 +47,8 @@ func PredictRecovery(history []Result, now time.Time) *RecoveryEstimate {
 
 func comparableRestore(first, r Result) bool {
 	if !r.Passed || r.Failure != "" || r.ID <= 0 || r.Database != first.Database ||
-		r.DatabaseID != first.DatabaseID || r.Provider != clone.CommandAdapter ||
+		r.DatabaseID != first.DatabaseID || !sameSeries(first, r) ||
+		r.Provider != clone.CommandAdapter ||
 		r.Kind != clone.KindFullCopy || r.RTOSeconds == nil || !allPassed(r.Invariants) {
 		return false
 	}

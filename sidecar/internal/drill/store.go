@@ -24,11 +24,13 @@ const (
 // Invariant is one check's result on one table ("" for a whole-database
 // check), with the evidence that decided it.
 type Invariant struct {
-	Name     string     `json:"name"`
-	Table    string     `json:"table,omitempty"`
-	Status   string     `json:"status"`
-	Evidence string     `json:"evidence"`
-	MarkerAt *time.Time `json:"marker_at,omitempty"`
+	Name      string     `json:"name"`
+	Table     string     `json:"table,omitempty"`
+	Status    string     `json:"status"`
+	Evidence  string     `json:"evidence"`
+	MarkerAt  *time.Time `json:"marker_at,omitempty"`
+	SourceID  string     `json:"source_id,omitempty"`
+	CommandID string     `json:"command_id,omitempty"`
 }
 
 // Result is one drill, as sage.restore_drills stores it.

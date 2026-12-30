@@ -72,8 +72,9 @@ const cloneTablesSQL = `/* pg_sage restore_drill v1 */ ` + tablesSelect + `
 
 // sourceFacts is what the source says before the clone is made.
 type sourceFacts struct {
-	tables []tableInfo
-	origin *restoreOrigin
+	tables    []tableInfo
+	origin    *restoreOrigin
+	commandID string
 	// sageMarker: sage.snapshots lives in the source database, so its
 	// newest collected_at on the clone is the latest committed marker.
 	sageMarker bool
@@ -125,6 +126,7 @@ func (d Drill) readSource(ctx context.Context, requested time.Time) (sourceFacts
 				return err
 			}
 			facts.origin = &origin
+			facts.commandID = commandID(d.CommandScope)
 		}
 		rows, err := tx.Query(ctx, sourceTablesSQL)
 		if err != nil {

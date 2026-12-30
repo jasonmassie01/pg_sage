@@ -22,7 +22,9 @@ func WithinTolerance(source, clone float64) bool {
 func evaluate(src sourceFacts, cl cloneFacts, exact exactFacts) []Invariant {
 	var out []Invariant
 	if src.origin != nil {
-		out = append(out, restoredDatabase(*src.origin, cl.origin))
+		db := restoredDatabase(*src.origin, cl.origin)
+		db.SourceID, db.CommandID = src.origin.id(), src.commandID
+		out = append(out, db)
 	}
 	if len(src.tables) == 0 {
 		out = append(out, Invariant{Name: "catalog", Status: StatusPass, Evidence: "no tables"})
