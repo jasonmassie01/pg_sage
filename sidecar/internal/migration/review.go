@@ -79,8 +79,9 @@ type StatementReview struct {
 	Annotations []Annotation `json:"annotations,omitempty"`
 	Hazards     []Hazard     `json:"hazards"`
 	// GuardedRewrite is a deterministic safer form of the statement.
-	GuardedRewrite string `json:"guarded_rewrite,omitempty"`
-	Note           string `json:"note,omitempty"`
+	GuardedRewrite string            `json:"guarded_rewrite,omitempty"`
+	Note           string            `json:"note,omitempty"`
+	Validation     *ValidationReview `json:"validation,omitempty"`
 }
 
 // Annotation is a rule's advice that carries no score of its own.
@@ -158,7 +159,8 @@ func Review(ctx context.Context, q catalogread.Querier, sql string,
 	if err := errors.Join(errs...); err != nil {
 		return rep, fmt.Errorf("%w: %v", ErrCatalogUnavailable, err)
 	}
-	return rep, nil
+	err = reviewValidation(ctx, q, sql, &rep)
+	return rep, err
 }
 
 // reviewVersion normalizes the requested version, reads the server's
