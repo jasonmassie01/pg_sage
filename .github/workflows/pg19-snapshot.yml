@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: [18, 19]
+        pg: [17, 19]
       max-parallel: 3
     name: target${{ matrix.pg }}
     runs-on: ubuntu-24.04
@@ -24,7 +24,7 @@ jobs:
         with:
           go-version-file: sidecar/go.mod
           cache-dependency-path: sidecar/go.sum
-      - name: Recheck measured statements and the full real-time interval test
+      - name: Verify recovery after a failed snapshot checkpoint
         shell: bash
         run: bash scripts/ci/pg19-preflight.sh ${{ matrix.pg }}
       - name: Preserve first attempts

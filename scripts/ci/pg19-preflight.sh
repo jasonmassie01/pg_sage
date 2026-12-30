@@ -96,16 +96,7 @@ require_test() {
   jq -es --arg t "$test" 'any(.[]; .Action=="pass" and .Test==$t)
     and all(.[]; .Action!="skip" and .Action!="fail")' "$out/$name.jsonl" >/dev/null || status=1
 }
-run_program ./internal/specialist specialist -race -run '^TestResolveQueryHash_FindsTheStatement$'
-require_test specialist TestResolveQueryHash_FindsTheStatement
-run_program ./internal/upgradecheck share -race -run '^TestCurrentMajorQueryShareWithoutTarget$'
-require_test share TestCurrentMajorQueryShareWithoutTarget
-if [[ $pg = 18 ]]; then
-  run_program ./cmd/pg_sage_sidecar interval -race \
-    -run '^TestSelfConfigPromotedIntervalReachesTheCollector$'
-  require_test interval TestSelfConfigPromotedIntervalReachesTheCollector
-  jq -r 'select(.Action=="output" and (.Output|contains("snapshot gap "))) | .Output' \
-    "$RUNNER_TEMP/interval.jsonl" | sed 's/.*snapshot gap /INTERVAL /' |
-    grep -E '^INTERVAL [123]: [0-9.mhs]+$' || status=1
-fi
+run_program ./internal/snapstore snapstore -race
+require_test snapstore TestAgePairCost
+require_test snapstore TestAgePairBatchRollback
 exit "$status"
