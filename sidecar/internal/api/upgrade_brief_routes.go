@@ -237,6 +237,9 @@ func (d upgradeBriefDeps) view(ctx context.Context, pool *pgxpool.Pool, database
 	case err == nil:
 		view = storeUpgradeBrief(ctx, d.store, pool, brief)
 	case target.Major == 0 && opts.TargetDatabase == "" && errors.As(err, &current):
+		if current == nil || !errors.Is(current.Unwrap(), upgradecheck.ErrInvalidTarget) {
+			return upgradeBriefView{}, errors.New("missing target validation result")
+		}
 		view.Database = current.Database
 		view.Provider = target.Provider
 		view.Source = current.Version
