@@ -56,6 +56,8 @@ function displayStatus(data, database, stale) {
 
 function LastDrill({ drill, priorPass, summary }) {
   if (!drill) return null
+  const interval = formatDuration(drill.rpo_seconds)
+  const inline = Boolean(summary) || interval === '0 s'
   return (
     <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
       {summary && <p className="basis-full">{summary}</p>}
@@ -64,13 +66,17 @@ function LastDrill({ drill, priorPass, summary }) {
         {' '}({drill.passed ? 'passed' : 'failed'}, {drill.kind || 'unknown kind'} on
         {' '}{drill.provider || 'unknown provider'})
       </span>
-      <span data-testid="recoverability-rpo">
-        RPO {formatDuration(drill.rpo_seconds)}
-        {summary && <span style={muted}> (time from the write marker to the backup)</span>}
+      <span data-testid="recoverability-rpo" title="Time from the marker to the backup point">
+        RPO {interval}
+        {inline && <span style={muted}> (time from the marker to the backup point)</span>}
         {drill.rpo_seconds == null && drill.rpo_reason
           ? <span style={muted}> ({drill.rpo_reason})</span> : null}
       </span>
       <span data-testid="recoverability-rto">RTO {formatDuration(drill.rto_seconds)}</span>
+      <p className="basis-full text-xs" style={muted}>
+        {!inline && 'RPO measures the time from the marked write to the backup point. '}
+        RPO cannot tell you whether any writes were lost.
+      </p>
     </div>
   )
 }
@@ -176,7 +182,7 @@ function PanelBody({ data, database, stale }) {
 }
 
 // RecoverabilityPanel is the database page's card for one database.
-export function RecoverabilityPanel({ database }) {
+export function RecoverabilityPanel({ database, restoreFailed = false }) {
   const query = useAPI(historyURL(database), 60000)
   if (!historyURL(database)) return null
   const stale = query.stale || Boolean(query.error)
@@ -185,7 +191,12 @@ export function RecoverabilityPanel({ database }) {
       style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}>
       <h2 className="text-base font-semibold">Recoverability</h2>
       <QueryState query={query} skeleton={<LoadingSpinner />}>
-        {data => <PanelBody data={data} database={database} stale={stale} />}
+        {data => {
+          // The backup card can report a failure before the history read catches up.
+          const history = restoreFailed && data?.status !== 'failed'
+            ? { ...data, status: 'failed', reason: undefined } : data
+          return <PanelBody data={history} database={database} stale={stale} />
+        }}
       </QueryState>
     </section>
   )

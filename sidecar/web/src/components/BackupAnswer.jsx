@@ -117,8 +117,21 @@ function DiskSize({ row, save, busy }) {
   </details>
 }
 
-function RestoreSteps({ row, save, estimate, busy, editable }) {
+function RestoreSteps({ row, save, estimate, busy, editable, recheck }) {
   const [history, open] = useState(false)
+  const restoreFailed = row.issue === 'test_restore_failed'
+  const wasRunning = useRef(row.running)
+  useEffect(() => {
+    const finished = wasRunning.current && !row.running
+    wasRunning.current = row.running
+    if (!finished || !history || !restoreFailed) return
+    // A final five-second poll can move the next idle read past the history refresh.
+    // Recheck once at that refresh unless the card already read in the last five seconds.
+    const id = setTimeout(() => {
+      if (!document.hidden) recheck({ since: Date.now() - 5000 })
+    }, 60000)
+    return () => clearTimeout(id)
+  }, [history, restoreFailed, row.running, recheck])
   return <div className="space-y-2">
     {editable && row.can_test && !row.running && <>
       {estimate && <p role="alert">A full copy can incur charges. {estimate}</p>}
@@ -143,7 +156,8 @@ function RestoreSteps({ row, save, estimate, busy, editable }) {
     </details>
     <details onToggle={e => open(e.currentTarget.open)}>
       <summary>Restore history and backup isolation</summary>
-      {history && <RecoverabilityPanel database={row.database} />}
+      {history && <RecoverabilityPanel key={String(restoreFailed)}
+        database={row.database} restoreFailed={restoreFailed} />}
     </details>
   </div>
 }
@@ -176,7 +190,8 @@ function useBackup(database) {
     query.refetch()
   }
   const problem = query.error || (!query.loading && !row && unconfirmed)
-  const controls = { row, busy, error: error || problem, estimate, saved, undo, refresh }
+  const controls = { row, busy, error: error || problem, estimate, saved, undo, refresh,
+    recheck: query.refetch }
   const setters = { update, fail, mark, quote, message, remember, lock }
   return { ...controls, save: (...args) => saveBackup(row, setters)(...args) }
 }
@@ -229,7 +244,7 @@ function BackupView({ database, canEdit }) {
       {row.hint && <p>{row.hint}</p>}
       {row.next_test_by && <p>Next test by {row.next_test_by}</p>}
       {row.seen?.last_good && <p>Latest backup point from host · {row.seen.last_good}</p>}
-      <RestoreSteps {...{ row, busy, save, estimate, editable }} />
+      <RestoreSteps {...{ row, busy, save, estimate, editable }} recheck={state.recheck} />
       {editable && <>
         <Questions key={'answer' + row.version} row={row} busy={busy || row.running} save={save} />
         {saved && <p role="status">{saved} {undo && <button className={button} type="button"
