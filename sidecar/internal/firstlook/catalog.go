@@ -161,12 +161,6 @@ const sequencePageSQL = tag + `WITH RECURSIVE page AS MATERIALIZED (
     AND sq.seqrelid = ids.id LIMIT 1
   ) p` + sequenceValues
 
-// readSequences keeps a caller-owned snapshot open. A first-look pass owns
-// its transactions and supplies a fresh one for each subsequent page.
-func readSequences(ctx context.Context, tx pgx.Tx) ([]Sequence, error) {
-	return readSequencePages(ctx, tx, nil)
-}
-
 func readSequencePages(ctx context.Context, tx pgx.Tx,
 	next func() (pgx.Tx, error)) ([]Sequence, error) {
 	var ids []uint32
