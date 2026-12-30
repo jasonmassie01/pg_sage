@@ -248,3 +248,105 @@ it('stops waiting for a stalled request without retrying it', async () => {
   noProposal()
   expect(send).toHaveBeenCalledTimes(2)
 })
+
+const live = { name: database, id: 8, database_id: 8, registration_key: 'a'.repeat(64) }
+const other = { name: 'copy', id: 0, database_id: 0, registration_key: 'b'.repeat(64) }
+const replacement = { ...live, registration_key: 'c'.repeat(64) }
+
+function selectedMember() {
+  const send = vi.fn()
+  vi.stubGlobal('fetch', send)
+  const editor = rows => <MigrationCheckPage database="copy" databases={rows} />
+  const { rerender } = render(editor([live, other]))
+  choose(database)
+  edit(sql)
+  const refresh = (member, peer = other) => rerender(editor([peer, member]))
+  return { send, refresh }
+}
+
+async function reviewMember() {
+  const view = selectedMember()
+  view.send.mockResolvedValueOnce(Response.json(report))
+  check()
+  expect(await screen.findByRole('button', request)).toBeEnabled()
+  expect(JSON.parse(view.send.mock.calls[0][1].body)).toEqual({ database, sql })
+  return view
+}
+
+function retired() {
+  noProposal()
+  expect(screen.queryByRole('list')).toBeNull()
+  expect(screen.getByRole('textbox')).toHaveValue(sql)
+  expect(screen.getByRole('combobox')).toHaveValue(database)
+}
+
+it.each([
+  replacement, { ...live, id: 9, database_id: 9 }, { ...live, registration_key: undefined },
+])('discards a proof when the selected alias changes registration %#', async next => {
+  const { send, refresh } = await reviewMember()
+  refresh(next)
+  retired()
+  refresh(live)
+  retired()
+  expect(send).toHaveBeenCalledTimes(1)
+})
+
+it('keeps the receipt through unrelated updates but removes it on alias reuse', async () => {
+  const { send, refresh } = await reviewMember()
+  refresh({ ...live }, { ...other, registration_key: 'd'.repeat(64) })
+  send.mockResolvedValueOnce(Response.json(receipt, { status: 201 }))
+  fireEvent.click(screen.getByRole('button', request))
+  const prior = await screen.findByRole('link', link)
+  refresh({ ...live, status: 'connected' })
+  expect(prior).toHaveAttribute('href', '#/changes?tab=pending&queue=37&database=shop-east')
+  expect(prior).toBeVisible()
+  refresh(replacement)
+  retired()
+  expect(send).toHaveBeenCalledTimes(2)
+})
+
+it.each(['review', 'request'])('ignores a late %s after registration replacement', async phase => {
+  const submitting = phase === 'request'
+  const { send, refresh } = submitting ? await reviewMember() : selectedMember()
+  let finish
+  send.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  if (submitting) fireEvent.click(screen.getByRole('button', request))
+  else check()
+  const { signal } = send.mock.calls.at(-1)[1]
+  refresh({ ...live }, { ...other, registration_key: 'd'.repeat(64) })
+  expect(signal.aborted).toBe(false)
+  refresh(replacement)
+  expect(signal.aborted).toBe(true)
+  retired()
+  const next = 'f'.repeat(64)
+  send.mockResolvedValueOnce(Response.json(withValidation({ proof: next })))
+  check()
+  const button = await screen.findByRole('button', request)
+  await act(async () => {
+    finish(submitting ? Response.json(receipt, { status: 201 }) : Response.json(report))
+  })
+  expect(screen.queryByRole('link', link)).toBeNull()
+  send.mockResolvedValueOnce(Response.json({ database, queue_id: 52 }, { status: 201 }))
+  fireEvent.click(button)
+  expect(await screen.findByRole('link', link)).toHaveAttribute('href',
+    '#/changes?tab=pending&queue=52&database=shop-east')
+  expect(JSON.parse(send.mock.calls.at(-1)[1].body)).toEqual({ database, sql, proof: next })
+})
+
+const unmeasured = { ...row.hazards[0], size_known: false, size: 'unknown' }
+
+it('keeps the physical heap size when validation has no row estimate', async () => {
+  const statement = { ...row, hazards: [unmeasured] }
+  await ready({ ...report, statements: [statement] })
+  const details = screen.getByRole('listitem')
+  expect(details).toHaveTextContent(validation.bytes.toLocaleString() + ' bytes')
+  expect(details).toHaveTextContent(unmeasured.description)
+  expect(details).not.toHaveTextContent(/table size could not be checked/i)
+})
+
+it('keeps the size warning when no separate measurement was confirmed', async () => {
+  const statement = { ...row, validation: undefined, hazards: [unmeasured] }
+  start({ ...report, statements: [statement] })
+  expect(await screen.findByRole('listitem')).toHaveTextContent(/table size could not be checked/i)
+  noProposal()
+})
