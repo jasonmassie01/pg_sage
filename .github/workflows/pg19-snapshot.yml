@@ -6,6 +6,12 @@ on:
 
 jobs:
   target:
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [14, 15, 16, 17, 18, 19]
+      max-parallel: 3
+    name: target${{ matrix.pg }}
     runs-on: ubuntu-24.04
     timeout-minutes: 22
     permissions:
@@ -18,14 +24,14 @@ jobs:
         with:
           go-version-file: sidecar/go.mod
           cache-dependency-path: sidecar/go.sum
-      - name: Measure schema reads against fresh PostgreSQL 17
+      - name: Check schema activity and stable sequence binding against fresh PostgreSQL
         shell: bash
-        run: bash scripts/ci/pg19-preflight.sh 17
+        run: bash scripts/ci/pg19-preflight.sh ${{ matrix.pg }}
       - name: Preserve first attempts
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: shape-17-${{ github.sha }}
+          name: catalog-${{ matrix.pg }}-${{ github.sha }}
           path: ${{ runner.temp }}/results/
           if-no-files-found: error
           retention-days: 3

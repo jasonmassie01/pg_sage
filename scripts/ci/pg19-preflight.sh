@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ $GITHUB_ACTIONS == true && $RUNNER_ENVIRONMENT == github-hosted && $1 =~ ^(17|19)$ ]]
+[[ $GITHUB_ACTIONS == true && $RUNNER_ENVIRONMENT == github-hosted && $1 =~ ^1[4-9]$ ]]
 [[ $GITHUB_REPOSITORY == jasonmassie01/pg_sage && $GITHUB_SHA == "$(git rev-parse HEAD)" ]]
 pg=$1
 run=astra-preflight-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$pg
@@ -37,7 +37,7 @@ if ((pg == 19)); then
   docker build -q -t "$run" -f scripts/ci/pg19/Dockerfile scripts/ci/images
 else
   data+=/data
-  base=ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg17-r2
+  base=ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg${pg}-r2
   docker pull -q "$base"
   docker tag "$base" "$run"
 fi
@@ -82,4 +82,7 @@ run_program ./internal/autonomy autonomy -run '^Test(SchemaShapes|LoadSchemaShap
 jq -es 'any(.[]; .Action=="pass" and .Test=="TestSchemaShapesMatchTableStatistics")
   and any(.[]; .Action=="pass" and .Test=="TestSchemaShapesSingleCatalogPass")
   and all(.[]; .Action!="skip" and .Action!="fail")' "$out/autonomy.jsonl" >/dev/null || status=1
+run_program ./internal/firstlook firstlook -run '^Test(.*Sequence|FirstLook|Run_|Retry|IndexBuilds)'
+jq -es '([.[]|select(.Action=="pass" and .Test=="TestFirstLookSequenceBounds")] | length) == 1 and
+  all(.[]; .Action!="skip" and .Action!="fail")' "$out/firstlook.jsonl" >/dev/null || status=1
 exit "$status"
