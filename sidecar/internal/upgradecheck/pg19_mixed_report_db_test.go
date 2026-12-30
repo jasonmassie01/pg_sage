@@ -238,9 +238,16 @@ func mixed19GeneratedPlan(t *testing.T, b Brief, u4, u6 Check) {
 		want.Items = append(want.Items, Blocker{"U4", u4.Title, u4.Reason, 1})
 		names = append(names, "U4 "+u4.Title+" (1)")
 	}
+	label := u6.Title
 	if u6.Status == Block {
-		want.Items = append(want.Items, Blocker{"U6", u6.Title, u6.Reason, 2})
-		names = append(names, "U6 "+u6.Title+" (2)")
+		// One routine persists. The other observation is a session SET.
+		label = "Stored settings to fix before restore"
+		if b.Settings == nil || b.Settings.Title != label || b.Settings.Total != 2 ||
+			!reflect.DeepEqual(b.Settings.Rows, u6.Rows) {
+			t.Fatalf("lost session or routine evidence: %+v", b.Settings)
+		}
+		want.Items = append(want.Items, Blocker{"U6", label, u6.Reason, 1})
+		names = append(names, "U6 "+label+" (1)")
 	}
 	n := len(names)
 	want.Summary = []string{NoBlockersFound, "1 blocker", "2 blockers"}[n]
@@ -253,7 +260,7 @@ func mixed19GeneratedPlan(t *testing.T, b Brief, u4, u6 Check) {
 		want.Summary = []string{"Checks incomplete",
 			"Checks incomplete with 1 confirmed blocker",
 			"Checks incomplete with 2 confirmed blockers"}[n]
-		want.Reason = "Verify U6 " + u6.Title + " before upgrading."
+		want.Reason = "Verify U6 " + label + " before upgrading."
 		first = want.Reason
 		if n > 0 {
 			first += " Resolve " + strings.Join(names, ", ") + "."
