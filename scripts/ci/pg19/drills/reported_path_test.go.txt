@@ -1,0 +1,143 @@
+package api
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"math"
+	"net/http"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pg-sage/sidecar/internal/clone"
+	"github.com/pg-sage/sidecar/internal/config"
+	"github.com/pg-sage/sidecar/internal/drill"
+	"github.com/pg-sage/sidecar/internal/fleet"
+)
+
+// Use the existing API route test helper. No golden rows, artificial clock or network.
+func TestHostedReportPath(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil || exe != "/opt/drills/api.test" {
+		t.Fatal("expected the hosted report fixture")
+	}
+	const dsn = "host=/tmp/primary port=56078 user=postgres dbname=orders sslmode=disable"
+	pool, err := pgxpool.New(t.Context(), dsn)
+	if err != nil {
+		t.Fatal("open hosted report pool")
+	}
+	defer pool.Close()
+	c := config.DefaultConfig()
+	c.Clone.Provider = "none"
+	c.Clone.AllowFullCopy = true
+	const script = "/opt/drills/copy.sh"
+	c.Drill.Command = config.DrillCommandConfig{
+		RestoreArgv: []string{"/bin/bash", script, "restore", "clean"},
+		DestroyArgv: []string{"/bin/bash", script, "destroy"},
+	}
+	mgr := fleet.NewManager(c)
+	mgr.RegisterInstance(&fleet.DatabaseInstance{Name: "orders", Pool: pool,
+		Config: config.DatabaseConfig{Name: "orders"},
+		Status: &fleet.InstanceStatus{Connected: true}})
+	mux := http.NewServeMux()
+	registerRestoreDrillRoutes(mux, mgr, drillReads{cfg: c})
+	const base = "/api/v1/databases/orders/"
+	status, history := drillGet(t, mux, base+"restore-drills?limit=20")
+	if status != 200 || len(history) > 32768 {
+		t.Fatalf("unexpected history response, HTTP %d", status)
+	}
+	r := hostedHistory(t, history)
+	checkHostedRow(t, pool, r)
+	status, answer := drillGet(t, mux, base+"backup")
+	var card recoveryReply
+	if status != 200 || len(answer) > 8192 || json.Unmarshal(answer, &card) != nil ||
+		card.Database != "orders" || card.State.State != "ok" || card.State.Source != "observed" ||
+		card.State.Text != "A restore passed on "+r.FinishedAt.UTC().Format("2 Jan 2006")+"." {
+		t.Fatalf("backup card did not identify the observed restore, HTTP %d", status)
+	}
+	// Only the hosted private stream receives these two unmodified synthetic GET bodies.
+	fmt.Printf("DRILL_BACKUP %s\n", base64.StdEncoding.EncodeToString(answer))
+	fmt.Printf("DRILL_HISTORY %s\n", base64.StdEncoding.EncodeToString(history))
+}
+
+func hostedHistory(t *testing.T, raw []byte) drill.Result {
+	t.Helper()
+	var out restoreDrillsResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("decode drill history: %v", err)
+	}
+	if out.Database != "orders" || out.Status != "passed" || len(out.Drills) != 1 ||
+		out.Latest == nil || !reflect.DeepEqual(out.Latest, out.LastPass) ||
+		!reflect.DeepEqual(*out.Latest, out.Drills[0]) || out.NextRestore != nil {
+		t.Fatal("one drill must agree across history, latest and last pass, without a forecast")
+	}
+	r := out.Drills[0]
+	if !r.Passed || r.Failure != "" || r.Database != "orders" || r.Kind != clone.KindFullCopy ||
+		r.Provider != clone.CommandAdapter || r.ID <= 0 || r.ReceiptID <= 0 ||
+		r.RTOSeconds == nil || *r.RTOSeconds <= 0 || r.RPOSeconds == nil || *r.RPOSeconds <= 0 ||
+		r.ReadyAt == nil || r.RecoveryPoint.IsZero() || r.RecoverySummary == "" {
+		t.Fatal("missing command, copy, receipt, times or summary")
+	}
+	for _, key := range []string{"database", "backup_age", "marker", "row_count", "sample_checksum"} {
+		found := false
+		for _, inv := range r.Invariants {
+			if inv.Name == key && inv.Status == drill.StatusPass &&
+				(inv.Table == "app.orders" || key != "row_count" && key != "sample_checksum") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("missing successful %s check", key)
+		}
+	}
+	return r
+}
+
+func checkHostedRow(t *testing.T, pool *pgxpool.Pool, r drill.Result) {
+	t.Helper()
+	var matches int
+	err := pool.QueryRow(t.Context(), `SELECT count(*) FROM sage.restore_drills d
+		JOIN sage.clone_instances c ON c.id = d.receipt_id
+		WHERE d.database_name=$1 AND d.id=$2 AND c.id=$3 AND c.purpose='drill'
+		AND c.status='destroyed' AND d.passed AND d.rto_seconds=$4 AND d.rpo_seconds=$5
+		AND d.recovery_point=$6 AND d.requested_at=$7 AND d.finished_at=$8
+		AND d.ready_at=$9 AND d.provider=$10 AND d.kind=$11
+		AND (SELECT count(*) FROM sage.restore_drills)=1
+		AND (SELECT count(*) FROM sage.clone_instances WHERE purpose='drill')=1`,
+		r.Database, r.ID, r.ReceiptID, *r.RTOSeconds, *r.RPOSeconds, r.RecoveryPoint,
+		r.RequestedAt, r.FinishedAt, *r.ReadyAt, r.Provider, string(r.Kind)).Scan(&matches)
+	if err != nil || matches != 1 {
+		t.Fatal("handler output disagrees with stored result or destroyed receipt")
+	}
+	const root = "/var/lib/postgresql/"
+	const work = "/tmp/drill-path/restore-drills/"
+	source := hostedRead(t, root+"source")
+	if !strings.HasPrefix(source, "2003 ") || hostedRead(t, work+"truth") != "clean "+source ||
+		hostedRead(t, work+"destroyed") != "ok" {
+		t.Fatal("restored rows or cleanup disagree with copy.sh")
+	}
+	point, err := time.Parse(time.RFC3339Nano, hostedRead(t, root+"point"))
+	if err != nil || !point.Equal(r.RecoveryPoint) || point.After(r.RequestedAt) {
+		t.Fatal("wrong backup point")
+	}
+	marker, err := time.Parse(time.RFC3339Nano, hostedRead(t, root+"marker"))
+	if err != nil || math.Abs(*r.RPOSeconds-point.Sub(marker).Seconds()) > 1e-6 ||
+		*r.RTOSeconds+1e-6 < r.ReadyAt.Sub(r.RequestedAt).Seconds() ||
+		*r.RTOSeconds > r.FinishedAt.Sub(r.RequestedAt).Seconds()+1e-6 {
+		t.Fatal("marker interval or restore timing does not fit independent bounds")
+	}
+}
+
+func hostedRead(t *testing.T, path string) string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read hosted fact: %v", err)
+	}
+	return strings.TrimSpace(string(raw))
+}

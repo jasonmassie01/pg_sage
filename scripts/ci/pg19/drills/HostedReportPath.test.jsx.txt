@@ -1,0 +1,93 @@
+import { readFileSync } from 'node:fs'
+import { Buffer } from 'node:buffer'
+import { afterEach, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { BackupAnswer } from './BackupAnswer'
+
+// Only the fetch transport is replaced. Vitest receives this run's private raw capture.
+// Do not fall back to canned rows, a prior job or a live request.
+const base = '/api/v1/databases/orders/'
+const answer = base + 'backup'
+const history = base + 'restore-drills?limit=20'
+const log = readFileSync(process.env.ASTRA_DRILL_CAPTURE, 'utf8')
+function one(tag) {
+  const lines = log.split('\n').filter(line => line.startsWith(tag + ' '))
+  if (lines.length !== 1) throw new Error('Expected one ' + tag)
+  return lines[0].slice(tag.length + 1)
+}
+
+function body(tag) {
+  const text = one(tag)
+  const raw = Buffer.from(text, 'base64')
+  if (raw.toString('base64') !== text) throw new Error('Invalid capture ' + tag)
+  return raw.toString('utf8')
+}
+
+const card = body('DRILL_BACKUP')
+const report = body('DRILL_HISTORY')
+const { latest } = JSON.parse(report)
+
+function displayedTime(seconds) {
+  if (seconds < 60) return Math.round(seconds) + ' s'
+  const total = Math.round(seconds / 60)
+  const hours = Math.floor(total / 60)
+  const minutes = total % 60
+  return [hours && hours + ' h', minutes && minutes + ' min'].filter(Boolean).join(' ')
+}
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+async function openHistory(raw) {
+  const calls = []
+  vi.stubGlobal('fetch', async (url, options) => {
+    calls.push(url)
+    if ((options?.method || 'GET') !== 'GET' || ![answer, history].includes(url)) {
+      throw new Error('Unexpected request')
+    }
+    return new Response(url === answer ? card : raw, {
+      headers: { 'Content-Type': 'application/json' },
+    })
+  })
+  render(<BackupAnswer database="orders" canEdit={false} />)
+  expect(await screen.findByText(JSON.parse(card).text)).toBeVisible()
+  expect(screen.getByText('OK')).toBeVisible()
+  expect(calls).toEqual([answer])
+  fireEvent.click(screen.getByText('Restore history and backup isolation'))
+  const status = await screen.findByTestId('recoverability-status')
+  expect(calls).toEqual([answer, history])
+  expect(status).toBeVisible()
+  return status.textContent
+}
+
+it('opens the single observed restore and shows the same summary and measurements', async () => {
+  expect(one('DRILL_OPEN')).toBe(one('DRILL_STOP'))
+  expect(one('DRILL_SCHEDULED')).toBe([latest.id, latest.receipt_id].join(' '))
+  expect(latest.database).toBe('orders')
+  expect(latest.recovery_summary).toMatch(/^The drill took .+ and the latest restored marker was /)
+  expect(await openHistory(report)).toBe('Passed')
+  expect(screen.getByText(latest.recovery_summary)).toBeVisible()
+  expect(screen.getByTestId('recoverability-last'))
+    .toHaveTextContent('passed, full_copy on restore_command')
+  for (const name of ['rpo', 'rto']) {
+    const seconds = latest[name + '_seconds']
+    expect(seconds).toBeGreaterThan(0)
+    const shown = screen.getByTestId('recoverability-' + name)
+    expect(shown).toBeVisible()
+    expect(shown).toHaveTextContent(name.toUpperCase() + ' ' + displayedTime(seconds))
+  }
+  expect(screen.getByTestId('recoverability-rpo'))
+    .toHaveTextContent('time from the write marker to the backup')
+  expect(screen.queryByText(/for a restore based on five recent drills/)).toBeNull()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+// Negative control only. Reuse the same capture and alter no database rows.
+it('withholds success if the two reads disagree on the drill ID', async () => {
+  const changed = JSON.parse(report)
+  changed.last_pass.id += 1
+  expect(await openHistory(JSON.stringify(changed))).toBe('Unknown')
+  expect(screen.queryByText(latest.recovery_summary)).toBeNull()
+})

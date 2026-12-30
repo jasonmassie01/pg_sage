@@ -1,0 +1,158 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pg-sage/sidecar/internal/config"
+	"github.com/pg-sage/sidecar/internal/drill"
+	"github.com/pg-sage/sidecar/internal/fleet"
+	"github.com/pg-sage/sidecar/internal/schema"
+)
+
+// Hosted only. One fresh container and a single scheduled database. The API observer
+// opens the same orders database after this test exits. No second scheduler or manual run.
+func TestHostedScheduledPath(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 85*time.Second)
+	defer cancel()
+	pool := hostedOrders(t, ctx)
+	prepareOrders(t, ctx, pool)
+	c := config.DefaultConfig()
+	c.Clone.Provider = "none"
+	c.Clone.AllowFullCopy = true
+	c.DataDir = "/tmp/drill-path"
+	if err := os.Mkdir(c.DataDir, 0700); err != nil {
+		t.Fatalf("expected a fresh drill directory: %v", err)
+	}
+	const script = "/opt/drills/copy.sh"
+	c.Drill.Command = config.DrillCommandConfig{
+		RestoreArgv: []string{"/bin/bash", script, "restore", "clean"},
+		DestroyArgv: []string{"/bin/bash", script, "destroy"},
+	}
+	mgr := fleet.NewManager(c)
+	mgr.RegisterInstance(&fleet.DatabaseInstance{Name: "orders", Pool: pool,
+		Config: config.DatabaseConfig{Name: "orders"},
+		Status: &fleet.InstanceStatus{Connected: true}})
+	if liveDrills.Load() != nil || currentFleetLeader() != nil {
+		t.Fatal("expected a fresh standalone test process")
+	}
+	var logs bytes.Buffer
+	old := setLogOutput(&logs)
+	t.Cleanup(func() { setLogOutput(old) })
+	startRestoreDrills(ctx, c, mgr, nil)
+	worker := liveDrills.Load()
+	if worker == nil || worker.mgr != mgr || worker.s == nil {
+		t.Fatal("scheduler was not installed for this instance")
+	}
+	waitForReport(t, ctx, pool)
+	worker.s.Wait()
+	if len(worker.s.Running()) != 0 {
+		t.Fatal("scheduler still running after recording the drill")
+	}
+	checkScheduledMessage(t, pool, &logs)
+}
+
+func checkScheduledMessage(t *testing.T, pool *pgxpool.Pool, logs *bytes.Buffer) {
+	t.Helper()
+	rows, err := drill.NewStore(pool).History(t.Context(), "orders", 2)
+	if err != nil || len(rows) != 1 || rows[0].RecoverySummary == "" {
+		t.Fatal("expected one stored restore summary")
+	}
+	logOutputMu.Lock()
+	output := logs.String()
+	logOutputMu.Unlock()
+	want := "restore drill of orders passed. " + rows[0].RecoverySummary
+	if strings.Count(output, want) != 1 ||
+		strings.Contains(output, "restore drill finding for orders:") {
+		t.Fatal("missing, repeated or inconsistent scheduled completion message")
+	}
+}
+
+func hostedOrders(t *testing.T, ctx context.Context) *pgxpool.Pool {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil || exe != "/opt/drills/schedule.test" {
+		t.Fatal("expected the networkless hosted scheduler fixture")
+	}
+	want, err := os.ReadFile("/var/lib/postgresql/identity")
+	if err != nil {
+		t.Fatalf("read hosted fixture identity: %v", err)
+	}
+	const dsn = "host=/tmp/primary port=56078 user=postgres dbname=orders sslmode=disable"
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal("open fixture pool")
+	}
+	t.Cleanup(pool.Close)
+	var actual string
+	err = pool.QueryRow(ctx, `SELECT current_setting('server_version_num') || ' ' ||
+		system_identifier::text FROM pg_control_system()
+		WHERE current_setting('server_version_num')::int BETWEEN 190000 AND 199999
+		AND current_setting('data_directory')='/var/lib/postgresql/primary'
+		AND current_setting('listen_addresses')='' AND current_database()='orders'
+		AND NOT pg_is_in_recovery() AND (SELECT count(*) FROM app.orders)=2003`).Scan(&actual)
+	if err != nil || actual != strings.TrimSpace(string(want)) {
+		t.Fatal("fixture primary or orders table mismatch")
+	}
+	return pool
+}
+
+func prepareOrders(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+	// server.sh seeds only collected_at. Add the three remaining columns to
+	// this one temporary source after take_backup, preserving the marker.
+	_, err := pool.Exec(ctx, `ALTER TABLE sage.snapshots
+		ADD COLUMN id bigserial PRIMARY KEY,
+		ADD COLUMN category text NOT NULL DEFAULT 'fixture',
+		ADD COLUMN data jsonb NOT NULL DEFAULT '{}'`)
+	if err != nil {
+		t.Fatalf("expand fixture marker table: %v", err)
+	}
+	if err := schema.Bootstrap(ctx, pool); err != nil {
+		t.Fatalf("bootstrap fixture schema: %v", err)
+	}
+	var empty bool
+	err = pool.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM sage.restore_drills)
+		AND NOT EXISTS (SELECT FROM sage.clone_instances)`).Scan(&empty)
+	if err != nil || !empty {
+		t.Fatal("expected empty drill history and receipts")
+	}
+	withGlobalDrillBlock(t, pool, `{"enabled":true,"kinds":["full_copy"],"max_duration_minutes":1}`)
+}
+
+func waitForReport(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal("no scheduled restore report before the hosted deadline")
+		case <-tick.C:
+			var count, id, receipt int64
+			var passed bool
+			err := pool.QueryRow(ctx, `SELECT count(*), coalesce(max(id),0),
+				coalesce(max(receipt_id),0), coalesce(bool_and(passed),false)
+				FROM sage.restore_drills WHERE database_name=$1`, "orders").
+				Scan(&count, &id, &receipt, &passed)
+			if err != nil {
+				t.Fatalf("read scheduled history: %v", err)
+			}
+			if count == 0 {
+				continue
+			}
+			if count != 1 || id <= 0 || receipt <= 0 || !passed {
+				t.Fatal("expected one successful scheduled restore with a receipt")
+			}
+			fmt.Printf("DRILL_SCHEDULED %d %d\n", id, receipt)
+			return
+		}
+	}
+}
