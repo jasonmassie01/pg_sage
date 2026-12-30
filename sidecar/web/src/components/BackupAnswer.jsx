@@ -117,7 +117,13 @@ function DiskSize({ row, save, busy }) {
   </details>
 }
 
-function RestoreSteps({ row, save, estimate, busy, editable, recheck, setConflict }) {
+function restoreVerdict(row) {
+  if (row?.issue === 'test_restore_failed') return 'failed'
+  if (row?.state === 'ok' || row?.issue === 'restore_test_due') return 'passed'
+  return null
+}
+
+function RestoreSteps({ row, save, estimate, busy, editable, recheck, verdict, setHistoryFailed }) {
   const [history, open] = useState(false)
   return <div className="space-y-2">
     {editable && row.can_test && !row.running && <>
@@ -143,8 +149,8 @@ function RestoreSteps({ row, save, estimate, busy, editable, recheck, setConflic
     </details>
     <details onToggle={e => open(e.currentTarget.open)}>
       <summary>Restore history and backup isolation</summary>
-      {history && <RecoverabilityPanel key={row.issue} database={row.database}
-        backup={row} recheck={recheck} setConflict={setConflict} />}
+      {history && <RecoverabilityPanel key={verdict} database={row.database}
+        backupVerdict={verdict} recheck={recheck} setHistoryFailed={setHistoryFailed} />}
     </details>
   </div>
 }
@@ -219,7 +225,8 @@ function saveBackup(row, { update, fail, mark, quote, message, remember, lock })
 function BackupView({ database, canEdit }) {
   const state = useBackup(database)
   const { row, busy, save, estimate, saved, undo } = state
-  const [conflict, setConflict] = useState(null)
+  const [historyFailed, setHistoryFailed] = useState(false)
+  const verdict = restoreVerdict(row)
   const editable = Boolean(canEdit && row?.can_edit && row.registration_key && !state.error)
   return <section aria-label={'Backups for ' + database} className="space-y-3 text-sm">
     <h3 className="font-semibold text-base">Backups · {database}</h3>
@@ -227,7 +234,8 @@ function BackupView({ database, canEdit }) {
       disabled={busy} onClick={state.refresh}>Refresh details</button></div>}
     {!row && !state.error && <p>Checking backup details…</p>}
     {row && <>
-      {conflict === row ? <strong>Restore history shows a failure. Check the drill log.</strong>
+      {historyFailed && verdict === 'passed'
+        ? <strong>A restore failed. Check restore history for the latest result.</strong>
         : <>
           <strong>{label[row.state]}</strong>
           <p>{row.text}</p>
@@ -235,7 +243,7 @@ function BackupView({ database, canEdit }) {
         </>}
       {row.hint && <p>{row.hint}</p>}
       {row.seen?.last_good && <p>Latest backup point from host · {row.seen.last_good}</p>}
-      <RestoreSteps {...{ row, busy, save, estimate, editable, setConflict }}
+      <RestoreSteps {...{ row, busy, save, estimate, editable, verdict, setHistoryFailed }}
         recheck={state.recheck} />
       {editable && <>
         <Questions key={'answer' + row.version} row={row} busy={busy || row.running} save={save} />
