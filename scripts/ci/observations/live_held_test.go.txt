@@ -1,0 +1,89 @@
+package rca
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func TestHostedHeldReport(t *testing.T) {
+	pool, _ := lifecycleDB(t)
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, "CREATE TABLE astra_queue AS SELECT 7 AS num"); err != nil {
+		t.Fatalf("prepare generated queue: %T", err)
+	}
+	t.Cleanup(func() {
+		if _, err := pool.Exec(context.Background(), "DROP TABLE astra_queue"); err != nil {
+			t.Errorf("remove own queue: %T", err)
+		}
+	})
+	pid := runHeld(t, pool, "SELECT sum((i%151)::int) FROM "+
+		"(SELECT generate_series(1::bigint,50000000000::bigint) AS i) AS a "+
+		"WHERE EXISTS (SELECT 1 FROM astra_queue)")
+	time.Sleep(time.Second)
+	waiter := runHeld(t, pool, "BEGIN; LOCK TABLE astra_queue IN ACCESS EXCLUSIVE MODE")
+	time.Sleep(64 * time.Second)
+	confirmHeld(t, pool, pid, waiter)
+}
+
+func runHeld(t *testing.T, pool *pgxpool.Pool, sql string) int {
+	t.Helper()
+	ctx, stop := context.WithTimeout(t.Context(), 82*time.Second)
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		stop()
+		t.Fatalf("fixture session: %T", err)
+	}
+	pid := int(conn.Conn().PgConn().PID())
+	done := make(chan error, 1)
+	go func() {
+		defer conn.Release()
+		_, err := conn.Exec(ctx, sql)
+		done <- err
+	}()
+	t.Cleanup(func() {
+		stop()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("expected fixture cancellation: %T", err)
+		}
+	})
+	return pid
+}
+
+func confirmHeld(t *testing.T, pool *pgxpool.Pool, pid, waiter int) {
+	t.Helper()
+	const live = "SELECT pid, query_start FROM pg_stat_activity " +
+		"WHERE pid IN ($1,$2) AND state='active' AND $1=ANY(pg_blocking_pids($2))"
+	rows, err := pool.Query(t.Context(), live, pid, waiter)
+	if err != nil {
+		t.Fatalf("confirm queue: %T", err)
+	}
+	var open []Incident
+	for rows.Next() {
+		var p int
+		var at time.Time
+		if err := rows.Scan(&p, &at); err != nil {
+			t.Fatalf("queue details: %T", err)
+		}
+		sub := fmt.Sprintf("query:%d:%d", p, at.UnixMicro())
+		open = append(open, Incident{SignalIDs: []string{"long_query"},
+			AffectedObjects: []string{sub}})
+	}
+	if rows.Err() != nil || len(open) != 2 {
+		t.Fatal("expected exactly one live report blocking one real waiter")
+	}
+	var w BacklogWatch
+	q, _, err := w.Check(t.Context(), pool, false)
+	if err != nil {
+		t.Fatalf("query poll: %T", err)
+	}
+	ms := q.Changes(open)
+	if len(ms) != 2 || ms[0].Known || ms[1].Known || ms[0].Active || ms[1].Active {
+		t.Fatalf("live clients counted as gone or double reported: %d", len(ms))
+	}
+	t.Log("LIVE_G5 blocker and waiting client present, no quiet or duplicate signal")
+}
