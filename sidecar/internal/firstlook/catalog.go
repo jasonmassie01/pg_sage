@@ -3,6 +3,7 @@ package firstlook
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -140,26 +141,49 @@ const sequenceFields = `SELECT sq.seqrelid, sq.seqmin, sq.seqmax, sq.seqincremen
 
 // Restrict both dependency probes to this page before resolving the narrowest
 // column. Keep the raw owner even for unreadable and never-used sequences.
-const sequenceValues = `
+const sequenceBindings = `
 ), counter_input AS (
   SELECT seqrelid FROM page
-)` + catalogfacts.CounterColumnsFromInput + `SELECT p.schema_name, p.seq_name,
-  CASE WHEN p.readable THEN pg_catalog.pg_sequence_last_value(p.seqrelid::regclass) END,
+)` + catalogfacts.CounterColumnsFromInput + `SELECT p.schema_name, p.seq_name, `
+
+const sequenceValue = `CASE WHEN p.readable
+  THEN pg_catalog.pg_sequence_last_value(p.seqrelid::regclass) END`
+
+const sequenceLimits = `,
   p.seqmin, p.seqmax, p.seqincrement, p.seqcycle AND NOT COALESCE(col.keyed,false),
   p.readable, COALESCE(col.label, ''), COALESCE(pg_catalog.format_type(col.atttypid,NULL),'')
 FROM page p LEFT JOIN narrow_counter col ON col.seqid=p.seqrelid
 ORDER BY 1, 2, p.seqrelid`
 
 const sequencesSQL = tag + `WITH RECURSIVE page AS MATERIALIZED (
-` + sequenceFields + orderedSequences + sequenceValues
+` + sequenceFields + orderedSequences + sequenceBindings + sequenceValue + sequenceLimits
 
 // The lateral limit keeps catalog lookups keyed by OID even on a fresh restore.
-const sequencePageSQL = tag + `WITH RECURSIVE page AS MATERIALIZED (
-  SELECT p.* FROM pg_catalog.unnest($1::oid[]) AS ids(id)
+const sequenceLookup = `
   CROSS JOIN LATERAL (
     ` + sequenceFields + sequenceFrom + `
     AND sq.seqrelid = ids.id LIMIT 1
-  ) p` + sequenceValues
+  ) p`
+
+// Resolve every binding in the original snapshot before taking sequence locks.
+const sequencePageSQL = tag + `WITH RECURSIVE page AS MATERIALIZED (
+  SELECT p.* FROM pg_catalog.unnest($1::oid[]) AS ids(id)` + sequenceLookup +
+	sequenceBindings + `NULL::bigint` + sequenceLimits
+
+// Only last values cross transactions. A missing row or a change of identity
+// or readability invalidates the page. Compare names exactly across collations.
+const sequenceLastSQL = tag + `SELECT p.seqrelid, ` + sequenceValue + `
+  FROM ROWS FROM (pg_catalog.unnest($1::oid[]), pg_catalog.unnest($2::text[]),
+                  pg_catalog.unnest($3::text[]), pg_catalog.unnest($4::bool[]))
+  WITH ORDINALITY AS ids(id, ns, name, readable, pos)` + sequenceLookup + `
+ WHERE p.schema_name COLLATE pg_catalog."C" = ids.ns
+   AND p.seq_name COLLATE pg_catalog."C" = ids.name AND p.readable = ids.readable
+ ORDER BY ids.pos`
+
+type sequenceRead struct {
+	Sequence
+	readable bool
+}
 
 func readSequencePages(ctx context.Context, tx pgx.Tx,
 	next func() (pgx.Tx, error)) ([]Sequence, error) {
@@ -168,19 +192,37 @@ func readSequencePages(ctx context.Context, tx pgx.Tx,
 	if err := row.Scan(&ids); err != nil {
 		return nil, fmt.Errorf("list sequence IDs: %w", err)
 	}
-	if ids == nil {
-		return readSequencePage(ctx, tx, nil)
+	frozen, err := readSequenceBindings(ctx, tx, ids)
+	if err != nil {
+		return nil, err
 	}
-	var out []Sequence
 	for start := 0; start < len(ids); start += sequencePageSize {
 		if start > 0 && next != nil {
-			var err error
 			tx, err = next()
 			if err != nil {
 				return nil, err
 			}
 		}
-		page := ids[start:min(start+sequencePageSize, len(ids))]
+		end := min(start+sequencePageSize, len(ids))
+		if err := readSequenceValues(ctx, tx, ids[start:end], frozen[start:end]); err != nil {
+			return nil, err
+		}
+	}
+	var out []Sequence
+	for _, s := range frozen {
+		if !s.readable || s.LastValue != nil {
+			out = append(out, s.Sequence)
+		}
+	}
+	return out, nil
+}
+
+func readSequenceBindings(ctx context.Context, tx pgx.Tx, ids []uint32) ([]sequenceRead, error) {
+	if ids == nil {
+		return readSequencePage(ctx, tx, nil)
+	}
+	out := make([]sequenceRead, 0, len(ids))
+	for page := range slices.Chunk(ids, sequencePageSize) {
 		got, err := readSequencePage(ctx, tx, page)
 		if err != nil {
 			return nil, err
@@ -190,7 +232,7 @@ func readSequencePages(ctx context.Context, tx pgx.Tx,
 	return out, nil
 }
 
-func readSequencePage(ctx context.Context, tx pgx.Tx, ids []uint32) ([]Sequence, error) {
+func readSequencePage(ctx context.Context, tx pgx.Tx, ids []uint32) ([]sequenceRead, error) {
 	var rows pgx.Rows
 	var err error
 	if ids == nil {
@@ -202,28 +244,56 @@ func readSequencePage(ctx context.Context, tx pgx.Tx, ids []uint32) ([]Sequence,
 		return nil, fmt.Errorf("read sequences: %w", err)
 	}
 	defer rows.Close()
-	var out []Sequence
-	seen := 0
+	var out []sequenceRead
 	for rows.Next() {
-		seen++
-		var s Sequence
-		var readable bool
+		var s sequenceRead
 		if err := rows.Scan(&s.Schema, &s.Name, &s.LastValue, &s.Min, &s.Max, &s.Increment,
-			&s.Cycle, &readable, &s.OwnerColumn, &s.OwnerType); err != nil {
+			&s.Cycle, &s.readable, &s.OwnerColumn, &s.OwnerType); err != nil {
 			return nil, fmt.Errorf("scan sequence: %w", err)
-		}
-		if readable && s.LastValue == nil {
-			continue // never used: nothing consumed
 		}
 		out = append(out, s)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read sequences: %w", err)
 	}
-	if ids != nil && seen != len(ids) {
-		return nil, fmt.Errorf("read %d of %d selected sequences", seen, len(ids))
+	if ids != nil && len(out) != len(ids) {
+		return nil, fmt.Errorf("read %d of %d selected sequences", len(out), len(ids))
 	}
 	return out, nil
+}
+
+func readSequenceValues(ctx context.Context, tx pgx.Tx, ids []uint32, page []sequenceRead) error {
+	schemas := make([]string, len(page))
+	names := make([]string, len(page))
+	readable := make([]bool, len(page))
+	for i, s := range page {
+		schemas[i], names[i], readable[i] = s.Schema, s.Name, s.readable
+	}
+	rows, err := tx.Query(ctx, sequenceLastSQL, ids, schemas, names, readable)
+	if err != nil {
+		return fmt.Errorf("read sequence values: %w", err)
+	}
+	defer rows.Close()
+	i := 0
+	for rows.Next() {
+		var oid uint32
+		var last *int64
+		if err := rows.Scan(&oid, &last); err != nil {
+			return fmt.Errorf("scan sequence value: %w", err)
+		}
+		if i >= len(ids) || oid != ids[i] {
+			return fmt.Errorf("sequence identity or readability changed during first look")
+		}
+		page[i].LastValue = last
+		i++
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read sequence values: %w", err)
+	}
+	if i != len(ids) {
+		return fmt.Errorf("sequence identity or readability changed during first look")
+	}
+	return nil
 }
 
 const bloatSQL = tag + `SELECT s.schemaname::text, s.relname::text,
