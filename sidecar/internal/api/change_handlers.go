@@ -87,6 +87,10 @@ func changeProgressBody(id int, c store.ChangeProgress) map[string]any {
 	if c.Status == "executed" && c.Outcome != "" {
 		info = change.FromAction(c.Outcome, c.Verdict)
 	}
+	if c.VerifiedNotNull && c.Code == "" && c.Verdict == "" {
+		const verified = "PostgreSQL verified NOT NULL without changing any rows."
+		info.Label, info.Text, info.Result = verified, verified, "helped"
+	}
 	applyChangeState(b, info)
 	if c.Code != "" {
 		b["failure"] = map[string]string{"code": c.Code, "detail": c.Detail}
@@ -106,6 +110,11 @@ func waitForApproved(ctx context.Context, as *store.ActionStore, e *executor.Exe
 		})
 	var timeout <-chan time.Time
 	if wait, ok := ctx.Value(approvalWaitKey{}).(time.Duration); ok {
+		// A quick validation still needs the committed receipt, including a
+		// specific next step when the table contains a NULL.
+		if executor.IsValidationProposal(a) {
+			return workingChange(a)
+		}
 		timer := time.NewTimer(wait)
 		defer timer.Stop()
 		timeout = timer.C
@@ -116,6 +125,10 @@ func waitForApproved(ctx context.Context, as *store.ActionStore, e *executor.Exe
 	case <-timeout:
 	case <-ctx.Done():
 	}
+	return workingChange(a)
+}
+
+func workingChange(a store.QueuedAction) map[string]any {
 	return changeProgressBody(a.ID, store.ChangeProgress{Status: "approved", Started: a.DecidedAt,
 		Title: a.ActionType})
 }

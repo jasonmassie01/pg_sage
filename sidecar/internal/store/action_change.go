@@ -85,6 +85,7 @@ func (s *ActionStore) ChangeHeartbeat(ctx context.Context, id int) error {
 }
 
 type ChangeProgress struct {
+	VerifiedNotNull                           bool
 	Outcome, Verdict                          string
 	Status, Title, Code, Detail, Verification string
 	Started, Finished                         *time.Time
@@ -99,12 +100,28 @@ func (s *ActionStore) Change(ctx context.Context, id int) (ChangeProgress, error
  q.failure_code,q.failure_detail,COALESCE(q.verification_status,''),q.started_at,
  CASE WHEN q.status NOT IN ('approved','pending','scheduled')
    THEN COALESCE(q.last_attempt_at,q.decided_at) END, q.action_log_id,
- COALESCE(l.outcome,''),COALESCE(o.verdict,'')
+ COALESCE(l.outcome,''),COALESCE(o.verdict,''),
+ CASE WHEN l.action_type='validate_not_null' AND q.status='executed'
+      AND q.verification_status='verified' AND l.outcome='success'
+      AND l.finding_id=q.finding_id AND l.sql_executed=q.proposed_sql
+      AND l.before_state->>'precondition_hash'=q.precondition_hash
+      AND l.after_state->'validation'->>'state'='validated'
+  THEN EXISTS (SELECT FROM sage.execution_attempt x
+    CROSS JOIN LATERAL (SELECT x.pre_state->'validation_commit' AS proof) c
+    WHERE x.action_id=l.id AND x.decision_id=l.decision_id AND x.state='recorded'
+     AND x.finding_id=q.finding_id AND x.operation=q.proposed_sql
+     AND x.pre_state->>'precondition_hash'=q.precondition_hash
+     AND c.proof->>'proof'=q.precondition_hash AND c.proof->>'worker'=q.worker
+     AND c.proof->>'queue_id'=q.id::text AND c.proof->>'attempt_id'=x.id::text
+     AND c.proof->>'decision_id'=l.decision_id::text
+     AND c.proof->>'table_oid'=l.after_state->'validation'->>'table_oid'
+     AND c.proof->>'constraint_oid'=l.after_state->'validation'->>'constraint_oid')
+  ELSE false END
  FROM sage.action_queue q LEFT JOIN sage.findings f ON f.id=q.finding_id
  LEFT JOIN sage.action_log l ON l.id=q.action_log_id
  LEFT JOIN sage.action_outcome o ON o.action_log_id=l.id WHERE q.id=$1`, id).
 		Scan(&c.Status, &c.Title, &c.Code, &c.Detail, &c.Verification,
-			&c.Started, &c.Finished, &c.ActionID, &c.Outcome, &c.Verdict)
+			&c.Started, &c.Finished, &c.ActionID, &c.Outcome, &c.Verdict, &c.VerifiedNotNull)
 	return c, err
 }
 

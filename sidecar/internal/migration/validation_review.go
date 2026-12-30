@@ -43,7 +43,10 @@ func reviewValidation(ctx context.Context, q catalogread.Querier, sql string, re
 		}
 	}
 	st.Validation = &ValidationReview{
-		Target: t.SQL(), State: p.State, Column: p.Column, Bytes: p.Bytes, Proof: p.Digest(),
+		Target: t.SQL(), State: p.State, Bytes: p.Bytes, Proof: p.Digest(),
+	}
+	if p.State != "unsupported" && p.State != "missing" {
+		st.Validation.Column = p.Column
 	}
 	st.Note = joinNote(st.Note, validationNote(p))
 	return nil
@@ -52,7 +55,7 @@ func reviewValidation(ctx context.Context, q catalogread.Querier, sql string, re
 func validationNote(p validation.Proof) string {
 	switch p.State {
 	case "pending":
-		return fmt.Sprintf("New writes must supply %q, but existing rows still need a NOT NULL check.",
+		return fmt.Sprintf("New writes require non-NULL %q, but older rows still need checking.",
 			p.Column)
 	case "validated":
 		return fmt.Sprintf("PostgreSQL has already verified %q is never NULL.", p.Column)

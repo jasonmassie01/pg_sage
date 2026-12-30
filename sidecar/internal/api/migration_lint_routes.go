@@ -118,11 +118,16 @@ func newMigrationLintDeps(mgr *fleet.DatabaseManager, cfg *config.Config) migrat
 // only one when a single database is monitored.
 func fleetLintQuerier(mgr *fleet.DatabaseManager) func(string) (catalogread.Querier, error) {
 	return func(database string) (catalogread.Querier, error) {
-		pool, err := fleetDatabasePool(mgr, database)
+		name, err := resolveFleetDatabase(mgr, database)
 		if err != nil {
 			return nil, err
 		}
-		return catalogread.New(pool, migrationLintTimeouts), nil
+		inst := mgr.GetInstance(name)
+		if inst == nil || inst.Pool == nil {
+			return nil, errLintNoDatabase
+		}
+		return lintRegistration{catalogread.New(inst.Pool, migrationLintTimeouts),
+			bindCardRegistration(inst)}, nil
 	}
 }
 
@@ -206,11 +211,11 @@ func migrationLintHandler(d migrationLintDeps) http.Handler {
 			err = fmt.Errorf("the review took longer than its %s budget: %w",
 				d.reviewBudget(), err)
 		}
-		if tables := lintTables(rep); err == nil && !req.Static && len(tables) > 0 &&
-			d.trigger != nil {
+		if t := lintTables(rep); err == nil && !req.Static && len(t) > 0 && d.trigger != nil {
 			publishTrigger(r.Context(), migrationLintPath, database,
-				func(ctx context.Context) error { return d.trigger(ctx, database, tables) })
+				func(ctx context.Context) error { return d.trigger(ctx, database, t) })
 		}
+		bindValidationOffer(q, rep)
 		writeMigrationLint(w, database, rep, err)
 	})
 }
