@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { UpgradePage } from './UpgradePage'
+import { verified19 } from './upgradeEvidence.fixture'
 
 const livePath = '/api/v1/databases/shop/upgrade-brief'
 const historyPath = livePath + '/history'
@@ -9,6 +10,7 @@ const method = 'Upgrade method'
 const peer = 'Compare extensions with a database at that version'
 const open = 'Open saved checklist'
 const clear = 'no blockers found'
+const scoped = 'The checks for shop found no blockers.'
 const verdict = 'Nothing found that blocks it.'
 const refused = 'An upgrade requires a higher target version.'
 const row = {
@@ -92,8 +94,9 @@ function planner() {
   return { take, done }
 }
 
-function current() {
-  expect(screen.getByText(verdict)).toBeVisible()
+function current(mode = 'pg_upgrade') {
+  const expected = mode === 'pg_upgrade' ? scoped : verdict
+  expect(screen.getByText(expected)).toBeVisible()
   expect(screen.getByText('Live checks')).toBeVisible()
   expect(screen.queryByRole('alert')).toBeNull()
   expect(document.body).not.toHaveTextContent(/Historical only|Saved revision \d/)
@@ -101,6 +104,7 @@ function current() {
 
 function noCurrent() {
   expect(document.body).not.toHaveTextContent(/Nothing found that blocks it|ready to upgrade/i)
+  expect(document.body).not.toHaveTextContent(/found no blockers/i)
   expect(document.body).not.toHaveTextContent('Live checks')
   for (const name of ['What blocks it', 'What needs care', 'Steps']) {
     expect(screen.queryByRole('heading', { name })).toBeNull()
@@ -147,9 +151,14 @@ function historical(copy) {
   })
 }
 
+function checked(choices = { method: 'pg_upgrade' }) {
+  const evidence = choices.method === 'pg_upgrade' ? verified19 : { settings: verified19.settings }
+  return live({ ...evidence, ...choices })
+}
+
 async function start() {
   const page = planner()
-  await page.take().reply(live())
+  await page.take().reply(checked())
   current()
   return page
 }
@@ -201,11 +210,11 @@ it('isolates both history reads and returns to the chosen live method and peer',
   const logical = { method: 'logical' }
   const paired = { ...logical, target_database: 'peer' }
   pick(method, 'logical')
-  await page.take(logical).reply(live(logical))
-  current()
+  await page.take(logical).reply(checked(logical))
+  current(logical.method)
   pick(peer, 'peer')
-  await page.take(paired).reply(live(paired))
-  current()
+  await page.take(paired).reply(checked(paired))
+  current(paired.method)
   click(open)
   noCopy()
   await page.take({ ...saved, ...paired }).reply({ ...list, ...paired })
@@ -216,8 +225,8 @@ it('isolates both history reads and returns to the chosen live method and peer',
   historical(copy)
   click('Check again')
   noCopy()
-  await page.take(paired).reply(live(paired))
-  current()
+  await page.take(paired).reply(checked(paired))
+  current(paired.method)
   expect(select(method)).toHaveValue('logical')
   expect(select(peer)).toHaveValue('peer')
   page.done([livePath, livePath, livePath, historyPath, historyPath, livePath])
@@ -230,8 +239,8 @@ it.each(['logical', 'blue_green'])('keeps a fresh %s refusal out of history', as
   rejected()
   expect(screen.getByRole('alert')).toHaveTextContent(refused)
   click('Retry')
-  await page.take({ method: value }).reply(live({ method: value }))
-  current()
+  await page.take({ method: value }).reply(checked({ method: value }))
+  current(value)
   page.done([livePath, livePath, livePath])
 })
 
@@ -300,8 +309,8 @@ it('drops a late detail after a method change and reopens history from scratch',
   historical(copy)
   expect(document.body).not.toHaveTextContent(row.id)
   click('Check again')
-  await page.take({ method: 'logical' }).reply(live({ method: 'logical' }))
-  current()
+  await page.take({ method: 'logical' }).reply(checked({ method: 'logical' }))
+  current('logical')
   click(open)
   noCopy()
   await page.take(logical).reply({ ...list, method: 'logical', revisions: [prior] })

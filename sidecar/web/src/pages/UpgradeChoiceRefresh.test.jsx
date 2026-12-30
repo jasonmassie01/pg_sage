@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { UpgradePage } from './UpgradePage'
+import { verified19 } from './upgradeEvidence.fixture'
 
 const inPlace = 'pg_upgrade'
 const logical = 'logical'
@@ -9,7 +10,7 @@ const method = 'Upgrade method'
 const version = 'Target version'
 const comparison = 'Compare extensions with a database at that version'
 const names = ['shop', 'candidate18', 'candidate19']
-const clear = /nothing found that blocks it|no blockers found/i
+const clear = /nothing found that blocks it|no blockers found|found no blockers/i
 const failed = 'upgrade readiness not checked: connection unavailable'
 const known = { state: 'known', items: [] }
 const first = {
@@ -17,7 +18,7 @@ const first = {
 }
 
 // Synthetic HTTP fields consumed by the page. The request alias and database may differ.
-function brief(mode, major = 19, peer = '') {
+function plan(mode, major, peer) {
   return {
     requested_database: 'shop', database: 'app', method: mode,
     source: { major: 17, version_num: 170004 }, target: { major }, newest_major: 19,
@@ -28,12 +29,22 @@ function brief(mode, major = 19, peer = '') {
   }
 }
 
+function brief(mode, major = 19, peer = '') {
+  const evidence = mode === inPlace && major === 19 ? verified19 : { settings: verified19.settings }
+  return { ...evidence, ...plan(mode, major, peer) }
+}
+
 function blocked(mode, major = 19, peer = '') {
+  const settings = {
+    ...verified19.settings, title: 'Settings',
+    reason: 'No incompatible settings found for this database or its global roles.',
+  }
   const item = mode === inPlace
     ? { check: 'U4', title: 'Data checksums', reason: 'Source checksums are off', total: 1 }
     : { check: 'U1', title: 'Replica identity', reason: 'A table has no primary key', total: 1 }
   return {
-    ...brief(mode, major, peer),
+    ...plan(mode, major, peer),
+    ...(mode === inPlace ? { settings } : {}),
     blockers: { state: 'known', summary: '1 blocker', items: [item] },
     checklist: [{ ...first, detail: item.check + ' ' + item.title + ' (1)' }],
   }
@@ -120,8 +131,13 @@ function expectBlocked(page, mode, major = 19, peer = '') {
 
 function expectClear(page, mode, major = 19, peer = '') {
   expectChoices(page, mode, major, peer)
-  expect(screen.getByRole('listitem')).toHaveTextContent('no blockers found')
-  expect(document.body).toHaveTextContent('Nothing found that blocks it.')
+  const physical19 = mode === inPlace && major === 19
+  const step = physical19 ? 'Rehearse the upgrade on a full copy.' : 'no blockers found'
+  const verdict = physical19
+    ? 'The checks for shop found no blockers.' : 'Nothing found that blocks it.'
+  expect(screen.getByRole('listitem')).toHaveTextContent(step)
+  expect(screen.getByRole('heading', { name: 'What blocks it' }).parentElement)
+    .toHaveTextContent(verdict)
   expect(document.body).not.toHaveTextContent(/Source checksums are off|A table has no primary key/)
 }
 

@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/react'
 import { UpgradePage } from './UpgradePage'
+import { verified19 } from './upgradeEvidence.fixture'
 
 const known = { state: 'known', items: [] }
 const reason = 'No incompatible settings found for this database or its global roles.'
@@ -14,7 +15,8 @@ const row = {
 }
 const saved = /\bsaved\b.{0,22}\b731\b/i
 const reused = /\b(?:reused|unchanged|matches)\b.{0,22}\b731\b/i
-const clear = /no blockers found|nothing found that blocks it|no incompatible settings/i
+const clear =
+  /no blockers found|found no blockers|nothing found that blocks it|no incompatible settings/i
 
 afterEach(() => {
   cleanup()
@@ -42,6 +44,18 @@ async function read(overrides = {}) {
   expect(fetch.mock.calls[0][0]).toBe('/api/v1/databases/shop/upgrade-brief?method=pg_upgrade')
 }
 
+async function readClean(overrides = {}) {
+  await read({ ...verified19, settings: clean, ...overrides })
+  expect(screen.getByRole('heading', { name: 'What blocks it' }).parentElement)
+    .toHaveTextContent('The checks for shop found no blockers.')
+  expect(screen.getByRole('listitem')).toHaveTextContent('Rehearse the upgrade on a full copy.')
+}
+
+// A navigation button can mention a saved checklist with no persistence receipt.
+function statements() {
+  return screen.getAllByRole('paragraph').map(node => node.textContent.trim()).join('\n')
+}
+
 async function inconsistent(settings, blockers = known) {
   await read({ settings, blockers })
   expect(screen.getByRole('alert')).toHaveTextContent(/setting/i)
@@ -52,39 +66,39 @@ async function inconsistent(settings, blockers = known) {
 }
 
 it('R01 identifies the saved revision without promising it is the latest', async () => {
-  await read()
-  expect(document.body).toHaveTextContent(saved)
+  await readClean()
+  expect(statements()).toMatch(/^Saved as revision 731\.$/m)
   expect(document.body).not.toHaveTextContent(reused)
   expect(document.body).not.toHaveTextContent(/\blatest\b/i)
   expect(document.body).toHaveTextContent(reason)
 })
 
 it('R02 identifies a matching revision without claiming another save', async () => {
-  await read({ stored: false })
-  expect(document.body).toHaveTextContent(reused)
-  expect(document.body).not.toHaveTextContent(/\b(?:saved|latest)\b/i)
+  await readClean({ stored: false })
+  expect(statements()).toMatch(/^Reused revision 731\.$/m)
+  expect(statements()).not.toMatch(/\b(?:saved|latest)\b/i)
+  expect(document.body).not.toHaveTextContent(/\blatest\b/i)
   expect(document.body).toHaveTextContent(reason)
 })
 
 it('R03 keeps the result after a failed save and never renders a receipt', async () => {
-  await read({ store_error: 'fixture write unavailable' })
+  await readClean({ store_error: 'fixture write unavailable' })
   const warning = screen.getByRole('status')
   expect(warning).toHaveTextContent(/could not confirm whether this report was saved/i)
   expect(warning).not.toHaveTextContent(/could not save|saved as|reused/i)
   expect(document.body).not.toHaveTextContent(/731|fixture write unavailable/)
-  expect(document.body).toHaveTextContent(/no blockers found/i)
+  expect(statements()).not.toMatch(/\brevision\b/i)
 })
 
 it('R04 does not invent a receipt for a zero row number', async () => {
-  await read({ brief_id: 0, stored: false })
-  expect(document.body).not.toHaveTextContent(/\b(saved|reused|unchanged|matches)\b/i)
-  expect(document.body).toHaveTextContent(/no blockers found/i)
+  await readClean({ brief_id: 0, stored: false })
+  expect(statements()).not.toMatch(/\b(saved|reused|unchanged|matches|revision)\b/i)
 })
 
 it('R05 does not round an unrepresentable row number', async () => {
-  await read({ brief_id: Number.MAX_SAFE_INTEGER + 1 })
-  expect(document.body).not.toHaveTextContent(/9007199254|\bsaved\b/i)
-  expect(document.body).toHaveTextContent(/no blockers found/i)
+  await readClean({ brief_id: Number.MAX_SAFE_INTEGER + 1 })
+  expect(document.body).not.toHaveTextContent(/9007199254/)
+  expect(statements()).not.toMatch(/\b(saved|reused|unchanged|matches|revision)\b/i)
 })
 
 it('R06 refuses an incomplete settings pass', async () => {

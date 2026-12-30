@@ -4,6 +4,7 @@ import { resolveSelectedDB } from '../lib/selectedDatabase'
 import { renderRoute } from '../routeRender'
 import { canonicalRoute, findRoute, routeParam } from '../routes'
 import { settleView } from '../test/settleView'
+import { verified19 } from './upgradeEvidence.fixture'
 
 // Keep the database links, snapshot, routing, upgrade page and HTTP hooks real.
 // Unrelated database panels have their own requests and polling schedules.
@@ -130,6 +131,7 @@ async function visit(options) {
 
 function noLive() {
   expect(document.body).not.toHaveTextContent(/Live planning result|Nothing found that blocks it/)
+  expect(document.body).not.toHaveTextContent(/found no blockers/i)
   expect(screen.queryByRole('heading', { name: 'What blocks it' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull()
 }
@@ -390,9 +392,13 @@ it('separates in-flight replies across deliberate planner and history navigation
   const pending = page.saved({ revision: row.id })
   await page.show({ hash })
   expect(pending.signal.aborted).toBe(true)
-  await page.take(path, { method: 'pg_upgrade' }).reply(live())
+  await page.take(path, { method: 'pg_upgrade' }).reply({ ...verified19, ...live() })
   expect(screen.getByText('Live planning result')).toBeVisible()
   await pending.reply(detail(list, 'Obsolete'))
-  expect(screen.getByText('Nothing found that blocks it.')).toBeVisible()
+  const blockers = screen.getByRole('heading', { name: 'What blocks it' }).parentElement
+  expect(blockers).toBeVisible()
+  expect(blockers).toHaveTextContent('The checks for shop found no blockers.')
+  expect(screen.getByRole('listitem')).toHaveTextContent('Live planning result')
+  expect(button('Open saved checklist')).toBeEnabled()
   expect(document.body).not.toHaveTextContent(/Historical only|Obsolete instruction/)
 })
