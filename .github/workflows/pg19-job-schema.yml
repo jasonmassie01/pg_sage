@@ -1,0 +1,56 @@
+name: Integrated schema jobs
+
+on:
+  push:
+    branches: [codex/pg19-job-schema-c2]
+
+permissions:
+  contents: read
+
+jobs:
+  observe:
+    if: >-
+      github.event_name == 'push' && github.repository == 'jasonmassie01/pg_sage' &&
+      github.ref == 'refs/heads/codex/pg19-job-schema-c2'
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [19, 18]
+    name: schema-${{ matrix.pg }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    env:
+      PG_SAGE_E2E_PG_CONTAINER: astra-schema-${{ github.run_id }}-${{ github.run_attempt }}
+      PG_SAGE_E2E_PG_PORT: '56085'
+      PG_SAGE_E2E_API_PORT: '56086'
+      PG_SAGE_E2E_METRICS_PORT: '56087'
+      PG_SAGE_E2E_KEYLESS_PORT: '56088'
+      PG_SAGE_E2E_KEYLESS_METRICS_PORT: '56089'
+      G7_MAJOR: ${{ matrix.pg }}
+      G7_PRODUCT: bcf9419abeda589728429fda7ce3f9fca6a532c7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build the public application and measure the command
+        run: bash scripts/ci/pg19/job-schema/host.sh start
+      - name: Compare the live application with the server
+        run: bash scripts/ci/pg19/job-schema/host.sh page
+      - name: Verify retirement
+        if: always()
+        run: bash scripts/ci/pg19/job-schema/host.sh down
+      - name: Save the measured data
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: schema-${{ matrix.pg }}-${{ github.sha }}
+          path: ${{ runner.temp }}/schema-evidence/
+          if-no-files-found: error
+          retention-days: 3
