@@ -229,6 +229,7 @@ func scanResult(row pgx.CollectableRow) (Result, error) {
 	if r.RPOSeconds == nil {
 		r.RPOReason = markerEvidence(r.Invariants)
 	}
+	r.RecoverySummary = r.summary()
 	return r, nil
 }
 

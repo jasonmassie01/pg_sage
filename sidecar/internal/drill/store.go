@@ -32,23 +32,24 @@ type Invariant struct {
 
 // Result is one drill, as sage.restore_drills stores it.
 type Result struct {
-	ID            int64       `json:"id"`
-	DatabaseID    int         `json:"database_id,omitempty"`
-	Database      string      `json:"database"`
-	Provider      string      `json:"provider"`
-	Kind          clone.Kind  `json:"kind"`
-	ReceiptID     int64       `json:"receipt_id,omitempty"`
-	RequestedAt   time.Time   `json:"requested_at"`
-	ReadyAt       *time.Time  `json:"ready_at,omitempty"`
-	FinishedAt    time.Time   `json:"finished_at"`
-	RecoveryPoint time.Time   `json:"recovery_point,omitzero"`
-	RTOSeconds    *float64    `json:"rto_seconds,omitempty"`
-	RPOSeconds    *float64    `json:"rpo_seconds,omitempty"`
-	RPOReason     string      `json:"rpo_reason,omitempty"`
-	Invariants    []Invariant `json:"invariants"`
-	Passed        bool        `json:"passed"`
-	Failure       string      `json:"failure,omitempty"`
-	CostLabel     string      `json:"cost_label,omitempty"`
+	ID              int64       `json:"id"`
+	DatabaseID      int         `json:"database_id,omitempty"`
+	Database        string      `json:"database"`
+	Provider        string      `json:"provider"`
+	Kind            clone.Kind  `json:"kind"`
+	ReceiptID       int64       `json:"receipt_id,omitempty"`
+	RequestedAt     time.Time   `json:"requested_at"`
+	ReadyAt         *time.Time  `json:"ready_at,omitempty"`
+	FinishedAt      time.Time   `json:"finished_at"`
+	RecoveryPoint   time.Time   `json:"recovery_point,omitzero"`
+	RTOSeconds      *float64    `json:"rto_seconds,omitempty"`
+	RPOSeconds      *float64    `json:"rpo_seconds,omitempty"`
+	RPOReason       string      `json:"rpo_reason,omitempty"`
+	RecoverySummary string      `json:"recovery_summary,omitempty"`
+	Invariants      []Invariant `json:"invariants"`
+	Passed          bool        `json:"passed"`
+	Failure         string      `json:"failure,omitempty"`
+	CostLabel       string      `json:"cost_label,omitempty"`
 }
 
 // allPassed reports whether no invariant failed; unknown is not a failure.

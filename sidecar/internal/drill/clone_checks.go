@@ -15,6 +15,7 @@ import (
 // each probe runs in its own savepoint so one failure does not hide the
 // others.
 type cloneFacts struct {
+	origin       restoreOrigin
 	tables       map[string]tableInfo
 	readable     map[string]error
 	counts       map[string]int64
@@ -32,12 +33,28 @@ func readClone(ctx context.Context, pool *pgxpool.Pool, src sourceFacts, inv Inv
 	facts := cloneFacts{tables: map[string]tableInfo{}, readable: map[string]error{},
 		counts: map[string]int64{}, sums: map[string]sample{}}
 	err := readOnly(ctx, pool, timeout, func(tx pgx.Tx) error {
+		if src.origin != nil {
+			origin, err := readOrigin(ctx, tx)
+			if err != nil {
+				return err
+			}
+			facts.origin = origin
+		}
 		if err := readCloneCatalog(ctx, tx, src, &facts); err != nil {
 			return err
 		}
 		probeTables(ctx, tx, src, &facts)
 		sampleTables(ctx, tx, src, recoveryPoint, &facts)
 		readMarker(ctx, tx, src, inv, &facts)
+		if facts.markerStatus == StatusPass && facts.marker.After(recoveryPoint) {
+			facts.marker = time.Time{}
+			facts.markerStatus = StatusFail
+			facts.markerReason = "Check the restored marker against the backup clock."
+			if recoveryPoint.IsZero() {
+				facts.markerStatus = StatusUnknown
+				facts.markerReason = "No recovery point to compare with the marker."
+			}
+		}
 		return nil
 	})
 	if err != nil {

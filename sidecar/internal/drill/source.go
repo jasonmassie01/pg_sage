@@ -71,6 +71,7 @@ const cloneTablesSQL = `/* pg_sage restore_drill v1 */ ` + tablesSelect + `
 // sourceFacts is what the source says before the clone is made.
 type sourceFacts struct {
 	tables []tableInfo
+	origin *restoreOrigin
 	// sageMarker: sage.snapshots lives in the source database, so its
 	// newest collected_at on the clone is the latest committed marker.
 	sageMarker bool
@@ -112,10 +113,17 @@ func scanTables(rows pgx.Rows) ([]tableInfo, error) {
 
 // readSource reads the source's 20 largest tables and whether the sage
 // schema lives there.
-func readSource(ctx context.Context, pool *pgxpool.Pool, timeout time.Duration) (
+func readSource(ctx context.Context, pool *pgxpool.Pool, timeout time.Duration, identify bool) (
 	sourceFacts, error) {
 	var facts sourceFacts
 	err := readOnly(ctx, pool, timeout, func(tx pgx.Tx) error {
+		if identify {
+			origin, err := readOrigin(ctx, tx)
+			if err != nil {
+				return err
+			}
+			facts.origin = &origin
+		}
 		rows, err := tx.Query(ctx, sourceTablesSQL)
 		if err != nil {
 			return err
