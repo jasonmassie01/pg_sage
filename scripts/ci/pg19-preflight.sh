@@ -91,20 +91,39 @@ run_program() {
     |select(.Output|test("://|password|token|credential|\\bdsn=";"i")|not)
     |{Test,Action,Output:(.Output[:4096])}' "$raw" >"$out/$name-fail.jsonl"
 }
-aa=(-run '^Test(SchemaShapes|LoadSchemaShapes|FamilyDetector)')
-fl=(-run '^Test(.*Sequence|FirstLook|Run_|Retry|IndexBuilds)')
-if [[ $pg == 17 ]]; then
-  aa=(-race)
-  fl=(-race)
+# Reproduce a shared CI server's closed template in a separate, disposable database.
+docker exec "${names[0]}" psql -XqAtU postgres -v ON_ERROR_STOP=1 \
+  -c 'CREATE DATABASE astra_idle_template WITH TEMPLATE template0 ALLOW_CONNECTIONS false'
+require_test() {
+  local name=$1 test=$2
+  jq -es --arg t "$test" 'any(.[]; .Action=="pass" and .Test==$t)
+    and all(.[]; .Action!="skip" and .Action!="fail")' "$out/$name.jsonl" >/dev/null || status=1
+}
+upgrade='^TestPG19(TruthLimitedBrief|ObjectsClusterAndDaily|ObjectsDatabaseAndEncoding)$'
+run_program ./internal/upgradecheck upgradecheck -race -run "$upgrade"
+require_test upgradecheck TestPG19TruthLimitedBrief
+check='^Test(PG19DailyScopeRetirement|SubscriptionReset(Idle|AfterApplyError)'
+if ((pg >= 15)); then
+  check+='|SubscriptionRoute(ResetAfterSchedule|FreshCriticalAfterReset'
+  check+='|FreshCountersPreserveReceipts)'
 fi
-run_program ./internal/autonomy autonomy "${aa[@]}"
-jq -es 'any(.[]; .Action=="pass" and .Test=="TestSchemaShapesMatchTableStatistics")
-  and any(.[]; .Action=="pass" and .Test=="TestSchemaShapesSingleCatalogPass")
-  and all(.[]; .Action!="skip" and .Action!="fail")' "$out/autonomy.jsonl" >/dev/null || status=1
-run_program ./internal/firstlook firstlook "${fl[@]}"
-jq -es '[.[] | select(.Action=="pass") | .Test] as $ok |
-  (["Bounds","Locks","RoleFailure","Parameters","PassSnapshot",
-    "ReleasedPageReplacement","Snapshot"] |
-    all(.[]; ("TestFirstLookSequence"+.) as $name | $ok | index($name) != null)) and
-  all(.[]; .Action!="skip" and .Action!="fail")' "$out/firstlook.jsonl" >/dev/null || status=1
+run_program ./internal/analyzer analyzer -race -run "$check)$"
+require_test analyzer TestPG19DailyScopeRetirement
+require_test analyzer TestSubscriptionResetAfterApplyError
+require_test analyzer TestSubscriptionResetIdle
+jq -r 'select(.Action=="output" and (.Output|contains("subscription-reset PG"))) | .Output' \
+  "$RUNNER_TEMP/analyzer.jsonl" | sed 's/.*subscription-reset/SUB_RESULT/' |
+  grep -E '^SUB_RESULT PG1[4-9] ' || status=1
+if ((pg >= 15)); then
+  check='^Test(DeliveryJoinSourceWait|SignalDeliveryResetDuring(Postgres)?Claim)$'
+  run_program ./internal/notify notify -race -run "$check"
+  require_test notify TestSignalDeliveryResetDuringPostgresClaim
+fi
+if ((pg == 19)); then
+  whole=TestReadSequences_EveryPassReadsTheWholeCatalogInSlices
+  run_program ./internal/runway runway -race -run "^$whole$"
+  require_test runway "$whole"
+fi
+run_program ./internal/autonomy autonomy -run '^TestPostgresFreezeHorizonsReadAggressiveAgesLive$'
+require_test autonomy TestPostgresFreezeHorizonsReadAggressiveAgesLive
 exit "$status"
