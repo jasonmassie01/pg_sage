@@ -1,7 +1,9 @@
 package migration
 
 import (
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	pg "github.com/pganalyze/pg_query_go/v18"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -76,14 +78,23 @@ func (m astMapper) copyOperation(s *pg.CopyStmt, jsonOutput bool) ([]DDLClassifi
 		}
 		opts[key] = o.GetArg()
 	}
-	if !copyShape(opts, m.major, s.GetIsFrom(), jsonOutput) {
+	var conversion copyOptions
+	if !conversion.valid(opts, m.major, s.GetIsFrom(), jsonOutput) {
 		return nil, false
 	}
-	id := "copy_output"
-	if s.GetIsFrom() {
-		id = "copy_input"
+	if !s.GetIsFrom() {
+		return []DDLClassification{m.rule("copy_output", s.GetRelation())}, true
 	}
-	return []DDLClassification{m.rule(id, s.GetRelation())}, true
+	c := m.rule("copy_input", s.GetRelation())
+	// Keep the existing general warning for forms outside the advice reader.
+	if m.major > 19 || s.GetRelation().GetCatalogname() != "" || strings.ContainsAny(m.stmt, "'\x00") {
+		if conversion.limit != 0 || conversion.verbosity != "" {
+			return nil, false
+		}
+	} else if conversion.mode == "ignore" || conversion.mode == "set_null" {
+		c.Description = conversion.effect()
+	}
+	return []DDLClassification{c}, true
 }
 
 func plainCopySelect(n *pg.Node) bool {
@@ -101,10 +112,15 @@ func plainCopySelect(n *pg.Node) bool {
 	})
 }
 
-func copyShape(opts map[string]*pg.Node, major int, from, jsonOutput bool) bool {
+type copyOptions struct {
+	mode, verbosity string
+	limit           int64
+}
+
+func (o *copyOptions) valid(opts map[string]*pg.Node, major int, from, jsonOutput bool) bool {
 	format := "text"
 	if arg, ok := opts["format"]; ok {
-		format = strings.ToLower(arg.GetString_().GetSval())
+		format = strings.ToLower(asciiOption(arg.GetString_().GetSval()))
 		if format != "text" && format != "csv" && format != "binary" && format != "json" {
 			return false
 		}
@@ -125,10 +141,8 @@ func copyShape(opts map[string]*pg.Node, major int, from, jsonOutput bool) bool 
 			if !copyHeader(arg, format, major, from) {
 				return false
 			}
-		case "on_error":
-			action := strings.ToLower(arg.GetString_().GetSval())
-			if !from || major < 17 || format == "binary" ||
-				(action != "ignore" && action != "stop" && !(major >= 19 && action == "set_null")) {
+		case "on_error", "log_verbosity", "reject_limit":
+			if !from || major < 17 || format == "binary" || !o.take(key, arg, major) {
 				return false
 			}
 		case "force_array":
@@ -139,7 +153,65 @@ func copyShape(opts map[string]*pg.Node, major int, from, jsonOutput bool) bool 
 			return false
 		}
 	}
-	return true
+	// PostgreSQL accepts a reject limit only when skipping rows.
+	return o.mode == "ignore" || (o.limit == 0 && (o.verbosity == "" || o.mode == "set_null"))
+}
+
+// PostgreSQL option words and keywords are ASCII. Go also folds some
+// non-ASCII letters onto ASCII. Never use that wider comparison for SQL.
+func asciiOption(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return ""
+		}
+	}
+	return s
+}
+
+func (o *copyOptions) take(key string, arg *pg.Node, major int) bool {
+	value := strings.ToLower(asciiOption(arg.GetString_().GetSval()))
+	switch key {
+	case "on_error":
+		o.mode = value
+		return value == "ignore" || value == "stop" || (major >= 19 && value == "set_null")
+	case "log_verbosity":
+		o.verbosity = value
+		return value == "verbose" || (major >= 18 && value == "silent")
+	case "reject_limit":
+		var ok bool
+		o.limit, ok = copyLimit(arg)
+		return major >= 18 && ok
+	}
+	return false
+}
+
+// The parser stores integers outside int32 as decimal text in a Float
+// node. Parsing that text directly keeps every digit of a bigint limit.
+func copyLimit(arg *pg.Node) (int64, bool) {
+	if n := arg.GetInteger(); n != nil {
+		return int64(n.GetIval()), n.GetIval() > 0
+	}
+	value, err := strconv.ParseInt(arg.GetFloat().GetFval(), 10, 64)
+	return value, err == nil && value > 0
+}
+
+func (o copyOptions) effect() string {
+	text := "ON_ERROR IGNORE can skip entire rows with conversion errors."
+	if o.mode == "set_null" {
+		text = "ON_ERROR SET_NULL can replace invalid fields with NULL and keep the row."
+	}
+	if o.verbosity == "silent" {
+		text += " LOG_VERBOSITY SILENT suppresses conversion notices."
+	}
+	if o.limit > 0 {
+		n := strconv.FormatInt(o.limit, 10)
+		end := " rows are rejected."
+		if o.limit == 1 {
+			end = " row is rejected."
+		}
+		text += " REJECT_LIMIT " + n + " aborts the load if more than " + n + end
+	}
+	return text + " A missing field or a constraint violation can still stop the load."
 }
 
 func copyHeader(arg *pg.Node, format string, major int, from bool) bool {
@@ -162,7 +234,7 @@ func copyBoolean(arg *pg.Node) bool {
 	if n := arg.GetInteger(); n != nil {
 		return n.GetIval() == 0 || n.GetIval() == 1
 	}
-	switch strings.ToLower(arg.GetString_().GetSval()) {
+	switch strings.ToLower(asciiOption(arg.GetString_().GetSval())) {
 	case "on", "off", "true", "false", "yes", "no", "0", "1":
 		return true
 	}

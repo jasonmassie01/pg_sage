@@ -140,6 +140,10 @@ func classifyText(sql string, version int, one statementClassifier) Classificati
 	res.Untokenizable = !walkClassifiedSQL(sql, visit)
 	for _, st := range res.Statements {
 		for i, c := range st.Classifications {
+			// Preserve the visible hazard without claiming a complete data operation.
+			if res.Untokenizable && (c.RuleID == "copy_input" || c.RuleID == "dml_conflict_select") {
+				st.Classifications[i].Description = catalogRule(c.RuleID).Description
+			}
 			// The mixed ADD warning is generic guidance. Even when another
 			// clause is unproven it can still explain how to fill existing rows.
 			prose := c.RuleID == "ddl_temporal_key" ||

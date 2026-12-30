@@ -31,7 +31,8 @@ func dataRules() []Rule {
 			ID: "dml_conflict_select", LockLevel: "ROW EXCLUSIVE",
 			Description: "A missing row is inserted. On a conflict the existing row may be locked.",
 			SafeAltTemplate: "Check the unique arbiter, SELECT rights and RETURNING result. " +
-				"Test concurrent updates before relying on row locks.",
+				"Test both insert and conflict paths with concurrent writers " +
+				"before relying on row locks.",
 		},
 		{
 			ID: "dml_conflict_nothing", LockLevel: "ROW EXCLUSIVE",

@@ -27,33 +27,38 @@ func (m astMapper) conflictSelect(tokens reviewCursor) ([]DDLClassification, boo
 			continue
 		}
 		c := tokens[i+1:]
-		if !c.take("SELECT") || !selectLock(&c) {
+		if !c.take("SELECT") {
+			// DO can also be a projection alias in the source SELECT.
+			continue
+		}
+		lock, ok := selectLock(&c)
+		if !ok || (c.peek() != "WHERE" && c.peek() != "RETURNING") {
 			return nil, false
 		}
-		if c.peek() != "WHERE" && c.peek() != "RETURNING" {
-			return nil, false
-		}
-		return m.checkSelect(t.start, c)
+		return m.checkSelect(t.start, c, lock)
 	}
 	return nil, false
 }
 
-func selectLock(c *reviewCursor) bool {
+func selectLock(c *reviewCursor) (string, bool) {
 	if !c.take("FOR") {
-		return true
+		return "", true
 	}
 	switch {
-	case c.take("UPDATE"), c.take("SHARE"):
-		return true
+	case c.take("UPDATE"):
+		return "FOR UPDATE", true
+	case c.take("SHARE"):
+		return "FOR SHARE", true
 	case c.take("NO"):
-		return c.take("KEY") && c.take("UPDATE")
+		return "FOR NO KEY UPDATE", c.take("KEY") && c.take("UPDATE")
 	case c.take("KEY"):
-		return c.take("SHARE")
+		return "FOR KEY SHARE", c.take("SHARE")
 	}
-	return false
+	return "", false
 }
 
-func (m astMapper) checkSelect(start int, tail reviewCursor) ([]DDLClassification, bool) {
+func (m astMapper) checkSelect(start int, tail reviewCursor,
+	lock string) ([]DDLClassification, bool) {
 	// Both actions have the same optional WHERE and RETURNING productions.
 	// Use a fixed placeholder assignment to validate their full boundaries.
 	input := m.stmt[:start] + "DO UPDATE SET placeholder = 1 " + m.stmt[tail[0].start:]
@@ -69,7 +74,27 @@ func (m astMapper) checkSelect(start int, tail reviewCursor) ([]DDLClassificatio
 		(clause.GetWhereClause() != nil) != (tail.peek() == "WHERE") {
 		return nil, false
 	}
-	return []DDLClassification{m.rule("dml_conflict_select", s.GetRelation())}, true
+	c := m.rule("dml_conflict_select", s.GetRelation())
+	if s.GetRelation().GetCatalogname() == "" {
+		c.Description = readEffect(lock, clause.GetWhereClause() != nil)
+	}
+	return []DDLClassification{c}, true
+}
+
+func readEffect(lock string, filter bool) string {
+	mode := lock
+	if mode == "" {
+		mode = "no explicit row lock"
+	}
+	text := "ON CONFLICT DO SELECT can insert a new row. On conflict, it requests " + mode + "."
+	if !filter {
+		return text
+	}
+	text += " WHERE can suppress the returned row"
+	if lock != "" {
+		text += " while the row stays locked"
+	}
+	return text + "."
 }
 
 func (m astMapper) copyJSON(c reviewCursor) ([]DDLClassification, bool) {
