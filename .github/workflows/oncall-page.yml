@@ -84,7 +84,7 @@ jobs:
           test "$(git rev-parse HEAD:sidecar)" = 'cae5ce6840dcb1e80f3547da67cf617249fea720'
           test "$(df -PB1 . | awk 'NR==2 {print $4}')" -gt 6000000000
           kit=scripts/ci/observations
-          for file in g5_pages_test.go g5_inputs_test.go live_page_test.go; do
+          for file in g5_pages_test.go g5_inputs_test.go live_page_test.go live_trace_test.go; do
             target=sidecar/internal/rca/$file
             test ! -e "$target"
             cp "$kit/$file.txt" "$target"
@@ -94,13 +94,12 @@ jobs:
           cd sidecar
           rc=0
           go test -cover -count=1 -tags=integration -v -timeout 5m \
-            -run '^TestHosted(Query|Slot)Page$' ./internal/rca > "$RUNNER_TEMP/tests" 2>&1 || rc=$?
-          grep -E '(^ *--- |^ok|^FAIL|^coverage:|live_page_test.go:[0-9]+:)' \
+            -run '^TestHostedQuerySources$' ./internal/rca > "$RUNNER_TEMP/tests" 2>&1 || rc=$?
+          grep -E '(^ *--- |^ok|^FAIL|^coverage:|live_trace_test.go:[0-9]+:)' \
             "$RUNNER_TEMP/tests" | cut -c1-240 || true
           if grep -Eq 'SKIP|TODO|PENDING' "$RUNNER_TEMP/tests"; then exit 1; fi
           test "$rc" -eq 0
-          test "$(grep -c '^--- PASS: TestHosted' "$RUNNER_TEMP/tests")" -eq 2
-          test "$(grep -c 'LIVE_G5' "$RUNNER_TEMP/tests")" -eq 4
+          test "$(grep -c '^--- PASS: TestHosted' "$RUNNER_TEMP/tests")" -eq 1
       - name: Remove PostgreSQL 19
         if: >-
           always() && steps.promote.outputs.skip != 'true' &&

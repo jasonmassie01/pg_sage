@@ -1,0 +1,48 @@
+package rca
+
+import (
+	"testing"
+	"time"
+
+	"github.com/pg-sage/sidecar/internal/collector"
+	"github.com/pg-sage/sidecar/internal/config"
+)
+
+// Compare both live measurements at the same offsets without changing the receiver test.
+func TestHostedQuerySources(t *testing.T) {
+	x := newProbe(t)
+	cfg := config.DefaultConfig()
+	cfg.Runaway.Enabled = true
+	cfg.Runaway.Policies = []config.RunawayPolicy{{MaxDurationMinutes: 1}}
+	w := BacklogWatch{Config: cfg}
+	c := collector.New(x.pool, cfg, 170000, x.sink.diagnostics)
+	pid, started := startReport(t, x.pool)
+	x.sink.resetClock(started.Add(time.Minute), 0)
+	for _, age := range []time.Duration{45, 64, 79} {
+		time.Sleep(time.Until(started.Add(age * time.Second)))
+		s := quietSnapshot()
+		c.SampleLongWork(t.Context(), s)
+		w.Snapshot = s
+		match := false
+		for _, work := range s.System.LongWork {
+			match = match || (work.PID == int(pid) && work.Started.Equal(started))
+		}
+		rows, err := readBacklog(t.Context(), x.pool, false)
+		if err != nil {
+			t.Fatalf("sample: %T", err)
+		}
+		t.Logf("G5_LIVE age=%d collectorKnown=%v reported=%d exact=%v rows=%d",
+			age, s.System.LongWorkKnown, len(s.System.LongWork), match, len(rows))
+		for _, row := range rows {
+			if row.pid == int(pid) {
+				t.Logf("G5_LIVE age=%d currentSeconds=%d exact=%v eligible=%v",
+					age, row.seconds, row.started == started.UnixMicro(), w.due(row, time.Now()))
+			}
+		}
+		got := x.poll(t, &w, false)
+		t.Logf("G5_LIVE age=%d open=%d receipts=%d", age, len(x.engine.ActiveIncidents()), len(got))
+		if (age >= 60) != (len(got) == 1) || len(got) > 1 {
+			t.Errorf("unexpected number of openings at %d", age)
+		}
+	}
+}
