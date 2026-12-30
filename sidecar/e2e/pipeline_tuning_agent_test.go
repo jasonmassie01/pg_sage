@@ -132,15 +132,22 @@ func tuningDatabase(t *testing.T) *pgxpool.Pool {
 func seedTuningDay(t *testing.T, pool *pgxpool.Pool, qid int64,
 	prev, cur *collector.Snapshot) {
 	t.Helper()
+	// The optimizer independently prices the latest completed UTC day.
+	// Don't begin seeding in the final seconds of its last hour.
+	tick := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)
+	if remaining := time.Until(tick); remaining < 10*time.Second {
+		time.Sleep(remaining)
+	}
 	tag, err := pool.Exec(t.Context(), `WITH covered AS (
 		INSERT INTO sage.query_rollup_coverage
 			(hour,sampled_exec_ms,sampled_queryids,epoch_breaks,dealloc_delta,snapshots,epoch_source)
-		SELECT date_trunc('hour',now(),'UTC')-h*interval '1 hour',60000,1,0,0,4,'recorded'
+		SELECT $2::timestamptz-h*interval '1 hour',60000,1,0,0,4,'recorded'
 		FROM generate_series(1,24) h RETURNING hour)
 		INSERT INTO sage.query_rollup_hourly
 			(queryid,hour,calls,exec_ms,rows,shared_blks_hit,shared_blks_read,
 			 temp_blks_read,temp_blks_written,epoch_break,pairs)
-		SELECT $1,hour,480,60000,9600,20000,1000,0,0,false,3 FROM covered`, qid)
+		SELECT $1,hour,480,60000,9600,20000,1000,0,0,false,3 FROM covered`,
+		qid, time.Now().UTC().Truncate(time.Hour))
 	if err != nil || tag.RowsAffected() != 24 {
 		t.Fatalf("seed a full day for the workload: hours=%d err=%v", tag.RowsAffected(), err)
 	}
@@ -166,6 +173,11 @@ func observeTuningDay(t *testing.T, pool *pgxpool.Pool, qid int64,
 	prev.Indexes[0].IndexRelID = cur.Indexes[0].IndexRelID
 	cur.CollectedAt = end.UTC()
 	prev.CollectedAt = cur.CollectedAt.Add(-5 * time.Minute)
+	// The pair ending at the exclusive cutoff belongs to the NEXT hour.
+	deltaCalls := cur.Queries[0].Calls - prev.Queries[0].Calls
+	prev.Queries[0].Calls, prev.Queries[0].TotalExecTime = scans, 24*60000
+	cur.Queries[0].Calls = scans + deltaCalls
+	cur.Queries[0].TotalExecTime = prev.Queries[0].TotalExecTime + 500*float64(deltaCalls)
 	span := 24*time.Hour + querystore.AnchorLookback
 	start := &collector.Snapshot{CollectedAt: cur.CollectedAt.Add(-span),
 		Tables: []collector.TableStats{base}, Indexes: cur.Indexes}
@@ -175,14 +187,14 @@ func observeTuningDay(t *testing.T, pool *pgxpool.Pool, qid int64,
 	for _, s := range []*collector.Snapshot{prev, cur} {
 		s.System.RelationStatsEpoch = start.CollectedAt
 		s.Tables[0] = base
-		s.Tables[0].SeqScan = scans - (cur.Queries[0].Calls - s.Queries[0].Calls)
+		s.Tables[0].SeqScan = s.Queries[0].Calls
 		s.Tables[0].SeqTupRead = s.Tables[0].SeqScan * base.NLiveTup
 		s.ObserveRelations(last)
 		last = s
 	}
 	delta, _, duration := cur.Tables[0].Activity(0)
-	if duration != span || delta.SeqScan != scans || delta.NTupIns != 0 {
-		t.Fatalf("want %d lookups after the load over %v, got %+v over %v", scans, span, delta, duration)
+	if duration != span || delta.SeqScan != scans+deltaCalls || delta.NTupIns != 0 {
+		t.Fatalf("want %d lookups over %v, got %+v over %v", scans+deltaCalls, span, delta, duration)
 	}
 }
 
