@@ -262,3 +262,20 @@ func UnknownReason(ctx context.Context, pool *pgxpool.Pool, database string) (st
 	}
 	return reason, nil
 }
+
+// UnresolvedFailure catches attempts whose finding survived a failed history insert.
+// Findings live with the monitored database, even when history lives in a control store.
+func UnresolvedFailure(ctx context.Context, pool *pgxpool.Pool, database string) (bool, error) {
+	if pool == nil {
+		return false, ErrNoStore
+	}
+	var open bool
+	err := pool.QueryRow(ctx, `/* pg_sage restore_drill v1 */
+		SELECT EXISTS (SELECT 1 FROM sage.findings WHERE category = $1
+			AND object_identifier = $2 AND status = 'open')`, CategoryFailed,
+		objectID(database)).Scan(&open)
+	if err != nil {
+		return false, fmt.Errorf("check unresolved restore failures for %s: %w", database, err)
+	}
+	return open, nil
+}

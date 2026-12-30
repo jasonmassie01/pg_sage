@@ -132,7 +132,20 @@ func (d drillReads) read(ctx context.Context, inst *fleet.DatabaseInstance, limi
 	} else if reason, err = d.unknownReason(ctx, inst); err != nil {
 		return nil, drill.Recoverability{}, err
 	}
-	return history, drill.Classify(inst.Name, latest, lastPass, reason, now), nil
+	rec := drill.Classify(inst.Name, latest, lastPass, reason, now)
+	if rec.Status != drill.RecoverFailed {
+		open, err := drill.UnresolvedFailure(ctx, inst.Pool, inst.Name)
+		if err != nil {
+			return nil, drill.Recoverability{}, err
+		}
+		if open {
+			rec.Status = drill.RecoverFailed
+			rec.Advice = ""
+			rec.Reason = "An unresolved restore failure is open. " +
+				"Check the drill log and test a fresh copy."
+		}
+	}
+	return history, rec, nil
 }
 
 // drillIsolation is drill-01b's backup isolation evidence for the panel.
