@@ -48,7 +48,7 @@ func (c reviewCursor) peek() string {
 	if len(c) == 0 {
 		return ""
 	}
-	return strings.ToUpper(c[0].raw)
+	return strings.ToUpper(asciiOption(c[0].raw))
 }
 
 func (c *reviewCursor) take(keyword string) bool {

@@ -77,7 +77,6 @@ func (m astMapper) checkSelect(start int, tail reviewCursor,
 	c := m.rule("dml_conflict_select", s.GetRelation())
 	if s.GetRelation().GetCatalogname() == "" {
 		c.Description = readEffect(lock, clause.GetWhereClause() != nil)
-		c.SafeAlternative = "Test both insert and conflict paths with concurrent writers"
 	}
 	return []DDLClassification{c}, true
 }
