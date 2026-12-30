@@ -43,7 +43,7 @@ type nodeEntry struct {
 func rulePlanRegression(pairs []planPair) []Finding {
 	var findings []Finding
 	for _, p := range pairs {
-		if f := regressionOf(p); f != nil {
+		if f := planAdvice(p); f != nil {
 			findings = append(findings, *f)
 		}
 	}
@@ -52,6 +52,9 @@ func rulePlanRegression(pairs []planPair) []Finding {
 
 // regressionOf is the pair's plan_regression finding, or nil.
 func regressionOf(p planPair) *Finding {
+	if !mayRegress(p) {
+		return nil
+	}
 	result := diffPlans(p.CurrentPlan, p.PreviousPlan, p.CurrentCost, p.PreviousCost)
 	if result == nil {
 		return nil
@@ -71,15 +74,18 @@ func buildPlanRegressionFinding(
 	if sev == "info" {
 		return nil
 	}
+	f := planFinding(p, r, sev)
+	f.Title = fmt.Sprintf("Estimated plan cost rose %.1fx for query %d", r.CostRatio, p.QueryID)
+	f.Recommendation = "Compare execution times with matching parameters before changing the plan."
+	return f
+}
+
+func planFinding(p planPair, r *planDiffResult, sev string) *Finding {
 	f := &Finding{
 		Category:         "plan_regression",
 		Severity:         sev,
 		ObjectType:       "query",
 		ObjectIdentifier: fmt.Sprintf("queryid:%d", p.QueryID),
-		Title: fmt.Sprintf(
-			"Plan regression: %.1fx cost increase for queryid %d",
-			r.CostRatio, p.QueryID,
-		),
 		Detail: map[string]any{
 			"queryid":          p.QueryID,
 			"query":            p.QueryText,
@@ -91,11 +97,6 @@ func buildPlanRegressionFinding(
 			"previous_summary": buildPlanSummary(p.PreviousPlan),
 			"current_summary":  buildPlanSummary(p.CurrentPlan),
 		},
-		Recommendation: fmt.Sprintf(
-			"Query %d plan cost increased %.1fx. %s",
-			p.QueryID, r.CostRatio,
-			"Investigate parameter changes or stale statistics.",
-		),
 	}
 	addPlanHashes(f.Detail, p)
 	return f
@@ -241,6 +242,10 @@ func containsChange(changes []string, nodeType string) bool {
 type planNodeFull struct {
 	NodeType      string         `json:"Node Type"`
 	RelationName  string         `json:"Relation Name"`
+	IndexName     string         `json:"Index Name"`
+	Expected      float64        `json:"Plan Rows"`
+	Rows          float64        `json:"Actual Rows"`
+	Loops         float64        `json:"Actual Loops"`
 	SortSpaceType string         `json:"Sort Space Type"`
 	HashBatches   int            `json:"Hash Batches"`
 	Plans         []planNodeFull `json:"Plans"`

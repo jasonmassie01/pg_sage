@@ -26,7 +26,7 @@ func NewLLMPlanNarrator(
 }
 
 const planNarrativeSystem = `You are a PostgreSQL performance expert. A query's ` +
-	`execution plan became more expensive. In 2-4 plain-English sentences, explain ` +
+	`plan or runtime changed. Keep estimates distinct from timings. Explain ` +
 	`the most likely cause(s) of the plan change (e.g. stale statistics, data growth, ` +
 	`a dropped or newly-created index, a parameter change, or a planner cost ` +
 	`mis-estimate) and the single best next step. Be specific to the evidence given. ` +
@@ -76,10 +76,14 @@ func buildPlanNarrativePrompt(f Finding) string {
 	d := f.Detail
 	var b strings.Builder
 	fmt.Fprintf(&b, "Query:\n%s\n", llm.SanitizePromptSQL("query", planDetailStr(d, "query")))
-	fmt.Fprintf(&b, "Cost increase: %.1fx (from %.0f to %.0f)\n",
-		planDetailFloat(d, "cost_ratio"),
-		planDetailFloat(d, "previous_cost"),
-		planDetailFloat(d, "current_cost"))
+	if ratio := planDetailFloat(d, "time_ratio"); ratio > 0 {
+		fmt.Fprintf(&b, "Execution took %.1fx as long (%.3f ms to %.3f ms)\n",
+			ratio, planDetailFloat(d, "previous_ms"), planDetailFloat(d, "current_ms"))
+	}
+	if ratio := planDetailFloat(d, "cost_ratio"); ratio > 0 {
+		fmt.Fprintf(&b, "Estimated cost ratio: %.1fx (from %.0f to %.0f)\n",
+			ratio, planDetailFloat(d, "previous_cost"), planDetailFloat(d, "current_cost"))
+	}
 	if nc := planDetailStrings(d, "node_changes"); len(nc) > 0 {
 		fmt.Fprintf(&b, "Plan node changes:\n%s\n",
 			llm.SanitizePromptSQL("node_changes", strings.Join(nc, "; ")))
