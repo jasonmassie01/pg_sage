@@ -1,0 +1,52 @@
+name: Restore evidence panel
+
+on:
+  push:
+    branches: [codex/pg19-restorepanel-c2]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pg19-restore-evidence
+  cancel-in-progress: false
+
+jobs:
+  panel:
+    if: >-
+      github.repository == 'jasonmassie01/pg_sage' &&
+      github.event.repository.visibility == 'public' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            sidecar/web
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check the restore page with current and historical data
+        working-directory: sidecar/web
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $RUNNER_ENVIRONMENT == github-hosted && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          printf 'PANEL_HEAD %s %s\n' "$GITHUB_SHA" "$(git rev-parse HEAD:sidecar/web)"
+          npm ci --no-fund --no-audit
+          files=(src/components/{RecoverabilityPanel,RecoveryEvidence}.test.jsx)
+          rc=0
+          npm test -- "${files[@]}" --reporter=json --outputFile="$RUNNER_TEMP/results.json" \
+            --maxWorkers=1 --minWorkers=1 || rc=$?
+          jq -er '.testResults[].assertionResults[] |
+            "PANEL_CASE \(.status) \(.fullName)"' "$RUNNER_TEMP/results.json"
+          jq -e '.numSkippedTests // .numPendingTests, .numFailedTests' "$RUNNER_TEMP/results.json"
+          jq -e '.numPendingTests==0 and .numTodoTests==0 and .numTotalTests>0 and
+            .numTotalTests==.numPassedTests' "$RUNNER_TEMP/results.json"
+          [[ $rc == 0 ]]
+          npx --no-install eslint "${files[@]}" src/components/RecoverabilityPanel.jsx
+          npm run build
+          npm run check:bundle
+          echo "PANEL_BUILT $GITHUB_SHA"
