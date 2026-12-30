@@ -15,9 +15,10 @@ readonly other=$((PG_MAJOR == 19 ? 56042 : 56041))
 readonly pkg=github.com/pg-sage/sidecar/internal/api test=TestPG19OperatorReadback
 readonly -a clean=(env -i HOME="$dir/home" PATH="$PATH" LC_ALL=C)
 # Keep the isolated HOME while using the runner caches restored by setup-go.
-build_cache=$(go env GOCACHE)
-module_cache=$(go env GOMODCACHE)
-[[ $build_cache == /* && $module_cache == /* ]]
+readonly -a runnergo=(env -i HOME="$HOME" PATH="$PATH" GOENV=off GOWORK=off go)
+build_cache=$("${runnergo[@]}" env GOCACHE)
+module_cache=$("${runnergo[@]}" env GOMODCACHE)
+[[ $HOME == /* && $build_cache == "$HOME/"* && $module_cache == "$HOME/"* ]]
 readonly -a go=("${clean[@]}" GOENV=off GOWORK=off GOFLAGS=-mod=readonly
     GOCACHE="$build_cache" GOMODCACHE="$module_cache" go)
 readonly -a docker=(docker --host unix:///var/run/docker.sock)
