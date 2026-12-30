@@ -16,8 +16,8 @@ type nativeCapture struct {
 	Plan struct {
 		Node    string  `json:"Node Type"`
 		Cost    float64 `json:"Total Cost"`
-		Rows    int     `json:"Actual Rows"`
-		Removed int     `json:"Rows Removed by Filter"`
+		Rows    float64 `json:"Actual Rows"`
+		Removed float64 `json:"Rows Removed by Filter"`
 	} `json:"Plan"`
 	MS  float64 `json:"Execution Time"`
 	raw []byte
