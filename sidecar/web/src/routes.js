@@ -145,7 +145,7 @@ export const ROUTES = Object.freeze([
     guide: 'Review the connection, access, backups, permission and where to send messages.' },
   { id: 'upgrade', path: '/advanced/upgrade', title: 'Plan an upgrade',
     guide: 'Check support, blocking issues and the steps to take before upgrading Postgres.' },
-  { id: 'upgradeHistory', path: '/advanced/upgrade/history', title: 'Saved upgrade checklists',
+  { id: 'upgrade-history', path: '/advanced/upgrade/history', title: 'Saved upgrade checklists',
     guide: 'Read a previous checklist without running a new upgrade check.' },
   { id: 'migration', path: '/advanced/migration-check', title: 'Check a migration',
     guide: 'Find likely locks and safer alternatives before running SQL on your database.' },

@@ -41,7 +41,7 @@ export function UpgradeSettings({ check }) {
     {partial && <p className="text-[var(--yellow)]">The settings check is incomplete.</p>}
     {/* The blocker section already explains a failed restore check, including gaps. */}
     {status !== 'block' && <p>{reason}</p>}
-    {total > count && <p>Showing {count} of {total} findings. Check all sources before moving.</p>}
+    {total > count && <p>Showing {count} of {total} settings. Check all sources before moving.</p>}
     {count > 0 && <ul className="space-y-3">
       {rows.map((row, i) => <Setting key={i} row={row}
         showChange={row.change !== lockReview || firstLock === i} />)}
