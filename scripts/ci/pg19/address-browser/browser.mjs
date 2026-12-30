@@ -169,6 +169,14 @@ async function visible(run, view) {
   assert.doesNotMatch(body, /Check again|Plan an upgrade|What blocks it|Checking /, 'live-ui')
   if (blocked) {
     assert.doesNotMatch(body, /copy-|Refresh list|Historical only|No matching saved/, 'stale-ui')
+    const picked = choose(page, peerLabel).locator('option:checked')
+    const state = await picked.evaluate(el => ({
+      value: el.value, selected: el.selected, disabled: el.disabled,
+      attribute: el.hasAttribute('disabled'), matches: el.matches(':disabled'),
+      selectDisabled: el.closest('select').disabled,
+    }))
+    const locatorDisabled = await picked.isDisabled()
+    console.log('ADDRESS_OPTION ' + JSON.stringify({ ...state, locatorDisabled }))
     assert.ok(await choose(page, peerLabel).locator('option:checked').isDisabled(), 'blocked-peer')
   } else {
     const peer = target ? 'Compared with ' + target : 'No comparison'
