@@ -11,7 +11,7 @@ PostgreSQL 14 remains compatible but is [past community support][support].
 Open psql with startup files disabled (`-X`) on a disposable copy of the intended
 instance. Use the same deployment settings you expect on the service. Start with a
 fresh connection, outside any transaction. From the repository root run the
-[read-only inventory](../scripts/check-postgres19.sql).
+[read-only inventory][sql].
 
 ```psql
 \i scripts/check-postgres19.sql
@@ -71,6 +71,7 @@ preview alone says nothing about HorizonDB or Cosmos DB for PostgreSQL.
 On 14–18, the native 19 features do not apply. Review the separate `pg_repack`
 and `pg_hint_plan` requirements for the installed version.
 
+[sql]: https://github.com/jasonmassie01/pg_sage/blob/3970954cf8d/scripts/check-postgres19.sql
 [support]: https://www.postgresql.org/support/versioning/
 [repack]: https://www.postgresql.org/docs/19/sql-repack.html
 [coreplan]: https://www.postgresql.org/docs/19/pgplanadvice.html
