@@ -76,3 +76,50 @@ func TestValidationCatalogSession(t *testing.T) {
 		})
 	}
 }
+
+// Use the acquired connection as the reviewer on that same transaction.
+// Native ALTER TABLE can reject even a validated CHECK when other checks wait.
+func TestValidationCatalogAcquired(t *testing.T) {
+	ctx, _, _ := reviewFixture(t)
+	pool, _ := requireDB(t)
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	const setup = addValidCheck + `;
+		CREATE TABLE review_db.ids (id int PRIMARY KEY);
+		INSERT INTO review_db.ids VALUES (20001);
+		ALTER TABLE review_db.t ADD CONSTRAINT ref FOREIGN KEY (id)
+		  REFERENCES review_db.ids DEFERRABLE INITIALLY DEFERRED NOT VALID`
+	if _, err := conn.Exec(ctx, setup); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ why, query, code string }{
+		{"read-only", "SET TRANSACTION READ ONLY", "25006"},
+		{"deferred", "INSERT INTO review_db.t (id) VALUES (20001)", "55006"},
+	} {
+		t.Run(tc.why, func(t *testing.T) {
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer readerEightRollback(t, ctx, tx)
+			if _, err := tx.Exec(ctx, tc.query); err != nil {
+				t.Fatal(err)
+			}
+			rep, err := Review(ctx, conn, checkAgain, ReviewOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = tx.Exec(ctx, checkAgain)
+			requireNineRejected(t, err, tc.code)
+			h := onlyHazard(t, rep, "ddl_validate_constraint")
+			if rep.ExitCode() != 1 || !strings.Contains(h.Description, tc.why) ||
+				h.SafeAlternative == "" {
+				t.Errorf("missing %s advice: %+v", tc.why, rep)
+			}
+		})
+	}
+	validationSafe(t, conn, checkAgain)
+}
