@@ -69,6 +69,8 @@ var exclusiveMeasurers = []exclusiveMeasurer{
 		[]string{"requireAutonomyDB"}},
 	{"internal/autonomy", "TestFreezeHolderNowInALazyVacuumIsNotSignalled",
 		[]string{"requireAutonomyDB"}},
+	{"internal/changeplan", "TestGateT5_ThreeStepPlanRevertsTheInjectedRegression",
+		[]string{"planPool"}},
 	{"internal/collector", "TestCollectTables_ToastOlderThanHeapReadsToastAge",
 		[]string{"testPool"}},
 	{"internal/collector", "TestCollectTables_GoldenAgainstLegacyView",
