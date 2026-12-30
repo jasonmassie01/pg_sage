@@ -34,6 +34,7 @@ func newBrief(rep Report, f briefFacts, opts BriefOptions) Brief {
 			settings.Title, settings.Reason = action.Title, action.Reason
 			settings.restore = nil
 		}
+		settings.routinesRead = false
 		settings.defaultsUnread, settings.verifyLockFile = false, false
 		b.Settings = &settings
 	}

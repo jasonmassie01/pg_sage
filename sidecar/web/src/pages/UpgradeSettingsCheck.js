@@ -1,5 +1,6 @@
 import { publisherMatches, validPublisherRow } from './UpgradePublisherCheck'
 import { validSteps } from './UpgradeHandoffCheck'
+import { settingsStatus } from './upgradeSettings'
 
 const text = value => typeof value === 'string' && value.trim() !== ''
 
@@ -340,7 +341,8 @@ export function consistentSettings(result) {
   const advisory = physical ? rows.filter(row =>
     row?.name === lockName || observation(row)).length : 0
   if (!validInventory(result)) return false
-  if (physical && settings?.status === 'warn' && rows.some(stored)) return false
+  if (physical && settings?.status === 'warn' && rows.some(stored) &&
+      (settings.title !== undefined || !settingsStatus(result).incomplete)) return false
   const hasLock = locks.length > 0
   if (mentionedOutside(result, includesLock, hasLock ? 4 : -1) ||
       mentionedOutside(result, resetClaim, 0)) return false

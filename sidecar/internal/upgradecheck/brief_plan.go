@@ -179,7 +179,7 @@ func resolutionDetail(b Brief, choices []extensionChoice) string {
 		}
 	}
 	if c := b.Settings; c != nil && c.Status == Warn && c.Reason != "" &&
-		(b.Target.Major < 19 || startupReview(c.Rows)) {
+		startupReview(c.Rows, b.Target.Major) {
 		detail = strings.TrimSuffix(detail, ".") + ". " + c.Reason
 	}
 	if c := b.ClusterSettings; c != nil && (c.Status != Pass || !c.complete()) {
@@ -204,8 +204,8 @@ func resolutionDetail(b Brief, choices []extensionChoice) string {
 }
 
 // Keep startup evidence in preflight. Lock capacity belongs in rehearsal.
-func startupReview(rows []Row) bool {
-	startup := false
+func startupReview(rows []Row, target int) bool {
+	startup := target < 19
 	for _, row := range rows {
 		if row["name"] == lockCapacity {
 			return false
