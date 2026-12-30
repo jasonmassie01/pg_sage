@@ -5,6 +5,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/pg-sage/sidecar/internal/testdb"
 )
 
 // Pause a real delivery after it reads the subscriber and before it can
@@ -31,6 +33,7 @@ func (s *pausedDelivery) Schedule(ctx context.Context, key StateKey,
 
 func TestSignalDeliveryResetDuringClaim(t *testing.T) {
 	f := newSubscriptionCatalog(t)
+	testdb.PrimeSubscriptionReset(t, f.db, subscriptionOID(f.key))
 	var major int
 	const version = "SELECT current_setting('server_version_num')::int/10000"
 	if err := f.db.QueryRow(t.Context(), version).Scan(&major); err != nil {
