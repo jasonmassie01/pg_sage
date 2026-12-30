@@ -3,7 +3,6 @@ package firstlook
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -162,7 +161,14 @@ const sequencePageSQL = tag + `WITH RECURSIVE page AS MATERIALIZED (
     AND sq.seqrelid = ids.id LIMIT 1
   ) p` + sequenceValues
 
+// readSequences keeps a caller-owned snapshot open. A first-look pass owns
+// its transactions and supplies a fresh one for each subsequent page.
 func readSequences(ctx context.Context, tx pgx.Tx) ([]Sequence, error) {
+	return readSequencePages(ctx, tx, nil)
+}
+
+func readSequencePages(ctx context.Context, tx pgx.Tx,
+	next func() (pgx.Tx, error)) ([]Sequence, error) {
 	var ids []uint32
 	row := tx.QueryRow(ctx, sequenceIDsSQL, maxSequenceRows, sequencePageSize)
 	if err := row.Scan(&ids); err != nil {
@@ -172,7 +178,15 @@ func readSequences(ctx context.Context, tx pgx.Tx) ([]Sequence, error) {
 		return readSequencePage(ctx, tx, nil)
 	}
 	var out []Sequence
-	for page := range slices.Chunk(ids, sequencePageSize) {
+	for start := 0; start < len(ids); start += sequencePageSize {
+		if start > 0 && next != nil {
+			var err error
+			tx, err = next()
+			if err != nil {
+				return nil, err
+			}
+		}
+		page := ids[start:min(start+sequencePageSize, len(ids))]
 		got, err := readSequencePage(ctx, tx, page)
 		if err != nil {
 			return nil, err
