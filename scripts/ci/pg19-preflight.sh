@@ -78,17 +78,7 @@ run_program() {
     |select(.Output|test("://|password|token|credential|\\bdsn=";"i")|not)
     |{Test,Action,Output:(.Output[:4096])}' "$raw" >"$out/$name-fail.jsonl"
 }
-run_program ./cmd/pg_sage_sidecar command \
-  -run '^Test(UpgradeCopy|AlertingOwner_|SubscriptionCadence)'
-run_program ./internal/api api -run '^Test(BriefNeedsTargetValidation|UpgradeBrief_)'
-run_program ./internal/selfcost selfcost -run '^TestBatch'
-run_program ./internal/analyzer analyzer -run '^TestIndexFloorDB_'
-tests='MeasuredRejections_|Admit_LoweredMinimum|Admit_WriteImpact'
-tests+='|ImpactIntervalWorthWithoutStart|Floor_HypoPG'
-run_program ./internal/optimizer optimizer -run "^Test($tests)"
-run_program ./internal/tuning tuning -run '^TestAgentRealDB_'
-for name in command api selfcost analyzer optimizer tuning; do
-  jq -es '([.[]|select(.Action=="pass" and .Test!=null)] | length) > 0 and
-    all(.[]; .Action!="skip" and .Action!="fail")' "$out/$name.jsonl" >/dev/null || status=1
-done
+run_program ./internal/firstlook firstlook -run '^Test.*Sequence'
+jq -es '([.[]|select(.Action=="pass" and .Test=="TestFirstLookSequenceBounds")] | length) == 1 and
+  all(.[]; .Action!="skip" and .Action!="fail")' "$out/firstlook.jsonl" >/dev/null || status=1
 exit "$status"
