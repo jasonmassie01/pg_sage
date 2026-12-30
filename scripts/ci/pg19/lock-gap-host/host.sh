@@ -91,6 +91,18 @@ server() {
     [[ -S $sock/.s.PGSQL.56078 ]]
     local expect="18||56078|64|command line|$data|0"
     [[ $("${query[@]}" -c "$sql") == "$expect" ]]
+    local probe="SELECT count(*), count(*) FILTER (WHERE f.error IS NOT NULL),
+        coalesce(string_agg(CASE WHEN f.name ~ '^[a-z_]+$' THEN f.name ELSE 'unknown' END
+            || ':' || CASE WHEN f.error IS NULL THEN 'ignored'
+                WHEN f.error = 'setting could not be applied' THEN 'unapplied'
+                ELSE 'error' END || ':' || coalesce(s.source, 'unknown')
+            || ':' || coalesce(s.context, 'unknown'), ',' ORDER BY f.seqno)
+            FILTER (WHERE f.error IS NOT NULL OR NOT f.applied), 'none')
+        FROM pg_catalog.pg_file_settings f
+        LEFT JOIN pg_catalog.pg_settings s ON s.name=f.name"
+    local observed
+    observed=$("${query[@]}" -c "$probe")
+    printf 'U6_FILE %s\n' "$observed"
     echo "U6 ready $(postgres --version) socket-only explicit-64"
     SAGE_TEST_DATABASE_URL="$dsn&sslmode=disable&connect_timeout=3" \
         "$bin" -test.run="^$2$" -test.v=test2json -test.count=1 -test.parallel=1 \
