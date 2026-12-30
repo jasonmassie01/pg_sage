@@ -91,27 +91,24 @@ run_program() {
     |select(.Output|test("://|password|token|credential|\\bdsn=";"i")|not)
     |{Test,Action,Output:(.Output[:4096])}' "$raw" >"$out/$name-fail.jsonl"
 }
-run_program ./internal/snapstore snapstore -race
-jq -es 'any(.[]; .Action=="pass" and .Test=="TestAgePairCost") and
-  all(.[]; .Action!="skip" and .Action!="fail")' "$out/snapstore.jsonl" >/dev/null || status=1
-base=85d8b9b2b58a6c2bf4f43172e321cbbc33ccce54
-git merge-base --is-ancestor "$base" HEAD
-prior=internal/snapstoreprior
-test ! -e "$prior"
-mkdir "$prior"
-git -C .. archive "$base" sidecar/internal/snapstore | tar -xf - -C "$prior" --strip-components=3
-cmp "$prior/encode_sparse_test.go" internal/snapstore/encode_sparse_test.go
-cmp "$prior/plan_cost_test.go" internal/snapstore/plan_cost_test.go
-for arm in A B B A; do
-  package=./internal/snapstore
-  if [[ $arm == A ]]; then package=./$prior; fi
-  guard "$arm"
-  log=$RUNNER_TEMP/bench-$arm
-  go test -count=1 -cover -run '^$' -bench '^(BenchmarkDeltaCatalog|BenchmarkPlanRepeat)$' \
-    -benchmem -benchtime=450ms -timeout=240s "$package" >"$log" 2>&1 || status=1
-  grep -cE 'SKIP|TODO|PENDING' "$log" || [[ $? == 1 ]]
-  grep -E '^(Benchmark|coverage: |PASS|FAIL|ok[[:space:]]|[[:alnum:]_./]+\.go:[0-9]+:)' "$log" \
-    | sed -E "s/^/METER $arm /" || status=1
-  [[ $(grep -cE '^Benchmark.*ns/op' "$log") = 7 ]] || status=1
-done
+require_test() {
+  local name=$1 test=$2
+  jq -es --arg t "$test" 'any(.[]; .Action=="pass" and .Test==$t)
+    and all(.[]; .Action!="skip" and .Action!="fail")' "$out/$name.jsonl" >/dev/null || status=1
+}
+run_program ./internal/testsupport/subfixture cleanup -race
+require_test cleanup TestResetFixture
+require_test cleanup TestResetFailure
+run_program ./internal/firstlook firstlook -run '^TestSequence'
+require_test firstlook TestSequenceReportRawLimit
+require_test firstlook TestSequenceReportInput
+if [[ $pg = 15 ]]; then
+  a='^TestSubscriptionRoute(ResetAfterSchedule|FreshCriticalAfterReset'
+  a+='|FreshCountersPreserveReceipts)$'
+  run_program ./internal/analyzer analyzer -race -run "$a"
+  require_test analyzer TestSubscriptionRouteResetAfterSchedule
+  check='^Test(DeliveryJoinSourceWait|SignalDeliveryResetDuring(Postgres)?Claim)$'
+  run_program ./internal/notify notify -race -run "$check"
+  require_test notify TestSignalDeliveryResetDuringPostgresClaim
+fi
 exit "$status"
