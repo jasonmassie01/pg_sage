@@ -28,7 +28,7 @@ func TestTuningAgentLive(t *testing.T) {
 	seedTuningDay(t, pool, qid, prev, cur)
 	client := llm.New(newTestLLMConfig(key, largeBudget), testLogFn(t))
 	probe := &tuningLiveProbe{Model: client}
-	agent := e2eTuningAgent(t, pool, probe)
+	agent := e2eTuningAgent(t, pool, probe, cur.CollectedAt)
 	out, err := agent.Tune(context.Background(), cur, prev)
 	if err != nil {
 		t.Fatalf("tune: %v", err)
