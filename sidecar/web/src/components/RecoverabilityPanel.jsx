@@ -183,23 +183,22 @@ function PanelBody({ data, status }) {
 }
 
 // RecoverabilityPanel is the database page's card for one database.
-export function RecoverabilityPanel({ database, backup, recheck, setConflict }) {
+export function RecoverabilityPanel({ database, backupVerdict, recheck, setHistoryFailed }) {
   const query = useAPI(historyURL(database), 60000)
   const stale = query.stale || Boolean(query.error)
   const status = displayStatus(query.data, database, stale)
-  const failed = backup?.issue === 'test_restore_failed'
-  const claimsPass = backup?.state === 'ok' || backup?.issue === 'restore_test_due'
-  const conflict = claimsPass && status === STATUS.failed
-  // Withdraw this particular answer before paint, even if the user then closes history.
+  const failed = backupVerdict === 'failed'
+  const conflict = (backupVerdict === 'passed' && status === STATUS.failed)
+    || (failed && status === STATUS.passed)
+  // Backup replies have no drill ID. Only fresh history can clear a remembered failure.
   useLayoutEffect(() => {
-    if (status === STATUS.failed || status === STATUS.passed) {
-      setConflict?.(conflict ? backup : null)
-    }
-  }, [backup, conflict, setConflict, status])
+    if (status === STATUS.failed) setHistoryFailed?.(true)
+    if (status === STATUS.passed && !failed) setHistoryFailed?.(false)
+  }, [failed, setHistoryFailed, status])
   // Recheck once per conflicting history read, never on each new copy of the same answer.
   useEffect(() => {
-    if (!stale && (conflict || (failed && status === STATUS.passed))) recheck?.()
-  }, [conflict, failed, query.data, recheck, stale, status])
+    if (!stale && conflict) recheck?.()
+  }, [conflict, query.data, recheck, stale])
   if (!historyURL(database)) return null
   return (
     <section data-testid="recoverability" className="rounded p-4 space-y-3"
