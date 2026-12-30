@@ -50,7 +50,8 @@ jobs:
             src/pages/UpgradeMethods.test.jsx src/pages/UpgradeChoiceRefresh.test.jsx \
             src/pages/UpgradeInventory.test.jsx src/pages/UpgradeColdHistory.test.jsx \
             src/pages/UpgradeSavedLink.test.jsx src/pages/UpgradeHistoryNav.test.jsx \
-            src/pages/UpgradeSavedFilters.test.jsx || status=$?
+            src/pages/UpgradeSavedFilters.test.jsx src/pages/UpgradeHistoryAddress.test.jsx \
+            || status=$?
           echo "LINK_COMPONENT status=$status"
           node ../../scripts/ci/pg19/brief-links.mjs "$RUNNER_TEMP/page.json" || status=1
           exit "$status"
