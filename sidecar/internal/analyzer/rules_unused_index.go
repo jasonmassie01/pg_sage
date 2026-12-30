@@ -80,17 +80,20 @@ type unusedEval struct {
 func newUnusedEval(
 	current, previous *collector.Snapshot, cfg *config.Config, extras *RuleExtras,
 ) *unusedEval {
-	return &unusedEval{
-		extras:         extras,
-		window:         time.Duration(cfg.Analyzer.UnusedIndexWindowDays) * 24 * time.Hour,
-		now:            extras.now(),
-		epoch:          relationStatsEpoch(current, extras),
-		prev:           previousIndexes(previous),
-		unlogged:       buildUnloggedSet(current),
-		fkRequirements: buildFKRequirements(current),
-		byTable:        indexesByTable(current.Indexes),
-		standbyRisk:    StandbyUsageUnknown(current),
+	ev := &unusedEval{
+		extras:      extras,
+		window:      time.Duration(cfg.Analyzer.UnusedIndexWindowDays) * 24 * time.Hour,
+		now:         extras.now(),
+		epoch:       relationStatsEpoch(current, extras),
+		prev:        previousIndexes(previous),
+		unlogged:    buildUnloggedSet(current),
+		standbyRisk: StandbyUsageUnknown(current),
 	}
+	if len(current.ForeignKeys) > 0 {
+		ev.fkRequirements = buildFKRequirements(current)
+		ev.byTable = indexesByTable(current.Indexes)
+	}
+	return ev
 }
 
 // Database-wide evidence can be sampled before a single-index reset.
