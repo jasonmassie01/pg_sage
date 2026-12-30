@@ -124,22 +124,23 @@ func TestPG19MixedSettingEvidence(t *testing.T) {
 	if err := d.pool.QueryRow(d.ctx, read).Scan(&n); err != nil || n != 2 {
 		t.Fatalf("expected two session defaults, got %d: %v", n, err)
 	}
-	checkMixedEvidence(t, d, Warn, true, 1)
+	checkMixedEvidence(t, d, Warn, true, 1, 0)
 	d.exec(t, "CREATE FUNCTION public.extra() RETURNS int LANGUAGE sql "+
 		"SET escape_string_warning TO off AS 'SELECT 3'")
-	checkMixedEvidence(t, d, Block, true, 2)
+	checkMixedEvidence(t, d, Block, true, 2, 1)
 	d.exec(t, "RESET standard_conforming_strings")
-	checkMixedEvidence(t, d, Block, false, 2)
+	checkMixedEvidence(t, d, Block, false, 2, 1)
 	d.exec(t, "RESET escape_string_warning")
-	checkMixedEvidence(t, d, Block, false, 1)
+	checkMixedEvidence(t, d, Block, false, 1, 1)
 	d.exec(t, "ALTER FUNCTION public.extra() RESET escape_string_warning")
-	checkMixedEvidence(t, d, Pass, false, 0)
+	checkMixedEvidence(t, d, Pass, false, 0, 0)
 	if liveSession(t, d) != pid {
 		t.Fatal("the reader changed mid-trial")
 	}
 }
 
-func checkMixedEvidence(t *testing.T, d liveDB, status Status, partial bool, total int) {
+// A session SET is evidence in the report but cannot be restored by pg_upgrade.
+func checkMixedEvidence(t *testing.T, d liveDB, status Status, partial bool, total, stored int) {
 	t.Helper()
 	target := Target{Major: 19, Method: PGUpgrade}
 	r, err := Run(d.ctx, d.pool, target, Options{})
@@ -157,10 +158,21 @@ func checkMixedEvidence(t *testing.T, d liveDB, status Status, partial bool, tot
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := slices.ContainsFunc(b.Blockers.Items, func(v Blocker) bool {
-		return v.Check == "U6" && v.Total == total && v.Reason == c.Reason
-	})
-	if found != (status == Block) || slices.Contains(b.Blockers.Unknown, "U6") != partial {
+	if b.Settings == nil || b.Settings.Total != total || len(b.Settings.Rows) != total {
+		t.Fatalf("brief dropped observations: want %d, got %+v", total, b.Settings)
+	}
+	actions := 0
+	for _, item := range b.Blockers.Items {
+		if item.Check != "U6" {
+			continue
+		}
+		actions++
+		if item.Total != stored || item.Reason != c.Reason {
+			t.Errorf("want %d stored settings among %d findings, got %+v", stored, total, item)
+		}
+	}
+	if actions > 1 || (actions == 1) != (status == Block) ||
+		slices.Contains(b.Blockers.Unknown, "U6") != partial {
 		t.Errorf("%s partial=%t, brief lost evidence: %+v", status, partial, b.Blockers)
 	}
 	if partial && (b.Blockers.Summary == NoBlockersFound || b.Blockers.State != SectionUnknown) {
