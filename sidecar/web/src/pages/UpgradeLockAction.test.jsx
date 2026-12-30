@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { UpgradePage } from './UpgradePage'
+import { verified19 } from './upgradeEvidence.fixture'
 
 const lock = 'max_locks_per_transaction'
 const storedTitle = 'Stored settings to fix before restore'
@@ -16,7 +17,8 @@ const advice = 'The old ' + lock + ' value can leave less lock space than ' +
 const alternative = 'With ' + lock + ' in place, verify lock space on a copy at peak load.'
 const reset = 'Reset ' + lock + '.'
 const clear = 'no blockers found'
-const clean = /no blockers found|nothing found that blocks it/i
+const clean = /no (?:confirmed )?blockers|nothing found that blocks it/i
+const rehearse = 'Rehearse the upgrade on a full copy.'
 
 const file = {
   name: lock, setting: '', source: 'configuration file', object: 'server',
@@ -167,7 +169,8 @@ function verifySteps(data, count) {
   const list = within(group('Steps')).getAllByRole('listitem')
   expect(list).toHaveLength(7)
   expect(list[0]).toHaveTextContent('Resolve the blockers · You')
-  expect(list[0]).toHaveTextContent(data.checklist[0].detail)
+  const first = data.checklist[0].detail
+  expect(list[0]).toHaveTextContent(first === clear ? rehearse : first)
   const confirmed = data.blockers.items.find(item => item.check === 'U6')
   if (confirmed) {
     const token = 'U6 ' + confirmed.title + ' (' + confirmed.total + ')'
@@ -211,15 +214,20 @@ function visible(data, count) {
     expect(within(panel).queryByText(storedTitle)).toBeNull()
     expect(within(panel).queryByText(mixedTitle)).toBeNull()
   }
-  if (items.length || missing.length) expect(document.body).not.toHaveTextContent(clean)
-  else expect(panel).toHaveTextContent(/nothing found that blocks it/i)
+  if (items.length || missing.length) {
+    expect(document.body).not.toHaveTextContent(clean)
+    expect(document.body).not.toHaveTextContent(rehearse)
+  } else {
+    expect(panel).toHaveTextContent('The checks for shop found no blockers.')
+    expect(panel).not.toHaveTextContent(/incomplete|could not verify/i)
+  }
   expect(panel).not.toHaveTextContent(lock)
   verifyEvidence(data.settings)
   verifySteps(data, count)
 }
 
-async function accepted(options, count = 1) {
-  const data = plan(options)
+async function accepted({ evidence, ...options }, count = 1) {
+  const data = { ...evidence, ...plan(options) }
   await open()(data)
   visible(data, count)
 }
@@ -416,11 +424,11 @@ it('M24 rejects dropping verification from a partial first step', async () => {
 })
 
 it('C01 shows a complete warning with one rehearsal and no blockers', async () => {
-  await accepted({ rows: [file, command], confirmed: 0, gap: '' })
+  await accepted({ evidence: verified19, rows: [file, command], confirmed: 0, gap: '' })
 })
 
 it('C02 shows a clean check with no advisory', async () => {
-  await accepted({ rows: [], confirmed: 0, gap: '' }, 0)
+  await accepted({ evidence: verified19, rows: [], confirmed: 0, gap: '' }, 0)
 })
 
 it('C03 keeps a complete restore action without lock advice', async () => {
@@ -446,7 +454,7 @@ it('C06 retry discards the bad instruction and renders only the corrected briefi
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
   expect(screen.queryByRole('alert')).toBeNull()
   expect(screen.queryByRole('heading', { name: 'Steps' })).toBeNull()
-  const corrected = plan({ rows: [file], confirmed: 0, gap: '' })
+  const corrected = { ...verified19, ...plan({ rows: [file], confirmed: 0, gap: '' }) }
   await reply(corrected)
   visible(corrected, 1)
   expect(document.body).not.toHaveTextContent(reset)

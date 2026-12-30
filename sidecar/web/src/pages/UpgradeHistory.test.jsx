@@ -38,6 +38,8 @@ const databases = [{ name: 'shop' }, { name: 'copy' }, { name: 'other' }]
 const recheck = { name: 'Run a new check' }
 const retry = { name: 'Retry' }
 const compare = { name: /compare extensions/i }
+const baseURL = '/api/v1/databases/shop/upgrade-brief?method=pg_upgrade'
+const compared = baseURL + '&target_database=copy'
 
 function oidConflict(object) {
   const reason = 'Have an operator review source database ' + object +
@@ -148,16 +150,16 @@ it.each(['source', 'major', 'comparison'])(
     fireEvent.click(screen.getByRole('button', recheck))
     await screen.findByRole('alert')
     expectCast()
-    let expected = '/api/v1/databases/shop/upgrade-brief'
+    let expected = baseURL
     if (change === 'source') {
       view.rerender(<UpgradePage database="other" databases={databases} />)
-      expected = '/api/v1/databases/other/upgrade-brief'
+      expected = '/api/v1/databases/other/upgrade-brief?method=pg_upgrade'
     } else if (change === 'major') {
       fireEvent.change(screen.getByLabelText('Target version'), { target: { value: '18' } })
-      expected += '?target_major=18'
+      expected += '&target_major=18'
     } else {
       fireEvent.change(screen.getByRole('combobox', compare), { target: { value: 'copy' } })
-      expected += '?target_major=19&target_database=copy'
+      expected = compared
     }
     expect(document.body).not.toHaveTextContent(/uuid to bytea|custom casts|first failure/i)
     expect(await screen.findByRole('alert')).toHaveTextContent('Other scope failed')
@@ -194,15 +196,13 @@ it('retains the exact comparison until the operator resets the selection', async
   await screen.findByRole('alert')
   earlier('Comparison interrupted')
   expectCast()
-  const baseURL = '/api/v1/databases/shop/upgrade-brief'
-  const compared = baseURL + '?target_major=19&target_database=copy'
   expect(request.mock.calls[0][0]).toBe(baseURL)
   expect(request.mock.calls[1][0]).toBe(compared)
   expect(request.mock.calls[2][0]).toBe(compared)
   expect(screen.getByRole('combobox', compare)).toHaveValue('copy')
   fireEvent.click(screen.getByRole('button', { name: 'Reset choices' }))
   expect(await screen.findByRole('combobox', compare)).toHaveValue('')
-  expect(request.mock.calls[3][0]).toBe('/api/v1/databases/shop/upgrade-brief')
+  expect(request.mock.calls[3][0]).toBe(baseURL)
   expect(document.body).not.toHaveTextContent(/uuid to bytea|custom casts|interrupted/i)
   expect(screen.queryByRole('alert')).toBeNull()
 })

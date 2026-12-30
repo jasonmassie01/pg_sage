@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { resolveSelectedDB } from '../lib/selectedDatabase'
 import { renderRoute } from '../routeRender'
 import { settleView } from '../test/settleView'
+import { verified19 } from './upgradeEvidence.fixture'
 
 const shop = { name: 'shop', id: 1, database_id: 1, registration_key: 'shop-1' }
 const peer = { name: 'candidate', id: 2, database_id: 2, registration_key: 'candidate-1' }
@@ -14,7 +15,7 @@ const method = 'Upgrade method'
 const compare = 'Compare extensions with a database at that version'
 const open = 'Open saved checklist'
 const again = 'Check again'
-const verdict = 'Nothing found that blocks it.'
+const verdict = /Nothing found that blocks it|found no blockers\./i
 const defaultPlan = { method: 'pg_upgrade' }
 const logical = { method: 'logical' }
 const paired = { ...logical, target_database: peer.name }
@@ -47,8 +48,8 @@ function live(choices, alias = shop.name, label = 'First live check') {
   const known = { state: 'known', items: [] }
   return {
     requested_database: alias, database: alias === shop.name ? 'storefront' : 'stockroom',
-    ...choices,
-    source: { major: 18 }, target: { major: 19 }, newest_major: 19,
+    ...(choices.method === 'pg_upgrade' ? verified19 : { settings: verified19.settings }),
+    ...choices, source: { major: 18 }, target: { major: 19 }, newest_major: 19,
     blockers: known, extension_path: known, slot_plan: known, collation_reindex: known,
     checklist: [{
       order: 1, step: 'resolve_blockers', title: label, detail: 'no blockers found',
@@ -137,9 +138,11 @@ function cleared() {
   expect(screen.queryByRole('button', { name: /^Open revision / })).toBeNull()
 }
 
-function current(page, alias = shop.name, label = 'First live check') {
+function current(page, choices = defaultPlan, alias = shop.name, label = 'First live check') {
   expect(document.body).toHaveTextContent(alias + ' runs Postgres 18')
-  expect(screen.getByText(verdict)).toBeVisible()
+  const text = choices.method === 'pg_upgrade'
+    ? `The checks for ${alias} found no blockers.` : 'Nothing found that blocks it.'
+  expect(screen.getByText(text)).toBeVisible()
   expect(screen.getByText(label)).toBeVisible()
   expect(document.body).not.toHaveTextContent(row.id)
   expect(document.body).not.toHaveTextContent(/Historical only|instruction \d|Saved revision \d/i)
@@ -186,11 +189,11 @@ async function compareLive() {
   pick(method, logical.method)
   cleared()
   await page.take(logical).reply(live(logical))
-  current(page)
+  current(page, logical)
   pick(compare, peer.name)
   cleared()
   await page.take(paired).reply(live(paired))
-  current(page)
+  current(page, paired)
   return page
 }
 
@@ -246,7 +249,7 @@ it('checks the chosen live comparison again only after leaving history', async (
   click(again)
   cleared()
   await page.take(paired).reply(live(paired))
-  current(page)
+  current(page, paired)
   expect(select(method)).toHaveValue(logical.method)
   expect(select(compare)).toHaveValue(peer.name)
 })
@@ -276,9 +279,9 @@ it('starts a default check for a deliberate switch between visible databases', a
   cleared()
   expect(pending.signal.aborted).toBe(true)
   await page.take(defaultPlan, spare.name).reply(live(defaultPlan, spare.name))
-  current(page, spare.name)
+  current(page, defaultPlan, spare.name)
   await pending.reply(body)
-  current(page, spare.name)
+  current(page, defaultPlan, spare.name)
   expect(select(method)).toHaveValue(defaultPlan.method)
   expect(select(compare)).toHaveValue('')
 })
@@ -398,7 +401,7 @@ async function singleChoice(page, preferLive) {
     cleared()
     const fresh = live(defaultPlan, spare.name, 'Warehouse live check')
     await page.take(defaultPlan, spare.name).reply(fresh)
-    current(page, spare.name, 'Warehouse live check')
+    current(page, defaultPlan, spare.name, 'Warehouse live check')
   }
   expect(document.body).not.toHaveTextContent('storefront')
   expect(document.body).not.toHaveTextContent(row.id)
@@ -440,7 +443,7 @@ it('drops an unanswered live check after replacement of the source', async () =>
   cleared()
   if (fresh) {
     await fresh.reply(live(logical, shop.name, 'Updated live check'))
-    current(page, shop.name, 'Updated live check')
+    current(page, logical, shop.name, 'Updated live check')
   }
   page.quiet()
 })
@@ -456,9 +459,8 @@ it.each([
   if (page.pending()) {
     const read = page.take(paired)
     const blocker = { check: 'U4', title: 'Data checksums', reason: 'Source checksums are off' }
-    await read.reply({
-      ...live(paired), blockers: { state: 'known', items: [blocker] }, checklist: [],
-    })
+    const blockers = { state: 'known', items: [blocker] }
+    await read.reply({ ...live(paired), settings: undefined, blockers, checklist: [] })
     expect(screen.getByText(blocker.reason)).toBeVisible()
     expect(document.body).not.toHaveTextContent(verdict)
     expect(document.body).not.toHaveTextContent('First live check')

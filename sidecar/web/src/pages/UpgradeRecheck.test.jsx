@@ -27,6 +27,7 @@ const base = {
   ],
 }
 const button = { name: /run a new check/i }
+const endpoint = '/api/v1/databases/shop/upgrade-brief?method='
 
 async function show(fields, next) {
   const request = vi.fn().mockResolvedValueOnce(Response.json({ ...base, ...fields }))
@@ -62,7 +63,8 @@ it('rechecks the same database once and restores the current rehearsal step', as
   expect(run).toBeDisabled()
   fireEvent.click(run)
   expect(request).toHaveBeenCalledTimes(2)
-  expect(request.mock.calls[1][0]).toBe('/api/v1/databases/shop/upgrade-brief')
+  const url = endpoint + 'pg_upgrade'
+  expect(request.mock.calls.map(([path]) => path)).toEqual([url, url])
   await act(async () => finish(Response.json({ ...base, pg19_objects: current })))
   expect(screen.queryByRole('button', button)).toBeNull()
   expect(document.body).toHaveTextContent(/the checks for shop found no blockers/i)
@@ -109,7 +111,19 @@ it.each([
   { method: 'logical' }, { method: 'blue_green' }, { target: { major: 18 } },
   { source: { major: 13 } },
 ])('avoids a database-state warning outside the physical PG19 path %j', async fields => {
-  await show(fields)
+  if (fields.method || fields.target) {
+    const request = await show({}, async () => Response.json({ ...base, ...fields }))
+    expect(screen.getByRole('button', button)).toBeEnabled()
+    const name = fields.method ? 'Upgrade method' : 'Target version'
+    const value = fields.method ?? String(fields.target.major)
+    fireEvent.change(screen.getByRole('combobox', { name }), { target: { value } })
+    expect(await screen.findByLabelText('Target version')).toHaveValue(fields.method ? '19' : '18')
+    const choice = fields.method ?? 'pg_upgrade&target_major=18'
+    const expected = [endpoint + 'pg_upgrade', endpoint + choice]
+    expect(request.mock.calls.map(([url]) => url)).toEqual(expected)
+  } else {
+    await show(fields)
+  }
   expect(screen.queryByRole('button', button)).toBeNull()
   expect(document.body).not.toHaveTextContent(/database connection states|earlier checks/i)
 })

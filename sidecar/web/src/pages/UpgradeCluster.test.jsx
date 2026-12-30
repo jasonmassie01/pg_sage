@@ -5,6 +5,7 @@ import { UpgradePage } from './UpgradePage'
 afterEach(() => vi.unstubAllGlobals())
 
 const known = { state: 'known', items: [] }
+const endpoint = '/api/v1/databases/shop/upgrade-brief?method='
 const pass = {
   status: 'pass', incomplete: false, reason: 'No incompatible defaults.',
   databases_required: 1, databases_checked_for_routines: 1,
@@ -242,12 +243,12 @@ it('ignores a stale blocker summary on an incomplete saved plan', async () => {
 
 it('does not turn a destination comparison into source coverage', async () => {
   const fetch = await show({ cluster_settings: pass }, async () => Response.json({
-    ...base, target_database: 'clone', cluster_settings: gap,
+    ...base, method: 'pg_upgrade', target_database: 'clone', cluster_settings: gap,
   }))
   fireEvent.change(screen.getByRole('combobox', { name: /compare extensions/i }),
     { target: { value: 'clone' } })
   await screen.findByLabelText('Target version')
-  expect(fetch.mock.calls[1][0]).toContain('target_database=clone')
+  expect(fetch.mock.calls[1][0]).toBe(endpoint + 'pg_upgrade&target_database=clone')
   expect(scope()).toHaveTextContent(/1 of 3 databases/)
   noClearance()
 })
@@ -258,10 +259,10 @@ it('drops the prior scope while a different major loads', async () => {
   const fetch = await show({ source: { major: 17 }, cluster_settings: blocked }, () => pending)
   expect(scope()).toHaveTextContent(/block this upgrade/i)
   fireEvent.change(screen.getByLabelText('Target version'), { target: { value: '18' } })
-  expect(fetch.mock.calls[1][0]).toContain('target_major=18')
+  expect(fetch.mock.calls[1][0]).toBe(endpoint + 'pg_upgrade&target_major=18')
   expect(document.body).not.toHaveTextContent('escape_string_warning')
   await act(async () => finish(Response.json({
-    ...base, source: { major: 17 }, target: { major: 18 },
+    ...base, method: 'pg_upgrade', source: { major: 17 }, target: { major: 18 },
   })))
   expect(await screen.findByLabelText('Target version')).toHaveValue('18')
   expect(document.body).toHaveTextContent('Nothing found that blocks it.')
@@ -269,7 +270,13 @@ it('drops the prior scope while a different major loads', async () => {
 })
 
 it.each(['logical', 'blue_green'])('keeps %s outside this pg_upgrade check', async method => {
-  await show({ method })
+  const fetch = await show({}, async () => Response.json({ ...base, method }))
+  expect(scope()).toBeVisible()
+  const picker = screen.getByRole('combobox', { name: 'Upgrade method' })
+  fireEvent.change(picker, { target: { value: method } })
+  expect(await screen.findByLabelText('Target version')).toHaveValue('19')
+  expect(picker).toHaveValue(method)
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([endpoint + 'pg_upgrade', endpoint + method])
   expect(document.body).toHaveTextContent('Nothing found that blocks it.')
   expect(document.body).not.toHaveTextContent(/settings across the server/i)
 })

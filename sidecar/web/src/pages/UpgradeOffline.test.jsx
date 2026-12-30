@@ -17,8 +17,9 @@ const local = {
   },
 }
 
-async function show(fields) {
+async function show(fields, next) {
   const request = vi.fn().mockResolvedValueOnce(Response.json({ ...local, ...fields }))
+  if (next) request.mockResolvedValueOnce(Response.json({ ...local, ...next }))
   vi.stubGlobal('fetch', request)
   render(<UpgradePage database="orders" databases={[{ name: 'orders' }]} />)
   await screen.findByLabelText('Target version')
@@ -48,7 +49,20 @@ it.each([
   { source: { major: 13 } }, { method: 'logical' },
   { source: { major: 17 }, target: { major: 18 } },
 ])('omits local copy directions outside their scope %j', async fields => {
-  await show(fields)
+  if (fields.method || fields.target) {
+    const request = await show({ source: fields.source ?? local.source }, fields)
+    expect(screen.getByText('Check an isolated copy')).toBeVisible()
+    const name = fields.method ? 'Upgrade method' : 'Target version'
+    const value = fields.method ?? String(fields.target.major)
+    fireEvent.change(screen.getByRole('combobox', { name }), { target: { value } })
+    expect(await screen.findByLabelText('Target version')).toHaveValue(fields.method ? '19' : '18')
+    const endpoint = '/api/v1/databases/orders/upgrade-brief?method='
+    const choice = fields.method ?? 'pg_upgrade&target_major=18'
+    const expected = [endpoint + 'pg_upgrade', endpoint + choice]
+    expect(request.mock.calls.map(([url]) => url)).toEqual(expected)
+  } else {
+    await show(fields)
+  }
   expect(document.body).not.toHaveTextContent('pg_sage upgrade-copy')
   expect(screen.queryByText('Check an isolated copy')).toBeNull()
 })

@@ -141,7 +141,7 @@ func rehearsalDetail(b Brief) string {
 		"refresh statistics and compare your ten most used queries before proceeding."
 	if b.Method != PGUpgrade || b.Target.Major != 19 ||
 		b.Source.Major < 14 || b.Source.Major > 18 {
-		return base
+		return "Upgrade the copy, refresh its statistics, and compare your ten most used queries."
 	}
 	detail := base + " " + strings.Join(rehearsalChecks19(), " ")
 	if b.Settings == nil {
@@ -178,6 +178,10 @@ func resolutionDetail(b Brief, choices []extensionChoice) string {
 			detail = network19Action + " " + detail
 		}
 	}
+	if c := b.Settings; c != nil && c.Status == Warn && c.Reason != "" &&
+		(b.Target.Major < 19 || startupReview(c.Rows)) {
+		detail = strings.TrimSuffix(detail, ".") + ". " + c.Reason
+	}
 	if c := b.ClusterSettings; c != nil && (c.Status != Pass || !c.complete()) {
 		detail = strings.TrimSuffix(detail, ".") + ". " + c.Reason
 	}
@@ -197,6 +201,18 @@ func resolutionDetail(b Brief, choices []extensionChoice) string {
 		}
 	}
 	return detail
+}
+
+// Keep startup evidence in preflight. Lock capacity belongs in rehearsal.
+func startupReview(rows []Row) bool {
+	startup := false
+	for _, row := range rows {
+		if row["name"] == lockCapacity {
+			return false
+		}
+		startup = startup || row["source"] == "configuration file" || row["source"] == "command line"
+	}
+	return startup
 }
 
 // The catalog displays quote_ident(datname). An unquoted session label
@@ -299,10 +315,11 @@ func blockerDetail(s BlockerSection, choices []extensionChoice) string {
 		parts = append(parts, title+" ("+blockerCount(bl, choices)+")")
 	}
 	if len(s.Unknown) > 0 {
+		first := "Checks incomplete. " + s.Reason
 		if len(parts) == 0 {
-			return s.Reason
+			return first
 		}
-		return s.Reason + " Resolve " + strings.Join(parts, ", ") + "."
+		return first + " Resolve " + strings.Join(parts, ", ") + "."
 	}
 	if len(parts) > 0 {
 		return named(parts)

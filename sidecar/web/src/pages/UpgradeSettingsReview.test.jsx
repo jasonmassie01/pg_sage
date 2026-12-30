@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { UpgradePage } from './UpgradePage'
+import { verified19 } from './upgradeEvidence.fixture'
 
 const inPlace = 'pg_upgrade'
 const title = 'Settings the target removed or renamed'
@@ -21,7 +22,8 @@ const inherited = 'This connection inherited escape_string_warning, ' +
 const restore = 'Stored settings can stop pg_upgrade during restore even if its check succeeds.'
 const launch = 'Copying the old configuration can prevent startup.'
 const known = { state: 'known', items: [] }
-const clear = /nothing found that blocks it|no blockers found/i
+const clear = /nothing found that blocks it|no (?:confirmed )?blockers|rehearse the upgrade/i
+const reviewOnly = 'No confirmed blockers. Review the settings before copying them.'
 const passText = /no incompatible settings|settings.{0,12}\b(?:pass|compatible|all clear)/i
 const old = /Clean Stage|standard_conforming_strings|reset the override|during restore/i
 
@@ -171,9 +173,13 @@ function unresolved() {
   expect(document.body).not.toHaveTextContent(passText)
 }
 
-function advisory(view) {
+function advisory(view, summary) {
   expect(view.all).toMatch(/\b(?:warn(?:ing)?|review|needs attention)\b/i)
-  expect(view.all).not.toMatch(/during restore|blocks this upgrade|confirmed blocker/i)
+  if (summary) expect(blockers()).toHaveTextContent(summary)
+  const rest = summary ? view.all.replace(summary, '') : view.all
+  expect(rest).not.toMatch(/during restore|blocks (?:this upgrade|restore)/i)
+  expect(rest).not.toMatch(/(?:confirmed|\d+) blocker/i)
+  expect(blockers()).not.toHaveTextContent(title)
   expect(steps()).not.toHaveTextContent(/U6 .+\(\d+\)/)
 }
 
@@ -219,7 +225,7 @@ async function transfer(method, rows) {
   const result = readings()
   for (const r of rows) evidence(result, r, rows.filter(other => other !== r))
   expect(result.all).not.toMatch(passText)
-  advisory(result)
+  advisory(result, reviewOnly)
 }
 
 it('S04 keeps database and routine warnings visible for logical replication', async () => {
@@ -297,31 +303,39 @@ it('S11 preserves the restore blocker when the file check is incomplete', async 
 })
 
 it('S12 distinguishes an observed empty check from an unread one', async () => {
-  await show(brief(pass))
+  await show({ ...verified19, ...brief(pass) })
   const { all } = readings()
   expect(all).toMatch(passText)
   expect(all).not.toMatch(/not checked|incomplete|during restore|prevent startup/i)
-  expect(blockers()).toHaveTextContent(clear)
-  expect(steps()).toHaveTextContent(clear)
+  expect(blockers()).toHaveTextContent('The checks for shop found no blockers.')
+  expect(steps()).toHaveTextContent('Rehearse the upgrade on a full copy.')
 })
+
+function missingSettings() {
+  expect(blockers()).toHaveTextContent('The settings check is incomplete.')
+  expect(screen.getByRole('button', { name: 'Run a new check' })).toBeEnabled()
+  expect(steps()).toHaveTextContent('Resolve the issues above and run the checks again.')
+  expect(steps()).not.toHaveTextContent(/\bU6\b/)
+  expect(document.body).not.toHaveTextContent(clear)
+  expect(document.body).not.toHaveTextContent(passText)
+}
 
 it('S13 leaves an older brief without settings usable and makes no check claim', async () => {
   await show(brief())
-  expect(blockers()).toHaveTextContent(clear)
-  expect(steps()).toHaveTextContent(clear)
-  expect(document.body).not.toHaveTextContent(passText)
-  expect(document.body).not.toHaveTextContent(/not checked|incomplete|verify U6/i)
+  missingSettings()
+  expect(blockers()).not.toHaveTextContent(title)
+  expect(document.body).not.toHaveTextContent(/not checked|verify U6|during restore/i)
 })
 
 it('S14 retains the historical U6 blocker when detailed settings are absent', async () => {
   const body = brief(risk('block', [fn]))
   delete body.settings
   await show(body)
+  missingSettings()
+  expect(blockers()).toHaveTextContent(title)
+  expect(blockers()).toHaveTextContent(body.blockers.items[0].reason)
   expect(blockers()).toHaveTextContent(restore)
-  expect(steps()).toHaveTextContent('U6 ' + title)
   expect(document.body).not.toHaveTextContent(fn.object)
-  expect(document.body).not.toHaveTextContent(clear)
-  expect(document.body).not.toHaveTextContent(passText)
 })
 
 it('S15 keeps another blocker and an unrelated gap alongside a settings warning', async () => {
@@ -389,7 +403,7 @@ it('S18 replaces a restore risk with an earlier target rename', async () => {
   const result = readings()
   evidence(result, prior)
   expect(result.all).not.toMatch(old)
-  advisory(result)
+  advisory(result, reviewOnly)
 })
 
 it('S19 hides previous evidence on a failed source change and retries that source', async () => {

@@ -40,6 +40,7 @@ async function show(fields, next) {
   vi.stubGlobal('fetch', fetch)
   render(<UpgradePage database="shop" databases={[{ name: 'shop' }]} />)
   await screen.findByLabelText('Target version')
+  return fetch
 }
 
 function noClearance() {
@@ -306,7 +307,14 @@ it('removes the sample on an earlier target even if a stale field survives', asy
 })
 
 it.each(['logical', 'blue_green'])('ignores a stray object payload for %s', async method => {
-  await show({ method, pg19_objects: casts })
+  const fetch = await show({ pg19_objects: casts }, { method, pg19_objects: casts })
+  expect(objects()).toHaveTextContent('uuid to bytea')
+  const picker = screen.getByRole('combobox', { name: 'Upgrade method' })
+  fireEvent.change(picker, { target: { value: method } })
+  expect(await screen.findByLabelText('Target version')).toHaveValue('19')
+  expect(picker).toHaveValue(method)
+  const endpoint = '/api/v1/databases/shop/upgrade-brief?method='
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([endpoint + 'pg_upgrade', endpoint + method])
   expect(document.body).not.toHaveTextContent('uuid to bytea')
   expect(document.body).toHaveTextContent('Nothing found that blocks it.')
 })

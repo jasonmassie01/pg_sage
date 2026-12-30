@@ -17,7 +17,11 @@ func TestCopyEncodingCatalog(t *testing.T) {
 	t.Run("SQL_ASCII", func(t *testing.T) { checkRawCatalog(t, raw) })
 	if raw.major <= 18 {
 		t.Run("MULE_INTERNAL", func(t *testing.T) {
-			d := newDB(t, "ENCODING 'MULE_INTERNAL'"+locale)
+			// Shared statement texts outlive DROP DATABASE. UTF8 readers cannot
+			// convert even the first version query recorded from a MULE session.
+			opts := "ENCODING 'MULE_INTERNAL'" + locale
+			d := newDBWithParams(t, raw.cfg.ConnString(), opts,
+				map[string]string{"pg_stat_statements.track": "none"})
 			checkRawCatalog(t, d)
 			checkMuleRoutine(t, d)
 		})
@@ -67,6 +71,19 @@ func checkRawCatalog(t *testing.T, d liveDB) {
 	t.Run("startup", func(t *testing.T) { checkEncodingFiles(t, q) })
 }
 
+func requireMuleIsolation(t *testing.T, ctx context.Context, tx pgx.Tx) {
+	t.Helper()
+	const sql = Tag + `SELECT current_setting('server_encoding'),
+		current_setting('pg_stat_statements.track')`
+	var encoding, tracking string
+	if err := tx.QueryRow(ctx, sql).Scan(&encoding, &tracking); err != nil {
+		t.Fatalf("check MULE session isolation: %v", err)
+	}
+	if encoding != "MULE_INTERNAL" || tracking != "none" {
+		t.Fatalf("encoding/tracking = %q/%q, want MULE_INTERNAL/none", encoding, tracking)
+	}
+}
+
 // These are constant fixture statements in a disposable database. The first
 // snapshot remains open while a second connection adds an unreadable name.
 func checkMuleRoutine(t *testing.T, d liveDB) {
@@ -74,6 +91,7 @@ func checkMuleRoutine(t *testing.T, d liveDB) {
 	d.exec(t, Tag+toBytes, Tag+`CREATE FUNCTION public."Order Case"(integer)
 		RETURNS int LANGUAGE sql SET standard_conforming_strings = off AS 'SELECT 42'`)
 	before, _ := currentCatalog(t, d)
+	requireMuleIsolation(t, d.ctx, before)
 	got, err := ReadCopyChecks(d.ctx, before, d.major)
 	requireCopyEvidence(t, got, err, [4]int{0, 1, 1, 0})
 	requireCopySetting(t, got[1], "routine", `public."Order Case"(integer)`, stringMode)
@@ -82,6 +100,7 @@ func checkMuleRoutine(t *testing.T, d liveDB) {
 		"SET standard_conforming_strings = off AS 'SELECT 42'"
 	d.exec(t, Tag+raw)
 	after, _ := currentCatalog(t, d)
+	requireMuleIsolation(t, d.ctx, after)
 	got, err = ReadCopyChecks(d.ctx, after, d.major)
 	if err != nil || len(got) != 4 || got[0].Status != Pass || got[3].Status != Pass ||
 		got[1].Status != Unknown || !got[1].Incomplete || got[1].Reason == "" ||

@@ -34,7 +34,8 @@ const clean = {
   checklist: [{ step: 'resolve_blockers', order: 1, title: 'Resolve the blockers',
     owner: 'operator', detail: 'No blockers found.' }],
 }
-const first = { ...clean, target: { major: 18 } }
+const earlier = { ...clean, target: { major: 18 } }
+const default18 = { ...earlier, newest_major: 18 }
 const comparison = { ...clean, target_database: 'copy' }
 const blocked = {
   ...comparison,
@@ -44,9 +45,14 @@ const blocked = {
     reason: 'Review source database "original_database" at OID 5 before upgrading.',
   },
 }
-const base = '/api/v1/databases/shop/upgrade-brief'
-const pinned = base + '?target_major=19&target_database=copy'
-const replies = [{ json: first }, { json: clean }, { json: comparison }]
+const path = '/api/v1/databases/shop/upgrade-brief'
+const base = path + '?method=pg_upgrade'
+const selected18 = base + '&target_major=18'
+const selected19 = base + '&target_major=19'
+const pinned = selected19 + '&target_database=copy'
+const choices = [base, selected18, selected19, pinned]
+const versions = [{ json: clean }, { json: earlier }, { json: clean }]
+const replies = [...versions, { json: comparison }]
 const scope = () => screen.getByRole('combobox', { name: 'Database scope' })
 const version = () => screen.getByLabelText('Target version')
 const target = () => screen.getByRole('combobox', { name: /compare extensions/i })
@@ -74,7 +80,7 @@ async function open(polls, reports = replies, linked = false, start = initial) {
     '/api/v1/auth/me': { json: { role: 'viewer', id: 1 } },
     '/api/v1/databases': [start, ...polls],
     '/api/v1/inbox/count': { json: { total: 0 } },
-    [base]: reports,
+    [path]: reports,
     '/api/v1/databases/copy/upgrade-brief': { json: { ...clean, requested_database: 'copy' } },
   })
   render(<App />)
@@ -91,13 +97,19 @@ async function open(polls, reports = replies, linked = false, start = initial) {
   expect(briefs()).toEqual([base])
 }
 
-async function compare(explicit = true) {
-  if (explicit) {
+async function compare(major = '19') {
+  expect(version()).toHaveValue('19')
+  fireEvent.change(version(), { target: { value: '18' } })
+  await tick()
+  expect(version()).toHaveValue('18')
+  if (major === '19') {
     fireEvent.change(version(), { target: { value: '19' } })
     await tick()
+    expect(version()).toHaveValue('19')
   }
   fireEvent.change(target(), { target: { value: 'copy' } })
   await tick()
+  if (major === '19') expect(briefs()).toEqual(choices)
 }
 
 function noClearance() {
@@ -109,9 +121,9 @@ it('requires the operator to choose a sole former comparison before using it as 
     await open([inventory(copy)])
     await compare()
     expect(target()).toHaveValue('copy')
-    expect(briefs()).toHaveLength(3)
+    expect(briefs()).toEqual(choices)
     await tick(30000)
-    expect(briefs()).toHaveLength(3)
+    expect(briefs()).toEqual(choices)
     expect(scope()).toHaveValue('all')
     expect(document.body).toHaveTextContent(/shop.*(?:no longer|unavailable|not listed)/i)
     expect(screen.queryByLabelText('Target version')).toBeNull()
@@ -119,8 +131,11 @@ it('requires the operator to choose a sole former comparison before using it as 
     fireEvent.change(scope(), { target: { value: 'copy' } })
     await tick()
     expect(scope()).toHaveValue('copy')
-    expect(briefs().at(-1)).toBe('/api/v1/databases/copy/upgrade-brief')
-    expect(briefs()).toHaveLength(4)
+    expect(briefs()).toEqual(choices)
+    expect(document.body).toHaveTextContent(/choose what to open for this database/i)
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    await tick()
+    expect(briefs()).toEqual([...choices, '/api/v1/databases/copy/upgrade-brief?method=pg_upgrade'])
     expect(document.body).toHaveTextContent('Plan an upgrade of copy')
   })
 
@@ -136,7 +151,7 @@ it('keeps the linked source, explicit major and comparison through a malformed i
     expect(document.body).toHaveTextContent(/inventory unavailable/i)
     noClearance()
     await tick(30000)
-    expect(briefs()).toEqual([base, base + '?target_major=19', pinned, pinned])
+    expect(briefs()).toEqual([...choices, pinned])
     expect(target()).toHaveValue('copy')
     expect(version()).toHaveValue('19')
     expect(document.body).toHaveTextContent('original_database')
@@ -157,19 +172,19 @@ it.each([
   noClearance()
   await tick(30000)
   noClearance()
-  expect(briefs()).toHaveLength(4)
+  expect(briefs()).toEqual([...choices, pinned])
   expect(briefs().at(-1)).toBe(pinned)
   expect(document.body).toHaveTextContent(/checking|refreshing/i)
   await act(async () => { finish({ json: comparison }) })
   expect(document.body).toHaveTextContent(/the checks for shop found no blockers/i)
   expect(document.body).toHaveTextContent(/rehearse the upgrade on a full copy/i)
   await tick(30000)
-  expect(briefs()).toHaveLength(4)
+  expect(briefs()).toEqual([...choices, pinned])
 })
 
 it('keeps a known blocker historical on a failed recovery read', async () => {
   const failed = { status: 503, json: { error: 'Brief interrupted' } }
-  await open([outage, initial], [...replies.slice(0, 2), { json: blocked }, failed])
+  await open([outage, initial], [...versions, { json: blocked }, failed])
   await compare()
   await tick(30000)
   expect(document.body).toHaveTextContent('original_database')
@@ -181,15 +196,14 @@ it('keeps a known blocker historical on a failed recovery read', async () => {
   noClearance()
 })
 
-it('pins a displayed default for comparison, retry and deliberate standalone checks', async () => {
-  const matched = { ...first, target_database: 'copy' }
+it('pins a selected major for comparison, retry and deliberate standalone checks', async () => {
+  const matched = { ...earlier, target_database: 'copy' }
   await open([inventory(shop)], [
-    { json: first }, { json: comparison }, { json: matched }, { json: first },
+    { json: clean }, { json: earlier }, { json: comparison }, { json: matched }, { json: earlier },
   ])
-  expect(version()).toHaveValue('18')
-  await compare(false)
-  const url = base + '?target_major=18&target_database=copy'
-  expect(briefs()).toEqual([base, url])
+  await compare('18')
+  const url = selected18 + '&target_database=copy'
+  expect(briefs()).toEqual([base, selected18, url])
   expect(document.body).toHaveTextContent(/did not match/i)
   noClearance()
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
@@ -199,7 +213,7 @@ it('pins a displayed default for comparison, retry and deliberate standalone che
   await tick(30000)
   fireEvent.click(screen.getByRole('button', { name: /without comparison/i }))
   await tick()
-  expect(briefs().at(-1)).toBe(base + '?target_major=18')
+  expect(briefs()).toEqual([base, selected18, url, url, selected18])
   expect(version()).toHaveValue('18')
 })
 
@@ -228,9 +242,9 @@ it.each([
   expect(document.body).toHaveTextContent(/inventory unavailable/i)
   expect(document.body).not.toHaveTextContent(/shop runs Postgres/i)
   noClearance()
-  expect(briefs()).toHaveLength(3)
+  expect(briefs()).toEqual(choices)
   await tick(30000)
-  expect(briefs()).toEqual([base, base + '?target_major=19', pinned, pinned])
+  expect(briefs()).toEqual([...choices, pinned])
   expect(version()).toHaveValue('19')
   expect(target()).toHaveValue('copy')
   expect(target()).toBeEnabled()
@@ -256,19 +270,19 @@ it.each(replacements)('rechecks a new %s registration with the same name and IDs
     await open([stable, next], [...replies, () => pending], true, registered)
     await compare()
     await tick(30000)
-    expect(briefs()).toEqual([base, base + '?target_major=19', pinned])
+    expect(briefs()).toEqual(choices)
     expect(document.body).toHaveTextContent(/the checks for shop found no blockers/i)
     expect(document.body).not.toHaveTextContent(/inventory unavailable/i)
     await tick(30000)
     noClearance()
-    expect(briefs()).toEqual([base, base + '?target_major=19', pinned, pinned])
+    expect(briefs()).toEqual([...choices, pinned])
     expect(document.body).toHaveTextContent(/checking shop/i)
     await act(async () => { finish({ json: blocked }) })
     expect(version()).toHaveValue('19')
     expect(target()).toHaveValue('copy')
     expect(document.body).toHaveTextContent('original_database')
     await tick(30000)
-    expect(briefs()).toHaveLength(4)
+    expect(briefs()).toEqual([...choices, pinned])
     expect(document.body).toHaveTextContent('original_database')
   })
 
@@ -276,7 +290,7 @@ it.each(replacements)('discards late clearance after the %s registration changes
   async (_, next) => {
     let finish
     const pending = new Promise(resolve => { finish = resolve })
-    const reports = [...replies.slice(0, 2), () => pending, { json: blocked }]
+    const reports = [...versions, () => pending, { json: blocked }]
     await open([next], reports, true, stable)
     // Start the brief just before the fleet poll, well before the brief timeout.
     await tick(29000)
@@ -285,7 +299,7 @@ it.each(replacements)('discards late clearance after the %s registration changes
     expect(signal.aborted).toBe(false)
     await tick(1000)
     expect(signal.aborted).toBe(true)
-    expect(briefs()).toEqual([base, base + '?target_major=19', pinned, pinned])
+    expect(briefs()).toEqual([...choices, pinned])
     expect(document.body).toHaveTextContent('original_database')
     await act(async () => { finish({ json: comparison }) })
     expect(document.body).toHaveTextContent('original_database')
@@ -302,12 +316,12 @@ it.each([
   await open([unrelated, next], [...replies, () => pending])
   await compare()
   await tick(30000)
-  expect(briefs()).toHaveLength(3)
+  expect(briefs()).toEqual(choices)
   expect(target()).toHaveValue('copy')
   expect(document.body).toHaveTextContent(/the checks for shop found no blockers/i)
   await tick(30000)
   noClearance()
-  expect(briefs()).toHaveLength(4)
+  expect(briefs()).toEqual([...choices, pinned])
   expect(briefs().at(-1)).toBe(pinned)
   expect(document.body).not.toHaveTextContent(/shop runs Postgres/i)
   await act(async () => { finish({ json: blocked }) })
@@ -315,7 +329,7 @@ it.each([
   expect(version()).toHaveValue('19')
   expect(document.body).toHaveTextContent('original_database')
   await tick(30000)
-  expect(briefs()).toHaveLength(4)
+  expect(briefs()).toEqual([...choices, pinned])
 })
 
 it('does not restore another source member’s evidence after a replacement check fails',
@@ -323,7 +337,7 @@ it('does not restore another source member’s evidence after a replacement chec
     const failed = { status: 503, json: { error: 'Member unavailable' } }
     const changed = inventory({ ...shop, id: 8 })
     const prior = { ...blocked, target_database: undefined }
-    await open([changed], [{ json: prior }, failed, { json: first }])
+    await open([changed], [{ json: prior }, failed, { json: default18 }])
     expect(document.body).toHaveTextContent('original_database')
     await tick(30000)
     expect(briefs()).toEqual([base, base])
@@ -341,13 +355,13 @@ it('drops a pending comparison reply when its database is replaced under the sam
     let finish
     const pending = new Promise(resolve => { finish = resolve })
     await open([inventory(shop, { ...copy, id: 9 })],
-      [...replies.slice(0, 2), () => pending, { json: comparison }])
+      [...versions, () => pending, { json: comparison }])
     await compare()
     const firstRead = fetch.mock.calls.find(([url]) => url === pinned)
     expect(firstRead[1].signal.aborted).toBe(false)
     await tick(30000)
     expect(firstRead[1].signal.aborted).toBe(true)
-    expect(briefs()).toEqual([base, base + '?target_major=19', pinned, pinned])
+    expect(briefs()).toEqual([...choices, pinned])
     await act(async () => { finish({ json: blocked }) })
     expect(document.body).not.toHaveTextContent('original_database')
     expect(document.body).toHaveTextContent(/the checks for shop found no blockers/i)
@@ -357,10 +371,11 @@ it.each([
   [20, 19], [17, 19], [16, 19], [18, 38],
 ])('rejects an unselectable target %i with newest major %i', async (major, newest_major) => {
   const invalid = { ...clean, newest_major, target: { major } }
-  await open([], [{ json: invalid }, { json: first }])
+  await open([], [{ json: invalid }, { json: default18 }])
   expect(document.body).toHaveTextContent(/did not match/i)
   expect(screen.queryByLabelText('Target version')).toBeNull()
-  expect(screen.queryByRole('combobox', { name: /compare extensions/i })).toBeNull()
+  expect(target()).toHaveValue('')
+  expect(screen.queryByRole('heading', { name: 'What blocks it' })).toBeNull()
   noClearance()
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
   await tick()
@@ -384,7 +399,7 @@ it.each([
     expect(document.body).not.toHaveTextContent(message)
     await tick(30000)
     expect(document.body).not.toHaveTextContent(message)
-    await act(async () => { finish({ json: first }) })
+    await act(async () => { finish({ json: default18 }) })
     expect(version()).toHaveValue('18')
     expect(document.body).not.toHaveTextContent(message)
   })

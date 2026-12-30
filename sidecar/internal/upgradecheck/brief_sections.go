@@ -125,7 +125,7 @@ func verificationReason(rep Report, keys []string) string {
 	var missing []string
 	for _, key := range keys {
 		c, ok := rep.Check(key)
-		if !ok {
+		if !ok || key == objects19Key || key == clusterSettingsKey {
 			missing = append(missing, unknownCheckNames([]string{key}))
 			continue
 		}

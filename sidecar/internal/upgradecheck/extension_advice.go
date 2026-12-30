@@ -81,8 +81,8 @@ func (f *briefFacts) choices(src int, t Target) []extensionChoice {
 			c.Path = "Azure blocks this in-place upgrade. Verify dependencies and retained " +
 				"state. " + strings.TrimPrefix(c.Path, "carried: ")
 		}
-		c.Blocker = c.issues&(restricted|noInstallation) != 0 ||
-			(f.comparison == "" && c.issues&unavailable != 0)
+		c.Blocker = c.issues&restricted != 0 ||
+			(f.comparison == "" && c.issues&(unavailable|noInstallation) != 0)
 		if f.comparison != "" && !c.Blocker && c.issues&unavailable != 0 && c.detail == "" {
 			c.Path = "Missing on the comparison member. Verify deployment availability."
 		}
@@ -259,6 +259,7 @@ func extensionSection(rep Report, f briefFacts, choices []extensionChoice) Exten
 		out.Items = append(out.Items, item.ExtensionStep)
 		active = active || item.issues&activeMismatch != 0
 		missing = missing || (u2.Incomplete && !item.Blocker && f.available != nil &&
+			item.issues&(foundPath|noUpdatePath|noDefault|noInstallation) == 0 &&
 			!slices.Contains(item.TargetVersions, item.InstalledVersion))
 	}
 	if active {

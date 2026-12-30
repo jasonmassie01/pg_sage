@@ -1,12 +1,14 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { UpgradePage } from './UpgradePage'
+import { verified19 } from './upgradeEvidence.fixture'
 
 const lock = 'max_locks_per_transaction'
 const file = { source: 'configuration file', setting: '' }
 const command = { source: 'command line', setting: '96' }
 const physical = 'pg_upgrade'
 const clear = 'no blockers found'
+const rehearse = 'Rehearse the upgrade on a full copy.'
 const title = 'Stored settings to fix before restore'
 const restore = 'Remove or replace escape_string_warning before pg_upgrade restores the defaults.'
 const warning = 'The old ' + lock + ' may leave less lock space on PostgreSQL 19.'
@@ -142,7 +144,8 @@ function checkSteps(data, count) {
     expect(items[i]).toBeVisible()
     if (step.step !== 'post_upgrade') expect(items[i]).toHaveTextContent(step.title)
     expect(items[i]).toHaveTextContent(step.owner === 'operator' ? 'You' : step.owner)
-    expect(items[i]).toHaveTextContent(step.detail)
+    const cleared = step.step === 'resolve_blockers' && step.detail === clear
+    expect(items[i]).toHaveTextContent(cleared ? rehearse : step.detail)
   })
   expect(panel.textContent.split(lock)).toHaveLength(count + 1)
   expect(items[4]).toHaveTextContent('pg_column_compression')
@@ -169,8 +172,13 @@ async function accepted(data, count = 1) {
     expect(panel).toHaveTextContent('Incomplete: U6')
     expect(panel).not.toHaveTextContent('Not checked: U6')
   }
-  if (item || data.settings.incomplete) expect(document.body).not.toHaveTextContent(/no blockers/i)
-  else expect(panel).toHaveTextContent(/nothing found that blocks it/i)
+  if (item || data.settings.incomplete) {
+    expect(document.body).not.toHaveTextContent(/no (?:confirmed )?blockers/i)
+    expect(document.body).not.toHaveTextContent(rehearse)
+  } else {
+    expect(panel).toHaveTextContent('The checks for shop found no blockers.')
+    expect(panel).not.toHaveTextContent(/incomplete|could not verify/i)
+  }
   expect(panel).not.toHaveTextContent(lock)
   checkRows(data.settings)
   checkSteps(data, count)
@@ -189,9 +197,9 @@ async function rejected(data) {
 }
 
 it.each([
-  ['L01 shows a redacted file warning on PG14', { major: 14 }],
+  ['L01 shows a redacted file warning on PG14', { major: 14, evidence: verified19 }],
   ['L02 shows the old command line default on PG15', {
-    major: 15, locks: [{ ...command, setting: '64' }], rehearsal: alternative,
+    major: 15, evidence: verified19, locks: [{ ...command, setting: '64' }], rehearsal: alternative,
   }],
   ['L03 retains a higher PG16 command value through a check gap', {
     major: 16, locks: [{ ...command, setting: '512' }], gap: true,
@@ -203,8 +211,8 @@ it.each([
     risks: 67, locks: [file, command], gap: true, rehearsal: alternative,
   }],
   ['L06 counts one PG18 blocker beside one lock observation', { risks: 1 }],
-])('%s', async (_title, options) => {
-  await accepted(plan(options))
+])('%s', async (_title, { evidence, ...options }) => {
+  await accepted({ ...evidence, ...plan(options) })
 })
 
 it('L07 preserves an implicit older plan with 50 stored settings and no lock advice', async () => {

@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { UpgradePage } from './UpgradePage'
+import { verified19 } from './upgradeEvidence.fixture'
 
 const physical = 'pg_upgrade'
 const logical = 'logical'
@@ -10,10 +11,11 @@ const version = 'Target version'
 const comparison = 'Compare extensions with a database at that version'
 const known = { state: 'known', items: [] }
 const clear = 'no blockers found'
-const assurance = /nothing found that blocks it|no blockers found/i
+const assurance = /nothing found that blocks it|no blockers found|found no blockers/i
 const gap = 'The publication inventory is incomplete. Repeat the check on a fresh copy.'
-const passed = 'Every checked table has a usable row identity.'
-const noKey = /(no|without|missing|lacks?) (a )?primary key|primary key (is )?(absent|missing)/i
+const passed = 'No replica identity issue found on the tables checked.'
+const noKey =
+  /(no|without|missing|lacks?) (a )?(usable )?primary key|primary key (is )?(absent|missing)/i
 const update = {
   table: 'public.parcels', replica_identity: 'full',
   cause: 'UPDATE publication column list omits the tracking number.',
@@ -51,6 +53,10 @@ function report(mode, rows, incomplete = false) {
       order: 1, step: 'resolve_blockers', owner: 'operator', title: 'Resolve the blockers', detail,
     }],
   }
+}
+
+function observed(rows) {
+  return { ...verified19, ...report(physical, rows) }
 }
 
 afterEach(() => {
@@ -92,8 +98,10 @@ function openPlanner() {
 async function load(body) {
   const page = openPlanner()
   if (body.method !== physical) {
-    await page.take(physical).reply(report(physical, []))
+    await page.take(physical).reply(observed([]))
     expect(document.body).toHaveTextContent(passed)
+    expect(section('What blocks it')).toHaveTextContent('The checks for shop found no blockers.')
+    expect(section('Steps')).toHaveTextContent('Rehearse the upgrade on a full copy.')
     choose(method, body.method)
   }
   await page.take(body.method).reply(body)
@@ -152,16 +160,19 @@ async function reject(body) {
 }
 
 it('C01 warns about the UPDATE column list on FULL without blocking pg_upgrade', async () => {
-  const body = report(physical, [update])
+  const body = observed([update])
   await load(body)
   full(update)
   expect(document.body).toHaveTextContent(body.replica_identity.reason)
   expect(document.body).toHaveTextContent(/saved as revision 74/i)
   expect(document.body).not.toHaveTextContent(noKey)
-  expect(section('What blocks it')).toHaveTextContent(assurance)
+  const summary = 'No confirmed blockers. Review publisher writes before copying.'
+  expect(section('What blocks it')).toHaveTextContent(summary)
   expect(section('What blocks it')).not.toHaveTextContent(body.replica_identity.reason)
-  expect(section('Steps')).toHaveTextContent(clear)
-  expect(section('Steps')).not.toHaveTextContent(/\bU1\b/)
+  const action = 'Test the affected publisher writes on a copy before cutover.'
+  expect(section('Steps')).toHaveTextContent(action)
+  expect(section('Steps')).not.toHaveTextContent(/U1\b/)
+  expect(document.body).not.toHaveTextContent(assurance)
 })
 
 it('C02 blocks logical replication with the DELETE column list reason on FULL', async () => {
@@ -188,20 +199,22 @@ it('C04 binds two FULL causes and both older modes to distinct tables', async ()
   blocked(body)
   expect(full(update)).not.toContain(other.cause)
   expect(full(other)).not.toContain(update.cause)
-  expect(rowText(plain)).toMatch(/default.*no primary key/i)
+  expect(rowText(plain)).toMatch(/default.*no usable primary key/i)
   expect(rowText(empty)).toMatch(/nothing.*disabled/i)
+  expect(rowText(empty)).not.toMatch(/primary key/i)
   for (const row of [plain, empty]) expect(rowText(row)).not.toMatch(/full|column list|route_code/i)
 })
 
 it('C05 clears FULL evidence on older rows and a legacy brief with no details', async () => {
-  const page = await load(report(physical, [update]))
+  const page = await load(observed([update]))
   full(update)
   choose(method, logical)
   const old = report(logical, [plain, empty])
   await page.take(logical).reply(old)
   blocked(old)
-  expect(rowText(plain)).toMatch(/default.*no primary key/i)
+  expect(rowText(plain)).toMatch(/default.*no usable primary key/i)
   expect(rowText(empty)).toMatch(/nothing.*disabled/i)
+  expect(rowText(empty)).not.toMatch(/primary key/i)
   expect(document.body).not.toHaveTextContent(update.cause)
   choose(method, blue)
   const legacy = report(blue, [plain])
@@ -225,7 +238,7 @@ it('C06 keeps the unread inventory warning beside a confirmed FULL blocker', asy
 })
 
 it('C07 replaces FULL with unknown guidance after an unread inventory', async () => {
-  const page = await load(report(physical, [update]))
+  const page = await load(observed([update]))
   full(update)
   choose(method, blue)
   const missing = report(blue, [], true)
@@ -270,7 +283,7 @@ it('C14 rejects a clear first step beside a confirmed FULL blocker', async () =>
 })
 
 it('C15 retries the same comparison and replaces the prior FULL cause', async () => {
-  const page = await load(report(physical, [update]))
+  const page = await load(observed([update]))
   full(update)
   choose(version, '18')
   const old = { ...report(physical, [removal]), target: { major: 18 } }
@@ -297,7 +310,7 @@ it('C15 retries the same comparison and replaces the prior FULL cause', async ()
 })
 
 it('C16 ignores a late FULL cause for the same table after a method change', async () => {
-  const page = await load(report(physical, [update]))
+  const page = await load(observed([update]))
   full(update)
   choose(method, logical)
   const late = page.take(logical)

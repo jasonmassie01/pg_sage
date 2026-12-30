@@ -1,15 +1,15 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { UpgradePage } from './UpgradePage'
+import { verified19 } from './upgradeEvidence.fixture'
 
 const inPlace = 'pg_upgrade'
 const title = 'Tables without a primary key or replica identity'
 const known = { state: 'known', items: [] }
-const clear = /nothing found that blocks it|no blockers found/i
+const clear = /nothing found that blocks it|no blockers found|found no blockers/i
 const saved = /\bsaved\b.{0,24}\b428\b/i
 const plain = { table: 'audit."Open Shift"', replica_identity: 'default' }
 const disabled = { table: 'audit."Open  Shift"', replica_identity: 'nothing' }
-const noKey = /(no|without|missing|lacks?) (a )?primary key|primary key (is )?(absent|missing)/i
 const gap = 'Some publisher tables could not be read. Repeat the inventory on a fresh copy.'
 const pass = {
   id: 'U1', title, status: 'pass', total: 0, rows: [],
@@ -53,13 +53,17 @@ function brief(check, method = inPlace, settings) {
   return {
     requested_database: 'shop', database: 'warehouse', method,
     source: { major: 18, version_num: 180004 }, target: { major: 19 }, newest_major: 19,
-    blockers, settings, replica_identity: check,
+    blockers, ...(settings && { settings }), replica_identity: check,
     extension_path: known, slot_plan: known, collation_reindex: known, query_time_share: known,
     brief_id: 428, stored: true, stored_at: '2026-12-01T18:00:00Z',
     checklist: [{
       order: 1, step: 'resolve_blockers', owner: 'operator', title: 'Resolve the blockers', detail,
     }],
   }
+}
+
+function observed(check) {
+  return { ...verified19, ...brief(check) }
 }
 
 afterEach(() => {
@@ -144,10 +148,23 @@ function evidence(body) {
     expect(matches.length, row.table).toBeGreaterThan(0)
     // The generic U1 title lists both cases. Only row-specific explanations count.
     const detail = matches.join(' ').replaceAll(title, '').replaceAll(check.reason, '')
-    if (row.replica_identity === 'default') expect(detail).toMatch(noKey)
-    else expect(detail).not.toMatch(noKey)
+    if (row.replica_identity === 'default') {
+      expect(detail).toMatch(/DEFAULT.*No usable primary key/i)
+    } else {
+      expect(detail).toMatch(/NOTHING.*Row identity disabled/i)
+      expect(detail).not.toMatch(/primary key/i)
+    }
   }
   return all
+}
+
+function review(body) {
+  const summary = 'No confirmed blockers. Review publisher writes before copying.'
+  expect(blockers()).toHaveTextContent(summary)
+  expect(blockers()).not.toHaveTextContent(body.replica_identity.reason)
+  expect(steps()).toHaveTextContent('Test the affected publisher writes on a copy before cutover.')
+  expect(steps()).not.toHaveTextContent(/U1\b/)
+  expect(document.body).not.toHaveTextContent(clear)
 }
 
 function blocked(body) {
@@ -174,13 +191,10 @@ async function reject(body) {
 }
 
 it('P01 pairs names differing by one space with the correct mode and warning', async () => {
-  const body = brief(finding('warn', [plain, disabled]))
+  const body = observed(finding('warn', [plain, disabled]))
   await load(body)
   expect(evidence(body)).toMatch(saved)
-  expect(blockers()).toHaveTextContent(clear)
-  expect(blockers()).not.toHaveTextContent(body.replica_identity.reason)
-  expect(steps()).toHaveTextContent(clear)
-  expect(steps()).not.toHaveTextContent(/\bU1\b/)
+  review(body)
 })
 
 it('P02 shows explicit NOTHING as a logical blocker without assuming a missing key', async () => {
@@ -203,7 +217,9 @@ it('P04 keeps a settings blocker separate from an in-place replication warning',
   expect(blockers()).toHaveTextContent(setting.reason)
   expect(blockers()).not.toHaveTextContent(body.replica_identity.reason)
   expect(steps()).toHaveTextContent(body.checklist[0].detail)
-  expect(steps()).not.toHaveTextContent(/\bU1\b/)
+  expect(steps()).toHaveTextContent('Test the affected publisher writes on a copy before cutover.')
+  expect(steps()).not.toHaveTextContent(/U1\b/)
+  expect(document.body).not.toHaveTextContent(clear)
 })
 
 it('P05 reports 50 shown out of 53 and keeps exactly the supplied names', async () => {
@@ -240,18 +256,21 @@ it('P08 preserves the failed read reason with zero rows and no incomplete flag',
   expect(visible().all).toContain(reason)
 })
 
-it('P09 shows an observed empty check and preserves the clear first step', async () => {
-  await load(brief(pass))
+it('P09 shows an observed empty check and directs rehearsal of a full copy', async () => {
+  await load(observed(pass))
   expect(visible().all).toContain(pass.reason)
-  expect(blockers()).toHaveTextContent(clear)
-  expect(steps()).toHaveTextContent(clear)
+  expect(blockers()).toHaveTextContent('The checks for shop found no blockers.')
+  expect(steps()).toHaveTextContent('Rehearse the upgrade on a full copy.')
   expect(document.body).not.toHaveTextContent(/verify U1|not checked: U1/i)
 })
 
 it('P10 leaves an older receipt and U6 usable without claiming U1 passed', async () => {
-  await load(brief(undefined, inPlace, setting))
+  const body = brief(undefined, inPlace, setting)
+  await load(body)
   expect(blockers()).toHaveTextContent(setting.reason)
-  expect(steps()).toHaveTextContent(/\bU6\b/)
+  const first = within(steps()).getByRole('listitem')
+  expect(first).toBeVisible()
+  expect(first).toHaveTextContent('U6 ' + setting.title + ' (1)')
   const { all } = visible()
   expect(all).toMatch(saved)
   expect(all).toContain(setting.rows[0].object)
@@ -271,21 +290,23 @@ it('P11 keeps a legacy logical blocker even when the details were never supplied
 })
 
 it('P12 clears old names on reselect and ignores an out of order blocker', async () => {
-  const before = brief(finding('warn', [plain]))
+  const before = observed(finding('warn', [plain]))
   const page = await load(before)
   evidence(before)
+  review(before)
   const late = page.choose('logical')
   expect(screen.getByRole('status')).toBeVisible()
   expect(visible().all).not.toContain(plain.table)
   const fresh = page.choose(inPlace)
   expect(screen.getByRole('status')).toBeVisible()
   expect(visible().all).not.toContain(plain.table)
-  const after = brief(finding('warn', [{ ...plain, table: disabled.table }]))
+  const after = observed(finding('warn', [{ ...plain, table: disabled.table }]))
   await fresh.reply(after)
   expect(evidence(after)).not.toContain(plain.table)
+  review(after)
   await late.reply(brief(finding('block', [plain]), 'logical'))
   expect(evidence(after)).not.toContain(plain.table)
-  expect(blockers()).toHaveTextContent(clear)
+  review(after)
   expect(page.queue).toHaveLength(0)
 })
 

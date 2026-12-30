@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { act, cleanup, render, screen, within } from '@testing-library/react'
 import { UpgradePage } from './UpgradePage'
+import { verified19 } from './upgradeEvidence.fixture'
 import { consistentSettings } from './UpgradeSettingsCheck'
 
 const setting = 'max_locks_per_transaction'
@@ -83,7 +84,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-async function show(data) {
+async function show(data, first = data.checklist[0].detail) {
   const reply = vi.fn().mockResolvedValue(Response.json(data))
   vi.stubGlobal('fetch', reply)
   await act(async () => {
@@ -97,7 +98,7 @@ async function show(data) {
   const box = screen.getByRole('heading', { name: 'Steps' }).parentElement
   const list = within(box).getAllByRole('listitem')
   expect(list).toHaveLength(7)
-  expect(list[0]).toHaveTextContent(data.checklist[0].detail)
+  expect(list[0]).toHaveTextContent(first)
   expect(list[4]).toHaveTextContent(data.checklist[4].detail)
   return list
 }
@@ -404,18 +405,15 @@ function withCluster(sample = cluster, advice = false) {
   return data
 }
 
-function warningOnly() {
-  const data = withCluster()
+it('G01 shows a lost cluster default without a restore action', async () => {
+  const data = { ...verified19, ...withCluster() }
   data.settings = {
     ...data.settings, status: 'warn', reason: transferNote, rows: [cluster], total: 1,
   }
   data.blockers = { state: 'known', items: [], summary: 'no blockers found' }
   data.checklist[0].detail = 'no blockers found'
-  return data
-}
-
-it('G01 shows a lost cluster default without a restore action', async () => {
-  const list = await show(warningOnly())
+  const list = await show(data, 'Rehearse the upgrade on a full copy.')
+  expect(screen.getByText(/The checks for shop found no blockers\./)).toBeVisible()
   expect(list[0]).not.toHaveTextContent('U6')
   expect(screen.getByText('all roles and databases')).toBeVisible()
   expect(screen.getByText('work_mem')).toBeVisible()

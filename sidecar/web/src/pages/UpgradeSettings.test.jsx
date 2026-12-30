@@ -33,6 +33,7 @@ const base = {
   ],
 }
 const retry = { name: /run a new check/i }
+const endpoint = '/api/v1/databases/shop/upgrade-brief?method=pg_upgrade'
 
 async function show(settings, other = {}, next) {
   const request = vi.fn().mockResolvedValueOnce(Response.json({ ...base, settings, ...other }))
@@ -112,7 +113,13 @@ it('keeps both gaps and one retry when the object check is also old', async () =
 })
 
 it('also suppresses stale checklist advice outside the PG19 physical path', async () => {
-  await show(mixed, { target: { major: 18 }, source: { major: 14 } })
+  const source = { major: 14 }
+  const request = await show(pass, { source }, async () => Response.json({
+    ...base, source, target: { major: 18 }, settings: mixed,
+  }))
+  fireEvent.change(screen.getByLabelText('Target version'), { target: { value: '18' } })
+  expect(await screen.findByLabelText('Target version')).toHaveValue('18')
+  expect(request.mock.calls.map(([url]) => url)).toEqual([endpoint, endpoint + '&target_major=18'])
   expect(document.body).toHaveTextContent(routine.object)
   expect(document.body).not.toHaveTextContent(/database connection states/i)
   requireReview()
@@ -135,7 +142,7 @@ it('rechecks once and clears the mixed result only after new evidence arrives', 
   expect(run).toBeDisabled()
   fireEvent.click(run)
   expect(request).toHaveBeenCalledTimes(2)
-  expect(request.mock.calls[1][0]).toBe('/api/v1/databases/shop/upgrade-brief')
+  expect(request.mock.calls.map(([url]) => url)).toEqual([endpoint, endpoint])
   expect(document.body).not.toHaveTextContent(/no blockers|rehearse the upgrade/i)
   await act(async () => finish(Response.json({ ...base, settings: pass })))
   expect(screen.queryByRole('button', retry)).toBeNull()

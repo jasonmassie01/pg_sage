@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { UpgradePage } from './UpgradePage'
+import { verified19 } from './upgradeEvidence.fixture'
 
 const inPlace = 'pg_upgrade'
 const logical = 'logical'
@@ -16,7 +17,7 @@ const split = '1 blocked, 1 more to review'
 const refusal = 'no fresh installation available. Obtain a compatible package before copying'
 const warning = 'prepare a compatible installation before copying. ' +
   "The target offers 1.8 and defaults to 1.8. A source column needs this extension's type"
-const clear = /nothing found that blocks it|no blockers found/i
+const clear = /nothing found that blocks it|no blockers found|found no blockers/i
 const known = { state: 'known', items: [] }
 const first = {
   order: 1, step: 'resolve_blockers', title: 'Resolve the blockers', owner: 'operator',
@@ -32,6 +33,11 @@ function brief(mode = inPlace, major = 19, member = '', source = 'shop') {
     extension_path: known, slot_plan: known, collation_reindex: known,
     checklist: [{ ...first, detail: 'no blockers found' }],
   }
+}
+
+function checked(major = 19, member = '', source = 'shop') {
+  const evidence = major === 19 ? verified19 : { settings: verified19.settings }
+  return { ...evidence, ...brief(inPlace, major, member, source) }
 }
 
 function mixed(mode, major = 19, member = 'peer19') {
@@ -118,6 +124,14 @@ function controls(mode, major, member) {
   expect(choice(peer)).toHaveValue(member)
 }
 
+function expectClear(major = 19, source = 'shop') {
+  const verdict = major === 19
+    ? `The checks for ${source} found no blockers.` : 'Nothing found that blocks it.'
+  const step = major === 19 ? 'Rehearse the upgrade on a full copy.' : 'no blockers found'
+  expect(section('What blocks it')).toHaveTextContent(verdict)
+  expect(section('Steps')).toHaveTextContent(step)
+}
+
 function hiddenReport() {
   for (const name of ['What blocks it', 'What needs care', 'Steps']) {
     expect(screen.queryByRole('heading', { name })).toBeNull()
@@ -175,8 +189,8 @@ async function paired(major = 19) {
   const member = 'peer' + major
   pick(peer, member)
   await request(page, inPlace, major === 18 ? 18 : '', member)
-    .reply(brief(inPlace, major, member))
-  expect(section('Steps')).toHaveTextContent('no blockers found')
+    .reply(checked(major, member))
+  expectClear(major)
   return page
 }
 
@@ -194,9 +208,9 @@ it('U01 offers three methods and starts in place without a peer', async () => {
 
 it('U02 accepts an omitted method on the legacy default only', async () => {
   const page = openPage()
-  await page.take().reply({ ...brief(), method: undefined })
+  await page.take().reply({ ...checked(), method: undefined })
   controls(inPlace, 19, '')
-  expect(section('Steps')).toHaveTextContent('no blockers found')
+  expectClear()
 })
 
 it.each([
@@ -274,9 +288,9 @@ it('U23 resets every choice after a mismatched reply', async () => {
   await request(page, blue, 18, 'peer18').reply(mixed(logical, 18, 'peer18'))
   rejected()
   click('Reset choices')
-  await request(page, inPlace).reply(brief())
+  await request(page, inPlace).reply(checked())
   controls(inPlace, 19, '')
-  expect(section('Steps')).toHaveTextContent('no blockers found')
+  expectClear()
   expect(page.requests).toHaveLength(0)
 })
 
@@ -304,11 +318,11 @@ it('U25 starts fresh on a new source while an old comparison is pending', async 
   page.rerender(view('orders'))
   hiddenReport()
   expect(late.init.signal.aborted).toBe(true)
-  await request(page, inPlace, '', '', 'orders').reply(brief(inPlace, 19, '', 'orders'))
+  await request(page, inPlace, '', '', 'orders').reply(checked(19, '', 'orders'))
   await late.reply(mixed(logical, 18, 'peer18'))
   controls(inPlace, 19, '')
   expect(screen.getByRole('heading', { name: 'Plan an upgrade of orders' })).toBeVisible()
-  expect(section('Steps')).toHaveTextContent('no blockers found')
+  expectClear(19, 'orders')
   expect(document.body).not.toHaveTextContent(/astra_patch|hstore/)
   expect(screen.queryByRole('alert')).toBeNull()
 })
@@ -355,9 +369,9 @@ it('U28 clears receiver advice on return to an in-place comparison', async () =>
   checkMixed()
   pick(method, inPlace)
   hiddenReport()
-  await request(page, inPlace, 18, 'peer18').reply(brief(inPlace, 18, 'peer18'))
+  await request(page, inPlace, 18, 'peer18').reply(checked(18, 'peer18'))
   controls(inPlace, 18, 'peer18')
-  expect(section('Steps')).toHaveTextContent('no blockers found')
+  expectClear(18)
   expect(document.body).not.toHaveTextContent(/source column|Blocks this upgrade|1 blocked/)
 })
 
