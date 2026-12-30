@@ -1231,7 +1231,13 @@ jobs:
         run: |
           status=0
           url=postgres://postgres:postgres@127.0.0.1:5435/postgres?sslmode=disable
-          SAGE_TEST_DATABASE_URL=$url SAGE_TEST_PSS_SMALL_URL=$url             go test ./internal/pgaudit ./internal/agentguard/broker -race -count=1             -timeout 600s -json             -run '^(TestRealPGAuditCorrelation|TestRealPGAuditTaggedLongAction|TestActivityReportsDeallocAndFallsBack)$'             > ../agent-audit.json || status=$?
+          agent_tests='^(TestRealPGAuditCorrelation|TestRealPGAuditTaggedLongAction|'
+          agent_tests+='TestActivityReportsDeallocAndFallsBack)$'
+          SAGE_TEST_DATABASE_URL=$url SAGE_TEST_PSS_SMALL_URL=$url \
+            go test -p 1 ./internal/agentguard/broker ./internal/pgaudit -race -count=1 \
+            -timeout 600s -json \
+            -run "$agent_tests" \
+            > ../agent-audit.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../agent-audit.json
           exit $status
 
