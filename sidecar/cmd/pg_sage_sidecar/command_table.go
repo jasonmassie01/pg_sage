@@ -27,6 +27,7 @@ func commandTable() map[string]commandFunc {
 			return runVerifierBacktestCommand(context.Background(), a, out, errOut)
 		},
 		lintMigrationSubcommand: runLintCLI,
+		upgradeCopyCommand:      func(a []string) int { return runCopy(a, out, errOut) },
 	}
 	for _, name := range []string{"history", ledgerSubcommand, publishSubcommand} {
 		cmds[name] = func(a []string) int { return runTelemetryDSNSubcommand(name, a) }

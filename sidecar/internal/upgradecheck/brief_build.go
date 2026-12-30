@@ -20,11 +20,14 @@ type briefFacts struct {
 	installedErr   error
 	installedTotal int
 	comparison     string
-	active         map[string]string
 	// available is the target member's versions per extension; nil is
 	// unknown, with availableWhy.
 	available    map[string][]string
 	availableWhy string
+	offers       map[string]extensionOffer
+	pathErr      error
+	typeErr      error
+	schemaErr    error
 	reindex      []ReindexStep
 	reindexTotal int
 	reindexErr   error
@@ -176,18 +179,13 @@ func targetVersions(ctx context.Context, in input, installed []extension) (
 			"PostgreSQL " + strconv.Itoa(in.target.Major) + "; pg_sage does not guess " +
 			"what the target ships"
 	}
-	active := map[string]string{}
-	available, major, err := readAvailable(ctx, in.opts.TargetDB, in.opts.timeout(),
-		installed, active)
+	available, major, err := readAvailable(ctx, in, installed)
 	if err != nil {
 		return nil, "the target database could not be read: " + err.Error()
 	}
 	if major != in.target.Major {
 		return nil, fmt.Sprintf("target_database %s runs PostgreSQL %d, not the target %d",
 			in.opts.TargetDatabase, major, in.target.Major)
-	}
-	if in.opts.brief != nil && (in.target.Method == Logical || in.target.Method == BlueGreen) {
-		in.opts.brief.active = active
 	}
 	return available, ""
 }
@@ -209,5 +207,9 @@ func memberScope(in input) string {
 
 func (f *briefFacts) inventoryLimit() string {
 	return fmt.Sprintf("Only %d of %d source extensions were inspected. "+
-		"Verify the remaining extensions.", len(f.installed), f.installedTotal)
+		"Verify the remaining extensions.", len(f.comparedExtensions()), f.inventoryTotal())
+}
+
+func (f *briefFacts) inventoryTotal() int {
+	return max(f.installedTotal, len(f.installed))
 }

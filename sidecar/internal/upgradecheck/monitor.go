@@ -141,8 +141,9 @@ func (m *Monitor) detectLocked(ctx context.Context) (
 		return nil, nil, 0, err
 	}
 	m.lastRun, m.evaluated = now, []string{Category}
-	observed := make([]string, 0, len(rep.Checks))
-	for _, c := range rep.Checks {
+	checks := rep.observedChecks()
+	observed := make([]string, 0, len(checks))
+	for _, c := range checks {
 		observed = append(observed, checkIdentityKey(rep, c.ID))
 	}
 	return Findings(rep), map[string][]string{Category: observed}, 0, nil

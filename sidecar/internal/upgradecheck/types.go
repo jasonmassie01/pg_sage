@@ -141,11 +141,24 @@ type Check struct {
 	SQLState string `json:"sqlstate,omitempty"`
 	// Incomplete flags a gap alongside any risks that were positively observed.
 	Incomplete bool `json:"incomplete,omitempty"`
+	// Saved results from older checks cannot confirm this PG19 prerequisite.
+	DatabaseStateChecked bool `json:"database_state_checked,omitempty"`
+	DatabaseOIDChecked   bool `json:"database_oid_checked,omitempty"`
 	// The live brief composer separates missing catalog evidence from
 	// a complete list of objects whose behavior remains unverified.
 	inventoryGap bool
+	// A later stop must still end a live scan if SQLState holds the first failure.
+	interrupted bool
+	// Only a completed local routine read contributes to cluster coverage.
+	routinesRead bool
 	// Skipped names the arms that do not apply here, with why.
 	Skipped []string `json:"skipped,omitempty"`
+	// A mixed U6 has extra server advice in the raw report. Keep the
+	// restore remedy and its exact count for the brief built in this run.
+	restore *Blocker
+	// Working facts for this report only. No comparison with rendered names.
+	defaultsUnread bool
+	verifyLockFile bool
 }
 
 // Report is one run's checks, in U1..U7 order.
@@ -157,10 +170,16 @@ type Report struct {
 	TargetDatabase   string    `json:"target_database,omitempty"`
 	CheckedAt        time.Time `json:"checked_at"`
 	Checks           []Check   `json:"checks"`
+	PG19Objects      *Check    `json:"pg19_objects,omitempty"`
+	// ClusterSettings is separate from the seven local finding identities.
+	ClusterSettings *ClusterSettings `json:"cluster_settings,omitempty"`
 }
 
 // Check returns the check with id.
 func (r Report) Check(id string) (Check, bool) {
+	if id == objects19Key && r.PG19Objects != nil {
+		return *r.PG19Objects, true
+	}
 	for _, c := range r.Checks {
 		if c.ID == id {
 			return c, true

@@ -81,8 +81,11 @@ func TestPG19BoundsUnknownSearchExpressions(t *testing.T) {
 	c, b := truthTextBrief(t, d)
 	re := parseTextReviews(t, b)
 	if d.major < 15 {
-		if c.Status != Pass || len(re.Review) != 0 {
-			t.Fatalf("unexpected libc-only text review: %+v %+v", c, re)
+		// A materialized soundex result can go stale even without a provider change.
+		if c.Status != Warn || !c.Incomplete || c.Total != 1 || re.Count != 1 ||
+			len(re.Review) != 1 || re.Review[0].Name != "public.phonetic" ||
+			re.Review[0].Kind != "materialized view" {
+			t.Fatalf("expected only the soundex review on libc: %+v %+v", c, re)
 		}
 		return
 	}

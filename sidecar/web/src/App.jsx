@@ -9,6 +9,7 @@ import { useTimeZoneMode } from './lib/time'
 import { resolveSelectedDB } from './lib/selectedDatabase'
 import { queryDetailParams, queryScopeHash } from './lib/workload'
 import { checkup, databaseLinkIssue } from './lib/databaseLink'
+import { aliasProblem } from './pages/databases/databaseAlias'
 import { readPref, writePref } from './lib/storage'
 import { TimeRangeProvider } from './context/TimeRangeContext'
 import { CommandPalette } from './components/CommandPalette'
@@ -20,6 +21,16 @@ import { signOut } from './pages/users/signOut'
 import { renderRoute } from './routeRender'
 import { canonicalRoute, routeParameters } from './routes'
 import { ForcedPasswordChange } from './pages/users/ForcedPasswordChange'
+
+function savedNavigation(setRoute) {
+  return {
+    openSavedUpgrade: link => window.location.replace(link),
+    replaceSavedUpgrade: link => withNavigation(() => {
+      window.history.replaceState(window.history.state, '', link)
+      setRoute(getRoute())
+    }),
+  }
+}
 
 // getRoute returns the current hash route. An old path (an alias) is
 // replaced in place by its new home, keeping the query, so Back skips it
@@ -33,6 +44,48 @@ function getRoute() {
     window.history.replaceState(window.history.state, '', `#${canonical}`)
   }
   return scopedReviewRoute(canonical)
+}
+
+// Go encodes a nil member slice as null. A malformed response cannot confirm removal.
+function inventoryRows(data, upgrading) {
+  const rows = data?.databases
+  if (rows === null) return []
+  if (!Array.isArray(rows)) return
+  const names = new Set()
+  for (const db of rows) {
+    if (typeof db?.name !== 'string' || !db.name) return
+    if (!upgrading) continue
+    // A comparison needs one unambiguous member per alias before either picker changes.
+    if (aliasProblem(db.name) || names.has(db.name)) return
+    names.add(db.name)
+    const id = db.id ?? db.database_id
+    if (id != null && (!Number.isSafeInteger(id) || id < 0)) return
+    if (db.database_id != null && db.database_id !== id) return
+    const key = db.registration_key
+    if (key != null && (typeof key !== 'string' || !key.trim())) return
+  }
+  return rows
+}
+
+// Keep a confirmed plan mounted during a failed inventory poll. UpgradePage
+// disables the choices and withholds clearance until a fresh read succeeds.
+function usePlanLinkIssue(route, source, inventory, issue) {
+  const [confirmed, setConfirmed] = useState(null)
+  const key = route && JSON.stringify([route, source])
+  const interrupted = !inventory || ['offline', 'missing', 'loading'].includes(issue)
+  const retained = key && key === confirmed && interrupted && issue !== 'invalid'
+  const visible = !issue && inventory?.some(row => row.name === source)
+  const next = (visible || retained) ? key : null
+  if (next !== confirmed) setConfirmed(next)
+  return retained ? null : issue
+}
+
+// A comparison must never become the upgrade source just because it is the last member.
+function upgradeScope(selected, linked, inventory) {
+  const source = linked || selected
+  if (!inventory) return { database: source === selected ? source : 'all' }
+  if (source === 'all' || inventory.some(db => db.name === source)) return { database: source }
+  return { database: 'all', notice: `${source} is no longer listed as an upgrade source.` }
 }
 
 // Grade chips use ?db=. Normalize internally so the page and the header always
@@ -148,13 +201,19 @@ export default function App({ reloadPage = () => window.location.reload() }) {
   // A rejected query must not change the database for the next task.
   const linkedDatabase = queryTarget
     ? queryTarget.queryid && queryTarget.database : routeParams.get('database')
+  const routePath = route.split('?')[0]
+  const upgrading = routePath === '/advanced/upgrade'
+  const databaseInventory = inventoryRows(fleetData, upgrading)
+  const linkedRows = upgrading ? databaseInventory : fleetData?.databases
+  const pageIssue = usePlanLinkIssue(upgrading && appUser ? route : null,
+    linkedDatabase || selectedDB, databaseInventory, linkIssue)
   // A visible linked database becomes the scope; a link to one the user
   // cannot see falls back to all databases (ux-10b).
   useEffect(() => {
-    if (!linkedDatabase || linkIssue || !Array.isArray(fleetData?.databases)) return
-    const visible = fleetData.databases.some(db => db.name === linkedDatabase)
+    if (!linkedDatabase || linkIssue || !Array.isArray(linkedRows)) return
+    const visible = linkedRows.some(db => db.name === linkedDatabase)
     setSelectedDB(visible ? linkedDatabase : 'all')
-  }, [linkedDatabase, fleetData, linkIssue])
+  }, [linkedDatabase, linkedRows, linkIssue])
 
   useEffect(() => {
     const handler = () => {
@@ -196,8 +255,6 @@ export default function App({ reloadPage = () => window.location.reload() }) {
 
   if (!authChecked) return null
 
-  // Hash routes may carry a query (e.g. #/profile?linked=1); match on path.
-  const routePath = route.split('?')[0]
   const platformManaged = authMode === 'databricks_app'
 
   if (!user) {
@@ -233,14 +290,9 @@ export default function App({ reloadPage = () => window.location.reload() }) {
       onChanged={() => setUser({ ...user, must_change_password: false })} /></>
   }
 
-  // Go may encode an empty slice as null; keep that distinct from an inventory
-  // that has not loaded yet so a stale stored scope cannot open a missing DB.
-  const databaseInventory = fleetData?.databases === null ? []
-    : Array.isArray(fleetData?.databases)
-      && fleetData.databases.every(db => typeof db?.name === 'string' && db.name)
-      ? fleetData.databases : undefined
   const databases = databaseInventory || []
-  const inventoryError = fleetError || (fleetData && databaseInventory === undefined
+  const received = fleetData || (upgrading && fleetUpdatedAt != null)
+  const inventoryError = fleetError || (received && databaseInventory === undefined
     ? new Error('Invalid database inventory response') : null)
   const linkedCase = routeParams.get('case')
   const linkedTag = (routeParams.get('tag') || '').trim()
@@ -250,11 +302,12 @@ export default function App({ reloadPage = () => window.location.reload() }) {
   const hiddenLink = Boolean(linkedDatabase) && databaseInventory !== undefined && !linkKnown
   // A tag scope (ux-10b) is the fleet narrowed by a tag; a database link wins.
   const scopeTag = linkedDatabase ? '' : linkedTag
-  const effectiveDB = scopeTag ? 'all' : resolveSelectedDB(
+  const upgrade = upgrading && upgradeScope(selectedDB, linkedDatabase, databaseInventory)
+  const effectiveDB = scopeTag ? 'all' : upgrade?.database || resolveSelectedDB(
     linkKnown ? linkedDatabase : linkedDatabase ? 'all' : selectedDB, databaseInventory)
   const fallback = linkIssue ? 'The link was not opened.' : 'Showing all databases.'
-  const scopeNotice = hiddenLink
-    ? `${linkedDatabase} is not a database you can see. ${fallback}` : ''
+  const scopeNotice = upgrade?.notice || (hiddenLink
+    ? `${linkedDatabase} is not a database you can see. ${fallback}` : '')
   function scopeHash(tag, name) {
     if (routePath === '/query') return queryScopeHash(route, effectiveDB, name, tag)
     const params = new URLSearchParams(routeParams)
@@ -297,8 +350,10 @@ export default function App({ reloadPage = () => window.location.reload() }) {
 
   const pageState = renderRoute(routePath, {
     route, database: effectiveDB, user, authMode, fleetQuery, fleetData, fleetLoading,
-    databases, databaseInventory, inventoryError, refetchFleet, selectDatabase, linkIssue,
+    databases, databaseInventory, inventoryError, refetchFleet, selectDatabase,
+    linkIssue: pageIssue,
     setSelectedDB, selectedDatabase, linkedCase, scopeTag,
+    ...savedNavigation(setRoute),
     // Do not infer fleet intent from singleton resolution or an unrecognized link.
     defaultInbox: route === '/' && selectedDB === 'all' && !authDegraded,
   })

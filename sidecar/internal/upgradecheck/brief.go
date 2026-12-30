@@ -221,8 +221,14 @@ type Brief struct {
 	ExtensionPath    ExtensionSection `json:"extension_path"`
 	SlotPlan         SlotSection      `json:"slot_plan"`
 	CollationReindex ReindexSection   `json:"collation_reindex"`
+	// ReplicaIdentity preserves named publisher risks, including warnings.
+	ReplicaIdentity *Check `json:"replica_identity,omitempty"`
 	// Settings retains U6 evidence, including warnings on earlier targets.
 	Settings *Check `json:"settings,omitempty"`
+	// Preserve the object sample and read gaps across brief history.
+	PG19Objects *Check `json:"pg19_objects,omitempty"`
+	// ClusterSettings records sibling defaults and missing routine checks.
+	ClusterSettings *ClusterSettings `json:"cluster_settings,omitempty"`
 	// TargetAvailability flags exploratory choices with no reported provider limit.
 	TargetAvailability string `json:"target_availability,omitempty"`
 	// QueryTime orders the post-upgrade ANALYZE (drill-02c).

@@ -1,6 +1,7 @@
 package upgradecheck
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 )
@@ -13,7 +14,11 @@ func textReviewAdvice(kind string) string {
 	case "partial index":
 		return "Compare index membership against a heap scan on the upgraded copy."
 	case "materialized view":
-		return "Compare stored rows with the defining query on an upgraded copy before refreshing."
+		return "On an upgraded copy, check upstream materialized views first. " +
+			"Compare each view with its defining query using freshly computed inputs."
+	case "partition key":
+		return "On an upgraded copy, compare query results with partition pruning on and off. " +
+			"Verify row routing before cutover."
 	case "generated column":
 		return "Compare stored values with the generation expression on an upgraded copy."
 	default:
@@ -60,18 +65,15 @@ func (re *ReindexSection) addDrift(c Check) {
 		if name == "" {
 			name = r["name"]
 		}
-		actual := r["actual"]
-		if actual == "" {
-			actual = "unavailable"
-		}
 		re.Drift = append(re.Drift, CollationDrift{Kind: r["kind"], Name: name,
-			Recorded: r["recorded"], Actual: actual})
+			Recorded: r["recorded"], Actual: cmp.Or(r["actual"], "unavailable")})
 	}
 	re.DriftTotal = max(len(re.Drift), c.Totals["database"]+c.Totals["collation"])
 }
 
 func (d CollationDrift) description() string {
-	return fmt.Sprintf("%s %s (recorded %s, actual %s)", d.Kind, d.Name, d.Recorded, d.Actual)
+	return fmt.Sprintf("%s %s (recorded %s, actual %s)", d.Kind, d.Name,
+		cmp.Or(d.Recorded, "unavailable"), cmp.Or(d.Actual, "unavailable"))
 }
 
 func (re ReindexSection) driftDetail() string {
@@ -82,7 +84,7 @@ func (re ReindexSection) driftDetail() string {
 	if len(names) == 0 {
 		return ""
 	}
-	count := "Check the changed collation."
+	count := "Check the collation versions."
 	if re.DriftTotal > 1 {
 		count = fmt.Sprintf("Check %d collation discrepancies.", re.DriftTotal)
 	}

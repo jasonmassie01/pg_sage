@@ -58,6 +58,33 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ci/ci-gate.mjs proof
 
+  operator-pair:
+    name: operator-pair (${{ matrix.pg }})
+    needs: [proof]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        pg: ["14", "15", "16", "17", "18", "19"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache: false
+      - name: Check operator readback on an isolated PostgreSQL pair
+        shell: bash
+        env:
+          PG_MAJOR: ${{ matrix.pg }}
+        run: bash scripts/ci/pg19/operator-pair.sh
+
   # Rehearse on the selected branch before its new workflows reach master.
   # Explicit dry_run is required and no publication permissions are inherited.
   archive-rehearsal:

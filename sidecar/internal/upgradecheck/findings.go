@@ -7,6 +7,19 @@ import (
 	"github.com/pg-sage/sidecar/internal/analyzer"
 )
 
+// Record each evaluated identity, including passes that can close an older
+// finding. Do not append to a shared report's backing array.
+func (r Report) observedChecks() []Check {
+	checks := r.Checks[:len(r.Checks):len(r.Checks)]
+	if r.PG19Objects != nil {
+		checks = append(checks, *r.PG19Objects)
+	}
+	if s := r.ClusterSettings; s != nil {
+		checks = append(checks, s.dailyCheck())
+	}
+	return checks
+}
+
 // Findings turns each check that does not pass into an upgrade_readiness
 // finding. A block is a warning (the upgrade would fail, nothing is down);
 // warn and unknown are info. The identifier names the source, target and
@@ -14,7 +27,7 @@ import (
 // No finding carries SQL: the case is advisory, pg_sage never acts on it.
 func Findings(r Report) []analyzer.Finding {
 	var out []analyzer.Finding
-	for _, c := range r.Checks {
+	for _, c := range r.observedChecks() {
 		if c.Status == Pass {
 			continue
 		}

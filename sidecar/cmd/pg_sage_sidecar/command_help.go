@@ -14,7 +14,7 @@ var commandGroups = []struct {
 	{"Start", []string{"run", doctorSubcommand, lintMigrationSubcommand, "reset-password", "key"}},
 	{"Everyday", []string{"status", planSubcommand, "approve", "apply", "explain", configSubcommand}},
 	{"For DBAs and scripts", []string{pressureSubcommand, ledgerSubcommand, "history", publishSubcommand,
-		evidenceSubcommand, "healthcheck"}},
+		evidenceSubcommand, upgradeCopyCommand, "healthcheck"}},
 	{"Test benches", []string{"bench", "vector-lab", verifierBacktestSubcommand}},
 }
 
@@ -90,6 +90,9 @@ func commandDistance(a, b string) int {
 }
 
 func printCommandHelp(w io.Writer, name string) int {
+	if name == upgradeCopyCommand {
+		return copyHelp(w)
+	}
 	usage := map[string]string{
 		"run":            "[--config FILE] [--pg-url URL | --meta-db URL] [--api-addr ADDRESS]",
 		"doctor":         "[--config FILE] [--pg-url URL] [--json] [--send-test]",

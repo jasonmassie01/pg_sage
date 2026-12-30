@@ -18,6 +18,11 @@ import (
 	"github.com/pg-sage/sidecar/internal/upgradecheck"
 )
 
+// GET /api/v1/databases/{db}/upgrade-brief/history?view=handoff&method=
+// lists the current major's saved steps. A revision selects the original
+// instructions. A separate path keeps old servers from building a plan
+// when the client intended only to read history.
+//
 // GET /api/v1/databases/{db}/upgrade-brief?target_major=&method=
 // &target_database= (drill-02a) builds the database's upgrade brief from
 // one read-only readiness run and stores it in the database's sage schema
@@ -29,6 +34,7 @@ import (
 // overlapping the fleet-mode "managed/{id}" routes.
 
 const upgradeBriefPath = "/api/v1/databases/{db}/upgrade-brief"
+const upgradeHistoryPath = upgradeBriefPath + "/history"
 
 type upgradeBriefDeps struct {
 	pool     func(database string) (*pgxpool.Pool, error)
@@ -68,7 +74,9 @@ func registerUpgradeBriefRoutes(mux *http.ServeMux, mgr *fleet.DatabaseManager,
 		},
 		build: upgradecheck.BuildBrief, store: upgradecheck.StoreBrief,
 		slots: make(chan struct{}, upgradeReadinessSlots)}
-	route(mux, "GET "+upgradeBriefPath, gateViewer, upgradeBriefHandler(deps))
+	handler := upgradeBriefHandler(deps)
+	route(mux, "GET "+upgradeBriefPath, gateViewer, handler)
+	route(mux, "GET "+upgradeHistoryPath, gateViewer, handler)
 }
 
 // UpgradeBriefMCP serves MCP upgrade_readiness with brief: true on
@@ -162,6 +170,11 @@ func upgradeBriefHandler(d upgradeBriefDeps) http.Handler {
 			deny(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		saved, err := parseSavedView(r)
+		if err != nil {
+			deny(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		if visible, scoped := visibleDatabasesFrom(r.Context()); scoped &&
 			!allowNamedRead(w, req.targetDatabase, visible) {
 			return
@@ -189,19 +202,28 @@ func upgradeBriefHandler(d upgradeBriefDeps) http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), upgradeReadinessBudget)
 		defer cancel()
-		// The facts read counts against the slot and the budget, like the run.
-		opts := d.options(ctx, req.database, pool)
-		opts.TargetDB, opts.TargetDatabase = member, req.targetDatabase
-		if member != nil {
-			opts.TargetProvider = d.provider(req.targetDatabase)
-		}
-		view, err := d.view(ctx, pool, req.database, req.target, opts)
-		if err != nil {
-			writeUpgradeReadiness(w, upgradecheck.Report{}, err)
+		if saved.enabled {
+			saved.respond(ctx, w, pool, req)
 			return
 		}
-		writeJSONStatus(w, http.StatusOK, view)
+		d.live(ctx, w, req, pool, member)
 	})
+}
+
+func (d upgradeBriefDeps) live(ctx context.Context, w http.ResponseWriter,
+	req upgradeReadinessQuery, pool, member *pgxpool.Pool) {
+	// The facts read counts against the slot and the budget, like the run.
+	opts := d.options(ctx, req.database, pool)
+	opts.TargetDB, opts.TargetDatabase = member, req.targetDatabase
+	if member != nil {
+		opts.TargetProvider = d.provider(req.targetDatabase)
+	}
+	view, err := d.view(ctx, pool, req.database, req.target, opts)
+	if err != nil {
+		writeUpgradeReadiness(w, upgradecheck.Report{}, err)
+		return
+	}
+	writeJSONStatus(w, http.StatusOK, view)
 }
 
 // view shows the current version when the server meets or exceeds the offered ceiling.

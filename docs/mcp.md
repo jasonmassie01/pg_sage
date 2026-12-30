@@ -760,6 +760,25 @@ With `brief: true` (`target_major` then optional) it returns the
 database's own sage schema only when it changed; the REST form is
 `GET /api/v1/databases/{db}/upgrade-brief`.
 
+For a `pg_upgrade` from 14–18 to 19, read
+[`cluster_settings`](findings.md#upgrade-settings) on both responses.
+Its `rows` contain only setting names and counts for incompatible defaults in
+other source databases. `defaults_complete` describes that read. Compare
+`databases_checked_for_routines` (0 or 1) with `databases_required` (including
+the connected database). If `databases_required` is null, the inventory failed.
+`target_database` compares extensions only. It cannot fill a gap on the source.
+
+Show a confirmed `block` first, then report any remaining checks. In the brief,
+`cluster_settings` can appear in both `blockers.items[].check` and
+`blockers.unknown_checks`. Treat `unknown`, `incomplete: true`, or a missing
+section on this upgrade path as unverified. Keep the seven local results separate.
+
+On that same path, read [`pg19_objects`](findings.md#objects-that-block-postgresql-19)
+on both responses. Use `totals` for counts by kind and `rows` for the bounded
+sample. Report shared identifiers as source OIDs. Cast and network evidence covers
+the connected database only. A confirmed conflict remains a blocker even if
+`incomplete` is true or the brief lists the same key under `unknown_checks`.
+
 ## Plans
 
 An agent can propose a multi-step plan and read plans; it can never approve one.

@@ -1630,7 +1630,7 @@ and config keys are in the [generated catalog](generated/finding-catalog.md).
 | <a id="incident"></a><a id="incident_open"></a><a id="incident_resolved"></a>`incident` | RCA | Incident-class rows; `incident_open` and `incident_resolved` mark an incident's state. |
 | <a id="migration_safety"></a>`migration_safety` | Migration advisor | A migration safety rule's finding on a DDL statement. |
 | <a id="plan_proposal"></a>`plan_proposal` | Change plan | An approved step cites a stored evidence pack. Only its plan can start the operation. |
-| <a id="upgrade_readiness"></a>`upgrade_readiness` | Upgrade readiness | A major-version upgrade check (U1-U7) that does not pass; see [Upgrade Readiness](#upgrade-readiness). |
+| <a id="upgrade_readiness"></a>`upgrade_readiness` | Upgrade | [Risks](#upgrade-readiness) |
 | <a id="post_upgrade"></a>`post_upgrade` | Upgrade readiness | A step of the plan pg_sage proposes after a major version upgrade: an `ANALYZE` of a table, or a `REINDEX INDEX CONCURRENTLY` of an index whose collation version changed; see [After the upgrade](#after-the-upgrade). |
 | <a id="post_upgrade_review"></a>`post_upgrade_review` | Upgrade readiness | Operator checks outside the [post-upgrade plan](#after-the-upgrade). No action is authorized. |
 | <a id="test_fixture_cleanup"></a>`test_fixture_cleanup` | Facts | A confirmed test-fixture fact's cleanup batch for an operator to review. pg_sage never drops a schema itself. |
@@ -1705,13 +1705,78 @@ finding resolves.
 | U2 | Installed extensions (not plpgsql) against `pg_available_extension_versions` on `target_database` | `block` when the target lacks one, `warn` when it lacks the installed version, `unknown` with the installed list when no `target_database` (a fleet member already at the target major) is named. |
 | U3 | This database's logical slots and subscriptions (`subconninfo` is never read) | `block` for `pg_upgrade` from below 17 with slots (they disappear); `warn` for subscriptions from below 17 and for `blue_green`/`logical`; `pass` for `pg_upgrade` from 17+. |
 | U4 | `data_checksums` | `block` when off and the target is 18+ via `pg_upgrade`: initialise with `initdb --no-data-checksums`, or run `pg_checksums --enable` offline first. |
-| U5 | `datcollversion` against `pg_database_collation_actual_version` (PG15+), ICU `collversion` against `pg_collation_actual_version`, and for an 18+ target on a non-libc database the GIN/GiST indexes on tsvector expressions or with `gin_trgm_ops`/`gist_trgm_ops` | `warn`: reindex them after the upgrade. Arms that do not apply are listed in `skipped` with the reason. |
-| U6 | Non-default settings (`pg_settings.source`, which managed providers expose) removed or renamed between the source and target: `stats_temp_directory` (15), `force_parallel_mode`, `vacuum_defer_cleanup_age`, `promote_trigger_file` (16), `old_snapshot_threshold`, `db_user_namespace` (17) | `warn`. |
+| U5 | [Collation and text](#collation-and-text) | Review version gaps and changed search behavior. |
+| U6 | [Settings affected by the upgrade](#upgrade-settings) | `block` or `warn` for risks. |
 | U7 | The provider's dated support table: the community end of life for `self-managed`, the RDS and Aurora standard-support calendars for `rds` and `aurora`; each row names its source URL and read date | `block` when the target is already out of support, `warn` when it leaves support within a year, `unknown` for a provider or major without a dated row, never `pass`. |
 
-A check that cannot read (for example permission denied) is `unknown` with
-its SQLSTATE; the other checks still run. All reads run in one read-only
-REPEATABLE READ transaction under a statement timeout.
+A failed read can leave a check `unknown`. Look for the SQLSTATE when available.
+An incomplete check can still report confirmed risks. The other checks continue.
+All reads run in one read-only REPEATABLE READ transaction under a statement timeout.
+
+### Collation and text
+
+U5 compares the database collation version on PostgreSQL 15+ and named ICU
+versions with the local library. For physical upgrades to 19 it also checks
+eligible named libc collations. Verify missing versions. Rebuild affected objects
+before recording a new version. PostgreSQL 14 has no database version field.
+See `skipped` for the limits of the scan.
+
+Search behavior can change on the way to 18 and again on the way to 19.
+Compare full-text, trigram and phonetic results on the upgraded copy. Review
+stored values and partition routing as well as affected indexes. Rebuilding
+an index cannot correct the text stored in a column. Check indirect dependencies
+and application-maintained text separately.
+
+For a physical move from self-managed 14–18 to 19, run
+[`upgrade-copy --runbook`](cli.md#include-the-rehearsal-plan) on the isolated copy.
+Its checksum check chooses a matching option for a fresh target. It cannot
+confirm how an existing target was initialized. Resolve U4 independently.
+
+### Upgrade settings
+
+U6 checks settings affected by the versions you cross. These include
+`stats_temp_directory` (15), `force_parallel_mode`, `vacuum_defer_cleanup_age` and
+`promote_trigger_file` (16), `old_snapshot_threshold` and `db_user_namespace` (17),
+and `io_workers` and `escape_string_warning` (19). A stored
+`standard_conforming_strings = off` can also stop a restore on 19.
+Review startup settings before copying them even when the restore can proceed.
+U6 shows which settings to fix and which sources it could not read.
+
+`pg_upgrade` moves every database. A default in another database can stop the
+restore even after a successful `pg_upgrade --check`. When upgrading 14–18 to 19 by
+`pg_upgrade` (the default), the report and the brief also include `cluster_settings`.
+The seven local checks keep their original identifiers. The daily review uses
+separate identifiers for `cluster_settings` and `pg19_objects`. Fixing a local
+setting clears that part of U6 even if another database still blocks the upgrade.
+
+- `status: block` means an incompatible default was found in another database. Fix
+  it before upgrading. `total` counts incompatible defaults, and `rows` groups them
+  by setting name with a count for each. One database can have several defaults.
+- `defaults_complete` says whether the check finished reading other databases'
+  defaults. Routines need a separate check in each database. The live check can
+  read them only in the connected database. For example, 1 of 3 means two
+  databases still need routine checks. Check each database on a full copy.
+- `incomplete: true` means some checks remain, even if a blocker is already known.
+  Without a confirmed blocker, incomplete coverage gives `status: unknown`.
+  A missing section in an older plan also leaves coverage unverified.
+- `status: pass` covers only these settings. Check U1–U7 in each source database
+  and rehearse the whole upgrade on a copy before scheduling the outage.
+
+### Objects that block PostgreSQL 19
+
+For a physical upgrade from 14–18 to 19, check `pg19_objects` alongside U1–U7.
+It can flag a restore failure even after a successful `pg_upgrade --check`.
+
+- In **each database**, look for existing casts between `uuid` and `bytea` in
+  either direction and persistent GiST keys using the `btree_gist` classes for
+  `inet` or `cidr`. A native `inet_ops` key can remain. Test replacements on a copy.
+- For the **whole server**, check databases using `MULE_INTERNAL` and database or
+  tablespace names with a carriage return or line feed. Look up each reported OID
+  in the source catalog before planning the repair.
+
+The report samples up to 50 objects. A confirmed blocker can coexist with
+incomplete reads. Repeat every incomplete check, even after fixing the listed
+objects. The checks do not change the database or perform a switchover.
 
 ### Upgrade brief
 
@@ -1722,7 +1787,9 @@ community major pg_sage knows. The brief has:
 
 | Section | What it says |
 |---------|--------------|
-| `blockers` | Every check that blocks, plus `hypopg` on Azure for an in-place upgrade (Azure's precheck refuses it). `summary` is `no blockers found` when there are none; `unknown_checks` names checks that could not tell. |
+| `blockers` | Confirmed issues in `items` and incomplete checks in `unknown_checks`. |
+| `cluster_settings` | [Settings across the server](#upgrade-settings) for `pg_upgrade` to 19. |
+| `pg19_objects` | [Object conflicts](#objects-that-block-postgresql-19) on the same path. |
 | `extension_path` | Each installed extension with the versions `target_database` offers and its path (carried, `ALTER EXTENSION ... UPDATE` after, or not offered), or `unknown` without a member at the target major. |
 | `slot_plan` | Each logical slot (with its consumer from a confirmed `slot_consumer` fact) and subscription, with its step: from below 17 via `pg_upgrade`, "drop and recreate after, consumer re-snapshots" or use blue/green. |
 | `collation_reindex` | Indexes on collations whose recorded version changed, and the U5 indexes an 18+ target folds case differently for, each a future `reindex_concurrently` step. |
@@ -1730,7 +1797,11 @@ community major pg_sage knows. The brief has:
 | `cost_of_waiting` | On RDS, Aurora and Azure: months in extended support x vCPUs x 730 h x your `cost.rates[].extended_support_per_vcpu_hour` ([Configuration](configuration.md)), else `unpriced`; `not_applicable` elsewhere. `dba_hours` is always an estimate range with its formula. |
 | `checklist` | Ordered steps: resolve blockers, extension path, reindex plan, slot plan, rehearsal, the operator's cutover, post-upgrade steps. |
 
-A section whose read fails is `unknown` with its SQLSTATE. The brief only reads
+On Azure, the blockers include `hypopg` for an in-place upgrade because Azure's
+precheck refuses it. A check can appear in both lists when more work remains.
+For example, a default can block the upgrade while routine checks are incomplete.
+
+Check each section for read failures and partial results. The brief only reads
 the monitored database; pg_sage keeps it in `sage.upgrade_briefs` only when it
 changed (`stored`, `brief_id`, and `stored_at`, the brief's age), so a resolved
 blocker adds a row and keeps the old one. `query_time_share` is not part of that

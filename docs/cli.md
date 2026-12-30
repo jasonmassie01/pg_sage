@@ -322,6 +322,115 @@ Exit codes:
 | 0 | The ledger was read. |
 | 2 | A usage error, or the database could not be read. |
 
+## Check a source copy before upgrading to PostgreSQL 19
+
+`pg_sage upgrade-copy` checks each database on an isolated, running, self-managed
+PostgreSQL 14 through 18 source copy. Use this before a physical upgrade to 19.
+A routine in a different database can stop the restore even after the vendor
+check succeeds. The daily readiness page can show that a database still needs
+inspection. This command reads the copy directly and leaves that page unchanged.
+
+1. Keep the original and a tested way back. Start a separate copy with a private
+   Unix socket, an empty `listen_addresses` and no application traffic. Hold its
+   contents and settings steady. Run the command locally with existing access.
+   Do not point it at production, a standby or an active fleet.
+2. Use the socket directory and port of that copy. The example assumes a copy
+   listening in `/tmp/upgrade-copy` on port 56078. The first database defaults to
+   `postgres`. Supply `--database NAME` if the copy has no database named postgres.
+
+```sh
+pg_sage upgrade-copy --socket /tmp/upgrade-copy --port 56078 \
+  --source-major 18 --stable-copy
+```
+
+3. Resolve every listed blocker on a disposable copy and rerun. If the report
+   is incomplete, inspect the missing evidence before continuing. Never open a
+   closed database on the original to satisfy the command. Interrupt with Ctrl+C.
+   The command only reads catalogs and rolls back its snapshots.
+4. Add `--runbook` to include shared settings and objects, text checks and a
+   rehearsal plan. Review role defaults, access, replication, extensions and
+   application behavior separately. Run `pg_upgrade --check`,
+   then rehearse the actual copy upgrade. Verify the target and application
+   before cutover. Restarting an old copy cannot recover new writes on the target.
+
+The report includes three rehearsal checks for physical upgrades to PostgreSQL 19.
+Use the same queries, parameters and data on both servers. Compare row results and
+plans, time large queries, and check whether JIT is available and enabled. PostgreSQL
+19 defaults JIT to off. Compare the compression of new TOAST values with copied rows.
+The new default is lz4 where available, otherwise pglz. Check for column or session
+overrides. Time parallel VACUUM if you use cost delay. Its workers and leader now
+share a cost limit. These instructions in `rehearsal_checks` describe work on the
+copy. The command never runs those workloads or changes settings.
+
+If the scan is incomplete, the text report names each database in the opening
+inventory and counts how many of its four local checks finished. A check can
+finish and find a blocker. Even if every database shows four completed checks,
+an interruption can prevent the closing inventory from confirming the same
+server and database list. Repeat the full scan on an unchanged copy.
+
+Use `--json` for the summary, per-database checks, exact totals and up to 50
+examples per check. The `scope` field identifies the local checks and reminds
+you to review shared objects, source files and target behavior separately.
+Names can identify internal objects. Keep the report local.
+The four checks cover database defaults, routine settings, casts between
+`uuid` and `bytea`, and affected `btree_gist` network indexes. A clean scan
+does not clear the upgrade. One finding can coexist with missing evidence.
+
+The JSON field `blockers` counts findings from these four local checks.
+Separately, `blocks_upgrade` marks a database whose state will stop
+`pg_upgrade`. For example, a closed application database blocks the upgrade
+and leaves its local checks incomplete, so the command returns 2. Keep
+`template0` closed and investigate other closed or invalid databases on the copy.
+If the inventory changes, `closing_conflicts` lists new state blockers separately.
+The original results remain visible. Repeat the scan on an unchanged copy.
+
+### Include the rehearsal plan
+
+```sh
+pg_sage upgrade-copy --socket /tmp/upgrade-copy --port 56078 \
+  --source-major 18 --stable-copy --runbook --json
+```
+
+Start with `summary`. The runbook nests the four checks under `local`.
+Use `shared` for names, encodings, startup settings and the source checksum
+mode. The last check chooses the matching `initdb` option for a fresh target.
+Use `text` to find collation changes and review stored results, partition
+routing and searches per database. Check indirect and application-maintained
+text separately. Some settings can hide the original startup value.
+
+Follow `steps` on the same disposable copy you scanned. After restoring,
+fixing or changing it, scan again and use the new report, including its
+checksum option. The survey never starts an upgrade or switches traffic.
+The `scan_ms` field times the survey. Measure the full upgrade separately.
+
+Do not read affected tables until required rebuild scripts have finished.
+Verify the target, then restart the unchanged source and repeat the checks
+before accepting application writes. On a mismatch or missing verification,
+keep traffic off, retain the evidence and investigate. Only the owner
+switches traffic.
+
+For a runbook, check `complete` even when `status` is `block`. Missing reads
+and truncated examples make the plan incomplete. Resolve blockers, fill
+gaps and review warnings before rehearsal. Some text comparisons require
+an upgraded copy. A repeated source scan alone cannot complete those checks.
+Compare the searches and partition routing in rehearsal and record the
+results before considering cutover. The source report still returns 2.
+
+| Exit | Meaning |
+|---|---|
+| 0 | No findings in the checks requested. |
+| 1 | The report is complete and includes blockers. |
+| 2 | Review a warning or fill an evidence gap. Confirmed findings remain visible. |
+| 64 | The command needs different options. |
+| 74 | Saving or printing the report failed. |
+
+The command checks up to 256 databases, including `template1`, and omits
+the stock closed `template0`. It compares the server identity and database
+inventory at both ends. Reads use a separate read-only snapshot per database.
+A change between snapshots may escape detection. Repeat on an unchanged copy.
+The command allows three seconds to connect, five seconds per statement,
+35 seconds per database and five minutes for the scan.
+
 ## doctor
 
 `doctor` runs the read-only preflight against one database

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -140,23 +141,38 @@ func preserveChecks(ctx context.Context, tx pgx.Tx, database string,
 	if err != nil {
 		return fmt.Errorf("read earlier manual upgrade review: %w", err)
 	}
-	work := remainingChecks(old, append(pending, missed...))
+	warning := textInventoryWarning(majorOf(ch.Old), ch.NewMajor())
+	old = splitSavedTextSummary(old, warning)
+	pending = splitSavedTextSummary(pending, warning)
+	lead := pendingTextSummary(append(slices.Clip(pending), old...), warning)
+	work := remainingChecks(old, append(pending, missed...), lead, warning)
 	const write = `UPDATE sage.findings SET recommendation=$2,
         detail=(detail - 'pending_review' - 'awaiting_proposal' - 'proposal_id') ||
             jsonb_build_object('planned_steps',0,'work',$3::text[])
         WHERE id=$1`
-	_, err = tx.Exec(ctx, Tag+write, finding, reviewAdvice(work), work)
+	_, err = tx.Exec(ctx, Tag+write, finding, recoveredAdvice(work, lead), work)
 	return err
 }
 
 // A legacy interruption could leave an instruction to run SQL after a
 // proposal that never existed. Preserve the object as a manual check.
-func remainingChecks(old, pending []string) []string {
+func remainingChecks(old, pending []string, lead, warning string) []string {
 	const prefix = "REINDEX INDEX CONCURRENTLY "
 	const suffix = ": past the plan's 50 steps; run it after the plan"
 	seen := make(map[string]bool)
 	work := make([]string, 0, len(old)+len(pending))
-	for _, item := range append(old[:len(old):len(old)], pending...) {
+	for _, saved := range append(old[:len(old):len(old)], pending...) {
+		item, kind := currentComparison(saved)
+		if lead != "" {
+			switch {
+			case item == textScope:
+				item = lead
+			case kind != "" && strings.Contains(lead, " "+item):
+				continue // Already covered by the same named comparison.
+			case item == warning && strings.HasPrefix(lead, textScope+" "+warning):
+				continue // The separate inventory warning is included verbatim.
+			}
+		}
 		if strings.HasPrefix(item, prefix) && strings.HasSuffix(item, suffix) {
 			name := strings.TrimSuffix(strings.TrimPrefix(item, prefix), suffix)
 			item = "Review " + strconv.Quote(name) + " separately before any maintenance."
@@ -169,14 +185,106 @@ func remainingChecks(old, pending []string) []string {
 	return work
 }
 
+// Match the complete generated sentence, not just a reference to the object.
+// A name may itself contain quotes or the punctuation between sentences.
+func currentComparison(item string) (string, string) {
+	const oldKey = "On an upgraded copy, compare query results with partition pruning " +
+		"on and off. Verify row routing before cutover."
+	const oldView = "Compare stored rows with the defining query on an upgraded copy " +
+		"before refreshing."
+	if !strings.HasPrefix(item, `Check "`) {
+		return item, ""
+	}
+	name, err := strconv.QuotedPrefix(strings.TrimPrefix(item, "Check "))
+	if err != nil {
+		return item, ""
+	}
+	head := "Check " + name + ". "
+	switch strings.TrimPrefix(item, head) {
+	case oldKey, currentRouting:
+		return head + currentRouting, "partition key"
+	case oldView, textReviewAdvice("materialized view"):
+		return head + textReviewAdvice("materialized view"), "materialized view"
+	}
+	return item, ""
+}
+
+// Prefer the newest example of each kind, retaining other work separately.
+// Either draft may have had an inventory warning without a named example.
+func pendingTextSummary(pending []string, warning string) string {
+	examples := make(map[string]string)
+	for _, item := range pending {
+		if line, kind := currentComparison(item); kind != "" && examples[kind] == "" {
+			examples[kind] = line
+		}
+	}
+	if !slices.Contains(pending, textScope) {
+		return ""
+	}
+	lead := []string{textScope}
+	if slices.Contains(pending, warning) {
+		lead = append(lead, warning)
+	}
+	return textSummary(lead, examples)
+}
+
+// A previous recovery may already have combined two overlapping drafts.
+// Split only exact producer summaries. Work backwards as each can expand
+// into several lines. Quoted identifiers escape quotes inside the name.
+func splitSavedTextSummary(work []string, warning string) []string {
+	for i := len(work) - 1; i >= 0; i-- {
+		item := work[i]
+		if !strings.HasPrefix(item, textScope+" ") {
+			continue
+		}
+		parts := strings.SplitN(item, ` Check "`, 4)
+		if len(parts) > 3 {
+			continue
+		}
+		lines := []string{textScope}
+		if parts[0] == textScope+" "+warning {
+			lines = append(lines, warning)
+		}
+		for _, part := range parts[1:] {
+			lines = append(lines, `Check "`+part)
+		}
+		if pendingTextSummary(lines, warning) == item {
+			work = slices.Replace(work, i, i+1, lines...)
+		}
+	}
+	return work
+}
+
+const visibleReviewItems = 3
+
+// Keep work in its original order. In the preview, prefer the pending
+// comparison over a previous scope warning or the last visible example.
+func recoveredAdvice(work []string, lead string) string {
+	pos := slices.Index(work, lead)
+	if pos < visibleReviewItems {
+		return reviewAdvice(work)
+	}
+	preview := slices.Clone(work)
+	slot := visibleReviewItems - 1
+	for i, line := range preview[:slot] {
+		if strings.HasPrefix(line, textScope) {
+			slot = i
+			break
+		}
+	}
+	preview[slot], preview[pos] = lead, preview[slot]
+	return reviewAdvice(preview)
+}
+
 func reviewAdvice(work []string) string {
 	if len(work) == 0 {
 		return "Review the upgrade before scheduling maintenance."
 	}
-	lines := work[:min(3, len(work))]
+	lines := work[:min(visibleReviewItems, len(work))]
 	advice := "At discovery, these checks needed an operator. " + strings.Join(lines, " ")
-	if extra := len(work) - len(lines); extra > 0 {
-		advice += fmt.Sprintf(" Check the review details for %d more items.", extra)
+	if len(work) > len(lines) {
+		advice += fmt.Sprintf(" Showing %d of %d. See more items in the review details.",
+			len(lines), len(work))
 	}
 	return advice
 }

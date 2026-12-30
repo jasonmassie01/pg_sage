@@ -22,6 +22,14 @@ func readPart(ctx context.Context, tx pgx.Tx, cols []string, query string,
 	if err != nil {
 		return nil, 0, err
 	}
+	// Reject the whole observation before sampling or interpreting its fields.
+	for _, row := range rows {
+		for _, value := range row {
+			if !catalogTextOK(tx, value) {
+				return nil, 0, errCatalogEncoding
+			}
+		}
+	}
 	return rows, total, nil
 }
 
@@ -30,8 +38,10 @@ func readPart(ctx context.Context, tx pgx.Tx, cols []string, query string,
 func (c *Check) gap(why string, err error) {
 	c.Incomplete = true
 	c.Status = worst(c.Status, Unknown)
+	state := sqlState(err)
+	c.interrupted = c.interrupted || copyInterruption(err) != nil
 	if c.SQLState == "" {
-		c.SQLState = sqlState(err)
+		c.SQLState = state
 	}
 	if c.Reason != "" {
 		c.Reason += " "
