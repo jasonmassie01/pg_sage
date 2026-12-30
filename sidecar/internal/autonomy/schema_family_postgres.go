@@ -203,14 +203,25 @@ func loadSessions(ctx context.Context, q catalogread.Querier) (
 	return locked, indexStatements(statements), nil
 }
 
+// Read pg_stat_user_tables' counters without joining pg_class and
+// pg_namespace twice. Group indexes first so each table contributes once.
+// The view excludes all pg_toast prefixes, so any such schema still
+// listed by the outer query contributes names but no activity.
 const schemaShapesSQL = `/* pg_sage */
 SELECT n.nspname::text, array_agg(c.relname::text ORDER BY c.relname),
-       COALESCE(sum(COALESCE(s.seq_scan, 0) + COALESCE(s.idx_scan, 0) +
-                    COALESCE(s.n_tup_ins, 0) + COALESCE(s.n_tup_upd, 0) +
-                    COALESCE(s.n_tup_del, 0)), 0)::bigint
+       COALESCE(sum(COALESCE(pg_catalog.pg_stat_get_numscans(c.oid), 0) +
+                    COALESCE(s.idx_scan, 0) +
+                    COALESCE(pg_catalog.pg_stat_get_tuples_inserted(c.oid), 0) +
+                    COALESCE(pg_catalog.pg_stat_get_tuples_updated(c.oid), 0) +
+                    COALESCE(pg_catalog.pg_stat_get_tuples_deleted(c.oid), 0))
+                FILTER (WHERE n.nspname !~ '^pg_toast'), 0)::bigint
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
-LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid
+LEFT JOIN (
+    SELECT i.indrelid, sum(pg_catalog.pg_stat_get_numscans(i.indexrelid))::bigint AS idx_scan
+    FROM pg_catalog.pg_index i
+    GROUP BY i.indrelid
+) s ON s.indrelid = c.oid
 WHERE c.relkind IN ('r', 'p')
   AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'sage')
   AND n.nspname !~ '^pg_(toast_)?temp_'
