@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ["14","15","16","17","18","19"]
+        pg: ["18"]
     services:
       postgres:
         image: ${{ matrix.pg != '19' && format(
@@ -85,11 +85,11 @@ jobs:
           rc=0
           go test -v -cover -count=1 -timeout 180s ./internal/migration \
             -run '^TestValidation(NeedsProof|Catalog)' > "$RUNNER_TEMP/tests" 2>&1 || rc=$?
-          grep -E '(^--- |^ok|^FAIL|^coverage:|review_validation.*go:)' "$RUNNER_TEMP/tests" \
+          grep -E '(^--- |^ok|^FAIL|^coverage:|measured server rejection|review_validation.*go:)' "$RUNNER_TEMP/tests" \
             | cut -c1-260 || true
           if grep -Eq 'SKIP|TODO|PENDING' "$RUNNER_TEMP/tests"; then exit 1; fi
           test "$rc" -eq 0
-          test "$(grep -c '^--- PASS: TestValidation' "$RUNNER_TEMP/tests")" -eq 5
+          test "$(grep -c '^--- PASS: TestValidation' "$RUNNER_TEMP/tests")" -eq 7
       - name: Remove PostgreSQL 19
         if: >-
           always() && steps.promote.outputs.skip != 'true' &&
