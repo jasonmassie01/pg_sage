@@ -98,7 +98,8 @@ func TestAuthorityUpgradeBriefChecksSecondaryBeforePools(t *testing.T) {
 	}
 	h := upgradeBriefHandler(upgradeBriefDeps{pool: lookup, member: lookup})
 	for _, db := range []string{"billing", "unknown"} {
-		r := httptest.NewRequest("GET", "/?target_database="+db, nil)
+		path := "/api/v1/databases/orders/upgrade-brief?target_database=" + db
+		r := httptest.NewRequest("GET", path, nil)
 		r.SetPathValue("db", "orders")
 		ctx := context.WithValue(r.Context(), visibleDatabasesKey, map[string]bool{"orders": true})
 		w := httptest.NewRecorder()
