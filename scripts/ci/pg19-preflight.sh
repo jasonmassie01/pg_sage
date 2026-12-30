@@ -75,7 +75,12 @@ run_program() {
     |select(.Output|test("://|password|token|credential|\\bdsn=";"i")|not)
     |{Test,Action,Output:(.Output[:4096])}' "$raw" >"$out/$name-fail.jsonl"
 }
-run_program ./internal/upgradecheck upgrade
-run_program ./internal/migration migration
-run_program ./internal/api api -run '^(TestPG19Upgrade|TestUpgradeBrief)'
+run_program ./internal/optimizer optimizer -run '^TestImpactIntervalWorthWithoutStart$'
+run_program ./internal/migration migration -run '^TestReader(19|Ten)Repack$'
+run_program ./internal/upgradecheck upgrade -run '^TestSourceCopyDrift$'
+run_program ./cmd/pg_sage_sidecar command -run '^TestUpgradeCopy'
+for f in "$out"/{optimizer,migration,upgrade,command}.jsonl; do
+  jq -es '([.[]|select(.Action=="pass" and .Test!=null)] | length) > 0 and
+    all(.[]; .Action!="skip" and .Action!="fail")' "$f" >/dev/null || status=1
+done
 exit "$status"

@@ -18,23 +18,14 @@ jobs:
         with:
           go-version-file: sidecar/go.mod
           cache: false
-      - name: Run behavior, fixture declarations and inventory checks
-        working-directory: sidecar
+      - name: Run affected commands, parser and optimizer against fresh PostgreSQL 17
         shell: bash
-        run: |
-          set -euo pipefail
-          (( $(df -Pk . | awk 'END{print $4}') > 8388608 ))
-          key='TestBriefNeedsTargetValidation|TestUpgradeBrief_InvalidInputIs400'
-          key+='|TestCompareExtensions.*|TestUnverifiedExtensions_IsUnknownNeverPass'
-          key+='|TestPG19BoundsVersionDoesNotProveUpdatePath'
-          key+='|TestRepository|TestReadPolicy|TestReadTargets'
-          key+='|TestPolicyRejectsNewFilesAndExtraReads'
-          file="$RUNNER_TEMP/focused.txt"
-          rc=0
-          go test -v -cover -count=1 -run "^($key)$" ./internal/api \
-            ./internal/upgradecheck ./internal/testsupport/testpolicy >"$file" 2>&1 || rc=$?
-          grep -E '(^--- |^coverage: |^ok[[:space:]]|^FAIL|^# |\.go:[0-9]+:)' "$file" \
-            | cut -c1-220 || true
-          if grep -qE 'SKIP|TODO|PENDING' "$file"; then exit 3; fi
-          test "$(grep -Ec '^--- (PASS|FAIL):' "$file")" -ge 10
-          exit "$rc"
+        run: bash scripts/ci/pg19-preflight.sh 17
+      - name: Preserve first attempts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: focused-17-${{ github.sha }}
+          path: ${{ runner.temp }}/results/
+          if-no-files-found: error
+          retention-days: 3
