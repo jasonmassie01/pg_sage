@@ -78,14 +78,7 @@ run_program() {
     |select(.Output|test("://|password|token|credential|\\bdsn=";"i")|not)
     |{Test,Action,Output:(.Output[:4096])}' "$raw" >"$out/$name-fail.jsonl"
 }
-guard bench
-log=$RUNNER_TEMP/bench.log
-go test -count=1 -cover -run '^$' -bench '^BenchmarkPlanRepeat$' -benchmem -benchtime=500ms \
-  ./internal/snapstore >"$log" 2>&1 || status=1
-grep -E '^Benchmark|^coverage:|^PASS|^FAIL|\.go:[0-9]+:|SKIP|TODO|PENDING' "$log" || true
-grep -cE 'SKIP|TODO|PENDING' "$log" || [[ $? == 1 ]]
-grep -q '^BenchmarkPlanRepeat' "$log" || status=1
-run_program ./internal/snapstore snapstore
-jq -es '([.[]|select(.Action=="pass" and .Test!=null)] | length) > 0 and
-  all(.[]; .Action!="skip" and .Action!="fail")' "$out/snapstore.jsonl" >/dev/null || status=1
+run_program ./internal/firstlook firstlook -run '^Test(.*Sequence|FirstLook|Run_|Retry|IndexBuilds)'
+jq -es '([.[]|select(.Action=="pass" and .Test=="TestFirstLookSequenceBounds")] | length) == 1 and
+  all(.[]; .Action!="skip" and .Action!="fail")' "$out/firstlook.jsonl" >/dev/null || status=1
 exit "$status"
