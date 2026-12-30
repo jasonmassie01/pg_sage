@@ -36,6 +36,11 @@ var decommissionExemptions = map[string]string{
 
 // coreExemptions are the exempt tables of the sage schema proper.
 var coreExemptions = map[string]string{
+	"subscription_inventory": "one current inventory revision per monitored database",
+	"subscription_observation": "one counter checkpoint per subscription OID, " +
+		"removed when the analyzer retires that subscription",
+	"subscription_notice": "undelivered transitions survive downtime and retries, " +
+		"removed when routed or superseded",
 	"backup_answer": "current backup policy and reminder, replaced per database",
 	"checkup_day":   "daily checkup writer retains 400 UTC days per database",
 	"copy_coverage": "upserted observation window per local database",
