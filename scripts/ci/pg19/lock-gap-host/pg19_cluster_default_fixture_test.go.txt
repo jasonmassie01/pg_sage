@@ -1,0 +1,119 @@
+package upgradecheck
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// Run alone in the one-use, networkless trial container. No shared server.
+// One held backend and a second pool distinguish storage and inheritance.
+func TestPG19ClusterDefault(t *testing.T) {
+	d := newDB(t, "")
+	if d.major != 18 {
+		t.Fatalf("expected a disposable PostgreSQL 18 database, got %d", d.major)
+	}
+	writer := pg19Session(t, d)
+	first := liveSession(t, writer)
+	clusterPhase(t, writer, first, "clean", "default", false, false)
+
+	writer.exec(t, "ALTER ROLE ALL SET escape_string_warning TO on")
+	clusterPhase(t, writer, first, "stored", "default", true, false)
+	held := pg19Session(t, d)
+	second := liveSession(t, held)
+	if first == second {
+		t.Fatal("no new backend after SET")
+	}
+	clusterPhase(t, held, second, "fresh", "global", true, false)
+	writer.exec(t, "CREATE FUNCTION public.separate() RETURNS int LANGUAGE sql "+
+		"SET standard_conforming_strings TO off AS 'SELECT 5'")
+	clusterPhase(t, held, second, "routine", "global", true, true)
+	writer.exec(t, "ALTER FUNCTION public.separate() RESET standard_conforming_strings")
+	clusterPhase(t, held, second, "single", "global", true, false)
+
+	writer.exec(t, "ALTER ROLE ALL RESET escape_string_warning")
+	clusterPhase(t, held, second, "retained", "global", false, false)
+	reopened := pg19Session(t, d)
+	third := liveSession(t, reopened)
+	if third == first || third == second {
+		t.Fatal("no new backend after RESET")
+	}
+	clusterPhase(t, reopened, third, "cleared", "default", false, false)
+}
+
+const clusterTruthSQL = `SELECT pg_catalog.pg_backend_pid(), source, setting,
+    current_database(), current_setting('port')='56078'
+      AND current_setting('unix_socket_directories')='/tmp/u6'
+      AND current_setting('listen_addresses')=''
+      AND current_setting('data_directory')='/var/lib/postgresql/data'
+      AND inet_server_addr() IS NULL,
+    (SELECT count(*) FROM pg_catalog.pg_db_role_setting),
+    (SELECT count(*) FROM pg_catalog.pg_db_role_setting WHERE setdatabase=0 AND setrole=0
+       AND setconfig=ARRAY['escape_string_warning=on']),
+    (SELECT count(*) FROM pg_catalog.pg_proc WHERE proname='separate'
+       AND proconfig=ARRAY['standard_conforming_strings=off'])
+    FROM pg_catalog.pg_settings WHERE name='escape_string_warning'`
+
+func clusterPhase(t *testing.T, d liveDB, pid int32, phase, origin string, saved, fn bool) {
+	t.Helper()
+	var current int32
+	var source, value, database string
+	var local bool
+	var total, exact, routine int
+	err := d.pool.QueryRow(d.ctx, clusterTruthSQL).Scan(&current, &source, &value, &database,
+		&local, &total, &exact, &routine)
+	if err != nil || !local || pid != current || database != d.name || source != origin ||
+		value != "on" || total != exact || exact > 1 || (exact == 1) != saved ||
+		routine > 1 || (routine == 1) != fn {
+		t.Fatalf("unexpected %s facts: local %t, pid %d, %s=%s, rows %d/%d, routine %d: %v",
+			phase, local, current, source, value, total, exact, routine, err)
+	}
+	target := Target{Major: 19, Method: PGUpgrade}
+	b, err := BuildBrief(d.ctx, d.pool, target, BriefOptions{})
+	if err != nil || b.Settings == nil || b.Database != database || liveSession(t, d) != pid {
+		t.Fatalf("unexpected planner connection in %s: %v", phase, err)
+	}
+	t.Logf("DEFAULT_FACT %s %d %s %s %d %d", phase, current, source, value, exact, routine)
+	raw, err := json.Marshal(b)
+	if err != nil {
+		t.Fatalf("encode synthetic brief: %v", err)
+	}
+	for offset := 0; offset < len(raw); offset += 768 {
+		chunk := raw[offset:min(offset+768, len(raw))]
+		t.Logf("DEFAULT_BRIEF %s %d %d %s", phase, offset, len(raw),
+			base64.StdEncoding.EncodeToString(chunk))
+	}
+	checkClusterScope(t, phase, b, exact, routine)
+}
+
+func checkClusterScope(t *testing.T, phase string, b Brief, saved, routine int) {
+	t.Helper()
+	check := b.Settings
+	if phase == "retained" {
+		if check.Status != Unknown || !check.Incomplete || check.Total != 0 ||
+			!slices.Contains(b.Blockers.Unknown, "U6") || !strings.Contains(check.Reason, "fresh") {
+			t.Errorf("%s: require an incomplete check on the old backend, got %+v", phase, check)
+		}
+		return
+	}
+	if check.Incomplete || check.Total != saved+routine || len(check.Rows) != saved+routine {
+		t.Errorf("%s: want one observation per source, got %+v", phase, check)
+	}
+	if saved+routine == 0 && check.Status != Pass {
+		t.Errorf("%s: unexpected status after verification: %s", phase, check.Status)
+	}
+	if saved == 1 && !slices.ContainsFunc(check.Rows, func(r Row) bool {
+		return r["source"] == "global" && r["object"] == "all roles and databases" &&
+			r["name"] == db19Warning && r["setting"] == "on" && strings.TrimSpace(r["change"]) != ""
+	}) {
+		t.Errorf("%s: cluster-wide default has no clear scope: %+v", phase, check.Rows)
+	}
+	if routine == 1 {
+		db19Evidence(t, *check, db19Issue{stringMode, "off", "routine", "public.separate()"})
+		if check.Status != Block {
+			t.Errorf("%s: routine no longer blocks restore", phase)
+		}
+	}
+}
