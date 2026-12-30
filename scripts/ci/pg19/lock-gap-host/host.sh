@@ -5,16 +5,26 @@ trap 'echo "U6 failed at line $LINENO" >&2' ERR
 shopt -s inherit_errexit
 umask 077
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
-[[ ${RUNNER_OS:-} == Linux && ${GITHUB_EVENT_NAME:-} == push && $# == 0 ]]
+[[ ${RUNNER_OS:-} == Linux && ${GITHUB_EVENT_NAME:-} == push && $# -le 1 ]]
 [[ ${GITHUB_REPOSITORY:-} == jasonmassie01/pg_sage ]]
 [[ ${GITHUB_REF:-} == refs/heads/codex/pg19-say-c1 && $PWD == "$GITHUB_WORKSPACE" ]]
 [[ ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]{0,19}$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[1-9][0-9]{0,4}$ ]]
 [[ ${GITHUB_SHA:-} =~ ^[0-9a-f]{40}$ && ${RUNNER_TEMP:-} == /* && -d $RUNNER_TEMP ]]
-readonly name=astra-u6-pg18-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT
+readonly profile=${1:-retained}
+case "$profile" in
+    retained)
+        readonly fixture=pg19_cleared_default_fixture_test.go
+        readonly selected=TestPG19ClearedDefaultDuringCatalogTimeout
+        ;;
+    session)
+        readonly fixture=pg19_session_counts_fixture_test.go
+        readonly selected='TestPG19(MixedSettingEvidence|SessionActionCount)'
+        ;;
+    *) exit 2 ;;
+esac
+readonly name=astra-u6-pg18-$profile-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT
 readonly job=$RUNNER_TEMP/$name
 readonly kit=scripts/ci/pg19/lock-gap-host
-readonly fixture=pg19_cleared_default_fixture_test.go
-readonly selected=TestPG19ClearedDefaultDuringCatalogTimeout
 readonly package=github.com/pg-sage/sidecar/internal/upgradecheck
 readonly base=docker.io/library/postgres:18-trixie
 readonly socket=unix:///var/run/docker.sock
@@ -67,6 +77,23 @@ compile() {
     printf 'U6 binary=%s\n' "$(<"$job/sha")"
 }
 
+check_files() {
+    local -a query=(psql -XqAt -h "$1" -p 56078 -U postgres -d postgres -v ON_ERROR_STOP=1)
+    local probe="SELECT count(*), count(*) FILTER (WHERE f.error IS NOT NULL),
+        coalesce(string_agg(CASE WHEN f.name ~ '^[a-z_]+$' THEN f.name ELSE 'unknown' END
+            || ':' || CASE WHEN f.error IS NULL THEN 'ignored'
+                WHEN f.error = 'setting could not be applied' THEN 'unapplied'
+                ELSE 'error' END || ':' || coalesce(s.source, 'unknown')
+            || ':' || coalesce(s.context, 'unknown'), ',' ORDER BY f.seqno)
+            FILTER (WHERE f.error IS NOT NULL OR NOT f.applied), 'none')
+        FROM pg_catalog.pg_file_settings f
+        LEFT JOIN pg_catalog.pg_settings s ON s.name=f.name"
+    local observed
+    observed=$("${query[@]}" -c "$probe")
+    printf 'U6_FILE %s\n' "$observed"
+    [[ $observed =~ ^[1-9][0-9]*\|0\| ]]
+}
+
 # This function is sent to bash inside the new container. Only the test binary uses stdin.
 server() {
     set -euo pipefail
@@ -89,25 +116,18 @@ server() {
     # The base image supplies a listener in the file. Match the empty startup value
     # in the new cluster as well, so it cannot cause an unrelated settings error.
     printf "\nlisten_addresses = ''\n" >>"$data/postgresql.conf"
-    "${ctl[@]}" -l /tmp/pg.log -o "-h '' -k $sock -p 56078 -c max_locks_per_transaction=64" \
-        start >/dev/null
+    local flag='' source=default mode=default-64
+    if [[ $3 == retained ]]; then
+        flag='-c max_locks_per_transaction=64'
+        source='command line'
+        mode=explicit-64
+    fi
+    "${ctl[@]}" -l /tmp/pg.log -o "-h '' -k $sock -p 56078 $flag" start >/dev/null
     [[ -S $sock/.s.PGSQL.56078 ]]
-    local expect="18||56078|64|command line|$data|0"
+    local expect="18||56078|64|$source|$data|0"
     [[ $("${query[@]}" -c "$sql") == "$expect" ]]
-    local probe="SELECT count(*), count(*) FILTER (WHERE f.error IS NOT NULL),
-        coalesce(string_agg(CASE WHEN f.name ~ '^[a-z_]+$' THEN f.name ELSE 'unknown' END
-            || ':' || CASE WHEN f.error IS NULL THEN 'ignored'
-                WHEN f.error = 'setting could not be applied' THEN 'unapplied'
-                ELSE 'error' END || ':' || coalesce(s.source, 'unknown')
-            || ':' || coalesce(s.context, 'unknown'), ',' ORDER BY f.seqno)
-            FILTER (WHERE f.error IS NOT NULL OR NOT f.applied), 'none')
-        FROM pg_catalog.pg_file_settings f
-        LEFT JOIN pg_catalog.pg_settings s ON s.name=f.name"
-    local observed
-    observed=$("${query[@]}" -c "$probe")
-    printf 'U6_FILE %s\n' "$observed"
-    [[ $observed =~ ^[1-9][0-9]*\|0\| ]]
-    echo "U6 ready $(postgres --version) socket-only explicit-64"
+    check_files "$sock"
+    echo "U6 ready $(postgres --version) socket-only $mode"
     SAGE_TEST_DATABASE_URL="$dsn&sslmode=disable&connect_timeout=3" \
         "$bin" -test.run="^$2$" -test.v=test2json -test.count=1 -test.parallel=1 \
         -test.timeout=45s -test.coverprofile=/tmp/cover.out || rc=$?
@@ -177,7 +197,7 @@ prepare() {
 
 create() {
     local program id constraints mounts
-    program=$(declare -f server)
+    program=$(declare -f check_files server)
     program+=$'\nserver "$@"'
     trap on_exit EXIT
     trap 'exit 130' INT TERM HUP
@@ -188,7 +208,7 @@ create() {
         --tmpfs /tmp:rw,exec,size=256m,mode=1777 \
         --entrypoint /usr/bin/env "$image" -i HOME=/var/lib/postgresql LC_ALL=C \
         PATH=/usr/lib/postgresql/18/bin:/usr/bin:/bin /bin/bash -ceu \
-        "$program" u6 "$(<"$job/sha")" "$selected")
+        "$program" u6 "$(<"$job/sha")" "$selected" "$profile")
     [[ $id == "$(<"$job/cid")" ]]
     owned "$id"
     constraints=$(docker_short container inspect --format '{{json .HostConfig}}' "$id")
@@ -219,22 +239,42 @@ run_case() {
     [[ ( $rc == 0 || $rc == 1 ) && $state == "exited $rc false false" ]]
 }
 
+session_events() {
+    jq -se --arg pkg "$package" --arg state "$1" '
+      def cases: ["TestPG19MixedSettingEvidence","TestPG19SessionActionCount"];
+      .[0].Action=="start" and .[0].Test==null and
+      .[-1].Action==$state and .[-1].Test==null and
+      all(.[]; .Package==$pkg and (.Test==null or (.Test as $t | cases | index($t)!=null))) and
+      ([.[] | select(.Action=="run") | .Test] | sort) == cases and
+      ([.[] | select(.Test!=null and (.Action=="pass" or .Action=="fail")) | .Test] | sort)
+         == cases and
+      ([.[] | select(.Action!="output")] | length)==6 and
+      (any(.[]; .Test!=null and .Action=="fail") == ($state=="fail"))
+    ' "$job/events.jsonl" >/dev/null
+}
+
 report() {
     local outcome=pass
     if [[ $rc == 1 ]]; then outcome=fail; fi
-    jq -se --arg t "$selected" --arg pkg "$package" --arg state "$outcome" '
-      all(.[]; .Package==$pkg and (.Test==null or .Test==$t)) and
-      ([.[] | select(.Action!="output") | [.Action,.Test]] ==
-        [["start",null],["run",$t],[$state,$t],[$state,null]])
-    ' "$job/events.jsonl" >/dev/null
+    local mode=explicit-64
+    if [[ $profile == session ]]; then
+        mode=default-64
+        session_events "$outcome"
+    else
+        jq -se --arg t "$selected" --arg pkg "$package" --arg state "$outcome" '
+          all(.[]; .Package==$pkg and (.Test==null or .Test==$t)) and
+          ([.[] | select(.Action!="output") | [.Action,.Test]] ==
+            [["start",null],["run",$t],[$state,$t],[$state,null]])
+        ' "$job/events.jsonl" >/dev/null
+    fi
     jq -jr '.Output // empty' "$job/events.jsonl" >"$job/text"
     markers "$job/text"
-    grep -Ex 'U6 ready postgres \(PostgreSQL\) 18\.[0-9]+.* socket-only explicit-64' "$job/text"
+    grep -Ex 'U6 ready postgres \(PostgreSQL\) 18\.[0-9]+.* socket-only '"$mode" "$job/text"
     grep -Fx 'U6 database cleaned and stopped' "$job/text"
     grep -Ex 'coverage: [0-9]+(\.[0-9]+)?% of statements' "$job/text"
     sha256sum "$job/events.jsonl" | awk '{print "U6 events", $1}'
     sed 's/^/U6_EVENT /' "$job/events.jsonl"
-    if [[ $rc == 1 ]]; then
+    if [[ $rc == 1 && $profile == retained ]]; then
         local line
         line=$(grep -E '\.go:[0-9]+:' "$job/text" | grep -v 'U6_TRACE ')
         [[ $line != *$'\n'* && $line == *"$fixture:"* ]]

@@ -1,0 +1,83 @@
+package upgradecheck
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// One clean server with the default lock budget. Keep the reader on one connection.
+func TestPG19SessionActionCount(t *testing.T) {
+	d := pg19Session(t, newDB(t, ""))
+	if d.major != 18 {
+		t.Fatalf("expected PG18, got PG%d", d.major)
+	}
+	pid := liveSession(t, d)
+	d.exec(t, "SET escape_string_warning = on")
+	requireSessionAction19(t, d, pid, Warn, 1, 0)
+	d.exec(t, "CREATE FUNCTION public.retained() RETURNS int LANGUAGE sql "+
+		"SET escape_string_warning TO off AS 'SELECT 7'")
+	requireSessionAction19(t, d, pid, Block, 2, 1)
+	d.exec(t, "RESET escape_string_warning")
+	requireSessionAction19(t, d, pid, Block, 1, 1)
+	d.exec(t, "ALTER FUNCTION public.retained() RESET escape_string_warning")
+	requireSessionAction19(t, d, pid, Pass, 0, 0)
+}
+
+func requireSessionAction19(t *testing.T, d liveDB, pid int32, status Status, total, stored int) {
+	t.Helper()
+	const q = `SELECT pg_catalog.pg_backend_pid(), s.source, s.setting,
+		(SELECT count(*) FROM pg_catalog.pg_proc p
+		 WHERE p.proname='retained' AND 'escape_string_warning=off'=ANY(p.proconfig))
+		FROM pg_catalog.pg_settings s WHERE s.name='escape_string_warning'`
+	var got int32
+	var source, value string
+	var routines int
+	err := d.pool.QueryRow(d.ctx, q).Scan(&got, &source, &value, &routines)
+	if err != nil || got != pid || value != "on" || routines != stored ||
+		(total > stored && source != "session") || (total == stored && source != "default") {
+		t.Fatalf("session or stored facts changed: %d %s %s %d %v", got, source, value, routines, err)
+	}
+	target := Target{Major: 19, Method: PGUpgrade}
+	b, err := BuildBrief(d.ctx, d.pool, target, BriefOptions{})
+	if err != nil || b.Settings == nil || liveSession(t, d) != pid || b.Database != d.name {
+		t.Fatalf("lost source database or backend during brief: %v", err)
+	}
+	u := *b.Settings
+	if u.Incomplete || u.Total != total || len(u.Rows) != total || u.Status != status {
+		t.Fatalf("lost settings: want %d %s observations, got %+v", total, status, u)
+	}
+	if stored != 0 {
+		db19Evidence(t, u, db19Issue{db19Warning, "off", "routine", "public.retained()"})
+	}
+	if total > stored && !slices.ContainsFunc(u.Rows, func(r Row) bool {
+		return r["name"] == db19Warning && r["source"] == "session" && r["setting"] == "on" &&
+			r["object"] == "server" && strings.TrimSpace(r["change"]) != ""
+	}) {
+		t.Fatalf("lost the current session evidence: %+v", u)
+	}
+	checkActionCount19(t, b, source, pid, stored)
+}
+
+func checkActionCount19(t *testing.T, b Brief, source string, pid int32, want int) {
+	t.Helper()
+	count, actions := 0, 0
+	first := stepIndex(t, b, "resolve_blockers")
+	for _, item := range b.Blockers.Items {
+		if item.Check != "U6" {
+			continue
+		}
+		count, actions = item.Total, actions+1
+		token := fmt.Sprintf("U6 %s (%d)", item.Title, item.Total)
+		if strings.Count(first.Detail, token) != 1 || item.Reason != b.Settings.Reason {
+			t.Errorf("expected %q once with consistent reason", token)
+		}
+	}
+	t.Logf("U6_TRACE backend=%d source=%s result=%s rows=%d stored=%d actions=%d count=%d",
+		pid, source, b.Settings.Status, b.Settings.Total, want, actions, count)
+	if actions != want || count != want || first.Owner != "operator" ||
+		slices.Contains(b.Blockers.Unknown, "U6") || (want == 0 && strings.Contains(first.Detail, "U6")) {
+		t.Errorf("want %d persistent defaults to resolve, got %d in %d actions", want, count, actions)
+	}
+}
