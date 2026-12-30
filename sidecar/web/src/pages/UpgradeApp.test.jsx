@@ -252,6 +252,23 @@ it.each([
   noClearance()
 })
 
+it('keeps the comparison through a malformed member followed by a failed poll', async () => {
+  const bad = inventory(shop, { ...copy, id: -1 })
+  await open([bad, outage, initial], [...replies, { json: blocked }], true)
+  await compare()
+  for (let i = 0; i < 2; i++) {
+    await tick(30000)
+    expect(briefs()).toEqual(choices)
+    noClearance()
+  }
+  await tick(30000)
+  expect(briefs()).toEqual([...choices, pinned])
+  expect(version()).toHaveValue('19')
+  expect(target()).toHaveValue('copy')
+  expect(document.body).toHaveTextContent('original_database')
+  noClearance()
+})
+
 const sourceRow = { ...shop, database_id: 1, registration_key: 'a'.repeat(64) }
 const copyRow = { ...copy, database_id: 2, registration_key: 'b'.repeat(64) }
 const otherRow = { name: 'other', id: 0, database_id: 0, registration_key: 'c'.repeat(64) }
