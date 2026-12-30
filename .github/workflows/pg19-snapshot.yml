@@ -5,28 +5,65 @@ on:
     branches: [codex/pg19-snapshot-c2]
 
 jobs:
-  docs:
+  static:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 32
+    env:
+      BASE: 4a9ffd522659726de0dbf1b5e72134597793b4fe
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+          ref: 6cc0b054d66336439d551b5a8a8210d2aed5cc39
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Install dependencies
-        run: pip install -r requirements-docs.txt
-      - name: Build docs strictly
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache: false
+      - name: Check the static gates hidden by the docs failure
+        shell: bash
         run: |
-          mkdocs build --strict
-          grep -Fq '3970954cf8d/scripts/check-postgres19.sql' site/postgres-19-providers/index.html
-          grep -Fq 'postgres-19-providers/' site/index.html
-      - name: Check published paths and first runs
-        if: ${{ !cancelled() }}
-        run: |
-          node --test --test-reporter=tap scripts/ci/{pg19-provider,first-attempt,go-test-retry}.test.mjs \
-            scripts/ci/{pg19-workflow,package-workflow,initial-stream,complete-stream}.test.mjs
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) = 6cc0b054d66336439d551b5a8a8210d2aed5cc39 ]]
+          (( $(df -Pk . | awk 'END{print $4}') > 28000000 ))
+          status=0
+          run_check() {
+            local name=$1
+            shift
+            local rc=0 log="$RUNNER_TEMP/$name.log"
+            "$@" >"$log" 2>&1 || rc=$?
+            printf 'GATE %s code=%s markers=' "$name" "$rc"
+            grep -cE 'SKIP|TODO|PENDING' "$log" || [[ $? = 1 ]]
+            local counts='not ok |# (pass|tests|fail|skipped|todo) |coverage: '
+            grep -E "^($counts|--- (PASS|FAIL|SKIP): |  *--- (FAIL|SKIP): )" "$log" |
+              sed -E 's/^/GATE_STAT /' | tail -130 || true
+            if (( rc > 0 )); then
+              status=1
+              grep -ivE '://|password|credential|secret|token=|dsn=|private key' "$log" \
+                | cut -c1-230 | tail -60 | sed "s/^/GATE_FAIL $name /" || true
+            fi
+          }
+          run_check exceptions node scripts/ci/test-policy.mjs "$BASE"
+          run_check filelimits bash scripts/ci/line-limits.sh
+          run_check rules node --test --test-reporter=tap scripts/ci/*.test.mjs
+          run_check dry bash scripts/ci/pg19-local-test.sh
+          run_check lines bash scripts/ci/line-limits_test.sh
+          run_check ledger bash scripts/ci/ledger-append-only.sh \
+            "$(git describe --tags --abbrev=0 --match 'v*')"
+          run_check workflow go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.9 \
+            -shellcheck= -pyflakes=
+          run_check reachability python scripts/ci/reachability.py
+          cd sidecar
+          run_check testpolicy go test -v -count=1 -cover ./internal/testsupport/testpolicy
+          run_check vet go vet ./...
+          tags=integration,e2e,perfgate,providerlive,cloudlive,convertscale
+          tags+=,reviewbench,reviewinputs,wired
+          run_check tags go vet "-tags=$tags" ./...
+          run_check build go build ./...
+          exit "$status"
