@@ -58,8 +58,14 @@ func TestPG19MixedReportFindings(t *testing.T) {
 
 func mixed19Findings(t *testing.T, r Report) {
 	t.Helper()
+	findings := Findings(r)
+	if c := r.ClusterSettings; c != nil {
+		// Cluster-wide findings have their own wire section outside U1 through U7.
+		r.Checks = append(slices.Clone(r.Checks), Check{ID: clusterSettingsKey,
+			Status: Unknown, Incomplete: true, Reason: c.Reason})
+	}
 	seen := map[string]bool{}
-	for _, f := range Findings(r) {
+	for _, f := range findings {
 		id, _ := f.Detail["check"].(string)
 		c := mustCheck(t, r, id)
 		severity := "info"
@@ -136,7 +142,8 @@ type mixed19Phase struct {
 // One reader owns these session settings throughout. Concurrent writers
 // have a separate test. PostgreSQL 19 must refuse a same-major plan.
 func TestPG19MixedReportHistory(t *testing.T) {
-	d := saved19DB(t)
+	d, _ := clusterSources(t)
+	d = saved19Schema(t, d)
 	if d.major == 19 {
 		db19Refusal(t, d)
 		if n := briefRows(t, d); n != 0 {
@@ -217,11 +224,16 @@ func mixed19Build(t *testing.T, d liveDB, p mixed19Phase, sums string, i int) Br
 		want := db19Issue{db19Warning, "off", "routine", "public.mixed_report()"}
 		db19Evidence(t, u6, want)
 	}
+	c := r.ClusterSettings
+	if c == nil || !c.Incomplete || c.Status != Unknown || c.Total != 0 ||
+		c.RoutinesChecked != 1 || c.DatabasesRequired == nil || *c.DatabasesRequired < 2 {
+		t.Fatalf("expected a separate incomplete routine inventory: %+v", c)
+	}
 	mixed19Findings(t, r)
 	b, err := BuildBrief(d.ctx, d.pool, target, BriefOptions{Options: opts})
 	if err != nil || b.Database != d.name || b.Source.Major != d.major ||
 		b.Target.Major != 19 || b.Method != PGUpgrade || !b.BuiltAt.Equal(now) ||
-		b.Hash != briefHash(b) {
+		b.Hash != briefHash(b) || !reflect.DeepEqual(c, b.ClusterSettings) {
 		t.Fatalf("build %s: %v, brief %+v", p.name, err, b)
 	}
 	mixed19GeneratedPlan(t, b, u4, u6)
@@ -231,8 +243,7 @@ func mixed19Build(t *testing.T, d liveDB, p mixed19Phase, sums string, i int) Br
 // The source's checksum setting can leave a blocker even after U6 recovers.
 func mixed19GeneratedPlan(t *testing.T, b Brief, u4, u6 Check) {
 	t.Helper()
-	want := BlockerSection{Section: Section{State: SectionKnown,
-		Reason: "every check that blocks the upgrade, from this run"}, Items: []Blocker{}}
+	want := BlockerSection{Section: Section{State: SectionUnknown}, Items: []Blocker{}}
 	var names []string
 	if u4.Status == Block {
 		want.Items = append(want.Items, Blocker{"U4", u4.Title, u4.Reason, 1})
@@ -250,22 +261,22 @@ func mixed19GeneratedPlan(t *testing.T, b Brief, u4, u6 Check) {
 		names = append(names, "U6 "+label+" (1)")
 	}
 	n := len(names)
-	want.Summary = []string{NoBlockersFound, "1 blocker", "2 blockers"}[n]
-	first := strings.Join(names, "; ")
-	if n == 0 {
-		first = NoBlockersFound
-	}
+	want.Summary = []string{"Checks incomplete",
+		"Checks incomplete with 1 confirmed blocker",
+		"Checks incomplete with 2 confirmed blockers"}[n]
+	var checks []string
 	if u6.Incomplete {
-		want.State, want.Unknown = SectionUnknown, []string{"U6"}
-		want.Summary = []string{"Checks incomplete",
-			"Checks incomplete with 1 confirmed blocker",
-			"Checks incomplete with 2 confirmed blockers"}[n]
-		want.Reason = "Verify U6 " + label + " before upgrading."
-		first = "Checks incomplete. " + want.Reason
-		if n > 0 {
-			first += " Resolve " + strings.Join(names, ", ") + "."
-		}
+		want.Unknown = append(want.Unknown, "U6")
+		checks = append(checks, "U6 "+label)
 	}
+	want.Unknown = append(want.Unknown, clusterSettingsKey)
+	checks = append(checks, "settings in other databases")
+	want.Reason = "Verify " + strings.Join(checks, ", ") + " before upgrading."
+	first := "Checks incomplete. " + want.Reason
+	if n > 0 {
+		first += " Resolve " + strings.Join(names, ", ") + "."
+	}
+	first += " " + b.ClusterSettings.Reason
 	mixed19Plan(t, b, want, first, true)
 }
 

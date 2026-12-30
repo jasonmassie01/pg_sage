@@ -16,7 +16,11 @@ import (
 // Commit the fixture before the store opens its own transactions.
 func saved19DB(t *testing.T) liveDB {
 	t.Helper()
-	d := newDB(t, "")
+	return saved19Schema(t, newDB(t, ""))
+}
+
+func saved19Schema(t *testing.T, d liveDB) liveDB {
+	t.Helper()
 	err := pgx.BeginFunc(d.ctx, d.pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(d.ctx, `
 SET LOCAL lock_timeout = '5s';
