@@ -17,6 +17,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/facts"
 	"github.com/pg-sage/sidecar/internal/llm"
 	"github.com/pg-sage/sidecar/internal/optimizer"
+	"github.com/pg-sage/sidecar/internal/querystore"
 	"github.com/pg-sage/sidecar/internal/schema"
 	"github.com/pg-sage/sidecar/internal/testdb"
 	"github.com/pg-sage/sidecar/internal/tuning"
@@ -84,7 +85,8 @@ func tuningWorkload(t *testing.T, pool *pgxpool.Pool) (int64, *collector.Snapsho
 	return qid, prev, cur
 }
 
-func e2eTuningAgent(t *testing.T, pool *pgxpool.Pool, model tuning.Model) *tuning.Agent {
+func e2eTuningAgent(t *testing.T, pool *pgxpool.Pool, model tuning.Model,
+	at time.Time) *tuning.Agent {
 	t.Helper()
 	logf := func(level, format string, args ...any) {
 		t.Logf("[%s] "+format, append([]any{level}, args...)...)
@@ -101,7 +103,7 @@ func e2eTuningAgent(t *testing.T, pool *pgxpool.Pool, model tuning.Model) *tunin
 		Memory: cfg.LLM.Optimizer.RejectionMemory, Thresholds: tuning.DefaultThresholds(),
 		MaxOutputTokens: 4096, Allowed: map[tuning.ProposalType]bool{
 			tuning.ProposeIndexCreate: true, tuning.ProposeStatistics: true}}
-	return tuning.New(settings, tuning.Deps{Model: model,
+	return tuning.New(settings, tuning.Deps{Model: model, Now: func() time.Time { return at },
 		Indexes: optimizer.New(pool, &opt, logf), Facts: facts.NewStore(pool),
 		Store: tuning.NewPostgresStore(pool, version, catalogread.Default())}, logf)
 }
@@ -130,8 +132,6 @@ func tuningDatabase(t *testing.T) *pgxpool.Pool {
 func seedTuningDay(t *testing.T, pool *pgxpool.Pool, qid int64,
 	prev, cur *collector.Snapshot) {
 	t.Helper()
-	cur.System.RelationStatsEpoch = cur.CollectedAt.Add(-24 * time.Hour)
-	prev.System.RelationStatsEpoch = cur.System.RelationStatsEpoch
 	tag, err := pool.Exec(t.Context(), `WITH covered AS (
 		INSERT INTO sage.query_rollup_coverage
 			(hour,sampled_exec_ms,sampled_queryids,epoch_breaks,dealloc_delta,snapshots,epoch_source)
@@ -143,6 +143,46 @@ func seedTuningDay(t *testing.T, pool *pgxpool.Pool, qid int64,
 		SELECT $1,hour,480,60000,9600,20000,1000,0,0,false,3 FROM covered`, qid)
 	if err != nil || tag.RowsAffected() != 24 {
 		t.Fatalf("seed a full day for the workload: hours=%d err=%v", tag.RowsAffected(), err)
+	}
+	observeTuningDay(t, pool, qid, prev, cur)
+}
+
+// Query history alone cannot price maintenance. Include the opening table counters
+// before the earliest credited query pair and keep the five-minute regression.
+func observeTuningDay(t *testing.T, pool *pgxpool.Pool, qid int64,
+	prev, cur *collector.Snapshot) {
+	t.Helper()
+	base := cur.Tables[0]
+	base.SeqTupRead = 0
+	var end time.Time
+	var scans int64
+	err := pool.QueryRow(t.Context(), `SELECT 'public.tun_e2e'::regclass::oid,
+		'public.tun_e2e_pkey'::regclass::oid, max(hour) + interval '1 hour', sum(calls)::bigint
+		FROM sage.query_rollup_hourly WHERE queryid = $1`, qid).
+		Scan(&base.RelID, &cur.Indexes[0].IndexRelID, &end, &scans)
+	if err != nil || scans != 24*480 {
+		t.Fatalf("read the seeded lookups: %d scans, error %v", scans, err)
+	}
+	prev.Indexes[0].IndexRelID = cur.Indexes[0].IndexRelID
+	cur.CollectedAt = end.UTC()
+	prev.CollectedAt = cur.CollectedAt.Add(-5 * time.Minute)
+	span := 24*time.Hour + querystore.AnchorLookback
+	start := &collector.Snapshot{CollectedAt: cur.CollectedAt.Add(-span),
+		Tables: []collector.TableStats{base}, Indexes: cur.Indexes}
+	start.System.RelationStatsEpoch = start.CollectedAt
+	start.ObserveRelations(nil)
+	last := start
+	for _, s := range []*collector.Snapshot{prev, cur} {
+		s.System.RelationStatsEpoch = start.CollectedAt
+		s.Tables[0] = base
+		s.Tables[0].SeqScan = scans - (cur.Queries[0].Calls - s.Queries[0].Calls)
+		s.Tables[0].SeqTupRead = s.Tables[0].SeqScan * base.NLiveTup
+		s.ObserveRelations(last)
+		last = s
+	}
+	delta, _, duration := cur.Tables[0].Activity(0)
+	if duration != span || delta.SeqScan != scans || delta.NTupIns != 0 {
+		t.Fatalf("want %d lookups after the load over %v, got %+v over %v", scans, span, delta, duration)
 	}
 }
 
@@ -170,7 +210,7 @@ func proposeTuningIndex(t *testing.T, pool *pgxpool.Pool,
 	model := &e2eModel{answers: []string{`{"proposals":[{"type":` +
 		`"index_create","ddl":"CREATE INDEX CONCURRENTLY tun_e2e_customer_idx ON ` +
 		`public.tun_e2e (customer_id)","evidence":["S1"],"expected_change_pct":-50}]}`}}
-	agent := e2eTuningAgent(t, pool, model)
+	agent := e2eTuningAgent(t, pool, model, cur.CollectedAt)
 	out, err := agent.Tune(context.Background(), cur, prev)
 	if err != nil {
 		t.Fatalf("tune: %v", err)
