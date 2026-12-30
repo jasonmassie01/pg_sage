@@ -186,8 +186,9 @@ const sequenceLastSQL = tag + `SELECT p.seqrelid, ` + sequenceValue + `
    AND p.seq_name COLLATE pg_catalog."C" = ids.name AND p.readable = ids.readable
  ORDER BY ids.pos`
 
-// The value statement's snapshot can predate an ALTER that finishes just
-// before the first sequence lock. Check again while the locks are still held.
+// A sequence can change before its value lock or after its page releases it.
+// Compare all selected definitions in one final snapshot. This takes no new
+// sequence locks and cannot make live nextval or setval readings atomic.
 const sequenceVerifySQL = tag + `SELECT p.seqrelid, p.schema_name, p.seq_name, p.readable,
   p.seqmin, p.seqmax, p.seqincrement, p.seqcycle, p.relfilenode
   FROM pg_catalog.unnest($1::oid[]) WITH ORDINALITY AS ids(id, pos)` + sequenceLookup + `
@@ -221,11 +222,12 @@ func readSequencePages(ctx context.Context, tx pgx.Tx,
 			}
 		}
 		end := min(start+sequencePageSize, len(ids))
-		keys, page := ids[start:end], frozen[start:end]
-		if err := readSequenceValues(ctx, tx, keys, page); err != nil {
+		if err := readSequenceValues(ctx, tx, ids[start:end], frozen[start:end]); err != nil {
 			return nil, err
 		}
-		if err := verifySequencePage(ctx, tx, keys, page); err != nil {
+	}
+	if len(ids) > 0 {
+		if err := verifySequenceSet(ctx, tx, ids, frozen); err != nil {
 			return nil, err
 		}
 	}
@@ -322,10 +324,10 @@ func readSequenceValues(ctx context.Context, tx pgx.Tx, ids []uint32, page []seq
 	return nil
 }
 
-func verifySequencePage(ctx context.Context, tx pgx.Tx, ids []uint32, page []sequenceRead) error {
+func verifySequenceSet(ctx context.Context, tx pgx.Tx, ids []uint32, frozen []sequenceRead) error {
 	rows, err := tx.Query(ctx, sequenceVerifySQL, ids)
 	if err != nil {
-		return fmt.Errorf("verify locked sequences: %w", err)
+		return fmt.Errorf("verify sequence definitions: %w", err)
 	}
 	defer rows.Close()
 	var got sequenceRead
@@ -335,12 +337,12 @@ func verifySequencePage(ctx context.Context, tx pgx.Tx, ids []uint32, page []seq
 	i := 0
 	for rows.Next() {
 		if err := rows.Scan(fields...); err != nil {
-			return fmt.Errorf("scan locked sequence: %w", err)
+			return fmt.Errorf("scan sequence definition: %w", err)
 		}
 		if i >= len(ids) || oid != ids[i] {
 			return errSequenceChanged
 		}
-		want := page[i]
+		want := frozen[i]
 		if got.Schema != want.Schema || got.Name != want.Name || got.readable != want.readable ||
 			got.fileNode == 0 || got.fileNode != want.fileNode || got.rawCycle != want.rawCycle ||
 			got.Min != want.Min || got.Max != want.Max || got.Increment != want.Increment {
@@ -349,7 +351,7 @@ func verifySequencePage(ctx context.Context, tx pgx.Tx, ids []uint32, page []seq
 		i++
 	}
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("verify locked sequences: %w", err)
+		return fmt.Errorf("verify sequence definitions: %w", err)
 	}
 	if i != len(ids) {
 		return errSequenceChanged
