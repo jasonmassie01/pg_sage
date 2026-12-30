@@ -76,7 +76,7 @@ func (o CopyOptions) read(ctx context.Context, q copyRequest) (s copySnapshot, e
 	}
 	if s.ID.Version/10000 != o.SourceMajor || s.DB.Name != q.DB.Name ||
 		(q.Expected != (copyServer{}) && (q.Expected != s.ID || q.DB != s.DB)) {
-		return s, errors.New(copyDrift)
+		return s, errors.New("source server or database identity mismatch")
 	}
 	if q.Inventory {
 		s.Members, err = readCopyMembers(ctx, tx, o.SourceMajor)

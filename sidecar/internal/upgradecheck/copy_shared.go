@@ -163,7 +163,8 @@ func copyEffectiveRows(rows, files []Row, c *Check) []Row {
 		name, source := r["name"], r["source"]
 		untouched := source == "default" || source == "dynamic default"
 		// Only an untouched promote_trigger_file can legitimately be unset.
-		if r["compatibility"] == "unknown" && !(untouched && name == "promote_trigger_file") {
+		if r["compatibility"] == "unknown" &&
+			(!untouched || name != "promote_trigger_file") {
 			c.gap("The startup setting "+name+" was unreadable. Check it manually.", nil)
 		}
 		switch {

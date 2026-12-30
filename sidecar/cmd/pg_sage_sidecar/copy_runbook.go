@@ -30,54 +30,67 @@ func writeRunbook(out io.Writer, r upgradecheck.Runbook, asJSON bool) int {
 
 func printRunbook(out io.Writer, r upgradecheck.Runbook) error {
 	w := bufio.NewWriter(out)
-	fmt.Fprintln(w, r.Summary)
-	fmt.Fprintln(w, r.Scope)
+	p := copyText{out: w}
+	p.printf("%s\n", r.Summary)
+	p.printf("%s\n", r.Scope)
 	if r.Local.System != "" {
-		fmt.Fprintf(w, "PostgreSQL %d to 19 · source %q · %d databases · scan %d ms\n",
+		p.printf("PostgreSQL %d to 19 · source %q · %d databases · scan %d ms\n",
 			r.Local.SourceMajor, r.Local.System, r.Local.Required, r.ScanMS)
 	}
 	if r.Local.Status == upgradecheck.Block && r.Local.Summary() != r.Summary {
-		fmt.Fprintln(w, r.Local.Summary())
+		p.printf("%s\n", r.Local.Summary())
 	}
-	printCopyDetails(w, r.Local, r.Summary)
+	p.details(r.Local, r.Summary)
+	if p.err != nil {
+		return p.err
+	}
 	for _, c := range r.Shared {
-		printPlanCheck(w, "Server", c)
+		if err := printPlanCheck(w, "Server", c); err != nil {
+			return err
+		}
 	}
 	for _, d := range r.Text {
-		printPlanCheck(w, fmt.Sprintf("Database %q", d.Name), d.Check)
+		if err := printPlanCheck(w, fmt.Sprintf("Database %q", d.Name), d.Check); err != nil {
+			return err
+		}
 	}
-	fmt.Fprintln(w, "Rehearsal steps")
+	p.printf("Rehearsal steps\n")
 	for i, step := range r.Steps {
-		fmt.Fprintf(w, "%d. %s\n", i+1, step)
+		p.printf("%d. %s\n", i+1, step)
+	}
+	if p.err != nil {
+		return p.err
 	}
 	return w.Flush()
 }
 
-func printPlanCheck(w io.Writer, scope string, c upgradecheck.Check) {
+func printPlanCheck(w io.Writer, scope string, c upgradecheck.Check) error {
+	p := copyText{out: w}
 	for _, why := range c.Skipped {
-		fmt.Fprintf(w, "%s — skipped %s\n", scope, why)
+		p.printf("%s — skipped %s\n", scope, why)
 	}
 	if c.Status == upgradecheck.Pass && !c.Incomplete {
-		return
+		return p.err
 	}
-	fmt.Fprintf(w, "%s — %s (%s) — %s\n", scope, c.Title, c.Status, c.Reason)
+	p.printf("%s — %s (%s) — %s\n", scope, c.Title, c.Status, c.Reason)
 	for _, row := range c.Rows {
-		fmt.Fprint(w, "  ")
+		p.printf("  ")
 		for _, key := range []string{"source", "kind", "object_type", "object", "name",
 			"qualified", "recorded", "actual", "change"} {
 			if key == "name" && row["qualified"] != "" {
 				continue
 			}
 			if v := row[key]; v != "" {
-				fmt.Fprintf(w, "%s %q  ", key, v)
+				p.printf("%s %q  ", key, v)
 			} else if (key == "actual" || key == "recorded") &&
 				(row["kind"] == "database" || row["kind"] == "collation") {
-				fmt.Fprintf(w, "%s %q  ", key, "unavailable")
+				p.printf("%s %q  ", key, "unavailable")
 			}
 		}
-		fmt.Fprintln(w)
+		p.printf("\n")
 	}
 	if c.Total > len(c.Rows) {
-		fmt.Fprintf(w, "  Showing %d of %d. Review the remaining objects.\n", len(c.Rows), c.Total)
+		p.printf("  Showing %d of %d. Review the remaining objects.\n", len(c.Rows), c.Total)
 	}
+	return p.err
 }
