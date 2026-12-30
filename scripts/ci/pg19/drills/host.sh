@@ -24,6 +24,28 @@ dock() {
     timeout -k 2 8 "${localdocker[@]}" "$@"
 }
 
+host_space() {
+    local free home
+    free=$(df -B1 --output=avail "$job" | tail -1 | tr -d ' ')
+    home=$(du -sb "$job/home" | cut -f1)
+    echo "DRILL_BUDGET $1 $free $home"
+    [[ $free =~ ^[0-9]+$ && $home =~ ^[0-9]+$ ]]
+    (( free >= 3000000000 && home < 15000000000 ))
+}
+
+removed() {
+    local remaining
+    remaining=$(containers)
+    if [[ -n $remaining ]]; then
+        [[ $remaining == "$id" ]]
+        # The attached client can exit just before the engine finishes auto-removal.
+        sleep 1
+        remaining=$(containers)
+    fi
+    [[ -z $remaining ]]
+    echo "DRILL_REMOVED $pg $id"
+}
+
 markers() {
     local result=0
     grep -Eq 'SKIP|TODO|PENDING|"Action":"skip"' "$@" || result=$?
@@ -164,7 +186,8 @@ on_exit() {
 create() {
     local config mounts
     name=$run-$pg-$pkg
-    id=$(dock create --pull=never --name "$name" --label "$label" --cidfile "$job/$pg-$pkg.cid" \
+    id=$(dock create --rm --pull=never --name "$name" --label "$label" \
+        --cidfile "$job/$pg-$pkg.cid" \
         --network none --read-only --init --log-driver none --pids-limit 128 --memory=3072m \
         --tmpfs /var/lib/postgresql:rw,size=2048m,mode=1777 \
         --tmpfs /tmp:rw,size=512m,mode=1777 \
@@ -174,7 +197,8 @@ create() {
     [[ $id == "$(<"$job/$pg-$pkg.cid")" && $(containers) == "$id" ]]
     owned "$id"
     config=$(dock container inspect --format '{{json .HostConfig}}' "$id")
-    jq -e '.NetworkMode=="none" and .ReadonlyRootfs and (.PublishAllPorts|not)
+    jq -e '.NetworkMode=="none" and .ReadonlyRootfs and .AutoRemove
+        and (.PublishAllPorts|not)
         and (.Binds|length)==0 and (.PortBindings|length)==0
         and .Tmpfs=={"/var/lib/postgresql":"rw,size=2048m,mode=1777",
                      "/tmp":"rw,size=512m,mode=1777"}' <<<"$config" >/dev/null
@@ -185,17 +209,16 @@ create() {
 }
 
 observe() {
-    local out=$job/$pg-$pkg.jsonl rc=0 fmt state
+    local out=$job/$pg-$pkg.jsonl rc=0
+    host_space "$pg-$pkg"
     timeout -k 4 250 "${tool[@]}" tool test2json -t \
         -p "github.com/pg-sage/sidecar/$package" \
         docker --host unix:///var/run/docker.sock start -a "$id" \
         >"$out" 2>"$job/$pg.stderr" || rc=$?
     markers "$out" "$job/$pg.stderr"
-    fmt='{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}} {{.State.Dead}}'
-    state=$(dock container inspect --format "$fmt" "$id")
-    echo "DRILL_EXIT $pg $rc $state"
-    [[ ( $rc == 0 || $rc == 1 ) && $state == "exited $rc false false" ]]
-    retire "$id"
+    echo "DRILL_EXIT $pg $rc"
+    [[ $rc == 0 || $rc == 1 ]]
+    removed
     # Keep every ordinary failure. Isolation, cleanup and marker errors remain fatal.
     python3 -B -S "$kit/record.py" "$pg" "$binary" "$out" "$rc" "$pkg" || status=1
 }
@@ -209,7 +232,7 @@ path_observer() {
 }
 
 check_path() {
-    local capture=$job/path.stdout rc=0 state
+    local capture=$job/path.stdout rc=0
     pg=19
     pkg=path
     binary=$(cd "$job/build" && sha256sum schedule.test api.test serve-path.sh |
@@ -217,18 +240,17 @@ check_path() {
     [[ $binary =~ ^[a-f0-9]{64}$ && ! -e $capture ]]
     echo "DRILL_BINARY $pg $pkg $binary"
     create
+    host_space report
     timeout -k 4 240 "${localdocker[@]}" start -a "$id" \
         >"$capture" 2>"$job/path.stderr" || rc=$?
     markers "$capture" "$job/path.stderr"
-    state=$(dock container inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")
-    echo "DRILL_PATH_EXIT $rc $state"
-    retire "$id"
+    echo "DRILL_PATH_EXIT $rc"
+    removed
     if (( rc != 0 )); then
         grep -E '^DRILL_(PATH_(FAIL|CHECK)|SETUP_FAIL|SCHEDULED|PATH_PASS|COVER) ' \
             "$capture" "$job/path.stderr" | cut -c1-212 | sed -E 's/^[^:]*://'
         return 1
     fi
-    [[ $state == "exited 0" ]]
     grep -E '^DRILL_(SCHEDULED|PATH_PASS|COVER|OPEN|STOP) ' "$capture"
     sha256sum "$capture" | awk '{print "DRILL_PATH_CAPTURE", $1}'
     render_report "$capture"
@@ -260,7 +282,9 @@ render_report() {
 [[ -z $(containers) && -z $(dock image ls -aq --no-trunc --filter "label=$label") ]]
 trap on_exit EXIT
 trap 'exit 130' INT TERM HUP
+host_space compile
 observer
+host_space build
 build
 status=0
 for pg in 19 18 17 14 15 16; do
