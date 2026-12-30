@@ -94,6 +94,33 @@ take_backup() {
     check_source
 }
 
+start_peer() {
+    local instance=$root/peer
+    [[ ! -e /tmp/peer && ! -L /tmp/peer && ! -e $instance && ! -L $instance ]]
+    mkdir /tmp/peer
+    initdb -D "$instance" -U postgres -E UTF8 --locale=C >/tmp/second.log 2>&1
+    pg_ctl -D "$instance" -t 20 -w -l /tmp/peer.log \
+        -o "-h '' -k /tmp/peer -p 56080" start >/dev/null
+    local meta
+    meta=$(psql -XqAtw -h /tmp/peer -p 56080 -U postgres -d postgres -v ON_ERROR_STOP=1 \
+        -c "SELECT current_setting('server_version_num'), system_identifier,
+            current_setting('listen_addresses'),current_setting('data_directory'),
+            current_setting('unix_socket_directories'),current_setting('port')
+            FROM pg_control_system()")
+    local other
+    IFS='|' read -r _ other _ <<<"$meta"
+    [[ $other =~ ^[0-9]{18,20}$ && $other != "$cluster" ]]
+    [[ $meta == "$version|$other||$instance|/tmp/peer|56080" ]]
+    echo "DRILL_PEER $version $other"
+}
+
+stop_peer() {
+    pg_ctl -D "$root/peer" -t 20 -w -m fast stop >/dev/null
+    [[ ! -e /tmp/peer/.s.PGSQL.56080 && ! -e $root/peer/postmaster.pid ]]
+    rmdir -- /tmp/peer
+    # The closed peer lives on a tmpfs removed with the container.
+}
+
 finish_primary() {
     local databases
     no_copy
@@ -131,13 +158,21 @@ read -r count digest <"$root/source"
 [[ $count == 2003 && $digest =~ ^[a-f0-9]{32}$ ]]
 printf 'DRILL_OPEN %s %s %s\n' "$version" "$cluster" "$digest"
 phase=5
+start_peer
 rc=0
 readonly source_url='postgres://postgres@/postgres?host=%2Ftmp%2Fprimary&port=56078'
+readonly peer_url='postgres://postgres@/postgres?host=%2Ftmp%2Fpeer&port=56080'
+readonly basic='PhysicalRestore$|RecoveryEvidence|WithinTolerance|RPO_|Passed_|ReceiptTTL_|Run_'
+readonly states='Target_|Scheduler_|StartNow|Classify_|Summarize_|ResultJSON_|ValidHistory'
+readonly storage='HistoryDB_|LastPassedResultDB_|StoreDB_|ReportDB_|UnknownReasonDB_'
+readonly live='RunDB_(Happy|NoTables|Operator|Closed|CreateError|Destroy|RestoreCommandDrill)'
 SAGE_TEST_DATABASE_URL="$source_url&sslmode=disable" \
-    "$binary" -test.run='^TestPhysicalRestore$' -test.count=1 -test.v=test2json \
+    SAGE_TEST_SECOND_CLUSTER_URL="$peer_url&sslmode=disable" \
+    "$binary" -test.run="^Test($basic|$states|$storage|$live)" -test.count=1 -test.v=test2json \
     -test.parallel=1 -test.timeout=190s -test.coverprofile=/tmp/result.out || rc=$?
 [[ -s /tmp/result.out ]]
 phase=6
+stop_peer
 finish_primary
 trap - EXIT
 printf 'DRILL_STOP %s %s %s\n' "$version" "$cluster" "$digest"

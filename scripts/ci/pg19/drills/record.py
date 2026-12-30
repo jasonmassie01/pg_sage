@@ -7,8 +7,8 @@ import sys
 
 PACKAGE = "github.com/pg-sage/sidecar/internal/drill"
 ROOT = "TestPhysicalRestore"
-SUMMARY = re.compile(r'^DRILL_(OPEN|STOP|RESULT|SETUP_FAIL) [0-9a-z_ .-]+$')
-TEST = re.compile(r'^TestPhysicalRestore(?:/[a-z]+(?:#[0-9]+)?)?$')
+SUMMARY = re.compile(r'^DRILL_(OPEN|STOP|RESULT|PEER|SETUP_FAIL) [0-9a-z_ .-]+$')
+TEST = re.compile(r'^Test[A-Za-z0-9_]+(?:/[a-zA-Z0-9_#%.,+=-]+)*$')
 
 
 def check(condition, reason):
@@ -33,15 +33,17 @@ def main():
         line = event.get("Output", "").strip()
         if SUMMARY.fullmatch(line) or line.startswith("coverage: "):
             print(line)
-        elif re.match(r"^(physical_[a-z_]+_test|drill_db_test)\.go:[0-9]+:", line):
+        elif re.match(r"^[a-z_]+_test\.go:[0-9]+:", line):
             if not re.search(r"postgres:|host=|(?:dsn|password|token)=", line, re.I):
                 print("DRILL_CHECK", line[:220])
     check(not any(e["Action"] == "skip" for e in events), "skipped test")
     check(events[-1]["Action"] in ("pass", "fail"), "no package conclusion")
     check((events[-1]["Action"] == "pass") == (status == "0"), "status mismatch")
     check(status == "0", "test failed")
-    check(sum(e["Action"] == "pass" and bool(e.get("Test")) for e in events) == 10,
-          "test count")
+    passed = [e["Test"] for e in events if e["Action"] == "pass" and e.get("Test")]
+    check(sum(name.startswith(ROOT) for name in passed) == 10, "physical test count")
+    check(sum(name.startswith("TestRecoveryEvidence") for name in passed) >= 9, "time checks")
+    check(len(passed) >= 50, "missing focused cases")
     check(sum("DRILL_RESULT " in e.get("Output", "") for e in events) == 9, "drill count")
 
 
