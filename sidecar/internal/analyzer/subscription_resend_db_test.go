@@ -4,14 +4,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pg-sage/sidecar/internal/testdb"
+	"github.com/pg-sage/sidecar/internal/testsupport/subfixture"
 )
 
 // A channel already paged for the open episode keeps that decision after
 // a statistics reset. Only a held delivery needs the new observation.
 func TestSubscriptionRouteFreshCountersPreserveReceipts(t *testing.T) {
 	r := newRouteStores(t)
-	testdb.PrimeSubscriptionReset(t, r.source.a.pool, r.sub.OID)
+	subfixture.PrimeSubscriptionReset(t, r.source.a.pool, r.sub.OID)
 	r.channel(t, "second")
 	h, d := r.restart(t)
 	var major int
