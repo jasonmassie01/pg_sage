@@ -90,4 +90,8 @@ run_program ./internal/approvalcard card -run '^TestMigrationValidation'
 require_test card TestMigrationValidationReviewShowsActualLockAndLimit
 run_program ./internal/executor action -run '^TestMigrationValidation'
 require_test action TestMigrationValidationNeedsBoundApproval
+run_program ./internal/migration/validation proof -run '^Test(Proof|ParseValidation)'
+require_test proof TestProofBinding
+run_program ./internal/api handler -run '^TestValidationRequest'
+require_test handler TestValidationRequestBound
 exit "$status"
