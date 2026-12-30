@@ -36,17 +36,21 @@ jobs:
           [[ $RUNNER_ENVIRONMENT == github-hosted && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
           printf 'PANEL_HEAD %s %s\n' "$GITHUB_SHA" "$(git rev-parse HEAD:sidecar/web)"
           npm ci --no-fund --no-audit
-          files=(src/components/{RecoverabilityPanel,RecoveryEvidence}.test.jsx)
+          files=(src/components/{RecoverabilityPanel,RecoveryEvidence,BackupAnswer}.test.jsx)
           rc=0
           npm test -- "${files[@]}" --reporter=json --outputFile="$RUNNER_TEMP/results.json" \
             --maxWorkers=1 --minWorkers=1 || rc=$?
           jq -er '.testResults[].assertionResults[] |
             "PANEL_CASE \(.status) \(.fullName)"' "$RUNNER_TEMP/results.json"
+          jq -r '.testResults[].assertionResults[] | select(.status=="failed") |
+            .failureMessages[] | split("\n") | .[0:3][] | "PANEL_FAILURE " + .[0:120]' \
+            "$RUNNER_TEMP/results.json"
           jq -e '.numSkippedTests // .numPendingTests, .numFailedTests' "$RUNNER_TEMP/results.json"
           jq -e '.numPendingTests==0 and .numTodoTests==0 and .numTotalTests>0 and
             .numTotalTests==.numPassedTests' "$RUNNER_TEMP/results.json"
           [[ $rc == 0 ]]
-          npx --no-install eslint "${files[@]}" src/components/RecoverabilityPanel.jsx
+          npx --no-install eslint "${files[@]}" \
+            src/components/{RecoverabilityPanel,BackupAnswer}.jsx
           npm run build
           npm run check:bundle
           echo "PANEL_BUILT $GITHUB_SHA"
