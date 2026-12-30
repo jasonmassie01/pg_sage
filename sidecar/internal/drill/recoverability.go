@@ -268,21 +268,23 @@ func UnknownReason(ctx context.Context, pool *pgxpool.Pool, database string) (st
 	return reason, nil
 }
 
-// UnresolvedFailure catches attempts whose finding survived a failed history insert.
-// Findings live with the monitored database, even when history lives in a control store.
-func UnresolvedFailure(ctx context.Context, pool *pgxpool.Pool, database string) (bool, error) {
+// FailureBoundary includes attempts whose finding survived a failed history insert.
+// Muting controls paging. A later successful drill resolves the failure, but it
+// does not make earlier attempts consecutive successes.
+func FailureBoundary(ctx context.Context, pool *pgxpool.Pool,
+	database string) (bool, *time.Time, error) {
 	if pool == nil {
-		return false, ErrNoStore
+		return false, nil, ErrNoStore
 	}
 	var open bool
+	var latest *time.Time
 	err := pool.QueryRow(ctx, `/* pg_sage restore_drill v1 */
-		SELECT EXISTS (SELECT 1 FROM sage.findings WHERE category = $1
-			AND object_identifier = $2
-			AND (status = 'open' OR (status = 'suppressed' AND resolved_at IS NULL)))`,
-		CategoryFailed,
-		objectID(database)).Scan(&open)
+		SELECT coalesce(bool_or(status = 'open' OR
+			(status = 'suppressed' AND resolved_at IS NULL)), false), max(last_seen)
+		FROM sage.findings WHERE category = $1 AND object_identifier = $2`,
+		CategoryFailed, objectID(database)).Scan(&open, &latest)
 	if err != nil {
-		return false, fmt.Errorf("check unresolved restore failures for %s: %w", database, err)
+		return false, nil, fmt.Errorf("read restore failures for %s: %w", database, err)
 	}
-	return open, nil
+	return open, latest, nil
 }

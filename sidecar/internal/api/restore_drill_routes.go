@@ -90,6 +90,9 @@ func (d drillReads) cloneProvider() string {
 	}
 	config.RLockForHotReload()
 	defer config.RUnlockForHotReload()
+	if d.cfg.Drill.Command.Configured() {
+		return clone.CommandAdapter
+	}
 	return d.cfg.Clone.Provider
 }
 
@@ -137,7 +140,7 @@ func (d drillReads) read(ctx context.Context, inst *fleet.DatabaseInstance, limi
 	}
 	rec := drill.Classify(inst.Name, latest, lastPass, reason, now)
 	if rec.Status != drill.RecoverFailed {
-		open, err := drill.UnresolvedFailure(ctx, inst.Pool, inst.Name)
+		open, failure, err := drill.FailureBoundary(ctx, inst.Pool, inst.Name)
 		if err != nil {
 			return nil, drill.Recoverability{}, err
 		}
@@ -146,11 +149,11 @@ func (d drillReads) read(ctx context.Context, inst *fleet.DatabaseInstance, limi
 			rec.Advice = ""
 			rec.Reason = "An unresolved restore failure is open. " +
 				"Check the drill log and test a fresh copy."
+		} else if rec.Status == drill.RecoverPassed && latest != nil && lastPass != nil &&
+			latest.ID == lastPass.ID && len(history) >= drill.RecoverySamples &&
+			(failure == nil || history[drill.RecoverySamples-1].RequestedAt.After(*failure)) {
+			rec.NextRestore = drill.PredictRecovery(history, now)
 		}
-	}
-	if rec.Status == drill.RecoverPassed && latest != nil && lastPass != nil &&
-		latest.ID == lastPass.ID {
-		rec.NextRestore = drill.PredictRecovery(history, now)
 	}
 	return history[:min(len(history), limit)], rec, nil
 }
