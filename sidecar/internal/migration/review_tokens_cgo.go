@@ -102,7 +102,7 @@ func (m astMapper) repack(c reviewCursor) ([]DDLClassification, bool) {
 		if options["ANALYZE"] || options["CONCURRENTLY"] {
 			return nil, false
 		}
-		if len(c) != 0 && !(c.take("USING") && c.take("INDEX") && len(c) == 0) {
+		if len(c) != 0 && (!c.take("USING") || !c.take("INDEX") || len(c) != 0) {
 			return nil, false
 		}
 		rule := m.rule("ddl_repack_database", nil)
