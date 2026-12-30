@@ -111,6 +111,25 @@ func TestVetTagsParsesStep(t *testing.T) {
 	}
 }
 
+// The YAML block removes the command's indentation before the shell
+// joins the lines. Extra spaces make the tail a separate argument.
+func TestVetTagsContinuedList(t *testing.T) {
+	for _, nl := range []string{"\n", "\r\n"} {
+		cmd := "    run: |" + nl + "      go vet -tags=integration,e2e,\\"
+		for _, indent := range []string{"      ", "        "} {
+			step := cmd + nl + indent + "pg19pair,perfgate ./..." + nl
+			got, err := VetTags([]byte(step))
+			want := []string{"integration", "e2e"}
+			if indent == "      " {
+				want = append(want, "pg19pair", "perfgate")
+			}
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("VetTags(%q) = %v, %v, want %v", step, got, err, want)
+			}
+		}
+	}
+}
+
 func TestVetTagsSpaceSeparatedFlag(t *testing.T) {
 	got, err := VetTags([]byte("run: go vet -tags integration,cloudlive ./...\n"))
 	if err != nil {
