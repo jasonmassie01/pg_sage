@@ -2,6 +2,7 @@ package optimizer
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -88,11 +89,18 @@ func TestTableMemory_PromptLinesHonourTheCurrentMinimum(t *testing.T) {
 
 func TestMeasuredRejections_LoweredMinimumDropsTheShape(t *testing.T) {
 	o, _, _ := admissionOptimizer(newMemStore(rejectionAt(t, 8)), WhatIfResult{})
-	if got := o.MeasuredRejections(context.Background(), memTable()); len(got) != 1 {
+	tc := admitTable() // Same measured, read-heavy day as the admission check above.
+	if got := o.MeasuredRejections(t.Context(), tc); len(got) != 1 {
 		t.Fatalf("at the 10%% minimum: %q, want the 8%% rejection listed", got)
 	}
 	o.cfg.HypoPGMinImprovePct = 8
-	if got := o.MeasuredRejections(context.Background(), memTable()); len(got) != 0 {
+	if got := o.MeasuredRejections(t.Context(), tc); len(got) != 0 {
 		t.Fatalf("at an 8%% minimum: %q, want no lines (it would be admitted)", got)
+	}
+	// Without an observed interval the higher write-impact minimum still applies.
+	got := o.MeasuredRejections(t.Context(), memTable())
+	if len(got) != 1 || !strings.Contains(got[0], "btree (status)") ||
+		!strings.Contains(got[0], "10.0%") {
+		t.Fatalf("missing write window: %q, want the original rejection and its minimum", got)
 	}
 }
