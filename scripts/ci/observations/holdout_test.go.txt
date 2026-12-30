@@ -9,174 +9,179 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type holdoutCase struct {
-	table, constraint, catalog, state, setup, sql string
+	table, constraint, catalog, state, setup, work, sql string
 }
 
 // All SQL is constant. Names for catalog lookups are separate bound parameters.
 const (
-	hoR      = "ALTER TABLE ho_store.receipts "
-	hoP      = "ALTER TABLE ho_store.payouts "
-	hoQ      = "ALTER TABLE ho_store.\"Returns\" "
-	hoS      = "ALTER TABLE ho_spare.receipts "
-	hoA      = "ADD CONSTRAINT "
-	hoV      = "VALIDATE CONSTRAINT "
-	hoF      = " FOREIGN KEY (account_id) REFERENCES ho_store.accounts(id)"
-	hoB      = " FOREIGN KEY (original_id) REFERENCES ho_store.invoices(id) NOT VALID"
-	hoD      = " NOT VALID"
-	hoReturn = `ho_store."Returns"`
+	hoD         = "ALTER TABLE ho_route.dispatch "
+	hoP         = "ALTER TABLE ho_route.parcels "
+	hoT         = "ALTER TABLE ho_route.\"Transfers\" "
+	hoA         = "ADD CONSTRAINT "
+	hoV         = "VALIDATE CONSTRAINT "
+	hoFK        = " FOREIGN KEY (from_id) REFERENCES ho_route.depots(id)"
+	hoMiss      = " FOREIGN KEY (to_id) REFERENCES ho_route.depots(id) NOT VALID"
+	hoImmediate = " DEFERRABLE INITIALLY IMMEDIATE"
+	hoDeferred  = " DEFERRABLE INITIALLY DEFERRED"
+	hoNew       = " VALUES (703, 11, 12, 9, 'east', 'packed')"
+	hoTransfer  = `ho_route."Transfers"`
 )
 
 var holdoutCases = [6][6]holdoutCase{
 	{ // 14
-		{"ho_store.receipts", "paid_total", "c1", "00000",
-			hoR + hoA + "paid_total CHECK (amount >= 0)",
-			hoR + hoV + "paid_total"},
-		{"ho_store.payouts", "billing_account", "f1", "00000",
-			hoP + hoA + "billing_account" + hoF,
-			"ALTER TABLE payouts VALIDATE CONSTRAINT billing_account"},
-		{hoReturn, "return cap", "c0", "00000",
-			hoQ + hoA + `"return cap" CHECK (amount <= 5000) NOT VALID`,
-			hoQ + hoV + `"return cap"`},
-		{"ho_store.payouts", "positive_net", "c0", "23514",
-			hoP + hoA + "positive_net CHECK (amount > 0)" + hoD,
-			hoP + hoV + "positive_net"},
-		{"ho_store.receipts", "imported_invoice", "f0", "23503",
-			hoR + hoA + "imported_invoice" + hoB,
-			hoR + hoV + "imported_invoice"},
-		{"ho_store.receipts", "previous_batch", "-", "42704",
-			hoS + hoA + "previous_batch CHECK (id > 0)",
-			"ALTER TABLE receipts VALIDATE CONSTRAINT previous_batch"},
+		{"ho_route.dispatch", "manifest_sequence", "c1", "00000",
+			hoD + hoA + "manifest_sequence CHECK (load_id > 0)", "",
+			"ALTER TABLE dispatch VALIDATE CONSTRAINT manifest_sequence"},
+		{"ho_route.parcels", "source_depot", "f1", "00000",
+			hoP + hoA + "source_depot" + hoFK + hoImmediate, "",
+			hoP + hoV + "source_depot"},
+		{hoTransfer, "lane_code", "c0", "00000",
+			hoT + hoA + "lane_code CHECK (lane IN ('east','west')) NOT VALID", "",
+			hoT + hoV + "lane_code"},
+		{"ho_route.dispatch", "loaded", "c0", "23514",
+			hoD + hoA + "loaded CHECK (units >= 1) NOT VALID", "",
+			hoD + hoV + "loaded"},
+		{"ho_route.parcels", "parcel_destination", "f0", "23503",
+			hoP + hoA + "parcel_destination" + hoMiss, "",
+			"ALTER TABLE parcels VALIDATE CONSTRAINT parcel_destination"},
+		{hoTransfer, "network_hub", "f1", "55006",
+			hoT + hoA + "network_hub" + hoFK + hoDeferred,
+			`INSERT INTO "Transfers"` + hoNew,
+			hoT + hoV + "network_hub"},
 	},
 	{ // 15
-		{hoReturn, "RMA.reason", "c1", "00000",
-			hoQ + hoA + `"RMA.reason" CHECK (reason IS NULL OR length(reason) > 0)`,
-			hoQ + hoV + `"RMA.reason"`},
-		{"ho_store.receipts", "settlement", "f1", "00000",
-			hoR + hoA + "settlement" + hoF + " DEFERRABLE INITIALLY IMMEDIATE",
-			hoR + hoV + "SETTLEMENT"},
-		{"ho_store.payouts", "merchant_ref", "f0", "00000",
-			hoP + hoA + "merchant_ref" + hoF + hoD,
-			hoP + hoV + "merchant_ref"},
-		{hoReturn, "return_reason", "c0", "23514",
-			hoQ + hoA + "return_reason CHECK (reason IS NOT NULL)" + hoD,
-			`ALTER TABLE "Returns" VALIDATE CONSTRAINT return_reason`},
-		{"ho_store.payouts", "source doc", "f0", "23503",
-			hoP + hoA + `"source doc"` + hoB,
-			hoP + hoV + `"source doc"`},
-		{"ho_store.receipts", "DailyCap", "-", "42704",
-			hoR + hoA + "dailycap CHECK (amount <= 250)",
-			hoR + hoV + `"DailyCap"`},
+		{hoTransfer, "Inter Depot", "c1", "00000",
+			hoT + hoA + `"Inter Depot" CHECK (from_id <> to_id)`, "",
+			`ALTER TABLE "Transfers" VALIDATE CONSTRAINT "Inter Depot"`},
+		{"ho_route.dispatch", "routing_fk", "f1", "00000",
+			hoD + hoA + "routing_fk" + hoFK + hoDeferred, "",
+			"ALTER TABLE dispatch VALIDATE CONSTRAINT routing_fk"},
+		{"ho_route.parcels", "pickup_hub", "f0", "00000",
+			hoP + hoA + "pickup_hub" + hoFK + " NOT VALID", "",
+			hoP + hoV + "pickup_hub"},
+		{hoTransfer, "receipt", "c0", "23514",
+			hoT + hoA + "receipt CHECK (seal IS NOT NULL) NOT VALID", "",
+			hoT + hoV + "receipt"},
+		{"ho_route.dispatch", "arrived", "-", "42704",
+			hoP + hoA + "arrived CHECK (units >= 0)", "",
+			"ALTER TABLE dispatch VALIDATE CONSTRAINT arrived"},
+		{"ho_route.parcels", "home_depot", "f1", "00000",
+			hoP + hoA + "home_depot" + hoFK + hoImmediate,
+			"INSERT INTO parcels" + hoNew,
+			hoP + hoV + "home_depot"},
 	},
 	{ // 16
-		{"ho_store.payouts", "known_currency", "c1", "00000",
-			hoP + hoA + "known_currency CHECK (currency IN ('USD', 'CAD'))",
-			"alter table ho_store.payouts validate constraint known_currency;"},
-		{hoReturn, "return_origin", "f1", "00000",
-			hoQ + hoA + "return_origin" + hoF + " ON DELETE RESTRICT",
-			hoQ + hoV + "return_origin"},
-		{"ho_store.receipts", "partial_line", "c0", "00000",
-			hoR + hoA + "partial_line CHECK (reason IS NULL OR amount > 0)" + hoD,
-			hoR + hoV + "partial_line"},
-		{"ho_store.receipts", "single_currency", "c0", "23514",
-			hoR + hoA + "single_currency CHECK (currency = 'CAD')" + hoD,
-			"ALTER TABLE ONLY ho_store.receipts VALIDATE CONSTRAINT single_currency"},
-		{hoReturn, "legacy_invoice", "f0", "23503",
-			hoQ + hoA + "legacy_invoice" + hoB,
-			hoQ + hoV + "legacy_invoice"},
-		{"ho_store.payouts", "reconcile", "-", "42704",
-			hoR + hoA + "reconcile CHECK (account_id > 0)",
-			hoP + hoV + "reconcile"},
+		{"ho_route.parcels", "batch_limit", "c1", "00000",
+			hoP + hoA + "batch_limit CHECK (units BETWEEN 0 AND 150)", "",
+			"ALTER TABLE ONLY parcels VALIDATE CONSTRAINT batch_limit"},
+		{hoTransfer, "origin_ref", "f1", "00000",
+			hoT + hoA + "origin_ref" + hoFK + " ON DELETE RESTRICT", "",
+			hoT + hoV + "origin_ref"},
+		{"ho_route.dispatch", "east_packed", "c0", "00000",
+			hoD + hoA + "east_packed CHECK (lane <> 'east' OR seal IS NOT NULL) NOT VALID", "",
+			hoD + hoV + "east_packed"},
+		{hoTransfer, "last stop", "f0", "23503",
+			hoT + hoA + `"last stop"` + hoMiss, "",
+			hoT + hoV + `"last stop"`},
+		{"ho_route.parcels", "LoadCount", "-", "42704",
+			hoP + hoA + "LoadCount CHECK (units < 500)", "",
+			hoP + hoV + `"LoadCount"`},
+		{"ho_route.dispatch", "dock_link", "f1", "55006",
+			hoD + hoA + "dock_link" + hoFK + hoImmediate,
+			"SET CONSTRAINTS dock_link DEFERRED; INSERT INTO dispatch" + hoNew,
+			"ALTER TABLE dispatch VALIDATE CONSTRAINT dock_link"},
 	},
 	{ // 17
-		{"ho_spare.receipts", "retired_items", "c1", "00000",
-			hoS + hoA + "retired_items CHECK (amount BETWEEN 0 AND 50)",
-			hoS + hoV + "retired_items"},
-		{"ho_store.payouts", "Funding Account", "f1", "00000",
-			hoP + hoA + `"Funding Account"` + hoF + " ON UPDATE CASCADE",
-			hoP + hoV + `"Funding Account"`},
-		{hoReturn, "credit_account", "f0", "00000",
-			hoQ + hoA + "credit_account" + hoF + hoD,
-			hoQ + hoV + "credit_account"},
-		{"ho_store.receipts", "paid_in_full", "c0", "23514",
-			hoR + hoA + "paid_in_full CHECK (amount > 0 OR reason IS NOT NULL)" + hoD,
-			hoR + hoV + "paid_in_full"},
-		{"ho_spare.receipts", "staging_source", "f0", "23503",
-			hoS + hoA + "staging_source" + hoB,
-			hoS + hoV + "staging_source"},
-		{hoReturn, "archived", "-", "42704",
-			hoQ + hoA + "archived_v2 CHECK (id > 0)",
-			hoQ + hoV + "archived"},
+		{"ho_route.dispatch", "lane.nonempty", "c1", "00000",
+			hoD + hoA + `"lane.nonempty" CHECK (length(lane) > 0)`, "",
+			`ALTER TABLE dispatch VALIDATE CONSTRAINT "lane.nonempty"`},
+		{"ho_route.parcels", "manifest_start", "f1", "00000",
+			hoP + hoA + "manifest_start" + hoFK + " ON UPDATE CASCADE" + hoImmediate, "",
+			"ALTER TABLE parcels VALIDATE CONSTRAINT manifest_start"},
+		{hoTransfer, "source_network", "f0", "00000",
+			hoT + hoA + "source_network" + hoFK + hoImmediate + " NOT VALID", "",
+			hoT + hoV + "source_network"},
+		{"ho_route.parcels", "domestic_lane", "c0", "23514",
+			hoP + hoA + "domestic_lane CHECK (lane = 'west') NOT VALID", "",
+			"ALTER TABLE parcels VALIDATE CONSTRAINT domestic_lane"},
+		{"ho_route.dispatch", "unload_depot", "f0", "23503",
+			hoD + hoA + "unload_depot" + hoMiss, "",
+			hoD + hoV + "unload_depot"},
+		{hoTransfer, "route_assignment", "f1", "00000",
+			hoT + hoA + "route_assignment" + hoFK + hoDeferred,
+			`INSERT INTO "Transfers"` + hoNew + "; SET CONSTRAINTS route_assignment IMMEDIATE",
+			hoT + hoV + "route_assignment"},
 	},
 	{ // 18
-		{"ho_store.receipts", "currency_present", "n1", "00000",
-			hoR + hoA + "currency_present NOT NULL currency",
-			hoR + hoV + "currency_present"},
-		{"ho_store.payouts", "min-size", "c1", "00000",
-			hoP + hoA + `"min-size" CHECK (length(currency) = 3)`,
-			hoP + hoV + `"min-size"`},
-		{hoReturn, "return_account_ref", "n0", "00000",
-			hoQ + hoA + "return_account_ref NOT NULL account_id" + hoD,
-			hoQ + hoV + "return_account_ref"},
-		{"ho_store.payouts", "memo_required", "n0", "23502",
-			hoP + hoA + "memo_required NOT NULL reason" + hoD,
-			hoP + hoV + "memo_required"},
-		{"ho_store.receipts", "invoice_link", "f0", "23503",
-			hoR + hoA + "invoice_link" + hoB,
-			"ALTER TABLE receipts VALIDATE CONSTRAINT invoice_link;"},
-		{"ho_spare.receipts", "arch_currency", "-", "42704",
-			hoR + hoA + "arch_currency NOT NULL currency",
-			hoS + hoV + "arch_currency"},
+		{"ho_route.parcels", "lane_required", "n1", "00000",
+			hoP + hoA + "lane_required NOT NULL lane", "",
+			"ALTER TABLE parcels VALIDATE CONSTRAINT lane_required"},
+		{hoTransfer, "Send Depot", "f1", "00000",
+			hoT + hoA + `"Send Depot"` + hoFK + hoDeferred, "",
+			hoT + hoV + `"Send Depot"`},
+		{"ho_route.dispatch", "dispatch_number", "n0", "00000",
+			hoD + hoA + "dispatch_number NOT NULL load_id NOT VALID", "",
+			hoD + hoV + "dispatch_number"},
+		{hoTransfer, "seal_recorded", "n0", "23502",
+			hoT + hoA + "seal_recorded NOT NULL seal NOT VALID", "",
+			`ALTER TABLE "Transfers" VALIDATE CONSTRAINT seal_recorded`},
+		{"ho_route.parcels", "carrier_cap", "-", "42704",
+			hoP + hoA + "carrier_cap_v2 CHECK (units <= 100)", "",
+			hoP + hoV + "carrier_cap"},
+		{"ho_route.dispatch", "intake_depot", "f1", "55006",
+			hoD + hoA + "intake_depot" + hoFK + hoDeferred,
+			"UPDATE dispatch SET from_id = 12 WHERE load_id = 701",
+			hoD + hoV + "intake_depot"},
 	},
 	{ // 19
-		{hoReturn, "Amount required", "n1", "00000",
-			hoQ + hoA + `"Amount required" NOT NULL amount`,
-			hoQ + hoV + `"Amount required"`},
-		{"ho_spare.receipts", "import_link", "f1", "00000",
-			hoS + hoA + "import_link" + hoF,
-			hoS + hoV + "import_link"},
-		{"ho_store.payouts", "nonnegative_batch", "c0", "00000",
-			hoP + hoA + "nonnegative_batch CHECK (amount >= 0 AND id > 0)" + hoD,
-			hoP + hoV + "nonnegative_batch"},
-		{"ho_store.receipts", "invoice_note", "n0", "23502",
-			hoR + hoA + "invoice_note NOT NULL reason" + hoD,
-			hoR + hoV + "invoice_note"},
-		{hoReturn, "return_value", "c0", "23514",
-			hoQ + hoA + "return_value CHECK (currency <> 'USD' OR amount > 30)" + hoD,
-			hoQ + hoV + "return_value"},
-		{"ho_store.payouts", "fees_current", "-", "42704",
-			hoP + hoA + "fees_previous CHECK (amount >= 0)",
-			"ALTER TABLE payouts VALIDATE CONSTRAINT fees_current;"},
+		{hoTransfer, "FreightCount", "n1", "00000",
+			hoT + hoA + `"FreightCount" NOT NULL units`, "",
+			`ALTER TABLE "Transfers" VALIDATE CONSTRAINT "FreightCount"`},
+		{"ho_route.dispatch", "trip_start", "f1", "00000",
+			hoD + hoA + "trip_start" + hoFK + hoImmediate, "",
+			hoD + hoV + "trip_start"},
+		{"ho_route.parcels", "seal_usable", "c0", "00000",
+			hoP + hoA + "seal_usable CHECK (seal IS NULL OR seal <> '') NOT VALID", "",
+			"ALTER TABLE parcels VALIDATE CONSTRAINT seal_usable"},
+		{"ho_route.dispatch", "must_seal", "n0", "23502",
+			hoD + hoA + "must_seal NOT NULL seal NOT VALID", "",
+			hoD + hoV + "must_seal"},
+		{hoTransfer, "consignee_hub", "f0", "23503",
+			hoT + hoA + "consignee_hub" + hoMiss, "",
+			hoT + hoV + "consignee_hub"},
+		{"ho_route.parcels", "units_known", "c1", "55006",
+			hoP + hoA + "units_known CHECK (units IS NOT NULL), " +
+				hoA + "ship_from" + hoFK + hoDeferred,
+			"INSERT INTO parcels" + hoNew,
+			"ALTER TABLE parcels VALIDATE CONSTRAINT units_known"},
 	},
 }
 
-const holdoutSetup = `
-CREATE SCHEMA ho_store;
-CREATE SCHEMA ho_spare;
-SET LOCAL search_path TO ho_store, ho_spare, pg_catalog;
+const hoContext = `
+SET LOCAL search_path TO ho_route, pg_catalog;
 SET LOCAL lock_timeout = '750ms';
-SET LOCAL statement_timeout = '3s';
-CREATE TABLE accounts (id integer PRIMARY KEY);
-CREATE TABLE invoices (id integer PRIMARY KEY);
-INSERT INTO accounts VALUES (10), (20);
-INSERT INTO invoices VALUES (51);
-CREATE TABLE receipts (
-    id integer PRIMARY KEY,
-    account_id integer, original_id integer, amount numeric, currency text, reason text
+SET LOCAL statement_timeout = '3s';`
+
+const holdoutSetup = "CREATE SCHEMA ho_route;" + hoContext + `
+CREATE TABLE depots (id integer PRIMARY KEY);
+INSERT INTO depots VALUES (11), (12);
+CREATE TABLE dispatch (
+    load_id integer, from_id integer, to_id integer, units integer,
+    lane text, seal text
 );
-INSERT INTO receipts VALUES (1, 10, 51, 25, 'USD', 'exchange'), (2, 20, 52, 0, 'CAD', NULL);
-CREATE TABLE payouts (LIKE receipts);
-CREATE TABLE "Returns" (LIKE receipts);
-CREATE TABLE ho_spare.receipts (LIKE receipts);
-INSERT INTO payouts SELECT * FROM receipts;
-INSERT INTO "Returns" SELECT * FROM receipts;
-INSERT INTO ho_spare.receipts SELECT * FROM receipts;`
+INSERT INTO dispatch VALUES (701, 11, 12, 12, 'east', 'sealed'), (702, 12, 13, 0, 'west', NULL);
+CREATE TABLE parcels (LIKE dispatch);
+CREATE TABLE "Transfers" (LIKE dispatch);
+INSERT INTO parcels SELECT * FROM dispatch;
+INSERT INTO "Transfers" SELECT * FROM dispatch;`
 
 const holdoutSnapshot = `
 WITH ns AS (
-  SELECT oid FROM pg_namespace WHERE nspname IN ('ho_store','ho_spare')
+  SELECT oid FROM pg_namespace WHERE nspname='ho_route'
 ), rel AS (
   SELECT c.* FROM pg_class c WHERE c.relnamespace IN (SELECT oid FROM ns)
 )
@@ -190,12 +195,10 @@ SELECT jsonb_build_array(
         ORDER BY i.indexrelid),
   ARRAY(SELECT to_jsonb(t) FROM pg_trigger t WHERE t.tgrelid IN (SELECT oid FROM rel)
         ORDER BY t.oid),
-  ARRAY(SELECT to_jsonb(r) FROM ho_store.receipts r ORDER BY r.id),
-  ARRAY(SELECT to_jsonb(r) FROM ho_spare.receipts r ORDER BY r.id),
-  ARRAY(SELECT to_jsonb(r) FROM ho_store.payouts r ORDER BY r.id),
-  ARRAY(SELECT to_jsonb(r) FROM ho_store."Returns" r ORDER BY r.id),
-  ARRAY(SELECT id FROM ho_store.accounts ORDER BY id),
-  ARRAY(SELECT id FROM ho_store.invoices ORDER BY id),
+  ARRAY(SELECT to_jsonb(r) FROM ho_route.dispatch r ORDER BY r.load_id),
+  ARRAY(SELECT to_jsonb(r) FROM ho_route.parcels r ORDER BY r.load_id),
+  ARRAY(SELECT to_jsonb(r) FROM ho_route."Transfers" r ORDER BY r.load_id),
+  ARRAY(SELECT id FROM ho_route.depots ORDER BY id),
   current_setting('search_path'), current_setting('statement_timeout'),
   current_setting('lock_timeout')
 )::text,
@@ -276,8 +279,6 @@ func (c holdoutCase) native(t *testing.T, ctx context.Context, tx pgx.Tx) string
 
 func (c holdoutCase) observe(t *testing.T, ctx context.Context, tx pgx.Tx, s *holdoutScore) {
 	t.Helper()
-	holdoutSQL(t, ctx, tx, holdoutSetup)
-	holdoutSQL(t, ctx, tx, c.setup)
 	before := c.read(t, ctx, tx)
 	if before.catalog != c.catalog {
 		t.Fatalf("%s wrong catalog state %q, expected %q", s.ID, before.catalog, c.catalog)
@@ -313,8 +314,80 @@ func (c holdoutCase) observe(t *testing.T, ctx context.Context, tx pgx.Tx, s *ho
 	s.Warning = !safe && accepted
 }
 
+const holdoutOID = "SELECT oid FROM pg_namespace WHERE nspname = 'ho_route'"
+
+func (c holdoutCase) create(t *testing.T, ctx context.Context, p *pgxpool.Pool) uint32 {
+	t.Helper()
+	var oid uint32
+	err := pgx.BeginFunc(ctx, p, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, holdoutSetup); err != nil {
+			return fmt.Errorf("create fixture: %w", err)
+		}
+		if _, err := tx.Exec(ctx, c.setup); err != nil {
+			return fmt.Errorf("add initial constraint: %w", err)
+		}
+		return tx.QueryRow(ctx, holdoutOID).Scan(&oid)
+	})
+	holdoutCheck(t, "commit fixture", err)
+	return oid
+}
+
+func holdoutRemove(t *testing.T, ctx context.Context, p *pgxpool.Pool, oid uint32) {
+	t.Helper()
+	const drop = `
+DROP TABLE ho_route."Transfers", ho_route.parcels, ho_route.dispatch;
+DROP TABLE ho_route.depots;
+DROP SCHEMA ho_route;`
+	err := pgx.BeginFunc(ctx, p, func(tx pgx.Tx) error {
+		var seen uint32
+		if err := tx.QueryRow(ctx, holdoutOID).Scan(&seen); err != nil {
+			return err
+		}
+		if seen != oid || seen == 0 {
+			return errors.New("refusing to remove a different fixture schema")
+		}
+		_, err := tx.Exec(ctx, drop)
+		return err
+	})
+	holdoutCheck(t, "remove committed fixture", err)
+	var gone bool
+	const check = "SELECT to_regnamespace('ho_route') IS NULL"
+	holdoutCheck(t, "verify cleanup", p.QueryRow(ctx, check).Scan(&gone))
+	if !gone {
+		t.Fatal("fixture still present after cleanup")
+	}
+}
+
+func (c holdoutCase) trial(t *testing.T, ctx context.Context, p *pgxpool.Pool, s *holdoutScore) {
+	t.Helper()
+	oid := c.create(t, ctx, p)
+	defer holdoutRemove(t, ctx, p, oid)
+	var initial holdoutWitness
+	func() {
+		tx, err := p.Begin(ctx)
+		holdoutCheck(t, "begin observation", err)
+		defer func() { holdoutCheck(t, "rollback observation", tx.Rollback(ctx)) }()
+		holdoutSQL(t, ctx, tx, hoContext)
+		initial = c.read(t, ctx, tx)
+		if c.work != "" {
+			holdoutSQL(t, ctx, tx, c.work)
+			if initial == c.read(t, ctx, tx) {
+				t.Fatalf("%s expected a transaction-local data change", s.ID)
+			}
+		}
+		c.observe(t, ctx, tx, s)
+	}()
+	tx, err := p.Begin(ctx)
+	holdoutCheck(t, "begin rollback check", err)
+	defer func() { holdoutCheck(t, "close rollback check", tx.Rollback(ctx)) }()
+	holdoutSQL(t, ctx, tx, hoContext)
+	if initial != c.read(t, ctx, tx) {
+		t.Fatalf("%s committed fixture changed after outer rollback", s.ID)
+	}
+}
+
 // Each major gets a disjoint set. Serial cases intentionally share fixture names.
-// No concurrent test is needed for this read-only, single-session comparison.
+// No concurrent test is needed for this single-session comparison on a disposable server.
 func TestCatalogHoldout(t *testing.T) {
 	pool, ctx := requireDB(t)
 	var version int
@@ -324,21 +397,9 @@ func TestCatalogHoldout(t *testing.T) {
 	if major < 14 || major > 19 {
 		t.Fatalf("unexpected server version %d", version)
 	}
-	const clean = `SELECT to_regnamespace('ho_store') IS NULL
-		AND to_regnamespace('ho_spare') IS NULL`
 	for i, c := range holdoutCases[major-14] {
 		s := holdoutScore{ID: fmt.Sprintf("%d-%02d", major, i+1), Server: version}
-		func() {
-			tx, err := pool.Begin(ctx)
-			holdoutCheck(t, "begin", err)
-			defer func() { holdoutCheck(t, "outer rollback", tx.Rollback(ctx)) }()
-			c.observe(t, ctx, tx, &s)
-		}()
-		var gone bool
-		holdoutCheck(t, "schema rollback", pool.QueryRow(ctx, clean).Scan(&gone))
-		if !gone {
-			t.Fatalf("%s fixture still present after rollback", s.ID)
-		}
+		c.trial(t, ctx, pool, &s)
 		data, err := json.Marshal(s)
 		if err != nil {
 			t.Fatalf("encode %s outcome: %v", s.ID, err)

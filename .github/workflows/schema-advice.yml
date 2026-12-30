@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ["14"]
+        pg: ["14","15","16","17","18","19"]
     services:
       postgres:
         image: ${{ matrix.pg != '19' && format(
@@ -90,6 +90,38 @@ jobs:
           if grep -Eq 'SKIP|TODO|PENDING' "$RUNNER_TEMP/tests"; then exit 1; fi
           test "$rc" -eq 0
           test "$(grep -c '^--- PASS: TestValidation' "$RUNNER_TEMP/tests")" -eq 9
+      - uses: actions/checkout@v4
+        with:
+          ref: 956ad67325442f3e8d7f98cd8a4fb750517a5dbe
+          path: release
+          sparse-checkout: sidecar
+      - name: Compare advice on the same database server
+        shell: bash
+        run: |
+          set -euo pipefail
+          observer=scripts/ci/observations/holdout_test.go.txt
+          echo '0c5163ab147670c80a08eb8c36ee14e3bf69b2f06dfaf8af4a3428469d7d6462  '"$observer" | sha256sum -c -
+          test "$(git -C release rev-parse HEAD)" = '956ad67325442f3e8d7f98cd8a4fb750517a5dbe'
+          test "$(git -C release rev-parse HEAD:sidecar)" = 'bad41274a2650a5f8fbef6552d6890f929e1ad0b'
+          test "$(git rev-parse HEAD:sidecar)" = '1751040787ba213dcbc577037de47cdeb0153ecc'
+          echo 'PRODUCTS 956ad67325442f3e8d7f98cd8a4fb750517a5dbe 1bfc4cf9f2fc1469b8cce1e8d816bb6d9c865c55'
+          for arm in release .; do
+            target=$arm/sidecar/internal/migration/holdout_test.go
+            test ! -e "$target"
+            cp "$observer" "$target"
+            label=release
+            if [ "$arm" = . ]; then label=candidate; fi
+            echo "ARM $label"
+            f=$RUNNER_TEMP/$label.json
+            rc=0
+            (cd "$arm/sidecar" && go test -cover -count=1 -tags=integration -json \
+              -run '^TestCatalogHoldout$' ./internal/migration) > "$f" 2>&1 || rc=$?
+            grep -E 'CATALOG_|coverage:|"Action":"(fail|skip|pass)"|holdout_test.go:' "$f" || true
+            if grep -Eq 'SKIP|TODO|PENDING|"Action":"skip"' "$f"; then exit 1; fi
+            test "$rc" -eq 0
+            test "$(grep -c 'CATALOG_HOLDOUT ' "$f")" -eq 6
+            test "$(grep -c 'CATALOG_COMPLETE ' "$f")" -eq 1
+          done
       - name: Remove PostgreSQL 19
         if: >-
           always() && steps.promote.outputs.skip != 'true' &&
