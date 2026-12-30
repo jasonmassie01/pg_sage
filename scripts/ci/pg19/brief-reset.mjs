@@ -6,7 +6,7 @@ const read = path => JSON.parse(readFileSync(path, 'utf8'))
 const data = read(process.argv[2])
 const expected = new Map([
   ['UpgradeLockAdvice.test.jsx', 28], ['UpgradeMethods.test.jsx', 31],
-  ['UpgradeLockAction.test.jsx', 63], ['UpgradeSettingScope.test.jsx', 44],
+  ['UpgradeLockAction.test.jsx', 63], ['UpgradeSettingScope.test.jsx', 61],
   ['UpgradeSourceAction.test.jsx', 39],
 ])
 const names = new Set()
@@ -30,7 +30,7 @@ for (const suite of data.testResults) {
       tags.add(title.slice(0, 3))
     }
     if (file === 'UpgradeSettingScope.test.jsx') {
-      const pattern = /^(S(0[1-9]|1[0-9]|20)|T(0[1-9]|1[0-9]|2[0-4])) /
+      const pattern = /^(S(0[1-9]|1[0-9]|20)|T(0[1-9]|1[0-9]|2[0-4])|G(0[1-9]|1[0-7])) /
       if (!pattern.test(title)) valid = false
       tags.add(title.slice(0, 3))
     }
@@ -53,6 +53,6 @@ const result = {
   skipped: data.numPendingTests, todo: data.numTodoTests, total: data.numTotalTests, coverage,
 }
 console.log('SAY_SUMMARY ' + JSON.stringify(result))
-if (!data.success || expected.size || tags.size !== 174 || names.size !== 205 || !valid ||
-    result.passed !== 205 || result.total !== 205 || result.skipped || result.todo ||
+if (!data.success || expected.size || tags.size !== 191 || names.size !== 222 || !valid ||
+    result.passed !== 222 || result.total !== 222 || result.skipped || result.todo ||
     result.failed || Object.keys(coverage).length !== 3) process.exitCode = 1
