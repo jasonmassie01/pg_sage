@@ -83,7 +83,9 @@ func buildPlanNarrativePrompt(f Finding) string {
 		fmt.Fprintf(&b, "Estimated cost ratio: %.1fx (from %.0f to %.0f)\n",
 			ratio, planDetailFloat(d, "previous_cost"), planDetailFloat(d, "current_cost"))
 	}
-	if changed, ok := d["plan_changed"].(bool); ok && !changed {
+	if changed, ok := d["plan_changed"].(bool); !ok {
+		b.WriteString("Whether the plan shape changed is unknown.\n")
+	} else if !changed {
 		b.WriteString("Plan shape stayed the same.\n")
 	}
 	if nc := planDetailStrings(d, "node_changes"); len(nc) > 0 {
