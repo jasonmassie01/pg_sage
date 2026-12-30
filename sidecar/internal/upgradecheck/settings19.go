@@ -218,11 +218,12 @@ func effectiveRisks(active, files []Row, haveRoles bool, out *Check) []Row {
 // survives a reset. It cannot establish that the default is still stored.
 type settingEvidence struct {
 	names               map[string]bool
+	connection          []string
 	restore, startup    bool
 	locks, observations int
 }
 
-func (e *settingEvidence) add(r Row, note string, defaultsUnread bool) {
+func (e *settingEvidence) add(r Row, note string, defaultsUnread, physical19 bool) {
 	name, source := r["name"], r["source"]
 	if name == lockCapacity {
 		e.locks++
@@ -243,6 +244,11 @@ func (e *settingEvidence) add(r Row, note string, defaultsUnread bool) {
 		e.startup = true
 	default:
 		e.observations++
+		if physical19 && (source == "session" || source == "client") {
+			e.connection = append(e.connection, name)
+			r["change"] = "Check the application settings for new connections before upgrading."
+			return
+		}
 	}
 	e.names[name] = true
 	r["change"] = note
@@ -252,9 +258,10 @@ func (e *settingEvidence) add(r Row, note string, defaultsUnread bool) {
 // Only the stored groups can exceed the sample. Preserve their exact counts.
 func settingVerdict(out *Check, target Target, notes map[string]string, groups ...[]Row) {
 	e := settingEvidence{names: make(map[string]bool)}
+	physical19 := target.Major == 19 && target.Method == PGUpgrade
 	for _, group := range groups {
 		for _, r := range group {
-			e.add(r, notes[r["name"]], out.defaultsUnread)
+			e.add(r, notes[r["name"]], out.defaultsUnread, physical19)
 		}
 	}
 	out.Rows = sampleSources(groups...)
@@ -262,8 +269,13 @@ func settingVerdict(out *Check, target Target, notes map[string]string, groups .
 	if out.defaultsUnread {
 		out.Reason += " This connection may have old defaults. Repeat on a fresh connection."
 	}
+	if len(e.connection) > 0 {
+		names := strings.Join(e.connection, ", ")
+		out.Reason = strings.TrimSpace(out.Reason + " Check how the application sets " +
+			names + " on new connections.")
+	}
 	if len(e.names) > 0 {
-		explainSettings(out, target, e.names, e.restore, e.startup)
+		explainSettings(out, target, e)
 	}
 	// A session or client value cannot become persistent merely because
 	// the operator chose the default lock budget.
@@ -281,19 +293,23 @@ func settingVerdict(out *Check, target Target, notes map[string]string, groups .
 	}
 }
 
-func explainSettings(out *Check, target Target, issues map[string]bool, restore, startup bool) {
+func explainSettings(out *Check, target Target, e settingEvidence) {
 	detail := "Review incompatible settings before transferring them to PostgreSQL " +
 		strconv.Itoa(target.Major) + "."
 	// Earlier renamed settings warrant review. Restore failures were
 	// demonstrated for the PostgreSQL 19 boundary.
-	if target.Major >= 19 && target.Method == PGUpgrade && restore {
+	if target.Major >= 19 && target.Method == PGUpgrade && e.restore {
 		out.Status = Block
 		detail = "Stored settings can stop pg_upgrade during restore even if its check succeeds."
 	}
-	if startup {
+	if e.startup {
 		detail += " Copying the old configuration can prevent startup."
 	}
-	detail += " Remove or replace " + strings.Join(slices.Sorted(maps.Keys(issues)), ", ") +
-		" at the listed sources, then rehearse on a copy."
+	where := " at the listed sources"
+	if len(e.connection) > 0 {
+		where = " at the listed persistent sources"
+	}
+	detail += " Remove or replace " + strings.Join(slices.Sorted(maps.Keys(e.names)), ", ") +
+		where + ", then rehearse on a copy."
 	out.Reason = strings.TrimSpace(detail + " " + out.Reason)
 }
