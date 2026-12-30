@@ -59,11 +59,16 @@ func runCopy(args []string, out, diag io.Writer) int {
 	jsonOut := flags.Bool("json", false, "print evidence as JSON")
 	plan := flags.Bool("runbook", false, "include source and rehearsal checks")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
-		copyHelp(diag)
+		if copyHelp(diag) != 0 {
+			return 74
+		}
 		return 64
 	}
 	if err := o.Validate(); err != nil {
-		fmt.Fprintf(diag, "upgrade-copy: %s. Run pg_sage upgrade-copy --help.\n", err)
+		const hint = "upgrade-copy: %s. Run pg_sage upgrade-copy --help.\n"
+		if _, writeErr := fmt.Fprintf(diag, hint, err); writeErr != nil {
+			return 74
+		}
 		return 64
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -99,28 +104,44 @@ func writeCopyReport(out io.Writer, r upgradecheck.CopyReport, jsonOut bool) int
 	}
 }
 
+// Stop formatting at the first error. A successful report still has to flush.
+type copyText struct {
+	out io.Writer
+	err error
+}
+
+func (p *copyText) printf(format string, args ...any) {
+	if p.err == nil {
+		_, p.err = fmt.Fprintf(p.out, format, args...)
+	}
+}
+
 func printCopy(out io.Writer, r upgradecheck.CopyReport) error {
 	w := bufio.NewWriter(out)
+	p := copyText{out: w}
 	summary := r.Summary()
-	fmt.Fprintln(w, summary)
-	printCopyDetails(w, r, summary)
-	fmt.Fprintln(w, copyScope)
-	fmt.Fprintln(w, copyRemaining)
+	p.printf("%s\n", summary)
+	p.details(r, summary)
+	p.printf("%s\n", copyScope)
+	p.printf("%s\n", copyRemaining)
 	for _, check := range r.RehearsalChecks {
-		fmt.Fprintln(w, check)
+		p.printf("%s\n", check)
+	}
+	if p.err != nil {
+		return p.err
 	}
 	return w.Flush()
 }
 
-func printCopyDetails(w io.Writer, r upgradecheck.CopyReport, summary string) {
+func (p *copyText) details(r upgradecheck.CopyReport, summary string) {
 	if r.Problem != "" && r.Problem != summary {
-		fmt.Fprintln(w, r.Problem)
+		p.printf("%s\n", r.Problem)
 	}
 	if !r.Complete && r.Problem != "" && len(r.Databases) > 0 {
-		fmt.Fprintln(w, "Closing inventory did not confirm the same server and database list.")
+		p.printf("Closing inventory did not confirm the same server and database list.\n")
 	}
 	for _, db := range r.ClosingConflicts {
-		fmt.Fprintf(w, "Database %q — %s\n", db.Name, db.Gap)
+		p.printf("Database %q — %s\n", db.Name, db.Gap)
 	}
 	for _, db := range r.Databases {
 		detail := db.Gap
@@ -131,22 +152,22 @@ func printCopyDetails(w io.Writer, r upgradecheck.CopyReport, summary string) {
 			}
 		}
 		if detail != "" {
-			fmt.Fprintf(w, "Database %q — %s\n", db.Name, detail)
+			p.printf("Database %q — %s\n", db.Name, detail)
 		}
 		for _, c := range db.Checks {
 			if c.Status == upgradecheck.Pass {
 				continue
 			}
-			fmt.Fprintf(w, "Database %q — %s (%d) — %s\n", db.Name, c.Title, c.Total, c.Reason)
+			p.printf("Database %q — %s (%d) — %s\n", db.Name, c.Title, c.Total, c.Reason)
 			for _, row := range c.Rows {
-				fmt.Fprintf(w, "  %q", row["object"])
+				p.printf("  %q", row["object"])
 				if name := row["name"]; name != "" {
-					fmt.Fprintf(w, " — %q", name)
+					p.printf(" — %q", name)
 				}
-				fmt.Fprintln(w)
+				p.printf("\n")
 			}
 			if c.Total > len(c.Rows) {
-				fmt.Fprintf(w, "  Showing %d of %d. Review the remaining objects.\n", len(c.Rows), c.Total)
+				p.printf("  Showing %d of %d. Review the remaining objects.\n", len(c.Rows), c.Total)
 			}
 		}
 	}
