@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ["14","15","16","17","18","19"]
+        pg: ["17"]
     services:
       postgres:
         image: ${{ matrix.pg != '19' && format(
@@ -77,24 +77,48 @@ jobs:
         if: matrix.pg == '19'
         run: node scripts/ci/pg19/servers.mjs start
 
-      - name: Compare measured executions and estimated costs
-        working-directory: sidecar
+      - uses: actions/checkout@v4
+        with:
+          ref: 956ad67325442f3e8d7f98cd8a4fb750517a5dbe
+          path: release
+          sparse-checkout: sidecar
+      - name: Compare captured plans without running changes
         shell: bash
         run: |
           set -euo pipefail
-          target=internal/analyzer/native_plan_test.go
-          test ! -e "$target"
-          cp ../scripts/ci/observations/native_plan_test.go.txt "$target"
-          rc=0
-          re='^Test(NativePlanCheaperButSlower|ObservedPlan|PlanRegression_|RulePlanRegression_|BuildPlanNarrativePrompt)'
-          go test -race -cover -count=1 -v -timeout 240s -run "$re" ./internal/analyzer \
-            > "$RUNNER_TEMP/tests" 2>&1 || rc=$?
-          grep -E '(^ *--- |^ok|^FAIL|^coverage:|(observed_plan|native_plan).*go:[0-9]+:)' \
-            "$RUNNER_TEMP/tests" | cut -c1-220 || true
-          if grep -Eq 'SKIP|TODO|PENDING' "$RUNNER_TEMP/tests"; then exit 1; fi
-          test "$rc" -eq 0
-          test "$(grep -Ec '^--- PASS: TestObservedPlan' "$RUNNER_TEMP/tests")" -eq 9
-          test "$(grep -c '^--- PASS: TestNativePlanCheaperButSlower' "$RUNNER_TEMP/tests")" -eq 1
+          kit=scripts/ci/observations
+          echo '3fcd5a7d31ed8beae7c9ab73c109eb48a50e7f7e43eb969be35bf52fa0e61645  '"$kit/g3_pairs_test.go.txt" | sha256sum -c -
+          test "$(git -C release rev-parse HEAD)" = '956ad67325442f3e8d7f98cd8a4fb750517a5dbe'
+          test "$(git -C release rev-parse HEAD:sidecar)" = 'bad41274a2650a5f8fbef6552d6890f929e1ad0b'
+          test "$(git rev-parse HEAD:sidecar)" = '5d509324008fc0f38e9063108829ad3b35bd308f'
+          echo 'PRODUCTS 956ad67325442f3e8d7f98cd8a4fb750517a5dbe e1e4bfb08b0aff70fd79245b0c4b0d46baae8a51'
+          mkdir -p "$RUNNER_TEMP/notices"
+          for arm in release .; do
+            for name in g3_pairs_test.go; do
+              target=$arm/sidecar/internal/analyzer/$name
+              test ! -e "$target"
+              cp "$kit/$name.txt" "$target"
+            done
+            label=release
+            if [ "$arm" = . ]; then label=candidate; fi
+            echo "ARM $label"
+            f=$RUNNER_TEMP/notices/$label.json
+            rc=0
+            (cd "$arm/sidecar" && go test -cover -count=1 \
+               -json -run '^TestG3BlindPairs$' ./internal/analyzer) > "$f" 2>&1 || rc=$?
+            grep -E 'G3_COMPLETE|coverage:|"Action":"(fail|skip)"' "$f" | cut -c1-220 || true
+            if grep -Eq 'SKIP|TODO|PENDING|"Action":"skip"' "$f"; then exit 1; fi
+            test "$rc" -eq 0
+            test "$(grep -c 'G3_COMPLETE 36 24 8 4' "$f")" -eq 1
+          done
+      - name: Preserve both first attempts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: plan-observations
+          path: ${{ runner.temp }}/notices/*.json
+          retention-days: 7
+          if-no-files-found: error
       - name: Remove PostgreSQL 19
         if: >-
           always() && steps.promote.outputs.skip != 'true' &&

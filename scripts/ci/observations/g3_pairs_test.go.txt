@@ -1,0 +1,388 @@
+package analyzer
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"testing"
+	"time"
+)
+
+// Isolated generated workloads. IDs label independent pairs, never one shared history.
+type g3Case struct {
+	shape                          string
+	rows                           int
+	oldMS, newMS, oldCost, newCost float64
+	truth                          string
+}
+
+const (
+	g3Slow     = "slow"
+	g3Stable   = "no_slowdown"
+	g3Estimate = "estimate_only"
+)
+
+var g3Cases = []g3Case{
+	{"lookup", 18, 2.6, 518, 44, 27580, g3Slow},
+	{"batches", 98700, 83, 972, 52804, 52804, g3Slow},
+	{"parallel", 390000, 340, 133, 51247, 140995, g3Stable},
+	{"order", 68000, 48, 292, 14501, 18452, g3Slow},
+	{"loop", 31200, 94, 2320, 16831, 194, g3Slow},
+	{"sort", 155000, 108, 869, 36918, 36880, g3Slow},
+	{"covered", 73, 0, 0, 48, 31505, g3Estimate},
+	{"lossy", 4120, 34, 580, 18382, 12604, g3Slow},
+	{"heap", 95210, 61, 1011, 6106, 7233, g3Slow},
+	{"lookup", 390000, 1458, 329, 6332, 27552, g3Stable},
+	{"bulk", 6, 1.7, 410, 51, 41560, g3Slow},
+	{"covered", 116, 4, 373, 13, 34341, g3Slow},
+	{"parallel", 582000, 165, 649, 112409, 112409, g3Slow},
+	{"same", 17200, 341, 335, 4010, 12092, g3Stable},
+	{"loop", 14800, 70, 912, 11205, 381, g3Slow},
+	{"lossy", 6120, 44, 335, 4901, 8226, g3Slow},
+	{"lookup", 203, 13.2, 916, 926, 51149, g3Slow},
+	{"order", 86000, 199, 144, 5400, 20483, g3Stable},
+	{"sort", 59000, 32, 169, 8310, 8722, g3Slow},
+	{"bulk", 39, 12, 819, 186, 34590, g3Slow},
+	{"same", 9400, 0, 0, 1902, 5023, g3Estimate},
+	{"parallel", 336000, 103, 452, 73552, 73001, g3Slow},
+	{"batches", 28200, 38, 512, 17091, 24042, g3Slow},
+	{"covered", 9, 1.4, 343, 8.9, 14930, g3Slow},
+	{"loop", 4, 302, 1.2, 35301, 70, g3Stable},
+	{"heap", 70630, 49, 760, 7981, 7854, g3Slow},
+	{"order", 215000, 132, 629, 39029, 48461, g3Slow},
+	{"bulk", 2400, 0, 0, 11384, 32546, g3Estimate},
+	{"batches", 164000, 196, 2864, 38919, 79970, g3Slow},
+	{"same", 6730, 142, 143, 12620, 43205, g3Stable},
+	{"sort", 232000, 122, 1581, 56122, 125498, g3Slow},
+	{"loop", 88400, 218, 3421, 37980, 749, g3Slow},
+	{"lookup", 32, 0, 0, 114, 12991, g3Estimate},
+	{"lookup", 3102, 12, 237, 15670, 15234, g3Slow},
+	{"same", 70, 6.5, 5.8, 34, 418, g3Stable},
+	{"same", 2410, 61, 61, 2315, 2301, g3Stable},
+}
+
+type g3Evidence struct {
+	query, observation, firstCheck string
+}
+
+var g3Rubric = map[string]g3Evidence{
+	"lookup": {
+		"SELECT * FROM shipments WHERE depot_id = $1",
+		"Index lookup replaced by a sequential scan with a depot filter.",
+		"Check selectivity and whether the old depot index still applies."},
+	"covered": {
+		"SELECT parcel_id FROM shipments WHERE depot_id = $1",
+		"Index-only lookup replaced by a sequential scan.",
+		"Verify the old covering path, filter and row estimates before changing an index."},
+	"lossy": {
+		"SELECT * FROM shipments WHERE depot_id = $1",
+		"Index scan became a lossy bitmap scan with rows rejected on recheck.",
+		"Inspect lossy blocks and rechecks before a query-local memory experiment."},
+	"heap": {
+		"SELECT parcel_id FROM shipments WHERE depot_id = $1",
+		"Index-only shape persists, but heap fetches rose sharply.",
+		"Check visibility coverage, write churn and recent vacuum on shipments."},
+	"order": {
+		"SELECT event_id, occurred_at FROM events ORDER BY occurred_at",
+		"Index order replaced by a full scan and explicit in-memory sort.",
+		"Compare the old ordering index and sort cost on this result size."},
+	"sort": {
+		"SELECT event_id, occurred_at FROM events ORDER BY occurred_at",
+		"In-memory sort changed to external merge on disk.",
+		"Inspect sort volume, then test a bounded session-local memory change."},
+	"batches": {
+		g3Join,
+		"Hash build switched from one batch to many with temporary I/O.",
+		"Check build-side row estimates, batches and targeted hash memory."},
+	"loop": {
+		g3Join,
+		"Hash join became a nested loop with repeated inner index probes.",
+		"Compare outer row estimates to actuals and check depot filter statistics."},
+	"bulk": {
+		g3Join,
+		"Nested loop became a hash join with a full scan of the route table.",
+		"Check outer estimates against actuals and the usability of the indexed join."},
+	"parallel": {
+		"SELECT parcel_id FROM shipments",
+		"Gather still plans two workers. Actual worker availability changed.",
+		"Compare launched versus planned workers and investigate contention for them."},
+	"same": {
+		"SELECT * FROM shipments WHERE depot_id = $1",
+		"Same index and filter, different cost estimates alone.",
+		"Compare actual times before intervening."},
+}
+
+const g3Join = "SELECT s.parcel_id, r.distance FROM shipments s " +
+	"JOIN routes r ON r.route_id = s.route_id WHERE s.depot_id = $1"
+
+type g3Node map[string]any
+
+func g3Make(kind string, estimate, rows, loops int, cost, ms float64) g3Node {
+	n := g3Node{"Node Type": kind, "Plan Rows": estimate, "Plan Width": 48,
+		"Startup Cost": 0, "Total Cost": cost}
+	if ms > 0 {
+		n["Actual Rows"], n["Actual Loops"] = rows, loops
+		n["Actual Total Time"] = ms / float64(loops)
+	}
+	return n
+}
+
+func g3Relation(n g3Node, name, alias string) g3Node {
+	n["Relation Name"], n["Alias"], n["Schema"] = name, alias, "public"
+	return n
+}
+
+func (c g3Case) access(newer bool, cost, ms float64) g3Node {
+	n := c.rows
+	if newer && (c.shape == "lookup" || c.shape == "covered") {
+		s := g3Relation(g3Make("Seq Scan", 550000, n, 1, cost, ms), "shipments", "shipments")
+		s["Filter"] = "(depot_id = $1)"
+		if ms > 0 {
+			s["Rows Removed by Filter"] = 1100000 - n
+		}
+		return s
+	}
+	if newer && c.shape == "lossy" {
+		s := g3Relation(g3Make("Bitmap Heap Scan", n, n, 1, cost, ms), "shipments", "shipments")
+		idx := g3Make("Bitmap Index Scan", n, n, 1, cost*.12, ms*.04)
+		idx["Index Name"], idx["Index Cond"] = "shipments_depot_idx", "(depot_id = $1)"
+		idx["Parent Relationship"] = "Outer"
+		s["Recheck Cond"], s["Plans"] = idx["Index Cond"], []g3Node{idx}
+		s["Lossy Heap Blocks"], s["Exact Heap Blocks"] = n/2, n/5
+		s["Rows Removed by Index Recheck"] = 28 * n
+		return s
+	}
+	kind, index := "Index Scan", "shipments_depot_idx"
+	if c.shape == "heap" || c.shape == "covered" {
+		kind, index = "Index Only Scan", "shipments_depot_parcel_idx"
+	}
+	s := g3Relation(g3Make(kind, n, n, 1, cost, ms), "shipments", "shipments")
+	s["Index Cond"], s["Index Name"] = "(depot_id = $1)", index
+	if kind == "Index Only Scan" && ms > 0 {
+		s["Heap Fetches"] = 0
+		if newer && c.shape == "heap" {
+			s["Heap Fetches"] = n - 32
+		}
+	}
+	return s
+}
+
+func (c g3Case) ordered(newer bool, cost, ms float64) g3Node {
+	n := c.rows
+	if c.shape == "order" && !newer {
+		root := g3Relation(g3Make("Index Scan", n, n, 1, cost, ms), "events", "events")
+		root["Index Name"], root["Scan Direction"] = "events_time_idx", "Forward"
+		return root
+	}
+	scan := g3Relation(g3Make("Seq Scan", n, n, 1, cost*.32, ms*.17), "events", "events")
+	scan["Parent Relationship"] = "Outer"
+	root := g3Make("Sort", n, n, 1, cost, ms)
+	root["Sort Key"], root["Plans"] = []string{"occurred_at"}, []g3Node{scan}
+	root["Startup Cost"] = cost * .9
+	root["Sort Method"], root["Sort Space Type"] = "quicksort", "Memory"
+	root["Sort Space Used"] = n * 96 / 1024
+	if c.shape == "sort" && newer {
+		root["Sort Method"], root["Sort Space Type"] = "external merge", "Disk"
+		root["Sort Space Used"] = n * 56 / 1024
+		root["Temp Read Blocks"], root["Temp Written Blocks"] = n/140, n/125
+	}
+	return root
+}
+
+func (c g3Case) join(newer bool, cost, ms float64) g3Node {
+	n, estimate := c.rows, c.rows
+	if newer && c.shape == "loop" {
+		estimate = 3
+	}
+	if newer && c.shape == "bulk" {
+		estimate = 132000
+	}
+	outer := g3Relation(g3Make("Index Scan", estimate, n, 1, cost*.28, ms*.14), "shipments", "s")
+	outer["Index Name"], outer["Index Cond"] = "shipments_depot_idx", "(depot_id = $1)"
+	outer["Parent Relationship"] = "Outer"
+	nested := c.shape == "loop" && newer || c.shape == "bulk" && !newer
+	var root, inner g3Node
+	if nested {
+		root = g3Make("Nested Loop", estimate, n, 1, cost, ms)
+		inner = g3Relation(g3Make("Index Scan", 1, 1, n, cost*.56/float64(estimate),
+			ms*.78), "routes", "r")
+		inner["Index Name"], inner["Index Cond"] = "routes_pk", "(route_id = s.route_id)"
+	} else {
+		root = g3Make("Hash Join", estimate, n, 1, cost, ms)
+		root["Hash Cond"], root["Startup Cost"] = "(s.route_id = r.route_id)", cost*.5
+		inner = c.buildHash(newer, cost, ms)
+	}
+	inner["Parent Relationship"] = "Inner"
+	root["Join Type"], root["Inner Unique"] = "Inner", true
+	root["Plans"] = []g3Node{outer, inner}
+	return root
+}
+
+func (c g3Case) buildHash(newer bool, cost, ms float64) g3Node {
+	rows := 180000
+	right := g3Relation(g3Make("Seq Scan", rows, rows, 1, cost*.35, ms*.23), "routes", "r")
+	right["Parent Relationship"] = "Outer"
+	build := g3Make("Hash", rows, rows, 1, cost*.48, ms*.52)
+	build["Plans"] = []g3Node{right}
+	if ms > 0 {
+		build["Hash Batches"] = 1
+		if newer && c.shape == "batches" {
+			build["Hash Batches"] = 16
+			build["Temp Written Blocks"] = 1120
+		}
+	}
+	return build
+}
+
+func (c g3Case) gather(newer bool, cost, ms float64) g3Node {
+	workers := 2
+	if newer == (c.truth == g3Slow) {
+		workers = 0
+	}
+	n := c.rows
+	scan := g3Make("Seq Scan", n/3, n/(workers+1), workers+1, cost*.5, ms*.78)
+	scan = g3Relation(scan, "shipments", "shipments")
+	scan["Parallel Aware"], scan["Parent Relationship"] = true, "Outer"
+	root := g3Make("Gather", n, n, 1, cost, ms)
+	root["Workers Planned"], root["Workers Launched"] = 2, workers
+	root["Plans"] = []g3Node{scan}
+	return root
+}
+
+func (c g3Case) explain(t *testing.T, newer bool) []byte {
+	t.Helper()
+	cost, ms := c.oldCost, c.oldMS
+	if newer {
+		cost, ms = c.newCost, c.newMS
+	}
+	var root g3Node
+	switch c.shape {
+	case "lookup", "covered", "heap", "lossy", "same":
+		root = c.access(newer, cost, ms)
+	case "order", "sort":
+		root = c.ordered(newer, cost, ms)
+	case "loop", "bulk", "batches":
+		root = c.join(newer, cost, ms)
+	case "parallel":
+		root = c.gather(newer, cost, ms)
+	default:
+		t.Fatalf("unrecognized plan family %s", c.shape)
+	}
+	wrap := g3Node{"Plan": root}
+	if ms > 0 {
+		wrap["Execution Time"] = ms
+	}
+	b, err := json.Marshal([]g3Node{wrap})
+	if err != nil {
+		t.Fatalf("encode plan: %v", err)
+	}
+	return b
+}
+
+func (c g3Case) pair(t *testing.T, seq int) planPair {
+	t.Helper()
+	ev := g3Rubric[c.shape]
+	at := time.Date(2026, 11, 1, 12, seq, 0, 0, time.UTC)
+	if ev.query == "" || ev.observation == "" || ev.firstCheck == "" ||
+		c.rows <= 0 || c.oldCost <= 0 || c.newCost <= 0 {
+		t.Fatalf("incomplete fixture %d", seq)
+	}
+	switch c.truth {
+	case g3Slow:
+		if c.oldMS <= 0 || c.newMS < 2*c.oldMS || c.newMS-c.oldMS < 100 {
+			t.Fatalf("not a material slowdown %d", seq)
+		}
+	case g3Stable:
+		if c.oldMS <= 0 || c.newMS <= 0 || c.newMS > c.oldMS+1 {
+			t.Fatalf("unexpected slowdown in control %d", seq)
+		}
+	case g3Estimate:
+		if c.oldMS != 0 || c.newMS != 0 {
+			t.Fatalf("unexpected timing in estimate-only pair %d", seq)
+		}
+	default:
+		t.Fatalf("unknown cohort %d", seq)
+	}
+	return planPair{
+		QueryID: int64(701810020 + seq), QueryText: ev.query,
+		PreviousAt: at, CurrentAt: at.Add(4 * time.Hour),
+		PreviousCost: c.oldCost, CurrentCost: c.newCost,
+		PreviousTime: c.oldMS, CurrentTime: c.newMS,
+		PreviousPlan: c.explain(t, false), CurrentPlan: c.explain(t, true),
+	}
+}
+
+type g3Output struct {
+	Category       string         `json:"category"`
+	Severity       string         `json:"severity"`
+	Object         string         `json:"object"`
+	Title          string         `json:"title"`
+	Recommendation string         `json:"recommendation"`
+	Detail         map[string]any `json:"detail"`
+}
+
+type g3Observation struct {
+	ID          string     `json:"id"`
+	Truth       string     `json:"truth"`
+	QueryID     int64      `json:"query_id"`
+	BeforeMS    float64    `json:"before_ms"`
+	AfterMS     float64    `json:"after_ms"`
+	BeforeCost  float64    `json:"before_cost"`
+	AfterCost   float64    `json:"after_cost"`
+	Observation string     `json:"observation"`
+	FirstCheck  string     `json:"first_check"`
+	PairSHA     string     `json:"pair_sha256"`
+	Findings    []g3Output `json:"findings"`
+}
+
+func g3Digest(t *testing.T, p planPair) string {
+	t.Helper()
+	b, err := json.Marshal([]any{
+		p.QueryID, p.QueryText, p.PreviousAt, p.CurrentAt,
+		p.PreviousCost, p.CurrentCost, p.PreviousTime, p.CurrentTime,
+		p.PreviousPlan, p.CurrentPlan,
+	})
+	if err != nil {
+		t.Fatalf("pair serialization: %v", err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(b))
+}
+
+func (c g3Case) observe(t *testing.T, seq int) {
+	t.Helper()
+	p := c.pair(t, seq)
+	digest := g3Digest(t, p)
+	r := g3Observation{
+		ID: fmt.Sprintf("P%02d", seq), Truth: c.truth, QueryID: p.QueryID,
+		BeforeMS: c.oldMS, AfterMS: c.newMS, BeforeCost: c.oldCost, AfterCost: c.newCost,
+		Observation: g3Rubric[c.shape].observation, FirstCheck: g3Rubric[c.shape].firstCheck,
+		PairSHA: digest, Findings: []g3Output{},
+	}
+	pairs := []planPair{p}
+	for _, f := range rulePlanRegression(pairs) {
+		r.Findings = append(r.Findings, g3Output{f.Category, f.Severity, f.ObjectIdentifier,
+			f.Title, f.Recommendation, f.Detail})
+	}
+	if digest != g3Digest(t, pairs[0]) {
+		t.Fatalf("%s mutated plan evidence", r.ID)
+	}
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatalf("%s serialize observation: %v", r.ID, err)
+	}
+	t.Logf("G3_OBS %s", b)
+}
+
+// Each observation is a pure single-pair comparison. No concurrent or database state.
+func TestG3BlindPairs(t *testing.T) {
+	counts := map[string]int{}
+	for i, c := range g3Cases {
+		c.observe(t, i+1)
+		counts[c.truth]++
+	}
+	if len(g3Cases) != 36 || counts[g3Slow] != 24 ||
+		counts[g3Stable] != 8 || counts[g3Estimate] != 4 {
+		t.Fatal("incomplete holdout population")
+	}
+	t.Log("G3_COMPLETE 36 24 8 4")
+}
