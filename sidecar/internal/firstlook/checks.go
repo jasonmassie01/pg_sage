@@ -106,7 +106,7 @@ func (p *pass) sequences(ctx context.Context, tx pgx.Tx) ([]outcome, error) {
 		if err != nil {
 			return nil, fmt.Errorf("release sequence page: %w", err)
 		}
-		err = p.open(ctx)
+		err = p.beginRead(ctx, false)
 		return p.tx, err
 	})
 	if err != nil {
