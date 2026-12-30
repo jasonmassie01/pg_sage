@@ -147,7 +147,11 @@ func (f *briefFacts) assessExtensions(src int, t Target) Check {
 		out.Reason = "Azure refuses " + named(refused) + ". " + out.Reason
 	}
 	if f.comparison != "" {
-		out.scopeComparison(f.comparison, problems)
+		// Only a provider restriction establishes a deployment refusal here.
+		if out.Status == Block && issues&restricted == 0 {
+			out.Status = Warn
+		}
+		out.gap(f.comparison, nil)
 	}
 	if issues&activeMismatch != 0 {
 		out.gap(activeGap, nil)
@@ -167,30 +171,6 @@ func (f *briefFacts) assessExtensions(src int, t Target) Check {
 		out.gap(why, err)
 	}
 	return out
-}
-
-// The member can show a script path or a receiver requirement. Matching
-// versions alone cannot certify the deployment, and a missing package on
-// the member cannot establish a refusal on the planned deployment.
-func (out *Check) scopeComparison(scope string, problems []extensionChoice) {
-	const confirmed = foundPath | noUpdatePath | noDefault | noInstallation |
-		needsType | differentSchema
-	incomplete := len(problems) == 0
-	blocked := false
-	for _, item := range problems {
-		blocked = blocked || item.Blocker
-		if item.issues&confirmed == 0 || item.issues&(unchecked|unavailable|missingFiles) != 0 {
-			incomplete = true
-		}
-	}
-	if out.Status == Block && !blocked {
-		out.Status = Warn
-	}
-	if incomplete {
-		out.gap(scope, nil)
-	} else {
-		out.Reason += " " + scope
-	}
 }
 
 const activeGap = "Reconcile active extension versions on the subscriber."
