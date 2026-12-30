@@ -75,8 +75,11 @@ func TestPG19EvidenceStoredPhonetics(t *testing.T) {
 		"CREATE INDEX people_phon ON public.people(phon)")
 	c, b := truthTextBrief(t, d)
 	if d.major < 15 {
-		if c.Status != Pass || len(b.CollationReindex.Items) != 0 {
-			t.Fatalf("libc control: %+v", c)
+		// On libc the ASCII rule changes soundex, but dmetaphone keeps its provider.
+		re := b.CollationReindex
+		if c.Status != Warn || c.Total != 1 || c.Totals["stored"] != 1 ||
+			len(re.Items) != 0 || len(re.Stored) != 1 || re.Stored[0].Column != "public.people.phon" {
+			t.Fatalf("libc soundex risk: %+v / %+v", c, re)
 		}
 		return
 	}
@@ -124,7 +127,7 @@ type identityDetector interface {
 	DetectObserved(context.Context) ([]analyzer.Finding, map[string][]string, error)
 }
 
-// Cover all seven evaluated identities, including checks that now pass.
+// Cover all evaluated identities, including checks that now pass.
 // No previous target may be treated as evaluated when the default moves.
 func TestPG19EvidenceMonitorScope(t *testing.T) {
 	d := newDB(t, "")
@@ -145,12 +148,7 @@ func TestPG19EvidenceMonitorScope(t *testing.T) {
 			t.Fatalf("current version must retire obsolete targets: %v %+v", observed, f)
 		}
 	} else {
-		for i := 1; i <= 7; i++ {
-			key := fmt.Sprintf("PostgreSQL %d to 19 via pg_upgrade: U%d", d.major, i)
-			if len(ids) != 7 || !slices.Contains(ids, key) {
-				t.Errorf("missing %s in %v", key, ids)
-			}
-		}
+		requireObserved19(t, d.major, ids)
 	}
 	for _, wait := range []time.Duration{time.Hour, 25 * time.Hour} {
 		now, due = now.Add(wait), false
@@ -164,6 +162,20 @@ func TestPG19EvidenceMonitorScope(t *testing.T) {
 		}
 		if err != nil || len(observed) != 0 || len(f) != 0 {
 			t.Errorf("not evaluated at %s: %+v %v %v", now, f, observed, err)
+		}
+	}
+}
+
+func requireObserved19(t *testing.T, major int, ids []string) {
+	t.Helper()
+	want := []string{"U1", "U2", "U3", "U4", "U5", "U6", "U7", "pg19_objects", "cluster_settings"}
+	if len(ids) != len(want) {
+		t.Errorf("observed %d checks, want %d: %v", len(ids), len(want), ids)
+	}
+	for _, id := range want {
+		key := fmt.Sprintf("PostgreSQL %d to 19 via pg_upgrade: %s", major, id)
+		if !slices.Contains(ids, key) {
+			t.Errorf("missing %s in %v", key, ids)
 		}
 	}
 }

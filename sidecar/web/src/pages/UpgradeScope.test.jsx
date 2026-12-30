@@ -56,3 +56,28 @@ it('distinguishes a member comparison from actual deployment evidence', async ()
   expect(document.body).toHaveTextContent('pg_trgm')
   expect(document.body).not.toHaveTextContent(/Nothing found that blocks/i)
 })
+
+it('keeps qualified names intact and labels unavailable collation versions', async () => {
+  const names = ['"sales east".terms', '"sales  east".terms', '"sales\neast".terms']
+  const drift = names.map(name => ({ name, kind: 'collation', recorded: '2.7', actual: '' }))
+  await show({ target: { major: 19 }, collation_reindex: { ...clear, drift, drift_total: 3 } })
+  const region = screen.getByText('Changed collation versions').closest('section')
+  const rows = Array.from(region.querySelectorAll('li'))
+  expect(rows.map(item => item.querySelector('strong').textContent)).toEqual(names)
+  for (const item of rows) {
+    expect(item).toHaveClass('whitespace-pre-wrap')
+    expect(item).toHaveTextContent('recorded 2.7')
+    expect(item).toHaveTextContent('actual unavailable')
+  }
+})
+
+it('preserves quoted names in the version comparison step', async () => {
+  const detail = 'Compare "sales  east".terms with "sales east".terms.'
+  await show({
+    target: { major: 19 },
+    checklist: [{ order: 1, step: 'reindex_plan', title: 'Inspect', owner: 'operator', detail }],
+  })
+  const text = screen.getByText('Inspect').closest('li').querySelector('p')
+  expect(text.textContent).toBe(detail)
+  expect(text).toHaveClass('whitespace-pre-wrap')
+})
