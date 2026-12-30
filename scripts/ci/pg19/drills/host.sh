@@ -82,6 +82,15 @@ build() {
     cp "$kit/server.sh" "$kit/copy.sh" "$job/build/"
     printf 'FROM pgvector/pgvector:pg19@sha256:%s\n' "$digest" >"$job/build/Dockerfile"
     cat >>"$job/build/Dockerfile" <<'RECIPE'
+RUN set -eu; \
+    echo 'create_main_cluster = false' >> /etc/postgresql-common/createcluster.conf; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        postgresql-14 postgresql-15 postgresql-16 postgresql-17 postgresql-18; \
+    for pg in 14 15 16 17 18 19; do \
+        test -x "/usr/lib/postgresql/$pg/bin/pg_ctl"; \
+        "/usr/lib/postgresql/$pg/bin/postgres" --version; \
+    done
 COPY --chmod=0555 read.test api.test server.sh copy.sh /opt/drills/
 USER postgres
 WORKDIR /var/lib/postgresql
@@ -171,7 +180,8 @@ observe() {
     echo "DRILL_EXIT $pg $rc $state"
     [[ ( $rc == 0 || $rc == 1 ) && $state == "exited $rc false false" ]]
     retire "$id"
-    python3 -B -S "$kit/record.py" "$pg" "$binary" "$out" "$rc" "$pkg"
+    # Keep every ordinary failure. Isolation, cleanup and marker errors remain fatal.
+    python3 -B -S "$kit/record.py" "$pg" "$binary" "$out" "$rc" "$pkg" || status=1
 }
 
 [[ -z $(containers) && -z $(dock image ls -aq --no-trunc --filter "label=$label") ]]
@@ -179,7 +189,8 @@ trap on_exit EXIT
 trap 'exit 130' INT TERM HUP
 observer
 build
-for pg in 19; do
+status=0
+for pg in 19 18 17 14 15 16; do
     for pkg in drill api; do
         exe=read
         if [[ $pkg == api ]]; then exe=api; fi
@@ -191,3 +202,4 @@ for pg in 19; do
     done
 done
 echo "DRILL_DONE $GITHUB_SHA"
+exit "$status"
