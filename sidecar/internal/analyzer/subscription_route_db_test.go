@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pg-sage/sidecar/internal/collector"
 	"github.com/pg-sage/sidecar/internal/notify"
+	"github.com/pg-sage/sidecar/internal/testdb"
+	"github.com/pg-sage/sidecar/internal/testsupport/subfixture"
 )
 
 // The subscriber, finding store, control store and dispatcher are real.
@@ -36,7 +38,22 @@ type routeStores struct {
 
 func newRouteStores(t *testing.T) *routeStores {
 	t.Helper()
-	h, control := newInventoryHistory(t), newInventoryHistory(t).a.pool
+	return routeWithSource(t, newInventoryHistory(t))
+}
+
+// A PG15 logical slot needs a consistent snapshot. An unrelated writer in
+// another database can hold that up past the subscriber setup deadline.
+func newResetRouteStores(t *testing.T) *routeStores {
+	t.Helper()
+	dsn := testdb.Exclusive(t, "create the PG15 logical slot without unrelated open writers")
+	r := routeWithSource(t, inventoryHistoryOn(t, dsn))
+	subfixture.PrimeSubscriptionReset(t, r.source.a.pool, r.sub.OID)
+	return r
+}
+
+func routeWithSource(t *testing.T, h *signalHistory) *routeStores {
+	t.Helper()
+	control := newInventoryHistory(t).a.pool
 	mustExec(t, h.a.pool, `CREATE SUBSCRIPTION orders CONNECTION ''
         PUBLICATION not_connected WITH (connect=false, create_slot=false,
         enabled=false, copy_data=false, slot_name=NONE)`)

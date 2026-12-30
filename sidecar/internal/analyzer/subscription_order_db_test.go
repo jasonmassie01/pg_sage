@@ -4,8 +4,6 @@ import (
 	"strconv"
 	"testing"
 	"time"
-
-	"github.com/pg-sage/sidecar/internal/testsupport/subfixture"
 )
 
 // B starts collection later but reads before A. Stage B's analysis after
@@ -70,8 +68,7 @@ func TestSubscriptionRouteDisableWarning(t *testing.T) {
 // Commit both outboxes. Recreate the dispatcher before its first delivery,
 // without a new analysis. Use a real, database-local statistics reset.
 func TestSubscriptionRouteResetAfterSchedule(t *testing.T) {
-	r := newRouteStores(t)
-	subfixture.PrimeSubscriptionReset(t, r.source.a.pool, r.sub.OID)
+	r := newResetRouteStores(t)
 	h, _ := r.restart(t)
 	var major int
 	var read time.Time

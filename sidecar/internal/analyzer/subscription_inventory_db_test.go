@@ -25,8 +25,13 @@ type stagedInventory struct {
 
 func newInventoryHistory(t *testing.T) *signalHistory {
 	t.Helper()
+	return inventoryHistoryOn(t, testdb.CreateDatabase(t, "signal_inventory"))
+}
+
+func inventoryHistoryOn(t *testing.T, dsn string) *signalHistory {
+	t.Helper()
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, testdb.CreateDatabase(t, "signal_inventory"))
+	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
