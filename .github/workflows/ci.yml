@@ -148,7 +148,7 @@ jobs:
           go test -cover -count=1 -p 3 -json -timeout 5400s ./... > ../standard.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../standard.json
           node ../scripts/ci/first-attempt.mjs < ../standard.json \
-            > "$RUNNER_TEMP/first-standard.json" || exit 1
+            ../standard.packages "$RUNNER_TEMP/first-standard.json" || status=1
           node ../scripts/ci/go-test-stream.mjs ../standard.json ../standard.packages || status=1
           go run ./cmd/covfloor < ../standard.json || status=1
           go run ./cmd/skipbudget -pg 17 \
@@ -385,7 +385,7 @@ jobs:
             > ../unit.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../unit.json
           node ../scripts/ci/first-attempt.mjs < ../unit.json \
-            > "$RUNNER_TEMP/first-unit.json" || exit 1
+            ../unit.packages "$RUNNER_TEMP/first-unit.json" || exit 1
           if [ "$status" -eq 0 ]; then
             node ../scripts/ci/go-test-stream.mjs ../unit.json ../unit.packages || exit 1
           fi
@@ -407,7 +407,7 @@ jobs:
           go test ./e2e -cover -tags=e2e -count=1 -timeout 900s -json > ../e2e.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../e2e.json
           node ../scripts/ci/first-attempt.mjs < ../e2e.json \
-            > "$RUNNER_TEMP/first-e2e.json" || exit 1
+            ../e2e.packages "$RUNNER_TEMP/first-e2e.json" || exit 1
           if [ "$status" -eq 0 ]; then
             node ../scripts/ci/go-test-stream.mjs ../e2e.json ../e2e.packages || exit 1
           fi
@@ -557,7 +557,7 @@ jobs:
             > ../integration.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../integration.json
           node ../scripts/ci/first-attempt.mjs < ../integration.json \
-            > "$RUNNER_TEMP/first-integration.json" || exit 1
+            ../integration.packages "$RUNNER_TEMP/first-integration.json" || exit 1
           if [ "$status" -eq 0 ]; then
             node ../scripts/ci/go-test-stream.mjs ../integration.json ../integration.packages \
               || exit 1
@@ -581,7 +581,7 @@ jobs:
           go test ./e2e -cover -tags=e2e -count=1 -timeout 900s -json > ../e2e.json || status=$?
           jq -rj 'select(.Action=="output") | .Output' ../e2e.json
           node ../scripts/ci/first-attempt.mjs < ../e2e.json \
-            > "$RUNNER_TEMP/first-e2e.json" || exit 1
+            ../e2e.packages "$RUNNER_TEMP/first-e2e.json" || exit 1
           if [ "$status" -eq 0 ]; then
             node ../scripts/ci/go-test-stream.mjs ../e2e.json ../e2e.packages || exit 1
           fi

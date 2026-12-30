@@ -1,12 +1,13 @@
 // Keep structured outcomes before diagnostic retries. Never archive free-form test output.
-import { readFileSync } from 'node:fs'
-import { parseStream } from './go-test-retry.mjs'
+import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { parseStream, triage } from './go-test-retry.mjs'
 
 function outcome(pkg) {
   const failed = [], skipped = [], unfinished = []
   let passed = 0
   for (const [name, test] of pkg.tests) {
-    if (test.action === 'pass') passed++
+    if (!test.started) unfinished.push(name)
+    else if (test.action === 'pass') passed++
     else if (test.action === 'fail') failed.push(name)
     else if (test.action === 'skip') skipped.push(name)
     else unfinished.push(name)
@@ -22,11 +23,22 @@ function outcome(pkg) {
     coverage: pkg.coverage ?? null, markers: [...pkg.markers] }
 }
 
-const { packages, malformed } = parseStream(readFileSync(0))
+function save(stream, packages, inventory, target) {
+  const options = { inventory: readFileSync(inventory, 'utf8'), success: true }
+  const verifiedFirstPass = triage(stream, options).blocked.length === 0
+  const temporary = target + '.tmp'
+  writeFileSync(temporary, JSON.stringify({ verifiedFirstPass, packages }), { flag: 'wx' })
+  renameSync(temporary, target)
+}
+
+const stream = parseStream(readFileSync(0))
+const { packages, malformed } = stream
 if (!packages.size || malformed) {
   console.error('empty or malformed Go test results')
   process.exitCode = 1
 } else {
   const entries = Array.from(packages, ([name, pkg]) => [name, outcome(pkg)])
-  console.log(JSON.stringify(Object.fromEntries(entries)))
+  const data = Object.fromEntries(entries)
+  if (process.argv.length === 2) console.log(JSON.stringify(data))
+  else save(stream, data, process.argv[2], process.argv[3])
 }
