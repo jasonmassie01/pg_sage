@@ -2,9 +2,7 @@ package firstlook
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -117,244 +115,63 @@ func readXID(ctx context.Context, tx pgx.Tx) (XIDState, error) {
 	return x, rows.Err()
 }
 
-const sequencePageSize = 1000
-
-const sequenceFrom = `
+// sequencesSQL reads every user sequence with the column it feeds: the
+// column that owns it (serial, identity, OWNED BY) or any column whose
+// DEFAULT calls nextval() on it. When several columns use one sequence the
+// narrowest integer type caps it, so each sequence stays one row.
+// last_value is NULL when the role may not read the sequence, and also
+// when it was never used; the privilege column tells the two apart.
+//
+// The plan must not depend on catalog statistics: a freshly restored or
+// migrated database has not analyzed pg_depend yet, and the earlier read
+// (through pg_sequences, matching names) then read pg_depend by classid
+// alone for every sequence: 11-14 s at 5,000 sequences. So the read starts
+// at pg_sequence and joins by OID, without a relkind filter whose stale
+// estimate is zero rows, and each pg_depend lookup is keyed by the
+// sequence: (classid, objid) for the owning column and (refclassid,
+// refobjid) for DEFAULTs. The attrdef side compares classid to the
+// tableoid of pg_attrdef instead of a constant, so no constant-classid
+// prefix of pg_depend_depender_index can compete with the keyed index.
+// Use narrow_counter's label directly to avoid joining the owner catalogs twice.
+// The last_value CASE matches pg_sequences on every major version.
+const sequencesSQL = tag + catalogfacts.CounterColumns + `SELECT n.nspname::text, sc.relname::text,
+  CASE WHEN pg_catalog.has_sequence_privilege(sc.oid, 'SELECT,USAGE')
+    THEN pg_catalog.pg_sequence_last_value(sc.oid::regclass) END,
+  sq.seqmin, sq.seqmax, sq.seqincrement, sq.seqcycle AND NOT COALESCE(col.keyed,false),
+  pg_catalog.has_sequence_privilege(sc.oid, 'SELECT,USAGE'),
+  COALESCE(col.label, ''),
+  COALESCE(pg_catalog.format_type(col.atttypid,NULL),'')
 FROM pg_catalog.pg_sequence sq
 JOIN pg_catalog.pg_class sc ON sc.oid = sq.seqrelid
 JOIN pg_catalog.pg_namespace n ON n.oid = sc.relnamespace
-WHERE ` + userSchemas
-
-const orderedSequences = sequenceFrom + `
-ORDER BY n.nspname::text, sc.relname::text, sq.seqrelid
+LEFT JOIN narrow_counter col ON col.seqid=sq.seqrelid
+WHERE ` + userSchemas + `
+ORDER BY 1, 2
 LIMIT $1`
 
-// NULL means even the unfiltered catalog fits in one statement. Otherwise
-// select the bounded OID list once in report order, including never-used rows.
-// The OID breaks collation ties without a name cursor or repeated full sorts.
-const sequenceIDsSQL = tag + `SELECT CASE WHEN EXISTS (
-  SELECT 1 FROM pg_catalog.pg_sequence LIMIT 1 OFFSET $2
-) THEN ARRAY(SELECT sq.seqrelid` + orderedSequences + `) END`
-
-const sequenceFields = `SELECT sq.seqrelid, sq.seqmin, sq.seqmax, sq.seqincrement, sq.seqcycle,
-  sc.relfilenode,
-  n.nspname::text AS schema_name, sc.relname::text AS seq_name,
-  pg_catalog.has_sequence_privilege(sq.seqrelid, 'SELECT,USAGE') AS readable`
-
-// Restrict both dependency probes to this page before resolving the narrowest
-// column. Keep the raw owner even for unreadable and never-used sequences.
-const sequenceBindings = `
-), counter_input AS (
-  SELECT seqrelid FROM page
-)` + catalogfacts.CounterColumnsFromInput + `SELECT p.schema_name, p.seq_name, `
-
-const sequenceValue = `CASE WHEN p.readable
-  THEN pg_catalog.pg_sequence_last_value(p.seqrelid::regclass) END`
-
-const sequenceLimits = `,
-  p.seqmin, p.seqmax, p.seqincrement, p.seqcycle AND NOT COALESCE(col.keyed,false),
-  p.readable, COALESCE(col.label, ''), COALESCE(pg_catalog.format_type(col.atttypid,NULL),'')`
-
-const sequenceOwners = `
-FROM page p LEFT JOIN narrow_counter col ON col.seqid=p.seqrelid
-ORDER BY 1, 2, p.seqrelid`
-
-const sequencesSQL = tag + `WITH RECURSIVE page AS MATERIALIZED (
-` + sequenceFields + orderedSequences + sequenceBindings + sequenceValue +
-	sequenceLimits + sequenceOwners
-
-// Each catalog row is unique by OID. Let PostgreSQL join all selected IDs
-// together instead of repeating the schema and sequence scan for every ID.
-const sequenceLookup = `
-  JOIN (` + sequenceFields + sequenceFrom + `) p ON p.seqrelid = ids.id`
-
-// Resolve every binding in the original snapshot before taking sequence locks.
-const sequencePageSQL = tag + `WITH RECURSIVE page AS MATERIALIZED (
-  SELECT p.* FROM pg_catalog.unnest($1::oid[]) AS ids(id)` + sequenceLookup +
-	sequenceBindings + `NULL::bigint` + sequenceLimits + `, p.seqcycle, p.relfilenode` +
-	sequenceOwners
-
-// Only last values cross transactions. A missing row or a change of identity
-// or readability invalidates the page. Compare names exactly across collations.
-const sequenceLastSQL = tag + `SELECT p.seqrelid, ` + sequenceValue + `
-  FROM ROWS FROM (pg_catalog.unnest($1::oid[]), pg_catalog.unnest($2::text[]),
-                  pg_catalog.unnest($3::text[]), pg_catalog.unnest($4::bool[]))
-  WITH ORDINALITY AS ids(id, ns, name, readable, pos)` + sequenceLookup + `
- WHERE p.schema_name COLLATE pg_catalog."C" = ids.ns
-   AND p.seq_name COLLATE pg_catalog."C" = ids.name AND p.readable = ids.readable
- ORDER BY ids.pos`
-
-// A sequence can change before its value lock or after its page releases it.
-// Compare all selected definitions in one final snapshot. This takes no new
-// sequence locks and cannot make live nextval or setval readings atomic.
-const sequenceVerifySQL = tag + `SELECT p.seqrelid, p.schema_name, p.seq_name, p.readable,
-  p.seqmin, p.seqmax, p.seqincrement, p.seqcycle, p.relfilenode
-  FROM pg_catalog.unnest($1::oid[]) WITH ORDINALITY AS ids(id, pos)` + sequenceLookup + `
- ORDER BY ids.pos`
-
-var errSequenceChanged = errors.New("a sequence changed during first look")
-
-type sequenceRead struct {
-	Sequence
-	readable bool
-	rawCycle bool // Cycle in the report also accounts for unique keys.
-	fileNode uint32
-}
-
-func readSequencePages(ctx context.Context, tx pgx.Tx,
-	next func() (pgx.Tx, error)) ([]Sequence, error) {
-	var ids []uint32
-	row := tx.QueryRow(ctx, sequenceIDsSQL, maxSequenceRows, sequencePageSize)
-	if err := row.Scan(&ids); err != nil {
-		return nil, fmt.Errorf("list sequence IDs: %w", err)
-	}
-	frozen, err := readSequenceBindings(ctx, tx, ids)
-	if err != nil {
-		return nil, err
-	}
-	for start := 0; start < len(ids); start += sequencePageSize {
-		if next != nil {
-			tx, err = next()
-			if err != nil {
-				return nil, err
-			}
-		}
-		end := min(start+sequencePageSize, len(ids))
-		if err := readSequenceValues(ctx, tx, ids[start:end], frozen[start:end]); err != nil {
-			return nil, err
-		}
-	}
-	if len(ids) > 0 {
-		if err := verifySequenceSet(ctx, tx, ids, frozen); err != nil {
-			return nil, err
-		}
-	}
-	var out []Sequence
-	for _, s := range frozen {
-		if !s.readable || s.LastValue != nil {
-			out = append(out, s.Sequence)
-		}
-	}
-	return out, nil
-}
-
-func readSequenceBindings(ctx context.Context, tx pgx.Tx, ids []uint32) ([]sequenceRead, error) {
-	if ids == nil {
-		return readSequencePage(ctx, tx, nil)
-	}
-	out := make([]sequenceRead, 0, len(ids))
-	for page := range slices.Chunk(ids, sequencePageSize) {
-		got, err := readSequencePage(ctx, tx, page)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, got...)
-	}
-	return out, nil
-}
-
-func readSequencePage(ctx context.Context, tx pgx.Tx, ids []uint32) ([]sequenceRead, error) {
-	var rows pgx.Rows
-	var err error
-	if ids == nil {
-		rows, err = tx.Query(ctx, sequencesSQL, sequencePageSize)
-	} else {
-		rows, err = tx.Query(ctx, sequencePageSQL, ids)
-	}
+func readSequences(ctx context.Context, tx pgx.Tx) ([]Sequence, error) {
+	rows, err := tx.Query(ctx, sequencesSQL, maxSequenceRows)
 	if err != nil {
 		return nil, fmt.Errorf("read sequences: %w", err)
 	}
 	defer rows.Close()
-	var s sequenceRead
-	fields := []any{&s.Schema, &s.Name, &s.LastValue, &s.Min, &s.Max, &s.Increment,
-		&s.Cycle, &s.readable, &s.OwnerColumn, &s.OwnerType}
-	if ids != nil {
-		fields = append(fields, &s.rawCycle, &s.fileNode)
-	}
-	out := make([]sequenceRead, 0, len(ids))
+	var out []Sequence
 	for rows.Next() {
-		s = sequenceRead{}
-		if err := rows.Scan(fields...); err != nil {
+		var s Sequence
+		var readable bool
+		if err := rows.Scan(&s.Schema, &s.Name, &s.LastValue, &s.Min, &s.Max, &s.Increment,
+			&s.Cycle, &readable, &s.OwnerColumn, &s.OwnerType); err != nil {
 			return nil, fmt.Errorf("scan sequence: %w", err)
+		}
+		if readable && s.LastValue == nil {
+			continue // never used: nothing consumed
 		}
 		out = append(out, s)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read sequences: %w", err)
 	}
-	if ids != nil && len(out) != len(ids) {
-		return nil, fmt.Errorf("read %d of %d selected sequences", len(out), len(ids))
-	}
 	return out, nil
-}
-
-func readSequenceValues(ctx context.Context, tx pgx.Tx, ids []uint32, page []sequenceRead) error {
-	schemas := make([]string, len(page))
-	names := make([]string, len(page))
-	readable := make([]bool, len(page))
-	for i, s := range page {
-		schemas[i], names[i], readable[i] = s.Schema, s.Name, s.readable
-	}
-	rows, err := tx.Query(ctx, sequenceLastSQL, ids, schemas, names, readable)
-	if err != nil {
-		return fmt.Errorf("read sequence values: %w", err)
-	}
-	defer rows.Close()
-	i := 0
-	for rows.Next() {
-		var oid uint32
-		var last *int64
-		if err := rows.Scan(&oid, &last); err != nil {
-			return fmt.Errorf("scan sequence value: %w", err)
-		}
-		if i >= len(ids) || oid != ids[i] {
-			return errSequenceChanged
-		}
-		page[i].LastValue = last
-		i++
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read sequence values: %w", err)
-	}
-	if i != len(ids) {
-		return errSequenceChanged
-	}
-	return nil
-}
-
-func verifySequenceSet(ctx context.Context, tx pgx.Tx, ids []uint32, frozen []sequenceRead) error {
-	rows, err := tx.Query(ctx, sequenceVerifySQL, ids)
-	if err != nil {
-		return fmt.Errorf("verify sequence definitions: %w", err)
-	}
-	defer rows.Close()
-	var got sequenceRead
-	var oid uint32
-	fields := []any{&oid, &got.Schema, &got.Name, &got.readable, &got.Min,
-		&got.Max, &got.Increment, &got.rawCycle, &got.fileNode}
-	i := 0
-	for rows.Next() {
-		if err := rows.Scan(fields...); err != nil {
-			return fmt.Errorf("scan sequence definition: %w", err)
-		}
-		if i >= len(ids) || oid != ids[i] {
-			return errSequenceChanged
-		}
-		want := frozen[i]
-		if got.Schema != want.Schema || got.Name != want.Name || got.readable != want.readable ||
-			got.fileNode == 0 || got.fileNode != want.fileNode || got.rawCycle != want.rawCycle ||
-			got.Min != want.Min || got.Max != want.Max || got.Increment != want.Increment {
-			return errSequenceChanged
-		}
-		i++
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("verify sequence definitions: %w", err)
-	}
-	if i != len(ids) {
-		return errSequenceChanged
-	}
-	return nil
 }
 
 const bloatSQL = tag + `SELECT s.schemaname::text, s.relname::text,

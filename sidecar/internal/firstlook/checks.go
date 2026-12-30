@@ -98,31 +98,17 @@ func (p *pass) xid(ctx context.Context, tx pgx.Tx) ([]outcome, error) {
 }
 
 func (p *pass) sequences(ctx context.Context, tx pgx.Tx) ([]outcome, error) {
-	// Sequence locks belong to the top-level transaction. Release the
-	// connection before reopening, under the same deadline even with one slot.
-	seqs, err := readSequencePages(ctx, tx, func() (pgx.Tx, error) {
-		err := p.tx.Rollback(ctx)
-		p.tx = nil
-		if err != nil {
-			return nil, fmt.Errorf("release sequence page: %w", err)
-		}
-		// The last transaction needs a fresh snapshot for the definition
-		// check after all value reads, even when just one page qualifies.
-		err = p.beginRead(ctx, pgx.ReadCommitted)
-		return p.tx, err
-	})
+	seqs, err := readSequences(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
 	items, unreadable := SequenceRunway(seqs, p.opts.Thresholds)
-	var role string
-	if unreadable > 0 {
-		if err := p.tx.QueryRow(ctx, tag+"SELECT current_user::text").Scan(&role); err != nil {
-			return nil, fmt.Errorf("read the connected role: %w", err)
-		}
-	}
 	o := p.add(RuleSequenceRunway, items)
 	if unreadable > 0 {
+		var role string
+		if err := tx.QueryRow(ctx, tag+"SELECT current_user::text").Scan(&role); err != nil {
+			return nil, fmt.Errorf("read the connected role: %w", err)
+		}
 		o.note = degradedPrefix + unreadableNote(seqs, unreadable, role)
 	}
 	return []outcome{o}, nil

@@ -52,8 +52,8 @@ func (o Options) withDefaults() Options {
 	return o
 }
 
-// A pass reopens its read-only transaction after a failed step. Once all
-// catalog reads finish, only sequence value pages need fresh transactions.
+// pass is one first look in progress: a read-only transaction that is
+// reopened after a failed step, so one failing check degrades alone.
 type pass struct {
 	pool       *pgxpool.Pool
 	opts       Options
@@ -92,7 +92,6 @@ func Run(ctx context.Context, pool *pgxpool.Pool, opts Options) (Report, error) 
 			return Report{}, err
 		}
 	}
-	orderSequenceCheck(r.Checks)
 	sortItems(r.Items)
 	r.FinishedAt = opts.Now()
 	r.DurationMS = r.FinishedAt.Sub(r.StartedAt).Milliseconds()
@@ -117,27 +116,7 @@ type step struct {
 }
 
 func (p *pass) steps() []step {
-	// Run and Retry finish every other catalog read before the sequence
-	// step can release the original snapshot to bound its value locks.
-	steps := append(p.catalogSteps(), p.postureSteps()...)
-	return append(steps, step{rules: []string{RuleSequenceRunway}, fn: p.sequences})
-}
-
-// Keep the two runway checks together in the report. Retry merges checks
-// into their original slots by rule.
-func orderSequenceCheck(checks []Check) {
-	last := len(checks) - 1
-	if last < 1 || checks[last].Rule != RuleSequenceRunway {
-		return
-	}
-	for i, c := range checks {
-		if c.Rule == RuleTableBloat {
-			seq := checks[last]
-			copy(checks[i+1:], checks[i:last])
-			checks[i] = seq
-			return
-		}
-	}
+	return append(p.catalogSteps(), p.postureSteps()...)
 }
 
 func (p *pass) catalogSteps() []step {
@@ -145,6 +124,7 @@ func (p *pass) catalogSteps() []step {
 		{[]string{RuleInvalidIndex, RuleDuplicateIndex, RuleNeverScannedIndex,
 			RuleUnindexedFK}, "", p.indexChecks},
 		{[]string{RuleXIDRunway}, "", p.xid},
+		{[]string{RuleSequenceRunway}, "", p.sequences},
 		{[]string{RuleTableBloat}, "", p.bloat},
 		{[]string{RuleTestSchema}, "", p.testSchemas},
 		{[]string{RuleMissingExtension}, "", p.extensions},
@@ -153,16 +133,13 @@ func (p *pass) catalogSteps() []step {
 
 // open begins the read-only transaction and applies the statement timeout:
 // the budget in opts, unless the operator set a lower one on the session.
-func (p *pass) open(ctx context.Context) error {
-	return p.beginRead(ctx, pgx.RepeatableRead)
-}
-
-func (p *pass) beginRead(ctx context.Context, isolation pgx.TxIsoLevel) (err error) {
+func (p *pass) open(ctx context.Context) (err error) {
 	// Nothing bounds this transaction's first statements on the server yet, and a
 	// catalog-cache rebuild can wait on a lock held by DDL: bound them here.
 	ctx, cancel := context.WithTimeout(ctx, p.stepBudget())
 	defer cancel()
-	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: isolation, AccessMode: pgx.ReadOnly})
+	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return fmt.Errorf("first look: begin read-only transaction: %w", err)
 	}
@@ -177,28 +154,24 @@ func (p *pass) beginRead(ctx context.Context, isolation pgx.TxIsoLevel) (err err
 	}()
 	// The first statement takes the snapshot every catalog read of tx sees,
 	// pg_index's included: the builds read in it describe that moment.
-	if isolation == pgx.RepeatableRead {
-		p.builds = readIndexBuilds(ctx, tx)
-	}
+	p.builds = readIndexBuilds(ctx, tx)
 	// The catalog reads are planned at costs JIT compiles for: hundreds of
 	// ms of compilation for queries that run in tens.
+	if _, err := tx.Exec(ctx, "SELECT pg_catalog.set_config('jit', 'off', true)"); err != nil {
+		return fmt.Errorf("first look: turn JIT off: %w", err)
+	}
 	var setting int
 	var source string
-	row := tx.QueryRow(ctx, `SELECT setting::int, source, pg_catalog.set_config('jit','off',true)
-		FROM pg_catalog.pg_settings WHERE name = 'statement_timeout'`)
-	if err := row.Scan(&setting, &source, nil); err != nil {
-		return fmt.Errorf("first look: turn off JIT and read statement_timeout: %w", err)
+	if err := tx.QueryRow(ctx, `SELECT setting::int, source FROM pg_catalog.pg_settings
+		WHERE name = 'statement_timeout'`).Scan(&setting, &source); err != nil {
+		return fmt.Errorf("first look: read statement_timeout: %w", err)
 	}
 	want := int(p.opts.StatementTimeout / time.Millisecond)
-	by := p.opts.TimeoutSetBy
-	if isolation == pgx.ReadCommitted {
-		want, by = p.limitMS(), p.setBy
-	}
-	if limit, origin := operatorLimit(setting, source); limit > 0 && limit < want {
-		p.timeout, p.setBy = limit, origin
+	if limit, by := operatorLimit(setting, source); limit > 0 && limit < want {
+		p.timeout, p.setBy = limit, by
 		return nil
 	}
-	p.timeout, p.setBy = want, by
+	p.timeout, p.setBy = want, p.opts.TimeoutSetBy
 	if _, err := tx.Exec(ctx, "SELECT pg_catalog.set_config('statement_timeout', $1, true)",
 		strconv.Itoa(want)); err != nil {
 		return fmt.Errorf("first look: set statement_timeout: %w", err)
