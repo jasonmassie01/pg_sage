@@ -6,7 +6,7 @@ import (
 
 	"github.com/pg-sage/sidecar/internal/collector"
 	"github.com/pg-sage/sidecar/internal/notify"
-	"github.com/pg-sage/sidecar/internal/testdb"
+	"github.com/pg-sage/sidecar/internal/testsupport/subfixture"
 )
 
 // A real disconnected subscription, two databases and the source and control
@@ -22,7 +22,7 @@ func readRouteAt(t *testing.T, h *signalHistory) *time.Time {
 
 func TestSubscriptionRouteFreshCriticalAfterReset(t *testing.T) {
 	r := newRouteStores(t)
-	testdb.PrimeSubscriptionReset(t, r.source.a.pool, r.sub.OID)
+	subfixture.PrimeSubscriptionReset(t, r.source.a.pool, r.sub.OID)
 	h, _ := r.restart(t)
 	var available, hasStats bool
 	const version = `SELECT current_setting('server_version_num')::int >= 150000,
