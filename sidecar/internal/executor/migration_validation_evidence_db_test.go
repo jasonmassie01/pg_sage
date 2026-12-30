@@ -106,8 +106,8 @@ func TestMigrationValidationNoGenericDDL(t *testing.T) {
 // A trigger may raise 23502 on a different table while our column is clean.
 func TestMigrationValidationDoesNotBlameUnrelatedNULL(t *testing.T) {
 	target := validation.Target{Schema: "public", Table: "g7_orders", Constraint: "nn"}
-	run := validationScan{target: target,
-		before: validation.Proof{Target: target, Column: "v"}}
+	run := validationScan{target: target}
+	run.before.Target, run.before.Column = target, "v"
 	for _, fields := range [][3]string{
 		{"", "", ""}, {"audit", "g7_orders", "v"}, {"public", "log", "v"},
 		{"public", "g7_orders", "other"},
