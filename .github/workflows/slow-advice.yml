@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ["17"]
+        pg: ["14","15","16","17","18","19"]
     services:
       postgres:
         image: ${{ matrix.pg != '19' && format(
@@ -87,7 +87,7 @@ jobs:
           cp ../scripts/ci/observations/native_plan_test.go.txt "$target"
           rc=0
           re='^Test(NativePlanCheaperButSlower|ObservedPlan|PlanRegression_|RulePlanRegression_|BuildPlanNarrativePrompt)'
-          go test -cover -count=1 -v -timeout 240s -run "$re" ./internal/analyzer \
+          go test -race -cover -count=1 -v -timeout 240s -run "$re" ./internal/analyzer \
             > "$RUNNER_TEMP/tests" 2>&1 || rc=$?
           grep -E '(^ *--- |^ok|^FAIL|^coverage:|(observed_plan|native_plan).*go:[0-9]+:)' \
             "$RUNNER_TEMP/tests" | cut -c1-220 || true
