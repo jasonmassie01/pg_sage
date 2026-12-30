@@ -24,7 +24,8 @@ test("PG19 provider check is discoverable from installation and managed services
   ]) {
     assert.ok(doc.includes(name), "missing " + name);
   }
-  assert.ok(new Set(doc.match(/https:\/\/[^\s)]+/g)).size >= 9);
+  const sources = doc.match(/https:\/\/[^\s)]+/g).filter(link => !link.startsWith(site));
+  assert.ok(new Set(sources).size >= 9);
 });
 
 test("read-only rehearsal checks the current major before using the PG19 catalogs", () => {
