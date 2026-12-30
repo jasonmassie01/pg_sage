@@ -73,9 +73,11 @@ func TestReadSequences_EveryPassReadsTheWholeCatalogInSlices(t *testing.T) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	n := serverLockBudget(t, ctx, pool) + 300
-	if n > 8000 {
-		t.Skipf("the server's lock budget (%d sequences) needs a fixture over 8,000 "+
-			"sequences", n-300)
+	// PostgreSQL 19 CI needs 9,920 plus 300 to cross the old single-pass bound.
+	const maxFixture = 16000
+	if n > maxFixture {
+		t.Skipf("the server's lock budget (%d sequences) needs a fixture over %d sequences",
+			n-300, maxFixture)
 	}
 	sch := fmt.Sprintf("runway_slices_%d", time.Now().UnixNano())
 	createBigintSequences(t, ctx, pool, sch, n)

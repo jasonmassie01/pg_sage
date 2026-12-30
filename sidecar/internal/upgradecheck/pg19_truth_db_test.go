@@ -9,12 +9,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pg-sage/sidecar/internal/schema"
+	"github.com/pg-sage/sidecar/internal/testdb"
 )
 
 // Deny only by using an unprivileged role on a fresh database. No grants
 // change and the pool disappears before the fixture role is removed.
 func TestPG19TruthLimitedBrief(t *testing.T) {
-	d := newDB(t, "")
+	testdb.SkipUnlessLive(t)
+	// Closed templates in other test packages are real cluster-wide blockers.
+	d := newDBOn(t, testdb.Exclusive(t, "isolate the upgrade blocker count"), "")
 	role := pgx.Identifier{"limited_" + randomSuffix(t)}.Sanitize()
 	d.exec(t, "CREATE ROLE "+role+" NOLOGIN")
 	t.Cleanup(func() { d.exec(t, "DROP ROLE "+role) })
