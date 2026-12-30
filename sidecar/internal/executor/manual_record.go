@@ -13,7 +13,7 @@ func (e *Executor) recordManualAction(
 	ctx context.Context, findingID int, sql, rollbackSQL string, beforeState map[string]any,
 	execErr error, approvedBy *int, decisionID int64, claim *recommendation.Claim,
 ) (int64, error) {
-	ctx, decidedAt := validationReceiptContext(ctx, beforeState)
+	ctx, decidedAt, executed := validationReceiptContext(ctx, beforeState, sql)
 	kind, outcome, after, err := manualResult(ctx, sql, beforeState, execErr)
 	if err != nil {
 		return 0, err
@@ -37,7 +37,7 @@ func (e *Executor) recordManualAction(
 				  NULLIF($8::bigint, 0), $9::bigint, NULLIF($10, ''), $11::jsonb,
 				  CASE WHEN $11::jsonb IS NOT NULL THEN now() END)
 				 RETURNING id`,
-				kind, findingID, sql,
+				kind, findingID, executed,
 				store.NilIfEmpty(rollbackSQL), beforeJSON, outcome,
 				approvedBy, decisionID, e.databaseIDValue(), reason, after, decidedAt,
 			).Scan(&id)
@@ -65,10 +65,10 @@ func manualResult(ctx context.Context, sql string, before map[string]any,
 	}
 	check, ok := before["validation_receipt"].(validationReceipt)
 	delete(before, "validation_receipt")
-	if !ok {
-		check.State = "failed"
+	if !ok || (!check.Attempted && check.State == "failed") {
+		check.State = "withheld"
 	}
-	if check.State == "unknown" || (cause == nil && check.State != "validated") {
+	if check.State == "unknown" || (cause == nil && (!check.Attempted || check.State != "validated")) {
 		return "", "", nil, ErrIndeterminate
 	}
 	outcome := "failed"

@@ -12,6 +12,7 @@ import (
 
 	"github.com/pg-sage/sidecar/internal/catalogread"
 	"github.com/pg-sage/sidecar/internal/migration/validation"
+	"github.com/pg-sage/sidecar/internal/policy"
 	"github.com/pg-sage/sidecar/internal/store"
 )
 
@@ -109,12 +110,13 @@ func captureValidation(ctx context.Context, q catalogread.Querier, a store.Queue
 }
 
 type validationScan struct {
-	target   validation.Target
-	digest   string
-	limit    time.Duration
-	before   validation.Proof
-	scanning bool
-	verified bool
+	target    validation.Target
+	digest    string
+	limit     time.Duration
+	before    validation.Proof
+	attempted bool
+	scanning  bool
+	verified  bool
 }
 
 func (e *Executor) validationScan(a store.QueuedAction, d ActionPolicyDecision) (
@@ -133,6 +135,21 @@ func (e *Executor) validationScan(a store.QueuedAction, d ActionPolicyDecision) 
 func (e *Executor) validationBudget(sql string, d ActionPolicyDecision) time.Duration {
 	lock := time.Duration(e.lockTimeoutMS(sql, d)) * time.Millisecond
 	return min(validationLimit, lock, e.ddlTimeoutFor(sql))
+}
+
+func (e *Executor) currentValidationPolicy(ctx context.Context, sql string) (
+	ActionPolicyDecision, error) {
+	d := e.explainOperatorAction(ctx, sql)
+	switch d.BlockedReason {
+	case string(policy.ReasonEmergencyStop):
+		return d, ErrEmergencyStop
+	case string(policy.ReasonStopUnknown):
+		return d, ErrStopUnknown
+	}
+	if !e.validationProvider() || d.Decision != PolicyDecisionExecute {
+		return d, ErrValidationUnavailable
+	}
+	return d, nil
 }
 
 func (r *validationScan) guard(o *ddlOpts) {
@@ -200,16 +217,14 @@ func (r *validationScan) confirm(ctx context.Context, tx pgx.Tx) error {
 	if !p.VerifiedFrom(r.before) {
 		return ErrValidationChanged
 	}
-	if err := r.checkWaiters(ctx, tx); err != nil {
-		return err
-	}
-	return nil
+	return r.checkWaiters(ctx, tx)
 }
 
 type validationReceipt struct {
 	State      string `json:"state"`
-	LimitMS    int64  `json:"limit_ms"`
-	ElapsedUS  int64  `json:"elapsed_us"`
+	Attempted  bool   `json:"attempted"`
+	LimitMS    int64  `json:"limit_ms,omitempty"`
+	ElapsedUS  int64  `json:"elapsed_us,omitempty"`
 	Constraint uint32 `json:"constraint_oid,omitempty"`
 	Table      uint32 `json:"table_oid,omitempty"`
 }
@@ -223,13 +238,13 @@ func (e *Executor) executeValidation(ctx context.Context, a store.QueuedAction,
 	if err := e.checkFreeConnections(ctx); err != nil {
 		return err
 	}
-	run, err := e.validationScan(a, d)
+	current, err := e.currentValidationPolicy(ctx, a.ProposedSQL)
 	if err != nil {
 		return err
 	}
-	current := e.explainOperatorAction(ctx, a.ProposedSQL)
-	if current.Decision != PolicyDecisionExecute {
-		return ErrValidationUnavailable
+	run, err := e.validationScan(a, d)
+	if err != nil {
+		return err
 	}
 	run.limit = min(run.limit, e.validationBudget(a.ProposedSQL, current))
 	if run.limit < time.Millisecond {
@@ -241,7 +256,7 @@ func (e *Executor) executeValidation(ctx context.Context, a store.QueuedAction,
 	err = ExecInTransaction(ctx, e.actionDB(), run.target.SQL(), run.limit,
 		e.lockOption(a.ProposedSQL, d), run.authorized(e, w))
 	state, err := run.result(err)
-	before["validation_receipt"] = validationReceipt{State: state,
+	before["validation_receipt"] = validationReceipt{State: state, Attempted: run.attempted,
 		Constraint: run.before.ConstraintOID, Table: run.before.RelationOID,
 		LimitMS: run.limit.Milliseconds(), ElapsedUS: time.Since(start).Microseconds()}
 	return err
@@ -261,7 +276,7 @@ func (r *validationScan) result(err error) (string, error) {
 	case errors.Is(err, ErrValidationChanged):
 		return "changed", err
 	case errors.Is(err, ErrEmergencyStop):
-		return "failed", err
+		return "stopped", ErrEmergencyStop
 	case errors.Is(err, ErrLockNotAvailable):
 		return "busy", fmt.Errorf("%w, review again when the table is quiet", ErrLockNotAvailable)
 	case server && pgErr.Code == "23502" && r.scanning && pgErr.Where == "" &&
@@ -303,6 +318,15 @@ func failQueuedChange(ctx context.Context, tx pgx.Tx, a store.QueuedAction, id i
 		code, detail = "validation_timeout", errValidationTimeout.Error()
 	case errors.Is(cause, ErrValidationChanged):
 		code, detail = "validation_changed", ErrValidationChanged.Error()
+	case errors.Is(cause, ErrEmergencyStop), errors.Is(cause, ErrStopUnknown):
+		code = "validation_stopped"
+		detail = "Validation stopped. Check the stop switch with the operator before a new review."
+	case errors.Is(cause, ErrNoConnections):
+		code = "validation_held"
+		detail = "Validation could not start. Check free connections before a new review."
+	case errors.Is(cause, ErrValidationUnavailable):
+		code = "validation_held"
+		detail = "Validation was withheld. Review the database and policy before trying again."
 	default:
 		return nil
 	}
