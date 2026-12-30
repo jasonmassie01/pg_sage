@@ -1,83 +1,37 @@
 name: PG19 dashboard snapshot
-
 on:
   push:
     branches: [codex/pg19-snapshot-c2]
-
 jobs:
-  snapshot:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-        working-directory: sidecar/web
+  operator-pair:
+    name: operator-pair (${{ matrix.pg }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        pg: ["19"]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+          ref: ${{ github.sha }}
+      - uses: actions/setup-go@v5
         with:
-          node-version: '22'
+          go-version-file: sidecar/go.mod
+          cache: false
+      - name: Check operator readback on an isolated PostgreSQL pair
+        shell: bash
+        env:
+          PG_MAJOR: ${{ matrix.pg }}
+        run: bash scripts/ci/pg19/operator-pair.sh
 
-      - name: Install locked dependencies
-        id: install
-        run: npm ci >"$RUNNER_TEMP/install.log" 2>&1
-
-      - name: Run upgrade page tests
-        run: |
-          results="$RUNNER_TEMP/upgrade.json"
-          npm run test -- --maxWorkers=2 --reporter=json --outputFile="$results" \
-            src/pages/Upgrade*.test.jsx >"$RUNNER_TEMP/vitest.log" 2>&1
-          jq -e '.success and .numTotalTests > 0 and .numPassedTests == .numTotalTests' \
-            "$results" >/dev/null
-
-      - name: Lint dashboard
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: npm run lint >"$RUNNER_TEMP/lint.txt" 2>&1
-
-      - name: Build production assets and check bundle
-        id: build
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: |
-          npm run build >"$RUNNER_TEMP/build.log" 2>&1
-          npm run check:bundle >"$RUNNER_TEMP/bundle.log" 2>&1
-
-      - name: Package the embedded dashboard diff
-        id: package
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        working-directory: .
-        run: bash scripts/ci/pg19-snapshot.sh >"$RUNNER_TEMP/package.log" 2>&1
-
-      - name: Upload asset patch and checksum
-        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: pg19-dist-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/dist.patch.gz
-            ${{ runner.temp }}/dist.patch.gz.sha256
-          if-no-files-found: error
-          retention-days: 3
-
-      - name: Upload test and lint reports
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: pg19-checks-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/upgrade.json
-            ${{ runner.temp }}/lint.txt
-          if-no-files-found: error
-          retention-days: 3
-
-  program:
+  focused:
     runs-on: ubuntu-24.04
-    timeout-minutes: 32
-    strategy:
-      fail-fast: false
-      matrix:
-        pg: [17, 19]
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -86,13 +40,17 @@ jobs:
         with:
           go-version-file: sidecar/go.mod
           cache: false
-      - name: Run focused live tests
-        run: bash scripts/ci/pg19-preflight.sh ${{ matrix.pg }}
-      - name: Upload the focused results
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: pg19-preflight-${{ matrix.pg }}-${{ github.sha }}
-          path: ${{ runner.temp }}/results/*.jsonl
-          if-no-files-found: error
-          retention-days: 3
+      - name: Check merged scope and migration controls
+        working-directory: sidecar
+        run: |
+          set -euo pipefail
+          (( $(df -Pk / | awk 'NR==2{print $4}') > 4194304 ))
+          status=0
+          names='TestPG19(ComparisonNeverConfirmsDeployment|ReceiverScope|ConflictSelectGuidance'
+          names+='|RejectKeywordLookalikes)'
+          go test -cover -count=1 -v -run "^$names$" ./internal/{upgradecheck,migration} \
+            >"$RUNNER_TEMP/unit.log" 2>&1 || status=$?
+          grep -E 'SKIP|TODO|PENDING|^=== RUN|--- (FAIL|PASS)|^coverage:|\.go:[0-9]+' \
+            "$RUNNER_TEMP/unit.log" | cut -c1-350
+          if grep -E 'SKIP|TODO|PENDING' "$RUNNER_TEMP/unit.log"; then exit 2; fi
+          exit "$status"
