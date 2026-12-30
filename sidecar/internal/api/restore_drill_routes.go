@@ -157,7 +157,7 @@ func (d drillReads) read(ctx context.Context, inst *fleet.DatabaseInstance, limi
 	}
 	rec := drill.Classify(inst.Name, latest, lastPass, reason, now)
 	if rec.Status != drill.RecoverFailed {
-		open, failure, err := drill.FailureBoundary(ctx, inst.Pool, inst.Name)
+		open, failure, err := drill.FailureBoundary(ctx, inst.Pool, inst.Name, inst.DatabaseID)
 		if err != nil {
 			return nil, drill.Recoverability{}, err
 		}

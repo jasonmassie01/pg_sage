@@ -272,7 +272,7 @@ func UnknownReason(ctx context.Context, pool *pgxpool.Pool, database string) (st
 // Muting controls paging. A later successful drill resolves the failure, but it
 // does not make earlier attempts consecutive successes.
 func FailureBoundary(ctx context.Context, pool *pgxpool.Pool,
-	database string) (bool, *time.Time, error) {
+	database string, registration int) (bool, *time.Time, error) {
 	if pool == nil {
 		return false, nil, ErrNoStore
 	}
@@ -282,7 +282,7 @@ func FailureBoundary(ctx context.Context, pool *pgxpool.Pool,
 		SELECT coalesce(bool_or(status = 'open' OR
 			(status = 'suppressed' AND resolved_at IS NULL)), false), max(last_seen)
 		FROM sage.findings WHERE category = $1 AND object_identifier = $2`,
-		CategoryFailed, objectID(database)).Scan(&open, &latest)
+		CategoryFailed, failureID(database, registration)).Scan(&open, &latest)
 	if err != nil {
 		return false, nil, fmt.Errorf("read restore failures for %s: %w", database, err)
 	}

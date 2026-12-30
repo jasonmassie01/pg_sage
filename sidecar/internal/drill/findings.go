@@ -40,6 +40,15 @@ func pages(p Pager) bool {
 
 func objectID(database string) string { return "restore_drill:" + database }
 
+// Keep standalone identities intact. A separate prefix prevents a database
+// named "71:orders" from sharing the failure of a registered database.
+func failureID(database string, registration int) string {
+	if registration == 0 {
+		return objectID(database)
+	}
+	return fmt.Sprintf("restore_drill_id:%d:%s", registration, database)
+}
+
 // ReportResult opens restore_drill_failed for a failed drill, or resolves
 // it (and recoverability_unknown) for a passed one, and pages either way
 // through pager (nil: no page).
@@ -48,8 +57,9 @@ func ReportResult(ctx context.Context, pool *pgxpool.Pool, pager Pager, r Result
 		return fmt.Errorf("report restore drill of %s: %w", r.Database, ErrNoStore)
 	}
 	if r.Passed {
-		return errors.Join(resolve(ctx, pool, pager, r.Database, CategoryFailed),
-			resolve(ctx, pool, pager, r.Database, CategoryUnknown))
+		key := failureID(r.Database, r.DatabaseID)
+		return errors.Join(resolve(ctx, pool, pager, r.Database, CategoryFailed, key),
+			resolve(ctx, pool, pager, r.Database, CategoryUnknown, objectID(r.Database)))
 	}
 	f := failedFinding(r)
 	return open(ctx, pool, pager, r.Database, f)
@@ -68,7 +78,7 @@ func failedFinding(r Result) analyzer.Finding {
 		detail["rpo_unknown"] = r.RPOReason
 	}
 	return analyzer.Finding{Category: CategoryFailed, Severity: "critical",
-		ObjectType: "database", ObjectIdentifier: objectID(r.Database),
+		ObjectType: "database", ObjectIdentifier: failureID(r.Database, r.DatabaseID),
 		Title:  "Restore drill failed for " + r.Database,
 		Detail: detail,
 		Recommendation: "A restore of this database's latest backup did not pass its " +
@@ -96,7 +106,7 @@ func ReportUnknown(ctx context.Context, pool *pgxpool.Pool, pager Pager, databas
 func recordFinding(ctx context.Context, pool *pgxpool.Pool,
 	f analyzer.Finding) (analyzer.UpsertResult, error) {
 	for range 2 {
-		res, err := analyzer.UpsertFindingsWithResult(ctx, pool, []analyzer.Finding{f})
+		res, err := analyzer.UpsertSystemFinding(ctx, pool, f)
 		if err != nil || f.Category != CategoryFailed || !res.IsSuppressed(f) {
 			return res, err
 		}
@@ -140,7 +150,7 @@ func open(ctx context.Context, pool *pgxpool.Pool, pager Pager, database string,
 // Resolve only this database's failures. Keep suppressed rows muted and
 // remember that they recovered. Page only for rows that were open.
 func resolve(ctx context.Context, pool *pgxpool.Pool, pager Pager, database,
-	category string) error {
+	category, key string) error {
 	rows, err := pool.Query(ctx, `/* pg_sage restore_drill v1 */
 		WITH cleared AS (
 			UPDATE sage.findings SET resolved_at = now(),
@@ -151,7 +161,7 @@ func resolve(ctx context.Context, pool *pgxpool.Pool, pager Pager, database,
 			RETURNING status, severity, title
 		)
 		SELECT severity, title FROM cleared WHERE status = 'resolved'`,
-		category, objectID(database), CategoryFailed)
+		category, key, CategoryFailed)
 	if err != nil {
 		return fmt.Errorf("resolve %s for %s: %w", category, database, err)
 	}
@@ -174,8 +184,7 @@ func resolve(ctx context.Context, pool *pgxpool.Pool, pager Pager, database,
 	}
 	var errs []error
 	for _, c := range cleared {
-		evt := notify.FindingResolvedEvent(c.title, database, category, objectID(database),
-			c.severity)
+		evt := notify.FindingResolvedEvent(c.title, database, category, key, c.severity)
 		if err := pager.Dispatch(ctx, evt); err != nil {
 			errs = append(errs, fmt.Errorf("page resolved %s for %s: %w", category, database,
 				err))
