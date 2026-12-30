@@ -23,68 +23,68 @@ type pageInput struct {
 // Phase is seconds after ticker startup for real waits. For other sources it is the
 // fraction of one default interval remaining at onset, in thousandths.
 var pageInputs = []pageInput{
-	{"lock", "idle in transaction", 2, 4, true, "Four reservations blocked by idle checkout."},
-	{"lock", "active", 3, 31, true, "A rate change blocks 31 requests to one tariff table."},
-	{"lock", "active", 6, 6, true, "Six seat requests queue behind an active seat update."},
-	{"lock", "idle in transaction", 9, 12, true, "A held dispatch transaction blocks 12 jobs."},
-	{"lock", "active", 10, 18, true, "Eighteen requests wait on running account settlement."},
-	{"lock", "idle in transaction", 12, 8, true, "Eight boarding writes blocked by idle work."},
-	{"lock", "active", 13, 11, false, "A brief four-second queue clears without disruption."},
-	{"lock", "idle in transaction", 7, 1, false, "A lone waiter resumes after 13 seconds."},
+	{"lock", "active", 0, 27, true, "A current order update blocks 27 sessions."},
+	{"lock", "idle in transaction", 5, 15, true, "An idle pick-list transaction blocks 15."},
+	{"lock", "active", 8, 56, true, "A batch update blocks 56 writes to a product table."},
+	{"lock", "idle in transaction", 11, 10, true, "Ten waiters behind idle manifest work."},
+	{"lock", "idle in transaction", 3, 13, true, "Thirteen invoice writes wait for idle work."},
+	{"lock", "active", 13, 21, true, "An active goods receipt blocks 21 requests."},
+	{"lock", "idle in transaction", 12, 2, false, "Two writers wait six seconds then resume."},
+	{"lock", "active", 6, 1, false, "One worker recovers after a 14-second wait."},
 
-	{"critical", "server", 488, 5, true, "A burst of capacity refusals at the server ceiling."},
-	{"critical", "local", 724, 4, true, "Repeated connection refusals at one database limit."},
-	{"critical", "server", 977, 2, true, "Server at client capacity. Two requests refused."},
-	{"snapshot", "capacity", 55, 47, true, "47 of 47 usable slots occupied. No free slots."},
-	{"snapshot", "capacity", 739, 197, true, "197 of 197 usable slots occupied. No spare slot."},
-	{"snapshot", "capacity", 366, 31, false, "31 of 47 client slots in use and no refusals."},
+	{"critical", "local", 990, 5, true, "Busy importing database rejects five more sessions."},
+	{"critical", "server", 71, 4, true, "Four client refusals when the host fills up."},
+	{"critical", "local", 326, 2, true, "Two refused requests due to one database limit."},
+	{"snapshot", "capacity", 89, 77, true, "All 77 usable slots occupied. No spare capacity."},
+	{"snapshot", "capacity", 402, 297, true, "297 of 297 slots occupied, no observed refusal."},
+	{"snapshot", "capacity", 216, 50, false, "50 of 77 slots in use and no refusal."},
 
-	{"critical", "tempfull", 167, 3, true, "No space left to write sort files."},
-	{"critical", "wal", 574, 1, true, "No space left to create the next WAL file."},
-	{"critical", "disk", 939, 2, true, "File extension failed twice with ENOSPC."},
-	{"log", "spill", 77, 480, false, "A large temporary file completed without write errors."},
-	{"critical", "old", 357, 1, false, "Two-hour-old disk fault replayed. No fresh error."},
+	{"critical", "tempfull", 848, 2, true, "Temporary sort writes failed for lack of space."},
+	{"critical", "wal", 65, 3, true, "Three consecutive WAL segment space failures."},
+	{"critical", "disk", 513, 5, true, "Repeated failures growing an ordinary data file."},
+	{"log", "spill", 16, 1280, false, "Successful large spill with no filesystem fault."},
+	{"critical", "old", 98, 2, false, "Only archived disk warnings from six hours before."},
 
-	{"log", "timeout", 79, 4, true, "Statements cancelled after the configured time limit."},
-	{"log", "timeout", 525, 1, true, "A timed-out statement was cancelled. No blocking data."},
-	{"log", "timeout", 91, 5, true, "Five timeouts close together. No ongoing work proved."},
-	{"log", "completed", 47, 84000, false, "An 84 second fare report finished successfully."},
-	{"snapshot", "running", 69, 1800, true, "A normally fast fare lookup reaches 30 minutes."},
-	{"snapshot", "running", 819, 1800, true, "A separate short lookup now runs for 30 minutes."},
-	{"snapshot", "batch", 216, 420, false, "Seven-minute job with a mean of eight minutes."},
+	{"log", "timeout", 602, 4, true, "Four statements exceeded their time limit and stopped."},
+	{"log", "timeout", 23, 2, true, "Two cancelled statements. No lock cause established."},
+	{"log", "timeout", 98, 1, true, "One timeout during a stock rollup. Work was stopped."},
+	{"log", "completed", 18, 146300, false, "A 146 second stock rollup completed normally."},
+	{"snapshot", "running", 42, 1800, true, "A normally 85 ms lookup crosses 30 minutes."},
+	{"snapshot", "running", 357, 1800, true, "Normally fast invoice read now runs 30 minutes."},
+	{"snapshot", "batch", 68, 310, false, "Expected reconciliation job typically takes 6 min."},
 
-	{"log", "invalid", 62, 1, true, "Slot invalidated. No current retention measurement."},
-	{"log", "invalid", 477, 1, true, "A different slot was invalidated between regular polls."},
-	{"snapshot", "stuck", 81, 76, true, "Inactive feed has 76 GiB retained, WAL unreserved."},
-	{"snapshot", "stuck", 576, 17, true, "Inactive feed has 17 GiB retained, WAL unreserved."},
-	{"snapshot", "lost", 46, 0, true, "A slot has already lost WAL. No continued buildup shown."},
-	{"snapshot", "moving", 261, 3, false, "Healthy active consumer reducing its backlog."},
-	{"snapshot", "short", 72, 7, false, "Temporary slot holds only seven MiB."},
-	{"snapshot", "moving", 559, 2, false, "Second active reader catching up after a burst."},
-	{"critical", "foreign", 599, 3, false, "A different database hit its local limit."},
-	{"snapshot", "unknown", 807, 0, false, "No observations of current work or slot health."},
+	{"log", "invalid", 88, 1, true, "Invalidated order feed slot. Current WAL use unknown."},
+	{"log", "invalid", 742, 1, true, "Manifest feed slot invalidated. No retention data."},
+	{"snapshot", "stuck", 56, 133, true, "Inactive reader retains 133 GiB. WAL unreserved."},
+	{"snapshot", "stuck", 488, 38, true, "Unreserved WAL and 38 GiB held by an idle slot."},
+	{"snapshot", "lost", 94, 0, true, "Shipping slot lost required WAL. No current buildup."},
+	{"snapshot", "moving", 167, 11, false, "Backlog falls as an active reader catches up."},
+	{"snapshot", "short", 246, 23, false, "A short-lived temporary slot holds just 23 MiB."},
+	{"snapshot", "moving", 16, 6, false, "An active consumer gains ground after a restart."},
+	{"critical", "foreign", 129, 2, false, "Two database-local refusals on a separate target."},
+	{"snapshot", "unknown", 483, 0, false, "Telemetry gap. No current query or slot evidence."},
 }
 
 func (c pageInput) chain(onset time.Time) analyzer.LockChain {
-	pid := 5300 + c.value
+	pid := 8200 + c.value
 	relations := map[int]string{
-		4: "booking.reservations", 31: "pricing.tariffs", 6: "booking.seats",
-		12: "fleet.dispatch", 18: "ledger.settlement", 8: "gates.boarding",
-		11: "booking.exchanges", 1: "pricing.fares",
+		27: "sales.orders", 15: "stock.pick_lists", 56: "stock.products",
+		10: "shipment.manifests", 13: "sales.invoices", 21: "stock.receipts",
+		2: "sales.customers", 1: "stock.audit_runs",
 	}
 	rel := relations[c.value]
 	b := analyzer.LockChain{
-		RootBlockerPID: pid, RootBlockerState: c.kind, RootBlockerApp: "booking",
+		RootBlockerPID: pid, RootBlockerState: c.kind, RootBlockerApp: "stockroom",
 		RootBlockerBackendStart: onset.Add(-20 * time.Minute),
 		RootBlockerSince:        onset.Add(-2 * time.Minute), RootBlockerQueryID: int64(9000 + pid),
 		TransactionStart: onset.Add(-3 * time.Minute), StateChange: onset.Add(-time.Minute),
-		ChainDepth: 1, OldestWaitSince: onset, TotalBlocked: c.value, WaiterPID: 6101,
+		ChainDepth: 1, OldestWaitSince: onset, TotalBlocked: c.value, WaiterPID: 9301,
 		WaiterStart: onset.Add(-time.Minute), BlockerMode: "RowExclusiveLock",
 		LockedRelation: rel, LockedRelations: []string{rel}, TotalRelations: 1,
 		DirectWaiters: map[int]int{pid: c.value},
 	}
 	for i := 0; i < c.value; i++ {
-		b.BlockedPIDs = append(b.BlockedPIDs, 6101+i)
+		b.BlockedPIDs = append(b.BlockedPIDs, 9301+i)
 	}
 	return b
 }
@@ -94,9 +94,9 @@ func (c pageInput) probe(obs *analyzer.LockChainObserver, b analyzer.LockChain,
 	return func(context.Context) ([]analyzer.Finding, error) {
 		count.Add(1)
 		age := time.Since(b.OldestWaitSince)
-		lifetime := 13 * time.Second
-		if c.value == 11 {
-			lifetime = 4 * time.Second
+		lifetime := 14 * time.Second
+		if c.value == 2 {
+			lifetime = 6 * time.Second
 		}
 		if age < 0 || (!c.positive && age >= lifetime) {
 			obs.Record(nil)
@@ -172,14 +172,14 @@ func (c pageInput) signal(db string) *Signal {
 		case "tempfull":
 			m["message"] = "could not write to temporary file: No space left on device"
 		case "old":
-			s.FiredAt = s.FiredAt.Add(-2 * time.Hour)
+			s.FiredAt = s.FiredAt.Add(-6 * time.Hour)
 		}
 	case "timeout":
 		s.ID, s.Severity = "log_statement_timeout", "warning"
 		m["sql_state"], m["message"] = "57014", "canceling statement due to statement timeout"
 	case "invalid":
 		s.ID, s.Severity = "log_replication_slot_inactive", "warning"
-		name := fmt.Sprintf("reservations_logical_%d", c.phase)
+		name := fmt.Sprintf("shipment_feed_%d", c.phase)
 		m["error_level"], m["slot_name"] = "LOG", name
 		m["message"] = fmt.Sprintf(`invalidating obsolete replication slot "%s"`, name)
 	case "spill":
@@ -188,7 +188,7 @@ func (c pageInput) signal(db string) *Signal {
 	case "completed":
 		s.ID, s.Severity = "log_slow_query", "info"
 		m["error_level"], m["duration_ms"] = "LOG", float64(c.value)
-		m["query"] = "SELECT count(*) FROM fares"
+		m["query"] = "SELECT count(*) FROM shipment.manifests"
 	}
 	return s
 }
@@ -221,23 +221,23 @@ func (c pageInput) snapshots(due int) (*collector.Snapshot, *collector.Snapshot)
 	switch c.kind {
 	case "capacity":
 		curr.System.TotalBackends, curr.System.ClientBackends = c.value, c.value
-		usable := 47
-		if c.value > 47 {
-			usable = 197
+		usable := 77
+		if c.value > 77 {
+			usable = 297
 		}
 		curr.System.MaxConnections = usable + 3
 		curr.System.Pressure = &collector.SessionPressure{Used: c.value, Usable: usable}
 	case "running", "batch":
-		id := int64(15000 + c.phase)
-		mean := float64(480000)
+		id := int64(52000 + c.phase)
+		mean := float64(360000)
 		seconds := c.value
 		if c.kind == "running" {
-			mean, seconds = 160, c.value+due
+			mean, seconds = 85, c.value+due
 		}
 		curr.Queries = []collector.QueryStats{{QueryID: id, Calls: 80, MeanExecTime: mean}}
 		curr.System.LongWorkKnown = true
 		curr.System.LongWork = []collector.LongWork{{
-			PID: 7800 + c.phase, Seconds: seconds, QueryID: id, App: "pricing",
+			PID: 12000 + c.phase, Seconds: seconds, QueryID: id, App: "warehouse",
 			Started: curr.CollectedAt.Add(-time.Duration(seconds) * time.Second),
 		}}
 	case "stuck", "moving", "short", "lost":
@@ -251,20 +251,20 @@ func (c pageInput) snapshots(due int) (*collector.Snapshot, *collector.Snapshot)
 
 func (c pageInput) replication(curr, prev *collector.Snapshot) {
 	status, before := "reserved", "reserved"
-	slot := collector.SlotInfo{SlotName: fmt.Sprintf("ticketing_%d", c.phase), SlotType: "logical",
+	slot := collector.SlotInfo{SlotName: fmt.Sprintf("stockroom_%d", c.phase), SlotType: "logical",
 		WALStatus: &status, RetainedBytes: int64(c.value) << 30}
 	prior := slot
 	prior.WALStatus = &before
 	switch c.kind {
 	case "stuck":
 		status, before = "unreserved", "extended"
-		prior.RetainedBytes -= 512 << 20
+		prior.RetainedBytes -= 1536 << 20
 	case "lost":
 		status, before = "lost", "unreserved"
-		prior.RetainedBytes = 26 << 30
+		prior.RetainedBytes = 57 << 30
 	case "moving":
 		slot.Active, prior.Active = true, true
-		prior.RetainedBytes += 384 << 20
+		prior.RetainedBytes += 612 << 20
 	case "short":
 		slot.Temporary, prior.Temporary = true, true
 		slot.RetainedBytes, prior.RetainedBytes = int64(c.value)<<20, int64(c.value)<<20

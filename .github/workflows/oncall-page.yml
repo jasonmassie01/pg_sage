@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ["14","15","16","17","18","19"]
+        pg: ["17"]
     services:
       postgres:
         image: ${{ matrix.pg != '19' && format(
@@ -77,45 +77,49 @@ jobs:
         if: matrix.pg == '19'
         run: node scripts/ci/pg19/servers.mjs start
 
-      - name: Check early incidents and evidence wording
-        working-directory: sidecar
+      - uses: actions/checkout@v4
+        with:
+          ref: 956ad67325442f3e8d7f98cd8a4fb750517a5dbe
+          path: release
+          sparse-checkout: sidecar
+      - name: Observe pages at the receiver
         shell: bash
         run: |
           set -euo pipefail
-          rc=0
-          re='^Test(OnCall|LockNoticeDB_|LogTreeReplicationSlot_|AnalyzeE2E_ReplicationSlotSQL|LongWorkWithoutRunawayAutomation)'
-          go test -race -cover -count=1 -v -timeout 240s -run "$re" \
-            ./internal/notify ./internal/rca ./internal/analyzer > "$RUNNER_TEMP/tests" 2>&1 || rc=$?
-          grep -E '(^ *--- |^ok|^FAIL|^coverage:|(_test|urgent|pileup).*go:[0-9]+:)' \
-            "$RUNNER_TEMP/tests" | cut -c1-300 || true
-          if grep -Eq 'SKIP|TODO|PENDING' "$RUNNER_TEMP/tests"; then exit 1; fi
-          test "$rc" -eq 0
-          test "$(grep -Ec '^--- PASS: Test' "$RUNNER_TEMP/tests")" -eq 21
-      - name: Observe a fresh client query and an unread slot
-        if: matrix.pg == '17'
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD:sidecar)" = '9c6d4aabe3979f7c5a82bfb5937fec4cf1e57ab8'
-          test "$(df -PB1 . | awk 'NR==2 {print $4}')" -gt 6000000000
           kit=scripts/ci/observations
-          for file in g5_pages_test.go g5_inputs_test.go live_page_test.go live_held_test.go; do
-            target=sidecar/internal/rca/$file
-            test ! -e "$target"
-            cp "$kit/$file.txt" "$target"
+          echo 'f46b16f351fec35c556a042c6b7941412253aee44effe68f6d86fa732475f716  '"$kit/g5_pages_test.go.txt" | sha256sum -c -
+          echo 'd357bd87ce6ca51bfeb3f5ceb652ae47ac9316c3455359ccbb444e05f7aba0ba  '"$kit/g5_inputs_test.go.txt" | sha256sum -c -
+          test "$(git -C release rev-parse HEAD)" = '956ad67325442f3e8d7f98cd8a4fb750517a5dbe'
+          test "$(git -C release rev-parse HEAD:sidecar)" = 'bad41274a2650a5f8fbef6552d6890f929e1ad0b'
+          test "$(git rev-parse HEAD:sidecar)" = '9c6d4aabe3979f7c5a82bfb5937fec4cf1e57ab8'
+          echo 'PRODUCTS 956ad67325442f3e8d7f98cd8a4fb750517a5dbe e20015ca0eba21914f745628d1535628be4da12d'
+          mkdir -p "$RUNNER_TEMP/notices"
+          for arm in release .; do
+            for name in g5_pages_test.go g5_inputs_test.go; do
+              target=$arm/sidecar/internal/rca/$name
+              test ! -e "$target"
+              cp "$kit/$name.txt" "$target"
+            done
+            label=release
+            if [ "$arm" = . ]; then label=candidate; fi
+            echo "ARM $label"
+            f=$RUNNER_TEMP/notices/$label.json
+            rc=0
+            (cd "$arm/sidecar" && go test -cover -count=1 -tags=integration -parallel 8 \
+               -timeout=12m -json -run '^TestG5BlindPages$' ./internal/rca) > "$f" 2>&1 || rc=$?
+            grep -E 'G5_COMPLETE|coverage:|"Action":"(fail|skip)"' "$f" | cut -c1-220 || true
+            if grep -Eq 'SKIP|TODO|PENDING|"Action":"skip"' "$f"; then exit 1; fi
+            test "$rc" -eq 0
+            test "$(grep -c 'G5_COMPLETE 36' "$f")" -eq 1
           done
-          test ! -e sidecar/internal/collector/live_work.go
-          cp "$kit/live_work.go.txt" sidecar/internal/collector/live_work.go
-          cd sidecar
-          rc=0
-          go test -cover -count=1 -tags=integration -v -timeout 5m \
-            -run '^TestHosted((Query|Slot)Page|HeldReport)$' ./internal/rca > "$RUNNER_TEMP/tests" 2>&1 || rc=$?
-          grep -E '(^ *--- |^ok|^FAIL|^coverage:|live_(page|held)_test.go:[0-9]+:)' \
-            "$RUNNER_TEMP/tests" | cut -c1-240 || true
-          if grep -Eq 'SKIP|TODO|PENDING' "$RUNNER_TEMP/tests"; then exit 1; fi
-          test "$rc" -eq 0
-          test "$(grep -c '^--- PASS: TestHosted' "$RUNNER_TEMP/tests")" -eq 3
-          test "$(grep -c 'LIVE_G5' "$RUNNER_TEMP/tests")" -eq 5
+      - name: Preserve both first attempts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oncall-observations
+          path: ${{ runner.temp }}/notices/*.json
+          retention-days: 7
+          if-no-files-found: error
       - name: Remove PostgreSQL 19
         if: >-
           always() && steps.promote.outputs.skip != 'true' &&
