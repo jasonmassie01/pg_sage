@@ -106,7 +106,9 @@ func (p *pass) sequences(ctx context.Context, tx pgx.Tx) ([]outcome, error) {
 		if err != nil {
 			return nil, fmt.Errorf("release sequence page: %w", err)
 		}
-		err = p.beginRead(ctx, false)
+		// Each page needs a fresh snapshot after pg_sequence_last_value
+		// has acquired its locks, including the very first page.
+		err = p.beginRead(ctx, pgx.ReadCommitted)
 		return p.tx, err
 	})
 	if err != nil {

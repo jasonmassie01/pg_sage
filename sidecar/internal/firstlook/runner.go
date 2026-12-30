@@ -154,16 +154,15 @@ func (p *pass) catalogSteps() []step {
 // open begins the read-only transaction and applies the statement timeout:
 // the budget in opts, unless the operator set a lower one on the session.
 func (p *pass) open(ctx context.Context) error {
-	return p.beginRead(ctx, true)
+	return p.beginRead(ctx, pgx.RepeatableRead)
 }
 
-func (p *pass) beginRead(ctx context.Context, captureBuilds bool) (err error) {
+func (p *pass) beginRead(ctx context.Context, isolation pgx.TxIsoLevel) (err error) {
 	// Nothing bounds this transaction's first statements on the server yet, and a
 	// catalog-cache rebuild can wait on a lock held by DDL: bound them here.
 	ctx, cancel := context.WithTimeout(ctx, p.stepBudget())
 	defer cancel()
-	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead,
-		AccessMode: pgx.ReadOnly})
+	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: isolation, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return fmt.Errorf("first look: begin read-only transaction: %w", err)
 	}
@@ -178,7 +177,7 @@ func (p *pass) beginRead(ctx context.Context, captureBuilds bool) (err error) {
 	}()
 	// The first statement takes the snapshot every catalog read of tx sees,
 	// pg_index's included: the builds read in it describe that moment.
-	if captureBuilds {
+	if isolation == pgx.RepeatableRead {
 		p.builds = readIndexBuilds(ctx, tx)
 	}
 	// The catalog reads are planned at costs JIT compiles for: hundreds of
@@ -192,7 +191,7 @@ func (p *pass) beginRead(ctx context.Context, captureBuilds bool) (err error) {
 	}
 	want := int(p.opts.StatementTimeout / time.Millisecond)
 	by := p.opts.TimeoutSetBy
-	if !captureBuilds {
+	if isolation == pgx.ReadCommitted {
 		want, by = p.limitMS(), p.setBy
 	}
 	if limit, origin := operatorLimit(setting, source); limit > 0 && limit < want {
