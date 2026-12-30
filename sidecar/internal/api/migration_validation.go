@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -9,6 +11,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/pg-sage/sidecar/internal/catalogread"
 	"github.com/pg-sage/sidecar/internal/executor"
 	"github.com/pg-sage/sidecar/internal/fleet"
 	"github.com/pg-sage/sidecar/internal/migration"
@@ -43,16 +46,62 @@ func readValidation(w http.ResponseWriter, r *http.Request) (validationRequest, 
 
 type proposeCheck func(context.Context, string, string, string, int) (int, error)
 
+// A physical copy can have identical relation, database and system IDs.
+// Keep the exact registration that supplied the reader, even during a rename.
+type lintRegistration struct {
+	catalogread.Reader
+	reg cardRegistration
+}
+
+func (r cardRegistration) validationOffer(digest string) string {
+	if r.inst == nil || r.key == "" || digest == "" {
+		return ""
+	}
+	data := "validation-v1\x00" + r.inst.Name + "\x00" + r.key + "\x00" + digest
+	sum := sha256.Sum256([]byte(data))
+	return hex.EncodeToString(sum[:])
+}
+
+func bindValidationOffer(q catalogread.Querier, rep migration.Report) {
+	if len(rep.Statements) == 1 && rep.Statements[0].Validation != nil {
+		v := rep.Statements[0].Validation
+		reader, _ := q.(lintRegistration)
+		v.Proof = reader.reg.validationOffer(v.Proof)
+	}
+}
+
 func liveValidation(mgr *fleet.DatabaseManager) proposeCheck {
 	return func(ctx context.Context, db, sql, proof string, userID int) (int, error) {
 		if mgr == nil {
 			return 0, executor.ErrValidationUnavailable
 		}
 		inst, err := mgr.ActionTarget(db)
-		if err != nil || inst.Executor == nil || inst.Name != db {
+		if err != nil || inst.Executor == nil || inst.Pool == nil || inst.Name != db {
 			return 0, executor.ErrValidationUnavailable
 		}
-		return inst.Executor.ProposeValidation(ctx, sql, proof, userID)
+		reg := bindCardRegistration(inst)
+		target, ok := validation.Parse(sql)
+		if !ok {
+			return 0, executor.ErrValidationUnavailable
+		}
+		catalog := catalogread.New(inst.Pool, migrationLintTimeouts)
+		p, err := validation.Inspect(ctx, catalog, target)
+		if err != nil {
+			return 0, err
+		}
+		if !p.Pending() || reg.validationOffer(p.Digest()) != proof {
+			return 0, executor.ErrValidationChanged
+		}
+		var id int
+		err = mgr.WithLifecycle(ctx, func(op *fleet.LifecycleMutation) error {
+			current, err := mgr.ActionTarget(db)
+			if err != nil || current != inst || !reg.current(mgr) {
+				return executor.ErrValidationChanged
+			}
+			id, err = inst.Executor.ProposeValidation(ctx, sql, p.Digest(), userID)
+			return err
+		})
+		return id, err
 	}
 }
 

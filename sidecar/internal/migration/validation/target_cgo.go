@@ -29,7 +29,7 @@ func Parse(sql string) (Target, bool) {
 	for _, index := range []int{2, 4, 7} {
 		tok := tokens[index]
 		word := sql[tok.GetStart():tok.GetEnd()]
-		if !simpleName.MatchString(strings.Trim(word, `"`)) {
+		if !simpleName.MatchString(strings.TrimSuffix(strings.TrimPrefix(word, `"`), `"`)) {
 			return Target{}, false
 		}
 	}
