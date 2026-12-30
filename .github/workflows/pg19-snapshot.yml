@@ -24,7 +24,7 @@ jobs:
         with:
           go-version-file: sidecar/go.mod
           cache-dependency-path: sidecar/go.sum
-      - name: Verify the complete scripted tuning and execution cycle
+      - name: Verify the final tuning proposal through the executor
         shell: bash
         run: bash scripts/ci/pg19-preflight.sh ${{ matrix.pg }}
       - name: Preserve first attempts
