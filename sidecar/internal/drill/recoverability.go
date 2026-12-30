@@ -54,12 +54,13 @@ const neverDrilledReason = "no restore drill has run yet: drills run hourly once
 
 // Recoverability is one database's status with the drills that decided it.
 type Recoverability struct {
-	Database string  `json:"database"`
-	Status   string  `json:"status"`
-	Reason   string  `json:"reason,omitempty"`
-	Advice   string  `json:"advice,omitempty"`
-	Latest   *Result `json:"latest,omitempty"`
-	LastPass *Result `json:"last_pass,omitempty"`
+	Database    string            `json:"database"`
+	Status      string            `json:"status"`
+	Reason      string            `json:"reason,omitempty"`
+	Advice      string            `json:"advice,omitempty"`
+	Latest      *Result           `json:"latest,omitempty"`
+	LastPass    *Result           `json:"last_pass,omitempty"`
+	NextRestore *RecoveryEstimate `json:"next_restore,omitempty"`
 }
 
 // FleetRecoverability is the count over a set of databases.

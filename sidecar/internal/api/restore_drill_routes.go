@@ -117,7 +117,10 @@ func (d drillReads) read(ctx context.Context, inst *fleet.DatabaseInstance, limi
 		return nil, drill.Recoverability{}, errDrillNotConnected
 	}
 	store := d.store(inst)
-	history, err := store.History(ctx, inst.Name, limit)
+	if err := drill.ValidHistoryLimit(limit); err != nil {
+		return nil, drill.Recoverability{}, err
+	}
+	history, err := store.History(ctx, inst.Name, max(limit, drill.RecoverySamples))
 	if err != nil {
 		return nil, drill.Recoverability{}, err
 	}
@@ -145,7 +148,11 @@ func (d drillReads) read(ctx context.Context, inst *fleet.DatabaseInstance, limi
 				"Check the drill log and test a fresh copy."
 		}
 	}
-	return history, rec, nil
+	if rec.Status == drill.RecoverPassed && latest != nil && lastPass != nil &&
+		latest.ID == lastPass.ID {
+		rec.NextRestore = drill.PredictRecovery(history, now)
+	}
+	return history[:min(len(history), limit)], rec, nil
 }
 
 // drillIsolation is drill-01b's backup isolation evidence for the panel.
