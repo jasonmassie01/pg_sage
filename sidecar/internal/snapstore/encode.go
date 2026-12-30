@@ -89,11 +89,11 @@ type catalog struct {
 	pos    map[string]int
 	items  []map[string]json.RawMessage
 	object bool
-	// raw is each element's text and byText its elements by text hash, so
-	// the next document's parse can reuse identical elements
-	// (parse_reuse.go).
+	// raw slices share the immutable input. byText hints at a prior
+	// position. Only exact bytes permit reuse (parse_reuse.go).
+	input  []byte
 	raw    []json.RawMessage
-	byText map[uint64][]int
+	byText map[uint64]int
 }
 
 // parseDocument parses a category document for delta encoding: a keyed
@@ -187,6 +187,9 @@ type delta struct {
 func encodeDelta(base, cur *catalog) ([]byte, error) {
 	if base.object != cur.object {
 		return nil, fmt.Errorf("%w: object and list documents mixed", errNotEncodable)
+	}
+	if base == cur {
+		return json.Marshal(delta{W: cur.object, N: len(cur.items)})
 	}
 	pairs, err := pairUp(base, cur)
 	if err != nil {
