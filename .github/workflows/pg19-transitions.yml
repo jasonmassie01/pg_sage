@@ -1,0 +1,35 @@
+name: PostgreSQL constraint transition observations
+
+on:
+  push:
+    branches: [codex/pg19-transitions-c1]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pg19-constraint-observation
+  cancel-in-progress: false
+
+jobs:
+  transitions:
+    if: >-
+      github.repository == 'jasonmassie01/pg_sage' &&
+      github.event.repository.visibility == 'public' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 23
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            sidecar
+            scripts/ci/pg19/transitions
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache: false
+      - name: Compare enforcement and validation on six fresh servers
+        shell: bash
+        run: bash scripts/ci/pg19/transitions/host.sh
