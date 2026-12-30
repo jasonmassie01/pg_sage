@@ -58,3 +58,25 @@ func TestParseValidationRefusal(t *testing.T) {
 		}
 	}
 }
+
+func TestParseValidationEmbeddedQuoteAtLimit(t *testing.T) {
+	for _, n := range []int{1, 62, 63} {
+		good := "\"" + strings.Repeat("x", n) + "\""
+		bad := good + "\"\""
+		for i := range 3 {
+			tokens := []string{good, good, good}
+			sql := func() string {
+				return "ALTER TABLE " + tokens[0] + "." + tokens[1] +
+					" VALIDATE CONSTRAINT " + tokens[2]
+			}
+			got, ok := Parse(sql())
+			if !ok || got.SQL() != sql() {
+				t.Errorf("lost %d-byte name at %d, got %q", n, i, got.SQL())
+			}
+			tokens[i] = bad
+			if target, ok := Parse(sql()); ok || target != (Target{}) {
+				t.Errorf("truncated literal quote after %d bytes at %d", n, i)
+			}
+		}
+	}
+}
