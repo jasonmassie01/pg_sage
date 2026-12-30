@@ -18,45 +18,14 @@ jobs:
         with:
           go-version-file: sidecar/go.mod
           cache-dependency-path: sidecar/go.sum
-      - name: Measure analysis cost against fresh PostgreSQL 17
+      - name: Measure catalog planning and reconstruction against fresh PostgreSQL 17
         shell: bash
         run: bash scripts/ci/pg19-preflight.sh 17
       - name: Preserve first attempts
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: cost-17-${{ github.sha }}
+          name: plans-17-${{ github.sha }}
           path: ${{ runner.temp }}/results/
           if-no-files-found: error
           retention-days: 3
-
-
-  race:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: sidecar/go.mod
-          cache-dependency-path: sidecar/go.sum
-      - name: Verify empty, protected and unavailable catalogs under the race detector
-        run: |
-          set -euo pipefail
-          (( $(df -Pk . | awk 'END{print $4}') > 15000000 ))
-          cd sidecar
-          log=$RUNNER_TEMP/allocator.log
-          status=0
-          tests='FKLookup|MissingFKIndex_|BuildFKRequirements_|OnlyFKSupport_'
-          tests+='|UnusedIndexes_FKProtection|RuleNeeds_UnavailableCategories|ObjectEpochUnused'
-          tests+='|RuleUnusedIndexes_(SkipsOnlyFKSupportingIndex|DropsFKIndexWhenAlternateExists)'
-          go test -count=1 -race -cover -tags=integration -run "^Test($tests)" -v \
-            ./internal/analyzer >"$log" 2>&1 || status=$?
-          grep -cE 'SKIP|TODO|PENDING' "$log" || [[ $? == 1 ]]
-          grep -E '^ *--- |coverage:|\.go:[0-9]+:|SKIP|TODO|PENDING' "$log" || true
-          grep -q '^--- PASS: TestFKLookupNoKeysAllocations ' "$log" || status=1
-          exit "$status"

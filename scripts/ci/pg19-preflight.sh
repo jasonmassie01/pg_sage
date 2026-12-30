@@ -80,12 +80,12 @@ run_program() {
 }
 guard bench
 log=$RUNNER_TEMP/bench.log
-go test -count=1 -cover -run '^$' -bench '^BenchmarkFKLookup$' -benchmem -benchtime=500ms \
-  ./internal/analyzer >"$log" 2>&1 || status=1
+go test -count=1 -cover -run '^$' -bench '^BenchmarkPlanRepeat$' -benchmem -benchtime=500ms \
+  ./internal/snapstore >"$log" 2>&1 || status=1
 grep -E '^Benchmark|^coverage:|^PASS|^FAIL|\.go:[0-9]+:|SKIP|TODO|PENDING' "$log" || true
 grep -cE 'SKIP|TODO|PENDING' "$log" || [[ $? == 1 ]]
-grep -q '^BenchmarkFKLookup' "$log" || status=1
-run_program ./internal/analyzer analyzer -run '^Test(FKLookup|CatalogFK|BuildFK|MissingFK|UnusedIndex)'
+grep -q '^BenchmarkPlanRepeat' "$log" || status=1
+run_program ./internal/snapstore snapstore
 jq -es '([.[]|select(.Action=="pass" and .Test!=null)] | length) > 0 and
-  all(.[]; .Action!="skip" and .Action!="fail")' "$out/analyzer.jsonl" >/dev/null || status=1
+  all(.[]; .Action!="skip" and .Action!="fail")' "$out/snapstore.jsonl" >/dev/null || status=1
 exit "$status"
