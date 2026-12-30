@@ -396,3 +396,60 @@ it.each([
   noProposal()
   expect(send).toHaveBeenCalledTimes(2)
 })
+
+const otherTable = target.replace('ledger', 'book')
+const otherConstraint = target.replace('positive', 'required')
+const unrelated = { rule_id: 'ddl_drop_column', description: 'A column would be lost.' }
+
+it.each([
+  { validation: { ...validation, target: otherTable } },
+  { validation: { ...validation, target: otherConstraint } },
+  { validation: { ...validation, target: target.replace('sales', 'Sales') } },
+  { validation: { ...validation, target: target.replace('positive', 'Positive') } },
+  { statement: otherTable },
+  { statement: undefined }, { statement: '' },
+  { statement: otherTable, validation: { ...validation, target: otherTable } },
+  { hazards: [unrelated] }, { hazards: [...row.hazards, unrelated] },
+  { hazards: [] }, { hazards: null }, { hazards: [null] },
+  { hazards: [{ ...row.hazards[0], table: 'sales.book' }] },
+])('keeps mixed statement and validation evidence read-only %#', async fields => {
+  const { send } = start({ ...report, statements: [{ ...row, ...fields }] })
+  expect(await screen.findByRole('listitem')).toHaveTextContent(row.note)
+  noProposal()
+  expect(send).toHaveBeenCalledTimes(1)
+})
+
+const mixed = 'alter TABLE SALES . "Ledger" validate constraint "Required"'
+const quoted = 'ALTER TABLE "sales"."Ledger" VALIDATE CONSTRAINT "Required"'
+
+it.each([
+  quoted.replace('Ledger', 'ledger'), quoted.replace('Required', 'required'),
+  quoted.replace('"sales"', '"SALES"'),
+])('rejects a case-only change to the canonical display %#', async wrong => {
+  const { send } = selectedMember()
+  const result = withValidation({ target: wrong })
+  result.statements[0].statement = mixed
+  send.mockResolvedValueOnce(Response.json(result))
+  edit(mixed)
+  check()
+  expect(await screen.findByRole('listitem')).toHaveTextContent(row.note)
+  noProposal()
+  expect(send).toHaveBeenCalledTimes(1)
+})
+
+it('preserves quoted names and the original request through display comparison', async () => {
+  const { send } = selectedMember()
+  const result = withValidation({ target: quoted })
+  const source = mixed.replace(' TABLE', '\n TABLE') + ' ;\n'
+  result.statements[0].statement = mixed
+  result.statements[0].hazards = [{ ...row.hazards[0], table: 'sales.Ledger' }]
+  send.mockResolvedValueOnce(Response.json(result))
+  edit(source)
+  check()
+  const button = await screen.findByRole('button', request)
+  expect(screen.getByRole('listitem')).toHaveTextContent(quoted)
+  send.mockResolvedValueOnce(Response.json(receipt, { status: 201 }))
+  fireEvent.click(button)
+  expect(await screen.findByRole('link', link)).toBeVisible()
+  expect(JSON.parse(send.mock.calls[1][1].body)).toEqual({ database, sql: source, proof })
+})
