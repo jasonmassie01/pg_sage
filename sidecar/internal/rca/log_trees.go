@@ -373,8 +373,7 @@ func logTreeReplicationSlot(s *Signal) Incident {
 	if name := stringMetric(s, "slot_name"); name != "" {
 		slot = fmt.Sprintf("slot %q", name)
 	}
-	rootCause := "Replication slot accumulating WAL: PostgreSQL invalidated " +
-		slot + " (the log detail says why); its consumer must be re-synced"
+	rootCause := "PostgreSQL invalidated " + slot + "."
 	sql := "SELECT slot_name, slot_type, active, " +
 		"pg_size_pretty(pg_wal_lsn_diff(" +
 		"pg_current_wal_lsn(), restart_lsn)) AS retained " +

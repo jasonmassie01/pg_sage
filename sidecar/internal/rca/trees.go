@@ -103,7 +103,11 @@ func (e *Engine) treeConnectionsHigh(
 	}
 
 	if p := curr.System.Pressure; p != nil {
-		return buildIncident(now, connSig.Severity, ids, "Few connection slots remain.",
+		title := "Few connection slots remain."
+		if p.Usable > 0 && p.Used >= p.Usable {
+			title = "No usable connection slots remain."
+		}
+		return buildIncident(now, connSig.Severity, ids, title,
 			[]ChainLink{{Order: 1, Signal: signalid.ConnectionsHigh, Description: "Check app pool sizes.",
 				Evidence: connectionEvidence(p)}}, []string{"pg_stat_activity"}, "", "safe")
 	}
