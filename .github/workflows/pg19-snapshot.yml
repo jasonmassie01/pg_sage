@@ -18,14 +18,95 @@ jobs:
         with:
           go-version-file: sidecar/go.mod
           cache-dependency-path: sidecar/go.sum
-      - name: Repeat the failed tests against fresh PostgreSQL 17
+      - name: Repeat the command and tuning failures against fresh PostgreSQL 17
         shell: bash
         run: bash scripts/ci/pg19-preflight.sh 17
       - name: Preserve first attempts
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: repeat-17-${{ github.sha }}
+          name: command-17-${{ github.sha }}
           path: ${{ runner.temp }}/results/
           if-no-files-found: error
           retention-days: 3
+
+
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+      - name: Check the Go tree without grouping similar issues
+        uses: golangci/golangci-lint-action@v9
+        with:
+          working-directory: sidecar
+          version: v2.14.0
+          args: --timeout 15m --max-issues-per-linter=0 --max-same-issues=0
+
+  static:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    env:
+      BASE: 4a9ffd522659726de0dbf1b5e72134597793b4fe
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+      - name: Check the static gates hidden by the docs failure
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) = "$GITHUB_SHA" ]]
+          (( $(df -Pk . | awk 'END{print $4}') > 28000000 ))
+          status=0
+          run_check() {
+            local name=$1
+            shift
+            local rc=0 log="$RUNNER_TEMP/$name.log"
+            "$@" >"$log" 2>&1 || rc=$?
+            printf 'GATE %s code=%s markers=' "$name" "$rc"
+            grep -cE 'SKIP|TODO|PENDING' "$log" || [[ $? = 1 ]]
+            local counts='not ok |# (pass|tests|fail|skipped|todo) |coverage: '
+            grep -E "^($counts|--- (PASS|FAIL|SKIP): |  *--- (FAIL|SKIP): )" "$log" |
+              sed -E 's/^/GATE_STAT /' | tail -130 || true
+            if (( rc > 0 )); then
+              status=1
+              grep -ivE '://|password|credential|secret|token=|dsn=|private key' "$log" \
+                | cut -c1-230 | tail -60 | sed "s/^/GATE_FAIL $name /" || true
+            fi
+          }
+          run_check exceptions node scripts/ci/test-policy.mjs "$BASE"
+          run_check filelimits bash scripts/ci/line-limits.sh
+          run_check rules node --test --test-reporter=tap scripts/ci/*.test.mjs
+          run_check dry bash scripts/ci/pg19-local-test.sh
+          run_check lines bash scripts/ci/line-limits_test.sh
+          run_check ledger bash scripts/ci/ledger-append-only.sh \
+            "$(git describe --tags --abbrev=0 --match 'v*')"
+          run_check workflow go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.9 \
+            -shellcheck= -pyflakes=
+          run_check reachability python scripts/ci/reachability.py
+          cd sidecar
+          run_check testpolicy go test -v -count=1 -cover ./internal/testsupport/testpolicy
+          run_check vet go vet ./...
+          tags=integration,e2e,perfgate,providerlive,cloudlive,convertscale
+          tags+=,reviewbench,reviewinputs,wired
+          run_check tags go vet "-tags=$tags" ./...
+          run_check build go build ./...
+          exit "$status"

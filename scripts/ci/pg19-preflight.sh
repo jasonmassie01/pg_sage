@@ -86,7 +86,8 @@ run_program ./internal/analyzer analyzer -run '^TestIndexFloorDB_'
 tests='MeasuredRejections_|Admit_LoweredMinimum|Admit_WriteImpact'
 tests+='|ImpactIntervalWorthWithoutStart|Floor_HypoPG'
 run_program ./internal/optimizer optimizer -run "^Test($tests)"
-for name in command api selfcost analyzer optimizer; do
+run_program ./internal/tuning tuning -run '^TestAgentRealDB_'
+for name in command api selfcost analyzer optimizer tuning; do
   jq -es '([.[]|select(.Action=="pass" and .Test!=null)] | length) > 0 and
     all(.[]; .Action!="skip" and .Action!="fail")' "$out/$name.jsonl" >/dev/null || status=1
 done
