@@ -12,6 +12,7 @@ function Statement({ row, children }) {
   const hazards = items(row.hazards)
   const advice = [...hazards, ...items(row.annotations)]
   const missing = hazards.some(h => h.size_known === false)
+  const measured = children && hazards.every(h => h.rule_id === 'ddl_validate_constraint')
   const safe = known && !missing && row.verdict === 'safe' &&
     !row.lock_timeout_missing && !row.validation
   const label = row.verdict === 'risky' ? verdict.risky : safe ? verdict.safe : verdict.review
@@ -22,7 +23,8 @@ function Statement({ row, children }) {
   return <li className="rounded border p-4 space-y-2">
     <h3 className="font-semibold"><span>{label}</span> · Statement {row.index}</h3>
     {note && <p>{note}</p>}
-    {missing && <p>The table size could not be checked.</p>}
+    {missing && <p>{measured ? 'No row count estimate is available.' :
+      'The table size could not be checked.'}</p>}
     {safe && !advice.length && <p>No known risk found by these checks.</p>}
     {advice.map((item, i) => <p key={i}>{item.description}</p>)}
     {row.statement && <details>
@@ -42,13 +44,19 @@ async function review(database, sql, signal) {
     { signal, cache: 'no-store' })
   if (!res.ok) throw await parseError(res)
   const result = await res.json()
-  if (result?.requested_database !== database || result.static !== false ||
-    !items(result.statements).length ||
+  if (res.status !== 200 || result?.requested_database !== database || result.static !== false ||
+    result.error != null || !items(result.statements).length ||
     result.statements.some(row => !row || !Number.isInteger(row.index))) {
     throw new Error('The response did not confirm this database and its statements. Try again.')
   }
   return { ...result, reviewedSQL: sql }
 }
+
+// Check only the server's display format. The proposal endpoint parses the original SQL.
+const identifier = '"[A-Za-z_][A-Za-z0-9_]{0,62}"'
+const operation = new RegExp(
+  '^ALTER TABLE ' + identifier + '\\.' + identifier + ' VALIDATE CONSTRAINT ' + identifier + '$',
+)
 
 function pendingValidation(report, database, sql) {
   if (!database || report?.requested_database !== database || report.reviewedSQL !== sql ||
@@ -56,10 +64,10 @@ function pendingValidation(report, database, sql) {
       report.pg_version < 180000 || report.pg_version >= 200000) return null
   const [row] = report.statements
   const v = row.validation
-  const text = value => typeof value === 'string' && value.trim()
   if (row.index !== 1 || row.status !== 'known' || v?.state !== 'pending' ||
-      !text(v.target) || !text(v.column) || !Number.isInteger(v.bytes) ||
-      v.bytes < 0 || v.bytes > 16 * 1024 * 1024 ||
+      typeof v.target !== 'string' || !operation.test(v.target) ||
+      typeof v.column !== 'string' || !v.column.trim() ||
+      !Number.isInteger(v.bytes) || v.bytes < 0 || v.bytes > 16 * 1024 * 1024 ||
       typeof v.proof !== 'string' || !/^[a-f0-9]{64}$/.test(v.proof)) return null
   return v
 }
@@ -74,7 +82,7 @@ async function requestValidation(report, proof, signal) {
   const body = await res.json()
   const queue = queueID(body?.queue_id)
   if (res.status !== 201 || body?.database !== database || !queue ||
-      body.error != null || body.executed || body.execution_started) throw new Error(uncertain)
+      Object.keys(body).length !== 2) throw new Error(uncertain)
   return { report, queue }
 }
 
@@ -183,12 +191,14 @@ function MigrationEditor({ db, sql, setSQL }) {
 export function MigrationCheckPage({ database, databases = [] }) {
   const [name, setName] = useState(aliasProblem(database) ? '' : database)
   const [sql, setSQL] = useState('')
-  const counts = new Map()
+  const members = new Map()
   for (const row of items(databases)) {
-    if (!aliasProblem(row.name)) counts.set(row.name, (counts.get(row.name) || 0) + 1)
+    if (!aliasProblem(row.name)) members.set(row.name, members.has(row.name) ? null : row)
   }
-  const choices = [...counts.keys()].filter(n => counts.get(n) === 1)
-  const db = counts.get(name) === 1 ? name : ''
+  const choices = [...members.values()].filter(Boolean)
+  const member = members.get(name)
+  const db = member?.name || ''
+  const identity = JSON.stringify([db, member?.registration_key, member?.id, member?.database_id])
   return <section className="max-w-3xl space-y-4 text-sm">
     <h2 className="text-xl font-semibold">Check a migration</h2>
     <p>Check for locks and other risks against your tables. Checking never runs your SQL.
@@ -197,11 +207,11 @@ export function MigrationCheckPage({ database, databases = [] }) {
       <select className="ml-2 rounded border p-2" aria-label="Database" value={db}
         onChange={e => setName(e.target.value)}>
         <option value="">Choose a database</option>
-        {choices.map(n => <option key={n}>{n}</option>)}
+        {choices.map(row => <option key={row.name}>{row.name}</option>)}
       </select>
     </label>
-    {/* A selection or inventory change retires the review but keeps the pasted SQL. */}
-    <MigrationEditor key={db} db={db} sql={sql} setSQL={setSQL} />
+    {/* Retire the review if a new registration takes the same alias. Keep the pasted SQL. */}
+    <MigrationEditor key={identity} db={db} sql={sql} setSQL={setSQL} />
     <p>In your deployment checks, use <code>pg_sage lint-migration --file FILE</code>.</p>
   </section>
 }
