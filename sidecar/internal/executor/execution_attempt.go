@@ -84,13 +84,9 @@ func (e *Executor) beginAttempt(
 		if err := boundApprovalLock(ctx, tx); err != nil {
 			return err
 		}
-		if err := lockQueuedEffect(ctx, tx); err != nil {
+		column, table := state["validation_column"], state["validation_table"]
+		if err := lockAttemptSource(ctx, tx, column, table); err != nil {
 			return err
-		}
-		if a, ok := queuedValidation(ctx); ok {
-			if err := lockValidationFinding(ctx, tx, a, state); err != nil {
-				return err
-			}
 		}
 		return tx.QueryRow(ctx, startAttemptSQL, e.databaseName, findingID, c.ID, c.Revision,
 			c.ContentHash, decisionID, c.Attempt, attemptIdentity(findingID), sql, inverse, raw,
@@ -100,6 +96,7 @@ func (e *Executor) beginAttempt(
 		return 0, attemptStartError(findingID, id, err)
 	}
 	state[attemptKey] = id
+	e.bindValidationAttempt(ctx, id, decisionID, state, raw)
 	return id, nil
 }
 
@@ -199,6 +196,9 @@ func (e *Executor) recordedAction(ctx context.Context, attempt int64) (int64, er
 }
 
 func settleAttempt(ctx context.Context, tx pgx.Tx, attempt, action int64, execErr error) error {
+	if err := checkValidationReceipt(ctx, tx, attempt, execErr); err != nil {
+		return err
+	}
 	status := "recorded"
 	if execErr != nil {
 		status = "failed"

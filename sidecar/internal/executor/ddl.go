@@ -165,6 +165,20 @@ func execTransaction(
 func setLocalSessionScope(
 	ctx context.Context, tx pooledExecutor, timeout time.Duration, o ddlOpts,
 ) error {
+	if err := setLocalTimeouts(ctx, tx, timeout, o); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "SET LOCAL search_path = "+executorSearchPath); err != nil {
+		return fmt.Errorf("setting search_path: %w", err)
+	}
+	return setActionTag(ctx, tx, "SET LOCAL", o)
+}
+
+func setLocalTimeouts(ctx context.Context, tx pooledExecutor, timeout time.Duration,
+	o ddlOpts) error {
+	if o.validation {
+		return setValidationTimeouts(ctx, tx, timeout, o.lockTimeoutMs)
+	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf(
 		"SET LOCAL statement_timeout = %d", timeout.Milliseconds(),
 	)); err != nil {
@@ -177,10 +191,7 @@ func setLocalSessionScope(
 			return fmt.Errorf("setting lock_timeout: %w", err)
 		}
 	}
-	if _, err := tx.Exec(ctx, "SET LOCAL search_path = "+executorSearchPath); err != nil {
-		return fmt.Errorf("setting search_path: %w", err)
-	}
-	return setActionTag(ctx, tx, "SET LOCAL", o)
+	return nil
 }
 
 // DDLOption configures DDL execution behavior.
@@ -188,6 +199,7 @@ type DDLOption func(*ddlOpts)
 
 type ddlOpts struct {
 	lockTimeoutMs int
+	validation    bool
 	before        func(context.Context, pgx.Tx) error
 	after         func(context.Context, pgx.Tx) error
 	// around runs a top-level statement: an index drop checks the catalog in

@@ -78,7 +78,8 @@ func (e *Executor) processFinding(
 	cand *recommendation.Candidate,
 ) {
 	// The upgrade plan owns the dependencies. Its findings are never free-standing.
-	if f.Category == "post_upgrade" || f.RecommendedSQL == "" || e.unusedDropRefused(ctx, f) {
+	if f.Category == "post_upgrade" || f.RecommendedSQL == "" || e.unusedDropRefused(ctx, f) ||
+		requiresValidation(f.Category, f.Detail, f.RecommendedSQL) {
 		return
 	}
 	if err := prepareFindingRollback(&f); err != nil {

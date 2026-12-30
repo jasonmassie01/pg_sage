@@ -254,6 +254,9 @@ func (r *manualRun) settle(ctx context.Context, beforeState map[string]any,
 		return 0, err
 	}
 	if execErr != nil {
+		if _, ok := queuedValidation(ctx); ok {
+			return actionID, fmt.Errorf("executing SQL: %w", execErr)
+		}
 		return 0, fmt.Errorf("executing SQL: %w", execErr)
 	}
 	if _, ok := queuedValidation(ctx); ok {

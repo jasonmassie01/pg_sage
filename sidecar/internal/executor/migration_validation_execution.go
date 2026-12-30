@@ -30,31 +30,39 @@ func queuedValidation(ctx context.Context) (store.QueuedAction, bool) {
 func (e *Executor) checkValidationFinding(ctx context.Context, id int, sql, undo string,
 	f manualFinding) error {
 	a, marked := queuedValidation(ctx)
-	if !marked && f.category != validationKind {
+	detail := detailMap(f.detail)
+	if !marked && !requiresValidation(f.category, detail, sql) {
 		return nil
 	}
 	if !marked || !store.OwnsChange(ctx) || !IsValidationProposal(a) || !e.validationProvider() ||
 		f.category != validationKind || undo != "" || a.FindingID != id || a.ProposedSQL != sql ||
 		a.PolicyDecision != PolicyDecisionQueueApproval || a.ProposedVia != "" ||
-		a.PrincipalID != "" || !strings.HasPrefix(a.ProposedBy, "user:") ||
+		a.PrincipalID != "" || !strings.HasPrefix(a.ProposedBy, "user:") || a.DecidedAt == nil ||
 		a.ProposalRef().Kind != "finding" || (a.DatabaseID == nil) != (e.databaseID == nil) ||
 		(a.DatabaseID != nil && *a.DatabaseID != *e.databaseID) {
 		return ErrValidationUnavailable
 	}
 	t, ok := validation.Parse(sql)
-	detail := detailMap(f.detail)
+	request, _ := detail["validation_request"].(map[string]any)
 	if !ok || t.SQL() != sql || !validValidationTarget(t) || detail["source"] != validationSource ||
 		detail["table"] != t.Relation() || detail["proof"] != a.PreconditionHash ||
+		request["digest"] != validationRequest(a).Digest ||
 		f.ident != t.Relation()+"|"+a.PreconditionHash {
 		return ErrValidationChanged
 	}
 	return nil
 }
 
-// Recheck the immutable source and the actual Changes worker while publishing the attempt.
-func lockValidationFinding(ctx context.Context, tx pgx.Tx, a store.QueuedAction,
-	before map[string]any) error {
-	if !IsValidationProposal(a) {
+// The same check binds attempt publication, DDL and the two receipt outcomes.
+func lockAttemptSource(ctx context.Context, tx pgx.Tx, column, table any) error {
+	if err := lockQueuedEffect(ctx, tx); err != nil {
+		return err
+	}
+	a, ok := queuedValidation(ctx)
+	if !ok {
+		return nil
+	}
+	if !IsValidationProposal(a) || !store.OwnsChange(ctx) {
 		return ErrValidationChanged
 	}
 	var id int
@@ -63,8 +71,14 @@ func lockValidationFinding(ctx context.Context, tx pgx.Tx, a store.QueuedAction,
 		WHERE q.id=$1 AND q.worker=$2 AND q.holds_change_slot AND f.category=$3
 			AND f.detail->>'proof'=$4 AND f.detail->>'source'=$5 AND f.detail->>'column'=$6
 			AND f.detail->>'table'=$7 AND f.object_identifier=$7||'|'||$4 AND f.rollback_sql IS NULL
+			AND f.detail->'validation_request'=$8::jsonb AND f.status='open'
+			AND f.detail->'approval_required'='true'::jsonb
+			AND f.acted_on_at IS NULL AND f.resolved_at IS NULL AND f.action_log_id IS NULL
+			AND f.object_type='table' AND f.recommended_sql=q.proposed_sql
+			AND q.decided_at=$9 AND q.action_log_id IS NULL
+			AND (q.cooldown_until IS NULL OR q.cooldown_until<=clock_timestamp())
 		FOR SHARE OF f`, a.ID, store.ChangeOwner(ctx), validationKind, a.PreconditionHash,
-		validationSource, before["validation_column"], before["validation_table"]).Scan(&id)
+		validationSource, column, table, validationRequest(a), a.DecidedAt).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrValidationChanged
 	}
@@ -89,6 +103,7 @@ func captureValidation(ctx context.Context, q catalogread.Querier, a store.Queue
 		ObjectShape: p.Digest()}
 	before["validation_column"], before["validation_table"] = p.Column, t.Relation()
 	before["validation_attnum"], before["validation_type"] = p.Number, p.Type
+	before["validation_worker"] = store.ChangeOwner(ctx)
 	before["validation_bytes"], before["recovery_limit"] = p.Bytes, "forward_fix_only"
 	return nil
 }
@@ -98,7 +113,7 @@ type validationScan struct {
 	digest   string
 	limit    time.Duration
 	before   validation.Proof
-	stop     func(context.Context) error
+	scanning bool
 	verified bool
 }
 
@@ -108,30 +123,42 @@ func (e *Executor) validationScan(a store.QueuedAction, d ActionPolicyDecision) 
 	if !ok || !IsValidationProposal(a) || !e.validationProvider() || t.SQL() != a.ProposedSQL {
 		return nil, ErrValidationUnavailable
 	}
-	lock := time.Duration(e.lockTimeoutMS(a.ProposedSQL, d)) * time.Millisecond
-	limit := min(validationLimit, lock, e.ddlTimeoutFor(a.ProposedSQL))
+	limit := e.validationBudget(a.ProposedSQL, d)
 	if limit < time.Millisecond {
 		return nil, ErrValidationUnavailable
 	}
-	return &validationScan{target: t, digest: a.PreconditionHash, limit: limit,
-		stop: e.stopRefusal}, nil
+	return &validationScan{target: t, digest: a.PreconditionHash, limit: limit}, nil
+}
+
+func (e *Executor) validationBudget(sql string, d ActionPolicyDecision) time.Duration {
+	lock := time.Duration(e.lockTimeoutMS(sql, d)) * time.Millisecond
+	return min(validationLimit, lock, e.ddlTimeoutFor(sql))
 }
 
 func (r *validationScan) guard(o *ddlOpts) {
+	o.validation = true
 	o.before, o.after = r.lock, r.confirm
 }
 
-func (r *validationScan) lock(ctx context.Context, tx pgx.Tx) error {
-	// The server bound remains in force even if the client vanishes. Keep a tighter
-	// existing bound. PostgreSQL 18 and 19 express transaction_timeout in ms.
-	var timeout string
-	err := tx.QueryRow(ctx, `SELECT pg_catalog.set_config('transaction_timeout',
-		LEAST(NULLIF(setting::bigint,0),$1::bigint)::text,true)
-		FROM pg_catalog.pg_settings WHERE name='transaction_timeout'`, r.limit.Milliseconds()).
-		Scan(&timeout)
+// Set all three bounds in the first statement. Keep tighter server settings.
+// PostgreSQL 18 and 19 express each of these pg_settings values in milliseconds.
+func setValidationTimeouts(ctx context.Context, tx pooledExecutor,
+	timeout time.Duration, lockMS int) error {
+	tag, err := tx.Exec(ctx, `SELECT pg_catalog.set_config(name,
+		LEAST(NULLIF(setting::bigint,0),$1::bigint,NULLIF($2::bigint,0))::text,true)
+		FROM pg_catalog.pg_settings
+		WHERE name IN ('transaction_timeout','statement_timeout','lock_timeout')`,
+		timeout.Milliseconds(), lockMS)
 	if err != nil {
 		return fmt.Errorf("bound validation transaction: %w", err)
 	}
+	if tag.RowsAffected() != 3 {
+		return ErrValidationUnavailable
+	}
+	return nil
+}
+
+func (r *validationScan) lock(ctx context.Context, tx pgx.Tx) error {
 	lock := "LOCK TABLE ONLY " + r.target.Relation() + " IN SHARE UPDATE EXCLUSIVE MODE NOWAIT"
 	if _, err := tx.Exec(ctx, lock); err != nil {
 		return wrapDDLError(err)
@@ -176,13 +203,6 @@ func (r *validationScan) confirm(ctx context.Context, tx pgx.Tx) error {
 	if err := r.checkWaiters(ctx, tx); err != nil {
 		return err
 	}
-	if err := r.stop(ctx); err != nil {
-		return err
-	}
-	if run := runFromContext(ctx); run != nil && run.stopCause() != nil {
-		return &StoppedError{Cause: run.stopCause()}
-	}
-	r.verified = true
 	return nil
 }
 
@@ -196,18 +216,30 @@ type validationReceipt struct {
 
 func (e *Executor) executeValidation(ctx context.Context, a store.QueuedAction,
 	before map[string]any, d ActionPolicyDecision) error {
+	w, _ := before[witnessKey].(*validationWitness)
+	if w == nil || w.Decision != d.DecisionID || w.Attempt != before[attemptKey] {
+		return ErrValidationChanged
+	}
+	if err := e.checkFreeConnections(ctx); err != nil {
+		return err
+	}
 	run, err := e.validationScan(a, d)
 	if err != nil {
 		return err
 	}
-	if err := e.checkFreeConnections(ctx); err != nil {
-		return err
+	current := e.explainOperatorAction(ctx, a.ProposedSQL)
+	if current.Decision != PolicyDecisionExecute {
+		return ErrValidationUnavailable
+	}
+	run.limit = min(run.limit, e.validationBudget(a.ProposedSQL, current))
+	if run.limit < time.Millisecond {
+		return ErrValidationUnavailable
 	}
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, run.limit)
 	defer cancel()
 	err = ExecInTransaction(ctx, e.actionDB(), run.target.SQL(), run.limit,
-		e.lockOption(a.ProposedSQL, d), run.guard)
+		e.lockOption(a.ProposedSQL, d), run.authorized(e, w))
 	state, err := run.result(err)
 	before["validation_receipt"] = validationReceipt{State: state,
 		Constraint: run.before.ConstraintOID, Table: run.before.RelationOID,
@@ -217,9 +249,13 @@ func (e *Executor) executeValidation(ctx context.Context, a store.QueuedAction,
 
 func (r *validationScan) result(err error) (string, error) {
 	var pgErr *pgconn.PgError
+	server := errors.As(err, &pgErr)
 	switch {
 	case err == nil && r.verified:
 		return "validated", nil
+	case r.verified && (errors.Is(err, pgx.ErrTxCommitRollback) ||
+		(server && !ambiguousExecution(err))):
+		return "failed", errors.New("validation did not commit, check the migration again")
 	case err == nil || r.verified:
 		return "unknown", ErrIndeterminate
 	case errors.Is(err, ErrValidationChanged):
@@ -228,10 +264,15 @@ func (r *validationScan) result(err error) (string, error) {
 		return "failed", err
 	case errors.Is(err, ErrLockNotAvailable):
 		return "busy", fmt.Errorf("%w, review again when the table is quiet", ErrLockNotAvailable)
-	case errors.As(err, &pgErr) && pgErr.Code == "23502":
+	case server && pgErr.Code == "23502" && r.scanning && pgErr.Where == "" &&
+		pgErr.SchemaName == r.target.Schema && pgErr.TableName == r.target.Table &&
+		pgErr.ColumnName != "" && pgErr.ColumnName == r.before.Column:
 		return "nulls", errValidationNulls
-	case errors.Is(err, context.DeadlineExceeded) || (pgErr != nil && pgErr.Code == "25P04"):
+	case errors.Is(err, context.DeadlineExceeded) || (server && pgErr.Code == "25P04") ||
+		(server && pgErr.Code == "57014" && strings.Contains(pgErr.Message, "statement timeout")):
 		return "timeout", errValidationTimeout
+	case server && !ambiguousExecution(err):
+		return "failed", errors.New(store.ChangeFailureReason(err))
 	default:
 		return "failed", err
 	}

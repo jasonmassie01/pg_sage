@@ -31,6 +31,9 @@ func (e *Executor) proposeQueueItem(
 	f analyzer.Finding,
 	cand *recommendation.Candidate,
 ) (int, error) {
+	if requiresValidation(f.Category, f.Detail, f.RecommendedSQL) {
+		return 0, ErrNotProposable
+	}
 	proposer, ok := e.actionStore.(ActionMetadataProposer)
 	if _, _, signal := parseBackendSignal(f.RecommendedSQL); signal {
 		gen := recommendedGeneration(cand)
