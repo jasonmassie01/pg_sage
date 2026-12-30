@@ -36,7 +36,8 @@ jobs:
           [[ $RUNNER_ENVIRONMENT == github-hosted && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
           printf 'PANEL_HEAD %s %s\n' "$GITHUB_SHA" "$(git rev-parse HEAD:sidecar/web)"
           npm ci --no-fund --no-audit
-          files=(src/components/{RecoverabilityPanel,RecoveryEvidence,BackupAnswer}.test.jsx)
+          files=(src/components/{RecoverabilityPanel,RecoveryEvidence,BackupAnswer}.test.jsx
+            src/components/RecoveryTransition.test.jsx)
           rc=0
           npm test -- "${files[@]}" --reporter=json --outputFile="$RUNNER_TEMP/results.json" \
             --maxWorkers=1 --minWorkers=1 || rc=$?
