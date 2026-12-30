@@ -78,6 +78,12 @@ func buildPlanRegressionFinding(
 	f.Title = fmt.Sprintf("Estimated plan cost rose %.1fx for query %d", r.CostRatio, p.QueryID)
 	f.Recommendation = "Compare execution times with matching parameters before changing the plan."
 	if _, ok := f.Detail["plan_changed"]; !ok {
+		// A partial pair can support a standalone cost estimate only.
+		if r.CostRatio < 2 {
+			return nil
+		}
+		delete(f.Detail, "new_disk_spills")
+		delete(f.Detail, "node_changes")
 		f.Recommendation = "The plans cannot be compared. Capture both again with execution times."
 	}
 	return f
