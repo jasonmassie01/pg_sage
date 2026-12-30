@@ -50,7 +50,7 @@ jobs:
 
       - name: Checkout repo
         if: env.HAS_TRAFFIC_TOKEN == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
