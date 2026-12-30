@@ -196,9 +196,6 @@ func (d Drill) restoreAndCheck(ctx context.Context, res *Result) error {
 	ready := d.now()
 	res.ReadyAt = &ready
 	res.RecoveryPoint = cl.CreatedFrom.UTC()
-	res.Invariants = []Invariant{
-		backupAge(res.RequestedAt, ready, res.RecoveryPoint, d.Invariants.MaxBackupAge),
-	}
 	return d.checkClone(ctx, cl, src, res)
 }
 
@@ -217,6 +214,9 @@ func (d Drill) checkClone(ctx context.Context, cl clone.Clone, src sourceFacts,
 		return fmt.Errorf("connect drill clone %s: %w", cl.ID, err)
 	}
 	defer pool.Close()
+	res.Invariants = []Invariant{
+		backupAge(res.RequestedAt, *res.ReadyAt, res.RecoveryPoint, d.Invariants.MaxBackupAge),
+	}
 	facts, err := readClone(ctx, pool, src, d.Invariants, res.RecoveryPoint,
 		d.Budget.StatementTimeout)
 	if err != nil {
