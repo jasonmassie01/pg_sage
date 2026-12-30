@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"strconv"
 	"strings"
 	"testing"
@@ -45,6 +46,12 @@ func newDB(t *testing.T, createOpts string) liveDB {
 // The exclusive server's controller database already has several installed.
 func newDBOn(t *testing.T, base, createOpts string) liveDB {
 	t.Helper()
+	return newDBWithParams(t, base, createOpts, nil)
+}
+
+// Apply startup parameters only to the new database's pool, before its version query.
+func newDBWithParams(t *testing.T, base, createOpts string, params map[string]string) liveDB {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	t.Cleanup(cancel)
 	admin, err := pgx.Connect(ctx, base)
@@ -63,6 +70,7 @@ func newDBOn(t *testing.T, base, createOpts string) liveDB {
 		t.Fatalf("parse dsn: %v", err)
 	}
 	cfg.ConnConfig.Database = name
+	maps.Copy(cfg.ConnConfig.RuntimeParams, params)
 	pool, err := pgxpool.NewWithConfig(ctx, cfg.Copy())
 	if err != nil {
 		t.Fatalf("pool: %v", err)
