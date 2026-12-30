@@ -30,7 +30,7 @@ func (d *Dispatcher) BindSubscriptionFindings(ctx context.Context, db string, po
 func (d *Dispatcher) BindSubscriptionSource(
 	ctx context.Context, db string, pool *pgxpool.Pool, cadence time.Duration,
 ) {
-	d.BindSubscriptionMonitor(ctx, db, pool, func() time.Duration { return cadence })
+	d.bindSubscription(ctx, db, pool, func() time.Duration { return cadence })
 }
 
 // BindSubscriptionMonitor samples this database's cadence on each delivery
@@ -38,11 +38,18 @@ func (d *Dispatcher) BindSubscriptionSource(
 func (d *Dispatcher) BindSubscriptionMonitor(
 	ctx context.Context, db string, pool *pgxpool.Pool, cadence func() time.Duration,
 ) {
-	if d == nil || d.outbox == nil || ctx == nil || ctx.Err() != nil || db == "" || pool == nil {
+	if cadence == nil {
+		d.BindSubscriptionFindings(ctx, db, pool)
 		return
 	}
-	if cadence == nil {
-		cadence = func() time.Duration { return 0 }
+	d.bindSubscription(ctx, db, pool, cadence)
+}
+
+func (d *Dispatcher) bindSubscription(
+	ctx context.Context, db string, pool *pgxpool.Pool, cadence func() time.Duration,
+) {
+	if d == nil || d.outbox == nil || ctx == nil || ctx.Err() != nil || db == "" || pool == nil {
+		return
 	}
 	src := &subscriptionSource{ctx: ctx, pool: pool, cadence: cadence}
 	d.subscriptionSources.Store(db, src)
