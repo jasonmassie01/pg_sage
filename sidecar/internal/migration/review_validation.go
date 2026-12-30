@@ -40,11 +40,12 @@ const validationSQL = `
    AND l.pid IS DISTINCT FROM pg_backend_pid()
    AND l.locktype = 'relation' AND l.mode IN ('ShareUpdateExclusiveLock','ShareLock',
      'ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock')) THEN 'busy'
- ELSE 'valid' END
+ ELSE 'valid' END, n.nspname::text
 FROM pg_catalog.pg_class t JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
 LEFT JOIN pg_catalog.pg_constraint k ON k.conrelid = t.oid AND k.conname = $3
 WHERE t.relname = $2 AND
-  CASE WHEN $1::text = 'pg_temp' THEN n.oid = pg_catalog.pg_my_temp_schema()
+  CASE WHEN $1::text = '' THEN $5::bool AND pg_catalog.pg_table_is_visible(t.oid)
+       WHEN $1::text = 'pg_temp' THEN n.oid = pg_catalog.pg_my_temp_schema()
        ELSE n.nspname::text = $1 AND t.relpersistence <> 't' END`
 
 // A rule can cover several subcommands. Match the complete shape and check
@@ -57,11 +58,16 @@ func validationName(st ClassifiedStatement) string {
 	w.take("if", "exists")
 	w.take("only")
 	c := st.Classifications[0]
-	if len(w) != 6 || w[1] != "." || w[3] != "validate" || w[4] != "constraint" ||
-		sqlident.Unquote(w[0]) != c.SchemaName || sqlident.Unquote(w[2]) != c.TableName {
+	if len(w) == 6 && w[1] == "." && sqlident.Unquote(w[0]) == c.SchemaName {
+		w = w[2:]
+	} else if c.SchemaName != "" {
 		return ""
 	}
-	name := sqlident.Unquote(w[5])
+	if len(w) != 4 || sqlident.Unquote(w[0]) != c.TableName ||
+		w[1] != "validate" || w[2] != "constraint" {
+		return ""
+	}
+	name := sqlident.Unquote(w[3])
 	if len(name) > 63 || len(c.TableName) > 63 || len(c.SchemaName) > 63 {
 		return ""
 	}
@@ -90,20 +96,22 @@ func (ra *RiskAssessor) reviewValidation(ctx context.Context, st ClassifiedState
 	case pgx.Tx, *pgx.Conn, *pgxpool.Conn:
 		pinned = true
 	}
-	if !pinned && c.SchemaName == "pg_temp" {
-		h.Description = "A temporary table belongs to one session."
-		h.SafeAlternative = "Check the constraint in the session that created the table."
+	if !pinned && (c.SchemaName == "pg_temp" || c.SchemaName == "") {
+		h.Description = "This schema depends on the session that will run the change."
+		h.SafeAlternative = "Name the schema or check the target in that session."
 		return nil
 	}
-	var state string
+	var state, schema string
 	err := q.QueryRow(ctx, validationSQL, c.SchemaName, c.TableName, name,
-		serverMajor(version), pinned).Scan(&state)
+		serverMajor(version), pinned).Scan(&state, &schema)
 	if errors.Is(err, pgx.ErrNoRows) {
 		state = "table"
 	} else if err != nil {
 		h.Description = "The constraint catalog could not be read."
 		h.SafeAlternative = "Retry the catalog check before validation."
 		return err
+	} else if c.SchemaName == "" {
+		h.Table = qualifiedTable(schema, c.TableName)
 	}
 	if state != "valid" {
 		h.Description, h.SafeAlternative = validationAdvice(state)
