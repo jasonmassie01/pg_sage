@@ -160,29 +160,20 @@ function ChooseReport({ setHistory, navigate }) {
   </div>
 }
 
-function Report({ source, members, paused, savedOnly, initial, openSaved }) {
-  const [choices, change] = useState(initial)
-  const [attempt, setAttempt] = useState(0)
-  const [history, setHistory] = useState(savedOnly || (paused ? null : false))
-  // Keep intent across interrupted inventory polls, never the old result.
-  if (!source) return null
-  const database = source.name
-  const navigate = openSaved && (() => openSaved(savedUpgradeLink(database, choices)))
-  if (history === null) return <ChooseReport setHistory={setHistory} navigate={navigate} />
-  const others = members.map(m => m.name).filter(name => name !== database)
-  const { method, major, target } = choices
-  const peer = members.find(m => m.name === target && target !== database)
-  const missing = target && !peer
-  if (missing && !history) {
-    change({ ...choices, target: '' })
-    return null
+function comparisons(members, database) {
+  const unique = new Map()
+  for (const member of members) {
+    if (member.name === database) continue
+    unique.set(member.name, unique.has(member.name) ? null : member)
   }
-  // Remount only the request on a new choice, retry or registration.
-  const request = JSON.stringify([
-    database, method, major, target, attempt, registration(source), registration(peer),
-  ])
+  return unique
+}
+
+function Filters({ choices, peers, missing, change }) {
+  const { method, target } = choices
+  const others = Array.from(peers.values()).filter(Boolean).map(member => member.name)
   const field = 'flex flex-wrap items-center gap-2 min-w-0 max-w-full'
-  return <div className="flex flex-wrap items-center gap-4">
+  return <>
     <label className={field}>Upgrade method
       <select className="border rounded p-2 max-w-full" value={method}
         onChange={e => change({ ...choices, method: e.target.value })}>
@@ -200,6 +191,36 @@ function Report({ source, members, paused, savedOnly, initial, openSaved }) {
         {others.map(name => <option key={name}>{name}</option>)}
       </select>
     </label>}
+  </>
+}
+
+function Report({ source, members, paused, savedOnly, initial, openSaved }) {
+  const [choices, change] = useState(initial)
+  const [attempt, setAttempt] = useState(0)
+  const [history, setHistory] = useState(savedOnly || (paused ? null : false))
+  // Keep intent across interrupted inventory polls, never the old result.
+  if (!source) return null
+  const database = source.name
+  const navigate = openSaved && (() => openSaved(savedUpgradeLink(database, choices)))
+  if (history === null) return <ChooseReport setHistory={setHistory} navigate={navigate} />
+  const peers = comparisons(members, database)
+  const { method, major, target } = choices
+  const peer = peers.get(target)
+  const missing = target && !peer
+  if (missing && !history && !peers.has(target)) {
+    change({ ...choices, target: '' })
+    return null
+  }
+  // Remount only the request on a new choice, retry or registration.
+  const request = JSON.stringify([
+    database, method, major, target, attempt, registration(source), registration(peer),
+  ])
+  function choose(next) {
+    if (savedOnly && openSaved && !missing) openSaved(savedUpgradeLink(database, next))
+    else change(next)
+  }
+  return <div className="flex flex-wrap items-center gap-4">
+    <Filters choices={choices} peers={peers} missing={missing} change={choose} />
     {missing ? <p className="w-full">
       Comparison {target} is unavailable. Use the offline copy or choose another comparison.
     </p> : <SelectedPlan key={request} database={database} choices={choices} change={change}
@@ -300,7 +321,8 @@ export function UpgradePage({ database, databases = [], savedOnly = false, route
   const scope = usePlanScope(source, members)
   const action = savedOnly ? 'Saved checklists for' : 'Plan an upgrade of'
   const initial = request?.choices || defaults
-  const key = savedOnly ? JSON.stringify(initial) : 'plan-' + scope.name
+  const savedKey = openSaved ? request : initial
+  const key = savedOnly ? JSON.stringify(savedKey) : 'plan-' + scope.name
   return <section className="space-y-4 text-sm max-w-3xl min-w-0 [overflow-wrap:anywhere]">
     {source ? <h2 className="text-xl font-semibold">{action} {database}</h2>
       : savedOnly ? <ChooseSavedSource selected={selected} />
