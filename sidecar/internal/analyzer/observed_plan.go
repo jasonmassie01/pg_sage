@@ -18,11 +18,11 @@ func mayRegress(p planPair) bool {
 	if p.PreviousCost > 0 && math.IsInf(p.CurrentCost/p.PreviousCost, 0) {
 		return false
 	}
+	if p.QueryID == 0 || (!p.PreviousAt.IsZero() && !p.CurrentAt.After(p.PreviousAt)) {
+		return false
+	}
 	if p.PreviousTime == 0 || p.CurrentTime == 0 {
 		return true
-	}
-	if !p.PreviousAt.IsZero() && !p.CurrentAt.After(p.PreviousAt) {
-		return false
 	}
 	ratio := p.CurrentTime / p.PreviousTime
 	return ratio >= 1.5 && p.CurrentTime-p.PreviousTime > 1 && !math.IsInf(ratio, 0)
@@ -33,7 +33,7 @@ func planAdvice(p planPair) *Finding {
 	if p.PreviousTime == 0 || p.CurrentTime == 0 {
 		return regressionOf(p)
 	}
-	if !mayRegress(p) || p.QueryID == 0 {
+	if !mayRegress(p) {
 		return nil
 	}
 	old, cur := measuredRoot(p.PreviousPlan), measuredRoot(p.CurrentPlan)
@@ -123,7 +123,7 @@ func changedOperator(old, cur planNodeFull) string {
 	switch {
 	case old.RelationName != "" && cur.RelationName != "" &&
 		old.RelationName != cur.RelationName:
-		return "The scan target changed. Check partition pruning and filter values."
+		return "This step reads a different input. Compare join order and filter selectivity."
 	case old.NodeType != cur.NodeType:
 		return operatorCheck(old.NodeType, cur.NodeType)
 	case old.IndexName != "" && cur.IndexName != "" && old.IndexName != cur.IndexName:
@@ -144,9 +144,11 @@ func operatorCheck(before, after string) string {
 	case after == "Nested Loop":
 		return "A nested loop replaced the earlier step. Check repeated inner scans and their index."
 	case after == "Sort" || after == "Incremental Sort":
-		return "The plan added a sort here. Check whether the earlier path supplied the order."
+		return "This step now uses " + after + ". Check the ordering supplied by its input."
+	case after == "Gather" || after == "Gather Merge":
+		return "This step now uses " + after + ". Compare workers planned and launched."
 	case before == "Gather" || before == "Gather Merge":
-		return "The plan lost a gather step. Check parallel worker availability for this query."
+		return "A gather step was replaced here. Check parallel worker availability."
 	case after == "Hash Join" || after == "Merge Join":
 		return "The plan switched to a " + after + ". Compare row estimates on both join inputs."
 	case after == "Index Only Scan" || after == "Index Scan" || after == "Bitmap Heap Scan":
