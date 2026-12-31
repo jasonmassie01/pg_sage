@@ -18,7 +18,7 @@ test('fleet snapshot fits the phone and keeps keyboard navigation', async ({ pag
   await page.setViewportSize({ width: 375, height: 780 })
   await page.goto('/#/advanced')
   const hero = page.getByTestId('health-hero')
-  await expect(hero).toHaveTextContent(/4 Issues Need Attention/)
+  await expect(hero).toContainText(/4 Issues Need Attention/)
   await expect(hero).toContainText('1 degraded database')
   const link = hero.getByRole('link', { name: 'Review issues' })
   await expect(link).toHaveAttribute('href', '#/cases')
