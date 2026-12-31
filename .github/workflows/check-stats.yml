@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ["17"]
+        pg: ["14", "15", "16", "17", "18", "19"]
     services:
       postgres:
         image: ${{ matrix.pg != '19' && format(
@@ -89,6 +89,23 @@ jobs:
             ./internal/testdb > "$out" 2>&1 || rc=$?
           grep -E '(^ *--- |^ok|^FAIL|^coverage:|^panic:|collector.TestCollectQueries_ExtensionOutsideSearchPath|[.]go:[0-9]+:[0-9]+:)' "$out" \
             | grep -Eiv 'secret|token|password|dsn|://|user=|credential' | cut -c1-195 || true
+          if grep -Eq 'SKIP|TODO|PENDING|no tests to run' "$out"; then exit 1; fi
+          grep -q '^=== RUN' "$out"
+          exit "$rc"
+      - name: Run the original statement marker test
+        working-directory: sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          flags=(-race -tags=integration)
+          if [[ "${{ matrix.pg }}" == 17 ]]; then flags=(); fi
+          out=$RUNNER_TEMP/marker
+          rc=0
+          go test -cover -count=1 -timeout 240s -v "${flags[@]}" \
+            -run '^TestCollectQueries_ExtensionOutsideSearchPath$' \
+            ./internal/collector > "$out" 2>&1 || rc=$?
+          grep -E '(^ *--- |^ok|^FAIL|^coverage:|^panic:|statements_schema_db_test.go:|[.]go:[0-9]+:[0-9]+:)' "$out" \
+            | grep -Eiv 'secret|token|password|dsn|://|user=|credential|role|permission|login|grant' | cut -c1-180 || true
           if grep -Eq 'SKIP|TODO|PENDING|no tests to run' "$out"; then exit 1; fi
           grep -q '^=== RUN' "$out"
           exit "$rc"
