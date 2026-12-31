@@ -89,7 +89,8 @@ func Evaluate(in EvalInput, opts Options) ([]Runway, []string) {
 // measured reports a trend read from enough samples over enough time.
 func measured(tr probes.RunwayTrend, opts Options) bool {
 	return tr.Samples >= int64(opts.MinSamples) && tr.SpanS() >= opts.MinSpan.Seconds() &&
-		probes.Known(tr.RatePerS)
+		probes.Known(tr.RatePerS) && !math.IsInf(tr.RatePerS, 0) &&
+		!math.IsInf(tr.LastValue, 0) && !math.IsInf(tr.Limit, 0)
 }
 
 // trendRunway projects one series against its family's horizons.
@@ -109,13 +110,7 @@ func trendRunway(tr probes.RunwayTrend, in EvalInput, opts Options) (Runway, boo
 		r = walRunway(tr)
 		horizon, critical = opts.DiskHorizon, opts.DiskCritical
 	case probes.RunwaySequence:
-		if sq, _ := sequenceOf(in.Sequences, tr.Subject); sq.Cycle {
-			return Runway{}, false
-		}
-		r = Runway{Category: CategorySequence, ObjectType: "sequence",
-			Identifier: tr.Subject, Kind: sre.TriggerSequence,
-			Subject: "sequence " + tr.Subject}
-		horizon, critical = opts.SequenceHorizon, opts.SequenceCritical
+		return sequenceForecast(tr, in, opts)
 	default:
 		return Runway{}, false
 	}
@@ -127,7 +122,49 @@ func trendRunway(tr probes.RunwayTrend, in EvalInput, opts Options) (Runway, boo
 	if source != "" {
 		r.Detail["capacity_source"] = source
 	}
-	r.Title, r.Recommendation = trendWords(r, tr, source, in.Sequences)
+	r.Title, r.Recommendation = storageWords(r, tr, source)
+	return r, true
+}
+
+func sequenceForecast(tr probes.RunwayTrend, in EvalInput, opts Options) (Runway, bool) {
+	sq, found := sequenceOf(in.Sequences, tr.Subject)
+	if sq.Cycle {
+		return Runway{}, false
+	}
+	r := Runway{Category: CategorySequence, ObjectType: "sequence",
+		Identifier: tr.Subject, Kind: sre.TriggerSequence, Subject: "sequence " + tr.Subject}
+	last, edge := sequenceSeries(sq)
+	if found && probes.Known(sq.Increment) && sq.Increment != 0 &&
+		(edge != tr.Limit || last != tr.LastValue) {
+		return changedSequence(r, tr, opts.SequenceHorizon)
+	}
+	r.Detail = trendDetail(tr, opts.SequenceHorizon)
+	var date string
+	if found && edge > last && edge-last < math.Abs(sq.Increment) {
+		r.Detail["seconds_to_limit"] = 0.0
+		r.Severity = SeverityCritical
+		date = "The next increment exceeds the range. Cached values may remain."
+	} else {
+		if !project(&r, tr, opts.SequenceHorizon, opts.SequenceCritical) {
+			return Runway{}, false
+		}
+		date = limitDate(r.Detail, "projected_limit_at", "Limit", tr.LastAt, r.SecondsToLimit)
+	}
+	r.Title, r.Recommendation = sequenceWords(r, tr, sq, found, date)
+	return r, true
+}
+
+// A previously urgent sample cannot time the current range after a reset or
+// bound change. Keep the warning visible without passing on the stale deadline.
+func changedSequence(r Runway, tr probes.RunwayTrend, horizon time.Duration) (Runway, bool) {
+	if !within(tr.SecondsToLimit(), horizon) {
+		return Runway{}, false
+	}
+	r.SecondsToLimit, r.Severity = math.NaN(), SeverityWarning
+	r.Title = "Sequence " + tr.Subject + " changed since the last sample"
+	r.Recommendation = "Check the sequence bounds and collect fresh samples to date the limit."
+	r.Detail = map[string]any{"runway_kind": tr.Kind, "subject": tr.Subject,
+		"projection_unknown": "sequence_changed"}
 	return r, true
 }
 
@@ -204,13 +241,8 @@ func limitDate(d map[string]any, field, name string, at time.Time, secs float64)
 	return name + " estimated at " + due + "."
 }
 
-func trendWords(r Runway, tr probes.RunwayTrend, source string,
-	sequences []probes.SequenceRunway) (string, string) {
+func storageWords(r Runway, tr probes.RunwayTrend, source string) (string, string) {
 	date := limitDate(r.Detail, "projected_limit_at", "Limit", tr.LastAt, r.SecondsToLimit)
-	if tr.Kind == probes.RunwaySequence {
-		sq, found := sequenceOf(sequences, tr.Subject)
-		return sequenceWords(r, tr, sq, found, date)
-	}
 	what, limit := "WAL retained by slot "+tr.Subject, "its configured WAL maximum"
 	fix := "Check the slot consumer and restore replication progress before WAL is lost."
 	if tr.Kind == probes.RunwayDiskUsed {
