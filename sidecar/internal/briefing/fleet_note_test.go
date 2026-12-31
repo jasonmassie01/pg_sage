@@ -75,3 +75,20 @@ func TestFleetNoteQualifiesGapsAndBounds(t *testing.T) {
 		t.Errorf("empty report: %q", empty)
 	}
 }
+
+func TestFleetNoteKeepsWorkBesideDatabase(t *testing.T) {
+	parts := morningFleet(7)
+	for i := range parts {
+		parts[i].digest.Counts.Incomplete = true
+	}
+	parts[6].digest.Counts.NeedsYou = 3
+	parts[6].digest.Counts.NeedsYouLowerBound = true
+	got := rollupText(parts)
+	for _, line := range strings.Split(got, "\n") {
+		if strings.Contains(line, "store-06") && strings.Contains(line, "at least 3") &&
+			strings.Contains(line, "incomplete") {
+			return
+		}
+	}
+	t.Errorf("known tasks buried by missing data: %.210s", got)
+}
