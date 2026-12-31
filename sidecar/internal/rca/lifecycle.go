@@ -49,6 +49,10 @@ func identityString(inc *Incident) string {
 	if len(inc.AffectedObjects) > 0 {
 		first = inc.AffectedObjects[0]
 	}
+	// One lost slot can be reported by the server log and the catalog watch.
+	if slotInvalidation(inc) {
+		return strings.Join([]string{"deterministic", inc.DatabaseName, "slot_stalled", first}, "\x1f")
+	}
 	return strings.Join([]string{
 		inc.Source, inc.DatabaseName,
 		strings.Join(sortedCopy(inc.SignalIDs), ","), first,
