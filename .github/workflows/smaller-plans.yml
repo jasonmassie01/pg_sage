@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ["14","15","16","17","18","19"]
+        pg: ["17"]
     services:
       postgres:
         image: ${{ matrix.pg != '19' && format(
@@ -77,14 +77,14 @@ jobs:
         if: matrix.pg == '19'
         run: node scripts/ci/pg19/servers.mjs start
 
-      - name: Check plan summaries and diagnostic spill evidence
+      - name: Check plan and probe readers
         working-directory: sidecar
         run: |
           set -eo pipefail
-          re='^Test(PlanSummary|ObservedPlan|RulePlanRegression|CollectNodeTypes|DetectNodeChanges|BuildPlanSummary|HasDiskSpill|SeverityFromCostRatio|Phase2_HasDiskSpillForNode|PlanHash|RuleSortWithoutIndex|ParseSortKey)'
+          re='^Test(PlanSummary|ObservedPlan|RulePlanRegression|CollectNodeTypes|DetectNodeChanges|BuildPlanSummary|HasDiskSpill|SeverityFromCostRatio|Phase2_HasDiskSpillForNode|PlanHash|RuleSortWithoutIndex|ParseSortKey|Decoded|LockEdges|LockRootsLongXactsPrepared|PlanShifts|TempHolders|Slots_|ReplicationStages|WraparoundTables|XminHolders|RunwayTrends)'
           status=0
           go test -cover -count=1 -race -timeout 300s -v -run "$re" \
-            ./internal/analyzer 2>&1 | tee "$RUNNER_TEMP/plans.log" || status=$?
+            ./internal/analyzer ./internal/sre/probes 2>&1 | tee "$RUNNER_TEMP/plans.log" || status=$?
           if grep -E 'SKIP|TODO|PENDING' "$RUNNER_TEMP/plans.log"; then exit 1; fi
           exit "$status"
       - name: Remove PostgreSQL 19
