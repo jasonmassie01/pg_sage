@@ -53,7 +53,7 @@ test('only PG19 queues packages, retaining a single full stream for the existing
   const ci = readFileSync('.github/workflows/ci.yml', 'utf8').replaceAll('\r\n', '\n');
   const job = ci.split('\n  integration-matrix:\n')[1].split(/\n  [\w-]+:\n/)[0];
   const run = job.split('name: Integration tests (race detector)')[1].split('\n      - name:')[0];
-  const text = run.replace(/\\?\s+/g, ' ');
+  const text = run.replace(/\\\n/g, '').replace(/\s+/g, ' ');
   const branch = "if [[ '$" + "{{ matrix.pg }}' == 19 ]]; then ";
   const queue = 'bash ../scripts/ci/race-queue.sh < ../integration.packages';
   const output = ' > ../integration.json || status=$?';
