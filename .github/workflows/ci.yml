@@ -582,9 +582,14 @@ jobs:
           go list -race -tags=integration \
             -f '{{.ImportPath}} {{len .TestGoFiles}} {{len .XTestGoFiles}}' \
             ./... > ../integration.packages || exit 1
-          go test ./... -race -cover -tags=integration -count=1 -timeout 2400s \
-            -p 3 -parallel 6 -json \
-            > ../integration.json || status=$?
+          if [[ '${{ matrix.pg }}' == 19 ]]; then
+            bash ../scripts/ci/race-queue.sh < ../integration.packages \
+              > ../integration.json || status=$?
+          else
+            go test ./... -race -cover -tags=integration -count=1 -timeout 2400s \
+              -p 3 -parallel 6 -json \
+              > ../integration.json || status=$?
+          fi
           jq -rj 'select(.Action=="output") | .Output' ../integration.json
           node ../scripts/ci/first-attempt.mjs < ../integration.json \
             ../integration.packages "$RUNNER_TEMP/first-integration.json" || exit 1
