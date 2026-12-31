@@ -13,8 +13,9 @@ func morningFleet(n int) []rollupPart {
 	parts := make([]rollupPart, n)
 	for i := range parts {
 		name := fmt.Sprintf("store-%02d", i)
-		parts[i] = rollupPart{database: name, digest: Digest{Database: name, Headline: "One verified change",
-			Counts: DigestCounts{Changes: 1, Verified: 1}}}
+		parts[i] = rollupPart{database: name, digest: Digest{Database: name,
+			Headline: "One verified change",
+			Counts:   DigestCounts{Changes: 1, Verified: 1}}}
 	}
 	return parts
 }

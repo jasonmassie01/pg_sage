@@ -107,8 +107,11 @@ func hashOf(keys []string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// rollupText puts each database's digest under its own heading.
+// Keep individual headings for small sets and a short daily note for larger ones.
 func rollupText(parts []rollupPart) string {
+	if len(parts) > 4 && !parts[0].digest.Weekly {
+		return fleetMorning(parts)
+	}
 	var b strings.Builder
 	noun := "databases"
 	if len(parts) == 1 {
