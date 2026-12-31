@@ -84,12 +84,17 @@ func checkUrgentLogLifecycle(t *testing.T, id, cause string) {
 	t.Helper()
 	pool, ctx := lifecycleDB(t)
 	eng, db := lifecycleEngine(t, pool)
+	// The incident label is unique per subtest. Logs use PostgreSQL's datname.
+	var actual string
+	if err := pool.QueryRow(ctx, "SELECT current_database()").Scan(&actual); err != nil {
+		t.Fatalf("identify the database emitting the log: %v", err)
+	}
 	rec := &recordingDispatcher{}
 	eng.WithDispatcher(rec)
 	src := &fakeCriticalSource{}
 	tick := NewLogSignalTicker(eng, pool, src, 5*time.Second, func(string, string, ...any) {})
 	for i := 0; i < 2; i++ {
-		src.push(urgentLogWarning(id, db))
+		src.push(urgentLogWarning(id, actual))
 		if err := tick.Tick(ctx); err != nil {
 			t.Fatalf("%s tick %d: %v", id, i, err)
 		}
