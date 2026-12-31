@@ -79,7 +79,7 @@ type TickResult struct {
 	// cluster findings this non-owner resolved because the owner did.
 	ClusterOwner string
 	Duplicates   int
-	// MXMembers is the multixact member space reading (nil on a standby;
+	// MXMembers is the 32-bit member space reading (nil on standby or PG19+;
 	// a database that does not report the cluster's series samples it
 	// without reporting).
 	MXMembers *MXMemberResult
@@ -169,8 +169,12 @@ func (m *Monitor) Tick(ctx context.Context) (TickResult, error) {
 		scope := m.claimCluster(snap)
 		problems = append(problems, m.reportScoped(ctx, &res, in, runways, evaluated,
 			scope, openErr == nil))
-		res.MXMembers, err = m.tickMXMembers(ctx, scope)
-		problems = append(problems, err)
+		// PG19 switched member offsets to 64 bits. Its multixact age still matters.
+		scope.unknownMemberFormat = snap.XID == nil || !(snap.XID.ServerVersion >= 140000)
+		if scope.unknownMemberFormat || snap.XID.ServerVersion < 190000 {
+			res.MXMembers, err = m.tickMXMembers(ctx, scope)
+			problems = append(problems, err)
+		}
 	} else {
 		res.Runways = runways
 	}

@@ -33,7 +33,8 @@ WITH d AS (
            pg_catalog.mxid_age(d.datminmxid)::int8 AS mxid_age
     FROM pg_catalog.pg_database d
 )
-SELECT pg_catalog.pg_snapshot_xmax(pg_catalog.pg_current_snapshot())::text::int8
+SELECT pg_catalog.current_setting('server_version_num')::int8 AS server_version_num,
+       pg_catalog.pg_snapshot_xmax(pg_catalog.pg_current_snapshot())::text::int8
            AS next_xid,
        (SELECT (c.datminmxid::text::int8 + pg_catalog.mxid_age(c.datminmxid))
                % 4294967296
