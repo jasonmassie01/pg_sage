@@ -88,6 +88,9 @@ func buildPlanNarrativePrompt(f Finding) string {
 	} else if !changed {
 		b.WriteString("Plan shape stayed the same.\n")
 	}
+	if change := planDetailStr(d, "execution_change"); change != "" {
+		fmt.Fprintf(&b, "Execution evidence:\n%s\n", llm.SanitizePromptSQL("execution_change", change))
+	}
 	if nc := planDetailStrings(d, "node_changes"); len(nc) > 0 {
 		fmt.Fprintf(&b, "Plan node changes:\n%s\n",
 			llm.SanitizePromptSQL("node_changes", strings.Join(nc, "; ")))
