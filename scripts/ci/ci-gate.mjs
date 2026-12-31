@@ -96,13 +96,18 @@ export function requireJobs(jobs) {
   const required = expectedLegs();
   required.set('app', ['Run wired checks and both first-hour journeys']);
   for (const name of ['lint', 'security', 'container-health', 'helm-chart', 'alert-rules',
-    'test-arm64', 'web-e2e-full', 'agent-servers', 'perfgate', 'windows-key-files']) {
+    'test-arm64', 'web-e2e-full', 'perfgate', 'windows-key-files']) {
     required.set(name, []);
   }
+  const auditCheck = 'pgaudit correlation and attribution dealloc tests (race detector)';
+  const skipCheck = 'Skip budget (no test may skip on its own servers)';
+  required.set('agent-servers (broker)', [auditCheck, skipCheck]);
+  required.set('agent-servers (pgaudit)', [auditCheck, skipCheck,
+    'Kill switch tests (race detector)', 'Audit chain memory bound (no race detector)']);
   for (const job of jobs) {
     const steps = required.get(job.name);
     if (!steps) {
-      if (/^(?:test|bench|safety-bench|integration-matrix)(?: |$)/.test(job.name)) {
+      if (/^(?:test|bench|safety-bench|integration-matrix|agent-servers)(?: |$)/.test(job.name)) {
         missing('unique matrix job ' + job.name);
       }
       continue;

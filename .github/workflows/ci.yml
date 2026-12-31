@@ -1179,6 +1179,11 @@ jobs:
   # and a pg_stat_statements.max of 100 (scripts/ci/setup-agent-audit-postgres.sh)
   # for E2's real pgaudit correlation and G1-10's dealloc fallback.
   agent-servers:
+    name: agent-servers (${{ matrix.lane }})
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [pgaudit, broker]
     needs: [proof]
     runs-on: ubuntu-latest
     permissions:
@@ -1199,12 +1204,14 @@ jobs:
           docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Start the replica topology (PG17)
+        if: matrix.lane == 'pgaudit'
         run: |
           scripts/ci/kill-replica-topology.sh up 17 killtopo 5432 5433 5434 |
             tee topology.out
           grep '^SAGE_TEST_' topology.out >> "$GITHUB_ENV"
 
       - name: Kill switch tests (race detector)
+        if: matrix.lane == 'pgaudit'
         working-directory: sidecar
         timeout-minutes: 20
         run: |
@@ -1231,10 +1238,20 @@ jobs:
         run: |
           status=0
           url=postgres://postgres:postgres@127.0.0.1:5435/postgres?sslmode=disable
-          agent_tests='^(TestRealPGAuditCorrelation|TestRealPGAuditTaggedLongAction|'
-          agent_tests+='TestActivityReportsDeallocAndFallsBack)$'
+          # Deallocation is server-wide. Measure it on a separate runner.
+          case "${{ matrix.lane }}" in
+            pgaudit)
+              package=./internal/pgaudit
+              agent_tests='^(TestRealPGAuditCorrelation|TestRealPGAuditTaggedLongAction)$'
+              ;;
+            broker)
+              package=./internal/agentguard/broker
+              agent_tests='^TestActivityReportsDeallocAndFallsBack$'
+              ;;
+            *) exit 1 ;;
+          esac
           SAGE_TEST_DATABASE_URL=$url SAGE_TEST_PSS_SMALL_URL=$url \
-            go test -p 1 ./internal/agentguard/broker ./internal/pgaudit -race -count=1 \
+            go test "$package" -race -count=1 \
             -timeout 600s -json \
             -run "$agent_tests" \
             > ../agent-audit.json || status=$?
@@ -1244,7 +1261,7 @@ jobs:
       # The heap bound is meaningless under the race detector, which every
       # other suite runs with, so the test runs here without it.
       - name: Audit chain memory bound (no race detector)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.lane == 'pgaudit' }}
         working-directory: sidecar
         timeout-minutes: 10
         run: |
@@ -1262,16 +1279,22 @@ jobs:
         working-directory: sidecar
         shell: bash
         run: |
-          cat ../kill.json ../agent-audit.json ../norace.json |
-            go run ./cmd/skipbudget -pg 17 -stale=off \
-            -require 'internal/agentguard TestKill_.*' \
-            -require 'internal/agentguard TestUnfreeze_.*' \
-            -require 'internal/agentguard TestRelease_.*' \
-            -require 'internal/pgaudit TestRealPGAuditCorrelation' \
-            -require 'internal/pgaudit TestRealPGAuditTaggedLongAction' \
-            -require 'internal/auditchain TestFullVerificationMemoryIsBounded' \
-            -require 'internal/agentguard/broker TestActivityReportsDeallocAndFallsBack'
-          if cat ../kill.json ../agent-audit.json ../norace.json |
+          files=(../agent-audit.json)
+          if [[ "${{ matrix.lane }}" == pgaudit ]]; then
+            files+=(../kill.json ../norace.json)
+            required=(
+              -require 'internal/agentguard TestKill_.*'
+              -require 'internal/agentguard TestUnfreeze_.*'
+              -require 'internal/agentguard TestRelease_.*'
+              -require 'internal/pgaudit TestRealPGAuditCorrelation'
+              -require 'internal/pgaudit TestRealPGAuditTaggedLongAction'
+              -require 'internal/auditchain TestFullVerificationMemoryIsBounded'
+            )
+          else
+            required=(-require 'internal/agentguard/broker TestActivityReportsDeallocAndFallsBack')
+          fi
+          cat "${files[@]}" | go run ./cmd/skipbudget -pg 17 -stale=off "${required[@]}"
+          if cat "${files[@]}" |
             jq -e 'select(.Action=="skip" and .Test != null)' >/dev/null; then
             echo "a test skipped on its dedicated server" >&2
             exit 1
@@ -1280,7 +1303,9 @@ jobs:
       - name: Remove the dedicated servers
         if: ${{ always() }}
         run: |
-          scripts/ci/kill-replica-topology.sh down 17 killtopo
+          if [[ "${{ matrix.lane }}" == pgaudit ]]; then
+            scripts/ci/kill-replica-topology.sh down 17 killtopo
+          fi
           docker rm -f agentaudit-pg >/dev/null 2>&1 || true
 
   # ci-08: the root Playwright suite (e2e/) drives the real binary through

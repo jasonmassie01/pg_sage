@@ -83,8 +83,13 @@ function passed(name, ...steps) {
 
 function evidence() {
   const jobs = ['lint', 'security', 'container-health', 'helm-chart', 'alert-rules',
-    'test-arm64', 'web-e2e-full', 'agent-servers', 'perfgate', 'windows-key-files']
+    'test-arm64', 'web-e2e-full', 'perfgate', 'windows-key-files']
     .map(name => passed(name));
+  const auditCheck = 'pgaudit correlation and attribution dealloc tests (race detector)';
+  const skipCheck = 'Skip budget (no test may skip on its own servers)';
+  jobs.push(passed('agent-servers (pgaudit)', auditCheck, skipCheck,
+    'Kill switch tests (race detector)', 'Audit chain memory bound (no race detector)'));
+  jobs.push(passed('agent-servers (broker)', auditCheck, skipCheck));
   jobs.push(passed('test', 'Check the PostgreSQL server (CI image)',
     'Unit and integration tests (race detector)', 'Sidecar end-to-end tests',
     'Skip budget', 'Coverage floors'));
@@ -147,6 +152,8 @@ test('require exact major and shard identities even with enough green jobs', () 
     ['bench (14, runway-a)', 'bench (19, extra)'],
     ['bench (19, reactive-b)', 'bench (20, reactive-b)'],
     ['safety-bench (19)', 'safety-bench (18)'],
+    ['agent-servers (broker)', 'agent-servers (pgaudit)'],
+    ['agent-servers (pgaudit)', 'agent-servers'],
     ['integration-matrix (19)', 'integration-matrix (17)'],
   ]) {
     const jobs = evidence();
