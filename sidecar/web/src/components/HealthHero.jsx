@@ -1,5 +1,6 @@
 import { CheckCircle, Server } from 'lucide-react'
 import { formatClock } from '../lib/time'
+import { exactTime } from '../lib/inboxActivity'
 
 // cases-11: the hero may say no work is open only when every count the
 // fleet summary carries is a known zero. A count the summary lacks is
@@ -73,7 +74,7 @@ function evidenceGaps(summary, databases, stale) {
 
 function conflictsWithClear(s) {
   if (!s || s.connected === false || s.error) return true
-  if (s.connected !== true && !s.collector_last_run) return true
+  if (s.connected !== true && (exactTime(s.collector_last_run) ?? 0n) <= 0n) return true
   return ['findings_warning', 'findings_critical', 'incidents_critical', 'incidents_warning']
     .some(key => s[key] !== undefined && s[key] !== 0) ||
     (s.collection_freshness !== undefined && s.collection_freshness !== 'fresh')
