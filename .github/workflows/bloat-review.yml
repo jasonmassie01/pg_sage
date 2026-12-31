@@ -82,7 +82,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          re='^TestBloatCounts'
+          re='^Test(BloatCounts|Resolve_Bloat|BloatTrend_|BloatRank_)'
           rc=0
           go test -race -cover -count=1 -v -timeout 240s -run "$re" \
             ./internal/advisor \
