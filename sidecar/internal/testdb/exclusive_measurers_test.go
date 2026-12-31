@@ -104,6 +104,7 @@ var exclusiveMeasurers = []exclusiveMeasurer{
 		[]string{"requireDB"}},
 	{"internal/executor", "TestCustodianFreezeCreditsNearMissWhenRedTableReturnsToGreen",
 		[]string{"requireDB"}},
+	{"internal/optimizer", "TestAdmit_SearchPathStatementsVerifyAppIndex", []string{"spPool"}},
 	{"internal/optimizer", "TestHypoPGReplacementRejectsGuardedRegression",
 		[]string{"newHideFixture", "hypopgSessionPool", "connectTestDB"}},
 	{"internal/sre", "TestStatementExplainer_RefusesWritesAndNeverRunsThem",
