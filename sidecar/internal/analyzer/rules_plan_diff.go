@@ -27,9 +27,10 @@ type planPair struct {
 
 // planDiffResult captures the delta between two plans.
 type planDiffResult struct {
-	CostRatio     float64
-	NodeChanges   []string
-	NewDiskSpills bool
+	current, previous planFacts
+	CostRatio         float64
+	NodeChanges       []string
+	NewDiskSpills     bool
 }
 
 // nodeEntry is a flattened plan tree node with depth.
@@ -52,27 +53,20 @@ func rulePlanRegression(pairs []planPair) []Finding {
 
 // regressionOf is the pair's plan_regression finding, or nil.
 func regressionOf(p planPair) *Finding {
-	if !mayRegress(p) {
+	if !mayRegress(p) || p.PreviousCost <= 0 || p.CurrentCost < 1 ||
+		p.CurrentCost/p.PreviousCost < 1.5 {
 		return nil
 	}
-	result := diffPlans(p.CurrentPlan, p.PreviousPlan, p.CurrentCost, p.PreviousCost)
-	if result == nil {
+	r := diffPlans(p)
+	if len(r.current.nodes) == 0 && len(r.previous.nodes) == 0 {
 		return nil
 	}
-	return buildPlanRegressionFinding(p, result)
-}
-
-// buildPlanRegressionFinding constructs a Finding from a detected
-// plan regression.
-func buildPlanRegressionFinding(
-	p planPair, r *planDiffResult,
-) *Finding {
 	sev := severityFromCostRatio(r.CostRatio)
-	if sev == "info" && (len(r.NodeChanges) > 0 || r.NewDiskSpills) {
-		sev = "warning"
-	}
 	if sev == "info" {
-		return nil
+		if len(r.NodeChanges) == 0 && !r.NewDiskSpills {
+			return nil
+		}
+		sev = "warning"
 	}
 	f := planFinding(p, r, sev)
 	f.Title = fmt.Sprintf("Estimated plan cost rose %.1fx for query %d", r.CostRatio, p.QueryID)
@@ -103,11 +97,14 @@ func planFinding(p planPair, r *planDiffResult, sev string) *Finding {
 			"current_cost":     p.CurrentCost,
 			"node_changes":     r.NodeChanges,
 			"new_disk_spills":  r.NewDiskSpills,
-			"previous_summary": buildPlanSummary(p.PreviousPlan),
-			"current_summary":  buildPlanSummary(p.CurrentPlan),
+			"previous_summary": r.previous.summary(),
+			"current_summary":  r.current.summary(),
 		},
 	}
 	addPlanHashes(f.Detail, p)
+	if len(r.previous.nodes) == 0 || len(r.current.nodes) == 0 {
+		delete(f.Detail, "plan_changed")
+	}
 	return f
 }
 
@@ -135,56 +132,19 @@ func hashVersion(hash string) string {
 	return version
 }
 
-// diffPlans compares two EXPLAIN plans and returns a result when a
-// regression is detected. Returns nil for trivial or improved plans.
-func diffPlans(
-	current, previous []byte,
-	currentCost, previousCost float64,
-) *planDiffResult {
-	if currentCost < 1.0 && previousCost < 1.0 {
-		return nil
+// diffPlans decodes each plan once for both timed and estimated findings.
+// Fingerprints still use the independent versioned planhash implementation.
+func diffPlans(p planPair) *planDiffResult {
+	now, before := inspectPlan(p.CurrentPlan), inspectPlan(p.PreviousPlan)
+	r := &planDiffResult{current: now, previous: before}
+	if p.PreviousCost > 0 {
+		r.CostRatio = p.CurrentCost / p.PreviousCost
 	}
-	if previousCost <= 0 {
-		return nil
+	if len(now.nodes) > 0 && len(before.nodes) > 0 {
+		r.NodeChanges = detectNodeChanges(now.nodes, before.nodes)
+		r.NewDiskSpills = len(now.spills) > 0 && len(before.spills) == 0
 	}
-	ratio := currentCost / previousCost
-	if ratio < 1.0 {
-		return nil
-	}
-	curNodes := collectNodeTypes(current)
-	prevNodes := collectNodeTypes(previous)
-	if curNodes == nil && prevNodes == nil {
-		return nil
-	}
-	changes := detectNodeChanges(curNodes, prevNodes)
-	newSpills := hasDiskSpill(current) && !hasDiskSpill(previous)
-
-	if ratio >= 2.0 {
-		return &planDiffResult{ratio, changes, newSpills}
-	}
-	if ratio >= 1.5 && (len(changes) > 0 || newSpills) {
-		return &planDiffResult{ratio, changes, newSpills}
-	}
-	return nil
-}
-
-// collectNodeTypes walks the plan JSON tree and returns a flat list
-// of (depth, nodeType) entries in pre-order.
-func collectNodeTypes(planJSON []byte) []nodeEntry {
-	root, ok := parsePlanRoot(planJSON)
-	if !ok {
-		return nil
-	}
-	var entries []nodeEntry
-	walkNodes(root, 0, &entries)
-	return entries
-}
-
-func walkNodes(node planNode, depth int, out *[]nodeEntry) {
-	*out = append(*out, nodeEntry{Depth: depth, NodeType: node.NodeType})
-	for _, child := range node.Plans {
-		walkNodes(child, depth+1, out)
-	}
+	return r
 }
 
 // detectNodeChanges compares current and previous node lists and
@@ -217,21 +177,9 @@ func detectNodeChanges(
 	}
 	if curSet["Seq Scan"] > prevSet["Seq Scan"] {
 		for _, prev := range previous {
-			if strings.Contains(prev.NodeType, "Index") {
-				found := false
-				for _, cur := range current {
-					if cur.NodeType == prev.NodeType {
-						found = true
-						break
-					}
-				}
-				if !found &&
-					!containsChange(changes, prev.NodeType) {
-					changes = append(
-						changes,
-						prev.NodeType+" \u2192 Seq Scan",
-					)
-				}
+			name := prev.NodeType
+			if strings.Contains(name, "Index") && curSet[name] == 0 && !containsChange(changes, name) {
+				changes = append(changes, name+" → Seq Scan")
 			}
 		}
 	}
@@ -260,35 +208,53 @@ type planNodeFull struct {
 	Plans         []planNodeFull `json:"Plans"`
 }
 
-// hasDiskSpill returns true if the plan contains a Sort with disk
-// spill or a Hash with batches > 1.
-func hasDiskSpill(planJSON []byte) bool {
-	var wrapper []struct {
-		Plan planNodeFull `json:"Plan"`
-	}
-	if err := json.Unmarshal(planJSON, &wrapper); err != nil {
-		return false
-	}
-	if len(wrapper) == 0 {
-		return false
-	}
-	return walkForSpill(wrapper[0].Plan)
+// The summary follows only the first child. Structural comparisons and spill
+// advice include every branch, in the order PostgreSQL reported it.
+type planFacts struct {
+	root   planNodeFull
+	nodes  []nodeEntry
+	path   []string
+	spills []string
 }
 
-func walkForSpill(node planNodeFull) bool {
-	if node.NodeType == "Sort" && node.SortSpaceType == "Disk" {
-		return true
+func inspectPlan(raw []byte) planFacts {
+	var plans []struct{ Plan planNodeFull }
+	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+		return planFacts{}
 	}
-	if strings.Contains(node.NodeType, "Hash") &&
-		node.HashBatches > 1 {
-		return true
+	facts := planFacts{root: plans[0].Plan}
+	if !facts.visit(&facts.root, 0, true) {
+		return planFacts{}
 	}
-	for _, child := range node.Plans {
-		if walkForSpill(child) {
-			return true
+	return facts
+}
+
+func (p *planFacts) visit(n *planNodeFull, depth int, onPath bool) bool {
+	if n.NodeType == "" {
+		return false
+	}
+	p.nodes = append(p.nodes, nodeEntry{depth, n.NodeType})
+	diskSort := n.NodeType == "Sort" && n.SortSpaceType == "Disk"
+	if diskSort || (strings.Contains(n.NodeType, "Hash") && n.HashBatches > 1) {
+		p.spills = append(p.spills, n.NodeType)
+	}
+	if onPath {
+		label := n.NodeType
+		if diskSort {
+			label += " (Disk)"
+		}
+		p.path = append(p.path, label)
+	}
+	for i := range n.Plans {
+		if !p.visit(&n.Plans[i], depth+1, onPath && i == 0) {
+			return false
 		}
 	}
-	return false
+	return true
+}
+
+func (p *planFacts) summary() string {
+	return strings.Join(p.path, " → ")
 }
 
 // severityFromCostRatio maps a cost ratio to a severity level.
@@ -300,60 +266,4 @@ func severityFromCostRatio(ratio float64) string {
 		return "warning"
 	}
 	return "info"
-}
-
-// buildPlanSummary produces a compact one-line summary of a plan
-// like "Seq Scan → Sort (Disk) → Limit".
-func buildPlanSummary(planJSON []byte) string {
-	root, ok := parsePlanRoot(planJSON)
-	if !ok {
-		return ""
-	}
-	var parts []string
-	collectSummaryChain(root, planJSON, &parts)
-	return strings.Join(parts, " \u2192 ")
-}
-
-func collectSummaryChain(
-	node planNode, rawJSON []byte, parts *[]string,
-) {
-	label := node.NodeType
-	if hasDiskSpillForNode(node.NodeType, rawJSON) {
-		label += " (Disk)"
-	}
-	*parts = append(*parts, label)
-	if len(node.Plans) > 0 {
-		collectSummaryChain(node.Plans[0], rawJSON, parts)
-	}
-}
-
-// hasDiskSpillForNode is a helper that checks if a specific Sort
-// node in the raw JSON has Disk spill. This is a rough heuristic
-// checking the raw JSON.
-func hasDiskSpillForNode(nodeType string, rawJSON []byte) bool {
-	if nodeType != "Sort" {
-		return false
-	}
-	var wrapper []struct {
-		Plan planNodeFull `json:"Plan"`
-	}
-	if err := json.Unmarshal(rawJSON, &wrapper); err != nil {
-		return false
-	}
-	if len(wrapper) == 0 {
-		return false
-	}
-	return findSortDisk(wrapper[0].Plan)
-}
-
-func findSortDisk(node planNodeFull) bool {
-	if node.NodeType == "Sort" && node.SortSpaceType == "Disk" {
-		return true
-	}
-	for _, child := range node.Plans {
-		if findSortDisk(child) {
-			return true
-		}
-	}
-	return false
 }

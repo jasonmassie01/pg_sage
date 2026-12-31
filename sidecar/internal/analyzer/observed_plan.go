@@ -1,7 +1,6 @@
 package analyzer
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -36,19 +35,12 @@ func planAdvice(p planPair) *Finding {
 	if !mayRegress(p) {
 		return nil
 	}
-	old, cur := measuredRoot(p.PreviousPlan), measuredRoot(p.CurrentPlan)
-	if old.NodeType == "" || cur.NodeType == "" {
+	diff := diffPlans(p)
+	if len(diff.previous.nodes) == 0 || len(diff.current.nodes) == 0 {
 		return nil
 	}
-	var diff planDiffResult
-	if p.PreviousCost > 0 {
-		diff.CostRatio = p.CurrentCost / p.PreviousCost
-	}
-	diff.NewDiskSpills = walkForSpill(cur) && !walkForSpill(old)
-	diff.NodeChanges = detectNodeChanges(collectNodeTypes(p.CurrentPlan),
-		collectNodeTypes(p.PreviousPlan))
 	ratio := p.CurrentTime / p.PreviousTime
-	f := planFinding(p, &diff, severityFromCostRatio(ratio))
+	f := planFinding(p, diff, severityFromCostRatio(ratio))
 	changed, ok := f.Detail["plan_changed"].(bool)
 	if !ok || (!changed && !diff.NewDiskSpills && (diff.CostRatio < 2 || ratio < 2)) {
 		return nil
@@ -63,21 +55,17 @@ func planAdvice(p planPair) *Finding {
 	if p.PreviousCost == 0 {
 		delete(f.Detail, "cost_ratio")
 	}
-	f.Recommendation = explainDifference(old, cur, changed, diff.NewDiskSpills)
+	f.Recommendation = explainDifference(diff, changed)
 	return f
 }
 
-func measuredRoot(raw []byte) planNodeFull {
-	var plans []struct{ Plan planNodeFull }
-	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
-		return planNodeFull{}
-	}
-	return plans[0].Plan
-}
-
-func explainDifference(old, cur planNodeFull, changed, spilled bool) string {
-	if spilled {
-		return spillCheck(cur)
+func explainDifference(diff *planDiffResult, changed bool) string {
+	old, cur := diff.previous.root, diff.current.root
+	if diff.NewDiskSpills {
+		if diff.current.spills[0] == "Sort" {
+			return "A sort spilled to disk. Check the sort input and test work_mem for this query only."
+		}
+		return "The hash spilled into batches. Check the build input and test work_mem locally."
 	}
 	if cause := rowEstimateCheck(cur); cause != "" {
 		return cause
@@ -89,21 +77,6 @@ func explainDifference(old, cur planNodeFull, changed, spilled bool) string {
 		return "The plan shape changed. Compare the first changed step with the same parameters."
 	}
 	return "The plan shape stayed the same. Check I/O and lock waits for this execution."
-}
-
-func spillCheck(n planNodeFull) string {
-	switch {
-	case n.NodeType == "Sort" && n.SortSpaceType == "Disk":
-		return "A sort spilled to disk. Check the sort input and test work_mem for this query only."
-	case strings.Contains(n.NodeType, "Hash") && n.HashBatches > 1:
-		return "The hash spilled into batches. Check the build input and test work_mem locally."
-	}
-	for _, child := range n.Plans {
-		if step := spillCheck(child); step != "" {
-			return step
-		}
-	}
-	return ""
 }
 
 func rowEstimateCheck(n planNodeFull) string {
