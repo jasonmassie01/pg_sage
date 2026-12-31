@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ["17"]
+        pg: ["14", "15", "16", "17", "18", "19"]
     services:
       postgres:
         image: ${{ matrix.pg != '19' && format(
@@ -84,14 +84,45 @@ jobs:
           set -euo pipefail
           out=$RUNNER_TEMP/observations
           rc=0
-          re='^TestUrgent(Log|Slot|Pressure)'
+          re='^Test(Urgent(Log|Slot|Pressure)|OnCall|LogTree_SlotInvalidation)'
           go test -cover -count=1 -race -tags=integration -timeout 240s -v -run "$re" \
-            ./internal/rca ./internal/logwatch > "$out" 2>&1 || rc=$?
+            ./internal/rca ./internal/logwatch ./internal/notify > "$out" 2>&1 || rc=$?
           grep -E '(^ *--- |^ok|^FAIL|^coverage:|^panic: test timed out)' "$out" || true
           grep -E '(^|[ /])(urgent_[a-z_]+|[a-z_]+_test)\.go:[0-9]+:' "$out" \
             | grep -Eiv 'secret|token|password|dsn|://|query text' | cut -c1-180 || true
           if grep -Eq 'SKIP|TODO|PENDING|no tests to run' "$out"; then exit 1; fi
           grep -q '^=== RUN' "$out"
+          exit "$rc"
+      - name: Observe healthy apply and true stall
+        if: always() && matrix.pg == '17'
+        shell: bash
+        run: |
+          set -euo pipefail
+          kit=scripts/ci/observations
+          for f in g5_pages_test g5_inputs_test live_page_test apply_watch_test; do
+            cp "$kit/$f.go.txt" "sidecar/internal/rca/$f.go"
+          done
+          cp "$kit/live_work.go.txt" sidecar/internal/collector/live_work.go
+          cp "$kit/apply_test.go.txt" sidecar/internal/analyzer/apply_test.go
+          cd sidecar
+          run() {
+            local f=$RUNNER_TEMP/$1 rc=0
+            shift
+            go test -cover -count=1 -tags=integration -v -timeout 5m "$@" > "$f" 2>&1 || rc=$?
+            grep -E '(^ *--- |^ok|^FAIL|^coverage:|EVIDENCE |LIVE_G5 |^panic: test timed out)' \
+              "$f" | cut -c1-200 || true
+            grep -E '^[^ ]+\.go:[0-9]+:' "$f" | cut -c1-160 || true
+            if grep -Eq 'SKIP|TODO|PENDING' "$f"; then return 1; fi
+            return "$rc"
+          }
+          both='^TestPage(HealthyLargeTransaction|LargeApply)$'
+          rc=0
+          run healthy -run "$both" ./internal/analyzer ./internal/rca || rc=1
+          run stalled -run '^TestHostedSlotPage$' ./internal/rca || rc=1
+          test "$(grep -c 'EVIDENCE active rows' "$RUNNER_TEMP/healthy")" -eq 4
+          grep -q 'EVIDENCE committed all rows' "$RUNNER_TEMP/healthy"
+          test "$(grep -c 'EVIDENCE slot ' "$RUNNER_TEMP/healthy")" -eq 3
+          grep -q '^--- PASS: TestHostedSlotPage' "$RUNNER_TEMP/stalled"
           exit "$rc"
       - name: Remove PostgreSQL 19
         if: >-

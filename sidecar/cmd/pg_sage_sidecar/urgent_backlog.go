@@ -8,10 +8,10 @@ import (
 )
 
 // Share the urgent watcher lifecycle, including its sleeping-provider exclusions.
-// One bounded query per poll. Only the cluster owner reads slot progress.
+// Only the cluster owner reads slot progress and current capacity.
 func (rt *databaseRuntime) watchBacklog() {
 	var watch rca.BacklogWatch
-	tick := time.NewTicker(15 * time.Second)
+	tick := time.NewTicker(rca.BacklogInterval)
 	defer tick.Stop()
 	var failed bool
 	for {
@@ -36,6 +36,12 @@ func (rt *databaseRuntime) watchBacklog() {
 				logWarn("reach", "Query and slot progress unavailable. Retrying the catalog read.")
 			}
 			failed = err != nil
+			if owner && rt.rca.ClusterOwner() && currentFleetLeader().IsLeader() {
+				ctx, cancel := context.WithTimeout(rt.ctx, 2*time.Second)
+				slot.Capacity.At = time.Now().UTC()
+				slot.Capacity.Pressure = rt.collector.CurrentPressure(ctx)
+				cancel()
+			}
 			if !currentFleetLeader().IsLeader() {
 				continue
 			}
@@ -43,7 +49,7 @@ func (rt *databaseRuntime) watchBacklog() {
 			err = rt.rca.RecordBacklog(ctx, rt.spec.Pool, query, slot, owner)
 			cancel()
 			if err != nil && rt.ctx.Err() == nil {
-				logWarn("reach", "Could not record query and slot progress. Retrying.")
+				logWarn("reach", "Could not record query, slot or capacity observations. Retrying.")
 			}
 		}
 	}

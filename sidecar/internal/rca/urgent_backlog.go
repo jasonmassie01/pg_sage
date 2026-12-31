@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pg-sage/sidecar/internal/analyzer"
 	"github.com/pg-sage/sidecar/internal/collector"
 	"github.com/pg-sage/sidecar/internal/config"
+	"github.com/pg-sage/sidecar/internal/signalid"
 )
 
 // A logical slot may pin its restart position even as its consumer advances.
@@ -117,9 +119,8 @@ func (w *BacklogWatch) observe(s backlogSample, now time.Time) (MeasuredProblem,
 		At: now, Title: fmt.Sprintf("Process %d has run one query for %d seconds.", s.pid, s.seconds),
 		ClearAfter: time.Minute, Recovery: "This query has been absent from long work for a minute."}
 	slot := MeasuredProblem{Signal: "slot_stalled", Subject: "slot:" + s.slot, At: now,
-		Title: fmt.Sprintf("Slot %q has not advanced and retains %d MiB of WAL.",
-			s.slot, s.retained>>20),
-		ClearAfter: time.Minute, Recovery: "No growing slot backlog was seen for a minute."}
+		Title:      fmt.Sprintf("Check progress of slot %q.", s.slot),
+		ClearAfter: time.Minute, Recovery: "No slot loss or growing backlog was seen for a minute."}
 	prev := w.previous[s.slot]
 	elapsed := now.Sub(prev.at)
 	if s.unknown || now.IsZero() || elapsed <= 0 {
@@ -135,17 +136,43 @@ func (w *BacklogWatch) observe(s backlogSample, now time.Time) (MeasuredProblem,
 		s.at = now
 		w.previous[s.slot] = s
 	}
+	classifySlot(s, prev, elapsed, &slot)
+	return q, slot
+}
+
+// WAL can grow throughout a healthy apply while every published acknowledgement
+// stays flat. Loss and unreserved WAL are independent observations from PostgreSQL.
+func classifySlot(s, prev backlogSample, elapsed time.Duration,
+	slot *MeasuredProblem,
+) {
 	switch {
+	case s.slot != "" && s.status == "lost":
+		slot.Active, slot.Known = true, true
+		slot.Title = fmt.Sprintf("Slot %q lost required WAL and cannot resume. Plan a resync.", s.slot)
+	case s.slot != "" && s.status == "unreserved":
+		slot.Active, slot.Known = true, true
+		detail := "WAL is unreserved"
+		if !s.active {
+			detail += " and the reader is inactive"
+		}
+		if s.retained >= 1<<20 {
+			detail += fmt.Sprintf(" (%d MiB retained)", s.retained>>20)
+		}
+		slot.Title = fmt.Sprintf("Slot %q is at risk. %s.", s.slot, detail)
 	case s.retained < 0 || s.slot != "" && s.position == "":
-		return q, slot
+		return
 	case s.retained < 1<<30:
 		slot.Known = true
-	case s.slot != "" && prev.position != "" && elapsed >= 10*time.Second &&
-		elapsed <= 30*time.Second:
-		slot.Known = prev.position != s.position || s.retained != prev.retained
-		slot.Active = prev.position == s.position && s.retained > prev.retained
+	case prev.position != "" && prev.retained >= 0 &&
+		elapsed >= 10*time.Second && elapsed <= 30*time.Second:
+		if s.position != prev.position {
+			slot.Known = true
+		} else if !s.active && !prev.active && s.retained > prev.retained {
+			slot.Active, slot.Known = true, true
+			slot.Title = fmt.Sprintf("Slot %q is inactive and retains %d MiB of WAL. "+
+				"Growing retention can fill storage.", s.slot, s.retained>>20)
+		}
 	}
-	return q, slot
 }
 
 // CapacitySample timestamps a fresh cluster count independently of query history.
@@ -172,6 +199,11 @@ func (b *BacklogBatch) add(m MeasuredProblem) {
 	}
 }
 
+func slotInvalidation(inc *Incident) bool {
+	return containsSignal(inc.SignalIDs, signalid.LogReplicationSlotInactive) &&
+		len(inc.AffectedObjects) == 1 && strings.HasPrefix(inc.AffectedObjects[0], "slot:")
+}
+
 // Changes keeps unrelated statements and slots separate. Report quiet
 // subjects only while they have an incident to resolve.
 func (b BacklogBatch) Changes(open []Incident) []MeasuredProblem {
@@ -182,7 +214,8 @@ func (b BacklogBatch) Changes(open []Incident) []MeasuredProblem {
 		}
 	}
 	for _, inc := range open {
-		if !containsSignal(inc.SignalIDs, b.Signal) || len(inc.AffectedObjects) != 1 {
+		alias := b.Signal == "slot_stalled" && slotInvalidation(&inc)
+		if len(inc.AffectedObjects) != 1 || !alias && !containsSignal(inc.SignalIDs, b.Signal) {
 			continue
 		}
 		key := inc.AffectedObjects[0]
@@ -278,6 +311,9 @@ func (e *Engine) RecordBacklog(ctx context.Context, pool *pgxpool.Pool, q, slots
 		changes = append(changes, slots.Changes(open)...)
 	}
 	dirty := e.HasPending()
+	if owner {
+		dirty = e.observeCapacity(slots.Capacity, e.clock()) || dirty
+	}
 	for _, m := range changes {
 		dirty = e.observeMeasured(m) || dirty
 	}
