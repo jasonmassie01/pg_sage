@@ -77,16 +77,56 @@ jobs:
         if: matrix.pg == '19'
         run: node scripts/ci/pg19/servers.mjs start
 
-      - name: Check WAL clocks and sequence rate explanations
-        working-directory: sidecar
+      - uses: actions/checkout@v4
+        with:
+          ref: 956ad67325442f3e8d7f98cd8a4fb750517a5dbe
+          path: release
+          sparse-checkout: sidecar
+      - uses: actions/checkout@v4
+        with:
+          ref: ac6024de57ac5faa5df76f0ad33938c5c147e445
+          path: before
+          sparse-checkout: sidecar
+      - name: Compare the first finding and node list for each input
+        shell: bash
         run: |
-          set -eo pipefail
-          re='^Test(SequenceRate|WAL_(Missing|Invalid|Same|Series|Failover|Restart|Inactive|Write|Slow|Healthy|Counter|Single|Keeping|Slot|Positions)|Replication_(Replay|Lag|Send|Flush|Keeping|Worst)|Checkpoint_(Under|Forced|Burst|Volume|Counter|Quiet)|DiskWAL_(Growth|Pure|Surge|Slot|Decoys))'
-          status=0
-          go test -cover -count=1 -race -timeout 180s -v -run "$re" \
-            ./internal/sre/causal ./internal/cases 2>&1 | tee "$RUNNER_TEMP/wal.log" || status=$?
-          if grep -E 'SKIP|TODO|PENDING' "$RUNNER_TEMP/wal.log"; then exit 1; fi
-          exit "$status"
+          set -euo pipefail
+          kit=scripts/ci/observations
+          echo 'e95e6452172bdef830d5bcc8783a12f66cfbc45a60f550ae790c902d3f998fc7  '"$kit/g9_blind_test.go.txt" | sha256sum -c -
+          echo '5eca7594ec4a2e59fc61fa6c2af96d6a257eb6b1780f095d721be87291a7d266  '"$kit/g9_inputs.json" | sha256sum -c -
+          test "$(git -C release rev-parse HEAD)" = '956ad67325442f3e8d7f98cd8a4fb750517a5dbe'
+          test "$(git -C before rev-parse HEAD)" = 'ac6024de57ac5faa5df76f0ad33938c5c147e445'
+          test "$(git -C release rev-parse HEAD:sidecar)" = 'bad41274a2650a5f8fbef6552d6890f929e1ad0b'
+          test "$(git -C before rev-parse HEAD:sidecar)" = '00f915015c5196d40de9ff092178c158f94414f4'
+          test "$(git rev-parse HEAD:sidecar)" = '6cd96e4f42d634f21b68a7933f5e2c3fb48be3bd'
+          echo 'PRODUCTS 956ad67325442f3e8d7f98cd8a4fb750517a5dbe ac6024de57ac5faa5df76f0ad33938c5c147e445 22ecf38107f74f4745e827b8a41747ffc5f9dba5'
+          mkdir -p "$RUNNER_TEMP/plans"
+          for arm in release before .; do
+            pkg=$arm/sidecar/internal/analyzer
+            test ! -e "$pkg/g9_blind_test.go"
+            test ! -e "$pkg/g9_inputs.json"
+            cp "$kit/g9_blind_test.go.txt" "$pkg/g9_blind_test.go"
+            cp "$kit/g9_inputs.json" "$pkg/g9_inputs.json"
+            label=$arm
+            if [ "$arm" = . ]; then label=candidate; fi
+            echo "ARM $label"
+            f=$RUNNER_TEMP/plans/$label.json
+            rc=0
+            (cd "$arm/sidecar" && go test -cover -count=1 \
+               -json -timeout 120s -run '^TestG9Blind$' ./internal/analyzer) > "$f" 2>&1 || rc=$?
+            grep -E 'coverage:|"Action":"(fail|skip)"' "$f" | cut -c1-220 || true
+            if grep -Eq 'SKIP|TODO|PENDING|"Action":"skip"' "$f"; then exit 1; fi
+            test "$rc" -eq 0
+            test "$(grep -c 'G9PAIR ' "$f")" -eq 32
+          done
+      - name: Preserve all three first attempts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: plan-observations
+          path: ${{ runner.temp }}/plans/*.json
+          retention-days: 7
+          if-no-files-found: error
       - name: Remove PostgreSQL 19
         if: >-
           always() && steps.promote.outputs.skip != 'true' &&
