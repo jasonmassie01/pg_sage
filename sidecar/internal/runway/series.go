@@ -54,13 +54,16 @@ func BuildSamples(s Snapshot, opts Options) []Sample {
 			Counter: counter, Limit: limit})
 	}
 	if x := s.XID; x != nil {
+		warning := float64(WraparoundWarnAge)
+		if x.ServerVersion >= 190000 {
+			// PG19 warns with 100 million IDs left instead of 40 million.
+			warning = math.MaxInt32 - 100_000_000
+		}
 		if probes.Known(x.NextXID) && probes.Known(x.ClusterXIDAge) {
-			add(probes.RunwayXID, probes.SubjectCluster, x.ClusterXIDAge, x.NextXID,
-				WraparoundWarnAge)
+			add(probes.RunwayXID, probes.SubjectCluster, x.ClusterXIDAge, x.NextXID, warning)
 		}
 		if probes.Known(x.MXIDCounter) && probes.Known(x.ClusterMXIDAge) {
-			add(probes.RunwayMXID, probes.SubjectCluster, x.ClusterMXIDAge, x.MXIDCounter,
-				WraparoundWarnAge)
+			add(probes.RunwayMXID, probes.SubjectCluster, x.ClusterMXIDAge, x.MXIDCounter, warning)
 		}
 	}
 	if w := s.WAL; w != nil {

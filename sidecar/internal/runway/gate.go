@@ -116,10 +116,23 @@ func ageWords(r Runway, p probes.RunwayTrend, g ageGate, basis string) (string, 
 	if basis == BasisConsumption {
 		pace = g.unit + " are consumed"
 	}
-	rec := fmt.Sprintf("%s: the %s %s %s, and %s at %s per second (%s, measured over %d "+
-		"samples). A read-only pre-incident investigation looks for what holds freezing "+
-		"back; act before the wraparound warning limit is reached.", lead, g.noun, where,
-		g.setting, pace, probes.FormatValue(round2(p.RatePerS)), basis, p.Samples)
+	warning := limitDate(r.Detail, "projected_limit_at", "Wraparound warning",
+		p.LastAt, r.SecondsToLimit)
+	if r.SecondsToLimit == 0 {
+		title = head + ". " + warning
+	}
+	if due, ok := r.Detail["projected_limit_at"].(string); ok && basis == BasisConsumption {
+		warning = "If freezing makes no progress, expect the warning at " + due + "."
+	}
+	fix := "Check the oldest tables for blocked vacuum and long transactions. " +
+		"Clear the blocker with its owner and verify that VACUUM advances the freeze age."
+	if p.Kind == probes.RunwayMXID {
+		fix = "Check the oldest multixact ages and long shared row locks. " +
+			"Let holders finish and verify that VACUUM advances relminmxid."
+	}
+	rec := fmt.Sprintf("%s. Check progress because the %s %s %s and %s at %s per second "+
+		"over %d samples. %s %s", lead, g.noun, where, g.setting, pace,
+		strconv.FormatFloat(p.RatePerS, 'f', -1, 64), p.Samples, warning, fix)
 	return title, rec
 }
 

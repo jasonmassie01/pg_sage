@@ -43,6 +43,7 @@ const (
 // XIDRunway is the cluster's transaction-ID and multixact runway with
 // the autovacuum capacity that keeps it.
 type XIDRunway struct {
+	ServerVersion    float64
 	NextXID          float64
 	MXIDCounter      float64
 	ClusterXIDAge    float64
@@ -232,6 +233,19 @@ func (t RunwayTrend) SecondsToLimit() float64 {
 	return (t.Limit - t.LastValue) / t.RatePerS
 }
 
+// ProjectedLimit anchors a positive forecast to its measurement. Missing clocks,
+// thresholds already reached and spans outside the duration range have no date.
+func ProjectedLimit(at time.Time, seconds float64) string {
+	if at.IsZero() || !(seconds > 0) || seconds >= float64(math.MaxInt64)/1e9 {
+		return ""
+	}
+	t := at.UTC().Add(time.Duration(math.Round(seconds * 1e9)))
+	if t.Year() < 1 || t.Year() > 9999 {
+		return ""
+	}
+	return t.Format(time.RFC3339)
+}
+
 // FindTrend returns the trend of one series.
 func FindTrend(ts []RunwayTrend, kind, subject string) (RunwayTrend, bool) {
 	for _, t := range ts {
@@ -248,7 +262,8 @@ func XIDRunwayOf(res Result) (XIDRunway, error) {
 	if err != nil {
 		return XIDRunway{}, err
 	}
-	return XIDRunway{NextXID: floatField(r, "next_xid"),
+	return XIDRunway{ServerVersion: floatField(r, "server_version_num"),
+		NextXID:          floatField(r, "next_xid"),
 		MXIDCounter:      floatField(r, "mxid_counter"),
 		ClusterXIDAge:    floatField(r, "cluster_xid_age"),
 		ClusterMXIDAge:   floatField(r, "cluster_mxid_age"),

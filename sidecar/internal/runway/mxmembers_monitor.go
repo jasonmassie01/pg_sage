@@ -97,6 +97,12 @@ func (m *Monitor) recordMXMembers(ctx context.Context, scope clusterScope,
 		pruneBatch); err != nil {
 		return fmt.Errorf("prune the samples: %w", err)
 	}
+	if scope.unknownMemberFormat {
+		// Keep the raw reading, but never open or clear from an unverified threshold.
+		res.Runway = MXMemberRunway{SecondsToSafe: math.NaN(), SecondsToHard: math.NaN(),
+			RatePerS: math.NaN()}
+		return nil
+	}
 	return m.reportMXMembers(ctx, scope, res)
 }
 

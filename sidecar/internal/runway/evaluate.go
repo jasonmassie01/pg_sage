@@ -127,10 +127,7 @@ func trendRunway(tr probes.RunwayTrend, in EvalInput, opts Options) (Runway, boo
 	if source != "" {
 		r.Detail["capacity_source"] = source
 	}
-	r.Title, r.Recommendation = trendWords(r, tr, source)
-	if sq, ok := sequenceOf(in.Sequences, tr.Subject); ok && sq.Descending() {
-		describeDescending(&r, tr)
-	}
+	r.Title, r.Recommendation = trendWords(r, tr, source, in.Sequences)
 	return r, true
 }
 
@@ -168,20 +165,9 @@ func sequenceOf(ss []probes.SequenceRunway, name string) (probes.SequenceRunway,
 	return probes.SequenceRunway{}, false
 }
 
-// describeDescending shows a descending sequence's own values (its series
-// is sampled negated, see sequenceSeries) and says that it falls.
-func describeDescending(r *Runway, tr probes.RunwayTrend) {
-	r.Detail["limit"], r.Detail["last_value"] = -tr.Limit, -tr.LastValue
-	r.Detail["direction"] = "descending"
-	r.Recommendation = fmt.Sprintf("Sequence %s falls at %s per second (measured over "+
-		"%d samples). A read-only pre-incident investigation explains what drives it; "+
-		"act before its binding limit is reached.", tr.Subject,
-		probes.FormatValue(round2(tr.RatePerS)), tr.Samples)
-}
-
 func trendDetail(tr probes.RunwayTrend, horizon time.Duration) map[string]any {
 	return map[string]any{"runway_kind": tr.Kind, "subject": tr.Subject,
-		"seconds_to_limit": round2(tr.SecondsToLimit()), "rate_per_s": round2(tr.RatePerS),
+		"seconds_to_limit": round2(tr.SecondsToLimit()), "rate_per_s": tr.RatePerS,
 		"limit": tr.Limit, "last_value": tr.LastValue, "samples": tr.Samples,
 		"span_s": round2(tr.SpanS()), "r2": finiteOrNil(tr.R2),
 		"horizon_s": horizon.Seconds()}
@@ -205,23 +191,72 @@ func diskSource(tr probes.RunwayTrend, c DiskCapacity) string {
 	return c.Source
 }
 
-// trendWords titles a disk, slot or sequence runway (ageWords titles the
-// wraparound ones); source names a provider-measured disk capacity.
-func trendWords(r Runway, tr probes.RunwayTrend, source string) (string, string) {
-	when := (time.Duration(r.SecondsToLimit) * time.Second).Round(time.Minute)
-	what := map[string]string{probes.RunwayDiskUsed: "Disk usage",
-		probes.RunwayWALSlot:  fmt.Sprintf("WAL retained by slot %s", tr.Subject),
-		probes.RunwaySequence: fmt.Sprintf("Sequence %s", tr.Subject)}[tr.Kind]
-	limit := map[string]string{probes.RunwayDiskUsed: "the declared disk capacity",
-		probes.RunwayWALSlot:  "its configured WAL maximum",
-		probes.RunwaySequence: "its binding limit"}[tr.Kind]
-	if source == CapacityProviderTelemetry {
-		limit = "the provider-reported disk capacity"
+// limitDate reports an estimate from the last measurement, never from display time.
+func limitDate(d map[string]any, field, name string, at time.Time, secs float64) string {
+	if secs == 0 {
+		return name + " reached at the last measurement."
 	}
-	title := fmt.Sprintf("%s reaches %s in about %s", what, limit, when)
-	rec := fmt.Sprintf("%s grows at %s per second (measured over %d samples). A "+
-		"read-only pre-incident investigation explains what drives it; act before "+
-		"%s is reached.", what, probes.FormatValue(round2(tr.RatePerS)), tr.Samples, limit)
+	due := probes.ProjectedLimit(at, secs)
+	if due == "" {
+		return name + " date unknown."
+	}
+	d[field] = due
+	return name + " estimated at " + due + "."
+}
+
+func trendWords(r Runway, tr probes.RunwayTrend, source string,
+	sequences []probes.SequenceRunway) (string, string) {
+	date := limitDate(r.Detail, "projected_limit_at", "Limit", tr.LastAt, r.SecondsToLimit)
+	if tr.Kind == probes.RunwaySequence {
+		sq, found := sequenceOf(sequences, tr.Subject)
+		return sequenceWords(r, tr, sq, found, date)
+	}
+	what, limit := "WAL retained by slot "+tr.Subject, "its configured WAL maximum"
+	fix := "Check the slot consumer and restore replication progress before WAL is lost."
+	if tr.Kind == probes.RunwayDiskUsed {
+		what, limit = "Disk usage", "the declared disk capacity"
+		if source == CapacityProviderTelemetry {
+			limit = "the provider-reported disk capacity"
+		}
+		fix = "Verify free space on the volume and add capacity before writes stall."
+	}
+	title := fmt.Sprintf("%s at %.6g of %.6g bytes against %s. %s", what, tr.LastValue,
+		tr.Limit, limit, date)
+	rec := fmt.Sprintf("%s approaches %s at %.6g bytes per second. %s %s", what, limit,
+		tr.RatePerS, date, fix)
+	return title, rec
+}
+
+func sequenceWords(r Runway, tr probes.RunwayTrend, sq probes.SequenceRunway,
+	found bool, date string) (string, string) {
+	verb, edge := "grows", "MAXVALUE"
+	if found && sq.Descending() {
+		verb, edge = "falls", "MINVALUE"
+		r.Detail["limit"], r.Detail["last_value"] = -tr.Limit, -tr.LastValue
+		r.Detail["direction"] = "descending"
+	}
+	next := "Check the current sequence range and column types before widening."
+	if _, bound := sequenceSeries(sq); found && bound == tr.Limit {
+		r.Detail["binding_limit"] = sq.BindingLimit()
+		switch sq.BindingLimit() {
+		case probes.LimitColumnType:
+			column := sq.OwnerColumn
+			if column == "" {
+				column = "the narrower column"
+			}
+			next = "The column limit binds first. Check " + column +
+				". Plan to widen referencing columns before the referenced column."
+		case probes.LimitExplicitMax:
+			next = "The configured " + edge + " binds first. Check column ranges before " +
+				"extending that bound. A type change alone may leave the cap in place."
+		case probes.LimitSequenceType:
+			next = "Check the sequence type limit. Plan wider dependent columns first, " +
+				"then widen the sequence or migrate to a larger ID range."
+		}
+	}
+	title := fmt.Sprintf("Sequence %s has a limit of %.0f. %s", tr.Subject, r.Detail["limit"], date)
+	rec := fmt.Sprintf("Sequence %s %s by %.6g per day over %d samples. %s %s",
+		tr.Subject, verb, tr.RatePerS*86400, tr.Samples, date, next)
 	return title, rec
 }
 
