@@ -68,6 +68,9 @@ func readableCategories(snap *collector.Snapshot) map[string]bool {
 func (a *Advisor) resolvedBy(snap *collector.Snapshot, f analyzer.Finding, key string,
 	readable bool) string {
 	if !readable {
+		if f.Category == "bloat_remediation" {
+			a.streaks.observe(key, snap, false)
+		}
 		return ""
 	}
 	switch f.Category {
@@ -199,6 +202,7 @@ func (a *Advisor) bloatCleared(snap *collector.Snapshot, f analyzer.Finding,
 		}
 		return ""
 	}
+	a.streaks.observe(key, snap, false)
 	return ""
 }
 

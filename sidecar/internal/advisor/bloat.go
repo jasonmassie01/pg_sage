@@ -168,8 +168,9 @@ func readBloatStart(ctx context.Context, w advisorWindow, snap *collector.Snapsh
 // bloatTrend compares a table's dead-tuple share with the window start's.
 func bloatTrend(t collector.TableStats, start tablesStart, found bool) string {
 	past, ok := start.tables[tableKey{t.SchemaName, t.RelName}]
-	if !found || !ok || !comparableCounts(t) || past.live < 0 || past.dead < 0 ||
-		past.live+past.dead <= 0 {
+	// History has no catalog fallback. A zero live count can be a reset.
+	if !found || !ok || !comparableCounts(t) || past.live <= 0 || past.dead < 0 ||
+		past.live+past.dead <= 0 || (t.StatsReset != nil && !t.StatsReset.Before(start.at)) {
 		return "unknown"
 	}
 	now, then := deadRatio(t), float64(past.dead)/float64(past.live+past.dead)
