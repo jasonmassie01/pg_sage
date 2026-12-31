@@ -1,0 +1,46 @@
+name: Fleet dashboard build
+on:
+  push:
+    branches: [codex/fleet-embed-ci-1231]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: sidecar/web/package-lock.json
+      - name: Reproduce the embedded dashboard twice
+        working-directory: sidecar/web
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:sidecar/web)" = c53ee5bca865d38766fc90df6bfa62cc36fca185
+          npm ci
+          npm run build
+          npm run check:bundle
+          git add --all -- ../internal/api/dist
+          tree="$(git write-tree)"
+          git rev-parse "$tree:sidecar/internal/api/dist" > "$RUNNER_TEMP/tree.txt"
+          cat "$RUNNER_TEMP/tree.txt"
+          git diff --cached --binary --full-index --no-renames -- ../internal/api/dist \
+            > "$RUNNER_TEMP/fleet.patch"
+          test -s "$RUNNER_TEMP/fleet.patch"
+          npm run build
+          npm run check:bundle
+          git diff --quiet -- ../internal/api/dist
+          test -z "$(git ls-files --others -- ../internal/api/dist)"
+          git diff --quiet HEAD -- .
+      - name: Keep only generated changes
+        uses: actions/upload-artifact@v4
+        with:
+          name: dashboard-assets
+          path: |
+            ${{ runner.temp }}/fleet.patch
+            ${{ runner.temp }}/tree.txt
+          if-no-files-found: error
+          retention-days: 3
