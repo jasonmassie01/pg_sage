@@ -68,3 +68,24 @@ it('keeps the lead link, shows other urgent work and respects a pinned database'
   rerender(<StatusStrip data={data} database="all" error="offline" home />)
   expect(screen.queryByLabelText('Database status')).toBeNull()
 })
+
+it('a missing name or missing status cannot stand in for another database', () => {
+  const first = databases[0]
+  const { rerender } = render(<HealthHero summary={summary} databases={[first, first]} />)
+  expect(screen.getByTestId('health-hero')).not.toHaveTextContent(clear)
+  for (const row of [{ name: 'stock', status: {} }, { name: ' ', status: first.status }]) {
+    rerender(<HealthHero summary={summary} databases={[first, row]} />)
+    expect(screen.getByTestId('health-hero')).not.toHaveTextContent(clear)
+  }
+})
+
+it('shows an urgent lead even when the first row was quiet', () => {
+  const rows = [
+    { name: 'orders', state: 'watching', sentence: 'Watching orders.' },
+    { name: 'stock', state: 'issues', sentence: 'See stock.' },
+    { name: 'billing', state: 'act_now', sentence: 'Check billing.' },
+  ]
+  render(<StatusStrip home database="all" data={{ home: { databases: rows } }} />)
+  expect(screen.getByRole('alert')).toHaveTextContent('Check billing.')
+  expect(screen.getByLabelText('Database status')).toHaveTextContent('2 databases need attention')
+})
