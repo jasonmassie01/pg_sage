@@ -1,6 +1,7 @@
 package probes
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -278,17 +279,12 @@ func XIDRunwayOf(res Result) (XIDRunway, error) {
 
 // WraparoundTables decodes a wraparound_tables result.
 func WraparoundTables(res Result) ([]WraparoundTable, error) {
-	rows, err := rowsFor(res, WraparoundTablesProbe)
-	if err != nil || len(rows) == 0 {
-		return nil, err
-	}
-	out := make([]WraparoundTable, 0, len(rows))
-	for i, r := range rows {
+	return decodeRows(res, WraparoundTablesProbe, func(r Row) (WraparoundTable, error) {
 		rel := strField(r, "relation")
 		if rel == "" {
-			return nil, fmt.Errorf("wraparound_tables row %d: relation is missing", i+1)
+			return WraparoundTable{}, errors.New("relation is missing")
 		}
-		out = append(out, WraparoundTable{Relation: rel,
+		return WraparoundTable{Relation: rel,
 			XIDAge: floatField(r, "xid_age"), MXIDAge: floatField(r, "mxid_age"),
 			FreezeMaxAge:      floatField(r, "freeze_max_age"),
 			MXIDFreezeMaxAge:  floatField(r, "mxid_freeze_max_age"),
@@ -296,31 +292,24 @@ func WraparoundTables(res Result) ([]WraparoundTable, error) {
 			DeadTuples:        floatField(r, "n_dead_tup"),
 			LastVacuumAgeS:    floatField(r, "last_vacuum_age_s"),
 			AutovacuumCount:   floatField(r, "autovacuum_count"),
-			VacuumRunning:     boolField(r, "vacuum_running")})
-	}
-	return out, nil
+			VacuumRunning:     boolField(r, "vacuum_running")}, nil
+	})
 }
 
 // XminHolders decodes an xmin_horizon result, oldest first.
 func XminHolders(res Result) ([]XminHolder, error) {
-	rows, err := rowsFor(res, XminHorizon)
-	if err != nil || len(rows) == 0 {
-		return nil, err
-	}
-	out := make([]XminHolder, 0, len(rows))
-	for i, r := range rows {
+	return decodeRows(res, XminHorizon, func(r Row) (XminHolder, error) {
 		kind := strField(r, "holder_kind")
 		if kind == "" {
-			return nil, fmt.Errorf("xmin_horizon row %d: holder_kind is missing", i+1)
+			return XminHolder{}, errors.New("holder_kind is missing")
 		}
 		pid, _ := intField(r, "pid")
-		out = append(out, XminHolder{Kind: kind, PID: pid,
+		return XminHolder{Kind: kind, PID: pid,
 			BackendStart: timeField(r, "backend_start"), Name: strField(r, "holder_name"),
 			State: strField(r, "state"), XminAge: floatField(r, "xmin_age"),
 			XactAgeS: floatField(r, "xact_age_s"), Application: strField(r, "application_name"),
-			Active: boolField(r, "active")})
-	}
-	return out, nil
+			Active: boolField(r, "active")}, nil
+	})
 }
 
 // AutovacuumCancellationCount decodes autovacuum_cancellations: the
@@ -438,23 +427,16 @@ func (s RunwayTrendSet) Complete(kind string) bool {
 
 // RunwayTrends decodes a runway_trends result.
 func RunwayTrends(res Result) ([]RunwayTrend, error) {
-	rows, err := rowsFor(res, RunwayTrendsProbe)
-	if err != nil || len(rows) == 0 {
-		return nil, err
-	}
-	out := make([]RunwayTrend, 0, len(rows))
-	for i, r := range rows {
+	return decodeRows(res, RunwayTrendsProbe, func(r Row) (RunwayTrend, error) {
 		kind, subject := strField(r, "kind"), strField(r, "subject")
 		n, nerr := intField(r, "samples")
 		if kind == "" || subject == "" || nerr != nil {
-			return nil, fmt.Errorf("runway_trends row %d: kind, subject and samples "+
-				"are required", i+1)
+			return RunwayTrend{}, errors.New("kind, subject and samples are required")
 		}
-		out = append(out, RunwayTrend{Kind: kind, Subject: subject, Samples: n,
+		return RunwayTrend{Kind: kind, Subject: subject, Samples: n,
 			FirstAt: timeField(r, "first_at"), LastAt: timeField(r, "last_at"),
 			LastValue: floatField(r, "last_value"), Limit: floatField(r, "last_limit"),
 			RatePerS: floatField(r, "rate_per_s"), R2: floatField(r, "r2"),
-			ValueRatePerS: floatField(r, "value_rate_per_s")})
-	}
-	return out, nil
+			ValueRatePerS: floatField(r, "value_rate_per_s")}, nil
+	})
 }

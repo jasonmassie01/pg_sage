@@ -106,116 +106,85 @@ func rowsFor(res Result, id ID) ([]Row, error) {
 	return res.Rows, nil
 }
 
-// LockEdges decodes a lock_graph result.
-func LockEdges(res Result) ([]LockEdge, error) {
-	rows, err := rowsFor(res, LockGraph)
+// decodeRows keeps a missing observation distinct from an empty result.
+// Never return a partial list when a required field is invalid.
+func decodeRows[T any](res Result, id ID, convert func(Row) (T, error)) ([]T, error) {
+	rows, err := rowsFor(res, id)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
-	out := make([]LockEdge, 0, len(rows))
+	out := make([]T, len(rows))
 	for i, r := range rows {
-		waiter, err1 := intField(r, "waiter_pid")
-		blocker, err2 := intField(r, "blocker_pid")
-		if err1 != nil || err2 != nil {
-			return nil, fmt.Errorf("lock_graph row %d: %w", i+1, firstErr(err1, err2))
+		out[i], err = convert(r)
+		if err != nil {
+			return nil, fmt.Errorf("%s row %d: %w", id, i+1, err)
 		}
-		out = append(out, LockEdge{WaiterPID: int(waiter),
+	}
+	return out, nil
+}
+
+// LockEdges decodes a lock_graph result.
+func LockEdges(res Result) ([]LockEdge, error) {
+	return decodeRows(res, LockGraph, func(r Row) (LockEdge, error) {
+		waiter, err := intField(r, "waiter_pid")
+		if err != nil {
+			return LockEdge{}, err
+		}
+		blocker, err := intField(r, "blocker_pid")
+		return LockEdge{WaiterPID: int(waiter),
 			WaiterState: strField(r, "waiter_state"), LockType: strField(r, "lock_type"),
 			RequestedMode: strField(r, "requested_mode"), Relation: strField(r, "relation"),
 			BlockerPID: int(blocker), BlockerKind: strField(r, "blocker_kind"),
 			BlockerState: strField(r, "blocker_state"), BlockerWaiting: boolField(r,
 				"blocker_waiting"), BlockerXactAgeS: floatField(r, "blocker_xact_age_s"),
-			BlockerBackendStart: timeField(r, "blocker_backend_start")})
-	}
-	return out, nil
+			BlockerBackendStart: timeField(r, "blocker_backend_start")}, err
+	})
 }
 
 // LockRoots decodes a lock_chains result.
 func LockRoots(res Result) ([]LockRoot, error) {
-	rows, err := rowsFor(res, LockChains)
-	if err != nil || len(rows) == 0 {
-		return nil, err
-	}
-	out := make([]LockRoot, 0, len(rows))
-	for i, r := range rows {
+	return decodeRows(res, LockChains, func(r Row) (LockRoot, error) {
 		pid, err := intField(r, "root_pid")
-		if err != nil {
-			return nil, fmt.Errorf("lock_chains row %d: %w", i+1, err)
-		}
 		depth, _ := intField(r, "chain_depth")
 		blocked, _ := intField(r, "total_blocked")
-		out = append(out, LockRoot{PID: int(pid), Kind: strField(r, "root_kind"),
+		return LockRoot{PID: int(pid), Kind: strField(r, "root_kind"),
 			State: strField(r, "root_state"), XactAgeS: floatField(r, "root_xact_age_s"),
-			ChainDepth: int(depth), TotalBlocked: int(blocked)})
-	}
-	return out, nil
+			ChainDepth: int(depth), TotalBlocked: int(blocked)}, err
+	})
 }
 
 // LongXacts decodes a long_transactions result.
 func LongXacts(res Result) ([]LongXact, error) {
-	rows, err := rowsFor(res, LongTransactions)
-	if err != nil || len(rows) == 0 {
-		return nil, err
-	}
-	out := make([]LongXact, 0, len(rows))
-	for i, r := range rows {
+	return decodeRows(res, LongTransactions, func(r Row) (LongXact, error) {
 		pid, err := intField(r, "pid")
-		if err != nil {
-			return nil, fmt.Errorf("long_transactions row %d: %w", i+1, err)
-		}
-		out = append(out, LongXact{PID: int(pid), State: strField(r, "state"),
+		return LongXact{PID: int(pid), State: strField(r, "state"),
 			XactAgeS: floatField(r, "xact_age_s"), StateAgeS: floatField(r, "state_age_s"),
-			Waiting: boolField(r, "waiting")})
-	}
-	return out, nil
+			Waiting: boolField(r, "waiting")}, err
+	})
 }
 
 // Prepared decodes a prepared_xacts result.
 func Prepared(res Result) ([]PreparedXact, error) {
-	rows, err := rowsFor(res, PreparedXacts)
-	if err != nil || len(rows) == 0 {
-		return nil, err
-	}
-	out := make([]PreparedXact, 0, len(rows))
-	for _, r := range rows {
+	return decodeRows(res, PreparedXacts, func(r Row) (PreparedXact, error) {
 		age, _ := intField(r, "xid_age")
-		out = append(out, PreparedXact{GIDHash: strField(r, "gid_hash"),
-			AgeS: floatField(r, "prepared_age_s"), XIDAge: age})
-	}
-	return out, nil
+		return PreparedXact{GIDHash: strField(r, "gid_hash"),
+			AgeS: floatField(r, "prepared_age_s"), XIDAge: age}, nil
+	})
 }
 
 // PlanShifts decodes a plan_regressions result.
 func PlanShifts(res Result) ([]PlanShift, error) {
-	rows, err := rowsFor(res, PlanRegressions)
-	if err != nil || len(rows) == 0 {
-		return nil, err
-	}
-	out := make([]PlanShift, 0, len(rows))
-	for i, r := range rows {
+	return decodeRows(res, PlanRegressions, func(r Row) (PlanShift, error) {
 		qid, err := intField(r, "queryid")
-		if err != nil {
-			return nil, fmt.Errorf("plan_regressions row %d: %w", i+1, err)
-		}
 		bc, _ := intField(r, "before_calls")
 		ac, _ := intField(r, "after_calls")
-		out = append(out, PlanShift{QueryID: qid,
+		return PlanShift{QueryID: qid,
 			PreviousHash: strField(r, "previous_plan_hash"),
 			CurrentHash:  strField(r, "current_plan_hash"),
 			Flipped:      boolField(r, "plan_flipped"), FlippedAt: timeField(r, "flipped_at"),
 			BeforeCalls: bc, BeforeMeanMS: floatField(r, "before_mean_ms"),
-			AfterCalls: ac, AfterMeanMS: floatField(r, "after_mean_ms")})
-	}
-	return out, nil
-}
-
-func firstErr(errs ...error) error {
-	for _, e := range errs {
-		if e != nil {
-			return e
-		}
-	}
-	return nil
+			AfterCalls: ac, AfterMeanMS: floatField(r, "after_mean_ms")}, err
+	})
 }
 
 func intField(r Row, key string) (int64, error) {
@@ -227,7 +196,8 @@ func intField(r Row, key string) (int64, error) {
 	case int:
 		return int64(v), nil
 	case float64:
-		if v == math.Trunc(v) {
+		// The positive limit rounds up to 2^63 in float64.
+		if v >= -0x1p63 && v < 0x1p63 && v == math.Trunc(v) {
 			return int64(v), nil
 		}
 	case json.Number:

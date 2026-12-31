@@ -144,25 +144,16 @@ func TempStats(res Result) (TempStat, error) {
 // TempHolders decodes a temp_file_holders result; an empty result is an
 // observed absence of live temp files (nil, no error).
 func TempHolders(res Result) ([]TempHolder, error) {
-	rows, err := rowsFor(res, TempFileHolders)
-	if err != nil || len(rows) == 0 {
-		return nil, err
-	}
-	out := make([]TempHolder, 0, len(rows))
-	for i, r := range rows {
+	return decodeRows(res, TempFileHolders, func(r Row) (TempHolder, error) {
 		pid, err := intField(r, "pid")
-		if err != nil {
-			return nil, fmt.Errorf("temp_file_holders row %d: %w", i+1, err)
-		}
 		qid, qerr := intField(r, "query_id")
 		files, _ := intField(r, "files")
-		out = append(out, TempHolder{PID: pid, BackendStart: timeField(r, "backend_start"),
+		return TempHolder{PID: pid, BackendStart: timeField(r, "backend_start"),
 			InCurrentDatabase: boolField(r, "in_current_database"),
 			State:             strField(r, "state"), QueryID: qid, QueryIDKnown: qerr == nil,
 			QueryAgeS: floatField(r, "query_age_s"), Files: files,
-			Bytes: floatField(r, "bytes"), TotalBytes: floatField(r, "total_bytes")})
-	}
-	return out, nil
+			Bytes: floatField(r, "bytes"), TotalBytes: floatField(r, "total_bytes")}, err
+	})
 }
 
 // SpillStatements decodes a temp_spill_statements result.
@@ -192,14 +183,9 @@ func SpillStatements(res Result) ([]SpillStatement, error) {
 // ReplicationStages decodes a replication_lag (v2) result; no rows is an
 // observed absence of replicas.
 func ReplicationStages(res Result) ([]ReplicationStage, error) {
-	rows, err := rowsFor(res, ReplicationLag)
-	if err != nil || len(rows) == 0 {
-		return nil, err
-	}
-	out := make([]ReplicationStage, 0, len(rows))
-	for _, r := range rows {
+	return decodeRows(res, ReplicationLag, func(r Row) (ReplicationStage, error) {
 		pid, _ := intField(r, "pid")
-		out = append(out, ReplicationStage{PID: pid,
+		return ReplicationStage{PID: pid,
 			Application: strField(r, "application_name"),
 			ClientAddr:  strField(r, "client_addr"), State: strField(r, "state"),
 			SyncState: strField(r, "sync_state"), Kind: strField(r, "kind"),
@@ -208,9 +194,8 @@ func ReplicationStages(res Result) ([]ReplicationStage, error) {
 			SendBacklog:    floatField(r, "send_backlog_bytes"),
 			FlushBacklog:   floatField(r, "flush_backlog_bytes"),
 			ReplayBacklog:  floatField(r, "replay_backlog_bytes"),
-			ReplayLagBytes: floatField(r, "replay_lag_bytes")})
-	}
-	return out, nil
+			ReplayLagBytes: floatField(r, "replay_lag_bytes")}, nil
+	})
 }
 
 // StandbyStates decodes a standby_replay_state result.
