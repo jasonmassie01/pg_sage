@@ -44,7 +44,9 @@ function DatabaseStatus({ database, data, error, home, tag }) {
   const list = data?.home?.databases
   if (error || tag || !Array.isArray(list)) return null
   const valid = list.filter(row => row?.sentence && !aliasProblem(row.name))
-  const selected = valid.find(row => database === 'all' || row.name === database)
+  const selected = database === 'all'
+    ? valid.find(row => red.has(row.state)) || valid.find(row => reportable.has(row.state))
+    : valid.find(row => row.name === database)
   const other = database !== 'all' && valid.find(row => row !== selected && red.has(row.state))
   if (!selected || (!other && !reportable.has(selected.state))) return null
   if (!home && !other && !red.has(selected.state)) return null
