@@ -123,3 +123,20 @@ func TestObservedExecutionIgnoresForeignCounters(t *testing.T) {
 		t.Fatalf("invalid optional data hid a plan change: %s", f.Recommendation)
 	}
 }
+
+// An incidental counter change must not hide a large cardinality error.
+func TestObservedExecutionConcurrentEvidence(t *testing.T) {
+	t.Parallel()
+	p := observedPair()
+	p.CurrentCost = 2 * p.PreviousCost
+	plan := func(fetches string) []byte {
+		s := string(heapObservation(fetches, 1000000, 1))
+		return []byte(strings.Replace(s, `"Actual Rows"`, `"Plan Rows":400,"Actual Rows"`, 1))
+	}
+	p.PreviousPlan, p.CurrentPlan = plan("0"), plan("1")
+	f := observedFinding(t, p)
+	if !strings.Contains(f.Recommendation, "400") || !strings.Contains(f.Recommendation, "1000000") ||
+		!strings.Contains(f.Recommendation, "statistics") {
+		t.Fatalf("lost estimate mismatch: %s", f.Recommendation)
+	}
+}
