@@ -1,0 +1,40 @@
+import { test, expect } from '@playwright/test'
+import { mockAllAPIs, mockDatabases } from './fixtures'
+
+test('fleet snapshot fits the phone and keeps keyboard navigation', async ({ page }) => {
+  await mockAllAPIs(page)
+  const db = mockDatabases.databases[0]
+  const rows = Array.from({ length: 29 }, (_, i) => ({
+    ...db, name: 'market-' + (i + 1), status: {
+      ...db.status, health_score: i ? 91 : 0, findings_critical: i ? 0 : 4,
+      findings_warning: 0, health_reasons: i ? [] : ['4 critical findings'],
+    },
+  }))
+  await page.route('**/api/v1/databases', route => route.fulfill({ json: {
+    summary: { ...mockDatabases.summary, total_databases: rows.length, healthy: rows.length - 1,
+      total_warning: 0, total_critical: 4, degraded: 1 },
+    databases: rows,
+  } }))
+  await page.setViewportSize({ width: 375, height: 780 })
+  await page.goto('/#/advanced')
+  const hero = page.getByTestId('health-hero')
+  await expect(hero).toHaveTextContent(/4 Issues Need Attention/)
+  await expect(hero).toContainText('1 degraded database')
+  const link = hero.getByRole('link', { name: 'Review issues' })
+  await expect(link).toHaveAttribute('href', '#/cases')
+  await link.focus()
+  await page.keyboard.press('Shift+Tab')
+  await page.keyboard.press('Tab')
+  await expect(link).toBeFocused()
+  for (const width of [375, 1280]) {
+    await page.setViewportSize({ width, height: 780 })
+    await hero.scrollIntoViewIfNeeded()
+    const bounds = await hero.boundingBox()
+    expect(bounds).toBeTruthy()
+    if (!bounds) throw new Error('hero hidden')
+    expect(bounds.x).toBeGreaterThanOrEqual(0)
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(width)
+    expect(await hero.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await hero.screenshot({ path: process.env.RUNNER_TEMP + '/screens/' + width + '.png' })
+  }
+})
