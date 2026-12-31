@@ -82,10 +82,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          re='^Test(LimitDates(NextAllocation|ChangedBound|LastStride))'
+          re='^Test(LimitDates(UnknownVersion|UpperEstimate|InvalidProjection))'
           rc=0
           go test -race -cover -count=1 -v -timeout 240s -run "$re" \
-            ./internal/runway ./internal/analyzer \
+            ./internal/runway \
             > "$RUNNER_TEMP/tests" 2>&1 || rc=$?
           grep -E '(^ *--- |^ok|^FAIL|^coverage:|(age_cause|age_limits|limit_dates).*go:[0-9]+:)' \
             "$RUNNER_TEMP/tests" || true
