@@ -35,6 +35,9 @@ test.describe('Dashboard page', () => {
           json: {
             ...mockDatabases,
             summary: { ...mockDatabases.summary, total_warning: 0 },
+            databases: mockDatabases.databases.map(db => ({
+              ...db, status: { ...db.status, findings_warning: 0 },
+            })),
           },
         })
       })
