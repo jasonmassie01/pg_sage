@@ -29,7 +29,9 @@ func ruleSequenceExhaustion(
 		if seq.Cycle && !seq.Keyed {
 			continue
 		}
-		if seq.Limit != 0 {
+		zeroEdge := (seq.IncrementBy > 0 && seq.MaxValue == 0 && seq.MinValue < 0) ||
+			(seq.IncrementBy < 0 && seq.MinValue == 0 && seq.MaxValue > 0)
+		if seq.Limit != 0 || zeroEdge {
 			f, ok := counterFinding(seq, current.CollectedAt)
 			if ok {
 				findings = append(findings, f)
@@ -82,23 +84,33 @@ func sequenceExhaustionFinding(seq collector.SequenceStats) Finding {
 	}
 }
 
+// counterPosition maps either direction to distance from its starting edge.
+// Unsigned subtraction is exact even across zero. Only a span too large for
+// the urgency input is scaled, preserving the last remaining value.
+func counterPosition(s collector.SequenceStats) (last, bound int64) {
+	start, end, current := s.MinValue, s.Limit, s.LastValue
+	if s.IncrementBy < 0 {
+		// Complement reverses signed order without negating MinInt64.
+		start, end, current = ^s.MaxValue, ^end, ^current
+	}
+	if end <= start || current < start {
+		return 0, 0
+	}
+	span := uint64(end) - uint64(start)
+	used := uint64(current) - uint64(start)
+	if used >= span {
+		return 1, 1
+	}
+	if span > math.MaxInt64 {
+		span /= 2
+		used = min(used/2, span-1)
+	}
+	return int64(used), int64(span)
+}
+
 func counterFinding(seq collector.SequenceStats, at time.Time) (Finding, bool) {
-	bound, last := seq.Limit, seq.LastValue
-	if seq.IncrementBy < 0 {
-		// MinInt64 has no positive mirror. Saturate instead of overflowing.
-		bound = -max(bound, int64(-math.MaxInt64))
-		last = -max(last, int64(-math.MaxInt64))
-	}
-	// Preserve consumption for counters using a nonzero starting offset.
-	start := seq.MinValue
-	if seq.IncrementBy < 0 {
-		start = -max(seq.MaxValue, int64(-math.MaxInt64))
-	}
-	if start > 0 && bound > start && last >= start {
-		bound -= start
-		last -= start
-	}
-	if bound <= 0 || last < 0 {
+	last, bound := counterPosition(seq)
+	if bound == 0 {
 		return Finding{}, false
 	}
 	// The catalog reports two decimal places. Decide urgency from the full range below.
