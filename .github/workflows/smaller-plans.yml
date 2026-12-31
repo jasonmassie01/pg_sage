@@ -77,14 +77,14 @@ jobs:
         if: matrix.pg == '19'
         run: node scripts/ci/pg19/servers.mjs start
 
-      - name: Check shared WAL scoring and rate boundaries
+      - name: Check WAL clocks and sequence rate explanations
         working-directory: sidecar
         run: |
           set -eo pipefail
-          re='^Test(WAL_(Missing|Invalid|Same|Series|Failover|Restart|Inactive|Write|Slow|Healthy|Counter|Single|Keeping|Slot|Positions)|Replication_(Replay|Lag|Send|Flush|Keeping|Worst)|Checkpoint_(Under|Forced|Burst|Volume|Counter|Quiet)|DiskWAL_(Growth|Pure|Surge|Slot|Decoys))'
+          re='^Test(SequenceRate|WAL_(Missing|Invalid|Same|Series|Failover|Restart|Inactive|Write|Slow|Healthy|Counter|Single|Keeping|Slot|Positions)|Replication_(Replay|Lag|Send|Flush|Keeping|Worst)|Checkpoint_(Under|Forced|Burst|Volume|Counter|Quiet)|DiskWAL_(Growth|Pure|Surge|Slot|Decoys))'
           status=0
           go test -cover -count=1 -race -timeout 180s -v -run "$re" \
-            ./internal/sre/causal 2>&1 | tee "$RUNNER_TEMP/wal.log" || status=$?
+            ./internal/sre/causal ./internal/cases 2>&1 | tee "$RUNNER_TEMP/wal.log" || status=$?
           if grep -E 'SKIP|TODO|PENDING' "$RUNNER_TEMP/wal.log"; then exit 1; fi
           exit "$status"
       - name: Remove PostgreSQL 19
