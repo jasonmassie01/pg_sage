@@ -94,11 +94,11 @@ func measureRate(w walEvidence, changed bool) (walRate, []Missing) {
 			Reason: "second_sample_unavailable"}}
 	}
 	r.delta = b.WALBytes - a.WALBytes
-	r.span = w.last.Result.ObservedAt.Sub(w.first.Result.ObservedAt).Seconds()
+	r.span = spanSeconds(w.first, w.last)
 	if !a.StatsReset.Equal(b.StatsReset) || r.delta < 0 || !validWALValue(a.WALBytes) {
 		return r, []Missing{{ProbeID: probes.WALCheckpoint, Reason: "counter_reset"}}
 	}
-	if r.span <= 0 {
+	if w.first.Result.ObservedAt.IsZero() || w.last.Result.ObservedAt.IsZero() || r.span <= 0 {
 		return r, []Missing{{ProbeID: probes.WALCheckpoint, Reason: "samples_out_of_order"}}
 	}
 	r.rate = r.delta / r.span
