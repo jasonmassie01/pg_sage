@@ -91,7 +91,7 @@ jobs:
             "$RUNNER_TEMP/tests" || true
           if grep -Eq 'SKIP|TODO|PENDING' "$RUNNER_TEMP/tests"; then exit 1; fi
           test "$rc" -eq 0
-          test "$(grep -c '^--- PASS: TestSubscriptionObservationTime' "$RUNNER_TEMP/tests")" -ge 1
+          test "$(grep -c '^--- PASS: TestSubscriptionObservationTime' "$RUNNER_TEMP/tests")" -ge 2
           test "$(grep -c '^--- PASS: TestSignalStateSubscriptionHistory' "$RUNNER_TEMP/tests")" -ge 1
       - name: Remove PostgreSQL 19
         if: >-
