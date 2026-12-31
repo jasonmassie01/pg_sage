@@ -9,5 +9,5 @@ func buildPlanSummary(raw []byte) string      { return inspectPlan(raw).summary(
 func hasDiskSpill(raw []byte) bool            { return len(inspectPlan(raw).spills) > 0 }
 
 func hasDiskSpillForNode(kind string, raw []byte) bool {
-	return slices.Contains(inspectPlan(raw).spills, kind)
+	return kind == "Sort" && slices.Contains(inspectPlan(raw).spills, kind)
 }
