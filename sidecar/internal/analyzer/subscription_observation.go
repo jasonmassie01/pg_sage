@@ -100,6 +100,10 @@ func (e *RuleExtras) compareSubscriptions(cur *collector.Snapshot,
 		if s.ReadAt != nil {
 			at = *s.ReadAt
 		}
+		// A late row projection cannot make an older inventory current.
+		if start := cur.SubscriptionsReadAt; start != nil && start.Before(at) {
+			at = *start
+		}
 		if known && !at.Truncate(time.Microsecond).After(last.At) {
 			p.loadErr = fmt.Errorf("stale subscription reading for %s", key)
 			return

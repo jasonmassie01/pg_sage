@@ -32,10 +32,14 @@ func TestSignalInventorySourceClock(t *testing.T) {
 		t.Fatalf("empty read lacks a subscriber timestamp: %v", rows.Err())
 	}
 	raw, err := rows.Values()
-	if err != nil || len(raw) != 15 {
+	if err != nil || len(raw) != 16 {
 		t.Fatalf("expected one inventory clock row: %d %v", len(raw), err)
 	}
 	stamp, ok := raw[8].(time.Time)
+	start, valid := raw[15].(time.Time)
+	if !valid || start.Before(before) || stamp.Before(start) {
+		t.Fatalf("expected inventory start between %v and %v, got %v", before, stamp, start)
+	}
 	if raw[0] != uint32(0) || !ok || stamp.Before(before) || rows.Next() || rows.Err() != nil {
 		t.Fatalf("bad empty marker or catalog time: %v %v %v", raw[0], stamp, rows.Err())
 	}

@@ -18,6 +18,9 @@ type SubscriptionInfo struct {
 	Enabled bool   `json:"enabled"`
 	// ReadAt is the subscriber clock at the time of this row's observation.
 	ReadAt *time.Time `json:"read_at,omitempty"`
+	// The statement start orders inventories even if a worker changes
+	// its live receipt while this statement is running.
+	inventoryAt *time.Time
 	// WorkerPID is the apply worker's pid; nil when no worker runs.
 	WorkerPID          *int32     `json:"worker_pid,omitempty"`
 	ReceivedLSN        *string    `json:"received_lsn,omitempty"`
@@ -46,7 +49,7 @@ const subscriptionsSelect = sageTag + `
 SELECT coalesce(sub.oid,0::oid), coalesce(sub.subname,''), coalesce(sub.subenabled,false),
        w.pid, w.received_lsn::text,
        w.latest_end_lsn::text, w.latest_end_time, w.last_msg_receipt_time,
-       observation.read_at`
+       clock_timestamp() AS read_at`
 
 const subscriptionsFrom = `
   FROM (SELECT statement_timestamp() AS read_at) observation
@@ -96,8 +99,8 @@ func subscriptionCatalogSQL(version int) string {
 		stats = ", ss.apply_error_count, " + syncCols + subscriptionsConflicts
 		join = subscriptionsStatsJoin
 	}
-	return subscriptionsSelect + stats + subscriptionsFrom + worker +
-		subscriptionsWorkerEnd + join + "\n ORDER BY sub.subname"
+	return subscriptionsSelect + stats + ", observation.read_at AS inventory_at" +
+		subscriptionsFrom + worker + subscriptionsWorkerEnd + join + "\n ORDER BY sub.subname"
 }
 
 // The outer join preserves the source time on an empty catalog. OID zero
@@ -107,10 +110,10 @@ func (c *Collector) subscriptionSnapshot(ctx context.Context, s *Snapshot) error
 	if err != nil {
 		return err
 	}
-	if len(rows) == 0 || rows[0].ReadAt == nil {
+	if len(rows) == 0 || rows[0].ReadAt == nil || rows[0].inventoryAt == nil {
 		return fmt.Errorf("subscriptions: no subscriber timestamp")
 	}
-	s.SubscriptionsReadAt = rows[0].ReadAt
+	s.SubscriptionsReadAt = rows[0].inventoryAt
 	if len(rows) == 1 && rows[0].OID == 0 {
 		rows = rows[:0]
 	}
@@ -179,7 +182,7 @@ func scanSubscriptionPage(rows pgx.Rows, subs []SubscriptionInfo) ([]Subscriptio
 		if err := rows.Scan(&s.OID, &s.Name, &s.Enabled, &s.WorkerPID, &s.ReceivedLSN,
 			&s.LatestEndLSN, &s.LatestEndTime, &s.LastMsgReceiptTime, &s.ReadAt,
 			&s.ApplyErrorCount, &s.SyncErrorCount, &s.SyncTableErrorCount, &s.SyncSeqErrorCount,
-			&s.StatsReset, &s.Conflicts); err != nil {
+			&s.StatsReset, &s.Conflicts, &s.inventoryAt); err != nil {
 			return nil, err
 		}
 		subs = append(subs, s)
