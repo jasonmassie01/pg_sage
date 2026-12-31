@@ -2,6 +2,7 @@ package freeze
 
 import (
 	"fmt"
+	"math"
 	"strings"
 )
 
@@ -97,7 +98,8 @@ func validateResponseInput(input ResponseInput) error {
 			return err
 		}
 	}
-	if input.DeadTupleRatio < 0 || input.DeadTupleRatio > 1 ||
+	if math.IsNaN(input.BloatRatio) || math.IsNaN(input.DeadTupleRatio) ||
+		input.DeadTupleRatio < 0 || input.DeadTupleRatio > 1 ||
 		input.BloatRatio < 0 || input.BloatRatio > 1 {
 		return fmt.Errorf("freeze ratios must be within zero and one")
 	}
@@ -141,16 +143,31 @@ func freezeSQL(input ResponseInput) string {
 }
 
 func bloatResponse(input ResponseInput) Response {
-	response := Response{Evidence: responseEvidence(input)}
-	if input.PGRepackAvailable {
-		response.Kind = ResponsePlanRepack
-		response.Plan = "Plan pg_repack --table=" + input.Schema + "." + input.Table +
-			" after disk and lock-window validation"
-		return response
+	table := quoteIdent(input.Schema) + "." + quoteIdent(input.Table)
+	source, check := "unverified estimate", "verify with pgstattuple_approx if available"
+	switch input.BloatSource {
+	case BloatSourceEstimate:
+		source = "catalog estimate"
+	case BloatSourcePgstattuple:
+		source, check = "pgstattuple_approx", "recheck free space and dead rows"
 	}
-	response.Kind = ResponseParkBloat
-	response.Plan = "Park bloat remediation until an online rebuild provider is available"
-	return response
+	plan := fmt.Sprintf("%s may have %.3g%% excess heap space (%s). ", table,
+		input.BloatRatio*100, source)
+	if input.DeadTupleRatio >= 0.10 {
+		plan += "Check whether autovacuum is keeping up. "
+	}
+	plan += "After routine VACUUM, " + check + ". Skip a rebuild if writes will reuse " +
+		"the space. Only rebuild for a lasting disk or scan cost. "
+	kind := ResponseParkBloat
+	if input.PGRepackAvailable {
+		kind = ResponsePlanRepack
+		plan += "Before pg_repack, check disk for a table and index copy, old snapshots, " +
+			"write load and the final lock window."
+	} else {
+		plan += "pg_repack is unavailable. On PostgreSQL 19, assess native REPACK " +
+			"separately for eligibility, disk space and final lock risk."
+	}
+	return Response{Kind: kind, Plan: plan, Evidence: responseEvidence(input)}
 }
 
 func responseEvidence(input ResponseInput) map[string]any {

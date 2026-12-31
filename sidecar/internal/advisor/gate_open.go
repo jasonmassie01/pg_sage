@@ -150,9 +150,5 @@ func openGateFrom(ctx context.Context) openGate {
 // qualifiesForBloat is the bloat advisor's floor: at least 1000 rows and
 // at least 10% of them dead.
 func qualifiesForBloat(t collector.TableStats) bool {
-	total := t.NLiveTup + t.NDeadTup
-	if total < 1000 {
-		return false
-	}
-	return float64(t.NDeadTup)/float64(max(total, 1)) >= 0.10
+	return validBloatCounts(t) && t.DeadShareBase() >= 1000 && deadRatio(t) >= 0.10
 }
