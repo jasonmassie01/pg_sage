@@ -1,0 +1,113 @@
+name: Fleet mornings
+on:
+  push:
+    branches: [codex/fleet-morning-ci-1231]
+
+jobs:
+  fleet:
+    name: fleet (${{ matrix.pg }})
+    timeout-minutes: 35
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ["17"]
+    services:
+      postgres:
+        image: ${{ matrix.pg != '19' && format(
+          'ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg{0}-r2', matrix.pg) || '' }}
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+          PGDATA: /pg-sage-ci/data
+        options: >-
+          --tmpfs /pg-sage-ci:rw,size=3g
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+      # ci-12: a second server, from the same image, that only the tests
+      # measuring cluster-wide state use, one at a time (testdb.Exclusive).
+      postgres-exclusive:
+        image: ${{ matrix.pg != '19' && format(
+          'ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg{0}-r2', matrix.pg) || '' }}
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5433:5432
+    env:
+      SAGE_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+      SAGE_TEST_EXCLUSIVE_URL: postgres://postgres:postgres@127.0.0.1:5433/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+
+      - name: Check the PostgreSQL server (CI image)
+        if: matrix.pg != '19'
+        run: |
+          scripts/ci/verify-test-postgres.sh ${{ job.services.postgres.id }} ${{ matrix.pg }}
+          scripts/ci/verify-test-postgres.sh ${{ job.services.postgres-exclusive.id }} ${{ matrix.pg }}
+
+      - name: Start and verify PostgreSQL 19
+        id: pg19
+        if: matrix.pg == '19'
+        run: node scripts/ci/pg19/servers.mjs start
+
+      - name: Exercise daily fleet wording
+        working-directory: sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          rc=0
+          go test -race -cover -count=1 -v -timeout 120s \
+            -run '^Test(FleetNote|RollupTextHasOneSectionPerDatabase)' \
+            ./internal/briefing > "$RUNNER_TEMP/tests" 2>&1 || rc=$?
+          grep -E '(^ *--- |^ok|^FAIL|^coverage:|fleet_note.*go:[0-9]+:)' \
+            "$RUNNER_TEMP/tests" || true
+          if grep -Eq 'SKIP|TODO|PENDING' "$RUNNER_TEMP/tests"; then exit 1; fi
+          test "$rc" -eq 0
+          test "$(grep -c '^--- PASS: TestFleetNote' "$RUNNER_TEMP/tests")" -ge 3
+      - uses: actions/setup-node@v4
+        if: always()
+        with:
+          node-version: '22'
+      - name: Check the two fleet views
+        if: always()
+        working-directory: sidecar/web
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npx vitest run src/components/FleetMorning.test.jsx \
+            src/pages/fleet/FleetOverview.hero.test.jsx --reporter=verbose
+      - name: Remove PostgreSQL 19
+        if: >-
+          always() && steps.promote.outputs.skip != 'true' &&
+          matrix.pg == '19' && steps.pg19.outputs.pair != ''
+        env:
+          PG19_PAIR: ${{ steps.pg19.outputs.pair }}
+        run: node scripts/ci/pg19/servers.mjs stop
