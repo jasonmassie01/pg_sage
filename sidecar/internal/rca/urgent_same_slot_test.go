@@ -28,7 +28,8 @@ func TestUrgentSlotOneIncident(t *testing.T) {
 			e.dedup(&inc)
 		}
 		open := e.ActiveIncidents()
-		if len(open) != 1 || len(open[0].AffectedObjects) != 1 || open[0].AffectedObjects[0] != "slot:billing" {
+		if len(open) != 1 || len(open[0].AffectedObjects) != 1 ||
+			open[0].AffectedObjects[0] != "slot:billing" {
 			t.Fatalf("log first=%t should have one named incident, got %d", logFirst, len(open))
 		}
 		_, s := w.group([]backlogSample{{}}, at.Add(time.Second))
