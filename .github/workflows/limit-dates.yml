@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ["17"]
+        pg: ["14","15","16","17","18","19"]
     services:
       postgres:
         image: ${{ matrix.pg != '19' && format(
@@ -82,16 +82,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          re='^Test(LimitDatesMissingOrZero|Evaluate_SequenceHorizonBoundaries)'
+          re='^Test(LimitDates|Wraparound_|Gate_|Evaluate_|MXMembers_FindingCarries'
+          re+='|BuildSamples_|Counter(BoundedBy|AtLimit)|Regression_DescendingSequence)'
           rc=0
           go test -race -cover -count=1 -v -timeout 240s -run "$re" \
-            ./internal/runway \
+            ./internal/runway ./internal/sre/probes ./internal/sre/causal ./internal/analyzer \
             > "$RUNNER_TEMP/tests" 2>&1 || rc=$?
-          grep -E '(^ *--- |^ok|^FAIL|^coverage:|(sequence_direction|limit_dates).*go:[0-9]+:)' \
+          grep -E '(^ *--- |^ok|^FAIL|^coverage:|(age_cause|age_limits|limit_dates).*go:[0-9]+:)' \
             "$RUNNER_TEMP/tests" || true
           if grep -Eq 'SKIP|TODO|PENDING' "$RUNNER_TEMP/tests"; then exit 1; fi
           test "$rc" -eq 0
-          test "$(grep -c '^--- PASS: TestLimitDates' "$RUNNER_TEMP/tests")" -eq 1
+          test "$(grep -c '^--- PASS: TestLimitDates' "$RUNNER_TEMP/tests")" -ge 17
+          test "$(grep -c '^--- PASS: TestWraparound_' "$RUNNER_TEMP/tests")" -ge 18
       - name: Remove PostgreSQL 19
         if: >-
           always() && steps.promote.outputs.skip != 'true' &&
