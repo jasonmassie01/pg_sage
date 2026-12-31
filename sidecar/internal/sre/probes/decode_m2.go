@@ -95,22 +95,16 @@ func ConnectionGroups(res Result) ([]ConnGroup, error) {
 
 // Slots decodes a replication_slots result.
 func Slots(res Result) ([]Slot, error) {
-	rows, err := rowsFor(res, ReplicationSlots)
-	if err != nil || len(rows) == 0 {
-		return nil, err
-	}
-	out := make([]Slot, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, Slot{Name: strField(r, "slot_name"),
+	return decodeRows(res, ReplicationSlots, func(r Row) (Slot, error) {
+		return Slot{Name: strField(r, "slot_name"),
 			Type: strField(r, "slot_type"), Active: boolField(r, "active"),
 			WALStatus:     strField(r, "wal_status"),
 			RetainedBytes: floatField(r, "retained_bytes"),
 			WALPosition:   floatField(r, "wal_position_bytes"),
 			SafeWALSize:   floatField(r, "safe_wal_size"),
 			Database:      strField(r, "database"),
-			InactiveSince: timeField(r, "inactive_since"), Identity: IdentityOf(r)})
-	}
-	return out, nil
+			InactiveSince: timeField(r, "inactive_since"), Identity: IdentityOf(r)}, nil
+	})
 }
 
 // WALStats decodes the WAL volume of a wal_checkpoint result. A result
