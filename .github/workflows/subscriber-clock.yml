@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ["17"]
+        pg: ["14","15","16","17","18","19"]
     services:
       postgres:
         image: ${{ matrix.pg != '19' && format(
@@ -82,7 +82,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          re='^Test(SubscriptionObservationTime|SignalInventorySourceClock|SignalStateSubscriptionHistory|SubscriptionRouteReadOrder)'
+          re='^Test(SubscriptionObservationTime|SignalInventorySourceClock|SignalStateSubscriptionHistory|SubscriptionRouteReadOrder|SignalPG19SubscriptionCapacity|SignalPG19SubscriptionFutureClock|SignalStateSubscriptionReadClock|SubscriptionRouteNoClockOnEmpty)'
           rc=0
           go test -race -cover -count=1 -v -timeout 240s -run "$re" \
             ./internal/collector ./internal/analyzer \
