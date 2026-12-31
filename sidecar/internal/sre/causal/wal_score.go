@@ -164,27 +164,8 @@ func scoreArchiver(w walEvidence) Hypothesis {
 
 func scoreWriteSurge(r walRate) Hypothesis {
 	h := newHypothesis(WriteSurge, "WAL volume")
-	if !r.known {
-		return h
-	}
-	avgKnown := probes.Known(r.avg) && r.avg > 0
-	switch {
-	case r.rate >= surgeMinRate && (!avgKnown || r.rate >= surgeRatio*r.avg):
-		text := rateText(r)
-		if avgKnown {
-			text += fmt.Sprintf(", %s times its average of %s bytes/s since the "+
-				"statistics reset", probes.FormatValue(math.Round(r.rate/r.avg)),
-				probes.FormatValue(math.Round(r.avg)))
-		}
-		h.add(0.5, r.ev, text)
-		if avgKnown && r.rate >= strongSurgeRatio*r.avg {
-			h.add(0.2, r.ev, "that is at least 10 times its long-run rate")
-		}
-	case avgKnown && r.rate < calmRatio*r.avg:
-		h.contradict(r.ev, rateText(r)+fmt.Sprintf(", within 1.5 times its average of "+
-			"%s bytes/s", probes.FormatValue(math.Round(r.avg))))
-	case !avgKnown && r.rate < surgeMinRate:
-		h.contradict(r.ev, rateText(r)+", under the surge floor of 4194304 bytes/s")
+	if r.known {
+		burstScore(&h, r.ev, r.rate, r.span, r.avg)
 	}
 	return h
 }
