@@ -1,0 +1,46 @@
+package analyzer
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// One transaction on an existing disposable publisher/subscriber pair. The
+// replica takes real time to apply all the rows. Its sequence is visible to
+// observers before the commit and proves continuing useful work.
+func TestPageLargeApply(t *testing.T) {
+	f := newSubscriberFixture(t)
+	mustExec(t, f.sub, "CREATE SEQUENCE astra_applied")
+	mustExec(t, f.sub, `CREATE FUNCTION astra_apply() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+ IF nextval('astra_applied') % 1000 = 0 THEN PERFORM pg_sleep(0.30); END IF;
+ RETURN NEW;
+ END $$`)
+	mustExec(t, f.sub, `CREATE TRIGGER astra_apply BEFORE INSERT ON m13_t
+ FOR EACH ROW EXECUTE FUNCTION astra_apply()`)
+	mustExec(t, f.sub, "ALTER TABLE m13_t ENABLE REPLICA TRIGGER astra_apply")
+	mustExec(t, f.pub, "INSERT INTO m13_t SELECT generate_series(2,200001)")
+	waitFor(t, f.sub, "apply started", "SELECT last_value >= 1000 FROM astra_applied")
+	marker := filepath.Join(os.Getenv("RUNNER_TEMP"), "astra-applying")
+	if err := os.WriteFile(marker, []byte("ready"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	prev := 0
+	for i := 0; i < 4; i++ {
+		var n int
+		row := f.sub.QueryRow(t.Context(), "SELECT last_value FROM astra_applied")
+		if err := row.Scan(&n); err != nil {
+			t.Fatalf("observe applying rows: %T", err)
+		}
+		t.Logf("EVIDENCE active rows %d", n)
+		if n <= prev || n >= 200000 {
+			t.Fatal("missing live apply progress")
+		}
+		prev = n
+		time.Sleep(12 * time.Second)
+	}
+	waitFor(t, f.sub, "all rows committed", "SELECT count(*)=200001 FROM m13_t")
+	t.Log("EVIDENCE committed all rows")
+}

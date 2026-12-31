@@ -1,0 +1,64 @@
+package rca
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestPageHealthyLargeTransaction(t *testing.T) {
+	x := newProbe(t)
+	marker := filepath.Join(os.Getenv("RUNNER_TEMP"), "astra-applying")
+	deadline := time.Now().Add(100 * time.Second)
+	for {
+		_, err := os.Stat(marker)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) || time.Now().After(deadline) {
+			t.Fatal("publisher not ready")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	start := fillBacklog(t, x.pool)
+	x.sink.resetClock(start, 0)
+	var w BacklogWatch
+	var pages []pageArrival
+	for i := 0; i < 3; i++ {
+		if i > 0 {
+			time.Sleep(15 * time.Second)
+		}
+		if _, err := x.pool.Exec(t.Context(), "INSERT INTO astra_backlog VALUES ($1)", i); err != nil {
+			t.Fatalf("advance WAL: %T", err)
+		}
+		logApplyReading(t, x)
+		pages = x.poll(t, &w, true)
+		t.Logf("EVIDENCE page count %d at %s", len(pages), time.Since(start))
+	}
+	if len(pages) != 0 {
+		t.Fatal("healthy large apply raised a false page")
+	}
+}
+
+func logApplyReading(t *testing.T, x pageTrial) {
+	const query = `SELECT s.active,s.confirmed_flush_lsn::text,
+ pg_wal_lsn_diff(pg_current_wal_lsn(),s.restart_lsn)::bigint,
+ coalesce(r.sent_lsn::text,''),coalesce(r.write_lsn::text,''),
+ coalesce(r.flush_lsn::text,''),coalesce(r.replay_lsn::text,''),
+ coalesce(extract(epoch from now()-r.reply_time)::int,-1)
+ FROM pg_replication_slots s LEFT JOIN pg_stat_replication r ON r.pid=s.active_pid
+ WHERE s.slot_name LIKE 'm13_slot_%'`
+	var active bool
+	var confirmed, sent, write, flush, replay string
+	var retained int64
+	var age int
+	err := x.pool.QueryRow(t.Context(), query).Scan(&active, &confirmed, &retained, &sent, &write,
+		&flush, &replay, &age)
+	if err != nil || !active || retained < 1<<30 {
+		t.Fatalf("expected active logical reader with 1 GiB retained: %T %t %d", err, active, retained)
+	}
+	t.Logf("EVIDENCE slot %s retained %d sent %s write %s flush %s replay %s reply %ds",
+		confirmed, retained, sent, write, flush, replay, age)
+}

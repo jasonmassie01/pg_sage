@@ -1,0 +1,116 @@
+name: On-call checks
+on:
+  push:
+    branches: [codex/advice-page-checks-1231]
+
+jobs:
+  oncall:
+    name: oncall (${{ matrix.pg }})
+    timeout-minutes: 35
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ["17"]
+    services:
+      postgres:
+        image: ${{ matrix.pg != '19' && format(
+          'ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg{0}-r2', matrix.pg) || '' }}
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+          PGDATA: /pg-sage-ci/data
+        options: >-
+          --tmpfs /pg-sage-ci:rw,size=3g
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+      # ci-12: a second server, from the same image, that only the tests
+      # measuring cluster-wide state use, one at a time (testdb.Exclusive).
+      postgres-exclusive:
+        image: ${{ matrix.pg != '19' && format(
+          'ghcr.io/jasonmassie01/pg_sage-ci-pgvector:0.8.2-pg{0}-r2', matrix.pg) || '' }}
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5433:5432
+    env:
+      SAGE_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+      SAGE_TEST_EXCLUSIVE_URL: postgres://postgres:postgres@127.0.0.1:5433/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+
+      - name: Check the PostgreSQL server (CI image)
+        if: matrix.pg != '19'
+        run: |
+          scripts/ci/verify-test-postgres.sh ${{ job.services.postgres.id }} ${{ matrix.pg }}
+          scripts/ci/verify-test-postgres.sh ${{ job.services.postgres-exclusive.id }} ${{ matrix.pg }}
+
+      - name: Start and verify PostgreSQL 19
+        id: pg19
+        if: matrix.pg == '19'
+        run: node scripts/ci/pg19/servers.mjs start
+
+      - name: Observe healthy apply and true stall
+        shell: bash
+        run: |
+          set -euo pipefail
+          kit=scripts/ci/observations
+          for f in g5_pages_test g5_inputs_test live_page_test apply_watch_test; do
+            cp "$kit/$f.go.txt" "sidecar/internal/rca/$f.go"
+          done
+          cp "$kit/live_work.go.txt" sidecar/internal/collector/live_work.go
+          cp "$kit/apply_test.go.txt" sidecar/internal/analyzer/apply_test.go
+          cd sidecar
+          run() {
+            local f=$RUNNER_TEMP/$1 rc=0
+            shift
+            go test -cover -count=1 -tags=integration -v -timeout 5m "$@" > "$f" 2>&1 || rc=$?
+            grep -E '(^ *--- |^ok|^FAIL|^coverage:|EVIDENCE |LIVE_G5 |^panic: test timed out)' \
+              "$f" | cut -c1-200 || true
+            grep -E '^[^ ]+\.go:[0-9]+:' "$f" | cut -c1-160 || true
+            if grep -Eq 'SKIP|TODO|PENDING' "$f"; then return 1; fi
+            return "$rc"
+          }
+          both='^TestPage(HealthyLargeTransaction|LargeApply)$'
+          rc=0
+          run healthy -run "$both" ./internal/analyzer ./internal/rca || rc=1
+          run stalled -run '^TestHostedSlotPage$' ./internal/rca || rc=1
+          test "$(grep -c 'EVIDENCE active rows' "$RUNNER_TEMP/healthy")" -eq 4
+          grep -q 'EVIDENCE committed all rows' "$RUNNER_TEMP/healthy"
+          test "$(grep -c 'EVIDENCE slot ' "$RUNNER_TEMP/healthy")" -eq 3
+          grep -q '^--- PASS: TestHostedSlotPage' "$RUNNER_TEMP/stalled"
+          exit "$rc"
+      - name: Remove PostgreSQL 19
+        if: >-
+          always() && steps.promote.outputs.skip != 'true' &&
+          matrix.pg == '19' && steps.pg19.outputs.pair != ''
+        env:
+          PG19_PAIR: ${{ steps.pg19.outputs.pair }}
+        run: node scripts/ci/pg19/servers.mjs stop

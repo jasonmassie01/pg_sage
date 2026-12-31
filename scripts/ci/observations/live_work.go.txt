@@ -1,0 +1,8 @@
+package collector
+
+import "context"
+
+// Hosted fixture bridge to the regular collector. No injection of history.
+func (c *Collector) SampleLongWork(ctx context.Context, s *Snapshot) {
+	c.readLongWork(ctx, &s.System)
+}

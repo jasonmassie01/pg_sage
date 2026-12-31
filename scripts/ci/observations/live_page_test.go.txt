@@ -1,0 +1,182 @@
+package rca
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pg-sage/sidecar/internal/collector"
+	"github.com/pg-sage/sidecar/internal/config"
+)
+
+// One disposable PG17 service created by this job. No external destinations.
+func newProbe(t *testing.T) pageTrial {
+	t.Helper()
+	pool, _ := lifecycleDB(t)
+	eng, db := lifecycleEngine(t, pool)
+	d, s, r := pageRoute(t, db)
+	eng.WithDatabaseName(db)
+	eng.WithDispatcher(d)
+	r.resetClock(time.Now(), 0)
+	return pageTrial{engine: eng, pool: pool, store: s, sink: r}
+}
+
+func (x pageTrial) poll(t *testing.T, w *BacklogWatch, owner bool) []pageArrival {
+	t.Helper()
+	q, s, err := w.Check(t.Context(), x.pool, owner)
+	if err != nil {
+		t.Fatalf("live probe: %T", err)
+	}
+	if err := x.engine.RecordBacklog(t.Context(), x.pool, q, s, owner); err != nil {
+		t.Fatalf("persist page: %T", err)
+	}
+	return x.receipts(t)
+}
+
+func checkPage(t *testing.T, got []pageArrival, terms ...string) time.Duration {
+	t.Helper()
+	if len(got) != 1 || !got[0].DatabaseOK || got[0].Type != "incident_detected" {
+		t.Fatalf("expected one routed opening, got %d messages", len(got))
+	}
+	for _, term := range terms {
+		if !strings.Contains(got[0].Body, term) {
+			t.Fatalf("missing evidence or remedy %q", term)
+		}
+	}
+	delay := time.Duration(got[0].AtNS)
+	if delay < 0 || delay >= time.Minute {
+		t.Fatalf("outside one minute: %v", delay)
+	}
+	return delay
+}
+
+func TestHostedQueryPage(t *testing.T) {
+	x := newProbe(t)
+	cfg := config.DefaultConfig()
+	cfg.Runaway.Enabled = true
+	cfg.Runaway.Policies = []config.RunawayPolicy{{MaxDurationMinutes: 1}}
+	w := BacklogWatch{Config: cfg}
+	c := collector.New(x.pool, cfg, 170000, x.sink.diagnostics)
+	pid, started := startReport(t, x.pool)
+	x.sink.resetClock(started.Add(time.Minute), 0)
+	for _, age := range []time.Duration{45, 64, 79} {
+		time.Sleep(time.Until(started.Add(age * time.Second)))
+		s := quietSnapshot()
+		c.SampleLongWork(t.Context(), s)
+		if !s.System.LongWorkKnown {
+			t.Fatal("collector could not measure current activity")
+		}
+		w.Snapshot = s
+		got := x.poll(t, &w, false)
+		if age < 60 {
+			if len(got) != 0 {
+				t.Fatal("early alert")
+			}
+			continue
+		}
+		delay := checkPage(t, got, fmt.Sprintf("Process %d", pid), "session", "wait state")
+		t.Logf("LIVE_G5 query age %ds, one opening at %s after qualifying", age, delay)
+	}
+}
+
+func startReport(t *testing.T, pool *pgxpool.Pool) (uint32, time.Time) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 95*time.Second)
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		cancel()
+		t.Fatalf("start generated report: %T", err)
+	}
+	pid := conn.Conn().PgConn().PID()
+	done := make(chan error, 1)
+	go func() {
+		defer conn.Release()
+		_, err := conn.Exec(ctx, "SELECT sum((i%151)::int) FROM "+
+			"(SELECT generate_series(1::bigint,50000000000::bigint) AS i) AS generated")
+		done <- err
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("generated report did not end on cancellation: %T", err)
+		}
+	})
+	for j := 0; j < 50; j++ {
+		var started time.Time
+		err := pool.QueryRow(ctx, "SELECT query_start FROM pg_stat_activity "+
+			"WHERE pid=$1 AND state='active'", int(pid)).Scan(&started)
+		if err == nil {
+			return pid, started
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("observe generated report: %T", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("generated report never became visible")
+	return 0, time.Time{}
+}
+
+func TestHostedSlotPage(t *testing.T) {
+	x := newProbe(t)
+	slot := "astra_unread_feed"
+	ctx := t.Context()
+	_, err := x.pool.Exec(ctx, "SELECT pg_create_physical_replication_slot($1,true)", slot)
+	if err != nil {
+		t.Fatalf("create fixture slot: %T", err)
+	}
+	t.Cleanup(func() {
+		_, err := x.pool.Exec(context.Background(), "SELECT pg_drop_replication_slot($1)", slot)
+		if err != nil {
+			t.Errorf("remove fixture slot: %T", err)
+		}
+	})
+	stamp := fillBacklog(t, x.pool)
+	x.sink.resetClock(stamp, 0)
+	var w BacklogWatch
+	if got := x.poll(t, &w, true); len(got) != 0 {
+		t.Fatal("one position alone cannot establish a stall")
+	}
+	for i := 1; i <= 2; i++ {
+		time.Sleep(15 * time.Second)
+		if _, err := x.pool.Exec(ctx, "INSERT INTO astra_backlog VALUES ($1)", i); err != nil {
+			t.Fatalf("advance WAL: %T", err)
+		}
+		delay := checkPage(t, x.poll(t, &w, true), slot, "WAL", "consumer")
+		t.Logf("LIVE_G5 slot follow-up %d, one opening at %s after starting WAL generation", i, delay)
+	}
+}
+
+func fillBacklog(t *testing.T, pool *pgxpool.Pool) time.Time {
+	t.Helper()
+	ctx := t.Context()
+	var segment int64
+	const sizeSQL = "SELECT pg_size_bytes(current_setting('wal_segment_size'))"
+	err := pool.QueryRow(ctx, sizeSQL).Scan(&segment)
+	if err != nil || segment != 16<<20 {
+		t.Fatal("requires standard WAL segments")
+	}
+	if _, err := pool.Exec(ctx, "CREATE TABLE astra_backlog(n int)"); err != nil {
+		t.Fatalf("fixture table: %T", err)
+	}
+	t.Cleanup(func() {
+		if _, err := pool.Exec(context.Background(), "DROP TABLE astra_backlog"); err != nil {
+			t.Errorf("remove fixture table: %T", err)
+		}
+	})
+	start := time.Now()
+	for i := 0; i < 66; i++ {
+		if _, err := pool.Exec(ctx, "INSERT INTO astra_backlog VALUES ($1)", i); err != nil {
+			t.Fatalf("write generated row: %T", err)
+		}
+		if _, err := pool.Exec(ctx, "SELECT pg_switch_wal()"); err != nil {
+			t.Fatalf("advance to next WAL segment: %T", err)
+		}
+	}
+	return start
+}
