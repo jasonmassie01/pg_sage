@@ -39,7 +39,8 @@ const backlogSQL = `/* pg_sage */ WITH work AS (
    CASE WHEN s.wal_status NOT IN ('lost','unreserved') THEN
      coalesce(s.confirmed_flush_lsn, r.flush_lsn,
        CASE WHEN NOT s.active THEN s.restart_lsn END)::text END AS pos,
-   pg_wal_lsn_diff(pg_current_wal_lsn(), s.restart_lsn)::bigint AS retained
+   pg_wal_lsn_diff(pg_current_wal_lsn(), s.restart_lsn)::bigint AS retained,
+   coalesce(s.wal_status::text,'') AS status, s.active
  FROM pg_catalog.pg_replication_slots s
  LEFT JOIN pg_catalog.pg_stat_replication r ON r.pid = s.active_pid
  WHERE $1::bool AND NOT pg_is_in_recovery() AND NOT s.temporary
@@ -48,21 +49,22 @@ const backlogSQL = `/* pg_sage */ WITH work AS (
 SELECT CASE WHEN EXISTS (SELECT FROM pg_catalog.pg_stat_activity
  WHERE datname = current_database() AND backend_type = 'client backend' AND state IS NULL)
  THEN -1 ELSE 0 END, 0::bigint, 0, '', '', CASE WHEN $1 AND NOT pg_is_in_recovery()
- THEN 0::bigint ELSE -1::bigint END, NULL::text, 0::bigint, false
+ THEN 0::bigint ELSE -1::bigint END, NULL::text, 0::bigint, false, ''::text, false
 UNION ALL (SELECT pid, started, seconds, '', '', 0, application_name, statement_id,
- waiting OR EXISTS (SELECT FROM blockers b WHERE b.pid = work.pid)
+ waiting OR EXISTS (SELECT FROM blockers b WHERE b.pid = work.pid), '', false
  FROM work ORDER BY started, pid LIMIT 101)
-UNION ALL SELECT 0, 0, 0, slot, coalesce(pos,''), coalesce(retained,-1), NULL, 0, false
- FROM backlog`
+UNION ALL SELECT 0, 0, 0, slot, coalesce(pos,''), coalesce(retained,-1), NULL, 0, false,
+ status, active FROM backlog`
 
 type backlogSample struct {
-	pid, seconds      int
-	slot, position    string
-	started, retained int64
-	application       *string
-	queryID           int64
-	unknown           bool
-	at                time.Time
+	pid, seconds           int
+	slot, position, status string
+	active                 bool
+	started, retained      int64
+	application            *string
+	queryID                int64
+	unknown                bool
+	at                     time.Time
 }
 
 // BacklogWatch belongs to one database's polling loop.
@@ -146,10 +148,17 @@ func (w *BacklogWatch) observe(s backlogSample, now time.Time) (MeasuredProblem,
 	return q, slot
 }
 
+// CapacitySample timestamps a fresh cluster count independently of query history.
+type CapacitySample struct {
+	At       time.Time
+	Pressure *collector.SessionPressure
+}
+
 // BacklogBatch pairs the default observation for absent subjects with
 // individual measurements. Missing data must never count as a clean poll.
 type BacklogBatch struct {
 	MeasuredProblem
+	Capacity  CapacitySample
 	bySubject map[string]MeasuredProblem
 }
 
@@ -218,7 +227,7 @@ func readBacklog(ctx context.Context, pool *pgxpool.Pool, owner bool) ([]backlog
 	for rows.Next() {
 		var s backlogSample
 		if err := rows.Scan(&s.pid, &s.started, &s.seconds, &s.slot, &s.position,
-			&s.retained, &s.application, &s.queryID, &s.unknown); err != nil {
+			&s.retained, &s.application, &s.queryID, &s.unknown, &s.status, &s.active); err != nil {
 			return nil, err
 		}
 		samples = append(samples, s)
