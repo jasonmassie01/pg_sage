@@ -81,7 +81,7 @@ jobs:
         working-directory: sidecar
         run: |
           set -eo pipefail
-          re='^Test(WAL_(Invalid|Same|Series|Failover|Restart|Inactive|Write|Slow|Healthy|Counter|Single|Keeping|Slot|Positions)|Replication_(Replay|Lag|Send|Flush|Keeping|Worst)|Checkpoint_(Under|Forced|Burst|Volume|Counter|Quiet)|DiskWAL_(Growth|Pure|Surge|Slot|Decoys))'
+          re='^Test(WAL_(Missing|Invalid|Same|Series|Failover|Restart|Inactive|Write|Slow|Healthy|Counter|Single|Keeping|Slot|Positions)|Replication_(Replay|Lag|Send|Flush|Keeping|Worst)|Checkpoint_(Under|Forced|Burst|Volume|Counter|Quiet)|DiskWAL_(Growth|Pure|Surge|Slot|Decoys))'
           status=0
           go test -cover -count=1 -race -timeout 180s -v -run "$re" \
             ./internal/sre/causal 2>&1 | tee "$RUNNER_TEMP/wal.log" || status=$?
