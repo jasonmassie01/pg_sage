@@ -74,3 +74,26 @@ func TestWAL_SeriesRetainsOrderAndMissingEvidence(t *testing.T) {
 		t.Errorf("unexpected order or evidence: %+v, %+v, %+v", w, missing, gaps)
 	}
 }
+
+// A missing clock is not an observation centuries before the next sample.
+func TestWAL_MissingAndOverflowingIntervals(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		start, end time.Time
+		count      float64
+		reason     string
+	}{
+		{time.Time{}, t0, 2, "samples_out_of_order"},
+		{t0, time.Time{}, 2, "samples_out_of_order"},
+		{t0, t0, 2, "samples_out_of_order"},
+		{t0, t0.Add(time.Nanosecond), math.MaxFloat64, "wal_bytes_unknown"},
+	} {
+		w := walEvidence{n: 2, first: walObs("a", tc.start, 1, walReset),
+			last: walObs("b", tc.end, tc.count, walReset)}
+		rate, gaps := measureRate(w, false)
+		if rate.known || len(gaps) != 1 || gaps[0].Reason != tc.reason ||
+			gaps[0].ProbeID != probes.WALCheckpoint {
+			t.Errorf("got %+v with %+v, want missing %s", rate, gaps, tc.reason)
+		}
+	}
+}
