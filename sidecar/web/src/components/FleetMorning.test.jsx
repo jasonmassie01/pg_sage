@@ -89,3 +89,11 @@ it('shows an urgent lead even when the first row was quiet', () => {
   expect(screen.getByRole('alert')).toHaveTextContent('Check billing.')
   expect(screen.getByLabelText('Database status')).toHaveTextContent('2 databases need attention')
 })
+
+it.each(['not a timestamp', '2026-02-30T09:00:00Z', '0001-01-01T00:00:00Z'])(
+  'rejects a missing connection state with invalid collection time %s', value => {
+    const row = { name: 'billing', status: { collector_last_run: value } }
+    render(<HealthHero summary={summary} databases={[row, databases[1]]} />)
+    expect(screen.getByTestId('health-hero')).not.toHaveTextContent(clear)
+  },
+)
