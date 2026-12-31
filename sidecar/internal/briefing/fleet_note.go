@@ -30,7 +30,7 @@ func fleetMorning(parts []rollupPart) string {
 			c.NeedsYouLowerBound || c.HeldBackLowerBound
 		totals.Incomplete = totals.Incomplete || incomplete
 		if rank, why := morningReason(c, incomplete); rank > 0 {
-			if incomplete && rank > 4 {
+			if incomplete && rank != 1 {
 				why += " Checks incomplete."
 			}
 			review = append(review, morningItem{p.database, why, rank})
@@ -83,16 +83,25 @@ func morningReason(c DigestCounts, incomplete bool) (int, string) {
 		return 6, plural(c.RecoveryReview, "recovery needs review.", "recoveries need review.")
 	case c.Reverted > 0:
 		return 5, fmt.Sprintf("%d reverted. Check the outcome.", c.Reverted)
-	case incomplete:
-		return 4, "Checks incomplete. Find the missing results."
 	case c.NeedsYou > 0:
-		return 3, plural(c.NeedsYou, "item needs you.", "items need you.")
+		text := plural(c.NeedsYou, "item needs you.", "items need you.")
+		return 4, morningBound(text, c.NeedsYouLowerBound)
 	case c.Inconclusive > 0 || c.Pending > 0:
-		return 2, fmt.Sprintf("%d inconclusive, %d pending.", c.Inconclusive, c.Pending)
+		return 3, fmt.Sprintf("%d inconclusive, %d pending.", c.Inconclusive, c.Pending)
 	case c.HeldBack > 0:
-		return 1, fmt.Sprintf("%d held back. Check why.", c.HeldBack)
+		text := fmt.Sprintf("%d held back. Check why.", c.HeldBack)
+		return 2, morningBound(text, c.HeldBackLowerBound)
+	case incomplete:
+		return 1, "Checks incomplete. Find the missing results."
 	}
 	return 0, ""
+}
+
+func morningBound(text string, lower bool) string {
+	if lower {
+		return "at least " + text
+	}
+	return text
 }
 
 func morningTotals(c DigestCounts) string {
@@ -112,10 +121,7 @@ func morningTotals(c DigestCounts) string {
 			continue
 		}
 		text := fmt.Sprintf("%d %s", item.n, item.label)
-		if item.lower {
-			text = "at least " + text
-		}
-		pieces = append(pieces, text)
+		pieces = append(pieces, morningBound(text, item.lower))
 	}
 	return strings.Join(pieces, ", ")
 }

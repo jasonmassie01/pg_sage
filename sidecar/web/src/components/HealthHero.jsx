@@ -59,7 +59,9 @@ function evidenceGaps(summary, databases, stale) {
   }
   const total = summary.total_databases
   if (!total || summary.healthy + summary.degraded !== total ||
-    !Array.isArray(databases) || databases.length !== total) {
+    !Array.isArray(databases) || databases.length !== total ||
+    new Set(databases.map(db => db?.name)).size !== total ||
+    databases.some(db => typeof db?.name !== 'string' || !db.name.trim())) {
     gaps.push('The database count is incomplete.')
   } else if (!summary.degraded && !summary.total_critical && !summary.total_warning &&
     !summary.incidents_critical && !summary.incidents_warning &&
@@ -71,6 +73,7 @@ function evidenceGaps(summary, databases, stale) {
 
 function conflictsWithClear(s) {
   if (!s || s.connected === false || s.error) return true
+  if (s.connected !== true && !s.collector_last_run) return true
   return ['findings_warning', 'findings_critical', 'incidents_critical', 'incidents_warning']
     .some(key => s[key] !== undefined && s[key] !== 0) ||
     (s.collection_freshness !== undefined && s.collection_freshness !== 'fresh')
