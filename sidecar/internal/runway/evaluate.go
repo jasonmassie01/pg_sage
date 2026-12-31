@@ -134,13 +134,16 @@ func sequenceForecast(tr probes.RunwayTrend, in EvalInput, opts Options) (Runway
 	r := Runway{Category: CategorySequence, ObjectType: "sequence",
 		Identifier: tr.Subject, Kind: sre.TriggerSequence, Subject: "sequence " + tr.Subject}
 	last, edge := sequenceSeries(sq)
-	if found && probes.Known(sq.Increment) && sq.Increment != 0 &&
+	// A direction alone is not a fresh bound. Zero can be an explicit
+	// endpoint only on a nonempty range.
+	hasRange := found && probes.Known(edge) && (edge != 0 || sq.MaxValue > sq.MinValue)
+	if hasRange && probes.Known(sq.Increment) && sq.Increment != 0 &&
 		(edge != tr.Limit || last != tr.LastValue) {
 		return changedSequence(r, tr, opts.SequenceHorizon)
 	}
 	r.Detail = trendDetail(tr, opts.SequenceHorizon)
 	var date string
-	if found && edge > last && edge-last < math.Abs(sq.Increment) {
+	if hasRange && edge > last && edge-last < math.Abs(sq.Increment) {
 		r.Detail["seconds_to_limit"] = 0.0
 		r.Severity = SeverityCritical
 		date = "The next increment exceeds the range. Cached values may remain."
@@ -150,7 +153,7 @@ func sequenceForecast(tr probes.RunwayTrend, in EvalInput, opts Options) (Runway
 		}
 		date = limitDate(r.Detail, "projected_limit_at", "Limit", tr.LastAt, r.SecondsToLimit)
 	}
-	r.Title, r.Recommendation = sequenceWords(r, tr, sq, found, date)
+	r.Title, r.Recommendation = sequenceWords(r, tr, sq, hasRange, date)
 	return r, true
 }
 
@@ -260,15 +263,15 @@ func storageWords(r Runway, tr probes.RunwayTrend, source string) (string, strin
 }
 
 func sequenceWords(r Runway, tr probes.RunwayTrend, sq probes.SequenceRunway,
-	found bool, date string) (string, string) {
+	hasRange bool, date string) (string, string) {
 	verb, edge := "grows", "MAXVALUE"
-	if found && sq.Descending() {
+	if sq.Descending() {
 		verb, edge = "falls", "MINVALUE"
 		r.Detail["limit"], r.Detail["last_value"] = -tr.Limit, -tr.LastValue
 		r.Detail["direction"] = "descending"
 	}
 	next := "Check the current sequence range and column types before widening."
-	if _, bound := sequenceSeries(sq); found && bound == tr.Limit {
+	if _, bound := sequenceSeries(sq); hasRange && bound == tr.Limit {
 		r.Detail["binding_limit"] = sq.BindingLimit()
 		switch sq.BindingLimit() {
 		case probes.LimitColumnType:
