@@ -170,7 +170,7 @@ func (m *Monitor) Tick(ctx context.Context) (TickResult, error) {
 		problems = append(problems, m.reportScoped(ctx, &res, in, runways, evaluated,
 			scope, openErr == nil))
 		// PG19 switched member offsets to 64 bits. Its multixact age still matters.
-		scope.unknownMemberFormat = snap.XID == nil || !(snap.XID.ServerVersion >= 140000)
+		scope.unknownMemberFormat = snap.XID == nil
 		if scope.unknownMemberFormat || snap.XID.ServerVersion < 190000 {
 			res.MXMembers, err = m.tickMXMembers(ctx, scope)
 			problems = append(problems, err)
@@ -217,7 +217,11 @@ func (m *Monitor) read(ctx context.Context) (Snapshot, []error) {
 	}
 	if x, err := probes.XIDRunwayOf(run(probes.XIDRunwayProbe)); note(probes.XIDRunwayProbe,
 		err) {
-		s.XID = &x
+		if x.ServerVersion >= 140000 && x.ServerVersion < 200000 {
+			s.XID = &x
+		} else {
+			errs = append(errs, errors.New("freeze forecast needs a known PostgreSQL 14–19 version"))
+		}
 	}
 	if w, err := probes.WALRunwayOf(run(probes.WALRunwayProbe)); note(probes.WALRunwayProbe,
 		err) {

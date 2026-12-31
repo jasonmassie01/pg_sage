@@ -125,7 +125,7 @@ func ageWords(r Runway, p probes.RunwayTrend, g ageGate, basis string) (string, 
 		warning = "If freezing makes no progress, expect the warning at " + due + "."
 	}
 	fix := "Check the oldest tables for blocked vacuum and long transactions. " +
-		"Clear the blocker with its owner and verify that VACUUM advances the freeze age."
+		"Resolve blockers with their owners and verify that VACUUM lowers the XID age."
 	if p.Kind == probes.RunwayMXID {
 		fix = "Check the oldest multixact ages and long shared row locks. " +
 			"Let holders finish and verify that VACUUM advances relminmxid."

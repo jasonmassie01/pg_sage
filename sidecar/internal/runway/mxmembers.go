@@ -252,7 +252,7 @@ func mxTitle(e MXMemberEstimate, r MXMemberRunway, l mxLimits) string {
 	head := fmt.Sprintf("Multixact member space: about %s members in use (+/- %s)",
 		approxCount(e.Members), approxCount(e.StdErr))
 	if r.SecondsToSafe <= 0 {
-		return fmt.Sprintf("%s, past the aggressive-vacuum threshold (%s)", head,
+		return fmt.Sprintf("%s, may have reached the aggressive-vacuum threshold (%s)", head,
 			approxCount(l.safe))
 	}
 	when := (time.Duration(r.SecondsToSafe) * time.Second).Round(time.Minute)
@@ -263,8 +263,9 @@ func mxTitle(e MXMemberEstimate, r MXMemberRunway, l mxLimits) string {
 func mxRecommendation(at time.Time, r MXMemberRunway, d map[string]any) string {
 	safe := limitDate(d, "projected_limit_at", "Aggressive vacuum threshold", at, r.SecondsToSafe)
 	hard := limitDate(d, "projected_hard_limit_at", "Conservative stop limit", at, r.SecondsToHard)
-	return safe + " " + hard + " Shared row locks consume multixact member space. " +
+	return "Sample upper bound. " + safe + " " + hard +
+		" Shared row locks consume multixact member space. " +
 		"At exhaustion PostgreSQL refuses new multixacts. Find long-running holders, " +
 		"let them finish and verify that VACUUM (FREEZE) advances the oldest datminmxid. " +
-		"Estimates use the checkpoint and the sample upper bound (two standard errors)."
+		"Estimates use the checkpoint and include two standard errors."
 }

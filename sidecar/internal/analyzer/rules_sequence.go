@@ -89,16 +89,18 @@ func sequenceExhaustionFinding(seq collector.SequenceStats) Finding {
 // the urgency input is scaled, preserving the last remaining value.
 func counterPosition(s collector.SequenceStats) (last, bound int64) {
 	start, end, current := s.MinValue, s.Limit, s.LastValue
+	step := uint64(s.IncrementBy)
 	if s.IncrementBy < 0 {
 		// Complement reverses signed order without negating MinInt64.
 		start, end, current = ^s.MaxValue, ^end, ^current
+		step = -step
 	}
 	if end <= start || current < start {
 		return 0, 0
 	}
 	span := uint64(end) - uint64(start)
 	used := uint64(current) - uint64(start)
-	if used >= span {
+	if used >= span || span-used < step {
 		return 1, 1
 	}
 	if span > math.MaxInt64 {
@@ -127,5 +129,9 @@ func counterFinding(seq collector.SequenceStats, at time.Time) (Finding, bool) {
 		}
 	}
 	ok := applyPriority(&f, at, urgency.Counter{Max: bound, Last: last, PerDay: urgency.NotMeasured()})
+	if last == bound {
+		why := "The next increment exceeds the observed range. Cached IDs may remain."
+		f.Detail["why"], f.Recommendation = why, why+" "+f.Recommendation
+	}
 	return f, ok
 }

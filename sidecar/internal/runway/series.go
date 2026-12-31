@@ -54,8 +54,10 @@ func BuildSamples(s Snapshot, opts Options) []Sample {
 			Counter: counter, Limit: limit})
 	}
 	if x := s.XID; x != nil {
-		warning := float64(WraparoundWarnAge)
-		if x.ServerVersion >= 190000 {
+		warning := nan
+		if x.ServerVersion >= 140000 && x.ServerVersion < 190000 {
+			warning = WraparoundWarnAge
+		} else if x.ServerVersion >= 190000 && x.ServerVersion < 200000 {
 			// PG19 warns with 100 million IDs left instead of 40 million.
 			warning = math.MaxInt32 - 100_000_000
 		}
