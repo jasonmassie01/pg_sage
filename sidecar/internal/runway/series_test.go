@@ -15,7 +15,7 @@ import (
 func fullSnapshot() Snapshot {
 	return Snapshot{
 		XID: &probes.XIDRunway{NextXID: 5e6, MXIDCounter: 40, ClusterXIDAge: 3e5,
-			ClusterMXIDAge: 20},
+			ClusterMXIDAge: 20, ServerVersion: 180000}, // WraparoundWarnAge is pre-19.
 		WAL: &probes.WALRunway{PositionBytes: 9e9, MaxSlotWALKeepSize: -1,
 			DatabaseBytes: 2e9, UnreadableDatabases: 0},
 		SizeFresh: true,
