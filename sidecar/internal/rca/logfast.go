@@ -6,15 +6,17 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pg-sage/sidecar/internal/signalid"
 )
 
 // Log fast path (rca-06). Log signals otherwise become incidents only in
 // the analyzer cycle (default 600 s), so a PANIC or disk-full line could
-// wait ten minutes to page. A separate ticker takes the critical log
+// wait ten minutes to page. A separate ticker takes the urgent log
 // signals every rca.log_fast_path_interval_seconds (default 5 s) and opens
 // or refreshes their incidents at once. Escalation and auto-resolution
 // still count analyzer cycles; the next cycle treats a fast-path sighting
-// as still firing. Non-critical log signals keep waiting for the cycle.
+// as still firing. Other log signals keep waiting for the cycle.
 
 // SignalLogWatcherOverloaded is the warning a log watcher emits when a
 // drain lost lines to queue overflow or the per-cycle classifier cap.
@@ -23,13 +25,13 @@ const SignalLogWatcherOverloaded = "log_watcher_overloaded"
 // logFastPathTickTimeout bounds one log fast-path tick.
 const logFastPathTickTimeout = 30 * time.Second
 
-// CriticalLogSource hands over critical log signals ahead of the analyzer
+// CriticalLogSource hands over urgent log signals ahead of the analyzer
 // cycle, leaving the others for LogSource.Drain.
 type CriticalLogSource interface {
 	DrainCritical() []*Signal
 }
 
-// ObserveLogSignals opens or refreshes the incidents of the critical log
+// ObserveLogSignals opens or refreshes the incidents of the urgent log
 // signals among signals, without counting an analyzer cycle, and returns
 // the open incidents it touched. Other signals are ignored. The replay and
 // database filters of the analyzer cycle apply. An occurrence is counted
@@ -48,20 +50,20 @@ func (e *Engine) ObserveLogSignals(
 	return touched
 }
 
-// recordLogSignals merges the critical log signals' incidents under e.mu.
+// recordLogSignals merges the urgent log signals' incidents under e.mu.
 // It returns the open incidents touched and the detections that were the
 // first sighting of their signals since the last analyzer cycle.
 func (e *Engine) recordLogSignals(signals []*Signal) (touched, fresh []Incident) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	critical := criticalSignals(e.filterLogSignals(signals))
-	if len(critical) == 0 {
+	urgent := urgentLogSignals(e.filterLogSignals(signals))
+	if len(urgent) == 0 {
 		return nil, nil
 	}
 	if e.fastFired == nil {
 		e.fastFired = make(map[string]bool)
 	}
-	for _, inc := range e.runLogDecisionTrees(critical) {
+	for _, inc := range e.runLogDecisionTrees(urgent) {
 		inc.DatabaseName = e.databaseName
 		first := !anyFired(inc.SignalIDs, e.fastFired)
 		e.merge(&inc, first)
@@ -100,10 +102,20 @@ func (e *Engine) correlateSelfActions(ctx context.Context, fresh []Incident) {
 	e.applySelfActionCorrelation(plan, actions)
 }
 
-func criticalSignals(signals []*Signal) []*Signal {
+// IsUrgentLogSignal selects events for the next fast tick. Statement timeouts
+// and invalidated slots need prompt reporting at their existing warning severity.
+func IsUrgentLogSignal(s *Signal) bool {
+	if s == nil {
+		return false
+	}
+	return s.Severity == "critical" || s.Severity == "warning" &&
+		(s.ID == signalid.LogStatementTimeout || s.ID == signalid.LogReplicationSlotInactive)
+}
+
+func urgentLogSignals(signals []*Signal) []*Signal {
 	var out []*Signal
 	for _, s := range signals {
-		if s != nil && s.Severity == "critical" {
+		if IsUrgentLogSignal(s) {
 			out = append(out, s)
 		}
 	}
@@ -189,7 +201,7 @@ func (t *LogSignalTicker) Run(ctx context.Context) {
 	}
 }
 
-// Tick runs one pass: load incident state, take the critical log signals,
+// Tick runs one pass: load incident state, take the urgent log signals,
 // record them and persist (which also notifies). Hydration comes first so
 // a store outage leaves the signals buffered for the next pass or the
 // analyzer cycle. A failed persist is retried on the next tick.

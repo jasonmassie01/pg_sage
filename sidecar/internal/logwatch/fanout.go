@@ -172,7 +172,7 @@ func (f *LogFanout) drain(sub *FanoutSubscriber) []*rca.Signal {
 	return buf
 }
 
-// drainCritical returns and removes the subscriber's critical signals, in
+// drainCritical returns and removes the subscriber's urgent signals, in
 // order, leaving the others buffered for the analyzer cycle.
 func (f *LogFanout) drainCritical(sub *FanoutSubscriber) []*rca.Signal {
 	f.mu.Lock()
@@ -181,18 +181,18 @@ func (f *LogFanout) drainCritical(sub *FanoutSubscriber) []*rca.Signal {
 		return nil
 	}
 	buf := f.buffers[sub.id]
-	var critical []*rca.Signal
+	var urgent []*rca.Signal
 	rest := buf[:0]
 	for _, s := range buf {
-		if signalPriority(s) >= 3 {
-			critical = append(critical, s)
+		if rca.IsUrgentLogSignal(s) {
+			urgent = append(urgent, s)
 			continue
 		}
 		rest = append(rest, s)
 	}
 	clear(buf[len(rest):])
 	f.buffers[sub.id] = rest
-	return critical
+	return urgent
 }
 
 // unsubscribe deletes the subscriber's buffer. When it owned the cluster,
@@ -298,7 +298,7 @@ func (s *FanoutSubscriber) Drain() []*rca.Signal {
 	return s.fanout.drain(s)
 }
 
-// DrainCritical returns the critical signals buffered since the last
+// DrainCritical returns the urgent signals buffered since the last
 // drain and leaves the rest for Drain: the RCA log fast path takes these
 // between analyzer cycles (rca-06).
 func (s *FanoutSubscriber) DrainCritical() []*rca.Signal {
