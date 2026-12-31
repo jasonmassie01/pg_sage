@@ -1,4 +1,4 @@
-name: Fleet snapshot times
+name: Fleet phone checks
 on:
   push:
     branches: [codex/fleet-morning-ci-1231]
@@ -11,8 +11,34 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Verify missing connection timestamps
+      - name: Check the two fleet views
         working-directory: sidecar/web
+        shell: bash
         run: |
+          set -euo pipefail
           npm ci --no-audit --no-fund
-          npx vitest run src/components/FleetMorning.test.jsx --reporter=verbose
+          npx vitest run src/components/FleetMorning.test.jsx \
+            src/pages/fleet/FleetOverview.hero.test.jsx --reporter=verbose
+          npx eslint src/components/{HealthHero,StatusStrip,FleetMorning.test}.jsx \
+            src/pages/fleet/FleetOverview.jsx --max-warnings=0
+      - name: Verify the phone and keyboard view
+        working-directory: sidecar/web
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp ../../scripts/ci/observations/fleet_phone.txt e2e/fleet-phone.spec.ts
+          if command -v google-chrome; then
+            export PLAYWRIGHT_CHROMIUM_EXECUTABLE="$(command -v google-chrome)"
+            google-chrome --version
+          else
+            npx playwright install --with-deps chromium
+          fi
+          npx playwright test --project=chromium e2e/dashboard.spec.ts e2e/fleet-phone.spec.ts \
+            --grep 'health hero|fleet snapshot' --retries=0
+      - name: Preserve generated fleet panels
+        uses: actions/upload-artifact@v4
+        with:
+          name: fleet-panels
+          path: ${{ runner.temp }}/screens/*.png
+          retention-days: 7
+          if-no-files-found: error
