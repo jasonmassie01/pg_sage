@@ -11,6 +11,7 @@ func TestG005_PostureBDetectorsProposeOnlyL1(t *testing.T) {
 	createRole(t, f.ctx, f.pool, agent, "NOLOGIN")
 	hint := sharedLogin(f, "claude-code", "billing", "reports")
 	seedCheckpoints(f)
+	f.recordPgvector("0.8.2") // AP-10 has nothing to find on a fixed release
 	f.exec("CREATE EXTENSION dblink SCHEMA "+f.schema,
 		"CREATE TABLE "+f.q("emb")+" (v public.vector(2))",
 		"CREATE INDEX ON "+f.q("emb")+" USING hnsw (v public.vector_l2_ops)",

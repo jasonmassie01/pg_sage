@@ -5,11 +5,13 @@ package broker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/pg-sage/sidecar/internal/agentguard"
 	"github.com/pg-sage/sidecar/internal/agentguard/classify"
 	"github.com/pg-sage/sidecar/internal/agentguard/decide"
@@ -168,12 +170,38 @@ func TestExplainConcurrentCalls(t *testing.T) {
 	require.Len(t, f.auditRows(t), 8)
 }
 
+// setRoleStringsOff gives the agent's role the unsafe default. PostgreSQL
+// 19 removed the off setting, so there the server itself must refuse it
+// and leave the role without a default.
+func setRoleStringsOff(t *testing.T, f *fixture) {
+	t.Helper()
+	ctx := context.Background()
+	var version int
+	require.NoError(t, f.super.QueryRow(ctx,
+		"SELECT current_setting('server_version_num')::int").Scan(&version))
+	_, err := f.super.Exec(ctx, fmt.Sprintf(
+		"ALTER ROLE %s SET standard_conforming_strings = off", ident(f.role)))
+	want := 1
+	if version >= 190000 {
+		var refused *pgconn.PgError
+		require.True(t, errors.As(err, &refused), "PostgreSQL 19 accepted off: %v", err)
+		require.Equal(t, "0A000", refused.Code)
+		want = 0
+	} else {
+		require.NoError(t, err)
+	}
+	var defaults int
+	require.NoError(t, f.super.QueryRow(ctx, `SELECT count(*) FROM pg_db_role_setting s
+		JOIN pg_roles r ON r.oid = s.setrole WHERE r.rolname = $1
+		AND 'standard_conforming_strings=off' = ANY (s.setconfig)`, f.role).Scan(&defaults))
+	require.Equal(t, want, defaults, "role defaults that turn the setting off")
+}
+
 func TestExplainParameterStaysOneLiteralUnderARoleDefault(t *testing.T) {
 	f := newFixture(t, envbind.EnvProd)
 	// With standard_conforming_strings off, a backslash escapes the quote
 	// that closes an EXECUTE argument, and the rest of the value is SQL.
-	exec(t, f.super, fmt.Sprintf("ALTER ROLE %s SET standard_conforming_strings = off",
-		ident(f.role)))
+	setRoleStringsOff(t, f)
 	res := f.explain(t, "SELECT id FROM items WHERE name = $1", `x\') --`)
 	plan := requirePlan(t, res)
 	require.True(t, strings.Contains(string(res.PlanJSON), `) --`),
