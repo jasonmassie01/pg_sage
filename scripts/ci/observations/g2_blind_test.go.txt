@@ -1,0 +1,123 @@
+package freeze
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// These functions are pure. There are no concurrent writes or external dependencies.
+type g2Reading struct {
+	ID       string         `json:"id"`
+	Input    string         `json:"input"`
+	Known    bool           `json:"known"`
+	Ratio    float64        `json:"ratio"`
+	Kind     ResponseKind   `json:"kind"`
+	Plan     string         `json:"plan"`
+	Evidence map[string]any `json:"evidence"`
+	Error    string         `json:"error"`
+}
+
+func TestG2Blind(t *testing.T) {
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(strings.TrimSpace(g2Rows), "\n") {
+		var record g2Reading
+		var target, source, observation string
+		var floor, pages int64
+		var dead float64
+		var available bool
+		n, err := fmt.Sscan(line, &record.ID, &target, &source, &pages, &observation,
+			&dead, &floor, &available)
+		schema, table, ok := strings.Cut(target, ".")
+		if err != nil || n != 8 || !ok || seen[record.ID] {
+			t.Fatalf("unexpected case %q with %d values (%v)", record.ID, n, err)
+		}
+		seen[record.ID] = true
+		record.Input = fmt.Sprintf("%x", sha256.Sum256([]byte(line)))
+		record.Ratio, record.Known = g2Observation(t, source, observation, pages)
+		reply, err := PlanResponse(ResponseInput{
+			Schema: schema, Table: table, Urgency: UrgencyGreen,
+			SizeBytes: pages * 8192, MinBloatBytes: floor << 20,
+			BloatSource: source, BloatKnown: record.Known, BloatRatio: record.Ratio,
+			DeadTupleRatio: dead, PGRepackAvailable: available,
+		})
+		if err != nil {
+			record.Error = err.Error()
+		}
+		record.Kind, record.Plan, record.Evidence = reply.Kind, reply.Plan, reply.Evidence
+		raw, err := json.Marshal(record)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", record.ID, err)
+		}
+		fmt.Printf("G2PAIR %s\n", raw)
+	}
+	if len(seen) != 40 {
+		t.Fatalf("only %d of 40 cases were observed", len(seen))
+	}
+}
+
+func g2Observation(t *testing.T, source, field string, pages int64) (float64, bool) {
+	t.Helper()
+	if source == BloatSourceEstimate && field == "-" {
+		return EstimatedBloat(pages, nil)
+	}
+	value, err := strconv.ParseFloat(field, 64)
+	if err != nil {
+		t.Fatalf("invalid reading %q: %v", field, err)
+	}
+	switch source {
+	case BloatSourceEstimate:
+		return EstimatedBloat(pages, &value)
+	case BloatSourcePgstattuple:
+		return value, true
+	default:
+		t.Fatalf("unexpected source %q", source)
+		return 0, false
+	}
+}
+
+const g2Rows = `
+H01 logstore.receipts pgstattuple 9179136 0.1033 0.4123 2048 false
+H02 delivery.click_events pgstattuple 10027008 0.7158 0.609 4096 false
+H03 audit.history estimate 6160384 3437494 0.968 4096 false
+H04 media.frame_events estimate 187432960 47907865 0.0028 16384 false
+H05 catalog.import_tmp pgstattuple 15360 0.7616 0.011 128 true
+H06 sync.backfill estimate 4718592 -25 0.0022 512 false
+H07 core.batch_jobs pgstattuple 8364032 0.5031 0.07 16384 false
+H08 prod.sessions estimate 1540096 591397 0.509 1024 false
+H09 ledger.reversals pgstattuple 12386304 0.8202 0.01 2048 true
+H10 web.page_sessions pgstattuple 87949312 0.898 0.0078 16384 false
+H11 delivery.manifests estimate 1048576 -1 0.064 1024 true
+H12 traffic.recent_hits estimate 9682944 4304069 0.0532 4096 false
+H13 fulfilment.shipments estimate 11567104 2748344 0.0027 1024 true
+H14 devices.status_feed pgstattuple 589824 0.5401 0.0058 4096 true
+H15 dev.staged_output estimate 0 - 0 1024 false
+H16 ads.impressions estimate 112984064 38900413 0.23 4096 true
+H17 sports.scores pgstattuple 7356416 0.4999 0.4071 1024 true
+H18 pricing.changes pgstattuple 6094848 0.6895 0.811 1024 true
+H19 etl.staging_rows pgstattuple 196608 0.5 0.0214 1536 false
+H20 store.stock_snapshots estimate 2097152 1048576 0.4811 16384 true
+H21 importer.receipt_rows pgstattuple 157679616 0.7008 0.4521 16384 true
+H22 geo.tiles estimate 2334720 618701 0.0724 0 false
+H23 telemetry.segments estimate 4837376 672395 0.0005 8192 true
+H24 partners.billing_rows pgstattuple 4194304 0.5 0.0195 32768 true
+H25 warehouse.labels estimate 65535 7209 0.33 512 true
+H26 pricing.rules pgstattuple 3145728 0.669 0.7 0 true
+H27 web.navigation pgstattuple 27394048 0.5609 0.064 0 false
+H28 stock.movements pgstattuple 12517376 0 0.0981 4096 true
+H29 research.raw_hits estimate 8126464 - 0.21 2048 true
+H30 scheduler.events pgstattuple 1048575 0.8867 0.0054 8192 false
+H31 reports.quarterly pgstattuple 1179648 0.491 0.728 1024 false
+H32 booking.cancellations pgstattuple 786432 0.6034 0.7561 1024 false
+H33 messaging.retries pgstattuple 393216 0.9498 0.0014 512 true
+H34 shipping.returns estimate 585728 251863 0.412 512 false
+H35 pay.chargebacks estimate 1347584 546041 0.715 2048 true
+H36 claims.batch_lines estimate 131072 65536 0 1024 false
+H37 archive.page_views estimate 294912 147427 0.013 512 true
+H38 messaging.inbox estimate 28835840 2306867 0.0014 4096 false
+H39 health.checkpoint_log estimate 8601600 4301660 0.8045 2048 true
+H40 crm.contact_updates pgstattuple 1196032 0.6347 0.0009 2048 false
+`
