@@ -36,8 +36,18 @@ func Plant(t *testing.T) (*pgxpool.Pool, Expected) {
 	if err := json.Unmarshal(expected, &want); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, ddl); err != nil {
+	// PG19 can leave nostats.reltuples at -1 after the index build.
+	// Publish the loader's live row count before either reader samples it.
+	writer, err := pool.Acquire(ctx)
+	if err != nil {
 		t.Fatal(err)
+	}
+	defer writer.Release()
+	if _, err := writer.Exec(ctx, ddl); err != nil {
+		t.Fatal(err)
+	}
+	if err := testdb.FlushStats(ctx, writer.Conn()); err != nil {
+		t.Fatalf("publish detector fixture counters: %v", err)
 	}
 	return pool, want
 }
