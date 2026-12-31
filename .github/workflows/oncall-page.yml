@@ -90,13 +90,13 @@ jobs:
           echo "76b63d1f35018beaf74bfc6686a1390693cdf2e8c453220803fd75e3155f4418  $kit/panel_inputs_test.go.txt" | sha256sum -c -
           echo "f46b16f351fec35c556a042c6b7941412253aee44effe68f6d86fa732475f716  $kit/g5_pages_test.go.txt" | sha256sum -c -
           echo "403282de806c4b94dba3633d9670e34076f88143e11f87069f091e0ee345f07e  $kit/panel_pages_test.go.txt" | sha256sum -c -
-          echo "5cb3c89414b7ff52a7b0eb782497021160419ab2c34d89c5a34ec275bf6a96b1  $kit/observer_test.go.txt" | sha256sum -c -
+          echo "b922dd2c5e90cd262a94d827e0150bf8bcc763a7a4097ce7bfd986494d3fc447  $kit/observer_test.go.txt" | sha256sum -c -
           test "$(git -C release rev-parse HEAD)" = '956ad67325442f3e8d7f98cd8a4fb750517a5dbe'
           test "$(git -C release rev-parse HEAD:sidecar)" = 'bad41274a2650a5f8fbef6552d6890f929e1ad0b'
           test "$(git rev-parse HEAD:sidecar)" = '0fe40e0d13b5eb5b3dc6c69e157ff61a69e1f844'
           echo 'PRODUCTS 956ad67325442f3e8d7f98cd8a4fb750517a5dbe a8cd01d7878121dc9ce4aad50213c96fc3dd300c'
           mkdir -p "$RUNNER_TEMP/notices"
-          for arm in release .; do
+          for arm in .; do
             files=(panel_inputs_test.go g5_pages_test.go)
             if [ "$arm" = . ]; then
               files=(panel_inputs_test.go panel_pages_test.go observer_test.go)

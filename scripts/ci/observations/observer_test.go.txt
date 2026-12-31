@@ -23,8 +23,23 @@ func (x pageTrial) observedSnapshot(t *testing.T, c pageInput, cfg *config.Confi
 	t.Helper()
 	start := time.Now()
 	w := BacklogWatch{Config: cfg}
-	for tick := 0; tick < 5; tick++ {
+	period := cfg.Analyzer.Interval()
+	regular := period * time.Duration(c.phase) / 1000
+	seen := false
+	ticks := 0
+	for ticks < 5 || !seen {
+		tick := ticks
+		ticks++
+
 		delay := BacklogInterval * time.Duration(1000*tick+c.phase) / 1000
+		if !seen && regular <= delay {
+			x.observeAnalyzer(t, c, cfg, start, regular)
+			seen = true
+			if ticks > 5 && regular < delay {
+				ticks--
+				break
+			}
+		}
 		x.sink.resetClock(start, delay)
 		curr, _ := c.snapshots(int(delay / time.Second))
 		now := start.Add(delay)
@@ -55,5 +70,24 @@ func (x pageTrial) observedSnapshot(t *testing.T, c pageInput, cfg *config.Confi
 		}
 		x.receipts(t)
 	}
-	return 5
+	return ticks + 1
+}
+
+func (x pageTrial) observeAnalyzer(t *testing.T, c pageInput, cfg *config.Config,
+	start time.Time, delay time.Duration) {
+	t.Helper()
+	x.sink.resetClock(start, delay)
+	now := start.Add(delay)
+	x.engine.now = func() time.Time { return now }
+	if err := x.engine.Hydrate(t.Context(), x.pool); err != nil {
+		t.Fatalf("regular hydration: %T", err)
+	}
+	curr, prev := c.snapshots(int(delay / time.Second))
+	curr.CollectedAt = now
+	prev.CollectedAt = now.Add(-time.Minute)
+	x.engine.AnalyzeContext(t.Context(), curr, prev, cfg, nil)
+	if err := x.engine.PersistIncidents(t.Context(), x.pool); err != nil {
+		t.Fatalf("regular record: %T", err)
+	}
+	x.receipts(t)
 }
