@@ -88,6 +88,8 @@ var exclusiveMeasurers = []exclusiveMeasurer{
 		[]string{"textTestDB", "testPool"}},
 	{"internal/collector", "TestCollect_TenSteadyCyclesReadTextsAtMostOnce",
 		[]string{"textTestDB", "testPool"}},
+	{"internal/collector", "TestCollectQueries_ExtensionOutsideSearchPath",
+		[]string{"schemaPool"}},
 	{"internal/collector", "TestCollectQueries_MatchesLegacySingleRead",
 		[]string{"textTestDB", "testPool"}},
 	{"internal/collector", "TestPreflightEvidenceResetAfterRegrowth",
