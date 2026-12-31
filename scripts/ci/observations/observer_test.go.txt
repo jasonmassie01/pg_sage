@@ -1,0 +1,59 @@
+package rca
+
+import (
+	"testing"
+	"time"
+
+	"github.com/pg-sage/sidecar/internal/config"
+)
+
+// Deliver identical input values via production short polls. Only ticker
+// phase is simulated. Dispatch, engine state, persistence and queue are real.
+func (x pageTrial) observeSchedule(t *testing.T, c pageInput, cfg *config.Config) int {
+	switch c.kind {
+	case "timeout", "invalid":
+		return x.critical(t, c, cfg.RCA.LogFastPathInterval())
+	case "running", "batch", "stuck", "moving", "short", "lost", "capacity", "quiet", "unknown":
+		return x.observedSnapshot(t, c, cfg)
+	}
+	return x.regular(t, c, cfg)
+}
+
+func (x pageTrial) observedSnapshot(t *testing.T, c pageInput, cfg *config.Config) int {
+	t.Helper()
+	start := time.Now()
+	w := BacklogWatch{Config: cfg}
+	for tick := 0; tick < 5; tick++ {
+		delay := BacklogInterval * time.Duration(1000*tick+c.phase) / 1000
+		x.sink.resetClock(start, delay)
+		curr, _ := c.snapshots(int(delay / time.Second))
+		now := start.Add(delay)
+		curr.CollectedAt = now
+		x.engine.now = func() time.Time { return now }
+		w.Snapshot = curr
+		rows := []backlogSample{{}}
+		for _, a := range curr.System.LongWork {
+			rows = append(rows, backlogSample{pid: a.PID, seconds: a.Seconds, queryID: a.QueryID,
+				started: start.Add(-time.Duration(c.value) * time.Second).UnixMicro(), application: &a.App})
+		}
+		if curr.Replication != nil {
+			for _, s := range curr.Replication.Slots {
+				if s.Temporary {
+					continue
+				}
+				row := backlogSample{slot: s.SlotName, active: s.Active, retained: s.RetainedBytes}
+				if s.WALStatus != nil {
+					row.status = *s.WALStatus
+				}
+				rows = append(rows, row)
+			}
+		}
+		q, s := w.group(rows, now)
+		s.Capacity = CapacitySample{At: now, Pressure: curr.System.Pressure}
+		if err := x.engine.RecordBacklog(t.Context(), x.pool, q, s, true); err != nil {
+			t.Fatalf("record snapshot: %T", err)
+		}
+		x.receipts(t)
+	}
+	return 5
+}

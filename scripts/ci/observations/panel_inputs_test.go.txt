@@ -1,0 +1,298 @@
+package rca
+
+import (
+	"context"
+	"fmt"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/pg-sage/sidecar/internal/analyzer"
+	"github.com/pg-sage/sidecar/internal/collector"
+	"github.com/pg-sage/sidecar/internal/config"
+	"github.com/pg-sage/sidecar/internal/trouble"
+)
+
+type pageInput struct {
+	source, kind string
+	phase, value int
+	positive     bool
+	evidence     string
+}
+
+// Phase is seconds after ticker startup for real waits. For other sources it is the
+// fraction of one default interval remaining at onset, in thousandths.
+var pageInputs = []pageInput{
+	{"log", "spill", 981, 2200, false, ""},
+	{"log", "timeout", 191, 3, true, ""},
+	{"snapshot", "running", 666, 1811, true, ""},
+	{"snapshot", "lost", 892, 0, true, ""},
+	{"snapshot", "lost", 278, 0, true, ""},
+	{"snapshot", "unknown", 623, 0, false, ""},
+	{"snapshot", "stuck", 198, 64, true, ""},
+	{"snapshot", "capacity", 817, 241, false, ""},
+	{"snapshot", "capacity", 4, 77, true, ""},
+	{"log", "timeout", 999, 5, true, ""},
+	{"snapshot", "stuck", 937, 27, true, ""},
+	{"log", "timeout", 487, 7, true, ""},
+	{"snapshot", "stuck", 345, 97, true, ""},
+	{"log", "invalid", 21, 1, true, ""},
+	{"snapshot", "batch", 934, 368, false, ""},
+	{"log", "invalid", 906, 1, true, ""},
+	{"snapshot", "batch", 528, 347, false, ""},
+	{"snapshot", "lost", 7, 0, true, ""},
+	{"snapshot", "stuck", 32, 12, true, ""},
+	{"snapshot", "moving", 733, 4, false, ""},
+	{"snapshot", "batch", 8, 155, false, ""},
+	{"snapshot", "capacity", 988, 297, true, ""},
+	{"log", "timeout", 13, 1, true, ""},
+	{"snapshot", "moving", 162, 9, false, ""},
+	{"snapshot", "capacity", 512, 77, true, ""},
+	{"snapshot", "short", 388, 48, false, ""},
+	{"snapshot", "running", 124, 1803, true, ""},
+	{"snapshot", "quiet", 789, 0, false, ""},
+	{"log", "completed", 589, 249630, false, ""},
+	{"snapshot", "running", 335, 1807, true, ""},
+	{"snapshot", "stuck", 622, 218, true, ""},
+	{"snapshot", "running", 997, 1822, true, ""},
+	{"snapshot", "capacity", 179, 297, true, ""},
+	{"log", "invalid", 369, 1, true, ""},
+	{"snapshot", "running", 0, 1800, true, ""},
+	{"snapshot", "capacity", 214, 62, false, ""},
+}
+
+func (c pageInput) chain(onset time.Time) analyzer.LockChain {
+	pid := 8200 + c.value
+	relations := map[int]string{
+		27: "sales.orders", 15: "stock.pick_lists", 56: "stock.products",
+		10: "shipment.manifests", 13: "sales.invoices", 21: "stock.receipts",
+		2: "sales.customers", 1: "stock.audit_runs",
+	}
+	rel := relations[c.value]
+	b := analyzer.LockChain{
+		RootBlockerPID: pid, RootBlockerState: c.kind, RootBlockerApp: "stockroom",
+		RootBlockerBackendStart: onset.Add(-20 * time.Minute),
+		RootBlockerSince:        onset.Add(-2 * time.Minute), RootBlockerQueryID: int64(9000 + pid),
+		TransactionStart: onset.Add(-3 * time.Minute), StateChange: onset.Add(-time.Minute),
+		ChainDepth: 1, OldestWaitSince: onset, TotalBlocked: c.value, WaiterPID: 9301,
+		WaiterStart: onset.Add(-time.Minute), BlockerMode: "RowExclusiveLock",
+		LockedRelation: rel, LockedRelations: []string{rel}, TotalRelations: 1,
+		DirectWaiters: map[int]int{pid: c.value},
+	}
+	for i := 0; i < c.value; i++ {
+		b.BlockedPIDs = append(b.BlockedPIDs, 9301+i)
+	}
+	return b
+}
+
+func (c pageInput) probe(obs *analyzer.LockChainObserver, b analyzer.LockChain,
+	count *atomic.Int32, live *atomic.Int32) LockChainProbe {
+	return func(context.Context) ([]analyzer.Finding, error) {
+		count.Add(1)
+		age := time.Since(b.OldestWaitSince)
+		lifetime := 14 * time.Second
+		if c.value == 2 {
+			lifetime = 6 * time.Second
+		}
+		if age < 0 || (!c.positive && age >= lifetime) {
+			obs.Record(nil)
+			return nil, nil
+		}
+		live.Add(1)
+		obs.Record([]analyzer.LockChain{b})
+		if age < time.Minute || !trouble.Alert(age, b.TotalBlocked, 0) {
+			return nil, nil
+		}
+		f := chainFinding(b.RootBlockerPID, b.TotalBlocked, b.ChainDepth, b.RootBlockerState)
+		f.Detail["backend_start"] = b.RootBlockerBackendStart
+		f.Detail["query_start"] = b.RootBlockerSince
+		f.Detail["root_blocker_since"] = b.RootBlockerSince
+		f.Detail["oldest_wait_since"] = b.OldestWaitSince
+		f.Detail["locked_relation"] = b.LockedRelation
+		f.Detail["blocked_pids"] = b.BlockedPIDs
+		return []analyzer.Finding{f}, nil
+	}
+}
+
+func (x pageTrial) lock(t *testing.T, c pageInput, period time.Duration) int {
+	t.Helper()
+	obs := analyzer.NewLockChainObserver(period)
+	onset := time.Now().Add(time.Duration(c.phase) * time.Second)
+	x.sink.resetClock(onset, 0)
+	var total, sampled atomic.Int32
+	probe := c.probe(obs, c.chain(onset), &total, &sampled)
+	tick := NewLockChainTicker(x.engine, x.pool, probe, period, x.sink.diagnostics)
+	tick.WatchWaits(obs)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tick.Run(ctx)
+	}()
+	end := onset.Add(76*time.Second + 500*time.Millisecond)
+	timer := time.NewTimer(time.Until(end))
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+		timer.Stop()
+	}
+	cancel()
+	<-done
+	if sampled.Load() == 0 || total.Load() < 2 || c.positive && sampled.Load() < 3 {
+		t.Fatalf("insufficient fresh lock probes %d/%d", sampled.Load(), total.Load())
+	}
+	return int(total.Load())
+}
+
+func (c pageInput) signal(db string) *Signal {
+	m := map[string]any{"database": db, "error_level": "ERROR"}
+	s := &Signal{FiredAt: time.Now().UTC(), Severity: "critical", Metrics: m}
+	switch c.kind {
+	case "server":
+		s.ID = "log_connection_refused"
+		m["sql_state"], m["message"] = "53300", "sorry, too many clients already"
+	case "local", "foreign":
+		if c.kind == "foreign" {
+			m["database"] = "other_fixture"
+		}
+		s.ID = "log_connection_refused"
+		m["sql_state"], m["limit_scope"] = "53300", "database"
+		m["message"] = "too many connections for database"
+	case "disk", "wal", "tempfull", "old":
+		s.ID = "log_disk_full"
+		m["sql_state"] = "53100"
+		m["message"] = "could not extend file: No space left on device"
+		switch c.kind {
+		case "wal":
+			m["message"] = "could not create WAL segment: No space left on device"
+		case "tempfull":
+			m["message"] = "could not write to temporary file: No space left on device"
+		case "old":
+			s.FiredAt = s.FiredAt.Add(-6 * time.Hour)
+		}
+	case "timeout":
+		s.ID, s.Severity = "log_statement_timeout", "warning"
+		m["sql_state"], m["message"] = "57014", "canceling statement due to statement timeout"
+	case "invalid":
+		s.ID, s.Severity = "log_replication_slot_inactive", "warning"
+		name := fmt.Sprintf("shipment_feed_%d", c.phase)
+		m["error_level"], m["slot_name"] = "LOG", name
+		m["message"] = fmt.Sprintf(`invalidating obsolete replication slot "%s"`, name)
+	case "spill":
+		s.ID, s.Severity = "log_temp_file_created", "info"
+		m["error_level"], m["temp_file_bytes"] = "LOG", c.value<<20
+	case "completed":
+		s.ID, s.Severity = "log_slow_query", "info"
+		m["error_level"], m["duration_ms"] = "LOG", float64(c.value)
+		m["query"] = "SELECT count(*) FROM shipment.manifests"
+	}
+	return s
+}
+
+func (x pageTrial) critical(t *testing.T, c pageInput, period time.Duration) int {
+	t.Helper()
+	src := &fakeCriticalSource{}
+	tick := NewLogSignalTicker(x.engine, x.pool, src, period, x.sink.diagnostics)
+	onset := time.Now()
+	rounds := int(time.Minute/period) + 2
+	for i := 0; i < rounds; i++ {
+		x.sink.resetClock(onset, period*time.Duration(c.phase+1000*i)/1000)
+		if i < c.value {
+			src.push(c.signal(x.sink.db))
+		}
+		if err := tick.Tick(t.Context()); err != nil {
+			t.Fatalf("critical tick %d failed (%T)", i, err)
+		}
+		x.receipts(t)
+	}
+	if src.callCount() != rounds {
+		t.Fatalf("drains %d, expected %d", src.callCount(), rounds)
+	}
+	return rounds
+}
+
+func (c pageInput) snapshots(due int) (*collector.Snapshot, *collector.Snapshot) {
+	curr, prev := quietSnapshot(), quietSnapshot()
+	prev.CollectedAt = curr.CollectedAt.Add(-time.Minute)
+	switch c.kind {
+	case "capacity":
+		curr.System.TotalBackends, curr.System.ClientBackends = c.value, c.value
+		usable := 77
+		if c.value > 77 {
+			usable = 297
+		}
+		curr.System.MaxConnections = usable + 3
+		curr.System.Pressure = &collector.SessionPressure{Used: c.value, Usable: usable}
+	case "running", "batch":
+		id := int64(52000 + c.phase)
+		mean := float64(360000)
+		seconds := c.value
+		if c.kind == "running" {
+			mean, seconds = 85, c.value+due
+		}
+		curr.Queries = []collector.QueryStats{{QueryID: id, Calls: 80, MeanExecTime: mean}}
+		curr.System.LongWorkKnown = true
+		curr.System.LongWork = []collector.LongWork{{
+			PID: 12000 + c.phase, Seconds: seconds, QueryID: id, App: "warehouse",
+			Started: curr.CollectedAt.Add(-time.Duration(seconds) * time.Second),
+		}}
+	case "stuck", "moving", "short", "lost":
+		c.replication(curr, prev)
+	case "quiet":
+		curr.System.LongWorkKnown = true
+		curr.Replication = &collector.ReplicationStats{}
+	}
+	return curr, prev
+}
+
+func (c pageInput) replication(curr, prev *collector.Snapshot) {
+	status, before := "reserved", "reserved"
+	slot := collector.SlotInfo{SlotName: fmt.Sprintf("stockroom_%d", c.phase), SlotType: "logical",
+		WALStatus: &status, RetainedBytes: int64(c.value) << 30}
+	prior := slot
+	prior.WALStatus = &before
+	switch c.kind {
+	case "stuck":
+		status, before = "unreserved", "extended"
+		prior.RetainedBytes -= 1536 << 20
+	case "lost":
+		status, before = "lost", "unreserved"
+		prior.RetainedBytes = 57 << 30
+	case "moving":
+		slot.Active, prior.Active = true, true
+		prior.RetainedBytes += 612 << 20
+	case "short":
+		slot.Temporary, prior.Temporary = true, true
+		slot.RetainedBytes, prior.RetainedBytes = int64(c.value)<<20, int64(c.value)<<20
+	}
+	curr.Replication = &collector.ReplicationStats{Slots: []collector.SlotInfo{slot}}
+	prev.Replication = &collector.ReplicationStats{Slots: []collector.SlotInfo{prior}}
+}
+
+func (x pageTrial) regular(t *testing.T, c pageInput, cfg *config.Config) int {
+	t.Helper()
+	ctx := t.Context()
+	if err := x.engine.Hydrate(ctx, x.pool); err != nil {
+		t.Fatalf("initial hydration failed (%T)", err)
+	}
+	delay := cfg.Analyzer.Interval() * time.Duration(c.phase) / 1000
+	x.sink.resetClock(time.Now(), delay)
+	if c.source == "log" {
+		src := &mockLogSource{}
+		count := 1
+		if c.kind == "timeout" {
+			count = c.value
+		}
+		for i := 0; i < count; i++ {
+			src.signals = append(src.signals, c.signal(x.sink.db))
+		}
+		x.engine.SetLogSource(src)
+	}
+	curr, prev := c.snapshots(int(delay / time.Second))
+	x.engine.AnalyzeContext(ctx, curr, prev, cfg, nil)
+	if err := x.engine.PersistIncidents(ctx, x.pool); err != nil {
+		t.Fatalf("regular-cycle persistence failed (%T)", err)
+	}
+	x.receipts(t)
+	return 1
+}
