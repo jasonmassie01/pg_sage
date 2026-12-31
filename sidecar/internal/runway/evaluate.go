@@ -282,6 +282,8 @@ func sequenceWords(r Runway, tr probes.RunwayTrend, sq probes.SequenceRunway,
 			next = "The column limit binds first. Check " + column +
 				". Plan to widen referencing columns before the referenced column."
 		case probes.LimitExplicitMax:
+			// The probe groups explicit bounds under one constant in both directions.
+			r.Detail["binding_limit"] = "explicit_" + strings.ToLower(edge)
 			next = "The configured " + edge + " binds first. Check column ranges before " +
 				"extending that bound. A type change alone may leave the cap in place."
 		case probes.LimitSequenceType:
