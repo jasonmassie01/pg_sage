@@ -1,0 +1,228 @@
+package runway
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"math"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pg-sage/sidecar/internal/analyzer"
+	"github.com/pg-sage/sidecar/internal/sre/probes"
+)
+
+// Private paired observer. Pure single-input functions with no shared state.
+// No concurrent writes, external service or database lifecycle in this sample.
+type g6Series struct {
+	id, kind, profile, target string
+	days, epoch               int64
+	last, hourly, limit, arg  float64
+}
+
+type g6Record struct {
+	ID       string           `json:"id"`
+	Input    string           `json:"input"`
+	Findings []map[string]any `json:"findings"`
+}
+
+func (r *g6Record) add(f analyzer.Finding) {
+	r.Findings = append(r.Findings, map[string]any{
+		"category": f.Category, "severity": f.Severity, "target": f.ObjectIdentifier,
+		"title": f.Title, "recommendation": f.Recommendation, "detail": f.Detail,
+	})
+}
+
+func TestG6BlindPairs(t *testing.T) {
+	seen := make(map[string]bool)
+	for _, raw := range strings.Split(strings.TrimSpace(g6Cases), "\n") {
+		var s g6Series
+		n, err := fmt.Sscan(raw, &s.id, &s.kind, &s.profile, &s.target, &s.days,
+			&s.epoch, &s.last, &s.hourly, &s.limit, &s.arg)
+		if err != nil || n != 10 || seen[s.id] || s.days < 14 {
+			t.Fatalf("invalid series %q with %d fields (%v)", s.id, n, err)
+		}
+		seen[s.id] = true
+		record := g6Record{ID: s.id, Input: fmt.Sprintf("%x", sha256.Sum256([]byte(raw))),
+			Findings: []map[string]any{}}
+		if s.kind == "members" {
+			s.member(&record)
+		} else {
+			s.evaluate(t, &record)
+		}
+		out, err := json.Marshal(record)
+		if err != nil {
+			t.Fatalf("serialize %s: %v", s.id, err)
+		}
+		fmt.Printf("G6PAIR %s\n", out)
+	}
+	if len(seen) != 42 {
+		t.Fatalf("expected 42 observations, got %d", len(seen))
+	}
+}
+
+func (s g6Series) trend() probes.RunwayTrend {
+	// Hourly linear observations, oldest first. No product projection code here.
+	end := time.Unix(s.epoch, 0).UTC()
+	levels := make([]float64, 24*s.days+1)
+	for j := range levels {
+		levels[j] = math.Abs(s.last) - float64(len(levels)-1-j)*s.hourly
+	}
+	elapsed := time.Duration(s.days*24) * time.Hour
+	rate := (levels[len(levels)-1] - levels[0]) / elapsed.Seconds()
+	tr := probes.RunwayTrend{Kind: s.kind, Subject: s.target, Samples: int64(len(levels)),
+		FirstAt: end.Add(-elapsed), LastAt: end, LastValue: s.last, Limit: s.limit,
+		RatePerS: rate, ValueRatePerS: rate, R2: 1}
+	switch s.profile {
+	case "net":
+		tr.RatePerS *= 1.25
+	case "unknown":
+		tr.RatePerS, tr.ValueRatePerS, tr.R2 = math.NaN(), math.NaN(), math.NaN()
+	case "unbounded":
+		tr.Limit = math.NaN()
+	}
+	return tr
+}
+
+func (s g6Series) sequence() probes.SequenceRunway {
+	sq := probes.SequenceRunway{Sequence: s.target, LastValue: s.last,
+		Increment: s.arg, Limit: s.limit, DataType: "integer",
+		TypeMin: math.MinInt32, TypeMax: math.MaxInt32,
+		OwnerTypeMin: math.NaN(), OwnerTypeMax: math.NaN(), Fraction: s.last / s.limit}
+	if s.profile == "col32" {
+		sq.DataType, sq.TypeMin, sq.TypeMax = "bigint", math.MinInt64, math.MaxInt64
+		sq.OwnerType, sq.OwnerTypeMin, sq.OwnerTypeMax = "integer", math.MinInt32, math.MaxInt32
+	}
+	if s.profile == "col16" {
+		sq.OwnerType, sq.OwnerTypeMin, sq.OwnerTypeMax = "smallint", math.MinInt16, math.MaxInt16
+	}
+	if sq.OwnerType != "" {
+		sq.OwnerColumn = strings.TrimSuffix(s.target, "_seq") + ".id"
+	}
+	sq.MinValue, sq.MaxValue = 1, sq.TypeMax
+	if sq.Increment < 0 {
+		sq.MinValue, sq.MaxValue = sq.TypeMin, -1
+	}
+	if s.profile == "cap" || s.profile == "cycle" {
+		if sq.Increment < 0 {
+			sq.MinValue = s.limit
+		} else {
+			sq.MaxValue = s.limit
+		}
+	}
+	return sq
+}
+
+func (s g6Series) evaluate(t *testing.T, result *g6Record) {
+	const day = 24 * time.Hour
+	opts := Options{Interval: time.Hour, Lookback: 28 * day, MinSamples: 24, MinSpan: day,
+		WraparoundHorizon: 120 * day, WraparoundCritical: 3 * day, WraparoundGateMargin: .05,
+		SequenceHorizon: 120 * day, SequenceCritical: 3 * day,
+		DiskHorizon: 14 * day, DiskCritical: 3 * day}
+	in := EvalInput{TrendsOK: true, TablesOK: true, SlotsOK: true, SequencesOK: true}
+	tr := s.trend()
+	switch s.kind {
+	case "xid", "mxid":
+		x := probes.XIDRunway{AutovacuumOn: true, NextXID: 3200000000,
+			MXIDCounter: 2800000000, MaxWorkers: 3, Workers: 1,
+			ClusterXIDAge: 24000000, ClusterMXIDAge: 11000000,
+			FreezeMaxAge: 200000000, MXIDFreezeMaxAge: 400000000}
+		if s.kind == "xid" {
+			x.ClusterXIDAge, x.FreezeMaxAge = s.last, s.arg
+		} else {
+			x.ClusterMXIDAge, x.MXIDFreezeMaxAge = s.last, s.arg
+		}
+		in.XID = &x
+	case "sequence":
+		sq := s.sequence()
+		batch := BuildSamples(Snapshot{SequencesOK: true, SequencesFresh: true,
+			Sequences: []probes.SequenceRunway{sq}}, opts)
+		if len(batch) != 1 {
+			t.Fatalf("%s: missing historical sequence sample", s.id)
+		}
+		tr.LastValue, tr.Limit = batch[0].Value, batch[0].Limit
+		sq.Cycle = s.profile == "cycle"
+		in.Sequences = []probes.SequenceRunway{sq}
+	case "wal_slot":
+		if s.profile != "unbounded" {
+			opts.WALRetainedLimitBytes = s.limit
+		}
+		in.Slots = []probes.Slot{{Name: s.target, RetainedBytes: s.last}}
+	case "disk_used":
+		in.Capacity = DiskCapacity{Bytes: s.limit, Source: CapacityDeclared}
+		if s.profile == "reported" {
+			in.Capacity.Source = CapacityProviderTelemetry
+		}
+	default:
+		t.Fatalf("unknown series %q", s.id)
+	}
+	in.Trends = []probes.RunwayTrend{tr}
+	runways, _ := Evaluate(in, opts)
+	for _, r := range runways {
+		result.add(r.Finding())
+	}
+}
+
+func (s g6Series) member(result *g6Record) {
+	tr := s.trend()
+	live := uint32(s.last / s.arg)
+	e := MXMemberEstimate{MXControl: MXControl{CheckpointAt: tr.LastAt,
+		OldestMXID: 80000000, NextMXID: 80000000 + live, NextOffset: uint32(s.last) + 15000000},
+		Status: MXMeasured, Live: live, Sampled: 200, MeanMembers: s.arg, Members: s.last}
+	prev := MXControl{CheckpointAt: tr.FirstAt,
+		NextOffset: e.NextOffset - uint32(s.hourly*float64(s.days*24))}
+	rate, ok := memberRate(prev, e.MXControl)
+	if s.profile == "unknown" {
+		ok = false
+	}
+	r := mxRunway(e, rate, ok, defaultMXLimits)
+	if r.Severity != "" {
+		result.add(mxFinding(e, r, defaultMXLimits, clusterScope{}))
+	}
+}
+
+const g6Cases = `
+S01 xid steady cluster 18 1775851680 852483647 1000000 2107483647 900000000
+S02 sequence int market.ticket_seq 18 1787574240 -2142803648 90000 -2147483648 -1
+S03 xid net cluster 16 1786746840 2016763647 1260000 2107483647 480000000
+S04 wal_slot unbounded migrate_warehouse 15 1791789180 67410853888 33554432 68719476736 0
+S05 mxid steady cluster 14 1781712960 2091333647 950000 2107483647 545000000
+S06 xid unknown cluster 15 1784186700 1405483647 1300000 2107483647 600000000
+S07 sequence col32 ops.archive_seq 16 1782540360 -1989883648 200000 -2147483648 -1
+S08 mxid steady cluster 16 1770821400 777483647 1000000 2107483647 840000000
+S09 disk_used reported cluster 21 1786758900 869730877440 536870912 1099511627776 0
+S10 sequence cap lab.specimen_seq 14 1793435520 38556400 3600 40000000 1
+S11 sequence col16 shop.refund_seq 18 1771648800 -24497 9 -32768 -1
+S12 disk_used reported cluster 14 1789315440 539286831104 134217728 549755813888 0
+S13 members known cluster 20 1784285160 1837483648 1250000 2147483648 2
+S14 wal_slot normal analytics_wal 21 1775036340 126315659264 50331648 137438953472 0
+S15 xid steady cluster 19 1778325420 857483647 1000000 2107483647 900000000
+S16 sequence col32 mail.retry_seq 15 1780070220 2147249647 6000 2147483647 1
+S17 sequence cap pay.invoice_seq 20 1776682680 28471200 5200 30000000 1
+S18 disk_used declared cluster 16 1778423880 545460846592 268435456 549755813888 0
+S19 wal_slot normal batch_exports 20 1772562600 60750299136 16777216 68719476736 0
+S20 members known cluster 14 1773390000 2125483648 2000000 2147483648 2
+S21 sequence cycle batch.rotating_seq 20 1788401640 7955000 1000 8000000 1
+S22 sequence unknown lab.rebuilt_seq 14 1777510080 2146955647 4400 2147483647 1
+S23 wal_slot normal audit_archive 16 1794349320 32749125632 25165824 34359738368 0
+S24 wal_slot normal orders_bi 18 1783457760 13442744320 12582912 17179869184 0
+S25 disk_used unknown cluster 18 1795176720 1091794108416 335544320 1099511627776 0
+S26 members unknown cluster 19 1781811420 1994483648 1500000 2147483648 4
+S27 members known cluster 16 1790146440 1991873648 390000 2147483648 2
+S28 mxid steady cluster 17 1773295140 1754203647 1472000 2107483647 450000000
+S29 sequence col32 ops.events_seq 19 1774208940 2079843647 760000 2147483647 1
+S30 members known cluster 15 1775950140 2133083648 450000 2147483648 4
+S31 wal_slot normal cdc_west 19 1785927900 67578626048 67108864 68719476736 0
+S32 disk_used declared cluster 19 1770002460 3734474063872 3221225472 4398046511104 0
+S33 sequence int billing.partner_seq 17 1796823060 1588883647 95000 2147483647 1
+S34 mxid steady cluster 19 1790047980 1099483647 1400000 2107483647 1000000000
+S35 mxid net cluster 20 1792608120 887483647 1000000 2107483647 930000000
+S36 disk_used reported cluster 17 1780897620 1080184274944 1073741824 1099511627776 0
+S37 sequence int crm.account_id_seq 21 1779152820 2147393647 7500 2147483647 1
+S38 sequence col16 shop.counter_seq 21 1790961780 30992 25 32767 1
+S39 sequence cap pay.credit_seq 17 1785100500 -5825600 1600 -6000000 -1
+S40 members known cluster 17 1792702980 1860903648 1780000 2147483648 4
+S41 sequence int erp.contract_seq 15 1795995660 2146953647 1000 2147483647 1
+S42 xid steady cluster 21 1795081860 1901023647 930000 2107483647 650000000
+`
