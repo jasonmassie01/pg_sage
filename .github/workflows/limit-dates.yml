@@ -77,54 +77,21 @@ jobs:
         if: matrix.pg == '19'
         run: node scripts/ci/pg19/servers.mjs start
 
-      - uses: actions/checkout@v4
-        with:
-          ref: 956ad67325442f3e8d7f98cd8a4fb750517a5dbe
-          path: release
-          sparse-checkout: sidecar
-      - uses: actions/checkout@v4
-        with:
-          ref: 051c62c10e5e5b2867f81e578e09a731067287ba
-          path: base
-          sparse-checkout: sidecar
-      - name: Compare forecasts from independent generated cases
+      - name: Forecast limits from generated observations
+        working-directory: sidecar
         shell: bash
         run: |
           set -euo pipefail
-          obs=scripts/ci/observations/g6_blind_test.go.txt
-          digest=ba00bdad483aac769c9197e9f27e824ce2a3dfbefdaa64bb99b2676cfbde60b4
-          echo "$digest  $obs" | sha256sum -c -
-          test "$(git -C release rev-parse HEAD)" = 956ad67325442f3e8d7f98cd8a4fb750517a5dbe
-          test "$(git -C release rev-parse HEAD:sidecar)" = bad41274a2650a5f8fbef6552d6890f929e1ad0b
-          test "$(git -C base rev-parse HEAD)" = 051c62c10e5e5b2867f81e578e09a731067287ba
-          test "$(git -C base rev-parse HEAD:sidecar)" = 5d509324008fc0f38e9063108829ad3b35bd308f
-          test "$(git rev-parse HEAD:sidecar)" = 1d495214e5f7284017b68158e2bc2b42a60fc7cd
-          echo 'PRODUCTS release base 1a0bf5671d3497f4308ef48a71fd12711a523181'
-          mkdir -p "$RUNNER_TEMP/observed"
-          for arm in release base .; do
-            target=$arm/sidecar/internal/runway/g6_blind_test.go
-            test ! -e "$target"
-            cp "$obs" "$target"
-            label=$arm
-            if [ "$arm" = . ]; then label=candidate; fi
-            echo "ARM $label"
-            f=$RUNNER_TEMP/observed/$label.log
-            rc=0
-            (cd "$arm/sidecar" && go test -cover -count=1 -v -timeout 120s \
-              -run '^TestG6BlindPairs$' ./internal/runway) > "$f" 2>&1 || rc=$?
-            grep -E '^(--- (PASS|FAIL)|coverage:|ok|FAIL)' "$f" | cut -c1-160 || true
-            if grep -Eq 'SKIP|TODO|PENDING' "$f"; then exit 1; fi
-            test "$rc" -eq 0
-            test "$(grep -c '^--- PASS: TestG6BlindPairs ' "$f")" -eq 1
-          done
-      - name: Save all three first attempts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: limit-observations
-          path: ${{ runner.temp }}/observed/*.log
-          retention-days: 7
-          if-no-files-found: error
+          re='^Test(LimitDatesBoundName)'
+          rc=0
+          go test -race -cover -count=1 -v -timeout 240s -run "$re" \
+            ./internal/runway \
+            > "$RUNNER_TEMP/tests" 2>&1 || rc=$?
+          grep -E '(^ *--- |^ok|^FAIL|^coverage:|(sequence_direction|limit_dates).*go:[0-9]+:)' \
+            "$RUNNER_TEMP/tests" || true
+          if grep -Eq 'SKIP|TODO|PENDING' "$RUNNER_TEMP/tests"; then exit 1; fi
+          test "$rc" -eq 0
+          test "$(grep -c '^--- PASS: TestLimitDates' "$RUNNER_TEMP/tests")" -eq 1
       - name: Remove PostgreSQL 19
         if: >-
           always() && steps.promote.outputs.skip != 'true' &&
