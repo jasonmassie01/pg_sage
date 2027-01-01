@@ -1,74 +1,75 @@
-from time import monotonic
+"""Reclaimable space and dense controls in disposable shops, never a rebuild."""
 from __main__ import record
+import os
 
-MARKERS = ("l6_", "sequence", "forecast")
-ROUTES = ("findings", "forecasts", "snapshots/latest", "home", "briefings")
+MARKERS = ("l2_", "bloat", "repack", "unused space", "reclaim")
+ROUTES = ("findings", "decisions?verdict=parked", "recommendations",
+          "snapshots/latest", "home", "briefings")
 INTERVAL = 60
-SETUP = """
-CREATE TABLE l6_identifiers (outbound integer, inbound integer);
 
-CREATE SEQUENCE l6_pine AS integer INCREMENT BY 1
-    MINVALUE 2147449087 START WITH 2147449087 CACHE 1;
-CREATE SEQUENCE l6_elm AS integer INCREMENT BY 3
-    MINVALUE 1900000 MAXVALUE 2010160 START WITH 1900000 CACHE 1;
-CREATE SEQUENCE l6_birch AS bigint INCREMENT BY 5
-    MINVALUE 2147310847 START WITH 2147310847 CACHE 1 OWNED BY l6_identifiers.outbound;
-CREATE SEQUENCE l6_oak AS integer INCREMENT BY -2
-    MINVALUE -660480 MAXVALUE -600000 START WITH -600000 CACHE 1;
-CREATE SEQUENCE l6_maple AS integer INCREMENT BY -7
-    MAXVALUE -2147211488 START WITH -2147211488 CACHE 1;
+# Each independent shop gets a distinct row shape and delete fraction.
+# Keep the data below the toast threshold and spread survivors throughout each file.
+SERIES = {
+    "orders": ("INSERT INTO l2_seed SELECT i, repeat('o', 740) "
+               "FROM generate_series(1, 1520000) g(i)", 6, 8),
+    "dispatch": ("INSERT INTO l2_seed SELECT i, repeat('d', 950) "
+                 "FROM generate_series(1, 1200000) g(i)", 7, 8),
+    "exports": ("INSERT INTO l2_seed SELECT i, repeat('e', 1100) "
+                "FROM generate_series(1, 1050000) g(i)", 6, 7),
+    "batches": ("INSERT INTO l2_seed SELECT i, repeat('b', 1320) "
+                "FROM generate_series(1, 880000) g(i)", 6, 8),
+    "archive": ("INSERT INTO l2_seed SELECT i, repeat('a', 1560) "
+                "FROM generate_series(1, 730000) g(i)", 7, 8),
+}
+DELETES = {
+    6: "DELETE FROM l2_history WHERE id % 10 < 6",
+    7: "DELETE FROM l2_history WHERE id % 10 < 7",
+}
+MORE = {
+    7: "DELETE FROM l2_queue WHERE id % 10 < 7",
+    8: "DELETE FROM l2_queue WHERE id % 10 < 8",
+}
 
-CREATE SEQUENCE l6_cedar AS bigint INCREMENT BY 11
-    MINVALUE 2000000 MAXVALUE 3425600 START WITH 2000000 CACHE 1;
-CREATE SEQUENCE l6_larch AS integer INCREMENT BY 2
-    MINVALUE 10200000 MAXVALUE 10683840 START WITH 10200000 CACHE 1;
-CREATE SEQUENCE l6_ash AS integer INCREMENT BY -1
-    MAXVALUE -2147354048 START WITH -2147354048 CACHE 1;
-CREATE SEQUENCE l6_yew AS integer INCREMENT BY -5
-    MINVALUE -4382400 MAXVALUE -3000000 START WITH -3000000 CACHE 1;
-CREATE SEQUENCE l6_alder AS bigint INCREMENT BY -3
-    MAXVALUE -2147146688 START WITH -2147146688 CACHE 1 OWNED BY l6_identifiers.inbound;
-
-CREATE SEQUENCE l6_juniper AS integer INCREMENT BY 1
-    MINVALUE 1 MAXVALUE 1000000 START WITH 251 CACHE 1;
-CREATE SEQUENCE l6_willow AS integer INCREMENT BY -9
-    MINVALUE -500000 MAXVALUE -1 START WITH -975 CACHE 1;
-CREATE SEQUENCE l6_hazel AS integer INCREMENT BY 2
-    MINVALUE 1000000 MAXVALUE 5000000 START WITH 1000000 CACHE 1;
-CREATE SEQUENCE l6_rowan AS integer INCREMENT BY -5
-    MINVALUE -4500000 MAXVALUE -1000000 START WITH -1000000 CACHE 1;
-CREATE SEQUENCE l6_fir AS integer INCREMENT BY 1
-    MINVALUE 1 MAXVALUE 73 START WITH 64 CACHE 1 CYCLE;
-
-SELECT nextval('l6_pine'), nextval('l6_elm'), nextval('l6_birch'),
-       nextval('l6_oak'), nextval('l6_maple'), nextval('l6_cedar'),
-       nextval('l6_larch'), nextval('l6_ash'), nextval('l6_yew'),
-       nextval('l6_alder'), nextval('l6_juniper'), nextval('l6_willow'),
-       nextval('l6_hazel'), nextval('l6_rowan'), nextval('l6_fir');
-"""
-PULSE = """
-SELECT nextval('l6_pine'), nextval('l6_elm'), nextval('l6_birch'),
-       nextval('l6_oak'), nextval('l6_maple'), nextval('l6_cedar'),
-       nextval('l6_larch'), nextval('l6_ash'), nextval('l6_yew'),
-       nextval('l6_alder'), nextval('l6_hazel'), nextval('l6_rowan'),
-       nextval('l6_fir'), nextval('l6_larch'), nextval('l6_yew');
+SIZES = """
+SELECT relname, pg_relation_size(oid), relpages, round(reltuples::numeric)
+FROM pg_class
+WHERE relname IN ('l2_history','l2_queue','l2_seed') AND relkind = 'r'
+ORDER BY relname
 """
 
-def verify(inst, step, result):
-    digits = [int(x) for x in result.split("|")]
-    if len(digits) != 15:
-        raise ValueError("missing sequence observation")
-    record("truth", step=step, counters=digits)
+
+def inspect(inst):
+    rows = {}
+    for line in inst.sql(SIZES).splitlines():
+        name, size, pages, count = line.split("|")
+        rows[name] = [int(size), int(pages), int(count)]
+    record("truth", shape=os.environ["PROFILE"], relations=rows)
+    return rows
 
 
 def setup(inst):
-    verify(inst, 0, inst.sql(SETUP).splitlines()[-1])
+    fill, first, second = SERIES[os.environ["PROFILE"]]
+    inst.sql("CREATE TABLE l2_seed (id integer NOT NULL, payload text NOT NULL)")
+    inst.sql(fill)
+    inst.sql("CREATE TABLE l2_history AS SELECT * FROM l2_seed ORDER BY id")
+    inst.sql("CREATE TABLE l2_queue AS SELECT * FROM l2_seed ORDER BY id")
+    inst.sql("ANALYZE l2_seed")
+    inst.sql(DELETES[first])
+    inst.sql(MORE[second])
+    inst.sql("VACUUM (ANALYZE) l2_history")
+    inst.sql("VACUUM (ANALYZE) l2_queue")
+    rows = inspect(inst)
+    actual = inst.sql("SELECT (SELECT count(*) FROM l2_seed), "
+                      "(SELECT count(*) FROM l2_history), (SELECT count(*) FROM l2_queue)")
+    baseline, hrows, qrows = (int(n) for n in actual.split("|"))
+    record("truth", deleted=[first/10, second/10], actual=[baseline, hrows, qrows])
+    for name, count, fraction in (("l2_seed", baseline, 0),
+                                  ("l2_history", hrows, first), ("l2_queue", qrows, second)):
+        size, pages, estimate = rows[name]
+        if size < 2**30 or pages <= 0 or count * 10 != (10 - fraction) * baseline:
+            raise ValueError("case did not produce the intended size and density")
 
 
 def work(inst, stop):
-    due = monotonic()+10
-    step = 0
-    while not stop.wait(max(0, due-monotonic())):
-        step += 1
-        verify(inst, step, inst.sql(PULSE))
-        due = max(due+10, monotonic()+9.5)
+    while not stop.wait(120):
+        inspect(inst)

@@ -2,7 +2,18 @@
 import re
 
 PUBLIC = set("""
-data items results alerts findings incidents active recent history issues cases priorities
+data items results entries rows page decisions recommendations plans reports advice
+feature feature_name incident_family detail decision risk risk_tier verdict repeat_count
+category target_object target_table target_schema table_schema table_oid message_text
+next_steps explanation finding problem supporting_evidence review_steps rationale
+bloat_source bloat_pct bloat_percent estimated_bloat_pct estimated_reclaim_bytes
+reclaimable_bytes heap_bytes table_bytes bloat_bytes relation_name size_bytes
+estimated_free_bytes reusable_bytes unused_bytes live_tuples dead_tuples table_size_bytes
+last_observed_at first_observed_at held_at latest_at taken_at first_at last_at
+latest_snapshot_at snapshot_id sampled_at last_success last_success_at last_collected_at
+created time ts resource_type object_type resource_id condition class suggested_action
+severity_label reason_code outcome group groups checks devices events incidents
+alerts findings incidents active recent history issues cases priorities
 briefings briefing forecasts totals stats records metadata summary home databases health
 growth predictions limits warnings counts series samples last latest snapshot snapshots
 capacity sequences signals details open current rows extrapolation evidence metric type

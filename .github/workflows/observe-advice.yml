@@ -4,12 +4,16 @@ on:
     branches: [codex/advice-program-1231]
 jobs:
   observation:
-    name: sequences (113 min)
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [orders, dispatch, exports, batches, archive]
+    name: heaps ${{ matrix.profile }} (24 min)
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: read
-    timeout-minutes: 130
+    timeout-minutes: 41
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -27,8 +31,9 @@ jobs:
       - name: Use the disposable first-hour fixture and default program
         shell: bash
         env:
-          STUDY_ARM: sequences
-          STUDY_SECONDS: 6780
+          PROFILE: ${{ matrix.profile }}
+          STUDY_ARM: heaps
+          STUDY_SECONDS: 1440
           STUDY_DIR: ${{ runner.temp }}/evidence
         run: |
           set -euo pipefail
@@ -41,7 +46,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: displayed-advice
+          name: displayed-${{ matrix.profile }}
           path: ${{ runner.temp }}/evidence/
           retention-days: 7
           if-no-files-found: error
