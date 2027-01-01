@@ -195,21 +195,29 @@ func (r Runbook) summary() string {
 // An encoding blocker is independent of local checks. Only name a member
 // when its inventory OID matches the shared finding on this source.
 func (r Runbook) encodingNotice() string {
-	if r.Local.TargetMajor != 19 || r.Status != Block {
+	if r.Local.TargetMajor != 19 || r.Status != Block || r.Local.Problem != "" {
 		return ""
+	}
+	names := make(map[string]string, len(r.Local.Databases))
+	for _, db := range r.Local.Databases {
+		if db.OID == 0 {
+			continue
+		}
+		oid := fmt.Sprint(db.OID)
+		if _, seen := names[oid]; seen {
+			names[oid] = ""
+		} else {
+			names[oid] = db.Name
+		}
 	}
 	for _, c := range r.Shared {
 		if c.ID != "shared_objects" || c.Status != Block {
 			continue
 		}
 		for _, row := range c.Rows {
-			if row["kind"] != "encoding" {
-				continue
-			}
-			for _, db := range r.Local.Databases {
-				if db.OID != 0 && db.Name != "" && row["object"] == fmt.Sprint(db.OID) {
-					return fmt.Sprintf(" Database %q uses MULE_INTERNAL.", db.Name)
-				}
+			name := names[row["object"]]
+			if row["kind"] == "encoding" && name != "" {
+				return fmt.Sprintf(" Database %q uses MULE_INTERNAL.", name)
 			}
 		}
 	}
