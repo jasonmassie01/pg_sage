@@ -96,3 +96,44 @@ func TestHeapSpaceMissing(t *testing.T) {
 		t.Fatal("failed read could resolve a prior finding")
 	}
 }
+
+// A gap is not evidence of recovery. A concurrent dense sample must still
+// clear its own stale finding even while an unrelated heap lacks a reading.
+func TestHeapSpaceCycleEvidence(t *testing.T) {
+	for _, name := range []string{"reset", "no-estimate", "no-horizon", "churn", "invalid", "fresh"} {
+		t.Run(name, func(t *testing.T) {
+			a := freezeTestAnalyzer(nil)
+			a.extras = &RuleExtras{}
+			pages := 120000.0
+			h := probes.FreezeHorizon{Schema: "public", Table: "events", OID: 8, HeapBytes: 1 << 30,
+				ExpectedPages: &pages, Pages: 131072, XIDMaxAge: 100}
+			row := collector.TableStats{SchemaName: "public", RelName: "events", RelID: 8,
+				RelPages: h.Pages, NLiveTup: 100, TableBytes: h.HeapBytes}
+			other := row
+			other.RelID = 11
+			other.RelName = "other"
+			switch name {
+			case "churn":
+				row.ModSinceAnalyze = 50
+			case "no-estimate":
+				h.ExpectedPages = nil
+			case "invalid":
+				pages = math.Inf(1)
+			}
+			if name != "no-horizon" {
+				a.extras.FreezeHorizons = []probes.FreezeHorizon{h}
+			}
+			cur := &collector.Snapshot{Tables: []collector.TableStats{row, other}, StatsReset: name == "reset"}
+			got := a.runSnapshotRules(cur, nil, true)
+			const category = "heap_space_review"
+			eligible := a.eval.resolvable(got)[category]
+			kept := a.eval.kept(category)
+			if eligible && !kept["public.other"] {
+				t.Error("unobserved large heap could clear")
+			}
+			if clear := eligible && !kept["public.events"]; clear != (name == "fresh") {
+				t.Errorf("clear=%t eligible=%t kept=%v", clear, eligible, kept)
+			}
+		})
+	}
+}
