@@ -13,7 +13,7 @@ export function caseLink(page, row) {
   return `#/${page}?${query}`
 }
 
-function categoryOf(row) {
+export function categoryOf(row) {
   const prefix = `finding:${row.database_name}:`
   if (row.identity_key?.startsWith(prefix)) {
     return row.identity_key.slice(prefix.length).split(':')[0]

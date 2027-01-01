@@ -17,7 +17,7 @@ import { SourceFixReport } from './facts/FindingFactSections'
 import { caseFactTarget } from '../lib/caseFacts'
 import { canDecideFacts } from '../lib/facts'
 import {
-  FINDING_SOURCES, actionAvailability, caseID, caseLink, casePresentation,
+  FINDING_SOURCES, actionAvailability, caseID, caseLink, casePresentation, categoryOf,
 } from './cases/casePresentation'
 import {
   focusFromHash, focusedInvestigation, investigationCase, investigationDetailURL,
@@ -107,6 +107,28 @@ function InvestigationFocusCases(props) {
   const inv = detail.data?.investigation
   const record = url && inv ? { ...inv, database: detail.data.database } : null
   return <CasesView {...props} investigation={record} />
+}
+
+function EmptyCases({ source, cases, states, database }) {
+  if (source !== 'forecast') {
+    return cases.length ? 'No issues match this filter.' : <SourceStatus states={states} />
+  }
+  const hasCounter = cases.some(row => row.source_type === 'finding' &&
+    row.state === 'open' && row.database_name &&
+    (!database || database === 'all' || row.database_name === database) &&
+    categoryOf(row) === 'sequence_exhaustion')
+  const gaps = Array.isArray(states)
+    ? states.filter(s => s && s.state !== 'on' && (!cases.length || s.source === 'forecaster'))
+    : []
+  return <>
+    <p>No open forecasts in this view. Check the latest readings and limits before
+      relying on the time remaining.</p>
+    {hasCounter && <p className="mt-1">Sequence warnings are listed separately.
+      Choose Show all issues to see which counters are near their limits.</p>}
+    {gaps.length > 0 && <SourceStatus states={gaps} />}
+    {!cases.length && (!Array.isArray(states) || states.length === 0) &&
+      <SourceStatus states={[]} />}
+  </>
 }
 
 function CasesView({ database, initialSource = 'all', user, focus, setFocus, investigation }) {
@@ -215,8 +237,8 @@ function CasesView({ database, initialSource = 'all', user, focus, setFocus, inv
         <div className="rounded border p-4 text-sm" style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
           {focus
             ? 'This issue is unavailable in the selected database. Return to the issue list or check the database selection.'
-            : cases.length > 0 ? 'No issues match this filter.'
-              : <SourceStatus states={data?.source_states} />}
+            : <EmptyCases source={sourceFilter} database={database}
+                cases={cases} states={data?.source_states} />}
           {!focus && cases.length > 0 && <button type="button" className="ml-2 underline"
             onClick={() => setSourceFilter('all')}>Show all issues</button>}
         </div>
