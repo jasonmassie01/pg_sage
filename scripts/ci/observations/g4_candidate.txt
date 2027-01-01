@@ -1,0 +1,75 @@
+package upgradecheck
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+)
+
+// Observations only. Supply completed member findings to the normal runbook
+// aggregator, then pass its output to the CLI rendering test in a separate step.
+func panelMember(p adviceInput, i int) CopyDatabase {
+	_, sample := copyFixture()
+	db := CopyDatabase{Name: p.Names[i], OID: uint32(20000 + i), Checks: sample.Checks}
+	switch {
+	case slices.Contains(p.Unread, i):
+		db.Checks = []Check{}
+		db.Gap = "Could not inspect this database."
+	case i == p.Partial:
+		db.Checks = db.Checks[:2]
+		db.Gap = "Only the first two checks completed."
+	case i == p.Block:
+		db.Checks[0] = Check{ID: "database_defaults", Title: "Database defaults", Status: Block,
+			Total: 1, Rows: []Row{{"name": "standard_conforming_strings"}},
+			Reason: "The recorded default disables standard-conforming strings."}
+	}
+	return db
+}
+
+func buildAdvicePanel(p adviceInput) Runbook {
+	r := Runbook{Local: CopyReport{SourceMajor: p.Major, TargetMajor: 19, System: "83101",
+		Required: len(p.Names), Status: Pass, Complete: true}}
+	r.Shared = []Check{{ID: "shared_objects", Status: Pass}, {ID: "startup_settings", Status: Pass},
+		{ID: "checksums", Status: Pass, Total: 1, Rows: []Row{{"initdb": "--data-checksums"}}}}
+	for i := range p.Names {
+		d := panelMember(p, i)
+		if i == p.Encoding {
+			c := encodingBlocker()
+			c.Rows[0]["object"] = fmt.Sprint(d.OID)
+			r.Shared[0] = c
+		}
+		r.Local.Databases = append(r.Local.Databases, d)
+		check := Check{ID: "U5", Status: Pass}
+		if d.Gap != "" {
+			r.Local.Complete = false
+			check = missingText()
+		}
+		for _, c := range d.Checks {
+			if c.Status == Block {
+				r.Local.Status = Block
+				r.Local.Blockers += c.Total
+			}
+		}
+		r.Text = append(r.Text, DatabaseText{Name: d.Name, OID: d.OID, Check: check})
+	}
+	if !r.Local.Complete && r.Local.Status == Pass {
+		r.Local.Status = Unknown
+	}
+	r.evaluate()
+	return r
+}
+
+func TestG4SummaryPanel(t *testing.T) {
+	records := map[string]Runbook{}
+	for _, p := range advicePanel(t) {
+		r := buildAdvicePanel(p)
+		if len(r.Local.Databases) != len(p.Names) || r.Summary == "" || len(r.Steps) == 0 {
+			t.Errorf("%s incomplete observation", p.ID)
+		}
+		records[p.ID] = r
+	}
+	if len(records) != 30 {
+		t.Fatal("duplicate IDs")
+	}
+	saveAdvice(t, "projected", records)
+}

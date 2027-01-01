@@ -1,0 +1,486 @@
+[
+  {
+    "id": "U01",
+    "major": 16,
+    "names": [
+      "assembly",
+      "toolroom",
+      "quality",
+      "plant_history"
+    ],
+    "encoding": -1,
+    "unread": [],
+    "partial": -1,
+    "block": 0
+  },
+  {
+    "id": "U02",
+    "major": 14,
+    "names": [
+      "roster",
+      "clock_in",
+      "pay_periods",
+      "expense Claims",
+      "people_warehouse"
+    ],
+    "encoding": -1,
+    "unread": [],
+    "partial": -1,
+    "block": 4
+  },
+  {
+    "id": "U03",
+    "major": 17,
+    "names": [
+      "renovations",
+      "leasebook",
+      "tenant_letters",
+      "valuation_cache"
+    ],
+    "encoding": 2,
+    "unread": [],
+    "partial": 2,
+    "block": -1
+  },
+  {
+    "id": "U04",
+    "major": 15,
+    "names": [
+      "studio",
+      "media_library",
+      "cutlists",
+      "localization",
+      "campaign_assets",
+      "rights_archive"
+    ],
+    "encoding": -1,
+    "unread": [
+      1,
+      4,
+      5
+    ],
+    "partial": -1,
+    "block": -1
+  },
+  {
+    "id": "U05",
+    "major": 14,
+    "names": [
+      "textbooks",
+      "lab_bookings",
+      "campus_sales"
+    ],
+    "encoding": -1,
+    "unread": [
+      0
+    ],
+    "partial": -1,
+    "block": -1
+  },
+  {
+    "id": "U06",
+    "major": 15,
+    "names": [
+      "shipping_rates",
+      "parcel_scans",
+      "route_history",
+      "dispatch \"East\"",
+      "courier_kpis"
+    ],
+    "encoding": 3,
+    "unread": [],
+    "partial": -1,
+    "block": -1
+  },
+  {
+    "id": "U07",
+    "major": 18,
+    "names": [
+      "garden_plans",
+      "soil_surveys",
+      "plots",
+      "crop_history"
+    ],
+    "encoding": 0,
+    "unread": [
+      0,
+      2
+    ],
+    "partial": -1,
+    "block": -1
+  },
+  {
+    "id": "U08",
+    "major": 18,
+    "names": [
+      "rider_accounts",
+      "stops",
+      "rail_fares",
+      "station_logs",
+      "fares_history",
+      "depot_stock",
+      "track_events"
+    ],
+    "encoding": -1,
+    "unread": [
+      1,
+      5
+    ],
+    "partial": 3,
+    "block": 6
+  },
+  {
+    "id": "U09",
+    "major": 14,
+    "names": [
+      "menu_catalog",
+      "pantry",
+      "recipes",
+      "meal_orders",
+      "allergens"
+    ],
+    "encoding": -1,
+    "unread": [],
+    "partial": -1,
+    "block": -1
+  },
+  {
+    "id": "U10",
+    "major": 17,
+    "names": [
+      "memberships",
+      "sport_events",
+      "ticket_stock",
+      "tournament_data",
+      "stadium_maps"
+    ],
+    "encoding": -1,
+    "unread": [],
+    "partial": 4,
+    "block": -1
+  },
+  {
+    "id": "U11",
+    "major": 18,
+    "names": [
+      "lighting",
+      "音響",
+      "event_bookings",
+      "ticketing_eu"
+    ],
+    "encoding": -1,
+    "unread": [],
+    "partial": -1,
+    "block": -1
+  },
+  {
+    "id": "U12",
+    "major": 15,
+    "names": [
+      "job_quotes",
+      "parts_bins",
+      "fleet_repairs"
+    ],
+    "encoding": -1,
+    "unread": [],
+    "partial": -1,
+    "block": 1
+  },
+  {
+    "id": "U13",
+    "major": 18,
+    "names": [
+      "visits",
+      "pathology",
+      "claims_ledger",
+      "medical_supplies",
+      "care_referrals",
+      "clinic_reports"
+    ],
+    "encoding": 5,
+    "unread": [],
+    "partial": -1,
+    "block": -1
+  },
+  {
+    "id": "U14",
+    "major": 16,
+    "names": [
+      "pump_readings",
+      "storm_drains",
+      "water_meters"
+    ],
+    "encoding": -1,
+    "unread": [],
+    "partial": -1,
+    "block": -1
+  },
+  {
+    "id": "U15",
+    "major": 18,
+    "names": [
+      "trail_counters",
+      "park_bookings",
+      "campgrounds",
+      "park surveys",
+      "visitor_logs"
+    ],
+    "encoding": -1,
+    "unread": [
+      2
+    ],
+    "partial": 0,
+    "block": -1
+  },
+  {
+    "id": "U16",
+    "major": 17,
+    "names": [
+      "publisher_index",
+      "newsroom",
+      "archive\twest",
+      "wire_feed",
+      "daily_print",
+      "photo_desk"
+    ],
+    "encoding": -1,
+    "unread": [
+      2,
+      4
+    ],
+    "partial": -1,
+    "block": 1
+  },
+  {
+    "id": "U17",
+    "major": 14,
+    "names": [
+      "parcel_register",
+      "surveys",
+      "grand_livre",
+      "public_records"
+    ],
+    "encoding": 0,
+    "unread": [],
+    "partial": -1,
+    "block": -1
+  },
+  {
+    "id": "U18",
+    "major": 15,
+    "names": [
+      "loyalty",
+      "catalogue_fr",
+      "tills",
+      "café_nord",
+      "vat_records",
+      "returns",
+      "holiday_promos"
+    ],
+    "encoding": 3,
+    "unread": [
+      1,
+      3
+    ],
+    "partial": 5,
+    "block": -1
+  },
+  {
+    "id": "U19",
+    "major": 17,
+    "names": [
+      "donor_ledger",
+      "club_mail",
+      "fundraisers",
+      "campaign_pledges",
+      "year_end"
+    ],
+    "encoding": -1,
+    "unread": [],
+    "partial": -1,
+    "block": -1
+  },
+  {
+    "id": "U20",
+    "major": 16,
+    "names": [
+      "reading_lists",
+      "periodicals",
+      "collection_ids",
+      "loans",
+      "book_orders",
+      "catalog_v2"
+    ],
+    "encoding": -1,
+    "unread": [
+      3,
+      5
+    ],
+    "partial": 2,
+    "block": -1
+  },
+  {
+    "id": "U21",
+    "major": 18,
+    "names": [
+      "weather_grid",
+      "flood_history",
+      "windspeed",
+      "weather\nnorth",
+      "river_height"
+    ],
+    "encoding": -1,
+    "unread": [],
+    "partial": -1,
+    "block": 3
+  },
+  {
+    "id": "U22",
+    "major": 16,
+    "names": [
+      "chassis",
+      "test_stands",
+      "road_trials",
+      "spares",
+      "repair_notices",
+      "warranty_claims"
+    ],
+    "encoding": 4,
+    "unread": [
+      0
+    ],
+    "partial": -1,
+    "block": 2
+  },
+  {
+    "id": "U23",
+    "major": 15,
+    "names": [
+      "port_calls",
+      "vessel_movement",
+      "berths",
+      "port_storage"
+    ],
+    "encoding": -1,
+    "unread": [],
+    "partial": 0,
+    "block": -1
+  },
+  {
+    "id": "U24",
+    "major": 14,
+    "names": [
+      "stock_levels",
+      "warehouse_a",
+      "carrier_invoices",
+      "supplier_quotes",
+      "sales_targets"
+    ],
+    "encoding": 4,
+    "unread": [
+      4
+    ],
+    "partial": -1,
+    "block": -1
+  },
+  {
+    "id": "U25",
+    "major": 17,
+    "names": [
+      "orders_it",
+      "orders_es",
+      "corridors",
+      "vendor_docs",
+      "reconciliación",
+      "orders_uk"
+    ],
+    "encoding": 1,
+    "unread": [
+      1
+    ],
+    "partial": -1,
+    "block": -1
+  },
+  {
+    "id": "U26",
+    "major": 16,
+    "names": [
+      "policy_rates",
+      "claims_paid",
+      "loss_archive",
+      "annuity_ledger"
+    ],
+    "encoding": 2,
+    "unread": [
+      2
+    ],
+    "partial": -1,
+    "block": -1
+  },
+  {
+    "id": "U27",
+    "major": 14,
+    "names": [
+      "ticket_queue",
+      "visit_schedules",
+      "parts_requests",
+      "aftercare",
+      "quality_feedback"
+    ],
+    "encoding": -1,
+    "unread": [],
+    "partial": 1,
+    "block": 3
+  },
+  {
+    "id": "U28",
+    "major": 15,
+    "names": [
+      "coops",
+      "farms",
+      "milk_ledger",
+      "farm_payments",
+      "coût_des_lots",
+      "inspections"
+    ],
+    "encoding": -1,
+    "unread": [],
+    "partial": -1,
+    "block": -1
+  },
+  {
+    "id": "U29",
+    "major": 17,
+    "names": [
+      "crates",
+      "freight \"North\"",
+      "container_holds",
+      "booking_windows"
+    ],
+    "encoding": -1,
+    "unread": [],
+    "partial": -1,
+    "block": -1
+  },
+  {
+    "id": "U30",
+    "major": 16,
+    "names": [
+      "building_sensors",
+      "floorplans",
+      "utility_bills",
+      "solar_logs",
+      "heat_meters",
+      "thermal_archive",
+      "pump_history"
+    ],
+    "encoding": -1,
+    "unread": [
+      0,
+      3,
+      6
+    ],
+    "partial": -1,
+    "block": -1
+  }
+]

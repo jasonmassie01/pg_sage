@@ -1,0 +1,60 @@
+package upgradecheck
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+type adviceInput struct {
+	ID                       string
+	Major                    int
+	Names                    []string
+	Encoding, Partial, Block int
+	Unread                   []int
+}
+
+func advicePanel(t *testing.T) []adviceInput {
+	t.Helper()
+	b, err := os.ReadFile(os.Getenv("ADVICE_PANEL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p []adviceInput
+	if err = json.Unmarshal(b, &p); err != nil || len(p) != 30 {
+		t.Fatalf("panel size %d: %v", len(p), err)
+	}
+	return p
+}
+
+func saveAdvice(t *testing.T, name string, body interface{}) {
+	t.Helper()
+	p := filepath.Join(os.Getenv("ADVICE_OUT"), name+".json")
+	b, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) < 10 {
+		t.Fatal("empty advice")
+	}
+	if err = os.WriteFile(p, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestG4TargetPanel(t *testing.T) {
+	records := map[string]string{}
+	for _, p := range advicePanel(t) {
+		target := Target{Major: 19, Method: PGUpgrade, Provider: "self-managed"}
+		text := "supported"
+		if err := target.Validate(p.Major); err != nil {
+			text = err.Error()
+		}
+		records[p.ID] = text
+	}
+	if len(records) != 30 {
+		t.Fatal("duplicate IDs")
+	}
+	saveAdvice(t, os.Getenv("ADVICE_ARM"), records)
+}

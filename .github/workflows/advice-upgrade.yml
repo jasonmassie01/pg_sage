@@ -77,21 +77,53 @@ jobs:
         if: matrix.pg == '19'
         run: node scripts/ci/pg19/servers.mjs start
 
-      - name: Check incomplete runbook advice
+      - uses: actions/checkout@v4
+        with:
+          ref: 956ad67325442f3e8d7f98cd8a4fb750517a5dbe
+          path: release
+          sparse-checkout: sidecar
+      - name: Record the two PG19 decisions and render the candidate runbook
         shell: bash
-        working-directory: sidecar
         run: |
           set -euo pipefail
-          out=$RUNNER_TEMP/plan
-          rc=0
-          re='^Test(RunbookUncheckedMember|RunbookDistinguishesPartialWork|RunbookSeveralGaps|RunbookEncodingEvidence|RunbookMixedGaps|RunbookEncodingAmbiguousMember|RehearsalRunbook|RehearsalMixed|RehearsalMissingEvidence)$'
-          go test -cover -race -count=1 -timeout 120s -v -run "$re" \
-            ./internal/upgradecheck > "$out" 2>&1 || rc=$?
-          grep -E '(^ *--- |^ok|^FAIL|^coverage:|^panic:|runbook_[a-z_]+_test.go:|\.go:[0-9]+:[0-9]+:|EVIDENCE )' "$out" \
-            | grep -Eiv 'secret|token|password|dsn|://|query text|user=|credential' | cut -c1-210 || true
-          if grep -Eq 'SKIP|TODO|PENDING|no tests to run' "$out"; then exit 1; fi
-          grep -q '^=== RUN' "$out"
-          exit "$rc"
+          kit=$PWD/scripts/ci/observations
+          export ADVICE_PANEL=$kit/g4_cases.json
+          export ADVICE_OUT=$RUNNER_TEMP/advice
+          mkdir -p "$ADVICE_OUT"
+          test "$(git rev-parse HEAD:sidecar)" = 'bfa1eee3f48d8130932d5e5aaa243564b490f084'
+          test "$(git -C release rev-parse HEAD:sidecar)" = 'bad41274a2650a5f8fbef6552d6890f929e1ad0b'
+          echo '0f070b1b3d0e6f72af2ec34891d0751f4d7c982c8c89b538d3cbb132f9790069  '"$ADVICE_PANEL" | sha256sum -c -
+          record_panel() {
+            file=$ADVICE_OUT/$1.events
+            rc=0
+            go test -cover -count=1 -timeout 120s -json -run "$2" "$3" > "$file" 2>&1 || rc=$?
+            grep -E 'coverage:|"Action":"(fail|skip)"' "$file" | cut -c1-220 || true
+            if grep -Eq 'SKIP|TODO|PENDING|"Action":"skip"|no tests to run' "$file"; then exit 1; fi
+            test "$rc" -eq 0
+            grep -q '"Action":"run"' "$file"
+          }
+          for path in release/sidecar sidecar; do
+            dest=$path/internal/upgradecheck/g4_panel_test.go
+            test ! -e "$dest"
+            cp "$kit/g4_base.txt" "$dest"
+          done
+          (cd release/sidecar; export ADVICE_ARM=release; record_panel release '^TestG4TargetPanel$' ./internal/upgradecheck)
+          cd sidecar
+          export ADVICE_ARM=candidate
+          test ! -e internal/upgradecheck/g4_advice_test.go
+          test ! -e cmd/pg_sage_sidecar/g4_render_test.go
+          cp "$kit/g4_candidate.txt" internal/upgradecheck/g4_advice_test.go
+          cp "$kit/g4_cli.txt" cmd/pg_sage_sidecar/g4_render_test.go
+          record_panel candidate '^TestG4(Target|Summary)Panel$' ./internal/upgradecheck
+          record_panel terminal '^TestG4RenderPanel$' ./cmd/pg_sage_sidecar
+      - name: Save the first observation from both trees
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: advice-observations
+          path: ${{ runner.temp }}/advice/*
+          retention-days: 7
+          if-no-files-found: error
       - name: Remove PostgreSQL 19
         if: >-
           always() && steps.promote.outputs.skip != 'true' &&
