@@ -1,0 +1,105 @@
+package analyzer
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const nativeLookup = "SELECT id FROM pg_temp.g3_contacts WHERE lower(email) = $1::text"
+
+type nativeCapture struct {
+	Plan struct {
+		Node    string  `json:"Node Type"`
+		Cost    float64 `json:"Total Cost"`
+		Rows    float64 `json:"Actual Rows"`
+		Removed float64 `json:"Rows Removed by Filter"`
+	} `json:"Plan"`
+	MS  float64 `json:"Execution Time"`
+	raw []byte
+	at  time.Time
+}
+
+func captureLookup(t *testing.T, tx pgx.Tx) nativeCapture {
+	t.Helper()
+	const explain = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + nativeLookup
+	const email = "account.42817+purchasing@international.distribution.example"
+	var raw []byte
+	row := tx.QueryRow(t.Context(), explain, pgx.QueryExecModeExec, email)
+	if err := row.Scan(&raw); err != nil {
+		t.Fatalf("measure lookup: %v", err)
+	}
+	var rows []nativeCapture
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		t.Fatalf("decode plan: %v", err)
+	}
+	if len(rows) != 1 || rows[0].Plan.Rows != 1 || rows[0].MS <= 0 || rows[0].Plan.Cost <= 0 {
+		t.Fatal("expected one measured plan returning exactly one row")
+	}
+	rows[0].raw, rows[0].at = raw, time.Now().UTC()
+	t.Logf("%s: cost %.2f, %.3f ms", rows[0].Plan.Node, rows[0].Plan.Cost, rows[0].MS)
+	return rows[0]
+}
+
+func TestNativePlanCheaperButSlower(t *testing.T) {
+	tx, err := phase2Pool(t).Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin isolated lookup: %v", err)
+	}
+	defer func() {
+		if err := tx.Rollback(t.Context()); err != nil {
+			t.Errorf("roll back temporary lookup: %v", err)
+		}
+	}()
+	const fixture = `
+SET LOCAL random_page_cost = 4;
+CREATE TEMP TABLE g3_contacts ON COMMIT DROP AS
+  SELECT i AS id, 'Account.' || i || '+Purchasing@International.Distribution.Example' AS email
+  FROM generate_series(1,180000) AS g(i);
+CREATE UNIQUE INDEX g3_email ON pg_temp.g3_contacts (lower(email));
+ANALYZE pg_temp.g3_contacts`
+	if _, err := tx.Exec(t.Context(), fixture); err != nil {
+		t.Fatalf("prepare synthetic contacts: %v", err)
+	}
+	old := captureLookup(t, tx)
+	// Change only planner assumptions. Both reads use the same rows and parameter.
+	const reprice = `
+SET LOCAL seq_page_cost = 0.0001;
+SET LOCAL cpu_tuple_cost = 0.00001;
+SET LOCAL cpu_operator_cost = 0.000001`
+	if _, err := tx.Exec(t.Context(), reprice); err != nil {
+		t.Fatalf("reprice scan: %v", err)
+	}
+	next := captureLookup(t, tx)
+	if old.Plan.Node != "Index Scan" || next.Plan.Node != "Seq Scan" ||
+		next.Plan.Removed != 179999 || next.Plan.Cost >= old.Plan.Cost ||
+		next.MS < old.MS*2 || next.MS-old.MS < 5 {
+		t.Fatal("fixture did not produce the required cheaper, materially slower sequential scan")
+	}
+	checkNativeDiagnosis(t, old, next)
+}
+
+func checkNativeDiagnosis(t *testing.T, old, next nativeCapture) {
+	t.Helper()
+	p := planPair{QueryID: 42817, QueryText: nativeLookup,
+		PreviousPlan: old.raw, PreviousCost: old.Plan.Cost, PreviousTime: old.MS, PreviousAt: old.at,
+		CurrentPlan: next.raw, CurrentCost: next.Plan.Cost, CurrentTime: next.MS, CurrentAt: next.at}
+	got := rulePlanRegression([]planPair{p})
+	if len(got) != 1 || got[0].Category != "plan_regression" {
+		t.Fatalf("expected one measured plan regression, got %d findings", len(got))
+	}
+	f := got[0]
+	if f.Detail["previous_ms"] != old.MS || f.Detail["current_ms"] != next.MS ||
+		f.RecommendedSQL != "" {
+		t.Fatal("advice must retain both measured durations and contain no runnable SQL")
+	}
+	text := strings.ToLower(fmt.Sprint(f.Title, " ", f.Recommendation, " ", f.Detail["node_changes"]))
+	if !strings.Contains(text, "index") || !(strings.Contains(text, "seq scan") ||
+		strings.Contains(text, "sequential") || strings.Contains(text, "table scan")) {
+		t.Fatal("diagnosis omitted the switch from indexed lookup to sequential scan")
+	}
+}

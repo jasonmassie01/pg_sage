@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ["17"]
+        pg: ["14", "15", "16", "17", "18", "19"]
     services:
       postgres:
         image: ${{ matrix.pg != '19' && format(
@@ -91,6 +91,34 @@ jobs:
             | grep -Eiv 'secret|token|password|dsn|://|query text|user=|credential' | cut -c1-210 || true
           if grep -Eq 'SKIP|TODO|PENDING|no tests to run' "$out"; then exit 1; fi
           grep -q '^=== RUN' "$out"
+          exit "$rc"
+      - name: Compare real scans and parallel executions
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          kit=scripts/ci/observations
+          for test in native_plan g3_heap g3_workers; do
+            target="sidecar/internal/analyzer/${test}_test.go"
+            test ! -e "$target"
+            cp "$kit/${test}_test.go.txt" "$target"
+          done
+          out=$RUNNER_TEMP/native
+          rc=0
+          re='^Test(NativeG3Heap|NativePlanCheaperButSlower)$'
+          if [[ "${{ matrix.pg }}" == 17 ]]; then
+            re='^Test(NativeG3Heap|NativeG3Workers|NativePlanCheaperButSlower)$'
+          fi
+          (cd sidecar && go test -cover -count=1 -tags=integration -timeout 240s -v \
+            -run "$re" ./internal/analyzer) > "$out" 2>&1 || rc=$?
+          grep -E '(^ *--- |^ok|^FAIL|^coverage:|^panic:|[.]go:[0-9]+:)' "$out" \
+            | grep -Eiv 'secret|token|password|dsn|://|query text|user=|credential' | cut -c1-210 || true
+          if grep -Eq 'SKIP|TODO|PENDING|no tests to run' "$out"; then exit 1; fi
+          grep -q '^=== RUN   TestNativeG3Heap' "$out"
+          grep -q '^=== RUN   TestNativePlanCheaperButSlower' "$out"
+          if [[ "${{ matrix.pg }}" == 17 ]]; then
+            grep -q '^=== RUN   TestNativeG3Workers' "$out"
+          fi
           exit "$rc"
       - name: Remove PostgreSQL 19
         if: >-

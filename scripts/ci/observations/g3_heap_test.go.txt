@@ -1,0 +1,129 @@
+package analyzer
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const nativeG3HeapRows = 100000
+
+// Use PostgreSQL's measurements directly, independently of the analyzer's decoder.
+type nativeG3HeapRead struct {
+	raw  []byte
+	at   time.Time
+	MS   float64 `json:"Execution Time"`
+	Plan struct {
+		Kind     string            `json:"Node Type"`
+		Relation string            `json:"Relation Name"`
+		Index    string            `json:"Index Name"`
+		Cost     float64           `json:"Total Cost"`
+		Rows     float64           `json:"Actual Rows"`
+		Loops    float64           `json:"Actual Loops"`
+		NodeMS   float64           `json:"Actual Total Time"`
+		Fetches  *int64            `json:"Heap Fetches"`
+		Children []json.RawMessage `json:"Plans"`
+	} `json:"Plan"`
+}
+
+// One temporary relation on one session. VACUUM must run outside a transaction.
+func TestNativeG3Heap(t *testing.T) {
+	ctx := t.Context()
+	c, err := phase2Pool(t).Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Release()
+	const create = `CREATE TEMP TABLE g3_native_heap (
+		k integer PRIMARY KEY, touched boolean, pad text
+	) WITH (fillfactor = 40)`
+	if _, err := c.Exec(ctx, create); err != nil {
+		t.Fatalf("create temporary fixture: %v", err)
+	}
+	defer func() {
+		if _, err := c.Exec(ctx, "DROP TABLE pg_temp.g3_native_heap"); err != nil {
+			t.Errorf("remove temporary fixture: %v", err)
+		}
+	}()
+
+	// Permute the keys so adjacent index entries refer to different heap pages.
+	const seed = `INSERT INTO pg_temp.g3_native_heap
+		SELECT (n::bigint * 65537 % $1::integer)::integer, false, repeat('x', 112)
+		FROM generate_series(1, $1::integer) AS s(n)`
+	tag, err := c.Exec(ctx, seed, nativeG3HeapRows)
+	if err != nil || tag.RowsAffected() != nativeG3HeapRows {
+		t.Fatalf("seed rows=%d, err=%v", tag.RowsAffected(), err)
+	}
+	if _, err := c.Exec(ctx, "VACUUM (FREEZE, ANALYZE) pg_temp.g3_native_heap"); err != nil {
+		t.Fatalf("prepare all-visible pages: %v", err)
+	}
+	before := readNativeG3Heap(t, c)
+	tag, err = c.Exec(ctx, "UPDATE pg_temp.g3_native_heap SET touched = true")
+	if err != nil || tag.RowsAffected() != nativeG3HeapRows {
+		t.Fatalf("touch rows=%d, err=%v", tag.RowsAffected(), err)
+	}
+	checkNativeG3Heap(t, before, readNativeG3Heap(t, c))
+}
+
+func readNativeG3Heap(t *testing.T, c *pgxpool.Conn) nativeG3HeapRead {
+	t.Helper()
+	const explain = `EXPLAIN (ANALYZE, TIMING ON, FORMAT JSON)
+		SELECT k FROM pg_temp.g3_native_heap ORDER BY k`
+	var raw []byte
+	if err := c.QueryRow(t.Context(), explain).Scan(&raw); err != nil {
+		t.Fatalf("measure ordered read: %v", err)
+	}
+	var plans []nativeG3HeapRead
+	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("decode measured plan: count=%d, err=%v", len(plans), err)
+	}
+	r := plans[0]
+	n := r.Plan
+	if n.Kind != "Index Only Scan" || n.Relation != "g3_native_heap" || n.Index == "" ||
+		len(n.Children) != 0 || n.Rows != nativeG3HeapRows || n.Loops != 1 ||
+		n.Cost <= 0 || r.MS <= 0 || n.NodeMS <= 0 || n.Fetches == nil {
+		t.Fatalf("unexpected measured scan: %s", raw)
+	}
+	r.raw, r.at = raw, time.Now().UTC()
+	return r
+}
+
+func checkNativeG3Heap(t *testing.T, a, b nativeG3HeapRead) {
+	t.Helper()
+	old, cur := *a.Plan.Fetches, *b.Plan.Fetches
+	qualifies := b.MS/a.MS >= 1.5 && b.MS-a.MS > 1
+	t.Logf("EVIDENCE G3 heap index=%s rows=%.0f fetches=%d->%d node_ms=%.3f->%.3f "+
+		"runtime_ms=%.3f->%.3f slower=%t qualifies=%t", b.Plan.Index, b.Plan.Rows,
+		old, cur, a.Plan.NodeMS, b.Plan.NodeMS, a.MS, b.MS, b.MS > a.MS, qualifies)
+	if a.Plan.Index != b.Plan.Index || old != 0 || cur < nativeG3HeapRows || !b.at.After(a.at) {
+		t.Fatal("expected the same index, initially all visible, then heap checks for each row")
+	}
+	p := planPair{
+		QueryID: 31003, PreviousPlan: a.raw, CurrentPlan: b.raw,
+		PreviousAt: a.at, CurrentAt: b.at, PreviousTime: a.MS, CurrentTime: b.MS,
+		PreviousCost: a.Plan.Cost, CurrentCost: b.Plan.Cost,
+	}
+	got := rulePlanRegression([]planPair{p})
+	if !qualifies {
+		t.Log("EVIDENCE insufficient measured slowdown for a positive advice check")
+		if len(got) != 0 {
+			t.Fatalf("unwarranted warning: %+v", got)
+		}
+		return
+	}
+	if len(got) != 1 {
+		t.Fatalf("expected one measured slowdown, got %d", len(got))
+	}
+	f := got[0]
+	t.Logf("EVIDENCE %s | %s", f.Title, f.Recommendation)
+	advice := strings.ToLower(f.Recommendation)
+	if f.Category != "plan_regression" || f.Detail["plan_changed"] != false ||
+		f.Detail["previous_ms"] != a.MS || f.Detail["current_ms"] != b.MS ||
+		!strings.Contains(advice, "heap") ||
+		(!strings.Contains(advice, "visib") && !strings.Contains(advice, "vacuum")) {
+		t.Fatalf("missing same-plan heap diagnosis or targeted check: %+v", f)
+	}
+}

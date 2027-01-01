@@ -1,0 +1,162 @@
+package analyzer
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Each catalog row contributes synthetic arithmetic. Only the aggregate plan is returned.
+const g3WorkerRead = `
+SELECT sum((a.attlen::integer + g.n) * (g.n % 53))
+FROM pg_catalog.pg_attribute AS a
+CROSS JOIN pg_catalog.generate_series(1, 1200) AS g(n)`
+
+const g3WorkerSettings = `
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;
+SET LOCAL jit = off;
+SET LOCAL min_parallel_table_scan_size = 0;
+SET LOCAL max_parallel_workers_per_gather = 2;
+SET LOCAL parallel_leader_participation = on;
+SET LOCAL parallel_setup_cost = 0;
+SET LOCAL parallel_tuple_cost = 0`
+
+type g3WorkerNode struct {
+	Kind     string         `json:"Node Type"`
+	Mode     string         `json:"Partial Mode"`
+	Cost     float64        `json:"Total Cost"`
+	Rows     int            `json:"Actual Rows"`
+	Planned  int            `json:"Workers Planned"`
+	Launched *int           `json:"Workers Launched"`
+	Plans    []g3WorkerNode `json:"Plans"`
+}
+
+type g3WorkerRun struct {
+	Plan g3WorkerNode `json:"Plan"`
+	MS   float64      `json:"Execution Time"`
+	raw  []byte
+	at   time.Time
+}
+
+func (n g3WorkerNode) shape() string {
+	var children []string
+	for _, child := range n.Plans {
+		children = append(children, child.shape())
+	}
+	return n.Kind + "/" + n.Mode + "(" + strings.Join(children, ",") + ")"
+}
+
+func (n g3WorkerNode) gathers() []g3WorkerNode {
+	var out []g3WorkerNode
+	if n.Kind == "Gather" || n.Kind == "Gather Merge" {
+		out = append(out, n)
+	}
+	for _, child := range n.Plans {
+		out = append(out, child.gathers()...)
+	}
+	return out
+}
+
+func g3WorkerCapture(t *testing.T, tx pgx.Tx, label string) g3WorkerRun {
+	t.Helper()
+	const explain = "EXPLAIN (ANALYZE, TIMING OFF, SUMMARY ON, FORMAT JSON) " + g3WorkerRead
+	var raw []byte
+	if err := tx.QueryRow(t.Context(), explain, pgx.QueryExecModeExec).Scan(&raw); err != nil {
+		t.Fatalf("measure %s: %v", label, err)
+	}
+	var plans []g3WorkerRun
+	if err := json.Unmarshal(raw, &plans); err != nil {
+		t.Fatalf("decode %s: %v", label, err)
+	}
+	if len(plans) != 1 {
+		t.Fatalf("%s returned %d plans", label, len(plans))
+	}
+	run := plans[0]
+	run.raw, run.at = raw, time.Now().UTC()
+	t.Logf("EVIDENCE %s native plan %s", label, raw)
+	if run.Plan.Rows != 1 || run.Plan.Cost <= 0 || run.MS <= 0 {
+		t.Fatalf("%s lacks a measured one-row aggregate", label)
+	}
+	return run
+}
+
+func TestNativeG3Workers(t *testing.T) {
+	tx, err := phase2Pool(t).Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin isolated read: %v", err)
+	}
+	defer func() {
+		if err := tx.Rollback(t.Context()); err != nil {
+			t.Errorf("roll back local planner settings: %v", err)
+		}
+	}()
+	if _, err := tx.Exec(t.Context(), g3WorkerSettings); err != nil {
+		t.Fatalf("set local planning conditions: %v", err)
+	}
+	old := g3WorkerCapture(t, tx, "first")
+	if _, err := tx.Exec(t.Context(), "SET LOCAL max_parallel_workers = 0"); err != nil {
+		t.Fatalf("limit worker launches for the second read: %v", err)
+	}
+	next := g3WorkerCapture(t, tx, "second")
+	before, after := old.Plan.gathers(), next.Plan.gathers()
+	if len(before) != 1 || len(after) != 1 ||
+		before[0].Launched == nil || after[0].Launched == nil {
+		t.Fatal("both measurements must report one Gather and its actual worker count")
+	}
+	a, b := before[0], after[0]
+	t.Logf("EVIDENCE planned=%d,%d launched=%d,%d cost=%.2f,%.2f ms=%.3f,%.3f",
+		a.Planned, b.Planned, *a.Launched, *b.Launched,
+		old.Plan.Cost, next.Plan.Cost, old.MS, next.MS)
+	if a.Planned != 2 || b.Planned != 2 || *a.Launched != 2 || *b.Launched != 0 {
+		t.Fatal("did not observe two launches followed by zero with two still planned")
+	}
+	if old.Plan.shape() != next.Plan.shape() || old.Plan.Cost != next.Plan.Cost {
+		t.Fatal("plan shape or estimated cost changed between measurements")
+	}
+	g3WorkerAdvice(t, old, next)
+}
+
+// The reverse ordering is an advisory control, never a third database execution.
+func g3WorkerAdvice(t *testing.T, old, next g3WorkerRun) {
+	t.Helper()
+	pair := func(a, b g3WorkerRun) planPair {
+		return planPair{
+			QueryID: 761905, QueryText: g3WorkerRead, PreviousAt: old.at, CurrentAt: next.at,
+			PreviousCost: a.Plan.Cost, PreviousTime: a.MS, PreviousPlan: a.raw,
+			CurrentCost: b.Plan.Cost, CurrentTime: b.MS, CurrentPlan: b.raw,
+		}
+	}
+	got := rulePlanRegression([]planPair{pair(old, next)})
+	qualifies := next.MS-old.MS > 1 && next.MS/old.MS >= 1.5
+	t.Logf("EVIDENCE ratio=%.4f qualifies=%t findings=%d", next.MS/old.MS, qualifies, len(got))
+	if old.MS < next.MS {
+		reverse := rulePlanRegression([]planPair{pair(next, old)})
+		t.Logf("EVIDENCE reversed measured pair faster findings=%d", len(reverse))
+		if len(reverse) != 0 {
+			t.Error("faster ordering produced a regression")
+		}
+	}
+	if !qualifies {
+		if len(got) != 0 {
+			t.Fatal("nonqualifying worker loss produced a regression")
+		}
+		t.Log("EVIDENCE no qualifying slowdown observed, positive recommendation untested")
+		return
+	}
+	if len(got) != 1 || got[0].Category != "plan_regression" {
+		t.Fatalf("expected one measured regression, got %d", len(got))
+	}
+	f := got[0]
+	t.Logf("EVIDENCE %s | %s", f.Title, f.Recommendation)
+	if f.Detail["previous_ms"] != old.MS || f.Detail["current_ms"] != next.MS {
+		t.Error("worker finding lost its measured durations")
+	}
+	rec := strings.ToLower(f.Recommendation)
+	if !strings.Contains(rec, "worker") || !(strings.Contains(rec, "launch") ||
+		strings.Contains(rec, "parallel") || strings.Contains(rec, "availab")) {
+		t.Error("recommendation does not address the shortfall in launched workers")
+	}
+}
