@@ -28,10 +28,8 @@ var unscopedAllowed = map[string]string{
 	"internal/retention/": "acts on the pool it is given: the store cleaner's is the " +
 		"store; a per-database cleaner skips history in meta mode",
 	"internal/testsupport/": "test harnesses (perf gate, fixtures)",
-	"internal/drill/clone_checks.go": "reads the newest snapshot of a restored clone, " +
-		"a physical copy of the source database's own sage schema, never a history store",
-	"sre-bench/":     "benchmark harness, always monitored mode",
-	"release-bench/": "benchmark harness, always monitored mode",
+	"sre-bench/":            "benchmark harness, always monitored mode",
+	"release-bench/":        "benchmark harness, always monitored mode",
 }
 
 func allowed(rel string) bool {

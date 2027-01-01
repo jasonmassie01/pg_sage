@@ -156,7 +156,7 @@ func eolFinding(versionNum int, now time.Time) (Finding, bool) {
 			return Finding{}, false
 		}
 		when = "reached end of life on " + date
-		if now.Before(end) {
+		if now.Before(end.AddDate(0, 0, 1)) {
 			when = "reaches end of life on " + date
 		}
 	}

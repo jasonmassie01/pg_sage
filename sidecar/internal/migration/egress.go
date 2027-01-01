@@ -34,7 +34,7 @@ func scanDDL(sql string) (string, bool) {
 		closed = closed && ok
 		i = next
 	}
-	return strings.TrimSpace(b.String()), closed
+	return trimSQL(b.String()), closed
 }
 
 // scanToken consumes one lexical unit starting at i and returns the
@@ -43,7 +43,7 @@ func scanToken(sql string, i int) (int, string, bool) {
 	c := sql[i]
 	switch {
 	case c == '-' && strings.HasPrefix(sql[i:], "--"):
-		end := strings.IndexByte(sql[i:], '\n')
+		end := strings.IndexAny(sql[i:], "\r\n")
 		if end < 0 {
 			return len(sql), " ", true
 		}
@@ -56,6 +56,9 @@ func scanToken(sql string, i int) (int, string, bool) {
 		return end, redactedLiteral, ok
 	case c == '"':
 		end, ok := skipIdentifier(sql, i)
+		if !ok && strings.ContainsAny(sql[i:end], "'$") {
+			return end, redactedLiteral, false
+		}
 		return end, sql[i:end], ok
 	case c == '$':
 		if end, isQuote, ok := skipDollarQuoted(sql, i); isQuote {
@@ -106,10 +109,43 @@ func skipQuoted(sql string, i int, backslashEscapes bool) (int, bool) {
 				j++
 				continue
 			}
+			// PostgreSQL carries E escaping over newline-separated literals.
+			if backslashEscapes {
+				if next := escapeContinuation(sql, j+1); next >= 0 {
+					j = next
+					continue
+				}
+			}
 			return j + 1, true
 		}
 	}
 	return len(sql), false
+}
+
+func escapeContinuation(sql string, start int) int {
+	newline := false
+	for i := start; i < len(sql); i++ {
+		switch sql[i] {
+		case '\r', '\n':
+			newline = true
+		case ' ', '\t', '\v', '\f':
+		case '-':
+			if !strings.HasPrefix(sql[i:], "--") {
+				return -1
+			}
+			end := strings.IndexAny(sql[i:], "\r\n")
+			if end < 0 {
+				return -1
+			}
+			i += end - 1
+		default:
+			if newline && sql[i] == '\'' {
+				return i
+			}
+			return -1
+		}
+	}
+	return -1
 }
 
 // skipIdentifier returns the index after the quoted identifier opened at
@@ -176,8 +212,13 @@ func splitStatements(clean string) []string {
 	return appendStatement(out, clean[start:])
 }
 
+// PostgreSQL treats non-ASCII whitespace as part of bare identifiers.
+func trimSQL(s string) string {
+	return strings.Trim(s, " \t\r\n\v\f")
+}
+
 func appendStatement(out []string, stmt string) []string {
-	if s := strings.TrimSpace(stmt); s != "" {
+	if s := trimSQL(stmt); s != "" {
 		return append(out, s)
 	}
 	return out

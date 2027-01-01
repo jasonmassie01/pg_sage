@@ -85,7 +85,8 @@ func TestDDLPreflightContract_MeasuredChecksAreKnown(t *testing.T) {
 	want := map[string]string{
 		"lock_level": "pass", "rewrite": "pass", "activity": "pass",
 		"pending_locks": "pass", "replica_lag": "pass", "table_size": "pass",
-		"lock_timeout": "pass",
+		// EstimatedLockMs measures no configured wait limit.
+		"lock_timeout": "unknown",
 	}
 	got := map[string]string{}
 	for _, check := range report.Checks {

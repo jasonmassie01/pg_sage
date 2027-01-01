@@ -82,6 +82,7 @@ func baseInput() postUpgradeInput {
 			{Name: "public.mid", Bytes: 1 << 10, CanMaintain: true},
 		},
 		Reindex: []LiveIndex{{Index: "public.notes_a", Table: "public.notes",
+			PlainTextKey: `a COLLATE pg_catalog."en-US-x-icu"`, Collation: "en-US-x-icu",
 			DatabaseOID: 17, OID: 221, Node: 222, CanMaintain: true}},
 		Fallback: []int64{99},
 	}
@@ -173,10 +174,12 @@ func TestPostUpgradeBuild_NoBriefOrdersBySizeWithLiveTargets(t *testing.T) {
 	}
 	in.Fallback = nil
 	d = buildPostUpgrade(in)
-	if len(d.Plan.Steps) != 0 || len(d.Operator) != 1 ||
+	if len(d.Plan.Steps) != 0 || len(d.Operator) != 2 ||
 		!strings.Contains(d.Operator[0], "vacuumdb --analyze-in-stages") ||
-		!strings.Contains(d.Operator[0], "no target queries") {
-		t.Fatalf("no targets: plan %+v operator %v, want no step and vacuumdb text",
+		!strings.Contains(d.Operator[0], "no target queries") ||
+		!strings.Contains(d.Operator[1], "public.notes_a") ||
+		strings.Contains(d.Operator[1], "REINDEX") {
+		t.Fatalf("no targets: plan %+v operator %v, want statistics and drift reviews",
 			d.Plan, d.Operator)
 	}
 }
@@ -260,6 +263,7 @@ func TestPostUpgradeBuild_StepBoundKeepsFiftyAndNamesTheRest(t *testing.T) {
 		in.Brief.CollationReindex.Items = append(in.Brief.CollationReindex.Items,
 			ReindexStep{Action: ReindexAction, Index: name, Table: "public.notes"})
 		in.Reindex = append(in.Reindex, LiveIndex{Index: name, Table: "public.notes",
+			PlainTextKey: `a COLLATE pg_catalog."en-US-x-icu"`, Collation: "en-US-x-icu",
 			DatabaseOID: 17, OID: uint32(301 + i), Node: uint32(401 + i), CanMaintain: true})
 	}
 	d := buildPostUpgrade(in)

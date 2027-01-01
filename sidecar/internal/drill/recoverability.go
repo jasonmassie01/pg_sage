@@ -54,12 +54,13 @@ const neverDrilledReason = "no restore drill has run yet: drills run hourly once
 
 // Recoverability is one database's status with the drills that decided it.
 type Recoverability struct {
-	Database string  `json:"database"`
-	Status   string  `json:"status"`
-	Reason   string  `json:"reason,omitempty"`
-	Advice   string  `json:"advice,omitempty"`
-	Latest   *Result `json:"latest,omitempty"`
-	LastPass *Result `json:"last_pass,omitempty"`
+	Database    string            `json:"database"`
+	Status      string            `json:"status"`
+	Reason      string            `json:"reason,omitempty"`
+	Advice      string            `json:"advice,omitempty"`
+	Latest      *Result           `json:"latest,omitempty"`
+	LastPass    *Result           `json:"last_pass,omitempty"`
+	NextRestore *RecoveryEstimate `json:"next_restore,omitempty"`
 }
 
 // FleetRecoverability is the count over a set of databases.
@@ -98,8 +99,10 @@ func Classify(database string, latest, lastPass *Result, unknownReason string,
 		if r.Reason == "" {
 			r.Reason = "the newest restore drill failed"
 		}
-	case lastPass != nil && !now.IsZero() && !lastPass.FinishedAt.After(now) &&
-		!lastPass.FinishedAt.Before(now.Add(-RecoverabilityWindow)):
+	case lastPass != nil && (now.IsZero() || lastPass.FinishedAt.After(now)):
+		r.Status = RecoverUnknown
+		r.Reason = "The restore finished after the report time. Refresh and check the clocks."
+	case lastPass != nil && !lastPass.FinishedAt.Before(now.Add(-RecoverabilityWindow)):
 		r.Status = RecoverPassed
 	case latest != nil:
 		r.Status = RecoverStale
@@ -168,7 +171,8 @@ func (s *Store) History(ctx context.Context, database string, limit int) ([]Resu
 	}
 	rows, err := s.pool.Query(ctx, `/* pg_sage restore_drill v1 */
 		SELECT `+historyColumns+` FROM sage.restore_drills WHERE database_name = $1
-		ORDER BY requested_at DESC, id DESC LIMIT $2`, database, limit)
+		AND ($3::int IS NULL OR coalesce(database_id, 0) = $3)
+		ORDER BY requested_at DESC, id DESC LIMIT $2`, database, limit, s.registration)
 	if err != nil {
 		return nil, fmt.Errorf("read the restore drills of %s: %w", database, err)
 	}
@@ -190,7 +194,8 @@ func (s *Store) LastPassedResult(ctx context.Context, database string) (*Result,
 	rows, err := s.pool.Query(ctx, `/* pg_sage restore_drill v1 */
 		SELECT `+historyColumns+` FROM sage.restore_drills
 		WHERE database_name = $1 AND passed
-		ORDER BY finished_at DESC, id DESC LIMIT 1`, database)
+		AND ($2::int IS NULL OR coalesce(database_id, 0) = $2)
+		ORDER BY finished_at DESC, id DESC LIMIT 1`, database, s.registration)
 	if err == nil {
 		var r Result
 		r, err = pgx.CollectExactlyOneRow(rows, scanResult)
@@ -229,6 +234,7 @@ func scanResult(row pgx.CollectableRow) (Result, error) {
 	if r.RPOSeconds == nil {
 		r.RPOReason = markerEvidence(r.Invariants)
 	}
+	r.RecoverySummary = r.summary()
 	return r, nil
 }
 
@@ -260,4 +266,25 @@ func UnknownReason(ctx context.Context, pool *pgxpool.Pool, database string) (st
 		return "", fmt.Errorf("read the recoverability of %s: %w", database, err)
 	}
 	return reason, nil
+}
+
+// FailureBoundary includes attempts whose finding survived a failed history insert.
+// Muting controls paging. A later successful drill resolves the failure, but it
+// does not make earlier attempts consecutive successes.
+func FailureBoundary(ctx context.Context, pool *pgxpool.Pool,
+	database string, registration int) (bool, *time.Time, error) {
+	if pool == nil {
+		return false, nil, ErrNoStore
+	}
+	var open bool
+	var latest *time.Time
+	err := pool.QueryRow(ctx, `/* pg_sage restore_drill v1 */
+		SELECT coalesce(bool_or(status = 'open' OR
+			(status = 'suppressed' AND resolved_at IS NULL)), false), max(last_seen)
+		FROM sage.findings WHERE category = $1 AND object_identifier = $2`,
+		CategoryFailed, failureID(database, registration)).Scan(&open, &latest)
+	if err != nil {
+		return false, nil, fmt.Errorf("read restore failures for %s: %w", database, err)
+	}
+	return open, latest, nil
 }

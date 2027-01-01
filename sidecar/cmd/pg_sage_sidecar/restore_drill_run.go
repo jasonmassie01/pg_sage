@@ -72,6 +72,9 @@ func (r drillRun) run(ctx context.Context) {
 	budget := drill.Budget{MaxDuration: time.Duration(r.doc.MaxDurationMinutes) * time.Minute}
 	rate := cloneRateFor(r.c.Cost, r.inst.name)
 	results := r.inst.results
+	config.RLockForHotReload()
+	maxBackupAge := r.c.Backup.MaxAge()
+	config.RUnlockForHotReload()
 	provider, err := drill.NewReceiptedProvider(r.adapter, clone.NewReceiptStore(results),
 		drill.ProviderConfig{Adapter: r.adapterName, Scope: r.scope,
 			Deployment: func(ctx context.Context) (string, error) {
@@ -85,10 +88,12 @@ func (r drillRun) run(ctx context.Context) {
 	}
 	d := drill.Drill{Database: r.inst.name, DatabaseID: r.inst.id, Source: r.inst.pool,
 		Provider: provider, ProviderName: r.adapterName, Kind: r.capability.Kind,
-		CostLabel:  r.capability.Estimate(drill.ReceiptTTL(budget), rate).Label,
-		Invariants: drill.Invariants{MarkerQuery: r.doc.MarkerQuery}, Budget: budget,
-		Store: drill.NewStore(results),
-		Logf:  func(format string, args ...any) { logInfo("drill", format, args...) }}
+		CommandScope: r.scope,
+		CostLabel:    r.capability.Estimate(drill.ReceiptTTL(budget), rate).Label,
+		Invariants:   drill.Invariants{MarkerQuery: r.doc.MarkerQuery, MaxBackupAge: maxBackupAge},
+		Budget:       budget,
+		Store:        drill.NewStore(results),
+		Logf:         func(format string, args ...any) { logInfo("drill", format, args...) }}
 	res, err := d.Run(ctx)
 	switch {
 	case errors.Is(err, drill.ErrDeferred):
@@ -100,8 +105,7 @@ func (r drillRun) run(ctx context.Context) {
 		logError("drill", "restore drill of %s failed its checks: %s", r.inst.name,
 			res.Failure)
 	default:
-		logInfo("drill", "restore drill of %s passed (RTO %s)", r.inst.name,
-			secondsLabel(res.RTOSeconds))
+		logInfo("drill", "restore drill of %s passed. %s", r.inst.name, res.RecoverySummary)
 	}
 	if res.Failure == "" && !res.Passed {
 		res.Failure = "the drill did not complete"
@@ -109,11 +113,4 @@ func (r drillRun) run(ctx context.Context) {
 	if rerr := drill.ReportResult(ctx, r.inst.pool, drillPager(r.pager), res); rerr != nil {
 		logWarn("drill", "restore drill finding for %s: %v", r.inst.name, rerr)
 	}
-}
-
-func secondsLabel(v *float64) string {
-	if v == nil {
-		return "unknown"
-	}
-	return (time.Duration(*v * float64(time.Second))).Round(time.Second).String()
 }

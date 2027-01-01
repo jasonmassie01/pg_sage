@@ -61,10 +61,14 @@ func finishReport(rep *Report, cls Classification) {
 		}
 	}
 	if cls.Untokenizable {
+		for i := range rep.Statements {
+			rep.Statements[i].GuardedRewrite = ""
+		}
 		rep.Verdict = worstVerdict(rep.Verdict, VerdictReview)
-		rep.Notes = append(rep.Notes, "The SQL could not be tokenized: it ends inside a "+
-			"literal, quoted identifier, dollar-quoted body or comment, which can hide "+
-			"statements. Review it.")
+		rep.InputWarning = "The SQL could not be tokenized because it ends inside a " +
+			"literal, quoted identifier, dollar-quoted body or comment. Check for hidden " +
+			"statements before running it."
+		rep.Notes = append(rep.Notes, rep.InputWarning)
 	}
 	if n := cls.Unrecognized(); n > 0 {
 		rep.Notes = append(rep.Notes, unrecognizedNote(n, cls.Degraded))
@@ -75,18 +79,18 @@ func finishReport(rep *Report, cls Classification) {
 	}
 }
 
-// unrecognizedNote counts the statements no rule or safe form recognized.
+// An unverified statement can still have recognized lock and rewrite hazards.
 func unrecognizedNote(n int, degraded bool) string {
-	known := "a known safe form"
+	reason := "The reader could not confirm a known safe form."
 	if degraded {
-		known = "on the additive allowlist (this build has no SQL parser)"
+		reason = "Only the additive allowlist is available because this build has no SQL parser."
 	}
+	subject := "statements need"
 	if n == 1 {
-		return "1 statement is not " + known + " and matches no DDL safety rule: " +
-			"unrecognized DDL is not proven safe. Review it."
+		subject = "statement needs"
 	}
-	return fmt.Sprintf("%d statements are not %s and match no DDL safety rule: "+
-		"unrecognized DDL is not proven safe. Review them.", n, known)
+	return fmt.Sprintf("%d %s review because unrecognized DDL is not proven safe. %s",
+		n, subject, reason)
 }
 
 // ExitCode is the CI contract: 0 safe, 1 review, 2 risky. A tool error is
@@ -109,6 +113,8 @@ func (r Report) ExitCode() int {
 // same tokens as scanDDL, so a ';' in a literal, comment or quoted
 // identifier does not split.
 func statementLines(sql string, want int) []int {
+	// Match the scanner and count CRLF as a single source line.
+	sql = strings.ReplaceAll(strings.ReplaceAll(sql, "\r\n", "\n"), "\r", "\n")
 	lines := make([]int, want)
 	var found []int
 	start := -1
@@ -118,7 +124,7 @@ func statementLines(sql string, want int) []int {
 		case token == ";" && sql[i] == ';':
 			found = appendLine(found, sql, start)
 			start = -1
-		case start < 0 && strings.TrimSpace(token) != "":
+		case start < 0 && trimSQL(token) != "":
 			start = i
 		}
 		i = next

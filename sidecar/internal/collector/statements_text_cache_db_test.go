@@ -146,7 +146,7 @@ func hasQueryText(qs []QueryStats, sub string) bool {
 // pg_stat_statements drops the text read's leading tag otherwise.
 func TestCollectQueries_TextReadsFollowTheCache(t *testing.T) {
 	ctx := context.Background()
-	pool := textTestDB(t, ctx)
+	pool := exclusiveTextTestDB(t, "the statement text read count and seeded queries")
 	seedTextWorkload(t, pool)
 	sage := taggedPool(t, ctx, pool)
 	pgssepoch.Attempt(t, ctx, pool, 3, func() []string {
@@ -363,7 +363,7 @@ func diffQueries(limit int, got, want []QueryStats) []string {
 // and only ever see whole snapshots without pg_sage's own statements.
 func TestLatestSnapshot_ReadersDuringCycles(t *testing.T) {
 	ctx := context.Background()
-	pool := textTestDB(t, ctx)
+	pool := exclusiveTextTestDB(t, "the seeded queries between snapshot generations")
 	seedTextWorkload(t, pool)
 	c := New(pool, testConfig(), serverVersion(t, pool), noopLog)
 	done := make(chan struct{})

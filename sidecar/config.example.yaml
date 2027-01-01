@@ -25,7 +25,7 @@ analyzer:
   slow_query_threshold_ms: 1000
   self_cost_budget_ms: 3000  # finding when pg_sage itself uses more DB time per collector cycle; 0 = off
   inactive_slot_min_minutes: 5  # report a replication slot inactive this long (WAL at risk: at once)
-  subscription_lag_minutes: 5   # subscriber silent toward its publisher this long (or no apply worker)
+  subscription_lag_minutes: 5   # warn at this age of the last received replication message
   cdc_stall_minutes: 10         # active logical slot not confirming while WAL advances
   seq_scan_min_rows: 100000
   unused_index_window_days: 30  # Built-in default is 7; 30 recommended for prod

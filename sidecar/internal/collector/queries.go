@@ -140,7 +140,18 @@ const queryStatsWithWALAndPlanTimeSQL = queryStatsSelect + queryStatsWALColumns 
 // the rows changed since the last analyze, and autovacuum_analyze_threshold
 // + autovacuum_analyze_scale_factor x reltuples (a never-counted -1 as 0),
 // each taken from the table's reloptions when set there (rules-10).
-var tableStatsSQL = sageTag + `
+var tableStatsSQL = tableStatsSelect + `, NULL::timestamptz, NULL::timestamptz` +
+	tableStatsFrom + tableStatsFilter
+
+// A heap reset leaves index fetches intact and vice versa. Read both
+// reset times alongside those counters without grouping the whole catalog.
+var tableStatsSQL19 = tableStatsSelect +
+	`, pg_catalog.pg_stat_get_stat_reset_time(c.oid), ix.index_reset` +
+	tableStatsFrom +
+	`, max(pg_catalog.pg_stat_get_stat_reset_time(i.indexrelid)) AS index_reset` +
+	tableStatsFilter
+
+const tableStatsSelect = sageTag + `
 SELECT n.nspname, c.relname,
        pg_stat_get_numscans(c.oid), pg_stat_get_tuples_returned(c.oid),
        COALESCE(ix.idx_scan, 0),
@@ -169,7 +180,10 @@ SELECT n.nspname, c.relname,
            * GREATEST(c.reltuples, 0)::float8 AS analyze_threshold,
        c.reloptions, c.oid, c.reltuples::float8, c.relpages,
        has_table_privilege(c.oid,'SELECT'),
-       CASE WHEN c.relkind IN ('r','p') THEN row_security_active(c.oid) ELSE false END
+       CASE WHEN c.relkind IN ('r','p') THEN row_security_active(c.oid) ELSE false END,
+       COALESCE(ix.entries, 0), ix.oids`
+
+const tableStatsFrom = `
   FROM pg_class c
   JOIN pg_namespace n ON n.oid = c.relnamespace
   LEFT JOIN pg_class t ON t.oid = c.reltoastrelid
@@ -182,7 +196,11 @@ SELECT n.nspname, c.relname,
   LEFT JOIN LATERAL (
        SELECT sum(pg_stat_get_numscans(i.indexrelid))::int8 AS idx_scan,
               sum(pg_stat_get_tuples_fetched(i.indexrelid))::int8 AS idx_tup_fetch,
-              sum(ic.relpages)::int8 AS pages
+              sum(ic.relpages)::int8 AS pages,
+              sum(pg_stat_get_tuples_returned(i.indexrelid))::int8 AS entries,
+              array_agg(i.indexrelid) AS oids`
+
+var tableStatsFilter = `
          FROM pg_index i
          JOIN pg_class ic ON ic.oid = i.indexrelid
         WHERE i.indrelid = c.oid) ix ON true
@@ -206,9 +224,9 @@ SELECT s.schemaname, s.relname, s.indexrelname,
        ic.relpages::int8 * current_setting('block_size')::int8 AS index_bytes,
        ix.indisunique, ix.indisprimary, ix.indisvalid,
        COALESCE(am.amname, 'unknown') AS index_type, s.indexrelid,
-       -- last_idx_scan exists from PG16; read it by name so older servers
+       -- Read last_idx_scan (16+) and stats_reset (19+) by name so older servers
        -- (and a mis-detected version) return NULL instead of failing.
-       (to_jsonb(s) ->> 'last_idx_scan')::timestamptz AS last_idx_scan,
+       activity.last_idx_scan, activity.stats_reset,
        ic.xmin::text || ':' || ic.relfilenode::text || ':' ||
          tc.xmin::text || ':' || n.xmin::text AS def_version,
        -- the partitioned index this one is attached to (rules-03)
@@ -235,6 +253,8 @@ SELECT s.schemaname, s.relname, s.indexrelname,
   JOIN pg_class tc ON tc.oid = s.relid
   JOIN pg_namespace n ON n.oid = tc.relnamespace
   JOIN pg_am am ON am.oid = ic.relam
+  CROSS JOIN LATERAL pg_catalog.jsonb_to_record(to_jsonb(s))
+    AS activity(last_idx_scan timestamptz, stats_reset timestamptz)
  WHERE s.schemaname NOT IN ('sage', 'pg_catalog', 'information_schema', 'google_ml')
    AND ` + notTempRel("ic") + ` AND ` + notTempRel("tc") + `
    AND s.indexrelid > $1

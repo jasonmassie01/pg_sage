@@ -70,6 +70,16 @@ func childIndexName(parent, child string) string {
 	return parent + suffix
 }
 
+// Keep simple keys unchanged. A period inside either identifier makes
+// raw concatenation ambiguous, e.g. "sales.eu".orders and sales."eu.orders".
+// Dotted child names still cannot enter a plan requiring a single separator.
+func partitionKey(schema, name string) string {
+	if strings.Contains(schema, ".") || strings.Contains(name, ".") {
+		return sanitize.QuoteQualifiedName(schema, name)
+	}
+	return schema + "." + name
+}
+
 // partitionChildren lists the direct partitions ("schema.table", sorted)
 // of parentKey and reports whether any of them is itself partitioned.
 func partitionChildren(snap *collector.Snapshot, parentKey string) ([]string, bool) {
@@ -80,10 +90,10 @@ func partitionChildren(snap *collector.Snapshot, parentKey string) ([]string, bo
 	var children []string
 	nested := false
 	for _, p := range snap.Partitions {
-		if p.ParentSchema+"."+p.ParentTable != parentKey {
+		if partitionKey(p.ParentSchema, p.ParentTable) != parentKey {
 			continue
 		}
-		child := p.ChildSchema + "." + p.ChildTable
+		child := partitionKey(p.ChildSchema, p.ChildTable)
 		children = append(children, child)
 		nested = nested || parents[child]
 	}
@@ -95,7 +105,7 @@ func partitionChildren(snap *collector.Snapshot, parentKey string) ([]string, bo
 // snap (rules-03: the analyzer's missing_fk_index uses it). It is nil when
 // snap is nil, the table has no partitions, or one is sub-partitioned.
 func PartitionPlan(snap *collector.Snapshot, schema, table string, spec IndexSpec) []string {
-	children, nested := partitionChildren(snap, schema+"."+table)
+	children, nested := partitionChildren(snap, partitionKey(schema, table))
 	return partitionPlan(spec, TableContext{Schema: schema, Table: table,
 		PartitionChildren: children, NestedPartitions: nested})
 }

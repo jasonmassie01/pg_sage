@@ -16,6 +16,7 @@ func (p *preparedFleetReload) Commit(ctx context.Context) error {
 	p.seedCeilings(true)
 	steps := p.steps()
 	err := p.mgr.WithLifecycle(ctx, func(op *fleet.LifecycleMutation) error {
+		op.DeferAlerts()
 		if err := p.validate(op); err != nil {
 			return err
 		}
@@ -42,12 +43,30 @@ func (p *preparedFleetReload) Rollback(ctx context.Context) error {
 		steps := p.steps()
 		rollbackErr = p.mgr.WithLifecycle(context.WithoutCancel(ctx),
 			func(op *fleet.LifecycleMutation) error {
+				op.DeferAlerts()
 				return undoLifecycleSteps(op, steps, len(steps))
 			})
 		p.committed = false
 		p.previous.publish()
 	}
 	return errors.Join(rollbackErr, p.discardCandidates())
+}
+
+// Reversible commits leave the current poller and source alone. Once the
+// controller accepts the change, stop them before publishing new settings.
+func (p *preparedFleetReload) BeforePublish() {
+	for _, inst := range p.removals {
+		inst.RetireAlerts()
+	}
+	for _, candidate := range p.candidates {
+		candidate.old.RetireAlerts()
+	}
+}
+
+func (p *preparedFleetReload) AfterPublish() {
+	for _, candidate := range p.candidates {
+		p.mgr.ActivateAlerts(candidate.instance)
+	}
 }
 
 // Drain retires every removed or replaced generation: in-flight actions

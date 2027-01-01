@@ -33,7 +33,7 @@ type ReactiveDetector struct {
 	ckAt  []time.Time
 	temp  []probes.TempStat
 	tmAt  []time.Time
-	hot   int // consecutive polls with a sustained LWLock class
+	hot   map[causal.NodeID]int // consecutive polls above threshold for each class
 	state map[TriggerKind]*episode
 
 	// peak is the largest temp-file growth within one window since the
@@ -99,9 +99,11 @@ type episode struct {
 // reading is one family's poll: whether its condition holds, when it was
 // observed and what was measured against the threshold.
 type reading struct {
-	cond     bool
-	at       time.Time
-	evidence string
+	warming   bool // a hot sample in a new streak cannot establish recovery
+	cond      bool
+	at        time.Time
+	evidence  string
+	waitClass causal.NodeID
 }
 
 // NewReactiveDetector samples database through runner; logFn may be nil.
@@ -137,6 +139,11 @@ func (d *ReactiveDetector) Triggers(ctx context.Context) ([]Trigger, error) {
 	}{{TriggerCheckpoint, d.pollCheckpoint}, {TriggerTempFiles, d.pollTemp},
 		{TriggerLWLock, d.pollLWLock}} {
 		rd, ok := f.poll(ctx)
+		if f.kind == TriggerLWLock {
+			if sink, watch := d.sink.(waitPollSink); watch {
+				sink.ObserveWaitPoll(ok && !rd.warming && !rd.cond)
+			}
+		}
 		if !ok {
 			continue
 		}
@@ -151,6 +158,9 @@ func (d *ReactiveDetector) Triggers(ctx context.Context) ([]Trigger, error) {
 // episode is open. A new episode inside the cooldown is suppressed.
 func (d *ReactiveDetector) step(ctx context.Context, kind TriggerKind,
 	rd reading) (Trigger, bool) {
+	if rd.warming {
+		return Trigger{}, false
+	}
 	e := d.state[kind]
 	if e == nil {
 		e = &episode{}
@@ -166,7 +176,7 @@ func (d *ReactiveDetector) step(ctx context.Context, kind TriggerKind,
 		}
 		*e = episode{active: true, start: rd.at, fired: rd.at}
 	}
-	return d.trigger(ctx, kind, e, rd), true
+	return d.trigger(ctx, kind, e, rd)
 }
 
 // legacyTrigger is an episode's trigger without an incident: its own
@@ -284,19 +294,45 @@ func (d *ReactiveDetector) pollLWLock(ctx context.Context) (reading, bool) {
 	gs, err := probes.WaitGroups(res)
 	if err != nil {
 		d.unavailable(res, err)
-		d.hot = 0
+		d.hot = nil
 		return reading{}, false
 	}
-	peak, class, event := lwlockPeak(gs)
-	if peak >= d.cfg.LWLockWaiters {
-		d.hot++
-	} else {
-		d.hot = 0
+	peak, class, event := lwlockPeak(d.sustainedWaits(gs))
+	if peak == 0 {
+		return reading{at: res.ObservedAt, warming: len(d.hot) > 0}, true
 	}
-	return reading{cond: d.hot >= d.cfg.LWLockPolls, at: res.ObservedAt,
-		evidence: fmt.Sprintf("%d backends waiting on LWLock %s (%s) for %d consecutive "+
-			"polls (threshold %d in %d)", peak, event, class, d.hot, d.cfg.LWLockWaiters,
-			d.cfg.LWLockPolls)}, true
+	typ, _, _ := causal.ContentionEvent(event)
+	return reading{cond: true, at: res.ObservedAt, waitClass: class,
+		evidence: fmt.Sprintf("%d backends waiting (%s), leading event %s %s, %d consecutive "+
+			"polls (threshold %d in %d)", peak, class, typ, event, d.hot[class],
+			d.cfg.LWLockWaiters, d.cfg.LWLockPolls)}, true
+}
+
+// Count every class before selecting a peak. A transient spike on another
+// class must neither extend a streak nor hide a smaller sustained queue.
+// The decoded slice belongs to this poll and can be filtered in place.
+func (d *ReactiveDetector) sustainedWaits(gs []probes.WaitGroup) []probes.WaitGroup {
+	totals := map[causal.NodeID]int64{}
+	for _, g := range gs {
+		if typ, id, ok := causal.ContentionEvent(g.Event); ok && g.Type == typ {
+			totals[id] += g.Backends
+		}
+	}
+	next := map[causal.NodeID]int{}
+	for id, count := range totals {
+		if count >= d.cfg.LWLockWaiters {
+			next[id] = d.hot[id] + 1
+		}
+	}
+	d.hot = next
+	qualified := gs[:0]
+	for _, g := range gs {
+		_, id, _ := causal.ContentionEvent(g.Event)
+		if next[id] >= d.cfg.LWLockPolls {
+			qualified = append(qualified, g)
+		}
+	}
+	return qualified
 }
 
 // lwlockPeak is the modeled LWLock class with the most waiters, its
@@ -307,17 +343,17 @@ func lwlockPeak(gs []probes.WaitGroup) (int64, causal.NodeID, string) {
 	var peak int64
 	var class causal.NodeID
 	for _, g := range gs {
-		if id, ok := causal.LWLockClass(g.Event); ok && g.Type == "LWLock" {
+		if typ, id, ok := causal.ContentionEvent(g.Event); ok && g.Type == typ {
 			classes[id] += g.Backends
 			events[g.Event] += g.Backends
-			if classes[id] > peak {
+			if classes[id] > peak || (classes[id] == peak && id < class) {
 				peak, class = classes[id], id
 			}
 		}
 	}
 	event, top := "", int64(-1)
 	for name, n := range events {
-		if id, _ := causal.LWLockClass(name); id == class &&
+		if _, id, _ := causal.ContentionEvent(name); id == class &&
 			(n > top || (n == top && name < event)) {
 			event, top = name, n
 		}

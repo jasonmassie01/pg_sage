@@ -16,11 +16,12 @@ const ScopeCluster = "cluster"
 // shared set (no Owners, no system identifier, a standby) the monitor
 // reports everything itself, as a single database does.
 type clusterScope struct {
-	key     string
-	owner   string
-	members []string
-	shared  bool
-	isOwner bool
+	key                 string
+	owner               string
+	members             []string
+	shared              bool
+	isOwner             bool
+	unknownMemberFormat bool
 }
 
 // reports says whether this monitor reports the cluster series.

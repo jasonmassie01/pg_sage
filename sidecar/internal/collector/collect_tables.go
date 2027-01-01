@@ -45,7 +45,11 @@ func collectorBatchSize(cfg *config.Config) int {
 func (c *Collector) collectTableBatch(
 	ctx context.Context, cursor uint32, batchSize int,
 ) ([]TableStats, []uint32, error) {
-	rows, err := c.catalogQuery(ctx, tableStatsSQL, cursor, batchSize)
+	sql := tableStatsSQL
+	if c.Capabilities().PGVersionNum >= 190000 {
+		sql = tableStatsSQL19
+	}
+	rows, err := c.catalogQuery(ctx, sql, cursor, batchSize)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -69,6 +73,7 @@ func (c *Collector) collectTableBatch(
 			&t.Relpersistence, &t.Relkind, &t.XIDAge, &t.MXIDAge,
 			&t.HeapBlksRead, &t.ModSinceAnalyze, &t.AnalyzeThreshold,
 			&t.Reloptions, &oid, &t.RelTuples, &t.RelPages, &t.Readable, &t.Restricted,
+			&t.pageEntries, &t.pageIndexes, &t.StatsReset, &t.IndexStatsReset,
 		); err != nil {
 			return nil, nil, err
 		}

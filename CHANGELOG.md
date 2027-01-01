@@ -2,8 +2,38 @@
 
 ## [Unreleased]
 
+### Added
+
+- On an isolated PostgreSQL 14 through 18 copy, `upgrade-copy --runbook`
+  adds startup settings, shared objects and text risks to the database checks.
+  It prints rehearsal and fallback steps. The owner runs the upgrade.
+- The PostgreSQL 19 upgrade checklist and the read-only `upgrade-copy` command
+  now tell you how to compare query compilation, TOAST compression and parallel
+  vacuum on a rehearsal copy. An interrupted scan preserves the checks that
+  finished and names the ones that still need evidence.
+
+### Changed
+
+- Storing a snapshot costs less CPU on large databases. The encoder compared every field
+  of every table and index with the previous snapshot up to three times; it now compares
+  only elements that changed, once. What it stores is the same byte for byte.
+- pg_sage uses more memory and less CPU. On a test database with 5,000 tables and
+  15,000 indexes, peak memory went from about 410 MB to 540 MB, and the CPU spent on freeing
+  memory halved. In a container with a memory limit, pg_sage aims to keep its heap under
+  80% of it. Set `GOGC=100` to go back.
+
 ### Fixed
 
+- The configuration reference said that turning `trust.tier3_safe` off makes safe changes
+  wait for approval. It holds them: they neither run nor ask.
+- The migration check called `ALTER TABLE ... ADD COLUMN ... NOT NULL` without a default
+  safe. PostgreSQL rejects it on any table that has rows. The check now says so, calls it
+  risky when the table has rows, and shows how to add the column without failing.
+- Reusing a database name no longer credits a new registration with earlier restore
+  drills. Self-managed drills now check the backup age, the expected write marker
+  and the selected database in a physical copy. Muting an alert keeps the failure
+  visible on Backups. After five comparable physical restores, the page can estimate
+  the time to restore a similar copy.
 - **Approving "drop this unused index" can no longer remove a different index.** The finding
   named the index but did not record which one pg_sage had watched. When a migration renamed
   that index and gave its name to a new one, an approval of the old finding dropped the new

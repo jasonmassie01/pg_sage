@@ -10,6 +10,14 @@ import (
 // DDLClassification is the result of classifying a DDL statement against
 // the rule catalog. Each matched rule produces one classification.
 type DDLClassification struct {
+	// Statement associations are private to a batch and its catalog reads.
+	statementNumber int
+	unknownPath     bool
+	topLevelOnly    bool
+	conditional     bool
+	stale           staleFacts
+	adviceNote      string
+	otherLocks      *additionalLocks
 	RuleID          string
 	Statement       string
 	LockLevel       string // ACCESS EXCLUSIVE, SHARE ROW EXCLUSIVE, SHARE, SHARE UPDATE EXCLUSIVE
@@ -72,7 +80,8 @@ type DDLRisk struct {
 	MeasuredAt time.Time
 	// readErr joins the live reads that failed (a missing row is not a
 	// failure: the table does not exist yet).
-	readErr error
+	readErr   error
+	indexNote string
 }
 
 // DDLMeasured flags the live reads of one assessment that succeeded.

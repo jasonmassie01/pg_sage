@@ -15,7 +15,7 @@ func TestUnprovenStatementsAllowlist(t *testing.T) {
 	proven := []string{
 		"CREATE INDEX CONCURRENTLY i ON app.t (c)",
 		"CREATE TABLE app.t (id int)",
-		"CREATE OR REPLACE VIEW app.v AS SELECT 1",
+		"CREATE VIEW app.v AS SELECT 1",
 		"CREATE SCHEMA app2",
 		"COMMENT ON COLUMN app.t.c IS 'x'",
 		"COMMENT ON CONSTRAINT k ON app.t IS 'x'",
@@ -69,6 +69,7 @@ func TestUnprovenStatementsKeywordFloor(t *testing.T) {
 		"CREATE TABLE app.t (id int CHECK (id > 0))",
 		"CREATE TABLE app.t (id int UNIQUE)",
 		"CREATE TABLE app.t (r int4range, EXCLUDE USING gist (r WITH &&))",
+		"CREATE OR REPLACE VIEW app.v AS SELECT 1",
 		"CREATE VIEW app.v AS SELECT * FROM app.t WHERE c IS NOT NULL",
 		"ALTER TABLE app.t ADD COLUMN c int COMPRESSION lz4",
 		"ALTER TABLE app.t ADD COLUMN c interval day to second",

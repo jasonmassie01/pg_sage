@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// env-cgo-b: these drive the real parser (libpg_query, PG 17 grammar).
+// env-cgo-b: these drive the real parser (libpg_query, PG 18 grammar).
 
 // No state transition tests: classification is stateless.
 // Concurrency: TestASTStatementConcurrentCallers and
@@ -101,23 +101,57 @@ func TestReviewNoteCarriesTheParserRefusal(t *testing.T) {
 }
 
 // refusalPrefix is the note's text before the parser's own message.
-const refusalPrefix = "The SQL parser (PostgreSQL 17 grammar) refused it: "
+const refusalPrefix = "The SQL parser (PostgreSQL 18 grammar) refused it: "
 
-// Boundary (parser version): syntax only PostgreSQL 18 accepts is refused
-// by the PG 17 grammar; it fails closed and the note names the grammar,
-// so a valid PG 18 statement does not read as the author's typo.
+// The bundled grammar recognizes VIRTUAL. Keep an earlier server conservative
+// and name the actual grammar on the next major's syntax.
 func TestReviewNoteNamesTheGrammarForNewerSyntax(t *testing.T) {
 	sql := "ALTER TABLE t ADD COLUMN c int GENERATED ALWAYS AS (a * 2) VIRTUAL"
-	if _, known := astStatement(sql, 180000); known {
-		t.Fatalf("%q is a known form to the PG 17 grammar", sql)
+	if _, known := astStatement(sql, 170000); known {
+		t.Fatalf("server 17 cannot accept %q", sql)
 	}
-	st := reviewOne(t, sql)
+	if found, ok := astStatement(sql, 180000); !ok ||
+		findRule(found, "ddl_alter_table_lock") == nil {
+		t.Fatalf("server 18 needs the metadata lock for %q: %+v", sql, found)
+	}
+	rep := mustReview(t, nil, "REPACK t", ReviewOptions{PGVersion: 18})
+	st := rep.Statements[0]
 	if st.Status != StatementUnrecognized || st.Verdict != VerdictReview {
 		t.Fatalf("status %s verdict %s, want unrecognized review", st.Status, st.Verdict)
 	}
-	want := refusalPrefix + `syntax error at or near "VIRTUAL".`
+	want := refusalPrefix + `syntax error at or near "REPACK".`
 	if !strings.HasSuffix(st.Note, want) {
 		t.Fatalf("note %q, want it to end %q", st.Note, want)
+	}
+}
+
+// PG18 grammar now carries NOT NULL constraints without a text fallback.
+func TestNotNullConstraintNative(t *testing.T) {
+	stmt := `ALTER TABLE app."T" ADD CONSTRAINT c_nn NOT NULL "Col"`
+	found, ok := astStatement(stmt, 18)
+	if !ok || len(found) != 1 || found[0].RuleID != "ddl_not_null_constraint_scan" ||
+		found[0].SchemaName != "app" || found[0].TableName != "T" || found[0].ColumnName != "Col" {
+		t.Fatalf("PG 18: %+v ok %v", found, ok)
+	}
+	found, ok = astStatement(stmt+" NOT VALID", 18)
+	if !ok {
+		t.Fatal("NOT VALID form unrecognized")
+	}
+	if len(found) != 1 || found[0].RuleID != "ddl_alter_table_lock" ||
+		found[0].LockLevel != lockAccessExclusive {
+		t.Fatalf("want exactly one exclusive metadata lock, got %+v", found)
+	}
+	c := found[0]
+	if c.TableName != "T" || c.SchemaName != "app" || c.RequiresRewrite {
+		t.Fatalf("expected app.T lock without a rewrite, got %+v", c)
+	}
+	if _, ok := astStatement(stmt, 17); ok {
+		t.Fatal("PG 17 accepts the NOT NULL constraint form")
+	}
+	col, ok := astStatement("ALTER TABLE t ADD COLUMN c int NOT NULL", 18)
+	if !ok || findRule(col, ruleAddColumnNotNull) == nil ||
+		findRule(col, "ddl_not_null_constraint_scan") != nil {
+		t.Fatal("ADD COLUMN ... NOT NULL read as a NOT NULL constraint")
 	}
 }
 

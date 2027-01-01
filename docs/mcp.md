@@ -543,11 +543,13 @@ advisor classify DDL with one entry point. Release builds (`CGO_ENABLED=1`) read
 statement's PostgreSQL parse tree: every `ALTER TABLE` subcommand, inline column
 constraints, `CONCURRENTLY` and `NOT VALID`, with the version the server runs (or the
 `pg_version` given). A statement holds the strongest lock of its subcommands. Each
-statement is either *known* (a rule below matched, or it is a form proven safe, such as
-`CREATE INDEX CONCURRENTLY`, `ADD CONSTRAINT ... NOT VALID`, `VALIDATE CONSTRAINT`,
-`DETACH PARTITION ... CONCURRENTLY`, a plain `VACUUM`, a new `CREATE FUNCTION` or
-`ALTER SEQUENCE ... AS / OWNED BY`) or *unrecognized* (no rule
-matched and the form is not proven safe, or it did not parse).
+statement is either *known* or *unrecognized*. A known statement may still require
+review. For example, replacing a view can block updates through it and changing a sequence
+can stop inserts that use its next value. An unrecognized form always requires review.
+
+The native reader also recognizes selected PostgreSQL 19 syntax for review only.
+It can warn that a concurrent rebuild still needs an exclusive lock for its final swap
+or that a conflict can return an existing row. Unsupported options require manual review.
 
 | Rule | Form | Lock | Rewrite |
 |---|---|---|---|
@@ -558,8 +560,19 @@ matched and the form is not proven safe, or it did not parse).
 | `ddl_add_exclusion_builds_index` | `ADD ... EXCLUDE` | ACCESS EXCLUSIVE | no (index build) |
 | `ddl_set_not_null` | `ALTER COLUMN ... SET NOT NULL` | ACCESS EXCLUSIVE | no (scan) |
 | `ddl_not_null_constraint_scan` | PG 18 `ADD CONSTRAINT n NOT NULL col` without `NOT VALID` | ACCESS EXCLUSIVE | no (scan) |
+| `ddl_primary_key_null_scan` | Attach primary key | ACCESS EXCLUSIVE | no (may scan) |
+| `ddl_replace_view` | Replace view | ACCESS EXCLUSIVE | no |
+| `ddl_alter_sequence` | Change sequence | SHARE ROW EXCLUSIVE | no |
+| `ddl_repack` | Rebuild table | ACCESS EXCLUSIVE | yes |
+| `ddl_repack_concurrent` | Online rebuild | ACCESS EXCLUSIVE at swap | yes |
+| `ddl_repack_database` | Rebuild multiple tables | ACCESS EXCLUSIVE | yes |
+| `ddl_alter_table_lock` | Other exclusive changes, including optional columns | ACCESS EXCLUSIVE | no |
+| `ddl_alter_writer_lock` | Deferred foreign keys | SHARE ROW EXCLUSIVE | no |
+| `ddl_alter_maintenance_lock` | Metadata that can conflict with maintenance | SHARE UPDATE EXCLUSIVE | no |
+| `ddl_validate_constraint` | Validation can fail on existing rows | SHARE UPDATE EXCLUSIVE | no (scan) |
 | `ddl_alter_type_rewrite` | `ALTER COLUMN ... TYPE` (no rewrite only when binary coercible, see below) | ACCESS EXCLUSIVE | yes |
 | `ddl_add_column_volatile_default` | `ADD COLUMN` with a volatile default, serial, identity or stored generated column | ACCESS EXCLUSIVE | yes |
+| `ddl_add_column_not_null_no_default` | `ADD COLUMN ... NOT NULL` (or `PRIMARY KEY`) with no default, serial, identity or generated value. It fails on a table that has rows, so lint calls it `risky` there at any size, and `review` when the table is empty or its size is unknown | ACCESS EXCLUSIVE | no |
 | `ddl_set_logged` | `SET LOGGED` / `SET UNLOGGED` | ACCESS EXCLUSIVE | yes |
 | `ddl_set_access_method` | `SET ACCESS METHOD` (PG 15+) | ACCESS EXCLUSIVE | yes |
 | `ddl_set_tablespace` | `SET TABLESPACE` | ACCESS EXCLUSIVE | yes |
@@ -576,7 +589,7 @@ matched and the form is not proven safe, or it did not parse).
 | `ddl_vacuum_full` | `VACUUM FULL` | ACCESS EXCLUSIVE | yes |
 | `ddl_refresh_not_concurrent` | `REFRESH MATERIALIZED VIEW` without `CONCURRENTLY` | ACCESS EXCLUSIVE | yes |
 | `ddl_cluster` | `CLUSTER` | ACCESS EXCLUSIVE | yes |
-| `ddl_missing_lock_timeout` | an ACCESS EXCLUSIVE statement with no earlier `SET lock_timeout` | (advice) | no |
+| `ddl_missing_lock_timeout` | an ACCESS EXCLUSIVE statement without a verified positive wait limit | (advice) | no |
 
 `ALTER COLUMN ... TYPE` is reported as no rewrite only when the column's current type, read
 from the catalog, makes the change binary coercible: `varchar(n)` to `varchar(m)` with m >= n,
@@ -593,23 +606,20 @@ at the gate `ddl_locking`, or `ddl_destructive` for a drop), never safe.
 
 ### What counts as additive DDL
 
-The agent gate classes DDL additive only when every statement is known and on a short
-allowlist; anything else is not proven safe. The allowlist is `CREATE INDEX CONCURRENTLY`,
-`CREATE TABLE` (not `AS`,
-`PARTITION OF` or `INHERITS`), `CREATE [OR REPLACE] VIEW`, `CREATE SCHEMA`, `COMMENT ON`,
-`CREATE SEQUENCE`, and `ALTER TABLE ... ADD [COLUMN] name type` with a built-in type and at
-most a constant or stable default (`now()`, `current_timestamp`). `SET lock_timeout`,
-`SET statement_timeout`, `BEGIN` and `COMMIT` are allowed alongside. A statement containing
-`UNIQUE`, `REFERENCES`, `CHECK`, `EXCLUDE`, `PRIMARY KEY`, `LOGGED`, `ACCESS METHOD`,
-`NOT NULL`, `RENAME` or `TRIGGER` is never additive, and neither is SQL that ends inside an
-unterminated literal, quoted identifier or comment. So a form lint proves safe can still be
-`ddl_locking` at the gate: `ADD CONSTRAINT ... CHECK (...) NOT VALID` is a safe form in lint
-on a build with the SQL parser, but it holds `CHECK`, so the gate never classes it additive.
+The agent gate requires both an allowed form and a safe static review on the oldest
+supported server. For example, creating a simple new view can qualify. Replacing a view,
+adding a column and adding a deferred check all require review because of the locks
+they can take. A concurrent index build inside an explicit transaction also needs review.
 
-* The agent gate classes such DDL `ddl_locking` (any `DROP` or `TRUNCATE` is still
-  `ddl_destructive` first), so it earns trust in the locking class, not the additive one.
-  A statement that matches a rule, is unrecognized or does not parse is always
-  `ddl_locking`.
+Eligible forms include a plain new table, a new view, an empty schema, a sequence,
+`COMMENT ON` and a simple `CREATE INDEX CONCURRENTLY`. Transaction boundaries
+and lock or statement timeouts can accompany them when valid. The gate excludes
+`UNIQUE`, `REFERENCES`, `CHECK`, `EXCLUDE`, `PRIMARY KEY`, `LOGGED`,
+`ACCESS METHOD`, `NOT NULL`, `RENAME` and `TRIGGER` from additive changes.
+
+`DROP` and `TRUNCATE` are destructive. Incomplete or unrecognized SQL and forms
+outside the allowlist require at least the `ddl_locking` review level.
+
 * `lint_migration` returns `safe` only when every statement is known. It returns
   `review`, never `safe`, for an unrecognized statement (on a build without the parser:
   one outside the allowlist that no rule matched), and its `note` says how many there are.
@@ -749,6 +759,25 @@ With `brief: true` (`target_major` then optional) it returns the
 [upgrade brief](findings.md#upgrade-brief) instead, which pg_sage stores in the
 database's own sage schema only when it changed; the REST form is
 `GET /api/v1/databases/{db}/upgrade-brief`.
+
+For a `pg_upgrade` from 14–18 to 19, read
+[`cluster_settings`](findings.md#upgrade-settings) on both responses.
+Its `rows` contain only setting names and counts for incompatible defaults in
+other source databases. `defaults_complete` describes that read. Compare
+`databases_checked_for_routines` (0 or 1) with `databases_required` (including
+the connected database). If `databases_required` is null, the inventory failed.
+`target_database` compares extensions only. It cannot fill a gap on the source.
+
+Show a confirmed `block` first, then report any remaining checks. In the brief,
+`cluster_settings` can appear in both `blockers.items[].check` and
+`blockers.unknown_checks`. Treat `unknown`, `incomplete: true`, or a missing
+section on this upgrade path as unverified. Keep the seven local results separate.
+
+On that same path, read [`pg19_objects`](findings.md#objects-that-block-postgresql-19)
+on both responses. Use `totals` for counts by kind and `rows` for the bounded
+sample. Report shared identifiers as source OIDs. Cast and network evidence covers
+the connected database only. A confirmed conflict remains a blocker even if
+`incomplete` is true or the brief lists the same key under `unknown_checks`.
 
 ## Plans
 
@@ -1480,7 +1509,7 @@ Scope: `read`
 | Argument | Type | Required | Notes |
 |---|---|---|---|
 | `database` | string | no | Monitored database name (see list_databases). Required when more than one database is monitored; defaults to the only one otherwise. |
-| `pg_version` | integer | no | a major (14-18) or a server_version_num (140000-189999); 0 or absent reads the server's; value >= 0 |
+| `pg_version` | integer | no | a major (14-19) or a server_version_num (140000-199999); 0 or absent reads the server's; value >= 0 |
 | `sql` | string | yes | length 1-100000 |
 
 ### `query_sources`

@@ -30,7 +30,7 @@ func TestUpgradeReadinessToolBriefPassesThrough(t *testing.T) {
 
 func TestUpgradeReadinessToolBriefRejectsBadArguments(t *testing.T) {
 	backend := &upgradeRecordingBackend{}
-	for _, args := range []string{`{"brief":"yes"}`, `{"brief":true,"target_major":19}`,
+	for _, args := range []string{`{"brief":"yes"}`, `{"brief":true,"target_major":20}`,
 		`{"brief":true,"method":"dump"}`, `{"brief":true,"target_major":-1}`,
 		`{"brief":false}`} {
 		response := invoke(t, NewServer(backend), context.Background(),

@@ -68,6 +68,9 @@ func readableCategories(snap *collector.Snapshot) map[string]bool {
 func (a *Advisor) resolvedBy(snap *collector.Snapshot, f analyzer.Finding, key string,
 	readable bool) string {
 	if !readable {
+		if f.Category == "bloat_remediation" {
+			a.streaks.observe(key, snap, false)
+		}
 		return ""
 	}
 	switch f.Category {
@@ -191,12 +194,15 @@ func (a *Advisor) bloatCleared(snap *collector.Snapshot, f analyzer.Finding,
 		if canonicalTable(t.SchemaName+"."+t.RelName) != want {
 			continue
 		}
-		n := a.streaks.observe(key, snap, !qualifiesForBloat(t))
+		// A reset can erase the live count. An uncertain share breaks the streak.
+		clear := comparableCounts(t) && !qualifiesForBloat(t)
+		n := a.streaks.observe(key, snap, clear)
 		if n >= bloatClearCycles {
 			return "dead tuples under the bloat floor for " + strconv.Itoa(n) + " cycles"
 		}
 		return ""
 	}
+	a.streaks.observe(key, snap, false)
 	return ""
 }
 

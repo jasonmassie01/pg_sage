@@ -98,6 +98,7 @@ GET /api/v1/databases/{db}/runbooks	List saved runbooks
 GET /api/v1/databases/{db}/runbooks/{id}	Read the selected runbook
 GET /api/v1/databases/{db}/runbooks/{id}/runs	List executions of a runbook
 GET /api/v1/databases/{db}/upgrade-brief	Plan an upgrade from recorded database evidence
+GET /api/v1/databases/{db}/upgrade-brief/history	List or open saved upgrade checklists
 GET /api/v1/databases/{db}/workload-packs	List captured workload packs
 GET /api/v1/databases/{db}/workload-packs/{sha}	Open a specific workload pack
 GET /api/v1/databases/{db}/workload-packs/{sha}/evidence/{id...}	Read evidence attached to a workload pack

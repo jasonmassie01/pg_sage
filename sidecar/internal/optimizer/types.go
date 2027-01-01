@@ -1,6 +1,11 @@
 package optimizer
 
-import "github.com/pg-sage/sidecar/internal/verify"
+import (
+	"time"
+
+	"github.com/pg-sage/sidecar/internal/collector"
+	"github.com/pg-sage/sidecar/internal/verify"
+)
 
 // Recommendation is a validated index recommendation from the optimizer.
 type Recommendation struct {
@@ -55,9 +60,12 @@ type IndexRef struct {
 // TableContext holds a table's enriched data: what the tuning agent's tools
 // show and what admission validates and measures a candidate against.
 type TableContext struct {
+	source                *collector.Snapshot
+	writeSince            time.Time
 	RelPages              int64
 	writeDays             float64
 	inserts, updates, hot int64
+	leafHOTEntries        float64 // existing physical entries displaced by HOT on each leaf
 	Schema                string
 	Table                 string
 	Columns               []ColumnInfo
@@ -67,8 +75,10 @@ type TableContext struct {
 	LiveTuples            int64
 	DeadTuples            int64
 	// WriteRate is the percentage of index-maintaining writes (inserts and
-	// non-HOT updates) among those writes plus the tuples read.
+	// non-HOT updates) among those writes plus the observed tuple work.
 	WriteRate float64
+	// heapWriteRate keeps the admission floor independent of index-only estimates.
+	heapWriteRate float64
 	// IndexCount counts the table's valid indexes.
 	IndexCount       int
 	TableBytes       int64

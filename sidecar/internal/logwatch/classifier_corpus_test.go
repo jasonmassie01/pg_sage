@@ -13,15 +13,16 @@ import (
 	"github.com/pg-sage/sidecar/internal/rca"
 )
 
-// The corpus under testdata/pg<major>/<format>/ is PostgreSQL's own log
-// output, recaptured by scripts/capture_logwatch_corpus.py. Each record is
-// preceded by "-- expect=<signal> event=<name> source=<captured|...>".
+// Each corpus record under testdata/pg<major>/<format>/ begins with
+// "-- expect=<signal> event=<name> source=<captured|...>" to distinguish
+// server output from messages adapted to a captured record's layout.
 
 type corpusRecord struct {
 	file   string
 	line   int
 	expect string
 	event  string
+	source string
 	raw    []byte
 }
 
@@ -34,6 +35,7 @@ var corpusMajors = map[string][]string{
 	"pg16": {"csvlog", "jsonlog"},
 	"pg17": {"csvlog", "jsonlog"},
 	"pg18": {"csvlog", "jsonlog"},
+	"pg19": {"csvlog", "jsonlog"},
 }
 
 // corpusRequired is every signal the corpus must exercise on every
@@ -63,7 +65,7 @@ func readCorpus(t *testing.T, path string) []corpusRecord {
 		text := strings.TrimRight(sc.Text(), "\r")
 		if m := corpusHeader.FindStringSubmatch(text); m != nil {
 			out = append(out, corpusRecord{file: path, line: n + 1,
-				expect: m[1], event: m[2]})
+				expect: m[1], event: m[2], source: m[3]})
 			continue
 		}
 		if len(out) == 0 {
@@ -111,6 +113,31 @@ func corpusFiles(t *testing.T) map[string][]string {
 		}
 	}
 	return files
+}
+
+// Both formats must reach the shared signal checks below. Adapted cases
+// alone do not demonstrate that we parse a record emitted by PostgreSQL 19.
+func TestCorpus_PostgreSQL19IncludesServerOutput(t *testing.T) {
+	files := corpusFiles(t)
+	for _, key := range []string{"pg19/csvlog", "pg19/jsonlog"} {
+		captured, lookalike := false, false
+		for _, path := range files[key] {
+			for _, rec := range readCorpus(t, path) {
+				if rec.source == "captured" {
+					captured = true
+				}
+				if rec.event == "lookalike_raise" && rec.expect == "none" {
+					lookalike = true
+				}
+			}
+		}
+		if !captured {
+			t.Errorf("%s: missing a server capture", key)
+		}
+		if !lookalike {
+			t.Errorf("%s: missing a client lookalike that must yield no signal", key)
+		}
+	}
 }
 
 // CHECK-13: every corpus line tagged expect=<signal> yields that signal.

@@ -2,12 +2,15 @@ package alerting
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pg-sage/sidecar/internal/notify"
 )
 
 const (
@@ -47,6 +50,7 @@ VALUES ($1, $2, $3, $4, $5, $6)`
 // (status 'error' / 'deferred') and the finding is re-read from there
 // on later cycles (bounded attempts within a 24h window).
 type Manager struct {
+	cadence   func() time.Duration
 	pool      *pgxpool.Pool
 	mcfg      ManagerConfig
 	routes    map[string][]Channel
@@ -87,6 +91,12 @@ func New(
 
 // Throttle returns the underlying throttle (for testing).
 func (m *Manager) Throttle() *Throttle { return m.throttle }
+
+// WithSubscriptionCadence binds the member's live intervals before Run.
+// Managers without a live binding use the fixed cadence in ManagerConfig.
+func (m *Manager) WithSubscriptionCadence(current func() time.Duration) {
+	m.cadence = current
+}
 
 // Run starts the alert evaluation loop.
 func (m *Manager) Run(ctx context.Context) {
@@ -136,8 +146,11 @@ func (m *Manager) evaluate(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("query pending alerts: %w", err)
 	}
-	m.dispatchFindings(ctx, mergeFindings(findings, pending))
+	dispatchErr := m.dispatchFindings(ctx, mergeFindings(findings, pending))
 	m.sendResolutions(ctx)
+	if dispatchErr != nil {
+		return dispatchErr // No durable retry yet. Retain the previous watermark.
+	}
 
 	m.mu.Lock()
 	m.lastCheck = snapshot
@@ -205,7 +218,8 @@ func (m *Manager) dispatchGroup(
 	sev string,
 	findings []AlertFinding,
 	channels []Channel,
-) {
+) error {
+	var result error
 	for _, f := range findings {
 		key := FormatDedupKey(f.Category, f.ObjectIdentifier)
 		decision, openFor := m.throttle.DecideEpisode(key, sev, f.ID)
@@ -215,6 +229,13 @@ func (m *Manager) dispatchGroup(
 		case DecisionDefer:
 			m.recordDeferred(ctx, f, sev, key)
 			continue
+		}
+		if notify.SubscriptionCategory(f.Category) {
+			ok, err := m.verifySubscription(ctx, &f, key, decision)
+			if !ok {
+				result = errors.Join(result, err)
+				continue
+			}
 		}
 		alert := m.newAlert(sev, f)
 		alert.Reminder = decision == DecisionRemind
@@ -227,6 +248,45 @@ func (m *Manager) dispatchGroup(
 			m.throttle.RecordEpisode(key, sev, f.ID)
 		}
 	}
+	return result
+}
+
+// A poll can lose its first alert if lastCheck advances past an unread
+// subscription. Journal one deferral unless a retry already covers it.
+func (m *Manager) verifySubscription(ctx context.Context, f *AlertFinding,
+	key string, decision Decision,
+) (bool, error) {
+	var r notify.SubscriptionReading
+	var err error
+	if m.cadence == nil {
+		r, err = notify.ReadSubscription(ctx, m.pool, f.Category, f.ObjectIdentifier,
+			f.Severity, m.mcfg.SubscriptionCadence)
+	} else {
+		r, err = notify.ReadCurrentSubscription(ctx, m.pool, f.Category, f.ObjectIdentifier,
+			f.Severity, m.cadence)
+	}
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case err != nil:
+		m.logFn("WARN", "Could not recheck subscription finding %d. Check access.", f.ID)
+	case r.ID != f.ID || !r.CreatedAt.Equal(f.FirstSeen):
+		return false, nil
+	case r.Verified:
+		f.Title, f.LastSeen = r.Title, r.LastSeen
+		f.Recommendation = "Check the current subscription and the subscriber log."
+		return true, nil
+	}
+	if decision == DecisionRemind {
+		return false, nil
+	}
+	qctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	if _, err := m.pool.Exec(qctx, insertSubscriptionHold,
+		f.ID, f.Severity, key, f.FirstSeen); err != nil {
+		return false, fmt.Errorf("record deferred subscription alert %d: %w", f.ID, err)
+	}
+	return false, nil
 }
 
 // DatabaseName is the monitored database this Manager stamps on every

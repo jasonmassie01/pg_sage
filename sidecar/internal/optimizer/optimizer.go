@@ -24,6 +24,7 @@ import (
 // Optimizer admits index candidates with plan-aware, HypoPG-validated
 // evidence.
 type Optimizer struct {
+	daily     priceCache
 	pool      *pgxpool.Pool
 	cfg       *config.OptimizerConfig
 	validator *Validator
@@ -224,7 +225,7 @@ func (o *Optimizer) enrichWithHypoPG(
 		rec.CostEstimate = &CostEstimate{EstimatedSizeBytes: res.SizeBytes}
 	}
 	rec.Validated = verdict == WhatIfVerified
-	if o.pool != nil && rec.Replaces == nil && !tc.IsPartitioned && err == nil &&
+	if o.pool != nil && rec.Replaces == nil && err == nil &&
 		len(res.costs) > 0 && len(res.Regressions) == 0 {
 		return o.applyWorth(ctx, rec, tc, res)
 	}

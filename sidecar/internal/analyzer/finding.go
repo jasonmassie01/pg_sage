@@ -72,6 +72,7 @@ type ClearedFinding struct {
 	ObjectIdentifier string
 	Severity         string
 	Title            string
+	Retired          bool // the monitored identity left scope, recovery unknown
 }
 
 // ResolveClearedFindings is ResolveCleared returning the findings it
@@ -86,34 +87,38 @@ func ResolveClearedFindings(
 	activeIdentifiers map[string]bool,
 	category string,
 ) ([]ClearedFinding, error) {
+	return resolveClearedFindings(ctx, pool, activeIdentifiers, category, nil)
+}
+
+func resolveClearedFindings(ctx context.Context, pool *pgxpool.Pool,
+	activeIdentifiers map[string]bool, category string, observed map[string]bool,
+) ([]ClearedFinding, error) {
 	ids, err := clearedFindingIDs(ctx, pool, activeIdentifiers, category)
 	if err != nil {
 		return nil, fmt.Errorf("list open %s findings: %w", category, err)
 	}
 	var cleared []ClearedFinding
 	var errs []error
-	for _, id := range ids {
+	for _, item := range ids {
 		if err := ctx.Err(); err != nil {
 			errs = append(errs, fmt.Errorf("resolve %s findings stopped: %w",
 				category, err))
 			break
 		}
-		var c ClearedFinding
-		err := pool.QueryRow(ctx,
-			`/* pg_sage analyzer */ UPDATE sage.findings
-			 SET status = 'resolved', resolved_at = now()
-			 WHERE id = $1 AND status = 'open'
-			 RETURNING category, COALESCE(object_identifier, ''),
-			           severity, title`,
-			id,
-		).Scan(&c.Category, &c.ObjectIdentifier, &c.Severity, &c.Title)
+		c := ClearedFinding{Retired: observed != nil && !observed[item.key]}
+		query := resolveFindingSQL
+		if c.Retired {
+			query = retireFindingSQL
+		}
+		err := pool.QueryRow(ctx, query, item.id, item.key, category).
+			Scan(&c.Category, &c.ObjectIdentifier, &c.Severity, &c.Title)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue // resolved concurrently by another caller
 		}
 		if err != nil {
 			// Keep going: one bad row must not keep the rest open.
 			errs = append(errs, fmt.Errorf("resolve %s finding %s: %w",
-				category, id, err))
+				category, item.id, err))
 			if connectionLost(err) {
 				break // every later row would wait out the same timeout
 			}
@@ -124,6 +129,22 @@ func ResolveClearedFindings(
 	return cleared, errors.Join(errs...)
 }
 
+// Compare the row with the identity we selected. An operator's intervening
+// suppression, or a changed object, takes precedence over either closure.
+const closeFindingWhere = `
+    WHERE id=$1 AND object_identifier=$2 AND category=$3 AND status='open'
+    RETURNING category, object_identifier, severity, title`
+
+const resolveFindingSQL = `/* pg_sage analyzer */ UPDATE sage.findings
+    SET status='resolved', resolved_at=now()` + closeFindingWhere
+
+const retireFindingSQL = `/* pg_sage analyzer */ UPDATE sage.findings
+    SET status='resolved', resolved_at=now(),
+        detail=COALESCE(detail,'{}'::jsonb) || '{"resolution":"identity_retired"}'::jsonb` +
+	closeFindingWhere
+
+type findingIdentity struct{ id, key string }
+
 // clearedFindingIDs lists the open findings of category whose identity
 // is not in activeIdentifiers.
 func clearedFindingIDs(
@@ -131,7 +152,7 @@ func clearedFindingIDs(
 	pool *pgxpool.Pool,
 	activeIdentifiers map[string]bool,
 	category string,
-) ([]string, error) {
+) ([]findingIdentity, error) {
 	rows, err := pool.Query(ctx,
 		`/* pg_sage analyzer */ SELECT id, object_identifier FROM sage.findings
 		 WHERE category = $1 AND status = 'open'
@@ -143,14 +164,14 @@ func clearedFindingIDs(
 	}
 	defer rows.Close()
 
-	var toResolve []string
+	var toResolve []findingIdentity
 	for rows.Next() {
 		var id, ident string
 		if err := rows.Scan(&id, &ident); err != nil {
 			return nil, err
 		}
 		if !activeIdentifiers[ident] {
-			toResolve = append(toResolve, id)
+			toResolve = append(toResolve, findingIdentity{id, ident})
 		}
 	}
 	return toResolve, rows.Err()

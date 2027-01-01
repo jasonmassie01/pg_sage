@@ -5,8 +5,13 @@ import (
 	"strings"
 )
 
-// guardLockTimeout is the guarded rewrite's lock bound.
-const guardLockTimeout = "SET lock_timeout = '5s';"
+// guardLockTimeout is the suggested limit on each lock wait. It cannot bound lock hold time.
+const guardLockTimeout = "SET lock_timeout = '500ms';"
+
+// Restrict transformations to a complete identifier and an optional schema.
+// A keyword in a quoted name must never become the start of a subcommand.
+const rewriteTable = `(?i)^ALTER\s+TABLE\s+((?:IF\s+EXISTS\s+)?(?:ONLY\s+)?` +
+	identRE + `(?:\s*\.\s*` + identRE + `)?)\s+`
 
 // Statement shapes the guarded rewrite transforms. Each works on a
 // sanitized, whitespace-collapsed statement.
@@ -18,14 +23,11 @@ var (
 	reRewriteDropIndex = regexp.MustCompile(`(?i)^(DROP\s+INDEX)\s+`)
 	reRewriteDetach    = regexp.MustCompile(`(?i)\sDETACH\s+PARTITION\s+\S+$`)
 	reRewriteAddCons   = regexp.MustCompile(
-		`(?i)^ALTER\s+TABLE\s+(.+?)\s+ADD\s+CONSTRAINT\s+("[^"]+"|[^\s"]+)\s+` +
-			`(?:CHECK|FOREIGN\s+KEY)\b`)
+		rewriteTable + `ADD\s+CONSTRAINT\s+(` + identRE + `)\s+(?:CHECK|FOREIGN\s+KEY)\b`)
 	reRewriteNotNull = regexp.MustCompile(
-		`(?i)^ALTER\s+TABLE\s+(.+?)\s+ALTER\s+(?:COLUMN\s+)?("[^"]+"|[^\s"]+)\s+` +
-			`SET\s+NOT\s+NULL$`)
+		rewriteTable + `ALTER\s+(?:COLUMN\s+)?(` + identRE + `)\s+SET\s+NOT\s+NULL$`)
 	reRewriteAddCol = regexp.MustCompile(
-		`(?i)^ALTER\s+TABLE\s+(.+?)\s+ADD\s+(?:COLUMN\s+)?("[^"]+"|[^\s"]+)\s+(.+?)\s+` +
-			`DEFAULT\s+(.+)$`)
+		rewriteTable + `ADD\s+(?:COLUMN\s+)?(` + identRE + `)\s+(.+?)\s+DEFAULT\s+(.+)$`)
 	// reAddColExtra is a column definition the split rewrite does not
 	// carry over safely: a constraint, generated column, collation, or
 	// several subcommands.
@@ -35,31 +37,59 @@ var (
 	reCascade     = regexp.MustCompile(`(?i)\sCASCADE$`)
 )
 
-// guardedRewrite returns the statement's deterministic safer form and the
-// statement note: SET lock_timeout when the annotation fired, then the
-// first rule rewrite that applies (CONCURRENTLY, NOT VALID + VALIDATE, the
-// SET NOT NULL check, or a split ADD COLUMN). A statement holding a
-// string literal is not rewritten: lint redacts literals, and a rewrite
-// with a redacted literal would not run.
-func guardedRewrite(sr StatementReview, risks []*DDLRisk, note string) (string, string) {
-	if len(risks) == 0 && !sr.LockTimeoutMissing {
-		return "", note
+const qualifyTargetNote = "Qualify the target with its schema before copying this change."
+
+// Collect independent reasons to withhold a rewrite before deciding whether
+// to render SQL. A session warning must not hide a rule's prerequisites.
+func rewriteAdviceNote(st ClassifiedStatement, risks []*DDLRisk) string {
+	note := st.reviewNote
+	for _, c := range st.Classifications {
+		note = joinNote(note, c.adviceNote)
 	}
-	if strings.Contains(sr.Statement, redactedLiteral) {
-		return "", joinNote(note, "No guarded rewrite: the statement holds a string "+
-			"literal, which lint redacts; apply the safe alternative by hand.")
+	if len(risks) > 0 && scriptWords(st.Statement).containsClause("generated", "always", "as", "(") {
+		note = joinNote(note, "Verify source types and use only immutable generation expressions.")
 	}
-	body := ""
 	for _, r := range risks {
-		if body = ruleRewrite(r.RuleID, sr.Statement); body != "" {
-			break
+		note = joinNote(note, r.indexNote)
+		if r.NameAmbiguous {
+			note = joinNote(note, qualifyTargetNote)
+		}
+		switch {
+		case r.RuleID == "ddl_replace_view":
+			note = joinNote(note, "Bound the wait before replacing the view.")
+		case strings.HasPrefix(r.RuleID, "ddl_repack"):
+			note = joinNote(note, "Rehearse the rebuild and confirm it separately.")
+		case r.RuleID == "ddl_temporal_key":
+			note = joinNote(note, "Keep the WITHOUT OVERLAPS range check intact.")
+		case r.RuleID == "ddl_reindex_not_concurrent" && hasReindexOptions(st.Statement):
+			note = joinNote(note, "Verify the REINDEX options before changing concurrency.")
+		case r.RuleID == "ddl_constraint_disabled" || r.RuleID == "ddl_constraint_enforce":
+			note = joinNote(note, "Review the constraint and existing values before changing it.")
 		}
 	}
+	if len(risks) > 0 && strings.Contains(st.Statement, redactedLiteral) {
+		note = joinNote(note, "A string literal was redacted. Review the original SQL by hand.")
+	}
+	return note
+}
+
+// Only render verified statements with no outstanding review notes.
+func guardedRewrite(sr StatementReview, risks []*DDLRisk) (string, string) {
+	if sr.Status == StatementUnrecognized || len(risks) == 0 {
+		return "", ""
+	}
+	body, validate := firstRewrite(sr.Statement, risks)
 	if body == "" && !sr.LockTimeoutMissing {
-		return "", note
+		return "", ""
 	}
 	if body == "" {
 		body = sr.Statement + ";"
+	}
+	var note string
+	if validate {
+		note = "Run each statement separately with autocommit. " +
+			"Commit the added constraint before validation to release the stronger lock."
+		body = "-- Commit each statement separately before running the next one.\n" + body
 	}
 	if sr.LockTimeoutMissing {
 		body = guardLockTimeout + "\n" + body
@@ -67,7 +97,27 @@ func guardedRewrite(sr StatementReview, risks []*DDLRisk, note string) (string, 
 	return body, note
 }
 
+// Only an actual multi-phase rewrite needs separate commits. The same
+// words in a quoted identifier or a commented backfill are inert.
+func firstRewrite(stmt string, risks []*DDLRisk) (body string, validate bool) {
+	for _, r := range risks {
+		body = ruleRewrite(r.RuleID, stmt)
+		if body == "" {
+			continue
+		}
+		switch r.RuleID {
+		case "ddl_constraint_not_valid", "ddl_fk_not_valid", "ddl_set_not_null":
+			return body, true
+		}
+		return body, false
+	}
+	return "", false
+}
+
 func joinNote(note, more string) string {
+	if more == "" || strings.Contains(note, more) {
+		return note
+	}
 	if note == "" {
 		return more
 	}
@@ -85,7 +135,8 @@ func ruleRewrite(rule, stmt string) string {
 		return concurrently(reRewriteReindex, stmt, "")
 	case "ddl_refresh_not_concurrent":
 		return concurrently(reRewriteRefresh, stmt,
-			"-- CONCURRENTLY needs a unique index on the materialized view.")
+			"-- The view must be populated and have a valid unique index "+
+				"on ordinary columns covering all rows.")
 	case "ddl_drop_index_not_concurrent":
 		// DROP INDEX CONCURRENTLY takes one index and no CASCADE.
 		if hasTopLevelComma(stmt) || reCascade.MatchString(stmt) {
@@ -115,6 +166,8 @@ func alterTableRewrite(rule, stmt string) string {
 		return notNullRewrite(stmt)
 	case "ddl_add_column_volatile_default":
 		return splitAddColumn(stmt)
+	case ruleAddColumnNotNull:
+		return nullableFirstRewrite(stmt)
 	}
 	return ""
 }
@@ -170,6 +223,9 @@ func notNullRewrite(stmt string) string {
 	table, col := m[1], m[2]
 	name := reIdentUnsafe.ReplaceAllString(strings.ToLower(strings.Trim(col, `"`)), "_") +
 		"_not_null"
+	if len(name) > 63 || name[0] >= '0' && name[0] <= '9' {
+		return ""
+	}
 	return "ALTER TABLE " + table + " ADD CONSTRAINT " + name + " CHECK (" + col +
 		" IS NOT NULL) NOT VALID;\n" +
 		"ALTER TABLE " + table + " VALIDATE CONSTRAINT " + name + ";\n" +
@@ -182,7 +238,9 @@ func notNullRewrite(stmt string) string {
 // existing rows to batches.
 func splitAddColumn(stmt string) string {
 	m := reRewriteAddCol.FindStringSubmatch(stmt)
-	if m == nil || reAddColExtra.MatchString(m[3]) || reAddColExtra.MatchString(m[4]) {
+	if m == nil || !isColumnIdent(m[2]) || !reBuiltinType.MatchString(m[3]) ||
+		strings.ContainsAny(stmt, "\r\n") || reAddColExtra.MatchString(m[3]) ||
+		reAddColExtra.MatchString(m[4]) {
 		return ""
 	}
 	table, col, typ, def := m[1], m[2], m[3], m[4]

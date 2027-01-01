@@ -163,8 +163,8 @@ func TestNewBrief_UnknownCheckLeavesItsSectionUnknownWithSQLState(t *testing.T) 
 	if b.ExtensionPath.State != SectionKnown {
 		t.Fatalf("extension path = %+v, want it unaffected", b.ExtensionPath)
 	}
-	if len(b.Blockers.Items) != 0 || strings.Join(b.Blockers.Unknown, ",") != "U3" {
-		t.Fatalf("blockers = %+v, want none found and U3 listed unknown", b.Blockers)
+	if len(b.Blockers.Items) != 0 || strings.Join(b.Blockers.Unknown, ",") != "U3,U5" {
+		t.Fatalf("blockers = %+v, want U3 and U5 both listed unknown", b.Blockers)
 	}
 	if d := stepIndex(t, b, "slot_plan").Detail; !strings.Contains(d, "unknown") {
 		t.Fatalf("slot step detail %q, want it to say unknown", d)

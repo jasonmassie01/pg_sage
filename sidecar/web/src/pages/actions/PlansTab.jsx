@@ -3,7 +3,7 @@ import { useAPI } from '../../hooks/useAPI'
 import { ErrorBanner } from '../../components/ErrorBanner'
 import { LiveTimeAgo } from '../../components/TimeAgo'
 import { PlanView } from './PlanView'
-import { PLAN_STATUS, planHref } from './plans'
+import { planHref, planStatusText } from './plans'
 import { exactID, readPlanLink } from './planSafety'
 
 // PlansTab is the Plans tab of Actions (ux-03): multi-step changes, newest
@@ -54,7 +54,7 @@ function PlanList({ database }) {
           <a href={planHref(p.id, p.database)} className="font-medium underline"
             style={{ color: 'var(--accent)' }}>{p.goal || `Plan ${p.id}`}</a>
           <div className="text-xs mt-1" style={muted}>
-            {PLAN_STATUS[p.status] || p.status} · {p.database} · made{' '}
+            {planStatusText(p)} · {p.database} · made{' '}
             <LiveTimeAgo timestamp={p.created_at} /></div>
         </li>)}
       </ul>}

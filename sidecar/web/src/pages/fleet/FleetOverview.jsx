@@ -177,7 +177,8 @@ export function FleetOverview({ database, onSelectDB, fleet = FLEET_LOADING }) {
   return (
     <div className="space-y-6">
       {queryStale(fleet) && <StaleStrip query={fleet} />}
-      {summary && <HealthHero summary={summary} databases={databases} />}
+      {summary && <HealthHero summary={summary} databases={databases}
+        stale={queryStale(fleet) || fleet.stale} />}
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <StatCard label="Databases"

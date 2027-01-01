@@ -68,6 +68,9 @@ func (rt *databaseRuntime) startMonitoring() {
 func (rt *databaseRuntime) startAnalyzer(posture *agentposture.Monitor) {
 	rt.startSupabaseDataAPI()
 	rt.start(func() { rt.analyzer.Run(rt.ctx) })
+	if rt.spec.AlertsReady != nil && rt.dispatcher != nil {
+		rt.startAlertWorker(rt.analyzer.ResumeSubscriptionNotices)
+	}
 	rt.startExposureSweep(posture)
 }
 
@@ -272,7 +275,8 @@ func tunerConfig(c *config.Config) tuner.TunerConfig {
 
 func (rt *databaseRuntime) startMonitorExtensions() {
 	if alerts := newInstanceAlertManager(rt.spec.Pool, rt.spec.Name); alerts != nil {
-		rt.start(func() { alerts.Run(rt.ctx) })
+		alerts.WithSubscriptionCadence(rt.subscriptionCadence())
+		rt.startAlertWorker(alerts.Run)
 		rt.note("alerting")
 	} else {
 		rt.startLegacyCutover()

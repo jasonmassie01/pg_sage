@@ -59,6 +59,11 @@ EXCLUSIVE and row locks on one batch at a time.
 
 Run the whole script in **one session**: the `SET` statements apply to that session only.
 
+Attaching the primary key by itself can scan every row under an exclusive lock. Keep
+the validated check and the step that sets `NOT NULL` in order. If catalog reads
+disagree about whether the key column allows nulls, read the schema again before
+planning. Changing the sequence can also hold up inserts that need its next value.
+
 ## Running it safely
 
 - A statement that waits for a lock fails with `lock_timeout` (SQLSTATE 55P03) instead of

@@ -79,7 +79,7 @@ type TickResult struct {
 	// cluster findings this non-owner resolved because the owner did.
 	ClusterOwner string
 	Duplicates   int
-	// MXMembers is the multixact member space reading (nil on a standby;
+	// MXMembers is the 32-bit member space reading (nil on standby or PG19+;
 	// a database that does not report the cluster's series samples it
 	// without reporting).
 	MXMembers *MXMemberResult
@@ -169,8 +169,12 @@ func (m *Monitor) Tick(ctx context.Context) (TickResult, error) {
 		scope := m.claimCluster(snap)
 		problems = append(problems, m.reportScoped(ctx, &res, in, runways, evaluated,
 			scope, openErr == nil))
-		res.MXMembers, err = m.tickMXMembers(ctx, scope)
-		problems = append(problems, err)
+		// PG19 switched member offsets to 64 bits. Its multixact age still matters.
+		scope.unknownMemberFormat = snap.XID == nil
+		if scope.unknownMemberFormat || snap.XID.ServerVersion < 190000 {
+			res.MXMembers, err = m.tickMXMembers(ctx, scope)
+			problems = append(problems, err)
+		}
 	} else {
 		res.Runways = runways
 	}
@@ -213,7 +217,11 @@ func (m *Monitor) read(ctx context.Context) (Snapshot, []error) {
 	}
 	if x, err := probes.XIDRunwayOf(run(probes.XIDRunwayProbe)); note(probes.XIDRunwayProbe,
 		err) {
-		s.XID = &x
+		if x.ServerVersion >= 140000 && x.ServerVersion < 200000 {
+			s.XID = &x
+		} else {
+			errs = append(errs, errors.New("freeze forecast needs a known PostgreSQL 14–19 version"))
+		}
 	}
 	if w, err := probes.WALRunwayOf(run(probes.WALRunwayProbe)); note(probes.WALRunwayProbe,
 		err) {

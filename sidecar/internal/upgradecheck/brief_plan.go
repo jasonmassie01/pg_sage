@@ -6,9 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/pg-sage/sidecar/internal/pgversion"
 )
@@ -79,7 +83,7 @@ func wholeMonths(from, now time.Time) int {
 func dbaHours(b Brief) HoursEstimate {
 	ext := 0
 	for _, e := range b.ExtensionPath.Items {
-		if !strings.HasPrefix(e.Path, "carried") {
+		if e.Blocker || !slices.Contains(e.TargetVersions, e.InstalledVersion) {
 			ext++
 		}
 	}
@@ -114,28 +118,151 @@ func sectionDetail(s Section, names []string, none string) string {
 	return named(names)
 }
 
+// Measure the stored column. Computing the same bytes again can lose compression.
+const compressionCheck19 = "Compare pg_column_compression on stored, non-NULL column values. " +
+	"Check old values, INSERT ... SELECT copies and regenerated values. " +
+	"Copied values can retain their compression. A NULL result means uncompressed. " +
+	"Small values and EXTERNAL storage can explain it. For new input, check column overrides " +
+	"and run SHOW default_toast_compression in the writing session. " +
+	"PostgreSQL 19 defaults to lz4 when available, otherwise pglz."
+
+func rehearsalChecks19() []string {
+	return []string{
+		"Time large queries on the copy and compare plans. " +
+			"Check whether JIT is available. PostgreSQL 19 defaults it to off.",
+		compressionCheck19,
+		"If you use cost delay, time parallel VACUUM on the copy. " +
+			"Workers now share the cost limit with the leader.",
+	}
+}
+
+func rehearsalDetail(b Brief) string {
+	const base = "Upgrade a copy. Rehearse each planned extension change, " +
+		"refresh statistics and compare your ten most used queries before proceeding."
+	if b.Method != PGUpgrade || b.Target.Major != 19 ||
+		b.Source.Major < 14 || b.Source.Major > 18 {
+		return "Upgrade the copy, refresh its statistics, and compare your ten most used queries."
+	}
+	detail := base + " " + strings.Join(rehearsalChecks19(), " ")
+	if b.Settings == nil {
+		return detail
+	}
+	var lock, cluster bool
+	for _, row := range b.Settings.Rows {
+		lock = lock || row["name"] == lockCapacity
+		cluster = cluster || (row["source"] == "global" && row["object"] == clusterSubject)
+	}
+	if lock {
+		detail += " " + lockAdvice19
+	}
+	if cluster {
+		detail += " " + clusterAdvice19
+	}
+	return detail
+}
+
+const sourceReset = "Reset the escape_string_warning default on the source database, " +
+	"even if it is on."
+
+var simpleDatabase = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
+
+// A saved revision exposes its seven steps without the supporting rows.
+// Preserve the reason and every count. Name the reset only for a stored
+// database default confirmed on this source, including an explicit "on".
+func resolutionDetail(b Brief, choices []extensionChoice) string {
+	detail := blockerDetail(b.Blockers, choices)
+	if c := b.PG19Objects; c != nil {
+		if slices.Contains(b.Blockers.Unknown, objects19Key) || c.Totals[databaseOIDKind] > 0 {
+			detail = c.Reason + " " + detail
+		} else if c.Status == Block && c.Totals["btree_gist"] > 0 {
+			detail = network19Action + " " + detail
+		}
+	}
+	if c := b.Settings; c != nil && c.Status == Warn && c.Reason != "" &&
+		startupReview(c.Rows, b.Target.Major) {
+		detail = strings.TrimSuffix(detail, ".") + ". " + c.Reason
+	}
+	if c := b.ClusterSettings; c != nil && (c.Status != Pass || !c.complete()) {
+		detail = strings.TrimSuffix(detail, ".") + ". " + c.Reason
+	}
+	if b.TargetAvailability != "" {
+		detail += " " + b.TargetAvailability
+	}
+	c := b.Settings
+	if b.Method != PGUpgrade || b.Target.Major != 19 || b.Source.Major < 14 ||
+		b.Source.Major > 18 || c == nil || c.ID != "U6" || c.Status != Block ||
+		c.Total < 1 || !hasDatabaseWarning(c.Rows, b.Database) {
+		return detail
+	}
+	for _, item := range b.Blockers.Items {
+		if item.Check == c.ID && item.Total > 0 && item.Title == c.Title &&
+			item.Reason == c.Reason {
+			return strings.TrimSuffix(detail, ".") + ". " + sourceReset
+		}
+	}
+	return detail
+}
+
+// Keep startup evidence in preflight. Lock capacity belongs in rehearsal.
+func startupReview(rows []Row, target int) bool {
+	startup := target < 19
+	for _, row := range rows {
+		if row["name"] == lockCapacity {
+			return false
+		}
+		startup = startup || row["source"] == "configuration file" || row["source"] == "command line"
+	}
+	return startup
+}
+
+// The catalog displays quote_ident(datname). An unquoted session label
+// or a name equal only after removing quotes cannot identify the database.
+func hasDatabaseWarning(rows []Row, database string) bool {
+	if strings.TrimSpace(database) == "" || strings.ContainsRune(database, 0) {
+		return false
+	}
+	quoted := pgx.Identifier{database}.Sanitize()
+	found := false
+	for _, row := range rows {
+		if row["source"] != "database" || row["name"] != "escape_string_warning" {
+			continue
+		}
+		name := row["object"]
+		if found || row["change"] != escapeWarningNote ||
+			name != quoted && (name != database || !simpleDatabase.MatchString(name)) {
+			return false
+		}
+		switch strings.ToLower(strings.TrimSpace(row["setting"])) {
+		case "0", "1", "on", "of", "off", "y", "ye", "yes", "n", "no",
+			"t", "tr", "tru", "true", "f", "fa", "fal", "fals", "false":
+			found = true
+		default:
+			return false
+		}
+	}
+	return found
+}
+
 // checklist is the ordered plan: blockers, extensions, reindex, slots,
 // rehearsal, the operator's cutover, then the post-upgrade steps.
-func checklist(b Brief) []ChecklistStep {
+func checklist(b Brief, choices []extensionChoice) []ChecklistStep {
 	steps := []ChecklistStep{
 		{Step: "resolve_blockers", Title: "Resolve the blockers", Owner: "operator",
-			Detail: blockerDetail(b.Blockers)},
+			Detail: resolutionDetail(b, choices)},
 		{Step: "extension_path", Title: "Prepare each extension's path", Owner: "operator",
-			Detail: sectionDetail(b.ExtensionPath.Section, extensionNames(b),
-				"no extensions beyond plpgsql")},
-		{Step: "reindex_plan", Title: "Plan the collation reindex", Owner: "pg_sage",
-			Detail: sectionDetail(b.CollationReindex.Section, reindexNames(b),
-				"no indexes to reindex")},
+			Detail: extensionDetail(b, choices)},
+		{Step: "reindex_plan", Title: "Check stored search data and plan index rebuilds",
+			Owner: "pg_sage", Detail: reindexDetail(b.CollationReindex, emptyIndexDetail(b))},
 		{Step: "slot_plan", Title: "Plan each logical slot and subscription",
 			Owner: "operator", Detail: sectionDetail(b.SlotPlan.Section, slotNames(b),
 				"no logical slots or subscriptions")},
 		{Step: "rehearsal", Title: "Try the upgrade on a copy first", Owner: "operator",
-			Detail: "Upgrade the copy, refresh its statistics, and compare your ten most used queries."},
+			Detail: rehearsalDetail(b)},
 		{Step: "cutover", Title: "Cut over", Owner: "operator",
 			Detail: fmt.Sprintf("the upgrade itself stays with the operator: run %s to "+
 				"PostgreSQL %d in a window; pg_sage does not run it", b.Method,
 				b.Target.Major)},
-		{Step: "post_upgrade", Title: "After the upgrade", Owner: "pg_sage",
+		{Step: "post_upgrade", Title: "After the upgrade", Owner: "operator",
 			Detail: postUpgradeDetail(b)},
 	}
 	for i := range steps {
@@ -144,35 +271,137 @@ func checklist(b Brief) []ChecklistStep {
 	return steps
 }
 
-func blockerDetail(s BlockerSection) string {
+func (b *Brief) planTextReview(inspected bool) {
+	re := b.CollationReindex
+	steps := b.Checklist
+	if re.State == SectionKnown && inspected {
+		steps[2].Detail = strings.TrimSuffix(steps[2].Detail, ".") + ". " + textScope
+	}
+	if re.needsOperator() || inspected {
+		steps[2].Owner = "operator"
+		steps[6].Detail += " Repeat the text and index checks from step 3 after cutover."
+	}
+}
+
+// U2 groups by the most serious finding. Count names in the full inventory,
+// since the limited examples can omit blockers or show one issue per name.
+func blockerCount(bl Blocker, choices []extensionChoice) string {
+	if bl.Check != "U2" {
+		return strconv.Itoa(bl.Total)
+	}
+	blocked := 0
+	for _, item := range choices {
+		if item.Blocker {
+			blocked++
+		}
+	}
+	if blocked == 0 || blocked >= bl.Total {
+		return strconv.Itoa(bl.Total)
+	}
+	return fmt.Sprintf("%d blocked, %d more to review", blocked, bl.Total-blocked)
+}
+
+func blockerDetail(s BlockerSection, choices []extensionChoice) string {
 	parts := make([]string, 0, len(s.Items))
 	for _, bl := range s.Items {
-		parts = append(parts, bl.Check+": "+bl.Title+" ("+strconv.Itoa(bl.Total)+")")
-	}
-	out := NoBlockersFound
-	if len(parts) > 0 {
-		out = named(parts)
+		if bl.Check == objects19Key {
+			parts = append(parts, fmt.Sprintf("%s: %d (%s)", bl.Title, bl.Total, bl.Check))
+			continue
+		}
+		title := bl.Title
+		if bl.Check != clusterSettingsKey {
+			title = bl.Check + " " + title
+		}
+		parts = append(parts, title+" ("+blockerCount(bl, choices)+")")
 	}
 	if len(s.Unknown) > 0 {
-		out += "; could not tell: " + strings.Join(s.Unknown, ", ")
+		first := "Checks incomplete. " + s.Reason
+		if len(parts) == 0 {
+			return first
+		}
+		return first + " Resolve " + strings.Join(parts, ", ") + "."
+	}
+	if len(parts) > 0 {
+		return named(parts)
+	}
+	return NoBlockersFound
+}
+
+func extensionDetail(b Brief, choices []extensionChoice) string {
+	section := b.ExtensionPath
+	detail := sectionDetail(section.Section, extensionNames(choices), "no extensions beyond plpgsql")
+	if section.State == SectionKnown && len(section.Items) > 0 && section.Reason != "" {
+		detail += ". " + section.Reason
+	}
+	return detail
+}
+
+// On a short checklist, show one example of each problem before filling
+// the list with routine entries. Keep the saved inventory in catalog order.
+func extensionNames(items []extensionChoice) []string {
+	out := make([]string, len(items))
+	for i, e := range examples(items, maxNamed) {
+		out[i] = e.Extension + " " + e.InstalledVersion + ": " + e.Path
 	}
 	return out
 }
 
-func extensionNames(b Brief) []string {
-	var out []string
-	for _, e := range b.ExtensionPath.Items {
-		out = append(out, e.Extension+" "+e.InstalledVersion+": "+e.Path)
+func emptyIndexDetail(b Brief) string {
+	// Keep existing brief hashes outside the physical PostgreSQL 19 object check.
+	if b.PG19Objects == nil {
+		return "No index rebuilds identified"
 	}
-	return out
+	for _, skip := range b.CollationReindex.Skipped {
+		if skip == stableTextProvider || strings.HasPrefix(skip, "index: ") {
+			return "The collation check found no indexes to rebuild"
+		}
+	}
+	return "The collation and text checks found no indexes to rebuild"
 }
 
-func reindexNames(b Brief) []string {
-	var out []string
-	for _, r := range b.CollationReindex.Items {
-		out = append(out, r.Action+" "+r.Index)
+func reindexDetail(re ReindexSection, none string) string {
+	var indexes, columns, review []string
+	manual := false
+	for _, r := range re.Items {
+		if re.manualIndex(r) {
+			indexes = append(indexes, "verify "+r.Index)
+			manual = true
+		} else {
+			indexes = append(indexes, r.Action+" "+r.Index)
+		}
 	}
-	return out
+	for _, item := range re.Review {
+		review = append(review, item.Kind+" "+item.Name)
+	}
+	for _, v := range re.Stored {
+		columns = append(columns, v.Column)
+	}
+	detail := strings.TrimSuffix(sectionDetail(re.Section, indexes, none), ".")
+	if drift := re.driftDetail(); drift != "" {
+		detail += ". " + drift
+	}
+	if manual {
+		detail += ". " + verifyIndexResults
+	}
+	if re.Total > len(indexes) || re.AtLeast {
+		count := strconv.Itoa(re.Total)
+		if re.AtLeast {
+			count = "at least " + count
+		}
+		detail += ". Inventory the full set of " + count + " indexes before proceeding"
+	}
+	if re.StoredTotal > 0 {
+		detail += ". Stored search columns (" + strconv.Itoa(re.StoredTotal) + "): " +
+			named(columns) + ". " + storedGuidance
+	}
+	if re.ReviewTotal > 0 {
+		detail += ". Verify " + strconv.Itoa(re.ReviewTotal) + " text dependencies on a copy. " +
+			named(review)
+		if re.ReviewTotal > len(review) {
+			detail += ". Inventory the remaining expressions before proceeding."
+		}
+	}
+	return detail
 }
 
 func slotNames(b Brief) []string {
@@ -184,13 +413,18 @@ func slotNames(b Brief) []string {
 }
 
 func postUpgradeDetail(b Brief) string {
-	stats := "ANALYZE every database: statistics are not carried before PostgreSQL 18"
-	if b.Target.Major >= 18 && b.Method == PGUpgrade {
-		stats = "ANALYZE every database (pg_upgrade to 18 carries most statistics, not " +
-			"extended statistics)"
+	stats := "Run ANALYZE in every upgraded database"
+	if b.Method == PGUpgrade && b.Target.Major >= 19 {
+		stats = "Follow the analysis commands printed by pg_upgrade. First run " +
+			"vacuumdb --all --analyze-in-stages --missing-stats-only, then " +
+			"vacuumdb --all --analyze-only"
+	} else if b.Method == PGUpgrade && b.Target.Major == 18 {
+		stats = "Run ANALYZE in each database for missing and extended statistics. " +
+			"Check whether pg_upgrade transferred the other statistics"
 	}
-	return stats + "; run the reindex steps; ALTER EXTENSION ... UPDATE where the path " +
-		"says so; REFRESH COLLATION VERSION once rebuilt (drill-02c)"
+	return stats + ". pg_sage can propose maintenance for individual objects. " +
+		"You own the cluster-wide work. Apply only extension changes rehearsed on " +
+		"a copy. Refresh collation versions after validating the affected indexes."
 }
 
 // briefHash is the sha256 of the brief's content without its build time,

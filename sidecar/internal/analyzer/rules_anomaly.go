@@ -64,18 +64,28 @@ func (a *Analyzer) runWorkloadAnomaly(ctx context.Context,
 	cfg := a.currentConfig().Baseline
 	if !cfg.Enabled {
 		a.anomalies = anomalyTracker{}
+		a.waitRows = nil
 		a.eval.evaluated(CategoryWorkloadAnomaly)
 		return nil
 	}
 	if a.baselines == nil || cur == nil || prev == nil {
+		a.anomalies.interruptWaitRuns()
+		a.eval.fail(CategoryWorkloadAnomaly)
+		return nil
+	}
+	if err := a.loadWaitEpisodes(ctx); err != nil {
+		a.anomalies.interruptWaitRuns()
+		a.logFn("ERROR", "analyzer: read open wait anomalies: %v", err)
 		a.eval.fail(CategoryWorkloadAnomaly)
 		return nil
 	}
 	cs := workloadSamples(cur, prev, slowQueryMinCalls(a.currentConfig()), cfg.MaxQueryKeys)
+	cs.samples = a.freshWaitSamples(cs.samples, cur.CollectedAt)
 	w := baseline.Window{Loc: cfg.Location(), Weeks: cfg.Weeks}
 	hist, err := a.baselines.History(ctx, a.databaseName, w, cur.CollectedAt,
 		sampleKeys(cs.samples))
 	if err != nil {
+		a.anomalies.interruptWaitRuns()
 		a.eval.fail(CategoryWorkloadAnomaly)
 		a.logFn("ERROR", "analyzer: workload_anomaly baseline read for %d series: %v",
 			len(cs.samples), err)
@@ -84,6 +94,12 @@ func (a *Analyzer) runWorkloadAnomaly(ctx context.Context,
 	findings, kept := a.scoreAnomalies(cs, hist, cur.CollectedAt)
 	a.eval.evaluated(CategoryWorkloadAnomaly)
 	a.eval.keep(CategoryWorkloadAnomaly, kept...)
+	if !completeWaitGraph(cur) {
+		// An incomplete graph cannot clear any wait identity.
+		for _, class := range waitClasses {
+			a.eval.keep(CategoryWorkloadAnomaly, MetricWaitSessions+":"+class)
+		}
+	}
 	if err := a.baselines.Accumulate(ctx, a.databaseName, w, cur.CollectedAt,
 		cs.samples); err != nil {
 		a.logFn("WARN", "analyzer: workload_anomaly could not fold %d samples into "+
@@ -122,7 +138,7 @@ func (a *Analyzer) scoreAnomalies(cs cycleSamples, hist map[baseline.Key][]float
 			kept = append(kept, ident)
 		}
 		if emit {
-			findings = append(findings, anomalyFinding(s, score, level, episode, cs))
+			findings = append(findings, anomalyFinding(s, score, level, episode, at, cs))
 		}
 	}
 	return findings, append(kept, a.unseenAnomalies(cs, seen)...)
@@ -187,12 +203,15 @@ func anomalyLevel(s baseline.Score, floor, share float64, isQuery bool,
 
 // anomalyFinding is the workload_anomaly finding of sample s.
 func anomalyFinding(s baseline.Sample, score baseline.Score, level string,
-	episode time.Time, cs cycleSamples) Finding {
+	episode, at time.Time, cs cycleSamples) Finding {
 	detail := map[string]any{
 		"metric": s.Key.Metric, "key": s.Key.Key, "how": s.How,
 		"observed": score.Observed, "baseline_median": score.Median, "mad": score.MAD,
 		"z": score.Z, "weeks": score.Weeks, "method": baseline.Method,
 		"episode_start": episode.UTC().Format(time.RFC3339),
+	}
+	if s.Key.Metric == MetricWaitSessions {
+		detail["wait_observed_at"] = at.UTC().Format(time.RFC3339Nano)
 	}
 	if q, ok := cs.queries[s.Key]; ok {
 		detail["queryid"], detail["query"] = q.QueryID, q.Query

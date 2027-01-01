@@ -6,7 +6,7 @@
 # local-linux-suite-server.sh). It records what the suite's server cannot
 # cover (verify-test-postgres.sh), runs the test job's
 # go test command in a Go container on the servers' network, then the skip
-# budget (and, on PG17, the coverage floors of cmd/covfloor, ci-20), and
+# budget (and, on PG17 and PG19, the coverage floors of cmd/covfloor, ci-20), and
 # writes <out-dir>/summary.md.
 #
 # Usage: local-linux-suite.sh <out-dir> [majors...]   (default majors 14 15 17)
@@ -28,6 +28,7 @@
 #   GO_ROOT_VOLUME         Docker volume holding such a tree, used the same way
 #                          instead of GO_ROOT (default: none; never created)
 #   PG_IMAGE_<N>           server image (default improve-pg:<N>, postgres:15)
+#   PG_IMAGE_19            required for 19, a local sha256 ID built from pg19/Dockerfile
 #   LOCAL_SUITE_PREFIX     container name prefix (must start with improve-)
 #   LOCAL_SUITE_GOCACHE    Go build cache volume (default improve-ci-gocache)
 #   LOCAL_SUITE_GO_MEMORY  Go container memory cap (default 6g)
@@ -62,7 +63,7 @@ set -uo pipefail
 readonly SUITE_CMD="go test ./... -race -cover -tags=integration -count=1 \
   -timeout 2400s -p 3 -parallel 6 -json"
 readonly E2E_CMD='go test ./e2e -cover -tags=e2e -count=1 -timeout 900s -json'
-readonly VALID_MAJORS="14 15 16 17 18"
+readonly VALID_MAJORS="14 15 16 17 18 19"
 readonly DEFAULT_MAJORS="14 15 17"
 readonly TEST_URL='postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable'
 
@@ -111,6 +112,7 @@ abs_path() {
 pg_image() {
   local var="PG_IMAGE_$1" def="improve-pg:$1"
   [ "$1" = 15 ] && def=postgres:15
+  [ "$1" = 19 ] && def=
   echo "${!var-$def}"
 }
 
@@ -125,7 +127,7 @@ parse_args() {
   [ $# -gt 0 ] || set -- $DEFAULT_MAJORS
   local m
   for m in "$@"; do
-    [[ " $VALID_MAJORS " == *" $m "* ]] ||
+    [[ $m =~ ^[0-9]{2}$ && " $VALID_MAJORS " == *" $m "* ]] ||
       die 2 "unknown PostgreSQL major '$m': want one of $VALID_MAJORS"
     [[ " ${MAJORS[*]-} " == *" $m "* ]] && die 2 "PostgreSQL major $m is given twice"
     MAJORS+=("$m")
@@ -161,7 +163,12 @@ validate_env() {
   validate_packages
   check_image_name GO_IMAGE "$GO_IMAGE"
   local m
-  for m in "${MAJORS[@]}"; do check_image_name "PG_IMAGE_$m" "$(pg_image "$m")"; done
+  for m in "${MAJORS[@]}"; do
+    if [[ $m == 19 && ! ${PG_IMAGE_19:-} =~ ^sha256:[0-9a-f]{64}$ ]]; then
+      die 2 "PG_IMAGE_19 must be a local image ID from scripts/ci/pg19/Dockerfile"
+    fi
+    check_image_name "PG_IMAGE_$m" "$(pg_image "$m")"
+  done
   REV_SHA=$(git -C "$repo" rev-parse --verify --quiet "$REV^{commit}") ||
     die 2 "LOCAL_SUITE_REV '$REV' is not a commit in $repo"
 }
@@ -380,10 +387,15 @@ go_test() {
 # agent-servers job it runs -stale=off, and it drops the -require lines,
 # whose packages it may not have run.
 skip_budget() {
-  local m=$1 st=0 gate=(
+  local m=$1 st=0 name gate=(
     -require 'internal/alerting TestEvaluate_.*'
     -require 'internal/notify TestPhase2_(ProcessRule|LoadChannel|LoadMatchingRules)_.*')
   shift
+  if [[ $m == 19 && -z $PACKAGES ]]; then
+    for name in TestDocumentedQuickStart TestFirstLookWithinAMinute; do
+      gate+=(-require "e2e $name")
+    done
+  fi
   [ -z "$PACKAGES" ] || gate=(-stale=off)
   (cd "$OUT/stage/sidecar" && cat "$@" | GOFLAGS=-mod=vendor GOPROXY=off \
     go run ./cmd/skipbudget -pg "$m" "${gate[@]}") \
@@ -392,7 +404,7 @@ skip_budget() {
   return "$st"
 }
 
-# cov_floor <major>: CI's coverage floors (ci.yml: test job, ci-20) on the
+# cov_floor <major>: CI's coverage floors (test and PG19 integration jobs) on the
 # suite stream.
 cov_floor() {
   local m=$1 st=0
@@ -420,7 +432,7 @@ run_major() {
   go_test "$m" "$(suite_cmd)" "$dir/suite.json" || st=$?
   echo "suite=$st" >>"$dir/status.txt"
   inputs=("$dir/suite.json")
-  if [ "$m" = 17 ] && [ -z "$PACKAGES" ]; then
+  if [[ $m == 17 || $m == 19 ]] && [ -z "$PACKAGES" ]; then
     local e2e=0
     go_test "$m" "$E2E_CMD" "$dir/e2e.json" || e2e=$?
     echo "e2e=$e2e" >>"$dir/status.txt"
@@ -428,7 +440,7 @@ run_major() {
     inputs+=("$dir/e2e.json")
   fi
   skip_budget "$m" "${inputs[@]}" || st=1
-  if [ "$m" = 17 ]; then
+  if [[ $m == 17 || $m == 19 ]]; then
     cov_floor "$m" || st=1
   fi
   cleanup

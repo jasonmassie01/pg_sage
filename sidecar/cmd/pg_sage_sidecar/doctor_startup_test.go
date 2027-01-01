@@ -67,3 +67,45 @@ func TestLogDoctorCountsDBHealthyIsInfo(t *testing.T) {
 		t.Fatalf("info line %q, want 0 fail, 0 unknown and provider SM", info.lines[0])
 	}
 }
+
+// The CI matrix supplies both sides of the PG14 boundary. An interrupted
+// second run must not reuse the first run's support notice.
+func TestLogDoctorCountsDBCommunitySupport(t *testing.T) {
+	pool := testdb.PoolFor(t, testdb.CreateDatabase(t, "doctor_community"))
+	ctx := context.Background()
+	var major int
+	const sql = "SELECT pg_catalog.current_setting('server_version_num')::int / 10000"
+	if err := pool.QueryRow(ctx, sql).Scan(&major); err != nil || major < 14 {
+		t.Fatalf("read test server major = %d, error %v", major, err)
+	}
+	var info, warn warnRecorder
+	logDoctorCounts(ctx, pool, "orders", info.warn, warn.warn)
+	if len(info.lines) != 1 || len(warn.lines) != 0 {
+		t.Fatalf("want one INFO for compatible PG%d, got %q, %q", major, info.lines, warn.lines)
+	}
+	line := strings.ToLower(info.lines[0])
+	if strings.ContainsAny(line, "\r\n") || !strings.Contains(line, "0 fail, 0 unknown") ||
+		!strings.Contains(line, "provider sm") || !strings.Contains(line, "pg_sage doctor") {
+		t.Fatalf("incomplete startup summary on PG%d: %q", major, line)
+	}
+	const end = "2026-11-12"
+	if major == 14 {
+		for _, want := range []string{"postgresql 14", "community support", end, "upgrade",
+			"ended", "provider's support dates"} {
+			if strings.Count(line, want) != 1 {
+				t.Errorf("want %q once in the PG14 startup summary: %q", want, line)
+			}
+		}
+	} else if strings.Contains(line, end) || strings.Contains(line, "postgresql 14") {
+		t.Errorf("unexpected PG14 notice on PG%d: %q", major, line)
+	}
+
+	stopped, cancel := context.WithCancel(ctx)
+	cancel()
+	logDoctorCounts(stopped, pool, "other", info.warn, warn.warn)
+	if len(info.lines) != 1 || len(warn.lines) != 1 ||
+		!strings.Contains(warn.lines[0], "failed: connection") ||
+		!strings.Contains(warn.lines[0], "pg_sage doctor") || strings.Contains(warn.lines[0], end) {
+		t.Fatalf("want one failure with no inferred version: %q, %q", info.lines, warn.lines)
+	}
+}

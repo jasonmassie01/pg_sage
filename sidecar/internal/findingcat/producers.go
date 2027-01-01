@@ -18,7 +18,7 @@ var advisorEntries = []Category{
 		act("alter_system_guc", "alter_database_guc"),
 		"WAL and checkpoint settings, such as max_wal_size when checkpoints are forced."),
 	e("io_settings", "advisor", "advisor", sevI, k("advisor.enabled"), nil,
-		"PostgreSQL 18 I/O settings carried over from an older server. Advisory."),
+		"PostgreSQL 18+ I/O overrides and conflicting PostgreSQL 19 worker limits. Advisory."),
 	e("connection_tuning", "advisor", "advisor", sevIW, k("advisor.connection_enabled"),
 		act("alter_system_guc", "alter_database_guc"),
 		"Connection capacity and churn, such as max_connections or pooling advice."),

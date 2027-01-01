@@ -49,6 +49,16 @@ func (e *Engine) applyPersistResults(
 
 func (e *Engine) applyOne(inc *Incident, r persistResult) []pendingEvent {
 	ts := e.trackFor(inc.ID)
+	if r.peerWait != nil {
+		*inc = *r.peerWait
+		*ts = trackState{persisted: true, written: r.fingerprint}
+		delete(e.clearCounts, inc.ID)
+		e.waitCooled = false
+		return nil
+	}
+	if r.version != "" && waitPredecessor(inc) != nil {
+		inc.waitVersion = r.version
+	}
 	ts.persisted = true
 	if r.fingerprint != "" {
 		ts.written = r.fingerprint

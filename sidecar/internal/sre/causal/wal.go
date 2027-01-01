@@ -3,7 +3,6 @@ package causal
 import (
 	"fmt"
 	"math"
-	"sort"
 
 	"github.com/pg-sage/sidecar/internal/sre/probes"
 )
@@ -58,30 +57,16 @@ func DiagnoseWAL(obs []Observation) Diagnosis {
 
 // walSeries returns the usable observations of one probe in time order.
 func walSeries(obs []Observation, id probes.ID) (walEvidence, []Missing) {
-	var usable []Observation
-	var missing []Missing
-	for _, o := range obs {
-		if o.Result.ProbeID != id {
-			continue
-		}
-		if !o.Result.Status.Usable() {
-			missing = append(missing, Missing{ProbeID: id, Status: o.Result.Status,
-				Reason: o.Result.Reason})
-			continue
-		}
-		usable = append(usable, o)
-	}
+	usable, missing := probeSeries(obs, id, false)
 	if len(usable) == 0 {
-		if len(missing) == 0 {
-			missing = missingFor(obs, id)
-		}
 		return walEvidence{}, missing
 	}
-	sort.SliceStable(usable, func(i, j int) bool {
-		return usable[i].Result.ObservedAt.Before(usable[j].Result.ObservedAt)
-	})
 	return walEvidence{first: usable[0], last: usable[len(usable)-1],
 		n: len(usable)}, missing
+}
+
+func validWALValue(value float64) bool {
+	return value >= 0 && value <= math.MaxFloat64
 }
 
 // measureRate compares the WAL volume samples. A statistics reset, a
@@ -94,7 +79,7 @@ func measureRate(w walEvidence, changed bool) (walRate, []Missing) {
 	}
 	a, errA := probes.WALStats(w.first.Result)
 	b, errB := probes.WALStats(w.last.Result)
-	if errA != nil || errB != nil || !probes.Known(b.WALBytes) {
+	if errA != nil || errB != nil || !validWALValue(b.WALBytes) {
 		return r, []Missing{{ProbeID: probes.WALCheckpoint, Reason: "wal_bytes_unknown"}}
 	}
 	if span := w.last.Result.ObservedAt.Sub(b.StatsReset).Seconds(); !b.StatsReset.IsZero() &&
@@ -109,14 +94,18 @@ func measureRate(w walEvidence, changed bool) (walRate, []Missing) {
 			Reason: "second_sample_unavailable"}}
 	}
 	r.delta = b.WALBytes - a.WALBytes
-	r.span = w.last.Result.ObservedAt.Sub(w.first.Result.ObservedAt).Seconds()
-	if !a.StatsReset.Equal(b.StatsReset) || r.delta < 0 || !probes.Known(a.WALBytes) {
+	r.span = spanSeconds(w.first, w.last)
+	if !a.StatsReset.Equal(b.StatsReset) || r.delta < 0 || !validWALValue(a.WALBytes) {
 		return r, []Missing{{ProbeID: probes.WALCheckpoint, Reason: "counter_reset"}}
 	}
-	if r.span <= 0 {
+	if w.first.Result.ObservedAt.IsZero() || w.last.Result.ObservedAt.IsZero() || r.span <= 0 {
 		return r, []Missing{{ProbeID: probes.WALCheckpoint, Reason: "samples_out_of_order"}}
 	}
-	r.known, r.rate = true, r.delta/r.span
+	r.rate = r.delta / r.span
+	if !validWALValue(r.rate) {
+		return r, []Missing{{ProbeID: probes.WALCheckpoint, Reason: "wal_bytes_unknown"}}
+	}
+	r.known = true
 	return r, nil
 }
 

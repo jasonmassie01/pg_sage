@@ -4,7 +4,12 @@ Create a role, start pg_sage and answer five questions. It reads database statis
 and stores its own records in the `sage` schema. It leaves application tables alone
 until you allow changes.
 
-Use PostgreSQL 14 to 18. You need the admin role for your installation or cloud service.
+For a new installation, choose a [supported server](installation.md#supported-platforms).
+You need an admin role to set up access. The CI matrix includes PostgreSQL 14 to 19.
+PostgreSQL 19 qualification is in progress.
+
+PostgreSQL 14 remains compatible. Community support ended on 2026-11-12.
+If you use it, plan an upgrade and check your provider's support dates.
 
 ## 1. Create a role for pg_sage
 

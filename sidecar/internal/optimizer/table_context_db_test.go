@@ -206,12 +206,13 @@ func assertOwnQueries(t *testing.T, tc TableContext, table string, n int, lo, hi
 	}
 }
 
-// spPool is a pool whose sessions run with search_path=app, public, the
+// measuredAppPool isolates all 20 calls from pg_stat_statements eviction
+// by other fixtures. Sessions run with search_path=app, public, the
 // way an application on search_path=app (and a pg_sage that shares the
 // database's or role's setting) connects. Schema app is created empty.
-func spPool(t *testing.T) *pgxpool.Pool {
+func measuredAppPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	cfg, err := pgxpool.ParseConfig(testdb.CreateDatabase(t, "verify_app"))
+	cfg, err := pgxpool.ParseConfig(testdb.Exclusive(t, "verify_app"))
 	if err != nil {
 		t.Fatalf("parse test DSN: %v", err)
 	}
@@ -264,7 +265,7 @@ func spWorkload(t *testing.T, pool *pgxpool.Pool) collector.QueryStats {
 // Failed before: the context had no statements ("no workload query could
 // be measured", unverified, no affected queryids).
 func TestAdmit_SearchPathStatementsVerifyAppIndex(t *testing.T) {
-	pool := spPool(t)
+	pool := measuredAppPool(t)
 	ctx := context.Background()
 	if !hypopgInstallable(t, pool) {
 		t.Skip("HypoPG server extension unavailable; the app index cannot be verified")
@@ -278,11 +279,15 @@ func TestAdmit_SearchPathStatementsVerifyAppIndex(t *testing.T) {
 	if _, err := pool.Exec(ctx, "VACUUM ANALYZE app.orders"); err != nil {
 		t.Fatalf("vacuum fixture: %v", err)
 	}
+	before := fixtureCounters(t, pool, "app", "orders")
 	q := spWorkload(t, pool)
-	snap := &collector.Snapshot{Queries: []collector.QueryStats{q},
-		Tables: []collector.TableStats{{SchemaName: "app", RelName: "orders",
-			NLiveTup: 200000, SeqScan: 20, SeqTupRead: 4000000}}}
+	snap := fixtureCounters(t, pool, "app", "orders")
+	snap.Queries = []collector.QueryStats{q}
 	dayOfQueries(t, pool, snap, q.QueryID)
+	delta := pricedFixtureDay(t, pool, before, snap)
+	if delta.SeqScan < 20 || delta.SeqTupRead < 4000000 || delta.NTupIns != 0 {
+		t.Fatalf("expected the 20 full scans without the initial load: %+v", delta)
+	}
 	o := New(pool, admissionConfig(), admitNoLog)
 	tc, ok, err := o.TableContext(ctx, snap, "app.orders")
 	if err != nil || !ok || len(tc.Queries) != 1 || tc.Queries[0].QueryID != q.QueryID {

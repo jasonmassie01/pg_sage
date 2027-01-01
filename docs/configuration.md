@@ -617,7 +617,7 @@ variable or flag still ends the start. A settings save goes through the same che
 | `collector.interval_seconds` | `60` | Seconds between snapshot collections |
 | `analyzer.interval_seconds` | `600` | Seconds between analysis cycles |
 | `analyzer.inactive_slot_min_minutes` | `5` | Report a replication slot (`inactive_slot`) once it has been inactive this many minutes. A slot whose `wal_status` is `extended`, `unreserved` or `lost` is reported at once. `0` uses the default. Settable through the configuration API without a restart (`1`-`10080` there). `0`-`10080` |
-| `analyzer.subscription_lag_minutes` | `5` | Raise `subscription_lag` when an enabled subscription's last report to its publisher (`pg_stat_subscription.latest_end_time`) is this many minutes old, or when it had no apply worker in two consecutive snapshots. `0` uses the default. Restart to change. `0`-`10080` |
+| `analyzer.subscription_lag_minutes` | `5` | [Message age](findings.md#subscription_lag) |
 | `analyzer.cdc_stall_minutes` | `10` | Raise `cdc_consumer_stalled` when WAL advanced but an active logical slot's `confirmed_flush_lsn` did not move for this many minutes. The clock is in memory: a restart only delays a finding. `0` uses the default. Restart to change. `0`-`10080` |
 | `replication.cdc_heartbeats` | empty | CDC heartbeat tables, `[{slot, table, column, max_age_minutes}]`. For an entry whose `slot` is a logical slot of the monitored database, pg_sage runs one read-only `SELECT max(column)::timestamptz FROM table` per collector cycle under a 2-second statement timeout and raises `cdc_heartbeat_stale` when the newest value is at least `max_age_minutes` (`1`-`10080`) old or the table is empty. `table` is `table` or `schema.table` and `column` a plain identifier (letters, digits, `_`, `$`), folded to lower case as PostgreSQL folds an unquoted name; anything else, or a second entry for one slot, is refused at startup. Empty runs nothing. Restart to change |
 | `analyzer.unused_index_window_days` | `7` | Days an index must show no scans before it is reported unused (the evidence for a drop). `1`-`1073741824`; `0` is rejected, because it would report every eligible index unused |
@@ -799,7 +799,7 @@ these settings follow: pg_sage's own database time, blocks and rows per hour aga
 |---|---|---|
 | `trust.level` | `observation` | Autonomy ceiling: `observation`, `advisory`, `autonomous`. The trust ledger decides each class's level; this is the most it may use, never a grant |
 | `trust.maintenance_window` | (none) | When autonomous MODERATE actions may run; see [Maintenance windows](#maintenance-windows). Unset or `never` closes the window. Live |
-| `trust.tier3_safe` | `true` | Operator switch for unattended SAFE actions the ledger has earned; off caps them at approval. Live: turning it off stops the next unattended SAFE action |
+| `trust.tier3_safe` | `true` | Operator switch for SAFE actions that would run unattended. Off holds them: pg_sage neither runs them nor asks for approval. Live: turning it off stops the next unattended SAFE action |
 | `trust.tier3_moderate` | `false` | Operator switch for unattended MODERATE actions the ledger has earned; off caps them at approval. Live |
 | `trust.rollback_cooldown_days` | `7` | Days a rolled-back finding is not re-applied. Live, `1`-`1073741824` (0 would turn the anti-flap cooldown off) |
 | `trust.cascade_cooldown_cycles` | `3` | Collector cycles an object rests after an action before the next one. Live for the executor's cascade guard; the tuner's re-tune cooldown for a query keeps its startup value until the database's runtime is rebuilt. A negative value is rejected |
@@ -1127,7 +1127,7 @@ crash that dropped them), or whose catalog row pg_sage may not read (SQLSTATE 42
 is unscored at the horizon with that reason; it is never an error of the pass and never
 counted. The reads are bounded catalog and statistics reads (`pg_class`, `pg_stat_user_tables`,
 `pg_stat_database`, `pg_statistic_ext`, visible to `pg_monitor`) on each database's own pool,
-on PostgreSQL 14 to 18.
+on PostgreSQL 14 to 19.
 
 Verdicts map by the family's rule: `improved` is correct (hygiene: a `neutral` that held is
 correct too), `regressed` or an operator's rollback is incorrect, a tuning `neutral` is
@@ -1693,37 +1693,37 @@ snapshot with the earliest `system` or `tables` snapshot inside the window, read
 Checkpoints and WAL are cluster-wide: in fleet mode the WAL review runs once per
 instance, from the database that owns the instance settings. Bloat is per database.
 
-### PostgreSQL 18 I/O settings
+### I/O settings on PostgreSQL 18 and 19
 
-The config snapshot reads `io_method`, `io_workers`, `io_combine_limit` and
-`maintenance_io_concurrency` beside `effective_io_concurrency`. A server returns only the
-names it has: `maintenance_io_concurrency` exists on every supported version,
-`io_combine_limit` from PostgreSQL 17, `io_method` and `io_workers` from 18. The tuning
-agent's case packet lists `maintenance_io_concurrency`, `io_method` and `io_workers` with
-their source and context, as context only.
+The advisor checks [I/O settings](findings.md#io_settings) on each review with a
+configuration snapshot and a known server version. The check calls no model. It needs
+the advisor enabled and its model available for snapshot collection. It reports
+informational findings without SQL.
 
-These settings are documented for advice, never proposed as SQL: none is in the executor's
-allowlist, so no new write path is added. `io_method` (sync, worker or io_uring; io_uring
-needs a Linux build with liburing) needs a restart; `io_workers` (used only with
-`io_method = worker`) is reloadable.
+* PostgreSQL 18 introduced `io_method`. A nondefault `sync` switches off asynchronous
+  I/O. Changing the method requires a restart. The default is `worker`. The
+  `io_uring` alternative needs a Linux build with liburing.
+* PostgreSQL 18 uses `io_workers` (default 3). PostgreSQL 19 uses `io_min_workers`
+  (default 2) and `io_max_workers` (default 8). Each accepts 1 through 32. Only
+  `io_method = worker` uses these limits. Configuration file changes take effect on
+  reload. On managed services, check the provider's parameter controls.
+* On 19, a minimum above the maximum produces one finding naming both sources.
+  The pool cannot reach that minimum. Keep it at or below the intended maximum.
+  Equal limits are valid.
+* From 18, `effective_io_concurrency` and `maintenance_io_concurrency` default to
+  16. A nondefault value at or below the former defaults of 1 and 10 respectively
+  may be left over from an upgrade and restrict read-ahead.
 
-On PostgreSQL 18 and later the advisor runs a deterministic check every cycle. It makes no
-model call, but it runs inside the advisor, which starts only when `advisor.enabled` is on
-and an LLM is configured; it keeps running if the LLM is switched off later. It reports an
-[`io_settings`](findings.md#io_settings) `info` finding, without SQL, when a configuration
-carried from an older server undoes 18's asynchronous I/O:
+An I/O finding stays open until a complete review confirms the issue has cleared.
+On 18 and 19 the advisor needs the method and both concurrency settings. It also
+needs both worker limits on 19 in worker mode. Missing, duplicate, invalid or
+pending readings defer the review. The tuning packet omits uncertain I/O values.
 
-- `effective_io_concurrency` at or below 1, or `maintenance_io_concurrency` at or below
-  10, from a source other than `default`: the value overrides 18's new default of 16 and
-  switches off most of the read-ahead that asynchronous I/O adds;
-- `io_method = sync` from a source other than `default`: asynchronous I/O is off.
-
-The finding names the setting's source; on a managed service change it in the
-provider's parameter settings. Nothing is reported before PostgreSQL 18 or while the
-server version is unknown. In fleet mode the instance-wide values are reported once per
-instance, from the database that owns the instance settings; a value set for one database
-alone (source `database` or `database user`, from `ALTER DATABASE` or `ALTER ROLE ... IN
-DATABASE`) is reported by that database, as `database:<setting>` with `scope = database`.
+The snapshot also reads `io_combine_limit` from 17 and maintenance concurrency on
+all supported versions. The tuning packet shows the applicable worker limits with
+their source and context. The advisor never proposes SQL for these limits. In a
+fleet the instance owner reports shared findings. Overrides from `database` or
+`database user` are reported by the affected database with `scope = database`.
 
 ### LLM provider errors and the circuit breaker
 
@@ -2422,7 +2422,7 @@ and the catalog, never from evidence or an LLM.
   change re-queued after a rejection has its own decision and its approval
   card keeps the gate's reason and tier. A park that stays parked stays one
   episode. Rows written before the upgrade gain `candidate_key` at their next
-  repeat. Per database; PostgreSQL 14 to 18 behave the same.
+  repeat. Per database; PostgreSQL 14 to 19 use the same rule.
 
 #### Retention contracts
 
@@ -2687,11 +2687,18 @@ explosions**, **replication lag** and **LWLock contention**. Their triggers are 
 incidents for "checkpoints are occurring too frequently", temp files, replication conflicts and
 replication lag (`replication_lag_increasing`), plus a deterministic detector that samples the
 database once per trigger poll (only while `sre.automatic_start` is on). The detector opens one
-episode at a time per family, with conservative default thresholds (`sre.detectors.*`, below):
-3 or more requested checkpoints within 5 minutes that outnumber timed ones; 1 GiB of temp
-files in this database within 5 minutes; or 8 or more backends waiting on one modeled LWLock
-in 3 consecutive polls. A new episode of a family waits 30 minutes after the previous one
-started.
+episode at a time per family. The default thresholds are under `sre.detectors.*`.
+A checkpoint storm needs at least 3 requested checkpoints in 5 minutes, outnumbering timed
+checkpoints. A temp-file episode needs 1 GiB of writes in this database in 5 minutes.
+Contention needs 8 or more backends waiting on one modeled wait class in 3 consecutive
+complete polls. This includes PostgreSQL 19 Buffer waits. A new episode in the same family
+waits 30 minutes after the previous one started.
+
+If a wait poll fails, contains an incomplete row or leaves data unread at the row limit,
+pg_sage starts counting consecutive polls again. While gaps or high readings continue, the wait
+incident stays open. Its evidence timestamp advances only with a confirmed observation.
+A complete poll below the threshold allows resolution. If polling stops entirely, the hold
+expires after `rca.stale_after_hours`. An operator can still resolve the incident at any time.
 
 Each episode is an incident, like an RCA incident: a `warning` row in `sage.incidents`
 (signal `sre_checkpoint_storm`, `sre_temp_file_explosion` or `sre_lwlock_contention`) with the
@@ -3070,7 +3077,7 @@ which resets the age, so below that setting the XID runway is bounded by freezin
 fast transactions consume XIDs: a busy, healthy cluster opens no wraparound finding. The
 XID (multixact) trend is projected only once the cluster's oldest age is at or past
 `autovacuum_freeze_max_age` (`autovacuum_multixact_freeze_max_age`), read with
-`current_setting` (postmaster-level on PostgreSQL 14-18; managed providers expose it the same
+`current_setting` (postmaster-level on PostgreSQL 14-19; managed providers expose it the same
 way). Past it, the projection uses the net age slope (the age's own trend, freezing included)
 when it is known and rising, else the consumption rate; the finding's detail records
 `freeze_max_age`, `age`, `gate`, `projection_basis` (`net_age_slope` or `consumption_rate`),
@@ -3082,8 +3089,11 @@ cluster below the setting resolves on its first measured tick.
 
 #### Multixact member space
 
-Multixact members (the transactions that share a row lock: `SELECT ... FOR SHARE` or
-`FOR KEY SHARE`, foreign key checks) live in a 32-bit offset space of their own, which fills
+PostgreSQL 19 uses 64-bit MultiXact member offsets. The legacy member-space calculation
+below is for earlier versions. Do not use it to schedule an intervention on a 19 server.
+
+On older versions, MultiXact members track transactions that share a row lock. Examples
+include foreign key checks and `SELECT ... FOR SHARE`. Their 32-bit offset space fills
 independently of the multixact age above. On PostgreSQL 14-18 autovacuum starts freezing
 multixacts aggressively once half of it (2^31 members) is in use, whatever
 `autovacuum_multixact_freeze_max_age` says, and PostgreSQL refuses new multixacts when it
@@ -4001,7 +4011,7 @@ detection (`migration.log_detection`) reads the same watcher and stays opt-in. T
 override API takes `true`, `false` or `auto`, and `GET /api/v1/deployment/status` reports
 `readers.logwatch_mode`.
 
-**Requirements.** PostgreSQL 14-18. The server must write log files pg_sage can parse:
+**Requirements.** PostgreSQL 14-19. The server must write log files pg_sage can parse:
 
 | Setting | Needed value | Why |
 |---|---|---|
@@ -4012,8 +4022,20 @@ override API takes `true`, `false` or `auto`, and `GET /api/v1/deployment/status
 | `log_temp_files` | `>= 0`, e.g. `'10MB'` | without it `log_temp_file_created` never fires |
 | `log_min_duration_statement` | `>= 0` | only with `logwatch.slow_query_enabled`, for `log_slow_query` |
 
-`log_lock_waits` and `log_autovacuum_min_duration` feed no signal today; leaving them off
-loses nothing. Detection only reads `pg_settings` (read-only, bounded by a timeout).
+The log watcher does not require `log_lock_waits` or automatic maintenance duration
+logging. Detection reads only `pg_settings` with a timeout.
+
+When a configuration snapshot is available, existing table bloat and stale statistics
+findings can explain an explicit duration threshold and point to the table's last
+automatic run. Before PostgreSQL 19, both operations used `log_autovacuum_min_duration`.
+PostgreSQL 19 uses that setting for vacuum and `log_autoanalyze_min_duration` for
+analyze. A positive value is the minimum duration in milliseconds. Zero logs every
+run. At server level, -1 disables duration logging. A table option of -1 inherits the
+server value. A table override of zero or more takes precedence.
+
+These settings add context only. They never trigger a finding, change a maintenance
+action or grant permission to configure logging. Missing log lines cannot establish
+whether a job ran.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -4143,10 +4165,32 @@ need the server process that really logs them (`backend_type` in csvlog and json
 it, a line with no user and no database counts as the postmaster's). Managed services whose
 logs arrive through a provider sink use the same classifier.
 
-The patterns are tested against the server's own log records for PostgreSQL 14-18, kept
-under `sidecar/internal/logwatch/testdata/`. To cover a new major, run
-`python scripts/capture_logwatch_corpus.py --majors <n>` (it needs Docker and a
-`pgvector/pgvector:<version>-pg<n>` image) and then `go test ./internal/logwatch/`.
+The classifier tests read CSV logs for PostgreSQL 14–19 and JSON logs for 15–19 from
+`sidecar/internal/logwatch/testdata/`. To run them offline, from `sidecar/` use
+`go test -cover -count=1 -run '^TestCorpus_' ./internal/logwatch`.
+
+For PostgreSQL 19.0, `source=captured` marks the original baseline, temporary file and
+statement timeout records in each format. The other PG19 records use `source=synthetic-pg18`.
+They combine the PG19 baseline layout with messages and process fields from the PG18
+fixtures, including client lookalikes, crashes, internal errors, corruption, checkpoint
+pressure, WAL and slot problems, program limits and wraparound. These cases check how the
+classifier responds to those inputs. Actual PG19 wording for these events remains unverified.
+
+Full recapture is optional and replaces the fixtures. The script provokes failures in
+disposable Docker containers and removes any container with the selected name. Use an
+isolated machine and an unused name prefix. The default images cover PostgreSQL 14–19.
+They use pgvector 1.0.0 on 19 and 0.8.2 on the earlier majors. To target only
+PostgreSQL 19 with the local CI image, build from the repository root and select
+its tag explicitly.
+
+```sh
+docker build -f scripts/ci/pg19/Dockerfile -t pg-sage-ci:pg19 scripts/ci/images
+python scripts/capture_logwatch_corpus.py --majors 19 \
+  --image-template pg-sage-ci:pg19 --name-prefix pg-sage-logwatch
+```
+
+Review the source tags and rerun the offline tests after recapture. For each new major,
+update both the script's major list and `corpusMajors` in `classifier_corpus_test.go`.
 
 ### Alerting
 
@@ -4475,7 +4519,7 @@ measured `rollup_bytes` (with `history.store: meta`, its share of the store's ta
 Each clean verification stores a checkpoint in `sage.audit_chain_checkpoint`
 of the monitored database: the position and hash of the head it reached.
 The table keeps the newest 100 checkpoints per chain, plus the newest full
-one. It needs no superuser and behaves the same on PostgreSQL 14-18 and on
+one. It needs no superuser and behaves the same on PostgreSQL 14-19 and on
 managed providers.
 
 - **incremental**: verifies only the links after the newest checkpoint, and
@@ -4603,7 +4647,7 @@ stubs sent) and `lanes`: per source and chain, `cursor`, `head`, `lag`
 (head minus cursor at the last attempt), `state` (`ok`, `failing`,
 `poisoned`, `regressed`), `consecutive_failures` and `last_error`. A lane
 with an empty `chain` is a source whose chains could not be listed (an
-unreachable database). PostgreSQL 14-18 behave the same.
+unreachable database). PostgreSQL 14-19 use the same rule.
 
 ### SIEM transport security
 

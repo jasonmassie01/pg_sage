@@ -12,13 +12,13 @@ func TestAssess_DefaultSearchPathPrefersUserSchema(t *testing.T) {
 	pool, ctx := requireDB(t)
 	t.Cleanup(func() {
 		_, _ = pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS nr_user CASCADE;
-			DROP TABLE IF EXISTS public.nr_shared; DROP ROLE IF EXISTS nr_user`)
+			DROP TABLE IF EXISTS public.nr_shared; DROP ROLE IF EXISTS nr_user, nr_fallback`)
 	})
 	mustExecAll(t, ctx, pool,
 		"DROP SCHEMA IF EXISTS nr_user CASCADE",
 		"DROP TABLE IF EXISTS public.nr_shared",
-		"DROP ROLE IF EXISTS nr_user",
-		"CREATE ROLE nr_user",
+		"DROP ROLE IF EXISTS nr_user, nr_fallback",
+		"CREATE ROLE nr_user", "CREATE ROLE nr_fallback",
 		"CREATE SCHEMA nr_user",
 		"CREATE TABLE nr_user.nr_shared (id int)",
 		"INSERT INTO nr_user.nr_shared SELECT generate_series(1, 700)",
@@ -27,10 +27,11 @@ func TestAssess_DefaultSearchPathPrefersUserSchema(t *testing.T) {
 		"INSERT INTO public.nr_shared SELECT generate_series(1, 20)",
 		"ANALYZE public.nr_shared")
 	ra := NewRiskAssessor(pool, func(string, string, ...any) {})
+	// An unknown login cannot prove that the user schema is absent.
 	for role, want := range map[string]struct {
 		schema string
 		rows   int64
-	}{"nr_user": {"nr_user", 700}, "": {"public", 20}} {
+	}{"nr_user": {"nr_user", 700}, "nr_fallback": {"public", 20}} {
 		risk, err := ra.Assess(ctx, DDLClassification{
 			Statement: "ALTER TABLE nr_shared ADD COLUMN x int",
 			LockLevel: "ACCESS EXCLUSIVE", TableName: "nr_shared", SessionRole: role})

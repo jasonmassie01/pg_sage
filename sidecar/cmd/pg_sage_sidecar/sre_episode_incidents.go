@@ -41,6 +41,12 @@ func newEpisodeIncidents(eng *rca.Engine, pool *pgxpool.Pool,
 		retry: episodePersistRetry}
 }
 
+// ObserveWaitPoll conveys whether the detector positively observed cooling.
+// It performs no persistence and does not manufacture a fresh incident.
+func (s *episodeIncidents) ObserveWaitPoll(quiet bool) {
+	s.eng.ObserveWaitPoll(quiet)
+}
+
 // RecordEpisode implements sre.EpisodeSink.
 func (s *episodeIncidents) RecordEpisode(ctx context.Context, ep sre.Episode) (
 	sre.EpisodeIncident, error) {
@@ -49,16 +55,24 @@ func (s *episodeIncidents) RecordEpisode(ctx context.Context, ep sre.Episode) (
 	}
 	inc, ok := s.eng.ObserveEpisode(ctx, rca.Episode{Signal: ep.Signal,
 		Related: ep.Related, Severity: ep.Severity, RootCause: ep.Summary,
-		Evidence: ep.Evidence, ObservedAt: ep.ObservedAt, IncidentID: ep.IncidentID})
+		Evidence: ep.Evidence, ObservedAt: ep.ObservedAt, IncidentID: ep.IncidentID,
+		WaitClass: ep.WaitClass})
 	if !ok {
-		return sre.EpisodeIncident{}, nil
+		// A linked incident that has ended cannot trigger more investigations
+		// until the detector observes recovery and a genuinely new episode.
+		return sre.EpisodeIncident{Closed: ep.IncidentID != ""}, nil
 	}
 	select {
 	case s.wake <- struct{}{}:
 	default: // a persistence pass is already pending
 	}
-	return sre.EpisodeIncident{ID: inc.ID, Database: inc.DatabaseName,
-		SignalIDs: append([]string(nil), inc.SignalIDs...), Source: inc.Source}, nil
+	link := sre.EpisodeIncident{ID: inc.ID, Database: inc.DatabaseName,
+		SignalIDs: append([]string(nil), inc.SignalIDs...), Source: inc.Source}
+	if len(inc.CausalChain) > 0 {
+		first := inc.CausalChain[0]
+		link.WaitClass, link.WaitRevision = first.WaitClass, first.WaitRevision
+	}
+	return link, nil
 }
 
 // Run persists tracked incidents (and sends their notifications) after

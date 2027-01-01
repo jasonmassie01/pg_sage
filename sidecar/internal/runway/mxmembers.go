@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/analyzer"
+	"github.com/pg-sage/sidecar/internal/sre/probes"
 )
 
 // Multixact member space (guard-02a). Every multixact stores its members
@@ -226,7 +227,7 @@ func secondsTo(limit, used, rate float64) float64 {
 func mxFinding(e MXMemberEstimate, r MXMemberRunway, l mxLimits,
 	scope clusterScope) analyzer.Finding {
 	detail := map[string]any{"runway_kind": RunwayMXMembers,
-		"seconds_to_limit": round2(r.SecondsToSafe), "rate_per_s": finiteOrNil(r.RatePerS),
+		"seconds_to_limit": round2(r.SecondsToSafe), "rate_per_s": r.RatePerS,
 		"seconds_to_hard_limit": finiteOrNil(r.SecondsToHard),
 		"limit":                 l.safe, "hard_limit": l.hard, "last_value": round2(r.Upper),
 		"members_est": round2(e.Members), "members_stderr": round2(e.StdErr),
@@ -235,20 +236,23 @@ func mxFinding(e MXMemberEstimate, r MXMemberRunway, l mxLimits,
 		"next_multi_offset": e.NextOffset, "oldest_multixact_id": e.OldestMXID,
 		"checkpoint_at": e.CheckpointAt.UTC().Format(time.RFC3339),
 		"horizon_s":     MXMemberHorizon.Seconds()}
+	if !probes.Known(r.RatePerS) {
+		detail["rate_per_s"] = nil
+	}
 	if scope.shared {
 		detail = scope.annotate(detail) // the owner reports the cluster's space
 	}
 	return analyzer.Finding{Category: CategoryMXMembers, Severity: r.Severity,
 		ObjectType: "database", ObjectIdentifier: MXMembersIdentifier,
 		Title: mxTitle(e, r, l), Detail: detail,
-		Recommendation: mxRecommendation(r, l), ActionRisk: "safe"}
+		Recommendation: mxRecommendation(e.CheckpointAt, r, detail), ActionRisk: "safe"}
 }
 
 func mxTitle(e MXMemberEstimate, r MXMemberRunway, l mxLimits) string {
 	head := fmt.Sprintf("Multixact member space: about %s members in use (+/- %s)",
 		approxCount(e.Members), approxCount(e.StdErr))
 	if r.SecondsToSafe <= 0 {
-		return fmt.Sprintf("%s, past the aggressive-vacuum threshold (%s)", head,
+		return fmt.Sprintf("%s, may have reached the aggressive-vacuum threshold (%s)", head,
 			approxCount(l.safe))
 	}
 	when := (time.Duration(r.SecondsToSafe) * time.Second).Round(time.Minute)
@@ -256,17 +260,12 @@ func mxTitle(e MXMemberEstimate, r MXMemberRunway, l mxLimits) string {
 		approxCount(l.safe), when)
 }
 
-func mxRecommendation(r MXMemberRunway, l mxLimits) string {
-	hard := "unknown"
-	if !math.IsNaN(r.SecondsToHard) && !math.IsInf(r.SecondsToHard, 1) {
-		hard = (time.Duration(r.SecondsToHard) * time.Second).Round(time.Minute).String()
-	}
-	return fmt.Sprintf("Multixact members (row locks shared by several transactions: "+
-		"SELECT ... FOR SHARE or FOR KEY SHARE, foreign key checks) fill a space separate "+
-		"from the multixact age. Past %s members autovacuum freezes multixacts "+
-		"aggressively; at %s PostgreSQL refuses new multixacts (in about %s at the "+
-		"measured rate). Find the sessions that hold shared row locks for long, and let "+
-		"VACUUM (FREEZE) advance the oldest datminmxid. The estimate is sampled; it is "+
-		"projected from its upper bound (estimate + 2 standard errors).",
-		approxCount(l.safe), approxCount(l.hard), hard)
+func mxRecommendation(at time.Time, r MXMemberRunway, d map[string]any) string {
+	safe := limitDate(d, "projected_limit_at", "Aggressive vacuum threshold", at, r.SecondsToSafe)
+	hard := limitDate(d, "projected_hard_limit_at", "Conservative stop limit", at, r.SecondsToHard)
+	return "Sample upper bound. " + safe + " " + hard +
+		" Shared row locks consume multixact member space. " +
+		"At exhaustion PostgreSQL refuses new multixacts. Find long-running holders, " +
+		"let them finish and verify that VACUUM (FREEZE) advances the oldest datminmxid. " +
+		"Estimates use the checkpoint and include two standard errors."
 }

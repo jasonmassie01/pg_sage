@@ -57,6 +57,8 @@ func admitTable() TableContext {
 		{Name: "evidence_event_ids_json", Type: "text"}}
 	tc.Queries[0].Text = "SELECT id FROM ai_claims WHERE status = $1"
 	tc.Queries[1].Text = "SELECT status FROM ai_claims WHERE id = $1"
+	// Premeasured daily activity. Individual tests vary the rate at fixed exposure.
+	tc.WriteRateKnown, tc.writeDays = true, 1
 	tc.WriteRate, tc.IndexCount, tc.Workload = 5, 1, "oltp_read"
 	tc.ColumnsKnown = true
 	return tc

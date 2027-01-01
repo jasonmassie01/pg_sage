@@ -48,10 +48,9 @@ type RuleExtras struct {
 	// zeroScanSeen records the identities whose zero-scan clock the
 	// unused_index rule read this cycle (rules-04); nil outside a cycle.
 	zeroScanSeen map[string]bool
-	// subErrorsSeen is each subscription's error count when the analyzer
-	// last read it, and cdcStall each active logical slot's stall clock
-	// (market-13). Both live in memory: a restart only delays a finding.
-	subErrorsSeen map[string]int64
+	// The analyzer seeds subErrorsSeen from committed observations by OID.
+	// Historical name-only snapshots and CDC stall clocks stay in memory.
+	subErrorsSeen map[string]subscriptionCounts
 	cdcStall      map[string]cdcStallClock
 	// undecided names, per category, identities a rule could not decide
 	// this cycle: their open findings stay open (runSnapshotRules).

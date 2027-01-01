@@ -26,11 +26,11 @@ func (a *Analyzer) cycle(ctx context.Context) error {
 	latest, adjacent := a.collector.SnapshotPair()
 	if latest == nil {
 		a.logFn("DEBUG", "analyzer: no snapshot yet, skipping")
-		return errNoSnapshot
+		return a.holdSubscriptionCycle(ctx, errNoSnapshot)
 	}
 	current, previous := a.analysisWindow(latest)
 	if current == nil {
-		return errStaleSnapshot
+		return a.holdSubscriptionCycle(ctx, errStaleSnapshot)
 	}
 	near := a.rcaBaseline(adjacent)
 	excluded := a.excludeFactSchemas(ctx, current, previous, near)
@@ -124,6 +124,7 @@ func (a *Analyzer) loadCycleInputs(ctx context.Context, current *collector.Snaps
 	a.loadCycleCatalogState(ctx)
 	a.loadExtensionState(ctx)
 	a.prepareUnusedClock(ctx, current)
+	a.prepareSubscriptions(ctx, current)
 }
 
 // claimFreshSnapshot reports whether latest is newer than the snapshot the
@@ -155,6 +156,9 @@ func (a *Analyzer) runSnapshotRules(
 	for _, rule := range AllRules {
 		if a.ruleDisabled(rule) {
 			continue // resolved as rule_disabled, not failed (market-11)
+		}
+		if subscriptionCategory(rule.Name) && a.eval.hasFailed(rule.Name) {
+			continue
 		}
 		if rule.Name == "checkpoint_pressure" && a.extras != nil {
 			out = append(out, a.checkpointEvidence(current)...)
@@ -389,6 +393,39 @@ func (a *Analyzer) runLateChecks(ctx context.Context) []Finding {
 	return append(out, a.runSupplementalDetectors(ctx)...)
 }
 
+// A shared monitor can run again before a separate "last evaluated" read.
+// Prefer the categories returned with the findings from this exact call.
+func (a *Analyzer) detectEvaluated(ctx context.Context, d SupplementalDetector) (
+	[]Finding, []string, error) {
+	if scoped, ok := d.(observedDetector); ok {
+		findings, observed, err := a.detectObserved(ctx, scoped)
+		if err != nil {
+			return nil, nil, err
+		}
+		var evaluated []string
+		for category, ids := range observed {
+			a.eval.observeIdentities(category, ids...)
+			evaluated = append(evaluated, category)
+		}
+		for _, f := range findings {
+			if _, complete := observed[f.Category]; !complete {
+				a.eval.fail(f.Category)
+			}
+		}
+		return findings, evaluated, nil
+	}
+	if paired, ok := d.(interface {
+		DetectEvaluated(context.Context) ([]Finding, []string, error)
+	}); ok {
+		return paired.DetectEvaluated(ctx)
+	}
+	findings, err := d.Detect(ctx)
+	if r, ok := d.(EvaluatedCategoryReporter); err == nil && ok {
+		return findings, r.LastEvaluatedCategories(), nil
+	}
+	return findings, nil, err
+}
+
 // runSupplementalDetectors runs the attached detectors. A detector that
 // reports the categories its run evaluated (EvaluatedCategoryReporter, as
 // the agent posture monitor does) lets their cleared findings resolve; a
@@ -397,14 +434,12 @@ func (a *Analyzer) runLateChecks(ctx context.Context) []Finding {
 func (a *Analyzer) runSupplementalDetectors(ctx context.Context) []Finding {
 	var out []Finding
 	for _, detector := range a.detectors {
-		findings, err := detector.Detect(ctx)
+		findings, evaluated, err := a.detectEvaluated(ctx, detector)
 		if err != nil {
 			a.logFn("WARN", "analyzer: supplemental detector: %v", err)
 			continue
 		}
-		if r, ok := detector.(EvaluatedCategoryReporter); ok {
-			a.eval.evaluated(r.LastEvaluatedCategories()...)
-		}
+		a.eval.evaluated(evaluated...)
 		if r, ok := detector.(IncompleteCategoryReporter); ok {
 			a.eval.fail(r.LastIncompleteCategories()...)
 		}

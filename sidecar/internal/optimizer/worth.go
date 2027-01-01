@@ -15,26 +15,29 @@ import (
 )
 
 type Beneficiary struct {
-	QueryID       int64   `json:"queryid"`
-	Kind          string  `json:"kind"`
-	CallsPerDay   float64 `json:"calls_per_day"`
-	MeanMs        float64 `json:"mean_ms"`
-	CostBefore    float64 `json:"cost_before"`
-	CostAfter     float64 `json:"cost_after"`
-	SavedMsPerDay float64 `json:"saved_ms_per_day"`
+	QueryID         int64   `json:"queryid"`
+	Kind            string  `json:"kind"`
+	CallsPerDay     float64 `json:"calls_per_day,omitempty"`
+	ObservedCalls   float64 `json:"observed_calls,omitempty"`
+	ObservedSavedMs float64 `json:"observed_saved_ms,omitempty"`
+	MeanMs          float64 `json:"mean_ms"`
+	CostBefore      float64 `json:"cost_before"`
+	CostAfter       float64 `json:"cost_after"`
+	SavedMsPerDay   float64 `json:"saved_ms_per_day,omitempty"`
 }
 
 type Worth struct {
-	Roles         map[int64]string `json:"roles,omitempty"`
-	MeasuredAt    time.Time        `json:"measured_at"`
-	HoursSeen     int              `json:"hours_seen"`
-	Basis         string           `json:"basis"`
-	Beneficiaries []Beneficiary    `json:"beneficiaries"`
-	SavedMsPerDay float64          `json:"saved_ms_per_day"`
-	WriteMsPerDay float64          `json:"write_ms_per_day"`
-	NotPlanned    []int64          `json:"not_planned,omitempty"`
-	Columns       []string         `json:"columns"`
-	SizeBytes     int64            `json:"size_bytes,omitempty"`
+	Roles           map[int64]string `json:"roles,omitempty"`
+	MeasuredAt      time.Time        `json:"measured_at"`
+	HoursSeen       int              `json:"hours_seen"`
+	Basis           string           `json:"basis"`
+	Beneficiaries   []Beneficiary    `json:"beneficiaries"`
+	SavedMsPerDay   float64          `json:"saved_ms_per_day,omitempty"`
+	ObservedSavedMs float64          `json:"observed_saved_ms,omitempty"`
+	WriteMsPerDay   float64          `json:"write_ms_per_day"`
+	NotPlanned      []int64          `json:"not_planned,omitempty"`
+	Columns         []string         `json:"columns"`
+	SizeBytes       int64            `json:"size_bytes,omitempty"`
 }
 
 type readCost struct {
@@ -78,17 +81,37 @@ func scoreReads(queries []QueryInfo, costs []readCost, history verify.Series, ho
 			if calls <= 0 || ms <= 0 || math.IsNaN(ms) || math.IsInf(ms, 0) {
 				continue
 			}
-			daily := calls * 24 / float64(hours)
-			saved := ms * 24 / float64(hours) * gain
-			w.Beneficiaries = append(w.Beneficiaries,
-				Beneficiary{id, kind, daily, ms / calls, c.before, c.after, saved})
-			w.SavedMsPerDay += saved
+			w.addBenefit(id, kind, calls, ms, gain, c)
 		}
 	}
 	slices.SortStableFunc(w.Beneficiaries, func(a, b Beneficiary) int {
 		return cmp.Compare(b.SavedMsPerDay, a.SavedMsPerDay)
 	})
 	return w
+}
+
+// Preserve the estimate for the actual observations before deriving the
+// daily rate. A partial rate is useful only as a projection.
+func (w *Worth) addBenefit(id int64, kind string, calls, ms, gain float64, c readCost) {
+	hours := float64(w.HoursSeen)
+	b := Beneficiary{QueryID: id, Kind: kind, MeanMs: ms / calls,
+		CostBefore: c.before, CostAfter: c.after,
+		CallsPerDay: calls * 24 / hours, SavedMsPerDay: ms * 24 / hours * gain}
+	if w.HoursSeen < 24 {
+		b.ObservedCalls, b.ObservedSavedMs = calls, ms*gain
+		w.ObservedSavedMs += b.ObservedSavedMs
+	}
+	w.Beneficiaries = append(w.Beneficiaries, b)
+	w.SavedMsPerDay += b.SavedMsPerDay
+}
+
+// Partial projections must not appear in a finding or drive prioritization.
+func (w *Worth) retainObservedBenefits() {
+	w.SavedMsPerDay = 0
+	for i := range w.Beneficiaries {
+		b := &w.Beneficiaries[i]
+		b.CallsPerDay, b.SavedMsPerDay = 0, 0
+	}
 }
 
 func groupIDs(q QueryInfo) []int64 {
@@ -98,12 +121,23 @@ func groupIDs(q QueryInfo) []int64 {
 	return []int64{q.QueryID}
 }
 
+const unknownWriteCost = "Write cost is unknown until the next complete counter window."
+
 func (w Worth) Rejection() string {
 	if w.HoursSeen < 1 {
 		return "Less than one complete hour of workload history."
 	}
 	if len(w.Beneficiaries) == 0 {
 		return "No measured statement costs at least 10% less."
+	}
+	// Admission withholds the daily rate on partial history. A missing
+	// rate cannot establish that the daily savings are below the minimum.
+	if w.HoursSeen < 24 && (w.SavedMsPerDay == 0 || w.WriteMsPerDay < 0) {
+		reason := fmt.Sprintf("Only %d of 24 hours have observations.", w.HoursSeen)
+		if w.ObservedSavedMs > 0 {
+			reason += fmt.Sprintf(" Estimated savings over those hours are %.0f ms.", w.ObservedSavedMs)
+		}
+		return reason
 	}
 	significant := w.SavedMsPerDay >= 60000
 	for _, b := range w.Beneficiaries {
@@ -115,7 +149,7 @@ func (w Worth) Rejection() string {
 		return fmt.Sprintf("Saves %.0f s a day, 60 needed.", w.SavedMsPerDay/1000)
 	}
 	if w.WriteMsPerDay < 0 || math.IsNaN(w.WriteMsPerDay) {
-		return "Write cost is unknown until the next complete counter window."
+		return unknownWriteCost
 	}
 	if w.SavedMsPerDay < 2*w.WriteMsPerDay {
 		return fmt.Sprintf("Saves %.0f s a day. Extra writes cost about %.0f s a day.",
@@ -125,14 +159,17 @@ func (w Worth) Rejection() string {
 }
 
 const usableHoursSQL = `/* pg_sage optimizer */ SELECT c.hour FROM sage.query_rollup_coverage c
- WHERE {db:c} AND c.hour >= $1 AND c.hour < $2 AND c.epoch_breaks=0`
+ WHERE {db:c} AND c.hour >= $1 AND c.hour < $2 AND c.epoch_breaks=0
+   AND c.snapshots > 0 AND c.epoch_source='recorded'
+   AND ((c.sampled_queryids > 0 AND c.sampled_exec_ms > 0)
+        OR (c.sampled_exec_ms = 0 AND c.db_exec_ms = 0))`
 
-// Empty hours count toward the denominator. Hours with an epoch break
-// supply neither time nor executions, even if one individual statement survived.
+// A query ID can survive an hour with unchanged counters. When sampled
+// execution time is zero, only a measured database zero establishes idle.
 func (o *Optimizer) history(ctx context.Context, queries []QueryInfo, now time.Time) (
 	verify.Series, int, error) {
 	end := now.UTC().Truncate(time.Hour)
-	start := end.Add(-7 * 24 * time.Hour)
+	start := end.Add(-24 * time.Hour)
 	rows, err := histstore.Resolve(o.pool).Query(ctx, usableHoursSQL, start, end)
 	if err != nil {
 		return nil, 0, fmt.Errorf("read complete hours: %w", err)

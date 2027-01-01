@@ -70,23 +70,31 @@ func (w QuietWindow) Until(t time.Time) time.Time {
 
 // quietWindowEnd returns the end of the start-end window (minutes of day
 // in loc, possibly crossing midnight) that contains t, or t outside it.
-// The end is a local wall time, so a DST night is held for its real
-// length.
+// Advance within one UTC offset at a time. At a change the local clock
+// can jump out of quiet hours or repeat part of the window.
 func quietWindowEnd(t time.Time, start, end int, loc *time.Location) time.Time {
-	local := t.In(loc)
-	minute := local.Hour()*60 + local.Minute()
-	inside := minute >= start && minute < end
-	if start > end {
-		inside = minute >= start || minute < end
+	for {
+		local := t.In(loc)
+		minute := local.Hour()*60 + local.Minute()
+		inside := minute >= start && minute < end
+		if start > end {
+			inside = minute >= start || minute < end
+		}
+		if !inside {
+			return t
+		}
+		left := end - minute
+		if left <= 0 {
+			left += 24 * 60
+		}
+		elapsed := time.Duration(local.Second())*time.Second + time.Duration(local.Nanosecond())
+		stop := t.Add(time.Duration(left)*time.Minute - elapsed)
+		_, jump := local.ZoneBounds()
+		if !jump.After(t) || jump.After(stop) {
+			return stop.UTC()
+		}
+		t = jump.UTC()
 	}
-	if !inside {
-		return t
-	}
-	at := time.Date(local.Year(), local.Month(), local.Day(), end/60, end%60, 0, 0, loc)
-	if !at.After(local) {
-		at = time.Date(local.Year(), local.Month(), local.Day()+1, end/60, end%60, 0, 0, loc)
-	}
-	return at.UTC()
 }
 
 // channelQuiet is ch's own window; a stored window that no longer parses

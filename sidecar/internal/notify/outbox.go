@@ -78,7 +78,7 @@ func (d *Dispatcher) clock() time.Time {
 func (d *Dispatcher) enqueue(ctx context.Context, ch Channel, evt Event, res *DispatchResult) {
 	now := d.clock()
 	key := StateKey{Database: eventDatabase(evt), DedupKey: EventDedupKey(evt), ChannelID: ch.ID}
-	payload, err := encodeEvent(evt)
+	payload, err := encodeEvent(stampOpening(evt, now))
 	if err != nil {
 		d.logFn("ERROR", "channel %d: %v", ch.ID, err)
 		res.Refused++
@@ -108,7 +108,7 @@ func (d *Dispatcher) enqueue(ctx context.Context, ch Channel, evt Event, res *Di
 	}
 	queued, err := d.outbox.Schedule(ctx, key, func(cur *NotifyState) ScheduleStep {
 		dec = policy.Decide(cur, evt, now)
-		return scheduleStep(policy, cur, evt, dec, key, entry)
+		return scheduleStep(policy, cur, evt, dec, key, entry, now)
 	})
 	switch {
 	case err != nil:
@@ -126,18 +126,39 @@ func (d *Dispatcher) enqueue(ctx context.Context, ch Channel, evt Event, res *Di
 // scheduleStep turns a decision into the state and entry to write.
 func scheduleStep(
 	p AlertPolicy, cur *NotifyState, evt Event, dec Decision, key StateKey, entry OutboxEntry,
+	now time.Time,
 ) ScheduleStep {
-	step := ScheduleStep{CancelPending: dec.CancelPending, Closing: evt.Resolve && cur != nil && cur.Open}
+	var step ScheduleStep
+	// A newer active upgrade check supersedes the old scope. Retiring
+	// that scope is not evidence of recovery for the current check.
+	retired := cur != nil && cur.Open && evt.identityRetired() &&
+		evt.Data["category"] == "upgrade_readiness"
+	if dec.Suppressed && cur != nil && evt.Resolve && evt.Type == "finding_resolved" &&
+		(dec.CancelPending || !retired && stampedRecovery(evt)) {
+		entry.NextAttemptAt = p.at(evt.Severity, now).At
+		step.recovery = &entry
+	}
+	if dec.Suppressed && !dec.CancelPending {
+		return step
+	}
+	step.CancelPending = dec.CancelPending
+	step.Closing = evt.Resolve && cur != nil && cur.Open
 	if next := p.Apply(cur, evt, dec); next != cur {
 		next.Key = key
 		if !evt.Resolve && !dec.Reminder {
 			next.Payload = entry.Payload
 		}
 		step.State = next
+		// A different upgrade episode exits before applying the decision.
+		// A matching one needs the same receipt clock as an ordinary finding.
+		step.restoreCooldown = step.Closing && evt.Type == "finding_resolved" &&
+			!subscriptionClosure(evt)
 	}
 	if !dec.Suppressed {
 		entry.NextAttemptAt = dec.At
 		step.Entry = &entry
+		step.subscriptionPage = cur != nil && !evt.Resolve && evt.Severity == "critical" &&
+			(evt.Type == "finding_opened" || evt.Type == "finding_critical")
 	}
 	return step
 }

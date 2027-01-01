@@ -28,15 +28,16 @@ RULES:
    alone. Only mention them as a follow-up to verify with pgstattuple when
    the table was vacuumed recently and still occupies far more space than
    its live rows need.
-3. If dead tuples are shrinking or autovacuum ran recently, recommend
-   "do nothing -- monitor."
-4. If autovacuum has never run or dead tuples keep growing, explain the likely
-   blocker (long transactions, cost limits) instead of rewriting the table.
+3. Only suggest "do nothing -- monitor" when both count and share are falling.
+   A recent autovacuum alone does not prove that cleanup kept up.
+4. If the count grows, check for long transactions and vacuum cost limits.
+   Verify uncertain counts with fresh statistics. Never infer reclaimable bytes
+   or a bloat percentage from these counts.
 5. For index bloat, recommend REINDEX CONCURRENTLY only with measured evidence.
 6. These are ALWAYS advisory -- severity: info. Never auto-execute.
 
 Each element: {"object_identifier":"schema.table","severity":"info",` +
-	`"rationale":"...","recommended_sql":null,"bloat_pct":N,` +
+	`"rationale":"...","recommended_sql":null,` +
 	`"remediation_options":[...]}`
 
 // bloatGUCs are the autovacuum GUCs behind the bloat advisor's first
@@ -91,14 +92,23 @@ func analyzeBloat(
 	return findings, nil
 }
 
-// deadBytes is a table's estimated dead bytes: its data size times its
-// dead-tuple share.
+// deadBytes is a ranking weight only. Row widths vary and size can include TOAST.
 func deadBytes(t collector.TableStats) float64 {
-	return float64(t.TableBytes) * deadRatio(t.NLiveTup, t.NDeadTup)
+	return float64(t.TableBytes) * deadRatio(t)
 }
 
-func deadRatio(live, dead int64) float64 {
-	return float64(dead) / float64(max(live+dead, 1))
+func validBloatCounts(t collector.TableStats) bool {
+	_, known := t.Rows()
+	return known && t.NLiveTup >= 0 && t.NDeadTup >= 0 && t.NLiveTup+t.NDeadTup >= 0
+}
+
+// Historical observations lack the catalog estimate used after a reset.
+func comparableCounts(t collector.TableStats) bool {
+	return validBloatCounts(t) && t.DeadShareBase() == t.NLiveTup+t.NDeadTup
+}
+
+func deadRatio(t collector.TableStats) float64 {
+	return float64(t.NDeadTup) / float64(max(t.DeadShareBase(), 1))
 }
 
 // rankBloatCandidates is the qualifying tables without an open finding,
@@ -158,23 +168,34 @@ func readBloatStart(ctx context.Context, w advisorWindow, snap *collector.Snapsh
 // bloatTrend compares a table's dead-tuple share with the window start's.
 func bloatTrend(t collector.TableStats, start tablesStart, found bool) string {
 	past, ok := start.tables[tableKey{t.SchemaName, t.RelName}]
-	if !found || !ok {
+	// History has no catalog fallback. A zero live count can be a reset.
+	if !found || !ok || !comparableCounts(t) || past.live <= 0 || past.dead < 0 ||
+		past.live+past.dead <= 0 || (t.StatsReset != nil && !t.StatsReset.Before(start.at)) {
 		return "unknown"
 	}
-	now, then := deadRatio(t.NLiveTup, t.NDeadTup), deadRatio(past.live, past.dead)
+	now, then := deadRatio(t), float64(past.dead)/float64(past.live+past.dead)
 	switch {
-	case now > then+0.02:
+	case now > then+0.02 && t.NDeadTup > past.dead:
 		return "growing"
-	case now < then-0.02:
+	case now < then-0.02 && t.NDeadTup < past.dead:
 		return "shrinking"
+	case now < then-0.02 && t.NDeadTup > past.dead:
+		return "count rose, share fell"
+	case now > then+0.02 && t.NDeadTup < past.dead:
+		return "count fell, share rose"
+	case now > then+0.02 || now < then-0.02:
+		return "count unchanged, share changed"
 	}
-	return "stable"
+	return fmt.Sprintf("stable share, previous count %d", past.dead)
 }
 
 func bloatTableContext(t collector.TableStats, trend string, start tablesStart,
 	found bool) string {
-	ratio := deadRatio(t.NLiveTup, t.NDeadTup)
-	vacuumInfo := "never"
+	basis := ""
+	if !comparableCounts(t) {
+		basis = " of catalog estimate, verify statistics"
+	}
+	vacuumInfo := "unknown"
 	if t.LastAutovacuum != nil {
 		vacuumInfo = t.LastAutovacuum.Format("2006-01-02 15:04")
 	}
@@ -184,11 +205,10 @@ func bloatTableContext(t collector.TableStats, trend string, start tablesStart,
 	}
 	return fmt.Sprintf("Table: %s.%s\n"+
 		"  Size: %.1fMB (data) + %.1fMB (indexes)\n"+
-		"  Dead tuples: %d (%.1f%%)\n  Live tuples: %d\n"+
-		"  Dead tuples as share of data size (not measured bloat): %.1fMB\n"+
+		"  Dead tuples: %d (%.1f%%%s)\n  Live tuples: %d\n"+
 		"  %s: %s\n  Last autovacuum: %s",
 		t.SchemaName, t.RelName, float64(t.TableBytes)/mib, float64(t.IndexBytes)/mib,
-		t.NDeadTup, ratio*100, t.NLiveTup, deadBytes(t)/mib, trendLabel, trend, vacuumInfo)
+		t.NDeadTup, deadRatio(t)*100, basis, t.NLiveTup, trendLabel, trend, vacuumInfo)
 }
 
 // bloatListNote says how many tables are listed and how many were left out.
@@ -196,8 +216,8 @@ func bloatListNote(listed, omitted int) string {
 	if omitted == 0 {
 		return fmt.Sprintf("Tables with dead tuples: %d", listed)
 	}
-	return fmt.Sprintf("Tables with dead tuples: %s (the %d with the most estimated "+
-		"dead bytes are listed; %s omitted)", groupDigits(listed+omitted), listed,
+	return fmt.Sprintf("Tables with dead tuples: %s (top %d by size times dead share, "+
+		"%s omitted)", groupDigits(listed+omitted), listed,
 		groupDigits(omitted))
 }
 

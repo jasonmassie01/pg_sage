@@ -370,15 +370,32 @@ const findingDetailSQL = `/* pg_sage */SELECT id, created_at, last_seen,
  action_log_id
  FROM sage.findings WHERE id = $1`
 
+// A suppressed command may predate a rename or even a replacement. Remove it in
+// the status update itself so no API reader can see it between restoration and
+// the next verified analysis. Preserve the old counters and object identity.
+const findingStatusSQL = `/* pg_sage */ UPDATE sage.findings SET
+    status = CASE WHEN category = 'restore_drill_failed' AND status = 'suppressed'
+        AND resolved_at IS NOT NULL AND $1 = 'open' THEN 'resolved' ELSE $1 END,
+    detail = CASE WHEN category IN ('subscription_errors','subscription_lag')
+        THEN (COALESCE(detail,'{}'::jsonb) - 'manual_sql' - 'approval_required') ||
+             '{"evidence_pending":true}'::jsonb
+        ELSE detail END,
+    recommended_sql = CASE WHEN category IN ('subscription_errors','subscription_lag')
+        THEN NULL ELSE recommended_sql END,
+    rollback_sql = CASE WHEN category IN ('subscription_errors','subscription_lag')
+        THEN NULL ELSE rollback_sql END,
+    title = CASE WHEN category IN ('subscription_errors','subscription_lag') AND $1 = 'open'
+        THEN 'Subscription needs a fresh reading' ELSE title END,
+    recommendation = CASE WHEN category IN ('subscription_errors','subscription_lag')
+        THEN 'Wait for a complete reading before considering a subscription change.'
+        ELSE recommendation END
+ WHERE id = $2 AND status = $3`
+
 func updateFindingStatus(
 	ctx context.Context, pool *pgxpool.Pool,
 	id, fromStatus, toStatus string,
 ) error {
-	tag, err := pool.Exec(ctx,
-		`/* pg_sage */ UPDATE sage.findings SET status = $1
-		 WHERE id = $2 AND status = $3`,
-		toStatus, id, fromStatus,
-	)
+	tag, err := pool.Exec(ctx, findingStatusSQL, toStatus, id, fromStatus)
 	if err != nil {
 		// Unique constraint on (category, object_identifier)
 		// for open findings — an open finding already exists.

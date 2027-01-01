@@ -28,12 +28,17 @@ type Decision struct {
 	// alert resolved before it was ever delivered.
 	CancelPending bool
 	Reason        string
+	// Start the new finding's reminder clock independently of its predecessor.
+	newEpisode bool
 }
 
 func suppressed(reason string) Decision { return Decision{Suppressed: true, Reason: reason} }
 
 // Decide classifies evt against the channel's state st (nil: none).
 func (p AlertPolicy) Decide(st *NotifyState, evt Event, now time.Time) Decision {
+	if d, changed := p.subscriptionChange(st, evt, now); changed {
+		return d
+	}
 	if evt.Resolve {
 		return p.decideResolve(st, evt, now)
 	}
@@ -64,7 +69,8 @@ func (p AlertPolicy) decideResolve(st *NotifyState, evt Event, now time.Time) De
 		return p.at(evt.Severity, now)
 	case !st.Open:
 		return suppressed("already resolved")
-	case st.LastSentAt.After(now):
+	// A future release for a repeat must not hide the earlier opening.
+	case st.LastSentAt.After(now) && (st.Reminders == 0 || st.FirstSentAt.After(now)):
 		return Decision{Suppressed: true, CancelPending: true, At: now,
 			Reason: "resolved before the deferred alert was delivered"}
 	}
@@ -103,6 +109,9 @@ func (p AlertPolicy) at(severity string, t time.Time) Decision {
 func (p AlertPolicy) Apply(st *NotifyState, evt Event, d Decision) *NotifyState {
 	if d.Suppressed {
 		if d.CancelPending && st != nil {
+			if subscriptionClosure(evt) && st.FirstSentAt.After(d.At) {
+				return cancelSubscriptionOpening(st, d.At)
+			}
 			next := *st
 			next.Open, next.ResolvedAt = false, d.At
 			return &next
@@ -110,14 +119,16 @@ func (p AlertPolicy) Apply(st *NotifyState, evt Event, d Decision) *NotifyState 
 		return st
 	}
 	next := NotifyState{}
-	if st != nil {
+	if st != nil && !d.newEpisode {
 		next = *st
 	}
 	if evt.Resolve {
 		next.Open, next.ResolvedAt = false, d.At
 		return &next
 	}
-	if !next.Open {
+	// An escalation can replace a deferred warning before its first delivery.
+	// Keep the original start only if the earlier alert was already due.
+	if !next.Open || (d.CancelPending && d.At.Before(next.FirstSentAt)) {
 		next.FirstSentAt, next.Reminders = d.At, 0
 	}
 	if d.Reminder {
@@ -136,14 +147,17 @@ func reminderEvent(st NotifyState, now time.Time) (Event, error) {
 	if err != nil {
 		return Event{}, fmt.Errorf("reminder for %s: %w", st.Key.DedupKey, err)
 	}
-	openFor := now.Sub(st.FirstSentAt).Round(time.Minute)
+	return asReminder(evt, now.Sub(st.FirstSentAt).Round(time.Minute)), nil
+}
+
+func asReminder(evt Event, openFor time.Duration) Event {
 	evt.Subject = fmt.Sprintf("Still open for %s: %s", openFor, evt.Subject)
 	if evt.Data == nil {
 		evt.Data = map[string]any{}
 	}
 	evt.Data["reminder"] = true
 	evt.Data["open_for_seconds"] = int64(openFor.Seconds())
-	return evt, nil
+	return evt
 }
 
 // severityRank orders severities, higher is more severe.

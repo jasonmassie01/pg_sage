@@ -49,11 +49,9 @@ func (b *fleetBootstrap) start(dbCfg config.DatabaseConfig) {
 	b.initialized++
 }
 
-// prepareFleetRuntime connects one YAML database in a single attempt and
-// builds its runtime without publishing it, for reloads and provider
-// re-probes: an operator-visible reload reports an unreachable database at
-// once instead of waiting out startup backoff. control is the fleet's control
-// pool; nil makes the database its own control.
+// prepareFleetRuntime connects one YAML database in a single attempt for
+// a provider re-probe. Every YAML runtime waits for publication before
+// taking ownership of its alerts.
 func prepareFleetRuntime(
 	dbCfg config.DatabaseConfig, control *pgxpool.Pool,
 ) (*databaseRuntime, error) {

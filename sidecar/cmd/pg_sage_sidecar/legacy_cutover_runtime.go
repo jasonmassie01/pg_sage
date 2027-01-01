@@ -31,7 +31,7 @@ func (rt *databaseRuntime) startLegacyCutover() {
 		return
 	}
 	pool, name, d := rt.spec.Pool, rt.spec.Name, rt.dispatcher
-	rt.start(func() { runLegacyCutover(rt.ctx, pool, name, d, store) })
+	rt.startAlertWorker(func(ctx context.Context) { runLegacyCutover(ctx, pool, name, d, store) })
 }
 
 func runLegacyCutover(

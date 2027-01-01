@@ -150,30 +150,26 @@ func (o *fleetDatabasesOwner) prepareCandidates(
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("prepare fleet databases: %w", err)
 		}
-		candidate := &p.candidates[i]
-		instance, err := o.prepareCandidate(ctx, candidate.cfg, candidate.old)
-		if err != nil {
+		if err := o.prepareCandidate(ctx, &p.candidates[i]); err != nil {
 			return err
 		}
-		candidate.instance = instance
 	}
 	return nil
 }
 
-func (o *fleetDatabasesOwner) prepareCandidate(
-	ctx context.Context, db config.DatabaseConfig, old *fleet.DatabaseInstance,
-) (*fleet.DatabaseInstance, error) {
-	rt, err := prepareFleetRuntime(db, o.controlPool)
+func (o *fleetDatabasesOwner) prepareCandidate(ctx context.Context, c *fleetCandidate) error {
+	rt, err := prepareFleetRuntimeContext(ctx, c.cfg, o.controlPool, openFleetPool)
 	if err != nil {
-		if old != nil && old.Pool != nil {
-			return nil, fmt.Errorf("%w: db %q: %w; keeping the running runtime",
-				errFleetRuntimeCandidate, db.Name, err)
+		if c.old != nil && c.old.Pool != nil {
+			return fmt.Errorf("%w: db %q: %w; keeping the running runtime",
+				errFleetRuntimeCandidate, c.cfg.Name, err)
 		}
-		return failedFleetInstance(db, err), nil
+		c.instance = failedFleetInstance(c.cfg, err)
+		return nil
 	}
-	instance := rt.inst
-	instance.DatabaseID = o.databaseID(ctx, db, old)
-	return instance, nil
+	c.instance = rt.inst
+	c.instance.DatabaseID = o.databaseID(ctx, c.cfg, c.old)
+	return nil
 }
 
 // databaseID keeps a rebuilt database's sage.databases id and registers an

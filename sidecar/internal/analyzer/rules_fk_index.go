@@ -22,11 +22,13 @@ import (
 // (fkTables.leaves); partitionedFKFindings says what an uncovered one
 // gets. A partition's clone of its parent's key is left to the parent.
 func ruleMissingFKIndexes(
-	current *collector.Snapshot,
-	_ *collector.Snapshot,
+	current, _ *collector.Snapshot,
 	_ *config.Config,
 	_ *RuleExtras,
 ) []Finding {
+	if len(current.ForeignKeys) == 0 {
+		return nil
+	}
 	unlogged := buildUnloggedSet(current)
 	indexed := indexedColumnsByTable(current)
 	// A partial FK index can cover a compound key but fail to cover a

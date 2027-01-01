@@ -67,13 +67,15 @@ func (c *Collector) collectStatementsEpoch(ctx context.Context) time.Time {
 // pg_stat_reset() and, on PostgreSQL 14-18, by every single-relation
 // reset) and the postmaster start (a crash discards the counters). It
 // reads the real catalog, whatever the search_path.
-const relationStatsEpochSQL = sageTag + `
+const relationStatsEpochSQL = sageTag + relationStatsEpochSelect
+
+const relationStatsEpochSelect = `
 SELECT GREATEST(COALESCE(stats_reset, '-infinity'::timestamptz), pg_postmaster_start_time())
   FROM pg_catalog.pg_stat_database
  WHERE datname = current_database()`
 
-// collectRelationStatsEpoch returns the relation stats epoch recorded with
-// the snapshot, or the zero time (unknown, never guessed) when it cannot be
+// collectRelationStatsEpoch returns the opening epoch before table pages,
+// or the zero time (unknown, never guessed) when it cannot be
 // read. Unused-index evidence must not span it.
 func (c *Collector) collectRelationStatsEpoch(ctx context.Context) time.Time {
 	var epoch time.Time

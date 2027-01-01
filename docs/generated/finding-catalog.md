@@ -13,7 +13,7 @@ Actions are the executor action types the category's SQL can run as, with the ba
 | [`advisor_degraded`](../findings.md#advisor_degraded) | advisor | warning | `advisor.enabled` | - | The advisor is enabled but has no usable LLM, so it proposes nothing. |
 | [`bloat_remediation`](../findings.md#bloat_remediation) | advisor | info, warning | `advisor.bloat_enabled` | - | Options for removing table and index bloat. Advisory. |
 | [`connection_tuning`](../findings.md#connection_tuning) | advisor | info, warning | `advisor.connection_enabled` | `alter_system_guc` (moderate), `alter_database_guc` (moderate) | Connection capacity and churn, such as max_connections or pooling advice. |
-| [`io_settings`](../findings.md#io_settings) | advisor | info | `advisor.enabled` | - | PostgreSQL 18 I/O settings carried over from an older server. Advisory. |
+| [`io_settings`](../findings.md#io_settings) | advisor | info | `advisor.enabled` | - | PostgreSQL 18+ I/O overrides and conflicting PostgreSQL 19 worker limits. Advisory. |
 | [`memory_tuning`](../findings.md#memory_tuning) | advisor | info, warning | `advisor.memory_enabled` | `alter_system_guc` (moderate) | Memory configuration changes (the advisor, and the tuning agent). |
 | [`query_rewrite`](../findings.md#query_rewrite) | advisor | info, warning | `advisor.rewrite_enabled` | - | A rewrite for one of the slowest queries. Text only, always advisory. |
 | [`vacuum_tuning`](../findings.md#vacuum_tuning) | advisor | info, warning | `advisor.vacuum_enabled` | `alter_system_guc` (moderate), `set_table_autovacuum` (moderate) | Autovacuum configuration changes (the advisor, and the tuning agent). |
@@ -163,7 +163,7 @@ Actions are the executor action types the category's SQL can run as, with the ba
 | [`stale_statistics`](../findings.md#stale_statistics) | analyzer | info, warning | `analyzer.analyze_stale_min_rows`, `analyzer.analyze_stale_days` | `analyze_table` (safe) | A table changed past its autoanalyze threshold since its last analyze; also shown under `query_tuning`. |
 | [`stat_statements_pressure`](../findings.md#stat_statements_pressure) | analyzer | warning, critical | - | - | pg_stat_statements above 80% of pg_stat_statements.max, where entries are evicted. |
 | [`subscription_errors`](../findings.md#subscription_errors) | analyzer | warning, critical | - | - | A subscription whose apply or sync workers keep failing, or that is disabled after errors. |
-| [`subscription_lag`](../findings.md#subscription_lag) | analyzer | warning | `analyzer.subscription_lag_minutes` | - | An enabled subscription that has not reported to its publisher recently, or has no apply worker. |
+| [`subscription_lag`](../findings.md#subscription_lag) | analyzer | warning | `analyzer.subscription_lag_minutes` | - | An enabled subscription with an old message timestamp or a missing apply worker. |
 | [`table_bloat`](../findings.md#table_bloat) | analyzer | info, warning, critical | `analyzer.table_bloat_dead_tuple_pct`, `analyzer.table_bloat_min_rows`, `analyzer.table_bloat_min_bytes` | `vacuum_table` (safe) | A table whose dead tuples exceed the bloat threshold. |
 | [`temp_spill`](../findings.md#temp_spill) | analyzer | warning | - | - | A statement writing temporary files over the interval: work_mem is too small for it. |
 | [`timescale_cagg_stale`](../findings.md#timescale_cagg_stale) | analyzer | warning | - | - | A TimescaleDB continuous aggregate whose watermark lags more than 3 x its refresh policy's schedule_interval plus end_offset, while the policy has not succeeded within that time. |

@@ -56,7 +56,8 @@ var idleInTxMaxColumn = `
 
 // systemCountersSQL is this database's lifetime counters the system
 // interval is differenced from (collection-06; all supported versions:
-// sessions is PG 14+, rca-03).
+// sessions is PG 14+, rca-03). This read follows all table and index
+// pages. Read the closing epoch here to avoid another round trip.
 const systemCountersSQL = `
   COALESCE((SELECT blks_hit FROM pg_stat_database
     WHERE datname = current_database()), 0) AS blks_hit,
@@ -70,6 +71,7 @@ const systemCountersSQL = `
     WHERE datname = current_database()), 0) AS temp_bytes,
   COALESCE((SELECT sessions FROM pg_stat_database
     WHERE datname = current_database()), 0) AS sessions,
+  (` + relationStatsEpochSelect + `) AS relation_stats_epoch,
 `
 
 // checkpointEpochSQL is the checkpoint counters' epoch over the view the
@@ -144,7 +146,9 @@ const waiterInItsStatementSQL = `(l.waitstart IS NULL OR a.query_start IS NULL
 // bounded: pg_locks holds every lock of every session (thousands of
 // AccessShareLocks on a busy OLTP server, most of all in a lock storm),
 // and pg_blocking_pids takes every lock-manager partition lock, so it is
-// called for at most 200 waiters. The rows are
+// called for at most 200 waiters. A 201st waiting lock is an overflow
+// marker only. It sorts last and never reaches helpers or the stored graph.
+// The rows are
 //
 //   - waiting locks (oldest wait first, at most 200), each with the pids
 //     that block it, and
@@ -193,13 +197,15 @@ act AS MATERIALIZED (
     JOIN d ON a.datid = d.oid
    WHERE a.pid <> pg_backend_pid()
      AND ` + selfmonitor.ActivityExclusionSQL("a") + `),
-waiting AS MATERIALIZED (
+bounded_waiting AS MATERIALIZED (
   SELECT l.locktype, l.mode, l.relation, l.database, l.pid, l.waitstart
     FROM lk l JOIN act a ON a.pid = l.pid, d
    WHERE NOT l.granted AND (l.database = d.oid OR l.database IS NULL)
      AND ` + waiterInItsStatementSQL + `
    ORDER BY l.waitstart NULLS LAST, l.pid
-   LIMIT 200),
+   LIMIT 201),
+waiting AS MATERIALIZED (
+  SELECT * FROM bounded_waiting ORDER BY waitstart NULLS LAST, pid LIMIT 200),
 waiters AS MATERIALIZED (
   SELECT w.*, pg_blocking_pids(w.pid) AS blocked_by FROM waiting w),
 blockers AS (SELECT DISTINCT b.pid FROM waiters w, unnest(w.blocked_by) AS b(pid)),
@@ -208,23 +214,26 @@ oldest AS (
    ORDER BY xmin_age DESC, pid LIMIT 5),
 graph AS (
   SELECT w.locktype, w.mode, false AS granted, c.relname, w.pid, w.blocked_by,
-         w.waitstart
+         w.waitstart, false AS overflow
     FROM waiters w
     LEFT JOIN pg_class c ON c.oid = w.relation AND w.database = (SELECT oid FROM d)
   UNION ALL
   SELECT COALESCE(v.locktype, 'session'), COALESCE(v.mode, ''), true, NULL, a.pid,
-         NULL, NULL
+         NULL, NULL, false
     FROM act a
     LEFT JOIN lk v ON v.pid = a.pid AND v.granted
    WHERE a.pid NOT IN (SELECT pid FROM waiting)
      AND (a.pid IN (SELECT pid FROM blockers) OR a.pid IN (SELECT pid FROM oldest)
-          OR (a.client AND a.state LIKE 'idle in transaction%')))
+          OR (a.client AND a.state LIKE 'idle in transaction%'))
+  UNION ALL
+  (SELECT locktype, mode, false, NULL, pid, NULL, waitstart, true
+     FROM bounded_waiting ORDER BY waitstart NULLS LAST, pid OFFSET 200))
 SELECT g.locktype, g.mode, g.granted, g.relname,
        a.query, a.state, a.wait_event_type, a.wait_event, g.pid,
        a.backend_start, a.query_start, a.xact_start, a.xmin_age, g.blocked_by,
        a.query_id, a.state_change
   FROM graph g JOIN act a ON a.pid = g.pid
- ORDER BY CASE WHEN g.pid IN (SELECT pid FROM oldest) THEN 0
+ ORDER BY g.overflow, CASE WHEN g.pid IN (SELECT pid FROM oldest) THEN 0
                WHEN g.pid IN (SELECT pid FROM blockers) THEN 1
                WHEN NOT g.granted THEN 2 ELSE 3 END,
           a.xmin_age DESC NULLS LAST, g.waitstart NULLS LAST, g.pid

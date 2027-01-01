@@ -8,18 +8,13 @@ import (
 )
 
 // identRE matches one SQL identifier: "quoted ""x""" or bare_word.
-const identRE = `(?:"(?:[^"]|"")+"|[\w$]+)`
+const identRE = `(?:"(?:[^"]|"")+"|[\w$\x{80}-\x{10ffff}]+)`
 
 // qualifiedRE captures (schema)?(name) with two groups.
-const qualifiedRE = `(?:(` + identRE + `)\.)?(` + identRE + `)`
+const qualifiedRE = `(?:(` + identRE + `)\s*\.\s*)?(` + identRE + `)`
 
 // Compiled patterns — each used by the corresponding match* method.
 var (
-	// CREATE INDEX (matches any CREATE INDEX; CONCURRENTLY checked separately)
-	reCreateIndex = regexp.MustCompile(
-		`(?i)^\s*CREATE\s+(UNIQUE\s+)?INDEX\b`)
-	reCreateIndexConcurrently = regexp.MustCompile(
-		`(?i)^\s*CREATE\s+(UNIQUE\s+)?INDEX\s+CONCURRENTLY\b`)
 	reCreateIndexPrefix = regexp.MustCompile(
 		`(?i)^\s*CREATE\s+(UNIQUE\s+)?INDEX\s+`)
 	reIndexOnTable = regexp.MustCompile(
@@ -43,6 +38,8 @@ var (
 	// ALTER [COLUMN] x SET NOT NULL
 	reSetNotNull = regexp.MustCompile(
 		`(?i)\bALTER\s+(?:COLUMN\s+)?(` + identRE + `)\s+SET\s+NOT\s+NULL\b`)
+	reSetExpression = regexp.MustCompile(
+		`(?i)\bALTER\s+(?:COLUMN\s+)?(` + identRE + `)\s+SET\s+EXPRESSION\s+AS\s*\(`)
 
 	// ALTER [COLUMN] x [SET DATA] TYPE target
 	reAlterType = regexp.MustCompile(
@@ -54,14 +51,11 @@ var (
 	// match, either of which keeps the change a rewrite.
 	reUsingOrCollate = regexp.MustCompile(`(?i)\b(?:USING|COLLATE)\b`)
 
-	// ADD [COLUMN] x type ... DEFAULT expr: the first DEFAULT after the
-	// ADD, so matching it at every ADD (reAddHead) reads every clause.
+	// Read the entire default in one top-level subcommand. A stable first call
+	// can be followed by a volatile one after its closing parenthesis.
 	reAddColumnDefault = regexp.MustCompile(
 		`(?i)\bADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(` + identRE +
-			`)\s+\S+.*?\bDEFAULT\s+(.+?)(?:\s*,|\s*;|\s*\)|$)`)
-
-	// reAddHead finds each ADD of a multi-clause ALTER TABLE.
-	reAddHead = regexp.MustCompile(`(?i)\bADD\s`)
+			`)\s+\S+.*?\bDEFAULT\s+(.+)$`)
 
 	// ADD [COLUMN] x serial / IDENTITY / GENERATED ... STORED: all
 	// populate every existing row and therefore rewrite the table.

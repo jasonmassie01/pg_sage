@@ -10,8 +10,8 @@ import (
 // per database: what blocks the upgrade, each extension's path, each
 // logical slot's plan, the indexes to reindex, what waiting costs at the
 // operator's rates, and an ordered checklist. It is read-only like the
-// checks: the reindex steps are future executor steps and the upgrade
-// itself stays with the operator.
+// checks. Only confirmed collation drift can produce a rebuild proposal.
+// The operator verifies text changes and runs the upgrade.
 
 // Support states of a major on its provider.
 const (
@@ -56,6 +56,16 @@ type BriefVersion struct {
 	Support    SupportState `json:"support"`
 }
 
+// AtTargetError preserves ErrInvalidTarget and carries the observed version
+// for callers showing why there is no new major to plan for. No checks ran.
+type AtTargetError struct {
+	error
+	Database string
+	Version  BriefVersion
+}
+
+func (e *AtTargetError) Unwrap() error { return e.error }
+
 // Section is a brief section's state.
 type Section struct {
 	State    string `json:"state"`
@@ -84,6 +94,7 @@ type BlockerSection struct {
 type ExtensionStep struct {
 	Extension        string   `json:"extension"`
 	InstalledVersion string   `json:"installed_version"`
+	ActiveVersion    string   `json:"active_version,omitempty"`
 	TargetVersions   []string `json:"target_versions"`
 	Path             string   `json:"path"`
 	Blocker          bool     `json:"blocker"`
@@ -93,6 +104,7 @@ type ExtensionStep struct {
 type ExtensionSection struct {
 	Section
 	Items []ExtensionStep `json:"items"`
+	Total int             `json:"total"`
 }
 
 // SlotStep is one logical slot's or subscription's plan.
@@ -100,6 +112,7 @@ type SlotStep struct {
 	Kind     string `json:"kind"`
 	Name     string `json:"name"`
 	Plugin   string `json:"plugin,omitempty"`
+	Enabled  *bool  `json:"enabled,omitempty"`
 	Consumer string `json:"consumer"`
 	Step     string `json:"step"`
 }
@@ -111,21 +124,56 @@ type SlotSection struct {
 	Total int        `json:"total"`
 }
 
-// ReindexStep is one index to rebuild, a future executor step.
+// verifyTextIndex is a comparison on an upgraded copy, never an executor action.
+const verifyTextIndex = "verify_text_index"
+
+// ReindexStep distinguishes a proposed rebuild from an operator comparison.
 type ReindexStep struct {
-	Action     string   `json:"action"`
-	Index      string   `json:"index"`
-	Table      string   `json:"table,omitempty"`
-	Collations []string `json:"collations,omitempty"`
-	Reason     string   `json:"reason"`
+	Action       string   `json:"action"`
+	Index        string   `json:"index"`
+	Table        string   `json:"table,omitempty"`
+	Collations   []string `json:"collations,omitempty"`
+	PlainTextKey string   `json:"plain_text_key,omitempty"`
+	Reason       string   `json:"reason"`
 }
 
-// ReindexSection is the collation reindex list.
+// StoredTextStep is a data validation task, separate from index maintenance.
+type StoredTextStep struct {
+	Column  string `json:"column"`
+	Storage string `json:"storage"`
+	Reason  string `json:"reason"`
+}
+
+// TextReview records a dependency whose semantics cannot be proven from catalogs.
+type TextReview struct {
+	Name   string `json:"name"`
+	Kind   string `json:"kind"`
+	Reason string `json:"reason"`
+}
+
+// CollationDrift preserves version evidence even without an associated index.
+type CollationDrift struct {
+	Kind     string `json:"kind"`
+	Name     string `json:"name"`
+	Recorded string `json:"recorded"`
+	Actual   string `json:"actual"`
+}
+
+// ReindexSection separates rebuilding keys from validating stored search data.
+// AtLeast marks a lower bound when two capped index inventories may overlap.
 type ReindexSection struct {
 	Section
-	Items   []ReindexStep `json:"items"`
-	Total   int           `json:"total"`
-	Skipped []string      `json:"skipped,omitempty"`
+	Items             []ReindexStep    `json:"items"`
+	Total             int              `json:"total"`
+	AtLeast           bool             `json:"at_least,omitempty"`
+	InventoryComplete bool             `json:"inventory_complete,omitempty"`
+	Drift             []CollationDrift `json:"drift,omitempty"`
+	DriftTotal        int              `json:"drift_total,omitempty"`
+	Stored            []StoredTextStep `json:"stored,omitempty"`
+	StoredTotal       int              `json:"stored_total,omitempty"`
+	Review            []TextReview     `json:"review,omitempty"`
+	ReviewTotal       int              `json:"review_total,omitempty"`
+	Skipped           []string         `json:"skipped,omitempty"`
 }
 
 // HoursEstimate is the DBA work the plan needs, an estimate with its
@@ -173,6 +221,16 @@ type Brief struct {
 	ExtensionPath    ExtensionSection `json:"extension_path"`
 	SlotPlan         SlotSection      `json:"slot_plan"`
 	CollationReindex ReindexSection   `json:"collation_reindex"`
+	// ReplicaIdentity preserves named publisher risks, including warnings.
+	ReplicaIdentity *Check `json:"replica_identity,omitempty"`
+	// Settings retains U6 evidence, including warnings on earlier targets.
+	Settings *Check `json:"settings,omitempty"`
+	// Preserve the object sample and read gaps across brief history.
+	PG19Objects *Check `json:"pg19_objects,omitempty"`
+	// ClusterSettings records sibling defaults and missing routine checks.
+	ClusterSettings *ClusterSettings `json:"cluster_settings,omitempty"`
+	// TargetAvailability flags exploratory choices with no reported provider limit.
+	TargetAvailability string `json:"target_availability,omitempty"`
 	// QueryTime orders the post-upgrade ANALYZE (drill-02c).
 	QueryTime     QueryTimeSection `json:"query_time_share"`
 	CostOfWaiting CostOfWaiting    `json:"cost_of_waiting"`

@@ -213,7 +213,7 @@ func heldUnused(open []string, byIdent map[string]collector.IndexStats, e *RuleE
 			e.IndexOID[ident] != idx.IndexRelID {
 			continue
 		}
-		if now.Sub(since) < window && !epoch.After(since) {
+		if now.Sub(since) < window && !indexEpoch(idx, epoch).After(since) {
 			held[ident] = clockRow{oid: idx.IndexRelID, since: since}
 		}
 	}

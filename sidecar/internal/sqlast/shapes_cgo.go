@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/pganalyze/pg_query_go/v18"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
@@ -135,9 +135,10 @@ func checkAddedConstraint(constraint *pg_query.Constraint) error {
 	case constraint == nil:
 		return reject("ALTER TABLE ADD needs a constraint")
 	case constraint.GetContype() == pg_query.ConstrType_CONSTR_UNIQUE &&
-		constraint.GetIndexname() != "":
+		constraint.GetIndexname() != "" && !constraint.GetWithoutOverlaps():
 		return nil
 	case constraint.GetContype() == pg_query.ConstrType_CONSTR_CHECK &&
+		constraint.GetIsEnforced() && !constraint.GetIsNoInherit() &&
 		constraint.GetSkipValidation() && isNotNullTest(constraint.GetRawExpr()):
 		return nil
 	default:

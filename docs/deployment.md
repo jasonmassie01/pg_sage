@@ -126,8 +126,8 @@ and the status or error, and `docker inspect` shows it under
 
 ## Cloud SQL (Google Cloud)
 
-Validated live on Cloud SQL majors 14 to 17; pg_sage itself is tested in CI on
-PostgreSQL 14-18 (CI matrix), and Cloud SQL 18 is not yet validated live. Zero code changes.
+Live Cloud SQL checks covered majors 14 to 17. The self-managed CI matrix includes
+PostgreSQL 14-19. Live Cloud SQL checks for 18 and 19 are still outstanding.
 
 ```yaml
 # config.yaml
@@ -298,6 +298,21 @@ The reason behind a `503` is logged once each time readiness changes. Don't use
 replica without fixing anything.
 
 ---
+
+## Memory
+
+pg_sage lets its heap grow to three times what it is using before it frees memory. Go's
+default is twice. On a test database with 5,000 tables and 15,000 indexes that took peak
+memory from about 410 MB to 540 MB and halved the CPU spent on freeing memory. A small
+database needs much less.
+
+In a container with a memory limit, pg_sage frees memory more often as its heap nears 80% of
+the limit, so it does not grow into it. Two of Go's own environment variables override this:
+
+| Variable | Default in pg_sage | Effect |
+|---|---|---|
+| `GOGC` | `200` | How far the heap may grow, in percent, before memory is freed. `100` uses less memory and more CPU |
+| `GOMEMLIMIT` | 80% of the container's limit | The heap size to stay under, such as `400MiB`. It is a target, not a hard limit |
 
 ## First Admin and API Authentication
 

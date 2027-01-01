@@ -31,8 +31,7 @@ const (
 	SeverityCritical = "critical"
 )
 
-// WraparoundWarnAge is the XID (and multixact) age at which PostgreSQL
-// starts warning (freeze.WraparoundWarnAge). It is the runway's limit.
+// WraparoundWarnAge is the PG14–18 XID and multixact warning age. See BuildSamples.
 const WraparoundWarnAge = freeze.WraparoundWarnAge
 
 // Overdue freezing (product defaults): a table this far past its

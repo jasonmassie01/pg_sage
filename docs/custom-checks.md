@@ -78,7 +78,7 @@ slow check on one database never holds another.
 
 Checks run as the pg_sage role. A catalog or table the role cannot read surfaces as a check
 error in the log ("permission denied"), not as a finding; grant `SELECT` (or `pg_read_all_data`
-where your provider allows it) on what the check reads. PostgreSQL 14-18 behave the same.
+where your provider allows it) on what the check reads. PostgreSQL 14-19 use the same rule.
 
 ## Switching rules off instead
 

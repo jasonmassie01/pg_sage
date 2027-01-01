@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -79,18 +80,7 @@ func TestBriefDB_HappyPathFixture(t *testing.T) {
 		re.Items[0].Action != ReindexAction {
 		t.Fatalf("reindex = %+v, want public.docs_title on en-US-x-icu", re)
 	}
-	sp := b.SlotPlan
-	if sp.State != SectionKnown || len(sp.Items) != 1 || sp.Items[0].Name != slot ||
-		sp.Items[0].Consumer != "debezium" || sp.Items[0].Plugin != "test_decoding" {
-		t.Fatalf("slot plan = %+v, want %s owned by debezium", sp, slot)
-	}
-	wantStep := "drop and recreate after"
-	if d.major >= 17 {
-		wantStep = "carried by pg_upgrade"
-	}
-	if !strings.Contains(sp.Items[0].Step, wantStep) {
-		t.Fatalf("PG%d slot step %q, want %q", d.major, sp.Items[0].Step, wantStep)
-	}
+	assertBriefSlot(t, b.SlotPlan, slot, d.major, major)
 	pos := map[string]int{}
 	for _, s := range b.Checklist {
 		pos[s.Step] = s.Order
@@ -107,6 +97,39 @@ func TestBriefDB_HappyPathFixture(t *testing.T) {
 	}
 }
 
+func assertBriefSlot(t *testing.T, sp SlotSection, slot string, source, target int) {
+	t.Helper()
+	if len(sp.Items) != 1 || sp.Total != 1 || sp.Items[0].Name != slot ||
+		sp.Items[0].Consumer != "debezium" || sp.Items[0].Plugin != "test_decoding" {
+		t.Fatalf("slot plan = %+v, want %s owned by debezium", sp, slot)
+	}
+	step := sp.Items[0].Step
+	if source >= 17 && target >= 19 {
+		// A target extension catalog cannot establish slot capacity or plugin trust.
+		if sp.State != SectionUnknown || !strings.Contains(sp.Reason, "max_replication_slots") ||
+			!strings.Contains(sp.Reason, "output_plugin_libraries") ||
+			!strings.Contains(step, "replica") || !strings.Contains(step, "output_plugin_libraries") ||
+			strings.Contains(step, "carried by pg_upgrade") {
+			t.Fatalf("PG%d to PG%d must confirm slot prerequisites: %+v", source, target, sp)
+		}
+		return
+	}
+	if source >= 17 {
+		if sp.State != SectionUnknown || !strings.Contains(sp.Reason, "max_replication_slots") ||
+			!strings.Contains(step, "wal_level=logical") ||
+			!strings.Contains(sp.Reason, "output_plugin_libraries") ||
+			!strings.Contains(step, "if available") ||
+			strings.Contains(step, "carried by pg_upgrade") {
+			t.Fatalf("PG%d to PG%d needs destination checks: %+v", source, target, sp)
+		}
+		return
+	}
+	wantStep := "drop and recreate after"
+	if sp.State != SectionKnown || !strings.Contains(step, wantStep) {
+		t.Fatalf("PG%d slot plan %+v, want known with step %q", source, sp, wantStep)
+	}
+}
+
 func assertBriefExtension(t *testing.T, b Brief, cross bool, major int) {
 	t.Helper()
 	e := b.ExtensionPath
@@ -114,9 +137,20 @@ func assertBriefExtension(t *testing.T, b Brief, cross bool, major int) {
 		t.Fatalf("extension path = %+v, want vector", e)
 	}
 	if cross {
-		if e.State != SectionKnown || len(e.Items[0].TargetVersions) == 0 {
-			t.Fatalf("PG%d member: extension path = %+v, want vector's target versions",
-				major, e)
+		item := e.Items[0]
+		if len(item.TargetVersions) == 0 || item.Blocker {
+			t.Fatalf("PG%d member: missing vector catalog evidence: %+v", major, e)
+		}
+		if slices.Contains(item.TargetVersions, item.InstalledVersion) {
+			if e.State != SectionKnown {
+				t.Fatalf("PG%d member: missing exact catalog match: %+v", major, e)
+			}
+			return
+		}
+		// An alternate version alone cannot establish a usable upgrade path.
+		if e.State != SectionUnknown || !slices.Contains(b.Blockers.Unknown, "U2") ||
+			!strings.Contains(strings.ToLower(item.Path), "update path") {
+			t.Fatalf("PG%d member: unproven path treated as known: %+v", major, e)
 		}
 		return
 	}
@@ -146,8 +180,17 @@ func TestBriefDB_EmptyDatabaseNoBlockers(t *testing.T) {
 	if b.Target.Major != DefaultTargetMajor(0) {
 		t.Fatalf("default target = %d, want the newest community major", b.Target.Major)
 	}
-	if b.Blockers.Summary != NoBlockersFound || len(b.Blockers.Items) != 0 {
-		t.Fatalf("blockers = %+v, want none", b.Blockers)
+	// No existing slots does not establish a usable publisher or subscriber.
+	// Retain zero confirmed blockers when this publisher has spare capacity.
+	want := 0
+	if sourceCapacity(t, d).cannotPublish(d.major) {
+		want = 1
+	}
+	if len(b.Blockers.Items) != want || (want == 1 && b.Blockers.Items[0].Check != "U3") ||
+		b.Blockers.Summary == NoBlockersFound || b.Blockers.State != SectionUnknown ||
+		!slices.Contains(b.Blockers.Unknown, "U3") || b.SlotPlan.State != SectionUnknown ||
+		!strings.Contains(b.SlotPlan.Reason, "subscriber") {
+		t.Fatalf("unverified blue/green destination: %+v %+v", b.Blockers, b.SlotPlan)
 	}
 	if len(b.Checklist) != 7 || len(b.SlotPlan.Items) != 0 || len(b.CollationReindex.Items) != 0 {
 		t.Fatalf("brief = %+v, want an empty plan with the full checklist", b)

@@ -1,7 +1,7 @@
 package migration
 
 import (
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/pganalyze/pg_query_go/v18"
 )
 
 // lockModeNames maps LOCK TABLE's mode (PostgreSQL's LOCKMODE numbering)
@@ -25,22 +25,25 @@ func (m astMapper) swapForm(n *pg_query.Node) ([]DDLClassification, bool) {
 		f := s.CreateFunctionStmt
 		return nil, !f.GetReplace() && !f.GetIsProcedure()
 	case *pg_query.Node_AlterSeqStmt:
-		return nil, sequenceOptionsSafe(s.AlterSeqStmt.GetOptions())
+		c := m.rule("ddl_alter_sequence", s.AlterSeqStmt.GetSequence())
+		return []DDLClassification{c}, sequenceOptionsKnown(s.AlterSeqStmt.GetOptions())
 	}
 	return nil, false
 }
 
-// lockTable names the first relation and reports the lock the statement
-// asks for; a mode outside PostgreSQL's eight is not known.
+// Preserve the single planner rule and retain the other targets for review.
 func (m astMapper) lockTable(s *pg_query.LockStmt) ([]DDLClassification, bool) {
 	mode, ok := lockModeNames[s.GetMode()]
 	rels := s.GetRelations()
 	if !ok || len(rels) == 0 {
 		return nil, false
 	}
-	c := m.rule("ddl_lock_table", rels[0].GetRangeVar())
-	c.LockLevel = mode
-	return []DDLClassification{c}, true
+	var targets []scriptRelation
+	for _, n := range rels[:min(len(rels), maxLockTargets+1)] {
+		r := n.GetRangeVar()
+		targets = append(targets, scriptRelation{r.GetSchemaname(), r.GetRelname()})
+	}
+	return explicitLock(m.stmt, targets, mode), true
 }
 
 // dropTrigger names the trigger's table: DROP TRIGGER t ON s.tab parses
@@ -59,9 +62,9 @@ func (m astMapper) dropTrigger(s *pg_query.DropStmt) []DDLClassification {
 	return []DDLClassification{c}
 }
 
-// sequenceOptionsSafe: AS and OWNED BY change neither the values a live
-// default hands out nor its position; RESTART, INCREMENT and the rest do.
-func sequenceOptionsSafe(opts []*pg_query.Node) bool {
+// AS and OWNED BY preserve the sequence position but block consumers.
+// Changes to the values themselves also need manual review.
+func sequenceOptionsKnown(opts []*pg_query.Node) bool {
 	if len(opts) == 0 {
 		return false
 	}

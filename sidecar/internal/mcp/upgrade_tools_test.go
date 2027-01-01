@@ -62,7 +62,7 @@ func TestUpgradeReadinessToolPassesArgumentsAndViewerMayCall(t *testing.T) {
 
 func TestUpgradeReadinessToolRejectsBadArguments(t *testing.T) {
 	backend := &upgradeRecordingBackend{}
-	for _, args := range []string{`{}`, `{"target_major":19}`, `{"target_major":0}`,
+	for _, args := range []string{`{}`, `{"target_major":20}`, `{"target_major":0}`,
 		`{"target_major":"18"}`, `{"target_major":18,"method":"dump"}`,
 		`{"target_major":18,"target_database":"a;b"}`, `{"target_major":18,"x":1}`} {
 		response := invoke(t, NewServer(backend), context.Background(),

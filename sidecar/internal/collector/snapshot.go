@@ -10,6 +10,10 @@ import (
 
 // Snapshot holds all stats collected in a single cycle.
 type Snapshot struct {
+	// Measured around the table keyset scan. Keep the monotonic clock for live intervals.
+	relationEpochBefore         time.Time
+	relationOpen, relationClose time.Time
+
 	Copies            *copies.Status `json:"-"`
 	CopyHistoryFailed bool           `json:"-"`
 	CollectedAt       time.Time
@@ -64,6 +68,8 @@ type Snapshot struct {
 	// Subscriptions are this database's logical replication subscriptions
 	// (market-13): empty when there are none, nil when not read.
 	Subscriptions []SubscriptionInfo `json:"subscriptions,omitempty"`
+	// Subscriber clock for the entire statement, including an empty catalog.
+	SubscriptionsReadAt *time.Time `json:"-"`
 	// CDCHeartbeats are this cycle's replication.cdc_heartbeats readings
 	// for the logical slots of this database. Not persisted.
 	CDCHeartbeats []CDCHeartbeatReading `json:"-"`
@@ -116,6 +122,11 @@ type QueryStats struct {
 
 // TableStats mirrors pg_stat_user_tables + size info.
 type TableStats struct {
+	pageEntries      int64
+	pageIndexes      []uint32
+	window           *relationWindow
+	StatsReset       *time.Time `json:"stats_reset,omitempty"`
+	IndexStatsReset  *time.Time `json:"index_stats_reset,omitempty"`
 	RelTuples        float64    `json:"-"`
 	RelPages         int64      `json:"-"`
 	StatsState       string     `json:"-"`
@@ -200,15 +211,15 @@ type IndexStats struct {
 	IsValid      bool                `json:"indisvalid"`
 	IndexDef     string              `json:"indexdef"`
 	IndexType    string              `json:"index_type"`
-	// IndexRelID is the index's oid: a dropped and recreated index under
-	// the same name is a new object. Zero when unknown (legacy rows).
+	// IndexRelID is the index OID. It changes on recreation and is zero if unknown on old rows.
 	IndexRelID uint32 `json:"indexrelid"`
-	// LastIdxScan is pg_stat_user_indexes.last_idx_scan (PG16+): when the
-	// index was last scanned. Nil before PG16 or when never scanned.
+	// LastIdxScan is pg_stat_user_indexes.last_idx_scan, nil before PG16 or if never scanned.
 	LastIdxScan *time.Time `json:"last_idx_scan,omitempty"`
-	// ParentIndexOID is the partitioned index this index is attached to
-	// (pg_inherits); 0 for a standalone index. PostgreSQL refuses to drop
-	// an attached index on its own.
+	// StatsReset is the individual index epoch on PG19+. A missing value
+	// never overrides the database or postmaster epoch.
+	StatsReset *time.Time `json:"stats_reset,omitempty"`
+	// ParentIndexOID is the partitioned parent in pg_inherits, zero for a standalone index.
+	// PostgreSQL refuses to drop an attached index on its own.
 	ParentIndexOID uint32 `json:"parent_index_oid,omitempty"`
 }
 
@@ -299,6 +310,8 @@ type SystemStats struct {
 	// stats_reset (moved by pg_stat_reset() and by every single-relation
 	// reset) and the postmaster start. Zero when unknown (legacy rows).
 	RelationStatsEpoch time.Time `json:"relation_stats_epoch,omitzero"`
+	// Small history of breaks in the optimizer's relation observations.
+	RelationContinuity *relationContinuity `json:"relation_continuity,omitempty"`
 	// Lifetime pg_stat_database counters of this database (collection-06),
 	// accumulated since RelationStatsEpoch; zero on legacy rows.
 	BlksHit      int64 `json:"blks_hit"`

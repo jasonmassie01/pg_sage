@@ -16,10 +16,10 @@ const (
 // [0, 1]. There is no estimate (false) without pages, or when the catalog
 // has none (a nil expectedPages: never analyzed, or no column statistics).
 func EstimatedBloat(pages int64, expectedPages *float64) (float64, bool) {
-	if pages <= 0 || expectedPages == nil || math.IsNaN(*expectedPages) ||
-		math.IsInf(*expectedPages, 0) {
+	if pages <= 0 || expectedPages == nil || *expectedPages < 0 ||
+		math.IsNaN(*expectedPages) || math.IsInf(*expectedPages, 0) {
 		return 0, false
 	}
 	ratio := 1 - *expectedPages/float64(pages)
-	return math.Max(0, math.Min(1, ratio)), true
+	return math.Max(0, ratio), true
 }

@@ -29,14 +29,17 @@ type Execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
+// Both insert paths use the observation time shared with sage.snapshots.
+// A store-local now() includes write latency and may use another clock.
 // recordSamplesSQL inserts one cycle's samples in one statement and stamps
 // each with the fingerprint of the latest plan captured for its queryid
 // (plan_hash, M0; NULL until a plan is fingerprinted). It joins
 // sage.explain_cache, so it runs only where the history is the monitored
 // database's own (monitored mode).
 const recordSamplesSQL = `/* pg_sage */ INSERT INTO sage.query_store
-	   (queryid, calls, total_exec_time, mean_exec_time, rows, stats_epoch, plan_hash{dbcol})
-	 SELECT u.queryid, u.calls, u.total, u.mean, u.rows, u.epoch, p.plan_hash{dbval}
+	   (queryid, calls, total_exec_time, mean_exec_time, rows, stats_epoch,
+	    plan_hash, captured_at{dbcol})
+	 SELECT u.queryid, u.calls, u.total, u.mean, u.rows, u.epoch, p.plan_hash, $7{dbval}
 	 FROM unnest($1::int8[], $2::int8[], $3::float8[], $4::float8[], $5::int8[],
 	             $6::timestamptz[]) AS u(queryid, calls, total, mean, rows, epoch)
 	 LEFT JOIN LATERAL (
@@ -59,8 +62,9 @@ const latestPlanHashesSQL = `/* pg_sage */ SELECT u.queryid, p.plan_hash
 // recordStoreSQL inserts samples already stamped with their fingerprints
 // into the meta database's store.
 const recordStoreSQL = `/* pg_sage */ INSERT INTO sage.query_store
-	   (queryid, calls, total_exec_time, mean_exec_time, rows, stats_epoch, plan_hash{dbcol})
-	 SELECT u.queryid, u.calls, u.total, u.mean, u.rows, u.epoch, u.hash{dbval}
+	   (queryid, calls, total_exec_time, mean_exec_time, rows, stats_epoch,
+	    plan_hash, captured_at{dbcol})
+	 SELECT u.queryid, u.calls, u.total, u.mean, u.rows, u.epoch, u.hash, $8{dbval}
 	 FROM unnest($1::int8[], $2::int8[], $3::float8[], $4::float8[], $5::int8[],
 	             $6::timestamptz[], $7::text[])
 	      AS u(queryid, calls, total, mean, rows, epoch, hash)`
@@ -68,7 +72,7 @@ const recordStoreSQL = `/* pg_sage */ INSERT INTO sage.query_store
 // insertSamples writes samples with one statement to db's history store
 // (histstore.Resolve). In meta mode the fingerprints are read from db
 // first (the explain cache stays in the monitored database).
-func insertSamples(ctx context.Context, db Execer, samples []Sample) error {
+func insertSamples(ctx context.Context, db Execer, samples []Sample, at time.Time) error {
 	n := len(samples)
 	ids, calls, rows := make([]int64, n), make([]int64, n), make([]int64, n)
 	totals, means := make([]float64, n), make([]float64, n)
@@ -80,14 +84,14 @@ func insertSamples(ctx context.Context, db Execer, samples []Sample) error {
 	}
 	st := histstore.Resolve(db)
 	if !st.Scoped() {
-		_, err := st.Exec(ctx, recordSamplesSQL, ids, calls, totals, means, rows, epochs)
+		_, err := st.Exec(ctx, recordSamplesSQL, ids, calls, totals, means, rows, epochs, at)
 		return err
 	}
 	hashes, err := latestPlanHashes(ctx, db, ids)
 	if err != nil {
 		return err
 	}
-	_, err = st.Exec(ctx, recordStoreSQL, ids, calls, totals, means, rows, epochs, hashes)
+	_, err = st.Exec(ctx, recordStoreSQL, ids, calls, totals, means, rows, epochs, hashes, at)
 	return err
 }
 
@@ -170,7 +174,7 @@ func (r *Recorder) Record(ctx context.Context, db Execer, samples []Sample,
 	if len(due) == 0 {
 		return 0, nil
 	}
-	if err := insertSamples(ctx, db, due); err != nil {
+	if err := insertSamples(ctx, db, due, now); err != nil {
 		return 0, fmt.Errorf("query_store: record %d samples: %w", len(due), err)
 	}
 	for _, s := range due {

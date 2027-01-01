@@ -32,9 +32,11 @@ type Dispatcher struct {
 	plans PlanTokenIssuer
 	// outbox queues rule deliveries for DrainOutbox; nil delivers at
 	// once (alerting-06). policy governs finding alerts in the outbox.
-	outbox   OutboxStore
-	policyMu sync.RWMutex
-	policy   *AlertPolicy
+	// Resume after a full page or an interrupted lookup pass.
+	reminderAfter atomic.Pointer[ReminderCursor]
+	outbox        OutboxStore
+	policyMu      sync.RWMutex
+	policy        *AlertPolicy
 	// askWindow batches Ask-class deliveries per database (ux-09a); 0
 	// sends each alone. Guarded by policyMu.
 	askWindow time.Duration
@@ -43,6 +45,8 @@ type Dispatcher struct {
 	muteFailures atomic.Int64
 	// recoverySources maps a database name to its current *recoverySource.
 	recoverySources sync.Map
+	// Each runtime owns the current read pool for its subscription alerts.
+	subscriptionSources sync.Map
 }
 
 // NewDispatcher creates a Dispatcher that reads rules and channels from
@@ -98,18 +102,23 @@ func (d *Dispatcher) SubmitWithOutcomes(
 	var res DispatchResult
 	// A locally sent opening has no row in the control outbox. Route its
 	// recovery to the same local channels in addition to the live ones.
-	closing := event.Resolve && d.reserve.QueueNotice(event, nil)
+	closing := event.Resolve && d.reserve.QueueNotice(event, event.OnlyChannels)
 	rules, err := d.transitionRoutes(ctx, event)
-	if err != nil {
-		if closing || d.reserve.QueueNotice(event, nil) {
+	if err != nil && len(rules) == 0 {
+		if closing || d.reserve.QueueNotice(event, event.OnlyChannels) {
 			res.Enqueued++
-			return res, nil, nil
+			if !subscriptionPage(event) {
+				return res, nil, nil
+			}
 		}
 		return res, nil, fmt.Errorf("loading rules: %w", err)
 	}
 	outs := make([]ChannelOutcome, 0, len(rules))
 	muted := len(rules) > 0 && !event.Resolve && d.muted(ctx, event)
 	for _, rule := range rules {
+		if event.OnlyChannels != nil && !event.OnlyChannels[rule.ChannelID] {
+			continue
+		}
 		if d.reserve != nil && d.reserve.exists(event, rule.ChannelID) {
 			continue
 		}
@@ -119,7 +128,8 @@ func (d *Dispatcher) SubmitWithOutcomes(
 	}
 	if d.reserve != nil && d.outbox != nil && !muted && res.Refused > 0 {
 		for i, out := range outs {
-			if out.Status == OutcomeRefused && d.reserve.QueueNotice(event, map[int]bool{out.ChannelID: true}) {
+			if out.Status == OutcomeRefused &&
+				d.reserve.QueueNotice(event, map[int]bool{out.ChannelID: true}) {
 				outs[i].Status, outs[i].Error = OutcomeQueued, ""
 				res.Refused--
 				res.Enqueued++
@@ -133,7 +143,8 @@ func (d *Dispatcher) SubmitWithOutcomes(
 		return res, outs, fmt.Errorf("incident submission failed for %d channels "+
 			"(%d refused, %d delivery errors)", res.Refused+res.Failed, res.Refused, res.Failed)
 	}
-	return res, outs, nil
+	// Keep partial receipts with the route error for the source's next attempt.
+	return res, outs, err
 }
 
 func (d *Dispatcher) submitRule(
@@ -141,6 +152,9 @@ func (d *Dispatcher) submitRule(
 	outs *[]ChannelOutcome,
 ) {
 	ch, sender, err := d.ruleTarget(ctx, rule, event)
+	if err == nil && ch == nil && d.outbox != nil && closeWhileInactive(event) {
+		err = d.closeInactiveFinding(ctx, rule.ChannelID, event)
+	}
 	switch {
 	case err != nil:
 		d.logFn("ERROR", "rule %d dispatch: %v", rule.ID, err)

@@ -10,9 +10,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/pgconf"
 )
 
-// ioSettingsCategory is the deterministic PostgreSQL 18 I/O settings check
-// (market-15). It is advice only: no finding carries SQL, and none of the
-// I/O settings it names is executable.
+// The deterministic I/O check is advice only. No finding carries SQL.
 const ioSettingsCategory = "io_settings"
 
 // ioPre18Defaults are the stock values before PostgreSQL 18 of the I/O
@@ -32,17 +30,40 @@ const pg18IOConcurrencyDefault = 16
 var databaseSources = map[string]bool{"database": true, "database user": true}
 
 // ioSettingsCycle runs the check for one advisor cycle. The category is
-// evaluated (its stale findings may resolve) only when the settings were
-// read and the server's major is known. The I/O settings belong to the
+// eligible for resolution on an evaluation or any finding, so withhold both
+// signals until every active check is complete. I/O settings belong to the
 // whole instance (advisors-08), so a database that leaves its instance
 // settings to an owner reports only the values set for it alone.
 func (a *Advisor) ioSettingsCycle(snap *collector.Snapshot, own ownership,
 ) ([]analyzer.Finding, bool) {
-	if a.pgMajor <= 0 || snap.ConfigData == nil ||
-		len(snap.ConfigData.PGSettings) == 0 {
+	if a.pgMajor < 14 || a.pgMajor > 19 || snap == nil || !snap.Available("config_data") ||
+		snap.ConfigData == nil || len(snap.ConfigData.PGSettings) == 0 {
 		return nil, false
 	}
-	out := ioSettingsFindings(snap.ConfigData, a.pgMajor)
+	cd := snap.ConfigData
+	major := cd.SettingsMajor()
+	if major == 0 && a.pgMajor < 19 && cd.LegacyIOSettings() {
+		major = a.pgMajor
+	}
+	if major != a.pgMajor {
+		return nil, false
+	}
+	if major < 18 {
+		return nil, true
+	}
+	for name := range ioPre18Defaults {
+		if _, ok := cd.ObservedIO(name); !ok {
+			return nil, false
+		}
+	}
+	conflict, complete := workerLimits(cd, major)
+	if !complete {
+		return nil, false
+	}
+	out := ioSettingsFindings(cd, major)
+	if conflict != nil {
+		out = append(out, *conflict)
+	}
 	if !own.defers() {
 		return out, true
 	}
@@ -134,6 +155,37 @@ func ioFinding(s collector.PGSetting, pgMajor int, title, rec string) analyzer.F
 		},
 		Recommendation: rec,
 	}
+}
+
+// workerLimits requires a known method on both majors. Only PG19 worker
+// mode has a minimum and maximum to compare.
+func workerLimits(cd *collector.ConfigSnapshot, major int) (*analyzer.Finding, bool) {
+	method, ok := cd.ObservedIO("io_method")
+	if !ok || major != 19 || method.Setting != "worker" {
+		return nil, ok
+	}
+	low, minWorkers, minOK := cd.AdvisoryLimit("io_min_workers", 19)
+	high, maxWorkers, maxOK := cd.AdvisoryLimit("io_max_workers", 19)
+	if !minOK || !maxOK {
+		return nil, false
+	}
+	if minWorkers <= maxWorkers {
+		return nil, true
+	}
+	title := fmt.Sprintf("io_min_workers = %d exceeds the io_max_workers cap of %d",
+		minWorkers, maxWorkers)
+	rec := fmt.Sprintf("The worker pool cannot reach its minimum. Check io_min_workers "+
+		"(%s) and io_max_workers (%s). Keep the minimum at or below the intended cap. "+
+		"Changes in the configuration file take effect on reload. On a managed service, "+
+		"check the provider's parameters.", low.Source, high.Source)
+	if low.Source == "command line" || high.Source == "command line" {
+		rec += " A command line override requires changing the startup options and restarting."
+	}
+	f := ioFinding(low, 19, title, rec)
+	f.Detail["io_max_workers"] = high.Setting
+	f.Detail["max_source"] = high.Source
+	f.Detail["io_method"] = method.Setting
+	return &f, true
 }
 
 // ioDocNote is the documented version note for the setting on pgMajor: the

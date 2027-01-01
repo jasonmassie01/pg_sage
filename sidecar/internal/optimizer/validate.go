@@ -192,7 +192,7 @@ func (v *Validator) checkDuplicate(
 // writeHeavy reports whether index-maintaining writes exceed
 // write_heavy_ratio_pct of the table's activity.
 func (v *Validator) writeHeavy(tc TableContext) bool {
-	return tc.WriteRate > float64(v.cfg.WriteHeavyRatioPct)
+	return max(tc.WriteRate, tc.heapWriteRate) > float64(v.cfg.WriteHeavyRatioPct)
 }
 
 // writeImpactThreshold is write_impact_threshold_pct, 15 when unset.
@@ -212,6 +212,11 @@ func (v *Validator) checkWriteImpact(
 ) (bool, string) {
 	threshold := v.writeImpactThreshold()
 	if v.writeHeavy(tc) && rec.EstimatedImprovementPct < threshold {
+		if tc.WriteRate <= float64(v.cfg.WriteHeavyRatioPct) {
+			return false, fmt.Sprintf("index reads leave write impact uncertain: "+
+				"measured improvement %.1f%% is below the %.1f%% write-impact minimum",
+				rec.EstimatedImprovementPct, threshold)
+		}
 		return false, fmt.Sprintf("write-heavy table (%.1f%% index-maintaining writes): "+
 			"measured improvement %.1f%% is below the %.1f%% write-impact minimum",
 			tc.WriteRate, rec.EstimatedImprovementPct, threshold)

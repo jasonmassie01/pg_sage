@@ -278,7 +278,14 @@ func (c *Collector) collect(ctx context.Context) (*Snapshot, error) {
 	c.stmtTexts.observeEpoch(snap.StatsEpoch)
 	retries := 0
 	for _, step := range c.catalogSteps() {
+		if step.name == "tables" {
+			snap.relationEpochBefore = c.collectRelationStatsEpoch(withStep(ctx, step.name))
+			snap.relationOpen = c.clock()
+		}
 		err := c.runStep(ctx, step, snap, &retries)
+		if step.name == "tables" {
+			snap.relationClose = c.clock()
+		}
 		if err == nil {
 			continue
 		}
@@ -295,7 +302,11 @@ func (c *Collector) collect(ctx context.Context) (*Snapshot, error) {
 	snap.System.StatStatements = c.collectStatStatementsUsage(usage,
 		snap.System.StatStatementsMax)
 
-	c.markSystemInterval(snap)
+	if c.LatestSnapshot() == nil {
+		c.observeStartup(ctx, snap)
+	} else {
+		c.markSystemInterval(snap)
+	}
 	c.markStatsReset(snap)
 	return snap, nil
 }

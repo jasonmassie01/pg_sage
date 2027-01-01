@@ -108,7 +108,7 @@ and recreated under the same name (new oid), also restarts it. The finding shows
 
 The clock survives sidecar restarts. The window is measured from the first persisted
 zero-scan sighting, kept in `sage.unused_index_clock` (one row per index at zero scans, in
-each database's own sage schema in fleet mode; PG 14-18). A row counts only while the
+each database's own sage schema in fleet mode; PG 14-19). A row counts only while the
 index has the same oid. Until the analyzer has read that table, no `unused_index` finding
 resolves. An open zero-scan finding from before the table existed gets its clock from the
 earliest day of snapshot history that shows the same index continuously at zero scans
@@ -451,6 +451,11 @@ Query regression: 20.0ms now vs 2.0ms hourly median (+900%)
 
 Detects workload that is far above its usual value for this hour of the week ("slower than usual").
 
+`wait_sessions` counts only sessions captured in the lock graph. It cannot establish
+that every backend is free of waits. When the collector drops graph rows at its limit,
+pg_sage withholds the wait counts from training and leaves open wait alerts in place.
+Other complete workload measurements still contribute.
+
 **Severity:** warning; critical at `baseline.z_critical`
 
 **What it detects:** Every cycle, pg_sage folds what it already collected into one of 168 hour-of-week buckets (Monday 00:00 is bucket 0, in `baseline.timezone`, by the local wall clock across daylight-saving shifts) of `sage.baseline_samples`, one mean per database, metric, key, week and bucket. The metrics are each statement's interval mean (`query_mean_ms`, the same interval and `analyzer.slow_query_min_calls` floor as `slow_query`, for at most `baseline.max_query_keys` statements, the largest interval time first; needs `pg_stat_statements`), active and total backends (`active_backends`, `total_backends`), the cluster's WAL bytes per second (`wal_bytes_per_s`) and the lock-graph sessions per wait class (`wait_sessions`). No new query reaches the monitored database. A value is scored against the same bucket in the previous `baseline.weeks` weeks with a robust z, (value - median) / (1.4826 x MAD), the MAD floored at 5% of the median. A bucket with data from fewer than 3 weeks is learning and never fires. The value must also rise over the median by an absolute floor: `baseline.min_delta_ms` for statements, 5 sessions for backends, 1 MiB/s for WAL, 3 sessions for a wait class. A warning needs z at or above `baseline.z_warning` (default 4) for 2 consecutive cycles; critical needs `baseline.z_critical` (default 6), and for a statement at least 10% of the interval's DB time. An open finding resolves after 2 consecutive normal cycles; a cycle without a verdict (an idle statement, a learning bucket) keeps it open, a statement no longer in `pg_stat_statements` resolves, and when the baseline cannot be read the category is not evaluated and open findings stay open. A `pg_stat_statements` reset or a statement evicted and re-entered adds nothing to its bucket. In fleet mode every database keeps its own baselines. Detection is deterministic and uses no LLM; the fixed-threshold rules stay in place. A critical anomaly starts one Sage SRE investigation per episode (trigger `workload_anomaly`, idempotency key `anomaly:<metric>:<key>:<episode_start>`), which triages the lock, connection and plan mechanisms read-only. The detail carries `metric`, `key`, `how`, `observed`, `baseline_median`, `mad`, `z`, `weeks`, `method` (`hour_of_week_mad`) and `episode_start`, and for a statement `queryid`, `query` and `db_time_share`.
@@ -738,7 +743,7 @@ cycle than `analyzer.self_cost_budget_ms` (default 3000 ms, 5% of one core at th
 default 60 s collector interval). pg_sage does not hide from `pg_stat_statements`: every
 statement it sends carries the `/* pg_sage */` tag after its first keyword (after the
 opening parenthesis of a parenthesized query; every statement of a multi-statement query
-gets its own), where `pg_stat_statements` keeps it on PostgreSQL 14 to 18, and each
+gets its own), where `pg_stat_statements` keeps it on PostgreSQL 14 to 19, and each
 analyzer cycle sums those entries' execution and planning time for this database since the previous cycle.
 The finding also gives statements, shared blocks, sage-table rows read and written per
 cycle and the sage schema's size. Without `pg_stat_statements`, after a statistics reset,
@@ -914,31 +919,124 @@ SELECT pg_drop_replication_slot('old_subscriber');
 
 ### subscription_errors
 
-Detects a logical replication subscriber whose apply or table synchronization workers keep failing.
+A subscriber reports errors while applying transactions or synchronizing objects.
 
-**Severity:** warning (the error counters rose since the analyzer last read them), or critical (the subscription is disabled and has errors, as `disable_on_error` leaves it)
+**Warning** means a counter rose. **Critical** means a disabled subscription has errors.
+The subscription might also have been disabled by its operator. Check the subscriber log
+before drawing conclusions about why it stopped.
 
-**What it detects:** On a subscriber, an apply worker that fails on a unique violation or a missing row exits and is restarted every few seconds, so changes stop arriving while the subscription still looks enabled. pg_sage reads `apply_error_count` and `sync_error_count` from `pg_stat_subscription_stats` (PostgreSQL 15 and later; PostgreSQL 14 has no error counters, so this category never fires there) for this database's subscriptions (`pg_subscription.subdbid`, so fleet mode reads one set per database). The comparison is with the counters the previous analyzer cycle read, kept in memory: after a restart the first cycle only records them, and an open finding stays open. A stats reset counts the errors since the reset. On PostgreSQL 18 the conflict counters (`confl_*`) are added to the detail.
+Each database saves the last acknowledged counters by subscription OID in
+`sage.subscription_observation`. A restart resumes from that reading. When an enabled
+subscription has no saved reading, its first sample establishes a baseline. A new error
+and its counters commit together. If the finding write fails, pg_sage retries the delta
+on the next complete reading without counting successful writes for other OIDs twice.
 
-**Identity:** `subscription:<name>`.
+A database also saves the latest inventory time and revision in
+`sage.subscription_inventory`. Older readings cannot undo a newer observation,
+including when a subscription has disappeared. If collector clocks disagree,
+check time synchronization and wait for a later sample before trusting a recovery.
 
-**Detail:** `enabled`, `worker_running`, `apply_error_count`, `sync_error_count`, `error_count`, `error_count_delta`, `conflicts` (PostgreSQL 18), `latest_end_lsn`, `latest_end_time`, `manual_sql` and `approval_required`.
+Unreadable counters keep an existing finding open. After a statistics reset, only errors
+since the reset count. Resetting counters while the subscription remains disabled leaves
+its existing alert open. An intentionally paused subscription with no errors stays quiet.
 
-**Recommended action:** Find the failing transaction in the subscriber's log and fix the conflicting row on the subscriber. The finding is `high_risk` and carries no executable SQL: `detail.manual_sql` holds `ALTER SUBSCRIPTION ... SKIP (lsn = '...')` with a placeholder for the finish LSN from the log (skipping loses that transaction's changes on the subscriber), or `ALTER SUBSCRIPTION ... ENABLE` for a disabled subscription. pg_sage never runs subscription DDL.
+**Alert identity and upgrades**
+
+Both subscription findings use `subscription-oid:<oid>` within the monitored database.
+Use `detail.subscription` for the current display name and `detail.subscription_oid`
+for its catalog identity. A rename keeps the same alert and suppression. Recreating
+a subscription with the old name gives the replacement its own history.
+
+When `detail.evidence_pending` is true, the name and counters describe an earlier
+observation. A missing catalog, unreadable counters or an unconfirmed baseline can
+leave an alert open. pg_sage withdraws any prior command, including when an alert
+is suppressed or restored. Wait for a complete reading before considering a change.
+
+Older snapshots without an OID retain the legacy key `subscription:<name>`.
+An open legacy alert stays open while a reading for the same name is undecided.
+Once pg_sage can evaluate that subscription, it tracks the measured OID separately.
+An active name-based suppression for the same category holds the page for review.
+The new OID has its own visible finding. When `detail.legacy_suppression_review` is
+true, pg_sage needs a fresh reading to confirm the hold can end.
+
+**Review an old suppression after an upgrade**
+
+1. Compare the current database, name and OID in `pg_subscription` with the finding
+   and the original reason for the suppression. A reused name can belong to a new
+   subscription.
+2. To keep the current subscription quiet, suppress its OID finding first.
+   To allow alerts for the current subscription, leave its finding open.
+3. Unsuppress the old name-based finding once you know which subscription it covered.
+   Check the next complete reading. A rename or expired suppression also needs a
+   complete reading before pg_sage can lift the review hold.
+
+**Retired** means the old identity left monitoring. The old page closes on its own
+key and its row records `status=resolved` and `detail.resolution=identity_retired`.
+Recovery remains unverified. A separate alert may describe a replacement.
+Disabling a subscription retires its lag warning because progress can no longer be
+measured. Its error alert is evaluated separately. A normal recovery requires a
+complete reading of the same identity.
+
+Queued alerts recheck the original database, subscription OID and name, current finding
+and suppression before delivery. A new alert waits up to 24 hours for a verified
+reading. Its age must be less than twice the longer of the collection and analysis
+intervals, capped at 20 minutes. If pg_sage cannot verify the reading, it skips
+reminders. Closing an existing page does not depend on access to the source database.
+
+Above 200 subscriptions, pg_sage discards the initial partial list and streams the full
+catalog in groups of 200 under one time budget. A timeout leaves existing alerts open
+until the next complete reading.
+
+- PostgreSQL 14 lacks these counters. This finding is unavailable on 14.
+- PostgreSQL 15–18 report `apply_error_count` and `sync_error_count` (table sync).
+- PostgreSQL 19 reports `apply_error_count`, `sync_table_error_count` and
+  `sync_seq_error_count`. One sequence worker error can involve several sequences.
+- From PostgreSQL 18, `conflicts` adds context. A conflict may already be counted as
+  an apply error, so pg_sage excludes conflict subtotals from `error_count`.
+
+**Detail** includes `enabled`, `worker_running` and, when reported, `latest_end_lsn`,
+`latest_end_time` and the last statistics reset time (`stats_reset`). With a baseline,
+`error_count_delta` gives the total number of new errors. Each measured counter
+also has a delta, such as `sync_seq_error_count_delta` on PostgreSQL 19.
+`counters_reset` is true if the reset timestamp changed or a counter decreased.
+In that case each delta is the count since the reset, even if the total stayed the same.
+
+**What to do**
+For synchronization failures, check the affected objects and permissions on both servers.
+For apply failures, identify the failed transaction and repair its cause. pg_sage never
+runs subscription DDL. The findings API and alert notifications withhold reusable
+commands because the name could refer to a different subscription by the time you
+read them. A current apply-only record in `sage.findings` can include `detail.manual_sql`
+and `detail.approval_required` for compatibility. Confirm the live subscription OID,
+name and state before acting. Re-enabling retries the failure. Skipping a transaction
+loses its changes on the subscriber. Both actions require approval. A synchronization
+failure has no skip template.
 
 ---
 
 ### subscription_lag
 
-Detects an enabled subscription that stopped reporting to its publisher.
+An enabled subscription has an old message timestamp or a missing apply worker.
 
-**Severity:** warning
+**Warning** means the message age has reached `analyzer.subscription_lag_minutes`
+or the apply worker was absent in two consecutive snapshots. The setting accepts
+0 to 10080 minutes. Its default is 5 and 0 selects the default.
 
-**What it detects:** An enabled subscription whose apply worker last reported to the publisher (`pg_stat_subscription.latest_end_time`, refreshed by keepalives even when the publisher is idle) at least `analyzer.subscription_lag_minutes` (default 5) ago, or that had no apply worker in two consecutive snapshots (the launcher restarts a failed worker within seconds, so one snapshot without one is not evidence). A disabled subscription is left to `subscription_errors`.
+pg_sage compares `pg_stat_subscription.last_msg_receipt_time` with the subscriber
+clock at the time it reads that row (`detail.read_at`). A message arriving during
+collection can clear a warning.
+When unavailable, it uses the publisher's keepalive timestamp, `latest_end_time`.
+Recent progress in the received WAL position suppresses a stale timestamp warning.
+Clock skew can distort the age. A timestamp alone cannot prove lost acknowledgments
+or show how far replication has fallen behind.
 
-**Identity:** `subscription:<name>`.
+PostgreSQL 19 sequence synchronization workers are excluded from the apply worker check.
+See [subscription errors](#subscription_errors) for disabled subscriptions.
 
-**Detail:** `enabled`, `worker_running`, `lag_seconds` (when a worker reports), `latest_end_lsn`, `latest_end_time`.
+The [subscription alert identity and upgrade notes](#subscription_errors) also apply here.
+
+**Detail** includes `enabled`, `worker_running` and available timestamps and WAL positions.
+A timestamp warning includes the age in `lag_seconds` and the clock field in `lag_source`.
 
 **Recommended action:** Check the network path to the publisher, the publisher's walsender, `max_logical_replication_workers` and `max_worker_processes`, and the subscriber's log. Advisory only.
 
@@ -1399,7 +1497,7 @@ longer returns them.
 |----------|--------|-----------------|
 | <a id="wal_tuning"></a>`wal_tuning` | LLM advisor | WAL and checkpoint settings, such as `max_wal_size` when checkpoints are forced. |
 | <a id="connection_tuning"></a>`connection_tuning` | LLM advisor | Connection capacity and churn: `max_connections` (never below the window's peak of total backends + reserved slots + 10), `idle_in_transaction_session_timeout` for this database only (`ALTER DATABASE`, approval required), and pooler advice or observations as `info` rows without SQL. |
-| <a id="io_settings"></a>`io_settings` | Advisor (deterministic, PostgreSQL 18+) | `info`, no SQL: `effective_io_concurrency` or `maintenance_io_concurrency` set (source other than `default`) at or below its pre-18 default (1 and 10), which overrides PostgreSQL 18's new default of 16, or `io_method = sync` from a non-default source, which switches asynchronous I/O off. The detail carries `setting`, `value`, `source`, `scope` (`instance`, or `database` for a value set for this database alone), `pg_major`, the documented `doc_note` and, for the concurrency settings, `pre18_default` and `pg18_default`. Makes no model call; never before PostgreSQL 18 or on an unknown version. In fleet mode instance-wide values are reported by the database that owns the instance settings, per-database values by their database. |
+| <a id="io_settings"></a>`io_settings` | Advisor | [I/O evidence](#io-evidence). Advice only. |
 | <a id="query_rewrite"></a>`query_rewrite` | LLM advisor | Rewrites for the slowest queries. Text only, always advisory. |
 | <a id="bloat_remediation"></a>`bloat_remediation` | LLM advisor | Options for removing table and index bloat. |
 | <a id="memory_tuning"></a><a id="vacuum_tuning"></a>`memory_tuning`, `vacuum_tuning` | Tuning agent | Memory and autovacuum configuration changes. A recommendation without SQL is dropped. |
@@ -1442,6 +1540,19 @@ Missing-index advice also works without an LLM. When the tuning agent is inactiv
 
 ---
 
+### I/O evidence
+
+The advisor names unusually low concurrency overrides and an explicitly synchronous
+I/O method on PostgreSQL 18 and later. On 19 it also flags a worker minimum that the
+maximum prevents the pool from reaching. The finding names both limits and their
+sources. Check which setting was intentional before changing either. See the
+[I/O setting guide](configuration.md#io-settings-on-postgresql-18-and-19).
+
+The detail records `setting`, `value`, `source`, `scope`, `pg_major` and `doc_note`.
+Concurrency findings include `pre18_default` and `pg18_default`. Worker conflicts
+include `io_method`, `io_max_workers` and `max_source`. In a fleet the instance
+owner reports shared settings. Each database reports its own overrides.
+
 ## Tier 2 -- Configuration Advisor
 
 With an LLM configured, the advisor proposes `wal_tuning`, `connection_tuning`,
@@ -1454,7 +1565,7 @@ finding against the latest snapshot, deterministically.
 | `wal_tuning`, `connection_tuning` | the live `pg_settings` value equals the recommended value (from the `ALTER SYSTEM`, the managed `ALTER DATABASE`, or the managed-change intent; units normalized). A setting pending a restart is not live yet |
 | `query_rewrite` | the query has been absent from `pg_stat_statements` for 3 consecutive cycles (a stats reset or an unreadable query list does not count) |
 | `bloat_remediation` | the table has been under 10% dead tuples (or under 1,000 rows) for 2 consecutive cycles |
-| `io_settings` | the next cycle no longer sees the carried-over value (it re-runs every cycle on the latest `pg_settings`; skipped, and kept open, while the server version is unknown or the snapshot has no settings) |
+| `io_settings` | A fresh, complete settings check no longer finds the issue. |
 | <a id="advisor_degraded"></a>`advisor_degraded` | the LLM is enabled again, or the advisor is disabled on purpose |
 
 A `connection_tuning` `info` row without SQL (pooler advice or an observation) has no
@@ -1519,7 +1630,7 @@ and config keys are in the [generated catalog](generated/finding-catalog.md).
 | <a id="incident"></a><a id="incident_open"></a><a id="incident_resolved"></a>`incident` | RCA | Incident-class rows; `incident_open` and `incident_resolved` mark an incident's state. |
 | <a id="migration_safety"></a>`migration_safety` | Migration advisor | A migration safety rule's finding on a DDL statement. |
 | <a id="plan_proposal"></a>`plan_proposal` | Change plan | An approved step cites a stored evidence pack. Only its plan can start the operation. |
-| <a id="upgrade_readiness"></a>`upgrade_readiness` | Upgrade readiness | A major-version upgrade check (U1-U7) that does not pass; see [Upgrade Readiness](#upgrade-readiness). |
+| <a id="upgrade_readiness"></a>`upgrade_readiness` | Upgrade | [Risks](#upgrade-readiness) |
 | <a id="post_upgrade"></a>`post_upgrade` | Upgrade readiness | A step of the plan pg_sage proposes after a major version upgrade: an `ANALYZE` of a table, or a `REINDEX INDEX CONCURRENTLY` of an index whose collation version changed; see [After the upgrade](#after-the-upgrade). |
 | <a id="post_upgrade_review"></a>`post_upgrade_review` | Upgrade readiness | Operator checks outside the [post-upgrade plan](#after-the-upgrade). No action is authorized. |
 | <a id="test_fixture_cleanup"></a>`test_fixture_cleanup` | Facts | A confirmed test-fixture fact's cleanup batch for an operator to review. pg_sage never drops a schema itself. |
@@ -1594,13 +1705,78 @@ finding resolves.
 | U2 | Installed extensions (not plpgsql) against `pg_available_extension_versions` on `target_database` | `block` when the target lacks one, `warn` when it lacks the installed version, `unknown` with the installed list when no `target_database` (a fleet member already at the target major) is named. |
 | U3 | This database's logical slots and subscriptions (`subconninfo` is never read) | `block` for `pg_upgrade` from below 17 with slots (they disappear); `warn` for subscriptions from below 17 and for `blue_green`/`logical`; `pass` for `pg_upgrade` from 17+. |
 | U4 | `data_checksums` | `block` when off and the target is 18+ via `pg_upgrade`: initialise with `initdb --no-data-checksums`, or run `pg_checksums --enable` offline first. |
-| U5 | `datcollversion` against `pg_database_collation_actual_version` (PG15+), ICU `collversion` against `pg_collation_actual_version`, and for an 18+ target on a non-libc database the GIN/GiST indexes on tsvector expressions or with `gin_trgm_ops`/`gist_trgm_ops` | `warn`: reindex them after the upgrade. Arms that do not apply are listed in `skipped` with the reason. |
-| U6 | Non-default settings (`pg_settings.source`, which managed providers expose) removed or renamed between the source and target: `stats_temp_directory` (15), `force_parallel_mode`, `vacuum_defer_cleanup_age`, `promote_trigger_file` (16), `old_snapshot_threshold`, `db_user_namespace` (17) | `warn`. |
+| U5 | [Collation and text](#collation-and-text) | Review version gaps and changed search behavior. |
+| U6 | [Settings affected by the upgrade](#upgrade-settings) | `block` or `warn` for risks. |
 | U7 | The provider's dated support table: the community end of life for `self-managed`, the RDS and Aurora standard-support calendars for `rds` and `aurora`; each row names its source URL and read date | `block` when the target is already out of support, `warn` when it leaves support within a year, `unknown` for a provider or major without a dated row, never `pass`. |
 
-A check that cannot read (for example permission denied) is `unknown` with
-its SQLSTATE; the other checks still run. All reads run in one read-only
-REPEATABLE READ transaction under a statement timeout.
+A failed read can leave a check `unknown`. Look for the SQLSTATE when available.
+An incomplete check can still report confirmed risks. The other checks continue.
+All reads run in one read-only REPEATABLE READ transaction under a statement timeout.
+
+### Collation and text
+
+U5 compares the database collation version on PostgreSQL 15+ and named ICU
+versions with the local library. For physical upgrades to 19 it also checks
+eligible named libc collations. Verify missing versions. Rebuild affected objects
+before recording a new version. PostgreSQL 14 has no database version field.
+See `skipped` for the limits of the scan.
+
+Search behavior can change on the way to 18 and again on the way to 19.
+Compare full-text, trigram and phonetic results on the upgraded copy. Review
+stored values and partition routing as well as affected indexes. Rebuilding
+an index cannot correct the text stored in a column. Check indirect dependencies
+and application-maintained text separately.
+
+For a physical move from self-managed 14–18 to 19, run
+[`upgrade-copy --runbook`](cli.md#include-the-rehearsal-plan) on the isolated copy.
+Its checksum check chooses a matching option for a fresh target. It cannot
+confirm how an existing target was initialized. Resolve U4 independently.
+
+### Upgrade settings
+
+U6 checks settings affected by the versions you cross. These include
+`stats_temp_directory` (15), `force_parallel_mode`, `vacuum_defer_cleanup_age` and
+`promote_trigger_file` (16), `old_snapshot_threshold` and `db_user_namespace` (17),
+and `io_workers` and `escape_string_warning` (19). A stored
+`standard_conforming_strings = off` can also stop a restore on 19.
+Review startup settings before copying them even when the restore can proceed.
+U6 shows which settings to fix and which sources it could not read.
+
+`pg_upgrade` moves every database. A default in another database can stop the
+restore even after a successful `pg_upgrade --check`. When upgrading 14–18 to 19 by
+`pg_upgrade` (the default), the report and the brief also include `cluster_settings`.
+The seven local checks keep their original identifiers. The daily review uses
+separate identifiers for `cluster_settings` and `pg19_objects`. Fixing a local
+setting clears that part of U6 even if another database still blocks the upgrade.
+
+- `status: block` means an incompatible default was found in another database. Fix
+  it before upgrading. `total` counts incompatible defaults, and `rows` groups them
+  by setting name with a count for each. One database can have several defaults.
+- `defaults_complete` says whether the check finished reading other databases'
+  defaults. Routines need a separate check in each database. The live check can
+  read them only in the connected database. For example, 1 of 3 means two
+  databases still need routine checks. Check each database on a full copy.
+- `incomplete: true` means some checks remain, even if a blocker is already known.
+  Without a confirmed blocker, incomplete coverage gives `status: unknown`.
+  A missing section in an older plan also leaves coverage unverified.
+- `status: pass` covers only these settings. Check U1–U7 in each source database
+  and rehearse the whole upgrade on a copy before scheduling the outage.
+
+### Objects that block PostgreSQL 19
+
+For a physical upgrade from 14–18 to 19, check `pg19_objects` alongside U1–U7.
+It can flag a restore failure even after a successful `pg_upgrade --check`.
+
+- In **each database**, look for existing casts between `uuid` and `bytea` in
+  either direction and persistent GiST keys using the `btree_gist` classes for
+  `inet` or `cidr`. A native `inet_ops` key can remain. Test replacements on a copy.
+- For the **whole server**, check databases using `MULE_INTERNAL` and database or
+  tablespace names with a carriage return or line feed. Look up each reported OID
+  in the source catalog before planning the repair.
+
+The report samples up to 50 objects. A confirmed blocker can coexist with
+incomplete reads. Repeat every incomplete check, even after fixing the listed
+objects. The checks do not change the database or perform a switchover.
 
 ### Upgrade brief
 
@@ -1611,7 +1787,9 @@ community major pg_sage knows. The brief has:
 
 | Section | What it says |
 |---------|--------------|
-| `blockers` | Every check that blocks, plus `hypopg` on Azure for an in-place upgrade (Azure's precheck refuses it). `summary` is `no blockers found` when there are none; `unknown_checks` names checks that could not tell. |
+| `blockers` | Confirmed issues in `items` and incomplete checks in `unknown_checks`. |
+| `cluster_settings` | [Settings across the server](#upgrade-settings) for `pg_upgrade` to 19. |
+| `pg19_objects` | [Object conflicts](#objects-that-block-postgresql-19) on the same path. |
 | `extension_path` | Each installed extension with the versions `target_database` offers and its path (carried, `ALTER EXTENSION ... UPDATE` after, or not offered), or `unknown` without a member at the target major. |
 | `slot_plan` | Each logical slot (with its consumer from a confirmed `slot_consumer` fact) and subscription, with its step: from below 17 via `pg_upgrade`, "drop and recreate after, consumer re-snapshots" or use blue/green. |
 | `collation_reindex` | Indexes on collations whose recorded version changed, and the U5 indexes an 18+ target folds case differently for, each a future `reindex_concurrently` step. |
@@ -1619,7 +1797,11 @@ community major pg_sage knows. The brief has:
 | `cost_of_waiting` | On RDS, Aurora and Azure: months in extended support x vCPUs x 730 h x your `cost.rates[].extended_support_per_vcpu_hour` ([Configuration](configuration.md)), else `unpriced`; `not_applicable` elsewhere. `dba_hours` is always an estimate range with its formula. |
 | `checklist` | Ordered steps: resolve blockers, extension path, reindex plan, slot plan, rehearsal, the operator's cutover, post-upgrade steps. |
 
-A section whose read fails is `unknown` with its SQLSTATE. The brief only reads
+On Azure, the blockers include `hypopg` for an in-place upgrade because Azure's
+precheck refuses it. A check can appear in both lists when more work remains.
+For example, a default can block the upgrade while routine checks are incomplete.
+
+Check each section for read failures and partial results. The brief only reads
 the monitored database; pg_sage keeps it in `sage.upgrade_briefs` only when it
 changed (`stored`, `brief_id`, and `stored_at`, the brief's age), so a resolved
 blocker adds a row and keeps the old one. `query_time_share` is not part of that
@@ -1841,7 +2023,7 @@ its `total`.
 
 The runway monitor keys the cluster by `pg_control_system()`'s system
 identifier and the postmaster start time, which the WAL runway probe
-already reads (no new SQL; PostgreSQL 14-18 and managed providers alike).
+already reads (no new SQL; PostgreSQL 14-19 and managed providers alike).
 A restored clone shares the identifier but not the start, so it is its own
 cluster. Without the identifier (the grant above is missing) each database
 reports its cluster runways itself, logged once; the forecasts then also

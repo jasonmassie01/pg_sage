@@ -27,11 +27,26 @@ export function StatusStrip(props) {
   </>
 }
 
+function FleetCount({ rows }) {
+  const affected = new Set()
+  const urgent = new Set()
+  for (const row of rows) {
+    if (reportable.has(row.state)) affected.add(row.name)
+    if (red.has(row.state)) urgent.add(row.name)
+  }
+  if (affected.size < 2) return null
+  return <p className="text-sm font-medium">
+    {affected.size} databases need attention · {urgent.size} urgent
+  </p>
+}
+
 function DatabaseStatus({ database, data, error, home, tag }) {
   const list = data?.home?.databases
   if (error || tag || !Array.isArray(list)) return null
   const valid = list.filter(row => row?.sentence && !aliasProblem(row.name))
-  const selected = valid.find(row => database === 'all' || row.name === database)
+  const selected = database === 'all'
+    ? valid.find(row => red.has(row.state)) || valid.find(row => reportable.has(row.state))
+    : valid.find(row => row.name === database)
   const other = database !== 'all' && valid.find(row => row !== selected && red.has(row.state))
   if (!selected || (!other && !reportable.has(selected.state))) return null
   if (!home && !other && !red.has(selected.state)) return null
@@ -39,6 +54,7 @@ function DatabaseStatus({ database, data, error, home, tag }) {
   const show = urgent || home && reportable.has(selected.state)
   return <aside aria-label="Database status" className="mb-3 rounded border px-3 py-2 space-y-2"
     style={{ borderColor: urgent ? 'var(--red)' : 'var(--border)' }}>
+    {database === 'all' && <FleetCount rows={valid} />}
     {show && <div className="flex flex-wrap gap-x-4 gap-y-1 items-center">
       <strong role={urgent ? 'alert' : 'status'}>{selected.sentence}</strong>
       {selected.last_check && <span className="text-sm">

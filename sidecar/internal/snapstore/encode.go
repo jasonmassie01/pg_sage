@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -90,11 +89,11 @@ type catalog struct {
 	pos    map[string]int
 	items  []map[string]json.RawMessage
 	object bool
-	// raw is each element's text and byText its elements by text hash, so
-	// the next document's parse can reuse identical elements
-	// (parse_reuse.go).
+	// raw slices share the immutable input. byText hints at a prior
+	// position. Only exact bytes permit reuse (parse_reuse.go).
+	input  []byte
 	raw    []json.RawMessage
-	byText map[uint64][]int
+	byText map[uint64]int
 }
 
 // parseDocument parses a category document for delta encoding: a keyed
@@ -189,27 +188,31 @@ func encodeDelta(base, cur *catalog) ([]byte, error) {
 	if base.object != cur.object {
 		return nil, fmt.Errorf("%w: object and list documents mixed", errNotEncodable)
 	}
-	fields := changedFields(base, cur)
-	d := delta{W: cur.object, N: len(cur.items), G: globalIncrements(base, cur, fields)}
+	if base == cur {
+		return json.Marshal(delta{W: cur.object, N: len(cur.items)})
+	}
+	pairs, err := pairUp(base, cur)
+	if err != nil {
+		return nil, err
+	}
+	d := delta{W: cur.object, N: len(cur.items), G: globalIncrements(base, pairs)}
 	order := make([]int, 0, len(cur.items))
-	for i, k := range cur.keys {
-		bi, ok := base.pos[k]
-		if !ok {
+	next := 0 // pairs are in cur's order
+	for i, item := range cur.items {
+		if next == len(pairs) || pairs[next].cur != i {
 			order = append(order, len(base.items)+len(d.A))
-			d.A = append(d.A, cur.items[i])
+			d.A = append(d.A, item)
 			continue
 		}
-		order = append(order, bi)
-		if fields != nil && (len(fields) == 0 ||
-			(len(d.G) == 0 && bytes.Equal(base.raw[bi], cur.raw[i]))) {
+		p := pairs[next]
+		next++
+		order = append(order, p.base)
+		if len(p.changes) == 0 && len(d.G) == 0 {
 			continue
 		}
-		values, incs, err := patchFor(base.items[bi], cur.items[i], d.G, fields)
-		if err != nil {
-			return nil, fmt.Errorf("element %q: %w", k, err)
-		}
-		d.U = addPatch(d.U, bi, values)
-		d.I = addPatch(d.I, bi, incs)
+		values, incs := patchFor(p, base.items[p.base], d.G)
+		d.U = addPatch(d.U, p.base, values)
+		d.I = addPatch(d.I, p.base, incs)
 	}
 	if increasing(order) {
 		for bi, k := range base.keys {
@@ -233,41 +236,6 @@ func addPatch(m map[string]map[string]json.RawMessage, bi int,
 	}
 	m[strconv.Itoa(bi)] = patch
 	return m
-}
-
-// patchFor returns the fields of cur that differ from base once the
-// global increments g are applied: integer fields as increments, every
-// other field as its value.
-func patchFor(base, cur, g map[string]json.RawMessage, fields fieldSubset) (
-	values, incs map[string]json.RawMessage, err error) {
-	var lost []string
-	if fields == nil {
-		for f := range base {
-			if _, ok := cur[f]; !ok {
-				lost = append(lost, f)
-			}
-		}
-	}
-	if len(lost) > 0 {
-		sort.Strings(lost)
-		return nil, nil, fmt.Errorf("%w: fields removed: %s", errNotEncodable,
-			strings.Join(lost, ", "))
-	}
-	fields.visit(cur, func(f string, v json.RawMessage) {
-		b, had := base[f]
-		if had && g[f] != nil && isPlainInteger(b) {
-			b = add(b, g[f])
-		}
-		if had && bytes.Equal(b, v) {
-			return
-		}
-		if inc, ok := increment(b, v); had && ok {
-			incs = setField(incs, f, inc)
-			return
-		}
-		values = setField(values, f, v)
-	})
-	return values, incs, nil
 }
 
 // setField sets m[f], making m on first use: most elements change nothing.

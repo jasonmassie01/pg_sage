@@ -91,8 +91,7 @@ var analyzerEntries = []Category{
 		"A subscription whose apply or sync workers keep failing, or that is disabled "+
 			"after errors."),
 	a("subscription_lag", sevW, k("analyzer.subscription_lag_minutes"), nil,
-		"An enabled subscription that has not reported to its publisher recently, "+
-			"or has no apply worker."),
+		"An enabled subscription with an old message timestamp or a missing apply worker."),
 	a("cdc_consumer_stalled", sevW, k("analyzer.cdc_stall_minutes"), nil,
 		"An active logical slot whose confirmed_flush_lsn stood still while WAL "+
 			"advanced."),

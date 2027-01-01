@@ -230,31 +230,61 @@ func writeFacts(p *packetBuilder, confirmed []facts.Fact, now time.Time, tables 
 }
 
 // packetSettings are the configuration values the agent may tune or must
-// reason about. The PostgreSQL 18 I/O settings are context only: absent
-// before 18 (io_method, io_workers) and never executable (market-15).
+// reason about. Worker and logging limits are read-only context.
 var packetSettings = []string{"work_mem", "hash_mem_multiplier", "maintenance_work_mem",
 	"shared_buffers", "effective_cache_size", "random_page_cost", "max_connections",
 	"default_statistics_target", "effective_io_concurrency", "maintenance_io_concurrency",
-	"io_method", "io_workers", "autovacuum_vacuum_scale_factor",
+	"io_method", "io_workers", "io_min_workers", "io_max_workers",
+	"autovacuum_vacuum_scale_factor",
 	"autovacuum_vacuum_threshold", "autovacuum_vacuum_cost_delay",
-	"autovacuum_vacuum_cost_limit", "autovacuum_max_workers", "autovacuum_naptime"}
+	"autovacuum_vacuum_cost_limit", "autovacuum_max_workers", "autovacuum_naptime",
+	"log_autovacuum_min_duration", "log_autoanalyze_min_duration"}
 
 func writeSettings(p *packetBuilder, cur *collector.Snapshot) {
-	if cur == nil || cur.ConfigData == nil {
+	if cur == nil || cur.ConfigData == nil || !cur.Available("config_data") {
 		return
 	}
 	first := true
+	major := cur.ConfigData.SettingsMajor()
 	for _, name := range packetSettings {
-		for _, s := range cur.ConfigData.PGSettings {
-			if s.Name != name {
-				continue
-			}
-			if first {
-				p.line("Settings:")
-				first = false
-			}
-			p.line("   %s = %s%s (source %s, context %s)", s.Name, s.Setting, s.Unit,
-				s.Source, s.Context)
+		s, ok := packetSetting(cur.ConfigData, name, major)
+		if !ok {
+			continue
+		}
+		if first {
+			p.line("Settings:")
+			first = false
+		}
+		p.line("   %s = %s%s (source %s, context %s)", s.Name, s.Setting, s.Unit,
+			s.Source, s.Context)
+	}
+}
+
+// Legacy snapshots had no version row, but carried the PG18 worker count.
+// Never infer the new names or log semantics from the absence of an old row.
+func packetSetting(cd *collector.ConfigSnapshot, name string, major int,
+) (collector.PGSetting, bool) {
+	switch name {
+	case "io_method", "io_workers", "effective_io_concurrency", "maintenance_io_concurrency":
+		if major == 0 && cd.LegacyIOSettings() {
+			major = 18
+		}
+		if major < 14 || major > 19 || name == "io_method" && major < 18 {
+			return collector.PGSetting{}, false
+		}
+		if name != "io_workers" {
+			return cd.ObservedIO(name)
+		}
+		fallthrough
+	case "io_min_workers", "io_max_workers", "log_autovacuum_min_duration",
+		"log_autoanalyze_min_duration":
+		row, _, ok := cd.AdvisoryLimit(name, major)
+		return row, ok
+	}
+	for _, s := range cd.PGSettings {
+		if s.Name == name {
+			return s, true
 		}
 	}
+	return collector.PGSetting{}, false
 }

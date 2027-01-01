@@ -11,7 +11,20 @@ import (
 // lifecycle changes. Reads remain available while a mutation prepares a new
 // runtime, but no other lifecycle writer can change instance identity.
 type LifecycleMutation struct {
-	manager *DatabaseManager
+	manager     *DatabaseManager
+	deferAlerts bool
+}
+
+// DeferAlerts reserves the handoff for a multi-owner configuration change.
+// Its reversible steps and rollback leave the serving generation in charge.
+func (op *LifecycleMutation) DeferAlerts() { op.deferAlerts = true }
+
+func (op *LifecycleMutation) publishAlerts(previous, next *DatabaseInstance) {
+	if op.deferAlerts || previous == next {
+		return
+	}
+	previous.RetireAlerts()
+	op.manager.ActivateAlerts(next)
 }
 
 // WithLifecycle serializes managed runtime publication. The callback must not
@@ -74,6 +87,7 @@ func (op *LifecycleMutation) PublishReplacement(
 	if err != nil {
 		return err
 	}
+	op.publishAlerts(old, candidate)
 	m.persistInheritedStops(pending)
 	return nil
 }
@@ -112,6 +126,7 @@ func (op *LifecycleMutation) PublishRegistration(
 	m.instances[inst.Name] = inst
 	pending := m.applyFleetLatchLocked(inst, false)
 	m.mu.Unlock()
+	op.publishAlerts(nil, inst)
 	m.persistInheritedStops(pending)
 	return nil
 }
@@ -145,6 +160,9 @@ func (op *LifecycleMutation) DetachInstance(
 			continue
 		}
 		delete(m.instances, name)
+		if !op.deferAlerts {
+			expected.RetireAlerts()
+		}
 		if m.primaryName == name {
 			m.primaryName = m.firstConnectedNameLocked()
 		}

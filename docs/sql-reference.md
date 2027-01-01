@@ -56,7 +56,7 @@ as `wait_event_type` `CPU` and an empty `wait_event`. It holds no query text and
 and leaves out pg_sage's own sessions. An idle database stores an empty list; a cycle that
 could not read it stores no row (unknown, not zero). It is sampled each collector cycle,
 not active session history, and it follows the snapshot retention. Wait event names
-differ across PostgreSQL 14 to 18 and are kept as plain strings. On managed services the
+differ across PostgreSQL 14 to 19 and are kept as plain strings. On managed services the
 monitoring role needs `pg_monitor` to see other sessions' wait events. The workload
 explorer reads it through `GET /api/v1/wait-load?database=<name>&since=&until=`, which
 also names a preferred provider breakdown when one exists, in this order: Performance

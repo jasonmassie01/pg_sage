@@ -304,6 +304,7 @@ func TestAdmit_RejectionMemoryWithRealHypoPG(t *testing.T) {
 	defer cancel()
 	snap := claimsSnapshot()
 	dayOfQueries(t, pool, snap, 910001)
+	modelFixtureScans(t, pool, snap)
 	tc, ok, err := o.TableContext(ctx, snap, "rejmem_it.claims")
 	if err != nil || !ok || len(tc.Queries) != 1 {
 		t.Fatalf("context = %+v ok=%t err=%v", tc, ok, err)

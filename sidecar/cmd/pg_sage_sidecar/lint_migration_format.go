@@ -27,8 +27,7 @@ func writeLintReport(w io.Writer, format, file string, rep migration.Report) err
 	}{File: file, Report: rep})
 }
 
-// lintFinding is one line of output: a hazard, or a statement that is
-// unrecognized.
+// One finding per hazard or statement-level reason for review.
 type lintFinding struct {
 	rule, verdict, message string
 	line                   int
@@ -38,9 +37,29 @@ func lintFindings(rep migration.Report) []lintFinding {
 	var out []lintFinding
 	for _, st := range rep.Statements {
 		line := max(st.Line, 1)
+		var waitWarning string
+		for _, a := range st.Annotations {
+			msg := strings.TrimSpace(a.Description + " " + a.SafeAlternative)
+			if a.RuleID == "ddl_missing_lock_timeout" {
+				waitWarning = " [" + a.RuleID + "] " + msg
+				continue
+			}
+			if a.Table != "" {
+				msg = "On " + a.Table + ", " + msg
+			}
+			out = append(out, lintFinding{a.RuleID, migration.VerdictSafe, msg, line})
+		}
 		for _, h := range st.Hazards {
 			msg := fmt.Sprintf("%s: %s (lock %s, table %s, size %s, risk %.2f).",
 				h.Verdict, h.Description, h.LockLevel, h.Table, h.Size, h.RiskScore)
+			// The wait limit applies once per statement and carries no separate score.
+			if h.LockLevel == "ACCESS EXCLUSIVE" && waitWarning != "" {
+				msg += waitWarning
+				waitWarning = ""
+			}
+			if st.Note != "" && st.Status == migration.StatementKnown {
+				msg += " " + st.Note
+			}
 			if h.SafeAlternative != "" {
 				msg += " Safer: " + h.SafeAlternative + "."
 			}
@@ -52,7 +71,20 @@ func lintFindings(rep migration.Report) []lintFinding {
 		if st.Status == migration.StatementUnrecognized {
 			out = append(out, lintFinding{"unrecognized_statement", migration.VerdictReview,
 				"review: " + st.Note, line})
+		} else if len(st.Hazards) == 0 && st.Verdict != migration.VerdictSafe {
+			out = append(out, lintFinding{"statement_review", st.Verdict, st.Note, line})
 		}
+	}
+	return withInputWarning(out, rep)
+}
+
+func withInputWarning(out []lintFinding, rep migration.Report) []lintFinding {
+	warning := rep.InputWarning
+	if warning == "" && len(out) == 0 && rep.Verdict == migration.VerdictReview {
+		warning = strings.Join(rep.Notes, " ")
+	}
+	if warning != "" {
+		out = append(out, lintFinding{"migration_review", migration.VerdictReview, warning, 1})
 	}
 	return out
 }

@@ -51,6 +51,7 @@ func ruleTableBloat(
 
 	minRows := int64(cfg.Analyzer.TableBloatMinRows)
 	saturated := ioSaturated(current)
+	logging := maintenanceLogging(current, false)
 
 	for _, t := range current.Tables {
 		total := t.DeadShareBase()
@@ -66,6 +67,7 @@ func ruleTableBloat(
 		}
 
 		finding := tableBloatFinding(current, t, deadRatio, saturated)
+		finding.Recommendation += logging.guidance(t)
 		if saturated {
 			finding.Detail["deferred_reason"] = "io_saturated"
 		} else {

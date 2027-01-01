@@ -151,9 +151,21 @@ func TestCurrentMajorFailedProbeDoesNotHideIdentityBlocker(t *testing.T) {
 	if n := countRows(t, d, "SELECT count(*) FROM public.messages"); n != 0 {
 		t.Fatalf("read-only probe left %d rows", n)
 	}
-	got, err := runOne(d.ctx, tx, checks()[2], in)
-	if err != nil || got.ID != "U3" || got.Status != Pass || got.Total != 0 ||
-		got.Rows == nil || len(got.Rows) != 0 {
-		t.Fatalf("expected no slots or subscriptions, got %+v, error %v", got, err)
+	// U3 also checks publisher capacity for a new subscription. Do not
+	// inherit a nondeterministic method from the U1 loop.
+	for _, method := range []string{PGUpgrade, Logical, BlueGreen} {
+		in.target.Method = method
+		got, err := runOne(d.ctx, tx, checks()[2], in)
+		if err != nil || got.ID != "U3" || got.Total != 0 || got.Rows == nil || len(got.Rows) != 0 {
+			t.Fatalf("%s: expected no slots or subscriptions, got %+v, error %v", method, got, err)
+		}
+		if method == PGUpgrade {
+			if got.Status != Pass || got.Incomplete {
+				t.Fatalf("empty physical transfer: %+v", got)
+			}
+		} else if !got.Incomplete || got.Status == Pass ||
+			!strings.Contains(got.Reason, "destination subscriber") {
+			t.Fatalf("%s: missing destination capacity check: %+v", method, got)
+		}
 	}
 }

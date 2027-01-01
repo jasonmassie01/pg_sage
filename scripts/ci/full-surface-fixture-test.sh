@@ -35,12 +35,14 @@ free="pgsage_e2e_fixture_test_$$_free"
 
 expect 2 'usage: .*full-surface-fixture.sh <pg-major>' "missing PG major" -- \
   bash "$script"
-expect 2 'PostgreSQL major must be one of 14 15 16 17 18' "non-numeric PG major" -- \
+expect 2 'PostgreSQL major must be one of 14 15 16 17 18 19' "non-numeric PG major" -- \
   PG_SAGE_E2E_PG_CONTAINER="$free" bash "$script" seventeen
 expect 2 'PostgreSQL major must be one of' "PG major below range (13)" -- \
   PG_SAGE_E2E_PG_CONTAINER="$free" bash "$script" 13
-expect 2 'PostgreSQL major must be one of' "PG major above range (19)" -- \
-  PG_SAGE_E2E_PG_CONTAINER="$free" bash "$script" 19
+expect 2 'PostgreSQL major must be one of' "PG major above range (20)" -- \
+  PG_SAGE_E2E_PG_CONTAINER="$free" bash "$script" 20
+expect 2 'PG_SAGE_E2E_IMAGE.*local image ID' "no default PG19 mirror" -- \
+  PG_SAGE_E2E_IMAGE= PG_SAGE_E2E_PG_CONTAINER="$free" bash "$script" 19
 expect 2 'usage:' "extra argument" -- \
   PG_SAGE_E2E_PG_CONTAINER="$free" bash "$script" 17 18
 expect 2 'PG_SAGE_E2E_API_PORT must be a TCP port' "non-numeric API port" -- \
@@ -59,7 +61,7 @@ expect 1 'keyless needs PG_SAGE_ADMIN_PASS' "keyless without the fixture's admin
   PG_SAGE_ADMIN_PASS= bash "$script" keyless
 expect 0 'dry run: inputs valid' "lowest PG major (14)" -- \
   PG_SAGE_E2E_PG_CONTAINER="$free" bash "$script" 14
-expect 0 'dry run: inputs valid' "highest PG major (18)" -- \
+expect 0 'dry run: inputs valid' "highest mirrored PG major (18)" -- \
   PG_SAGE_E2E_PG_CONTAINER="$free" PG_SAGE_E2E_PG_PORT=65535 bash "$script" 18
 
 if [[ $# -ge 1 ]]; then

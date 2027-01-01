@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/pganalyze/pg_query_go/v18"
 )
 
 // Available reports whether parse-tree validation is compiled in.
@@ -15,7 +15,7 @@ func Available() bool { return true }
 // Check parses sql and accepts exactly one statement of an executor
 // statement kind whose structure matches that kind's rules.
 func Check(sql string, rules Rules) error {
-	result, err := pg_query.Parse(sql)
+	result, err := pg_query.Parse(sql, pg_query.ParseDefault)
 	if err != nil {
 		return reject("parse error: %v", err)
 	}

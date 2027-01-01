@@ -47,6 +47,7 @@ type AlertFinding struct {
 	ObjectIdentifier string    `json:"object_identifier"`
 	OccurrenceCount  int       `json:"occurrence_count"`
 	Recommendation   string    `json:"recommendation"`
+	Resolution       string    `json:"resolution,omitempty"`
 	FirstSeen        time.Time `json:"first_seen"`
 	LastSeen         time.Time `json:"last_seen"`
 }
@@ -54,6 +55,7 @@ type AlertFinding struct {
 // ManagerConfig holds alerting configuration passed from the caller.
 type ManagerConfig struct {
 	CheckIntervalSeconds int
+	SubscriptionCadence  time.Duration
 	CooldownMinutes      int
 	// RepeatMinutes is alerting.repeat_minutes; a missing severity takes
 	// its default (alerting-07).

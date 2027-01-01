@@ -104,14 +104,14 @@ func systemStatsFallback(versionNum int, err error) string {
 func (c *Collector) scanSystemStats(ctx context.Context, sql string) (SystemStats, error) {
 	var s SystemStats
 	var ratio *float64
-	var ckptEpoch *time.Time
+	var ckptEpoch, relationEpoch *time.Time
 	err := c.catalogQueryRow(ctx, sql).Scan(
 		&s.ActiveBackends, &s.IdleInTransaction,
 		&s.TotalBackends, &s.MaxConnections,
 		&ratio, &s.Deadlocks,
 		&s.BlkReadTime, &s.BlkWriteTime,
 		&s.BlksHit, &s.BlksRead, &s.XactCommit, &s.XactRollback, &s.TempBytes, &s.Sessions,
-		&s.IdleInTxMaxSeconds,
+		&relationEpoch, &s.IdleInTxMaxSeconds,
 		&s.TotalCheckpoints, &s.CheckpointsTimed, &s.CheckpointsRequested,
 		&s.CheckpointsDone, &ckptEpoch, &s.ReservedConnections, &s.IsReplica,
 		&s.ClientBackends,
@@ -123,8 +123,8 @@ func (c *Collector) scanSystemStats(ctx context.Context, sql string) (SystemStat
 	if ratio != nil {
 		s.CacheHitRatio = *ratio
 	}
-	if err == nil {
-		s.RelationStatsEpoch = c.collectRelationStatsEpoch(ctx)
+	if err == nil && relationEpoch != nil {
+		s.RelationStatsEpoch = relationEpoch.UTC()
 	}
 	return s, err
 }

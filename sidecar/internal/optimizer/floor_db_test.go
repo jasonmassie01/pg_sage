@@ -69,6 +69,7 @@ func TestFloor_HypoPGAdmitsTheCustomerIndex(t *testing.T) {
 	floor := NewFloor(floorOptimizer(pool), noopLog2)
 	snap := floorSnapshot()
 	dayOfQueries(t, pool, snap, 11)
+	modelFixtureScans(t, pool, snap)
 	res := floor.Run(context.Background(), snap, []string{"public.orders"}, nil)
 	if !res.Ran || len(res.Incomplete) != 0 {
 		t.Fatalf("result = %+v", res)

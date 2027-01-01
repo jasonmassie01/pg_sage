@@ -2,7 +2,6 @@ package migration
 
 import (
 	"regexp"
-	"strings"
 
 	"github.com/pg-sage/sidecar/internal/sqlident"
 )
@@ -33,7 +32,7 @@ func newClassification(r ruleDefinition, sql string) DDLClassification {
 // fillTarget copies the (schema, name) groups of re's first match into
 // c. Bare keywords (e.g. VACUUM FULL with no table) are ignored.
 func fillTarget(re *regexp.Regexp, sql string, c *DDLClassification) {
-	m := re.FindStringSubmatch(sql)
+	m := structuralMatch(re, sql)
 	if len(m) < 3 || !isColumnIdent(m[len(m)-1]) {
 		return
 	}
@@ -54,16 +53,19 @@ func fillTableFromAlter(sql string, c *DDLClassification) {
 	fillTarget(reAlterTable, sql, c)
 }
 
+// Reuse the same commands for log input and the server activity query.
+// Word boundaries use \b in Go and \y in PostgreSQL.
+const watchedDDL = `(ALTER|CREATE\s+(UNIQUE\s+)?INDEX|DROP|REINDEX|VACUUM|REFRESH|CLUSTER|` +
+	`CREATE\s+OR\s+REPLACE\s+((TEMP|TEMPORARY)\s+)?(RECURSIVE\s+)?VIEW|REPACK)`
+
+var ddlLead = regexp.MustCompile(`(?i)^` + watchedDDL + `\b`)
+
 // isDDLKeyword returns true if any statement in the (possibly
 // multi-statement, commented) SQL starts with a DDL keyword that the
 // migration advisor cares about.
 func isDDLKeyword(sql string) bool {
-	prefixes := []string{
-		"ALTER ", "CREATE INDEX", "CREATE UNIQUE INDEX", "DROP ",
-		"REINDEX", "VACUUM", "REFRESH ", "CLUSTER",
-	}
 	for _, stmt := range splitStatements(sanitizeDDL(sql)) {
-		if hasAnyPrefix(strings.ToUpper(stmt), prefixes) {
+		if ddlLead.MatchString(stmt) {
 			return true
 		}
 	}

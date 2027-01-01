@@ -10,6 +10,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/collector"
 	"github.com/pg-sage/sidecar/internal/config"
 	"github.com/pg-sage/sidecar/internal/optimizer"
+	"github.com/pg-sage/sidecar/internal/querystore"
 	"github.com/pg-sage/sidecar/internal/schema"
 	"github.com/pg-sage/sidecar/internal/testdb"
 )
@@ -64,18 +65,45 @@ func floorHistory(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-func floorCycleSnap() *collector.Snapshot {
-	now := time.Now().UTC()
-	return &collector.Snapshot{
-		CollectedAt: now, System: collector.SystemStats{RelationStatsEpoch: now.Add(-24 * time.Hour)},
+func floorCycleSnap(t *testing.T, pool *pgxpool.Pool) *collector.Snapshot {
+	t.Helper()
+	end := time.Now().UTC().Truncate(time.Hour)
+	snap := &collector.Snapshot{
+		CollectedAt: end, System: collector.SystemStats{RelationStatsEpoch: end.Add(-48 * time.Hour)},
 		Tables: []collector.TableStats{{SchemaName: "public", RelName: "orders",
-			NLiveTup: 50000, SeqScan: 21600, NTupIns: 50000}},
+			NLiveTup: 50000, SeqScan: 21600, SeqTupRead: 21600 * 50000, NTupIns: 50000}},
 		Indexes: []collector.IndexStats{{SchemaName: "public", RelName: "orders",
 			IndexRelName: "orders_pkey", IsUnique: true, IsPrimary: true, IsValid: true,
 			IndexDef: "CREATE UNIQUE INDEX orders_pkey ON public.orders USING btree (id)"}},
 		Queries: []collector.QueryStats{{QueryID: 11, Calls: 21600, MeanExecTime: 6,
 			TotalExecTime: 129600, Query: "SELECT id, total FROM orders WHERE customer_id = $1"}},
 	}
+	err := pool.QueryRow(t.Context(), `SELECT 'public.orders'::regclass::oid,
+		'public.orders_pkey'::regclass::oid`).Scan(&snap.Tables[0].RelID, &snap.Indexes[0].IndexRelID)
+	if err != nil {
+		t.Fatalf("read orders and primary key identities: %v", err)
+	}
+	return snap
+}
+
+// Model a read-only day after the initial load. The first query rollup can
+// include a pair that started before the first credited hour.
+func measuredFloorSnap(t *testing.T, pool *pgxpool.Pool) *collector.Snapshot {
+	t.Helper()
+	snap := floorCycleSnap(t, pool)
+	span := 24*time.Hour + querystore.AnchorLookback
+	start := &collector.Snapshot{
+		CollectedAt: snap.CollectedAt.Add(-span), System: snap.System,
+		Tables: []collector.TableStats{snap.Tables[0]}, Indexes: snap.Indexes,
+	}
+	start.Tables[0].SeqScan, start.Tables[0].SeqTupRead = 0, 0
+	start.ObserveRelations(nil)
+	snap.ObserveRelations(start)
+	delta, _, elapsed := snap.Tables[0].Activity(0)
+	if elapsed != span || delta.SeqScan != 21600 || delta.NTupIns != 0 {
+		t.Fatalf("expected only modeled scans over %v, got %v: %+v", span, elapsed, delta)
+	}
+	return snap
 }
 
 func floorCycleAnalyzer(pool *pgxpool.Pool) *Analyzer {
@@ -89,11 +117,11 @@ func floorCycleAnalyzer(pool *pgxpool.Pool) *Analyzer {
 	return a
 }
 
-func floorCycle(t *testing.T, a *Analyzer) []Finding {
+func floorCycle(t *testing.T, a *Analyzer, snap *collector.Snapshot) []Finding {
 	t.Helper()
 	a.eval = newCycleEval()
 	a.eval.seqHeavy = []string{"public.orders"}
-	return a.runProducers(context.Background(), floorCycleSnap(), nil)
+	return a.runProducers(context.Background(), snap, nil)
 }
 
 func openRows(t *testing.T, pool *pgxpool.Pool, ident string) (int, string) {
@@ -114,18 +142,33 @@ func TestIndexFloorDB_NoLLMRuntimeProposesTheVerifiedIndexOnce(t *testing.T) {
 	pool := floorPool(t)
 	a := floorCycleAnalyzer(pool)
 	ctx := context.Background()
-	if got := floorCycle(t, a); len(got) != 0 {
+	if got := floorCycle(t, a, measuredFloorSnap(t, pool)); len(got) != 0 {
 		t.Fatalf("approved on hypothetical cost without history: %v", got)
 	}
 	floorHistory(t, pool)
+	held := floorCycle(t, a, floorCycleSnap(t, pool))
+	if len(held) != 1 || held[0].ObjectIdentifier != customerID {
+		t.Fatalf("missing opening counters: expected the customer index for review, got %+v", held)
+	}
+	d := held[0].Detail
+	w, _ := d["worth"].(*optimizer.Worth)
+	if d["what_if_verdict"] != optimizer.WhatIfUnverified || d["hypopg_validated"] != false ||
+		d["what_if_measured"] != 1 || w == nil || w.HoursSeen != 24 || w.WriteMsPerDay != -1 {
+		t.Fatalf("query history alone must leave write cost unknown: %+v, worth %+v", d, w)
+	}
 	for cycle := 1; cycle <= 2; cycle++ {
-		out := floorCycle(t, a)
+		out := floorCycle(t, a, measuredFloorSnap(t, pool))
 		if len(out) != 1 || out[0].ObjectIdentifier != customerID {
 			t.Fatalf("cycle %d: findings = %+v", cycle, out)
 		}
 		f := out[0]
+		w, _ := f.Detail["worth"].(*optimizer.Worth)
+		if w == nil || w.HoursSeen != 24 || w.WriteMsPerDay != 0 {
+			t.Fatalf("cycle %d: expected a measured read-only day, got %+v", cycle, w)
+		}
 		if f.Detail["source"] != optimizer.FloorSource ||
 			f.Detail["what_if_verdict"] != optimizer.WhatIfVerified ||
+			f.Detail["what_if_measured"] != 1 || f.Detail["hypopg_validated"] != true ||
 			f.RecommendedSQL == "" || f.RollbackSQL == "" {
 			t.Fatalf("cycle %d: finding = %+v", cycle, f)
 		}
@@ -153,7 +196,7 @@ func TestIndexFloorDB_AgentShapeIsNotProposedAgain(t *testing.T) {
 		t.Fatalf("seed the agent finding: %v", err)
 	}
 	a := floorCycleAnalyzer(pool)
-	if out := floorCycle(t, a); len(out) != 0 {
+	if out := floorCycle(t, a, measuredFloorSnap(t, pool)); len(out) != 0 {
 		t.Fatalf("the floor re-proposed the agent's open shape: %+v", out)
 	}
 	if !a.eval.kept("missing_index")[customerID] {

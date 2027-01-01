@@ -15,9 +15,10 @@ var pg18IONames = []string{"io_method", "io_workers", "io_combine_limit",
 	"maintenance_io_concurrency"}
 
 func TestAdviceOnlyDocsCoverThePG18IOSettings(t *testing.T) {
-	if len(AdviceOnlyDocs) != len(pg18IONames) {
-		t.Errorf("AdviceOnlyDocs has %d entries, want the %d I/O settings",
-			len(AdviceOnlyDocs), len(pg18IONames))
+	want := len(pg18IONames) + len(pg19AdviceNames)
+	if len(AdviceOnlyDocs) != want {
+		t.Errorf("AdviceOnlyDocs has %d entries, want %d settings across versions",
+			len(AdviceOnlyDocs), want)
 	}
 	for _, name := range pg18IONames {
 		doc, ok := AdviceOnlyDocs[name]

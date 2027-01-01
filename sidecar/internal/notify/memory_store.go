@@ -167,28 +167,88 @@ func (m *MemoryStore) Schedule(
 		cur = &st
 	}
 	step := fn(cur)
-	if step.CancelPending || step.Closing {
-		combined := false
-		for i, e := range m.outbox {
-			if e.Status == "pending" && e.ChannelID == key.ChannelID &&
-				e.Database == key.Database && e.DedupKey == key.DedupKey {
-				if step.Closing && step.Entry != nil && !combined {
-					if err := combinedClose(&step); err != nil {
-						return false, err
-					}
-					combined = true
-				}
-				m.outbox[i].Status = "cancelled"
-			}
+	if step.confirm != nil {
+		step.confirm.checkMemory(m)
+		return false, nil
+	}
+	pending := func() ([]OutboxEntry, error) { return m.pendingSubscriptions(key) }
+	if err := step.carrySubscriptions(cur, pending); err != nil {
+		return false, fmt.Errorf("preserve interrupted subscription openings: %w", err)
+	}
+	if held := step.returnClaim; held != nil {
+		if err := m.returnClaim(*held); err != nil {
+			return false, err
 		}
+	}
+	if err := step.checkFindingHistory(cur, m.findingHistory); err != nil {
+		return false, fmt.Errorf("check prior finding delivery: %w", err)
+	}
+	pos, err := m.prepareResumption(step.Entry)
+	if err != nil {
+		return false, err
+	}
+	if err := m.updatePending(key, &step); err != nil {
+		return false, err
 	}
 	if step.State != nil {
 		m.states[key] = *step.State
 	}
-	if step.Entry != nil {
+	if pos >= 0 {
+		copy(m.outbox[pos:], m.outbox[pos+1:])
+		m.outbox[len(m.outbox)-1] = *step.Entry
+	} else if step.Entry != nil {
 		m.appendEntry(*step.Entry)
 	}
-	return step.Entry != nil, nil
+	return step.Entry.insertStatus() == "pending", nil
+}
+
+func (m *MemoryStore) updatePending(key StateKey, step *ScheduleStep) error {
+	if !step.subscriptionPage && !step.CancelPending && !step.Closing {
+		return nil
+	}
+	var last time.Time
+	combined := false
+	for i, e := range m.outbox {
+		if e.ChannelID != key.ChannelID || e.Database != key.Database || e.DedupKey != key.DedupKey {
+			continue
+		}
+		if step.restoreCooldown && e.Status == "sent" && e.Event == "finding_opened" {
+			last = maxTime(last, e.NextAttemptAt)
+		}
+		if e.Status != "pending" {
+			continue
+		}
+		if e.Event == "finding_resolved" {
+			if step.subscriptionPage && e.Attempts == 0 &&
+				e.NextAttemptAt.After(step.Entry.NextAttemptAt) {
+				m.outbox[i].NextAttemptAt = step.Entry.NextAttemptAt
+			}
+			continue
+		}
+		if step.Closing && step.Entry != nil && !combined {
+			if err := combinedClose(step); err != nil {
+				return err
+			}
+			combined = true
+		}
+		if step.CancelPending || step.Closing {
+			m.outbox[i].Status = "cancelled"
+		}
+	}
+	if step.restoreCooldown && (combined || step.CancelPending) {
+		step.useReceipt(last)
+	}
+	return nil
+}
+
+func (m *MemoryStore) returnClaim(held OutboxEntry) error {
+	for i, row := range m.outbox {
+		if row.ID == held.ID && row.Status == "sending" {
+			m.outbox[i] = held
+			return nil
+		}
+	}
+	return fmt.Errorf("alert %d no longer claimed", held.ID)
 }
 
 // Enqueue queues e.
@@ -205,7 +265,7 @@ func (m *MemoryStore) Enqueue(_ context.Context, e OutboxEntry) error {
 func (m *MemoryStore) appendEntry(e OutboxEntry) {
 	m.nextID++
 	e.ID = m.nextID
-	e.Status = "pending"
+	e.Status = e.insertStatus()
 	m.outbox = append(m.outbox, e)
 }
 
@@ -217,13 +277,33 @@ func (m *MemoryStore) ClaimDue(_ context.Context, now time.Time, limit int) ([]O
 		return nil, m.FailClaim
 	}
 	var out []OutboxEntry
-	for i, e := range m.outbox {
+	// Keep the same per-route ordering as PostgreSQL across a leased close
+	// or a close waiting for transport backoff.
+	closing := map[StateKey]bool{}
+	first, pages := m.subscriptionOrder(now)
+	for i := range m.outbox {
 		if len(out) >= limit {
 			break
 		}
+		e := &m.outbox[i]
+		key := StateKey{Database: e.Database, DedupKey: e.DedupKey, ChannelID: e.ChannelID}
+		if closing[key] {
+			continue
+		}
+		if e.Event == "finding_resolved" && (e.Status == "pending" || e.Status == "sending") {
+			evt, err := decodeEvent(e.Payload)
+			closing[key] = err == nil && subscriptionClosure(evt)
+			if closing[key] && pages[key] && e.Status == "pending" && e.Attempts == 0 &&
+				e.NextAttemptAt.After(now) {
+				e.NextAttemptAt = now
+			}
+		}
 		if e.Status == "pending" && !e.NextAttemptAt.After(now) {
-			m.outbox[i].Status = "sending"
-			out = append(out, m.outbox[i])
+			if queuedSubscription(*e) && first[key] != i {
+				continue
+			}
+			e.Status = "sending"
+			out = append(out, *e)
 		}
 	}
 	return out, nil
@@ -236,6 +316,16 @@ func (m *MemoryStore) FinishAttempt(_ context.Context, id int64, o AttemptOutcom
 	for i := range m.outbox {
 		if m.outbox[i].ID == id {
 			e := &m.outbox[i]
+			if queuedSubscription(*e) {
+				if !reconcileSubscription(*e, &o) {
+					return nil
+				}
+				if e.Status == "cancelled" {
+					if err := m.applyInterruptedReceipt(*e, o); err != nil {
+						return err
+					}
+				}
+			}
 			e.Status, e.Attempts, e.NextAttemptAt, e.LastError =
 				o.Status, o.Attempts, o.NextAttemptAt, o.LastError
 			return nil
@@ -247,18 +337,21 @@ func (m *MemoryStore) FinishAttempt(_ context.Context, id int64, o AttemptOutcom
 // DueReminders lists, oldest first, the open states past their
 // severity's cutoff, like the pool store.
 func (m *MemoryStore) DueReminders(
-	_ context.Context, cutoffs map[string]time.Time, limit int,
+	_ context.Context, cutoffs map[string]time.Time, limit int, after ...ReminderCursor,
 ) ([]NotifyState, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []NotifyState
 	for _, st := range m.states {
 		cutoff, ok := cutoffs[st.Severity]
-		if st.Open && ok && !st.LastSentAt.After(cutoff) {
+		if st.Open && ok && !st.LastSentAt.After(cutoff) &&
+			(len(after) == 0 || after[0].before(reminderPosition(st))) {
 			out = append(out, st)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].LastSentAt.Before(out[j].LastSentAt) })
+	sort.Slice(out, func(i, j int) bool {
+		return reminderPosition(out[i]).before(reminderPosition(out[j]))
+	})
 	if len(out) > limit {
 		out = out[:limit]
 	}

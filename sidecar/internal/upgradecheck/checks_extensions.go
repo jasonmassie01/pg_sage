@@ -2,165 +2,250 @@ package upgradecheck
 
 import (
 	"context"
-	"fmt"
-	"slices"
-	"strconv"
+	"errors"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/pg-sage/sidecar/internal/catalogread"
 )
 
-// maxExtensions bounds the installed extensions compared; a database has
-// far fewer.
+// Bound the comparison while retaining the true count and policy evidence.
 const maxExtensions = 1000
 
 // U2: installed extensions against the target's available versions.
 // plpgsql ships with every major, so it is not compared.
-var installedSQL = Tag + `SELECT e.extname::text, e.extversion::text
+var installedSQL = Tag + `SELECT e.extname::text, e.extversion::text, count(*) OVER ()
 FROM pg_catalog.pg_extension e
 WHERE e.extname <> 'plpgsql'
-ORDER BY 1
+ORDER BY (e.extname = 'hypopg') DESC, e.extname
 LIMIT $1`
 
 var targetMajorSQL = Tag + `SELECT current_setting('server_version_num')::int`
 
-var availableSQL = Tag + `SELECT v.name::text, array_agg(v.version::text ORDER BY v.version)
-FROM pg_catalog.pg_available_extension_versions v
-WHERE v.name = ANY($1)
-GROUP BY v.name`
-
 type extension struct{ name, version string }
 
+// U2 owns the observation. A populated inventory, including an empty one,
+// can be reused without acquiring another source or target snapshot.
+func (f *briefFacts) compareOnTarget(ctx context.Context, q pgx.Tx, in input) error {
+	if f.installed == nil && f.available == nil && f.installedErr == nil && f.availableWhy == "" {
+		f.installedErr = f.readExtensions(ctx, q, in)
+	}
+	return f.installedErr
+}
+
+func (f *briefFacts) readExtensions(ctx context.Context, q pgx.Tx, in input) error {
+	f.installed, f.installedTotal, f.installedErr = readInstalled(ctx, q)
+	selected := in.opts.TargetDB != nil || in.opts.TargetDatabase != ""
+	if f.installedErr != nil || (!selected && len(f.installed) == 0) {
+		return f.installedErr
+	}
+	in.opts.brief = f
+	f.available, f.availableWhy = targetVersions(ctx, in, f.comparedExtensions())
+	if f.available != nil && in.target.Major > in.src.major {
+		f.comparison = memberScope(in)
+	}
+	if in.target.Normalized().Method != PGUpgrade {
+		f.typeErr = f.readRequiredTypes(ctx, q)
+		f.schemaErr = f.readSchemas(ctx, q)
+	}
+	return nil
+}
+
 func checkExtensions(ctx context.Context, q pgx.Tx, in input) (Check, error) {
-	installed, err := readInstalled(ctx, q)
-	if err != nil {
+	f := in.opts.brief
+	if f == nil {
+		f = &briefFacts{}
+	}
+	if err := f.compareOnTarget(ctx, q, in); err != nil {
 		return Check{}, err
 	}
-	if len(installed) == 0 {
+	if len(f.installed) == 0 {
+		if f.availableWhy != "" {
+			return Check{Status: Unknown, Rows: []Row{}, Reason: f.availableWhy}, nil
+		}
 		return Check{Status: Pass, Rows: []Row{},
 			Reason: "no extensions beyond plpgsql are installed"}, nil
 	}
-	if in.opts.TargetDB == nil {
-		return unverifiedExtensions(installed, "no target_database was named: name a "+
-			"fleet member already at PostgreSQL "+strconv.Itoa(in.target.Major)+
-			" to compare against; pg_sage does not guess what the target ships"), nil
+	c := f.assessExtensions(in.src.major, in.target)
+	if f.inventoryTotal() > len(f.comparedExtensions()) {
+		if c.Status == Pass {
+			c.Reason = ""
+		}
+		c.gap(f.inventoryLimit(), nil)
+		// Without peer evidence every extension in the source count is unchecked.
+		// Otherwise only observed problems contribute to the affected count.
+		if f.available == nil {
+			c.Total = max(c.Total, f.installedTotal)
+		}
 	}
-	available, major, err := readAvailable(ctx, in.opts.TargetDB, in.opts.timeout(),
-		installed)
-	if err != nil {
-		return unverifiedExtensions(installed, "the target database could not be read: "+
-			err.Error()), nil
-	}
-	if major != in.target.Major {
-		return unverifiedExtensions(installed, fmt.Sprintf("target_database %s runs "+
-			"PostgreSQL %d, not the target %d", in.opts.TargetDatabase, major,
-			in.target.Major)), nil
-	}
-	return compareExtensions(installed, available), nil
+	return c, nil
 }
 
-func readInstalled(ctx context.Context, q pgx.Tx) ([]extension, error) {
-	rows, err := q.Query(ctx, installedSQL, maxExtensions)
+func (f *briefFacts) comparedExtensions() []extension {
+	return f.installed[:min(len(f.installed), maxExtensions)]
+}
+
+func readInstalled(ctx context.Context, q pgx.Tx) ([]extension, int, error) {
+	rows, err := q.Query(ctx, installedSQL, maxExtensions+1)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
-	var out []extension
+	out := []extension{}
+	var total int
 	for rows.Next() {
 		var e extension
-		if err := rows.Scan(&e.name, &e.version); err != nil {
-			return nil, err
+		if err := rows.Scan(&e.name, &e.version, &total); err != nil {
+			return nil, 0, err
 		}
 		out = append(out, e)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return out[:min(len(out), maxExtensions)], total, nil
 }
 
-// readAvailable reads the target member's major and the versions it
-// offers of each installed extension, in its own read-only snapshot.
-func readAvailable(ctx context.Context, db *pgxpool.Pool, timeout time.Duration,
-	installed []extension) (map[string][]string, int, error) {
-	tx, err := catalogread.BeginSnapshot(ctx, db, Tag, timeout)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }() // read-only
-	var versionNum int
-	if err := tx.QueryRow(ctx, targetMajorSQL).Scan(&versionNum); err != nil {
-		return nil, 0, err
-	}
-	names := make([]string, len(installed))
-	for i, e := range installed {
-		names[i] = e.name
-	}
-	rows, err := tx.Query(ctx, availableSQL, names)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-	out := map[string][]string{}
-	for rows.Next() {
-		var name string
-		var versions []string
-		if err := rows.Scan(&name, &versions); err != nil {
-			return nil, 0, err
+func (f *briefFacts) assessExtensions(src int, t Target) Check {
+	out := Check{Status: Pass, Rows: []Row{}}
+	var issues extensionIssue
+	var problems []extensionChoice
+	var refused []string
+	for _, item := range f.choices(src, t) {
+		if item.issues&restricted != 0 {
+			refused = append(refused, item.Extension)
 		}
-		out[name] = versions
-	}
-	return out, versionNum / 10000, rows.Err()
-}
-
-// unverifiedExtensions lists what is installed when the target side is
-// not known: unknown, never pass.
-func unverifiedExtensions(installed []extension, why string) Check {
-	out := Check{Status: Unknown, Total: len(installed), Rows: []Row{},
-		Reason: "installed extensions not checked against the target: " + why}
-	for _, e := range installed {
-		if len(out.Rows) == MaxRows {
-			break
+		if item.issues != 0 {
+			issues |= item.issues
+			problems = append(problems, item)
 		}
-		out.Rows = append(out.Rows, Row{"extension": e.name, "installed_version": e.version})
+	}
+	out.Total = len(problems)
+	for _, item := range examples(problems, MaxRows)[:min(out.Total, MaxRows)] {
+		out.Rows = append(out.Rows, item.row())
+	}
+	out.Status, out.Reason = issues.verdict(t.Normalized().Method)
+	if len(refused) > 0 {
+		out.Reason = "Azure refuses " + named(refused) + ". " + out.Reason
+	}
+	if f.comparison != "" {
+		// Only a provider restriction establishes a deployment refusal here.
+		if out.Status == Block && issues&restricted == 0 {
+			out.Status = Warn
+		}
+		out.gap(f.comparison, nil)
+	}
+	if issues&activeMismatch != 0 {
+		out.gap(activeGap, nil)
+	}
+	if f.available == nil {
+		why := "installed extensions not checked against the target: " + f.availableWhy
+		if out.Status == Block {
+			out.gap(why, nil)
+		} else {
+			out.Status, out.Reason = Unknown, why
+		}
+	}
+	if why, err := f.comparisonGap(); err != nil {
+		if out.Status == Pass {
+			out.Reason = ""
+		}
+		out.gap(why, err)
 	}
 	return out
 }
 
-// compareExtensions blocks on an extension the target does not offer and
-// warns on one whose installed version it does not offer (the upgrade
-// then needs ALTER EXTENSION ... UPDATE along an update path).
-func compareExtensions(installed []extension, available map[string][]string) Check {
-	out := Check{Status: Pass, Rows: []Row{},
-		Reason: "the target offers every installed extension at its installed version"}
-	for _, e := range installed {
-		versions, ok := available[e.name]
-		var row Row
-		switch {
-		case !ok:
-			out.Status = worst(out.Status, Block)
-			row = Row{"extension": e.name, "installed_version": e.version,
-				"target": "not available"}
-		case !slices.Contains(versions, e.version):
-			out.Status = worst(out.Status, Warn)
-			row = Row{"extension": e.name, "installed_version": e.version,
-				"target": "offers " + strings.Join(versions, ", ")}
-		default:
-			continue
-		}
-		out.Total++
-		if len(out.Rows) < MaxRows {
-			out.Rows = append(out.Rows, row)
+const activeGap = "Reconcile active extension versions on the subscriber."
+
+const pathGap = "Could not check the target update scripts. Retry before upgrading."
+
+const typeGap = "Could not check source column types. Verify the receiver before copying."
+
+const schemaGap = "Could not compare extension schemas. Check both databases before copying."
+
+func (f *briefFacts) comparisonGap() (string, error) {
+	switch {
+	case f.pathErr != nil:
+		return pathGap, f.pathErr
+	case f.typeErr != nil && f.schemaErr != nil:
+		return typeGap + " " + schemaGap, errors.Join(f.typeErr, f.schemaErr)
+	case f.typeErr != nil:
+		return typeGap, f.typeErr
+	case f.schemaErr != nil:
+		return schemaGap, f.schemaErr
+	default:
+		return "", nil
+	}
+}
+
+func (i extensionIssue) verdict(method string) (Status, string) {
+	var reasons []string
+	if i&restricted != 0 {
+		reasons = append(reasons, azureReason)
+	}
+	if i&unavailable != 0 {
+		reasons = append(reasons, "The target does not offer some installed extensions. "+
+			"Verify package availability before upgrading.")
+	}
+	if i&noInstallation != 0 {
+		reasons = append(reasons, "The receiver needs a package it can install before copying.")
+	}
+	if len(reasons) > 0 {
+		return Block, strings.Join(reasons, " ")
+	}
+	switch {
+	case i == 0:
+		return Pass, "the checked extension versions match"
+	case i&missingFiles != 0:
+		return Warn, "Verify missing package files and schema compatibility before copying."
+	case i&differentSchema != 0:
+		return Warn, "Extension schemas differ. " +
+			"Verify qualified names and version compatibility before copying."
+	case method != PGUpgrade:
+		return Warn, "Check the receiver's schema and prepare compatible versions before copying."
+	case i&noDefault != 0:
+		reasons = append(reasons, "Some packages have no default. Check explicit versions.")
+	}
+	if i&noUpdatePath != 0 {
+		reasons = append(reasons, "Some defaults lack an update path. Check retained versions.")
+	}
+	if i&unchecked != 0 {
+		reasons = append(reasons, "The default version differs from the installed version.")
+	}
+	if len(reasons) != 0 {
+		return Warn, strings.Join(reasons, " ") + " Check direction and rehearse on a copy."
+	}
+	if i&foundPath != 0 {
+		return Warn, "Scripts can move backwards. Check direction and rehearse on a copy."
+	}
+	return Warn, "Verify a supported update path before considering ALTER EXTENSION. " +
+		"Rehearse on a copy."
+}
+
+const azureReason = "Azure lists an in-place upgrade restriction. Run Upgrade Validation " +
+	"Checks and review dependencies, retained state and recovery on a copy."
+
+func (c extensionChoice) row() Row {
+	r := Row{"extension": c.Extension, "installed_version": c.InstalledVersion}
+	switch {
+	case c.issues&noInstallation != 0:
+		r["target"] = "no fresh installation available"
+	case c.issues&unavailable != 0:
+		r["target"] = "not available"
+	case len(c.TargetVersions) > 0:
+		r["target"] = "offers " + strings.Join(c.TargetVersions, ", ")
+	}
+	if c.ActiveVersion != "" {
+		r["active_version"] = c.ActiveVersion
+	}
+	if c.issues&restricted != 0 {
+		r["provider"] = "Azure blocks this in-place upgrade"
+		r["policy"] = azureReason
+		if c.TargetVersions == nil {
+			r["target"] = "not checked"
 		}
 	}
-	switch out.Status {
-	case Block:
-		out.Reason = "the target does not offer some installed extensions: install " +
-			"them on the target (or drop them) before upgrading"
-	case Warn:
-		out.Reason = "the target offers these extensions only at other versions: plan " +
-			"ALTER EXTENSION ... UPDATE after the upgrade and check the update path"
+	if c.detail != "" {
+		r["plan"] = c.detail
 	}
-	return out
+	return r
 }

@@ -129,15 +129,19 @@ func (p *PostUpgrade) Tick(ctx context.Context) (PostUpgradeResult, error) {
 	if err != nil {
 		return res, fmt.Errorf("post-upgrade plans: read the change feed: %w", err)
 	}
+	pending, err := p.pendingReceipts(ctx)
+	if err != nil {
+		return res, err
+	}
 	var errs []error
 	seen := map[int]bool{}
-	for _, e := range events {
+	for i, e := range append(events[:len(events):len(events)], pending...) {
 		ch, ok := VersionChangeOf(e)
 		if !ok || seen[ch.New] {
 			continue
 		}
 		seen[ch.New] = true
-		if err := p.ensure(ctx, ch, &res); err != nil {
+		if err := p.ensure(ctx, ch, &res, i < len(events)); err != nil {
 			p.opts.Logf("WARN", "post-upgrade plan for PostgreSQL %d (%s) not proposed, "+
 				"retrying next cycle: %v", ch.NewMajor(), ch.EventID, err)
 			errs = append(errs, err)
@@ -150,7 +154,7 @@ func (p *PostUpgrade) Tick(ctx context.Context) (PostUpgradeResult, error) {
 // and new version serialize on a session advisory lock; one that finds
 // it held leaves the change to the holder.
 func (p *PostUpgrade) ensure(ctx context.Context, ch VersionChange,
-	res *PostUpgradeResult) error {
+	res *PostUpgradeResult, onFeed bool) error {
 	conn, err := p.opts.Pool.Acquire(ctx)
 	if err != nil {
 		return fmt.Errorf("post-upgrade plan: connect: %w", err)
@@ -174,12 +178,18 @@ func (p *PostUpgrade) ensure(ctx context.Context, ch VersionChange,
 			pg_catalog.hashtextextended($1, 0))`, key)
 	}()
 	id, err := existingPlan(ctx, conn, key)
-	if err != nil || id != 0 {
-		if id != 0 {
-			res.Existing = append(res.Existing, id)
-			return settleUpgradeReview(ctx, conn, database, ch, id)
-		}
+	if err != nil {
 		return err
+	}
+	if err := discardUnlinkedDrafts(ctx, conn, database, ch); err != nil {
+		return err
+	}
+	if id != 0 {
+		res.Existing = append(res.Existing, id)
+		return settleUpgradeReview(ctx, conn, database, ch, id)
+	}
+	if !onFeed {
+		return settleUpgradeReview(ctx, conn, database, ch, 0)
 	}
 	return p.propose(ctx, conn, database, ch, res)
 }
@@ -205,6 +215,9 @@ func (p *PostUpgrade) propose(ctx context.Context, conn *pgxpool.Conn, database 
 		return err
 	}
 	d := buildPostUpgrade(in)
+	if err := d.checkExistingWork(ctx, conn); err != nil {
+		return err
+	}
 	res.Operator = append(res.Operator, d.Operator...)
 	res.Skipped = append(res.Skipped, d.Skipped...)
 	if err := recordUpgradeReview(ctx, conn, in, d); err != nil {

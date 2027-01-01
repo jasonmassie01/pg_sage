@@ -12,6 +12,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/executor"
 	"github.com/pg-sage/sidecar/internal/policy"
 	"github.com/pg-sage/sidecar/internal/schema"
+	"github.com/pg-sage/sidecar/internal/testdb"
 	"github.com/pg-sage/sidecar/internal/verify"
 )
 
@@ -37,7 +38,10 @@ type gateRun struct {
 
 func newGateRun(t *testing.T) *gateRun {
 	t.Helper()
-	pool := planPool(t, "gate_t5")
+	// pg_stat_statements evicts across databases. Keep the one-off index build
+	// observable through the restart and the second measurement window.
+	dsn := testdb.Exclusive(t, "measure T5 index builds and WAL without statement eviction")
+	pool := bootstrapPlanPool(t, dsn)
 	ctx := context.Background()
 	if err := schema.MigrateConfigSchema(ctx, pool); err != nil {
 		t.Fatalf("config schema: %v", err)

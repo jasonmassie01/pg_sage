@@ -11,7 +11,8 @@ import (
 // Match the event to the live server to exercise both variants on the
 // supported database matrix. The original brief ranks the parent first.
 func TestPostUpgradeDB_ParentRunsLastOnItsVersion(t *testing.T) {
-	d := postUpgradeFixture(t, "public.events", "public.leaf")
+	d := postUpgradeStore(t)
+	prepareUpgradeFixture(t, d, 13, d.major, "public.events", "public.leaf")
 	d.exec(t, "CREATE TABLE public.events (k int) PARTITION BY LIST(k)",
 		"CREATE TABLE public.leaf PARTITION OF public.events FOR VALUES IN (1) "+
 			"WITH (autovacuum_enabled = false)",
@@ -35,5 +36,28 @@ func TestPostUpgradeDB_ParentRunsLastOnItsVersion(t *testing.T) {
 		p.Steps[i-1].ProposedSQL != "ANALYZE public.leaf" || p.Scope.UpgradeTargets[i-1].Parent ||
 		p.Scope.UpgradeTargets[i].Relation == p.Scope.UpgradeTargets[i-1].Relation {
 		t.Fatalf("unexpected scope or order for PostgreSQL %d: %+v", d.major, p.Steps)
+	}
+}
+
+// No shared state. The fixture above must never authorize an unrelated move.
+func TestPostUpgradeParentBriefSource(t *testing.T) {
+	for _, target := range []int{17, 18, 19} {
+		b := Brief{Database: "db", Target: BriefVersion{Major: target}}
+		ch := VersionChange{Old: 130010, New: target*10000 + 2}
+		if b.matchesMove("db", ch) != (target < 18) {
+			t.Errorf("missing source decision on PG%d", target)
+		}
+		b.Source.Major = 14
+		if b.matchesMove("db", ch) {
+			t.Errorf("accepted an unrelated source for PG%d", target)
+		}
+		b.Source.Major = 13
+		if !b.matchesMove("db", ch) || b.matchesMove("other", ch) {
+			t.Errorf("database scope mismatch on PG%d", target)
+		}
+		b.Target.Major++
+		if b.matchesMove("db", ch) {
+			t.Errorf("accepted an unrelated target for PG%d", target)
+		}
 	}
 }

@@ -18,9 +18,26 @@ type OutboxEntry struct {
 	Payload       []byte
 	Attempts      int
 	NextAttemptAt time.Time
+	claimedUntil  time.Time
 	// Status is pending, sending (claimed), sent, failed or cancelled.
 	Status    string
 	LastError string
+}
+
+func (e OutboxEntry) leaseExpired(now time.Time) bool {
+	return !e.claimedUntil.IsZero() && !now.Before(e.claimedUntil)
+}
+
+// An inactive receiver can acknowledge a close locally. Record that
+// decision as terminal in the same transaction, never as pending work.
+func (e *OutboxEntry) insertStatus() string {
+	if e == nil {
+		return ""
+	}
+	if e.Event == "finding_resolved" && e.Status == "cancelled" {
+		return "cancelled"
+	}
+	return "pending"
 }
 
 // AttemptOutcome is what one delivery attempt leaves on its entry.
@@ -29,16 +46,62 @@ type AttemptOutcome struct {
 	Attempts      int
 	NextAttemptAt time.Time
 	LastError     string
+	claimedUntil  time.Time // lease that observed a retryable delivery failure
 }
 
 // ScheduleStep is what a schedule decision writes, atomically: the
 // channel's next state (nil leaves it), the entry to queue (nil: none)
 // and whether the key's pending entries are cancelled first.
 type ScheduleStep struct {
-	Closing       bool
-	State         *NotifyState
-	Entry         *OutboxEntry
+	Closing bool
+	State   *NotifyState
+	Entry   *OutboxEntry
+	// Cancel replaceable triggers. An accepted finding_resolved is always owed.
 	CancelPending bool
+	// An otherwise silent withdrawal may still owe an earlier recipient a close.
+	recovery *OutboxEntry
+	// A cancelled future send is not evidence for the next cooldown.
+	restoreCooldown bool
+	// Bring an unsent closure forward to this page's deadline.
+	subscriptionPage bool
+	// A subscription trigger can wait across several repeat intervals.
+	subscriptionRepeat bool
+	// Return this leased trigger to the queue under the same lock as a close.
+	returnClaim *OutboxEntry
+	// A prior worker may have completed this notice before transport.
+	confirm *outboxClaim
+}
+
+// Advance the repeat clock without counting or queuing a second page.
+// The existing opening will carry the latest evidence when it can send.
+func (s *ScheduleStep) skipRepeat() {
+	s.Entry = nil
+	s.subscriptionPage = false
+	s.State.Reminders--
+}
+
+// ReminderCursor identifies one row in delivery order, without keeping
+// the alert payload or treating an unread recipient as notified.
+type ReminderCursor struct {
+	At  time.Time
+	Key StateKey
+}
+
+func reminderPosition(st NotifyState) ReminderCursor {
+	return ReminderCursor{At: st.LastSentAt, Key: st.Key}
+}
+
+func (c ReminderCursor) before(d ReminderCursor) bool {
+	switch {
+	case !c.At.Equal(d.At):
+		return c.At.Before(d.At)
+	case c.Key.ChannelID != d.Key.ChannelID:
+		return c.Key.ChannelID < d.Key.ChannelID
+	case c.Key.Database != d.Key.Database:
+		return c.Key.Database < d.Key.Database
+	default:
+		return c.Key.DedupKey < d.Key.DedupKey
+	}
 }
 
 // OutboxStore keeps the outbox and the per-channel alert state. In fleet
@@ -57,9 +120,10 @@ type OutboxStore interface {
 	FinishAttempt(ctx context.Context, id int64, o AttemptOutcome) error
 	// DueReminders lists, oldest first, the open states whose severity has
 	// a cutoff and that were last delivered at or before it. A severity
-	// without a cutoff never reminds, so its states are not listed.
+	// without a cutoff never reminds. An optional cursor resumes after
+	// the last examined state, breaking ties by channel, database and key.
 	DueReminders(ctx context.Context, cutoffs map[string]time.Time,
-		limit int) ([]NotifyState, error)
+		limit int, after ...ReminderCursor) ([]NotifyState, error)
 	// PurgeOutbox deletes finished entries and closed states older than before.
 	PurgeOutbox(ctx context.Context, before time.Time) error
 }
@@ -85,6 +149,9 @@ type storedEvent struct {
 	Resolve      bool           `json:"resolve,omitempty"`
 	RefID        string         `json:"ref_id,omitempty"`
 	SkipChannels map[int]bool   `json:"-"`
+	OnlyChannels map[int]bool   `json:"-"`
+	// Match the transient fields on Event, which are never serialized.
+	returningSubscription bool
 }
 
 func encodeEvent(e Event) ([]byte, error) {

@@ -43,6 +43,16 @@ func (s *PoolStore) Schedule(
 		return false, err
 	}
 	step := fn(cur)
+	pending := func() ([]OutboxEntry, error) { return step.cancelSubscriptions(qctx, tx, key) }
+	if err := step.carrySubscriptions(cur, pending); err != nil {
+		return false, fmt.Errorf("preserve interrupted subscription openings: %w", err)
+	}
+	prior := func(row OutboxEntry, waiting bool) ([]OutboxEntry, error) {
+		return findingHistory(qctx, tx, row, waiting)
+	}
+	if err := step.checkFindingHistory(cur, prior); err != nil {
+		return false, fmt.Errorf("check prior finding delivery: %w", err)
+	}
 	if err := combineClose(qctx, tx, key, &step); err != nil {
 		return false, err
 	}
@@ -52,7 +62,7 @@ func (s *PoolStore) Schedule(
 	if err := tx.Commit(qctx); err != nil {
 		return false, fmt.Errorf("schedule notification: commit: %w", err)
 	}
-	return step.Entry != nil, nil
+	return step.Entry.insertStatus() == "pending", nil
 }
 
 func lockState(ctx context.Context, tx pgx.Tx, key StateKey) error {
@@ -97,12 +107,32 @@ func scanState(row pgx.Row) (*NotifyState, error) {
 	return &st, nil
 }
 
+const cancelPendingSQL = `/* pg_sage */ UPDATE sage.notification_outbox
+	SET status = 'cancelled'
+	WHERE database = $1 AND dedup_key = $2 AND channel_id = $3
+	  AND status = 'pending' AND event <> 'finding_resolved'`
+
 func applyStep(ctx context.Context, tx pgx.Tx, key StateKey, step ScheduleStep) error {
+	if step.confirm != nil {
+		return step.confirm.check(ctx, tx)
+	}
+	if held := step.returnClaim; held != nil {
+		tag, err := tx.Exec(ctx, `/* pg_sage */ UPDATE sage.notification_outbox
+			SET status=$2, next_attempt_at=$3, last_error=NULLIF($4,''), claimed_until=NULL,
+			    attempts=$6
+			WHERE id=$1 AND status='sending' AND claimed_until=$5`,
+			held.ID, held.Status, held.NextAttemptAt, held.LastError, held.claimedUntil, held.Attempts)
+		if err != nil {
+			return fmt.Errorf("return held alert: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			held.Status = "cancelled"
+			return nil // The owner of a newer lease decides the channel state.
+		}
+	}
 	if step.CancelPending {
-		if _, err := tx.Exec(ctx, `/* pg_sage */ UPDATE sage.notification_outbox
-			SET status = 'cancelled'
-			WHERE database = $1 AND dedup_key = $2 AND channel_id = $3
-			  AND status = 'pending'`, key.Database, key.DedupKey, key.ChannelID); err != nil {
+		if _, err := tx.Exec(ctx, cancelPendingSQL,
+			key.Database, key.DedupKey, key.ChannelID); err != nil {
 			return fmt.Errorf("cancel pending notifications: %w", err)
 		}
 	}
@@ -122,6 +152,9 @@ func applyStep(ctx context.Context, tx pgx.Tx, key StateKey, step ScheduleStep) 
 		}
 	}
 	if step.Entry != nil {
+		if step.Entry.ID != 0 && queuedSubscription(*step.Entry) {
+			return reactivateOpening(ctx, tx, *step.Entry)
+		}
 		return insertEntry(ctx, tx, *step.Entry)
 	}
 	return nil

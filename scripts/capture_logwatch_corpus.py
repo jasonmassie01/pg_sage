@@ -16,9 +16,12 @@ limit messages cannot be provoked cheaply, so they are rendered from the
 server binary's own format strings into a captured record's skeleton and
 tagged source=format-string.
 
-Usage: python scripts/capture_logwatch_corpus.py [--majors 14,15,16,17,18]
-           [--image-template pgvector/pgvector:0.8.2-pg{major}]
+Usage: python scripts/capture_logwatch_corpus.py [--majors 14,15,16,17,18,19]
+           [--image-template my-local-image:pg{major}]
            [--name-prefix pgsage-corpus]
+
+For the local PG19 build, use --majors 19 --image-template pg-sage-ci:pg19.
+See docs/configuration.md for the image build and PG19 fixture provenance.
 
 Only containers named <name-prefix>-<major> are created and removed.
 
@@ -404,22 +407,29 @@ def serve(major: int, image: str, prefix: str, port: int, log_dir: str) -> None:
     print(f"SAGE_TEST_CSVLOG_DIR={host_dir}")
 
 
+def image_for(major: int, override: str | None) -> str:
+    if override is not None:
+        return override
+    version = "1.0.0" if major == 19 else "0.8.2"
+    return f"pgvector/pgvector:{version}-pg{major}"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--majors", default="14,15,16,17,18")
+    parser.add_argument("--majors", default="14,15,16,17,18,19")
     parser.add_argument("--image-template",
-                        default="pgvector/pgvector:0.8.2-pg{major}")
+                        help="override the per-major image, e.g. local:pg{major}")
     parser.add_argument("--name-prefix", default="pgsage-corpus")
     parser.add_argument("--serve", type=int, metavar="MAJOR")
     parser.add_argument("--port", type=int, default=56499)
     parser.add_argument("--log-dir", default="pglog-crash")
     args = parser.parse_args()
     if args.serve:
-        serve(args.serve, args.image_template, args.name_prefix, args.port,
-              args.log_dir)
+        serve(args.serve, image_for(args.serve, args.image_template),
+              args.name_prefix, args.port, args.log_dir)
         return 0
     for major in (int(m) for m in args.majors.split(",")):
-        capture(major, args.image_template, args.name_prefix)
+        capture(major, image_for(major, args.image_template), args.name_prefix)
     return 0
 
 

@@ -2,8 +2,10 @@ package migration
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pg-sage/sidecar/internal/catalogread"
@@ -86,12 +88,20 @@ func (ra *RiskAssessor) Assess(
 		Description:     c.Description,
 	}
 
-	if ra.live() {
+	if ra.live() && c.unknownPath {
+		risk.NameAmbiguous = true
+		risk.noteReadErr(errors.New("schema context changed in this batch. " +
+			"Qualify each table with its schema to check it"))
+	} else if c.stale&staleRows != 0 {
+		// A successful pre-script lookup would describe the wrong table or row set.
+		risk.Description = joinNote(risk.Description, c.adviceNote)
+	} else if ra.live() {
 		at := time.Now().UTC()
 		if c.TableName != "" && c.SchemaName == "" {
 			ra.resolveTableSchema(ctx, risk, c.SessionRole)
 		}
 		if c.TableName != "" && !risk.NameAmbiguous {
+			ra.refineConditionalAdd(ctx, c, risk)
 			ra.fetchTableStats(ctx, risk)
 			ra.fetchPendingLocks(ctx, risk)
 		}
@@ -105,8 +115,35 @@ func (ra *RiskAssessor) Assess(
 		}
 	}
 
+	if risk.NameAmbiguous {
+		risk.SafeAlternative = "Name the target schema and recheck this change."
+	}
 	risk.RiskScore = computeRiskScore(risk)
 	capSmallIdleTable(risk, ra.rowThreshold)
+	raiseCertainFailure(risk)
 	risk.EstimatedLockMs = estimateLockDuration(risk)
 	return risk, nil
+}
+
+// IF NOT EXISTS still locks the table. Only downgrade the certain row failure
+// when this exact column is present now, on the resolved relation.
+func (ra *RiskAssessor) refineConditionalAdd(ctx context.Context, c DDLClassification, r *DDLRisk) {
+	if !c.conditional || c.stale&staleColumns != 0 || c.RuleID != ruleAddColumnNotNull ||
+		c.ColumnName == "" || r.SchemaName == "" || hasTopLevelComma(c.Statement) {
+		return
+	}
+	var colType string
+	row := ra.catalog().QueryRow(ctx, columnTypeSQL, r.SchemaName, r.TableName, c.ColumnName)
+	err := row.Scan(&colType)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return
+	}
+	if err != nil {
+		r.noteReadErr(err)
+		return
+	}
+	r.RuleID = "ddl_alter_table_lock"
+	r.Description = "This column already exists. The conditional addition still needs " +
+		"an exclusive lock."
+	r.SafeAlternative = "Check the existing definition before deciding whether a change is needed."
 }

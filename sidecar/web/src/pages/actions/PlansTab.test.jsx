@@ -18,6 +18,22 @@ afterEach(() => {
 })
 
 describe('PlansTab', () => {
+  it('distinguishes paused upgrade work from plans ready for a decision', async () => {
+    const plan = { database: 'orders', origin: 'generator', status: 'proposed',
+      goal: 'Check orders', created_at: '2026-11-16T09:30:00Z', steps: null }
+    stub({ plans: [
+      { ...plan, id: 7, origin_ref: 'post_upgrade:orders:190002',
+        pause_reason: 'Check the upgraded database.' },
+      { ...plan, id: 8, origin_ref: 'post_upgrade:orders:190003' },
+    ], total: 2, errors: [] })
+    render(<PlansTab database="orders" canReview />)
+    const rows = within(await screen.findByTestId('plans-list')).getAllByRole('listitem')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toHaveTextContent('Needs review')
+    expect(rows[0]).not.toHaveTextContent('Awaiting approval')
+    expect(rows[1]).toHaveTextContent('Awaiting approval')
+  })
+
   it('is a known Actions tab, so tab=plans opens it', () => {
     expect(ACTION_TABS[0]).toBe('plans')
     expect(actionTabParam('#/actions?tab=plans&plan=7')).toBe('plans')

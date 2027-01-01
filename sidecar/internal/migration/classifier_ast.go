@@ -1,7 +1,7 @@
 package migration
 
 import (
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/pganalyze/pg_query_go/v18"
 )
 
 // astStatement classifies one sanitized, collapsed statement from its
@@ -10,27 +10,25 @@ import (
 // still gets every regex rule match, so the deterministic lock floor is
 // never lower than the regex path's.
 func astStatement(stmt string, version int) ([]DDLClassification, bool) {
-	major := serverMajor(version)
+	m := astMapper{stmt: stmt, major: serverMajor(version)}
 	tree, err := parseStatement(stmt)
 	if err != nil || len(tree.GetStmts()) != 1 {
-		if found, ok := notNullConstraintText(stmt, major); ok {
+		if found, ok := m.reviewExtension(); ok {
 			return found, true
 		}
 		return regexRules.classifyStatement(stmt), false
 	}
-	m := astMapper{stmt: stmt, major: major}
-	found, known := m.statement(tree.GetStmts()[0].GetStmt())
+	root := tree.GetStmts()[0].GetStmt()
+	found, known := m.statement(root)
+	known = known && m.grammarAllowed(root)
 	if !known {
 		return mergeRules(found, regexRules.classifyStatement(stmt)), false
 	}
 	return found, true
 }
 
-// parserGrammar is the grammar of the bundled parser (pg_query_go v6,
-// libpg_query): a statement only a newer server accepts, such as a PG 18
-// VIRTUAL generated column, is refused as a syntax error, so the note
-// names the grammar.
-const parserGrammar = "PostgreSQL 17"
+// The native parser supplies grammar errors. PG19 additions are review-only.
+const parserGrammar = "PostgreSQL 18"
 
 // parseRefusal is the SQL parser's error for one sanitized statement, the
 // one astStatement saw ("" when it parses, or when the build has no
@@ -66,6 +64,9 @@ func (m astMapper) atLeast(major int) bool { return m.major == 0 || m.major >= m
 type astMapper struct {
 	stmt  string
 	major int
+	// hasRows: the ALTER is of a table, not a view, index or foreign table
+	// (a foreign table takes a NOT NULL column without checking its rows).
+	hasRows bool
 }
 
 // rule builds a classification of the mapper's statement.
@@ -81,6 +82,12 @@ func (m astMapper) rule(id string, rv *pg_query.RangeVar) DDLClassification {
 // form the mapping knows. Statements outside the table are unrecognized.
 func (m astMapper) statement(n *pg_query.Node) ([]DDLClassification, bool) {
 	switch s := n.GetNode().(type) {
+	case *pg_query.Node_InsertStmt:
+		return m.conflictNothing(s.InsertStmt)
+	case *pg_query.Node_CopyStmt:
+		return m.copyOperation(s.CopyStmt, false)
+	case *pg_query.Node_GrantStmt:
+		return m.grant(s.GrantStmt)
 	case *pg_query.Node_IndexStmt:
 		return m.createIndex(s.IndexStmt), true
 	case *pg_query.Node_AlterTableStmt:
@@ -88,27 +95,33 @@ func (m astMapper) statement(n *pg_query.Node) ([]DDLClassification, bool) {
 	case *pg_query.Node_DropStmt:
 		return m.drop(s.DropStmt)
 	case *pg_query.Node_ReindexStmt:
-		return m.reindex(s.ReindexStmt), true
+		return m.reindex(s.ReindexStmt)
 	case *pg_query.Node_VacuumStmt:
 		return m.vacuum(s.VacuumStmt), true
 	case *pg_query.Node_ClusterStmt:
 		return []DDLClassification{m.rule("ddl_cluster", s.ClusterStmt.GetRelation())}, true
 	case *pg_query.Node_RefreshMatViewStmt:
-		return m.refresh(s.RefreshMatViewStmt), true
+		return m.refresh(s.RefreshMatViewStmt)
 	case *pg_query.Node_CreateTrigStmt:
 		return []DDLClassification{
 			m.rule("ddl_create_trigger", s.CreateTrigStmt.GetRelation())}, true
 	case *pg_query.Node_RenameStmt:
 		return m.rename(s.RenameStmt)
 	case *pg_query.Node_CreateStmt:
-		return nil, createTableKnown(s.CreateStmt)
+		return m.createTable(s.CreateStmt)
 	case *pg_query.Node_CreateSchemaStmt:
 		return nil, len(s.CreateSchemaStmt.GetSchemaElts()) == 0
 	case *pg_query.Node_LockStmt, *pg_query.Node_CreateFunctionStmt,
 		*pg_query.Node_AlterSeqStmt:
 		return m.swapForm(n)
-	case *pg_query.Node_VariableSetStmt, *pg_query.Node_TransactionStmt,
-		*pg_query.Node_ViewStmt, *pg_query.Node_CommentStmt, *pg_query.Node_CreateSeqStmt:
+	case *pg_query.Node_ViewStmt:
+		if s.ViewStmt.GetReplace() {
+			return []DDLClassification{m.rule("ddl_replace_view", s.ViewStmt.GetView())}, true
+		}
+		return nil, true
+	case *pg_query.Node_CreateSeqStmt:
+		return nil, validSequenceOptions(m.stmt)
+	case *pg_query.Node_VariableSetStmt, *pg_query.Node_TransactionStmt, *pg_query.Node_CommentStmt:
 		return nil, true
 	}
 	return nil, false
@@ -130,9 +143,18 @@ func (m astMapper) createIndex(s *pg_query.IndexStmt) []DDLClassification {
 func (m astMapper) drop(s *pg_query.DropStmt) ([]DDLClassification, bool) {
 	switch s.GetRemoveType() {
 	case pg_query.ObjectType_OBJECT_TABLE:
-		c := m.rule("ddl_drop_table", nil)
-		c.SchemaName, c.TableName = dropTarget(s)
-		return []DDLClassification{c}, true
+		// Each table needs separate live evidence. Bound the number of probes
+		// for one statement and keep larger lists in manual review.
+		if len(s.GetObjects()) > 8 {
+			return nil, false
+		}
+		var found []DDLClassification
+		for _, obj := range s.GetObjects() {
+			c := m.rule("ddl_drop_table", nil)
+			c.SchemaName, c.TableName = dropTarget(obj)
+			found = append(found, c)
+		}
+		return found, len(found) > 0
 	case pg_query.ObjectType_OBJECT_INDEX:
 		if !s.GetConcurrent() {
 			return []DDLClassification{m.rule("ddl_drop_index_not_concurrent", nil)}, true
@@ -145,13 +167,9 @@ func (m astMapper) drop(s *pg_query.DropStmt) ([]DDLClassification, bool) {
 	return nil, false
 }
 
-// dropTarget is the (schema, name) of a DROP statement's first object.
-func dropTarget(s *pg_query.DropStmt) (string, string) {
-	objs := s.GetObjects()
-	if len(objs) == 0 {
-		return "", ""
-	}
-	names := stringItems(objs[0].GetList().GetItems())
+// dropTarget is the (schema, name) of one object in a DROP statement.
+func dropTarget(obj *pg_query.Node) (string, string) {
+	names := stringItems(obj.GetList().GetItems())
 	switch len(names) {
 	case 0:
 		return "", ""
@@ -161,20 +179,22 @@ func dropTarget(s *pg_query.DropStmt) (string, string) {
 	return names[len(names)-2], names[len(names)-1]
 }
 
-func (m astMapper) reindex(s *pg_query.ReindexStmt) []DDLClassification {
-	if defOption(s.GetParams(), "concurrently") {
-		return nil
+func (m astMapper) reindex(s *pg_query.ReindexStmt) ([]DDLClassification, bool) {
+	concurrent, known := defOption(s.GetParams(), "concurrently")
+	if known && concurrent {
+		return nil, true
 	}
 	rv := s.GetRelation()
 	if s.GetKind() != pg_query.ReindexObjectType_REINDEX_OBJECT_TABLE {
 		rv = nil
 	}
-	return []DDLClassification{m.rule("ddl_reindex_not_concurrent", rv)}
+	return []DDLClassification{m.rule("ddl_reindex_not_concurrent", rv)}, known
 }
 
 // vacuum flags VACUUM FULL; ANALYZE and a plain VACUUM are safe forms.
 func (m astMapper) vacuum(s *pg_query.VacuumStmt) []DDLClassification {
-	if !s.GetIsVacuumcmd() || !defOption(s.GetOptions(), "full") {
+	full, known := defOption(s.GetOptions(), "full")
+	if !s.GetIsVacuumcmd() || (known && !full) {
 		return nil
 	}
 	var rv *pg_query.RangeVar
@@ -184,11 +204,11 @@ func (m astMapper) vacuum(s *pg_query.VacuumStmt) []DDLClassification {
 	return []DDLClassification{m.rule("ddl_vacuum_full", rv)}
 }
 
-func (m astMapper) refresh(s *pg_query.RefreshMatViewStmt) []DDLClassification {
+func (m astMapper) refresh(s *pg_query.RefreshMatViewStmt) ([]DDLClassification, bool) {
 	if s.GetConcurrent() {
-		return nil
+		return nil, !s.GetSkipData()
 	}
-	return []DDLClassification{m.rule("ddl_refresh_not_concurrent", s.GetRelation())}
+	return []DDLClassification{m.rule("ddl_refresh_not_concurrent", s.GetRelation())}, true
 }
 
 // rename knows a relation rename (table, column, constraint, view,
@@ -222,15 +242,19 @@ func createTableKnown(s *pg_query.CreateStmt) bool {
 			return false
 		}
 	}
+	hasGenerated := false
 	for _, n := range s.GetTableElts() {
 		for _, cn := range n.GetColumnDef().GetConstraints() {
-			if cn.GetConstraint().GetContype() == pg_query.ConstrType_CONSTR_FOREIGN {
+			switch cn.GetConstraint().GetContype() {
+			case pg_query.ConstrType_CONSTR_FOREIGN:
 				return false
+			case pg_query.ConstrType_CONSTR_GENERATED:
+				hasGenerated = true
 			}
 		}
 		if con := n.GetConstraint(); con.GetContype() == pg_query.ConstrType_CONSTR_FOREIGN {
 			return false
 		}
 	}
-	return true
+	return !hasGenerated || generatedColumnsKnown(s)
 }

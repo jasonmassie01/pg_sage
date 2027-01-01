@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"strconv"
 	"strings"
 	"testing"
@@ -45,6 +46,12 @@ func newDB(t *testing.T, createOpts string) liveDB {
 // The exclusive server's controller database already has several installed.
 func newDBOn(t *testing.T, base, createOpts string) liveDB {
 	t.Helper()
+	return newDBWithParams(t, base, createOpts, nil)
+}
+
+// Apply startup parameters only to the new database's pool, before its version query.
+func newDBWithParams(t *testing.T, base, createOpts string, params map[string]string) liveDB {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	t.Cleanup(cancel)
 	admin, err := pgx.Connect(ctx, base)
@@ -63,6 +70,7 @@ func newDBOn(t *testing.T, base, createOpts string) liveDB {
 		t.Fatalf("parse dsn: %v", err)
 	}
 	cfg.ConnConfig.Database = name
+	maps.Copy(cfg.ConnConfig.RuntimeParams, params)
 	pool, err := pgxpool.NewWithConfig(ctx, cfg.Copy())
 	if err != nil {
 		t.Fatalf("pool: %v", err)
@@ -87,12 +95,12 @@ func (d liveDB) exec(t *testing.T, stmts ...string) {
 	}
 }
 
-// requireBelow18 is for the cases that plan an upgrade to 18: a PG18
-// server has no newer major pg_sage knows to plan for.
+// requireBelow18 is for cases with a fixed target of 18. These scenarios
+// exercise older upgrades independently of the latest community target.
 func requireBelow18(t *testing.T, d liveDB) {
 	t.Helper()
 	if d.major >= 18 {
-		t.Skipf("PostgreSQL %d: no known major above it to plan an upgrade to", d.major)
+		t.Skipf("PostgreSQL %d: this fixture requires a source older than 18", d.major)
 	}
 }
 
@@ -152,7 +160,7 @@ func TestRun_HappyPathFixture(t *testing.T) {
 	if u2.Status != Unknown || u2.Total != 1 || u2.Rows[0]["extension"] != "pg_trgm" {
 		t.Fatalf("U2 = %+v, want unknown listing pg_trgm", u2)
 	}
-	assertU3(t, d, mustCheck(t, rep, "U3"))
+	assertU3(t, d, 18, mustCheck(t, rep, "U3"))
 	assertU5(t, d, mustCheck(t, rep, "U5"))
 	if u4 := mustCheck(t, rep, "U4"); checksumsOff(t, d) != (u4.Status == Block) {
 		t.Fatalf("U4 = %+v, want block exactly when checksums are off", u4)
@@ -169,7 +177,7 @@ func TestRun_HappyPathFixture(t *testing.T) {
 	}
 }
 
-func assertU3(t *testing.T, d liveDB, u3 Check) {
+func assertU3(t *testing.T, d liveDB, target int, u3 Check) {
 	t.Helper()
 	if u3.Total != 1 || len(u3.Rows) != 1 || u3.Rows[0]["kind"] != "slot" ||
 		u3.Rows[0]["plugin"] != "test_decoding" || u3.Rows[0]["database"] != d.name {
@@ -177,7 +185,19 @@ func assertU3(t *testing.T, d liveDB, u3 Check) {
 	}
 	want := Block
 	if d.major >= 17 {
-		want = Pass // pg_upgrade from 17 carries logical slots
+		// Transfer is supported, but the source cannot prove destination capacity.
+		want = Unknown
+		wal := "wal_level=logical"
+		plugin := "output_plugin_libraries if available"
+		if target >= 19 {
+			wal = "wal_level is replica or logical"
+			plugin = "installed and trusted in output_plugin_libraries"
+		}
+		for _, expected := range []string{wal, "max_replication_slots", plugin} {
+			if !strings.Contains(u3.Reason, expected) {
+				t.Errorf("PG%d to %d missing %q: %s", d.major, target, expected, u3.Reason)
+			}
+		}
 	}
 	if u3.Status != want {
 		t.Fatalf("U3 on PG%d = %s (%s), want %s", d.major, u3.Status, u3.Reason, want)
@@ -399,8 +419,9 @@ func TestMonitor_FindingOpensAndResolves(t *testing.T) {
 	requireBelow18(t, d)
 	d.exec(t, "CREATE TABLE public.nopk (a int)")
 	clock := at("2026-11-12")
-	m := NewMonitor(d.pool, MonitorOptions{Provider: func() string { return "self-managed" },
-		Due: func(int, time.Time) bool { return true }, Now: func() time.Time { return clock }})
+	m := NewMonitor(d.pool, MonitorOptions{TargetMajor: 18,
+		Provider: func() string { return "self-managed" },
+		Due:      func(int, time.Time) bool { return true }, Now: func() time.Time { return clock }})
 	u1ID := "PostgreSQL " + strconv.Itoa(d.major) + " to 18 via pg_upgrade: U1"
 	found := detectIDs(t, d, m)
 	if found[u1ID] != "info" {

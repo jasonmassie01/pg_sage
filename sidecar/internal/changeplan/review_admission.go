@@ -120,6 +120,9 @@ func (r *reviewReceipt) verifyAttribution(ctx context.Context, tx pgx.Tx, p Plan
 }
 
 func (s *Store) checkApproval(ctx context.Context, tx pgx.Tx, p Plan) error {
+	if p.Status == StatusProposed && p.hasUpgradeSource() && p.PauseReason != "" {
+		return fmt.Errorf("%w: %s", ErrNotApprovable, p.PauseReason)
+	}
 	if err := verifyActionIdentity(p, 0, ErrNotApprovable); err != nil {
 		return err
 	}

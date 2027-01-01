@@ -28,7 +28,8 @@ func TestOutcome_VacuumVerifiedByDeadTuples(t *testing.T) {
 	pool, ctx := exclusiveDB(t, "a VACUUM removes deleted rows only past the cluster's "+
 		"horizon, which a PostgreSQL 14 login to any database holds back")
 	table := fmt.Sprintf("vo_vac_%d", time.Now().UnixNano())
-	if _, err := pool.Exec(ctx, "CREATE TABLE public."+table+
+	// Only the VACUUM under test may clear the measured backlog during the horizon wait.
+	if _, err := pool.Exec(ctx, "CREATE TABLE public."+table+" WITH (autovacuum_enabled=false)"+
 		" AS SELECT g AS a FROM generate_series(1, 4000) g"); err != nil {
 		t.Fatalf("create table: %v", err)
 	}
@@ -44,8 +45,11 @@ func TestOutcome_VacuumVerifiedByDeadTuples(t *testing.T) {
 	sql := "VACUUM public." + table
 	before := map[string]any{}
 	p := exec.predictAction(ctx, sql, nil, before)
-	if p.Baseline == nil || *p.Baseline < 1000 {
-		t.Fatalf("vacuum prediction baseline = %v, want the dead tuples", p.Baseline)
+	if p.Baseline == nil {
+		t.Fatal("vacuum prediction has no dead tuple baseline")
+	}
+	if *p.Baseline < 1000 {
+		t.Fatalf("vacuum baseline = %v dead tuples, want at least 1000", *p.Baseline)
 	}
 	raw, _ := json.Marshal(before)
 	id := insertVerifiedAction(t, pool, verifiedActionRow{sql: sql, before: string(raw),

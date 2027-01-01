@@ -1,15 +1,31 @@
 # Restore drills on self-managed servers
 
-A restore drill proves that a database's backups restore. On a managed cloud, pg_sage asks the
-provider for a clone ([managed clouds](managed-clouds.md#restore-drills)). A self-managed
-server's backup tool leaves no evidence in the catalog. Without a drill its recoverability is
-`unknown`. A Database Lab clone does not help here: it proves Database Lab's copy, not your
-backup chain.
+Open **Backups → Restore history and backup isolation** to check a scheduled
+restore. pg_sage uses the backup program you supply to restore a scratch copy.
+It checks the catalog and a sample of rows. A Database Lab clone tests a
+different copy. For hosted databases see [managed clouds](managed-clouds.md#restore-drills).
 
-So on a self-managed server, pg_sage can run a restore command that you supply. The command
-restores your own backups (pgBackRest, Barman or WAL-G) to a scratch server. The drill then
-checks that copy like any other: catalog, row counts, a sample checksum, the marker, and the
-measured RTO and RPO.
+## Read the result
+
+- Check the recovery point against `backup.max_age_hours` (default 26).
+  Investigate a missing or inconsistent point, an old copy or a missing
+  expected marker. On a physical copy pg_sage checks the database name and
+  object ID within one cluster lineage. Across clusters, physical identity
+  is unverified. Test a fresh copy after replacing a database.
+- **RTO** measures the drill through its checks. **RPO** measures the time
+  between a restored write marker and the backup point. A zero gap can
+  occur on an old backup. Check the age at the request, too. These numbers
+  cannot establish how many application writes would be lost.
+- An estimate uses five recent, comparable successful physical restores.
+  Larger backups, slower storage or changes inside the same restore
+  program can invalidate it. Test again after changing the setup.
+- Muting a page leaves the failure visible. If pg_sage could not save a
+  result, the previous pass can still appear in history. Check the log,
+  restore a fresh copy and confirm the new result was saved.
+
+To stop future drills set `drill.enabled` to `false` in the database's
+[standing policy](policy-gate.md#restore-drills). Check outstanding
+clone receipts separately. The drill never switches over the application.
 
 ## How it works
 
@@ -104,9 +120,12 @@ program for it.
 ```sh
 # print_result PORT DATABASE
 print_result() {
-  rp=$(psql -At -h localhost -p "$1" -d postgres -c \
-    "SELECT to_char(COALESCE(pg_last_xact_replay_timestamp(), now()) AT TIME ZONE 'UTC',
-            'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')")
+  if ! rp=$(psql -X -qAtw -v ON_ERROR_STOP=1 -h localhost -p "$1" -d postgres -c \
+    "SELECT to_char(pg_last_xact_replay_timestamp() AT TIME ZONE 'UTC',
+            'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')") || [ -z "$rp" ]; then
+    echo 'Missing replay timestamp. Check the recovery point in your backup tool.' >&2
+    return 1
+  fi
   printf '{"dsn":"postgres://sage@localhost:%s/%s","id":"%s","recovery_point":"%s"}\n' \
     "$1" "$2" "$dir" "$rp"
 }
@@ -127,10 +146,15 @@ cleanup() {
 trap cleanup EXIT
 ```
 
-`pg_last_xact_replay_timestamp()` is the last transaction the restore replayed. When nothing
-was replayed it falls back to `now()`, which overstates the RPO. That errs on the safe side.
-The `EXIT` trap does not run when pg_sage kills a restore at `max_duration_minutes`; that
-receipt stays `create_uncertain` for you to resolve.
+The last replayed transaction's time can be absent or old on a quiet server.
+The example stops if that time is missing. Prefer a verified recovery point
+from your backup tool. Using the current time can hide an old backup. See
+[PostgreSQL recovery information][replay].
+
+[replay]: https://www.postgresql.org/docs/19/functions-admin.html#FUNCTIONS-RECOVERY-INFO
+
+The `EXIT` trap cannot clean up a program killed at `max_duration_minutes`.
+Check the scratch server and resolve its `create_uncertain` receipt.
 
 ### pgBackRest
 

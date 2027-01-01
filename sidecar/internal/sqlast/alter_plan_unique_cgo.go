@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/pganalyze/pg_query_go/v18"
 )
 
 // readUnique fills alter from an ADD CONSTRAINT the tree parsed. The
@@ -19,6 +19,10 @@ func readUnique(sql string, tokens []*pg_query.ScanToken, con *pg_query.Constrai
 		return fmt.Errorf("%w: ADD CONSTRAINT is planned for UNIQUE only, not %s; "+
 			"plan it by hand", ErrNotPlannable,
 			strings.TrimPrefix(con.GetContype().String(), "CONSTR_"))
+	}
+	if con.GetWithoutOverlaps() {
+		return fmt.Errorf("%w: WITHOUT OVERLAPS requires a range exclusion; "+
+			"an ordinary unique index would allow overlaps", ErrNotPlannable)
 	}
 	if con.GetConname() == "" {
 		return fmt.Errorf("%w: ADD UNIQUE needs a constraint name to name its index; "+

@@ -9,6 +9,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pg-sage/sidecar/internal/clone"
+	"github.com/pg-sage/sidecar/internal/histstore"
 )
 
 // The invariant queries. Every one is read-only and runs inside a READ
@@ -70,10 +73,13 @@ const cloneTablesSQL = `/* pg_sage restore_drill v1 */ ` + tablesSelect + `
 
 // sourceFacts is what the source says before the clone is made.
 type sourceFacts struct {
-	tables []tableInfo
+	tables    []tableInfo
+	origin    *restoreOrigin
+	commandID string
 	// sageMarker: sage.snapshots lives in the source database, so its
 	// newest collected_at on the clone is the latest committed marker.
 	sageMarker bool
+	markerDue  *time.Time
 }
 
 // readOnly runs fn in a READ ONLY transaction bounded by timeout, in UTC
@@ -112,10 +118,17 @@ func scanTables(rows pgx.Rows) ([]tableInfo, error) {
 
 // readSource reads the source's 20 largest tables and whether the sage
 // schema lives there.
-func readSource(ctx context.Context, pool *pgxpool.Pool, timeout time.Duration) (
-	sourceFacts, error) {
+func (d Drill) readSource(ctx context.Context, requested time.Time) (sourceFacts, error) {
 	var facts sourceFacts
-	err := readOnly(ctx, pool, timeout, func(tx pgx.Tx) error {
+	err := readOnly(ctx, d.Source, d.Budget.StatementTimeout, func(tx pgx.Tx) error {
+		if d.ProviderName == clone.CommandAdapter {
+			origin, err := readOrigin(ctx, tx)
+			if err != nil {
+				return err
+			}
+			facts.origin = &origin
+			facts.commandID = commandID(d.CommandScope)
+		}
 		rows, err := tx.Query(ctx, sourceTablesSQL)
 		if err != nil {
 			return err
@@ -123,13 +136,32 @@ func readSource(ctx context.Context, pool *pgxpool.Pool, timeout time.Duration) 
 		if facts.tables, err = scanTables(rows); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `/* pg_sage restore_drill v1 */
+		err = tx.QueryRow(ctx, `/* pg_sage restore_drill v1 */
 			SELECT to_regclass('sage.snapshots') IS NOT NULL`).Scan(&facts.sageMarker)
+		if err != nil || !facts.sageMarker {
+			return err
+		}
+		// A quiet source may have no recent marker. Only require one we saw before
+		// the allowed recovery window. Operator queries still run on the clone only.
+		cutoff := requested.Add(-backupLimit(d.Invariants.MaxBackupAge))
+		if err := physicalMarker(ctx, tx, &cutoff).Scan(&facts.markerDue); err != nil {
+			return fmt.Errorf("read source backup marker: %w", err)
+		}
+		return nil
 	})
 	if err != nil {
 		return sourceFacts{}, fmt.Errorf("read source catalog: %w", err)
 	}
 	return facts, nil
+}
+
+// physicalMarker measures the database being restored, even when telemetry goes
+// to a separate store. Bind to the source or clone transaction itself. A nil
+// cutoff reads the clone's newest marker.
+func physicalMarker(ctx context.Context, tx pgx.Tx, cutoff *time.Time) pgx.Row {
+	return histstore.NewMonitored(tx).QueryRow(ctx, `/* pg_sage restore_drill v1 */
+		SELECT max(s.collected_at) FROM sage.snapshots s
+		WHERE {db:s} AND s.collected_at <= COALESCE($1::timestamptz, 'infinity')`, cutoff)
 }
 
 // smallest is the n smallest of tables by row estimate (an unanalyzed

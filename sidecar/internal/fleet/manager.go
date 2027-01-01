@@ -93,9 +93,8 @@ func (m *DatabaseManager) RegisterInstance(inst *DatabaseInstance) {
 	var retired *DatabaseInstance
 	var pending []*DatabaseInstance
 	m.restorePersistedStop(inst)
-	_ = m.WithLifecycle(context.Background(), func(*LifecycleMutation) error {
+	_ = m.WithLifecycle(context.Background(), func(op *LifecycleMutation) error {
 		m.mu.Lock()
-		defer m.mu.Unlock()
 		retired = m.instances[inst.Name]
 		inherited := inheritEmergencyStop(retired, inst)
 		if m.primaryName == "" && inst.Pool != nil {
@@ -104,6 +103,8 @@ func (m *DatabaseManager) RegisterInstance(inst *DatabaseInstance) {
 		stampRegistered(inst, time.Now())
 		m.instances[inst.Name] = inst
 		pending = m.applyFleetLatchLocked(inst, inherited)
+		m.mu.Unlock()
+		op.publishAlerts(retired, inst)
 		return nil
 	})
 	m.persistInheritedStops(pending)

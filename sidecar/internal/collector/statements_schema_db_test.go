@@ -19,7 +19,11 @@ import (
 
 func schemaPool(t *testing.T, ctx context.Context) (admin, pool *pgxpool.Pool) {
 	t.Helper()
-	dsn := testdb.CreateDatabase(t, "collpgssschema")
+	return schemaPoolOn(t, ctx, testdb.CreateDatabase(t, "collpgssschema"))
+}
+
+func schemaPoolOn(t *testing.T, ctx context.Context, dsn string) (admin, pool *pgxpool.Pool) {
+	t.Helper()
 	admin, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -61,7 +65,8 @@ func schemaCollector(pool *pgxpool.Pool, schema string) *Collector {
 func TestCollectQueries_ExtensionOutsideSearchPath(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	admin, pool := schemaPool(t, ctx)
+	// Other databases can evict the marker between any two of these reads.
+	admin, pool := schemaPoolOn(t, ctx, testdb.Exclusive(t, "statement retention across schema reads"))
 
 	assertSchemaReads(t, ctx, schemaCollector(pool, "ext"))
 	// An empty startup schema (pg_stat_statements absent at startup) is

@@ -121,7 +121,7 @@ func (a *rcaAdapter) startFastPath(cfg *config.Config, workers *sync.WaitGroup) 
 	}
 	a.fastPath = rca.NewLockChainTicker(a.e, a.pool, probe, interval, a.logFn)
 	fast := a.fastPath
-	fast.WatchWaits(a.lockObs)
+	fast.WatchWaits(a.lockObs, cfg.Analyzer.LockChain.SafePatterns...)
 	a.lockObs.SetNudger(func() { fast.Nudge() })
 	startInstanceWorker(workers, func() { a.fastPath.Run(a.ctx) })
 	a.logFn("INFO", "rca: lock-chain fast path every %s", interval)

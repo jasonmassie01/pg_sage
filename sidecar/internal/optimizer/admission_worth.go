@@ -54,35 +54,37 @@ func (o *Optimizer) weigh(ctx context.Context, rec Recommendation, tc TableConte
 	w.Roles = watchRoles(tc.Queries, w.Beneficiaries)
 	w.Columns, w.MeasuredAt, w.Basis = columns, now, basis
 	w.NotPlanned, w.SizeBytes = res.UnplannedQueryIDs, res.SizeBytes
-	w.WriteMsPerDay = tc.writePrice(columns, spec, costs)
+	w.WriteMsPerDay = -1
+	if hours == 24 {
+		w.WriteMsPerDay = o.dayPrice(ctx, tc, spec, costs, now.UTC().Truncate(time.Hour))
+	} else {
+		w.retainObservedBenefits()
+	}
 	return &w, nil
 }
 
 // A reset or a short observation window cannot establish a write price.
 // Existing indexes pay for each hot update displaced by the new index.
-func (tc TableContext) writePrice(columns []string, spec IndexSpec, c plannerCosts) float64 {
-	if tc.writeDays < 1.0/24 || tc.inserts < 0 || tc.updates < 0 ||
+func (tc TableContext) writePrice(_ []string, spec IndexSpec, c plannerCosts) float64 {
+	if tc.writeDays < minimumWriteDays || tc.inserts < 0 || tc.updates < 0 ||
 		tc.hot < 0 || tc.hot > tc.updates {
 		return -1
 	}
-	q := ChangedFraction(tc.Queries, columns)
-	if spec.Where != "" {
-		q = 1
+	// Lifetime calls do not identify the rows touched in this period.
+	// Price every displaced HOT update unless the method preserves HOT.
+	displaced := float64(tc.hot) * float64(tc.IndexCount)
+	if tc.IsPartitioned {
+		displaced = tc.leafHOTEntries
 	}
-	for _, col := range columns {
-		if !floorColumnExists(tc, col) {
-			q = 1
-		}
-	}
+	displaced += float64(tc.hot) // one more entry in the proposed index
 	if spec.Method == "brin" && tc.PGMajor >= 16 {
-		q = 0
+		displaced = 0
 	}
 	entryMs := .05
 	if tc.IndexBytes > 0 && tc.IndexBytes < c.shared {
 		entryMs = .005
 	}
-	entries := float64(tc.inserts) + float64(tc.updates-tc.hot) +
-		float64(tc.hot)*q*float64(1+tc.IndexCount)
+	entries := float64(tc.inserts) + float64(tc.updates-tc.hot) + displaced
 	return entries * entryMs / tc.writeDays
 }
 
@@ -99,11 +101,15 @@ func (o *Optimizer) applyWorth(ctx context.Context, r Recommendation, tc TableCo
 		return r, false
 	}
 	r.Worth = w
-	if w.HoursSeen < 24 && r.Validated {
-		r.WhatIf, r.Validated = WhatIfUnverified, false
-		r.WhatIfReason = "Less than a day of measured workload. Review the proposed index."
+	why := w.Rejection()
+	deferPrice := w.WriteMsPerDay < 0 && r.WhatIf == WhatIfVerified
+	if w.HoursSeen < 24 && len(w.Beneficiaries) > 0 {
+		r.WhatIf, r.Validated, r.WhatIfReason = WhatIfUnverified, false, why
+		return withBeneficiaries(r, w), false
 	}
-	if why := w.Rejection(); why != "" {
+	// A missing window belongs at the write-impact gate. Keep the plan
+	// evidence for review if this is the only missing input.
+	if why != "" && (!deferPrice || why != unknownWriteCost) {
 		// Preserve the measured rejection when the per-statement evidence
 		// agrees. Memory and the review packet need the original threshold.
 		if r.WhatIf == WhatIfRejected && len(w.Beneficiaries) == 0 && w.HoursSeen >= 24 {
@@ -112,13 +118,6 @@ func (o *Optimizer) applyWorth(ctx context.Context, r Recommendation, tc TableCo
 		r.WhatIf, r.WhatIfReason, r.Validated = WhatIfRejected, why, false
 		return r, true
 	}
-	r.AffectedQueryIDs = nil
-	var best float64
-	for _, b := range w.Beneficiaries {
-		r.AffectedQueryIDs = append(r.AffectedQueryIDs, b.QueryID)
-		best = max(best, min(95, 100*(1-b.CostAfter/b.CostBefore)))
-	}
-	r.EstimatedImprovementPct = best
 	if w.Basis == "estimate" {
 		r.WhatIfReason = "Estimate from a sequential scan. Verify the outcome after approval."
 		r.WhatIf, r.Validated = WhatIfUnverified, false
@@ -128,5 +127,16 @@ func (o *Optimizer) applyWorth(ctx context.Context, r Recommendation, tc TableCo
 		r.WhatIf, r.Validated = WhatIfUnverified, false
 		r.WhatIfReason = "Individual statements benefit. Review the workload before applying."
 	}
-	return r, false
+	return withBeneficiaries(r, w), false
+}
+
+func withBeneficiaries(r Recommendation, w *Worth) Recommendation {
+	r.AffectedQueryIDs = nil
+	var best float64
+	for _, b := range w.Beneficiaries {
+		r.AffectedQueryIDs = append(r.AffectedQueryIDs, b.QueryID)
+		best = max(best, min(95, 100*(1-b.CostAfter/b.CostBefore)))
+	}
+	r.EstimatedImprovementPct = best
+	return r
 }

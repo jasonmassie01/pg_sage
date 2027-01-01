@@ -24,8 +24,13 @@ func TestMain(m *testing.M) {
 // boot must be clean too).
 func planPool(t *testing.T, label string) *pgxpool.Pool {
 	t.Helper()
+	return bootstrapPlanPool(t, testdb.CreateDatabase(t, label))
+}
+
+func bootstrapPlanPool(t *testing.T, dsn string) *pgxpool.Pool {
+	t.Helper()
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, testdb.CreateDatabase(t, label))
+	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

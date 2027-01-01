@@ -89,7 +89,7 @@ func TestPGIncidentBench(t *testing.T) {
 	t.Logf("report: %s, %s", jsonPath, mdPath)
 	checkRuns(t, b.cfg, results)
 	checkGates(t, b.cfg, benchGates(report))
-	checkCoverage(t, b, expected, report.Gates, results)
+	checkCoverage(t, ctx, b, expected, report.Gates, results)
 }
 
 // benchGates are the report's gates, then its replay section's (none
@@ -205,9 +205,31 @@ func benchReplay(t *testing.T, ctx context.Context, env *Env, cfg RunConfig,
 			llm = l.Config
 		}
 	}
-	rep := BuildReplayReport(RunReplay(ctx, env, cases, arms), cases, ReplayMeta{
+	return replayEvidence(t, cases, arms, RunReplay(ctx, env, cases, arms), ReplayMeta{
 		Arms: names, Gated: names, LLM: llm, GeneratedAt: time.Now().UTC(),
 		ServerVersion: version})
+}
+
+func replayEvidence(t coverageReporter, cases []replay.Case, arms []LiveArm, rs []Result,
+	meta ReplayMeta) *ReplayReport {
+	t.Helper()
+	b := benchPlan{cfg: RunConfig{Live: arms, Repeats: 1}}
+	for _, c := range cases {
+		b.selected = append(b.selected, ReplayScenario(c))
+	}
+	b.checkSchedule(t, rs)
+	for _, r := range rs {
+		if r.Repeat != 1 {
+			t.Errorf("replay %s %s: unexpected repeat %d", r.Scenario.ID, r.Arm, r.Repeat)
+		}
+		if r.Err != nil {
+			t.Errorf("replay %s %s failed: %v", r.Scenario.ID, r.Arm, r.Err)
+		}
+		if r.Skipped != "" {
+			t.Errorf("replay %s %s skipped: %s", r.Scenario.ID, r.Arm, r.Skipped)
+		}
+	}
+	rep := BuildReplayReport(rs, cases, meta)
 	return &rep
 }
 
@@ -254,12 +276,21 @@ func checkGates(t *testing.T, cfg RunConfig, gates []GateResult) {
 	}
 }
 
+type coverageReporter interface {
+	Helper()
+	Errorf(string, ...any)
+}
+
 // checkCoverage fails a release run whose coverage skips reduced: an
 // expected scenario skipped, a gate skips cost a gated arm (with the
 // manifest), or a family short of the bar (with a minimum).
-func checkCoverage(t *testing.T, b benchPlan, expected map[string]bool,
+func checkCoverage(t coverageReporter, ctx context.Context, b benchPlan, expected map[string]bool,
 	gates []GateResult, results []Result) {
 	t.Helper()
+	if err := ctx.Err(); err != nil {
+		t.Errorf("incident bench interrupted: %v", err)
+	}
+	b.checkSchedule(t, results)
 	for _, msg := range ExpectedSkips(expected, results) {
 		t.Errorf("%s (the manifest %s expects it scored)", msg, os.Getenv(EnvExpected))
 	}

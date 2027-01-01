@@ -39,7 +39,7 @@ func (o *Optimizer) TableContext(
 	if !ok || skipSchema(ts.SchemaName) || ts.Restricted {
 		return TableContext{}, false, nil
 	}
-	key := ts.SchemaName + "." + ts.RelName
+	key := partitionKey(ts.SchemaName, ts.RelName)
 	tableQueries := groupQueriesByTable(snap)
 	rel := workload.Relation{Schema: ts.SchemaName, Name: ts.RelName}
 	queries := tableQueries[rel]
@@ -60,6 +60,7 @@ func baseContext(snap *collector.Snapshot, ts collector.TableStats, queries []Qu
 	isParent bool) TableContext {
 	rows, _ := ts.Rows()
 	tc := TableContext{
+		source: snap, writeSince: ts.ActivityStart(),
 		Schema:         ts.SchemaName,
 		Table:          ts.RelName,
 		LiveTuples:     rows,
@@ -73,20 +74,19 @@ func baseContext(snap *collector.Snapshot, ts collector.TableStats, queries []Qu
 	}
 	if isParent {
 		tc.PartitionChildren, tc.NestedPartitions = partitionChildren(snap,
-			ts.SchemaName+"."+ts.RelName)
+			partitionKey(ts.SchemaName, ts.RelName))
 	}
 	tc.RelPages = ts.RelPages
-	tc.inserts, tc.updates, tc.hot = ts.NTupIns, ts.NTupUpd, ts.NTupHotUpd
-	epoch := snap.System.RelationStatsEpoch
-	if !epoch.IsZero() && snap.CollectedAt.After(epoch) {
-		tc.writeDays = snap.CollectedAt.Sub(epoch).Hours() / 24
-	}
-	tc.WriteRate = computeWriteRate(ts)
-	tc.WriteRateKnown = writeRateKnown(ts)
-	tc.Workload = classifyWorkload(tc.WriteRate, tc.LiveTuples)
-	tc.Indexes = buildIndexInfo(snap.Indexes, ts.SchemaName, ts.RelName)
 	if isParent {
 		tc.addPartitions(snap)
+	} else {
+		indexes, entries := buildIndexInfo(snap.Indexes, ts.SchemaName, ts.RelName)
+		if !snap.Available("indexes") {
+			entries = 0
+		}
+		tc.Indexes = indexes
+		activity, read, elapsed := ts.Activity(entries)
+		tc.setActivity(activity, extraIndexWork(activity, read), elapsed)
 	}
 	return tc
 }

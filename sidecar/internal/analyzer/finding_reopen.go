@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pg-sage/sidecar/internal/config"
 )
 
@@ -101,7 +100,7 @@ type actionResolution struct {
 // action resolved when the condition persisted, skips stale evidence, or
 // inserts a new open row.
 func openOrReopen(
-	ctx context.Context, pool *pgxpool.Pool, f Finding, ev Evidence,
+	ctx context.Context, pool findingDB, f Finding, ev Evidence,
 ) (upsertOutcome, error) {
 	last, found, err := lastActionResolution(ctx, pool, f)
 	if err != nil {
@@ -132,7 +131,7 @@ func openOrReopen(
 }
 
 func lastActionResolution(
-	ctx context.Context, pool *pgxpool.Pool, f Finding,
+	ctx context.Context, pool findingDB, f Finding,
 ) (actionResolution, bool, error) {
 	var r actionResolution
 	err := pool.QueryRow(ctx,
@@ -159,7 +158,7 @@ func lastActionResolution(
 // resolved_at are cleared, so a later plain resolution of this row is
 // not mistaken for another action resolution.
 func reopenAfterAction(
-	ctx context.Context, pool *pgxpool.Pool, f Finding, last actionResolution,
+	ctx context.Context, pool findingDB, f Finding, last actionResolution,
 ) (upsertOutcome, error) {
 	detailJSON, err := detailWithPersistedAfterAction(f, last.actionID)
 	if err != nil {

@@ -1,7 +1,6 @@
 package cases
 
 import (
-	"encoding/json"
 	"math"
 	"strconv"
 	"time"
@@ -40,13 +39,13 @@ type sequenceRate struct {
 // negated, so its rate is positive; a falling ascending one is no
 // forecast.
 func sequenceRateOf(detail map[string]any) (sequenceRate, bool) {
-	rate, okRate := finiteNumber(detail[DetailRunwayRatePerS])
-	secs, okSecs := finiteNumber(detail[DetailRunwaySecondsToLimit])
+	rate, okRate := number(detail[DetailRunwayRatePerS])
+	secs, okSecs := number(detail[DetailRunwaySecondsToLimit])
 	readAt, okRead := timeOf(detail[DetailRunwayReadAt])
 	if !okRate || !okSecs || !okRead || secs <= 0 {
 		return sequenceRate{}, false
 	}
-	inc, _ := finiteNumber(detail["increment"])
+	inc, _ := number(detail["increment"])
 	r := sequenceRate{ratePerS: math.Abs(rate), seconds: secs, readAt: readAt.UTC(),
 		descending: inc < 0}
 	if rate < 0 && !r.descending {
@@ -106,33 +105,6 @@ func sequenceRateSentence(detail map[string]any) string {
 	}
 	s := r.sentences()
 	return s[0] + " " + s[1]
-}
-
-// finiteNumber accepts only numeric values (as decoded from JSON or set by
-// Go code), never text.
-func finiteNumber(v any) (float64, bool) {
-	var f float64
-	switch n := v.(type) {
-	case float64:
-		f = n
-	case float32:
-		f = float64(n)
-	case int:
-		f = float64(n)
-	case int32:
-		f = float64(n)
-	case int64:
-		f = float64(n)
-	case json.Number:
-		parsed, err := n.Float64()
-		if err != nil {
-			return 0, false
-		}
-		f = parsed
-	default:
-		return 0, false
-	}
-	return f, !math.IsNaN(f) && !math.IsInf(f, 0)
 }
 
 // timeOf accepts a time or an RFC 3339 text (the time after a JSON round

@@ -24,7 +24,7 @@
 //
 // Usage (from the module directory, after the first run wrote the report):
 //   node ../scripts/ci/go-test-retry.mjs <report.json> [--label NAME]
-//       [--quarantine FILE] [--max-tests N] -- <go test flags for the rerun>
+//       [--packages FILE] [--quarantine FILE] [--max-tests N] -- <go test flags for the rerun>
 // Exit status: 0 every failure was flaky or quarantined, 1 a real failure,
 // 2 bad usage or an unreadable input.
 import { appendFileSync, readFileSync } from 'node:fs';
@@ -38,15 +38,19 @@ const keptLines = 200; // of each test's output; the excerpt needs the tail
 // disorder matches output that shows the test binary did not run to its
 // own orderly end, or that the failure is a data race.
 const disorder = [
+  [/^\s*test fixture cleanup failed:/m, 'a fixture cleanup failure'],
+  [/^\s*signal:\s+\S+/m, 'an interrupted test binary'],
+  [/^\s*exit status (?!1\s*$)\d+/m, 'an abnormal test exit'],
   [/test timed out after /, 'a timeout'],
   [/^\s*panic: /, 'a panic'],
   [/^fatal error: /, 'a fatal error'],
   [/WARNING: DATA RACE|race detected during execution of test/, 'a data race'],
 ];
 
-function newPackage() {
-  return { passed: false, failed: false, failedBuild: false, binaryFailLine: false, disorder: '',
-    tests: new Map() };
+function newPackage(started) {
+  return { started, passed: false, failed: false, failedBuild: false, binaryFailLine: false,
+    markers: new Set(), disorder: '', tests: new Map(), skipped: false,
+    noTests: false, conflict: '' };
 }
 
 function testOf(pkg, name) {
@@ -60,6 +64,16 @@ function testOf(pkg, name) {
 
 function observeOutput(pkg, ev) {
   const line = ev.Output ?? '';
+  for (const label of line.match(/SKIP|TODO|PENDING/g) ?? []) pkg.markers.add(label);
+  if (!ev.Test) {
+    const result = line.match(/(?:^|\t)coverage: ([0-9]+(?:\.[0-9]+)?)% of statements/);
+    if (result) pkg.coverage = Number(result[1]);
+  }
+  // A *_test.go file can contain helpers alone. Use Go's package summary,
+  // since the warning by itself does not establish a completed result.
+  if (!ev.Test && line.startsWith(`ok  \t${ev.Package}\t`)) {
+    pkg.noTests = line.trimEnd().endsWith(' [no tests to run]');
+  }
   if (line.trim() === 'FAIL') pkg.binaryFailLine = true;
   if (line.includes('[build failed]') || line.includes('[setup failed]')) pkg.failedBuild = true;
   for (const [pattern, what] of disorder) {
@@ -88,6 +102,9 @@ function* lines(input) {
   }
 }
 
+const actions = new Set(['start', 'run', 'pause', 'cont', 'pass', 'bench', 'fail', 'output',
+  'skip', 'build-output', 'build-fail']);
+
 // parseStream reads a go test -json stream. A line that is not an event is
 // counted as malformed, never skipped silently.
 export function parseStream(input) {
@@ -98,44 +115,70 @@ export function parseStream(input) {
     let ev;
     try {
       ev = JSON.parse(raw);
-    } catch {
+    } catch (err) {
+      if (!(err instanceof SyntaxError)) throw err;
       malformed += 1;
       continue;
     }
-    if (ev === null || typeof ev !== 'object' || typeof ev.Action !== 'string') {
+    if (!actions.has(ev?.Action) || (ev.Test != null && typeof ev.Test !== 'string') ||
+        (ev.Action === 'output' && typeof ev.Output !== 'string')) {
       malformed += 1;
       continue;
     }
-    if (!ev.Package) continue; // build-output and build-fail carry an ImportPath
-    if (!packages.has(ev.Package)) packages.set(ev.Package, newPackage());
-    const pkg = packages.get(ev.Package);
-    if (ev.Action === 'output') {
-      observeOutput(pkg, ev);
-    } else if (ev.Test) {
-      const t = testOf(pkg, ev.Test);
-      if (ev.Action === 'run') t.started = true;
-      if (['pass', 'fail', 'skip'].includes(ev.Action)) t.action = ev.Action;
-    } else if (ev.Action === 'pass') {
-      pkg.passed = true;
-    } else if (ev.Action === 'fail') {
-      pkg.failed = true;
-      if (ev.FailedBuild) pkg.failedBuild = true;
+    if (ev.Action === 'build-output') continue;
+    const name = ev.Action === 'build-fail' ? ev.ImportPath : ev.Package;
+    if (!name || typeof name !== 'string') {
+      malformed += 1;
+      continue;
     }
+    if (!packages.has(name)) packages.set(name, newPackage(ev.Action === 'start'));
+    else if (ev.Action === 'start') packages.get(name).conflict = 'extra or late package start';
+    observeEvent(packages.get(name), ev);
   }
   return { packages, malformed };
 }
 
+function observeEvent(pkg, ev) {
+  if (pkg.passed || pkg.failed || pkg.skipped) pkg.conflict = 'events after package finished';
+  if (ev.Action === 'start' && ev.Test) pkg.conflict = 'package start names a test';
+  if (['run', 'pause', 'cont'].includes(ev.Action) && !ev.Test) pkg.conflict = 'missing test name';
+  if (ev.Action === 'build-fail' || ev.FailedBuild) pkg.failedBuild = true;
+  if (ev.Action === 'output') return observeOutput(pkg, ev);
+  if (ev.Test) {
+    if (ev.Test.includes('/')) {
+      const parent = pkg.tests.get(topLevel(ev.Test));
+      if (!parent?.started || parent.action) pkg.conflict = `${ev.Test} ran outside its parent`;
+    }
+    const t = testOf(pkg, ev.Test);
+    if (t.action || (ev.Action === 'run' && t.started)) {
+      pkg.conflict = `conflicting results for ${ev.Test}`;
+    }
+    if (ev.Action === 'run') t.started = true;
+    if (['pass', 'fail', 'skip'].includes(ev.Action)) t.action = ev.Action;
+  } else if (ev.Action === 'pass') pkg.passed = true;
+  else if (ev.Action === 'skip') pkg.skipped = true;
+  else if (ev.Action === 'fail') pkg.failed = true;
+}
+
 const topLevel = (name) => name.split('/')[0];
 
-// whyNotInOrder says why a failed package's named failures cannot be
-// trusted to be its only ones, or '' when the test binary finished in order.
+// Check every package. A second worker can stop halfway through a test
+// while the first reports an ordinary failure.
 function whyNotInOrder(pkg) {
   if (pkg.failedBuild) return 'the build failed';
-  if (pkg.disorder) return `the output shows ${pkg.disorder}`;
+  if (pkg.conflict) return pkg.conflict;
+  if (pkg.failed && pkg.disorder) return `the output shows ${pkg.disorder}`;
+  if (!pkg.passed && !pkg.skipped && !pkg.failed) return 'the package never finished';
+  if (pkg.skipped && pkg.tests.size) return 'skipped a package with test events';
   for (const [name, t] of pkg.tests) {
-    if (t.action === '') return `${name} never finished`;
+    if (!t.started) return `${name} has no run event`;
+    if (!t.action) return `${name} never finished`;
+    if (t.action === 'fail' && pkg.tests.get(topLevel(name))?.action !== 'fail') {
+      return `${name} failed without a parent failure`;
+    }
+    if (!pkg.failed && t.action === 'fail') return `${name} failed without a package failure`;
   }
-  if (!pkg.binaryFailLine) return 'the test binary did not print its own FAIL line';
+  if (pkg.failed && !pkg.binaryFailLine) return 'the test binary did not print its own FAIL line';
   return '';
 }
 
@@ -161,19 +204,55 @@ function isQuarantined(quarantine, pkgPath, test) {
     (pkgPath === q.pkg || pkgPath.endsWith(`/${q.pkg}`)));
 }
 
+// go list and go test must select the same packages under the same tags.
+// Under -cover a package without any test files can either pass or skip.
+function checkInventory(packages, inventory) {
+  if (typeof inventory !== 'string' || !inventory.trim()) return ['empty package inventory'];
+  const expected = new Map();
+  for (const line of inventory.trimEnd().split(/\r?\n/)) {
+    const match = /^(\S+) (\d+) (\d+)$/.exec(line);
+    if (!match) return ['invalid package inventory line'];
+    const [, path, own, external] = match;
+    if (expected.has(path)) return [`duplicate package in inventory: ${path}`];
+    expected.set(path, own !== '0' || external !== '0');
+  }
+  const blocked = [];
+  for (const [path, hasTests] of expected) {
+    const pkg = packages.get(path);
+    if (!pkg) blocked.push(`missing package: ${path}`);
+    else if (!pkg.started) blocked.push(`${path}: missing package start`);
+    else if (hasTests && pkg.skipped) blocked.push(`${path}: skipped package with test files`);
+    else if (!hasTests && pkg.tests.size) blocked.push(`${path}: test absent from inventory`);
+    else if (hasTests && pkg.passed && !pkg.tests.size && !pkg.noTests) {
+      blocked.push(`${path}: no test run or explicit [no tests to run] package result`);
+    }
+  }
+  for (const path of packages.keys()) {
+    if (!expected.has(path)) blocked.push(`unexpected package: ${path}`);
+  }
+  return blocked;
+}
+
 // triage sorts the first run's failures into tests to rerun, quarantined
 // failures and reasons the step must fail without a rerun.
-export function triage(stream, { maxTests = defaultMaxTests, quarantine = [] } = {}) {
-  const out = { rerun: [], quarantined: [], blocked: [] };
+export function triage(stream, options = {}) {
+  const { maxTests = defaultMaxTests, quarantine = [], inventory, success = false } = options;
+  const strict = success || inventory !== undefined;
+  const blocked = strict ? checkInventory(stream.packages, inventory) : [];
+  const out = { rerun: [], quarantined: [], blocked };
   if (stream.malformed > 0) {
     out.blocked.push(`${stream.malformed} lines of the report are not go test events`);
   }
   let count = 0;
   for (const [path, pkg] of [...stream.packages].sort(([a], [b]) => a.localeCompare(b))) {
-    if (!pkg.failed) continue;
     const why = whyNotInOrder(pkg);
     if (why) {
       out.blocked.push(`${path}: ${why}`);
+      continue;
+    }
+    if (!pkg.failed) continue;
+    if (success) {
+      out.blocked.push(`${path}: package failed despite exit zero`);
       continue;
     }
     const failed = failedTopLevel(pkg);
@@ -193,7 +272,7 @@ export function triage(stream, { maxTests = defaultMaxTests, quarantine = [] } =
   if (count > maxTests) {
     out.blocked.push(`${count} tests failed, more than the ${maxTests} a rerun covers`);
   }
-  if (out.blocked.length === 0 && count === 0 && out.quarantined.length === 0) {
+  if (!success && out.blocked.length === 0 && count === 0 && out.quarantined.length === 0) {
     out.blocked.push('the report names no failed test');
   }
   return out;
@@ -201,9 +280,11 @@ export function triage(stream, { maxTests = defaultMaxTests, quarantine = [] } =
 
 // judgeRerun reads one package's rerun: the package must not have failed
 // and each wanted test must have passed (a skip is not a pass).
-export function judgeRerun(stream, pkgPath, wanted) {
+export function judgeRerun(stream, pkgPath, wanted, strict = false) {
   const pkg = stream.packages.get(pkgPath);
-  const broken = stream.malformed > 0 || !pkg?.passed || pkg.failed || pkg.disorder;
+  const broken = stream.malformed > 0 || !pkg?.passed || pkg.failed || pkg.disorder ||
+    (strict && (!pkg.started || stream.packages.size !== 1)) ||
+    [...stream.packages.values()].some(p => whyNotInOrder(p) || p.failed);
   const passed = [];
   const failed = [];
   for (const test of wanted) {
@@ -235,11 +316,12 @@ export function parseArgs(argv) {
     goFlags: split < 0 ? [] : argv.slice(split + 1) };
   for (let i = 0; i < own.length; i += 1) {
     const arg = own[i];
-    if (arg === '--label' || arg === '--quarantine' || arg === '--max-tests') {
+    if (['--label', '--quarantine', '--max-tests', '--packages'].includes(arg)) {
       const value = own[i + 1];
       if (value === undefined) throw new Error(`${arg} needs a value`);
       i += 1;
       if (arg === '--label') opts.label = value;
+      if (arg === '--packages') opts.packages = value;
       if (arg === '--quarantine') opts.quarantine = value;
       if (arg === '--max-tests') {
         if (!/^[1-9]\d*$/.test(value)) throw new Error(`--max-tests ${value}: want a positive integer`);
@@ -277,7 +359,8 @@ function printOutput(text) {
     try {
       const ev = JSON.parse(raw);
       if (ev?.Action === 'output' && typeof ev.Output === 'string') process.stdout.write(ev.Output);
-    } catch {
+    } catch (err) {
+      if (!(err instanceof SyntaxError)) throw err;
       // parseStream counts the malformed line; nothing to print.
     }
   }
@@ -294,7 +377,7 @@ export function retryFailures(reportText, opts, rerun = goTestRerun) {
     const text = rerun(pkg, names, opts.goFlags ?? []);
     printOutput(text);
     const stream = parseStream(text);
-    const verdict = judgeRerun(stream, pkg, names);
+    const verdict = judgeRerun(stream, pkg, names, opts.inventory !== undefined);
     for (const [name, original] of first.packages.get(pkg).tests) {
       if (original.action !== 'fail' || !name.includes('/')) continue;
       const action = stream.packages.get(pkg)?.tests.get(name)?.action;
@@ -352,12 +435,13 @@ function main(argv) {
   try {
     opts = parseArgs(argv);
     reportText = readFileSync(opts.report);
+    if (opts.packages !== undefined) opts.inventory = readFileSync(opts.packages, 'utf8');
     opts.quarantine = opts.quarantine
       ? parseQuarantine(readFileSync(opts.quarantine, 'utf8')) : [];
   } catch (error) {
     console.error(`go-test-retry: ${error.message}`);
     console.error('usage: go-test-retry.mjs <report.json> [--label NAME] ' +
-      '[--quarantine FILE] [--max-tests N] -- <go test flags>');
+      '[--packages FILE] [--quarantine FILE] [--max-tests N] -- <go test flags>');
     return 2;
   }
   let result;

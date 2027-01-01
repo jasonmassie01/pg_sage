@@ -11,6 +11,7 @@ import (
 	"github.com/pg-sage/sidecar/internal/extschema"
 	"github.com/pg-sage/sidecar/internal/schema"
 	"github.com/pg-sage/sidecar/internal/sre/changefeed"
+	"github.com/pg-sage/sidecar/internal/testdb"
 )
 
 // A catalog scan is useful at the newest supported major even when the server
@@ -56,7 +57,7 @@ func TestCurrentMajorCatalogKeepsSourceAndTargetEvidenceSeparate(t *testing.T) {
 }
 
 func TestCurrentMajorQueryShareWithoutTarget(t *testing.T) {
-	d := newDB(t, "")
+	d := newDBOn(t, testdb.Exclusive(t, "preserve measured statement shares"), "")
 	d.exec(t, "CREATE EXTENSION pg_stat_statements",
 		"CREATE TABLE public.tickets AS SELECT g AS id FROM generate_series(1,5000) g",
 		"SELECT sum(id) FROM public.tickets")
