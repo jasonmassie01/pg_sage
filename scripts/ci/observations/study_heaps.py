@@ -14,15 +14,15 @@ INTERVAL = 60
 # Keep the data below the toast threshold and spread survivors throughout each file.
 SERIES = {
     "orders": ("INSERT INTO l2_seed SELECT i, repeat('o', 740) "
-               "FROM generate_series(1, 1540000) g(i)", 6, 8),
+               "FROM generate_series(1, 1557000) g(i)", 6, 8),
     "dispatch": ("INSERT INTO l2_seed SELECT i, repeat('d', 950) "
-                 "FROM generate_series(1, 1210000) g(i)", 7, 8),
+                 "FROM generate_series(1, 1227000) g(i)", 7, 8),
     "exports": ("INSERT INTO l2_seed SELECT i, repeat('e', 1100) "
-                "FROM generate_series(1, 1060000) g(i)", 6, 7),
+                "FROM generate_series(1, 1077000) g(i)", 6, 7),
     "batches": ("INSERT INTO l2_seed SELECT i, repeat('b', 1320) "
-                "FROM generate_series(1, 894000) g(i)", 6, 8),
+                "FROM generate_series(1, 911000) g(i)", 6, 8),
     "archive": ("INSERT INTO l2_seed SELECT i, repeat('a', 1560) "
-                "FROM generate_series(1, 737000) g(i)", 7, 8),
+                "FROM generate_series(1, 754000) g(i)", 7, 8),
 }
 DELETES = {
     6: "DELETE FROM l2_history WHERE id % 10 < 6",
