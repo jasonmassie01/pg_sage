@@ -50,7 +50,11 @@ func morningSections(parts []rollupPart) string {
 	var b strings.Builder
 	for _, p := range parts {
 		c, gaps := morningCounts(p.digest)
-		fmt.Fprintf(&b, "\n## %s\n\n%s.", morningName(p.database), morningTotals(c, gaps.outcomesMissing))
+		fmt.Fprintf(&b, "\n## %s\n\n", morningName(p.database))
+		if gaps.outcomesPartial && !gaps.outcomesMissing {
+			b.WriteString("Partial work report. ")
+		}
+		b.WriteString(morningTotals(c, gaps.outcomesMissing) + ".")
 		if !gaps.outcomesMissing && c.SavedHours > 0 {
 			fmt.Fprintf(&b, " %.1f DBA hours saved.", c.SavedHours)
 		}
@@ -107,6 +111,9 @@ func writeMorning(count int, totals DigestCounts, review []morningItem, unknown 
 		fmt.Fprintf(&b, "%s %s · %s\n", prefix, morningName(p.name), p.reason)
 	}
 	if n := len(review) - len(picks); n > 0 {
+		if hasPartialWork(review) && !hasPartialWork(picks) {
+			b.WriteString("Some other work outcomes are partial.\n")
+		}
 		fmt.Fprintln(&b, plural(n, "more database needs review.", "more databases need review."))
 	}
 	if totals.Incomplete {
@@ -115,6 +122,15 @@ func writeMorning(count int, totals DigestCounts, review []morningItem, unknown 
 	fmt.Fprintf(&b, "\nAcross these reports · %s.\n", morningTotals(totals, unknown))
 	b.WriteString("See individual digests for details.\n")
 	return b.String()
+}
+
+func hasPartialWork(items []morningItem) bool {
+	for _, item := range items {
+		if item.gaps.outcomesPartial {
+			return true
+		}
+	}
+	return false
 }
 
 func morningReason(c DigestCounts) (int, string) {
