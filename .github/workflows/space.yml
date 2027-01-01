@@ -1,0 +1,31 @@
+name: Check estimates on sparse heaps
+on:
+  push:
+    branches: [codex/advice-space-state-1231]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+      - name: Check estimates and category lifecycle
+        working-directory: sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          rc=0
+          out=$RUNNER_TEMP/result
+          re='^Test(HeapSpace|AnalyzerRules|CycleEval|RunSnapshotRules|LoadFreezeHorizons|RegistryIsValid)'
+          go test -cover -race -count=1 -timeout 240s -v -run "$re" \
+            ./internal/analyzer ./internal/findingcat > "$out" 2>&1 || rc=$?
+          grep -E '(^ *--- |^ok|^FAIL|^coverage:|^panic:|_test.go:|\.go:[0-9]+:[0-9]+:|^# )' "$out" \
+            | grep -Eiv 'secret|token|password|dsn|://|query text|user=|credential' | cut -c1-210 || true
+          if grep -Eq 'SKIP|TODO|PENDING|no tests to run' "$out"; then exit 1; fi
+          grep -q '^=== RUN' "$out"
+          exit "$rc"
