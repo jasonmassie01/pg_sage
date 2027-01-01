@@ -1,0 +1,37 @@
+name: Forecast guidance
+on:
+  push:
+    branches: [codex/advice-forecast-view-1231]
+permissions:
+  contents: read
+jobs:
+  view:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: sidecar/web/package-lock.json
+      - name: Check the empty forecast filter
+        working-directory: sidecar/web
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          out=$RUNNER_TEMP/tests
+          rc=0
+          npm test -- src/pages/CasesPage.emptyForecast.test.jsx \
+            src/pages/cases/SourceStatus.test.jsx 2>&1 | tee "$out" || rc=$?
+          if grep -Eiq 'skipped|pending|TODO' "$out"; then exit 1; fi
+          exit "$rc"
+      - name: Lint and build the dashboard
+        working-directory: sidecar/web
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run lint
+          npm run build
+          npm run check:bundle
