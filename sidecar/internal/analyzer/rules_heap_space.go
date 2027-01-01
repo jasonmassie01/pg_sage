@@ -37,6 +37,12 @@ func ruleHeapSpace(cur, prev *collector.Snapshot, cfg *config.Config, extras *Ru
 			continue
 		}
 		ident := row.SchemaName + "." + row.RelName
+		if h != nil && h.Schema == row.SchemaName && h.Table == row.RelName {
+			delete(horizons, h.OID)
+			if h.HeapBytes > 0 && h.HeapBytes < floor && row.TableBytes > 0 && row.TableBytes < floor {
+				continue
+			}
+		}
 		if h == nil || h.Share() >= threshold || !heapSpaceComparable(row, *h) {
 			extras.holdOpen("heap_space_review", ident)
 			continue
@@ -48,6 +54,13 @@ func ruleHeapSpace(cur, prev *collector.Snapshot, cfg *config.Config, extras *Ru
 		}
 		if h.HeapBytes >= floor && ratio >= freeze.BloatPlanThreshold {
 			findings = append(findings, heapSpaceFinding(ident, h.HeapBytes, ratio))
+		}
+	}
+	// A large relation can drop out of this cycle's table sample while the
+	// independent horizon reader still sees it. No matched row means no verdict.
+	for _, h := range horizons {
+		if h.HeapBytes >= floor {
+			extras.holdOpen("heap_space_review", h.Schema+"."+h.Table)
 		}
 	}
 	return findings
