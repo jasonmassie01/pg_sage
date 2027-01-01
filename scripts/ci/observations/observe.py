@@ -49,7 +49,10 @@ def home(person, markers):
 
 def collect(person, index, module):
     payload = {}
-    for route in module.ROUTES:
+    routes = module.ROUTES
+    if index % 12 == 0:
+        routes += getattr(module, "SLOW_ROUTES", ())
+    for route in routes:
         payload[route] = endpoint(person, route)
     if index % 5 == 0:
         payload["display"] = home(person, module.MARKERS)

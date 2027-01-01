@@ -39,7 +39,15 @@ timestamp collected_at snapshot_at captured_at taken_at snapshot_time latest_sna
 last_snapshot last_snapshot_at last_collection last_analysis last_analysis_at generated_at
 resolved_at started_at closed_at window_start window_end page page_size limit offset
 has_more total_count incomplete stale coverage affected_tables affected_objects
-open_findings active_incidents blocking_pid wait_seconds duration_ms elapsed_ms
+open_findings active_incidents blocking_pid wait_seconds family blocked_count chain_depth lock_type wait_type wait_ms
+available detected first_detected_at incident_type event count severity blocker_count
+affected_sessions blocked_sessions longest_wait_s oldest_wait_seconds root_blocker_pid
+blocker_pid blocker blocked lock_chain root cause_name description first_seen_ts
+timeline current_state last_detected_at incident_family receipt delivery_status
+impact_count impacted_count total_open open_count critical_count warning_count resolved
+briefing_id delivered_at delivery_status delivered created_on headline digest
+database_count attention_count pending_count affected_databases problem_count
+top_cases top_issues urgent need_attention explanation classification opened_at duration_ms elapsed_ms
 calls mean_exec_time mean_exec_time_ms total_exec_time avg_duration_ms avg_time_ms
 min max max_value min_value last_value percent_used usage_pct used_pct dead_tuple_pct
 """.split())
