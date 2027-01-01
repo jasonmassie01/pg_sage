@@ -49,7 +49,10 @@ affected_sessions blocked_sessions longest_wait_s oldest_wait_seconds root_block
 blocker_pid blocker blocked lock_chain root cause_name description first_seen_ts
 timeline current_state last_detected_at incident_family receipt delivery_status
 impact_count impacted_count total_open open_count critical_count warning_count resolved
-briefing_id delivered_at delivery_status delivered created_on headline digest
+briefing_id delivered_at content_json stdout needs_you lower_bound held_back held_back_lower_bound
+needs_you_lower_bound regressed reverted pending inconclusive label headline_source
+period_start period_end without_briefing unavailable
+delivery_status delivered created_on headline digest
 briefings content digests latest_briefing latest_digest sections gaps window section_items
 weekly generated_at suppressed_unchanged delivery delivery_results delivered_at headline
 database_count attention_count pending_count affected_databases problem_count

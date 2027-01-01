@@ -7,13 +7,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [north, south, central, lakes, ridge]
-    name: ranges ${{ matrix.profile }} (34 min)
+        profile: [dairy, parcel, florist, grocery, office]
+    name: digests ${{ matrix.profile }} (26 min)
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: read
-    timeout-minutes: 51
+    timeout-minutes: 43
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -32,8 +32,8 @@ jobs:
         shell: bash
         env:
           PROFILE: ${{ matrix.profile }}
-          STUDY_ARM: ranges
-          STUDY_SECONDS: 2040
+          STUDY_ARM: digests
+          STUDY_SECONDS: 1560
           STUDY_DIR: ${{ runner.temp }}/evidence
         run: |
           set -euo pipefail

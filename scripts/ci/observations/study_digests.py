@@ -10,11 +10,11 @@ ROUTES = ("findings", "home", "snapshots/latest", "cases", "briefings",
           "briefings/latest", "fleet/findings")
 INTERVAL = 45
 ROWS = {
-    "dairy": "INSERT INTO l10_orders SELECT i, i % 503 FROM generate_series(1,43000) g(i)",
-    "parcel": "INSERT INTO l10_orders SELECT i, i % 809 FROM generate_series(1,57000) g(i)",
-    "florist": "INSERT INTO l10_orders SELECT i, i % 433 FROM generate_series(1,71000) g(i)",
-    "grocery": "INSERT INTO l10_orders SELECT i, i % 127 FROM generate_series(1,85000) g(i)",
-    "office": "INSERT INTO l10_orders SELECT i, i % 997 FROM generate_series(1,97000) g(i)",
+    "dairy": "INSERT INTO l10_orders SELECT i, i % 503 FROM generate_series(1,44700) g(i)",
+    "parcel": "INSERT INTO l10_orders SELECT i, i % 809 FROM generate_series(1,57900) g(i)",
+    "florist": "INSERT INTO l10_orders SELECT i, i % 433 FROM generate_series(1,75200) g(i)",
+    "grocery": "INSERT INTO l10_orders SELECT i, i % 127 FROM generate_series(1,89300) g(i)",
+    "office": "INSERT INTO l10_orders SELECT i, i % 997 FROM generate_series(1,98600) g(i)",
 }
 
 
