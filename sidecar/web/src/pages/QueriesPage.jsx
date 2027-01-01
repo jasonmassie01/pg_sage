@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useAPI } from '../hooks/useAPI'
 import { QueryState } from '../components/QueryState'
 import { StackedAreaChart } from '../components/StackedAreaChart'
+import { queryStale } from '../lib/queryState'
 import { queryDetailHref } from '../lib/workload'
 import { CoverageNotice } from './QueriesCoverageNotice'
 
@@ -22,7 +23,30 @@ const PROVIDER_LABELS = {
 
 const card = { background: 'var(--bg-card)', border: '1px solid var(--border)' }
 
-function TopRow({ row, scope, responseDatabase }) {
+function RecentSlowdown({ sample }) {
+  if (!sample || sample.stale || Array.isArray(sample)) return null
+  const { calls, prior_calls: prior, mean_ms: mean, baseline_ms: baseline } = sample
+  if (!Number.isSafeInteger(calls) || calls <= 0 ||
+      !Number.isSafeInteger(prior) || prior <= 0 ||
+      !Number.isFinite(mean) || !Number.isFinite(baseline) ||
+      baseline <= 0 || mean <= baseline) return null
+
+  // Avoid rounding a short baseline to zero or hiding a real increase.
+  const rounded = number.format(baseline)
+  const ms = rounded === '0' || rounded === number.format(mean) ? String : number.format
+  const summary = (value, count) =>
+    `${ms(value)} ms (${number.format(count)} ${count === 1 ? 'call' : 'calls'})`
+  return (
+    <p role="note" aria-label="Recent slowdown" className="mt-1 font-sans break-normal leading-5"
+      style={{ color: 'var(--text-primary)' }}>
+      <strong>Recent slowdown.</strong>{' '}
+      Recent mean {summary(mean, calls)}, prior mean {summary(baseline, prior)}.{' '}
+      Check for wider inputs, temp files or a plan change.
+    </p>
+  )
+}
+
+function TopRow({ row, scope, responseDatabase, stale }) {
   const fleet = scope === 'all'
   const db = row.database === undefined && !fleet ? responseDatabase : row.database
   const matches = (fleet || scope === db) &&
@@ -41,6 +65,7 @@ function TopRow({ row, scope, responseDatabase }) {
       <td className="py-1 pr-3 font-mono text-xs break-all max-w-md">
         {row.query || <span style={{ color: 'var(--text-secondary)' }}>
           {row.text_unavailable || 'no statement text'}</span>}
+        {href && !stale && !row.stale && <RecentSlowdown sample={row.recent_slowdown} />}
       </td>
       <td className="py-1 pr-3 text-right">{row.load.toFixed(3)}</td>
       <td className="py-1 pr-3 text-right">{number.format(row.calls)}</td>
@@ -50,7 +75,7 @@ function TopRow({ row, scope, responseDatabase }) {
   )
 }
 
-function TopTable({ data, scope }) {
+function TopTable({ data, scope, stale }) {
   const fleet = scope === 'all'
   if (!data.queries?.length) {
     const why = data.coverage === 'not_measurable'
@@ -75,7 +100,7 @@ function TopTable({ data, scope }) {
       <tbody>
         {data.queries.map(row => (
           <TopRow key={`${row.database}:${row.queryid}`} row={row}
-            scope={scope} responseDatabase={data.database} />
+            scope={scope} responseDatabase={data.database} stale={stale || data.stale} />
         ))}
       </tbody>
     </table>
@@ -150,7 +175,7 @@ export function QueriesPage({ database }) {
         </div>
         <CoverageNotice database={scope} />
         <QueryState query={top}>
-          {data => <TopTable data={data} scope={scope} />}
+          {data => <TopTable data={data} scope={scope} stale={queryStale(top)} />}
         </QueryState>
       </section>
     </div>
