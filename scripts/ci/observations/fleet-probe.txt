@@ -1,0 +1,27 @@
+import { test, expect } from '@playwright/test';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fixtureTargets } from './fixture-targets';
+import { localSink } from './walkthrough-support';
+
+test('the fleet study can read all three displays', async ({ page }) => {
+  const out = process.env.STUDY_DIR;
+  if (!out || process.env.PG_SAGE_E2E_FIXTURE !== 'full-surface') {
+    throw new Error('This check requires the isolated browser fixture');
+  }
+  const receiver = await localSink();
+  try {
+    const statuses: Record<string, number> = {};
+    for (const name of ['home', 'findings', 'fleet/findings', 'briefings']) {
+      const result = await page.request.get('/api/v1/' + name);
+      statuses[name] = result.status();
+      if (result.status() !== 200) break;
+    }
+    const values = { targets: fixtureTargets.length, statuses, received: receiver.received.length };
+    writeFileSync(join(out, 'display-probe.json'), JSON.stringify(values));
+    expect(fixtureTargets.length).toBe(3);
+    expect(statuses).toEqual({ home: 200, findings: 200, 'fleet/findings': 200, briefings: 200 });
+  } finally {
+    await receiver.close();
+  }
+});

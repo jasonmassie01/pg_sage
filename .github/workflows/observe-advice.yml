@@ -3,50 +3,77 @@ on:
   push:
     branches: [codex/advice-program-1231]
 jobs:
-  observation:
-    strategy:
-      fail-fast: false
-      matrix:
-        profile: [cart, invoice, shipping, inventory, billing]
-    name: queues ${{ matrix.profile }} (22 min)
+  fleet-study:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: read
-    timeout-minutes: 39
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: sidecar/go.mod
           cache-dependency-path: sidecar/go.sum
+
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: "22"
           cache: npm
           cache-dependency-path: sidecar/web/package-lock.json
-      - uses: actions/setup-python@v5
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
         with:
-          python-version: '3.12'
-      - name: Use the disposable first-hour fixture and default program
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('e2e/package-lock.json') }}
+
+      - name: Log in to the GitHub container registry
+        run: echo "${{ secrets.GITHUB_TOKEN }}" |
+          docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Start the full-surface fixture (PostgreSQL 17)
+        run: bash scripts/ci/full-surface-fixture.sh 17
+
+      - name: Fixture input checks
+        run: bash scripts/ci/full-surface-fixture-test.sh "$PG_SAGE_E2E_PG_CONTAINER"
+
+      - name: Install the root suite and Chromium
+        working-directory: e2e
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Observe fleet display readiness without changing the fixture
+        working-directory: e2e
         shell: bash
         env:
-          PROFILE: ${{ matrix.profile }}
-          STUDY_ARM: queues
-          STUDY_SECONDS: 1320
-          STUDY_DIR: ${{ runner.temp }}/evidence
+          STUDY_DIR: ${{ runner.temp }}/observations
         run: |
           set -euo pipefail
-          mkdir -p "$STUDY_DIR"
+          mkdir "$STUDY_DIR"
           git rev-parse HEAD:sidecar > "$STUDY_DIR/product.txt"
-          kit=scripts/ci/observations
-          python -B "$kit/prepare.py"
-          bash e2e/journey/advice.sh observation
-      - name: Save only study evidence
-        uses: actions/upload-artifact@v4
+          test ! -e fleet-display-probe.spec.ts
+          cp ../scripts/ci/observations/fleet-probe.txt fleet-display-probe.spec.ts
+          rc=0
+          npx playwright test fleet-display-probe.spec.ts --workers=1 --reporter=json \
+            > "$RUNNER_TEMP/screen.json" || rc=$?
+          python -B - "$RUNNER_TEMP/screen.json" <<'PY'
+          import json,sys
+          r=json.load(open(sys.argv[1]))
+          print("OBSERVED",r["stats"])
+          assert r["stats"]["expected"]==1 and r["stats"]["skipped"]==0
+          PY
+          exit "$rc"
+      - name: Save display availability
         if: always()
+        uses: actions/upload-artifact@v4
         with:
-          name: displayed-${{ matrix.profile }}
-          path: ${{ runner.temp }}/evidence/
+          name: fleet-probe
+          path: ${{ runner.temp }}/observations
           retention-days: 7
           if-no-files-found: error
+      - name: End isolated fleet
+        if: always()
+        run: bash scripts/ci/full-surface-fixture.sh down
