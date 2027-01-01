@@ -92,7 +92,7 @@ jobs:
           mkdir -p "$ADVICE_OUT"
           test "$(git rev-parse HEAD:sidecar)" = 'bfa1eee3f48d8130932d5e5aaa243564b490f084'
           test "$(git -C release rev-parse HEAD:sidecar)" = 'bad41274a2650a5f8fbef6552d6890f929e1ad0b'
-          echo '0f070b1b3d0e6f72af2ec34891d0751f4d7c982c8c89b538d3cbb132f9790069  '"$ADVICE_PANEL" | sha256sum -c -
+          echo '5af7e01da49a5c850d2cdef139d4c3ab9fe23d60664acb63b55b737d63858f5b  '"$ADVICE_PANEL" | sha256sum -c -
           record_panel() {
             file=$ADVICE_OUT/$1.events
             rc=0
