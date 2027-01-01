@@ -97,6 +97,7 @@ var AllRules = []RuleSpec{
 	{"table_bloat", ruleTableBloat, cats("table_bloat"), hasTables},
 	{"autovacuum_tuning", ruleAutovacuumTuning, cats("autovacuum_tuning"), hasTables},
 	{"stale_statistics", ruleStaleStatistics, cats("stale_statistics"), hasTables},
+	{"heap_space_review", ruleHeapSpace, cats("heap_space_review"), hasTables},
 	{"wraparound_freeze", ruleWraparoundFreeze, cats("wraparound_freeze"), hasTables},
 
 	// Query rules
