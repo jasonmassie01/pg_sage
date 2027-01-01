@@ -1,0 +1,61 @@
+package probes
+
+import (
+	"math"
+	"testing"
+)
+
+// Real hosted heap. The workload is sequential so a width and its
+// corresponding row count always refer to one state of one table.
+func TestHeapEstimateAfterCleanup(t *testing.T) {
+	p, ctx := freezeFixturePool(t, "heap_l2_estimate")
+	fixtureExec(t, ctx, p, "CREATE UNLOGGED TABLE l2_profile (id int NOT NULL, value text NOT NULL)")
+	fixtureExec(t, ctx, p, "INSERT INTO l2_profile SELECT i,repeat('a',740) "+
+		"FROM generate_series(1,1548000) AS g(i)")
+	for _, stage := range []string{"dense", "sparse"} {
+		if stage == "sparse" {
+			fixtureExec(t, ctx, p, "DELETE FROM l2_profile WHERE id % 10 < 7")
+		}
+		fixtureExec(t, ctx, p, "VACUUM (ANALYZE) l2_profile")
+		var size, count int64
+		err := p.QueryRow(ctx, "SELECT pg_relation_size('l2_profile'),count(*) FROM l2_profile").
+			Scan(&size, &count)
+		if err != nil {
+			t.Fatalf("read heap truth: %v", err)
+		}
+		if size < 1<<30 || stage == "dense" && count != 1548000 || stage == "sparse" && count != 464400 {
+			t.Fatalf("fixture %s has %d rows, %d bytes", stage, count, size)
+		}
+		rows, err := ReadFreezeHorizons(ctx, p, 100, 1<<30)
+		if err != nil {
+			t.Fatalf("estimate %s: %v", stage, err)
+		}
+		seen := 0
+		for _, h := range rows {
+			if h.Table != "l2_profile" || h.Schema != "public" {
+				continue
+			}
+			seen++
+			observeSpace(t, stage, size, h)
+		}
+		if seen != 1 {
+			t.Errorf("expected one %s estimate, got %d", stage, seen)
+		}
+	}
+}
+
+func observeSpace(t *testing.T, stage string, size int64, h FreezeHorizon) {
+	t.Helper()
+	t.Logf("HEAP %s size=%d estimated=%d pages=%d via_toast=%t share=%.4f pending=%.4f known=%t",
+		stage, size, h.HeapBytes, h.Pages, h.ViaTOAST, h.Share(), h.DeadTupleRatio, h.ExpectedPages != nil)
+	if h.Pages <= 0 || h.HeapBytes < 1<<30 || h.ExpectedPages == nil || !(*h.ExpectedPages > 0) {
+		t.Errorf("missing %s estimate", stage)
+		return
+	}
+	gap := 1 - *h.ExpectedPages/float64(h.Pages)
+	t.Logf("HEAP %s unused=%.4f", stage, gap)
+	if math.IsNaN(gap) || math.IsInf(gap, 0) || stage == "dense" && gap >= .5 ||
+		stage == "sparse" && (gap < .5 || gap > .9) {
+		t.Errorf("unexpected %s gap %.4f", stage, gap)
+	}
+}
