@@ -84,7 +84,7 @@ jobs:
           set -euo pipefail
           out=$RUNNER_TEMP/plan
           rc=0
-          re='^Test(RunbookUncheckedMember|RunbookDistinguishesPartialWork|RunbookSeveralGaps|RehearsalRunbook|RehearsalMixed|RehearsalMissingEvidence)$'
+          re='^Test(RunbookUncheckedMember|RunbookDistinguishesPartialWork|RunbookSeveralGaps|RunbookEncodingEvidence|RunbookMixedGaps|RehearsalRunbook|RehearsalMixed|RehearsalMissingEvidence)$'
           go test -cover -race -count=1 -timeout 120s -v -run "$re" \
             ./internal/upgradecheck > "$out" 2>&1 || rc=$?
           grep -E '(^ *--- |^ok|^FAIL|^coverage:|^panic:|runbook_[a-z_]+_test.go:|\.go:[0-9]+:[0-9]+:|EVIDENCE )' "$out" \
