@@ -29,13 +29,13 @@ func (a *Analyzer) loadCycleCatalogState(ctx context.Context) {
 func (a *Analyzer) loadFreezeHorizons(ctx context.Context) {
 	a.extras.FreezeHorizons = nil
 	if a.freezeHorizons == nil {
-		a.evalFail("wraparound_freeze")
+		a.evalFail("wraparound_freeze", "heap_space_review")
 		return
 	}
 	horizons, err := a.freezeHorizons.FreezeHorizons(ctx)
 	if err != nil {
 		a.logFn("WARN", "analyzer: freeze horizons: %v", err)
-		a.evalFail("wraparound_freeze")
+		a.evalFail("wraparound_freeze", "heap_space_review")
 		return
 	}
 	a.extras.FreezeHorizons = horizons

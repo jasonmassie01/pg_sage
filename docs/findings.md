@@ -597,6 +597,17 @@ custodian freezes red tables (see
 
 ---
 
+### heap_space_review
+
+**Source:** `rules_heap_space.go`
+
+The catalog suggests that at least half a large heap may be unused. The
+default size floor is 1 GiB (`analyzer.table_bloat_min_bytes`). The estimate
+can include deliberate spare space. Check fillfactor, expected reuse and
+actual free space before deciding whether space is worth reclaiming.
+This informational finding supplies no SQL. It requires matching table
+statistics with little recent churn and defers to urgent freeze warnings.
+
 ### wraparound_freeze
 
 **Source:** `rules_wraparound_freeze.go`

@@ -23,6 +23,7 @@ var analyzerRules = []Rule{
 	{"table_bloat", k("table_bloat")},
 	{"autovacuum_tuning", k("autovacuum_tuning")},
 	{"stale_statistics", k("stale_statistics")},
+	{"heap_space_review", k("heap_space_review")},
 	{"wraparound_freeze", k("wraparound_freeze")},
 	{"slow_queries", k("slow_query")},
 	{"high_plan_time", k("high_plan_time")},
