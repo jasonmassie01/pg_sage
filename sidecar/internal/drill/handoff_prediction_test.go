@@ -13,7 +13,9 @@ func handoffs() []Result {
 		row := &rows[i]
 		ready := row.RequestedAt.Add(time.Duration(ms) * time.Millisecond)
 		row.ReadyAt = &ready
-		row.Invariants = append(row.Invariants, Invariant{Name: "readable", Table: "public.orders", Status: StatusPass})
+		row.Invariants = append(row.Invariants, Invariant{
+			Name: "readable", Table: "public.orders", Status: StatusPass,
+		})
 	}
 	return rows
 }

@@ -1,6 +1,6 @@
 # Restore drills on self-managed servers
 
-Open **Backups → Restore history and backup isolation** to check a scheduled
+Open **Backups â†’ Restore history and backup isolation** to check a scheduled
 restore. pg_sage uses the backup program you supply to restore a scratch copy.
 It checks the catalog and a sample of rows. A Database Lab clone tests a
 different copy. For hosted databases see [managed clouds](managed-clouds.md#restore-drills).
@@ -17,6 +17,12 @@ different copy. For hosted databases see [managed clouds](managed-clouds.md#rest
   occur on an old backup. Check the age at the request, too. These numbers
   cannot establish how many application writes would be lost.
 - An estimate uses five recent, comparable successful physical restores.
+  When all five have a timed handoff and a successful table read, the
+  estimate shows the median time until the provider handed over the copy.
+  The explanation also shows the median time including verification.
+  Otherwise the estimate includes verification. The availability estimate
+  cannot guarantee that application traffic will succeed at handoff.
+  Wait for the checks. The measured RTO still includes verification.
   Larger backups, slower storage or changes inside the same restore
   program can invalidate it. Test again after changing the setup.
 - Muting a page leaves the failure visible. If pg_sage could not save a
