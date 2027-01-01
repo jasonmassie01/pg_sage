@@ -65,6 +65,9 @@ func planAdvice(p planPair) *Finding {
 	if evidence != "" {
 		f.Detail["execution_change"] = evidence
 		f.Recommendation = evidence
+		if estimate := rowEstimateCheck(diff.current.root); estimate != "" {
+			f.Recommendation = estimate + " " + evidence
+		}
 	} else {
 		f.Recommendation = explainDifference(diff, changed)
 	}
