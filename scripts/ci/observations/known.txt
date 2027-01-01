@@ -1,0 +1,216 @@
+package briefing
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Daily text only. No external dependencies or concurrent writers.
+type g10Observed struct {
+	ID     string `json:"id"`
+	Input  string `json:"input"`
+	Parts  int    `json:"parts"`
+	Body   string `json:"body"`
+	Stable bool   `json:"stable"`
+}
+
+func TestG10Blind(t *testing.T) {
+	seen := map[string]bool{}
+	for day, row := range strings.Split(strings.TrimSpace(g10Mornings), "\n") {
+		fields := strings.Fields(row)
+		id := fields[0]
+		if seen[id] {
+			t.Fatalf("duplicate case %s", id)
+		}
+		seen[id] = true
+		end := time.Date(2026, time.April, 1+day, 8, 0, 0, 0, time.UTC)
+		window := Window{Start: end.Add(-24 * time.Hour), End: end}
+		p := g10Parts(t, fields, window)
+		body := rollupText(p)
+		record := g10Observed{ID: id, Input: fmt.Sprintf("%x", sha256.Sum256([]byte(row))),
+			Parts: len(p), Body: body, Stable: body == rollupText(g10Parts(t, fields, window))}
+		data, err := json.Marshal(record)
+		if err != nil {
+			t.Fatalf("encode %s: %v", id, err)
+		}
+		fmt.Printf("G10PAIR %s\n", data)
+	}
+	if len(seen) != 36 {
+		t.Fatalf("observed %d mornings, want 36", len(seen))
+	}
+}
+
+func g10Parts(t *testing.T, fields []string, window Window) []rollupPart {
+	t.Helper()
+	names := strings.Fields(g10Names)
+	n, err := strconv.Atoi(fields[2])
+	if err != nil || n < 1 || n > len(names) {
+		t.Fatalf("invalid fleet size %q", fields[2])
+	}
+	counts := make([]DigestCounts, n)
+	pattern := fields[3]
+	for j := range counts {
+		counts[j].Verified = int(pattern[j%len(pattern)] - '0')
+	}
+	for _, token := range fields[4:] {
+		g10Exception(t, counts, token)
+	}
+	parts := make([]rollupPart, n)
+	for j, c := range counts {
+		name := names[j] + "_" + fields[1]
+		parts[j] = rollupPart{database: name, digest: g10Digest(name, c, window)}
+	}
+	return parts
+}
+
+func g10Exception(t *testing.T, counts []DigestCounts, token string) {
+	t.Helper()
+	pos := strings.IndexAny(token, "rgbinh")
+	if pos <= 0 {
+		t.Fatalf("invalid exception %s", token)
+	}
+	index, err := strconv.Atoi(token[:pos])
+	value, parseErr := strconv.Atoi(strings.TrimSuffix(token[pos+1:], "+"))
+	if err != nil || parseErr != nil || index < 1 || index > len(counts) || value < 1 {
+		t.Fatalf("invalid reading %s", token)
+	}
+	c := &counts[index-1]
+	lower := strings.HasSuffix(token, "+")
+	switch token[pos] {
+	case 'g':
+		c.Verified, c.Incomplete = 0, true
+	case 'r':
+		c.Earlier, c.Regressed = value, value
+	case 'b':
+		c.Reverted = value
+	case 'i':
+		c.Inconclusive = value
+	case 'n':
+		c.NeedsYou, c.NeedsYouLowerBound = value, lower
+	case 'h':
+		c.HeldBack, c.HeldBackLowerBound = value, lower
+	}
+}
+
+func g10Digest(name string, c DigestCounts, window Window) Digest {
+	c.Changes = c.Verified + c.Inconclusive + c.Reverted
+	c.SavedHours = float64(c.Verified) / 2
+	var gaps []string
+	did := g10Noun(c.Changes, "change")
+	result := fmt.Sprintf("%d verified, %d reverted, %d inconclusive",
+		c.Verified, c.Reverted, c.Inconclusive)
+	saved := fmt.Sprintf("%.1f DBA hours", c.SavedHours)
+	if c.Incomplete {
+		gaps = append(gaps, "Work outcomes unavailable")
+		did, result, saved = "Unknown", "Unknown", "Unknown"
+	}
+	if c.NeedsYouLowerBound {
+		gaps = append(gaps, "Attention count incomplete")
+	}
+	if c.HeldBackLowerBound {
+		gaps = append(gaps, "Held-back count incomplete")
+	}
+	c.Incomplete = len(gaps) > 0
+	needs := g10Count(c.NeedsYou, c.NeedsYouLowerBound) + " needing attention"
+	held := g10Count(c.HeldBack, c.HeldBackLowerBound) + " held back"
+	head := g10Lead(c, did, needs, held)
+	if c.Regressed > 0 {
+		result += ". " + g10Noun(c.Regressed, "earlier change") + " regressed"
+		head = fmt.Sprintf("%d regressed, ", c.Regressed) + head
+	}
+	if c.Incomplete {
+		head = "Incomplete digest, " + head
+	}
+	return Digest{Database: name, Window: window, Counts: c, Gaps: gaps,
+		Headline: head, HeadlineSource: HeadlineDeterministic,
+		Sections: []Section{
+			{Key: SectionDid, Title: "Did", Summary: did},
+			{Key: SectionVerified, Title: "Verified or reverted", Summary: result},
+			{Key: SectionSaved, Title: "Saved", Summary: saved},
+			{Key: SectionNeedsYou, Title: "Needs you", Summary: needs},
+			{Key: SectionCouldNot, Title: "Could not do and why", Summary: held},
+		}}
+}
+
+func g10Noun(n int, noun string) string {
+	if n != 1 {
+		noun += "s"
+	}
+	return fmt.Sprintf("%d %s", n, noun)
+}
+
+func g10Lead(c DigestCounts, did, needs, held string) string {
+	if c.Changes == 0 && !c.Incomplete && c.NeedsYou+c.HeldBack+c.Regressed == 0 {
+		return "Nothing changed"
+	}
+	if c.Changes > 0 {
+		did += fmt.Sprintf(", %d verified", c.Verified)
+	}
+	if c.Reverted > 0 {
+		did += fmt.Sprintf(", %d reverted", c.Reverted)
+	}
+	if c.NeedsYou > 0 {
+		did += ", " + needs
+	}
+	if c.HeldBack > 0 && c.NeedsYou == 0 {
+		did += ", " + held
+	}
+	return did
+}
+
+func g10Count(n int, lower bool) string {
+	if lower {
+		return fmt.Sprintf("at least %d", n)
+	}
+	return strconv.Itoa(n)
+}
+
+const g10Names = `
+accounts analytics api archive assets audits batch billing booking carts catalog checkout
+clicks clients contacts contracts coupons data events exports fees finance inventory
+jobs ledger logs metrics orders payments pricing products reports returns sales stock warehouse
+`
+
+const g10Mornings = `
+M01 cross 22 00011 21g1 19g1 18g1 10g1 3g1 4b2
+M02 west 16 120010
+M03 labs 30 02010042
+M04 stage 11 310002
+M05 ca 8 121212 6h13 8h1 3h6
+M06 ops2 17 010203 17n12+ 3n1 15h4+ 8h2 6i2
+M07 coast 3 000
+M08 cloud 34 120030010 34r1 31r2 29r3 27r1 16r4 5r1 2r2 19n5 7h6
+M09 mobile 7 000 6g1 7g1
+M10 plant 6 1021 6r1 4g1 2n3
+M11 pilot 14 00130 14i2 13i1 9i3
+M12 fr 5 00000 5n4
+M13 metro 27 11100102 26r2 24r1 18r1 21n9 3i2 8b2
+M14 agency 3 120 3g1
+M15 core 31 030001 27n7 30n8 28n2 21n6 20n1 17h2 12n9 9n1 5h3
+M16 eu2 32 20001002 30h6+ 28n12+ 25n7 26h3 22g1 16h11+ 2n3
+M17 ops 13 001031 12r1 9r3 3n2
+M18 branch 15 102010 14g1 5g1 2n8 12h1
+M19 apac 5 11002 5r1
+M20 warehouse 10 001102 10h8+ 9h2 4h3
+M21 central 8 0000
+M22 east 24 00000
+M23 regional 19 001201 18r2 16g1 14g1 4i1 3h5+ 12n2
+M24 finance 28 020012 27b4 25b2 21i3 17i1 14b1 12i2 5i2
+M25 dispatch 4 1020 4n6+
+M26 eu 12 10000 9g1 12r3 2n7+ 4h3
+M27 qa 24 012031 23g1 21r1 18r1 4n8 8h3 9b1
+M28 cdn 6 2120 6b2
+M29 supply 29 1003202 28g1 27g1 24g1 20g1 18g1 16g1 14g1 6i1 2n5
+M30 store 18 3200101 1r1 17b2 6h1
+M31 north 5 01120
+M32 emea 36 104102
+M33 south 9 3020001 9r2 2b1
+M34 retail 16 100000 16n3 14n9 7n2 3h4 2b1
+M35 infra 35 10002110 34r2 33r1 30r4 31g1 28g1 21g1 17n8+ 4h2+ 1b1
+M36 beta 21 011001 19n3+ 17n5+ 16n2 15n6 5n1 1b1
+`

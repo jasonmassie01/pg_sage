@@ -1,0 +1,218 @@
+package briefing
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Daily text only. No external dependencies or concurrent writers.
+type g10Observed struct {
+	ID     string `json:"id"`
+	Input  string `json:"input"`
+	Parts  int    `json:"parts"`
+	Body   string `json:"body"`
+	Stable bool   `json:"stable"`
+}
+
+func TestG10Blind(t *testing.T) {
+	seen := map[string]bool{}
+	for day, row := range strings.Split(strings.TrimSpace(g10Mornings), "\n") {
+		fields := strings.Fields(row)
+		id := fields[0]
+		if seen[id] {
+			t.Fatalf("duplicate case %s", id)
+		}
+		seen[id] = true
+		end := time.Date(2026, time.April, 1+day, 8, 0, 0, 0, time.UTC)
+		window := Window{Start: end.Add(-24 * time.Hour), End: end}
+		p := g10Parts(t, fields, window)
+		body := rollupText(p)
+		record := g10Observed{ID: id, Input: fmt.Sprintf("%x", sha256.Sum256([]byte(row))),
+			Parts: len(p), Body: body, Stable: body == rollupText(g10Parts(t, fields, window))}
+		data, err := json.Marshal(record)
+		if err != nil {
+			t.Fatalf("encode %s: %v", id, err)
+		}
+		fmt.Printf("G10PAIR %s\n", data)
+	}
+	if len(seen) != 36 {
+		t.Fatalf("observed %d mornings, want 36", len(seen))
+	}
+}
+
+func g10Parts(t *testing.T, fields []string, window Window) []rollupPart {
+	t.Helper()
+	names := strings.Fields(g10Names)
+	n, err := strconv.Atoi(fields[2])
+	if err != nil || n < 1 || n > len(names) {
+		t.Fatalf("invalid fleet size %q", fields[2])
+	}
+	counts := make([]DigestCounts, n)
+	pattern := fields[3]
+	for j := range counts {
+		counts[j].Verified = int(pattern[j%len(pattern)] - '0')
+	}
+	for _, token := range fields[4:] {
+		g10Exception(t, counts, token)
+	}
+	parts := make([]rollupPart, n)
+	for j, c := range counts {
+		name := names[j] + "_" + fields[1]
+		parts[j] = rollupPart{database: name, digest: g10Digest(name, c, window)}
+	}
+	return parts
+}
+
+func g10Exception(t *testing.T, counts []DigestCounts, token string) {
+	t.Helper()
+	pos := strings.IndexAny(token, "rgbinh")
+	if pos <= 0 {
+		t.Fatalf("invalid exception %s", token)
+	}
+	index, err := strconv.Atoi(token[:pos])
+	value, parseErr := strconv.Atoi(strings.TrimSuffix(token[pos+1:], "+"))
+	if err != nil || parseErr != nil || index < 1 || index > len(counts) || value < 1 {
+		t.Fatalf("invalid reading %s", token)
+	}
+	c := &counts[index-1]
+	lower := strings.HasSuffix(token, "+")
+	switch token[pos] {
+	case 'g':
+		c.Verified, c.Incomplete = 0, true
+	case 'r':
+		c.Earlier, c.Regressed = value, value
+	case 'b':
+		c.Reverted = value
+	case 'i':
+		c.Inconclusive = value
+	case 'n':
+		c.NeedsYou, c.NeedsYouLowerBound = value, lower
+	case 'h':
+		c.HeldBack, c.HeldBackLowerBound = value, lower
+	}
+}
+
+func g10Digest(name string, c DigestCounts, window Window) Digest {
+	c.Changes = c.Verified + c.Inconclusive + c.Reverted
+	c.SavedHours = float64(c.Verified) / 2
+	var gaps []string
+	did := g10Noun(c.Changes, "change")
+	result := fmt.Sprintf("%d verified, %d reverted, %d inconclusive",
+		c.Verified, c.Reverted, c.Inconclusive)
+	saved := fmt.Sprintf("%.1f DBA hours", c.SavedHours)
+	if c.Incomplete {
+		gaps = append(gaps, "Work outcomes unavailable")
+		did, result, saved = "Unknown", "Unknown", "Unknown"
+	}
+	if c.NeedsYouLowerBound {
+		gaps = append(gaps, "Attention count incomplete")
+	}
+	if c.HeldBackLowerBound {
+		gaps = append(gaps, "Held-back count incomplete")
+	}
+	c.Incomplete = len(gaps) > 0
+	needs := g10Count(c.NeedsYou, c.NeedsYouLowerBound) + " needing attention"
+	held := g10Count(c.HeldBack, c.HeldBackLowerBound) + " held back"
+	head := g10Lead(c, did, needs, held)
+	if c.Regressed > 0 {
+		result += ". " + g10Noun(c.Regressed, "earlier change") + " regressed"
+		head = fmt.Sprintf("%d regressed, ", c.Regressed) + head
+	}
+	if c.Incomplete {
+		head = "Incomplete digest, " + head
+	}
+	return Digest{Database: name, Window: window, Counts: c, Gaps: gaps,
+		Headline: head, HeadlineSource: HeadlineDeterministic,
+		Sections: []Section{
+			{Key: SectionDid, Title: "Did", Summary: did},
+			{Key: SectionVerified, Title: "Verified or reverted", Summary: result},
+			{Key: SectionSaved, Title: "Saved", Summary: saved},
+			{Key: SectionNeedsYou, Title: "Needs you", Summary: needs},
+			{Key: SectionCouldNot, Title: "Could not do and why", Summary: held},
+		}}
+}
+
+func g10Noun(n int, noun string) string {
+	if n != 1 {
+		noun += "s"
+	}
+	return fmt.Sprintf("%d %s", n, noun)
+}
+
+func g10Lead(c DigestCounts, did, needs, held string) string {
+	if c.Changes == 0 && !c.Incomplete && c.NeedsYou+c.HeldBack+c.Regressed == 0 {
+		return "Nothing changed"
+	}
+	if c.Changes > 0 {
+		did += fmt.Sprintf(", %d verified", c.Verified)
+	}
+	if c.Reverted > 0 {
+		did += fmt.Sprintf(", %d reverted", c.Reverted)
+	}
+	if c.NeedsYou > 0 {
+		did += ", " + needs
+	}
+	if c.HeldBack > 0 && c.NeedsYou == 0 {
+		did += ", " + held
+	}
+	return did
+}
+
+func g10Count(n int, lower bool) string {
+	if lower {
+		return fmt.Sprintf("at least %d", n)
+	}
+	return strconv.Itoa(n)
+}
+
+const g10Names = `
+accounts analytics api archive assets audits batch billing booking
+carts catalog checkout clicks clients contacts contracts coupons customers
+data devices events exports fees finance freight groups helpdesk
+inventory invoices jobs ledger locations logs mail metrics offers
+orders payments pricing products reports returns sales stock warehouse
+`
+
+const g10Mornings = `
+M01 inlet 2 00
+M02 district 25 100204 23r3 9r3 17r1 19i1 1h4
+M03 plains 20 14220 20g1 20r1 15r1 1g1 3b1 4n3 12h4
+M04 meadow 41 010021 41h9+ 40n6+ 11n3 31h8+ 18n2 21h1 15i1 36n5 17b2
+M05 summit 7 10103
+M06 baltic 12 000
+M07 basin 19 231002
+M08 basalt 2 20 2r1
+M09 lakes 13 202001 9r1 6r1 9h3+ 11g1 12g1 5i1
+M10 strait 2 10 1g1 2g1
+M11 savanna 42 031020010 42r1 36r2 35r2 29r2 27r1 11r1 2r2 21n2 18b2
+M12 steppe 8 012 8r2 8n4+ 5g1 3n1
+M13 highland 14 11300 13r1 12r1 4n4 2b1
+M14 estuary 26 00123103
+M15 metro2 10 001102 9n8 8n8 7h11 1h2
+M16 plateau 45 0002101 40r2 42r1 44r1 41g1 42g1 37g1 22n10+ 2h8+ 30n5 6h1
+M17 outpost 37 00000
+M18 canyon 34 132002 33n4 30n1 20n4 18n1 8n9 27n4 15n2 25h3 2h7 11i1
+M19 delta 18 100012 18g1 10g1 17n4 14b1 9i1
+M20 river 3 001 3n5+ 2n2
+M21 eastbay 21 100401 21h3+ 21n11+ 15n1 7n4 5i1
+M22 shores 11 321 11h6+ 9h1 4h4 10b1
+M23 orchard 4 0101 4g1 4r1 2n2
+M24 garden 29 1210020 27n2+ 12n2+ 28n2+ 23n2+ 18h4 22h4 7b3
+M25 islands 6 021001 3r2 6r2
+M26 shelf 23 000201 20h15 21h15 4h2 2b2
+M27 coastal 17 31002 14i2 10i2 16i1
+M28 prairie 4 0001
+M29 capital 45 402110320
+M30 midlands 4 1000 4h2 3n1
+M31 isthmus 23 0201 22g1 22n6+ 13g1 5g1 22h2+ 2n4 18h7
+M32 northbay 33 0121023 33r3 24r3 24n6+ 24h5+ 11g1 5g1 9b2 29i1
+M33 alpine 40 002101 39i3 38i2 32i3 40b1 17b2 26b2 4i1
+M34 northsea 39 121300 33g1 29g1 31g1 38g1 35g1 20g1 19g1 15g1 9g1 3g1
+M35 horizon 9 10200 8g1 3g1
+M36 bayou 5 00001 5b1 2b1
+`
