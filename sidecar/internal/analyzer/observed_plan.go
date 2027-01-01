@@ -42,8 +42,15 @@ func planAdvice(p planPair) *Finding {
 	ratio := p.CurrentTime / p.PreviousTime
 	f := planFinding(p, diff, severityFromCostRatio(ratio))
 	changed, ok := f.Detail["plan_changed"].(bool)
-	if !ok || (!changed && !diff.NewDiskSpills && (diff.CostRatio < 2 || ratio < 2)) {
+	if !ok {
 		return nil
+	}
+	var evidence string
+	if !changed && !diff.NewDiskSpills {
+		evidence = executionChange(&diff.previous.root, &diff.current.root)
+		if evidence == "" && (diff.CostRatio < 2 || ratio < 2) {
+			return nil
+		}
 	}
 	if f.Severity == "info" {
 		f.Severity = "warning"
@@ -55,7 +62,15 @@ func planAdvice(p planPair) *Finding {
 	if p.PreviousCost == 0 {
 		delete(f.Detail, "cost_ratio")
 	}
-	f.Recommendation = explainDifference(diff, changed)
+	if evidence != "" {
+		f.Detail["execution_change"] = evidence
+		f.Recommendation = evidence
+		if estimate := rowEstimateCheck(diff.current.root); estimate != "" {
+			f.Recommendation = estimate + " " + evidence
+		}
+	} else {
+		f.Recommendation = explainDifference(diff, changed)
+	}
 	return f
 }
 

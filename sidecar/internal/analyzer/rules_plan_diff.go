@@ -198,6 +198,11 @@ func containsChange(changes []string, nodeType string) bool {
 // planNodeFull includes all fields needed for spill detection.
 type planNodeFull struct {
 	NodeType      string         `json:"Node Type"`
+	Schema        string         `json:"Schema"`
+	Alias         string         `json:"Alias"`
+	HeapFetches   executionCount `json:"Heap Fetches"`
+	Planned       executionCount `json:"Workers Planned"`
+	Launched      executionCount `json:"Workers Launched"`
 	RelationName  string         `json:"Relation Name"`
 	IndexName     string         `json:"Index Name"`
 	Expected      float64        `json:"Plan Rows"`
