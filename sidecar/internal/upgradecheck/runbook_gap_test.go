@@ -102,7 +102,8 @@ func TestRunbookSeveralGaps(t *testing.T) {
 }
 
 func TestRunbookEncodingEvidence(t *testing.T) {
-	for _, mode := range []string{"known", "missing", "zero", "different", "kind", "wrong check", "partial"} {
+	modes := []string{"known", "missing", "zero", "different", "kind", "wrong check", "partial"}
+	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			r := planSample(t, nil)

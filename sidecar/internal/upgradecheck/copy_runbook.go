@@ -165,7 +165,7 @@ func checksumOption(c Check) string {
 }
 
 func (r Runbook) summary() string {
-	summary := r.verdict()
+	summary := r.verdict() + r.encodingNotice()
 	if r.Local.Complete {
 		return summary
 	}
@@ -174,7 +174,7 @@ func (r Runbook) summary() string {
 	var first string
 	n := 0
 	for _, db := range r.Local.Databases {
-		if db.Gap == "" || len(db.Checks) > 0 {
+		if db.Gap == "" || len(db.Checks) > 0 || db.Name == "" || db.OID == 0 {
 			continue
 		}
 		if n == 0 {
@@ -190,6 +190,30 @@ func (r Runbook) summary() string {
 	default:
 		return summary + first + fmt.Sprintf(" %d more databases were not checked.", n-1)
 	}
+}
+
+// An encoding blocker is independent of local checks. Only name a member
+// when its inventory OID matches the shared finding on this source.
+func (r Runbook) encodingNotice() string {
+	if r.Local.TargetMajor != 19 || r.Status != Block {
+		return ""
+	}
+	for _, c := range r.Shared {
+		if c.ID != "shared_objects" || c.Status != Block {
+			continue
+		}
+		for _, row := range c.Rows {
+			if row["kind"] != "encoding" {
+				continue
+			}
+			for _, db := range r.Local.Databases {
+				if db.OID != 0 && db.Name != "" && row["object"] == fmt.Sprint(db.OID) {
+					return fmt.Sprintf(" Database %q uses MULE_INTERNAL.", db.Name)
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func (r Runbook) verdict() string {
