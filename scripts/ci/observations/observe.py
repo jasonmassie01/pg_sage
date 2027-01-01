@@ -39,7 +39,7 @@ def endpoint(person, route):
 
 def home(person, markers):
     try:
-        text = person.open("/")
+        text = person.open("/#/")
         lines = [s[:400] for s in text.splitlines()
                  if visible.related(s, markers) and not visible.REJECT.search(s)]
         return dict(readable=bool(text), lines=lines[:40])

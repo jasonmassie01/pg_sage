@@ -12,7 +12,16 @@ estimated_free_bytes reusable_bytes unused_bytes live_tuples dead_tuples table_s
 last_observed_at first_observed_at held_at latest_at taken_at first_at last_at
 latest_snapshot_at snapshot_id sampled_at last_success last_success_at last_collected_at
 created time ts resource_type object_type resource_id condition class suggested_action
-severity_label reason_code outcome group groups checks devices events incidents
+severity_label reason_code
+queries queryid query_id query_hash normalized_queryid query_fingerprint fingerprint
+interval_mean_ms cumulative_mean_ms interval_calls interval_seconds baseline_ms duration
+per_call_ms total_time change_pct change execution_change pct_wall_clock impact
+plan plan_change changes regression baseline current_plan past_plan observed_change
+estimates estimate actual_rows actual_time root_cause cause root_cause_type suggested_check
+latest_ms previous_ms query_preview query_sample queries_at_risk problem_queries
+affected_queries slow_queries top_queries recommendation_text evidence_summary tags
+active_count event_type affected_count impact_summary counts priority scope
+freshness last_seen_utc snapshot_age_seconds last_snapshot_time capture_status outcome group groups checks devices events incidents
 alerts findings incidents active recent history issues cases priorities
 briefings briefing forecasts totals stats records metadata summary home databases health
 growth predictions limits warnings counts series samples last latest snapshot snapshots
