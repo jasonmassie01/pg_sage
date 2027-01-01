@@ -140,3 +140,26 @@ func TestObservedExecutionConcurrentEvidence(t *testing.T) {
 		t.Fatalf("lost estimate mismatch: %s", f.Recommendation)
 	}
 }
+
+// Both the short summary and the supporting evidence are consumed by the UI.
+func TestObservedExecutionEstimateAndWorkers(t *testing.T) {
+	t.Parallel()
+	p := observedPair()
+	p.PreviousPlan = workerObservation("Gather", 2, "2")
+	p.CurrentPlan = workerObservation("Gather", 2, "0")
+	attach := func(raw []byte) []byte {
+		return []byte(strings.Replace(string(raw), `"Parallel Aware"`,
+			`"Actual Loops":1,"Plan Rows":200,"Actual Rows":4000,"Parallel Aware"`, 1))
+	}
+	p.PreviousPlan, p.CurrentPlan = attach(p.PreviousPlan), attach(p.CurrentPlan)
+	f := observedFinding(t, p)
+	evidence, ok := f.Detail["execution_change"].(string)
+	if !ok || !strings.Contains(evidence, "launched 0 of 2") ||
+		!strings.Contains(evidence, "down from 2 of 2") ||
+		!strings.HasSuffix(f.Recommendation, evidence) {
+		t.Fatalf("incomplete worker evidence: %q, %q", f.Recommendation, evidence)
+	}
+	if !strings.HasPrefix(f.Recommendation, "Postgres expected 200 rows per loop and saw 4000.") {
+		t.Fatalf("estimate mismatch must come first: %s", f.Recommendation)
+	}
+}
