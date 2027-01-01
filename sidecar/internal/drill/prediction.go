@@ -3,6 +3,8 @@ package drill
 import (
 	"fmt"
 	"math"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/pg-sage/sidecar/internal/clone"
@@ -35,14 +37,45 @@ func PredictRecovery(history []Result, now time.Time) *RecoveryEstimate {
 		times[i] = *row.RTOSeconds
 		until = row.RequestedAt
 	}
-	seconds := *median(times[:])
-	label := displaySeconds(seconds)
-	if seconds < 10 {
-		label = fmt.Sprintf("%.3g s", seconds)
+	verified := *median(times[:])
+	label := forecastLabel(verified)
+	if ready, ok := medianHandoff(history[:RecoverySamples]); ok {
+		return &RecoveryEstimate{Seconds: ready, Samples: RecoverySamples,
+			Explanation: "In five recent restore drills the copy became available after about " +
+				forecastLabel(ready) + ". Including checks, allow about " + label +
+				" in total. Wait for the checks before using the copy."}
 	}
-	return &RecoveryEstimate{Seconds: seconds, Samples: RecoverySamples,
+	return &RecoveryEstimate{Seconds: verified, Samples: RecoverySamples,
 		Explanation: "For a similar backup, allow about " + label +
 			" for a restore based on five recent drills."}
+}
+
+func forecastLabel(seconds float64) string {
+	if seconds < 10 {
+		return fmt.Sprintf("%.3g s", seconds)
+	}
+	return displaySeconds(seconds)
+}
+
+// medianHandoff is for already validated, comparable restores. ReadyAt measures
+// when the provider handed over the copy. RTO also includes the subsequent
+// checks. Keep that full time for older histories without verified table reads,
+// and never take a median over a mixture of the two clocks.
+func medianHandoff(rows []Result) (float64, bool) {
+	var times [RecoverySamples]float64
+	for i, r := range rows {
+		seconds := r.ReadyAt.Sub(r.RequestedAt).Seconds()
+		if seconds <= 0 || !slices.ContainsFunc(r.Invariants, passedTableRead) {
+			return 0, false
+		}
+		times[i] = seconds
+	}
+	return *median(times[:]), true
+}
+
+func passedTableRead(check Invariant) bool {
+	return check.Name == "readable" && check.Status == StatusPass &&
+		strings.TrimSpace(check.Table) != ""
 }
 
 func comparableRestore(first, r Result) bool {
