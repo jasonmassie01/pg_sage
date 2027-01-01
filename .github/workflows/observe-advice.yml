@@ -5,7 +5,7 @@ on:
 jobs:
   observation:
     name: sequences (113 min)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: read
@@ -21,6 +21,9 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: sidecar/web/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Use the disposable first-hour fixture and default program
         shell: bash
         env:
