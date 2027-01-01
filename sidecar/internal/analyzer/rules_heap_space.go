@@ -9,44 +9,61 @@ import (
 	"github.com/pg-sage/sidecar/internal/sre/probes"
 )
 
+func hasHeapSamples(cur, prev *collector.Snapshot) bool {
+	return cur != nil && !cur.StatsReset && hasTables(cur, prev)
+}
+
 // ruleHeapSpace identifies possible reusable space from two readings the
 // analyzer already has. This is not a measurement or a maintenance plan.
-func ruleHeapSpace(cur, _ *collector.Snapshot, cfg *config.Config, extras *RuleExtras) []Finding {
-	if cur == nil || cur.StatsReset || cfg == nil || extras == nil || len(extras.FreezeHorizons) == 0 {
+func ruleHeapSpace(cur, prev *collector.Snapshot, cfg *config.Config, extras *RuleExtras) []Finding {
+	if !hasHeapSamples(cur, prev) || cfg == nil || extras == nil {
 		return nil
 	}
 	threshold := cfg.Analyzer.WraparoundFreezeShare
 	if !(threshold > 0 && threshold <= 1) {
 		threshold = config.DefaultWraparoundFreezeShare
 	}
-	tables := make(map[int64]*collector.TableStats, len(cur.Tables))
-	for i := range cur.Tables {
-		row := &cur.Tables[i]
-		tables[int64(row.RelID)] = row
+	floor := cfg.Analyzer.BloatPlanMinBytes()
+	horizons := make(map[int64]*probes.FreezeHorizon, len(extras.FreezeHorizons))
+	for i := range extras.FreezeHorizons {
+		h := &extras.FreezeHorizons[i]
+		horizons[h.OID] = h
 	}
 	var findings []Finding
-	for _, h := range extras.FreezeHorizons {
-		if h.HeapBytes < cfg.Analyzer.BloatPlanMinBytes() || h.Share() >= threshold ||
-			!heapSpaceComparable(tables[h.OID], h) {
+	for i := range cur.Tables {
+		row := &cur.Tables[i]
+		h := horizons[int64(row.RelID)]
+		if h == nil && row.TableBytes > 0 && row.TableBytes < floor {
+			continue
+		}
+		ident := row.SchemaName + "." + row.RelName
+		if h == nil || h.Share() >= threshold || !heapSpaceComparable(row, *h) {
+			extras.holdOpen("heap_space_review", ident)
 			continue
 		}
 		ratio, ok := freeze.EstimatedBloat(h.Pages, h.ExpectedPages)
-		if !ok || ratio < freeze.BloatPlanThreshold {
+		if !ok || h.HeapBytes <= 0 {
+			extras.holdOpen("heap_space_review", ident)
 			continue
 		}
-		ident := h.Schema + "." + h.Table
-		findings = append(findings, Finding{
-			Category: "heap_space_review", Severity: "info",
-			ObjectType: "table", ObjectIdentifier: ident,
-			Title: fmt.Sprintf("Heap space estimate for %s: %.0f%% may be unused", ident, ratio*100),
-			Detail: map[string]any{"heap_bytes": h.HeapBytes, "bloat_pct": ratio * 100,
-				"bloat_source": freeze.BloatSourceEstimate},
-			Recommendation: "Catalog estimates can include intentional free space. " +
-				"Check fillfactor and whether incoming rows will reuse this space. " +
-				"Confirm with pgstattuple_approx if available before planning maintenance.",
-		})
+		if h.HeapBytes >= floor && ratio >= freeze.BloatPlanThreshold {
+			findings = append(findings, heapSpaceFinding(ident, h.HeapBytes, ratio))
+		}
 	}
 	return findings
+}
+
+func heapSpaceFinding(ident string, size int64, ratio float64) Finding {
+	return Finding{
+		Category: "heap_space_review", Severity: "info",
+		ObjectType: "table", ObjectIdentifier: ident,
+		Title: fmt.Sprintf("Heap space estimate for %s: %.0f%% may be unused", ident, ratio*100),
+		Detail: map[string]any{"heap_bytes": size, "bloat_pct": ratio * 100,
+			"bloat_source": freeze.BloatSourceEstimate},
+		Recommendation: "Catalog estimates can include intentional free space. " +
+			"Check fillfactor and whether incoming rows will reuse this space. " +
+			"Confirm with pgstattuple_approx if available before planning maintenance.",
+	}
 }
 
 func heapSpaceComparable(t *collector.TableStats, h probes.FreezeHorizon) bool {
