@@ -1,0 +1,31 @@
+name: Static schema advice
+on:
+  push:
+    branches: [codex/advice-static-display-1231]
+jobs:
+  observation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+      - name: Build the unmodified program
+        working-directory: sidecar
+        run: go build -o "$RUNNER_TEMP/pg_sage" ./cmd/pg_sage_sidecar
+      - name: Read the public lint report without a database
+        run: |
+          python3 -B -S scripts/ci/observations/command.py \
+            "$RUNNER_TEMP/pg_sage" "$RUNNER_TEMP/verdicts.json"
+      - name: Save the displayed verdicts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: static-display
+          path: ${{ runner.temp }}/verdicts.json
+          retention-days: 7
+          if-no-files-found: error
