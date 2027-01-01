@@ -93,9 +93,68 @@ func TestRunbookSeveralGaps(t *testing.T) {
 	r.evaluate()
 	s := r.Summary
 	r.evaluate()
-	if !strings.Contains(s, "\"postgres\" was not checked") || !strings.Contains(s, "1 more database") ||
+	if !strings.Contains(s, "\"postgres\" was not checked") ||
+		!strings.Contains(s, "1 more database") ||
 		strings.Contains(s, "1 more databases") || r.Summary != s || r.Local.Databases[2].Gap == "" ||
 		r.Status != Unknown || r.Complete {
 		t.Fatalf("missing scope or unstable: %q then %q", s, r.Summary)
+	}
+}
+
+func TestRunbookEncodingEvidence(t *testing.T) {
+	for _, mode := range []string{"known", "missing", "zero", "different", "kind", "wrong check", "partial"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			r := planSample(t, nil)
+			r.Shared[0] = encodingBlocker()
+			c := &r.Shared[0]
+			switch mode {
+			case "missing":
+				r.Local.Databases = nil
+			case "zero":
+				r.Local.Databases[2].OID = 0
+				c.Rows[0]["object"] = "0"
+			case "different":
+				c.Rows[0]["object"] = "123"
+			case "kind":
+				c.Rows[0]["kind"] = "database"
+			case "wrong check":
+				c.ID = "other"
+			case "partial":
+				c.Incomplete = true
+			}
+			r.evaluate()
+			known := mode == "known" || mode == "partial"
+			if r.Status != Block || strings.Contains(r.Summary, "MULE_INTERNAL") != known ||
+				strings.Contains(r.Summary, "\"west\"") != known ||
+				strings.Contains(r.Summary, "not checked") {
+				t.Errorf("shared blocker identity lost or invented: %q", r.Summary)
+			}
+		})
+	}
+}
+
+func TestRunbookMixedGaps(t *testing.T) {
+	t.Parallel()
+	r := planSample(t, nil)
+	r.Local.Status = Unknown
+	r.Local.Complete = false
+	r.Local.Databases = []CopyDatabase{
+		{Name: "partial", OID: 99999, Checks: r.Local.Databases[0].Checks[:2], Gap: "Interrupted."},
+		{Name: "empty", OID: 90001},
+		{Name: "first", OID: 2, Gap: "Not inspected."},
+		{Name: "next", OID: 3, Gap: "Not inspected."},
+		{Name: "last", OID: 4, Gap: "Not inspected."},
+	}
+	r.evaluate()
+	if !strings.Contains(r.Summary, "\"first\" was not checked") ||
+		!strings.Contains(r.Summary, "2 more databases") || r.Status != Unknown || r.Complete {
+		t.Errorf("mixed counts: %q", r.Summary)
+	}
+	r.Local.Databases = []CopyDatabase{{Gap: "Unknown database."}}
+	r.evaluate()
+	if strings.Contains(r.Summary, "\"\"") || strings.Contains(r.Summary, "OID 0") ||
+		!strings.Contains(r.Summary, "incomplete") {
+		t.Errorf("fabricated member: %s", r.Summary)
 	}
 }
