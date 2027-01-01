@@ -165,6 +165,34 @@ func checksumOption(c Check) string {
 }
 
 func (r Runbook) summary() string {
+	summary := r.verdict()
+	if r.Local.Complete {
+		return summary
+	}
+	// A shared blocker can be known even when a member supplied no local
+	// results. Do not describe a partial inspection as wholly missing.
+	var first string
+	n := 0
+	for _, db := range r.Local.Databases {
+		if db.Gap == "" || len(db.Checks) > 0 {
+			continue
+		}
+		if n == 0 {
+			first = fmt.Sprintf(" Database %q was not checked (OID %d).", db.Name, db.OID)
+		}
+		n++
+	}
+	switch n {
+	case 0, 1:
+		return summary + first
+	case 2:
+		return summary + first + " 1 more database was not checked."
+	default:
+		return summary + first + fmt.Sprintf(" %d more databases were not checked.", n-1)
+	}
+}
+
+func (r Runbook) verdict() string {
 	if r.Status == Block {
 		if !r.Complete {
 			return "The source has upgrade blockers and the checks are incomplete."

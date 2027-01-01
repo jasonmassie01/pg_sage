@@ -93,7 +93,8 @@ func TestRunbookSeveralGaps(t *testing.T) {
 	r.evaluate()
 	s := r.Summary
 	r.evaluate()
-	if !strings.Contains(s, "\"postgres\" was not checked") || !strings.Contains(s, "1 more database") ||
+	if !strings.Contains(s, "\"postgres\" was not checked") ||
+		!strings.Contains(s, "1 more database") ||
 		strings.Contains(s, "1 more databases") || r.Summary != s || r.Local.Databases[2].Gap == "" ||
 		r.Status != Unknown || r.Complete {
 		t.Fatalf("missing scope or unstable: %q then %q", s, r.Summary)
