@@ -1,11 +1,11 @@
-name: Slow plan checks
+name: Measured slowdowns
 on:
   push:
     branches: [codex/advice-slow-checks-1231]
 
 jobs:
-  slowplan:
-    name: slowplan (${{ matrix.pg }})
+  slow:
+    name: slow (${{ matrix.pg }})
     timeout-minutes: 35
     runs-on: ubuntu-latest
     permissions:
@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ["17"]
+        pg: ["14", "15", "16", "17", "18", "19"]
     services:
       postgres:
         image: ${{ matrix.pg != '19' && format(
@@ -77,11 +77,6 @@ jobs:
         if: matrix.pg == '19'
         run: node scripts/ci/pg19/servers.mjs start
 
-      - uses: actions/checkout@v4
-        with:
-          ref: 956ad67325442f3e8d7f98cd8a4fb750517a5dbe
-          path: release
-          sparse-checkout: sidecar
       - name: Observe measured plan differences
         shell: bash
         working-directory: sidecar
@@ -97,44 +92,34 @@ jobs:
           if grep -Eq 'SKIP|TODO|PENDING|no tests to run' "$out"; then exit 1; fi
           grep -q '^=== RUN' "$out"
           exit "$rc"
-      - name: Compare captured plans without running changes
+      - name: Compare real scans and parallel executions
+        if: always()
         shell: bash
         run: |
           set -euo pipefail
           kit=scripts/ci/observations
-          echo "5da85a311e50bf6ffa0d35f7e4c80d79f7572c2e9a13771f3d9417bf655f0916  $kit/g3_cases.json.txt" | sha256sum -c -
-          echo 'd8a2802df3db0263ad9190ed434243ab7b223af3e8ef2603baa8aa96d3b9b2f9  '"$kit/g3_pairs_test.go.txt" | sha256sum -c -
-          test "$(git -C release rev-parse HEAD)" = '956ad67325442f3e8d7f98cd8a4fb750517a5dbe'
-          test "$(git -C release rev-parse HEAD:sidecar)" = 'bad41274a2650a5f8fbef6552d6890f929e1ad0b'
-          test "$(git rev-parse HEAD:sidecar)" = '3a2cc64496f9b62e1cb3e0f2ad73a96a44dbacf2'
-          echo 'PRODUCTS 956ad67325442f3e8d7f98cd8a4fb750517a5dbe 11d0b46ded3f6703b38eee90de85a4307c9eada7'
-          mkdir -p "$RUNNER_TEMP/notices"
-          for arm in release .; do
-            for name in g3_pairs_test.go g3_cases.json; do
-              target=$arm/sidecar/internal/analyzer/$name
-              test ! -e "$target"
-              cp "$kit/$name.txt" "$target"
-            done
-            label=release
-            if [ "$arm" = . ]; then label=candidate; fi
-            echo "ARM $label"
-            f=$RUNNER_TEMP/notices/$label.json
-            rc=0
-            (cd "$arm/sidecar" && go test -cover -count=1 \
-               -json -run '^TestG3BlindPairs$' ./internal/analyzer) > "$f" 2>&1 || rc=$?
-            grep -E 'G3_COMPLETE|coverage:|"Action":"(fail|skip)"' "$f" | cut -c1-220 || true
-            if grep -Eq 'SKIP|TODO|PENDING|"Action":"skip"' "$f"; then exit 1; fi
-            test "$rc" -eq 0
-            test "$(grep -c 'G3_COMPLETE 36 24 8 4' "$f")" -eq 1
+          for test in native_plan g3_heap g3_workers; do
+            target="sidecar/internal/analyzer/${test}_test.go"
+            test ! -e "$target"
+            cp "$kit/${test}_test.go.txt" "$target"
           done
-      - name: Preserve both first attempts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: plan-observations
-          path: ${{ runner.temp }}/notices/*.json
-          retention-days: 7
-          if-no-files-found: error
+          out=$RUNNER_TEMP/native
+          rc=0
+          re='^Test(NativeG3Heap|NativePlanCheaperButSlower)$'
+          if [[ "${{ matrix.pg }}" == 17 ]]; then
+            re='^Test(NativeG3Heap|NativeG3Workers|NativePlanCheaperButSlower)$'
+          fi
+          (cd sidecar && go test -cover -count=1 -tags=integration -timeout 240s -v \
+            -run "$re" ./internal/analyzer) > "$out" 2>&1 || rc=$?
+          grep -E '(^ *--- |^ok|^FAIL|^coverage:|^panic:|[.]go:[0-9]+:)' "$out" \
+            | grep -Eiv 'secret|token|password|dsn|://|query text|user=|credential' | cut -c1-210 || true
+          if grep -Eq 'SKIP|TODO|PENDING|no tests to run' "$out"; then exit 1; fi
+          grep -q '^=== RUN   TestNativeG3Heap' "$out"
+          grep -q '^=== RUN   TestNativePlanCheaperButSlower' "$out"
+          if [[ "${{ matrix.pg }}" == 17 ]]; then
+            grep -q '^=== RUN   TestNativeG3Workers' "$out"
+          fi
+          exit "$rc"
       - name: Remove PostgreSQL 19
         if: >-
           always() && steps.promote.outputs.skip != 'true' &&
