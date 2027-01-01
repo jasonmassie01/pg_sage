@@ -1,0 +1,33 @@
+name: Check the statement display
+on:
+  push:
+    branches: [codex/advice-top-display-1231]
+jobs:
+  latest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: sidecar/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: sidecar/web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Verify first display and expiry
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm test -- src/pages/QueriesPage --reporter=verbose | tee "$RUNNER_TEMP/visible"
+          if grep -Ei 'skipped|pending|todo' "$RUNNER_TEMP/visible"; then exit 1; fi
+      - name: Lint the notice
+        if: always()
+        run: npx eslint src/pages/QueriesPage.jsx src/pages/QueriesPage.slowdown.test.jsx
+      - name: Build a production dashboard
+        if: always()
+        run: npm run build && npm run check:bundle
