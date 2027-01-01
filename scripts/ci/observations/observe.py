@@ -11,6 +11,8 @@ import subprocess
 from playwright.sync_api import Error as BrowserError
 import kit
 import visible
+import receiver
+from collections import Counter
 
 ARM = os.environ["STUDY_ARM"]
 ROOT = Path(os.environ["STUDY_DIR"])
@@ -129,10 +131,9 @@ def main():
             observe(inst, person, module)
             # The unmodified fixture is the private stdout receiver. Count only
             # emitted digest headings. Do not export diagnostic or startup logs.
-            headings = re.compile(rb"^# pg_sage (?:fleet )?digest\b", re.I)
             with inst.log.open("rb") as output:
-                record("progress", phase="stdout",
-                       digest_headers=sum(bool(headings.match(line)) for line in output))
+                kinds = Counter(k for line in output if (k := receiver.family(line)))
+            record("progress", phase="stdout", receipts=kinds)
 
 
 if __name__ == "__main__":
