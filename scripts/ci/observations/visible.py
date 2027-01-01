@@ -46,6 +46,8 @@ blocker_pid blocker blocked lock_chain root cause_name description first_seen_ts
 timeline current_state last_detected_at incident_family receipt delivery_status
 impact_count impacted_count total_open open_count critical_count warning_count resolved
 briefing_id delivered_at delivery_status delivered created_on headline digest
+briefings content digests latest_briefing latest_digest sections gaps window section_items
+weekly generated_at suppressed_unchanged delivery delivery_results delivered_at headline
 database_count attention_count pending_count affected_databases problem_count
 top_cases top_issues urgent need_attention explanation classification opened_at duration_ms elapsed_ms
 calls mean_exec_time mean_exec_time_ms total_exec_time avg_duration_ms avg_time_ms

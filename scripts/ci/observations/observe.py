@@ -121,7 +121,8 @@ def main():
     kit.require_sandbox()
     import workload as module
     record("progress", phase="sandbox")
-    with kit.install("advice") as inst:
+    app = module.daily_instance() if ARM == "digests" else kit.install("advice")
+    with app as inst:
         record("progress", phase="binary")
         with kit.browser(inst) as person:
             record("progress", phase="display")
