@@ -1,0 +1,44 @@
+name: Program advice study
+on:
+  push:
+    branches: [codex/advice-program-1231]
+jobs:
+  observation:
+    name: sequences (113 min)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 130
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: sidecar/web/package-lock.json
+      - name: Use the disposable first-hour fixture and default program
+        shell: bash
+        env:
+          STUDY_ARM: sequences
+          STUDY_SECONDS: 6780
+          STUDY_DIR: ${{ runner.temp }}/evidence
+        run: |
+          set -euo pipefail
+          mkdir -p "$STUDY_DIR"
+          git rev-parse HEAD:sidecar > "$STUDY_DIR/product.txt"
+          kit=scripts/ci/observations
+          python -B "$kit/prepare.py"
+          bash e2e/journey/advice.sh observation
+      - name: Save only study evidence
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: displayed-advice
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
+          if-no-files-found: error

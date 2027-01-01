@@ -1,0 +1,53 @@
+"""Retain only displayed metrics, names and advice from the disposable shop."""
+import re
+
+PUBLIC = set("""
+data items results alerts findings incidents active recent history issues cases priorities
+briefings briefing forecasts totals stats records metadata summary home databases health
+growth predictions limits warnings counts series samples last latest snapshot snapshots
+capacity sequences signals details open current rows extrapolation evidence metric type
+headline title subject text message body name kind category description severity status
+reason recommendation recommendations next_step advice action_hint rationale suggested_fix
+observed expected target target_name object object_name table table_name schema schema_name
+relation sequence sequence_name resource resource_name unit value limit remaining current_value
+id finding_id queryid query_id incident_id database database_name count total current_count
+rate slope rate_per_day value_per_day predicted_at predicted_days eta eta_days days_remaining
+days_to_limit days_left estimated_days deadline exhausts_at exhaustion_at time_to_exhaustion
+forecast_at projected_at confidence sample_count increment direction bound warning critical
+created_at detected_at first_seen first_seen_at last_seen last_seen_at updated_at observed_at
+timestamp collected_at snapshot_at captured_at taken_at snapshot_time latest_snapshot
+last_snapshot last_snapshot_at last_collection last_analysis last_analysis_at generated_at
+resolved_at started_at closed_at window_start window_end page page_size limit offset
+has_more total_count incomplete stale coverage affected_tables affected_objects
+open_findings active_incidents blocking_pid wait_seconds duration_ms elapsed_ms
+calls mean_exec_time mean_exec_time_ms total_exec_time avg_duration_ms avg_time_ms
+min max max_value min_value last_value percent_used usage_pct used_pct dead_tuple_pct
+""".split())
+REJECT = re.compile(r"(?i)://|@|apikey|password|credential|authorization|bearer|token|secret|dsn=")
+
+
+def related(text, markers):
+    return any(word.lower() in text.lower() for word in markers)
+
+
+def projection(x, depth=0):
+    if depth > 9:
+        return None
+    if isinstance(x, list):
+        return [projection(v, depth + 1) for v in x[:200]]
+    if isinstance(x, dict):
+        result = {}
+        for key, value in x.items():
+            if key.lower() not in PUBLIC or isinstance(value, str) and REJECT.search(value):
+                continue
+            result[key] = projection(value, depth + 1)
+        return result
+    if isinstance(x, str):
+        return None if REJECT.search(x) else x[:2000]
+    return x if isinstance(x, (int, float, bool)) else None
+
+
+def sample(status, body):
+    if status != 200 or not isinstance(body, (list, dict)):
+        return None
+    return projection(body)
