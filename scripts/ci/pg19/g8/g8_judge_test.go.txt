@@ -1,0 +1,499 @@
+package drill
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pg-sage/sidecar/internal/clone"
+	"github.com/pg-sage/sidecar/internal/schema"
+)
+
+const (
+	g8Script  = "/opt/drills/g8.sh"
+	g8Root    = "/var/lib/postgresql/"
+	g8Primary = "host=/tmp/primary port=56078 user=postgres sslmode=disable dbname="
+	g8DSN     = g8Primary + "orders"
+	g8Stamp   = "2006-01-02T15:04:05.000000Z"
+)
+
+// An absent adapter reports no prediction on the released product.
+var g8Forecast func([]Result, time.Time) (int, float64)
+
+type g8Case struct {
+	n                                       int
+	fault                                   string
+	rows, salt, changed, skew, read, writes int
+	switches, bit, offset, index, age, part int
+}
+
+type g8Lab struct {
+	source, control *pgxpool.Pool
+	cluster         string
+	measured        map[int64]int64
+}
+
+type g8Backup struct {
+	Marker, Point, Latest int64
+	Manifest              string
+	Bytes                 int64
+	Other                 g8Rows
+}
+
+func g8Emit(t *testing.T, event string, n int, mode string, data any) {
+	t.Helper()
+	payload, err := json.Marshal(data)
+	if err != nil || len(payload) > 910 {
+		t.Fatal("G8 invalid observation", event)
+	}
+	fmt.Printf("G8_%s %d %s %s\n", event, n, mode, payload)
+}
+
+func g8File(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal("G8 missing fixture file")
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func TestG8Judge(t *testing.T) {
+	ident := strings.Fields(g8File(t, g8Root+"identity"))
+	if len(ident) != 2 || len(ident[0]) != 6 {
+		t.Fatal("G8 missing primary identity")
+	}
+	lab := g8Lab{openPool(t, g8DSN), openPool(t, g8Primary+"control"),
+		ident[1], make(map[int64]int64)}
+	if schema.Bootstrap(t.Context(), lab.control) != nil {
+		t.Fatal("G8 control bootstrap")
+	}
+	rows := strings.Split(g8File(t, "/opt/drills/g8-cases/"+ident[0][:2]), "\n")
+	if len(rows) != 15 {
+		t.Fatal("G8 incomplete cases")
+	}
+	for i, line := range rows {
+		var c g8Case
+		n, err := fmt.Sscan(line, &c.n, &c.fault, &c.rows, &c.salt, &c.changed,
+			&c.skew, &c.read, &c.writes, &c.switches, &c.bit, &c.offset, &c.index,
+			&c.age, &c.part)
+		if n != 14 || err != nil || c.n != i+1 {
+			t.Fatal("G8 invalid case", i+1)
+		}
+		t.Run(fmt.Sprintf("case%02d", c.n), func(t *testing.T) {
+			b := lab.prepare(t, c)
+			g8Emit(t, "BACKUP", c.n, c.fault, b)
+			t.Run("clean", func(t *testing.T) { lab.trial(t, c, b, "clean") })
+			if c.fault != "train" {
+				t.Run(c.fault, func(t *testing.T) { lab.trial(t, c, b, c.fault) })
+			}
+		})
+	}
+}
+
+func (l g8Lab) prepare(t *testing.T, c g8Case) g8Backup {
+	t.Helper()
+	args := []string{g8Script, "prepare", c.fault}
+	for _, x := range []int{c.rows, c.salt, c.changed, c.skew, c.switches, c.bit, c.offset, c.index} {
+		args = append(args, strconv.Itoa(x))
+	}
+	out, err := exec.CommandContext(t.Context(), "/bin/bash", args...).Output()
+	fields := strings.Fields(string(out))
+	if err != nil || len(fields) != 5 {
+		t.Fatal("G8 backup creation or verification")
+	}
+	stamp := func(field string) int64 {
+		ts, err := time.Parse(g8Stamp, field)
+		if err != nil {
+			t.Fatal("G8 timestamp")
+		}
+		return ts.UnixMicro()
+	}
+	b := g8Backup{Marker: stamp(fields[0]), Point: stamp(fields[1]), Latest: stamp(fields[2]),
+		Manifest: fields[3]}
+	b.Bytes, err = strconv.ParseInt(fields[4], 10, 64)
+	if err != nil || b.Bytes <= 0 {
+		t.Fatal("G8 backup size")
+	}
+	other := openPool(t, g8Primary+"sibling")
+	b.Other = g8Snapshot(t.Context(), other, "sibling", "primary", l.cluster)
+	return b
+}
+
+type g8Rows struct {
+	N      int
+	Digest string
+	OID    uint32
+	Marker int64
+	Valid  bool
+}
+
+type g8Query interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func g8Snapshot(ctx context.Context, conn g8Query, db, node, id string) g8Rows {
+	var r g8Rows
+	err := conn.QueryRow(ctx, `
+        SELECT count(*), md5(string_agg(concat(id, ':', amount, ':',
+            (extract(epoch FROM created_at)*1000000)::bigint), ',' ORDER BY id)),
+            (SELECT oid FROM pg_database WHERE datname=current_database()),
+            (SELECT (extract(epoch FROM collected_at)*1000000)::bigint FROM sage.snapshots),
+            current_database()::text=$1 AND current_setting('data_directory')=$2
+                AND (SELECT system_identifier::text FROM pg_control_system())=$3
+                AND current_setting('listen_addresses')='' AND NOT pg_is_in_recovery()
+        FROM app.orders`, db, g8Root+node, id).
+		Scan(&r.N, &r.Digest, &r.OID, &r.Marker, &r.Valid)
+	if err != nil {
+		return g8Rows{}
+	}
+	return r
+}
+
+type g8Client struct {
+	Copy                   g8Rows
+	Elapsed, Reads, Writes int64
+	Good, Destroyed        bool
+	Probe                  string
+}
+
+type g8Observer struct {
+	*clone.ReceiptingProvider
+	g8Case
+	mode, cluster   string
+	point           time.Time
+	pred            float64
+	start           time.Time
+	reads, inserted atomic.Int64
+	creating, done  chan struct{}
+	seen            g8Client
+}
+
+// Release the endpoint to an independent read-only client. No result enters product history.
+func (o *g8Observer) Create(ctx context.Context, s clone.CloneSpec) (clone.Clone, error) {
+	close(o.creating)
+	cl, err := o.ReceiptingProvider.Create(ctx, s)
+	if err != nil {
+		close(o.done)
+	} else {
+		go o.readFirst(ctx, cl)
+	}
+	return cl, err
+}
+
+func (o *g8Observer) readFirst(ctx context.Context, cl clone.Clone) {
+	defer close(o.done)
+	db := "orders"
+	if o.mode == "wrong" {
+		db = "sibling"
+	}
+	dsn := "host=/tmp/restored port=56079 user=postgres dbname=" + db + " sslmode=disable"
+	if cl.DSN != dsn || cl.ID != "g8-copy" || !cl.CreatedFrom.Equal(o.point) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return
+	}
+	cfg.DefaultQueryExecMode = pgx.QueryExecModeExec
+	cfg.RuntimeParams["default_transaction_read_only"] = "on"
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return
+	}
+	defer conn.Close(ctx)
+	var amount int
+	var at time.Time
+	err = conn.QueryRow(ctx, "SELECT amount, created_at FROM app.orders WHERE id=$1",
+		o.read).Scan(&amount, &at)
+	o.seen.Elapsed = time.Since(o.start).Nanoseconds()
+	o.seen.Reads, o.seen.Writes = o.reads.Load(), o.inserted.Load()
+	want := 7*o.read + o.salt
+	if db == "sibling" && o.read == o.changed {
+		want++
+	}
+	o.seen.Good = err == nil && amount == want && at.Equal(time.Unix(1672531200+int64(o.read), 0))
+	o.seen.Copy = g8Snapshot(ctx, conn, db, "restored", o.cluster)
+}
+
+func (o *g8Observer) Destroy(ctx context.Context, cl clone.Clone) error {
+	<-o.done
+	err := o.ReceiptingProvider.Destroy(ctx, cl)
+	o.seen.Destroyed = err == nil
+	return err
+}
+
+type g8Load struct {
+	Before, After, Reset g8Rows
+	Added                []int64
+	Reads                int64
+}
+
+// Appends are committed after the backup. Preserve every timestamp to reconstruct the checksum.
+func (o *g8Observer) traffic(ctx context.Context, conn *pgx.Conn, stop chan struct{}) []int64 {
+	select {
+	case <-stop:
+		return nil
+	case <-o.creating:
+	}
+	times := make([]int64, 0, o.writes)
+	for i := 0; ; i++ {
+		select {
+		case <-stop:
+			return times
+		default:
+		}
+		id := 1 + (o.read+i*67)%o.rows
+		var value int
+		err := conn.QueryRow(ctx, "SELECT amount FROM app.orders WHERE id=$1", id).Scan(&value)
+		if err != nil || value != id*7+o.salt {
+			return nil
+		}
+		o.reads.Add(1)
+		if len(times) < o.writes && i%(1+o.salt%7) == 0 {
+			id = o.rows + len(times) + 1
+			var at time.Time
+			err := conn.QueryRow(ctx, `INSERT INTO app.orders VALUES ($1,$2,clock_timestamp())
+                RETURNING created_at`, id, id*7+o.salt).Scan(&at)
+			if err != nil {
+				return nil
+			}
+			times = append(times, at.UnixMicro())
+			o.inserted.Add(1)
+		}
+	}
+}
+
+type g8Begin struct {
+	Point, Offset int64
+	History       []int64
+	Samples       int
+	Forecast      float64
+	Baseline      int64
+	Adapter       bool
+}
+
+func (o *g8Observer) plan(t *testing.T, d *Drill, b g8Backup) g8Begin {
+	p := g8Begin{Point: b.Point, Adapter: g8Forecast != nil}
+	if o.mode == "clean" {
+		h, err := d.Store.History(t.Context(), d.Database, 5)
+		if err != nil {
+			t.Fatal("G8 read prediction inputs")
+		}
+		for _, r := range h {
+			p.History = append(p.History, r.ID)
+		}
+		if g8Forecast != nil {
+			p.Samples, p.Forecast = g8Forecast(h, time.Now())
+		}
+	}
+	if o.mode == "old" {
+		p.Offset = int64(o.age) * 1_000_000
+	}
+	if o.mode == "stop" {
+		// A new catalog timestamp reports a retained image. The source marker was committed
+		// after the last backup. Put the policy cutoff between that marker and the report.
+		p.Point = time.Now().UnixMicro()
+		age := int64(26 * time.Hour / time.Microsecond)
+		p.Offset = age - (p.Point-b.Latest)*int64(o.part)/100
+	}
+	o.pred = p.Forecast
+	o.point = time.UnixMicro(p.Point).UTC()
+	return p
+}
+
+func (l g8Lab) configure(t *testing.T, o *g8Observer, b g8Backup, dir string) Drill {
+	name := "g8-clean"
+	if o.mode != "clean" {
+		name = fmt.Sprintf("g8-fault-%02d", o.n)
+	}
+	d := Drill{Database: name, Source: l.source, Store: NewStore(l.control),
+		ProviderName: clone.CommandAdapter, Kind: clone.KindFullCopy,
+		Budget: Budget{MaxDuration: 30 * time.Second, StatementTimeout: 5 * time.Second}}
+	p := o.plan(t, &d, b)
+	if len(p.History) == 5 {
+		var past [5]int64
+		for i, id := range p.History {
+			past[i] = l.measured[id]
+		}
+		slices.Sort(past[:])
+		if past[0] > 0 {
+			p.Baseline = past[2]
+		}
+	}
+	restore := []string{"/bin/bash", g8Script, "restore", o.mode, o.point.Format(g8Stamp)}
+	cmd, err := clone.NewCommandProvider(clone.CommandConfig{RestoreArgv: restore,
+		DestroyArgv: []string{"/bin/bash", g8Script, "destroy"}, SourceDSN: g8DSN,
+		WorkDir: dir, Database: name, MaxDuration: d.Budget.MaxDuration})
+	if err != nil {
+		t.Fatal("G8 restore command")
+	}
+	o.ReceiptingProvider, err = NewReceiptedProvider(cmd, clone.NewReceiptStore(l.control),
+		ProviderConfig{Adapter: clone.CommandAdapter, Scope: "g8/" + t.Name(),
+			Deployment:    func(context.Context) (string, error) { return testDeployment, nil },
+			AllowFullCopy: true, Budget: d.Budget, MaxCreatesPerHour: 60})
+	if err != nil {
+		t.Fatal("G8 receipt provider")
+	}
+	d.Provider = o
+	if p.Offset != 0 {
+		d.Now = func() time.Time { return time.Now().Add(time.Duration(p.Offset) * time.Microsecond) }
+	}
+	g8Emit(t, "BEGIN", o.n, o.mode, p)
+	return d
+}
+
+func (o *g8Observer) run(t *testing.T, d Drill, load *g8Load) (Result, error) {
+	var r Result
+	var runErr error
+	calls := 0
+	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
+	defer cancel()
+	conn, err := d.Source.Acquire(ctx)
+	if err != nil {
+		t.Fatal("G8 acquire load connection")
+	}
+	defer conn.Release()
+	target := Target{Database: d.Database, Enabled: true, Kind: d.Kind, AllowFullCopy: true,
+		Kinds: []clone.Kind{clone.KindFullCopy}, CadenceDays: 1, Run: func(ctx context.Context) {
+			calls++
+			r, runErr = d.Run(ctx)
+		}}
+	// The scheduler advances a cadence. Client and healthy product clocks remain real.
+	s := Scheduler{History: d.Store, MaxConcurrent: 1,
+		Now: func() time.Time { return time.Now().Add(25 * time.Hour) }}
+	stop, finished := make(chan struct{}), make(chan []int64, 1)
+	o.start = time.Now()
+	go func() { finished <- o.traffic(ctx, conn.Conn(), stop) }()
+	names := s.Pass(ctx, []Target{target})
+	s.Wait()
+	close(stop)
+	load.Added = <-finished
+	load.Reads = o.reads.Load()
+	if calls != 1 || len(names) != 1 || names[0] != d.Database || len(s.Running()) != 0 {
+		t.Fatal("G8 scheduler did not run once")
+	}
+	select {
+	case <-o.done:
+	case <-ctx.Done():
+		t.Fatal("G8 missing provider or client handoff")
+	}
+	if ctx.Err() != nil || load.Reads < 2 || len(load.Added) != o.writes {
+		t.Error("G8 incomplete source traffic")
+	}
+	return r, runErr
+}
+
+type g8Result struct {
+	ID, Receipt, Link, Requested, Point int64
+	State                               string
+	Pass, Error, Stored, Report, Reason bool
+	Open                                int
+	RTO, RPO                            *float64
+	Checks                              map[string]string
+}
+
+func g8Stored(t *testing.T, d Drill, r Result) bool {
+	rows, err := d.Store.History(t.Context(), d.Database, 1)
+	if err != nil || len(rows) != 1 {
+		return false
+	}
+	h := rows[0]
+	eq := func(a, b *float64) bool { return a == b || a != nil && b != nil && *a == *b }
+	return h.ID == r.ID && h.ID > 0 && h.Passed == r.Passed && h.Failure == r.Failure &&
+		h.ReceiptID == r.ReceiptID && h.Database == r.Database && h.Provider == clone.CommandAdapter &&
+		h.Kind == clone.KindFullCopy && h.RecoveryPoint.Equal(r.RecoveryPoint) &&
+		h.RequestedAt.UnixMicro() == r.RequestedAt.UnixMicro() &&
+		slices.EqualFunc(h.Invariants, r.Invariants,
+			func(a, b Invariant) bool { return reflect.DeepEqual(a, b) }) &&
+		eq(h.RPOSeconds, r.RPOSeconds) && eq(h.RTOSeconds, r.RTOSeconds)
+}
+
+func (l g8Lab) result(t *testing.T, o *g8Observer, d Drill, r Result, runErr error) g8Result {
+	v := g8Result{ID: r.ID, Link: r.ReceiptID, Pass: r.Passed, Error: runErr != nil,
+		Requested: r.RequestedAt.UnixMicro(), RTO: r.RTOSeconds, RPO: r.RPOSeconds,
+		Checks: map[string]string{}, Stored: g8Stored(t, d, r)}
+	if !r.RecoveryPoint.IsZero() {
+		v.Point = r.RecoveryPoint.UnixMicro()
+	}
+	for _, x := range r.Invariants {
+		switch x.Name {
+		case "backup_age", "database", "marker", "sample_checksum", "readable", "row_count":
+			v.Checks[x.Name] = x.Status
+		}
+	}
+	clues := map[string]string{"wal": "missing wal", "damage": "damaged file",
+		"wrong": "database", "old": "old", "stop": "marker"}
+	v.Reason = strings.Contains(strings.ToLower(r.Failure), clues[o.mode])
+	if o.mode == "clean" {
+		v.Reason = r.Failure == ""
+	}
+	ctx := t.Context()
+	v.Report = ReportResult(ctx, l.control, nil, r) == nil
+	err := l.control.QueryRow(ctx, `SELECT id,status FROM sage.clone_instances
+        WHERE purpose='drill' AND scope=$1`, "g8/"+t.Name()).Scan(&v.Receipt, &v.State)
+	if err != nil {
+		t.Error("G8 missing receipt")
+	}
+	var tied bool
+	err = l.control.QueryRow(ctx, `SELECT count(*),coalesce(bool_and(severity='critical'
+        AND coalesce(detail->>'drill_id'=$2,false)), true) FROM sage.findings
+        WHERE category='restore_drill_failed'
+        AND object_identifier=$1 AND status='open'`, "restore_drill:"+d.Database,
+		strconv.FormatInt(r.ID, 10)).Scan(&v.Open, &tied)
+	v.Report = v.Report && err == nil && tied
+	return v
+}
+
+func (l g8Lab) trial(t *testing.T, c g8Case, b g8Backup, mode string) {
+	o := &g8Observer{g8Case: c, mode: mode, cluster: l.cluster, done: make(chan struct{})}
+	o.creating = make(chan struct{})
+	dir := t.TempDir()
+	ctx := t.Context()
+	source := func() g8Rows { return g8Snapshot(ctx, l.source, "orders", "primary", l.cluster) }
+	load := g8Load{Before: source()}
+	d := l.configure(t, o, b, dir)
+	r, runErr := o.run(t, d, &load)
+	load.After = source()
+	tag, err := l.source.Exec(ctx, "DELETE FROM app.orders WHERE id>$1", c.rows)
+	load.Reset = source()
+	g8Emit(t, "LOAD", c.n, mode, load)
+	if err != nil || tag.RowsAffected() != int64(len(load.Added)) || load.Reset != load.Before {
+		t.Error("G8 source checksum or traffic cleanup")
+	}
+	o.seen.Probe = g8File(t, dir+"/probe")
+	g8Emit(t, "CLIENT", c.n, mode, o.seen)
+	v := l.result(t, o, d, r, runErr)
+	g8Emit(t, "RESULT", c.n, mode, v)
+	if g8File(t, dir+"/destroyed") != "ok" || !v.Stored || !v.Report {
+		t.Error("G8 teardown, persistence or finding")
+	}
+	if r.Passed != (mode == "clean") || !v.Reason {
+		t.Error("G8 incorrect decision or explanation")
+	}
+	if mode == "clean" && o.seen.Good && o.seen.Copy.Valid &&
+		o.seen.Copy.Digest == load.Before.Digest {
+		l.measured[r.ID] = o.seen.Elapsed
+	}
+	if mode == "clean" && c.n > 5 && g8Forecast != nil {
+		// The independent validator uses the already announced estimate and exact arithmetic.
+		actual := time.Duration(o.seen.Elapsed).Seconds()
+		if !o.seen.Good || actual <= 0 || o.pred*5 < 4*actual || o.pred*5 > 6*actual {
+			t.Error("G8 forecast missed 20 percent")
+		}
+	}
+}

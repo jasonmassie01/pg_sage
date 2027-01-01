@@ -1,0 +1,14 @@
+package drill
+
+import "time"
+
+// Omit this adapter only for the released baseline, which has no prediction function.
+func init() {
+	g8Forecast = func(h []Result, at time.Time) (int, float64) {
+		p := PredictRecovery(h, at)
+		if p == nil {
+			return 0, 0
+		}
+		return p.Samples, p.Seconds
+	}
+}
