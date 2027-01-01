@@ -38,6 +38,9 @@ created_at detected_at first_seen first_seen_at last_seen last_seen_at updated_a
 timestamp collected_at snapshot_at captured_at taken_at snapshot_time latest_snapshot
 last_snapshot last_snapshot_at last_collection last_analysis last_analysis_at generated_at
 resolved_at started_at closed_at window_start window_end page page_size limit offset
+partial truncated total_capped state sentence human_reason as_of
+tables relname schemaname n_live_tup n_dead_tup last_analyze last_autoanalyze
+last_vacuum last_autovacuum reltuples relpages table_bytes mod_since_analyze
 has_more total_count incomplete stale coverage affected_tables affected_objects
 open_findings active_incidents blocking_pid wait_seconds family blocked_count chain_depth lock_type wait_type wait_ms
 available detected first_detected_at incident_type event count severity blocker_count
