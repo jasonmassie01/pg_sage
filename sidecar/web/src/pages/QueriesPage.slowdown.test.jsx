@@ -1,5 +1,5 @@
-import { render, screen, within } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAPI } from '../hooks/useAPI'
 import { QueriesPage } from './QueriesPage'
 
@@ -102,5 +102,64 @@ describe('recent statement slowdown', () => {
     const note = screen.getByRole('note', notice)
     expect(note).toHaveTextContent('0.04 ms (1 call)')
     expect(note).toHaveTextContent('0.02 ms (1 call)')
+  })
+})
+
+describe('statement response window', () => {
+  const clock = Date.parse('2026-12-31T17:14:32.000Z')
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(clock)
+  })
+
+  afterEach(() => vi.useRealTimers())
+
+  it('expires every notice on a retained response even if the refresh hangs', () => {
+    readings('books', [row, { ...row, queryid: '24' }])
+    const page = render(<QueriesPage database="books" />)
+    expect(screen.getAllByRole('note', notice)).toHaveLength(2)
+    expect(vi.getTimerCount()).toBe(1)
+    act(() => vi.advanceTimersByTime(59_999))
+    page.rerender(<QueriesPage database="books" />)
+    expect(screen.getAllByRole('note', notice)).toHaveLength(2)
+    act(() => vi.advanceTimersByTime(1))
+    expect(screen.queryByRole('note', notice)).toBeNull()
+    expect(screen.getAllByTestId('top-query-row')).toHaveLength(2)
+    readings('books', [row])
+    page.rerender(<QueriesPage database="books" />)
+    expect(screen.getByRole('note', notice)).toBeInTheDocument()
+    page.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each([
+    undefined, null, '', 'bad timestamp', clock, new Date(clock - 60_001).toISOString(),
+    new Date(clock + 600_000).toISOString(),
+  ])('keeps the row but hides notices for an unreliable response end %s', until => {
+    readings('books', [row], { data: { database: 'books', queries: [row], until } })
+    render(<QueriesPage database="books" />)
+    expect(screen.getByTestId('top-query-row')).toHaveTextContent('SELECT title FROM books')
+    expect(screen.queryByRole('note', notice)).toBeNull()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('uses the server window and cancels its old deadline on replacement', () => {
+    const until = new Date(clock - 50_000).toISOString()
+    readings('books', [row], { data: { database: 'books', queries: [row], until } })
+    const page = render(<QueriesPage database="books" />)
+    expect(screen.getByRole('note', notice)).toBeInTheDocument()
+    act(() => vi.advanceTimersByTime(10_000))
+    expect(screen.queryByRole('note', notice)).toBeNull()
+    readings('books', [row])
+    page.rerender(<QueriesPage database="books" />)
+    act(() => vi.advanceTimersByTime(30_000))
+    readings('books', [row])
+    page.rerender(<QueriesPage database="books" />)
+    expect(vi.getTimerCount()).toBe(1)
+    act(() => vi.advanceTimersByTime(30_000))
+    expect(screen.getByRole('note', notice)).toBeInTheDocument()
+    act(() => vi.advanceTimersByTime(30_000))
+    expect(screen.queryByRole('note', notice)).toBeNull()
   })
 })

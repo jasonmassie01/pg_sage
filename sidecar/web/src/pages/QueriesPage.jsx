@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState, useSyncExternalStore } from 'react'
 import { useAPI } from '../hooks/useAPI'
 import { QueryState } from '../components/QueryState'
 import { StackedAreaChart } from '../components/StackedAreaChart'
@@ -22,6 +22,28 @@ const PROVIDER_LABELS = {
 }
 
 const card = { background: 'var(--bg-card)', border: '1px solid var(--border)' }
+const topInterval = 60_000
+const isoEnd = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/
+
+// A hung refresh can keep the last good table visible. Give its notices one
+// shared deadline, based on the server's window end rather than arrival time.
+function slowdownWindow(until) {
+  let fresh = false
+  function subscribe(notify) {
+    const end = typeof until === 'string' && isoEnd.test(until) ? Date.parse(until) : NaN
+    const age = Date.now() - end
+    // Tolerate minor clock skew without extending a notice beyond one minute.
+    fresh = age >= -5000 && age < topInterval
+    notify()
+    if (!fresh) return () => {}
+    const timer = setTimeout(() => {
+      fresh = false
+      notify()
+    }, topInterval - Math.max(0, age))
+    return () => clearTimeout(timer)
+  }
+  return { subscribe, snapshot: () => fresh }
+}
 
 function RecentSlowdown({ sample }) {
   if (!sample || sample.stale || Array.isArray(sample)) return null
@@ -77,6 +99,10 @@ function TopRow({ row, scope, responseDatabase, stale }) {
 
 function TopTable({ data, scope, stale }) {
   const fleet = scope === 'all'
+  const until = !stale && !data.stale && data.queries?.some(row => row.recent_slowdown)
+    ? data.until : null
+  const clock = useMemo(() => slowdownWindow(until), [until])
+  const fresh = useSyncExternalStore(clock.subscribe, clock.snapshot, () => false)
   if (!data.queries?.length) {
     const why = data.coverage === 'not_measurable'
       ? 'No query has two samples in one statistics epoch in this window yet.'
@@ -100,7 +126,7 @@ function TopTable({ data, scope, stale }) {
       <tbody>
         {data.queries.map(row => (
           <TopRow key={`${row.database}:${row.queryid}`} row={row}
-            scope={scope} responseDatabase={data.database} stale={stale || data.stale} />
+            scope={scope} responseDatabase={data.database} stale={!fresh} />
         ))}
       </tbody>
     </table>
@@ -150,7 +176,7 @@ export function QueriesPage({ database }) {
   const [order, setOrder] = useState('load')
   const scope = database || 'all'
   const top = useAPI(`/api/v1/queries/top?database=${encodeURIComponent(scope)}`
-    + `&order=${order}`, 60000)
+    + `&order=${order}`, topInterval)
   return (
     <div className="space-y-6">
       <section className="rounded p-4" style={card}>
