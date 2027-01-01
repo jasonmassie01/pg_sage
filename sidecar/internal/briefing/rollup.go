@@ -109,7 +109,7 @@ func hashOf(keys []string) string {
 
 // Keep individual headings for small sets and a short daily note for larger ones.
 func rollupText(parts []rollupPart) string {
-	if len(parts) > 4 && !parts[0].digest.Weekly {
+	if len(parts) > 1 && !parts[0].digest.Weekly {
 		return fleetMorning(parts)
 	}
 	var b strings.Builder

@@ -151,3 +151,42 @@ func TestFleetNoteScopeAndUnknowns(t *testing.T) {
 		t.Fatalf("weekly output changed: %s", got)
 	}
 }
+
+// Small daily sections must keep the source caveat beside each figure.
+func TestFleetNotePartialWork(t *testing.T) {
+	t.Parallel()
+	parts := morningFleet(3)
+	partial := &parts[0].digest
+	partial.Counts.SavedHours = 1.5
+	partial.Gaps = []string{"Only part of the outcome ledger was available."}
+	missing := &parts[1].digest
+	missing.Counts = DigestCounts{}
+	missing.Gaps = []string{"the outcome ledger could not be read"}
+	got := rollupText(parts)
+	_, after, ok := strings.Cut(got, "## store-00")
+	body, _, ended := strings.Cut(after, "## store-01")
+	if !ok || !ended || !strings.Contains(strings.ToLower(body), "partial") ||
+		!strings.Contains(body, "1 verified") || !strings.Contains(body, "1.5") ||
+		!strings.Contains(got, "Work outcomes unknown") || strings.Contains(got, "0 verified") {
+		t.Errorf("small section lost work or overstated certainty: %s", got)
+	}
+}
+
+func TestFleetNoteMissingBeforePartial(t *testing.T) {
+	t.Parallel()
+	parts := morningFleet(19)
+	parts[0].digest.Counts.Regressed = 1
+	parts[1].digest.Gaps = []string{"Only part of the outcome ledger was available."}
+	parts[2].digest.Counts.NeedsYouLowerBound = true
+	parts[3].digest.Counts.HeldBackLowerBound = true
+	parts[18].digest = Digest{Gaps: []string{"the outcome ledger could not be read"}}
+	got := rollupText(parts)
+	assertFleetLines(t, got, map[string][]string{
+		"store-00": {"regressed"}, "store-18": {"outcome", "missing"},
+		"store-02": {"attention", "incomplete"}, "store-03": {"held", "incomplete"},
+	})
+	if !strings.Contains(strings.ToLower(got), "partial") ||
+		strings.Count(got, "store-") != 4 || !strings.Contains(got, "1 more database") {
+		t.Errorf("missing or partial work crowded out: %s", got)
+	}
+}
