@@ -117,17 +117,16 @@ function EmptyCases({ source, cases, states, database }) {
     row.state === 'open' && row.database_name &&
     (!database || database === 'all' || row.database_name === database) &&
     categoryOf(row) === 'sequence_exhaustion')
-  const gaps = Array.isArray(states)
-    ? states.filter(s => s && s.state !== 'on' && (!cases.length || s.source === 'forecaster'))
-    : []
+  const sources = Array.isArray(states) ? states.filter(Boolean) : []
+  const gaps = sources.filter(s => s.state !== 'on' && (!cases.length || s.source === 'forecaster'))
+  const reported = sources.some(s => s.source === 'forecaster' && s.state)
   return <>
     <p>No open forecasts in this view. Check the latest readings and limits before
       relying on the time remaining.</p>
     {hasCounter && <p className="mt-1">Sequence warnings are listed separately.
       Choose Show all issues to see which counters are near their limits.</p>}
     {gaps.length > 0 && <SourceStatus states={gaps} />}
-    {!cases.length && (!Array.isArray(states) || states.length === 0) &&
-      <SourceStatus states={[]} />}
+    {!reported && <p>Forecast status is missing. Check collection status.</p>}
   </>
 }
 
