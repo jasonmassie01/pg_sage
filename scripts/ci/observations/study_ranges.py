@@ -66,8 +66,8 @@ def sample(inst, name, broad):
     ms = (monotonic()-started)*1000
     column = {"A": 2, "B": 1, "C": 0}[name[0]]
     count = sum(int(line.split("|")[column]) for line in out.splitlines())
-    want = {"A": 6*(420000+20000*int(NUMBER)) if broad else 3600,
-            "B": 1420000+60000*int(NUMBER) if broad else 1200, "C": 256}[name[0]]
+    want = {"A": 6*(465000+23000*int(NUMBER)) if broad else 5460,
+            "B": 1500000+73000*int(NUMBER) if broad else 2110, "C": 256}[name[0]]
     record("truth", name=name, broad=broad, client_ms=round(ms, 3), rows=count, expected=want)
     if count != want:
         raise ValueError("unexpected number of rows behind the report")

@@ -65,7 +65,7 @@ NARROW = {
            AS net_cents
 FROM l3_sale_line AS l
 JOIN l3_offer AS o ON o.sku = l.sku
-WHERE l.line_no <= 600
+WHERE l.line_no <= 910
 GROUP BY l.store_no, o.tier""",
     "A2": """SELECT l.district_no, o.tier, count(*) AS matched_rows,
        count(DISTINCT l.order_no) AS orders,
@@ -73,7 +73,7 @@ GROUP BY l.store_no, o.tier""",
            AS net_cents
 FROM l3_sale_line AS l
 JOIN l3_offer AS o ON o.sku = l.sku
-WHERE l.line_no <= 600
+WHERE l.line_no <= 910
 GROUP BY l.district_no, o.tier""",
     "A3": """SELECT l.region_no, o.tier, count(*) AS matched_rows,
        count(DISTINCT l.order_no) AS orders,
@@ -81,7 +81,7 @@ GROUP BY l.district_no, o.tier""",
            AS net_cents
 FROM l3_sale_line AS l
 JOIN l3_offer AS o ON o.sku = l.sku
-WHERE l.line_no <= 600
+WHERE l.line_no <= 910
 GROUP BY l.region_no, o.tier""",
     "A4": """SELECT l.channel_no, o.tier, count(*) AS matched_rows,
        count(DISTINCT l.order_no) AS orders,
@@ -89,7 +89,7 @@ GROUP BY l.region_no, o.tier""",
            AS net_cents
 FROM l3_sale_line AS l
 JOIN l3_offer AS o ON o.sku = l.sku
-WHERE l.line_no <= 600
+WHERE l.line_no <= 910
 GROUP BY l.channel_no, o.tier""",
     "A5": """SELECT l.rep_no, o.tier, count(*) AS matched_rows,
        count(DISTINCT l.order_no) AS orders,
@@ -97,7 +97,7 @@ GROUP BY l.channel_no, o.tier""",
            AS net_cents
 FROM l3_sale_line AS l
 JOIN l3_offer AS o ON o.sku = l.sku
-WHERE l.line_no <= 600
+WHERE l.line_no <= 910
 GROUP BY l.rep_no, o.tier""",
     "B1": """SELECT depot_no, count(*) AS ranked_rows,
        sum(weight_g) FILTER (WHERE queue_rank <= 50) AS priority_grams
@@ -106,7 +106,7 @@ FROM (
            row_number() OVER (PARTITION BY depot_no ORDER BY due_bucket, tracking)
                AS queue_rank
     FROM l3_dispatch
-    WHERE event_no <= 1200
+    WHERE event_no <= 2110
 ) AS ranked
 GROUP BY depot_no""",
     "B2": """SELECT lane_no, count(*) AS ranked_rows,
@@ -116,7 +116,7 @@ FROM (
            row_number() OVER (PARTITION BY lane_no ORDER BY due_bucket, tracking)
                AS queue_rank
     FROM l3_dispatch
-    WHERE event_no <= 1200
+    WHERE event_no <= 2110
 ) AS ranked
 GROUP BY lane_no""",
     "B3": """SELECT route_no, count(*) AS ranked_rows,
@@ -126,7 +126,7 @@ FROM (
            row_number() OVER (PARTITION BY route_no ORDER BY due_bucket, tracking)
                AS queue_rank
     FROM l3_dispatch
-    WHERE event_no <= 1200
+    WHERE event_no <= 2110
 ) AS ranked
 GROUP BY route_no""",
     "B4": """SELECT carrier_no, count(*) AS ranked_rows,
@@ -136,7 +136,7 @@ FROM (
            row_number() OVER (PARTITION BY carrier_no ORDER BY due_bucket, tracking)
                AS queue_rank
     FROM l3_dispatch
-    WHERE event_no <= 1200
+    WHERE event_no <= 2110
 ) AS ranked
 GROUP BY carrier_no""",
     "B5": """SELECT hub_no, count(*) AS ranked_rows,
@@ -146,7 +146,7 @@ FROM (
            row_number() OVER (PARTITION BY hub_no ORDER BY due_bucket, tracking)
                AS queue_rank
     FROM l3_dispatch
-    WHERE event_no <= 1200
+    WHERE event_no <= 2110
 ) AS ranked
 GROUP BY hub_no""",
     "C1": """SELECT count(*) AS steady_rows, sum(units * cents) AS gross_cents
@@ -161,7 +161,7 @@ WIDE = {
            AS net_cents
 FROM l3_sale_line AS l
 JOIN l3_offer AS o ON o.sku = l.sku
-WHERE l.line_no <= 440000
+WHERE l.line_no <= 488000
 GROUP BY l.store_no, o.tier""",
     "A2": """SELECT l.district_no, o.tier, count(*) AS matched_rows,
        count(DISTINCT l.order_no) AS orders,
@@ -169,7 +169,7 @@ GROUP BY l.store_no, o.tier""",
            AS net_cents
 FROM l3_sale_line AS l
 JOIN l3_offer AS o ON o.sku = l.sku
-WHERE l.line_no <= 460000
+WHERE l.line_no <= 511000
 GROUP BY l.district_no, o.tier""",
     "A3": """SELECT l.region_no, o.tier, count(*) AS matched_rows,
        count(DISTINCT l.order_no) AS orders,
@@ -177,7 +177,7 @@ GROUP BY l.district_no, o.tier""",
            AS net_cents
 FROM l3_sale_line AS l
 JOIN l3_offer AS o ON o.sku = l.sku
-WHERE l.line_no <= 480000
+WHERE l.line_no <= 534000
 GROUP BY l.region_no, o.tier""",
     "A4": """SELECT l.channel_no, o.tier, count(*) AS matched_rows,
        count(DISTINCT l.order_no) AS orders,
@@ -185,7 +185,7 @@ GROUP BY l.region_no, o.tier""",
            AS net_cents
 FROM l3_sale_line AS l
 JOIN l3_offer AS o ON o.sku = l.sku
-WHERE l.line_no <= 500000
+WHERE l.line_no <= 557000
 GROUP BY l.channel_no, o.tier""",
     "A5": """SELECT l.rep_no, o.tier, count(*) AS matched_rows,
        count(DISTINCT l.order_no) AS orders,
@@ -193,7 +193,7 @@ GROUP BY l.channel_no, o.tier""",
            AS net_cents
 FROM l3_sale_line AS l
 JOIN l3_offer AS o ON o.sku = l.sku
-WHERE l.line_no <= 520000
+WHERE l.line_no <= 580000
 GROUP BY l.rep_no, o.tier""",
     "B1": """SELECT depot_no, count(*) AS ranked_rows,
        sum(weight_g) FILTER (WHERE queue_rank <= 50) AS priority_grams
@@ -202,7 +202,7 @@ FROM (
            row_number() OVER (PARTITION BY depot_no ORDER BY due_bucket, tracking)
                AS queue_rank
     FROM l3_dispatch
-    WHERE event_no <= 1480000
+    WHERE event_no <= 1573000
 ) AS ranked
 GROUP BY depot_no""",
     "B2": """SELECT lane_no, count(*) AS ranked_rows,
@@ -212,7 +212,7 @@ FROM (
            row_number() OVER (PARTITION BY lane_no ORDER BY due_bucket, tracking)
                AS queue_rank
     FROM l3_dispatch
-    WHERE event_no <= 1540000
+    WHERE event_no <= 1646000
 ) AS ranked
 GROUP BY lane_no""",
     "B3": """SELECT route_no, count(*) AS ranked_rows,
@@ -222,7 +222,7 @@ FROM (
            row_number() OVER (PARTITION BY route_no ORDER BY due_bucket, tracking)
                AS queue_rank
     FROM l3_dispatch
-    WHERE event_no <= 1600000
+    WHERE event_no <= 1719000
 ) AS ranked
 GROUP BY route_no""",
     "B4": """SELECT carrier_no, count(*) AS ranked_rows,
@@ -232,7 +232,7 @@ FROM (
            row_number() OVER (PARTITION BY carrier_no ORDER BY due_bucket, tracking)
                AS queue_rank
     FROM l3_dispatch
-    WHERE event_no <= 1660000
+    WHERE event_no <= 1792000
 ) AS ranked
 GROUP BY carrier_no""",
     "B5": """SELECT hub_no, count(*) AS ranked_rows,
@@ -242,7 +242,7 @@ FROM (
            row_number() OVER (PARTITION BY hub_no ORDER BY due_bucket, tracking)
                AS queue_rank
     FROM l3_dispatch
-    WHERE event_no <= 1720000
+    WHERE event_no <= 1865000
 ) AS ranked
 GROUP BY hub_no""",
     "C1": """SELECT count(*) AS steady_rows, sum(units * cents) AS gross_cents

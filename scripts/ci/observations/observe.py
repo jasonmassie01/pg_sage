@@ -49,6 +49,25 @@ def home(person, markers):
         return dict(readable=False, error=type(err).__name__)
 
 
+def statement_screen(person):
+    try:
+        text = person.open("/#/queries")
+        rows = person.page.get_by_test_id("top-query-row")
+        results = []
+        for i in range(min(rows.count(), 50)):
+            row = rows.nth(i)
+            note = row.get_by_role("note", name="Recent slowdown")
+            if note.count() != 1 or not note.is_visible():
+                continue
+            label = row.locator("a").first.inner_text(timeout=2000).strip()
+            summary = note.inner_text(timeout=2000)
+            if re.fullmatch(r"-?[0-9]{1,20}", label) and not visible.REJECT.search(summary):
+                results.append({"queryid": label, "text": summary[:350]})
+        return dict(readable=bool(text), rows=rows.count(), lines=results)
+    except ERRORS as err:
+        return dict(readable=False, error=type(err).__name__)
+
+
 def collect(person, index, module):
     payload = {}
     routes = module.ROUTES
@@ -56,7 +75,9 @@ def collect(person, index, module):
         routes += getattr(module, "SLOW_ROUTES", ())
     for route in routes:
         payload[route] = endpoint(person, route)
-    if index % 5 == 0:
+    if ARM == "ranges":
+        payload["display"] = statement_screen(person)
+    elif index % 5 == 0:
         payload["display"] = home(person, module.MARKERS)
     record("readings", index=index, payload=payload)
     codes = {key: result.get("status") for key, result in payload.items() if key != "display"}
