@@ -65,7 +65,8 @@ func TestNativeG3Heap(t *testing.T) {
 	if err != nil || tag.RowsAffected() != nativeG3HeapRows {
 		t.Fatalf("touch rows=%d, err=%v", tag.RowsAffected(), err)
 	}
-	checkNativeG3Heap(t, before, readNativeG3Heap(t, c))
+	expected := nativeG3ExpectedFetches(t, c)
+	checkNativeG3Heap(t, before, readNativeG3Heap(t, c), expected)
 }
 
 func readNativeG3Heap(t *testing.T, c *pgxpool.Conn) nativeG3HeapRead {
@@ -91,15 +92,36 @@ func readNativeG3Heap(t *testing.T, c *pgxpool.Conn) nativeG3HeapRead {
 	return r
 }
 
-func checkNativeG3Heap(t *testing.T, a, b nativeG3HeapRead) {
+// Every row changed. The first heap visit can make its page all-visible
+// on 19, so measure the physical page count before the timed scan.
+func nativeG3ExpectedFetches(t *testing.T, c *pgxpool.Conn) int64 {
+	t.Helper()
+	const sql = `SELECT current_setting('server_version_num')::int / 10000,
+ pg_relation_size('pg_temp.g3_native_heap') / current_setting('block_size')::bigint`
+	var major int
+	var pages int64
+	if err := c.QueryRow(t.Context(), sql).Scan(&major, &pages); err != nil {
+		t.Fatalf("fixture page count: %v", err)
+	}
+	if pages <= 0 || pages >= nativeG3HeapRows {
+		t.Fatalf("unexpected heap size: %d pages", pages)
+	}
+	t.Logf("EVIDENCE PG%d heap pages=%d rows=%d", major, pages, nativeG3HeapRows)
+	if major >= 19 {
+		return pages
+	}
+	return nativeG3HeapRows
+}
+
+func checkNativeG3Heap(t *testing.T, a, b nativeG3HeapRead, expected int64) {
 	t.Helper()
 	old, cur := *a.Plan.Fetches, *b.Plan.Fetches
 	qualifies := b.MS/a.MS >= 1.5 && b.MS-a.MS > 1
 	t.Logf("EVIDENCE G3 heap index=%s rows=%.0f fetches=%d->%d node_ms=%.3f->%.3f "+
 		"runtime_ms=%.3f->%.3f slower=%t qualifies=%t", b.Plan.Index, b.Plan.Rows,
 		old, cur, a.Plan.NodeMS, b.Plan.NodeMS, a.MS, b.MS, b.MS > a.MS, qualifies)
-	if a.Plan.Index != b.Plan.Index || old != 0 || cur < nativeG3HeapRows || !b.at.After(a.at) {
-		t.Fatal("expected the same index, initially all visible, then heap checks for each row")
+	if a.Plan.Index != b.Plan.Index || old != 0 || cur != expected || !b.at.After(a.at) {
+		t.Fatalf("expected the same index and heap checks from 0 to %d, got %d to %d", expected, old, cur)
 	}
 	p := planPair{
 		QueryID: 31003, PreviousPlan: a.raw, CurrentPlan: b.raw,
