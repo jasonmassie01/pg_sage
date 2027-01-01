@@ -1,0 +1,143 @@
+package analyzer
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+)
+
+// Isolated generated workloads. IDs label independent pairs, never one shared history.
+type g3Case struct {
+	ID, Truth, Query, Observation, FirstCheck string
+	OldMS, NewMS, OldCost, NewCost            float64
+	PreviousPlan, CurrentPlan                 json.RawMessage
+}
+
+const (
+	g3Slow     = "slow"
+	g3Stable   = "no_slowdown"
+	g3Estimate = "estimate_only"
+)
+
+func (c g3Case) pair(t *testing.T, seq int) planPair {
+	t.Helper()
+	at := time.Date(2026, 11, 1, 12, seq, 0, 0, time.UTC)
+	if c.ID != fmt.Sprintf("P%02d", seq) || c.Query == "" || c.Observation == "" || c.FirstCheck == "" ||
+		c.OldCost <= 0 || c.NewCost <= 0 {
+		t.Fatalf("incomplete fixture %d", seq)
+	}
+	for _, raw := range []json.RawMessage{c.PreviousPlan, c.CurrentPlan} {
+		var plans []struct{ Plan map[string]any }
+		if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 ||
+			plans[0].Plan["Node Type"] == nil {
+			t.Fatalf("invalid plan %d", seq)
+		}
+	}
+	switch c.Truth {
+	case g3Slow:
+		if c.OldMS <= 0 || c.NewMS < 2*c.OldMS || c.NewMS-c.OldMS < 100 {
+			t.Fatal("invalid slowdown", seq)
+		}
+	case g3Stable:
+		if c.OldMS <= 0 || c.NewMS <= 0 || c.NewMS > c.OldMS+1 {
+			t.Fatal("invalid control", seq)
+		}
+	case g3Estimate:
+		if c.OldMS != 0 || c.NewMS != 0 {
+			t.Fatal("invalid estimate", seq)
+		}
+	default:
+		t.Fatal("invalid cohort", seq)
+	}
+	return planPair{QueryID: int64(701810020 + seq), QueryText: c.Query,
+		PreviousAt: at, CurrentAt: at.Add(4 * time.Hour),
+		PreviousCost: c.OldCost, CurrentCost: c.NewCost,
+		PreviousTime: c.OldMS, CurrentTime: c.NewMS,
+		PreviousPlan: c.PreviousPlan, CurrentPlan: c.CurrentPlan}
+}
+
+type g3Output struct {
+	Category       string         `json:"category"`
+	Severity       string         `json:"severity"`
+	Object         string         `json:"object"`
+	Title          string         `json:"title"`
+	Recommendation string         `json:"recommendation"`
+	Detail         map[string]any `json:"detail"`
+}
+
+type g3Observation struct {
+	ID          string     `json:"id"`
+	Truth       string     `json:"truth"`
+	QueryID     int64      `json:"query_id"`
+	BeforeMS    float64    `json:"before_ms"`
+	AfterMS     float64    `json:"after_ms"`
+	BeforeCost  float64    `json:"before_cost"`
+	AfterCost   float64    `json:"after_cost"`
+	Observation string     `json:"observation"`
+	FirstCheck  string     `json:"first_check"`
+	PairSHA     string     `json:"pair_sha256"`
+	Findings    []g3Output `json:"findings"`
+}
+
+func g3Digest(t *testing.T, p planPair) string {
+	t.Helper()
+	b, err := json.Marshal([]any{
+		p.QueryID, p.QueryText, p.PreviousAt, p.CurrentAt,
+		p.PreviousCost, p.CurrentCost, p.PreviousTime, p.CurrentTime,
+		p.PreviousPlan, p.CurrentPlan,
+	})
+	if err != nil {
+		t.Fatalf("pair serialization: %v", err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(b))
+}
+
+func (c g3Case) observe(t *testing.T, seq int) {
+	t.Helper()
+	p := c.pair(t, seq)
+	digest := g3Digest(t, p)
+	r := g3Observation{
+		ID: fmt.Sprintf("P%02d", seq), Truth: c.Truth, QueryID: p.QueryID,
+		BeforeMS: c.OldMS, AfterMS: c.NewMS, BeforeCost: c.OldCost, AfterCost: c.NewCost,
+		Observation: c.Observation, FirstCheck: c.FirstCheck,
+		PairSHA: digest, Findings: []g3Output{},
+	}
+	pairs := []planPair{p}
+	for _, f := range rulePlanRegression(pairs) {
+		r.Findings = append(r.Findings, g3Output{f.Category, f.Severity, f.ObjectIdentifier,
+			f.Title, f.Recommendation, f.Detail})
+	}
+	if digest != g3Digest(t, pairs[0]) {
+		t.Fatalf("%s mutated plan evidence", r.ID)
+	}
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatalf("%s serialize observation: %v", r.ID, err)
+	}
+	t.Logf("G3_OBS %s", b)
+}
+
+// Each observation is a pure single-pair comparison. No concurrent or database state.
+func TestG3BlindPairs(t *testing.T) {
+	raw, err := os.ReadFile("g3_cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g3Cases []g3Case
+	if err := json.Unmarshal(raw, &g3Cases); err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for i, c := range g3Cases {
+		c.observe(t, i+1)
+		counts[c.Truth]++
+	}
+	if len(g3Cases) != 36 || counts[g3Slow] != 24 ||
+		counts[g3Stable] != 8 || counts[g3Estimate] != 4 {
+		t.Fatal("incomplete holdout population")
+	}
+	t.Log("G3_COMPLETE 36 24 8 4")
+}
