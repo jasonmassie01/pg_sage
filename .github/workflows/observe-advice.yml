@@ -7,13 +7,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [cart, invoice, shipping, inventory, billing]
-    name: queues ${{ matrix.profile }} (22 min)
+        profile: [orders, dispatch, exports, batches, archive]
+    name: heaps ${{ matrix.profile }} (24 min)
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: read
-    timeout-minutes: 39
+    timeout-minutes: 41
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -32,8 +32,8 @@ jobs:
         shell: bash
         env:
           PROFILE: ${{ matrix.profile }}
-          STUDY_ARM: queues
-          STUDY_SECONDS: 1320
+          STUDY_ARM: heaps
+          STUDY_SECONDS: 1440
           STUDY_DIR: ${{ runner.temp }}/evidence
         run: |
           set -euo pipefail

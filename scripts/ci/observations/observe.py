@@ -121,7 +121,12 @@ def main():
     kit.require_sandbox()
     import workload as module
     record("progress", phase="sandbox")
-    app = module.daily_instance() if ARM == "digests" else kit.install("advice")
+    if ARM == "digests":
+        app = module.daily_instance()
+    elif ARM == "heaps":
+        app = module.populated_shop()
+    else:
+        app = kit.install("advice")
     with app as inst:
         record("progress", phase="binary")
         with kit.browser(inst) as person:
