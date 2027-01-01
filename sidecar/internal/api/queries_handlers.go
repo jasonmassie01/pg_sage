@@ -100,18 +100,19 @@ func parseTopParams(q url.Values, now time.Time) (topParams, error) {
 // topQueryRow is one ranked statement of one database. queryid is a
 // string: a 64-bit hash loses precision as a JSON number in browsers.
 type topQueryRow struct {
-	Database        string            `json:"database"`
-	QueryID         string            `json:"queryid"`
-	Query           string            `json:"query"`
-	TextUnavailable string            `json:"text_unavailable,omitempty"`
-	Tags            map[string]string `json:"sqlcommenter,omitempty"`
-	Calls           int64             `json:"calls"`
-	TotalTimeMs     float64           `json:"total_time_ms"`
-	MeanTimeMs      float64           `json:"mean_time_ms"`
-	Rows            int64             `json:"rows"`
-	Load            float64           `json:"load"`
-	Intervals       int               `json:"intervals"`
-	EpochBreaks     int               `json:"epoch_breaks"`
+	Database        string                     `json:"database"`
+	QueryID         string                     `json:"queryid"`
+	Query           string                     `json:"query"`
+	TextUnavailable string                     `json:"text_unavailable,omitempty"`
+	Tags            map[string]string          `json:"sqlcommenter,omitempty"`
+	Calls           int64                      `json:"calls"`
+	TotalTimeMs     float64                    `json:"total_time_ms"`
+	MeanTimeMs      float64                    `json:"mean_time_ms"`
+	RecentSlowdown  *querystore.RecentSlowdown `json:"recent_slowdown,omitempty"`
+	Rows            int64                      `json:"rows"`
+	Load            float64                    `json:"load"`
+	Intervals       int                        `json:"intervals"`
+	EpochBreaks     int                        `json:"epoch_breaks"`
 }
 
 // topDatabase is what one database's window covered.
@@ -148,7 +149,7 @@ func mergeTopTexts(db string, res querystore.TopResult, texts map[int64]agenttoo
 		row := topQueryRow{Database: db, QueryID: strconv.FormatInt(s.QueryID, 10),
 			Calls: s.Calls, TotalTimeMs: s.TotalMs, MeanTimeMs: s.MeanMs(), Rows: s.Rows,
 			Load: round6(s.Load(res.Window)), Intervals: s.Intervals,
-			EpochBreaks: s.EpochBreaks, TextUnavailable: reason}
+			EpochBreaks: s.EpochBreaks, TextUnavailable: reason, RecentSlowdown: s.RecentSlowdown}
 		if reason == "" {
 			st, ok := texts[s.QueryID]
 			switch {
