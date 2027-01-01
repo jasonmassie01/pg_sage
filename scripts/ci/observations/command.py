@@ -37,7 +37,7 @@ def read(exe, file, version, name, proposal):
     verdict = data.get("verdict")
     reason = bool(item.get("note") or item.get("annotations") or item.get("hazards"))
     ok = (verdict in expected and EXIT.get(verdict) == row["code"]
-          and data.get("static") is True and data.get("pg_version") == version
+          and data.get("static") is True and data.get("pg_version") == version * 10000
           and item.get("verdict") == verdict and item.get("index") == 1
           and (verdict == "safe" or reason))
     return dict(row, verdict=verdict, target=data.get("pg_version"), reason=reason,
