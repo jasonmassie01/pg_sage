@@ -44,12 +44,16 @@ def setup(inst):
 def observe_queue(inst, config, size):
     table, held, waiter = config
     holder = kit.session(inst.db, "l5_report", held)
+    # The fixture client accepts further commands until the input pipe closes.
+    holder.stdin.close()
     ready, _ = kit.wait_for(lambda: inst.sql(HELD) == "1", 8, 0.25)
     if not ready:
         record("truth", table=table, error="holder_not_observed")
         raise RuntimeError("holder did not reach its wait")
     start = monotonic()
     children = [kit.session(inst.db, "l5_queue", waiter) for _ in range(size)]
+    for child in children:
+        child.stdin.close()
     record("truth", table=table, event="started", requested=size)
     peak = 0
     while holder.poll() is None and monotonic()-start < 101:
