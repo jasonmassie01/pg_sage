@@ -1,0 +1,47 @@
+name: G8 physical recovery proof
+
+on:
+  push:
+    branches: [codex/advice-timed-drills-1231]
+    paths: [scripts/ci/pg19/g8/candidate.sha]
+
+permissions:
+  contents: read
+
+jobs:
+  restore:
+    if: >-
+      github.repository == 'jasonmassie01/pg_sage' &&
+      github.event.repository.visibility == 'public' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [baseline, candidate]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: proof
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /sidecar/
+            /scripts/ci/pg19/g8/
+      - uses: actions/checkout@v4
+        if: matrix.profile == 'baseline'
+        with:
+          ref: 956ad67325442f3e8d7f98cd8a4fb750517a5dbe
+          path: release
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /sidecar/
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: proof/sidecar/go.mod
+          cache: false
+      - name: Measure the pinned physical restore profile on PostgreSQL 14–19
+        shell: bash
+        run: bash proof/scripts/ci/pg19/g8/host-g8.sh "${{ matrix.profile }}"
