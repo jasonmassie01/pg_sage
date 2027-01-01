@@ -48,6 +48,7 @@ func (e *Engine) observeMeasured(m MeasuredProblem) bool {
 		[]ChainLink{{Order: 1, Signal: m.Signal, Description: m.Title, Evidence: m.Evidence}},
 		[]string{m.Subject}, "", "")
 	item.DatabaseName = e.databaseName
+	item.liveEvidence = m.Signal == "slot_stalled"
 	for i := range e.incidents {
 		current := &e.incidents[i]
 		if current.ResolvedAt != nil || identityString(current) != identityString(&item) {

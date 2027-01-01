@@ -370,7 +370,9 @@ func logTreeTempFile(s *Signal) Incident {
 // equally dangerous for WAL retention and xmin horizon.
 func logTreeReplicationSlot(s *Signal) Incident {
 	slot := "a slot"
+	affected := dbAffected(s)
 	if name := stringMetric(s, "slot_name"); name != "" {
+		affected = []string{"slot:" + name}
 		slot = fmt.Sprintf("slot %q", name)
 	}
 	rootCause := "PostgreSQL invalidated " + slot + "."
@@ -390,7 +392,7 @@ func logTreeReplicationSlot(s *Signal) Incident {
 			Order: 1, Signal: s.ID,
 			Description: rootCause, Evidence: evidence,
 		}},
-		dbAffected(s), sql, "moderate",
+		affected, sql, "moderate",
 	)
 }
 

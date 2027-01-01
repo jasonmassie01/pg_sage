@@ -121,7 +121,7 @@ func incidentGuidance(ids []string) string {
 	case has(signalid.ConnectionsHigh):
 		return "Postgres may refuse new sessions. Check pool use and idle transactions."
 	case has("slot_stalled"):
-		return "Retained WAL can fill storage. Check the consumer and its last confirmed position."
+		return "Check the consumer, its last confirmed position and whether it can still read WAL."
 	case has(signalid.LogReplicationSlotInactive):
 		return "The consumer cannot resume from this slot. Check why it failed and plan a resync."
 	case has("long_query"):

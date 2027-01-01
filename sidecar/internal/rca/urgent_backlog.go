@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pg-sage/sidecar/internal/analyzer"
 	"github.com/pg-sage/sidecar/internal/collector"
 	"github.com/pg-sage/sidecar/internal/config"
+	"github.com/pg-sage/sidecar/internal/signalid"
 )
 
 // A logical slot may pin its restart position even as its consumer advances.
@@ -39,7 +41,8 @@ const backlogSQL = `/* pg_sage */ WITH work AS (
    CASE WHEN s.wal_status NOT IN ('lost','unreserved') THEN
      coalesce(s.confirmed_flush_lsn, r.flush_lsn,
        CASE WHEN NOT s.active THEN s.restart_lsn END)::text END AS pos,
-   pg_wal_lsn_diff(pg_current_wal_lsn(), s.restart_lsn)::bigint AS retained
+   pg_wal_lsn_diff(pg_current_wal_lsn(), s.restart_lsn)::bigint AS retained,
+   coalesce(s.wal_status::text,'') AS status, s.active
  FROM pg_catalog.pg_replication_slots s
  LEFT JOIN pg_catalog.pg_stat_replication r ON r.pid = s.active_pid
  WHERE $1::bool AND NOT pg_is_in_recovery() AND NOT s.temporary
@@ -48,21 +51,22 @@ const backlogSQL = `/* pg_sage */ WITH work AS (
 SELECT CASE WHEN EXISTS (SELECT FROM pg_catalog.pg_stat_activity
  WHERE datname = current_database() AND backend_type = 'client backend' AND state IS NULL)
  THEN -1 ELSE 0 END, 0::bigint, 0, '', '', CASE WHEN $1 AND NOT pg_is_in_recovery()
- THEN 0::bigint ELSE -1::bigint END, NULL::text, 0::bigint, false
+ THEN 0::bigint ELSE -1::bigint END, NULL::text, 0::bigint, false, ''::text, false
 UNION ALL (SELECT pid, started, seconds, '', '', 0, application_name, statement_id,
- waiting OR EXISTS (SELECT FROM blockers b WHERE b.pid = work.pid)
+ waiting OR EXISTS (SELECT FROM blockers b WHERE b.pid = work.pid), '', false
  FROM work ORDER BY started, pid LIMIT 101)
-UNION ALL SELECT 0, 0, 0, slot, coalesce(pos,''), coalesce(retained,-1), NULL, 0, false
- FROM backlog`
+UNION ALL SELECT 0, 0, 0, slot, coalesce(pos,''), coalesce(retained,-1), NULL, 0, false,
+ status, active FROM backlog`
 
 type backlogSample struct {
-	pid, seconds      int
-	slot, position    string
-	started, retained int64
-	application       *string
-	queryID           int64
-	unknown           bool
-	at                time.Time
+	pid, seconds           int
+	slot, position, status string
+	active                 bool
+	started, retained      int64
+	application            *string
+	queryID                int64
+	unknown                bool
+	at                     time.Time
 }
 
 // BacklogWatch belongs to one database's polling loop.
@@ -115,9 +119,8 @@ func (w *BacklogWatch) observe(s backlogSample, now time.Time) (MeasuredProblem,
 		At: now, Title: fmt.Sprintf("Process %d has run one query for %d seconds.", s.pid, s.seconds),
 		ClearAfter: time.Minute, Recovery: "This query has been absent from long work for a minute."}
 	slot := MeasuredProblem{Signal: "slot_stalled", Subject: "slot:" + s.slot, At: now,
-		Title: fmt.Sprintf("Slot %q has not advanced and retains %d MiB of WAL.",
-			s.slot, s.retained>>20),
-		ClearAfter: time.Minute, Recovery: "No growing slot backlog was seen for a minute."}
+		Title:      fmt.Sprintf("Check progress of slot %q.", s.slot),
+		ClearAfter: time.Minute, Recovery: "No slot loss or growing backlog was seen for a minute."}
 	prev := w.previous[s.slot]
 	elapsed := now.Sub(prev.at)
 	if s.unknown || now.IsZero() || elapsed <= 0 {
@@ -133,23 +136,56 @@ func (w *BacklogWatch) observe(s backlogSample, now time.Time) (MeasuredProblem,
 		s.at = now
 		w.previous[s.slot] = s
 	}
+	classifySlot(s, prev, elapsed, &slot)
+	return q, slot
+}
+
+// WAL can grow throughout a healthy apply while every published acknowledgement
+// stays flat. Loss and unreserved WAL are independent observations from PostgreSQL.
+func classifySlot(s, prev backlogSample, elapsed time.Duration,
+	slot *MeasuredProblem,
+) {
 	switch {
+	case s.slot != "" && s.status == "lost":
+		slot.Active, slot.Known = true, true
+		slot.Title = fmt.Sprintf("Slot %q lost required WAL and cannot resume. Plan a resync.", s.slot)
+	case s.slot != "" && s.status == "unreserved":
+		slot.Active, slot.Known = true, true
+		detail := "WAL is unreserved"
+		if !s.active {
+			detail += " and the reader is inactive"
+		}
+		if s.retained >= 1<<20 {
+			detail += fmt.Sprintf(" (%d MiB retained)", s.retained>>20)
+		}
+		slot.Title = fmt.Sprintf("Slot %q is at risk. %s.", s.slot, detail)
 	case s.retained < 0 || s.slot != "" && s.position == "":
-		return q, slot
+		return
 	case s.retained < 1<<30:
 		slot.Known = true
-	case s.slot != "" && prev.position != "" && elapsed >= 10*time.Second &&
-		elapsed <= 30*time.Second:
-		slot.Known = prev.position != s.position || s.retained != prev.retained
-		slot.Active = prev.position == s.position && s.retained > prev.retained
+	case prev.position != "" && prev.retained >= 0 &&
+		elapsed >= 10*time.Second && elapsed <= 30*time.Second:
+		if s.position != prev.position {
+			slot.Known = true
+		} else if !s.active && !prev.active && s.retained > prev.retained {
+			slot.Active, slot.Known = true, true
+			slot.Title = fmt.Sprintf("Slot %q is inactive and retains %d MiB of WAL. "+
+				"Growing retention can fill storage.", s.slot, s.retained>>20)
+		}
 	}
-	return q, slot
+}
+
+// CapacitySample timestamps a fresh cluster count independently of query history.
+type CapacitySample struct {
+	At       time.Time
+	Pressure *collector.SessionPressure
 }
 
 // BacklogBatch pairs the default observation for absent subjects with
 // individual measurements. Missing data must never count as a clean poll.
 type BacklogBatch struct {
 	MeasuredProblem
+	Capacity  CapacitySample
 	bySubject map[string]MeasuredProblem
 }
 
@@ -163,6 +199,11 @@ func (b *BacklogBatch) add(m MeasuredProblem) {
 	}
 }
 
+func slotInvalidation(inc *Incident) bool {
+	return containsSignal(inc.SignalIDs, signalid.LogReplicationSlotInactive) &&
+		len(inc.AffectedObjects) == 1 && strings.HasPrefix(inc.AffectedObjects[0], "slot:")
+}
+
 // Changes keeps unrelated statements and slots separate. Report quiet
 // subjects only while they have an incident to resolve.
 func (b BacklogBatch) Changes(open []Incident) []MeasuredProblem {
@@ -173,7 +214,8 @@ func (b BacklogBatch) Changes(open []Incident) []MeasuredProblem {
 		}
 	}
 	for _, inc := range open {
-		if !containsSignal(inc.SignalIDs, b.Signal) || len(inc.AffectedObjects) != 1 {
+		alias := b.Signal == "slot_stalled" && slotInvalidation(&inc)
+		if len(inc.AffectedObjects) != 1 || !alias && !containsSignal(inc.SignalIDs, b.Signal) {
 			continue
 		}
 		key := inc.AffectedObjects[0]
@@ -218,7 +260,7 @@ func readBacklog(ctx context.Context, pool *pgxpool.Pool, owner bool) ([]backlog
 	for rows.Next() {
 		var s backlogSample
 		if err := rows.Scan(&s.pid, &s.started, &s.seconds, &s.slot, &s.position,
-			&s.retained, &s.application, &s.queryID, &s.unknown); err != nil {
+			&s.retained, &s.application, &s.queryID, &s.unknown, &s.status, &s.active); err != nil {
 			return nil, err
 		}
 		samples = append(samples, s)
@@ -269,6 +311,9 @@ func (e *Engine) RecordBacklog(ctx context.Context, pool *pgxpool.Pool, q, slots
 		changes = append(changes, slots.Changes(open)...)
 	}
 	dirty := e.HasPending()
+	if owner {
+		dirty = e.observeCapacity(slots.Capacity, e.clock()) || dirty
+	}
 	for _, m := range changes {
 		dirty = e.observeMeasured(m) || dirty
 	}
