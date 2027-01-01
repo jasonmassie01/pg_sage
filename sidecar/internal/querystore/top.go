@@ -55,13 +55,14 @@ type TopRequest struct {
 // WindowStat is one query's work in a window: the sums of the deltas of
 // its valid sample pairs.
 type WindowStat struct {
-	QueryID     int64
-	Samples     int // samples inside the window
-	Intervals   int // sample pairs measured (same epoch)
-	EpochBreaks int // sample pairs left out across an epoch break
-	Calls       int64
-	TotalMs     float64
-	Rows        int64
+	QueryID        int64
+	Samples        int // samples inside the window
+	Intervals      int // sample pairs measured (same epoch)
+	EpochBreaks    int // sample pairs left out across an epoch break
+	Calls          int64
+	TotalMs        float64
+	Rows           int64
+	RecentSlowdown *RecentSlowdown
 }
 
 // MeanMs is the window's mean execution time (0 without calls).
@@ -114,7 +115,9 @@ func ValidateTop(req TopRequest) error {
 // window: their previous sample is the anchor or an in-window sample.
 var windowSamplesSQL = `SELECT q.queryid, q.captured_at, q.calls, q.total_exec_time,
 		q.rows, q.stats_epoch, q.plan_hash,
-		lag(q.calls) OVER w AS prev_calls,
+		lag(q.captured_at) OVER w AS prev_time,
+        lead(q.id) OVER w IS NULL AS newest,
+        lag(q.calls) OVER w AS prev_calls,
 		lag(q.total_exec_time) OVER w AS prev_total_exec_time,
 		lag(q.rows) OVER w AS prev_rows,
 		lag(q.stats_epoch) OVER w AS prev_stats_epoch
@@ -134,7 +137,15 @@ SELECT p.queryid, count(*)::int, (count(*) FILTER (WHERE p.ok))::int,
 	(count(*) FILTER (WHERE p.brk))::int,
 	COALESCE(sum(p.calls - p.prev_calls) FILTER (WHERE p.ok), 0)::bigint,
 	COALESCE(sum(p.total_exec_time - p.prev_total_exec_time) FILTER (WHERE p.ok), 0)::float8,
-	COALESCE(sum(p.rows - p.prev_rows) FILTER (WHERE p.ok), 0)::bigint
+	COALESCE(sum(p.rows - p.prev_rows) FILTER (WHERE p.ok), 0)::bigint,
+    COALESCE(max(p.calls - p.prev_calls) FILTER (WHERE p.newest AND p.ok), 0)::bigint,
+    COALESCE(max(p.total_exec_time - p.prev_total_exec_time)
+        FILTER (WHERE p.newest AND p.ok), 0)::float8,
+    extract(epoch FROM ($2::timestamptz - max(p.captured_at)))::float8,
+    COALESCE(max(extract(epoch FROM (p.captured_at - p.prev_time)))
+        FILTER (WHERE p.newest AND p.ok), 0)::float8,
+    (count(*) FILTER (WHERE p.ok AND p.calls > p.prev_calls))::int,
+    COALESCE(bool_or(p.rows < p.prev_rows), false)
 FROM p GROUP BY p.queryid`
 
 // Top returns the heaviest queries of the window by req.Order, read in
@@ -150,8 +161,12 @@ func Top(ctx context.Context, db any, req TopRequest) (TopResult, error) {
 	}
 	stats, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (WindowStat, error) {
 		var w WindowStat
+		var x recentInterval
 		err := r.Scan(&w.QueryID, &w.Samples, &w.Intervals, &w.EpochBreaks, &w.Calls,
-			&w.TotalMs, &w.Rows)
+			&w.TotalMs, &w.Rows, &x.calls, &x.ms, &x.age, &x.span, &x.active, &x.reset)
+		if err == nil {
+			w.RecentSlowdown = w.slowdown(x)
+		}
 		return w, err
 	})
 	if err != nil {
