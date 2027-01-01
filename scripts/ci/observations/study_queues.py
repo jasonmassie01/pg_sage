@@ -26,16 +26,19 @@ SHAPES = {
 }
 # Rollback returns the row lock without persisting any application change.
 EPISODES = (
-    ("l5_cart", "BEGIN; SELECT id FROM l5_cart FOR UPDATE; SELECT pg_sleep(87); ROLLBACK;",
-     "SELECT id FROM l5_cart FOR UPDATE;"),
-    ("l5_payment", "BEGIN; SELECT id FROM l5_payment FOR UPDATE; SELECT pg_sleep(94); ROLLBACK;",
-     "SELECT id FROM l5_payment FOR UPDATE;"),
+    ("orders", "BEGIN; SELECT id FROM orders WHERE id=1 FOR UPDATE; "
+     "SELECT pg_sleep(87); ROLLBACK;", "SELECT id FROM orders WHERE id=1 FOR UPDATE;"),
+    ("order_items", "BEGIN; SELECT id FROM order_items WHERE id=1 FOR UPDATE; "
+     "SELECT pg_sleep(94); ROLLBACK;", "SELECT id FROM order_items WHERE id=1 FOR UPDATE;"),
 )
 
 
 def setup(inst):
-    inst.sql("CREATE TABLE l5_cart AS SELECT 1 AS id")
-    inst.sql("CREATE TABLE l5_payment AS SELECT 1 AS id")
+    existing = inst.sql("SELECT (SELECT count(*) FROM orders WHERE id=1), "
+                        "(SELECT count(*) FROM order_items WHERE id=1)")
+    if existing != "1|1":
+        raise RuntimeError("missing shop rows")
+    record("truth", event="shop_rows", orders=1, order_items=1)
 
 
 def observe_queue(inst, config, size):
