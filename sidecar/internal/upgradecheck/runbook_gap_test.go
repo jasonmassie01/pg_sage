@@ -159,3 +159,23 @@ func TestRunbookMixedGaps(t *testing.T) {
 		t.Errorf("fabricated member: %s", r.Summary)
 	}
 }
+
+func TestRunbookEncodingAmbiguousMember(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"conflict", "unconfirmed"} {
+		r := planSample(t, nil)
+		r.Shared[0] = encodingBlocker()
+		if mode == "conflict" {
+			r.Local.Databases[0].OID = r.Local.Databases[2].OID
+		} else {
+			r.Local.Problem = "Inventory changed."
+		}
+		r.Local.Complete = false
+		r.evaluate()
+		if r.Status != Block || r.Complete || !strings.Contains(r.Summary, "incomplete") ||
+			strings.Contains(r.Summary, "MULE_INTERNAL") ||
+			!strings.Contains(r.Shared[0].Reason, "MULE_INTERNAL") {
+			t.Errorf("%s: blocker lost or wrong name stated: %q", mode, r.Summary)
+		}
+	}
+}
