@@ -12,8 +12,9 @@ const row = {
 }
 
 function readings(database, queries, state = {}) {
+  const until = new Date().toISOString()
   useAPI.mockImplementation(url => url?.startsWith('/api/v1/queries/top?')
-    ? { data: { database, queries }, loading: false, error: null, ...state }
+    ? { data: { database, queries, until }, loading: false, error: null, ...state }
     : { data: null, loading: true })
 }
 
