@@ -24,6 +24,7 @@ jobs:
           out=$RUNNER_TEMP/tests
           rc=0
           npm test -- src/pages/CasesPage.emptyForecast.test.jsx \
+            src/pages/CasesPage.forecastRefresh.test.jsx \
             src/pages/cases/SourceStatus.test.jsx 2>&1 | tee "$out" || rc=$?
           if grep -Eiq 'skipped|pending|TODO' "$out"; then exit 1; fi
           exit "$rc"
