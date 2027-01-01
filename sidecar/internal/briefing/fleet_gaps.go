@@ -64,16 +64,28 @@ func morningPicks(review []morningItem) []morningItem {
 		return review
 	}
 	keep := map[int]bool{0: true}
-	var outcomes, attention, held bool
+	// A partial ledger still supplies some evidence. Reserve a name for
+	// a completely missing report even if partial data appeared earlier.
+	missing, partial, attention, held := -1, -1, -1, -1
 	for i, item := range review {
 		g := item.gaps
-		hasWorkGap := g.outcomesMissing || g.outcomesPartial
-		if hasWorkGap && !outcomes || g.attention && !attention || g.held && !held {
+		if missing < 0 && g.outcomesMissing {
+			missing = i
+		}
+		if partial < 0 && g.outcomesPartial {
+			partial = i
+		}
+		if attention < 0 && g.attention {
+			attention = i
+		}
+		if held < 0 && g.held {
+			held = i
+		}
+	}
+	for _, i := range []int{missing, attention, held, partial} {
+		if i >= 0 && len(keep) < 4 {
 			keep[i] = true
 		}
-		outcomes = outcomes || hasWorkGap
-		attention = attention || g.attention
-		held = held || g.held
 	}
 	for i := 0; len(keep) < 4; i++ {
 		keep[i] = true
